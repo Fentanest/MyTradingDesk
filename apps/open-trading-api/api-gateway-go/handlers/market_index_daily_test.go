@@ -1,0 +1,84 @@
+package handlers
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+func TestP3K2IndexPeriodsUseKISCacheWithoutStoreOrSynthesis(t *testing.T) {
+	var storeCalls, cacheCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/history-cache" {
+			storeCalls.Add(1)
+			http.Error(w, "forbidden store", 500)
+			return
+		}
+		cacheCalls.Add(1)
+		var input struct {
+			Key  chartCacheKey `json:"key"`
+			AsOf string        `json:"as_of"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			return
+		}
+		if r.Method != "POST" || input.Key.Market != "kr" || input.Key.Axis != "J" || input.Key.Symbol != "0001" || !input.Key.Adjusted || input.Key.Session != "J" {
+			t.Errorf("wrong KIS key: %+v", input.Key)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"key": input.Key, "source": "KIS", "as_of": input.AsOf, "health": "healthy", "verified": true,
+			"bars": []any{
+				map[string]any{"candle": map[string]any{"ts": time.Date(2026, 8, 26, 0, 0, 0, 0, time.UTC).Unix(), "open": 3200, "high": 3230, "low": 3190, "close": 3225.5, "volume": 20}, "state": "Closed"},
+				map[string]any{"candle": map[string]any{"ts": time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC).Unix(), "open": 3900, "high": 4000, "low": 3800, "close": 3999.9, "volume": 5}, "state": "Forming"},
+			},
+		})
+	}))
+	defer server.Close()
+	deps, closeCalendar := indexCalendarTestDeps(t, server.URL, "20260826")
+	defer closeCalendar()
+	app := fiber.New()
+	app.Get("/index", marketIndexDailyChart(deps))
+	for _, period := range []string{"D", "W", "M", "Y", "Q"} {
+		response, err := app.Test(httptest.NewRequest("GET", "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20260801&FID_INPUT_DATE_2=20260827&FID_PERIOD_DIV_CODE="+period, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if period == "Q" {
+			if response.StatusCode != 503 || len(asArray(body["output2"])) != 0 || body["source"] != "history-cache:KIS" {
+				t.Fatalf("unsupported: %#v", body)
+			}
+			continue
+		}
+		rows := asArray(body["output2"])
+		if body["source"] != "history-cache:KIS" || len(rows) != 1 || asString(asMap(rows[0])["stck_bsop_date"]) != "20260826" || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 3225.5 {
+			t.Fatalf("%s provider output: %#v", period, body)
+		}
+	}
+	if storeCalls.Load() != 0 || cacheCalls.Load() != 4 {
+		t.Fatalf("store=%d cache=%d", storeCalls.Load(), cacheCalls.Load())
+	}
+}
+
+func TestLSUpcodeMappingMatchesOfficialT1511Specification(t *testing.T) {
+	want := map[string]string{
+		"0001": "001", // KIS 코스피 -> LS 코스피
+		"1001": "301", // KIS 코스닥 -> LS 코스닥
+		"2001": "101", // KIS 코스피200 -> LS 코스피200
+	}
+	for kisCode, lsCode := range want {
+		if got := lsUpcodeForKISIndexCode(kisCode); got != lsCode {
+			t.Fatalf("KIS %s mapped to LS %s, want %s", kisCode, got, lsCode)
+		}
+	}
+}

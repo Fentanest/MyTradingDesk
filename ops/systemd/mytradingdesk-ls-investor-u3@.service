@@ -1,0 +1,17 @@
+[Unit]
+Description=MyTradingDesk bounded LS investor U3 raw-frame observer for %i
+After=docker.service mytradingdesk-ls-egress-bootstrap.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+SuccessExitStatus=75
+User=%i
+WorkingDirectory=/home/%i/projects/mytradingdesk
+ExecStart=/usr/bin/python3 scripts/observe-ls-live-gates.py investor --duration 900
+TimeoutStartSec=18min
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/%i/projects/mytradingdesk/data/diagnostics/operations

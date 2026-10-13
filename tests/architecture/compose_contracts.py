@@ -1,0 +1,586 @@
+# WTS exact domain mounts and broker credential ownership.
+# Archive writers belong outside this stack.
+from __future__ import annotations
+
+import csv
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_compose() -> dict:
+    compose_path = ROOT / "docker-compose.yml"
+    return yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+
+
+def test_every_compose_built_image_carries_the_source_revision_label():
+    services = _load_compose()["services"]
+    built = {name: service for name, service in services.items() if "build" in service}
+    assert built
+
+    checked_dockerfiles: set[Path] = set()
+    for name, service in built.items():
+        build = service["build"]
+        assert (
+            build.get("args", {}).get("VCS_REF") == "${IMAGE_REVISION:-unversioned}"
+        ), name
+        context = (ROOT / build["context"]).resolve()
+        dockerfile = (context / build.get("dockerfile", "Dockerfile")).resolve()
+        source = dockerfile.read_text(encoding="utf-8")
+        assert 'ARG VCS_REF="unversioned"' in source, dockerfile
+        assert 'LABEL org.opencontainers.image.revision="${VCS_REF}"' in source, (
+            dockerfile
+        )
+        checked_dockerfiles.add(dockerfile)
+
+    assert len(checked_dockerfiles) == 8
+
+
+def test_source_build_allowlist_matches_compose_and_has_one_builder_per_image():
+    compose = _load_compose()
+    services = compose["services"]
+    canonical_images = compose["x-source-images"]
+    allowlist_path = ROOT / "scripts/source-build-images.tsv"
+    with allowlist_path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle, delimiter="\t"))
+
+    assert all(len(row) == 3 for row in rows)
+    allowlist = {service: (image_owner, role) for service, image_owner, role in rows}
+    assert len(rows) == len(allowlist) == 10
+    assert len(canonical_images) == 9
+    built = {name: service for name, service in services.items() if "build" in service}
+    assert set(allowlist) == set(built)
+    for name, service in built.items():
+        image_owner, role = allowlist[name]
+        assert image_owner in canonical_images, name
+        assert service["image"] == canonical_images[image_owner], name
+        assert role in {"build", "shared"}, name
+        assert services[image_owner]["image"] == service["image"], name
+        assert allowlist[image_owner][1] == "build", name
+
+    images = {service["image"] for service in built.values()}
+    assert len(images) == 9
+    for image in images:
+        roles = [
+            allowlist[name][1]
+            for name, service in built.items()
+            if service["image"] == image
+        ]
+        assert roles.count("build") == 1, image
+    assert allowlist["tradingagents-cli"] == ("tradingagents-web", "shared")
+    assert all("${IMAGE_" not in image for image in images)
+    assert {service.get("pull_policy") for service in built.values()} == {"missing"}
+
+
+def test_deploy_path_rejects_an_external_revision_before_compose_build():
+    script = ROOT / "scripts/deploy-compose.sh"
+    assert os.access(script, os.X_OK)
+    source = script.read_text(encoding="utf-8")
+    assert 'EXPECTED_REVISION="$(git rev-parse --verify HEAD)"' in source
+    assert 'git cat-file -e "${EXPECTED_REVISION}^{commit}"' in source
+    assert 'export IMAGE_REVISION="${EXPECTED_REVISION}"' in source
+    assert "source-build-images.tsv" in source
+
+    env = os.environ.copy()
+    env["IMAGE_REVISION"] = "not-a-real-commit"
+    result = subprocess.run(
+        ["bash", str(script), "--check"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "actual HEAD와 다릅니다" in result.stderr
+
+
+def test_deploy_stages_coordinator_until_current_firewall_identity_is_ready():
+    source = (ROOT / "scripts/deploy-compose.sh").read_text(encoding="utf-8")
+    staged = "compose up -d --no-deps ls-coordinator"
+    ready = "wait_for_coordinator_firewall_ready"
+    full = 'compose up -d --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}"'
+
+    assert staged in source
+    assert ready in source
+    assert full in source
+    deploy_case = source.index("  deploy)")
+    assert deploy_case < source.index(staged, deploy_case)
+    assert source.index(staged, deploy_case) < source.index(ready, deploy_case)
+    assert source.index(ready, deploy_case) < source.index(full, deploy_case)
+
+
+def test_manual_image_build_path_always_passes_the_actual_revision():
+    source = (ROOT / "scripts/build-images.sh").read_text(encoding="utf-8")
+    push_source = (ROOT / "scripts/push-images.sh").read_text(encoding="utf-8")
+    deploy_source = (ROOT / "scripts/deploy-compose.sh").read_text(encoding="utf-8")
+    assert "DEPLOY_ARGS=(--build-only)" in source
+    assert "LIST_ARGS=(--list-images)" in push_source
+    assert 'EXPECTED_REVISION="$(git rev-parse --verify HEAD)"' in deploy_source
+    assert 'export IMAGE_REVISION="${EXPECTED_REVISION}"' in deploy_source
+    assert "source-build-images.tsv" in deploy_source
+    compose_source = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    for legacy in ("IMAGE_NAMESPACE", "IMAGE_TAG", "IMAGE_PULL_POLICY", "NO_CACHE"):
+        assert f"${{{legacy}" not in compose_source
+    for script_source in (source, push_source):
+        assert "mytradingdesk-kis-api-gateway" not in script_source
+        assert "mytradingdesk-tradingagents-web" not in script_source
+
+
+def test_image_overrides_are_cli_only_and_preserve_10_service_9_image_contract(tmp_path):
+    # SPLIT-INTEG6: --check renders real Compose config without a daemon. A
+    # linked worktree need not contain the operator's .env; never copy secrets.
+    # Copy the exact deploy inputs and give only Git reads the source checkout.
+    for relative in ("scripts/deploy-compose.sh", "scripts/source-build-images.tsv", "docker-compose.yml"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    (tmp_path / ".env").write_text("# synthetic contract environment\n", encoding="utf-8")
+    env = os.environ.copy()
+    env["GIT_DIR"] = subprocess.check_output(
+        ["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True
+    ).strip()
+    env["GIT_WORK_TREE"] = str(ROOT)
+    script = tmp_path / "scripts/deploy-compose.sh"
+    result = subprocess.run(
+        [
+            "bash",
+            str(script),
+            "--check",
+            "--namespace",
+            "local/contract",
+            "--tag",
+            "test-tag",
+        ],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "services=10 images=9" in result.stdout
+
+    env["IMAGE_TAG"] = "ambient-tag"
+    rejected = subprocess.run(
+        ["bash", str(script), "--check"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert rejected.returncode == 2
+    assert "명시적 CLI 인자" in rejected.stderr
+
+
+def test_dev_init_derives_bind_directories_and_delegates_secret_provisioning():
+    script = ROOT / "scripts/init-dev-env.sh"
+    source = script.read_text(encoding="utf-8")
+
+    assert os.access(script, os.X_OK)
+    assert "--profile '*'" in source
+    assert "config --format json" in source
+    assert 'volume.get("type") != "bind"' in source
+    assert "source.relative_to(project_root)" in source
+    assert '"${PROJECT_ROOT}/scripts/provision-runtime-secrets.sh"' in source
+    assert '"${PROJECT_ROOT}/scripts/materialize-owner-secret-files.py"' in source
+    assert "token_hex" not in source
+    assert 'install -m 0640 "${PROJECT_ROOT}/.env.example"' in source
+    assert '[[ ! -e "${PROJECT_ROOT}/.env" ]]' in source
+
+    compose = _load_compose()
+    local_bind_defaults: set[str] = set()
+    for service in compose["services"].values():
+        for volume in service.get("volumes", []):
+            env_default = re.match(r"\$\{[^}:]+:-([^}]+)\}", volume)
+            if env_default:
+                local_bind_defaults.add(env_default.group(1))
+            elif volume.startswith("./"):
+                local_bind_defaults.add(volume.split(":", 1)[0])
+    assert local_bind_defaults
+    for bind_default in local_bind_defaults:
+        assert bind_default not in source
+
+
+def test_runtime_secret_provisioning_owns_portfolio_hmac_without_printing_values():
+    source = (ROOT / "scripts/provision-runtime-secrets.sh").read_text(encoding="utf-8")
+
+    assert "PORTFOLIO_ACCOUNT_HMAC_HOST_FILE" in source
+    assert "portfolio-account-hmac-key" in source
+    assert 'provision "$PORTFOLIO_HMAC_SECRET"' in source
+    assert "secrets.token_hex(32)" in source
+    assert "values not displayed" in source
+
+    materializer = (ROOT / "scripts/materialize-owner-secret-files.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"tradingagents-web": TRADINGAGENTS_MAPPING' in materializer
+    assert '"tradingagents-cli": TRADINGAGENTS_MAPPING' in materializer
+    assert '"context-service": CONTEXT_SERVICE_MAPPING' in materializer
+    assert '"context-service": Path("context-service/credentials")' in materializer
+
+
+def test_compose_keeps_wts_go_rust_boundaries_without_backtest_services():
+    compose = _load_compose()
+    services = compose["services"]
+
+    assert "lean-backtester" not in services
+    assert "backtester-ui" not in services
+    assert "api-gateway" in services
+    assert "core-engine" in services
+    assert "context-service" in services
+    assert "tradingagents-web" in services
+    assert "workspace-ui" in services
+    assert "watch-bot-live-ui" in services
+    assert "strategy-builder-ui" not in services
+    assert "trading-ui" not in services
+    assert "watch-bot-dry-ui" not in services
+
+    gateway_env = services["api-gateway"]["environment"]
+    tradingagents_env = services["tradingagents-web"]["environment"]
+    workspace_build_args = services["workspace-ui"]["build"]["args"]
+    workspace_env = services["workspace-ui"]["environment"]
+    watchbot_live_build_args = services["watch-bot-live-ui"]["build"]["args"]
+    watchbot_live_env = services["watch-bot-live-ui"]["environment"]
+    core_engine_env = services["core-engine"]["environment"]
+
+    assert gateway_env["RUST_ENGINE_URL"] == "http://core-engine:2998"
+    assert "LEAN_BACKTESTER_URL" not in gateway_env
+    assert gateway_env["CONTEXT_SERVICE_URL"] == "http://context-service:8003"
+    assert (
+        gateway_env["TRADINGAGENTS_WEB_URL"] == "http://tradingagents-web:2999/agents"
+    )
+    assert gateway_env["LS_COORDINATOR_URL"] == "http://ls-coordinator:2996"
+    assert gateway_env["REDIS_URL"] == "redis://redis:6379/0"
+    assert (
+        gateway_env["PORTFOLIO_ACCOUNT_HMAC_KEY_FILE"]
+        == "/run/secrets/api-gateway/portfolio-account-hmac-key"
+    )
+    assert "env_file" not in services["api-gateway"]
+    assert "env_file" not in services["tradingagents-web"]
+    assert "env_file" not in services["tradingagents-cli"]
+    assert "env_file" not in services["context-service"]
+    assert gateway_env["API_GATEWAY_CREDENTIALS_DIR"] == "/run/secrets/api-gateway"
+    # REST collection budgets remain until P4; WTS uses only PROD credentials.
+    assert gateway_env["KIS_COLLECTION_RPS"] == "${KIS_COLLECTION_RPS:-10}"
+    assert gateway_env["KIS_PROD_COLLECTION_PERCENT"] == "${KIS_PROD_COLLECTION_PERCENT:-50}"
+    assert "KIS_WS_APP_2" not in gateway_env and "KIS_WS_SEC_2" not in gateway_env
+    assert (
+        tradingagents_env["TRADINGAGENTS_CREDENTIALS_DIR"]
+        == "/run/secrets/tradingagents-web"
+    )
+    cli_env = services["tradingagents-cli"]["environment"]
+    assert cli_env["TRADINGAGENTS_CREDENTIALS_DIR"] == "/run/secrets/tradingagents-cli"
+    assert (
+        cli_env["TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES"]
+        == "${TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES:-}"
+    )
+    context_env = services["context-service"]["environment"]
+    assert context_env["CONTEXT_SERVICE_CREDENTIALS_DIR"] == "/run/secrets/context-service"
+    assert (
+        context_env["CONTEXT_SERVICE_REQUIRED_CREDENTIAL_FILES"]
+        == "${CONTEXT_SERVICE_REQUIRED_CREDENTIAL_FILES:-}"
+    )
+    forbidden_gateway_env = {
+        "KIS_PROD_APP",
+        "KIS_PROD_SEC",
+        "KIS_HTS_ID",
+        "KIS_PROD_ACCOUNT",
+        "KIWOOM_PROD_APP_KEY",
+        "KIWOOM_PROD_SECRET_KEY",
+        "KIWOOM_PROD_ACCOUNT",
+        "LS_PROD_ACCOUNT",
+        "LS_PROD_ACCOUNT_PASSWORD",
+        "TOSSINVEST_PROD_APP_KEY",
+        "TOSSINVEST_PROD_SECRET_KEY",
+    }
+    assert forbidden_gateway_env.isdisjoint(gateway_env)
+    assert not any(
+        key.endswith(("_API_KEY", "_SECRET", "_PASSWORD", "_ACCOUNT"))
+        for key in tradingagents_env
+    )
+    context_credential_names = {
+        "BOK_ECOS_API_KEY",
+        "FINNHUB_API_KEY",
+        "FRED_API_KEY",
+        "KRX_OPENAPI_KEY",
+        "OPENDART_API_KEY",
+        "SEC_API_USER_AGENT",
+    }
+    assert context_credential_names.isdisjoint(context_env)
+    assert tradingagents_env["CONTEXT_SERVICE_URL"] == "http://context-service:8003"
+    assert tradingagents_env["OPEN_TRADING_API_BASE_URL"] == "http://api-gateway:2997"
+    assert workspace_build_args["NEXT_PUBLIC_APP_FLAVOR"] == "workspace"
+    assert workspace_build_args["NEXT_PUBLIC_BASE_PATH"] == "/trading"
+    assert workspace_build_args["NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND"] == "dry-run"
+    assert (
+        workspace_build_args["NEXT_PUBLIC_WATCH_BOT_API_PREFIX"]
+        == "/api/auto-trading/dry-run"
+    )
+    assert (
+        workspace_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}"
+    )
+    assert (
+        workspace_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}"
+    )
+    assert (
+        workspace_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}"
+    )
+    assert workspace_env["NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND"] == "dry-run"
+    assert (
+        workspace_env["NEXT_PUBLIC_WATCH_BOT_API_PREFIX"] == "/api/auto-trading/dry-run"
+    )
+    assert (
+        workspace_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}"
+    )
+    assert (
+        workspace_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}"
+    )
+    assert (
+        workspace_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}"
+    )
+    assert watchbot_live_build_args["NEXT_PUBLIC_APP_FLAVOR"] == "watchbot"
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND"] == "live-order"
+    )
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_API_PREFIX"]
+        == "/api/auto-trading/live-order"
+    )
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}"
+    )
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}"
+    )
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}"
+    )
+    assert watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND"] == "live-order"
+    assert (
+        watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_API_PREFIX"]
+        == "/api/auto-trading/live-order"
+    )
+    assert (
+        watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}"
+    )
+    assert (
+        watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}"
+    )
+    assert (
+        watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}"
+    )
+    assert core_engine_env["API_GATEWAY_INTERNAL_URL"] == "http://api-gateway:2997"
+    assert core_engine_env["CONTEXT_SERVICE_URL"] == "http://context-service:8003"
+    assert core_engine_env["LS_COORDINATOR_URL"] == "http://ls-coordinator:2996"
+    # 단일 진입 계약: 웹 트래픽은 web-gateway(8080) 하위 경로만 쓴다. UI·피드·
+    # 스크리너의 host publish는 폐기됐고, 게이트웨이/엔진/저장소는 호스트 진단
+    # 전용 127.0.0.1 바인딩으로만 남는다(LAN 노출 금지).
+    for retired in [
+        "workspace-ui",
+        "watch-bot-live-ui",
+        "tradingagents-web",
+        "ls-market-feed",
+    ]:
+        assert "ports" not in services[retired], retired
+    assert services["api-gateway"]["ports"] == ["127.0.0.1:2997:2997"]
+    assert services["core-engine"]["ports"] == ["127.0.0.1:2998:2998"]
+    assert services["redis"]["ports"] == ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
+    assert services["postgres"]["ports"] == ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
+    assert services["web-gateway"]["ports"] == ["${WEB_GATEWAY_PORT:-8080}:8080"]
+    web_deps = services["web-gateway"]["depends_on"]
+    assert "workspace-ui" in web_deps
+    assert "watch-bot-live-ui" in web_deps
+    assert "strategy-builder-ui" not in web_deps
+    assert "trading-ui" not in web_deps
+    assert "watch-bot-dry-ui" not in web_deps
+
+    gateway_deps = services["api-gateway"]["depends_on"]
+    assert gateway_deps["core-engine"]["condition"] == "service_healthy"
+    assert "lean-backtester" not in gateway_deps
+    assert "backtester-ui" not in web_deps
+    assert gateway_deps["tradingagents-web"]["condition"] == "service_healthy"
+    assert gateway_deps["context-service"]["condition"] == "service_healthy"
+
+
+def test_track_d_volume_cutover_uses_app_roots_and_exact_domain_mounts():
+    compose = _load_compose()
+    services = compose["services"]
+
+    # SPLIT P3-f: context/TradingAgents consume the core cache API; neither
+    # equity nor index store mounts belong to these three consumers anymore.
+    # W-U27 removes candle/backtest mounts; WTS exact mounts remain.
+    expected = {
+        "context-service": {
+            "./data/secrets/context-service/credentials:/run/secrets/context-service:ro",
+            "${CONTEXT_SERVICE_DATA_DIR:-./data/context-service}:/app/data",
+            "${DIAGNOSTICS_DATA_DIR:-./data/diagnostics}/context-service:/app/data/diagnostics",
+            "${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro",
+        },
+        "tradingagents-web": {
+            "${TRADINGAGENTS_DATA_DIR:-./data/tradingagents}:/app/data",
+            "${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro",
+            "./data/secrets/tradingagents-web:/run/secrets/tradingagents-web:ro",
+        },
+        "tradingagents-cli": {
+            "${TRADINGAGENTS_DATA_DIR:-./data/tradingagents}:/app/data",
+            "${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro",
+            "./data/secrets/tradingagents-cli:/run/secrets/tradingagents-cli:ro",
+        },
+        "ls-coordinator": {
+            "${OPERATIONS_DATA_DIR:-./data/operations}:/app/data",
+        },
+        "api-gateway": {
+            "${API_GATEWAY_DATA_DIR:-./data/api-gateway}:/app/data",
+            "${SHARED_DATA_DIR:-./data/shared}:/app/data/shared",
+            "${SHARED_DATA_DIR:-./data/shared}/last-known-quotes:/app/data/shared/last-known-quotes:ro",
+            "${DIAGNOSTICS_DATA_DIR:-./data/diagnostics}:/app/data/diagnostics",
+            "${STRATEGY_BUILDER_DATA_DIR:-./data/strategy-builder}:/app/data/strategy-builder",
+            "./data/secrets/api-gateway:/run/secrets/api-gateway:ro",
+        },
+        "core-engine": {
+            "${CORE_ENGINE_DATA_DIR:-./data/core-engine}:/app/data",
+            "${SHARED_DATA_DIR:-./data/shared}:/app/data/shared",
+            "${SHARED_DATA_DIR:-./data/shared}/writer-authority:/app/data/shared/writer-authority:ro",
+            "${OPERATIONS_DATA_DIR:-./data/operations}:/app/data/operations:ro",
+        },
+        "postgres": {
+            "${POSTGRES_DATA_DIR:-./data/postgres}:/app/data",
+        },
+        "ls-market-feed": {
+            "${SHARED_DATA_DIR:-./data/shared}:/app/data/shared:ro",
+            "${SHARED_DATA_DIR:-./data/shared}/last-known-quotes:/app/data/shared/last-known-quotes:rw",
+            "${SHARED_DATA_DIR:-./data/shared}/writer-authority:/app/data/shared/writer-authority:rw",
+            # N16-C1A: feed-owned IJ_ index observation journal (sole writer).
+            "${SHARED_DATA_DIR:-./data/shared}/index-observations:/app/data/shared/index-observations:rw",
+            "${LS_FEED_AUTHORITY_DATA_DIR:-./data/ls-feed-authority}:/app/data/authority:rw",
+        },
+    }
+    for service, mounts in expected.items():
+        assert set(services[service].get("volumes", [])) == mounts, service
+
+    compose_text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    for service in services.values():
+        assert all(
+            "data/open-trading-api" not in mount for mount in service.get("volumes", [])
+        )
+    assert services["postgres"]["environment"]["PGDATA"] == "/app/data"
+    assert "volumes" not in services["redis"]
+    assert "anonymous `/data` mount" in compose_text
+
+    context_env = services["context-service"]["environment"]
+    assert context_env["TOSSINVEST_COMMUNITY_EXPORT_DIR"] == "/app/data/toss-exports"
+    assert context_env["TOSSINVEST_COMMUNITY_EXPORT_PATH"] == ""
+    assert context_env["CORE_ENGINE_URL"] == "http://core-engine:2998"
+    assert (
+        services["tradingagents-web"]["environment"]["CORE_ENGINE_URL"]
+        == "http://core-engine:2998"
+    )
+
+    feed_env = services["ls-market-feed"]["environment"]
+    assert feed_env["KIS_HTS_ID"] == "${KIS_HTS_ID:-}"
+    assert "KIS_HTS_ID" not in services["api-gateway"]["environment"]
+    assert feed_env["LS_FEED_DATA_ROOT"] == "/app/data/shared/catalog/us"
+    assert (
+        feed_env["LS_FEED_WATCHLIST_ROOT"]
+        == "/app/data/shared/market-trends/watchlists"
+    )
+
+
+def test_ls_market_feed_uses_explicit_config_and_coordinator_secret_only():
+    feed = _load_compose()["services"]["ls-market-feed"]
+
+    assert "env_file" not in feed
+    assert set(feed["secrets"]) == {"ls_coordinator_market_feed"}
+    assert feed["environment"]["LS_COORDINATOR_AUTH_SECRET_FILE"] == (
+        "/run/secrets/ls_coordinator_market_feed"
+    )
+
+
+def test_track_d_entrypoints_and_defaults_stay_inside_exact_mounts():
+    tradingagents_entrypoint = (
+        ROOT / "apps/tradingagents/docker-entrypoint.sh"
+    ).read_text(encoding="utf-8")
+    assert (
+        'chown -R "${TARGET_UID}:${TARGET_GID}" "${TRADING_HOME}"'
+        not in tradingagents_entrypoint
+    )
+    for child in ["reports", "cache", "memory", "state"]:
+        assert f'"${{TRADING_HOME}}/{child}"' in tradingagents_entrypoint
+    assert '"${TRADING_HOME}/toss-exports"' not in tradingagents_entrypoint
+
+
+    strategies = (
+        ROOT / "apps/open-trading-api/api-gateway-go/handlers/strategies.go"
+    ).read_text(encoding="utf-8")
+    assert 'return "/app/data/shared/strategies"' in strategies
+    assert 'dirs = append(dirs, "/opt/mytradingdesk/default-templates")' in strategies
+
+
+def test_workspace_routes_stay_synchronized_across_registry_gateway_and_entry():
+    registry = (
+        ROOT / "apps/open-trading-api/frontend-shared/src/nav/services.ts"
+    ).read_text(encoding="utf-8")
+    nginx = (ROOT / "apps/web-gateway/nginx.conf").read_text(encoding="utf-8")
+    entry = (ROOT / "apps/web-gateway/html/index.html").read_text(encoding="utf-8")
+
+    for path in [
+        "/trading",
+        "/trading/builder",
+        "/trading/watch-bot",
+        "/trading/markets/agents",
+        "/watch-live",
+    ]:
+        assert f'path: "{path}"' in registry
+        assert path in entry
+
+    assert "http://workspace-ui:3000" in nginx
+    assert "http://watch-bot-live-ui:3000" in nginx
+    assert "http://strategy-builder-ui:3000" not in nginx
+    assert "http://trading-ui:3000" not in nginx
+    assert "http://watch-bot-dry-ui:3000" not in nginx
+    assert "return 308 /trading/builder" in nginx
+    assert "return 308 /trading/watch-bot" in nginx
+
+
+def test_web_gateway_compresses_large_payloads_without_gzipping_sse():
+    nginx = (ROOT / "apps/web-gateway/nginx.conf").read_text(encoding="utf-8")
+
+    for directive in (
+        "gzip on;",
+        "gzip_vary on;",
+        "gzip_proxied any;",
+        "gzip_comp_level 5;",
+        "gzip_min_length 1024;",
+        "application/json",
+    ):
+        assert directive in nginx
+    gzip_types = nginx.split("gzip_types", 1)[1].split(";", 1)[0]
+    assert "text/event-stream" not in gzip_types
+
+
+def test_wts_ls_pool_has_only_prod_credential_input():
+    services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+    env = services["ls-coordinator"]["environment"]
+    assert env["LS_PROD_APP"] == "${LS_PROD_APP:-}"
+    assert env["LS_PROD_SEC"] == "${LS_PROD_SEC:-}"
+    assert not any(key.startswith("LS_WS_") for key in env)

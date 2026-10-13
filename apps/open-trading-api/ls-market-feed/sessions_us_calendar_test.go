@@ -1,0 +1,124 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/handlers"
+)
+
+// Existing ordinary-day/contract tests need an explicit artifact now too.
+// Keep the producer's special-day fixture verbatim. Only the ordinary dates
+// used by those pre-existing tests are synthetic; there is no production fallback.
+func TestMain(m *testing.M) {
+	root, err := os.MkdirTemp("", "p2b-f2-feed-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	raw, err := os.ReadFile("../contracts/fixtures/wts-calendar/parity.json")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	var doc struct {
+		SchemaVersion  int              `json:"schema_version"`
+		ContractSHA256 string           `json:"contract_sha256"`
+		GeneratedAt    string           `json:"generated_at"`
+		Entries        []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	var contract usSessionContract
+	raw, err = os.ReadFile(usSessionContractPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	dates := map[string]bool{"20260115": true, "20260306": true, "20260807": true, "20261102": true}
+	for _, v := range contract.Cases {
+		at, err := time.Parse("2006-01-02", v.TradingDate)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		dates[at.Format("20060102")] = v.Open
+	}
+	for date, open := range dates {
+		state, status := "rule_projected_open", "open"
+		if !open {
+			state, status = "rule_projected_closed", "closed"
+		}
+		doc.Entries = append(doc.Entries, map[string]any{"status": status, "entry": map[string]any{
+			"market": "us", "venue": "regular", "date": date, "state": state, "basis": "rule_projected",
+			"source": "wts:official-calendar", "proof": map[string]any{"proof_id": "synthetic-ordinary-contract-date"},
+		}})
+	}
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "shared"), 0700); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := os.WriteFile(filepath.Join(root, "shared/wts-calendar.json"), raw, 0600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	usCalendar = handlers.NewWTSCalendar(root)
+	code := m.Run()
+	os.RemoveAll(root)
+	os.Exit(code)
+}
+
+// Astra's original two assertions, using the same producer artifact as Go/Rust.
+func TestAstraF1USFeedParity(t *testing.T) {
+	for _, v := range []struct{ clock, want string }{{"140000", "after"}, {"020000", "unknown"}} {
+		got := usSessionFromFrame(map[string]any{"ovsdate": "20261127", "trdtm": v.clock})
+		t.Logf("ET 2026-11-27 %s feed=%s expected_calendar=%s", v.clock, got.Code, v.want)
+		if got.Code != v.want {
+			t.Errorf("feed/calendar mismatch: got=%s want=%s", got.Code, v.want)
+		}
+	}
+	// The repair also requires the existing reader's fail-unknown behavior.
+	original := usCalendar
+	t.Cleanup(func() { usCalendar = original })
+	root := t.TempDir()
+	usCalendar = handlers.NewWTSCalendar(root)
+	body := map[string]any{"ovsdate": "20261127", "trdtm": "140000"}
+	if got := usSessionFromFrame(body); got.Code != "unknown" {
+		t.Fatalf("absent artifact: %+v", got)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "shared"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "shared/wts-calendar.json")
+	fixture, err := os.ReadFile("../contracts/fixtures/wts-calendar/parity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, fixture, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := usSessionFromFrame(body); got.Code != "after" {
+		t.Fatalf("valid replacement: %+v", got)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := usSessionFromFrame(body); got.Code != "unknown" {
+		t.Fatalf("broken replacement must not return stale after: %+v", got)
+	}
+}

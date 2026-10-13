@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mytradingdesk-context-service"
+version = "0.1.0"
+description = "Context aggregation service for mytradingdesk"
+requires-python = ">=3.10"
+dependencies = [
+    "beautifulsoup4>=4.12.3",
+    "curl_cffi>=0.15.0",
+    "fastapi>=0.115.0",
+    "pandas>=2.3.0",
+    "psycopg[binary]>=3.2.0",
+    "pydantic>=2.8.0",
+    "python-dotenv>=1.0.1",
+    "requests>=2.32.4",
+    "uvicorn>=0.34.0",
+    "yfinance>=0.2.63",
+]
+
+[project.scripts]
+context-service = "service.app:main"
+
+[tool.setuptools.packages.find]
+include = ["service*"]

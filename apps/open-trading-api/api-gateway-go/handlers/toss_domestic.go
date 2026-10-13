@@ -1,0 +1,629 @@
+package handlers
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
+)
+
+func tossAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
+	if d.Toss == nil || !d.Toss.Available(profile) {
+		return errJSON(c, fiber.StatusServiceUnavailable, "toss credentials not configured")
+	}
+	account, err := d.Toss.Account(c.Context(), profile)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	return c.JSON(successEnvelope("TOSS-ACCOUNT-INFO", fiber.Map{
+		"account_no":              maskAccount(account.AccountNo),
+		"account_no_full":         maskAccount(account.AccountNo),
+		"account_type":            account.AccountType,
+		"account_seq":             account.AccountSeq,
+		"prod_code":               "",
+		"is_vps":                  false,
+		"mode":                    "prod",
+		"provider":                "toss",
+		"provider_display":        executionProviderDisplay("toss"),
+		"account_profile":         normalizeExecutionProfile(profile),
+		"account_profile_display": executionProfileDisplay(profile),
+	}))
+}
+
+func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
+	raw, cash, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	_, summary := tossNormalizeHoldings(raw, cash, cashErr)
+	return c.JSON(successEnvelope("TOSS-HOLDINGS", summary))
+}
+
+func tossHoldings(c *fiber.Ctx, d *Deps, profile string) error {
+	raw, cash, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	holdings, _ := tossNormalizeHoldings(raw, cash, cashErr)
+	return c.JSON(successEnvelope("TOSS-HOLDINGS", holdings))
+}
+
+func tossBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice int) error {
+	if d.Toss == nil || !d.Toss.Available(profile) {
+		return errJSON(c, fiber.StatusServiceUnavailable, "toss credentials not configured")
+	}
+	cacheKey := marketCacheKey("buyable", user(c), "prod", "toss", normalizeExecutionProfile(profile), code, c.Query("price", "0"))
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(cloneMarketPayload(entry.payload))
+	}
+	_, raw, err := d.Toss.Call(
+		c.Context(),
+		profile,
+		http.MethodGet,
+		"/api/v1/buying-power?currency=KRW",
+		nil,
+		true,
+	)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	result := asMap(raw["result"])
+	amount := asInt(result["cashBuyingPower"])
+	price := requestPrice
+	quantity := 0
+	if price > 0 && amount > 0 {
+		quantity = amount / price
+	}
+	out := successEnvelope("TOSS-BUYING-POWER", fiber.Map{
+		"stock_code":       normalizeStockCode(code),
+		"price":            price,
+		"amount":           amount,
+		"quantity":         quantity,
+		"amount_formatted": formatWon(amount),
+	})
+	storeMarketCache(cacheKey, "TOSS-BUYING-POWER", out, buyableCacheTTL, buyableCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+func tossPending(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-pending", user(c), executionTradeMode(c, d), "toss", normalizeExecutionProfile(profile))
+	scope := executionScopeMode(executionTradeMode(c, d), "toss", profile)
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload)))
+	}
+	orders, raw, err := tossFetchOpenOrders(c, d, profile)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	_ = raw
+	out := successEnvelope("TOSS-ORDERS-OPEN", fiber.Map{
+		"orders":      orders,
+		"total_count": len(orders),
+	})
+	out = mergeOptimisticPending(user(c), scope, out)
+	storeMarketCache(cacheKey, "TOSS-ORDERS-OPEN", out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+func tossOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-history", user(c), executionTradeMode(c, d), "toss", normalizeExecutionProfile(profile), c.Query("date_from"), c.Query("date_to"))
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(cloneMarketPayload(entry.payload))
+	}
+	openOrders, _, err := tossFetchOrders(c, d, profile, "OPEN")
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	closedOrders, _, err := tossFetchOrders(c, d, profile, "CLOSED")
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	byOrder := make(map[string]fiber.Map, len(openOrders)+len(closedOrders))
+	for _, order := range openOrders {
+		byOrder[asString(order["order_no"])] = order
+	}
+	for _, order := range closedOrders {
+		byOrder[asString(order["order_no"])] = order
+	}
+	orders := make([]fiber.Map, 0, len(byOrder))
+	for _, order := range byOrder {
+		orders = append(orders, order)
+	}
+	sort.Slice(orders, func(i, j int) bool {
+		return asString(orders[i]["order_no"]) < asString(orders[j]["order_no"])
+	})
+	out := successEnvelope("TOSS-ORDERS-HISTORY", fiber.Map{
+		"orders":      orders,
+		"total_count": len(orders),
+		"note":        "토스 공식 주문 목록의 OPEN 전건과 CLOSED cursor 전 페이지를 합친 주문이력입니다.",
+	})
+	storeMarketCache(cacheKey, "TOSS-ORDERS-HISTORY", out, orderHistoryCacheTTL, orderHistoryCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "toss", normalizeExecutionProfile(profile))
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(cloneMarketPayload(entry.payload))
+	}
+	raw, cash, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	holdings, summary := tossNormalizeHoldings(raw, cash, cashErr)
+	result := successEnvelope("TOSS-HOLDINGS", fiber.Map{
+		"deposit":          summary,
+		"holdings":         holdings,
+		"holdings_count":   len(holdings),
+		"provider":         "toss",
+		"provider_display": executionProviderDisplay("toss"),
+		"account_profile":  normalizeExecutionProfile(profile),
+	})
+	storeMarketCache(cacheKey, "TOSS-HOLDINGS", result, orderAccountCacheTTL, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
+}
+
+func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (fiber.Map, error) {
+	if err := n18Check(d, orderguard.New); err != nil {
+		return nil, err
+	}
+	if d.Toss == nil || !d.Toss.Available(profile) {
+		return nil, fmt.Errorf("toss credentials not configured")
+	}
+	if req.Quantity <= 0 {
+		return nil, fmt.Errorf("quantity must be positive")
+	}
+	side := "BUY"
+	if strings.EqualFold(req.Action, "SELL") {
+		side = "SELL"
+	}
+	orderType := "MARKET"
+	body := map[string]any{
+		"clientOrderId":         tossClientOrderID(c),
+		"symbol":                normalizeStockCode(req.StockCode),
+		"side":                  side,
+		"orderType":             orderType,
+		"timeInForce":           "DAY",
+		"quantity":              strconv.Itoa(req.Quantity),
+		"confirmHighValueOrder": true,
+	}
+	if strings.EqualFold(req.OrderType, "limit") {
+		orderType = "LIMIT"
+		body["orderType"] = orderType
+		body["price"] = strconv.Itoa(req.Price)
+	}
+	_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodPost, "/api/v1/orders", body, true)
+	if err != nil {
+		return nil, err
+	}
+	result := asMap(raw["result"])
+	orderID := asString(result["orderId"])
+	return fiber.Map{
+		"status":  "success",
+		"message": "주문이 접수되었습니다",
+		"data": fiber.Map{
+			"order_id": orderID,
+			"status":   "submitted",
+			"message":  "주문이 접수되었습니다",
+		},
+		"logs": []any{},
+		"toss": raw,
+	}, nil
+}
+
+func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (fiber.Map, error) {
+	if req.IsModify {
+		if err := n18Check(d, orderguard.Revise); err != nil {
+			return nil, err
+		}
+	}
+	if d.Toss == nil || !d.Toss.Available(profile) {
+		return nil, fmt.Errorf("toss credentials not configured")
+	}
+	if strings.TrimSpace(req.OrderNo) == "" {
+		return nil, fmt.Errorf("order_no is required")
+	}
+	path := "/api/v1/orders/" + url.PathEscape(strings.TrimSpace(req.OrderNo)) + "/cancel"
+	body := map[string]any{}
+	message := "주문이 취소되었습니다"
+	if req.IsModify {
+		if req.Qty <= 0 {
+			return nil, fmt.Errorf("qty is required for toss modify")
+		}
+		body = map[string]any{
+			"orderType":             "MARKET",
+			"quantity":              strconv.Itoa(req.Qty),
+			"confirmHighValueOrder": true,
+		}
+		if req.Price > 0 {
+			body["orderType"] = "LIMIT"
+			body["price"] = strconv.Itoa(req.Price)
+		}
+		path = "/api/v1/orders/" + url.PathEscape(strings.TrimSpace(req.OrderNo)) + "/modify"
+		message = "주문이 정정되었습니다"
+	}
+	_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodPost, path, body, true)
+	if err != nil {
+		return nil, err
+	}
+	return fiber.Map{
+		"status":   "success",
+		"success":  true,
+		"order_no": req.OrderNo,
+		"message":  message,
+		"toss":     raw,
+	}, nil
+}
+
+func tossHoldingsWithCash(c *fiber.Ctx, d *Deps, profile string) (map[string]any, *int, error, error) {
+	if d.Toss == nil || !d.Toss.Available(profile) {
+		return nil, nil, nil, fmt.Errorf("toss credentials not configured")
+	}
+	_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodGet, "/api/v1/holdings", nil, true)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	amount, cashErr := tossKRWBuyingPower(c.Context(), d.Toss, profile)
+	if cashErr != nil {
+		return raw, nil, cashErr, nil
+	}
+	return raw, &amount, nil, nil
+}
+
+// Buying power is orderable KRW cash, not withdrawable cash or a settled deposit.
+// Keep upstream errors and response bodies out of account-facing partial reasons.
+func tossKRWBuyingPower(ctx context.Context, client *toss.Client, profile string) (int, error) {
+	amount, err := tossBuyingPower(ctx, client, profile, "KRW")
+	if err != nil {
+		return 0, err
+	}
+	if amount > float64(int(^uint(0)>>1)) || math.Trunc(amount) != amount {
+		return 0, fmt.Errorf("KRW buying power amount missing or invalid")
+	}
+	return int(amount), nil
+}
+
+func tossBuyingPower(ctx context.Context, client *toss.Client, profile, currency string) (float64, error) {
+	_, raw, err := client.Call(ctx, profile, http.MethodGet, "/api/v1/buying-power?currency="+currency, nil, true)
+	if err != nil {
+		return 0, fmt.Errorf("%s buying power request failed", currency)
+	}
+	result := asMap(raw["result"])
+	if !strings.EqualFold(asString(result["currency"]), currency) {
+		return 0, fmt.Errorf("%s buying power currency missing or invalid", currency)
+	}
+	amount, state := portfolioCashValue(result, "cashBuyingPower")
+	if state != portfolioCashActual || amount < 0 {
+		return 0, fmt.Errorf("%s buying power amount missing or invalid", currency)
+	}
+	return amount, nil
+}
+
+func tossFetchOpenOrders(c *fiber.Ctx, d *Deps, profile string) ([]fiber.Map, map[string]any, error) {
+	return tossFetchOrders(c, d, profile, "OPEN")
+}
+
+func tossFetchOrders(c *fiber.Ctx, d *Deps, profile, status string) ([]fiber.Map, map[string]any, error) {
+	if d.Toss == nil || !d.Toss.Available(profile) {
+		return nil, nil, fmt.Errorf("toss credentials not configured")
+	}
+	status = strings.ToUpper(strings.TrimSpace(status))
+	if status != "OPEN" && status != "CLOSED" {
+		return nil, nil, fmt.Errorf("unsupported toss order status group: %s", status)
+	}
+	orders := make([]fiber.Map, 0)
+	var lastRaw map[string]any
+	cursor := ""
+	for page := 0; page < 100; page++ {
+		path := "/api/v1/orders?status=" + url.QueryEscape(status) + "&limit=100"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodGet, path, nil, true)
+		if err != nil {
+			return nil, raw, err
+		}
+		lastRaw = raw
+		orders = append(orders, tossNormalizeOrders(raw)...)
+		result := asMap(raw["result"])
+		hasNext, _ := result["hasNext"].(bool)
+		next := asString(result["nextCursor"])
+		if status == "OPEN" || !hasNext || next == "" || next == cursor {
+			return orders, lastRaw, nil
+		}
+		cursor = next
+	}
+	return nil, lastRaw, fmt.Errorf("toss CLOSED order history exceeded 100 cursor pages")
+}
+
+func tossNormalizeHoldings(raw map[string]any, cash *int, cashErr error) ([]fiber.Map, fiber.Map) {
+	result := asMap(raw["result"])
+	if result == nil {
+		result = map[string]any{}
+	}
+	items := asArray(result["items"])
+	holdings := make([]fiber.Map, 0, len(items))
+	for _, item := range items {
+		row := asMap(item)
+		if row == nil {
+			continue
+		}
+		code := normalizeStockCode(asString(row["symbol"]))
+		if !looksDomesticStockCode(code) && !strings.EqualFold(asString(row["marketCountry"]), "KR") {
+			continue
+		}
+		marketValue := asMap(row["marketValue"])
+		profitLoss := asMap(row["profitLoss"])
+		rate := asFloat(profitLoss["rate"])
+		if rate != 0 {
+			rate *= 100
+		}
+		holdings = append(holdings, fiber.Map{
+			"stock_code":    code,
+			"stock_name":    asString(row["name"]),
+			"quantity":      asInt(row["quantity"]),
+			"avg_price":     asInt(row["averagePurchasePrice"]),
+			"current_price": asInt(row["lastPrice"]),
+			"eval_amount":   asInt(marketValue["amount"]),
+			"profit_loss":   asInt(profitLoss["amount"]),
+			"profit_rate":   rate,
+		})
+	}
+	purchaseAmount := tossKRWAmount(result["totalPurchaseAmount"])
+	marketValue := asMap(result["marketValue"])
+	evalAmount := 0
+	if marketValue != nil {
+		evalAmount = tossKRWAmount(marketValue["amount"])
+	}
+	profitLoss := asMap(result["profitLoss"])
+	profitAmount := 0
+	if profitLoss != nil {
+		profitAmount = tossKRWAmount(profitLoss["amount"])
+	}
+	summary := fiber.Map{
+		"purchase_amount":       purchaseAmount,
+		"eval_amount":           evalAmount,
+		"profit_loss":           profitAmount,
+		"profit_loss_formatted": formatSignedWon(profitAmount),
+		"cash_basis":            "toss_krw_buying_power",
+	}
+	if cash == nil {
+		summary["cash_state"] = "unavailable"
+		summary["cash_reason"] = "주문가능 현금 조회 실패"
+		if cashErr != nil {
+			summary["cash_reason"] = cashErr.Error()
+		}
+		summary["valuation_status"] = "partial"
+		summary["total_eval"] = evalAmount
+		summary["total_eval_formatted"] = formatWon(evalAmount)
+		return holdings, summary
+	}
+	summary["deposit"] = *cash
+	summary["deposit_formatted"] = formatWon(*cash)
+	summary["total_eval"] = evalAmount + *cash
+	summary["total_eval_formatted"] = formatWon(evalAmount + *cash)
+	summary["cash_state"] = "actual"
+	summary["valuation_status"] = "complete"
+	return holdings, summary
+}
+
+func tossNormalizeOrders(raw map[string]any) []fiber.Map {
+	result := asMap(raw["result"])
+	rows := asArray(result["orders"])
+	orders := make([]fiber.Map, 0, len(rows))
+	for _, item := range rows {
+		row := asMap(item)
+		if row == nil {
+			continue
+		}
+		code := normalizeStockCode(asString(row["symbol"]))
+		if !looksDomesticStockCode(code) && !strings.EqualFold(asString(row["marketCountry"]), "KR") {
+			continue
+		}
+		execution := asMap(row["execution"])
+		orderQty := asInt(row["quantity"])
+		filledQty := asInt(execution["filledQuantity"])
+		unfilledQty := orderQty - filledQty
+		if unfilledQty < 0 {
+			unfilledQty = 0
+		}
+		status := asString(row["status"])
+		if strings.Contains(status, "CANCELED") || strings.Contains(status, "REJECTED") || status == "FILLED" {
+			unfilledQty = 0
+		}
+		avgPrice := asInt(execution["averageFilledPrice"])
+		if avgPrice == 0 {
+			avgPrice = asInt(row["price"])
+		}
+		totalFilledAmount := asInt(execution["filledAmount"])
+		if totalFilledAmount == 0 {
+			totalFilledAmount = avgPrice * filledQty
+		}
+		orderedAt := asString(row["orderedAt"])
+		orders = append(orders, fiber.Map{
+			"order_no":            asString(row["orderId"]),
+			"stock_code":          code,
+			"stock_name":          asString(row["symbol"]),
+			"order_type":          tossSideLabel(asString(row["side"])),
+			"order_qty":           orderQty,
+			"order_price":         asInt(row["price"]),
+			"avg_price":           avgPrice,
+			"total_filled_amount": totalFilledAmount,
+			"filled_qty":          filledQty,
+			"unfilled_qty":        unfilledQty,
+			"order_date":          tossCompactDate(orderedAt),
+			"order_time":          tossCompactTime(orderedAt),
+			"cancelled":           strings.Contains(status, "CANCELED"),
+			"status":              status,
+		})
+	}
+	return orders
+}
+
+func tossKRWAmount(value any) int {
+	if object := asMap(value); object != nil {
+		if hasValue(object["krw"]) {
+			return asInt(object["krw"])
+		}
+		if hasValue(object["amount"]) {
+			return asInt(object["amount"])
+		}
+		if hasValue(object["amountAfterCost"]) {
+			return asInt(object["amountAfterCost"])
+		}
+	}
+	return asInt(value)
+}
+
+func tossSideLabel(value string) string {
+	if strings.EqualFold(value, "BUY") {
+		return "매수"
+	}
+	if strings.EqualFold(value, "SELL") {
+		return "매도"
+	}
+	return value
+}
+
+func tossCompactDate(value string) string {
+	if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+		return parsed.Format("20060102")
+	}
+	if len(value) >= 10 {
+		return strings.ReplaceAll(value[:10], "-", "")
+	}
+	return ""
+}
+
+func tossCompactTime(value string) string {
+	if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+		return parsed.Format("150405")
+	}
+	if len(value) >= 19 {
+		return strings.ReplaceAll(value[11:19], ":", "")
+	}
+	return ""
+}
+
+func tossClientOrderID(c *fiber.Ctx) string {
+	traceID := ensureMutationTraceID(c)
+	cleaned := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, traceID)
+	if len(cleaned) > 36 {
+		return cleaned[:36]
+	}
+	return cleaned
+}
+
+func looksDomesticStockCode(code string) bool {
+	if len(code) != 6 {
+		return false
+	}
+	for _, ch := range code {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// tossBroker implements AccountBroker over the existing Toss adapter funcs.
+// 토스 공식 Open API는 LIMIT/MARKET만 — 브로커 잔류 스톱·세션 라우팅 모두 미지원
+// (세션은 토스 서버가 처리). BrokerResidentStop=false → D2 소프트스톱.
+type tossBroker struct{}
+
+func (tossBroker) Name() string { return "toss" }
+
+func (tossBroker) Capabilities() BrokerCapabilities {
+	return BrokerCapabilities{Products: productCapabilities(false, true), OverseasSessionField: true, RoutingMode: "account_level", FillKind: "reconciled", Overseas: true}
+}
+
+func (tossBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {
+	if req.IsBrokerStop {
+		return brokerExecResult{}, errBrokerStopUnsupported("toss")
+	}
+	return brokerBodyResult(executeTossOrder(c, d, profile, req))
+}
+
+func (tossBroker) CancelOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (brokerExecResult, error) {
+	return brokerBodyResult(cancelTossOrder(c, d, profile, req))
+}
+
+func (tossBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
+	return tossPending(c, d, profile)
+}
+func (tossBroker) History(c *fiber.Ctx, d *Deps, profile string) error {
+	return tossOrderHistory(c, d, profile)
+}
+func (tossBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
+	return tossOrderAccount(c, d, profile)
+}
+func (tossBroker) AccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
+	return tossAccountInfo(c, d, profile)
+}
+func (tossBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
+	return tossBalance(c, d, profile)
+}
+func (tossBroker) Holdings(c *fiber.Ctx, d *Deps, profile string) error {
+	return tossHoldings(c, d, profile)
+}
+func (tossBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPrice int) error {
+	return tossBuyable(c, d, profile, code, requestPrice)
+}
+
+func (b tossBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
+	if product != OverseasStock {
+		return unsupportedProduct(c, b.Name(), product, operation)
+	}
+	return handleOverseasBrokerOrder(c, d, b, operation)
+}
+
+func (b tossBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
+	if product != OverseasStock {
+		return unsupportedProduct(c, b.Name(), product, operation)
+	}
+	return handleOverseasBrokerAccount(c, d, b, operation)
+}

@@ -1,0 +1,18 @@
+{
+  "provenance": "SYNTHETIC field-based negative fixture; N prefix is NOT verified; never activates NYS",
+  "frame": {
+    "header": {
+      "tr_cd": "NYS",
+      "tr_key": "N005930   "
+    },
+    "body": {
+      "shcode": "005930",
+      "ex_shcode": "N005930",
+      "hotime": "085201",
+      "yeprice": "100",
+      "yevolume": "0",
+      "ybidrem0": "0",
+      "yofferrem0": "0"
+    }
+  }
+}

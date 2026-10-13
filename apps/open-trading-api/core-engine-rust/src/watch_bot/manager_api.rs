@@ -1,0 +1,1788 @@
+//! N9-13 detail overlays the latest completed memory sample on the read clone.
+//! Mutating workspace state during reads was rejected because it breaks durable CAS.
+//! W-R04-c: emergency stop waits for detached publication before disabling the
+//! workspace. Never wait for its commit guard while holding the manager mutex;
+//! transient commit contention must not become a permanent unavailable gate.
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::state::EngineState;
+
+use super::api::{normalize_execution_profile, normalize_execution_provider};
+use super::*;
+
+fn screenshot_reference_allowed(reference: &str) -> bool {
+    let lower = reference.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return true;
+    }
+    if reference.starts_with(['/', '\\', '~']) || reference.contains(':') {
+        return false;
+    }
+    !reference
+        .split(['/', '\\'])
+        .any(|component| component == "." || component == "..")
+}
+
+// The server owns one account selection per provider/profile. The manager's
+// lock covers every workspace, so a second user/mode cannot bypass admission.
+fn fingerprint_peers(guard: &WatchBotState, key: &super::workspace::WorkspaceKey, job_id: &str, dry_run: bool) -> Vec<WatchBotPersistedJob> {
+    guard.workspaces.iter().filter(|(other_key, workspace)|
+        (*other_key == key || !dry_run)
+        && workspace_unavailable_reason(guard, other_key, &workspace.workspace_kind).is_none())
+        .flat_map(|(other_key, workspace)| workspace.jobs.iter().filter(move |job|
+            !(other_key == key && job.config.id == job_id)
+            && (other_key == key || !job.config.dry_run)))
+        .cloned().collect()
+}
+
+pub(super) fn revalidate_live_fingerprints(state: &EngineState, guard: &mut WatchBotState) {
+    // Recheck live accounts across workspace identities as one ordered
+    // set. Local recovery above still handles isolated dry-run accounts.
+    let mut scopes = guard.workspaces.iter().filter(|(key, workspace)|
+        workspace_unavailable_reason(guard, key, &workspace.workspace_kind).is_none())
+        .flat_map(|(key, workspace)| workspace.jobs.iter().filter(|j| !j.config.dry_run)
+            .map(move |j| (key.clone(), j.clone())))
+        .collect::<Vec<_>>();
+    scopes.sort_by(|a, b| (&a.0.user_id, &a.0.mode, &a.0.workspace_kind).cmp(&(&b.0.user_id, &b.0.mode, &b.0.workspace_kind)));
+    let mut jobs = scopes.iter().map(|(_, job)| job.clone()).collect::<Vec<_>>();
+    super::fingerprint::revalidate_restart(state, &mut jobs);
+    let mut before = HashMap::new();
+    for ((key, old), updated) in scopes.into_iter().zip(jobs) {
+        if old.config.enabled == updated.config.enabled
+            && serde_json::to_value(&old.runtime).ok() == serde_json::to_value(&updated.runtime).ok() { continue; }
+        let workspace = guard.workspaces.get_mut(&key).unwrap();
+        before.entry(key).or_insert_with(|| workspace.clone());
+        upsert_workspace_job(workspace, updated);
+    }
+    for (key, snapshot) in before {
+        let workspace = guard.workspaces.get_mut(&key).unwrap();
+        workspace.updated_at = now_rfc3339();
+        if let Err(error) = save_workspace_file_or_restore(&state.data_root, workspace, snapshot) {
+            guard.unavailable_workspaces.insert(key, format!("account fingerprint recovery save failed: {error}"));
+        }
+    }
+}
+
+impl WatchBotManager {
+    pub async fn bootstrap(&self, state: Arc<EngineState>) {
+        let loaded = load_all_workspaces(&state.data_root);
+        let mut jobs_to_start: Vec<(String, String, String, String)> = Vec::new();
+        {
+            let mut guard = self.inner.lock().await;
+            guard.unavailable_workspaces = loaded.unavailable_workspaces;
+            guard.unavailable_workspace_kinds = loaded.unavailable_workspace_kinds;
+            'workspace: for mut workspace in loaded.workspaces {
+                let key = workspace_key(
+                    &workspace.user_id,
+                    &workspace.mode,
+                    &workspace.workspace_kind,
+                );
+                if guard.workspaces.contains_key(&key) {
+                    continue;
+                }
+                if workspace_unavailable_reason(&guard, &key, &workspace.workspace_kind).is_some() {
+                    // Exact identity/alias ambiguity or an unenumerable subtree
+                    // can coexist with one known-good file. Keep that state
+                    // inspectable for emergency stop, but never mutate, save,
+                    // or start it until a clean bootstrap proves uniqueness.
+                    guard.workspaces.insert(key, workspace);
+                    continue;
+                }
+                let durable_snapshot = workspace.clone();
+                let mut workspace_jobs_to_start = Vec::new();
+                let mut workspace_dirty = migrate_legacy_job_execution_settings(&mut workspace);
+                let mut stop_intents_to_clear = Vec::new();
+                for job in &mut workspace.jobs {
+                    let stop_key = runtime_key(
+                        &workspace.user_id,
+                        &workspace.mode,
+                        &workspace.workspace_kind,
+                        &job.config.id,
+                    );
+                    match has_emergency_stop_intent(&state.data_root, &stop_key) {
+                        Ok(false) => {}
+                        Ok(true) => {
+                            stop_intents_to_clear.push(stop_key);
+                            if job.config.enabled {
+                                job.config.enabled = false;
+                                job.runtime.status = "stopped".to_string();
+                                job.runtime.last_error = Some(
+                                    "재시작 전 durable emergency stop-intent를 적용했습니다."
+                                        .to_string(),
+                                );
+                                job.runtime.recovery_note = Some(
+                                    "workspace 비활성 상태를 저장한 뒤 stop-intent를 회수합니다."
+                                        .to_string(),
+                                );
+                                workspace_dirty = true;
+                            }
+                        }
+                        Err(error) => {
+                            guard.unavailable_workspaces.insert(
+                                key.clone(),
+                                format!(
+                                    "emergency stop-intent를 판독할 수 없어 자동 기동을 차단했습니다: {error}"
+                                ),
+                            );
+                            guard.workspaces.insert(key, workspace);
+                            continue 'workspace;
+                        }
+                    }
+                }
+                for job in &mut workspace.jobs {
+                    if !job.config.dry_run {
+                        match resolve_job_money(&job.config.stocks) {
+                            Ok(money) => {
+                                if super::ownership::ensure_job_ownership(
+                                    job,
+                                    &state.data_root,
+                                    money,
+                                ) {
+                                    workspace_dirty = true;
+                                }
+                            }
+                            Err(error) => {
+                                job.config.enabled = false;
+                                job.runtime.status = "error".to_string();
+                                job.runtime.last_error =
+                                    Some(format!("ownership migration market gate: {error}"));
+                                job.runtime.recovery_note = Some(
+                                    "잡 시장을 명확히 고친 뒤 소유권 migration을 다시 실행해야 합니다."
+                                        .to_string(),
+                                );
+                                workspace_dirty = true;
+                                continue;
+                            }
+                        }
+                    }
+                    if job.config.enabled
+                        && job.config.execution_provider == "ls"
+                        && resolve_job_money(&job.config.stocks).is_ok_and(|money| !money.is_us())
+                    {
+                        if let Err(error) = super::gateway::validate_ls_venue_policy(
+                            job.config.market_session.as_deref(),
+                            &job.config.execution_policy,
+                        ) {
+                            job.config.enabled = false;
+                            job.runtime.status = "error".into();
+                            job.runtime.last_error = Some(error);
+                            job.runtime.recovery_note =
+                                Some("LS 거래소 정책을 선택한 뒤 다시 시작해 주세요".into());
+                            workspace_dirty = true;
+                            continue;
+                        }
+                    }
+                    if job.config.enabled {
+                        if let Err(error) =
+                            super::decision::validate_moving_average_periods(&state, &job.config)
+                        {
+                            job.config.enabled = false;
+                            job.runtime.status = "error".to_string();
+                            job.runtime.last_error = Some(error);
+                            workspace_dirty = true;
+                            continue;
+                        }
+                        if let Err(error) =
+                            super::decision::validate_session_activation(&state, &job.config)
+                        {
+                            job.config.enabled = false;
+                            job.runtime.status = "error".to_string();
+                            job.runtime.last_error =
+                                Some(format!("market session activation gate: {error}"));
+                            job.runtime.recovery_note = Some(
+                                "시장 세션과 세션 트리거 경계를 명시적으로 고친 뒤 다시 시작해야 합니다."
+                                    .to_string(),
+                            );
+                            workspace_dirty = true;
+                            continue;
+                        }
+                        if let Err(error) = super::decision::validate_dry_run_live_only_activation(
+                            &state,
+                            &job.config,
+                        ) {
+                            job.config.enabled = false;
+                            job.runtime.status = "error".to_string();
+                            job.runtime.last_error = Some(error);
+                            job.runtime.recovery_note = Some(
+                                "실전 전용 평가 시점을 제거하거나 라이브 잡으로 저장한 뒤 시작해야 합니다."
+                                    .to_string(),
+                            );
+                            workspace_dirty = true;
+                            continue;
+                        }
+                        if normalize_execution_provider(&job.config.execution_provider).is_empty() {
+                            job.config.enabled = false;
+                            job.runtime.status = "error".to_string();
+                            job.runtime.last_error = Some(
+                                "execution_provider가 없어 자동 복구를 거부했습니다".to_string(),
+                            );
+                            job.runtime.recovery_note = Some(
+                                "실행 브로커를 명시 선택한 뒤 다시 시작해야 합니다.".to_string(),
+                            );
+                            workspace_dirty = true;
+                            continue;
+                        }
+                        match benchmark_capability_snapshot(&state, &job.config) {
+                            Ok(resolutions) => {
+                                job.config.benchmark_resolutions = resolutions;
+                            }
+                            Err(error) => {
+                                job.runtime.status = "error".to_string();
+                                job.runtime.last_error =
+                                    Some(format!("beta/alpha capability gate: {error}"));
+                                job.runtime.recovery_note = Some(
+                                    "benchmark capability를 충족한 뒤 다시 시작해야 합니다."
+                                        .to_string(),
+                                );
+                                workspace_dirty = true;
+                                continue;
+                            }
+                        }
+                        job.runtime.status = "recovering".to_string();
+                        job.runtime.recovery_note =
+                            Some("이전 프로세스 종료 이후 작업을 복구하는 중입니다.".to_string());
+                        set_runtime_checkpoint(
+                            &mut job.runtime,
+                            "bootstrap_recovery",
+                            "이전 실행 상태를 로드하고 워치 루프를 재시작합니다.",
+                        );
+                        workspace_jobs_to_start.push((
+                            workspace.user_id.clone(),
+                            workspace.mode.clone(),
+                            workspace.workspace_kind.clone(),
+                            job.config.id.clone(),
+                        ));
+                        workspace_dirty = true;
+                    }
+                }
+                if workspace.workspace_kind == WATCH_BOT_WORKSPACE_KIND_DRY_RUN {
+                    workspace_dirty |= super::fingerprint::revalidate_restart(&state, &mut workspace.jobs);
+                }
+                workspace_jobs_to_start.retain(|(_, _, _, id)| workspace.jobs.iter().any(|j| j.config.id == *id && j.config.enabled));
+                if workspace_dirty {
+                    touch_all_workspace_jobs(&mut workspace);
+                    workspace.updated_at = now_rfc3339();
+                    if let Err(error) =
+                        save_workspace_file_with_head(&state.data_root, &mut workspace)
+                    {
+                        guard.unavailable_workspaces.insert(
+                            key.clone(),
+                            format!(
+                                "bootstrap recovery/migration 저장에 실패해 자동 기동을 차단했습니다: {error}"
+                            ),
+                        );
+                        guard.workspaces.insert(key, durable_snapshot);
+                        continue;
+                    }
+                }
+                for stop_key in stop_intents_to_clear {
+                    if let Err(error) = clear_emergency_stop_intent(&state.data_root, &stop_key) {
+                        workspace_jobs_to_start.clear();
+                        guard.unavailable_workspaces.insert(
+                            key.clone(),
+                            format!(
+                                "durable 비활성 저장 뒤 emergency stop-intent 회수에 실패했습니다: {error}"
+                            ),
+                        );
+                        break;
+                    }
+                }
+                jobs_to_start.extend(workspace_jobs_to_start);
+                guard.workspaces.insert(key, workspace);
+            }
+            revalidate_live_fingerprints(&state, &mut guard);
+            jobs_to_start.retain(|(user, mode, kind, id)| {
+                let key = workspace_key(user, mode, kind);
+                workspace_unavailable_reason(&guard, &key, kind).is_none()
+                    && guard.workspaces.get(&key).is_some_and(|w| w.jobs.iter().any(|j| j.config.id == *id && j.config.enabled))
+            });
+        }
+        for (user_id, mode, workspace_kind, job_id) in jobs_to_start {
+            let _ = self
+                .spawn_job_loop(state.clone(), &user_id, &mode, &workspace_kind, &job_id)
+                .await;
+        }
+    }
+
+    pub async fn dashboard(
+        &self,
+        state: &EngineState,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+    ) -> Result<WatchBotDashboardResponse, String> {
+        let workspace = self
+            .workspace_snapshot_checked(user_id, mode, workspace_kind)
+            .await?;
+        let mut response = build_dashboard_response(
+            user_id,
+            mode,
+            workspace_kind,
+            &workspace,
+        );
+        // SPL-S8-UI: attach the server-resolved effective policy per job.
+        for summary in &mut response.jobs {
+            if let Some(job) = workspace.jobs.iter().find(|job| job.config.id == summary.id) {
+                summary.effective_policy = Some(effective_policy_view(state, &job.config));
+            }
+        }
+        Ok(response)
+    }
+
+    pub async fn list_jobs(
+        &self,
+        state: &EngineState,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+    ) -> Result<Vec<WatchBotJobSummary>, String> {
+        Ok(self
+            .workspace_snapshot_checked(user_id, mode, workspace_kind)
+            .await?
+            .jobs
+            .iter()
+            .map(|job| WatchBotJobSummary {
+                effective_policy: Some(effective_policy_view(state, &job.config)),
+                ..job_summary(job)
+            })
+            .collect())
+    }
+
+    pub async fn get_job(
+        &self,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+    ) -> Option<WatchBotPersistedJob> {
+        self.workspace_snapshot(user_id, mode, workspace_kind)
+            .await
+            .jobs
+            .into_iter()
+            .find(|job| job.config.id == job_id)
+    }
+
+    pub async fn get_job_checked(
+        &self,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+    ) -> Result<Option<WatchBotPersistedJob>, String> {
+        Ok(self
+            .workspace_snapshot_checked(user_id, mode, workspace_kind)
+            .await?
+            .jobs
+            .into_iter()
+            .find(|job| job.config.id == job_id)
+            .map(|mut job| {
+                if let Some(metrics) =
+                    self.last_cycle_metrics(&runtime_key(user_id, mode, workspace_kind, job_id))
+                {
+                    job.runtime.last_cycle_metrics = Some(metrics);
+                }
+                if let Ok(money) = resolve_job_money(&job.config.stocks) {
+                    job.runtime.daily_buy_date = super::portfolio_risk::market_date_key(Utc::now().timestamp(), money);
+                }
+                job
+            }))
+    }
+
+    pub(super) async fn refresh_workspace_ownership_diagnostics(
+        &self,
+        state: &EngineState,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+    ) -> Result<(), String> {
+        if normalize_workspace_kind(workspace_kind) == WATCH_BOT_WORKSPACE_KIND_DRY_RUN {
+            return Ok(());
+        }
+        let snapshot = self.workspace_snapshot(user_id, mode, workspace_kind).await;
+        let execution_scopes = snapshot
+            .jobs
+            .iter()
+            .filter(|job| !job.config.dry_run)
+            .map(|job| super::ownership::OwnershipExecutionScope {
+                job_id: job.config.id.clone(),
+                provider: job.config.execution_provider.clone(),
+                profile: job.config.execution_profile.clone(),
+                account: super::fill_runtime::live_execution_account_scope(
+                    state,
+                    &job.config.execution_provider,
+                ),
+                currency: super::ownership::job_currency(job),
+            })
+            .collect::<Vec<_>>();
+        let targets = super::ownership::workspace_ownership_observation_targets(&snapshot);
+        if targets.is_empty() && execution_scopes.is_empty() {
+            return Ok(());
+        }
+        let mut observations = Vec::with_capacity(targets.len());
+        for (index, target) in targets.into_iter().enumerate() {
+            let observed_at = now_rfc3339();
+            let observation_id = format!(
+                "poll:{}:{}:{}:{}:{}:{}",
+                observed_at,
+                index,
+                target.scope.provider,
+                target.scope.profile,
+                target.scope.account,
+                target.scope.currency
+            );
+            let resolved_account =
+                super::fill_runtime::live_execution_account_scope(state, &target.scope.provider);
+            let result = if !super::ownership::scope_is_accessible(&target.scope, &resolved_account)
+            {
+                super::ownership::OwnershipObservationResult::ScopeUnavailable(
+                    "저장된 소유권 계좌 범위에 현재 자격증명으로 접근할 수 없습니다. 빈 보유로 간주하지 않으며 자동 보호 밖일 수 있습니다."
+                        .to_string(),
+                )
+            } else {
+                let holdings = if target.scope.currency == "USD" {
+                    fetch_gateway_overseas_holdings(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        mode,
+                        &target.scope.provider,
+                        &target.scope.profile,
+                        &target.stocks,
+                        WatchBotMoney::USD,
+                    )
+                    .await
+                } else {
+                    fetch_gateway_holdings(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        mode,
+                        &target.scope.provider,
+                        &target.scope.profile,
+                    )
+                    .await
+                };
+                match holdings {
+                    Ok(rows) => super::ownership::OwnershipObservationResult::Success(
+                        rows.into_iter()
+                            .fold(BTreeMap::new(), |mut quantities, row| {
+                                quantities.insert(
+                                    row.stock_code.trim().to_ascii_uppercase(),
+                                    row.quantity,
+                                );
+                                quantities
+                            }),
+                    ),
+                    Err(_) => super::ownership::OwnershipObservationResult::FetchFailed,
+                }
+            };
+            observations.push(super::ownership::OwnershipBrokerObservation {
+                scope: target.scope,
+                observation_id,
+                observed_at,
+                kind: "polling".to_string(),
+                result,
+            });
+        }
+
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let mut guard = self.inner.lock().await;
+        let workspace = available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+        let durable_snapshot = workspace.clone();
+        let mut semantic_jobs = super::ownership::apply_workspace_execution_scope_diagnostics(
+            workspace,
+            &execution_scopes,
+        );
+        let mismatch_changes =
+            super::ownership::apply_workspace_ownership_observations(workspace, &observations);
+        semantic_jobs.extend(mismatch_changes.semantic_job_ids);
+        if !semantic_jobs.is_empty() || mismatch_changes.telemetry_changed {
+            for job_id in semantic_jobs {
+                touch_workspace_job(workspace, &job_id)?;
+            }
+            workspace.updated_at = now_rfc3339();
+            save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+        }
+        Ok(())
+    }
+
+    pub async fn get_settings(
+        &self,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+    ) -> Result<WatchBotWorkspaceSettingsResponse, String> {
+        let workspace = self
+            .workspace_snapshot_checked(user_id, mode, workspace_kind)
+            .await?;
+        Ok(build_settings_response(
+            user_id,
+            mode,
+            workspace_kind,
+            workspace.settings,
+        ))
+    }
+
+    pub async fn research_outcomes(&self, run_id: &str) -> Vec<WatchBotResearchOutcome> {
+        let run_id = run_id.trim();
+        if run_id.is_empty() {
+            return Vec::new();
+        }
+        let guard = self.inner.lock().await;
+        let mut rows = guard
+            .workspaces
+            .values()
+            .flat_map(|workspace| &workspace.jobs)
+            .flat_map(|job| &job.research_outcomes)
+            .filter(|row| row.research_run_id == run_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        rows.sort_by(|left, right| {
+            left.closed_at
+                .cmp(&right.closed_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        rows
+    }
+
+    pub async fn get_stock_detail(
+        &self,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        stock_code: &str,
+    ) -> Result<Option<WatchBotStockDetailResponse>, String> {
+        let workspace = self
+            .workspace_snapshot_checked(user_id, mode, workspace_kind)
+            .await?;
+        let job = workspace
+            .jobs
+            .into_iter()
+            .find(|job| job.config.id == job_id);
+        Ok(job.and_then(|job| {
+            build_stock_detail_response(user_id, mode, workspace_kind, job, stock_code)
+        }))
+    }
+
+    pub async fn decide_approval_candidate(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        candidate_id: &str,
+        decision: &str,
+        quantity: Option<u64>,
+        note: Option<String>,
+    ) -> Result<WatchBotApprovalCandidate, String> {
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let mut guard = self.inner.lock().await;
+        let workspace = available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+        let durable_snapshot = workspace.clone();
+        let job = workspace
+            .jobs
+            .iter_mut()
+            .find(|job| job.config.id == job_id)
+            .ok_or_else(|| format!("job not found: {job_id}"))?;
+        let decided = super::approval::decide_candidate(
+            &mut job.approval_candidates,
+            candidate_id,
+            decision,
+            quantity,
+            note,
+        )?;
+        touch_workspace_job(workspace, job_id)?;
+        workspace.updated_at = now_rfc3339();
+        save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+        Ok(decided)
+    }
+
+    pub async fn admit_legacy_approval_policy(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        approval_mode: &str,
+    ) -> Result<WatchBotJobSummary, String> {
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let mut guard = self.inner.lock().await;
+        let workspace = available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+        let durable_snapshot = workspace.clone();
+        let job = workspace
+            .jobs
+            .iter_mut()
+            .find(|job| job.config.id == job_id)
+            .ok_or_else(|| format!("job not found: {job_id}"))?;
+        super::approval::admit_legacy_policy(job, approval_mode)?;
+        push_event(
+            &mut job.events,
+            new_event(
+                "approval_policy",
+                "warning",
+                None,
+                None,
+                format!(
+                    "운영자가 레거시 실주문 잡 승인 정책을 {} 모드로 확정했습니다.",
+                    job.config.approval_mode
+                ),
+                false,
+                None,
+            ),
+        );
+        let summary = job_summary(job);
+        touch_workspace_job(workspace, job_id)?;
+        workspace.updated_at = now_rfc3339();
+        save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+        Ok(summary)
+    }
+
+    pub async fn admit_legacy_ownership(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        stock_code: &str,
+        decision: &str,
+        quantity: Option<u64>,
+        avg_entry_price: Option<f64>,
+        confirm_scope: bool,
+        requested_provider: Option<&str>,
+        requested_profile: Option<&str>,
+    ) -> Result<WatchBotOwnershipLedger, String> {
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let mut guard = self.inner.lock().await;
+        let workspace = available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+        let durable_snapshot = workspace.clone();
+        let job = workspace
+            .jobs
+            .iter_mut()
+            .find(|job| job.config.id == job_id)
+            .ok_or_else(|| format!("job not found: {job_id}"))?;
+        let money = resolve_job_money(&job.config.stocks)?;
+        let not_owned = matches!(
+            decision.trim().to_ascii_lowercase().as_str(),
+            "not_owned" | "not-owned"
+        );
+        let configured_provider = normalize_execution_provider(&job.config.execution_provider);
+        let requested_provider = requested_provider.map(normalize_execution_provider);
+        if requested_provider.as_ref().is_some_and(String::is_empty) {
+            return Err(
+                "execution_provider는 kis/kiwoom/ls/toss 중 하나를 명시해야 합니다".to_string(),
+            );
+        }
+        if !configured_provider.is_empty()
+            && requested_provider
+                .as_deref()
+                .is_some_and(|requested| requested != configured_provider)
+        {
+            return Err(
+                "소유권 확인 provider는 서버에 저장된 job execution provider와 같아야 합니다."
+                    .to_string(),
+            );
+        }
+        let provider = if configured_provider.is_empty() {
+            requested_provider.unwrap_or_default()
+        } else {
+            configured_provider
+        };
+        if provider.is_empty() && !not_owned {
+            return Err(
+                "owned 확인에는 서버가 접근할 execution_provider를 명시해야 합니다.".to_string(),
+            );
+        }
+        let profile = normalize_execution_profile(&job.config.execution_profile);
+        if let Some(requested) = requested_profile {
+            if !matches!(
+                requested.trim().to_ascii_lowercase().as_str(),
+                "prod" | "paper" | "vps"
+            ) || normalize_execution_profile(requested) != profile
+            {
+                return Err(
+                    "소유권 확인 profile은 서버에 저장된 job execution profile과 같아야 합니다."
+                        .to_string(),
+                );
+            }
+        }
+        let account = super::fill_runtime::live_execution_account_scope(&state, &provider);
+        let changed = super::ownership::admit_ownership_symbol(
+            job,
+            &state.data_root,
+            money,
+            stock_code,
+            decision,
+            quantity,
+            avg_entry_price,
+            &provider,
+            &profile,
+            &account,
+            confirm_scope,
+        )?;
+        if changed {
+            push_event(
+                &mut job.events,
+                new_event(
+                    "ownership",
+                    "warning",
+                    Some(stock_code),
+                    None,
+                    format!(
+                        "운영자가 작업 소유권을 {}로 확정했습니다({} / {}). 남은 승인 대상 {}개",
+                        decision,
+                        provider,
+                        profile,
+                        job.ownership.ambiguous_symbols.len()
+                    ),
+                    false,
+                    None,
+                ),
+            );
+        }
+        let result = job.ownership.clone();
+        if changed {
+            touch_workspace_job(workspace, job_id)?;
+            workspace.updated_at = now_rfc3339();
+            save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+        }
+        Ok(result)
+    }
+
+    pub async fn upsert_journal_entry(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        request: JournalUpsertRequest,
+    ) -> Result<WatchBotJournalEntry, String> {
+        fn bounded(value: String, label: &str, maximum: usize) -> Result<String, String> {
+            let value = value.trim().to_string();
+            if value.len() > maximum {
+                return Err(format!("{label} is longer than {maximum} bytes"));
+            }
+            Ok(value)
+        }
+        fn bounded_list(
+            values: Vec<String>,
+            label: &str,
+            maximum_items: usize,
+            maximum_bytes: usize,
+        ) -> Result<Vec<String>, String> {
+            if values.len() > maximum_items {
+                return Err(format!("{label} has more than {maximum_items} items"));
+            }
+            values
+                .into_iter()
+                .map(|value| bounded(value, label, maximum_bytes))
+                .filter(|value| value.as_ref().map(|text| !text.is_empty()).unwrap_or(true))
+                .collect()
+        }
+
+        let stock_code = bounded(request.stock_code, "stock_code", 32)?;
+        if stock_code.is_empty() {
+            return Err("stock_code is required".to_string());
+        }
+        let thesis = bounded(request.thesis, "thesis", 10_000)?;
+        let postmortem = bounded(request.postmortem, "postmortem", 10_000)?;
+        let evidence = bounded_list(request.evidence, "evidence", 32, 2_048)?;
+        let compared_strategy_ids = bounded_list(
+            request.compared_strategy_ids,
+            "compared_strategy_ids",
+            16,
+            128,
+        )?;
+        let screenshot_refs = bounded_list(request.screenshot_refs, "screenshot_refs", 16, 2_048)?;
+        if screenshot_refs
+            .iter()
+            .any(|reference| !screenshot_reference_allowed(reference))
+        {
+            return Err(
+                "screenshot_refs accepts only repository-relative paths or http(s) URLs"
+                    .to_string(),
+            );
+        }
+        if thesis.is_empty()
+            && postmortem.is_empty()
+            && evidence.is_empty()
+            && screenshot_refs.is_empty()
+        {
+            return Err(
+                "journal entry requires thesis, evidence, screenshot reference, or postmortem"
+                    .to_string(),
+            );
+        }
+
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let mut guard = self.inner.lock().await;
+        let workspace = available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+        let durable_snapshot = workspace.clone();
+        let job = workspace
+            .jobs
+            .iter_mut()
+            .find(|job| job.config.id == job_id)
+            .ok_or_else(|| format!("job not found: {job_id}"))?;
+        if !job
+            .stocks
+            .iter()
+            .any(|stock| stock.code.eq_ignore_ascii_case(&stock_code))
+        {
+            return Err(format!("stock not found: {job_id}/{stock_code}"));
+        }
+        let requested_strategy = request.strategy_id.trim();
+        if !requested_strategy.is_empty()
+            && !requested_strategy.eq_ignore_ascii_case(&job.config.strategy_id)
+        {
+            return Err("journal strategy_id does not match the owning job".to_string());
+        }
+        let now = now_rfc3339();
+        let requested_id = request.id.trim();
+        let entry = if requested_id.is_empty() {
+            WatchBotJournalEntry {
+                id: format!(
+                    "journal-{}-{}",
+                    stock_code.to_ascii_uppercase(),
+                    chrono::Utc::now().timestamp_micros()
+                ),
+                stock_code: stock_code.to_ascii_uppercase(),
+                strategy_id: job.config.strategy_id.clone(),
+                compared_strategy_ids,
+                thesis,
+                evidence,
+                screenshot_refs,
+                postmortem,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            }
+        } else {
+            let existing = job
+                .journal_entries
+                .iter()
+                .find(|entry| entry.id == requested_id)
+                .ok_or_else(|| format!("journal entry not found: {requested_id}"))?;
+            if !existing.stock_code.eq_ignore_ascii_case(&stock_code) {
+                return Err("journal entry belongs to a different stock".to_string());
+            }
+            WatchBotJournalEntry {
+                id: existing.id.clone(),
+                stock_code: existing.stock_code.clone(),
+                strategy_id: existing.strategy_id.clone(),
+                compared_strategy_ids,
+                thesis,
+                evidence,
+                screenshot_refs,
+                postmortem,
+                created_at: existing.created_at.clone(),
+                updated_at: now.clone(),
+            }
+        };
+        if let Some(existing) = job
+            .journal_entries
+            .iter_mut()
+            .find(|existing| existing.id == entry.id)
+        {
+            *existing = entry.clone();
+        } else {
+            job.journal_entries.push(entry.clone());
+        }
+        touch_workspace_job(workspace, job_id)?;
+        workspace.updated_at = now;
+        save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+        Ok(entry)
+    }
+
+    pub async fn upsert_job(
+        &self,
+        state: Arc<EngineState>,
+        mut request: UpsertWatchBotJobRequest,
+    ) -> Result<WatchBotPersistedJob, String> {
+        let user_id = sanitize_user_id(&request.user_id);
+        let mode = normalize_mode_str(&request.mode);
+        let workspace_kind = normalize_workspace_kind(&request.workspace_kind);
+        if user_id.is_empty() {
+            return Err("user_id is required".to_string());
+        }
+        normalize_upsert_request(&mut request, &mode, &workspace_kind)?;
+
+        let now = now_rfc3339();
+        let key = workspace_key(&user_id, &mode, &workspace_kind);
+        let persisted = {
+            let mut guard = self.inner.lock().await;
+            let peers = fingerprint_peers(&guard, &key, &request.id, request.dry_run);
+            let workspace =
+                available_workspace_mut(&mut guard, &key, &user_id, &mode, &workspace_kind)?;
+            let durable_snapshot = workspace.clone();
+
+            let existing = workspace
+                .jobs
+                .iter()
+                .find(|job| !request.id.is_empty() && job.config.id == request.id)
+                .cloned();
+            let was_enabled = existing
+                .as_ref()
+                .is_some_and(|current| current.config.enabled);
+            if let Some(current) = existing.as_ref() {
+                let account = super::fill_runtime::live_execution_account_scope(
+                    &state,
+                    &request.execution_provider,
+                );
+                let money = resolve_job_money(&request.stocks)?;
+                super::ownership::validate_execution_scope_change(
+                    current,
+                    &request.execution_provider,
+                    &request.execution_profile,
+                    &account,
+                    money.currency,
+                )?;
+                super::ownership::validate_stock_removal(current, &request.stocks)?;
+            }
+            let mut existing = build_upserted_job(existing, request, &now);
+            super::decision::validate_moving_average_periods(&state, &existing.config)?;
+            super::market::validate_config_market_session(&existing.config)?;
+            existing.runtime.max_daily_buys_per_symbol = super::protect_ledger::settings(&resolve_job_runtime(&state, &existing.config)?).1;
+            super::fingerprint::validate_duplicate(&state, &existing, &peers)?;
+            if existing.config.enabled {
+                super::fingerprint::validate_combination(&state, &existing.config)?;
+                super::decision::validate_session_activation(&state, &existing.config)?;
+                super::decision::validate_dry_run_live_only_activation(&state, &existing.config)?;
+                super::fill_runtime::validate_fill_entrypoint_startability(&state, &existing)?;
+                existing.config.benchmark_resolutions =
+                    benchmark_capability_snapshot(&state, &existing.config)?;
+            } else {
+                existing.config.benchmark_resolutions.clear();
+            }
+            if existing.config.enabled && !was_enabled {
+                super::observation::explicit_start(
+                    &mut existing,
+                    false,
+                    chrono::Utc::now().timestamp_millis(),
+                )?;
+            } else {
+                super::observation::refresh_requirements(&mut existing)?;
+            }
+
+            existing.runtime.buy_halt = None;
+            workspace.user_id = user_id.clone();
+            workspace.mode = mode.clone();
+            workspace.workspace_kind = workspace_kind.clone();
+            workspace.updated_at = now.clone();
+            let revision = upsert_workspace_job(workspace, existing.clone());
+            existing.runtime.state_revision = revision;
+            save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+            existing
+        };
+
+        if persisted.config.enabled {
+            self.spawn_job_loop(
+                state.clone(),
+                &user_id,
+                &mode,
+                &workspace_kind,
+                &persisted.config.id,
+            )
+            .await?;
+            // 즉시 재판단: dry-run 잡은 진입 제한(금액/총자산%/개수) 같은 설정이 바뀌면
+            // 다음 cycle을 기다리지 않고 곧바로 한 번 재평가해 새 값을 바로 반영한다.
+            // (live 잡은 의도치 않은 주문을 피해 기존 주기 / run-now 확인 흐름을 유지.)
+            if persisted.config.dry_run {
+                let _ = self
+                    .evaluate_job_once(
+                        state,
+                        &user_id,
+                        &mode,
+                        &workspace_kind,
+                        &persisted.config.id,
+                    )
+                    .await;
+            }
+        } else {
+            self.stop_job_with_state(
+                state,
+                &user_id,
+                &mode,
+                &workspace_kind,
+                &persisted.config.id,
+            )
+            .await?;
+        }
+        Ok(persisted)
+    }
+
+    pub async fn delete_job(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+    ) -> Result<(), String> {
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let should_restart_on_failure = {
+            let guard = self.inner.lock().await;
+            if let Some(reason) = workspace_unavailable_reason(&guard, &key, workspace_kind) {
+                return Err(format!("workspace unavailable: {reason}"));
+            }
+            let workspace = guard
+                .workspaces
+                .get(&key)
+                .ok_or_else(|| format!("job not found: {job_id}"))?;
+            let job = workspace
+                .jobs
+                .iter()
+                .find(|job| job.config.id == job_id)
+                .ok_or_else(|| format!("job not found: {job_id}"))?;
+            // Phase 1 is side-effect free. A rejected delete leaves both the
+            // durable runtime state and its task untouched.
+            super::ownership::validate_job_deletion(job)?;
+            job.config.enabled
+        };
+
+        let task_key = runtime_key(user_id, mode, workspace_kind, job_id);
+        if let Some(handle) = self.tasks.lock().await.remove(&task_key) {
+            handle.abort();
+            let _ = handle.await;
+        }
+        self.event_senders.lock().await.remove(&task_key);
+
+        let delete_result = {
+            let mut guard = self.inner.lock().await;
+            let workspace =
+                available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+            let durable_snapshot = workspace.clone();
+            // Phase 2 closes the race with the stopped task and re-runs the
+            // ownership gate immediately before the durable tombstone/delete.
+            delete_job_from_workspace(workspace, job_id).and_then(|_| {
+                save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)
+            })
+        };
+        if let Err(error) = delete_result {
+            if should_restart_on_failure {
+                self.spawn_job_loop(state, user_id, mode, workspace_kind, job_id)
+                    .await?;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub async fn start_job(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        live_confirmed: bool,
+        execution_provider: &str,
+        execution_profile: &str,
+    ) -> Result<WatchBotPersistedJob, String> {
+        if normalize_execution_provider(execution_provider).is_empty() {
+            return Err(
+                "execution_provider는 kis/kiwoom/ls/toss 중 하나를 명시해야 합니다".to_string(),
+            );
+        }
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let job_to_return = {
+            let mut guard = self.inner.lock().await;
+            let dry_run = workspace_kind == WATCH_BOT_WORKSPACE_KIND_DRY_RUN;
+            let peers = fingerprint_peers(&guard, &key, job_id, dry_run);
+            let workspace =
+                available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+            let durable_snapshot = workspace.clone();
+            let mut staged = workspace.clone();
+            let current = staged.jobs.iter().find(|job| job.config.id == job_id)
+                .ok_or_else(|| format!("job not found: {job_id}"))?;
+            let account = super::fill_runtime::live_execution_account_scope(&state, execution_provider);
+            let money = resolve_job_money(&current.config.stocks)?;
+            apply_job_execution_selection(&mut staged, job_id, execution_provider, execution_profile, &account, money.currency)?;
+            let candidate = staged.jobs.iter().find(|job| job.config.id == job_id).unwrap().clone();
+            super::fingerprint::validate_combination(&state, &candidate.config)?;
+            super::fingerprint::validate_duplicate(&state, &candidate, &peers)?;
+            super::decision::validate_moving_average_periods(&state, &candidate.config)?;
+            super::decision::validate_session_activation(&state, &candidate.config)?;
+            super::decision::validate_dry_run_live_only_activation(&state, &candidate.config)?;
+            super::fill_runtime::validate_fill_entrypoint_startability(&state, &candidate)?;
+            let benchmark_resolutions = benchmark_capability_snapshot(&state, &candidate.config)?;
+            let job = staged.jobs.iter_mut().find(|job| job.config.id == job_id).unwrap();
+            job.config.benchmark_resolutions = benchmark_resolutions;
+            job.runtime.max_daily_buys_per_symbol = super::protect_ledger::settings(&resolve_job_runtime(&state, &job.config)?).1;
+            job.runtime.buy_halt = None;
+            let snapshot = start_job_in_workspace(&mut staged, mode, job_id, live_confirmed)?;
+            *workspace = staged;
+            save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+            snapshot
+        };
+        let task_key = runtime_key(user_id, mode, workspace_kind, job_id);
+        if let Err(error) = clear_emergency_stop_intent(&state.data_root, &task_key) {
+            self.inner.lock().await.unavailable_workspaces.insert(
+                key,
+                format!(
+                    "잡 시작 상태는 저장했지만 emergency stop-intent를 회수하지 못해 기동을 차단했습니다: {error}"
+                ),
+            );
+            return Err(format!(
+                "잡 시작 상태는 저장했지만 durable stop gate 회수에 실패해 task를 기동하지 않았습니다: {error}"
+            ));
+        }
+        self.spawn_job_loop(state, user_id, mode, workspace_kind, job_id)
+            .await?;
+        Ok(job_to_return)
+    }
+
+    pub async fn stop_job_with_state(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+    ) -> Result<WatchBotPersistedJob, String> {
+        self.stop_job_task_first(&state.data_root, user_id, mode, workspace_kind, job_id)
+            .await
+    }
+
+    pub(super) async fn stop_job_task_first(
+        &self,
+        data_root: &str,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+    ) -> Result<WatchBotPersistedJob, String> {
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let task_key = runtime_key(user_id, mode, workspace_kind, job_id);
+
+        let missing_reason = {
+            let guard = self.inner.lock().await;
+            match guard.workspaces.get(&key) {
+                Some(workspace) if workspace.jobs.iter().any(|job| job.config.id == job_id) => None,
+                Some(_) => Some(format!("job not found before task stop: {job_id}")),
+                None => Some(
+                    if let Some(reason) = workspace_unavailable_reason(&guard, &key, workspace_kind)
+                    {
+                        format!("workspace가 불가용해 잡 존재를 확인하지 못했습니다: {reason}")
+                    } else {
+                        format!("job not found before task stop: {job_id}")
+                    },
+                ),
+            }
+        };
+        if let Some(reason) = missing_reason {
+            return Err(reason);
+        }
+
+        // Persist the operator's exact stop intent before changing the live
+        // task. If the process dies after this fsync, bootstrap blocks the job
+        // even while the workspace still says enabled=true.
+        let stop_intent_result = save_emergency_stop_intent(data_root, &task_key);
+        if let Some(handle) = self.tasks.lock().await.remove(&task_key) {
+            handle.abort();
+            let _ = handle.await;
+        }
+        self.event_senders.lock().await.remove(&task_key);
+
+        // The aborted caller may have detached a durable save/publication.
+        // Wait outside the manager mutex, then read the newly published state.
+        let lock_identity = empty_workspace(user_id, mode, workspace_kind);
+        let _commit = acquire_workspace_commit(data_root, &lock_identity).await;
+        let durable_result = {
+            let mut guard = self.inner.lock().await;
+            let unavailable =
+                workspace_unavailable_reason(&guard, &key, workspace_kind).map(str::to_string);
+            match guard.workspaces.get_mut(&key) {
+                Some(workspace) => {
+                    let durable_snapshot = workspace.clone();
+                    stop_job_in_workspace(workspace, job_id).and_then(|snapshot| {
+                        save_workspace_file_or_restore_locked(
+                            data_root,
+                            workspace,
+                            durable_snapshot,
+                        )
+                        .map(|()| snapshot)
+                    })
+                }
+                None => Err(if let Some(reason) = unavailable.as_deref() {
+                    format!("workspace가 불가용해 비활성 상태를 저장하지 못했습니다: {reason}")
+                } else {
+                    format!("job not found after task stop: {job_id}")
+                }),
+            }
+        };
+        match durable_result {
+            Ok(snapshot) => {
+                // The disabled workspace is now authoritative. Clear whether
+                // the marker write reported success or failed after rename;
+                // NotFound is an idempotent success. If marker creation itself
+                // failed, a best-effort clear cannot weaken the durable
+                // disabled workspace and must not turn the completed stop into
+                // an error merely because the marker path is unavailable.
+                let clear_result = clear_emergency_stop_intent(data_root, &task_key);
+                if stop_intent_result.is_ok() {
+                    if let Err(error) = clear_result {
+                        self.inner.lock().await.unavailable_workspaces.insert(
+                            key,
+                            format!(
+                                "durable 비활성 저장 뒤 emergency stop-intent 회수에 실패했습니다: {error}"
+                            ),
+                        );
+                        return Err(format!(
+                            "실행 task 중지와 비활성 저장은 완료했지만 durable stop gate 회수에 실패했습니다: {error}"
+                        ));
+                    }
+                }
+                Ok(snapshot)
+            }
+            Err(workspace_error) => {
+                let reason = match &stop_intent_result {
+                    Ok(()) => format!(
+                        "workspace 비활성 저장 실패 전에 durable emergency stop-intent를 기록했습니다: {workspace_error}"
+                    ),
+                    Err(stop_intent_error) => format!(
+                        "치명적 stop durability failure (unready): workspace={workspace_error}; stop-intent={stop_intent_error}"
+                    ),
+                };
+                self.inner
+                    .lock()
+                    .await
+                    .unavailable_workspaces
+                    .insert(key, reason.clone());
+                match stop_intent_result {
+                    Ok(()) => Err(format!(
+                        "실행 task 중지는 완료했고 재시작 차단 stop-intent를 저장했지만 workspace 비활성 저장은 실패했습니다: {workspace_error}"
+                    )),
+                    Err(stop_intent_error) => Err(format!(
+                        "실행 task 중지는 유지하지만 workspace와 stop-intent durable 쓰기가 모두 실패해 watch-bot workspace를 unready로 차단했습니다: workspace={workspace_error}; stop-intent={stop_intent_error}"
+                    )),
+                }
+            }
+        }
+    }
+
+    pub async fn run_job_now(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        live_confirmed: bool,
+        execution_provider: &str,
+        execution_profile: &str,
+    ) -> Result<WatchBotPersistedJob, String> {
+        if normalize_execution_provider(execution_provider).is_empty() {
+            return Err(
+                "execution_provider는 kis/kiwoom/ls/toss 중 하나를 명시해야 합니다".to_string(),
+            );
+        }
+        let snapshot = self
+            .get_job(user_id, mode, workspace_kind, job_id)
+            .await
+            .ok_or_else(|| format!("job not found: {job_id}"))?;
+        super::decision::validate_moving_average_periods(&state, &snapshot.config)?;
+        super::decision::validate_session_activation(&state, &snapshot.config)?;
+        super::decision::validate_dry_run_live_only_activation(&state, &snapshot.config)?;
+        super::fill_runtime::validate_fill_entrypoint_startability(&state, &snapshot)?;
+        let benchmark_resolutions = benchmark_capability_snapshot(&state, &snapshot.config)?;
+        if normalize_mode_str(mode) == "prod" && !snapshot.config.dry_run && !live_confirmed {
+            return Err(
+                "실전 자동매매 즉시 실행에는 live_confirmed=true 확인이 필요합니다".to_string(),
+            );
+        }
+        let key = workspace_key(user_id, mode, workspace_kind);
+        {
+            let mut guard = self.inner.lock().await;
+            let workspace =
+                available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+            let durable_snapshot = workspace.clone();
+            let account =
+                super::fill_runtime::live_execution_account_scope(&state, execution_provider);
+            let money = resolve_job_money(&snapshot.config.stocks)?;
+            let execution_selection_changed = apply_job_execution_selection(
+                workspace,
+                job_id,
+                execution_provider,
+                execution_profile,
+                &account,
+                money.currency,
+            )?;
+            if let Some(job) = workspace
+                .jobs
+                .iter_mut()
+                .find(|job| job.config.id == job_id)
+            {
+                job.config.benchmark_resolutions = benchmark_resolutions;
+            }
+            if prepare_job_run_now(workspace, job_id) || execution_selection_changed {
+                workspace.updated_at = now_rfc3339();
+                save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+            }
+        }
+        self.evaluate_job_once(state, user_id, mode, workspace_kind, job_id)
+            .await?;
+        self.get_job(user_id, mode, workspace_kind, job_id)
+            .await
+            .ok_or_else(|| format!("job not found: {job_id}"))
+    }
+
+    pub async fn set_kill_switch(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        enabled: bool,
+    ) -> Result<WatchBotWorkspaceFile, String> {
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let mut guard = self.inner.lock().await;
+        let workspace = available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;
+        let durable_snapshot = workspace.clone();
+        let snapshot = apply_kill_switch(workspace, enabled);
+        save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+        Ok(snapshot)
+    }
+
+    pub async fn update_settings(
+        &self,
+        state: Arc<EngineState>,
+        request: WorkspaceSettingsRequest,
+    ) -> Result<WatchBotWorkspaceSettingsResponse, String> {
+        let user_id = sanitize_user_id(&request.user_id);
+        let mode = normalize_mode_str(&request.mode);
+        let workspace_kind = normalize_workspace_kind(&request.workspace_kind);
+        let key = workspace_key(&user_id, &mode, &workspace_kind);
+        let mut guard = self.inner.lock().await;
+        let workspace =
+            available_workspace_mut(&mut guard, &key, &user_id, &mode, &workspace_kind)?;
+        let durable_snapshot = workspace.clone();
+        apply_workspace_settings_request(workspace, &request);
+        save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
+        Ok(build_settings_response(
+            &user_id,
+            &mode,
+            &workspace_kind,
+            workspace.settings.clone(),
+        ))
+    }
+
+    pub(super) async fn workspace_snapshot(
+        &self,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+    ) -> WatchBotWorkspaceFile {
+        self.inner
+            .lock()
+            .await
+            .workspaces
+            .get(&workspace_key(user_id, mode, workspace_kind))
+            .cloned()
+            .unwrap_or_else(|| empty_workspace(user_id, mode, workspace_kind))
+    }
+
+    async fn workspace_snapshot_checked(
+        &self,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+    ) -> Result<WatchBotWorkspaceFile, String> {
+        let key = workspace_key(user_id, mode, workspace_kind);
+        let guard = self.inner.lock().await;
+        if let Some(reason) = workspace_unavailable_reason(&guard, &key, workspace_kind) {
+            return Err(format!("workspace unavailable: {reason}"));
+        }
+        Ok(guard
+            .workspaces
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| empty_workspace(user_id, mode, workspace_kind)))
+    }
+
+    async fn spawn_job_loop(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+    ) -> Result<(), String> {
+        let key = runtime_key(user_id, mode, workspace_kind, job_id);
+        let mut tasks = self.tasks.lock().await;
+        if tasks.contains_key(&key) {
+            return Ok(());
+        }
+        let manager = self.clone();
+        let user_id = user_id.to_string();
+        let mode = normalize_mode_str(mode);
+        let workspace_kind = normalize_workspace_kind(workspace_kind);
+        let job_id = job_id.to_string();
+        let handle = tokio::spawn(async move {
+            manager
+                .run_job_loop(state, user_id, mode, workspace_kind, job_id)
+                .await;
+        });
+        tasks.insert(key, handle);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod journal_reference_tests {
+    use super::screenshot_reference_allowed;
+
+    #[test]
+    fn screenshot_references_are_http_or_repository_relative_only() {
+        for allowed in [
+            "docs/evidence/chart.png",
+            "artifacts/run-1/screen.webp",
+            "https://example.com/chart.png",
+            "http://127.0.0.1/evidence.png",
+        ] {
+            assert!(screenshot_reference_allowed(allowed), "{allowed}");
+        }
+        for rejected in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "/etc/passwd",
+            "../outside.png",
+            "docs/../../outside.png",
+            r"..\outside.png",
+            "~/private.png",
+            "C:\\private.png",
+        ] {
+            assert!(!screenshot_reference_allowed(rejected), "{rejected}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod runtime_safety_tests {
+    use super::*;
+
+    fn isolated_path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "mytradingdesk-{label}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ))
+    }
+
+    fn enabled_job(job_id: &str) -> WatchBotPersistedJob {
+        let mut job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
+            "currency": "KRW",
+            "money_scale": 1,
+            "config": {
+                "id": job_id,
+                "name": "runtime safety",
+                "strategy_name": "strategy",
+                "dry_run": false,
+                "execution_provider": "kis",
+                "execution_profile": "prod"
+            }
+        }))
+        .expect("minimal persisted job");
+        job.config.enabled = true;
+        job.runtime.status = "running".to_string();
+        job
+    }
+
+    #[tokio::test]
+    async fn kind_unavailable_bootstrap_keeps_known_state_but_starts_no_jobs() {
+        let root = isolated_path("kind-bootstrap-gate");
+        let mut workspace =
+            empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+        workspace.jobs.push(enabled_job("blocked-bootstrap"));
+        save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
+        let base = root.join("auto-trading").join("watch-jobs-live-order");
+        std::fs::write(base.join("unenumerable-entry"), b"not a directory").unwrap();
+
+        let mut engine = EngineState::default();
+        engine.data_root = root.to_string_lossy().into_owned();
+        let manager = engine.watch_bot.clone();
+        manager.bootstrap(Arc::new(engine)).await;
+
+        assert!(manager.tasks.lock().await.is_empty());
+        let guard = manager.inner.lock().await;
+        assert!(guard
+            .unavailable_workspace_kinds
+            .contains_key(WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER));
+        let loaded = guard
+            .workspaces
+            .get(&workspace_key(
+                "operator",
+                "prod",
+                WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+            ))
+            .expect("known-good workspace remains available for emergency stop");
+        assert!(loaded.jobs[0].config.enabled);
+        assert_eq!(loaded.jobs[0].runtime.status, "running");
+        drop(guard);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_alias_ambiguity_starts_no_jobs_and_selects_no_ledger() {
+        let root = isolated_path("exact-alias-bootstrap-gate");
+        let user_id = "a@b.com";
+        let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+        let mut workspace = empty_workspace(user_id, "prod", kind);
+        workspace.jobs.push(enabled_job("blocked-exact-bootstrap"));
+        save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
+        let legacy = root
+            .join("auto-trading")
+            .join("watch-jobs-live-order")
+            .join("a_b_com");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join("prod.json"),
+            serde_json::to_vec_pretty(&workspace).unwrap(),
+        )
+        .unwrap();
+
+        let mut engine = EngineState::default();
+        engine.data_root = root.to_string_lossy().into_owned();
+        let manager = engine.watch_bot.clone();
+        manager.bootstrap(Arc::new(engine)).await;
+
+        assert!(manager.tasks.lock().await.is_empty());
+        let guard = manager.inner.lock().await;
+        let key = workspace_key(user_id, "prod", kind);
+        assert!(guard.unavailable_workspaces.contains_key(&key));
+        assert!(!guard.workspaces.contains_key(&key));
+        drop(guard);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_persists_disabled_state_and_clears_intent() {
+        let root = isolated_path("emergency-stop");
+        let manager = WatchBotManager::default();
+        let user_id = "operator";
+        let mode = "prod";
+        let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+        let job_id = "emergency-stop-job";
+        let mut workspace = empty_workspace(user_id, mode, kind);
+        workspace.jobs.push(enabled_job(job_id));
+        {
+            let mut guard = manager.inner.lock().await;
+            guard
+                .workspaces
+                .insert(workspace_key(user_id, mode, kind), workspace);
+            guard.unavailable_workspace_kinds.insert(
+                kind.to_string(),
+                "synthetic enumeration failure".to_string(),
+            );
+        }
+        let task_key = runtime_key(user_id, mode, kind, job_id);
+        manager.tasks.lock().await.insert(
+            task_key.clone(),
+            tokio::spawn(async { std::future::pending::<()>().await }),
+        );
+
+        let stopped = manager
+            .stop_job_task_first(root.to_str().unwrap(), user_id, mode, kind, job_id)
+            .await
+            .unwrap();
+        assert!(!stopped.config.enabled);
+        assert_eq!(stopped.runtime.status, "stopped");
+        assert!(!manager.tasks.lock().await.contains_key(&task_key));
+        let reloaded = load_all_workspaces(root.to_str().unwrap());
+        assert_eq!(reloaded.workspaces.len(), 1);
+        assert!(!reloaded.workspaces[0].jobs[0].config.enabled);
+        assert!(!has_emergency_stop_intent(root.to_str().unwrap(), &task_key).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_rejects_unknown_job_before_marker_or_task_change() {
+        let root = isolated_path("emergency-stop-unknown-job");
+        let manager = WatchBotManager::default();
+        let user_id = "operator";
+        let mode = "prod";
+        let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+        let job_id = "missing-job";
+        let mut workspace = empty_workspace(user_id, mode, kind);
+        workspace.jobs.push(enabled_job("known-job"));
+        manager
+            .inner
+            .lock()
+            .await
+            .workspaces
+            .insert(workspace_key(user_id, mode, kind), workspace);
+        let task_key = runtime_key(user_id, mode, kind, job_id);
+        manager.tasks.lock().await.insert(
+            task_key.clone(),
+            tokio::spawn(async { std::future::pending::<()>().await }),
+        );
+
+        let error = manager
+            .stop_job_task_first(root.to_str().unwrap(), user_id, mode, kind, job_id)
+            .await
+            .unwrap_err();
+        assert!(error.contains("job not found before task stop"));
+        assert!(manager.tasks.lock().await.contains_key(&task_key));
+        assert!(!has_emergency_stop_intent(root.to_str().unwrap(), &task_key).unwrap());
+
+        let handle = manager.tasks.lock().await.remove(&task_key).unwrap();
+        handle.abort();
+        std::fs::remove_dir_all(root).unwrap_or(());
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_continues_when_marker_fails_but_workspace_saves() {
+        let root = isolated_path("emergency-stop-marker-failure");
+        let root_text = root.to_string_lossy().to_string();
+        let manager = WatchBotManager::default();
+        let user_id = "operator";
+        let mode = "prod";
+        let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+        let job_id = "marker-failure-stop";
+        let mut workspace = empty_workspace(user_id, mode, kind);
+        workspace.jobs.push(enabled_job(job_id));
+        save_workspace_file(&root_text, &workspace).unwrap();
+        std::fs::write(
+            root.join("auto-trading").join("watch-job-stop-intents"),
+            b"not a directory",
+        )
+        .unwrap();
+        manager
+            .inner
+            .lock()
+            .await
+            .workspaces
+            .insert(workspace_key(user_id, mode, kind), workspace);
+        let task_key = runtime_key(user_id, mode, kind, job_id);
+        manager.tasks.lock().await.insert(
+            task_key.clone(),
+            tokio::spawn(async { std::future::pending::<()>().await }),
+        );
+
+        let stopped = manager
+            .stop_job_task_first(&root_text, user_id, mode, kind, job_id)
+            .await
+            .unwrap();
+        assert!(!stopped.config.enabled);
+        assert!(!manager.tasks.lock().await.contains_key(&task_key));
+        let reloaded = load_all_workspaces(&root_text);
+        assert_eq!(reloaded.workspaces.len(), 1);
+        assert!(!reloaded.workspaces[0].jobs[0].config.enabled);
+        assert!(!manager
+            .inner
+            .lock()
+            .await
+            .unavailable_workspaces
+            .contains_key(&workspace_key(user_id, mode, kind)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_reports_durability_failure_without_restarting_task() {
+        let root_file = isolated_path("emergency-stop-write-failure");
+        std::fs::write(&root_file, b"not a directory").unwrap();
+        let manager = WatchBotManager::default();
+        let user_id = "operator";
+        let mode = "prod";
+        let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+        let job_id = "write-failure-stop";
+        let mut workspace = empty_workspace(user_id, mode, kind);
+        workspace.jobs.push(enabled_job(job_id));
+        manager
+            .inner
+            .lock()
+            .await
+            .workspaces
+            .insert(workspace_key(user_id, mode, kind), workspace);
+        let task_key = runtime_key(user_id, mode, kind, job_id);
+        manager.tasks.lock().await.insert(
+            task_key.clone(),
+            tokio::spawn(async { std::future::pending::<()>().await }),
+        );
+
+        let error = manager
+            .stop_job_task_first(root_file.to_str().unwrap(), user_id, mode, kind, job_id)
+            .await
+            .unwrap_err();
+        assert!(error.contains("실행 task 중지는 유지"));
+        assert!(error.contains("모두 실패"));
+        assert!(error.contains("unready"));
+        assert!(!manager.tasks.lock().await.contains_key(&task_key));
+        let guard = manager.inner.lock().await;
+        assert!(
+            guard.workspaces[&workspace_key(user_id, mode, kind)].jobs[0]
+                .config
+                .enabled
+        );
+        assert!(guard
+            .unavailable_workspaces
+            .contains_key(&workspace_key(user_id, mode, kind)));
+        drop(guard);
+        std::fs::remove_file(root_file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_intent_survives_workspace_crash_window_until_state_is_durable() {
+        let root = isolated_path("emergency-stop-intent");
+        let root_text = root.to_string_lossy().to_string();
+        let user_id = "operator";
+        let mode = "prod";
+        let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+        let job_id = "restart-safe-stop";
+        let mut workspace = empty_workspace(user_id, mode, kind);
+        workspace.jobs.push(enabled_job(job_id));
+        save_workspace_file(&root_text, &workspace).unwrap();
+        let workspace_path =
+            super::super::persistence::workspace_file_path(&root_text, user_id, mode, kind);
+        // N9-6 runtime commits use content-addressed delta files rather than the
+        // full workspace `.json.tmp`. Block that exact durable boundary so the
+        // crash-window test continues to exercise a real write failure.
+        let blocked_delta_dir = workspace_path.with_extension("json.deltas");
+        std::fs::write(&blocked_delta_dir, b"not-a-directory").unwrap();
+
+        let manager = WatchBotManager::default();
+        manager
+            .inner
+            .lock()
+            .await
+            .workspaces
+            .insert(workspace_key(user_id, mode, kind), workspace);
+        let task_key = runtime_key(user_id, mode, kind, job_id);
+        manager.tasks.lock().await.insert(
+            task_key.clone(),
+            tokio::spawn(async { std::future::pending::<()>().await }),
+        );
+
+        let error = manager
+            .stop_job_task_first(&root_text, user_id, mode, kind, job_id)
+            .await
+            .unwrap_err();
+        assert!(error.contains("재시작 차단 stop-intent를 저장"));
+        assert!(has_emergency_stop_intent(&root_text, &task_key).unwrap());
+        assert!(!manager.tasks.lock().await.contains_key(&task_key));
+
+        let mut blocked_engine = EngineState::default();
+        blocked_engine.data_root = root_text.clone();
+        let blocked_manager = blocked_engine.watch_bot.clone();
+        blocked_manager.bootstrap(Arc::new(blocked_engine)).await;
+        assert!(blocked_manager.tasks.lock().await.is_empty());
+        assert!(has_emergency_stop_intent(&root_text, &task_key).unwrap());
+
+        std::fs::remove_file(&blocked_delta_dir).unwrap();
+        let mut recovered_engine = EngineState::default();
+        recovered_engine.data_root = root_text.clone();
+        let recovered_manager = recovered_engine.watch_bot.clone();
+        recovered_manager
+            .bootstrap(Arc::new(recovered_engine))
+            .await;
+        assert!(recovered_manager.tasks.lock().await.is_empty());
+        assert!(!has_emergency_stop_intent(&root_text, &task_key).unwrap());
+        let reloaded = load_all_workspaces(&root_text);
+        assert_eq!(reloaded.workspaces.len(), 1);
+        assert!(!reloaded.workspaces[0].jobs[0].config.enabled);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

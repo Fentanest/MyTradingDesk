@@ -1,0 +1,110 @@
+package handlers
+
+// SPLIT-P3A transport only: core owns the cache. Four fixed, read-only KIS
+// chart tuples share the existing ingestion pacing/PROD collection allowance
+// and token-issuance flock. No caller-supplied TR, path, credential or retry.
+import (
+	"net/http"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+)
+
+const historyIndexDailyPath = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
+const historyIndexMinutePath = "/uapi/domestic-stock/v1/quotations/inquire-time-indexchartprice"
+
+func privateHistoryCacheKIS(d *Deps) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		symbol, axis, period := c.Params("symbol"), c.Query("axis"), c.Query("period")
+		from, to, at, adjusted := c.Query("from"), c.Query("to"), c.Query("time", "235959"), c.Query("adjusted")
+		// KIS official inquire_index_price: 0001 KOSPI, 1001 KOSDAQ, 2001 KOSPI200.
+		index := symbol == "0001" || symbol == "1001" || symbol == "2001"
+		// UI-059: the index workbench needs native 5m rows; 102 source 1m
+		// rows cannot cover a full session. Other consumers retain their source.
+		nativeIndexMinutes := index && period == "5m"
+		minute := period == "1m" || nativeIndexMinutes
+		validSymbol := len(symbol) == 6
+		for _, ch := range symbol {
+			validSymbol = validSymbol && ch >= '0' && ch <= '9'
+		}
+		if (!index && !validSymbol) || (axis != "J" && axis != "NX" && axis != "UN") ||
+			(index && axis != "J") || !validYYYYMMDD(from) || !validYYYYMMDD(to) || from > to ||
+			(adjusted != "true" && adjusted != "false") || (!index && period == "1m" && adjusted != "false") || (!nativeIndexMinutes && period != "1m" && period != "D" && period != "W" && period != "M" && period != "Y") {
+			return errJSON(c, fiber.StatusBadRequest, "invalid history-cache coordinate")
+		}
+		start, _ := time.Parse("20060102", from)
+		end, _ := time.Parse("20060102", to)
+		if end.Sub(start) > 7300*24*time.Hour || (minute && (from != to || len(at) != 6)) {
+			return errJSON(c, fiber.StatusBadRequest, "invalid history-cache page range")
+		}
+		if _, err := time.Parse("150405", at); err != nil {
+			return errJSON(c, fiber.StatusBadRequest, "invalid history-cache time")
+		}
+		q := map[string]string{"FID_COND_MRKT_DIV_CODE": axis, "FID_INPUT_ISCD": symbol,
+			"FID_INPUT_DATE_1": from, "FID_INPUT_DATE_2": to, "FID_PERIOD_DIV_CODE": period,
+			"FID_ORG_ADJ_PRC": "1"}
+		if adjusted == "true" {
+			q["FID_ORG_ADJ_PRC"] = "0"
+		}
+		path, tr := domesticEquityChartPath, domesticEquityChartTR
+		if index {
+			q["FID_COND_MRKT_DIV_CODE"] = "U"
+			delete(q, "FID_ORG_ADJ_PRC")
+			path, tr = historyIndexDailyPath, "FHKUP03500100"
+			if minute {
+				path, tr = historyIndexMinutePath, "FHKUP03500200"
+				q = map[string]string{"FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_ISCD": symbol,
+					"FID_INPUT_HOUR_1": "60", "FID_ETC_CLS_CODE": "1", "FID_PW_DATA_INCU_YN": "Y"}
+				if nativeIndexMinutes {
+					q["FID_INPUT_HOUR_1"] = "300"
+				}
+			}
+		} else if period == "1m" {
+			path, tr = domesticMinuteChartPath, domesticMinuteChartTR
+			q = map[string]string{"FID_COND_MRKT_DIV_CODE": axis, "FID_INPUT_ISCD": symbol,
+				"FID_INPUT_DATE_1": from, "FID_INPUT_HOUR_1": at, "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": "N"}
+		}
+		if d == nil || d.KIS == nil {
+			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history client unavailable")
+		}
+		raw, _, err := d.KIS.CallWithHeadersLimitBeforeSend(auth.WithKISOrigin(c.Context(), "history_cache"), "default", "prod", http.MethodGet, path, tr, q, nil, nil, 1, nil)
+		if err != nil {
+			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history query failed")
+		}
+		payload, err := parseKISBody(raw)
+		if err != nil {
+			return errJSON(c, fiber.StatusBadGateway, "KIS history response invalid")
+		}
+		if err := ensureKISResult(payload); err != nil {
+			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history query failed")
+		}
+		if _, ok := payload["output2"]; !ok {
+			return errJSON(c, fiber.StatusBadGateway, "KIS history rows missing")
+		}
+		c.Set("X-MTD-History-Priority", "prod_collection_share")
+		return c.JSON(payload)
+	}
+}
+
+func validYYYYMMDD(value string) bool {
+	if len(value) != 8 {
+		return false
+	}
+	if _, err := time.Parse("20060102", value); err != nil {
+		return false
+	}
+	return true
+}
+
+const domesticEquityChartPath = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
+const domesticEquityChartTR = "FHKST03010100"
+const domesticMinuteChartPath = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice"
+const domesticMinuteChartTR = "FHKST03010230"
+
+// WTS retains the exact core cache URL; no ingestion writer routes are mounted.
+func RegisterWTSHistory(g fiber.Router, d *Deps) {
+	g.Get("/history-cache/:symbol", privateHistoryCacheKIS(d))
+	g.Get("/domestic-halt/ready", privateHaltReady(d))
+	g.Get("/domestic-halt/:symbol", privateHaltStatus(d))
+}

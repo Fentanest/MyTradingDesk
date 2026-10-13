@@ -1,0 +1,819 @@
+use std::collections::{BTreeMap, HashMap};
+
+use chrono::{DateTime, Utc};
+
+use crate::graph_runtime::state::{apply_graph_state_updates, sync_builtin_state_from_fill};
+
+use super::ledger::StrategyFillOutcome;
+use super::lifecycle::now_rfc3339;
+use super::{
+    GatewayOrderHistoryOrder, JobExecutionCostSettings, Side, WatchBotFill, WatchBotMoney,
+    WatchBotStockRuntime,
+};
+
+/// Build the job-owned intent that must be persisted before an external order
+/// request is allowed to leave the process. `id` and `client_intent_id` are the
+/// same stable value so the broker order number can be bound to this exact row
+/// without relying on symbol-only matching in the normal success path.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn new_live_order_intent(
+    row: &WatchBotStockRuntime,
+    side: Side,
+    submitted_quantity: u64,
+    reference_price: f64,
+    money: WatchBotMoney,
+    provider: &str,
+    profile: &str,
+    account: &str,
+    signal_key: &str,
+    order_type: &str,
+    venue: Option<&str>,
+    root_client_intent_id: Option<&str>,
+    cancel_replace_count: u32,
+    note: Option<String>,
+    graph_state_updates: BTreeMap<String, serde_json::Value>,
+) -> StrategyFillOutcome {
+    let intent_id = format!(
+        "intent_{}_{}",
+        Utc::now().timestamp_micros(),
+        row.code.trim().to_ascii_uppercase()
+    );
+    StrategyFillOutcome {
+        cash_delta: 0,
+        fill: WatchBotFill {
+            buy_slot: None,
+            id: intent_id.clone(),
+            timestamp: now_rfc3339(),
+            stock_code: row.code.clone(),
+            stock_name: row.name.clone(),
+            side: match side {
+                Side::Buy => "BUY".to_string(),
+                Side::Sell => "SELL".to_string(),
+            },
+            quantity: 0,
+            price: money.to_ledger(reference_price),
+            amount: 0,
+            gross_amount: Some(0),
+            fee_amount: Some(0),
+            tax_amount: Some(0),
+            slippage_amount: Some(0),
+            dry_run: false,
+            provider: provider.trim().to_ascii_lowercase(),
+            profile: profile.trim().to_ascii_lowercase(),
+            account: normalize_account_scope(account),
+            client_intent_id: Some(intent_id.clone()),
+            order_id: None,
+            broker_order_bound_at: None,
+            signal_key: Some(signal_key.to_string()),
+            root_client_intent_id: Some(root_client_intent_id.unwrap_or(&intent_id).to_string()),
+            order_type: Some(order_type.to_string()),
+            venue: venue.map(str::to_string),
+            broker_org_no: None,
+            cancel_replace_count,
+            submitted_quantity: Some(submitted_quantity),
+            remaining_quantity: Some(submitted_quantity),
+            reconciliation_status: Some("intent_persisted".to_string()),
+            reconciled_at: Some(now_rfc3339()),
+            note,
+            realized_pnl: None,
+            position_qty_after: row.strategy_qty,
+            graph_state_updates,
+        },
+    }
+}
+
+pub(super) fn bind_live_order_intent(
+    fills: &mut [WatchBotFill],
+    intent_id: &str,
+    broker_order_id: &str,
+) -> Result<(), String> {
+    let broker_order_id = broker_order_id.trim();
+    if broker_order_id.is_empty() {
+        return Err("broker order id is empty".to_string());
+    }
+    if fills.iter().any(|fill| {
+        fill.client_intent_id.as_deref() != Some(intent_id)
+            && fill
+                .order_id
+                .as_deref()
+                .is_some_and(|order_id| order_id.eq_ignore_ascii_case(broker_order_id))
+    }) {
+        return Err(format!(
+            "broker order id is already owned by another intent: {broker_order_id}"
+        ));
+    }
+    let fill = fills
+        .iter_mut()
+        .find(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
+        .ok_or_else(|| format!("live order intent not found: {intent_id}"))?;
+    fill.order_id = Some(broker_order_id.to_string());
+    fill.broker_order_bound_at = Some(now_rfc3339());
+    fill.reconciliation_status = Some("submitted".to_string());
+    fill.reconciled_at = Some(now_rfc3339());
+    Ok(())
+}
+
+pub(super) fn mark_live_order_intent_unknown(
+    fills: &mut [WatchBotFill],
+    intent_id: &str,
+    error: &str,
+) -> Result<(), String> {
+    let fill = fills
+        .iter_mut()
+        .find(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
+        .ok_or_else(|| format!("live order intent not found: {intent_id}"))?;
+    let rejected = error.contains("(rt_cd=") || error.contains(", rt_cd=") || error.starts_with("submission_rejected:") || error.starts_with("submission_not_sent:");
+    fill.reconciliation_status = Some(if rejected { "rejected" } else { "submission_unknown" }.to_string());
+    if rejected {
+        fill.remaining_quantity = Some(0);
+        if let Some(slot) = &mut fill.buy_slot {
+            if slot.state == super::model::WatchBotBuySlotState::Reserved { slot.state = super::model::WatchBotBuySlotState::Released; }
+        }
+    }
+    fill.reconciled_at = Some(now_rfc3339());
+    let message = format!("주문 전송 결과 불명확 — 주문이력 대사 전 재전송 금지: {error}");
+    fill.note = Some(match fill.note.take() {
+        Some(note) if !note.trim().is_empty() => format!("{note}; {message}"),
+        _ => message,
+    });
+    Ok(())
+}
+
+pub(super) fn has_unresolved_live_order_intent(fills: &[WatchBotFill]) -> bool {
+    fills.iter().any(|fill| {
+        !fill.dry_run
+            && fill.client_intent_id.is_some()
+            && fill.order_id.is_none()
+            && matches!(
+                fill.reconciliation_status.as_deref(),
+                Some("intent_persisted" | "submission_unknown")
+            )
+    })
+}
+
+/// Bind a crash-surviving intent only when the scoped order-history response
+/// has exactly one same-day symbol/side/quantity candidate that is not already
+/// owned by another intent. Ambiguous or absent matches remain fail-closed.
+pub(super) fn reconcile_unbound_live_order_intents(
+    fills: &mut [WatchBotFill],
+    order_history: &[GatewayOrderHistoryOrder],
+    market: &str,
+) -> usize {
+    let claimed = fills
+        .iter()
+        .filter_map(|fill| fill.order_id.as_deref())
+        .map(|value| value.trim().to_ascii_uppercase())
+        .collect::<std::collections::HashSet<_>>();
+    let mut bindings = Vec::<(String, String)>::new();
+    for intent in fills
+        .iter()
+        .filter(|fill| !fill.dry_run && fill.client_intent_id.is_some() && fill.order_id.is_none()
+            && matches!(fill.reconciliation_status.as_deref(), Some("intent_persisted" | "submission_unknown")))
+    {
+        let intent_date = intent_local_date(&intent.timestamp, market);
+        let candidates = order_history
+            .iter()
+            .filter(|order| {
+                let order_id = order.order_no.trim().to_ascii_uppercase();
+                !order_id.is_empty()
+                    && !claimed.contains(&order_id)
+                    && order.stock_code.eq_ignore_ascii_case(&intent.stock_code)
+                    && order.order_qty == intent.submitted_quantity.unwrap_or_default()
+                    && order_side(&order.order_type)
+                        .is_some_and(|side| side.eq_ignore_ascii_case(&intent.side))
+                    && (intent_date.is_empty()
+                        || order.order_date.trim().is_empty()
+                        || compact_date(&order.order_date) == intent_date)
+            })
+            .collect::<Vec<_>>();
+        if candidates.len() == 1 {
+            bindings.push((
+                intent.client_intent_id.clone().unwrap_or_default(),
+                candidates[0].order_no.clone(),
+            ));
+        }
+    }
+    let mut bound = 0usize;
+    for (intent_id, order_id) in bindings {
+        if bind_live_order_intent(fills, &intent_id, &order_id).is_ok() {
+            bound += 1;
+        }
+    }
+    bound
+}
+
+/// Apply one normalized, already-deduped incremental broker fill to the exact
+/// job-owned order. This mutates the aggregate fill ledger before graph
+/// evaluation; `ownership::rebuild_job_owned_state` then folds the terminal
+/// delta into the durable checkpoint and projects cash/average/quantity.
+pub(super) fn apply_runtime_fill_event(
+    fills: &mut [WatchBotFill],
+    event: &super::WatchBotRuntimeEventEnvelope,
+    settings: &JobExecutionCostSettings,
+    money: WatchBotMoney,
+) -> Result<bool, String> {
+    if event.kind != "order_fill" {
+        return Err(format!("not an order_fill event: {}", event.kind));
+    }
+    let order_id = event.order_id.as_deref().unwrap_or_default().trim();
+    let event_side = event.side.as_deref().unwrap_or_default().trim();
+    let fill = fills
+        .iter_mut()
+        .find(|fill| {
+            !fill.dry_run
+                && fill
+                    .order_id
+                    .as_deref()
+                    .is_some_and(|owned| owned.eq_ignore_ascii_case(order_id))
+                && fill.provider.eq_ignore_ascii_case(&event.provider)
+                && fill.stock_code.eq_ignore_ascii_case(&event.symbol)
+                && fill.side.eq_ignore_ascii_case(event_side)
+                && fill_scope_matches_event(fill, event)
+        })
+        .ok_or_else(|| {
+            format!(
+                "fill event is not owned by this job: provider={} order_id={} symbol={}",
+                event.provider, order_id, event.symbol
+            )
+        })?;
+    let submitted = fill.submitted_quantity.unwrap_or(fill.quantity);
+    let cumulative_qty = event
+        .data
+        .get("cumulative_filled_qty")
+        .and_then(serde_json::Value::as_u64);
+    if cumulative_qty.is_some_and(|quantity| quantity > submitted) {
+        return Err(format!(
+            "cumulative fill exceeds owned submission: cumulative={}, submitted={submitted}",
+            cumulative_qty.unwrap_or_default()
+        ));
+    }
+    if cumulative_qty.is_some_and(|quantity| quantity <= fill.quantity) {
+        // A native notice may have reached the durable ledger before a REST gap
+        // event already waiting in the inbox. Treat that cursor event as
+        // successfully consumed without evaluating the graph a second time.
+        return Ok(false);
+    }
+    let delta_qty = cumulative_qty
+        .map(|quantity| quantity.saturating_sub(fill.quantity))
+        .unwrap_or_else(|| event.fill_qty.unwrap_or_default());
+    let remaining = submitted.saturating_sub(fill.quantity);
+    if delta_qty == 0 || delta_qty > remaining {
+        return Err(format!(
+            "fill delta exceeds owned remaining quantity: delta={delta_qty}, remaining={remaining}"
+        ));
+    }
+    let previous_gross = fill
+        .gross_amount
+        .unwrap_or_else(|| fill.price.saturating_mul(fill.quantity));
+    let cumulative_gross = event
+        .data
+        .get("cumulative_filled_amount")
+        .and_then(serde_json::Value::as_u64);
+    let event_price = cumulative_gross
+        .filter(|gross| *gross > previous_gross)
+        .map(|gross| gross.saturating_sub(previous_gross) / delta_qty.max(1))
+        .filter(|price| *price > 0)
+        .unwrap_or_else(|| money.to_ledger(event.fill_price.unwrap_or_default()));
+    if event_price == 0 {
+        return Err("fill event price cannot be represented in the job ledger".to_string());
+    }
+    let previous_quantity = fill.quantity;
+    let next_quantity = previous_quantity.saturating_add(delta_qty);
+    let next_gross = cumulative_gross
+        .filter(|gross| *gross > previous_gross)
+        .unwrap_or_else(|| previous_gross.saturating_add(event_price.saturating_mul(delta_qty)));
+    let weighted_price = ((next_gross as u128) / (next_quantity as u128)) as u64;
+    let breakdown = actual_fill_breakdown(
+        event_side.eq_ignore_ascii_case("SELL"),
+        next_quantity,
+        weighted_price,
+        next_gross,
+        settings,
+    );
+    fill.quantity = next_quantity;
+    fill.price = weighted_price.max(1);
+    fill.amount = breakdown.total_amount;
+    fill.gross_amount = Some(breakdown.gross_amount);
+    fill.fee_amount = Some(breakdown.fee_amount);
+    fill.tax_amount = Some(breakdown.tax_amount);
+    fill.remaining_quantity = Some(submitted.saturating_sub(next_quantity));
+    fill.reconciliation_status = Some(if next_quantity == submitted {
+        "filled".to_string()
+    } else {
+        "partial".to_string()
+    });
+    fill.reconciled_at = Some(now_rfc3339());
+    super::protect_ledger::confirm(fill);
+    Ok(true)
+}
+
+/// Replay only the quantity dimension of this job's actual fill ledger. This is
+/// the authoritative pre-event quantity for lifecycle transitions; broker
+/// account holdings can include manual trades or positions owned by other jobs.
+#[cfg(test)]
+pub(super) fn live_strategy_quantity_for_symbol(fills: &[WatchBotFill], symbol: &str) -> u64 {
+    let mut ordered = fills
+        .iter()
+        .filter(|fill| !fill.dry_run && fill.stock_code.eq_ignore_ascii_case(symbol))
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|fill| fill_sort_timestamp_key(&fill.timestamp));
+    ordered.into_iter().fold(0u64, |quantity, fill| {
+        if fill.side.eq_ignore_ascii_case("SELL") {
+            quantity.saturating_sub(fill.quantity)
+        } else {
+            quantity.saturating_add(fill.quantity)
+        }
+    })
+}
+
+pub(super) fn reconcile_live_fill_records(
+    fills: &mut [WatchBotFill],
+    order_history: &[GatewayOrderHistoryOrder],
+    settings: &JobExecutionCostSettings,
+) {
+    let history_by_order: HashMap<String, &GatewayOrderHistoryOrder> = order_history
+        .iter()
+        .filter(|order| !order.order_no.trim().is_empty())
+        .map(|order| (order.order_no.to_uppercase(), order))
+        .collect();
+    let reconciled_at = now_rfc3339();
+    for fill in fills.iter_mut().filter(|fill| !fill.dry_run) {
+        let submitted_quantity = fill.submitted_quantity.unwrap_or(fill.quantity);
+        if fill.submitted_quantity.is_none() {
+            fill.submitted_quantity = Some(submitted_quantity);
+        }
+        let Some(order_id) = fill.order_id.clone() else {
+            continue;
+        };
+        let Some(history) = history_by_order.get(&order_id.to_uppercase()) else {
+            fill.remaining_quantity = Some(submitted_quantity.saturating_sub(fill.quantity));
+            fill.reconciliation_status = Some(
+                fill.reconciliation_status
+                    .clone()
+                    .unwrap_or_else(|| "submitted".to_string()),
+            );
+            fill.reconciled_at = Some(reconciled_at.clone());
+            continue;
+        };
+
+        let status = match history.status.trim().to_ascii_uppercase().as_str() {
+            "CANCELED" | "CANCELLED" => if history.filled_qty > 0 { "partial_cancelled" } else { "cancelled" }.to_string(),
+            "REJECTED" => "rejected".to_string(),
+            _ => derive_live_order_status(history),
+        };
+        // Filled quantity is monotonic. A native notice can outrun the REST
+        // history endpoint by one request; never roll that newer ledger state
+        // backwards while the history view catches up.
+        let actual_quantity = history
+            .filled_qty
+            .max(fill.quantity)
+            .min(submitted_quantity.max(history.filled_qty));
+        let previous_reference_price = fill.price;
+        let actual_price = derive_order_history_price(history, previous_reference_price);
+        let breakdown = actual_fill_breakdown(
+            fill.side.eq_ignore_ascii_case("SELL"),
+            actual_quantity,
+            actual_price,
+            history.total_filled_amount.max(fill.gross_amount.unwrap_or_default()),
+            settings,
+        );
+
+        if fill.stock_name.trim().is_empty() && !history.stock_name.trim().is_empty() {
+            fill.stock_name = history.stock_name.clone();
+        }
+        fill.quantity = actual_quantity;
+        super::protect_ledger::confirm(fill);
+        fill.price = actual_price;
+        fill.amount = breakdown.total_amount;
+        fill.gross_amount = Some(breakdown.gross_amount);
+        fill.fee_amount = Some(breakdown.fee_amount);
+        fill.tax_amount = Some(breakdown.tax_amount);
+        fill.slippage_amount = Some(
+            previous_reference_price
+                .abs_diff(actual_price)
+                .saturating_mul(actual_quantity),
+        );
+        fill.remaining_quantity = Some(history.unfilled_qty);
+        fill.reconciliation_status = Some(status);
+        fill.reconciled_at = Some(reconciled_at.clone());
+    }
+}
+
+pub(super) fn apply_reconciled_fill_to_row(
+    row: &mut WatchBotStockRuntime,
+    fill: &mut WatchBotFill,
+    money: WatchBotMoney,
+) -> i64 {
+    let side = if fill.side.eq_ignore_ascii_case("SELL") {
+        Side::Sell
+    } else {
+        Side::Buy
+    };
+    let quantity = fill.quantity;
+    if quantity == 0 {
+        fill.position_qty_after = row.strategy_qty;
+        return 0;
+    }
+    let previous_qty = row.strategy_qty.unwrap_or_default();
+    let previous_cost = row.strategy_cost_amount.unwrap_or_default();
+    let gross_amount = fill
+        .gross_amount
+        .unwrap_or_else(|| fill.price.saturating_mul(quantity));
+    let fee_amount = fill.fee_amount.unwrap_or_default();
+    let tax_amount = fill.tax_amount.unwrap_or_default();
+
+    match side {
+        Side::Buy => {
+            let total_cost = gross_amount
+                .saturating_add(fee_amount)
+                .saturating_add(tax_amount);
+            let next_qty = previous_qty.saturating_add(quantity);
+            let next_cost = previous_cost.saturating_add(total_cost);
+            row.strategy_qty = Some(next_qty);
+            row.strategy_cost_amount = Some(next_cost);
+            row.strategy_avg_entry_price =
+                Some(money.to_display(next_cost) / next_qty.max(1) as f64);
+            sync_builtin_state_from_fill(row, side, previous_qty, money.to_display(fill.price));
+            apply_graph_state_updates(row, &fill.graph_state_updates);
+            fill.realized_pnl = None;
+            fill.position_qty_after = row.strategy_qty;
+            -(total_cost as i64)
+        }
+        Side::Sell => {
+            let closable_qty = previous_qty.min(quantity);
+            if closable_qty == 0 {
+                fill.position_qty_after = row.strategy_qty;
+                fill.realized_pnl = Some(0);
+                return 0;
+            }
+            let closed_cost = super::ledger::sold_cost(previous_cost, closable_qty, previous_qty);
+            let gross = proportional_amount(gross_amount, closable_qty, quantity);
+            let fee = proportional_amount(fee_amount, closable_qty, quantity);
+            let tax = proportional_amount(tax_amount, closable_qty, quantity);
+            let net_amount = gross.saturating_sub(fee.saturating_add(tax));
+            let remaining_qty = previous_qty.saturating_sub(closable_qty);
+            let remaining_cost = previous_cost.saturating_sub(closed_cost);
+            let pnl = net_amount as i64 - closed_cost as i64;
+
+            row.strategy_qty = Some(remaining_qty);
+            row.strategy_cost_amount = Some(remaining_cost);
+            row.strategy_avg_entry_price = if remaining_qty > 0 {
+                Some(money.to_display(remaining_cost) / remaining_qty as f64)
+            } else {
+                None
+            };
+            row.strategy_realized_pnl = Some(row.strategy_realized_pnl.unwrap_or_default() + pnl);
+            row.strategy_closed_trades = row.strategy_closed_trades.saturating_add(1);
+            if pnl >= 0 {
+                row.strategy_winning_trades = row.strategy_winning_trades.saturating_add(1);
+            } else {
+                row.strategy_losing_trades = row.strategy_losing_trades.saturating_add(1);
+            }
+            sync_builtin_state_from_fill(row, side, previous_qty, money.to_display(fill.price));
+            apply_graph_state_updates(row, &fill.graph_state_updates);
+            fill.realized_pnl = Some(pnl);
+            fill.position_qty_after = row.strategy_qty;
+            net_amount as i64
+        }
+    }
+}
+
+fn proportional_amount(amount: u64, numerator: u64, denominator: u64) -> u64 {
+    if amount == 0 || numerator == 0 || denominator == 0 {
+        return 0;
+    }
+    ((amount as f64) * (numerator as f64 / denominator as f64)).round() as u64
+}
+
+struct ActualFillBreakdown {
+    gross_amount: u64,
+    fee_amount: u64,
+    tax_amount: u64,
+    total_amount: u64,
+}
+
+fn actual_fill_breakdown(
+    is_sell: bool,
+    quantity: u64,
+    actual_price: u64,
+    total_filled_amount: u64,
+    settings: &JobExecutionCostSettings,
+) -> ActualFillBreakdown {
+    let gross_amount = if total_filled_amount > 0 {
+        total_filled_amount
+    } else {
+        quantity.saturating_mul(actual_price)
+    };
+    let commission_rate = (settings.commission_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0);
+    let tax_rate = if is_sell {
+        (settings.tax_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let fee_amount = ((gross_amount as f64) * commission_rate).floor() as u64;
+    let tax_amount = ((gross_amount as f64) * tax_rate).floor() as u64;
+    ActualFillBreakdown {
+        gross_amount,
+        fee_amount,
+        tax_amount,
+        total_amount: gross_amount
+            .saturating_add(fee_amount)
+            .saturating_add(tax_amount),
+    }
+}
+
+fn derive_order_history_price(order: &GatewayOrderHistoryOrder, fallback_price: u64) -> u64 {
+    if order.avg_price > 0 {
+        order.avg_price
+    } else if order.total_filled_amount > 0 && order.filled_qty > 0 {
+        (order.total_filled_amount / order.filled_qty).max(1)
+    } else if order.order_price > 0 {
+        order.order_price
+    } else {
+        fallback_price.max(1)
+    }
+}
+
+fn derive_live_order_status(order: &GatewayOrderHistoryOrder) -> String {
+    match (
+        order.cancelled,
+        order.filled_qty,
+        order.unfilled_qty,
+        order.order_qty,
+    ) {
+        (true, filled, unfilled, _) if filled > 0 && unfilled > 0 => {
+            "partial_cancelled".to_string()
+        }
+        (true, _, _, _) => "cancelled".to_string(),
+        (_, filled, _, total) if total > 0 && filled >= total => "filled".to_string(),
+        (_, filled, unfilled, _) if filled > 0 && unfilled > 0 => "partial".to_string(),
+        (_, _, unfilled, _) if unfilled > 0 => "pending".to_string(),
+        _ => "submitted".to_string(),
+    }
+}
+
+pub(super) fn normalize_account_scope(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+fn fill_scope_matches_event(
+    fill: &WatchBotFill,
+    event: &super::WatchBotRuntimeEventEnvelope,
+) -> bool {
+    let owned_account = normalize_account_scope(&fill.account);
+    let event_account = normalize_account_scope(&event.account);
+    if !owned_account.is_empty() || !event_account.is_empty() {
+        return !owned_account.is_empty()
+            && !event_account.is_empty()
+            && owned_account == event_account;
+    }
+    !fill.profile.trim().is_empty()
+        && !event.profile.trim().is_empty()
+        && fill.profile.eq_ignore_ascii_case(&event.profile)
+}
+
+fn order_side(value: &str) -> Option<&'static str> {
+    let normalized = value.trim().to_ascii_uppercase();
+    if normalized.contains("매도")
+        || normalized.contains("SELL")
+        || matches!(normalized.as_str(), "1" | "01")
+    {
+        Some("SELL")
+    } else if normalized.contains("매수")
+        || normalized.contains("BUY")
+        || matches!(normalized.as_str(), "2" | "02")
+    {
+        Some("BUY")
+    } else {
+        None
+    }
+}
+
+fn compact_date(value: &str) -> String {
+    value.chars().filter(char::is_ascii_digit).take(8).collect()
+}
+
+fn intent_local_date(timestamp: &str, market: &str) -> String {
+    let Ok(parsed) = DateTime::parse_from_rfc3339(timestamp) else {
+        return String::new();
+    };
+    let epoch = parsed.timestamp();
+    if market == "us" {
+        return crate::us_session::at(epoch).et_date.replace('-', "");
+    }
+    DateTime::<Utc>::from_timestamp(epoch.saturating_add(9 * 3600), 0)
+        .map(|value| value.format("%Y%m%d").to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+fn fill_sort_timestamp_key(value: &str) -> i64 {
+    DateTime::parse_from_rfc3339(value)
+        .map(|dt| dt.timestamp())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn intent(account: &str) -> WatchBotFill {
+        WatchBotFill {
+            id: "intent-1".to_string(),
+            timestamp: "2026-08-25T09:00:00+09:00".to_string(),
+            stock_code: "005930".to_string(),
+            side: "BUY".to_string(),
+            provider: "kis".to_string(),
+            profile: "prod".to_string(),
+            account: normalize_account_scope(account),
+            client_intent_id: Some("intent-1".to_string()),
+            order_id: Some("1001".to_string()),
+            submitted_quantity: Some(5),
+            remaining_quantity: Some(5),
+            reconciliation_status: Some("submitted".to_string()),
+            ..WatchBotFill::default()
+        }
+    }
+
+    fn fill_event(
+        account: &str,
+        fill_id: &str,
+        quantity: u64,
+        price: f64,
+    ) -> super::super::WatchBotRuntimeEventEnvelope {
+        super::super::WatchBotRuntimeEventEnvelope {
+            kind: "order_fill".to_string(),
+            provider: "kis".to_string(),
+            profile: "prod".to_string(),
+            account: account.to_string(),
+            market: "kr".to_string(),
+            symbol: "005930".to_string(),
+            order_id: Some("1001".to_string()),
+            fill_id: Some(fill_id.to_string()),
+            side: Some("BUY".to_string()),
+            fill_qty: Some(quantity),
+            fill_price: Some(price),
+            event_at: "2026-08-25T09:01:00+09:00".to_string(),
+            received_at: "2026-08-25T09:01:01+09:00".to_string(),
+            source: "kis-h0stcni0".to_string(),
+            ..super::super::WatchBotRuntimeEventEnvelope::default()
+        }
+    }
+
+    fn costs() -> JobExecutionCostSettings {
+        JobExecutionCostSettings {
+            commission_rate_pct: 0.0,
+            tax_rate_pct: 0.0,
+            slippage_rate_pct: 0.0,
+        }
+    }
+
+    #[test]
+    fn runtime_fill_requires_exact_account_and_applies_incremental_partials() {
+        let mut fills = vec![intent("123-45")];
+        let wrong = fill_event("99999", "f0", 1, 70_000.0);
+        assert!(
+            apply_runtime_fill_event(&mut fills, &wrong, &costs(), WatchBotMoney::KRW).is_err()
+        );
+        assert_eq!(fills[0].quantity, 0);
+
+        apply_runtime_fill_event(
+            &mut fills,
+            &fill_event("12345", "f1", 2, 70_000.0),
+            &costs(),
+            WatchBotMoney::KRW,
+        )
+        .unwrap();
+        assert_eq!(fills[0].quantity, 2);
+        assert_eq!(fills[0].remaining_quantity, Some(3));
+        assert_eq!(fills[0].reconciliation_status.as_deref(), Some("partial"));
+
+        apply_runtime_fill_event(
+            &mut fills,
+            &fill_event("123-45", "f2", 3, 72_000.0),
+            &costs(),
+            WatchBotMoney::KRW,
+        )
+        .unwrap();
+        assert_eq!(fills[0].quantity, 5);
+        assert_eq!(fills[0].price, 71_200);
+        assert_eq!(fills[0].remaining_quantity, Some(0));
+        assert_eq!(fills[0].reconciliation_status.as_deref(), Some("filled"));
+    }
+
+    #[test]
+    fn restart_reconciliation_binds_only_one_unclaimed_exact_candidate() {
+        let mut unbound = intent("12345");
+        unbound.order_id = None;
+        unbound.reconciliation_status = Some("submission_unknown".to_string());
+        let exact = GatewayOrderHistoryOrder {
+            order_no: "2001".to_string(),
+            stock_code: "005930".to_string(),
+            order_type: "BUY".to_string(),
+            order_qty: 5,
+            order_date: "20260825".to_string(),
+            ..GatewayOrderHistoryOrder::default()
+        };
+        let mut fills = vec![unbound.clone()];
+        assert_eq!(
+            reconcile_unbound_live_order_intents(&mut fills, std::slice::from_ref(&exact), "kr"),
+            1
+        );
+        assert_eq!(fills[0].order_id.as_deref(), Some("2001"));
+
+        let mut ambiguous = vec![unbound];
+        let mut second = exact.clone();
+        second.order_no = "2002".to_string();
+        assert_eq!(
+            reconcile_unbound_live_order_intents(&mut ambiguous, &[exact, second], "kr"),
+            0
+        );
+        assert!(ambiguous[0].order_id.is_none());
+        assert!(has_unresolved_live_order_intent(&ambiguous));
+    }
+
+    #[test]
+    fn cumulative_rest_cursor_subtracts_newer_native_progress_and_then_noops() {
+        let mut fills = vec![intent("12345")];
+        apply_runtime_fill_event(
+            &mut fills,
+            &fill_event("12345", "native-1", 2, 70_000.0),
+            &costs(),
+            WatchBotMoney::KRW,
+        )
+        .unwrap();
+
+        let mut cursor = fill_event("12345", "rest:1001:5", 5, 71_000.0);
+        cursor.source = "broker-fill-kis-reconcile".to_string();
+        cursor.data.insert(
+            "cumulative_filled_qty".to_string(),
+            serde_json::Value::from(5),
+        );
+        cursor.data.insert(
+            "cumulative_filled_amount".to_string(),
+            serde_json::Value::from(355_000),
+        );
+        assert!(
+            apply_runtime_fill_event(&mut fills, &cursor, &costs(), WatchBotMoney::KRW).unwrap()
+        );
+        assert_eq!(fills[0].quantity, 5);
+        assert_eq!(fills[0].price, 71_000);
+        assert!(
+            !apply_runtime_fill_event(&mut fills, &cursor, &costs(), WatchBotMoney::KRW).unwrap()
+        );
+        assert_eq!(fills[0].quantity, 5);
+    }
+
+    #[test]
+    fn partial_sell_derives_close_only_on_the_final_increment() {
+        let mut buy = intent("12345");
+        buy.quantity = 5;
+        buy.remaining_quantity = Some(0);
+        buy.reconciliation_status = Some("filled".to_string());
+
+        let mut sell = intent("12345");
+        sell.id = "intent-sell".to_string();
+        sell.client_intent_id = Some("intent-sell".to_string());
+        sell.order_id = Some("2002".to_string());
+        sell.side = "SELL".to_string();
+        sell.timestamp = "2026-08-25T09:05:00+09:00".to_string();
+        let mut fills = vec![buy, sell];
+
+        let mut first = fill_event("12345", "sell-1", 2, 72_000.0);
+        first.order_id = Some("2002".to_string());
+        first.side = Some("SELL".to_string());
+        let before_first = live_strategy_quantity_for_symbol(&fills, "005930");
+        assert!(
+            apply_runtime_fill_event(&mut fills, &first, &costs(), WatchBotMoney::KRW).unwrap()
+        );
+        let after_first = live_strategy_quantity_for_symbol(&fills, "005930");
+        assert_eq!((before_first, after_first), (5, 3));
+        assert!(super::super::event_runtime::derive_position_closed_event(
+            &first,
+            before_first,
+            after_first,
+        )
+        .unwrap()
+        .is_none());
+
+        let mut last = fill_event("12345", "sell-2", 3, 73_000.0);
+        last.order_id = Some("2002".to_string());
+        last.side = Some("SELL".to_string());
+        let before_last = live_strategy_quantity_for_symbol(&fills, "005930");
+        assert!(apply_runtime_fill_event(&mut fills, &last, &costs(), WatchBotMoney::KRW).unwrap());
+        let after_last = live_strategy_quantity_for_symbol(&fills, "005930");
+        assert_eq!((before_last, after_last), (3, 0));
+        assert!(super::super::event_runtime::derive_position_closed_event(
+            &last,
+            before_last,
+            after_last,
+        )
+        .unwrap()
+        .is_some());
+    }
+}

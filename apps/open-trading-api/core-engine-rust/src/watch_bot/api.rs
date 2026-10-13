@@ -1,0 +1,1121 @@
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::analytics::{
+    aggregate_workspace_equity_tail, merge_distinct_account_snapshot, merge_workspace_performance,
+};
+use super::helpers::normalize_hhmm_value;
+use super::lifecycle::{new_event, push_event};
+use super::sizing::normalize_position_limit_basis;
+use super::workspace::{
+    job_summary, merge_stock_runtime_rows, new_job_id, normalize_mode_str,
+    normalize_watch_stocks_with_defaults, normalize_workspace_kind,
+};
+use super::{
+    default_buy_sizing_basis, default_execution_profile, default_execution_provider,
+    default_paper_starting_cash, default_position_limit_basis, default_quantity_per_trade,
+    default_sell_sizing_basis, default_signal_timeframe, default_strategy_kind, default_true,
+    UpsertWatchBotJobRequest, WatchBotAccountSnapshot, WatchBotDashboardResponse,
+    WatchBotDashboardStockRow, WatchBotJobConfig, WatchBotJobRuntime, WatchBotMoney,
+    WatchBotOrderTimelineEntry, WatchBotOwnershipLedger, WatchBotPerformanceSummary,
+    WatchBotPersistedJob, WatchBotPortfolioAccount, WatchBotPortfolioPosition, WatchBotRiskPolicy,
+    WatchBotStockDetailResponse, WatchBotWorkspaceFile, WatchBotWorkspaceSettingsResponse,
+    DEFAULT_COOLDOWN_SECONDS, DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS,
+    WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+};
+
+pub(super) fn normalize_execution_provider(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "kis" => "kis".to_string(),
+        "kiwoom" => "kiwoom".to_string(),
+        "ls" => "ls".to_string(),
+        "toss" | "tossinvest" => "toss".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn normalize_buy_sizing_basis(value: &str) -> String {
+    if value.eq_ignore_ascii_case("available_cash_pct") {
+        "available_cash_pct".to_string()
+    } else if value.eq_ignore_ascii_case("risk_per_trade_pct") {
+        "risk_per_trade_pct".to_string()
+    } else {
+        "fixed_quantity".to_string()
+    }
+}
+
+fn normalize_sell_sizing_basis(value: &str) -> String {
+    if value.eq_ignore_ascii_case("fixed_quantity") {
+        "fixed_quantity".to_string()
+    } else if value.eq_ignore_ascii_case("holding_pct") {
+        "holding_pct".to_string()
+    } else {
+        "full".to_string()
+    }
+}
+
+pub(super) fn normalize_execution_profile(value: &str) -> String {
+    if value.trim().eq_ignore_ascii_case("paper") || value.trim().eq_ignore_ascii_case("vps") {
+        "paper".to_string()
+    } else {
+        "prod".to_string()
+    }
+}
+
+pub(super) fn workspace_execution_profile(workspace_kind: &str) -> String {
+    if normalize_workspace_kind(workspace_kind) == WATCH_BOT_WORKSPACE_KIND_DRY_RUN {
+        "paper".to_string()
+    } else {
+        "prod".to_string()
+    }
+}
+
+fn normalize_market_session(
+    value: Option<&str>,
+    money: WatchBotMoney,
+) -> Result<Option<String>, String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err(
+            "market_session을 명시해야 합니다 (국장 J/NX/UN, 미장 daytime/premarket/regular/after)"
+                .to_string(),
+        );
+    };
+    let normalized = if money.is_us() {
+        match value.to_ascii_lowercase().as_str() {
+            "daytime" => "daytime",
+            "premarket" => "premarket",
+            "regular" => "regular",
+            "after" => "after",
+            _ => {
+                return Err(format!(
+                "미장 market_session은 daytime/premarket/regular/after 중 하나여야 합니다: {value}"
+            ))
+            }
+        }
+    } else {
+        match value.to_ascii_uppercase().as_str() {
+            "J" => "J",
+            "NX" => "NX",
+            "UN" => "UN",
+            _ => {
+                return Err(format!(
+                    "국장 market_session은 J/NX/UN 중 하나여야 합니다: {value}"
+                ))
+            }
+        }
+    };
+    Ok(Some(normalized.to_string()))
+}
+
+pub(super) fn build_dashboard_response(
+    user_id: &str,
+    mode: &str,
+    workspace_kind: &str,
+    workspace: &WatchBotWorkspaceFile,
+) -> WatchBotDashboardResponse {
+    let mut jobs = Vec::new();
+    let mut stocks = Vec::new();
+    let mut workspace_account = WatchBotAccountSnapshot::default();
+    let mut workspace_performance = WatchBotPerformanceSummary::default();
+    let mut job_curves = Vec::new();
+    let mut aggregate_domain: Option<(String, u64)> = None;
+    let mut mixed_currency = false;
+    let mut accounts_by_key = BTreeMap::<String, WatchBotPortfolioAccount>::new();
+    let mut positions_by_key = BTreeMap::<String, WatchBotPortfolioPosition>::new();
+    for job in &workspace.jobs {
+        let summary = job_summary(job);
+        let domain = (summary.currency.clone(), summary.money_scale.max(1));
+        if let Some(current) = &aggregate_domain {
+            if current != &domain {
+                mixed_currency = true;
+            }
+        } else {
+            aggregate_domain = Some(domain);
+        }
+        let account_scope = if job.config.dry_run {
+            format!("virtual:{}", job.config.id)
+        } else {
+            format!(
+                "{}:{}:{}",
+                job.config.execution_provider, job.config.execution_profile, "profile"
+            )
+        };
+        let stale_after_seconds = job.config.interval_seconds.saturating_mul(3).max(300) as i64;
+        let stale = job
+            .account
+            .updated_at
+            .as_deref()
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .map(|updated| {
+                chrono::Utc::now().signed_duration_since(updated.with_timezone(&chrono::Utc))
+                    > chrono::Duration::seconds(stale_after_seconds)
+            })
+            .unwrap_or(true);
+        let portfolio_account = WatchBotPortfolioAccount {
+            key: account_scope.clone(),
+            provider: if job.config.dry_run {
+                "virtual".to_string()
+            } else {
+                job.config.execution_provider.clone()
+            },
+            profile: job.config.execution_profile.clone(),
+            account: if job.config.dry_run {
+                job.config.id.clone()
+            } else {
+                "profile".to_string()
+            },
+            currency: summary.currency.clone(),
+            money_scale: summary.money_scale,
+            stale,
+            snapshot: job.account.clone(),
+        };
+        let replace_account = accounts_by_key
+            .get(&account_scope)
+            .and_then(|existing| existing.snapshot.updated_at.as_deref())
+            < portfolio_account.snapshot.updated_at.as_deref();
+        if !accounts_by_key.contains_key(&account_scope) || replace_account {
+            accounts_by_key.insert(account_scope.clone(), portfolio_account);
+        }
+        for position in &job.account_positions {
+            let key = format!(
+                "{}:{}",
+                account_scope,
+                position.stock_code.trim().to_ascii_uppercase()
+            );
+            let candidate = WatchBotPortfolioPosition {
+                key: key.clone(),
+                provider: if job.config.dry_run {
+                    "virtual".to_string()
+                } else {
+                    job.config.execution_provider.clone()
+                },
+                profile: job.config.execution_profile.clone(),
+                account: if job.config.dry_run {
+                    job.config.id.clone()
+                } else {
+                    "profile".to_string()
+                },
+                currency: summary.currency.clone(),
+                money_scale: summary.money_scale,
+                stock_code: position.stock_code.clone(),
+                stock_name: position.stock_name.clone(),
+                quantity: position.quantity,
+                avg_price: position.avg_price,
+                current_price: position.current_price,
+                eval_amount: position.eval_amount,
+                stale,
+                observed_at: job.account.updated_at.clone(),
+            };
+            let replace = positions_by_key
+                .get(&key)
+                .and_then(|existing| existing.observed_at.as_deref())
+                < candidate.observed_at.as_deref();
+            if !positions_by_key.contains_key(&key) || replace {
+                positions_by_key.insert(key, candidate);
+            }
+        }
+        jobs.push(summary);
+        for stock in &job.stocks {
+            let money =
+                super::resolve_job_money(&job.config.stocks).unwrap_or(super::WatchBotMoney::KRW);
+            stocks.push(WatchBotDashboardStockRow {
+                currency: if job.currency.trim().is_empty() {
+                    money.currency.to_string()
+                } else {
+                    job.currency.clone()
+                },
+                money_scale: if job.currency.trim().is_empty() {
+                    money.scale
+                } else {
+                    job.money_scale.max(1)
+                },
+                job_id: job.config.id.clone(),
+                job_name: job.config.name.clone(),
+                code: stock.code.clone(),
+                name: stock.name.clone(),
+                last_signal_action: stock.last_signal_action.clone(),
+                last_signal_reason: stock.last_signal_reason.clone(),
+                last_signal_strength: stock.last_signal_strength,
+                last_signal_at: stock.last_signal_at.clone(),
+                strategy_unrealized_pnl: stock.strategy_unrealized_pnl,
+                last_price: stock.last_price,
+                holding_qty: stock.holding_qty,
+                strategy_qty: stock.strategy_qty,
+                pending_qty: stock.pending_qty,
+                last_order_status: stock.last_order_status.clone(),
+                last_order_at: stock.last_order_at.clone(),
+                strategy_peak_price: stock.strategy_peak_price,
+                strategy_trough_price: stock.strategy_trough_price,
+                trailing_active: stock.trailing_active,
+                trailing_reference_price: stock.trailing_reference_price,
+                current_regime: stock.current_regime.clone(),
+                current_regime_score: stock.current_regime_score,
+                opening_range_high: stock.opening_range_high,
+                opening_range_low: stock.opening_range_low,
+            });
+        }
+    }
+    let (currency, money_scale) = aggregate_domain.unwrap_or_else(|| ("KRW".to_string(), 1));
+    let account_sources = accounts_by_key.into_values().collect::<Vec<_>>();
+    let portfolio_positions = positions_by_key.into_values().collect::<Vec<_>>();
+    let equity_tail = if mixed_currency {
+        workspace_account.note = Some(
+            "KRW와 USD 잡이 함께 있어 워크스페이스 금액 합계를 계산하지 않았습니다.".to_string(),
+        );
+        Vec::new()
+    } else {
+        for account in &account_sources {
+            merge_distinct_account_snapshot(&mut workspace_account, &account.snapshot);
+        }
+        for job in &workspace.jobs {
+            merge_workspace_performance(&mut workspace_performance, &job.performance);
+            job_curves.push((job.equity_curve.as_slice(), job.performance.initial_capital));
+        }
+        aggregate_workspace_equity_tail(&job_curves)
+    };
+    WatchBotDashboardResponse {
+        user_id: user_id.to_string(),
+        mode: normalize_mode_str(mode),
+        workspace_kind: normalize_workspace_kind(workspace_kind),
+        currency: if mixed_currency {
+            "MIXED".to_string()
+        } else {
+            currency
+        },
+        money_scale: if mixed_currency { 1 } else { money_scale },
+        kill_switch: workspace.kill_switch,
+        settings: workspace.settings.clone(),
+        account: workspace_account,
+        account_sources,
+        portfolio_positions,
+        performance: workspace_performance,
+        equity_tail,
+        jobs,
+        stocks,
+    }
+}
+
+pub(super) fn build_settings_response(
+    user_id: &str,
+    mode: &str,
+    workspace_kind: &str,
+    settings: super::WatchBotWorkspaceSettings,
+) -> WatchBotWorkspaceSettingsResponse {
+    WatchBotWorkspaceSettingsResponse {
+        user_id: user_id.to_string(),
+        mode: normalize_mode_str(mode),
+        workspace_kind: normalize_workspace_kind(workspace_kind),
+        settings,
+    }
+}
+
+pub(super) fn build_stock_detail_response(
+    user_id: &str,
+    mode: &str,
+    workspace_kind: &str,
+    job: WatchBotPersistedJob,
+    stock_code: &str,
+) -> Option<WatchBotStockDetailResponse> {
+    let money = super::resolve_job_money(&job.config.stocks).unwrap_or(super::WatchBotMoney::KRW);
+    let stock = job
+        .stocks
+        .iter()
+        .find(|stock| stock.code.eq_ignore_ascii_case(stock_code))?
+        .clone();
+    let events: Vec<_> = job
+        .events
+        .iter()
+        .filter(|event| {
+            event
+                .stock_code
+                .as_ref()
+                .map(|code| code.eq_ignore_ascii_case(stock_code))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    let fills: Vec<_> = job
+        .fills
+        .iter()
+        .filter(|fill| fill.stock_code.eq_ignore_ascii_case(stock_code))
+        .cloned()
+        .collect();
+    let ownership_issues = super::ownership::ownership_issue_summaries(&job)
+        .into_iter()
+        .filter(|issue| issue.stock_code.eq_ignore_ascii_case(stock_code))
+        .collect();
+    let ownership_adjustment_history = super::ownership::ownership_adjustment_history(&job)
+        .into_iter()
+        .filter(|adjustment| adjustment.stock_code.eq_ignore_ascii_case(stock_code))
+        .collect();
+    let mut journal_entries: Vec<_> = job
+        .journal_entries
+        .iter()
+        .filter(|entry| entry.stock_code.eq_ignore_ascii_case(stock_code))
+        .cloned()
+        .collect();
+    journal_entries.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let mut order_timeline = Vec::new();
+    for fill in &fills {
+        let intent_id = fill.client_intent_id.clone();
+        if intent_id.is_some() {
+            order_timeline.push(WatchBotOrderTimelineEntry {
+                id: format!("{}:intent", fill.id),
+                timestamp: fill.timestamp.clone(),
+                phase: "intent".to_string(),
+                status: "intent_persisted".to_string(),
+                source: "watch_bot_submission_journal".to_string(),
+                side: fill.side.clone(),
+                quantity: fill.submitted_quantity.unwrap_or(fill.quantity),
+                remaining_quantity: fill.submitted_quantity,
+                client_intent_id: intent_id.clone(),
+                order_id: None,
+                provider: fill.provider.clone(),
+                profile: fill.profile.clone(),
+                account: fill.account.clone(),
+                message: fill.note.clone(),
+            });
+        }
+        if let (Some(order_id), Some(bound_at)) =
+            (fill.order_id.clone(), fill.broker_order_bound_at.clone())
+        {
+            order_timeline.push(WatchBotOrderTimelineEntry {
+                id: format!("{}:submit", fill.id),
+                timestamp: bound_at,
+                phase: "broker_submit".to_string(),
+                status: "submitted".to_string(),
+                source: "broker_order_binding".to_string(),
+                side: fill.side.clone(),
+                quantity: fill.submitted_quantity.unwrap_or(fill.quantity),
+                remaining_quantity: fill.submitted_quantity,
+                client_intent_id: intent_id.clone(),
+                order_id: Some(order_id),
+                provider: fill.provider.clone(),
+                profile: fill.profile.clone(),
+                account: fill.account.clone(),
+                message: None,
+            });
+        }
+        if let Some(status) = fill.reconciliation_status.clone() {
+            let reconciled_at = fill
+                .reconciled_at
+                .clone()
+                .unwrap_or_else(|| fill.timestamp.clone());
+            order_timeline.push(WatchBotOrderTimelineEntry {
+                id: format!("{}:reconcile:{}", fill.id, status),
+                timestamp: reconciled_at,
+                phase: "reconciliation".to_string(),
+                status,
+                source: "broker_history_or_fill_notice".to_string(),
+                side: fill.side.clone(),
+                quantity: fill.quantity,
+                remaining_quantity: fill.remaining_quantity,
+                client_intent_id: intent_id,
+                order_id: fill.order_id.clone(),
+                provider: fill.provider.clone(),
+                profile: fill.profile.clone(),
+                account: fill.account.clone(),
+                message: fill.note.clone(),
+            });
+        }
+    }
+    // Broker events can preserve intermediate partial/cancel/reject states that
+    // the aggregate fill row has since advanced past. They are admitted only
+    // when their broker order id is owned by one of the filtered fill rows.
+    for event in &events {
+        let Some(order_id) = event.order_id.as_deref().filter(|id| !id.trim().is_empty()) else {
+            continue;
+        };
+        let Some(fill) = fills.iter().find(|fill| {
+            fill.order_id
+                .as_deref()
+                .is_some_and(|owned| owned.eq_ignore_ascii_case(order_id))
+        }) else {
+            continue;
+        };
+        order_timeline.push(WatchBotOrderTimelineEntry {
+            id: format!("event:{}", event.id),
+            timestamp: event.timestamp.clone(),
+            phase: "broker_event".to_string(),
+            status: event.kind.clone(),
+            source: "watch_bot_event_ledger".to_string(),
+            side: event.action.clone().unwrap_or_else(|| fill.side.clone()),
+            quantity: fill.quantity,
+            remaining_quantity: fill.remaining_quantity,
+            client_intent_id: fill.client_intent_id.clone(),
+            order_id: Some(order_id.to_string()),
+            provider: fill.provider.clone(),
+            profile: fill.profile.clone(),
+            account: fill.account.clone(),
+            message: Some(event.message.clone()),
+        });
+    }
+    order_timeline.sort_by(|left, right| {
+        left.timestamp
+            .cmp(&right.timestamp)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Some(WatchBotStockDetailResponse {
+        user_id: user_id.to_string(),
+        mode: normalize_mode_str(mode),
+        workspace_kind: normalize_workspace_kind(workspace_kind),
+        job_id: job.config.id.clone(),
+        job_name: job.config.name.clone(),
+        strategy_id: job.config.strategy_id.clone(),
+        strategy_name: job.config.strategy_name.clone(),
+        signal_timeframe: job.config.signal_timeframe.clone(),
+        market_session: job.config.market_session.clone(),
+        commission_rate_pct: job.config.commission_rate_pct,
+        tax_rate_pct: job.config.tax_rate_pct,
+        slippage_rate_pct: job.config.slippage_rate_pct,
+        currency: if job.currency.trim().is_empty() {
+            money.currency.to_string()
+        } else {
+            job.currency.clone()
+        },
+        money_scale: if job.currency.trim().is_empty() {
+            money.scale
+        } else {
+            job.money_scale.max(1)
+        },
+        stock,
+        performance: job.performance.clone(),
+        ownership_issues,
+        ownership_adjustment_history,
+        fills,
+        order_timeline,
+        journal_entries,
+        events,
+    })
+}
+
+fn normalize_risk_policy(policy: &mut WatchBotRiskPolicy) -> Result<(), String> {
+    fn positive_pct(value: Option<f64>) -> Option<f64> {
+        value
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.clamp(0.1, 100.0))
+    }
+
+    policy.research_run_id = policy
+        .research_run_id
+        .take()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    policy.research_confidence = policy
+        .research_confidence
+        .take()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| matches!(value.as_str(), "low" | "medium" | "high"));
+    policy.research_confidence_source = policy
+        .research_confidence_source
+        .take()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| matches!(value.as_str(), "model" | "derived_from_rating"));
+    policy.research_sizing_multiplier = policy
+        .research_sizing_multiplier
+        .filter(|value| value.is_finite() && *value > 0.0 && *value <= 1.0);
+    let research_fields = [
+        policy.research_run_id.is_some(),
+        policy.research_confidence.is_some(),
+        policy.research_confidence_source.is_some(),
+        policy.research_sizing_multiplier.is_some(),
+    ];
+    if research_fields.iter().any(|present| *present)
+        && !research_fields.iter().all(|present| *present)
+    {
+        return Err("research sizing requires run_id, confidence, confidence_source, and a multiplier in (0, 1]".to_string());
+    }
+
+    policy.regime_source = policy
+        .regime_source
+        .take()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| value == "supercycle_score");
+    if policy.regime_source.is_some() {
+        policy.regime_update_every_bars =
+            Some(policy.regime_update_every_bars.unwrap_or(1).clamp(1, 1_000));
+        let on = policy
+            .regime_bull_on_score
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.5);
+        let off = policy
+            .regime_bull_off_score
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        if off > on {
+            return Err("regime_bull_off_score must be <= regime_bull_on_score".to_string());
+        }
+        policy.regime_bull_on_score = Some(on);
+        policy.regime_bull_off_score = Some(off);
+        for weight in [
+            &mut policy.regime_bull_weight,
+            &mut policy.regime_bear_weight,
+        ] {
+            *weight = Some(
+                (*weight)
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0),
+            );
+        }
+    } else {
+        policy.regime_update_every_bars = None;
+        policy.regime_bull_on_score = None;
+        policy.regime_bull_off_score = None;
+        policy.regime_bull_weight = None;
+        policy.regime_bear_weight = None;
+    }
+
+    policy.long_term_thesis = policy
+        .long_term_thesis
+        .take()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    policy.long_term_target_price = policy
+        .long_term_target_price
+        .filter(|value| value.is_finite() && *value > 0.0);
+    policy.long_term_horizon_date = policy
+        .long_term_horizon_date
+        .take()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(date) = policy.long_term_horizon_date.as_deref() {
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+            .map_err(|_| "long_term_horizon_date must be YYYY-MM-DD".to_string())?;
+    }
+    policy.long_term_fundamental_metric = policy
+        .long_term_fundamental_metric
+        .take()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    policy.long_term_fundamental_baseline = policy
+        .long_term_fundamental_baseline
+        .filter(|value| value.is_finite() && value.abs() > f64::EPSILON);
+    policy.long_term_max_deterioration_pct = positive_pct(policy.long_term_max_deterioration_pct);
+    policy.expected_dividend_yield_pct = positive_pct(policy.expected_dividend_yield_pct);
+    policy.dividend_tax_rate_pct = policy
+        .dividend_tax_rate_pct
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| value.min(100.0));
+    let long_term_enabled = policy.long_term_target_price.is_some()
+        || policy.long_term_horizon_date.is_some()
+        || policy.long_term_fundamental_metric.is_some();
+    if long_term_enabled && policy.long_term_thesis.is_none() {
+        return Err("long-term management requires an explicit thesis".to_string());
+    }
+    if policy.long_term_fundamental_metric.is_some()
+        != policy.long_term_fundamental_baseline.is_some()
+    {
+        return Err(
+            "long-term fundamental metric and baseline must be configured together".to_string(),
+        );
+    }
+
+    policy.volatility_target_annual_pct = positive_pct(policy.volatility_target_annual_pct);
+    if policy.volatility_target_annual_pct.is_some() {
+        policy.volatility_lookback_bars = Some(
+            policy
+                .volatility_lookback_bars
+                .unwrap_or(20)
+                .clamp(3, 1_000),
+        );
+        policy.volatility_max_scale = Some(
+            policy
+                .volatility_max_scale
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(1.0)
+                .clamp(0.01, 10.0),
+        );
+    } else {
+        policy.volatility_lookback_bars = None;
+        policy.volatility_max_scale = None;
+    }
+    policy.max_account_gross_exposure_pct = positive_pct(policy.max_account_gross_exposure_pct);
+    policy.max_account_net_exposure_pct = positive_pct(policy.max_account_net_exposure_pct);
+    policy.max_symbol_exposure_pct = positive_pct(policy.max_symbol_exposure_pct);
+    policy.max_sector_exposure_pct = positive_pct(policy.max_sector_exposure_pct);
+    policy.max_factor_exposure_pct = positive_pct(policy.max_factor_exposure_pct);
+    policy.max_pair_correlation = policy
+        .max_pair_correlation
+        .filter(|v| v.is_finite() && *v >= 0.0 && *v < 1.0);
+    if policy.max_pair_correlation.is_some() {
+        policy.correlation_lookback_bars = Some(
+            policy
+                .correlation_lookback_bars
+                .unwrap_or(60)
+                .clamp(3, 1_000),
+        );
+    } else {
+        policy.correlation_lookback_bars = None;
+    }
+
+    let mut classifications = std::collections::BTreeMap::new();
+    for (symbol, mut classification) in std::mem::take(&mut policy.classifications) {
+        let symbol = symbol.trim().to_uppercase();
+        if symbol.is_empty() {
+            continue;
+        }
+        classification.sector = classification
+            .sector
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        classification.sector_source = classification
+            .sector_source
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        classification.factors = classification
+            .factors
+            .into_iter()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
+        classification.factors.sort();
+        classification.factors.dedup();
+        classifications.insert(symbol, classification);
+    }
+    policy.classifications = classifications;
+
+    policy.rejection_rate_limit_pct = positive_pct(policy.rejection_rate_limit_pct);
+    if policy.rejection_rate_limit_pct.is_some() {
+        let window = policy.rejection_window_orders.unwrap_or(50).clamp(2, 1_000);
+        let min_samples = policy.rejection_min_samples.unwrap_or(10).clamp(1, window);
+        policy.rejection_window_orders = Some(window);
+        policy.rejection_min_samples = Some(min_samples);
+    } else {
+        policy.rejection_window_orders = None;
+        policy.rejection_min_samples = None;
+    }
+
+    let classifications_required =
+        policy.max_sector_exposure_pct.is_some() || policy.max_factor_exposure_pct.is_some();
+    if classifications_required && policy.classifications.is_empty() {
+        return Err(
+            "sector/factor 노출 한도에는 symbol별 risk_policy.classifications와 출처가 필요합니다"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn normalize_upsert_request(
+    request: &mut UpsertWatchBotJobRequest,
+    mode: &str,
+    workspace_kind: &str,
+) -> Result<(), String> {
+    if request.name.trim().is_empty() {
+        return Err("name is required".to_string());
+    }
+    if request.strategy_name.trim().is_empty() {
+        return Err("strategy_name is required".to_string());
+    }
+    if request.strategy_id.trim().is_empty() && request.builder_state.is_none() {
+        return Err("strategy_id or builder_state is required".to_string());
+    }
+    request.position_limit_amount = request.position_limit_amount.filter(|value| *value > 0);
+    request.position_limit_ratio_pct = request
+        .position_limit_ratio_pct
+        .map(|value| value.clamp(0.0, 100.0))
+        .filter(|value| *value > 0.0);
+    request.stocks = normalize_watch_stocks_with_defaults(
+        request.stocks.clone(),
+        request.position_limit_amount,
+        request.position_limit_ratio_pct,
+    );
+    if request.stocks.is_empty() {
+        return Err("at least one stock is required".to_string());
+    }
+    let money = super::resolve_job_money(&request.stocks)?;
+    request.market_session = normalize_market_session(request.market_session.as_deref(), money)?;
+    if money.is_us() && request.use_broker_stop {
+        return Err(
+            "미장 watch-bot은 브로커 잔류 스톱을 아직 지원하지 않습니다. 소프트 보호가만 사용해 주세요."
+                .to_string(),
+        );
+    }
+    request.interval_seconds = request.interval_seconds.max(MIN_INTERVAL_SECONDS);
+    request.quantity_per_trade = request.quantity_per_trade.map(|value| value.max(1));
+    request.buy_sizing_basis = request.buy_sizing_basis.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(normalize_buy_sizing_basis);
+    request.buy_sizing_value = request.buy_sizing_value.map(|value| value.max(0.0));
+    if request.buy_sizing_basis.as_deref() == Some("available_cash_pct") {
+        request.buy_sizing_value = request.buy_sizing_value.map(|value| value.clamp(0.0, 100.0));
+    }
+    if request.buy_sizing_basis.as_deref() == Some("risk_per_trade_pct") {
+        // buy_sizing_value carries the per-trade risk budget as a % of equity.
+        request.buy_sizing_value = request.buy_sizing_value.map(|value| value.clamp(0.0, 100.0));
+        // Missing distance can inherit the effective YAML stop at activation.
+        if let Some(stop_pct) = request.risk_stop_loss_pct {
+            if !(stop_pct.is_finite() && stop_pct > 0.0) {
+                return Err("리스크 기반 사이징(risk_per_trade_pct)에는 손절 거리(risk_stop_loss_pct, %)가 필요합니다".into());
+            }
+            request.risk_stop_loss_pct = Some(stop_pct.clamp(0.01, 100.0));
+        }
+    } else {
+        request.risk_stop_loss_pct = request.risk_stop_loss_pct.map(|value| value.clamp(0.0, 100.0));
+    }
+    request.sell_sizing_basis = normalize_sell_sizing_basis(&request.sell_sizing_basis);
+    request.sell_sizing_value = request.sell_sizing_value.max(0.0);
+    if request.sell_sizing_basis == "holding_pct" {
+        request.sell_sizing_value = request.sell_sizing_value.clamp(0.0, 100.0);
+    }
+    request.signal_timeframe = crate::normalize_signal_timeframe(&request.signal_timeframe);
+    request.position_limit_basis = normalize_position_limit_basis(&request.position_limit_basis);
+    // Portfolio circuit breakers (테마 A): keep only positive, sane limits;
+    // anything else normalises to None (= disabled) rather than erroring.
+    request.daily_loss_limit_pct = request
+        .daily_loss_limit_pct
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.clamp(0.1, 100.0));
+    request.max_drawdown_limit_pct = request
+        .max_drawdown_limit_pct
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.clamp(0.1, 100.0));
+    request.consecutive_loss_limit = request.consecutive_loss_limit.filter(|v| *v > 0);
+    request.max_concurrent_positions = request.max_concurrent_positions.filter(|v| *v > 0);
+    normalize_risk_policy(&mut request.risk_policy)?;
+    // Order execution quality (테마 B/B1): normalise the price type to
+    // market|limit and bound the marketable-limit slippage cap.
+    request.order_price_type = match request.order_price_type.as_deref() {
+        Some(value) if value.eq_ignore_ascii_case("limit") => Some("limit".to_string()),
+        _ => None, // None = market (default)
+    };
+    if request.order_price_type.as_deref() == Some("limit") {
+        let cap = request
+            .limit_slippage_cap_pct
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.clamp(0.0, 10.0))
+            .unwrap_or(0.5); // conservative default cap when limit is requested
+        request.limit_slippage_cap_pct = Some(cap);
+    } else {
+        request.limit_slippage_cap_pct = None;
+    }
+    request.approval_mode = if request.approval_mode.eq_ignore_ascii_case("automatic") {
+        "automatic".to_string()
+    } else {
+        "manual".to_string()
+    };
+    let policy = &mut request.execution_policy;
+    policy.limit_timeout_seconds = policy
+        .limit_timeout_seconds
+        .map(|value| value.clamp(30, 3_600));
+    policy.max_cancel_replace = policy.max_cancel_replace.map(|value| value.min(3));
+    policy.partial_fill_policy = match policy.partial_fill_policy.as_deref() {
+        Some("keep") => Some("keep".to_string()),
+        Some("replace_remaining") => Some("replace_remaining".to_string()),
+        Some("cancel_remaining") => Some("cancel_remaining".to_string()),
+        _ => None,
+    };
+    if policy.limit_timeout_seconds.is_some() && policy.partial_fill_policy.is_none() {
+        policy.partial_fill_policy = Some("cancel_remaining".to_string());
+    }
+    policy.slicing_mode = match policy.slicing_mode.as_deref() {
+        Some("twap") => Some("twap".to_string()),
+        Some("participation") => Some("participation".to_string()),
+        _ => None,
+    };
+    if policy.slicing_mode.is_some() {
+        policy.slice_count = Some(policy.slice_count.unwrap_or(2).clamp(2, 20));
+        policy.slice_interval_seconds =
+            Some(policy.slice_interval_seconds.unwrap_or(60).clamp(30, 3_600));
+        policy.max_book_participation_pct = Some(
+            policy
+                .max_book_participation_pct
+                .filter(|value| value.is_finite())
+                .unwrap_or(10.0)
+                .clamp(0.1, 100.0),
+        );
+    } else {
+        policy.slice_count = None;
+        policy.slice_interval_seconds = None;
+        policy.max_book_participation_pct = None;
+    }
+    policy.venue_routing = match policy.venue_routing.as_deref() {
+        Some("best_explicit") => Some("best_explicit".to_string()),
+        Some("fixed") => Some("fixed".to_string()),
+        _ => Some("selected_session".to_string()),
+    };
+    for fee in [&mut policy.krx_fee_bps, &mut policy.nxt_fee_bps] {
+        *fee = Some(
+            (*fee)
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or(0.0),
+        );
+    }
+    if money.is_us()
+        && (policy.slicing_mode.is_some()
+            || policy.limit_timeout_seconds.is_some()
+            || policy.venue_routing.as_deref() == Some("best_explicit"))
+    {
+        return Err("미장 advanced execution은 broker별 정정·취소 capability가 정본화되기 전에는 사용할 수 없습니다".to_string());
+    }
+    request.paper_starting_cash = request.paper_starting_cash.max(1);
+    request.commission_rate_pct = Some(request.commission_rate_pct.unwrap_or_default().max(0.0));
+    request.tax_rate_pct = Some(request.tax_rate_pct.unwrap_or_default().max(0.0));
+    request.slippage_rate_pct = Some(request.slippage_rate_pct.unwrap_or_default().max(0.0));
+    request.cooldown_seconds = request.cooldown_seconds.max(30);
+    request.entry_allowed_after_hhmm =
+        normalize_hhmm_value(request.entry_allowed_after_hhmm.as_deref());
+    request.entry_allowed_before_hhmm =
+        normalize_hhmm_value(request.entry_allowed_before_hhmm.as_deref());
+    request.force_exit_at_hhmm = normalize_hhmm_value(request.force_exit_at_hhmm.as_deref());
+    if let (Some(after), Some(before)) = (
+        request.entry_allowed_after_hhmm.as_deref(),
+        request.entry_allowed_before_hhmm.as_deref(),
+    ) {
+        if after > before {
+            return Err("신규 진입 허용 시작 시각은 마감 시각보다 늦을 수 없습니다".to_string());
+        }
+    }
+    request.execution_provider = normalize_execution_provider(&request.execution_provider);
+    if request.enabled && request.execution_provider == "ls" && !money.is_us() {
+        super::gateway::validate_ls_venue_policy(
+            request.market_session.as_deref(),
+            &request.execution_policy,
+        )?;
+    }
+    if request.execution_provider.is_empty() {
+        return Err(
+            "execution_provider는 kis/kiwoom/ls/toss 중 하나를 명시해야 합니다".to_string(),
+        );
+    }
+    request.execution_profile = workspace_execution_profile(workspace_kind);
+    request.dry_run = workspace_kind == WATCH_BOT_WORKSPACE_KIND_DRY_RUN;
+    if mode == "prod" && request.enabled && !request.dry_run && !request.live_confirmed {
+        return Err("실전 자동매매 시작에는 live_confirmed=true 확인이 필요합니다".to_string());
+    }
+    Ok(())
+}
+
+pub(super) fn build_upserted_job(
+    existing: Option<WatchBotPersistedJob>,
+    request: UpsertWatchBotJobRequest,
+    now: &str,
+) -> WatchBotPersistedJob {
+    let is_new = existing.is_none();
+    let UpsertWatchBotJobRequest {
+        id,
+        name,
+        strategy_id,
+        strategy_name,
+        strategy_kind,
+        params,
+        builder_state,
+        stocks,
+        interval_seconds,
+        quantity_per_trade,
+        buy_sizing_basis,
+        buy_sizing_value,
+        risk_stop_loss_pct,
+        risk,
+        sell_sizing_basis,
+        sell_sizing_value,
+        signal_timeframe,
+        position_limit_basis,
+        position_limit_amount,
+        position_limit_ratio_pct,
+        daily_loss_limit_pct,
+        max_drawdown_limit_pct,
+        consecutive_loss_limit,
+        max_concurrent_positions,
+        risk_policy,
+        protective_stop_price,
+        protective_take_profit_price,
+        use_broker_stop,
+        rebalance_cadence,
+        order_price_type,
+        limit_slippage_cap_pct,
+        approval_mode,
+        execution_policy,
+        paper_starting_cash,
+        commission_rate_pct,
+        tax_rate_pct,
+        slippage_rate_pct,
+        dry_run,
+        auto_sell,
+        enabled,
+        cooldown_seconds,
+        entry_allowed_after_hhmm,
+        entry_allowed_before_hhmm,
+        force_exit_at_hhmm,
+        allow_overnight,
+        execution_provider,
+        execution_profile,
+        market_session,
+        ..
+    } = request;
+
+    let mut existing = existing.unwrap_or_else(|| WatchBotPersistedJob {
+        currency: String::new(),
+        money_scale: 1,
+        config: WatchBotJobConfig {
+            id: if id.trim().is_empty() {
+                new_job_id(&name)
+            } else {
+                id.trim().to_string()
+            },
+            name: String::new(),
+            strategy_id: String::new(),
+            strategy_name: String::new(),
+            strategy_kind: default_strategy_kind(),
+            params: BTreeMap::<String, Value>::new(),
+            builder_state: None,
+            stocks: Vec::new(),
+            interval_seconds: DEFAULT_INTERVAL_SECONDS,
+            quantity_per_trade: Some(default_quantity_per_trade()),
+            buy_sizing_basis: Some(default_buy_sizing_basis()),
+            buy_sizing_value: Some(0.0),
+            risk_stop_loss_pct: None,
+            risk: None,
+            sell_sizing_basis: default_sell_sizing_basis(),
+            sell_sizing_value: 0.0,
+            signal_timeframe: default_signal_timeframe(),
+            position_limit_basis: default_position_limit_basis(),
+            position_limit_amount: None,
+            position_limit_ratio_pct: None,
+            daily_loss_limit_pct: None,
+            max_drawdown_limit_pct: None,
+            consecutive_loss_limit: None,
+            max_concurrent_positions: None,
+            risk_policy: WatchBotRiskPolicy::default(),
+            protective_stop_price: None,
+            protective_take_profit_price: None,
+            use_broker_stop: false,
+            rebalance_cadence: None,
+            order_price_type: None,
+            limit_slippage_cap_pct: None,
+            approval_mode: super::model::default_approval_mode(),
+            approval_policy_version: super::approval::CURRENT_APPROVAL_POLICY_VERSION,
+            execution_policy: super::WatchBotExecutionPolicy::default(),
+            paper_starting_cash: default_paper_starting_cash(),
+            commission_rate_pct: None,
+            tax_rate_pct: None,
+            slippage_rate_pct: None,
+            dry_run: false,
+            auto_sell: default_true(),
+            enabled: false,
+            cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
+            entry_allowed_after_hhmm: None,
+            entry_allowed_before_hhmm: None,
+            force_exit_at_hhmm: None,
+            allow_overnight: Some(true),
+            execution_provider: default_execution_provider(),
+            execution_profile: default_execution_profile(),
+            market_session: None,
+            benchmark_resolutions: BTreeMap::new(),
+            created_at: now.to_string(),
+            updated_at: now.to_string(),
+        },
+        runtime: WatchBotJobRuntime::default(),
+        account: WatchBotAccountSnapshot::default(),
+        account_positions: Vec::new(),
+        performance: WatchBotPerformanceSummary::default(),
+        equity_curve: Vec::new(),
+        symbol_curves: BTreeMap::new(),
+        benchmark_curves: BTreeMap::new(),
+        fills: Vec::new(),
+        ownership: WatchBotOwnershipLedger::default(),
+        stocks: Vec::new(),
+        events: Vec::new(),
+        runtime_events: Vec::new(),
+        approval_candidates: Vec::new(),
+        research_outcomes: Vec::new(),
+        journal_entries: Vec::new(),
+        execution_plans: Vec::new(),
+        universe_cursors: BTreeMap::new(),
+        authored_stocks: None,
+    });
+
+    existing.config.name = name.trim().to_string();
+    existing.config.strategy_id = strategy_id.trim().to_string();
+    existing.config.strategy_name = strategy_name.trim().to_string();
+    existing.config.strategy_kind = strategy_kind.trim().to_string();
+    existing.config.params = params;
+    existing.config.builder_state = builder_state;
+    existing.config.stocks = stocks.clone();
+    if let Ok(money) = super::resolve_job_money(&stocks) {
+        if existing.fills.is_empty()
+            || super::persisted_money_matches(&existing.currency, existing.money_scale, money)
+        {
+            existing.currency = money.currency.to_string();
+            existing.money_scale = money.scale;
+        }
+    }
+    existing.config.interval_seconds = interval_seconds;
+    existing.config.quantity_per_trade = quantity_per_trade;
+    existing.config.buy_sizing_basis = buy_sizing_basis;
+    existing.config.buy_sizing_value = buy_sizing_value;
+    existing.config.risk_stop_loss_pct = risk_stop_loss_pct;
+    existing.config.risk = risk;
+    existing.config.sell_sizing_basis = sell_sizing_basis;
+    existing.config.sell_sizing_value = sell_sizing_value;
+    existing.config.signal_timeframe = signal_timeframe;
+    existing.config.position_limit_basis = position_limit_basis;
+    existing.config.position_limit_amount = position_limit_amount;
+    existing.config.position_limit_ratio_pct = position_limit_ratio_pct;
+    existing.config.daily_loss_limit_pct = daily_loss_limit_pct;
+    existing.config.max_drawdown_limit_pct = max_drawdown_limit_pct;
+    existing.config.consecutive_loss_limit = consecutive_loss_limit;
+    existing.config.max_concurrent_positions = max_concurrent_positions;
+    existing.config.risk_policy = risk_policy;
+    existing.config.protective_stop_price =
+        protective_stop_price.filter(|v| v.is_finite() && *v > 0.0);
+    existing.config.protective_take_profit_price =
+        protective_take_profit_price.filter(|v| v.is_finite() && *v > 0.0);
+    existing.config.use_broker_stop = use_broker_stop;
+    existing.config.rebalance_cadence = match rebalance_cadence.as_deref().map(str::trim) {
+        Some("weekly") => Some("weekly".to_string()),
+        Some("monthly") => Some("monthly".to_string()),
+        Some("quarterly") => Some("quarterly".to_string()),
+        _ => None,
+    };
+    existing.config.order_price_type = order_price_type;
+    existing.config.limit_slippage_cap_pct = limit_slippage_cap_pct;
+    existing.config.approval_mode = approval_mode;
+    if is_new || dry_run {
+        existing.config.approval_policy_version = super::approval::CURRENT_APPROVAL_POLICY_VERSION;
+    }
+    existing.config.execution_policy = execution_policy;
+    existing.config.paper_starting_cash = paper_starting_cash.max(1);
+    existing.config.commission_rate_pct = commission_rate_pct;
+    existing.config.tax_rate_pct = tax_rate_pct;
+    existing.config.slippage_rate_pct = slippage_rate_pct;
+    existing.config.dry_run = dry_run;
+    existing.config.auto_sell = auto_sell;
+    existing.config.enabled = enabled;
+    existing.config.cooldown_seconds = cooldown_seconds;
+    existing.config.entry_allowed_after_hhmm = entry_allowed_after_hhmm;
+    existing.config.entry_allowed_before_hhmm = entry_allowed_before_hhmm;
+    existing.config.force_exit_at_hhmm = force_exit_at_hhmm;
+    existing.config.allow_overnight = allow_overnight;
+    existing.config.execution_provider = execution_provider;
+    existing.config.market_session = market_session;
+    existing.config.execution_profile = execution_profile;
+    existing.config.updated_at = now.to_string();
+    if existing.config.created_at.trim().is_empty() {
+        existing.config.created_at = now.to_string();
+    }
+    existing.stocks = merge_stock_runtime_rows(&stocks, existing.stocks);
+    push_event(
+        &mut existing.events,
+        new_event(
+            "system",
+            "info",
+            None,
+            None,
+            format!(
+                "watch job 저장: {} / 종목 {}개 / 전략 {}",
+                existing.config.name,
+                existing.config.stocks.len(),
+                existing.config.strategy_name
+            ),
+            existing.config.dry_run,
+            None,
+        ),
+    );
+    existing
+}

@@ -1,0 +1,640 @@
+package handlers
+
+import (
+	"encoding/json"
+	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+func kiwoomAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "config not loaded")
+	}
+	accountNo, productCode, err := cfg.KiwoomAccountFor(profile)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	return c.JSON(successEnvelope("KIWOOM-ACCOUNT-INFO", fiber.Map{
+		"account_no":              maskAccount(accountNo),
+		"account_no_full":         accountNo,
+		"account_type":            executionProfileDisplay(profile),
+		"prod_code":               productCode,
+		"is_vps":                  normalizeExecutionProfile(profile) == "paper",
+		"mode":                    map[bool]string{true: "vps", false: "prod"}[normalizeExecutionProfile(profile) == "paper"],
+		"provider":                "kiwoom",
+		"provider_display":        executionProviderDisplay("kiwoom"),
+		"account_profile":         normalizeExecutionProfile(profile),
+		"account_profile_display": executionProfileDisplay(profile),
+	}))
+}
+
+func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
+	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	_, summary := kiwoomNormalizeBalance(raw)
+	return c.JSON(successEnvelope("kt00018", summary))
+}
+
+func kiwoomHoldings(c *fiber.Ctx, d *Deps, profile string) error {
+	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	holdings, _ := kiwoomNormalizeBalance(raw)
+	return c.JSON(successEnvelope("kt00018", holdings))
+}
+
+func kiwoomBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice int) error {
+	if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+		return errJSON(c, fiber.StatusServiceUnavailable, "kiwoom credentials not configured")
+	}
+	price := requestPrice
+	if price < 0 {
+		price = 0
+	}
+	_, raw, err := d.Kiwoom.Call(
+		c.Context(),
+		profile,
+		"/api/dostk/acnt",
+		"kt00010",
+		map[string]any{
+			"stk_cd":  normalizeStockCode(code),
+			"trde_tp": "2",
+			"uv":      strconv.Itoa(price),
+		},
+	)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	amount := kiwoomLooseInt(raw["ord_alowa"])
+	if amount == 0 {
+		amount = kiwoomLooseInt(raw["wthd_alowa"])
+	}
+	quantity := int64(0)
+	if price > 0 && amount > 0 {
+		quantity = amount / int64(price)
+	}
+	return c.JSON(successEnvelope("kt00010", fiber.Map{
+		"stock_code":       normalizeStockCode(code),
+		"price":            price,
+		"amount":           amount,
+		"quantity":         quantity,
+		"amount_formatted": fmt.Sprintf("%d원", amount),
+	}))
+}
+
+func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-pending", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile))
+	scope := executionScopeMode(executionTradeMode(c, d), "kiwoom", profile)
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload)))
+	}
+	_, raw, err := d.Kiwoom.Call(
+		c.Context(),
+		profile,
+		"/api/dostk/acnt",
+		"ka10075",
+		map[string]any{
+			"all_stk_tp": "0",
+			"trde_tp":    "0",
+			"stex_tp":    "1",
+			"stk_cd":     "",
+		},
+	)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	orders := kiwoomNormalizePendingOrders(raw)
+	out := successEnvelope("ka10075", fiber.Map{
+		"orders":      orders,
+		"total_count": len(orders),
+	})
+	out = mergeOptimisticPending(user(c), scope, out)
+	storeMarketCache(cacheKey, "ka10075", out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+func kiwoomOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
+	startDate := normalizeOrderHistoryDate(c.Query("date_from"), "")
+	endDate := normalizeOrderHistoryDate(c.Query("date_to"), startDate)
+	if startDate == "" && endDate != "" {
+		startDate = endDate
+	}
+	if endDate == "" && startDate != "" {
+		endDate = startDate
+	}
+	cacheKey := marketCacheKey("order-history", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile), startDate, endDate)
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(cloneMarketPayload(entry.payload))
+	}
+	// ka10076 has no date field in the official workbook. Period requests use
+	// the date-capable kt00015 instead of guessing undocumented body keys.
+	apiID, body := kiwoomHistoryRequest(startDate, endDate)
+	var raw map[string]any
+	var err error
+	if apiID == "kt00015" {
+		raw, err = fetchKiwoomLedgerPages(c.UserContext(), d.Kiwoom, profile, body)
+	} else {
+		_, raw, err = d.Kiwoom.Call(c.Context(), profile, "/api/dostk/acnt", apiID, body)
+	}
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	orders := kiwoomNormalizeOrderHistory(raw)
+	if apiID == "kt00015" {
+		orders = kiwoomNormalizeLedgerOrders(raw)
+	}
+	out := successEnvelope(apiID, fiber.Map{
+		"orders":      orders,
+		"total_count": len(orders),
+	})
+	storeMarketCache(cacheKey, apiID, out, orderHistoryCacheTTL, orderHistoryCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile))
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(cloneMarketPayload(entry.payload))
+	}
+	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	holdings, summary := kiwoomNormalizeBalance(raw)
+	result := successEnvelope("kt00018", fiber.Map{
+		"deposit":          summary,
+		"holdings":         holdings,
+		"holdings_count":   len(holdings),
+		"provider":         "kiwoom",
+		"provider_display": executionProviderDisplay("kiwoom"),
+		"account_profile":  normalizeExecutionProfile(profile),
+	})
+	storeMarketCache(cacheKey, "kt00018", result, orderAccountCacheTTL, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
+}
+
+func executeKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (fiber.Map, error) {
+	if err := rejectGTPStopConflict(req.Intent, req.StopPrice, req.IsBrokerStop); err != nil {
+		return nil, err
+	}
+	if err := n18Check(d, orderguard.New); err != nil {
+		return nil, err
+	}
+	if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+		return nil, fmt.Errorf("kiwoom credentials not configured")
+	}
+	apiID := "kt10000"
+	if strings.EqualFold(req.Action, "SELL") {
+		apiID = "kt10001"
+	}
+	// 세션 라우팅: 진입 시각에 맞는 거래소(dmst_stex_tp)·매매구분(trde_tp)을 고른다.
+	// KRX 마감·NXT 개장 시 NXT 연속매매로, 시간외 종가는 가격 0으로. 비거래시간 차단.
+	wantMarket := !strings.EqualFold(req.OrderType, "limit")
+	route := resolveKiwoomRouting(c, d, wantMarket)
+	route = applyKiwoomRequestedVenue(route, req.Venue)
+	if route.Block {
+		return fiber.Map{"status": "error", "message": route.Reason, "blocked": true}, nil
+	}
+	return executeKiwoomRoutedOrder(c, d, profile, req, route, apiID)
+}
+
+// executeKiwoomRoutedOrder is the physical adapter boundary after the live
+// session projection has selected a route. Keeping body construction and the
+// broker call together lets tests prove the exact transmitted code without a
+// Redis substitute or a real broker connection.
+func executeKiwoomRoutedOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest, route kiwoomRouting, apiID string) (fiber.Map, error) {
+	if err := rejectGTPStopConflict(req.Intent, req.StopPrice, req.IsBrokerStop); err != nil {
+		return nil, err
+	}
+	// ord_uv: 시간외 종가(zeroPrice) 또는 시장가는 0, 그 외 지정가는 요청가.
+	orderPrice := 0
+	if !route.ZeroPrice && route.TrdeTp != "3" && req.Price > 0 {
+		orderPrice = req.Price
+	}
+	body := map[string]any{
+		"dmst_stex_tp": route.DmstStex,
+		"stk_cd":       normalizeStockCode(req.StockCode),
+		"ord_qty":      strconv.Itoa(req.Quantity),
+		"trde_tp":      route.TrdeTp,
+		"ord_uv":       strconv.Itoa(orderPrice),
+	}
+	if err := applyKiwoomGTPIntent(body, req.Intent, route); err != nil {
+		return nil, err
+	}
+	applyKiwoomBrokerStop(body, req, orderPrice)
+	_, raw, err := d.Kiwoom.Call(
+		c.Context(),
+		profile,
+		"/api/dostk/ordr",
+		apiID,
+		body,
+	)
+	if err != nil {
+		return nil, err
+	}
+	orderID := kiwoomLooseString(raw["ord_no"])
+	if orderID == "" {
+		orderID = kiwoomLooseString(raw["ordno"])
+	}
+	return fiber.Map{
+		"status":  "success",
+		"message": "주문이 접수되었습니다",
+		"data": fiber.Map{
+			"order_id": orderID,
+			"status":   "submitted",
+			"message":  "주문이 접수되었습니다",
+		},
+		"logs":   []any{},
+		"kiwoom": raw,
+	}, nil
+}
+
+// Kiwoom GTP codes are accepted only for an explicit premarket GTP intent.
+// The current limit/market ticket never selects them implicitly.
+func applyKiwoomGTPIntent(body map[string]any, intent string, route kiwoomRouting) error {
+	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(intent)), "_gtp") {
+		return nil
+	}
+	code, ok := kiwoomGTPTradeType(intent)
+	if !ok {
+		return fiber.NewError(fiber.StatusBadRequest, "unsupported_kiwoom_gtp_intent")
+	}
+	if route.Block || !route.GTPAllowed || route.DmstStex != "NXT" {
+		return fiber.NewError(fiber.StatusBadRequest, "kiwoom_gtp_requires_nxt_premarket")
+	}
+	body["trde_tp"] = code
+	return nil
+}
+
+// applyKiwoomBrokerStop turns a kt10000/kt10001 order body into a B2 broker-resident
+// stop: trde_tp=28(스톱지정가) + cond_uv=트리거가. ord_uv는 발동 후 체결 한도가(지정가
+// 없으면 트리거가로). 응답 ord_no는 OCO 취소(kt10003)용. No-op for normal orders.
+func applyKiwoomBrokerStop(body map[string]any, req brokerOrderExecuteRequest, orderPrice int) {
+	if req.IsBrokerStop && req.StopPrice > 0 {
+		body["trde_tp"] = "28"
+		body["cond_uv"] = strconv.Itoa(req.StopPrice)
+		if orderPrice == 0 {
+			body["ord_uv"] = strconv.Itoa(req.StopPrice)
+		}
+	}
+}
+
+// kiwoomBroker implements AccountBroker over the existing Kiwoom adapter funcs.
+type kiwoomBroker struct{}
+
+func (kiwoomBroker) Name() string { return "kiwoom" }
+
+func (kiwoomBroker) Capabilities() BrokerCapabilities {
+	return BrokerCapabilities{Products: productCapabilities(false, true), OverseasSessionField: true, OrderNotice: "키움은 실계좌입니다. dry-run 계약 점검 외 실주문 테스트를 금지합니다.", RoutingMode: "sor_supported", FillKind: "native", BrokerResidentStop: true, SessionRouting: true, Overseas: true}
+}
+
+func (kiwoomBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {
+	return brokerBodyResult(executeKiwoomOrder(c, d, profile, req))
+}
+
+func (kiwoomBroker) CancelOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (brokerExecResult, error) {
+	return brokerBodyResult(cancelKiwoomOrder(c, d, profile, req))
+}
+
+func (kiwoomBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
+	return kiwoomPending(c, d, profile)
+}
+func (kiwoomBroker) History(c *fiber.Ctx, d *Deps, profile string) error {
+	return kiwoomOrderHistory(c, d, profile)
+}
+func (kiwoomBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
+	return kiwoomOrderAccount(c, d, profile)
+}
+func (kiwoomBroker) AccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
+	return kiwoomAccountInfo(c, d, profile)
+}
+func (kiwoomBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
+	return kiwoomBalance(c, d, profile)
+}
+func (kiwoomBroker) Holdings(c *fiber.Ctx, d *Deps, profile string) error {
+	return kiwoomHoldings(c, d, profile)
+}
+func (kiwoomBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPrice int) error {
+	return kiwoomBuyable(c, d, profile, code, requestPrice)
+}
+
+func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (fiber.Map, error) {
+	if req.IsModify {
+		if err := n18Check(d, orderguard.Revise); err != nil {
+			return nil, err
+		}
+	}
+	if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+		return nil, fmt.Errorf("kiwoom credentials not configured")
+	}
+	apiID := "kt10003"
+	body := map[string]any{
+		"dmst_stex_tp": "KRX",
+		"orig_ord_no":  req.OrderNo,
+		"stk_cd":       normalizeStockCode(req.StockCode),
+		"cncl_qty":     strconv.Itoa(req.Qty),
+	}
+	message := "주문이 취소되었습니다"
+	if req.IsModify {
+		apiID = "kt10002"
+		body = map[string]any{
+			"dmst_stex_tp": "KRX",
+			"orig_ord_no":  req.OrderNo,
+			"stk_cd":       normalizeStockCode(req.StockCode),
+			"mdfy_qty":     strconv.Itoa(req.Qty),
+			"mdfy_uv":      strconv.Itoa(req.Price),
+		}
+		message = "주문이 정정되었습니다"
+	}
+	_, raw, err := d.Kiwoom.Call(c.Context(), profile, "/api/dostk/ordr", apiID, body)
+	if err != nil {
+		return nil, err
+	}
+	return fiber.Map{
+		"status":   "success",
+		"success":  true,
+		"order_no": req.OrderNo,
+		"message":  message,
+		"kiwoom":   raw,
+	}, nil
+}
+
+func kiwoomEvaluationBalance(c *fiber.Ctx, d *Deps, profile string) ([]byte, map[string]any, error) {
+	if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+		return nil, nil, fmt.Errorf("kiwoom credentials not configured")
+	}
+	return d.Kiwoom.Call(
+		c.Context(),
+		profile,
+		"/api/dostk/acnt",
+		"kt00018",
+		map[string]any{
+			"qry_tp":       "2",
+			"dmst_stex_tp": "KRX",
+		},
+	)
+}
+
+func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
+	summarySource := firstObjectByKeys(raw, "acnt_evlt_remn_tot", "output", "data")
+	if summarySource == nil {
+		summarySource = raw
+	}
+	holdingsSource := firstArrayObjectsByKeys(raw, "acnt_evlt_remn_indv_tot", "output1", "items")
+	holdings := make([]fiber.Map, 0, len(holdingsSource))
+	for _, item := range holdingsSource {
+		holdings = append(holdings, fiber.Map{
+			"stock_code":    normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
+			"stock_name":    mapFirstString(item, "stk_nm", "stock_name"),
+			"quantity":      mapFirstInt(item, "rmnd_qty", "qty", "quantity"),
+			"avg_price":     mapFirstInt(item, "pur_pric", "avg_price"),
+			"current_price": mapFirstInt(item, "cur_prc", "current_price"),
+			"eval_amount":   mapFirstInt(item, "evlt_amt", "eval_amount"),
+			"profit_loss":   mapFirstInt(item, "evltv_prft", "profit_loss"),
+			"profit_rate":   mapFirstFloat(item, "prft_rt", "profit_rate"),
+		})
+	}
+	purchaseAmount := mapFirstInt(summarySource, "tot_pur_amt", "purchase_amount")
+	evalAmount := mapFirstInt(summarySource, "tot_evlt_amt", "eval_amount")
+	profitLoss := mapFirstInt(summarySource, "tot_evlt_pl", "profit_loss")
+	return holdings, fiber.Map{
+		"purchase_amount": purchaseAmount,
+		"eval_amount":     evalAmount,
+		"profit_loss":     profitLoss,
+	}
+}
+
+func kiwoomNormalizePendingOrders(raw map[string]any) []fiber.Map {
+	items := firstArrayObjectsByKeys(raw, "oso", "orders", "output", "output1")
+	orders := make([]fiber.Map, 0, len(items))
+	for _, item := range items {
+		orders = append(orders, fiber.Map{
+			"order_no":     mapFirstString(item, "ord_no", "order_no"),
+			"stock_code":   normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
+			"stock_name":   mapFirstString(item, "stk_nm", "stock_name"),
+			"order_type":   firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),
+			"order_qty":    mapFirstInt(item, "ord_qty", "order_qty"),
+			"order_price":  mapFirstInt(item, "ord_pric", "order_price"),
+			"filled_qty":   mapFirstInt(item, "ccld_qty", "filled_qty"),
+			"unfilled_qty": mapFirstInt(item, "oso_qty", "unfilled_qty"),
+			"order_time":   mapFirstString(item, "tm", "order_time"),
+		})
+	}
+	return orders
+}
+
+func kiwoomNormalizeOrderHistory(raw map[string]any) []fiber.Map {
+	items := firstArrayObjectsByKeys(raw, "filled_orders", "ccld", "output", "output1", "orders")
+	orders := make([]fiber.Map, 0, len(items))
+	for _, item := range items {
+		filledQty := mapFirstInt(item, "ccld_qty", "filled_qty")
+		orderQty := mapFirstInt(item, "ord_qty", "order_qty")
+		unfilledQty := mapFirstInt(item, "oso_qty", "unfilled_qty")
+		if unfilledQty == 0 && orderQty > filledQty {
+			unfilledQty = orderQty - filledQty
+		}
+		avgPrice := mapFirstInt(item, "avg_pric", "avg_price")
+		if avgPrice == 0 {
+			avgPrice = mapFirstInt(item, "ccld_pric", "filled_price", "order_price")
+		}
+		orders = append(orders, fiber.Map{
+			"order_no":            mapFirstString(item, "ord_no", "order_no"),
+			"stock_code":          normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
+			"stock_name":          mapFirstString(item, "stk_nm", "stock_name"),
+			"order_type":          firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),
+			"order_qty":           orderQty,
+			"order_price":         mapFirstInt(item, "ord_pric", "order_price"),
+			"avg_price":           avgPrice,
+			"total_filled_amount": avgPrice * filledQty,
+			"filled_qty":          filledQty,
+			"unfilled_qty":        unfilledQty,
+			"order_date":          mapFirstString(item, "ord_dt", "order_date"),
+			"order_time":          mapFirstString(item, "tm", "order_time"),
+			"cancelled":           strings.Contains(mapFirstString(item, "ord_stat", "status"), "취소"),
+			"status":              firstNonEmptyString(mapFirstString(item, "ord_stat", "status"), "filled"),
+		})
+	}
+	return orders
+}
+
+// Shared broker field-pick helpers: walk a raw map trying each candidate key in
+// order and return the first present/non-empty value. Used by BOTH the kiwoom and
+// LS domestic normalizers (they share the "try several raw field names" pattern;
+// only the key lists differ). The low-level coercion primitives further below
+// (kiwoomLoose{String,Int,Float}) back these pickers.
+func firstObjectByKeys(raw map[string]any, keys ...string) map[string]any {
+	for _, key := range keys {
+		if value, ok := raw[key]; ok {
+			switch typed := value.(type) {
+			case map[string]any:
+				return typed
+			case []any:
+				if len(typed) == 0 {
+					continue
+				}
+				if object, ok := typed[0].(map[string]any); ok {
+					return object
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func firstArrayObjectsByKeys(raw map[string]any, keys ...string) []map[string]any {
+	for _, key := range keys {
+		if value, ok := raw[key]; ok {
+			switch typed := value.(type) {
+			case []any:
+				rows := make([]map[string]any, 0, len(typed))
+				for _, item := range typed {
+					if object, ok := item.(map[string]any); ok {
+						rows = append(rows, object)
+					}
+				}
+				if len(rows) > 0 {
+					return rows
+				}
+			case map[string]any:
+				return []map[string]any{typed}
+			}
+		}
+	}
+	return nil
+}
+
+func mapFirstString(raw map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := raw[key]; ok {
+			if text := kiwoomLooseString(value); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+func mapFirstInt(raw map[string]any, keys ...string) int64 {
+	for _, key := range keys {
+		if value, ok := raw[key]; ok {
+			if parsed := kiwoomLooseInt(value); parsed != 0 {
+				return parsed
+			}
+		}
+	}
+	return 0
+}
+
+func mapFirstFloat(raw map[string]any, keys ...string) float64 {
+	for _, key := range keys {
+		if value, ok := raw[key]; ok {
+			if parsed := kiwoomLooseFloat(value); parsed != 0 {
+				return parsed
+			}
+		}
+	}
+	return 0
+}
+
+func kiwoomLooseString(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case fmt.Stringer:
+		return strings.TrimSpace(typed.String())
+	case float64:
+		if math.Mod(typed, 1) == 0 {
+			return strconv.FormatInt(int64(typed), 10)
+		}
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(typed)
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	default:
+		return ""
+	}
+}
+
+func kiwoomLooseInt(value any) int64 {
+	switch typed := value.(type) {
+	case float64:
+		return int64(typed)
+	case int:
+		return int64(typed)
+	case int64:
+		return typed
+	case string:
+		cleaned := strings.ReplaceAll(strings.TrimSpace(typed), ",", "")
+		if cleaned == "" {
+			return 0
+		}
+		parsed, _ := strconv.ParseInt(cleaned, 10, 64)
+		return parsed
+	default:
+		return 0
+	}
+}
+
+func kiwoomLooseFloat(value any) float64 {
+	switch typed := value.(type) {
+	case float64:
+		return typed
+	case int:
+		return float64(typed)
+	case int64:
+		return float64(typed)
+	case string:
+		cleaned := strings.ReplaceAll(strings.TrimSpace(typed), ",", "")
+		parsed, _ := strconv.ParseFloat(cleaned, 64)
+		return parsed
+	default:
+		return 0
+	}
+}
+
+func mustJSON(value fiber.Map) []byte {
+	encoded, _ := json.Marshal(value)
+	return encoded
+}
+
+func (b kiwoomBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
+	if product != OverseasStock {
+		return unsupportedProduct(c, b.Name(), product, operation)
+	}
+	return handleOverseasBrokerOrder(c, d, b, operation)
+}
+
+func (b kiwoomBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
+	if product != OverseasStock {
+		return unsupportedProduct(c, b.Name(), product, operation)
+	}
+	return handleOverseasBrokerAccount(c, d, b, operation)
+}

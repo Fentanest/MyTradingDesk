@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  decodeLastKnownPrices,
+  type LastKnownPriceQuote,
+} from "@/lib/api/market";
+import { toKrQuoteFrame } from "./kr";
+import { toLastKnownQuoteSnapshot, type LsTickFrame } from "./stream";
+import type { DeskLiveQuoteFrame, DeskLiveQuoteSnapshot } from "./types";
+import { toUsQuoteFrame } from "./us";
+import {
+  createQuoteOnlyStore,
+  quoteSnapshotAfter,
+  quoteSourceLabel,
+} from "./useQuoteOnlyStream";
+
+const fridayQuoted = Date.parse("2026-09-18T06:29:59Z");
+
+function raw(overrides: Partial<LastKnownPriceQuote> = {}): LastKnownPriceQuote {
+  return {
+    kind: "snapshot",
+    market: "kr",
+    symbol: "005930",
+    quote_axis: "krx",
+    price: 71_000,
+    source: "feed_snapshot",
+    price_date: "2026-09-18",
+    quoted_at: "2026-09-18T06:29:59Z",
+    observed_at: "2026-09-20T01:00:00Z",
+    stale_reason: "trading_day_elapsed",
+    durable_at: "2026-09-18T06:30:00Z",
+    ...overrides,
+  };
+}
+
+function snapshot(overrides: Partial<DeskLiveQuoteSnapshot> = {}): DeskLiveQuoteSnapshot {
+  return {
+    kind: "snapshot",
+    code: "005930",
+    price: 71_000,
+    change: null,
+    changeRate: null,
+    strength: null,
+    tradeTime: "",
+    ts: 0,
+    axis: "J",
+    tradingDate: "2026-09-18",
+    source: "feed_snapshot",
+    priceDate: "2026-09-18",
+    quotedAt: fridayQuoted,
+    observedAt: Date.parse("2026-09-20T01:00:00Z"),
+    staleReason: "trading_day_elapsed",
+    durableAt: Date.parse("2026-09-18T06:30:00Z"),
+    ...overrides,
+  };
+}
+
+function krFrameRaw(): LsTickFrame {
+  return {
+    code: "005930",
+    feed_mode: "krx",
+    price: 72_000,
+    change: 900,
+    change_pct: 1.27,
+    trade_volume: 2,
+    acc_volume: 10,
+    open: 71_500,
+    high: 72_100,
+    low: 71_400,
+    strength: 101,
+    date: "20260921",
+    trade_time: "100000",
+    tz: "Asia/Seoul",
+    // 수신 시각을 의도적으로 훨씬 뒤로 둬도 quotedAt에는 들어가지 않아야 한다.
+    recv_ts: Date.parse("2026-09-21T12:00:00Z"),
+    present: true,
+  };
+}
+
+function krFrame(overrides: Partial<LsTickFrame> = {}): DeskLiveQuoteFrame {
+  const normalized = toKrQuoteFrame({ ...krFrameRaw(), ...overrides });
+  assert.ok(normalized, "국장 실제 normalizer가 프레임을 만들어야 한다");
+  return normalized;
+}
+
+function usFrameRaw(): LsTickFrame {
+  return {
+    code: "AAPL",
+    feed_mode: "unified",
+    price: 250,
+    change: 1,
+    change_pct: 0.4,
+    trade_volume: 1,
+    acc_volume: 10,
+    open: 249,
+    high: 251,
+    low: 248,
+    date: "20260921",
+    trade_time: "100000",
+    kor_date: "20260921",
+    kor_time: "230000",
+    tz: "America/New_York",
+    session_code: "regular",
+    recv_ts: Date.parse("2026-09-21T15:00:00Z"),
+    present: true,
+  };
+}
+
+function usFrame(overrides: Partial<LsTickFrame> = {}): DeskLiveQuoteFrame {
+  const normalized = toUsQuoteFrame({ ...usFrameRaw(), ...overrides });
+  assert.ok(normalized, "미장 실제 normalizer가 프레임을 만들어야 한다");
+  return normalized;
+}
+
+test("11필드 응답을 보존하고 unavailable과 손상 응답을 구분한다", () => {
+  const decoded = decodeLastKnownPrices({
+    source: "ls-last-known",
+    market: "kr",
+    quote_axis: "krx",
+    quotes: [raw(), raw({ symbol: "000660", price: null, source: "unavailable", price_date: "", quoted_at: null, observed_at: null, stale_reason: "last_known_absent", durable_at: null })],
+  });
+  assert.deepEqual(decoded.quotes[0], raw());
+  assert.equal(toLastKnownQuoteSnapshot(decoded.quotes[1], "kr"), null);
+  assert.throws(
+    () => decodeLastKnownPrices({ ...decoded, quotes: [{ ...raw(), durable_at: 17 }] }),
+    /11필드 계약/,
+  );
+});
+
+test("국장·미장 실제 normalizer가 시장 원문 체결 시각과 거래일을 보존한다", () => {
+  const kr = krFrame();
+  assert.equal(kr.tradeTs, Date.parse("2026-09-21T01:00:00Z") / 1_000);
+  assert.equal(kr.tradingDate, "2026-09-21");
+  assert.equal(kr.ts, Date.parse("2026-09-21T12:00:00Z"));
+
+  const us = usFrame();
+  assert.equal(us.tradeTs, Date.parse("2026-09-21T14:00:00Z") / 1_000);
+  assert.equal(us.tradingDate, "2026-09-21");
+  assert.equal(us.axis, "regular");
+
+  const invalidKrClock = toKrQuoteFrame({ ...krFrameRaw(), date: "20260231" });
+  assert.ok(invalidKrClock);
+  assert.equal(invalidKrClock.tradeTs, null);
+  assert.equal(invalidKrClock.tradingDate, null);
+  assert.equal(usFrame({ kor_date: undefined }).tradeTs, null);
+});
+
+test("금요일 공식 종가 뒤 월요일 SSE는 닫힘 상태에서도 더 늦은 거래일로 채택된다", () => {
+  const store = createQuoteOnlyStore();
+  store.reset("kr:J:005930");
+  const close = snapshot({ source: "daily_close", quotedAt: null, price: 71_100 });
+  assert.equal(store.applySnapshots([close], "J", "closed", "kr:J:005930"), 1);
+  const accepted = store.apply([krFrame()], "J", "closed", Date.now());
+  assert.equal(accepted.length, 1);
+  assert.equal(store.getSnapshot().byCode["005930"].price, 72_000);
+  assert.equal(store.getSnapshot().byCode["005930"].quotedAt, Date.parse("2026-09-21T01:00:00Z"));
+});
+
+test("월요일 SSE 뒤 늦게 도착한 금요일 종가는 가격을 역행시키지 않는다", () => {
+  const store = createQuoteOnlyStore();
+  store.reset("kr:J:005930");
+  assert.equal(store.apply([krFrame()], "J", "open", 1).length, 1);
+  const lateClose = snapshot({ source: "daily_close", quotedAt: null, price: 71_100 });
+  assert.equal(store.applySnapshots([lateClose], "J", "closed", "kr:J:005930"), 0);
+  assert.equal(store.getSnapshot().byCode["005930"].price, 72_000);
+});
+
+test("수신 시각이 늦어도 원문 체결 시각이 과거인 SSE는 무시한다", () => {
+  const store = createQuoteOnlyStore();
+  store.reset("kr:J:005930");
+  store.apply([krFrame()], "J", "open", 1);
+  const past = krFrame({
+    price: 71_800,
+    trade_time: "095959",
+    recv_ts: Date.parse("2026-09-22T12:00:00Z"),
+  });
+  assert.equal(store.apply([past], "J", "open", 2).length, 0);
+  assert.equal(store.getSnapshot().byCode["005930"].price, 72_000);
+});
+
+test("같은 거래일은 열린 축에서 timed SSE, 닫힌 축에서 daily_close가 우선한다", () => {
+  const close = snapshot({
+    source: "daily_close",
+    priceDate: "2026-09-21",
+    tradingDate: "2026-09-21",
+    quotedAt: null,
+    price: 72_100,
+  });
+  const live = krFrame();
+
+  const open = createQuoteOnlyStore();
+  open.reset("kr:J:005930");
+  open.applySnapshots([close], "J", "open", "kr:J:005930");
+  assert.equal(open.apply([live], "J", "open", 1).length, 1);
+  assert.equal(open.getSnapshot().byCode["005930"].price, 72_000);
+
+  const closed = createQuoteOnlyStore();
+  closed.reset("kr:J:005930");
+  closed.apply([live], "J", "closed", 1);
+  assert.equal(closed.applySnapshots([close], "J", "closed", "kr:J:005930"), 1);
+  assert.equal(closed.getSnapshot().byCode["005930"].price, 72_100);
+});
+
+test("축·세대 불일치와 quoted_at=null snapshot은 격리한다", () => {
+  const store = createQuoteOnlyStore();
+  store.reset("kr:J:005930");
+  assert.equal(store.applySnapshots([snapshot({ axis: "NX" })], "J", "closed", "kr:J:005930"), 0);
+  assert.equal(store.apply([krFrame({ feed_mode: "nxt" })], "J", "open", 1).length, 0);
+  assert.equal(store.applySnapshots([snapshot({ price: 99_999 })], "J", "closed", "kr:J:000660"), 0);
+  const close = snapshot({ source: "daily_close", quotedAt: null });
+  assert.equal(close.ts, 0);
+  assert.deepEqual(store.getSnapshot().byCode, {});
+});
+
+test("observed_at과 durable_at은 가격 선후를 바꾸지 않고 출처 라벨은 날짜·시각을 밝힌다", () => {
+  const older = snapshot({ quotedAt: fridayQuoted - 1_000, observedAt: fridayQuoted + 999_000, durableAt: fridayQuoted + 999_000 });
+  const newer = snapshot({ quotedAt: fridayQuoted, observedAt: fridayQuoted - 999_000, durableAt: fridayQuoted - 999_000 });
+  assert.equal(quoteSnapshotAfter(older, newer, "open"), false);
+  assert.equal(quoteSourceLabel(snapshot({ source: "daily_close", quotedAt: null }), "kr"), "종가 (2026-09-18) · 공식 일봉");
+  assert.match(quoteSourceLabel(newer, "kr") ?? "", /^마지막 체결 \(.+\) · 피드$/);
+});

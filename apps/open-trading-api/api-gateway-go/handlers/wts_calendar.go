@@ -1,0 +1,450 @@
+package handlers
+
+// SPLIT P2: one gateway-owned artifact, independent of the candle ledger.
+// The embedded annual table is reviewed source data, never a weekday fallback
+// outside its year. Special dates carry only positively established windows.
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// 2026/2027 표 주석: 조기 core 종료 13:00/late 종료 17:00은 현행 달력 각주,
+// https://www.nyse.com/trade/hours-calendars . late 시작은 Rule 7.34-E(a)(3)의
+// core 종료 직후 시작 설명과 결합한 해석이다(확인 2026-10-04, PDF 2–3쪽):
+// https://www.nyse.com/publicdocs/nyse/markets/nyse-arca/rule-filings/federal-registers/2025/%28SR-NYSEARCA-2024-89%29_34-102400.pdf
+// 문서의 제안 확장 시간표를 현행 시간표로 적용하지 않는다.
+//
+//go:embed wts-calendar-2026.json
+var wtsOfficialJSON []byte
+
+//go:embed wts-calendar-2027.json
+var wtsOfficial2027JSON []byte
+
+type wtsDay struct {
+	Status string                    `json:"status"`
+	Entry  marketCalendarLedgerEntry `json:"entry"`
+}
+
+// D3: KIS confirms the date; the reviewed WTS table establishes that it is
+// ordinary. Keep that schedule distinct from legacy date-only candle evidence.
+// Special/unknown dates never get this proof kind or regain ordinary windows.
+const wtsKISOrdinaryProof = "wts-kis-ordinary-v1"
+
+func wtsOrdinaryKR(e marketCalendarLedgerEntry) bool {
+	return (wtsHistoricalEntry(e) && e.State == calendarConfirmedOpen && e.Source == wtsHistorySource+"+official-schedule" && e.BoundaryOverrides == nil) || e.Market == "kr" && (e.Venue == "krx" || e.Venue == "nxt") &&
+		e.State == calendarConfirmedOpen && e.Basis == "confirmed" &&
+		e.Source == "wts:official-calendar+kis:CTCA0903R/opnd_yn" &&
+		e.Proof.Kind == wtsKISOrdinaryProof && e.BoundaryOverrides == nil
+}
+
+type wtsCalendarDocument struct {
+	SchemaVersion  int      `json:"schema_version"`
+	ContractSHA256 string   `json:"contract_sha256"`
+	GeneratedAt    string   `json:"generated_at"`
+	Entries        []wtsDay `json:"entries"`
+}
+type wtsOfficialTable struct {
+	SchemaVersion int               `json:"schema_version"`
+	Year          int               `json:"year"`
+	Sources       map[string]string `json:"sources"`
+	KRClosed      []string          `json:"kr_closed"`
+	USClosed      []string          `json:"us_closed"`
+	USEarlyClose  map[string]string `json:"us_early_close"`
+	Special       map[string]struct {
+		Status     string           `json:"status"`
+		Windows    []boundaryWindow `json:"windows"`
+		Suppressed []string         `json:"suppressed_windows"`
+	} `json:"special"`
+}
+
+// WTSCalendar implements the existing input seam. Orders and the feed endpoint
+// keep their projection/guard code; neither reads the old market-ledger file.
+type WTSCalendar struct {
+	root         string
+	mu           sync.Mutex
+	info         os.FileInfo
+	digest       string
+	contractHash string
+	snapshot     wtsCalendarSnapshot
+}
+
+func NewWTSCalendar(dataRoot string) *WTSCalendar {
+	return &WTSCalendar{root: defaultDataRootValue(dataRoot)}
+}
+func (s *WTSCalendar) path() string { return filepath.Join(s.root, "shared/wts-calendar.json") }
+func (s *WTSCalendar) MarketLiveEntry(market, venue, date string) (marketCalendarLedgerEntry, error) {
+	reader, err := s.sessionSnapshot()
+	if err != nil {
+		return marketCalendarLedgerEntry{}, err
+	}
+	return reader.MarketLiveEntry(market, venue, date)
+}
+
+type wtsCalendarSnapshot map[[3]string]marketCalendarLedgerEntry
+
+func (s wtsCalendarSnapshot) MarketLiveEntry(market, venue, date string) (marketCalendarLedgerEntry, error) {
+	e, ok := s[[3]string{market, venue, date}]
+	if !ok || e.State == calendarUnverified {
+		return marketCalendarLedgerEntry{}, fmt.Errorf("calendar_unverified")
+	}
+	return e, nil
+}
+func sameWTSFile(a, b os.FileInfo) bool {
+	if a == nil || b == nil || !os.SameFile(a, b) || a.Size() != b.Size() || !a.ModTime().Equal(b.ModTime()) {
+		return false
+	}
+	x, xok := a.Sys().(*syscall.Stat_t)
+	y, yok := b.Sys().(*syscall.Stat_t)
+	return xok && yok && x.Ctim == y.Ctim && x.Mode == y.Mode
+}
+func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info, err := os.Stat(s.path())
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxMarketLedgerBytes {
+		return nil, fmt.Errorf("wts_calendar_byte_cap")
+	}
+	c, err := loadSlotContract()
+	if err != nil {
+		return nil, err
+	}
+	if sameWTSFile(s.info, info) && s.contractHash == c.hash {
+		return s.snapshot, nil
+	}
+	raw, err := os.ReadFile(s.path())
+	if err != nil {
+		return nil, err
+	}
+	after, err := os.Stat(s.path())
+	if err != nil {
+		return nil, err
+	}
+	if !sameWTSFile(info, after) || int64(len(raw)) != info.Size() {
+		return nil, fmt.Errorf("wts_calendar_generation_changed")
+	}
+	digest := calendarHash(raw)
+	if s.snapshot != nil && digest == s.digest && c.hash == s.contractHash {
+		s.info = after
+		return s.snapshot, nil
+	}
+	var d wtsCalendarDocument
+	if err = json.Unmarshal(raw, &d); err != nil {
+		return nil, err
+	}
+	if d.SchemaVersion != 1 || d.ContractSHA256 != c.hash || len(d.Entries) > maxMarketLedgerEntries {
+		return nil, fmt.Errorf("wts_calendar_schema_contract")
+	}
+	result := wtsCalendarSnapshot{}
+	for _, row := range d.Entries {
+		e := row.Entry
+		key := [3]string{e.Market, e.Venue, e.Date}
+		if _, ok := result[key]; ok {
+			return nil, fmt.Errorf("wts_calendar_duplicate")
+		}
+		if err := validateWTSDay(c, row); err != nil {
+			return nil, err
+		}
+		result[key] = e
+	}
+	s.info, s.digest, s.contractHash, s.snapshot = after, digest, c.hash, result
+	return result, nil
+}
+func validateWTSDay(c slotContract, row wtsDay) error {
+	e := row.Entry
+	if e.Proof.Kind == wtsHistoryProof && !wtsHistoricalEntry(e) {
+		return fmt.Errorf("wts_history_proof")
+	}
+	if len(e.Proof.ProviderRecordRefs) != 0 || len(e.Proof.RawResponseRefs) != 0 || e.HolidayObservation != nil {
+		return fmt.Errorf("wts_calendar_external_evidence")
+	}
+	date, err := time.Parse("20060102", e.Date)
+	if err != nil || date.Format("20060102") != e.Date || !(e.Market == "kr" && (e.Venue == "krx" || e.Venue == "nxt") || e.Market == "us" && e.Venue == "regular") {
+		return fmt.Errorf("wts_calendar_coordinate")
+	}
+	open := e.State == calendarConfirmedOpen || e.State == calendarRuleOpen
+	switch row.Status {
+	case "open":
+		if !open {
+			return fmt.Errorf("wts_calendar_state")
+		}
+	case "early_close", "special_open":
+		if !open || e.BoundaryOverrides == nil {
+			return fmt.Errorf("wts_calendar_special_windows_missing")
+		}
+	case "closed":
+		if e.State != calendarConfirmedClosed && e.State != calendarRuleClosed {
+			return fmt.Errorf("wts_calendar_state")
+		}
+	case "unknown":
+		if e.State != calendarUnverified || e.BoundaryOverrides != nil {
+			return fmt.Errorf("wts_calendar_state")
+		}
+	default:
+		return fmt.Errorf("wts_calendar_status")
+	}
+	basis := "confirmed"
+	if e.State == calendarRuleOpen || e.State == calendarRuleClosed {
+		basis = "rule_projected"
+	}
+	if row.Status == "unknown" {
+		basis = "unverified"
+	}
+	if e.Basis != basis || e.Proof.ProofID == "" {
+		return fmt.Errorf("wts_calendar_basis_proof")
+	}
+	return c.validate(e)
+}
+
+// Reuse the existing single-send KIS and Finnhub collectors in a WTS-owned
+// input directory. Never load the candle ledger or call US candle providers.
+func (s *WTSCalendar) Start(deps *Deps) {
+	collector := NewMarketCalendarService(deps)
+	collector.root = filepath.Join(s.root, "shared/wts-calendar-inputs")
+	go func() {
+		collect := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			now := time.Now()
+			_ = collector.collectKR(ctx, now)
+			_ = collector.collectFinnhubHoliday(ctx, now)
+			if err := s.publish(collector, now); err != nil {
+				log.Printf("WTS calendar publish failed: %v", err)
+			}
+		}
+		collect()
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			collect()
+		}
+	}()
+}
+func (s *WTSCalendar) publish(collector *MarketCalendarService, now time.Time) error {
+	var official wtsOfficialTable
+	if err := json.Unmarshal(wtsOfficialJSON, &official); err != nil {
+		return err
+	}
+	// Existing readers revalidate the original provider response hashes. No
+	// assumed annual coverage is inferred from a Finnhub response's omissions.
+	kisDays := map[string]string{}
+	observations := map[string]holidayObservation{}
+	for _, provider := range []string{"kis-kr", finnhubHolidayProvider} {
+		files, err := filepath.Glob(filepath.Join(collector.root, "provider-cache", provider, "*.json"))
+		if err != nil {
+			return err
+		}
+		sort.Strings(files)
+		for _, file := range files {
+			key := strings.TrimSuffix(filepath.Base(file), ".json")
+			record, err := collector.readRecord(provider, key)
+			if err != nil || record == nil {
+				continue
+			}
+			// Old KR one-page records may retain incomplete_continuation. The
+			// exact-date raw verifier below can replay them without pagination.
+			if provider != "kis-kr" && (!record.SchemaOK || !record.Completed) {
+				continue
+			}
+			if !validCalendarHash(record.ResponseHash) {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(collector.root, "provider-raw", record.ResponseHash+".json"))
+			if err != nil || calendarHash(raw) != record.ResponseHash {
+				continue
+			}
+			if provider == "kis-kr" {
+				// Reuse the exact-date verifier, including request identity, HTTP
+				// success and raw hash. Cached Days/ExactPositiveRows are not proof.
+				entries, err := krProviderEntriesWithRead("", krProviderPrefix+key+".json", *record, func(string) ([]byte, error) {
+					return raw, nil
+				})
+				if err != nil {
+					return err
+				}
+				for _, e := range entries {
+					op := "N"
+					if e.State == calendarConfirmedOpen {
+						op = "Y"
+					} else if e.State != calendarConfirmedClosed {
+						continue
+					}
+					if previous, ok := kisDays[e.Date]; ok && previous != op {
+						kisDays[e.Date] = "conflict"
+					} else {
+						kisDays[e.Date] = op
+					}
+				}
+			} else {
+				parsed, _, err := parseFinnhubHolidayResponse(raw, now, record.RawResponseRef, record.ResponseHash, record.RequestHash)
+				if err != nil {
+					continue
+				}
+				for date, observation := range parsed {
+					if previous, ok := observations[date]; ok && (previous.Kind != observation.Kind || wtsOptionalClock(previous.RegularCloseLocal) != wtsOptionalClock(observation.RegularCloseLocal)) {
+						observation.Kind = "conflict"
+					}
+					observations[date] = observation
+				}
+			}
+		}
+	}
+	c, err := loadSlotContract()
+	if err != nil {
+		return err
+	}
+	d, err := buildWTSCalendar(c, official, kisDays, observations, now)
+	if err != nil {
+		return err
+	}
+	var next wtsOfficialTable
+	if err := json.Unmarshal(wtsOfficial2027JSON, &next); err != nil {
+		return err
+	}
+	extra, err := buildWTSCalendar(c, next, kisDays, observations, now)
+	if err != nil {
+		return err
+	}
+	d.Entries = append(d.Entries, extra.Entries...)
+	if err := s.applyHistorical(c, &d, official); err != nil {
+		// T1-F1 is an optional, cutoff-limited migration. Its failure cannot
+		// suppress T1's independently verified daily KIS confirmations.
+		log.Printf("WTS calendar historical input rejected; publishing official/KIS calendar without history: %v", err)
+		if reportErr := writeCalendarAtomic(filepath.Join(s.root, "shared/wts-calendar-history-report.json"), map[string]any{
+			"status": "unavailable", "reason": err.Error(), "observed_at": d.GeneratedAt,
+			"expected_sha256": wtsHistorySHA256, "cutoff": wtsHistoryCutoff, "imported": 0, "conflicts": []string{},
+		}); reportErr != nil {
+			log.Printf("WTS calendar history error report failed: %v", reportErr)
+		}
+	}
+	// Public calendar projection only: feed UID 65532 must read a publisher
+	// owned by a different UID. Keep provider inputs/secrets at their existing
+	// permissions; do not grant the feed the publisher's group or write access.
+	raw, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeCalendarBytesAtomicMode(s.path(), append(raw, '\n'), 0o644)
+}
+func wtsOptionalClock(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func buildWTSCalendar(c slotContract, table wtsOfficialTable, kisDays map[string]string, holidays map[string]holidayObservation, now time.Time) (wtsCalendarDocument, error) {
+	d := wtsCalendarDocument{1, c.hash, now.UTC().Format(time.RFC3339), nil}
+	if table.SchemaVersion != 1 || table.Year < 2000 || table.Year > 2100 {
+		return d, fmt.Errorf("wts_official_table")
+	}
+	closed := map[string]bool{}
+	for _, date := range table.KRClosed {
+		closed["kr/"+date] = true
+	}
+	for _, date := range table.USClosed {
+		closed["us/"+date] = true
+	}
+	for day := time.Date(table.Year, 1, 1, 0, 0, 0, 0, time.UTC); day.Year() == table.Year; day = day.AddDate(0, 0, 1) {
+		date := day.Format("20060102")
+		for _, axis := range [][2]string{{"kr", "krx"}, {"kr", "nxt"}, {"us", "regular"}} {
+			market, venue := axis[0], axis[1]
+			// Missing KR annual authority must not manufacture 2027 weekdays.
+			if market == "kr" && table.KRClosed == nil {
+				continue
+			}
+			e := marketCalendarLedgerEntry{Market: market, Venue: venue, Date: date, State: calendarRuleOpen, Basis: "rule_projected", Source: "wts:official-calendar"}
+			status := "open"
+			if day.Weekday() == time.Saturday || day.Weekday() == time.Sunday || closed[market+"/"+date] {
+				status = "closed"
+				e.State = calendarConfirmedClosed
+				e.Basis = "confirmed"
+			}
+			var windows []boundaryWindow
+			var suppressed []string
+			if market == "us" && status == "open" {
+				if close, ok := table.USEarlyClose[date]; ok {
+					status = "early_close"
+					windows = []boundaryWindow{{"regular", "09:30:00", close}}
+				}
+			}
+			if special, ok := table.Special[market+"/"+venue+"/"+date]; ok && (status == "open" || status == "early_close") {
+				status = special.Status
+				windows = special.Windows
+				suppressed = special.Suppressed
+			}
+			if (status == "special_open" || status == "early_close") && len(windows) == 0 {
+				status = "unknown"
+			}
+			if market == "kr" {
+				krxClosed := status == "closed"
+				if venue == "nxt" {
+					krxClosed = day.Weekday() == time.Saturday || day.Weekday() == time.Sunday || closed["kr/"+date]
+				}
+				// KIS describes KRX. Apply that venue's official special closure first;
+				// an independent NXT special closure must not conflict with KIS Y.
+				if special, ok := table.Special["kr/krx/"+date]; ok && special.Status == "closed" {
+					krxClosed = true
+				}
+				if op, exists := kisDays[date]; exists && (op == "conflict" || op != "Y" && op != "N" || (op == "N") != krxClosed) {
+					status = "unknown"
+				}
+			} else if h, exists := holidays[date]; exists {
+				expected := "full_close"
+				if status == "early_close" {
+					expected = "early_close"
+				}
+				if status != "closed" && status != "early_close" || h.Kind != expected || expected == "early_close" && wtsOptionalClock(h.RegularCloseLocal)+":00" != table.USEarlyClose[date] {
+					status = "unknown"
+				}
+			}
+			proofMaterial := []any{table, market, venue, date, status, kisDays[date], holidays[date]}
+			if market == "kr" && status == "open" && kisDays[date] == "Y" {
+				proofMaterial = append(proofMaterial, wtsKISOrdinaryProof, c.hash)
+			}
+			material, _ := json.Marshal(proofMaterial)
+			hash := calendarHash(material)
+			e.Proof = marketCalendarProof{ProofID: hash, Kind: "wts-calendar-v1", ProviderRecordRefs: []string{}, RawResponseRefs: []string{}, RequestHashes: []string{}, ResponseHashes: []string{}, EndProofs: []string{}, SourceRefs: []string{"wts:official-and-provider-inputs"}, SourceRowHashes: []string{hash}}
+			if status == "unknown" {
+				e.State = calendarUnverified
+				e.Basis = "unverified"
+			} else if status == "closed" {
+				e.State = calendarConfirmedClosed
+				e.Basis = "confirmed"
+			} else if market == "kr" && status == "open" && kisDays[date] == "Y" {
+				// SPLIT §7: NXT uses KRX trading dates plus its own schedule;
+				// independent NXT closures/special windows were applied above.
+				e.State, e.Basis = calendarConfirmedOpen, "confirmed"
+				e.Source = "wts:official-calendar+kis:CTCA0903R/opnd_yn"
+				e.Proof.Kind = wtsKISOrdinaryProof
+			} else if len(windows) > 0 {
+				e.State = calendarConfirmedOpen
+				e.Basis = "confirmed"
+				zone := "Asia/Seoul"
+				if market == "us" {
+					zone = "America/New_York"
+				}
+				e.BoundaryOverrides = &boundaryOverrides{SuppressedWindows: suppressed, Timezone: zone, Windows: windows, ContractSHA256: c.hash}
+				e.BoundaryOverrides.ProofID = boundaryProofID(market, venue, date, e.BoundaryOverrides, e.Proof.SourceRefs, e.Proof.SourceRowHashes)
+			}
+			row := wtsDay{status, e}
+			if err := validateWTSDay(c, row); err != nil {
+				return d, fmt.Errorf("%s/%s/%s: %w", market, venue, date, err)
+			}
+			d.Entries = append(d.Entries, row)
+		}
+	}
+	return d, nil
+}

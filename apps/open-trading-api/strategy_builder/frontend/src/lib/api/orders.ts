@@ -1,0 +1,307 @@
+/**
+ * Orders API
+ *
+ * Account Information and Pending Orders API:
+ * - GET /account: 통합 계좌 정보 (예수금 + 보유종목)
+ * - GET /pending: 미체결 주문 목록
+ * - POST /cancel: 주문 취소
+ * - POST /account/clear-cache: 캐시 삭제
+ */
+
+import { apiGetSharedExecution, apiPost, type LogEntry } from "./client";
+import type { ApiRequestOptions } from "./client";
+import type { OrderRequest } from "@/types/order";
+
+export interface MutationRequestOptions extends ApiRequestOptions {
+  dryRun?: boolean;
+}
+
+export interface OrderResponse {
+  status: "success" | "error";
+  message: string;
+  dry_run?: boolean;
+  error_code?: string;
+  retryable?: boolean;
+  hint?: string;
+  trace_id?: string;
+  upstream_status?: string;
+  data?: {
+    order_id: string;
+    status: string;
+    message: string;
+  };
+  logs: LogEntry[];
+}
+
+export interface AccountInfo {
+  deposit: {
+    deposit?: number;
+    total_eval: number;
+    purchase_amount: number;
+    eval_amount: number;
+    profit_loss: number;
+    /** Toss KRW deposit is official orderable cash; unavailable means no amount was verified. */
+    cash_state?: "actual" | "unavailable";
+    cash_reason?: string;
+    valuation_status?: "complete" | "partial";
+  };
+  holdings: HoldingItem[];
+  holdings_count: number;
+  provider?: string;
+  cached_at?: string;
+  stale?: boolean;
+  error?: string;
+}
+
+export interface HoldingItem {
+  stock_code: string;
+  stock_name: string;
+  quantity: number;
+  avg_price: number;
+  current_price: number;
+  eval_amount: number;
+  profit_loss: number;
+  profit_rate: number;
+}
+
+export interface PendingOrder {
+  echoed_mbr_no?: string;
+  resolved_order_type_label?: string;
+  requested_venue?: string;
+  accepted_venue?: string;
+  order_venue?: string;
+  executed_venue?: string;
+  orgordno?: string;
+  hogagb?: string;
+  exchname?: string;
+  order_no: string;
+  org_no?: string;
+  stock_code: string;
+  stock_name: string;
+  order_type: string;
+  order_qty: number;
+  order_price: number;
+  filled_qty: number;
+  unfilled_qty: number;
+  order_time: string;
+}
+
+export interface PendingOrdersResponse {
+  status: string;
+  tr_id?: string;
+  data?: {
+    orders: PendingOrder[];
+    total_count: number;
+  };
+}
+
+export interface CancelOrderRequest {
+  order_no: string;
+  org_no: string;
+  stock_code: string;
+  qty: number;
+}
+
+export interface ModifyOrderRequest extends CancelOrderRequest {
+  capability_revision?: string;
+  action?: "BUY" | "SELL";
+  order_type?: "limit" | "market";
+  price: number;
+  ord_dvsn?: string;
+}
+
+export interface CancelOrderResponse {
+  status: string;
+  success: boolean;
+  order_no: string;
+  message: string;
+  dry_run?: boolean;
+  error_code?: string;
+  retryable?: boolean;
+  hint?: string;
+  trace_id?: string;
+  upstream_status?: string;
+}
+
+/**
+ * 주문 실행
+ */
+export async function executeOrder(
+  request: OrderRequest,
+  options?: MutationRequestOptions,
+): Promise<OrderResponse> {
+  const dryRun = options?.dryRun || request.dry_run;
+  return apiPost<OrderResponse>(
+    "/api/domestic-stock/order/execute",
+    {
+      stock_code: request.stock_code,
+      stock_name: request.stock_name,
+      action: request.action,
+      order_type: request.order_type,
+      price: request.price || 0,
+      quantity: request.quantity,
+      signal_reason: request.signal_reason || "수동 주문",
+      ...(request.capability_revision ? { capability_revision: request.capability_revision } : {}),
+      ...(request.venue ? { venue: request.venue } : {}),
+      ...(dryRun ? { dry_run: true } : {}),
+    },
+    options,
+  );
+}
+
+/**
+ * 통합 계좌 정보 조회 (30초 캐싱)
+ *
+ * Note: 이 함수는 orders API를 통해 계좌 정보를 조회합니다.
+ * account.ts의 getAccountInfo와 다른 API를 사용합니다.
+ */
+export async function getOrdersAccount(): Promise<AccountInfo> {
+  const response = await apiGetSharedExecution<{
+    status: string;
+    data?: AccountInfo;
+  }>("/api/domestic-stock/order/account", 10_000);
+  return (
+    response.data || {
+      deposit: {
+        deposit: 0,
+        total_eval: 0,
+        purchase_amount: 0,
+        eval_amount: 0,
+        profit_loss: 0,
+      },
+      holdings: [],
+      holdings_count: 0,
+    }
+  );
+}
+
+/**
+ * 계좌 정보 캐시 삭제
+ */
+export async function clearAccountCache(): Promise<{
+  status: string;
+  message: string;
+}> {
+  return apiPost<{ status: string; message: string }>(
+    "/api/domestic-stock/order/account/clear-cache",
+  );
+}
+
+/**
+ * 미체결 주문 목록 조회
+ */
+export async function getPendingOrders(): Promise<PendingOrdersResponse> {
+  return apiGetSharedExecution<PendingOrdersResponse>(
+    "/api/domestic-stock/order/pending",
+    8_000,
+  );
+}
+
+/**
+ * 주문/체결 이력 상태 — KIS 정규화 어휘(게이트웨이 kis_normalize.go
+ * orderHistoryStatus). **비-KIS 브로커(키움/LS/토스)는 원문 상태 문자열이
+ * 그대로 올 수 있다** — 소비자는 이 여섯 값 밖의 문자열도 다뤄야 한다.
+ */
+export type OrderHistoryStatus =
+  | "partial_cancelled"
+  | "cancelled"
+  | "filled"
+  | "partial"
+  | "pending"
+  | "submitted";
+
+export interface OrderHistoryRow {
+  echoed_mbr_no?: string;
+  resolved_order_type_label?: string;
+  requested_venue?: string;
+  accepted_venue?: string;
+  order_venue?: string;
+  executed_venue?: string;
+  orgordno?: string;
+  hogagb?: string;
+  exchname?: string;
+  order_no: string;
+  original_order_no?: string;
+  org_no?: string;
+  stock_code: string;
+  stock_name: string;
+  order_type: string;
+  order_qty: number;
+  order_price: number;
+  avg_price: number;
+  total_filled_amount: number;
+  filled_qty: number;
+  unfilled_qty: number;
+  order_date: string;
+  order_time: string;
+  cancelled: boolean;
+  status: OrderHistoryStatus | (string & {});
+}
+
+export interface OrderHistoryResponse {
+  status: string;
+  tr_id?: string;
+  data?: {
+    orders: OrderHistoryRow[];
+    total_count: number;
+    filled_count: number;
+    open_count: number;
+    cancelled_count: number;
+  };
+}
+
+/**
+ * 당일(또는 기간) 주문/체결 이력 조회 — GET /api/domestic-stock/order/history.
+ * 게이트웨이가 4사 brokerFor 디스패치 + 캐시 8s/stale 90s 를 갖는다(orders.go).
+ * 날짜(YYYYMMDD)를 생략하면 KIS 는 당일로 기본 처리하지만 키움 경로는 빈 값으로
+ * 내려가므로 **호출부가 명시 날짜를 넘기는 것을 기본**으로 한다.
+ */
+export async function getOrderHistory(params?: {
+  dateFrom?: string;
+  dateTo?: string;
+}): Promise<OrderHistoryResponse> {
+  const qs = new URLSearchParams();
+  if (params?.dateFrom) qs.set("date_from", params.dateFrom);
+  if (params?.dateTo) qs.set("date_to", params.dateTo);
+  const suffix = qs.toString();
+  return apiGetSharedExecution<OrderHistoryResponse>(
+    `/api/domestic-stock/order/history${suffix ? `?${suffix}` : ""}`,
+    8_000,
+  );
+}
+
+/**
+ * 주문 취소
+ */
+export async function cancelOrder(
+  request: CancelOrderRequest,
+  options?: MutationRequestOptions,
+): Promise<CancelOrderResponse> {
+  return apiPost<CancelOrderResponse>(
+    "/api/domestic-stock/order/cancel",
+    {
+      ...request,
+      ...(options?.dryRun ? { dry_run: true } : {}),
+    },
+    options,
+  );
+}
+
+/**
+ * 주문 정정
+ */
+export async function modifyOrder(
+  request: ModifyOrderRequest,
+  options?: MutationRequestOptions,
+): Promise<CancelOrderResponse> {
+  return apiPost<CancelOrderResponse>(
+    "/api/domestic-stock/order/cancel",
+    {
+      ...request,
+      ord_dvsn: request.ord_dvsn ?? "00",
+      rvse_cncl_dvsn_cd: "01",
+      ...(options?.dryRun ? { dry_run: true } : {}),
+    },
+    options,
+  );
+}

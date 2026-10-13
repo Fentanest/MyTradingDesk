@@ -1,0 +1,126 @@
+//! BuilderState -> contract document for fingerprinting. Mirrors the existing
+//! frontend buildYamlStrategy; never hashes editor state or substitutes an AST.
+use serde_json::{json, Map, Value};
+
+fn items(v: &Value) -> &[Value] { v.as_array().map(Vec::as_slice).unwrap_or(&[]) }
+fn fields(v: &Value, mapping: &str) -> Value {
+    let mut out = Map::new();
+    for pair in mapping.split_whitespace() {
+        let (to, from) = pair.split_once(':').unwrap_or((pair, pair));
+        if let Some(value) = v.get(from).filter(|v| !v.is_null()) { out.insert(to.into(), value.clone()); }
+    }
+    Value::Object(out)
+}
+fn operand(v: &Value) -> Value {
+    match v["type"].as_str().unwrap_or("") {
+        "indicator" => v["indicatorAlias"].as_str().unwrap_or("").into(),
+        "price" => v["priceField"].as_str().unwrap_or("close").into(),
+        "fundamental" => format!("fund.{}", v["fundamentalField"].as_str().unwrap_or("per")).into(),
+        "session" => format!("session.{}", v["sessionField"].as_str().unwrap_or("high")).into(),
+        "event" => format!("event.{}", v["eventField"].as_str().unwrap_or("side")).into(),
+        _ => v.get("value").cloned().unwrap_or(json!(0)),
+    }
+}
+fn condition(c: &Value, candles: &[Value]) -> Value {
+    let left = &c["left"];
+    let candle = if c["isCandlestick"] == true { c["candlestickAlias"].as_str() }
+        else { left["indicatorAlias"].as_str().filter(|a| candles.iter().any(|i| i["alias"] == *a)) };
+    let mut out = if let Some(alias) = candle {
+        let signal = c["candlestickSignal"].as_str().unwrap_or_else(|| match (c["operator"].as_str(), c["right"]["value"].as_i64()) {
+            (Some("greater_than"), Some(0)) => "bullish", (Some("less_than"), Some(0)) => "bearish", _ => "detected",
+        });
+        json!({"candlestick": alias, "signal": signal})
+    } else {
+        let mut out = fields(c, "operator compare_scalar:compareScalar compare_operation:compareOperation");
+        out["indicator"] = operand(left);
+        out[if c["rhsKey"] == "value" { "value" } else { "compare_to" }] = operand(&c["right"]);
+        for (key, side) in [("output", "left"), ("compare_output", "right")] {
+            if let Some(output) = c[side]["indicatorOutput"].as_str().filter(|s| *s != "value") { out[key] = output.into(); }
+        }
+        out
+    };
+    if let Some(scope) = c.get("candleScope").filter(|v| v.is_object()) {
+        let mapped = fields(scope, "series_target:seriesTarget series_timeframe:timeframe candle_reference:reference");
+        out.as_object_mut().unwrap().extend(mapped.as_object().unwrap().clone());
+        if scope["reference"].as_str().is_some_and(|s| s == "closed_offset" || s.starts_with('$')) {
+            if let Some(offset) = scope.get("offsetBars") { out["candle_offset_bars"] = offset.clone(); }
+        }
+    }
+    if let Some(action) = c.get("stageAction").filter(|v| v["type"] != "none") {
+        let mapped = fields(action, "action:type sizing_basis:sizingBasis sizing_value:value");
+        out.as_object_mut().unwrap().extend(mapped.as_object().unwrap().clone());
+    }
+    out
+}
+
+pub(super) fn document(s: &Value) -> Result<Value, String> {
+    let algorithm = &s["algorithm"];
+    let mut strategy = json!({"builder_mode": algorithm["builderMode"], "params": {}, "indicators": [], "candlesticks": []});
+    for param in items(&algorithm["runtimeParams"]) {
+        let name = param["name"].as_str().ok_or("runtime param name missing")?;
+        strategy["params"][name] = fields(param, "default:defaultValue type options min max step");
+    }
+    if !items(&algorithm["stateVariables"]).is_empty() || s.get("stateScope").is_some() {
+        strategy["state"] = json!({"scope": s["stateScope"], "variables": items(&algorithm["stateVariables"]).iter().map(|v| fields(v, "name value_type:valueType initial_value:initialValue scope")).collect::<Vec<_>>()});
+    }
+    let graph = &algorithm["graph"];
+    let mut nodes = items(&graph["nodes"]).to_vec();
+    let mut edges = items(&graph["edges"]).to_vec();
+    let mut entrypoints = items(&graph["entrypoints"]).to_vec();
+    if entrypoints.is_empty() {
+        // Same legacy hydration as build_plan_from_builder_state.
+        entrypoints = nodes.iter().filter(|n| n["kind"] == "trigger").map(|n| json!({"id": n["id"], "trigger": n["data"]["trigger"]})).collect();
+    }
+    if algorithm["builderMode"] == "stage_builder" {
+        nodes = entrypoints.iter().map(|e| nodes.iter().find(|n| n["id"] == e["id"] && n["kind"] == "trigger").cloned().unwrap_or_else(|| json!({"id": e["id"], "kind": "trigger", "data": {"mode": "trigger", "trigger": e["trigger"]}}))).collect();
+        edges.clear();
+    }
+    strategy["graph"] = json!({"entry_trigger": entrypoints.first().map(|e| e["trigger"].clone()).unwrap_or_else(|| graph["entryTrigger"].clone()), "entrypoints": entrypoints, "nodes": nodes, "edges": edges});
+    // The runtime indicator registry identifies candlestick primitives too.
+    let mut indicators = Vec::new();
+    let mut candles = Vec::new();
+    for i in items(&s["indicators"]) {
+        let id = i["indicatorId"].as_str().unwrap_or("");
+        if crate::candlestick::warmup(id).is_some() || crate::candlestick::native_warmup(id).is_some() {
+            candles.push(fields(i, "id:indicatorId alias"));
+        } else {
+            let mut item = fields(i, "id:indicatorId alias params output");
+            if matches!(id, "beta" | "alpha") { item["benchmark_target"] = i["benchmarkTarget"].as_str().filter(|s| !s.is_empty()).unwrap_or("auto").into(); }
+            indicators.push(item);
+        }
+    }
+    for stage in ["entry", "trading", "exit"] {
+        if stage == "trading" && items(&s[stage]["conditions"]).is_empty() { continue; }
+        strategy[stage] = json!({"logic": s[stage]["logic"].as_str().unwrap_or(if stage == "exit" {"OR"} else {"AND"}), "conditions": items(&s[stage]["conditions"]).iter().map(|c| condition(c, &candles)).collect::<Vec<_>>()});
+    }
+    strategy["indicators"] = indicators.into();
+    strategy["candlesticks"] = candles.into();
+    let sizing = &s["positionSizing"];
+    if sizing["enabled"] == true {
+        if sizing["fixedCash"].as_f64().is_some_and(|n| n > 0.0) {
+            strategy["position_sizing"] = json!({"basis": sizing.get("declaredBasis").unwrap_or(&json!("fixed_cash")), "value": sizing.get("declaredValue").unwrap_or(&sizing["fixedCash"]), "fixed_cash": sizing["fixedCash"]});
+        } else if sizing["value"].as_f64().is_some_and(|n| n > 0.0) { strategy["position_sizing"] = fields(sizing, "basis value"); }
+    }
+    let mut risk = json!({"max_position_size": s["maxPositionSize"], "max_daily_buys_per_symbol": s["risk"]["maxDailyBuysPerSymbol"]});
+    for (name, source, mapping) in [
+        ("stop_loss", "stopLoss", "enabled percent basis"),
+        ("take_profit", "takeProfit", "enabled percent basis"),
+        ("trailing_stop", "trailingStop", "enabled percent basis bull_percent:bullPercent activation_profit_pct:activationProfitPct"),
+        ("break_even", "breakEven", "enabled percent basis"),
+        ("time_stop", "timeStop", "enabled force_exit_at_hhmm:forceExitAtHhmm"),
+        ("entry_window", "entryWindow", "enabled allow_entry_after_hhmm:allowEntryAfterHhmm allow_entry_before_hhmm:allowEntryBeforeHhmm allow_overnight:allowOvernight"),
+        ("profit_protect", "profitProtect", "enabled activation_profit_pct:activationProfitPct protect_profit_pct:protectProfitPct"),
+        ("regime_guard", "regimeGuard", "enabled bull_floor:bullFloor regime_lookback:regimeLookback rsi_period:rsiPeriod trend_period:trendPeriod bull_sell_fraction:bullSellFraction"),
+    ] {
+        let block = &s["risk"][source];
+        let declared = s["riskDeclaredKeys"].get(name);
+        if block["enabled"] != true && declared.is_none() { continue; }
+        let mut mapped = fields(block, mapping);
+        mapped.as_object_mut().unwrap().retain(|key, value| {
+            let explicit = declared.is_some_and(|keys| items(keys).iter().any(|k| k == key));
+            key == "enabled" || explicit || (block["enabled"] == true && (key != "basis" || (name == "stop_loss" && value == "equity_pct")))
+        });
+        risk[name] = mapped;
+    }
+    Ok(json!({"version": "1.2", "strategy": strategy, "risk": risk, "watch_bot": s["watchBot"]}))
+}

@@ -1,0 +1,11 @@
+# LS 계좌등록 ACK 판별 탐침 원본(2026-09-26 10:31:55 KST, 운영 ls-market-feed 컨테이너 172.18.0.6 → openapi.ls-sec.co.kr:9443, 주문 키 토큰 — 토큰 마스킹, 헤더만). 탐침 소스: gorilla/websocket 정적 바이너리, 실행 뒤 삭제.
+  0.00s SENT tr_type=3 tr_cd=S3_ tr_key="005930"
+  0.02s RECV header={"rsp_cd":"00000","rsp_msg":"정상처리되었습니다","tr_cd":"S3_","tr_type":"3"} body_keys=null
+  4.00s SENT tr_type=1 tr_cd=SC1 tr_key=""
+  4.01s RECV header={"rsp_cd":"00000","rsp_msg":"정상처리되었습니다","tr_cd":null,"tr_type":"1"} body_keys=null
+ 14.01s SENT tr_type=1 tr_cd=SC0 tr_key=""
+ 14.02s RECV header={"rsp_cd":"00000","rsp_msg":"정상처리되었습니다","tr_cd":null,"tr_type":"1"} body_keys=null
+ 24.02s SENT tr_type=3 tr_cd=SC1 tr_key=""
+ 24.03s RECV header={"rsp_cd":"00000","rsp_msg":"정상처리되었습니다","tr_cd":"SC1","tr_type":"3"} body_keys=null
+ 36.03s read end: read tcp 172.18.0.6:50900->61.106.5.137:9443: use of closed network connection
+done

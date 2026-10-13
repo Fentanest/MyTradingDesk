@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# 저장소 전체 검증의 단일 진입점. 테스트·린트 로직은 여기서 다시 구현하지 않고
+# 각 언어 도구와 기존 정본 스크립트를 순서대로 호출한다.
+#
+# --baseline은 Phase 1용이라 FAST TZ 행렬과 호스트 계약 테스트만 실행한다. 컨테이너
+# 전체 Python 스위트를 호스트 의존성으로 흉내 내는 방식은 환경 계약을 바꾸므로 기각했고,
+# --full에서 기존 tz-matrix의 context-full/agents-full 컨테이너 경로를 호출한다.
+# Go/TypeScript 경로는 동적 탐색하지 않고 정본 모듈 허용목록으로 고정해 새 패키지가
+# 검증 없이 조용히 편입되는 일을 막는다. Track 9 생성물은 baseline 대상이 아니며,
+# 전체 재생성 뒤 파일 단위 명시 허용목록의 diff가 언제나 0이어야 한다.
+# 캔들 적재·수리 계약은 분리했으며, 현역 shell 계약은 upstream 병합 1종이다.
+# N17 writer authority 실제 Redis 경계는 baseline/full 공통 필수다. 두 모드
+# 모두 운영과 분리된 REDIS_TEST_URL이 없으면 미확인으로 종료한다.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TEST_PYTHON="${MTD_TEST_PYTHON:-${ROOT}/.venv-tests/bin/python}"
+BASELINE_MANIFEST="${ROOT}/scripts/validation-warning-baseline.json"
+
+usage() {
+  echo "사용법: scripts/validate-all.sh --baseline|--full"
+  echo "  --baseline  FAST TZ + 호스트 계약 + 코드별 경고 기준선 (Phase 1)"
+  echo "  --full      all --strict TZ + 컨테이너 전체 Python 경로"
+  echo "  공통        N17용 격리 REDIS_TEST_URL 필수 (운영 Redis 사용 금지)"
+}
+
+if [[ $# -ne 1 ]]; then
+  usage >&2
+  exit 2
+fi
+case "$1" in
+  --baseline) validation_mode="baseline" ;;
+  --full) validation_mode="full" ;;
+  --help|-h) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+if [[ ! -x "${TEST_PYTHON}" ]]; then
+  echo "검증용 Python을 찾을 수 없습니다: ${TEST_PYTHON}" >&2
+  exit 2
+fi
+for required_tool in cargo go npm; do
+  if ! command -v "${required_tool}" >/dev/null 2>&1; then
+    echo "필수 도구를 찾을 수 없습니다: ${required_tool}" >&2
+    exit 2
+  fi
+done
+if [[ "${validation_mode}" == "full" ]] && ! command -v docker >/dev/null 2>&1; then
+  echo "--full에 필요한 docker를 찾을 수 없습니다" >&2
+  exit 2
+fi
+
+validation_tmp="$(mktemp -d "${TMPDIR:-/tmp}/validate-all.XXXXXX")"
+trap 'rm -rf "${validation_tmp}"' EXIT
+validation_go_cache="${MTD_GO_CACHE:-${validation_tmp}/go-build}"
+mkdir -p "${validation_go_cache}"
+export GOCACHE="${validation_go_cache}"
+
+run_step() {
+  local label="$1"
+  shift
+  echo
+  echo "════ ${label}"
+  "$@"
+}
+
+run_in_dir() {
+  local label="$1"
+  local directory="$2"
+  shift 2
+  echo
+  echo "════ ${label}"
+  (cd "${ROOT}/${directory}" && "$@")
+}
+
+run_step "저장소 계약 정본" env MTD_TEST_PYTHON="${TEST_PYTHON}" \
+  "${ROOT}/scripts/verify-repository-contracts.sh"
+
+run_step "N18 주문 전송 경계·이미지 정책" \
+  "${TEST_PYTHON}" "${ROOT}/scripts/check-n18-order-boundaries.py"
+
+run_step "브로커 API 명세 인덱스" \
+  "${TEST_PYTHON}" "${ROOT}/scripts/verify-api-spec-index.py" --check
+
+run_step "context-service API 인덱스" \
+  "${TEST_PYTHON}" "${ROOT}/scripts/verify-context-api-index.py" --check
+
+run_step "Track 6 env 계약" \
+  "${TEST_PYTHON}" "${ROOT}/scripts/verify-env-contracts.py" --check
+
+run_step "Track 9 생성물 드리프트" \
+  "${TEST_PYTHON}" "${ROOT}/scripts/check-generated-drift.py"
+
+if [[ "${validation_mode}" == "baseline" ]]; then
+  run_step "시간대 행렬 (FAST, 기존 기본 판정)" \
+    bash "${ROOT}/scripts/tz-matrix-test.sh"
+else
+  run_step "시간대 행렬 (전체 strict; 컨테이너 Python 포함)" \
+    bash "${ROOT}/scripts/tz-matrix-test.sh" all --strict
+fi
+
+shell_tests=("${ROOT}/scripts/tests/upstream-merge-scaffold.test.sh")
+for shell_test in "${shell_tests[@]}"; do
+  run_step "shell test: ${shell_test##*/}" bash "${shell_test}"
+done
+
+run_in_dir "Rust tests" apps/open-trading-api/core-engine-rust cargo test --locked -j 4 -- --test-threads=4
+run_step "WTS startup policy and state ownership (actual processes)" \
+  "${TEST_PYTHON}" "${ROOT}/scripts/test-wts-startup.py"
+echo
+echo "════ Rust clippy warning baseline"
+if ! (cd "${ROOT}/apps/open-trading-api/core-engine-rust" && \
+  cargo clippy --locked -j 4 --message-format=json > "${validation_tmp}/cargo-clippy.jsonl"); then
+  echo "cargo clippy 실행 실패" >&2
+  exit 1
+fi
+"${TEST_PYTHON}" "${ROOT}/scripts/check-validation-warning-baseline.py" \
+  --manifest "${BASELINE_MANIFEST}" --tool cargo-clippy \
+  --input "${validation_tmp}/cargo-clippy.jsonl"
+
+run_step "N17 writer authority 실제 Redis 경계" \
+  bash "${ROOT}/scripts/check-writer-authority.sh"
+
+go_modules=(
+  apps/open-trading-api/order-guard-go
+  apps/open-trading-api/api-gateway-go
+  apps/open-trading-api/ls-coordinator
+  apps/open-trading-api/ls-market-feed
+)
+for go_module in "${go_modules[@]}"; do
+  run_in_dir "Go tests: ${go_module}" "${go_module}" go test ./...
+done
+
+echo
+echo "════ TradingAgents Ruff warning baseline"
+set +e
+(cd "${ROOT}/apps/tradingagents" && \
+  "${TEST_PYTHON}" -m ruff check . --output-format=json \
+    > "${validation_tmp}/ruff.json")
+ruff_status=$?
+set -e
+if [[ ${ruff_status} -gt 1 ]]; then
+  echo "ruff 실행 실패: exit ${ruff_status}" >&2
+  exit "${ruff_status}"
+fi
+"${TEST_PYTHON}" "${ROOT}/scripts/check-validation-warning-baseline.py" \
+  --manifest "${BASELINE_MANIFEST}" --tool ruff \
+  --input "${validation_tmp}/ruff.json"
+
+# STOP5 ⑤: Ruff UP/I 위반은 (파일·규칙·코드 문맥 해시) 단위로 동결하고 baseline 에
+# 없는 새 위반만 실패한다. 재생성은 같은 검사기의 --write-baseline. TradingAgents 의
+# F/B 기준선(위)은 별도 도구 항목이라 그대로 둔다. baseline·full 공통.
+ruff_upi_packages=(
+  apps/context-service
+  apps/open-trading-api
+  apps/tradingagents
+)
+for ruff_upi_package in "${ruff_upi_packages[@]}"; do
+  echo
+  echo "════ Ruff UP/I violation baseline: ${ruff_upi_package}"
+  ruff_upi_output="${validation_tmp}/ruff-upi-${ruff_upi_package//\//_}.json"
+  set +e
+  (cd "${ROOT}/${ruff_upi_package}" && \
+    "${TEST_PYTHON}" -m ruff check . --select UP,I --output-format=json \
+      > "${ruff_upi_output}")
+  ruff_upi_status=$?
+  set -e
+  if [[ ${ruff_upi_status} -gt 1 ]]; then
+    echo "ruff --select UP,I 실행 실패 (${ruff_upi_package}): exit ${ruff_upi_status}" >&2
+    exit "${ruff_upi_status}"
+  fi
+  "${TEST_PYTHON}" "${ROOT}/scripts/check-validation-warning-baseline.py" \
+    --manifest "${BASELINE_MANIFEST}" --tool ruff-upi \
+    --package "${ruff_upi_package}" --source-root "${ROOT}/${ruff_upi_package}" \
+    --input "${ruff_upi_output}" --check
+done
+
+typescript_packages=(
+  apps/open-trading-api/frontend-shared
+  apps/open-trading-api/strategy_builder/frontend
+)
+for typescript_package in "${typescript_packages[@]}"; do
+  typescript_bin="${ROOT}/${typescript_package}/node_modules/.bin/tsc"
+  if [[ ! -x "${typescript_bin}" ]]; then
+    echo "TypeScript compiler가 없습니다: ${typescript_bin} (해당 패키지에서 npm ci 필요)" >&2
+    exit 2
+  fi
+  run_in_dir "TypeScript: ${typescript_package}" "${typescript_package}" \
+    "${typescript_bin}" --noEmit
+done
+
+playwright_bin="${ROOT}/tests/e2e/node_modules/.bin/playwright"
+if [[ ! -x "${playwright_bin}" ]]; then
+  echo "Playwright runner가 없습니다: ${playwright_bin} (tests/e2e에서 npm ci 필요)" >&2
+  exit 2
+fi
+run_in_dir "TypeScript: tests/e2e test discovery" tests/e2e npm run test -- --list
+run_in_dir "strategy_builder frontend tests" \
+  apps/open-trading-api/strategy_builder/frontend npm run test
+
+echo
+echo "✅ validate-all ${validation_mode}: 모든 검증 통과"

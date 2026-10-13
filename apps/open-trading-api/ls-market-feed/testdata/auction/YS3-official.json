@@ -1,0 +1,22 @@
+{
+  "provenance": "LS local official resExample, docs/broker-apis/ls-sec-openapi-tr-field-spec.json",
+  "frame": {
+    "header": {
+      "tr_cd": "YS3",
+      "tr_key": "005930"
+    },
+    "body": {
+      "jnilysign": "2",
+      "yofferrem0": "14699",
+      "jnilchange": "400",
+      "yeprice": "72400",
+      "ybidho0": "72300",
+      "shcode": "005930",
+      "yevolume": "208335",
+      "hotime": "085201",
+      "ybidrem0": "32693",
+      "jnilydrate": "0.56",
+      "yofferho0": "72400"
+    }
+  }
+}

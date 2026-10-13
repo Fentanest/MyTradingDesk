@@ -1,0 +1,314 @@
+//! SPLIT-P3K4: execute endpoint, synthetic history transport only; no orders.
+use super::*;
+use chrono::{Datelike, NaiveDate};
+use std::sync::Mutex;
+
+fn indicator_request(indicator: &str, period: usize, timeframe: &str) -> ExecuteRequest {
+    serde_json::from_value(json!({
+        "stocks":["005930"], "market_session":"J", "signal_timeframe":timeframe,
+        "builder_state":{"algorithm":{"graph":{
+            "entryTrigger":"bar_close", "nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"average","kind":"indicator","data":{"indicator_id":indicator,"alias":"avg","params":{"period":period}}},
+                {"id":"condition","kind":"condition","data":{"mode":"expression","expression":"close > avg"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}}
+            ], "edges":[
+                {"source":"trigger","target":"condition"},
+                {"source":"condition","target":"buy","branch":"true"}
+            ]
+        }}}
+    })).unwrap()
+}
+
+fn graph_request() -> ExecuteRequest {
+    serde_json::from_value(json!({
+        "stocks":["005930"], "market_session":"J", "signal_timeframe":"1d",
+        "builder_state":{"algorithm":{"graph":{
+            "entryTrigger":"bar_close", "nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}},
+                {"id":"aux","kind":"indicator","data":{"indicator_id":"sma", "params":{"period":5}, "series_target":"kospi200","series_timeframe":"1d"}},
+                {"id":"beta","kind":"indicator","data":{"indicator_id":"beta", "benchmark_target":"kospi", "params":{"period":2}}}
+            ], "edges":[{"source":"trigger","target":"buy"}]
+        }}}
+    })).unwrap()
+}
+
+async fn preview_without_store(
+    state: Arc<EngineState>,
+    req: ExecuteRequest,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    let response = execute_strategy_at(state, req, now).await.0;
+    assert_eq!(response["status"], "success", "{response}");
+    response
+}
+
+#[tokio::test]
+async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
+    // A zero-byte read can still be a missing-file store attempt. Pin the
+    // consumer boundary as well as the runtime I/O counters below.
+    let preview_source = include_str!("main.rs")
+        .split_once("async fn execute_strategy(")
+        .unwrap()
+        .1
+        .split_once("fn resolve_execute_runtime(")
+        .unwrap()
+        .0;
+    for source in [preview_source, include_str!("watch_bot/history.rs")] {
+        for forbidden in [
+            "candle_store::",
+            "historical_reader::",
+            "candle_csv::",
+            "candle_wal::",
+            "benchmark_store::",
+            "fetch_candles_for_session",
+            "build_runtime_series_context_for_symbol",
+            "freshness::load_engine",
+        ] {
+            // Comments may document the former path; only executable lines count.
+            assert!(
+                !source
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .any(|line| line.contains(forbidden)),
+                "historical store path: {forbidden}"
+            );
+        }
+    }
+    let _guard = history_cache::lock_owner_tests();
+    let now = "2026-10-03T00:00:00Z"
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "split-p3k4-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let path = root.join("candle-store/krx/D/005930.csv");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        include_str!("../tests/fixtures/split-p3b/store-daily.csv"),
+    )
+    .unwrap();
+    let bars: Vec<_> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let values: Vec<f64> = line.split(',').map(|v| v.parse().unwrap()).collect();
+            crate::candle::Candle::new(
+                values[0] as i64,
+                values[1],
+                values[2],
+                values[3],
+                values[4],
+                values[5],
+            )
+        })
+        .collect();
+    let mut entries = Vec::new();
+    let mut date = now.date_naive() - chrono::Duration::days(400);
+    while date <= now.date_naive() {
+        entries.push(if date.weekday().num_days_from_monday() < 5 {
+            candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            candle_expectations::tests::entry(
+                "kr",
+                "krx",
+                date,
+                candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        });
+        date = date.succ_opt().unwrap();
+    }
+    // Legacy baseline alone uses the legacy calendar and stored fixture.
+    std::fs::create_dir_all(root.join("shared/market-calendar")).unwrap();
+    std::fs::write(
+        root.join("shared/market-calendar/market-ledger.json"),
+        serde_json::to_vec(&json!({
+            "schema_version":2,"generated_at":now.to_rfc3339(),"entries":entries
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Exercise pre-calendar warmup: cache validates only from 2026 onward.
+    wts_calendar::write_fixture(
+        &root,
+        entries
+            .into_iter()
+            .filter(|e| e.date.starts_with("2026"))
+            .collect(),
+    );
+    std::fs::create_dir_all(root.join("shared/catalog/kr")).unwrap();
+    std::fs::write(
+        root.join("shared/catalog/kr/symbols.json"),
+        r#"[{"code":"005930","name":"005930","market":"KOSPI"}]"#,
+    )
+    .unwrap();
+    let failed = Arc::new(Mutex::new(String::new()));
+    let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let provider_bars = Arc::new(Mutex::new(bars.clone()));
+    let app = axum::Router::new().route("/internal/candle-ingestion/history-cache/:symbol", axum::routing::get({
+        let bars = provider_bars.clone(); let failed = failed.clone(); let calls = calls.clone();
+        move |Path(symbol): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String,String>>| {
+            let bars = bars.clone(); let failed = failed.clone(); let calls = calls.clone();
+            async move {
+                calls.lock().unwrap().push((symbol.clone(), q["from"].clone()));
+                assert_eq!(q["axis"], "J"); assert_eq!(q["period"], "D");
+                if *failed.lock().unwrap() == symbol {
+                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                }
+                let from = NaiveDate::parse_from_str(&q["from"], "%Y%m%d").unwrap();
+                let to = NaiveDate::parse_from_str(&q["to"], "%Y%m%d").unwrap();
+                let rows: Vec<_> = bars.lock().unwrap().iter().filter_map(|c| {
+                    let d = chrono::DateTime::from_timestamp(c.ts,0).unwrap().date_naive();
+                    if d < from || d > to { return None; }
+                    Some(json!({"stck_bsop_date":d.format("%Y%m%d").to_string(),
+                        "stck_oprc":c.open,"stck_hgpr":c.high,"stck_lwpr":c.low,"stck_clpr":c.close,"acml_vol":c.volume,
+                        "bstp_nmix_oprc":c.open,"bstp_nmix_hgpr":c.high,"bstp_nmix_lwpr":c.low,"bstp_nmix_prpr":c.close}))
+                }).collect();
+                (axum::http::StatusCode::OK, Json(json!({"rt_cd":"0","output2":rows})))
+            }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let state = series_fetch::tests::n7f_test_state(&root, &url);
+    let baseline = bars.clone();
+    let req = indicator_request("sma", 20, "1d");
+    let ResolvedExecuteRuntime::Graph(plan) = resolve_execute_runtime(&state, &req).unwrap() else {
+        panic!("graph runtime required")
+    };
+    let old = graph_runtime::replay::replay_execute_preview_with_context(
+        &plan, "005930", &baseline, None,
+    )
+    .unwrap();
+    assert!(
+        old.simulated_orders > 0,
+        "baseline must exercise the indicator / action"
+    );
+    let expected = strategy::SignalResult {
+        code: "005930".into(),
+        name: "005930".into(),
+        strength: match old.action {
+            strategy::Action::Buy => 1.0,
+            strategy::Action::Sell => -1.0,
+            strategy::Action::Hold => 0.0,
+        },
+        action: old.action,
+        reason: old.reason,
+    };
+    let state = Arc::new(state);
+    let actual = preview_without_store(state.clone(), req, now).await;
+    assert_eq!(
+        actual["results"][0],
+        serde_json::to_value(&expected).unwrap()
+    );
+    assert!((actual["results"][0]["strength"].as_f64().unwrap() - expected.strength).abs() <= 1e-6);
+    assert!(actual["logs"].to_string().contains("2026-01-01"));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .min_by_key(|(_, from)| from)
+            .unwrap()
+            .clone(),
+        (
+            "005930".into(),
+            (now.date_naive() - chrono::Duration::days(400))
+                .format("%Y%m%d")
+                .to_string()
+        )
+    );
+    // A corrupt store and misleading old memory entries cannot affect recovery.
+    std::fs::write(&path, "corrupt,store\n").unwrap();
+    for key in [
+        series_fetch::session_candle_cache_key("J", "005930", "1d"),
+        format!(
+            "preview-raw::{}",
+            series_fetch::session_candle_cache_key("J", "005930", "1d")
+        ),
+    ] {
+        state.candles.put(&key, bars.clone()).unwrap();
+    }
+    let graph = preview_without_store(state.clone(), graph_request(), now).await;
+    assert!(graph["warnings"].as_array().unwrap().is_empty(), "{graph}");
+    for symbol in ["005930", "2001", "0001"] {
+        assert!(calls.lock().unwrap().iter().any(|(s, _)| s == symbol));
+        *failed.lock().unwrap() = symbol.into();
+        let blocked = preview_without_store(state.clone(), graph_request(), now).await;
+        assert_eq!(blocked["results"][0]["action"], "HOLD", "{blocked}");
+        assert!(
+            blocked["warnings"].to_string().contains("QueryFailed"),
+            "{blocked}"
+        );
+    }
+    failed.lock().unwrap().clear();
+    let recovered = preview_without_store(state.clone(), graph_request(), now).await;
+    assert_eq!(graph["results"], recovered["results"]);
+    // U26 rejects before the history/cache boundary, including cache-only reads.
+    let admission = preview_source.split_once("let symbol_names =").unwrap().0;
+    assert!(admission.contains("validate_daily_moving_average_periods"));
+    assert!(
+        admission.contains("return Json(json!({\"status\": \"error\", \"message\": message}));")
+    );
+    for forbidden in [
+        "history::fetch",
+        "history::context",
+        "history_cache::",
+        "state.candles",
+    ] {
+        assert!(
+            !admission.contains(forbidden),
+            "pre-admission cache lookup: {forbidden}"
+        );
+    }
+    let count = calls.lock().unwrap().len();
+
+    let rejected = execute_strategy_at(state.clone(), indicator_request("sma", 500, "1d"), now)
+        .await
+        .0;
+    assert_eq!(rejected["status"], "error", "{rejected}");
+    assert!(
+        rejected["message"]
+            .as_str()
+            .unwrap()
+            .contains("period 500 > 240"),
+        "{rejected}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), count, "daily cap broker calls");
+    // Only the shortage phase receives 239 bars; parity/recovery keep the full
+    // fixture. Discard this test's disposable cache so its older prefix cannot
+    // fill the shortened provider response back up to 286 bars.
+    provider_bars.lock().unwrap().drain(..bars.len() - 239);
+    assert_eq!(provider_bars.lock().unwrap().len(), 239);
+    std::fs::remove_dir_all(root.join("history-cache")).unwrap();
+    let insufficient =
+        preview_without_store(state.clone(), indicator_request("sma", 240, "1d"), now).await;
+    assert_eq!(
+        insufficient["results"][0]["action"], "HOLD",
+        "{insufficient}"
+    );
+    assert!(insufficient["results"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("봉 부족"));
+    // Minute convergence admission happens before any broker or store lookup.
+    let count = calls.lock().unwrap().len();
+    let capped = preview_without_store(state, indicator_request("ema", 1000, "1m"), now).await;
+    assert!(
+        capped["warnings"].to_string().contains("캐시 상한"),
+        "{capped}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), count);
+    println!("SPLIT-P3K4 base/aux/benchmark store IO=0; same-bars signal parity <=1e-6; calendar prefix, failure/recovery, shortage and convergence cap verified");
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}

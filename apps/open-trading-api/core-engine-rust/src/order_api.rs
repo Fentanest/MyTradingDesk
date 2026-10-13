@@ -1,0 +1,468 @@
+//! Order HTTP handlers: execute / cancel / generic broker proxy.
+//!
+//! Extracted from `main.rs`. Credentials/account are resolved internally via
+//! the shared `credentials_for_request` helper (kept in `main.rs`).
+
+use std::sync::Arc;
+
+use axum::{extract::State, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::n18_order_guard::{self as n18, Operation};
+use crate::state::EngineState;
+use crate::{credentials_for_request, default_mode, kis_rest};
+
+#[derive(Deserialize)]
+pub(crate) struct UiOrderRequest {
+    #[serde(default = "default_mode")]
+    mode: String,
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default, alias = "stock_code")]
+    code: String,
+    #[serde(default)]
+    side: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default, alias = "quantity")]
+    qty: u64,
+    #[serde(default)]
+    price: u64,
+    #[serde(default = "default_dvsn")]
+    ord_dvsn: String,
+    #[serde(default)]
+    order_type: Option<String>,
+    #[serde(default)]
+    intent: Option<String>,
+    /// B2 — KIS 스톱지정가 조건가격. When >0 the order is submitted as a
+    /// broker-resident stop (ord_dvsn forced to the configured stop division).
+    #[serde(default, alias = "cndt_pric")]
+    stop_price: u64,
+    /// Override account if multi-account; otherwise resolved from config.
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    product_code: Option<String>,
+    /// 요청 거래소: "KRX"|"NXT"|"SOR" 또는 데스크 세션코드 "J"/"NX"/"UN". 미지정 시
+    /// 세션 라우터가 시각에 맞춰 자동 선택(정규=KRX, KRX 마감·NXT 개장 시 NXT).
+    #[serde(default, alias = "exchange", alias = "market")]
+    venue: Option<String>,
+}
+
+fn default_dvsn() -> String {
+    "00".to_string()
+}
+
+// N6 preview shares the existing KIS resolver without obtaining credentials or
+// constructing a broker client. Routing policy itself remains unchanged.
+pub(crate) async fn order_resolution(Json(req): Json<UiOrderRequest>) -> Json<Value> {
+    if let Err(e) = n18::check(Operation::New) {
+        return Json(n18::error_json(&e));
+    }
+    if stop_conflicts_with_price_intent(req.stop_price, req.intent.as_deref()) {
+        return Json(json!({
+            "blocked": true,
+            "block_reason": "broker_stop_price_conflicts_with_explicit_price_intent"
+        }));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let session = crate::session::MarketSession::from_unix(now, &std::collections::HashSet::new());
+    let seconds = ((now + 9 * 3600).rem_euclid(86_400)) as i32;
+    let plan = crate::session::resolve_kis_order_intent(
+        session,
+        seconds,
+        order_price_intent(&req),
+        req.venue.as_deref().and_then(crate::session::Venue::parse),
+    );
+    Json(
+        json!({"resolved_venue":plan.excg_id,"resolved_order_type_code":plan.ord_dvsn,"resolved_order_type_label":format!("{} · {}",plan.session_label,if cndt_is_market(&req) {"시장가"} else {"지정가"}),"normalized_price":if plan.zero_price || plan.ord_dvsn=="01" {0} else {req.price},"blocked":plan.blocked.is_some(),"block_reason":plan.blocked}),
+    )
+}
+
+pub(crate) async fn order_execute(
+    State(state): State<Arc<EngineState>>,
+    Json(req): Json<UiOrderRequest>,
+) -> Json<Value> {
+    if let Err(e) = n18::check(Operation::New) {
+        return Json(n18::error_json(&e));
+    }
+    if stop_conflicts_with_price_intent(req.stop_price, req.intent.as_deref()) {
+        return Json(json!({
+            "status": "error",
+            "message": "broker_stop_price_conflicts_with_explicit_price_intent"
+        }));
+    }
+    let Some(auth) = state.auth.as_ref() else {
+        return Json(json!({"status": "error", "message": "KIS environment not loaded"}));
+    };
+    let side = match parse_order_side(&req) {
+        Some(side) => side,
+        None => return Json(json!({"status":"error","message":"invalid order side","logs":[] })),
+    };
+    let mode = match kis_rest::Mode::from_str(&req.mode) {
+        Ok(mode) => mode,
+        Err(error) => return Json(json!({"status": "error", "message": error.to_string()})),
+    };
+    let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
+        Ok(c) => c,
+        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
+    };
+    let (cfg_account, cfg_prod) = auth.config().account_for(mode);
+    // 세션 라우팅: 진입 시각의 세션에 맞는 거래소(KRX/NXT/SOR)·주문구분을 고르고,
+    // 그 시간에 수용되지 않는 주문은 차단해 브로커 튕김을 막는다(session.rs).
+    let now = chrono::Utc::now().timestamp();
+    let session = crate::session::MarketSession::from_unix(now, &std::collections::HashSet::new());
+    let seconds = ((now + 9 * 3600).rem_euclid(86_400)) as i32;
+    let requested_venue = req.venue.as_deref().and_then(crate::session::Venue::parse);
+    let plan = crate::session::resolve_kis_order_intent(
+        session,
+        seconds,
+        order_price_intent(&req),
+        requested_venue,
+    );
+    if let Some(reason) = plan.blocked {
+        return Json(json!({
+            "status": "error",
+            "message": format!("{reason} (세션: {})", plan.session_label),
+            "session": plan.session_label,
+            "logs": []
+        }));
+    }
+    // B2: a non-zero stop_price makes this a broker-resident stop — force the
+    // configured stop division and keep the limit price; otherwise use the
+    // session-resolved division (정규 00/01 · 장전 05 · 장후 06 · 시간외단일가 07).
+    let cndt_pric = (req.stop_price > 0).then_some(req.stop_price);
+    let ord_dvsn = if cndt_pric.is_some() {
+        kis_rest::kis_stop_ord_dvsn()
+    } else {
+        plan.ord_dvsn.clone()
+    };
+    // 시간외 종가(05/06)는 종가 체결이라 가격 0, 시장가(01)도 0.
+    let price = if plan.zero_price || ord_dvsn == "01" {
+        0
+    } else {
+        req.price
+    };
+    let order = kis_rest::OrderRequest {
+        _mode: req.mode.clone(),
+        account: req.account.unwrap_or(cfg_account),
+        product_code: req.product_code.unwrap_or(cfg_prod),
+        code: req.code,
+        side,
+        qty: req.qty,
+        price,
+        ord_dvsn,
+        cndt_pric,
+        excg_id: plan.excg_id.to_string(),
+    };
+    match kis_rest::submit_order(&state.http, mode, &creds, &order).await {
+        Ok(v) => {
+            let order_id = v
+                .get("output")
+                .and_then(|o| o.get("ODNO"))
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    v.get("output")
+                        .and_then(|o| o.get("odno"))
+                        .and_then(|v| v.as_str())
+                })
+                .unwrap_or_default();
+            Json(json!({
+                "status": "success",
+                "message": "주문이 접수되었습니다",
+                "data": {
+                    "order_id": order_id,
+                    "status": "submitted",
+                    "message": "주문이 접수되었습니다"
+                },
+                "logs": [],
+                "kis": v
+            }))
+        }
+        Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UiCancelRequest {
+    #[serde(default = "default_mode")]
+    mode: String,
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    krx_fwdg_ord_orgno: String,
+    #[serde(default)]
+    orgn_odno: String,
+    #[serde(default, alias = "org_no")]
+    org_no: String,
+    #[serde(default, alias = "order_no")]
+    order_no: String,
+    #[serde(default = "default_dvsn")]
+    ord_dvsn: String,
+    #[serde(default = "default_rvse")]
+    rvse_cncl_dvsn_cd: String,
+    #[serde(default, alias = "qty")]
+    qty: u64,
+    #[serde(default)]
+    price: u64,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    product_code: Option<String>,
+}
+
+fn default_rvse() -> String {
+    "02".to_string()
+} // 02 = 취소
+
+pub(crate) async fn order_cancel(
+    State(state): State<Arc<EngineState>>,
+    raw: axum::body::Bytes,
+) -> Json<Value> {
+    let req: UiCancelRequest = match n18::strict_json(&raw).and_then(|value| {
+        let fields = value.as_object().ok_or_else(n18::invalid)?;
+        if fields.iter().any(|(key, v)| {
+            v.is_object()
+                || v.is_array()
+                || (key.eq_ignore_ascii_case("rvse_cncl_dvsn_cd") && key != "rvse_cncl_dvsn_cd")
+        }) {
+            return Err(n18::invalid());
+        }
+        Ok(serde_json::from_value(value)?)
+    }) {
+        Ok(req) => req,
+        Err(e) => return Json(n18::error_json(&e)),
+    };
+    if let Err(e) = n18::cancel_operation(&req.rvse_cncl_dvsn_cd).and_then(n18::check) {
+        return Json(n18::error_json(&e));
+    }
+    let Some(auth) = state.auth.as_ref() else {
+        return Json(json!({"status": "error", "message": "KIS environment not loaded"}));
+    };
+    let mode = match kis_rest::Mode::from_str(&req.mode) {
+        Ok(mode) => mode,
+        Err(error) => return Json(json!({"status": "error", "message": error.to_string()})),
+    };
+    let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
+        Ok(c) => c,
+        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
+    };
+    let (cfg_account, cfg_prod) = auth.config().account_for(mode);
+    let cancel = kis_rest::CancelRequest {
+        _mode: req.mode.clone(),
+        account: req.account.unwrap_or(cfg_account),
+        product_code: req.product_code.unwrap_or(cfg_prod),
+        krx_fwdg_ord_orgno: if req.krx_fwdg_ord_orgno.is_empty() {
+            req.org_no
+        } else {
+            req.krx_fwdg_ord_orgno
+        },
+        orgn_odno: if req.orgn_odno.is_empty() {
+            req.order_no.clone()
+        } else {
+            req.orgn_odno
+        },
+        ord_dvsn: req.ord_dvsn,
+        rvse_cncl_dvsn_cd: req.rvse_cncl_dvsn_cd,
+        qty_all_ord_yn: if req.qty == 0 {
+            "Y".to_string()
+        } else {
+            "N".to_string()
+        },
+        qty: req.qty,
+        price: req.price,
+    };
+    match kis_rest::submit_cancel(&state.http, mode, &creds, &cancel).await {
+        Ok(v) => Json(json!({
+            "status": "success",
+            "success": true,
+            "order_no": cancel.orgn_odno,
+            "message": "주문이 취소되었습니다",
+            "kis": v
+        })),
+        Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GenericOrderProxyRequest {
+    #[serde(default = "default_mode")]
+    mode: String,
+    #[serde(default)]
+    access_token: Option<String>,
+    api_url: String,
+    #[serde(default)]
+    tr_id_real: String,
+    // Registry/codegen compatibility metadata is intentionally retained even
+    // though the runtime never selects it.
+    #[serde(default, rename = "tr_id_paper")]
+    _tr_id_paper: String,
+    #[serde(default)]
+    request: Option<Value>,
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, Value>,
+}
+
+pub(crate) async fn order_proxy(
+    State(state): State<Arc<EngineState>>,
+    raw: axum::body::Bytes,
+) -> Json<Value> {
+    let req: GenericOrderProxyRequest =
+        match n18::strict_json(&raw).and_then(|v| Ok(serde_json::from_value(v)?)) {
+            Ok(v) => v,
+            Err(e) => return Json(n18::error_json(&e)),
+        };
+    let mut preflight = match req.request.as_ref() {
+        Some(Value::Object(m)) => m.clone(),
+        None => serde_json::Map::new(),
+        _ => return Json(n18::error_json(&n18::invalid())),
+    };
+    for (key, value) in &req.extra {
+        if preflight.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+            return Json(n18::error_json(&n18::invalid()));
+        };
+        preflight.insert(key.clone(), value.clone());
+    }
+    if let Err(e) = n18::classify(&req.api_url, &req.tr_id_real, &Value::Object(preflight))
+        .and_then(|(domestic, op)| n18::policy().check(chrono::Utc::now(), domestic, op))
+    {
+        return Json(n18::error_json(&e));
+    }
+    let Some(auth) = state.auth.as_ref() else {
+        return Json(json!({"status": "error", "message": "KIS environment not loaded"}));
+    };
+    let mode = match kis_rest::Mode::from_str(&req.mode) {
+        Ok(mode) => mode,
+        Err(error) => return Json(json!({"status": "error", "message": error.to_string()})),
+    };
+    let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
+        Ok(c) => c,
+        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
+    };
+    let (cfg_account, cfg_prod) = auth.config().account_for(mode);
+
+    let mut body = match req.request {
+        Some(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    for (key, value) in req.extra {
+        if matches!(
+            key.as_str(),
+            "mode" | "access_token" | "api_url" | "tr_id_real" | "tr_id_paper"
+        ) {
+            continue;
+        }
+        body.insert(key, value);
+    }
+    if !body.contains_key("CANO") && !cfg_account.is_empty() {
+        body.insert("CANO".to_string(), Value::String(cfg_account));
+    }
+    if !body.contains_key("ACNT_PRDT_CD") && !cfg_prod.is_empty() {
+        body.insert("ACNT_PRDT_CD".to_string(), Value::String(cfg_prod));
+    }
+
+    let tr_id = req.tr_id_real;
+    let body_value = Value::Object(body);
+    match kis_rest::submit_raw_post(&state.http, mode, &creds, &req.api_url, &tr_id, &body_value)
+        .await
+    {
+        Ok(v) => Json(json!({
+            "status": "success",
+            "tr_id": tr_id,
+            "data": v,
+            "warnings": [],
+            "kis_raw": v
+        })),
+        Err(e) => Json(json!({
+            "status": "error",
+            "tr_id": tr_id,
+            "message": format!("{e:#}")
+        })),
+    }
+}
+
+fn parse_order_side(req: &UiOrderRequest) -> Option<kis_rest::Side> {
+    match req
+        .side
+        .as_deref()
+        .or(req.action.as_deref())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "buy" => Some(kis_rest::Side::Buy),
+        "sell" => Some(kis_rest::Side::Sell),
+        _ => None,
+    }
+}
+
+fn normalize_ord_dvsn(req: &UiOrderRequest) -> String {
+    if req.ord_dvsn != default_dvsn() {
+        return req.ord_dvsn.clone();
+    }
+    match req.order_type.as_deref().unwrap_or_default() {
+        "market" => "01".to_string(),
+        "limit" => "00".to_string(),
+        _ => req.ord_dvsn.clone(),
+    }
+}
+
+/// 요청이 시장가 의도인지(세션 라우터 입력). 스톱은 항상 지정가 성격이라 false.
+/// 공휴일 집합은 추후 ls-market-feed와 동일 소스로 주입(현재 주말+시간창으로 충분히
+/// 안전 — 휴일 주문은 브로커가 거부하므로 무해).
+fn cndt_is_market(req: &UiOrderRequest) -> bool {
+    req.stop_price == 0 && normalize_ord_dvsn(req) == "01"
+}
+
+fn order_price_intent(req: &UiOrderRequest) -> &str {
+    let explicit = req.intent.as_deref().unwrap_or_default();
+    if matches!(
+        explicit,
+        "limit"
+            | "limit_ioc"
+            | "limit_fok"
+            | "best_limit"
+            | "best_limit_ioc"
+            | "best_limit_fok"
+            | "priority_limit"
+            | "limit_gtp"
+            | "best_limit_gtp"
+            | "priority_limit_gtp"
+    ) {
+        explicit
+    } else if cndt_is_market(req) {
+        "market"
+    } else {
+        "limit"
+    }
+}
+
+fn stop_conflicts_with_price_intent(stop_price: u64, intent: Option<&str>) -> bool {
+    stop_price > 0
+        && matches!(
+            intent.unwrap_or_default(),
+            "limit_ioc"
+                | "limit_fok"
+                | "best_limit"
+                | "best_limit_ioc"
+                | "best_limit_fok"
+                | "priority_limit"
+                | "limit_gtp"
+                | "best_limit_gtp"
+                | "priority_limit_gtp"
+        )
+}
+
+#[cfg(test)]
+mod n18_order_intent_tests {
+    use super::stop_conflicts_with_price_intent;
+
+    #[test]
+    fn broker_stop_does_not_overwrite_n18_price_intent() {
+        assert!(stop_conflicts_with_price_intent(10_000, Some("limit_ioc")));
+        assert!(stop_conflicts_with_price_intent(10_000, Some("limit_gtp")));
+        assert!(!stop_conflicts_with_price_intent(10_000, Some("limit")));
+        assert!(!stop_conflicts_with_price_intent(0, Some("limit_gtp")));
+    }
+}

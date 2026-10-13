@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import ts from "typescript";
+import { ApiError } from "@/lib/api/client";
+import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import {
+  buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel,
+} from "./domain-factories";
+import { errorMessage, type DeskDomainPatch, type DeskLiveContext } from "./types";
+
+type Market = "kr" | "us";
+type Call = [string, unknown[]];
+// Compile the actual adapter read functions with request stubs. No API module requests,
+// credentials, browser storage or network are needed, including on unexpected paths.
+function harness(market: Market) {
+  const path = `src/components/markets/shared/desk/live/${market}.ts`;
+  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+  const names = ["fetchAccount", "fetchOrders", "orderSide", "historyDeskStatus", "usHistoryDeskStatus", "normalizeSymbol"];
+  const functions = source.statements.filter((node) =>
+    ts.isFunctionDeclaration(node) && node.name && names.includes(node.name.text));
+  assert.equal(functions.length, 4);
+  const calls: Call[] = [];
+  const responses: Record<string, unknown> = {};
+  const errors: Record<string, unknown> = {};
+  const request = (name: string) => (...args: unknown[]) => {
+    calls.push([name, args]);
+    if (name in errors) return Promise.reject(errors[name]);
+    assert.ok(name in responses, `unexpected request: ${name}`);
+    return Promise.resolve(responses[name]);
+  };
+  const deps = {
+    buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows,
+    orderTimeLabel, errorMessage, ApiError, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
+    getStoredExecutionBroker: () => market === "kr" ? "ls" : "fixture",
+    executionBrokerLabel: market === "kr" ? executionBrokerLabel : () => "합성 브로커",
+    nowTimeLabel: () => "10:11:12",
+    // Deliberately different dates at one absolute instant: KST and ET must not mix.
+    currentSeoulDateDigits: () => "20260925",
+    recentNewYorkDateRange: (days: number) => {
+      assert.equal(days, 1);
+      return { start: "20260924", end: "20260924" };
+    },
+    orderExchangeOf: (code: string) => code.trim().toUpperCase() === "AAPL" ? "NASD" : null,
+    ...Object.fromEntries([
+      "getOrdersAccount", "getAccountInfo", "getPendingOrders", "getOrderHistory",
+      "getOverseasBalanceSummary", "getOverseasPendingOrders", "getOverseasOrderHistory",
+    ].map((name) => [name, request(name)])),
+  };
+  const js = ts.transpileModule(functions.map((node) => node.getText(source)).join("\n"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const readers = new Function(...Object.keys(deps), `${js}\nreturn { fetchAccount, fetchOrders };`)(
+    ...Object.values(deps),
+  ) as Record<"fetchAccount" | "fetchOrders", (ctx: DeskLiveContext) => Promise<DeskDomainPatch>>;
+  const ctx = { code: market === "kr" ? "A005930" : " aapl ", session: market === "kr" ? "UN" : "pre", timeframe: "1m", signal: new AbortController().signal };
+  const pending = market === "kr" ? "getPendingOrders" : "getOverseasPendingOrders";
+  const history = market === "kr" ? "getOrderHistory" : "getOverseasOrderHistory";
+  const account = market === "kr" ? "getOrdersAccount" : "getOverseasBalanceSummary";
+  const envelope = (orders: unknown[]) => market === "kr" ? { data: { orders } } : { supported: true, orders };
+  responses[pending] = envelope([]);
+  responses[history] = envelope([]);
+  responses.getAccountInfo = { data: { provider: "kiwoom", provider_display: "합성 표시명", account_no_full: "fixture-account", prod_code: "fixture-product" } };
+  return { ...readers, calls, responses, errors, ctx, pending, history, account, envelope };
+}
+
+function accountFixture(market: Market, orderableQty?: number) {
+  return market === "kr" ? {
+    deposit: { deposit: 100, purchase_amount: 300, eval_amount: 450, total_eval: 550, profit_loss: 150 },
+    holdings: [100, 200].map((value, i) => ({ stock_code: i ? "000660" : "A005930", stock_name: `합성${i}`, quantity: 2, avg_price: 40, current_price: 50, eval_amount: value, profit_loss: 20, profit_rate: 25 })),
+  } : {
+    totalBuyAmount: 300, totalProfitLoss: 150, totalProfitRate: 50, realizedProfitLoss: 12,
+    holdings: [100, 200].map((value, i) => ({ symbol: i ? "MSFT" : "aapl", quantity: 2, orderableQty, avgPrice: 40, currentPrice: 50, evalAmount: value, profitLoss: 20, profitRate: 25 })),
+  };
+}
+function orderFixture(market: Market, id: string, time: string, pending = false) {
+  return market === "kr" ? {
+    order_no: id, order_time: time, order_type: "01", order_price: 50, order_qty: 3,
+    unfilled_qty: pending ? 2 : 0, filled_qty: pending ? 1 : 3, stock_code: "A005930", status: "filled",
+    order_venue: "fixture-venue", exchname: "fixture-fallback", requested_venue: "fixture-requested",
+    orgordno: "fixture-original", hogagb: "fixture-price", resolved_order_type_label: "합성 유형", org_no: "fixture-org",
+  } : {
+    orderNo: id, orderTime: time, sideCode: "01", sideLabel: "매도", orderedPrice: 50, orderPrice: 50,
+    orderedQty: 3, remainingQty: pending ? 2 : 0, filledQty: pending ? 1 : 3, symbol: "aapl",
+    exchange: "NASD", orderBranchNo: "fixture-org", reviseCancelLabel: "", rejectReason: "",
+  };
+}
+
+test("kr: Toss orderable cash label and unavailable reason follow provider", async () => {
+  const h = harness("kr");
+  const base = { deposit: { deposit: 100, purchase_amount: 300, eval_amount: 450, total_eval: 550, profit_loss: 150 }, holdings: [] };
+  h.responses[h.account] = { ...base, provider: "toss", deposit: { ...base.deposit, deposit: 250, total_eval: 700, cash_state: "actual" } };
+  const complete = await h.fetchAccount(h.ctx);
+  assert.equal(complete.overlay.account?.cash, 250);
+  assert.equal(complete.overlay.account?.cashState, "actual");
+  assert.equal(complete.overlay.account?.totalEvalStatus, "complete");
+  assert.equal(complete.overlay.account?.cashLabel, "주문가능 현금");
+  assert.match(complete.partialNote ?? "", /출금가능·예수금과 다를 수 있음/);
+
+  h.responses[h.account] = { ...base, provider: "toss", deposit: { ...base.deposit, deposit: undefined, cash_state: "unavailable", cash_reason: "KRW buying power request failed" } };
+  const partial = await h.fetchAccount(h.ctx);
+  assert.equal(partial.overlay.account?.cash, null);
+  assert.equal(partial.overlay.account?.cashState, "unavailable");
+  assert.equal(partial.overlay.account?.cashReason, "KRW buying power request failed");
+  assert.equal(partial.overlay.account?.totalEvalStatus, "partial");
+  assert.equal(partial.overlay.account?.totalEval, 550);
+  assert.match(partial.partialNote ?? "", /주문가능 현금 확인 불가/);
+});
+
+for (const market of ["kr", "us"] as const) {
+  test(`${market}: account requests preserve exact arguments and account/holding/position values`, async () => {
+    const h = harness(market);
+    h.responses[h.account] = accountFixture(market, 0);
+    const result = await h.fetchAccount(h.ctx);
+    assert.deepEqual(h.calls, [[h.account, market === "kr" ? [] : ["NASD", "USD", undefined, "pre"]], ["getAccountInfo", []]]);
+    assert.deepEqual(result.overlay.holdings, [100, 200].map((value, i) => ({
+      code: market === "kr" ? (i ? "000660" : "005930") : (i ? "MSFT" : "AAPL"),
+      name: market === "kr" ? `합성${i}` : (i ? "MSFT" : "aapl"), qty: 2, avgPrice: 40,
+      lastPrice: 50, evalAmount: value, pnl: 20, pnlRate: 25, weight: i ? 66.7 : 33.3,
+    })));
+    assert.deepEqual(result.overlay.myPosition, { qty: 2, orderableQty: market === "kr" ? 2 : 0, avgPrice: 40, lastPrice: 50, pnl: 20, pnlRate: 25 });
+    assert.deepEqual(result.overlay.account, {
+      id: market === "kr" ? "kis-real" : "fixture-us", broker: market === "kr" ? "키움증권" : "합성 표시명",
+      label: market === "kr" ? "키움증권" : "합성 브로커 해외", mode: "실전",
+      accountNo: "fixture-account", productCode: "fixture-product", cash: market === "kr" ? 100 : 0,
+      buyAmount: 300, evalAmount: market === "kr" ? 450 : 300, totalEval: market === "kr" ? 550 : 300,
+      unrealized: 150, unrealizedRate: 50, realized: market === "kr" ? 0 : 12,
+    });
+    assert.equal(result.partialNote, market === "kr" ? "실현손익은 API 미제공(0 표시)" : "브로커 공통 잔고 계약에 외화 예수금이 없어 0으로 표시");
+  });
+
+  test(`${market}: account fallback, empty holdings and source failure remain unchanged`, async () => {
+    const h = harness(market);
+    const fixture = accountFixture(market, undefined);
+    h.responses[h.account] = fixture;
+    h.errors.getAccountInfo = new Error("합성 정보 실패");
+
+    assert.equal((await h.fetchAccount(h.ctx)).overlay.myPosition?.orderableQty, 2);
+    fixture.holdings = [];
+    const empty = await h.fetchAccount(h.ctx);
+    assert.deepEqual(empty.overlay.holdings, []);
+    assert.equal(empty.overlay.myPosition, null);
+    assert.equal(empty.overlay.account?.broker, market === "kr" ? "LS증권" : "합성 브로커");
+    assert.equal(empty.overlay.account?.accountNo, "—");
+    const failure = new Error("합성 잔고 실패");
+    h.errors[h.account] = failure;
+    await assert.rejects(h.fetchAccount(h.ctx), (error) => error === failure);
+  });
+
+  test(`${market}: order request arguments/date/PDNO and pending precedence/anonymous rows survive`, async () => {
+    const h = harness(market);
+    h.responses[h.history] = h.envelope([orderFixture(market, "same", "090000"), orderFixture(market, "", "100000")]);
+    h.responses[h.pending] = h.envelope([orderFixture(market, "same", "110000", true), orderFixture(market, "", "120000", true)]);
+    const result = await h.fetchOrders(h.ctx);
+    assert.deepEqual(h.calls, market === "kr"
+      ? [[h.pending, []], [h.history, [{ dateFrom: "20260925", dateTo: "20260925" }]]]
+      : [[h.pending, ["NASD", undefined, "pre"]], [h.history, ["AAPL", "NASD", "20260924", "20260924", undefined, "pre"]]]);
+    const orders = result.overlay.orders!;
+    assert.deepEqual(orders.map((row) => [row.orderNo, row.time, row.status, row.openQty]), [["", "12:00:00", "부분체결", 2], ["same", "11:00:00", "부분체결", 2], ["", "10:00:00", "체결", 0]]);
+    assert.deepEqual(orders[1], {
+      time: "11:00:00", side: "매도", priceType: "지정가", price: 50, qty: 3, openQty: 2,
+      status: "부분체결", orderNo: "same", code: market === "kr" ? "005930" : "AAPL",
+      ...(market === "kr" ? { orderVenue: "fixture-venue", requestedVenue: "fixture-requested", originalOrderNo: "fixture-original", brokerPriceType: "fixture-price", priceTypeLabel: "합성 유형", orgNo: "fixture-org" } : { orderVenue: "NASD" }),
+    });
+    assert.deepEqual(result.overlay.orderMeta, { authRequired: false, syncing: false, syncedAt: "10:11:12 동기화" });
+    assert.deepEqual(result.overlay.orderHistory, { phase: "live" });
+    assert.equal(result.partialNote, market === "kr" ? undefined : "이력은 선택 종목 기준 브로커 어댑터 필터 · 미체결은 계좌 전체");
+  });
+
+  test(`${market}: empty, partial and total failure retain messages and failure identity`, async () => {
+    const h = harness(market);
+    assert.deepEqual((await h.fetchOrders(h.ctx)).overlay.orders, []);
+    const failure = new Error("합성 실패");
+    h.errors[h.pending] = failure;
+    assert.equal((await h.fetchOrders(h.ctx)).partialNote, `미체결 조회 실패 — ${market === "kr" ? "" : "선택 종목 "}당일 이력만 표시 (합성 실패)`);
+    h.errors[h.history] = new Error("이력 실패");
+    await assert.rejects(h.fetchOrders(h.ctx), (error) => error === failure);
+    delete h.errors[h.pending];
+    const partial = await h.fetchOrders(h.ctx);
+    assert.equal(partial.partialNote, "당일 이력 조회 실패 — 미체결만 표시 (이력 실패)");
+    assert.deepEqual(partial.overlay.orderHistory, { phase: "failed", reason: "당일 이력 조회 실패 — 이력 실패" });
+    delete h.errors[h.history];
+    h.responses[h.pending] = market === "kr" ? {} : { supported: false, message: "합성 미지원" };
+    assert.equal((await h.fetchOrders(h.ctx)).partialNote, market === "kr"
+      ? "미체결 조회 실패 — 당일 이력만 표시 (미체결 조회 응답이 비어 있습니다)"
+      : "미체결 조회 실패 — 선택 종목 당일 이력만 표시 (합성 미지원)");
+  });
+
+  test(`${market}: 401/403 preserve each market's existing authentication policy`, async () => {
+    for (const status of [401, 403]) {
+      for (const side of ["pending", "history"] as const) {
+        const h = harness(market);
+        const failure = new ApiError(status, "합성 인증 실패");
+        h.errors[h[side]] = failure;
+        const result = await h.fetchOrders(h.ctx);
+        if (market === "kr") {
+          assert.deepEqual(result, { overlay: { orderMeta: { authRequired: true, syncing: false, syncedAt: "10:11:12 인증 필요" }, orderHistory: { phase: "failed", reason: "인증 필요" } }, partialNote: "인증 오류 — 주문 목록 표시 불가" });
+        } else {
+          assert.equal(result.overlay.orderMeta?.authRequired, false);
+          assert.deepEqual(result.overlay.orders, []);
+          assert.match(result.partialNote!, /합성 인증 실패/);
+          h.errors[h[side === "pending" ? "history" : "pending"]] = failure;
+          await assert.rejects(h.fetchOrders(h.ctx), (error) => error === failure);
+        }
+      }
+    }
+  });
+}
+
+test("US: missing exchange prevents every request and missing summary remains a failure", async () => {
+  const h = harness("us");
+  for (const reader of [h.fetchOrders, h.fetchAccount]) {
+    await assert.rejects(reader({ ...h.ctx, code: "UNKNOWN" }), /선택 종목의 실제 거래소를 확인할 수 없습니다/);
+  }
+  assert.deepEqual(h.calls, []);
+  h.responses[h.account] = null;
+  await assert.rejects(h.fetchAccount(h.ctx), /해외 잔고 조회 실패/);
+});
+
+test("holdings mapping preserves zero/negative total weights and input rows", () => {
+  for (const values of [[0, 0], [-100, 50]]) {
+    const rows = values.map((evalAmount) => Object.freeze({ evalAmount }));
+    const before = structuredClone(rows);
+    const result = mapAccountHoldings(rows, (row) => row.evalAmount, (row) => ({ code: "fixture", name: "합성", qty: 1, avgPrice: 1, lastPrice: 1, evalAmount: row.evalAmount, pnl: 0, pnlRate: 0 }));
+    assert.deepEqual(result.holdings.map((row) => row.weight), [0, 0]);
+    assert.deepEqual(rows, before);
+  }
+});

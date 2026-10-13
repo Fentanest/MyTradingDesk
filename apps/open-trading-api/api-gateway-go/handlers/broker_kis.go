@@ -1,0 +1,445 @@
+package handlers
+
+import (
+	"encoding/json"
+	"log"
+	"strings"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+// kisBroker is the default AccountBroker: KIS via the Rust core-engine for
+// order placement/cancel, and KIS REST (through d.KIS) for account reads. This
+// is the code that previously lived inline in the orders.go / account.go default
+// (non-provider) branches; moving it here makes KIS just another broker.
+type kisBroker struct{}
+
+func (kisBroker) Name() string { return "kis" }
+
+func (kisBroker) Capabilities() BrokerCapabilities {
+	return BrokerCapabilities{Products: productCapabilities(true, true), RequiresAccountAuth: true, OverseasReference: true, RoutingMode: "sor_supported", FillKind: "native", BrokerResidentStop: true, Overseas: true, OverseasReservation: true}
+}
+
+func (kisBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {
+	if err := rejectGTPStopConflict(req.Intent, req.StopPrice, req.IsBrokerStop); err != nil {
+		return brokerExecResult{}, err
+	}
+	traceID := ensureMutationTraceID(c)
+	c.Request().Header.Set("X-Trade-Mode", executionTradeMode(c, d))
+	statusCode, respBody, contentType, err := callJSONWithAuthMutate(c, d.RustEngine, d, "/api/orders/execute", func(payload map[string]any) {
+		delete(payload, "dry_run")
+		applyKisOfficialPriceIntent(payload, req.Intent)
+		applyKisBrokerStop(payload, req)
+	})
+	if err != nil {
+		return brokerExecResult{}, asMutationError(err)
+	}
+	respBody = normalizeMutationPayloadBytes(respBody, statusCode, traceID)
+	var payload fiber.Map
+	if err := json.Unmarshal(respBody, &payload); err != nil {
+		// Raw bytes are the source of truth (passed through to the client); a
+		// non-JSON body just means we cannot extract OrgNo. Log, don't fail.
+		log.Printf("kisBroker.PlaceOrder: order-execute response not JSON (using raw bytes): %v", err)
+	}
+	orgNo := ""
+	if output := asMap(asMap(payload["kis"])["output"]); output != nil {
+		orgNo = asString(output["KRX_FWDG_ORD_ORGNO"])
+		if orgNo == "" {
+			orgNo = asString(output["krx_fwdg_ord_orgno"])
+		}
+	}
+	return brokerExecResult{Raw: respBody, StatusCode: statusCode, ContentType: contentType, Body: payload, OrgNo: orgNo}, nil
+}
+
+func (kisBroker) CancelOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (brokerExecResult, error) {
+	traceID := ensureMutationTraceID(c)
+	c.Request().Header.Set("X-Trade-Mode", executionTradeMode(c, d))
+	statusCode, respBody, contentType, err := callJSONWithAuthMutate(c, d.RustEngine, d, "/api/orders/cancel", func(payload map[string]any) {
+		delete(payload, "dry_run")
+	})
+	if err != nil {
+		return brokerExecResult{}, asMutationError(err)
+	}
+	respBody = normalizeMutationPayloadBytes(respBody, statusCode, traceID)
+	var payload fiber.Map
+	if err := json.Unmarshal(respBody, &payload); err != nil {
+		// Raw bytes are passed through to the client; log the parse miss only.
+		log.Printf("kisBroker.CancelOrder: order-cancel response not JSON (using raw bytes): %v", err)
+	}
+	return brokerExecResult{Raw: respBody, StatusCode: statusCode, ContentType: contentType, Body: payload}, nil
+}
+
+func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
+	provider := executionProvider(c, d)
+	m := executionTradeMode(c, d)
+	trID := "TTTC8001R"
+	if m != "prod" {
+		trID = "VTTC8001R"
+	}
+	cacheKey := marketCacheKey("order-pending", user(c), m, provider, normalizeExecutionProfile(profile))
+	scopeMode := executionScopeMode(m, provider, profile)
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload)))
+	}
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "config not loaded")
+	}
+	acct, prod := acctNumbers(cfg, m)
+	if err := validateConfiguredAccount(m, acct, prod); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	raw, err := d.KIS.Call(
+		executionKISContext(c), user(c), m,
+		fiber.MethodGet,
+		"/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
+		trID,
+		// 당일 체결 조회 구간(시작=종료=오늘). 국장 벽시계 날짜(kst.go).
+		kisDailyCcldParams(acct, prod, kstDate(), kstDate(), "01"),
+		nil,
+	)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload))
+			stale["stale"] = true
+			stale["stale_reason"] = describeKISError(err, raw)
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, describeKISError(err, raw))
+	}
+	out, err := normalizedPending(trID, raw)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload))
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	out = mergeOptimisticPending(user(c), scopeMode, out)
+	storeMarketCache(cacheKey, trID, out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+func (kisBroker) History(c *fiber.Ctx, d *Deps, profile string) error {
+	provider := executionProvider(c, d)
+	m := executionTradeMode(c, d)
+	trID := "TTTC8001R"
+	if m != "prod" {
+		trID = "VTTC8001R"
+	}
+	startDate := normalizeOrderHistoryDate(c.Query("date_from"), kstDate())
+	endDate := normalizeOrderHistoryDate(c.Query("date_to"), startDate)
+	cacheKey := marketCacheKey("order-history", user(c), m, provider, normalizeExecutionProfile(profile), startDate, endDate)
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(cloneMarketPayload(entry.payload))
+	}
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "config not loaded")
+	}
+	acct, prod := acctNumbers(cfg, m)
+	if err := validateConfiguredAccount(m, acct, prod); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	raw, err := d.KIS.Call(
+		executionKISContext(c), user(c), m,
+		fiber.MethodGet,
+		"/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
+		trID,
+		kisDailyCcldParams(acct, prod, startDate, endDate, "00"),
+		nil,
+	)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = describeKISError(err, raw)
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, describeKISError(err, raw))
+	}
+	out, err := normalizedOrderHistory(trID, raw)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	storeMarketCache(cacheKey, trID, out, orderHistoryCacheTTL, orderHistoryCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
+	provider := executionProvider(c, d)
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "config not loaded")
+	}
+	m := executionTradeMode(c, d)
+	acct, prod := acctNumbers(cfg, m)
+	if err := validateConfiguredAccount(m, acct, prod); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	trID := "TTTC8434R"
+	if m != "prod" {
+		trID = "VTTC8434R"
+	}
+	cacheKey := marketCacheKey("order-account", user(c), m, provider, normalizeExecutionProfile(profile))
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(cloneMarketPayload(entry.payload))
+	}
+	raw, err := d.KIS.Call(
+		executionKISContext(c), user(c), m,
+		fiber.MethodGet,
+		"/uapi/domestic-stock/v1/trading/inquire-balance",
+		trID,
+		kisBalanceParams(acct, prod),
+		nil,
+	)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = describeKISError(err, raw)
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, describeKISError(err, raw))
+	}
+	holdings, summary, err := balanceParts(raw)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	result := successEnvelope(trID, fiber.Map{
+		"deposit":        summary,
+		"holdings":       holdings,
+		"holdings_count": len(holdings),
+	})
+	storeMarketCache(cacheKey, trID, result, orderAccountCacheTTL, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
+}
+
+func (kisBroker) AccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
+	provider := executionProvider(c, d)
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "config not loaded")
+	}
+	m := executionTradeMode(c, d)
+	acct, prod := acctNumbers(cfg, m)
+	return c.JSON(successEnvelope("ACCOUNT-INFO", fiber.Map{
+		"account_no":              maskAccount(acct),
+		"account_no_full":         acct + "-" + prod,
+		"account_type":            accountTypeName(prod),
+		"prod_code":               prod,
+		"is_vps":                  m != "prod",
+		"mode":                    modeLabel(m),
+		"provider":                provider,
+		"provider_display":        executionProviderDisplay(provider),
+		"account_profile":         normalizeExecutionProfile(profile),
+		"account_profile_display": executionProfileDisplay(profile),
+	}))
+}
+
+func (kisBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
+	m := executionTradeMode(c, d)
+	trID := "TTTC8434R"
+	if m != "prod" {
+		trID = "VTTC8434R"
+	}
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "config not loaded")
+	}
+	acct, prod := acctNumbers(cfg, m)
+	if err := validateConfiguredAccount(m, acct, prod); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	raw, err := d.KIS.Call(
+		executionKISContext(c), user(c), m,
+		fiber.MethodGet,
+		"/uapi/domestic-stock/v1/trading/inquire-balance",
+		trID,
+		kisBalanceParams(acct, prod),
+		nil,
+	)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, describeKISError(err, raw))
+	}
+	_, summary, err := balanceParts(raw)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	return c.JSON(successEnvelope(trID, summary))
+}
+
+func (kisBroker) Holdings(c *fiber.Ctx, d *Deps, profile string) error {
+	m := executionTradeMode(c, d)
+	trID := "TTTC8434R"
+	if m != "prod" {
+		trID = "VTTC8434R"
+	}
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "config not loaded")
+	}
+	acct, prod := acctNumbers(cfg, m)
+	if err := validateConfiguredAccount(m, acct, prod); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	raw, err := d.KIS.Call(
+		executionKISContext(c), user(c), m,
+		fiber.MethodGet,
+		"/uapi/domestic-stock/v1/trading/inquire-balance",
+		trID,
+		kisBalanceParams(acct, prod),
+		nil,
+	)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, describeKISError(err, raw))
+	}
+	holdings, _, err := balanceParts(raw)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	return c.JSON(successEnvelope(trID, holdings))
+}
+
+func (kisBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPrice int) error {
+	provider := executionProvider(c, d)
+	m := executionTradeMode(c, d)
+	trID := "TTTC8908R"
+	if m != "prod" {
+		trID = "VTTC8908R"
+	}
+	cacheKey := marketCacheKey("buyable", user(c), m, provider, normalizeExecutionProfile(profile), code, c.Query("price", "0"))
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(cloneMarketPayload(entry.payload))
+	}
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "config not loaded")
+	}
+	acct, prod := acctNumbers(cfg, m)
+	if err := validateConfiguredAccount(m, acct, prod); err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	raw, err := d.KIS.Call(
+		executionKISContext(c), user(c), m,
+		fiber.MethodGet,
+		"/uapi/domestic-stock/v1/trading/inquire-psbl-order",
+		trID,
+		map[string]string{
+			"CANO":                 acct,
+			"ACNT_PRDT_CD":         prod,
+			"PDNO":                 code,
+			"ORD_UNPR":             "0",
+			"ORD_DVSN":             "01",
+			"CMA_EVLU_AMT_ICLD_YN": "N",
+			"OVRS_ICLD_YN":         "N",
+		},
+		nil,
+	)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = describeKISError(err, raw)
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, describeKISError(err, raw))
+	}
+	out, err := normalizedBuyable(trID, raw, code, requestPrice)
+	if err != nil {
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"] = err.Error()
+			return c.JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	storeMarketCache(cacheKey, trID, out, buyableCacheTTL, buyableCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+// applyKisBrokerStop injects stop_price into the core-engine order body for a B2
+// broker-resident stop. The core-engine (order_api.rs) turns a non-zero
+// stop_price into KIS CNDT_PRIC (ord_dvsn forced). No-op for normal orders.
+func applyKisBrokerStop(payload map[string]any, req brokerOrderExecuteRequest) {
+	if req.IsBrokerStop && req.StopPrice > 0 {
+		payload["stop_price"] = req.StopPrice
+	}
+}
+
+func kisAftermarketOrderDivision(intent string) (string, bool) {
+	code, ok := map[string]string{
+		"limit": "41", "limit_ioc": "42", "limit_fok": "43",
+		"best_limit": "44", "best_limit_ioc": "45", "best_limit_fok": "46",
+		"priority_limit": "47",
+	}[strings.ToLower(strings.TrimSpace(intent))]
+	return code, ok
+}
+
+func applyKisOfficialPriceIntent(payload map[string]any, intent string) {
+	normalized := strings.ToLower(strings.TrimSpace(intent))
+	if _, ok := kisAftermarketOrderDivision(normalized); ok {
+		payload["intent"] = normalized
+		return
+	}
+	if _, ok := map[string]string{"limit_gtp": "27", "best_limit_gtp": "28", "priority_limit_gtp": "29"}[normalized]; ok {
+		payload["intent"] = normalized
+	}
+}
+
+// kisDailyCcldParams is the shared inquire-daily-ccld query (was duplicated
+// across kisBroker.Pending and kisBroker.History). The two call sites differ
+// only in the date range and CCLD_DVSN ("01" 미체결, "00" 전체).
+func kisDailyCcldParams(acct, prod, startDate, endDate, ccldDvsn string) map[string]string {
+	return map[string]string{
+		"CANO":            acct,
+		"ACNT_PRDT_CD":    prod,
+		"INQR_STRT_DT":    startDate,
+		"INQR_END_DT":     endDate,
+		"SLL_BUY_DVSN_CD": "00",
+		"INQR_DVSN":       "00",
+		"PDNO":            "",
+		"CCLD_DVSN":       ccldDvsn,
+		"ORD_GNO_BRNO":    "",
+		"ODNO":            "",
+		"INQR_DVSN_3":     "00",
+		"INQR_DVSN_1":     "",
+		"CTX_AREA_FK100":  "",
+		"CTX_AREA_NK100":  "",
+	}
+}
+
+// kisBalanceParams is the shared inquire-balance query (was duplicated across the
+// orders /account and account /balance,/holdings handlers).
+func kisBalanceParams(acct, prod string) map[string]string {
+	return map[string]string{
+		"CANO":         acct,
+		"ACNT_PRDT_CD": prod,
+		// 2026-09-14 의미: N=KRX 정규장 종가, X=NXT, Y=KRX+NXT 통합시세.
+		// 기존 조회 의미와 같은 N을 유지한다.
+		"AFHR_FLPR_YN":          "N",
+		"OFL_YN":                "",
+		"INQR_DVSN":             "02",
+		"UNPR_DVSN":             "01",
+		"FUND_STTL_ICLD_YN":     "N",
+		"FNCG_AMT_AUTO_RDPT_YN": "N",
+		"PRCS_DVSN":             "01",
+		"CTX_AREA_FK100":        "",
+		"CTX_AREA_NK100":        "",
+	}
+}

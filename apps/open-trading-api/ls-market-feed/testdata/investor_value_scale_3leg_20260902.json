@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "observed_at": "2026-09-02T15:27:30+09:00",
+  "market": "kospi",
+  "timestamp_tolerance_seconds": 1,
+  "value_tolerance_million_krw": 1,
+  "expected_value_scale": 1,
+  "ubt": {
+    "target": "unified:kospi",
+    "exchange": "U",
+    "raw_frame": {
+      "tjjtime": "15273001",
+      "upcode": "001",
+      "ex_upcode": "U001",
+      "tjjcode0": "0000", "msval0": "-1591", "msvol0": "-1213",
+      "tjjcode1": "0008", "msval1": "31121", "msvol1": "27094",
+      "tjjcode2": "0017", "msval2": "-26517", "msvol2": "-24749",
+      "tjjcode3": "0018", "msval3": "-21259", "msvol3": "-6987",
+      "tjjcode4": "0001", "msval4": "-16808", "msvol4": "-8685",
+      "tjjcode5": "0003", "msval5": "-1976", "msvol5": "407",
+      "tjjcode6": "0004", "msval6": "-9", "msvol6": "-52",
+      "tjjcode7": "0002", "msval7": "136", "msvol7": "251",
+      "tjjcode8": "0005", "msval8": "151", "msvol8": "179",
+      "tjjcode9": "0006", "msval9": "-1162", "msvol9": "2126",
+      "tjjcode10": "0011", "msval10": "0", "msvol10": "0",
+      "tjjcode11": "0007", "msval11": "16655", "msvol11": "4642"
+    },
+    "redis_snapshot_before_fix": {
+      "time": "15273001",
+      "value_scale": 100,
+      "net_value": {
+        "private_fund": -159100,
+        "individual": 3112100,
+        "foreign_total": -2651700,
+        "institution_total": -2125900,
+        "securities": -1680800,
+        "invest_trust": -197600,
+        "bank": -900,
+        "insurance": 13600,
+        "merchant_bank": 15100,
+        "pension_fund": -116200,
+        "state_org": 0,
+        "other_corp": 1665500
+      }
+    },
+    "t1602_row": {
+      "time": "15273000",
+      "investors": {
+        "private_fund": -1590,
+        "individual": 31121,
+        "foreign_total": -26517,
+        "institution_total": -21259,
+        "securities": -16808,
+        "invest_trust": -1977,
+        "bank": -9,
+        "insurance": 136,
+        "merchant_bank": 151,
+        "pension_fund": -1162,
+        "state_org": 0,
+        "other_corp": 16655
+      }
+    }
+  },
+  "non_propagation": [
+    {
+      "tr_cd": "BMT",
+      "target": "krx:kospi",
+      "exchange": "K",
+      "raw_time": "15283001",
+      "t1602_time": "15283000",
+      "raw_net_values": {"private_fund": -1079, "individual": 22908, "foreign_total": -21285, "institution_total": -18137, "securities": -14215, "invest_trust": -1958, "bank": -9, "insurance": 136, "merchant_bank": 152, "pension_fund": -1165, "state_org": 0, "other_corp": 16514},
+      "t1602_values": {"private_fund": -1079, "individual": 22908, "foreign_total": -21285, "institution_total": -18137, "securities": -14215, "invest_trust": -1958, "bank": -9, "insurance": 136, "merchant_bank": 152, "pension_fund": -1165, "state_org": 0, "other_corp": 16514}
+    },
+    {
+      "tr_cd": "NBT",
+      "target": "nxt:kospi",
+      "exchange": "N",
+      "raw_time": "15283001",
+      "t1602_time": "15283000",
+      "raw_net_values": {"private_fund": -512, "individual": 8213, "foreign_total": -5232, "institution_total": -3122, "securities": -2593, "invest_trust": -18, "bank": 0, "insurance": 0, "merchant_bank": -1, "pension_fund": 3, "state_org": 0, "other_corp": 141},
+      "t1602_values": {"private_fund": -512, "individual": 8213, "foreign_total": -5232, "institution_total": -3122, "securities": -2593, "invest_trust": -18, "bank": 0, "insurance": 0, "merchant_bank": -1, "pension_fund": 3, "state_org": 0, "other_corp": 141}
+    }
+  ]
+}

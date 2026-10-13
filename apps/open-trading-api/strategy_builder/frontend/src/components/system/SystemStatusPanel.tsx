@@ -1,0 +1,189 @@
+"use client";
+
+/**
+ * Phase-3 system operations board.
+ * N9-13 adds one aggregate line to the existing response; another timer, card,
+ * or per-job polling flow was rejected.
+ *
+ * Status polling is visibility-aware and deliberately low-frequency. Operator
+ * tokens live only in this mounted component's memory. Mutation controls use
+ * the gateway challenge then credential-validation path.
+ */
+
+import { useCallback, useEffect, useState } from "react";
+
+import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
+import { systemStateLabel, systemServiceLabel } from "./status-display";
+import { BoardShell } from "@/components/board/BoardShell";
+import { useDsTheme } from "@/components/board/use-ds-theme";
+import {
+  getSystemStatus,
+  formatOperatorError,
+  issueOperatorChallenge,
+  manualCredentialTarget,
+  validateCredentialNow,
+  type SystemCredential,
+  type SystemStatus,
+} from "@/lib/api/system-status";
+
+import { RealtimeKeyPanel } from "./RealtimeKeyPanel";
+
+const messageOf = formatOperatorError;
+
+function statusTone(status: string): string {
+  return ["healthy", "fresh", "success", "ready", "idle", "waiting"].includes(status)
+    ? "var(--ds-positive)"
+    : ["unavailable", "unreachable", "unhealthy", "timeout", "stale", "degraded"].includes(status)
+      ? "var(--ds-negative)"
+      : "var(--ds-ink-muted)";
+}
+
+function credentialLabel(item: SystemCredential): string {
+  return item.credential_kind === "client_identity" ? `${item.id} · client identity` : item.id;
+}
+
+export function SystemStatusPanel() {
+  const [theme, toggleTheme] = useDsTheme();
+  const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [readError, setReadError] = useState("");
+  const [operatorToken, setOperatorToken] = useState("");
+  const [operatorNotice, setOperatorNotice] = useState("");
+  const [validating, setValidating] = useState("");
+
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const next = await getSystemStatus(signal);
+      if (signal?.aborted) return;
+      setStatus(next);
+      setReadError("");
+    } catch (cause) {
+      if (!signal?.aborted) {
+        setReadError(messageOf(cause));
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void refresh(controller.signal);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 15_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [refresh]);
+
+  async function validateCredential(item: SystemCredential) {
+    const target = manualCredentialTarget(item.id);
+    if (!target || !window.confirm(`${item.id}의 고정 읽기 전용 검증을 지금 실행할까요?`)) return;
+    setValidating(item.id);
+    setOperatorNotice("");
+    const key = `credential-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    try {
+      const issued = await issueOperatorChallenge(operatorToken, {
+        operation_class: "credential_validation",
+        scope: { request_id: target },
+        idempotency_key: key,
+      });
+      const result = await validateCredentialNow(operatorToken, target, key, issued.challenge_id);
+      setOperatorNotice(`${item.id} 검증 ${result.result_class ?? "완료"} · ${result.request_id}`);
+      await refresh();
+    } catch (cause) {
+      setOperatorNotice(messageOf(cause));
+    } finally {
+      setValidating("");
+    }
+  }
+
+  const feed = status?.market_feed;
+  const cycles = status?.watch_bot_cycles;
+  const cycleSeconds = (us: number | null | undefined) => us == null ? "—" : `${(us / 1_000_000).toFixed(3)}초`;
+
+  return (
+    <BoardShell
+      title="시스템 현황"
+      subtitle="거래 서비스와 시세 연결 상태"
+      active="/system/status"
+      theme={theme}
+      onToggleTheme={toggleTheme}
+      status={<span className="ds-badge ds-badge--muted">{status ? `${systemStateLabel(status.status)} · 15초마다 갱신` : "동기화 중"}</span>}
+    >
+      <div style={{ width: "100%", maxWidth: 1500, margin: "0 auto" }}>
+        {readError ? <div className="ds-card ds-negative" role="alert" style={{ padding: 12 }}>시스템 상태를 불러오지 못했습니다.</div> : null}
+        <p className="ds-caption">최근 확인: {status?.checked_at ? formatKstTimestamp(status.checked_at, { date: true, seconds: true }) : "확인 중"} · 시세 {systemStateLabel(feed?.status)}</p>
+        <details className="ds-card" style={{ padding: 14, marginBottom: 14 }}><summary>관리자 상세 · 원문 진단</summary>
+        {readError ? <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{readError}</pre> : null}
+        <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify({ services: status?.services, readiness: status?.readiness, market_feed: feed }, null, 2)}</pre>
+        <div className="ds-muted" style={{ fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          워치봇 활성 {cycles?.active_jobs ?? "—"}개 · 사이클 p50/p95 {cycleSeconds(cycles?.logical_cycle_total.p50_us)}/{cycleSeconds(cycles?.logical_cycle_total.p95_us)} · 평가 p50/p95 {cycleSeconds(cycles?.evaluation_attempt_total.p50_us)}/{cycleSeconds(cycles?.evaluation_attempt_total.p95_us)}
+        </div>
+
+        <RealtimeKeyPanel feedStatus={feed?.status} recentErrors={feed?.recent_errors} />
+        </details>
+        <section aria-label="서비스 상태" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
+          {(status?.services ?? []).map((service) => (
+            <article className="ds-card" key={service.name} style={{ padding: 14 }}>
+              <div className="ds-stat-label">{systemServiceLabel(service.name)}</div>
+              <strong style={{ color: statusTone(service.status) }}>{systemStateLabel(service.status)}</strong>
+
+            </article>
+          ))}
+        </section>
+
+        <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 도구 · 수집 및 인증 상세</summary>
+        <section className="ds-card" style={{ padding: 16, marginTop: 14 }} aria-label="실데이터 소스">
+          <h2 style={{ marginTop: 0 }}>실데이터 소스</h2>
+          <p className="ds-muted">데스크의 실데이터 펼침과 함께 확인하는 TradingAgents 수집 정본입니다. 실패 시 빠지는 보고서 영역을 표시합니다.</p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 7 }}>
+            {(status?.data_sources ?? []).map((source) => (
+              <div key={source.key} className="ds-card ds-card--sunken" style={{ padding: 9 }}>
+                <strong>{source.label}</strong>
+                <div className="ds-muted" style={{ fontSize: 11 }}>{source.key} · 누락 영향: {source.impact || "미상"}</div>
+              </div>
+            ))}
+            {!(status?.data_sources?.length) ? <div className="ds-empty">TradingAgents 소스 메타데이터를 불러오지 못했습니다.</div> : null}
+          </div>
+        </section>
+
+        <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 12, marginTop: 14 }}>
+          <article className="ds-card" style={{ padding: 16 }}>
+            <div className="ds-stat-label">READINESS</div>
+            <h2 style={{ color: statusTone(status?.readiness.status ?? "unknown") }}>{status?.readiness.status ?? "unknown"}</h2>
+            <p className="ds-muted">WTS 서비스의 준비 상태를 확인합니다.</p>
+          </article>
+        </section>
+
+        <section className="ds-card" style={{ padding: 16, marginTop: 14 }}>
+          <h2 style={{ marginTop: 0 }}>API 사용량</h2>
+          {(status?.api_usage ?? []).map((usage) => (
+            <div key={usage.id} style={{ marginBottom: 10 }}>
+              <strong>{usage.id}</strong> <span className="ds-badge ds-badge--muted">{usage.classification}</span>
+              {usage.classification === "estimated" ? <span> · ET 오늘 {usage.et_day_calls ?? 0} · 24h {usage.rolling_24h_calls ?? 0} · 보수적 잔여 {usage.estimated_remaining ?? 0}</span> : null}
+              <div className="ds-muted" style={{ fontSize: 12 }}>{usage.description}</div>
+            </div>
+          ))}
+        </section>
+
+        <section className="ds-card" style={{ padding: 16, marginTop: 14, overflowX: "auto" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "end", flexWrap: "wrap" }}>
+            <div><h2 style={{ margin: 0 }}>자격증명 현황</h2><p className="ds-muted">값은 표시하지 않습니다. 자동 주기 검증은 없으며 키움은 실계좌 안전 경계로 수동 검증에서 제외됩니다.</p></div>
+            <label>운영자 토큰 (메모리 전용)<input className="ds-input" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
+          </div>
+          <table className="ds-table" style={{ width: "100%", minWidth: 900 }}>
+            <thead><tr><th>자격증명</th><th>소유자</th><th>설정</th><th>최근 관측</th><th>최근 결과</th><th>수동 검증</th></tr></thead>
+            <tbody>{(status?.credentials ?? []).map((item) => {
+              const target = manualCredentialTarget(item.id);
+              const excluded = item.id.startsWith("kiwoom");
+              return <tr key={`${item.owner}:${item.id}`}><td>{credentialLabel(item)}</td><td>{item.owner}</td><td>{item.configured ? item.masked_value || "••••" : "미설정"}</td><td>{item.last_observed_at || "—"}</td><td>{item.last_operation_class || "—"} / {item.last_result_class || "—"}</td><td><button className="ds-btn" title={excluded ? "키움 실계좌에는 자동·수동 live ping을 실행하지 않습니다." : undefined} disabled={!operatorToken || !target || excluded || validating !== ""} onClick={() => void validateCredential(item)}>{excluded ? "실계좌 안전 경계 — 수동 검증 제외" : validating === item.id ? "검증 중" : "지금 검증"}</button></td></tr>;
+            })}</tbody>
+          </table>
+        </section>
+
+        {operatorNotice ? <p role="status">{operatorNotice}</p> : null}
+        </details>
+      </div>
+    </BoardShell>
+  );
+}

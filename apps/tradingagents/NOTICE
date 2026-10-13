@@ -1,0 +1,12 @@
+This package includes a modified distribution of TradingAgents.
+
+TradingAgents-derived source in this repository is distributed under the
+Apache License, Version 2.0. The license text is provided in `LICENSE`.
+
+Notable modifications in this distribution include:
+- Korean market data and community source integrations
+- runtime state persistence and report artifact/manifest extensions
+- TradingAgents web report lookup, HTML preview, and DOCX export flows
+- integration with the `open-trading-api` stack and Docker Compose runtime
+
+See the root `CHANGELOG.md` for dated modification history in this monorepo.

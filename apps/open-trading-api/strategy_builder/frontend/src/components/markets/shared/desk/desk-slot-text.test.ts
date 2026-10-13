@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { deskSlotText } from "./DeskEmptyState";
+import type { DeskSlotStatus } from "./DeskEmptyState";
+
+// P8 D2 supersedes verbatim diagnostics; user reasons still survive.
+test("사용자 사유는 pending을 제외한 모든 phase에서 유지된다", () => {
+  const reason = "선택한 구간에 거래 기록이 없습니다";
+  for (const phase of ["pending", "live", "failed", "unsupported"] as DeskSlotStatus["phase"][]) {
+    const text = deskSlotText("일봉 차트", { phase, reason });
+    if (phase === "pending") assert.equal(text, "일봉 차트 불러오는 중…");
+    else assert.ok(text.includes(reason), `${phase}: ${text}`);
+  }
+});
+
+test("live 사유는 거짓 로딩이 아니며 내부 달력 진단은 사용자 문구로 바뀐다", () => {
+  const text = deskSlotText("일봉 차트", { phase: "live", reason: "시세 캐시 미확보: unverified (calendar_unverified)" });
+  assert.ok(!text.includes("불러오는 중"));
+  assert.match(text, /장 달력 확인 전/);
+  assert.doesNotMatch(text, /unverified|calendar_/);
+});
+
+test("사유 없는 live는 응답 도착 뒤 빈 자료 상태다", () => {
+  assert.equal(deskSlotText("일봉 차트", { phase: "live" }), "일봉 차트 데이터가 없습니다.");
+  const unsupported = deskSlotText("외국계 매매동향", { phase: "unsupported", reason: "현재 연동 미지원·공식 축 미확인 (0430은 J만 명시)" });
+  assert.match(unsupported, /아직 제공하지 않습니다/);
+  assert.doesNotMatch(unsupported, /0430|공식 축/);
+});
+
+test("실패는 실패라고 말하며 필요한 지표 부족 사유를 유지한다", () => {
+  const text = deskSlotText("계산 지표", { phase: "failed", reason: "지표 계산에 필요한 일봉이 부족합니다" });
+  assert.match(text, /조회 실패.*일봉이 부족/);
+  assert.ok(!text.includes("불러오는 중"));
+});

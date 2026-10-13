@@ -1,0 +1,545 @@
+import type {
+  WatchBotEquityPoint,
+  WatchBotPersistedJob,
+} from "@/types/watch-bot";
+import { PNL_DOWN_HEX, PNL_UP_HEX } from "./pnl";
+import { WATCH_BOT_ANALYTICS_COLORS as CHART_TOKENS } from "@/generated/frontend-shared/design/tokens";
+
+export type WatchBotAnalyticsChartPoint = {
+  timestamp: string;
+  equity: number;
+  drawdown: number;
+  benchmarkComposite: number | null;
+  [key: string]: string | number | null;
+};
+
+export type WatchBotAnalyticsSymbolSeries = {
+  symbol: string;
+  name: string;
+  label: string;
+  dataKey: string;
+  priceDataKey: string;
+  color: string;
+  latestReturnPct: number | null;
+  basePrice: number | null;
+};
+
+export type WatchBotAnalyticsBenchmarkSeries = {
+  label: string;
+  dataKey: string;
+  priceDataKey: string;
+  color: string;
+  latestReturnPct: number | null;
+};
+
+export interface WatchBotAnalyticsReport {
+  chartPoints: WatchBotAnalyticsChartPoint[];
+  symbolSeries: WatchBotAnalyticsSymbolSeries[];
+  benchmarkSeries: WatchBotAnalyticsBenchmarkSeries[];
+  metrics: {
+    basic: {
+      totalReturnPct: number;
+      annualReturnPct: number | null;
+      maxDrawdownPct: number;
+      currentEquity: number;
+      netProfit: number;
+    };
+    risk: {
+      sharpe: number | null;
+      sortino: number | null;
+      calmar: number | null;
+    };
+    benchmark: {
+      sourceLabel: string;
+      benchmarkReturnPct: number | null;
+      alpha: number | null;
+      beta: number | null;
+      informationRatio: number | null;
+      trackingErrorPct: number | null;
+      treynorRatio: number | null;
+    };
+    volatility: {
+      annualStdDevPct: number | null;
+      annualVariance: number | null;
+    };
+    trading: {
+      closedTrades: number;
+      winRatePct: number | null;
+      avgWinPct: number | null;
+      avgLossPct: number | null;
+      profitLossRatio: number | null;
+      profitFactor: number | null;
+      expectancyPct: number | null;
+    };
+    other: {
+      totalFees: number;
+      totalTaxes: number;
+      totalSlippage: number;
+      portfolioTurnoverPct: number | null;
+      drawdownRecoveryPoints: number | null;
+    };
+  };
+}
+
+export const WATCH_BOT_ANALYTICS_COLORS = {
+  ...CHART_TOKENS,
+  drawdown: PNL_DOWN_HEX,
+  buys: PNL_UP_HEX,
+  sells: PNL_DOWN_HEX,
+} as const;
+
+function safeNumber(value: unknown): number | null {
+  return typeof value === "number" && !Number.isNaN(value) ? value : null;
+}
+
+function parseTime(value: string): number | null {
+  const parsed = new Date(value).getTime();
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function mean(values: number[]): number | null {
+  return values.length
+    ? values.reduce((sum, value) => sum + value, 0) / values.length
+    : null;
+}
+
+function variance(values: number[]): number | null {
+  if (values.length < 2) return null;
+  const average = mean(values);
+  return average == null
+    ? null
+    : values.reduce((sum, value) => sum + (value - average) ** 2, 0) /
+        (values.length - 1);
+}
+
+function stddev(values: number[]): number | null {
+  const next = variance(values);
+  return next == null ? null : Math.sqrt(next);
+}
+
+function covariance(a: number[], b: number[]): number | null {
+  if (a.length < 2 || a.length !== b.length) return null;
+  const meanA = mean(a);
+  const meanB = mean(b);
+  if (meanA == null || meanB == null) return null;
+  return (
+    a.reduce(
+      (total, value, index) => total + (value - meanA) * (b[index] - meanB),
+      0,
+    ) /
+    (a.length - 1)
+  );
+}
+
+function annualizationFactor(points: WatchBotEquityPoint[]): number {
+  if (points.length < 2) return 252;
+  const first = parseTime(points[0].timestamp);
+  const last = parseTime(points[points.length - 1].timestamp);
+  if (first == null || last == null || last <= first) return 252;
+  const elapsedDays = (last - first) / 86_400_000;
+  return elapsedDays > 0
+    ? Math.max(1, (points.length - 1) * (365 / elapsedDays))
+    : 252;
+}
+
+function computeCagr(
+  initial: number,
+  current: number,
+  points: WatchBotEquityPoint[],
+): number | null {
+  if (initial <= 0 || current <= 0 || points.length < 2) return null;
+  const first = parseTime(points[0].timestamp);
+  const last = parseTime(points[points.length - 1].timestamp);
+  if (first == null || last == null || last <= first) return null;
+  const years = (last - first) / (86_400_000 * 365);
+  return years > 0 ? (Math.pow(current / initial, 1 / years) - 1) * 100 : null;
+}
+
+function percentChange(
+  previous: number | null,
+  current: number | null,
+): number | null {
+  return previous == null || current == null || previous === 0
+    ? null
+    : (current - previous) / previous;
+}
+
+/** 기존 WatchBotAnalytics의 계산식을 UI와 분리한 순수 리포트 빌더. */
+export function buildWatchBotAnalyticsReport(
+  job: WatchBotPersistedJob,
+): WatchBotAnalyticsReport {
+  const orderedCurve = [...job.equity_curve].sort(
+    (left, right) =>
+      (parseTime(left.timestamp) || 0) - (parseTime(right.timestamp) || 0),
+  );
+  const initialCapital = Math.max(
+    job.performance.initial_capital || orderedCurve[0]?.equity || 0,
+    1,
+  );
+  const configStocks = new Map(
+    (job.config.stocks || []).map((stock) => [stock.code.toUpperCase(), stock]),
+  );
+  const runtimeStocks = new Map(
+    (job.stocks || []).map((stock) => [stock.code.toUpperCase(), stock]),
+  );
+
+  const symbolEntries = Object.entries(job.symbol_curves || {}).map(
+    ([symbol, curve], index) => {
+      const normalized = symbol.toUpperCase();
+      const runtime = runtimeStocks.get(normalized);
+      const config = configStocks.get(normalized);
+      const name = runtime?.name?.trim() || config?.name?.trim() || symbol;
+      const points = Object.entries(curve || {})
+        .map(([timestamp, value]) => ({ timestamp, value }))
+        .sort(
+          (a, b) =>
+            (parseTime(a.timestamp) || 0) - (parseTime(b.timestamp) || 0),
+        );
+      const first = points[0]?.value ?? null;
+      const last = points.at(-1)?.value ?? null;
+      return {
+        symbol,
+        name,
+        label: name === symbol ? name : `${name} (${symbol})`,
+        dataKey: `symbol_${index}`,
+        priceDataKey: `symbol_price_${index}`,
+        color:
+          WATCH_BOT_ANALYTICS_COLORS.symbols[
+            index % WATCH_BOT_ANALYTICS_COLORS.symbols.length
+          ],
+        latestReturnPct:
+          first != null && last != null && first > 0
+            ? ((last - first) / first) * 100
+            : null,
+        basePrice:
+          runtime?.curve_base_price && runtime.curve_base_price > 0
+            ? runtime.curve_base_price
+            : null,
+        points,
+      };
+    },
+  );
+
+  const benchmarkEntries = Object.entries(job.benchmark_curves || {}).map(
+    ([label, curve], index) => {
+      const points = Object.entries(curve || {})
+        .map(([timestamp, value]) => ({ timestamp, value }))
+        .sort(
+          (a, b) =>
+            (parseTime(a.timestamp) || 0) - (parseTime(b.timestamp) || 0),
+        );
+      const first = points[0]?.value ?? null;
+      const last = points.at(-1)?.value ?? null;
+      const normalized = label.toUpperCase();
+      return {
+        label,
+        dataKey: `benchmark_${index}`,
+        priceDataKey: `benchmark_price_${index}`,
+        color:
+          normalized === "KOSPI"
+            ? WATCH_BOT_ANALYTICS_COLORS.benchmark
+            : normalized === "KOSDAQ"
+              ? WATCH_BOT_ANALYTICS_COLORS.benchmarkAlt
+              : WATCH_BOT_ANALYTICS_COLORS.benchmarkFallback,
+        latestReturnPct:
+          first != null && last != null && first > 0
+            ? ((last - first) / first) * 100
+            : null,
+        points,
+      };
+    },
+  );
+
+  const chartPoints: WatchBotAnalyticsChartPoint[] = orderedCurve.map(
+    (point) => ({
+      timestamp: point.timestamp,
+      equity: point.equity,
+      drawdown: point.drawdown_pct,
+      benchmarkComposite: null,
+    }),
+  );
+
+  for (const series of symbolEntries) {
+    let cursor = 0;
+    let lastSeen: number | null = null;
+    for (const point of chartPoints) {
+      while (
+        cursor < series.points.length &&
+        (parseTime(series.points[cursor].timestamp) || 0) <=
+          (parseTime(point.timestamp) || 0)
+      ) {
+        lastSeen = series.points[cursor].value;
+        cursor += 1;
+      }
+      point[series.dataKey] = lastSeen;
+      point[series.priceDataKey] =
+        lastSeen != null && series.basePrice != null
+          ? (lastSeen / initialCapital) * series.basePrice
+          : null;
+    }
+  }
+
+  for (const series of benchmarkEntries) {
+    let cursor = 0;
+    let lastSeen: number | null = null;
+    const basePrice = series.points[0]?.value ?? null;
+    for (const point of chartPoints) {
+      while (
+        cursor < series.points.length &&
+        (parseTime(series.points[cursor].timestamp) || 0) <=
+          (parseTime(point.timestamp) || 0)
+      ) {
+        lastSeen = series.points[cursor].value;
+        cursor += 1;
+      }
+      point[series.priceDataKey] = lastSeen;
+      point[series.dataKey] =
+        lastSeen != null && basePrice != null && basePrice > 0
+          ? (lastSeen / basePrice) * initialCapital
+          : null;
+    }
+  }
+
+  for (const point of chartPoints) {
+    const benchmarkValues = benchmarkEntries
+      .map((series) => safeNumber(point[series.dataKey]))
+      .filter((value): value is number => value != null);
+    const fallbackValues = symbolEntries
+      .map((series) => safeNumber(point[series.dataKey]))
+      .filter((value): value is number => value != null);
+    const values = benchmarkValues.length ? benchmarkValues : fallbackValues;
+    point.benchmarkComposite = values.length
+      ? values.reduce((sum, value) => sum + value, 0) / values.length
+      : null;
+  }
+
+  const equityReturns: number[] = [];
+  const benchmarkReturns: number[] = [];
+  const excessReturns: number[] = [];
+  for (let index = 1; index < chartPoints.length; index += 1) {
+    const previous = chartPoints[index - 1];
+    const current = chartPoints[index];
+    const equityReturn = percentChange(previous.equity, current.equity);
+    const benchmarkReturn = percentChange(
+      safeNumber(previous.benchmarkComposite),
+      safeNumber(current.benchmarkComposite),
+    );
+    if (equityReturn != null) equityReturns.push(equityReturn);
+    if (benchmarkReturn != null) benchmarkReturns.push(benchmarkReturn);
+    if (equityReturn != null && benchmarkReturn != null)
+      excessReturns.push(equityReturn - benchmarkReturn);
+  }
+
+  const annualFactor = annualizationFactor(orderedCurve);
+  const meanReturn = mean(equityReturns);
+  const returnStdDev = stddev(equityReturns);
+  const downsideStdDev = stddev(equityReturns.filter((value) => value < 0));
+  const annualStdDev =
+    returnStdDev == null ? null : returnStdDev * Math.sqrt(annualFactor) * 100;
+  const sharpe =
+    meanReturn != null && returnStdDev != null && returnStdDev > 0
+      ? (meanReturn / returnStdDev) * Math.sqrt(annualFactor)
+      : null;
+  const sortino =
+    meanReturn != null && downsideStdDev != null && downsideStdDev > 0
+      ? (meanReturn / downsideStdDev) * Math.sqrt(annualFactor)
+      : null;
+  const currentEquity =
+    orderedCurve.at(-1)?.equity ||
+    job.performance.current_equity ||
+    initialCapital;
+  const totalReturnPct =
+    job.performance.total_return_pct != null
+      ? job.performance.total_return_pct
+      : ((currentEquity - initialCapital) / initialCapital) * 100;
+  const maxDrawdownPct = Math.abs(
+    job.performance.max_drawdown_pct != null
+      ? job.performance.max_drawdown_pct
+      : Math.min(...orderedCurve.map((point) => point.drawdown_pct), 0),
+  );
+  const annualReturnPct = computeCagr(
+    initialCapital,
+    currentEquity,
+    orderedCurve,
+  );
+
+  const benchmarkStart = chartPoints[0]?.benchmarkComposite;
+  const benchmarkEnd = chartPoints.at(-1)?.benchmarkComposite;
+  const benchmarkReturnPct =
+    benchmarkStart != null && benchmarkEnd != null && benchmarkStart > 0
+      ? ((benchmarkEnd - benchmarkStart) / benchmarkStart) * 100
+      : null;
+  const benchmarkAnnualReturnPct =
+    benchmarkStart != null && benchmarkEnd != null
+      ? computeCagr(benchmarkStart, benchmarkEnd, orderedCurve)
+      : null;
+  const betaBase = variance(benchmarkReturns);
+  const beta =
+    betaBase != null && betaBase > 0
+      ? (covariance(
+          equityReturns.slice(-benchmarkReturns.length),
+          benchmarkReturns,
+        ) || 0) / betaBase
+      : null;
+  const alpha =
+    annualReturnPct != null && benchmarkAnnualReturnPct != null && beta != null
+      ? annualReturnPct - beta * benchmarkAnnualReturnPct
+      : null;
+  const trackingError = stddev(excessReturns);
+  const informationRatio =
+    trackingError != null && trackingError > 0
+      ? ((mean(excessReturns) || 0) / trackingError) * Math.sqrt(annualFactor)
+      : null;
+
+  const closedFills = job.fills.filter(
+    (fill) =>
+      fill.side === "SELL" &&
+      fill.realized_pnl != null &&
+      !Number.isNaN(fill.realized_pnl),
+  );
+  const wins = closedFills.filter((fill) => (fill.realized_pnl || 0) > 0);
+  const losses = closedFills.filter((fill) => (fill.realized_pnl || 0) < 0);
+  const tradeReturn = (fill: (typeof closedFills)[number]): number | null => {
+    const base = fill.gross_amount || fill.amount || 0;
+    return base > 0 ? ((fill.realized_pnl || 0) / base) * 100 : null;
+  };
+  const avgWinPct = mean(
+    wins.map(tradeReturn).filter((value): value is number => value != null),
+  );
+  const avgLossPct = mean(
+    losses.map(tradeReturn).filter((value): value is number => value != null),
+  );
+  const totalWins = wins.reduce(
+    (sum, fill) => sum + (fill.realized_pnl || 0),
+    0,
+  );
+  const totalLosses = Math.abs(
+    losses.reduce((sum, fill) => sum + Math.min(fill.realized_pnl || 0, 0), 0),
+  );
+  const winRatePct = closedFills.length
+    ? (wins.length / closedFills.length) * 100
+    : null;
+  const profitLossRatio =
+    avgWinPct != null && avgLossPct != null && avgLossPct !== 0
+      ? Math.abs(avgWinPct / avgLossPct)
+      : null;
+  const expectancyPct =
+    winRatePct != null && avgWinPct != null && avgLossPct != null
+      ? (winRatePct / 100) * avgWinPct + (1 - winRatePct / 100) * avgLossPct
+      : null;
+  const totalFees = job.fills.reduce(
+    (sum, fill) => sum + (fill.fee_amount || 0),
+    0,
+  );
+  const totalTaxes = job.fills.reduce(
+    (sum, fill) => sum + (fill.tax_amount || 0),
+    0,
+  );
+  const totalSlippage = job.fills.reduce(
+    (sum, fill) => sum + (fill.slippage_amount || 0),
+    0,
+  );
+  const averageEquity = mean(orderedCurve.map((point) => point.equity));
+  const grossTurnover = job.fills.reduce(
+    (sum, fill) => sum + (fill.gross_amount || fill.amount || 0),
+    0,
+  );
+
+  let drawdownRecoveryPoints: number | null = null;
+  let troughIndex = -1;
+  let troughDrawdown = 0;
+  for (let index = 0; index < orderedCurve.length; index += 1) {
+    if (orderedCurve[index].drawdown_pct < troughDrawdown) {
+      troughDrawdown = orderedCurve[index].drawdown_pct;
+      troughIndex = index;
+    }
+  }
+  if (troughIndex >= 0) {
+    const targetPeak = Math.max(
+      ...orderedCurve.slice(0, troughIndex + 1).map((point) => point.equity),
+    );
+    const recoveryIndex = orderedCurve.findIndex(
+      (point, index) => index > troughIndex && point.equity >= targetPeak,
+    );
+    drawdownRecoveryPoints =
+      recoveryIndex >= 0 ? recoveryIndex - troughIndex : null;
+  }
+
+  return {
+    chartPoints,
+    symbolSeries: symbolEntries.map((series) => ({
+      symbol: series.symbol,
+      name: series.name,
+      label: series.label,
+      dataKey: series.dataKey,
+      priceDataKey: series.priceDataKey,
+      color: series.color,
+      latestReturnPct: series.latestReturnPct,
+      basePrice: series.basePrice,
+    })),
+    benchmarkSeries: benchmarkEntries.map((series) => ({
+      label: series.label,
+      dataKey: series.dataKey,
+      priceDataKey: series.priceDataKey,
+      color: series.color,
+      latestReturnPct: series.latestReturnPct,
+    })),
+    metrics: {
+      basic: {
+        totalReturnPct,
+        annualReturnPct,
+        maxDrawdownPct,
+        currentEquity,
+        netProfit: currentEquity - initialCapital,
+      },
+      risk: {
+        sharpe,
+        sortino,
+        calmar:
+          annualReturnPct != null && maxDrawdownPct > 0
+            ? annualReturnPct / maxDrawdownPct
+            : null,
+      },
+      benchmark: {
+        sourceLabel: benchmarkEntries.length
+          ? benchmarkEntries.map((series) => series.label).join(" + ")
+          : "감시 종목 basket",
+        benchmarkReturnPct,
+        alpha,
+        beta,
+        informationRatio,
+        trackingErrorPct:
+          trackingError == null
+            ? null
+            : trackingError * Math.sqrt(annualFactor) * 100,
+        treynorRatio:
+          annualReturnPct != null && beta != null && beta !== 0
+            ? annualReturnPct / beta
+            : null,
+      },
+      volatility: {
+        annualStdDevPct: annualStdDev,
+        annualVariance: annualStdDev == null ? null : (annualStdDev / 100) ** 2,
+      },
+      trading: {
+        closedTrades: closedFills.length,
+        winRatePct,
+        avgWinPct,
+        avgLossPct,
+        profitLossRatio,
+        profitFactor: totalLosses > 0 ? totalWins / totalLosses : null,
+        expectancyPct,
+      },
+      other: {
+        totalFees,
+        totalTaxes,
+        totalSlippage,
+        portfolioTurnoverPct:
+          averageEquity != null && averageEquity > 0
+            ? (grossTurnover / averageEquity) * 100
+            : null,
+        drawdownRecoveryPoints,
+      },
+    },
+  };
+}

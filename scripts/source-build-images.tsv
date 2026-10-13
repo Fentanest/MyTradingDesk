@@ -1,0 +1,10 @@
+context-service	context-service	build
+tradingagents-web	tradingagents-web	build
+tradingagents-cli	tradingagents-web	shared
+workspace-ui	workspace-ui	build
+watch-bot-live-ui	watch-bot-live-ui	build
+ls-coordinator	ls-coordinator	build
+api-gateway	api-gateway	build
+core-engine	core-engine	build
+ls-market-feed	ls-market-feed	build
+web-gateway	web-gateway	build

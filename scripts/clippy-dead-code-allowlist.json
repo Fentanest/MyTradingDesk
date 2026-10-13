@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "T8451MetadataKind",
+      "code": "dead_code",
+      "owner": "W-N18S",
+      "purpose": "t8451 metadata 필드의 의미를 닫힌 enum으로 구분한다.",
+      "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "T8451MetadataState",
+      "code": "dead_code",
+      "owner": "W-N18S",
+      "purpose": "t8451 세션 metadata의 파싱 상태를 보존한다.",
+      "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "parse_t8451_metadata_field",
+      "code": "dead_code",
+      "owner": "W-N18S",
+      "purpose": "t8451 단일 metadata 필드를 typed 값으로 파싱한다.",
+      "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "parse_t8451_session_metadata",
+      "code": "dead_code",
+      "owner": "W-N18S",
+      "purpose": "t8451 응답의 세션 metadata 묶음을 검증한다.",
+      "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "valid_hhmmss",
+      "code": "dead_code",
+      "owner": "W-N18S",
+      "purpose": "t8451 metadata의 HHMMSS 값을 형식 검증한다.",
+      "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "T8451MetadataField",
+      "code": "dead_code",
+      "owner": "W-N18S",
+      "purpose": "파싱된 t8451 metadata 필드와 상태를 함께 보존한다.",
+      "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "T8451SessionMetadata",
+      "code": "dead_code",
+      "owner": "W-N18S",
+      "purpose": "t8451 세션 metadata의 typed 결과를 운반한다.",
+      "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/provider_finality.rs",
+      "symbol": "Final",
+      "code": "dead_code",
+      "owner": "N17",
+      "purpose": "도입 ff51c969(N17): 공급자 정정 종료 증명이 생길 때 사용할 닫힌 finality variant다.",
+      "release_condition": "N17 공급자 fixture가 정정 종료를 증명하고 소비자가 Final을 생성해 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/candle_cache_budget.rs",
+      "symbol": "CacheBudgetMetrics",
+      "code": "dead_code",
+      "owner": "W-F4",
+      "purpose": "통합 3차 W-F4: 합산 캔들 캐시 예산의 resident·pin·축출 계측값을 표현한다.",
+      "release_condition": "운영 계측 소비자가 합산 예산 metrics를 읽어 진단이 사라지면 삭제한다."
+    }
+  ]
+}

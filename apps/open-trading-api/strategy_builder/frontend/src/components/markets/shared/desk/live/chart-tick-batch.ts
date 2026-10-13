@@ -1,0 +1,43 @@
+import type { DeskLiveQuoteFrame, DeskLiveTick } from "./types";
+
+/** Fold a compatible batch for chart paths that accept batch OHLCV. */
+function foldTick(frames: DeskLiveQuoteFrame[], timeframe: string, requestGeneration: string | null): DeskLiveTick | null {
+  if (frames.length === 0) return null;
+  const last = frames[frames.length - 1];
+  const minutes = /^(\d+)m$/.exec(timeframe)?.[1];
+  const span = minutes ? Number(minutes) * 60 : 0;
+  const bucket = span > 0 && last.tradeTs != null ? Math.floor(last.tradeTs / span) : null;
+  const compatible = frames.filter(frame =>
+    frame.code === last.code && frame.axis === last.axis && frame.priceBasis === last.priceBasis &&
+    (bucket == null || (frame.tradeTs != null && Math.floor(frame.tradeTs / span) === bucket)),
+  );
+  if (compatible.length === 0) return null;
+  let batchHigh = compatible[0].price;
+  let batchLow = compatible[0].price;
+  let tradeVolume = 0;
+  for (const frame of compatible) {
+    if (frame.price > batchHigh) batchHigh = frame.price;
+    if (frame.price < batchLow) batchLow = frame.price;
+    tradeVolume += frame.tradeVolume > 0 ? frame.tradeVolume : 0;
+  }
+  return {
+    code: last.code, price: last.price, batchHigh, batchLow, tradeVolume,
+    accVolume: last.accVolume, open: last.open, ts: last.ts, axis: last.axis,
+    tradeTs: last.tradeTs, priceBasis: last.priceBasis, requestGeneration,
+  };
+}
+
+/** D socket tails and 1m need each trade's timestamp and identity before aggregation. */
+export function chartTicksForBatch(
+  frames: DeskLiveQuoteFrame[], timeframe: string, requestGeneration: string | null,
+  individualTrades: boolean,
+): DeskLiveTick[] {
+  if (individualTrades && (timeframe === "1m" || timeframe === "D")) {
+    return frames.flatMap(frame => {
+      const tick = foldTick([frame], timeframe, requestGeneration);
+      return tick ? [tick] : [];
+    });
+  }
+  const tick = foldTick(frames, timeframe, requestGeneration);
+  return tick ? [tick] : [];
+}

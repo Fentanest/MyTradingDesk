@@ -1,0 +1,1456 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type registrationWriteError struct {
+	Kind string
+	// Stage separates an authority allocation/binding failure from a plain
+	// websocket write failure; both keep the N17 Kind (§3.8 label split).
+	Stage string
+	Err   error
+}
+
+// authorityFailure marks reader-side writer-authority failures (activation,
+// authorized publish) so the generation end is not labelled a read error.
+type authorityFailure struct{ err error }
+
+func (e *authorityFailure) Error() string { return e.err.Error() }
+func (e *authorityFailure) Unwrap() error { return e.err }
+
+// generationEndReason labels why a socket generation ended. "read_error" is
+// kept only for failures of the socket itself (F1 §3.8).
+func generationEndReason(ctx context.Context, err error) string {
+	var registration *registrationWriteError
+	var authority *authorityFailure
+	switch {
+	case ctx.Err() != nil:
+		return "context_canceled"
+	case err == nil:
+		return "receive_ended"
+	case errors.As(err, &registration) && registration.Stage == "authority":
+		return "authority_error"
+	case errors.As(err, &registration):
+		return "write_error"
+	case errors.As(err, &authority):
+		return "authority_error"
+	default:
+		return "read_error"
+	}
+}
+
+func (e *registrationWriteError) Error() string {
+	return fmt.Sprintf("registration writer %s: %v", e.Kind, e.Err)
+}
+func (e *registrationWriteError) Unwrap() error { return e.Err }
+
+// 재접속 진단 결론(2026-09-03): 단일 샤드의 일시 단절은 기존 백오프로 복구하되,
+// 모든 핵심 샤드가 2분 안에 3회 이상 다시 끊기면 개별 오류의 합이 아니라 피드 전체
+// 장애다. 단순 누적 reconnect 수나 투자자 보조 샤드까지 섞는 판정은 세대 교체와
+// 부분 장애를 전역 장애로 오인하므로 기각하고, 샤드 세대별 공유 창으로 감지한다.
+// N16-A0의 연결 세대는 이 재접속 진단의 관측 신원일 뿐 writer authority가 아니다.
+
+const (
+	registerOK              = "00000"
+	rateLimitRsp            = "10003"
+	reconnectStormWindow    = 2 * time.Minute
+	reconnectStormThreshold = 3
+)
+
+type reconnectStormDetector struct {
+	mu       sync.Mutex
+	expected int
+	events   map[int][]time.Time
+	warned   bool
+}
+
+func newReconnectStormDetector(expected int) *reconnectStormDetector {
+	return &reconnectStormDetector{expected: expected, events: make(map[int][]time.Time, expected)}
+}
+
+// Observe reports true once per storm when every core shard has reconnected at
+// least reconnectStormThreshold times inside reconnectStormWindow.
+func (d *reconnectStormDetector) Observe(shardID int, at time.Time) bool {
+	if d == nil || d.expected <= 0 || shardID < 0 || shardID >= d.expected {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	cutoff := at.Add(-reconnectStormWindow)
+	for id, times := range d.events {
+		kept := times[:0]
+		for _, observed := range times {
+			if !observed.Before(cutoff) {
+				kept = append(kept, observed)
+			}
+		}
+		if len(kept) == 0 {
+			delete(d.events, id)
+		} else {
+			d.events[id] = kept
+		}
+	}
+	d.events[shardID] = append(d.events[shardID], at)
+
+	storm := len(d.events) == d.expected
+	if storm {
+		for id := 0; id < d.expected; id++ {
+			if len(d.events[id]) < reconnectStormThreshold {
+				storm = false
+				break
+			}
+		}
+	}
+	if !storm {
+		d.warned = false
+		return false
+	}
+	if d.warned {
+		return false
+	}
+	d.warned = true
+	return true
+}
+
+// Shard owns one WebSocket connection, registers its symbols' realtime TRs with
+// paced registration (≤200/5s per socket), and streams tick frames onto the bus.
+// It reconnects with backoff so a dropped socket only affects its own symbols.
+type Shard struct {
+	id int
+	// keyID is the LS app key this session belongs to: "ls:0" order key,
+	// "ls:<n>" realtime subscription key (F1 A1).
+	keyID string
+	// provider is providerLS (default) or providerKIS; kis holds the KIS-only
+	// session state (F1 B, kis_ws.go).
+	provider string
+	kis      *kisSession
+	// quotes decides which symbols also carry the orderbook (orderbook_slots.go).
+	auction   auctionLifecycle
+	quotes    quoteSlots
+	wsURL     string
+	token     string
+	symbolsMu sync.RWMutex
+	symbols   []Symbol
+	// codes caches the carried codes for carriesCode; nil means rebuild.
+	codes        map[string]bool
+	kinds        []string
+	mode         string
+	bus          *RedisBus
+	regInterval  time.Duration
+	sessionLabel func() string
+	marketByCode map[string]string
+	// system shards additionally register market-wide TRs (JIF 장운영정보) that are
+	// not per-symbol. Only one shard carries them to avoid duplicate processing.
+	system         bool
+	marketStatus   bool
+	interp         MarketStatusInterp
+	reconnectStorm *reconnectStormDetector
+	// 투자자 매매추이(BMT/UBT) 전용 샤드의 상태. 시장 단위 TR 이라 심볼이 없고,
+	// investorByKey 로 프레임의 tr_key 에코를 등록 타깃에 되돌려 매핑한다
+	// (키: trCd+"|"+trKey). 심볼 샤드에서는 전부 nil/0 이다.
+	investors     []InvestorTarget
+	investorByKey map[string]InvestorTarget
+	// dedicatedInvestor marks the legacy investor-only socket. Since F1 A1 the
+	// system session carries the investor TRs instead (attachInvestors).
+	dedicatedInvestor   bool
+	investorValueScale  int64
+	investorVolumeScale int64
+	// warned 는 1회성 경고 로그 중복을 막는다(미상 투자자코드/미등록 tr_key).
+	// receive() 는 샤드당 단일 goroutine 이라 잠금이 필요 없다.
+	warned map[string]bool
+
+	subscribed        atomic.Int64
+	ticks             atomic.Int64
+	obticks           atomic.Int64
+	vicks             atomic.Int64
+	invticks          atomic.Int64
+	connected         atomic.Bool
+	lastTickAt        atomic.Int64
+	registerWake      chan struct{}
+	auctionGeneration atomic.Uint64
+	noticeClock       func() time.Time // test clock for ACK retry deadlines
+	// afterRegistrationWrite is a test barrier (nil in production) between a
+	// successful registration write and noticeSent.
+	afterRegistrationWrite func(Sub)
+	// beforeRegistrationWrite is a test hook (nil in production) after the
+	// pacer wait and immediately before the write.
+	beforeRegistrationWrite func(Sub)
+	// afterAuctionCleanup is a test hook (nil in production) run right after
+	// endAuctions on the serveConn exit path.
+	afterAuctionCleanup func()
+	// IJ_ shares this existing system socket: three registrations, no new socket.
+	// The sidecar never returns persistence errors into the trade/quote loop.
+	indexObservations *indexObservationCollector
+	domesticSession   func() SessionState
+	indexticks        atomic.Int64
+
+	// 유실 관측. 종전 계측은 **발행에 성공한** 틱만 셌다(ticks). 그래서 부하가
+	// 걸려 틱이 새도 "몇 개가 들어왔어야 했는가"를 알 길이 없었고, 봉의 볼륨이
+	// 과소 계상돼도 조용했다. 전종목 구독처럼 유량을 크게 올리는 변경은 이
+	// 숫자들이 0 인지로만 안전을 말할 수 있다.
+	//
+	// publishErrs  Redis 발행 실패(파이프라인 오류) — 그 틱은 봉에도 안 들어간다
+	// reconnects   소켓 재연결 횟수 — 재연결 사이 구간의 틱은 통째로 없다
+	// readGapMaxUs 프레임 사이 최대 간격(µs). 읽기 루프가 publish 를 동기로
+	//              기다리므로, 이 값이 커지면 TCP 수신버퍼가 차서 LS 쪽에서
+	//              틱이 밀리기 시작한다는 뜻이다(백프레셔 조기경보).
+	publishErrs atomic.Int64
+	reconnects  atomic.Int64
+	// releasedFrames counts frames dropped for symbols this session released.
+	releasedFrames atomic.Int64
+	readGapMaxUs   atomic.Int64
+	unknownFrames  atomic.Int64
+	notice         *noticeSession
+}
+
+// observeReadGap keeps the largest inter-frame gap seen since the last status
+// flush. Monotonically max-ed by the single reader goroutine + status reader.
+func (s *Shard) observeReadGap(d time.Duration) {
+	us := d.Microseconds()
+	for {
+		cur := s.readGapMaxUs.Load()
+		if us <= cur || s.readGapMaxUs.CompareAndSwap(cur, us) {
+			return
+		}
+	}
+}
+
+// 재접속 백오프 상한. 여기까지 커진 뒤에도 지터로 흩어진다.
+const maxReconnectBackoff = 30 * time.Second
+
+// 샤드 **연결** 개시 간격. 등록(registerInterval, 25ms+)과 달리 종전에는 연결에
+// 아무 간격이 없어 샤드 전부가 같은 순간에 SYN 을 냈다. 샤드 14개일 땐 통과했지만
+// LS 의 IP 단위 신규연결 제한(위 jitteredBackoff 주석) 때문에, 미장 전종목처럼
+// 샤드를 늘리면 기동 자체가 그 제한을 때린다.
+// 기본 300ms. `LS_FEED_CONNECT_STAGGER_MS` 로 덮는다 — 소켓당 종목 수를 바꾸면
+// 샤드 수가 같이 변하고(미장 350/소켓이면 총 57샤드), 그때 안전한 간격이 달라진다.
+// 상수로 두면 값 하나 바꿀 때마다 재빌드해야 해서 실측 자체가 비싸진다.
+// 실측 근거(문서 §11.3): 150ms → 24소켓 무결점, 350ms → 35소켓 무결점.
+var connectStagger = envDurationMS("LS_FEED_CONNECT_STAGGER_MS", 300*time.Millisecond)
+
+// 재접속 분산 간격. **기동 간격과 일부러 분리한다.**
+//
+// 종전에는 `connectStagger` 하나를 기동과 재접속이 공유했다. 그러면 기동을
+// 안전하게 늘리는 순간 재접속 복구도 같이 느려진다 — 57샤드가 동시에 끊긴 상황에서
+// 0.5초를 쓰면 최악 28.5초를 장중에 잃는다. 기동은 한 번뿐이라 여유를 둬도 되지만
+// 재접속은 장중에 일어나므로 빠른 쪽이 옳다.
+var reconnectStagger = envDurationMS("LS_FEED_RECONNECT_STAGGER_MS", 300*time.Millisecond)
+
+// 분산 간격의 안전 상한. 샤드 하나당 간격이라 57샤드에 곱해진다 —
+// 10초면 기동에만 9분 30초가 들어 08:00 개장 전 구독 완료가 깨진다.
+// 정책값(현행 1초)은 compose 가 정하고, 이 상한은 **오타 한 번이 기동을
+// 마비시키는 것만** 막는다. 상한을 넘기면 기본값으로 되돌리고 로그를 남긴다.
+const maxStaggerMS = 10_000
+
+// envDurationMS reads a millisecond env override, falling back on empty/invalid.
+func envDurationMS(key string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil || ms <= 0 {
+		log.Printf("%s=%q 를 읽을 수 없어 기본 %v 를 쓴다", key, raw, fallback)
+		return fallback
+	}
+	if ms > maxStaggerMS {
+		log.Printf("%s=%d ms 가 상한 %d ms 를 넘어 기본 %v 를 쓴다", key, ms, maxStaggerMS, fallback)
+		return fallback
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// 지금 재접속을 기다리는 샤드 수. 재접속 창을 **동시에 끊긴 만큼만** 넓히기 위한
+// 것이다(reconnectWait 주석).
+var shardsDown atomic.Int64
+
+// reconnectWait spreads a mass reconnect without slowing a lone one down.
+//
+// LS 는 공인 IP 단위로 신규 연결을 제한한다. 그런데 재접속 백오프의 첫 대기는
+// 0.5~1.0초라(backoff 1s 의 half~full 지터), 샤드가 **동시에** 끊기면 전부 그 0.5초
+// 창에 몰려 재시도한다. 실측(2026-08-19 06:10 KST): LS 가 소켓 24개 전부에
+// `close 1000 (normal): Bye` 를 보내자 우리 쪽이 0.5초 창에 24연결 ≈ 48/s 로
+// 재시도해 3소켓이 `i/o timeout` 을 맞았다. 안전 실측치는 150ms 간격(6.7/s)이다.
+//
+// 그렇다고 혼자 끊긴 경우까지 넓게 흩으면 그 샤드의 종목 1,500개가 장중에 몇 초를
+// 통째로 잃는다. 그래서 **동시에 끊긴 샤드 수에 비례해서만** 창을 넓힌다 — 혼자면
+// 종전 그대로 0.5~1.0초, 24개면 기동과 같은 페이싱(connectStagger×24 = 7.2초)에
+// 균등 분포한다.
+func reconnectWait(backoff time.Duration, peersDown int64) time.Duration {
+	wait := jitteredBackoff(backoff)
+	if peersDown < 1 {
+		return wait
+	}
+	spread := reconnectStagger * time.Duration(peersDown)
+	if spread <= wait {
+		return wait
+	}
+	return time.Duration(rand.Int63n(int64(spread) + 1))
+}
+
+// registerInterval clamps the configured pacing to the socket-safe minimum.
+func registerInterval(cfg Config) time.Duration {
+	interval := time.Duration(cfg.RegisterIntervalM) * time.Millisecond
+	if interval < 25*time.Millisecond {
+		interval = 25 * time.Millisecond
+	}
+	return interval
+}
+
+// NewShard builds a shard for a symbol group. The shard flagged system also
+// registers market-wide TRs (JIF) so they are processed exactly once.
+func NewShard(id int, cfg Config, token string, symbols []Symbol, bus *RedisBus, sessionLabel func() string, system bool) *Shard {
+	mbc := make(map[string]string, len(symbols))
+	for _, s := range symbols {
+		mbc[s.Shcode] = s.Market
+	}
+	shard := &Shard{
+		auction: auctionLifecycle{enabled: cfg.AuctionIndication},
+		id:      id, wsURL: cfg.WSURL, token: token, symbols: symbols,
+		kinds: cfg.Subscribe, mode: cfg.FeedMode, bus: bus,
+		regInterval: registerInterval(cfg), sessionLabel: sessionLabel, marketByCode: mbc,
+		system: system, marketStatus: cfg.MarketStatus, interp: cfg.JIFInterp,
+		registerWake: make(chan struct{}, 1),
+	}
+	if system {
+		shard.notice = newNoticeSession(providerLS)
+	}
+	return shard
+}
+
+// NewInvestorShard builds the dedicated 투자자 매매추이 shard: one extra socket that
+// registers **only** the market-wide BMT/UBT TRs (no per-symbol subscriptions, no JIF).
+// 심볼 샤드와 분리해 두는 이유는 기존 체결/호가/VI 등록 목록을 한 줄도 건드리지 않기
+// 위해서다 — 이 소켓이 죽어도 기존 샤드의 재연결/페이싱에는 영향이 없다.
+// isInvestor 는 시장 단위 투자자매매추이 전용 샤드인지 알린다. 심볼 샤드는
+// investors 가 비어 있고, 전용 샤드는 symbols 가 비어 있어 서로 배타적이다.
+// 헬스 집계가 둘을 섞지 않게 하는 데 쓴다(main.go countShards).
+func (s *Shard) isInvestor() bool { return s.dedicatedInvestor }
+
+// attachInvestors adds the market-wide investor TRs to this session. F1 A1
+// puts them on the system session so the order key keeps a session for
+// symbols (LS: 3 sessions per key − 1 core execution notice = 2 for the feed).
+func (s *Shard) attachInvestors(cfg Config, targets []InvestorTarget) {
+	byKey := make(map[string]InvestorTarget, len(targets))
+	for _, t := range targets {
+		byKey[t.TrCd+"|"+t.TrKey] = t
+	}
+	valueScale := int64(cfg.InvestorValueScale)
+	if valueScale <= 0 {
+		valueScale = 1
+	}
+	volumeScale := int64(cfg.InvestorVolumeScale)
+	if volumeScale <= 0 {
+		volumeScale = 1
+	}
+	s.investors, s.investorByKey = targets, byKey
+	s.investorValueScale, s.investorVolumeScale = valueScale, volumeScale
+	if s.warned == nil {
+		s.warned = map[string]bool{}
+	}
+}
+
+func NewInvestorShard(id int, cfg Config, token string, targets []InvestorTarget, bus *RedisBus, sessionLabel func() string) *Shard {
+	shard := &Shard{
+		auction: auctionLifecycle{enabled: cfg.AuctionIndication},
+		id:      id, wsURL: cfg.WSURL, token: token, symbols: nil,
+		kinds: nil, mode: cfg.FeedMode, bus: bus,
+		regInterval: registerInterval(cfg), sessionLabel: sessionLabel,
+		marketByCode: map[string]string{},
+		system:       false, marketStatus: false,
+		dedicatedInvestor: true,
+		registerWake:      make(chan struct{}, 1),
+	}
+	shard.attachInvestors(cfg, targets)
+	return shard
+}
+
+func (s *Shard) registrations() []Sub { return s.registrationSet(true) }
+
+// Planning excludes slots already reserved for desk books and indications.
+// Off and KIS retain their existing accounting.
+func (s *Shard) planningRegistrationCount() int {
+	return len(s.registrationSet(!s.auction.enabled || s.isKIS()))
+}
+
+func (s *Shard) registrationSet(includeReserved bool) []Sub {
+	s.symbolsMu.RLock()
+	defer s.symbolsMu.RUnlock()
+	var subs []Sub
+	if s.system && !s.isKIS() {
+		// Account notices use the order key and must be registered before every
+		// market-data TR, including after reconnect and the 07:55 rebuild. The
+		// writer sends them one at a time (registerWithAuthority).
+		for _, trCd := range lsAccountTROrder {
+			if lsAccountBreaker.isExcluded(trCd) {
+				continue // futures TR that closed the socket (per-process breaker)
+			}
+			subs = append(subs, Sub{trCd, ""})
+		}
+	}
+	if s.isKIS() && s.keyID == kisOrderKeyID && s.kis.htsID != "" {
+		subs = append(subs, Sub{"H0STCNI0", s.kis.htsID}, Sub{"H0GSCNI0", s.kis.htsID})
+	}
+	if s.isKIS() {
+		subs = append(subs, s.kisSafetySubscriptions()...)
+	}
+	for _, sym := range s.symbols {
+		if includeReserved {
+			subs = append(subs, s.subscriptionsFor(sym)...)
+		} else {
+			subs = append(subs, SubscriptionsFor(sym, lsKinds(s.kinds, s.quotes.isLive(symbolIdentityKey(sym))), s.mode)...)
+		}
+	}
+	// NVI/UVI are market-wide. The same system-shard ownership used by JIF keeps
+	// them off every per-symbol shard and prevents duplicate event delivery.
+	if s.system {
+		if viSub, ok := marketWideVISubscription(s.kinds, s.mode); ok {
+			subs = append(subs, viSub)
+		}
+	}
+	// 장운영정보(JIF) is a single market-wide registration carried by the system shard.
+	if s.system && s.marketStatus {
+		subs = append(subs, Sub{marketStatusTR, "0"})
+	}
+	// 투자자 매매추이(BMT/UBT)도 시장 단위 등록이다. 전용 샤드에만 실린다.
+	for _, t := range s.investors {
+		subs = append(subs, Sub{t.TrCd, t.TrKey})
+	}
+	if s.system && s.indexObservations != nil {
+		subs = append(subs, indexObservationSubscriptions()...)
+	}
+	if includeReserved {
+		subs = append(subs, s.auctionSubscriptions()...)
+	}
+	return subs
+}
+
+// symbolsForRegistration recovers registration identity from the same Symbol
+// and SubscriptionsFor inputs that produced the outbound message. tr_key text is
+// never sliced to guess a symbol. Multiple distinct candidates remain
+// ambiguous and are intentionally excluded from successful receive attribution.
+func (s *Shard) symbolsForRegistration(sub Sub) []Symbol {
+	symbols := s.symbolSnapshot()
+	matched := make([]Symbol, 0, 1)
+	seen := make(map[string]struct{})
+	for _, symbol := range symbols {
+		for _, candidate := range s.subscriptionsFor(symbol) {
+			if candidate != sub {
+				continue
+			}
+			identity := symbolSubscriptionIdentity(symbol)
+			if _, duplicate := seen[identity]; !duplicate {
+				seen[identity] = struct{}{}
+				matched = append(matched, symbol)
+			}
+			break
+		}
+	}
+	return matched
+}
+
+func symbolSubscriptionIdentity(symbol Symbol) string {
+	return symbol.Market + "|" + symbol.RealtimeKey + "|" + symbol.Shcode
+}
+
+func (s *Shard) symbolSnapshot() []Symbol {
+	s.symbolsMu.RLock()
+	defer s.symbolsMu.RUnlock()
+	return append([]Symbol(nil), s.symbols...)
+}
+
+func (s *Shard) symbolCount() int {
+	s.symbolsMu.RLock()
+	defer s.symbolsMu.RUnlock()
+	return len(s.symbols)
+}
+
+func (s *Shard) hasSymbol(symbol Symbol) bool {
+	want := symbolSubscriptionIdentity(symbol)
+	s.symbolsMu.RLock()
+	defer s.symbolsMu.RUnlock()
+	for _, current := range s.symbols {
+		if symbolSubscriptionIdentity(current) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// AddSymbols mutates the next reconnect's registration set and wakes the live
+// connection writer. It never closes the socket, so a watchlist-only addition
+// cannot create a feed-wide capture gap.
+// RemoveSymbols drops symbols from this session. The registration writer
+// releases their registrations one by one (releaseRegistrations) and retires
+// the trade receipts, so the session keeps running (user decision 9/24).
+func (s *Shard) RemoveSymbols(symbols []Symbol) int {
+	if s == nil || len(symbols) == 0 || s.isInvestor() {
+		return 0
+	}
+	drop := make(map[string]bool, len(symbols))
+	for _, symbol := range symbols {
+		drop[symbolSubscriptionIdentity(symbol)] = true
+	}
+	s.symbolsMu.Lock()
+	kept := s.symbols[:0:0]
+	removed := 0
+	for _, symbol := range s.symbols {
+		if drop[symbolSubscriptionIdentity(symbol)] {
+			removed++
+			continue
+		}
+		kept = append(kept, symbol)
+	}
+	s.symbols = kept
+	s.codes = nil
+	s.symbolsMu.Unlock()
+	for _, symbol := range symbols {
+		s.quotes.setLive(symbolIdentityKey(symbol), false)
+	}
+	if removed > 0 {
+		s.wakeRegistrations()
+	}
+	return removed
+}
+
+func (s *Shard) wakeRegistrations() {
+	select {
+	case s.registerWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Shard) noticeNow() time.Time {
+	if s.noticeClock != nil {
+		return s.noticeClock()
+	}
+	return time.Now()
+}
+
+// carriesCode reports whether a frame's code belongs to a symbol this session
+// still carries. Frames for a released symbol can arrive after the release
+// and must be dropped, not activate its retired receipt.
+func (s *Shard) carriesCode(code string) bool {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	s.symbolsMu.RLock()
+	if s.codes != nil {
+		carried := s.codes[code]
+		s.symbolsMu.RUnlock()
+		return carried
+	}
+	s.symbolsMu.RUnlock()
+	s.symbolsMu.Lock()
+	defer s.symbolsMu.Unlock()
+	if s.codes == nil {
+		s.codes = make(map[string]bool, len(s.symbols))
+		for _, symbol := range s.symbols {
+			s.codes[strings.ToUpper(strings.TrimSpace(symbol.Shcode))] = true
+		}
+	}
+	return s.codes[code]
+}
+
+// waitRegistrationTurn keeps LS registrations and releases under the per-IP
+// limit shared by every LS session of this process.
+func (s *Shard) waitRegistrationTurn(ctx context.Context) error {
+	if s.isKIS() {
+		return nil
+	}
+	wait := time.Until(lsRegistrationPacer.reserve(time.Now()))
+	if wait <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
+	}
+}
+
+// releaseRegistrations unsubscribes what left the registration set: a desk
+// orderbook the desk no longer shows, a live-bot orderbook whose bot stopped,
+// or every registration of a removed or moved symbol. Trade releases retire
+// their writer receipt. LS release ACKs carry no tr_key (§12.1); nothing waits
+// on them — frames that still arrive for a released symbol are dropped by
+// carriesCode.
+func (s *Shard) releaseRegistrations(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}, writers *writerGeneration) error {
+	current := map[Sub]bool{}
+	for _, sub := range s.registrations() {
+		current[sub] = true
+	}
+	var gone []Sub
+	for sub := range sent {
+		if !current[sub] {
+			gone = append(gone, sub)
+		}
+	}
+	sort.Slice(gone, func(i, j int) bool {
+		if gone[i].TrCd != gone[j].TrCd {
+			return gone[i].TrCd < gone[j].TrCd
+		}
+		return gone[i].TrKey < gone[j].TrKey
+	})
+	for _, sub := range gone {
+		if err := s.waitRegistrationTurn(ctx); err != nil {
+			return nil
+		}
+		var msg map[string]any
+		if s.isKIS() {
+			msg = s.kisMessage(sub, "2")
+		} else {
+			msg = map[string]any{
+				"header": map[string]string{"token": s.token, "tr_type": lsRegistrationType(sub.TrCd, false)},
+				"body":   map[string]string{"tr_cd": sub.TrCd, "tr_key": sub.TrKey},
+			}
+		}
+		raw, _ := json.Marshal(msg)
+		if err := s.writeText(conn, raw); err != nil {
+			return err
+		}
+		if auctionIndicationTRs[sub.TrCd] {
+			s.retireAuction(ctx, sub, "demand_released")
+		}
+		delete(sent, sub)
+		if !s.isKIS() {
+			s.subscribed.Add(-1) // KIS counts its UNSUBSCRIBE reply instead
+		}
+		if tradeTRs[sub.TrCd] && writers != nil {
+			writers.retireRegistration(ctx, s.bus, sub, time.Now())
+		}
+		if auctionIndicationTRs[sub.TrCd] {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(s.regInterval):
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Shard) AddSymbols(symbols []Symbol) int {
+	if s == nil || len(symbols) == 0 || s.isInvestor() {
+		return 0
+	}
+	s.symbolsMu.Lock()
+	existing := make(map[string]struct{}, len(s.symbols))
+	for _, symbol := range s.symbols {
+		existing[symbolSubscriptionIdentity(symbol)] = struct{}{}
+	}
+	added := 0
+	for _, symbol := range symbols {
+		identity := symbolSubscriptionIdentity(symbol)
+		if _, ok := existing[identity]; ok {
+			continue
+		}
+		existing[identity] = struct{}{}
+		s.symbols = append(s.symbols, symbol)
+		s.codes = nil
+		s.marketByCode[symbol.Shcode] = symbol.Market
+		added++
+	}
+	s.symbolsMu.Unlock()
+	if added > 0 {
+		select {
+		case s.registerWake <- struct{}{}:
+		default:
+		}
+	}
+	return added
+}
+
+func (s *Shard) marketForCode(code string) string {
+	s.symbolsMu.RLock()
+	defer s.symbolsMu.RUnlock()
+	return s.marketByCode[code]
+}
+
+func (s *Shard) statusMarket() string {
+	if s.isInvestor() {
+		return "investor"
+	}
+	domestic, overseas := false, false
+	for _, symbol := range s.symbolSnapshot() {
+		if isOverseasSymbol(symbol) {
+			overseas = true
+		} else {
+			domestic = true
+		}
+	}
+	switch {
+	case domestic && overseas:
+		return "mixed"
+	case overseas:
+		return "us"
+	default:
+		return "kr"
+	}
+}
+
+func isOverseasTR(trCd string) bool {
+	return trCd == overseasTradeTR || trCd == overseasQuoteTR || isKISOverseasTR(trCd)
+}
+
+// tickSession 은 이 프레임에 찍을 세션 스탬프를 고른다.
+//
+// **샤드 단위로 갈 수 없다.** buildShards 가 국내·해외 심볼을 combined 로 합쳐
+// 200개씩 자르므로 한 소켓에 두 시장이 섞인다(그래서 AAPL 스냅샷에 국장용
+// feed_mode="unified" 가 찍혀 있다). 분기는 반드시 **프레임 단위**여야 한다.
+//
+// 미장은 전역 시계를 보지 않는다 — 프레임이 현지 시각을 들고 오므로 세션이 틱의
+// 순수 함수다(sessions_us.go). 국장은 종전 그대로 sessionTicker 가 만든 전역 라벨을
+// 쓴다: sessions.go / DetectSession / md:session 은 한 줄도 바뀌지 않는다.
+func (s *Shard) tickSession(trCd string, body map[string]any) sessionStamp {
+	if isOverseasTR(trCd) {
+		return usSessionFromFrame(body)
+	}
+	return krSessionStamp(s.sessionLabel())
+}
+
+func codeFromFrame(trCd string, header map[string]any, body map[string]any) string {
+	// NVI/UVI are registered with a market-wide zero key. Their shcode/header key
+	// identifies the subscription, while ref_shcode identifies the instrument.
+	if trCd == nxtViTR || trCd == unifiedViTR {
+		return strings.TrimSpace(toStr(body["ref_shcode"]))
+	}
+	code := strings.TrimSpace(toStr(body["shcode"]))
+	if code == "" && isOverseasTR(trCd) {
+		code = strings.TrimSpace(toStr(body["symbol"]))
+	}
+	if code != "" {
+		return code
+	}
+	k := strings.TrimSpace(toStr(header["tr_key"]))
+	if isKISTR(trCd) {
+		// KIS tr_key: 6-digit code for 국장, "D"+exchange+ticker for 미장.
+		if isKISOverseasTR(trCd) && kisLooksLikeRealtimeSymbol(k) {
+			return k[4:]
+		}
+		return k
+	}
+	if len(k) > 0 && (k[0] == 'N' || k[0] == 'U') {
+		return strings.TrimSpace(k[1:])
+	}
+	if isOverseasTR(trCd) && len(k) > 2 {
+		return strings.TrimSpace(k[2:])
+	}
+	return k
+}
+
+// subscriptionStatusEvent turns an overseas trade registration response into
+// the checked-in ls-market-event contract. ACK is diagnostic only: live capture
+// or an explicit reject remains the observer's terminal evidence. Publishing
+// every GSC result was chosen over a second hard-coded five-symbol list, which
+// would silently diverge from the shared JSON contract.
+func subscriptionStatusEvent(header map[string]any, observedAt time.Time) (map[string]string, bool) {
+	trCd := strings.TrimSpace(toStr(header["tr_cd"]))
+	rspCd := strings.TrimSpace(toStr(header["rsp_cd"]))
+	if trCd != overseasTradeTR || rspCd == "" {
+		return nil, false
+	}
+	symbol := strings.ToUpper(codeFromFrame(trCd, header, nil))
+	if symbol == "" {
+		return nil, false
+	}
+	kind := "subscription_reject"
+	if rspCd == registerOK {
+		kind = "subscription_ack"
+	}
+	return map[string]string{
+		"kind":             kind,
+		"symbol":           symbol,
+		"tr_cd":            trCd,
+		"response_code":    rspCd,
+		"response_message": strings.TrimSpace(toStr(header["rsp_msg"])),
+		"observed_at":      observedAt.UTC().Format(time.RFC3339Nano),
+	}, true
+}
+
+func fallbackMarket(trCd string) string {
+	switch trCd {
+	case overseasTradeTR, overseasQuoteTR, kisOverseasTradeTR, kisOverseasQuoteTR:
+		return "us"
+	case "K3_", "HA_":
+		return "kosdaq"
+	default:
+		return "kospi"
+	}
+}
+
+// Run connects and serves until ctx is cancelled, reconnecting with backoff.
+func (s *Shard) Run(ctx context.Context) {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		if s.hasNotices() {
+			s.noticeState(context.Background(), "reconnecting", time.Now())
+		}
+		var err error
+		if s.isKIS() {
+			err = s.serveKIS(ctx)
+		} else {
+			err = s.serve(ctx)
+		}
+		if ctx.Err() == nil && (s.bus == nil || s.bus.authority == nil) {
+			gapAt := time.Now()
+			for _, symbol := range s.symbolSnapshot() {
+				if s.bus != nil {
+					s.bus.MarkCandleCaptureGap(context.Background(), symbol.Shcode, gapAt)
+				}
+			}
+		}
+		s.connected.Store(false)
+		if s.hasNotices() {
+			state := "reconnecting"
+			if ctx.Err() != nil {
+				state = "closed"
+			}
+			s.noticeState(context.Background(), state, time.Now())
+		}
+		s.reconnects.Add(1)
+		if ctx.Err() != nil {
+			return
+		}
+		if s.reconnectStorm.Observe(s.id, time.Now()) {
+			log.Printf("TERMINAL WARNING: reconnect storm: all %d core shards reconnected at least %d times within %s",
+				s.reconnectStorm.expected, reconnectStormThreshold, reconnectStormWindow)
+		}
+		// 대기에 들어가기 전에 센다 — 이 값이 "지금 같이 끊겨 있는 샤드 수"이고,
+		// 재접속 창을 그만큼만 넓힌다(reconnectWait).
+		down := shardsDown.Add(1)
+		wait := reconnectWait(backoff, down)
+		if err != nil {
+			log.Printf("shard %d socket error: %v; reconnecting in %.1fs (동시 대기 %d)",
+				s.id, err, wait.Seconds(), down)
+		}
+		select {
+		case <-ctx.Done():
+			shardsDown.Add(-1)
+			return
+		case <-time.After(wait):
+		}
+		shardsDown.Add(-1)
+		backoff *= 2
+		if backoff > maxReconnectBackoff {
+			backoff = maxReconnectBackoff
+		}
+	}
+}
+
+// jitteredBackoff spreads retries over [backoff/2, backoff].
+//
+// **왜 지터가 필요한가 (2026-08-18 실측).** 샤드는 각자 도는데 백오프가 전부 같은
+// 값에서 같은 배로 늘어나 **박자가 맞는다**. 한꺼번에 끊기면 1초 뒤 14개가 동시에,
+// 2초 뒤 또 동시에 재시도한다. 그런데 LS 는 **공인 IP 단위로 신규 연결을 제한**한다
+// (LS 문서 미기재. 실측: 40개를 동시에 열자 전부 handshake timeout 이 났고 그 뒤
+// 4분 30초간 단일 연결조차 거절됐다 — 기존 연결은 무사). 그래서 일제 재시도가
+// 차단을 **연장**시킨다. 이날 재접속 카운터가 0 → 36 까지 불어난 것이 그 결과다.
+// 지터를 섞으면 재시도가 시간에 흩어져 차단이 스스로 풀린다.
+func jitteredBackoff(backoff time.Duration) time.Duration {
+	if backoff <= 0 {
+		return 0
+	}
+	half := backoff / 2
+	return half + time.Duration(rand.Int63n(int64(backoff-half)+1))
+}
+
+func (s *Shard) serve(ctx context.Context) error {
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, s.wsURL, nil)
+	if err != nil {
+		return err
+	}
+	return s.serveConn(ctx, conn)
+}
+
+// serveKIS issues (or reuses) the key's approval_key, then serves the socket
+// exactly like an LS session.
+func (s *Shard) serveKIS(ctx context.Context) error {
+	approval, err := s.kis.approvals.get(ctx, s.kis.key)
+	if err != nil {
+		return fmt.Errorf("%s: %w", s.keyID, err)
+	}
+	s.kis.approval = approval
+	// The 미장 prefix (D night / R daytime) is fixed for this connection; the
+	// feed drops the connection when the US session phase changes.
+	connCtx, drop := context.WithCancel(ctx)
+	defer drop()
+	s.kis.mu.Lock()
+	s.kis.daytime = kisDaytimeFor(time.Now())
+	s.kis.dropConn = drop
+	s.kis.mu.Unlock()
+	conn, _, err := websocket.DefaultDialer.DialContext(connCtx, s.wsURL, nil)
+	if err != nil {
+		return err
+	}
+	return s.serveConn(connCtx, conn)
+}
+
+// serveConn owns one connected socket: writer authority, observation
+// generation, the registration writer and the frame reader.
+func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr error) {
+	defer conn.Close()
+	s.subscribed.Store(0)
+	if s.isKIS() && s.kis.entry != nil {
+		s.resetKISEntry(s.kisBusinessDate())
+	}
+	s.connected.Store(true)
+	defer s.connected.Store(false)
+	if s.hasNotices() {
+		s.beginNotices(context.Background(), time.Now())
+	}
+	if s.isKIS() {
+		s.kis.ciphers = map[string]kisCipherMaterial{}
+	}
+	var observations *observationStore
+	if s.bus != nil {
+		observations = s.bus.observations
+	}
+	generation := uint64(0)
+	if observations != nil {
+		generation = observations.BeginGeneration(s.id)
+	} else if s.auction.enabled {
+		generation = s.auctionGeneration.Add(1)
+	}
+	if s.indexObservations != nil {
+		s.indexObservations.BeginGeneration(s.id, generation)
+	}
+	writers, err := newWriterGeneration(ctx, s.bus.authority, s)
+	if err != nil {
+		return fmt.Errorf("writer authority generation: %w", err)
+	}
+
+	// closedAt is the instant the exit path first observed the socket end. It
+	// is captured before the auction writer join and the auction cleanup
+	// (endAuctions, Redis I/O) so the futures breaker's 10 s window is never
+	// eaten by cleanup time (INTEG5-R1). Zero only if no branch set it.
+	var closedAt time.Time
+	markClosed := func() {
+		if closedAt.IsZero() {
+			closedAt = s.noticeNow()
+		}
+	}
+	defer func() {
+		if s.hasNotices() {
+			state := "reconnecting"
+			if ctx.Err() != nil {
+				state = "closed"
+			} else {
+				// LS ended the socket (not our cancel/rebuild): futures breaker,
+				// judged at the captured close instant.
+				at := closedAt
+				if at.IsZero() {
+					at = s.noticeNow()
+				}
+				s.noticeSocketClosed(context.Background(), at)
+			}
+			s.noticeState(context.Background(), state, time.Now())
+		}
+		reason := generationEndReason(ctx, receiveErr)
+		if observations != nil {
+			observations.EndGeneration(s.id, generation, reason)
+		}
+		if s.indexObservations != nil {
+			s.indexObservations.EndGeneration(s.id, generation, reason, time.Now())
+		}
+		if writers != nil {
+			writers.retireAll(context.Background(), s.bus, time.Now())
+		}
+	}()
+
+	// **취소된 세대의 소켓을 즉시 닫는다.** 없으면 receive 가 `ReadMessage()` 에
+	// 묶여 있어, 조용한 소켓은 ctx 가 취소된 뒤에도 TCP 타임아웃까지 살아 있다
+	// (실측 2026-08-19 07:55 KST 일일 재접속: 옛 세대가 ~3분간 안 죽어 같은 공인
+	// IP 에 소켓이 최대 47개로 겹쳤고, 그 겹침 구간에서 새 세대 5샤드가
+	// `dial i/o timeout` — LS 의 연결 rate 거절 신호 — 을 맞았다).
+	// gorilla 는 Close 를 다른 goroutine 에서 부르는 것을 허용한다.
+	served := make(chan struct{})
+	defer close(served)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-served:
+		}
+	}()
+
+	// register in a goroutine (writer); receive in this goroutine (reader). gorilla
+	// permits one concurrent reader + one concurrent writer.
+	regCtx, cancelReg := context.WithCancel(ctx)
+	defer cancelReg()
+	if s.auction.enabled {
+		go s.runAuctionClock(regCtx, generation)
+		defer func() {
+			s.endAuctions(context.Background(), generation)
+			if s.afterAuctionCleanup != nil {
+				s.afterAuctionCleanup() // test hook: cleanup duration on a virtual clock
+			}
+		}()
+	}
+	writerDone := make(chan error, 1)
+	readerDone := make(chan error, 1)
+	go func() { writerDone <- s.registerWithAuthority(regCtx, conn, generation, writers) }()
+	go func() {
+		if s.isKIS() {
+			readerDone <- s.receiveKIS(ctx, conn, generation, writers)
+			return
+		}
+		readerDone <- s.receiveWithAuthority(ctx, conn, generation, writers)
+	}()
+	select {
+	case err := <-writerDone:
+		markClosed()
+		if err != nil {
+			_ = conn.Close()
+			<-readerDone
+			return err
+		}
+		return <-readerDone
+	case err := <-readerDone:
+		markClosed() // before the auction writer join and any cleanup
+		cancelReg()
+		s.joinAuctionWriter(conn.Close, writerDone)
+		return err
+	}
+}
+
+// Off preserves the reader-return behavior; on must retire only after the
+// writer can no longer create a late activation.
+func (s *Shard) joinAuctionWriter(closeConn func() error, writerDone <-chan error) {
+	if s.auction.enabled {
+		_ = closeConn()
+		<-writerDone
+	}
+}
+
+func (s *Shard) register(ctx context.Context, conn *websocket.Conn, generation uint64) error {
+	return s.registerWithAuthority(ctx, conn, generation, nil)
+}
+
+func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration) error {
+	sent := map[Sub]struct{}{}
+	for {
+		var auctionRetryWake time.Time
+		if err := s.releaseRegistrations(ctx, conn, sent, writers); err != nil {
+			return &registrationWriteError{Kind: "authority_unavailable", Stage: "websocket_write", Err: err}
+		}
+		s.sweepNoticeDeadlines(ctx, s.noticeNow())
+		// LS account ACKs carry tr_cd null, so account registrations are
+		// serialized: one outstanding at a time, attributed by noticeAccountACK.
+		// Market-data registrations (tr_type "3", ACK names its tr_cd) keep
+		// flowing on the shared pacer while an account ACK is awaited.
+		var accounts, others []Sub
+		for _, sub := range s.registrations() {
+			account := accountTRs[sub.TrCd] && s.hasLSAccountNotices()
+			if _, exists := sent[sub]; exists {
+				if account && s.noticeRetryDue(sub.TrCd, s.noticeNow()) {
+					accounts = append(accounts, sub)
+				}
+				continue
+			}
+			if account {
+				accounts = append(accounts, sub)
+			} else {
+				others = append(others, sub)
+			}
+		}
+		for len(accounts) > 0 || len(others) > 0 {
+			if ctx.Err() != nil {
+				return nil
+			}
+			var sub Sub
+			if len(accounts) > 0 && s.accountSlotFree(ctx, s.noticeNow()) {
+				sub, accounts = accounts[0], accounts[1:]
+				if _, resend := sent[sub]; resend && !s.claimNoticeRetry(ctx, sub.TrCd, s.noticeNow()) {
+					continue
+				}
+				if !s.claimAccountSlot(ctx, sub.TrCd, s.noticeNow()) {
+					accounts = append([]Sub{sub}, accounts...)
+					continue
+				}
+			} else if len(others) > 0 {
+				sub, others = others[0], others[1:]
+				if auctionIndicationTRs[sub.TrCd] {
+					if retryAt := s.auctionRetryAt(sub); retryAt.After(time.Now()) {
+						if auctionRetryWake.IsZero() || retryAt.Before(auctionRetryWake) {
+							auctionRetryWake = retryAt
+						}
+						continue // Never hold unrelated registrations behind auction backoff.
+					}
+				}
+				if !validVIRegistration(sub) {
+					log.Printf("TERMINAL WARNING: refusing invalid VI registration tr_cd=%s tr_key=%q", sub.TrCd, sub.TrKey)
+					sent[sub] = struct{}{}
+					continue
+				}
+			} else {
+				break // the next account TR waits for the outstanding ACK or its deadline
+			}
+			stop, err := s.sendRegistration(ctx, conn, generation, writers, sub)
+			if err != nil {
+				return err
+			}
+			if stop {
+				return nil
+			}
+			sent[sub] = struct{}{}
+			if s.afterRegistrationWrite != nil {
+				s.afterRegistrationWrite(sub) // test barrier between write and noticeSent
+			}
+			s.noticeSent(sub.TrCd, s.noticeNow())
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(s.regInterval):
+			}
+		}
+		var retryWake <-chan time.Time
+		// F2-18 notice wake (rejection retry, account ACK deadline, diagnostics
+		// window) composed with the N13-R6 auction backoff wake.
+		wait, retryPending := s.nextNoticeWake(s.noticeNow())
+		if !auctionRetryWake.IsZero() {
+			auctionWait := time.Until(auctionRetryWake)
+			if !retryPending || auctionWait < wait {
+				wait, retryPending = auctionWait, true
+			}
+		}
+		if retryPending {
+			retryWake = time.After(wait)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.registerWake:
+		case <-retryWake:
+		}
+	}
+}
+
+// sendRegistration writes one registration. stop reports a cancelled context.
+func (s *Shard) sendRegistration(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, sub Sub) (bool, error) {
+	if writers != nil && tradeTRs[sub.TrCd] {
+		if _, err := writers.ensureRegistration(s, sub); err != nil {
+			log.Printf("shard %d authority allocation failed for %s/%q: %v", s.id, sub.TrCd, sub.TrKey, err)
+			_ = conn.Close()
+			if s.bus != nil && s.bus.observations != nil {
+				s.bus.observations.MarkWriterTerminalError()
+			}
+			return false, &registrationWriteError{Kind: "authority_unavailable", Stage: "authority", Err: err}
+		}
+	}
+	msg := s.registrationMessage(sub)
+	if s.indexObservations != nil && sub.TrCd == indexObservationTR {
+		s.indexObservations.PrepareRegistration(s.id, generation, sub)
+	}
+	var refs []observationRef
+	if s.bus != nil && s.bus.observations != nil {
+		refs = s.bus.observations.PrepareRegistration(s.id, generation, sub, s.mode, s.symbolsForRegistration(sub))
+		if writers != nil && tradeTRs[sub.TrCd] {
+			binding, ok := s.bus.observations.WriterOwnerBinding(refs)
+			if !ok {
+				return false, &registrationWriteError{Kind: "authority_unavailable", Stage: "authority", Err: fmt.Errorf("writer owner registration identity unavailable")}
+			}
+			if err := writers.bindRegistration(sub, binding); err != nil {
+				return false, &registrationWriteError{Kind: "authority_unavailable", Stage: "authority", Err: err}
+			}
+		}
+		s.bus.observations.MarkWriteStarted(refs)
+	}
+	if err := s.waitRegistrationTurn(ctx); err != nil {
+		return true, nil
+	}
+	if s.beforeRegistrationWrite != nil {
+		s.beforeRegistrationWrite(sub) // test hook: e.g. a long pacer wait on a virtual clock
+	}
+	raw, _ := json.Marshal(msg)
+	send := func() error { return s.writeText(conn, raw) }
+	var writeErr error
+	if auctionIndicationTRs[sub.TrCd] {
+		writeErr = s.sendAuctionRegistration(ctx, sub, generation, send)
+	} else {
+		writeErr = send()
+	}
+	if err := writeErr; err != nil {
+		if s.indexObservations != nil && sub.TrCd == indexObservationTR {
+			s.indexObservations.MarkRegistrationWriteError(sub.TrKey, "websocket_write_error")
+		}
+		if s.bus != nil && s.bus.observations != nil {
+			s.bus.observations.MarkWriteError(refs, "websocket_write_error")
+			s.bus.observations.MarkWriterTerminalError()
+		}
+		return false, &registrationWriteError{Kind: "authority_unavailable", Stage: "websocket_write", Err: err}
+	}
+	if s.bus != nil && s.bus.observations != nil {
+		s.bus.observations.MarkWriteCompleted(refs)
+	}
+	return false, nil
+}
+
+func (s *Shard) receive(ctx context.Context, conn *websocket.Conn, generation uint64) error {
+	return s.receiveWithAuthority(ctx, conn, generation, nil)
+}
+
+func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration) error {
+	lastRead := time.Now()
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		s.observeReadGap(now.Sub(lastRead))
+		lastRead = now
+		if s.noticeClock != nil {
+			now = s.noticeClock() // test clock: ACK/retry times share the writer's clock
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var msg struct {
+			Header map[string]any `json:"header"`
+			Body   map[string]any `json:"body"`
+		}
+		if dec.Decode(&msg) != nil {
+			continue
+		}
+		if err := s.handleFrame(ctx, generation, writers, toStr(msg.Header["tr_cd"]), msg.Header, msg.Body, now); err != nil {
+			return err
+		}
+	}
+}
+
+// registrationMessage is the provider's subscribe request for one TR × key.
+func (s *Shard) registrationMessage(sub Sub) map[string]any {
+	if s.isKIS() {
+		return s.kisRegistrationMessage(sub)
+	}
+	return map[string]any{
+		"header": map[string]string{"token": s.token, "tr_type": lsRegistrationType(sub.TrCd, true)},
+		"body":   map[string]string{"tr_cd": sub.TrCd, "tr_key": sub.TrKey},
+	}
+}
+
+// handleFrame processes one frame in LS header/body form. KIS frames arrive
+// here already translated (kis_ws.go), so ACK activation, writer authority,
+// observation and publishing are shared by both providers.
+func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *writerGeneration, trCd string, header, body map[string]any, now time.Time) error {
+	if s.hasLSAccountNotices() {
+		// Header fields only; the body is never read here (F2-18 diagnostics).
+		s.observeNoticeFrame(trCd, header, len(body) > 0, now)
+	}
+
+	if auctionIndicationTRs[trCd] {
+		if !s.auction.enabled {
+			return nil
+		}
+		if len(body) == 0 {
+			rsp := toStr(header["rsp_cd"])
+			s.auctionACK(ctx, generation, trCd, rsp, now)
+			if rsp == registerOK {
+				s.subscribed.Add(1) // Aggregate socket metric; never symbol confirmation.
+			}
+		} else {
+			s.auctionFrame(ctx, generation, trCd, header, body, now)
+		}
+		return nil
+	}
+	// registration ack (no body)
+	if len(body) == 0 {
+		if trCd == indexObservationTR && s.indexObservations != nil {
+			s.indexObservations.MarkSubscriptionResult(
+				generation,
+				strings.TrimSpace(toStr(header["tr_key"])),
+				strings.TrimSpace(toStr(header["rsp_cd"])),
+				strings.TrimSpace(toStr(header["rsp_msg"])),
+				now,
+			)
+		}
+		if tradeTRs[toStr(header["tr_cd"])] && toStr(header["rsp_cd"]) == registerOK {
+			ackTR := toStr(header["tr_cd"])
+			ackKey := toStr(header["tr_key"])
+			code := codeFromFrame(ackTR, header, nil)
+			if code != "" && s.bus != nil {
+				if writers != nil {
+					receipt, err := writers.activate(ctx, ackTR, ackKey, code)
+					if err != nil {
+						return &authorityFailure{fmt.Errorf("writer authority ACK activation %s/%s: %w", ackTR, code, err)}
+					}
+					s.bus.MarkCandleCaptureStartAuthorized(ctx, code, now, receipt)
+				} else {
+					s.bus.MarkCandleCaptureStart(ctx, code, now)
+				}
+			}
+		}
+		if event, ok := subscriptionStatusEvent(header, now); ok {
+			_ = s.bus.PublishSubscriptionStatus(ctx, event)
+		}
+		if s.hasLSAccountNotices() {
+			// LS account ACK: tr_type "1", tr_cd null (production 2026-09-26).
+			// It is attributed to the one outstanding account registration and
+			// never by header tr_cd. Quote ACKs carry tr_type "3".
+			switch strings.TrimSpace(toStr(header["tr_type"])) {
+			case "1":
+				s.noticeAccountACK(ctx, header, now)
+			case "2":
+				log.Printf("notice account release ACK ignored provider=ls shard=%d rsp_cd=%q", s.id, s.safeNoticeResponse(strings.TrimSpace(toStr(header["rsp_cd"]))))
+			}
+		} else if kisNoticeTRs[trCd] && s.hasNotices() {
+			s.noticeACKResponse(ctx, trCd, strings.TrimSpace(toStr(header["rsp_cd"])), strings.TrimSpace(toStr(header["rsp_msg"])), now)
+		}
+		switch toStr(header["rsp_cd"]) {
+		case registerOK:
+			s.subscribed.Add(1)
+		case rateLimitRsp:
+			log.Printf("shard %d hit rate limit (10003); slow down pacing", s.id)
+		}
+		return nil
+	}
+
+	if s.isKIS() && (trCd == kisVITR || trCd == kisMarketTR) {
+		return s.handleKISEntryFrame(ctx, trCd, body, now)
+	}
+	if trCd == indexObservationTR {
+		if s.indexObservations != nil {
+			session := SessionState{CalendarState: "Unknown", KrxPhase: KrxClosed, Label: "세션 확인 불가"}
+			if s.domesticSession != nil {
+				session = s.domesticSession()
+			}
+			if s.indexObservations.RecordFrame(generation, header, body, session, now) {
+				s.indexticks.Add(1)
+			}
+		}
+		return nil
+	}
+
+	// 장운영정보(JIF) is market-wide (no per-symbol code) — handle before the
+	// code-based trade/quote/VI branches.
+	if trCd == marketStatusTR {
+		snap := normalizeMarketStatus(body, s.interp)
+		_ = s.bus.PublishMarketStatus(ctx, snap, body)
+		return nil
+	}
+	// LS account TRs never reach the market-data branches below. Only stock
+	// fill TRs (SC1/AS1) are published; every other account TR — accepted,
+	// modified, cancelled, rejected, futures response and futures fills —
+	// only confirms its registration and is dropped here (noticeAccountFrame).
+	if accountTRs[trCd] && !s.isKIS() {
+		if s.hasLSAccountNotices() {
+			s.noticeAccountFrame(ctx, trCd, body, now)
+		}
+		return nil
+	}
+	if kisNoticeTRs[trCd] {
+		if s.hasNotices() {
+			s.publishNotice(ctx, trCd, body, now)
+		}
+		return nil
+	}
+
+	// 투자자 매매추이(BMT/UBT)도 시장 단위라 body.shcode 가 없다 — codeFromFrame
+	// 을 타기 전에 처리한다(안 그러면 tr_key 가 종목코드로 오인된다).
+	if investorTRs[trCd] {
+		s.handleInvestorFrame(ctx, trCd, header, body)
+		return nil
+	}
+
+	// tick frame. The registered tr_key is prefixed/padded for NXT/통합
+	// ("U005930   "), but frames carry the plain 6-digit code in body.shcode.
+	code := codeFromFrame(trCd, header, body)
+	if code != "" && (tradeTRs[trCd] || quoteTRs[trCd]) && !s.carriesCode(code) {
+		// A released symbol (removed, moved, or its desk orderbook closed) can
+		// still send a few frames; they must not touch its retired receipt.
+		s.releasedFrames.Add(1)
+		return nil
+	}
+	if tradeTRs[trCd] && code != "" {
+		s.lastTickAt.Store(now.UnixMilli())
+		market := s.marketForCode(code)
+		if market == "" {
+			market = fallbackMarket(trCd)
+		}
+		snap := normalizeTrade(code, market, body, s.tickSession(trCd, body), s.mode)
+		if isKISTR(trCd) {
+			snap["source"] = providerKIS
+		}
+		owner := observationRef{state: observationOwnerUnknown}
+		if s.bus != nil && s.bus.observations != nil && validObservationPayload(trCd, body, snap) {
+			owner = s.bus.observations.MarkValidReceived(s.id, generation, market, code, trCd, "trade", toStr(header["tr_key"]))
+		}
+		var publishErr error
+		if writers != nil {
+			receipt, ok := writers.find(trCd, toStr(header["tr_key"]), code, true)
+			if !ok {
+				// LS registration ACKs carry no tr_key (broker spec §12.1, measured
+				// 2026-08-03), so the ACK branch above cannot name the receipt and
+				// skips activation. The first data frame names it exactly (tr_key
+				// echo + body symbol), so activate here and start capture from this
+				// frame. Guessing the ACK owner from send order was rejected: one
+				// socket carries many keys of the same tr_cd and a rejected
+				// registration would shift every later guess.
+				activated, err := writers.activate(ctx, trCd, toStr(header["tr_key"]), code)
+				if err != nil {
+					return &authorityFailure{fmt.Errorf("writer authority has no active receipt for %s/%s: %w", trCd, code, err)}
+				}
+				s.bus.MarkCandleCaptureStartAuthorized(ctx, code, now, activated)
+				receipt = activated
+			}
+			_, publishErr = s.bus.publishTickAuthorized(ctx, snap, owner, receipt)
+		} else {
+			publishErr = s.bus.publishTickObserved(ctx, snap, owner)
+		}
+		if publishErr == nil {
+			s.ticks.Add(1)
+		} else {
+			// 삼켜지던 자리다. 실패한 틱은 md:last 에도 봉에도 안 들어간다.
+			s.publishErrs.Add(1)
+			if writers != nil {
+				return &authorityFailure{publishErr}
+			}
+		}
+	} else if quoteTRs[trCd] && code != "" {
+		market := s.marketForCode(code)
+		if market == "" {
+			market = fallbackMarket(trCd)
+		}
+		ob := normalizeQuote(code, market, body, s.mode)
+		if isKISTR(trCd) {
+			ob["source"] = providerKIS
+		}
+		if s.bus != nil && s.bus.observations != nil && validObservationPayload(trCd, body, ob) {
+			s.bus.observations.MarkValidReceived(s.id, generation, market, code, trCd, "quote", toStr(header["tr_key"]))
+		}
+		if err := s.bus.PublishOrderbook(ctx, ob); err == nil {
+			s.obticks.Add(1)
+		}
+	} else if viTRs[trCd] && code != "" {
+		market := s.marketForCode(code)
+		if market == "" {
+			market = fallbackMarket(trCd)
+		}
+		snap := normalizeVI(code, market, body, s.mode)
+		if err := s.bus.PublishVI(ctx, snap, body); err == nil {
+			s.vicks.Add(1)
+		}
+	} else {
+		s.unknownFrames.Add(1)
+	}
+	return nil
+}

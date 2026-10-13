@@ -1,0 +1,714 @@
+"use client";
+
+/**
+ * 공용 데스크 패널 — 국장/미장이 같은 컴포넌트를 쓰고 데이터만 갈아끼운다.
+ *
+ * 현재는 정식 국장·미장 데스크가 실데이터로 소비한다. 실 보드
+ * (`DomesticMainDesktopBoard` / `OverseasMainDesktopBoard`)가 흡수할 때는
+ * 이미 쓰고 있는 `orderbookProps` 같은 슬롯 번들을 이 props 모양에 맞추면 된다.
+ *
+ * 스타일은 전부 `.ds-*` 프리미티브라 앱이 `tokens.css` 를 로드하는 시점
+ * (계획서 Phase 1)에 그대로 실 화면에 적용된다.
+ *
+ * N9-9: 호가 머리는 좁은 레일에서도 한 줄이다. 축 폴백 사유(`axisNote`)는
+ * 세션 무결성 고지라 삭제하지 않고 말줄임한다. 머리를 감추거나 두 줄로 두는
+ * 안은 각각 근거 소실과 20호가 영역의 세로 스크롤을 만들므로 기각했다.
+ * U7: 종목 코드·가격은 전폭 행을 쓴다. 고정 sparkline/등락률과 한 행에서
+ * 남는 폭을 나누면 절대가격이 ellipsis 뒤로 사라지므로 그 배치는 기각했다.
+ * 국장·미장 및 시세 없음 모두 같은 읽기 가능한 행을 보존한다.
+ * N13: 저장 선호 높이와 별개로 이 카드의 header·20행·합계·현재 안내 자연
+ * 높이를 DeskResizable이 관찰한다. 행 삭제/축소나 overflow 절단은 기각했다.
+ */
+
+import { memo, useMemo } from "react";
+import type { LsRealtimeVI } from "@/lib/api/market";
+import { VIBadge } from "@/components/markets/shared/VIBadge";
+import {
+  formatOrderbookSpread,
+  ladderBarWidth,
+  ladderPeakQty,
+} from "./live/orderbook";
+import type {
+  DeskInstrument,
+  DeskOrderbookMeta,
+  DeskLevel,
+  DeskPeerRow,
+  DeskTile,
+  DeskTrade,
+  MarketPresentation,
+} from "./types";
+import {
+  DESK_SLOT_PENDING,
+  DeskEmptyNote,
+  DeskSkeleton,
+  DeskSkeletonRows,
+  type DeskSlotStatus,
+} from "./DeskEmptyState";
+import {
+  SPARK_H,
+  SPARK_W,
+  describeSparkGeometry,
+  sparkDomainOf,
+  sparkGeometry,
+  type SparkDomain,
+  type SparkInput,
+} from "./spark-path";
+
+/**
+ * 시드 소스의 기록 간격(초). 트렌드 레코더가 30초마다 한 점을 쓴다
+ * (api-gateway-go/handlers/market_trends.go `marketTrendTickInterval`).
+ * 공백 임계가 이 값에서 파생되므로, 소스를 바꾸면 여기도 함께 바꿔야 한다.
+ */
+const SPARK_SOURCE_CADENCE_SEC = 30;
+
+export const deskDirClass = (n: number | null) =>
+  n != null && n > 0 ? "ds-up" : n != null && n < 0 ? "ds-down" : "ds-flat";
+
+/* ── 스파크라인 ────────────────────────────────────────────────────────── */
+/**
+ * 사이드바 미니 곡선 — **실측 체결가 계열만** 그린다.
+ *
+ * 종전 구현은 등락률을 시드로 한 LCG 난수(`s = (s*1103515245+12345) % 2^31`)로
+ * 16점을 만들어 그렸다. 라이브 모드에서도 그려졌고, 스트림이 붙어 rate 가 초당
+ * 갱신되기 시작하자 곡선 모양이 매초 바뀌어 **실데이터처럼 보였다.**
+ * 정지한 가짜보다 움직이는 가짜가 나쁘다 — 그래서 생성기를 통째로 지웠다.
+ *
+ * 지금 받는 `spark` 는 전부 실측값이다 — 그 세션 축의 당일 백필 계열이고,
+ * 시드 소스와 축 근거(라이브 틱을 꼬리에 붙이지 않는 이유 포함)는
+ * `live/spark.ts` 에 있다. 점이 2개 미만이면(=기록도 프레임도 아직 없으면)
+ * 곡선을 그리지 않고 자리만 비운다 — 레이아웃이 흔들리지 않게 크기는 유지하고,
+ * 왜 비었는지는 사이드바 상태 칩 사유로 나간다.
+ *
+ * 점 수 상한은 소비자(useDeskLiveData)가 정한다.
+ *
+ * ── 기록 공백 ────────────────────────────────────────────────────────────
+ * 각 점이 시각(`ts`)을 들고 오므로 x축은 "몇 번째 점"이 아니라 **몇 시**다.
+ * 기록이 끊긴 구간(국장 통합 계열 08:49:30 → 09:00:00, 미장 KST 09:00~10:00)은
+ * 선을 끊고 그 자리에 세로 음영을 깐다 — 균등 x축에서 한 칸 계단으로 그리면
+ * "한 틱 만에 튀었다"로 읽히는데, 실제로는 관측이 없던 구간이다. 좌표·임계값
+ * 근거는 전부 `spark-path.ts` 에 있다.
+ *
+ * 시각 없는 `number[]` 호출자도 그대로 동작한다(공백 없는 계열은 종전과 같은
+ * 좌표). 그림만으로 읽히지 않는 좁은 공백은 `title`/`aria-label` 로 나간다.
+ */
+export function DeskSparkline({
+  rate, points, domain,
+}: {
+  rate: number | null;
+  points?: SparkInput;
+  /** 사이드바 전 행이 공유하는 시간축. 없으면 자기 구간을 도메인으로 쓴다. */
+  domain?: SparkDomain | null;
+}) {
+  // 기하와 라벨을 한 memo 에 묶는다 — 둘은 같은 입력에서 나오고, 훅을 쪼개면
+  // 사이드바가 5Hz 로 리렌더될 때 의존성만 두 벌이 된다(규칙 14).
+  const view = useMemo(() => {
+    // 소스 박자를 알려준다. 모듈 기본값(180초)은 3분봉 전제라 절대하한이 12분인데,
+    // 지금 시드는 **30초 간격 트렌드 레코더**(market_trends.go marketTrendTickInterval)
+    // 라서 그 하한이면 실제 공백을 놓친다 — 실측된 국장 세션 경계 공백이
+    // 08:49:30 → 09:00:00 의 10.5분이라 12분 하한 바로 아래로 빠져나간다.
+    // 30초를 주면 하한이 2분이 되어 "레코더가 두 번 이상 걸렀다"를 공백으로 본다.
+    const geometry = sparkGeometry(points, { domain, bucketSec: SPARK_SOURCE_CADENCE_SEC });
+    return geometry ? { geometry, label: describeSparkGeometry(geometry) } : null;
+  }, [points, domain]);
+  const color =
+    rate != null && rate > 0 ? "var(--ds-up)" : rate != null && rate < 0 ? "var(--ds-down)" : "var(--ds-flat)";
+  return (
+    <svg
+      width={SPARK_W}
+      height={SPARK_H}
+      viewBox={`0 0 ${SPARK_W} ${SPARK_H}`}
+      style={{ flex: "none" }}
+      role={view ? "img" : undefined}
+      aria-label={view?.label}
+      aria-hidden={view == null}
+    >
+      {view && <title>{view.label}</title>}
+      {/* 공백 음영을 **선보다 먼저** 깐다. 폭이 1px 남짓이라 선 구멍만으로는
+          stroke(1.5px)에 묻히는데, 높이 20px 를 다 쓰는 세로 띠면 읽힌다.
+          `crispEdges` 로 픽셀 경계에 스냅해 1px 띠가 2픽셀 50% 로 번져
+          사라지는 것을 막는다. 폭은 실제 시간 비율 그대로라 과장이 없다. */}
+      {view?.geometry.gaps.map((gap, i) =>
+        gap.drawn ? (
+          <rect
+            key={`gap-${i}`}
+            x={gap.x}
+            y={0}
+            width={gap.w}
+            height={SPARK_H}
+            fill="var(--ds-ink-faint)"
+            opacity={0.45}
+            shapeRendering="crispEdges"
+          />
+        ) : null,
+      )}
+      {view?.geometry.segments.map((pts, i) => (
+        <polyline key={`seg-${i}`} points={pts} fill="none" stroke={color} strokeWidth="1.5" />
+      ))}
+      {/* 양옆이 모두 공백인 단독 관측 — 선이 못 되지만 실측값이라 버리지 않는다. */}
+      {view?.geometry.dots.map((dot, i) => (
+        <circle key={`dot-${i}`} cx={dot.x} cy={dot.y} r={0.9} fill={color} />
+      ))}
+    </svg>
+  );
+}
+
+/* ── 관심종목 사이드바 ─────────────────────────────────────────────────── */
+/**
+ * ⚠️ 아래 4개 패널(사이드바·호가·체결·차트/주문)은 전부 `memo` 로 내보낸다.
+ * 페이지가 200ms flush(5Hz)의 라이브 스냅샷을 소비하기 시작하면서 상위 렌더가
+ * 초당 최대 5회 돌기 때문이다. memo 경계가 없으면 그 5회가 호가 20행 + 체결
+ * 60행을 포함한 ~20개 패널 JSX 전체 재조정으로 번진다(CLAUDE.md 규칙 14 —
+ * 훅을 쪼개는 대신 **리렌더를 격리**한다).
+ */
+function DeskWatchlistSidebarImpl({
+  presentation, items, selected, onSelect, icon,
+  filterVisible = false, filter = "", onFilterChange,
+  status = DESK_SLOT_PENDING, note = null, viByCode,
+}: {
+  presentation: MarketPresentation;
+  /** 구독 목록이 아직 없으면 `undefined` — **목업 목록으로 채우지 않는다.** */
+  items?: DeskInstrument[];
+  selected: string;
+  onSelect: (code: string) => void;
+  icon?: React.ReactNode;
+  /** 상단바 Search 토글과 연동되는 종목 필터 입력 표시 여부. */
+  filterVisible?: boolean;
+  filter?: string;
+  onFilterChange?: (value: string) => void;
+  /** items 가 없을 때 무엇을 그릴지 결정한다(대기/실패/미제공). */
+  status?: DeskSlotStatus;
+  /**
+   * 곡선(스파크라인)에 대한 사유 — **목록이 차 있어도** 보여야 한다.
+   * `status.reason` 은 목록 자체가 비었을 때만 그려지므로, "종목은 있는데 곡선만
+   * 비었다"거나 "곡선 값의 축이 이 세션 전용이 아니다"(규칙 11 근거 표기)를
+   * 담을 자리가 따로 필요하다. 지어낸 곡선으로 메우지 않는 대신 사유를 남긴다.
+   */
+  note?: string | null;
+  /**
+   * 활성 VI(코드→VI) — 국장 전용 8초 폴 산물. **memo 계약**: 상위는 이 Map 의
+   * 참조를 그대로 내리고(행에서 조회), 파생 배열·객체로 바꿔 내리지 말 것 —
+   * 5Hz 경로 값과 섞어 매 렌더 새 identity 를 만들면 이 memo 경계가 무력화된다.
+   * Map identity 는 폴 tick(8초)마다만 바뀌므로 재조정 부담은 tick 당 1회다.
+   */
+  viByCode?: Map<string, LsRealtimeVI>;
+}) {
+  // 곡선의 시간축을 **행끼리 공유**한다. 행마다 자기 구간으로 64px 를 꽉 채우면
+  // 모든 곡선이 같은 폭이 되어 "이 종목은 NXT 구간에 기록이 없다"가 화면에서
+  // 사라진다. 필터가 아니라 `items` 전체로 계산하는 이유는 두 가지다 — 타이핑
+  // 중에 축이 흔들리지 않고, 필터가 바뀔 때마다 재계산하지 않는다.
+  // (스칼라 두 개를 deps 로 써서 객체 identity 를 고정한다. 상위가 5Hz 로 새
+  //  배열을 만들어도 곡선 memo 가 깨지지 않는다.)
+  const domain = sparkDomainOf(items?.map((w) => w.spark) ?? []);
+  const domainT0 = domain?.t0 ?? 0;
+  const domainT1 = domain?.t1 ?? 0;
+  const sparkDomain = useMemo(
+    () => (domainT1 > domainT0 ? { t0: domainT0, t1: domainT1 } : null),
+    [domainT0, domainT1],
+  );
+
+  const keyword = filter.trim().toLowerCase();
+  const visibleItems = !items
+    ? []
+    : keyword
+      ? items.filter(
+          (w) =>
+            w.name.toLowerCase().includes(keyword) ||
+            w.code.toLowerCase().includes(keyword),
+        )
+      : items;
+  return (
+    <aside className="ds-sidebar" style={{ overflow: "auto" }}>
+      <div className="ds-sidebar-brand">
+        {icon}
+        <span>{presentation.deskLabel}</span>
+      </div>
+      <div className="ds-sidebar-group">관심 종목</div>
+      {note && (
+        <div
+          className="ds-data-sm"
+          style={{
+            padding: "0 var(--ds-space-md) var(--ds-space-xs)",
+            color: "var(--ds-ink-faint)",
+            lineHeight: 1.35,
+          }}
+          title="시세 기록이 쌓이면 추이가 표시됩니다"
+        >
+          시세 추이 준비 중
+        </div>
+      )}
+      <div
+        className={`ds-watchlist-filter ${filterVisible ? "is-visible" : ""}`}
+        style={{ padding: "0 var(--ds-space-sm) var(--ds-space-xs)" }}
+      >
+          <input
+            className="ds-input"
+            style={{ width: "100%" }}
+            placeholder="이름·코드 필터"
+            value={filter}
+            autoFocus={filterVisible}
+            onChange={(e) => onFilterChange?.(e.target.value)}
+          />
+      </div>
+      {/* 목록이 아직 없다 — 행 스켈레톤(대기) 또는 사유(실패/미제공).
+          목업 종목을 대신 세우면 없는 구독 목록을 지어내는 것이 된다. */}
+      {!items && (
+        <div style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
+          {status.phase === "pending"
+            ? <DeskSkeletonRows rows={6} height={30} />
+            : <DeskEmptyNote subject="구독 종목" status={status} align="left" style={{ padding: "var(--ds-space-md) 0" }} />}
+        </div>
+      )}
+      {items && status.phase === "failed" && <p className="ds-data-sm" role="status">시세를 불러오지 못했습니다. 잠시 후 다시 시도합니다.</p>}
+      {items && items.length === 0 && (
+        <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
+          구독 중인 종목이 없습니다
+        </div>
+      )}
+      {keyword && items && items.length > 0 && visibleItems.length === 0 && (
+        <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
+          일치하는 종목이 없습니다
+        </div>
+      )}
+      {visibleItems.map((w) => (
+        <button
+          key={w.code}
+          data-desk-symbol={w.code}
+          onClick={() => onSelect(w.code)}
+          className={`ds-nav-row ${w.code === selected ? "ds-nav-row--active" : ""}`}
+          /* 종목명에 **한 줄을 통째로** 내어준다.
+             종전에는 [이름+코드·가격 | 추세선 | 등락률]을 한 줄에 나란히 눕혔는데,
+             사이드바 폭에서 추세선(고정폭)과 등락률(52px)을 빼고 남는 자리가 좁아
+             이름이 글자 단위로 쪼개졌다("SK/하이/닉스", "LIG/디펜/스앤/에어/로스/페이/스").
+             이름 줄을 추세선 위로 올려 폭을 다 쓰게 하고, 그래도 넘치는 긴 이름은
+             줄바꿈 대신 말줄임(title 로 전문 노출)으로 처리한다. */
+          style={{
+            background: "none", border: "none", width: "100%", textAlign: "left",
+            flexDirection: "column", alignItems: "stretch", gap: 2,
+          }}
+        >
+          <span
+            style={{
+              display: "block", fontWeight: 600,
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+            }}
+            title={w.name}
+          >
+            {w.name}
+            {/* 활성 VI 식별 — 해당 코드에 VI 가 없으면 자기침묵(null)이라
+                평시 행 레이아웃에 아무 영향이 없다. 표시 전용. */}
+            <VIBadge vi={viByCode?.get(w.code)} className="ml-1 align-middle" />
+          </span>
+          <span style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "var(--ds-space-sm)" }}>
+            <span
+              data-desk-list-value
+              className="ds-data-sm"
+              style={{
+                color: "var(--ds-ink-muted)", flex: "1 0 100%", minWidth: 0,
+                whiteSpace: "normal", overflowWrap: "anywhere",
+              }}
+            >
+              {w.code} · {w.price == null ? "시세 없음" : presentation.price(w.price)}
+            </span>
+            <DeskSparkline rate={w.rate} points={w.spark} domain={sparkDomain} />
+            <span
+              className={`ds-data-sm ${deskDirClass(w.rate)}`}
+              style={{ width: 52, textAlign: "right", flex: "none" }}
+            >
+              {w.rate == null ? "―" : `${w.rate > 0 ? "+" : ""}${w.rate.toFixed(2)}%`}
+            </span>
+          </span>
+        </button>
+      ))}
+    </aside>
+  );
+}
+export const DeskWatchlistSidebar = memo(DeskWatchlistSidebarImpl);
+
+/* ── 시세 타일 ─────────────────────────────────────────────────────────── */
+/**
+ * 타일 라벨(시/고/저/거래량)은 시장별 어댑터가 값과 함께 준다 — 값이 없는데
+ * 라벨만 세우면 그 라벨이 목업에서 온다는 뜻이라, 미도착 상태에서는 라벨 없이
+ * 카드 골격 4칸만 남긴다(P2: 높이 유지, P1: 숫자 없음).
+ */
+export function DeskQuoteTiles({
+  tiles, status = DESK_SLOT_PENDING,
+}: {
+  tiles?: DeskTile[];
+  status?: DeskSlotStatus;
+}) {
+  if (!tiles?.length) {
+    return (
+      <div className="ds-grid-4">
+        {Array.from({ length: 4 }, (_, i) => (
+          <div key={i} className="ds-card" style={{ padding: "var(--ds-space-sm) var(--ds-space-md)" }}>
+            <div className="ds-stat">
+              {status.phase === "pending" ? (
+                <>
+                  <DeskSkeleton width={52} height={9} />
+                  <DeskSkeleton width="72%" height={17} />
+                </>
+              ) : (
+                <>
+                  <span className="ds-stat-label">―</span>
+                  <span className="ds-data-lg" style={{ fontWeight: 700, color: "var(--ds-ink-faint)" }}>―</span>
+                </>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="ds-grid-4">
+      {tiles.map((t) => (
+        <div key={t.label} className="ds-card" style={{ padding: "var(--ds-space-sm) var(--ds-space-md)" }}>
+          <div className="ds-stat">
+            <span className="ds-stat-label">{t.label}</span>
+            <span className={`ds-data-lg ${t.tone ?? ""}`} style={{ fontWeight: 700 }}>{t.value}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ── 호가 메타 스트립 ──────────────────────────────────────────────────── */
+
+/**
+ * 강도(%) 표시 가드 — 잔량 0 나눗셈 등으로 비정상 값이 흘러오면(비유한·음수·
+ * 1,000% 이상) 값을 고치지 않고 **표시만** null(―) 처리한다. 상식 범위는
+ * "0 ~ 수백%"로 잡는다.
+ */
+const strengthText = (v: number | null): string | null =>
+  v != null && Number.isFinite(v) && v >= 0 && v < 1000 ? `${v.toFixed(1)}%` : null;
+
+/** 호가 사다리의 거래소 축 라벨(J/NX/UN). */
+const ORDERBOOK_AXIS_LABEL: Record<"J" | "NX" | "UN", string> = {
+  J: "KRX 정규장 호가",
+  NX: "NXT 호가",
+  UN: "통합 호가(KRX+NXT)",
+};
+
+/**
+ * 체결강도·호가강도·예상체결가/량·스프레드 — 호가 카드 안에 세로로 끼우면
+ * 사다리(10호가)가 잘리므로, 메인 영역 탭 줄의 남는 가로 공간에 얹는
+ * 컴팩트 한 줄 스트립이다. 좁은 화면에서는 항목 단위로 줄바꿈된다.
+ */
+export function DeskOrderbookMetaStrip({
+  presentation, meta, auction, status = DESK_SLOT_PENDING,
+}: {
+  presentation: MarketPresentation;
+  meta?: DeskOrderbookMeta;
+  auction?: Pick<DeskOrderbookMeta, "expectedPrice" | "expectedVolume" | "auctionNote"> | null;
+  status?: DeskSlotStatus;
+}) {
+  // 호가 응답이 없어도 별도 예상체결 값은 표시한다. 호가 강도와 스프레드는
+  // 원천 없이 숫자를 그리면 실제 호가가 있다는 진술이 되므로 `―`로 남긴다.
+  if (!meta) {
+    const auctionValues: Record<string, string | null> = {
+      예상체결가: auction?.expectedPrice != null ? presentation.price(auction.expectedPrice) : null,
+      예상체결량: auction?.expectedVolume != null ? `${presentation.qty(auction.expectedVolume)}주` : null,
+    };
+    return (
+      <div className="ds-row" style={{ flexWrap: "wrap", gap: "var(--ds-space-xxs) var(--ds-space-md)" }}>
+        {["체결강도", "호가강도", "예상체결가", "예상체결량", "스프레드"].map((label) => (
+          <span key={label} className="ds-row" style={{ gap: 4, whiteSpace: "nowrap" }}>
+            <span className="ds-stat-label">{label}</span>
+            {auctionValues[label] != null
+              ? <span className="ds-data-sm" style={{ fontWeight: 700 }}>{auctionValues[label]}</span>
+              : status.phase === "pending"
+              ? <DeskSkeleton width={40} height={11} />
+              : <span className="ds-data-sm" style={{ fontWeight: 700, color: "var(--ds-ink-faint)" }}>―</span>}
+          </span>
+        ))}
+        <span className="ds-data-sm" style={{ color: status.phase === "failed" ? "var(--ds-down)" : "var(--ds-ink-faint)" }}>
+          {status.phase === "pending" ? "호가 불러오는 중…" : status.reason ?? "호가 없음"}
+        </span>
+      </div>
+    );
+  }
+  const trade = strengthText(meta.tradeStrength);
+  const book = strengthText(meta.orderbookStrength);
+  const items: { label: string; value: string; tone?: string }[] = [
+    meta.tradeStrengthStatus === "idle" || meta.tradeStrength == null
+      ? { label: "체결강도", value: "수신 중" }
+      : { label: "체결강도", value: trade ?? "―", tone: trade == null ? undefined : meta.tradeStrength >= 100 ? "ds-up" : "ds-down" },
+    { label: "호가강도", value: book ?? "―", tone: book == null || meta.orderbookStrength == null ? undefined : meta.orderbookStrength >= 100 ? "ds-up" : "ds-down" },
+    { label: "예상체결가", value: meta.expectedPrice != null ? presentation.price(meta.expectedPrice) : "—" },
+    { label: "예상체결량", value: meta.expectedVolume != null ? `${presentation.qty(meta.expectedVolume)}주` : "—" },
+    { label: "스프레드", value: formatOrderbookSpread(meta.spread, presentation.price) },
+  ];
+  return (
+    <div className="ds-row" style={{ flexWrap: "wrap", gap: "var(--ds-space-xxs) var(--ds-space-md)" }}>
+      {items.map((it) => (
+        <span key={it.label} className="ds-row" style={{ gap: 4, whiteSpace: "nowrap" }}>
+          <span className="ds-stat-label">{it.label}</span>
+          <span className={`ds-data-sm ${it.tone ?? ""}`} style={{ fontWeight: 700 }}>{it.value}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/* ── 호가창 ────────────────────────────────────────────────────────────── */
+function DeskOrderBookImpl({
+  presentation, asks, bids, lastPrice, meta, auction, retainedBookAfterFailure = false, onSelectPrice, status = DESK_SLOT_PENDING,
+}: {
+  presentation: MarketPresentation;
+  /** 사다리가 아직 없으면 `undefined` — 목업 호가로 채우지 않는다. */
+  asks?: DeskLevel[];
+  bids?: DeskLevel[];
+  /** 체결가가 아직 없으면 `null` — 0 을 그리지 않는다. */
+  lastPrice: number | null;
+  meta?: DeskOrderbookMeta;
+  auction?: Pick<DeskOrderbookMeta, "auctionNote"> | null;
+  retainedBookAfterFailure?: boolean;
+  /** 실제 카드처럼 가격을 눌러 주문 가격으로 넣을 수 있다 */
+  onSelectPrice?: (price: number) => void;
+  status?: DeskSlotStatus;
+}) {
+  // 막대 기준은 표시된 20행의 최대 잔량이다(`ladderPeakQty` 주석 참고).
+  const peakQty = ladderPeakQty(asks ?? [], bids ?? []);
+  const barPct = (qty: number) => ladderBarWidth(qty, peakQty);
+  // 총잔량은 사다리가 있을 때만 합산한다 — 없을 때 0 은 "잔량이 0"이라는 진술이다.
+  const askSum = asks ? asks.reduce((a, l) => a + l.qty, 0) : null;
+  const bidSum = bids ? bids.reduce((a, l) => a + l.qty, 0) : null;
+  const ladderMissing = !asks || !bids;
+  return (
+    <div className="ds-card ds-card--flush">
+      <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "nowrap" }}>
+        <div className="ds-row" style={{ flex: "0 0 auto" }}>
+          <span className="ds-data-lg" style={{ fontWeight: 600 }}>호가</span>
+          {/* 배지 3상태 — `WS 실시간` / `REST 폴백` / `샘플`.
+              `connected` 는 어댑터가 찍는 리터럴이 아니라 **소비자가 계산한
+              값**이다. 종전에는 REST 폴 응답도 `connected: true` 를 실어,
+              스트림이 죽어 폴로 강등된 순간에도 "WS 연결됨" 초록 배지가 남았다.
+
+              근거는 **파이프 생존**(게이트웨이 하트비트 `event: hb`, 5초)이지
+              호가 프레임 도착이 아니다. 호가 도착 간격을 쓰면 마감 후 조용한
+              종목이 8~9초씩 침묵할 때마다 배지가 깜빡인다 — 2026-08-19 079550
+              실측에서 그랬고, 그때 피드는 23/23 정상이었다. "호가가 안 움직인다"
+              와 "연결이 끊겼다"는 다른 사건이다. */}
+          {!meta ? (
+            <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
+              {status.phase === "pending" ? "연결 대기" : status.phase === "failed" ? "조회 실패" : "소스 미제공"}
+            </span>
+          ) : retainedBookAfterFailure ? (
+            <span className="ds-badge ds-badge--down" data-desk-orderbook-source="stale">조회 실패 · 이전 호가</span>
+          ) : meta.origin === "sample" ? (
+            <span className="ds-badge ds-badge--muted" title="실데이터가 아닌 목업 호가입니다">샘플</span>
+          ) : (
+            <span
+              className={`ds-badge ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}
+              data-desk-orderbook-source={meta.connected ? "stream" : "rest-fallback"}
+              title={
+                meta.connected
+                  ? "호가 스트림(SSE)이 연결돼 있습니다(하트비트 수신 중)"
+                  : meta.disconnectNote
+                    ? `스트림이 끊겨 REST 폴 응답을 그리는 중입니다 — ${meta.disconnectNote}`
+                    : "스트림이 끊겨 REST 폴 응답을 그리는 중입니다"
+              }
+            >
+              {meta.connected ? "WS 실시간" : "REST 폴백"}
+            </span>
+          )}
+        </div>
+        <div className="ds-row" style={{ flex: "1 1 auto", minWidth: 0, justifyContent: "flex-end", flexWrap: "nowrap", gap: "var(--ds-space-xs)" }}>
+          {/* **지금 어느 축 사다리인지**를 카드에 드러낸다. 통합 호가는 KRX 마감 후
+              NXT 잔량만 남는 것이 정상인데(unt_ = krx_ + nxt_), 표기가 없으면
+              사용자에게는 "통합인데 NXT 호가가 보인다"로만 읽힌다 — 실제 제보가
+              그것이었다. axisNote 는 축별 폴백이 일어났을 때 그 사유다(규칙 11). */}
+          {meta?.axis && (
+            <span
+              className="ds-badge ds-badge--muted"
+              title={meta.axisNote ?? `이 사다리는 ${ORDERBOOK_AXIS_LABEL[meta.axis]} 잔량입니다`}
+            >
+              {ORDERBOOK_AXIS_LABEL[meta.axis]}
+            </span>
+          )}
+          {meta?.axisNote && (
+            <span
+              className="ds-data-sm"
+              data-desk-orderbook-axis-note=""
+              title={meta.axisNote}
+              style={{
+                flex: "1 1 auto",
+                minWidth: 0,
+                overflow: "hidden",
+                color: "var(--ds-ink-faint)",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {meta.axisNote}
+            </span>
+          )}
+          <span className="ds-data-sm" style={{ flex: "0 0 auto", color: "var(--ds-ink-faint)", whiteSpace: "nowrap" }}>{meta?.syncedAt ?? "―"}</span>
+        </div>
+      </div>
+
+      {/* 사다리 미도착 — 표 자체를 그리지 않는다(빈 가격 행은 가짜 호가다). */}
+      {ladderMissing && (
+        <div style={{ padding: "var(--ds-space-md)" }}>
+          {status.phase === "pending" && <DeskSkeletonRows rows={10} height={12} gap={5} />}
+          <DeskEmptyNote subject="호가" status={status} />
+        </div>
+      )}
+
+      {/* 체결강도·호가강도·예상체결·스프레드는 `DeskOrderbookMetaStrip` 으로
+          분리 — 탭 줄의 남는 가로 공간에 얹어 사다리 세로 공간을 확보한다.
+          연결 상태 뱃지·동기화 시각은 호가 카드 헤더에 남긴다. */}
+      {(auction?.auctionNote ?? meta?.auctionNote) && <div className="ds-ob-note" data-auction-note>{auction?.auctionNote ?? meta?.auctionNote}</div>}
+      {meta?.orderEntryOnly && !(auction?.auctionNote ?? meta.auctionNote) && (
+        <div className="ds-ob-note">주문 접수 제한 구간 — 현재 세션의 체결 상태를 확인하세요</div>
+      )}
+      {meta?.error && <div className="ds-ob-note ds-down">{meta.error}</div>}
+      {/* 10호가 20행을 스크롤 없이 한 눈에 — 컴팩트 밀도.
+
+          열은 `매도잔량 | 호가 | 매수잔량` 3열을 **유지한다.** 잔량 막대를
+          별도 열에서 잔량 셀 배경으로 옮겼지만 2열로 줄이면 안 된다 — 매도행은
+          [잔량][가격], 매수행은 [가격][잔량]이 되어 **가격이 세로로 어긋난다.**
+          비는 쪽 칸(`ds-ob-void`)이 한국 HTS 의 좌우 분리 그대로다. */}
+      {asks && bids && (
+      <table className="ds-table ds-ob-table">
+        <tbody>
+          {asks.map((a, index) => (
+            <tr key={a.px}>
+              <td
+                className="ds-data-sm ds-ob-qty ds-ob-qty--ask"
+                data-desk-best-ask-qty={index === asks.length - 1 ? "" : undefined}
+              >
+                {a.qty > 0 && <span className="ds-ob-qty-bar" style={{ width: barPct(a.qty) }} />}
+                <span className="ds-ob-qty-num">{presentation.qty(a.qty)}주</span>
+              </td>
+              <td className="ds-ob-price-cell ds-down" style={{ fontWeight: 600 }}>
+                <button className="ds-ob-price" onClick={() => onSelectPrice?.(a.px)}>{presentation.price(a.px)}</button>
+              </td>
+              <td className="ds-ob-void" />
+            </tr>
+          ))}
+          <tr className="ds-ob-last">
+            <td colSpan={3} className="ds-data-lg ds-down"
+                style={{ background: "var(--ds-surface-sunken)", textAlign: "center", fontWeight: 700 }}>
+              {/* 체결가 미수신은 `―` — 0 원 체결가를 그리지 않는다 */}
+              {lastPrice == null ? "―" : presentation.price(lastPrice)} <span className="ds-data-sm">체결가</span>
+            </td>
+          </tr>
+          {bids.map((b, index) => (
+            <tr key={b.px}>
+              <td className="ds-ob-void" />
+              <td className="ds-ob-price-cell ds-up" style={{ fontWeight: 600 }}>
+                <button className="ds-ob-price" onClick={() => onSelectPrice?.(b.px)}>{presentation.price(b.px)}</button>
+              </td>
+              <td
+                className="ds-data-sm ds-ob-qty ds-ob-qty--bid"
+                data-desk-best-bid-qty={index === 0 ? "" : undefined}
+              >
+                {b.qty > 0 && <span className="ds-ob-qty-bar" style={{ width: barPct(b.qty) }} />}
+                <span className="ds-ob-qty-num">{presentation.qty(b.qty)}주</span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      )}
+      {/* 총잔량 — 실제 사다리도 상·하단 합계를 함께 준다 */}
+      <div className="ds-ob-total">
+        <span className="ds-data-sm ds-down">매도 총잔량 {askSum == null ? "―" : `${presentation.qty(askSum)}주`}</span>
+        <span className="ds-data-sm ds-up">매수 총잔량 {bidSum == null ? "―" : `${presentation.qty(bidSum)}주`}</span>
+      </div>
+    </div>
+  );
+}
+export const DeskOrderBook = memo(DeskOrderBookImpl);
+
+/* ── 체결 tape ─────────────────────────────────────────────────────────── */
+function DeskTapeImpl({
+  presentation, trades, status = DESK_SLOT_PENDING,
+}: {
+  presentation: MarketPresentation;
+  /** 체결이 아직 없으면 `undefined`. 빈 배열은 "연결됐는데 체결이 없음"이다. */
+  trades?: DeskTrade[];
+  status?: DeskSlotStatus;
+}) {
+  return (
+    <div className="ds-card ds-card--flush">
+      <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>체결</span>
+        {!trades && (
+          <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
+            {status.phase === "pending" ? "수신 대기" : status.phase === "failed" ? "연결 실패" : "소스 미제공"}
+          </span>
+        )}
+      </div>
+      {/* 표 헤더는 남긴다(P2) — 행만 비운다 */}
+      <table className="ds-table">
+        <thead>
+          <tr><th>시각</th><th className="ds-t-right">체결가</th><th className="ds-t-right">수량</th></tr>
+        </thead>
+        <tbody>
+          {(trades ?? []).map((t, i) => (
+            <tr key={i}>
+              <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{t.t}</td>
+              <td className={`ds-t-right ${t.side === "매수" ? "ds-up" : "ds-down"}`} style={{ fontWeight: 600 }}>
+                {presentation.price(t.px)}
+              </td>
+              <td className="ds-t-right">{presentation.qty(t.qty)}주</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {!trades && (
+        <div style={{ padding: "0 var(--ds-space-md) var(--ds-space-sm)" }}>
+          {status.phase === "pending" && <DeskSkeletonRows rows={6} height={12} gap={5} />}
+          <DeskEmptyNote subject="체결" status={status} />
+        </div>
+      )}
+      {trades && trades.length === 0 && (
+        <div className="ds-ob-note">아직 체결이 없습니다</div>
+      )}
+    </div>
+  );
+}
+export const DeskTape = memo(DeskTapeImpl);
+
+/* ── 시장별 보조 패널 (국장=투자자별 수급, 미장=연장거래/파생) ──────────── */
+export function DeskPeerPanel({
+  presentation, rows, status = DESK_SLOT_PENDING,
+}: {
+  presentation: MarketPresentation;
+  rows?: DeskPeerRow[];
+  status?: DeskSlotStatus;
+}) {
+  if (!rows) {
+    return (
+      <div className="ds-card ds-card--flush">
+        <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
+          <span className="ds-data-lg" style={{ fontWeight: 600 }}>{presentation.peerLabel}</span>
+        </div>
+        <div style={{ padding: "var(--ds-space-md)" }}>
+          {status.phase === "pending" && <DeskSkeletonRows rows={4} height={12} gap={6} />}
+          <DeskEmptyNote subject={presentation.peerLabel} status={status} />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="ds-card ds-card--flush">
+      <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>{presentation.peerLabel}</span>
+      </div>
+      <table className="ds-table">
+        <tbody>
+          {rows.map((p) => (
+            <tr key={p.label}>
+              <td className="ds-data-md" style={{ color: "var(--ds-ink-muted)" }}>{p.label}</td>
+              <td className={`ds-t-right ${p.rate == null ? "" : deskDirClass(p.rate)}`} style={{ fontWeight: 600 }}>{p.value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

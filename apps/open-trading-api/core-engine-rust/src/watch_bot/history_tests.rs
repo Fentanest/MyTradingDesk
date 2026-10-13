@@ -1,0 +1,1367 @@
+//! Synthetic store input and broker loopback; no operational data or orders.
+use super::*;
+use chrono::{Datelike, NaiveDate};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[tokio::test]
+async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
+    let _owner_test_guard = crate::history_cache::lock_owner_tests();
+    let now: chrono::DateTime<Utc> = "2026-10-03T00:00:00Z".parse().unwrap();
+    let root = std::env::temp_dir().join(format!("split-p3b-history-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("candle-store/krx/D")).unwrap();
+    let csv = include_str!("../../tests/fixtures/split-p3b/store-daily.csv");
+    let path = root.join("candle-store/krx/D/005930.csv");
+    std::fs::write(&path, csv).unwrap();
+    let bars: Vec<_> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let values: Vec<f64> = line.split(',').map(|v| v.parse().unwrap()).collect();
+            crate::candle::Candle::new(
+                values[0] as i64,
+                values[1],
+                values[2],
+                values[3],
+                values[4],
+                values[5],
+            )
+        })
+        .collect();
+    let mut entries = Vec::new();
+    let mut date = now.date_naive() - chrono::Duration::days(400);
+    while date <= now.date_naive() {
+        entries.push(if date.weekday().num_days_from_monday() < 5 {
+            crate::candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            crate::candle_expectations::tests::entry(
+                "kr",
+                "krx",
+                date,
+                crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        });
+        date = date.succ_opt().unwrap();
+    }
+    crate::wts_calendar::write_fixture(&root, entries.clone());
+    std::fs::create_dir_all(root.join("shared/market-calendar")).unwrap();
+    std::fs::write(root.join("shared/market-calendar/market-ledger.json"), serde_json::to_vec(&serde_json::json!({"schema_version":2,"generated_at":now.to_rfc3339(),"entries":entries})).unwrap()).unwrap();
+    std::fs::create_dir_all(root.join("shared/catalog/kr")).unwrap();
+    std::fs::write(
+        root.join("shared/catalog/kr/symbols.json"),
+        r#"[{"code":"005930","name":"fixture","market":"KOSPI"}]"#,
+    )
+    .unwrap();
+    let failed = Arc::new(AtomicBool::new(false));
+    let app = axum::Router::new().route("/internal/candle-ingestion/history-cache/:symbol", axum::routing::get({
+        let bars = bars.clone(); let failed = failed.clone();
+        move |axum::extract::Path(symbol): axum::extract::Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String,String>>| {
+            let bars = bars.clone(); let failed = failed.clone();
+            async move {
+                if failed.load(Ordering::SeqCst) { return (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({}))); }
+                assert_eq!(q["axis"], "J"); assert_eq!(q["period"], "D");
+                let from = NaiveDate::parse_from_str(&q["from"], "%Y%m%d").unwrap();
+                let to = NaiveDate::parse_from_str(&q["to"], "%Y%m%d").unwrap();
+                let rows: Vec<_> = bars.iter().filter_map(|c| {
+                    let d = chrono::DateTime::from_timestamp(c.ts,0).unwrap().date_naive();
+                    if d < from || d > to { return None; }
+                    let mut row = serde_json::json!({"stck_bsop_date":d.format("%Y%m%d").to_string(), "stck_oprc":c.open,"stck_hgpr":c.high,"stck_lwpr":c.low,"stck_clpr":c.close,"acml_vol":c.volume});
+                    if symbol == "0001" || symbol == "2001" { row["bstp_nmix_oprc"]=c.open.into(); row["bstp_nmix_hgpr"]=c.high.into(); row["bstp_nmix_lwpr"]=c.low.into(); row["bstp_nmix_prpr"]=c.close.into(); }
+                    Some(row)
+                }).collect();
+                (axum::http::StatusCode::OK, axum::Json(serde_json::json!({"rt_cd":"0","output2":rows})))
+            }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let state = crate::series_fetch::tests::n7f_test_state(&root, &url);
+    assert!(
+        healthy_candles(&state, "005930", "kospi", "1y", "J", now, 3, None)
+            .await
+            .unwrap_err()
+            .contains("연봉 benchmark")
+    );
+    let baseline = bars.clone();
+    let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+        "id":"parity", "name":"parity", "strategy_name":"fixture", "signal_timeframe":"1d"
+    }))
+    .unwrap();
+    let runtime = ResolvedJobRuntime::Legacy {
+        risk: Default::default(), position_sizing: None,
+        entry: Some(
+            crate::dsl::parse_condition("sma(5) > sma(20)", crate::dsl::Logic::And).unwrap(),
+        ),
+        trading: Some(
+            crate::dsl::parse_condition("close > sma(20)", crate::dsl::Logic::And).unwrap(),
+        ),
+        exit: Some(crate::dsl::parse_condition("rsi(14) > 50", crate::dsl::Logic::And).unwrap()),
+    };
+    let minimum = runtime_minimum(&runtime, &config).unwrap();
+    let mut response = fetch(&state, "005930", "self", "1d", "J", now, minimum, None)
+        .await
+        .unwrap();
+    entry_health(&response).unwrap();
+    let cached: Vec<_> = response.bars.iter().map(|b| b.candle).collect();
+    assert_eq!(baseline, cached);
+    // Consume health and each entry flag independently; never derive health
+    // from row count (all these responses still contain the full fixture).
+    response.block_new_buy = true;
+    assert!(entry_health(&response).is_err());
+    response.block_new_buy = false;
+    response.block_additional_entry = true;
+    assert!(entry_health(&response).is_err());
+    response.block_additional_entry = false;
+    for health in [
+        crate::history_cache::Health::Gap,
+        crate::history_cache::Health::NoTrade,
+        crate::history_cache::Health::ProviderNotProvided,
+        crate::history_cache::Health::Unverified,
+    ] {
+        response.health = health;
+        assert!(entry_health(&response).is_err());
+    }
+    response.health = crate::history_cache::Health::Healthy;
+    entry_health(&response).unwrap();
+    // Same watch-bot closed-bar selection and three representative strategies:
+    // trend entry, staged scale-in, oscillator exit. Each must actually signal.
+    for (expression, holding, expected) in [
+        ("sma(5) > sma(20)", 0, "BUY"),
+        ("close > sma(20)", 10, "BUY"),
+        ("rsi(14) > 50", 10, "SELL"),
+    ] {
+        let condition = crate::dsl::parse_condition(expression, crate::dsl::Logic::And).unwrap();
+        let evaluate = |input: &[crate::candle::Candle]| {
+            let selected = completed_signal_candles(input);
+            let (entry, trading, exit) = if holding == 0 {
+                (Some(&condition), None, None)
+            } else if expected == "SELL" {
+                (None, None, Some(&condition))
+            } else {
+                (None, Some(&condition), None)
+            };
+            strategy::evaluate_staged("005930", selected, entry, trading, exit, holding)
+        };
+        let old = evaluate(&baseline);
+        let new = evaluate(&cached);
+        assert_eq!(
+            serde_json::to_value(&old).unwrap(),
+            serde_json::to_value(&new).unwrap()
+        );
+        assert_eq!(action_label(&new.action), expected);
+        println!("SPLIT-P3B parity {expression}: {expected}");
+    }
+    // Both auxiliary index and beta benchmark go through the same cache.
+    let nodes = [
+        (
+            "aux",
+            "sma",
+            serde_json::json!({"series_target":"kospi200","series_timeframe":"1d"}),
+        ),
+        (
+            "beta",
+            "beta",
+            serde_json::json!({"benchmark_target":"kospi","params":{"period":2}}),
+        ),
+    ]
+    .into_iter()
+    .map(|(id, indicator, extra)| {
+        let mut data = extra.as_object().unwrap().clone();
+        data.insert("indicator_id".into(), indicator.into());
+        (
+            id.into(),
+            crate::graph_runtime::model::RuntimeGraphNode {
+                id: id.into(),
+                kind: "indicator".into(),
+                title: id.into(),
+                data,
+            },
+        )
+    })
+    .collect();
+    let plan = crate::graph_runtime::model::RuntimeGraphPlan {
+        entrypoints: vec![],
+        params: Default::default(),
+        state_defaults: Default::default(),
+        risk: Default::default(),
+        position_sizing: None,
+        nodes,
+        incoming: Default::default(),
+        outgoing: Default::default(),
+    };
+    let context = context(
+        &state,
+        crate::series_fetch::RuntimeSeriesContextRequest {
+            plan: &plan,
+            symbol: "005930",
+            base_timeframe: "1d",
+            base_candles: &cached,
+            market_session: Some("J"),
+            feed_batch: None,
+            now,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let auxiliary =
+        &context.series[&crate::graph_runtime::model::RuntimeSeriesRef::new("kospi200", "1d")];
+    assert!(auxiliary.len() >= 20);
+    assert_eq!(auxiliary, &cached[cached.len() - auxiliary.len()..]);
+    assert!(
+        context.benchmark_errors.is_empty(),
+        "{:?}",
+        context.benchmark_errors
+    );
+    let benchmark = &context.benchmarks["beta"].candles;
+    assert!(benchmark.len() >= 3);
+    assert_eq!(benchmark, &cached[cached.len() - benchmark.len()..]);
+    // Destroy the store and seed a misleading shared/preview value. Neither is
+    // consulted by the held-series path after a broker cache validation failure.
+    std::fs::write(&path, "corrupt,store\n").unwrap();
+    state
+        .candles
+        .put(
+            &crate::series_fetch::session_candle_cache_key("J", "005930", "1d"),
+            bars.clone(),
+        )
+        .unwrap();
+    failed.store(true, Ordering::SeqCst);
+    let activation: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+        "id":"activation", "name":"fixture", "strategy_kind":"graph", "strategy_name":"fixture",
+        "market_session":"J", "stocks":[{"code":"005930"}],
+        "builder_state":{"algorithm":{"graph":{
+            "entryTrigger":"bar_close",
+            "nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}},
+                {"id":"beta","kind":"indicator","data":{"indicator_id":"beta","benchmark_target":"kospi","params":{"period":2}}}
+            ], "edges":[{"source":"trigger","target":"buy"}]
+        }}}
+    })).unwrap();
+    let resolutions =
+        crate::watch_bot::decision::benchmark_capability_snapshot(&state, &activation).unwrap();
+    assert_eq!(
+        resolutions.get("005930/beta").map(String::as_str),
+        Some("kospi"),
+        "failed historical cache must not prevent starting the protection loop"
+    );
+
+    let unhealthy = fetch(&state, "005930", "self", "1d", "J", now, minimum, None)
+        .await
+        .unwrap();
+    assert_eq!(unhealthy.health, crate::history_cache::Health::QueryFailed);
+    assert!(
+        healthy_candles(&state, "005930", "self", "1d", "J", now, 61, None)
+            .await
+            .is_err()
+    );
+    let buy = strategy::SignalResult {
+        code: "005930".into(),
+        name: "fixture".into(),
+        action: strategy::Action::Buy,
+        strength: 1.0,
+        reason: "fixture".into(),
+    };
+    assert!(matches!(
+        crate::watch_bot::freshness::entry_signal(buy.clone(), &entry_health(&unhealthy), true)
+            .action,
+        strategy::Action::Hold
+    ));
+    let config: WatchBotJobConfig=serde_json::from_value(serde_json::json!({"id":"fixture","name":"fixture","strategy_name":"fixture","dry_run":true,"protective_stop_price":95.0})).unwrap();
+    let mut row: WatchBotStockRuntime = serde_json::from_value(
+        serde_json::json!({"code":"005930","strategy_qty":10,"broker_stop_order_no":"native-stop"}),
+    )
+    .unwrap();
+    let quote = GatewayBatchPrice {
+        price: 90.0,
+        recv_ts: now.timestamp_millis(),
+        ..Default::default()
+    };
+    let mut alerts = std::collections::HashSet::new();
+    let mut events = vec![];
+    assert!(crate::watch_bot::freshness::observe_protection(
+        &mut row,
+        &config,
+        Some(&quote),
+        now,
+        &mut events,
+        &mut alerts
+    )
+    .is_some());
+    assert!(crate::watch_bot::freshness::observe_protection(
+        &mut row,
+        &config,
+        None,
+        now,
+        &mut events,
+        &mut alerts
+    )
+    .is_none());
+    assert_eq!(row.broker_stop_order_no.as_deref(), Some("native-stop"));
+    failed.store(false, Ordering::SeqCst);
+    let recovered = fetch(&state, "005930", "self", "1d", "J", now, minimum, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        crate::watch_bot::freshness::entry_signal(buy, &entry_health(&recovered), true).action,
+        strategy::Action::Buy
+    ));
+    assert_eq!(
+        healthy_candles(&state, "005930", "self", "1d", "J", now, minimum, None)
+            .await
+            .unwrap(),
+        cached
+    );
+    println!("SPLIT-P3B primary/aux/benchmark/held: cache only; failure blocks entry, live stop remains, next evaluation recovers");
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn split_p3b_benchmark_coordinates_and_session() {
+    for (target, symbol, axis) in [
+        ("kospi", "0001", "J"),
+        ("kosdaq", "1001", "J"),
+        ("kospi200", "2001", "J"),
+        ("nasdaq", "NAS@IXIC", "NAS"),
+        ("dow", "DJI@DJI", "DJI"),
+        ("spx", "SPI@SPX", "SPI"),
+    ] {
+        let key = coordinate("/unused", "005930", target, "1d", "regular").unwrap();
+        assert_eq!(
+            (
+                key.symbol.as_str(),
+                key.axis.as_str(),
+                key.timeframe.as_str()
+            ),
+            (symbol, axis, "D")
+        );
+    }
+    assert!(crate::series_fetch::validate_benchmark_session(
+        crate::graph_runtime::model::RuntimeBenchmarkMarket::Kospi,
+        "1m",
+        Some("NX")
+    )
+    .is_err());
+}
+
+#[tokio::test]
+async fn split_p3b_f2_b2_protection_between_slow_history_cycles() {
+    let _owner_test_guard = crate::history_cache::lock_owner_tests();
+    use std::sync::atomic::{AtomicI64, AtomicUsize};
+    let root = std::env::temp_dir().join(format!(
+        "p3b-f2-protection-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let now: chrono::DateTime<Utc> = "2026-10-02T01:00:00Z".parse().unwrap();
+    let today = now.with_timezone(&crate::util::kst_offset()).date_naive();
+    let mut entries = Vec::new();
+    for ago in (0..20).rev() {
+        let date = today - chrono::Duration::days(ago);
+        entries.push(if date.weekday().num_days_from_monday() < 5 {
+            crate::candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            crate::candle_expectations::tests::entry(
+                "kr",
+                "krx",
+                date,
+                crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        });
+    }
+    crate::wts_calendar::write_fixture(&root, entries);
+    let history_started = Arc::new(AtomicI64::new(0));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let quote_cycle = Arc::new(AtomicUsize::new(0));
+    let history_symbols = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = axum::Router::new().fallback({
+        let history_started = history_started.clone();
+        let writes = writes.clone();
+        let history_symbols = history_symbols.clone();
+        let quote_cycle = quote_cycle.clone();
+        move |request: axum::extract::Request| {
+            let history_started = history_started.clone();
+            let writes = writes.clone();
+            let history_symbols = history_symbols.clone();
+            let quote_cycle = quote_cycle.clone();
+            async move {
+                if request.method() != axum::http::Method::GET {
+                    writes.fetch_add(1, Ordering::SeqCst);
+                }
+                let value = if request.uri().path() == "/api/markets/realtime/prices" {
+                    serde_json::json!({"quotes":[
+                        {"code":"000660","price":if quote_cycle.load(Ordering::SeqCst) == 0 { 100.0 } else {90.0},"recv_ts":Utc::now().timestamp_millis()},
+                        {"code":"005930","price":90.0,"recv_ts":Utc::now().timestamp_millis()},
+                        {"code":"035420","price":100.0,"recv_ts":Utc::now().timestamp_millis()}]})
+                } else if request.uri().path().contains("/history-cache/") {
+                    history_symbols
+                        .lock()
+                        .unwrap()
+                        .push(request.uri().path().to_string());
+                    history_started.store(Utc::now().timestamp_millis(), Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_secs(11)).await;
+                    serde_json::json!({"rt_cd":"1"})
+                } else {
+                    serde_json::json!({})
+                };
+                axum::Json(value)
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &url));
+    let manager = state.watch_bot.clone();
+    let job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
+        "config":{"id":"f1","name":"f1","strategy_name":"fixture","strategy_kind":"graph",
+            "execution_provider":"ls","market_session":"J","dry_run":true,"allow_overnight":true,
+            "protective_stop_price":95.0,"risk_policy":{"max_pair_correlation":0.8},
+            "stocks":[{"code":"000660"},{"code":"005930"},{"code":"035420"}],
+            "builder_state":{"algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}}],
+                "edges":[{"source":"trigger","target":"buy"}]}}}},
+        "stocks":[{"code":"000660","strategy_qty":10,"strategy_avg_entry_price":100.0},{"code":"005930","strategy_qty":10,"strategy_avg_entry_price":100.0},{"code":"035420"}]
+    })).unwrap();
+    let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+    upsert_workspace_job(&mut workspace, job);
+    manager.inner.lock().await.workspaces.insert(
+        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
+        workspace,
+    );
+    let mut protection_times = Vec::new();
+    let mut protection_cycle_times = Vec::new();
+    let mut advanced_requests = 0;
+    tokio::time::pause();
+    for cycle in 0..2 {
+        quote_cycle.store(cycle, Ordering::SeqCst);
+        let started = Utc::now().timestamp_millis();
+        protection_cycle_times.push(tokio::time::Instant::now());
+        let evaluation = TEST_CANDLE_NOW.scope(
+            now,
+            manager.evaluate_job_once(
+                state.clone(),
+                "fixture",
+                "prod",
+                WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+                "f1",
+            ),
+        );
+        tokio::pin!(evaluation);
+        // Keep the paused runtime runnable while loopback I/O is pending. Only
+        // expire the 3s budget after the 11s provider has actually started.
+        loop {
+            tokio::select! {
+                result = &mut evaluation => { result.unwrap(); break; }
+                _ = tokio::task::yield_now() => {
+                    let requests = history_symbols.lock().unwrap().len();
+                    if requests > advanced_requests {
+                        advanced_requests = requests;
+                        // Timer deadlines round up to the next millisecond.
+                        tokio::time::advance(CYCLE_HISTORY_BUDGET + std::time::Duration::from_millis(1)).await;
+                    }
+                }
+            }
+        }
+        let snapshot = manager
+            .workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN)
+            .await;
+        let job = &snapshot.jobs[0];
+        assert_eq!(job.fills.len(), cycle + 1, "{:?}", job.events);
+        let fill = job.fills.first().unwrap();
+        assert_eq!(
+            fill.stock_code,
+            if cycle == 0 { "005930" } else { "000660" }
+        );
+        assert_eq!(fill.side, "SELL");
+        let filled = chrono::DateTime::parse_from_rfc3339(&fill.timestamp)
+            .unwrap()
+            .timestamp_millis();
+        assert!(filled - started < 10_000);
+        assert!(history_started.load(Ordering::SeqCst) >= filled);
+        protection_times.push(filled);
+        assert!(
+            Utc::now().timestamp_millis() - started
+                < crate::watch_bot::gateway::WATCH_BOT_PRICE_MAX_AGE_MILLIS
+        );
+        assert!(job
+            .stocks
+            .iter()
+            .filter(|r| r.code != "005930")
+            .all(|r| r.last_signal_action.as_deref() != Some("BUY")));
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        println!(
+            "R2-B2 dry SELL={}ms, historical request starts={}ms, slow provider=11s, broker writes=0",
+            filled - started,
+            history_started.load(Ordering::SeqCst) - started
+        );
+    }
+    assert!(
+        protection_times
+            .windows(2)
+            .all(|p| p[1] - p[0] < crate::watch_bot::gateway::WATCH_BOT_PRICE_MAX_AGE_MILLIS),
+        "{protection_times:?}"
+    );
+    assert!(protection_cycle_times.windows(2).all(|p| {
+        let interval = p[1] - p[0];
+        interval == CYCLE_HISTORY_BUDGET + std::time::Duration::from_millis(1)
+            && interval.as_millis()
+                < crate::watch_bot::gateway::WATCH_BOT_PRICE_MAX_AGE_MILLIS as u128
+    }));
+    let symbols = history_symbols.lock().unwrap();
+    assert_eq!(
+        symbols.len(),
+        2,
+        "remaining symbols must defer without another slow call: {symbols:?}"
+    );
+    // F4: after the first slow symbol, the next cycle resumes the first
+    // untouched eligible row. Quote-only protection still ran before both.
+    assert!(
+        symbols[0].ends_with("000660") && symbols[1].ends_with("035420"),
+        "{symbols:?}"
+    );
+    println!("R2-B2 protection timestamps={protection_times:?}; cycle history budget=3s; multiple slow symbols; writes=0");
+    server.abort();
+    let _ = server.await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn split_p3b_f2_b1_recursive_warmup_matches_store() {
+    let _owner_test_guard = crate::history_cache::lock_owner_tests();
+    let now: chrono::DateTime<Utc> = "2026-10-03T00:00:00Z".parse().unwrap();
+    let root = std::env::temp_dir().join(format!("split-p3b-f2-warmup-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("candle-store/krx/D")).unwrap();
+    let path = root.join("candle-store/krx/D/005930.csv");
+    let mut csv = String::new();
+    let mut d = now.date_naive() - chrono::Duration::days(400);
+    let mut i = 0.0_f64;
+    while d < now.date_naive() {
+        if d.weekday().num_days_from_monday() < 5 {
+            let c = 100.0 + 8.0 * (i / 6.0).sin() + 3.0 * (i / 2.3).cos() + i * 0.02;
+            csv.push_str(&format!(
+                "{},{},{},{},{},100\n",
+                d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp(),
+                c,
+                c + 1.0,
+                c - 1.0,
+                c
+            ));
+            i += 1.0;
+        }
+        d = d.succ_opt().unwrap();
+    }
+    std::fs::write(&path, csv).unwrap();
+    let bars: Vec<_> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let values: Vec<f64> = line.split(',').map(|v| v.parse().unwrap()).collect();
+            crate::candle::Candle::new(
+                values[0] as i64,
+                values[1],
+                values[2],
+                values[3],
+                values[4],
+                values[5],
+            )
+        })
+        .collect();
+    let mut entries = Vec::new();
+    let mut date = now.date_naive() - chrono::Duration::days(400);
+    while date <= now.date_naive() {
+        entries.push(if date.weekday().num_days_from_monday() < 5 {
+            crate::candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            crate::candle_expectations::tests::entry(
+                "kr",
+                "krx",
+                date,
+                crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        });
+        date = date.succ_opt().unwrap();
+    }
+    crate::wts_calendar::write_fixture(
+        &root,
+        entries
+            .iter()
+            .filter(|e| e.date >= "20260101".to_string())
+            .cloned()
+            .collect(),
+    );
+    std::fs::create_dir_all(root.join("shared/market-calendar")).unwrap();
+    std::fs::write(root.join("shared/market-calendar/market-ledger.json"), serde_json::to_vec(&serde_json::json!({"schema_version":2,"generated_at":now.to_rfc3339(),"entries":entries})).unwrap()).unwrap();
+    std::fs::create_dir_all(root.join("shared/catalog/kr")).unwrap();
+    std::fs::write(
+        root.join("shared/catalog/kr/symbols.json"),
+        r#"[{"code":"005930","name":"fixture","market":"KOSPI"}]"#,
+    )
+    .unwrap();
+    let failed = Arc::new(AtomicBool::new(false));
+    let app = axum::Router::new().route("/internal/candle-ingestion/history-cache/:symbol", axum::routing::get({
+        let bars = bars.clone(); let failed = failed.clone();
+        move |axum::extract::Path(symbol): axum::extract::Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String,String>>| {
+            let bars = bars.clone(); let failed = failed.clone();
+            async move {
+                if failed.load(Ordering::SeqCst) { return (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({}))); }
+                assert_eq!(q["axis"], "J"); assert_eq!(q["period"], "D");
+                let from = NaiveDate::parse_from_str(&q["from"], "%Y%m%d").unwrap();
+                let to = NaiveDate::parse_from_str(&q["to"], "%Y%m%d").unwrap();
+                let rows: Vec<_> = bars.iter().filter_map(|c| {
+                    let d = chrono::DateTime::from_timestamp(c.ts,0).unwrap().date_naive();
+                    if d < from || d > to { return None; }
+                    let mut row = serde_json::json!({"stck_bsop_date":d.format("%Y%m%d").to_string(), "stck_oprc":c.open,"stck_hgpr":c.high,"stck_lwpr":c.low,"stck_clpr":c.close,"acml_vol":c.volume});
+                    if symbol == "0001" || symbol == "2001" { row["bstp_nmix_oprc"]=c.open.into(); row["bstp_nmix_hgpr"]=c.high.into(); row["bstp_nmix_lwpr"]=c.low.into(); row["bstp_nmix_prpr"]=c.close.into(); }
+                    Some(row)
+                }).collect();
+                (axum::http::StatusCode::OK, axum::Json(serde_json::json!({"rt_cd":"0","output2":rows})))
+            }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let state = crate::series_fetch::tests::n7f_test_state(&root, &url);
+    assert!(
+        healthy_candles(&state, "005930", "kospi", "1y", "J", now, 3, None)
+            .await
+            .unwrap_err()
+            .contains("연봉 benchmark")
+    );
+    let baseline = bars.clone();
+    let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+        "id":"parity", "name":"parity", "strategy_name":"fixture", "signal_timeframe":"1d"
+    }))
+    .unwrap();
+    for (name, expr) in [("rsi", "rsi(14)"), ("ema", "ema(20)")] {
+        let probe =
+            crate::dsl::parse_condition(&format!("{expr} > 0"), crate::dsl::Logic::And).unwrap();
+        let runtime = ResolvedJobRuntime::Legacy {
+        risk: Default::default(), position_sizing: None,
+            entry: Some(probe),
+            trading: None,
+            exit: None,
+        };
+        let minimum = runtime_minimum(&runtime, &config).unwrap();
+        let response = fetch(&state, "005930", "self", "1d", "J", now, minimum, None)
+            .await
+            .unwrap();
+        entry_health(&response).unwrap();
+        assert_eq!(
+            response.continuity_from.unwrap(),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()
+        );
+        let cached: Vec<_> = response.bars.iter().map(|b| b.candle).collect();
+        assert_eq!(cached, baseline);
+        let short_from = now.date_naive()
+            - chrono::Duration::days(((minimum + (minimum / 10).max(2)) * 2) as i64);
+        let short: Vec<_> = baseline
+            .iter()
+            .copied()
+            .filter(|c| {
+                c.ts >= short_from
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp()
+            })
+            .collect();
+        let value = |input: &[crate::candle::Candle]| {
+            let closes: Vec<_> = input.iter().map(|c| c.close).collect();
+            let values = if name == "rsi" {
+                crate::indicators::rsi(&closes, 14)
+            } else {
+                crate::indicators::ema(&closes, 20)
+            };
+            *values.last().unwrap()
+        };
+        let full_value = value(&baseline);
+        let short_value = value(&short);
+        let threshold = (full_value + short_value) / 2.0;
+        let condition = crate::dsl::parse_condition(
+            &format!("{expr} > {threshold:.6}"),
+            crate::dsl::Logic::And,
+        )
+        .unwrap();
+        let evaluate = |input: &[crate::candle::Candle]| {
+            strategy::evaluate_staged("005930", input, Some(&condition), None, None, 0)
+        };
+        assert_ne!(
+            action_label(&evaluate(&baseline).action),
+            action_label(&evaluate(&short).action)
+        );
+        assert_eq!(
+            serde_json::to_value(evaluate(&baseline)).unwrap(),
+            serde_json::to_value(evaluate(&cached)).unwrap()
+        );
+        println!("R2-B1 {expr}: runtime minimum={minimum}, store/cache bars={}, full={full_value:.6}, F1-short={short_value:.6}, action={}", cached.len(), action_label(&evaluate(&cached).action));
+    }
+    server.abort();
+    let _ = server.await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn split_p3b_f3_minute_signal_tolerance() {
+    let _owner_test_guard = crate::history_cache::lock_owner_tests();
+    const RELATIVE_TOLERANCE: f64 = 1e-6;
+    let now: chrono::DateTime<Utc> = "2026-10-03T00:00:00Z".parse().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "p3b-f3-parity-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    let key = coordinate(root.to_str().unwrap(), "005930", "self", "1m", "J").unwrap();
+    // The old reader requires physical coverage at the requested midnight.
+    // Include the preceding trading day, as a real long store would.
+    let from = request_start(&key, now.date_naive()).pred_opt().unwrap();
+    let mut entries = Vec::new();
+    let mut date = from;
+    while date <= now.date_naive() {
+        entries.push(if date.weekday().num_days_from_monday() < 5 {
+            crate::candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            crate::candle_expectations::tests::entry(
+                "kr",
+                "krx",
+                date,
+                crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        });
+        date = date.succ_opt().unwrap();
+    }
+    crate::wts_calendar::write_fixture(&root, entries.clone());
+    std::fs::create_dir_all(root.join("shared/market-calendar")).unwrap();
+    std::fs::write(root.join("shared/market-calendar/market-ledger.json"),
+        serde_json::to_vec(&serde_json::json!({"schema_version":2,"generated_at":now.to_rfc3339(),"entries":entries})).unwrap()).unwrap();
+    std::fs::create_dir_all(root.join("shared/catalog/kr")).unwrap();
+    std::fs::write(
+        root.join("shared/catalog/kr/symbols.json"),
+        r#"[{"code":"005930","name":"fixture","market":"KOSPI"}]"#,
+    )
+    .unwrap();
+    let engine = crate::history_cache::expectation_engine(root.to_str().unwrap()).unwrap();
+    let mut bars = Vec::new();
+    let mut date = from;
+    while date <= now.date_naive() {
+        if let crate::candle_expectations::SlotOutcome::Available { slots, .. } =
+            engine.expected_slots("J", date, "1m").unwrap()
+        {
+            for slot in slots
+                .into_iter()
+                .filter(|s| s.settled_at <= now.timestamp())
+            {
+                let i = bars.len() as f64;
+                let close = 100.0 + i * 0.002 + 8.0 * (i / 60.0).sin();
+                bars.push(Candle::new(
+                    slot.ts,
+                    close,
+                    close + 1.0,
+                    close - 1.0,
+                    close,
+                    100.0,
+                ));
+            }
+        }
+        date = date.succ_opt().unwrap();
+    }
+    std::fs::create_dir_all(root.join("candle-store/krx/1m")).unwrap();
+    let csv: String = bars
+        .iter()
+        .map(|c| {
+            format!(
+                "{},{},{},{},{},{}\n",
+                c.ts, c.open, c.high, c.low, c.close, c.volume
+            )
+        })
+        .collect();
+    std::fs::write(root.join("candle-store/krx/1m/005930.csv"), csv).unwrap();
+    let queried_dates = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = axum::Router::new().route(
+        "/internal/candle-ingestion/history-cache/:symbol",
+        axum::routing::get({
+            let bars = bars.clone();
+            let queried_dates = queried_dates.clone();
+            move |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| {
+                let bars = bars.clone();
+                let queried_dates = queried_dates.clone();
+                async move {
+                    assert_eq!(q["period"], "1m");
+                    let date = NaiveDate::parse_from_str(&q["from"], "%Y%m%d").unwrap();
+                    queried_dates.lock().unwrap().push(date);
+                    let rows: Vec<_> =
+                        bars.iter()
+                            .rev()
+                            .filter_map(|c| {
+                                let local = chrono::DateTime::from_timestamp(c.ts, 0)
+                                    .unwrap()
+                                    .with_timezone(&chrono_tz::Asia::Seoul);
+                                let time = local.format("%H%M%S").to_string();
+                                (local.date_naive() == date && time <= q["time"]).then(||
+                        serde_json::json!({"stck_bsop_date":q["from"],"stck_cntg_hour":time,
+                            "stck_oprc":c.open,"stck_hgpr":c.high,"stck_lwpr":c.low,
+                            "stck_prpr":c.close,"cntg_vol":c.volume}))
+                            })
+                            .take(120)
+                            .collect();
+                    axum::Json(serde_json::json!({"rt_cd":"0","output2":rows}))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = crate::series_fetch::tests::n7f_test_state(&root, &url);
+    let baseline = bars.clone();
+    assert!(baseline.len() > crate::history_cache::MAX_BARS);
+    let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+        "id":"f3","name":"f3","strategy_name":"fixture","signal_timeframe":"1m"
+    }))
+    .unwrap();
+    let condition = crate::dsl::parse_condition("ema(200) > 100", crate::dsl::Logic::And).unwrap();
+    let runtime = ResolvedJobRuntime::Legacy {
+        risk: Default::default(), position_sizing: None,
+        entry: Some(condition.clone()),
+        trading: None,
+        exit: None,
+    };
+    let minimum = runtime_minimum(&runtime, &config).unwrap();
+    let response = fetch(&state, "005930", "self", "1m", "J", now, minimum, None)
+        .await
+        .unwrap();
+    entry_health(&response).unwrap();
+    let cached: Vec<_> = response.bars.iter().map(|b| b.candle).collect();
+    assert_eq!(cached.len(), crate::history_cache::MAX_BARS);
+    assert_eq!(cached, baseline[baseline.len() - cached.len()..]);
+    let cutoff_date = chrono::DateTime::from_timestamp(cached[0].ts, 0)
+        .unwrap()
+        .with_timezone(&chrono_tz::Asia::Seoul)
+        .date_naive();
+    assert_eq!(
+        queried_dates.lock().unwrap().iter().min(),
+        Some(&cutoff_date)
+    );
+    let ema = |input: &[Candle]| {
+        *crate::indicators::ema(&input.iter().map(|c| c.close).collect::<Vec<_>>(), 200)
+            .last()
+            .unwrap()
+    };
+    let full_value = ema(&baseline);
+    let cache_value = ema(&cached);
+    let relative_error = (full_value - cache_value).abs() / full_value.abs();
+    assert!(relative_error <= RELATIVE_TOLERANCE, "{relative_error:e}");
+    let evaluate = |input: &[Candle]| {
+        strategy::evaluate_staged("005930", input, Some(&condition), None, None, 0)
+    };
+    assert_eq!(
+        action_label(&evaluate(&baseline).action),
+        action_label(&evaluate(&cached).action)
+    );
+    assert_eq!(action_label(&evaluate(&cached).action), "BUY");
+    println!("F3 EMA200 full={} cache={} minimum={minimum} values={full_value:.12}/{cache_value:.12} relative_error={relative_error:e} tolerance={RELATIVE_TOLERANCE:e} signal=BUY cutoff={cutoff_date}", baseline.len(), cached.len());
+    server.abort();
+    let _ = server.await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn split_p3b_f3_strategy_above_capacity_blocks_entry_only() {
+    let _owner_test_guard = crate::history_cache::lock_owner_tests();
+    let now = Utc::now();
+    let root = std::env::temp_dir().join(format!(
+        "p3b-f3-limit-{}-{}",
+        std::process::id(),
+        now.timestamp_nanos_opt().unwrap()
+    ));
+    // No calendar or provider exists: the explicit requirement guard must run first.
+    let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:0");
+    let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+        "id":"f3","name":"f3","strategy_name":"fixture","signal_timeframe":"1m",
+        "protective_stop_price":95.0
+    }))
+    .unwrap();
+    let runtime = ResolvedJobRuntime::Legacy {
+        risk: Default::default(), position_sizing: None,
+        entry: Some(
+            crate::dsl::parse_condition(
+                &format!("ema({}) > 0", crate::history_cache::MAX_BARS),
+                crate::dsl::Logic::And,
+            )
+            .unwrap(),
+        ),
+        trading: None,
+        exit: None,
+    };
+    let minimum = runtime_minimum(&runtime, &config).unwrap();
+    assert!(
+        minimum > crate::history_cache::MAX_BARS,
+        "warmup must not be clamped"
+    );
+    let error = fetch(&state, "005930", "self", "1m", "J", now, minimum, None)
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("캐시 상한으로 예열 불가: 전략 요구 봉 수가 캐시 상한 초과"),
+        "{error}"
+    );
+    let buy = strategy::SignalResult {
+        code: "005930".into(),
+        name: "fixture".into(),
+        action: strategy::Action::Buy,
+        strength: 1.0,
+        reason: "fixture".into(),
+    };
+    let signal = crate::watch_bot::freshness::entry_signal(buy, &Err(error.clone()), true);
+    assert!(matches!(signal.action, strategy::Action::Hold));
+    assert_eq!(signal.reason, error);
+    let mut row: WatchBotStockRuntime = serde_json::from_value(
+        serde_json::json!({"code":"005930","strategy_qty":10,"strategy_avg_entry_price":100.0}),
+    )
+    .unwrap();
+    let quote = GatewayBatchPrice {
+        price: 90.0,
+        recv_ts: now.timestamp_millis(),
+        ..Default::default()
+    };
+    assert!(crate::watch_bot::freshness::observe_protection(
+        &mut row,
+        &config,
+        Some(&quote),
+        now,
+        &mut Vec::new(),
+        &mut std::collections::HashSet::new()
+    )
+    .is_some());
+    println!("F3 {error}; BUY=HOLD; fresh quote protective stop remains active");
+}
+
+#[tokio::test]
+async fn split_p3b_f4_b2_budget_rotation() {
+    let _owner_test_guard = crate::history_cache::lock_owner_tests();
+    use std::sync::atomic::AtomicUsize;
+    let now: chrono::DateTime<Utc> = "2026-10-02T01:00:00Z".parse().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "p3b-f4-rotation-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let today = now.with_timezone(&crate::util::kst_offset()).date_naive();
+    let mut entries = Vec::new();
+    for ago in (0..20).rev() {
+        let date = today - chrono::Duration::days(ago);
+        entries.push(if date.weekday().num_days_from_monday() < 5 {
+            crate::candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            crate::candle_expectations::tests::entry(
+                "kr",
+                "krx",
+                date,
+                crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        });
+    }
+    crate::wts_calendar::write_fixture(&root, entries);
+    let cycle_no = Arc::new(AtomicUsize::new(0));
+    let log = Arc::new(std::sync::Mutex::new(Vec::<(usize, String)>::new()));
+    let app = axum::Router::new().fallback({
+        let cycle_no = cycle_no.clone();
+        let log = log.clone();
+        move |request: axum::extract::Request| {
+            let cycle_no = cycle_no.clone();
+            let log = log.clone();
+            async move {
+                let value = if request.uri().path() == "/api/markets/realtime/prices" {
+                    serde_json::json!({"quotes":[
+                        {"code":"000660","price":100.0,"recv_ts":Utc::now().timestamp_millis()},
+                        {"code":"005930","price":100.0,"recv_ts":Utc::now().timestamp_millis()},
+                        {"code":"035420","price":100.0,"recv_ts":Utc::now().timestamp_millis()}]})
+                } else if request.uri().path().contains("/history-cache/") {
+                    let sym = request.uri().path().rsplit('/').next().unwrap().to_string();
+                    log.lock()
+                        .unwrap()
+                        .push((cycle_no.load(Ordering::SeqCst), sym));
+                    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+                    serde_json::json!({"rt_cd":"1"})
+                } else {
+                    serde_json::json!({})
+                };
+                axum::Json(value)
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &url));
+    let manager = state.watch_bot.clone();
+    let job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
+        "config":{"id":"s","name":"s","strategy_name":"fixture","strategy_kind":"graph",
+            "execution_provider":"ls","market_session":"J","dry_run":true,"allow_overnight":true,
+            "stocks":[{"code":"000660"},{"code":"005930"},{"code":"035420"}],
+            "builder_state":{"algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}}],
+                "edges":[{"source":"trigger","target":"buy"}]}}}},
+        "stocks":[{"code":"000660"},{"code":"005930"},{"code":"035420"}]
+    }))
+    .unwrap();
+    let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+    upsert_workspace_job(&mut workspace, job);
+    manager.inner.lock().await.workspaces.insert(
+        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
+        workspace,
+    );
+    let mut advanced_requests = 0;
+    tokio::time::pause();
+    for c in 0..3 {
+        cycle_no.store(c, Ordering::SeqCst);
+        let t = Utc::now().timestamp_millis();
+        let evaluation = TEST_CANDLE_NOW.scope(
+            now,
+            manager.evaluate_job_once(
+                state.clone(),
+                "fixture",
+                "prod",
+                WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+                "s",
+            ),
+        );
+        tokio::pin!(evaluation);
+        loop {
+            tokio::select! {
+                result = &mut evaluation => { result.unwrap(); break; }
+                _ = tokio::task::yield_now() => {
+                    let requests = log.lock().unwrap().len();
+                    if requests > advanced_requests {
+                        advanced_requests = requests;
+                        tokio::time::advance(std::time::Duration::from_millis(1601)).await;
+                    }
+                }
+            }
+        }
+        let snap = manager
+            .workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN)
+            .await;
+        let reasons: Vec<_> = snap.jobs[0]
+            .stocks
+            .iter()
+            .map(|r| format!("{}={:?}", r.code, r.last_signal_reason))
+            .collect();
+        eprintln!(
+            "F4 B2 rotation cycle={c} ms={} reasons={reasons:?}",
+            Utc::now().timestamp_millis() - t
+        );
+    }
+    eprintln!("F4 B2 rotation requests={:?}", log.lock().unwrap());
+    let seen = log.lock().unwrap().clone();
+    for symbol in ["000660", "005930", "035420"] {
+        assert!(
+            seen.iter().any(|(_, s)| s == symbol),
+            "never queried {symbol}: {seen:?}"
+        );
+    }
+    assert_eq!(seen.iter().find(|(c, _)| *c == 1).unwrap().1, "035420");
+    server.abort();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn split_p3b_f4_b3_convergence_table() {
+    const RELATIVE_TOLERANCE: f64 = 1e-6;
+    let root = std::env::temp_dir().join(format!("p3b-f4-convergence-{}", std::process::id()));
+    let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:0");
+    let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+        "id":"f4", "name":"f4", "strategy_name":"fixture", "signal_timeframe":"1m"
+    }))
+    .unwrap();
+    for expression in ["ema(500)", "ema(1000)", "rsi(200)", "rsi(500)", "obv()"] {
+        let runtime = ResolvedJobRuntime::Legacy {
+        risk: Default::default(), position_sizing: None,
+            entry: Some(
+                crate::dsl::parse_condition(&format!("{expression} > 0"), crate::dsl::Logic::And)
+                    .unwrap(),
+            ),
+            trading: None,
+            exit: None,
+        };
+        let error = match runtime_minimum(&runtime, &config) {
+            Ok(minimum) => fetch(
+                &state,
+                "005930",
+                "self",
+                "1m",
+                "J",
+                Utc::now(),
+                minimum,
+                None,
+            )
+            .await
+            .unwrap_err(),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains(if expression == "obv()" {
+                "캐시 상한으로 재현 불가"
+            } else {
+                "캐시 상한으로 예열 불가"
+            }),
+            "{error}"
+        );
+        let signal = strategy::SignalResult {
+            code: "005930".into(),
+            name: "fixture".into(),
+            action: strategy::Action::Buy,
+            strength: 1.0,
+            reason: "fixture".into(),
+        };
+        assert!(matches!(
+            crate::watch_bot::freshness::entry_signal(signal, &Err(error.clone()), true).action,
+            strategy::Action::Hold
+        ));
+        println!("F4 B3 {expression}: {error}; tolerance={RELATIVE_TOLERANCE:e}");
+        config.signal_timeframe = "1d".into();
+        assert!(runtime_minimum(&runtime, &config).unwrap() <= 1001);
+        config.signal_timeframe = "1m".into();
+    }
+    // Positive control: the existing EMA200 parity fixture remains below the cap.
+    assert!(minute_requirement("ema", &[200.0], 201).unwrap() <= crate::history_cache::MAX_BARS);
+}
+
+#[test]
+fn split_p3b2_sar_obv_stay_blocked_and_daily_periods_unchanged() {
+    let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+        "id":"p3b2", "name":"p3b2", "strategy_name":"fixture", "signal_timeframe":"1m"
+    }))
+    .unwrap();
+    for (expression, name) in [("sar(0.02,0.02,0.2) > 0", "sar"), ("obv() > 0", "obv")] {
+        let runtime = ResolvedJobRuntime::Legacy {
+        risk: Default::default(), position_sizing: None,
+            entry: Some(crate::dsl::parse_condition(expression, crate::dsl::Logic::And).unwrap()),
+            trading: None,
+            exit: None,
+        };
+        config.signal_timeframe = "1m".into();
+        let error = runtime_minimum(&runtime, &config).unwrap_err();
+        assert!(error.contains("캐시 상한으로 재현 불가") && error.contains(name));
+        let signal = strategy::SignalResult {
+            code: "005930".into(),
+            name: "fixture".into(),
+            action: strategy::Action::Buy,
+            strength: 1.0,
+            reason: "fixture".into(),
+        };
+        assert!(matches!(
+            super::super::freshness::entry_signal(signal, &Err(error.clone()), true).action,
+            strategy::Action::Hold
+        ));
+        for timeframe in ["1d", "1w", "1mo"] {
+            config.signal_timeframe = timeframe.into();
+            assert_eq!(
+                runtime_minimum(&runtime, &config).unwrap(),
+                if name == "sar" { 3 } else { 2 }
+            );
+        }
+        println!("SPLIT-P3B2 blocked {name}: {error}; D/W/M unchanged");
+    }
+}
+
+// Four requested cases, using the pre-split full-input DSL/evaluator as oracle.
+// The cache is exactly the newest MAX_BARS suffix, never a shortened toy window.
+fn p3b2_checkpoint_case(pivot: bool, checkpoint_inside: bool) {
+    let n = crate::history_cache::MAX_BARS + 20;
+    let checkpoint = if checkpoint_inside { n - 4 } else { 2 };
+    let mut full: Vec<_> = (0..n)
+        .map(|i| {
+            let close = 100.0 + i as f64;
+            Candle::new(
+                1_791_072_000 + i as i64 * 60,
+                close,
+                close + 1.0,
+                close - 1.0,
+                close,
+                100.0,
+            )
+        })
+        .collect();
+    // A high pivot (2 left / 2 right) and a close reset; all subsequent moves rise.
+    full[checkpoint].high = 10000.0;
+    full[checkpoint].close = 50.0;
+    full[checkpoint].low = 49.0;
+    let cached = &full[n - crate::history_cache::MAX_BARS..];
+    let expression = if pivot {
+        "pivot_high(2,2) > 0"
+    } else {
+        "consecutive_up() > 0"
+    };
+    let condition = crate::dsl::parse_condition(expression, crate::dsl::Logic::And).unwrap();
+    let runtime = ResolvedJobRuntime::Legacy {
+        risk: Default::default(), position_sizing: None,
+        entry: Some(condition.clone()),
+        trading: None,
+        exit: None,
+    };
+    let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+        "id":"p3b2", "name":"p3b2", "strategy_name":"fixture", "signal_timeframe":"1m"
+    }))
+    .unwrap();
+    assert!(runtime_minimum(&runtime, &config).unwrap() <= cached.len());
+    let operand = &condition.exprs[0].left;
+    let full_value = *crate::dsl::resolve_series(operand, &full).last().unwrap();
+    let cached_value = *crate::dsl::resolve_series(operand, cached).last().unwrap();
+    let health = legacy_input_health(&runtime, "1m", cached);
+    let full_signal = strategy::evaluate_staged("005930", &full, Some(&condition), None, None, 0);
+    assert!(matches!(full_signal.action, strategy::Action::Buy));
+    if checkpoint_inside {
+        health.as_ref().unwrap();
+        assert_eq!(full_value, cached_value);
+        let signal = strategy::evaluate_staged("005930", cached, Some(&condition), None, None, 0);
+        assert!(matches!(
+            super::super::freshness::entry_signal(signal, &health, true).action,
+            strategy::Action::Buy
+        ));
+    } else {
+        assert!(health
+            .as_ref()
+            .unwrap_err()
+            .contains("캐시 상한으로 재현 불가"));
+        assert!(cached_value.is_nan() || full_value != cached_value);
+        assert!(matches!(
+            super::super::freshness::entry_signal(full_signal, &health, true).action,
+            strategy::Action::Hold
+        ));
+    }
+    // The graph path resolves the same indicator, including a historical read
+    // at the first proven point (previous bar for pivot, two bars for the run).
+    let offset = if pivot { 1 } else { 2 };
+    let id = if pivot { "pivot" } else { "consecutive" };
+    // P6 rejects ignored output names; consecutive selects direction via params
+    // (default up) and exposes value. Keep the same checkpoint/cache assertions.
+    let output = if pivot { "high" } else { "value" };
+    let data = serde_json::json!({"indicator_id":id,"output":output,"alias":"checkpoint",
+        "params":{"left_bars":2,"right_bars":2}})
+    .as_object()
+    .unwrap()
+    .clone();
+    let condition_data = serde_json::json!({"candle_reference":"closed_offset","candle_offset_bars":offset,
+        "left_type":"indicator","left_indicator_alias":"checkpoint","operator":"greater_than","right_type":"value","right_value":0})
+        .as_object().unwrap().clone();
+    let plan = model::RuntimeGraphPlan {
+        entrypoints: vec![],
+        params: Default::default(),
+        state_defaults: Default::default(),
+        risk: Default::default(),
+        position_sizing: None,
+        nodes: [
+            (
+                "i".into(),
+                model::RuntimeGraphNode {
+                    id: "i".into(),
+                    kind: "indicator".into(),
+                    title: "i".into(),
+                    data,
+                },
+            ),
+            (
+                "c".into(),
+                model::RuntimeGraphNode {
+                    id: "c".into(),
+                    kind: "condition".into(),
+                    title: "c".into(),
+                    data: condition_data,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        incoming: Default::default(),
+        outgoing: Default::default(),
+    };
+    let resolved = resolved_node_indicator(&plan.nodes["i"], &plan).unwrap();
+    assert!(needs_checkpoint(&resolved.name));
+    let graph_health = graph_input_health(
+        &plan,
+        "1m",
+        &model::RuntimeSeriesRef::new("self", "1m"),
+        cached,
+        cached,
+    );
+    assert_eq!(graph_health.is_ok(), checkpoint_inside, "{graph_health:?}");
+    println!("SPLIT-P3B2 {expression}: full={} cache={} checkpoint_inside={checkpoint_inside} values={full_value}/{cached_value} legacy={health:?} graph_offset={offset} graph={graph_health:?}", full.len(), cached.len());
+}
+
+#[test]
+fn split_p3b2_consecutive_reset_inside_allows_same_value_and_buy() {
+    p3b2_checkpoint_case(false, true);
+}
+
+#[test]
+fn split_p3b2_consecutive_unbroken_cache_blocks() {
+    p3b2_checkpoint_case(false, false);
+}
+
+#[test]
+fn split_p3b2_confirmed_pivot_inside_allows_same_value_and_buy() {
+    p3b2_checkpoint_case(true, true);
+}
+
+#[test]
+fn split_p3b2_last_pivot_outside_cache_blocks() {
+    p3b2_checkpoint_case(true, false);
+}
+
+#[test]
+fn spl_s7c_f1_auxiliary_closed_offset_requires_earlier_checkpoint() {
+    let aux: Vec<_> = [(0, 1.0), (900, 2.0), (1800, 3.0), (2700, 2.0)]
+        .into_iter()
+        .map(|(ts, close)| Candle::new(ts, close, close, close, close, 1.0))
+        .collect();
+    let base: Vec<_> = [3600, 3900, 4200]
+        .into_iter()
+        .map(|ts| Candle::new(ts, 1.0, 1.0, 1.0, 1.0, 1.0))
+        .collect();
+    let plan = model::RuntimeGraphPlan {
+        entrypoints: vec![],
+        params: Default::default(),
+        state_defaults: Default::default(),
+        risk: Default::default(),
+        position_sizing: None,
+        nodes: [
+            ("i", "indicator", serde_json::json!({
+                "indicator_id":"consecutive", "output":"value", "alias":"checkpoint",
+                "series_target":"self", "series_timeframe":"15m"
+            })),
+            ("c", "condition", serde_json::json!({
+                "series_target":"self", "series_timeframe":"15m",
+                "candle_reference":"closed_offset", "candle_offset_bars":1,
+                "left_type":"indicator", "left_indicator_alias":"checkpoint",
+                "operator":"greater_than", "right_type":"value", "right_value":0
+            })),
+        ]
+        .into_iter()
+        .map(|(id, kind, data)| (id.into(), model::RuntimeGraphNode {
+            id: id.into(), kind: kind.into(), title: id.into(),
+            data: data.as_object().unwrap().clone(),
+        }))
+        .collect(),
+        incoming: Default::default(),
+        outgoing: Default::default(),
+    };
+    // Offset 1 reads auxiliary index 2; the only reset is later, at index 3.
+    let health = graph_input_health(
+        &plan, "5m", &model::RuntimeSeriesRef::new("self", "15m"), &base, &aux,
+    );
+    assert!(health.is_err(), "later reset must not certify index 2: {health:?}");
+}

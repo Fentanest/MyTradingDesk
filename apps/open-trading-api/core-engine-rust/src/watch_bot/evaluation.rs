@@ -1,0 +1,4330 @@
+//! Watch-bot evaluation orchestration.
+//! N18 blocks domestic order candidates before OCO cleanup or intent creation.
+//! Borrowing a supervisor grant or removing an existing stop for a blocked
+//! replacement was rejected; standalone normal cancellation remains available.
+//! N9-13 uses exclusive nested spans; symbol loops accumulate into fixed stage
+//! totals. Overlapping stopwatches were rejected because their sum overcounts.
+//!
+//! SPLIT-P3B: all historical inputs use core history_cache health. Realtime
+//! feed validation and quote-only protection remain independent of cache failure.
+//! W-A1 ④-c keeps receipt failure gating entry-scoped and delegates primary and
+//! auxiliary slot selection to the graph interpreter after cursor, visibility
+//! and timestamp alignment have selected the inputs actually read.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use super::cycle_metrics::{enter, Stage};
+use super::helpers::{should_skip_duplicate_signal, signal_dedup_key};
+use super::*;
+use crate::graph_runtime::{
+    interpreter::{
+        evaluate_graph_plan_for_event_with_session_context,
+        evaluate_graph_plan_with_session_context,
+    },
+    state::{apply_graph_state_updates, seed_graph_state_defaults},
+};
+use crate::strategy::Action;
+
+/// Shared production/harness protection pass. The harness substitutes only
+/// the history response; this call still performs the real cursor advancement.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn advance_protection(
+    state: &EngineState, job: &WatchBotPersistedJob, row: &mut WatchBotStockRuntime,
+    config: &crate::graph_runtime::protection::ProtectConfig, money: WatchBotMoney,
+    session: &str, through: chrono::DateTime<Utc>, protection_only: bool, fill_deferred: bool,
+) -> Option<bool> {
+    if protection_only || fill_deferred { return None; }
+    super::protect_ledger::advance(state, &job.config, row, config, money, session, through).await.0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn protection_order_decision(
+    row: &WatchBotStockRuntime, fills: &[WatchBotFill], base: OrderDecision,
+    reason: &str, config: &crate::graph_runtime::protection::ProtectConfig,
+    bull: Option<bool>, holding: u64, fresh: bool, force_exit_due: bool,
+    protective_reason: Option<&str>, long_horizon_exit: Option<String>,
+) -> OrderDecision {
+    let base = super::protect_ledger::sell_decision(base, reason, config, bull, holding);
+    if (force_exit_due || protective_reason.is_some()) && holding > 0 && fresh {
+        let (signal_label, note) = if let Some(reason) = protective_reason {
+            ("PROTECTIVE_SELL", format!("{reason}로 보유 수량을 정리합니다."))
+        } else {
+            ("FORCE_SELL", "강제 청산 시각 도달로 보유 수량을 우선 정리합니다.".to_string())
+        };
+        OrderDecision::Ready { side: Side::Sell, quantity: holding, signal_label, note: Some(note) }
+    } else if row.protect.latched {
+        super::protect_ledger::latch_decision(row, fills, fresh)
+    } else if let Some(reason) = long_horizon_exit.filter(|_| holding > 0) {
+        OrderDecision::Ready { side: Side::Sell, quantity: holding, signal_label: "LONG_HORIZON_SELL", note: Some(reason) }
+    } else { base }
+}
+
+pub(super) fn protection_order_gate(
+    decision: OrderDecision, job: &WatchBotPersistedJob, row: &WatchBotStockRuntime,
+    limit: Option<u64>, date: &str,
+) -> OrderDecision {
+    match decision {
+        OrderDecision::Ready { signal_label, .. } if !job.config.dry_run && super::protect_ledger::mismatch(job, &row.code).is_some() => OrderDecision::Blocked {
+            signal_label, message: super::protect_ledger::mismatch(job, &row.code).unwrap_or_default(),
+        },
+        OrderDecision::Ready { side: Side::Buy, signal_label, .. } if super::protect_ledger::buy_block(row, job.runtime.buy_halt.as_ref(), limit, date).is_some() => OrderDecision::Blocked {
+            signal_label, message: super::protect_ledger::buy_block(row, job.runtime.buy_halt.as_ref(), limit, date).unwrap_or_default(),
+        },
+        other => other,
+    }
+}
+
+/// The production submission path and harness share this gate AND intent
+/// creation boundary. A failed/unknown cancellation cannot create an intent.
+pub(super) fn protected_live_intent(
+    row: &mut WatchBotStockRuntime,
+    cancellation: Option<super::protect_ledger::StopCancelResult>,
+    create: impl FnOnce(&WatchBotStockRuntime) -> super::ledger::StrategyFillOutcome,
+) -> Option<super::ledger::StrategyFillOutcome> {
+    if let Some(cancellation) = cancellation {
+        if !super::protect_ledger::accept_stop_cancel(row, cancellation) { return None; }
+    }
+    Some(create(row))
+}
+
+fn entry_receipt_store_failure(
+    plan: &crate::graph_runtime::model::RuntimeGraphPlan,
+    series: &crate::series_fetch::CheckedCandleBatchSeries,
+    base_timeframe: &str,
+    candles: &[crate::candle::Candle],
+) -> bool {
+    let wanted = crate::graph_runtime::model::RuntimeSeriesRef {
+        target: "self".into(),
+        timeframe: crate::series_fetch::normalize_signal_timeframe(base_timeframe),
+    };
+    crate::series_fetch::entry_receipt_store_failure_for_series(
+        plan,
+        base_timeframe,
+        &wanted,
+        candles,
+        candles,
+        series,
+    )
+    .unwrap_or(false)
+}
+
+fn apply_sell_quantity_ceiling(
+    decision: OrderDecision,
+    dry_run: bool,
+    decision_holding_qty: u64,
+    broker_holding: Option<&GatewayHolding>,
+) -> OrderDecision {
+    match decision {
+        OrderDecision::Ready {
+            side: Side::Sell,
+            quantity,
+            signal_label,
+            note,
+        } => {
+            let owned_ceiling = quantity.min(decision_holding_qty);
+            // A dry-run has no broker account by design. Its virtual job ledger
+            // is the complete ownership boundary, so treating the intentionally
+            // absent holdings response as a zero broker ceiling blocks every
+            // simulated exit. Live still requires an exact broker row and keeps
+            // min(job-owned, broker-available) as a reduction-only ceiling.
+            let capped = if dry_run {
+                owned_ceiling
+            } else {
+                let Some(holding) = broker_holding else {
+                    return OrderDecision::Blocked {
+                        signal_label,
+                        message: "브로커 계좌에서 해당 종목 보유 정보를 확인하지 못해 SELL을 차단했습니다."
+                            .to_string(),
+                    };
+                };
+                ownership::sell_quantity_ceiling(
+                    owned_ceiling,
+                    holding.available_quantity.unwrap_or(holding.quantity),
+                )
+            };
+            if capped == 0 {
+                OrderDecision::Blocked {
+                    signal_label,
+                    message: if dry_run {
+                        "작업 소유 수량이 0이어서 dry-run SELL을 차단했습니다.".to_string()
+                    } else {
+                        "작업 소유 수량 또는 브로커 매도가능 수량이 0이어서 SELL을 차단했습니다."
+                            .to_string()
+                    },
+                }
+            } else {
+                let cap_note = (capped < quantity).then(|| {
+                    if dry_run {
+                        format!("작업 소유 상한으로 {}주에서 {}주로 축소", quantity, capped)
+                    } else {
+                        format!(
+                            "작업 소유/브로커 매도가능 상한으로 {}주에서 {}주로 축소",
+                            quantity, capped
+                        )
+                    }
+                });
+                OrderDecision::Ready {
+                    side: Side::Sell,
+                    quantity: capped,
+                    signal_label,
+                    note: match (note, cap_note) {
+                        (Some(existing), Some(extra)) => Some(format!("{existing} / {extra}")),
+                        (Some(existing), None) => Some(existing),
+                        (None, Some(extra)) => Some(extra),
+                        (None, None) => None,
+                    },
+                }
+            }
+        }
+        other => other,
+    }
+}
+
+impl WatchBotManager {
+    pub(super) async fn evaluate_job_once(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+    ) -> Result<(), String> {
+        self.refresh_workspace_ownership_diagnostics(&state, user_id, mode, workspace_kind)
+            .await?;
+        self.evaluate_job_once_internal(state, user_id, mode, workspace_kind, job_id, None)
+            .await
+    }
+
+    pub(super) async fn evaluate_job_event_once(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        runtime_event: &WatchBotRuntimeEventRecord,
+    ) -> Result<(), String> {
+        self.evaluate_job_once_internal(
+            state,
+            user_id,
+            mode,
+            workspace_kind,
+            job_id,
+            Some(runtime_event),
+        )
+        .await
+    }
+
+    async fn evaluate_job_once_internal(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        runtime_event: Option<&WatchBotRuntimeEventRecord>,
+    ) -> Result<(), String> {
+        self.measure_attempt(
+            runtime_key(user_id, mode, workspace_kind, job_id),
+            runtime_event
+                .map(|event| super::cycle_metrics::Trigger::event(&event.event.kind))
+                .unwrap_or(super::cycle_metrics::Trigger::Manual),
+            Box::pin(self.evaluate_job_once_measured(
+                state,
+                user_id,
+                mode,
+                workspace_kind,
+                job_id,
+                runtime_event,
+            )),
+        )
+        .await
+    }
+
+    async fn evaluate_job_once_measured(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        runtime_event: Option<&WatchBotRuntimeEventRecord>,
+    ) -> Result<(), String> {
+        let _workspace_stage = enter(Stage::WorkspaceUniverse);
+        let workspace = self.workspace_snapshot(user_id, mode, workspace_kind).await;
+        let kill_switch = workspace.kill_switch;
+        let workspace_settings = workspace.settings.clone();
+        let mut snapshot = workspace
+            .jobs
+            .into_iter()
+            .find(|job| job.config.id == job_id)
+            .ok_or_else(|| format!("job not found: {job_id}"))?;
+        super::cycle_metrics::context(&snapshot.config);
+        let mut expected_revision = snapshot.runtime.state_revision;
+        let authored_money = resolve_job_money(&snapshot.config.stocks)?;
+        super::ownership::ensure_job_ownership(&mut snapshot, &state.data_root, authored_money);
+        let mut orphan_recovered_codes = HashSet::<String>::new();
+
+        // A durable position/pending intent stays in every runtime membership
+        // surface. Keep the authored list separately so this effective-only
+        // reinjection never silently rewrites the operator's configuration.
+        {
+            let effective = super::ownership::effective_stocks_with_protected(&snapshot);
+            let authored_codes = snapshot
+                .config
+                .stocks
+                .iter()
+                .map(|stock| stock.code.trim().to_ascii_uppercase())
+                .collect::<HashSet<_>>();
+            for (code, position) in &mut snapshot.ownership.positions {
+                if position.diagnostic.kind == "ownership_orphan_recovered"
+                    && authored_codes.contains(&code.trim().to_ascii_uppercase())
+                {
+                    position.diagnostic.kind.clear();
+                    position.diagnostic.severity.clear();
+                    position.diagnostic.message.clear();
+                    position.diagnostic.revision = position.diagnostic.revision.saturating_add(1);
+                    position.diagnostic.updated_at = Some(now_rfc3339());
+                }
+            }
+            if effective.len() != snapshot.config.stocks.len() {
+                orphan_recovered_codes.extend(
+                    effective
+                        .iter()
+                        .map(|stock| stock.code.trim().to_ascii_uppercase())
+                        .filter(|code| !authored_codes.contains(code)),
+                );
+                snapshot.authored_stocks = Some(snapshot.config.stocks.clone());
+                let recovered = effective.len().saturating_sub(snapshot.config.stocks.len());
+                snapshot.config.stocks = effective;
+                let mut transitioned = false;
+                for code in &orphan_recovered_codes {
+                    if let Some(position) = snapshot.ownership.positions.get_mut(code) {
+                        if position.diagnostic.kind != "ownership_orphan_recovered" {
+                            position.diagnostic.revision =
+                                position.diagnostic.revision.saturating_add(1);
+                            position.diagnostic.updated_at = Some(now_rfc3339());
+                            transitioned = true;
+                        }
+                        position.diagnostic.kind = "ownership_orphan_recovered".to_string();
+                        position.diagnostic.severity = "warning".to_string();
+                        position.diagnostic.message = "명시 감시 목록 밖의 작업 소유 포지션을 유효 평가·구독 대상에 복구했습니다. 기존 SELL 보호만 유지하고 신규 BUY에는 쓰지 않습니다.".to_string();
+                    }
+                }
+                if transitioned {
+                    push_event(
+                        &mut snapshot.events,
+                        new_event(
+                            "ownership_orphan_recovered",
+                            "warning",
+                            None,
+                            None,
+                            format!(
+                                "명시 종목 목록 밖의 소유/미결 종목 {recovered}개를 이번 실행의 유효 대상에 복구했습니다."
+                            ),
+                            snapshot.config.dry_run,
+                            None,
+                        ),
+                    );
+                }
+            }
+        }
+
+        let money = resolve_job_money(&snapshot.config.stocks)?;
+        let session_definition = super::market::validate_config_market_session(&snapshot.config)?;
+        if let Some(record) = runtime_event {
+            super::event_runtime::validate_runtime_event(&record.event)?;
+            if snapshot.config.dry_run {
+                return Err(format!(
+                    "dry-run은 실제 {} 사건을 평가하지 않습니다",
+                    record.event.kind
+                ));
+            }
+            if matches!(record.event.kind.as_str(), "order_fill" | "position_closed") {
+                if !record
+                    .event
+                    .provider
+                    .eq_ignore_ascii_case(&snapshot.config.execution_provider)
+                {
+                    return Err(format!(
+                        "사건 provider({})가 잡 execution_provider({})와 다릅니다",
+                        record.event.provider, snapshot.config.execution_provider
+                    ));
+                }
+                if !record.event.profile.trim().is_empty()
+                    && !record
+                        .event
+                        .profile
+                        .eq_ignore_ascii_case(&snapshot.config.execution_profile)
+                {
+                    return Err(format!(
+                        "사건 profile({})이 잡 execution_profile({})과 다릅니다",
+                        record.event.profile, snapshot.config.execution_profile
+                    ));
+                }
+            }
+            let expected_market = if money.is_us() { "us" } else { "kr" };
+            if record.event.market != expected_market {
+                return Err(format!(
+                    "사건 market({})이 잡 시장({expected_market})과 다릅니다",
+                    record.event.market
+                ));
+            }
+            if record.event.kind == "quote_tick" {
+                let selected = snapshot
+                    .config
+                    .market_session
+                    .as_deref()
+                    .ok_or_else(|| "quote_tick 잡에 market_session이 없습니다".to_string())?;
+                if record.event.session.as_deref() != Some(selected) {
+                    return Err(format!(
+                        "quote_tick session({})이 잡 market_session({selected})과 다릅니다",
+                        record.event.session.as_deref().unwrap_or_default()
+                    ));
+                }
+            }
+            if !snapshot
+                .config
+                .stocks
+                .iter()
+                .any(|stock| stock.code.eq_ignore_ascii_case(&record.event.symbol))
+            {
+                return Err(format!(
+                    "사건 symbol({})이 잡 대상 종목에 없습니다",
+                    record.event.symbol
+                ));
+            }
+        }
+        if !super::persisted_money_matches(&snapshot.currency, snapshot.money_scale, money) {
+            if !snapshot.fills.is_empty() {
+                return Err(
+                    "기존 체결 원장의 통화와 현재 종목 시장이 달라 잡을 실행할 수 없습니다. 시장별로 새 잡을 만들어 주세요."
+                        .to_string(),
+                );
+            }
+            // Legacy US jobs were fail-closed before any fill but may have a
+            // KRW-seeded empty performance snapshot. Re-seed in the correct
+            // ledger domain instead of multiplying an ambiguous old snapshot.
+            snapshot.currency = money.currency.to_string();
+            snapshot.money_scale = money.scale;
+            snapshot.account = WatchBotAccountSnapshot::default();
+            snapshot.performance = WatchBotPerformanceSummary::default();
+            snapshot.equity_curve.clear();
+            snapshot.symbol_curves.clear();
+        } else {
+            // Metadata-only migration for legacy domestic jobs. Their scale-1
+            // fill ledger already has KRW meaning and must not be re-seeded.
+            snapshot.currency = money.currency.to_string();
+            snapshot.money_scale = money.scale;
+        }
+
+        let execution_provider = snapshot.config.execution_provider.clone();
+        let execution_profile = snapshot.config.execution_profile.clone();
+        // 모의 프로필은 제거됐다 — 어떤 프로필이 와도 실전 모드다.
+        let execution_mode_enum = Mode::Prod;
+        let execution_account =
+            super::fill_runtime::live_execution_account_scope(&state, &execution_provider);
+        // Scope diagnostics are persisted only by the workspace reducer. This
+        // evaluation clone reads the same predicate solely to fail closed.
+        let scope_block_reason = super::ownership::execution_scope_block_reason(
+            &snapshot,
+            money.currency,
+            &execution_provider,
+            &execution_profile,
+            &execution_account,
+        );
+        if let Some(record) = runtime_event
+            .filter(|record| matches!(record.event.kind.as_str(), "order_fill" | "position_closed"))
+        {
+            if !record.event.account.trim().is_empty()
+                && !execution_account.trim().is_empty()
+                && normalize_account_scope(&record.event.account)
+                    != normalize_account_scope(&execution_account)
+            {
+                return Err(format!(
+                    "사건 account({})가 잡 execution account({execution_account})와 다릅니다",
+                    record.event.account
+                ));
+            }
+        }
+        // N18: blocked candidates do not acquire order credentials. Existing
+        // timeout/orphan cancellations acquire credentials on their own paths.
+        let mut kis_creds = None;
+        // B2 브래킷(opt-in, 기본 OFF): 브로커 잔류 스톱은 KIS 실주문에서만. 함수 스코프로
+        // 미리 캡처해 per-stock 루프 안에서 config를 재차용하지 않는다(차용 충돌 회피).
+        let broker_stop_use = snapshot.config.use_broker_stop;
+        let broker_stop_price = snapshot
+            .config
+            .protective_stop_price
+            .filter(|v| v.is_finite() && *v > 0.0);
+        // B2 잔류 스톱은 KIS(코어 직결 CNDT_PRIC)·키움(게이트웨이 trde_tp=28+cond_uv)만.
+        // LS·토스는 오픈API 미지원이라 D2 소프트스톱이 보호. dry-run은 발주 안 함.
+        let broker_stop_eligible = broker_stop_use
+            && !money.is_us()
+            && (execution_provider == "kis" || execution_provider == "kiwoom")
+            && !snapshot.config.dry_run;
+        let kis_account: Option<(String, String)> = if execution_provider == "kis" && !money.is_us()
+        {
+            state
+                .auth
+                .as_ref()
+                .map(|a| a.config().account_for(execution_mode_enum))
+        } else {
+            None
+        };
+        let strategy_runtime = resolve_job_runtime(&state, &snapshot.config)?;
+        let (protect_config, daily_buy_limit) = super::protect_ledger::settings(&strategy_runtime);
+        if runtime_event.is_some() && !matches!(&strategy_runtime, ResolvedJobRuntime::Graph(_)) {
+            return Err(
+                "실시간 사건 트리거는 graph.entrypoints[] 전략에서만 실행할 수 있습니다"
+                    .to_string(),
+            );
+        }
+        if snapshot.config.dry_run {
+            if let ResolvedJobRuntime::Graph(plan) = &strategy_runtime {
+                let live_only = crate::graph_runtime::model::live_only_entry_triggers(plan);
+                if !live_only.is_empty() {
+                    return Err(
+                        crate::graph_runtime::model::LIVE_ONLY_SIMULATION_BLOCK_REASON.to_string(),
+                    );
+                }
+            }
+        }
+        let has_fill_entrypoint = protect_config.enabled() || matches!(&strategy_runtime, ResolvedJobRuntime::Graph(plan)
+        if plan.entrypoints.iter().any(|entrypoint| {
+            matches!(entrypoint.trigger.as_str(), "order_fill" | "position_closed")
+        }));
+        let has_session_boundary_entrypoint = matches!(&strategy_runtime, ResolvedJobRuntime::Graph(plan)
+        if plan.entrypoints.iter().any(|entrypoint| {
+            matches!(entrypoint.trigger.as_str(), "session_open" | "session_close")
+        }));
+        // 테마 E §1.5 Layer1: only pay the per-symbol fundamentals fetch when this
+        // job's graph actually screens on `fund.*` sources.
+        let wants_fundamentals = snapshot
+            .config
+            .risk_policy
+            .long_term_fundamental_metric
+            .is_some()
+            || match &strategy_runtime {
+                ResolvedJobRuntime::Graph(plan) => graph_plan_uses_fundamentals(plan),
+                ResolvedJobRuntime::Legacy { .. } => false,
+            };
+        let quote_tick = runtime_event
+            .filter(|record| record.event.kind == "quote_tick")
+            .map(|record| super::quote_runtime::quote_tick_from_event(&record.event))
+            .transpose()?;
+        drop(_workspace_stage);
+        let _quotes_stage = enter(Stage::QuotesPrefilter);
+        let batch_prices = fetch_gateway_batch_prices(
+            &state.http,
+            &state.gateway_internal_url,
+            user_id,
+            "prod",
+            &snapshot.config.stocks,
+        )
+        .await
+        .unwrap_or_default();
+        let mut price_map: HashMap<String, GatewayBatchPrice> = batch_prices
+            .into_iter()
+            .map(|quote| (quote.stock_code.to_uppercase(), quote))
+            .collect();
+        if let Some(record) = runtime_event.filter(|record| record.event.kind == "quote_tick") {
+            let quote = super::quote_runtime::quote_gateway_price(&record.event)?;
+            price_map.insert(quote.stock_code.to_ascii_uppercase(), quote);
+        }
+        let entry_halts = if snapshot.config.dry_run || money.is_us() {
+            Ok(GatewayEntryHaltSnapshot::default())
+        } else {
+            fetch_gateway_entry_halts(
+                &state.http,
+                &state.gateway_internal_url,
+                user_id,
+                "prod",
+                &session_definition.axis,
+            )
+            .await
+        };
+        super::cycle_metrics::context(&snapshot.config);
+        drop(_quotes_stage);
+        let _account_stage = enter(Stage::AccountReconcile);
+        let (history_start_date, history_end_date) = if money.is_us() {
+            let trading_date = crate::us_session::at(Utc::now().timestamp()).trading_date;
+            let end = chrono::NaiveDate::parse_from_str(&trading_date, "%Y-%m-%d")
+                .unwrap_or_else(|_| Utc::now().date_naive());
+            (
+                (end - chrono::Duration::days(7))
+                    .format("%Y%m%d")
+                    .to_string(),
+                end.format("%Y%m%d").to_string(),
+            )
+        } else {
+            (
+                watch_bot_history_start_date(&snapshot.config),
+                crate::util::today_kst_date().format("%Y%m%d").to_string(),
+            )
+        };
+        let (holdings_map, balance_summary, _pending_map, order_history) = if snapshot.config.dry_run
+        {
+            (
+                HashMap::<String, GatewayHolding>::new(),
+                GatewayBalanceSummary::default(),
+                HashMap::<String, u64>::new(),
+                Vec::<GatewayOrderHistoryOrder>::new(),
+            )
+        } else {
+            let (holdings, balance_summary, pending, order_history) = if money.is_us() {
+                fetch_gateway_overseas_account(
+                    &state.http,
+                    &state.gateway_internal_url,
+                    user_id,
+                    &execution_profile,
+                    &execution_provider,
+                    &execution_profile,
+                    &snapshot.config.stocks,
+                    &price_map,
+                    &history_start_date,
+                    &history_end_date,
+                    money,
+                )
+                .await?
+            } else {
+                let holdings = fetch_gateway_holdings(
+                    &state.http,
+                    &state.gateway_internal_url,
+                    user_id,
+                    &execution_profile,
+                    &execution_provider,
+                    &execution_profile,
+                )
+                .await?;
+                let balance_summary = fetch_gateway_balance_summary(
+                    &state.http,
+                    &state.gateway_internal_url,
+                    user_id,
+                    &execution_profile,
+                    &execution_provider,
+                    &execution_profile,
+                )
+                .await?;
+                let pending = fetch_gateway_pending(
+                    &state.http,
+                    &state.gateway_internal_url,
+                    user_id,
+                    &execution_profile,
+                    &execution_provider,
+                    &execution_profile,
+                )
+                .await?;
+                let order_history = fetch_gateway_order_history(
+                    &state.http,
+                    &state.gateway_internal_url,
+                    user_id,
+                    &execution_profile,
+                    &execution_provider,
+                    &execution_profile,
+                    &history_start_date,
+                    &history_end_date,
+                )
+                .await?;
+                (holdings, balance_summary, pending, order_history)
+            };
+            let holdings_map: HashMap<String, GatewayHolding> = holdings
+                .into_iter()
+                .map(|holding| (holding.stock_code.to_uppercase(), holding))
+                .collect();
+            let pending_map: HashMap<String, u64> =
+                pending.into_iter().fold(HashMap::new(), |mut acc, order| {
+                    let key = order.stock_code.to_uppercase();
+                    let entry = acc.entry(key).or_insert(0);
+                    *entry += order.unfilled_qty;
+                    acc
+                });
+            (holdings_map, balance_summary, pending_map, order_history)
+        };
+
+        // A0 only proposes facts. The manager owner lock rechecks the complete
+        // job revision and fsyncs accepted anchors before this cycle can consume
+        // them. An index input stays explicitly unavailable until its separate
+        // anchor policy is selected.
+        let mut observation_facts = if snapshot.runtime.observation_context.is_some() {
+            super::observation_inputs::acquire(&state, &snapshot, user_id, mode).await
+        } else {
+            HashMap::new()
+        };
+        if !observation_facts.is_empty() {
+            if let Some((revision, published)) = self
+                .accept_observation_facts(
+                    super::cycle::ObservationScope {
+                        data_root: &state.data_root,
+                        user_id,
+                        mode,
+                        workspace_kind,
+                        job_id,
+                    },
+                    expected_revision,
+                    &mut observation_facts,
+                )
+                .await?
+            {
+                expected_revision = revision;
+                snapshot.runtime.state_revision = revision;
+                snapshot.runtime.observation_context = published.runtime.observation_context;
+                snapshot.runtime.observation_anchors = published.runtime.observation_anchors;
+                snapshot.runtime.observation_sources = published.runtime.observation_sources;
+            }
+        }
+
+        let mut updated = snapshot.clone();
+        updated.runtime.max_daily_buys_per_symbol = daily_buy_limit;
+        updated.runtime.total_cycles += 1;
+        updated.runtime.last_run_at = Some(now_rfc3339());
+        updated.runtime.last_error = None;
+        updated.runtime.status = if kill_switch {
+            "paused".to_string()
+        } else {
+            "running".to_string()
+        };
+        updated.runtime.recovery_note = None;
+        set_runtime_checkpoint(
+            &mut updated.runtime,
+            if kill_switch {
+                "cycle_kill_switch"
+            } else {
+                "cycle_evaluating"
+            },
+            if kill_switch {
+                "킬 스위치가 켜져 있어 시그널만 평가합니다."
+            } else {
+                "시그널 평가와 주문 판단을 진행 중입니다."
+            },
+        );
+
+        let mut execution_settings =
+            resolved_job_execution_settings(&updated.config, &workspace_settings);
+        execution_settings.paper_starting_cash = money
+            .config_amount_to_ledger(execution_settings.paper_starting_cash)
+            .max(1);
+        seed_job_performance(
+            execution_settings.paper_starting_cash,
+            &mut updated.performance,
+            actual_account_total_equity(&balance_summary),
+        );
+        let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
+        let fills_before = updated.fills.clone();
+        if !updated.config.dry_run {
+            reconcile_unbound_live_order_intents(
+                &mut updated.fills,
+                &order_history,
+                if money.is_us() { "us" } else { "kr" },
+            );
+            if has_unresolved_live_order_intent(&updated.fills) {
+                set_runtime_checkpoint(
+                    &mut updated.runtime,
+                    "order_intent_reconciliation_blocked",
+                    "broker order id가 결합되지 않은 주문 intent가 있어 재전송과 fill trigger를 차단합니다.",
+                );
+                self.persist_job_update(
+                    &state.data_root,
+                    user_id,
+                    mode,
+                    workspace_kind,
+                    expected_revision,
+                    &execution_account,
+                    updated,
+                )
+                .await?;
+                return Err(
+                    "미결 주문 intent를 주문이력에서 유일하게 대사하지 못했습니다. 중복 주문 방지를 위해 실행을 차단합니다."
+                        .to_string(),
+                );
+            }
+            let timeout_cancellations = super::execution_policy::timed_out_limit_orders(
+                &updated.fills,
+                &updated.config.execution_policy,
+                Utc::now().timestamp(),
+            );
+            if !timeout_cancellations.is_empty() {
+                if money.is_us() {
+                    set_runtime_checkpoint(
+                        &mut updated.runtime,
+                        "limit_timeout_capability_blocked",
+                        "해외 주문 취소 capability가 이 실행기와 결속되지 않아 timeout 정책을 fail-closed합니다.",
+                    );
+                    self.persist_job_update(
+                        &state.data_root,
+                        user_id,
+                        mode,
+                        workspace_kind,
+                        expected_revision,
+                        &execution_account,
+                        updated,
+                    )
+                    .await?;
+                    return Err(
+                        "해외 주문 cancel-replace capability가 없어 timeout 주문을 안전하게 처리할 수 없습니다."
+                            .to_string(),
+                    );
+                }
+                for cancellation in timeout_cancellations {
+                    if execution_provider == "kis" {
+                        n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds).await?;
+                        let creds = kis_creds.as_ref().ok_or_else(|| {
+                            "KIS timeout cancel credentials are unavailable".to_string()
+                        })?;
+                        let (account, product_code) = kis_account.as_ref().ok_or_else(|| {
+                            "KIS timeout cancel account is unavailable".to_string()
+                        })?;
+                        if cancellation.broker_org_no.trim().is_empty() {
+                            return Err(format!(
+                                "KIS timeout cancel requires broker org number: order={}",
+                                cancellation.order_id
+                            ));
+                        }
+                        cancel_broker_stop(
+                            &state.http,
+                            execution_mode_enum,
+                            creds,
+                            account,
+                            product_code,
+                            &cancellation.order_id,
+                            &cancellation.broker_org_no,
+                        )
+                        .await?;
+                    } else {
+                        cancel_gateway_broker_stop(
+                            &state.http,
+                            &state.gateway_internal_url,
+                            user_id,
+                            &execution_profile,
+                            &execution_provider,
+                            &cancellation.order_id,
+                            &cancellation.stock_code,
+                            cancellation.remaining_quantity,
+                            &cancellation.broker_org_no,
+                        )
+                        .await?;
+                    }
+                    super::execution_policy::commit_timeout_cancellation(
+                        &mut updated.fills,
+                        &mut updated.execution_plans,
+                        &cancellation,
+                    )?;
+                    push_event(
+                        &mut updated.events,
+                        new_event(
+                            "execution",
+                            "warning",
+                            Some(&cancellation.stock_code),
+                            None,
+                            format!(
+                                "지정가 timeout 주문 {}의 잔량 {}주를 취소했습니다{}.",
+                                cancellation.order_id,
+                                cancellation.remaining_quantity,
+                                if cancellation.replace_remaining {
+                                    " — 다음 평가에서 동일 root intent로 제한 재주문"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            true,
+                            None,
+                        ),
+                    );
+                }
+                set_runtime_checkpoint(
+                    &mut updated.runtime,
+                    "limit_timeout_cancelled",
+                    "미체결 timeout 잔량 취소를 영속화했습니다. 재주문이 있으면 다음 주기에 모든 가드를 다시 통과합니다.",
+                );
+                self.persist_job_update(
+                    &state.data_root,
+                    user_id,
+                    mode,
+                    workspace_kind,
+                    expected_revision,
+                    &execution_account,
+                    updated,
+                )
+                .await?;
+                return Ok(());
+            }
+            if let Some(record) = runtime_event.filter(|record| record.event.kind == "order_fill") {
+                let strategy_qty_before = super::ownership::owned_quantity_for_symbol(
+                    &updated,
+                    &record.event.symbol,
+                    money,
+                );
+                let applied = apply_runtime_fill_event(
+                    &mut updated.fills,
+                    &record.event,
+                    &execution_settings.costs,
+                    money,
+                )?;
+                if !applied {
+                    set_runtime_checkpoint(
+                        &mut updated.runtime,
+                        "fill_already_reflected",
+                        "다른 체결 소스가 이미 반영한 누적 구간이라 그래프 재평가 없이 사건을 종결합니다.",
+                    );
+                    super::event_runtime::mark_runtime_event_processed(
+                        &mut updated,
+                        &record.dedupe_key,
+                    )?;
+                    self.persist_job_update(
+                        &state.data_root,
+                        user_id,
+                        mode,
+                        workspace_kind,
+                        expected_revision,
+                        &execution_account,
+                        updated,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                close_transition = Some((record.event.clone(), strategy_qty_before));
+            } else if !has_fill_entrypoint {
+                // Jobs without fill entrypoints retain the legacy aggregate REST
+                // reconciliation. Fill-enabled jobs must let the source emit an
+                // incremental event instead of silently consuming the delta here.
+                reconcile_live_fill_records(
+                    &mut updated.fills,
+                    &order_history,
+                    &execution_settings.costs,
+                );
+            }
+        }
+        let protection_session = updated.config.market_session.clone().unwrap_or_default();
+        let reconcile_at = runtime_event.and_then(|record| chrono::DateTime::parse_from_rfc3339(&record.event.event_at).ok())
+            .map(|at| at.with_timezone(&Utc)).unwrap_or_else(Utc::now);
+        let today = super::portfolio_risk::market_date_key(Utc::now().timestamp(), money);
+        for fill in &mut updated.fills {
+            super::protect_ledger::reserve(fill, money);
+            super::protect_ledger::confirm(fill);
+            if let Some(history) = order_history.iter().find(|h| fill.order_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&h.order_no))) {
+                if has_fill_entrypoint && history.filled_qty <= fill.quantity {
+                    reconcile_live_fill_records(std::slice::from_mut(fill), std::slice::from_ref(history), &execution_settings.costs);
+                }
+                super::protect_ledger::release_from_history(fill, history, &today, money.is_us());
+            }
+        }
+        let protection_fill_deferred = !updated.config.dry_run && super::protect_ledger::apply_fill_changes(&state, &mut updated, &fills_before, &protect_config, money, &protection_session, reconcile_at).await.is_err();
+        if protection_fill_deferred {
+            // Keep the durable event accepted and retain the pre-fill accounting.
+            // Completed prefix bars/gap survive; the event is retried after history recovers.
+            updated.fills = fills_before.clone();
+            close_transition = None;
+        }
+        let mut next_rows =
+            merge_stock_runtime_rows(&updated.config.stocks, updated.stocks.clone());
+        if !updated.config.dry_run {
+            super::ownership::rebuild_job_owned_state(
+                &mut updated,
+                &mut next_rows,
+                &price_map,
+                money,
+            );
+            // Ownership replays accounting; retain the once-only protection/slot projection.
+            for row in &mut next_rows {
+                if let Some(current) = updated.stocks.iter().find(|r| r.code.eq_ignore_ascii_case(&row.code)) {
+                    row.protect = current.protect.clone();
+                    row.daily_buys = current.daily_buys.clone();
+                }
+                super::protect_ledger::settle(row, &updated.fills);
+            }
+            if let Some((fill_event, strategy_qty_before)) = close_transition {
+                let strategy_qty_after = next_rows
+                    .iter()
+                    .find(|row| row.code.eq_ignore_ascii_case(&fill_event.symbol))
+                    .and_then(|row| row.strategy_qty)
+                    .unwrap_or_default();
+                if let Some(closed_event) = super::event_runtime::derive_position_closed_event(
+                    &fill_event,
+                    strategy_qty_before,
+                    strategy_qty_after,
+                )? {
+                    if let Some(fill) = updated
+                        .fills
+                        .iter()
+                        .rev()
+                        .find(|fill| {
+                            fill.stock_code.eq_ignore_ascii_case(&fill_event.symbol)
+                                && fill.side.eq_ignore_ascii_case("SELL")
+                                && fill.position_qty_after == Some(0)
+                        })
+                        .cloned()
+                    {
+                        super::research_feedback::capture_closed_outcome(
+                            &mut updated.research_outcomes,
+                            &updated.config,
+                            &updated.currency,
+                            &fill_event.symbol,
+                            &updated.fills,
+                            &fill,
+                        );
+                    }
+                    // Persist this accepted lifecycle event in the same job
+                    // snapshot as the applied fill. The serial runner evaluates
+                    // it only after the current order_fill is marked processed.
+                    let _ = super::event_runtime::accept_runtime_event(&mut updated, closed_event)?;
+                }
+            }
+        }
+        drop(_account_stage);
+        let _decision_stage = enter(Stage::DecisionRisk);
+        // 테마 E §1.5: when the strategy screens on `fund.*`, batch-load the whole
+        // working set's fundamentals once and add cross-sectional `_pct`/`_z` keys
+        // so universe value screens (top-decile ROE, cheapest PER) resolve.
+        let working_set_fundamentals = if wants_fundamentals {
+            load_working_set_fundamentals(&state, &next_rows).await
+        } else {
+            HashMap::new()
+        };
+        let mut strategy_purchase_total = next_rows
+            .iter()
+            .map(|row| row.strategy_cost_amount.unwrap_or_default())
+            .sum::<u64>();
+        let mut strategy_market_total = next_rows
+            .iter()
+            .map(|row| row.strategy_market_value.unwrap_or_default())
+            .sum::<u64>();
+        // Buys queued earlier in THIS cycle, in the limit basis. Added to the
+        // strategy's current holdings so the job-level total caps bound the whole
+        // working set (so a universe ticker's many symbols share one budget within a
+        // single cycle, not each seeing the full remaining limit).
+        let mut cycle_committed_buys: u64 = 0;
+
+        // ROAD-RISK-2/3/4: one backend-owned snapshot per exact broker account
+        // and currency. Live mode uses the normalized account holdings (including
+        // manual/other-job positions) once; dry-run uses this strategy's virtual
+        // ledger. Providers/accounts are never added together.
+        let risk_scope = format!(
+            "{}:{}:{}",
+            execution_provider,
+            execution_profile,
+            if execution_account.trim().is_empty() {
+                "profile"
+            } else {
+                execution_account.trim()
+            }
+        );
+        let risk_equity = if updated.config.dry_run {
+            updated.performance.current_equity
+        } else {
+            actual_account_total_equity(&balance_summary)
+        };
+        let risk_holdings = if updated.config.dry_run {
+            next_rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.code.clone(),
+                        row.strategy_market_value.unwrap_or_default(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            holdings_map
+                .iter()
+                .map(|(symbol, holding)| (symbol.clone(), holding.eval_amount))
+                .collect::<Vec<_>>()
+        };
+        let mut risk_usage = super::portfolio_risk::build_risk_usage(
+            &updated.config.risk_policy,
+            &risk_scope,
+            money.currency,
+            risk_equity,
+            risk_holdings,
+        );
+        let (daily_entries, rejection_samples, rejection_rate_pct) =
+            super::portfolio_risk::activity_usage(
+                &updated.runtime.order_attempts,
+                &updated.config.risk_policy,
+                Utc::now().timestamp(),
+                money,
+            );
+        risk_usage.daily_entry_orders = daily_entries;
+        risk_usage.rejection_samples = rejection_samples;
+        risk_usage.rejection_rate_pct = rejection_rate_pct;
+        updated.runtime.risk_usage = risk_usage.clone();
+        let activity_block_reason = super::portfolio_risk::activity_block_reason(
+            &updated.config.risk_policy,
+            daily_entries,
+            rejection_samples,
+            rejection_rate_pct,
+        );
+
+        // Portfolio-level circuit breakers (개선계획 테마 A: A5/A6/A7). Evaluated
+        // once per cycle from the job's carried-in performance, then applied to
+        // every new BUY this cycle. Exits are never gated. Opt-in: a job with no
+        // limits set produces `Allow` and behaves exactly as before.
+        let portfolio_limits =
+            super::portfolio_risk::PortfolioRiskLimits::from_config(&updated.config);
+        let portfolio_gate = if portfolio_limits.any_enabled() {
+            let risk_state = super::portfolio_risk::PortfolioRiskState {
+                equity: updated.performance.current_equity,
+                day_start_equity: updated.performance.day_start_equity,
+                peak_equity: updated.performance.peak_equity,
+                consecutive_losses: updated.performance.consecutive_losses,
+            };
+            super::portfolio_risk::evaluate_circuit_breakers(&portfolio_limits, &risk_state)
+        } else {
+            super::portfolio_risk::PortfolioRiskGate::Allow
+        };
+
+        // A3: cap on the number of distinct symbols held at once. Count what is
+        // already open at cycle start; new-symbol buys opened this cycle are
+        // tallied as they are queued so the cap bounds the whole working set.
+        let max_concurrent_positions = updated.config.max_concurrent_positions.filter(|m| *m > 0);
+        let initial_open_positions: u64 = if max_concurrent_positions.is_some() {
+            next_rows
+                .iter()
+                .filter(|row| row.strategy_qty.unwrap_or_default() > 0)
+                .count() as u64
+        } else {
+            0
+        };
+        let mut new_symbols_opened_this_cycle: u64 = 0;
+
+        // L4: rebalance cadence — new entries only on the first cycle of each
+        // period (exits/risk run every cycle). Continuous when no cadence set.
+        let rebalance_period = updated
+            .config
+            .rebalance_cadence
+            .as_deref()
+            .and_then(|cadence| {
+                super::portfolio_risk::rebalance_period_key(
+                    chrono::Utc::now().timestamp(),
+                    cadence,
+                    money,
+                )
+            });
+        let rebalance_allows_entry = match &rebalance_period {
+            Some(period) => super::portfolio_risk::rebalance_due(
+                period,
+                updated.runtime.last_rebalance_period.as_deref(),
+            ),
+            None => true,
+        };
+
+        let selected_session = updated.config.market_session.clone().unwrap_or_default();
+        let candle_session = selected_session.as_str();
+        let candle_now = Utc::now();
+        #[cfg(test)]
+        let candle_now = super::history::TEST_CANDLE_NOW
+            .try_with(|now| *now)
+            .unwrap_or(candle_now);
+        let candle_expectation_snapshot =
+            crate::history_cache::expectation_engine(&state.data_root).map_err(|e| e.to_string());
+        let primary_minute_grid = crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
+            .map(|_| {
+                candle_expectation_snapshot
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|engine| {
+                        let trading_date = crate::series_fetch::freshness::trading_date(
+                            candle_session,
+                            candle_now,
+                            true,
+                        )?;
+                        let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
+                            engine,
+                            candle_session,
+                            trading_date,
+                            &updated.config.signal_timeframe,
+                        )?;
+                        Ok((trading_date, grid))
+                    })
+            });
+        let boundary_minute_grid = if has_session_boundary_entrypoint {
+            Some(
+                candle_expectation_snapshot
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|engine| {
+                        let trading_date = crate::series_fetch::freshness::trading_date(
+                            candle_session,
+                            candle_now,
+                            true,
+                        )?;
+                        let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
+                            engine,
+                            candle_session,
+                            trading_date,
+                            "1m",
+                        )?;
+                        Ok((trading_date, grid))
+                    }),
+            )
+        } else {
+            None
+        };
+        let graph_needs_minute_self = match &strategy_runtime {
+            ResolvedJobRuntime::Graph(plan) => {
+                crate::graph_runtime::model::collect_indicator_series_refs(
+                    plan,
+                    &updated.config.signal_timeframe,
+                )
+                .into_iter()
+                .any(|series| {
+                    series.target == "self"
+                        && crate::candle_time::minute_ncnt(&series.timeframe).is_some()
+                })
+            }
+            _ => false,
+        };
+        let feed_batch_codes = if primary_minute_grid.is_some()
+            || boundary_minute_grid.is_some()
+            || graph_needs_minute_self
+        {
+            next_rows
+                .iter()
+                .map(|row| row.code.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let feed_batch = crate::series_fetch::fetch_feed_minute_candles_batch_checked(
+            &state,
+            &feed_batch_codes,
+            candle_session,
+            candle_now,
+        )
+        .await;
+        let primary_receipt_timeframe =
+            crate::series_fetch::normalize_signal_timeframe(&updated.config.signal_timeframe);
+        let mut protection_alerts = HashSet::new();
+        // F1: finish quote-only protection AND its existing order execution before
+        // any symbol, auxiliary or correlation history can wait on broker/OWNER.
+        let mut protection_attempted = HashSet::new();
+        for protection_only in [true, false] {
+            let history_deadline =
+                tokio::time::Instant::now() + super::history::CYCLE_HISTORY_BUDGET;
+            let mut pending_orders: Vec<PendingOrderCandidate> = Vec::new();
+            if protection_only
+                && next_rows.iter().any(|row| {
+                    row.strategy_qty.unwrap_or_default() > 0
+                        && !price_map
+                            .get(&row.code.to_uppercase())
+                            .is_some_and(gateway_price_is_fresh)
+                })
+            {
+                for quote in fetch_gateway_batch_prices(
+                    &state.http,
+                    &state.gateway_internal_url,
+                    user_id,
+                    "prod",
+                    &updated.config.stocks,
+                )
+                .await
+                .unwrap_or_default()
+                {
+                    price_map.insert(quote.stock_code.to_uppercase(), quote);
+                }
+            }
+            let row_count = next_rows.len();
+            let start = if protection_only || row_count == 0 {
+                0
+            } else {
+                updated.runtime.history_next_start % row_count
+            };
+            let mut first_deferred = None;
+            for offset in 0..row_count {
+                let row_index = (start + offset) % row_count;
+                let row = &mut next_rows[row_index];
+                let stock_code = row.code.clone();
+                let normalized_code = stock_code.to_uppercase();
+                if protection_only && row.strategy_qty.unwrap_or_default() == 0 {
+                    continue;
+                }
+                if !protection_only && protection_attempted.contains(&normalized_code) {
+                    continue;
+                }
+                if !protection_only
+                    && runtime_event
+                        .map(|record| !record.event.symbol.eq_ignore_ascii_case(&stock_code))
+                        .unwrap_or(false)
+                {
+                    super::freshness::observe_protection(
+                        row,
+                        &updated.config,
+                        price_map.get(&normalized_code),
+                        Utc::now(),
+                        &mut updated.events,
+                        &mut protection_alerts,
+                    );
+                    continue;
+                }
+                super::protect_ledger::sync_slots(row, &updated.fills, &today);
+                super::protect_ledger::settle(row, &updated.fills);
+                let through = super::protect_ledger::pending_fill_cutoff(&updated, &stock_code, runtime_event.map(|r| r.dedupe_key.as_str()), candle_now);
+                let symbol_fill_deferred = protection_fill_deferred && runtime_event.is_none_or(|r| r.event.symbol.eq_ignore_ascii_case(&stock_code));
+                let protect_bull = advance_protection(&state, &updated, row, &protect_config, money, candle_session, through, protection_only, symbol_fill_deferred).await;
+                let (
+                    candles,
+                    mut candle_source_error,
+                    required_candle_end,
+                    stale_us_minute_without_feed,
+                    boundary_evidence,
+                ) = if protection_only {
+                    (
+                        Vec::new(),
+                        None,
+                        Err("protection_only".to_string()),
+                        false,
+                        None,
+                    )
+                } else {
+                    let _history_stage = enter(Stage::StoreHistory);
+                    let candle_cache_key = crate::series_fetch::session_candle_cache_key(
+                        candle_session,
+                        &stock_code,
+                        &updated.config.signal_timeframe,
+                    );
+                    let intraday_signal =
+                        crate::candle_time::minute_ncnt(&updated.config.signal_timeframe).is_some();
+                    if tokio::time::Instant::now() >= history_deadline && first_deferred.is_none() {
+                        first_deferred = Some(row_index);
+                        updated.runtime.history_next_start = row_index;
+                    }
+                    let history = super::history::fetch(
+                        &state,
+                        &stock_code,
+                        "self",
+                        &updated.config.signal_timeframe,
+                        candle_session,
+                        candle_now,
+                        match super::history::runtime_minimum(&strategy_runtime, &updated.config) {
+                            Ok(minimum) => minimum,
+                            Err(error) => {
+                                row.last_signal_reason = Some(error);
+                                continue;
+                            }
+                        },
+                        Some(history_deadline),
+                    )
+                    .await;
+                    if first_deferred.is_none() && tokio::time::Instant::now() >= history_deadline {
+                        // The request consumed the budget; next untouched row gets priority.
+                        updated.runtime.history_next_start = (row_index + 1) % row_count;
+                    }
+                    let (mut candles, mut candle_source_error, required_candle_end) = match history
+                    {
+                        Ok(response) => {
+                            let health = super::history::entry_health(&response);
+                            let required = response.last_required_closed_ts.ok_or_else(|| {
+                                "history_cache: required closed bar unavailable".to_string()
+                            });
+                            // Preserve the former confirmed-history input. Today's feed or
+                            // the exact quote event adds the forming leg below.
+                            (
+                                response
+                                    .bars
+                                    .into_iter()
+                                    .filter(|b| {
+                                        b.state == crate::candle_expectations::PeriodState::Closed
+                                    })
+                                    .map(|b| b.candle)
+                                    .collect::<Vec<_>>(),
+                                health.err(),
+                                required,
+                            )
+                        }
+                        Err(error) => (Vec::new(), Some(error.clone()), Err(error)),
+                    };
+                    drop(_history_stage);
+                    let _forming_stage = enter(Stage::FormingCandles);
+                    // Merge the independently validated realtime minute leg over broker history.
+                    let mut stale_us_minute_without_feed = false;
+                    let raw_feed_1m = if intraday_signal || has_session_boundary_entrypoint {
+                        match feed_batch
+                            .get(&stock_code)
+                            .cloned()
+                            .unwrap_or_else(|| Err("batch_result_missing".into()))
+                        {
+                            Ok(series) => match series.into_checked_bars() {
+                                Ok(bars) => bars,
+                                Err(error) => {
+                                    if intraday_signal {
+                                        candle_source_error =
+                                            Some(format!("forming_candle_source_error: {error}"));
+                                    }
+                                    Vec::new()
+                                }
+                            },
+                            Err(error) => {
+                                if intraday_signal {
+                                    candle_source_error =
+                                        Some(format!("forming_candle_source_error: {error}"));
+                                }
+                                Vec::new()
+                            }
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    let feed_1m = if intraday_signal {
+                        let validated = primary_minute_grid
+                            .as_ref()
+                            .ok_or_else(|| {
+                                "auxiliary_minute_integrity: minute grid unavailable".to_string()
+                            })
+                            .and_then(|prepared| prepared.as_ref().map_err(Clone::clone))
+                            .and_then(|(trading_date, grid)| {
+                                crate::series_fetch::validate_auxiliary_feed_minutes_with_grid(
+                                    grid,
+                                    &stock_code,
+                                    candle_session,
+                                    *trading_date,
+                                    &raw_feed_1m,
+                                    &updated.config.signal_timeframe,
+                                    candle_now.timestamp(),
+                                )
+                            });
+                        match validated {
+                            Ok(bars) => bars,
+                            Err(error) => {
+                                candle_source_error = Some(error);
+                                Vec::new()
+                            }
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    if intraday_signal {
+                        if !feed_1m.is_empty() {
+                            candles = crate::merge_store_and_live_minute(
+                                candles,
+                                &feed_1m,
+                                &updated.config.signal_timeframe,
+                            );
+                            if candle_source_error.is_none() {
+                                if let Err(error) =
+                                    state.candles.put(&candle_cache_key, candles.clone())
+                                {
+                                    candle_source_error = Some(error.to_string());
+                                }
+                            }
+                        }
+                        stale_us_minute_without_feed = us_minute_store_stale_without_feed(
+                            money.is_us(),
+                            &updated.config.signal_timeframe,
+                            &candles,
+                            &feed_1m,
+                        );
+                    }
+                    let mut boundary_evidence = boundary_minute_grid
+                        .as_ref()
+                        .and_then(|prepared| prepared.as_ref().ok())
+                        .and_then(|(trading_date, grid)| {
+                            crate::series_fetch::validate_auxiliary_feed_minutes_with_grid(
+                                grid,
+                                &stock_code,
+                                candle_session,
+                                *trading_date,
+                                &raw_feed_1m,
+                                "1m",
+                                candle_now.timestamp(),
+                            )
+                            .ok()
+                        })
+                        .and_then(|bars| bars.last().copied())
+                        .map(|bar| crate::session_evaluation::BoundaryEvidence {
+                            axis: session_definition.axis.clone(),
+                            completed_at: bar.ts.saturating_add(60),
+                            available_at: candle_now.timestamp(),
+                            source: "validated_exact_axis_1m".to_string(),
+                        });
+                    if boundary_evidence.is_none() {
+                        if let Some(record) =
+                            runtime_event.filter(|record| record.event.kind == "quote_tick")
+                        {
+                            if let (Ok(event_at), Ok(received_at)) = (
+                                chrono::DateTime::parse_from_rfc3339(&record.event.event_at),
+                                chrono::DateTime::parse_from_rfc3339(&record.event.received_at),
+                            ) {
+                                boundary_evidence =
+                                    Some(crate::session_evaluation::BoundaryEvidence {
+                                        axis: session_definition.axis.clone(),
+                                        completed_at: event_at.timestamp(),
+                                        available_at: received_at.timestamp(),
+                                        source: "validated_exact_axis_quote_tick".to_string(),
+                                    });
+                            }
+                        }
+                    }
+
+                    if let Some(tick) = quote_tick.as_ref() {
+                        super::quote_runtime::apply_quote_to_forming_bar(
+                            &mut candles,
+                            &updated.config.signal_timeframe,
+                            tick,
+                        )?;
+                        if candle_source_error.is_none() {
+                            if let Err(error) =
+                                state.candles.put(&candle_cache_key, candles.clone())
+                            {
+                                candle_source_error = Some(error.to_string());
+                            }
+                        }
+                    }
+                    drop(_forming_stage);
+                    (
+                        candles,
+                        candle_source_error,
+                        required_candle_end,
+                        stale_us_minute_without_feed,
+                        boundary_evidence,
+                    )
+                };
+                let intraday_signal = !protection_only
+                    && crate::candle_time::minute_ncnt(&updated.config.signal_timeframe).is_some();
+                let market_price = resolve_runtime_price(
+                    price_map.get(&normalized_code),
+                    candles
+                        .last()
+                        .map(|candle| candle.close)
+                        .unwrap_or_default(),
+                );
+                // B6: did `market_price` come from a live quote, or fall back to a
+                // (possibly stale) candle close? Used to gate limit live orders.
+                let price_is_live = price_map
+                    .get(&normalized_code)
+                    .map(|q| gateway_price_is_fresh(q) && q.price.is_finite() && q.price > 0.0)
+                    .unwrap_or(false);
+                let signal_candles = if quote_tick.is_some() {
+                    candles.as_slice()
+                } else {
+                    completed_signal_candles(&candles)
+                };
+                let receipt_store_failure = intraday_signal
+                    && feed_batch
+                        .get(&stock_code)
+                        .and_then(|result| result.as_ref().ok())
+                        .is_some_and(|series| match &strategy_runtime {
+                            ResolvedJobRuntime::Graph(plan) => entry_receipt_store_failure(
+                                plan,
+                                series,
+                                &primary_receipt_timeframe,
+                                signal_candles,
+                            ),
+                            ResolvedJobRuntime::Legacy { .. } => signal_candles
+                                .last()
+                                .map(|candle| BTreeSet::from([candle.ts]))
+                                .is_some_and(|slots| {
+                                    series.has_store_failure_in_slots(
+                                        &slots,
+                                        &primary_receipt_timeframe,
+                                    )
+                                }),
+                        });
+                if receipt_store_failure {
+                    candle_source_error = Some(
+                    "forming_candle_source_error: writer_receipt_store_failure_in_required_slots"
+                        .into(),
+                );
+                }
+                let candle_health = candle_source_error.map_or_else(
+                    || crate::series_fetch::freshness::check(&candles, &required_candle_end),
+                    Err,
+                );
+                let candle_ts = signal_candles.last().map(|c| c.ts).unwrap_or_default();
+                let process_started_at = updated
+                    .runtime
+                    .observation_context
+                    .as_ref()
+                    .map(|context| context.activated_at_ms.div_euclid(1_000))
+                    .unwrap_or_else(|| candle_now.timestamp());
+                let session_context = crate::session_evaluation::SessionEvaluationContext::live(
+                    &state.data_root,
+                    candle_session,
+                    candle_now.timestamp(),
+                    process_started_at,
+                    boundary_evidence,
+                )?
+                .scoped(&updated.config.id, &stock_code);
+                row.name = if row.name.trim().is_empty() {
+                    price_map
+                        .get(&normalized_code)
+                        .map(|item| item.stock_name.clone())
+                        .filter(|value| !value.trim().is_empty())
+                        .or_else(|| {
+                            holdings_map
+                                .get(&normalized_code)
+                                .map(|item| item.stock_name.clone())
+                        })
+                        .unwrap_or_else(|| lookup_stock_name(&updated.config.stocks, &stock_code))
+                } else {
+                    row.name.clone()
+                };
+                if row.exchange_name.trim().is_empty() {
+                    row.exchange_name = infer_stock_exchange_name(row, &updated.config.stocks);
+                }
+                let old_strategy_cost = row.strategy_cost_amount.unwrap_or_default();
+                let old_strategy_market = row.strategy_market_value.unwrap_or_default();
+                refresh_strategy_row_metrics(row, market_price, money);
+                strategy_purchase_total = strategy_purchase_total
+                    .saturating_sub(old_strategy_cost)
+                    .saturating_add(row.strategy_cost_amount.unwrap_or_default());
+                strategy_market_total = strategy_market_total
+                    .saturating_sub(old_strategy_market)
+                    .saturating_add(row.strategy_market_value.unwrap_or_default());
+                // Strategy ownership is the decision quantity. The whole-account
+                // holding can include manual or other-job shares and is only a
+                // broker-side sell ceiling later in this cycle.
+                let decision_holding_qty = row.strategy_qty.unwrap_or_default();
+                let owned_pending = super::protect_ledger::pending(&updated.fills, &stock_code);
+                let pending_qty = owned_pending.buy.saturating_add(owned_pending.sell);
+                let sizing = if updated.config.dry_run {
+                    build_virtual_position_sizing_snapshot(
+                        &updated.config,
+                        row,
+                        &execution_settings.costs,
+                        updated.performance.cash_balance,
+                        updated
+                            .performance
+                            .cash_balance
+                            .saturating_add(strategy_purchase_total),
+                        updated
+                            .performance
+                            .cash_balance
+                            .saturating_add(strategy_market_total),
+                        market_price,
+                        money,
+                    )
+                } else {
+                    build_position_sizing_snapshot(
+                        &updated.config,
+                        &execution_settings.costs,
+                        holdings_map.get(&normalized_code),
+                        &balance_summary,
+                        market_price,
+                        money,
+                    )
+                };
+                row.last_price = if market_price.is_finite() && market_price > 0.0 {
+                    Some(market_price)
+                } else {
+                    candles.last().map(|c| c.close)
+                };
+                if row.curve_base_price.is_none() {
+                    row.curve_base_price = row
+                        .last_price
+                        .map(|price| money.to_ledger(price))
+                        .filter(|value| *value > 0);
+                }
+                row.holding_qty = Some(decision_holding_qty);
+                let protective_reason = if protection_only {
+                    super::freshness::observe_protection(
+                        row,
+                        &updated.config,
+                        price_map.get(&normalized_code),
+                        Utc::now(),
+                        &mut updated.events,
+                        &mut protection_alerts,
+                    )
+                } else {
+                    None
+                };
+                // B2 OCO: 포지션이 비면(스톱 체결 또는 외부 청산) 잔류 브로커 스톱을 취소·해제.
+                // 취소 실패/불명은 참조를 보존하고 다음 주기에 재시도한다. 고아 스톱이 재진입 시
+                // 공매도로 발동하는 사고를 막는다.
+                if decision_holding_qty == 0
+                    && super::protect_ledger::mismatch(&updated, &stock_code).is_none()
+                    && (row.broker_stop_order_no.is_some() || row.broker_stop_org_no.is_some())
+                {
+                    if let Some(ono) = row.broker_stop_order_no.clone() {
+                        if execution_provider == "kis" {
+                            n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds)
+                                .await?;
+                        }
+                        let cancellation = cancel_broker_stop_any(
+                            &state,
+                            &execution_provider,
+                            &execution_profile,
+                            execution_mode_enum,
+                            user_id,
+                            kis_creds.as_ref(),
+                            kis_account.as_ref(),
+                            &row.code,
+                            &ono,
+                            row.broker_stop_org_no.clone().unwrap_or_default(),
+                        )
+                        .await;
+                        if !super::protect_ledger::accept_stop_cancel(row, cancellation) { continue; }
+                    }
+                }
+                row.pending_qty = Some(pending_qty);
+                row.holding_eval_amount = Some(sizing.holding_eval_amount);
+                row.holding_purchase_amount = Some(sizing.holding_purchase_amount);
+                row.holding_ratio_pct = sizing.holding_ratio_pct;
+                row.holding_ratio_basis = Some(sizing.basis.clone());
+                let before_state = capture_runtime_state(row);
+                if !protection_only {
+                    refresh_runtime_context(row, &updated.config, signal_candles, market_price);
+                }
+                let after_state = capture_runtime_state(row);
+                for message in runtime_state_transition_messages(&before_state, &after_state) {
+                    push_event(
+                        &mut updated.events,
+                        new_event(
+                            "state",
+                            "info",
+                            Some(&row.code),
+                            Some(&row.name),
+                            message,
+                            updated.config.dry_run,
+                            None,
+                        ),
+                    );
+                }
+                let mut graph_post_fill_state_updates = BTreeMap::new();
+                let mut graph_order_size = crate::graph_runtime::interpreter::GraphOrderSize::Full;
+                let mut graph_position_adjustment = false;
+                let _graph_stage = enter(Stage::IndicatorsGraph);
+                let observed_signal_candles = match &candle_health {
+                    Ok(()) => super::observation_inputs::observed_rows(
+                        &updated,
+                        &normalized_code,
+                        signal_candles,
+                        observation_facts.get(&normalized_code),
+                    ),
+                    Err(reason) => Err(super::observation_inputs::source_failure(reason)),
+                };
+                let signal = if protection_only || protection_fill_deferred {
+                    strategy::SignalResult {
+                        code: stock_code.clone(),
+                        name: row.name.clone(),
+                        strength: 0.0,
+                        reason: "quote-only protection".into(),
+                        action: Action::Hold,
+                    }
+                } else {
+                    match &strategy_runtime {
+                        ResolvedJobRuntime::Legacy {
+                            entry,
+                            trading,
+                            exit, ..
+                        } => {
+                            let input_health =
+                                observed_signal_candles
+                                    .as_ref()
+                                    .ok()
+                                    .map_or(Ok(()), |input| {
+                                        super::history::legacy_input_health(
+                                            &strategy_runtime,
+                                            &updated.config.signal_timeframe,
+                                            input,
+                                        )
+                                    });
+                            match input_health {
+                                Err(reason) => strategy::SignalResult {
+                                    code: stock_code.clone(),
+                                    name: row.name.clone(),
+                                    action: Action::Hold,
+                                    strength: 0.0,
+                                    reason,
+                                },
+                                Ok(()) => strategy::evaluate_staged_observed(
+                                    &stock_code,
+                                    observed_signal_candles.clone(),
+                                    entry.as_ref(),
+                                    trading.as_ref(),
+                                    exit.as_ref(),
+                                    decision_holding_qty,
+                                ),
+                            }
+                        }
+                        ResolvedJobRuntime::Graph(plan) => {
+                            let guarded_plan =
+                                crate::graph_runtime::interpreter::guard_observation_dependencies(
+                                    plan,
+                                    &updated.config.signal_timeframe,
+                                    observed_signal_candles.as_ref().ok().copied(),
+                                );
+                            let plan = &guarded_plan;
+                            let graph_candles = observed_signal_candles.unwrap_or(signal_candles);
+                            seed_graph_state_defaults(row, &plan.state_defaults);
+                            match super::history::context(
+                                &state,
+                                crate::series_fetch::RuntimeSeriesContextRequest {
+                                    plan,
+                                    symbol: &stock_code,
+                                    base_timeframe: &updated.config.signal_timeframe,
+                                    base_candles: graph_candles,
+                                    market_session: updated.config.market_session.as_deref(),
+                                    feed_batch: Some(&feed_batch),
+                                    now: candle_now,
+                                },
+                                Some(history_deadline),
+                            )
+                            .await
+                            {
+                                Ok(series_context) => {
+                                    let mut benchmark_errors = series_context
+                                        .benchmark_errors
+                                        .iter()
+                                        .map(|(node_id, error)| format!("{node_id}: {error}"))
+                                        .collect::<Vec<_>>();
+                                    benchmark_errors.sort();
+                                    if !benchmark_errors.is_empty() {
+                                        let reason = format!(
+                                            "beta/alpha benchmark unavailable: {}",
+                                            benchmark_errors.join("; ")
+                                        );
+                                        push_event(
+                                            &mut updated.events,
+                                            new_event(
+                                                "signal",
+                                                "warning",
+                                                Some(&row.code),
+                                                Some(&row.name),
+                                                reason.clone(),
+                                                updated.config.dry_run,
+                                                None,
+                                            ),
+                                        );
+                                        strategy::SignalResult {
+                                            code: stock_code.clone(),
+                                            name: row.name.clone(),
+                                            strength: 0.0,
+                                            reason,
+                                            action: Action::Hold,
+                                        }
+                                    } else {
+                                        // 테마 E §1.5 Layer1: load per-symbol fundamentals for
+                                        // `fund.*` sources, but only when the plan actually
+                                        // references them (skips the fetch for price-only
+                                        // strategies). Cached per symbol per KST day.
+                                        let fundamentals = working_set_fundamentals
+                                            .get(&normalized_code)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let graph_signal = if let Some(record) = runtime_event {
+                                            let graph_event =
+                                                super::event_runtime::to_graph_event(&record.event);
+                                            evaluate_graph_plan_for_event_with_session_context(
+                                                plan,
+                                                row,
+                                                graph_candles,
+                                                Some(&series_context),
+                                                &fundamentals,
+                                                &graph_event,
+                                                &session_context,
+                                            )?
+                                        } else {
+                                            evaluate_graph_plan_with_session_context(
+                                                plan,
+                                                row,
+                                                graph_candles,
+                                                Some(&series_context),
+                                                &fundamentals,
+                                                &session_context,
+                                            )?
+                                        };
+                                        if !graph_signal.immediate_state_updates.is_empty() {
+                                            let (session_events, ordinary): (
+                                                BTreeMap<_, _>,
+                                                BTreeMap<_, _>,
+                                            ) = graph_signal
+                                                .immediate_state_updates
+                                                .iter()
+                                                .map(|(key, value)| (key.clone(), value.clone()))
+                                                .partition(|(key, _)| {
+                                                    key.starts_with("__n2_session_event::")
+                                                });
+                                            apply_graph_state_updates(row, &session_events);
+                                            if !matches!(graph_signal.action, Action::Buy)
+                                                || (candle_health.is_ok()
+                                                    && price_is_live
+                                                    && price_map
+                                                        .get(&normalized_code)
+                                                        .is_some_and(gateway_price_is_fresh))
+                                            {
+                                                apply_graph_state_updates(row, &ordinary);
+                                            }
+                                        }
+                                        graph_post_fill_state_updates =
+                                            graph_signal.post_fill_state_updates;
+                                        graph_order_size = graph_signal.size;
+                                        graph_position_adjustment =
+                                            graph_signal.position_adjustment;
+                                        strategy::SignalResult {
+                                            code: stock_code.clone(),
+                                            name: row.name.clone(),
+                                            strength: match graph_signal.action {
+                                                Action::Buy => 1.0,
+                                                Action::Sell => -1.0,
+                                                Action::Hold => 0.0,
+                                            },
+                                            reason: graph_signal.reason,
+                                            action: graph_signal.action,
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    push_event(
+                                        &mut updated.events,
+                                        new_event(
+                                            "signal",
+                                            "warning",
+                                            Some(&row.code),
+                                            Some(&row.name),
+                                            format!("graph series context error: {err}"),
+                                            updated.config.dry_run,
+                                            None,
+                                        ),
+                                    );
+                                    strategy::SignalResult {
+                                        code: stock_code.clone(),
+                                        name: row.name.clone(),
+                                        strength: 0.0,
+                                        reason: format!("graph series context error: {err}"),
+                                        action: Action::Hold,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                drop(_graph_stage);
+                // Auxiliary graph reads can outlive the batch quote's ten-second
+                // lease. Recheck before publishing BUY, not only before transport.
+                let quote_still_fresh = price_is_live
+                    && price_map
+                        .get(&normalized_code)
+                        .is_some_and(gateway_price_is_fresh);
+                if price_is_live && !quote_still_fresh {
+                    super::freshness::observe_protection(
+                        row,
+                        &updated.config,
+                        price_map.get(&normalized_code),
+                        Utc::now(),
+                        &mut updated.events,
+                        &mut protection_alerts,
+                    );
+                }
+                let price_is_live = quote_still_fresh;
+                let signal = super::freshness::entry_signal(signal, &candle_health, price_is_live);
+                let signal = if matches!(signal.action, Action::Buy) {
+                    match session_context.entry_allowed() {
+                        Ok(()) => signal,
+                        Err(reason) => strategy::SignalResult {
+                            code: signal.code,
+                            name: signal.name,
+                            strength: 0.0,
+                            reason,
+                            action: Action::Hold,
+                        },
+                    }
+                } else {
+                    signal
+                };
+                row.last_signal_action = Some(action_label(&signal.action).to_string());
+                row.last_signal_reason = Some(signal.reason.clone());
+                row.last_signal_strength = Some(signal.strength);
+                row.last_signal_at = Some(now_rfc3339());
+                let config_stock = lookup_watch_stock(&updated.config.stocks, &stock_code);
+                // User-entered wall-clock limits always use the same selected
+                // session context as graph triggers and session aggregates.
+                let selected_market_minutes = session_context.local_minutes()?;
+                let policy = &strategy_runtime.risk().policy;
+                let entry_window_open = policy.entry_open(selected_market_minutes);
+                let force_exit_due = !policy.allow_overnight
+                    && policy.force_exit.is_some_and(|force| selected_market_minutes >= force);
+                let episode_base_qty = row
+                    .graph_state
+                    .get("first_entry_qty")
+                    .and_then(|value| value.as_f64())
+                    .filter(|value| value.is_finite() && *value >= 1.0)
+                    .map(|value| value as u64);
+                let strategy_base_total = if sizing.basis == "purchase" {
+                    strategy_purchase_total
+                } else {
+                    strategy_market_total
+                };
+                let strategy_committed_amount =
+                    strategy_base_total.saturating_add(cycle_committed_buys);
+                let mut policy_sizing = sizing.clone();
+                policy_sizing.total_basis_amount = if updated.config.dry_run {
+                    updated.performance.cash_balance.saturating_add(strategy_market_total)
+                } else if balance_summary.total_eval > 0 {
+                    balance_summary.total_eval
+                } else {
+                    balance_summary.eval_amount.saturating_add(balance_summary.deposit)
+                };
+                let order_config = super::effective_policy::order_config(&updated.config, &strategy_runtime, &policy_sizing, money);
+                let base_order_decision = desired_order_for_signal(
+                    &order_config,
+                    config_stock,
+                    &signal.action,
+                    decision_holding_qty,
+                    pending_qty,
+                    &sizing,
+                    graph_order_size,
+                    episode_base_qty,
+                    graph_position_adjustment,
+                    strategy_committed_amount,
+                    money,
+                );
+                let mut signal_key = signal_dedup_key(
+                    action_label(&signal.action),
+                    candle_ts,
+                    force_exit_due,
+                    decision_holding_qty,
+                );
+                // D2: job-level absolute protective stop/target (e.g. from a 2999
+                // report's stop_loss/price_target). A hard risk exit like force-exit —
+                // fires whenever held and breached, independent of the strategy signal.
+                let symbol_fundamentals = working_set_fundamentals
+                    .get(&normalized_code)
+                    .cloned()
+                    .unwrap_or_default();
+                let long_horizon = if protection_only {
+                    super::long_horizon::LongHorizonDecision::Disabled
+                } else {
+                    super::long_horizon::evaluate(
+                        &updated.config.risk_policy,
+                        market_price,
+                        &symbol_fundamentals,
+                        Utc::now()
+                            .with_timezone(&crate::util::kst_offset())
+                            .date_naive(),
+                    )
+                };
+                let long_horizon_exit = match &long_horizon {
+                    super::long_horizon::LongHorizonDecision::Exit(reason) => Some(reason.clone()),
+                    _ => None,
+                };
+                if !protection_only {
+                    match &long_horizon {
+                        super::long_horizon::LongHorizonDecision::Disabled => {
+                            row.long_horizon_status = None;
+                            row.long_horizon_evidence = None;
+                        }
+                        super::long_horizon::LongHorizonDecision::Hold(evidence) => {
+                            row.long_horizon_status = Some("hold".to_string());
+                            row.long_horizon_evidence = Some(evidence.clone());
+                        }
+                        super::long_horizon::LongHorizonDecision::Exit(evidence) => {
+                            row.long_horizon_status = Some("exit".to_string());
+                            row.long_horizon_evidence = Some(evidence.clone());
+                        }
+                        super::long_horizon::LongHorizonDecision::EvidenceUnavailable(evidence) => {
+                            row.long_horizon_status = Some("evidence_unavailable".to_string());
+                            row.long_horizon_evidence = Some(evidence.clone());
+                        }
+                    }
+                }
+                if protection_only && !(force_exit_due || protective_reason.is_some() || row.protect.latched) {
+                    continue;
+                }
+                if protection_only {
+                    protection_attempted.insert(normalized_code.clone());
+                }
+                if row.protect.latched && !(force_exit_due || protective_reason.is_some()) {
+                    signal_key = format!("{}:{}", row.protect.latch_reason.map(|r| r.as_str()).unwrap_or("PROTECT_TRAIL"), row.protect.latch_bar_ts.unwrap_or_default());
+                }
+                let order_decision = protection_order_decision(row, &updated.fills, base_order_decision,
+                    &signal.reason, &protect_config, protect_bull, decision_holding_qty, price_is_live,
+                    force_exit_due, protective_reason, long_horizon_exit);
+                let order_decision = {
+                    match order_decision {
+                        OrderDecision::Ready {
+                            side: Side::Buy,
+                            signal_label,
+                            ..
+                        } if stale_us_minute_without_feed => OrderDecision::Blocked {
+                            signal_label,
+                            message: "미장 분봉 스토어가 10분 넘게 낡았고 실시간 피드 봉도 없어 BUY를 건너뜁니다. 이 종목의 1분봉 적재·피드 구독 상태를 확인하세요."
+                                .to_string(),
+                        },
+                        OrderDecision::Ready {
+                            side: Side::Buy,
+                            quantity: _,
+                            signal_label,
+                            note: _,
+                        } if !entry_window_open => OrderDecision::Blocked {
+                            signal_label,
+                            message: "현재 시각은 신규 진입 허용 구간이 아니어서 BUY를 건너뜁니다."
+                                .to_string(),
+                        },
+                        other => other,
+                    }
+                };
+                // ROAD-RISK-1: close-to-close realised-volatility targeting is a
+                // deterministic quantity transform after the ordinary risk/cash
+                // sizing decision. Enabled policies never fall back when the series
+                // is insufficient or has zero variance.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        quantity,
+                        signal_label,
+                        note,
+                    } if updated
+                        .config
+                        .risk_policy
+                        .volatility_target_annual_pct
+                        .is_some() =>
+                    {
+                        let policy = &updated.config.risk_policy;
+                        match super::portfolio_risk::volatility_target_quantity(
+                            signal_candles,
+                            quantity,
+                            &updated.config.signal_timeframe,
+                            policy.volatility_target_annual_pct.unwrap_or_default(),
+                            policy.volatility_lookback_bars.unwrap_or(20) as usize,
+                            policy.volatility_max_scale.unwrap_or(1.0),
+                        ) {
+                            Ok(decision) => {
+                                let volatility_note = format!(
+                                    "실현변동성 {:.2}% / 목표 {:.2}% / 배수 {:.3}",
+                                    decision.realised_annual_pct,
+                                    policy.volatility_target_annual_pct.unwrap_or_default(),
+                                    decision.scale
+                                );
+                                OrderDecision::Ready {
+                                    side: Side::Buy,
+                                    quantity: decision.quantity,
+                                    signal_label,
+                                    note: Some(match note {
+                                        Some(existing) => format!("{existing} / {volatility_note}"),
+                                        None => volatility_note,
+                                    }),
+                                }
+                            }
+                            Err(message) => OrderDecision::Blocked {
+                                signal_label,
+                                message,
+                            },
+                        }
+                    }
+                    other => other,
+                };
+                // SPL-S8-F1: cap after the last quantity-increasing transform.
+                let order_decision = super::effective_policy::cap_order(order_decision, &strategy_runtime, &policy_sizing);
+                let order_decision = protection_order_gate(order_decision, &updated, row, daily_buy_limit, &today);
+                // ROAD-LOOP-1: research confidence is a final, reduction-only
+                // transform after ordinary and realised-volatility sizing.  It
+                // cannot increase an order or bypass any downstream risk gate.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        quantity,
+                        signal_label,
+                        note,
+                    } if updated
+                        .config
+                        .risk_policy
+                        .research_sizing_multiplier
+                        .is_some() =>
+                    {
+                        let policy = &updated.config.risk_policy;
+                        let multiplier = policy.research_sizing_multiplier.unwrap_or_default();
+                        match super::portfolio_risk::research_confidence_quantity(
+                            quantity, multiplier,
+                        ) {
+                            Err(message) => OrderDecision::Blocked {
+                                signal_label,
+                                message,
+                            },
+                            Ok(adjusted) => {
+                                let research_note = format!(
+                                    "리서치 run={} confidence={}({}) 배수 {:.2}",
+                                    policy.research_run_id.as_deref().unwrap_or("unknown"),
+                                    policy.research_confidence.as_deref().unwrap_or("unknown"),
+                                    policy
+                                        .research_confidence_source
+                                        .as_deref()
+                                        .unwrap_or("unknown"),
+                                    multiplier
+                                );
+                                OrderDecision::Ready {
+                                    side: Side::Buy,
+                                    quantity: adjusted,
+                                    signal_label,
+                                    note: Some(match note {
+                                        Some(existing) => format!("{existing} / {research_note}"),
+                                        None => research_note,
+                                    }),
+                                }
+                            }
+                        }
+                    }
+                    other => other,
+                };
+                // ROAD-ALPHA-1: regime admission is another reduction-only sizing
+                // layer. Its persisted hysteresis state/evidence survives restarts;
+                // missing evidence fails closed and SELL remains untouched.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        quantity,
+                        signal_label,
+                        note,
+                    } if updated.config.risk_policy.regime_source.is_some() => {
+                        match super::regime_policy::regime_quantity(
+                            row,
+                            &updated.config.risk_policy,
+                            &updated.config.signal_timeframe,
+                            candle_ts,
+                            quantity,
+                        ) {
+                            Ok((adjusted, weight, active)) => {
+                                OrderDecision::Ready {
+                                    side: Side::Buy,
+                                    quantity: adjusted,
+                                    signal_label,
+                                    note: Some(match note {
+                                        Some(existing) => {
+                                            format!("{existing} / 레짐 active={active} 비중 {weight:.2}")
+                                        }
+                                        None => format!("레짐 active={active} 비중 {weight:.2}"),
+                                    }),
+                                }
+                            }
+                            Err(message) => OrderDecision::Blocked {
+                                signal_label,
+                                message,
+                            },
+                        }
+                    }
+                    other => other,
+                };
+                // A tripped portfolio circuit halts new entries: convert any BUY into
+                // a Blocked decision (reusing the standard blocked-attempt logging).
+                // Sells/force-exits pass through untouched so risk can still be cut.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        signal_label,
+                        ..
+                    } if portfolio_gate.is_blocked() => {
+                        let message = match &portfolio_gate {
+                            super::portfolio_risk::PortfolioRiskGate::BlockNewEntries {
+                                message,
+                                ..
+                            } => message.clone(),
+                            _ => {
+                                "포트폴리오 리스크 서킷으로 신규 진입이 중단되었습니다.".to_string()
+                            }
+                        };
+                        OrderDecision::Blocked {
+                            signal_label,
+                            message,
+                        }
+                    }
+                    other => other,
+                };
+                // ROAD-RISK-4: persisted daily-entry and rolling rejection breakers.
+                // Like all portfolio gates this only rewrites BUY; SELL remains open.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        signal_label,
+                        ..
+                    } if activity_block_reason.is_some() => OrderDecision::Blocked {
+                        signal_label,
+                        message: activity_block_reason.clone().unwrap_or_default(),
+                    },
+                    other => other,
+                };
+                // ROAD-RISK-2/3: exact account/currency exposure and classification
+                // limits. Candidate value is reserved only after every gate passes,
+                // so later symbols in the same cycle see earlier queued BUYs.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        quantity,
+                        signal_label,
+                        note,
+                    } => {
+                        let candidate_amount =
+                            quantity.saturating_mul(sizing.estimated_unit_amount);
+                        match super::portfolio_risk::exposure_block_reason(
+                            &updated.config.risk_policy,
+                            &risk_usage,
+                            &normalized_code,
+                            candidate_amount,
+                        ) {
+                            Some(message) => OrderDecision::Blocked {
+                                signal_label,
+                                message,
+                            },
+                            None => OrderDecision::Ready {
+                                side: Side::Buy,
+                                quantity,
+                                signal_label,
+                                note,
+                            },
+                        }
+                    }
+                    other => other,
+                };
+                // Held history uses the same cache health gate, including additional entry.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        quantity,
+                        signal_label,
+                        note,
+                    } if updated.config.risk_policy.max_pair_correlation.is_some() => {
+                        let limit = updated
+                            .config
+                            .risk_policy
+                            .max_pair_correlation
+                            .unwrap_or_default();
+                        let lookback = updated
+                            .config
+                            .risk_policy
+                            .correlation_lookback_bars
+                            .unwrap_or(60) as usize;
+                        let mut highest = None::<f64>;
+                        let mut failure = None::<String>;
+                        for held_symbol in risk_usage.symbol_exposure.keys() {
+                            if held_symbol.eq_ignore_ascii_case(&normalized_code) {
+                                continue;
+                            }
+                            let held = match super::history::healthy_candles(
+                                &state,
+                                held_symbol,
+                                "self",
+                                &updated.config.signal_timeframe,
+                                candle_session,
+                                candle_now,
+                                lookback + 1,
+                                Some(history_deadline),
+                            )
+                            .await
+                            {
+                                Ok(held) => held,
+                                Err(message) => {
+                                    failure = Some(message);
+                                    break;
+                                }
+                            };
+                            if decision_holding_qty > 0 {
+                                continue;
+                            }
+                            match super::portfolio_risk::aligned_return_correlation(
+                                signal_candles,
+                                &held,
+                                lookback,
+                            ) {
+                                Ok(value) => {
+                                    highest =
+                                        Some(highest.map_or(value, |current| current.max(value)));
+                                    if value > limit {
+                                        failure = Some(format!(
+                                        "보유종목 {held_symbol}와의 상관 {:.3}이 한도 {:.3}을 넘습니다.",
+                                        value, limit
+                                    ));
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    failure = Some(format!(
+                                        "보유종목 {held_symbol} 상관 산출 실패: {err}"
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(value) = highest {
+                            risk_usage.max_observed_correlation = Some(
+                                risk_usage
+                                    .max_observed_correlation
+                                    .map_or(value, |current| current.max(value)),
+                            );
+                        }
+                        match failure {
+                            Some(message) => OrderDecision::Blocked {
+                                signal_label,
+                                message,
+                            },
+                            None => OrderDecision::Ready {
+                                side: Side::Buy,
+                                quantity,
+                                signal_label,
+                                note,
+                            },
+                        }
+                    }
+                    other => other,
+                };
+                // B4: active VI/market halt and the safety feed itself gate live
+                // entries. SELL exits always pass through.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        quantity,
+                        signal_label,
+                        note,
+                    } => {
+                        let vi_active = entry_halts
+                            .as_ref()
+                            .map(|snapshot| snapshot.active_vi_codes.contains(&normalized_code))
+                            .unwrap_or(false);
+                        let market_halt_active = entry_halts
+                            .as_ref()
+                            .map(|snapshot| snapshot.market_halt_active)
+                            .unwrap_or(false);
+                        match super::execution_quality::entry_halt_block_reason(
+                            updated.config.dry_run,
+                            true,
+                            entry_halts.is_ok(),
+                            vi_active,
+                            market_halt_active,
+                        ) {
+                            Some(message) => OrderDecision::Blocked {
+                                signal_label,
+                                message: message.to_string(),
+                            },
+                            None => OrderDecision::Ready {
+                                side: Side::Buy,
+                                quantity,
+                                signal_label,
+                                note,
+                            },
+                        }
+                    }
+                    other => other,
+                };
+                // A3: block opening a NEW symbol once the concurrent-position cap is
+                // hit (adds to an existing position pass through).
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        signal_label,
+                        ..
+                    } if decision_holding_qty == 0
+                        && !super::portfolio_risk::position_count_allows_new_entry(
+                            initial_open_positions,
+                            new_symbols_opened_this_cycle,
+                            true,
+                            max_concurrent_positions,
+                        ) =>
+                    {
+                        OrderDecision::Blocked {
+                            signal_label,
+                            message: format!(
+                                "동시 보유 종목 한도({})에 도달해 신규 종목 진입을 건너뜁니다.",
+                                max_concurrent_positions.unwrap_or_default()
+                            ),
+                        }
+                    }
+                    other => other,
+                };
+                // L4: outside the rebalance window, block new entries (exits pass).
+                let order_decision = match order_decision {
+                    OrderDecision::Ready {
+                        side: Side::Buy,
+                        signal_label,
+                        ..
+                    } if !rebalance_allows_entry => OrderDecision::Blocked {
+                        signal_label,
+                        message: "리밸런싱 주기가 아니어서 신규 진입을 건너뜁니다.".to_string(),
+                    },
+                    other => other,
+                };
+                // Protected symbols absent from the current master survive through
+                // the durable ownership descriptor. That permits an exact owned
+                // SELL, but never establishes provenance for a new BUY.
+                let order_decision = match order_decision {
+                OrderDecision::Ready {
+                    side: Side::Buy,
+                    signal_label,
+                    ..
+                } if orphan_recovered_codes.contains(&normalized_code) => {
+                    OrderDecision::Blocked {
+                        signal_label,
+                        message: "명시 감시 목록 밖에서 소유권 보호를 위해 복구한 종목은 기존 포지션 SELL만 평가하며 신규 BUY에는 사용하지 않습니다."
+                            .to_string(),
+                    }
+                }
+                other => other,
+            };
+                // ROAD-EXEC-1: ambiguous legacy ownership fails closed until an
+                // operator explicitly admits each symbol. A broker account total
+                // is never adopted as this job's position.
+                let order_decision = match order_decision {
+                OrderDecision::Ready { signal_label, .. }
+                    if !updated.config.dry_run && !ownership::ownership_ready(&updated) =>
+                {
+                    OrderDecision::Blocked {
+                        signal_label,
+                        message: "과거 체결 기록만으로 작업 소유 수량을 증명할 수 없어 주문을 차단했습니다. 작업 소유권 승인이 필요합니다."
+                            .to_string(),
+                    }
+                }
+                other => other,
+            };
+                // V1a ownership boundary: any positive position or active intent
+                // with unknown/mismatched provider/profile/account scope blocks
+                // both BUY and SELL. Broker holdings may only reduce a proven SELL.
+                let order_decision = match order_decision {
+                    OrderDecision::Ready { signal_label, .. }
+                        if !updated.config.dry_run && scope_block_reason.is_some() =>
+                    {
+                        OrderDecision::Blocked {
+                            signal_label,
+                            message: scope_block_reason.clone().unwrap_or_default(),
+                        }
+                    }
+                    other => other,
+                };
+                // Every SELL path passes this ceiling. The requested quantity
+                // starts from job ownership; broker actual/available can only
+                // reduce it and cannot add manual or another job's shares.
+                let order_decision = apply_sell_quantity_ceiling(
+                    order_decision,
+                    updated.config.dry_run,
+                    decision_holding_qty,
+                    holdings_map.get(&normalized_code),
+                );
+                if maybe_clear_retryable_block_state(
+                    row,
+                    &order_decision,
+                    updated.performance.cash_balance,
+                    money.to_ledger(market_price),
+                    &execution_settings.costs,
+                    updated.config.dry_run,
+                ) {
+                    if let Some(message) = row.last_order_message.clone() {
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "risk",
+                                "info",
+                                Some(&row.code),
+                                Some(&row.name),
+                                message,
+                                updated.config.dry_run,
+                                None,
+                            ),
+                        );
+                    }
+                }
+                if kill_switch {
+                    push_event(
+                        &mut updated.events,
+                        new_event(
+                            "cycle",
+                            "warning",
+                            Some(&row.code),
+                            Some(&row.name),
+                            "kill switch active: signal observed but order skipped".to_string(),
+                            updated.config.dry_run,
+                            None,
+                        ),
+                    );
+                    continue;
+                }
+                if !row.protect.latched && should_skip_duplicate_signal(
+                    row.last_processed_signal_key.as_deref(),
+                    &signal_key,
+                ) && !super::execution_policy::has_remaining_plan(
+                    &updated.execution_plans,
+                    &signal_key,
+                ) {
+                    continue;
+                }
+                if let Some(last_attempt) = row.last_attempt_at.as_deref() {
+                    if !row.protect.latched && is_within_cooldown(last_attempt, updated.config.cooldown_seconds) {
+                        continue;
+                    }
+                }
+
+                match order_decision {
+                    OrderDecision::None => {}
+                    OrderDecision::Ready {
+                        side,
+                        quantity,
+                        signal_label,
+                        note,
+                    } => {
+                        // Count a queued buy toward this cycle's committed total so later
+                        // symbols in the same cycle see the reduced remaining budget.
+                        if matches!(side, Side::Buy) {
+                            // Reserve portfolio exposure only after every later skip
+                            // condition (kill switch, signal de-duplication, cooldown)
+                            // has passed. Reserving before those checks would make a
+                            // skipped candidate consume another candidate's risk budget.
+                            super::portfolio_risk::reserve_candidate_exposure(
+                                &updated.config.risk_policy,
+                                &mut risk_usage,
+                                &normalized_code,
+                                quantity.saturating_mul(sizing.estimated_unit_amount),
+                            );
+                            updated.runtime.risk_usage = risk_usage.clone();
+                            cycle_committed_buys = cycle_committed_buys.saturating_add(
+                                quantity.saturating_mul(sizing.estimated_unit_amount),
+                            );
+                            // A3: a buy into a flat symbol opens a new concurrent
+                            // position — tally it so later candidates respect the cap.
+                            if decision_holding_qty == 0 {
+                                new_symbols_opened_this_cycle =
+                                    new_symbols_opened_this_cycle.saturating_add(1);
+                            }
+                        }
+                        pending_orders.push(PendingOrderCandidate {
+                            row_index,
+                            stock_code: stock_code.clone(),
+                            market_price,
+                            signal_key,
+                            side,
+                            quantity,
+                            signal_label,
+                            note,
+                            holding_ratio_pct: sizing.holding_ratio_pct,
+                            graph_state_updates: graph_post_fill_state_updates.clone(),
+                            price_is_live,
+                        });
+                    }
+                    OrderDecision::Blocked {
+                        signal_label,
+                        message,
+                    } => {
+                        updated.runtime.risk_usage.blocked_reason = Some(message.clone());
+                        record_blocked_attempt(row, signal_label, "limit_blocked", &message);
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "risk",
+                                "info",
+                                Some(&row.code),
+                                Some(&row.name),
+                                message,
+                                updated.config.dry_run,
+                                None,
+                            ),
+                        );
+                    }
+                }
+            }
+
+            pending_orders.sort_by(|left, right| {
+                let left_priority = if matches!(left.side, Side::Sell) {
+                    0
+                } else {
+                    1
+                };
+                let right_priority = if matches!(right.side, Side::Sell) {
+                    0
+                } else {
+                    1
+                };
+                left_priority
+                    .cmp(&right_priority)
+                    .then_with(|| match (left.holding_ratio_pct, right.holding_ratio_pct) {
+                        (Some(l), Some(r)) => l.partial_cmp(&r).unwrap_or(Ordering::Equal),
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (None, None) => Ordering::Equal,
+                    })
+                    .then_with(|| left.row_index.cmp(&right.row_index))
+            });
+
+            let mut planned_cash_balance = if updated.config.dry_run {
+                updated.performance.cash_balance
+            } else {
+                balance_summary.deposit
+            };
+            let mut remaining_buy_candidates = pending_orders
+                .iter()
+                .filter(|candidate| matches!(candidate.side, Side::Buy))
+                .count() as u64;
+
+            for candidate in pending_orders {
+                let today = super::portfolio_risk::market_date_key(Utc::now().timestamp(), money);
+                let row = &mut next_rows[candidate.row_index];
+                if matches!(candidate.signal_label, "PROTECTIVE_SELL" | "FORCE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT")
+                    && !price_map
+                        .get(&candidate.stock_code.to_uppercase())
+                        .is_some_and(gateway_price_is_fresh)
+                {
+                    super::freshness::observe_protection(
+                        row,
+                        &updated.config,
+                        price_map.get(&candidate.stock_code.to_uppercase()),
+                        Utc::now(),
+                        &mut updated.events,
+                        &mut protection_alerts,
+                    );
+                    record_blocked_attempt(
+                        row,
+                        candidate.signal_label,
+                        "protective_price_unavailable",
+                        "보호 주문 준비 중 시세가 만료되어 기존 보호 주문을 유지합니다.",
+                    );
+                    continue;
+                }
+                let mut quantity = candidate.quantity;
+                let mut note = candidate.note.clone();
+                if matches!(candidate.side, Side::Buy) {
+                    let distributable_cash = if remaining_buy_candidates <= 1 {
+                        planned_cash_balance
+                    } else {
+                        planned_cash_balance / remaining_buy_candidates
+                    };
+                    let affordable_quantity = affordable_quantity_for_cash(
+                        distributable_cash,
+                        money.to_ledger(candidate.market_price),
+                        &execution_settings.costs,
+                    );
+                    if affordable_quantity == 0 {
+                        let message = if updated.config.dry_run {
+                            "가상 현금 분배 한도가 부족해 이번 BUY 진입을 건너뜁니다."
+                        } else {
+                            "예상 가용 현금 분배 한도가 부족해 이번 BUY 주문을 건너뜁니다."
+                        };
+                        record_blocked_attempt(
+                            row,
+                            candidate.signal_label,
+                            "cash_blocked",
+                            message,
+                        );
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "risk",
+                                "info",
+                                Some(&row.code),
+                                Some(&row.name),
+                                message.to_string(),
+                                updated.config.dry_run,
+                                None,
+                            ),
+                        );
+                        remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                        continue;
+                    }
+                    let adjusted_quantity = quantity.min(affordable_quantity.max(1));
+                    if adjusted_quantity < quantity {
+                        let distribution_note = format!(
+                            "동순위 현금 분배 기준으로 {}주에서 {}주로 조정",
+                            quantity, adjusted_quantity
+                        );
+                        note = Some(match note {
+                            Some(existing) => format!("{existing} / {distribution_note}"),
+                            None => distribution_note,
+                        });
+                    }
+                    quantity = adjusted_quantity;
+                }
+
+                if matches!(candidate.side, Side::Buy) {
+                    if let Some(reason) = super::protect_ledger::buy_block(row, updated.runtime.buy_halt.as_ref(), daily_buy_limit, &today) {
+                        record_blocked_attempt(row, candidate.signal_label, "buy_halted", &reason);
+                        continue;
+                    }
+                }
+                row.last_attempt_at = Some(now_rfc3339());
+                if updated.config.dry_run {
+                    let before_qty = row.strategy_qty.unwrap_or_default();
+                    let before_cost = row.strategy_cost_amount.unwrap_or_default();
+                    let before_market = row.strategy_market_value.unwrap_or_default();
+                    let mut fill = apply_strategy_fill_to_row(
+                        row,
+                        candidate.side,
+                        quantity,
+                        candidate.market_price,
+                        money,
+                        &execution_settings.costs,
+                        true,
+                        None,
+                        note.clone(),
+                        candidate.graph_state_updates.clone(),
+                    );
+                    updated.performance.cash_balance =
+                        apply_cash_delta(updated.performance.cash_balance, fill.cash_delta);
+                    row.last_order_action = Some(candidate.signal_label.to_string());
+                    row.last_order_status = Some("simulated_fill".to_string());
+                    row.last_order_message = Some(match note.as_deref() {
+                        Some(note) => {
+                            format!(
+                                "가상 체결: {} {}주 ({})",
+                                candidate.signal_label, quantity, note
+                            )
+                        }
+                        None => format!("가상 체결: {} {}주", candidate.signal_label, quantity),
+                    });
+                    row.last_order_at = Some(now_rfc3339());
+                    row.last_processed_signal_key = Some(candidate.signal_key.clone());
+                    updated.runtime.total_dry_runs += 1;
+                    super::portfolio_risk::push_order_attempt(
+                        &mut updated.runtime.order_attempts,
+                        if matches!(candidate.side, Side::Buy) {
+                            "BUY"
+                        } else {
+                            "SELL"
+                        },
+                        "simulated",
+                    );
+                    updated.runtime.last_order_at = row.last_order_at.clone();
+                    if protect_config.enabled() {
+                        if before_qty == 0 && matches!(candidate.side, Side::Buy) {
+                            row.protect.cursor_ts = candidate.signal_key.rsplit(':').next().and_then(|ts| ts.parse::<i64>().ok()).or(row.protect.cursor_ts);
+                        }
+                        super::protect_ledger::on_fill(row, candidate.side, before_qty, money.to_display(fill.fill.price));
+                    }
+                    super::protect_ledger::reserve(&mut fill.fill, money);
+                    push_fill(&mut updated.fills, fill);
+                    super::protect_ledger::sync_slots(row, &updated.fills, &today);
+                    super::protect_ledger::settle(row, &updated.fills);
+                    super::protect_ledger::copy_runtime_projection(&mut updated, row);
+                    ownership::compact_fill_history(&mut updated);
+                    refresh_strategy_row_metrics(row, candidate.market_price, money);
+                    strategy_purchase_total = strategy_purchase_total
+                        .saturating_sub(before_cost)
+                        .saturating_add(row.strategy_cost_amount.unwrap_or_default());
+                    strategy_market_total = strategy_market_total
+                        .saturating_sub(before_market)
+                        .saturating_add(row.strategy_market_value.unwrap_or_default());
+                    planned_cash_balance = updated.performance.cash_balance;
+                    push_event(
+                        &mut updated.events,
+                        new_event(
+                            "order",
+                            "info",
+                            Some(&row.code),
+                            Some(&row.name),
+                            match note.as_deref() {
+                                Some(note) => {
+                                    format!(
+                                        "가상 체결 {} {}주 ({})",
+                                        candidate.signal_label, quantity, note
+                                    )
+                                }
+                                None => {
+                                    format!("가상 체결 {} {}주", candidate.signal_label, quantity)
+                                }
+                            },
+                            true,
+                            None,
+                        ),
+                    );
+                    expected_revision = self
+                        .persist_job_update(
+                            &state.data_root,
+                            user_id,
+                            mode,
+                            workspace_kind,
+                            expected_revision,
+                            &execution_account,
+                            updated.clone(),
+                        )
+                        .await?;
+                    if matches!(candidate.side, Side::Buy) {
+                        remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                    }
+                    continue;
+                }
+
+                // Read the exact J/NX/UN orderbook axis immediately before each live
+                // BUY. A cycle may spend time evaluating many symbols, so a snapshot
+                // captured at cycle start would already be stale here. SELL exits do
+                // not consume this liquidity gate.
+                let mut execution_visible_depth = u64::MAX;
+                let mut explicit_domestic_venue = None::<(String, String)>;
+                if execution_provider == "ls" && !money.is_us() {
+                    match super::gateway::select_gateway_ls_venue(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &candidate.stock_code,
+                        if matches!(candidate.side, Side::Buy) {
+                            "BUY"
+                        } else {
+                            "SELL"
+                        },
+                        &updated.config,
+                    )
+                    .await
+                    {
+                        Ok(choice) => explicit_domestic_venue = Some(choice),
+                        Err(reason) => {
+                            record_blocked_attempt(
+                                row,
+                                candidate.signal_label,
+                                "venue_capability",
+                                &reason,
+                            );
+                            push_event(
+                                &mut updated.events,
+                                new_event(
+                                    "risk",
+                                    "warning",
+                                    Some(&row.code),
+                                    Some(&row.name),
+                                    reason,
+                                    false,
+                                    None,
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                }
+
+                if matches!(candidate.side, Side::Buy) {
+                    let now_ts = chrono::Utc::now().timestamp();
+                    if !money.is_us()
+                        && execution_provider != "ls"
+                        && updated.config.execution_policy.venue_routing.as_deref()
+                            == Some("best_explicit")
+                    {
+                        let krx = fetch_gateway_orderbook(
+                            &state.http,
+                            &state.gateway_internal_url,
+                            user_id,
+                            "prod",
+                            &candidate.stock_code,
+                            "J",
+                        )
+                        .await;
+                        let nxt = fetch_gateway_orderbook(
+                            &state.http,
+                            &state.gateway_internal_url,
+                            user_id,
+                            "prod",
+                            &candidate.stock_code,
+                            "NX",
+                        )
+                        .await;
+                        let quality_error = match (&krx, &nxt) {
+                        (Ok(krx), Ok(nxt)) => [
+                            super::execution_quality::entry_orderbook_block_reason(
+                                false,
+                                true,
+                                Some(krx),
+                                "krx",
+                                quantity,
+                                chrono::Utc::now().timestamp_millis(),
+                            ),
+                            super::execution_quality::entry_orderbook_block_reason(
+                                false,
+                                true,
+                                Some(nxt),
+                                "nxt",
+                                quantity,
+                                chrono::Utc::now().timestamp_millis(),
+                            ),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .next(),
+                        _ => Some(
+                            "KRX/NXT 두 호가 축을 모두 확인할 수 없어 명시 venue 라우팅을 차단합니다."
+                                .to_string(),
+                        ),
+                    };
+                        if let Some(reason) = quality_error {
+                            record_blocked_attempt(
+                                row,
+                                candidate.signal_label,
+                                "venue_quality",
+                                &reason,
+                            );
+                            push_event(
+                                &mut updated.events,
+                                new_event(
+                                    "risk",
+                                    "warning",
+                                    Some(&row.code),
+                                    Some(&row.name),
+                                    reason,
+                                    false,
+                                    None,
+                                ),
+                            );
+                            remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                            continue;
+                        }
+                        let (krx, nxt) = (krx.unwrap(), nxt.unwrap());
+                        let choice = super::execution_policy::choose_domestic_venue(
+                            &krx,
+                            &nxt,
+                            true,
+                            updated.config.execution_policy.krx_fee_bps.unwrap_or(0.0),
+                            updated.config.execution_policy.nxt_fee_bps.unwrap_or(0.0),
+                        )?;
+                        let selected = if choice.0 == "KRX" { &krx } else { &nxt };
+                        execution_visible_depth = selected
+                            .ask_volumes
+                            .iter()
+                            .filter(|value| **value > 0)
+                            .map(|value| *value as u64)
+                            .sum();
+                        explicit_domestic_venue = Some(choice);
+                    } else {
+                        let (orderbook_market, expected_axis) = if money.is_us() {
+                            ("", "")
+                        } else if let Some((venue, _)) = &explicit_domestic_venue {
+                            if venue == "NXT" {
+                                ("NX", "nxt")
+                            } else {
+                                ("J", "krx")
+                            }
+                        } else {
+                            watch_bot_orderbook_axis_at(now_ts)
+                        };
+                        let orderbook = fetch_gateway_orderbook(
+                            &state.http,
+                            &state.gateway_internal_url,
+                            user_id,
+                            "prod",
+                            &candidate.stock_code,
+                            orderbook_market,
+                        )
+                        .await;
+                        let reason = if money.is_us() {
+                            super::execution_quality::overseas_entry_orderbook_block_reason(
+                                orderbook.as_ref().ok(),
+                                quantity,
+                                chrono::Utc::now().timestamp_millis(),
+                            )
+                        } else {
+                            match orderbook.as_ref() {
+                                Ok(book) => super::execution_quality::entry_orderbook_block_reason(
+                                    false,
+                                    true,
+                                    Some(book),
+                                    expected_axis,
+                                    quantity,
+                                    chrono::Utc::now().timestamp_millis(),
+                                ),
+                                Err(_) => super::execution_quality::entry_orderbook_block_reason(
+                                    false,
+                                    true,
+                                    None,
+                                    expected_axis,
+                                    quantity,
+                                    chrono::Utc::now().timestamp_millis(),
+                                ),
+                            }
+                        };
+                        if let Some(reason) = reason {
+                            record_blocked_attempt(
+                                row,
+                                candidate.signal_label,
+                                "orderbook_quality",
+                                &reason,
+                            );
+                            push_event(
+                                &mut updated.events,
+                                new_event(
+                                    "risk",
+                                    "warning",
+                                    Some(&row.code),
+                                    Some(&row.name),
+                                    reason,
+                                    false,
+                                    None,
+                                ),
+                            );
+                            remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                            continue;
+                        }
+                        if let Ok(book) = orderbook {
+                            execution_visible_depth = book
+                                .ask_volumes
+                                .iter()
+                                .filter(|value| **value > 0)
+                                .map(|value| *value as u64)
+                                .sum();
+                        }
+                    }
+                }
+
+                let action = if matches!(candidate.side, Side::Buy) {
+                    "BUY"
+                } else {
+                    "SELL"
+                };
+                match super::execution_policy::prepare_slice(
+                    &mut updated.execution_plans,
+                    &updated.config.execution_policy,
+                    &candidate.signal_key,
+                    &candidate.stock_code,
+                    action,
+                    quantity,
+                    execution_visible_depth,
+                    chrono::Utc::now().timestamp(),
+                )? {
+                    super::execution_policy::SliceGate::Wait => continue,
+                    super::execution_policy::SliceGate::Ready(slice_quantity) => {
+                        quantity = quantity.min(slice_quantity);
+                    }
+                }
+                if let Some((venue, evidence)) = &explicit_domestic_venue {
+                    if let Some(plan) = updated
+                        .execution_plans
+                        .iter_mut()
+                        .find(|plan| plan.signal_key == candidate.signal_key)
+                    {
+                        plan.selected_venue = Some(venue.clone());
+                        plan.venue_evidence = Some(evidence.clone());
+                    }
+                }
+                // B1: market (default) vs slippage-capped marketable limit. A limit is
+                // priced through the market by at most the configured cap so it fills
+                // promptly but never worse than the cap; a 0 limit falls back to market.
+                let use_limit = updated.config.order_price_type.as_deref() == Some("limit");
+                let limit_price = if money.is_us() {
+                    super::execution_quality::overseas_marketable_limit_price(
+                        candidate.market_price,
+                        matches!(candidate.side, Side::Buy),
+                        updated.config.limit_slippage_cap_pct.unwrap_or(0.5),
+                    )
+                } else if use_limit {
+                    super::execution_quality::marketable_limit_price(
+                        candidate.market_price.round().max(1.0) as u64,
+                        matches!(candidate.side, Side::Buy),
+                        updated.config.limit_slippage_cap_pct.unwrap_or(0.5),
+                    ) as f64
+                } else {
+                    0.0
+                };
+                let order_is_limit = (use_limit || money.is_us()) && limit_price > 0.0;
+                // B6: refuse a live limit order priced off a stale fallback quote.
+                if let Some(reason) = super::execution_quality::stale_quote_block_reason(
+                    updated.config.dry_run,
+                    candidate.price_is_live,
+                    order_is_limit,
+                ) {
+                    record_blocked_attempt(row, candidate.signal_label, "stale_quote", reason);
+                    push_event(
+                        &mut updated.events,
+                        new_event(
+                            "risk",
+                            "warning",
+                            Some(&row.code),
+                            Some(&row.name),
+                            reason.to_string(),
+                            updated.config.dry_run,
+                            None,
+                        ),
+                    );
+                    if matches!(candidate.side, Side::Buy) {
+                        remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                    }
+                    continue;
+                }
+                if n18_block_candidate(row, candidate.signal_label, !money.is_us(), Utc::now()) {
+                    continue;
+                }
+                if execution_provider == "kis" && !money.is_us() {
+                    n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds).await?;
+                }
+                // B2 OCO: 우리가 SELL을 내기 전에 잔류 브로커 스톱을 먼저 취소해 수량을 푼다
+                // (안 그러면 같은 수량에 우리 매도 + 브로커 스톱이 겹쳐 중복매도/공매도 위험).
+                if matches!(candidate.signal_label, "PROTECTIVE_SELL" | "FORCE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT")
+                    && !price_map
+                        .get(&candidate.stock_code.to_uppercase())
+                        .is_some_and(gateway_price_is_fresh)
+                {
+                    super::freshness::observe_protection(
+                        row,
+                        &updated.config,
+                        price_map.get(&candidate.stock_code.to_uppercase()),
+                        Utc::now(),
+                        &mut updated.events,
+                        &mut protection_alerts,
+                    );
+                    record_blocked_attempt(
+                        row,
+                        candidate.signal_label,
+                        "protective_price_unavailable",
+                        "보호 주문 전송 전에 시세가 만료되어 기존 보호 주문을 유지합니다.",
+                    );
+                    continue;
+                }
+                // Resolve all deterministic local routing gates before creating the
+                // crash-surviving intent. Only a request that is actually about to
+                // cross the process boundary may leave an unresolved intent behind.
+                let overseas_stock = if money.is_us() {
+                    let stock = lookup_watch_stock(&updated.config.stocks, &candidate.stock_code)
+                        .ok_or_else(|| {
+                        format!("미장 주문 종목 설정 누락: {}", candidate.stock_code)
+                    })?;
+                    if let Err(reason) = overseas_order_exchange(stock) {
+                        record_blocked_attempt(
+                            row,
+                            candidate.signal_label,
+                            "us_exact_route_missing",
+                            &reason,
+                        );
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "execution",
+                                "warning",
+                                Some(&row.code),
+                                Some(&row.name),
+                                reason,
+                                false,
+                                None,
+                            ),
+                        );
+                        continue;
+                    }
+                    let session = crate::us_session::at(Utc::now().timestamp());
+                    if !session.open {
+                        let reason = format!(
+                            "미국 시장 세션이 닫혀 있습니다(ET {} {}).",
+                            session.et_date, session.et_time
+                        );
+                        record_blocked_attempt(
+                            row,
+                            candidate.signal_label,
+                            "us_session_closed",
+                            &reason,
+                        );
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "execution",
+                                "warning",
+                                Some(&row.code),
+                                Some(&row.name),
+                                reason,
+                                false,
+                                None,
+                            ),
+                        );
+                        continue;
+                    }
+                    Some(stock.clone())
+                } else {
+                    None
+                };
+                let kis_domestic_route = if !money.is_us() && execution_provider == "kis" {
+                    let now_ts = Utc::now().timestamp();
+                    let session = crate::session::MarketSession::from_unix(
+                        now_ts,
+                        &std::collections::HashSet::new(),
+                    );
+                    let session_seconds = ((now_ts + 9 * 3600).rem_euclid(86_400)) as i32;
+                    let plan = crate::session::resolve_kis_order(
+                        session,
+                        session_seconds,
+                        !order_is_limit,
+                        None,
+                    );
+                    if let Some(reason) = plan.blocked {
+                        let message = format!("세션 차단: {reason}");
+                        record_blocked_attempt(
+                            row,
+                            candidate.signal_label,
+                            "kis_session_blocked",
+                            &message,
+                        );
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "execution",
+                                "warning",
+                                Some(&row.code),
+                                Some(&row.name),
+                                message,
+                                false,
+                                None,
+                            ),
+                        );
+                        continue;
+                    }
+                    let venue = explicit_domestic_venue
+                        .as_ref()
+                        .map(|choice| choice.0.as_str())
+                        .unwrap_or(plan.excg_id);
+                    Some((plan.ord_dvsn, plan.zero_price, venue.to_string()))
+                } else {
+                    None
+                };
+                // ROAD-LOOP-3: manual live approval is evaluated only after every
+                // ordinary sizing/risk/liquidity/session/routing guard above has
+                // passed. Approval never enlarges quantity. On the next cycle all
+                // guards run again before an approved row can be consumed.
+                if super::approval::policy_status(&updated)
+                    == super::approval::APPROVAL_POLICY_ADMISSION_REQUIRED
+                {
+                    row.last_order_status = Some("approval_policy_admission_required".to_string());
+                    row.last_order_message = Some(
+                    "레거시 실주문 잡의 기존 자동 의미와 새 수동 기본을 운영자가 확정해야 합니다."
+                        .to_string(),
+                );
+                    push_event(
+                        &mut updated.events,
+                        new_event(
+                            "approval_policy",
+                            "warning",
+                            Some(&row.code),
+                            Some(&row.name),
+                            "승인 정책 입장 전이라 주문 생성을 차단했습니다.".to_string(),
+                            false,
+                            None,
+                        ),
+                    );
+                    continue;
+                }
+                if updated.config.approval_mode != "automatic" {
+                    match super::approval::gate_candidate(
+                        &mut updated.approval_candidates,
+                        &candidate.signal_key,
+                        &candidate.stock_code,
+                        action,
+                        quantity,
+                    ) {
+                        super::approval::ApprovalGate::Awaiting => {
+                            row.last_order_status = Some("approval_pending".to_string());
+                            row.last_order_message = Some(
+                                "모든 자동 가드를 통과했고 사용자 주문 승인을 기다립니다."
+                                    .to_string(),
+                            );
+                            push_event(
+                                &mut updated.events,
+                                new_event(
+                                    "approval",
+                                    "info",
+                                    Some(&row.code),
+                                    Some(&row.name),
+                                    "주문 후보를 승인 큐에 저장했습니다.".to_string(),
+                                    false,
+                                    None,
+                                ),
+                            );
+                            continue;
+                        }
+                        super::approval::ApprovalGate::Rejected => continue,
+                        super::approval::ApprovalGate::Approved(approved) => {
+                            quantity = quantity.min(approved);
+                        }
+                    }
+                }
+                // Cancel only a candidate that passed every local/approval gate.
+                let mut stop_cancellation = None;
+                if matches!(candidate.side, Side::Sell) && row.broker_stop_order_no.is_some() {
+                    if let Some(ono) = row.broker_stop_order_no.clone() {
+                        if execution_provider == "kis" {
+                            n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds)
+                                .await?;
+                        }
+                        let cancellation = cancel_broker_stop_any(
+                            &state,
+                            &execution_provider,
+                            &execution_profile,
+                            execution_mode_enum,
+                            user_id,
+                            kis_creds.as_ref(),
+                            kis_account.as_ref(),
+                            &row.code,
+                            &ono,
+                            row.broker_stop_org_no.clone().unwrap_or_default(),
+                        )
+                        .await;
+                        stop_cancellation = Some(cancellation);
+                    }
+                }
+                let Some(mut intent) = protected_live_intent(row, stop_cancellation, |row| new_live_order_intent(
+                    row,
+                    candidate.side,
+                    quantity,
+                    candidate.market_price,
+                    money,
+                    &execution_provider,
+                    &execution_profile,
+                    &execution_account,
+                    &candidate.signal_key,
+                    if order_is_limit { "limit" } else { "market" },
+                    explicit_domestic_venue
+                        .as_ref()
+                        .map(|choice| choice.0.as_str()),
+                    updated
+                        .execution_plans
+                        .iter()
+                        .find(|plan| plan.signal_key == candidate.signal_key)
+                        .and_then(|plan| plan.root_client_intent_id.as_deref()),
+                    updated
+                        .execution_plans
+                        .iter()
+                        .find(|plan| plan.signal_key == candidate.signal_key)
+                        .map(|plan| plan.replace_count)
+                        .unwrap_or_default(),
+                    note.clone(),
+                    candidate.graph_state_updates.clone(),
+                )) else { continue; };
+                super::protect_ledger::reserve(&mut intent.fill, money);
+                super::protect_ledger::copy_runtime_projection(&mut updated, row);
+                // Persist the latch/cursor and slot in the same pre-send intent boundary.
+                let intent_id = intent
+                    .fill
+                    .client_intent_id
+                    .clone()
+                    .ok_or_else(|| "live order intent id is missing".to_string())?;
+                expected_revision = self
+                    .persist_live_order_intent(
+                        &state.data_root,
+                        user_id,
+                        mode,
+                        workspace_kind,
+                        job_id,
+                        expected_revision,
+                        &intent.fill,
+                        row,
+                    )
+                    .await?;
+                super::approval::consume_candidate(
+                    &mut updated.approval_candidates,
+                    &candidate.signal_key,
+                );
+                push_fill(&mut updated.fills, intent);
+                super::protect_ledger::sync_slots(row, &updated.fills, &today);
+                super::protect_ledger::copy_runtime_projection(&mut updated, row);
+                ownership::compact_fill_history(&mut updated);
+                let _transport_stage = enter(Stage::OrderTransport);
+                let live_order = if money.is_us() {
+                    submit_gateway_overseas_order(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &execution_provider,
+                        overseas_stock
+                            .as_ref()
+                            .ok_or_else(|| "미장 주문 사전검증 결과가 없습니다".to_string())?,
+                        action,
+                        quantity,
+                        limit_price,
+                    )
+                    .await
+                } else if execution_provider != "kis" {
+                    submit_gateway_live_order(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &candidate.stock_code,
+                        &row.name,
+                        action,
+                        quantity,
+                        &execution_provider,
+                        if order_is_limit { "limit" } else { "market" },
+                        if order_is_limit {
+                            limit_price.round().max(1.0) as u64
+                        } else {
+                            0
+                        },
+                        explicit_domestic_venue
+                            .as_ref()
+                            .map(|choice| choice.0.as_str()),
+                        0, // 일반 진입 주문(스톱 아님)
+                        Some(&updated.config),
+                    )
+                    .await
+                } else {
+                    let auth = state
+                        .auth
+                        .as_ref()
+                        .ok_or_else(|| "KIS environment not loaded".to_string())?;
+                    let creds = kis_creds
+                        .as_ref()
+                        .ok_or_else(|| "KIS credentials not loaded".to_string())?;
+                    let (ord_dvsn, zero_price, excg_id) = kis_domestic_route
+                        .as_ref()
+                        .ok_or_else(|| "KIS 국내 주문 사전검증 결과가 없습니다".to_string())?;
+                    // 시간외 종가(05/06)·시장가(01)는 가격 0, 그 외 지정가는 limit_price.
+                    let price = if *zero_price || ord_dvsn == "01" {
+                        0
+                    } else if order_is_limit {
+                        limit_price.round().max(1.0) as u64
+                    } else {
+                        0
+                    };
+                    let order = OrderRequest {
+                        _mode: if execution_profile.eq_ignore_ascii_case("paper") {
+                            "vps".to_string()
+                        } else {
+                            "prod".to_string()
+                        },
+                        account: auth.config().account_for(execution_mode_enum).0,
+                        product_code: auth.config().account_for(execution_mode_enum).1,
+                        code: candidate.stock_code.clone(),
+                        side: candidate.side,
+                        qty: quantity,
+                        price,
+                        ord_dvsn: ord_dvsn.clone(),
+                        // B2 broker-resident stops are placed via a separate bracket
+                        // path, not the signal order, so the signal order carries none.
+                        cndt_pric: None,
+                        excg_id: excg_id.clone(),
+                    };
+                    kis_rest::submit_order(&state.http, execution_mode_enum, creds, &order)
+                        .await
+                        .map_err(|err| err.to_string())
+                };
+                let live_order_id = live_order.and_then(|payload| {
+                    let order_id = extract_broker_order_id(&payload).ok_or_else(|| {
+                        "broker accepted response without an order id".to_string()
+                    })?;
+                    Ok((order_id, extract_broker_org_no(&payload)))
+                });
+                drop(_transport_stage);
+                match live_order_id {
+                    Ok((order_id, broker_org_no)) => {
+                        expected_revision = self
+                            .bind_persisted_live_order_intent(
+                                &state.data_root,
+                                user_id,
+                                mode,
+                                workspace_kind,
+                                job_id,
+                                expected_revision,
+                                &intent_id,
+                                &order_id,
+                                broker_org_no.as_deref(),
+                            )
+                            .await?;
+                        bind_live_order_intent(&mut updated.fills, &intent_id, &order_id)?;
+                        if let Some(fill) = updated
+                            .fills
+                            .iter_mut()
+                            .find(|fill| fill.client_intent_id.as_deref() == Some(&intent_id))
+                        {
+                            fill.broker_org_no = broker_org_no;
+                        }
+                        row.last_order_action = Some(candidate.signal_label.to_string());
+                        row.last_order_status = Some("submitted".to_string());
+                        row.last_order_message = Some(match note.as_deref() {
+                            Some(note) => format!("주문이 자동 접수되었습니다 ({})", note),
+                            None => "주문이 자동 접수되었습니다".to_string(),
+                        });
+                        row.last_order_id = Some(order_id.clone());
+                        row.last_order_at = Some(now_rfc3339());
+                        super::execution_policy::commit_slice(
+                            &mut updated.execution_plans,
+                            &candidate.signal_key,
+                            quantity,
+                            row.last_order_at.as_deref().unwrap_or_default(),
+                        );
+                        row.last_processed_signal_key = Some(candidate.signal_key);
+                        updated.runtime.total_orders += 1;
+                        super::portfolio_risk::push_order_attempt(
+                            &mut updated.runtime.order_attempts,
+                            action,
+                            "accepted",
+                        );
+                        updated.runtime.last_order_at = row.last_order_at.clone();
+                        if matches!(candidate.side, Side::Buy) {
+                            planned_cash_balance = planned_cash_balance.saturating_sub(
+                                effective_buy_unit_amount(
+                                    money.to_ledger(candidate.market_price),
+                                    &execution_settings.costs,
+                                )
+                                .saturating_mul(quantity),
+                            );
+                        }
+                        // B2 브래킷: 진입(BUY) 체결 후 브로커 잔류 보호 스톱 발주(opt-in·KIS).
+                        // 엔진/피드가 죽어도 브로커가 stop_price에서 자동 손절. 실패 시 D2
+                        // 소프트스톱이 폴백(이벤트 기록).
+                        if broker_stop_eligible
+                            && matches!(candidate.side, Side::Buy)
+                            && row.broker_stop_order_no.is_none()
+                        {
+                            if let Some(stop) = broker_stop_price {
+                                // 발주 결과 → (주문번호, org_no) 또는 실패 사유.
+                                let placed: Result<(String, String), String> = if execution_provider
+                                    == "kis"
+                                {
+                                    match (kis_creds.as_ref(), kis_account.as_ref()) {
+                                        (Some(creds), Some((acc, prod))) => {
+                                            place_broker_stop(
+                                                &state.http,
+                                                execution_mode_enum,
+                                                creds,
+                                                acc,
+                                                prod,
+                                                &candidate.stock_code,
+                                                quantity,
+                                                stop.round().max(1.0) as u64,
+                                            )
+                                            .await
+                                        }
+                                        _ => Err("KIS 자격/계좌 미로딩".to_string()),
+                                    }
+                                } else {
+                                    // 키움: 게이트웨이 경유 보호 스톱 SELL(trde_tp=28 + cond_uv=stop).
+                                    // org_no는 없음(키움 취소는 종목+주문번호로 충분).
+                                    submit_gateway_live_order(
+                                        &state.http,
+                                        &state.gateway_internal_url,
+                                        user_id,
+                                        &execution_profile,
+                                        &candidate.stock_code,
+                                        &row.name,
+                                        "SELL",
+                                        quantity,
+                                        &execution_provider,
+                                        "limit",
+                                        stop.round().max(1.0) as u64,
+                                        None,
+                                        stop.round().max(1.0) as u64,
+                                        None,
+                                    )
+                                    .await
+                                    .and_then(|payload| {
+                                        let ono = payload
+                                            .get("data")
+                                            .and_then(|d| d.get("order_id"))
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or_default()
+                                            .to_string();
+                                        if ono.is_empty() {
+                                            Err("스톱 주문번호 미회신".to_string())
+                                        } else {
+                                            Ok((ono, String::new()))
+                                        }
+                                    })
+                                };
+                                match placed {
+                                    Ok((ono, org)) => {
+                                        row.broker_stop_order_no = Some(ono);
+                                        row.broker_stop_org_no =
+                                            if org.is_empty() { None } else { Some(org) };
+                                        push_event(
+                                            &mut updated.events,
+                                            new_event(
+                                                "order",
+                                                "info",
+                                                Some(&row.code),
+                                                Some(&row.name),
+                                                format!("브로커 잔류 보호스톱 {stop}원 발주(OCO)"),
+                                                updated.config.dry_run,
+                                                None,
+                                            ),
+                                        );
+                                    }
+                                    Err(err) => {
+                                        push_event(
+                                            &mut updated.events,
+                                            new_event(
+                                                "risk",
+                                                "warning",
+                                                Some(&row.code),
+                                                Some(&row.name),
+                                                format!(
+                                                "브로커 스톱 발주 실패({err}) — 소프트스톱으로 보호"
+                                            ),
+                                                updated.config.dry_run,
+                                                None,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "order",
+                                "info",
+                                Some(&row.code),
+                                Some(&row.name),
+                                match note.as_deref() {
+                                    Some(note) => format!(
+                                        "{} {}주 주문 접수 ({})",
+                                        candidate.signal_label, quantity, note
+                                    ),
+                                    None => {
+                                        format!(
+                                            "{} {}주 주문 접수",
+                                            candidate.signal_label, quantity
+                                        )
+                                    }
+                                },
+                                false,
+                                Some(order_id),
+                            ),
+                        );
+                        expected_revision = self
+                            .persist_job_update(
+                                &state.data_root,
+                                user_id,
+                                mode,
+                                workspace_kind,
+                                expected_revision,
+                                &execution_account,
+                                updated.clone(),
+                            )
+                            .await?;
+                    }
+                    Err(err) => {
+                        mark_live_order_intent_unknown(&mut updated.fills, &intent_id, &err)?;
+                        expected_revision = self
+                            .mark_persisted_live_order_intent_unknown(
+                                &state.data_root,
+                                user_id,
+                                mode,
+                                workspace_kind,
+                                job_id,
+                                expected_revision,
+                                &intent_id,
+                                &err,
+                            )
+                            .await?;
+                        row.last_order_action = Some(candidate.signal_label.to_string());
+                        row.last_order_status = Some("submission_unknown".to_string());
+                        row.last_order_message = Some(format!(
+                            "주문 결과 불명확 — 주문이력 대사 전 재전송 금지: {err}"
+                        ));
+                        updated.runtime.total_failures += 1;
+                        super::portfolio_risk::push_order_attempt(
+                            &mut updated.runtime.order_attempts,
+                            action,
+                            "unknown",
+                        );
+                        updated.runtime.last_error = Some(err.to_string());
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "order",
+                                "error",
+                                Some(&row.code),
+                                Some(&row.name),
+                                format!("{} 주문 실패: {}", candidate.signal_label, err),
+                                false,
+                                None,
+                            ),
+                        );
+                        expected_revision = self
+                            .persist_job_update(
+                                &state.data_root,
+                                user_id,
+                                mode,
+                                workspace_kind,
+                                expected_revision,
+                                &execution_account,
+                                updated.clone(),
+                            )
+                            .await?;
+                    }
+                }
+                if matches!(candidate.side, Side::Buy) {
+                    remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                }
+            }
+        } // quote-only protection pass, then historical strategy pass
+
+        // L4: this cycle consumed the rebalance window for the period, so lock new
+        // entries until the period rolls over (no-op for continuous cadence).
+        if rebalance_allows_entry {
+            if let Some(period) = rebalance_period {
+                updated.runtime.last_rebalance_period = Some(period);
+            }
+        }
+
+        updated.stocks = next_rows;
+        let benchmark_prices = fetch_gateway_benchmark_prices(
+            &state.http,
+            &state.gateway_internal_url,
+            user_id,
+            "prod",
+            &updated.stocks,
+            &updated.config.stocks,
+        )
+        .await;
+        if updated.config.dry_run {
+            refresh_dry_run_job_snapshots(&mut updated, execution_settings);
+            updated.account_positions = updated
+                .stocks
+                .iter()
+                .filter_map(|row| {
+                    let quantity = row.strategy_qty.unwrap_or_default();
+                    (quantity > 0).then(|| super::WatchBotAccountPosition {
+                        stock_code: row.code.clone(),
+                        stock_name: row.name.clone(),
+                        quantity,
+                        avg_price: money
+                            .to_ledger(row.strategy_avg_entry_price.unwrap_or_default()),
+                        current_price: money.to_ledger(row.last_price.unwrap_or_default()),
+                        eval_amount: row.strategy_market_value.unwrap_or_default(),
+                    })
+                })
+                .collect();
+        } else {
+            updated.account = build_gateway_account_snapshot(&updated.config, &balance_summary);
+            updated.account_positions = holdings_map
+                .values()
+                .map(|holding| super::WatchBotAccountPosition {
+                    stock_code: holding.stock_code.clone(),
+                    stock_name: holding.stock_name.clone(),
+                    quantity: holding.quantity,
+                    avg_price: holding.avg_price,
+                    current_price: holding.current_price,
+                    eval_amount: holding.eval_amount,
+                })
+                .collect();
+            updated
+                .account_positions
+                .sort_by(|left, right| left.stock_code.cmp(&right.stock_code));
+            updated.performance = rebuild_job_performance(
+                updated.performance,
+                &updated.stocks,
+                &updated.account,
+                money,
+            );
+        }
+        super::freshness::aggregate_protection(&mut updated);
+        let (daily_entries, rejection_samples, rejection_rate_pct) =
+            super::portfolio_risk::activity_usage(
+                &updated.runtime.order_attempts,
+                &updated.config.risk_policy,
+                Utc::now().timestamp(),
+                money,
+            );
+        updated.runtime.risk_usage.daily_entry_orders = daily_entries;
+        updated.runtime.risk_usage.rejection_samples = rejection_samples;
+        updated.runtime.risk_usage.rejection_rate_pct = rejection_rate_pct;
+        updated.runtime.risk_usage.updated_at = Some(now_rfc3339());
+        push_equity_point(&mut updated.equity_curve, &mut updated.performance);
+        push_symbol_curve_points(
+            &mut updated.symbol_curves,
+            &updated.performance,
+            &updated.stocks,
+            money,
+        );
+        push_benchmark_curve_points(&mut updated.benchmark_curves, &benchmark_prices);
+        set_runtime_checkpoint(
+            &mut updated.runtime,
+            if runtime_event.is_some() {
+                "event_complete"
+            } else {
+                "cycle_complete"
+            },
+            if runtime_event.is_some() {
+                "실시간 사건 평가와 원장 저장을 마쳤습니다."
+            } else {
+                "이번 감시 사이클 저장을 마치고 다음 실행을 기다립니다."
+            },
+        );
+        if let Some(record) = runtime_event.filter(|_| !protection_fill_deferred) {
+            super::event_runtime::mark_runtime_event_processed(&mut updated, &record.dedupe_key)?;
+        }
+        if protection_fill_deferred {
+            set_runtime_checkpoint(&mut updated.runtime, "protect_gap_pending", "체결 이전 봉 누락으로 체결 사건을 보존합니다. 실시간 우선 청산은 계속 확인합니다.");
+        }
+        if !super::cycle_metrics::is_logical() {
+            if let Some(metrics) =
+                self.last_cycle_metrics(&runtime_key(user_id, mode, workspace_kind, job_id))
+            {
+                updated.runtime.last_cycle_metrics = Some(metrics);
+            }
+        }
+        self.persist_job_update(
+            &state.data_root,
+            user_id,
+            mode,
+            workspace_kind,
+            expected_revision,
+            &execution_account,
+            updated,
+        )
+        .await?;
+        if protection_fill_deferred { Err("PROTECT_GAP_PENDING: 체결 이전 봉 확보 대기".into()) } else { Ok(()) }
+    }
+}
+
+fn extract_broker_order_id(payload: &serde_json::Value) -> Option<String> {
+    let paths = [
+        &["data", "order_id"][..],
+        &["data", "order_no"][..],
+        &["output", "ODNO"][..],
+        &["output", "odno"][..],
+        &["kiwoom", "ord_no"][..],
+        &["kiwoom", "ordno"][..],
+        &["ls", "OrdNo"][..],
+        &["ls", "ordno"][..],
+        &["toss", "orderId"][..],
+    ];
+    paths.into_iter().find_map(|path| {
+        let value = path
+            .iter()
+            .try_fold(payload, |value, key| value.get(*key))?;
+        match value {
+            serde_json::Value::String(text) if !text.trim().is_empty() => {
+                Some(text.trim().to_string())
+            }
+            serde_json::Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        }
+    })
+}
+
+fn extract_broker_org_no(payload: &serde_json::Value) -> Option<String> {
+    let paths = [
+        &["data", "org_no"][..],
+        &["output", "KRX_FWDG_ORD_ORGNO"][..],
+        &["output", "krx_fwdg_ord_orgno"][..],
+        &["kis", "output", "KRX_FWDG_ORD_ORGNO"][..],
+        &["kis", "output", "krx_fwdg_ord_orgno"][..],
+    ];
+    paths.into_iter().find_map(|path| {
+        let value = path
+            .iter()
+            .try_fold(payload, |value, key| value.get(*key))?;
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// True when any node in the plan references a `fund.*` source (테마 E §1.5),
+/// so the per-symbol fundamentals fetch is only paid for value/quality screens.
+fn graph_plan_uses_fundamentals(plan: &crate::graph_runtime::model::RuntimeGraphPlan) -> bool {
+    plan.nodes
+        .values()
+        .any(|node| node.data.values().any(json_value_mentions_fund))
+}
+
+fn json_value_mentions_fund(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.contains("fund."),
+        serde_json::Value::Array(items) => items.iter().any(json_value_mentions_fund),
+        serde_json::Value::Object(map) => map.values().any(json_value_mentions_fund),
+        _ => false,
+    }
+}
+
+/// Get-or-fetch per-symbol fundamentals (cached per KST day). KR 6-digit codes use
+/// the `kr` context-service profile, everything else `us`.
+async fn load_symbol_fundamentals(
+    state: &EngineState,
+    code: &str,
+) -> std::collections::BTreeMap<String, f64> {
+    let market = if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
+        "kr"
+    } else {
+        "us"
+    };
+    let today = crate::util::today_kst_date().format("%Y-%m-%d").to_string();
+    let cache_key = format!("{market}:{code}");
+    if let Some(cached) = state.fundamentals.get_fresh(&cache_key, &today) {
+        return cached;
+    }
+    let fetched = crate::context_service::load_fundamentals(
+        &state.http,
+        &state.context_service_url,
+        market,
+        code,
+        &today,
+    )
+    .await;
+    state.fundamentals.put(&cache_key, today, fetched.clone());
+    fetched
+}
+
+/// Batch-load fundamentals for the whole working set and add cross-sectional
+/// derived keys (테마 E §1.5 Layer2). For each fundamental field present across the
+/// universe, injects `<field>_pct` (percentile rank 0–100) and `<field>_z`
+/// (z-score) into every symbol's map, so a `fund.roe_pct > 90` (top-decile ROE) /
+/// `fund.per_pct < 20` (cheapest quintile) screen resolves through the existing
+/// `fund.*` operand path — no new operand type. Returns code(upper) -> map.
+async fn load_working_set_fundamentals(
+    state: &EngineState,
+    rows: &[WatchBotStockRuntime],
+) -> HashMap<String, BTreeMap<String, f64>> {
+    let _metrics_stage = enter(Stage::QuotesPrefilter);
+    use futures::StreamExt;
+    // Dedup up front (preserves the old contains_key skip; first occurrence wins
+    // trivially since every fetch for a code is identical).
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let codes: Vec<String> = rows
+        .iter()
+        .map(|row| row.code.to_uppercase())
+        .filter(|code| seen.insert(code.clone()))
+        .collect();
+    // Bounded-concurrency fetch (2026-07-25): fundamentals come from the
+    // context-service HTTP API (per-KST-day cached in state.fundamentals, RwLock)
+    // — NOT the LS pace() gate — so per-symbol calls are safe to overlap. The old
+    // strictly sequential await stalled whole universe-scan cycles on value
+    // screens (working set × 2 HTTP calls each). Six in flight keeps the burst
+    // modest; results land in a code-keyed map, so completion order is
+    // irrelevant and the merged result is identical to the sequential version.
+    let mut per_symbol: HashMap<String, BTreeMap<String, f64>> =
+        futures::stream::iter(codes.into_iter().map(|code| async move {
+            let values = load_symbol_fundamentals(state, &code).await;
+            (code, values)
+        }))
+        .buffer_unordered(6)
+        .collect()
+        .await;
+    enrich_cross_sectional(&mut per_symbol);
+    per_symbol
+}
+
+/// Inject `<field>_pct`/`<field>_z` cross-sectional keys across the working set.
+/// No-op for a single symbol (a universe of one has no cross-section).
+fn enrich_cross_sectional(per_symbol: &mut HashMap<String, BTreeMap<String, f64>>) {
+    if per_symbol.len() < 2 {
+        return;
+    }
+    let codes: Vec<String> = per_symbol.keys().cloned().collect();
+    let mut fields = std::collections::BTreeSet::new();
+    for map in per_symbol.values() {
+        for key in map.keys() {
+            fields.insert(key.clone());
+        }
+    }
+    for field in fields {
+        let values: Vec<Option<f64>> = codes
+            .iter()
+            .map(|code| per_symbol.get(code).and_then(|m| m.get(&field).copied()))
+            .collect();
+        let pct = crate::cross_sectional::percentile_ranks(&values);
+        let zscore = crate::cross_sectional::zscores(&values);
+        for (index, code) in codes.iter().enumerate() {
+            let Some(map) = per_symbol.get_mut(code) else {
+                continue;
+            };
+            if let Some(p) = pct[index] {
+                map.insert(format!("{field}_pct"), p);
+            }
+            if let Some(z) = zscore[index] {
+                map.insert(format!("{field}_z"), z);
+            }
+        }
+    }
+}
+
+fn n18_block_candidate(
+    row: &mut WatchBotStockRuntime,
+    signal_label: &str,
+    domestic: bool,
+    now: chrono::DateTime<Utc>,
+) -> bool {
+    if let Err(error) = crate::n18_order_guard::policy().check(
+        now,
+        domestic,
+        crate::n18_order_guard::Operation::New,
+    ) {
+        let code = error
+            .downcast_ref::<crate::n18_order_guard::Denial>()
+            .map(|d| d.code.as_str())
+            .unwrap_or("n18_invalid_order_command");
+        record_blocked_attempt(row, signal_label, code, &error.to_string());
+        true
+    } else {
+        false
+    }
+}
+
+async fn n18_kis_credentials(
+    state: &EngineState,
+    mode: kis_rest::Mode,
+    cached: &mut Option<kis_rest::Credentials>,
+) -> Result<(), String> {
+    if cached.is_none() {
+        let auth = state
+            .auth
+            .as_ref()
+            .ok_or_else(|| "KIS environment not loaded".to_string())?;
+        *cached = Some(
+            auth.credentials(mode, "execution")
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(())
+}
+
+/// 진입 후 브로커 잔류 보호 스톱(SELL 스탑지정가)을 발주한다. KIS `CNDT_PRIC`(트리거)
+/// + 동일가 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
+/// OCO 취소에 쓴다.
+async fn place_broker_stop(
+    client: &reqwest::Client,
+    mode: kis_rest::Mode,
+    creds: &kis_rest::Credentials,
+    account: &str,
+    product_code: &str,
+    code: &str,
+    qty: u64,
+    stop_price: u64,
+) -> Result<(String, String), String> {
+    crate::n18_order_guard::check(crate::n18_order_guard::Operation::New)
+        .map_err(|e| e.to_string())?;
+    let _transport_stage = enter(Stage::OrderTransport);
+    let order = kis_rest::OrderRequest {
+        _mode: "prod".to_string(),
+        account: account.to_string(),
+        product_code: product_code.to_string(),
+        code: code.to_string(),
+        side: kis_rest::Side::Sell,
+        qty,
+        price: stop_price,
+        ord_dvsn: kis_rest::kis_stop_ord_dvsn(),
+        cndt_pric: Some(stop_price),
+        excg_id: "KRX".to_string(),
+    };
+    let v = kis_rest::submit_order(client, mode, creds, &order)
+        .await
+        .map_err(|e| e.to_string())?;
+    let out = v.get("output");
+    let pick = |o: Option<&serde_json::Value>, a: &str, b: &str| -> String {
+        o.and_then(|o| o.get(a).or_else(|| o.get(b)))
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let odno = pick(out, "ODNO", "odno");
+    let org = pick(out, "KRX_FWDG_ORD_ORGNO", "krx_fwdg_ord_orgno");
+    if odno.is_empty() {
+        return Err("broker stop accepted but no order number returned".to_string());
+    }
+    Ok((odno, org))
+}
+
+/// 잔류 보호 스톱 취소 결과를 상위 SELL 게이트에 전달한다.
+async fn cancel_broker_stop(
+    client: &reqwest::Client,
+    mode: kis_rest::Mode,
+    creds: &kis_rest::Credentials,
+    account: &str,
+    product_code: &str,
+    order_no: &str,
+    org_no: &str,
+) -> Result<(), String> {
+    let _transport_stage = enter(Stage::OrderTransport);
+    let cancel = kis_rest::CancelRequest {
+        _mode: "prod".to_string(),
+        account: account.to_string(),
+        product_code: product_code.to_string(),
+        krx_fwdg_ord_orgno: org_no.to_string(),
+        orgn_odno: order_no.to_string(),
+        ord_dvsn: "00".to_string(),
+        rvse_cncl_dvsn_cd: "02".to_string(), // 취소
+        qty_all_ord_yn: "Y".to_string(),
+        qty: 0,
+        price: 0,
+    };
+    kis_rest::submit_cancel(client, mode, creds, &cancel)
+        .await
+        .and_then(|payload| {
+            if payload.get("rt_cd").and_then(serde_json::Value::as_str) == Some("0") { Ok(()) }
+            else { Err(anyhow::anyhow!("KIS cancel response has no positive confirmation")) }
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// 잔류 보호 스톱 취소(OCO)를 브로커별로 라우팅한다: KIS는 코어 직결(cancel_broker_stop),
+/// 키움은 게이트웨이 경유(cancel_gateway_broker_stop, kt10003). 확인 전에는 SELL 금지.
+#[allow(clippy::too_many_arguments)]
+async fn cancel_broker_stop_any(
+    state: &EngineState,
+    execution_provider: &str,
+    execution_profile: &str,
+    mode: kis_rest::Mode,
+    user_id: &str,
+    creds: Option<&kis_rest::Credentials>,
+    account: Option<&(String, String)>,
+    code: &str,
+    order_no: &str,
+    org_no: String,
+) -> super::protect_ledger::StopCancelResult {
+    let _transport_stage = enter(Stage::OrderTransport);
+    let result = if execution_provider == "kis" {
+        match (creds, account) {
+            (Some(creds), Some((acc, prod))) => cancel_broker_stop(&state.http, mode, creds, acc, prod, order_no, &org_no).await,
+            _ => return super::protect_ledger::StopCancelResult::Failed("KIS 취소 자격/계좌 미확인".into()),
+        }
+    } else {
+        cancel_gateway_broker_stop(&state.http, &state.gateway_internal_url, user_id, execution_profile, execution_provider, order_no, code, 0, &org_no).await
+    };
+    super::protect_ledger::StopCancelResult::from_result(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sell(signal_label: &'static str, quantity: u64) -> OrderDecision {
+        OrderDecision::Ready {
+            side: Side::Sell,
+            quantity,
+            signal_label,
+            note: None,
+        }
+    }
+
+    fn ready_quantity(decision: OrderDecision) -> u64 {
+        match decision {
+            OrderDecision::Ready {
+                side: Side::Sell,
+                quantity,
+                ..
+            } => quantity,
+            other => panic!("SELL Ready가 아님: {other:?}"),
+        }
+    }
+
+    fn holding(quantity: u64, available_quantity: Option<u64>) -> GatewayHolding {
+        GatewayHolding {
+            stock_code: "005930".to_string(),
+            stock_name: "삼성전자".to_string(),
+            quantity,
+            available_quantity,
+            avg_price: 70_000,
+            current_price: 71_000,
+            eval_amount: quantity.saturating_mul(71_000),
+        }
+    }
+
+    #[test]
+    fn w_a1_entry_receipt_gate_uses_full_source_window_and_owner() {
+        let start = 1_758_326_400;
+        let sink = crate::n16_writer_receipt_adapter::EvidenceSink {
+            provider: "ls".into(),
+            market: "kr".into(),
+            listing_exchange: "kospi".into(),
+            symbol: "005930".into(),
+            feed_axis: "unified".into(),
+            tr: "US3".into(),
+            channel: "trade".into(),
+        };
+        let series = crate::series_fetch::CheckedCandleBatchSeries {
+            bars: vec![],
+            source: None,
+            session: None,
+            capture_coverage: None,
+            finality: None,
+            observed_at: None,
+            newest_ts: None,
+            writer_receipts: vec![crate::series_fetch::WriterReceiptBarState {
+                ts: start + 120,
+                owner_id: Some("owner-new".into()),
+                flush_seq: Some(2),
+                origin: Some("observed".into()),
+                sink: sink.clone(),
+                state: Some(crate::n16_writer_receipt_adapter::ReceiptEvidenceState::ReceiptBacked),
+                source: None,
+                session: None,
+                capture_coverage: None,
+                finality: None,
+                observed_at: None,
+                collection_generation: None,
+            }],
+            writer_failure_windows: vec![
+                crate::n16_writer_receipt_adapter::ReceiptFailureWindow {
+                    owner_id: "owner-old".into(),
+                    sink: sink.clone(),
+                    bucket_from: start + 120,
+                    bucket_to: start + 120,
+                    state: crate::n16_writer_receipt_adapter::ReceiptEvidenceState::StoreFailure,
+                },
+                crate::n16_writer_receipt_adapter::ReceiptFailureWindow {
+                    owner_id: "owner-new".into(),
+                    sink,
+                    bucket_from: start + 120,
+                    bucket_to: start + 120,
+                    state: crate::n16_writer_receipt_adapter::ReceiptEvidenceState::StoreFailure,
+                },
+            ],
+        };
+        let mut foreign_only = series.clone();
+        foreign_only.writer_failure_windows.truncate(1);
+        let slots = BTreeSet::from([start]);
+        assert!(!foreign_only.has_store_failure_in_slots(&slots, "5m"));
+        assert!(series.has_store_failure_in_slots(&slots, "5m"));
+    }
+
+    #[test]
+    fn n18_bot_block_records_failure_without_acceptance_or_stop_removal() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-09-14T07:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        for signal in ["BUY", "SELL", "PROTECTIVE_SELL", "FORCE_SELL"] {
+            let mut row = WatchBotStockRuntime::default();
+            row.broker_stop_order_no = Some("fixture-stop".into());
+            row.broker_stop_org_no = Some("fixture-org".into());
+            assert!(n18_block_candidate(&mut row, signal, true, at));
+            assert_eq!(
+                row.last_order_status.as_deref(),
+                Some("n18_domestic_evening_blocked")
+            );
+            assert!(row.last_attempt_at.is_some());
+            assert!(row.last_order_at.is_none());
+            assert_eq!(row.broker_stop_order_no.as_deref(), Some("fixture-stop"));
+            assert_eq!(row.broker_stop_org_no.as_deref(), Some("fixture-org"));
+            assert!(!n18_block_candidate(&mut row, signal, false, at));
+        }
+    }
+
+    #[test]
+    fn dry_run_sell_paths_use_only_job_owned_quantity() {
+        for signal_label in ["SELL", "PROTECTIVE_SELL", "FORCE_SELL", "LONG_HORIZON_SELL"] {
+            assert_eq!(
+                ready_quantity(apply_sell_quantity_ceiling(
+                    sell(signal_label, 3),
+                    true,
+                    3,
+                    None,
+                )),
+                3,
+                "{signal_label}"
+            );
+        }
+        assert!(matches!(
+            apply_sell_quantity_ceiling(OrderDecision::None, true, 0, None),
+            OrderDecision::None
+        ));
+    }
+
+    #[test]
+    fn live_sell_is_capped_by_owned_and_broker_available_quantity() {
+        let account_ten = holding(10, None);
+        let available_two = holding(10, Some(2));
+        assert_eq!(
+            ready_quantity(apply_sell_quantity_ceiling(
+                sell("SELL", 3),
+                false,
+                3,
+                Some(&account_ten),
+            )),
+            3
+        );
+        assert_eq!(
+            ready_quantity(apply_sell_quantity_ceiling(
+                sell("SELL", 3),
+                false,
+                3,
+                Some(&available_two),
+            )),
+            2
+        );
+    }
+
+    #[test]
+    fn live_sell_without_broker_holding_has_distinct_block_reason() {
+        let decision = apply_sell_quantity_ceiling(sell("SELL", 3), false, 3, None);
+        match decision {
+            OrderDecision::Blocked { message, .. } => {
+                assert!(message.contains("계좌"), "{message}");
+                assert!(message.contains("확인하지 못"), "{message}");
+            }
+            other => panic!("SELL Blocked가 아님: {other:?}"),
+        }
+
+        let known_zero = holding(3, Some(0));
+        let decision = apply_sell_quantity_ceiling(sell("SELL", 3), false, 3, Some(&known_zero));
+        match decision {
+            OrderDecision::Blocked { message, .. } => {
+                assert!(message.contains("0이어서"), "{message}");
+                assert!(!message.contains("확인하지 못"), "{message}");
+            }
+            other => panic!("SELL Blocked가 아님: {other:?}"),
+        }
+    }
+}

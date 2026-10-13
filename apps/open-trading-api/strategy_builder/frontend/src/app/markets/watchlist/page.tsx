@@ -1,0 +1,169 @@
+"use client";
+
+/**
+ * 구독 설정(관심종목 추가/삭제) 보드 — 정식 화면 `/markets/watchlist`.
+ * design-preview 프리뷰 판을 승격해 구 구독 설정 래퍼 화면을 대체했다(구 화면은 삭제됨).
+ *
+ * 실데이터: GET/POST `/api/markets/watchlists/domestic`·`/overseas`.
+ * 이 화면의 추가/삭제는 **실제로 저장된다** — 주문이 아니라 사용자 구독 설정이고,
+ * 실시간 보드의 useWatchlist/useOverseasWatchlist 가 쓰는 것과 같은 엔드포인트다.
+ * 주문·계좌 변경 API 는 호출하지 않는다.
+ *
+ * 게이트웨이가 죽어 있으면 기본 목록을 샘플('샘플' 뱃지)로 보여주고 저장을 막는다
+ * (위성 보드 공통 목업 폴백 정책).
+ */
+
+import { RefreshCw } from "@/generated/frontend-shared/ui/icons";
+import { BoardShell } from "@/components/board/BoardShell";
+import { formatSyncTime } from "@/lib/boards/live-boards";
+import { useDsTheme } from "@/components/board/use-ds-theme";
+import { WatchlistAddPanel } from "./WatchlistAddPanel";
+import { WatchlistListPanel } from "./WatchlistListPanel";
+import {
+  filterRows,
+  useWatchlistPreview,
+  type WatchlistMarketTab,
+} from "./watchlist-preview-model";
+
+const MARKET_TABS: ReadonlyArray<{ value: WatchlistMarketTab; label: string }> = [
+  { value: "domestic", label: "국장 구독" },
+  { value: "overseas", label: "미장 구독" },
+];
+
+export default function MarketsWatchlistPage() {
+  const [theme, toggleTheme] = useDsTheme();
+  const state = useWatchlistPreview();
+  const { board, live, tab, saving } = state;
+
+  const visibleRows = filterRows(state.rows, state.filter);
+  const mutationBlocked = !live || saving;
+
+  const status = (
+    <>
+      {live && board.ok ? (
+        <span className="ds-badge ds-badge--solid">
+          <span className="ds-dot ds-dot--live" />
+          실데이터 · {formatSyncTime(board.syncedAt)} 동기화
+        </span>
+      ) : live ? (
+        <span className="ds-badge ds-badge--muted">
+          <span className="ds-dot ds-dot--warn" />
+          실데이터 · {formatSyncTime(board.syncedAt)} 동기화 · 재시도 중
+        </span>
+      ) : (
+        <span className="ds-badge ds-badge--muted">
+          <span className="ds-dot ds-dot--idle" />
+          샘플 데이터 — 게이트웨이 응답 없음
+        </span>
+      )}
+      {saving && (
+        <span className="ds-badge ds-badge--muted">
+          <span className="ds-dot ds-dot--warn" />
+          저장 중
+        </span>
+      )}
+      <button
+        className="ds-btn ds-btn--sm ds-btn--utility"
+        onClick={board.refresh}
+        disabled={board.loading || saving}
+      >
+        <RefreshCw className="ds-icon ds-icon--sm" />
+        새로고침
+      </button>
+    </>
+  );
+
+  return (
+    <BoardShell
+      title="구독 설정"
+      subtitle="관심종목 추가·삭제"
+      active="/markets/watchlist"
+      theme={theme}
+      onToggleTheme={toggleTheme}
+      status={status}
+    >
+      <div className="ds-card">
+        <span className="ds-eyebrow">구독목록 관리</span>
+        <p
+          className="ds-data-lg"
+          style={{ fontWeight: 600, marginTop: "var(--ds-space-xxs)" }}
+        >
+          내 구독 종목을 직접 구성합니다.
+        </p>
+        <p className="ds-caption" style={{ marginTop: "var(--ds-space-xxs)" }}>
+          국장과 미장 구독 목록을 분리해서 관리하고, 현재 목록에서 바로 제거할 수
+          있습니다. 변경한 목록은 저장되며, 열려 있는 시세 화면에도 반영됩니다.
+        </p>
+
+        <div className="ds-row" style={{ marginTop: "var(--ds-space-sm)" }}>
+          {MARKET_TABS.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => state.setTab(value)}
+              className={`ds-btn ds-btn--sm ds-btn--pill ${
+                tab === value ? "ds-btn--primary" : "ds-btn--utility"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          {live && !state.configured && (
+            <span className="ds-badge ds-badge--muted">
+              아직 등록한 관심종목이 없습니다
+            </span>
+          )}
+        </div>
+
+        <hr className="ds-divider" />
+
+        <p className="ds-hint">
+          관심종목을 등록하면 실시간 시세를 모니터링할 수 있습니다. (최대 199개)
+        </p>
+      </div>
+
+      {state.notice && (
+        <div className="ds-toast">
+          <span
+            className={`ds-dot ${
+              state.notice.tone === "ok"
+                ? "ds-dot--live"
+                : state.notice.tone === "error"
+                  ? "ds-dot--danger"
+                  : "ds-dot--warn"
+            }`}
+          />
+          <span>{state.notice.text}</span>
+        </div>
+      )}
+
+      {!live && board.error && (
+        <p className="ds-caption" style={{ color: "var(--ds-down)" }}>
+          구독 목록 조회 실패 — {board.error} (20초 간격으로 자동 재시도)
+        </p>
+      )}
+
+      <WatchlistAddPanel
+        tab={tab}
+        query={state.query}
+        onQueryChange={state.setQuery}
+        candidates={state.candidates}
+        searching={state.searching}
+        searchError={state.searchError}
+        disabled={mutationBlocked}
+        onAdd={state.addCandidate}
+      />
+
+      <WatchlistListPanel
+        tab={tab}
+        rows={visibleRows}
+        totalCount={state.rows.length}
+        filter={state.filter}
+        onFilterChange={state.setFilter}
+        live={live}
+        disabled={mutationBlocked}
+        onRemove={state.removeRow}
+      />
+    </BoardShell>
+  );
+}

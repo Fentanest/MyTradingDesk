@@ -1,0 +1,453 @@
+//! SPLIT P2 input adapter. Reads the gateway artifact only, never the candle
+//! ledger/provider cache. Owns the shared calendar wire DTOs.
+pub(crate) mod types;
+
+use crate::{
+    calendar_contract::{self, Contract},
+    wts_calendar::types::{CalendarState, MarketCalendarEntry},
+};
+use anyhow::{bail, Context, Result};
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileState {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+fn file_state(path: &Path) -> Result<FileState> {
+    let m = fs::metadata(path)?;
+    Ok(FileState {
+        dev: m.dev(),
+        ino: m.ino(),
+        len: m.len(),
+        mtime: (m.mtime(), m.mtime_nsec()),
+        ctime: (m.ctime(), m.ctime_nsec()),
+    })
+}
+static CACHE: LazyLock<Mutex<BTreeMap<PathBuf, Arc<LiveSnapshot>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Day {
+    pub status: String,
+    pub entry: MarketCalendarEntry,
+}
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Document {
+    pub schema_version: u8,
+    pub contract_sha256: String,
+    pub generated_at: String,
+    pub entries: Vec<Day>,
+}
+#[derive(Clone)]
+pub(crate) struct LiveSnapshot {
+    pub contract: Contract,
+    entries: Arc<BTreeMap<(String, String, String), MarketCalendarEntry>>,
+    path: PathBuf,
+    digest: String,
+    file_state: FileState,
+}
+impl LiveSnapshot {
+    pub(crate) fn us_closed_dates(&self) -> std::collections::HashSet<NaiveDate> {
+        self.entries
+            .values()
+            .filter(|entry| {
+                entry.market == "us"
+                    && entry.venue == "regular"
+                    && matches!(
+                        entry.state,
+                        CalendarState::ConfirmedClosed | CalendarState::RuleProjectedClosed
+                    )
+            })
+            .filter_map(|entry| NaiveDate::parse_from_str(&entry.date, "%Y%m%d").ok())
+            .collect()
+    }
+    pub(crate) fn first_date(&self, market: &str, venue: &str) -> Result<NaiveDate> {
+        self.entries
+            .keys()
+            .filter(|(m, v, _)| m == market && v == venue)
+            .filter_map(|(_, _, d)| NaiveDate::parse_from_str(d, "%Y%m%d").ok())
+            .min()
+            .context("calendar_unverified")
+    }
+    pub fn generation(&self) -> String {
+        calendar_contract::hash(format!("{}:{}", self.digest, self.contract.sha256).as_bytes())
+    }
+    pub fn entry(&self, market: &str, venue: &str, date: &str) -> Result<MarketCalendarEntry> {
+        self.entries
+            .get(&(market.into(), venue.into(), date.into()))
+            .cloned()
+            .context("calendar_unverified")
+    }
+    pub fn is_current(&self) -> Result<bool> {
+        Ok(file_state(&self.path)? == self.file_state
+            && Contract::load()?.sha256 == self.contract.sha256)
+    }
+}
+// Supply the existing slot engine without reopening the candle calendar or
+// changing its confirmed-date/boundary admission rules.
+impl crate::candle_expectations::Calendar for Arc<LiveSnapshot> {
+    fn entry(&self, market: &str, venue: &str, date: NaiveDate) -> Result<MarketCalendarEntry> {
+        self.as_ref()
+            .entry(market, venue, &date.format("%Y%m%d").to_string())
+    }
+}
+pub(crate) fn unverified_us_session(entry: &MarketCalendarEntry, session: &str) -> bool {
+    if entry.market != "us" || entry.source != "wts:official-calendar" || !entry.state.is_open() {
+        return false;
+    }
+    let Some(b) = &entry.boundary_overrides else {
+        return false;
+    };
+    let codes: &[&str] = match session {
+        "daytime" => &["daytime_previous", "daytime_current"],
+        "premarket" => &["premarket"],
+        "regular" => &["regular"],
+        "after" => &["after"],
+        _ => return false,
+    };
+    codes.iter().any(|code| {
+        !b.windows.iter().any(|w| w.window_code == *code)
+            && !b.suppressed_windows.iter().any(|c| c == code)
+    })
+}
+pub(crate) fn validate_boundary(contract: &Contract, entry: &MarketCalendarEntry) -> Result<()> {
+    if let Some(b) = &entry.boundary_overrides {
+        if !entry.state.is_open()
+            || entry.proof.source_refs.len() != entry.proof.source_row_hashes.len()
+        {
+            bail!("invalid boundary evidence");
+        }
+        let sources = entry
+            .proof
+            .source_refs
+            .iter()
+            .cloned()
+            .zip(entry.proof.source_row_hashes.iter().cloned())
+            .collect::<Vec<_>>();
+        contract.validate(&entry.market, &entry.venue, &entry.date, b, &sources)?;
+    }
+    Ok(())
+}
+// D3 / SPLIT §7: the gateway combines an exact KIS date with the reviewed
+// ordinary WTS schedule. This is not permission to use legacy date-only proof,
+// rule-projected weekdays, or unknown special-day boundaries for history.
+pub(crate) fn ordinary_kr_schedule(entry: &MarketCalendarEntry) -> bool {
+    entry.market == "kr"
+        && matches!(entry.venue.as_str(), "krx" | "nxt")
+        && entry.state == CalendarState::ConfirmedOpen
+        && entry.basis == "confirmed"
+        && entry.source == "wts:official-calendar+kis:CTCA0903R/opnd_yn"
+        && entry.proof.kind == "wts-kis-ordinary-v1"
+        && entry.boundary_overrides.is_none()
+}
+
+// The gateway has replaced external ledger evidence with the fixed file and
+// row hashes. Only reviewed ordinary schedules can establish minute boundaries;
+// date-only imports outside the official table remain daily-only.
+pub(crate) fn historical_entry(entry: &MarketCalendarEntry) -> bool {
+    let p = &entry.proof;
+    let hash = |s: &String| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
+    p.kind == "wts-historical-snapshot-v1"
+        && entry.date.as_str() <= "20261013"
+        && entry.state.is_confirmed()
+        && entry.basis == "confirmed"
+        && matches!(
+            (entry.market.as_str(), entry.venue.as_str()),
+            ("kr", "krx" | "nxt") | ("us", "regular")
+        )
+        && matches!(
+            entry.source.as_str(),
+            "wts:historical-calendar" | "wts:historical-calendar+official-schedule"
+        )
+        && p.source_refs
+            == [
+                "wts:wts-calendar-history-20261013.json",
+                "wts:historical-row",
+            ]
+        && p.source_row_hashes.len() == 2
+        && p.source_row_hashes.iter().all(hash)
+}
+pub(crate) fn historical_ordinary_schedule(entry: &MarketCalendarEntry) -> bool {
+    historical_entry(entry)
+        && entry.state == CalendarState::ConfirmedOpen
+        && entry.source == "wts:historical-calendar+official-schedule"
+        && entry.boundary_overrides.is_none()
+}
+
+pub(crate) fn validate_live_entry(contract: &Contract, entry: &MarketCalendarEntry) -> Result<()> {
+    if entry.proof.kind == "wts-historical-snapshot-v1" && !historical_entry(entry) {
+        bail!("wts_history_proof");
+    }
+    if entry.state == CalendarState::Unverified || entry.proof.proof_id.is_empty() {
+        bail!("calendar_unverified");
+    }
+    if !entry.basis.is_empty() && entry.basis != entry.state.basis()
+        || !entry.state.is_confirmed() && entry.basis != "rule_projected"
+    {
+        bail!("calendar_basis_mismatch");
+    }
+    validate_boundary(contract, entry)
+}
+pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
+    let path = PathBuf::from(root).join("shared/wts-calendar.json");
+    let mut cache = CACHE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("wts calendar cache poisoned"))?;
+    let state = file_state(&path)?;
+    if state.len > calendar_contract::MAX_MARKET_BYTES {
+        bail!("wts_calendar_byte_cap");
+    }
+    let contract = Contract::load()?;
+    if let Some(old) = cache.get(&path) {
+        if state == old.file_state && contract.sha256 == old.contract.sha256 {
+            return Ok(Arc::clone(old));
+        }
+    }
+    let raw = fs::read(&path)?;
+    if file_state(&path)? != state || raw.len() as u64 != state.len {
+        bail!("calendar changed during load");
+    }
+    let digest = calendar_contract::hash(&raw);
+    if let Some(old) = cache.get(&path) {
+        if digest == old.digest && contract.sha256 == old.contract.sha256 {
+            let updated = Arc::new(LiveSnapshot {
+                file_state: state,
+                ..(**old).clone()
+            });
+            cache.insert(path, Arc::clone(&updated));
+            return Ok(updated);
+        }
+    }
+    let doc: Document = serde_json::from_slice(&raw)?;
+    if doc.schema_version != 1
+        || doc.contract_sha256 != contract.sha256
+        || doc.entries.len() > calendar_contract::MAX_MARKET_ENTRIES
+    {
+        bail!("wts_calendar_schema_contract");
+    }
+    let mut entries = BTreeMap::new();
+    for row in doc.entries {
+        let e = row.entry;
+        // The artifact is self-contained. Old provider/raw references require
+        // ledger replay and cannot be silently admitted by this reader.
+        if !e.proof.provider_record_refs.is_empty()
+            || !e.proof.raw_response_refs.is_empty()
+            || e.holiday_observation.is_some()
+        {
+            bail!("wts_calendar_external_evidence");
+        }
+        if e.proof.kind == "wts-historical-snapshot-v1" && !historical_entry(&e) {
+            bail!("wts_history_proof");
+        }
+        let date = NaiveDate::parse_from_str(&e.date, "%Y%m%d")?;
+        if date.format("%Y%m%d").to_string() != e.date
+            || !matches!(
+                (e.market.as_str(), e.venue.as_str()),
+                ("kr", "krx" | "nxt") | ("us", "regular")
+            )
+        {
+            bail!("wts_calendar_coordinate");
+        }
+        let valid = match row.status.as_str() {
+            "open" => e.state.is_open(),
+            "closed" => matches!(
+                e.state,
+                CalendarState::ConfirmedClosed | CalendarState::RuleProjectedClosed
+            ),
+            "early_close" | "special_open" => e.state.is_open() && e.boundary_overrides.is_some(),
+            "unknown" => e.state == CalendarState::Unverified && e.boundary_overrides.is_none(),
+            _ => false,
+        };
+        if !valid {
+            bail!("wts_calendar_status_basis_proof");
+        }
+        if entries
+            .insert((e.market.clone(), e.venue.clone(), e.date.clone()), e)
+            .is_some()
+        {
+            bail!("wts_calendar_duplicate");
+        }
+    }
+    let snapshot = Arc::new(LiveSnapshot {
+        contract,
+        entries: Arc::new(entries),
+        path: path.clone(),
+        digest,
+        file_state: state,
+    });
+    if !snapshot.is_current()? {
+        bail!("calendar changed during load");
+    }
+    cache.insert(path, Arc::clone(&snapshot));
+    Ok(snapshot)
+}
+
+#[cfg(test)]
+pub(crate) fn write_fixture(root: &std::path::Path, entries: Vec<MarketCalendarEntry>) {
+    let entries = entries
+        .into_iter()
+        .map(|mut entry| {
+            if entry.basis.is_empty() {
+                entry.basis = entry.state.basis().into();
+            }
+            let status = if entry.state == CalendarState::Unverified {
+                "unknown"
+            } else if !entry.state.is_open() {
+                "closed"
+            } else if entry.boundary_overrides.is_some() {
+                "special_open"
+            } else {
+                "open"
+            };
+            Day {
+                status: status.into(),
+                entry,
+            }
+        })
+        .collect();
+    let doc = Document {
+        schema_version: 1,
+        contract_sha256: Contract::load().unwrap().sha256,
+        generated_at: "fixture".into(),
+        entries,
+    };
+    fs::create_dir_all(root.join("shared")).unwrap();
+    fs::write(
+        root.join("shared/wts-calendar.json"),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn p2b_f1_cache_reuses_and_refreshes_generation() {
+        let root = std::env::temp_dir().join(format!("p2b-f1-cache-{}", std::process::id()));
+        fs::create_dir_all(root.join("shared")).unwrap();
+        let path = root.join("shared/wts-calendar.json");
+        let raw =
+            fs::read(calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"))
+                .unwrap();
+        fs::write(&path, &raw).unwrap();
+        let first = load(root.to_str().unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&first, &load(root.to_str().unwrap()).unwrap()));
+        // Atomic identical publication reuses parsed entries, only metadata changes.
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, &raw).unwrap();
+        fs::rename(&tmp, &path).unwrap();
+        assert!(!first.is_current().unwrap());
+        let identical = load(root.to_str().unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&first.entries, &identical.entries));
+        let mut doc: Document = serde_json::from_slice(&raw).unwrap();
+        let row = doc
+            .entries
+            .iter_mut()
+            .find(|r| r.entry.market == "us" && r.entry.date == "20261127")
+            .unwrap();
+        row.status = "unknown".into();
+        row.entry.state = CalendarState::Unverified;
+        row.entry.basis = "unverified".into();
+        row.entry.boundary_overrides = None;
+        fs::write(&tmp, serde_json::to_vec(&doc).unwrap()).unwrap();
+        fs::rename(&tmp, &path).unwrap();
+        assert!(!identical.is_current().unwrap());
+        let fresh = load(root.to_str().unwrap()).unwrap();
+        assert_eq!(
+            fresh.entry("us", "regular", "20261127").unwrap().state,
+            CalendarState::Unverified
+        );
+        assert!(first
+            .entry("us", "regular", "20261127")
+            .unwrap()
+            .state
+            .is_open());
+        assert_ne!(fresh.digest, first.digest);
+        fs::write(&path, b"{invalid").unwrap();
+        assert!(load(root.to_str().unwrap()).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p3g_live_and_intraday_consumers_preserve_legacy_decisions() {
+        let root = std::env::temp_dir().join(format!("p3g-parity-{}", std::process::id()));
+        fs::create_dir_all(root.join("shared")).unwrap();
+        let raw =
+            fs::read(calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"))
+                .unwrap();
+        let doc: Document = serde_json::from_slice(&raw).unwrap();
+        fs::write(root.join("shared/wts-calendar.json"), &raw).unwrap();
+        let root_str = root.to_str().unwrap();
+        // Fixed legacy decisions; no removed calendar reader is needed.
+        for (market, venue, date, admitted) in [
+            ("kr", "krx", "20261005", true),     // holiday
+            ("us", "regular", "20261127", true), // early close
+            ("kr", "nxt", "20260102", true),     // special open, omitted pre window
+            ("kr", "krx", "20261009", false),    // source conflict
+            ("kr", "krx", "20260102", true),     // officially confirmed special windows
+            ("kr", "krx", "20261119", false),    // unconfirmed special windows
+            ("kr", "krx", "20270104", false),    // unsupported year
+        ] {
+            let new = crate::calendar_rules::market_live_entry(root_str, market, venue, date);
+            assert_eq!(admitted, new.is_ok(), "{market}/{venue}/{date}");
+            if admitted {
+                let expected = doc
+                    .entries
+                    .iter()
+                    .find(|row| {
+                        row.entry.market == market
+                            && row.entry.venue == venue
+                            && row.entry.date == date
+                    })
+                    .unwrap();
+                assert_eq!(expected.entry, new.unwrap());
+            }
+        }
+        // 2026-11-27 New York: pre 04:00–09:30, regular 09:30–13:00,
+        // after 13:00–17:00. Slot coverage starts at the session boundary.
+        let windows = serde_json::json!({
+            "premarket": {
+                "from": 1795770000,
+                "to": 1795789800,
+                "calendar": "fb0365eae29f16220fdd021fbe72879678a898fe7de16a677aeba751ea17b833",
+                "slot": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c"
+            },
+            "regular": {
+                "from": 1795789800,
+                "to": 1795802400,
+                "calendar": "fb0365eae29f16220fdd021fbe72879678a898fe7de16a677aeba751ea17b833",
+                "slot": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c"
+            },
+            "after": {
+                "from": 1795802400,
+                "to": 1795816800,
+                "calendar": "fb0365eae29f16220fdd021fbe72879678a898fe7de16a677aeba751ea17b833",
+                "slot": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c"
+            }
+        });
+        let acquired =
+            crate::intraday_adapter::begin_us(root_str, "20261127", Some(1), Some(1), 0).finish();
+        assert_eq!(acquired["windows"], windows);
+        assert!(acquired["windows"].get("daytime").is_none());
+        let unknown =
+            crate::intraday_adapter::begin_us(root_str, "20280104", Some(1), Some(1), 0).finish();
+        assert_eq!(unknown["windows"], serde_json::json!({}));
+        assert!(
+            crate::calendar_rules::market_live_entry(root_str, "us", "regular", "20261127").is_ok()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

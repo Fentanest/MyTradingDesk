@@ -1,0 +1,167 @@
+"use client";
+
+/**
+ * 검색해서 추가 — 국장은 `/api/symbols/search`(마스터파일), 미장은
+ * `/api/symbols/overseas/search`(LS 해외주식 마스터)를 그대로 쓴다.
+ * 선택 즉시 POST 로 저장하므로 결과 행은 "선택" 이 아니라 "추가" 버튼이다.
+ */
+
+import { ListPlus, Search, X } from "@/generated/frontend-shared/ui/icons";
+import type { WatchCandidate, WatchlistMarketTab } from "./watchlist-preview-model";
+
+interface WatchlistAddPanelProps {
+  tab: WatchlistMarketTab;
+  query: string;
+  onQueryChange: (next: string) => void;
+  candidates: WatchCandidate[];
+  searching: boolean;
+  searchError: string | null;
+  /** 게이트웨이 미응답(샘플 표시 중)이거나 저장 진행 중이면 추가를 막는다. */
+  disabled: boolean;
+  onAdd: (candidate: WatchCandidate) => void;
+}
+
+export function WatchlistAddPanel({
+  tab,
+  query,
+  onQueryChange,
+  candidates,
+  searching,
+  searchError,
+  disabled,
+  onAdd,
+}: WatchlistAddPanelProps) {
+  const domestic = tab === "domestic";
+  const trimmed = query.trim();
+
+  return (
+    <div className="ds-card">
+      <div className="ds-row" style={{ justifyContent: "space-between" }}>
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>
+          {domestic ? "국장 종목 검색으로 추가" : "미장 종목 추가"}
+        </span>
+        {searching && <span className="ds-badge ds-badge--muted">검색 중</span>}
+      </div>
+      <p className="ds-caption" style={{ marginTop: "var(--ds-space-xxs)" }}>
+        {domestic
+          ? "종목명이나 종목코드를 검색한 뒤 선택하면 바로 국장 구독 목록에 들어갑니다."
+          : "LS 해외주식 마스터에서 종목 코드와 이름을 찾아 미장 구독 목록을 구성합니다."}
+      </p>
+
+      <div style={{ position: "relative", marginTop: "var(--ds-space-sm)" }}>
+        <Search
+          className="ds-icon ds-icon--sm"
+          style={{
+            position: "absolute",
+            left: 10,
+            top: "50%",
+            transform: "translateY(-50%)",
+            color: "var(--ds-ink-faint)",
+          }}
+        />
+        <input
+          className="ds-input"
+          value={query}
+          onChange={(event) => onQueryChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              onQueryChange("");
+            }
+          }}
+          placeholder={domestic ? "예: 삼성전자, 005930" : "예: SpaceX, IBM, NVDA"}
+          style={{ paddingLeft: 32, paddingRight: query ? 32 : 10 }}
+          aria-label={domestic ? "국장 종목 검색" : "미장 종목 검색"}
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => onQueryChange("")}
+            aria-label="검색어 지우기"
+            className="ds-icon-btn"
+            style={{
+              position: "absolute",
+              right: 2,
+              top: "50%",
+              transform: "translateY(-50%)",
+              width: 28,
+              height: 28,
+            }}
+          >
+            <X className="ds-icon ds-icon--sm" />
+          </button>
+        )}
+      </div>
+
+      {searchError && (
+        <p
+          className="ds-caption"
+          style={{ marginTop: "var(--ds-space-xs)", color: "var(--ds-down)" }}
+        >
+          검색 실패 — {searchError}
+        </p>
+      )}
+
+      {trimmed && !searching && candidates.length === 0 && !searchError && (
+        <p className="ds-caption" style={{ marginTop: "var(--ds-space-sm)" }}>
+          {domestic
+            ? "검색 조건에 맞는 국장 종목이 없습니다."
+            : "검색 조건에 맞는 LS 미장 종목이 없습니다."}
+        </p>
+      )}
+
+      {candidates.length > 0 && (
+        // 결과는 최대 10~30건이라 표보다 행 리스트가 읽기 쉽다. 넘치면 이 박스만 스크롤.
+        <div
+          style={{
+            marginTop: "var(--ds-space-sm)",
+            maxHeight: 260,
+            overflowY: "auto",
+            border: "1px solid var(--ds-hairline)",
+            borderRadius: "var(--ds-radius-md)",
+          }}
+        >
+          {candidates.map((candidate) => (
+            <div
+              key={`${candidate.exchange}:${candidate.key}`}
+              className="ds-row"
+              style={{
+                justifyContent: "space-between",
+                padding: "var(--ds-space-xs) var(--ds-space-sm)",
+                borderBottom: "1px solid var(--ds-hairline)",
+              }}
+            >
+              <div className="ds-row" style={{ minWidth: 0 }}>
+                <span className="ds-num ds-data-md" style={{ fontWeight: 600 }}>
+                  {candidate.code}
+                </span>
+                <span
+                  className="ds-data-md"
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {candidate.name}
+                </span>
+                <span className="ds-badge ds-badge--muted">{candidate.exchange}</span>
+                {candidate.sector && (
+                  <span className="ds-caption">{candidate.sector}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="ds-btn ds-btn--sm ds-btn--primary"
+                disabled={disabled || candidate.already}
+                onClick={() => onAdd(candidate)}
+              >
+                <ListPlus className="ds-icon ds-icon--sm" />
+                {candidate.already ? "구독 중" : "추가"}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

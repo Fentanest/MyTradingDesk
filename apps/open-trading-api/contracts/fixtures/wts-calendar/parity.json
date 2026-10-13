@@ -1,0 +1,736 @@
+{
+  "schema_version": 1,
+  "contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+  "generated_at": "2026-10-04T00:00:00Z",
+  "entries": [
+    {
+      "status": "special_open",
+      "entry": {
+        "basis": "confirmed",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20260102",
+        "state": "confirmed_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "537687ffa7a2624d5f669163965d3859c386d7519cd9a385d709a2fea8b223fe",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "537687ffa7a2624d5f669163965d3859c386d7519cd9a385d709a2fea8b223fe"
+          ]
+        },
+        "boundary_overrides": {
+          "timezone": "Asia/Seoul",
+          "windows": [
+            {
+              "window_code": "opening_auction",
+              "start": "09:30:00",
+              "end": "10:00:00"
+            },
+            {
+              "window_code": "regular",
+              "start": "10:00:00",
+              "end": "15:20:00"
+            },
+            {
+              "window_code": "closing_auction",
+              "start": "15:20:00",
+              "end": "15:30:00"
+            }
+          ],
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "eda9c050fd02f31da1687aa9d7e0f055c8317e803e91cf9cea3bb9ff67742974"
+        }
+      }
+    },
+    {
+      "status": "special_open",
+      "entry": {
+        "basis": "confirmed",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20260102",
+        "state": "confirmed_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "70a4c1ef5778eaad7e59c21d70a88045a1d24e08d3f2dd456416088a89ce3295",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "70a4c1ef5778eaad7e59c21d70a88045a1d24e08d3f2dd456416088a89ce3295"
+          ]
+        },
+        "boundary_overrides": {
+          "timezone": "Asia/Seoul",
+          "windows": [
+            {
+              "window_code": "main",
+              "start": "10:00:30",
+              "end": "15:20:00"
+            },
+            {
+              "window_code": "after_execution",
+              "start": "15:40:00",
+              "end": "20:00:00"
+            }
+          ],
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "52895b39b1a77f0889ee92c9368b47b5803d46f55d2dc6d5fb941dc3857d552c"
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "us",
+        "venue": "regular",
+        "date": "20260102",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "24a46131233095b092e66043ea5dc1d95c304f78da7b801bd09fc2e0e88eeaa0",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "24a46131233095b092e66043ea5dc1d95c304f78da7b801bd09fc2e0e88eeaa0"
+          ]
+        }
+      }
+    },
+    {
+      "status": "closed",
+      "entry": {
+        "basis": "confirmed",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20261005",
+        "state": "confirmed_closed",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "bba599412e6b87edf22610e9b5dafbefdbc8fc29764a39ff87f8fe48c6ddb71d",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "bba599412e6b87edf22610e9b5dafbefdbc8fc29764a39ff87f8fe48c6ddb71d"
+          ]
+        }
+      }
+    },
+    {
+      "status": "closed",
+      "entry": {
+        "basis": "confirmed",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20261005",
+        "state": "confirmed_closed",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "7abfa476f979713537a924da78729458b3185a40fe22ac9b7cc9f2a511b4bb42",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "7abfa476f979713537a924da78729458b3185a40fe22ac9b7cc9f2a511b4bb42"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "us",
+        "venue": "regular",
+        "date": "20261005",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "ff113bc5f7ca4cc3235438435da59c05e282aeb712214382c98583d7102ad06c",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "ff113bc5f7ca4cc3235438435da59c05e282aeb712214382c98583d7102ad06c"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20261006",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "e5a2aa0bd321149122cd4f5bf3e515639952961ea102c1883108ad132256dd07",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "e5a2aa0bd321149122cd4f5bf3e515639952961ea102c1883108ad132256dd07"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20261006",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "af437a1f4830cad3191f62e1c0c5fc29b0d843aeddac4d37ac137d2f2a8ca382",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "af437a1f4830cad3191f62e1c0c5fc29b0d843aeddac4d37ac137d2f2a8ca382"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "us",
+        "venue": "regular",
+        "date": "20261006",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "f477e4f6b58a515077853798e1711152e51e5e1b4d0aac23fb77159e12d2c15e",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "f477e4f6b58a515077853798e1711152e51e5e1b4d0aac23fb77159e12d2c15e"
+          ]
+        }
+      }
+    },
+    {
+      "status": "unknown",
+      "entry": {
+        "basis": "unverified",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20261009",
+        "state": "unverified",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "5979bdd679255e9177968f53998b85c819c6ddece698213e156be2266e5d8b68",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "5979bdd679255e9177968f53998b85c819c6ddece698213e156be2266e5d8b68"
+          ]
+        }
+      }
+    },
+    {
+      "status": "unknown",
+      "entry": {
+        "basis": "unverified",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20261009",
+        "state": "unverified",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "f1fdd08245231b30c2bf5f9347d2f5821c12deb85ac63a5e5e0f0c8fddfb9559",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "f1fdd08245231b30c2bf5f9347d2f5821c12deb85ac63a5e5e0f0c8fddfb9559"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "us",
+        "venue": "regular",
+        "date": "20261009",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "c0129ee13c208eb0afba1792b965cde257839516a0a9a5f12235593d246810de",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "c0129ee13c208eb0afba1792b965cde257839516a0a9a5f12235593d246810de"
+          ]
+        }
+      }
+    },
+    {
+      "status": "unknown",
+      "entry": {
+        "basis": "unverified",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20261119",
+        "state": "unverified",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "8df10236820305ebab385986d447caf033598e431d5e1971e3727228c84d3a26",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "8df10236820305ebab385986d447caf033598e431d5e1971e3727228c84d3a26"
+          ]
+        }
+      }
+    },
+    {
+      "status": "unknown",
+      "entry": {
+        "basis": "unverified",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20261119",
+        "state": "unverified",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "341b96a342dc85f15b358b612b14fcdae6894a0de21039c86b0e2525d4ea8a20",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "341b96a342dc85f15b358b612b14fcdae6894a0de21039c86b0e2525d4ea8a20"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "us",
+        "venue": "regular",
+        "date": "20261119",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "7d8dfe1fdac0bc1a74ad2a40dd58ba2282c977a567581e915270271fae9072e9",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "7d8dfe1fdac0bc1a74ad2a40dd58ba2282c977a567581e915270271fae9072e9"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20261127",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "f8b9ef1584b51b5c8053a1f3878359fc5507a7e0d26a31c2f5f00866a5ea3229",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "f8b9ef1584b51b5c8053a1f3878359fc5507a7e0d26a31c2f5f00866a5ea3229"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20261127",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "5e89f1e6b5b1d910c9a013167d89051b1d67e39cac50f9869f2f1190990a9570",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "5e89f1e6b5b1d910c9a013167d89051b1d67e39cac50f9869f2f1190990a9570"
+          ]
+        }
+      }
+    },
+    {
+      "status": "early_close",
+      "entry": {
+        "basis": "confirmed",
+        "market": "us",
+        "venue": "regular",
+        "date": "20261127",
+        "state": "confirmed_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "85b310cc17c18544a3ae1791f7f9e493162ebb7550b40aaa0af3089b7d25f712",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "85b310cc17c18544a3ae1791f7f9e493162ebb7550b40aaa0af3089b7d25f712"
+          ]
+        },
+        "boundary_overrides": {
+          "timezone": "America/New_York",
+          "windows": [
+            {
+              "window_code": "premarket",
+              "start": "04:00:00",
+              "end": "09:30:00"
+            },
+            {
+              "window_code": "regular",
+              "start": "09:30:00",
+              "end": "13:00:00"
+            },
+            {
+              "window_code": "after",
+              "start": "13:00:00",
+              "end": "17:00:00"
+            }
+          ],
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "469e599d4859d743965196d3176636b79390df34e81f40ab9dad39a5445b97df"
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20261224",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "aa6dcb40a0ce4c57cad7113ecf4e92e968b68c46d154c9998da8004cc6e6d61f",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "aa6dcb40a0ce4c57cad7113ecf4e92e968b68c46d154c9998da8004cc6e6d61f"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20261224",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "48b47ad2ddd183803c865032a60be47499eb03c02e276fd7bf465a23b6551c5d",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "48b47ad2ddd183803c865032a60be47499eb03c02e276fd7bf465a23b6551c5d"
+          ]
+        }
+      }
+    },
+    {
+      "status": "early_close",
+      "entry": {
+        "basis": "confirmed",
+        "market": "us",
+        "venue": "regular",
+        "date": "20261224",
+        "state": "confirmed_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "ad40910bd8a138fd022905c1c1d4d047fe32d2540edcd63c6cfadd34846f821f",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "ad40910bd8a138fd022905c1c1d4d047fe32d2540edcd63c6cfadd34846f821f"
+          ]
+        },
+        "boundary_overrides": {
+          "timezone": "America/New_York",
+          "windows": [
+            {
+              "window_code": "premarket",
+              "start": "04:00:00",
+              "end": "09:30:00"
+            },
+            {
+              "window_code": "regular",
+              "start": "09:30:00",
+              "end": "13:00:00"
+            },
+            {
+              "window_code": "after",
+              "start": "13:00:00",
+              "end": "17:00:00"
+            }
+          ],
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "cd833a599b0fe5368dfdfda36e45ea3aadb565798c2288efe7dcab86b97d6f30"
+        }
+      }
+    },
+    {
+      "status": "closed",
+      "entry": {
+        "basis": "confirmed",
+        "market": "us",
+        "venue": "regular",
+        "date": "20270101",
+        "state": "confirmed_closed",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "e000307de0aa723d5af0f3bedf42ab9056af8d0d42cd9bd9d5d526690b520726",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "e000307de0aa723d5af0f3bedf42ab9056af8d0d42cd9bd9d5d526690b520726"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "rule_projected",
+        "market": "us",
+        "venue": "regular",
+        "date": "20270104",
+        "state": "rule_projected_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "691d9200f59500269292c14987a1cb650a06f11156106d28183ef0384aa6ffd6",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "691d9200f59500269292c14987a1cb650a06f11156106d28183ef0384aa6ffd6"
+          ]
+        }
+      }
+    },
+    {
+      "status": "early_close",
+      "entry": {
+        "basis": "confirmed",
+        "market": "us",
+        "venue": "regular",
+        "date": "20271126",
+        "state": "confirmed_open",
+        "source": "wts:official-calendar",
+        "proof": {
+          "proof_id": "6bd6ab353941668ef5769563caa86df4ba9fbdf9d3743583e3cef668fb03bbcb",
+          "kind": "wts-calendar-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "wts:official-and-provider-inputs"
+          ],
+          "source_row_hashes": [
+            "6bd6ab353941668ef5769563caa86df4ba9fbdf9d3743583e3cef668fb03bbcb"
+          ]
+        },
+        "boundary_overrides": {
+          "timezone": "America/New_York",
+          "windows": [
+            {
+              "window_code": "premarket",
+              "start": "04:00:00",
+              "end": "09:30:00"
+            },
+            {
+              "window_code": "regular",
+              "start": "09:30:00",
+              "end": "13:00:00"
+            },
+            {
+              "window_code": "after",
+              "start": "13:00:00",
+              "end": "17:00:00"
+            }
+          ],
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "5b95680419a72b610963bb80c8c59597cfbe7086b59474c5b8df5fc22d035c35"
+        }
+      }
+    }
+  ]
+}

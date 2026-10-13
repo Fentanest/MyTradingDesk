@@ -1,0 +1,468 @@
+//! Watch-bot signal/order decisions and pre-live capability gates.
+//!
+//! P4b makes benchmark readiness a candle-store fact. LS credentials are not a
+//! substitute for missing depth because consumer-side self-healing would bypass
+//! E1 and the single writer. Saving remains allowed; enabling waits for the
+//! ingestion queue to make the canonical store ready.
+
+use std::collections::BTreeMap;
+
+use crate::{
+    graph_runtime::{
+        interpreter::GraphOrderSize,
+        model::{build_plan_from_builder_state, build_plan_from_strategy, RuntimeGraphPlan},
+    },
+    state::EngineState,
+    strategy::{self, Action},
+};
+
+use super::{
+    sizing::resolve_buy_quantity, JobExecutionCostSettings, JobExecutionSettings, OrderDecision,
+    PositionSizingSnapshot, Side, WatchBotJobConfig, WatchBotMoney, WatchBotStock,
+    WatchBotWorkspaceSettings,
+};
+
+pub(super) enum ResolvedJobRuntime {
+    Legacy {
+        entry: Option<crate::dsl::Condition>,
+        trading: Option<crate::dsl::Condition>,
+        exit: Option<crate::dsl::Condition>,
+        risk: crate::graph_runtime::model::RuntimeRiskSettings,
+        position_sizing: Option<crate::graph_runtime::model::PositionSizingRule>,
+    },
+    Graph(Box<RuntimeGraphPlan>),
+}
+
+pub(super) fn resolved_job_execution_settings(
+    config: &WatchBotJobConfig,
+    settings: &WatchBotWorkspaceSettings,
+) -> JobExecutionSettings {
+    JobExecutionSettings {
+        paper_starting_cash: if config.dry_run {
+            config.paper_starting_cash.max(1)
+        } else {
+            0
+        },
+        costs: JobExecutionCostSettings {
+            commission_rate_pct: config
+                .commission_rate_pct
+                .unwrap_or(settings.commission_rate_pct)
+                .max(0.0),
+            tax_rate_pct: config
+                .tax_rate_pct
+                .unwrap_or(settings.tax_rate_pct)
+                .max(0.0),
+            slippage_rate_pct: config
+                .slippage_rate_pct
+                .unwrap_or(settings.slippage_rate_pct)
+                .max(0.0),
+        },
+    }
+}
+
+pub(super) fn action_label(action: &Action) -> &'static str {
+    match action {
+        Action::Buy => "BUY",
+        Action::Sell => "SELL",
+        Action::Hold => "HOLD",
+    }
+}
+
+/// Apply a `scale_in`/`scale_out` size directive. `Fraction` is measured against
+/// `base` (the episode's first-entry quantity), `HoldingFraction` against the
+/// current holding, and `Quantity` is an absolute count capped at `cap`.
+fn apply_order_size(size: GraphOrderSize, base: u64, cap: u64, holding_qty: u64) -> u64 {
+    if cap == 0 {
+        return 0;
+    }
+    match size {
+        GraphOrderSize::Full => cap,
+        GraphOrderSize::Fraction(fraction) => {
+            let want = (base as f64 * fraction).round();
+            if !want.is_finite() || want < 1.0 {
+                return 1.min(cap);
+            }
+            (want as u64).clamp(1, cap)
+        }
+        GraphOrderSize::HoldingFraction(fraction) => {
+            let want = (holding_qty as f64 * fraction).round();
+            if !want.is_finite() || want < 1.0 {
+                return 1.min(cap);
+            }
+            (want as u64).clamp(1, cap)
+        }
+        GraphOrderSize::Quantity(quantity) => quantity.min(cap),
+    }
+}
+
+pub(super) fn desired_order_for_signal(
+    config: &WatchBotJobConfig,
+    stock: Option<&WatchBotStock>,
+    action: &Action,
+    holding_qty: u64,
+    pending_qty: u64,
+    sizing: &PositionSizingSnapshot,
+    size: GraphOrderSize,
+    episode_base_qty: Option<u64>,
+    position_adjustment: bool,
+    strategy_committed_amount: u64,
+    money: WatchBotMoney,
+) -> OrderDecision {
+    if pending_qty > 0 {
+        return OrderDecision::None;
+    }
+    match action {
+        Action::Buy => {
+            let decision = resolve_buy_quantity(
+                config,
+                stock,
+                sizing,
+                holding_qty,
+                position_adjustment,
+                strategy_committed_amount,
+                money,
+            );
+            if let Some(message) = decision.blocked_reason {
+                return OrderDecision::Blocked {
+                    signal_label: "BUY",
+                    message,
+                };
+            }
+            if let Some(full_quantity) = decision.quantity {
+                let base = episode_base_qty.unwrap_or(full_quantity);
+                let quantity = apply_order_size(size, base, full_quantity, holding_qty);
+                if quantity == 0 {
+                    return OrderDecision::None;
+                }
+                return OrderDecision::Ready {
+                    side: Side::Buy,
+                    quantity,
+                    signal_label: "BUY",
+                    note: decision.note,
+                };
+            }
+            OrderDecision::None
+        }
+        Action::Sell if config.auto_sell && holding_qty > 0 => {
+            let base = episode_base_qty.unwrap_or(holding_qty);
+            let sell_size = if matches!(size, GraphOrderSize::Full) {
+                configured_sell_order_size(config)
+            } else {
+                size
+            };
+            let quantity = apply_order_size(sell_size, base, holding_qty, holding_qty);
+            if quantity == 0 {
+                return OrderDecision::None;
+            }
+            OrderDecision::Ready {
+                side: Side::Sell,
+                quantity,
+                signal_label: "SELL",
+                note: None,
+            }
+        }
+        _ => OrderDecision::None,
+    }
+}
+
+fn configured_sell_order_size(config: &WatchBotJobConfig) -> GraphOrderSize {
+    if config
+        .sell_sizing_basis
+        .eq_ignore_ascii_case("fixed_quantity")
+    {
+        let quantity = if config.sell_sizing_value.is_finite() && config.sell_sizing_value >= 1.0 {
+            config.sell_sizing_value.round() as u64
+        } else {
+            0
+        };
+        return if quantity > 0 {
+            GraphOrderSize::Quantity(quantity)
+        } else {
+            GraphOrderSize::Full
+        };
+    }
+    if config.sell_sizing_basis.eq_ignore_ascii_case("holding_pct") {
+        let fraction = (config.sell_sizing_value.clamp(0.0, 100.0) / 100.0).max(0.0);
+        return if fraction > 0.0 {
+            GraphOrderSize::Fraction(fraction)
+        } else {
+            GraphOrderSize::Full
+        };
+    }
+    GraphOrderSize::Full
+}
+
+pub(super) fn resolve_job_runtime(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<ResolvedJobRuntime, String> {
+    if let Some(builder_state) = &config.builder_state {
+        let doc = crate::graph_runtime::model::builder_policy_document(builder_state)?;
+        let (doc, policy) = super::effective_policy::resolve(&doc, config)?;
+        let mut builder = builder_state.clone();
+        builder["risk"] = serde_json::to_value(&doc.risk).map_err(|e| e.to_string())?;
+        if let Some(mut plan) = build_plan_from_builder_state(&builder, &config.params)? {
+            plan.risk.policy = policy;
+            plan.position_sizing = crate::graph_runtime::model::collect_position_sizing(&doc);
+            return Ok(ResolvedJobRuntime::Graph(Box::new(plan)));
+        }
+        strategy::ensure_builder_state_runtime_supported(&builder)?;
+        let (entry, trading, exit) = strategy::conditions_from_builder_state_staged(&builder)?;
+        let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
+        risk.policy = policy;
+        return Ok(ResolvedJobRuntime::Legacy {
+            entry, trading, exit, risk,
+            position_sizing: crate::graph_runtime::model::collect_position_sizing(&doc),
+        });
+    }
+    if !config.strategy_id.trim().is_empty() {
+        let doc = crate::load_strategy_doc(state, &config.strategy_id).map_err(|err| err.to_string())?;
+        return runtime_from_strategy(&doc, config);
+    }
+    Err("strategy_id or builder_state is required".to_string())
+}
+
+pub(super) fn runtime_from_strategy(doc: &crate::parser::KisStrategy, config: &WatchBotJobConfig) -> Result<ResolvedJobRuntime, String> {
+    let (doc, policy) = super::effective_policy::resolve(doc, config)?;
+    if let Some(mut plan) = build_plan_from_strategy(&doc, &config.params)? {
+        plan.risk.policy = policy;
+        return Ok(ResolvedJobRuntime::Graph(Box::new(plan)));
+    }
+    strategy::ensure_strategy_runtime_supported(&doc)?;
+    let (entry, trading, exit) = strategy::conditions_from_strategy_staged_with_params(&doc, &config.params)?;
+    let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
+    risk.policy = policy;
+    Ok(ResolvedJobRuntime::Legacy {
+        entry, trading, exit, risk,
+        position_sizing: crate::graph_runtime::model::collect_position_sizing(&doc),
+    })
+}
+
+impl ResolvedJobRuntime {
+    pub(super) fn risk(&self) -> &crate::graph_runtime::model::RuntimeRiskSettings {
+        match self { Self::Graph(plan) => &plan.risk, Self::Legacy { risk, .. } => risk }
+    }
+    pub(super) fn position_sizing(&self) -> Option<crate::graph_runtime::model::PositionSizingRule> {
+        match self { Self::Graph(plan) => plan.position_sizing, Self::Legacy { position_sizing, .. } => *position_sizing }
+    }
+}
+
+pub(super) fn validate_moving_average_periods(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<(), String> {
+    if let ResolvedJobRuntime::Graph(plan) = resolve_job_runtime(state, config)? {
+        crate::graph_runtime::model::validate_daily_moving_average_periods(
+            &plan,
+            &config.signal_timeframe,
+        )?;
+    }
+    Ok(())
+}
+
+/// Disabled jobs remain editable. This gate is called only at activation/run
+/// boundaries, where dry-run cannot synthesize native quote or fill events.
+pub(super) fn validate_dry_run_live_only_activation(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<(), String> {
+    if !config.dry_run {
+        return Ok(());
+    }
+    let ResolvedJobRuntime::Graph(plan) = resolve_job_runtime(state, config)? else {
+        return Ok(());
+    };
+    if crate::graph_runtime::model::live_only_entry_triggers(&plan).is_empty() {
+        return Ok(());
+    }
+    Err(crate::graph_runtime::model::LIVE_ONLY_SIMULATION_BLOCK_REASON.to_string())
+}
+
+/// Validate N2's persisted axis and the selected-market local trigger bounds at
+/// activation. Trigger overrides cannot change the axis or land in an internal
+/// no-trade gap; malformed values are errors rather than silent defaults.
+pub(super) fn validate_session_activation(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<(), String> {
+    let definition = super::market::validate_config_market_session(config)?;
+    for value in [
+        config.entry_allowed_after_hhmm.as_deref(),
+        config.entry_allowed_before_hhmm.as_deref(),
+        config.force_exit_at_hhmm.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        definition.validate_override(value)?;
+    }
+    let runtime = resolve_job_runtime(state, config)?;
+    let policy = &runtime.risk().policy;
+    for minutes in [policy.entry_after, policy.entry_before, policy.force_exit].into_iter().flatten() {
+        definition.validate_override(&format!("{:02}:{:02}", minutes / 60, minutes % 60))?;
+    }
+    let ResolvedJobRuntime::Graph(plan) = runtime else {
+        return Ok(());
+    };
+    for entrypoint in &plan.entrypoints {
+        if !matches!(
+            entrypoint.trigger.as_str(),
+            "session_open" | "session_close"
+        ) {
+            continue;
+        }
+        let Some(node) = plan.nodes.get(&entrypoint.id) else {
+            return Err(format!("session trigger node {}가 없습니다", entrypoint.id));
+        };
+        let field = if entrypoint.trigger == "session_open" {
+            "open"
+        } else {
+            "close"
+        };
+        if let Some(value) = node
+            .data
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            definition.validate_override(value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Resolve benchmark identity/session at activation. Data health, minimum bars
+/// and timestamp intersections gate entry in history::context on each cycle;
+/// history outages must never disable the job's realtime protection loop.
+pub(super) fn benchmark_capability_snapshot(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<BTreeMap<String, String>, String> {
+    let ResolvedJobRuntime::Graph(plan) = resolve_job_runtime(state, config)? else {
+        return Ok(BTreeMap::new());
+    };
+    let requests = crate::graph_runtime::model::collect_runtime_benchmark_requests(
+        &plan,
+        &config.signal_timeframe,
+    );
+    if requests.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut snapshot = BTreeMap::new();
+    for stock in &config.stocks {
+        if stock.code.trim_start().starts_with('@') {
+            return Err(format!(
+                "beta/alpha 활성화 전에 유니버스 티커 {}를 구체 종목으로 해석할 수 없습니다 — 고정 종목 잡으로 저장하거나 유니버스 확장 뒤 실행하세요",
+                stock.code
+            ));
+        }
+        let market =
+            crate::series_fetch::benchmark_market_for_symbol(&state.data_root, &stock.code)?;
+        for request in &requests {
+            crate::series_fetch::validate_benchmark_session(
+                market,
+                &request.timeframe,
+                config.market_session.as_deref(),
+            )?;
+            let resolved = crate::graph_runtime::model::resolve_runtime_benchmark_target(
+                &request.requested_target,
+                market,
+            )?;
+            // Cache health/depth is checked on every evaluation. A transient
+            // history failure must not stop a held job's quote-only protection
+            // or require a manual restart before the next healthy evaluation.
+            snapshot.insert(format!("{}/{}", stock.code, request.node_id), resolved);
+        }
+    }
+    Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_order_size_resolves_fraction_and_quantity_against_base() {
+        let base = 1000;
+        let cap = 1000;
+        // Full ignores the directive and takes the whole cap.
+        let holding = 800;
+        assert_eq!(
+            apply_order_size(GraphOrderSize::Full, base, cap, holding),
+            1000
+        );
+        // 30% of the episode base.
+        assert_eq!(
+            apply_order_size(GraphOrderSize::Fraction(0.3), base, cap, holding),
+            300
+        );
+        // 25% of the current holding.
+        assert_eq!(
+            apply_order_size(GraphOrderSize::HoldingFraction(0.25), base, cap, holding),
+            200
+        );
+        // Absolute quantity, capped at what is available.
+        assert_eq!(
+            apply_order_size(GraphOrderSize::Quantity(250), base, cap, holding),
+            250
+        );
+        assert_eq!(
+            apply_order_size(GraphOrderSize::Quantity(5000), base, cap, holding),
+            1000
+        );
+        // A tiny fraction still moves at least one share.
+        assert_eq!(
+            apply_order_size(GraphOrderSize::Fraction(0.0001), base, cap, holding),
+            1
+        );
+        // Nothing to trade.
+        assert_eq!(
+            apply_order_size(GraphOrderSize::Fraction(0.5), base, 0, holding),
+            0
+        );
+    }
+
+    #[test]
+    fn sell_signal_without_job_owned_quantity_produces_no_order() {
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id": "dry-zero",
+            "name": "dry-zero",
+            "strategy_name": "strategy",
+            "dry_run": true,
+            "auto_sell": true
+        }))
+        .unwrap();
+        let sizing = PositionSizingSnapshot {
+            basis: "virtual_cash".to_string(),
+            holding_eval_amount: 0,
+            holding_purchase_amount: 0,
+            holding_basis_amount: 0,
+            total_basis_amount: 1_000_000,
+            available_cash: 1_000_000,
+            holding_ratio_pct: Some(0.0),
+            estimated_unit_amount: 70_000,
+        };
+        assert!(matches!(
+            desired_order_for_signal(
+                &config,
+                None,
+                &Action::Sell,
+                0,
+                0,
+                &sizing,
+                GraphOrderSize::Full,
+                None,
+                false,
+                0,
+                WatchBotMoney::KRW,
+            ),
+            OrderDecision::None
+        ));
+    }
+
+}
+
+#[cfg(test)]
+#[path = "u36_preflight_tests.rs"]
+mod u36_preflight_tests;

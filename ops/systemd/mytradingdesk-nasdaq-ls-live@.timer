@@ -1,0 +1,10 @@
+[Unit]
+Description=Observe Nasdaq shadow symbols during the US regular session for %i
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 10:35:00 America/New_York
+Persistent=false
+Unit=mytradingdesk-nasdaq-ls-live@%i.service
+
+[Install]
+WantedBy=timers.target

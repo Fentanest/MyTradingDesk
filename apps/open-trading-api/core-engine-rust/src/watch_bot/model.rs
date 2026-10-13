@@ -1,0 +1,2009 @@
+//! N9-13 persists only the preceding completed scalar summary at a final save.
+//! Rings and percentiles are excluded to preserve the delta write budget.
+//! N7-F persists quote protection independently of candle-backed display prices.
+//! Missing legacy state defaults to degraded; an old close never proves protection.
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub(super) fn default_strategy_kind() -> String {
+    "template".to_string()
+}
+
+pub(super) fn default_true() -> bool {
+    true
+}
+
+pub(super) fn default_interval_seconds() -> u64 {
+    super::DEFAULT_INTERVAL_SECONDS
+}
+
+pub(super) fn default_quantity_per_trade() -> u64 {
+    1
+}
+
+pub(super) fn default_buy_sizing_basis() -> String {
+    "fixed_quantity".to_string()
+}
+
+pub(super) fn default_sell_sizing_basis() -> String {
+    "full".to_string()
+}
+
+pub(super) fn default_signal_timeframe() -> String {
+    "1d".to_string()
+}
+
+pub(super) fn default_execution_provider() -> String {
+    String::new()
+}
+
+pub(super) fn default_execution_profile() -> String {
+    "prod".to_string()
+}
+
+pub(super) fn default_position_limit_basis() -> String {
+    "evaluation".to_string()
+}
+
+pub(super) fn default_cooldown_seconds() -> u64 {
+    super::DEFAULT_COOLDOWN_SECONDS
+}
+
+pub(super) fn default_paper_starting_cash() -> u64 {
+    super::DEFAULT_PAPER_STARTING_CASH
+}
+
+pub(super) fn default_runtime_status() -> String {
+    "stopped".to_string()
+}
+
+pub(super) fn default_workspace_kind() -> String {
+    super::WATCH_BOT_WORKSPACE_KIND_DRY_RUN.to_string()
+}
+
+pub(super) fn default_money_scale() -> u64 {
+    1
+}
+
+pub(super) fn default_approval_mode() -> String {
+    "manual".to_string()
+}
+
+pub(super) fn default_ownership_status() -> String {
+    "uninitialized".to_string()
+}
+
+pub(super) fn default_ownership_provenance_source() -> String {
+    "unknown".to_string()
+}
+
+pub(super) fn default_ownership_scope_status() -> String {
+    "scope_unknown".to_string()
+}
+
+pub(super) fn default_ownership_mismatch_status() -> String {
+    "clear".to_string()
+}
+
+/// Process-local receipt for the last workspace commit that completed fsync and
+/// incremental read-back verification. It is deliberately omitted from JSON:
+/// the durable contract remains the base plus content-addressed delta chain.
+#[derive(Debug, Clone)]
+pub(super) struct WorkspacePersistenceHead {
+    pub(super) raw_value: Value,
+    pub(super) raw_sha256: String,
+    /// SHA-256 of the durable base bytes when there are no deltas, otherwise
+    /// the terminal delta record digest. Every append re-derives this value
+    /// from all durable bytes before trusting the process-local receipt.
+    pub(super) chain_sha256: String,
+    pub(super) typed_sha256: String,
+    pub(super) delta_records: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotWorkspaceFile {
+    #[serde(skip)]
+    pub(super) persistence_head: Option<WorkspacePersistenceHead>,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    #[serde(default)]
+    pub kill_switch: bool,
+    #[serde(default)]
+    pub settings: WatchBotWorkspaceSettings,
+    #[serde(default)]
+    pub updated_at: String,
+    /// Monotonic allocator for per-job optimistic-commit revisions. It never
+    /// rewinds on deletion, so deleting and recreating an id cannot let an old
+    /// evaluation snapshot pass by ABA coincidence.
+    #[serde(default)]
+    pub job_revision_clock: u64,
+    #[serde(default)]
+    pub jobs: Vec<WatchBotPersistedJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotPersistedJob {
+    /// Monetary unit of all integer ledger fields in this job. Configured
+    /// amounts remain display units; fills/performance use `money_scale`.
+    #[serde(default)]
+    pub currency: String,
+    #[serde(default = "default_money_scale")]
+    pub money_scale: u64,
+    pub config: WatchBotJobConfig,
+    #[serde(default)]
+    pub runtime: WatchBotJobRuntime,
+    #[serde(default)]
+    pub account: WatchBotAccountSnapshot,
+    /// Whole broker-account position snapshot returned by the gateway. This is
+    /// intentionally separate from `stocks`, which is the strategy watch set
+    /// and therefore cannot represent manual or other-job holdings.
+    #[serde(default)]
+    pub account_positions: Vec<WatchBotAccountPosition>,
+    #[serde(default)]
+    pub performance: WatchBotPerformanceSummary,
+    #[serde(default)]
+    pub equity_curve: Vec<WatchBotEquityPoint>,
+    #[serde(default)]
+    pub symbol_curves: BTreeMap<String, BTreeMap<String, u64>>,
+    #[serde(default)]
+    pub benchmark_curves: BTreeMap<String, BTreeMap<String, f64>>,
+    #[serde(default)]
+    pub fills: Vec<WatchBotFill>,
+    /// ROAD-EXEC-1 — bounded display fills are not an ownership database. This
+    /// checkpoint owns only this job's compacted accounting/runtime state and
+    /// the identities of terminal fills already folded into it.
+    #[serde(default)]
+    pub ownership: WatchBotOwnershipLedger,
+    #[serde(default)]
+    pub stocks: Vec<WatchBotStockRuntime>,
+    #[serde(default)]
+    pub events: Vec<WatchBotEvent>,
+    /// Durable, per-job event inbox. Live sources append an `accepted` record and
+    /// fsync the workspace before graph evaluation. The one job runner changes it
+    /// to `processed` in the same atomic save as the resulting ledger/state.
+    #[serde(default)]
+    pub runtime_events: Vec<WatchBotRuntimeEventRecord>,
+    /// ROAD-LOOP-3 — guarded live-order candidates awaiting an explicit human
+    /// decision. The signal key is the idempotency boundary across restarts.
+    #[serde(default)]
+    pub approval_candidates: Vec<WatchBotApprovalCandidate>,
+    /// Evidence-backed realised outcomes for TradingAgents memory. Only owned
+    /// strategy fills that close a position may create a row.
+    #[serde(default)]
+    pub research_outcomes: Vec<WatchBotResearchOutcome>,
+    /// ROAD-UX-3 — strategy-owned research notes. Screenshot data itself stays
+    /// outside the workspace; this ledger preserves bounded references and the
+    /// evidence/postmortem text atomically with the job.
+    #[serde(default)]
+    pub journal_entries: Vec<WatchBotJournalEntry>,
+    #[serde(default)]
+    pub execution_plans: Vec<WatchBotExecutionPlan>,
+    /// ROAD-ALPHA-2 — universe page cursor per authored @ ticker. Persisted so
+    /// a restart cannot bias every bounded evaluation back to page zero.
+    #[serde(default)]
+    pub universe_cursors: BTreeMap<String, usize>,
+    /// 유니버스 티커(`@KOSPI` 등)를 펼치기 **전**의 사용자가 적은 종목 목록.
+    ///
+    /// 사이클은 `config.stocks` 를 펼친 결과로 갈아끼워 평가하는데, 그 상태 그대로
+    /// 저장하면 `@KOSPI` 가 사라지고 그 순간의 스크리너 후보 46종이 굳어버린다
+    /// (실측 2026-08-18: 사용자가 `@KOSPI` 를 골랐는데 저장본에는 고정 46종만 남고,
+    /// 그중 34종이 KOSDAQ 이었다). 저장 직전에 이 값으로 되돌려 **사용자가 적은
+    /// 의도**를 보존한다. 디스크에는 나가지 않는다(`skip`).
+    #[serde(skip)]
+    pub authored_stocks: Option<Vec<WatchBotStock>>,
+}
+
+/// Broker/feed-independent cause of one exact graph evaluation.
+///
+/// `event_at` is the source event time and `received_at` is our ingress time;
+/// both must be RFC3339 with an explicit offset. No container-local timezone is
+/// consulted. Fill fields are null for quote/session/bar events so an earlier
+/// fill can never leak into the next evaluation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WatchBotRuntimeEventEnvelope {
+    pub kind: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub market: String,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub order_id: Option<String>,
+    #[serde(default)]
+    pub fill_id: Option<String>,
+    #[serde(default)]
+    pub side: Option<String>,
+    #[serde(default)]
+    pub fill_qty: Option<u64>,
+    #[serde(default)]
+    pub fill_price: Option<f64>,
+    #[serde(default)]
+    pub event_at: String,
+    #[serde(default)]
+    pub received_at: String,
+    #[serde(default)]
+    pub source: String,
+    /// Source-specific, broker-independent event payload. Quote events use this
+    /// for normalized OHLCV/event-time fields; the graph receives the same keys
+    /// as `event.*`. Fill-only fields above remain null for quote events.
+    #[serde(default)]
+    pub data: BTreeMap<String, Value>,
+}
+
+/// Persistent event queue record. `accepted` and retryable `failed` records are
+/// replayed after restart; completed records remain as the dedupe ledger.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WatchBotRuntimeEventRecord {
+    pub dedupe_key: String,
+    pub status: String,
+    pub event: WatchBotRuntimeEventEnvelope,
+    pub accepted_at: String,
+    #[serde(default)]
+    pub processed_at: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotWorkspaceSettings {
+    #[serde(default = "default_paper_starting_cash")]
+    pub paper_starting_cash: u64,
+    #[serde(default)]
+    pub commission_rate_pct: f64,
+    #[serde(default)]
+    pub tax_rate_pct: f64,
+    #[serde(default)]
+    pub slippage_rate_pct: f64,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+impl Default for WatchBotWorkspaceSettings {
+    fn default() -> Self {
+        Self {
+            paper_starting_cash: default_paper_starting_cash(),
+            commission_rate_pct: 0.0,
+            tax_rate_pct: 0.0,
+            slippage_rate_pct: 0.0,
+            updated_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotJobConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub strategy_id: String,
+    pub strategy_name: String,
+    #[serde(default = "default_strategy_kind")]
+    pub strategy_kind: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub builder_state: Option<Value>,
+    #[serde(default)]
+    pub stocks: Vec<WatchBotStock>,
+    #[serde(default = "default_interval_seconds")]
+    pub interval_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantity_per_trade: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_sizing_basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_sizing_value: Option<f64>,
+    /// Protective stop distance (% from entry) consumed by `buy_sizing_basis =
+    /// "risk_per_trade_pct"`: qty = (equity * risk%) / (entry * stop%). `None`/0
+    /// disables risk sizing (the entry is then blocked with a clear reason rather
+    /// than silently mis-sizing a live order).
+    #[serde(default)]
+    pub risk_stop_loss_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<serde_json::Map<String, Value>>,
+    #[serde(default = "default_sell_sizing_basis")]
+    pub sell_sizing_basis: String,
+    #[serde(default)]
+    pub sell_sizing_value: f64,
+    #[serde(default = "default_signal_timeframe")]
+    pub signal_timeframe: String,
+    #[serde(default = "default_position_limit_basis")]
+    pub position_limit_basis: String,
+    #[serde(default)]
+    pub position_limit_amount: Option<u64>,
+    #[serde(default)]
+    pub position_limit_ratio_pct: Option<f64>,
+    // --- Portfolio-level circuit breakers (개선계획 테마 A: A5/A6/A7) ---
+    // All optional; `None`/0 = disabled (no behaviour change for existing jobs).
+    // When tripped they block *new entries* for the cycle (exits stay allowed so
+    // risk can always be reduced). Measured at the strategy/job level.
+    /// A5 — halt new entries once the day's loss from the day-start equity
+    /// exceeds this % of that equity.
+    #[serde(default)]
+    pub daily_loss_limit_pct: Option<f64>,
+    /// A6 — halt new entries once drawdown from the equity peak exceeds this %.
+    #[serde(default)]
+    pub max_drawdown_limit_pct: Option<f64>,
+    /// A7 — halt new entries after this many consecutive losing closed trades.
+    #[serde(default)]
+    pub consecutive_loss_limit: Option<u64>,
+    /// A3 — cap the number of distinct symbols this strategy may hold at once.
+    /// Adding to an existing position is always allowed; opening a *new* symbol
+    /// beyond the cap is blocked (keeps a universe scan from opening dozens at
+    /// once). `None`/0 = unlimited.
+    #[serde(default)]
+    pub max_concurrent_positions: Option<u64>,
+    /// Account/portfolio risk limits introduced after the original per-job
+    /// circuit breakers. Kept in one versionable object so the backend, API and
+    /// UI consume the same source of truth instead of inventing parallel
+    /// calculations.
+    #[serde(default)]
+    pub risk_policy: WatchBotRiskPolicy,
+    /// D2 — absolute protective stop in this job's display currency. When held and the market trades
+    /// at/below this, the job force-sells. Populated e.g. from a 2999 report's
+    /// `stop_loss`, so the report's risk plan is enforced automatically. `None`/0
+    /// = no protective stop.
+    #[serde(default)]
+    pub protective_stop_price: Option<f64>,
+    /// D2 — absolute protective take-profit in this job's display currency. Force-sell at/above this.
+    /// Populated e.g. from a report's `price_target`. `None`/0 = none.
+    #[serde(default)]
+    pub protective_take_profit_price: Option<f64>,
+    /// B2 — when true, place a **broker-resident** protective stop (KIS `CNDT_PRIC`)
+    /// at `protective_stop_price` on entry, so the stop survives our engine/feed dying
+    /// (unlike the soft, per-cycle stop). OCO: cancelled when we exit / on flat.
+    /// **Default false** (opt-in): jobs keep the soft stop only — zero behaviour change
+    /// and no live-order effect until a funded account verifies it. KIS only for now.
+    #[serde(default)]
+    pub use_broker_stop: bool,
+    /// L4 — rebalance cadence (`weekly`/`monthly`/`quarterly`). When set, *new
+    /// entries* are only allowed on the first cycle of each period (exits/risk run
+    /// every cycle), so a value/quant portfolio rebalances on schedule instead of
+    /// churning. `None`/other = continuous (every cycle), the default.
+    #[serde(default)]
+    pub rebalance_cadence: Option<String>,
+    // --- Order execution quality (개선계획 테마 B: B1) ---
+    /// `"market"`(기본) or `"limit"`. `"limit"` submits a slippage-capped
+    /// marketable limit instead of a market order. `None`/other = market.
+    #[serde(default)]
+    pub order_price_type: Option<String>,
+    /// B1 — for `order_price_type = "limit"`, how far through the market the limit
+    /// may be priced (worst-case slippage cap, %). `None` → a conservative default.
+    #[serde(default)]
+    pub limit_slippage_cap_pct: Option<f64>,
+    /// `manual` is the live default. `automatic` is an explicit opt-in and never
+    /// bypasses the ordinary risk, liquidity, session, or dedupe gates.
+    #[serde(default = "default_approval_mode")]
+    pub approval_mode: String,
+    /// Version 0 means the job predates the safe-default approval contract and
+    /// requires an operator admission. New jobs are written at version 1.
+    #[serde(default)]
+    pub approval_policy_version: u32,
+    #[serde(default)]
+    pub execution_policy: WatchBotExecutionPolicy,
+    #[serde(default = "default_paper_starting_cash")]
+    pub paper_starting_cash: u64,
+    #[serde(default)]
+    pub commission_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub tax_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub slippage_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default = "default_true")]
+    pub auto_sell: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_cooldown_seconds")]
+    pub cooldown_seconds: u64,
+    #[serde(default)]
+    pub entry_allowed_after_hhmm: Option<String>,
+    #[serde(default)]
+    pub entry_allowed_before_hhmm: Option<String>,
+    #[serde(default)]
+    pub force_exit_at_hhmm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_overnight: Option<bool>,
+    #[serde(default = "default_execution_provider")]
+    pub execution_provider: String,
+    #[serde(default = "default_execution_profile")]
+    pub execution_profile: String,
+    /// Explicit quote source axis. Domestic values are J/NX/UN; US values are
+    /// daytime/premarket/regular/after. It is never inferred from clock time or
+    /// an empty feed because the user's selected session is a data contract.
+    #[serde(default)]
+    pub market_session: Option<String>,
+    /// Concrete beta/alpha benchmark chosen for each `symbol/node_id` at the
+    /// activation capability gate. This freezes `auto` meaning in the persisted
+    /// execution snapshot.
+    #[serde(default)]
+    pub benchmark_resolutions: BTreeMap<String, String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotEventSourceStatus {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub reconnects: u64,
+    #[serde(default)]
+    pub rejected_frames: u64,
+    #[serde(default)]
+    pub last_rejected_at: Option<String>,
+    #[serde(default)]
+    pub last_rejected_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotJobRuntime {
+    #[serde(default)]
+    pub buy_halt: Option<WatchBotBuyHalt>,
+    #[serde(default)]
+    pub max_daily_buys_per_symbol: Option<u64>,
+    #[serde(default)]
+    pub daily_buy_date: String,
+    /// F4: evaluation-owned cursor; first row deferred by the history budget.
+    #[serde(default)]
+    pub history_next_start: usize,
+    /// Microseconds; preceding completed sample persisted at an existing final save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_cycle_metrics: Option<super::cycle_metrics::CycleMetrics>,
+    /// One durable observation epoch is issued only when an accepted explicit
+    /// start transitions a disabled job to enabled, or once while hydrating an
+    /// enabled legacy job. Retries, run-now and kill-switch changes preserve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_context: Option<crate::c1_preparation::lifecycle::Context>,
+    /// First-valid-trade anchors are fixed for the epoch and owned by the
+    /// control/persistence path, not by an evaluation snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_anchors: Option<crate::c1_preparation::observation::Anchors>,
+    /// Hash key to the exact source identity that produced each anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_sources:
+        Option<BTreeMap<String, crate::c1_preparation::observation::SourceIdentity>>,
+    #[serde(flatten)]
+    pub protection: WatchBotProtection,
+    /// Workspace-allocated revision of the complete persisted job. Evaluation
+    /// snapshots may replace a job only while this exact revision still owns it.
+    #[serde(default)]
+    pub state_revision: u64,
+    #[serde(default = "default_runtime_status")]
+    pub status: String,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub next_run_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub total_cycles: u64,
+    #[serde(default)]
+    pub total_orders: u64,
+    #[serde(default)]
+    pub total_dry_runs: u64,
+    #[serde(default)]
+    pub total_failures: u64,
+    #[serde(default)]
+    pub last_order_at: Option<String>,
+    #[serde(default)]
+    pub last_checkpoint_at: Option<String>,
+    #[serde(default)]
+    pub last_checkpoint_phase: Option<String>,
+    #[serde(default)]
+    pub last_checkpoint_message: Option<String>,
+    #[serde(default)]
+    pub recovery_note: Option<String>,
+    /// L4 — last rebalance period key already acted on (e.g. "2026-Q2"). New
+    /// entries are gated until the period rolls over. `None` = never rebalanced.
+    #[serde(default)]
+    pub last_rebalance_period: Option<String>,
+    /// Independent source health. A quote-source reconnect must not stop the
+    /// polling or broker-fill paths owned by the same multi-entrypoint job.
+    #[serde(default)]
+    pub event_sources: BTreeMap<String, WatchBotEventSourceStatus>,
+    /// Backend-computed usage/headroom. The UI renders this snapshot; it does
+    /// not recompute broker/account exposure independently.
+    #[serde(default)]
+    pub risk_usage: WatchBotRiskUsage,
+    /// Bounded submission history used by the daily-entry and rolling rejection
+    /// breakers. Persisted so a restart cannot reset the breaker.
+    #[serde(default)]
+    pub order_attempts: Vec<WatchBotOrderAttempt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotProtection {
+    #[serde(default = "default_protection_status")]
+    pub protection_status: String,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub last_fresh_quote_at: Option<String>,
+    /// Milliseconds since the last observed quote; null when no timestamp exists.
+    #[serde(default)]
+    pub quote_age: Option<i64>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+fn default_protection_status() -> String {
+    "degraded".into()
+}
+
+impl Default for WatchBotProtection {
+    fn default() -> Self {
+        Self {
+            protection_status: default_protection_status(),
+            since: None,
+            last_fresh_quote_at: None,
+            quote_age: None,
+            reason: Some("quote_not_observed".into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotRiskClassification {
+    /// Stable sector label and the source that supplied it. When a sector limit
+    /// is enabled both are required; missing provenance fails closed.
+    #[serde(default)]
+    pub sector: Option<String>,
+    #[serde(default)]
+    pub sector_source: Option<String>,
+    /// Explicit factor buckets (for example `semiconductor`, `usd_exporter`).
+    /// These are exposure categories, not numeric model scores.
+    #[serde(default)]
+    pub factors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotRiskPolicy {
+    /// ROAD-LOOP-1 — immutable research provenance and a conservative sizing
+    /// multiplier emitted by the TradingAgents report bridge.  The multiplier
+    /// may only reduce a BUY quantity (0 < value <= 1); it never relaxes any
+    /// portfolio or broker guard.
+    #[serde(default)]
+    pub research_run_id: Option<String>,
+    #[serde(default)]
+    pub research_confidence: Option<String>,
+    #[serde(default)]
+    pub research_confidence_source: Option<String>,
+    #[serde(default)]
+    pub research_sizing_multiplier: Option<f64>,
+    /// ROAD-ALPHA-1 — persisted regime admission contract. Enabling requires a
+    /// concrete source, hysteresis thresholds, cadence, and reduction-only
+    /// bull/bear weights.
+    #[serde(default)]
+    pub regime_source: Option<String>,
+    #[serde(default)]
+    pub regime_update_every_bars: Option<u64>,
+    #[serde(default)]
+    pub regime_bull_on_score: Option<f64>,
+    #[serde(default)]
+    pub regime_bull_off_score: Option<f64>,
+    #[serde(default)]
+    pub regime_bull_weight: Option<f64>,
+    #[serde(default)]
+    pub regime_bear_weight: Option<f64>,
+    /// ROAD-ALPHA-3 — explicit long-horizon ownership contract. Target/horizon
+    /// and deterioration exits are independent of short-term signal noise.
+    #[serde(default)]
+    pub long_term_thesis: Option<String>,
+    #[serde(default)]
+    pub long_term_target_price: Option<f64>,
+    #[serde(default)]
+    pub long_term_horizon_date: Option<String>,
+    #[serde(default)]
+    pub long_term_fundamental_metric: Option<String>,
+    #[serde(default)]
+    pub long_term_fundamental_baseline: Option<f64>,
+    #[serde(default)]
+    pub long_term_max_deterioration_pct: Option<f64>,
+    #[serde(default)]
+    pub expected_dividend_yield_pct: Option<f64>,
+    #[serde(default)]
+    pub dividend_tax_rate_pct: Option<f64>,
+    /// Target annualised close-to-close realised volatility (%). Disabled when
+    /// absent. Enabled policies fail closed on insufficient/zero-variance data.
+    #[serde(default)]
+    pub volatility_target_annual_pct: Option<f64>,
+    #[serde(default)]
+    pub volatility_lookback_bars: Option<u64>,
+    /// Maximum quantity multiplier after volatility scaling. Values above one
+    /// permit controlled leverage; the default normaliser uses 1.0.
+    #[serde(default)]
+    pub volatility_max_scale: Option<f64>,
+    #[serde(default)]
+    pub max_account_gross_exposure_pct: Option<f64>,
+    #[serde(default)]
+    pub max_account_net_exposure_pct: Option<f64>,
+    #[serde(default)]
+    pub max_symbol_exposure_pct: Option<f64>,
+    #[serde(default)]
+    pub max_sector_exposure_pct: Option<f64>,
+    #[serde(default)]
+    pub max_factor_exposure_pct: Option<f64>,
+    #[serde(default)]
+    pub max_pair_correlation: Option<f64>,
+    #[serde(default)]
+    pub correlation_lookback_bars: Option<u64>,
+    /// Symbol -> classification + provenance. Unknown symbols are not silently
+    /// assigned to an `other` bucket when classification limits are enabled.
+    #[serde(default)]
+    pub classifications: BTreeMap<String, WatchBotRiskClassification>,
+    #[serde(default)]
+    pub rejection_rate_limit_pct: Option<f64>,
+    #[serde(default)]
+    pub rejection_window_orders: Option<u64>,
+    #[serde(default)]
+    pub rejection_min_samples: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotOrderAttempt {
+    pub timestamp: String,
+    pub side: String,
+    /// `accepted`, `rejected`, `unknown`, or `simulated`.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotApprovalCandidate {
+    pub id: String,
+    pub signal_key: String,
+    pub stock_code: String,
+    pub side: String,
+    pub proposed_quantity: u64,
+    #[serde(default)]
+    pub approved_quantity: Option<u64>,
+    /// pending | approved | rejected | consumed | superseded
+    pub status: String,
+    pub guards_passed_at: String,
+    #[serde(default)]
+    pub decided_at: Option<String>,
+    #[serde(default)]
+    pub decision_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotResearchOutcome {
+    pub id: String,
+    pub research_run_id: String,
+    pub ticker: String,
+    pub thesis: String,
+    pub source: String,
+    pub realized_pnl: i64,
+    #[serde(default)]
+    pub raw_return_pct: Option<f64>,
+    pub currency: String,
+    #[serde(default)]
+    pub opened_at: Option<String>,
+    pub closed_at: String,
+    #[serde(default)]
+    pub holding_seconds: Option<i64>,
+    #[serde(default)]
+    pub fill_order_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotExecutionPolicy {
+    #[serde(default)]
+    pub limit_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub max_cancel_replace: Option<u32>,
+    #[serde(default)]
+    pub partial_fill_policy: Option<String>,
+    /// none | twap | participation
+    #[serde(default)]
+    pub slicing_mode: Option<String>,
+    #[serde(default)]
+    pub slice_count: Option<u32>,
+    #[serde(default)]
+    pub slice_interval_seconds: Option<u64>,
+    #[serde(default)]
+    pub max_book_participation_pct: Option<f64>,
+    /// selected_session | best_explicit; best_explicit compares J and NX and
+    /// records the decision evidence before submitting an explicit venue.
+    #[serde(default)]
+    pub venue_routing: Option<String>,
+    /// N6: UN fixed selection; best_explicit requires an allowed fallback.
+    #[serde(default)]
+    pub fixed_venue: Option<String>,
+    #[serde(default)]
+    pub fallback_venue: Option<String>,
+    #[serde(default)]
+    pub krx_fee_bps: Option<f64>,
+    #[serde(default)]
+    pub nxt_fee_bps: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotExecutionPlan {
+    pub signal_key: String,
+    pub stock_code: String,
+    pub side: String,
+    pub total_quantity: u64,
+    pub remaining_quantity: u64,
+    pub next_slice: u32,
+    pub total_slices: u32,
+    pub status: String,
+    #[serde(default)]
+    pub replace_count: u32,
+    #[serde(default)]
+    pub root_client_intent_id: Option<String>,
+    #[serde(default)]
+    pub last_submitted_at: Option<String>,
+    #[serde(default)]
+    pub selected_venue: Option<String>,
+    #[serde(default)]
+    pub venue_evidence: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotRiskUsage {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub currency: String,
+    #[serde(default)]
+    pub equity: u64,
+    #[serde(default)]
+    pub gross_exposure: u64,
+    #[serde(default)]
+    pub net_exposure: i64,
+    #[serde(default)]
+    pub symbol_exposure: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub sector_exposure: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub factor_exposure: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub unclassified_symbols: Vec<String>,
+    #[serde(default)]
+    pub max_observed_correlation: Option<f64>,
+    #[serde(default)]
+    pub daily_entry_orders: u64,
+    #[serde(default)]
+    pub rejection_samples: u64,
+    #[serde(default)]
+    pub rejection_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub blocked_reason: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotAccountSnapshot {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub basis: String,
+    #[serde(default)]
+    pub deposit: u64,
+    #[serde(default)]
+    pub purchase_amount: u64,
+    #[serde(default)]
+    pub eval_amount: u64,
+    #[serde(default)]
+    pub total_eval: u64,
+    #[serde(default)]
+    pub available_cash: u64,
+    #[serde(default)]
+    pub total_equity: u64,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotAccountPosition {
+    pub stock_code: String,
+    #[serde(default)]
+    pub stock_name: String,
+    #[serde(default)]
+    pub quantity: u64,
+    #[serde(default)]
+    pub avg_price: u64,
+    #[serde(default)]
+    pub current_price: u64,
+    #[serde(default)]
+    pub eval_amount: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchBotPortfolioAccount {
+    pub key: String,
+    pub provider: String,
+    pub profile: String,
+    pub account: String,
+    pub currency: String,
+    pub money_scale: u64,
+    pub stale: bool,
+    pub snapshot: WatchBotAccountSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchBotPortfolioPosition {
+    pub key: String,
+    pub provider: String,
+    pub profile: String,
+    pub account: String,
+    pub currency: String,
+    pub money_scale: u64,
+    pub stock_code: String,
+    pub stock_name: String,
+    pub quantity: u64,
+    pub avg_price: u64,
+    pub current_price: u64,
+    pub eval_amount: u64,
+    pub stale: bool,
+    pub observed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotPerformanceSummary {
+    #[serde(default)]
+    pub initial_capital: u64,
+    #[serde(default)]
+    pub current_equity: u64,
+    #[serde(default)]
+    pub cash_balance: u64,
+    #[serde(default)]
+    pub position_value: u64,
+    #[serde(default)]
+    pub realized_pnl: i64,
+    #[serde(default)]
+    pub unrealized_pnl: i64,
+    #[serde(default)]
+    pub total_pnl: i64,
+    #[serde(default)]
+    pub total_return_pct: Option<f64>,
+    #[serde(default)]
+    pub max_drawdown_pct: Option<f64>,
+    #[serde(default)]
+    pub closed_trades: u64,
+    #[serde(default)]
+    pub winning_trades: u64,
+    #[serde(default)]
+    pub losing_trades: u64,
+    #[serde(default)]
+    pub win_rate_pct: Option<f64>,
+    // --- Circuit-breaker tracking (개선계획 테마 A: A5/A6/A7) ---
+    // Persisted so breakers survive restarts. Default 0/None = uninitialised,
+    // seeded lazily from current equity on the next cycle (no behaviour change).
+    /// Equity at the start of the current KST trading day (basis for A5).
+    #[serde(default)]
+    pub day_start_equity: u64,
+    /// KST date (YYYY-MM-DD) the `day_start_equity` snapshot belongs to.
+    #[serde(default)]
+    pub day_start_date: Option<String>,
+    /// All-time equity peak (basis for A6 drawdown circuit).
+    #[serde(default)]
+    pub peak_equity: u64,
+    /// Running count of consecutive losing closed trades (basis for A7).
+    #[serde(default)]
+    pub consecutive_losses: u64,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotEquityPoint {
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub equity: u64,
+    #[serde(default)]
+    pub cash: u64,
+    #[serde(default)]
+    pub position_value: u64,
+    #[serde(default)]
+    pub realized_pnl: i64,
+    #[serde(default)]
+    pub unrealized_pnl: i64,
+    #[serde(default)]
+    pub total_pnl: i64,
+    #[serde(default)]
+    pub return_pct: f64,
+    #[serde(default)]
+    pub drawdown_pct: f64,
+}
+
+/// 대시보드 스파크라인용 다운샘플 equity 포인트.
+/// `t`는 `WatchBotEquityPoint.timestamp`와 동일 포맷(RFC3339 문자열)이다.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WatchBotEquityTailPoint {
+    pub t: String,
+    pub equity: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotFill {
+    #[serde(default)]
+    pub buy_slot: Option<WatchBotBuySlot>,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub stock_code: String,
+    #[serde(default)]
+    pub stock_name: String,
+    #[serde(default)]
+    pub side: String,
+    #[serde(default)]
+    pub quantity: u64,
+    #[serde(default)]
+    pub price: u64,
+    #[serde(default)]
+    pub amount: u64,
+    #[serde(default)]
+    pub gross_amount: Option<u64>,
+    #[serde(default)]
+    pub fee_amount: Option<u64>,
+    #[serde(default)]
+    pub tax_amount: Option<u64>,
+    #[serde(default)]
+    pub slippage_amount: Option<u64>,
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Broker identity captured before a live submit. These fields bind later
+    /// notices to the one job that created the order. `account` may be empty
+    /// only when the provider token/profile itself is the account scope.
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub account: String,
+    /// Durable client-side intent written and fsynced before external submit.
+    #[serde(default)]
+    pub client_intent_id: Option<String>,
+    #[serde(default)]
+    pub order_id: Option<String>,
+    #[serde(default)]
+    pub broker_order_bound_at: Option<String>,
+    /// Stable strategy signal/root identity carried across bounded
+    /// cancel-replace attempts. A replacement is never treated as a new signal.
+    #[serde(default)]
+    pub signal_key: Option<String>,
+    #[serde(default)]
+    pub root_client_intent_id: Option<String>,
+    #[serde(default)]
+    pub order_type: Option<String>,
+    #[serde(default)]
+    pub venue: Option<String>,
+    #[serde(default)]
+    pub broker_org_no: Option<String>,
+    #[serde(default)]
+    pub cancel_replace_count: u32,
+    #[serde(default)]
+    pub submitted_quantity: Option<u64>,
+    #[serde(default)]
+    pub remaining_quantity: Option<u64>,
+    #[serde(default)]
+    pub reconciliation_status: Option<String>,
+    #[serde(default)]
+    pub reconciled_at: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub realized_pnl: Option<i64>,
+    #[serde(default)]
+    pub position_qty_after: Option<u64>,
+    #[serde(default)]
+    pub graph_state_updates: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchBotOwnershipAdjustment {
+    #[serde(default)]
+    pub stock_code: String,
+    pub decision: String,
+    pub before_quantity: u64,
+    pub after_quantity: u64,
+    #[serde(default)]
+    pub preserved_avg_entry_price: Option<f64>,
+    #[serde(default)]
+    pub previous_provider: String,
+    #[serde(default)]
+    pub previous_profile: String,
+    #[serde(default)]
+    pub previous_account: String,
+    #[serde(default)]
+    pub next_provider: String,
+    #[serde(default)]
+    pub next_profile: String,
+    #[serde(default)]
+    pub next_account: String,
+    pub adjusted_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchBotOwnershipDiagnostic {
+    /// Lifecycle/operator annotation. Scope integrity and broker quantity
+    /// mismatch deliberately use their own tuples below so one axis cannot
+    /// erase the other.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default = "default_ownership_scope_status")]
+    pub scope_status: String,
+    #[serde(default)]
+    pub scope_kind: String,
+    #[serde(default)]
+    pub scope_severity: String,
+    #[serde(default)]
+    pub scope_message: String,
+    #[serde(default)]
+    pub scope_revision: u64,
+    #[serde(default)]
+    pub scope_updated_at: Option<String>,
+    #[serde(default = "default_ownership_mismatch_status")]
+    pub mismatch_status: String,
+    #[serde(default)]
+    pub mismatch_kind: String,
+    #[serde(default)]
+    pub mismatch_severity: String,
+    #[serde(default)]
+    pub mismatch_message: String,
+    #[serde(default)]
+    pub mismatch_revision: u64,
+    #[serde(default)]
+    pub mismatch_updated_at: Option<String>,
+    #[serde(default)]
+    pub job_owned_quantity: u64,
+    #[serde(default)]
+    pub account_owned_total: Option<u64>,
+    #[serde(default)]
+    pub broker_quantity: Option<u64>,
+    #[serde(default)]
+    pub allocation_ambiguous: bool,
+    #[serde(default)]
+    pub observation_id: Option<String>,
+    #[serde(default)]
+    pub observation_kind: Option<String>,
+    #[serde(default)]
+    pub last_observed_at: Option<String>,
+    #[serde(default)]
+    pub first_suspected_at: Option<String>,
+    #[serde(default)]
+    pub last_success_observed_at: Option<String>,
+    #[serde(default)]
+    pub last_terminal_fill_at: Option<String>,
+    #[serde(default)]
+    pub last_order_reconciled_at: Option<String>,
+    #[serde(default)]
+    pub consecutive_confirmations: u32,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub performance_discontinuity: bool,
+    #[serde(default)]
+    pub last_operator_adjustment: Option<WatchBotOwnershipAdjustment>,
+    /// Append-only non-trade adjustment audit. Active issues are derived from
+    /// the independent scope/mismatch axes and never from this history.
+    #[serde(default)]
+    pub adjustment_history: Vec<WatchBotOwnershipAdjustment>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+impl Default for WatchBotOwnershipDiagnostic {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            severity: String::new(),
+            message: String::new(),
+            scope_status: default_ownership_scope_status(),
+            scope_kind: String::new(),
+            scope_severity: String::new(),
+            scope_message: String::new(),
+            scope_revision: 0,
+            scope_updated_at: None,
+            mismatch_status: default_ownership_mismatch_status(),
+            mismatch_kind: String::new(),
+            mismatch_severity: String::new(),
+            mismatch_message: String::new(),
+            mismatch_revision: 0,
+            mismatch_updated_at: None,
+            job_owned_quantity: 0,
+            account_owned_total: None,
+            broker_quantity: None,
+            allocation_ambiguous: false,
+            observation_id: None,
+            observation_kind: None,
+            last_observed_at: None,
+            first_suspected_at: None,
+            last_success_observed_at: None,
+            last_terminal_fill_at: None,
+            last_order_reconciled_at: None,
+            consecutive_confirmations: 0,
+            revision: 0,
+            performance_discontinuity: false,
+            last_operator_adjustment: None,
+            adjustment_history: Vec::new(),
+            updated_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WatchBotOwnershipIssue {
+    pub stock_code: String,
+    pub kind: String,
+    pub severity: String,
+    pub status: String,
+    pub message: String,
+    pub provenance_source: String,
+    pub provider: String,
+    pub profile: String,
+    pub account: String,
+    pub job_owned_quantity: u64,
+    #[serde(default)]
+    pub account_owned_total: Option<u64>,
+    #[serde(default)]
+    pub broker_quantity: Option<u64>,
+    #[serde(default)]
+    pub allocation_ambiguous: bool,
+    #[serde(default)]
+    pub performance_discontinuity: bool,
+    #[serde(default)]
+    pub last_operator_adjustment: Option<WatchBotOwnershipAdjustment>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotOwnedPosition {
+    pub stock: WatchBotStock,
+    /// Accounting state contains terminal owned fills only. Active partial
+    /// intents are replayed on top, so their cumulative quantities cannot be
+    /// double-counted after a restart.
+    pub accounting: WatchBotStockRuntime,
+    /// Non-accounting strategy state (graph memory, trailing references,
+    /// signal/order diagnostics) survives universe page/filter churn here.
+    pub runtime: WatchBotStockRuntime,
+    #[serde(default)]
+    pub instrument_generation: Option<u32>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub account: String,
+    /// Provenance authority is explicit: `fill` and `operator_confirmed` are
+    /// authoritative; reserved `config_inferred`, `unknown`, and any future
+    /// unrecognized wire value remain fail-closed and have no producer.
+    #[serde(default = "default_ownership_provenance_source")]
+    pub provenance_source: String,
+    #[serde(default)]
+    pub diagnostic: WatchBotOwnershipDiagnostic,
+    #[serde(default)]
+    pub original_venue: Option<String>,
+    #[serde(default)]
+    pub master_missing: bool,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotOwnershipLedger {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default = "default_ownership_status")]
+    pub status: String,
+    #[serde(default)]
+    pub positions: BTreeMap<String, WatchBotOwnedPosition>,
+    #[serde(default)]
+    pub performance: WatchBotPerformanceSummary,
+    /// Terminal fill ids still present in the bounded display history and
+    /// already folded into `positions`. Ids disappear only with the fill row.
+    #[serde(default)]
+    pub compacted_fill_ids: Vec<String>,
+    /// A capped legacy ledger cannot prove which account shares belong to this
+    /// job. Each symbol must be explicitly admitted as owned or not-owned.
+    #[serde(default)]
+    pub ambiguous_symbols: Vec<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+impl Default for WatchBotOwnershipLedger {
+    fn default() -> Self {
+        Self {
+            schema_version: 0,
+            status: default_ownership_status(),
+            positions: BTreeMap::new(),
+            performance: WatchBotPerformanceSummary::default(),
+            compacted_fill_ids: Vec::new(),
+            ambiguous_symbols: Vec::new(),
+            updated_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotStock {
+    pub code: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub exchange: String,
+    #[serde(default)]
+    pub exchange_name: String,
+    #[serde(default)]
+    pub position_limit_amount: Option<u64>,
+    #[serde(default)]
+    pub position_limit_ratio_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotStockRuntime {
+    /// SPL 1.2: independent of the realtime strategy peak and graph state.
+    #[serde(default)]
+    pub protect: crate::graph_runtime::protection::ProtectState,
+    #[serde(default)]
+    pub daily_buys: WatchBotDailyBuys,
+    #[serde(default)]
+    pub protect_rebases: Vec<ProtectRebaseRecord>,
+    #[serde(flatten)]
+    pub protection: WatchBotProtection,
+    pub code: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub exchange: String,
+    #[serde(default)]
+    pub exchange_name: String,
+    #[serde(default)]
+    pub last_signal_action: Option<String>,
+    #[serde(default)]
+    pub last_signal_reason: Option<String>,
+    #[serde(default)]
+    pub last_signal_strength: Option<f64>,
+    #[serde(default)]
+    pub last_signal_at: Option<String>,
+    #[serde(default)]
+    pub last_price: Option<f64>,
+    #[serde(default)]
+    pub holding_qty: Option<u64>,
+    #[serde(default)]
+    pub holding_eval_amount: Option<u64>,
+    #[serde(default)]
+    pub holding_purchase_amount: Option<u64>,
+    #[serde(default)]
+    pub holding_ratio_pct: Option<f64>,
+    #[serde(default)]
+    pub holding_ratio_basis: Option<String>,
+    #[serde(default)]
+    pub pending_qty: Option<u64>,
+    #[serde(default)]
+    pub last_order_action: Option<String>,
+    #[serde(default)]
+    pub last_order_status: Option<String>,
+    #[serde(default)]
+    pub last_order_message: Option<String>,
+    #[serde(default)]
+    pub last_order_id: Option<String>,
+    /// B2 — resting broker-resident protective stop order id (KIS ODNO) while a
+    /// position is held with `use_broker_stop`. `None` = no broker stop outstanding.
+    /// Cancel needs the org no too (KIS KRX_FWDG_ORD_ORGNO), kept alongside.
+    #[serde(default)]
+    pub broker_stop_order_no: Option<String>,
+    #[serde(default)]
+    pub broker_stop_org_no: Option<String>,
+    #[serde(default)]
+    pub last_order_at: Option<String>,
+    #[serde(default)]
+    pub last_attempt_at: Option<String>,
+    #[serde(default)]
+    pub last_processed_signal_key: Option<String>,
+    #[serde(default)]
+    pub strategy_qty: Option<u64>,
+    #[serde(default)]
+    pub strategy_avg_entry_price: Option<f64>,
+    #[serde(default)]
+    pub strategy_cost_amount: Option<u64>,
+    #[serde(default)]
+    pub strategy_market_value: Option<u64>,
+    #[serde(default)]
+    pub strategy_realized_pnl: Option<i64>,
+    #[serde(default)]
+    pub strategy_unrealized_pnl: Option<i64>,
+    #[serde(default)]
+    pub strategy_closed_trades: u64,
+    #[serde(default)]
+    pub strategy_winning_trades: u64,
+    #[serde(default)]
+    pub strategy_losing_trades: u64,
+    #[serde(default)]
+    pub curve_base_price: Option<u64>,
+    #[serde(default)]
+    pub strategy_peak_price: Option<f64>,
+    #[serde(default)]
+    pub strategy_trough_price: Option<f64>,
+    #[serde(default)]
+    pub trailing_active: bool,
+    #[serde(default)]
+    pub trailing_reference_price: Option<f64>,
+    #[serde(default)]
+    pub current_regime: Option<String>,
+    #[serde(default)]
+    pub current_regime_score: Option<f64>,
+    #[serde(default)]
+    pub regime_policy_active: Option<bool>,
+    #[serde(default)]
+    pub regime_policy_source: Option<String>,
+    #[serde(default)]
+    pub regime_policy_observed_at: Option<String>,
+    #[serde(default)]
+    pub long_horizon_status: Option<String>,
+    #[serde(default)]
+    pub long_horizon_evidence: Option<String>,
+    #[serde(default)]
+    pub regime_policy_observed_ts: Option<i64>,
+    #[serde(default)]
+    pub opening_range_high: Option<f64>,
+    #[serde(default)]
+    pub opening_range_low: Option<f64>,
+    #[serde(default)]
+    pub opening_range_mid: Option<f64>,
+    #[serde(default)]
+    pub opening_range_range_pct: Option<f64>,
+    #[serde(default)]
+    pub graph_state: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotEvent {
+    pub id: String,
+    pub timestamp: String,
+    pub level: String,
+    pub kind: String,
+    #[serde(default)]
+    pub stock_code: Option<String>,
+    #[serde(default)]
+    pub stock_name: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub order_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertWatchBotJobRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub strategy_id: String,
+    pub strategy_name: String,
+    #[serde(default = "default_strategy_kind")]
+    pub strategy_kind: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub builder_state: Option<Value>,
+    #[serde(default)]
+    pub stocks: Vec<WatchBotStock>,
+    #[serde(default = "default_interval_seconds")]
+    pub interval_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantity_per_trade: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_sizing_basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_sizing_value: Option<f64>,
+    /// Protective stop distance (% from entry) consumed by `buy_sizing_basis =
+    /// "risk_per_trade_pct"`: qty = (equity * risk%) / (entry * stop%). `None`/0
+    /// disables risk sizing (the entry is then blocked with a clear reason rather
+    /// than silently mis-sizing a live order).
+    #[serde(default)]
+    pub risk_stop_loss_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<serde_json::Map<String, Value>>,
+    #[serde(default = "default_sell_sizing_basis")]
+    pub sell_sizing_basis: String,
+    #[serde(default)]
+    pub sell_sizing_value: f64,
+    #[serde(default = "default_signal_timeframe")]
+    pub signal_timeframe: String,
+    #[serde(default = "default_position_limit_basis")]
+    pub position_limit_basis: String,
+    #[serde(default)]
+    pub position_limit_amount: Option<u64>,
+    #[serde(default)]
+    pub position_limit_ratio_pct: Option<f64>,
+    // --- Portfolio-level circuit breakers (개선계획 테마 A: A5/A6/A7) ---
+    // All optional; `None`/0 = disabled (no behaviour change for existing jobs).
+    // When tripped they block *new entries* for the cycle (exits stay allowed so
+    // risk can always be reduced). Measured at the strategy/job level.
+    /// A5 — halt new entries once the day's loss from the day-start equity
+    /// exceeds this % of that equity.
+    #[serde(default)]
+    pub daily_loss_limit_pct: Option<f64>,
+    /// A6 — halt new entries once drawdown from the equity peak exceeds this %.
+    #[serde(default)]
+    pub max_drawdown_limit_pct: Option<f64>,
+    /// A7 — halt new entries after this many consecutive losing closed trades.
+    #[serde(default)]
+    pub consecutive_loss_limit: Option<u64>,
+    /// A3 — cap the number of distinct symbols this strategy may hold at once.
+    /// Adding to an existing position is always allowed; opening a *new* symbol
+    /// beyond the cap is blocked (keeps a universe scan from opening dozens at
+    /// once). `None`/0 = unlimited.
+    #[serde(default)]
+    pub max_concurrent_positions: Option<u64>,
+    #[serde(default)]
+    pub risk_policy: WatchBotRiskPolicy,
+    /// D2 — absolute protective stop in this job's display currency. When held and the market trades
+    /// at/below this, the job force-sells. Populated e.g. from a 2999 report's
+    /// `stop_loss`, so the report's risk plan is enforced automatically. `None`/0
+    /// = no protective stop.
+    #[serde(default)]
+    pub protective_stop_price: Option<f64>,
+    /// D2 — absolute protective take-profit in this job's display currency. Force-sell at/above this.
+    /// Populated e.g. from a report's `price_target`. `None`/0 = none.
+    #[serde(default)]
+    pub protective_take_profit_price: Option<f64>,
+    /// B2 — when true, place a **broker-resident** protective stop (KIS `CNDT_PRIC`)
+    /// at `protective_stop_price` on entry, so the stop survives our engine/feed dying
+    /// (unlike the soft, per-cycle stop). OCO: cancelled when we exit / on flat.
+    /// **Default false** (opt-in): jobs keep the soft stop only — zero behaviour change
+    /// and no live-order effect until a funded account verifies it. KIS only for now.
+    #[serde(default)]
+    pub use_broker_stop: bool,
+    /// L4 — rebalance cadence (`weekly`/`monthly`/`quarterly`). When set, *new
+    /// entries* are only allowed on the first cycle of each period (exits/risk run
+    /// every cycle), so a value/quant portfolio rebalances on schedule instead of
+    /// churning. `None`/other = continuous (every cycle), the default.
+    #[serde(default)]
+    pub rebalance_cadence: Option<String>,
+    // --- Order execution quality (개선계획 테마 B: B1) ---
+    /// `"market"`(기본) or `"limit"`. `"limit"` submits a slippage-capped
+    /// marketable limit instead of a market order. `None`/other = market.
+    #[serde(default)]
+    pub order_price_type: Option<String>,
+    /// B1 — for `order_price_type = "limit"`, how far through the market the limit
+    /// may be priced (worst-case slippage cap, %). `None` → a conservative default.
+    #[serde(default)]
+    pub limit_slippage_cap_pct: Option<f64>,
+    #[serde(default = "default_approval_mode")]
+    pub approval_mode: String,
+    #[serde(default)]
+    pub execution_policy: WatchBotExecutionPolicy,
+    #[serde(default = "default_paper_starting_cash")]
+    pub paper_starting_cash: u64,
+    #[serde(default)]
+    pub commission_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub tax_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub slippage_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default = "default_true")]
+    pub auto_sell: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_cooldown_seconds")]
+    pub cooldown_seconds: u64,
+    #[serde(default)]
+    pub entry_allowed_after_hhmm: Option<String>,
+    #[serde(default)]
+    pub entry_allowed_before_hhmm: Option<String>,
+    #[serde(default)]
+    pub force_exit_at_hhmm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_overnight: Option<bool>,
+    #[serde(default = "default_execution_provider")]
+    pub execution_provider: String,
+    #[serde(default = "default_execution_profile")]
+    pub execution_profile: String,
+    #[serde(default)]
+    pub market_session: Option<String>,
+    #[serde(default)]
+    pub live_confirmed: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct JobActionRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    #[serde(default)]
+    pub live_confirmed: bool,
+    #[serde(default = "default_execution_provider")]
+    pub execution_provider: String,
+    #[serde(default = "default_execution_profile")]
+    pub execution_profile: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApprovalDecisionRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    pub decision: String,
+    #[serde(default)]
+    pub quantity: Option<u64>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApprovalPolicyAdmissionRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    /// `automatic` preserves the pre-policy live behavior; `manual` adopts the
+    /// new explicit per-order approval queue.
+    pub approval_mode: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OwnershipAdmissionRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    pub decision: String,
+    #[serde(default)]
+    pub quantity: Option<u64>,
+    /// Display-currency price (KRW or USD), converted at the ledger boundary.
+    #[serde(default)]
+    pub avg_entry_price: Option<f64>,
+    /// The operator explicitly confirms the server-resolved execution scope.
+    #[serde(default)]
+    pub confirm_scope: bool,
+    #[serde(default)]
+    pub execution_provider: Option<String>,
+    #[serde(default)]
+    pub execution_profile: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WatchBotJournalEntry {
+    pub id: String,
+    pub stock_code: String,
+    pub strategy_id: String,
+    #[serde(default)]
+    pub compared_strategy_ids: Vec<String>,
+    pub thesis: String,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub screenshot_refs: Vec<String>,
+    #[serde(default)]
+    pub postmortem: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct JournalUpsertRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    #[serde(default)]
+    pub id: String,
+    pub stock_code: String,
+    #[serde(default)]
+    pub strategy_id: String,
+    #[serde(default)]
+    pub compared_strategy_ids: Vec<String>,
+    #[serde(default)]
+    pub thesis: String,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub screenshot_refs: Vec<String>,
+    #[serde(default)]
+    pub postmortem: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct KillSwitchRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WorkspaceSettingsRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_workspace_kind")]
+    pub workspace_kind: String,
+    #[serde(default)]
+    pub paper_starting_cash: Option<u64>,
+    #[serde(default)]
+    pub commission_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub tax_rate_pct: Option<f64>,
+    #[serde(default)]
+    pub slippage_rate_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchBotDashboardResponse {
+    pub user_id: String,
+    pub mode: String,
+    pub workspace_kind: String,
+    /// Aggregate monetary domain. `MIXED` means job totals were deliberately
+    /// not added together because KRW and USD jobs coexist in the workspace.
+    pub currency: String,
+    pub money_scale: u64,
+    pub kill_switch: bool,
+    pub settings: WatchBotWorkspaceSettings,
+    pub account: WatchBotAccountSnapshot,
+    /// Account/provider identities are preserved; unlike `account`, these rows
+    /// are never summed across currencies or duplicated across jobs that share
+    /// the same broker account.
+    pub account_sources: Vec<WatchBotPortfolioAccount>,
+    pub portfolio_positions: Vec<WatchBotPortfolioPosition>,
+    pub performance: WatchBotPerformanceSummary,
+    /// 워크스페이스 집계 스파크라인용 equity 곡선(잡별 forward-fill 합산 후 최대 100포인트).
+    pub equity_tail: Vec<WatchBotEquityTailPoint>,
+    pub jobs: Vec<WatchBotJobSummary>,
+    pub stocks: Vec<WatchBotDashboardStockRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchBotJobSummary {
+    #[serde(flatten)]
+    pub protection: WatchBotProtection,
+    pub currency: String,
+    pub money_scale: u64,
+    pub id: String,
+    pub name: String,
+    pub strategy_id: String,
+    pub strategy_name: String,
+    pub strategy_kind: String,
+    pub strategy_description: Option<String>,
+    pub strategy_tags: Vec<String>,
+    pub strategy_params: BTreeMap<String, Value>,
+    pub enabled: bool,
+    pub dry_run: bool,
+    pub auto_sell: bool,
+    pub interval_seconds: u64,
+    /// SPL-S8-UI: the job's own request values. `None` = 「전략 기본값 따름」
+    /// (omitted); the effective value/source lives in `effective_policy`.
+    pub quantity_per_trade: Option<u64>,
+    pub buy_sizing_basis: Option<String>,
+    pub buy_sizing_value: Option<f64>,
+    pub sell_sizing_basis: String,
+    pub sell_sizing_value: f64,
+    pub signal_timeframe: String,
+    pub position_limit_basis: String,
+    pub position_limit_amount: Option<u64>,
+    pub position_limit_ratio_pct: Option<f64>,
+    pub stock_limit_amount_count: usize,
+    pub stock_limit_ratio_count: usize,
+    pub stock_limit_ratio_enabled: bool,
+    // --- 리스크 한도 (개선계획 테마 F1: 통합 리스크 대시보드) ---
+    // config에서 그대로 노출 — 프론트가 performance의 추적값(consecutive_losses /
+    // peak_equity / day_start_equity)과 대비해 서킷 여유(headroom)를 보여준다.
+    #[serde(default)]
+    pub daily_loss_limit_pct: Option<f64>,
+    #[serde(default)]
+    pub max_drawdown_limit_pct: Option<f64>,
+    #[serde(default)]
+    pub consecutive_loss_limit: Option<u64>,
+    #[serde(default)]
+    pub max_concurrent_positions: Option<u64>,
+    #[serde(default)]
+    pub risk_policy: WatchBotRiskPolicy,
+    #[serde(default)]
+    pub risk_usage: WatchBotRiskUsage,
+    pub approval_mode: String,
+    pub approval_policy_version: u32,
+    pub approval_policy_status: String,
+    pub execution_policy: WatchBotExecutionPolicy,
+    pub approval_candidates: Vec<WatchBotApprovalCandidate>,
+    pub ownership_status: String,
+    pub ownership_ambiguous_symbols: Vec<String>,
+    #[serde(default)]
+    pub ownership_issues: Vec<WatchBotOwnershipIssue>,
+    #[serde(default)]
+    pub ownership_adjustment_history: Vec<WatchBotOwnershipAdjustment>,
+    #[serde(default)]
+    pub protective_stop_price: Option<f64>,
+    #[serde(default)]
+    pub protective_take_profit_price: Option<f64>,
+    pub status: String,
+    pub last_run_at: Option<String>,
+    pub next_run_at: Option<String>,
+    pub last_error: Option<String>,
+    pub last_checkpoint_at: Option<String>,
+    pub last_checkpoint_phase: Option<String>,
+    pub last_checkpoint_message: Option<String>,
+    pub recovery_note: Option<String>,
+    pub stock_count: usize,
+    pub total_cycles: u64,
+    pub total_orders: u64,
+    pub total_failures: u64,
+    pub paper_starting_cash: Option<u64>,
+    pub commission_rate_pct: Option<f64>,
+    pub tax_rate_pct: Option<f64>,
+    pub slippage_rate_pct: Option<f64>,
+    pub entry_allowed_after_hhmm: Option<String>,
+    pub entry_allowed_before_hhmm: Option<String>,
+    pub force_exit_at_hhmm: Option<String>,
+    pub allow_overnight: Option<bool>,
+    /// SPL-S8-UI: server-resolved effective policy (job request first, YAML
+    /// defaults second). Filled where the strategy document can be loaded.
+    pub effective_policy: Option<WatchBotEffectivePolicyView>,
+    pub execution_provider: String,
+    pub execution_profile: String,
+    pub market_session: Option<String>,
+    pub benchmark_resolutions: BTreeMap<String, String>,
+    pub event_sources: BTreeMap<String, WatchBotEventSourceStatus>,
+    pub account: WatchBotAccountSnapshot,
+    pub performance: WatchBotPerformanceSummary,
+    /// 스파크라인용 equity 곡선 다운샘플(균등 간격 최대 100포인트, 마지막 포인트 항상 포함).
+    pub equity_tail: Vec<WatchBotEquityTailPoint>,
+}
+
+/// SPL-S8-UI: values come from `effective_policy::resolve`; the screen only
+/// displays them. `sources` keys: allow_overnight, entry_allowed_after_hhmm,
+/// entry_allowed_before_hhmm, force_exit_at_hhmm, buy_sizing. Values:
+/// request | risk | watch_bot | position_sizing | default.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct WatchBotEffectivePolicyView {
+    pub allow_overnight: bool,
+    pub entry_allowed_after_hhmm: Option<String>,
+    pub entry_allowed_before_hhmm: Option<String>,
+    pub force_exit_at_hhmm: Option<String>,
+    pub buy_sizing_basis: Option<String>,
+    pub buy_sizing_value: Option<f64>,
+    pub sources: BTreeMap<String, String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchBotWorkspaceSettingsResponse {
+    pub user_id: String,
+    pub mode: String,
+    pub workspace_kind: String,
+    pub settings: WatchBotWorkspaceSettings,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchBotDashboardStockRow {
+    pub currency: String,
+    pub money_scale: u64,
+    pub job_id: String,
+    pub job_name: String,
+    pub code: String,
+    pub name: String,
+    pub last_signal_action: Option<String>,
+    pub last_signal_reason: Option<String>,
+    // S4 — 대시보드 감시 종목 보드의 "신호 시각순" 정렬·신호 강도 배지·손익 열/
+    // "손익순" 정렬용 (§2-1-5). 잡 상세 종목 탭과 동일한 runtime 필드를 그대로 노출.
+    pub last_signal_strength: Option<f64>,
+    pub last_signal_at: Option<String>,
+    pub strategy_unrealized_pnl: Option<i64>,
+    pub last_price: Option<f64>,
+    pub holding_qty: Option<u64>,
+    pub strategy_qty: Option<u64>,
+    pub pending_qty: Option<u64>,
+    pub last_order_status: Option<String>,
+    pub last_order_at: Option<String>,
+    pub strategy_peak_price: Option<f64>,
+    pub strategy_trough_price: Option<f64>,
+    pub trailing_active: bool,
+    pub trailing_reference_price: Option<f64>,
+    pub current_regime: Option<String>,
+    pub current_regime_score: Option<f64>,
+    pub opening_range_high: Option<f64>,
+    pub opening_range_low: Option<f64>,
+}
+
+pub(super) fn json_param_u64(params: &BTreeMap<String, Value>, key: &str, default: u64) -> u64 {
+    params
+        .get(key)
+        .and_then(|value| match value {
+            Value::Number(number) => number
+                .as_u64()
+                .or_else(|| number.as_i64().and_then(|raw| u64::try_from(raw).ok())),
+            Value::String(text) => text.trim().parse::<u64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(default)
+}
+
+pub(super) fn json_param_f64(params: &BTreeMap<String, Value>, key: &str, default: f64) -> f64 {
+    params
+        .get(key)
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.trim().parse::<f64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(default)
+}
+
+pub(super) fn builder_state_indicator_params(
+    builder_state: Option<&Value>,
+    alias: &str,
+) -> Option<BTreeMap<String, Value>> {
+    let indicators = builder_state
+        .and_then(|value| value.get("indicators"))
+        .and_then(Value::as_array)?;
+    let indicator = indicators.iter().find(|indicator| {
+        indicator
+            .get("alias")
+            .and_then(Value::as_str)
+            .map(|value| value.eq_ignore_ascii_case(alias))
+            .unwrap_or(false)
+    })?;
+    let params = indicator.get("params")?.as_object()?;
+    let mut out = BTreeMap::new();
+    for (key, value) in params {
+        out.insert(key.clone(), value.clone());
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchBotOrderTimelineEntry {
+    pub id: String,
+    pub timestamp: String,
+    /// intent | broker_submit | reconciliation | broker_event
+    pub phase: String,
+    pub status: String,
+    pub source: String,
+    pub side: String,
+    pub quantity: u64,
+    pub remaining_quantity: Option<u64>,
+    pub client_intent_id: Option<String>,
+    pub order_id: Option<String>,
+    pub provider: String,
+    pub profile: String,
+    pub account: String,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WatchBotStockDetailResponse {
+    pub user_id: String,
+    pub mode: String,
+    pub workspace_kind: String,
+    pub job_id: String,
+    pub job_name: String,
+    pub strategy_id: String,
+    pub strategy_name: String,
+    pub signal_timeframe: String,
+    pub market_session: Option<String>,
+    pub commission_rate_pct: Option<f64>,
+    pub tax_rate_pct: Option<f64>,
+    pub slippage_rate_pct: Option<f64>,
+    pub currency: String,
+    pub money_scale: u64,
+    pub stock: WatchBotStockRuntime,
+    pub performance: WatchBotPerformanceSummary,
+    pub ownership_issues: Vec<WatchBotOwnershipIssue>,
+    pub ownership_adjustment_history: Vec<WatchBotOwnershipAdjustment>,
+    pub fills: Vec<WatchBotFill>,
+    /// Backend-owned, identity-linked audit sequence. The frontend only renders
+    /// this ordering and never reconstructs broker state from prose events.
+    pub order_timeline: Vec<WatchBotOrderTimelineEntry>,
+    pub journal_entries: Vec<WatchBotJournalEntry>,
+    pub events: Vec<WatchBotEvent>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct WatchBotState {
+    pub(super) workspaces: HashMap<super::workspace::WorkspaceKey, WatchBotWorkspaceFile>,
+    /// Exact workspace files that existed but could not be read or parsed.
+    /// These keys remain fail-closed until a clean restart can load them.
+    pub(super) unavailable_workspaces: HashMap<super::workspace::WorkspaceKey, String>,
+    /// A directory/iterator failure can prevent key enumeration entirely. In
+    /// that case every write for the affected workspace kind is blocked.
+    pub(super) unavailable_workspace_kinds: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotBuyHalt {
+    pub reason: String,
+    pub since: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchBotBuySlotState { Reserved, Confirmed, Released }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotBuySlot {
+    pub date: String,
+    pub state: WatchBotBuySlotState,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchBotDailyBuys {
+    pub date: String,
+    pub confirmed_ids: std::collections::BTreeSet<String>,
+    /// ID -> submission trading date; unresolved prior-day slots survive rollover.
+    pub reserved_ids: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProtectRebaseRecord {
+    pub from_cursor_ts: Option<i64>,
+    pub to_cursor_ts: i64,
+    pub reason: String,
+    pub operator: String,
+    pub at: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProtectRebaseRequest {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub workspace_kind: String,
+    pub reason: String,
+}

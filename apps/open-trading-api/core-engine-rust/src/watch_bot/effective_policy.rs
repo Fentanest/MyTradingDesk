@@ -1,0 +1,352 @@
+//! SPL-S8: adapt persisted job overrides to the shared WTS/candle policy snapshot.
+use super::{
+    decision::ResolvedJobRuntime, PositionSizingSnapshot, WatchBotJobConfig, WatchBotMoney,
+};
+use crate::graph_runtime::{
+    model::PositionSizingRule,
+    risk_policy::{EffectiveRiskPolicy, JobRiskPolicy},
+};
+
+pub(crate) enum SizingRequestState {
+    Omitted,
+    Committed,
+}
+
+/// Shared by activation, order sizing and the policy summary. This classifies
+/// request presence, not numeric validity. Explicit legacy quantities retain
+/// their existing meaning, including quantity + fixed_quantity serialization.
+pub(crate) fn sizing_request_state(
+    config: &WatchBotJobConfig,
+) -> Result<SizingRequestState, &'static str> {
+    if config.quantity_per_trade.is_some() {
+        return Ok(SizingRequestState::Committed);
+    }
+    // SPL-S8-F2 c2 / plan v4.16: a partial pair is rejected even when its
+    // basis matches YAML. Do not restore F1's same-basis value inheritance.
+    match (&config.buy_sizing_basis, config.buy_sizing_value) {
+        (None, None) => Ok(SizingRequestState::Omitted),
+        (Some(_), Some(_)) => Ok(SizingRequestState::Committed),
+        (Some(_), None) => Err("RISK_POLICY_UNRESOLVED: buy_sizing_basis 요청에는 buy_sizing_value가 필요합니다"),
+        (None, Some(_)) => Err("RISK_POLICY_UNRESOLVED: buy_sizing_value 요청에는 buy_sizing_basis가 필요합니다"),
+    }
+}
+
+pub(super) fn resolve(
+    doc: &crate::parser::KisStrategy,
+    config: &WatchBotJobConfig,
+) -> Result<(crate::parser::KisStrategy, EffectiveRiskPolicy), String> {
+    let job = JobRiskPolicy {
+        risk: config.risk.clone(),
+        auto_sell: Some(config.auto_sell),
+        protective_stop_price: config.protective_stop_price,
+        protective_take_profit_price: config.protective_take_profit_price,
+        entry_allowed_after_hhmm: config.entry_allowed_after_hhmm.clone(),
+        entry_allowed_before_hhmm: config.entry_allowed_before_hhmm.clone(),
+        force_exit_at_hhmm: config.force_exit_at_hhmm.clone(),
+        allow_overnight: config.allow_overnight,
+    };
+    let policy = EffectiveRiskPolicy::resolve(doc, &job);
+    // WTS has a selected-session live wall clock even for daily signal bars.
+    policy.validate(true)?;
+    if config.allow_overnight == Some(false) && policy.force_exit.is_none() {
+        return Err("RISK_POLICY_UNRESOLVED: allow_overnight=false 요청에는 유효한 force_exit_at_hhmm이 필요합니다".into());
+    }
+    let doc = job.apply(doc)?;
+    sizing_request_state(config)?;
+    if config.buy_sizing_basis.as_deref() == Some("risk_per_trade_pct") {
+        let stop = config.risk_stop_loss_pct.or_else(|| {
+            doc.risk
+                .as_ref()?
+                .stop_loss
+                .as_ref()
+                .filter(|s| s.enabled)
+                .map(|s| s.percent)
+        });
+        if !stop.is_some_and(|s| s.is_finite() && s > 0.0) {
+            return Err("리스크 기반 사이징(risk_per_trade_pct)에는 손절 거리(risk_stop_loss_pct, %)가 필요합니다".into());
+        }
+    }
+    Ok((doc, policy))
+}
+
+/// Convert YAML sizing only when the job did not commit a sizing choice. Existing
+/// job values (including zero) retain the existing job sizing behavior and caps.
+pub(super) fn order_config(
+    config: &WatchBotJobConfig,
+    runtime: &ResolvedJobRuntime,
+    sizing: &PositionSizingSnapshot,
+    money: WatchBotMoney,
+) -> WatchBotJobConfig {
+    let mut out = config.clone();
+    if out.buy_sizing_basis.as_deref() == Some("risk_per_trade_pct")
+        && out.risk_stop_loss_pct.is_none()
+    {
+        out.risk_stop_loss_pct = runtime.risk().stop_loss_pct;
+    }
+    // Only an omitted request inherits YAML; rejected partial requests are
+    // left untouched even if this helper is called without activation first.
+    if !matches!(sizing_request_state(config), Ok(SizingRequestState::Omitted)) {
+        return out;
+    }
+    let Some(default) = runtime.position_sizing() else {
+        return out;
+    };
+    let unit = sizing.estimated_unit_amount.max(1) as f64;
+    let equity = sizing.total_basis_amount as f64;
+    let cash = sizing.available_cash as f64;
+    let qty = match default {
+        PositionSizingRule::FixedQty(qty) => qty.floor(),
+        PositionSizingRule::FixedCash(amount) => (amount * money.scale as f64 / unit).floor(),
+        PositionSizingRule::EquityPct(pct) => (equity * pct / 100.0 / unit).floor(),
+        PositionSizingRule::CashPct(pct) => (cash * pct / 100.0 / unit).floor(),
+        PositionSizingRule::RiskPct(pct) => super::sizing::risk_based_quantity(
+            pct,
+            config
+                .risk_stop_loss_pct
+                .or(runtime.risk().stop_loss_pct)
+                .unwrap_or_default(),
+            sizing.total_basis_amount,
+            sizing.estimated_unit_amount.max(1),
+        ) as f64,
+    };
+    let qty = if qty.is_finite() && qty >= 1.0 {
+        qty as u64
+    } else {
+        0
+    };
+    let qty = qty.min(sizing.available_cash / sizing.estimated_unit_amount.max(1));
+    // available_cash_pct=0 is an existing explicit no-buy path (fixed quantity
+    // historically rounds up to one). No new fallback for an unaffordable size.
+    out.buy_sizing_basis = Some(
+        if qty == 0 {
+            "available_cash_pct"
+        } else {
+            "fixed_quantity"
+        }
+        .into(),
+    );
+    out.buy_sizing_value = Some(qty as f64);
+    out.quantity_per_trade = Some(qty);
+    out
+}
+
+pub(super) fn cap_order(
+    decision: super::OrderDecision,
+    runtime: &ResolvedJobRuntime,
+    sizing: &PositionSizingSnapshot,
+) -> super::OrderDecision {
+    let Some(cap) = runtime.risk().policy.max_position_size else {
+        return decision;
+    };
+    match decision {
+        super::OrderDecision::Ready {
+            side: super::Side::Buy,
+            quantity,
+            signal_label,
+            note,
+        } => {
+            let maximum = (sizing.total_basis_amount as f64 * cap).floor() as u64;
+            let remaining = maximum.saturating_sub(sizing.holding_eval_amount);
+            let quantity = quantity.min(remaining / sizing.estimated_unit_amount.max(1));
+            if quantity == 0 {
+                super::OrderDecision::Blocked {
+                    signal_label,
+                    message: "risk.max_position_size 상한으로 신규 진입이 제한됩니다.".into(),
+                }
+            } else {
+                super::OrderDecision::Ready {
+                    side: super::Side::Buy,
+                    quantity,
+                    signal_label,
+                    note,
+                }
+            }
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn config(extra: serde_json::Value) -> WatchBotJobConfig {
+        let mut value = json!({"id":"s8", "name":"s8", "strategy_name":"s8"});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn s8_policy_presence_roundtrip_and_inclusive_clock() {
+        let doc = crate::parser::parse_yaml_str(r#"
+metadata: {name: policy}
+strategy: {id: policy}
+watch_bot:
+  time_window: {allow_entry_after_hhmm: '09:01', allow_entry_before_hhmm: '09:02', force_exit_at_hhmm: '09:03', allow_overnight: false}
+"#).unwrap();
+        let omitted = config(json!({}));
+        let saved = serde_json::to_value(&omitted).unwrap();
+        for key in [
+            "quantity_per_trade",
+            "buy_sizing_basis",
+            "buy_sizing_value",
+            "allow_overnight",
+        ] {
+            assert!(saved.get(key).is_none(), "{key}");
+        }
+        let restored = serde_json::from_value(saved).unwrap();
+        let (_, p) = resolve(&doc, &restored).unwrap();
+        assert!(!p.entry_open(540));
+        assert!(p.entry_open(541) && p.entry_open(542));
+        assert!(!p.entry_open(543));
+        assert_eq!(p.priority_exit(1, 100.0, Some(543)), Some("FORCE_SELL"));
+        assert_eq!(p.sources["allow_overnight"], "watch_bot");
+        let explicit = config(
+            json!({"allow_overnight":true, "entry_allowed_after_hhmm":"09:00", "risk":{"max_position_size":0}}),
+        );
+        let explicit = serde_json::from_value(serde_json::to_value(explicit).unwrap()).unwrap();
+        let (_, p) = resolve(&doc, &explicit).unwrap();
+        assert!(p.entry_open(540));
+        assert_eq!(p.priority_exit(1, 100.0, Some(543)), None);
+        assert_eq!(p.max_position_size, Some(0.0));
+        assert_eq!(p.sources["allow_overnight"], "request");
+    }
+
+    #[test]
+    fn s8_sizing_request_precedence_and_zero_cap() {
+        let doc = crate::parser::parse_yaml_str(
+            r#"
+metadata: {name: policy}
+strategy:
+  id: policy
+  position_sizing: {basis: equity_pct, value: 1, fixed_cash: 800}
+  entry: {conditions: [{indicator: close, operator: greater_than, value: 0}]}
+risk: {max_position_size: 0}
+"#,
+        )
+        .unwrap();
+        let omitted = config(json!({}));
+        let runtime = super::super::decision::runtime_from_strategy(&doc, &omitted).unwrap();
+        let sizing = PositionSizingSnapshot {
+            basis: "purchase".into(),
+            holding_eval_amount: 0,
+            holding_purchase_amount: 0,
+            holding_basis_amount: 0,
+            total_basis_amount: 1000,
+            available_cash: 1000,
+            holding_ratio_pct: None,
+            estimated_unit_amount: 100,
+        };
+        assert_eq!(
+            order_config(&omitted, &runtime, &sizing, WatchBotMoney::KRW).buy_sizing_value,
+            Some(8.0)
+        );
+        let explicit = config(
+            json!({"buy_sizing_basis":"available_cash_pct", "buy_sizing_value":0, "allow_overnight":false}),
+        );
+        assert_eq!(
+            order_config(&explicit, &runtime, &sizing, WatchBotMoney::KRW).buy_sizing_value,
+            Some(0.0)
+        );
+        let quantity = config(json!({"quantity_per_trade":2}));
+        let quantity_runtime = super::super::decision::runtime_from_strategy(&doc, &quantity).unwrap();
+        assert_eq!(
+            order_config(&quantity, &quantity_runtime, &sizing, WatchBotMoney::KRW).quantity_per_trade,
+            Some(2)
+        );
+        assert!(super::super::decision::runtime_from_strategy(&doc, &config(json!({"buy_sizing_value":10}))).err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
+        let partial = config(json!({"buy_sizing_basis":"available_cash_pct"}));
+        // SPL-S8-F1/B4: fixed_cash=800 is money, not 800% of available cash.
+        // The old Some(10.0) assertion pinned the unit-mixing defect.
+        assert_eq!(
+            order_config(&partial, &runtime, &sizing, WatchBotMoney::KRW).buy_sizing_value,
+            None
+        );
+        assert!(super::super::decision::runtime_from_strategy(&doc, &partial)
+            .err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
+        let same_basis = config(json!({"buy_sizing_basis":"fixed_amount"}));
+        // SPL-S8-F2 c2 / plan v4.16 supersedes F1: even a matching YAML
+        // basis cannot supply the missing half of a request sizing pair.
+        assert!(super::super::decision::runtime_from_strategy(&doc, &same_basis)
+            .err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
+        assert_eq!(
+            order_config(&same_basis, &runtime, &sizing, WatchBotMoney::KRW).buy_sizing_value,
+            None
+        );
+        // Existing saved fixed-quantity forms keep their effective shares
+        // through deserialize/serialize, activation and the sizing consumer.
+        for saved in [
+            json!({"quantity_per_trade":2, "buy_sizing_basis":"fixed_quantity"}),
+            json!({"quantity_per_trade":2, "buy_sizing_basis":"fixed_quantity", "buy_sizing_value":0}),
+            json!({"buy_sizing_basis":"fixed_quantity", "buy_sizing_value":7}),
+        ] {
+            let legacy = config(saved);
+            let legacy = serde_json::from_value(serde_json::to_value(legacy).unwrap()).unwrap();
+            let legacy_runtime = super::super::decision::runtime_from_strategy(&doc, &legacy).unwrap();
+            let order = order_config(&legacy, &legacy_runtime, &sizing, WatchBotMoney::KRW);
+            assert_eq!(
+                super::super::sizing::resolve_buy_quantity(
+                    &order, None, &sizing, 0, false, 0, WatchBotMoney::KRW,
+                ).quantity,
+                Some(if legacy.quantity_per_trade.is_some() { 2 } else { 7 })
+            );
+        }
+        assert!(matches!(
+            cap_order(
+                super::super::OrderDecision::Ready {
+                    side: super::super::Side::Buy,
+                    quantity: 8,
+                    signal_label: "BUY",
+                    note: None
+                },
+                &runtime,
+                &sizing
+            ),
+            super::super::OrderDecision::Blocked { .. }
+        ));
+        let builder = json!({"risk":{"entryWindow":{"enabled":true,"allowOvernight":false}}, "positionSizing":{"enabled":false,"basis":"fixed_qty","value":5}});
+        let doc = crate::graph_runtime::model::builder_policy_document(&builder).unwrap();
+        assert!(doc.strategy.position_sizing.is_none());
+        assert!(!resolve(&doc, &omitted).unwrap().1.allow_overnight);
+    }
+
+    #[test]
+    fn s8_builder_top_level_position_cap_reaches_order() {
+        let builder = json!({"maxPositionSize":0.3});
+        let doc = crate::graph_runtime::model::builder_policy_document(&builder).unwrap();
+        let runtime = super::super::decision::runtime_from_strategy(&doc, &config(json!({}))).unwrap();
+        assert_eq!(runtime.risk().policy.max_position_size, Some(0.3));
+        let sizing = PositionSizingSnapshot {
+            basis: "evaluation".into(), holding_eval_amount: 100,
+            holding_purchase_amount: 100, holding_basis_amount: 100,
+            total_basis_amount: 1000, available_cash: 900,
+            holding_ratio_pct: None, estimated_unit_amount: 100,
+        };
+        assert!(matches!(cap_order(
+            super::super::OrderDecision::Ready {
+                side: super::super::Side::Buy, quantity: 8, signal_label: "BUY", note: None,
+            }, &runtime, &sizing,
+        ), super::super::OrderDecision::Ready { quantity: 2, .. }));
+    }
+
+    #[test]
+    fn s8_explicit_no_overnight_requires_effective_clock() {
+        let doc = crate::parser::parse_yaml_str(
+            "metadata: {name: policy}\nstrategy: {id: policy}\nwatch_bot:\n  time_window: {allow_overnight: false}\n"
+        ).unwrap();
+        // N1 is scoped to an explicit request; YAML-only false stays compatible.
+        let inherited = resolve(&doc, &config(json!({}))).unwrap().1;
+        assert!(!inherited.allow_overnight && inherited.force_exit.is_none());
+        assert!(resolve(&doc, &config(json!({"allow_overnight":false})))
+            .err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
+        let explicit = config(json!({"allow_overnight":false,"force_exit_at_hhmm":"15:15"}));
+        assert_eq!(resolve(&doc, &explicit).unwrap().1.force_exit, Some(915));
+        let mut yaml_clock = doc;
+        yaml_clock.watch_bot.as_mut().unwrap().time_window.as_mut().unwrap().force_exit_at_hhmm = Some("15:15".into());
+        assert_eq!(resolve(&yaml_clock, &config(json!({"allow_overnight":false}))).unwrap().1.force_exit, Some(915));
+    }
+}

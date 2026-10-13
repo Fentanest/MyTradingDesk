@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_tradingagents_korea_sources_delegates_naver_helpers_to_split_module():
+    korea_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources.py"
+    ).read_text(encoding="utf-8")
+    naver_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources_naver.py"
+    ).read_text(encoding="utf-8")
+
+    assert "from . import korea_sources_naver as _korea_sources_naver" in korea_sources
+    assert "_korea_sources_naver.fetch_naver_finance_company_news(" in korea_sources
+    assert "_korea_sources_naver.fetch_naver_stock_discussion(" in korea_sources
+    assert "def _extract_naver_mobile_link(" not in korea_sources
+    assert "def _extract_naver_news_body(" not in korea_sources
+    assert "def _find_naver_discussion_payload(" not in korea_sources
+    assert "def fetch_naver_finance_company_news(" in naver_sources
+    assert "def fetch_naver_stock_discussion(" in naver_sources
+    assert "def _extract_naver_mobile_link(" in naver_sources
+    assert "def _extract_naver_news_body(" in naver_sources
+    assert "def _find_naver_discussion_payload(" in naver_sources
+
+
+
+
+def test_tradingagents_korea_sources_delegates_policy_helpers_to_split_module():
+    korea_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources.py"
+    ).read_text(encoding="utf-8")
+    policy_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources_policy.py"
+    ).read_text(encoding="utf-8")
+
+    assert "from . import korea_sources_policy as _korea_sources_policy" in korea_sources
+    assert "_korea_sources_policy.fetch_mofe_press_releases(" in korea_sources
+    assert "_korea_sources_policy.fetch_motie_press_releases(" in korea_sources
+    assert "_korea_sources_policy.fetch_bok_monetary_policy_updates(" in korea_sources
+    assert "_korea_sources_policy.fetch_bok_ecos_key_statistics(" in korea_sources
+    assert "_korea_sources_policy.fetch_korean_policy_feeds(" in korea_sources
+    assert "def _fetch_xml_root(" not in korea_sources
+    assert "def _fetch_xml_root(" in policy_sources
+    assert "def fetch_mofe_press_releases(" in policy_sources
+    assert "def fetch_motie_press_releases(" in policy_sources
+    assert "def fetch_bok_monetary_policy_updates(" in policy_sources
+    assert "def fetch_bok_ecos_key_statistics(" in policy_sources
+    assert "def fetch_korean_policy_feeds(" in policy_sources
+
+
+
+
+def test_tradingagents_korea_sources_delegates_thinkpool_helpers_to_split_module():
+    korea_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources.py"
+    ).read_text(encoding="utf-8")
+    thinkpool_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources_thinkpool.py"
+    ).read_text(encoding="utf-8")
+
+    assert "from . import korea_sources_thinkpool as _korea_sources_thinkpool" in korea_sources
+    assert "_korea_sources_thinkpool.fetch_thinkpool_issue_news_report_snapshot(" in korea_sources
+    assert "_korea_sources_thinkpool.fetch_thinkpool_stock_discussion(" in korea_sources
+    assert "def _fetch_thinkpool_issue_keywords(" not in korea_sources
+    assert "def _fetch_thinkpool_analysis_summary(" not in korea_sources
+    assert "def _fetch_thinkpool_upjong(" not in korea_sources
+    assert "def _fetch_thinkpool_modules(" not in korea_sources
+    assert "def _parse_thinkpool_discussion_list(" not in korea_sources
+    assert "def _fetch_thinkpool_discussion_detail(" not in korea_sources
+    assert "def fetch_thinkpool_issue_news_report_snapshot(" in thinkpool_sources
+    assert "def fetch_thinkpool_stock_discussion(" in thinkpool_sources
+    assert "def _fetch_thinkpool_issue_keywords(" in thinkpool_sources
+    assert "def _fetch_thinkpool_analysis_summary(" in thinkpool_sources
+    assert "def _fetch_thinkpool_upjong(" in thinkpool_sources
+    assert "def _fetch_thinkpool_modules(" in thinkpool_sources
+    assert "def _parse_thinkpool_discussion_list(" in thinkpool_sources
+    assert "def _fetch_thinkpool_discussion_detail(" in thinkpool_sources
+
+
+
+
+def test_tradingagents_korea_sources_delegates_community_helpers_to_split_module():
+    korea_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources.py"
+    ).read_text(encoding="utf-8")
+    community_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources_community.py"
+    ).read_text(encoding="utf-8")
+
+    assert "from . import korea_sources_community as _korea_sources_community" in korea_sources
+    assert "_korea_sources_community.fetch_dcinside_stock_gallery(" in korea_sources
+    assert "_korea_sources_community.fetch_dcinside_krstock_search(" in korea_sources
+    assert "_korea_sources_community.fetch_fmkorea_stock_board(" in korea_sources
+    assert "_korea_sources_community.fetch_clien_stock_board(" in korea_sources
+    assert "def _parse_dc_post(" not in korea_sources
+    assert "def _parse_fmkorea_stock_post(" not in korea_sources
+    assert "def _parse_clien_stock_post(" not in korea_sources
+    assert "def fetch_dcinside_stock_gallery(" in community_sources
+    assert "def fetch_dcinside_krstock_search(" in community_sources
+    assert "def fetch_fmkorea_stock_board(" in community_sources
+    assert "def fetch_clien_stock_board(" in community_sources
+    assert "def _parse_dc_post(" in community_sources
+    assert "def _parse_fmkorea_stock_post(" in community_sources
+    assert "def _parse_clien_stock_post(" in community_sources
+
+
+
+
+def test_tradingagents_korea_sources_delegates_toss_helpers_to_split_module():
+    korea_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources.py"
+    ).read_text(encoding="utf-8")
+    toss_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources_toss.py"
+    ).read_text(encoding="utf-8")
+
+    assert "from . import korea_sources_toss as _korea_sources_toss" in korea_sources
+    assert "_korea_sources_toss.fetch_toss_stock_community(" in korea_sources
+    assert "def _fetch_toss_public_api(" not in korea_sources
+    assert "def _parse_toss_community_html(" not in korea_sources
+    assert "def fetch_toss_stock_community(" in toss_sources
+    assert "def _fetch_toss_public_api(" in toss_sources
+    assert "def _parse_toss_community_html(" in toss_sources
+    assert 'TOSSINVEST_COMMUNITY_HTML' in toss_sources
+    assert 'wts-info-api.tossinvest.com/api/v2/stock-infos' in toss_sources
+    assert '"/community/posts/"' in toss_sources
+
+
+
+
+def test_tradingagents_korea_sources_delegates_shared_helpers_to_split_module():
+    korea_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources.py"
+    ).read_text(encoding="utf-8")
+    shared_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources_shared.py"
+    ).read_text(encoding="utf-8")
+
+    assert "from . import korea_sources_shared as _korea_sources_shared" in korea_sources
+    assert "_fmkorea_headers = _korea_sources_shared.fmkorea_headers" in korea_sources
+    assert "_format_request_exception = _korea_sources_shared.format_request_exception" in korea_sources
+    assert "_normalize_text = _korea_sources_shared.normalize_text" in korea_sources
+    assert "_truncate_text = _korea_sources_shared.truncate_text" in korea_sources
+    assert "_stock_code_from_ticker = _korea_sources_shared.stock_code_from_ticker" in korea_sources
+    assert "_matches_query_terms = _korea_sources_shared.matches_query_terms" in korea_sources
+    assert "_toss_html_matches_ticker = _korea_sources_shared.toss_html_matches_ticker" in korea_sources
+    assert "_safe_date = _korea_sources_shared.safe_date" in korea_sources
+    assert "def _fmkorea_headers(" not in korea_sources
+    assert "def _normalize_text(" not in korea_sources
+    assert "def _safe_date(" not in korea_sources
+    assert "def fmkorea_headers(" in shared_sources
+    assert "def format_request_exception(" in shared_sources
+    assert "def normalize_text(" in shared_sources
+    assert "def truncate_text(" in shared_sources
+    assert "def stock_code_from_ticker(" in shared_sources
+    assert "def matches_query_terms(" in shared_sources
+    assert "def toss_html_matches_ticker(" in shared_sources
+    assert "def safe_date(" in shared_sources
+
+
+
+
+def test_tradingagents_korea_sources_delegates_http_and_endpoint_helpers_to_split_modules():
+    korea_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources.py"
+    ).read_text(encoding="utf-8")
+    http_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources_http.py"
+    ).read_text(encoding="utf-8")
+    endpoint_sources = (
+        ROOT
+        / "apps"
+        / "tradingagents"
+        / "tradingagents"
+        / "dataflows"
+        / "korea_sources_endpoints.py"
+    ).read_text(encoding="utf-8")
+
+    assert "from . import korea_sources_http as _korea_sources_http" in korea_sources
+    assert "from . import korea_sources_endpoints as _korea_sources_endpoints" in korea_sources
+    assert "_DEFAULT_HEADERS = _korea_sources_endpoints.DEFAULT_HEADERS" in korea_sources
+    assert "_NAVER_DISCUSSION_API_URL = _korea_sources_endpoints.NAVER_DISCUSSION_API_URL" in korea_sources
+    assert "_FMKOREA_STOCK_BOARD_URL = _korea_sources_endpoints.FMKOREA_STOCK_BOARD_URL" in korea_sources
+    assert "_BOK_ECOS_API_KEY_ENV = _korea_sources_endpoints.BOK_ECOS_API_KEY_ENV" in korea_sources
+    assert "return _korea_sources_http.request_text(" in korea_sources
+    assert "return _korea_sources_http.fetch_text(" in korea_sources
+    assert "return _korea_sources_http.fetch_json(" in korea_sources
+    assert "return _korea_sources_http.fetch_fmkorea_board_html(" in korea_sources
+    assert "return _korea_sources_http.read_optional_env_key(" in korea_sources
+    assert "requests.request(" not in korea_sources
+    assert "urllib3.disable_warnings(" not in korea_sources
+    assert "Mozilla/5.0 (X11; Linux x86_64)" not in korea_sources
+    assert "https://stock.naver.com/api/community/discussion/posts" not in korea_sources
+    assert "def request_text(" in http_sources
+    assert "def fetch_text(" in http_sources
+    assert "def fetch_json(" in http_sources
+    assert "def read_optional_env_key(" in http_sources
+    assert "def fetch_fmkorea_board_html(" in http_sources
+    assert "urllib3.disable_warnings(" in http_sources
+    assert "DEFAULT_HEADERS = {" in endpoint_sources
+    assert 'NAVER_DISCUSSION_API_URL = "https://stock.naver.com/api/community/discussion/posts"' in endpoint_sources
+    assert 'FMKOREA_STOCK_BOARD_URL = "https://www.fmkorea.com/stock"' in endpoint_sources
+    assert 'BOK_ECOS_API_KEY_ENV = "BOK_ECOS_API_KEY"' in endpoint_sources
+
+

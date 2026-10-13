@@ -1,0 +1,804 @@
+import type { BuilderState } from "./builder";
+import type { StrategyTimeframe } from "./signal";
+
+// N7-F: server quote health, never inferred from the displayed candle close.
+export interface WatchBotProtection {
+  protection_status?: "active" | "degraded";
+  since?: string | null;
+  last_fresh_quote_at?: string | null;
+  /** Milliseconds since the observed quote; null means no observation. */
+  quote_age?: number | null;
+  reason?: string | null;
+}
+
+export type PositionLimitBasis = "evaluation" | "purchase";
+export type WatchBotWorkspaceKind = "dry-run" | "live-order";
+export type WatchBotBuySizingBasis =
+  | "fixed_quantity"
+  | "available_cash_pct"
+  | "risk_per_trade_pct";
+export type WatchBotSellSizingBasis = "full" | "fixed_quantity" | "holding_pct";
+
+export interface WatchBotStock {
+  code: string;
+  name: string;
+  exchange?: string;
+  exchange_name?: string;
+  position_limit_amount?: number | null;
+  position_limit_ratio_pct?: number | null;
+}
+
+export interface WatchBotRiskClassification {
+  sector?: string | null;
+  sector_source?: string | null;
+  factors?: string[];
+}
+
+export interface WatchBotRiskPolicy {
+  research_run_id?: string | null;
+  research_confidence?: string | null;
+  research_confidence_source?: string | null;
+  research_sizing_multiplier?: number | null;
+  regime_source?: string | null;
+  regime_update_every_bars?: number | null;
+  regime_bull_on_score?: number | null;
+  regime_bull_off_score?: number | null;
+  regime_bull_weight?: number | null;
+  regime_bear_weight?: number | null;
+  long_term_thesis?: string | null;
+  long_term_target_price?: number | null;
+  long_term_horizon_date?: string | null;
+  long_term_fundamental_metric?: string | null;
+  long_term_fundamental_baseline?: number | null;
+  long_term_max_deterioration_pct?: number | null;
+  expected_dividend_yield_pct?: number | null;
+  dividend_tax_rate_pct?: number | null;
+  volatility_target_annual_pct?: number | null;
+  volatility_lookback_bars?: number | null;
+  volatility_max_scale?: number | null;
+  max_account_gross_exposure_pct?: number | null;
+  max_account_net_exposure_pct?: number | null;
+  max_symbol_exposure_pct?: number | null;
+  max_sector_exposure_pct?: number | null;
+  max_factor_exposure_pct?: number | null;
+  max_pair_correlation?: number | null;
+  correlation_lookback_bars?: number | null;
+  classifications?: Record<string, WatchBotRiskClassification>;
+  rejection_rate_limit_pct?: number | null;
+  rejection_window_orders?: number | null;
+  rejection_min_samples?: number | null;
+}
+
+export interface WatchBotExecutionPolicy {
+  limit_timeout_seconds?: number | null;
+  max_cancel_replace?: number | null;
+  partial_fill_policy?: "keep" | "cancel_remaining" | "replace_remaining" | null;
+  slicing_mode?: "twap" | "participation" | null;
+  slice_count?: number | null;
+  slice_interval_seconds?: number | null;
+  max_book_participation_pct?: number | null;
+  venue_routing?: "selected_session" | "fixed" | "best_explicit" | null;
+  fixed_venue?: "KRX" | "NXT" | null;
+  fallback_venue?: "KRX" | "NXT" | null;
+  krx_fee_bps?: number | null;
+  nxt_fee_bps?: number | null;
+}
+
+export interface WatchBotRiskUsage {
+  status: string;
+  scope: string;
+  currency: string;
+  equity: number;
+  gross_exposure: number;
+  net_exposure: number;
+  symbol_exposure: Record<string, number>;
+  sector_exposure: Record<string, number>;
+  factor_exposure: Record<string, number>;
+  unclassified_symbols: string[];
+  max_observed_correlation?: number | null;
+  daily_entry_orders: number;
+  rejection_samples: number;
+  rejection_rate_pct?: number | null;
+  blocked_reason?: string | null;
+  updated_at?: string | null;
+}
+
+export interface WatchBotOrderAttempt {
+  timestamp: string;
+  side: string;
+  status: "accepted" | "rejected" | "unknown" | "simulated" | string;
+}
+
+export interface WatchBotJobConfig {
+  id: string;
+  name: string;
+  strategy_id: string;
+  strategy_name: string;
+  strategy_kind: string;
+  params: Record<string, unknown>;
+  builder_state?: BuilderState | Record<string, unknown> | null;
+  stocks: WatchBotStock[];
+  interval_seconds: number;
+  quantity_per_trade?: number | null;
+  buy_sizing_basis?: WatchBotBuySizingBasis | null;
+  buy_sizing_value?: number | null;
+  /** A1: 손절 거리(%) — risk_per_trade_pct 사이징에서 주수 환산. */
+  risk_stop_loss_pct?: number | null;
+  sell_sizing_basis?: WatchBotSellSizingBasis;
+  sell_sizing_value?: number;
+  signal_timeframe: StrategyTimeframe;
+  position_limit_basis: PositionLimitBasis;
+  position_limit_amount?: number | null;
+  position_limit_ratio_pct?: number | null;
+  /** A5: 일일 손실 서킷 — 당일 시작자산 대비 손실 한도(%). */
+  daily_loss_limit_pct?: number | null;
+  /** A6: 드로다운 서킷 — 고점 대비 드로다운 한도(%). */
+  max_drawdown_limit_pct?: number | null;
+  /** A7: 연속 손실 서킷 — N연속 손절 시 신규 진입 중단. */
+  consecutive_loss_limit?: number | null;
+  /** A3: 동시 보유 종목 수 상한 — 신규 종목 진입만 제한(추가매수는 허용). */
+  max_concurrent_positions?: number | null;
+  risk_policy?: WatchBotRiskPolicy;
+  /** D2: 표시 통화 절대가 보호 손절가 — 보유 중 이 가격 이하면 강제 청산. */
+  protective_stop_price?: number | null;
+  /** D2: 표시 통화 절대가 보호 익절가 — 보유 중 이 가격 이상이면 강제 청산. */
+  protective_take_profit_price?: number | null;
+  /** B2: 브로커 잔류 스톱 사용(진입 시 KIS CNDT_PRIC로 보호스톱 발주, OCO). 기본 false. */
+  use_broker_stop?: boolean;
+  /** L4: 리밸런싱 주기 — 신규 진입을 주기 첫 사이클로 제한(가치 포트폴리오). */
+  rebalance_cadence?: "weekly" | "monthly" | "quarterly" | null;
+  /** B1: 주문 가격 유형 — "market"(기본) | "limit"(슬리피지 캡 마케터블 리밋). */
+  order_price_type?: "market" | "limit" | null;
+  /** B1: limit일 때 시장 대비 최대 슬리피지 캡(%). */
+  limit_slippage_cap_pct?: number | null;
+  approval_mode?: "manual" | "automatic";
+  approval_policy_version?: number;
+  execution_policy?: WatchBotExecutionPolicy;
+  paper_starting_cash: number;
+  commission_rate_pct?: number | null;
+  tax_rate_pct?: number | null;
+  slippage_rate_pct?: number | null;
+  dry_run: boolean;
+  auto_sell: boolean;
+  enabled: boolean;
+  cooldown_seconds: number;
+  entry_allowed_after_hhmm?: string | null;
+  entry_allowed_before_hhmm?: string | null;
+  force_exit_at_hhmm?: string | null;
+  allow_overnight?: boolean | null;
+  execution_provider?: string;
+  execution_profile?: string;
+  market_session?: string | null;
+  /** beta/alpha 실제 해석 결과: `종목/node id` → benchmark target. */
+  benchmark_resolutions?: Record<string, string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WatchBotJobRuntime extends WatchBotProtection {
+  buy_halt?: { reason: string; since: string } | null;
+  max_daily_buys_per_symbol?: number | null;
+  daily_buy_date?: string;
+  /** Completed scalar sample, integer microseconds; rings remain server memory. */
+  last_cycle_metrics?: WatchBotCycleMetrics | null;
+  status: string;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  last_error?: string | null;
+  total_cycles: number;
+  total_orders: number;
+  total_dry_runs: number;
+  total_failures: number;
+  last_order_at?: string | null;
+  last_checkpoint_at?: string | null;
+  last_checkpoint_phase?: string | null;
+  last_checkpoint_message?: string | null;
+  recovery_note?: string | null;
+  event_sources?: Record<string, WatchBotEventSourceStatus>;
+  risk_usage?: WatchBotRiskUsage;
+  order_attempts?: WatchBotOrderAttempt[];
+}
+
+export interface WatchBotCycleMetrics {
+  logical_cycle_total: number | null;
+  evaluation_attempt_total: number;
+  stages: Record<"workspace_universe" | "quotes_prefilter" | "account_reconcile" |
+    "store_history" | "forming_candles" | "indicators_graph" | "decision_risk" |
+    "order_transport" | "persistence", number>;
+  remainder: number;
+  attempts: number;
+  trigger: "poll" | "manual" | "quote_tick" | "order_fill" | "position_closed" | "other";
+  dry_run: boolean;
+  success: boolean;
+  stock_count: number;
+  code_revision: string;
+  interval_seconds: number;
+  signal_timeframe: string;
+}
+
+export interface WatchBotEventSourceStatus {
+  status: string;
+  message: string;
+  updated_at: string;
+  reconnects: number;
+  rejected_frames: number;
+  last_rejected_at?: string | null;
+  last_rejected_reason?: string | null;
+}
+
+export interface WatchBotAccountSnapshot {
+  source: string;
+  basis: PositionLimitBasis | string;
+  deposit: number;
+  purchase_amount: number;
+  eval_amount: number;
+  total_eval: number;
+  available_cash: number;
+  total_equity: number;
+  updated_at?: string | null;
+  note?: string | null;
+}
+
+export interface WatchBotPortfolioAccount {
+  key: string;
+  provider: string;
+  profile: string;
+  account: string;
+  currency: string;
+  money_scale: number;
+  stale: boolean;
+  snapshot: WatchBotAccountSnapshot;
+}
+
+export interface WatchBotPortfolioPosition {
+  key: string;
+  provider: string;
+  profile: string;
+  account: string;
+  currency: string;
+  money_scale: number;
+  stock_code: string;
+  stock_name: string;
+  quantity: number;
+  avg_price: number;
+  current_price: number;
+  eval_amount: number;
+  stale: boolean;
+  observed_at?: string | null;
+}
+
+export interface WatchBotPerformanceSummary {
+  initial_capital: number;
+  current_equity: number;
+  cash_balance: number;
+  position_value: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  total_pnl: number;
+  total_return_pct?: number | null;
+  max_drawdown_pct?: number | null;
+  closed_trades: number;
+  winning_trades: number;
+  losing_trades: number;
+  win_rate_pct?: number | null;
+  // F1 — 서킷브레이커 추적값(테마 A에서 영속화, 통합 리스크 대시보드 headroom).
+  day_start_equity?: number | null;
+  day_start_date?: string | null;
+  peak_equity?: number | null;
+  consecutive_losses?: number | null;
+  updated_at?: string | null;
+}
+
+/**
+ * S4 — 대시보드 스파크라인용 equity 커브 꼬리(최근 ≤100pt 다운샘플).
+ * 구 백엔드 컨테이너는 이 필드를 보내지 않으므로 반드시 optional 로 다루고,
+ * 부재/빈 배열이면 스파크라인을 조용히 숨긴다.
+ */
+export interface WatchBotEquityTailPoint {
+  /** RFC3339 시각 문자열 */
+  t: string;
+  equity: number;
+}
+
+export interface WatchBotEquityPoint {
+  timestamp: string;
+  equity: number;
+  cash: number;
+  position_value: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  total_pnl: number;
+  return_pct: number;
+  drawdown_pct: number;
+}
+
+export interface WatchBotFill {
+  id: string;
+  timestamp: string;
+  stock_code: string;
+  stock_name: string;
+  side: string;
+  quantity: number;
+  price: number;
+  amount: number;
+  gross_amount?: number | null;
+  fee_amount?: number | null;
+  tax_amount?: number | null;
+  slippage_amount?: number | null;
+  dry_run: boolean;
+  provider?: string;
+  profile?: string;
+  account?: string;
+  client_intent_id?: string | null;
+  order_id?: string | null;
+  submitted_quantity?: number | null;
+  remaining_quantity?: number | null;
+  reconciliation_status?: string | null;
+  reconciled_at?: string | null;
+  note?: string | null;
+  realized_pnl?: number | null;
+  position_qty_after?: number | null;
+}
+
+export interface WatchBotStockRuntime extends WatchBotProtection {
+  protect?: {
+    cursor_ts?: number | null;
+    gap?: { from_ts: number; to_ts?: number | null; reason: string; since: number } | null;
+    peak?: number | null;
+    trail_armed: boolean;
+    protect_armed: boolean;
+    protect_line?: number | null;
+    exit_level?: number | null;
+    latched: boolean;
+    latch_reason?: string | null;
+  };
+  protect_rebases?: { from_cursor_ts?: number | null; to_cursor_ts: number; reason: string; operator: string; at: string }[];
+  daily_buys?: { date: string; confirmed_ids: string[]; reserved_ids: Record<string, string> };
+
+  code: string;
+  name: string;
+  exchange?: string | null;
+  exchange_name?: string | null;
+  last_signal_action?: string | null;
+  last_signal_reason?: string | null;
+  last_signal_strength?: number | null;
+  last_signal_at?: string | null;
+  last_price?: number | null;
+  holding_qty?: number | null;
+  holding_eval_amount?: number | null;
+  holding_purchase_amount?: number | null;
+  holding_ratio_pct?: number | null;
+  holding_ratio_basis?: PositionLimitBasis | null;
+  pending_qty?: number | null;
+  last_order_action?: string | null;
+  last_order_status?: string | null;
+  last_order_message?: string | null;
+  last_order_id?: string | null;
+  last_order_at?: string | null;
+  last_attempt_at?: string | null;
+  last_processed_signal_key?: string | null;
+  strategy_qty?: number | null;
+  strategy_avg_entry_price?: number | null;
+  strategy_cost_amount?: number | null;
+  strategy_market_value?: number | null;
+  strategy_realized_pnl?: number | null;
+  strategy_unrealized_pnl?: number | null;
+  strategy_closed_trades: number;
+  strategy_winning_trades: number;
+  strategy_losing_trades: number;
+  curve_base_price?: number | null;
+  strategy_peak_price?: number | null;
+  strategy_trough_price?: number | null;
+  trailing_active: boolean;
+  trailing_reference_price?: number | null;
+  current_regime?: string | null;
+  current_regime_score?: number | null;
+  opening_range_high?: number | null;
+  opening_range_low?: number | null;
+  opening_range_mid?: number | null;
+  opening_range_range_pct?: number | null;
+}
+
+export interface WatchBotWorkspaceSettings {
+  paper_starting_cash: number;
+  commission_rate_pct: number;
+  tax_rate_pct: number;
+  slippage_rate_pct: number;
+  updated_at?: string | null;
+}
+
+export interface WatchBotEvent {
+  id: string;
+  timestamp: string;
+  level: string;
+  kind: string;
+  stock_code?: string | null;
+  stock_name?: string | null;
+  action?: string | null;
+  message: string;
+  dry_run: boolean;
+  order_id?: string | null;
+}
+
+export interface WatchBotOrderTimelineEntry {
+  id: string;
+  timestamp: string;
+  phase: "intent" | "broker_submit" | "reconciliation" | "broker_event" | string;
+  status: string;
+  source: string;
+  side: string;
+  quantity: number;
+  remaining_quantity?: number | null;
+  client_intent_id?: string | null;
+  order_id?: string | null;
+  provider: string;
+  profile: string;
+  account: string;
+  message?: string | null;
+}
+
+export interface WatchBotPersistedJob {
+  ownership?: { positions: Record<string, { diagnostic?: { mismatch_status?: string; mismatch_message?: string; scope_status?: string; scope_message?: string } }> };
+  currency: string;
+  money_scale: number;
+  config: WatchBotJobConfig;
+  runtime: WatchBotJobRuntime;
+  account: WatchBotAccountSnapshot;
+  performance: WatchBotPerformanceSummary;
+  equity_curve: WatchBotEquityPoint[];
+  symbol_curves: Record<string, Record<string, number>>;
+  benchmark_curves: Record<string, Record<string, number>>;
+  fills: WatchBotFill[];
+  stocks: WatchBotStockRuntime[];
+  events: WatchBotEvent[];
+  approval_candidates?: WatchBotApprovalCandidate[];
+  research_outcomes?: WatchBotResearchOutcome[];
+  execution_plans?: Array<Record<string, unknown>>;
+}
+
+export interface WatchBotApprovalCandidate {
+  id: string;
+  signal_key: string;
+  stock_code: string;
+  side: string;
+  proposed_quantity: number;
+  approved_quantity?: number | null;
+  status: "pending" | "approved" | "rejected" | "consumed" | "superseded" | string;
+  guards_passed_at: string;
+  decided_at?: string | null;
+  decision_note?: string | null;
+}
+
+export interface WatchBotResearchOutcome {
+  id: string;
+  research_run_id: string;
+  ticker: string;
+  thesis: string;
+  source: string;
+  realized_pnl: number;
+  raw_return_pct?: number | null;
+  currency: string;
+  opened_at?: string | null;
+  closed_at: string;
+  holding_seconds?: number | null;
+  fill_order_id?: string | null;
+}
+
+/** SPL-S8-UI: workspace.rs effective_policy_view — effective_policy::resolve 결과. */
+export type WatchBotEffectivePolicySource =
+  | "request"
+  | "request_overlay"
+  | "request_partial"
+  | "risk"
+  | "watch_bot"
+  | "position_sizing"
+  | "default"
+  | "unresolved";
+
+export interface WatchBotEffectivePolicy {
+  allow_overnight: boolean;
+  entry_allowed_after_hhmm?: string | null;
+  entry_allowed_before_hhmm?: string | null;
+  force_exit_at_hhmm?: string | null;
+  buy_sizing_basis?: string | null;
+  buy_sizing_value?: number | null;
+  /** 키: allow_overnight·entry_allowed_after_hhmm·entry_allowed_before_hhmm·force_exit_at_hhmm·buy_sizing */
+  sources: Record<string, WatchBotEffectivePolicySource | string>;
+  error?: string | null;
+}
+
+export interface WatchBotJobSummary extends WatchBotProtection {
+  currency: string;
+  money_scale: number;
+  id: string;
+  name: string;
+  strategy_id: string;
+  strategy_name: string;
+  strategy_kind: string;
+  strategy_description?: string | null;
+  strategy_tags?: string[];
+  strategy_params?: Record<string, unknown>;
+  enabled: boolean;
+  dry_run: boolean;
+  auto_sell: boolean;
+  interval_seconds: number;
+  quantity_per_trade?: number | null;
+  buy_sizing_basis?: WatchBotBuySizingBasis | null;
+  buy_sizing_value?: number | null;
+  sell_sizing_basis?: WatchBotSellSizingBasis;
+  sell_sizing_value?: number;
+  signal_timeframe: StrategyTimeframe;
+  position_limit_basis: PositionLimitBasis;
+  position_limit_amount?: number | null;
+  position_limit_ratio_pct?: number | null;
+  stock_limit_amount_count: number;
+  stock_limit_ratio_count: number;
+  stock_limit_ratio_enabled: boolean;
+  // F1 — 리스크 한도(서킷브레이커/동시보유/보호스톱) — 통합 리스크 대시보드.
+  daily_loss_limit_pct?: number | null;
+  max_drawdown_limit_pct?: number | null;
+  consecutive_loss_limit?: number | null;
+  max_concurrent_positions?: number | null;
+  risk_policy?: WatchBotRiskPolicy;
+  risk_usage?: WatchBotRiskUsage;
+  approval_mode?: "manual" | "automatic";
+  approval_policy_version?: number;
+  approval_policy_status?: "ready" | "admission_required" | string;
+  ownership_status?: "ready" | "admission_required" | "uninitialized" | string;
+  ownership_ambiguous_symbols?: string[];
+  ownership_issues?: WatchBotOwnershipIssue[];
+  ownership_adjustment_history?: WatchBotOwnershipAdjustment[];
+  execution_policy?: WatchBotExecutionPolicy;
+  approval_candidates?: WatchBotApprovalCandidate[];
+  protective_stop_price?: number | null;
+  protective_take_profit_price?: number | null;
+  status: string;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  last_error?: string | null;
+  last_checkpoint_at?: string | null;
+  last_checkpoint_phase?: string | null;
+  last_checkpoint_message?: string | null;
+  recovery_note?: string | null;
+  stock_count: number;
+  total_cycles: number;
+  total_orders: number;
+  total_failures: number;
+  paper_starting_cash?: number | null;
+  commission_rate_pct?: number | null;
+  tax_rate_pct?: number | null;
+  slippage_rate_pct?: number | null;
+  entry_allowed_after_hhmm?: string | null;
+  entry_allowed_before_hhmm?: string | null;
+  force_exit_at_hhmm?: string | null;
+  allow_overnight?: boolean | null;
+  /** SPL-S8-UI: 서버가 해석한 실제 유효 정책(값·출처). 화면은 그대로 표시만 한다. */
+  effective_policy?: WatchBotEffectivePolicy | null;
+  execution_provider?: string;
+  execution_profile?: string;
+  market_session?: string | null;
+  benchmark_resolutions?: Record<string, string>;
+  event_sources?: Record<string, WatchBotEventSourceStatus>;
+  account: WatchBotAccountSnapshot;
+  performance: WatchBotPerformanceSummary;
+  /** S4 — 잡별 equity 꼬리(구 백엔드 미지원: optional, 부재 시 스파크라인 숨김) */
+  equity_tail?: WatchBotEquityTailPoint[];
+}
+
+export interface WatchBotOwnershipIssue {
+  stock_code: string;
+  kind: string;
+  severity: string;
+  status: string;
+  message: string;
+  provenance_source: string;
+  provider: string;
+  profile: string;
+  account: string;
+  job_owned_quantity: number;
+  account_owned_total?: number | null;
+  broker_quantity?: number | null;
+  allocation_ambiguous: boolean;
+  performance_discontinuity: boolean;
+  last_operator_adjustment?: WatchBotOwnershipAdjustment | null;
+  updated_at?: string | null;
+}
+
+export interface WatchBotOwnershipAdjustment {
+  stock_code: string;
+  decision: string;
+  before_quantity: number;
+  after_quantity: number;
+  preserved_avg_entry_price?: number | null;
+  previous_provider?: string;
+  previous_profile?: string;
+  previous_account?: string;
+  next_provider?: string;
+  next_profile?: string;
+  next_account?: string;
+  adjusted_at: string;
+}
+
+export interface WatchBotDashboardStockRow {
+  currency: string;
+  money_scale: number;
+  job_id: string;
+  job_name: string;
+  code: string;
+  name: string;
+  last_signal_action?: string | null;
+  last_signal_reason?: string | null;
+  /**
+   * S4 — 감시 종목 보드의 신호 강도 배지·"신호 시각순" 정렬·손익 열/"손익순" 정렬용.
+   * 구 백엔드 컨테이너는 이 필드들을 보내지 않으므로 optional — 부재 시 테이블이
+   * 손익 열·해당 정렬 옵션을 조용히 숨긴다(WatchBotStockTable 방어).
+   */
+  last_signal_strength?: number | null;
+  last_signal_at?: string | null;
+  strategy_unrealized_pnl?: number | null;
+  last_price?: number | null;
+  holding_qty?: number | null;
+  strategy_qty?: number | null;
+  pending_qty?: number | null;
+  last_order_status?: string | null;
+  last_order_at?: string | null;
+  strategy_peak_price?: number | null;
+  strategy_trough_price?: number | null;
+  trailing_active: boolean;
+  trailing_reference_price?: number | null;
+  current_regime?: string | null;
+  current_regime_score?: number | null;
+  opening_range_high?: number | null;
+  opening_range_low?: number | null;
+}
+
+export interface WatchBotDashboardData {
+  user_id: string;
+  mode: string;
+  workspace_kind: WatchBotWorkspaceKind;
+  currency: string;
+  money_scale: number;
+  kill_switch: boolean;
+  settings: WatchBotWorkspaceSettings;
+  account: WatchBotAccountSnapshot;
+  account_sources: WatchBotPortfolioAccount[];
+  portfolio_positions: WatchBotPortfolioPosition[];
+  performance: WatchBotPerformanceSummary;
+  jobs: WatchBotJobSummary[];
+  stocks: WatchBotDashboardStockRow[];
+  /** S4 — 워크스페이스 equity 꼬리(구 백엔드 미지원: optional, 부재 시 스파크라인 숨김) */
+  equity_tail?: WatchBotEquityTailPoint[];
+}
+
+export interface WatchBotStockDetailData {
+  user_id: string;
+  mode: string;
+  workspace_kind: WatchBotWorkspaceKind;
+  currency: string;
+  money_scale: number;
+  job_id: string;
+  job_name: string;
+  strategy_id: string;
+  strategy_name: string;
+  signal_timeframe: string;
+  market_session?: string | null;
+  commission_rate_pct?: number | null;
+  tax_rate_pct?: number | null;
+  slippage_rate_pct?: number | null;
+  stock: WatchBotStockRuntime;
+  performance: WatchBotPerformanceSummary;
+  ownership_issues?: WatchBotOwnershipIssue[];
+  ownership_adjustment_history?: WatchBotOwnershipAdjustment[];
+  fills: WatchBotFill[];
+  order_timeline: WatchBotOrderTimelineEntry[];
+  journal_entries: WatchBotJournalEntry[];
+  events: WatchBotEvent[];
+}
+
+export interface WatchBotJournalEntry {
+  id: string;
+  stock_code: string;
+  strategy_id: string;
+  compared_strategy_ids: string[];
+  thesis: string;
+  evidence: string[];
+  screenshot_refs: string[];
+  postmortem: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertWatchBotJournalRequest {
+  id?: string;
+  stock_code: string;
+  strategy_id?: string;
+  compared_strategy_ids?: string[];
+  thesis?: string;
+  evidence?: string[];
+  screenshot_refs?: string[];
+  postmortem?: string;
+}
+
+export interface WatchBotKillSwitchData {
+  user_id: string;
+  mode: string;
+  workspace_kind: WatchBotWorkspaceKind;
+  kill_switch: boolean;
+}
+
+export interface WatchBotWorkspaceSettingsData {
+  user_id: string;
+  mode: string;
+  workspace_kind: WatchBotWorkspaceKind;
+  settings: WatchBotWorkspaceSettings;
+}
+
+export interface UpdateWatchBotWorkspaceSettingsRequest {
+  paper_starting_cash?: number | null;
+  commission_rate_pct?: number | null;
+  tax_rate_pct?: number | null;
+  slippage_rate_pct?: number | null;
+}
+
+export interface UpsertWatchBotJobRequest {
+  id?: string;
+  name: string;
+  strategy_id: string;
+  strategy_name: string;
+  strategy_kind: string;
+  params: Record<string, unknown>;
+  builder_state?: BuilderState | Record<string, unknown>;
+  stocks: WatchBotStock[];
+  interval_seconds: number;
+  /** SPL-S8-UI: 키 누락(서버에서는 null 도 같음) = 「전략 기본값 따름」. 0/false 는 확정값. */
+  quantity_per_trade?: number | null;
+  buy_sizing_basis?: WatchBotBuySizingBasis | null;
+  buy_sizing_value?: number | null;
+  /** A1: 손절 거리(%) — risk_per_trade_pct 사이징에서 주수 환산. */
+  risk_stop_loss_pct?: number | null;
+  sell_sizing_basis?: WatchBotSellSizingBasis;
+  sell_sizing_value?: number;
+  signal_timeframe: StrategyTimeframe;
+  position_limit_basis: PositionLimitBasis;
+  position_limit_amount?: number | null;
+  position_limit_ratio_pct?: number | null;
+  /** A5: 일일 손실 서킷 — 당일 시작자산 대비 손실 한도(%). */
+  daily_loss_limit_pct?: number | null;
+  /** A6: 드로다운 서킷 — 고점 대비 드로다운 한도(%). */
+  max_drawdown_limit_pct?: number | null;
+  /** A7: 연속 손실 서킷 — N연속 손절 시 신규 진입 중단. */
+  consecutive_loss_limit?: number | null;
+  /** A3: 동시 보유 종목 수 상한 — 신규 종목 진입만 제한(추가매수는 허용). */
+  max_concurrent_positions?: number | null;
+  risk_policy?: WatchBotRiskPolicy;
+  /** D2: 표시 통화 절대가 보호 손절가 — 보유 중 이 가격 이하면 강제 청산. */
+  protective_stop_price?: number | null;
+  /** D2: 표시 통화 절대가 보호 익절가 — 보유 중 이 가격 이상이면 강제 청산. */
+  protective_take_profit_price?: number | null;
+  /** B2: 브로커 잔류 스톱 사용(진입 시 KIS CNDT_PRIC로 보호스톱 발주, OCO). 기본 false. */
+  use_broker_stop?: boolean;
+  /** L4: 리밸런싱 주기 — 신규 진입을 주기 첫 사이클로 제한(가치 포트폴리오). */
+  rebalance_cadence?: "weekly" | "monthly" | "quarterly" | null;
+  /** B1: 주문 가격 유형 — "market"(기본) | "limit"(슬리피지 캡 마케터블 리밋). */
+  order_price_type?: "market" | "limit" | null;
+  /** B1: limit일 때 시장 대비 최대 슬리피지 캡(%). */
+  limit_slippage_cap_pct?: number | null;
+  approval_mode?: "manual" | "automatic";
+  execution_policy?: WatchBotExecutionPolicy;
+  paper_starting_cash: number;
+  commission_rate_pct?: number | null;
+  tax_rate_pct?: number | null;
+  slippage_rate_pct?: number | null;
+  dry_run: boolean;
+  auto_sell: boolean;
+  enabled: boolean;
+  cooldown_seconds: number;
+  entry_allowed_after_hhmm?: string | null;
+  entry_allowed_before_hhmm?: string | null;
+  force_exit_at_hhmm?: string | null;
+  allow_overnight?: boolean | null;
+  market_session?: string | null;
+  live_confirmed?: boolean;
+  execution_provider?: string;
+  execution_profile?: string;
+}

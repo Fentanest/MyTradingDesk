@@ -1,0 +1,1466 @@
+//! N9-13 wraps existing submission/cancellation futures for timing only.
+//! Extra diagnostic broker calls were rejected.
+//! N6: every LS slice/replacement resolves a nonempty venue, previews the exact
+//! snapshot through gateway preparation and revision revalidation. UI consent never applies to automation.
+//! Empty-string defaults and BUY-only best selection were rejected.
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+use super::workspace::{
+    infer_stock_exchange_name, normalize_mode_str, normalize_watch_stocks, sanitize_user_id,
+};
+use super::{
+    overseas_order_exchange, GatewayActiveVIResponse, GatewayBalanceSummary,
+    GatewayBalanceSummaryResponse, GatewayBatchPrice, GatewayHolding, GatewayHoldingsResponse,
+    GatewayMarketStatusResponse, GatewayOrderHistoryOrder, GatewayOrderHistoryResponse,
+    GatewayOrderbook, GatewayOrderbooksResponse, GatewayPendingOrder, GatewayPendingResponse,
+    GatewayRealtimeStatusResponse, LsFeedPricesResponse, WatchBotJobConfig, WatchBotMoney,
+    WatchBotStock, WatchBotStockRuntime,
+};
+
+pub(super) const WATCH_BOT_PRICE_MAX_AGE_MILLIS: i64 = 10_000;
+const KOSPI_INDEX_CODE: &str = "0001";
+const KOSDAQ_INDEX_CODE: &str = "1001";
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct GatewayEntryHaltSnapshot {
+    pub(super) active_vi_codes: HashSet<String>,
+    pub(super) market_halt_active: bool,
+}
+
+/// A0 details are independent of the entry-halt Redis liveness read. The
+/// gateway owns bounded 20-selector batches; no broker route is involved.
+pub(super) async fn fetch_gateway_observations(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    market: &str,
+    codes: &[String],
+) -> Result<Value, String> {
+    let mut url = reqwest::Url::parse(&format!(
+        "{}/api/markets/realtime/status",
+        gateway_base.trim_end_matches('/')
+    ))
+    .map_err(|error| error.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("observations", "1")
+        .append_pair("market", market)
+        .append_pair("codes", &codes.join(","));
+    gateway_get_json(
+        client,
+        url.to_string(),
+        user_id,
+        mode,
+        "gateway observation metadata",
+    )
+    .await
+}
+
+/// Shared GET scaffold for gateway JSON reads. Every read-path call sends the same
+/// header pair (`X-User-Id` sanitized, `X-Trade-Mode` normalized), reports errors as
+/// `"{error_label} failed: {body}"`, and parses the success payload with
+/// `serde_json` — only the URL and the error label differ per call site.
+async fn gateway_get_json<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: String,
+    user_id: &str,
+    mode: &str,
+    error_label: &str,
+) -> Result<T, String> {
+    let response = client
+        .get(url)
+        .header("X-User-Id", sanitize_user_id(user_id))
+        .header("X-Trade-Mode", normalize_mode_str(mode))
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
+    let status = response.status();
+    let payload = response.text().await.map_err(|err| err.to_string())?;
+    if !status.is_success() {
+        return Err(format!("{} failed: {}", error_label, payload));
+    }
+    serde_json::from_str(&payload).map_err(|err| err.to_string())
+}
+
+/// Open the Redis-backed LS tick stream. Domestic callers pass the exact
+/// J/NX/UN axis as `market`; US callers omit the venue filter and validate the
+/// self-describing `session_code` on every frame.
+pub(super) async fn connect_gateway_tick_stream(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    stock_codes: &[String],
+    market: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    if stock_codes.is_empty() {
+        return Err("watch-bot tick stream requires at least one stock code".to_string());
+    }
+    let base = gateway_base.trim_end_matches('/');
+    let mut url = reqwest::Url::parse(&format!("{base}/api/markets/realtime/stream"))
+        .map_err(|err| format!("gateway tick stream URL is invalid: {err}"))?;
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("codes", &stock_codes.join(","));
+        if let Some(market) = market.map(str::trim).filter(|value| !value.is_empty()) {
+            query.append_pair("market", market);
+        }
+    }
+    let response = client
+        .get(url)
+        .header("X-User-Id", sanitize_user_id(user_id))
+        .header("X-Trade-Mode", normalize_mode_str(mode))
+        .send()
+        .await
+        .map_err(|err| format!("gateway tick stream connect failed: {err}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let payload = response.text().await.unwrap_or_default();
+        return Err(format!("gateway tick stream failed ({status}): {payload}"));
+    }
+    Ok(response)
+}
+
+/// Read the three Redis-backed signals that must be trustworthy before a live
+/// BUY: feed liveness, active VI symbols, and market-wide sidecar/circuit state.
+/// A failed liveness/read is returned as an error so the evaluation loop can
+/// fail closed. SELL exits do not consume this gate.
+pub(super) async fn fetch_gateway_entry_halts(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    axis: &str,
+) -> Result<GatewayEntryHaltSnapshot, String> {
+    let base = gateway_base.trim_end_matches('/');
+    let feed: GatewayRealtimeStatusResponse = gateway_get_json(
+        client,
+        format!("{base}/api/markets/realtime/status"),
+        user_id,
+        mode,
+        "gateway realtime status",
+    )
+    .await?;
+    if !feed.configured
+        || !feed
+            .entry_safety
+            .confirmed_for(axis, chrono::Utc::now().timestamp_millis())
+    {
+        return Err("KIS entry safety is unconfirmed or stale".to_string());
+    }
+
+    let vi: GatewayActiveVIResponse = gateway_get_json(
+        client,
+        format!("{base}/api/markets/realtime/vi"),
+        user_id,
+        mode,
+        "gateway active VI",
+    )
+    .await?;
+    let market: GatewayMarketStatusResponse = gateway_get_json(
+        client,
+        format!("{base}/api/markets/realtime/market-status"),
+        user_id,
+        mode,
+        "gateway market status",
+    )
+    .await?;
+
+    let now = chrono::Utc::now().timestamp_millis();
+    if !vi.entry_safety.confirmed_for(axis, now) || !market.entry_safety.confirmed_for(axis, now) {
+        return Err("KIS VI/market safety is unconfirmed".to_string());
+    }
+    Ok(GatewayEntryHaltSnapshot {
+        active_vi_codes: vi
+            .active
+            .into_iter()
+            .filter(|row| row.active)
+            .map(|row| row.code.trim().to_uppercase())
+            .filter(|code| !code.is_empty())
+            .collect(),
+        // Measurement and receive confirmation were checked above. All latched
+        // market halts block BUY; protective SELL bypasses this consumer.
+        market_halt_active: market.markets.into_iter().any(|row| {
+            row.sidecar.eq_ignore_ascii_case("on")
+                || row.circuit.eq_ignore_ascii_case("on")
+                || row.temporary_halt.eq_ignore_ascii_case("on")
+        }),
+    })
+}
+
+pub(super) async fn fetch_gateway_holdings(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    execution_provider: &str,
+    execution_profile: &str,
+) -> Result<Vec<GatewayHolding>, String> {
+    let url = format!(
+        "{}/api/domestic-stock/account/holdings?mode={}&execution_provider={}&execution_profile={}",
+        gateway_base.trim_end_matches('/'),
+        normalize_mode_str(mode),
+        execution_provider,
+        execution_profile,
+    );
+    let parsed: GatewayHoldingsResponse =
+        gateway_get_json(client, url, user_id, mode, "gateway holdings").await?;
+    Ok(parsed.data)
+}
+
+pub(super) async fn fetch_gateway_balance_summary(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    execution_provider: &str,
+    execution_profile: &str,
+) -> Result<GatewayBalanceSummary, String> {
+    let url = format!(
+        "{}/api/domestic-stock/account/balance?mode={}&execution_provider={}&execution_profile={}",
+        gateway_base.trim_end_matches('/'),
+        normalize_mode_str(mode),
+        execution_provider,
+        execution_profile,
+    );
+    let parsed: GatewayBalanceSummaryResponse =
+        gateway_get_json(client, url, user_id, mode, "gateway balance").await?;
+    Ok(parsed.data)
+}
+
+pub(super) async fn fetch_gateway_pending(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    execution_provider: &str,
+    execution_profile: &str,
+) -> Result<Vec<GatewayPendingOrder>, String> {
+    let url = format!(
+        "{}/api/domestic-stock/order/pending?mode={}&execution_provider={}&execution_profile={}",
+        gateway_base.trim_end_matches('/'),
+        normalize_mode_str(mode),
+        execution_provider,
+        execution_profile,
+    );
+    let parsed: GatewayPendingResponse =
+        gateway_get_json(client, url, user_id, mode, "gateway pending").await?;
+    Ok(parsed.data.orders)
+}
+
+pub(super) async fn fetch_gateway_order_history(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    execution_provider: &str,
+    execution_profile: &str,
+    start_date: &str,
+    end_date: &str,
+) -> Result<Vec<GatewayOrderHistoryOrder>, String> {
+    let url = format!(
+        "{}/api/domestic-stock/order/history?mode={}&execution_provider={}&execution_profile={}&date_from={}&date_to={}",
+        gateway_base.trim_end_matches('/'),
+        normalize_mode_str(mode),
+        execution_provider,
+        execution_profile,
+        start_date,
+        end_date,
+    );
+    let parsed: GatewayOrderHistoryResponse =
+        gateway_get_json(client, url, user_id, mode, "gateway order history").await?;
+    if parsed.stale || parsed.data.stale { return Err("order history stale: reservation retained".into()); }
+    Ok(parsed.data.orders)
+}
+
+fn loose_f64(value: Option<&Value>) -> f64 {
+    value
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.replace(',', "").trim().parse::<f64>().ok(),
+            _ => None,
+        })
+        .filter(|value| value.is_finite())
+        .unwrap_or_default()
+}
+
+fn loose_u64(value: Option<&Value>) -> u64 {
+    loose_f64(value).round().max(0.0) as u64
+}
+
+fn loose_string(value: Option<&Value>) -> String {
+    value
+        .and_then(|value| match value {
+            Value::String(text) => Some(text.trim().to_string()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn overseas_rows<'a>(doc: &'a Value, key: &str) -> &'a [Value] {
+    doc.get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+fn ensure_overseas_success(doc: &Value, label: &str) -> Result<(), String> {
+    let code = loose_string(doc.get("rt_cd"));
+    if code.is_empty() || code == "0" {
+        return Ok(());
+    }
+    Err(format!(
+        "{label} failed: {}",
+        loose_string(doc.get("msg1")).trim()
+    ))
+}
+
+fn overseas_session_now(require_open: bool) -> Result<&'static str, String> {
+    let session = crate::us_session::at(Utc::now().timestamp());
+    if require_open && !session.open {
+        return Err(format!(
+            "미국 시장 세션이 닫혀 있습니다(ET {} {}).",
+            session.et_date, session.et_time
+        ));
+    }
+    Ok(match session.code {
+        crate::us_session::DAYTIME => "daytime",
+        crate::us_session::PREMARKET => "pre",
+        crate::us_session::AFTER => "after",
+        _ => "regular",
+    })
+}
+
+fn unique_overseas_exchanges(stocks: &[WatchBotStock]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for stock in stocks {
+        let exchange = overseas_order_exchange(stock)?.to_string();
+        if !out.contains(&exchange) {
+            out.push(exchange);
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn fetch_gateway_overseas_order_history(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    execution_provider: &str,
+    execution_profile: &str,
+    stocks: &[WatchBotStock],
+    start_date: &str,
+    end_date: &str,
+    money: WatchBotMoney,
+) -> Result<Vec<GatewayOrderHistoryOrder>, String> {
+    let session = overseas_session_now(false)?;
+    let exchanges = unique_overseas_exchanges(stocks)?;
+    let mut history_by_order = HashMap::<String, GatewayOrderHistoryOrder>::new();
+    for exchange in exchanges {
+        let url = format!(
+            "{}/api/overseas-stock/account/inquire-ccnl?mode={}&execution_provider={}&execution_profile={}&session={}&PDNO=&ORD_STRT_DT={}&ORD_END_DT={}&SLL_BUY_DVSN=00&CCLD_NCCS_DVSN=00&OVRS_EXCG_CD={}&SORT_SQN=DS&ORD_DT=&ORD_GNO_BRNO=&ODNO=",
+            gateway_base.trim_end_matches('/'),
+            normalize_mode_str(mode),
+            execution_provider,
+            execution_profile,
+            session,
+            start_date,
+            end_date,
+            exchange,
+        );
+        let history: Value =
+            gateway_get_json(client, url, user_id, mode, "overseas order history").await?;
+        ensure_overseas_success(&history, "overseas order history")?;
+        for row in overseas_rows(&history, "output") {
+            let order_no = loose_string(row.get("odno"));
+            let code = loose_string(row.get("pdno")).to_ascii_uppercase();
+            if order_no.is_empty() || code.is_empty() {
+                continue;
+            }
+            let status = loose_string(row.get("prcs_stat_name"));
+            history_by_order.insert(
+                order_no.clone(),
+                GatewayOrderHistoryOrder {
+                    order_no,
+                    stock_code: code,
+                    stock_name: loose_string(row.get("prdt_name")),
+                    order_type: loose_string(row.get("sll_buy_dvsn_cd")),
+                    order_qty: loose_u64(row.get("ft_ord_qty")),
+                    order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
+                    avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
+                    total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
+                    filled_qty: loose_u64(row.get("ft_ccld_qty")),
+                    unfilled_qty: loose_u64(row.get("nccs_qty")),
+                    order_date: loose_string(row.get("ord_dt")),
+                    cancelled: status.contains("취소")
+                        || status.to_ascii_lowercase().contains("cancel"),
+                    status,
+                },
+            );
+        }
+    }
+    Ok(history_by_order.into_values().collect())
+}
+
+/// Read the overseas account through the same normalized gateway contracts used
+/// by the US desk. All decimal amounts are converted once into this job's USD
+/// fixed-point ledger; quantities remain whole shares.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn fetch_gateway_overseas_account(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    execution_provider: &str,
+    execution_profile: &str,
+    stocks: &[WatchBotStock],
+    prices: &HashMap<String, GatewayBatchPrice>,
+    start_date: &str,
+    end_date: &str,
+    money: WatchBotMoney,
+) -> Result<
+    (
+        Vec<GatewayHolding>,
+        GatewayBalanceSummary,
+        Vec<GatewayPendingOrder>,
+        Vec<GatewayOrderHistoryOrder>,
+    ),
+    String,
+> {
+    let session = overseas_session_now(false)?;
+    let exchanges = unique_overseas_exchanges(stocks)?;
+    let mut holdings_by_code = HashMap::<String, GatewayHolding>::new();
+    let mut pending_by_order = HashMap::<String, GatewayPendingOrder>::new();
+    let mut history_by_order = HashMap::<String, GatewayOrderHistoryOrder>::new();
+
+    for exchange in &exchanges {
+        let common = format!(
+            "mode={}&execution_provider={}&execution_profile={}&session={}",
+            normalize_mode_str(mode),
+            execution_provider,
+            execution_profile,
+            session
+        );
+        let balance_url = format!(
+            "{}/api/overseas-stock/account/inquire-balance?{}&OVRS_EXCG_CD={}&TR_CRCY_CD=USD",
+            gateway_base.trim_end_matches('/'),
+            common,
+            exchange
+        );
+        let balance: Value =
+            gateway_get_json(client, balance_url, user_id, mode, "overseas holdings").await?;
+        ensure_overseas_success(&balance, "overseas holdings")?;
+        for row in overseas_rows(&balance, "output1") {
+            let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
+            if code.is_empty() {
+                continue;
+            }
+            let quantity = loose_u64(row.get("ovrs_cblc_qty"));
+            let available_quantity = row.get("ord_psbl_qty").map(|value| loose_u64(Some(value)));
+            let avg = loose_f64(row.get("pchs_avg_pric"));
+            let current = loose_f64(row.get("now_pric2"));
+            let eval = loose_f64(row.get("ovrs_stck_evlu_amt"));
+            holdings_by_code.insert(
+                code.clone(),
+                GatewayHolding {
+                    stock_code: code,
+                    stock_name: String::new(),
+                    quantity,
+                    available_quantity,
+                    avg_price: money.to_ledger(avg),
+                    current_price: money.to_ledger(current),
+                    eval_amount: money.to_ledger(eval),
+                },
+            );
+        }
+
+        let pending_url = format!(
+            "{}/api/overseas-stock/account/inquire-nccs?{}&OVRS_EXCG_CD={}&SORT_SQN=DS",
+            gateway_base.trim_end_matches('/'),
+            common,
+            exchange
+        );
+        let pending: Value =
+            gateway_get_json(client, pending_url, user_id, mode, "overseas pending").await?;
+        ensure_overseas_success(&pending, "overseas pending")?;
+        for row in overseas_rows(&pending, "output") {
+            let code = loose_string(row.get("pdno")).to_ascii_uppercase();
+            let order_no = loose_string(row.get("odno"));
+            if code.is_empty() || order_no.is_empty() {
+                continue;
+            }
+            pending_by_order.insert(
+                order_no,
+                GatewayPendingOrder {
+                    stock_code: code,
+                    unfilled_qty: loose_u64(row.get("nccs_qty")),
+                },
+            );
+        }
+
+        let history_url = format!(
+            "{}/api/overseas-stock/account/inquire-ccnl?{}&PDNO=&ORD_STRT_DT={}&ORD_END_DT={}&SLL_BUY_DVSN=00&CCLD_NCCS_DVSN=00&OVRS_EXCG_CD={}&SORT_SQN=DS&ORD_DT=&ORD_GNO_BRNO=&ODNO=",
+            gateway_base.trim_end_matches('/'), common, start_date, end_date, exchange
+        );
+        let history: Value =
+            gateway_get_json(client, history_url, user_id, mode, "overseas order history").await?;
+        ensure_overseas_success(&history, "overseas order history")?;
+        for row in overseas_rows(&history, "output") {
+            let order_no = loose_string(row.get("odno"));
+            let code = loose_string(row.get("pdno")).to_ascii_uppercase();
+            if order_no.is_empty() || code.is_empty() {
+                continue;
+            }
+            let order_qty = loose_u64(row.get("ft_ord_qty"));
+            let filled_qty = loose_u64(row.get("ft_ccld_qty"));
+            let unfilled_qty = loose_u64(row.get("nccs_qty"));
+            let status = loose_string(row.get("prcs_stat_name"));
+            let cancelled =
+                status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
+            history_by_order.insert(
+                order_no.clone(),
+                GatewayOrderHistoryOrder {
+                    order_no,
+                    stock_code: code,
+                    stock_name: loose_string(row.get("prdt_name")),
+                    order_type: loose_string(row.get("sll_buy_dvsn_cd")),
+                    order_qty,
+                    order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
+                    avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
+                    total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
+                    filled_qty,
+                    unfilled_qty,
+                    order_date: loose_string(row.get("ord_dt")),
+                    cancelled,
+                    status,
+                },
+            );
+        }
+    }
+
+    let sample = stocks
+        .iter()
+        .find(|stock| !stock.code.trim().is_empty())
+        .ok_or_else(|| "overseas buying-power sample symbol missing".to_string())?;
+    let exchange = overseas_order_exchange(sample)?;
+    let sample_price = prices
+        .get(&sample.code.trim().to_ascii_uppercase())
+        .map(|quote| quote.price)
+        .filter(|price| price.is_finite() && *price > 0.0)
+        .unwrap_or(1.0);
+    let buying_url = format!(
+        "{}/api/overseas-stock/account/inquire-psamount?mode={}&execution_provider={}&execution_profile={}&session={}&ITEM_CD={}&OVRS_EXCG_CD={}&OVRS_ORD_UNPR={:.4}",
+        gateway_base.trim_end_matches('/'), normalize_mode_str(mode), execution_provider,
+        execution_profile, session, sample.code.trim(), exchange, sample_price
+    );
+    let buying: Value =
+        gateway_get_json(client, buying_url, user_id, mode, "overseas buying power").await?;
+    ensure_overseas_success(&buying, "overseas buying power")?;
+    let deposit = money.to_ledger(
+        buying
+            .get("output")
+            .and_then(|output| output.get("ovrs_ord_psbl_amt"))
+            .map(|value| loose_f64(Some(value)))
+            .unwrap_or_default(),
+    );
+
+    let holdings = holdings_by_code.into_values().collect::<Vec<_>>();
+    let purchase_amount = holdings.iter().fold(0_u64, |total, holding| {
+        total.saturating_add(holding.avg_price.saturating_mul(holding.quantity))
+    });
+    let eval_amount = holdings.iter().fold(0_u64, |total, holding| {
+        total.saturating_add(holding.eval_amount)
+    });
+    Ok((
+        holdings,
+        GatewayBalanceSummary {
+            deposit,
+            total_eval: deposit.saturating_add(eval_amount),
+            purchase_amount,
+            eval_amount,
+        },
+        pending_by_order.into_values().collect(),
+        history_by_order.into_values().collect(),
+    ))
+}
+
+/// Ownership diagnostics need holdings only. Keeping this read separate from
+/// buying-power, pending, and history endpoints preserves success-empty versus
+/// fetch failure without inventing empty account state from an unrelated call.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn fetch_gateway_overseas_holdings(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    execution_provider: &str,
+    execution_profile: &str,
+    stocks: &[WatchBotStock],
+    money: WatchBotMoney,
+) -> Result<Vec<GatewayHolding>, String> {
+    let session = overseas_session_now(false)?;
+    let exchanges = unique_overseas_exchanges(stocks)?;
+    let mut holdings_by_code = HashMap::<String, GatewayHolding>::new();
+    for exchange in &exchanges {
+        let common = format!(
+            "mode={}&execution_provider={}&execution_profile={}&session={}",
+            normalize_mode_str(mode),
+            execution_provider,
+            execution_profile,
+            session
+        );
+        let url = format!(
+            "{}/api/overseas-stock/account/inquire-balance?{}&OVRS_EXCG_CD={}&TR_CRCY_CD=USD",
+            gateway_base.trim_end_matches('/'),
+            common,
+            exchange
+        );
+        let balance: Value =
+            gateway_get_json(client, url, user_id, mode, "overseas ownership holdings").await?;
+        ensure_overseas_success(&balance, "overseas ownership holdings")?;
+        for row in overseas_rows(&balance, "output1") {
+            let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
+            if code.is_empty() {
+                continue;
+            }
+            let quantity = loose_u64(row.get("ovrs_cblc_qty"));
+            let available_quantity = row.get("ord_psbl_qty").map(|value| loose_u64(Some(value)));
+            let avg = loose_f64(row.get("pchs_avg_pric"));
+            let current = loose_f64(row.get("now_pric2"));
+            let eval = loose_f64(row.get("ovrs_stck_evlu_amt"));
+            holdings_by_code.insert(
+                code.clone(),
+                GatewayHolding {
+                    stock_code: code,
+                    stock_name: String::new(),
+                    quantity,
+                    available_quantity,
+                    avg_price: money.to_ledger(avg),
+                    current_price: money.to_ledger(current),
+                    eval_amount: money.to_ledger(eval),
+                },
+            );
+        }
+    }
+    let mut holdings = holdings_by_code.into_values().collect::<Vec<_>>();
+    holdings.sort_by(|left, right| left.stock_code.cmp(&right.stock_code));
+    Ok(holdings)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn submit_gateway_overseas_order(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    execution_profile: &str,
+    execution_provider: &str,
+    stock: &WatchBotStock,
+    side: &str,
+    quantity: u64,
+    limit_price: f64,
+) -> Result<Value, String> {
+    let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
+    let session = overseas_session_now(true)?;
+    let exchange = overseas_order_exchange(stock)?;
+    let route = if session == "daytime" {
+        "daytime-order"
+    } else {
+        "order"
+    };
+    let url = format!(
+        "{}/api/overseas-stock/order/{}?mode={}&execution_provider={}&execution_profile={}",
+        gateway_base.trim_end_matches('/'),
+        route,
+        normalize_mode_str(execution_profile),
+        execution_provider,
+        execution_profile,
+    );
+    let response = client
+        .post(url)
+        .header("X-User-Id", sanitize_user_id(user_id))
+        .header("X-Trade-Mode", normalize_mode_str(execution_profile))
+        .header("X-Confirm-Live", "yes")
+        .json(&serde_json::json!({
+            "OVRS_EXCG_CD": exchange,
+            "PDNO": stock.code.trim().to_ascii_uppercase(),
+            "ORD_QTY": quantity.to_string(),
+            "OVRS_ORD_UNPR": format!("{limit_price:.4}"),
+            "ORD_DVSN": "00",
+            "ORD_SVR_DVSN_CD": "0",
+            "CTAC_TLNO": "",
+            "MGCO_APTM_ODNO": "",
+            "SLL_TYPE": if side.eq_ignore_ascii_case("SELL") { "00" } else { "" },
+            "ord_dv": if side.eq_ignore_ascii_case("SELL") { "sell" } else { "buy" },
+            "order_dv": if side.eq_ignore_ascii_case("SELL") { "sell" } else { "buy" },
+            "session": session,
+        }))
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
+    let status = response.status();
+    let payload = response.text().await.map_err(|err| err.to_string())?;
+    if !status.is_success() {
+        return Err(format!("gateway overseas order failed: {payload}"));
+    }
+    let parsed: Value = serde_json::from_str(&payload).map_err(|err| err.to_string())?;
+    if parsed
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|value| value.eq_ignore_ascii_case("error"))
+        || parsed
+            .get("rt_cd")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value != "0")
+    {
+        return Err(format!("gateway overseas order rejected: {payload}"));
+    }
+    Ok(parsed)
+}
+
+/// The live order router defaults to KRX while KRX continuous/auction trading is
+/// available and to NXT when only its pre/after session is open. Use the same
+/// session decision for the orderbook safety snapshot instead of mixing a UN
+/// book with a J/NX order.
+pub(super) fn watch_bot_orderbook_axis_at(now_ts: i64) -> (&'static str, &'static str) {
+    let session =
+        crate::session::MarketSession::from_unix(now_ts, &std::collections::HashSet::new());
+    let seconds = ((now_ts + 9 * 3600).rem_euclid(86_400)) as i32;
+    let plan = crate::session::resolve_kis_order(session, seconds, false, None);
+    match plan.excg_id {
+        "NXT" => ("NX", "nxt"),
+        "SOR" => ("UN", "unified"),
+        _ => ("J", "krx"),
+    }
+}
+
+/// Fetch one fresh LS orderbook axis immediately before a live BUY. The gateway
+/// returns `present:false` when the requested J/NX/UN axis is absent or belongs
+/// to another trading day; the caller then fails closed.
+pub(super) async fn fetch_gateway_orderbook(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    stock_code: &str,
+    market: &str,
+) -> Result<GatewayOrderbook, String> {
+    let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::QuotesPrefilter);
+    let url = format!(
+        "{}/api/markets/realtime/orderbook?codes={}&market={}",
+        gateway_base.trim_end_matches('/'),
+        stock_code.trim(),
+        market,
+    );
+    let parsed: GatewayOrderbooksResponse =
+        gateway_get_json(client, url, user_id, mode, "gateway live orderbook").await?;
+    parsed
+        .orderbooks
+        .into_iter()
+        .find(|book| book.stock_code.eq_ignore_ascii_case(stock_code.trim()))
+        .ok_or_else(|| format!("gateway orderbook missing: {stock_code}"))
+}
+
+pub(super) fn validate_ls_venue_policy(
+    session: Option<&str>,
+    policy: &super::WatchBotExecutionPolicy,
+) -> Result<(), String> {
+    if policy.venue_routing.as_deref() == Some("best_explicit")
+        && !matches!(policy.fallback_venue.as_deref(), Some("KRX" | "NXT"))
+    {
+        return Err("LS best_explicit fallback_venue가 필요합니다".into());
+    }
+    match session {
+        Some("J" | "NX") => Ok(()),
+        Some("UN") => match policy.venue_routing.as_deref() {
+            Some("fixed") if matches!(policy.fixed_venue.as_deref(), Some("KRX" | "NXT")) => Ok(()),
+            Some("best_explicit")
+                if matches!(policy.fallback_venue.as_deref(), Some("KRX" | "NXT")) =>
+            {
+                Ok(())
+            }
+            _ => Err(
+                "LS 통합 세션은 고정 거래소 또는 best_explicit과 fallback_venue가 필요합니다"
+                    .into(),
+            ),
+        },
+        _ => Err("LS 주문 market_session이 필요합니다".into()),
+    }
+}
+
+pub(super) fn choose_allowed_ls_venue(
+    allowed: &[String],
+    session: Option<&str>,
+    policy: &super::WatchBotExecutionPolicy,
+    comparison: Result<(String, String), String>,
+) -> Result<(String, String), String> {
+    validate_ls_venue_policy(session, policy)?;
+    let fixed = match session {
+        Some("J") => Some("KRX"),
+        Some("NX") => Some("NXT"),
+        _ if policy.venue_routing.as_deref() == Some("fixed") => policy.fixed_venue.as_deref(),
+        _ => None,
+    };
+    if let Some(venue) = fixed {
+        return if allowed.iter().any(|v| v == venue) {
+            Ok((venue.into(), format!("fixed {venue}; allowed={allowed:?}")))
+        } else {
+            Err(format!(
+                "venue_unavailable_for_symbol: fixed={venue} allowed={allowed:?}"
+            ))
+        };
+    }
+    match allowed {
+        [] => Err("venue_unavailable_for_symbol: allowed=0".into()),
+        [only] if matches!(only.as_str(), "KRX" | "NXT") => {
+            Ok((only.clone(), format!("single allowed venue={only}")))
+        }
+        _ => match comparison {
+            Ok(choice) if allowed.contains(&choice.0) => Ok(choice),
+            result => {
+                let fallback = policy.fallback_venue.as_deref().unwrap_or_default();
+                if allowed.iter().any(|v| v == fallback) {
+                    Ok((
+                        fallback.into(),
+                        format!("fallback={fallback}; comparison={result:?}"),
+                    ))
+                } else {
+                    Err("LS allowed fallback unavailable".into())
+                }
+            }
+        },
+    }
+}
+
+pub(super) async fn select_gateway_ls_venue(
+    client: &reqwest::Client,
+    base: &str,
+    user: &str,
+    profile: &str,
+    code: &str,
+    action: &str,
+    config: &WatchBotJobConfig,
+) -> Result<(String, String), String> {
+    validate_ls_venue_policy(config.market_session.as_deref(), &config.execution_policy)?;
+    let response = client
+        .get(format!(
+            "{}/api/domestic-stock/order/capability",
+            base.trim_end_matches('/')
+        ))
+        .header("X-User-Id", sanitize_user_id(user))
+        .header("X-Execution-Broker", "ls")
+        .header("X-Execution-Profile", profile)
+        .query(&[("market", "kr"), ("stock_code", code), ("action", action)])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    let cap: Value = response.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("LS capability failed: {cap}"));
+    }
+    let allowed: Vec<String> =
+        serde_json::from_value(cap.get("allowed_venues").cloned().unwrap_or(Value::Null))
+            .map_err(|e| e.to_string())?;
+    let mut comparison = Err("comparison not required".into());
+    if allowed.len() == 2
+        && config.market_session.as_deref() == Some("UN")
+        && config.execution_policy.venue_routing.as_deref() == Some("best_explicit")
+    {
+        let krx = fetch_gateway_orderbook(client, base, user, "prod", code, "J").await;
+        let nxt = fetch_gateway_orderbook(client, base, user, "prod", code, "NX").await;
+        comparison = match (krx, nxt) {
+            (Ok(krx), Ok(nxt)) => {
+                let now = Utc::now().timestamp_millis();
+                let fresh = |b: &GatewayOrderbook, axis: &str| {
+                    b.present
+                        && b.axis == axis
+                        && b.recv_ts > 0
+                        && (0..=WATCH_BOT_PRICE_MAX_AGE_MILLIS).contains(&(now - b.recv_ts))
+                };
+                if fresh(&krx, "krx") && fresh(&nxt, "nxt") {
+                    super::execution_policy::choose_domestic_venue(
+                        &krx,
+                        &nxt,
+                        action == "BUY",
+                        config.execution_policy.krx_fee_bps.unwrap_or(0.0),
+                        config.execution_policy.nxt_fee_bps.unwrap_or(0.0),
+                    )
+                } else {
+                    Err("orderbook not fresh".into())
+                }
+            }
+            _ => Err("orderbook axis unavailable".into()),
+        };
+    }
+    let (venue, evidence) = choose_allowed_ls_venue(
+        &allowed,
+        config.market_session.as_deref(),
+        &config.execution_policy,
+        comparison,
+    )?;
+    Ok((
+        venue,
+        format!(
+            "{evidence}; membership={} capability={}",
+            cap["nxt_membership"], cap["capability_revision"]
+        ),
+    ))
+}
+
+pub(super) async fn submit_gateway_live_order(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    execution_profile: &str,
+    stock_code: &str,
+    stock_name: &str,
+    action: &str,
+    quantity: u64,
+    execution_provider: &str,
+    // B1: "market" (default) or "limit". For "limit", `price` is the
+    // slippage-capped marketable-limit price already rounded to a valid tick.
+    order_type: &str,
+    price: u64,
+    venue: Option<&str>,
+    // B2: >0이면 브로커 잔류 스톱(트리거가) — 게이트웨이가 KIS CNDT_PRIC / 키움
+    // trde_tp=28+cond_uv 로 발주. 0이면 일반 주문.
+    stop_price: u64,
+    ls_config: Option<&WatchBotJobConfig>,
+) -> Result<Value, String> {
+    let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
+    let url = format!(
+        "{}/api/domestic-stock/order/execute-prepared?execution_provider={}&execution_profile={}",
+        gateway_base.trim_end_matches('/'),
+        execution_provider,
+        execution_profile,
+    );
+    let normalized_order_type = if order_type.eq_ignore_ascii_case("limit") && price > 0 {
+        "limit"
+    } else {
+        "market"
+    };
+    let order_price = if normalized_order_type == "limit" {
+        price
+    } else {
+        0
+    };
+    let payload = serde_json::json!({"stock_code":stock_code,"stock_name":stock_name,"action":action,"order_type":normalized_order_type,"price":order_price,"quantity":quantity,"venue":venue.unwrap_or_default(),"signal_reason":"watch bot auto order","stop_price":stop_price,"use_broker_stop":stop_price>0});
+    let mut routing_evidence = None;
+    if execution_provider == "ls" {
+        if !matches!(venue, Some("KRX" | "NXT")) {
+            return Err("LS final explicit venue required before transport".into());
+        }
+        let config = ls_config.ok_or("LS routing configuration required")?;
+        let choice = select_gateway_ls_venue(
+            client,
+            gateway_base,
+            user_id,
+            execution_profile,
+            stock_code,
+            action,
+            config,
+        )
+        .await?;
+        if venue.is_none_or(|v| v.is_empty() || v != choice.0) {
+            return Err("LS final venue missing or changed; reevaluation required".into());
+        }
+        // The gateway's prepared execution endpoint now owns the exact
+        // snapshot preview and revision recheck for the selected adapter.
+        routing_evidence = Some(choice.1);
+    }
+    let response = client
+        .post(url)
+        .header("X-User-Id", sanitize_user_id(user_id))
+        .header(
+            "X-Trade-Mode",
+            if execution_profile.eq_ignore_ascii_case("paper") {
+                "vps"
+            } else {
+                "prod"
+            },
+        )
+        .header("X-Confirm-Live", "yes")
+        .header("X-Execution-Broker", execution_provider)
+        .header("X-Execution-Profile", execution_profile)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|err| if err.is_connect() || err.is_builder() { format!("submission_not_sent: {err}") } else { err.to_string() })?;
+    let status = response.status();
+    let payload = response.text().await.map_err(|err| err.to_string())?;
+    if !status.is_success() {
+        let definitely_not_sent = matches!(status.as_u16(), 400 | 401 | 403 | 404 | 422)
+            && !payload.contains("indeterminate") && !payload.contains("outcome_unknown");
+        return Err(format!("{}: {}", if definitely_not_sent { "submission_rejected" } else { "gateway execute failed" }, payload));
+    }
+    let mut result: Value = serde_json::from_str(&payload).map_err(|err| err.to_string())?;
+    if result.get("status").and_then(Value::as_str) == Some("blocked") {
+        return Err(format!("submission_rejected: {result}"));
+    }
+    if let Some(evidence) = routing_evidence {
+        result["routing_evidence"] = Value::String(evidence);
+    }
+    Ok(result)
+}
+
+/// B2 OCO: 긍정 취소 응답만 확인으로 반환한다. 실패/불명은 참조와 SELL을 보류한다.
+/// 키움은 cncl_qty=0이면 전량 취소.
+pub(super) async fn cancel_gateway_broker_stop(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    execution_profile: &str,
+    execution_provider: &str,
+    order_no: &str,
+    stock_code: &str,
+    quantity: u64,
+    broker_org_no: &str,
+) -> Result<(), String> {
+    let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
+    let url = format!(
+        "{}/api/domestic-stock/order/cancel?execution_provider={}&execution_profile={}",
+        gateway_base.trim_end_matches('/'),
+        execution_provider,
+        execution_profile,
+    );
+    let response = client
+        .post(url)
+        .header("X-User-Id", sanitize_user_id(user_id))
+        .header(
+            "X-Trade-Mode",
+            if execution_profile.eq_ignore_ascii_case("paper") {
+                "vps"
+            } else {
+                "prod"
+            },
+        )
+        .header("X-Confirm-Live", "yes")
+        .json(&serde_json::json!({
+            "order_no": order_no,
+            "stock_code": stock_code,
+            "qty": quantity,
+            "krx_fwdg_ord_orgno": broker_org_no,
+            "orgn_odno": order_no,
+            "ord_dvsn": "00",
+            "rvse_cncl_dvsn_cd": "02",
+            "qty_all_ord_yn": "Y",
+            "price": 0,
+        }))
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
+    let status = response.status();
+    let payload = response.text().await.map_err(|err| err.to_string())?;
+    if !status.is_success() {
+        return Err(format!("gateway cancel failed: {}", payload));
+    }
+    let result: Value = serde_json::from_str(&payload).map_err(|err| format!("cancel response unknown: {err}"))?;
+    if result.get("success").and_then(Value::as_bool) != Some(true) {
+        return Err("cancel response has no positive confirmation".into());
+    }
+    Ok(())
+}
+
+pub(super) fn watch_bot_history_start_date(config: &WatchBotJobConfig) -> String {
+    let fallback = Utc::now()
+        .checked_sub_signed(chrono::Duration::days(7))
+        .unwrap_or_else(Utc::now)
+        .format("%Y%m%d")
+        .to_string();
+    let Ok(parsed) = DateTime::parse_from_rfc3339(&config.created_at) else {
+        return fallback;
+    };
+    let created = parsed.with_timezone(&Utc);
+    let min_start = Utc::now()
+        .checked_sub_signed(chrono::Duration::days(7))
+        .unwrap_or_else(Utc::now);
+    created.max(min_start).format("%Y%m%d").to_string()
+}
+
+pub(super) async fn fetch_gateway_batch_prices(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    stocks: &[WatchBotStock],
+) -> Result<Vec<GatewayBatchPrice>, String> {
+    // 현재가는 선택된 LS feed 축 하나에서만 읽는다. 누락·10초 초과 종목은
+    // 다른 세션이나 KIS batch로 채우지 않고 평가/신규 진입을 fail-closed한다.
+    let prices = fetch_ls_feed_prices(client, gateway_base, user_id, mode, stocks).await?;
+    if prices.is_empty() {
+        return Err("LS realtime prices unavailable".to_string());
+    }
+    Ok(prices)
+}
+
+pub(super) fn gateway_price_is_fresh(price: &GatewayBatchPrice) -> bool {
+    gateway_price_is_fresh_at(price.recv_ts, Utc::now().timestamp_millis())
+}
+
+pub(super) fn gateway_price_is_fresh_at(recv_ts: i64, now_millis: i64) -> bool {
+    recv_ts > 0
+        && now_millis
+            .checked_sub(recv_ts)
+            .is_some_and(|age| (0..=WATCH_BOT_PRICE_MAX_AGE_MILLIS).contains(&age))
+}
+
+/// Fetch current prices from the LS realtime feed via the gateway
+/// `/api/markets/realtime/prices` route (Redis md:* bus), mapping each LS quote onto
+/// the shared `GatewayBatchPrice` shape. Only subscribed codes return data; others
+/// are skipped; the caller treats their live BUY price as unavailable.
+async fn fetch_ls_feed_prices(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    stocks: &[WatchBotStock],
+) -> Result<Vec<GatewayBatchPrice>, String> {
+    let codes = normalize_watch_stocks(stocks.to_vec())
+        .into_iter()
+        .map(|stock| stock.code)
+        .collect::<Vec<_>>();
+    if codes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut prices = Vec::new();
+    for chunk in codes.chunks(50) {
+        let url = format!(
+            "{}/api/markets/realtime/prices?codes={}",
+            gateway_base.trim_end_matches('/'),
+            chunk.join(","),
+        );
+        let parsed: LsFeedPricesResponse =
+            gateway_get_json(client, url, user_id, mode, "ls feed prices").await?;
+        for quote in parsed.quotes {
+            if quote.code.trim().is_empty()
+                || quote.price <= 0.0
+                || !gateway_price_is_fresh_at(quote.recv_ts, Utc::now().timestamp_millis())
+            {
+                continue;
+            }
+            prices.push(GatewayBatchPrice {
+                stock_code: quote.code,
+                price: quote.price,
+                recv_ts: quote.recv_ts,
+                ..Default::default()
+            });
+        }
+    }
+    Ok(prices)
+}
+
+fn parse_loose_positive_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64().filter(|parsed| *parsed > 0.0),
+        Value::String(text) => text
+            .replace(',', "")
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|parsed| *parsed > 0.0),
+        _ => None,
+    }
+}
+
+fn extract_gateway_index_price(doc: &Value) -> Option<f64> {
+    ["output", "output1"]
+        .into_iter()
+        .filter_map(|key| doc.get(key))
+        .find_map(|value| {
+            let output = value
+                .as_object()
+                .or_else(|| value.as_array()?.last()?.as_object())?;
+            ["bstp_nmix_prpr", "prpr_nmix", "stck_prpr"]
+                .into_iter()
+                .find_map(|field| output.get(field).and_then(parse_loose_positive_f64))
+        })
+}
+
+async fn fetch_gateway_index_price(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    index_code: &str,
+) -> Result<f64, String> {
+    let url = format!(
+        "{}/api/domestic-stock/quote/inquire-index-timeprice?mode={}&FID_COND_MRKT_DIV_CODE=U&FID_INPUT_HOUR_1=60&FID_INPUT_ISCD={}",
+        gateway_base.trim_end_matches('/'),
+        normalize_mode_str(mode),
+        index_code,
+    );
+    let parsed: Value = gateway_get_json(client, url, user_id, mode, "gateway index price").await?;
+    extract_gateway_index_price(&parsed).ok_or_else(|| {
+        format!(
+            "gateway index price missing current value for {}",
+            index_code
+        )
+    })
+}
+
+pub(super) async fn fetch_gateway_benchmark_prices(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    rows: &[WatchBotStockRuntime],
+    config_stocks: &[WatchBotStock],
+) -> HashMap<String, f64> {
+    let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::QuotesPrefilter);
+    let mut needs_kospi = false;
+    let mut needs_kosdaq = false;
+    for row in rows {
+        let exchange_name = infer_stock_exchange_name(row, config_stocks);
+        if exchange_name.eq_ignore_ascii_case("KOSPI") {
+            needs_kospi = true;
+        } else if exchange_name.eq_ignore_ascii_case("KOSDAQ") {
+            needs_kosdaq = true;
+        }
+    }
+
+    let mut out = HashMap::new();
+    if needs_kospi {
+        if let Ok(price) =
+            fetch_gateway_index_price(client, gateway_base, user_id, mode, KOSPI_INDEX_CODE).await
+        {
+            out.insert("KOSPI".to_string(), price);
+        }
+    }
+    if needs_kosdaq {
+        if let Ok(price) =
+            fetch_gateway_index_price(client, gateway_base, user_id, mode, KOSDAQ_INDEX_CODE).await
+        {
+            out.insert("KOSDAQ".to_string(), price);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::watch_bot_orderbook_axis_at;
+    use chrono::NaiveDate;
+
+    fn kst_ts(hour: u32, minute: u32) -> i64 {
+        let wall = NaiveDate::from_ymd_opt(2026, 8, 24)
+            .and_then(|date| date.and_hms_opt(hour, minute, 0))
+            .expect("valid KST wall clock");
+        crate::candle_time::kst_naive_to_epoch(wall)
+    }
+
+    #[test]
+    fn orderbook_axis_follows_the_live_order_router() {
+        assert_eq!(watch_bot_orderbook_axis_at(kst_ts(10, 0)), ("J", "krx"));
+        assert_eq!(watch_bot_orderbook_axis_at(kst_ts(17, 0)), ("NX", "nxt"));
+    }
+}
+
+#[cfg(test)]
+mod n6_tests {
+    use super::*;
+    use axum::{
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+
+    #[test]
+    fn n6_fixed_best_and_fallback_never_guess_an_unavailable_venue() {
+        let real_sends = AtomicUsize::new(0);
+        let fixed = super::super::WatchBotExecutionPolicy {
+            venue_routing: Some("fixed".into()),
+            fixed_venue: Some("NXT".into()),
+            ..Default::default()
+        };
+        let best = super::super::WatchBotExecutionPolicy {
+            venue_routing: Some("best_explicit".into()),
+            fallback_venue: Some("KRX".into()),
+            ..Default::default()
+        };
+        for side in ["BUY", "SELL", "scale-out", "take-profit", "forced-exit"] {
+            assert!(
+                choose_allowed_ls_venue(&["KRX".into()], Some("UN"), &fixed, Err(side.into()))
+                    .is_err()
+            );
+            assert_eq!(
+                choose_allowed_ls_venue(&["NXT".into()], Some("UN"), &best, Err(side.into()))
+                    .unwrap()
+                    .0,
+                "NXT"
+            );
+            assert_eq!(
+                choose_allowed_ls_venue(
+                    &["KRX".into(), "NXT".into()],
+                    Some("UN"),
+                    &best,
+                    Err(side.into())
+                )
+                .unwrap()
+                .0,
+                "KRX"
+            );
+            assert!(choose_allowed_ls_venue(&[], Some("UN"), &best, Err(side.into())).is_err());
+            assert_eq!(real_sends.load(Ordering::SeqCst), 0, "실전송 0");
+        }
+        assert!(validate_ls_venue_policy(Some("UN"), &Default::default()).is_err());
+        assert_eq!(real_sends.load(Ordering::SeqCst), 0, "실전송 0");
+    }
+
+    #[tokio::test]
+    async fn prepared_transport_preserves_slices_and_propagates_gateway_rejection() {
+        use axum::http::StatusCode;
+        for blocked in [false, true] {
+            let orders = Arc::new(Mutex::new(Vec::<Value>::new()));
+            let captured = orders.clone();
+            let app=Router::new()
+                .route("/api/domestic-stock/order/capability",get(|| async { Json(serde_json::json!({"allowed_venues":["KRX"],"nxt_membership":"NotListed","capability_revision":"cap"})) }))
+                .route("/api/domestic-stock/order/execute-prepared",post(move |Json(body):Json<Value>| { let captured=captured.clone(); async move { captured.lock().unwrap().push(body); (if blocked {StatusCode::BAD_REQUEST} else {StatusCode::OK}, Json(serde_json::json!({"status":if blocked {"error"} else {"success"}}))) } }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let config:WatchBotJobConfig=serde_json::from_value(serde_json::json!({"id":"n6","name":"n6","strategy_name":"test","market_session":"J"})).unwrap();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            for (side, quantity) in [("BUY", 3), ("SELL", 2), ("SELL", 1)] {
+                let result = submit_gateway_live_order(
+                    &client,
+                    &base,
+                    "n6-test",
+                    "prod",
+                    "005930",
+                    "test",
+                    side,
+                    quantity,
+                    "ls",
+                    "limit",
+                    70000,
+                    Some("KRX"),
+                    0,
+                    Some(&config),
+                )
+                .await;
+                assert_eq!(result.is_err(), blocked);
+            }
+            let sent = orders.lock().unwrap();
+            assert_eq!(sent.len(), 3);
+            for (order, (side, quantity)) in sent.iter().zip([("BUY", 3), ("SELL", 2), ("SELL", 1)])
+            {
+                assert_eq!(order["venue"], "KRX");
+                assert_eq!(order["action"], side);
+                assert_eq!(order["quantity"], quantity);
+                assert_eq!(order["price"], 70000);
+                assert_eq!(order["stock_code"], "005930");
+                assert_eq!(order["order_type"], "limit");
+                assert!(
+                    order.get("capability_revision").is_none(),
+                    "gateway owns preview"
+                );
+            }
+            task.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod p3j_tests {
+    use super::*;
+    use axum::{routing::get, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn entry_halt_kis_loopback_requires_measured_axis_and_preserves_sell() {
+        let now = chrono::Utc::now();
+        let stamp = now.timestamp_millis();
+        let signal =
+            serde_json::json!({"state":"confirmed", "measured":true, "last_confirmed_at":stamp});
+        let payload = Arc::new(Mutex::new(serde_json::json!({
+            "configured":true,"reachable":false,"active":[], "markets":[],
+            "entry_safety": {"provider":"kis","connected":true,"observed_at":stamp,
+                "last_received_at":stamp,"business_date":now.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string(),
+                "vi":{"krx":signal},"markets":{"krx:kospi":signal,"krx:kosdaq":signal}}
+        })));
+        let data = payload.clone();
+        let app = Router::new().fallback(get(move || {
+            let data = data.clone();
+            async move { Json(data.lock().unwrap().clone()) }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        // LS connectivity is not the KIS safety gate. This is a synthetic
+        // confirmed fixture; production measurement flags remain false.
+        assert!(
+            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
+                .await
+                .is_ok()
+        );
+        assert!(
+            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "nxt")
+                .await
+                .is_err()
+        );
+        payload.lock().unwrap()["entry_safety"]["vi"]["krx"]["measured"] = false.into();
+        assert!(
+            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
+                .await
+                .is_err()
+        );
+        payload.lock().unwrap()["entry_safety"]["vi"]["krx"]["measured"] = true.into();
+        payload.lock().unwrap()["entry_safety"]["markets"]["krx:kospi"]["state"] =
+            "unconfirmed".into();
+        assert!(
+            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
+                .await
+                .is_err()
+        );
+        payload.lock().unwrap()["entry_safety"]["markets"]["krx:kospi"]["state"] =
+            "confirmed".into();
+        payload.lock().unwrap()["entry_safety"]["last_received_at"] = (stamp - 91_000).into();
+        assert!(
+            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
+                .await
+                .is_err()
+        );
+        payload.lock().unwrap()["entry_safety"]["last_received_at"] = stamp.into();
+        payload.lock().unwrap()["markets"] = serde_json::json!([{"temporary_halt":"on"}]);
+        let halt = fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
+            .await
+            .unwrap();
+        assert!(halt.market_halt_active);
+        assert!(super::super::execution_quality::entry_halt_block_reason(
+            false,
+            true,
+            true,
+            false,
+            halt.market_halt_active
+        )
+        .is_some());
+        assert!(super::super::execution_quality::entry_halt_block_reason(
+            false, false, false, true, true
+        )
+        .is_none());
+        payload
+            .lock()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("entry_safety");
+        assert!(
+            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
+                .await
+                .is_err()
+        );
+        server.abort();
+    }
+}

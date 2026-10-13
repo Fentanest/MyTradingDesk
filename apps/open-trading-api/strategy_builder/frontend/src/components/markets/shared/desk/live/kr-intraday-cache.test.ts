@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { krDeskLiveAdapter } from "./kr";
+import { todayPlot } from "./today-intraday";
+import { intradayVolumeBarWidth } from "../DeskFeaturePanels";
+
+// Astra P3C-R2: use the actual adapter and the line/volume consumers.
+test("cache gap stays disconnected with finite volume width and server time bounds", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const ts = Date.parse("2026-10-02T09:00:00+09:00") / 1000;
+  const response = {
+    source: "history-cache:KIS", venue: "krx", period: "3m", error: "",
+    cache_health: "gap", cache_verified: true, empty_reason: "시세 캐시 미확보: gap",
+    as_of: "2026-10-02T01:00:00Z", trading_date: "2026-10-02",
+    continuity: [{ ts: ts + 180, state: "gap" }],
+    candles: [
+      { ts, o: 100, h: 101, l: 99, c: 100, v: 10 },
+      { ts: ts + 3600, o: 100, h: 101, l: 99, c: 101, v: 20 },
+    ],
+  };
+  const fetchPatch = async (payload: unknown) => {
+    globalThis.fetch = async () => new Response(JSON.stringify(payload));
+    return krDeskLiveAdapter.fetchIntraday!({ code: "005930", session: "J", timeframe: "D" });
+  };
+  // Keep the reviewer's original missing-window counterexample intact.
+  const missing = (await fetchPatch(response)).overlay.intraday!;
+  assert.equal(missing.points![1].gapBefore, true);
+  assert.equal(todayPlot(missing.points!, missing.today, (v) => v).paths.length, 2);
+  assert.doesNotMatch(intradayVolumeBarWidth(missing.points![0], missing.today!.startTs!, missing.today!.endTs!).width, /Infinity|NaN/);
+  assert.equal(missing.today!.status, "calendar_unavailable");
+  assert.equal(missing.today!.startTs, null);
+
+  const intraday = (await fetchPatch({ ...response,
+    window: { start_ts: ts, end_ts: ts + 23400 },
+    execution_windows: [{ venue: "krx", window_ref: "regular", start_ts: ts, end_ts: ts + 22800, emission: "Continuous" }],
+    window_status: "partial", coverage_status: "partial",
+  })).overlay.intraday!;
+  const plot = todayPlot(intraday.points!, intraday.today, (v) => v);
+  assert.equal(plot.paths.length, 2, "missing hour must not be drawn as a continuous line");
+  assert.equal(plot.x(1), 3600 / 23400 * 100, "use server session bounds rather than observed endpoints");
+  assert.equal(intraday.today!.endTs, ts + 23400);
+  assert.equal(intraday.today!.coverage, "partial");
+  assert.equal(intraday.today!.status, "partial");
+  assert.doesNotMatch(intradayVolumeBarWidth(intraday.points![0], intraday.today!.startTs!, intraday.today!.endTs!).width, /Infinity|NaN/);
+});
+
+// Astra P3C-R4: opening_auction and regular share the 09:00 boundary.
+test("merged opening print preserves the first regular three-minute interval", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const ts = Date.parse("2026-10-02T09:00:00+09:00") / 1000;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    source: "history-cache:KIS", venue: "krx", period: "3m", error: "",
+    cache_health: "healthy", cache_verified: true,
+    as_of: "2026-10-02T01:00:00Z", trading_date: "2026-10-02",
+    window: { start_ts: ts, end_ts: ts + 23400 },
+    window_status: "available", coverage_status: "complete",
+    execution_windows: [
+      { venue: "krx", window_ref: "opening_auction", start_ts: ts, end_ts: ts, emission: "SinglePrintAtBoundary" },
+      { venue: "krx", window_ref: "regular", start_ts: ts, end_ts: ts + 22800, emission: "Continuous" },
+      { venue: "krx", window_ref: "closing_auction", start_ts: ts + 23400, end_ts: ts + 23400, emission: "SinglePrintAtBoundary" },
+    ],
+    candles: [
+      { ts, o: 100, h: 102, l: 99, c: 101, v: 10 },
+      { ts: ts + 180, o: 101, h: 102, l: 100, c: 102, v: 20 },
+      { ts: ts + 23400, o: 102, h: 102, l: 102, c: 102, v: 5 },
+    ],
+  }));
+  const intraday = (await krDeskLiveAdapter.fetchIntraday!({ code: "005930", session: "J", timeframe: "D" })).overlay.intraday!;
+  const first = intraday.points![0];
+  assert.equal(first.plotTs, ts);
+  assert.equal(first.tsEnd, ts + 180, "opening print is merged into the first regular slot");
+  assert.equal(intradayVolumeBarWidth(first, ts, ts + 23400).width, `${180 / 23400 * 100}%`);
+  const closing = intraday.points![2];
+  assert.equal(closing.tsEnd, closing.plotTs, "standalone closing print keeps zero duration");
+  assert.equal(intradayVolumeBarWidth(closing, ts, ts + 23400).width, "2px");
+});

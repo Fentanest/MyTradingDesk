@@ -1,0 +1,654 @@
+//! N18 supervised KIS sender. The gateway alone owns operator approval; this
+//! receiver freezes the actual KIS request, consumes the issuer's live grant
+//! online, and fsyncs restricted evidence before one non-redirecting send.
+//! Restored intent is never executable. Generic raw/body flags are rejected.
+//! Recovery requires bounded private wire/response bytes and their command,
+//! marker and result bindings. A self-reported terminal status cannot establish
+//! that evidence survived; missing/corrupt legacy evidence keeps HALT closed.
+use crate::{kis_rest, n18_order_guard as guard, state::EngineState};
+use anyhow::{bail, Context, Result};
+use axum::{
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use chrono::{DateTime, Utc};
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+const MAX_BODY: usize = 65536;
+const MAX_RESPONSE: usize = 8 << 20;
+
+#[cfg(test)]
+#[path = "n18_supervised_tests.rs"]
+mod tests;
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Draft {
+    provider: String,
+    profile: String,
+    venue: String,
+    phase: String,
+    symbol: String,
+    side: String,
+    operation: String,
+    #[serde(default)]
+    original_order: String,
+    quantity: u64,
+    price: u64,
+    order_type: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Command {
+    id: String,
+    provider: String,
+    profile: String,
+    account: String,
+    market: String,
+    venue: String,
+    phase: String,
+    symbol: String,
+    side: String,
+    operation: String,
+    original_order: String,
+    quantity: String,
+    price: String,
+    order_type: String,
+    path: String,
+    tr: String,
+    body_digest: String,
+    credential_digest: String,
+    policy_revision: String,
+    expires_at: String,
+    issuer_boot: String,
+    egress: String,
+    egress_boot: String,
+    named_exemption: String,
+}
+impl Command {
+    fn digest(&self) -> String {
+        digest(&serde_json::to_vec(self).expect("command JSON"))
+    }
+    fn wire_fields(&self) -> String {
+        let mut c = self.clone();
+        c.id.clear();
+        c.issuer_boot.clear();
+        c.policy_revision.clear();
+        c.expires_at.clear();
+        c.digest()
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prepared {
+    handle: String,
+    command: Command,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    handle: String,
+    command: Command,
+}
+struct Wire {
+    command: Command,
+    request: reqwest::Request,
+    deadline: Instant,
+}
+struct Supervisor {
+    key: Vec<u8>,
+    boot: String,
+    root: PathBuf,
+    client: reqwest::Client,
+    issuer: String,
+    wires: Mutex<HashMap<String, Wire>>,
+    halted: Mutex<bool>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observed {
+    request_id: String,
+    sent: bool,
+    outcome: String,
+    http_status: u16,
+    request_sha256: String,
+    response_sha256: String,
+    sent_at: String,
+    completed_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttemptMarker {
+    request_id: String,
+    digest: String,
+    issuer_boot: String,
+    egress_boot: String,
+    attempt_at: DateTime<Utc>,
+}
+
+fn digest(raw: &[u8]) -> String {
+    hex::encode(Sha256::digest(raw))
+}
+fn random_id() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(hex::encode(bytes))
+}
+fn sign(key: &[u8], purpose: &str, body: &[u8]) -> String {
+    let mut m = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts byte keys");
+    m.update(format!("mytradingdesk:n18:v1:{purpose}\0").as_bytes());
+    m.update(body);
+    hex::encode(m.finalize().into_bytes())
+}
+fn verify(key: &[u8], purpose: &str, body: &[u8], signature: &str) -> bool {
+    if key.len() < 32 {
+        return false;
+    };
+    let Ok(bytes) = hex::decode(signature) else {
+        return false;
+    };
+    let mut m = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
+    m.update(format!("mytradingdesk:n18:v1:{purpose}\0").as_bytes());
+    m.update(body);
+    m.verify_slice(&bytes).is_ok()
+}
+fn sync_dir(path: &Path) -> Result<()> {
+    fs::File::open(path)?.sync_all()?;
+    Ok(())
+}
+fn private_dir(path: &Path) -> Result<()> {
+    if !path.exists() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?
+    };
+    let m = fs::symlink_metadata(path)?;
+    if !m.is_dir() || m.permissions().mode() & 0o777 != 0o700 {
+        bail!("n18 evidence permissions")
+    };
+    if let Some(parent) = path.parent() {
+        sync_dir(parent)?
+    };
+    Ok(())
+}
+fn exclusive(path: &Path, raw: &[u8]) -> Result<()> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(raw)?;
+    f.sync_all()?;
+    sync_dir(path.parent().context("evidence parent")?)?;
+    Ok(())
+}
+fn evidence_halted(root: &Path) -> Result<bool> {
+    let mut halted = false;
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if path.file_name().is_some_and(|name| name == "HALTED")
+            || !fs::symlink_metadata(&path)?.is_dir()
+        {
+            halted = true;
+            continue;
+        }
+        // An orphan response/result also implies an unresolved transmission.
+        if ["attempt.json", "response.private.bin", "result.json"]
+            .iter()
+            .any(|name| match fs::symlink_metadata(path.join(name)) {
+                Ok(_) => true,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            })
+            && complete_evidence(&path).is_err()
+        {
+            halted = true;
+        }
+    }
+    Ok(halted)
+}
+
+fn private_read(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let before = fs::symlink_metadata(path)?;
+    if !before.is_file()
+        || before.permissions().mode() & 0o777 != 0o600
+        || before.len() > limit as u64
+    {
+        bail!("n18 evidence invalid")
+    }
+    let file = fs::File::open(path)?;
+    let after = file.metadata()?;
+    if before.dev() != after.dev()
+        || before.ino() != after.ino()
+        || after.permissions().mode() & 0o777 != 0o600
+    {
+        bail!("n18 evidence invalid")
+    }
+    let mut raw = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut raw)?;
+    if raw.len() > limit {
+        bail!("n18 evidence invalid")
+    }
+    Ok(raw)
+}
+fn evidence_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let raw = private_read(path, MAX_BODY)?;
+    Ok(serde_json::from_value(guard::strict_json(&raw)?)?)
+}
+fn complete_evidence(dir: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o777 != 0o700 {
+        bail!("n18 evidence invalid")
+    }
+    let command: Command = evidence_json(&dir.join("command.private.json"))?;
+    let marker: AttemptMarker = evidence_json(&dir.join("attempt.json"))?;
+    let observed: Observed = evidence_json(&dir.join("result.json"))?;
+    let request = private_read(&dir.join("request.private.json"), MAX_BODY)?;
+    let binding = private_read(&dir.join("binding.private.json"), MAX_BODY)?;
+    let response = private_read(&dir.join("response.private.bin"), MAX_RESPONSE)?;
+    guard::strict_json(&request)?;
+    let sent = DateTime::parse_from_rfc3339(&observed.sent_at)?;
+    let completed = DateTime::parse_from_rfc3339(&observed.completed_at)?;
+    let expires = DateTime::parse_from_rfc3339(&command.expires_at)?;
+    if command.id.len() != 64
+        || !command
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || Some(command.id.as_str()) != dir.file_name().and_then(|s| s.to_str())
+        || command.issuer_boot.is_empty()
+        || command.egress_boot.is_empty()
+        || command.policy_revision.is_empty()
+        || marker.request_id != command.id
+        || marker.digest != command.digest()
+        || marker.issuer_boot != command.issuer_boot
+        || marker.egress_boot != command.egress_boot
+        || sent < marker.attempt_at
+        || completed < sent
+        || sent >= expires
+        || expires.signed_duration_since(marker.attempt_at) > chrono::Duration::seconds(60)
+        || observed.request_id != command.id
+        || !observed.sent
+        || observed.outcome != "observed"
+        || !(100..=599).contains(&observed.http_status)
+        || observed.request_sha256 != command.body_digest
+        || digest(&request) != command.body_digest
+        || digest(&binding) != command.credential_digest
+        || observed.response_sha256 != digest(&response)
+    {
+        bail!("n18 evidence invalid")
+    }
+    Ok(())
+}
+impl Supervisor {
+    fn load() -> Result<Self> {
+        let path = std::env::var("N18_INTERNAL_AUTH_SECRET_FILE")
+            .unwrap_or_else(|_| "/run/secrets/ls_coordinator_api_gateway".into());
+        let key = fs::read(path)?;
+        let key = key.trim_ascii().to_vec();
+        if key.len() < 32 {
+            bail!("n18 internal key unavailable")
+        }
+        let root = PathBuf::from(std::env::var("DATA_ROOT").unwrap_or_else(|_| "/app/data".into()))
+            .join("n18-supervised-evidence");
+        private_dir(&root)?;
+        let halted = evidence_halted(&root)?;
+        Ok(Self {
+            key,
+            boot: random_id()?,
+            root,
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(25))
+                .build()?,
+            issuer: std::env::var("N18_ISSUER_URL")
+                .unwrap_or_else(|_| "http://api-gateway:2997".into()),
+            wires: Mutex::new(HashMap::new()),
+            halted: Mutex::new(halted),
+        })
+    }
+    fn halt(&self) {
+        *self.halted.lock().expect("halt mutex") = true;
+        let _ = exclusive(
+            &self.root.join("HALTED"),
+            b"reconcile incomplete supervised evidence\n",
+        );
+    }
+    fn check_deadline(&self, c: &Command, deadline: Instant) -> Result<()> {
+        if *self.halted.lock().expect("halt mutex")
+            || Instant::now() >= deadline
+            || Utc::now() >= DateTime::parse_from_rfc3339(&c.expires_at)?.with_timezone(&Utc)
+            || c.egress_boot != self.boot
+            || c.policy_revision != guard::policy().revision
+            || !guard::policy().supported
+        {
+            bail!("n18 grant expired or unavailable")
+        };
+        Ok(())
+    }
+    async fn prepare(&self, state: &EngineState, d: Draft) -> Result<Prepared> {
+        if d.provider != "kis"
+            || d.profile != "prod"
+            || d.operation != "new"
+            || !d.original_order.is_empty()
+            || d.symbol.len() != 6
+            || !d.symbol.bytes().all(|c| c.is_ascii_digit())
+            || d.quantity == 0
+            || d.quantity > 2147483647
+            || d.price > 2147483647
+            || !["BUY", "SELL"].contains(&d.side.as_str())
+            || !["KRX", "NXT", "SOR"].contains(&d.venue.as_str())
+            || !["regular", "after"].contains(&d.phase.as_str())
+            || !["00", "01", "05", "06"].contains(&d.order_type.as_str())
+        {
+            return Err(guard::invalid());
+        }
+        if (d.order_type == "00" && d.price == 0)
+            || (["01", "05", "06"].contains(&d.order_type.as_str()) && d.price != 0)
+        {
+            return Err(guard::invalid());
+        }
+        if *self.halted.lock().expect("halt mutex") {
+            bail!("n18 supervised halted")
+        };
+        let auth = state.auth.as_ref().context("KIS environment unavailable")?;
+        let mode = kis_rest::Mode::Prod;
+        let creds = auth.credentials(mode, "execution").await?;
+        let (account, product) = auth.config().account_for(mode);
+        if account.is_empty() || product.is_empty() {
+            bail!("KIS account unavailable")
+        }
+        let side = if d.side == "BUY" {
+            kis_rest::Side::Buy
+        } else {
+            kis_rest::Side::Sell
+        };
+        let order = kis_rest::OrderRequest {
+            _mode: d.profile.clone(),
+            account: account.clone(),
+            product_code: product.clone(),
+            code: d.symbol.clone(),
+            side,
+            qty: d.quantity,
+            price: d.price,
+            ord_dvsn: d.order_type.clone(),
+            cndt_pric: None,
+            excg_id: d.venue.clone(),
+        };
+        let request = kis_rest::prepare_n18_request(&self.client, &creds, &order).await?;
+        let raw = request
+            .body()
+            .and_then(|b| b.as_bytes())
+            .context("prepared byte body")?;
+        if raw.len() > MAX_BODY {
+            bail!("prepared body limit")
+        };
+        let command = Command {
+            id: String::new(),
+            provider: d.provider,
+            profile: d.profile,
+            account: format!("{account}|{product}"),
+            market: "kr".into(),
+            venue: d.venue,
+            phase: d.phase,
+            symbol: d.symbol,
+            side: d.side,
+            operation: d.operation,
+            original_order: d.original_order,
+            quantity: d.quantity.to_string(),
+            price: d.price.to_string(),
+            order_type: d.order_type,
+            path: kis_rest::order_path().into(),
+            tr: kis_rest::order_tr_id(mode, side).into(),
+            body_digest: digest(raw),
+            credential_digest: wire_binding(&request),
+            policy_revision: String::new(),
+            expires_at: "0001-01-01T00:00:00Z".into(),
+            issuer_boot: String::new(),
+            egress: "core-engine".into(),
+            egress_boot: self.boot.clone(),
+            named_exemption: "n18_supervised_legacy_phase_only".into(),
+        };
+        let handle = random_id()?;
+        let mut wires = self.wires.lock().expect("prepared mutex");
+        wires.retain(|_, v| v.deadline > Instant::now());
+        if wires.len() >= 128 {
+            bail!("n18 prepared capacity")
+        };
+        wires.insert(
+            handle.clone(),
+            Wire {
+                command: command.clone(),
+                request,
+                deadline: Instant::now() + Duration::from_secs(60),
+            },
+        );
+        Ok(Prepared { handle, command })
+    }
+    async fn consume(&self, c: &Command) -> Result<()> {
+        let claim = json!({"id":c.id,"digest":c.digest(),"issuer_boot":c.issuer_boot,"egress":c.egress,"egress_boot":c.egress_boot});
+        let raw = serde_json::to_vec(&claim)?;
+        let response = self
+            .client
+            .post(format!(
+                "{}/internal/n18/consume",
+                self.issuer.trim_end_matches('/')
+            ))
+            .timeout(Duration::from_secs(10))
+            .header("Content-Type", "application/json")
+            .header("X-N18-Signature", sign(&self.key, "consume", &raw))
+            .body(raw.clone())
+            .send()
+            .await?;
+        let status = response.status();
+        let signature = response
+            .headers()
+            .get("X-N18-Signature")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let body = limited_response(response, MAX_BODY).await?;
+        if !status.is_success() || !verify(&self.key, "consume:response", &body, &signature) {
+            bail!("n18 issuer response authentication failed")
+        };
+        let v = guard::strict_json(&body)?;
+        if v["request_digest"] != digest(&raw) || v["ok"] != true {
+            bail!("n18 issuer denied grant")
+        };
+        Ok(())
+    }
+    async fn submit(&self, s: Submission) -> Result<Observed> {
+        let wire = self
+            .wires
+            .lock()
+            .expect("prepared mutex")
+            .remove(&s.handle)
+            .context("n18 prepared wire unavailable")?;
+        let c = s.command;
+        if wire.command.wire_fields() != c.wire_fields()
+            || c.id.len() != 64
+            || !c.id.bytes().all(|b| b.is_ascii_hexdigit())
+            || c.issuer_boot.is_empty()
+        {
+            return Err(guard::invalid());
+        };
+        self.check_deadline(&c, wire.deadline)?;
+        let raw = wire
+            .request
+            .body()
+            .and_then(|b| b.as_bytes())
+            .context("prepared body")?;
+        if digest(raw) != c.body_digest
+            || wire_binding(&wire.request) != c.credential_digest
+            || wire.request.url().path() != c.path
+        {
+            return Err(guard::invalid());
+        };
+        let command_bytes = serde_json::to_vec(&c)?;
+        let binding = wire_binding_bytes(&wire.request);
+        if command_bytes.len() > MAX_BODY || binding.len() > MAX_BODY {
+            bail!("n18 evidence command/binding limit")
+        }
+        let dir = self.root.join(&c.id);
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        sync_dir(&self.root)?;
+        exclusive(&dir.join("command.private.json"), &command_bytes)?;
+        exclusive(&dir.join("request.private.json"), raw)?;
+        exclusive(&dir.join("binding.private.json"), &binding)?;
+        exclusive(
+            &dir.join("attempt.json"),
+            &serde_json::to_vec(
+                &json!({"request_id":c.id,"digest":c.digest(),"issuer_boot":c.issuer_boot,"egress_boot":c.egress_boot,"attempt_at":Utc::now().to_rfc3339()}),
+            )?,
+        )?;
+        if let Err(e) = self.consume(&c).await {
+            self.halt();
+            return Err(e);
+        };
+        if let Err(e) = self.check_deadline(&c, wire.deadline) {
+            self.halt();
+            return Err(e);
+        };
+        let sent_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let response = self.client.execute(wire.request).await;
+        let mut status = 0u16;
+        let mut unknown = false;
+        let mut raw = Vec::new();
+        match response {
+            Ok(response) => {
+                status = response.status().as_u16();
+                match limited_response(response, MAX_RESPONSE).await {
+                    Ok(v) => raw = v,
+                    Err(_) => unknown = true,
+                }
+            }
+            Err(_) => unknown = true,
+        }
+        let mut result = Observed {
+            request_id: c.id.clone(),
+            sent: true,
+            outcome: if unknown {
+                "outcome_unknown"
+            } else {
+                "observed"
+            }
+            .into(),
+            http_status: status,
+            request_sha256: c.body_digest,
+            response_sha256: digest(&raw),
+            sent_at,
+            completed_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        };
+        if exclusive(&dir.join("response.private.bin"), &raw).is_err() {
+            self.halt();
+            result.outcome = "outcome_unknown".into();
+            return Ok(result);
+        };
+        if exclusive(&dir.join("result.json"), &serde_json::to_vec(&result)?).is_err() {
+            self.halt();
+            result.outcome = "outcome_unknown".into();
+            return Ok(result);
+        };
+        if unknown {
+            self.halt()
+        };
+        Ok(result)
+    }
+}
+fn wire_binding(request: &reqwest::Request) -> String {
+    digest(&wire_binding_bytes(request))
+}
+fn wire_binding_bytes(request: &reqwest::Request) -> Vec<u8> {
+    let mut headers = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for (k, v) in request.headers() {
+        headers
+            .entry(k.to_string())
+            .or_default()
+            .push(v.to_str().unwrap_or("").to_owned());
+    }
+    serde_json::to_vec(&json!({"url":request.url().as_str(),"headers":headers})).expect("wire JSON")
+}
+async fn limited_response(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if raw.len() + chunk.len() > limit {
+            bail!("n18 response body limit")
+        };
+        raw.extend_from_slice(&chunk)
+    }
+    Ok(raw)
+}
+fn supervisor() -> Option<&'static Supervisor> {
+    static VALUE: OnceLock<Option<Supervisor>> = OnceLock::new();
+    VALUE.get_or_init(|| Supervisor::load().ok()).as_ref()
+}
+pub(crate) fn readiness() -> Value {
+    json!({"available":supervisor().is_some_and(|s|! *s.halted.lock().expect("halt mutex"))})
+}
+fn authorized<'a>(headers: &HeaderMap, body: &[u8], purpose: &str) -> Option<&'a Supervisor> {
+    let s = supervisor()?;
+    let signature = headers.get("X-N18-Signature")?.to_str().ok()?;
+    if body.len() > MAX_BODY || !verify(&s.key, purpose, body, signature) {
+        return None;
+    };
+    Some(s)
+}
+fn response(s: &Supervisor, purpose: &str, request: &[u8], result: Result<Value>) -> Response {
+    let value = match result {
+        Ok(v) => json!({"request_digest":digest(request),"ok":true,"payload":v}),
+        Err(_) => {
+            json!({"request_digest":digest(request),"ok":false,"error":"n18_internal_request_denied"})
+        }
+    };
+    let raw = serde_json::to_vec(&value).expect("RPC JSON");
+    let sig = sign(&s.key, &format!("{purpose}:response"), &raw);
+    (
+        StatusCode::OK,
+        [
+            ("Content-Type", "application/json".to_owned()),
+            ("X-N18-Signature", sig),
+        ],
+        raw,
+    )
+        .into_response()
+}
+pub(crate) async fn prepare(
+    State(state): State<Arc<EngineState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(s) = authorized(&headers, &body, "prepare") else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let result = async {
+        let draft = serde_json::from_value(guard::strict_json(&body)?)?;
+        Ok(serde_json::to_value(s.prepare(&state, draft).await?)?)
+    }
+    .await;
+    response(s, "prepare", &body, result)
+}
+pub(crate) async fn submit(headers: HeaderMap, body: Bytes) -> Response {
+    let Some(s) = authorized(&headers, &body, "submit") else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let result = async {
+        let submission = serde_json::from_value(guard::strict_json(&body)?)?;
+        Ok(serde_json::to_value(s.submit(submission).await?)?)
+    }
+    .await;
+    response(s, "submit", &body, result)
+}

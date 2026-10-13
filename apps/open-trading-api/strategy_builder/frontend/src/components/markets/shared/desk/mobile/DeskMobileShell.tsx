@@ -1,0 +1,60 @@
+"use client";
+
+import { useState } from "react";
+import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
+import { GlobalNavFrame } from "@/generated/frontend-shared/nav/GlobalNavRail";
+import type { LsMarketStatus, LsRealtimeVI } from "@/lib/api/market";
+import { useSheetHistory } from "@/hooks/useSheetHistory";
+import type { DeskMobileTab, DeskMobileTabId } from "../types";
+import type { DeskController } from "../useDeskController";
+import { DeskMobileHome } from "./DeskMobileHome";
+import { DeskMobileSymbol } from "./DeskMobileSymbol";
+
+/** 모바일 표현 셸의 상태는 화면(home|symbol)과 활성 탭 두 개뿐이다. */
+export function DeskMobileShell({
+  controller,
+  theme,
+  otherMarketHref,
+  activeVIs,
+  marketAlerts,
+  tabs,
+  onOpenSettings,
+}: {
+  controller: DeskController;
+  theme: ThemeName;
+  otherMarketHref: string;
+  activeVIs: Map<string, LsRealtimeVI>;
+  marketAlerts: LsMarketStatus[];
+  tabs: DeskMobileTab[];
+  onOpenSettings: () => void;
+}) {
+  const symbolScreen = useSheetHistory("desk-symbol");
+  const [activeTab, setActiveTab] = useState<DeskMobileTabId>("orderbook");
+
+  const openSymbol = (code: string) => {
+    controller.setSelected(code);
+    setActiveTab("orderbook");
+    symbolScreen.openSheet();
+  };
+  const openAccount = () => {
+    setActiveTab("account");
+    symbolScreen.openSheet();
+  };
+
+  return (
+    <GlobalNavFrame
+      current={controller.presentation.id === "kr" ? "market-kr" : "market-us"}
+      theme={theme}
+      market={controller.presentation.id}
+      onNavigate={symbolScreen.open ? symbolScreen.replaceSheetForNavigation : undefined}
+    >
+      <div className="ds-desk-mobile-root" data-testid="market-desk" data-market={controller.presentation.id} data-mobile-screen={symbolScreen.open ? "symbol" : "home"}>
+        {symbolScreen.open ? (
+          <DeskMobileSymbol controller={controller} theme={theme} activeVIs={activeVIs} marketAlerts={marketAlerts} tabs={tabs} activeTab={activeTab} onSelectTab={setActiveTab} onBack={symbolScreen.closeSheet} />
+        ) : (
+          <DeskMobileHome controller={controller} otherMarketHref={otherMarketHref} activeVIs={activeVIs} onOpenSettings={onOpenSettings} onOpenSymbol={openSymbol} onOpenAccount={openAccount} />
+        )}
+      </div>
+    </GlobalNavFrame>
+  );
+}

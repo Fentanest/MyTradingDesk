@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import { responseStillCurrent } from "./chart-check";
+import { withDeskRequestTimeout } from "./request-timeout";
+import { toLastKnownQuoteSnapshot } from "./stream";
+import type { LastKnownPriceQuote } from "@/lib/api/market";
+
+function runnerHarness() {
+ const source = readFileSync(new URL("./useDeskLiveData.ts", import.meta.url), "utf8");
+ const start = source.indexOf("  const runDomain = useCallback(");
+ const end = source.indexOf("\n  // 정식 경로", start);
+ const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
+ const create = new Function("useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "withDeskRequestTimeout", js + ";return runDomain;");
+ let context = { code: "AAPL", session: "", timeframe: "D" };
+ const applied: string[] = [], failed: string[] = [];
+ const browser = { setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {} };
+ const doc = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
+ const run = create((f: unknown) => f, { market: "us", rules: { intradayTodayMode: false }, intervals: {} },
+  (domain: string) => applied.push(domain), (domain: string) => failed.push(domain), () => ({ ...context }), class {}, responseStillCurrent, performance, browser, doc, "hidden",
+  (signal: AbortSignal, request: (signal: AbortSignal) => Promise<unknown>) => withDeskRequestTimeout(signal, request, 15));
+ return { run, applied, failed, setContext: (next: typeof context) => { context = next; } };
+}
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("P8 T2 actual runner accepts US independent replies across initial authority arrival, still rejects wrong-session quotes", async () => {
+ const h = runnerHarness();
+ for (const domain of ["stockInfo", "news", "community", "account", "intraday", "technical", "quote"]) {
+  h.setContext({ code: "AAPL", session: "", timeframe: "D" });
+  let resolve!: (value: unknown) => void;
+  const cleanup = h.run(domain, () => new Promise(r => { resolve = r; }));
+  h.setContext({ code: "AAPL", session: "daytime", timeframe: "D" });
+  resolve({ overlay: {} }); await flush(); cleanup();
+ }
+ assert.deepEqual(h.applied, ["stockInfo", "news", "community", "account", "intraday", "technical"]);
+ assert.deepEqual(h.failed, []);
+});
+
+test("P8 T2 actual runner times out ignored abort, ignores late reply and can retry", async () => {
+ const h = runnerHarness(); let resolve!: (value: unknown) => void;
+ const cleanup = h.run("news", () => new Promise(r => { resolve = r; }));
+ await new Promise(r => setTimeout(r, 30));
+ assert.deepEqual(h.failed, ["news"]);
+ resolve({ overlay: {} }); await flush(); assert.deepEqual(h.applied, []); cleanup();
+ const retry = h.run("news", async () => ({ overlay: {} })); await flush(); retry();
+ assert.deepEqual(h.applied, ["news"]);
+});
+
+test("P8 D4 close change is display-only and cannot alter KR snapshot behavior", () => {
+ const raw: LastKnownPriceQuote = { kind: "snapshot", market: "us", symbol: "AAPL", quote_axis: "regular", price: 251, change: 1, change_pct: 0.4, source: "daily_close", price_date: "2026-09-18", quoted_at: null, observed_at: null, stale_reason: "official_daily_close", durable_at: null };
+ const us = toLastKnownQuoteSnapshot(raw, "us")!;
+ assert.equal(us.changeRate, 0.4); assert.equal(us.change, 1); assert.equal(us.ts, 0);
+ const kr = toLastKnownQuoteSnapshot({ ...raw, market: "kr", symbol: "005930", quote_axis: "krx" }, "kr")!;
+ assert.equal(kr.changeRate, null); assert.equal(kr.change, null);
+ assert.equal(toLastKnownQuoteSnapshot({ ...raw, source: "feed_snapshot" }, "us")!.changeRate, null);
+});
+
+test("P8 T2 unavailable book renders a neutral empty note without a ladder or zero totals", async () => {
+ const { createElement } = await import("react");
+ const { renderToStaticMarkup } = await import("react-dom/server");
+ const { DeskOrderBook } = await import("../DeskPanels");
+ const { US_PRESENTATION } = await import("../presentation");
+ const html = renderToStaticMarkup(createElement(DeskOrderBook, {
+  presentation: US_PRESENTATION, asks: undefined, bids: undefined, lastPrice: null,
+  status: { phase: "live", reason: "현재 세션의 호가 데이터가 없습니다." },
+ }));
+ assert.match(html, /현재 세션의 호가 데이터가 없습니다/);
+ assert.doesNotMatch(html, /조회 실패|원문 날짜|매도 잔량[^<]*0/);
+});

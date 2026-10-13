@@ -1,0 +1,221 @@
+// SPLIT-P3C: KR chart transport for the core-owned KIS history cache.
+package handlers
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"github.com/gofiber/fiber/v2"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type chartCacheKey struct {
+	Market    string `json:"market"`
+	Axis      string `json:"axis"`
+	Symbol    string `json:"symbol"`
+	Timeframe string `json:"timeframe"`
+	Adjusted  bool   `json:"adjusted"`
+	Session   string `json:"session"`
+}
+type chartCacheBar struct {
+	Candle struct {
+		Ts     int64   `json:"ts"`
+		Open   float64 `json:"open"`
+		High   float64 `json:"high"`
+		Low    float64 `json:"low"`
+		Close  float64 `json:"close"`
+		Volume float64 `json:"volume"`
+	} `json:"candle"`
+	State      string `json:"state"`
+	Settlement int64  `json:"settlement_at"`
+}
+type chartCacheResponse struct {
+	ProviderCalls int                    `json:"provider_calls"`
+	Key           chartCacheKey          `json:"key"`
+	Source        string                 `json:"source"`
+	AsOf          string                 `json:"as_of"`
+	Bars          []chartCacheBar        `json:"bars"`
+	Health        string                 `json:"health"`
+	Verified      bool                   `json:"verified"`
+	Reason        string                 `json:"reason"`
+	Continuity    []chartCacheContinuity `json:"continuity"`
+}
+type chartCacheContinuity struct {
+	Ts    int64  `json:"ts"`
+	State string `json:"state"`
+}
+
+func chartAxis(venue string) string {
+	switch venue {
+	case "nxt":
+		return "NX"
+	case "unified":
+		return "UN"
+	default:
+		return "J"
+	}
+}
+func chartDate(raw string, fallback time.Time) (time.Time, error) {
+	if raw == "" {
+		return time.Parse("2006-01-02", fallback.In(kstZone).Format("2006-01-02"))
+	}
+	return time.Parse("20060102", strings.ReplaceAll(raw, "-", ""))
+}
+func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (chartCacheResponse, string) {
+	var out chartCacheResponse
+	if d == nil || d.RustEngine == "" {
+		return out, "core-engine 미설정"
+	}
+	end, err := chartDate(to, now)
+	if err != nil {
+		return out, "조회 종료일 오류"
+	}
+	// Bounded display windows, within the P3-a 2048-bar thin-cache limit.
+	days := 60
+	if strings.HasSuffix(period, "m") {
+		days = 1
+	}
+	switch period {
+	case "W":
+		days = 365
+	case "M":
+		days = 1095
+	case "Y":
+		days = 7300
+	}
+	start, err := chartDate(from, end.AddDate(0, 0, -days))
+	if err != nil {
+		return out, "조회 시작일 오류"
+	}
+
+	// A weekend/holiday must retain recent trading history. Use the existing
+	// WTS artifact, never a weekday guess; its two open dates bound 1m to 2048.
+	if from == "" && strings.HasSuffix(period, "m") {
+		if reader, readErr := NewWTSCalendar(d.DataRoot).sessionSnapshot(); readErr == nil {
+			count := 0
+			v := venue
+			if v == "unified" {
+				v = "nxt"
+			}
+			for day := end; day.After(end.AddDate(0, 0, -30)); day = day.AddDate(0, 0, -1) {
+				entry, entryErr := reader.MarketLiveEntry("kr", v, day.Format("20060102"))
+				if entryErr != nil {
+					break
+				}
+				if entry.State == calendarConfirmedOpen || entry.State == calendarRuleOpen {
+					start = day
+					count++
+					if count == 2 {
+						break
+					}
+				}
+			}
+		}
+	}
+	key := chartCacheKey{"kr", chartAxis(venue), code, period, adjusted, chartAxis(venue)}
+	input := struct {
+		Key     chartCacheKey `json:"key"`
+		From    string        `json:"from"`
+		To      string        `json:"to"`
+		AsOf    string        `json:"as_of"`
+		MinBars int           `json:"min_bars"`
+	}{key, start.Format("2006-01-02"), end.Format("2006-01-02"), now.UTC().Format(time.RFC3339), 1}
+	body, _ := json.Marshal(input)
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
+	if err != nil {
+		return out, "시세 캐시 요청 생성 실패"
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClientFactory(30 * time.Second).Do(req)
+	if err != nil {
+		return out, "시세 캐시 조회 실패"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return out, fmt.Sprintf("시세 캐시 조회 실패 (HTTP %d)", resp.StatusCode)
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil || out.Key != key || out.Source != "KIS" || out.AsOf != input.AsOf || out.Bars == nil || out.Health == "" {
+		return chartCacheResponse{}, "시세 캐시 응답 확인 실패"
+	}
+
+	previous := int64(0)
+	minute := strings.HasSuffix(period, "m")
+	for _, bar := range out.Bars {
+		c := bar.Candle
+		day := time.Unix(c.Ts, 0).UTC()
+		if minute {
+			day = time.Unix(c.Ts, 0).In(kstZone)
+		}
+		date := day.Format("2006-01-02")
+		// D/W/M/Y timestamps are UTC date labels, not observation instants.
+		future := date > now.In(kstZone).Format("2006-01-02")
+		if minute {
+			future = c.Ts > now.Unix()
+		}
+		if c.Ts <= previous || date < input.From || date > input.To || future || c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 || (bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
+			return chartCacheResponse{}, "시세 캐시 봉 확인 실패"
+		}
+		previous = c.Ts
+	}
+	if !out.Verified || out.Health == "query_failed" || out.Health == "unverified" {
+		out.Bars = []chartCacheBar{}
+	}
+	return out, ""
+}
+func chartCacheNote(r chartCacheResponse) string {
+	if r.Verified && r.Health == "healthy" {
+		return ""
+	}
+	return "시세 캐시 미확보: " + r.Health + func() string {
+		if r.Reason != "" {
+			return " (" + r.Reason + ")"
+		}
+		return ""
+	}()
+}
+func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
+	f := engineSeriesFacts{CurrentBarState: "not_expected", StateAsOf: r.AsOf, CurrentBarSource: "history-cache:KIS", ProviderFinality: "unknown", ExpectedSourceAxis: expectedDomesticAxis(venueForMarket(r.Key.Axis))}
+	if note := chartCacheNote(r); note != "" {
+		f.EmptyReason = note
+		f.EmptyKind = "cache_unavailable"
+	}
+	for _, b := range r.Bars {
+		if b.State == "Forming" {
+			ts := b.Candle.Ts
+			f.CurrentBarTs = &ts
+			f.CurrentBarState = "present"
+			f.CurrentBarFinality = "forming"
+			f.ProviderFinality = "forming"
+		}
+	}
+	if len(r.Bars) > 0 {
+		f.LatestBarDate = time.Unix(r.Bars[len(r.Bars)-1].Candle.Ts, 0).UTC().Format("20060102")
+	}
+	return f
+}
+func chartCachePayload(r chartCacheResponse, fetchError, venue, period string, bars []minuteOutCandle) fiber.Map {
+	out := fiber.Map{"source": "history-cache:KIS", "venue": venue, "period": period, "candles": bars, "error": fetchError, "cache_health": r.Health, "cache_verified": r.Verified, "cache_reason": r.Reason, "continuity": r.Continuity, "as_of": r.AsOf, "empty_reason": chartCacheNote(r), "empty_kind": "cache_unavailable", "feed_overlay": false}
+	if fetchError != "" {
+		out["empty_reason"] = fetchError
+	}
+	seriesFactsJSON(chartCacheFacts(r), out)
+	if fetchError != "" {
+		out["empty_reason"] = fetchError
+		out["empty_kind"] = "fetch_failed"
+	}
+	return out
+}
+func chartCacheMinutes(r chartCacheResponse) []minuteOutCandle {
+	out := make([]minuteOutCandle, 0, len(r.Bars))
+	for _, b := range r.Bars {
+		finality := "final"
+		if b.State != "Closed" {
+			finality = "forming"
+		}
+		c := b.Candle
+		out = append(out, minuteOutCandle{Ts: c.Ts, O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Finality: finality, CaptureCoverage: "complete", Source: "KIS"})
+	}
+	return out
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Observe LS investor U3 during the next normal KRX session for %i
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:05:00 Asia/Seoul
+Persistent=false
+Unit=mytradingdesk-ls-investor-u3@%i.service
+
+[Install]
+WantedBy=timers.target

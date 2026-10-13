@@ -1,0 +1,31 @@
+from __future__ import annotations
+
+from service.providers import us as us_provider
+
+
+def test_build_us_bundle_exposes_typed_community_entries(monkeypatch):
+    monkeypatch.setattr(us_provider, "get_news_yfinance", lambda *args, **kwargs: "")
+    monkeypatch.setattr(us_provider, "get_global_news_yfinance", lambda *args, **kwargs: "")
+    monkeypatch.setattr(
+        us_provider,
+        "fetch_stocktwits_messages",
+        lambda *args, **kwargs: (
+            "Bullish: 1 (50%) · Bearish: 0 (0%) · Unlabeled: 1 · Total: 2 most-recent messages\n\n"
+            "[2026-05-23T02:54:09Z · @Barsofgreen · no-label] 첫 메시지\n"
+            "[2026-05-23T02:52:04Z · @topstockalerts · Bullish] 둘째 메시지"
+        ),
+    )
+    monkeypatch.setattr(us_provider, "fetch_reddit_posts", lambda *args, **kwargs: "")
+    monkeypatch.setattr(us_provider, "get_financial_statement_details_sec", lambda *args, **kwargs: "")
+    monkeypatch.setattr(us_provider, "get_official_filing_body", lambda *args, **kwargs: "")
+    monkeypatch.setattr(us_provider, "get_official_note_sections", lambda *args, **kwargs: "")
+    monkeypatch.setattr(us_provider, "get_broker_reports", lambda *args, **kwargs: "")
+    monkeypatch.setattr(us_provider, "get_fundamentals", lambda *args, **kwargs: "")
+    monkeypatch.setattr(us_provider, "get_market_microstructure_overview", lambda *args, **kwargs: "")
+
+    bundle = us_provider.build_us_bundle("NVDA", "2026-05-23", scope="community")
+
+    meta = bundle["panels"]["community"]["meta"]
+    assert meta["item_count"] == 2
+    assert meta["community_entries"][0]["author"] == "Barsofgreen"
+    assert meta["community_entries"][1]["sentiment"] == "Bullish"

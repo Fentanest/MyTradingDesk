@@ -1,0 +1,169 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+const agentsUrl = `${gateway}/trading/markets/agents`;
+
+const meta = {
+  providers: [
+    {
+      label: "Codex Test Provider",
+      provider: "openai",
+      backend_url: "https://test.invalid/v1",
+      env_var: "OPENAI_API_KEY",
+      models: {
+        quick: [{ label: "Quick Dynamic", value: "quick-dynamic" }],
+        deep: [{ label: "Deep Dynamic", value: "deep-dynamic" }],
+      },
+    },
+  ],
+  analysts: [
+    { label: "시장 분석가", value: "market" },
+    { label: "뉴스 분석가", value: "news" },
+  ],
+  market_profiles: [
+    { label: "자동", value: "auto" },
+    { label: "국장", value: "kr" },
+  ],
+  research_depth_options: [
+    { label: "얕게", value: 1, description: "빠른 조사" },
+    { label: "보통", value: 3, description: "균형 조사" },
+  ],
+  output_languages: ["Korean", "__custom__"],
+  defaults: {
+    analysis_date: "2026-08-11",
+    research_depth: 3,
+    output_language: "Korean",
+    market_profile: "auto",
+    checkpoint_enabled: false,
+  },
+  env_status: { OPENAI_API_KEY: true },
+  queue_length: 0,
+};
+
+const completedRunSummary = {
+  run_id: "codex-run-completed",
+  status: "completed",
+  created_at: "2026-08-11T09:00:00",
+  started_at: "2026-08-11T09:00:01",
+  completed_at: "2026-08-11T09:01:00",
+  ticker: "005930.KS",
+  analysis_date: "2026-08-11",
+  selected_analysts: ["market", "news"],
+  agent_status: { "시장 분석가": "completed", "뉴스 분석가": "completed" },
+  stats: { llm_calls: 2, tool_calls: 1, tokens_in: 100, tokens_out: 40 },
+  queue_position: null,
+};
+
+const completedRun = {
+  ...completedRunSummary,
+  signal: "BUY",
+  request: {
+    analysis_date: "2026-08-11",
+    llm_provider: "openai",
+    quick_model: "quick-dynamic",
+    deep_model: "deep-dynamic",
+  },
+  report_file: "/tmp/report.md",
+  report_docx_file: "/tmp/report.docx",
+  structured_report_file: "/tmp/report.json",
+  report_sections: {
+    final_trade_decision: {
+      title: "최종 매매 결정",
+      markdown: "BUY decision",
+      html: "<p>BUY decision</p>",
+      docx_file: "/tmp/final.docx",
+    },
+  },
+  individual_report_sections: {
+    portfolio_manager: {
+      title: "포트폴리오 매니저",
+      markdown: "portfolio decision",
+      html: "<p>portfolio decision</p>",
+      docx_file: "/tmp/portfolio.docx",
+    },
+  },
+};
+
+async function mockAgentsApi(
+  page: Page,
+  mutationBodies?: Record<string, unknown>,
+  readCounts?: Record<string, number>,
+) {
+  await page.route("**/api/trading-agents/**", async (route: Route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/health")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "ok" }) });
+    }
+    if (path.endsWith("/meta")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(meta) });
+    }
+    if (path.endsWith("/runs") && request.method() === "GET") {
+      if (readCounts) readCounts.list = (readCounts.list ?? 0) + 1;
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([completedRunSummary]) });
+    }
+    if (path.endsWith(`/runs/${completedRun.run_id}`) && request.method() === "GET") {
+      if (readCounts) readCounts.detail = (readCounts.detail ?? 0) + 1;
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(completedRun) });
+    }
+    if (path.endsWith("/runs") && request.method() === "POST") {
+      if (mutationBodies) mutationBodies.create = request.postDataJSON();
+      return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ run_id: "codex-created-run" }) });
+    }
+    if (path.endsWith("/watch-job") && request.method() === "POST") {
+      if (mutationBodies) mutationBodies.watch = request.postDataJSON();
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "success", run_id: completedRun.run_id, results: [{ target: "dry", ok: true }] }) });
+    }
+    return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ detail: "not mocked" }) });
+  });
+}
+
+test.describe("정식 TradingAgents 실행 보드", () => {
+  test.beforeEach(async ({ isMobile }) => {
+    test.skip(Boolean(isMobile), "데스크톱 실행 보드 계약은 모바일 프로젝트에서 건너뛴다.");
+  });
+
+  test("서버 메타 옵션과 구간별 보고서·감시봇 패널을 노출한다", async ({ page }) => {
+    const reads: Record<string, number> = {};
+    await mockAgentsApi(page, undefined, reads);
+    await page.goto(agentsUrl, { waitUntil: "networkidle" });
+
+    await expect(page.locator(".ds-topbar-title")).toHaveText("TradingAgents");
+    await expect(page.getByTestId("tradingagents-run-form")).toContainText("Codex Test Provider");
+    await expect(page.getByTestId("tradingagents-run-form")).toContainText("Quick Dynamic");
+    await page.getByText("005930.KS", { exact: true }).first().click();
+    await expect(page.getByText("최종 매매 결정", { exact: true })).toBeVisible();
+    await expect(page.getByText("포트폴리오 매니저", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("tradingagents-watch-job-panel")).toContainText("모의(dry)");
+    expect(reads.list).toBe(1);
+    expect(reads.detail).toBe(1);
+  });
+
+  test("확인 뒤 실행 생성과 dry 감시봇 payload를 게이트웨이 계약대로 보낸다", async ({ page }) => {
+    test.skip(process.env.AGENTS_MUTATION_E2E !== "1", "API mock 쓰기 계약 검증에서만 실행한다.");
+    const bodies: Record<string, unknown> = {};
+    await mockAgentsApi(page, bodies);
+    await page.goto(agentsUrl, { waitUntil: "networkidle" });
+    await page.getByText("005930.KS", { exact: true }).first().click();
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "분석 시작" }).click();
+    await expect.poll(() => bodies.create).toBeTruthy();
+    expect(bodies.create).toMatchObject({
+      ticker: "005930.KS",
+      analysis_date: "2026-08-11",
+      llm_provider: "openai",
+      quick_model: "quick-dynamic",
+      deep_model: "deep-dynamic",
+    });
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "감시봇 잡 생성" }).click();
+    await expect.poll(() => bodies.watch).toBeTruthy();
+    expect(bodies.watch).toEqual({
+      targets: ["dry"],
+      execution_provider: "kis",
+      quantity_per_trade: 1,
+    });
+  });
+});

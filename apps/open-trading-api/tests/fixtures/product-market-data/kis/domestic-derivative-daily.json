@@ -1,0 +1,22 @@
+{
+  "_fixture": {
+    "kind": "official_workbook_row",
+    "broker_egress": false,
+    "source": "docs/broker-apis/attachments/kis/kis_api_collection-20261004.xlsx",
+    "sheet": "선물옵션기간별시세(일_주_월_년)",
+    "row": "first response-example row"
+  },
+  "rt_cd": "0",
+  "output2": [
+    {
+      "acml_tr_pbmn": "15491417875",
+      "acml_vol": "178446",
+      "futs_hgpr": "349.75",
+      "futs_lwpr": "344.65",
+      "futs_oprc": "348.85",
+      "futs_prpr": "344.70",
+      "mod_yn": "N",
+      "stck_bsop_date": "20220524"
+    }
+  ]
+}

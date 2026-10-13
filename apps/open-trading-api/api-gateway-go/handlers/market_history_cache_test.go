@@ -1,0 +1,298 @@
+package handlers
+
+import (
+	"bytes"
+	"encoding/json"
+	"github.com/gofiber/fiber/v2"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+)
+
+func p3cCacheWire(t *testing.T, w http.ResponseWriter, r *http.Request, bars []chartCacheBar, health string) {
+	t.Helper()
+	if r.Method != "POST" || r.URL.Path != "/api/history-cache" {
+		t.Errorf("unexpected store call: %s %s", r.Method, r.URL)
+		http.Error(w, "wrong route", 400)
+		return
+	}
+	var in struct {
+		Key  chartCacheKey `json:"key"`
+		AsOf string        `json:"as_of"`
+	}
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		t.Fatal("cache request")
+	}
+	json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Verified: health != "unverified", Health: health, Bars: bars, Reason: func() string {
+		if health != "healthy" {
+			return "provider_not_provided"
+		}
+		return ""
+	}()})
+}
+func p3cBar(ts int64, v float64, state string) chartCacheBar {
+	var b chartCacheBar
+	b.Candle.Ts = ts
+	b.Candle.Open = 70000
+	b.Candle.High = 71000
+	b.Candle.Low = 69000
+	b.Candle.Close = 70500
+	b.Candle.Volume = v
+	b.State = state
+	b.Settlement = ts + 60
+	return b
+}
+func TestP3CChartRoutesUseCacheAndRequestTimeValues(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var b []chartCacheBar
+		now := time.Now()
+		ts := now.In(kstZone).Add(-time.Minute).Unix()
+		// Route DTOs keep request-time forming values; no local 6-hour cache.
+		b = append(b, p3cBar(ts, float64(calls), "Forming"))
+		p3cCacheWire(t, w, r, b, "healthy")
+	}))
+	defer server.Close()
+	app := fiber.New()
+	d := &Deps{RustEngine: server.URL}
+	app.Get("/daily/:code", marketDailyChart(d))
+	app.Get("/live/:code", marketDailyLiveCandles(d))
+	app.Get("/minute/:code", marketMinuteCandles(d))
+	for _, path := range []string{"/daily/005930?market=NX", "/live/005930?market=NX", "/minute/005930?market=NX&period=1m", "/minute/005930?market=NX&period=3m&window=today"} {
+		for repeat := 0; repeat < 2; repeat++ {
+			resp, err := app.Test(httptest.NewRequest("GET", path, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out map[string]any
+			json.NewDecoder(resp.Body).Decode(&out)
+			resp.Body.Close()
+			if resp.StatusCode != 200 || out["source"] != "history-cache:KIS" || out["error"] != "" || out["feed_overlay"] == true {
+				t.Fatal(path, out)
+			}
+			field, value := "candles", "v"
+			if path[:6] == "/daily" {
+				field, value = "output2", "acml_vol"
+			}
+			rows := out[field].([]any)
+			if len(rows) != 1 {
+				t.Fatal(out)
+			}
+			// Each read really reaches core; repeated chart reads cannot freeze forming.
+			if rows[0].(map[string]any)[value] == nil {
+				t.Fatal(out)
+			}
+		}
+	}
+	if calls != 8 {
+		t.Fatal("local cache or hidden source fallback", calls)
+	}
+}
+func TestP3CCacheFailureAndGapStayExplicit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p3cCacheWire(t, w, r, []chartCacheBar{}, "gap") }))
+	defer server.Close()
+	bars, err, facts := fetchStoreMinuteCandles(&Deps{RustEngine: server.URL}, "005930", "krx", "1m", 10, "", "")
+	if err != "" || len(bars) != 0 || facts.EmptyKind != "cache_unavailable" || facts.EmptyReason == "" {
+		t.Fatal(err, facts)
+	}
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "offline", 503) })
+	_, err, facts = fetchStoreMinuteCandles(&Deps{RustEngine: server.URL}, "005930", "krx", "1m", 10, "", "")
+	if err == "" {
+		t.Fatal("HTTP failure hidden", facts)
+	}
+}
+func TestP3CU9MeasuredFixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/split-p3c-u9-005930-20261002.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Symbol  string    `json:"symbol"`
+		Date    string    `json:"date"`
+		Total   float64   `json:"total_volume"`
+		After   float64   `json:"after_volume"`
+		Regular float64   `json:"regular_volume"`
+		Volumes []float64 `json:"after_half_hours"`
+	}
+	if json.Unmarshal(raw, &f) != nil {
+		t.Fatal("fixture")
+	}
+	if f.Symbol != "005930" {
+		t.Fatal(f)
+	}
+	day, _ := time.ParseInLocation("20060102", f.Date, kstZone)
+	official := dailyLiveCandle{Date: f.Date, O: 70000, H: 71000, L: 69000, C: 70500, V: f.Total}
+	r := chartCacheResponse{Health: "healthy", Verified: true, AsOf: day.Add(21 * time.Hour).UTC().Format(time.RFC3339), Bars: []chartCacheBar{}}
+	r.Bars = append(r.Bars, p3cBar(day.Add(15*time.Hour+30*time.Minute).Unix(), 999999, "Closed"))
+	for i, v := range f.Volumes {
+		b := p3cBar(day.Add(16*time.Hour+time.Duration(i)*30*time.Minute).Unix(), v, "Closed")
+		b.Candle.High = 72000
+		b.Candle.Low = 68000
+		b.Candle.Close = 71500
+		r.Bars = append(r.Bars, b)
+	}
+	r.Bars = append(r.Bars, p3cBar(day.Add(20*time.Hour).Unix(), 999999, "Closed"))
+	got := dailyU9FromMinutes(official, r, "")
+	if got.RegularVolume == nil || *got.RegularVolume != 11236638 || *got.RegularVolume != f.Regular || f.Total-*got.RegularVolume != f.After || *got.AfterHigh != 72000 || *got.AfterLow != 68000 || *got.AfterClose != 71500 || official.V != 11501250 {
+		t.Fatalf("U9 %#v", got)
+	}
+	r.Health = "query_failed"
+	got = dailyU9FromMinutes(official, r, "")
+	if got.RegularVolume != nil || got.AfterClose != nil || got.Reason == "" || official.V != f.Total {
+		t.Fatal("unavailable volume fabricated", got)
+	}
+}
+
+func TestP3CU9PublicRouteAndOfficialWeekly(t *testing.T) {
+	day, _ := time.ParseInLocation("20060102", "20261002", kstZone)
+	for _, period := range []string{"D", "W"} {
+		calls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			raw, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			var in struct {
+				Key chartCacheKey `json:"key"`
+			}
+			json.Unmarshal(raw, &in)
+			b := p3cBar(time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC).Unix(), 11501250, "Closed")
+			bars := []chartCacheBar{b}
+			if in.Key.Timeframe == "30m" {
+				if in.Key.Axis != "J" || in.Key.Adjusted {
+					t.Fatal(in.Key)
+				}
+				bars = []chartCacheBar{}
+				for i := 0; i < 8; i++ {
+					v := 33000.0
+					if i == 7 {
+						v = 33612
+					}
+					if in.Key.Axis == "NX" {
+						v = 100000
+					}
+					bars = append(bars, p3cBar(day.Add(16*time.Hour+time.Duration(i)*30*time.Minute).Unix(), v, "Closed"))
+				}
+			}
+			p3cCacheWire(t, w, r, bars, "healthy")
+		}))
+		app := fiber.New()
+		app.Get("/daily/:code", marketDailyLiveCandles(&Deps{RustEngine: server.URL}))
+		out := seriesGet(t, app, "/daily/005930?market=J&period="+period+"&from=20261002&to=20261002")
+		server.Close()
+		rows := out["candles"].([]any)
+		if len(rows) != 1 {
+			t.Fatal(out)
+		}
+		row := rows[0].(map[string]any)
+		if row["v"] != float64(11501250) {
+			t.Fatal("official volume changed", row)
+		}
+		if period == "D" {
+			if calls != 2 || row["daily_display"].(map[string]any)["regular_volume"] != float64(11236638) {
+				t.Fatal(calls, row)
+			}
+		} else if calls != 1 || row["daily_display"] != nil {
+			t.Fatal("weekly altered", calls, row)
+		}
+	}
+}
+func TestP3CWeekendMinuteRangeUsesWTSCalendar(t *testing.T) {
+	contract, err := loadSlotContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table wtsOfficialTable
+	json.Unmarshal(wtsOfficialJSON, &table)
+	now := time.Date(2026, 10, 4, 12, 0, 0, 0, kstZone)
+	document, err := buildWTSCalendar(contract, table, nil, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := writeCalendarAtomic(NewWTSCalendar(root).path(), document); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 10, 2, 10, 0, 0, 0, kstZone)
+	display := cacheTodayDisplay(&Deps{DataRoot: root}, "J", day, chartCacheResponse{Health: "gap", Verified: true}, "")
+	window := display["window"].(map[string]any)
+	if window["start_ts"].(*int64) == nil || *window["start_ts"].(*int64) != day.Add(-time.Hour).Unix() || *window["end_ts"].(*int64) != day.Add(5*time.Hour+30*time.Minute).Unix() || display["window_status"] != "partial" || display["coverage_status"] != "partial" {
+		t.Fatal("server calendar window lost", display)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var input struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		}
+		json.Unmarshal(raw, &input)
+		if input.From != "2026-10-01" || input.To != "2026-10-04" {
+			t.Fatal(input)
+		}
+		p3cCacheWire(t, w, r, []chartCacheBar{}, "gap")
+	}))
+	defer server.Close()
+	_, fetchErr := fetchChartCache(&Deps{RustEngine: server.URL, DataRoot: root}, "005930", "nxt", "1m", "", "", false, now)
+	if fetchErr != "" {
+		t.Fatal(fetchErr)
+	}
+}
+
+// Astra P3C-R1/R3 counterexamples, retained as regression tests.
+func TestReviewP3CU9KeepsKRXAxis(t *testing.T) {
+	missingAfter := false
+	day, _ := time.ParseInLocation("20060102", "20261002", kstZone)
+	seen := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Key  chartCacheKey
+			AsOf string `json:"as_of"`
+		}
+		json.NewDecoder(r.Body).Decode(&input)
+		seen = input.Key.Axis
+		volume := 264612.0
+		if input.Key.Axis == "NX" {
+			volume = 800000
+		}
+		b := p3cBar(day.Add(16*time.Hour).Unix(), volume, "Closed")
+		if missingAfter {
+			b.Candle.Ts = day.Add(9 * time.Hour).Unix()
+		}
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: input.Key, AsOf: input.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{b}})
+	}))
+	defer server.Close()
+	rows := []dailyLiveCandle{{Date: "20261002", O: 70000, H: 71000, L: 69000, C: 70500, V: 11501250}}
+	applyDailyU9(&Deps{RustEngine: server.URL}, "005930", rows, day.Add(21*time.Hour))
+	d := rows[0].DailyDisplay
+	if d.RegularVolume == nil {
+		t.Fatalf("unexpected unavailable: %+v", d)
+	}
+	t.Logf("actual requested_axis=%s regular_volume=%.0f expected_J_regular=11236638", seen, *d.RegularVolume)
+	if seen != "J" || *d.RegularVolume != 11236638 {
+		t.Error("KRX J daily is mixed with NX after minutes")
+	}
+	// The current J slot contract can omit aftermarket. Even a healthy
+	// regular-only J response must leave U9 volume unavailable, with V intact.
+	missingAfter = true
+	applyDailyU9(&Deps{RustEngine: server.URL}, "005930", rows, day.Add(21*time.Hour))
+	if seen != "J" || rows[0].DailyDisplay.RegularVolume != nil || rows[0].DailyDisplay.Reason == "" || rows[0].V != 11501250 {
+		t.Fatal("missing J after minutes replaced or treated as zero", seen, rows[0])
+	}
+}
+func TestReviewP3CDateLabelBeforeNine(t *testing.T) {
+	now := time.Date(2026, 10, 2, 8, 30, 0, 0, kstZone)
+	ts := time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC).Unix()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p3cCacheWire(t, w, r, []chartCacheBar{p3cBar(ts, 100, "Forming")}, "healthy")
+	}))
+	defer server.Close()
+	out, why := fetchChartCache(&Deps{RustEngine: server.URL}, "005930", "nxt", "D", "20261002", "20261002", false, now)
+	t.Logf("as_of=%s date_label=%s error=%q rows=%d", now.Format(time.RFC3339), time.Unix(ts, 0).UTC().Format(time.RFC3339), why, len(out.Bars))
+	if why != "" || len(out.Bars) != 1 {
+		t.Error("valid request-time NX daily date label must survive 08:30 KST")
+	}
+}

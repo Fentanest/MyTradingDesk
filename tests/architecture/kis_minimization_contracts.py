@@ -1,0 +1,691 @@
+# 결론: 자동 KIS transport는 exact investor surface, private candle ingestion,
+# N1 달력 증거 수집, U2 portfolio_read와 SPLIT P3의 exact 조회 소유자만 허용한다.
+# 기각: origin 이름이나 market 파일 패턴만으로 허용 범위를 넓히지 않는다.
+# V1c 결론: 국내지수 호환 경로의 candle-store 근거는 의미 문자열로 검사한다.
+# gofmt 열 맞춤 공백은 동작을 설명하지 못하므로 계약 증거로 삼는 안을 기각했다.
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _read(relative: str) -> str:
+    return (ROOT / relative).read_text(encoding="utf-8")
+
+
+def test_execution_provider_missing_is_fail_closed_at_gateway_and_watch_bot() -> None:
+    gateway_context = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/execution_context.go"
+    )
+    gateway_registry = _read("apps/open-trading-api/api-gateway-go/handlers/broker.go")
+    gateway_main = _read("apps/open-trading-api/api-gateway-go/main.go")
+    rust_api = _read("apps/open-trading-api/core-engine-rust/src/watch_bot/api.rs")
+    rust_model = _read("apps/open-trading-api/core-engine-rust/src/watch_bot/model.rs")
+
+    assert 'case "kis":' in gateway_context
+    assert 'return ""' in gateway_context
+    assert "DefaultExecutionBroker()" not in gateway_context
+    assert "return unavailableBroker{provider: provider}" in gateway_registry
+    assert gateway_main.count("handlers.RequireExecutionProvider(deps)") >= 10
+    assert '"kis" => "kis".to_string()' in rust_api
+    assert "_ => String::new()" in rust_api
+    assert 'pub(super) fn default_execution_provider() -> String {\n    String::new()' in rust_model
+
+
+def test_kis_outbound_metrics_include_origin_and_auth_tokenp() -> None:
+    gateway_metrics = _read("apps/open-trading-api/api-gateway-go/kis/metrics.go")
+    gateway_auth = _read("apps/open-trading-api/api-gateway-go/auth/auth.go")
+    gateway_main = _read("apps/open-trading-api/api-gateway-go/main.go")
+    gateway_client = _read("apps/open-trading-api/api-gateway-go/kis/client.go")
+    core_metrics = _read("apps/open-trading-api/core-engine-rust/src/observability.rs")
+    core_auth = _read("apps/open-trading-api/core-engine-rust/src/kis_auth.rs")
+
+    assert 'origin=%q' in gateway_metrics
+    assert 'Path: "/oauth2/tokenP"' in gateway_auth
+    assert 'TRID: "oauth2/tokenP"' in gateway_auth
+    assert '"oauth2/tokenP",' in core_auth
+    assert "SetOutboundObserver(kisClient.ObserveAuthOutbound)" in gateway_main
+    # 사용자 2026-09-01 예외: 투자자 수급 0403/0433/0416만 method+path+TR
+    # 정확 일치로 자동 허용한다. origin 문자열만으로는 절대 통과하지 않는다.
+    assert "allowedAutomaticMarketData(method, path, trID)" in gateway_client
+    assert 'origin != "market_data" || !allowedAutomaticMarketData' in gateway_client
+    automatic_allowlist = gateway_client.split(
+        "func allowedAutomaticMarketData", 1
+    )[1].split("// Call invokes", 1)[0]
+    assert "HHDFC55010000" not in automatic_allowlist
+    for tr_id in ("FHPTJ04030000", "FHKST644400C0", "HHPTJ04160200"):
+        assert gateway_client.count(tr_id) == 1
+    assert 'origin != "portfolio_read" || !allowedPortfolioRead(method, path, trID)' in gateway_client
+    portfolio_allowlist = gateway_client.split("func allowedPortfolioRead", 1)[1].split(
+        "// Call invokes", 1
+    )[0]
+    for method_path_tr in (
+        ("/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R"),
+        ("/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R"),
+        ("/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R"),
+    ):
+        assert all(value in portfolio_allowlist for value in method_path_tr)
+    assert 'origin=\\"{}\\"' in core_metrics
+    assert 'pub async fn token(&self, mode: Mode, origin: &str)' in core_auth
+
+
+def test_context_source_maintenance_tracks_all_builds_and_sec_sent_vs_skipped() -> None:
+    maintenance = _read("apps/context-service/service/source_maintenance.py")
+    provider_common = _read("apps/context-service/service/providers/common.py")
+    context_app = _read("apps/context-service/service/app.py")
+    scheduler = _read("apps/context-service/service/scheduler.py")
+    sec = _read("apps/context-service/service/providers/adapters/us_sec.py")
+    us_builder = _read("apps/context-service/service/providers/us_builder.py")
+
+    assert "self._active[build_id]" in maintenance
+    assert "ContextVar[BuildContext | None]" in maintenance
+    assert "self._local = threading.local()" not in maintenance
+    assert "copy_context().run" in provider_common
+    assert "probe_build_started" in maintenance
+    assert "drain timed out" in maintenance
+    assert "@app.exception_handler(SourceMaintenanceBlocked)" in context_app
+    assert "source_maintenance.build(build_origin, maintenance_token)" in context_app
+    assert 'build_origin=f"worker:scheduled-refresh:{scope}"' in context_app
+    assert 'f"route:bundle:{_normalize_scope(scope)}:consumer="' in context_app
+    assert 'X-Source-Maintenance-Lease' not in context_app
+    assert '"/api/ops/sec/recovery-probe"' in context_app
+    assert "maintenance_token=lease_token" in context_app
+    assert "dispatch_allowed=source_maintenance.normal_build_allowed" in context_app
+    assert "if not self._dispatch_allowed():" in scheduler
+    assert 'outcome="sent"' in sec
+    assert 'outcome="skipped"' in sec
+    assert '"last_sent_at_utc"' in sec
+    assert "_schedule_full_bundle_warm" not in context_app
+    assert 'if "financials" in included_groups' in us_builder
+
+
+def test_automatic_market_data_consumers_do_not_fall_back_to_kis() -> None:
+    market = _read("apps/open-trading-api/api-gateway-go/handlers/market.go")
+    batch = _read("apps/open-trading-api/api-gateway-go/handlers/market_batch.go")
+    daily = _read("apps/open-trading-api/api-gateway-go/handlers/market_daily.go")
+    trends = _read("apps/open-trading-api/api-gateway-go/handlers/market_trends.go")
+    investor = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/market_investor_aggregates.go"
+    )
+
+    assert "kisFallback" not in market
+    assert "d.KIS.Call(" not in market
+    assert "fetchKISBatchPriceRows" not in batch
+    assert "d.KIS.Call(" not in daily
+    assert "HHDFS00000300" not in trends
+    assert "r.deps.KIS.Call(" not in trends
+    assert "former file also contained disabled KIS" in investor
+    assert "d.KIS.Call(" not in investor
+
+
+def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> None:
+    """새 Go/Rust/Python 런타임 파일도 자동 KIS transport를 되살릴 수 없어야 한다."""
+
+    handler_root = ROOT / "apps/open-trading-api/api-gateway-go/handlers"
+    automatic_market_files = sorted(
+        path
+        for path in handler_root.glob("market*.go")
+        if not path.name.endswith("_test.go")
+    )
+    assert automatic_market_files
+    offenders = []
+    for path in automatic_market_files:
+        source = path.read_text(encoding="utf-8")
+        if "d.KIS.Call(" in source or "r.deps.KIS.Call(" in source:
+            offenders.append(path.relative_to(ROOT).as_posix())
+    assert offenders == []
+
+    # 배포되는 Go 전체 트리를 재귀로 훑는다. KIS transport는 Gateway의 명시
+    # 주문/계좌, generated 수동 호환, 수동 TR proxy, private ingestion의
+    # exact 파일에만 존재할 수 있다. 각 자동 origin의 tuple gate와 중첩된다.
+    allowed_gateway_kis = {
+        "apps/open-trading-api/api-gateway-go/handlers/broker_kis.go",
+        # SPLIT §6 / P3-a: core history_cache owns the bounded cache; this
+        # gateway transport alone issues its four fixed read-only chart tuples.
+        "apps/open-trading-api/api-gateway-go/handlers/history_cache_kis.go",
+        # SPLIT §9 / P3-e/e2: core ls_api compatibility routes delegate KR
+        # stock information to this fixed GET/TR bridge; no caller URL/method.
+        "apps/open-trading-api/api-gateway-go/handlers/wts_stock_info.go",
+        # SPLIT §9-2 H2 / P3-h1: named investor boxes own these fixed GET tuples,
+        # under the same market_data exact-tuple gate and shared call budget.
+        "apps/open-trading-api/api-gateway-go/handlers/kis_investor_rest.go",
+        # N1 달력 정본의 immutable provider cache: 국내 CTCA0903R은 KST 일자별
+        # 1회, 미국은 exact-date KIS DJI + LS SPY 증거만 수집한다.
+        "apps/open-trading-api/api-gateway-go/handlers/market_calendar.go",
+        "apps/open-trading-api/api-gateway-go/handlers/kis_normalize.go",
+        # 사용자 2026-09-01 결정: 아래 한 파일만 0403/0433/0416 투자자
+        # market_data 예외 transport를 소유한다. client exact tuple gate와 중첩.
+        "apps/open-trading-api/api-gateway-go/handlers/kis_investor_surface.go",
+        # Phase-3 수동 자격증명 검증: operator challenge/원장 뒤 고정
+        # 삼성전자 현재가 조회 1건만 허용하며 자동 스케줄·키움 호출은 없다.
+        "apps/open-trading-api/api-gateway-go/handlers/system_ops.go",
+        # U2 전 계좌 read는 portfolio_read exact 3-tuple이고, HTTP GET은
+        # 무토큰 exact DTO다. snapshot mutation만 operator 원장을 재사용한다.
+        "apps/open-trading-api/api-gateway-go/handlers/portfolio_source.go",
+        "apps/open-trading-api/api-gateway-go/handlers/tr_proxy.go",
+    }
+    unexpected_gateway_kis = []
+    go_runtime_root = ROOT / "apps/open-trading-api"
+    go_runtime_files = sorted(go_runtime_root.rglob("*.go"))
+    for path in go_runtime_files:
+        if path.name.endswith("_test.go"):
+            continue
+        source = path.read_text(encoding="utf-8")
+        relative = path.relative_to(ROOT).as_posix()
+        if any(call in source for call in (
+            "KIS.Call(", "KIS.CallWithHeaders(", "KIS.CallWithHeadersLimitBeforeSend("
+        )) and relative not in allowed_gateway_kis:
+            unexpected_gateway_kis.append(path.relative_to(ROOT).as_posix())
+    assert unexpected_gateway_kis == []
+
+    # File admission does not grant an origin arbitrary outbound access.
+    client = _read("apps/open-trading-api/api-gateway-go/kis/client.go")
+    assert 'origin != "market_data" || !allowedAutomaticMarketData(method, path, trID)' in client
+    assert 'history := historyCollectionTuple(origin, method, path, trID)' in client
+    assert 'if !haltStatus && !history && origin != "execution" && origin != "manual"' in client
+    assert 'KIS outbound origin %q is denied' in client
+    automatic = client.split("func allowedAutomaticMarketData", 1)[1].split("func allowedPortfolioRead", 1)[0]
+    assert 'if strings.ToUpper(strings.TrimSpace(method)) != http.MethodGet {' in automatic
+    assert 'if path == candidate.path && trID == candidate.trID {' in automatic
+    assert 'return false' in automatic
+    history_gate = _read("apps/open-trading-api/api-gateway-go/kis/history_cache.go")
+    assert 'if origin != "history_cache" || method != http.MethodGet {' in history_gate
+    assert set(re.findall(r'path == "([^"]+)" && tr == "([^"]+)"', history_gate)) == {
+        ("/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice", "FHKST03010100"),
+        ("/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice", "FHKST03010230"),
+        ("/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice", "FHKUP03500100"),
+        ("/uapi/domestic-stock/v1/quotations/inquire-time-indexchartprice", "FHKUP03500200"),
+    }
+    stock_info = _read("apps/open-trading-api/api-gateway-go/handlers/wts_stock_info.go")
+    assert 'unsupported WTS stock-info TR' in stock_info
+    assert 'd.KIS.CallWithHeaders(marketDataKISContext(c.Context()), "default", "prod", http.MethodGet' in stock_info
+    investor_rest = _read("apps/open-trading-api/api-gateway-go/handlers/kis_investor_rest.go")
+    assert 'd.KIS.Call(marketDataKISContext(ctx), "default", "prod", http.MethodGet, box.path, box.tr' in investor_rest
+
+    gateway_main = _read("apps/open-trading-api/api-gateway-go/main.go")
+    portfolio_http = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/portfolio_http.go"
+    )
+    assert 'RegisterPortfolioPublic(api.Group("/portfolio"), deps)' in gateway_main
+    assert 'RegisterPortfolio(api.Group("/portfolio", deps.Operator.RequireOperator), deps)' in gateway_main
+    assert 'OperationClass: "portfolio_snapshot_capture"' in portfolio_http
+    assert "authorizeOperatorOperation(c, deps, binding, body.ChallengeID)" in portfolio_http
+    assert "RecordLedgerResult(" in portfolio_http
+    portfolio_public = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/portfolio_public.go"
+    )
+    for route in ("snapshots", "overview", "performance", "public-performance"):
+        assert f'group.Get("/{route}"' in portfolio_public
+    portfolio_source = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/portfolio_source.go"
+    )
+    assert portfolio_source.count("portfolioReadKISContext(ctx)") == 3
+    assert "manualKISContext" not in portfolio_source
+    assert "request.Mode == portfoliomodel.RefreshDailyFull" in portfolio_source
+    assert "if includeLedger {" in portfolio_source
+
+    system_ops = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/system_ops.go"
+    )
+    assert "d.KIS.Call(manualKISOperationContext(ctx)" in system_ops
+    assert '"/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100"' in system_ops
+    assert '"FID_INPUT_ISCD": "005930"' in system_ops
+
+    # Auth manager의 tokenP는 KIS client보다 앞에서 직접 송신한다. 현재 호출점
+    # 전부가 manual/execution origin을 명시하고, Manager 자체도 미분류를 거부해야 한다.
+    token_calls: list[tuple[str, str]] = []
+    token_pattern = re.compile(
+        r"d\.Auth\.Token\(\s*(manualKISContext|executionKISContext)\(c\)",
+        re.MULTILINE,
+    )
+    for path in go_runtime_files:
+        if path.name.endswith("_test.go"):
+            continue
+        source = path.read_text(encoding="utf-8")
+        direct_count = source.count("d.Auth.Token(")
+        if direct_count == 0:
+            continue
+        matches = token_pattern.findall(source)
+        assert len(matches) == direct_count, path.relative_to(ROOT).as_posix()
+        token_calls.extend((path.relative_to(ROOT).as_posix(), origin) for origin in matches)
+    assert sorted(token_calls) == sorted(
+        [
+            ("apps/open-trading-api/api-gateway-go/handlers/auth.go", "manualKISContext"),
+            ("apps/open-trading-api/api-gateway-go/handlers/auth.go", "manualKISContext"),
+            ("apps/open-trading-api/api-gateway-go/handlers/auth.go", "manualKISContext"),
+            ("apps/open-trading-api/api-gateway-go/handlers/mutation_dry_run.go", "executionKISContext"),
+            ("apps/open-trading-api/api-gateway-go/handlers/proxy.go", "executionKISContext"),
+        ]
+    )
+    gateway_auth = _read("apps/open-trading-api/api-gateway-go/auth/auth.go")
+    assert 'KIS token origin %q is denied' in gateway_auth
+
+    # Core에서 레거시 KIS chart 함수의 호출을 새 파일에 다시 붙이지 못하게 한다.
+    core_root = ROOT / "apps/open-trading-api/core-engine-rust/src"
+    unexpected_core_kis = []
+    for path in core_root.rglob("*.rs"):
+        if path.name == "kis_rest.rs":
+            continue
+        source = path.read_text(encoding="utf-8")
+        if "kis_rest::fetch_" in source or 'credentials(Mode::Prod, "market_data")' in source:
+            unexpected_core_kis.append(path.relative_to(ROOT).as_posix())
+    assert unexpected_core_kis == []
+
+    # 현재 배포되는 Python 분석/백테스트 경로도 파일 목록 고정 없이 전수 검사한다.
+    python_roots = (
+        ROOT / "apps/context-service/service",
+        ROOT / "apps/tradingagents/tradingagents",
+        ROOT / "scripts",
+    )
+    forbidden_python = (
+        "/api/domestic-stock/quote/inquire-time-dailychartprice",
+        "/api/overseas-stock/quote/inquire-daily-chartprice",
+        "/oauth2/tokenP",
+        "HDFSASP0",
+    )
+    unexpected_python_kis = []
+    for root in python_roots:
+        for path in root.rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            for token in forbidden_python:
+                if token in source:
+                    unexpected_python_kis.append(f"{path.relative_to(ROOT).as_posix()}:{token}")
+    assert unexpected_python_kis == []
+
+    auto_consumers = {
+        "apps/open-trading-api/core-engine-rust/src/series_fetch.rs": (
+            "/api/domestic-stock/quote/inquire-",
+            "/api/overseas-stock/quote/inquire-",
+        ),
+        "apps/context-service/service/nps_store.py": (
+            "/api/domestic-stock/quote/daily/",
+        ),
+        "apps/tradingagents/tradingagents/dataflows/advanced_market_data.py": (
+            "HDFSASP0",
+            "inquire-asking-price",
+        ),
+    }
+    reintroduced = []
+    for relative, forbidden_tokens in auto_consumers.items():
+        source = _read(relative)
+        for token in forbidden_tokens:
+            if token in source:
+                reintroduced.append(f"{relative}:{token}")
+    assert reintroduced == []
+
+
+def test_custom_live_root_and_cache_chart_route_precedes_generated_kis_route() -> None:
+    market = _read("apps/open-trading-api/api-gateway-go/handlers/market.go")
+    index_handler = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/market_index_time.go"
+    )
+    watch_gateway = _read(
+        "apps/open-trading-api/core-engine-rust/src/watch_bot/gateway.rs"
+    )
+
+    custom = 'g.Get("/inquire-index-timeprice", marketIndexTimeprice(d))'
+    generated = "RegisterDomesticStockQuoteGenerated(g, d)"
+    assert 0 <= market.index(custom) < market.index(generated)
+    assert '"/api/ls/index-quote/"' in index_handler
+    assert "fetchChartCache(d, params[\"FID_INPUT_ISCD\"]" in index_handler
+    assert "fetchCoreCandlePayload(" not in index_handler
+    assert "/api/candles" not in index_handler
+    # SPLIT §9 / P3-e retains the compatibility URL, but its live owner now
+    # calls KIS FHPUP02100000. SPLIT-P3K history uses the §6 cache.
+    assert re.search(r'"source":\s*"kis-FHPUP02100000"', index_handler)
+    ls_api = _read("apps/open-trading-api/core-engine-rust/src/ls_api.rs")
+    quote = ls_api.split("pub(crate) async fn ls_index_quote(", 1)[1].split("fn is_index_quote_upcode", 1)[0]
+    assert 'wts_kis(' in quote and '"FHPUP02100000"' in quote
+    assert 'fetch_index_quote(' not in quote
+    assert re.search(r'"chart_source":\s*"history-cache:KIS"', index_handler)
+    assert '"/api/ls/index-minute/"' not in index_handler
+    assert "inquire-index-timeprice" in watch_gateway
+
+
+def test_backtest_and_strategy_preview_execute_do_not_issue_kis_tokenp() -> None:
+    strategies = _read("apps/open-trading-api/api-gateway-go/handlers/strategies.go")
+    proxy = _read("apps/open-trading-api/api-gateway-go/handlers/proxy.go")
+
+    execute = strategies.split('g.Post("/execute"', 1)[1].split('g.Post("/build"', 1)[0]
+    preview = strategies.split('g.Post("/preview"', 1)[1].split('g.Get("/:id"', 1)[0]
+    assert "proxyToRust" in execute and "forwardRustJSONWithAuth" not in execute
+    assert "proxyToRust" in preview and "forwardRustJSONWithAuth" not in preview
+    # Auth injection helper remains solely for explicit KIS execution proxy calls.
+    assert "callJSONWithAuthMutate" in proxy
+
+
+def test_sec_and_kis_websocket_external_credentials_are_explicit_allowlists() -> None:
+    sec_sources = _read(
+        "apps/tradingagents/tradingagents/dataflows/sec_sources.py"
+    )
+    ws = _read("apps/open-trading-api/core-engine-rust/src/ws.rs")
+    fill_runtime = _read("apps/open-trading-api/core-engine-rust/src/watch_bot/fill_runtime.rs")
+
+    assert "import requests" not in sec_sources
+    assert "class SecDirectEgressDisabled" in sec_sources
+    assert sec_sources.count("raise SecDirectEgressDisabled(") >= 2
+    assert "fn is_kis_execution_notice_tr_id" in ws
+    # Gateway mode must close both entries into the core KIS socket path;
+    # socket mode stays available for the fixed rollback order.
+    assert "KIS execution notices use the gateway fill stream" in ws
+    assert "Ok(crate::watch_bot::FillNoticeMode::Socket)" in ws
+    assert "run_kis_gateway_connection(" in fill_runtime
+    assert "FillNoticeMode::Gateway" in fill_runtime
+    assert 'connect_kis_upstream(&state, mode, &app_key, &app_sec, "execution")' in ws
+    for market_data_tr in ("HDFSASP0", "H0STASP0", "H0STCNT0"):
+        assert market_data_tr in ws
+    assert '"market_data").await' not in ws
+
+
+def test_k2_ls_meaning_preservation_and_cftc_admission_are_wired() -> None:
+    cftc = _read("apps/context-service/service/providers/adapters/us_cftc.py")
+    context_app = _read("apps/context-service/service/app.py")
+    ls_api = _read("apps/open-trading-api/core-engine-rust/src/ls_api.rs")
+    ls_rest = _read("apps/open-trading-api/core-engine-rust/src/ls_rest.rs")
+    gateway_market = _read("apps/open-trading-api/api-gateway-go/handlers/market.go")
+    gateway_us = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/overseas_index_time.go"
+    )
+    market_net_buy = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/app/markets/investor-aggregates/market-net-buy.ts"
+    )
+    us_live = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/components/markets/shared/desk/live/us.ts"
+    )
+
+    assert "allow_refresh: bool = False" in cftc
+    assert 'result="refresh_not_admitted"' in cftc
+    assert 'outcome="sent"' in cftc and 'outcome="skipped"' in cftc
+    assert '@app.post("/api/ops/cftc/refresh")' in context_app
+    assert "confirm_external_contact" in context_app
+    assert 'origin.startswith("isolated_probe:")' in context_app
+
+    # SPLIT §9 / P3-e: KR fundamentals use KIS; the legacy LS functions stay
+    # until P4. US hero g3101 and its unsupported market-cap meaning stay LS.
+    assert "g3101" in ls_rest
+    assert '"g3101"' in ls_api
+    fundamentals = ls_api.split("pub(crate) async fn ls_domestic_fundamentals(", 1)[1].split("pub(crate) struct LsOverseasQuoteDetailQuery", 1)[0]
+    for tr in ("FHKST01010100", "FHKST66430300", "CTPF1002R"):
+        assert f'"{tr}"' in fundamentals
+    assert 'wts_kis(' in fundamentals
+    assert 'ls_rest::' not in fundamentals
+    assert 'let axis = kis_axis(&exchange)' in fundamentals
+    assert 'missing or blank provider fields remain null' in fundamentals
+    assert 'financial/basic information is issuer-level, independent of the selected quote venue' in fundamentals
+    assert "fetch_domestic_future_multi_quotes" not in ls_rest
+    assert '"multi_quotes"' not in ls_api
+    assert '"market_cap_status": "unsupported"' in ls_api
+    assert '"/api/ls/domestic-fundamentals/"' in gateway_market
+    assert '"/api/ls/overseas-quote/"' in gateway_us
+    assert "getInvestorDailyTrend" in market_net_buy
+    assert "basisDate: latest.date" in market_net_buy
+    assert "todayYmdKst" not in market_net_buy
+    assert "getOverseasQuoteDetail" in us_live
+    # D2 hides TR/status jargon, while missing LS detail stays explicit.
+    assert 'getOverseasQuoteDetail(symbol, exchange, { signal }).catch(() => null)' in us_live
+    assert 'if (!d && !detail) throw new Error("종목 정보를 불러올 수 없습니다.")' in us_live
+    assert '"일부 종목 정보를 불러올 수 없습니다."' in us_live
+    assert 'label: "Market Cap"' in us_live
+
+
+def test_coordinator_is_fail_closed_durable_and_uses_progress_not_daily_quota() -> None:
+    coordinator = _read("apps/open-trading-api/ls-coordinator/coordinator.go")
+    gateway = _read("apps/open-trading-api/api-gateway-go/ls/coordinator.go")
+    gateway_symbols = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/symbols.go"
+    )
+    feed = _read("apps/open-trading-api/ls-market-feed/coordinator.go")
+    feed_auth = _read("apps/open-trading-api/ls-market-feed/auth.go")
+    feed_universe = _read("apps/open-trading-api/ls-market-feed/universe.go")
+    ls_rest = _read("apps/open-trading-api/core-engine-rust/src/ls_rest.rs")
+    rust_coordinator = _read(
+        "apps/open-trading-api/core-engine-rust/src/ls_coordinator.rs"
+    )
+    python_coordinator = _read("scripts/ls_request_coordinator.py")
+    frontend_execution = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/types/execution.ts"
+    )
+    frontend_live = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/components/markets/shared/desk/live/useDeskLiveData.ts"
+    )
+    trend_recorder = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/market_trends.go"
+    )
+    trend_storage = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/market_trends_storage.go"
+    )
+
+    assert "reportIsRunaway" in coordinator
+    assert "repeatedCursor" in coordinator
+    assert "runawayExpectedMultiplier" in coordinator
+    assert "restoreRateState" in coordinator
+    assert "rotateLedgerIfNeeded" in coordinator
+    assert "migrateLedgerModes" in coordinator
+    assert "shutdown_reject" in coordinator
+    assert "restart_restore" in coordinator
+    assert "0o640" in coordinator and "0o750" in coordinator
+    assert "standalone LS REST is disabled" in gateway
+    assert '"/v2/execute"' in gateway
+    assert "OutcomeUnknown" in gateway
+    # g3190 is the sole multi-page Gateway caller. It is a documented local
+    # exception to per-permit done:true and must retain both finite-page and
+    # same-cursor stops.
+    assert "lsOverseasMaxPages       = 10" in gateway_symbols
+    assert gateway_symbols.count(".CallWithContinuation(") == 1
+    assert 'if next == "" || next == cursor {' in gateway_symbols
+    assert "standalone LS feed REST is disabled" in feed
+    assert "maxAttempts := 3" in gateway
+    assert '"/v2/execute"' in feed
+    assert "retryableLSResult" not in feed_auth
+    assert "retryableLSResult" not in feed_universe
+    assert "fn ls_retry_delay" in ls_rest
+    assert "let coordinator = crate::ls_coordinator::Client::from_env()?" in ls_rest
+    assert "self.pace().await" not in ls_rest
+    assert "fn coordinator_retry_delay" in rust_coordinator
+    assert "pub struct ExecuteResponse" in rust_coordinator
+    assert "outcome_unknown" in rust_coordinator
+    assert 'send_coordinated(' in ls_rest
+    assert "200 * attempt" not in rust_coordinator
+    assert "random.uniform(0.8, 1.2)" in python_coordinator
+    assert "2**attempt" in python_coordinator
+    # P4b removed consumer-owned full-history wrappers. The background writer
+    # and explicit today-leg APIs remain, but a read miss must enter E1 instead.
+    assert "fetch_minute_chart_interactive" not in ls_rest
+    assert "fetch_daily_chart_interactive" not in ls_rest
+    assert '"interactive-market-data"' in ls_rest
+    assert "InvalidExecutionBrokerProviderError" in frontend_execution
+    assert "throw new InvalidExecutionBrokerProviderError(value)" in frontend_execution
+    assert "const executionReady = ready && pageVisible && authenticated" in frontend_live
+    assert "batchCache := map[string]trendBatchResult{}" in trend_recorder
+    assert "len(cfg.Domestic) == 0 && len(cfg.Overseas) == 0" in trend_storage
+
+
+def test_execution_account_and_orders_use_shared_scoped_singleflight() -> None:
+    client = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/lib/api/client.ts"
+    )
+    account = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/lib/api/account.ts"
+    )
+    orders = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/lib/api/orders.ts"
+    )
+    overseas = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/lib/api/overseas-market.ts"
+    )
+    kr_live = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/components/markets/shared/desk/live/kr.ts"
+    )
+
+    assert "apiGetSharedExecution" in client
+    for scope in (
+        "getStoredUserId()",
+        "getStoredTradeMode()",
+        "getStoredExecutionBroker()",
+        "getStoredExecutionProfile()",
+    ):
+        assert scope in client
+    assert "sharedExecutionReads.delete(key)" in client
+    assert "apiGetSharedExecution" in account
+    assert orders.count("apiGetSharedExecution") >= 4
+    assert overseas.count("apiGetSharedExecution") >= 3
+    assert "getOrdersAccount()" in kr_live
+    assert "getBalance()" not in kr_live
+    assert "getHoldings()" not in kr_live
+
+
+def test_ui_nps_context_and_watch_bot_use_ls_without_generated_kis_consumers() -> None:
+    kr_desk = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/components/markets/shared/desk/live/kr.ts"
+    )
+    investor_board = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/app/markets/investor-aggregates/market-net-buy.ts"
+    )
+    nps_store = _read("apps/context-service/service/nps_store.py")
+    kr_registry = _read("apps/context-service/service/providers/kr_task_registry.py")
+    us_micro = _read(
+        "apps/context-service/service/providers/adapters/us_microstructure.py"
+    )
+    cftc = _read("apps/context-service/service/providers/adapters/us_cftc.py")
+    advanced = _read(
+        "apps/tradingagents/tradingagents/dataflows/advanced_market_data.py"
+    )
+    watch_gateway = _read(
+        "apps/open-trading-api/core-engine-rust/src/watch_bot/gateway.rs"
+    )
+    investor_desk = _read(
+        "apps/open-trading-api/api-gateway-go/handlers/market_investor_aggregate_desk.go"
+    )
+
+    assert "getInquireInvestorTimeByMarket" not in kr_desk
+    # 생성 KIS consumer를 되살린 것이 아니라 Gateway 영속 recorder 계약을 쓴다.
+    assert "KIS 0403 영속 이력(KRX)" in kr_desk
+    assert "fetchSessionBatchQuotes" not in kr_desk
+    assert "getOrderbook(" not in kr_desk
+    assert "function selectedSessionMarket" in kr_desk
+    assert 'session !== "J" && session !== "NX" && session !== "UN"' in kr_desk
+    assert "return [session];" in kr_desk
+    assert "getInquireInvestorDailyByMarket" not in investor_board
+    assert 'getInvestorDailyTrend(SCOPE_MARKET[scope], "K")' in investor_board
+    assert "basisDate: latest.date" in investor_board
+    assert "todayYmdKst" not in investor_board
+    assert "/api/domestic-stock/quote/daily/" not in nps_store
+    assert "/api/markets/realtime/prices" in nps_store
+    kr_groups = kr_registry.split("KR_GROUP_TASKS", 1)[1].split("def build_kr_named_tasks", 1)[0]
+    assert '"market_microstructure",' in kr_groups
+    assert '"short_loan_summary"' not in kr_groups
+    overview = us_micro.split("def get_market_microstructure_overview", 1)[1]
+    assert '("orderbook", get_realtime_quote_orderbook)' in overview
+    assert '("derivatives_context", get_us_derivatives_context_summary)' in overview
+    # 사용자 2026-09-02 P3R-B v3: KIS CME 소비 티어는 폐기한다. LS
+    # o3101/o3105/o3106 observer 진단은 별도 운영 도구에만 보존한다.
+    assert "/overseas-fo/quote/inquire-price" not in us_micro
+    assert "HHDFC55010000" not in us_micro
+    assert "/overseas-fo/quote/ls-proxy/" not in us_micro
+    assert '"In-house QQQ/SPY (Fallback)"' in us_micro
+    assert '"volume": None' in us_micro
+    assert '"vwap": None' in us_micro
+    assert "no second-tier or guessed-contract value" in us_micro
+    observer = _read("scripts/observe-ls-live-gates.py")
+    assert '"o3101"' in observer
+    assert '"o3105"' in observer
+    assert '"o3106"' in observer
+    assert '"NQ": {' in cftc and '"209742"' in cftc
+    assert '"ES": {' in cftc and '"13874A"' in cftc
+    assert "HDFSASP0" not in advanced
+    assert "inquire-asking-price" not in advanced
+    assert 'scope="market"' in advanced
+    assert "inquire-index-price" not in watch_gateway
+    assert "inquire-index-timeprice" in watch_gateway
+    assert "/api/domestic-stock/quote/prices" not in watch_gateway
+    assert "WATCH_BOT_BATCH_MARKETS" not in watch_gateway
+    # W1 사용자 결정: 투자자 집계만 공식 0440 단일 tuple을 exact 예외로 쓴다.
+    assert 'kisInvestorAggregatePath        = "/uapi/domestic-stock/v1/quotations/foreign-institution-total"' in investor_desk
+    assert 'kisInvestorAggregateTRID        = "FHPTJ04400000"' in investor_desk
+    assert "validKISInvestorQuery(kisInvestorAggregatePath, kisInvestorAggregateTRID, query)" in investor_desk
+    assert "fetchCachedInvestorAggregateKIS" in investor_desk
+    assert 'aggregateSource == "ls-store"' not in investor_desk
+
+
+def test_u3_observer_is_not_an_investor_series_producer() -> None:
+    """U3 timer 비활성과 장중 이력 결손을 다시 인과로 묶지 못하게 한다."""
+
+    observer = _read("scripts/observe-ls-live-gates.py")
+    feed_bus = _read("apps/open-trading-api/ls-market-feed/redisbus.go")
+    frontend_store = _read(
+        "apps/open-trading-api/strategy_builder/frontend/src/components/markets/shared/desk/live/investor.ts"
+    )
+    investor_observer = observer.split("def observe_investor", 1)[1].split(
+        "def observe_", 1
+    )[0]
+
+    assert 'subscribe(["md:investor:raw-stream"]' in investor_observer
+    assert "publish" not in investor_observer.lower()
+    assert "pipe.Publish(ctx, investorRawChannel, rawEventJSON)" in feed_bus
+    assert "const seriesStore = new Map<InvestorSeriesKey, InvestorBucket>()" in frontend_store
+    assert "investorBaselineReady" in frontend_store
+
+
+def test_engine_series_fetch_has_no_automatic_kis_data_fallback() -> None:
+    series_fetch = _read(
+        "apps/open-trading-api/core-engine-rust/src/series_fetch.rs"
+    )
+    assert "kis_rest" not in series_fetch
+
+
+def test_k4_master_legacy_and_runtime_documentation_gates_are_fail_closed() -> None:
+    feed_universe = _read("apps/open-trading-api/ls-market-feed/universe.go")
+    rust_master = _read("apps/open-trading-api/core-engine-rust/src/master.rs")
+    compose = _read("docker-compose.yml")
+    openapi = _read("docs/open-trading-api/openapi.yaml")
+    structure = _read("PROJECT_STRUCTURE_AND_SERVICES.md")
+
+    fetch = feed_universe.split("func FetchUniverse", 1)[1]
+    # SPLIT §9 / P3-e: core master.rs is the sole official KIS file downloader;
+    # feed consumes its receipt and catalog without an LS REST fallback.
+    assert 'filepath.Join(filepath.Dir(root), "kr", "symbols.json")' in fetch
+    assert '"kis-master-date.txt"' in fetch
+    assert 'KIS domestic master has not been refreshed' in fetch
+    assert 'KIS domestic master returned no valid symbols' in fetch
+    assert 'ETFGubun: row.ETF, SecurityGroup: row.Group, IsSpac: row.Spac' in fetch
+    assert '"t8436"' not in fetch and '"t8430"' not in fetch
+    assert 'CallLS' not in fetch
+    refresh = rust_master.split("async fn refresh_kis_domestic_at", 1)[1].split("#[cfg(test)]", 1)[0]
+    for filename in ("kospi_code.mst.zip", "kosdaq_code.mst.zip"):
+        assert f'"{filename}"' in refresh
+    assert 'symbols.extend(parse_kis_domestic_master(&mst, market)?)' in refresh
+    assert refresh.index('write_domestic_json(path, &symbols)?') < refresh.index('write_atomic(&receipt, &today)?')
+    for failure in ("invalid CP949 master", "truncated KIS master record", "empty KIS master", "KIS master contains duplicate codes"):
+        assert failure in refresh
+    assert "'1' | '2' => \"1\".to_string()" in refresh
+    assert "'3' | '4' => \"2\".to_string()" in refresh
+    assert "is_spac: spac == 'Y'" in refresh
+    assert "pub async fn collect_all" not in rust_master
+
+    assert "KIS_API_BASE_URL:" not in compose
+    assert "x-runtime-market-data-policy:" in openapi
+    assert "explicit-manual-compatibility-only" in openapi
+    assert "결손을 KIS 시세로 자동 보충하지 않으며" in structure
+
+
+def test_p3k3_product_history_is_bounded_kis_display_without_store() -> None:
+    history = _read("apps/open-trading-api/api-gateway-go/handlers/product_market_history.go")
+    client = _read("apps/open-trading-api/api-gateway-go/kis/client.go")
+    capability = _read("apps/open-trading-api/api-gateway-go/handlers/product_market_capabilities.go")
+    assert "/api/candles/history/" not in history
+    assert "RustEngine" not in history
+    assert "marketDataKISContext(ctx)" in history
+    assert "waitInvestorFlowCallSlot()" in history
+    assert "kisRestCacheTTL, kisRestCacheTTL" in history
+    assert "seedGatedProductMarketCapabilities" not in capability
+    automatic = client.split("func allowedAutomaticMarketData", 1)[1].split("// Call invokes", 1)[0]
+    for path, tr in (
+        ("/uapi/domestic-futureoption/v1/quotations/inquire-daily-fuopchartprice", "FHKIF03020100"),
+        ("/uapi/domestic-futureoption/v1/quotations/inquire-time-fuopchartprice", "FHKIF03020200"),
+        ("/uapi/domestic-bond/v1/quotations/inquire-daily-itemchartprice", "FHKBJ773701C0"),
+    ):
+        assert path in history and tr in history
+        assert path in automatic and tr in automatic

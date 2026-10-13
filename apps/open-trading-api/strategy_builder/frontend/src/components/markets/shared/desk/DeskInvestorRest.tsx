@@ -1,0 +1,168 @@
+"use client";
+
+// Read-only REST cards. Undocumented quantities and amounts stay unscaled (D1).
+import { useEffect, useState } from "react";
+import { apiGet } from "@/lib/api/client";
+import { formatKstTimestamp, formatNumber, formatPrice, normalizeIntradayTimeLabelWithSeconds } from "@/lib/markets/shared/desk-format";
+import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
+import { DeskEmptyCard } from "./DeskEmptyState";
+import { DeskSeriesChart } from "./DeskSeriesChart";
+import { withDeskRequestTimeout } from "./live/request-timeout";
+
+export const INVESTOR_REST_CARDS = [
+  ["foreign-estimate", "외국계 매매종목 가집계"],
+  ["member-ticks", "회원사 실시간 매매동향"],
+  ["member-daily", "회원사 종목매매동향"],
+  ["program-time", "시간대별 프로그램 매매동향"],
+  ["program-daily", "일별 프로그램 매매동향"],
+  ["program-investors", "당일 프로그램 매매동향"],
+  ["stock-program-ticks", "종목별 프로그램 매매 추이"],
+  ["stock-program-daily", "종목별 일별 프로그램 매매 추이"],
+  ["short-top", "공매도 상위"],
+  ["trade-partition", "체결금액별 매매비중"],
+] as const;
+export interface InvestorRestData {
+  available: boolean;
+  unavailable_reason?: string;
+  note?: string;
+  observed_at?: string;
+  columns: { key: string; label: string }[];
+  rows: Record<string, unknown>[];
+  raw_output?: Record<string, unknown>;
+  recording_reason?: string;
+  series?: { time: string; rows: Record<string, unknown>[] }[];
+}
+// Workbook 20261004, 0466 B44:B59 / G44:G59: no quantity/amount unit.
+// Missing fields remain gaps, and no thousand-share or million-won guess is made.
+export function programInvestorCurves(data: InvestorRestData) {
+  const samples = data.series ?? [];
+  const investors = new Map<string, string>();
+  for (const s of samples) for (const r of s.rows) {
+    if (r.invr_cls_code && r.invr_cls_name) investors.set(String(r.invr_cls_code), String(r.invr_cls_name).replace(/\s/g, ""));
+  }
+  return {
+    times: samples.map((s) => normalizeIntradayTimeLabelWithSeconds(s.time)),
+    series: [...investors].map(([code, label]) => ({ label, unit: "", values: samples.map((s) => {
+      const raw = s.rows.find((r) => String(r.invr_cls_code) === code)?.all_ntby_qty;
+      if (raw == null || String(raw).trim() === "") return null;
+      const value = Number(String(raw).replaceAll(",", ""));
+      return Number.isFinite(value) ? value : null;
+    }) })),
+  };
+}
+const COLUMN_LABELS: Record<string, string> = {
+  bsop_hour: "시간", stck_prpr: "현재가(원)", stck_clpr: "종가(원)",
+  stck_bsop_date: "거래일", invr_cls_name: "투자자 구분",
+  whol_smtn_shnu_vol: "매수량", whol_smtn_seln_vol: "매도량",
+  whol_smtn_ntby_qty: "순매수량", whol_smtn_ntby_tr_pbmn: "순매수대금",
+};
+export function investorRestColumns(data: InvestorRestData) {
+  return data.columns.filter((c) => c.key !== "invr_cls_code").map((c) => ({
+    ...c, label: COLUMN_LABELS[c.key] ?? c.label.replaceAll("매수2", "매수").replaceAll("HTS", ""),
+  }));
+}
+export function formatInvestorRestCell(key: string, raw: unknown): string {
+  if (raw == null || String(raw).trim() === "") return "―";
+  const text = String(raw).trim();
+  if (key === "bsop_hour") return normalizeIntradayTimeLabelWithSeconds(text);
+  if (key === "stck_bsop_date" && /^\d{8}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6)}`;
+  if (key === "invr_cls_name") return text.replace(/\s/g, "");
+  // Names and codes are not numeric values; preserve leading zeroes.
+  if (/(?:code|iscd|name|isnm)$/.test(key)) return text;
+  const n = Number(text.replaceAll(",", ""));
+  if (!Number.isFinite(n)) return text;
+  if (key === "stck_prpr" || key === "stck_clpr") return formatPrice(n);
+  return formatNumber(n, 8);
+}
+export function InvestorRestResult({ surface, title, data, theme }: {
+  surface: string; title: string; data: InvestorRestData; theme: ThemeName;
+}) {
+  const curves = programInvestorCurves(data);
+  const hasSeries = surface === "program-investors" && curves.times.length > 1;
+  const columns = investorRestColumns(data);
+  return <div className="ds-card ds-stack">
+    <div className="ds-row" style={{ flexWrap: "wrap" }}>
+      <span className="ds-prose-title">{title}</span>
+      {data.observed_at && <span className="ds-caption">{formatKstTimestamp(data.observed_at)} 기준</span>}
+      <small className="ds-caption">단위 확인 중</small>
+    </div>
+    {hasSeries && <>
+      <p className="ds-caption">투자자별 누적 순매수 · 오늘 확보된 기록부터 표시</p>
+      {!data.available && <p className="ds-caption">최근 조회에 실패해 마지막 기록을 표시합니다.</p>}
+      <DeskSeriesChart periods={curves.times} series={curves.series} theme={theme} height={180} zeroLine />
+    </>}
+    <div className="ds-desk-rest-table"><table className="ds-table"><thead><tr>{columns.map((c) => <th key={c.key} scope="col">{c.label}</th>)}</tr></thead>
+      <tbody>{data.rows.map((row, i) => <tr key={i}>{columns.map((c) => <td key={c.key}>{formatInvestorRestCell(c.key, row[c.key])}</td>)}</tr>)}</tbody>
+    </table></div>
+  </div>;
+}
+function InvestorRestCard({ surface, title, query, theme }: { surface: string; title: string; query: string; theme: ThemeName }) {
+  const [state, setState] = useState<{ data?: InvestorRestData; reason?: string }>({});
+  useEffect(() => {
+    const abort = new AbortController();
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    setState({});
+    const refresh = async () => {
+      try {
+        const result = await withDeskRequestTimeout(abort.signal, (signal) => apiGet<{ status: string; data?: InvestorRestData; message?: string }>(
+          `/api/domestic-stock/quote/investor-rest/${surface}?${query}`, { signal },
+        ));
+        if (!active) return;
+        if (result.status !== "success" || !result.data) throw new Error("조회 결과가 없습니다");
+        setState({ data: result.data });
+      } catch {
+        if (active) setState({ reason: "자료를 불러오지 못했습니다. 잠시 후 다시 조회합니다." });
+      } finally {
+        if (active) timer = setTimeout(refresh, 60_000);
+      }
+    };
+    void refresh();
+    return () => { active = false; abort.abort(); clearTimeout(timer); };
+  }, [surface, query]);
+  const { data, reason } = state;
+  const hasSeries = surface === "program-investors" && (data?.series?.length ?? 0) > 1;
+  const filters = new URLSearchParams(query);
+  const memberInputMissing = surface === "member-daily" && (
+    !/^\d{5}$/.test(filters.get("member") ?? "") ||
+    !/^\d{8}$/.test(filters.get("from") ?? "") ||
+    !/^\d{8}$/.test(filters.get("to") ?? "") ||
+    filters.get("from")! > filters.get("to")!
+  );
+  const unavailableReason = data?.unavailable_reason;
+  // The gateway also reports unsupported axes and successful empty results here.
+  const queryFailed = reason || (!data?.available && unavailableReason &&
+    !/현재 연동 미지원|공식 축 미확인|공식 응답에 조회 결과가 없습니다/.test(unavailableReason));
+  if ((!data?.available || data.rows.length === 0) && !hasSeries) {
+    const noResults = unavailableReason === "공식 응답에 조회 결과가 없습니다";
+    const inputRequired = memberInputMissing && data;
+    return <DeskEmptyCard title={title} subject={title} rows={3} status={{
+      phase: inputRequired ? "unsupported" : queryFailed ? "failed" : !data ? "pending" : noResults ? "live" : "unsupported",
+      reason: inputRequired ? "회원사 코드와 조회 기간을 입력해 주세요."
+        : queryFailed ? "잠시 후 다시 시도해 주세요."
+        : noResults ? "조회된 자료가 없습니다." : "선택한 시장의 자료를 아직 제공하지 않습니다.",
+    }} />;
+  }
+  return <InvestorRestResult surface={surface} title={title} data={data!} theme={theme} />;
+}
+export function DeskInvestorRest({ code, session, theme }: { code: string; session: string; theme: ThemeName }) {
+  const [market, setMarket] = useState("kospi");
+  const [member, setMember] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [filters, setFilters] = useState({ member: "", from: "", to: "" });
+  const exchange = session === "NX" ? "NX" : session === "UN" ? "UN" : "J";
+  const query = new URLSearchParams({ code, exchange, market, ...filters }).toString();
+  return <div className="ds-stack">
+    <form className="ds-card ds-row" style={{ flexWrap: "wrap" }} onSubmit={(e) => { e.preventDefault(); setFilters({ member, from: from.replaceAll("-", ""), to: to.replaceAll("-", "") }); }}>
+      <label>시장 <select value={market} onChange={(e) => setMarket(e.target.value)}><option value="kospi">코스피</option><option value="kosdaq">코스닥</option></select></label>
+      <span className="ds-caption">{code} · {exchange === "J" ? "KRX" : exchange === "NX" ? "NXT" : "통합"}</span>
+      <label>회원사 <input inputMode="numeric" pattern="[0-9]{5}" maxLength={5} value={member} onChange={(e) => setMember(e.target.value)} placeholder="회원사 코드 5자리" /></label>
+      <label>조회 시작일 <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+      <label>조회 종료일 <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+      <button type="submit" className="ds-button">조건 적용</button>
+      <p className="ds-caption">회원사별 조회는 회원사 코드와 시작일·종료일이 필요합니다. 일별 조회의 기준일은 시작일이며, 비워 두면 오늘부터 조회합니다.</p>
+    </form>
+    {INVESTOR_REST_CARDS.map(([surface, title]) => <InvestorRestCard key={`${surface}|${query}`} surface={surface} title={title} query={query} theme={theme} />)}
+  </div>;
+}

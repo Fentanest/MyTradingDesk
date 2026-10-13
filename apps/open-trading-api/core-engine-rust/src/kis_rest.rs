@@ -1,0 +1,791 @@
+//! KIS Open API REST request builders.
+//!
+//! These produce fully-formed reqwest requests that match the documented
+//! transaction-ID / header / body shape for the KIS endpoints we care about.
+//! The actual HTTP send is parameterized over a `Caller` trait so the same
+//! code path can be unit-tested against recorded responses without contacting a
+//! broker. Production is the only accepted runtime mode.
+//!
+//! Module-wide dead-code suppression is intentionally rejected; request builders
+//! must have a production or regression-test consumer instead of a hidden shelf.
+//! The required JSON `mode` fields remain as `_mode` compatibility inputs: deleting
+//! them would silently loosen deserialization even though routing reads mode earlier.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::observability;
+
+#[cfg(test)]
+#[path = "n18_kis_transport_tests.rs"]
+mod n18_transport_tests;
+
+/// Trading mode — selects credentials, endpoint host, and TR-ID.
+///
+/// 이 프로젝트는 KIS 모의투자를 쓰지 않는다. 모의는 시세 커버리지와 체결
+/// 규칙이 실전과 달라서, 모의로 검증한 결과가 실전에서 그대로 성립하지
+/// 않는다. 그래서 `Vps` 변형 자체를 지웠다 — 남겨두면 `from_str` 기본값
+/// 하나가 잘못돼도 요청이 조용히 모의 도메인으로 나간다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Prod,
+}
+
+impl Mode {
+    /// prod만 승인한다. vps/paper를 실전으로 바꾸는 호환 동작은 실계좌 오발신
+    /// 위험이 있으므로 호출자가 오류를 표면화해야 한다.
+    pub fn from_str(value: &str) -> Result<Self> {
+        if value.trim().eq_ignore_ascii_case("prod") {
+            Ok(Mode::Prod)
+        } else {
+            anyhow::bail!("KIS mode {value:?} is disabled; only prod is accepted")
+        }
+    }
+    pub fn rest_host(self) -> &'static str {
+        "https://openapi.koreainvestment.com:9443"
+    }
+    pub fn ws_host(self) -> &'static str {
+        "ws://ops.koreainvestment.com:21000"
+    }
+}
+
+/// Per-request credentials. `app_key`/`app_sec` come from environment variables,
+/// `access_token` is issued via /oauth2/tokenP and cached server-side.
+#[derive(Debug, Clone)]
+pub struct Credentials {
+    pub app_key: String,
+    pub app_sec: String,
+    pub access_token: String,
+}
+
+/// Stock order side.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+/// Order request as exposed by /api/orders/execute.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OrderRequest {
+    #[serde(rename = "mode")]
+    pub _mode: String, // required compatibility input; runtime validation accepts prod only
+    pub account: String,      // 8-digit CANO
+    pub product_code: String, // 2-digit ACNT_PRDT_CD
+    pub code: String,         // 6-digit stock code (PDNO)
+    pub side: Side,
+    pub qty: u64,
+    /// Price in KRW. 0 means market order ("01" if buy/sell market).
+    pub price: u64,
+    /// Order division: "00" 지정가, "01" 시장가, "05" 장전시간외, "06" 장후시간외 ...
+    /// For a broker-resident stop (B2) set this to the KIS stop-limit division
+    /// (env `KIS_STOP_ORD_DVSN`, see [`kis_stop_ord_dvsn`]) together with
+    /// `cndt_pric`.
+    #[serde(default = "default_dvsn")]
+    pub ord_dvsn: String,
+    /// 개선계획 B2 — KIS 스톱지정가 조건가격(`CNDT_PRIC`). When set (>0) this submits
+    /// a broker-resident stop: KIS fires the order itself once the market trades
+    /// through the condition price, so the protective exit survives our engine or
+    /// feed going down (unlike the soft, per-bar stop). `None`/0 = normal order.
+    #[serde(default)]
+    pub cndt_pric: Option<u64>,
+    /// 거래소ID구분코드 `EXCG_ID_DVSN_CD` — "KRX" | "NXT" | "SOR"(최선집행). KIS
+    /// order-cash 필수 필드. 세션 라우팅(`session::resolve_kis_order`)이 진입 시각에
+    /// 맞는 거래소를 채운다. 빈 문자열이면 KRX로 보낸다(하위호환·기본).
+    #[serde(default = "default_excg_id")]
+    pub excg_id: String,
+}
+
+fn default_dvsn() -> String {
+    "00".to_string()
+}
+
+fn default_excg_id() -> String {
+    "KRX".to_string()
+}
+
+/// KIS order division for a domestic stop-limit order. KIS's exact code for
+/// 스톱지정가 must be confirmed against the live API during market hours, so it is
+/// env-overridable (`KIS_STOP_ORD_DVSN`) to calibrate without a rebuild. Default
+/// is a best-effort placeholder — verify before relying on live broker stops.
+pub fn kis_stop_ord_dvsn() -> String {
+    std::env::var("KIS_STOP_ORD_DVSN")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "00".to_string())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CancelRequest {
+    #[serde(rename = "mode")]
+    pub _mode: String,
+    pub account: String,
+    pub product_code: String,
+    pub krx_fwdg_ord_orgno: String, // 한국거래소 전송 주문 조직 번호
+    pub orgn_odno: String,          // 원주문번호
+    pub ord_dvsn: String,
+    pub rvse_cncl_dvsn_cd: String, // "01" 정정, "02" 취소
+    /// 잔량 전체 취소면 "Y"
+    #[serde(default = "default_qty_all")]
+    pub qty_all_ord_yn: String,
+    #[serde(default)]
+    pub qty: u64,
+    #[serde(default)]
+    pub price: u64,
+}
+
+fn default_qty_all() -> String {
+    "Y".to_string()
+}
+
+/// TR_ID lookup for domestic-stock cash orders.
+///   prod buy   → TTTC0802U
+///   prod sell  → TTTC0801U
+pub fn order_tr_id(mode: Mode, side: Side) -> &'static str {
+    match (mode, side) {
+        (Mode::Prod, Side::Buy) => "TTTC0802U",
+        (Mode::Prod, Side::Sell) => "TTTC0801U",
+    }
+}
+
+pub fn cancel_tr_id(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Prod => "TTTC0013U",
+    }
+}
+
+/// Common header set for KIS REST. The /oauth2/hashkey endpoint generates the
+/// `hashkey` field for POST bodies — required by order endpoints.
+pub fn common_headers(
+    creds: &Credentials,
+    tr_id: &str,
+    hashkey: Option<&str>,
+) -> HashMap<&'static str, String> {
+    let mut h: HashMap<&'static str, String> = HashMap::new();
+    h.insert(
+        "content-type",
+        "application/json; charset=utf-8".to_string(),
+    );
+    h.insert("authorization", format!("Bearer {}", creds.access_token));
+    h.insert("appkey", creds.app_key.clone());
+    h.insert("appsecret", creds.app_sec.clone());
+    h.insert("tr_id", tr_id.to_string());
+    h.insert("custtype", "P".to_string());
+    if let Some(hk) = hashkey {
+        h.insert("hashkey", hk.to_string());
+    }
+    h
+}
+
+/// Body for the order REST call. Adds `CNDT_PRIC` (B2 stop condition price) only
+/// for a broker-resident stop, leaving normal orders byte-identical to before.
+pub fn order_body(req: &OrderRequest) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "CANO": req.account,
+        "ACNT_PRDT_CD": req.product_code,
+        "PDNO": req.code,
+        "ORD_DVSN": req.ord_dvsn,
+        "ORD_QTY": req.qty.to_string(),
+        "ORD_UNPR": req.price.to_string(),
+        // 거래소ID구분(필수): 세션 라우팅 결과(KRX/NXT/SOR). 빈 값이면 KRX.
+        "EXCG_ID_DVSN_CD": if req.excg_id.trim().is_empty() { "KRX" } else { req.excg_id.trim() },
+    });
+    if let Some(stop_price) = req.cndt_pric.filter(|value| *value > 0) {
+        if let Some(map) = body.as_object_mut() {
+            map.insert("CNDT_PRIC".to_string(), stop_price.to_string().into());
+        }
+    }
+    body
+}
+
+pub fn cancel_body(req: &CancelRequest) -> serde_json::Value {
+    serde_json::json!({
+        "CANO": req.account,
+        "ACNT_PRDT_CD": req.product_code,
+        "KRX_FWDG_ORD_ORGNO": req.krx_fwdg_ord_orgno,
+        "ORGN_ODNO": req.orgn_odno,
+        "ORD_DVSN": req.ord_dvsn,
+        "RVSE_CNCL_DVSN_CD": req.rvse_cncl_dvsn_cd,
+        "ORD_QTY": req.qty.to_string(),
+        "ORD_UNPR": req.price.to_string(),
+        "QTY_ALL_ORD_YN": req.qty_all_ord_yn,
+    })
+}
+
+pub fn order_path() -> &'static str {
+    "/uapi/domestic-stock/v1/trading/order-cash"
+}
+pub fn cancel_path() -> &'static str {
+    "/uapi/domestic-stock/v1/trading/order-rvsecncl"
+}
+pub fn hashkey_path() -> &'static str {
+    "/uapi/hashkey"
+}
+
+/// Core-engine KIS is an execution-only boundary. Compatibility/manual KIS
+/// routes live in the Go gateway; automatic market data must use LS/store.
+pub fn require_kis_execution_origin(origin: &str) -> Result<()> {
+    if origin.trim().eq_ignore_ascii_case("execution") {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "core KIS outbound origin {origin:?} is denied; only explicit execution is allowed"
+    )
+}
+
+/// Issue a WebSocket approval key from KIS /oauth2/Approval.
+pub async fn issue_approval_key(
+    client: &reqwest::Client,
+    mode: Mode,
+    app_key: &str,
+    app_sec: &str,
+    origin: &str,
+) -> Result<String> {
+    require_kis_execution_origin(origin)?;
+    let url = format!("{}/oauth2/Approval", mode.rest_host());
+    let body = serde_json::json!({
+        "grant_type": "client_credentials",
+        "appkey": app_key,
+        "secretkey": app_sec,
+    });
+    let started_at = std::time::Instant::now();
+    let resp = client
+        .post(&url)
+        .header("content-type", "application/json; charset=utf-8")
+        .json(&body)
+        .send()
+        .await
+        .context("approval request")?;
+    let status = resp.status();
+    let txt = resp.text().await?;
+    observability::record_call(
+        origin,
+        "prod",
+        "POST",
+        "auth",
+        "oauth2/Approval",
+        status.as_u16(),
+        observability::rt_cd_from_text(&txt).as_deref(),
+        started_at.elapsed(),
+    );
+    if !status.is_success() {
+        anyhow::bail!("approval failed: status={} body={}", status, txt);
+    }
+    let v: serde_json::Value = serde_json::from_str(&txt)?;
+    Ok(v["approval_key"].as_str().unwrap_or_default().to_string())
+}
+
+/// Request a hashkey for a POST body. Returns the hash string ready to be put
+/// into the `hashkey` header of the subsequent order call.
+async fn hashkey_at(
+    client: &reqwest::Client,
+    base: &str,
+    creds: &Credentials,
+    body: &serde_json::Value,
+) -> Result<String> {
+    let url = format!("{}{}", base, hashkey_path());
+    let started_at = std::time::Instant::now();
+    let resp = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("appkey", &creds.app_key)
+        .header("appsecret", &creds.app_sec)
+        .json(body)
+        .send()
+        .await
+        .context("hashkey request")?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    observability::record_call(
+        "execution",
+        "prod",
+        "POST",
+        "utility",
+        hashkey_path(),
+        status.as_u16(),
+        observability::rt_cd_from_text(&text).as_deref(),
+        started_at.elapsed(),
+    );
+    let v: serde_json::Value = serde_json::from_str(&text).context("parse hashkey response")?;
+    Ok(v["HASH"].as_str().unwrap_or_default().to_string())
+}
+
+// A dedicated immutable client disables redirects only for mutation sends.
+// The test constructor below is loopback-only; runtime endpoint overrides are
+// deliberately unavailable. All typed/raw methods use this same send path.
+struct OrderTransport {
+    client: reqwest::Client,
+    base: String,
+    now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    policy: crate::n18_order_guard::Policy,
+}
+impl OrderTransport {
+    fn production() -> &'static Self {
+        static TRANSPORT: std::sync::OnceLock<OrderTransport> = std::sync::OnceLock::new();
+        TRANSPORT.get_or_init(|| Self {
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(25))
+                .build()
+                .expect("N18 mutation client"),
+            base: Mode::Prod.rest_host().to_owned(),
+            now: std::sync::Arc::new(chrono::Utc::now),
+            policy: crate::n18_order_guard::policy().clone(),
+        })
+    }
+    fn check(&self, path: &str, tr: &str, body: &serde_json::Value) -> Result<()> {
+        let now = (self.now)();
+        let (domestic, operation) = crate::n18_order_guard::classify(path, tr, body)?;
+        self.policy.check(now, domestic, operation)?;
+        if domestic
+            && body["ORD_DVSN"] == "07"
+            && now
+                .with_timezone(&chrono_tz::Asia::Seoul)
+                .format("%Y-%m-%d")
+                .to_string()
+                .as_str()
+                >= "2026-09-14"
+        {
+            return Err(crate::n18_order_guard::invalid());
+        }
+        Ok(())
+    }
+    async fn submit(
+        &self,
+        hash_client: &reqwest::Client,
+        creds: &Credentials,
+        path: &str,
+        tr: &str,
+        body: &serde_json::Value,
+        max_attempts: u32,
+    ) -> Result<serde_json::Value> {
+        for attempt in 1..=max_attempts {
+            self.check(path, tr, body)?;
+            let started_at = std::time::Instant::now();
+            let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
+            let mut request = self.client.post(format!("{}{}", self.base, path));
+            for (k, v) in common_headers(creds, tr, hk.as_deref()) {
+                request = request.header(k, v);
+            }
+            let request = request.json(body).build()?;
+            if request.url().path() != path
+                || request.url().query().is_some()
+                || request.url().fragment().is_some()
+            {
+                return Err(crate::n18_order_guard::invalid());
+            }
+            self.check(path, tr, body)?;
+            let response = self.client.execute(request).await.context("order send")?;
+            let status = response.status();
+            let text = response.text().await?;
+            observability::record_call(
+                "execution",
+                "prod",
+                "POST",
+                observability::infer_category(path),
+                tr,
+                status.as_u16(),
+                observability::rt_cd_from_text(&text).as_deref(),
+                started_at.elapsed(),
+            );
+            let rate_limited = text.contains("EGW00201") || text.contains("초당 거래건수를 초과");
+            if rate_limited && attempt < max_attempts {
+                tokio::time::sleep(std::time::Duration::from_millis(1100 * attempt as u64)).await;
+                continue;
+            }
+            if !status.is_success() {
+                anyhow::bail!("order failed: status={} body={}", status, text);
+            }
+            let value = serde_json::from_str(&text).context("parse order response")?;
+            ensure_kis_success("order", &value)?;
+            return Ok(value);
+        }
+        anyhow::bail!("order failed after retries")
+    }
+}
+
+pub async fn submit_raw_post(
+    client: &reqwest::Client,
+    _mode: Mode,
+    creds: &Credentials,
+    api_url: &str,
+    tr_id: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    OrderTransport::production()
+        .submit(client, creds, api_url, tr_id, body, 3)
+        .await
+}
+
+fn ensure_kis_success(operation: &str, value: &serde_json::Value) -> Result<()> {
+    let rt_cd = value.get("rt_cd").and_then(|v| v.as_str()).unwrap_or("0");
+    if rt_cd == "0" {
+        return Ok(());
+    }
+
+    let msg = value
+        .get("msg1")
+        .and_then(|v| v.as_str())
+        .unwrap_or("KIS request failed");
+    let msg_cd = value.get("msg_cd").and_then(|v| v.as_str()).unwrap_or("");
+    if msg_cd.is_empty() {
+        anyhow::bail!("{}: {} (rt_cd={})", operation, msg, rt_cd);
+    }
+    anyhow::bail!(
+        "{}: {} (msg_cd={}, rt_cd={})",
+        operation,
+        msg,
+        msg_cd,
+        rt_cd
+    );
+}
+
+/// Submit a stock order. Returns the raw KIS JSON response.
+// Operator preparation freezes hashkey/token headers before its digest is approved.
+pub(crate) async fn prepare_n18_request(
+    client: &reqwest::Client,
+    creds: &Credentials,
+    order: &OrderRequest,
+) -> Result<reqwest::Request> {
+    let body = order_body(order);
+    let hk = hashkey_at(client, Mode::Prod.rest_host(), creds, &body).await?;
+    if hk.is_empty() {
+        anyhow::bail!("KIS hashkey unavailable")
+    }
+    let mut request = client.post(format!("{}{}", Mode::Prod.rest_host(), order_path()));
+    for (k, v) in common_headers(creds, order_tr_id(Mode::Prod, order.side), Some(&hk)) {
+        request = request.header(k, v)
+    }
+    Ok(request.json(&body).build()?)
+}
+
+pub async fn submit_order(
+    client: &reqwest::Client,
+    mode: Mode,
+    creds: &Credentials,
+    req: &OrderRequest,
+) -> Result<serde_json::Value> {
+    OrderTransport::production()
+        .submit(
+            client,
+            creds,
+            order_path(),
+            order_tr_id(mode, req.side),
+            &order_body(req),
+            1,
+        )
+        .await
+}
+
+/// Typed cancellation already normalized its explicit 02 default upstream;
+/// raw cancellation never inherits that default.
+pub async fn submit_cancel(
+    client: &reqwest::Client,
+    mode: Mode,
+    creds: &Credentials,
+    req: &CancelRequest,
+) -> Result<serde_json::Value> {
+    OrderTransport::production()
+        .submit(
+            client,
+            creds,
+            cancel_path(),
+            cancel_tr_id(mode),
+            &cancel_body(req),
+            1,
+        )
+        .await
+}
+
+#[cfg(test)]
+fn parse_text_field<'a>(row: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| row.get(*key).and_then(|value| value.as_str()))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+fn parse_number_field(row: &serde_json::Value, keys: &[&str]) -> f64 {
+    keys.iter()
+        .find_map(|key| {
+            row.get(*key).and_then(|value| match value {
+                serde_json::Value::String(text) => text.parse::<f64>().ok(),
+                serde_json::Value::Number(number) => number.as_f64(),
+                _ => None,
+            })
+        })
+        .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+fn parse_generic_intraday_candles(resp: &serde_json::Value) -> Vec<crate::candle::Candle> {
+    let arr = match resp.get("output2").and_then(|v| v.as_array()) {
+        Some(a) => a,
+        None => return vec![],
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for row in arr {
+        let date = parse_text_field(row, &["stck_bsop_date", "xymd", "XYMD"]).unwrap_or("");
+        let time = parse_text_field(row, &["stck_cntg_hour", "xhms", "XHMS"]).unwrap_or("");
+        let ts = parse_yyyymmdd_hhmmss(date, time);
+        if ts <= 0 {
+            continue;
+        }
+        let close = {
+            let current = parse_number_field(
+                row,
+                &[
+                    "stck_prpr",
+                    "bstp_nmix_prpr",
+                    "ovrs_nmix_prpr",
+                    "LAST",
+                    "last",
+                    "optn_prpr",
+                ],
+            );
+            if current > 0.0 {
+                current
+            } else {
+                parse_number_field(row, &["stck_clpr"])
+            }
+        };
+        out.push(crate::candle::Candle {
+            ts,
+            open: parse_number_field(
+                row,
+                &[
+                    "stck_oprc",
+                    "bstp_nmix_oprc",
+                    "ovrs_nmix_oprc",
+                    "ovrs_prod_oprc",
+                    "OPEN",
+                    "open",
+                    "optn_oprc",
+                ],
+            ),
+            high: parse_number_field(
+                row,
+                &[
+                    "stck_hgpr",
+                    "bstp_nmix_hgpr",
+                    "ovrs_nmix_hgpr",
+                    "ovrs_prod_hgpr",
+                    "HIGH",
+                    "high",
+                    "optn_hgpr",
+                ],
+            ),
+            low: parse_number_field(
+                row,
+                &[
+                    "stck_lwpr",
+                    "bstp_nmix_lwpr",
+                    "ovrs_nmix_lwpr",
+                    "ovrs_prod_lwpr",
+                    "LOW",
+                    "low",
+                    "optn_lwpr",
+                ],
+            ),
+            close,
+            volume: parse_number_field(row, &["cntg_vol", "acml_vol", "evol", "EVOL"]),
+        });
+    }
+    out.sort_by_key(|c| c.ts);
+    out
+}
+
+#[cfg(test)]
+pub fn parse_intraday_daily_candles(resp: &serde_json::Value) -> Vec<crate::candle::Candle> {
+    parse_generic_intraday_candles(resp)
+}
+
+#[cfg(test)]
+fn parse_yyyymmdd_hhmmss(date: &str, time: &str) -> i64 {
+    if date.len() != 8 || time.is_empty() {
+        return 0;
+    }
+    let time = format!("{time:0>6}");
+    // KIS 가 주는 날짜·시각은 KST 벽시계다 — 절대 시각으로 바꿔 저장한다.
+    chrono::NaiveDateTime::parse_from_str(&format!("{date}{time}"), "%Y%m%d%H%M%S")
+        .map(crate::candle::kst_naive_to_epoch)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tr_ids_match_docs() {
+        assert_eq!(order_tr_id(Mode::Prod, Side::Buy), "TTTC0802U");
+        assert_eq!(order_tr_id(Mode::Prod, Side::Sell), "TTTC0801U");
+        assert_eq!(cancel_tr_id(Mode::Prod), "TTTC0013U");
+    }
+
+    /// 모의 입력은 실전으로 변환하지 않고 명시적으로 거부한다.
+    #[test]
+    fn mode_from_str_is_fail_closed() {
+        assert_eq!(Mode::from_str("prod").unwrap(), Mode::Prod);
+        assert_eq!(Mode::from_str(" PROD ").unwrap(), Mode::Prod);
+        for input in ["vps", "paper", "VPS", "", "모의"] {
+            assert!(Mode::from_str(input).is_err(), "input={input}");
+        }
+        assert_eq!(
+            Mode::Prod.rest_host(),
+            "https://openapi.koreainvestment.com:9443"
+        );
+    }
+
+    #[test]
+    fn request_mode_remains_a_required_compatibility_input() {
+        let payload = serde_json::json!({
+            "account": "12345678",
+            "product_code": "01",
+            "code": "005930",
+            "side": "buy",
+            "qty": 1,
+            "price": 70000
+        });
+        assert!(serde_json::from_value::<OrderRequest>(payload.clone()).is_err());
+
+        let mut with_mode = payload;
+        with_mode["mode"] = serde_json::Value::String("prod".to_string());
+        let request = serde_json::from_value::<OrderRequest>(with_mode).expect("required mode");
+        assert_eq!(request._mode, "prod");
+
+        let cancel = serde_json::json!({
+            "account": "12345678",
+            "product_code": "01",
+            "krx_fwdg_ord_orgno": "001",
+            "orgn_odno": "123",
+            "ord_dvsn": "00",
+            "rvse_cncl_dvsn_cd": "02"
+        });
+        assert!(serde_json::from_value::<CancelRequest>(cancel.clone()).is_err());
+        let mut cancel_with_mode = cancel;
+        cancel_with_mode["mode"] = serde_json::Value::String("prod".to_string());
+        let request =
+            serde_json::from_value::<CancelRequest>(cancel_with_mode).expect("required mode");
+        assert_eq!(request._mode, "prod");
+    }
+
+    #[test]
+    fn order_body_shape() {
+        let req = OrderRequest {
+            _mode: "prod".into(),
+            account: "12345678".into(),
+            product_code: "01".into(),
+            code: "005930".into(),
+            side: Side::Buy,
+            qty: 10,
+            price: 70000,
+            ord_dvsn: "00".into(),
+            cndt_pric: None,
+            excg_id: "KRX".into(),
+        };
+        let body = order_body(&req);
+        assert_eq!(body["PDNO"], "005930");
+        assert_eq!(body["ORD_QTY"], "10");
+        assert_eq!(body["ORD_UNPR"], "70000");
+        assert_eq!(body["ORD_DVSN"], "00");
+        assert_eq!(body["EXCG_ID_DVSN_CD"], "KRX");
+        // A normal order carries no stop condition price.
+        assert!(body.get("CNDT_PRIC").is_none());
+    }
+
+    #[test]
+    fn stop_order_body_includes_condition_price() {
+        // B2: a broker-resident stop adds CNDT_PRIC; normal fields unchanged.
+        let req = OrderRequest {
+            _mode: "prod".into(),
+            account: "12345678".into(),
+            product_code: "01".into(),
+            code: "005930".into(),
+            side: Side::Sell,
+            qty: 5,
+            price: 68_000,
+            ord_dvsn: "00".into(),
+            cndt_pric: Some(69_000),
+            excg_id: "KRX".into(),
+        };
+        let body = order_body(&req);
+        assert_eq!(body["CNDT_PRIC"], "69000");
+        assert_eq!(body["ORD_UNPR"], "68000");
+        // A zero/None stop price must not emit the field (no accidental stop).
+        let plain = OrderRequest {
+            cndt_pric: Some(0),
+            ..req
+        };
+        assert!(order_body(&plain).get("CNDT_PRIC").is_none());
+    }
+
+    #[test]
+    fn headers_include_appkey() {
+        let creds = Credentials {
+            app_key: "AK".into(),
+            app_sec: "AS".into(),
+            access_token: "TOK".into(),
+        };
+        let h = common_headers(&creds, "TTTC0802U", Some("hash123"));
+        assert_eq!(h["authorization"], "Bearer TOK");
+        assert_eq!(h["appkey"], "AK");
+        assert_eq!(h["hashkey"], "hash123");
+    }
+
+    #[test]
+    fn core_kis_origin_gate_is_execution_only() {
+        assert!(require_kis_execution_origin("execution").is_ok());
+        for denied in [
+            "",
+            "unclassified",
+            "market_data",
+            "manual",
+            "portfolio_read",
+        ] {
+            assert!(
+                require_kis_execution_origin(denied).is_err(),
+                "core origin unexpectedly allowed: {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_intraday_rows_returns_sorted_candles() {
+        let resp = serde_json::json!({
+            "output2": [
+                {
+                    "stck_bsop_date": "20240514",
+                    "stck_cntg_hour": "090100",
+                    "stck_prpr": "70500",
+                    "stck_oprc": "70400",
+                    "stck_hgpr": "70600",
+                    "stck_lwpr": "70300",
+                    "cntg_vol": "120"
+                },
+                {
+                    "stck_bsop_date": "20240514",
+                    "stck_cntg_hour": "090000",
+                    "stck_prpr": "70400",
+                    "stck_oprc": "70300",
+                    "stck_hgpr": "70500",
+                    "stck_lwpr": "70200",
+                    "cntg_vol": "100"
+                }
+            ]
+        });
+
+        let candles = parse_intraday_daily_candles(&resp);
+
+        assert_eq!(candles.len(), 2);
+        assert!(candles[0].ts < candles[1].ts);
+        assert_eq!(candles[0].close, 70400.0);
+        assert_eq!(candles[1].volume, 120.0);
+    }
+}

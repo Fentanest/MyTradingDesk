@@ -1,0 +1,505 @@
+"use client";
+
+import { auctionPresentation } from "./live/auction";
+
+/**
+ * 국장·미장 데스크가 공유하는 화면 상태와 라이브 조합 계층.
+ *
+ * 데스크톱/모바일 표현 셸은 이 훅 바깥에서 갈리며, 라이브 데이터와 주문
+ * controller는 화면당 한 번만 마운트한다. 세션·선택 종목·기간과 스트림/폴
+ * 병합 우선순위를 이곳에 모아 두 셸이 서로 다른 시장 문맥을 만들지 않게 한다.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ViewportMode } from "@/hooks/useViewportMode";
+import { usSessionDeskId } from "@/components/markets/shared/us-session";
+import {
+  SessionAuthorityLifetime,
+  sessionAuthorityRefreshDue,
+  type AuthorityExchange,
+  type AuthorityResult,
+} from "@/lib/api/session-authority";
+import {
+  type DeskOrderController,
+  type DeskPrefillRequest,
+  useDeskOrderController,
+} from "./DeskTradePanel";
+import { type DeskSlotStatus } from "./DeskEmptyState";
+import { presentationForMarket } from "./presentation";
+import {
+  DESK_LIVE_DOMAIN_LABELS,
+  useDeskLiveData,
+  type DeskLiveDomain,
+  type DeskLiveDomainStatus,
+} from "./live";
+import type {
+  DeskFinancials,
+  DeskOrderbookMeta,
+  DeskTabId,
+  MarketId,
+} from "./types";
+import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
+import { revalueDeskPortfolio } from "./live/account-live";
+import { krSnapshotDisplayRate } from "./live/kr-quotes";
+import { quoteSourceLabel } from "./live/useQuoteOnlyStream";
+import { deskLiveAdapterFor } from "./live/registry";
+import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
+
+/** `useDeskLiveData`의 미구현 도메인 사유 식별 조각. */
+const MISSING_DOMAIN_MARK = "실데이터 소스가 없습니다";
+
+function toSlotStatus(s: DeskLiveDomainStatus | undefined): DeskSlotStatus {
+  if (!s) return { phase: "pending" };
+  if (s.origin === "live") return { phase: "live", reason: s.error };
+  if (!s.error) return { phase: "pending" };
+  return s.error.includes(MISSING_DOMAIN_MARK)
+    ? { phase: "unsupported", reason: s.error }
+    : { phase: "failed", reason: s.error };
+}
+
+function asFullFinancials(
+  partial: Partial<DeskFinancials> | undefined,
+): DeskFinancials | undefined {
+  if (!partial) return undefined;
+  if (
+    !partial.ratioSeries ||
+    !partial.absoluteSeries ||
+    !partial.granularities ||
+    !partial.unitLabel ||
+    !partial.byPeriod ||
+    !partial.fiveYear
+  ) {
+    return undefined;
+  }
+  return partial as DeskFinancials;
+}
+
+export function useDeskController(
+  market: MarketId,
+  {
+    keyboardShortcuts = true,
+    viewportMode = "desktop",
+  }: { keyboardShortcuts?: boolean; viewportMode?: ViewportMode } = {},
+) {
+  const presentation = presentationForMarket(market);
+  const rules = deskLiveAdapterFor(presentation.id).rules;
+  const [selected, setSelected] = useState("");
+  const [selectedExchange, setSelectedExchange] = useState<AuthorityExchange | null>(null);
+  const [tab, setTab] = useState<DeskTabId>("chart");
+  const [timeframe, setTimeframe] = useState("D");
+  const [session, setSession] = useState(() => rules.initialSession(presentation.defaultSession));
+  const [feedEnabled, setFeedEnabled] = useState(true);
+  const [filterVisible, setFilterVisible] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [prefilledPrice, setPrefilledPrice] = useState<DeskPrefillRequest | null>(null);
+  const requestPrefill = useCallback((price: number) => {
+    setPrefilledPrice({ price });
+  }, []);
+
+  // 브로커 변경 직후 한 프레임 동안 어댑터를 끊어 계좌·주문을 포함한 모든
+  // 도메인이 새 X-Execution-Broker 문맥으로 즉시 재조회되게 한다.
+  const handleBrokerChange = useCallback(() => {
+    if (!feedEnabled) return;
+    setFeedEnabled(false);
+    window.setTimeout(() => setFeedEnabled(true), 0);
+  }, [feedEnabled]);
+
+  const [authorityLifetime] = useState(() => new SessionAuthorityLifetime());
+  const [authorityResult, setAuthorityResult] = useState<AuthorityResult>({
+    state: "unavailable",
+    reason: "not_requested",
+  });
+  const authorityExchange: AuthorityExchange | null = rules.authorityExchange(selected, selectedExchange);
+  useEffect(() => {
+    if (!rules.requiresSessionAuthority) return;
+    authorityLifetime.reset();
+    if (!authorityExchange) {
+      setAuthorityResult({ state: "unavailable", reason: "selected_exchange_unknown" });
+      setSession("");
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    let lastRefresh = 0;
+    const publish = (next: AuthorityResult) => {
+      if (cancelled) return;
+      setAuthorityResult((prev) => {
+        if (prev.state !== next.state) return next;
+        if (prev.state === "unavailable" && next.state === "unavailable") {
+          return prev.reason === next.reason ? prev : next;
+        }
+        if (prev.state === "available" && next.state === "available") {
+          return prev.expiresMono === next.expiresMono &&
+            prev.authority.authority_generation === next.authority.authority_generation &&
+            prev.authority.as_of === next.authority.as_of
+            ? prev
+            : next;
+        }
+        return next;
+      });
+    };
+    const refresh = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      lastRefresh = performance.now();
+      try {
+        publish(await authorityLifetime.refresh(authorityExchange));
+      } finally {
+        inFlight = false;
+      }
+    };
+    const tick = () => {
+      if (inFlight) return;
+      const current = authorityLifetime.value();
+      publish(current);
+      const now = performance.now();
+      if (sessionAuthorityRefreshDue(current, now, lastRefresh)) void refresh();
+    };
+    void refresh();
+    const timer = window.setInterval(tick, 1_000);
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      authorityLifetime.reset();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [rules, authorityExchange, authorityLifetime]);
+
+  const authority = authorityResult.state === "available"
+    ? authorityResult.authority
+    : undefined;
+  const liveSessionId = authority?.state === "open" && authority.active_session
+    ? usSessionDeskId(authority.active_session)
+    : null;
+  useEffect(() => {
+    if (!rules.requiresSessionAuthority) return;
+    setSession(liveSessionId ?? "");
+  }, [rules, liveSessionId]);
+
+  const {
+    overlay,
+    status,
+    live,
+    selectIntradayHistoryDate,
+    reportCandleAuthorityBlocked,
+  } = useDeskLiveData({
+    market: presentation.id,
+    code: selected,
+    session,
+    timeframe,
+    enabled: feedEnabled,
+    viewportMode,
+    usAuthority: authority,
+  });
+
+  const slot = useCallback(
+    (domain: DeskLiveDomain): DeskSlotStatus => toSlotStatus(status[domain]),
+    [status],
+  );
+  const activeSession = presentation.sessions.find((item) => item.id === session);
+  const officialPeriod = ["D", "W", "M", "Y"].includes(timeframe);
+  const sessionSplitPending =
+    !rules.requiresSessionAuthority &&
+    feedEnabled &&
+    !officialPeriod &&
+    status.candles.origin === "live" &&
+    overlay.candleAxis == null;
+
+  const quoteStreamFresh = live.quoteStreamAlive;
+  // 데이터 신선도 — 어느 사다리를 그릴지 가른다(스트림 vs REST 폴 스냅샷).
+  const bookStreamFresh = live.bookStreamAlive;
+  // 파이프 생존 — **연결 배지 전용**. 사다리 선택에는 쓰지 않는다: 파이프가
+  // 죽은 뒤 임계치(12초)가 지나기 전까지 더 신선한 폴 값을 두고 낡은 스트림
+  // 사다리를 그리게 된다.
+  const bookPipeAlive = live.bookPipeAlive;
+  const polledWatchlist = overlay.watchlist;
+  const watchlist = useMemo(() => {
+    if (!feedEnabled || !polledWatchlist) return polledWatchlist;
+    return polledWatchlist.map((stored) => {
+      const item = rules.requiresSessionAuthority && (!stored.quoteFrame || !usCurrentQuoteAxis(stored.quoteFrame, session, authority))
+        ? { ...stored, price: null, rate: null } : stored;
+      const values = live.sparkByCode[item.code];
+      const times = live.sparkTimesByCode[item.code];
+      const sample = live.byCode[item.code];
+      const quote = sample &&
+        (sample.ts === 0 || quoteStreamFresh) &&
+        (!rules.requiresSessionAuthority || sample.ts === 0 || usQuoteSampleCurrent(sample, session, authority))
+        ? sample
+        : undefined;
+      if (!quote && !values) return item;
+      const spark =
+        values && times && times.length === values.length
+          ? values.map((value, index) => ({ ts: times[index], v: value }))
+          : values;
+      return {
+        ...item,
+        ...(quote ? { price: quote.price, rate: presentation.id === "kr" ? krSnapshotDisplayRate(quote, item) : quote.changeRate } : {}),
+        ...(spark ? { spark } : {}),
+      };
+    });
+  }, [
+    feedEnabled,
+    polledWatchlist,
+    quoteStreamFresh,
+    live.byCode,
+    live.sparkByCode,
+    live.sparkTimesByCode,
+    rules, session, authority, presentation.id,
+  ]);
+
+  // 최초 선택만 성공 목록으로 채운다. 시세 누락·실제 빈 목록·오류가 기존
+  // 선택/이름/원 거래소를 다른 첫 종목으로 바꾸어서는 안 된다(U7).
+  if (
+    !selected &&
+    watchlist &&
+    watchlist.length > 0
+  ) {
+    setSelected(watchlist[0].code);
+    const exchange = watchlist[0].exchange;
+    setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
+  }
+
+  const selectCode = useCallback((code: string) => {
+    setSelected(code);
+    const exchange = watchlist?.find((item) => item.code === code)?.exchange;
+    setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
+  }, [watchlist]);
+
+  const livePortfolio = useMemo(
+    () =>
+      revalueDeskPortfolio({
+        market: presentation.id,
+        session,
+        account: overlay.account,
+        holdings: overlay.holdings,
+        myPosition: overlay.myPosition,
+        selectedCode: selected,
+        quotes: live.byCode,
+        streamAlive: feedEnabled && quoteStreamFresh &&
+          (!rules.requiresSessionAuthority || authority?.state === "open"),
+      }),
+    [
+      presentation.id,
+      rules,
+      session,
+      overlay.account,
+      overlay.holdings,
+      overlay.myPosition,
+      selected,
+      live.byCode,
+      feedEnabled,
+      quoteStreamFresh,
+      authority,
+    ],
+  );
+
+  const merged = useMemo(
+    () => ({
+      // D4 display only: no close snapshot is passed as a chart/order event.
+      tiles: presentation.id === "us" && authority?.state === "closed"
+        ? [
+          { label: "마지막 정규장 종가", value: live.selected?.source === "daily_close" ? `$${formatNumber(live.selected.price, 2, 2)}` : "―" },
+          { label: "전일 대비", value: live.selected?.source === "daily_close" && live.selected.change != null ? `$${formatNumber(live.selected.change, 2, 2)}` : "―" },
+          { label: "등락률", value: live.selected?.source === "daily_close" && live.selected.changeRate != null ? formatPercent(live.selected.changeRate) : "―" },
+          { label: "미장 휴장", value: live.selected?.source === "daily_close" ? live.selected.priceDate : "종가 미수신" },
+        ] : overlay.tiles,
+      hero: overlay.hero,
+      intraday: overlay.intraday,
+      technical: overlay.technical,
+      flow: overlay.flow,
+      peers: overlay.peers,
+      news: overlay.news,
+      community: overlay.community,
+      financials5y: overlay.financials5y,
+      financials: asFullFinancials(overlay.financials),
+      agentReports: overlay.agentReports,
+      account: livePortfolio.account,
+      holdings: livePortfolio.holdings,
+      myPosition: livePortfolio.myPosition,
+      orders: overlay.orders,
+      orderMeta: overlay.orderMeta,
+      stockInfo: overlay.stockInfo,
+    }),
+    [overlay, livePortfolio, presentation.id, authority?.state, live.selected],
+  );
+
+  const matched = watchlist?.find((item) => item.code === selected);
+  const polledMatched = polledWatchlist?.find((item) => item.code === selected);
+  const [selectionMeta, setSelectionMeta] = useState<typeof matched>(undefined);
+  if (matched && matched !== selectionMeta) setSelectionMeta(matched);
+  const active = matched ?? (selectionMeta?.code === selected ? { ...selectionMeta, price: null, rate: null } : undefined);
+  const selectedQuote = live.selected &&
+    (live.selected.ts === 0 || quoteStreamFresh) &&
+    (!rules.requiresSessionAuthority || live.selected.ts === 0 || usQuoteSampleCurrent(live.selected, session, authority))
+    ? live.selected
+    : null;
+  const livePrice = selectedQuote?.price ?? matched?.price ?? null;
+  const liveRate = selectedQuote
+    ? presentation.id === "kr" ? krSnapshotDisplayRate(selectedQuote, matched) : selectedQuote.changeRate
+    : matched?.rate ?? null;
+  const livePriceLabel = quoteSourceLabel(selectedQuote, presentation.id);
+  // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
+  // 프레임(ts>0)만 받으며 공식 종가/복원 snapshot을 체결로 소비하지 않는다.
+  const eventPrice = selectedQuote?.ts && quoteStreamFresh
+    ? selectedQuote.price
+    : polledMatched?.price ?? null;
+  const listState = overlay.watchlistStatus;
+  const listSlot: DeskSlotStatus = listState
+    ? { phase: listState.state === "error" ? "failed" : "live", reason: listState.reason }
+    : slot("quote");
+  const orderController: DeskOrderController = useDeskOrderController({
+    market: presentation.id,
+    code: selected,
+    name: active?.name ?? selected,
+    session,
+    exchange: active?.exchange,
+    lastPrice: eventPrice,
+    prefilledPrice,
+    account: merged.account,
+    position: merged.myPosition,
+    enabled: feedEnabled,
+    keyboardShortcuts,
+    onRefresh: handleBrokerChange,
+  });
+
+  const quoteSlot = useMemo(() => {
+    const base = slot("quote");
+    if (!live.sparkNote) return base;
+    return {
+      ...base,
+      reason: base.reason ? `${base.reason} · ${live.sparkNote}` : live.sparkNote,
+    };
+  }, [slot, live.sparkNote]);
+
+  const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
+  const freshBook = usCurrent && bookStreamFresh ? live.book : null;
+  const askLevels = usCurrent ? freshBook?.asks ?? overlay.asks ?? live.book?.asks : undefined;
+  const bidLevels = usCurrent ? freshBook?.bids ?? overlay.bids ?? live.book?.bids : undefined;
+  const polledMeta = overlay.orderbookMeta;
+  const streamMeta = freshBook ?? (polledMeta ? null : live.book);
+  const baseOrderbookMeta: DeskOrderbookMeta | undefined = !usCurrent ? undefined : streamMeta
+    ? {
+        tradeStrength: streamMeta.tradeStrength,
+        tradeStrengthStatus: streamMeta.tradeStrength != null ? "live" : "idle",
+        orderbookStrength: streamMeta.orderbookStrength,
+        expectedPrice: polledMeta?.expectedPrice ?? null,
+        expectedVolume: polledMeta?.expectedVolume ?? null,
+        spread: streamMeta.spread,
+        origin: "live",
+        connected: bookPipeAlive,
+        disconnectNote: live.bookPipeNote,
+        syncedAt: streamMeta.syncedAt,
+        error: null,
+        orderEntryOnly: polledMeta?.orderEntryOnly ?? false,
+      }
+    : polledMeta && polledMeta.origin === "live"
+      ? { ...polledMeta, connected: bookPipeAlive, disconnectNote: live.bookPipeNote }
+      : polledMeta;
+
+  const auctionMeta = presentation.id === "kr" ? auctionPresentation(overlay.auction, selected, session) : null;
+  // 예상체결은 호가와 독립적으로 도착한다. 호가 원천이 없을 때 메타를
+  // 합성하면 실패한 REST 폴이 성공 배지로 보이므로 실제 호가 메타에만 덧씌운다.
+  const orderbookMeta: DeskOrderbookMeta | undefined = baseOrderbookMeta && auctionMeta
+    ? { ...baseOrderbookMeta, ...auctionMeta } : baseOrderbookMeta;
+  const retainedBookAfterFailure = Boolean(overlay.auction && baseOrderbookMeta &&
+    !freshBook && slot("orderbook").phase === "failed");
+
+  const tape = usCurrent ? live.tape ?? overlay.tape : undefined;
+  const domains = Object.keys(status) as DeskLiveDomain[];
+  const liveDomains = domains.filter((domain) => status[domain].origin === "live");
+  const lastSync = liveDomains
+    .map((domain) => status[domain].syncedAt)
+    .filter((value): value is string => Boolean(value))
+    .sort()
+    .at(-1);
+  const statusTitle = useMemo(
+    () =>
+      (Object.keys(status) as DeskLiveDomain[])
+        .map((domain) => {
+          const domainSlot = toSlotStatus(status[domain]);
+          const label = DESK_LIVE_DOMAIN_LABELS[domain];
+          const mark =
+            domainSlot.phase === "live"
+              ? "○"
+              : domainSlot.phase === "failed"
+                ? "✕"
+                : domainSlot.phase === "unsupported"
+                  ? "—"
+                  : "…";
+          const what =
+            domainSlot.phase === "live"
+              ? "라이브"
+              : domainSlot.phase === "failed"
+                ? "조회 실패"
+                : domainSlot.phase === "unsupported"
+                  ? "소스 미제공"
+                  : "불러오는 중";
+          return `${mark} ${label} — ${what}${domainSlot.reason ? ` (${domainSlot.reason})` : ""}`;
+        })
+        .join("\n"),
+    [status],
+  );
+
+  return {
+    presentation,
+    selected,
+    setSelected: selectCode,
+    tab,
+    setTab,
+    timeframe,
+    setTimeframe,
+    session,
+    setSession,
+    feedEnabled,
+    setFeedEnabled,
+    filterVisible,
+    setFilterVisible,
+    filter,
+    setFilter,
+    prefilledPrice,
+    requestPrefill,
+    handleBrokerChange,
+    authorityResult,
+    authority,
+    liveSessionId,
+    activeSession,
+    sessionSplitPending,
+    overlay,
+    status,
+    live,
+    selectIntradayHistoryDate,
+    reportCandleAuthorityBlocked,
+    slot,
+    watchlist,
+    merged,
+    candles: overlay.candles,
+    officialCandles: overlay.officialCandles,
+    indicators: overlay.indicators,
+    rsSeries: overlay.rsSeries,
+    active,
+    livePrice,
+    liveRate,
+    livePriceLabel,
+    eventPrice,
+    orderController,
+    quoteSlot,
+    listSlot,
+    quoteStreamFresh,
+    askLevels,
+    bidLevels,
+    orderbookMeta,
+    auctionMeta,
+    retainedBookAfterFailure,
+    tape,
+    domains,
+    liveDomains,
+    lastSync,
+    statusTitle,
+  };
+}
+
+export type DeskController = ReturnType<typeof useDeskController>;

@@ -1,0 +1,82 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tradingagents"
+version = "0.5.0+kr"
+description = "TradingAgents: Multi-Agents LLM Financial Trading Framework"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "langchain-core>=0.3.81",
+    "curl_cffi>=0.15.0",
+    "fastapi>=0.115.0",
+    "langchain-anthropic>=0.3.15",
+    "langchain-google-genai>=4.0.0",
+    "langchain-openai>=0.3.23",
+    "langgraph>=0.4.8",
+    "langgraph-checkpoint-sqlite>=2.0.0",
+    "markdown>=3.7",
+    "pandas>=2.3.0",
+    "pypdf>=5.5.0",
+    "python-dotenv>=1.0.1",
+    "python-docx>=1.1.2",
+    "python-multipart>=0.0.9",
+    "pytz>=2025.2",
+    "questionary>=2.1.0",
+    "requests>=2.32.4",
+    "rich>=14.0.0",
+    "typer>=0.21.0",
+    "stockstats>=0.6.5",
+    "typing-extensions>=4.14.0",
+    "uvicorn>=0.34.0",
+    "yfinance>=1.4.1",
+]
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-subtests>=0.13",
+    "ruff>=0.16,<0.17",
+]
+# Amazon Bedrock support (AWS SigV4 auth + boto3). Optional so the core install
+# stays lean: pip install "tradingagents[bedrock]".
+bedrock = [
+    "langchain-aws>=1.5.0",
+]
+
+[project.scripts]
+tradingagents = "cli.main:app"
+tradingagents-web = "tradingagents.web.app:main"
+
+[tool.setuptools.packages.find]
+include = ["tradingagents*", "cli*"]
+
+[tool.setuptools]
+license-files = ["LICENSE", "NOTICE"]
+
+[tool.setuptools.package-data]
+cli = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "unit: fast isolated unit tests",
+    "integration: tests requiring external services",
+    "smoke: quick sanity-check tests",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+extend-exclude = ["cli", "samples", "tests"]
+
+[tool.ruff.lint]
+select = ["F", "B"]

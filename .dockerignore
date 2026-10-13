@@ -1,0 +1,6 @@
+*
+!apps/
+!apps/context-service/
+!apps/context-service/**
+!apps/tradingagents/
+!apps/tradingagents/**

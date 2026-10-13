@@ -1,0 +1,30 @@
+{
+  "_fixture": {
+    "kind": "official-openapi-derived-offline-replay",
+    "source": "docs/broker-apis/toss_openapi.json",
+    "selector": "GET /api/v1/market-indicators/{symbol}/candles interval=1d KR_BOND_10Y",
+    "basis": "Official MarketIndicatorCandlePageResponse layout; values preserved from the pre-split bond-yield-indicator canonical replay, not a live broker capture",
+    "broker_egress": false
+  },
+  "result": {
+    "candles": [
+      {
+        "timestamp": "2019-01-03T00:00:00+09:00",
+        "openPrice": "1.928",
+        "highPrice": "1.953",
+        "lowPrice": "1.921",
+        "closePrice": "1.951",
+        "volume": "925000000"
+      },
+      {
+        "timestamp": "2019-01-02T00:00:00+09:00",
+        "openPrice": "1.934",
+        "highPrice": "1.951",
+        "lowPrice": "1.913",
+        "closePrice": "1.947",
+        "volume": "671000000"
+      }
+    ],
+    "nextBefore": null
+  }
+}

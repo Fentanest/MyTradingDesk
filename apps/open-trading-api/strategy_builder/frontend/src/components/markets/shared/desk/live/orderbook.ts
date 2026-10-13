@@ -1,0 +1,101 @@
+/**
+ * 호가 사다리 매핑 — REST 스냅샷과 SSE 프레임이 **같은 함수**를 쓰기 위한 공용.
+ *
+ * LS REST `/realtime/orderbook`과 LS SSE `orderbook-stream`이 모두
+ * "1호가부터 담긴 10칸 배열"이라는 같은 모양이라 매핑도 하나면 된다.
+ */
+
+import type { DeskLevel } from "../types";
+
+export type LsLadderArrays = {
+  ask_prices?: number[];
+  ask_volumes?: number[];
+  bid_prices?: number[];
+  bid_volumes?: number[];
+};
+
+/**
+ * 10단계 배열 → 데스크 사다리.
+ * 원본은 1호가(최우선)부터인데 화면 사다리는 **위쪽이 먼 매도호가**라 매도만
+ * 역순으로 담는다. 결과적으로 `asks` 의 마지막 원소와 `bids` 의 첫 원소가
+ * 최우선 호가다.
+ */
+export function buildLsLadder(ob: LsLadderArrays): {
+  asks: DeskLevel[];
+  bids: DeskLevel[];
+} {
+  const asks: DeskLevel[] = [];
+  const bids: DeskLevel[] = [];
+  const askCount = ob.ask_prices?.length ?? 0;
+  for (let i = askCount - 1; i >= 0; i--) {
+    const px = ob.ask_prices?.[i] ?? 0;
+    if (px > 0) asks.push({ px, qty: ob.ask_volumes?.[i] ?? 0 });
+  }
+  const bidCount = ob.bid_prices?.length ?? 0;
+  for (let i = 0; i < bidCount; i++) {
+    const px = ob.bid_prices?.[i] ?? 0;
+    if (px > 0) bids.push({ px, qty: ob.bid_volumes?.[i] ?? 0 });
+  }
+  return { asks, bids };
+}
+
+/**
+ * 스프레드 — 최우선 매도(배열 끝) − 최우선 매수(배열 처음).
+ *
+ * 한쪽이 없으면 `null`이다. 종전의 0은 "미수신"과 locked(0)를 같은 값으로
+ * 만들었고, 음수 crossed book도 별도 상태로 보존할 수 없었다.
+ */
+export function ladderSpread(asks: DeskLevel[], bids: DeskLevel[]): number | null {
+  const bestAsk = asks[asks.length - 1]?.px;
+  const bestBid = bids[0]?.px;
+  return bestAsk != null && bestAsk > 0 && bestBid != null && bestBid > 0
+    ? bestAsk - bestBid
+    : null;
+}
+
+/** 스프레드 렌더 계약 — 미수신만 대시이고 0/음수/양수는 모두 실제 가격이다. */
+export function formatOrderbookSpread(
+  spread: number | null,
+  price: (value: number) => string,
+): string {
+  return spread == null ? "―" : price(spread);
+}
+
+/** 매수 총잔량 ÷ 매도 총잔량 체결 압력(%). 양쪽이 비면 값을 지어내지 않는다. */
+export function deriveOrderbookStrength(
+  totalBidVolume: number,
+  totalAskVolume: number,
+) {
+  if (totalBidVolume <= 0 && totalAskVolume <= 0) return null;
+  return Number(
+    ((totalBidVolume / Math.max(totalAskVolume, 1)) * 100).toFixed(1),
+  );
+}
+
+/**
+ * 호가 잔량 막대의 기준 잔량 — **지금 화면에 있는 20행의 최대값**이다.
+ *
+ * 종전에는 시장별 고정 상수(`presentation.depthScale` — 국장 320 / 미장 32)로
+ * 나눴다. 그러면 대형주는 20행이 전부 100% 로 붙고 소형주는 전부 실오라기가
+ * 되어, **분포를 한 눈에 읽으라는 화면에서 분포가 사라진다.**
+ *
+ * 하한 1 은 0 나눗셈 방어다(사다리가 전부 0 인 구간 — 단일가 직전 등).
+ */
+export function ladderPeakQty(asks: DeskLevel[], bids: DeskLevel[]): number {
+  let peak = 1;
+  for (const level of asks) if (level.qty > peak) peak = level.qty;
+  for (const level of bids) if (level.qty > peak) peak = level.qty;
+  return peak;
+}
+
+/**
+ * 잔량 → 막대 폭(CSS width). `peak` 대비 백분율이다.
+ *
+ * 잔량 0 은 `"0%"` 를 돌려주지만 **호출부가 0 행에서는 막대를 아예 렌더하지
+ * 않는다** — CSS 의 `min-width: 2px` 가 0 을 2px 로 부풀려 "잔량 없음"과
+ * "아주 적음"이 같아 보이는 것을 막기 위해서다.
+ */
+export function ladderBarWidth(qty: number, peak: number): string {
+  if (!(qty > 0) || !(peak > 0)) return "0%";
+  return `${Math.min(100, (qty / peak) * 100)}%`;
+}

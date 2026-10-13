@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Migrate allowlisted .env credentials into owner-specific startup files.
+
+The script never prints values. Writes use an owner-only temporary file plus
+fsync/atomic replace, and symlink targets are rejected. Copying the whole .env
+was rejected because each consumer would retain unrelated credentials. BL-4 adds
+context-service's six static consumers; observed-only pruning was rejected.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import os
+import stat
+from pathlib import Path
+
+
+TRADINGAGENTS_MAPPING = {
+    "ALPHA_VANTAGE_API_KEY": "alpha-vantage-api-key",
+    "ANTHROPIC_API_KEY": "anthropic-api-key",
+    "AWS_BEARER_TOKEN_BEDROCK": "aws-bearer-token-bedrock",
+    "AZURE_OPENAI_API_KEY": "azure-openai-api-key",
+    "BOK_ECOS_API_KEY": "bok-ecos-api-key",
+    "DASHSCOPE_API_KEY": "dashscope-api-key",
+    "DASHSCOPE_CN_API_KEY": "dashscope-cn-api-key",
+    "DEEPSEEK_API_KEY": "deepseek-api-key",
+    "FINNHUB_API_KEY": "finnhub-api-key",
+    "FRED_API_KEY": "fred-api-key",
+    "GOOGLE_API_KEY": "google-api-key",
+    "GROQ_API_KEY": "groq-api-key",
+    "KRX_OPENAPI_KEY": "krx-openapi-key",
+    "MINIMAX_API_KEY": "minimax-api-key",
+    "MINIMAX_CN_API_KEY": "minimax-cn-api-key",
+    "MISTRAL_API_KEY": "mistral-api-key",
+    "MOONSHOT_API_KEY": "moonshot-api-key",
+    "NVIDIA_API_KEY": "nvidia-api-key",
+    "OPENAI_API_KEY": "openai-api-key",
+    "OPENAI_COMPATIBLE_API_KEY": "openai-compatible-api-key",
+    "OPENDART_API_KEY": "opendart-api-key",
+    "OPENROUTER_API_KEY": "openrouter-api-key",
+    "REDDIT_CLIENT_ID": "reddit-client-id",
+    "REDDIT_CLIENT_SECRET": "reddit-client-secret",
+    "REDDIT_USER_AGENT": "reddit-user-agent",
+    "SEC_API_USER_AGENT": "sec-api-user-agent",
+    "XAI_API_KEY": "xai-api-key",
+    "ZHIPU_API_KEY": "zhipu-api-key",
+    "ZHIPU_CN_API_KEY": "zhipu-cn-api-key",
+}
+
+CONTEXT_SERVICE_MAPPING = {
+    "BOK_ECOS_API_KEY": "bok-ecos-api-key",
+    "FINNHUB_API_KEY": "finnhub-api-key",
+    "FRED_API_KEY": "fred-api-key",
+    "KRX_OPENAPI_KEY": "krx-openapi-key",
+    "OPENDART_API_KEY": "opendart-api-key",
+    "SEC_API_USER_AGENT": "sec-api-user-agent",
+}
+
+SERVICE_MAPPINGS = {
+    "context-service": CONTEXT_SERVICE_MAPPING,
+    "tradingagents-web": TRADINGAGENTS_MAPPING,
+    "tradingagents-cli": TRADINGAGENTS_MAPPING,
+    "api-gateway": {
+        "FINNHUB_API_KEY": "finnhub-api-key",
+        "KIS_PROD_APP": "kis-prod-app",
+        "KIS_PROD_SEC": "kis-prod-sec",
+        "KIS_HTS_ID": "kis-hts-id",
+        "KIS_PROD_ACCOUNT": "kis-prod-account",
+        "KIS_PROD_FUTURE_ACCOUNT": "kis-prod-future-account",
+        "KIS_TOKEN": "kis-token",
+        "KIS_USER_AGENT": "kis-user-agent",
+        "KIWOOM_PROD_APP_KEY": "kiwoom-prod-app-key",
+        "KIWOOM_PROD_SECRET_KEY": "kiwoom-prod-secret-key",
+        "KIWOOM_PROD_ACCOUNT": "kiwoom-prod-account",
+        "LS_PROD_ACCOUNT": "ls-prod-account",
+        "LS_PROD_ACCOUNT_PASSWORD": "ls-prod-account-password",
+        "TOSSINVEST_PROD_APP_KEY": "tossinvest-prod-app-key",
+        "TOSSINVEST_PROD_SECRET_KEY": "tossinvest-prod-secret-key",
+    },
+}
+
+SERVICE_DIRECTORIES = {
+    "context-service": Path("context-service/credentials"),
+    "tradingagents-web": Path("tradingagents-web"),
+    "tradingagents-cli": Path("tradingagents-cli"),
+    "api-gateway": Path("api-gateway"),
+}
+
+
+def parse_env(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, raw_value = line.split("=", 1)
+        key = key.strip()
+        value = raw_value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            try:
+                value = ast.literal_eval(value)
+            except (SyntaxError, ValueError):
+                raise SystemExit(f"invalid quoted value for {key}") from None
+        values[key] = value
+    return values
+
+
+def atomic_write_secret(path: Path, value: str) -> bool:
+    try:
+        existing = path.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if stat.S_ISLNK(existing.st_mode) or not stat.S_ISREG(existing.st_mode):
+            raise SystemExit(f"refusing non-regular credential target: {path}")
+        if stat.S_IMODE(existing.st_mode) != 0o600:
+            raise SystemExit(f"existing credential file mode must be 0600: {path}")
+        return False
+    temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(temporary, flags, 0o600)
+    try:
+        os.write(fd, value.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
+    path.chmod(0o600)
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--env-file", type=Path, default=Path(".env"))
+    parser.add_argument("--secrets-root", type=Path, default=Path("data/secrets"))
+    args = parser.parse_args()
+    values = parse_env(args.env_file)
+    counts: dict[str, int] = {}
+    for service, mapping in SERVICE_MAPPINGS.items():
+        root = args.secrets_root / SERVICE_DIRECTORIES[service]
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        root.chmod(0o700)
+        written = 0
+        for env_name, filename in mapping.items():
+            value = values.get(env_name, "")
+            if not value:
+                continue
+            written += int(atomic_write_secret(root / filename, value))
+        counts[service] = written
+    summary = ", ".join(
+        f"{service}={count}" for service, count in sorted(counts.items())
+    )
+    print(f"materialized credential files (values suppressed): {summary}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

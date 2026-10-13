@@ -1,0 +1,1808 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Loader2, Play, Search, Trash2 } from "@/generated/frontend-shared/ui/icons";
+import { useExecutionBroker } from "@/hooks";
+import { useStrategyExecutor } from "@/hooks/useStrategyExecutor";
+import { executeStrategy, getStrategyTemplate, searchSymbols } from "@/lib/api";
+import { movingAverageRuntimeParamLimits, parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
+import { DAILY_MOVING_AVERAGE_LIMIT_REASON } from "@/lib/builder/constants";
+import { movingAverageValidationErrors } from "@/lib/builder/movingAverageValidation";
+import { getExecutionProviders } from "@/lib/api/execution";
+import { searchOverseasWatchlistEntries } from "@/lib/api/overseas-market";
+import type { ExecutionFillKind } from "@/lib/api/execution";
+import { LIVE_ONLY_SIMULATION_BLOCK_REASON } from "@/lib/builder/runtimeSupport";
+import { buildWatchBotJobRequest } from "@/lib/watch-bot/job-payload";
+import {
+  normalizeWatchBotStocksForEditor,
+} from "@/lib/watch-bot-stocks";
+import {
+  resolveWatchBotStrategyInfo,
+  watchBotStrategyTriggers,
+} from "@/lib/watch-bot-strategy";
+import {
+  watchBotEventSourceDescriptions,
+  watchBotMarketForStocks,
+  watchBotRuntimeBlockReasons,
+  watchBotSessionOptions,
+} from "@/lib/watch-bot/runtime-events";
+import type {
+  SignalResult,
+  StrategyInfo,
+  StrategyTimeframe,
+} from "@/types/signal";
+import type { Symbol } from "@/types/symbols";
+import type {
+  UpsertWatchBotJobRequest,
+  WatchBotEffectivePolicy,
+  WatchBotJobConfig,
+  WatchBotStock,
+  WatchBotWorkspaceKind,
+} from "@/types/watch-bot";
+import {
+  collectWatchBotJobSafetyWarnings,
+  describeWatchBotEffectivePolicy,
+  useWatchBotJobFormState,
+  validateWatchBotJobForm,
+  watchBotJobConfigToFormValues,
+} from "./useWatchBotJobFormState";
+
+// 단계 이름은 "무엇을 정하는 자리인가"를 사람 말로 적는다. 사용자가 이 기능을
+// 처음 요청할 때 쓴 말(2026-08-01)이 기준이다 — "'청산'은 전량 매도라고 해도
+// '진입'은 전체 자본의 %만 진입이라던가 몇 주만 산다던가 설정한 금액만큼만
+// 진입한다던가 하는 기능이 있어야 해".
+const STEPS = [
+  "전략",
+  "감시 종목",
+  "얼마나 사고 팔까",
+  "리스크·시간",
+  "비용·주문",
+  "검토·확인",
+];
+const TIMEFRAMES: Array<[StrategyTimeframe, string]> = [
+  ["1m", "1분"],
+  ["3m", "3분"],
+  ["5m", "5분"],
+  ["15m", "15분"],
+  ["30m", "30분"],
+  ["60m", "60분"],
+  ["1d", "일봉"],
+  ["1w", "주봉"],
+];
+
+function numberValue(raw: string): number {
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <label style={{ display: "grid", gap: 5 }}>
+      <span className="ds-data-sm" style={{ fontWeight: 600 }}>
+        {label}
+      </span>
+      {children}
+      {hint ? (
+        <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>
+          {hint}
+        </span>
+      ) : null}
+    </label>
+  );
+}
+
+function Check({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="ds-row ds-data-sm ds-watchbot-check-row" style={{ gap: 7, cursor: "pointer" }}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      {label}
+    </label>
+  );
+}
+
+function strategyParams(
+  strategy: StrategyInfo | null,
+): Record<string, number | string> {
+  if (!strategy) return {};
+  return Object.fromEntries(
+    strategy.params.map((param) => [param.name, param.default]),
+  );
+}
+
+interface WatchBotStockFieldProps {
+  value: WatchBotStock[];
+  onChange: (stocks: WatchBotStock[]) => void;
+}
+
+type WatchBotSearchResult = {
+  code: string;
+  name: string;
+  exchange: string;
+  exchange_name: string;
+};
+
+function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<WatchBotSearchResult[]>([]);
+  const [loading, setLoading] = useState(false);
+  const searchVersion = useRef(0);
+  const selected = useMemo(
+    () => new Set(value.map((stock) => stock.code.toUpperCase())),
+    [value],
+  );
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) return;
+    const version = ++searchVersion.current;
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      void Promise.all([
+        searchSymbols(trimmed, 8).then((response) => response.items).catch(() => [] as Symbol[]),
+        searchOverseasWatchlistEntries(trimmed).then((entries) => entries.slice(0, 8)).catch(() => []),
+      ])
+        .then(([domestic, overseas]) => {
+          const combined = new Map<string, WatchBotSearchResult>();
+          domestic.forEach((item) => combined.set(item.code.toUpperCase(), item));
+          overseas.forEach((item) => {
+            const code = item.symbol.toUpperCase();
+            if (!combined.has(code)) {
+              combined.set(code, {
+                code,
+                name: item.name || code,
+                exchange: item.exchange,
+                exchange_name: item.exchange,
+              });
+            }
+          });
+          if (searchVersion.current === version) setResults([...combined.values()].slice(0, 12));
+        })
+        .catch(() => {
+          if (searchVersion.current === version) setResults([]);
+        })
+        .finally(() => {
+          if (searchVersion.current === version) setLoading(false);
+        });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const add = (stock: WatchBotStock) => {
+    if (selected.has(stock.code.toUpperCase())) return;
+    onChange(normalizeWatchBotStocksForEditor([...value, stock]));
+    setQuery("");
+    setResults([]);
+  };
+  const patch = (code: string, next: Partial<WatchBotStock>) => {
+    onChange(
+      normalizeWatchBotStocksForEditor(
+        value.map((stock) =>
+          stock.code === code ? { ...stock, ...next } : stock,
+        ),
+      ),
+    );
+  };
+
+  return (
+    <div style={{ display: "grid", gap: "var(--ds-space-sm)" }}>
+      <div style={{ position: "relative" }}>
+        <Search
+          className="ds-icon ds-icon--sm"
+          style={{
+            position: "absolute",
+            left: 10,
+            top: 10,
+            color: "var(--ds-ink-muted)",
+          }}
+        />
+        <input
+          className="ds-input"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="국장·미장 종목명·코드 검색"
+          style={{ width: "100%", paddingLeft: 32 }}
+        />
+        {query.trim() ? (
+          <div
+            className="ds-card"
+            style={{
+              position: "absolute",
+              zIndex: 20,
+              inset: "42px 0 auto",
+              padding: 6,
+              maxHeight: 220,
+              overflow: "auto",
+            }}
+          >
+            {loading ? (
+              <div className="ds-empty">
+                <Loader2 className="ds-icon ds-icon--sm" /> 검색 중
+              </div>
+            ) : null}
+            {!loading && results.length === 0 ? (
+              <div className="ds-empty">검색 결과 없음</div>
+            ) : null}
+            {results.map((result) => (
+              <button
+                key={`${result.exchange}:${result.code}`}
+                type="button"
+                className="ds-btn ds-btn--utility"
+                disabled={selected.has(result.code.toUpperCase())}
+                onClick={() =>
+                  add({
+                    code: result.code,
+                    name: result.name,
+                    exchange: result.exchange,
+                    exchange_name: result.exchange_name,
+                  })
+                }
+                style={{
+                  width: "100%",
+                  justifyContent: "space-between",
+                  marginBottom: 4,
+                }}
+              >
+                <span>
+                  {result.name} · {result.code}
+                </span>
+                <span>{result.exchange_name ?? result.exchange}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+      <p className="ds-caption">
+        원화와 달러 원장은 합산할 수 없어 국장·미장 종목은 잡을 나눠 설정합니다.
+      </p>
+      <div className="ds-table-scroll" style={{ maxHeight: 280 }}>
+        <table className="ds-table">
+          <thead>
+            <tr>
+              <th>종목</th>
+              <th className="ds-t-right">개별 한도금액</th>
+              <th className="ds-t-right">개별 한도비중</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {value.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="ds-empty">
+                  감시 종목을 추가하세요.
+                </td>
+              </tr>
+            ) : null}
+            {value.map((stock) => (
+              <tr key={stock.code}>
+                <td>
+                  <strong>{stock.name || stock.code}</strong>{" "}
+                  <span className="ds-caption">{stock.code}</span>
+                </td>
+                <td>
+                  <input
+                    className="ds-input ds-t-right"
+                    type="number"
+                    min={0}
+                    value={stock.position_limit_amount ?? ""}
+                    onChange={(event) =>
+                      patch(stock.code, {
+                        position_limit_amount:
+                          numberValue(event.target.value) || null,
+                      })
+                    }
+                  />
+                </td>
+                <td>
+                  <input
+                    className="ds-input ds-t-right"
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={stock.position_limit_ratio_pct ?? ""}
+                    onChange={(event) =>
+                      patch(stock.code, {
+                        position_limit_ratio_pct:
+                          numberValue(event.target.value) || null,
+                      })
+                    }
+                  />
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className="ds-icon-btn"
+                    aria-label={`${stock.name} 제거`}
+                    onClick={() =>
+                      onChange(value.filter((item) => item.code !== stock.code))
+                    }
+                  >
+                    <Trash2 className="ds-icon ds-icon--sm" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export interface WatchBotJobFormProps {
+  kind: WatchBotWorkspaceKind;
+  config?: WatchBotJobConfig | null;
+  busy: boolean;
+  liveConfirmed: boolean;
+  onLiveConfirmed: (confirmed: boolean) => void;
+  onCancel: () => void;
+  onSave: (
+    request: UpsertWatchBotJobRequest,
+    runAfterSave: boolean,
+  ) => Promise<void>;
+  hasPersistedPendingOrder?: boolean;
+  /** SPL-S8-UI: 저장된 작업의 서버 유효 정책(요약 응답). 새 작업은 없음. */
+  effectivePolicy?: WatchBotEffectivePolicy | null;
+}
+
+/** 서버가 해석한 현재 적용값·출처 한 줄. 화면은 규칙을 계산하지 않는다. */
+function EffectiveNote({
+  policy,
+  pick,
+}: {
+  policy: WatchBotEffectivePolicy | null | undefined;
+  pick: (text: NonNullable<ReturnType<typeof describeWatchBotEffectivePolicy>>) => string;
+}) {
+  if (!policy) {
+    return (
+      <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>
+        현재 적용값은 저장 후 서버가 해석해 표시합니다.
+      </span>
+    );
+  }
+  const text = describeWatchBotEffectivePolicy(policy);
+  if (!text) {
+    return (
+      <span className="ds-caption" style={{ color: "var(--ds-danger)" }}>
+        서버 정책 해석 오류: {policy.error}
+      </span>
+    );
+  }
+  return (
+    <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>
+      현재 적용(저장된 설정 기준): {pick(text)}
+    </span>
+  );
+}
+
+export function WatchBotJobForm({
+  kind,
+  config,
+  busy,
+  liveConfirmed,
+  onLiveConfirmed,
+  onCancel,
+  onSave,
+  hasPersistedPendingOrder = false,
+  effectivePolicy = null,
+}: WatchBotJobFormProps) {
+  const [step, setStep] = useState(0);
+  const [strategyId, setStrategyId] = useState(config?.strategy_id ?? "");
+  const [params, setParams] = useState<Record<string, number | string>>(() =>
+    Object.fromEntries(
+      Object.entries(config?.params ?? {}).filter(
+        (entry): entry is [string, number | string] =>
+          ["number", "string"].includes(typeof entry[1]),
+      ),
+    ),
+  );
+  const [signals, setSignals] = useState<SignalResult[]>([]);
+  const [previewing, setPreviewing] = useState(false);
+  const [localError, setLocalError] = useState("");
+  const [runAfterSave, setRunAfterSave] = useState(false);
+  const [configuredProviders, setConfiguredProviders] = useState<string[] | null>(null);
+  const [providerFillKinds, setProviderFillKinds] = useState<
+    Record<string, ExecutionFillKind>
+  >({});
+  const [credentialError, setCredentialError] = useState<string | null>(null);
+  const { provider, providerLabel, profileLabel } = useExecutionBroker();
+  const seededValues = useMemo(
+    () => (config ? watchBotJobConfigToFormValues(config) : undefined),
+    [config],
+  );
+  const form = useWatchBotJobFormState({ initialValues: seededValues });
+  const market = watchBotMarketForStocks(form.stocks);
+  const usesUsMarket = market === "us";
+  const currencyLabel = usesUsMarket ? "USD" : "KRW";
+  const marketTimeZoneLabel = usesUsMarket ? "ET(미 동부)" : "KST";
+  useEffect(() => {
+    if (usesUsMarket && form.useBrokerStop) form.setUseBrokerStop(false);
+  }, [form, usesUsMarket]);
+  useEffect(() => {
+    let active = true;
+    void getExecutionProviders()
+      .then((data) => {
+        if (!active) return;
+        setConfiguredProviders(
+          data.providers
+            .filter((item) => item.profiles.includes("prod"))
+            .map((item) => item.provider),
+        );
+        setProviderFillKinds(
+          Object.fromEntries(
+            data.providers.map((item) => [item.provider, item.fill_kind]),
+          ),
+        );
+        setCredentialError(null);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setConfiguredProviders([]);
+        setCredentialError(
+          error instanceof Error ? error.message : "자격증명 조회 실패",
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const executor = useStrategyExecutor();
+  const fallback = useMemo(
+    () =>
+      config
+        ? resolveWatchBotStrategyInfo(executor.strategies, {
+            id: config.id,
+            strategy_id: config.strategy_id,
+            strategy_name: config.strategy_name,
+            strategy_kind: config.strategy_kind,
+            builder_state: config.builder_state,
+          }).strategy
+        : null,
+    [config, executor.strategies],
+  );
+  const strategies = useMemo(() => {
+    if (
+      !fallback ||
+      executor.strategies.some((strategy) => strategy.id === fallback.id)
+    )
+      return executor.strategies;
+    return [fallback, ...executor.strategies];
+  }, [executor.strategies, fallback]);
+  const strategy =
+    strategies.find((item) => item.id === strategyId) ?? fallback;
+  const [periodValidationYaml, setPeriodValidationYaml] = useState<{ id: string; yaml: string } | null>(null);
+  const [periodValidationLoadError, setPeriodValidationLoadError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setPeriodValidationYaml(null);
+    setPeriodValidationLoadError("");
+    if (strategy && !strategy.builder_state) {
+      void getStrategyTemplate(strategy.id).then((response) => {
+        if (active) setPeriodValidationYaml({ id: strategy.id, yaml: response.data.yaml });
+      }).catch(() => {
+        if (active) setPeriodValidationLoadError("전략 기간 검증용 YAML을 불러오지 못했습니다");
+      });
+    }
+    return () => { active = false; };
+  }, [strategy?.id, strategy?.builder_state]);
+  const dailyBuyLimit = useMemo(() => {
+    if (strategy?.builder_state) return strategy.builder_state.risk.maxDailyBuysPerSymbol ?? null;
+    if (periodValidationYaml?.id !== strategy?.id || !periodValidationYaml) return undefined;
+    try { return parseYamlToBuilderState(periodValidationYaml.yaml).state.risk.maxDailyBuysPerSymbol ?? null; }
+    catch { return undefined; }
+  }, [strategy, periodValidationYaml]);
+  const periodErrors = useMemo(() => {
+    if (!strategy) return [];
+    if (strategy.builder_state) return movingAverageValidationErrors(strategy.builder_state, form.signalTimeframe, params);
+    if (periodValidationLoadError) return [periodValidationLoadError];
+    if (periodValidationYaml?.id !== strategy.id) return ["전략 기간을 확인하고 있습니다"];
+    try {
+      return movingAverageValidationErrors(parseYamlToBuilderState(periodValidationYaml.yaml, params).state, form.signalTimeframe, params, "server_yaml");
+    } catch {
+      return ["전략 YAML의 기간을 검증할 수 없습니다"];
+    }
+  }, [strategy, form.signalTimeframe, params, periodValidationYaml, periodValidationLoadError]);
+  const periodParamLimits = useMemo(() => {
+    if (strategy?.builder_state || periodValidationYaml?.id !== strategy?.id || !periodValidationYaml) return {};
+    try { return movingAverageRuntimeParamLimits(periodValidationYaml.yaml, params, form.signalTimeframe); }
+    catch { return {}; }
+  }, [strategy, periodValidationYaml, params, form.signalTimeframe]);
+  const triggerDefinitions = watchBotStrategyTriggers(strategy);
+  const triggers = triggerDefinitions.map((definition) => definition.value);
+  const hasLiveOnlyTrigger = triggerDefinitions.some(
+    (definition) => definition.backtest === "live_only",
+  );
+  const sessionOptions = watchBotSessionOptions(market);
+  const fillKind = configuredProviders == null
+    ? null
+    : (providerFillKinds[provider] ?? "none");
+  const sourceDescriptions = watchBotEventSourceDescriptions(
+    triggers,
+    provider,
+    market,
+    form.marketSession,
+    fillKind,
+  );
+  const runtimeBlockReasons = watchBotRuntimeBlockReasons({
+    kind,
+    triggers,
+    provider,
+    market,
+    marketSession: form.marketSession,
+    configuredProviders,
+    fillKind,
+    credentialError,
+    hasPersistedPendingOrder,
+  });
+  const validation = validateWatchBotJobForm({
+    jobName: form.jobName,
+    hasStrategy: Boolean(strategy),
+    stockCount: form.stocks.length,
+    market,
+    marketSession: form.marketSession,
+    buySizingFollowsStrategy: form.buySizingFollowsStrategy,
+    buySizingNeedsChoice: form.buySizingNeedsChoice,
+    buySizingBasis: form.buySizingBasis,
+    buySizingValue: form.buySizingValue,
+    riskStopLossPct: form.riskStopLossPct,
+    sellSizingBasis: form.sellSizingBasis,
+    sellSizingValue: form.sellSizingValue,
+    allowOvernight: form.allowOvernight,
+    forceExitAtHhmm: form.forceExitAtHhmm,
+    entryAllowedAfterHhmm: form.entryAllowedAfterHhmm,
+    entryAllowedBeforeHhmm: form.entryAllowedBeforeHhmm,
+    maxSectorExposurePct: form.maxSectorExposurePct,
+    maxFactorExposurePct: form.maxFactorExposurePct,
+    riskClassificationsJson: form.riskClassificationsJson,
+    maxPairCorrelation: form.maxPairCorrelation,
+    rejectionRateLimitPct: form.rejectionRateLimitPct,
+    rejectionWindowOrders: form.rejectionWindowOrders,
+    rejectionMinSamples: form.rejectionMinSamples,
+  });
+  const warnings = collectWatchBotJobSafetyWarnings(form, {
+    dryRun: kind === "dry-run",
+  });
+
+  const chooseStrategy = (id: string) => {
+    const next = strategies.find((item) => item.id === id) ?? null;
+    setStrategyId(id);
+    setParams(strategyParams(next));
+    setSignals([]);
+  };
+  const previewSignals = async () => {
+    if (!strategy || form.stocks.length === 0) return;
+    if (periodErrors.length) { setLocalError(periodErrors.join("\n")); return; }
+    if (hasLiveOnlyTrigger) {
+      setLocalError(LIVE_ONLY_SIMULATION_BLOCK_REASON);
+      return;
+    }
+    setPreviewing(true);
+    setLocalError("");
+    try {
+      const response = await executeStrategy(
+        strategy.id,
+        form.stocks.map((stock) => stock.code),
+        params,
+        strategy.source === "local" || strategy.isLocal
+          ? strategy.builder_state
+          : undefined,
+        form.signalTimeframe,
+      );
+      setSignals(response.results ?? []);
+      if (response.status !== "success")
+        setLocalError(response.message ?? "시그널 프리뷰 실패");
+    } catch (error) {
+      setLocalError(
+        error instanceof Error ? error.message : "시그널 프리뷰 실패",
+      );
+    } finally {
+      setPreviewing(false);
+    }
+  };
+  const submit = async () => {
+    const messages = [...Object.values(validation), ...periodErrors];
+    if (messages.length > 0 || !strategy) {
+      setLocalError(messages[0] ?? "전략을 선택하세요");
+      return;
+    }
+    if (
+      kind === "live-order" &&
+      (runAfterSave || config?.enabled) &&
+      !liveConfirmed
+    ) {
+      setLocalError("실계좌 저장·실행 전 live 확인이 필요합니다");
+      return;
+    }
+    if ((runAfterSave || config?.enabled) && runtimeBlockReasons.length > 0) {
+      setLocalError(runtimeBlockReasons[0]);
+      return;
+    }
+    const request = buildWatchBotJobRequest({
+      kind,
+      values: form,
+      strategy,
+      params,
+      id: config?.id,
+      enabled: runAfterSave ? true : (config?.enabled ?? false),
+      liveConfirmed,
+    });
+    try {
+      await onSave(request, runAfterSave);
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "잡 저장 실패");
+    }
+  };
+
+  return (
+    <div style={{ display: "grid", gap: "var(--ds-space-md)" }}>
+      <div className="ds-row" style={{ flexWrap: "wrap", gap: 6 }}>
+        {STEPS.map((label, index) => (
+          <button
+            key={label}
+            type="button"
+            className={`ds-btn ds-btn--sm ${step === index ? "ds-btn--primary" : "ds-btn--utility"}`}
+            onClick={() => setStep(index)}
+          >
+            {index + 1}. {label}
+          </button>
+        ))}
+      </div>
+
+      {step === 0 ? (
+        <div className="ds-grid-2">
+          <Field label="작업 이름">
+            <input
+              className="ds-input"
+              value={form.jobName}
+              onChange={(event) => form.setJobName(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="전략"
+            hint="프리셋·백엔드 전략·내 전략(BuilderState)을 같은 목록에서 선택합니다."
+          >
+            <select
+              className="ds-select"
+              value={strategy?.id ?? ""}
+              onChange={(event) => chooseStrategy(event.target.value)}
+            >
+              <option value="">전략 선택</option>
+              <optgroup label="추천 프리셋·백엔드">
+                {strategies
+                  .filter((item) => item.source !== "local")
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="내 전략">
+                {strategies
+                  .filter((item) => item.source === "local" || item.isLocal)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+              </optgroup>
+            </select>
+          </Field>
+          {strategy ? (
+            <div className="ds-card" style={{ gridColumn: "1 / -1" }}>
+              <div className="ds-card-head">
+                <strong>{strategy.name}</strong>
+                <span className="ds-caption">평가 사건 {triggerDefinitions.length}개</span>
+              </div>
+              <div className="ds-row" style={{ flexWrap: "wrap", gap: 6 }}>
+                {triggerDefinitions.map((definition) => (
+                  <span
+                    key={definition.value}
+                    className="ds-badge ds-badge--muted"
+                    title={definition.description}
+                  >
+                    {definition.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {executor.error ? (
+            <div
+              className="ds-card ds-data-sm"
+              style={{
+                color: "var(--ds-danger)",
+                borderColor: "var(--ds-danger)",
+              }}
+            >
+              전략 카탈로그 조회 실패 · {executor.error}
+            </div>
+          ) : null}
+          <Field label="전략 캔들 기준">
+            <select
+              className="ds-select"
+              value={form.signalTimeframe}
+              onChange={(event) =>
+                form.setSignalTimeframe(event.target.value as StrategyTimeframe)
+              }
+            >
+              {TIMEFRAMES.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="평가 주기(초)">
+            <input
+              className="ds-input"
+              type="number"
+              min={10}
+              value={form.intervalSeconds}
+              onChange={(event) =>
+                form.setIntervalSeconds(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          {strategy?.params.map((param) => (
+            <Field
+              key={param.name}
+              label={param.label || param.name}
+              hint={periodParamLimits[param.name] ? `상한 ${periodParamLimits[param.name]} · ${DAILY_MOVING_AVERAGE_LIMIT_REASON}` : param.description}
+            >
+              <input
+                className="ds-input"
+                type={typeof param.default === "number" ? "number" : "text"}
+                value={params[param.name] ?? param.default}
+                max={periodParamLimits[param.name]}
+                aria-invalid={periodParamLimits[param.name] !== undefined && Number(params[param.name] ?? param.default) > periodParamLimits[param.name]}
+                onChange={(event) => {
+                  if (periodParamLimits[param.name] !== undefined && Number(event.target.value) > periodParamLimits[param.name]) return;
+                  setParams((current) => ({
+                    ...current,
+                    [param.name]:
+                      typeof param.default === "number"
+                        ? numberValue(event.target.value)
+                        : event.target.value,
+                  }));
+                }}
+              />
+            </Field>
+          ))}
+          <div style={{ gridColumn: "1 / -1" }}>
+            <button
+              type="button"
+              className="ds-btn ds-btn--utility"
+              disabled={
+                previewing ||
+                !strategy ||
+                form.stocks.length === 0 ||
+                periodErrors.length > 0 ||
+                hasLiveOnlyTrigger
+              }
+              title={
+                hasLiveOnlyTrigger
+                  ? LIVE_ONLY_SIMULATION_BLOCK_REASON
+                  : undefined
+              }
+              onClick={() => void previewSignals()}
+            >
+              <Play className="ds-icon ds-icon--sm" />{" "}
+              {previewing ? "평가 중" : "시그널 프리뷰"}
+            </button>
+            {hasLiveOnlyTrigger ? (
+              <p className="ds-caption" style={{ marginTop: 6 }}>
+                {LIVE_ONLY_SIMULATION_BLOCK_REASON} (저장은 가능하며 시작·프리뷰·백테스트만 차단됩니다.)
+              </p>
+            ) : null}
+            {signals.length > 0 ? (
+              <div className="ds-table-scroll" style={{ marginTop: 8 }}>
+                <table className="ds-table">
+                  <thead>
+                    <tr>
+                      <th>종목</th>
+                      <th>액션</th>
+                      <th>강도</th>
+                      <th>근거</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {signals.map((signal) => (
+                      <tr key={signal.code}>
+                        <td>
+                          {signal.name} · {signal.code}
+                        </td>
+                        <td>{signal.action}</td>
+                        <td>{Math.round(signal.strength * 100)}%</td>
+                        <td>{signal.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {step === 1 ? (
+        <div style={{ display: "grid", gap: "var(--ds-space-md)" }}>
+          <WatchBotStockField value={form.stocks} onChange={form.setStocks} />
+          {market === "kr" || market === "us" ? (
+            <Field
+              label="대상 세션 (필수)"
+              hint={`${market === "kr" ? "국장" : "미장"} 세션을 직접 고릅니다. 저장 뒤 시간이 지나도 자동 변경하지 않습니다.`}
+            >
+              <select
+                className="ds-select"
+                value={form.marketSession}
+                onChange={(event) => form.setMarketSession(event.target.value)}
+              >
+                <option value="">세션 선택</option>
+                {form.marketSession &&
+                !sessionOptions.some((option) => option.value === form.marketSession) ? (
+                  <option value={form.marketSession} disabled>
+                    {form.marketSession} · 현재 시장과 불일치
+                  </option>
+                ) : null}
+                {sessionOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label} · {option.description}
+                  </option>
+                ))}
+              </select>
+              {validation.marketSession ? (
+                <span className="ds-caption" style={{ color: "var(--ds-danger)" }}>
+                  {validation.marketSession}
+                </span>
+              ) : null}
+            </Field>
+          ) : null}
+          {market === "mixed" ? (
+            <div className="ds-card ds-data-sm" style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}>
+              국장과 미장을 한 잡에 섞었습니다. 시장별 잡으로 분리해야 세션과 통화 원장이 유지됩니다.
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {step === 2 ? (
+        <div className="ds-grid-3">
+          <Field label="한 번에 얼마나 살까">
+            <select
+              className="ds-select"
+              value={
+                form.buySizingFollowsStrategy
+                  ? "strategy_default"
+                  : form.buySizingBasis
+              }
+              onChange={(event) =>
+                event.target.value === "strategy_default"
+                  ? form.setBuySizingFollowsStrategy(true)
+                  : form.patchFormState({
+                      buySizingFollowsStrategy: false,
+                      buySizingNeedsChoice: false,
+                      buySizingBasis: event.target
+                        .value as typeof form.buySizingBasis,
+                    })
+              }
+            >
+              <option value="strategy_default">전략 기본값 따름</option>
+              <option value="fixed_quantity">정해둔 주식 수만큼</option>
+              <option value="available_cash_pct">남은 현금의 일정 비율만큼</option>
+              <option value="risk_per_trade_pct">한 번에 잃어도 되는 금액에 맞춰서</option>
+            </select>
+          </Field>
+          <Field
+            label={
+              form.buySizingFollowsStrategy
+                ? "전략 기본값을 따르니 적을 값 없음"
+                : form.buySizingBasis === "fixed_quantity"
+                  ? "몇 주씩 살까"
+                  : form.buySizingBasis === "available_cash_pct"
+                    ? "남은 현금의 몇 %"
+                    : "한 번에 감수할 손실 (%)"
+            }
+          >
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              disabled={form.buySizingFollowsStrategy}
+              value={
+                form.buySizingNeedsChoice
+                  ? ""
+                  : form.buySizingBasis === "fixed_quantity"
+                    ? form.quantityPerTrade
+                    : form.buySizingValue
+              }
+              onChange={(event) =>
+                form.buySizingBasis === "fixed_quantity"
+                  ? form.setQuantityPerTrade(numberValue(event.target.value))
+                  : form.setBuySizingValue(numberValue(event.target.value))
+              }
+            />
+            {validation.buySizingValue ? (
+              <span className="ds-caption" style={{ color: "var(--ds-danger)" }}>
+                {validation.buySizingValue}
+              </span>
+            ) : null}
+            <EffectiveNote policy={effectivePolicy} pick={(t) => t.sizing} />
+          </Field>
+          {/* 이 값은 **수량 계산에만** 쓴다 — 실제 손절 주문을 걸지 않는다
+              (`sizing.rs`: 트레이드당 리스크 ÷ 손절 거리 = 살 주수).
+              실제 손절은 다음 단계의 보호 손절가·리스크 설정이 건다. */}
+          <Field
+            label="손절까지 몇 % 떨어질 것으로 볼까"
+            hint="수량 계산에만 쓰는 값입니다. 실제 손절 주문은 다음 단계에서 겁니다"
+          >
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.riskStopLossPct}
+              onChange={(event) =>
+                form.setRiskStopLossPct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="팔 때 얼마나 팔까">
+            <select
+              className="ds-select"
+              value={form.sellSizingBasis}
+              onChange={(event) =>
+                form.setSellSizingBasis(
+                  event.target.value as typeof form.sellSizingBasis,
+                )
+              }
+            >
+              <option value="full">가진 것 전부</option>
+              <option value="fixed_quantity">정해둔 주식 수만큼</option>
+              <option value="holding_pct">가진 것의 일정 비율만큼</option>
+            </select>
+          </Field>
+          {/* 종전 라벨은 어느 경우에나 "매도 값" 이라 무슨 숫자인지 알 수 없었다.
+              매수 쪽처럼 고른 방식에 따라 무엇을 적는 칸인지 바꿔 말한다. */}
+          <Field
+            label={
+              form.sellSizingBasis === "full"
+                ? "전부 파니까 적을 값 없음"
+                : form.sellSizingBasis === "fixed_quantity"
+                  ? "몇 주씩 팔까"
+                  : "가진 것의 몇 %"
+            }
+          >
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              disabled={form.sellSizingBasis === "full"}
+              value={form.sellSizingValue}
+              onChange={(event) =>
+                form.setSellSizingValue(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="한도를 무엇으로 잴까" hint="평가금액=지금 가치, 매입금액=산 가격">
+            <select
+              className="ds-select"
+              value={form.positionLimitBasis}
+              onChange={(event) =>
+                form.setPositionLimitBasis(
+                  event.target.value as typeof form.positionLimitBasis,
+                )
+              }
+            >
+              <option value="evaluation">평가금액</option>
+              <option value="purchase">매입금액</option>
+            </select>
+          </Field>
+          <Field
+            label="이 잡에 넣을 총 금액 상한"
+            hint={`종목별이 아니라 잡 전체 합계 기준 · ${currencyLabel}`}
+          >
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.positionLimitAmount}
+              onChange={(event) =>
+                form.setPositionLimitAmount(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field
+            label="이 잡에 넣을 총 비중 상한 (%)"
+            hint="총자산 대비. 역시 이 잡 전체 합계 기준입니다"
+          >
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              max={100}
+              value={form.positionLimitRatioPct}
+              onChange={(event) =>
+                form.setPositionLimitRatioPct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+        </div>
+      ) : null}
+
+      {step === 3 ? (
+        <div className="ds-grid-3">
+          <Field label="일손실 서킷(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.dailyLossLimitPct}
+              onChange={(event) =>
+                form.setDailyLossLimitPct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="최대 낙폭 서킷(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.maxDrawdownLimitPct}
+              onChange={(event) =>
+                form.setMaxDrawdownLimitPct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="연속 손실 차단(회)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.consecutiveLossLimit}
+              onChange={(event) =>
+                form.setConsecutiveLossLimit(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="동시 보유 상한">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.maxConcurrentPositions}
+              onChange={(event) =>
+                form.setMaxConcurrentPositions(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="연율 변동성 목표(%)" hint="0이면 비활성 · 종가 수익률 기준">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.volatilityTargetAnnualPct}
+              onChange={(event) =>
+                form.setVolatilityTargetAnnualPct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="변동성 lookback(봉)">
+            <input
+              className="ds-input"
+              type="number"
+              min={3}
+              value={form.volatilityLookbackBars}
+              onChange={(event) =>
+                form.setVolatilityLookbackBars(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="변동성 수량 배수 상한">
+            <input
+              className="ds-input"
+              type="number"
+              min={0.01}
+              step="0.01"
+              value={form.volatilityMaxScale}
+              onChange={(event) =>
+                form.setVolatilityMaxScale(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="계좌 gross 노출 상한(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.maxAccountGrossExposurePct}
+              onChange={(event) =>
+                form.setMaxAccountGrossExposurePct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="계좌 net 노출 상한(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.maxAccountNetExposurePct}
+              onChange={(event) =>
+                form.setMaxAccountNetExposurePct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="단일 종목 노출 상한(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.maxSymbolExposurePct}
+              onChange={(event) =>
+                form.setMaxSymbolExposurePct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="sector 노출 상한(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.maxSectorExposurePct}
+              onChange={(event) =>
+                form.setMaxSectorExposurePct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="factor 노출 상한(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.maxFactorExposurePct}
+              onChange={(event) =>
+                form.setMaxFactorExposurePct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="종목간 상관 상한" hint="0이면 비활성 · 0~1">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              max={0.999}
+              step="0.01"
+              value={form.maxPairCorrelation}
+              onChange={(event) =>
+                form.setMaxPairCorrelation(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="상관 lookback(봉)">
+            <input
+              className="ds-input"
+              type="number"
+              min={3}
+              value={form.correlationLookbackBars}
+              onChange={(event) =>
+                form.setCorrelationLookbackBars(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="전략의 종목별 하루 매수 횟수">
+            <span className="ds-caption">{dailyBuyLimit === undefined ? "전략 확인 중" : dailyBuyLimit === null ? "제한 없음" : `${dailyBuyLimit}회`} · 전략에서 설정</span>
+          </Field>
+          <Field label="주문 거부율 차단(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              max={100}
+              value={form.rejectionRateLimitPct}
+              onChange={(event) =>
+                form.setRejectionRateLimitPct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="거부율 rolling 표본(건)">
+            <input
+              className="ds-input"
+              type="number"
+              min={2}
+              value={form.rejectionWindowOrders}
+              onChange={(event) =>
+                form.setRejectionWindowOrders(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="거부율 최소 표본(건)">
+            <input
+              className="ds-input"
+              type="number"
+              min={1}
+              value={form.rejectionMinSamples}
+              onChange={(event) =>
+                form.setRejectionMinSamples(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <Field
+              label="종목별 sector/factor 분류 JSON"
+              hint={'예: {"005930":{"sector":"반도체","sector_source":"master:v1","factors":["수출"]}}'}
+            >
+              <textarea
+                className="ds-input"
+                rows={5}
+                spellCheck={false}
+                value={form.riskClassificationsJson}
+                onChange={(event) =>
+                  form.setRiskClassificationsJson(event.target.value)
+                }
+              />
+            </Field>
+          </div>
+          <div className="ds-card" style={{ gridColumn: "1 / -1" }}>
+            <div className="ds-card-head">
+              <div><strong>장기 보유 관리</strong><p className="ds-caption">thesis·목표·기간·펀더멘털 훼손·세후 배당 가정을 같은 계약으로 저장합니다.</p></div>
+            </div>
+            <div className="ds-grid-3">
+              <Field label="장기 thesis">
+                <input className="ds-input" value={form.longTermThesis} onChange={(event) => form.setLongTermThesis(event.target.value)} placeholder="예: ROIC 유지와 현금흐름 성장" />
+              </Field>
+              <Field label={`장기 목표가 (${currencyLabel})`}>
+                <input className="ds-input" type="number" min={0} value={form.longTermTargetPrice} onChange={(event) => form.setLongTermTargetPrice(numberValue(event.target.value))} />
+              </Field>
+              <Field label="보유 horizon">
+                <input className="ds-input" type="date" value={form.longTermHorizonDate} onChange={(event) => form.setLongTermHorizonDate(event.target.value)} />
+              </Field>
+              <Field label="훼손 감시 fund.* metric" hint="예: roe, operating_margin">
+                <input className="ds-input" value={form.longTermFundamentalMetric} onChange={(event) => form.setLongTermFundamentalMetric(event.target.value)} />
+              </Field>
+              <Field label="기준값 / 허용 훼손(%)">
+                <div className="ds-row">
+                  <input className="ds-input" type="number" value={form.longTermFundamentalBaseline} onChange={(event) => form.setLongTermFundamentalBaseline(numberValue(event.target.value))} />
+                  <input className="ds-input" type="number" min={0} value={form.longTermMaxDeteriorationPct} onChange={(event) => form.setLongTermMaxDeteriorationPct(numberValue(event.target.value))} />
+                </div>
+              </Field>
+              <Field label="예상 배당 / 세율(%)">
+                <div className="ds-row">
+                  <input className="ds-input" type="number" min={0} value={form.expectedDividendYieldPct} onChange={(event) => form.setExpectedDividendYieldPct(numberValue(event.target.value))} />
+                  <input className="ds-input" type="number" min={0} max={100} value={form.dividendTaxRatePct} onChange={(event) => form.setDividendTaxRatePct(numberValue(event.target.value))} />
+                </div>
+              </Field>
+            </div>
+          </div>
+          <Field label="보호 손절가" hint={currencyLabel}>
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.protectiveStopPrice}
+              onChange={(event) =>
+                form.setProtectiveStopPrice(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="보호 익절가" hint={currencyLabel}>
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.protectiveTakeProfitPrice}
+              onChange={(event) =>
+                form.setProtectiveTakeProfitPrice(
+                  numberValue(event.target.value),
+                )
+              }
+            />
+          </Field>
+          <Field label="진입 허용 시작" hint={`${marketTimeZoneLabel} · 비우면 전략 기본값 따름`}>
+            <input
+              className="ds-input"
+              placeholder="09:05"
+              value={form.entryAllowedAfterHhmm}
+              onChange={(event) =>
+                form.setEntryAllowedAfterHhmm(event.target.value)
+              }
+            />
+          </Field>
+          <Field label="진입 허용 마감" hint={`${marketTimeZoneLabel} · 비우면 전략 기본값 따름`}>
+            <input
+              className="ds-input"
+              placeholder="15:10"
+              value={form.entryAllowedBeforeHhmm}
+              onChange={(event) =>
+                form.setEntryAllowedBeforeHhmm(event.target.value)
+              }
+            />
+            <EffectiveNote policy={effectivePolicy} pick={(t) => t.entryWindow} />
+          </Field>
+          <Field label="강제 청산 시각" hint={`${marketTimeZoneLabel} · 비우면 전략 기본값 따름`}>
+            <input
+              className="ds-input"
+              placeholder="15:15"
+              value={form.forceExitAtHhmm}
+              onChange={(event) => form.setForceExitAtHhmm(event.target.value)}
+            />
+            <EffectiveNote policy={effectivePolicy} pick={(t) => t.forceExit} />
+          </Field>
+          <Field label="오버나잇 보유">
+            <select
+              className="ds-select"
+              value={
+                form.allowOvernight === null
+                  ? "strategy_default"
+                  : form.allowOvernight
+                    ? "allow"
+                    : "deny"
+              }
+              onChange={(event) =>
+                form.setAllowOvernight(
+                  event.target.value === "strategy_default"
+                    ? null
+                    : event.target.value === "allow",
+                )
+              }
+            >
+              <option value="strategy_default">전략 기본값 따름</option>
+              <option value="allow">허용</option>
+              <option value="deny">허용 안 함(강제 청산)</option>
+            </select>
+            <EffectiveNote policy={effectivePolicy} pick={(t) => t.overnight} />
+          </Field>
+          <Check
+            checked={form.useBrokerStop}
+            onChange={form.setUseBrokerStop}
+            disabled={usesUsMarket}
+            label={
+              usesUsMarket
+                ? "브로커 잔류 보호스톱 (미장 미지원)"
+                : "브로커 잔류 보호스톱 사용"
+            }
+          />
+        </div>
+      ) : null}
+
+      {step === 4 ? (
+        <div className="ds-grid-3">
+          <Field label="가상 시작 자산" hint={currencyLabel}>
+            <input
+              className="ds-input"
+              type="number"
+              min={1}
+              value={form.paperStartingCash}
+              onChange={(event) =>
+                form.setPaperStartingCash(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="수수료율(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              step="0.001"
+              value={form.commissionRatePct}
+              onChange={(event) =>
+                form.setCommissionRatePct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="거래세율(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              step="0.001"
+              value={form.taxRatePct}
+              onChange={(event) =>
+                form.setTaxRatePct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="슬리피지율(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              step="0.001"
+              value={form.slippageRatePct}
+              onChange={(event) =>
+                form.setSlippageRatePct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="주문 가격">
+            <select
+              className="ds-select"
+              value={form.orderPriceType}
+              onChange={(event) =>
+                form.setOrderPriceType(
+                  event.target.value as typeof form.orderPriceType,
+                )
+              }
+            >
+              <option value="market">시장가</option>
+              <option value="limit">마케터블 지정가</option>
+            </select>
+          </Field>
+          <Field label="지정가 슬리피지 캡(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              disabled={form.orderPriceType !== "limit"}
+              value={form.limitSlippageCapPct}
+              onChange={(event) =>
+                form.setLimitSlippageCapPct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="실주문 승인">
+            <select
+              className="ds-select"
+              value={form.approvalMode}
+              onChange={(event) =>
+                form.setApprovalMode(
+                  event.target.value as typeof form.approvalMode,
+                )
+              }
+            >
+              <option value="manual">후보마다 수동 승인</option>
+              <option value="automatic">모든 가드 통과 후 자동</option>
+            </select>
+          </Field>
+          <Field
+            label="지정가 미체결 timeout(초)"
+            hint="0이면 비활성. 취소 뒤 모든 가드를 다시 평가합니다."
+          >
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              disabled={form.orderPriceType !== "limit"}
+              value={form.limitTimeoutSeconds}
+              onChange={(event) =>
+                form.setLimitTimeoutSeconds(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="부분체결 잔량 정책">
+            <select
+              className="ds-select"
+              disabled={form.orderPriceType !== "limit"}
+              value={form.partialFillPolicy}
+              onChange={(event) =>
+                form.setPartialFillPolicy(
+                  event.target.value as typeof form.partialFillPolicy,
+                )
+              }
+            >
+              <option value="keep">체결분 유지·잔량 취소</option>
+              <option value="cancel_remaining">잔량 취소·종결</option>
+              <option value="replace_remaining">잔량 제한 재주문</option>
+            </select>
+          </Field>
+          <Field label="최대 취소·재주문 횟수">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              max={3}
+              disabled={
+                form.orderPriceType !== "limit" ||
+                form.partialFillPolicy !== "replace_remaining"
+              }
+              value={form.maxCancelReplace}
+              onChange={(event) =>
+                form.setMaxCancelReplace(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="분할 실행">
+            <select
+              className="ds-select"
+              value={form.slicingMode}
+              onChange={(event) =>
+                form.setSlicingMode(
+                  event.target.value as typeof form.slicingMode,
+                )
+              }
+            >
+              <option value="">분할 없음</option>
+              <option value="twap">TWAP</option>
+              <option value="participation">호가 참여율</option>
+            </select>
+          </Field>
+          <Field label="분할 횟수 / 간격(초)">
+            <div className="ds-row">
+              <input
+                className="ds-input"
+                type="number"
+                min={2}
+                max={20}
+                disabled={!form.slicingMode}
+                value={form.sliceCount}
+                onChange={(event) =>
+                  form.setSliceCount(numberValue(event.target.value))
+                }
+              />
+              <input
+                className="ds-input"
+                type="number"
+                min={30}
+                disabled={!form.slicingMode}
+                value={form.sliceIntervalSeconds}
+                onChange={(event) =>
+                  form.setSliceIntervalSeconds(numberValue(event.target.value))
+                }
+              />
+            </div>
+          </Field>
+          <Field label="호가 잔량 참여 상한(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0.1}
+              max={100}
+              step={0.1}
+              disabled={form.slicingMode !== "participation"}
+              value={form.maxBookParticipationPct}
+              onChange={(event) =>
+                form.setMaxBookParticipationPct(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field
+            label="국장 venue"
+            hint={
+              usesUsMarket
+                ? "미장에는 적용하지 않습니다."
+                : provider === "toss"
+                  ? "토스는 주문 단위 venue 선택을 지원하지 않습니다."
+                  : "KRX/NXT 두 축이 모두 신선할 때만 수수료 보정 최선가를 선택합니다."
+            }
+          >
+            <select
+              className="ds-select"
+              value={form.venueRouting}
+              disabled={usesUsMarket || provider === "toss"}
+              onChange={(event) =>
+                form.setVenueRouting(
+                  event.target.value as typeof form.venueRouting,
+                )
+              }
+            >
+              <option value="selected_session">선택 세션 고정</option>
+              <option value="fixed">고정 거래소 (LS 통합)</option>
+                <option value="best_explicit">KRX/NXT 명시 최선집행</option>
+            </select>
+          </Field>
+          {!usesUsMarket && (form.venueRouting === "fixed" || form.venueRouting === "best_explicit") ? <label className="ds-stack"><span>{form.venueRouting === "fixed" ? "고정 거래소" : "호가 비교 불가 시 거래소"}</span><select className="ds-select" value={form.venueRouting === "fixed" ? form.fixedVenue : form.fallbackVenue} onChange={(event) => { const value = event.target.value as "" | "KRX" | "NXT"; if (form.venueRouting === "fixed") form.setFixedVenue(value); else form.setFallbackVenue(value); }}><option value="">선택 필요</option><option value="KRX">KRX</option><option value="NXT">NXT</option></select></label> : null}
+          {form.venueRouting === "best_explicit" && !usesUsMarket ? (
+            <Field label="KRX / NXT 수수료(bps)">
+              <div className="ds-row">
+                <input className="ds-input" type="number" min={0} step={0.001} value={form.krxFeeBps} onChange={(event) => form.setKrxFeeBps(numberValue(event.target.value))} />
+                <input className="ds-input" type="number" min={0} step={0.001} value={form.nxtFeeBps} onChange={(event) => form.setNxtFeeBps(numberValue(event.target.value))} />
+              </div>
+            </Field>
+          ) : null}
+          <div className="ds-card" style={{ gridColumn: "1 / -1" }}>
+            <strong>Advanced 주문 capability</strong>
+            <p className="ds-caption">
+              브래킷/OCO는 {usesUsMarket ? "미장 미지원" : provider === "kis" || provider === "kiwoom" ? `${providerLabel} 보호스톱 지원` : `${providerLabel} 미지원`} · 예약 주문은 WatchBot 자동 실행 계약에서 지원하지 않아 숨은 일반 주문 fallback 없이 차단됩니다.
+            </p>
+          </div>
+          <Field label="쿨다운(초)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              value={form.cooldownSeconds}
+              onChange={(event) =>
+                form.setCooldownSeconds(numberValue(event.target.value))
+              }
+            />
+          </Field>
+          <Field label="리밸런싱">
+            <select
+              className="ds-select"
+              value={form.rebalanceCadence}
+              onChange={(event) =>
+                form.setRebalanceCadence(
+                  event.target.value as typeof form.rebalanceCadence,
+                )
+              }
+            >
+              <option value="">연속</option>
+              <option value="weekly">주간</option>
+              <option value="monthly">월간</option>
+              <option value="quarterly">분기</option>
+            </select>
+          </Field>
+          <Check
+            checked={form.autoSell}
+            onChange={form.setAutoSell}
+            label="SELL 자동 청산 허용"
+          />
+        </div>
+      ) : null}
+
+      {step === 5 ? (
+        <div style={{ display: "grid", gap: "var(--ds-space-sm)" }}>
+          <div className="ds-grid-4">
+            <div className="ds-stat">
+              <span className="ds-stat-label">잡</span>
+              <strong>{form.jobName || "—"}</strong>
+            </div>
+            <div className="ds-stat">
+              <span className="ds-stat-label">전략</span>
+              <strong>{strategy?.name ?? "—"}</strong>
+              <span className="ds-caption">
+                {triggerDefinitions.map((definition) => definition.label).join(" · ") || "—"}
+              </span>
+            </div>
+            <div className="ds-stat">
+              <span className="ds-stat-label">종목</span>
+              <strong>{form.stocks.length}개</strong>
+            </div>
+            <div className="ds-stat">
+              <span className="ds-stat-label">워크스페이스</span>
+              <strong>{kind}</strong>
+            </div>
+          </div>
+          <div className="ds-card">
+            <div className="ds-card-head">
+              <strong>실제 사건 소스</strong>
+              <span className="ds-caption">
+                {providerLabel} · {profileLabel} · {form.marketSession || "세션 미선택"}
+              </span>
+            </div>
+            {sourceDescriptions.length === 0 ? (
+              <p className="ds-caption">봉·세션 경계는 기존 평가 주기에서 처리합니다.</p>
+            ) : (
+              sourceDescriptions.map((description) => (
+                <p key={description} className="ds-data-sm">• {description}</p>
+              ))
+            )}
+          </div>
+          {runtimeBlockReasons.length > 0 ? (
+            <div
+              className="ds-card"
+              style={{ borderColor: "var(--ds-danger)", color: "var(--ds-danger)" }}
+            >
+              <strong>즉시 실행할 수 없습니다.</strong>
+              {kind === "dry-run" && hasLiveOnlyTrigger ? (
+                <p className="ds-data-sm">저장은 가능하며 시작·활성화만 차단됩니다.</p>
+              ) : null}
+              {runtimeBlockReasons.map((reason) => (
+                <p key={reason} className="ds-data-sm">• {reason}</p>
+              ))}
+            </div>
+          ) : null}
+          {Object.values(validation).length > 0 ? (
+            <div
+              className="ds-card"
+              style={{
+                borderColor: "var(--ds-danger)",
+                color: "var(--ds-danger)",
+              }}
+            >
+              {Object.values(validation).map((message) => (
+                <p key={message}>• {message}</p>
+              ))}
+            </div>
+          ) : null}
+          {warnings.length > 0 ? (
+            <div
+              className="ds-card"
+              style={{ borderColor: "var(--ds-warning)" }}
+            >
+              {warnings.map((warning) => (
+                <p key={warning.key} className="ds-data-sm">
+                  ⚠ {warning.message}
+                </p>
+              ))}
+            </div>
+          ) : null}
+          <Check
+            checked={runAfterSave}
+            onChange={setRunAfterSave}
+            label="저장 후 즉시 시작·실행"
+            disabled={!runAfterSave && runtimeBlockReasons.length > 0}
+          />
+          {kind === "live-order" ? (
+            <div
+              className="ds-card"
+              style={{ borderColor: "var(--ds-danger)" }}
+            >
+              <Check
+                checked={liveConfirmed}
+                onChange={onLiveConfirmed}
+                label="실계좌 조작임을 확인했습니다 (액션 종료 후 자동 해제)"
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {periodErrors.length > 0 && (
+        <div role="alert" className="ds-card ds-data-sm" style={{ color: "var(--ds-danger)" }}>
+          {periodErrors.map((message) => <p key={message}>{message}</p>)}
+        </div>
+      )}
+      {localError ? (
+        <div
+          className="ds-card ds-data-sm"
+          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}
+        >
+          {localError}
+        </div>
+      ) : null}
+      <div className="ds-row" style={{ justifyContent: "space-between" }}>
+        <button
+          type="button"
+          className="ds-btn ds-btn--utility"
+          onClick={onCancel}
+        >
+          취소
+        </button>
+        <div className="ds-row">
+          <button
+            type="button"
+            className="ds-btn ds-btn--utility"
+            disabled={step === 0}
+            onClick={() => setStep((current) => Math.max(0, current - 1))}
+          >
+            이전
+          </button>
+          {step < STEPS.length - 1 ? (
+            <button
+              type="button"
+              className="ds-btn ds-btn--primary"
+              onClick={() =>
+                setStep((current) => Math.min(STEPS.length - 1, current + 1))
+              }
+            >
+              다음
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ds-btn ds-btn--primary"
+              disabled={
+                busy ||
+                (runAfterSave && runtimeBlockReasons.length > 0)
+              }
+              onClick={() => void submit()}
+            >
+              {busy ? <Loader2 className="ds-icon ds-icon--sm" /> : null}
+              {runAfterSave ? "저장 후 즉시 시작" : "저장"}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

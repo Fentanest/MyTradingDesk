@@ -1,0 +1,419 @@
+"use client";
+
+/**
+ * 데스크·포트폴리오 공용 quote-only 스트림 store/hook.
+ *
+ * 새 프로토콜이나 새 SSE endpoint를 만들지 않고 각 시장 어댑터의 기존
+ * `openQuoteStream`만 받는다. store는 보유 수량·평균단가를 전혀 모르며 가격
+ * snapshot만 소유한다. 프레임 자기서술 축이 현재 세션과 정확히 같은 경우만
+ * 반영하므로 요청 세션을 프레임에 덧씌우는 우회는 기각한다.
+ *
+ * 연결 정책은 page-level owner다. 데스크는 이 훅을 한 번, 포트폴리오는 시장별
+ * 한 번(KR/US 합계 최대 두 번) 호출한다. 같은 화면 안에서 시장·세션·코드 집합이
+ * 같으면 문자열 connection key가 유지돼 중복 연결이 생기지 않는다. 서로 다른
+ * 페이지의 EventSource를 앱 전역 singleton으로 합치지는 않는다. 페이지 수명과
+ * 인증/visibility 정리를 섞으면 한 화면의 unmount가 다른 화면 구독을 끊기 때문이다.
+ */
+
+import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  getLastKnownPrices,
+  type LastKnownPriceAxis,
+} from "@/lib/api/market";
+import type { SessionAuthority } from "@/lib/api/session-authority";
+import type { MarketId } from "../types";
+import { marketRulesFor } from "./market-rules";
+import { toLastKnownQuoteSnapshot } from "./stream";
+import type {
+  DeskLiveAxis,
+  DeskLiveQuoteFrame,
+  DeskLiveQuoteSnapshot,
+  DeskLiveSession,
+  DeskLiveStreamContext,
+} from "./types";
+
+export type QuoteOnlySnapshot = {
+  byCode: Record<string, DeskLiveQuoteSnapshot>;
+  lastFrameAt: number;
+  error: string | null;
+  connectionKey: string;
+};
+
+export type QuoteOnlyStore = {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => QuoteOnlySnapshot;
+  reset: (connectionKey: string) => void;
+  apply: (
+    frames: readonly DeskLiveQuoteFrame[],
+    axis: DeskLiveAxis | null,
+    axisState: QuoteAxisState,
+    now: number,
+  ) => DeskLiveQuoteFrame[];
+  applySnapshots: (
+    quotes: readonly DeskLiveQuoteSnapshot[],
+    axis: DeskLiveAxis | null,
+    axisState: QuoteAxisState,
+    connectionKey: string,
+  ) => number;
+  settleBootstrap: (connectionKey: string) => void;
+  fail: (error: string) => void;
+};
+
+const EMPTY_QUOTE_ONLY_SNAPSHOT: QuoteOnlySnapshot = {
+  byCode: {},
+  lastFrameAt: 0,
+  error: null,
+  connectionKey: "",
+};
+
+const HIDDEN_VISIBILITY_STATE: DocumentVisibilityState = "hidden";
+
+export type QuoteAxisState = "open" | "closed";
+
+export type QuoteAxisContext = {
+  axis: DeskLiveAxis | null;
+  state: QuoteAxisState | null;
+  tradingDate: string | null;
+};
+
+function subscribePageVisibility(onStoreChange: () => void): () => void {
+  document.addEventListener("visibilitychange", onStoreChange);
+  return () => document.removeEventListener("visibilitychange", onStoreChange);
+}
+
+function getPageVisibleSnapshot(): boolean {
+  return document.visibilityState !== HIDDEN_VISIBILITY_STATE;
+}
+
+function getServerPageVisibleSnapshot(): boolean {
+  return true;
+}
+
+export function expectedQuoteAxis(
+  market: MarketId,
+  session: DeskLiveSession,
+): DeskLiveAxis | null {
+  return marketRulesFor(market).expectedAxis(session);
+}
+
+/**
+ * 미장은 화면 탭이 아니라 서버 권위가 현재 quote 축을 정한다. 휴장에는 선택 UI를
+ * 되살리지 않고 정규장 공식 종가를 표시하는 좁은 예외만 적용한다. unknown 또는
+ * 만료 권위에서 브라우저 시계로 축을 추측하지 않는다.
+ */
+export function quoteAxisContext(
+  market: MarketId,
+  session: DeskLiveSession,
+  usAuthority?: Readonly<SessionAuthority>,
+): QuoteAxisContext {
+  return marketRulesFor(market).quoteAxisContext(session, usAuthority);
+}
+
+function quoteSnapshot(frame: DeskLiveQuoteFrame): DeskLiveQuoteSnapshot {
+  return {
+    kind: "live_tick",
+    code: frame.code,
+    price: frame.price,
+    change: frame.change,
+    changeRate: frame.changeRate,
+    strength: frame.strength,
+    tradeTime: frame.tradeTime,
+    ts: frame.ts,
+    axis: frame.axis,
+    tradingDate: frame.tradingDate,
+    source: "ls_sse",
+    priceDate: frame.tradingDate ?? "",
+    // recv_ts(frame.ts)는 수신 시각이다. 원문 체결 시각 증거가 없으면 null을 보존한다.
+    quotedAt: frame.tradeTs != null ? frame.tradeTs * 1_000 : null,
+    observedAt: null,
+    staleReason: "",
+    durableAt: null,
+  };
+}
+
+/** observed_at/durable_at은 복원 시각일 뿐 가격 시각이 아니므로 비교하지 않는다. */
+export function quoteSnapshotAfter(
+  candidate: DeskLiveQuoteSnapshot,
+  current: DeskLiveQuoteSnapshot,
+  axisState: QuoteAxisState,
+): boolean {
+  // date-only와 timed 모두 시장 거래일을 먼저 비교한다.
+  if (candidate.priceDate && current.priceDate && candidate.priceDate !== current.priceDate) {
+    return candidate.priceDate > current.priceDate;
+  }
+  // 같은 거래일의 공식 종가 우선은 서버가 닫힘을 확정한 축에만 적용한다.
+  if (
+    axisState === "closed" && candidate.priceDate !== "" &&
+    candidate.priceDate === current.priceDate &&
+    (candidate.source === "daily_close" || current.source === "daily_close")
+  ) {
+    return candidate.source === "daily_close" && current.source !== "daily_close";
+  }
+  if (candidate.quotedAt != null && current.quotedAt != null) {
+    if (candidate.quotedAt !== current.quotedAt) return candidate.quotedAt > current.quotedAt;
+    if (candidate.kind !== current.kind) return candidate.kind === "live_tick";
+    // 공급자가 초 단위 체결시각만 주므로 한 초 안의 여러 체결은 같은 quotedAt을
+    // 갖는다. live_tick끼리는 openQuoteStream이 보존한 수신 순서에서 뒤 프레임을
+    // 최신 값으로 삼는다. 더 이른 quotedAt만 역행으로 거부한다.
+    return candidate.kind === "live_tick";
+  }
+  if (candidate.quotedAt != null && current.quotedAt == null) return true;
+  if (candidate.quotedAt == null && current.quotedAt != null) return false;
+  if (candidate.priceDate !== current.priceDate) return candidate.priceDate > current.priceDate;
+  return candidate.kind === "live_tick" && current.kind !== "live_tick";
+}
+
+export function quoteSourceLabel(
+  quote: DeskLiveQuoteSnapshot | null | undefined,
+  market: MarketId,
+): string | null {
+  if (!quote) return null;
+  if (quote.source === "daily_close") {
+    return `종가 (${quote.priceDate || "거래일 미상"}) · 공식 일봉`;
+  }
+  let when = quote.priceDate || "시각 미상";
+  if (quote.quotedAt != null) {
+    when = new Intl.DateTimeFormat("ko-KR", {
+      timeZone: marketRulesFor(market).timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).format(new Date(quote.quotedAt));
+  }
+  const source = quote.source === "ls_sse" ? "LS 실시간" : "피드";
+  return `마지막 체결 (${when}) · ${source}`;
+}
+
+export function createQuoteOnlyStore(): QuoteOnlyStore {
+  const listeners = new Set<() => void>();
+  let snapshot = EMPTY_QUOTE_ONLY_SNAPSHOT;
+  const emit = () => listeners.forEach((listener) => listener());
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => snapshot,
+    reset(connectionKey) {
+      snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey };
+      emit();
+    },
+    apply(frames, axis, axisState, now) {
+      if (!axis) return [];
+      const accepted: DeskLiveQuoteFrame[] = [];
+      const latest = { ...snapshot.byCode };
+      for (const frame of frames) {
+        if (!quoteFrameMatchesCurrentAxis(frame, axis)) continue;
+        const candidate = quoteSnapshot(frame);
+        const current = latest[frame.code];
+        if (current && !quoteSnapshotAfter(candidate, current, axisState)) continue;
+        latest[frame.code] = candidate;
+        accepted.push(frame);
+      }
+      if (accepted.length === 0) return [];
+      snapshot = { ...snapshot, byCode: latest, lastFrameAt: now, error: null };
+      emit();
+      return accepted;
+    },
+    applySnapshots(quotes, axis, axisState, connectionKey) {
+      if (!axis || snapshot.connectionKey !== connectionKey) return 0;
+      const latest = { ...snapshot.byCode };
+      let accepted = 0;
+      for (const candidate of quotes) {
+        if (
+          candidate.axis !== axis || candidate.code.length === 0 ||
+          !Number.isFinite(candidate.price) || !(candidate.price > 0)
+        ) continue;
+        const current = latest[candidate.code];
+        if (current && !quoteSnapshotAfter(candidate, current, axisState)) continue;
+        latest[candidate.code] = candidate;
+        accepted += 1;
+      }
+      if (accepted > 0) {
+        snapshot = { ...snapshot, byCode: latest, error: null };
+        emit();
+      }
+      return accepted;
+    },
+    settleBootstrap(connectionKey) {
+      if (snapshot.connectionKey !== connectionKey || snapshot.error == null) return;
+      snapshot = { ...snapshot, error: null };
+      emit();
+    },
+    fail(error) {
+      if (snapshot.error === error) return;
+      snapshot = { ...snapshot, error };
+      emit();
+    },
+  };
+}
+
+function quoteFrameMatchesCurrentAxis(
+  frame: DeskLiveQuoteFrame,
+  axis: DeskLiveAxis,
+): boolean {
+  return frame.axis === axis && frame.code.length > 0 &&
+    Number.isFinite(frame.price) && frame.price > 0;
+}
+
+function quoteFramesForCurrentAxis(
+  frames: readonly DeskLiveQuoteFrame[],
+  axis: DeskLiveAxis | null,
+): DeskLiveQuoteFrame[] {
+  if (!axis) return [];
+  return frames.filter((frame) => quoteFrameMatchesCurrentAxis(frame, axis));
+}
+
+type OpenQuoteStream = (
+  ctx: DeskLiveStreamContext,
+  onFrames: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void,
+  onDown: (error: string) => void,
+) => () => void;
+
+export function useQuoteOnlyStream({
+  market,
+  session,
+  codes,
+  selectedCode,
+  timeframe = "1m",
+  usAuthority,
+  enabled,
+  openStream,
+  onFrames,
+  onRawFrames,
+  onDown,
+}: {
+  market: MarketId;
+  session: DeskLiveSession;
+  codes: readonly string[];
+  selectedCode?: string;
+  timeframe?: string;
+  /** Server-owned US session/calendar authority. Missing/expired stays unavailable. */
+  usAuthority?: Readonly<SessionAuthority>;
+  enabled: boolean;
+  openStream?: OpenQuoteStream;
+  /** Current-axis trade frames in source arrival order; independent of quote-store adoption. */
+  onFrames?: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void;
+  /** Raw self-described frames before the current-session quote filter. */
+  onRawFrames?: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void;
+  onDown?: (error: string) => void;
+}): QuoteOnlySnapshot {
+  const codesKey = Array.from(new Set(codes.filter(Boolean))).sort().join(",");
+  const quoteContext = quoteAxisContext(market, session, usAuthority);
+  const connectionKey = `${market}:${quoteContext.axis ?? session}:${quoteContext.state ?? "bootstrap"}:${quoteContext.tradingDate ?? ""}:${codesKey}`;
+  const [store] = useState(createQuoteOnlyStore);
+  const snapshot = useSyncExternalStore(
+    store.subscribe,
+    store.getSnapshot,
+    () => EMPTY_QUOTE_ONLY_SNAPSHOT,
+  );
+  const pageVisible = useSyncExternalStore(
+    subscribePageVisibility,
+    getPageVisibleSnapshot,
+    getServerPageVisibleSnapshot,
+  );
+
+  useEffect(() => {
+    store.reset(connectionKey);
+    if (!enabled || !pageVisible || !openStream || !codesKey) return;
+    const streamCodes = codesKey.split(",");
+    const primary =
+      selectedCode && streamCodes.includes(selectedCode) ? selectedCode : streamCodes[0];
+    const axis = quoteContext.axis;
+    if (!axis) return;
+    const apiAxis: LastKnownPriceAxis = axis === "J" ? "krx"
+      : axis === "NX" ? "nxt"
+        : axis === "UN" ? "unified" : axis;
+    const abort = new AbortController();
+    let stopped = false;
+    let bootstrapPending = false;
+    // 국장은 별도 프런트 권위 DTO가 없다. include_stale 응답의 daily_close는
+    // 닫힘의 충분한 증거이고, 그 외에는 실제 시각 순서를 유지한다.
+    let inferredAxisState: QuoteAxisState = quoteContext.state ?? "open";
+    const bootstrap = async () => {
+      if (stopped || bootstrapPending) return;
+      bootstrapPending = true;
+      try {
+        const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
+          signal: abort.signal,
+        });
+        if (stopped) return;
+        const quotes = response.quotes
+          .filter(quote => market !== "us" || quoteContext.state !== "closed" || quote.source === "daily_close")
+          .map((quote) => toLastKnownQuoteSnapshot(quote, market))
+          .filter((quote): quote is DeskLiveQuoteSnapshot => quote != null);
+        inferredAxisState = quoteContext.state ?? (
+          quotes.some((quote) => quote.source === "daily_close") ? "closed" : "open"
+        );
+        store.applySnapshots(quotes, axis, inferredAxisState, connectionKey);
+        store.settleBootstrap(connectionKey);
+      } catch (error) {
+        if (!stopped && !abort.signal.aborted) {
+          store.fail(error instanceof Error ? error.message : "마지막 체결 조회 실패");
+        }
+      } finally {
+        bootstrapPending = false;
+      }
+    };
+    void bootstrap();
+    const close = openStream(
+      { code: primary, session, timeframe, codes: streamCodes },
+      (frames, syncedAt) => {
+        onRawFrames?.(frames, syncedAt);
+        const scoped = marketRulesFor(market).frameScope === "trading-date"
+          ? frames.filter((frame) => quoteContext.tradingDate != null && frame.tradingDate === quoteContext.tradingDate)
+          : frames;
+        const tapeFrames = quoteFramesForCurrentAxis(scoped, axis);
+        const before = store.getSnapshot().byCode;
+        const accepted = store.apply(tapeFrames, axis, inferredAxisState, Date.now());
+        if (
+          marketRulesFor(market).reopenClosedAxisOnNewDay && inferredAxisState === "closed" &&
+          accepted.some((frame) => {
+            const prior = before[frame.code];
+            return prior?.source === "daily_close" && Boolean(frame.tradingDate) &&
+              Boolean(prior.priceDate) && (frame.tradingDate as string) > prior.priceDate;
+          })
+        ) {
+          // 새 거래일의 첫 실제 체결은 닫힌 전 거래일 종가를 이긴 뒤 열린 축으로 전환한다.
+          inferredAxisState = "open";
+        }
+        // 현재가 store는 역행 프레임을 거를 수 있지만 체결 테이프는 현재 축의
+        // 원문 체결을 수신 순서대로 모두 소비해야 한다(같은 초 복수 체결 포함).
+        if (tapeFrames.length > 0) onFrames?.(tapeFrames, syncedAt);
+      },
+      (error) => {
+        store.fail(error);
+        onDown?.(error);
+        void bootstrap();
+      },
+    );
+    return () => {
+      stopped = true;
+      abort.abort();
+      close();
+    };
+  }, [
+    codesKey,
+    connectionKey,
+    enabled,
+    market,
+    onDown,
+    onFrames,
+    onRawFrames,
+    openStream,
+    pageVisible,
+    selectedCode,
+    session,
+    store,
+    timeframe,
+    quoteContext.axis,
+    quoteContext.state,
+    quoteContext.tradingDate,
+  ]);
+
+  return snapshot;
+}

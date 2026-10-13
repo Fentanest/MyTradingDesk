@@ -1,0 +1,218 @@
+import type { MarketId } from "../types";
+import type { DeskAccount, DeskCandle, DeskHolding, DeskOrder } from "../types";
+import type { RecordedTrendHistoryData } from "@/lib/api/trend-recorder";
+import { buildDeskTechnical } from "./indicators";
+import type {
+  DeskDomainPatch,
+  DeskIntradayHistoryResult,
+  DeskLiveContext,
+  DeskMarketRules,
+  DeskLiveStreamContext,
+  DeskNoticeContext,
+  DeskOrderNotice,
+} from "./types";
+import { errorMessage } from "./types";
+
+/** Read-only account mapping. Source requests and broker fields stay in the adapters. */
+export function mapAccountHoldings<T>(
+  rows: T[],
+  evalAmount: (row: T) => number,
+  map: (row: T) => Omit<DeskHolding, "weight">,
+): { totalEval: number; holdings: DeskHolding[] } {
+  const totalEval = rows.reduce((sum, row) => sum + evalAmount(row), 0);
+  const holdings = rows.map((row) => ({
+    ...map(row),
+    weight: totalEval > 0 ? Math.round((evalAmount(row) / totalEval) * 1000) / 10 : 0,
+  }));
+  return { totalEval, holdings };
+}
+
+export function buildAccountPatch(config: {
+  account: DeskAccount;
+  holdings: DeskHolding[];
+  selected: string;
+  orderableQty?: number;
+  partialNote: string;
+}): DeskDomainPatch {
+  const mine = config.holdings.find((holding) => holding.code === config.selected);
+  return {
+    overlay: {
+      account: config.account,
+      holdings: config.holdings,
+      myPosition: mine
+        ? {
+            qty: mine.qty,
+            orderableQty: config.orderableQty ?? mine.qty,
+            avgPrice: mine.avgPrice,
+            lastPrice: mine.lastPrice,
+            pnl: mine.pnl,
+            pnlRate: mine.pnlRate,
+          }
+        : null,
+    },
+    partialNote: config.partialNote,
+  };
+}
+
+/** History first, then pending rows overwrite matching IDs; anonymous rows survive. */
+export function mergeOrderRows<H, P>(
+  historyRows: H[] | null,
+  pendingRows: P[] | null,
+  mapHistory: (row: H) => DeskOrder,
+  mapPending: (row: P) => DeskOrder,
+): DeskOrder[] {
+  const byNo = new Map<string, DeskOrder>();
+  const noId: DeskOrder[] = [];
+  const put = (order: DeskOrder) => (order.orderNo ? byNo.set(order.orderNo, order) : noId.push(order));
+  for (const row of historyRows ?? []) put(mapHistory(row));
+  for (const row of pendingRows ?? []) put(mapPending(row));
+  // Both adapters request today's rows and use HH:MM:SS labels.
+  return [...byNo.values(), ...noId].sort((a, b) => b.time.localeCompare(a.time));
+}
+
+/** Authentication and failure policy run in the adapter before this result assembly. */
+export function buildOrdersPatch(config: {
+  orders: DeskOrder[];
+  historyError: unknown;
+  timeLabel: string;
+  partialNote: string | undefined;
+}): DeskDomainPatch {
+  return {
+    overlay: {
+      orders: config.orders,
+      orderMeta: {
+        authRequired: false,
+        syncing: false,
+        // The live hook owns noticeConnected; polling must not overwrite it.
+        syncedAt: `${config.timeLabel} 동기화`,
+      },
+      orderHistory: config.historyError
+        ? {
+            phase: "failed",
+            reason: `당일 이력 조회 실패 — ${errorMessage(config.historyError, "원인 미상")}`,
+          }
+        : { phase: "live" },
+    },
+    partialNote: config.partialNote,
+  };
+}
+
+/** The market adapters own the request and failure policy; only the response shape is shared. */
+export function mapRecordedTrendHistory(
+  data: RecordedTrendHistoryData,
+  minuteLabel: (timestamp: number) => string,
+): DeskIntradayHistoryResult {
+  const selectedDate = data.selected_date ?? data.series?.date ?? null;
+  const points = data.series
+    ? data.series.points
+        .filter((point) => Number.isFinite(point.timestamp) && point.price > 0)
+        .map((point) => ({ t: minuteLabel(point.timestamp), value: point.price }))
+    : null;
+  return { dates: data.dates ?? [], selectedDate, points };
+}
+
+/** Daily source selection, minimum length and partial notes stay with each adapter. */
+export function mapTechnicalPatch(
+  daily: DeskCandle[],
+  fmt: DeskMarketRules["fmt"],
+): DeskDomainPatch {
+  return { overlay: { technical: buildDeskTechnical(daily, fmt) } };
+}
+
+type AgentItem = {
+  run_id: string;
+  analysis_date: string;
+  signal?: string | null;
+  thesis?: { summary?: string | null } | null;
+  structured_trade_plan?: { executive_summary?: string | null } | null;
+  trade_plan?: { executive_summary?: string | null } | null;
+};
+
+export function orderTimeLabel(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length >= 6) {
+    return `${digits.slice(0, 2)}:${digits.slice(2, 4)}:${digits.slice(4, 6)}`;
+  }
+  return raw;
+}
+
+export function createAgentFetcher(config: {
+  normalizeCode: (code: string) => string;
+  emptyNote: string;
+  lookup: (params: { ticker: string; limit: number }) => Promise<{ items?: AgentItem[] | null }>;
+  reportPath: (runId: string) => string;
+}): (ctx: DeskLiveContext) => Promise<DeskDomainPatch> {
+  return async (ctx) => {
+    const code = config.normalizeCode(ctx.code);
+    const response = await config.lookup({ ticker: code, limit: 5 });
+    const reports = (response.items ?? []).map((item) => {
+      const signal = (item.signal ?? "").toUpperCase();
+      const tone = signal.includes("BUY") || signal.includes("OVERWEIGHT") ? 1
+        : signal.includes("SELL") || signal.includes("UNDERWEIGHT") ? -1 : 0;
+      return {
+        runId: item.run_id,
+        date: item.analysis_date,
+        signal: item.signal ?? "—",
+        tone,
+        summary: item.thesis?.summary ?? item.structured_trade_plan?.executive_summary ??
+          item.trade_plan?.executive_summary ?? "",
+        href: config.reportPath(item.run_id),
+      };
+    });
+    return {
+      overlay: { agentReports: reports },
+      partialNote: reports.length === 0 ? config.emptyNote : undefined,
+    };
+  };
+}
+
+type ContextLoader = (market: MarketId, code: string, signal?: AbortSignal) => Promise<DeskDomainPatch>;
+export function createContextFetchers(config: {
+  market: MarketId;
+  normalizeCode: (code: string) => string;
+  news: ContextLoader;
+  community: ContextLoader;
+  stockInfo: ContextLoader;
+  financials: ContextLoader;
+}) {
+  const fetchWith = (loader: ContextLoader) => (ctx: DeskLiveContext) =>
+    loader(config.market, config.normalizeCode(ctx.code), ctx.signal);
+  return {
+    fetchNews: fetchWith(config.news),
+    fetchCommunity: fetchWith(config.community),
+    fetchStockInfo: fetchWith(config.stockInfo),
+    fetchFinancials: fetchWith(config.financials),
+  };
+}
+
+export function quoteStreamCodes(
+  ctx: DeskLiveStreamContext,
+  normalizeCode: (code: string) => string,
+): string[] {
+  return Array.from(new Set([...ctx.codes, ctx.code].map((code) => normalizeCode(code)).filter((code) => code.length > 0))).sort();
+}
+
+type NoticeOptions = {
+  ctx: DeskNoticeContext;
+  trId: string;
+  normalizeCode: (code: string) => string;
+  onNotice: (notice: DeskOrderNotice) => void;
+  onStatus: (connected: boolean) => void;
+};
+export function createNoticeStream(config: {
+  trIdForMode: (mode: DeskNoticeContext["mode"]) => string;
+  normalizeCode: (code: string) => string;
+  openStream: (options: NoticeOptions) => () => void;
+}) {
+  return (
+    ctx: DeskNoticeContext,
+    onNotice: (notice: DeskOrderNotice) => void,
+    onStatus: (connected: boolean) => void,
+  ): (() => void) => config.openStream({
+    ctx,
+    trId: config.trIdForMode(ctx.mode),
+    normalizeCode: config.normalizeCode,
+    onNotice,
+    onStatus,
+  });
+}

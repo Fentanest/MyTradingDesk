@@ -1,0 +1,20 @@
+{
+  "_fixture": {
+    "kind": "official_workbook_row",
+    "broker_egress": false,
+    "source": "docs/broker-apis/attachments/kis/kis_api_collection-20261004.xlsx",
+    "sheet": "장내채권 기간별시세(일)",
+    "row": "first response-example row; minute example is 30s: field mapping only, not a live 1m cadence replay"
+  },
+  "rt_cd": "0",
+  "output": [
+    {
+      "stck_bsop_date": "20240610",
+      "bond_oprc": "0.00",
+      "bond_hgpr": "0.00",
+      "bond_lwpr": "0.00",
+      "bond_prpr": "10997.10",
+      "acml_vol": "0"
+    }
+  ]
+}

@@ -1,0 +1,696 @@
+package handlers
+
+// Multi-broker overseas-stock account/order adapter.
+//
+// KIS keeps using the generated registry routes byte-for-byte. The middleware
+// below only consumes non-KIS requests, after checking AccountBroker's real
+// Overseas capability. Request fields and upstream TRs are based on the local
+// broker specs in docs/broker-apis/; no session code is invented. In particular:
+//   - Kiwoom: /api/us/ordr ust20000~3 + ust31490,
+//     /api/us/acnt ust21050/70/21150/60 (ust21160 is a spec-family member;
+//     this adapter currently calls the other three account TRs)
+//   - LS: /overseas-stock/order COSAT00301/311 and account COSAQ/COSOQ TRs
+//   - Toss: the common /api/v1/orders, holdings and order-info resources
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+type overseasSessionPolicy struct {
+	Enabled           bool   `json:"enabled"`
+	Verification      string `json:"verification"`
+	Note              string `json:"note"`
+	SuggestedProvider string `json:"suggested_provider,omitempty"`
+}
+
+type overseasPreparedCall struct {
+	Provider   string         `json:"provider"`
+	Operation  string         `json:"operation"`
+	Resource   string         `json:"resource"`
+	Selector   string         `json:"selector,omitempty"`
+	HTTPMethod string         `json:"http_method,omitempty"`
+	Body       map[string]any `json:"body,omitempty"`
+}
+
+func normalizeOverseasSession(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "day", "daytime", "day-market":
+		return "daytime"
+	case "pre", "premarket", "pre-market":
+		return "pre"
+	case "after", "aftermarket", "after-market":
+		return "after"
+	case "regular", "main", "regular-market":
+		return "regular"
+	default:
+		return "regular"
+	}
+}
+
+func overseasPolicy(provider, session string) overseasSessionPolicy {
+	session = normalizeOverseasSession(session)
+	switch provider {
+	case "kiwoom":
+		if session == "daytime" || session == "regular" {
+			return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "키움 공식 공지가 미국주식 주간거래·정규거래와 모의투자를 명시합니다. 주문 API에는 세션 선택 필드가 없어 접수 시각 기준 서버 라우팅입니다."}
+		}
+		return overseasSessionPolicy{Enabled: true, Verification: "unverified", Note: "키움 미국주식 주문 API에 프리·애프터 세션 선택 필드가 없고 공식 지원 범위가 문서화되지 않았습니다. 현재 시각 그대로 패스스루하며 접수 여부는 브로커 응답이 결정합니다.", SuggestedProvider: "kis"}
+	case "ls":
+		if session == "daytime" {
+			return overseasSessionPolicy{Enabled: false, Verification: "blocked", Note: "LS 공식 OpenAPI 전수 명세에 주간거래 TR·ATS 시장코드가 없어 주간거래 주문을 차단합니다.", SuggestedProvider: "kis"}
+		}
+		if session == "regular" {
+			return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "LS COSAT00301 정규 미국시장 주문 경로입니다. 거래소는 NYSE(81)·NASDAQ(82)만 문서화되어 있습니다."}
+		}
+		return overseasSessionPolicy{Enabled: true, Verification: "unverified", Note: "LS OpenAPI는 프리·애프터 세션 파라미터와 접수 범위를 문서화하지 않았습니다. 81/82 주문 경로로 패스스루하며 브로커 응답이 접수 여부를 결정합니다.", SuggestedProvider: "kis"}
+	case "toss":
+		if session == "regular" {
+			return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "토스 공통 주문 API가 미국 티커를 처리하며 서버가 주문 가능 시간을 검증합니다."}
+		}
+		return overseasSessionPolicy{Enabled: true, Verification: "unverified", Note: "토스 주문 요청에는 세션 선택 필드가 없습니다. 현재 시각 그대로 전송하고 order-hours-closed 등 공식 서버 응답으로 접수 여부를 판정합니다."}
+	default:
+		return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "KIS 해외주식 세션별 공식 주문 경로를 사용합니다."}
+	}
+}
+
+// RegisterOverseasBrokerCapabilities exposes the same policy used by the write
+// gate. The UI never keeps a second hard-coded broker/session matrix.
+func RegisterOverseasBrokerCapabilities(g fiber.Router, d *Deps) {
+	g.Get("/capabilities", func(c *fiber.Ctx) error {
+		broker := brokerFor(executionProvider(c, d))
+		sessions := fiber.Map{}
+		for _, session := range []string{"daytime", "pre", "regular", "after"} {
+			sessions[session] = overseasPolicy(broker.Name(), session)
+		}
+		selected := normalizeOverseasSession(c.Query("session"))
+		return c.JSON(fiber.Map{
+			"broker":       broker.Name(),
+			"overseas":     broker.Capabilities().Overseas,
+			"reservation":  broker.Capabilities().OverseasReservation,
+			"session":      selected,
+			"policy":       overseasPolicy(broker.Name(), selected),
+			"sessions":     sessions,
+			"capabilities": broker.Capabilities(),
+		})
+	})
+}
+
+func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, route string) error {
+	operation := map[string]string{"order": "order", "daytime-order": "daytime-order", "order-rvsecncl": "revise-cancel", "daytime-order-rvsecncl": "revise-cancel", "order-resv": "reservation", "order-resv-ccnl": "reservation-cancel"}[route]
+	if operation == "" {
+		return errJSON(c, fiber.StatusNotImplemented, "selected broker does not implement this overseas order route")
+	}
+	if (operation == "reservation" || operation == "reservation-cancel") && !broker.Capabilities().OverseasReservation {
+		return errJSON(c, fiber.StatusNotImplemented, "selected broker does not expose a verified KIS-compatible overseas reservation route")
+	}
+	raw := map[string]any{}
+	if len(c.Body()) > 0 {
+		if err := c.BodyParser(&raw); err != nil {
+			return errJSON(c, fiber.StatusBadRequest, "invalid json body")
+		}
+	}
+	session := normalizeOverseasSession(mapString(raw, "session"))
+	if operation == "daytime-order" || route == "daytime-order-rvsecncl" {
+		session = "daytime"
+	}
+	policy := overseasPolicy(broker.Name(), session)
+	if !policy.Enabled {
+		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
+			"status": "error", "blocked": true, "message": policy.Note,
+			"broker": broker.Name(), "session_policy": policy,
+		})
+	}
+	prepared, err := prepareOverseasCall(c, broker.Name(), operation, raw)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	if prepared.Provider == "toss" && d.Toss != nil {
+		if err := d.Toss.CheckOrderAdmission(executionProfile(c, d), prepared.HTTPMethod, prepared.Resource, prepared.Body); err != nil {
+			return n18Error(c, err)
+		}
+	}
+	dryRun := mapBool(raw, "dry_run") || strings.EqualFold(c.Query("dry_run"), "true")
+	traceID := ensureMutationTraceID(c)
+	requestSnapshot := mutationAuditRequestSnapshot(raw)
+	if !dryRun {
+		if err := requireLiveOrderConfirmation(c); err != nil {
+			return err
+		}
+	}
+	if dryRun {
+		response := fiber.Map{
+			"status": "success", "dry_run": true,
+			"message": "dry-run: broker write was not sent",
+			"broker":  broker.Name(), "session_policy": policy,
+			"data": fiber.Map{"order_id": "", "status": "validated", "adapter_request": prepared},
+		}
+		recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "success", StatusCode: fiber.StatusOK, Request: requestSnapshot, Response: mutationAuditResponseSnapshot(fiber.StatusOK, mustJSON(response))})
+		return c.JSON(response)
+	}
+	response, err := executeOverseasCall(c, d, executionProfile(c, d), prepared)
+	if err != nil {
+		recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "error", StatusCode: fiber.StatusBadGateway, Message: err.Error(), Request: requestSnapshot})
+		if result, ok := maybeLSResultIndeterminateJSON(c, err); ok {
+			return result
+		}
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	response["broker"] = broker.Name()
+	response["session_policy"] = policy
+	recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "success", StatusCode: fiber.StatusOK, Request: requestSnapshot, Response: mutationAuditResponseSnapshot(fiber.StatusOK, mustJSON(response))})
+	return c.JSON(response)
+}
+
+func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[string]any) (overseasPreparedCall, error) {
+	symbol := strings.ToUpper(strings.TrimSpace(mapString(raw, "PDNO", "symbol", "stock_code")))
+	exchange := mapString(raw, "OVRS_EXCG_CD", "exchange")
+	qty := mapString(raw, "ORD_QTY", "FT_ORD_QTY", "quantity")
+	price := mapString(raw, "OVRS_ORD_UNPR", "FT_ORD_UNPR3", "price")
+	if symbol == "" {
+		return overseasPreparedCall{}, fmt.Errorf("PDNO is required")
+	}
+	operationCode := mapString(raw, "RVSE_CNCL_DVSN_CD")
+	isModify := operation == "revise-cancel" && operationCode == "01"
+	isCancel := operation == "revise-cancel" && !isModify
+	if !isModify && !isCancel {
+		if overseasLooseFloat(qty) <= 0 {
+			return overseasPreparedCall{}, fmt.Errorf("ORD_QTY must be positive")
+		}
+	}
+	side := strings.ToLower(mapString(raw, "ord_dv", "order_dv", "side"))
+	isSell := side == "sell" || side == "ussell"
+	original := mapString(raw, "ORGN_ODNO", "orig_ord_no", "order_no")
+
+	switch provider {
+	case "kiwoom":
+		stex, err := kiwoomOverseasExchange(exchange)
+		if err != nil {
+			return overseasPreparedCall{}, err
+		}
+		apiID := "ust20000"
+		body := map[string]any{"stex_tp": stex, "stk_cd": symbol}
+		if isModify {
+			apiID = "ust20002"
+			body["orig_ord_no"] = original
+			body["mdfy_uv"] = price
+		} else if isCancel {
+			apiID = "ust20003"
+			body["orig_ord_no"] = original
+		} else {
+			if isSell {
+				apiID = "ust20001"
+			}
+			body["ord_qty"] = qty
+			body["ord_uv"] = price
+			body["trde_tp"] = map[bool]string{true: "03", false: "00"}[overseasLooseFloat(price) <= 0]
+		}
+		if (isModify || isCancel) && original == "" {
+			return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
+		}
+		return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/api/us/ordr", Selector: apiID, HTTPMethod: http.MethodPost, Body: body}, nil
+	case "ls":
+		market, err := lsOverseasMarket(exchange)
+		if err != nil {
+			return overseasPreparedCall{}, err
+		}
+		selector := "COSAT00301"
+		block := "COSAT00301InBlock1"
+		ordPattern := "02"
+		if isSell {
+			ordPattern = "01"
+		}
+		if isCancel {
+			ordPattern = "08"
+		}
+		if isModify {
+			selector = "COSAT00311"
+			block = "COSAT00311InBlock1"
+			ordPattern = "07"
+		}
+		if (isModify || isCancel) && original == "" {
+			return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
+		}
+		orderQty := int64(overseasLooseFloat(qty))
+		if isModify { // COSAT00311 official field guide requires 0.
+			orderQty = 0
+		}
+		body := map[string]any{block: map[string]any{
+			"RecCnt": 1, "OrdPtnCode": ordPattern, "OrgOrdNo": original,
+			"OrdMktCode": market, "IsuNo": symbol, "OrdQty": orderQty,
+			"OvrsOrdPrc":    overseasLooseFloat(price),
+			"OrdprcPtnCode": map[bool]string{true: "03", false: "00"}[overseasLooseFloat(price) <= 0],
+			"BrkTpCode":     "",
+		}}
+		return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/overseas-stock/order", Selector: selector, HTTPMethod: http.MethodPost, Body: body}, nil
+	case "toss":
+		if isCancel {
+			if original == "" {
+				return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
+			}
+			return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/api/v1/orders/" + url.PathEscape(original) + "/cancel", HTTPMethod: http.MethodPost, Body: map[string]any{}}, nil
+		}
+		if isModify {
+			if original == "" {
+				return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
+			}
+			// Toss explicitly forbids quantity on US modify; this path changes price only.
+			body := map[string]any{"orderType": "LIMIT", "price": price, "confirmHighValueOrder": true}
+			return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/api/v1/orders/" + url.PathEscape(original) + "/modify", HTTPMethod: http.MethodPost, Body: body}, nil
+		}
+		orderType := "LIMIT"
+		body := map[string]any{
+			"clientOrderId": tossClientOrderID(c), "symbol": symbol,
+			"side":      map[bool]string{true: "SELL", false: "BUY"}[isSell],
+			"orderType": orderType, "timeInForce": "DAY", "quantity": qty,
+			"confirmHighValueOrder": true,
+		}
+		if overseasLooseFloat(price) > 0 {
+			body["price"] = price
+		} else {
+			body["orderType"] = "MARKET"
+		}
+		return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/api/v1/orders", HTTPMethod: http.MethodPost, Body: body}, nil
+	default:
+		return overseasPreparedCall{}, fmt.Errorf("unsupported overseas broker %s", provider)
+	}
+}
+
+func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPreparedCall) (fiber.Map, error) {
+	var raw map[string]any
+	var err error
+	switch call.Provider {
+	case "kiwoom":
+		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+			return nil, fmt.Errorf("kiwoom credentials not configured")
+		}
+		_, raw, err = d.Kiwoom.Call(c.Context(), profile, call.Resource, call.Selector, call.Body)
+	case "ls":
+		if d.LS == nil || !d.LS.Available(profile) {
+			return nil, fmt.Errorf("ls credentials not configured")
+		}
+		_, raw, err = d.LS.Call(c.Context(), profile, call.Resource, call.Selector, call.Body)
+	case "toss":
+		if d.Toss == nil || !d.Toss.Available(profile) {
+			return nil, fmt.Errorf("toss credentials not configured")
+		}
+		_, raw, err = d.Toss.Call(c.Context(), profile, call.HTTPMethod, call.Resource, call.Body, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	orderID := ""
+	switch call.Provider {
+	case "kiwoom":
+		orderID = mapString(raw, "ord_no", "order_no")
+	case "ls":
+		orderID = mapString(firstObjectByKeys(raw, "COSAT00301OutBlock2", "COSAT00311OutBlock2"), "OrdNo", "ord_no")
+	case "toss":
+		orderID = mapString(asMap(raw["result"]), "orderId", "order_id")
+	}
+	return fiber.Map{
+		"status": "success", "message": "주문 요청이 접수되었습니다",
+		"data":        fiber.Map{"order_id": orderID, "status": "submitted"},
+		call.Provider: raw,
+	}, nil
+}
+
+func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker AccountBroker, operation string) error {
+	profile := executionProfile(c, d)
+	var payload fiber.Map
+	var err error
+	switch operation {
+	case "inquire-balance":
+		payload, err = overseasBalance(c, d, broker.Name(), profile)
+	case "inquire-nccs":
+		payload, err = overseasOrders(c, d, broker.Name(), profile, true)
+	case "inquire-ccnl":
+		payload, err = overseasOrders(c, d, broker.Name(), profile, false)
+	case "inquire-psamount":
+		payload, err = overseasBuyable(c, d, broker.Name(), profile)
+	default:
+		return errJSON(c, fiber.StatusNotImplemented, "selected broker does not implement this KIS-only overseas account route")
+	}
+	if err != nil {
+		return errJSON(c, fiber.StatusBadGateway, err.Error())
+	}
+	payload["broker"] = broker.Name()
+	payload["session_policy"] = overseasPolicy(broker.Name(), c.Query("session"))
+	return c.JSON(payload)
+}
+
+func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map, error) {
+	var raw map[string]any
+	var err error
+	switch provider {
+	case "kiwoom":
+		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+			return nil, fmt.Errorf("kiwoom credentials not configured")
+		}
+		_, raw, err = d.Kiwoom.Call(c.Context(), profile, "/api/us/acnt", "ust21070", map[string]any{"stex_tp": "", "stk_cd": ""})
+		if err != nil {
+			return nil, err
+		}
+		rows := firstArrayObjectsByKeys(raw, "result_list")
+		output := make([]fiber.Map, 0, len(rows))
+		for _, row := range rows {
+			output = append(output, fiber.Map{
+				"ovrs_pdno": mapString(row, "stk_cd"), "ovrs_cblc_qty": mapString(row, "poss_qty", "qty"),
+				"ord_psbl_qty": mapString(row, "sell_alowq"), "pchs_avg_pric": mapString(row, "frgn_stk_book_uv"),
+				"now_pric2": mapString(row, "now_pric"), "ovrs_stck_evlu_amt": mapString(row, "evlt_amt"),
+				"frcr_evlu_pfls_amt": mapString(row, "pl_amt"), "evlu_pfls_rt": mapString(row, "pl_rt"),
+				"ovrs_excg_cd": kiwoomExchangeNameCode(mapString(row, "stex_nm")), "tr_crcy_cd": mapString(row, "crnc_code"),
+			})
+		}
+		return fiber.Map{"rt_cd": "0", "msg1": "키움 미국주식 원장잔고", "output1": output, "output2": fiber.Map{"tot_evlu_pfls_amt": mapString(raw, "tot_pl_amt"), "tot_pftrt": mapString(raw, "tot_pl_rt"), "frcr_buy_amt_smtl2": mapString(raw, "tot_prch_amt"), "ovrs_rlzt_pfls_amt2": mapString(raw, "tdy_pl_amt")}}, nil
+	case "ls":
+		if d.LS == nil || !d.LS.Available(profile) {
+			return nil, fmt.Errorf("ls credentials not configured")
+		}
+		// **일자 축은 미국 동부(ET) 날짜다 — 실측 근거는 `kst.go::usTradeDate`.**
+		// 종전에는 한국 날짜를 보내, 한국시간 00:00~13:00 구간(미장 마감 직후 포함)에서
+		// 하루 앞선 장부일을 조회했다.
+		_, raw, err = d.LS.Call(c.Context(), profile, "/overseas-stock/accno", "COSOQ00201", map[string]any{"COSOQ00201InBlock1": map[string]any{"RecCnt": 1, "BaseDt": usTradeDate(), "CrcyCode": "ALL", "AstkBalTpCode": "00"}})
+		if err != nil {
+			return nil, err
+		}
+		rows := firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock4")
+		output := make([]fiber.Map, 0, len(rows))
+		for _, row := range rows {
+			output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "ShtnIsuNo"), "ovrs_cblc_qty": mapString(row, "AstkBalQty"), "ord_psbl_qty": mapString(row, "AstkSellAbleQty"), "pchs_avg_pric": mapString(row, "FcstckUprc"), "now_pric2": mapString(row, "OvrsScrtsCurpri"), "ovrs_stck_evlu_amt": mapString(row, "FcurrEvalAmt"), "frcr_evlu_pfls_amt": mapString(row, "FcurrEvalPnlAmt"), "evlu_pfls_rt": mapString(row, "PnlRat"), "ovrs_excg_cd": lsMarketExchange(mapString(row, "FcurrMktCode")), "tr_crcy_cd": mapString(row, "CrcyCode")})
+		}
+		summary := firstObjectByKeys(raw, "COSOQ00201OutBlock2")
+		currency := firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock3")
+		usd := map[string]any{}
+		for _, row := range currency {
+			if mapString(row, "CrcyCode") == "USD" {
+				usd = row
+				break
+			}
+		}
+		// Preserve the legacy numeric mapping, but identify its actual source:
+		// OutBlock2.ConvEvalPnlAmt is KRW-converted valuation P/L, not USD realized P/L.
+		return fiber.Map{"rt_cd": "0", "msg1": mapString(raw, "rsp_msg"), "output1": output, "output2": fiber.Map{
+			"tot_evlu_pfls_amt": mapString(usd, "FcurrEvalPnlAmt"), "tot_pftrt": mapString(usd, "PnlRat"),
+			"frcr_buy_amt_smtl2": mapString(usd, "FcurrBuyAmt"), "ovrs_rlzt_pfls_amt2": mapString(summary, "ConvEvalPnlAmt"),
+			"ovrs_rlzt_pfls_crcy_cd": "KRW", "ovrs_rlzt_pfls_label": "원화 환산 평가손익",
+		}}, nil
+	case "toss":
+		if d.Toss == nil || !d.Toss.Available(profile) {
+			return nil, fmt.Errorf("toss credentials not configured")
+		}
+		_, raw, err = d.Toss.Call(c.Context(), profile, http.MethodGet, "/api/v1/holdings", nil, true)
+		if err != nil {
+			return nil, err
+		}
+		result := asMap(raw["result"])
+		rows := asArray(result["items"])
+		output := make([]fiber.Map, 0, len(rows))
+		var totalBuy, totalEval, totalPnl float64
+		for _, item := range rows {
+			row := asMap(item)
+			if row == nil || !isTossUSRow(row) {
+				continue
+			}
+			marketValue := asMap(row["marketValue"])
+			pnl := asMap(row["profitLoss"])
+			buy := overseasLooseFloat(mapString(row, "totalPurchaseAmount", "purchaseAmount"))
+			eval := overseasAmount(marketValue)
+			profit := overseasAmount(pnl)
+			totalBuy += buy
+			totalEval += eval
+			totalPnl += profit
+			output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "symbol"), "ovrs_cblc_qty": mapString(row, "quantity"), "ord_psbl_qty": mapString(row, "sellableQuantity", "quantity"), "pchs_avg_pric": mapString(row, "averagePurchasePrice"), "now_pric2": mapString(row, "lastPrice"), "ovrs_stck_evlu_amt": eval, "frcr_evlu_pfls_amt": profit, "evlu_pfls_rt": overseasLooseFloat(mapString(pnl, "rate")) * 100, "ovrs_excg_cd": "NAS", "tr_crcy_cd": "USD"})
+		}
+		profitRate := float64(0)
+		if totalBuy != 0 {
+			profitRate = totalPnl / totalBuy * 100
+		}
+		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 보유잔고", "output1": output, "output2": fiber.Map{"tot_evlu_pfls_amt": totalPnl, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": totalBuy, "tot_evlu_amt": totalEval}}, nil
+	}
+	return nil, fmt.Errorf("unsupported overseas broker")
+}
+
+func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending bool) (fiber.Map, error) {
+	var raw map[string]any
+	var err error
+	var rows []map[string]any
+	switch provider {
+	case "kiwoom":
+		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+			return nil, fmt.Errorf("kiwoom credentials not configured")
+		}
+		apiID := "ust21150"
+		body := map[string]any{"ord_dt": c.Query("ORD_STRT_DT"), "query_tp": "2", "slby_tp": "0", "stex_tp": "", "stk_cd": c.Query("PDNO"), "oppo_trde_tp": "%", "fr_ord_no": ""}
+		if pending {
+			apiID = "ust21050"
+			body = map[string]any{"ord_dt": "", "slby_tp": "0", "stex_tp": "", "stk_cd": ""}
+		}
+		_, raw, err = d.Kiwoom.Call(c.Context(), profile, "/api/us/acnt", apiID, body)
+		if err != nil {
+			return nil, err
+		}
+		rows = firstArrayObjectsByKeys(raw, "result_list")
+		mapped := make([]fiber.Map, 0, len(rows))
+		for _, row := range rows {
+			remaining := overseasLooseFloat(mapString(row, "ord_remnq"))
+			if pending && remaining <= 0 {
+				continue
+			}
+			mapped = append(mapped, kisOrderRow(mapString(row, "ord_no"), mapString(row, "orig_ord_no"), mapString(row, "stk_cd"), mapString(row, "frgn_stk_nm"), mapString(row, "slby_tp", "slby_tp_nm"), mapString(row, "ord_qty"), mapString(row, "cntr_qty"), mapString(row, "ord_remnq"), mapString(row, "ord_uv"), mapString(row, "cntr_uv"), mapString(row, "ord_time"), mapString(row, "ord_stat", "ord_stat_nm"), mapString(row, "stex_nm"), mapString(row, "crnc_code"), mapString(row, "text1")))
+		}
+		return fiber.Map{"rt_cd": "0", "msg1": "키움 미국주식 주문내역", "output": mapped}, nil
+	case "ls":
+		if d.LS == nil || !d.LS.Available(profile) {
+			return nil, fmt.Errorf("ls credentials not configured")
+		}
+		market, mapErr := lsOverseasMarket(c.Query("OVRS_EXCG_CD"))
+		if mapErr != nil {
+			market = "82"
+		}
+		date := c.Query("ORD_STRT_DT")
+		if date == "" {
+			// 미국 동부(ET) 날짜(`kst.go::usTradeDate` 주석의 실측). 데스크는 이미
+			// ET 날짜를 넘기므로(`recentNewYorkDateRange`) 이 기본값은 날짜를 생략한
+			// 호출에서만 쓰인다.
+			date = usTradeDate()
+		}
+		body := map[string]any{"COSAQ00102InBlock1": map[string]any{"RecCnt": 1, "QryTpCode": "1", "BkseqTpCode": "1", "OrdMktCode": market, "BnsTpCode": "0", "IsuNo": c.Query("PDNO"), "SrtOrdNo": 999999999, "OrdDt": date, "ExecYn": "0", "CrcyCode": "000", "ThdayBnsAppYn": "0", "LoanBalHldYn": "0"}}
+		_, raw, err = d.LS.Call(c.Context(), profile, "/overseas-stock/accno", "COSAQ00102", body)
+		if err != nil {
+			return nil, err
+		}
+		rows = firstArrayObjectsByKeys(raw, "COSAQ00102OutBlock3")
+		mapped := make([]fiber.Map, 0, len(rows))
+		for _, row := range rows {
+			remaining := overseasLooseFloat(mapString(row, "UnercQty"))
+			if pending && remaining <= 0 {
+				continue
+			}
+			mapped = append(mapped, kisOrderRow(mapString(row, "OrdNo"), mapString(row, "OrgOrdNo"), mapString(row, "ShtnIsuNo", "IsuNo"), mapString(row, "JpnMktHanglIsuNm"), mapString(row, "OrdPtnCode", "OrdPtnNm"), mapString(row, "OrdQty"), mapString(row, "ExecQty"), mapString(row, "UnercQty"), mapString(row, "OvrsOrdPrc"), mapString(row, "OvrsExecPrc"), mapString(row, "OrdTime"), mapString(row, "OrdTrxPtnNm"), mapString(row, "MktNm"), mapString(row, "CrcyCode"), ""))
+		}
+		return fiber.Map{"rt_cd": "0", "msg1": mapString(raw, "rsp_msg"), "output": mapped}, nil
+	case "toss":
+		if d.Toss == nil || !d.Toss.Available(profile) {
+			return nil, fmt.Errorf("toss credentials not configured")
+		}
+		status := "CLOSED"
+		if pending {
+			status = "OPEN"
+		}
+		_, raw, err = d.Toss.Call(c.Context(), profile, http.MethodGet, "/api/v1/orders?status="+status+"&limit=100", nil, true)
+		if err != nil {
+			return nil, err
+		}
+		result := asMap(raw["result"])
+		rowsAny := asArray(result["orders"])
+		mapped := make([]fiber.Map, 0, len(rowsAny))
+		for _, item := range rowsAny {
+			row := asMap(item)
+			if row == nil || !isTossUSOrder(row) {
+				continue
+			}
+			exec := asMap(row["execution"])
+			qty := overseasLooseFloat(mapString(row, "quantity"))
+			filled := overseasLooseFloat(mapString(exec, "filledQuantity"))
+			remaining := qty - filled
+			if remaining < 0 {
+				remaining = 0
+			}
+			mapped = append(mapped, kisOrderRow(mapString(row, "orderId"), "", mapString(row, "symbol"), mapString(row, "symbol"), mapString(row, "side"), fmt.Sprint(qty), fmt.Sprint(filled), fmt.Sprint(remaining), mapString(row, "price"), mapString(exec, "averageFilledPrice"), tossCompactTime(mapString(row, "orderedAt")), mapString(row, "status"), "", mapString(row, "currency"), ""))
+		}
+		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 주문내역", "output": mapped}, nil
+	}
+	return nil, fmt.Errorf("unsupported overseas broker")
+}
+
+func overseasBuyable(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map, error) {
+	symbol := c.Query("ITEM_CD")
+	price := overseasLooseFloat(c.Query("OVRS_ORD_UNPR"))
+	exchange := c.Query("OVRS_EXCG_CD")
+	var amount, quantity, exchangeRate float64
+	switch provider {
+	case "kiwoom":
+		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+			return nil, fmt.Errorf("kiwoom credentials not configured")
+		}
+		stex, err := kiwoomOverseasExchange(exchange)
+		if err != nil {
+			return nil, err
+		}
+		_, raw, err := d.Kiwoom.Call(c.Context(), profile, "/api/us/ordr", "ust31490", map[string]any{"stex_tp": stex, "stk_cd": symbol, "uv": c.Query("OVRS_ORD_UNPR")})
+		if err != nil {
+			return nil, err
+		}
+		amount = overseasLooseFloat(mapString(raw, "min_ord_alowa", "ord_alowa_100", "ord_alowa_50"))
+		quantity = overseasLooseFloat(mapString(raw, "min_ord_alowq", "ord_alowq_100", "ord_alowq_50"))
+		exchangeRate = overseasLooseFloat(mapString(raw, "exch_rate"))
+	case "ls":
+		if d.LS == nil || !d.LS.Available(profile) {
+			return nil, fmt.Errorf("ls credentials not configured")
+		}
+		_, raw, err := d.LS.Call(c.Context(), profile, "/overseas-stock/accno", "COSOQ02701", map[string]any{"COSOQ02701InBlock1": map[string]any{"RecCnt": 1, "CrcyCode": "ALL"}})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range firstArrayObjectsByKeys(raw, "COSOQ02701OutBlock3") {
+			if mapString(row, "CrcyCode") == "USD" {
+				amount = overseasLooseFloat(mapString(row, "FcurrOrdAbleAmt", "PrexchOrdAbleAmt"))
+				exchangeRate = overseasLooseFloat(mapString(row, "BaseXchrat"))
+				break
+			}
+		}
+		if price > 0 {
+			quantity = float64(int64(amount / price))
+		}
+	case "toss":
+		if d.Toss == nil || !d.Toss.Available(profile) {
+			return nil, fmt.Errorf("toss credentials not configured")
+		}
+		_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodGet, "/api/v1/buying-power?currency=USD", nil, true)
+		if err != nil {
+			return nil, err
+		}
+		result := asMap(raw["result"])
+		amount = overseasLooseFloat(mapString(result, "cashBuyingPower"))
+		if price > 0 {
+			quantity = float64(int64(amount / price))
+		}
+	default:
+		return nil, fmt.Errorf("unsupported overseas broker")
+	}
+	return fiber.Map{"rt_cd": "0", "msg1": "해외 매수가능 조회", "output": fiber.Map{"tr_crcy_cd": "USD", "ovrs_ord_psbl_amt": amount, "max_ord_psbl_qty": quantity, "ord_psbl_qty": quantity, "echm_af_ord_psbl_amt": amount, "echm_af_ord_psbl_qty": quantity, "exrt": exchangeRate}}, nil
+}
+
+func kisOrderRow(orderNo, original, symbol, name, side, qty, filled, remaining, price, filledPrice, orderTime, status, exchange, currency, reject string) fiber.Map {
+	sideCode := "02"
+	sideLabel := side
+	upper := strings.ToUpper(side)
+	if upper == "SELL" || side == "1" || side == "01" || strings.Contains(side, "매도") {
+		sideCode = "01"
+	}
+	if sideLabel == "1" || strings.EqualFold(sideLabel, "SELL") {
+		sideLabel = "매도"
+	} else if sideLabel == "2" || strings.EqualFold(sideLabel, "BUY") {
+		sideLabel = "매수"
+	}
+	return fiber.Map{"odno": orderNo, "orgn_odno": original, "pdno": symbol, "prdt_name": name, "sll_buy_dvsn_cd": sideCode, "sll_buy_dvsn_cd_name": sideLabel, "ft_ord_qty": qty, "ft_ccld_qty": filled, "nccs_qty": remaining, "ft_ord_unpr3": price, "ft_ccld_unpr3": filledPrice, "ord_tmd": orderTime, "prcs_stat_name": status, "tr_mket_name": exchange, "tr_crcy_cd": firstNonEmptyString(currency, "USD"), "rjct_rson": reject}
+}
+
+func mapString(raw map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if raw != nil && hasValue(raw[key]) {
+			return strings.TrimSpace(asString(raw[key]))
+		}
+	}
+	return ""
+}
+
+func mapBool(raw map[string]any, key string) bool {
+	if raw == nil {
+		return false
+	}
+	switch value := raw[key].(type) {
+	case bool:
+		return value
+	case string:
+		return strings.EqualFold(value, "true") || value == "1"
+	case float64:
+		return value != 0
+	}
+	return false
+}
+
+func overseasLooseFloat(value string) float64 {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(value), ",", "")
+	parsed, _ := strconv.ParseFloat(cleaned, 64)
+	return parsed
+}
+
+func kiwoomOverseasExchange(value string) (string, error) {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "NAS", "NASD", "NASDAQ", "BAQ", "ND":
+		return "ND", nil
+	case "NYS", "NYSE", "BAY", "NY":
+		return "NY", nil
+	case "AMS", "AMEX", "BAA", "NA":
+		return "NA", nil
+	default:
+		return "", fmt.Errorf("unsupported Kiwoom overseas exchange %q", value)
+	}
+}
+
+func lsOverseasMarket(value string) (string, error) {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "NAS", "NASD", "NASDAQ", "BAQ", "ND", "82":
+		return "82", nil
+	case "NYS", "NYSE", "BAY", "NY", "81":
+		return "81", nil
+	case "AMS", "AMEX", "BAA", "NA":
+		return "", fmt.Errorf("LS official OpenAPI does not document an AMEX OrdMktCode")
+	default:
+		return "", fmt.Errorf("unsupported LS overseas exchange %q", value)
+	}
+}
+
+func kiwoomExchangeNameCode(value string) string {
+	upper := strings.ToUpper(value)
+	if strings.Contains(upper, "NYSE") || strings.Contains(upper, "뉴욕") {
+		return "NYS"
+	}
+	if strings.Contains(upper, "AMEX") {
+		return "AMS"
+	}
+	return "NAS"
+}
+func lsMarketExchange(value string) string {
+	if value == "81" {
+		return "NYS"
+	}
+	return "NAS"
+}
+
+func overseasAmount(raw map[string]any) float64 {
+	if raw == nil {
+		return 0
+	}
+	for _, key := range []string{"usd", "amount", "amountAfterCost"} {
+		if hasValue(raw[key]) {
+			return overseasLooseFloat(asString(raw[key]))
+		}
+	}
+	return 0
+}
+
+func isTossUSRow(row map[string]any) bool {
+	if strings.EqualFold(mapString(row, "marketCountry"), "US") {
+		return true
+	}
+	return !looksDomesticStockCode(mapString(row, "symbol"))
+}
+func isTossUSOrder(row map[string]any) bool { return isTossUSRow(row) }

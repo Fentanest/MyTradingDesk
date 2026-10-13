@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "year": 2026,
+  "sources": {
+    "krx": "https://open.krx.co.kr/contents/OPN/99/OPN99000001.jspx",
+    "krx_capture_sha256": "89ccce131de8d0c4baa6a30d62b7d2e8e3bdc872c71a21d7d81d4b667330d384",
+    "krx_captured_at": "2026-09-13",
+    "nyse": "https://www.nyse.com/trade/hours-calendars",
+    "nyse_checked_at": "2026-10-04",
+    "nxt": "https://www.nextrade.co.kr/marketOverview/content.do",
+    "nxt_special": "https://nextrade.co.kr/menu/notice/view.do?scBbsKndCode=notice&scNttCl=general&scNttNo=31",
+    "csat_date_only": "https://www.moe.go.kr/boardCnts/viewRenew.do?boardID=294&boardSeq=100526&lev=0&m=020402&opType=N&s=moe&statusYN=W",
+    "nyse_special_windows_basis": "NYSE Arca early session 04:00–09:30; core 09:30–13:00; late from early core close to 17:00 (calendar footnotes); daytime unverified",
+    "krx_newyear_2026": "https://www.kakaopaysec.com/customer/notice/dynamicBoardPageDetail.do?id=6966",
+    "krx_december_2025": "https://www.kakaopaysec.com/customer/notice/dynamicBoardPageDetail.do?id=6889",
+    "krx_newyear_checked_at": "2026-10-13"
+  },
+  "kr_closed": [
+    "20251225",
+    "20251231",
+    "20260101",
+    "20260216",
+    "20260217",
+    "20260218",
+    "20260302",
+    "20260501",
+    "20260505",
+    "20260525",
+    "20260603",
+    "20260717",
+    "20260817",
+    "20260924",
+    "20260925",
+    "20261005",
+    "20261009",
+    "20261225",
+    "20261231"
+  ],
+  "us_closed": [
+    "20260101",
+    "20260119",
+    "20260216",
+    "20260403",
+    "20260525",
+    "20260619",
+    "20260703",
+    "20260907",
+    "20261126",
+    "20261225"
+  ],
+  "us_early_close": {
+    "20261127": "13:00:00",
+    "20261224": "13:00:00"
+  },
+  "special": {
+    "kr/krx/20260102": {
+      "status": "special_open",
+      "windows": [
+        {
+          "window_code": "opening_auction",
+          "start": "09:30:00",
+          "end": "10:00:00"
+        },
+        {
+          "window_code": "regular",
+          "start": "10:00:00",
+          "end": "15:20:00"
+        },
+        {
+          "window_code": "closing_auction",
+          "start": "15:20:00",
+          "end": "15:30:00"
+        }
+      ]
+    },
+    "kr/krx/20261119": {
+      "status": "special_open"
+    },
+    "kr/nxt/20261119": {
+      "status": "special_open"
+    },
+    "kr/nxt/20260102": {
+      "status": "special_open",
+      "windows": [
+        {
+          "window_code": "main",
+          "start": "10:00:30",
+          "end": "15:20:00"
+        },
+        {
+          "window_code": "after_execution",
+          "start": "15:40:00",
+          "end": "20:00:00"
+        }
+      ]
+    },
+    "us/regular/20261127": {
+      "status": "early_close",
+      "windows": [
+        {
+          "window_code": "premarket",
+          "start": "04:00:00",
+          "end": "09:30:00"
+        },
+        {
+          "window_code": "regular",
+          "start": "09:30:00",
+          "end": "13:00:00"
+        },
+        {
+          "window_code": "after",
+          "start": "13:00:00",
+          "end": "17:00:00"
+        }
+      ]
+    },
+    "us/regular/20261224": {
+      "status": "early_close",
+      "windows": [
+        {
+          "window_code": "premarket",
+          "start": "04:00:00",
+          "end": "09:30:00"
+        },
+        {
+          "window_code": "regular",
+          "start": "09:30:00",
+          "end": "13:00:00"
+        },
+        {
+          "window_code": "after",
+          "start": "13:00:00",
+          "end": "17:00:00"
+        }
+      ]
+    }
+  }
+}

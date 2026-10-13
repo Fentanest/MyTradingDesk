@@ -1,0 +1,24 @@
+{
+  "provenance": "LS local official resExample, docs/broker-apis/ls-sec-openapi-tr-field-spec.json",
+  "frame": {
+    "header": {
+      "tr_cd": "UYS",
+      "tr_key": "U005930   "
+    },
+    "body": {
+      "jnilysign": "2",
+      "ybidho0": "61600",
+      "shcode": "005930",
+      "yevolume": "6938216",
+      "ex_shcode": "U005930",
+      "ybidrem0": "1501",
+      "jnilydrate": "2.49",
+      "yofferho0": "61700",
+      "yofferrem0": "489443",
+      "jnilchange": "1500",
+      "yeprice": "61700",
+      "exchname": "KRX",
+      "hotime": "153020"
+    }
+  }
+}

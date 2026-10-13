@@ -1,0 +1,611 @@
+// 신 워치봇 잡 폼 순수 함수 테스트 — §4-6 상호의존 검증 3종 + 요약/diff 비교 +
+// config↔폼 매핑. UI 없이 node --test 로 실행된다(폼/테스트 공용 계약 고정).
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { buildWatchBotJobRequest } from "@/lib/watch-bot/job-payload";
+import type { StrategyInfo } from "@/types/signal";
+import type { WatchBotJobConfig } from "@/types/watch-bot";
+
+import {
+  buildInitialFormState,
+  buildWatchBotStrategyDiffEntries,
+  collectWatchBotJobSafetyWarnings,
+  compareWatchBotJobFormValues,
+  describeWatchBotEffectivePolicy,
+  isValidHhmm,
+  validateWatchBotJobForm,
+  watchBotJobConfigToFormValues,
+  type WatchBotJobFormValidationInput,
+} from "./useWatchBotJobFormState";
+
+function validInput(
+  overrides: Partial<WatchBotJobFormValidationInput> = {},
+): WatchBotJobFormValidationInput {
+  return {
+    jobName: "모멘텀 워치",
+    hasStrategy: true,
+    stockCount: 2,
+    market: "kr",
+    marketSession: "J",
+    buySizingBasis: "fixed_quantity",
+    buySizingValue: 1,
+    riskStopLossPct: 0,
+    sellSizingBasis: "full",
+    sellSizingValue: 0,
+    allowOvernight: true,
+    forceExitAtHhmm: "",
+    entryAllowedAfterHhmm: "",
+    entryAllowedBeforeHhmm: "",
+    ...overrides,
+  };
+}
+
+test("validateWatchBotJobForm: 유효한 입력은 오류가 없다", () => {
+  assert.deepEqual(validateWatchBotJobForm(validInput()), {});
+});
+
+test("validateWatchBotJobForm: 필수 항목 누락 테이블", () => {
+  const cases: Array<{
+    name: string;
+    overrides: Partial<WatchBotJobFormValidationInput>;
+    expectedFields: string[];
+  }> = [
+    {
+      name: "이름 공백",
+      overrides: { jobName: "   " },
+      expectedFields: ["jobName"],
+    },
+    {
+      name: "전략 없음",
+      overrides: { hasStrategy: false },
+      expectedFields: ["strategy"],
+    },
+    {
+      name: "종목 0개",
+      overrides: { stockCount: 0 },
+      expectedFields: ["stocks"],
+    },
+    {
+      name: "세션 미선택",
+      overrides: { marketSession: "" },
+      expectedFields: ["marketSession"],
+    },
+    {
+      name: "시장과 세션 어휘 불일치",
+      overrides: { market: "kr", marketSession: "regular" },
+      expectedFields: ["marketSession"],
+    },
+    {
+      name: "리스크 사이징 + 손절/리스크 0",
+      overrides: {
+        buySizingBasis: "risk_per_trade_pct",
+        buySizingValue: 0,
+        riskStopLossPct: 0,
+      },
+      expectedFields: ["buySizingValue", "riskStopLossPct"],
+    },
+    {
+      name: "SELL 고정 0주",
+      overrides: { sellSizingBasis: "fixed_quantity", sellSizingValue: 0 },
+      expectedFields: ["sellSizingValue"],
+    },
+    {
+      name: "HH:MM 형식 위반",
+      overrides: { entryAllowedAfterHhmm: "9:05" },
+      expectedFields: ["entryAllowedAfterHhmm"],
+    },
+    {
+      name: "진입 창 순서 역전",
+      overrides: {
+        entryAllowedAfterHhmm: "10:00",
+        entryAllowedBeforeHhmm: "09:00",
+      },
+      expectedFields: ["entryWindow"],
+    },
+  ];
+  for (const { name, overrides, expectedFields } of cases) {
+    const errors = validateWatchBotJobForm(validInput(overrides));
+    assert.deepEqual(
+      Object.keys(errors).sort(),
+      [...expectedFields].sort(),
+      name,
+    );
+  }
+});
+
+test("validateWatchBotJobForm: 검증이 생략·통과되는 경계", () => {
+  // 이름 필드가 없는 폼(showJobName=false)은 jobName undefined 로 검증 생략
+  assert.deepEqual(
+    validateWatchBotJobForm(validInput({ jobName: undefined })),
+    {},
+  );
+  // 리스크 사이징이라도 두 값이 모두 양수면 통과
+  assert.deepEqual(
+    validateWatchBotJobForm(
+      validInput({
+        buySizingBasis: "risk_per_trade_pct",
+        buySizingValue: 0.5,
+        riskStopLossPct: 2,
+      }),
+    ),
+    {},
+  );
+  // SELL 보유 비율 0 은(고정 주수와 달리) 차단하지 않는다 — 기존 저장값 호환
+  assert.deepEqual(
+    validateWatchBotJobForm(
+      validInput({ sellSizingBasis: "holding_pct", sellSizingValue: 0 }),
+    ),
+    {},
+  );
+  // 오버나잇 금지 + 유효한 강제 청산 시각 → 통과
+  assert.deepEqual(
+    validateWatchBotJobForm(
+      validInput({ allowOvernight: false, forceExitAtHhmm: "15:10" }),
+    ),
+    {},
+  );
+  // N4: 서버와 같이 끝점 포함 — 진입 시작=마감은 허용한다
+  assert.deepEqual(
+    validateWatchBotJobForm(
+      validInput({ entryAllowedAfterHhmm: "09:00", entryAllowedBeforeHhmm: "09:00" }),
+    ),
+    {},
+  );
+  // UI-F1 FALSE_WITH_YAML_CLOCK: 오버나잇 금지 확정 + 빈 강제 청산 칸은 YAML 시각
+  // 상속이 가능하므로 화면은 막지 않는다(유효 시각 없음 거부는 서버 N1)
+  assert.deepEqual(
+    validateWatchBotJobForm(validInput({ allowOvernight: false, forceExitAtHhmm: "" })),
+    {},
+  );
+  // 오버나잇 「전략 기본값 따름」(null)은 강제 청산 시각을 요구하지 않는다(서버가 해석)
+  assert.deepEqual(
+    validateWatchBotJobForm(validInput({ allowOvernight: null, forceExitAtHhmm: "" })),
+    {},
+  );
+  // 진입 창은 한쪽만 입력하면 순서 검증을 하지 않는다
+  assert.deepEqual(
+    validateWatchBotJobForm(validInput({ entryAllowedAfterHhmm: "10:00" })),
+    {},
+  );
+});
+
+test("isValidHhmm: 경계값", () => {
+  assert.equal(isValidHhmm("00:00"), true);
+  assert.equal(isValidHhmm("09:05"), true);
+  assert.equal(isValidHhmm("23:59"), true);
+  assert.equal(isValidHhmm("24:00"), false);
+  assert.equal(isValidHhmm("12:60"), false);
+  assert.equal(isValidHhmm("9:05"), false);
+  assert.equal(isValidHhmm("0905"), false);
+  assert.equal(isValidHhmm(""), false);
+});
+
+test("compareWatchBotJobFormValues: 동일 값이면 빈 diff, 변경 필드만 반환", () => {
+  const base = buildInitialFormState();
+  assert.deepEqual(compareWatchBotJobFormValues(base, base), []);
+
+  const changed = {
+    ...base,
+    positionLimitAmount: 1_000_000,
+    allowOvernight: false,
+    forceExitAtHhmm: "15:10",
+  };
+  const diff = compareWatchBotJobFormValues(base, changed);
+  const keys = diff.map((entry) => entry.key);
+  assert.ok(keys.includes("positionLimitAmount"));
+  assert.ok(keys.includes("allowOvernight"));
+  assert.ok(keys.includes("forceExitAtHhmm"));
+  assert.equal(keys.includes("jobName"), false);
+  for (const entry of diff) {
+    assert.notEqual(entry.before, entry.after, entry.key);
+  }
+});
+
+test("compareWatchBotJobFormValues: 포맷이 같아도 종목 구성이 다르면 '(구성 변경)'", () => {
+  const base = buildInitialFormState();
+  const reference = {
+    ...base,
+    stocks: [
+      { code: "005930", name: "삼성전자", position_limit_amount: 100_000 },
+      { code: "000660", name: "SK하이닉스", position_limit_amount: null },
+    ],
+  };
+  const current = {
+    ...base,
+    stocks: [
+      { code: "005930", name: "삼성전자", position_limit_amount: 200_000 },
+      { code: "000660", name: "SK하이닉스", position_limit_amount: null },
+    ],
+  };
+  const diff = compareWatchBotJobFormValues(reference, current);
+  assert.equal(diff.length, 1);
+  assert.equal(diff[0].key, "stocks");
+  assert.ok(diff[0].after.includes("구성 변경"));
+});
+
+test("buildInitialFormState: 워크스페이스 기본값 옵션이 초기값에 반영된다", () => {
+  const state = buildInitialFormState({
+    defaultPositionLimitBasis: "purchase",
+    defaultPaperStartingCash: 50_000_000,
+  });
+  assert.equal(state.positionLimitBasis, "purchase");
+  assert.equal(state.paperStartingCash, 50_000_000);
+  // 같은 옵션으로 만든 기준선과 비교하면 미변경 항목이 diff 에 잡히지 않는다
+  assert.deepEqual(
+    compareWatchBotJobFormValues(
+      buildInitialFormState({ defaultPositionLimitBasis: "purchase" }),
+      buildInitialFormState({ defaultPositionLimitBasis: "purchase" }),
+    ),
+    [],
+  );
+});
+
+test("buildInitialFormState: 안전 기본값 — 서킷 4종·체결 비용 3종이 켜져 있다", () => {
+  const state = buildInitialFormState();
+  // 서킷브레이커 (0=비활성 의미는 유지 — 사용자가 언제든 0으로 끌 수 있다)
+  assert.equal(state.dailyLossLimitPct, 3);
+  assert.equal(state.maxDrawdownLimitPct, 10);
+  assert.equal(state.consecutiveLossLimit, 5);
+  assert.equal(state.maxConcurrentPositions, 10);
+  // 체결 비용 (0%면 dry-run 수익률 낙관 왜곡)
+  assert.equal(state.commissionRatePct, 0.015);
+  assert.equal(state.taxRatePct, 0.15);
+  assert.equal(state.slippageRatePct, 0.1);
+  // 전략 의존 항목(오버나잇·진입 크기)은 「전략 기본값 따름」으로 시작한다
+  assert.equal(state.allowOvernight, null);
+  assert.equal(state.buySizingFollowsStrategy, true);
+  assert.equal(state.orderPriceType, "market");
+});
+
+test("collectWatchBotJobSafetyWarnings: 기본값 전체는 경고 0건", () => {
+  // 새 안전 기본값이 서킷·비용 경고를 스스로 해소하는지 자체 검증.
+  const warnings = collectWatchBotJobSafetyWarnings(buildInitialFormState(), {
+    dryRun: true,
+  });
+  assert.deepEqual(warnings, []);
+});
+
+test("collectWatchBotJobSafetyWarnings: 서킷 전부 0 → 서킷 경고", () => {
+  const values = {
+    ...buildInitialFormState(),
+    dailyLossLimitPct: 0,
+    maxDrawdownLimitPct: 0,
+    consecutiveLossLimit: 0,
+    maxConcurrentPositions: 0,
+  };
+  const warnings = collectWatchBotJobSafetyWarnings(values, {
+    dryRun: true,
+  });
+  assert.deepEqual(
+    warnings.map((warning) => warning.key),
+    ["circuitBreakersAllOff"],
+  );
+  // 하나라도 켜져 있으면 서킷 경고는 사라진다
+  assert.deepEqual(
+    collectWatchBotJobSafetyWarnings(
+      { ...values, dailyLossLimitPct: 3 },
+      { dryRun: true },
+    ),
+    [],
+  );
+});
+
+test("collectWatchBotJobSafetyWarnings: 체결 비용 0%는 dry-run 에서만 경고", () => {
+  const values = {
+    ...buildInitialFormState(),
+    commissionRatePct: 0,
+    taxRatePct: 0,
+    slippageRatePct: 0,
+  };
+  const dryRunWarnings = collectWatchBotJobSafetyWarnings(values, {
+    dryRun: true,
+  });
+  assert.deepEqual(
+    dryRunWarnings.map((warning) => warning.key),
+    ["zeroExecutionCosts"],
+  );
+  // live 워크스페이스는 실체결 비용이 실제로 발생하므로 이 경고를 내지 않는다
+  assert.deepEqual(
+    collectWatchBotJobSafetyWarnings(values, {
+      dryRun: false,
+    }),
+    [],
+  );
+});
+
+test("collectWatchBotJobSafetyWarnings: 분봉+오버나잇+강제청산 없음 → 갭 리스크 경고", () => {
+  const base = buildInitialFormState();
+  const minuteOvernight = {
+    ...base,
+    signalTimeframe: "5m" as const,
+    allowOvernight: true,
+    forceExitAtHhmm: "",
+  };
+  assert.deepEqual(
+    collectWatchBotJobSafetyWarnings(minuteOvernight, {
+      dryRun: true,
+    }).map((warning) => warning.key),
+    ["minuteOvernightNoForceExit"],
+  );
+  // 강제 청산 시각이 있으면 경고 없음
+  assert.deepEqual(
+    collectWatchBotJobSafetyWarnings(
+      { ...minuteOvernight, forceExitAtHhmm: "15:10" },
+      { dryRun: true },
+    ),
+    [],
+  );
+  // 일봉(1d)·주봉(1w)은 분봉 계열이 아니므로 경고 없음
+  assert.deepEqual(
+    collectWatchBotJobSafetyWarnings(
+      { ...minuteOvernight, signalTimeframe: "1d" },
+      { dryRun: true },
+    ),
+    [],
+  );
+  assert.deepEqual(
+    collectWatchBotJobSafetyWarnings(
+      { ...minuteOvernight, signalTimeframe: "1w" },
+      { dryRun: true },
+    ),
+    [],
+  );
+});
+
+function makeConfig(
+  overrides: Partial<WatchBotJobConfig> = {},
+): WatchBotJobConfig {
+  return {
+    id: "job-1",
+    name: "모멘텀 워치",
+    strategy_id: "sma_cross",
+    strategy_name: "SMA 크로스",
+    strategy_kind: "strategy",
+    params: { fast: 5, slow: 20 },
+    stocks: [{ code: "005930", name: "삼성전자" }],
+    interval_seconds: 300,
+    quantity_per_trade: 3,
+    buy_sizing_basis: "fixed_quantity",
+    buy_sizing_value: 0,
+    risk_stop_loss_pct: null,
+    signal_timeframe: "1d",
+    position_limit_basis: "evaluation",
+    paper_starting_cash: 100_000_000,
+    dry_run: true,
+    auto_sell: true,
+    enabled: false,
+    cooldown_seconds: 600,
+    entry_allowed_after_hhmm: null,
+    allow_overnight: true,
+    created_at: "2026-07-26T00:00:00Z",
+    updated_at: "2026-07-26T00:00:00Z",
+    ...overrides,
+  };
+}
+
+test("watchBotJobConfigToFormValues: nullable → 폼 기본값 매핑", () => {
+  const values = watchBotJobConfigToFormValues(makeConfig());
+  assert.equal(values.jobName, "모멘텀 워치");
+  // buy_sizing_value 가 0/미설정이면 quantity_per_trade 로 폴백
+  assert.equal(values.buySizingValue, 3);
+  assert.equal(values.riskStopLossPct, 0);
+  assert.equal(values.sellSizingBasis, "full");
+  assert.equal(values.entryAllowedAfterHhmm, "");
+  assert.equal(values.orderPriceType, "market");
+  assert.equal(values.limitSlippageCapPct, 0.5);
+  assert.equal(values.allowOvernight, true);
+  assert.equal(values.marketSession, "");
+});
+
+test("watchBotJobConfigToFormValues: 명시 세션은 편집 중 그대로 복원한다", () => {
+  const values = watchBotJobConfigToFormValues(makeConfig({ market_session: "UN" }));
+  assert.equal(values.marketSession, "UN");
+});
+
+test("watchBotJobConfigToFormValues → compare: 미변경 hydration 은 diff 없음", () => {
+  const config = makeConfig();
+  const baseline = watchBotJobConfigToFormValues(config);
+  const current = watchBotJobConfigToFormValues(config);
+  assert.deepEqual(compareWatchBotJobFormValues(baseline, current), []);
+});
+
+test("buildWatchBotStrategyDiffEntries: 전략 교체는 전략 행 하나만", () => {
+  const diff = buildWatchBotStrategyDiffEntries({
+    baselineStrategyId: "sma_cross",
+    baselineStrategyName: "SMA 크로스",
+    baselineParams: { fast: 5 },
+    currentStrategyId: "rsi_revert",
+    currentStrategyName: "RSI 리버전",
+    currentParams: { period: 14 },
+  });
+  assert.equal(diff.length, 1);
+  assert.equal(diff[0].key, "strategy");
+  assert.equal(diff[0].before, "SMA 크로스");
+  assert.equal(diff[0].after, "RSI 리버전");
+});
+
+test("buildWatchBotStrategyDiffEntries: 같은 전략 파라미터 변경만 잡는다", () => {
+  const same = buildWatchBotStrategyDiffEntries({
+    baselineStrategyId: "sma_cross",
+    baselineStrategyName: "SMA 크로스",
+    baselineParams: { fast: 5, slow: 20, note: "문자열은 비교 제외" },
+    currentStrategyId: "sma_cross",
+    currentStrategyName: "SMA 크로스",
+    currentParams: { fast: 5, slow: 20 },
+  });
+  assert.deepEqual(same, []);
+
+  const changed = buildWatchBotStrategyDiffEntries({
+    baselineStrategyId: "sma_cross",
+    baselineStrategyName: "SMA 크로스",
+    baselineParams: { fast: 5, slow: 20 },
+    currentStrategyId: "sma_cross",
+    currentStrategyName: "SMA 크로스",
+    currentParams: { fast: 7, slow: 20 },
+  });
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].key, "strategyParams");
+  assert.ok(changed[0].before.includes("fast=5"));
+  assert.ok(changed[0].after.includes("fast=7"));
+  assert.equal(changed[0].before.includes("slow"), false);
+});
+
+test("buildWatchBotStrategyDiffEntries: 변경 5건 이상은 '외 N건'으로 축약", () => {
+  const diff = buildWatchBotStrategyDiffEntries({
+    baselineStrategyId: "s",
+    baselineStrategyName: "s",
+    baselineParams: { a: 1, b: 1, c: 1, d: 1, e: 1, f: 1 },
+    currentStrategyId: "s",
+    currentStrategyName: "s",
+    currentParams: { a: 2, b: 2, c: 2, d: 2, e: 2, f: 2 },
+  });
+  assert.equal(diff.length, 1);
+  assert.ok(diff[0].after.includes("외 2건"));
+});
+
+// SPL-S8-UI(U34): 「전략 기본값 따름」= 키 누락, 확정 0/false 는 그대로 전송.
+const S8UI_STRATEGY: StrategyInfo = {
+  id: "sma_cross",
+  name: "SMA 크로스",
+  description: "",
+  category: "trend",
+  params: [],
+};
+const S8UI_POLICY_KEYS = [
+  "quantity_per_trade",
+  "buy_sizing_basis",
+  "buy_sizing_value",
+  "allow_overnight",
+] as const;
+
+function s8uiRequest(values: ReturnType<typeof buildInitialFormState>) {
+  return buildWatchBotJobRequest({
+    kind: "dry-run",
+    values,
+    strategy: S8UI_STRATEGY,
+    params: {},
+    enabled: false,
+    liveConfirmed: false,
+  }) as unknown as Record<string, unknown>;
+}
+
+test("SPL-S8-UI: 새 작업 기본은 진입 크기·오버나잇 키를 보내지 않는다", () => {
+  const request = s8uiRequest(buildInitialFormState());
+  for (const key of S8UI_POLICY_KEYS) {
+    assert.equal(key in request, false, key);
+  }
+  assert.equal(request.risk_stop_loss_pct, null);
+});
+
+test("SPL-S8-UI: 편집 시 저장된 누락을 보존한다", () => {
+  const config = makeConfig({
+    quantity_per_trade: undefined,
+    buy_sizing_basis: undefined,
+    buy_sizing_value: undefined,
+    allow_overnight: undefined,
+  });
+  const values = watchBotJobConfigToFormValues(config);
+  assert.equal(values.buySizingFollowsStrategy, true);
+  assert.equal(values.allowOvernight, null);
+  const request = s8uiRequest(values);
+  for (const key of S8UI_POLICY_KEYS) {
+    assert.equal(key in request, false, key);
+  }
+});
+
+test("SPL-S8-UI: 사용자가 정한 0/false 는 확정값으로 함께 보낸다", () => {
+  const values = {
+    ...buildInitialFormState(),
+    buySizingFollowsStrategy: false,
+    buySizingBasis: "available_cash_pct" as const,
+    buySizingValue: 0,
+    allowOvernight: false,
+    forceExitAtHhmm: "15:15",
+  };
+  const request = s8uiRequest(values);
+  assert.equal(request.buy_sizing_basis, "available_cash_pct");
+  assert.equal(request.buy_sizing_value, 0);
+  assert.equal(request.quantity_per_trade, 1);
+  assert.equal(request.allow_overnight, false);
+  // 저장된 확정 0% 는 편집 hydration 에서 수량으로 바뀌지 않는다
+  const hydrated = watchBotJobConfigToFormValues(
+    makeConfig({ buy_sizing_basis: "available_cash_pct", buy_sizing_value: 0, allow_overnight: false }),
+  );
+  assert.equal(hydrated.buySizingFollowsStrategy, false);
+  assert.equal(hydrated.buySizingValue, 0);
+  assert.equal(hydrated.allowOvernight, false);
+});
+
+test("SPL-S8-UI: 서버 유효 정책의 값·출처를 그대로 표시한다", () => {
+  const text = describeWatchBotEffectivePolicy({
+    allow_overnight: false,
+    entry_allowed_after_hhmm: "09:05",
+    entry_allowed_before_hhmm: "15:00",
+    force_exit_at_hhmm: "15:15",
+    buy_sizing_basis: "equity_pct",
+    buy_sizing_value: 5,
+    sources: {
+      allow_overnight: "watch_bot",
+      entry_allowed_after_hhmm: "request",
+      entry_allowed_before_hhmm: "watch_bot",
+      force_exit_at_hhmm: "watch_bot",
+      buy_sizing: "position_sizing",
+    },
+  });
+  assert.ok(text);
+  assert.equal(text.overnight, "허용 안 함 · 출처 전략 YAML watch_bot");
+  assert.equal(text.sizing, "총자산 5% · 출처 전략 YAML position_sizing");
+  assert.equal(text.forceExit, "15:15 · 출처 전략 YAML watch_bot");
+  assert.equal(
+    text.entryWindow,
+    "09:05 (출처 작업) ~ 15:00 (출처 전략 YAML watch_bot)",
+  );
+  assert.equal(
+    describeWatchBotEffectivePolicy({ allow_overnight: true, sources: {}, error: "RISK_POLICY_UNRESOLVED: x" }),
+    null,
+  );
+});
+
+test("SPL-S8-UI-F1 fixed_pair: 수량 누락·basis+값 7 저장본은 재저장해도 7주", () => {
+  const config = makeConfig({
+    quantity_per_trade: undefined,
+    buy_sizing_basis: "fixed_quantity",
+    buy_sizing_value: 7,
+  });
+  const values = watchBotJobConfigToFormValues(config);
+  assert.equal(values.buySizingFollowsStrategy, false);
+  assert.equal(values.buySizingNeedsChoice, false);
+  assert.equal(values.quantityPerTrade, 7);
+  const request = s8uiRequest(values);
+  assert.equal(request.buy_sizing_basis, "fixed_quantity");
+  assert.equal(request.buy_sizing_value, 7);
+  assert.equal(request.quantity_per_trade, 7);
+});
+
+test("SPL-S8-UI-F1 same_basis_partial: 부분 지정 저장본은 채우지 않고 선택을 요구한다", () => {
+  const values = watchBotJobConfigToFormValues(
+    makeConfig({
+      quantity_per_trade: undefined,
+      buy_sizing_basis: "available_cash_pct",
+      buy_sizing_value: undefined,
+    }),
+  );
+  assert.equal(values.buySizingFollowsStrategy, false);
+  assert.equal(values.buySizingNeedsChoice, true);
+  const errors = validateWatchBotJobForm(
+    validInput({
+      buySizingNeedsChoice: true,
+      buySizingBasis: values.buySizingBasis,
+      buySizingValue: values.buySizingValue,
+    }),
+  );
+  assert.deepEqual(Object.keys(errors), ["buySizingValue"]);
+  // 「전략 기본값 따름」을 고르면 오류 없이 세 키를 함께 뺀다
+  assert.deepEqual(
+    validateWatchBotJobForm(
+      validInput({ buySizingNeedsChoice: true, buySizingFollowsStrategy: true }),
+    ),
+    {},
+  );
+});

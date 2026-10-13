@@ -1,0 +1,344 @@
+import { expect, test } from "@playwright/test";
+
+const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+const dryUrl = `${gateway}/trading/watch-bot`;
+const liveUrl = `${gateway}/watch-live/watch-bot`;
+
+test.describe("정식 워치봇 보드", () => {
+  test.beforeEach(async ({ isMobile }) => {
+    test.skip(Boolean(isMobile), "데스크톱 워치봇 계약은 모바일 프로젝트에서 건너뛴다.");
+  });
+
+  test("dry와 live가 서로 다른 GET prefix·profile을 읽고 live는 목업으로 강등하지 않는다", async ({
+    page,
+  }) => {
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/api/auto-trading/"))
+        requests.push(request.url());
+    });
+
+    await page.goto(dryUrl, { waitUntil: "networkidle" });
+    await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 DRY");
+    await expect(page.getByText("dry-run", { exact: true })).toBeVisible();
+    await expect(
+      page.getByText(/실데이터|stale · 마지막 성공 데이터/),
+    ).toBeVisible();
+
+    const firstJob = page.locator('a[href*="/watch-bot/jobs/"]').first();
+    if ((await firstJob.count()) > 0) {
+      await firstJob.click();
+      for (const tab of ["개요", "종목", "성과 분석", "설정", "이벤트"]) {
+        await page.getByRole("tab", { name: tab, exact: true }).click();
+        await expect(
+          page.getByRole("tab", { name: tab, exact: true }),
+        ).toHaveAttribute("aria-selected", "true");
+      }
+    }
+
+    await page.goto(liveUrl, { waitUntil: "networkidle" });
+    await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 LIVE");
+    await expect(page.getByText("live-order", { exact: true })).toBeVisible();
+    await expect(
+      page.getByText("실계좌 · 자동 검증은 GET만", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText(/샘플 데이터|목업 데이터/)).toHaveCount(0);
+
+    expect(
+      requests.some(
+        (url) =>
+          url.includes("/dry-run/dashboard") &&
+          url.includes("execution_profile=paper"),
+      ),
+    ).toBeTruthy();
+    expect(
+      requests.some(
+        (url) =>
+          url.includes("/live-order/dashboard") &&
+          url.includes("execution_profile=prod"),
+      ),
+    ).toBeTruthy();
+  });
+
+  test("리스크 패널은 서킷 여유를 표시하고 새 트립만 브라우저 알림으로 보낸다", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const target = window as Window & {
+        __watchBotNotifications: Array<{ title: string; body: string }>;
+      };
+      target.__watchBotNotifications = [];
+      class FakeNotification {
+        static permission = "default";
+        static async requestPermission() {
+          FakeNotification.permission = "granted";
+          return "granted";
+        }
+        constructor(title: string, options?: NotificationOptions) {
+          target.__watchBotNotifications.push({
+            title,
+            body: options?.body ?? "",
+          });
+        }
+      }
+      Object.defineProperty(window, "Notification", {
+        configurable: true,
+        value: FakeNotification,
+      });
+    });
+
+    let dashboardCalls = 0;
+    await page.route("**/api/auto-trading/dry-run/dashboard?*", async (route) => {
+      dashboardCalls += 1;
+      const currentEquity = dashboardCalls === 1 ? 92 : 88;
+      const performance = {
+        initial_capital: 100,
+        current_equity: currentEquity,
+        cash_balance: currentEquity,
+        position_value: 0,
+        realized_pnl: currentEquity - 100,
+        unrealized_pnl: 0,
+        total_pnl: currentEquity - 100,
+        total_return_pct: currentEquity - 100,
+        max_drawdown_pct: 100 - currentEquity,
+        closed_trades: 0,
+        winning_trades: 0,
+        losing_trades: 0,
+        win_rate_pct: 0,
+        day_start_equity: 100,
+        peak_equity: 100,
+      };
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "success",
+          data: {
+            user_id: "risk-e2e",
+            mode: "paper",
+            workspace_kind: "dry-run",
+            kill_switch: false,
+            settings: {
+              paper_starting_cash: 100,
+              commission_rate_pct: 0,
+              tax_rate_pct: 0,
+              slippage_rate_pct: 0,
+            },
+            account: {
+              source: "e2e",
+              basis: "evaluation",
+              deposit: currentEquity,
+              purchase_amount: 0,
+              eval_amount: 0,
+              total_eval: currentEquity,
+              available_cash: currentEquity,
+              total_equity: currentEquity,
+            },
+            performance,
+            jobs: [
+              {
+                id: "risk-e2e-job",
+                name: "리스크 E2E 작업",
+                strategy_id: "e2e",
+                strategy_name: "E2E 전략",
+                strategy_kind: "builder",
+                enabled: true,
+                dry_run: true,
+                auto_sell: false,
+                interval_seconds: 60,
+                quantity_per_trade: 1,
+                signal_timeframe: "D",
+                position_limit_basis: "evaluation",
+                stock_limit_amount_count: 0,
+                stock_limit_ratio_count: 0,
+                stock_limit_ratio_enabled: false,
+                daily_loss_limit_pct: 10,
+                status: "running",
+                stock_count: 0,
+                total_cycles: 1,
+                total_orders: 0,
+                total_failures: 0,
+                allow_overnight: false,
+                account: {},
+                performance,
+              },
+            ],
+            stocks: [],
+          },
+        }),
+      });
+    });
+
+    await page.goto(dryUrl, { waitUntil: "networkidle" });
+    await expect(page.getByText("작업별 서킷 여유", { exact: true })).toBeVisible();
+    await expect(page.getByText("주의 1건", { exact: true })).toBeVisible();
+    await page
+      .getByRole("button", { name: "데스크톱 알림 켜기", exact: true })
+      .click();
+    await expect(page.getByText("데스크톱 알림 켜짐", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "새로고침", exact: true }).click();
+    await expect(page.getByText("서킷 트립 1건", { exact: true })).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as Window & {
+                __watchBotNotifications: Array<{ title: string }>;
+              }
+            ).__watchBotNotifications.length,
+        ),
+      )
+      .toBe(1);
+    expect(
+      await page.evaluate(
+        () =>
+          (
+            window as Window & {
+              __watchBotNotifications: Array<{ title: string }>;
+            }
+          ).__watchBotNotifications[0]?.title,
+      ),
+    ).toContain("서킷 트립");
+  });
+
+  test("dry 잡 생성→시작→실행→5탭·종목→편집→정지→삭제와 킬스위치를 복구한다", async ({
+    page,
+  }) => {
+    test.skip(
+      process.env.WATCHBOT_DRY_MUTATION_E2E !== "1",
+      "명시적으로 요청한 dry 조작 검증에서만 실행한다.",
+    );
+    const suffix = Date.now().toString(36);
+    const jobName = `Codex E2E ${suffix}`;
+    const editedName = `${jobName} 편집`;
+
+    await page.goto(dryUrl, { waitUntil: "networkidle" });
+    const killWasEnabled =
+      (
+        await page
+          .getByRole("button", { name: /킬스위치 (켜기|해제)/ })
+          .textContent()
+      )?.includes("해제") ?? false;
+
+    await page.getByRole("button", { name: "새 잡", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "새 워치 잡 · 6단 설정" });
+    await expect(dialog).toBeVisible();
+
+    await dialog
+      .getByRole("button", { name: "6. 검토·확인", exact: true })
+      .click();
+    await dialog.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(
+      dialog.getByText("작업 이름을 입력해주세요.", { exact: true }),
+    ).toBeVisible();
+
+    await dialog.getByRole("button", { name: "1. 전략", exact: true }).click();
+    await dialog.getByLabel("작업 이름").fill(jobName);
+    const strategy = dialog.locator("select").first();
+    await expect(strategy.locator("option")).not.toHaveCount(1);
+    const strategyValue = await strategy
+      .locator("option")
+      .nth(1)
+      .getAttribute("value");
+    expect(strategyValue).toBeTruthy();
+    await strategy.selectOption(strategyValue!);
+
+    await dialog
+      .getByRole("button", { name: "2. 감시 종목", exact: true })
+      .click();
+    await dialog.getByPlaceholder("종목명·코드 검색").fill("005930");
+    const symbolResult = dialog
+      .getByRole("button", { name: /삼성전자.*005930/ })
+      .first();
+    await expect(symbolResult).toBeVisible();
+    await symbolResult.click();
+
+    await dialog
+      .getByRole("button", { name: "6. 검토·확인", exact: true })
+      .click();
+    await expect(dialog.getByText("1개", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    let row = page
+      .getByRole("link", { name: jobName, exact: true })
+      .locator("xpath=ancestor::tr");
+    await expect(row).toBeVisible();
+    await row.getByTitle("시작").click();
+    await expect(row).toContainText("실행 중");
+    await row.getByTitle("즉시 실행").click();
+
+    await row.locator('a[href*="/watch-bot/jobs/"]').first().click();
+    for (const tab of ["개요", "종목", "성과 분석", "설정", "이벤트"]) {
+      await page.getByRole("tab", { name: tab, exact: true }).click();
+      await expect(
+        page.getByRole("tab", { name: tab, exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+    }
+
+    await page.getByRole("tab", { name: "종목", exact: true }).click();
+    const stockLink = page.locator('a[href*="/stocks/"]').first();
+    await expect(stockLink).toBeVisible();
+    await stockLink.click();
+    await expect(
+      page.getByRole("button", { name: "일봉", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "NXT", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "통합", exact: true }),
+    ).toBeVisible();
+
+    await page.goto(
+      `${dryUrl}/jobs/${encodeURIComponent(await page.url().split("/jobs/")[1].split("/stocks/")[0])}?tab=settings`,
+    );
+    await page.getByLabel("작업 이름").fill(editedName);
+    await page
+      .getByRole("button", { name: "6. 검토·확인", exact: true })
+      .click();
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(
+      page.getByText(
+        /저장 후 즉시 실행했습니다|잡을 저장했습니다|서버 설정이 변경되었습니다/,
+      ).first(),
+    ).toBeVisible();
+
+    await page.goto(dryUrl, { waitUntil: "networkidle" });
+    row = page
+      .getByRole("link", { name: editedName, exact: true })
+      .locator("xpath=ancestor::tr");
+    await expect(row).toBeVisible();
+    if ((await row.getByTitle("정지").count()) > 0) {
+      await row.getByTitle("정지").click();
+      await expect(row).not.toContainText("실행 중");
+    }
+
+    if (!killWasEnabled) {
+      page.once("dialog", (next) => next.accept());
+      await page
+        .getByRole("button", { name: "킬스위치 켜기", exact: true })
+        .click();
+      await expect(
+        page.getByRole("button", { name: "킬스위치 해제", exact: true }),
+      ).toBeVisible();
+      page.once("dialog", (next) => next.accept());
+      await page
+        .getByRole("button", { name: "킬스위치 해제", exact: true })
+        .click();
+      await expect(
+        page.getByRole("button", { name: "킬스위치 켜기", exact: true }),
+      ).toBeVisible();
+    }
+
+    page.once("dialog", (next) => next.dismiss());
+    await row.getByTitle("삭제").click();
+    await expect(row).toBeVisible();
+    page.once("dialog", (next) => next.accept());
+    await row.getByTitle("삭제").click();
+    await expect(
+      page.getByRole("link", { name: editedName, exact: true }),
+    ).toHaveCount(0);
+  });
+});

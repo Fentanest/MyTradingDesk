@@ -1,0 +1,288 @@
+[
+  {
+    "at": "2026-10-05T10:00:00+09:00",
+    "name": "holiday",
+    "projection": {
+      "auction_windows": {
+        "krx": [],
+        "nxt": [],
+        "unified": []
+      },
+      "market": "kr",
+      "market_trading_date": "20261005",
+      "confirmation_scope_id": "",
+      "calendar_state": "KnownClosed",
+      "basis": "confirmed",
+      "venues": {
+        "krx": {
+          "state": "KnownClosed",
+          "basis": "confirmed",
+          "phase": "closed",
+          "proof_id": "ccb13ce8fc9ff4d28517ea4219d8c7278c67f5d770bcb26e7fab0ca91e6084e3"
+        },
+        "nxt": {
+          "state": "KnownClosed",
+          "basis": "confirmed",
+          "phase": "closed",
+          "proof_id": "068bd6b2c868dd4704ddd88dd0525c08bdc8bca04c13bf52e521f23dab4b73ab"
+        }
+      },
+      "revision": "8ef8e35022bb673b9948139ed66dc4f599ffab641c6bf9e9db406e2329d9c91e"
+    }
+  },
+  {
+    "at": "2026-01-02T10:00:30+09:00",
+    "name": "special_open",
+    "projection": {
+      "auction_windows": {
+        "krx": [
+          {
+            "phase": "opening_auction",
+            "start": "2026-01-02T09:30:00+09:00",
+            "end": "2026-01-02T10:00:00+09:00"
+          },
+          {
+            "phase": "closing_auction",
+            "start": "2026-01-02T15:20:00+09:00",
+            "end": "2026-01-02T15:30:00+09:00"
+          }
+        ],
+        "nxt": [],
+        "unified": [
+          {
+            "phase": "opening_auction",
+            "start": "2026-01-02T09:30:00+09:00",
+            "end": "2026-01-02T10:00:00+09:00"
+          },
+          {
+            "phase": "closing_auction",
+            "start": "2026-01-02T15:20:00+09:00",
+            "end": "2026-01-02T15:30:00+09:00"
+          }
+        ]
+      },
+      "next_boundary": {
+        "krx": "2026-01-02T15:20:00+09:00",
+        "unified": "2026-01-02T15:20:00+09:00"
+      },
+      "market": "kr",
+      "market_trading_date": "20260102",
+      "confirmation_scope_id": "",
+      "calendar_state": "KnownOpen",
+      "basis": "confirmed",
+      "venues": {
+        "krx": {
+          "state": "KnownOpen",
+          "basis": "confirmed",
+          "phase": "regular",
+          "proof_id": "7555f085ac3df2fb6727168296139f49548723c61697f549b84f11be04a46a86"
+        },
+        "nxt": {
+          "state": "KnownOpen",
+          "basis": "confirmed",
+          "phase": "main",
+          "proof_id": "091a0e1ce9e2ddaa9cfe19efb58c04a4d63d9d4748ecbd1664e5df61c2b30e77"
+        }
+      },
+      "revision": "ba8dd2eb59c889cd7583feda157e216410e86fb9e782d86b91ef590c26d53382"
+    }
+  },
+  {
+    "at": "2026-01-02T08:10:00+09:00",
+    "name": "suppressed_pre",
+    "projection": {
+      "auction_windows": {
+        "krx": [
+          {
+            "phase": "opening_auction",
+            "start": "2026-01-02T09:30:00+09:00",
+            "end": "2026-01-02T10:00:00+09:00"
+          },
+          {
+            "phase": "closing_auction",
+            "start": "2026-01-02T15:20:00+09:00",
+            "end": "2026-01-02T15:30:00+09:00"
+          }
+        ],
+        "nxt": [],
+        "unified": [
+          {
+            "phase": "opening_auction",
+            "start": "2026-01-02T09:30:00+09:00",
+            "end": "2026-01-02T10:00:00+09:00"
+          },
+          {
+            "phase": "closing_auction",
+            "start": "2026-01-02T15:20:00+09:00",
+            "end": "2026-01-02T15:30:00+09:00"
+          }
+        ]
+      },
+      "next_boundary": {
+        "krx": "2026-01-02T09:30:00+09:00",
+        "unified": "2026-01-02T09:30:00+09:00"
+      },
+      "market": "kr",
+      "market_trading_date": "20260102",
+      "confirmation_scope_id": "",
+      "calendar_state": "KnownOpen",
+      "basis": "confirmed",
+      "venues": {
+        "krx": {
+          "state": "KnownOpen",
+          "basis": "confirmed",
+          "phase": "closed",
+          "proof_id": "7555f085ac3df2fb6727168296139f49548723c61697f549b84f11be04a46a86"
+        },
+        "nxt": {
+          "state": "KnownOpen",
+          "basis": "confirmed",
+          "phase": "closed",
+          "proof_id": "091a0e1ce9e2ddaa9cfe19efb58c04a4d63d9d4748ecbd1664e5df61c2b30e77"
+        }
+      },
+      "revision": "73ff58538fc824a6131fd65b404027c0ee2d2f0a3622d008b8d50d5d2e72b846"
+    }
+  },
+  {
+    "at": "2026-10-06T08:10:00+09:00",
+    "name": "nxt_axis",
+    "projection": {
+      "auction_windows": {
+        "krx": [
+          {
+            "phase": "opening_auction",
+            "start": "2026-10-06T08:30:00+09:00",
+            "end": "2026-10-06T09:00:00+09:00"
+          },
+          {
+            "phase": "closing_auction",
+            "start": "2026-10-06T15:20:00+09:00",
+            "end": "2026-10-06T15:30:00+09:00"
+          }
+        ],
+        "nxt": [],
+        "unified": [
+          {
+            "phase": "opening_auction",
+            "start": "2026-10-06T08:30:00+09:00",
+            "end": "2026-10-06T09:00:00+09:00"
+          },
+          {
+            "phase": "closing_auction",
+            "start": "2026-10-06T15:20:00+09:00",
+            "end": "2026-10-06T15:30:00+09:00"
+          }
+        ]
+      },
+      "next_boundary": {
+        "krx": "2026-10-06T08:30:00+09:00",
+        "unified": "2026-10-06T08:30:00+09:00"
+      },
+      "market": "kr",
+      "market_trading_date": "20261006",
+      "confirmation_scope_id": "kr:20261006",
+      "calendar_state": "KnownOpen",
+      "basis": "rule_projected",
+      "venues": {
+        "krx": {
+          "state": "KnownOpen",
+          "basis": "rule_projected",
+          "phase": "closed",
+          "proof_id": "b6916b548264ac06f6f75917e2d622888fe2aa9408fa6f6723cb0c16c3748ac9"
+        },
+        "nxt": {
+          "state": "KnownOpen",
+          "basis": "rule_projected",
+          "phase": "pre",
+          "proof_id": "b265fa7dce55edea0e66eb123f431e35edc1c69ad91f8080ba89f78bdf22e4d5"
+        }
+      },
+      "revision": "ce036a74508ea968d948e31459c6bd3c3a9cb29b94f919d89759a186d3c79529"
+    }
+  },
+  {
+    "at": "2027-01-04T10:00:00+09:00",
+    "name": "unsupported_year",
+    "projection": {
+      "market": "kr",
+      "market_trading_date": "20270104",
+      "confirmation_scope_id": "",
+      "calendar_state": "Unknown",
+      "basis": "unverified",
+      "venues": {
+        "krx": {
+          "state": "Unknown",
+          "basis": "unverified",
+          "phase": "unknown",
+          "proof_id": "",
+          "reason": "calendar_unverified"
+        },
+        "nxt": {
+          "state": "Unknown",
+          "basis": "unverified",
+          "phase": "unknown",
+          "proof_id": "",
+          "reason": "calendar_unverified"
+        }
+      },
+      "revision": "5327104fbc9478cf0a13f3750f709427782fcc621f979578bce7eed32d3d20a1"
+    }
+  },
+  {
+    "at": "2026-10-09T10:00:00+09:00",
+    "name": "source_conflict",
+    "projection": {
+      "market": "kr",
+      "market_trading_date": "20261009",
+      "confirmation_scope_id": "",
+      "calendar_state": "Unknown",
+      "basis": "unverified",
+      "venues": {
+        "krx": {
+          "state": "Unknown",
+          "basis": "unverified",
+          "phase": "unknown",
+          "proof_id": "",
+          "reason": "calendar_unverified"
+        },
+        "nxt": {
+          "state": "Unknown",
+          "basis": "unverified",
+          "phase": "unknown",
+          "proof_id": "",
+          "reason": "calendar_unverified"
+        }
+      },
+      "revision": "437945b5bd4dbf566a9ffc80edbe15c1a3342f051966eaea9ca0355e40f9a2da"
+    }
+  },
+  {
+    "at": "2026-11-19T09:10:00+09:00",
+    "name": "unconfirmed_special_windows",
+    "projection": {
+      "market": "kr",
+      "market_trading_date": "20261119",
+      "confirmation_scope_id": "",
+      "calendar_state": "Unknown",
+      "basis": "unverified",
+      "venues": {
+        "krx": {
+          "state": "Unknown",
+          "basis": "unverified",
+          "phase": "unknown",
+          "proof_id": "",
+          "reason": "calendar_unverified"
+        },
+        "nxt": {
+          "state": "Unknown",
+          "basis": "unverified",
+          "phase": "unknown",
+          "proof_id": "",
+          "reason": "calendar_unverified"
+        }
+      },
+      "revision": "e3b5f45d49b57accbe71c748c6268b220ccaa7c798cab50fe8a3575b66e138cc"
+    }
+  }
+]

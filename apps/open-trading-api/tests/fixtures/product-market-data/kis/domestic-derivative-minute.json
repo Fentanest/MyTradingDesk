@@ -1,0 +1,22 @@
+{
+  "_fixture": {
+    "kind": "official_workbook_row",
+    "broker_egress": false,
+    "source": "docs/broker-apis/attachments/kis/kis_api_collection-20261004.xlsx",
+    "sheet": "선물옵션 분봉조회",
+    "row": "first response-example row; minute example is 30s: field mapping only, not a live 1m cadence replay"
+  },
+  "rt_cd": "0",
+  "output2": [
+    {
+      "stck_bsop_date": "20240417",
+      "stck_cntg_hour": "141500",
+      "futs_prpr": "359.60",
+      "futs_oprc": "359.60",
+      "futs_hgpr": "359.60",
+      "futs_lwpr": "359.60",
+      "cntg_vol": "0",
+      "acml_tr_pbmn": "31394925"
+    }
+  ]
+}

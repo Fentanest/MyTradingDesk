@@ -1,0 +1,84 @@
+/**
+ * PortfolioPanel consumes complete projection batches and server policy revisions.
+ * Merging old rows across policy changes and coercing absent returns to zero are
+ * rejected. Raw tax fields are not calculation inputs or page display metadata.
+ */
+import type { PortfolioProjection } from "../../lib/api/pricing";
+import { decimalDirection } from "./native-display";
+
+type Projection = PortfolioProjection["projections"][number];
+
+export function projectionKey(accountRef: string, market: string, symbol: string): string {
+  return `${accountRef}:${market}:${symbol}`;
+}
+
+export function replacePortfolioProjections(accountRefs: readonly string[], responses: readonly PortfolioProjection[]) {
+  const projections: Record<string, Projection> = {};
+  let pricingRevision = "";
+  responses.forEach((response, index) => {
+    pricingRevision = response.pricing_revision;
+    for (const projection of response.projections) {
+      projections[projectionKey(accountRefs[index], projection.market, projection.symbol)] = projection;
+    }
+  });
+  return { pricingRevision, projections };
+}
+
+export function portfolioProjectionDisplay(projection: Projection | undefined) {
+  const value = projection?.projected_after_cost_return_pct;
+  const reason = projection?.reason ?? "projection_pending";
+  return {
+    projectedReturnPct: value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null,
+    reason: reason === "etf_tax_evidence_unavailable" ? "ETF 과세 근거 미확인" : reason,
+  };
+}
+
+export type DayChangeDirection = "up" | "down" | "flat" | "unknown";
+
+export function normalizedDayChangeDirection(change: number | null | undefined): DayChangeDirection {
+  if (change == null || !Number.isFinite(change)) return "unknown";
+  if (change > 0) return "up";
+  if (change < 0) return "down";
+  return "flat";
+}
+
+export function dayChangeDirectionClass(direction: DayChangeDirection | string | null | undefined): string {
+  if (direction === "up") return "ds-up";
+  if (direction === "down") return "ds-down";
+  if (direction === "flat") return "ds-flat";
+  return "";
+}
+
+/** Only the current-price cell consumes day direction. Gross/evaluation and
+ * return cells retain their purchase-basis sign contract. */
+export function portfolioHoldingColorClasses(input: {
+  quoteChange: number | null | undefined;
+  serverDirection: DayChangeDirection | string | null | undefined;
+  grossProfitLoss: string | null | undefined;
+  displayedReturnPct: string | null | undefined;
+}) {
+  const quoteDirection = normalizedDayChangeDirection(input.quoteChange);
+  return {
+    currentPrice: dayChangeDirectionClass(quoteDirection === "unknown" ? input.serverDirection : quoteDirection),
+    evaluation: decimalDirection(input.grossProfitLoss),
+    grossProfitLoss: decimalDirection(input.grossProfitLoss),
+    displayedReturn: decimalDirection(input.displayedReturnPct),
+  };
+}
+
+export function projectionEstimateLabel(projection: Projection | undefined, locale: "kr" | "us"): string {
+  if (!projection || projection.source === "unavailable") return "";
+  const source = projection.source === "daily_close" ? "공식 일봉"
+    : projection.source === "holding_snapshot" ? "잔고 캐시" : "피드";
+  if (projection.source === "daily_close") {
+    return `추정 · 종가 (${projection.price_date || "거래일 미상"}) · ${source}`;
+  }
+  let when = projection.price_date || "시각 미상";
+  if (projection.quoted_at) {
+    when = new Intl.DateTimeFormat("ko-KR", {
+      timeZone: locale === "kr" ? "Asia/Seoul" : "America/New_York",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    }).format(new Date(projection.quoted_at));
+  }
+  return `추정 · 마지막 체결 (${when}) · ${source}`;
+}

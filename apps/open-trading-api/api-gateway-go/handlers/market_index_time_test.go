@@ -1,0 +1,193 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+func indexMinuteTestTS(year int, month time.Month, day, hour, minute int) int64 {
+	kst := time.FixedZone("KST", 9*60*60)
+	return time.Date(year, month, day, hour, minute, 0, 0, kst).Unix()
+}
+
+func TestIndexMinuteCandlesToKISOutputKeepsLatestKSTDayAndDerivesChange(t *testing.T) {
+	rows := indexMinuteCandlesToKISOutput([]any{
+		map[string]any{"ts": indexMinuteTestTS(2026, 8, 21, 15, 30), "open": 99.0, "high": 101.0, "low": 98.0, "close": 100.0, "volume": 7.0},
+		map[string]any{"ts": indexMinuteTestTS(2026, 8, 24, 9, 0), "open": 104.0, "high": 106.0, "low": 103.0, "close": 105.0, "volume": 10.0},
+		map[string]any{"ts": indexMinuteTestTS(2026, 8, 24, 9, 5), "open": 105.0, "high": 111.0, "low": 105.0, "close": 110.0, "volume": 20.0},
+	})
+	if len(rows) != 2 {
+		t.Fatalf("latest day rows=%d, want 2", len(rows))
+	}
+	first := asMap(rows[0])
+	last := asMap(rows[1])
+	if asString(first["stck_bsop_date"]) != "20260824" || asString(first["bsop_hour"]) != "090000" {
+		t.Fatalf("unexpected first axis: %#v", first)
+	}
+	if got := parseFloat64Loose(last["bstp_nmix_prdy_vrss"]); got != 10 {
+		t.Fatalf("change=%v, want 10", got)
+	}
+	if got := parseFloat64Loose(last["bstp_nmix_prdy_ctrt"]); got != 10 {
+		t.Fatalf("change pct=%v, want 10", got)
+	}
+	if got := parseFloat64Loose(first["cntg_vol"]); got != 10 {
+		t.Fatalf("first interval volume=%v, want 10", got)
+	}
+	if got := parseFloat64Loose(last["cntg_vol"]); got != 20 {
+		t.Fatalf("last interval volume=%v, want 20", got)
+	}
+	if got := parseFloat64Loose(last["acml_vol"]); got != 30 {
+		t.Fatalf("cumulative volume=%v, want 30", got)
+	}
+	intervalSum := 0.0
+	for _, row := range rows {
+		intervalSum += parseFloat64Loose(asMap(row)["cntg_vol"])
+	}
+	if cumulative := parseFloat64Loose(last["acml_vol"]); intervalSum != cumulative {
+		t.Fatalf("interval volume sum=%v, cumulative volume=%v", intervalSum, cumulative)
+	}
+}
+
+func TestIndexRootQuoteToKISOutputDerivesSignedChangeFromOfficialValues(t *testing.T) {
+	now := time.Date(2026, 9, 3, 16, 41, 0, 0, time.FixedZone("KST", 9*60*60))
+	row := indexRootQuoteToKISOutput(map[string]any{
+		"upcode": "301", "index_value": 790.21, "prev_index": 803.98,
+		"change": 13.77, "diff_pct": 1.71, "open": 814.31,
+		"high": 815.79, "low": 782.87, "volume": 554329,
+	}, "301", now)
+	if row == nil {
+		t.Fatal("official root quote must map")
+	}
+	if got := parseFloat64Loose(row["bstp_nmix_prdy_vrss"]); got >= 0 {
+		t.Fatalf("derived change=%v, want negative", got)
+	}
+	if got := asString(row["stck_bsop_date"]); got != "20260903" {
+		t.Fatalf("quote date=%s", got)
+	}
+	if indexRootQuoteToKISOutput(map[string]any{"upcode": "101", "index_value": 1}, "301", now) != nil {
+		t.Fatal("cross-series upcode echo must be rejected")
+	}
+}
+
+func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
+	for _, tc := range []struct {
+		symbol, upcode, health, reason string
+		verified                       bool
+	}{
+		{"0001", "001", "healthy", "", true},
+		{"1001", "301", "missing", "synthetic missing minute", true},
+		{"2001", "101", "query_failed", "synthetic provider failure", false},
+	} {
+		t.Run(tc.symbol, func(t *testing.T) {
+			var calls, storeCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				switch r.URL.Path {
+				case "/api/ls/index-quote/" + tc.upcode:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"upcode": tc.upcode, "index_value": 110, "prev_index": 100,
+						"open": 104, "high": 111, "low": 103, "volume": 30,
+					})
+				case "/api/history-cache":
+					var input struct {
+						Key      chartCacheKey `json:"key"`
+						From, To string
+						AsOf     string `json:"as_of"`
+						MinBars  int    `json:"min_bars"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						t.Fatal(err)
+					}
+					if r.Method != http.MethodPost || input.Key != (chartCacheKey{"kr", "J", tc.symbol, "5m", true, "J"}) || input.To != "2026-08-24" || input.From != "2026-08-24" || input.MinBars != 1 || input.AsOf == "" {
+						t.Errorf("unexpected cache request: %s %#v", r.Method, input)
+					}
+					// Even abnormal replies contain a real bar: it must not be
+					// promoted into a normal chart or trigger a store fallback.
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"key": input.Key, "as_of": input.AsOf, "source": "KIS",
+						"health": tc.health, "verified": tc.verified, "reason": tc.reason,
+						"bars": []any{map[string]any{
+							"candle": map[string]any{"ts": indexMinuteTestTS(2026, 8, 24, 9, 5), "open": 104, "high": 106, "low": 103, "close": 105, "volume": 10},
+							"state":  "Closed", "settlement_at": indexMinuteTestTS(2026, 8, 24, 9, 6),
+						}},
+					})
+				default:
+					storeCalls.Add(1)
+					t.Errorf("unexpected core/store request: %s", r.URL.String())
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			deps, closeCalendar := indexCalendarTestDeps(t, server.URL, "20260824")
+			defer closeCalendar()
+			cacheKey := marketCacheKey("index-root-live", tc.upcode, "5")
+			marketDataCache.mu.Lock()
+			delete(marketDataCache.items, cacheKey)
+			marketDataCache.mu.Unlock()
+			defer func() {
+				marketDataCache.mu.Lock()
+				delete(marketDataCache.items, cacheKey)
+				marketDataCache.mu.Unlock()
+			}()
+			app := fiber.New()
+			app.Get("/index", marketIndexTimeprice(deps))
+			for attempt := 0; attempt < 2; attempt++ {
+				response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index?FID_INPUT_HOUR_1=300&FID_INPUT_ISCD="+tc.symbol+"&FID_COND_MRKT_DIV_CODE=U", nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var body map[string]any
+				err = json.NewDecoder(response.Body).Decode(&body)
+				_ = response.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if response.StatusCode != 200 || body["chart_source"] != "history-cache:KIS" || body["freshness"] != "fresh" || parseFloat64Loose(asMap(body["live_quote"])["bstp_nmix_prpr"]) != 110 {
+					t.Fatalf("unexpected quote/owner: %#v", body)
+				}
+				if tc.health == "healthy" {
+					if len(asArray(body["output"])) != 1 || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != "20260824" {
+						t.Fatalf("healthy chart: %#v", body)
+					}
+				} else if len(asArray(body["output"])) != 0 || body["chart_freshness"] != "unavailable" || !strings.Contains(asString(body["chart_stale_reason"]), tc.reason) {
+					t.Fatalf("abnormal cache must expose reason without filling: %#v", body)
+				}
+			}
+			if calls.Load() != 2 || storeCalls.Load() != 0 {
+				t.Fatalf("core calls=%d store calls=%d; want one live + one cache, zero store", calls.Load(), storeCalls.Load())
+			}
+		})
+	}
+}
+
+// UI-059: minute authority follows confirmed today before daily finality;
+// the daily boundary and a holiday's previous day keep their own meanings.
+func TestIndexMinuteBoundaryUsesConfirmedTodayBeforeDailyFinality(t *testing.T) {
+	deps, cleanup := indexCalendarTestDeps(t, "", "20261013")
+	defer cleanup()
+	now := time.Date(2026, 10, 13, 11, 0, 0, 0, kstZone)
+	if _, err := latestConfirmedKRXTradingDay(context.Background(), deps, now); err == nil {
+		t.Fatal("daily boundary must still wait for finality")
+	}
+	app := fiber.New()
+	app.Get("/boundary", func(c *fiber.Ctx) error {
+		boundary, err := indexMinuteBoundary(c, deps, now)
+		if err != nil || boundary.Date != "20261013" {
+			t.Fatalf("minute boundary=%#v err=%v", boundary, err)
+		}
+		return c.SendStatus(200)
+	})
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/boundary", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+}

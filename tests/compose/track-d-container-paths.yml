@@ -1,0 +1,125 @@
+# Track D isolated path proof. This file intentionally has no ports, env_file,
+# live bind roots, broker credentials, or service dependencies. Removing
+# read_only root filesystems to make an entrypoint pass is not an accepted fix.
+services:
+  tradingagents-web:
+    image: mytradingdesk-track-d-path-audit-tradingagents:local
+    build:
+      context: ./apps/tradingagents
+      dockerfile: Dockerfile
+      args:
+        VCS_REF: track-d-path-audit
+    environment:
+      PORT: "2999"
+      WEB_BASE_PATH: /agents
+      TRADINGAGENTS_WEB_HOST: 0.0.0.0
+      TRADINGAGENTS_DATA_ROOT: /app/data
+      TRADINGAGENTS_RESULTS_DIR: /app/data/reports
+      TRADINGAGENTS_CACHE_DIR: /app/data/cache
+      TRADINGAGENTS_MEMORY_LOG_PATH: /app/data/memory/trading_memory.md
+      TRADINGAGENTS_STATE_DIR: /app/data/state
+      TOSSINVEST_COMMUNITY_EXPORT_DIR: /app/data/toss-exports
+      TOSSINVEST_COMMUNITY_EXPORT_PATH: ""
+      CONTEXT_SERVICE_URL: http://127.0.0.1:9
+      OPEN_TRADING_API_BASE_URL: http://127.0.0.1:9
+      OPEN_TRADING_API_DOCKER_BASE_URL: http://127.0.0.1:9
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    volumes:
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/tradingagents:/app/data
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/toss-exports:/app/data/toss-exports:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2999/agents/health/ready', timeout=5)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  api-entrypoint:
+    image: mytradingdesk-track-d-path-audit-api:local
+    build:
+      context: ./apps/open-trading-api
+      dockerfile: api-gateway-go/Dockerfile
+      args:
+        VCS_REF: track-d-path-audit
+    environment:
+      DATA_ROOT: /app/data
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        touch /app/data/.root-write
+        mv /app/data/.root-write /app/data/.root-renamed
+        rm /app/data/.root-renamed
+        test -d /opt/mytradingdesk/default-templates
+        test -d /app/data/shared/strategies
+        touch /tmp/entrypoint-ready
+        exec tail -f /dev/null
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    volumes:
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/api-gateway:/app/data
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/shared:/app/data/shared
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/diagnostics:/app/data/diagnostics
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/strategy-builder:/app/data/strategy-builder
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/entrypoint-ready"]
+      interval: 2s
+      timeout: 1s
+      retries: 20
+
+  core-entrypoint:
+    image: mytradingdesk-track-d-path-audit-core:local
+    build:
+      context: ./apps/open-trading-api
+      dockerfile: core-engine-rust/Dockerfile
+      args:
+        VCS_REF: track-d-path-audit
+    environment:
+      DATA_ROOT: /app/data
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        touch /app/data/.root-write
+        mv /app/data/.root-write /app/data/.root-renamed
+        rm /app/data/.root-renamed
+        if touch /app/data/operations/.must-stay-read-only; then exit 31; fi
+        test -d /opt/mytradingdesk/default-templates
+        test -d /app/data/shared/strategies
+        touch /tmp/entrypoint-ready
+        exec tail -f /dev/null
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    volumes:
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/core-engine:/app/data
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/shared:/app/data/shared
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/operations:/app/data/operations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/entrypoint-ready"]
+      interval: 2s
+      timeout: 1s
+      retries: 20
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: track_d_path_audit
+      POSTGRES_PASSWORD: track_d_path_audit
+      POSTGRES_DB: track_d_path_audit
+      PGDATA: /app/data
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+      - /run/postgresql:uid=70,gid=70,mode=0775
+    volumes:
+      - ${P3_ISOLATION_ROOT:?P3_ISOLATION_ROOT is required}/postgres:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U track_d_path_audit -d track_d_path_audit"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s

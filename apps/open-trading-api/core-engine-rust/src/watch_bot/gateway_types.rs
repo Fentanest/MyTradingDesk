@@ -1,0 +1,265 @@
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayRealtimeStatusResponse {
+    #[serde(default)]
+    pub(super) entry_safety: GatewayEntrySafety,
+    #[serde(default)]
+    pub(super) configured: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayActiveVIResponse {
+    #[serde(default)]
+    pub(super) entry_safety: GatewayEntrySafety,
+    #[serde(default)]
+    pub(super) active: Vec<GatewayVI>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayVI {
+    #[serde(default)]
+    pub(super) code: String,
+    #[serde(default)]
+    pub(super) active: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayMarketStatusResponse {
+    #[serde(default)]
+    pub(super) entry_safety: GatewayEntrySafety,
+    #[serde(default)]
+    pub(super) markets: Vec<GatewayMarketStatus>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayMarketStatus {
+    #[serde(default)]
+    pub(super) temporary_halt: String,
+    #[serde(default)]
+    pub(super) sidecar: String,
+    #[serde(default)]
+    pub(super) circuit: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct GatewayHoldingsResponse {
+    #[serde(default)]
+    pub(super) data: Vec<GatewayHolding>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct GatewayHolding {
+    #[serde(default)]
+    pub(super) stock_code: String,
+    #[serde(default)]
+    pub(super) stock_name: String,
+    #[serde(default)]
+    pub(super) quantity: u64,
+    /// Broker-reported immediately sellable quantity when that account API
+    /// exposes it. A missing value falls back to total account quantity only
+    /// as a conservative ceiling; it never defines job ownership.
+    #[serde(default)]
+    pub(super) available_quantity: Option<u64>,
+    #[serde(default)]
+    pub(super) avg_price: u64,
+    #[serde(default)]
+    pub(super) current_price: u64,
+    #[serde(default)]
+    pub(super) eval_amount: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayBalanceSummaryResponse {
+    #[serde(default)]
+    pub(super) data: GatewayBalanceSummary,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayBalanceSummary {
+    #[serde(default)]
+    pub(super) deposit: u64,
+    #[serde(default)]
+    pub(super) total_eval: u64,
+    #[serde(default)]
+    pub(super) purchase_amount: u64,
+    #[serde(default)]
+    pub(super) eval_amount: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct GatewayPendingResponse {
+    #[serde(default)]
+    pub(super) data: GatewayPendingData,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayPendingData {
+    #[serde(default)]
+    pub(super) orders: Vec<GatewayPendingOrder>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayPendingOrder {
+    #[serde(default)]
+    pub(super) stock_code: String,
+    #[serde(default)]
+    pub(super) unfilled_qty: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayOrderHistoryResponse {
+    #[serde(default)]
+    pub(super) stale: bool,
+    #[serde(default)]
+    pub(super) data: GatewayOrderHistoryData,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayOrderHistoryData {
+    #[serde(default)]
+    pub(super) stale: bool,
+    #[serde(default)]
+    pub(super) orders: Vec<GatewayOrderHistoryOrder>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayOrderHistoryOrder {
+    #[serde(default)]
+    pub(super) order_no: String,
+    #[serde(default)]
+    pub(super) stock_code: String,
+    #[serde(default)]
+    pub(super) stock_name: String,
+    #[serde(default)]
+    pub(super) order_type: String,
+    #[serde(default)]
+    pub(super) order_qty: u64,
+    #[serde(default)]
+    pub(super) order_price: u64,
+    #[serde(default)]
+    pub(super) avg_price: u64,
+    #[serde(default)]
+    pub(super) total_filled_amount: u64,
+    #[serde(default)]
+    pub(super) filled_qty: u64,
+    #[serde(default)]
+    pub(super) unfilled_qty: u64,
+    #[serde(default)]
+    pub(super) order_date: String,
+    #[serde(default)]
+    pub(super) cancelled: bool,
+    #[serde(default)]
+    pub(super) status: String,
+}
+
+/// Response of the LS realtime feed price route (`/api/markets/realtime/prices`),
+/// served from the ls-market-feed Redis bus (md:*) — used as the primary current
+/// price source; missing/stale symbols remain unavailable.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct LsFeedPricesResponse {
+    #[serde(default)]
+    pub(super) quotes: Vec<LsFeedQuote>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct LsFeedQuote {
+    #[serde(default)]
+    pub(super) code: String,
+    #[serde(default)]
+    pub(super) price: f64,
+    #[serde(default)]
+    pub(super) recv_ts: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayBatchPrice {
+    #[serde(default)]
+    pub(super) stock_code: String,
+    #[serde(default)]
+    pub(super) stock_name: String,
+    #[serde(default)]
+    pub(super) price: f64,
+    #[serde(default)]
+    pub(super) recv_ts: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayOrderbooksResponse {
+    #[serde(default)]
+    pub(super) orderbooks: Vec<GatewayOrderbook>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayOrderbook {
+    #[serde(default)]
+    pub(super) stock_code: String,
+    #[serde(default)]
+    pub(super) ask_prices: Vec<f64>,
+    #[serde(default)]
+    pub(super) ask_volumes: Vec<i64>,
+    #[serde(default)]
+    pub(super) bid_prices: Vec<f64>,
+    #[serde(default)]
+    pub(super) recv_ts: i64,
+    #[serde(default)]
+    pub(super) present: bool,
+    #[serde(default)]
+    pub(super) axis: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayEntryConfirmation {
+    #[serde(default)]
+    pub(super) state: String,
+    #[serde(default)]
+    pub(super) measured: bool,
+    #[serde(default)]
+    pub(super) last_confirmed_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayEntrySafety {
+    #[serde(default)]
+    pub(super) provider: String,
+    #[serde(default)]
+    pub(super) connected: bool,
+    #[serde(default)]
+    pub(super) observed_at: i64,
+    #[serde(default)]
+    pub(super) last_received_at: i64,
+    #[serde(default)]
+    pub(super) business_date: String,
+    #[serde(default)]
+    pub(super) vi: std::collections::HashMap<String, GatewayEntryConfirmation>,
+    #[serde(default)]
+    pub(super) markets: std::collections::HashMap<String, GatewayEntryConfirmation>,
+}
+
+impl GatewayEntrySafety {
+    pub(super) fn confirmed_for(&self, axis: &str, now_ms: i64) -> bool {
+        let fresh = |ts: i64, limit| ts > 0 && ts <= now_ms && now_ms - ts <= limit;
+        let today = chrono::DateTime::from_timestamp_millis(now_ms).map(|now| {
+            now.with_timezone(&chrono_tz::Asia::Seoul)
+                .format("%Y%m%d")
+                .to_string()
+        });
+        let confirmed = |signal: Option<&GatewayEntryConfirmation>| {
+            signal.is_some_and(|s| {
+                s.state == "confirmed"
+                    && s.measured
+                    && s.last_confirmed_at > 0
+                    && s.last_confirmed_at <= self.observed_at
+            })
+        };
+        self.provider == "kis"
+            && self.connected
+            && fresh(self.observed_at, 20_000)
+            && fresh(self.last_received_at, 90_000)
+            && today.as_deref() == Some(self.business_date.as_str())
+            && confirmed(self.vi.get(axis))
+            && ["kospi", "kosdaq"]
+                .iter()
+                .all(|market| confirmed(self.markets.get(&format!("{axis}:{market}"))))
+    }
+}

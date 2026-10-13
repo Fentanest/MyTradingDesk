@@ -1,0 +1,327 @@
+//! N18's temporary mutation gate is separate from session/slot chronology.
+//! Every send obtains a fresh UTC instant after hashkey/rate waits. A request
+//! timestamp, venue override, origin string or unregistered raw URL is not a
+//! permit. Existing cancels and registered foreign/product routes stay intact.
+use anyhow::{bail, Result};
+use chrono::{DateTime, Timelike, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, path::PathBuf, sync::OnceLock};
+
+#[cfg(test)]
+#[path = "n18_order_guard_tests.rs"]
+mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Operation {
+    New,
+    Revise,
+    Cancel,
+    Reserve,
+}
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Policy {
+    pub revision: String,
+    pub supported: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    timezone: String,
+    effective_start: String,
+    start: String,
+    end: String,
+    operations: Vec<String>,
+    venues: Vec<String>,
+    supervised_max_seconds: u32,
+    supervised_max_attempts: u32,
+}
+#[derive(Debug, Serialize)]
+pub(crate) struct Denial {
+    pub code: String,
+    pub message: String,
+    pub policy_revision: String,
+    pub sent: bool,
+}
+impl std::fmt::Display for Denial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+impl std::error::Error for Denial {}
+pub(crate) fn invalid() -> anyhow::Error {
+    Denial {
+        code: "n18_invalid_order_command".into(),
+        message: "주문 시장·작업·최종 요청을 확인할 수 없어 전송하지 않았습니다".into(),
+        policy_revision: policy().revision.clone(),
+        sent: false,
+    }
+    .into()
+}
+impl Policy {
+    pub fn parse(raw: &[u8]) -> Self {
+        let mut p = Self {
+            revision: hex::encode(Sha256::digest(raw)),
+            supported: false,
+        };
+        let Ok(v) = strict_json(raw).and_then(|v| Ok(serde_json::from_value::<Document>(v)?))
+        else {
+            return p;
+        };
+        p.supported = v.version == 1
+            && v.timezone == "Asia/Seoul"
+            && v.effective_start == "2026-09-14"
+            && v.start == "16:00:00"
+            && v.end == "20:00:00"
+            && v.operations == ["new", "increase", "revise", "protect", "reserve"]
+            && v.venues == ["KRX", "NXT", "SOR"]
+            && v.supervised_max_seconds == 60
+            && v.supervised_max_attempts == 1;
+        p
+    }
+    pub fn check(&self, now: DateTime<Utc>, domestic: bool, operation: Operation) -> Result<()> {
+        if !domestic || operation == Operation::Cancel {
+            return Ok(());
+        }
+        let k = now.with_timezone(&chrono_tz::Asia::Seoul);
+        let code = if !self.supported {
+            "n18_policy_unavailable"
+        } else if k.format("%Y-%m-%d").to_string().as_str() >= "2026-09-14"
+            && (16..20).contains(&k.hour())
+        {
+            "n18_domestic_evening_blocked"
+        } else {
+            return Ok(());
+        };
+        Err(Denial {
+            code: code.into(),
+            message:
+                "국내 저녁 주문 지원을 확인 중이므로 신규·정정·보호·예약 주문을 전송하지 않습니다"
+                    .into(),
+            policy_revision: self.revision.clone(),
+            sent: false,
+        }
+        .into())
+    }
+}
+pub(crate) fn policy() -> &'static Policy {
+    static POLICY: OnceLock<Policy> = OnceLock::new();
+    POLICY.get_or_init(|| {
+        if let Ok(path) = std::env::var("TEMPORARY_ORDER_POLICY_FILE") {
+            return std::fs::read(path)
+                .map(|v| Policy::parse(&v))
+                .unwrap_or_default();
+        }
+        let path = PathBuf::from("/app/contracts/temporary-order-policy.json");
+        if path.exists() {
+            return std::fs::read(path)
+                .map(|v| Policy::parse(&v))
+                .unwrap_or_default();
+        }
+        let mut dir = std::env::current_dir().unwrap_or_default();
+        for _ in 0..8 {
+            let path = dir.join("contracts/temporary-order-policy.json");
+            if path.exists() {
+                return std::fs::read(path)
+                    .map(|v| Policy::parse(&v))
+                    .unwrap_or_default();
+            };
+            dir.pop();
+        }
+        Policy::default()
+    })
+}
+pub(crate) fn readiness() -> Value {
+    json!({"policy_revision":policy().revision,"supported":policy().supported})
+}
+pub(crate) fn check(operation: Operation) -> Result<()> {
+    policy().check(Utc::now(), true, operation)
+}
+pub(crate) fn error_json(error: &anyhow::Error) -> Value {
+    if let Some(d) = error.downcast_ref::<Denial>() {
+        return json!({"status":"error","blocked":true,"code":d.code,"message":d.message,"policy_revision":d.policy_revision,"sent":false});
+    }
+    json!({"status":"error","code":"n18_invalid_order_command","message":"주문 요청을 확인할 수 없어 전송하지 않았습니다","sent":false})
+}
+pub(crate) fn cancel_operation(value: &str) -> Result<Operation> {
+    match value {
+        "01" => Ok(Operation::Revise),
+        "02" => Ok(Operation::Cancel),
+        _ => Err(invalid()),
+    }
+}
+pub(crate) fn clean_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.contains(['?', '#', '%', '\\'])
+        && !path.contains("//")
+        && !path.split('/').any(|p| p == "." || p == "..")
+}
+pub(crate) fn classify(path: &str, tr: &str, body: &Value) -> Result<(bool, Operation)> {
+    if !clean_path(path)
+        || !body.is_object()
+        || body
+            .as_object()
+            .is_some_and(|fields| fields.values().any(|v| v.is_object() || v.is_array()))
+    {
+        return Err(invalid());
+    };
+    validate_keys(body)?;
+    let prefix = "/uapi/domestic-stock/v1/trading/";
+    if let Some(tail) = path.strip_prefix(prefix) {
+        return Ok((
+            true,
+            match tail {
+                "order-cash"
+                    if ["TTTC0802U", "TTTC0801U", "TTTC0012U", "TTTC0011U"].contains(&tr) =>
+                {
+                    Operation::New
+                }
+                "order-credit" if ["TTTC0052U", "TTTC0051U"].contains(&tr) => Operation::New,
+                "order-rvsecncl" if ["TTTC0013U", "TTTC0803U"].contains(&tr) => {
+                    cancel_operation(body["RVSE_CNCL_DVSN_CD"].as_str().unwrap_or(""))?
+                }
+                "order-resv" if tr == "CTSC0008U" => Operation::Reserve,
+                "order-resv-rvsecncl" if tr == "CTSC0009U" => Operation::Cancel,
+                "order-resv-rvsecncl" if tr == "CTSC0013U" => Operation::Revise,
+                _ => return Err(invalid()),
+            },
+        ));
+    }
+    // This is the existing registry/order_trid mapping, never a path-prefix pass.
+    let allowed = match path {
+        "/uapi/overseas-stock/v1/trading/order" => [
+            "TTTT1002U",
+            "TTTT1006U",
+            "TTTS1002U",
+            "TTTS1001U",
+            "TTTS0202U",
+            "TTTS1005U",
+            "TTTS0305U",
+            "TTTS0304U",
+            "TTTS0308U",
+            "TTTS0307U",
+            "TTTS0311U",
+            "TTTS0310U",
+        ]
+        .contains(&tr),
+        "/uapi/overseas-stock/v1/trading/order-rvsecncl" => tr == "TTTT1004U",
+        "/uapi/overseas-stock/v1/trading/daytime-order" => ["TTTS6036U", "TTTS6037U"].contains(&tr),
+        "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl" => tr == "TTTS6038U",
+        "/uapi/overseas-stock/v1/trading/order-resv" => {
+            ["TTTT3014U", "TTTT3016U", "TTTS3013U"].contains(&tr)
+        }
+        "/uapi/overseas-stock/v1/trading/order-resv-ccnl" => tr == "TTTT3017U",
+        "/uapi/domestic-futureoption/v1/trading/order" => ["TTTO1101U", "STTN1101U"].contains(&tr),
+        "/uapi/domestic-futureoption/v1/trading/order-rvsecncl" => {
+            ["TTTO1103U", "TTTN1103U"].contains(&tr)
+        }
+        "/uapi/overseas-futureoption/v1/trading/order" => tr == "OTFM3001U",
+        "/uapi/overseas-futureoption/v1/trading/order-rvsecncl" => {
+            ["OTFM3002U", "OTFM3003U"].contains(&tr)
+        }
+        "/uapi/domestic-bond/v1/trading/order-rvsecncl" => tr == "TTTC0953U",
+        "/uapi/domestic-bond/v1/trading/buy" => tr == "TTTC0952U",
+        "/uapi/domestic-bond/v1/trading/sell" => tr == "TTTC0958U",
+        _ => false,
+    };
+    if !allowed {
+        return Err(invalid());
+    };
+    Ok((false, Operation::New))
+}
+fn validate_keys(v: &Value) -> Result<()> {
+    match v {
+        Value::Object(m) => {
+            let mut seen = HashSet::new();
+            for (k, v) in m {
+                if !k.is_ascii() || !seen.insert(k.to_lowercase()) {
+                    return Err(invalid());
+                };
+                validate_keys(v)?
+            }
+        }
+        Value::Array(a) => {
+            for v in a {
+                validate_keys(v)?
+            }
+        }
+        _ => {}
+    };
+    Ok(())
+}
+
+// Deserialize before constructing Value, preserving duplicate-key evidence.
+struct StrictValue(Value);
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = StrictValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("unambiguous JSON")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
+                let mut out = serde_json::Map::new();
+                let mut keys = HashSet::new();
+                while let Some((k, v)) = map.next_entry::<String, StrictValue>()? {
+                    if !k.is_ascii() || !keys.insert(k.to_lowercase()) {
+                        return Err(serde::de::Error::custom("duplicate or aliased key"));
+                    };
+                    out.insert(k, v.0);
+                }
+                Ok(StrictValue(Value::Object(out)))
+            }
+            fn visit_seq<S: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: S,
+            ) -> std::result::Result<Self::Value, S::Error> {
+                let mut out = vec![];
+                while let Some(v) = seq.next_element::<StrictValue>()? {
+                    out.push(v.0)
+                }
+                Ok(StrictValue(Value::Array(out)))
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(StrictValue(v.into()))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                Ok(StrictValue(v.into()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                Ok(StrictValue(v.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
+                Ok(StrictValue(v.into()))
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(StrictValue(v.into()))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(StrictValue(Value::Null))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(StrictValue(Value::Null))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+pub(crate) fn strict_json(raw: &[u8]) -> Result<Value> {
+    if raw.len() > 65536 {
+        bail!("n18 request limit")
+    };
+    Ok(serde_json::from_slice::<StrictValue>(raw)?.0)
+}

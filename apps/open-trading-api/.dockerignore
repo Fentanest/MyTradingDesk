@@ -1,0 +1,29 @@
+*
+!api-gateway-go/
+!api-gateway-go/**
+# N18 shared-context builds need both Go modules; include only build source.
+!ls-coordinator/
+!ls-coordinator/go.mod
+!ls-coordinator/*.go
+!order-guard-go/
+!order-guard-go/go.mod
+!order-guard-go/*.go
+!core-engine-rust/
+!core-engine-rust/**
+!contracts/
+!backtester/
+!backtester/templates/
+!backtester/templates/**
+!docker/
+!docker/runtime-entrypoint.sh
+
+# P2B F2 feed directly reuses the existing gateway calendar reader.
+!ls-market-feed/
+!ls-market-feed/go.mod
+!ls-market-feed/go.sum
+!ls-market-feed/*.go
+!ls-market-feed/generated/
+!ls-market-feed/generated/domestic-session-contract.json
+!contracts/candle-slot-contract.json
+!contracts/domestic-session-contract.json
+!contracts/us-session-contract.json

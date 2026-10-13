@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import concurrent.futures
+from datetime import datetime
+import pandas as pd
+from typing import Any
+
+from .kr_official import _request_json, _resolve_corp_meta, _api_key
+from ._clock import kst_now
+
+_REPORT_CODES = {
+    "11013": "03-31", # Q1
+    "11012": "06-30", # Q2 / Cumulative H1
+    "11014": "09-30", # Q3 / Cumulative Q1-Q3
+    "11011": "12-31", # Q4 / Cumulative Annual
+}
+
+def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[dict]:
+    key = _api_key()
+    if not key:
+        return []
+    try:
+        payload = _request_json(
+            "fnlttSinglAcntAll.json",
+            {
+                "crtfc_key": key,
+                "corp_code": corp_code,
+                "bsns_year": bsns_year,
+                "reprt_code": reprt_code,
+                "fs_div": "CFS", # Consolidated
+            },
+            allow_no_data=True,
+            timeout_seconds=10,
+        )
+        return payload.get("list") or []
+    except Exception:
+        # Fallback to separate if CFS not available? We'll just ignore for simplicity
+        return []
+
+# 같은 계정이 연도/보고서에 따라 표기만 바뀌는 알려진 변형(005930 실측).
+# 누적 차감 체인이 계정명 기준이라, 정규화하지 않으면 경계 분기가 비거나
+# 누적치가 분기 값으로 둔갑한다.
+_ACCOUNT_ALIASES = {
+    "수익(매출액)": "매출액",
+    # 005930 2023 사업보고서처럼 최상단 매출 라인을 '영업수익'으로 싣는 보고서가 있다
+    # (금융업권은 원래 '영업수익'이 매출 표기다). 같은 top-line 계정으로 취급한다.
+    "영업수익": "매출액",
+    "영업활동 현금흐름": "영업활동현금흐름",
+    "투자활동 현금흐름": "투자활동현금흐름",
+    "재무활동 현금흐름": "재무활동현금흐름",
+    "영업활동으로 인한 현금흐름": "영업활동현금흐름",
+    "투자활동으로 인한 현금흐름": "투자활동현금흐름",
+    "재무활동으로 인한 현금흐름": "재무활동현금흐름",
+}
+
+
+def _normalize_account_name(acc: str) -> str:
+    # '...(손실)' 접미는 흑자/적자 표기 차이일 뿐 같은 계정이다
+    # (예: 2024년 1분기 '분기순이익(손실)' vs 반기 '반기순이익').
+    if acc.endswith("(손실)"):
+        acc = acc[: -len("(손실)")].strip()
+    # '분기순이익'(1·3분기 보고서)/'반기순이익'(반기 보고서)은
+    # 사업보고서의 '당기순이익'과 같은 계정이다.
+    if "분기순이익" in acc:
+        acc = acc.replace("분기순이익", "당기순이익")
+    elif "반기순이익" in acc:
+        acc = acc.replace("반기순이익", "당기순이익")
+    return _ACCOUNT_ALIASES.get(acc, acc)
+
+
+def _get_value(row: dict, key: str = "thstrm_amount") -> float | None:
+    val = row.get(key)
+    if not val:
+        return None
+    try:
+        return float(val.replace(",", ""))
+    except ValueError:
+        return None
+
+def _process_dart_records(records: list[dict]) -> dict[str, dict[str, float]]:
+    # Returns {sj_nm: {account_nm: amount}} — 값은 모두 "누적 기준"으로 정규화한다.
+    #
+    # fnlttSinglAcntAll 필드 의미 (2024 사업연도 005930 실측):
+    # - 손익계산서: 분/반기 보고서(11013/11012/11014)의 thstrm_amount 는 "당기 3개월"
+    #   단독치이고, thstrm_add_amount 가 누적치다. 사업보고서(11011)는 thstrm_amount 가
+    #   12개월 전체이며 thstrm_add_amount 는 빈 문자열이다.
+    # - 현금흐름표: thstrm_amount 가 항상 누적치, thstrm_add_amount 는 None.
+    # - 재무상태표: thstrm_amount 가 시점 스냅샷, thstrm_add_amount 는 None.
+    # 따라서 thstrm_add_amount 우선 + thstrm_amount 폴백이면 세 계열 모두 누적 기준이
+    # 되고, 이후 분기 단독치는 직전 누적 차감으로 일관되게 만들 수 있다.
+    parsed = {"재무상태표": {}, "손익계산서": {}, "현금흐름표": {}}
+    for row in records:
+        sj = row.get("sj_nm", "")
+        acc = _normalize_account_name(row.get("account_nm", "").strip())
+
+        # OpenDART sometimes has '포괄손익계산서'
+        if "손익" in sj:
+            sj = "손익계산서"
+        elif "재무상태" in sj:
+            sj = "재무상태표"
+        elif "현금흐름" in sj:
+            sj = "현금흐름표"
+
+        if sj in parsed and acc:
+            val = _get_value(row, "thstrm_add_amount")
+            if val is None:
+                val = _get_value(row)
+            if val is not None:
+                parsed[sj][acc] = val
+    return parsed
+
+def get_kr_dart_dataframes(ticker: str, curr_date: str | None = None) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
+    corp_meta = _resolve_corp_meta(ticker)
+    if not corp_meta:
+        return {}, {}
+        
+    corp_code = corp_meta["corp_code"]
+    base_year = datetime.strptime(curr_date, "%Y-%m-%d").year if curr_date else kst_now().year
+    
+    # 분기 20개(5개년)·반기 10개·연 5개를 채우려면 최근 보고서가 아직 미제출인
+    # 연초(예: 3월 사업보고서 제출 전)에도 5개년치 분기가 나와야 하므로
+    # base_year-6 부터 7개 사업연도를 돈다(종목당 최대 28회, 병렬 호출).
+    # 미상장/미제출 연도는 DART 가 no-data 를 반환해 그대로 비워진다.
+    years = [str(y) for y in range(base_year - 6, base_year + 1)]
+
+    tasks = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        for year in years:
+            for code in _REPORT_CODES.keys():
+                tasks.append(
+                    (year, code, executor.submit(_fetch_dart_period, corp_code, year, code))
+                )
+
+    results_by_period = {}
+    for year, code, future in tasks:
+        records = future.result()
+        if records:
+            results_by_period[f"{year}-{_REPORT_CODES[code]}"] = _process_dart_records(records)
+
+    # Now we must isolate quarterly data for Income Statement and Cash Flow
+    # Balance sheet is snapshot, so Q2 = Q2.
+    # Income/Cashflow Q2 = H1 - Q1, Q3 = 9M - H1, Q4 = Annual - 9M
+    
+    annual_data = {"income": {}, "balance": {}, "cashflow": {}}
+    quarterly_data = {"income": {}, "balance": {}, "cashflow": {}}
+    
+    for year in years:
+        q1 = results_by_period.get(f"{year}-03-31")
+        q2_cum = results_by_period.get(f"{year}-06-30")
+        q3_cum = results_by_period.get(f"{year}-09-30")
+        q4_cum = results_by_period.get(f"{year}-12-31") # Annual
+        
+        if q4_cum:
+            for key, sj in [("income", "손익계산서"), ("balance", "재무상태표"), ("cashflow", "현금흐름표")]:
+                annual_data[key][f"{year}-12-31"] = q4_cum[sj]
+
+        # Isolate quarters
+        for month_day, curr, prev in [
+            ("03-31", q1, None),
+            ("06-30", q2_cum, q1),
+            ("09-30", q3_cum, q2_cum),
+            ("12-31", q4_cum, q3_cum),
+        ]:
+            if not curr:
+                continue
+            period_label = f"{year}-{month_day}"
+            
+            # Balance sheet: take as is
+            quarterly_data["balance"][period_label] = curr["재무상태표"]
+
+            # Income/Cashflow: 누적치이므로 직전 보고서 누적을 차감해 분기 단독치를 만든다.
+            # 1분기는 누적 == 단독이라 그대로 쓴다. 2~4분기에서 직전 누적에 같은 계정이
+            # 없으면 차감이 불가능한데, 이때 누적치를 그대로 분기 값으로 넣으면
+            # 반기·9개월·연간 누적이 분기로 둔갑하는 오염이 생기므로 비워 둔다.
+            for key, sj in [("income", "손익계산서"), ("cashflow", "현금흐름표")]:
+                if month_day == "03-31":
+                    quarterly_data[key][period_label] = dict(curr[sj])
+                    continue
+                isolated = {}
+                for acc, val in curr[sj].items():
+                    if prev and sj in prev and acc in prev[sj]:
+                        isolated[acc] = val - prev[sj][acc]
+                quarterly_data[key][period_label] = isolated
+
+    # Convert to DataFrames
+    annual_sets = {
+        k: pd.DataFrame(v).fillna(value=pd.NA) for k, v in annual_data.items() if v
+    }
+    quarterly_sets = {
+        k: pd.DataFrame(v).fillna(value=pd.NA) for k, v in quarterly_data.items() if v
+    }
+    
+    return annual_sets, quarterly_sets

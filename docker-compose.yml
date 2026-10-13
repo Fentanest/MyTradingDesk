@@ -1,0 +1,751 @@
+# 반복 설정은 Compose extension field에만 둔다. 서비스별 build/volume/port는
+# 배포·스토리지 경계를 한눈에 볼 수 있도록 각 서비스에 그대로 남긴다.
+# Track D 결론: 앱별 `/app/data`와 필요한 exact sub-mount만 노출한다. 거대 공용
+# `data/open-trading-api` bind, legacy compatibility bind, 구·신 경로 fallback은 기각한다.
+# TradingAgents CLI와 context-service는 각자 정적 소비 집합의 startup allowlist loader와
+# owner mount를 쓴다. 관측되지 않은 정적 소비자를 삭제하거나 빈/공용 store를 두는 안은 기각한다.
+# M1-B: 원장 파싱 뒤 해제된 힙이 worker별 glibc 아레나에 누적된다. Core만
+# 아레나 2개로 제한한다. 증명 본문 삭제는 재저장 해시 계약을 깨고, 주기적
+# malloc_trim은 전역 allocator 정지를 추가하므로 기각했다. 격리 재현은
+x-tradingagents-environment: &tradingagents-environment
+  # `/api/meta` 기본 analysis_date·날짜 max와 CLI 기본 분석일자는 같은 KST를
+  # 쓴다. UTC이면 09:00 KST 이전의 오늘 날짜와 프롬프트가 하루 뒤처진다.
+  TZ: Asia/Seoul
+  TRADINGAGENTS_DATA_ROOT: /app/data
+  TRADINGAGENTS_RESULTS_DIR: /app/data/reports
+  TRADINGAGENTS_CACHE_DIR: /app/data/cache
+  TRADINGAGENTS_MEMORY_LOG_PATH: /app/data/memory/trading_memory.md
+  TRADINGAGENTS_STATE_DIR: /app/data/state
+  OPEN_TRADING_API_BASE_URL: http://api-gateway:2997
+  OPEN_TRADING_API_DOCKER_BASE_URL: http://api-gateway:2997
+  OPEN_TRADING_API_MODE: ${OPEN_TRADING_API_MODE:-prod}
+  CONTEXT_SERVICE_URL: http://context-service:8003
+  # 과거 OHLCV store-miss는 core의 E1 typed ingress에만 등록한다.
+  CORE_ENGINE_URL: http://core-engine:2998
+  TOSSINVEST_COMMUNITY_EXPORT_DIR: /app/data/toss-exports
+  # 단일 파일 host 경로가 컨테이너로 새는 대신 위 read-only directory 계약만 쓴다.
+  TOSSINVEST_COMMUNITY_EXPORT_PATH: ""
+  # 자격증명은 web owner 전용 파일에서 startup-load한다. 모델/경로 설정만
+  # Compose 환경에 남기고 credential key 이름 자체를 컨테이너 env에서 뺀다.
+  TRADINGAGENTS_LLM_PROVIDER: ${TRADINGAGENTS_LLM_PROVIDER:-deepseek}
+  TRADINGAGENTS_QUICK_THINK_LLM: ${TRADINGAGENTS_QUICK_THINK_LLM:-deepseek-chat}
+  TRADINGAGENTS_DEEP_THINK_LLM: ${TRADINGAGENTS_DEEP_THINK_LLM:-deepseek-reasoner}
+  TRADINGAGENTS_OUTPUT_LANGUAGE: ${TRADINGAGENTS_OUTPUT_LANGUAGE:-Korean}
+  TRADINGAGENTS_MARKET_PROFILE: ${TRADINGAGENTS_MARKET_PROFILE:-auto}
+  TRADINGAGENTS_MAX_DEBATE_ROUNDS: ${TRADINGAGENTS_MAX_DEBATE_ROUNDS:-1}
+  TRADINGAGENTS_MAX_RISK_ROUNDS: ${TRADINGAGENTS_MAX_RISK_ROUNDS:-1}
+  TRADINGAGENTS_TEMPERATURE: ${TRADINGAGENTS_TEMPERATURE:-0.1}
+  TRADINGAGENTS_LLM_MAX_RETRIES: ${TRADINGAGENTS_LLM_MAX_RETRIES:-3}
+  TRADINGAGENTS_CHECKPOINT_ENABLED: ${TRADINGAGENTS_CHECKPOINT_ENABLED:-true}
+  TRADINGAGENTS_LLM_BACKEND_URL: ${TRADINGAGENTS_LLM_BACKEND_URL:-https://api.deepseek.com}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+  OPENAI_API_VERSION: ${OPENAI_API_VERSION:-}
+  AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+  AZURE_OPENAI_DEPLOYMENT_NAME: ${AZURE_OPENAI_DEPLOYMENT_NAME:-}
+  AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+  # AWS_PROFILE와 SEC client identity는 credential 범주라 web 환경에 넣지 않는다.
+
+x-next-runtime-environment: &next-runtime-environment
+  NODE_ENV: production
+  NEXT_PUBLIC_API_URL: ""
+  API_GATEWAY_PROXY_TARGET: http://api-gateway:2997
+
+x-depends-on-api-gateway: &depends-on-api-gateway
+  api-gateway:
+    condition: service_healthy
+
+x-healthcheck-http: &healthcheck-http
+  interval: 20s
+  timeout: 5s
+  retries: 5
+
+x-healthcheck-ui: &healthcheck-ui
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 30s
+
+x-healthcheck-fast: &healthcheck-fast
+  interval: 10s
+  timeout: 3s
+  retries: 5
+
+x-healthcheck-engine: &healthcheck-engine
+  interval: 15s
+  timeout: 5s
+  retries: 5
+  start_period: 10s
+
+# 코어 전용: legacy 원장 기동 복구가 약 3분 30초(2026-09-23 배포 실측)라 10초 유예로는
+# unhealthy 로 판정돼 의존 서비스(api-gateway·UI)가 `created` 로 남았다. api-gateway 는
+# 코어 healthy 뒤에 뜨므로 짧은 유예(healthcheck-engine)를 유지한다.
+x-healthcheck-core: &healthcheck-core
+  interval: 15s
+  timeout: 5s
+  retries: 5
+  start_period: 300s
+
+# 소스 빌드 이미지 이름의 유일한 정본. 서비스는 anchor로만 참조하고,
+# scripts/source-build-images.tsv는 이 맵의 key만 공유한다. 다른 namespace/tag가
+# 필요한 일회성 작업은 배포 스크립트의 명시적 CLI 인자로만 override한다.
+x-source-images:
+  context-service: &source-image-context-service fentanest/mytradingdesk-context-service:latest
+  tradingagents-web: &source-image-tradingagents-web fentanest/mytradingdesk-tradingagents-web:latest
+  workspace-ui: &source-image-workspace-ui fentanest/mytradingdesk-kis-workspace-ui:latest
+  watch-bot-live-ui: &source-image-watch-bot-live-ui fentanest/mytradingdesk-kis-watch-bot-live-ui:latest
+  ls-coordinator: &source-image-ls-coordinator fentanest/mytradingdesk-ls-coordinator:latest
+  api-gateway: &source-image-api-gateway fentanest/mytradingdesk-kis-api-gateway:latest
+  core-engine: &source-image-core-engine fentanest/mytradingdesk-kis-core-engine:latest
+  ls-market-feed: &source-image-ls-market-feed fentanest/mytradingdesk-ls-market-feed:latest
+  web-gateway: &source-image-web-gateway fentanest/mytradingdesk-web-gateway:latest
+
+services:
+  context-service:
+    image: *source-image-context-service
+    pull_policy: missing
+    build:
+      context: .
+      dockerfile: apps/context-service/Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+    environment:
+      # 국장 날짜 의미론은 KST 기준이다. 컨테이너가 UTC로 돌면 09:00 KST 이전
+      # 시간대에 naive `datetime.now()` 가 하루 뒤처져 KRX/DART 조회 창이
+      # 전일로 밀린다.
+      TZ: Asia/Seoul
+      PORT: 8003
+      CONTEXT_SERVICE_DATA_ROOT: /app/data
+      TOSSINVEST_COMMUNITY_EXPORT_DIR: /app/data/toss-exports
+      TOSSINVEST_COMMUNITY_EXPORT_PATH: ""
+      OPEN_TRADING_API_BASE_URL: http://api-gateway:2997
+      CORE_ENGINE_URL: http://core-engine:2998
+      # Compose 내부 Postgres 배선은 외부 DB 선택지가 아니다. 외부 DB가 필요해지면
+      # 별도 배포 파일에서 명시적으로 서비스를 교체한다. 계정·비밀번호·DB 이름은 postgres
+      # 서비스와 같은 POSTGRES_* 를 쓴다 — 고정 문자열이면 .env 에서 비밀번호를 바꿀 때
+      # postgres 만 새 값으로 뜨고 context-service 는 옛 값으로 인증에 실패한다.
+      CONTEXT_SERVICE_DATABASE_URL: postgresql://${POSTGRES_USER:-mytradingdesk}:${POSTGRES_PASSWORD:-mytradingdesk}@postgres:5432/${POSTGRES_DB:-mytradingdesk}
+      CONTEXT_SERVICE_CREDENTIALS_DIR: /run/secrets/context-service
+      CONTEXT_SERVICE_REQUIRED_CREDENTIAL_FILES: ${CONTEXT_SERVICE_REQUIRED_CREDENTIAL_FILES:-}
+      CONTEXT_SERVICE_KR_BUNDLE_TOSS_LIMIT: ${CONTEXT_SERVICE_KR_BUNDLE_TOSS_LIMIT:-20}
+      PREDICTION_MARKET_SNAPSHOT_SCHEDULER_ENABLED: ${PREDICTION_MARKET_SNAPSHOT_SCHEDULER_ENABLED:-true}
+      SEC_OPS_AUTH_REQUIRED: "true"
+      SEC_OPS_TOKEN_FILE: /run/secrets/sec_ops_token
+      SEC_RECOVERY_PROBE_TICKER: ${SEC_RECOVERY_PROBE_TICKER:-MSFT}
+      SEC_RECOVERY_FILE_GID: ${SEC_RECOVERY_FILE_GID:-1000}
+      # 일일 호출량으로 자르지 않는다. 모든 SEC HTTP 시작을 영속 단일 게이트로
+      # 직렬화하고 이 간격 및 응답별 backoff로 공유 egress를 보호한다.
+      SEC_REQUEST_MIN_INTERVAL_SECONDS: ${SEC_REQUEST_MIN_INTERVAL_SECONDS:-1.1}
+      # 비어 있으면 24시간 게이트가 그대로 적용된다. 값이 현재 실제 sent anchor와
+      # 정확히 같을 때만 ops 인증 diagnostic_only 한 건을 허용하고, 발신으로 anchor가
+      # 바뀌는 즉시 같은 값은 재사용할 수 없다.
+      SEC_RECOVERY_DIAGNOSTIC_ANCHOR: ${SEC_RECOVERY_DIAGNOSTIC_ANCHOR:-}
+    secrets:
+      - sec_ops_token
+    volumes:
+      - ./data/secrets/context-service/credentials:/run/secrets/context-service:ro
+      - ${CONTEXT_SERVICE_DATA_DIR:-./data/context-service}:/app/data
+      - ${DIAGNOSTICS_DATA_DIR:-./data/diagnostics}/context-service:/app/data/diagnostics
+      - ${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-http
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health/ready', timeout=5)" ]
+      start_period: 15s
+    deploy:
+      replicas: 1
+    restart: unless-stopped
+
+  tradingagents-web:
+    image: *source-image-tradingagents-web
+    pull_policy: missing
+    build:
+      context: ./apps/tradingagents
+      dockerfile: Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+    environment:
+      <<: *tradingagents-environment
+      PORT: 2999
+      # 단일 포트 게이트웨이 아래 경로. Next 앱들의 basePath 와 같은 역할이며
+      # FastAPI 를 이 접두사에 통째로 마운트한다.
+      WEB_BASE_PATH: /agents
+      TRADINGAGENTS_WEB_HOST: 0.0.0.0
+      TRADINGAGENTS_UID: ${TRADINGAGENTS_UID:-1000}
+      TRADINGAGENTS_GID: ${TRADINGAGENTS_GID:-1000}
+      TRADINGAGENTS_CREDENTIALS_DIR: /run/secrets/tradingagents-web
+      TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES: ${TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES:-}
+    volumes:
+      - ${TRADINGAGENTS_DATA_DIR:-./data/tradingagents}:/app/data
+      - ${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro
+      - ./data/secrets/tradingagents-web:/run/secrets/tradingagents-web:ro
+    healthcheck:
+      <<: *healthcheck-http
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2999/agents/health/ready', timeout=5)" ]
+      start_period: 25s
+    depends_on:
+      context-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  tradingagents-cli:
+    image: *source-image-tradingagents-web
+    pull_policy: missing
+    build:
+      context: ./apps/tradingagents
+      dockerfile: Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+    # Web과 같은 package import-time allowlist loader를 쓰되 파일 owner는 분리한다.
+    # 대화형 입력은 현재 프로세스 메모리만 바꾸며 runtime_env.json을 만들지 않는다.
+    environment:
+      <<: *tradingagents-environment
+      TRADINGAGENTS_CREDENTIALS_DIR: /run/secrets/tradingagents-cli
+      TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES: ${TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES:-}
+    command: [ "tradingagents" ]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ${TRADINGAGENTS_DATA_DIR:-./data/tradingagents}:/app/data
+      - ${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro
+      - ./data/secrets/tradingagents-cli:/run/secrets/tradingagents-cli:ro
+    depends_on:
+      <<: *depends-on-api-gateway
+      context-service:
+        condition: service_healthy
+    profiles:
+      - cli
+
+  workspace-ui:
+    image: *source-image-workspace-ui
+    pull_policy: missing
+    build:
+      context: ./apps/open-trading-api/strategy_builder/frontend
+      dockerfile: Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+        NEXT_PUBLIC_API_URL: ""
+        # 시세 보드·전략 빌더·dry-run 워치봇은 같은 Next 빌드와 컨테이너를 쓴다.
+        # 실주문 워치봇만 아래 watch-bot-live-ui에 격리한다.
+        NEXT_PUBLIC_APP_FLAVOR: workspace
+        NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND: dry-run
+        NEXT_PUBLIC_WATCH_BOT_API_PREFIX: /api/auto-trading/dry-run
+        NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS: ${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}
+        NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT: ${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}
+        NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT: ${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}
+        API_GATEWAY_PROXY_TARGET: http://api-gateway:2997
+        # 단일 포트 게이트웨이 아래 경로. Next basePath 는 빌드 타임 값이라
+        # 이미지에 심어야 한다.
+        NEXT_PUBLIC_BASE_PATH: /trading
+        # 2997 이 호스트에 안 열리므로 WS 도 같은 origin 으로 붙는다.
+        NEXT_PUBLIC_SAME_ORIGIN_WS: "1"
+    environment:
+      <<: *next-runtime-environment
+      NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND: dry-run
+      NEXT_PUBLIC_WATCH_BOT_API_PREFIX: /api/auto-trading/dry-run
+      NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS: ${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}
+      NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT: ${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}
+      NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT: ${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}
+    depends_on: *depends-on-api-gateway
+    healthcheck:
+      <<: *healthcheck-ui
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:3000/trading" ]
+    restart: unless-stopped
+
+  watch-bot-live-ui:
+    image: *source-image-watch-bot-live-ui
+    pull_policy: missing
+    build:
+      context: ./apps/open-trading-api/strategy_builder/frontend
+      dockerfile: Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+        NEXT_PUBLIC_API_URL: ""
+        NEXT_PUBLIC_APP_FLAVOR: watchbot
+        NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND: live-order
+        NEXT_PUBLIC_WATCH_BOT_API_PREFIX: /api/auto-trading/live-order
+        NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS: ${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}
+        NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT: ${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}
+        NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT: ${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}
+        API_GATEWAY_PROXY_TARGET: http://api-gateway:2997
+        # 단일 포트 게이트웨이 아래 경로. Next basePath 는 빌드 타임 값이라
+        # 이미지에 심어야 한다.
+        NEXT_PUBLIC_BASE_PATH: /watch-live
+        # 2997 이 호스트에 안 열리므로 WS 도 같은 origin 으로 붙는다.
+        NEXT_PUBLIC_SAME_ORIGIN_WS: "1"
+    environment:
+      <<: *next-runtime-environment
+      NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND: live-order
+      NEXT_PUBLIC_WATCH_BOT_API_PREFIX: /api/auto-trading/live-order
+      NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS: ${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}
+      NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT: ${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}
+      NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT: ${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}
+    depends_on: *depends-on-api-gateway
+    healthcheck:
+      <<: *healthcheck-ui
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:3000/watch-live" ]
+    restart: unless-stopped
+
+  # 모든 LS REST 호출의 중앙 발신 경계. TR별 공식 rate, 우선순위 lane, 실제 HTTP,
+  # OAuth와 append-only 전송 원장을 한 곳에서 관리한다. 실제 WS 소켓은 feed/core가
+  # 직접 열되 등록용 단기 token은 이 서비스의 /v2/ws-token으로만 받는다.
+  ls-coordinator:
+    image: *source-image-ls-coordinator
+    pull_policy: missing
+    build:
+      context: ./apps/open-trading-api
+      dockerfile: ls-coordinator/Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+    environment:
+      PORT: 2996
+      N18_ISSUER_URL: http://api-gateway:2997
+      DATA_ROOT: /app/data
+      TZ: ${TZ:-Asia/Seoul}
+      LS_PROD_APP: ${LS_PROD_APP:-}
+      LS_PROD_SEC: ${LS_PROD_SEC:-}
+      # P2: LS는 단일 PROD 키만 입력받는다. REST 풀 코드 제거는 P4에서 수행한다.
+      LS_PROD_URL: ${LS_PROD_URL:-https://openapi.ls-sec.co.kr:8080}
+      # 호스트 nft refresh가 현 부팅에서 exact policy/set 재검증에 성공했고 3분 이내인지 확인한다.
+      # LS DNS/container 갱신 실패나 fingerprint/identity 불일치면 OAuth·REST·WS token을 fail-closed한다.
+      LS_EGRESS_FIREWALL_STATE_REQUIRED: "true"
+      LS_EGRESS_FIREWALL_STATE_FILE: /app/data/repair-ledger/ls-egress-firewall.state.json
+      LS_EGRESS_FIREWALL_STATE_MAX_AGE_SECONDS: "180"
+      LS_COORDINATOR_AUTH_REQUIRED: "true"
+      LS_COORDINATOR_AUTH_KEYS: api-gateway=/run/secrets/ls_coordinator_api_gateway,core-engine=/run/secrets/ls_coordinator_core_engine,ingestion=/run/secrets/ls_coordinator_ingestion,ls-market-feed=/run/secrets/ls_coordinator_market_feed,repair-operator=/run/secrets/ls_coordinator_repair_operator
+    secrets:
+      - ls_coordinator_api_gateway
+      - ls_coordinator_core_engine
+      - ls_coordinator_ingestion
+      - ls_coordinator_market_feed
+      - ls_coordinator_repair_operator
+    ports:
+      - "127.0.0.1:2996:2996"
+    volumes:
+      - ${OPERATIONS_DATA_DIR:-./data/operations}:/app/data
+    healthcheck:
+      <<: *healthcheck-fast
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2996/health/ready" ]
+      # Cold start loads the transport/rate tables and waits for the host
+      # firewall source-set refresh; Track 12 measured readiness at 51s.
+      start_period: 60s
+    restart: unless-stopped
+
+  api-gateway:
+    image: *source-image-api-gateway
+    pull_policy: missing
+    build:
+      context: ./apps/open-trading-api
+      dockerfile: api-gateway-go/Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+    environment:
+      PORT: 2997
+      RUST_ENGINE_URL: http://core-engine:2998
+      # tradingagents-web API는 WEB_BASE_PATH=/agents 로 내부 마운트한다.
+      # 접두사 없는 URL 로 포워딩하면 /api/trading-agents/* 가 전부 404 가 된다.
+      TRADINGAGENTS_WEB_URL: http://tradingagents-web:2999/agents
+      CONTEXT_SERVICE_URL: http://context-service:8003
+      LS_COORDINATOR_URL: http://ls-coordinator:2996
+      REDIS_URL: redis://redis:6379/0
+      DATA_ROOT: /app/data
+      # GATEWAY_UNUSED_TR_ROUTES defaults to register. Set observe only with
+      # deployment approval; journal: /app/data/retired-routes/observations.jsonl.
+      # N14-R1b read-only request-shape diagnosis; opt-in for the next trading day.
+      FEED_AUCTION_INDICATION: ${FEED_AUCTION_INDICATION:-off}
+      MARKET_CANDLE_CAPTURE_ENABLED: ${MARKET_CANDLE_CAPTURE_ENABLED:-false}
+      MARKET_CANDLE_CAPTURE_DIR: /app/data/diagnostics/candle-request-capture
+      # N14-B: reader-only narrow durable quote mount.
+      LAST_KNOWN_QUOTES_DIR: /app/data/shared/last-known-quotes
+      # 매일 장 시작 전(기본 07:55 KST) 비-KIS 브로커(키움/토스/LS) 토큰 재발급.
+      # KIS는 자동 갱신이라 제외. ls-market-feed와 같은 변수 공유.
+      BROKER_RECONNECT_ENABLED: ${BROKER_RECONNECT_ENABLED:-true}
+      BROKER_RECONNECT_AT: ${BROKER_RECONNECT_AT:-07:55}
+      API_GATEWAY_CREDENTIALS_DIR: /run/secrets/api-gateway
+      API_GATEWAY_REQUIRED_CREDENTIAL_FILES: ${API_GATEWAY_REQUIRED_CREDENTIAL_FILES:-}
+      # tokenP reservation uses the existing shared RW mount in gateway and core.
+      KIS_COLLECTION_RPS: ${KIS_COLLECTION_RPS:-10}
+      KIS_PROD_COLLECTION_PERCENT: ${KIS_PROD_COLLECTION_PERCENT:-50}
+      KIS_PRODUCT_CODE: ${KIS_PRODUCT_CODE:-01}
+      KIWOOM_PROD_URL: ${KIWOOM_PROD_URL:-https://api.kiwoom.com}
+      KIWOOM_PRODUCT_CODE: ${KIWOOM_PRODUCT_CODE:-01}
+      LS_COORDINATOR_AUTH_SECRET_FILE: /run/secrets/ls_coordinator_api_gateway
+      FILL_STREAM_SECRET_FILE: /run/secrets/ls_coordinator_api_gateway
+      LS_PROD_WS_URL: ${LS_PROD_WS_URL:-wss://openapi.ls-sec.co.kr:9443/websocket}
+      KIWOOM_PROD_WS_URL: ${KIWOOM_PROD_WS_URL:-wss://api.kiwoom.com:10000}
+      TOSSINVEST_PROD_URL: ${TOSSINVEST_PROD_URL:-https://openapi.tossinvest.com}
+      ORDER_BROKER_PROVIDER_DEFAULT: ${ORDER_BROKER_PROVIDER_DEFAULT:-kis}
+      ORDER_ACCOUNT_PROFILE_DEFAULT: ${ORDER_ACCOUNT_PROFILE_DEFAULT:-prod}
+      # America/New_York 16:10 civil-time daily_full snapshot (DST-safe).
+      DAILY_PORTFOLIO_SNAPSHOT_ENABLED: ${DAILY_PORTFOLIO_SNAPSHOT_ENABLED:-true}
+      # 선택 operator 기능: 파일 부재 시에도 Gateway는 기동하고 보호 mutation만
+      # 503 fail-closed. 프로세스 시작 때 한 번 읽으므로 회전 뒤 recreate가 필요하다.
+      OPERATOR_TOKEN_FILE: /run/secrets/api-gateway/operator-token
+      # 계좌번호는 snapshot 경로에 쓰지 않고 이 startup-loaded HMAC 키로 opaque ref화.
+      # 회전 시 기존 경로와 별도 계보가 되므로 운영 문서 절차 없이 바꾸지 않는다.
+      PORTFOLIO_ACCOUNT_HMAC_KEY_FILE: /run/secrets/api-gateway/portfolio-account-hmac-key
+    secrets:
+      - ls_coordinator_api_gateway
+    # 웹 트래픽은 web-gateway(8080) 하위 경로가 유일 경로. 직결 publish는
+    # 호스트 상주 도구(kis_mcp·검증 러너·make health)와 장중 긴급 진단 전용이라
+    # 127.0.0.1 바인딩으로만 남긴다 — LAN 노출 금지.
+    ports:
+      - "127.0.0.1:2997:2997"
+    volumes:
+      - ${API_GATEWAY_DATA_DIR:-./data/api-gateway}:/app/data
+      - ${SHARED_DATA_DIR:-./data/shared}:/app/data/shared
+      # Overlay the feed-owned path read-only for the gateway.
+      - ${SHARED_DATA_DIR:-./data/shared}/last-known-quotes:/app/data/shared/last-known-quotes:ro
+      - ${DIAGNOSTICS_DATA_DIR:-./data/diagnostics}:/app/data/diagnostics
+      - ${STRATEGY_BUILDER_DATA_DIR:-./data/strategy-builder}:/app/data/strategy-builder
+      - ./data/secrets/api-gateway:/run/secrets/api-gateway:ro
+    depends_on:
+      ls-coordinator:
+        condition: service_healthy
+      core-engine:
+        condition: service_healthy
+      tradingagents-web:
+        condition: service_healthy
+      context-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-engine
+      test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2997/health/ready" ]
+    restart: unless-stopped
+
+  core-engine:
+    image: *source-image-core-engine
+    pull_policy: missing
+    build:
+      context: ./apps/open-trading-api
+      dockerfile: core-engine-rust/Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+    env_file:
+      - .env
+    environment:
+      PORT: 2998
+      RUST_LOG: ${RUST_LOG:-info}
+      # glibc 시작 시 적용. 정본 고정값으로 env_file/셸의 미설정·과대값을 덮는다.
+      MALLOC_ARENA_MAX: "2"
+      DATA_ROOT: /app/data
+      API_GATEWAY_INTERNAL_URL: http://api-gateway:2997
+      CONTEXT_SERVICE_URL: http://context-service:8003
+      # WTS live/daily merge settlement boundaries (KST HH:MM).
+      CANDLE_UPDATE_AT: ${CANDLE_UPDATE_AT:-16:10}
+      CANDLE_UPDATE_AT_KRX: ${CANDLE_UPDATE_AT_KRX:-16:10}
+      CANDLE_UPDATE_AT_NXT: ${CANDLE_UPDATE_AT_NXT:-20:30}
+      # watch-bot 신호 평가가 읽는 venue(기본 krx — 공식 정규장).
+      WATCH_BOT_CANDLE_VENUE: ${WATCH_BOT_CANDLE_VENUE:-krx}
+      KIS_PROD_APP: ${KIS_PROD_APP:-}
+      KIS_PROD_SEC: ${KIS_PROD_SEC:-}
+      KIS_HTS_ID: ${KIS_HTS_ID:-}
+      KIS_PROD_ACCOUNT: ${KIS_PROD_ACCOUNT:-}
+      KIS_PRODUCT_CODE: ${KIS_PRODUCT_CODE:-01}
+      KIS_USER_AGENT: ${KIS_USER_AGENT:-}
+      # LS REST는 중앙 egress만 발신한다. core는 caller HMAC과 account 식별만 보유.
+      LS_PROD_APP: ""
+      LS_PROD_SEC: ""
+      # P2: 기존 env_file에 남은 폐기 번호 키가 core로 전달되지 않도록 마스킹한다.
+      LS_WS_APP_1: ""
+      LS_WS_SEC_1: ""
+      LS_WS_APP_2: ""
+      LS_WS_SEC_2: ""
+      LS_WS_APP_3: ""
+      LS_WS_SEC_3: ""
+      KIS_WS_APP_1: ""
+      KIS_WS_SEC_1: ""
+      KIS_WS_APP_2: ""
+      KIS_WS_SEC_2: ""
+      KIS_WS_APP_3: ""
+      KIS_WS_SEC_3: ""
+      LS_PROD_URL: ""
+      LS_COORDINATOR_URL: http://ls-coordinator:2996
+      LS_COORDINATOR_CALLER: core-engine
+      LS_COORDINATOR_AUTH_SECRET_FILE: /run/secrets/ls_coordinator_core_engine
+      # N18 purpose-separated supervised RPC authentication; never operator credentials.
+      N18_INTERNAL_AUTH_SECRET_FILE: /run/secrets/ls_coordinator_api_gateway
+      FILL_STREAM_SECRET_FILE: /run/secrets/ls_coordinator_api_gateway
+      N18_ISSUER_URL: http://api-gateway:2997
+      LS_COORDINATOR_INGESTION_AUTH_SECRET_FILE: /run/secrets/ls_coordinator_ingestion
+    secrets:
+      - ls_coordinator_core_engine
+      - ls_coordinator_api_gateway
+      - ls_coordinator_ingestion
+    # 호스트 진단 전용(make health 등) — 127.0.0.1 바인딩만, LAN 노출 금지.
+    ports:
+      - "127.0.0.1:2998:2998"
+    volumes:
+      - ${CORE_ENGINE_DATA_DIR:-./data/core-engine}:/app/data
+      - ${SHARED_DATA_DIR:-./data/shared}:/app/data/shared
+      - ${SHARED_DATA_DIR:-./data/shared}/writer-authority:/app/data/shared/writer-authority:ro
+      - ${OPERATIONS_DATA_DIR:-./data/operations}:/app/data/operations:ro
+    depends_on:
+      ls-coordinator:
+        # Firewall refresh needs the running core identity, so health ordering
+        # would deadlock coordinator readiness against this container.
+        condition: service_started
+      context-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-core
+      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:2998/health/ready || exit 1" ]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # Track D 예외: persistence/RDB/AOF가 0인 cache라 image의 anonymous `/data` mount를
+    # 그대로 둔다. 표기 통일만 위한 tmpfs 전환은 이관 데이터 없이 검증 표면만 늘려 기각했다.
+    # maxmemory 산정 근거(2026-08-18): Redis 에 쌓이는 것은 **틱이 아니라 1분봉**이다.
+    # md:last/md:orderbook 은 종목당 고정(440B/2KB, 매 틱 덮어쓰기)이고 md:candle 만
+    # 자란다. 즉 메모리는 틱 유량이 아니라 **구독 종목 수 × 보관 봉 수**로 정해진다.
+    #
+    # 실측 per-key(코드 주석 candles.go): 25h 창에서 국장 ~780봉 65,944B, 미장 ~1,440봉
+    # 115,336B(미장이 세션이 길어 봉이 2배). 전종목 구독 시:
+    #   국장 2,584 × 65,944B ≈ 170MB + 미장 12,228 × 115,336B ≈ 1,410MB = 약 1.6GB
+    #   하드캡 최악(전 키 1,560봉) ≈ 1.8GB, 호가 14,812 × 2KB ≈ 30MB
+    # 512MB 로는 한도의 294% 라 allkeys-lru 가 **조용히 키를 지운다**(캔들 이력 유실).
+    # 전종목 부하 시험을 위해 3GB 로 올린다. 정책은 lru 유지 — OOM 으로 죽는 대신
+    # 축출되게 두고, `evicted_keys > 0` 을 오염 신호로 감시한다.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "3gb", "--maxmemory-policy", "allkeys-lru"]
+    # 호스트 진단(redis-cli, opt-in 스모크) 전용 — 127.0.0.1 바인딩만.
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      <<: *healthcheck-fast
+      test: ["CMD", "redis-cli", "ping"]
+      start_period: 5s
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    # **TZ 를 넣지 않는다(2026-08-19 검토).** 이득이 없고 위험만 있다.
+    #   · 이득 없음: 구조화 캐시의 created_at/updated_at/as_of 계열은 timestamptz
+    #     (절대 시각)이고, 쓰는 쪽이 naive 값을 UTC 로 정규화한다. 세션 TimeZone 은
+    #     저장값을 바꾸지 않는다.
+    #   · 위험: 클러스터의 `timezone` GUC 는 initdb 때 postgresql.conf 에 굳는다.
+    #     기존 볼륨에서는 TZ 환경변수로 바뀌지 않아 "바꿨다고 믿는데 안 바뀐" 상태가
+    #     되고, 반대로 바뀌면 naive 리터럴을 쓰는 코드가 생기는 순간 9시간이 어긋난다.
+    # redis 도 같은 이유로 넣지 않는다 — 시간 의미 자체가 없다.
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mytradingdesk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mytradingdesk}
+      POSTGRES_DB: ${POSTGRES_DB:-mytradingdesk}
+      PGDATA: /app/data
+    # 호스트 진단(psql/pg_dump 마이그레이션 절차) 전용 — 127.0.0.1 바인딩만.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ${POSTGRES_DATA_DIR:-./data/postgres}:/app/data
+    healthcheck:
+      <<: *healthcheck-fast
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mytradingdesk} -d ${POSTGRES_DB:-mytradingdesk}"]
+      start_period: 10s
+    restart: unless-stopped
+
+  ls-market-feed:
+    image: *source-image-ls-market-feed
+    pull_policy: missing
+    build:
+      context: ./apps/open-trading-api
+      dockerfile: ls-market-feed/Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+    environment:
+      # 로그 시각을 KST 로 맞춘다. 이 컨테이너만 UTC 라, 같은 사건을 다른 서비스
+      # 로그와 대조할 때 9시간이 어긋난다(실측 오독: 07:55 KST 일일 재접속을 이 로그의
+      # `22:55` 만 보고 미장 시간대 사고로 읽었다).
+      #
+      # **종전 결정을 뒤집는 것이므로 근거를 남긴다.** 커밋 `8507514f`(2026-07-29,
+      # "컨테이너 KST 적용")는 "core-engine / ls-market-feed / market-screener 는
+      # 코드에서 KST 를 직접 다루므로 **이중 보정을 피하려 제외**" 했다고 적었다.
+      # 그 우려는 근거가 없었고, 그 문장 자체가 사실과 다르다:
+      #   · core-engine 과 api-gateway 는 각자 Dockerfile 에 `ENV TZ=Asia/Seoul` 이
+      #     **2026-06-04(초기 커밋)부터** 있었다 — 제외된 적이 없다. 캔들 스토어를
+      #     소유하고 `kst_naive_to_epoch` 를 쓰는 그 서비스가 4억 행 타임스탬프
+      #     마이그레이션을 지나 지금까지 KST 로 돌고 있다.
+      #   · 이 서비스는 시간대가 전부 코드 명시다 — kstZone=FixedZone("KST",9h) ·
+      #     LoadLocation("Asia/Seoul") · LoadLocation("America/New_York"), time.Date
+      #     4곳 모두 존 인자, **time.Local 사용처 0건**. time.Now() 는 절대 시각이다.
+      #   · 실측 대조(2026-08-19 08:25 전환): 같은 종목 봉의 ts→KST 벽시계가 전환
+      #     전(08-18 15:16)·후(08-19 08:25~08:30) 모두 정확했다. 9시간 점프 없음.
+      # tzdata 는 Dockerfile 에 이미 들어 있다.
+      #
+      # postgres/redis 에는 **넣지 않는다** — postgres 서비스 주석 참조.
+      TZ: ${TZ:-Asia/Seoul}
+      LS_PROD_APP: ""
+      LS_PROD_SEC: ""
+      LS_PROD_URL: ""
+      LS_PROD_WS_URL: ${LS_PROD_WS_URL:-wss://openapi.ls-sec.co.kr:9443/websocket}
+      LS_COORDINATOR_URL: http://ls-coordinator:2996
+      LS_COORDINATOR_AUTH_SECRET_FILE: /run/secrets/ls_coordinator_market_feed
+      # 한투 실시간 구독 키(F1 B). #2는 MK-4 gateway owner 파일에도 주입한다. 주문 키(KIS_ORDER_APP/SEC)는 9/24 사용자
+      # 결정으로 한투 #1 구독 키를 겸한다 — 실시간 approval_key 발급에만 쓰고 주문·계좌·REST
+      # 시세에는 쓰지 않는다. legacy 동안 코어 체결 소켓에 양보하고 F2 ④에서 해제한다.
+      KIS_PROD_URL: ${KIS_PROD_URL:-https://openapi.koreainvestment.com:9443}
+      KIS_PROD_WS_URL: ${KIS_PROD_WS_URL:-ws://ops.koreainvestment.com:21000}
+      KIS_ORDER_APP: ${KIS_PROD_APP:-}
+      KIS_ORDER_SEC: ${KIS_PROD_SEC:-}
+      KIS_HTS_ID: ${KIS_HTS_ID:-}
+      # F2 전환 ① legacy(기본): LS 2·한투 총 40·양보 유지. ④ f2: LS 3·한투 #1 종목 38·양보 해제.
+      FEED_FILL_BUDGET_MODE: ${FEED_FILL_BUDGET_MODE:-legacy}
+      FEED_AUCTION_INDICATION: ${FEED_AUCTION_INDICATION:-off}
+      LS_FEED_MARKETS: ${LS_FEED_MARKETS:-kospi,kosdaq}
+      # vi = KRX VI_ 종목별 또는 NVI/UVI 시장 전체 1회 구독 → md:vi:*.
+      LS_FEED_SUBSCRIBE: ${LS_FEED_SUBSCRIBE:-trade,quote,vi}
+      # JIF(장운영정보) 시장 전체 1회 구독 → md:market-status(사이드카/서킷브레이커).
+      LS_FEED_MARKET_STATUS: ${LS_FEED_MARKET_STATUS:-true}
+      # jstatus 코드 레전드는 LS 공개 스펙에 없어 실발동 관측 후 보정(무빌드). 비우면
+      # 미매핑(오탐 없음). 원본은 md:market-status:raw에 항상 저장.
+      LS_FEED_JIF_SIDECAR_CODES: ${LS_FEED_JIF_SIDECAR_CODES:-}
+      LS_FEED_JIF_SIDECAR_RELEASE_CODES: ${LS_FEED_JIF_SIDECAR_RELEASE_CODES:-}
+      LS_FEED_JIF_CIRCUIT_CODES: ${LS_FEED_JIF_CIRCUIT_CODES:-}
+      LS_FEED_JIF_CIRCUIT_RELEASE_CODES: ${LS_FEED_JIF_CIRCUIT_RELEASE_CODES:-}
+      # 시간대별 투자자매매추이(BMT/UBT/NBT) 전용 소켓 1개 → md:investor:*.
+      # 체결/호가 샤드와 분리돼 있어 false 로 꺼도 시세 피드는 영향받지 않는다.
+      LS_FEED_INVESTOR: ${LS_FEED_INVESTOR:-true}
+      # 등록 대상(기본 = 확정 6종). 등록 6건은 전용 소켓 1개의 등록 6회라
+      # LS 등록 예산(200건/5초)과 무관하다.
+      #   krx:kospi=BMT 001 / krx:kosdaq=BMT 301 / unified:kospi=UBT U001  (스펙 문언 확정)
+      #   unified:kosdaq=UBT U301 / nxt:kospi=NBT N001 / nxt:kosdaq=NBT N301
+      #     → 2026-08-03 09:03~09:11 KST **정규장 실측 승격**
+      #       (scripts/ls-investor-trkey-verify.py, 등록/해제만·주문 없음):
+      #       8분간 대조군 BMT 001 포함 전 키 16프레임씩 수신 — 대조군이 살아 있어 대조 성립,
+      #       ex_upcode 에코 일치, 제로섬 잔차 0~1, 주체코드 12종 정상. 코스닥 3축 동시 등록
+      #       대조에서 **12개 주체 전부 U301 == BMT 301 + N301** 이 일치하고 U301 == N301 은
+      #       거짓 → 통합 키는 가짜 통합이 아니라 진짜 합산 스트림(규칙 12 저촉 없음).
+      #       프리마켓에 U301==N301 이었던 건 그 시간대 KRX 기여분이 0 이었기 때문이다.
+      #   krx:kospi200=BMT 101 은 확정 코드지만 데스크 소비층 밖이라 기본에서 뺀다.
+      # 앞으로 새 후보(새 업종코드/새 거래소 접두)를 검증할 때는 피드 카탈로그에
+      # Unverified 로 등재한 뒤 이 줄(.env 의 LS_FEED_INVESTOR_TARGETS)에만 추가해 재기동한다
+      # → 피드 기동 로그의 "미검증 — 장중 프레임 확인 필요" 경고와 md:investor:{후보} 키
+      # 생성 여부를 본다. LS 등록 ack 는 없는 키에도 rsp_cd=00000 을 주므로 검증은 장중
+      # 프레임 관측뿐이고, 프레임이 오기 전까지 게이트웨이 실시간 라우트는 그 조합을 400 으로
+      # 막아 데스크가 조회형 t1602 60초 폴링을 유지하게 한다.
+      LS_FEED_INVESTOR_TARGETS: ${LS_FEED_INVESTOR_TARGETS:-krx:kospi,krx:kosdaq,unified:kospi,unified:kosdaq,nxt:kospi,nxt:kosdaq}
+      # 2026-09-02 UBT 원문↔Redis↔t1602 3-leg 및 BMT/NBT 비전파 실측에서
+      # 원문이 이미 백만원임을 확정했다. 100은 100배 오적용이므로 기본 1이다.
+      LS_FEED_INVESTOR_VALUE_SCALE: ${LS_FEED_INVESTOR_VALUE_SCALE:-1}
+      LS_FEED_INVESTOR_VOLUME_SCALE: ${LS_FEED_INVESTOR_VOLUME_SCALE:-1}
+      LS_FEED_OVERSEAS_SYMBOLS: ${LS_FEED_OVERSEAS_SYMBOLS:-NAS:AAPL,NAS:NVDA,NAS:MSFT,NAS:AMZN,NAS:META,NAS:GOOGL,NAS:AVGO,NAS:AMD,NAS:MU,NAS:SPCX,NAS:SNDK,NAS:TSLA,NAS:PLTR,NAS:QQQ,NAS:SOXX,NYS:KO,NYS:JPM,NYS:XOM,NYS:WMT,NYS:LLY,AMS:SPY,AMS:DIA,AMS:IWM}
+      # 미장 종목 마스터(/app/data/shared/catalog/us/symbols.json). F1 부터 전종목 구독이
+      # 아니라 관심종목·봇·운영 목록 종목의 조회 축(exchcd) 확인에만 쓴다(마스터 우선).
+      #   manifest = 마스터로 축 확인(기본) / off = 설정 축 그대로
+      LS_FEED_OVERSEAS_UNIVERSE: ${LS_FEED_OVERSEAS_UNIVERSE:-manifest}
+      LS_FEED_DATA_ROOT: /app/data/shared/catalog/us
+      # 세션 **연결** 개시 간격(ms). LS 는 공인 IP 단위로 신규 연결을 제한한다 — 실측
+      # (문서 §11.3): 150ms → 24소켓 무결점 / 몰아 열면 40소켓 0개 성공. F1 부터 세션은
+      # 앱키당 3개라 수가 적지만, 여러 키를 한꺼번에 열 때를 위해 간격을 유지한다.
+      LS_FEED_CONNECT_STAGGER_MS: ${LS_FEED_CONNECT_STAGGER_MS:-300}
+      # 재접속 분산 간격(ms). 기동과 **분리한다** — 기동은 한 번뿐이라 여유를 둬도
+      # 되지만, 재접속은 장중이라 느려지면 그만큼 틱을 잃는다.
+      LS_FEED_RECONNECT_STAGGER_MS: ${LS_FEED_RECONNECT_STAGGER_MS:-300}
+      # "2"=주식(6,236) "3"=ETP/ETF(5,992). 빈 값이면 전부.
+      # 국장과 달리 ETF 를 빼지 않는다 — 데스크가 이미 QQQ/SOXX/SPY/DIA/IWM 을
+      # 명시 구독 중이라, 빼면 지금 되던 것이 되지 않는다.
+      LS_FEED_OVERSEAS_SECURITY_TYPES: ${LS_FEED_OVERSEAS_SECURITY_TYPES:-2,3}
+      LS_FEED_WATCHLIST_ROOT: /app/data/shared/market-trends/watchlists
+      LS_FEED_WATCHLIST_POLL_SECONDS: ${LS_FEED_WATCHLIST_POLL_SECONDS:-15}
+      LS_FEED_MARKET_MODE: ${LS_FEED_MARKET_MODE:-unified}
+      # t8436 증권그룹 정본을 그대로 구독해 ETF·ETN·우선주·스팩을 보존한다.
+      LS_FEED_INCLUDE_NONCOMMON: ${LS_FEED_INCLUDE_NONCOMMON:-1}
+      LS_FEED_REGISTER_INTERVAL_MS: ${LS_FEED_REGISTER_INTERVAL_MS:-30}
+      LS_FEED_HEALTH_PORT: 8010
+      # N14-B: the feed is the sole writer for this narrow path.
+      LAST_KNOWN_QUOTES_DIR: /app/data/shared/last-known-quotes
+      # N16-C1A: feed-owned IJ_ tick/gap measurement journal. This sidecar is
+      # not a strategy/candle source and has no freshness threshold.
+      LS_FEED_INDEX_OBSERVATION_DIR: /app/data/shared/index-observations
+      LS_FEED_AUTHORITY_DIR: /app/data/authority
+      LS_FEED_AUTHORITY_UID: 65532
+      LS_FEED_AUTHORITY_GID: 65532
+      # 매일 장 시작 전(기본 07:55 KST) 비-KIS API 연결 종료/재연결. 이 서비스는
+      # LS 피드 토큰 재발급+샤드 재구성. 게이트웨이 브로커와 같은 변수를 공유.
+      BROKER_RECONNECT_ENABLED: ${BROKER_RECONNECT_ENABLED:-true}
+      BROKER_RECONNECT_AT: ${BROKER_RECONNECT_AT:-07:55}
+      REDIS_URL: redis://redis:6379/0
+    secrets:
+      - ls_coordinator_market_feed
+    volumes:
+      - ${SHARED_DATA_DIR:-./data/shared}:/app/data/shared:ro
+      # Overlay the sidecar path read-write without widening the other shared data.
+      - ${SHARED_DATA_DIR:-./data/shared}/last-known-quotes:/app/data/shared/last-known-quotes:rw
+      - ${SHARED_DATA_DIR:-./data/shared}/writer-authority:/app/data/shared/writer-authority:rw
+      - ${SHARED_DATA_DIR:-./data/shared}/index-observations:/app/data/shared/index-observations:rw
+      - ${LS_FEED_AUTHORITY_DATA_DIR:-./data/ls-feed-authority}:/app/data/authority:rw
+    depends_on:
+      ls-coordinator:
+        # coordinator readiness itself waits for this container's current IP to
+        # enter the host nft source set. Process ordering avoids that cycle;
+        # every LS send still fails closed inside coordinator Ready().
+        condition: service_started
+      redis:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-http
+      # Track 12 정책: Compose 의존 순서는 readiness, 프로세스 재시작은 실제 프로세스
+      # 종료(restart policy)로 판단한다. 장마감 자체는 streaming readiness를 내리지 않는다.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8010/health/ready >/dev/null || exit 1"]
+      # A full 31-shard rebuild recovered at 146s after coordinator readiness.
+      # Keep those expected retries in Docker's starting state, not unhealthy.
+      start_period: 180s
+    restart: unless-stopped
+
+#   ollama:
+#     image: ollama/ollama:latest
+#     volumes:
+#       - ollama_data:/root/.ollama
+#     profiles:
+#       - ollama
+
+# volumes:
+#   ollama_data:
+
+  # 단일 진입 게이트웨이 — 여섯 화면과 백엔드를 한 포트(8080) 아래 경로로 모은다.
+  # 경로 목록의 단일 진실은 frontend-shared/src/nav/services.ts 이고,
+  # apps/web-gateway/nginx.conf 와 입구 페이지가 그 값을 따라간다.
+  web-gateway:
+    image: *source-image-web-gateway
+    pull_policy: missing
+    build:
+      # 입구 페이지가 frontend-shared 의 디자인 토큰을 그대로 쓰므로 리포 루트다.
+      context: .
+      dockerfile: apps/web-gateway/Dockerfile
+      args:
+        VCS_REF: ${IMAGE_REVISION:-unversioned}
+    ports:
+      - "${WEB_GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      workspace-ui:
+        condition: service_healthy
+      tradingagents-web:
+        condition: service_healthy
+      watch-bot-live-ui:
+        condition: service_healthy
+      api-gateway:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-http
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/" ]
+      start_period: 10s
+    restart: unless-stopped
+
+networks:
+  default:
+    driver_opts:
+      com.docker.network.bridge.name: mtd-wts-ls
+
+secrets:
+  ls_coordinator_api_gateway:
+    file: ${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-api-gateway.key
+  ls_coordinator_core_engine:
+    file: ${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-core-engine.key
+  ls_coordinator_ingestion:
+    file: ${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-ingestion.key
+  ls_coordinator_market_feed:
+    file: ${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-market-feed.key
+  ls_coordinator_repair_operator:
+    file: ${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-repair-operator.key
+  sec_ops_token:
+    file: ${SEC_OPS_TOKEN_HOST_FILE:-./data/secrets/context-service/sec-ops-token}

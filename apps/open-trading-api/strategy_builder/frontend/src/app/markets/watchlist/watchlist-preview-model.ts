@@ -1,0 +1,459 @@
+"use client";
+
+/**
+ * 구독 설정(관심종목 추가/삭제) 정식 화면 `/markets/watchlist` — 데이터 계층.
+ * (design-preview 프리뷰 판을 승격한 것 — 파일명의 preview 는 이력 보존용.)
+ *
+ * **실쓰기 화면**이다 — 다만 쓰는 대상은 사용자 구독 설정뿐이고, 게이트웨이
+ * 엔드포인트는 아래가 전부다.
+ *   조회  GET  /api/markets/watchlists/domestic · /overseas
+ *   저장  POST /api/markets/watchlists/domestic · /overseas
+ *   검색  GET  /api/symbols/search (국장) · /api/symbols/overseas/search (미장)
+ * 주문·계좌 변경 API 는 이 화면에서 한 건도 호출하지 않는다.
+ *
+ * 저장은 증분이 아니라 **entries 전량 치환**이다(게이트웨이 SyncDomestic/
+ * SyncOverseas 가 config 의 해당 시장 목록을 통째로 갈아끼운다). 그래서
+ * "현재 목록 ± 1건"을 만들어 POST 하고, 성공 직후 GET 을 다시 돌려
+ * 화면을 서버가 정규화한 결과로 맞춘다.
+ *
+ * 전량 치환이라 **재조회 완료 전까지 다음 편집을 받으면 안 된다**. 기다리지
+ * 않으면 두 번째 요청이 "직전 저장이 반영되지 않은 목록"을 base 로 만들어
+ * 그대로 서버에 기록하고, 첫 저장이 조용히 취소된다(5건에서 row1 삭제 →
+ * 응답 도착 → GET 완료 전 row2 삭제 → row1 부활). 그래서 `commit` 은
+ * `await board.refresh()` 까지 끝난 뒤에야 `saving` 을 푼다.
+ *
+ * 저장 성공 후에는 실시간 보드와 **같은 localStorage 캐시**도 갱신한다
+ * (`lib/watchlist-cache`). 구독목록은 서버 config 단독이 아니라 캐시와의
+ * 2원 저장이고, useWatchlist/useOverseasWatchlist 는 remote 가 비면 캐시를
+ * 복원해 서버로 되올리기 때문이다 — 캐시를 두고 서버만 비우면 다음 마운트에서
+ * 삭제가 통째로 되돌아간다.
+ *
+ * 훅은 `useWatchlistPreview` 하나로 묶는다 — 조회/검색/저장 상태가 서로를
+ * 물고 있어서 쪼개면 화면이 어긋난다(AGENTS 규약 14).
+ */
+
+import { useEffect, useState } from "react";
+import { useLiveBoard, type LiveBoardState } from "@/lib/boards/live-boards";
+import {
+  getDomesticTrendWatchlist,
+  getOverseasTrendWatchlist,
+  syncDomesticTrendWatchlist,
+  syncOverseasTrendWatchlist,
+} from "@/lib/api/trend-recorder";
+import { searchSymbols } from "@/lib/api/symbols";
+import { searchOverseasWatchlistEntries } from "@/lib/api/overseas-market";
+import {
+  displayDomesticStockCode,
+  normalizeDomesticStockCodeWithPrefix,
+} from "@/lib/domestic-stock-code";
+import {
+  DEFAULT_WATCHLIST_ENTRIES,
+  type WatchlistEntrySeed,
+} from "@/lib/subscribed-stocks";
+import {
+  DEFAULT_OVERSEAS_WATCHLIST_ENTRIES,
+  type OverseasWatchlistEntry,
+} from "@/lib/overseas-stocks";
+// 정규화·캐시는 실시간 보드 훅과 **같은 모듈**을 쓴다(키·이벤트·중복제거 규칙 공유).
+import {
+  normalizeOverseasWatchlistEntries as normalizeOverseasEntries,
+  normalizeWatchlistEntries as normalizeDomesticEntries,
+  persistCachedOverseasWatchlistEntries,
+  persistCachedWatchlistEntries,
+} from "@/lib/watchlist-cache";
+import type { Symbol } from "@/types/symbols";
+
+/** 국장/미장 탭 — 실서비스 WatchlistSettingsMarketTab 과 같은 값. */
+export type WatchlistMarketTab = "domestic" | "overseas";
+
+/** 화면 알림 — 저장 성공/중복 안내/실패 사유. */
+export interface WatchlistNotice {
+  tone: "ok" | "info" | "error";
+  text: string;
+}
+
+/** 국장/미장 공통 표시 행 — 표와 필터가 한 경로만 타게 정규화한다. */
+export interface WatchRow {
+  /** 삭제 키 — 국장은 `A`+6자리 종목코드, 미장은 티커. */
+  key: string;
+  /** 표시용 코드 — 국장은 6자리(접두 제거), 미장은 티커. */
+  code: string;
+  name: string;
+  /** 거래소 — 국장 KOSPI/KOSDAQ, 미장 NAS/NYS/AMS. */
+  exchange: string;
+  /** 미장 섹터. 국장 워치리스트 엔트리에는 없어 null. */
+  sector: string | null;
+}
+
+interface CandidateView {
+  key: string;
+  code: string;
+  name: string;
+  exchange: string;
+  sector: string | null;
+  /** 이미 구독 중 — 추가 버튼을 막고 이유를 보여준다. */
+  already: boolean;
+}
+
+/** 검색 결과 후보 — 추가 시 실서비스와 같은 payload 를 그대로 POST 한다. */
+export type WatchCandidate =
+  | (CandidateView & { market: "domestic"; symbol: Symbol })
+  | (CandidateView & { market: "overseas"; entry: OverseasWatchlistEntry });
+
+export interface WatchlistBundle {
+  domestic: WatchlistEntrySeed[];
+  overseas: OverseasWatchlistEntry[];
+  /** 게이트웨이가 이 (user, mode) 조합의 config 파일을 갖고 있는지. */
+  domesticConfigured: boolean;
+  overseasConfigured: boolean;
+}
+
+/** 검색 디바운스 — 구 미장 검색 훅에서 승계한 220ms(과도한 심볼 검색 호출 방지). */
+const SEARCH_DEBOUNCE_MS = 220;
+/** 국장 검색 건수 — 실서비스 SymbolSearch 와 같은 10건. */
+const DOMESTIC_SEARCH_LIMIT = 10;
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function loadWatchlists(): Promise<WatchlistBundle> {
+  const [domestic, overseas] = await Promise.all([
+    getDomesticTrendWatchlist(),
+    getOverseasTrendWatchlist(),
+  ]);
+  if (domestic.status !== "success" || overseas.status !== "success") {
+    throw new Error(
+      domestic.message || overseas.message || "구독 목록 조회에 실패했습니다.",
+    );
+  }
+  return {
+    domestic: normalizeDomesticEntries(domestic.data?.entries ?? []),
+    overseas: normalizeOverseasEntries(overseas.data?.entries ?? []),
+    domesticConfigured: domestic.data?.configured === true,
+    overseasConfigured: overseas.data?.configured === true,
+  };
+}
+
+export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
+  return {
+    key: entry.code,
+    code: displayDomesticStockCode(entry.code),
+    name: entry.name,
+    exchange: entry.exchange_name,
+    sector: null,
+  };
+}
+
+export function overseasRow(entry: OverseasWatchlistEntry): WatchRow {
+  return {
+    key: entry.symbol,
+    code: entry.symbol,
+    name: entry.name,
+    exchange: entry.exchange,
+    sector: entry.sector,
+  };
+}
+
+/**
+ * 목록 필터 — 실서비스 filterDomesticWatchlist/filterOverseasWatchlist 규칙.
+ * 국장은 종목명·6자리 코드, 미장은 종목명·티커·섹터를 본다.
+ */
+export function filterRows(rows: WatchRow[], filter: string) {
+  const keyword = filter.trim().toLowerCase();
+  if (!keyword) {
+    return rows;
+  }
+  return rows.filter(
+    (row) =>
+      row.name.toLowerCase().includes(keyword) ||
+      row.code.toLowerCase().includes(keyword) ||
+      (row.sector ?? "").toLowerCase().includes(keyword),
+  );
+}
+
+export interface WatchlistPreviewState {
+  board: LiveBoardState<WatchlistBundle>;
+  /** GET 이 한 번이라도 성공했는지. false 면 샘플 목록을 보여주고 저장을 막는다. */
+  live: boolean;
+  tab: WatchlistMarketTab;
+  setTab: (next: WatchlistMarketTab) => void;
+  rows: WatchRow[];
+  configured: boolean;
+  filter: string;
+  setFilter: (next: string) => void;
+  query: string;
+  setQuery: (next: string) => void;
+  candidates: WatchCandidate[];
+  searching: boolean;
+  searchError: string | null;
+  saving: boolean;
+  notice: WatchlistNotice | null;
+  addCandidate: (candidate: WatchCandidate) => void;
+  removeRow: (row: WatchRow) => void;
+}
+
+export function useWatchlistPreview(): WatchlistPreviewState {
+  // 구독 설정은 사용자가 저장할 때만 바뀐다 — 주기 폴링 없이 실패 시에만 재시도한다.
+  const board = useLiveBoard<WatchlistBundle>({
+    load: loadWatchlists,
+    retryMs: 20_000,
+  });
+
+  const [tab, setTab] = useState<WatchlistMarketTab>("domestic");
+  const [filter, setFilter] = useState("");
+  const [query, setQuery] = useState("");
+  const [candidates, setCandidates] = useState<WatchCandidate[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<WatchlistNotice | null>(null);
+
+  const live = board.data !== null;
+  // 게이트웨이가 죽어 있으면 실서비스 기본 목록을 샘플로 보여준다(저장은 막는다).
+  const domesticEntries = board.data?.domestic ?? DEFAULT_WATCHLIST_ENTRIES;
+  const overseasEntries =
+    board.data?.overseas ?? DEFAULT_OVERSEAS_WATCHLIST_ENTRIES;
+
+  const rows =
+    tab === "domestic"
+      ? domesticEntries.map(domesticRow)
+      : overseasEntries.map(overseasRow);
+  const configured =
+    tab === "domestic"
+      ? board.data?.domesticConfigured === true
+      : board.data?.overseasConfigured === true;
+
+  const domesticKeys = domesticEntries.map((entry) => entry.code);
+  const overseasKeys = overseasEntries.map((entry) => entry.symbol);
+  // 중복 판정 키를 문자열로 접어 effect 의존성으로 쓴다(배열은 매 렌더 새 참조).
+  const subscribedSignature = (
+    tab === "domestic" ? domesticKeys : overseasKeys
+  ).join(",");
+
+  useEffect(() => {
+    const keyword = query.trim();
+    if (!keyword) {
+      setCandidates([]);
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearching(true);
+    const subscribed = new Set(subscribedSignature.split(","));
+    const handle = window.setTimeout(async () => {
+      try {
+        const next: WatchCandidate[] =
+          tab === "domestic"
+            ? (
+                await searchSymbols(keyword, DOMESTIC_SEARCH_LIMIT)
+              ).items.map((symbol) => {
+                const key = normalizeDomesticStockCodeWithPrefix(symbol.code);
+                return {
+                  market: "domestic",
+                  symbol,
+                  key,
+                  code: displayDomesticStockCode(symbol.code),
+                  name: symbol.name,
+                  exchange: symbol.exchange_name,
+                  sector: null,
+                  already: subscribed.has(key),
+                };
+              })
+            : (await searchOverseasWatchlistEntries(keyword)).map((entry) => ({
+                market: "overseas",
+                entry,
+                key: entry.symbol,
+                code: entry.symbol,
+                name: entry.name,
+                exchange: entry.exchange,
+                sector: entry.sector,
+                already: subscribed.has(entry.symbol),
+              }));
+        if (cancelled) {
+          return;
+        }
+        setCandidates(next);
+        setSearchError(null);
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        setCandidates([]);
+        setSearchError(errorText(error));
+      } finally {
+        if (!cancelled) {
+          setSearching(false);
+        }
+      }
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(handle);
+    };
+  }, [query, tab, subscribedSignature]);
+
+  /**
+   * 전량 치환 POST → 성공하면 GET 재조회 **완료까지 대기** → 실서비스 캐시 갱신.
+   * 실패하면 사유를 그대로 화면에 남긴다.
+   *
+   * `await board.refresh()` 가 이 함수의 핵심이다 — 재조회 전에 `saving` 을 풀면
+   * 다음 편집이 stale base 로 전량 치환 POST 를 만들어 직전 저장을 되돌린다.
+   * 캐시는 재조회가 준 **서버 기준값**으로 쓰고, 재조회가 실패/무효화돼 기준값이
+   * 없으면 방금 POST 한 payload 로 대신한다(둘 다 remote 와 같은 집합이다).
+   */
+  const commit = async (
+    market: WatchlistMarketTab,
+    next: WatchlistEntrySeed[] | OverseasWatchlistEntry[],
+    successText: string,
+  ) => {
+    setSaving(true);
+    setNotice(null);
+    try {
+      const response =
+        market === "domestic"
+          ? await syncDomesticTrendWatchlist(next as WatchlistEntrySeed[])
+          : await syncOverseasTrendWatchlist(next as OverseasWatchlistEntry[]);
+      if (response.status !== "success") {
+        throw new Error(response.message || "게이트웨이가 저장 실패를 응답했습니다.");
+      }
+      setNotice({ tone: "ok", text: successText });
+      // 저장 후 목록 재조회 — 서버가 정규화·정렬한 결과로 화면을 맞춘다.
+      const fresh = await board.refresh();
+      // 실서비스와 같은 규약으로 캐시 기록 + 통지. 이걸 빼면 다음 마운트에서
+      // stale 캐시가 remote 를 덮어써 삭제가 되돌아간다(useWatchlist 의
+      // `!hasRemoteEntries` 복원 분기).
+      if (market === "domestic") {
+        persistCachedWatchlistEntries(
+          fresh?.domestic ?? (next as WatchlistEntrySeed[]),
+        );
+      } else {
+        persistCachedOverseasWatchlistEntries(
+          fresh?.overseas ?? (next as OverseasWatchlistEntry[]),
+        );
+      }
+    } catch (error) {
+      setNotice({ tone: "error", text: `저장 실패 — ${errorText(error)}` });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const blockedWhenOffline = () => {
+    if (live) {
+      return false;
+    }
+    setNotice({
+      tone: "error",
+      text: "게이트웨이 응답이 없어 저장할 수 없습니다. 지금 목록은 샘플입니다.",
+    });
+    return true;
+  };
+
+  const addCandidate = (candidate: WatchCandidate) => {
+    if (saving || blockedWhenOffline()) {
+      return;
+    }
+    if (candidate.market === "domestic") {
+      const code = normalizeDomesticStockCodeWithPrefix(candidate.symbol.code);
+      if (!code) {
+        setNotice({
+          tone: "error",
+          text: `${candidate.symbol.name} 종목코드를 확인할 수 없습니다.`,
+        });
+        return;
+      }
+      if (domesticEntries.some((entry) => entry.code === code)) {
+        setNotice({
+          tone: "info",
+          text: `${candidate.symbol.name}은 이미 구독 목록에 있습니다.`,
+        });
+        return;
+      }
+      setQuery("");
+      void commit(
+        "domestic",
+        normalizeDomesticEntries([
+          ...domesticEntries,
+          {
+            code,
+            name: candidate.symbol.name,
+            exchange: candidate.symbol.exchange,
+            exchange_name: candidate.symbol.exchange_name,
+          },
+        ]),
+        `${candidate.symbol.name}을 구독 목록에 추가했습니다.`,
+      );
+      return;
+    }
+
+    const entry = candidate.entry;
+    if (overseasEntries.some((item) => item.symbol === entry.symbol)) {
+      setNotice({
+        tone: "info",
+        text: `${entry.name}은 이미 미장 구독 목록에 있습니다.`,
+      });
+      return;
+    }
+    setQuery("");
+    void commit(
+      "overseas",
+      normalizeOverseasEntries([...overseasEntries, entry]),
+      `${entry.name}을 미장 구독 목록에 추가했습니다.`,
+    );
+  };
+
+  const removeRow = (row: WatchRow) => {
+    if (saving || blockedWhenOffline()) {
+      return;
+    }
+    if (tab === "domestic") {
+      void commit(
+        "domestic",
+        domesticEntries.filter((entry) => entry.code !== row.key),
+        `${row.name}을 구독 목록에서 제거했습니다.`,
+      );
+      return;
+    }
+    void commit(
+      "overseas",
+      overseasEntries.filter((entry) => entry.symbol !== row.key),
+      `${row.name}을 미장 구독 목록에서 제거했습니다.`,
+    );
+  };
+
+  const changeTab = (next: WatchlistMarketTab) => {
+    if (next === tab) {
+      return;
+    }
+    setTab(next);
+    setFilter("");
+    setQuery("");
+    setCandidates([]);
+    setSearchError(null);
+    setNotice(null);
+  };
+
+  return {
+    board,
+    live,
+    tab,
+    setTab: changeTab,
+    rows,
+    configured,
+    filter,
+    setFilter,
+    query,
+    setQuery,
+    candidates,
+    searching,
+    searchError,
+    saving,
+    notice,
+    addCandidate,
+    removeRow,
+  };
+}
