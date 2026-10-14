@@ -522,6 +522,7 @@ pub struct OfficialCalendar {
     local_failures: Value,
 }
 impl OfficialCalendar {
+    #[cfg(test)]
     pub fn load(root: &Path) -> Result<Self> {
         Self::load_generation(root, None)
     }
