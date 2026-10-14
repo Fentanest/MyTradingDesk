@@ -40,8 +40,14 @@ type kisEntryState struct {
 func kisMarketCandidates(symbols []Symbol) map[string][]string {
 	out := map[string][]string{}
 	for _, symbol := range symbols {
+		// The core normalizes ST/0 to 01/0, but preserves ST with a blank ETP
+		// field from KIS. Interpret those ordinary-stock forms only here.
+		etp := strings.TrimSpace(symbol.ETFGubun)
+		ordinary := (symbol.SecurityGroup == "01" && etp == "0") ||
+			(symbol.SecurityGroup == "ST" && (etp == "" || etp == "0"))
+		// ST includes preferred shares; use the common-stock code suffix, not names.
 		if (symbol.Market == "kospi" || symbol.Market == "kosdaq") && validKRCode(symbol.Shcode) &&
-			symbol.SecurityGroup == "01" && symbol.ETFGubun == "0" && !symbol.IsSpac {
+			strings.HasSuffix(symbol.Shcode, "0") && ordinary && !symbol.IsSpac {
 			out[symbol.Market] = append(out[symbol.Market], symbol.Shcode)
 		}
 	}

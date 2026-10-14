@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -119,11 +122,78 @@ func TestP3JRepresentativesReuseKISCatalog(t *testing.T) {
 		{Shcode: "005930", Market: "kospi", SecurityGroup: "01", ETFGubun: "0"},
 		{Shcode: "000660", Market: "kospi", SecurityGroup: "01", ETFGubun: "0"},
 		{Shcode: "035900", Market: "kosdaq", SecurityGroup: "01", ETFGubun: "0"},
-		{Shcode: "000001", Market: "kospi", SecurityGroup: "08", ETFGubun: "1"},
-		{Shcode: "000002", Market: "kosdaq", SecurityGroup: "01", ETFGubun: "0", IsSpac: true},
+		{Shcode: "000070", Market: "kospi", SecurityGroup: "08", ETFGubun: "1"},
+		{Shcode: "000080", Market: "kosdaq", SecurityGroup: "01", ETFGubun: "0", IsSpac: true},
+		{Shcode: "000030", Market: "kospi", SecurityGroup: "ST", ETFGubun: "1"}, // ETF marker wins over ST
+		{Shcode: "000040", Market: "kospi", SecurityGroup: "15", ETFGubun: "2"}, // ETN
+		{Shcode: "000010", Market: "kosdaq", SecurityGroup: "ST", ETFGubun: " ", IsSpac: true},
+		{Shcode: "005935", Market: "kospi", SecurityGroup: "ST", ETFGubun: " "}, // preferred stock
+		{Shcode: "005935", Market: "kospi", SecurityGroup: "01", ETFGubun: "0"},
+		{Shcode: "000020", Market: "us-nasdaq", SecurityGroup: "ST", ETFGubun: " "},
+		{Shcode: "000?30", Market: "kospi", SecurityGroup: "ST", ETFGubun: " "},
+		{Shcode: "00040", Market: "kospi", SecurityGroup: "ST", ETFGubun: " "},
+		{Shcode: "000050", Market: "kospi", SecurityGroup: "RT", ETFGubun: " "},
 	})
-	if len(candidates["kospi"]) != 2 || candidates["kospi"][0] != "000660" || len(candidates["kosdaq"]) != 1 {
+	if !reflect.DeepEqual(candidates, map[string][]string{"kospi": {"000660", "005930"}, "kosdaq": {"035900"}}) {
 		t.Fatalf("catalog selection: %v", candidates)
+	}
+}
+
+func TestP8U25ObservedCatalogRegistersAndReplacesRepresentatives(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("LS_FEED_DATA_ROOT", filepath.Join(root, "us"))
+	kr := filepath.Join(root, "kr")
+	if err := os.MkdirAll(kr, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Three preserved samples from intraday-catalog-20261014.json, not a live read.
+	if err := os.WriteFile(filepath.Join(kr, "symbols.json"), []byte(`[
+		{"code":"005930","name":"삼성전자","market":"KOSPI","security_group":"ST","etf_gubun":" ","is_spac":false},
+		{"code":"000660","name":"SK하이닉스","market":"KOSPI","security_group":"ST","etf_gubun":" ","is_spac":false},
+		{"code":"086520","name":"에코프로","market":"KOSDAQ","security_group":"ST","etf_gubun":" ","is_spac":false}
+	]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kr, "kis-master-date.txt"), []byte("20261014"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	symbols, err := FetchUniverse(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates := kisMarketCandidates(symbols)
+	if !reflect.DeepEqual(candidates, map[string][]string{"kospi": {"000660", "005930"}, "kosdaq": {"086520"}}) {
+		t.Fatalf("observed catalog selection: %v", candidates)
+	}
+	s, _ := p3jShard(t)
+	s.kis.entry = newKISEntryState(candidates)
+	s.resetKISEntry("20261014")
+	want := []Sub{{"H0STCNI0", "fixture-private-id"}, {"H0GSCNI0", "fixture-private-id"},
+		{kisVITR, "20261014"}, {kisMarketTR, "000660"}, {kisMarketTR, "086520"}}
+	if got := s.registrations(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("observed catalog registrations: %v", got)
+	}
+	// Both halt signals rotate/exhaust the raw KIS candidates without promotion.
+	for _, body := range []map[string]any{
+		{"MKSC_SHRN_ISCD": "000660", "TRHT_YN": "Y"},
+		{"MKSC_SHRN_ISCD": "005930", "ISCD_STAT_CLS_CODE": "58"},
+	} {
+		if err := s.handleKISEntryFrame(context.Background(), kisMarketTR, body, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if body["MKSC_SHRN_ISCD"] == "000660" {
+			want[3].TrKey = "005930"
+		} else {
+			want = append(want[:3], want[4:]...)
+		}
+		if got := s.registrations(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("halt replacement registrations: %v", got)
+		}
+		for market, state := range s.kis.entry.markets {
+			if state.State != "unconfirmed" || state.Measured {
+				t.Fatalf("unmeasured market promoted: %s %+v", market, state)
+			}
+		}
 	}
 }
 
