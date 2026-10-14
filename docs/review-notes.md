@@ -1,5 +1,18 @@
 - 2026-09-27 Codx: CAL-0f 구현 판단(정식 검수 아님) — 하루 1회 송신을 유지하고 BASS_DT exact-date 첫 페이지를 채택했다. 완료/스키마 캐시 플래그를 신뢰하거나 연속 조회를 늘리는 대신 HTTP·요청 튜플·요청 해시·원본 해시·페이지 스키마를 양 언어에서 재검증한다. 다른 날짜 행과 원본 없는 emergency 우회는 증거에서 제외한다. 운영 사본 9/22~25 공통 fixture, 9/24·25 재조정·원본 불변·충돌·재생 검사는 `.sol-logs/CAL-0f/CAL-0f-report.md`에 기록한다. Opus 정식 검수·통합·배포는 별도다.
 
+
+## 2026-10-15 Codx — WTS 공식 달력 최종 소스 게이트·parity 이관
+
+- 사용자 공식 달력 전환·Codx 대행·목표 완료 승인에 따른 WTS 지정 통합 담당 Sol 작업이다. R1~R4 정본은 주 저장소 `docs/jobs/todo/split-review/spl/orders/P8-WTS-FINAL-GATE-REQUEST.md`. 실제 Codx→Sol 배정, 사용자 제공 Jev 기록 Astra .56/Opus .22/Sol .20/Unclear .02를 참조했으며 다른 모델을 새 호출하지 않았다.
+- 원 Astra W1 구현은 Sol 독립검수 근거를 유지한다. Sol F2 cfg 한 줄/F3 public dir·feed packaging 3파일은 48f7398 후보의 Astra 지정 독립검수 key `3d61b80f912eade9a95da8aab7da1ec6884d8f827cb1a291602d1f9d892ecef5`에서 passed/차단0이다. 실제 배정은 Codx→Sol이고 Jev F2 Sol .67/Opus .28/Astra .04, F3 Astra .59/Opus .37/Sol .04는 배정·조사 기록이며 최종 판정을 대신하지 않는다.
+- 97c 원 full은 clock 수정본 교체를 위한 Root 의도적 취소다. bc6e F1 full exit1은 clippy dead_code 1/0의 실제 실패로 유지한다. 앞 44개 heading은 승인된 입력/행동 범위에서만 재사용하고, cfg/clippy·권한/image·source walker는 F2/F3 새 증거로 대체한다. 같은 full/TZ/Rust 전수의 반복이나 source 전체 동일 주장은 하지 않는다. N17 이후 원문 13단계 및 최종 snapshot/exit/선택/skip의 정본은 `.sol-logs/P8-WTS-FINAL-GATE/`다.
+- Candle 0bc266e의 독립 Sol 검수 passed/key `22633e60be3231cc98261751a7c935d0cc5a25a416add859755a0f290eae8d07`와 parity-preservation/wts-transfer 근거를 사용했다. 공유 parity SHA `47ba0b79abe85987d8b5a6dc32a82fb5992864d1b5adb7b60df8635d4c3e05f0`를 파일 하나로 이관했고 상단4 외 wire/cases/read_cases 및 기타 필드 불변을 확인했다. Candle source·다른 repo 공통 기록은 수정하지 않았다.
+- 공식 일정 수집은 public transport로 키와 분리한다. 권위·coverage·freshness·revision/generation·raw integrity가 불충족이면 unavailable이다. schedule 증거를 실제 체결/가격/봉 완전성이나 J5/U21 승격으로 바꾸지 않고 US/세션·주문/fill·보호가드를 유지한다.
+- API/core/feed는 동일 최종 revision과 같은 generation/raw를 인수해야 한다. root producer가 WTS-owned public dir 3개만 0755로 보정하고 archive 파일 0644, UID65532 feed는 readonly다. private/secrets/shared 부모 전체 chmod와 candle mount 확대는 없다. F3 probe 이미지/harness는 최종 후보 3이미지나 운영 feed entrypoint 증거가 아니다.
+- 출고 준비는 deployment-runbook의 공식 전환 절 및 artifact 명령안을 따른다. 최종 source 9-image build, 운영 3서비스 기동, feed 관찰 공백·구독/fill/SSE 복구, 첫/다음30분 last_attempt/last_success/as_of·readiness·US·rollback 인수는 다음 Root 지시로 이월한다. 이번 단계는 main/push/운영 data/.env/키/주문/preview·서비스 기동을 실행하지 않는다.
+
+서명: Codx. Root의 최종 감사·운영 반영 판정은 별도다.
+
 ## 2026-10-12 Codx — W-U27 구현 판단(정식 검수 아님)
 
 - U39·U40 및 c2 추가 판정에 따라 마운트뿐 아니라 entrypoint의 `DATA_ROOT/backtester/*` 생성·템플릿 복사, 전략 후보의 data 경로, 미장 seed의 캔들 대체 읽기를 제거했다. 이미지 빌드용 저장소 템플릿과 `shared/strategies` 등 WTS 소유 경로는 보존한다.

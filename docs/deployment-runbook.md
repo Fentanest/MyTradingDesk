@@ -38,6 +38,20 @@ WTS default bridge 이름을 `mtd-wts-ls`로 고정했으므로 다음 WTS 배�
 `com.docker.compose.project.config_files`와 명시한 실행 설정을 대조한다. 기본 배포는 정본 Compose를 사용한다. 스크립트의 승인된 `--namespace`/`--tag`/`--dev`가 만든 이미지 선택용 override는 의도와 해석 결과를 기록한다. 이 예외를 테스트 프록시·자격증명 공란·자동 갱신/재연결 중단 설정의 운영 잔류 허용으로 확대하지 않는다.
 검증용 overlay는 별도 verify 프로젝트에서 사용한다. 운영에 남았으면 원인·현재 영향·승인된 복구 절차를 정한 뒤 정본 경로로 복구한다. 낡은 태그를 손으로 덮어써 revision 검사만 맞추지 않는다.
 
+## WTS 공식 달력 전환 — 3 reader와 public archive
+
+WTS 최종 소스 작업의 원 full exit1·승인 재사용/대체 검사·N17 이후 잔여 원문 실행은 `.sol-logs/P8-WTS-FINAL-GATE/`의 고정 입력·실제 종료 영수증으로 구분한다. 이 정리는 build/운영 실행 승인이 아니다. 기존 전체 source-build 9 images/10 services의 build-only 게이트는 다음 Root 지시로 실행한다.
+
+공식 국장 일정은 거래소·법령 등 공개 자료의 전용 transport이며 broker/LLM 키를 달력 권위로 사용하지 않는다. 정상 일정·신선도·coverage·raw/generation/revision 검증을 통과한 경우만 schedule로 인수한다. US/명시 세션·주문/fill·가격/봉 결손·J5/U21·실계좌 보호는 유지한다. 실제 주문/정정/취소/preview로 시험하지 않는다.
+
+배포 소스의 api-gateway/core-engine/ls-market-feed **세 서비스가 동일 최종 revision**이어야 한다. label·IMAGE_REVISION·내장 buildRevision·schema/catalog/source-manifest SHA 및 실제 packaged raw/generation 판독을 확인한다. F3의 고정 probe image/harness 통과를 최종 3이미지와 운영 entrypoint 통과로 승계하지 않는다. API/core 두 개만 전환하면 old feed의 schema1 소비와 새 schema2 publisher가 충돌하므로 허용하지 않는다.
+
+public root는 WTS `/app/data/shared/wts-official`, `calendar-raw`, `generations`다. producer는 해당 세 public dir만 0755, public raw/generation/pointer 파일은 0644로 발행하고 feed UID65532는 기존 shared readonly mount로 읽는다. shared 부모는 이미 traverse 가능한 mount 계약이어야 하며 private/secrets/shared 전체 chmod나 candle raw 교차 mount를 추가하지 않는다. 실제 main project root `/home/better0101/projects/mytradingdesk`, project `mytradingdesk`, 운영 env `/home/better0101/projects/mytradingdesk/.env`를 사용하고 시험 worktree의 상대 data/env로 대체하지 않는다. 이 단계에서 운영 env 내용은 열람하지 않는다.
+
+다음 승인 창에서 기존 세 이미지 ID와 matching `wts-calendar.json`·기존 official generation/raw/pointer를 함께 보존한다. feed 정지 전 마지막 관측 시각/구독 및 fill 상태를 보존하고 3서비스 전환의 관찰 공백을 기록한다. 기동 뒤 같은 generation/revision·readonly archive 판독, 첫/다음30분 last_attempt/last_success/as_of, US 동일 날짜/venue, 구독/heartbeat·fill/SSE 복구와 기존 보호 상태를 확인한다. J5/U21과 미확정 관측은 승격하지 않는다. 문제가 생기면 publisher를 멈춘 창에서 **이전 세 이미지+matching projection/generation/raw**를 함께 되돌린다. 신규 raw는 삭제하지 않고 보존한다. 정본 coordinator 준비 순서를 유지하며 부분 적용은 Root가 범위/순서·대체 게이트를 고정한 뒤에만 실행한다. 실제 명령·옛 이미지 식별·미실행 항목은 해당 artifact 출고 준비안에 둔다.
+
+서명: Codx.
+
 ## NXT 달력 게이트
 
 현재 실행 중인 reader의 새 응답을 파일로 수집한다. 아래 주소는 기존 호스트 기록이므로 현재 포트 매핑도 대조한다.
