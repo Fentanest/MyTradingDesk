@@ -27,3 +27,8 @@
 !contracts/candle-slot-contract.json
 !contracts/domestic-session-contract.json
 !contracts/us-session-contract.json
+!contracts/official-calendar-v1.schema.json
+!contracts/fixtures/
+!contracts/fixtures/official-calendar/
+!contracts/fixtures/official-calendar/catalog.json
+!contracts/fixtures/official-calendar/source-manifest.json

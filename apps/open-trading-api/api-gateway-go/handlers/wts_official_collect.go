@@ -138,6 +138,17 @@ func wtsOfficialWrite(root string, d officialObject) error {
 	return writeCalendarBytesAtomicMode(filepath.Join(root, "shared/wts-official/official-calendar.json"), raw, 0644)
 }
 func wtsOfficialBootstrap(root string) (officialObject, error) {
+	// Only the public official archive is traversable by the read-only feed UID.
+	// Repair directories created by the private atomic writer on older runs too.
+	for _, dir := range []string{"wts-official", "wts-official/calendar-raw", "wts-official/generations"} {
+		p := filepath.Join(root, "shared", dir)
+		if e := os.MkdirAll(p, 0755); e != nil {
+			return nil, e
+		}
+		if e := os.Chmod(p, 0755); e != nil {
+			return nil, e
+		}
+	}
 	p := filepath.Join(root, "shared/wts-official/official-calendar.json")
 	if _, e := os.Stat(p); e == nil {
 		c, e := readOfficialCalendar(root, slotContractDir(), os.ReadFile)
