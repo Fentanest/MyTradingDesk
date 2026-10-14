@@ -485,6 +485,71 @@ fn periods(outcome: PeriodOutcome) -> Vec<PeriodKey> {
 }
 
 #[test]
+fn nxt_launch_periods_clip_observation_without_changing_keys() {
+    let c = period_calendar("20250304", "20251231");
+    for (tf, start, end, last, label) in [
+        ("W", "20250303", "20250309", "20250307", "2025-W10"),
+        ("M", "20250301", "20250331", "20250331", "2025-03"),
+        ("Y", "20250101", "20251231", "20251231", "2025"),
+    ] {
+        let r = range(start, end, "2026-01-01T12:00:00+09:00");
+        let outcome = engine(c.clone())
+            .expected_periods("NX", "nxt", tf, r)
+            .unwrap();
+        let ps = periods(outcome);
+        assert_eq!(ps.len(), 1);
+        let p = &ps[0];
+        assert_eq!(p.first_trading_date, date("20250304"));
+        assert_eq!(p.last_trading_date, date(last));
+        assert_eq!(p.label, label);
+        assert_eq!(
+            p.physical_ts,
+            date(last)
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp()
+        );
+        assert_eq!(p.state, PeriodState::Closed);
+        // A missing date AFTER launch must still invalidate the period.
+        let mut hole = c.clone();
+        hole.0
+            .remove(&("kr".into(), "nxt".into(), date("20250305")));
+        assert!(matches!(
+            engine(hole).expected_periods("NX", "nxt", tf, r).unwrap(),
+            PeriodOutcome::Unavailable { reason, .. } if reason == "calendar_incomplete"
+        ));
+    }
+}
+
+#[test]
+fn nxt_launch_does_not_clip_prelaunch_or_other_sessions() {
+    let c = period_calendar("20250304", "20250309");
+    for (session, venue, tf, start, end) in [
+        ("NX", "nxt", "D", "20250303", "20250303"),
+        ("NX", "nxt", "W", "20250224", "20250302"),
+        ("NX", "nxt", "M", "20250201", "20250228"),
+        ("J", "krx", "W", "20250303", "20250309"),
+        ("UN", "unified", "W", "20250303", "20250309"),
+        ("regular", "regular", "W", "20250303", "20250309"),
+    ] {
+        let r = range(start, end, "2025-04-01T12:00:00+09:00");
+        let expected = if session == "UN" {
+            "unified_calendar_incomplete"
+        } else {
+            "calendar_incomplete"
+        };
+        assert!(
+            matches!(
+                engine(c.clone()).expected_periods(session, venue, tf, r).unwrap(),
+                PeriodOutcome::Unavailable { reason, .. } if reason == expected
+            ),
+            "{session}/{tf}"
+        );
+    }
+}
+
+#[test]
 fn periods_past_hole_precedes_forming_and_requested_slice_cannot_hide_it() {
     for missing in [true, false] {
         let mut c = period_calendar("20260831", "20260906");
