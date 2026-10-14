@@ -99,6 +99,8 @@ func (s *WTSCalendar) applyOfficial(d *wtsCalendarDocument, now time.Time) error
 	}
 	d.OfficialGeneration = osText(c.doc["generation_sha256"])
 	d.SchemaVersion = 2
+	// Readers replay these rows at the envelope clock, including subsecond verification times.
+	d.GeneratedAt = now.UTC().Format(time.RFC3339Nano)
 	d.Entries = rows
 	return nil
 }
