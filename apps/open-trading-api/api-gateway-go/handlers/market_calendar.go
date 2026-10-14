@@ -125,15 +125,16 @@ type marketCalendarLedger struct {
 }
 
 type marketCalendarProof struct {
-	ProofID            string   `json:"proof_id"`
-	Kind               string   `json:"kind"`
-	ProviderRecordRefs []string `json:"provider_record_refs"`
-	RawResponseRefs    []string `json:"raw_response_refs"`
-	RequestHashes      []string `json:"request_hashes"`
-	ResponseHashes     []string `json:"response_hashes"`
-	EndProofs          []string `json:"end_proofs"`
-	SourceRefs         []string `json:"source_refs"`
-	SourceRowHashes    []string `json:"source_row_hashes"`
+	Official           *officialEvidence `json:"official,omitempty"`
+	ProofID            string            `json:"proof_id"`
+	Kind               string            `json:"kind"`
+	ProviderRecordRefs []string          `json:"provider_record_refs"`
+	RawResponseRefs    []string          `json:"raw_response_refs"`
+	RequestHashes      []string          `json:"request_hashes"`
+	ResponseHashes     []string          `json:"response_hashes"`
+	EndProofs          []string          `json:"end_proofs"`
+	SourceRefs         []string          `json:"source_refs"`
+	SourceRowHashes    []string          `json:"source_row_hashes"`
 }
 
 type marketCalendarLedgerEntry struct {

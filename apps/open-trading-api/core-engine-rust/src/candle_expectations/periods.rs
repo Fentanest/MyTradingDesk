@@ -252,7 +252,11 @@ impl<C: Calendar> ExpectationEngine<C> {
                         .context("no active settlement window")
                 };
                 let ordinary_close = close(&self.contract.axes[axis])?;
-                let effective_close = close(&self.effective_windows(e)?)?;
+                let effective_close = if crate::wts_official_native::tagged(e) {
+                    crate::wts_official_native::close(e)?
+                } else {
+                    close(&self.effective_windows(e)?)?
+                };
                 // Preserve N1/N0's existing daily settlement lag. Shift its close
                 // with the date override; never take a closed UN component's time.
                 // US official OHLCV is regular-only, but existing finality waits for

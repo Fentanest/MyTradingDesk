@@ -32,12 +32,12 @@ func TestP8F2RejectDifferentHistoryBytes(t *testing.T) {
 	}
 }
 
-func TestP8F2HistoryFailureKeepsDailyKISAndReports(t *testing.T) {
+func TestP8F2HistoryFailureKeepsOfficialScheduleAndReports(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("DATA_ROOT", root)
 	reader := NewWTSCalendar(root)
 	collector := &MarketCalendarService{root: filepath.Join(root, "shared/wts-calendar-inputs")}
-	now := time.Date(2026, 10, 14, 11, 33, 0, 0, kstZone)
+	now := time.Date(2026, 10, 18, 11, 33, 0, 0, kstZone)
 	raw := []byte(`{"rt_cd":"0","output":[{"bass_dt":"20261014","opnd_yn":"Y"}]}`)
 	r := newCalendarProviderRecord("kis", "kr", "krx", "20261014", krCalendarPath, krCalendarTR,
 		map[string]string{"BASS_DT": "20261014", "CTX_AREA_FK": "", "CTX_AREA_NK": ""}, now)
@@ -58,12 +58,12 @@ func TestP8F2HistoryFailureKeepsDailyKISAndReports(t *testing.T) {
 	}
 	for _, venue := range []string{"krx", "nxt"} {
 		e, err := reader.MarketLiveEntry("kr", venue, "20261014")
-		if err != nil || !wtsOrdinaryKR(e) || e.Proof.Kind != wtsKISOrdinaryProof {
+		if err != nil || !wtsOrdinaryKR(e) || !officialAdmitted(e) {
 			t.Fatalf("daily confirmation blocked: %+v %v", e, err)
 		}
 	}
-	if _, err := reader.MarketLiveEntry("kr", "krx", "20251224"); err == nil {
-		t.Fatal("unproved historical day admitted")
+	if e, err := reader.MarketLiveEntry("kr", "krx", "20251224"); err != nil || !officialAdmitted(e) {
+		t.Fatal("official historical evidence missing", err)
 	}
 	if !strings.Contains(logs.String(), "historical input rejected") || !strings.Contains(logs.String(), "wts_history_sha256_mismatch") {
 		t.Fatal("history failure missing from gateway log", logs.String())
@@ -72,7 +72,7 @@ func TestP8F2HistoryFailureKeepsDailyKISAndReports(t *testing.T) {
 	if health["status"] != "unavailable" || !strings.Contains(health["reason"].(string), "wts_history_sha256_mismatch") || health["observed_at"] != now.UTC().Format(time.RFC3339) {
 		t.Fatalf("history failure missing from health: %v", health)
 	}
-	t.Logf("daily KRX/NXT confirmed; health=%v; log=%s", health, logs.String())
+	t.Logf("official KRX/NXT schedule admitted; health=%v; log=%s", health, logs.String())
 }
 
 func TestP8F2OrdinaryOfficialConflictsWithHistoricalSpecial(t *testing.T) {

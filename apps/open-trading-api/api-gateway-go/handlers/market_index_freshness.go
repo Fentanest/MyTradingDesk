@@ -36,11 +36,31 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 		return indexCalendarBoundary{}, fmt.Errorf("WTS market calendar: %w", err)
 	}
 	days := reader.(wtsCalendarSnapshot)
-	candidates := make([]indexCalendarBoundary, 0, len(days))
+	officialMode := false
 	for _, day := range days {
+		officialMode = officialMode || officialTagged(day)
+	}
+	if officialMode {
+		today, ok := days[[3]string{"kr", "krx", now.In(kstZone).Format("20060102")}]
+		if !ok || !officialAdmitted(today) {
+			return indexCalendarBoundary{}, fmt.Errorf("official current date unverified")
+		}
+	}
+	candidates := make([]indexCalendarBoundary, 0, len(days))
+	ordered := []marketCalendarLedgerEntry{}
+	for _, day := range days {
+		if day.Market == "kr" && day.Venue == "krx" && day.Date <= now.In(kstZone).Format("20060102") {
+			ordered = append(ordered, day)
+		}
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Date > ordered[j].Date })
+	for _, day := range ordered {
+		if officialTagged(day) && !officialAdmitted(day) {
+			return indexCalendarBoundary{}, fmt.Errorf("official date unverified: %s", day.Date)
+		}
 		// Preserve the old reader's confirmed-only index finality condition.
 		// Rule-projected, closed, and unknown dates never advance this boundary.
-		if day.Market != "kr" || day.Venue != "krx" || day.State != calendarConfirmedOpen {
+		if day.Market != "kr" || day.Venue != "krx" || (day.State != calendarConfirmedOpen && !(day.State == calendarRuleOpen && officialAdmitted(day))) {
 			continue
 		}
 		date, err := time.ParseInLocation("20060102", day.Date, kstZone)
@@ -48,12 +68,37 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 			continue
 		}
 		closeAt := date.Add(15*time.Hour + 30*time.Minute)
+		if officialTagged(day) {
+			if !officialAdmitted(day) {
+				continue
+			}
+			found := false
+			for _, v := range oa(day.Proof.Official.Entry["windows"]) {
+				w := oo(v)
+				if w["window_code"] == "regular" {
+					seconds, e := boundaryClock(osText(w["end"]))
+					if e != nil {
+						return indexCalendarBoundary{}, e
+					}
+					closeAt = date.Add(time.Duration(seconds) * time.Second)
+					found = true
+					break
+				}
+			}
+			if !found {
+				if !date.After(now.In(kstZone)) {
+					return indexCalendarBoundary{}, fmt.Errorf("official_schedule_unverified: %s", day.Date)
+				}
+				continue
+			}
+		}
 		if now.Before(closeAt.Add(indexCalendarFinalityWait)) {
 			continue
 		}
 		candidates = append(candidates, indexCalendarBoundary{
 			Date: day.Date, CloseAt: closeAt, Source: day.Source, CheckedAt: now,
 		})
+		break
 	}
 	if len(candidates) == 0 {
 		return indexCalendarBoundary{}, fmt.Errorf("WTS market calendar has no finalized open day")

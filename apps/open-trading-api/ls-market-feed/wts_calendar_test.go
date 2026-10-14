@@ -13,7 +13,11 @@ import (
 // These responses are exported by the gateway's before/after artifact test.
 // Exercise the real HTTP input adapter, including unknown and absent windows.
 func TestP2BGatewayArtifactProjectionFeedsSession(t *testing.T) {
-	raw, err := os.ReadFile("../contracts/fixtures/wts-calendar/projections.json")
+	fixture := "../contracts/fixtures/wts-calendar/projections.json"
+	if path := os.Getenv("W1_FEED_PROJECTIONS"); path != "" {
+		fixture = path
+	}
+	raw, err := os.ReadFile(fixture)
 	if err != nil {
 		t.Fatal(err)
 	}

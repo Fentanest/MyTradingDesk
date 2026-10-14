@@ -755,7 +755,7 @@ fn live_calendar_state(
     definition: &SessionDefinition,
     trading_date: NaiveDate,
 ) -> SessionCalendarState {
-    if matches!(trading_date.weekday(), Weekday::Sat | Weekday::Sun) {
+    if definition.market != "kr" && matches!(trading_date.weekday(), Weekday::Sat | Weekday::Sun) {
         return SessionCalendarState::KnownClosed;
     }
     let snapshot = match crate::wts_calendar::load(data_root) {
@@ -777,7 +777,18 @@ fn live_calendar_state(
     let mut entries = Vec::new();
     for venue in venues {
         match snapshot.entry(&definition.market, venue, &date) {
-            Ok(entry) if entry.state.is_confirmed() => {
+            Ok(entry)
+                if entry.state.is_confirmed() || crate::wts_official_native::admitted(&entry) =>
+            {
+                if crate::wts_official_native::tagged(&entry)
+                    && entry.state.is_open()
+                    && !crate::wts_official_native::ordinary(&entry)
+                    && entry.boundary_overrides.is_none()
+                {
+                    return SessionCalendarState::Unknown {
+                        reason: "official_schedule_unverified".into(),
+                    };
+                };
                 if let Err(error) =
                     crate::wts_calendar::validate_boundary(&snapshot.contract, &entry)
                 {

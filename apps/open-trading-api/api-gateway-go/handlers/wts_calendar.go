@@ -41,17 +41,18 @@ type wtsDay struct {
 const wtsKISOrdinaryProof = "wts-kis-ordinary-v1"
 
 func wtsOrdinaryKR(e marketCalendarLedgerEntry) bool {
-	return (wtsHistoricalEntry(e) && e.State == calendarConfirmedOpen && e.Source == wtsHistorySource+"+official-schedule" && e.BoundaryOverrides == nil) || e.Market == "kr" && (e.Venue == "krx" || e.Venue == "nxt") &&
+	return wtsOfficialOrdinary(e) || (wtsHistoricalEntry(e) && e.State == calendarConfirmedOpen && e.Source == wtsHistorySource+"+official-schedule" && e.BoundaryOverrides == nil) || e.Market == "kr" && (e.Venue == "krx" || e.Venue == "nxt") &&
 		e.State == calendarConfirmedOpen && e.Basis == "confirmed" &&
 		e.Source == "wts:official-calendar+kis:CTCA0903R/opnd_yn" &&
 		e.Proof.Kind == wtsKISOrdinaryProof && e.BoundaryOverrides == nil
 }
 
 type wtsCalendarDocument struct {
-	SchemaVersion  int      `json:"schema_version"`
-	ContractSHA256 string   `json:"contract_sha256"`
-	GeneratedAt    string   `json:"generated_at"`
-	Entries        []wtsDay `json:"entries"`
+	SchemaVersion      int      `json:"schema_version"`
+	OfficialGeneration string   `json:"official_generation,omitempty"`
+	ContractSHA256     string   `json:"contract_sha256"`
+	GeneratedAt        string   `json:"generated_at"`
+	Entries            []wtsDay `json:"entries"`
 }
 type wtsOfficialTable struct {
 	SchemaVersion int               `json:"schema_version"`
@@ -70,12 +71,15 @@ type wtsOfficialTable struct {
 // WTSCalendar implements the existing input seam. Orders and the feed endpoint
 // keep their projection/guard code; neither reads the old market-ledger file.
 type WTSCalendar struct {
-	root         string
-	mu           sync.Mutex
-	info         os.FileInfo
-	digest       string
-	contractHash string
-	snapshot     wtsCalendarSnapshot
+	root              string
+	mu                sync.Mutex
+	info              os.FileInfo
+	digest            string
+	contractHash      string
+	snapshot          wtsCalendarSnapshot
+	hasOfficial       bool
+	officialFiles     map[string]os.FileInfo
+	officialCheckedAt time.Time
 }
 
 func NewWTSCalendar(dataRoot string) *WTSCalendar {
@@ -96,6 +100,11 @@ func (s wtsCalendarSnapshot) MarketLiveEntry(market, venue, date string) (market
 	e, ok := s[[3]string{market, venue, date}]
 	if !ok || e.State == calendarUnverified {
 		return marketCalendarLedgerEntry{}, fmt.Errorf("calendar_unverified")
+	}
+	if e.Proof.Official != nil {
+		p := *e.Proof.Official
+		p.Entry = oc(p.Entry)
+		e.Proof.Official = &p
 	}
 	return e, nil
 }
@@ -121,7 +130,7 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	if sameWTSFile(s.info, info) && s.contractHash == c.hash {
+	if s.snapshot != nil && s.officialCacheCurrent() && sameWTSFile(s.info, info) && s.contractHash == c.hash {
 		return s.snapshot, nil
 	}
 	raw, err := os.ReadFile(s.path())
@@ -136,7 +145,7 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 		return nil, fmt.Errorf("wts_calendar_generation_changed")
 	}
 	digest := calendarHash(raw)
-	if s.snapshot != nil && digest == s.digest && c.hash == s.contractHash {
+	if s.snapshot != nil && s.officialCacheCurrent() && digest == s.digest && c.hash == s.contractHash {
 		s.info = after
 		return s.snapshot, nil
 	}
@@ -144,12 +153,53 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	if err = json.Unmarshal(raw, &d); err != nil {
 		return nil, err
 	}
-	if d.SchemaVersion != 1 || d.ContractSHA256 != c.hash || len(d.Entries) > maxMarketLedgerEntries {
+	if (d.SchemaVersion != 1 && d.SchemaVersion != 2) || d.ContractSHA256 != c.hash || len(d.Entries) > maxMarketLedgerEntries {
 		return nil, fmt.Errorf("wts_calendar_schema_contract")
 	}
 	result := wtsCalendarSnapshot{}
+	official := map[string]*officialCalendar{}
+	if d.SchemaVersion == 2 {
+		native, err := wtsReadOfficialGeneration(s.root, d.OfficialGeneration)
+		if err != nil {
+			return nil, err
+		}
+		official[d.OfficialGeneration] = native
+	}
+	now := time.Now()
 	for _, row := range d.Entries {
 		e := row.Entry
+		if officialTagged(e) {
+			if d.SchemaVersion != 2 || e.Proof.Official == nil {
+				return nil, fmt.Errorf("official schema/proof")
+			}
+			h := e.Proof.Official.Generation
+			native := official[h]
+			if native == nil {
+				var err error
+				native, err = wtsReadOfficialGeneration(s.root, h)
+				if err != nil {
+					return nil, err
+				}
+				official[h] = native
+			}
+			if len(official) > 1 {
+				return nil, fmt.Errorf("mixed official generation")
+			}
+			// Compare the publisher's row to a replay at its publication clock;
+			// then apply current integrity/time failures without trusting its bits.
+			publishedAt, err := time.Parse(time.RFC3339Nano, d.GeneratedAt)
+			if err != nil {
+				return nil, err
+			}
+			expected := wtsOfficialRow(native, e.Venue, e.Date, publishedAt)
+			if len(native.localFailures) == 0 && !oe(row, expected) {
+				return nil, fmt.Errorf("official WTS projection mismatch")
+			}
+			row = wtsOfficialRow(native, e.Venue, e.Date, now)
+			e = row.Entry
+		} else if d.SchemaVersion == 2 && e.Market == "kr" && !wtsHistoricalEntry(e) {
+			return nil, fmt.Errorf("official KR evidence required")
+		}
 		key := [3]string{e.Market, e.Venue, e.Date}
 		if _, ok := result[key]; ok {
 			return nil, fmt.Errorf("wts_calendar_duplicate")
@@ -159,6 +209,14 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 		}
 		result[key] = e
 	}
+	s.hasOfficial = d.SchemaVersion == 2
+	s.officialFiles = map[string]os.FileInfo{}
+	for _, native := range official {
+		for p, info := range native.files {
+			s.officialFiles[p] = info
+		}
+	}
+	s.officialCheckedAt = time.Now()
 	s.info, s.digest, s.contractHash, s.snapshot = after, digest, c.hash, result
 	return result, nil
 }
@@ -218,8 +276,16 @@ func (s *WTSCalendar) Start(deps *Deps) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
 			now := time.Now()
-			_ = collector.collectKR(ctx, now)
+			// Preserve the US collection opportunity even if the larger public
+			// KR refresh consumes the remaining bounded collection deadline.
 			_ = collector.collectFinnhubHoliday(ctx, now)
+			transport, err := wtsOfficialTransportNew()
+			if err == nil {
+				_, err = wtsOfficialRefresh(ctx, s.root, transport.Fetch, now)
+			}
+			if err != nil {
+				log.Printf("WTS official refresh unavailable: %v", err)
+			}
 			if err := s.publish(collector, now); err != nil {
 				log.Printf("WTS calendar publish failed: %v", err)
 			}
@@ -241,7 +307,7 @@ func (s *WTSCalendar) publish(collector *MarketCalendarService, now time.Time) e
 	// assumed annual coverage is inferred from a Finnhub response's omissions.
 	kisDays := map[string]string{}
 	observations := map[string]holidayObservation{}
-	for _, provider := range []string{"kis-kr", finnhubHolidayProvider} {
+	for _, provider := range []string{finnhubHolidayProvider} {
 		files, err := filepath.Glob(filepath.Join(collector.root, "provider-cache", provider, "*.json"))
 		if err != nil {
 			return err
@@ -265,29 +331,8 @@ func (s *WTSCalendar) publish(collector *MarketCalendarService, now time.Time) e
 			if err != nil || calendarHash(raw) != record.ResponseHash {
 				continue
 			}
-			if provider == "kis-kr" {
-				// Reuse the exact-date verifier, including request identity, HTTP
-				// success and raw hash. Cached Days/ExactPositiveRows are not proof.
-				entries, err := krProviderEntriesWithRead("", krProviderPrefix+key+".json", *record, func(string) ([]byte, error) {
-					return raw, nil
-				})
-				if err != nil {
-					return err
-				}
-				for _, e := range entries {
-					op := "N"
-					if e.State == calendarConfirmedOpen {
-						op = "Y"
-					} else if e.State != calendarConfirmedClosed {
-						continue
-					}
-					if previous, ok := kisDays[e.Date]; ok && previous != op {
-						kisDays[e.Date] = "conflict"
-					} else {
-						kisDays[e.Date] = op
-					}
-				}
-			} else {
+
+			{
 				parsed, _, err := parseFinnhubHolidayResponse(raw, now, record.RawResponseRef, record.ResponseHash, record.RequestHash)
 				if err != nil {
 					continue
@@ -319,15 +364,18 @@ func (s *WTSCalendar) publish(collector *MarketCalendarService, now time.Time) e
 	}
 	d.Entries = append(d.Entries, extra.Entries...)
 	if err := s.applyHistorical(c, &d, official); err != nil {
-		// T1-F1 is an optional, cutoff-limited migration. Its failure cannot
-		// suppress T1's independently verified daily KIS confirmations.
-		log.Printf("WTS calendar historical input rejected; publishing official/KIS calendar without history: %v", err)
+		// The optional cutoff-limited historical copy cannot suppress the
+		// independently verified official schedule.
+		log.Printf("WTS calendar historical input rejected; publishing official calendar without history: %v", err)
 		if reportErr := writeCalendarAtomic(filepath.Join(s.root, "shared/wts-calendar-history-report.json"), map[string]any{
 			"status": "unavailable", "reason": err.Error(), "observed_at": d.GeneratedAt,
 			"expected_sha256": wtsHistorySHA256, "cutoff": wtsHistoryCutoff, "imported": 0, "conflicts": []string{},
 		}); reportErr != nil {
 			log.Printf("WTS calendar history error report failed: %v", reportErr)
 		}
+	}
+	if err := s.applyOfficial(&d, now); err != nil {
+		return err
 	}
 	// Public calendar projection only: feed UID 65532 must read a publisher
 	// owned by a different UID. Keep provider inputs/secrets at their existing
@@ -346,7 +394,7 @@ func wtsOptionalClock(p *string) string {
 }
 
 func buildWTSCalendar(c slotContract, table wtsOfficialTable, kisDays map[string]string, holidays map[string]holidayObservation, now time.Time) (wtsCalendarDocument, error) {
-	d := wtsCalendarDocument{1, c.hash, now.UTC().Format(time.RFC3339), nil}
+	d := wtsCalendarDocument{SchemaVersion: 1, ContractSHA256: c.hash, GeneratedAt: now.UTC().Format(time.RFC3339)}
 	if table.SchemaVersion != 1 || table.Year < 2000 || table.Year > 2100 {
 		return d, fmt.Errorf("wts_official_table")
 	}
@@ -447,4 +495,24 @@ func buildWTSCalendar(c slotContract, table wtsOfficialTable, kisDays map[string
 		}
 	}
 	return d, nil
+}
+
+func (s *WTSCalendar) officialCacheCurrent() bool {
+	if !s.hasOfficial {
+		return true
+	}
+	if time.Now().Before(s.officialCheckedAt) {
+		return false
+	}
+	for p, previous := range s.officialFiles {
+		now, err := os.Stat(p)
+		if previous == nil {
+			if !os.IsNotExist(err) {
+				return false
+			}
+		} else if !sameWTSFile(previous, now) {
+			return false
+		}
+	}
+	return true
 }

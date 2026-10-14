@@ -1,0 +1,177 @@
+# Official calendar v1 — C1 producer contract
+
+Scope: KRX/NXT **published schedules**, not observed trading, candle completeness,
+settlement, symbol eligibility or permission to submit orders. US and physical
+candle labels/CSV are unchanged. C2 owns Go/Rust admission and official cutover;
+this producer does not change global `is_confirmed`, legacy projection or C.
+
+## Files and canonical bytes
+
+The producer writes one `official-calendar.json`, using the existing immutable
+`calendar-raw/<sha256>.json` store and fsync + atomic rename. The suffix `.json`
+is historical: a source can be HTML, PDF, an image or an attachment. Transport
+OTP, CSRF, cookies and scripts are excluded before persistence. The manifest
+explicitly labels this representation; it is not a wire-response byte hash.
+PDFs and other binary attachments are preserved byte-for-byte. Sanitization
+removes scripts, CSRF/token input/meta tags and URL session IDs, never law or
+notice sentences. Semantic notice identity retains all body text, image URLs
+and attachment identities. Attached bytes have independent hashes.
+
+All JSON identities use UTF-8, keys sorted lexicographically, no insignificant
+spaces, unescaped non-ASCII, and **one LF**. No floats occur in this contract.
+`generation_sha256` hashes the document with that field absent. `catalog_sha256`
+hashes canonical catalog bytes. `proof_sha256` hashes the entire entry with
+only `proof.proof_sha256` absent; `schedule_revision` hashes the windows array.
+`request_sha256` hashes `{method,url,body}` with semantic, non-secret parameters.
+No OTP is included, even hashed. Raw hashes hash the preserved bytes as-is.
+`contract_sha256`, `schedule_contract_sha256`, `schema_sha256` bind the exact
+candle slot, domestic session and official wire schema file bytes respectively.
+`producer_revision` is IMAGE_REVISION in the packaged image; `source-checkout`
+explicitly means no deployment revision has been asserted.
+
+`source-manifest.json` lists every packaged asset with path, hash, official URL,
+request identity, collection time, last review time, scope and parser. Catalog
+extractions are reviewed facts bound to those immutable sources. Runtime can
+replace only strictly parsed KRX annual rows or published KASI year tables;
+other semantic changes require source review. Runtime additions never silently
+replace the packaged reviewed catalog. The whole runtime catalog is embedded
+in the generation so a consumer never joins files from different generations.
+
+## Reader algorithm (Python reference: scripts/official_calendar.py)
+
+1. Stable-read one generation. Check schema, canonical generation hash and all
+   three contract hashes against the consumer's supported files. Deployment
+   revision/cutover binding remains C2's separate mandatory check.
+2. Check every source raw hash, semantic hash, request hash and identity. Static
+   source semantics and catalog facts must equal the installed reviewed bundle.
+   A KRX annual record must use the official POST, the entry's exact year,
+   gridTp KRX and pagePath. Replay `holidays`: nonempty <=100 rows, valid unique
+   weekday dates in that year, matching date/weekday fields, named holidays,
+   required Jan 1 if weekday, exactly one year-end row.
+3. For dynamic NXT annual data, require both KASI `calendarData?search_year=Y`
+   and `almanac?search_year=Y`, exact selected year, a published year heading
+   and official gazette link, and a unique national holiday table with Jan 1,
+   Dec 25 and 15..40 distinct dates. Expand only ranges actually in that table.
+   Bind the applicable law edition(s); never import KRX annual dates. Recompute
+   the extracted date array. A future preliminary calendar without publication
+   is insufficient. Historical annuals stay preserved on collection failure.
+4. Recompute per-entry state, source IDs, windows, effective rule ID, proof hash
+   and date/schedule coverage using the embedded catalog. Python `validate`
+   rebuilds all entries. Go/Rust may validate a requested entry plus coverage
+   claims, using the same fixed catalog and source rules. JSON booleans and kind
+   strings alone do not establish authority. Missing/damaged raw is quarantined to its recorded venue/range/axis; those
+   entries rebuild as unknown, while independent source chains remain usable.
+   An invalid generation envelope itself fails closed.
+5. Admit published schedules within validated date/schedule coverage. Fetch age
+   does not invalidate evidence: return `as_of` (minimum successful verification
+   of actual dependent sources), `age_seconds`, `stale`, `degraded` and failures.
+   Python `decision` accepts the matching generation's refresh status; consumers
+   must join it to expose network failures, without treating status as authority.
+   86400 seconds is a stale display threshold only, never an admission gate.
+   Future verification timestamps remain invalid. Missing years, changed relevant
+   sources, conflicts and integrity failures still withhold affected evidence.
+   A clock window is usable only if the date is admissible and the window exists.
+   Closed dates require no clock. Date-only opens cannot authorize a minute grid
+   or session. W/M/Y closure needs the period's trading-date composition and the
+   verified end of the actual final trading date's selected session; it does not
+   require every earlier date's minute windows. Settlement delay, physical candle
+   labels, missing candles and symbol-specific guards remain separate requirements.
+
+Dates are YYYYMMDD, time zone Asia/Seoul; clock windows are half-open wall-clock
+HH:MM:SS intervals. NXT windows describe the existing continuous candle axis:
+pre, main and after_execution, excluding closing-price orders. Explicit special
+windows are complete replacements for that axis (omitted pre means suppressed).
+Candle emission/auction attribution is still the candle-slot contract, not
+inferred from a calendar window. KRX ordinary clocks use their effective rule
+editions; known unresolved special clocks withhold only the affected dates.
+
+## States and precedence
+
+- Annual/date-specific explicit facts: `confirmed_closed`/`confirmed_open`,
+  `official_explicit_v1`, `evidence_scope=published_schedule`. Even future
+  confirmed entries certify publication, not execution or stored candles.
+- General rules: `rule_projected_open`/`rule_projected_closed`,
+  `official_schedule_v1`. These never become confirmed as time passes.
+- Without sufficient evidence: `unverified`, null proof, no windows, reason.
+  Pre-launch NXT is `not_launched`, not evidence of an operating venue's closure.
+
+An ordinary date needs its effective venue rule, year-specific exceptions and
+known relevant exceptions. Notice-list completeness is monitoring metadata, not
+a prerequisite for ordinary dates. Ordinary time additionally needs its own
+applicable historical time edition. Explicit closure is independent of those
+ordinary prerequisites. Explicit open versus independently evidenced closure,
+or two incompatible explicit notices, produces `official_conflict`.
+
+`coverage.<venue>.date` and `.schedule` are disjoint contiguous **supported
+ranges**, not blanket year promises. They describe stored evidence; age alone
+does not remove those ranges. Use the proof timestamp to display data age. The `review_pending`
+array describes known gaps; runtime source conflicts also appear in `failures`.
+No combined date/schedule boolean weakens existing consumers.
+
+## Refresh and failure
+
+The archiver refreshes before its transaction walk. The existing daily daemon
+refreshes on entering wait/retry and every 1800 seconds thereafter. These are
+code paths, not an installed or currently running operating service.
+
+NXT list acquisition verifies total, unique IDs, termination and a first-page
+recheck, then preserves each body and attachment. Rules' list pages are also
+monitored. Only reviewed semantics and the annual parsers above auto-admit.
+General new notices, incomplete searches and list/schema acquisition failures
+are auxiliary monitor failures, not loss of rule/annual evidence. Changed known
+sources revoke their actual dependency ranges: notice 31 affects 2025-12-31 and
+2026-01-02, not the intervening ordinary dates. Failures carry `scopes` with date
+or schedule axes. Empty scopes/`kind=monitor` never revoke coverage. Uninterpreted
+calendar-relevant new titles/bodies are quarantined on explicit full dates;
+ambiguous effective changes retain `related_change_effective_range_unresolved`
+and the smallest identified year range, or the retained forward horizon when no
+effective date is available. No new clock is inferred. Changed public responses
+are preserved as `candidate_raw_sha256`. Rule-list titles are monitored as well
+as IDs. Pending source review remains visible until the installed source/catalog
+is reviewed; unrelated successful fetches cannot clear it.
+
+Timeout/DNS/5xx/429 retain last-good source bytes and generation, also after 24h.
+Attempts are recorded in `official-calendar-status.json`, with actual last
+attempt and each source's last successful verification, venue and failure state.
+Top-level `last_success` preserves the last wholly successful refresh. A wholly
+failed fetch cannot alter the generation or renew its clock. The bootstrap
+uses preserved verification timestamps, never a startup success timestamp.
+Partial success publishes only actual successes. Semantic failures in base
+annual inputs (including HTTP 200 empty/wrong-year/schema changes) quarantine
+the affected year while retaining last-good raw. Auxiliary monitor failures are
+reported separately. Unpublished future years never erase retained current
+coverage. Attempts cover current KST year + next year plus retained years.
+No retry bypasses source/hash/semantic review.
+
+NXT independently applies Article 4 of each applicable preserved rule edition.
+December 31 moves to the preceding trading day when it is a public holiday or
+Saturday (Sunday is a public holiday); other holidays and explicit closures are
+skipped. This uses NXT's own annual holidays/notices, never KRX's table. KASI
+`**` dates explicitly marked “국경일이지만 공휴일 아님” are excluded (2025-07-17).
+
+## Fixed scope and outstanding source evidence
+
+- KRX 2025/2026/2027 explicit annual closures are independently admitted.
+  Historical 2023/2025/2026 KOSPI/KOSDAQ law editions and 2026-09-14 20:00
+  clauses were obtained via public CSRF-protected read-only POST. No backdating.
+  Keyword notice queries yielded 191 closure hits and 37 time hits; they are
+  **not a complete equity notice corpus**; that limitation is auxiliary metadata.
+  Ordinary KRX weekdays/weekends and clocks are admitted from rules + annuals.
+  KRX 2025/2026 first opening days, 2025/2026 exam days and 2027 first opening
+  day retain date authority but no verified special clocks in this bundle.
+  NXT notices identify exam-date research scope only, never KRX clock authority.
+- NXT launch/explicit holidays/special days, independent KASI 2025/2026/2027
+  annuals and law editions are bound. Time rules apply from 2025-09-09,
+  2026-08-12 and 2026-09-14 respectively. 2025-03-05..2025-09-08 remains
+  date-only because the earlier time edition has not been recovered.
+- 2026-11-19 and 2027's first open day have unknown special clocks. No inferred
+  one-hour shift. Source updates do not confer candle completeness.
+- KASA's 2027 PDF attachment returned HTML despite same-session/referrer retry;
+  it is excluded. The independent KASI date table plus year-specific published
+  almanac/gazette link succeeded; no KRX-to-NXT substitution was needed.
+
+`parity.json` fixes canonical hashing and representative expected decisions.
+The referenced assets and catalog let Go/Rust rebuild identical inputs without
+Python at runtime. Validation is offline; no broker, key, preview or live order.
+
+— Codx

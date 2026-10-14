@@ -411,6 +411,7 @@ pub fn readiness(root: &str) -> Value {
             "status": "healthy",
             "candle_slot_contract_sha256": calendar.contract.sha256,
             "generation": calendar.generation(),
+            "official_calendar":calendar.official_readiness(),
         }),
         Err(e) => serde_json::json!({"status":"unavailable","reason":e.to_string()}),
     }

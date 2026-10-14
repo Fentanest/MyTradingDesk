@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,37 +10,23 @@ import (
 	"time"
 )
 
-func TestP8KISConfirmedDatesReachWTSConsumers(t *testing.T) {
+func TestP8LegacyKISConfirmedDatesReachWTSConsumers(t *testing.T) {
 	root := t.TempDir()
-	collector := &MarketCalendarService{root: filepath.Join(root, "shared/wts-calendar-inputs")}
+	// Schema 1 remains supported under its original KIS/table limits. W1's
+	// actual publisher and key-independent schema 2 are exercised separately.
 	now := time.Date(2026, 10, 13, 11, 33, 0, 0, kstZone)
-	for _, date := range []string{"20260930", "20261012", "20261013", "20261009", "20261119", "20261008"} {
-		raw := []byte(fmt.Sprintf(`{"rt_cd":"0","output":[{"bass_dt":%q,"opnd_yn":"Y"},{"bass_dt":"20261014","opnd_yn":"Y"}]}`, date))
-		r := newCalendarProviderRecord("kis", "kr", "krx", date, krCalendarPath, krCalendarTR,
-			map[string]string{"BASS_DT": date, "CTX_AREA_FK": "", "CTX_AREA_NK": ""}, now)
-		r.HTTPStatus, r.ProviderCode = 200, "0"
-		parseKRCalendarResponse(&r, raw)
-		if date == "20260930" {
-			// Original pre-CAL-0f metadata: replay the preserved requested-date
-			// row, without fetching next pages or confirming their other dates.
-			r.SchemaOK, r.Completed = false, false
-			r.ErrorClass, r.TRCont = "incomplete_continuation", "F"
-		}
-		// Even cached success flags must not admit a failed transport.
-		if date == "20261008" {
-			r.HTTPStatus = 500
-		}
-		if r.ExactPositiveRows != 0 {
-			t.Fatal("KR date proof must not depend on the US price-row counter")
-		}
-		if err := collector.persistRecord("kis-kr", r, raw); err != nil {
-			t.Fatal(err)
-		}
-	}
 	reader := NewWTSCalendar(root)
-	if err := reader.publish(collector, now); err != nil {
+	c, _ := loadSlotContract()
+	var table wtsOfficialTable
+	_ = json.Unmarshal(wtsOfficialJSON, &table)
+	legacy, err := buildWTSCalendar(c, table, map[string]string{"20260930": "Y", "20261012": "Y", "20261013": "Y", "20261009": "Y", "20261119": "Y"}, nil, now)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err = writeCalendarAtomic(reader.path(), legacy); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, date := range []string{"20260930", "20261012", "20261013"} {
 		for _, venue := range []string{"krx", "nxt"} {
 			e, err := reader.MarketLiveEntry("kr", venue, date)

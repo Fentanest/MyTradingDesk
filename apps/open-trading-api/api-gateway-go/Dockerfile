@@ -35,6 +35,8 @@ COPY contracts/temporary-order-policy.json /app/contracts/temporary-order-policy
 COPY contracts/cost-pricing-defaults.json /app/contracts/cost-pricing-defaults.json
 COPY contracts/candle-slot-contract.json contracts/domestic-session-contract.json contracts/us-session-contract.json /app/contracts/
 COPY contracts/candle-slot-fixtures.json /app/contracts/
+COPY contracts/official-calendar-v1.schema.json /app/contracts/
+COPY contracts/fixtures/official-calendar/ /app/contracts/fixtures/official-calendar/
 COPY contracts/intraday-evidence-v1.schema.json contracts/generated/intraday-evidence-policy-v1.json /app/contracts/
 COPY contracts/index-observation-v1.schema.json /app/contracts/
 COPY docker/runtime-entrypoint.sh /usr/local/bin/runtime-entrypoint.sh

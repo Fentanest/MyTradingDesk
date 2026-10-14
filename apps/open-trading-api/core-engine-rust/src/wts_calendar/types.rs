@@ -30,6 +30,8 @@ impl CalendarState {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct CalendarProof {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official: Option<crate::wts_official_native::OfficialEvidence>,
     pub proof_id: String,
     pub kind: String,
     pub provider_record_refs: Vec<String>,

@@ -18,11 +18,12 @@ type LiveCalendarReader interface {
 	MarketLiveEntry(market, venue, date string) (marketCalendarLedgerEntry, error)
 }
 type SessionVenueProjection struct {
-	State   string `json:"state"`
-	Basis   string `json:"basis"`
-	Phase   string `json:"phase"`
-	ProofID string `json:"proof_id"`
-	Reason  string `json:"reason,omitempty"`
+	State            string         `json:"state"`
+	Basis            string         `json:"basis"`
+	Phase            string         `json:"phase"`
+	ProofID          string         `json:"proof_id"`
+	Reason           string         `json:"reason,omitempty"`
+	OfficialSchedule officialObject `json:"official_schedule,omitempty"`
 }
 type AuctionWindow struct {
 	Phase string    `json:"phase"`
@@ -157,6 +158,21 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 			allClosed = false
 			p.Venues[axis] = v
 			continue
+		}
+		if officialTagged(e) {
+			if !officialAdmitted(e) {
+				v.Reason = "official_schedule_unverified"
+				allClosed = false
+				p.Venues[axis] = v
+				continue
+			}
+			v.OfficialSchedule = wtsOfficialHealth(e, now)
+			if (e.State == calendarConfirmedOpen || e.State == calendarRuleOpen) && !wtsOfficialOrdinary(e) && e.BoundaryOverrides == nil {
+				v.Reason = "official_schedule_unverified"
+				allClosed = false
+				p.Venues[axis] = v
+				continue
+			}
 		}
 		v.Basis = basis
 		v.ProofID = calendarProjectionDigest(e)

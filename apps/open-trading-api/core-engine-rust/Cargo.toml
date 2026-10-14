@@ -40,6 +40,7 @@ arrow-schema = "53"
 parquet = { version = "53", default-features = false, features = ["arrow"] }
 rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
 serde_jcs = "0.2"
+regex-automata = "0.4"
 
 [dev-dependencies]
 # `start_paused` 가상 시계 — LS 페이스 게이트(1.1초/콜) 테스트가 실시간을 자지 않게 한다.

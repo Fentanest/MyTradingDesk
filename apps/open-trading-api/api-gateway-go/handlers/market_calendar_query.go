@@ -40,6 +40,9 @@ func marketCalendarQuery(d *Deps) fiber.Handler {
 		if exists {
 			payload["state"], payload["basis"], payload["proof"] = entry.State, entry.Basis, entry.Proof
 			payload["reason"] = "calendar_evidence"
+			if officialTagged(entry) {
+				payload["official_schedule"] = wtsOfficialHealth(entry, time.Now())
+			}
 			if entry.State == calendarRuleOpen || entry.State == calendarRuleClosed {
 				payload["reason"] = "annual_rule_projection"
 			} else if entry.State == calendarUnverified {

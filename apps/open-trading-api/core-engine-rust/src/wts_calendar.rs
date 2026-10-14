@@ -18,14 +18,14 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct FileState {
+pub(crate) struct FileState {
     dev: u64,
     ino: u64,
     len: u64,
     mtime: (i64, i64),
     ctime: (i64, i64),
 }
-fn file_state(path: &Path) -> Result<FileState> {
+pub(crate) fn file_state(path: &Path) -> Result<FileState> {
     let m = fs::metadata(path)?;
     Ok(FileState {
         dev: m.dev(),
@@ -46,6 +46,8 @@ pub(crate) struct Day {
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Document {
     pub schema_version: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub official_generation: String,
     pub contract_sha256: String,
     pub generated_at: String,
     pub entries: Vec<Day>,
@@ -57,8 +59,20 @@ pub(crate) struct LiveSnapshot {
     path: PathBuf,
     digest: String,
     file_state: FileState,
+    official: bool,
+    official_files: BTreeMap<PathBuf, Option<FileState>>,
+    official_checked_at: chrono::DateTime<chrono::Utc>,
 }
 impl LiveSnapshot {
+    fn official_current(&self) -> bool {
+        !self.official
+            || (chrono::Utc::now() >= self.official_checked_at
+                && self
+                    .official_files
+                    .iter()
+                    .all(|(p, s)| &file_state(p).ok() == s))
+    }
+
     pub(crate) fn us_closed_dates(&self) -> std::collections::HashSet<NaiveDate> {
         self.entries
             .values()
@@ -81,6 +95,18 @@ impl LiveSnapshot {
             .min()
             .context("calendar_unverified")
     }
+    pub fn official_readiness(&self) -> serde_json::Value {
+        let example = self
+            .entries
+            .values()
+            .find_map(|e| e.proof.official.as_ref());
+        match example {
+            Some(p) => {
+                serde_json::json!({"status":"ready","generation_sha256":p.generation_sha256,"evidence_scope":"published_schedule"})
+            }
+            None => serde_json::json!({"status":"legacy"}),
+        }
+    }
     pub fn generation(&self) -> String {
         calendar_contract::hash(format!("{}:{}", self.digest, self.contract.sha256).as_bytes())
     }
@@ -92,7 +118,8 @@ impl LiveSnapshot {
     }
     pub fn is_current(&self) -> Result<bool> {
         Ok(file_state(&self.path)? == self.file_state
-            && Contract::load()?.sha256 == self.contract.sha256)
+            && Contract::load()?.sha256 == self.contract.sha256
+            && self.official_current())
     }
 }
 // Supply the existing slot engine without reopening the candle calendar or
@@ -144,13 +171,14 @@ pub(crate) fn validate_boundary(contract: &Contract, entry: &MarketCalendarEntry
 // ordinary WTS schedule. This is not permission to use legacy date-only proof,
 // rule-projected weekdays, or unknown special-day boundaries for history.
 pub(crate) fn ordinary_kr_schedule(entry: &MarketCalendarEntry) -> bool {
-    entry.market == "kr"
-        && matches!(entry.venue.as_str(), "krx" | "nxt")
-        && entry.state == CalendarState::ConfirmedOpen
-        && entry.basis == "confirmed"
-        && entry.source == "wts:official-calendar+kis:CTCA0903R/opnd_yn"
-        && entry.proof.kind == "wts-kis-ordinary-v1"
-        && entry.boundary_overrides.is_none()
+    (crate::wts_official_native::ordinary(entry))
+        || entry.market == "kr"
+            && matches!(entry.venue.as_str(), "krx" | "nxt")
+            && entry.state == CalendarState::ConfirmedOpen
+            && entry.basis == "confirmed"
+            && entry.source == "wts:official-calendar+kis:CTCA0903R/opnd_yn"
+            && entry.proof.kind == "wts-kis-ordinary-v1"
+            && entry.boundary_overrides.is_none()
 }
 
 // The gateway has replaced external ledger evidence with the fixed file and
@@ -211,7 +239,10 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
     }
     let contract = Contract::load()?;
     if let Some(old) = cache.get(&path) {
-        if state == old.file_state && contract.sha256 == old.contract.sha256 {
+        if old.official_current()
+            && state == old.file_state
+            && contract.sha256 == old.contract.sha256
+        {
             return Ok(Arc::clone(old));
         }
     }
@@ -221,7 +252,8 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
     }
     let digest = calendar_contract::hash(&raw);
     if let Some(old) = cache.get(&path) {
-        if digest == old.digest && contract.sha256 == old.contract.sha256 {
+        if old.official_current() && digest == old.digest && contract.sha256 == old.contract.sha256
+        {
             let updated = Arc::new(LiveSnapshot {
                 file_state: state,
                 ..(**old).clone()
@@ -231,15 +263,53 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
         }
     }
     let doc: Document = serde_json::from_slice(&raw)?;
-    if doc.schema_version != 1
+    if !matches!(doc.schema_version, 1 | 2)
         || doc.contract_sha256 != contract.sha256
         || doc.entries.len() > calendar_contract::MAX_MARKET_ENTRIES
     {
         bail!("wts_calendar_schema_contract");
     }
+    let official = if doc.schema_version == 2 {
+        let c = crate::wts_official_native::OfficialCalendar::load_generation(
+            Path::new(root),
+            Some(&doc.official_generation),
+        )?;
+        let revision = std::env::var("IMAGE_REVISION").unwrap_or_else(|_| "source-checkout".into());
+        if c.doc["generation_sha256"] != doc.official_generation
+            || c.doc["producer_revision"] != revision
+        {
+            bail!("official generation/revision mismatch")
+        };
+        Some(c)
+    } else {
+        None
+    };
     let mut entries = BTreeMap::new();
     for row in doc.entries {
-        let e = row.entry;
+        let mut e = row.entry;
+        if crate::wts_official_native::tagged(&e) {
+            let c = official.as_ref().context("official schema/proof")?;
+            if e.proof
+                .official
+                .as_ref()
+                .context("official proof")?
+                .generation_sha256
+                != doc.official_generation
+            {
+                bail!("mixed official generation")
+            };
+            let published = chrono::DateTime::parse_from_rfc3339(&doc.generated_at)?
+                .with_timezone(&chrono::Utc);
+            let expected = c.wts_entry(&e.venue, &e.date, published)?;
+            if !c.has_local_failures()
+                && serde_json::to_value(&expected)? != serde_json::to_value(&e)?
+            {
+                bail!("official WTS projection mismatch {}/{}", e.venue, e.date)
+            };
+            e = c.wts_entry(&e.venue, &e.date, chrono::Utc::now())?;
+        } else if doc.schema_version == 2 && e.market == "kr" && !historical_entry(&e) {
+            bail!("official KR evidence required")
+        };
         // The artifact is self-contained. Old provider/raw references require
         // ledger replay and cannot be silently admitted by this reader.
         if !e.proof.provider_record_refs.is_empty()
@@ -260,7 +330,20 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
         {
             bail!("wts_calendar_coordinate");
         }
-        let valid = match row.status.as_str() {
+        let status = if crate::wts_official_native::tagged(&e) {
+            if e.state == CalendarState::Unverified {
+                "unknown"
+            } else if !e.state.is_open() {
+                "closed"
+            } else if e.boundary_overrides.is_some() {
+                "special_open"
+            } else {
+                "open"
+            }
+        } else {
+            row.status.as_str()
+        };
+        let valid = match status {
             "open" => e.state.is_open(),
             "closed" => matches!(
                 e.state,
@@ -280,12 +363,23 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
             bail!("wts_calendar_duplicate");
         }
     }
+    let digest = if let Some(c) = official.as_ref().filter(|c| c.has_local_failures()) {
+        calendar_contract::hash(format!("{}:{}", digest, c.integrity_hash()).as_bytes())
+    } else {
+        digest
+    };
     let snapshot = Arc::new(LiveSnapshot {
         contract,
         entries: Arc::new(entries),
         path: path.clone(),
         digest,
         file_state: state,
+        official: doc.schema_version == 2,
+        official_files: official
+            .as_ref()
+            .map(|c| c.files.clone())
+            .unwrap_or_default(),
+        official_checked_at: chrono::Utc::now(),
     });
     if !snapshot.is_current()? {
         bail!("calendar changed during load");
@@ -319,6 +413,7 @@ pub(crate) fn write_fixture(root: &std::path::Path, entries: Vec<MarketCalendarE
         .collect();
     let doc = Document {
         schema_version: 1,
+        official_generation: String::new(),
         contract_sha256: Contract::load().unwrap().sha256,
         generated_at: "fixture".into(),
         entries,

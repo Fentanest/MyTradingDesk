@@ -65,9 +65,7 @@ pub(super) struct Day {
 }
 impl Day {
     pub fn open(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.state == CalendarState::ConfirmedOpen)
+        self.entries.iter().any(|e| e.state.is_open())
     }
     pub fn proofs(&self) -> Vec<DateProof> {
         self.entries
@@ -112,7 +110,9 @@ impl<C: Calendar> ExpectationEngine<C> {
             {
                 bail!("calendar_coordinate_mismatch");
             }
-            if !e.state.is_confirmed() || e.proof.proof_id.is_empty() {
+            if (!e.state.is_confirmed() && !crate::wts_official_native::admitted(&e))
+                || e.proof.proof_id.is_empty()
+            {
                 bail!(if session == MarketSession::Un {
                     "unified_calendar_incomplete"
                 } else {
@@ -122,15 +122,16 @@ impl<C: Calendar> ExpectationEngine<C> {
             // Injected authorities must obey the same N1 boundary proof contract.
             validate_boundary(&self.contract, &e)?;
             if boundaries
-                && e.state == CalendarState::ConfirmedOpen
+                && e.state.is_open()
                 && e.boundary_overrides.is_none()
                 && *venue != "nxt"
+                && !crate::wts_official_native::admitted(&e)
                 && !crate::wts_calendar::ordinary_kr_schedule(&e)
                 && !crate::wts_calendar::historical_ordinary_schedule(&e)
             {
                 bail!("boundary_history_unverified");
             }
-            if !boundaries && e.state == CalendarState::ConfirmedOpen {
+            if !boundaries && e.state.is_open() {
                 let schedule = self.calendar.settlement_entry(&e)?;
                 if schedule.market != e.market
                     || schedule.venue != e.venue
