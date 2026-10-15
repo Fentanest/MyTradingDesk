@@ -1,6 +1,13 @@
 - 2026-09-27 Codx: CAL-0f 구현 판단(정식 검수 아님) — 하루 1회 송신을 유지하고 BASS_DT exact-date 첫 페이지를 채택했다. 완료/스키마 캐시 플래그를 신뢰하거나 연속 조회를 늘리는 대신 HTTP·요청 튜플·요청 해시·원본 해시·페이지 스키마를 양 언어에서 재검증한다. 다른 날짜 행과 원본 없는 emergency 우회는 증거에서 제외한다. 운영 사본 9/22~25 공통 fixture, 9/24·25 재조정·원본 불변·충돌·재생 검사는 `.sol-logs/CAL-0f/CAL-0f-report.md`에 기록한다. Opus 정식 검수·통합·배포는 별도다.
 
 
+## 2026-10-15 Codx — WTS nft 선언 순서 호환·host timer 인수
+
+- **수리·독립검수**: nft1.1.6의 table/chain/set/rule 출력을 table/set/chain/rule로만 그룹화했다. Sol c4dccdf8의 script4줄·최소3회귀는 Astra `passed_source_scope`(key19c593cd…)이며, 기대 SHA·rule 상대순서·정책·실패 처리는 불변이다. Jev R1/R2 미확인 원결과는 보존하고 Astra가 전체 원문·실제 함수/검사로 대조했다.
+- **권한·반영**: main cherry-pick은 GitRO exit128 뒤 승인된 Root 정확명령 대행으로 613d8d73에 두 파일만 반영했다. sudo reset/kernel 읽기도 no-new-privileges exit1을 보존했다. 기존 timer가 정상 경로로 복구해 수동 start·추가 reset은 하지 않았다. 후속 kernel 지문은 Root live repro와 동일 script의 실제 서비스 postcondition·fresh state로 연결해 인수했다.
+- **실제 인수(KST)**: Root17:15:56 자동 성공 후 Sol이17:16:56→17:16:57 및 다음17:17:56→17:17:57의 별도 InvocationID/exit0을 확인했다. 현재 boot·기대 지문 e9fcbbf2… 일치, state ready/관측 age31~37초, coordinator HTTP200/ready·Root healthy 확인이다. 이 관찰 범위를 무기한 지속감시로 쓰지 않는다.
+- **범위·근거**: API/core/feed runtime은2ddc1180 유지. container/core/수집기 재시작·broker probe·주문·push·49b 신규후보 배포나 full 완료 판정은 없다. source/Jev/검수 근거는 `.git/agent-ops/implementations/P8-WTS-NFT-ORDER/`, 실제 host 실패·Root proxy·timer/state/health 영수증은 `.git/agent-ops/implementations/P8-WTS-NFT-ORDER-HOST-RECOVERY/`에 보존했다. Candle 기록은 별도 취합이다.
+
 ## 2026-10-15 Codx — WTS 공식 달력 최종 소스 게이트·parity 이관
 
 - 사용자 공식 달력 전환·Codx 대행·목표 완료 승인에 따른 WTS 지정 통합 담당 Sol 작업이다. R1~R4 정본은 주 저장소 `docs/jobs/todo/split-review/spl/orders/P8-WTS-FINAL-GATE-REQUEST.md`. 실제 Codx→Sol 배정, 사용자 제공 Jev 기록 Astra .56/Opus .22/Sol .20/Unclear .02를 참조했으며 다른 모델을 새 호출하지 않았다.
