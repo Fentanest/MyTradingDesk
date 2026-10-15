@@ -1,6 +1,13 @@
 - 2026-09-27 Codx: CAL-0f 구현 판단(정식 검수 아님) — 하루 1회 송신을 유지하고 BASS_DT exact-date 첫 페이지를 채택했다. 완료/스키마 캐시 플래그를 신뢰하거나 연속 조회를 늘리는 대신 HTTP·요청 튜플·요청 해시·원본 해시·페이지 스키마를 양 언어에서 재검증한다. 다른 날짜 행과 원본 없는 emergency 우회는 증거에서 제외한다. 운영 사본 9/22~25 공통 fixture, 9/24·25 재조정·원본 불변·충돌·재생 검사는 `.sol-logs/CAL-0f/CAL-0f-report.md`에 기록한다. Opus 정식 검수·통합·배포는 별도다.
 
 
+## 2026-10-15 Codx — WTS c4 역사 입력·첫 기간 운영 인수 완료
+
+- **근거·역할**: 입력5파일 의미검수는 Candle Astra9bc→다른Sol db12→Root 인수를 재사용했다. Astra 첫기간3파일은 독립Sol c3b9b57b… passed, NFT2는 Sol→Astra19c593cd… passed다. 원 full exit1은 유지하고 Root 승인 context4건×5호출 exit0, 원 tail14개 exit0+동일 후보 Rust/gateway/feed3개 재사용으로 닫았다. c4 9이미지 build0/label 증거를 재사용했으며 새 literal full0을 만들지 않았다.
+- **실제 반영·최종 판정**: 제품 c4dccdf83ed34c523305ccc3e706ba5e7ea06d30와 main merge dd41ea9669359d865ea99dc1c4467bd8cb621fd8를 구분한다. main 문서2개 보존·예상 tree 일치 후 API/core/feed3만 전환했고 coordinator/다른8개·mount/env·US는 불변이다. Root 최종 `wts-c4-final-operating-audit.json` accepted(2026-10-15T12:22:38Z).
+- **인수·한계**: 실제 first/자동 next 각65 verified, 간격1839.787776초·raw148→149, 같은 API PID/restart0를 확인했다. 실제 public snapshot의 source-native 첫 W/M 각2표본은 원 label/last-date UTC physical/20:30 settlement를 유지했으며 생산 binary endpoint로 가장하지 않았다. real Go/Rust readiness·Go 날짜 읽기·readonly WTS system-status healthy5도 별도 확인했다. native 첫 W/M 상세 UI 표시는 기존 flow에 없어 정상 표시로 주장하지 않는다.
+- **보존·미승격**: 첫 Root pointer helper의 Git 소유자 조회 실패/3정지 guard/old2dd복구를 보존한 뒤 retry2가 정상 성공했다. 보조 provenance는 고정 c4 날짜별 원기대와 대조해 교정했고 운영 data/원 W/M 기대는 바꾸지 않았다. NXT stale/degraded는 기존 정보성 age로 남기고 admission=true/failures={}를 구분했다. J5/U21/C·실체결/수집완전성·Candle stage1/UI 인수로 승격하지 않았다. active override와 현재2dd matching 원복 자료는 아래 런북 경로를 보존한다. 정본 `.sol-logs/P8-WTS-NXT-RELEASE-C4/report.md`, Root 인수 `.git/agent-ops/recovery-20261015/wts-c4-final-operating-audit.json`. push/실주문/preview 없음.
+
 ## 2026-10-15 Codx — WTS nft 선언 순서 호환·host timer 인수
 
 - **수리·독립검수**: nft1.1.6의 table/chain/set/rule 출력을 table/set/chain/rule로만 그룹화했다. Sol c4dccdf8의 script4줄·최소3회귀는 Astra `passed_source_scope`(key19c593cd…)이며, 기대 SHA·rule 상대순서·정책·실패 처리는 불변이다. Jev R1/R2 미확인 원결과는 보존하고 Astra가 전체 원문·실제 함수/검사로 대조했다.

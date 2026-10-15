@@ -52,6 +52,13 @@ public root는 WTS `/app/data/shared/wts-official`, `calendar-raw`, `generations
 
 서명: Codx.
 
+### 2026-10-15 c4 운영 인수·보존
+
+- Root 최종 인수 제품 revision은 `c4dccdf83ed34c523305ccc3e706ba5e7ea06d30`(API/core/feed)이며 main merge `dd41ea9669359d865ea99dc1c4467bd8cb621fd8`는 문서 보존을 포함한 별도 통합 기록이다. 전량 HEAD-revision verify와 혼동하지 않는다.
+- **활성 image-only override**: `/home/better0101/projects/mytradingdesk/.worktrees/p8-u25-integ/.sol-logs/P8-WTS-NXT-RELEASE-C4/retry2/images/operating-three-image-override.json`. 실제 Compose가 참조하므로 해당 worktree/산출 디렉터리를 임의 삭제·정리하지 않는다.
+- **현재2dd matching 원복**: 같은 `retry2/backup-current2dd/`의 image tar·public tar·`matching-public-backup.json`·`rollback-images.json`, 실행안 `retry2/commands/rollback-exact-three.sh`를 함께 보존한다. 첫 실패 창/base backup도 증거로 남기며 옛 pre2dd backup을 현재 원복으로 대체하지 않는다. 신규 raw/gen/history를 삭제하지 않는다.
+- 정본 보고/보존 목록은 `.sol-logs/P8-WTS-NXT-RELEASE-C4/report.md`와 `preservation-paths.json`, Root 최종 인수는 `.git/agent-ops/recovery-20261015/wts-c4-final-operating-audit.json`이다. 원 full exit1·승인 교정/재사용과 실제 운영 인수를 분리한 기록을 유지하며 문서-only HEAD 상승을 서비스 재기동 사유로 삼지 않는다.
+
 ## NXT 달력 게이트
 
 현재 실행 중인 reader의 새 응답을 파일로 수집한다. 아래 주소는 기존 호스트 기록이므로 현재 포트 매핑도 대조한다.
