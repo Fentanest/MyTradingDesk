@@ -248,6 +248,10 @@ normalized_static_policy() {
       elif .chain then {chain:(.chain|del(.handle))}
       elif .rule then {rule:(.rule|del(.handle)|.expr |= map(select(has("counter")|not)))}
       else empty end]
+    | map(select(has("table")))
+      + map(select(has("set")))
+      + map(select(has("chain")))
+      + map(select(has("rule")))
   '
 }
 
