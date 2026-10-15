@@ -4,6 +4,10 @@ use super::*;
 pub use crate::wts_calendar::types::{CalendarProof, CalendarState, MarketCalendarEntry};
 use crate::wts_calendar::validate_boundary;
 
+pub(super) fn nxt_launch_date() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2025, 3, 4).unwrap()
+}
+
 /// Inject a deterministic authority for backtests; never infer open weekdays.
 pub trait Calendar {
     fn entry(&self, market: &str, venue: &str, date: NaiveDate) -> Result<MarketCalendarEntry>;
@@ -87,7 +91,7 @@ impl<C: Calendar> ExpectationEngine<C> {
         let venues: &[&str] = match session {
             MarketSession::J => &["krx"],
             MarketSession::Nx => &["nxt"],
-            MarketSession::Un if date < NaiveDate::from_ymd_opt(2025, 3, 4).unwrap() => &["krx"],
+            MarketSession::Un if date < nxt_launch_date() => &["krx"],
             MarketSession::Un => &["krx", "nxt"],
             _ => &["regular"],
         };

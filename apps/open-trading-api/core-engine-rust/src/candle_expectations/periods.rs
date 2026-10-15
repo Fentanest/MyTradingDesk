@@ -137,7 +137,19 @@ impl<C: Calendar> ExpectationEngine<C> {
             let mut unverified_count = 0usize;
             let mut first_unverified = None;
             let mut all_closed = true;
-            let mut date = start;
+            // Only the launch-straddling NX period starts observation at launch.
+            // Keep its calendar bounds/label and last-trading-date physical key;
+            // prelaunch D/whole periods still require their original authority.
+            let launch = calendar::nxt_launch_date();
+            let mut date = if session == MarketSession::Nx
+                && timeframe != Timeframe::D
+                && start < launch
+                && launch <= end
+            {
+                launch
+            } else {
+                start
+            };
             while date <= end {
                 match self.day(session, date, false) {
                     Ok(day) => {
