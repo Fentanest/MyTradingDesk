@@ -28,7 +28,7 @@ bash scripts/deploy-compose.sh --verify
 
 `--build-only`는 **배포 승인 뒤 기본 실행 전에 반드시 먼저 실행해 exit 0 을 확인하는 빌드 게이트**다(2026-09-26 C-6 결정). 최종 소스 검사(`validate-all --full`)는 이미지를 빌드하지 않으므로 그 통과가 이미지 빌드를 보증하지 않는다. 검수한 이미지와 최종 실행 이미지의 일치는 확인한다.
 기본 실행은 coordinator를 먼저 교체하고 firewall identity가 healthy인 뒤 나머지를 교체한다. 이 순서를 손으로 나열한 `up -d --no-deps`로 대체하지 않는다. 앞 단계가 실패하면 로그를 보존하고 복구·재개할 단계와 이미 바뀐 상태를 확인한다. 전체 절차를 무조건 반복하지 않는다.
-WTS default bridge 이름을 `mtd-wts-ls`로 고정했으므로 다음 WTS 배포에서는 default 네트워크 재생성이 필요하다.
+WTS default bridge 이름은 `mtd-wts-ls`다. 배포 전 실제 default 네트워크의 bridge 옵션을 대조한다. 2026-10-16 K4 조회에서는 이미 일치했으므로 네트워크 재생성을 요구하지 않는다.
 
 현재 `--verify`는 전체 source 이미지·실행 컨테이너의 revision이 실행 디렉터리 HEAD와 같은지 확인한다. NXT 게이트·전체 readiness·운영 설정 무오염까지 증명하지 않는다. 부분 배포에는 그대로 적합하지 않을 수 있다. 승인된 부분 배포를 전량 배포로 조용히 넓히지 말고, 고정 지시서에 서비스별 이미지 식별·실행 revision·설정·readiness·NXT 검사로 된 대체 기준을 적는다. 전체 `--verify` 실패는 실패 그대로 기록한다.
 
@@ -58,6 +58,16 @@ public root는 WTS `/app/data/shared/wts-official`, `calendar-raw`, `generations
 - **활성 image-only override**: `/home/better0101/projects/mytradingdesk/.worktrees/p8-u25-integ/.sol-logs/P8-WTS-NXT-RELEASE-C4/retry2/images/operating-three-image-override.json`. 실제 Compose가 참조하므로 해당 worktree/산출 디렉터리를 임의 삭제·정리하지 않는다.
 - **현재2dd matching 원복**: 같은 `retry2/backup-current2dd/`의 image tar·public tar·`matching-public-backup.json`·`rollback-images.json`, 실행안 `retry2/commands/rollback-exact-three.sh`를 함께 보존한다. 첫 실패 창/base backup도 증거로 남기며 옛 pre2dd backup을 현재 원복으로 대체하지 않는다. 신규 raw/gen/history를 삭제하지 않는다.
 - 정본 보고/보존 목록은 `.sol-logs/P8-WTS-NXT-RELEASE-C4/report.md`와 `preservation-paths.json`, Root 최종 인수는 `.git/agent-ops/recovery-20261015/wts-c4-final-operating-audit.json`이다. 원 full exit1·승인 교정/재사용과 실제 운영 인수를 분리한 기록을 유지하며 문서-only HEAD 상승을 서비스 재기동 사유로 삼지 않는다.
+
+### 2026-10-16 K4 — override 없는 정상 출고로 전환할 때
+
+읽기 전용 대조 결과, 위 override는 API/core/feed의 `image` 세 항목만 바꾼다. 운영 11개 컨테이너의 환경변수·마운트·포트·명령·healthcheck·restart 설정은 main Compose와 일치했다. 이 override에서 정본으로 옮길 추가 환경 설정은 없다. 근거는 작업 worktree의 `.sol-logs/P8-K4W-COMPOSE/report.md`와 `comparison.json`이다.
+
+다음 **승인된 전체 출고**는 실제 main 프로젝트 루트와 기존 운영 입력에서 위 정본 실행 경로를 사용한다. `--namespace`·`--tag`·`--dev` 없이 실행하면 출고 스크립트는 `docker-compose.yml`만 사용하고, source 이미지 9개를 해당 HEAD로 빌드한 뒤 coordinator 준비→전체 서비스 교체→revision 검증을 수행한다. 운영 c4와 기준 main `9da8e2ee`의 제품 소스는 같지만, 재빌드 이미지 ID·revision·컨테이너 ID/시작 시각까지 같다는 뜻은 아니다. 다른 source 서비스 6개도 기존 b70 revision에서 출고 HEAD로 바뀌므로 세 서비스만의 교체로 취급하지 않는다.
+
+2026-10-16 대조 시 API/core/feed의 기본 `latest`는 모두 **b70** 이미지를 가리켰다. 빌드를 생략한 `docker compose up`으로 override만 제거하면 c4에서 구버전으로 돌아간다. `--check` 통과는 구성 해석만 증명하며, 빌드·운영 인수를 대신하지 않는다. 정상 출고 후 해당 컨테이너의 `config_files`가 정본 한 파일인지와 새 이미지·기존 실행 설정을 확인하기 전까지 활성 override/worktree와 matching 원복 자료를 보존한다. 이 조사에서는 빌드·재배포·정리를 수행하지 않았다.
+
+서명: Codx.
 
 ## NXT 달력 게이트
 
