@@ -93,6 +93,7 @@ func main() {
 	deps.InvestorKIS.Start()
 	deps.MarketCalendar = handlers.NewMarketCalendarService(deps)
 	wtsCalendar := handlers.NewWTSCalendar(deps.DataRoot)
+	deps.WTSCalendar = wtsCalendar
 	wtsCalendar.Start(deps)
 	deps.OrderAuthority = &handlers.OrderAuthority{Calendar: wtsCalendar, Membership: &handlers.NxtOrderMembership{}}
 	deps.OrderAuthority.Membership.Start(deps)

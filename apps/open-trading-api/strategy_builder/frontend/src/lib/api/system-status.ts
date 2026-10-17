@@ -36,6 +36,7 @@ export type OperatorScope = {
 };
 
 export type SystemStatus = {
+  official_calendar?: OfficialCalendarStatus;
   gateway?: {
     retired_routes?: {
       mode: "register" | "observe";
@@ -133,6 +134,37 @@ export type OperatorResult = {
   credential_id?: string;
   checked_at?: string;
 };
+
+export type OfficialCalendarStatus = {
+  running: boolean;
+  status?: string;
+  last_attempt?: string | null;
+  last_success?: string | null;
+  sources?: Record<string, {
+    state: string;
+    venue?: string;
+    last_attempt?: string | null;
+    last_success?: string | null;
+    error?: string;
+  }>;
+};
+
+export type OfficialCalendarResult = OperatorResult & {
+  official_calendar: OfficialCalendarStatus;
+};
+
+export async function collectOfficialCalendarNow(token: string, key: string): Promise<OfficialCalendarResult> {
+  const issued = await issueOperatorChallenge(token, {
+    operation_class: "official_calendar_collect",
+    scope: { request_id: "official-calendar" },
+    idempotency_key: key,
+  });
+  return apiPost<OfficialCalendarResult>(
+    "/api/system/ops/official-calendar/collect",
+    { idempotency_key: key, challenge_id: issued.challenge_id },
+    operatorOptions(token),
+  );
+}
 
 type OperatorErrorDTO = {
   code?: string;

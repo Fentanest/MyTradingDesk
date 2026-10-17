@@ -43,6 +43,56 @@ func RegisterSystemOps(g fiber.Router, d *Deps) {
 	RegisterN18Supervised(g, d)
 	g.Post("/challenges", issueOperatorChallenge(d))
 	g.Post("/credentials/:credential_id/validate", validateCredentialManually(d))
+	g.Post("/official-calendar/collect", collectOfficialCalendarManually(d))
+}
+
+func collectOfficialCalendarManually(d *Deps) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		if d == nil || d.WTSCalendar == nil || d.WTSCalendar.collector == nil {
+			return operatorError(c, fiber.StatusServiceUnavailable, "calendar_collector_unavailable", "availability", "calendar collector is unavailable", true)
+		}
+		var body operatorActionBody
+		if err := c.BodyParser(&body); err != nil {
+			return operatorError(c, fiber.StatusBadRequest, "invalid_collection_request", "validation", "collection request is invalid", false)
+		}
+		binding := OperatorBinding{
+			OperationClass: "official_calendar_collect",
+			Scope:          OperatorScope{RequestID: "official-calendar"},
+			IdempotencyKey: body.IdempotencyKey,
+		}
+		requestID, replay, ok := authorizeOperatorOperation(c, d, binding, body.ChallengeID)
+		if !ok {
+			return nil
+		}
+		resultClass := "success"
+		if replay != nil {
+			if replay.Phase != "result" {
+				return writeOperatorReplay(c, replay)
+			}
+			requestID, resultClass = replay.RequestID, replay.ResultClass
+		} else {
+			ran, err := d.WTSCalendar.collectOnce(time.Now())
+			switch {
+			case !ran:
+				resultClass = "in_progress"
+			case err != nil:
+				resultClass = "collection_failure"
+			default:
+				for _, source := range oo(d.WTSCalendar.collectionStatus()["sources"]) {
+					if oo(source)["state"] != "verified" {
+						resultClass = "partial_failure"
+					}
+				}
+			}
+			if err := d.Operator.RecordLedgerResult(operatorPrincipalFrom(c), binding, body.ChallengeID, requestID, resultClass); err != nil {
+				return operatorErrorWithRequest(c, fiber.StatusServiceUnavailable, "ledger_result_failed", "storage", "collection result could not be durably recorded", true, requestID)
+			}
+		}
+		return c.JSON(fiber.Map{
+			"request_id": requestID, "result_class": resultClass, "deduplicated": replay != nil,
+			"official_calendar": d.WTSCalendar.collectionStatus(),
+		})
+	}
 }
 
 func issueOperatorChallenge(d *Deps) fiber.Handler {

@@ -22,11 +22,13 @@ import {
   issueOperatorChallenge,
   manualCredentialTarget,
   validateCredentialNow,
+  collectOfficialCalendarNow,
   type SystemCredential,
   type SystemStatus,
 } from "@/lib/api/system-status";
 
 import { RealtimeKeyPanel } from "./RealtimeKeyPanel";
+import { OfficialCalendarPanel } from "./OfficialCalendarPanel";
 
 const messageOf = formatOperatorError;
 
@@ -49,6 +51,8 @@ export function SystemStatusPanel() {
   const [operatorToken, setOperatorToken] = useState("");
   const [operatorNotice, setOperatorNotice] = useState("");
   const [validating, setValidating] = useState("");
+  const [collectingCalendar, setCollectingCalendar] = useState(false);
+  const [calendarNotice, setCalendarNotice] = useState("");
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -97,6 +101,22 @@ export function SystemStatusPanel() {
     }
   }
 
+  async function collectCalendar() {
+    if (!operatorToken || collectingCalendar) return;
+    setCollectingCalendar(true);
+    setCalendarNotice("");
+    try {
+      const key = `calendar-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const result = await collectOfficialCalendarNow(operatorToken, key);
+      setStatus((previous) => previous ? { ...previous, official_calendar: result.official_calendar } : previous);
+      setCalendarNotice(result.result_class === "in_progress" ? "이미 수집 진행 중입니다." : result.result_class === "success" ? "공식 달력 수집을 완료했습니다." : "수집에 실패한 항목이 있습니다. 출처별 결과를 확인해 주세요.");
+    } catch (cause) {
+      setCalendarNotice(messageOf(cause));
+    } finally {
+      setCollectingCalendar(false);
+    }
+  }
+
   const feed = status?.market_feed;
   const cycles = status?.watch_bot_cycles;
   const cycleSeconds = (us: number | null | undefined) => us == null ? "—" : `${(us / 1_000_000).toFixed(3)}초`;
@@ -133,6 +153,7 @@ export function SystemStatusPanel() {
         </section>
 
         <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 도구 · 수집 및 인증 상세</summary>
+        <OfficialCalendarPanel status={status?.official_calendar} busy={collectingCalendar} authorized={!!operatorToken} notice={calendarNotice} onCollect={() => void collectCalendar()} />
         <section className="ds-card" style={{ padding: 16, marginTop: 14 }} aria-label="실데이터 소스">
           <h2 style={{ marginTop: 0 }}>실데이터 소스</h2>
           <p className="ds-muted">데스크의 실데이터 펼침과 함께 확인하는 TradingAgents 수집 정본입니다. 실패 시 빠지는 보고서 영역을 표시합니다.</p>
