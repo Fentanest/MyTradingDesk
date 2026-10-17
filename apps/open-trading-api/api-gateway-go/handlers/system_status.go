@@ -169,6 +169,9 @@ func collectSystemStatus(d *Deps, configLoaded bool, now time.Time) map[string]a
 		retired := d.RetiredRoutes.Status()
 		status["gateway"] = gatewaySystemStatus{RetiredRoutes: &retired}
 	}
+	if d.WTSCalendar != nil {
+		status["official_calendar"] = d.WTSCalendar.collectionStatus()
+	}
 	return status
 }
 

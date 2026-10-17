@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -71,6 +73,9 @@ type wtsOfficialTable struct {
 // WTSCalendar implements the existing input seam. Orders and the feed endpoint
 // keep their projection/guard code; neither reads the old market-ledger file.
 type WTSCalendar struct {
+	collecting        atomic.Bool
+	collector         *MarketCalendarService
+	officialFetch     wtsOfficialFetch // nil uses the existing public transport
 	root              string
 	mu                sync.Mutex
 	info              os.FileInfo
@@ -269,25 +274,13 @@ func validateWTSDay(c slotContract, row wtsDay) error {
 // Reuse the existing single-send KIS and Finnhub collectors in a WTS-owned
 // input directory. Never load the candle ledger or call US candle providers.
 func (s *WTSCalendar) Start(deps *Deps) {
-	collector := NewMarketCalendarService(deps)
-	collector.root = filepath.Join(s.root, "shared/wts-calendar-inputs")
+	s.collector = NewMarketCalendarService(deps)
+	s.collector.root = filepath.Join(s.root, "shared/wts-calendar-inputs")
 	go func() {
 		collect := func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
-			now := time.Now()
-			// Preserve the US collection opportunity even if the larger public
-			// KR refresh consumes the remaining bounded collection deadline.
-			_ = collector.collectFinnhubHoliday(ctx, now)
-			transport, err := wtsOfficialTransportNew()
-			if err == nil {
-				_, err = wtsOfficialRefresh(ctx, s.root, transport.Fetch, now)
-			}
+			_, err := s.collectOnce(time.Now())
 			if err != nil {
-				log.Printf("WTS official refresh unavailable: %v", err)
-			}
-			if err := s.publish(collector, now); err != nil {
-				log.Printf("WTS calendar publish failed: %v", err)
+				log.Printf("WTS calendar collection/publish failed: %v", err)
 			}
 		}
 		collect()
@@ -297,6 +290,44 @@ func (s *WTSCalendar) Start(deps *Deps) {
 			collect()
 		}
 	}()
+}
+
+// Startup, the 30-minute ticker and the operator button share this single run.
+// A concurrent request never queues another refresh or publisher write.
+func (s *WTSCalendar) collectOnce(now time.Time) (bool, error) {
+	if !s.collecting.CompareAndSwap(false, true) {
+		return false, nil
+	}
+	defer s.collecting.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	// Preserve the existing US opportunity and its independent failure handling.
+	_ = s.collector.collectFinnhubHoliday(ctx, now)
+	fetch := s.officialFetch
+	var refreshErr error
+	if fetch == nil {
+		var transport *wtsOfficialTransport
+		transport, refreshErr = wtsOfficialTransportNew()
+		if refreshErr == nil {
+			fetch = transport.Fetch
+		}
+	}
+	if refreshErr == nil {
+		_, refreshErr = wtsOfficialRefresh(ctx, s.root, fetch, now)
+	}
+	// As before, publish preserved evidence even if refresh failed.
+	return true, errors.Join(refreshErr, s.publish(s.collector, now))
+}
+
+// Diagnostic status only; this does not participate in calendar admission.
+func (s *WTSCalendar) collectionStatus() officialObject {
+	status := officialObject{}
+	raw, err := os.ReadFile(filepath.Join(s.root, "shared/wts-official/official-calendar-status.json"))
+	if err != nil || json.Unmarshal(raw, &status) != nil || status == nil {
+		status = officialObject{"status": "unavailable", "sources": officialObject{}}
+	}
+	status["running"] = s.collecting.Load()
+	return status
 }
 func (s *WTSCalendar) publish(collector *MarketCalendarService, now time.Time) error {
 	var official wtsOfficialTable

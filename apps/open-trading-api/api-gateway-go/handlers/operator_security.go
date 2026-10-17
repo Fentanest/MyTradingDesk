@@ -128,7 +128,7 @@ func (b OperatorBinding) normalized() (OperatorBinding, error) {
 
 func validOperatorOperationClass(value string) bool {
 	switch value {
-	case "n18_supervised_order", "credential_validation", "portfolio_snapshot_capture", "pricing_settings_update":
+	case "n18_supervised_order", "credential_validation", "portfolio_snapshot_capture", "pricing_settings_update", "official_calendar_collect":
 		return true
 	default:
 		return false

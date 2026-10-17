@@ -64,6 +64,7 @@ type Deps struct {
 	// MarketCalendar owns durable provider evidence and is the only calendar
 	// boundary read by product freshness checks.
 	MarketCalendar *MarketCalendarService
+	WTSCalendar    *WTSCalendar // shared publisher and operator collection control
 	OrderAuthority *OrderAuthority
 	// FillStream 은 내부 체결통보 SSE(/internal/fills/stream)의 공유 비밀·주입점.
 	// FillBus 가 nil 이면 MarketData 를 쓴다(테스트는 가짜를 넣는다).
