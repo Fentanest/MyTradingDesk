@@ -122,3 +122,53 @@ func TestAstraF1USFeedParity(t *testing.T) {
 		t.Fatalf("broken replacement must not return stale after: %+v", got)
 	}
 }
+
+// Consume the exact schema-2 gateway archive, not an HTTP projection fixture.
+func TestW1GatewayGenerationFeed(t *testing.T) {
+	root := os.Getenv("W1_EXPORT_ROOT")
+	if root == "" {
+		t.Skip("requires the exact gateway W1 export; selected explicitly in B7 receipts")
+	}
+	t.Setenv("IMAGE_REVISION", "b7-feed-reader-b")
+	original := usCalendar
+	t.Cleanup(func() { usCalendar = original })
+	usCalendar = handlers.NewWTSCalendar(root)
+	for _, v := range []struct{ date, clock, want string }{
+		{"20261015", "100000", "regular"},
+		{"20261127", "140000", "after"},
+	} {
+		entry, err := usCalendar.MarketLiveEntry("us", "regular", v.date)
+		if err != nil || entry.Date != v.date {
+			t.Fatalf("US date: %v %+v", err, entry)
+		}
+		if got := usSessionFromFrame(map[string]any{"ovsdate": v.date, "trdtm": v.clock}); got.Code != v.want {
+			t.Fatalf("%s %s: got %+v want %s", v.date, v.clock, got, v.want)
+		}
+	}
+	for _, v := range []struct{ at, krxState, nxtPhase string }{
+		{"2026-10-15T15:31:00+09:00", "KnownOpen", "after"},
+		{"2026-01-02T10:01:00+09:00", "Unknown", "main"},
+	} {
+		at, err := time.Parse(time.RFC3339, v.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := handlers.ProjectMarketSession(usCalendar, "kr", at)
+		if p.Venues["krx"].State != v.krxState || p.Venues["nxt"].Phase != v.nxtPhase {
+			t.Fatalf("KR direct archive: %+v", p)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "shared/wts-official/official-calendar.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var provenance struct {
+		ProducerRevision string `json:"producer_revision"`
+	}
+	if err := json.Unmarshal(raw, &provenance); err != nil || provenance.ProducerRevision != "b7-producer-a" {
+		t.Fatalf("producer provenance: %v %+v", err, provenance)
+	}
+	if os.Getenv("IMAGE_REVISION") != "b7-feed-reader-b" {
+		t.Fatal("reader revision overwritten")
+	}
+}

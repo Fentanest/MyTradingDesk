@@ -274,11 +274,8 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
             Path::new(root),
             Some(&doc.official_generation),
         )?;
-        let revision = std::env::var("IMAGE_REVISION").unwrap_or_else(|_| "source-checkout".into());
-        if c.doc["generation_sha256"] != doc.official_generation
-            || c.doc["producer_revision"] != revision
-        {
-            bail!("official generation/revision mismatch")
+        if c.doc["generation_sha256"] != doc.official_generation {
+            bail!("official generation mismatch")
         };
         Some(c)
     } else {

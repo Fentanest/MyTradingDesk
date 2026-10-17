@@ -42,13 +42,22 @@ WTS default bridge 이름은 `mtd-wts-ls`다. 배포 전 실제 default 네트�
 
 WTS 최종 소스 작업의 원 full exit1·승인 재사용/대체 검사·N17 이후 잔여 원문 실행은 `.sol-logs/P8-WTS-FINAL-GATE/`의 고정 입력·실제 종료 영수증으로 구분한다. 이 정리는 build/운영 실행 승인이 아니다. 기존 전체 source-build 9 images/10 services의 build-only 게이트는 다음 Root 지시로 실행한다.
 
-공식 국장 일정은 거래소·법령 등 공개 자료의 전용 transport이며 broker/LLM 키를 달력 권위로 사용하지 않는다. 정상 일정·신선도·coverage·raw/generation/revision 검증을 통과한 경우만 schedule로 인수한다. US/명시 세션·주문/fill·가격/봉 결손·J5/U21·실계좌 보호는 유지한다. 실제 주문/정정/취소/preview로 시험하지 않는다.
+공식 국장 일정은 거래소·법령 등 공개 자료의 전용 transport이며 broker/LLM 키를 달력 권위로 사용하지 않는다. 정상 일정·신선도·coverage·raw/generation/계약·native replay 검증을 통과한 경우만 schedule로 인수한다. US/명시 세션·주문/fill·가격/봉 결손·J5/U21·실계좌 보호는 유지한다. 실제 주문/정정/취소/preview로 시험하지 않는다.
 
-배포 소스의 api-gateway/core-engine/ls-market-feed **세 서비스가 동일 최종 revision**이어야 한다. label·IMAGE_REVISION·내장 buildRevision·schema/catalog/source-manifest SHA 및 실제 packaged raw/generation 판독을 확인한다. F3의 고정 probe image/harness 통과를 최종 3이미지와 운영 entrypoint 통과로 승계하지 않는다. API/core 두 개만 전환하면 old feed의 schema1 소비와 새 schema2 publisher가 충돌하므로 허용하지 않는다.
+정상 전체 출고의 api-gateway/core-engine/ls-market-feed는 **동일 최종 revision**을 사용한다. B7부터 달력 호환성은 앱 revision 동등성이 아니라 기존 schema·계약 hash·catalog/manifest·raw hash·annual 재추출·entry/coverage 재생성·단일 generation 대조로 판정한다. `producer_revision`은 해시에 포함된 출처로 보존하며 reader의 IMAGE_REVISION이나 배포 label을 덮어쓰지 않는다. label·IMAGE_REVISION·내장 buildRevision·schema/catalog/source-manifest SHA 및 실제 packaged raw/generation 판독을 확인한다. F3의 고정 probe image/harness 통과를 최종 3이미지와 운영 entrypoint 통과로 승계하지 않는다. API/core 두 개만 전환하면 old feed의 schema1 소비와 새 schema2 publisher가 충돌하므로 허용하지 않는다.
 
 public root는 WTS `/app/data/shared/wts-official`, `calendar-raw`, `generations`다. producer는 해당 세 public dir만 0755, public raw/generation/pointer 파일은 0644로 발행하고 feed UID65532는 기존 shared readonly mount로 읽는다. shared 부모는 이미 traverse 가능한 mount 계약이어야 하며 private/secrets/shared 전체 chmod나 candle raw 교차 mount를 추가하지 않는다. 실제 main project root `/home/better0101/projects/mytradingdesk`, project `mytradingdesk`, 운영 env `/home/better0101/projects/mytradingdesk/.env`를 사용하고 시험 worktree의 상대 data/env로 대체하지 않는다. 이 단계에서 운영 env 내용은 열람하지 않는다.
 
-다음 승인 창에서 기존 세 이미지 ID와 matching `wts-calendar.json`·기존 official generation/raw/pointer를 함께 보존한다. feed 정지 전 마지막 관측 시각/구독 및 fill 상태를 보존하고 3서비스 전환의 관찰 공백을 기록한다. 기동 뒤 같은 generation/revision·readonly archive 판독, 첫/다음30분 last_attempt/last_success/as_of, US 동일 날짜/venue, 구독/heartbeat·fill/SSE 복구와 기존 보호 상태를 확인한다. J5/U21과 미확정 관측은 승격하지 않는다. 문제가 생기면 publisher를 멈춘 창에서 **이전 세 이미지+matching projection/generation/raw**를 함께 되돌린다. 신규 raw는 삭제하지 않고 보존한다. 정본 coordinator 준비 순서를 유지하며 부분 적용은 Root가 범위/순서·대체 게이트를 고정한 뒤에만 실행한다. 실제 명령·옛 이미지 식별·미실행 항목은 해당 artifact 출고 준비안에 둔다.
+다음 승인 창에서 기존 세 이미지 ID와 matching `wts-calendar.json`·기존 official generation/raw/pointer를 함께 보존한다. feed 정지 전 마지막 관측 시각/구독 및 fill 상태를 보존하고 3서비스 전환의 관찰 공백을 기록한다. 기동 뒤 서비스별 실제 revision·같은 generation/계약·readonly archive 판독, 첫/다음30분 last_attempt/last_success/as_of, US 동일 날짜/venue, 구독/heartbeat·fill/SSE 복구와 기존 보호 상태를 확인한다. J5/U21과 미확정 관측은 승격하지 않는다. 문제가 생기면 publisher를 멈춘 창에서 **이전 세 이미지+matching projection/generation/raw**를 함께 되돌린다. 신규 raw는 삭제하지 않고 보존한다. 정본 coordinator 준비 순서를 유지하며 부분 적용은 Root가 범위/순서·대체 게이트를 고정한 뒤에만 실행한다. 실제 명령·옛 이미지 식별·미실행 항목은 해당 artifact 출고 준비안에 둔다.
+
+### B7 첫 이행·원복의 격리 출고 검사 (실행은 별도 승인 창)
+
+1. 구 G/R/F 이미지·바이너리 식별과 matching projection·official pointer/generation/raw를 보존한다. 읽기 전용 입력 사본·별도 데이터 경로에서 KR ordinary/special과 US 날짜/세션 기준값을 기록한다.
+2. 기존 producer 자료를 새 core/feed reader로 직접 읽은 뒤 API producer를 전환한다. 실제 schema/catalog/의미 변경은 별도 호환 출고이며 이 순서만으로 허용하지 않는다. 구 reader에 새 producer 자료를 남기는 창은 허용하지 않는다.
+3. 원복 실패 표본은 신 producer 자료를 구 G/R/F reader가 거부하는지 격리 환경에서 확인한다. 성공 표본은 보존한 구 이미지와 matching projection·pointer/generation/raw를 함께 복원하고 **실제 구 G/R/F reader 세 종류**로 읽는다. 각 reader의 IMAGE_REVISION=producer_revision, hash/native replay 통과, KR ordinary/special과 US 날짜/세션 기준값 일치를 기록한다.
+4. 이미지·파일 복원만으로 성공을 판정하지 않는다. 신규 raw/generation은 삭제하지 않는다. 운영 원복은 publisher를 멈춘 승인 창에서 기존 절차로 수행한다. 정상 전체 출고/부분 출고의 권한과 대체 게이트는 위 규칙 및 K4절을 유지한다.
+
+B7 구현 국소 시험은 이 구 reader 격리 원복 검사를 대신하지 않는다. 출고 담당이 실제 바이너리 식별·명령·선택 건수·exit·로그를 회수하기 전까지 이 항목은 미실행이다. — Codx
 
 서명: Codx.
 

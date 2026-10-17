@@ -1276,6 +1276,25 @@ mod w1_consumers {
             doc["official_generation"].as_str(),
         )
         .unwrap();
+        assert_eq!(c.doc["producer_revision"], "b7-producer-a");
+        assert_ne!(
+            c.doc["producer_revision"],
+            std::env::var("IMAGE_REVISION").expect("explicit reader revision required")
+        );
+        for (at, date, phase) in [
+            ("2026-10-15T10:00:00-04:00", "2026-10-15", "regular"),
+            ("2026-11-27T14:00:00-05:00", "2026-11-27", "after"),
+        ] {
+            let context = crate::us_session_authority::desk_context(
+                &root,
+                "NAS",
+                DateTime::parse_from_rfc3339(at).unwrap().timestamp(),
+                &[date.to_string()],
+            )
+            .unwrap();
+            assert_eq!(context.authority.trading_date.as_deref(), Some(date));
+            assert_eq!(context.authority.active_session.as_deref(), Some(phase));
+        }
         let hash = text(&c.doc["sources"]["krx-annual-2026"]["raw_sha256"]);
         let path = Path::new(&root).join(format!("shared/wts-official/calendar-raw/{hash}.json"));
         let original = std::fs::read(&path).unwrap();

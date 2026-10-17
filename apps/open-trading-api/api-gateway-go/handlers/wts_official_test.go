@@ -12,6 +12,7 @@ import (
 )
 
 func TestW1PublisherConsumers(t *testing.T) {
+	t.Setenv("IMAGE_REVISION", "b7-producer-a")
 	root := t.TempDir()
 	now := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
 	reader := NewWTSCalendar(root)
@@ -24,6 +25,9 @@ func TestW1PublisherConsumers(t *testing.T) {
 	if doc.SchemaVersion != 2 || doc.OfficialGeneration == "" {
 		t.Fatal("schema/generation")
 	}
+	// B7: one valid producer A / reader B artifact exercises all consumers below.
+	// Revision is provenance; native contract/replay checks still decide admission.
+	t.Setenv("IMAGE_REVISION", "b7-reader-b")
 	for _, keys := range [][2]string{{"", ""}, {"fixture-ls", ""}, {"", "fixture-kis"}, {"fixture-ls", "fixture-kis"}} {
 		t.Setenv("LS_APP_KEY", keys[0])
 		t.Setenv("KIS_APP_KEY", keys[1])
@@ -85,6 +89,16 @@ func TestW1PublisherConsumers(t *testing.T) {
 			t.Fatal("US changed", r.Entry.Date)
 		}
 	}
+	for _, v := range []struct{ at, date, phase string }{
+		{"2026-10-15T10:00:00-04:00", "20261015", "regular"},
+		{"2026-11-27T14:00:00-05:00", "20261127", "after"},
+	} {
+		at, _ := time.Parse(time.RFC3339, v.at)
+		p := ProjectMarketSession(reader, "us", at)
+		if p.MarketTradingDate != v.date || p.Venues["regular"].Phase != v.phase {
+			t.Fatalf("US session: %+v", p)
+		}
+	}
 	var decoded marketCalendarLedgerEntry
 	evidence, _ := reader.MarketLiveEntry("kr", "krx", "20261015")
 	_ = json.Unmarshal(oj(evidence), &decoded)
@@ -135,13 +149,39 @@ func TestW1PublisherConsumers(t *testing.T) {
 	if _, e := reader.MarketLiveEntry("kr", "krx", "20261015"); e != nil {
 		t.Fatal("raw recovery", e)
 	}
-	t.Setenv("IMAGE_REVISION", "different")
-	if _, e := NewWTSCalendar(root).sessionSnapshot(); e == nil {
-		t.Fatal("revision admitted")
+	if _, e := NewWTSCalendar(root).sessionSnapshot(); e != nil {
+		t.Fatal("compatible different revision rejected", e)
+	}
+	if c.doc["producer_revision"] != "b7-producer-a" || os.Getenv("IMAGE_REVISION") != "b7-reader-b" {
+		t.Fatal("producer/reader provenance changed")
+	}
+	if current, e := os.ReadFile(reader.path()); e != nil || !bytes.Equal(raw, current) {
+		t.Fatal("reader rewrote projection", e)
 	}
 	reissued, e := wtsOfficialBootstrap(root)
-	if e != nil || reissued["producer_revision"] != "different" || !oe(reissued["sources"], c.doc["sources"]) {
+	if e != nil || reissued["producer_revision"] != "b7-reader-b" || !oe(reissued["sources"], c.doc["sources"]) {
 		t.Fatal("new producer must replay preserved inputs", e)
+	}
+	// Both generations are valid individually; a projection cannot mix them.
+	for i := range doc.Entries {
+		if officialTagged(doc.Entries[i].Entry) {
+			doc.Entries[i].Entry.Proof.Official.Generation = osText(reissued["generation_sha256"])
+			break
+		}
+	}
+	if e := writeCalendarAtomic(reader.path(), doc); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := NewWTSCalendar(root).sessionSnapshot(); e == nil || e.Error() != "mixed official generation" {
+		t.Fatal("mixed generation must be rejected", e)
+	}
+	_ = json.Unmarshal(raw, &doc)
+	doc.ContractSHA256 = strings.Repeat("0", 64)
+	if e := writeCalendarAtomic(reader.path(), doc); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := NewWTSCalendar(root).sessionSnapshot(); e == nil || e.Error() != "wts_calendar_schema_contract" {
+		t.Fatal("incompatible contract must be rejected", e)
 	}
 }
 func w1FixtureFetch(t *testing.T) (wtsOfficialFetch, officialObject) {
