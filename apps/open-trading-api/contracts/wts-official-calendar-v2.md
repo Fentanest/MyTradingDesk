@@ -14,8 +14,9 @@ pointer is `official-calendar.json`; immutable generations are retained under
 
 Schema 2 adds `official_generation` to the WTS envelope. Its KR entries carry the
 C1 row in `proof.official.entry` and that same generation SHA. Go and Rust verify
-that generation, installed contract/catalog/source hashes, producer revision
-(`IMAGE_REVISION`), annual extraction and each row at the publication clock. They
+that generation, installed contract/catalog/source hashes, annual extraction
+and each row at the publication clock. `producer_revision` remains hashed
+provenance; it need not equal the reader's `IMAGE_REVISION` (B7). They
 then apply the current clock and scoped raw-integrity failures. The private
 admission marker is never serialized. A kind, state or boolean in JSON cannot
 supply that marker. Cached snapshots invalidate when their actual files change.
@@ -45,7 +46,11 @@ change remains unavailable only within its actual scope.
 
 Runtime migration and rollback commands and unexecuted gates are recorded in
 `.sol-logs/P8-OFFICIAL-CALENDAR-W1/migration-runbook.md`. Both readers and the
-producer must use the same approved revision. Schema 1 rollback requires restoring
-the previous WTS projection with its corresponding reader image.
+producer must use compatible contracts and replay semantics. For the first B7
+transition, validate new core/feed readers against the existing producer before
+switching the API producer. Keep actual image labels and revisions unchanged.
+Rollback restores matching old G/R/F images and projection/generation/raw, then
+actually reads them with all three old readers; new-reader success is not rollback
+proof. Schema 1 rollback also requires its corresponding projection and reader.
 
 — Codx

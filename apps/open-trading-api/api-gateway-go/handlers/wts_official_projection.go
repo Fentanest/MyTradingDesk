@@ -55,8 +55,8 @@ func wtsReadOfficialGeneration(root, h string) (*officialCalendar, error) {
 	if e != nil {
 		return nil, e
 	}
-	if c.doc["generation_sha256"] != h || c.doc["producer_revision"] != wtsOfficialRevision() {
-		return nil, fmt.Errorf("official generation/revision mismatch")
+	if c.doc["generation_sha256"] != h {
+		return nil, fmt.Errorf("official generation mismatch")
 	}
 	after, err := os.Stat(path)
 	if err != nil || !sameWTSFile(before, after) {

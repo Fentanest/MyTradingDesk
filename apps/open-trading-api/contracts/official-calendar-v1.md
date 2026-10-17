@@ -40,8 +40,9 @@ in the generation so a consumer never joins files from different generations.
 ## Reader algorithm (Python reference: scripts/official_calendar.py)
 
 1. Stable-read one generation. Check schema, canonical generation hash and all
-   three contract hashes against the consumer's supported files. Deployment
-   revision/cutover binding remains C2's separate mandatory check.
+   three contract hashes against the consumer's supported files. WTS readers
+   retain `producer_revision` as provenance, not an app-revision equality gate
+   (B7). Other C2 deployment/cutover bindings remain separate mandatory checks.
 2. Check every source raw hash, semantic hash, request hash and identity. Static
    source semantics and catalog facts must equal the installed reviewed bundle.
    A KRX annual record must use the official POST, the entry's exact year,
