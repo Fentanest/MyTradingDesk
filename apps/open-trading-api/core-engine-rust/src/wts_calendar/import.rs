@@ -563,6 +563,12 @@ mod tests {
             missing.entry("kr", "nxt", "20261005").unwrap().state,
             CalendarState::Unverified
         );
+        doc.entries[0].status = "malformed".into();
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(super::super::load_at(root.to_str().unwrap(), now).is_err());
+        doc.entries.clear();
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(super::super::load_at(root.to_str().unwrap(), now).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

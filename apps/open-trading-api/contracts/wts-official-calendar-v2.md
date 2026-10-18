@@ -90,7 +90,9 @@ date; special windows replace the defaults. US early-close premarket and after
 remain explicit; unspecified daytime remains unknown. Missing/held/stale scopes
 block admission, except the existing narrow unpublished-US-venue rule. Latest
 freshness may revoke but cannot extend the archived valid scope clock. More than
-48 hours is shown through `official_schedule.stale`; more than seven days is
+48 hours is shown through `official_schedule.stale`; the session/order response
+omits continuously changing `age_seconds` so warning age cannot invalidate an
+unchanged order confirmation (the public query retains age). More than seven days is
 unverified and blocks orders and history admission. File changes (including
 missing-file recovery) and clock thresholds invalidate caches; imported state
 changes also change Rust's snapshot generation.

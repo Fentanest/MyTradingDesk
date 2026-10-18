@@ -164,6 +164,19 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	if (d.SchemaVersion != 1 && d.SchemaVersion != 2) || d.ContractSHA256 != c.hash || len(d.Entries) > maxMarketLedgerEntries {
 		return nil, fmt.Errorf("wts_calendar_schema_contract")
 	}
+	if d.SchemaVersion == 2 && d.OfficialGeneration == "" {
+		imported := false
+		for _, row := range d.Entries {
+			if mcalTagged(row.Entry) {
+				imported = true
+			} else if officialTagged(row.Entry) {
+				return nil, fmt.Errorf("official generation required")
+			}
+		}
+		if !imported {
+			return nil, fmt.Errorf("official generation required")
+		}
+	}
 	result := wtsCalendarSnapshot{}
 	official := map[string]*officialCalendar{}
 	if d.SchemaVersion == 2 && d.OfficialGeneration != "" {
@@ -181,6 +194,11 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	for _, row := range d.Entries {
 		e := row.Entry
 		if mcalTagged(e) {
+			switch row.Status {
+			case "open", "closed", "special_open", "early_close", "unknown":
+			default:
+				return nil, fmt.Errorf("wts_calendar_status")
+			}
 			hasImport = true
 			// Structural damage is still an envelope error; evidence failure is local.
 			// Validate coordinates below after replay. A forged conversion, including

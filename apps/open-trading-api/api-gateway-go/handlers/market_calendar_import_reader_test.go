@@ -88,7 +88,14 @@ func TestMcalReaderAcceptanceAndIsolation(t *testing.T) {
 			t.Fatalf("%+v: %+v", tc, p)
 		}
 	}
-	// One converted row forged, including a rehashed boundary: adjacent valid rows survive.
+	// Diagnostic age must not change order/session revision inside the same phase.
+	at, _ := time.ParseInLocation("20060102 15:04:05", "20261005 10:00:00", kstZone)
+	before := ProjectMarketSession(reader, "kr", at)
+	after := ProjectMarketSession(reader, "kr", at.Add(time.Second))
+	if before.Revision != after.Revision {
+		t.Fatal("diagnostic clock changed order confirmation revision")
+	}
+	// One converted row forged: adjacent valid rows survive.
 	doc.Entries[0].Status = "closed"
 	doc.Entries[0].Entry.State = calendarConfirmedClosed
 	if err := writeCalendarAtomic(reader.path(), doc); err != nil {
@@ -128,6 +135,20 @@ func TestMcalReaderAcceptanceAndIsolation(t *testing.T) {
 	}
 	if _, err := reader.MarketLiveEntry("kr", "nxt", "20261005"); err == nil {
 		t.Fatal("held cached row admitted")
+	}
+	doc.Entries[0].Status = "malformed"
+	if err := writeCalendarAtomic(reader.path(), doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.sessionSnapshot(); err == nil {
+		t.Fatal("malformed status accepted")
+	}
+	doc.Entries = nil
+	if err := writeCalendarAtomic(reader.path(), doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.sessionSnapshot(); err == nil {
+		t.Fatal("legacy schema 2 without generation accepted")
 	}
 }
 func TestMcalReaderLegacyUnchanged(t *testing.T) {

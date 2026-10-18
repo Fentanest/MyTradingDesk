@@ -306,6 +306,16 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
     {
         bail!("wts_calendar_schema_contract");
     }
+    if doc.schema_version == 2
+        && doc.official_generation.is_empty()
+        && (!doc.entries.iter().any(|r| import::tagged(&r.entry))
+            || doc
+                .entries
+                .iter()
+                .any(|r| !import::tagged(&r.entry) && crate::wts_official_native::tagged(&r.entry)))
+    {
+        bail!("official generation required");
+    }
     let official = if doc.schema_version == 2 && !doc.official_generation.is_empty() {
         let c = crate::wts_official_native::OfficialCalendar::load_generation(
             Path::new(root),
@@ -322,6 +332,12 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
     let mut importer = import::Reader::default();
     for mut row in doc.entries {
         if import::tagged(&row.entry) {
+            if !matches!(
+                row.status.as_str(),
+                "open" | "closed" | "special_open" | "early_close" | "unknown"
+            ) {
+                bail!("wts_calendar_status")
+            }
             importer.replay(root, &contract, &mut row, &doc.generated_at, now);
         }
         let mut e = row.entry;

@@ -176,6 +176,9 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 		}
 		if mcalAdmitted(e) {
 			v.OfficialSchedule = mcalHealth(e, now)
+			// Warning age remains in the public query. A continuously changing
+			// diagnostic must not invalidate an unchanged order confirmation.
+			delete(v.OfficialSchedule, "age_seconds")
 		}
 		v.Basis = basis
 		v.ProofID = calendarProjectionDigest(e)
