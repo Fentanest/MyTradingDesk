@@ -125,6 +125,7 @@ type marketCalendarLedger struct {
 }
 
 type marketCalendarProof struct {
+	Import             *mcalEvidence     `json:"import,omitempty"`
 	Official           *officialEvidence `json:"official,omitempty"`
 	ProofID            string            `json:"proof_id"`
 	Kind               string            `json:"kind"`

@@ -114,7 +114,9 @@ impl<C: Calendar> ExpectationEngine<C> {
             {
                 bail!("calendar_coordinate_mismatch");
             }
-            if (!e.state.is_confirmed() && !crate::wts_official_native::admitted(&e))
+            if (crate::wts_calendar::import::tagged(&e)
+                && !e.proof.import.as_ref().is_some_and(|p| p.admitted))
+                || (!e.state.is_confirmed() && !crate::wts_official_native::admitted(&e))
                 || e.proof.proof_id.is_empty()
             {
                 bail!(if session == MarketSession::Un {
@@ -130,6 +132,7 @@ impl<C: Calendar> ExpectationEngine<C> {
                 && e.boundary_overrides.is_none()
                 && *venue != "nxt"
                 && !crate::wts_official_native::admitted(&e)
+                && !crate::wts_calendar::import::ordinary(&e)
                 && !crate::wts_calendar::ordinary_kr_schedule(&e)
                 && !crate::wts_calendar::historical_ordinary_schedule(&e)
             {
