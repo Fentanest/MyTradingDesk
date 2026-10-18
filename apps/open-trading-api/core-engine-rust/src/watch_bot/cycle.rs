@@ -1467,7 +1467,7 @@ mod tests {
                     .unavailable_workspaces
                     .contains_key(&key));
             }
-            "changed" | "corrupt" => {
+            "changed" | "corrupt" | "replay-save" => {
                 manager
                     .inner
                     .lock()
@@ -1493,8 +1493,49 @@ mod tests {
             }
             _ => unreachable!(),
         }
+        // Release the blocking worker even if an assertion fails.
+        struct ReplayGate(Arc<super::super::persistence::WorkspaceFsyncTestControl>);
+        impl Drop for ReplayGate {
+            fn drop(&mut self) {
+                self.0.release();
+                *super::super::persistence::workspace_replay_test_hook()
+                    .lock()
+                    .unwrap() = None;
+            }
+        }
+        let replay_gate = (case == "replay-save").then(|| {
+            let control = Arc::new(super::super::persistence::WorkspaceFsyncTestControl::default());
+            let path = super::super::persistence::workspace_file_path(&root_text, user, mode, kind);
+            *super::super::persistence::workspace_replay_test_hook()
+                .lock()
+                .unwrap() = Some((path, control.clone()));
+            ReplayGate(control)
+        });
         *manager.runtime_event_publish_test_hook.lock().unwrap() = None;
         hook.release.notify_one();
+        if let Some(gate) = replay_gate {
+            tokio::time::timeout(std::time::Duration::from_secs(5), gate.0.entered.notified())
+                .await
+                .unwrap();
+            let before = manager.inner.lock().await.workspaces[&key].clone();
+            assert_eq!(before.updated_at, "uncommitted-change");
+            let error = manager
+                .set_next_run_at(&root_text, user, mode, kind, job_id, "2026-09-21T00:01:00Z")
+                .await
+                .unwrap_err();
+            assert!(
+                error.contains("busy"),
+                "save must be fenced during replay: {error}"
+            );
+            let guard = manager.inner.lock().await;
+            assert!(!guard.unavailable_workspaces.contains_key(&key));
+            assert_eq!(
+                serde_json::to_value(&guard.workspaces[&key]).unwrap(),
+                serde_json::to_value(&before).unwrap()
+            );
+            drop(guard);
+            drop(gate);
+        }
         tokio::time::timeout(std::time::Duration::from_secs(5), hook.completed.notified())
             .await
             .unwrap();
@@ -1592,6 +1633,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn publication_race_changed_memory_replays_before_next_save() {
         publication_race_case("changed").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn publication_race_save_during_replay_retries_after_recovery() {
+        publication_race_case("replay-save").await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -315,6 +315,11 @@ fn pause_workspace_delta_fsync_for_test(path: &Path) {
         .filter(|(target, _)| target == path)
         .map(|(_, control)| control.clone());
     let Some(control) = control else { return };
+    wait_workspace_persistence_test_gate(&control);
+}
+
+#[cfg(test)]
+fn wait_workspace_persistence_test_gate(control: &WorkspaceFsyncTestControl) {
     control.entered.notify_one();
     let mut released = control
         .released
@@ -326,6 +331,16 @@ fn pause_workspace_delta_fsync_for_test(path: &Path) {
             .wait(released)
             .unwrap_or_else(|error| error.into_inner());
     }
+}
+
+// Path-scoped and test-only: pause before applying the first replay record.
+// The durable commit guard must still be held during publication recovery.
+#[cfg(test)]
+pub(super) fn workspace_replay_test_hook(
+) -> &'static Mutex<Option<(PathBuf, Arc<WorkspaceFsyncTestControl>)>> {
+    static HOOK: OnceLock<Mutex<Option<(PathBuf, Arc<WorkspaceFsyncTestControl>)>>> =
+        OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1057,6 +1072,18 @@ fn load_workspace_value_from_dir(path: &Path, delta_dir: &Path) -> std::io::Resu
                     current_chain_sha256, record.prev_chain_sha256
                 ),
             ));
+        }
+        #[cfg(test)]
+        if applied.len() == 1 {
+            let control = workspace_replay_test_hook()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .filter(|(target, _)| target == path)
+                .map(|(_, control)| control.clone());
+            if let Some(control) = control {
+                wait_workspace_persistence_test_gate(&control);
+            }
         }
         for operation in &record.operations {
             apply_workspace_delta_operation(&mut value, operation)?;

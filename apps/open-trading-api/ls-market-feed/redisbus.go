@@ -19,7 +19,6 @@ import (
 // and adding ownership fields or diagnostic keys to Redis was rejected.
 //   md:last:{shcode}     HASH       latest snapshot per symbol
 //   md:tick:{shcode}     Pub/Sub    every normalized tick as JSON (per-symbol)
-//   md:ticks:{market}    Pub/Sub    market-wide tick stream (kospi|kosdaq)
 //   md:session           STRING     current session state JSON (also published)
 //   md:feed:status       HASH       feed health
 //   md:fill:{ls|kis}     Pub/Sub    account notice JSON (lossy; REST reconciles gaps)
@@ -44,7 +43,6 @@ import (
 
 func lastKey(shcode string) string      { return "md:last:" + shcode }
 func tickChannel(shcode string) string  { return "md:tick:" + shcode }
-func marketChannel(m string) string     { return "md:ticks:" + m }
 func orderbookKey(shcode string) string { return "md:orderbook:" + shcode }
 func obChannel(shcode string) string    { return "md:obtick:" + shcode }
 func viKey(shcode string) string        { return "md:vi:" + shcode }
@@ -662,7 +660,6 @@ func (b *RedisBus) publishTickObserved(ctx context.Context, snap map[string]stri
 		return errWriterAuthorityUnavailable
 	}
 	shcode := snap["shcode"]
-	market := snap["market"]
 	payload := snapshotJSON(snap)
 	key := lastKey(shcode)
 	pipe := b.rdb.Pipeline()
@@ -676,9 +673,6 @@ func (b *RedisBus) publishTickObserved(ctx context.Context, snap map[string]stri
 	}
 	pipe.Expire(ctx, key, snapshotKeyTTL)
 	pipe.Publish(ctx, tickChannel(shcode), payload)
-	if market != "" {
-		pipe.Publish(ctx, marketChannel(market), payload)
-	}
 	_, err := pipe.Exec(ctx)
 	if b.lastKnown != nil {
 		if persistErr := b.lastKnown.Observe(snap); persistErr != nil {
@@ -709,13 +703,13 @@ var authorizedTickCommitScript = redis.NewScript(`
 local rootType = redis.call('TYPE', KEYS[1]).ok
 local activeType = redis.call('TYPE', KEYS[2]).ok
 local lastType = redis.call('TYPE', KEYS[3]).ok
-local incarnationType = redis.call('TYPE', KEYS[6]).ok
+local incarnationType = redis.call('TYPE', KEYS[5]).ok
 if rootType ~= 'string' then return {'authority_unavailable', rootType} end
 if activeType ~= 'none' and activeType ~= 'hash' then return {'authority_unavailable', activeType} end
 if lastType ~= 'none' and lastType ~= 'hash' then return {'authority_unavailable', lastType} end
 if incarnationType ~= 'string' then return {'authority_unavailable', incarnationType} end
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return {'rejected_retired', 'epoch'} end
-if redis.call('GET', KEYS[6]) ~= ARGV[7] then return {'rejected_retired', 'incarnation'} end
+if redis.call('GET', KEYS[5]) ~= ARGV[7] then return {'rejected_retired', 'incarnation'} end
 if redis.call('HGET', KEYS[2], ARGV[2]) ~= ARGV[3] then return {'rejected_retired', 'token'} end
 local fieldCount = tonumber(ARGV[6])
 local fields = {}
@@ -730,12 +724,11 @@ if clearCount > 0 then
 end
 redis.call('EXPIRE', KEYS[3], tonumber(ARGV[4]))
 redis.call('PUBLISH', KEYS[4], ARGV[5])
-redis.call('PUBLISH', KEYS[5], ARGV[5])
 return {'accepted', ARGV[3]}
 `)
 
 // publishTickAuthorized is the sole production trade ingress. Active-token
-// validation, latest-snapshot mutation and both fan-outs happen in one Redis
+// validation, latest-snapshot mutation and the per-symbol fan-out happen in one Redis
 // script. A transport error is commit_unknown and is never replayed.
 func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]string, owner observationRef, receipt WriterReceipt) (WriterCommitOutcome, error) {
 	if b == nil || b.authority == nil || !receipt.valid() {
@@ -779,7 +772,7 @@ func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]st
 	// Use the authority's no-retry client. A timeout after Exec is
 	// commit_unknown; replaying here could publish the same trade twice.
 	result, err := authorizedTickCommitScript.Run(ctx, b.authority.rdb,
-		[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(shcode), tickChannel(shcode), marketChannel(market), writerAuthorityRedisIncarnation},
+		[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(shcode), tickChannel(shcode), writerAuthorityRedisIncarnation},
 		fields...).Result()
 	if err != nil {
 		b.authority.ready.Store(false)
