@@ -33,10 +33,10 @@ test("calendar button binds authenticated collection and shows busy/source resul
   assert.deepEqual(captured[1].body, { idempotency_key: "calendar-test-001", challenge_id: "calendar-challenge" });
   assert.deepEqual(result.value?.official_calendar, status);
   const render = (overrides = {}) => renderToStaticMarkup(createElement(OfficialCalendarPanel, { ...props, ...overrides }));
-  assert.match(render(), /공식 달력 지금 수집/);
+  assert.match(render(), /외부 달력 지금 받기/);
   assert.match(render({ authorized: false }), /disabled=""/);
-  assert.match(render({ busy: true }), /disabled=""[^>]*>공식 달력 수집 진행 중/);
-  assert.match(render({ status: { running: true } }), /공식 달력 수집 진행 중/);
+  assert.match(render({ busy: true }), /disabled=""[^>]*>외부 달력 받는 중/);
+  assert.match(render({ status: { running: true } }), /외부 달력 받는 중/);
   const completed = render({ status, notice: "수집에 실패한 항목이 있습니다." });
   for (const text of ["krx-annual-2026", "성공", "nxt-notice-index", "실패 (transient)", "2026-10-17 09:00:00 KST", 'role="status"']) {
     assert.ok(completed.includes(text), text);

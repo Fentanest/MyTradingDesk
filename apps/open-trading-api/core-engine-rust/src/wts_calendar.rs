@@ -217,7 +217,7 @@ pub(crate) fn historical_entry(entry: &MarketCalendarEntry) -> bool {
     let p = &entry.proof;
     let hash = |s: &String| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
     p.kind == "wts-historical-snapshot-v1"
-        && entry.date.as_str() <= "20261013"
+        && entry.date.as_str() <= "20251231"
         && entry.state.is_confirmed()
         && entry.basis == "confirmed"
         && matches!(

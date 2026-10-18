@@ -21,7 +21,7 @@ func TestW1PublicationClockPrecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := NewWTSCalendar(root)
-	if err := reader.publish(&MarketCalendarService{root: t.TempDir()}, now); err != nil {
+	if err := reader.legacyPublish(&MarketCalendarService{root: t.TempDir()}, now); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(reader.path())

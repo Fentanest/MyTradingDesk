@@ -22,3 +22,14 @@ def test_p3g_wts_calendar_consumers_have_no_legacy_reader():
         for forbidden in [".MarketCalendar", "krDays(", "data_integrity_ledger::live_snapshot", "load_market_calendar(", "shared/market-calendar", "market-ledger.json", "d.RustEngine", "httpClientFactory"]:
             assert forbidden not in source, (name, forbidden)
         assert "wts_calendar::" in source or "NewWTSCalendar(" in source, name
+
+
+def test_calimp_p3_start_and_manual_only_import():
+    source = (GO / "wts_calendar.go").read_text()
+    active = source.split("func (s *WTSCalendar) Start", 1)[1].split("func (s *WTSCalendar) legacyCollectOnce", 1)[0]
+    for forbidden in ["NewMarketCalendarService", "collectFinnhubHoliday", "wtsOfficialRefresh", "legacyCollectOnce", "legacyPublish"]:
+        assert forbidden not in active, forbidden
+    assert "s.collectOnce(time.Now())" in active
+    assert "m.run(ctx, now)" in active
+    assert "s.publish(now)" in active
+    assert "d.WTSCalendar.collectOnce(time.Now())" in (GO / "system_ops.go").read_text()

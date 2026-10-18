@@ -176,7 +176,7 @@ func TestP2BPublisherUsesOnlyWTSProviderFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := NewWTSCalendar(root)
-	if err := reader.publish(collector, time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)); err != nil {
+	if err := reader.legacyPublish(collector, time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	for _, axis := range [][3]string{{"us", "regular", "20261127"}} {
@@ -387,7 +387,7 @@ func TestP2BF1US2027Only(t *testing.T) {
 		t.Fatalf("rows=%d weekday closures=%d early=%d", len(d.Entries), closed, early)
 	}
 	reader := NewWTSCalendar(t.TempDir())
-	if err := reader.publish(&MarketCalendarService{root: t.TempDir()}, time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)); err != nil {
+	if err := reader.legacyPublish(&MarketCalendarService{root: t.TempDir()}, time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	if e, err := reader.MarketLiveEntry("us", "regular", "20270104"); err != nil || e.State != calendarRuleOpen {

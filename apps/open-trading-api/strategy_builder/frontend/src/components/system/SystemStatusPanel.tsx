@@ -109,7 +109,7 @@ export function SystemStatusPanel() {
       const key = `calendar-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const result = await collectOfficialCalendarNow(operatorToken, key);
       setStatus((previous) => previous ? { ...previous, official_calendar: result.official_calendar } : previous);
-      setCalendarNotice(result.result_class === "in_progress" ? "이미 수집 진행 중입니다." : result.result_class === "success" ? "공식 달력 수집을 완료했습니다." : "수집에 실패한 항목이 있습니다. 출처별 결과를 확인해 주세요.");
+      setCalendarNotice(result.result_class === "in_progress" ? "이미 외부 달력을 받고 있습니다." : result.result_class === "success" ? "외부 달력을 받았습니다." : "받기 실패 또는 미확인 범위가 있습니다. 범위별 결과를 확인해 주세요.");
     } catch (cause) {
       setCalendarNotice(messageOf(cause));
     } finally {

@@ -53,7 +53,7 @@ func TestP8F2HistoryFailureKeepsOfficialScheduleAndReports(t *testing.T) {
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	defer log.SetOutput(previous)
-	if err := reader.publish(collector, now); err != nil {
+	if err := reader.legacyPublish(collector, now); err != nil {
 		t.Fatal(err)
 	}
 	for _, venue := range []string{"krx", "nxt"} {
@@ -94,7 +94,15 @@ func TestP8F2OrdinaryOfficialConflictsWithHistoricalSpecial(t *testing.T) {
 			special = row.Entry
 		}
 	}
-	special.Date = "20261012"
+	// Keep the conflict regression inside the frozen-history admission range.
+	for _, row := range d.Entries {
+		if row.Entry.Market == "kr" && row.Entry.Venue == "krx" && row.Entry.Date == "20261012" {
+			row.Entry.Date = "20251230"
+			d.Entries = append(d.Entries, row)
+			break
+		}
+	}
+	special.Date = "20251230"
 	boundary := *special.BoundaryOverrides
 	special.BoundaryOverrides = &boundary
 	special.BoundaryOverrides.ProofID = boundaryProofID(special.Market, special.Venue, special.Date, special.BoundaryOverrides, special.Proof.SourceRefs, special.Proof.SourceRowHashes)
@@ -124,7 +132,7 @@ func TestP8F2OrdinaryOfficialConflictsWithHistoricalSpecial(t *testing.T) {
 	if err := json.Unmarshal(raw, &report); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(report.Conflicts, []string{"kr/krx/20261012"}) {
+	if !reflect.DeepEqual(report.Conflicts, []string{"kr/krx/20251230"}) {
 		t.Fatalf("conflict report=%s", raw)
 	}
 }

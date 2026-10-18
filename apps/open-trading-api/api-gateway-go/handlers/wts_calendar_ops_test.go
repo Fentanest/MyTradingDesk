@@ -1,10 +1,9 @@
 package handlers
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,16 +18,16 @@ func calendarOpsFixture(t *testing.T) (*fiber.App, *WTSCalendar, *atomic.Int32) 
 	t.Helper()
 	control, _ := newTestOperatorControl(t)
 	calendar := NewWTSCalendar(t.TempDir())
-	// No credentials, broker clients, real transport or background Start loop.
-	calendar.collector = &MarketCalendarService{
-		root: filepath.Join(calendar.root, "shared/wts-calendar-inputs"), credentialsDir: t.TempDir(),
-	}
-	fetch, _ := w1FixtureFetch(t)
+	// Public import fixture only: no credentials or old collector initialization.
+	served := mcalProducerFiles(t, time.Now())
 	calls := &atomic.Int32{}
-	calendar.officialFetch = func(ctx context.Context, url string, form map[string]string) ([]byte, error) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		return fetch(ctx, url, form)
-	}
+		_, _ = w.Write(served[r.URL.Path[1:]])
+	}))
+	t.Cleanup(srv.Close)
+	calendar.importer = newMcalImporter(calendar.root + "/shared/market-calendar-import")
+	calendar.importer.base = srv.URL + "/"
 	return systemOpsTestApp(control, &Deps{WTSCalendar: calendar}), calendar, calls
 }
 
@@ -60,8 +59,8 @@ func TestWTSCalendarOpsCollectsOnceWithFakeFetch(t *testing.T) {
 		if response.StatusCode != http.StatusOK || result["result_class"] != "success" || status["running"] != false || status["last_success"] != status["last_attempt"] {
 			t.Fatalf("status=%d result_class=%v last_success=%v", response.StatusCode, result["result_class"], status["last_success"])
 		}
-		source := oo(oo(status["sources"])["krx-annual-2026"])
-		if source["state"] != "verified" || source["last_success"] != status["last_attempt"] || status["last_attempt"] == nil {
+		source := oo(oo(status["sources"])["krx/2026"])
+		if source["state"] != "verified" || source["last_success"] == "" || status["last_attempt"] == nil {
 			t.Fatalf("missing per-source result: %v", source)
 		}
 		if attempt == 0 {
@@ -80,13 +79,15 @@ func TestWTSCalendarOpsCollectsOnceWithFakeFetch(t *testing.T) {
 
 func TestWTSCalendarOpsDoesNotDuplicateScheduledCollection(t *testing.T) {
 	app, calendar, calls := calendarOpsFixture(t)
-	fetch := calendar.officialFetch
+	served := mcalProducerFiles(t, time.Now())
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	calendar.officialFetch = func(ctx context.Context, url string, form map[string]string) ([]byte, error) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		once.Do(func() { close(entered); <-release })
-		return fetch(ctx, url, form)
-	}
+		_, _ = w.Write(served[r.URL.Path[1:]])
+	}))
+	defer srv.Close()
+	calendar.importer.base = srv.URL + "/"
 	done := make(chan error, 1)
 	go func() { _, err := calendar.collectOnce(time.Now()); done <- err }()
 	defer func() {

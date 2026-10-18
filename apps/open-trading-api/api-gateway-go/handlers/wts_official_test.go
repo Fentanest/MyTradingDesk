@@ -16,7 +16,7 @@ func TestW1PublisherConsumers(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
 	reader := NewWTSCalendar(root)
-	if e := reader.publish(&MarketCalendarService{root: t.TempDir()}, now); e != nil {
+	if e := reader.legacyPublish(&MarketCalendarService{root: t.TempDir()}, now); e != nil {
 		t.Fatal(e)
 	}
 	raw, _ := os.ReadFile(reader.path())

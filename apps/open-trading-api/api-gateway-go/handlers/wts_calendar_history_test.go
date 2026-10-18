@@ -45,17 +45,10 @@ func TestP8F1HistoricalSnapshot(t *testing.T) {
 			found[r.Entry.Date] = r
 		}
 	}
-	if !wtsHistoricalEntry(found["20260102"].Entry) || found["20260102"].Entry.BoundaryOverrides.Windows[1].Start != "10:00:00" {
-		t.Fatal("special window missing")
-	}
-	if !wtsOrdinaryKR(found["20261012"].Entry) {
-		t.Fatal("ordinary import missing")
-	}
-	if found["20261009"].Status != "unknown" {
-		t.Fatal("official conflict admitted")
-	}
-	if found["20261014"].Entry.State != calendarRuleOpen {
-		t.Fatal("post-cutoff import admitted")
+	for _, date := range []string{"20260102", "20261012", "20261009", "20261014"} {
+		if wtsHistoricalEntry(found[date].Entry) {
+			t.Fatalf("post-cutoff historical proof: %s", date)
+		}
 	}
 	if found["20251225"].Entry.State != calendarConfirmedClosed || found["20251231"].Entry.State != calendarConfirmedClosed {
 		t.Fatal("explicit historical holidays missing")
@@ -90,7 +83,7 @@ func TestP8F1ActualCalendarReplay(t *testing.T) {
 	}
 	reader := NewWTSCalendar(root)
 	collector := &MarketCalendarService{root: filepath.Join(root, "shared/wts-calendar-inputs")}
-	if err := reader.publish(collector, time.Date(2026, 10, 13, 11, 33, 0, 0, kstZone)); err != nil {
+	if err := reader.legacyPublish(collector, time.Date(2026, 10, 13, 11, 33, 0, 0, kstZone)); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := reader.sessionSnapshot()

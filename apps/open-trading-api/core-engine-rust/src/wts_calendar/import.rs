@@ -533,6 +533,42 @@ mod tests {
             }
         }
     }
+    // Exact P3 producer export, selected explicitly by the isolated migration run.
+    #[test]
+    fn p3_producer_generation() {
+        let Ok(root) = std::env::var("CALIMP_P3_EXPORT") else {
+            return;
+        };
+        let raw = fs::read(Path::new(&root).join("shared/wts-calendar.json")).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let now = at(doc["generated_at"].as_str().unwrap()).unwrap();
+        let loaded = super::super::load_at(&root, now).unwrap();
+        let row = loaded.entry("kr", "krx", "20261014").unwrap();
+        assert!(ordinary(&row));
+        let expected = doc["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["entry"]["venue"] == "krx" && r["entry"]["date"] == "20261014")
+            .unwrap();
+        let proof = row.proof.import.as_ref().unwrap();
+        assert_eq!(
+            proof.generation_id,
+            expected["entry"]["proof"]["import"]["generation_id"]
+                .as_str()
+                .unwrap()
+        );
+        println!(
+            "P3 generation={} manifest={}",
+            proof.generation_id, proof.manifest_sha256
+        );
+        let expired = super::super::load_at(&root, now + Duration::days(8)).unwrap();
+        assert_eq!(
+            expired.entry("kr", "krx", "20261014").unwrap().state,
+            CalendarState::Unverified
+        );
+    }
+
     #[test]
     fn import_replay_slots_isolation_and_clock_expiry() {
         let root = std::env::temp_dir().join(format!("calimp-p2-rust-{}", std::process::id()));

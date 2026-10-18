@@ -98,7 +98,7 @@ missing-file recovery) and clock thresholds invalidate caches; imported state
 changes also change Rust's snapshot generation.
 P3 producers must republish `wts-calendar.json` for every new manifest bundle; otherwise the archived scope becomes unverified after seven days despite newer freshness.
 
-P3 must preserve all referenced immutable bundles and publish readable public
+P3 preserves all referenced immutable bundles and publishes readable public
 archive files for G/R/F (directory traverse and file read permissions, including
 feed UID 65532). The P1 shadow importer's private output modes and two-bundle
 retention are not an approved production publication policy. A successful
@@ -111,3 +111,19 @@ a valid rollback. Retain imported bytes for investigation. Deployment gates and
 isolated probe evidence are described in the deployment runbook.
 
 — Codx
+
+
+## CALIMP P3 producer (2026-10-19)
+
+Startup and the existing authenticated manual action now receive the public import;
+fixed daily receive times are 06:30, 07:30, 12:00 and 18:00 Asia/Seoul. A successful
+receive republishes the projection even for a clock-only manifest change. Failed
+receives preserve the prior projection/bundle; newly fetched held/stale scopes
+revoke via freshness before year-file downloads finish. The P2 converter and
+archived-manifest replay remain the authority. Legacy Finnhub/official collectors
+are retained but have no startup or manual entry point (removal belongs to P4).
+The archive has no automatic eviction; only public import paths become 0755/0644.
+Historical proof admission ends at **20251231** in Go and Rust. The original frozen
+snapshot filename/hash remain unchanged; its 2026 rows are ignored by the producer.
+Previous images and their matching public evidence are required to restore the old
+producer. See deployment-runbook.md, CALIMP P3, for the pre-shipment gates. — Codx

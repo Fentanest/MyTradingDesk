@@ -110,6 +110,46 @@ P3 출고 전 준비·실행 순서:
 추정하지 않는다. `.sol-logs/CALIMP-P2-WTS/report.md`는 구현·격리 소스 시험 근거이며
 운영 출고·재기동·이미지 UID 검증 완료를 뜻하지 않는다. — Codx
 
+### CALIMP P3 producer 구현·출고 전 이행 조건 (2026-10-19)
+
+P3의 `WTSCalendar.Start`와 기존 수동 갱신 API는 외부 import만 수행한다.
+기동 시 및 매일 **06:30·07:30·12:00·18:00 KST**에 공개 manifest/연도 묶음을 받고,
+매 성공 받기마다 `wts-calendar.json`을 원자 발행한다. manifest만 바뀐 경우도 포함한다.
+Finnhub·공식 국장 수집 코드는 P4까지 남지만 자동·수동 경로에서 기동하지 않는다.
+수동 버튼은 「외부 달력 지금 받기」이며 기존 운영자 인증·중복 실행 방지를 유지한다.
+
+실패·sha 불일치는 이전 projection과 검증 묶음을 유지한다. 새 manifest의 held/stale는
+연도 파일을 기다리기 전에 freshness에 반영하므로 기존 행이 있어도 즉시 철회된다.
+공개 import 디렉터리 0755·파일 0644만 적용하며 shared 전체나 private 입력은 바꾸지 않는다.
+reader·원복 참조의 소실을 막기 위해 import 묶음은 자동 정리하지 않는다. 장기 보관 정리는
+참조·원복 보존기간을 확정한 별도 작업이다. 기존 P1 묶음 재사용 시에도 해당 공개 경로의
+권한을 맞춘다. shared 상위 경로의 traverse 권한은 출고 전 확인한다.
+
+역사 원본 `wts-calendar-history-20261013.json`의 이름·고정 SHA는 유지하고 인수 범위만
+**2025-12-31까지**로 줄인다(Go/Rust 동일). 2026 이후는 import 행만 발행한다.
+역사 사본이 없으면 역사 날짜를 추정하지 않으며, 손상 시 기존처럼 역사 상태를 unavailable로
+보고하고 독립 import 발행은 유지한다. 출고 전 동결 자료 존재·해시·기존 11,219행과 새 날짜별
+판정 차이를 재판독한다. P3 reader는 2026 역사 proof를 거부하므로 P3 reader 단독으로 기존
+혼합 자료를 인수했다고 가정하지 말고 **이미 출고·검증된 P2 reader 단계 이후** 전환한다.
+
+원복에는 런타임 스위치를 새로 두지 않는다. 이전 producer를 다시 쓰려면 승인 창에서
+publisher를 정지하고, 전환 직전 보존한 **이전 gateway/core/feed 이미지 ID와 matching 자료**
+(`wts-calendar.json`, 참조 official generation/raw, 동결 역사 파일·보고, 필요한 import archive/freshness)
+를 함께 복원한다. 이전 이미지의 `Start→collectOnce→publish`가 기존 수집 producer다.
+같은 P3 소스에서 수동으로 legacy 함수를 호출하거나 새 projection에 구 이미지만 씌우지 않는다.
+새 import 원본은 별도 보존하며 삭제하지 않는다. 복원 후 세 서비스의 실제 판독·readiness·KR
+일반/특수일·US 세션·주문 unknown 차단을 읽기 전용으로 대조한다. 실주문/주문 API는 사용하지 않는다.
+
+이번 구현의 격리 소스 검사는 `.sol-logs/CALIMP-P3-WTS/report.md`에 기록한다.
+**실제 최종 이미지의 이행·원복, feed UID 65532 판독, history_cache 전체, 운영 기존 11,219행,
+최종 validate-all --full 및 P2 출고**는 총괄의 출고 전 필수 게이트다. 운영 같은 generation의
+실제 G/R/F 판독도 출고 단계에서 확인한다. 구현 검사로 운영 인수를 대체하지 않는다.
+
+외부 연결은 gateway의 현재 네트워크에서 `raw.githubusercontent.com:443` 공개 manifest GET을
+읽기 전용으로 확인했다. compose는 `mtd-wts-ls` 기본 bridge, 저장소 LS nft 정책은 8080/9443만
+제한한다. 호스트 nft 전체 규칙 열람은 권한 부족으로 미확인이다. 방화벽·compose 변경은 없으며
+현재 확인 결과 별도 허용 규칙 추가는 필요하지 않다. — Codx
+
 ## NXT 달력 게이트
 
 현재 실행 중인 reader의 새 응답을 파일로 수집한다. 아래 주소는 기존 호스트 기록이므로 현재 포트 매핑도 대조한다.

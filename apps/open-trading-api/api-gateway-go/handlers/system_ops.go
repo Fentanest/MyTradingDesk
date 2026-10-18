@@ -48,7 +48,7 @@ func RegisterSystemOps(g fiber.Router, d *Deps) {
 
 func collectOfficialCalendarManually(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		if d == nil || d.WTSCalendar == nil || d.WTSCalendar.collector == nil {
+		if d == nil || d.WTSCalendar == nil {
 			return operatorError(c, fiber.StatusServiceUnavailable, "calendar_collector_unavailable", "availability", "calendar collector is unavailable", true)
 		}
 		var body operatorActionBody
