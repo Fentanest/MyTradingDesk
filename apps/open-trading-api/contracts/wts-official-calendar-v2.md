@@ -96,6 +96,7 @@ unchanged order confirmation (the public query retains age). More than seven day
 unverified and blocks orders and history admission. File changes (including
 missing-file recovery) and clock thresholds invalidate caches; imported state
 changes also change Rust's snapshot generation.
+P3 producers must republish `wts-calendar.json` for every new manifest bundle; otherwise the archived scope becomes unverified after seven days despite newer freshness.
 
 P3 must preserve all referenced immutable bundles and publish readable public
 archive files for G/R/F (directory traverse and file read permissions, including

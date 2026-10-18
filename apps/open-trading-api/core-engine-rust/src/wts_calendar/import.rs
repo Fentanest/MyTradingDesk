@@ -171,11 +171,12 @@ fn scope<'a>(b: &'a Bundle, venue: &str, year: &str) -> Result<&'a Value> {
         .find(|s| text(s, "venue") == venue && s["year"].to_string() == year)
         .context("mcal scope absent")
 }
-fn unpublished(s: &Value, venue: &str, year: &str) -> bool {
+fn unpublished(s: &Value) -> bool {
     s["validity"] == "held"
-        && s["included"] == false
-        && s["evidence_generation"].is_null()
-        && s["reason"] == format!("{venue}-{year}-annual")
+        && s["unpublished"] == true
+        && s["unpublished_evidence"]
+            .as_array()
+            .is_some_and(|evidence| !evidence.is_empty())
 }
 fn checked(
     b: &Bundle,
@@ -333,7 +334,7 @@ fn verify(
         venues.clear();
         for venue in ["nyse", "nasdaq"] {
             let s = scope(b, venue, year)?;
-            if unpublished(s, venue, year) {
+            if unpublished(s) {
                 if b.latest["scopes"][format!("{venue}/{year}")]["unpublished"] != true {
                     bail!("mcal unpublished revoked")
                 }
@@ -458,6 +459,69 @@ fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn replay_unpublished_scope(nasdaq: Value) -> Day {
+        let root = calendar_contract::contract_dir().join("fixtures/market-calendar-import");
+        let doc: Document =
+            serde_json::from_slice(&fs::read(root.join("shared/wts-calendar.json")).unwrap())
+                .unwrap();
+        let mut day = doc
+            .entries
+            .into_iter()
+            .find(|d| d.entry.market == "us" && d.entry.date == "20261005")
+            .unwrap();
+        // The Go converter's NYSE-only ordinary row: retain just its source proof.
+        let proof = &mut day.entry.proof;
+        proof.source_refs.truncate(1);
+        proof.source_row_hashes.truncate(1);
+        proof.proof_id.clear();
+        proof.proof_id = hash(&serde_json::to_vec(&proof).unwrap());
+        let key = proof.import.as_ref().unwrap().manifest_sha256.clone();
+        let mut reader = Reader::default();
+        let mut bundle = reader.bundle(root.to_str().unwrap(), &key).unwrap();
+        *bundle.manifest["scopes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["venue"] == "nasdaq")
+            .unwrap() = nasdaq;
+        // Even a retained latest flag must not supply missing manifest evidence.
+        bundle.latest["scopes"]["nasdaq/2026"]["unpublished"] = Value::Bool(true);
+        reader.bundles.insert(key, Some(bundle));
+        reader.replay(
+            root.to_str().unwrap(),
+            &Contract::load().unwrap(),
+            &mut day,
+            "2026-10-19T00:00:00Z",
+            at("2026-10-19T00:00:00Z").unwrap(),
+        );
+        day
+    }
+    #[test]
+    fn explicit_unpublished_with_multiple_reasons_uses_nyse() {
+        let day = replay_unpublished_scope(serde_json::json!({
+            "venue": "nasdaq", "year": 2026, "validity": "held",
+            "included": true, "evidence_generation": "previous-generation",
+            "reason": "nasdaq-2026-annual; another-held-source",
+            "unpublished": true,
+            "unpublished_evidence": [{"source_id": "nasdaq-annual", "rule": "year-not-published"}]
+        }));
+        assert_eq!(day.status, "open");
+        assert!(ordinary(&day.entry));
+        assert_eq!(
+            day.entry.proof.source_refs,
+            ["mcal:calendar-2026.json#nyse/20261005"]
+        );
+    }
+    #[test]
+    fn missing_unpublished_fields_remains_unverified() {
+        let day = replay_unpublished_scope(serde_json::json!({
+            "venue": "nasdaq", "year": 2026, "validity": "held",
+            "included": false, "evidence_generation": null,
+            "reason": "nasdaq-2026-annual"
+        }));
+        assert_eq!(day.status, "unknown");
+        assert_eq!(day.entry.state, CalendarState::Unverified);
+    }
     fn copy_tree(from: &Path, to: &Path) {
         fs::create_dir_all(to).unwrap();
         for e in fs::read_dir(from).unwrap() {
