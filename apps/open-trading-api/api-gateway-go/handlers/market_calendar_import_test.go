@@ -87,14 +87,10 @@ func TestMcalFreshnessClockOnlyAdvancesOnValid(t *testing.T) {
 	if c := f.Scopes["krx/2026"]; c.LastValidCheckedAt != want {
 		t.Fatalf("re-download/unverified extended clock: %+v", c)
 	}
-	// 미공표는 사유가 그 거래소·연도 연간 항목 하나일 때만. 수집 실패가 섞이면 아님,
-	// 검증 실패 manifest 는 이전 미공표 표시도 해제한다.
-	annual, mixed := "nasdaq-2027-annual", "nasdaq-2027-annual; collection:nasdaq-2027-annual"
-	f = mcalAdvanceFreshness(f, mcalManifest{Scopes: []mcalScope{{Venue: "nasdaq", Year: 2027, Validity: "held", Reason: &mixed}}}, true, now)
-	if f.Scopes["nasdaq/2027"].Unpublished {
-		t.Fatal("collection failure treated as unpublished")
-	}
-	unpub := mcalManifest{Scopes: []mcalScope{{Venue: "nasdaq", Year: 2027, Validity: "held", Reason: &annual}}}
+	// 미공표는 명시 필드(unpublished=true + 근거)일 때만. 검증 실패 manifest 는 이전
+	// 미공표 표시도 해제한다.
+	yes := true
+	unpub := mcalManifest{Scopes: []mcalScope{{Venue: "nasdaq", Year: 2027, Validity: "held", Unpublished: &yes, UnpublishedEvidence: []json.RawMessage{json.RawMessage(`{}`)}}}}
 	if f = mcalAdvanceFreshness(f, unpub, true, now); !f.Scopes["nasdaq/2027"].Unpublished {
 		t.Fatal("annual-only held not unpublished")
 	}
@@ -179,14 +175,15 @@ func TestMcalConvertUSMergeRules(t *testing.T) {
 	if o := out[[3]string{"us", "regular", "20261201"}]; o.Row.Entry.State != calendarUnverified || o.Reason != "us_venue_mismatch" {
 		t.Fatalf("mismatch not unverified: %+v", o)
 	}
-	// Nasdaq 미공표 held(포함 안 됨·근거 세대 없음·사유 연간 항목 단독) → 발행된 NYSE 사용, 사용 거래소 기록.
-	annual, failed := "nasdaq-2026-annual", "nasdaq-2026-annual; collection:nasdaq-2026-annual"
-	b, f = mcalTestBundle(2026, rows[2:3], validScope("nyse", 2026, checked), mcalScope{Venue: "nasdaq", Year: 2026, Validity: "held", LastCheckedAt: checked, Reason: &annual})
+	// Nasdaq 명시 미공표(unpublished=true + 근거) → 발행된 NYSE 사용, 사용 거래소 기록.
+	annual, yes := "nasdaq-2026-annual", true
+	evidence := []json.RawMessage{json.RawMessage(`{"source_id":"s","fetched_at":"t","raw_sha256":"h","rule":"r"}`)}
+	b, f = mcalTestBundle(2026, rows[2:3], validScope("nyse", 2026, checked), mcalScope{Venue: "nasdaq", Year: 2026, Validity: "held", LastCheckedAt: checked, Reason: &annual, Unpublished: &yes, UnpublishedEvidence: evidence})
 	if o := mcalTestConvert(t, b, f)[[3]string{"us", "regular", "20261201"}]; o.Row.Status != "open" || len(o.USVenues) != 1 || o.USVenues[0] != "nyse" {
 		t.Fatalf("unpublished nasdaq: %+v", o)
 	}
-	// 연간 근거 수집 실패가 섞인 held 는 예외에 들지 않는다.
-	b, f = mcalTestBundle(2026, rows[2:3], validScope("nyse", 2026, checked), mcalScope{Venue: "nasdaq", Year: 2026, Validity: "held", LastCheckedAt: checked, Reason: &failed})
+	// 필드 없음(현행 발행본)이면 사유가 연간 항목 단독이어도 일반 held → 미확인.
+	b, f = mcalTestBundle(2026, rows[2:3], validScope("nyse", 2026, checked), mcalScope{Venue: "nasdaq", Year: 2026, Validity: "held", LastCheckedAt: checked, Reason: &annual})
 	if o := mcalTestConvert(t, b, f)[[3]string{"us", "regular", "20261201"}]; o.Row.Entry.State != calendarUnverified {
 		t.Fatalf("other held used: %+v", o)
 	}

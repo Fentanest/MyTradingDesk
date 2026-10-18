@@ -42,6 +42,10 @@ type mcalScope struct {
 	LastCheckedAt      string  `json:"last_checked_at"`
 	Validity           string  `json:"validity"`
 	Reason             *string `json:"reason"`
+	// 외부 발행기의 명시 미공표 판정(MCAL-C r8): 연간 출처 페이지를 정상으로 받았고
+	// 대상 연도가 없음을 확인했을 때만 true, 근거 목록 동반. 필드 부재 = false.
+	Unpublished         *bool             `json:"unpublished"`
+	UnpublishedEvidence []json.RawMessage `json:"unpublished_evidence"`
 }
 
 func (s mcalScope) key() string { return fmt.Sprintf("%s/%d", s.Venue, s.Year) }
@@ -71,9 +75,8 @@ type mcalScopeClock struct {
 	LastValidCheckedAt string `json:"last_valid_checked_at,omitempty"`
 	Validity           string `json:"validity"`
 	Included           bool   `json:"included"`
-	// 미공표 held: 검증된 manifest 에서 held·included=false·근거 세대 없음이고 사유가
-	// 그 거래소·연도 연간 항목 하나(예 nasdaq-2027-annual)뿐일 때만. 외부 발행기는
-	// 수집 실패를 "collection:<id>", 요구사항 미설정·발행 검증 실패를 별도 사유로 덧붙인다.
+	// 미공표 held: 검증된 manifest 의 scope.unpublished == true 이고 unpublished_evidence
+	// 가 비어 있지 않을 때만. reason 문자열로 추론하지 않는다(연간 근거 부재 ≠ 미공표).
 	Unpublished bool `json:"unpublished"`
 }
 type mcalFreshness struct {
@@ -102,8 +105,7 @@ func mcalAdvanceFreshness(prev mcalFreshness, m mcalManifest, verified bool, now
 			continue
 		}
 		clock.Validity, clock.Included = s.Validity, s.Included
-		clock.Unpublished = s.Validity == "held" && !s.Included && s.EvidenceGeneration == nil &&
-			s.Reason != nil && *s.Reason == fmt.Sprintf("%s-%d-annual", s.Venue, s.Year)
+		clock.Unpublished = s.Validity == "held" && s.Unpublished != nil && *s.Unpublished && len(s.UnpublishedEvidence) > 0
 		if s.Validity == "valid" && s.Included {
 			at, err := time.Parse(time.RFC3339Nano, s.LastCheckedAt)
 			prevAt, prevErr := time.Parse(time.RFC3339Nano, clock.LastValidCheckedAt)
