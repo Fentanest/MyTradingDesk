@@ -1,0 +1,348 @@
+package handlers
+
+// CALIMP-P1 그림자 importer: 외부 달력(market-calendar) 공개 원문을 받아 별도
+// 하위 폴더에 보관만 한다. 운영 reader·publish·주문 권한·세션 투영에는 연결하지
+// 않는다(P2·P3 범위). manifest 의 파일 sha256 이 전부 맞을 때만 한 묶음으로
+// 교체하고, 실패하면 이전 묶음을 그대로 둔다.
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"time"
+)
+
+const (
+	mcalBaseURL      = "https://raw.githubusercontent.com/Fentanest/WorklazyTools/market-calendar-data/public/v1/"
+	mcalImportSubdir = "shared/market-calendar-import"
+	mcalMaxFileBytes = 64 << 20
+)
+
+var mcalYearFile = regexp.MustCompile(`^calendar-(\d{4})\.json$`)
+
+type mcalManifest struct {
+	SchemaVersion int    `json:"schema_version"`
+	GenerationID  string `json:"generation_id"`
+	CreatedAt     string `json:"created_at"`
+	Files         []struct {
+		Path   string `json:"path"`
+		Year   int    `json:"year"`
+		SHA256 string `json:"sha256"`
+	} `json:"files"`
+	Scopes []mcalScope `json:"scopes"`
+}
+type mcalScope struct {
+	Venue              string  `json:"venue"`
+	Year               int     `json:"year"`
+	Included           bool    `json:"included"`
+	EvidenceGeneration *string `json:"evidence_generation"`
+	LastCheckedAt      string  `json:"last_checked_at"`
+	Validity           string  `json:"validity"`
+	Reason             *string `json:"reason"`
+}
+
+func (s mcalScope) key() string { return fmt.Sprintf("%s/%d", s.Venue, s.Year) }
+
+type mcalSession struct {
+	Code  string `json:"code"`
+	Start string `json:"start"`
+	End   string `json:"end"`
+	TZ    string `json:"tz"`
+}
+type mcalRow struct {
+	Date     string        `json:"date"`
+	Venue    string        `json:"venue"`
+	Status   string        `json:"status"`
+	Sessions []mcalSession `json:"sessions"`
+	Special  *string       `json:"special"`
+	Reason   *string       `json:"reason"`
+	hash     string        // 원본 행 바이트의 sha256
+	file     string
+	fileHash string
+}
+
+// mcalScopeClock: 신선도 시계. LastValidCheckedAt 은 그 scope 가 valid 일 때의
+// last_checked_at 만 채택한다. held/stale 시도·다른 연도 발행·재다운로드로는
+// 연장하지 않는다(manifest created_at 은 쓰지 않음).
+type mcalScopeClock struct {
+	LastValidCheckedAt string `json:"last_valid_checked_at,omitempty"`
+	Validity           string `json:"validity"`
+	Included           bool   `json:"included"`
+	// 미공표 held: held·included=false·근거 세대 없음(해당 연도 근거 미발행).
+	Unpublished bool `json:"unpublished"`
+}
+type mcalFreshness struct {
+	Scopes                map[string]mcalScopeClock `json:"scopes"`
+	LastSuccessDownloadAt string                    `json:"last_success_download_at,omitempty"`
+	LastAttemptAt         string                    `json:"last_attempt_at,omitempty"`
+	LastError             string                    `json:"last_error,omitempty"`
+}
+
+// verified=false 이면 묶음 검증에 실패한 manifest 다. 그 경우 valid 로의 상향·포함
+// 여부는 받아들이지 않고, held/stale 로 바뀐 유효성 변화(하향)만 즉시 반영한다.
+func mcalAdvanceFreshness(prev mcalFreshness, m mcalManifest, verified bool, now time.Time) mcalFreshness {
+	next := mcalFreshness{Scopes: map[string]mcalScopeClock{}, LastSuccessDownloadAt: prev.LastSuccessDownloadAt}
+	for k, v := range prev.Scopes {
+		next.Scopes[k] = v
+	}
+	for _, s := range m.Scopes {
+		clock := next.Scopes[s.key()]
+		if !verified {
+			if s.Validity != "valid" {
+				clock.Validity = s.Validity
+				next.Scopes[s.key()] = clock
+			}
+			continue
+		}
+		clock.Validity, clock.Included = s.Validity, s.Included
+		clock.Unpublished = s.Validity == "held" && !s.Included && s.EvidenceGeneration == nil
+		if s.Validity == "valid" && s.Included {
+			at, err := time.Parse(time.RFC3339Nano, s.LastCheckedAt)
+			prevAt, prevErr := time.Parse(time.RFC3339Nano, clock.LastValidCheckedAt)
+			if err == nil && !at.After(now) && (prevErr != nil || at.After(prevAt)) {
+				clock.LastValidCheckedAt = at.UTC().Format(time.RFC3339Nano)
+			}
+		}
+		next.Scopes[s.key()] = clock
+	}
+	return next
+}
+
+type mcalPointer struct {
+	ManifestSHA256 string `json:"manifest_sha256"`
+	GenerationID   string `json:"generation_id"`
+	ReceivedAt     string `json:"received_at"`
+}
+type mcalBundle struct {
+	Pointer  mcalPointer
+	Manifest mcalManifest
+	Years    map[int][]mcalRow
+}
+
+type mcalImporter struct {
+	dir    string
+	base   string
+	client *http.Client
+}
+
+func newMcalImporter(dir string) *mcalImporter {
+	return &mcalImporter{dir: dir, base: mcalBaseURL, client: &http.Client{Timeout: 90 * time.Second}}
+}
+
+func (m *mcalImporter) get(ctx context.Context, name string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.base+name, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := m.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mcal_fetch_status %s %d", name, res.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, mcalMaxFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > mcalMaxFileBytes {
+		return nil, fmt.Errorf("mcal_fetch_byte_cap %s", name)
+	}
+	return raw, nil
+}
+
+func mcalParseManifest(raw []byte) (mcalManifest, error) {
+	var m mcalManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return m, err
+	}
+	if m.SchemaVersion != 1 || m.GenerationID == "" || len(m.Files) == 0 {
+		return m, fmt.Errorf("mcal_manifest_schema")
+	}
+	for _, f := range m.Files {
+		match := mcalYearFile.FindStringSubmatch(f.Path)
+		if match == nil || match[1] != fmt.Sprint(f.Year) || !validCalendarHash(f.SHA256) {
+			return m, fmt.Errorf("mcal_manifest_file %q", f.Path)
+		}
+	}
+	return m, nil
+}
+
+func (m *mcalImporter) readFreshness() mcalFreshness {
+	var f mcalFreshness
+	raw, err := os.ReadFile(filepath.Join(m.dir, "freshness.json"))
+	if err == nil {
+		_ = json.Unmarshal(raw, &f)
+	}
+	if f.Scopes == nil {
+		f.Scopes = map[string]mcalScopeClock{}
+	}
+	return f
+}
+
+// run: 기동 시·30분 주기마다 호출된다. manifest 가 현재 묶음과 같으면 연도 파일은
+// 다시 받지 않는다(성공 다운로드 시각만 갱신, scope 시계는 연장되지 않음).
+func (m *mcalImporter) run(ctx context.Context, now time.Time) (err error) {
+	fresh := m.readFreshness()
+	var manifest mcalManifest
+	parsed, verified := false, false
+	defer func() {
+		if parsed {
+			fresh = mcalAdvanceFreshness(fresh, manifest, verified, now)
+		}
+		fresh.LastAttemptAt = now.UTC().Format(time.RFC3339Nano)
+		fresh.LastError = ""
+		if err != nil {
+			fresh.LastError = err.Error()
+		} else {
+			fresh.LastSuccessDownloadAt = fresh.LastAttemptAt
+		}
+		if werr := writeCalendarAtomic(filepath.Join(m.dir, "freshness.json"), fresh); werr != nil && err == nil {
+			err = werr
+		}
+	}()
+	rawManifest, err := m.get(ctx, "manifest.json")
+	if err != nil {
+		return err
+	}
+	if manifest, err = mcalParseManifest(rawManifest); err != nil {
+		return err
+	}
+	parsed = true
+	manifestSHA := calendarHash(rawManifest)
+	if current, cerr := loadMcalBundle(m.dir); cerr == nil && current.Pointer.ManifestSHA256 == manifestSHA {
+		verified = true
+		return nil
+	}
+	files := map[string][]byte{"manifest.json": rawManifest}
+	for _, f := range manifest.Files {
+		raw, err := m.get(ctx, f.Path)
+		if err != nil {
+			return err
+		}
+		if calendarHash(raw) != f.SHA256 {
+			return fmt.Errorf("mcal_file_sha256_mismatch %s", f.Path)
+		}
+		if _, err := mcalParseRows(raw, f.Path, f.SHA256); err != nil {
+			return err
+		}
+		files[f.Path] = raw
+	}
+	pointer := mcalPointer{ManifestSHA256: manifestSHA, GenerationID: manifest.GenerationID, ReceivedAt: now.UTC().Format(time.RFC3339Nano)}
+	if err := m.storeBundle(pointer, files); err != nil {
+		return err
+	}
+	verified = true
+	return nil
+}
+
+// 묶음 폴더를 임시 이름으로 완성한 뒤 rename 하고, 마지막에 current.json 을
+// 원자적으로 바꾼다. 현재·직전 묶음 외에는 정리한다.
+func (m *mcalImporter) storeBundle(pointer mcalPointer, files map[string][]byte) error {
+	bundles := filepath.Join(m.dir, "bundles")
+	if err := os.MkdirAll(bundles, 0o750); err != nil {
+		return err
+	}
+	final := filepath.Join(bundles, pointer.ManifestSHA256)
+	tmp, err := os.MkdirTemp(bundles, ".tmp-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	received, _ := json.MarshalIndent(pointer, "", "  ")
+	files["received.json"] = append(received, '\n')
+	for name, raw := range files {
+		if err := os.WriteFile(filepath.Join(tmp, name), raw, 0o640); err != nil {
+			return err
+		}
+	}
+	// 같은 이름의 손상된 묶음이 남아 있으면 새로 검증한 사본으로 바꾼다.
+	if err := os.RemoveAll(final); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		return err
+	}
+	previous, _ := mcalReadPointer(m.dir)
+	if err := writeCalendarAtomic(filepath.Join(m.dir, "current.json"), pointer); err != nil {
+		return err
+	}
+	entries, _ := os.ReadDir(bundles)
+	for _, e := range entries {
+		if e.Name() != pointer.ManifestSHA256 && e.Name() != previous.ManifestSHA256 && e.Name()[0] != '.' {
+			_ = os.RemoveAll(filepath.Join(bundles, e.Name()))
+		}
+	}
+	return nil
+}
+
+func mcalReadPointer(dir string) (mcalPointer, error) {
+	var p mcalPointer
+	raw, err := os.ReadFile(filepath.Join(dir, "current.json"))
+	if err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, err
+	}
+	if !validCalendarHash(p.ManifestSHA256) {
+		return p, fmt.Errorf("mcal_pointer")
+	}
+	return p, nil
+}
+
+func mcalParseRows(raw []byte, file, fileHash string) ([]mcalRow, error) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	rows := make([]mcalRow, 0, len(items))
+	for _, item := range items {
+		var r mcalRow
+		if err := json.Unmarshal(item, &r); err != nil {
+			return nil, err
+		}
+		r.hash, r.file, r.fileHash = calendarHash(item), file, fileHash
+		rows = append(rows, r)
+	}
+	return rows, nil
+}
+
+// 저장된 현재 묶음을 sha256 으로 다시 대조해 읽는다.
+func loadMcalBundle(dir string) (mcalBundle, error) {
+	b := mcalBundle{Years: map[int][]mcalRow{}}
+	p, err := mcalReadPointer(dir)
+	if err != nil {
+		return b, err
+	}
+	b.Pointer = p
+	root := filepath.Join(dir, "bundles", p.ManifestSHA256)
+	rawManifest, err := os.ReadFile(filepath.Join(root, "manifest.json"))
+	if err != nil {
+		return b, err
+	}
+	if calendarHash(rawManifest) != p.ManifestSHA256 {
+		return b, fmt.Errorf("mcal_manifest_sha256_mismatch")
+	}
+	if b.Manifest, err = mcalParseManifest(rawManifest); err != nil {
+		return b, err
+	}
+	for _, f := range b.Manifest.Files {
+		raw, err := os.ReadFile(filepath.Join(root, f.Path))
+		if err != nil {
+			return b, err
+		}
+		if calendarHash(raw) != f.SHA256 {
+			return b, fmt.Errorf("mcal_file_sha256_mismatch %s", f.Path)
+		}
+		if b.Years[f.Year], err = mcalParseRows(raw, f.Path, f.SHA256); err != nil {
+			return b, err
+		}
+	}
+	return b, nil
+}

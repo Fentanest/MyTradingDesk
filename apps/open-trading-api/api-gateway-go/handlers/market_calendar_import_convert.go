@@ -1,0 +1,386 @@
+package handlers
+
+// CALIMP-P1 변환기(계획 §3): 외부 행 → 내부 WTS 달력 엔트리. 그림자 비교 전용이며
+// 운영 reader 는 이 proof 종류를 아직 받지 않는다(P2).
+//
+// 외부가 보증하는 범위: 개장/휴장/미확인, 필수 세션(KRX opening_auction·regular·
+// closing_auction, NXT pre·main·after, US regular), 특수일.
+// 내부 계약이 보충하는 범위: 정규화한 외부 필수 세션이 그날 유효한 국내 세션 계약의
+// 필수 세션과 정확히 같은 날(일반일)만 boundary_overrides=nil 로 두어 나머지 세션
+// (KRX 장후 종가·애프터, NXT 애프터 단일가 등)을 계약에서 채운다. 특수일은 외부가
+// 준 필수 세션만 연다. 미장 조기폐장은 기존 근거(연간 특수일 표)의 프리 04:00~09:30·
+// 애프터 13:00~17:00 을 유지하고 daytime 은 미확인으로 둔다.
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	mcalConverterVersion = "mcal-convert-v1"
+	mcalCutover          = "20260101"
+	mcalProofKind        = "market-calendar-import-v1"
+	mcalSource           = "market-calendar:import"
+	mcalScopeExpiry      = 7 * 24 * time.Hour
+)
+
+// 변환 결과 한 칸. Reason 은 미확인 사유, USVenues 는 미장에 실제 사용한 거래소.
+type mcalOut struct {
+	Row      wtsDay
+	Reason   string
+	USVenues []string
+	Special  string
+}
+
+type mcalDeclaration struct {
+	Boundaries        map[string]int `json:"boundaries"`
+	EffectiveSelector struct {
+		Rules []struct {
+			EffectiveFrom string `json:"effective_from"`
+		} `json:"rules"`
+		LegacyOverrides struct {
+			Boundaries map[string]int `json:"boundaries"`
+		} `json:"legacy_overrides"`
+	} `json:"effective_selector"`
+	OfficialWindows map[string][]struct {
+		Code  string `json:"code"`
+		Start string `json:"start_boundary"`
+		End   string `json:"end_boundary"`
+	} `json:"official_windows"`
+}
+
+var mcalRequiredCodes = map[string][]string{
+	"krx": {"opening_auction", "regular", "closing_auction"},
+	"nxt": {"pre", "main", "after_execution"},
+}
+
+func loadMcalDeclaration(c slotContract) (mcalDeclaration, error) {
+	var d mcalDeclaration
+	raw, err := os.ReadFile(filepath.Join(slotContractDir(), c.Sources["kr"].File))
+	if err != nil {
+		return d, err
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return d, err
+	}
+	if len(d.EffectiveSelector.Rules) != 1 {
+		return d, fmt.Errorf("mcal_declaration_selector")
+	}
+	return d, nil
+}
+
+func mcalClock(second int) string {
+	return fmt.Sprintf("%02d:%02d:%02d", second/3600, second/60%60, second%60)
+}
+
+// 그 날짜에 유효한 계약(9/14 이전 legacy 경계 포함)의 필수 세션, 시간순.
+func (d mcalDeclaration) required(venue, date string) []boundaryWindow {
+	legacy := date < strings.ReplaceAll(d.EffectiveSelector.Rules[0].EffectiveFrom, "-", "")
+	second := func(name string) int {
+		if v, ok := d.EffectiveSelector.LegacyOverrides.Boundaries[name]; legacy && ok {
+			return v
+		}
+		return d.Boundaries[name]
+	}
+	out := []boundaryWindow{}
+	for _, w := range d.OfficialWindows[venue] {
+		for _, code := range mcalRequiredCodes[venue] {
+			if w.Code == code {
+				out = append(out, boundaryWindow{code, mcalClock(second(w.Start)), mcalClock(second(w.End))})
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Start < out[j].Start })
+	return out
+}
+
+// 정규화: NXT after→after_execution, KRX regular 끝을 closing_auction 시작으로 절단,
+// 시간순 정렬. 모르는 코드·시간대·겹침은 오류(→ 미확인).
+func mcalNormalizeKR(venue string, sessions []mcalSession) ([]boundaryWindow, error) {
+	allowed := map[string]bool{}
+	for _, code := range mcalRequiredCodes[venue] {
+		allowed[code] = true
+	}
+	out := []boundaryWindow{}
+	closingStart := ""
+	for _, s := range sessions {
+		code := s.Code
+		if venue == "nxt" && code == "after" {
+			code = "after_execution"
+		}
+		if !allowed[code] || s.TZ != "Asia/Seoul" {
+			return nil, fmt.Errorf("unknown_session %s/%s", s.Code, s.TZ)
+		}
+		if code == "closing_auction" {
+			closingStart = s.Start
+		}
+		out = append(out, boundaryWindow{code, s.Start, s.End})
+	}
+	for i := range out {
+		if out[i].WindowCode == "regular" && closingStart != "" && out[i].End > closingStart {
+			out[i].End = closingStart
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Start < out[j].Start })
+	previous := -1
+	for _, w := range out {
+		start, e1 := boundaryClock(w.Start)
+		end, e2 := boundaryClock(w.End)
+		if e1 != nil || e2 != nil || start >= end || start < previous {
+			return nil, fmt.Errorf("invalid_session_window %s", w.WindowCode)
+		}
+		previous = end
+	}
+	return out, nil
+}
+
+func sameWindows(a, b []boundaryWindow) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+type mcalVenueYear struct {
+	usable      bool
+	unpublished bool
+	reason      string
+}
+
+// 범위별 사용 가능 여부: 묶음에 포함 + 마지막 valid 확인이 7일 이내.
+func mcalScopeState(b mcalBundle, f mcalFreshness, venue string, year int, now time.Time) mcalVenueYear {
+	key := fmt.Sprintf("%s/%d", venue, year)
+	clock := f.Scopes[key]
+	included := false
+	for _, s := range b.Manifest.Scopes {
+		if s.key() == key {
+			included = s.Included
+		}
+	}
+	state := mcalVenueYear{unpublished: clock.Unpublished}
+	at, err := time.Parse(time.RFC3339Nano, clock.LastValidCheckedAt)
+	switch {
+	case !included:
+		state.reason = "scope_not_included"
+	case err != nil:
+		state.reason = "scope_never_valid"
+	case now.Sub(at) > mcalScopeExpiry:
+		state.reason = "scope_expired"
+	default:
+		state.usable = true
+	}
+	return state
+}
+
+func mcalConvert(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshness, now time.Time) (map[[3]string]mcalOut, error) {
+	out := map[[3]string]mcalOut{}
+	for year, rows := range b.Years {
+		index := map[[2]string]mcalRow{}
+		for _, r := range rows {
+			index[[2]string{r.Venue, r.Date}] = r
+		}
+		scope := map[string]mcalVenueYear{}
+		for _, venue := range []string{"krx", "nxt", "nyse", "nasdaq"} {
+			scope[venue] = mcalScopeState(b, f, venue, year, now)
+		}
+		for day := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC); day.Year() == year; day = day.AddDate(0, 0, 1) {
+			date := day.Format("20060102")
+			if date < mcalCutover {
+				continue
+			}
+			for _, venue := range []string{"krx", "nxt"} {
+				r, ok := index[[2]string{venue, date}]
+				o := mcalOut{}
+				switch {
+				case !scope[venue].usable:
+					o.Reason = scope[venue].reason
+				case !ok:
+					o.Reason = "row_absent"
+				default:
+					o = mcalConvertKR(d, venue, r)
+				}
+				rowsUsed := []mcalRow{}
+				if ok {
+					rowsUsed = append(rowsUsed, r)
+				}
+				if err := mcalFinish(c, &o, "kr", venue, date, b, rowsUsed); err != nil {
+					return nil, err
+				}
+				out[[3]string{"kr", venue, date}] = o
+			}
+			o, used := mcalConvertUS(index, scope, date)
+			if err := mcalFinish(c, &o, "us", "regular", date, b, used); err != nil {
+				return nil, err
+			}
+			out[[3]string{"us", "regular", date}] = o
+		}
+	}
+	return out, nil
+}
+
+func mcalSpecial(r mcalRow) string {
+	if r.Special == nil {
+		return ""
+	}
+	return *r.Special
+}
+
+func mcalConvertKR(d mcalDeclaration, venue string, r mcalRow) mcalOut {
+	o := mcalOut{Special: mcalSpecial(r)}
+	switch r.Status {
+	case "closed":
+		if len(r.Sessions) != 0 {
+			o.Reason = "closed_with_sessions"
+			return o
+		}
+		o.Row.Status = "closed"
+	case "open":
+		windows, err := mcalNormalizeKR(venue, r.Sessions)
+		if err != nil || len(windows) == 0 {
+			o.Reason = "session_unusable"
+			return o
+		}
+		o.Row.Status = "open"
+		if !sameWindows(windows, d.required(venue, r.Date)) {
+			o.Row.Status = "special_open"
+			o.Row.Entry.BoundaryOverrides = &boundaryOverrides{Timezone: "Asia/Seoul", Windows: windows}
+		}
+	default:
+		o.Reason = "external_unknown"
+		if r.Reason != nil {
+			o.Reason = "external_unknown: " + *r.Reason
+		}
+	}
+	return o
+}
+
+type mcalUSView struct {
+	status, start, end string
+}
+
+func mcalUSRow(r mcalRow) (mcalUSView, bool) {
+	v := mcalUSView{status: r.Status}
+	switch r.Status {
+	case "closed":
+		return v, len(r.Sessions) == 0
+	case "open":
+		if len(r.Sessions) != 1 || r.Sessions[0].Code != "regular" || r.Sessions[0].TZ != "America/New_York" {
+			return v, false
+		}
+		v.start, v.end = r.Sessions[0].Start, r.Sessions[0].End
+		start, e1 := boundaryClock(v.start)
+		end, e2 := boundaryClock(v.end)
+		return v, e1 == nil && e2 == nil && start < end
+	}
+	return v, false
+}
+
+// 미장(계획 §3·§7 결정 2): 두 거래소 모두 사용 가능하면 일치할 때만, 한쪽이 미공표
+// held 이면 발행된 쪽을 사용(사용 거래소 기록), 불일치·그 밖의 held/stale/누락은 미확인.
+func mcalConvertUS(index map[[2]string]mcalRow, scope map[string]mcalVenueYear, date string) (mcalOut, []mcalRow) {
+	o := mcalOut{}
+	venues := []string{}
+	for _, venue := range []string{"nyse", "nasdaq"} {
+		if scope[venue].usable {
+			venues = append(venues, venue)
+		} else if !scope[venue].unpublished {
+			o.Reason = "us_scope_unavailable " + venue + ":" + scope[venue].reason
+			return o, nil
+		}
+	}
+	if len(venues) == 0 {
+		o.Reason = "us_scope_unavailable"
+		return o, nil
+	}
+	used := []mcalRow{}
+	var view mcalUSView
+	for i, venue := range venues {
+		r, ok := index[[2]string{venue, date}]
+		if !ok {
+			o.Reason = "row_absent " + venue
+			return o, used
+		}
+		used = append(used, r)
+		v, valid := mcalUSRow(r)
+		if r.Status == "unknown" {
+			o.Reason = "external_unknown " + venue
+			return o, used
+		}
+		if !valid {
+			o.Reason = "session_unusable " + venue
+			return o, used
+		}
+		if i > 0 && v != view {
+			o.Reason = "us_venue_mismatch"
+			return o, used
+		}
+		view = v
+		if o.Special == "" {
+			o.Special = mcalSpecial(r)
+		}
+	}
+	o.USVenues = venues
+	switch {
+	case view.status == "closed":
+		o.Row.Status = "closed"
+	case view.start == "09:30:00" && view.end == "16:00:00":
+		o.Row.Status = "open"
+	default:
+		o.Row.Status = "early_close"
+		windows := []boundaryWindow{}
+		if view.start == "09:30:00" {
+			windows = append(windows, boundaryWindow{"premarket", "04:00:00", "09:30:00"})
+		}
+		windows = append(windows, boundaryWindow{"regular", view.start, view.end})
+		if view.end == "13:00:00" {
+			windows = append(windows, boundaryWindow{"after", "13:00:00", "17:00:00"})
+		}
+		o.Row.Entry.BoundaryOverrides = &boundaryOverrides{Timezone: "America/New_York", Windows: windows}
+	}
+	return o, used
+}
+
+// 좌표·상태·proof 를 채우고 내부 검증(validateWTSDay)을 통과하는지 확인한다.
+func mcalFinish(c slotContract, o *mcalOut, market, venue, date string, b mcalBundle, rows []mcalRow) error {
+	if o.Reason != "" {
+		o.Row = wtsDay{Status: "unknown"}
+	}
+	e := &o.Row.Entry
+	e.Market, e.Venue, e.Date, e.Source = market, venue, date, mcalSource
+	refs, hashes := []string{}, []string{}
+	for _, r := range rows {
+		refs = append(refs, "mcal:"+r.file+"#"+r.Venue+"/"+r.Date)
+		hashes = append(hashes, r.hash)
+	}
+	material, _ := json.Marshal([]any{mcalConverterVersion, b.Pointer.GenerationID, b.Pointer.ManifestSHA256, b.Pointer.ReceivedAt, refs, hashes, o.Row.Status})
+	proofID := calendarHash(material)
+	if len(refs) == 0 {
+		refs, hashes = []string{"mcal:manifest"}, []string{b.Pointer.ManifestSHA256}
+	}
+	e.Proof = canonicalCalendarProof(marketCalendarProof{ProofID: proofID, Kind: mcalProofKind, SourceRefs: refs, SourceRowHashes: hashes})
+	switch o.Row.Status {
+	case "unknown":
+		e.State, e.Basis, e.BoundaryOverrides = calendarUnverified, "unverified", nil
+	case "closed":
+		e.State, e.Basis = calendarConfirmedClosed, "confirmed"
+	default:
+		e.State, e.Basis = calendarConfirmedOpen, "confirmed"
+	}
+	if bo := e.BoundaryOverrides; bo != nil {
+		bo.ContractSHA256 = c.hash
+		bo.ProofID = boundaryProofID(market, venue, date, bo, e.Proof.SourceRefs, e.Proof.SourceRowHashes)
+	}
+	if err := validateWTSDay(c, o.Row); err != nil {
+		return fmt.Errorf("mcal_convert %s/%s/%s: %w", market, venue, date, err)
+	}
+	return nil
+}

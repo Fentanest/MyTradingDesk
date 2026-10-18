@@ -276,11 +276,19 @@ func validateWTSDay(c slotContract, row wtsDay) error {
 func (s *WTSCalendar) Start(deps *Deps) {
 	s.collector = NewMarketCalendarService(deps)
 	s.collector.root = filepath.Join(s.root, "shared/wts-calendar-inputs")
+	// CALIMP-P1: 외부 달력 그림자 importer 는 같은 주기에 받기만 한다(manifest 가
+	// 같으면 연도 파일은 다시 받지 않음). 결과는 어떤 reader 에도 연결하지 않는다.
+	importer := newMcalImporter(filepath.Join(s.root, mcalImportSubdir))
 	go func() {
 		collect := func() {
 			_, err := s.collectOnce(time.Now())
 			if err != nil {
 				log.Printf("WTS calendar collection/publish failed: %v", err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if err := importer.run(ctx, time.Now()); err != nil {
+				log.Printf("market-calendar shadow import failed (previous bundle kept): %v", err)
 			}
 		}
 		collect()
