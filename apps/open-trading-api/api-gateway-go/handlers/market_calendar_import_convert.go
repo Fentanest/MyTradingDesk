@@ -1,7 +1,7 @@
 package handlers
 
 // CALIMP-P1 변환기(계획 §3): 외부 행 → 내부 WTS 달력 엔트리. 그림자 비교 전용이며
-// 운영 reader 는 이 proof 종류를 아직 받지 않는다(P2).
+// P2 reader도 같은 변환기를 재사용한다. publish 전환은 P3다.
 //
 // 외부가 보증하는 범위: 개장/휴장/미확인, 필수 세션(KRX opening_auction·regular·
 // closing_auction, NXT pre·main·after, US regular), 특수일.
@@ -370,7 +370,11 @@ func mcalFinish(c slotContract, o *mcalOut, market, venue, date string, b mcalBu
 	if len(refs) == 0 {
 		refs, hashes = []string{"mcal:manifest"}, []string{b.Pointer.ManifestSHA256}
 	}
-	e.Proof = canonicalCalendarProof(marketCalendarProof{ProofID: proofID, Kind: mcalProofKind, SourceRefs: refs, SourceRowHashes: hashes})
+	fileHash := ""
+	if len(rows) > 0 {
+		fileHash = rows[0].fileHash
+	}
+	e.Proof = canonicalCalendarProof(marketCalendarProof{Import: &mcalEvidence{GenerationID: b.Pointer.GenerationID, ManifestSHA256: b.Pointer.ManifestSHA256, FileSHA256: fileHash, ConverterVersion: mcalConverterVersion, ReceivedAt: b.Pointer.ReceivedAt}, ProofID: proofID, Kind: mcalProofKind, SourceRefs: refs, SourceRowHashes: hashes})
 	switch o.Row.Status {
 	case "unknown":
 		e.State, e.Basis, e.BoundaryOverrides = calendarUnverified, "unverified", nil

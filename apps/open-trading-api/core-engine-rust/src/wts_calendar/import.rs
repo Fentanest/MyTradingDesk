@@ -1,0 +1,568 @@
+//! CALIMP-P2 independent replay of the Go mcal-convert-v1 rules. No network or writer.
+use super::*;
+use crate::calendar_contract::{hash, BoundaryOverrides, BoundaryWindow};
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{value::RawValue, Value};
+
+pub const KIND: &str = "market-calendar-import-v1";
+const SOURCE: &str = "market-calendar:import";
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct Evidence {
+    pub generation_id: String,
+    pub manifest_sha256: String,
+    pub file_sha256: String,
+    pub converter_version: String,
+    pub received_at: String,
+    #[serde(skip)]
+    pub admitted: bool,
+    #[serde(skip)]
+    pub checked_at: String,
+}
+pub fn tagged(e: &MarketCalendarEntry) -> bool {
+    e.proof.kind == KIND || e.source == SOURCE || e.proof.import.is_some()
+}
+pub fn ordinary(e: &MarketCalendarEntry) -> bool {
+    e.proof.import.as_ref().is_some_and(|p| p.admitted)
+        && e.state == CalendarState::ConfirmedOpen
+        && e.boundary_overrides.is_none()
+}
+fn at(s: &str) -> Result<DateTime<Utc>> {
+    Ok(DateTime::parse_from_rfc3339(s)?.with_timezone(&Utc))
+}
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+fn valid_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+#[derive(Deserialize)]
+struct Session {
+    code: String,
+    start: String,
+    end: String,
+    tz: String,
+}
+#[derive(Deserialize)]
+struct Row {
+    date: String,
+    venue: String,
+    status: String,
+    sessions: Vec<Session>,
+}
+struct Bundle {
+    manifest: Value,
+    received: Value,
+    rows: BTreeMap<(String, String), (Row, String, String)>,
+    latest: Value,
+}
+#[derive(Default)]
+pub(super) struct Reader {
+    bundles: BTreeMap<String, Option<Bundle>>,
+    pub files: BTreeMap<PathBuf, Option<FileState>>,
+    pub expires: Option<DateTime<Utc>>,
+}
+impl Reader {
+    fn read(&mut self, path: PathBuf) -> Result<Vec<u8>> {
+        self.files.insert(path.clone(), file_state(&path).ok());
+        let raw = fs::read(&path)?;
+        if file_state(&path).ok() != self.files[&path] {
+            bail!("mcal changed during read")
+        }
+        Ok(raw)
+    }
+    fn bundle(&mut self, root: &str, sha: &str) -> Result<Bundle> {
+        if !valid_hash(sha) {
+            bail!("mcal manifest hash")
+        }
+        let dir = Path::new(root).join("shared/market-calendar-import");
+        let base = dir.join("bundles").join(sha);
+        let raw = self.read(base.join("manifest.json"))?;
+        if hash(&raw) != sha {
+            bail!("mcal manifest hash")
+        }
+        let manifest: Value = serde_json::from_slice(&raw)?;
+        if manifest["schema_version"] != 1 || text(&manifest, "generation_id").is_empty() {
+            bail!("mcal manifest schema")
+        }
+        let received = serde_json::from_slice(&self.read(base.join("received.json"))?)?;
+        let latest = serde_json::from_slice(&self.read(dir.join("freshness.json"))?)?;
+        let mut rows = BTreeMap::new();
+        for f in manifest["files"].as_array().context("mcal files")? {
+            let year = f["year"].as_i64().context("mcal year")?;
+            if text(f, "path") != format!("calendar-{year}.json") || !valid_hash(text(f, "sha256"))
+            {
+                bail!("mcal file path")
+            }
+            let raw = self.read(base.join(text(f, "path")))?;
+            if hash(&raw) != text(f, "sha256") {
+                bail!("mcal file hash")
+            }
+            for raw_row in serde_json::from_slice::<Vec<Box<RawValue>>>(&raw)? {
+                let row: Row = serde_json::from_str(raw_row.get())?;
+                rows.insert(
+                    (row.venue.clone(), row.date.clone()),
+                    (
+                        row,
+                        hash(raw_row.get().as_bytes()),
+                        text(f, "sha256").into(),
+                    ),
+                );
+            }
+        }
+        Ok(Bundle {
+            manifest,
+            received,
+            rows,
+            latest,
+        })
+    }
+    pub fn replay(
+        &mut self,
+        root: &str,
+        contract: &Contract,
+        row: &mut Day,
+        published: &str,
+        now: DateTime<Utc>,
+    ) {
+        let key = row
+            .entry
+            .proof
+            .import
+            .as_ref()
+            .map(|p| p.manifest_sha256.clone())
+            .unwrap_or_default();
+        if !self.bundles.contains_key(&key) {
+            let bundle = self.bundle(root, &key).ok();
+            self.bundles.insert(key.clone(), bundle);
+        }
+        let verified = self.bundles[&key]
+            .as_ref()
+            .context("mcal bundle")
+            .and_then(|b| verify(contract, row, b, published, now));
+        match verified {
+            Ok(checked) => {
+                for duration in [Duration::hours(48), Duration::days(7)] {
+                    // Expiry is strictly greater than the threshold, including exact instants.
+                    let edge = checked + duration + Duration::nanoseconds(1);
+                    if edge >= now && self.expires.is_none_or(|e| edge < e) {
+                        self.expires = Some(edge)
+                    }
+                }
+                if let Some(p) = row.entry.proof.import.as_mut() {
+                    p.admitted = true;
+                    p.checked_at = checked.to_rfc3339();
+                }
+            }
+            Err(_) => {
+                row.status = "unknown".into();
+                row.entry.state = CalendarState::Unverified;
+                row.entry.basis = "unverified".into();
+                row.entry.boundary_overrides = None;
+            }
+        }
+    }
+}
+fn scope<'a>(b: &'a Bundle, venue: &str, year: &str) -> Result<&'a Value> {
+    b.manifest["scopes"]
+        .as_array()
+        .context("mcal scopes")?
+        .iter()
+        .find(|s| text(s, "venue") == venue && s["year"].to_string() == year)
+        .context("mcal scope absent")
+}
+fn unpublished(s: &Value, venue: &str, year: &str) -> bool {
+    s["validity"] == "held"
+        && s["included"] == false
+        && s["evidence_generation"].is_null()
+        && s["reason"] == format!("{venue}-{year}-annual")
+}
+fn checked(
+    b: &Bundle,
+    venue: &str,
+    year: &str,
+    published: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
+    let s = scope(b, venue, year)?;
+    let clock = &b.latest["scopes"][format!("{venue}/{year}")];
+    if s["included"] != true || s["validity"] != "valid" || clock["validity"] != "valid" {
+        bail!("mcal scope unavailable")
+    }
+    let original = at(text(s, "last_checked_at"))?;
+    let checked = original.min(at(text(clock, "last_valid_checked_at"))?);
+    if original > published
+        || published - original > Duration::days(7)
+        || now - checked > Duration::days(7)
+    {
+        bail!("mcal scope expired")
+    }
+    Ok(checked)
+}
+fn window(code: &str, start: &str, end: &str) -> BoundaryWindow {
+    BoundaryWindow {
+        window_code: code.into(),
+        start: start.into(),
+        end: end.into(),
+    }
+}
+fn normalized(row: &Row) -> Result<Vec<BoundaryWindow>> {
+    let mut windows = Vec::new();
+    let closing = row
+        .sessions
+        .iter()
+        .find(|s| s.code == "closing_auction")
+        .map(|s| s.start.as_str());
+    for s in &row.sessions {
+        let code = if row.venue == "nxt" && s.code == "after" {
+            "after_execution"
+        } else {
+            &s.code
+        };
+        let allowed = if row.venue == "krx" {
+            ["opening_auction", "regular", "closing_auction"]
+        } else {
+            ["pre", "main", "after_execution"]
+        };
+        if !allowed.contains(&code) || s.tz != "Asia/Seoul" {
+            bail!("mcal unknown session")
+        }
+        let end = if code == "regular" {
+            closing.map(|c| c.min(s.end.as_str())).unwrap_or(&s.end)
+        } else {
+            &s.end
+        };
+        windows.push(window(code, &s.start, end));
+    }
+    windows.sort_by(|a, b| a.start.cmp(&b.start));
+    let mut previous = -1;
+    for w in &windows {
+        let start = calendar_contract::clock_seconds(&w.start)?;
+        let end = calendar_contract::clock_seconds(&w.end)?;
+        if start >= end || start < previous {
+            bail!("mcal session overlap")
+        }
+        previous = end;
+    }
+    Ok(windows)
+}
+fn required(venue: &str, date: &str) -> Result<Vec<BoundaryWindow>> {
+    let contract: Value = serde_json::from_slice(&fs::read(
+        calendar_contract::contract_dir().join("candle-slot-contract.json"),
+    )?)?;
+    let d: Value = serde_json::from_slice(&fs::read(
+        calendar_contract::contract_dir().join(text(&contract["sources"]["kr"], "file")),
+    )?)?;
+    let rules = d["effective_selector"]["rules"]
+        .as_array()
+        .context("mcal selector")?;
+    if rules.len() != 1 {
+        bail!("mcal selector")
+    }
+    let legacy = date < text(&rules[0], "effective_from").replace('-', "").as_str();
+    let clock = |name: &str| -> Result<String> {
+        let old = &d["effective_selector"]["legacy_overrides"]["boundaries"][name];
+        let value = if legacy && !old.is_null() {
+            old
+        } else {
+            &d["boundaries"][name]
+        };
+        let sec = value.as_i64().context("mcal boundary")?;
+        Ok(format!(
+            "{:02}:{:02}:{:02}",
+            sec / 3600,
+            sec / 60 % 60,
+            sec % 60
+        ))
+    };
+    let codes = if venue == "krx" {
+        ["opening_auction", "regular", "closing_auction"]
+    } else {
+        ["pre", "main", "after_execution"]
+    };
+    let mut windows = Vec::new();
+    for w in d["official_windows"][venue]
+        .as_array()
+        .context("mcal windows")?
+    {
+        if codes.contains(&text(w, "code")) {
+            windows.push(window(
+                text(w, "code"),
+                &clock(text(w, "start_boundary"))?,
+                &clock(text(w, "end_boundary"))?,
+            ));
+        }
+    }
+    windows.sort_by(|a, b| a.start.cmp(&b.start));
+    Ok(windows)
+}
+fn verify(
+    contract: &Contract,
+    day: &Day,
+    b: &Bundle,
+    published: &str,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
+    let e = &day.entry;
+    let p = e.proof.import.as_ref().context("mcal proof")?;
+    let published = at(published)?;
+    if p.converter_version != "mcal-convert-v1"
+        || p.generation_id != text(&b.manifest, "generation_id")
+        || p.generation_id != text(&b.received, "generation_id")
+        || p.manifest_sha256 != text(&b.received, "manifest_sha256")
+        || p.received_at != text(&b.received, "received_at")
+        || at(&p.received_at)? > published
+        || published > now
+        || e.date.as_str() < "20260101"
+        || e.date.len() != 8
+        || e.source != SOURCE
+        || e.proof.kind != KIND
+        || e.proof.official.is_some()
+        || !e.proof.provider_record_refs.is_empty()
+        || !e.proof.raw_response_refs.is_empty()
+        || !e.proof.request_hashes.is_empty()
+        || !e.proof.response_hashes.is_empty()
+        || !e.proof.end_proofs.is_empty()
+        || e.holiday_observation.is_some()
+    {
+        bail!("mcal proof mismatch")
+    }
+    let year = &e.date[..4];
+    let mut venues = vec![e.venue.as_str()];
+    if e.market == "us" {
+        venues.clear();
+        for venue in ["nyse", "nasdaq"] {
+            let s = scope(b, venue, year)?;
+            if unpublished(s, venue, year) {
+                if b.latest["scopes"][format!("{venue}/{year}")]["unpublished"] != true {
+                    bail!("mcal unpublished revoked")
+                }
+            } else {
+                venues.push(venue)
+            }
+        }
+    }
+    if venues.is_empty() {
+        bail!("mcal no venue")
+    }
+    let mut oldest = now;
+    let mut refs = Vec::new();
+    let mut hashes = Vec::new();
+    let mut view = None;
+    let mut windows = Vec::new();
+    let mut status = "closed";
+    for venue in venues {
+        oldest = oldest.min(checked(b, venue, year, published, now)?);
+        let (r, sha, file_sha) = b
+            .rows
+            .get(&(venue.into(), e.date.clone()))
+            .context("mcal row absent")?;
+        if file_sha != &p.file_sha256 {
+            bail!("mcal file proof mismatch")
+        }
+        refs.push(format!("mcal:calendar-{year}.json#{venue}/{}", e.date));
+        hashes.push(sha.clone());
+        if r.status == "closed" && r.sessions.is_empty() {
+            status = "closed"
+        } else if r.status == "open" && e.market == "kr" {
+            windows = normalized(r)?;
+            if windows.is_empty() {
+                bail!("mcal empty sessions")
+            }
+            status = if windows == required(venue, &e.date)? {
+                windows.clear();
+                "open"
+            } else {
+                "special_open"
+            };
+        } else if r.status == "open" && e.market == "us" && r.sessions.len() == 1 {
+            let s = &r.sessions[0];
+            if s.code != "regular"
+                || s.tz != "America/New_York"
+                || calendar_contract::clock_seconds(&s.start)?
+                    >= calendar_contract::clock_seconds(&s.end)?
+            {
+                bail!("mcal US session")
+            }
+            status = "open";
+            if s.start != "09:30:00" || s.end != "16:00:00" {
+                status = "early_close";
+                windows.clear();
+                if s.start == "09:30:00" {
+                    windows.push(window("premarket", "04:00:00", "09:30:00"))
+                }
+                windows.push(window("regular", &s.start, &s.end));
+                if s.end == "13:00:00" {
+                    windows.push(window("after", "13:00:00", "17:00:00"))
+                }
+            }
+        } else {
+            bail!("mcal unknown")
+        }
+        if e.market == "us" {
+            let next = (
+                r.status.clone(),
+                r.sessions.first().map(|s| (s.start.clone(), s.end.clone())),
+            );
+            if view.as_ref().is_some_and(|old| old != &next) {
+                bail!("mcal US mismatch")
+            };
+            view = Some(next);
+        }
+    }
+    if e.proof.source_refs != refs
+        || e.proof.source_row_hashes != hashes
+        || day.status != status
+        || e.basis != "confirmed"
+        || e.state
+            != if status == "closed" {
+                CalendarState::ConfirmedClosed
+            } else {
+                CalendarState::ConfirmedOpen
+            }
+    {
+        bail!("mcal conversion mismatch")
+    }
+    let expected = if windows.is_empty() {
+        None
+    } else {
+        let mut b = BoundaryOverrides {
+            timezone: if e.market == "kr" {
+                "Asia/Seoul"
+            } else {
+                "America/New_York"
+            }
+            .into(),
+            windows,
+            candle_slot_contract_sha256: contract.sha256.clone(),
+            boundary_proof_id: String::new(),
+            suppressed_windows: Vec::new(),
+        };
+        let sources = refs.into_iter().zip(hashes).collect::<Vec<_>>();
+        b.boundary_proof_id =
+            calendar_contract::boundary_proof_id(&e.market, &e.venue, &e.date, &b, &sources);
+        Some(b)
+    };
+    if e.boundary_overrides != expected {
+        bail!("mcal conversion boundary mismatch")
+    }
+    let mut proof = e.proof.clone();
+    proof.proof_id.clear();
+    if hash(&serde_json::to_vec(&proof)?) != e.proof.proof_id {
+        bail!("mcal proof hash")
+    }
+    super::validate_boundary(contract, e)?;
+    Ok(oldest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for e in fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                copy_tree(&e.path(), &to.join(e.file_name()));
+            } else {
+                fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    #[test]
+    fn import_replay_slots_isolation_and_clock_expiry() {
+        let root = std::env::temp_dir().join(format!("calimp-p2-rust-{}", std::process::id()));
+        copy_tree(
+            &calendar_contract::contract_dir().join("fixtures/market-calendar-import"),
+            &root,
+        );
+        let now = at("2026-10-19T00:00:00Z").unwrap();
+        let loaded = super::super::load_at(root.to_str().unwrap(), now).unwrap();
+        for (market, venue, date) in [
+            ("kr", "krx", "20261005"),
+            ("kr", "nxt", "20261005"),
+            ("us", "regular", "20261005"),
+        ] {
+            let e = loaded.entry(market, venue, date).unwrap();
+            assert!(ordinary(&e), "{market}/{venue}: {e:?}");
+        }
+        let engine = crate::candle_expectations::ExpectationEngine::with_calendar(
+            loaded.clone(),
+            &calendar_contract::contract_dir(),
+            60,
+        )
+        .unwrap();
+        for (session, date) in [
+            ("J", "20261005"),
+            ("regular", "20261005"),
+            ("J", "20260102"),
+        ] {
+            let result = engine
+                .expected_slots(
+                    session,
+                    NaiveDate::parse_from_str(date, "%Y%m%d").unwrap(),
+                    "1m",
+                )
+                .unwrap();
+            assert!(
+                matches!(
+                    result,
+                    crate::candle_expectations::SlotOutcome::Available { .. }
+                ),
+                "{result:?}"
+            );
+        }
+        let early = loaded.entry("us", "regular", "20261127").unwrap();
+        assert!(super::super::unverified_us_session(&early, "daytime"));
+        assert!(!super::super::unverified_us_session(&early, "after"));
+        // Clock crosses warning then hard expiry without changing any file.
+        let stale =
+            super::super::load_at(root.to_str().unwrap(), now + Duration::hours(49)).unwrap();
+        assert!(ordinary(&stale.entry("kr", "krx", "20261005").unwrap()));
+        let exact =
+            super::super::load_at(root.to_str().unwrap(), now + Duration::hours(167)).unwrap();
+        assert!(ordinary(&exact.entry("kr", "krx", "20261005").unwrap()));
+        let just_expired = super::super::load_at(
+            root.to_str().unwrap(),
+            now + Duration::hours(167) + Duration::nanoseconds(1),
+        )
+        .unwrap();
+        assert_eq!(
+            just_expired.entry("kr", "krx", "20261005").unwrap().state,
+            CalendarState::Unverified
+        );
+        let expired =
+            super::super::load_at(root.to_str().unwrap(), now + Duration::days(8)).unwrap();
+        assert_eq!(
+            expired.entry("kr", "krx", "20261005").unwrap().state,
+            CalendarState::Unverified
+        );
+        assert_ne!(loaded.generation(), expired.generation());
+        // A fresh parser must quarantine only the forged internal row.
+        let path = root.join("shared/wts-calendar.json");
+        let mut doc: Document = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        doc.entries[0].status = "closed".into();
+        doc.entries[0].entry.state = CalendarState::ConfirmedClosed;
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let changed = super::super::load_at(root.to_str().unwrap(), now).unwrap();
+        assert_eq!(
+            changed.entry("kr", "krx", "20261005").unwrap().state,
+            CalendarState::Unverified
+        );
+        assert!(ordinary(&changed.entry("kr", "nxt", "20261005").unwrap()));
+        // Cached readers observe evidence loss too, never retain permission.
+        let p = doc.entries[1].entry.proof.import.as_ref().unwrap();
+        fs::remove_file(
+            root.join("shared/market-calendar-import/bundles")
+                .join(&p.manifest_sha256)
+                .join("calendar-2026.json"),
+        )
+        .unwrap();
+        let missing = super::super::load_at(root.to_str().unwrap(), now).unwrap();
+        assert_eq!(
+            missing.entry("kr", "nxt", "20261005").unwrap().state,
+            CalendarState::Unverified
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

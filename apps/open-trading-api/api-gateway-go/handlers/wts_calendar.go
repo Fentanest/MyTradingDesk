@@ -82,6 +82,9 @@ type WTSCalendar struct {
 	digest            string
 	contractHash      string
 	snapshot          wtsCalendarSnapshot
+	hasImport         bool
+	importFiles       map[string]os.FileInfo
+	importExpires     time.Time
 	hasOfficial       bool
 	officialFiles     map[string]os.FileInfo
 	officialCheckedAt time.Time
@@ -135,7 +138,7 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.snapshot != nil && s.officialCacheCurrent() && sameWTSFile(s.info, info) && s.contractHash == c.hash {
+	if s.snapshot != nil && s.importCacheCurrent() && s.officialCacheCurrent() && sameWTSFile(s.info, info) && s.contractHash == c.hash {
 		return s.snapshot, nil
 	}
 	raw, err := os.ReadFile(s.path())
@@ -150,7 +153,7 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 		return nil, fmt.Errorf("wts_calendar_generation_changed")
 	}
 	digest := calendarHash(raw)
-	if s.snapshot != nil && s.officialCacheCurrent() && digest == s.digest && c.hash == s.contractHash {
+	if s.snapshot != nil && s.importCacheCurrent() && s.officialCacheCurrent() && digest == s.digest && c.hash == s.contractHash {
 		s.info = after
 		return s.snapshot, nil
 	}
@@ -163,7 +166,7 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	}
 	result := wtsCalendarSnapshot{}
 	official := map[string]*officialCalendar{}
-	if d.SchemaVersion == 2 {
+	if d.SchemaVersion == 2 && d.OfficialGeneration != "" {
 		native, err := wtsReadOfficialGeneration(s.root, d.OfficialGeneration)
 		if err != nil {
 			return nil, err
@@ -171,9 +174,44 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 		official[d.OfficialGeneration] = native
 	}
 	now := time.Now()
+	importFiles := map[string]os.FileInfo{}
+	replays := map[string]mcalReplay{}
+	hasImport := false
+	importExpires := now.Add(7 * 24 * time.Hour)
 	for _, row := range d.Entries {
 		e := row.Entry
-		if officialTagged(e) {
+		if mcalTagged(e) {
+			hasImport = true
+			// Structural damage is still an envelope error; evidence failure is local.
+			// Validate coordinates below after replay. A forged conversion, including
+			// boundary proof, must not suppress unrelated rows.
+			p := e.Proof.Import
+			if p == nil {
+				row = mcalUnverified(row)
+			} else {
+				key := p.ManifestSHA256 + ":" + p.GenerationID + ":" + p.ReceivedAt + ":" + p.ConverterVersion
+				replay, ok := replays[key]
+				if !ok {
+					published, err := time.Parse(time.RFC3339Nano, d.GeneratedAt)
+					if err == nil {
+						replay, _ = mcalLoadReplay(s.root, c, p, published, now, importFiles)
+					}
+					replays[key] = replay
+					for _, clock := range replay.clocks.Scopes {
+						if at, err := time.Parse(time.RFC3339Nano, clock.LastValidCheckedAt); err == nil {
+							for _, duration := range []time.Duration{48 * time.Hour, 7 * 24 * time.Hour} {
+								edge := at.Add(duration)
+								if !edge.Before(now) && edge.Before(importExpires) {
+									importExpires = edge
+								}
+							}
+						}
+					}
+				}
+				row = mcalReplayRow(row, replay)
+			}
+			e = row.Entry
+		} else if officialTagged(e) {
 			if d.SchemaVersion != 2 || e.Proof.Official == nil {
 				return nil, fmt.Errorf("official schema/proof")
 			}
@@ -214,7 +252,8 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 		}
 		result[key] = e
 	}
-	s.hasOfficial = d.SchemaVersion == 2
+	s.hasImport, s.importFiles, s.importExpires = hasImport, importFiles, importExpires
+	s.hasOfficial = len(official) > 0
 	s.officialFiles = map[string]os.FileInfo{}
 	for _, native := range official {
 		for p, info := range native.files {
@@ -546,4 +585,8 @@ func (s *WTSCalendar) officialCacheCurrent() bool {
 		}
 	}
 	return true
+}
+
+func (s *WTSCalendar) importCacheCurrent() bool {
+	return !s.hasImport || (time.Now().After(s.officialCheckedAt) && time.Now().Before(s.importExpires) && mcalFilesCurrent(s.importFiles))
 }

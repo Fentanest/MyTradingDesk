@@ -1,5 +1,6 @@
 //! SPLIT P2 input adapter. Reads the gateway artifact only, never the candle
 //! ledger/provider cache. Owns the shared calendar wire DTOs.
+pub(crate) mod import;
 pub(crate) mod types;
 
 use crate::{
@@ -60,17 +61,27 @@ pub(crate) struct LiveSnapshot {
     digest: String,
     file_state: FileState,
     official: bool,
+    import_files: BTreeMap<PathBuf, Option<FileState>>,
+    import_expires: Option<chrono::DateTime<chrono::Utc>>,
     official_files: BTreeMap<PathBuf, Option<FileState>>,
     official_checked_at: chrono::DateTime<chrono::Utc>,
 }
 impl LiveSnapshot {
     fn official_current(&self) -> bool {
-        !self.official
-            || (chrono::Utc::now() >= self.official_checked_at
-                && self
-                    .official_files
-                    .iter()
-                    .all(|(p, s)| &file_state(p).ok() == s))
+        self.official_current_at(chrono::Utc::now())
+    }
+    fn official_current_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.import_expires.is_none_or(|at| now < at)
+            && self
+                .import_files
+                .iter()
+                .all(|(p, s)| &file_state(p).ok() == s)
+            && (!self.official
+                || (now >= self.official_checked_at
+                    && self
+                        .official_files
+                        .iter()
+                        .all(|(p, s)| &file_state(p).ok() == s)))
     }
 
     pub(crate) fn us_closed_dates(&self) -> std::collections::HashSet<NaiveDate> {
@@ -104,7 +115,21 @@ impl LiveSnapshot {
             Some(p) => {
                 serde_json::json!({"status":"ready","generation_sha256":p.generation_sha256,"evidence_scope":"published_schedule"})
             }
-            None => serde_json::json!({"status":"legacy"}),
+            None => {
+                let imported = self
+                    .entries
+                    .values()
+                    .filter(|e| import::tagged(e))
+                    .collect::<Vec<_>>();
+                if imported.is_empty() {
+                    serde_json::json!({"status":"legacy"})
+                } else {
+                    serde_json::json!({"status":"ready", "evidence_scope":import::KIND,
+                        "unverified_rows":imported.iter().filter(|e|e.state==CalendarState::Unverified).count(),
+                        "stale":imported.iter().any(|e|e.proof.import.as_ref().is_some_and(|p|
+                            chrono::DateTime::parse_from_rfc3339(&p.checked_at).is_ok_and(|at|chrono::Utc::now().signed_duration_since(at)>chrono::Duration::hours(48))))})
+                }
+            }
         }
     }
     pub fn generation(&self) -> String {
@@ -131,7 +156,11 @@ impl crate::candle_expectations::Calendar for Arc<LiveSnapshot> {
     }
 }
 pub(crate) fn unverified_us_session(entry: &MarketCalendarEntry, session: &str) -> bool {
-    if entry.market != "us" || entry.source != "wts:official-calendar" || !entry.state.is_open() {
+    if entry.market != "us"
+        || (entry.source != "wts:official-calendar"
+            && !entry.proof.import.as_ref().is_some_and(|p| p.admitted))
+        || !entry.state.is_open()
+    {
         return false;
     }
     let Some(b) = &entry.boundary_overrides else {
@@ -218,7 +247,10 @@ pub(crate) fn validate_live_entry(contract: &Contract, entry: &MarketCalendarEnt
     if entry.proof.kind == "wts-historical-snapshot-v1" && !historical_entry(entry) {
         bail!("wts_history_proof");
     }
-    if entry.state == CalendarState::Unverified || entry.proof.proof_id.is_empty() {
+    if (import::tagged(entry) && !entry.proof.import.as_ref().is_some_and(|p| p.admitted))
+        || entry.state == CalendarState::Unverified
+        || entry.proof.proof_id.is_empty()
+    {
         bail!("calendar_unverified");
     }
     if !entry.basis.is_empty() && entry.basis != entry.state.basis()
@@ -229,6 +261,9 @@ pub(crate) fn validate_live_entry(contract: &Contract, entry: &MarketCalendarEnt
     validate_boundary(contract, entry)
 }
 pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
+    load_at(root, chrono::Utc::now())
+}
+fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSnapshot>> {
     let path = PathBuf::from(root).join("shared/wts-calendar.json");
     let mut cache = CACHE
         .lock()
@@ -239,7 +274,7 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
     }
     let contract = Contract::load()?;
     if let Some(old) = cache.get(&path) {
-        if old.official_current()
+        if old.official_current_at(now)
             && state == old.file_state
             && contract.sha256 == old.contract.sha256
         {
@@ -252,7 +287,9 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
     }
     let digest = calendar_contract::hash(&raw);
     if let Some(old) = cache.get(&path) {
-        if old.official_current() && digest == old.digest && contract.sha256 == old.contract.sha256
+        if old.official_current_at(now)
+            && digest == old.digest
+            && contract.sha256 == old.contract.sha256
         {
             let updated = Arc::new(LiveSnapshot {
                 file_state: state,
@@ -269,7 +306,7 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
     {
         bail!("wts_calendar_schema_contract");
     }
-    let official = if doc.schema_version == 2 {
+    let official = if doc.schema_version == 2 && !doc.official_generation.is_empty() {
         let c = crate::wts_official_native::OfficialCalendar::load_generation(
             Path::new(root),
             Some(&doc.official_generation),
@@ -282,9 +319,13 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
         None
     };
     let mut entries = BTreeMap::new();
-    for row in doc.entries {
+    let mut importer = import::Reader::default();
+    for mut row in doc.entries {
+        if import::tagged(&row.entry) {
+            importer.replay(root, &contract, &mut row, &doc.generated_at, now);
+        }
         let mut e = row.entry;
-        if crate::wts_official_native::tagged(&e) {
+        if !import::tagged(&e) && crate::wts_official_native::tagged(&e) {
             let c = official.as_ref().context("official schema/proof")?;
             if e.proof
                 .official
@@ -303,8 +344,12 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
             {
                 bail!("official WTS projection mismatch {}/{}", e.venue, e.date)
             };
-            e = c.wts_entry(&e.venue, &e.date, chrono::Utc::now())?;
-        } else if doc.schema_version == 2 && e.market == "kr" && !historical_entry(&e) {
+            e = c.wts_entry(&e.venue, &e.date, now)?;
+        } else if doc.schema_version == 2
+            && e.market == "kr"
+            && !historical_entry(&e)
+            && !import::tagged(&e)
+        {
             bail!("official KR evidence required")
         };
         // The artifact is self-contained. Old provider/raw references require
@@ -315,7 +360,10 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
         {
             bail!("wts_calendar_external_evidence");
         }
-        if e.proof.kind == "wts-historical-snapshot-v1" && !historical_entry(&e) {
+        if e.proof.kind == "wts-historical-snapshot-v1"
+            && !historical_entry(&e)
+            && !import::tagged(&e)
+        {
             bail!("wts_history_proof");
         }
         let date = NaiveDate::parse_from_str(&e.date, "%Y%m%d")?;
@@ -365,6 +413,14 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
     } else {
         digest
     };
+    let digest = if !importer.files.is_empty() {
+        calendar_contract::hash(&serde_json::to_vec(&(
+            digest,
+            entries.values().collect::<Vec<_>>(),
+        ))?)
+    } else {
+        digest
+    };
     let snapshot = Arc::new(LiveSnapshot {
         contract,
         entries: Arc::new(entries),
@@ -372,13 +428,15 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
         digest,
         file_state: state,
         official: doc.schema_version == 2,
+        import_files: importer.files,
+        import_expires: importer.expires,
         official_files: official
             .as_ref()
             .map(|c| c.files.clone())
             .unwrap_or_default(),
-        official_checked_at: chrono::Utc::now(),
+        official_checked_at: now,
     });
-    if !snapshot.is_current()? {
+    if file_state(&snapshot.path)? != snapshot.file_state || !snapshot.official_current_at(now) {
         bail!("calendar changed during load");
     }
     cache.insert(path, Arc::clone(&snapshot));

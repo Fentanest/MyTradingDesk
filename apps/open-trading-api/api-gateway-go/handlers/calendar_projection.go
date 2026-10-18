@@ -174,6 +174,9 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 				continue
 			}
 		}
+		if mcalAdmitted(e) {
+			v.OfficialSchedule = mcalHealth(e, now)
+		}
 		v.Basis = basis
 		v.ProofID = calendarProjectionDigest(e)
 		v.State = "KnownClosed"
@@ -182,7 +185,7 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 			// A confirmed date without boundary history is insufficient for KRX/US
 			// order phases. Verified rule projection explicitly authorizes normal
 			// future KRX hours; NXT ordinary dates already have this N1 contract.
-			if basis == "confirmed" && e.BoundaryOverrides == nil && !(market == "kr" && axis == "nxt") && !wtsOrdinaryKR(e) {
+			if basis == "confirmed" && e.BoundaryOverrides == nil && !(market == "kr" && axis == "nxt") && !wtsOrdinaryKR(e) && !mcalOrdinary(e) {
 				v.State, v.Basis, v.Phase, v.Reason = "Unknown", "unverified", "unknown", "boundary_history_unverified"
 				allClosed = false
 				p.Venues[axis] = v
@@ -233,7 +236,7 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 						}
 					}
 				}
-				if market == "us" && e.Source == "wts:official-calendar" && v.Phase == "closed" {
+				if market == "us" && (e.Source == "wts:official-calendar" || mcalAdmitted(e)) && v.Phase == "closed" {
 					code := string(ussession.At(now).Code)
 					if code == "daytime" {
 						code = "daytime_current"

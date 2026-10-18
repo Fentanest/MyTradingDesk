@@ -1,0 +1,270 @@
+{
+  "schema_version": 2,
+  "contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+  "generated_at": "2026-10-19T00:00:00Z",
+  "entries": [
+    {
+      "status": "open",
+      "entry": {
+        "basis": "confirmed",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20261005",
+        "state": "confirmed_open",
+        "source": "market-calendar:import",
+        "proof": {
+          "import": {
+            "generation_id": "synthetic-p2",
+            "manifest_sha256": "9c5db49228b927a356955d4f5466df0688ee63b3e385b7b7aceb2ced97303e1f",
+            "file_sha256": "429c3e7280560babf143e39d9dbc885d59e707951ea4ba5f595e7465a9b5349b",
+            "converter_version": "mcal-convert-v1",
+            "received_at": "2026-10-18T23:59:00Z"
+          },
+          "proof_id": "6ee8b52116023aa186f3d0bba7444e4067cdb6424c296045f1f61f5ae1f477c0",
+          "kind": "market-calendar-import-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "mcal:calendar-2026.json#krx/20261005"
+          ],
+          "source_row_hashes": [
+            "9dcb910416e34cd1a80b2b99d5ce6b7cbcc724c270617a555165290d46a916f2"
+          ]
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "confirmed",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20261005",
+        "state": "confirmed_open",
+        "source": "market-calendar:import",
+        "proof": {
+          "import": {
+            "generation_id": "synthetic-p2",
+            "manifest_sha256": "9c5db49228b927a356955d4f5466df0688ee63b3e385b7b7aceb2ced97303e1f",
+            "file_sha256": "429c3e7280560babf143e39d9dbc885d59e707951ea4ba5f595e7465a9b5349b",
+            "converter_version": "mcal-convert-v1",
+            "received_at": "2026-10-18T23:59:00Z"
+          },
+          "proof_id": "d73c96072aa1cb28eb5b71c4e182991a469d3ee9bfff93244e735acb74942ae9",
+          "kind": "market-calendar-import-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "mcal:calendar-2026.json#nxt/20261005"
+          ],
+          "source_row_hashes": [
+            "e782524e1091b131ffd142d5166a81a73cc45f2749a44cfeed8cc73aaf7ffec8"
+          ]
+        }
+      }
+    },
+    {
+      "status": "special_open",
+      "entry": {
+        "basis": "confirmed",
+        "market": "kr",
+        "venue": "krx",
+        "date": "20260102",
+        "state": "confirmed_open",
+        "source": "market-calendar:import",
+        "proof": {
+          "import": {
+            "generation_id": "synthetic-p2",
+            "manifest_sha256": "9c5db49228b927a356955d4f5466df0688ee63b3e385b7b7aceb2ced97303e1f",
+            "file_sha256": "429c3e7280560babf143e39d9dbc885d59e707951ea4ba5f595e7465a9b5349b",
+            "converter_version": "mcal-convert-v1",
+            "received_at": "2026-10-18T23:59:00Z"
+          },
+          "proof_id": "497260ffb4f9898307ae0410e09fe6f3005d379ecac1d372b35f4c2401555a4a",
+          "kind": "market-calendar-import-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "mcal:calendar-2026.json#krx/20260102"
+          ],
+          "source_row_hashes": [
+            "b865c53ad038b062800d9f1d70b46c33d240aa10fb2120c88c8dc6276ec7b5af"
+          ]
+        },
+        "boundary_overrides": {
+          "timezone": "Asia/Seoul",
+          "windows": [
+            {
+              "window_code": "opening_auction",
+              "start": "09:30:00",
+              "end": "10:00:00"
+            },
+            {
+              "window_code": "regular",
+              "start": "10:00:00",
+              "end": "15:20:00"
+            },
+            {
+              "window_code": "closing_auction",
+              "start": "15:20:00",
+              "end": "15:30:00"
+            }
+          ],
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "9ecfb9b6e44354257876272939dbff43a10a432a876a44468ef8a7e4be0443f0"
+        }
+      }
+    },
+    {
+      "status": "special_open",
+      "entry": {
+        "basis": "confirmed",
+        "market": "kr",
+        "venue": "nxt",
+        "date": "20260102",
+        "state": "confirmed_open",
+        "source": "market-calendar:import",
+        "proof": {
+          "import": {
+            "generation_id": "synthetic-p2",
+            "manifest_sha256": "9c5db49228b927a356955d4f5466df0688ee63b3e385b7b7aceb2ced97303e1f",
+            "file_sha256": "429c3e7280560babf143e39d9dbc885d59e707951ea4ba5f595e7465a9b5349b",
+            "converter_version": "mcal-convert-v1",
+            "received_at": "2026-10-18T23:59:00Z"
+          },
+          "proof_id": "b6a041258519186593a053e03efedf1c76ef23b4b6b1f04dc8ad63854a7efb44",
+          "kind": "market-calendar-import-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "mcal:calendar-2026.json#nxt/20260102"
+          ],
+          "source_row_hashes": [
+            "31462bfcd519b4b8e7adbeb61c614d6cd574970d8923ad155ad09f0c680a7f74"
+          ]
+        },
+        "boundary_overrides": {
+          "timezone": "Asia/Seoul",
+          "windows": [
+            {
+              "window_code": "main",
+              "start": "10:00:30",
+              "end": "15:20:00"
+            },
+            {
+              "window_code": "after_execution",
+              "start": "15:40:00",
+              "end": "20:00:00"
+            }
+          ],
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "1fa21b1c25cd0f61dc0d5560d87b6827f3ea4edeb28e1b7ed7f06e4ba910f03e"
+        }
+      }
+    },
+    {
+      "status": "open",
+      "entry": {
+        "basis": "confirmed",
+        "market": "us",
+        "venue": "regular",
+        "date": "20261005",
+        "state": "confirmed_open",
+        "source": "market-calendar:import",
+        "proof": {
+          "import": {
+            "generation_id": "synthetic-p2",
+            "manifest_sha256": "9c5db49228b927a356955d4f5466df0688ee63b3e385b7b7aceb2ced97303e1f",
+            "file_sha256": "429c3e7280560babf143e39d9dbc885d59e707951ea4ba5f595e7465a9b5349b",
+            "converter_version": "mcal-convert-v1",
+            "received_at": "2026-10-18T23:59:00Z"
+          },
+          "proof_id": "8adf3fbe383f24b6b96338d595a0f435efc5e686b7151ff8178b08e896a4d398",
+          "kind": "market-calendar-import-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "mcal:calendar-2026.json#nyse/20261005",
+            "mcal:calendar-2026.json#nasdaq/20261005"
+          ],
+          "source_row_hashes": [
+            "b78e3b3ccee1c6aeed1e8d9eff41c9a0694a09b075a526d729f6a6db2d186927",
+            "c79c5aecc1a9720cc09ef1edac68d358c69efb248da23ab02dad1984cc0d1e49"
+          ]
+        }
+      }
+    },
+    {
+      "status": "early_close",
+      "entry": {
+        "basis": "confirmed",
+        "market": "us",
+        "venue": "regular",
+        "date": "20261127",
+        "state": "confirmed_open",
+        "source": "market-calendar:import",
+        "proof": {
+          "import": {
+            "generation_id": "synthetic-p2",
+            "manifest_sha256": "9c5db49228b927a356955d4f5466df0688ee63b3e385b7b7aceb2ced97303e1f",
+            "file_sha256": "429c3e7280560babf143e39d9dbc885d59e707951ea4ba5f595e7465a9b5349b",
+            "converter_version": "mcal-convert-v1",
+            "received_at": "2026-10-18T23:59:00Z"
+          },
+          "proof_id": "7460a5036eb6a94010e811112a8a720619c246e2ad8397c40984817b185abcbf",
+          "kind": "market-calendar-import-v1",
+          "provider_record_refs": [],
+          "raw_response_refs": [],
+          "request_hashes": [],
+          "response_hashes": [],
+          "end_proofs": [],
+          "source_refs": [
+            "mcal:calendar-2026.json#nyse/20261127",
+            "mcal:calendar-2026.json#nasdaq/20261127"
+          ],
+          "source_row_hashes": [
+            "1c13b6c48799fb47aa64e7eb0873fc06c7c136e28e4e5223caef200dd5006762",
+            "d9537b197c0e124512b5ec0e4fa1c17deb2648e122a80d97a68d81e88b5c778f"
+          ]
+        },
+        "boundary_overrides": {
+          "timezone": "America/New_York",
+          "windows": [
+            {
+              "window_code": "premarket",
+              "start": "04:00:00",
+              "end": "09:30:00"
+            },
+            {
+              "window_code": "regular",
+              "start": "09:30:00",
+              "end": "13:00:00"
+            },
+            {
+              "window_code": "after",
+              "start": "13:00:00",
+              "end": "17:00:00"
+            }
+          ],
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "679c44e29b640b8a9b9550be4af2358394ba63f6849c1053c52614999df21866"
+        }
+      }
+    }
+  ]
+}
