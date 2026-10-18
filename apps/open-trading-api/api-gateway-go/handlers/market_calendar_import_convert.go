@@ -156,7 +156,9 @@ type mcalVenueYear struct {
 	reason      string
 }
 
-// 범위별 사용 가능 여부: 묶음에 포함 + 마지막 valid 확인이 7일 이내.
+// 범위별 사용 허가: 묶음에 포함 + 최신 manifest 유효성이 valid(held/stale 하향은 이전
+// 묶음이 남아 있어도 즉시 미확인) + 마지막 valid 확인이 7일 이내. 「이전 묶음 유지」는
+// 보관일 뿐 사용 허가가 아니다.
 func mcalScopeState(b mcalBundle, f mcalFreshness, venue string, year int, now time.Time) mcalVenueYear {
 	key := fmt.Sprintf("%s/%d", venue, year)
 	clock := f.Scopes[key]
@@ -171,6 +173,8 @@ func mcalScopeState(b mcalBundle, f mcalFreshness, venue string, year int, now t
 	switch {
 	case !included:
 		state.reason = "scope_not_included"
+	case clock.Validity != "valid":
+		state.reason = "scope_" + clock.Validity
 	case err != nil:
 		state.reason = "scope_never_valid"
 	case now.Sub(at) > mcalScopeExpiry:

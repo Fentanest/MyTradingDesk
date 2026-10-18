@@ -1,8 +1,8 @@
 package handlers
 
-// CALIMP-P1 그림자 importer: 외부 달력(market-calendar) 공개 원문을 받아 별도
-// 하위 폴더에 보관만 한다. 운영 reader·publish·주문 권한·세션 투영에는 연결하지
-// 않는다(P2·P3 범위). manifest 의 파일 sha256 이 전부 맞을 때만 한 묶음으로
+// CALIMP-P1 그림자 importer: 외부 달력(market-calendar) 공개 원문을 받아 지정한
+// 그림자 폴더에 보관만 한다. 운영 수집 스케줄·reader·publish·주문 권한·세션 투영에는
+// 연결하지 않는다(P2·P3 범위). 실행은 cmd/calendar-shadow 로만 한다. manifest 의 파일 sha256 이 전부 맞을 때만 한 묶음으로
 // 교체하고, 실패하면 이전 묶음을 그대로 둔다.
 import (
 	"context"
@@ -18,7 +18,6 @@ import (
 
 const (
 	mcalBaseURL      = "https://raw.githubusercontent.com/Fentanest/WorklazyTools/market-calendar-data/public/v1/"
-	mcalImportSubdir = "shared/market-calendar-import"
 	mcalMaxFileBytes = 64 << 20
 )
 
@@ -72,7 +71,9 @@ type mcalScopeClock struct {
 	LastValidCheckedAt string `json:"last_valid_checked_at,omitempty"`
 	Validity           string `json:"validity"`
 	Included           bool   `json:"included"`
-	// 미공표 held: held·included=false·근거 세대 없음(해당 연도 근거 미발행).
+	// 미공표 held: 검증된 manifest 에서 held·included=false·근거 세대 없음이고 사유가
+	// 그 거래소·연도 연간 항목 하나(예 nasdaq-2027-annual)뿐일 때만. 외부 발행기는
+	// 수집 실패를 "collection:<id>", 요구사항 미설정·발행 검증 실패를 별도 사유로 덧붙인다.
 	Unpublished bool `json:"unpublished"`
 }
 type mcalFreshness struct {
@@ -83,7 +84,8 @@ type mcalFreshness struct {
 }
 
 // verified=false 이면 묶음 검증에 실패한 manifest 다. 그 경우 valid 로의 상향·포함
-// 여부는 받아들이지 않고, held/stale 로 바뀐 유효성 변화(하향)만 즉시 반영한다.
+// 여부·미공표 판정은 받아들이지 않고(이전 미공표 표시도 해제), held/stale 로 바뀐
+// 유효성 변화(하향)만 즉시 반영한다. 사용 허가는 변환기가 최신 Validity 로 판정한다.
 func mcalAdvanceFreshness(prev mcalFreshness, m mcalManifest, verified bool, now time.Time) mcalFreshness {
 	next := mcalFreshness{Scopes: map[string]mcalScopeClock{}, LastSuccessDownloadAt: prev.LastSuccessDownloadAt}
 	for k, v := range prev.Scopes {
@@ -92,14 +94,16 @@ func mcalAdvanceFreshness(prev mcalFreshness, m mcalManifest, verified bool, now
 	for _, s := range m.Scopes {
 		clock := next.Scopes[s.key()]
 		if !verified {
+			clock.Unpublished = false
 			if s.Validity != "valid" {
 				clock.Validity = s.Validity
-				next.Scopes[s.key()] = clock
 			}
+			next.Scopes[s.key()] = clock
 			continue
 		}
 		clock.Validity, clock.Included = s.Validity, s.Included
-		clock.Unpublished = s.Validity == "held" && !s.Included && s.EvidenceGeneration == nil
+		clock.Unpublished = s.Validity == "held" && !s.Included && s.EvidenceGeneration == nil &&
+			s.Reason != nil && *s.Reason == fmt.Sprintf("%s-%d-annual", s.Venue, s.Year)
 		if s.Validity == "valid" && s.Included {
 			at, err := time.Parse(time.RFC3339Nano, s.LastCheckedAt)
 			prevAt, prevErr := time.Parse(time.RFC3339Nano, clock.LastValidCheckedAt)

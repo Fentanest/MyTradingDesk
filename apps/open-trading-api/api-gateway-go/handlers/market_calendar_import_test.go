@@ -31,10 +31,10 @@ func validScope(venue string, year int, checked string) mcalScope {
 
 func TestMcalImportKeepsPreviousBundleOnMismatch(t *testing.T) {
 	year := []byte(`[{"date":"20260105","venue":"krx","status":"closed","sessions":[]}]`)
-	manifest := func(sha string) []byte {
-		return []byte(fmt.Sprintf(`{"schema_version":1,"generation_id":"g","files":[{"path":"calendar-2026.json","year":2026,"sha256":%q}],"scopes":[]}`, sha))
+	manifest := func(sha, validity string) []byte {
+		return []byte(fmt.Sprintf(`{"schema_version":1,"generation_id":"g","files":[{"path":"calendar-2026.json","year":2026,"sha256":%q}],"scopes":[{"venue":"krx","year":2026,"included":true,"evidence_generation":"e","last_checked_at":%q,"validity":%q}]}`, sha, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), validity))
 	}
-	served := map[string][]byte{"manifest.json": manifest(calendarHash(year)), "calendar-2026.json": year}
+	served := map[string][]byte{"manifest.json": manifest(calendarHash(year), "valid"), "calendar-2026.json": year}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(served[r.URL.Path[1:]]) }))
 	defer srv.Close()
 	m := newMcalImporter(t.TempDir())
@@ -46,8 +46,11 @@ func TestMcalImportKeepsPreviousBundleOnMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 새 manifest 가 가리키는 파일 해시와 실제 바이트가 다르면 묶음 전체를 거부한다.
-	served["manifest.json"] = manifest(calendarHash([]byte("other")))
+	if s := mcalScopeState(first, m.readFreshness(), "krx", 2026, time.Now()); !s.usable {
+		t.Fatalf("valid scope unusable: %+v", s)
+	}
+	// 새 manifest 가 held 로 하향 + 파일 해시 불일치: 묶음은 이전 것을 유지하되 사용은 불허.
+	served["manifest.json"] = manifest(calendarHash([]byte("other")), "held")
 	if err := m.run(context.Background(), time.Now()); err == nil {
 		t.Fatal("sha256 mismatch accepted")
 	}
@@ -55,8 +58,15 @@ func TestMcalImportKeepsPreviousBundleOnMismatch(t *testing.T) {
 	if err != nil || kept.Pointer != first.Pointer || len(kept.Years[2026]) != 1 {
 		t.Fatalf("previous bundle not kept: %v %+v", err, kept.Pointer)
 	}
-	if f := m.readFreshness(); f.LastError == "" || f.LastSuccessDownloadAt == f.LastAttemptAt {
+	f := m.readFreshness()
+	if f.LastError == "" || f.LastSuccessDownloadAt == f.LastAttemptAt {
 		t.Fatalf("failed attempt extended success clock: %+v", f)
+	}
+	if s := mcalScopeState(kept, f, "krx", 2026, time.Now()); s.usable || s.reason != "scope_held" {
+		t.Fatalf("held downgrade not applied: %+v", s)
+	}
+	if o := mcalTestConvert(t, kept, f)[[3]string{"kr", "krx", "20260105"}]; o.Row.Entry.State != calendarUnverified {
+		t.Fatalf("downgraded scope converted: %+v", o)
 	}
 }
 
@@ -76,6 +86,20 @@ func TestMcalFreshnessClockOnlyAdvancesOnValid(t *testing.T) {
 	f = mcalAdvanceFreshness(f, mcalManifest{Scopes: []mcalScope{validScope("krx", 2026, "2026-10-18T22:00:00Z")}}, false, now)
 	if c := f.Scopes["krx/2026"]; c.LastValidCheckedAt != want {
 		t.Fatalf("re-download/unverified extended clock: %+v", c)
+	}
+	// 미공표는 사유가 그 거래소·연도 연간 항목 하나일 때만. 수집 실패가 섞이면 아님,
+	// 검증 실패 manifest 는 이전 미공표 표시도 해제한다.
+	annual, mixed := "nasdaq-2027-annual", "nasdaq-2027-annual; collection:nasdaq-2027-annual"
+	f = mcalAdvanceFreshness(f, mcalManifest{Scopes: []mcalScope{{Venue: "nasdaq", Year: 2027, Validity: "held", Reason: &mixed}}}, true, now)
+	if f.Scopes["nasdaq/2027"].Unpublished {
+		t.Fatal("collection failure treated as unpublished")
+	}
+	unpub := mcalManifest{Scopes: []mcalScope{{Venue: "nasdaq", Year: 2027, Validity: "held", Reason: &annual}}}
+	if f = mcalAdvanceFreshness(f, unpub, true, now); !f.Scopes["nasdaq/2027"].Unpublished {
+		t.Fatal("annual-only held not unpublished")
+	}
+	if f = mcalAdvanceFreshness(f, unpub, false, now); f.Scopes["nasdaq/2027"].Unpublished {
+		t.Fatal("unverified manifest kept unpublished")
 	}
 	// 7일 넘으면 그 범위는 미확인.
 	b, _ := mcalTestBundle(2026, nil, validScope("krx", 2026, want))
@@ -155,14 +179,14 @@ func TestMcalConvertUSMergeRules(t *testing.T) {
 	if o := out[[3]string{"us", "regular", "20261201"}]; o.Row.Entry.State != calendarUnverified || o.Reason != "us_venue_mismatch" {
 		t.Fatalf("mismatch not unverified: %+v", o)
 	}
-	// Nasdaq 미공표 held(포함 안 됨·근거 세대 없음) → 발행된 NYSE 사용, 사용 거래소 기록.
-	b, f = mcalTestBundle(2026, rows[2:3], validScope("nyse", 2026, checked), mcalScope{Venue: "nasdaq", Year: 2026, Validity: "held", LastCheckedAt: checked})
+	// Nasdaq 미공표 held(포함 안 됨·근거 세대 없음·사유 연간 항목 단독) → 발행된 NYSE 사용, 사용 거래소 기록.
+	annual, failed := "nasdaq-2026-annual", "nasdaq-2026-annual; collection:nasdaq-2026-annual"
+	b, f = mcalTestBundle(2026, rows[2:3], validScope("nyse", 2026, checked), mcalScope{Venue: "nasdaq", Year: 2026, Validity: "held", LastCheckedAt: checked, Reason: &annual})
 	if o := mcalTestConvert(t, b, f)[[3]string{"us", "regular", "20261201"}]; o.Row.Status != "open" || len(o.USVenues) != 1 || o.USVenues[0] != "nyse" {
 		t.Fatalf("unpublished nasdaq: %+v", o)
 	}
-	// 미공표가 아닌 held(이전 근거 있음)는 예외에 들지 않는다.
-	gen := "x"
-	b, f = mcalTestBundle(2026, rows[2:3], validScope("nyse", 2026, checked), mcalScope{Venue: "nasdaq", Year: 2026, Validity: "held", LastCheckedAt: checked, EvidenceGeneration: &gen})
+	// 연간 근거 수집 실패가 섞인 held 는 예외에 들지 않는다.
+	b, f = mcalTestBundle(2026, rows[2:3], validScope("nyse", 2026, checked), mcalScope{Venue: "nasdaq", Year: 2026, Validity: "held", LastCheckedAt: checked, Reason: &failed})
 	if o := mcalTestConvert(t, b, f)[[3]string{"us", "regular", "20261201"}]; o.Row.Entry.State != calendarUnverified {
 		t.Fatalf("other held used: %+v", o)
 	}
@@ -179,12 +203,44 @@ func TestMcalShadowCompareKinds(t *testing.T) {
 		{"us", "regular", "20261202"}: {Row: wtsDay{Status: "early_close", Entry: marketCalendarLedgerEntry{State: calendarConfirmedOpen, BoundaryOverrides: special}}},
 		{"us", "regular", "20261203"}: {Row: wtsDay{Status: "closed", Entry: marketCalendarLedgerEntry{State: calendarConfirmedClosed}}},
 	}
-	diffs, counts := mcalShadowCompare(op, conv, time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC))
+	diffs, counts, _ := mcalShadowCompare(op, conv, time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC))
 	if counts["2026"]["equal"] != 1 || counts["2026"]["state_label_only"] != 1 || len(diffs) != 2 {
 		t.Fatalf("counts %v diffs %d", counts, len(diffs))
 	}
 	got, _ := json.Marshal([]any{diffs[0].Kinds, diffs[0].Past, diffs[1].Kinds, diffs[1].Operational.Reason})
 	if string(got) != `[["boundary","special"],false,["status"],"absent"]` {
 		t.Fatalf("diffs %s", got)
+	}
+}
+
+// 기존 미장 조기폐장 행은 daytime 근거가 없어 실제 투영이 Unknown 이다. 비교 view 가
+// 이를 세션 미확인으로 담는지, 같은 창의 변환 행은 현재 reader 에서 그 분기가 안 걸리는지 대조.
+func TestMcalShadowUSEarlyCloseMatchesProjector(t *testing.T) {
+	c, err := loadSlotContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows := []boundaryWindow{{"premarket", "04:00:00", "09:30:00"}, {"regular", "09:30:00", "13:00:00"}, {"after", "13:00:00", "17:00:00"}}
+	entry := func(source string) marketCalendarLedgerEntry {
+		return marketCalendarLedgerEntry{Market: "us", Venue: "regular", Date: "20261127", State: calendarConfirmedOpen, Basis: "confirmed", Source: source,
+			Proof:             marketCalendarProof{ProofID: "p"},
+			BoundaryOverrides: &boundaryOverrides{Timezone: "America/New_York", Windows: windows, ContractSHA256: c.hash}}
+	}
+	at := time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC) // 01:00 ET
+	for _, tc := range []struct {
+		source, state string
+		unknown       bool
+	}{{"wts:official-calendar", "Unknown", true}, {mcalSource, "KnownOpen", false}} {
+		e := entry(tc.source)
+		p := ProjectMarketSession(wtsCalendarSnapshot{{"us", "regular", "20261127"}: e}, "us", at)
+		v := mcalOperationalView(e, true)
+		if p.Venues["regular"].State != tc.state || (len(v.UnknownSessions) > 0) != tc.unknown || tc.unknown && v.UnknownSessions[0] != "daytime_current" {
+			t.Fatalf("%s projector %+v view %+v", tc.source, p.Venues["regular"], v.UnknownSessions)
+		}
+	}
+	// P2 의미(외부 변환 행)는 daytime 을 미확인으로 둔다 → 기존 행과 일치.
+	im := mcalImportedView(mcalOut{Row: wtsDay{Status: "early_close", Entry: entry(mcalSource)}})
+	if kinds := mcalCompare(mcalOperationalView(entry("wts:official-calendar"), true), im); len(kinds) != 0 {
+		t.Fatalf("intended semantics differ: %v", kinds)
 	}
 }

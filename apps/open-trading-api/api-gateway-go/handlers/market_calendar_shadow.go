@@ -17,15 +17,17 @@ import (
 )
 
 // 소비자 관점의 효과: open(계약 기본 세션 = Windows nil, 또는 명시 세션)/closed/unverified.
+// UnknownSessions 는 날짜가 open 이어도 세션 투영이 Unknown 을 돌려주는 세션 코드다.
 type mcalView struct {
-	Class      string           `json:"class"`
-	Windows    []boundaryWindow `json:"windows,omitempty"`
-	Suppressed []string         `json:"suppressed_windows,omitempty"`
-	Reason     string           `json:"reason,omitempty"`
-	State      string           `json:"state,omitempty"`
-	Source     string           `json:"source,omitempty"`
-	Special    string           `json:"external_special,omitempty"`
-	USVenues   []string         `json:"us_venues,omitempty"`
+	Class           string           `json:"class"`
+	Windows         []boundaryWindow `json:"windows,omitempty"`
+	Suppressed      []string         `json:"suppressed_windows,omitempty"`
+	UnknownSessions []string         `json:"unknown_sessions,omitempty"`
+	Reason          string           `json:"reason,omitempty"`
+	State           string           `json:"state,omitempty"`
+	Source          string           `json:"source,omitempty"`
+	Special         string           `json:"external_special,omitempty"`
+	USVenues        []string         `json:"us_venues,omitempty"`
 }
 
 type mcalShadowDiff struct {
@@ -57,10 +59,32 @@ type mcalShadowReport struct {
 	Freshness        mcalFreshness             `json:"freshness"`
 	Counts           map[string]map[string]int `json:"counts"`
 	Groups           []mcalShadowGroup         `json:"groups"`
-	Diffs            []mcalShadowDiff          `json:"diffs"`
+	// 변환 행을 현재 reader 의 행 단위 투영에 넣었을 때 P2 의미와 달라지는 묶음.
+	CurrentReaderGaps []mcalShadowGroup `json:"current_reader_gaps"`
+	Diffs             []mcalShadowDiff  `json:"diffs"`
 }
 
-// 운영 reader 의 판정 순서(ProjectMarketSession)를 시각 무관하게 따라간다.
+// 미장 명시 세션 행에서 창·억제 목록에 없는 세션 코드(투영의 daytime 분할 포함).
+func mcalUSUnknown(b *boundaryOverrides) []string {
+	known := map[string]bool{}
+	for _, w := range b.Windows {
+		known[w.WindowCode] = true
+	}
+	for _, c := range b.SuppressedWindows {
+		known[c] = true
+	}
+	out := []string{}
+	for _, c := range []string{"daytime_current", "premarket", "regular", "after", "daytime_previous"} {
+		if !known[c] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// 현재 reader 의 판정 순서(ProjectMarketSession)를 시각 무관하게 따라간다. 미장 명시
+// 세션의 미확인 분기는 source 가 wts:official-calendar 일 때만 걸린다
+// (calendar_projection.go 의 boundary_history_unverified 분기).
 func mcalOperationalView(e marketCalendarLedgerEntry, ok bool) mcalView {
 	v := mcalView{Class: "unverified", State: e.State, Source: e.Source}
 	open := e.State == calendarConfirmedOpen || e.State == calendarRuleOpen
@@ -82,11 +106,15 @@ func mcalOperationalView(e marketCalendarLedgerEntry, ok bool) mcalView {
 		v.Class = "open"
 		if b := e.BoundaryOverrides; b != nil {
 			v.Windows, v.Suppressed = b.Windows, b.SuppressedWindows
+			if e.Market == "us" && e.Source == "wts:official-calendar" {
+				v.UnknownSessions = mcalUSUnknown(b)
+			}
 		}
 	}
 	return v
 }
 
+// P2 에서 구현할 의미: 미장 조기폐장은 명시 세션 밖(daytime 등)을 미확인으로 둔다.
 func mcalImportedView(o mcalOut) mcalView {
 	e := o.Row.Entry
 	v := mcalView{Class: "unverified", State: e.State, Source: e.Source, Reason: o.Reason, Special: o.Special, USVenues: o.USVenues}
@@ -97,6 +125,9 @@ func mcalImportedView(o mcalOut) mcalView {
 		v.Class = "open"
 		if e.BoundaryOverrides != nil {
 			v.Windows = e.BoundaryOverrides.Windows
+			if e.Market == "us" {
+				v.UnknownSessions = mcalUSUnknown(e.BoundaryOverrides)
+			}
 		}
 	}
 	return v
@@ -116,6 +147,9 @@ func mcalWindowText(v mcalView) string {
 	if len(v.Suppressed) > 0 {
 		parts = append(parts, "suppressed "+strings.Join(v.Suppressed, ","))
 	}
+	if len(v.UnknownSessions) > 0 {
+		parts = append(parts, "unknown "+strings.Join(v.UnknownSessions, ","))
+	}
 	return "open[" + strings.Join(parts, ", ") + "]"
 }
 
@@ -130,6 +164,9 @@ func mcalCompare(op, im mcalView) []string {
 	}
 	if special(op) != special(im) {
 		kinds = append(kinds, "special")
+	}
+	if op.Class == "open" && im.Class == "open" && strings.Join(op.UnknownSessions, ",") != strings.Join(im.UnknownSessions, ",") {
+		kinds = append(kinds, "session_unknown")
 	}
 	return kinds
 }
@@ -147,11 +184,11 @@ func mcalConsumers(market string, past bool) []string {
 	return out
 }
 
-func mcalShadowCompare(op wtsCalendarSnapshot, conv map[[3]string]mcalOut, now time.Time) ([]mcalShadowDiff, map[string]map[string]int) {
+func mcalShadowCompare(op wtsCalendarSnapshot, conv map[[3]string]mcalOut, now time.Time) ([]mcalShadowDiff, map[string]map[string]int, []mcalShadowDiff) {
 	todayKR := now.In(kstZone).Format("20060102")
 	todayUS := strings.ReplaceAll(ussession.TradingDateAt(now), "-", "")
 	counts := map[string]map[string]int{}
-	diffs := []mcalShadowDiff{}
+	diffs, gaps := []mcalShadowDiff{}, []mcalShadowDiff{}
 	keys := [][3]string{}
 	for k := range conv {
 		keys = append(keys, k)
@@ -165,6 +202,10 @@ func mcalShadowCompare(op wtsCalendarSnapshot, conv map[[3]string]mcalOut, now t
 		e, ok := op[k]
 		opView, imView := mcalOperationalView(e, ok), mcalImportedView(conv[k])
 		counts[year]["compared"]++
+		if cur := mcalOperationalView(conv[k].Row.Entry, true); len(mcalCompare(cur, imView)) > 0 {
+			counts[year]["current_reader_gap"]++
+			gaps = append(gaps, mcalShadowDiff{Date: k[2], Market: k[0], Venue: k[1], Group: fmt.Sprintf("%s/%s: 현재 reader %s(%s) / P2 의미 %s", k[0], k[1], mcalWindowText(cur), cur.Reason, mcalWindowText(imView))})
+		}
 		kinds := mcalCompare(opView, imView)
 		if len(kinds) == 0 {
 			counts[year]["equal"]++
@@ -182,7 +223,7 @@ func mcalShadowCompare(op wtsCalendarSnapshot, conv map[[3]string]mcalOut, now t
 		group := fmt.Sprintf("%s/%s %s: 운영 %s(%s) → 외부 %s(%s)", k[0], k[1], strings.Join(kinds, "+"), mcalWindowText(opView), opView.Reason, mcalWindowText(imView), imView.Reason)
 		diffs = append(diffs, mcalShadowDiff{Date: k[2], Market: k[0], Venue: k[1], Kinds: kinds, Group: group, Past: past, Consumers: mcalConsumers(k[0], past), Operational: opView, Imported: imView})
 	}
-	return diffs, counts
+	return diffs, counts, gaps
 }
 
 func mcalGroups(diffs []mcalShadowDiff) []mcalShadowGroup {
@@ -212,12 +253,12 @@ func mcalGroups(diffs []mcalShadowDiff) []mcalShadowGroup {
 	return out
 }
 
-// MarketCalendarShadow: 그림자 비교 1회. fetch 가 true 면 importDir 로 먼저 받는다
-// (운영 데이터 폴더가 아닌 곳을 지정할 수 있다). 결과는 outDir 의
-// calendar-shadow-report.json·calendar-shadow-summary.txt 로 쓴다.
+// MarketCalendarShadow: 그림자 비교 1회. fetch 가 true 면 지정한 그림자 폴더
+// importDir 로 먼저 받는다(기본값 없음 — 운영 데이터 폴더에 쓰지 않도록). 결과는
+// outDir 의 calendar-shadow-report.json·calendar-shadow-summary.txt 로 쓴다.
 func MarketCalendarShadow(dataRoot, importDir, outDir string, fetch bool, now time.Time) error {
 	if importDir == "" {
-		importDir = filepath.Join(dataRoot, mcalImportSubdir)
+		return fmt.Errorf("import dir required")
 	}
 	if fetch {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -264,8 +305,10 @@ func mcalShadowBuild(dataRoot, importDir string, now time.Time) (mcalShadowRepor
 	if err != nil {
 		return r, err
 	}
-	r.Diffs, r.Counts = mcalShadowCompare(op, conv, now)
+	var gaps []mcalShadowDiff
+	r.Diffs, r.Counts, gaps = mcalShadowCompare(op, conv, now)
 	r.Groups = mcalGroups(r.Diffs)
+	r.CurrentReaderGaps = mcalGroups(gaps)
 	return r, nil
 }
 
@@ -301,10 +344,16 @@ func mcalWriteReport(outDir string, r mcalShadowReport) error {
 	sort.Strings(years)
 	for _, y := range years {
 		c := r.Counts[y]
-		fmt.Fprintf(&s, "%s: 비교 %d · 일치 %d(상태 표기만 다름 %d) · 차이 %d\n", y, c["compared"], c["equal"], c["state_label_only"], c["diff"])
+		fmt.Fprintf(&s, "%s: 비교 %d · 일치 %d(상태 표기만 다름 %d) · 차이 %d · 현재 reader 와 P2 의미 차이 %d\n", y, c["compared"], c["equal"], c["state_label_only"], c["diff"], c["current_reader_gap"])
 	}
+	s.WriteString("\n비교 기준: 운영 = 현재 reader 판정(세션별 미확인 포함), 외부 = P2 에서 구현할 의미.\n")
 	s.WriteString("\n차이 묶음(같은 원인 기준):\n")
 	for _, g := range r.Groups {
+		fmt.Fprintf(&s, "- [%d건, %s] %s\n    예: %s\n", g.Count, strings.Join(g.Years, ","), g.Group, strings.Join(g.Sample, ", "))
+	}
+	s.WriteString("\n현재 reader 와 P2 의미 차이(변환 행을 지금 reader 에 그대로 넣었을 때, 행 단위 투영 기준):\n")
+	s.WriteString("  ※ 현재 sessionSnapshot 은 schema 2 에서 공식·역사 근거가 없는 국장 행이 있으면 파일 전체를 거부한다(official KR evidence required). 아래는 그 거부를 뺀 행 단위 차이다.\n")
+	for _, g := range r.CurrentReaderGaps {
 		fmt.Fprintf(&s, "- [%d건, %s] %s\n    예: %s\n", g.Count, strings.Join(g.Years, ","), g.Group, strings.Join(g.Sample, ", "))
 	}
 	return os.WriteFile(filepath.Join(outDir, "calendar-shadow-summary.txt"), []byte(s.String()), 0o640)

@@ -13,12 +13,12 @@ import (
 
 func main() {
 	dataRoot := flag.String("data-root", "", "운영 데이터 루트(읽기 전용)")
-	importDir := flag.String("import-dir", "", "외부 달력 묶음 폴더(기본: <data-root>/shared/market-calendar-import)")
+	importDir := flag.String("import-dir", "", "외부 달력 그림자 묶음 폴더(필수, 운영 데이터 폴더 밖)")
 	out := flag.String("out", "", "보고 출력 폴더")
 	fetch := flag.Bool("fetch", false, "비교 전에 공개 주소에서 -import-dir 로 받기")
 	flag.Parse()
-	if *dataRoot == "" || *out == "" {
-		log.Fatal("-data-root 와 -out 은 필수")
+	if *dataRoot == "" || *importDir == "" || *out == "" {
+		log.Fatal("-data-root·-import-dir·-out 은 필수")
 	}
 	if err := handlers.MarketCalendarShadow(*dataRoot, *importDir, *out, *fetch, time.Now()); err != nil {
 		log.Fatal(err)
