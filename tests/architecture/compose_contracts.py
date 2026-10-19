@@ -105,11 +105,11 @@ def test_deploy_path_rejects_an_external_revision_before_compose_build():
     assert "actual HEAD와 다릅니다" in result.stderr
 
 
-def test_deploy_stages_coordinator_until_current_firewall_identity_is_ready():
+def test_deploy_stages_coordinator_until_ready():
     source = (ROOT / "scripts/deploy-compose.sh").read_text(encoding="utf-8")
     materialize = "materialize-owner-secret-files.py\" --fingerprints"
     staged = "compose up -d --no-deps ls-coordinator"
-    ready = "wait_for_coordinator_firewall_ready"
+    ready = "wait_for_coordinator_ready"
     full = 'compose up -d --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}"'
 
     assert staged in source

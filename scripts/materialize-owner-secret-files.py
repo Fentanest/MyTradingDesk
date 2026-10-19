@@ -24,6 +24,7 @@ import ast
 import hashlib
 import os
 import re
+import shlex
 import stat
 import sys
 from pathlib import Path
@@ -172,13 +173,19 @@ def atomic_write_secret(path: Path, value: str) -> bool:
             raise SystemExit(f"refusing non-regular credential target: {path}")
         if stat.S_IMODE(existing.st_mode) != 0o600:
             raise SystemExit(f"existing credential file mode must be 0600: {path}")
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         try:
-            current = b""
-            while chunk := os.read(fd, 65_536):
-                current += chunk
-        finally:
-            os.close(fd)
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                current = b""
+                while chunk := os.read(fd, 65_536):
+                    current += chunk
+            finally:
+                os.close(fd)
+        except PermissionError:
+            raise SystemExit(
+                f"cannot read credential file: {path}; fix ownership: "
+                f'sudo chown -- "$(id -u):$(id -g)" {shlex.quote(str(path))}'
+            ) from None
         if current == value.encode("utf-8"):
             return False
     temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")

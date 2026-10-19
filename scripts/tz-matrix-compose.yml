@@ -1,5 +1,5 @@
 # Verification-only services: inherit canonical source images, but no operational
-# mounts, credentials, dependencies or fixed firewall bridge from the WTS stack.
+# mounts, credentials, dependencies or fixed bridge from the WTS stack.
 services:
   context-service:
     extends:

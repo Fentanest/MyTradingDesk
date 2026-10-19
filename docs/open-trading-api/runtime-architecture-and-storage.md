@@ -109,7 +109,6 @@ data/
 | `shared/data-integrity/reconcile-failures/` | reconcile 상한·schema 실패와 마지막 정상본 보존 여부 |
 | `operations/repair-ledger/ls-request-ledger.jsonl` | LS coordinator append-only 전송 원장 |
 | `operations/repair-ledger/ls-order-dedupe-journal.jsonl` | LS 주문 비소멸 dedupe 원장 |
-| `operations/repair-ledger/ls-egress-firewall.state.json` | 현 boot·180초 신선도·kernel exact set 검증을 묶는 coordinator fail-closed 상태 |
 | `api-gateway/kis-runtime-tokens/api-gateway-prod.json` | Gateway KIS 재기동 cache |
 | `core-engine/kis-runtime-tokens/core-engine-prod.json` | Core KIS 재기동 cache |
 | `backtester/workspace/lean/` | Lean job 상태·프로젝트·결과 |
@@ -146,10 +145,10 @@ KIS runtime token 파일은 앱별 0700 디렉터리 안의 0600 원자 파일�
 - context-service는 KR 기술지표·KOSPI/KOSDAQ linkage·SOX를 같은 RO store에서 읽는다.
   P4a ingestion 대상이 아닌 ZQ curve만 exact yfinance 예외로 유지한다.
 - LS coordinator는 `data/operations/repair-ledger`의 유일한 live writer다.
-- LS egress refresh는 컨테이너 재생성 identity를 6회×2초 재시도한다. 실패해도 fresh ready
-  state와 kernel exact set이 함께 검증된 경우에만 원 상태를 그대로 보존하며 신선도 스탬프를
-  갱신하지 않는다. systemd는 5초 간격으로 최대 6회 재시도하고 180초 안에 성공 refresh가
-  없으면 coordinator가 계속 fail-closed한다.
+- LS 호스트 방화벽·refresh·상태 파일 reader는 FW-REMOVE로 제거했다. coordinator의
+  readiness는 원장·자격·인증 준비를 확인하며 컨테이너 IP 입장을 기다리지 않는다.
+  직접 호출 경계는 서비스별 허용 목록·키 파일 소유·저장소 계약 시험으로 지킨다.
+  기존 호스트의 설치 unit/table은 `docs/deployment-runbook.md`의 장외 이행 절차로 해제한다.
 - LS market feed는 공유 catalog/watchlist를 읽고 Redis에 실시간 데이터를 발행한다.
 - NXT archiver는 자기 archive를 쓰고 equity store는 읽기 전용으로 본다.
 

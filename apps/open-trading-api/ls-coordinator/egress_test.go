@@ -653,7 +653,7 @@ func TestV2RejectsUnknownTRBodyAndCallerBeforeBroker(t *testing.T) {
 	}
 }
 
-func TestNotReadyCoordinatorAndFirewallSendNothing(t *testing.T) {
+func TestNotReadyCoordinatorAndOrderJournalSendNothing(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		breakGate func(*Egress)
@@ -661,13 +661,6 @@ func TestNotReadyCoordinatorAndFirewallSendNothing(t *testing.T) {
 		{
 			name:      "coordinator ledger",
 			breakGate: func(egress *Egress) { egress.coordinator.healthy.Store(false) },
-		},
-		{
-			name: "host firewall state",
-			breakGate: func(egress *Egress) {
-				egress.firewall.required = true
-				egress.firewall.path = filepath.Join(t.TempDir(), "missing-firewall-state.json")
-			},
 		},
 		{
 			name: "order dedupe journal",

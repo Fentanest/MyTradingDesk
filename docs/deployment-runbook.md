@@ -27,7 +27,7 @@ bash scripts/deploy-compose.sh --verify
 ```
 
 `--build-only`는 **배포 승인 뒤 기본 실행 전에 반드시 먼저 실행해 exit 0 을 확인하는 빌드 게이트**다(2026-09-26 C-6 결정). 최종 소스 검사(`validate-all --full`)는 이미지를 빌드하지 않으므로 그 통과가 이미지 빌드를 보증하지 않는다. 검수한 이미지와 최종 실행 이미지의 일치는 확인한다.
-기본 실행은 coordinator를 먼저 교체하고 firewall identity가 healthy인 뒤 나머지를 교체한다. 이 순서를 손으로 나열한 `up -d --no-deps`로 대체하지 않는다. 앞 단계가 실패하면 로그를 보존하고 복구·재개할 단계와 이미 바뀐 상태를 확인한다. 전체 절차를 무조건 반복하지 않는다.
+기본 실행은 coordinator를 먼저 교체하고 원장·자격·인증 readiness가 healthy인 뒤 나머지를 교체한다. 이 순서를 손으로 나열한 `up -d --no-deps`로 대체하지 않는다. 앞 단계가 실패하면 로그를 보존하고 복구·재개할 단계와 이미 바뀐 상태를 확인한다. 전체 절차를 무조건 반복하지 않는다.
 WTS default bridge 이름은 `mtd-wts-ls`다. 배포 전 실제 default 네트워크의 bridge 옵션을 대조한다. 2026-10-16 K4 조회에서는 이미 일치했으므로 네트워크 재생성을 요구하지 않는다.
 
 현재 `--verify`는 전체 source 이미지·실행 컨테이너의 revision이 실행 디렉터리 HEAD와 같은지 확인한다. NXT 게이트·전체 readiness·운영 설정 무오염까지 증명하지 않는다. 부분 배포에는 그대로 적합하지 않을 수 있다. 승인된 부분 배포를 전량 배포로 조용히 넓히지 말고, 고정 지시서에 서비스별 이미지 식별·실행 revision·설정·readiness·NXT 검사로 된 대체 기준을 적는다. 전체 `--verify` 실패는 실패 그대로 기록한다.
@@ -191,7 +191,7 @@ reader revision이 불변이면 쓰기 없는 검증으로 확인한다. revisio
 - **등록 단위 해제**: 수요에서 빠지거나 다른 키로 옮긴 종목, 끝난 데스크 호가, 실전 봇이 멈춘 종목의 호가는 재접속 없이 한 건씩 해제한다(LS `tr_type 4`, 한투 `tr_type 2`). 체결 해제는 그 영수증을 은퇴시키고, 해제 뒤 늦게 온 프레임은 버린다(`releasedFrames`). 옮길 키의 세션이 아직 없으면 다음 재접속 때 옮긴다.
 - **IP 등록 속도**: LS 공지(2025-03-17) — 실시간 등록은 **공인 IP 단위 초당 100회**, 넘으면 1초 거부. 피드의 모든 LS 세션이 등록·해제를 초당 80회로 나눠 쓴다(`registrationPacer`).
 - **배정**: LS 키가 먼저 찬다. 한투 키는 LS 가 다 찬 뒤의 종목과 사용자가 옮긴 종목만 받는다. 한투 미장은 주간거래(ET 20:00–04:00)면 R+BAQ/BAY/BAA, 그 밖에는 D+NAS/NYS/AMS 로 구독하고, 경계에서 그 한투 세션만 재접속해 바꾼다(피드 로그 `US session phase changed`). 미국은 모든 구간 무료(9/24 공식 문서). 미장 호가는 공식 문서상 무료 10호가(나스닥 마켓센터 호가, 2026-09-24 API 전체문서 엑셀 확인).
-- **방화벽**: `ops.koreainvestment.com:21000`(실시간)과 `openapi.koreainvestment.com:9443`(approval_key 발급)은 막혀 있지 않다(2026-09-24 피드 컨테이너 네트워크에서 TCP 연결 실측). `mtd_ls_egress` 는 8080·9443 의 LS 대상만 제한한다.
+- **접속 경계**: 피드의 한투 실시간·접속키 발급은 직접 호출 허용 목록에 포함된다. 키 소유 범위와 세션 예산을 유지한다.
 - 확인: '실시간 키 현황'에서 한투 #1이 `활성`·세션 ≤ 1·통보 H0STCNI0/H0GSCNI0 등록·종목 예산 38(+통보 2·데스크 1), 다른 키는 예산 40(+데스크 1)인지 확인한다. 한투로 받는 종목의 `md:last:*` 에 `source=kis`, 분봉에 `source=kis_realtime_capture`. approval 실패는 피드 로그 `kis approval unavailable: http <code>`(본문·키 없음).
 
 ## 장애·완료
@@ -226,4 +226,44 @@ inspect/복구·재기동으로 경계를 재확인하기 전 임의로 해제�
 최종 통합 게이트에서 승인된 운영 복제본을 `--network none`으로 기동해 readiness·pending
 인수와 compose 의존 서비스 기동을 확인한다. 합성 fixture/HTTP 테스트 결과로 이 실기동을
 대체하지 않는다. 운영 데이터·Docker 접근이 금지된 구현 잡은 이를 필수 이월로 보고한다.
+— Codx
+
+## LS 호스트 방화벽 제거 이행 (FW-REMOVE)
+
+2026-10-19 결정으로 LS 전용 nft 정책·설치 unit·상태 파일 관문을 제거했다. 새 호스트에는 설치하지 않는다. 증권사 직접 호출은 `project-contracts.md`의 허용 서비스, 키 파일 마운트 범위, `tests/architecture/broker_direct_call_contracts.py`와 기존 LS 단일 창구 계약으로 검사한다.
+
+기존 호스트는 **장외 유지보수 창 한 번에 아래 순서를 연속 수행**한다. 이 절은 출고 담당을 위한 절차이며 실제 이행 완료 기록이 아니다. 검수·감사·출고 승인을 먼저 회수한다.
+
+설치된 refresh unit은 주 저장소 checkout의 `/home/better0101/projects/mytradingdesk/scripts/enforce-ls-egress-firewall.sh --apply`를 직접 실행한다. 따라서 **main checkout에 제거 커밋을 반영하는 순간 스크립트가 없어져 갱신이 실패**한다. 아래에서는 그 전에 갱신을 명시적으로 멈춘다. 구 coordinator는 마지막 검증 상태의 신선도 **180초가 지나면 OAuth·REST·WS token 발급을 닫는다**. 상태/identity 불일치가 있으면 더 일찍 닫힐 수 있다. 타이머 정지부터 새 coordinator 출고 및 실제 LS 조회 성공까지를 LS 중단 가능 창으로 잡고, main 반영·이미지 빌드 시간도 포함한다. 무중단 이행이나 180초의 가용성을 보장하지 않는다.
+
+1. **타이머·서비스 정지·비활성화.** WTS unit의 설치 위치·drop-in·활성 alert 인스턴스를 확인해 기록한 뒤 다음 명령을 실행한다. 다른 저장소의 unit은 건드리지 않는다.
+
+   ```bash
+   sudo systemctl disable --now mytradingdesk-ls-egress-refresh.timer
+   sudo systemctl disable --now mytradingdesk-ls-egress-refresh.service mytradingdesk-ls-egress-bootstrap.service
+   sudo systemctl stop 'mytradingdesk-ls-egress-alert@*.service'
+   sudo systemctl disable mytradingdesk-ls-egress-alert@.service
+   ```
+
+   refresh/bootstrap의 `ActiveState=inactive`, `MainPID=0`과 예약된 restart/job 부재, timer 비활성화를 확인한다. alert template은 static일 수 있으며 실행 중인 인스턴스를 먼저 정지한다. unit이 이미 없는 경우만 기록하고 생략하며, 다른 명령 실패는 해소한 뒤 진행한다. 설치본을 삭제하고 systemd를 다시 읽힌다(저장소 파일 삭제만으로 설치본은 없어지지 않는다).
+
+   ```bash
+   sudo rm -f /etc/systemd/system/mytradingdesk-ls-egress-refresh.timer \
+     /etc/systemd/system/mytradingdesk-ls-egress-refresh.service \
+     /etc/systemd/system/mytradingdesk-ls-egress-bootstrap.service \
+     /etc/systemd/system/mytradingdesk-ls-egress-alert@.service
+   sudo systemctl daemon-reload
+   ```
+
+   별도 위치의 설치본·이 네 unit 전용 drop-in·enable symlink가 있으면 기록한 **정확한 경로만** 정리하고 `daemon-reload`를 다시 한다. `systemctl list-unit-files 'mytradingdesk-ls-egress-*'` 및 `list-units --all`로 활성/enable된 설치본이 남지 않았는지 확인한다. 과거 failed 상태는 실행 증거가 아니므로 현재 PID/job과 구분한다.
+
+2. **WTS nft table 삭제.** refresh 실행이 완전히 끝난 다음 `sudo nft delete table inet mtd_ls_egress`를 실행한다. 이미 부재한 경우는 조회 결과로 확인하고 생략한다. `sudo nft list tables`에서 해당 table 부재를 확인하고 종전 refresh 주기(60초)가 지난 뒤에도 재생성되지 않아야 한다. table을 남겨 두면 재생성 컨테이너의 IP가 옛 허용 IP와 달라져 **새 coordinator가 healthy여도 커널에서 LS가 차단**될 수 있다. 전역 ruleset flush 및 캔들 저장소 table/unit 변경은 금지한다.
+3. **main 반영.** 승인된 고정 후보를 주 저장소 main checkout에 반영한다. 1·2단계가 끝나기 전에 checkout을 바꾸지 않는다. 이 시점부터 삭제된 갱신 스크립트를 재실행하려 하지 않는다.
+4. **출고.** 위 「정본 실행 경로」의 `--check` → `--build-only`(exit 0) → 기본 출고 → `--verify`를 따른다. coordinator/core/feed의 새 revision·readiness 및 `bash scripts/verify-ls-egress-runtime.sh` 자격 소유 게이트를 확인한다. 실패하면 이미 중단된 LS 상태와 실패 단계를 기록하고 승인된 복구 절차로 재개한다.
+5. **LS 실제 조회 1건 확인.** table 부재와 새 revision을 확인한 뒤 [시스템 현황 운영 런북](open-trading-api/system-status-operator-runbook.md#자격증명-수동-검증)의 **LS 수동 검증을 한 번** 실행한다. 기존 gateway `validateOperatorCredential("ls")`는 coordinator를 통해 `t1102`/`005930` 읽기 조회를 실제 발신한다. 이번 실행의 시각·성공 판정과 coordinator의 해당 TR terminal/실제 발신 증거를 함께 기록한다. 이전 성공 시각, 캐시 화면, HTTP health/healthy만으로 인수하지 않는다. 실패하거나 실제 발신을 확인하지 못하면 이행 미완료다. 주문 호출·토큰/키/응답 비밀값 출력은 하지 않는다.
+
+잔여 `ls-egress-firewall.state.json`·동명 `.lock`·`ls-egress-unknown-endpoints.jsonl`은 새 coordinator의 입력이 아니다. 구 unit의 경로 override와 실제 mount를 대조해 WTS 파일을 식별하고, 롤백 보존 기간에는 폐기 상태/관측 이력으로 남긴다. 이후 별도 정리 시 이 파일만 대상으로 하며 **같은 repair-ledger의 전송·주문 원장과 volume은 유지**한다. 구 `LS_EGRESS_FIREWALL_STATE_*` 설정이 외부 override에 남아 있어도 새 코드는 읽지 않는다. override 정리는 소유 경로를 확인해 처리한다.
+
+Compose default 네트워크와 bridge `mtd-wts-ls`는 유지한다. table 제거를 이유로 network prune·네트워크 재생성·Docker 재시작을 하지 않는다. 구 버전으로 롤백할 때는 보존한 구 스크립트·unit·정책·refresh를 먼저 복원하고, **현재 컨테이너 identity로 새 검증 상태를 만든 뒤** 구 coordinator를 기동한다. 남은 오래된 상태 파일을 ready 증거로 재사용하지 않는다. 일반 healthy 대기는 배포 스크립트에 계속 남아 있다.
+
 — Codx

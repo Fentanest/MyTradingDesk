@@ -41,9 +41,7 @@ def test_compose_healthcheck_inventory_and_policy_are_explicit() -> None:
         assert path in _health_command(probed[name]), name
         assert probed[name]["restart"] == "unless-stopped", name
 
-    # Cold-start measurements include the coordinator firewall source-set gate
-    # and the feed's full 31-shard rebuild. Shorter grace periods caused
-    # deploy --wait to fail immediately before both services self-recovered.
+    # Preserve cold-start grace periods, including the feed shard rebuild.
     assert probed["ls-coordinator"]["healthcheck"]["start_period"] == "60s"
     assert probed["ls-market-feed"]["healthcheck"]["start_period"] == "180s"
     # Preserve the existing core cold-start grace period.

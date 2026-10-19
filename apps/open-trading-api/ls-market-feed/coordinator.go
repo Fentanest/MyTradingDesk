@@ -79,9 +79,9 @@ func coordinatorErrorClass(err error) string {
 }
 
 // retryableCoordinatorError is deliberately narrow for local configuration and
-// broad for the central fail-closed boundary. A blocked firewall is returned as
-// 422 and must keep the feed process alive until the host refresh admits the
-// current container identities. Missing URL/secret is structural: retrying it
+// broad for the central fail-closed boundary. Coordinator not-ready returns
+// 422; keep the feed process alive while coordinator readiness recovers.
+// Missing URL/secret is structural: retrying it
 // would only spin and can be fixed only by a new deployment.
 func retryableCoordinatorError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {

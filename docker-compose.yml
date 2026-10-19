@@ -324,11 +324,6 @@ services:
       LS_COORDINATOR_CREDENTIALS_DIR: /run/secrets/ls-coordinator-credentials
       # P2: LS는 단일 PROD 키만 입력받는다. REST 풀 코드 제거는 P4에서 수행한다.
       LS_PROD_URL: ${LS_PROD_URL:-https://openapi.ls-sec.co.kr:8080}
-      # 호스트 nft refresh가 현 부팅에서 exact policy/set 재검증에 성공했고 3분 이내인지 확인한다.
-      # LS DNS/container 갱신 실패나 fingerprint/identity 불일치면 OAuth·REST·WS token을 fail-closed한다.
-      LS_EGRESS_FIREWALL_STATE_REQUIRED: "true"
-      LS_EGRESS_FIREWALL_STATE_FILE: /app/data/repair-ledger/ls-egress-firewall.state.json
-      LS_EGRESS_FIREWALL_STATE_MAX_AGE_SECONDS: "180"
       LS_COORDINATOR_AUTH_REQUIRED: "true"
       LS_COORDINATOR_AUTH_KEYS: api-gateway=/run/secrets/ls_coordinator_api_gateway,core-engine=/run/secrets/ls_coordinator_core_engine,ingestion=/run/secrets/ls_coordinator_ingestion,ls-market-feed=/run/secrets/ls_coordinator_market_feed,repair-operator=/run/secrets/ls_coordinator_repair_operator
     secrets:
@@ -345,8 +340,7 @@ services:
     healthcheck:
       <<: *healthcheck-fast
       test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2996/health/ready" ]
-      # Cold start loads the transport/rate tables and waits for the host
-      # firewall source-set refresh; Track 12 measured readiness at 51s.
+      # Preserve the cold-start grace period for transport/rate table loading.
       start_period: 60s
     restart: unless-stopped
 
@@ -394,8 +388,6 @@ services:
       KIWOOM_PRODUCT_CODE: ${KIWOOM_PRODUCT_CODE:-01}
       LS_COORDINATOR_AUTH_SECRET_FILE: /run/secrets/ls_coordinator_api_gateway
       FILL_STREAM_SECRET_FILE: /run/secrets/ls_coordinator_api_gateway
-      LS_PROD_WS_URL: ${LS_PROD_WS_URL:-wss://openapi.ls-sec.co.kr:9443/websocket}
-      KIWOOM_PROD_WS_URL: ${KIWOOM_PROD_WS_URL:-wss://api.kiwoom.com:10000}
       TOSSINVEST_PROD_URL: ${TOSSINVEST_PROD_URL:-https://openapi.tossinvest.com}
       ORDER_BROKER_PROVIDER_DEFAULT: ${ORDER_BROKER_PROVIDER_DEFAULT:-kis}
       ORDER_ACCOUNT_PROFILE_DEFAULT: ${ORDER_ACCOUNT_PROFILE_DEFAULT:-prod}
@@ -513,9 +505,7 @@ services:
       - ./data/secrets/core-engine:/run/secrets/core-engine:ro
     depends_on:
       ls-coordinator:
-        # Firewall refresh needs the running core identity, so health ordering
-        # would deadlock coordinator readiness against this container.
-        condition: service_started
+        condition: service_healthy
       context-service:
         condition: service_healthy
     healthcheck:
@@ -708,10 +698,7 @@ services:
       - ${LS_FEED_AUTHORITY_DATA_DIR:-./data/ls-feed-authority}:/app/data/authority:rw
     depends_on:
       ls-coordinator:
-        # coordinator readiness itself waits for this container's current IP to
-        # enter the host nft source set. Process ordering avoids that cycle;
-        # every LS send still fails closed inside coordinator Ready().
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:

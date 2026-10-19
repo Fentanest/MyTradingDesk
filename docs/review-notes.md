@@ -1,3 +1,4 @@
+- 2026-10-19 Codx: FW-REMOVE-WTS-F1 구현자 국소 확인 — Opus B1·N1~N5를 수정하고 같은 유형의 현행 문서·파일 수집 경로를 함께 점검했다. 계약 39건·coordinator 113건·feed 494건 통과, M5/M6 각각 exit 1로 검출. 출고 전 main checkout 변경이 refresh를 끊는 점과 healthy만으로 LS 연결을 증명하지 못하는 점을 이행 절에 반영했다. 자기 정식 검수·운영 해제 판정은 하지 않았으며 `.sol-logs/FW-REMOVE-WTS/report-f1.md`로 인계한다.
 ## 2026-10-19 Codx — WTS-MAINT-1 구현 판단 (정식 검수 아님)
 
 - 시작 기준 `1ec9e523`, 깨끗한 `w-wts-maint-1`에서 사용자 직접 배정 6건을 확인했다. 기본 frontend glob은 OS-1·계좌 카드 TSX를 이미 포함하며, 선언의 이력은 history reset 커밋 `b70f66c6`까지 확인했다.

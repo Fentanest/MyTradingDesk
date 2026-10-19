@@ -151,7 +151,7 @@ func TestMK1RESTWSExpirySingleflightAndStaleGeneration(t *testing.T) {
 					t.Error(err)
 				}
 			} else {
-				if _, err := e.WSToken(context.Background(), "core-engine", "prod", ""); err != nil {
+				if _, err := e.WSToken(context.Background(), "core-engine", "prod"); err != nil {
 					t.Error(err)
 				}
 			}

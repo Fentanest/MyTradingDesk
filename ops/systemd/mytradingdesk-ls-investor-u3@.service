@@ -1,6 +1,6 @@
 [Unit]
 Description=MyTradingDesk bounded LS investor U3 raw-frame observer for %i
-After=docker.service mytradingdesk-ls-egress-bootstrap.service
+After=docker.service
 Requires=docker.service
 
 [Service]

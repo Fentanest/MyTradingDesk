@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -9,6 +8,8 @@ import sys
 from pathlib import Path
 
 import yaml
+
+from .broker_direct_call_contracts import repository_files
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -25,6 +26,10 @@ def _compose() -> dict:
 def test_all_active_ls_rest_callers_use_v2_and_docker_secret():
     compose = _compose()
     services = compose["services"]
+    # Keep the bridge stable while an old host's installed policy is retired.
+    assert compose["networks"]["default"]["driver_opts"] == {
+        "com.docker.network.bridge.name": "mtd-wts-ls"
+    }
     assert (
         "/v1/acquire"
         not in (ROOT / "apps/open-trading-api/ls-coordinator/main.go").read_text()
@@ -61,14 +66,8 @@ def test_all_active_ls_rest_callers_use_v2_and_docker_secret():
             assert service["environment"]["N18_INTERNAL_AUTH_SECRET_FILE"] == (
                 "/run/secrets/ls_coordinator_api_gateway"
             )
-        expected_condition = (
-            "service_started"
-            if name in {"core-engine", "ls-market-feed"}
-            else "service_healthy"
-        )
-        assert (
-            service["depends_on"]["ls-coordinator"]["condition"] == expected_condition
-        )
+        assert service["depends_on"]["ls-coordinator"]["condition"] == "service_healthy"
+
 
     assert "ls_coordinator_api_gateway" not in services["context-service"].get(
         "secrets", []
@@ -170,7 +169,8 @@ def test_deployment_tree_has_one_ls_rest_domain_and_credential_owner():
     }
     sources = [
         path
-        for path in ROOT.rglob("*")
+        for relative in repository_files()
+        for path in [ROOT / relative]
         if path.is_file()
         and path.suffix in extensions
         and not excluded_parts.intersection(_repository_relative_parts(path))
@@ -190,6 +190,7 @@ def test_deployment_tree_has_one_ls_rest_domain_and_credential_owner():
 
     assert rest_domain_owners == {
         "apps/open-trading-api/ls-coordinator/egress.go",
+        "tests/architecture/broker_direct_call_contracts.py",  # Literal policy table, not a sender.
         "docker-compose.yml",
         "tests/architecture/ls_coordinator_contracts.py",
     }
@@ -250,7 +251,8 @@ def test_t8412_is_repo_wide_allowlisted_to_w2_closeout_only():
     }
     owners = {
         path.relative_to(ROOT).as_posix()
-        for path in ROOT.rglob("*")
+        for relative in repository_files()
+        for path in [ROOT / relative]
         if path.is_file()
         and path.suffix in extensions
         and not excluded_parts.intersection(_repository_relative_parts(path))
@@ -301,7 +303,8 @@ def test_repair_caller_tr_matrix_and_executable_entrypoints_are_exact():
     )
     owners = {
         path.relative_to(ROOT).as_posix()
-        for path in ROOT.rglob("*")
+        for relative in repository_files()
+        for path in [ROOT / relative]
         if path.is_file()
         and path.suffix in extensions
         and not excluded_parts.intersection(_repository_relative_parts(path))
@@ -328,159 +331,6 @@ def test_central_egress_owns_order_safety_readiness_and_wait_metrics():
     assert "queue_wait_milliseconds" in coordinator
     assert "broker_wait_milliseconds" in coordinator
     assert "watchdog terminating unhealthy process" in main
-
-
-def test_ls_network_enforcement_has_narrow_ports_refresh_and_rollback():
-    firewall = (ROOT / "scripts/enforce-ls-egress-firewall.sh").read_text()
-    gate = (ROOT / "apps/open-trading-api/ls-coordinator/firewall_state.go").read_text()
-    bootstrap = (
-        ROOT / "ops/systemd/mytradingdesk-ls-egress-bootstrap.service"
-    ).read_text()
-    service = (ROOT / "ops/systemd/mytradingdesk-ls-egress-refresh.service").read_text()
-    timer = (ROOT / "ops/systemd/mytradingdesk-ls-egress-refresh.timer").read_text()
-    alert = (ROOT / "ops/systemd/mytradingdesk-ls-egress-alert@.service").read_text()
-    environment = _compose()["services"]["ls-coordinator"]["environment"]
-    assert _compose()["networks"]["default"]["driver_opts"] == {
-        "com.docker.network.bridge.name": "mtd-wts-ls"
-    }
-    assert 'COMPOSE_PROJECT="mytradingdesk"' in firewall
-    assert "docker compose ps" not in firewall
-    assert firewall.count('docker compose -p "$COMPOSE_PROJECT" ps -q') == 2
-    forward_rules = [line for line in firewall.splitlines()
-                     if line.startswith("add rule inet $TABLE_NAME forward ")]
-    assert forward_rules[0] == (
-        'add rule inet $TABLE_NAME forward iifname != "mtd-wts-ls" counter return '
-        'comment "MTD WTS preserve other project bridges"'
-    )
-
-    script_fingerprint = re.search(
-        r'EXPECTED_POLICY_FINGERPRINT="([0-9a-f]{64})"', firewall
-    )
-    source_fingerprint = re.search(
-        r'EXPECTED_POLICY_SOURCE_FINGERPRINT="([0-9a-f]{64})"', firewall
-    )
-    reader_fingerprint = re.search(
-        r'expectedFirewallPolicyFingerprint = "([0-9a-f]{64})"', gate
-    )
-    inventory_script_fingerprint = re.search(
-        r'EXPECTED_ENDPOINT_INVENTORY_FINGERPRINT="([0-9a-f]{64})"', firewall
-    )
-    inventory_reader_fingerprint = re.search(
-        r'expectedEndpointInventoryFingerprint = "([0-9a-f]{64})"', gate
-    )
-    assert script_fingerprint and source_fingerprint and reader_fingerprint
-    assert script_fingerprint.group(1) == reader_fingerprint.group(1)
-    source_match = re.search(
-        r"^  # MTD_POLICY_SOURCE_BEGIN\n(.*?)^  # MTD_POLICY_SOURCE_END$",
-        firewall,
-        re.MULTILINE | re.DOTALL,
-    )
-    assert source_match
-    assert hashlib.sha256(
-        source_match.group(1).encode()
-    ).hexdigest() == source_fingerprint.group(1)
-    inventory_path = ROOT / "ops/ls-egress-endpoints.json"
-    inventory = json.loads(inventory_path.read_text())
-    calculated_inventory_fingerprint = hashlib.sha256(
-        inventory_path.read_bytes()
-    ).hexdigest()
-    assert (
-        inventory_script_fingerprint
-        and inventory_reader_fingerprint
-    )
-    assert calculated_inventory_fingerprint == inventory_script_fingerprint.group(1)
-    assert calculated_inventory_fingerprint == inventory_reader_fingerprint.group(1)
-    assert inventory["maximum_destination_addresses"] <= 8
-    assert inventory["callers"] == {
-        "rest:8080": ["ls-coordinator"],
-        "ws:9443": ["core-engine", "ls-market-feed"],
-    }
-    assert all(
-        sorted(item["capabilities"]) == ["rest:8080", "ws:9443"]
-        for item in inventory["destinations"]
-    )
-
-    assert "resolve_ipv4_addresses openapi.ls-sec.co.kr" in firewall
-    assert "openapi.koreainvestment.com" in firewall
-    assert "DNS_RETRY_ATTEMPTS" in firewall
-    assert "CONTAINER_RETRY_ATTEMPTS" in firewall
-    assert "resolve_container_identities_with_retry" in firewall
-    assert "resolve_state_file" in firewall
-    assert 'eq .Destination "/app/data"' in firewall
-    assert (
-        "running ls-coordinator must expose exactly one writable regular bind"
-        in firewall
-    )
-    assert "preserving verified allowlist and original freshness stamp" in firewall
-    assert "existing_verified_allowlist=true" in firewall
-    assert "deny_first_waiting_for_container_identity" in firewall
-    assert "container_ip ls-coordinator" in firewall
-    assert "container_ip ls-market-feed" in firewall
-    assert "container_ip core-engine" in firewall
-    assert 'MODE" = "--dry-run"' in firewall
-    assert 'MODE" = "--rollback"' in firewall
-    assert "ip daddr @ls_ipv4 tcp dport 8080 ip saddr @rest_sources" in firewall
-    assert "ip daddr @ls_ipv4 tcp dport 9443 ip saddr @ws_sources" in firewall
-    assert "MTD preserve forwarded local IPv4" in firewall
-    assert "MTD LS REST deny new destination" in firewall
-    assert "MTD LS WS deny new destination" in firewall
-    assert "MTD preserve independent KIS REST 9443" in firewall
-    assert "MTD host LS port deny new destination" in firewall
-    assert "dport 443" not in firewall
-    assert "write_state blocked" in firewall
-    assert "write_state ready" in firewall
-    assert 'chgrp "$STATE_FILE_GID"' in firewall
-    assert "/proc/sys/kernel/random/boot_id" in firewall
-    assert "EXPECTED_POLICY_FINGERPRINT" in firewall
-    assert "normalized_static_policy" in firewall
-    assert "verify_applied_policy" in firewall
-    assert "policy_source_fingerprint" in firewall
-    assert "--check is enforcing" in firewall
-    assert "apply_exact_sets" in firewall
-    assert "policy_rebuild_required" in firewall
-    assert "preserving the last verified non-overlapping KIS set" in firewall
-    assert "broker_dns_overlap" in firewall
-    assert "HARD_MAX_LS_DESTINATION_ADDRESSES=8" in firewall
-    assert "CONFIGURED_MAX_LS_DESTINATION_ADDRESSES" in firewall
-    assert "endpoint_inventory_fingerprint" in firewall
-    assert "current_ls_dns_addresses" in firewall
-    assert "missing_source_roles" in firewall
-    assert "unapproved_ls_endpoint" in firewall
-    assert "ls-egress-unknown-endpoints.jsonl" in firewall
-    assert "acquire_operation_lock" in firewall
-    assert "verify_current_ls_dns_is_approved" in firewall
-    assert "rest_source:$rest_source" in firewall
-    assert "policy_fingerprint:$policy_fingerprint" in firewall
-    assert "ls_addresses:$ls_addresses" in firewall
-    assert "kis_addresses:$kis_addresses" in firewall
-    assert "rest_sources:$rest_sources" in firewall
-    assert "ws_sources:$ws_sources" in firewall
-    assert "expectedFirewallPolicyFingerprint" in gate
-    assert "expectedEndpointInventoryFingerprint" in gate
-    assert "addressSetContainsAll" in gate
-    assert "validSortedUniqueIPv4" in gate
-    assert "addressSetsOverlap" in gate
-    assert "different host boot" in gate
-    assert "different coordinator container" in gate
-    assert "firewall state is stale" in gate
-    assert environment["LS_EGRESS_FIREWALL_STATE_REQUIRED"] == "true"
-    assert environment["LS_EGRESS_FIREWALL_STATE_MAX_AGE_SECONDS"] == "180"
-    assert "Before=docker.service" in bootstrap
-    assert "After=local-fs.target nftables.service ufw.service" in bootstrap
-    assert "--bootstrap" in bootstrap
-    assert "WantedBy=sysinit.target" in bootstrap
-    assert "Requires=mytradingdesk-ls-egress-bootstrap.service" in service
-    assert "--apply" in service
-    assert "Environment=LS_EGRESS_FIREWALL_STATE_GID=1000" in service
-    assert "TimeoutStartSec=45s" in service
-    assert "Restart=on-failure" in service
-    assert "RestartSec=5s" in service
-    assert "StartLimitBurst=6" in service
-    assert "OnFailure=mytradingdesk-ls-egress-alert@%n.service" in service
-    assert "coordinator remains fail-closed" in alert
-    assert "OnActiveSec=1s" in timer
-    assert "OnUnitActiveSec=60s" in timer
-    assert "Persistent=true" not in timer
 
 
 def test_ls_numbered_keys_are_masked_or_absent_from_compose():
