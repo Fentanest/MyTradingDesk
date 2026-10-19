@@ -933,8 +933,15 @@ func TestN16C1A_StalledLossAccountingDoesNotStopSharedTrade(t *testing.T) {
 	fact := observationRecordCopy(t, store, ref)
 	_ = stalled.ticks.file.Close()
 	_ = stalled.gaps.file.Close()
-	if shard.ticks.Load() != 1 || fact.FirstPersistAcceptedAt.IsZero() || len(hook.published) != 2 {
-		t.Fatalf("fixture did not reach the actual shared trade/candle path: ticks=%d publications=%d accepted=%v", shard.ticks.Load(), len(hook.published), !fact.FirstPersistAcceptedAt.IsZero())
+	publishedChannels := make([]string, 0, len(hook.published))
+	for _, publication := range hook.published {
+		channel, _, _ := strings.Cut(publication, "|")
+		publishedChannels = append(publishedChannels, channel)
+	}
+	// Market-wide md:ticks:* fan-out was removed; the per-symbol tick and
+	// accepted candle persistence still prove the actual shared path ran.
+	if shard.ticks.Load() != 1 || fact.FirstPersistAcceptedAt.IsZero() || len(publishedChannels) != 1 || publishedChannels[0] != "md:tick:005930" {
+		t.Fatalf("fixture did not reach the actual shared trade/candle path: ticks=%d publications=%v accepted=%v", shard.ticks.Load(), publishedChannels, !fact.FirstPersistAcceptedAt.IsZero())
 	}
 	if tradeTicksWhileStalled != 1 {
 		t.Fatalf("stalled index loss accounting blocked the shared trade/candle path: ticks=%d", tradeTicksWhileStalled)
