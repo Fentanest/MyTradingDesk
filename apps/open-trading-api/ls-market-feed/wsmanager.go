@@ -218,6 +218,8 @@ type Shard struct {
 	readGapMaxUs   atomic.Int64
 	unknownFrames  atomic.Int64
 	notice         *noticeSession
+	// connectedFor belongs to Run/serveConn and excludes dial and cleanup time.
+	connectedFor time.Duration
 }
 
 // observeReadGap keeps the largest inter-frame gap seen since the last status
@@ -234,6 +236,9 @@ func (s *Shard) observeReadGap(d time.Duration) {
 
 // 재접속 백오프 상한. 여기까지 커진 뒤에도 지터로 흩어진다.
 const maxReconnectBackoff = 30 * time.Second
+
+// A stable socket starts a fresh retry sequence after its next disconnect.
+const reconnectStableAfter = 30 * time.Second
 
 // 샤드 **연결** 개시 간격. 등록(registerInterval, 25ms+)과 달리 종전에는 연결에
 // 아무 간격이 없어 샤드 전부가 같은 순간에 SYN 을 냈다. 샤드 14개일 땐 통과했지만
@@ -797,8 +802,9 @@ func fallbackMarket(trCd string) string {
 
 // Run connects and serves until ctx is cancelled, reconnecting with backoff.
 func (s *Shard) Run(ctx context.Context) {
-	backoff := time.Second
+	var backoff time.Duration
 	for ctx.Err() == nil {
+		s.connectedFor = 0 // A failed dial must not reuse the prior socket's uptime.
 		if s.hasNotices() {
 			s.noticeState(context.Background(), "reconnecting", time.Now())
 		}
@@ -834,6 +840,7 @@ func (s *Shard) Run(ctx context.Context) {
 		}
 		// 대기에 들어가기 전에 센다 — 이 값이 "지금 같이 끊겨 있는 샤드 수"이고,
 		// 재접속 창을 그만큼만 넓힌다(reconnectWait).
+		backoff = nextReconnectBackoff(backoff, s.connectedFor)
 		down := shardsDown.Add(1)
 		wait := reconnectWait(backoff, down)
 		if err != nil {
@@ -847,11 +854,17 @@ func (s *Shard) Run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 		shardsDown.Add(-1)
-		backoff *= 2
-		if backoff > maxReconnectBackoff {
-			backoff = maxReconnectBackoff
-		}
 	}
+}
+
+func nextReconnectBackoff(previous, connectedFor time.Duration) time.Duration {
+	if previous == 0 || connectedFor >= reconnectStableAfter {
+		return time.Second
+	}
+	if next := previous * 2; next < maxReconnectBackoff {
+		return next
+	}
+	return maxReconnectBackoff
 }
 
 // jitteredBackoff spreads retries over [backoff/2, backoff].
@@ -906,6 +919,7 @@ func (s *Shard) serveKIS(ctx context.Context) error {
 // generation, the registration writer and the frame reader.
 func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr error) {
 	defer conn.Close()
+	connectedAt := time.Now()
 	s.subscribed.Store(0)
 	if s.isKIS() && s.kis.entry != nil {
 		s.resetKISEntry(s.kisBusinessDate())
@@ -943,6 +957,7 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	var closedAt time.Time
 	markClosed := func() {
 		if closedAt.IsZero() {
+			s.connectedFor = time.Since(connectedAt)
 			closedAt = s.noticeNow()
 		}
 	}

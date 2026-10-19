@@ -5,6 +5,34 @@ import (
 	"time"
 )
 
+func TestReconnectBackoffResetsAfterStableConnection(t *testing.T) {
+	// Synthetic socket uptimes: no broker connection or 30-second sleep.
+	if got := nextReconnectBackoff(30*time.Second, 30*time.Second-time.Nanosecond); got != 30*time.Second {
+		t.Fatalf("short-lived connection reset backoff: %v", got)
+	}
+	backoff := nextReconnectBackoff(30*time.Second, 30*time.Second)
+	if backoff != time.Second {
+		t.Fatalf("stable connection backoff = %v, want 1s", backoff)
+	}
+	if got := nextReconnectBackoff(backoff, 0); got != 2*time.Second {
+		t.Fatalf("failure after reset backoff = %v, want 2s", got)
+	}
+}
+
+func TestReconnectBackoffGrowsOnConsecutiveFailures(t *testing.T) {
+	var backoff time.Duration
+	for attempt, want := range []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second,
+		16 * time.Second, 30 * time.Second, 30 * time.Second,
+	} {
+		// Alternate failed dials (0) and short-lived fake sockets (1s).
+		backoff = nextReconnectBackoff(backoff, time.Duration(attempt%2)*time.Second)
+		if backoff != want {
+			t.Fatalf("attempt %d backoff = %v, want %v", attempt+1, backoff, want)
+		}
+	}
+}
+
 // **회귀 고정: 재접속 백오프는 흩어져야 한다.**
 //
 // 지터가 없으면 샤드들이 같은 박자로 재시도한다. LS 는 공인 IP 단위로 신규 연결을
