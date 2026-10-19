@@ -19,7 +19,7 @@ test("N13 U12 account labels preserve numbering through reordering, additions an
 
 test("UI-072 record verification reason survives independently of completed account counts", () => {
  assert.equal(performanceRecordLabel("coverage_unverified"), "기록 확인 필요");
- assert.equal(performanceRecordLabel("market_closed"), "양 시장 휴장");
+ assert.equal(performanceRecordLabel("market_closed", "2026-10-18"), "수익률 기준일 10/18(휴장) 기록");
  assert.equal(performanceRecordLabel("complete"), "기록 확인 완료");
  assert.equal(performanceRecordLabel("unknown_reason"), "기록 확인 필요");
 });

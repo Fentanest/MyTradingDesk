@@ -32,12 +32,12 @@ export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국�
 export function portfolioStateLabel(state: string) { return ({available:"확인",complete:"조회 완료",partial:"일부 미반영",exchange_rate_unavailable:"환율 확인 대기",unavailable:"확인 불가",coverage_unverified:"기록 근거 미확인",legacy_coverage_unverified:"이전 기록의 계좌 구성 미확인",market_closed:"양 시장 휴장",pending:"확인 대기",source_unavailable:"계좌 수신 대기",write_error:"저장 실패"} as Record<string,string>)[state] ?? "근거 확인 중"; }
 
 /** Completed account counts do not prove the stored daily record is verified. */
-export function performanceRecordLabel(reason?: string): string {
+export function performanceRecordLabel(reason?: string, logicalDate?: string): string {
  switch (reason) {
   case "complete": return "기록 확인 완료";
   case "partial": return "일부 계좌 기록 미완료";
   case "pending": return "기록 대기";
-  case "market_closed": case "both_markets_closed": return "양 시장 휴장";
+  case "market_closed": case "both_markets_closed": return `수익률 기준일 ${logicalDate && /^\d{4}-\d{2}-\d{2}$/.test(logicalDate) ? `${Number(logicalDate.slice(5, 7))}/${Number(logicalDate.slice(8, 10))}` : "미확인"}(휴장) 기록`;
   default: return "기록 확인 필요";
  }
 }
