@@ -115,6 +115,20 @@
 
 저장소 전체 금지 계약은 실행 가능한 확장자별 repo-wide 탐색과 명시적 최소 허용목록으로 검사한다. 특정 디렉터리만 검색하지 않고 문서·fixture·generated·vendor 예외는 목적·소유자를 기록한다. 넓은 wildcard 예외나 현재 glob으로 기대 허용목록을 자기 생성하는 방식은 금지한다. 이를 전 기능 회귀 의무로 확대하지 않는다.
 
+## 증권사 API 직접 호출 허용 목록
+
+2026-10-19 사용자 지시. 실행 컨테이너 중 아래 서비스만 증권사 서버에 직접 접속한다. 증권사 키 파일 마운트도 이 서비스에만 둔다.
+
+| 서비스 | 허용 직접 호출 |
+|---|---|
+| ls-coordinator | LS 주문·조회 REST — LS REST 의 유일한 창구 |
+| ls-market-feed | LS 실시간 WebSocket, 한투 실시간 WebSocket(접속키 발급 REST 포함) |
+| core-engine | 한투 REST·실시간, LS·키움 체결 통보 WebSocket(워치봇 체결 수신) |
+| api-gateway | 한투·키움·토스 주문·조회 REST. LS 는 ls-coordinator 경유만 |
+| context-service, tradingagents | 토스 웹 공개 종목정보·커뮤니티 읽기만(계좌·주문 API 금지) |
+
+그 밖의 서비스·UI·스크립트·에이전트 코드는 직접 호출하지 않고 위 서비스의 API를 쓴다. 예외: 운영 진단 스크립트 `scripts/ls-socket-probe.py`·`scripts/ls-investor-trkey-verify.py` 는 운영자가 피드를 멈춘 창에서 수동 실행할 때만(배포 런북 조건). 보존·참고 코드(`examples_*`, `legacy/`, `MCP/`, `strategy_builder/kis_auth.py`)는 실행 컨테이너에 넣지 않는다. 목록 변경은 사용자 승인 사항이다.
+
 ## MK-4 KIS REST 보충 키 풀 계약
 
 승인 정본 v3.1 D7의 두 주식 봉 보충 tuple과 KH(2026-10-03)가 더한 국내 주식일별분봉 tuple에만 게이트웨이 REST 풀을 적용한다. 분리 P2-①(2026-10-04)부터 추가 키 입력은 제거되어 PROD 한 멤버만 공급하며, 풀 코드 자체는 P4에서 캔들 핸들러와 함께 제거한다. 국내 `FHKST03010100` D/W/M/Y, 국내 `FHKST03010230` 1분(J·NX), 미국 `HHDFS76240000` D/W/M이며 method·path도 정확히 일치해야 한다. 채권·해외지수·주문·계좌는 풀로 확대하지 않는다. 주문은 PROD 한 키, `outcome_unknown` 뒤 키 변경 재송신 금지를 유지한다. 코어 KIS는 주문 전용이며 공통 tokenP 발급 예약 참여만 추가한다. REST tokenP와 피드 WS approval 수명·세션 예산은 분리한다.
