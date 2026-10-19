@@ -50,11 +50,13 @@ func wtsOrdinaryKR(e marketCalendarLedgerEntry) bool {
 }
 
 type wtsCalendarDocument struct {
-	SchemaVersion      int      `json:"schema_version"`
-	OfficialGeneration string   `json:"official_generation,omitempty"`
-	ContractSHA256     string   `json:"contract_sha256"`
-	GeneratedAt        string   `json:"generated_at"`
-	Entries            []wtsDay `json:"entries"`
+	SchemaVersion         int      `json:"schema_version"`
+	OfficialGeneration    string   `json:"official_generation,omitempty"`
+	FrozenHistorySHA256   string   `json:"frozen_history_sha256,omitempty"`
+	PreviousImportBundles []string `json:"previous_import_bundles,omitempty"`
+	ContractSHA256        string   `json:"contract_sha256"`
+	GeneratedAt           string   `json:"generated_at"`
+	Entries               []wtsDay `json:"entries"`
 }
 type wtsOfficialTable struct {
 	SchemaVersion int               `json:"schema_version"`
@@ -74,6 +76,7 @@ type wtsOfficialTable struct {
 // keep their projection/guard code; neither reads the old market-ledger file.
 type WTSCalendar struct {
 	collecting        atomic.Bool
+	publishedImport   atomic.Bool
 	collector         *MarketCalendarService
 	importer          *mcalImporter
 	officialFetch     wtsOfficialFetch // nil uses the existing public transport
@@ -165,12 +168,24 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	if (d.SchemaVersion != 1 && d.SchemaVersion != 2) || d.ContractSHA256 != c.hash || len(d.Entries) > maxMarketLedgerEntries {
 		return nil, fmt.Errorf("wts_calendar_schema_contract")
 	}
+	frozen := map[[3]string]wtsDay{}
+	var frozenInfo os.FileInfo
+	if d.FrozenHistorySHA256 != "" {
+		if d.FrozenHistorySHA256 != wtsFrozenSHA256 {
+			return nil, fmt.Errorf("wts_frozen_sha256")
+		}
+		history, info, err := loadWTSFrozen(c)
+		if err != nil {
+			return nil, err
+		}
+		frozen, frozenInfo = wtsFrozenRows(history), info
+	}
 	if d.SchemaVersion == 2 && d.OfficialGeneration == "" {
 		imported := false
 		for _, row := range d.Entries {
 			if mcalTagged(row.Entry) {
 				imported = true
-			} else if officialTagged(row.Entry) {
+			} else if officialTagged(row.Entry) && !(d.FrozenHistorySHA256 != "" && row.Entry.Date <= wtsHistoryCutoff) {
 				return nil, fmt.Errorf("official generation required")
 			}
 		}
@@ -189,12 +204,22 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	}
 	now := time.Now()
 	importFiles := map[string]os.FileInfo{}
+	if frozenInfo != nil {
+		importFiles[filepath.Join(slotContractDir(), wtsFrozenFile)] = frozenInfo
+	}
 	replays := map[string]mcalReplay{}
 	hasImport := false
 	importExpires := now.Add(7 * 24 * time.Hour)
 	for _, row := range d.Entries {
 		e := row.Entry
-		if mcalTagged(e) {
+		if d.FrozenHistorySHA256 != "" && e.Date <= wtsHistoryCutoff {
+			if expected, ok := frozen[[3]string{e.Market, e.Venue, e.Date}]; !ok || !oe(row, expected) {
+				return nil, fmt.Errorf("wts_frozen_row_mismatch")
+			}
+			if e.Proof.Official != nil {
+				e.Proof.Official.verified = true
+			}
+		} else if mcalTagged(e) {
 			switch row.Status {
 			case "open", "closed", "special_open", "early_close", "unknown":
 			default:
@@ -271,7 +296,7 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 		}
 		result[key] = e
 	}
-	s.hasImport, s.importFiles, s.importExpires = hasImport, importFiles, importExpires
+	s.hasImport, s.importFiles, s.importExpires = hasImport || frozenInfo != nil, importFiles, importExpires
 	s.hasOfficial = len(official) > 0
 	s.officialFiles = map[string]os.FileInfo{}
 	for _, native := range official {
@@ -333,13 +358,28 @@ func validateWTSDay(c slotContract, row wtsDay) error {
 // below for P4 removal; neither startup nor the manual action invokes them.
 func (s *WTSCalendar) Start(_ *Deps) {
 	go func() {
+		retries := 0
 		for {
-			if _, err := s.collectOnce(time.Now()); err != nil {
-				log.Printf("WTS calendar import/publish failed: %v", err)
-			}
-			time.Sleep(time.Until(nextMcalReceive(time.Now())))
+			next := s.scheduledReceive(time.Now(), &retries)
+			time.Sleep(time.Until(next))
 		}
 	}()
+}
+
+// Bound startup recovery to twelve five-minute retries; manual success also
+// ends recovery. The ordinary schedule is never delayed by a retry.
+func (s *WTSCalendar) scheduledReceive(now time.Time, retries *int) time.Time {
+	if _, err := s.collectOnce(now); err != nil {
+		log.Printf("WTS calendar import/publish failed: %v", err)
+	}
+	next := nextMcalReceive(now)
+	if !s.publishedImport.Load() && *retries < 12 {
+		*retries++
+		if retry := now.Add(5 * time.Minute); retry.Before(next) {
+			next = retry
+		}
+	}
+	return next
 }
 
 func nextMcalReceive(now time.Time) time.Time {
@@ -368,9 +408,18 @@ func (s *WTSCalendar) collectOnce(now time.Time) (bool, error) {
 	if err := m.run(ctx, now); err != nil {
 		return true, err
 	}
+	defer func() {
+		if err := m.pruneBundles(); err != nil {
+			log.Printf("WTS calendar bundle cleanup skipped: %v", err)
+		}
+	}()
 	// Publish even if only manifest clocks changed. Latest freshness revokes
 	// old evidence; it cannot extend the archived manifest's seven-day clock.
-	return true, s.publish(now)
+	if err := s.publish(now); err != nil {
+		return true, err
+	}
+	s.publishedImport.Store(true)
+	return true, nil
 }
 
 // Retained legacy producer; unreachable from Start and the operator action (P4 removal).
@@ -438,16 +487,17 @@ func (s *WTSCalendar) publish(now time.Time) error {
 	for _, row := range out {
 		d.Entries = append(d.Entries, row.Row)
 	}
-	// The frozen snapshot's hash and source filename stay fixed; its admitted
-	// range ends at 2025-12-31. No 2026 annual table supplements history.
-	if err := s.applyHistorical(c, &d, wtsOfficialTable{}); err != nil {
-		log.Printf("WTS calendar historical input rejected; publishing import without history: %v", err)
-		if reportErr := writeCalendarAtomic(filepath.Join(s.root, "shared/wts-calendar-history-report.json"), map[string]any{
-			"status": "unavailable", "reason": err.Error(), "observed_at": d.GeneratedAt,
-			"expected_sha256": wtsHistorySHA256, "cutoff": wtsHistoryCutoff, "imported": 0, "conflicts": []string{},
-		}); reportErr != nil {
-			return reportErr
-		}
+	history, _, err := loadWTSFrozen(c)
+	if err != nil {
+		return err
+	} // Preserve the last publication if the migration input is unavailable.
+	d.FrozenHistorySHA256 = wtsFrozenSHA256
+	d.Entries = append(d.Entries, history.Entries...)
+	if err := writeCalendarAtomic(filepath.Join(s.root, "shared/wts-calendar-history-report.json"), map[string]any{
+		"status": "ready", "observed_at": d.GeneratedAt, "input_sha256": wtsFrozenSHA256,
+		"cutoff": wtsHistoryCutoff, "imported": len(history.Entries), "conflicts": []string{},
+	}); err != nil {
+		return err
 	}
 	sort.Slice(d.Entries, func(i, j int) bool {
 		a, b := d.Entries[i].Entry, d.Entries[j].Entry
@@ -458,10 +508,30 @@ func (s *WTSCalendar) publish(now time.Time) error {
 			return err
 		}
 	}
+	previous, err := os.ReadFile(s.path())
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		var old wtsCalendarDocument
+		if err := json.Unmarshal(previous, &old); err != nil {
+			return err
+		}
+		refs, err := mcalPublicationBundles(old)
+		if err != nil {
+			return err
+		}
+		for hash := range refs {
+			d.PreviousImportBundles = append(d.PreviousImportBundles, hash)
+		}
+		sort.Strings(d.PreviousImportBundles)
+	}
+	// Current rows and the prior publication's references change atomically.
 	raw, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {
 		return err
 	}
+
 	return writeCalendarBytesAtomicMode(s.path(), append(raw, '\n'), 0o644)
 }
 

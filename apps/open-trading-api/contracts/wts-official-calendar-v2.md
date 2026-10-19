@@ -122,8 +122,29 @@ receives preserve the prior projection/bundle; newly fetched held/stale scopes
 revoke via freshness before year-file downloads finish. The P2 converter and
 archived-manifest replay remain the authority. Legacy Finnhub/official collectors
 are retained but have no startup or manual entry point (removal belongs to P4).
-The archive has no automatic eviction; only public import paths become 0755/0644.
-Historical proof admission ends at **20251231** in Go and Rust. The original frozen
-snapshot filename/hash remain unchanged; its 2026 rows are ignored by the producer.
+Before the first successful receive/publication, startup retries every five minutes
+(up to twelve retries, or the next scheduled receive if sooner). Manual success
+also ends startup recovery. Public import paths remain 0755/0644.
+After a verified receive/publication attempt, retain the union of all bundle hashes
+referenced by current rows, `previous_import_bundles`, the current receive pointer,
+and the three newest bundles by original received time. The previous reference
+list and current rows publish atomically in the same document; unreadable references
+abort cleanup. Reusing an archived hash preserves its original received clock/bytes.
+Older rollback sets must be copied outside the automatically pruned archive.
+
+F1 freezes all **9,029 rows through 20251231** from the 11,219-row WTS publication in
+`contracts/wts-calendar-history-frozen-20261019.json`, SHA256
+`1114e5a1e590fc97493699e1fa995c6dbf44b44d6da4e520678fbe4bc16f3419`.
+Its migration metadata records the source publication SHA, official generation,
+publication time and migration time. Status, state, boundaries and proof are copied
+without rewriting. New publications carry `frozen_history_sha256`; Go/Rust verify
+the file hash, current slot contract and exact pre-cutoff row before admission.
+Official rows admitted this way do not load any official generation/raw or collector;
+the internal verified flag is set only after exact replay. Historical proof strings
+remain the original audit evidence. P4 must retain frozen admission and the existing
+proof/schedule interpretation while removing collection code. Each G/R/F image ships
+the same file in `/app/contracts`. Missing or invalid frozen input fails publication
+and preserves the prior projection. 2026 onward remains import-only.
+The new envelope requires matching F1 readers; a P2 reader alone cannot admit it.
 Previous images and their matching public evidence are required to restore the old
 producer. See deployment-runbook.md, CALIMP P3, for the pre-shipment gates. — Codx

@@ -1,5 +1,6 @@
 //! SPLIT P2 input adapter. Reads the gateway artifact only, never the candle
 //! ledger/provider cache. Owns the shared calendar wire DTOs.
+mod frozen;
 pub(crate) mod import;
 pub(crate) mod types;
 
@@ -49,6 +50,8 @@ pub(crate) struct Document {
     pub schema_version: u8,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub official_generation: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub frozen_history_sha256: String,
     pub contract_sha256: String,
     pub generated_at: String,
     pub entries: Vec<Day>,
@@ -306,13 +309,22 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
     {
         bail!("wts_calendar_schema_contract");
     }
+    let frozen = if doc.frozen_history_sha256.is_empty() {
+        None
+    } else {
+        if doc.frozen_history_sha256 != frozen::SHA256 {
+            bail!("wts_frozen_sha256");
+        }
+        Some(frozen::load(&contract)?)
+    };
     if doc.schema_version == 2
         && doc.official_generation.is_empty()
         && (!doc.entries.iter().any(|r| import::tagged(&r.entry))
-            || doc
-                .entries
-                .iter()
-                .any(|r| !import::tagged(&r.entry) && crate::wts_official_native::tagged(&r.entry)))
+            || doc.entries.iter().any(|r| {
+                !import::tagged(&r.entry)
+                    && crate::wts_official_native::tagged(&r.entry)
+                    && !(frozen.is_some() && r.entry.date.as_str() <= "20251231")
+            }))
     {
         bail!("official generation required");
     }
@@ -330,7 +342,19 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
     };
     let mut entries = BTreeMap::new();
     let mut importer = import::Reader::default();
+    if let Some(history) = &frozen {
+        importer
+            .files
+            .insert(history.path.clone(), Some(history.state.clone()));
+    }
     for mut row in doc.entries {
+        let frozen_row = frozen.is_some() && row.entry.date.as_str() <= "20251231";
+        if frozen_row {
+            frozen.as_ref().unwrap().validate(&row)?;
+            if let Some(p) = row.entry.proof.official.as_mut() {
+                p.verified = true;
+            }
+        }
         if import::tagged(&row.entry) {
             if !matches!(
                 row.status.as_str(),
@@ -341,7 +365,9 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
             importer.replay(root, &contract, &mut row, &doc.generated_at, now);
         }
         let mut e = row.entry;
-        if !import::tagged(&e) && crate::wts_official_native::tagged(&e) {
+        if frozen_row {
+            // Exact row replay against the fixed migration replaces live official replay.
+        } else if !import::tagged(&e) && crate::wts_official_native::tagged(&e) {
             let c = official.as_ref().context("official schema/proof")?;
             if e.proof
                 .official
@@ -391,7 +417,7 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
         {
             bail!("wts_calendar_coordinate");
         }
-        let status = if crate::wts_official_native::tagged(&e) {
+        let status = if !frozen_row && crate::wts_official_native::tagged(&e) {
             if e.state == CalendarState::Unverified {
                 "unknown"
             } else if !e.state.is_open() {
@@ -485,6 +511,7 @@ pub(crate) fn write_fixture(root: &std::path::Path, entries: Vec<MarketCalendarE
     let doc = Document {
         schema_version: 1,
         official_generation: String::new(),
+        frozen_history_sha256: String::new(),
         contract_sha256: Contract::load().unwrap().sha256,
         generated_at: "fixture".into(),
         entries,

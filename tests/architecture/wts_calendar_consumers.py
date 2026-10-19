@@ -29,7 +29,8 @@ def test_calimp_p3_start_and_manual_only_import():
     active = source.split("func (s *WTSCalendar) Start", 1)[1].split("func (s *WTSCalendar) legacyCollectOnce", 1)[0]
     for forbidden in ["NewMarketCalendarService", "collectFinnhubHoliday", "wtsOfficialRefresh", "legacyCollectOnce", "legacyPublish"]:
         assert forbidden not in active, forbidden
-    assert "s.collectOnce(time.Now())" in active
+    assert "s.scheduledReceive(time.Now(), &retries)" in active
+    assert "s.collectOnce(now)" in active
     assert "m.run(ctx, now)" in active
     assert "s.publish(now)" in active
     assert "d.WTSCalendar.collectOnce(time.Now())" in (GO / "system_ops.go").read_text()

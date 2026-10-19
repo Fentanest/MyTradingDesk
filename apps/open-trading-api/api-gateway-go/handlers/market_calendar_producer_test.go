@@ -42,6 +42,7 @@ func TestMcalProducerPublishesEachManifestAndP2Reads(t *testing.T) {
 	s := NewWTSCalendar(root)
 	s.importer = newMcalImporter(filepath.Join(root, "shared/market-calendar-import"))
 	s.importer.base = srv.URL + "/"
+	previousSHA := ""
 	for i := 0; i < 2; i++ {
 		var m mcalManifest
 		if err := json.Unmarshal(served["manifest.json"], &m); err != nil {
@@ -55,6 +56,18 @@ func TestMcalProducerPublishesEachManifestAndP2Reads(t *testing.T) {
 		if ran, err := s.collectOnce(now.Add(time.Duration(i) * time.Second)); !ran || err != nil {
 			t.Fatal(ran, err)
 		}
+		raw, err := os.ReadFile(s.path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var published wtsCalendarDocument
+		if err := json.Unmarshal(raw, &published); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 && (len(published.PreviousImportBundles) != 1 || published.PreviousImportBundles[0] != previousSHA) {
+			t.Fatal("previous publication reference lost")
+		}
+		previousSHA = calendarHash(served["manifest.json"])
 		e, err := s.MarketLiveEntry("kr", "krx", "20261005")
 		if err != nil || !mcalAdmitted(e) || e.Proof.Import.ManifestSHA256 != calendarHash(served["manifest.json"]) || e.Proof.Import.GenerationID != m.GenerationID {
 			t.Fatalf("generation replay: %+v %v", e, err)

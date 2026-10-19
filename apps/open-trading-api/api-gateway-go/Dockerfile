@@ -34,6 +34,7 @@ COPY --from=builder /src/api-gateway-go/api-gateway ./
 COPY contracts/temporary-order-policy.json /app/contracts/temporary-order-policy.json
 COPY contracts/cost-pricing-defaults.json /app/contracts/cost-pricing-defaults.json
 COPY contracts/candle-slot-contract.json contracts/domestic-session-contract.json contracts/us-session-contract.json /app/contracts/
+COPY contracts/wts-calendar-history-frozen-20261019.json /app/contracts/
 COPY contracts/candle-slot-fixtures.json /app/contracts/
 COPY contracts/official-calendar-v1.schema.json /app/contracts/
 COPY contracts/fixtures/official-calendar/ /app/contracts/fixtures/official-calendar/

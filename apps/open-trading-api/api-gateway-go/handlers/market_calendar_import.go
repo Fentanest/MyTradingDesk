@@ -3,6 +3,7 @@ package handlers
 // CALIMP: public bundle importer shared by the shadow tool and WTS producer.
 // A failed receive retains the verified bundle and immediately records revocations.
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -254,7 +255,7 @@ func (m *mcalImporter) run(ctx context.Context, now time.Time) (err error) {
 }
 
 // 묶음 폴더를 임시 이름으로 완성한 뒤 rename 하고, 마지막에 current.json 을
-// 원자적으로 바꾼다. 발행/reader/원복이 참조할 수 있는 묶음은 자동 삭제하지 않는다.
+// 원자적으로 바꾼다. 정리는 검증된 받기/발행 시도 후 현재/직전 참조를 보호한다.
 func (m *mcalImporter) storeBundle(pointer mcalPointer, files map[string][]byte) error {
 	bundles := filepath.Join(m.dir, "bundles")
 	if err := os.MkdirAll(bundles, 0o755); err != nil {
@@ -279,8 +280,31 @@ func (m *mcalImporter) storeBundle(pointer mcalPointer, files map[string][]byte)
 			return err
 		}
 	}
-	// 같은 이름의 손상된 묶음이 남아 있으면 새로 검증한 사본으로 바꾼다.
-	if err := os.RemoveAll(final); err != nil {
+	// A previously archived hash may still be referenced by a publication.
+	// Reuse its original received clock; never delete or overwrite its bytes.
+	if _, err := os.Lstat(final); err == nil {
+		for name, raw := range files {
+			if name == "received.json" {
+				continue
+			}
+			existing, err := os.ReadFile(filepath.Join(final, name))
+			if err != nil || !bytes.Equal(existing, raw) {
+				return fmt.Errorf("mcal_existing_bundle_mismatch")
+			}
+		}
+		raw, err := os.ReadFile(filepath.Join(final, "received.json"))
+		if err != nil {
+			return err
+		}
+		var previous mcalPointer
+		if json.Unmarshal(raw, &previous) != nil || previous.ManifestSHA256 != pointer.ManifestSHA256 || previous.GenerationID != pointer.GenerationID {
+			return fmt.Errorf("mcal_existing_bundle_pointer")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, previous.ReceivedAt); err != nil {
+			return err
+		}
+		return writeCalendarAtomic(filepath.Join(m.dir, "current.json"), previous)
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if err := os.Rename(tmp, final); err != nil {
