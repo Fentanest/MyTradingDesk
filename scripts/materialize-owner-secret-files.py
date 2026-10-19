@@ -8,15 +8,20 @@ context-service's six static consumers; observed-only pruning was rejected.
 WTS-KEY-FILES: the LS coordinator and core-engine read their broker key pair
 from owner files too, and deploy-compose.sh runs this script before compose up.
 A changed .env value replaces the file (an empty value keeps it), and
---changed-services prints only the services whose files changed so the deploy
-recreates exactly those. ls-market-feed keeps its env alias: it runs as UID
-65532, which cannot read these 0600 host files.
+--fingerprints prints one value-free fingerprint per service directory (file
+names, mtime_ns, sizes). Compose puts it in a service label, so a plain
+`compose up` recreates that service in dependency/health order, including on a
+retry after a failed deploy. Remembering "changed services" for
+--force-recreate was rejected: a failed recreate left the old key running and
+the retry saw nothing changed. ls-market-feed keeps its env alias: it runs as
+UID 65532, which cannot read these 0600 host files.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import os
 import stat
 import sys
@@ -146,13 +151,32 @@ def atomic_write_secret(path: Path, value: str) -> bool:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(temporary, flags, 0o600)
     try:
-        os.write(fd, value.encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temporary, path)
+        try:
+            os.write(fd, value.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, path)
+    except BaseException:
+        # A leftover temp name would make allowlist-only consumers refuse to start.
+        temporary.unlink(missing_ok=True)
+        raise
     path.chmod(0o600)
     return True
+
+
+def secret_fingerprint(directory: Path) -> str:
+    """Hash entry names, mtime_ns and sizes only; values are never read."""
+    digest = hashlib.sha256()
+    if directory.is_dir():
+        for entry in sorted(directory.iterdir()):
+            info = entry.lstat()
+            digest.update(f"{entry.name}\0{info.st_mtime_ns}\0{info.st_size}\n".encode())
+    return digest.hexdigest()
+
+
+def fingerprint_variable(service: str) -> str:
+    return service.upper().replace("-", "_") + "_OWNER_SECRET_FINGERPRINT"
 
 
 def main() -> int:
@@ -160,9 +184,9 @@ def main() -> int:
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
     parser.add_argument("--secrets-root", type=Path, default=Path("data/secrets"))
     parser.add_argument(
-        "--changed-services",
+        "--fingerprints",
         action="store_true",
-        help="print changed service names on stdout and the summary on stderr",
+        help="print NAME=fingerprint lines on stdout and the summary on stderr",
     )
     args = parser.parse_args()
     values = parse_env(args.env_file)
@@ -182,11 +206,11 @@ def main() -> int:
         f"{service}={count}" for service, count in sorted(counts.items())
     )
     message = f"materialized credential files (values suppressed): {summary}"
-    if args.changed_services:
+    if args.fingerprints:
         print(message, file=sys.stderr)
-        for service, count in sorted(counts.items()):
-            if count:
-                print(service)
+        for service in sorted(SERVICE_MAPPINGS):
+            root = args.secrets_root / SERVICE_DIRECTORIES[service]
+            print(f"{fingerprint_variable(service)}={secret_fingerprint(root)}")
     else:
         print(message)
     return 0

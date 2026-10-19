@@ -288,31 +288,23 @@ case "${MODE}" in
     [[ "${NO_CACHE_REQUESTED}" == "0" ]] || build_args+=(--no-cache)
     compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
     # .env의 allowlist 키를 owner 파일로 옮긴다(값 출력 없음, 빈 값은 기존 파일 보존).
-    # 파일은 기동 때만 읽히므로 파일이 실제로 바뀐 서비스만 강제 재생성한다.
-    # 현재 프로필 밖 서비스(tradingagents-cli 등)는 이름을 넘기면 켜지므로 건너뛴다.
-    secret_changed="$(python3 "${REPO_ROOT}/scripts/materialize-owner-secret-files.py" --changed-services)"
-    active_services="$(compose config --services)"
-    coordinator_recreate=()
-    secret_recreate=()
-    while IFS= read -r service; do
-      [[ -n "${service}" ]] || continue
-      if ! grep -qxF -- "${service}" <<<"${active_services}"; then
-        echo "키 파일 갱신, 활성 프로필 밖이라 재생성 안 함: ${service}"
-      elif [[ "${service}" == "ls-coordinator" ]]; then
-        coordinator_recreate=(--force-recreate)
-      else
-        secret_recreate+=("${service}")
+    # compose보다 먼저 돌아 secrets 디렉터리를 실행자 소유로 만든다. 서비스별 값 없는
+    # 지문(파일 이름·mtime_ns·크기)을 라벨 보간 변수로 넘기면 일반 compose up이 의존·
+    # healthy 순서를 지키며 키 파일이 바뀐 서비스만 다시 만들고, 실패 뒤 재배포에서도
+    # 아직 옛 라벨인 컨테이너를 다시 만든다.
+    secret_fingerprints="$(python3 "${REPO_ROOT}/scripts/materialize-owner-secret-files.py" --fingerprints)"
+    while IFS='=' read -r fingerprint_name fingerprint_value; do
+      if [[ ! "${fingerprint_name}" =~ ^[A-Z_]+_OWNER_SECRET_FINGERPRINT$ || ! "${fingerprint_value}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "owner secret 지문 출력 형식이 잘못됐습니다" >&2
+        exit 1
       fi
-    done <<<"${secret_changed}"
+      export "${fingerprint_name}=${fingerprint_value}"
+    done <<<"${secret_fingerprints}"
     # core 자동 승격이 재시작된 coordinator의 구 firewall identity를 보지
     # 않도록 coordinator를 먼저 교체한다. 기존 core/feed는 host refresh가
     # 필요로 하는 WS source identity를 이 사이에 계속 제공한다.
-    compose up -d --no-deps "${coordinator_recreate[@]}" ls-coordinator
+    compose up -d --no-deps ls-coordinator
     wait_for_coordinator_firewall_ready
-    if [[ "${#secret_recreate[@]}" -gt 0 ]]; then
-      echo "키 파일이 바뀐 서비스 재생성: ${secret_recreate[*]}"
-      compose up -d --no-deps --force-recreate "${secret_recreate[@]}"
-    fi
     compose up -d --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}"
     verify_images
     verify_running_containers

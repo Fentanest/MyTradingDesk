@@ -103,6 +103,10 @@ services:
   context-service:
     image: *source-image-context-service
     pull_policy: missing
+    # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산). 바뀌면
+    # 일반 compose up이 의존·healthy 순서대로 이 서비스를 다시 만든다.
+    labels:
+      mytradingdesk.owner-secret-fingerprint: ${CONTEXT_SERVICE_OWNER_SECRET_FINGERPRINT:-}
     build:
       context: .
       dockerfile: apps/context-service/Dockerfile
@@ -160,6 +164,10 @@ services:
   tradingagents-web:
     image: *source-image-tradingagents-web
     pull_policy: missing
+    # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산). 바뀌면
+    # 일반 compose up이 의존·healthy 순서대로 이 서비스를 다시 만든다.
+    labels:
+      mytradingdesk.owner-secret-fingerprint: ${TRADINGAGENTS_WEB_OWNER_SECRET_FINGERPRINT:-}
     build:
       context: ./apps/tradingagents
       dockerfile: Dockerfile
@@ -192,6 +200,10 @@ services:
   tradingagents-cli:
     image: *source-image-tradingagents-web
     pull_policy: missing
+    # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산). 바뀌면
+    # 일반 compose up이 의존·healthy 순서대로 이 서비스를 다시 만든다.
+    labels:
+      mytradingdesk.owner-secret-fingerprint: ${TRADINGAGENTS_CLI_OWNER_SECRET_FINGERPRINT:-}
     build:
       context: ./apps/tradingagents
       dockerfile: Dockerfile
@@ -293,6 +305,10 @@ services:
   ls-coordinator:
     image: *source-image-ls-coordinator
     pull_policy: missing
+    # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산). 바뀌면
+    # 일반 compose up이 의존·healthy 순서대로 이 서비스를 다시 만든다.
+    labels:
+      mytradingdesk.owner-secret-fingerprint: ${LS_COORDINATOR_OWNER_SECRET_FINGERPRINT:-}
     build:
       context: ./apps/open-trading-api
       dockerfile: ls-coordinator/Dockerfile
@@ -337,6 +353,10 @@ services:
   api-gateway:
     image: *source-image-api-gateway
     pull_policy: missing
+    # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산). 바뀌면
+    # 일반 compose up이 의존·healthy 순서대로 이 서비스를 다시 만든다.
+    labels:
+      mytradingdesk.owner-secret-fingerprint: ${API_GATEWAY_OWNER_SECRET_FINGERPRINT:-}
     build:
       context: ./apps/open-trading-api
       dockerfile: api-gateway-go/Dockerfile
@@ -419,6 +439,10 @@ services:
   core-engine:
     image: *source-image-core-engine
     pull_policy: missing
+    # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산). 바뀌면
+    # 일반 compose up이 의존·healthy 순서대로 이 서비스를 다시 만든다.
+    labels:
+      mytradingdesk.owner-secret-fingerprint: ${CORE_ENGINE_OWNER_SECRET_FINGERPRINT:-}
     build:
       context: ./apps/open-trading-api
       dockerfile: core-engine-rust/Dockerfile

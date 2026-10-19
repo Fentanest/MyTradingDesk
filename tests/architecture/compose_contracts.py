@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import json
 import os
 import re
@@ -104,8 +105,8 @@ def test_deploy_path_rejects_an_external_revision_before_compose_build():
 
 def test_deploy_stages_coordinator_until_current_firewall_identity_is_ready():
     source = (ROOT / "scripts/deploy-compose.sh").read_text(encoding="utf-8")
-    materialize = "materialize-owner-secret-files.py\" --changed-services"
-    staged = 'compose up -d --no-deps "${coordinator_recreate[@]}" ls-coordinator'
+    materialize = "materialize-owner-secret-files.py\" --fingerprints"
+    staged = "compose up -d --no-deps ls-coordinator"
     ready = "wait_for_coordinator_firewall_ready"
     full = 'compose up -d --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}"'
 
@@ -590,11 +591,50 @@ def test_wts_ls_pool_has_only_prod_credential_input():
     assert not any(key.startswith("LS_WS_") for key in env)
 
 
+
+def _materializer():
+    spec = importlib.util.spec_from_file_location(
+        "wts_key_files_materializer", ROOT / "scripts/materialize-owner-secret-files.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_owner_secret_fingerprint_tracks_file_metadata_not_values(tmp_path):
+    module = _materializer()
+    key = tmp_path / "kis-prod-app"
+    key.write_text("value-a")
+    os.utime(key, ns=(1_000_000_000, 1_000_000_000))
+    before = module.secret_fingerprint(tmp_path)
+    key.write_text("value-b")  # same size and mtime, different value
+    os.utime(key, ns=(1_000_000_000, 1_000_000_000))
+    assert module.secret_fingerprint(tmp_path) == before
+    os.utime(key, ns=(2_000_000_000, 2_000_000_000))
+    assert module.secret_fingerprint(tmp_path) != before
+
+
+def test_materializer_removes_temp_file_when_replace_fails(tmp_path, monkeypatch):
+    module = _materializer()
+
+    def broken_replace(_source, _target):
+        raise OSError("injected replace failure")
+
+    monkeypatch.setattr(module.os, "replace", broken_replace)
+    try:
+        module.atomic_write_secret(tmp_path / "ls-prod-app", "synthetic")
+    except OSError as error:
+        assert "injected" in str(error)
+    else:
+        raise AssertionError("replace failure must propagate")
+    assert list(tmp_path.iterdir()) == []
+
+
 _DEPLOY_DOCKER_MOCK = r'''#!/usr/bin/env python3
 import csv, json, os, sys
 args = sys.argv[1:]
+fingerprints = {k: v for k, v in os.environ.items() if k.endswith("_OWNER_SECRET_FINGERPRINT")}
 with open(os.environ["MOCK_CALL_LOG"], "a") as log:
-    log.write(json.dumps(args) + "\n")
+    log.write(json.dumps({"args": args, "fingerprints": fingerprints}) + "\n")
 revision = os.environ["IMAGE_REVISION"]
 rows = list(csv.reader(open(os.environ["MOCK_TSV"]), delimiter="\t"))
 if args[0] == "compose":
@@ -602,8 +642,6 @@ if args[0] == "compose":
     if tail[-3:] == ["config", "--format", "json"]:
         print(json.dumps({"services": {s: {"image": f"local/{o}:t", "build": {"args": {"VCS_REF": revision}}}
                                        for s, o, _ in rows}}))
-    elif tail == ["config", "--services"]:
-        print("\n".join(s for s, _, _ in rows if s != "tradingagents-cli"))
     elif tail[:3] == ["ps", "--all", "--quiet"]:
         print("cid-" + tail[3])
     sys.exit(0)
@@ -615,17 +653,21 @@ elif args[0] == "inspect":
 '''
 
 
-def test_deploy_recreates_only_services_whose_owner_key_files_changed(tmp_path):
+def test_deploy_passes_value_free_secret_fingerprints_to_plain_compose_up(tmp_path):
     """WTS-KEY-FILES: docker is a synthetic recorder; materializer runs on fixtures."""
+    module = _materializer()
+    services = _load_compose()["services"]
+    for service in module.SERVICE_MAPPINGS:
+        label = services[service]["labels"]["mytradingdesk.owner-secret-fingerprint"]
+        assert label == "${" + module.fingerprint_variable(service) + ":-}", service
     for relative in ("scripts/deploy-compose.sh", "scripts/source-build-images.tsv",
                      "scripts/materialize-owner-secret-files.py", "docker-compose.yml"):
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, target)
-    (tmp_path / ".env").write_text(
-        "KIS_PROD_APP=synthetic-app\nKIS_PROD_SEC=synthetic-sec\n"
-        "LS_PROD_APP=synthetic-ls-app\nLS_PROD_SEC=\nOPENAI_API_KEY=synthetic-openai\n",
-        encoding="utf-8")
+    env_path = tmp_path / ".env"
+    env_path.write_text("KIS_PROD_APP=synthetic-app\nKIS_PROD_SEC=synthetic-sec\n"
+                        "LS_PROD_APP=synthetic-ls-app\nLS_PROD_SEC=\n", encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "docker").write_text(_DEPLOY_DOCKER_MOCK)
@@ -639,35 +681,32 @@ def test_deploy_recreates_only_services_whose_owner_key_files_changed(tmp_path):
         GIT_WORK_TREE=str(ROOT),
     )
 
-    def deploy() -> tuple[list[list[str]], str]:
+    def deploy() -> dict[str, str]:
         calls.write_text("")
         result = subprocess.run(["bash", str(tmp_path / "scripts/deploy-compose.sh")], cwd=tmp_path,
                                 env=env, text=True, capture_output=True, check=False)
         assert result.returncode == 0, result.stderr
         assert "synthetic" not in result.stdout + result.stderr
-        ups = [c[c.index("up"):] for c in map(json.loads, calls.read_text().splitlines()) if "up" in c]
-        return ups, result.stdout
+        records = [json.loads(line) for line in calls.read_text().splitlines()]
+        ups = [r for r in records if "up" in r["args"]]
+        assert [r["args"][r["args"].index("up"):] for r in ups] == [
+            ["up", "-d", "--no-deps", "ls-coordinator"],
+            ["up", "-d", "--wait", "--wait-timeout", "600"],
+        ]
+        assert not any("--force-recreate" in r["args"] for r in records)
+        assert ups[0]["fingerprints"] == ups[1]["fingerprints"]
+        assert len(ups[0]["fingerprints"]) == len(module.SERVICE_MAPPINGS)
+        return ups[0]["fingerprints"]
 
-    ups, stdout = deploy()
-    assert ups[0] == ["up", "-d", "--no-deps", "--force-recreate", "ls-coordinator"]
-    assert ups[1] == ["up", "-d", "--no-deps", "--force-recreate", "api-gateway", "core-engine",
-                      "tradingagents-web"]
-    assert ups[2][:3] == ["up", "-d", "--wait"] and len(ups) == 3
-    assert "활성 프로필 밖이라 재생성 안 함: tradingagents-cli" in stdout
+    first = deploy()
     secrets = tmp_path / "data/secrets"
     assert (secrets / "core-engine/kis-prod-app").read_text() == "synthetic-app"
-    assert (secrets / "ls-coordinator/credentials/ls-prod-app").stat().st_mode & 0o777 == 0o600
     assert not (secrets / "ls-coordinator/credentials/ls-prod-sec").exists()  # empty value: no file
+    assert deploy() == first  # unchanged .env: same labels, compose keeps containers
 
-    ups, _ = deploy()  # unchanged .env: original staging, nothing forced
-    assert ups[0] == ["up", "-d", "--no-deps", "ls-coordinator"]
-    assert len(ups) == 2 and not any("--force-recreate" in up for up in ups)
-
-    (tmp_path / ".env").write_text(  # rotated KIS key, LS value cleared
-        "KIS_PROD_APP=synthetic-app-2\nKIS_PROD_SEC=synthetic-sec\nLS_PROD_APP=\n"
-        "OPENAI_API_KEY=synthetic-openai\n", encoding="utf-8")
-    ups, _ = deploy()
-    assert ups[0] == ["up", "-d", "--no-deps", "ls-coordinator"]
-    assert ups[1] == ["up", "-d", "--no-deps", "--force-recreate", "api-gateway", "core-engine"]
-    assert (secrets / "core-engine/kis-prod-app").read_text() == "synthetic-app-2"
+    env_path.write_text("KIS_PROD_APP=synthetic-app-2\nKIS_PROD_SEC=synthetic-sec\nLS_PROD_APP=\n",
+                        encoding="utf-8")  # rotated KIS key, LS value cleared
+    rotated = deploy()
+    changed = {name for name in first if first[name] != rotated[name]}
+    assert changed == {"API_GATEWAY_OWNER_SECRET_FINGERPRINT", "CORE_ENGINE_OWNER_SECRET_FINGERPRINT"}
     assert (secrets / "ls-coordinator/credentials/ls-prod-app").read_text() == "synthetic-ls-app"
