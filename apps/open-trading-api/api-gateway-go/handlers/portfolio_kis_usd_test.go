@@ -148,6 +148,20 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 		c.margin, c.marginStatus = `{"rt_cd":"1","msg_cd":"EGW00500"}`, http.StatusInternalServerError
 		*c = cashPartial(*c, "margin_call_http:500")
 	})
+	// msg_cd's type never changes the class; a non-string rt_cd is a schema
+	// error, as kis.validateKISBusinessResponse rules.
+	add("margin numeric msg_cd stays rt_cd error", func(c *kisUSDCase) {
+		c.margin = `{"rt_cd":"1","msg_cd":123}`
+		*c = cashPartial(*c, "margin_call_rt_cd:1:invalid")
+	})
+	add("margin numeric rt_cd is a schema error", func(c *kisUSDCase) {
+		c.margin = `{"rt_cd":1,"msg_cd":"OPSQ0002"}`
+		*c = cashPartial(*c, "margin_call_schema")
+	})
+	add("margin null deposit stays partial", func(c *kisUSDCase) {
+		c.margin = `{"rt_cd":"0","output":[{"crcy_cd":"USD","frcr_dncl_amt1":null,"ustl_buy_amt":"0","ustl_sll_amt":"0","frcr_rcvb_amt":"0"}]}`
+		*c = cashPartial(*c, "number_null:frcr_dncl_amt1")
+	})
 	add("margin schema error stays partial", func(c *kisUSDCase) {
 		c.margin = `{"output":[]}`
 		*c = cashPartial(*c, "margin_call_schema")

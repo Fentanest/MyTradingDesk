@@ -697,23 +697,30 @@ func kisCallGate(raw []byte, headers http.Header, err error) string {
 	if status, convErr := strconv.Atoi(headers.Get("X-MTD-HTTP-Status")); convErr == nil && (status < 200 || status >= 300) {
 		return "call_http:" + strconv.Itoa(status)
 	}
-	var envelope struct {
-		RTCD  string `json:"rt_cd"`
-		MsgCD string `json:"msg_cd"`
+	// Mirrors kis.validateKISBusinessResponse: only a non-empty string rt_cd
+	// other than "0" is a business error (a non-string rt_cd is a schema
+	// error there too). msg_cd is read separately so its type never changes
+	// that class: a non-string or off-pattern msg_cd logs as invalid.
+	var envelope map[string]json.RawMessage
+	var rtCD string
+	if json.Unmarshal(raw, &envelope) != nil || json.Unmarshal(envelope["rt_cd"], &rtCD) != nil {
+		return "call_schema"
 	}
-	if json.Unmarshal(raw, &envelope) == nil {
-		rtCD, msgCD := strings.TrimSpace(envelope.RTCD), strings.TrimSpace(envelope.MsgCD)
-		if rtCD != "" && rtCD != "0" {
-			if !kisLogCode.MatchString(rtCD) {
-				rtCD = "invalid"
-			}
-			if !kisLogCode.MatchString(msgCD) {
-				msgCD = "invalid"
-			}
-			return "call_rt_cd:" + rtCD + ":" + msgCD
+	rtCD = strings.TrimSpace(rtCD)
+	if rtCD == "" || rtCD == "0" {
+		return "call_schema"
+	}
+	if !kisLogCode.MatchString(rtCD) {
+		rtCD = "invalid"
+	}
+	msgCD := "invalid"
+	var msgValue any
+	if json.Unmarshal(envelope["msg_cd"], &msgValue) == nil {
+		if text, ok := msgValue.(string); ok && kisLogCode.MatchString(strings.TrimSpace(text)) {
+			msgCD = strings.TrimSpace(text)
 		}
 	}
-	return "call_schema"
+	return "call_rt_cd:" + rtCD + ":" + msgCD
 }
 
 // kisTRContForLog renders the raw response tr_cont: absent, blank, or quoted.
@@ -1162,8 +1169,10 @@ func portfolioRequiredNumberGate(row map[string]any, key string) (float64, strin
 	if !exists {
 		return 0, "number_missing:" + key
 	}
-	raw := strings.ReplaceAll(strings.TrimSpace(fmt.Sprintf("%v", value)), ",", "")
-	if raw == "" || raw == "<nil>" {
+	if value == nil {
+		return 0, "number_null:" + key
+	}
+	if text, ok := value.(string); ok && strings.ReplaceAll(strings.TrimSpace(text), ",", "") == "" {
 		return 0, "number_blank:" + key
 	}
 	parsed, ok := portfolioRequiredNumber(row, key)
