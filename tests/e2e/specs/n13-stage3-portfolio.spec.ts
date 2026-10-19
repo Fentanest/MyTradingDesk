@@ -126,6 +126,8 @@ test("COST-FIX failure retry partial and complete costs with toggle cache", asyn
 
 // Rows come from the Go handler test log, so the browser never reimplements badges.
 test("COST-FIX-F1 settings resolver badges", async ({page}, info) => {
+  // BoardShell scrolls internally; give every settings row a visible viewport.
+  await page.setViewportSize({width: 1600, height: 3300});
   const rows = JSON.parse(readFileSync(process.env.COST_FIX_SETTINGS_ROWS!, "utf8"));
   await stage3ReadRoutes(page, stage3Page());
   await page.route("**/api/portfolio/pricing/settings*", route => route.fulfill({
