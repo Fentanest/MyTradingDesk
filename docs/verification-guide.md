@@ -11,6 +11,7 @@
 | 백테스터 | `apps/open-trading-api/backtester/tests`, 기존 `.venv-tests/bin/python -m pytest`와 선정 파일 |
 | 프론트 상태·API·지표 | 현재 package.json·인접 .test.ts·frontend-shared·두 frontend tsconfig 및 동기화 소비자 |
 | 브라우저·UI | `tests/e2e/package.json`, playwright.config.ts·playwright.n13.config.ts·관련 spec/support, mtd-browser-verification의 격리 절차 |
+| 증권사 직접 호출 | `tests/architecture/broker_direct_call_contracts.py`, `ls_coordinator_contracts.py`, `ls_runtime_credential_contracts.py`; 호스트 nft 실행 없이 검사 |
 | 저장소 금지·언어 간 계약 | `scripts/verify-repository-contracts.sh`, `tests/architecture`, repo-wide 최소 허용목록 |
 | Python 경고 기준선(clippy·Ruff F/B·Ruff UP/I) | `scripts/check-validation-warning-baseline.py`와 `scripts/validation-warning-baseline.json`. Ruff UP/I 는 `apps/context-service`·`apps/open-trading-api`·`apps/tradingagents` 세 영역을 (파일·규칙·코드 문맥 해시) 단위로 동결해 baseline 에 없는 새 위반만 실패(exit 1), 사라진 항목은 stale 보고(실패 아님). 검사는 `validate-all.sh --baseline/--full` 의 「Ruff UP/I violation baseline」 단계, 재생성은 같은 영역에서 `.venv-tests/bin/python -m ruff check . --select UP,I --output-format=json` 결과를 `--tool ruff-upi --package <영역> --write-baseline` 으로. 기준선 재생성은 새 위반을 지우는 것이므로 승인된 정리 작업에서만. 검사기 단위 테스트는 `tests/architecture/validation_suite_contracts.py` |
 | 생성기·공용 미러 | `docs/generated-code-policy.md`, `scripts/check-generated-drift.py`, `apps/open-trading-api/scripts/sync-frontend-shared.mjs` |

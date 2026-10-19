@@ -152,8 +152,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// serveWSToken keeps authentication before transport-peer admission. Only
-// RemoteAddr is passed to egress; JSON and forwarded headers are not identity.
+// serveWSToken authenticates the signed caller before token issuance.
 func (e *Egress) serveWSToken(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
@@ -175,7 +174,7 @@ func (e *Egress) serveWSToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid LS caller signature"})
 		return
 	}
-	response, err := e.WSTokenForKey(r.Context(), request.Caller, request.Profile, r.RemoteAddr, request.Key)
+	response, err := e.WSTokenForKey(r.Context(), request.Caller, request.Profile, request.Key)
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return

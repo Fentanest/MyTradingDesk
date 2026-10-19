@@ -1,4 +1,4 @@
-// LS egress contracts are an exact TR-to-path firewall. Track G2 adds t2541
+// LS egress contracts are an exact TR-to-path allowlist. Track G2 adds t2541
 // only because the official contract proves commodity-futures investor flow;
 // wildcard future/option paths and inferred investor TRs remain rejected.
 // Phase-3 also records token and business outcomes here, the sole LS REST send
@@ -123,7 +123,6 @@ type Egress struct {
 	completed    map[string]dedupeEntry
 	inflight     map[string]chan struct{}
 	orderJournal *orderJournal
-	firewall     *firewallStateGate
 	credentials  *credentialRecorder
 	now          func() time.Time
 }
@@ -221,7 +220,6 @@ func NewEgress(coordinator *Coordinator, dataRoot string) (*Egress, error) {
 		authSecrets: secrets, authRequired: authRequired, tokens: map[string]tokenEntry{}, tokenPending: map[string]chan struct{}{},
 		completed: map[string]dedupeEntry{}, inflight: map[string]chan struct{}{},
 		orderJournal: newOrderJournal(dataRoot),
-		firewall:     newFirewallStateGate(),
 		credentials:  newCredentialRecorder(dataRoot),
 		now:          time.Now,
 	}
@@ -355,14 +353,7 @@ func envDefault(key, fallback string) string {
 }
 
 func (e *Egress) Ready() error {
-	return e.readyWithFirewall(e.firewall.Ready)
-}
-
-func (e *Egress) readyWithFirewall(check func() error) error {
 	if err := e.coordinator.Ready(); err != nil {
-		return err
-	}
-	if err := check(); err != nil {
 		return err
 	}
 	if err := e.orderJournal.Ready(); err != nil {
@@ -1285,12 +1276,12 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 	return out, nil
 }
 
-func (e *Egress) WSToken(ctx context.Context, caller, profile, remoteAddr string) (map[string]any, error) {
-	return e.WSTokenForKey(ctx, caller, profile, remoteAddr, 0)
+func (e *Egress) WSToken(ctx context.Context, caller, profile string) (map[string]any, error) {
+	return e.WSTokenForKey(ctx, caller, profile, 0)
 }
 
 // WSTokenForKey issues a websocket token for the single PROD key (0).
-func (e *Egress) WSTokenForKey(ctx context.Context, caller, profile, remoteAddr string, key int) (map[string]any, error) {
+func (e *Egress) WSTokenForKey(ctx context.Context, caller, profile string, key int) (map[string]any, error) {
 	if caller != "ls-market-feed" && caller != "core-engine" && caller != "ls-socket-probe" && caller != "ls-investor-trkey-verify" {
 		return nil, errors.New("caller is not authorized for an LS WS token")
 	}
@@ -1300,22 +1291,16 @@ func (e *Egress) WSTokenForKey(ctx context.Context, caller, profile, remoteAddr 
 	if key != 0 {
 		return nil, fmt.Errorf("LS realtime subscription key %d is not configured", key)
 	}
-	ready := e.Ready
-	if caller == "ls-market-feed" {
-		ready = func() error {
-			return e.readyWithFirewall(func() error { return e.firewall.ReadyForWSPeer(remoteAddr) })
-		}
-	}
-	if err := ready(); err != nil {
+	if err := e.Ready(); err != nil {
 		return nil, err
 	}
 	token, err := e.token(ctx, profile)
 	if err != nil {
 		return nil, err
 	}
-	// A token mint/singleflight wait may outlive the admitted feed snapshot.
+	// Token mint/singleflight may outlive ledger or credential readiness.
 	if caller == "ls-market-feed" {
-		if err := ready(); err != nil {
+		if err := e.Ready(); err != nil {
 			return nil, err
 		}
 	}

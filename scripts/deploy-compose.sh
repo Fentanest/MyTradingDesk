@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# 결론: 소스 이미지 이름은 docker-compose.yml의 x-source-images만 소유하고,
-# 배포는 coordinator를 먼저 교체해 현 identity의 firewall ready를 확정한 다음
-# 전체 의존 서비스를 교체한다.
-# 기각: ambient IMAGE_NAMESPACE/IMAGE_TAG는 실행자마다 조용히 다른 이미지를 고르고,
-# coordinator·core를 동시 교체하면 60초 refresh 전 자동 ingestion이 구 identity
-# state를 보고 실패한다. 일회성 namespace/tag 변경은 아래 명시적 CLI와 임시
-# Compose override만 쓴다.
+# 소스 이미지 이름은 docker-compose.yml의 x-source-images만 소유한다.
+# coordinator의 원장·자격·인증 준비를 확인한 뒤 의존 서비스를 교체한다.
+# 일회성 이미지 namespace/tag 변경은 명시적 CLI와 Compose override만 쓴다.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -242,7 +238,7 @@ verify_running_containers() {
   done
 }
 
-wait_for_coordinator_firewall_ready() {
+wait_for_coordinator_ready() {
   local container_id health deadline
   deadline=$((SECONDS + ${COMPOSE_WAIT_TIMEOUT:-600}))
   while (( SECONDS < deadline )); do
@@ -250,17 +246,17 @@ wait_for_coordinator_firewall_ready() {
     if [[ -n "${container_id}" && "${container_id}" != *$'\n'* ]]; then
       health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "${container_id}")"
       if [[ "${health}" == "healthy" ]]; then
-        echo "LS coordinator firewall identity 확인 완료: container=${container_id:0:12}"
+        echo "LS coordinator 준비 상태 확인 완료: container=${container_id:0:12}"
         return 0
       fi
       if [[ "${health}" == "exited" || "${health}" == "dead" ]]; then
-        echo "LS coordinator가 firewall ready 전 종료됐습니다: state=${health}" >&2
+        echo "LS coordinator가 ready 전 종료됐습니다: state=${health}" >&2
         return 1
       fi
     fi
     sleep 2
   done
-  echo "LS coordinator firewall identity ready 대기가 제한 시간을 넘었습니다" >&2
+  echo "LS coordinator ready 대기가 제한 시간을 넘었습니다" >&2
   return 1
 }
 
@@ -301,11 +297,9 @@ case "${MODE}" in
       fi
       export "${fingerprint_name}=${fingerprint_value}"
     done <<<"${secret_fingerprints}"
-    # core 자동 승격이 재시작된 coordinator의 구 firewall identity를 보지
-    # 않도록 coordinator를 먼저 교체한다. 기존 core/feed는 host refresh가
-    # 필요로 하는 WS source identity를 이 사이에 계속 제공한다.
+    # coordinator의 실제 readiness를 확인한 뒤 core/feed 등 소비자를 시작한다.
     compose up -d --no-deps ls-coordinator
-    wait_for_coordinator_firewall_ready
+    wait_for_coordinator_ready
     compose up -d --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}"
     verify_images
     verify_running_containers

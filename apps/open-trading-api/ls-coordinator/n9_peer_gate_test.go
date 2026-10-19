@@ -1,6 +1,4 @@
-// N9 exercises the authenticated HTTP boundary and the same validated firewall
-// snapshot, using synthetic credentials/state and mock OAuth only. Readiness of
-// the coordinator alone, a cached token, and forwarded headers are not WS proof.
+// Signed WS callers, readiness and token singleflight survive host policy removal.
 package main
 
 import (
@@ -12,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,15 +19,12 @@ import (
 
 func n9PeerEgress(t *testing.T, oauth http.HandlerFunc) (*Egress, *atomic.Int64) {
 	t.Helper()
-	t.Setenv("LS_EGRESS_FIREWALL_STATE_REQUIRED", "false")
 	e, calls := testEgress(t, oauth)
 	e.authRequired = true
 	e.authSecrets = map[string][]byte{}
 	for _, p := range []string{"api-gateway", "core-engine", "ingestion", "ls-market-feed", "repair-operator"} {
 		e.authSecrets[p] = []byte("synthetic-n9-secret-never-operational")
 	}
-	e.firewall = testFirewallGate(t, validFirewallState())
-	e.firewall.localIPv4 = func() ([]string, error) { return []string{"172.30.0.8"}, nil }
 	return e, calls
 }
 func n9Token(w http.ResponseWriter, r *http.Request) {
@@ -55,17 +51,6 @@ func n9PeerRequest(e *Egress, caller, peer string, badSignature bool) *httptest.
 	mux.ServeHTTP(recorder, r)
 	return recorder
 }
-func n9WriteState(t *testing.T, g *firewallStateGate, s firewallState) {
-	t.Helper()
-	b, _ := json.Marshal(s)
-	tmp := g.path + ".next"
-	if err := os.WriteFile(tmp, b, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, g.path); err != nil {
-		t.Fatal(err)
-	}
-}
 func n9Expect(t *testing.T, r *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if r.Code != status {
@@ -76,87 +61,51 @@ func n9Expect(t *testing.T, r *httptest.ResponseRecorder, status int) {
 	}
 }
 
-func TestN9PeerHTTPAdmissionBeforeOAuthAndCachedToken(t *testing.T) {
+func TestWSReadyWithoutHostFirewallState(t *testing.T) {
+	// Old compose/env and a stale file on the existing data mount are inert.
+	path := filepath.Join(t.TempDir(), "ls-egress-firewall.state.json")
+	t.Setenv("LS_EGRESS_FIREWALL_STATE_REQUIRED", "true")
+	t.Setenv("LS_EGRESS_FIREWALL_STATE_FILE", path)
+	t.Setenv("LS_EGRESS_FIREWALL_STATE_MAX_AGE_SECONDS", "1")
 	e, calls := n9PeerEgress(t, n9Token)
-	n9Expect(t, n9PeerRequest(e, "ls-market-feed", "172.30.0.99:1234", false), 422)
-	if calls.Load() != 0 || len(e.tokens) != 0 {
-		t.Fatal("unadmitted peer minted token")
+	if err := e.Ready(); err != nil {
+		t.Fatalf("first boot without state: %v", err)
 	}
-	s := validFirewallState()
-	s.WSSources = []string{"172.30.0.10", "172.30.0.99"}
-	n9WriteState(t, e.firewall, s)
+	if err := os.WriteFile(path, []byte(`{"status":"blocked","verified_at_unix":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Ready(); err != nil {
+		t.Fatalf("leftover state: %v", err)
+	}
 	n9Expect(t, n9PeerRequest(e, "ls-market-feed", "172.30.0.99:1234", false), 200)
+	n9Expect(t, n9PeerRequest(e, "ls-market-feed", "", false), 200)
 	if calls.Load() != 1 {
-		t.Fatalf("OAuth=%d", calls.Load())
-	}
-	n9WriteState(t, e.firewall, validFirewallState())
-	n9Expect(t, n9PeerRequest(e, "ls-market-feed", "172.30.0.99:1234", false), 422)
-	n9Expect(t, n9PeerRequest(e, "ls-market-feed", "172.30.0.10:1234", false), 200)
-	if calls.Load() != 1 {
-		t.Fatal("cached-token gate retried OAuth")
+		t.Fatalf("OAuth/cache calls=%d", calls.Load())
 	}
 }
-func TestN9PeerHTTPMalformedSpoofAndAuthentication(t *testing.T) {
+
+func TestN9HTTPAuthenticationBeforeOAuth(t *testing.T) {
 	e, calls := n9PeerEgress(t, n9Token)
-	for _, peer := range []string{"", "172.30.0.10", "host:1234", "[2001:db8::1]:1234", "172.30.0.10:bad", "172.30.0.10:65536", "172.30.0.10:0", "172.30.0.99:1234"} {
-		t.Run(peer, func(t *testing.T) { n9Expect(t, n9PeerRequest(e, "ls-market-feed", peer, false), 422) })
-	}
 	n9Expect(t, n9PeerRequest(e, "ls-market-feed", "172.30.0.10:1234", true), 403)
 	if calls.Load() != 0 {
 		t.Fatal("denial sent OAuth")
 	}
 }
-func TestN9PeerHTTPInvalidFirewallAndExplicitOptOut(t *testing.T) {
-	cases := map[string]func(*firewallState){"blocked": func(s *firewallState) { s.Status = "blocked" }, "stale": func(s *firewallState) { s.UpdatedAtUnix = 1; s.VerifiedAtUnix = 1; s.DNSObservedAtUnix = 1 }, "boot": func(s *firewallState) { s.BootID = "other" }, "fingerprint": func(s *firewallState) { s.PolicyFingerprint = "other" }, "endpoint": func(s *firewallState) { s.EndpointInventoryFingerprint = "other" }, "duplicate": func(s *firewallState) { s.WSSources = []string{"172.30.0.10", "172.30.0.10"} }}
-	e, calls := n9PeerEgress(t, n9Token)
-	for name, edit := range cases {
-		t.Run(name, func(t *testing.T) {
-			s := validFirewallState()
-			edit(&s)
-			n9WriteState(t, e.firewall, s)
-			n9Expect(t, n9PeerRequest(e, "ls-market-feed", "172.30.0.10:1234", false), 422)
-		})
-	}
-	if calls.Load() != 0 {
-		t.Fatal("invalid state sent OAuth")
-	}
-	e.firewall.required = false
-	n9Expect(t, n9PeerRequest(e, "ls-market-feed", "", false), 200)
-}
-func TestN9PeerOtherCallersKeepExistingReadyContract(t *testing.T) {
+
+func TestN9OtherCallersKeepExistingReadyContract(t *testing.T) {
 	e, calls := n9PeerEgress(t, n9Token)
 	for _, caller := range []string{"core-engine", "ls-socket-probe", "ls-investor-trkey-verify"} {
 		n9Expect(t, n9PeerRequest(e, caller, "172.30.0.99:1234", false), 200)
 	}
 	n9Expect(t, n9PeerRequest(e, "api-gateway", "172.30.0.10:1234", false), 422)
-	s := validFirewallState()
-	s.Status = "blocked"
-	n9WriteState(t, e.firewall, s)
+	e.coordinator.healthy.Store(false)
 	n9Expect(t, n9PeerRequest(e, "core-engine", "172.30.0.99:1234", false), 422)
 	if calls.Load() != 1 {
 		t.Fatal("caller/cache contract changed")
 	}
 }
-func TestN9PeerMembershipUsesValidatedSnapshot(t *testing.T) {
-	s := validFirewallState()
-	g := testFirewallGate(t, s)
-	var reads int
-	g.localIPv4 = func() ([]string, error) {
-		reads++
-		replacement := s
-		replacement.WSSources = []string{"172.30.0.10", "172.30.0.99"}
-		replacement.Status = "blocked"
-		n9WriteState(t, g, replacement)
-		return []string{s.RestSource}, nil
-	}
-	if err := g.ReadyForWSPeer("172.30.0.99:1234"); err == nil {
-		t.Fatal("unvalidated replacement admitted peer")
-	}
-	if reads != 1 {
-		t.Fatalf("validation reads=%d", reads)
-	}
-}
-func TestN9PeerRechecksAfterTokenWaitAndConcurrentCache(t *testing.T) {
+
+func TestN9RechecksAfterTokenWaitAndConcurrentCache(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	e, calls := n9PeerEgress(t, func(w http.ResponseWriter, r *http.Request) { close(entered); <-release; n9Token(w, r) })
@@ -167,9 +116,7 @@ func TestN9PeerRechecksAfterTokenWaitAndConcurrentCache(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("OAuth not entered")
 	}
-	s := validFirewallState()
-	s.WSSources = []string{"172.30.0.11", "172.30.0.99"}
-	n9WriteState(t, e.firewall, s)
+	e.orderJournal.healthy.Store(false)
 	close(release)
 	select {
 	case r := <-result:
@@ -177,47 +124,20 @@ func TestN9PeerRechecksAfterTokenWaitAndConcurrentCache(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("token wait not ended")
 	}
-	n9WriteState(t, e.firewall, validFirewallState())
+	e.orderJournal.healthy.Store(true)
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
-		go func(i int) {
+		go func() {
 			defer wg.Done()
-			peer := "172.30.0.10:1234"
-			want := 200
-			if i%2 == 0 {
-				peer = "172.30.0.99:1234"
-				want = 422
+			r := n9PeerRequest(e, "ls-market-feed", "172.30.0.99:1234", false)
+			if r.Code != 200 {
+				t.Errorf("concurrent status=%d want=200", r.Code)
 			}
-			r := n9PeerRequest(e, "ls-market-feed", peer, false)
-			if r.Code != want {
-				t.Errorf("concurrent status=%d want=%d", r.Code, want)
-			}
-		}(i)
+		}()
 	}
 	wg.Wait()
 	if calls.Load() != 1 {
 		t.Fatal("cache singleflight changed")
-	}
-}
-
-func TestN9PeerFreshnessBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		age  time.Duration
-		want int
-	}{
-		{"maximum", 180 * time.Second, 200}, {"expired", 180*time.Second + time.Nanosecond, 422},
-		{"future_allowance", -30 * time.Second, 200}, {"future_invalid", -30*time.Second - time.Nanosecond, 422},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e, calls := n9PeerEgress(t, n9Token)
-			s := validFirewallState()
-			e.firewall.now = func() time.Time { return time.Unix(s.UpdatedAtUnix, 0).Add(tc.age) }
-			n9Expect(t, n9PeerRequest(e, "ls-market-feed", "172.30.0.10:1234", false), tc.want)
-			if tc.want == 422 && calls.Load() != 0 {
-				t.Fatal("expired admission minted OAuth")
-			}
-		})
 	}
 }

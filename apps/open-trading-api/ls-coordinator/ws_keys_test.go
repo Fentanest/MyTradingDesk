@@ -27,12 +27,12 @@ func TestWTSUsesOnlyProdKeyForRESTAndWS(t *testing.T) {
 	if len(e.wsKeyInventory()) != 0 {
 		t.Fatal("additional WS inventory must be empty")
 	}
-	response, err := e.WSToken(context.Background(), "ls-market-feed", "prod", "127.0.0.1:1")
+	response, err := e.WSToken(context.Background(), "ls-market-feed", "prod")
 	if err != nil || response["key"] != 0 || response["shared_with_order"] != true {
 		t.Fatalf("PROD WS response=%v err=%v", response, err)
 	}
 	for key := 1; key <= 3; key++ {
-		if _, err := e.WSTokenForKey(context.Background(), "ls-market-feed", "prod", "127.0.0.1:1", key); err == nil || !strings.Contains(err.Error(), "not configured") {
+		if _, err := e.WSTokenForKey(context.Background(), "ls-market-feed", "prod", key); err == nil || !strings.Contains(err.Error(), "not configured") {
 			t.Fatalf("additional key %d accepted: %v", key, err)
 		}
 	}

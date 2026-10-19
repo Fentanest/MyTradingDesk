@@ -1,6 +1,6 @@
 [Unit]
 Description=MyTradingDesk Nasdaq shadow catalog LS live-tick observer for %i
-After=docker.service mytradingdesk-ls-egress-bootstrap.service
+After=docker.service
 Requires=docker.service
 
 [Service]

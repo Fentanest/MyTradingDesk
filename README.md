@@ -40,15 +40,10 @@
 - 기본 셸 도구(`cp`, `install`, `mktemp` 등). `deploy-compose.sh`의 선행 명령 검사는 `git docker jq`, 실제 배포 분기는 `python3`도 검사합니다.
 - 이미지·패키지 다운로드 및 브로커 접속이 가능한 네트워크, 사용 가능한 KIS·LS 실전 Open API 키
 - **TradingAgents 실행 UID/GID**: 초기화·배포 실행자와 TradingAgents 실행 UID/GID를 맞춥니다. owner 키 파일은 실행자 소유의 0600이므로 UID가 다르면 분석 키를 읽을 수 없습니다. 기본은 `1000:1000`입니다. 다른 계정이면 `id -u`·`id -g`의 결과를 `.env`의 `TRADINGAGENTS_UID`·`TRADINGAGENTS_GID`에 넣으세요. 웹에는 이 override가 전달되지만 CLI에는 전달되지 않으므로 아래 CLI 명령의 `-e`도 필요합니다.
-- **LS 호스트 방화벽 선행 구성**: 현재 Compose는 Linux nftables 기반 방화벽의 최신 검증 상태를 필수로 요구합니다. 아래 첫 설치 제한을 확인하세요.
 
 호스트의 Node.js·Go·Rust는 Docker로 스택만 실행할 때 필요하지 않습니다. 로컬 검사에는 아래 검사 환경 절의 도구가 필요하며, KIS Python 샘플을 직접 실행할 때만 `uv`가 추가로 필요합니다.
 
-#### 현재 첫 설치 제한
-
-Compose의 `LS_EGRESS_FIREWALL_STATE_REQUIRED`는 `true`입니다. 키만 넣어도 준비 상태가 되는 구성은 아닙니다. 호스트에서 [scripts/enforce-ls-egress-firewall.sh](scripts/enforce-ls-egress-firewall.sh)의 정책과 주기적 갱신이 준비되어야 하며, coordinator는 현재 컨테이너 identity와 일치하는 신선한 상태를 확인합니다.
-
-[ops/systemd](ops/systemd)에 bootstrap·refresh 서비스와 타이머가 있으나, 현재 유닛에는 설치 호스트의 절대경로가 들어 있습니다. 또한 배포는 coordinator의 healthy를 기다린 뒤 나머지 컨테이너를 시작하는 반면, 방화벽 갱신은 core/feed의 실행 identity도 요구합니다. **빈 호스트의 최초 기동을 자동 완결하는 이식 가능한 절차는 아직 없습니다.** 준비된 Linux 호스트에서의 실행은 [배포 런북](docs/deployment-runbook.md)을 따르세요. 새 호스트·Docker Desktop에서 아래 명령만으로 기동 성공을 보장하지 않습니다. 방화벽 요구를 끄는 우회는 제공하지 않습니다.
+증권사 직접 호출은 [허용 서비스](docs/project-contracts.md#증권사-api-직접-호출-허용-목록)에만 둡니다. 키 파일 소유 범위와 저장소 계약 시험이 이 경계를 검사하며, coordinator 준비 상태는 호스트 방화벽 상태 파일을 요구하지 않습니다. 기존 호스트의 방화벽 해제 순서는 [배포 런북](docs/deployment-runbook.md)을 따르세요.
 
 ### 2. 환경 변수와 키 준비
 
@@ -122,7 +117,7 @@ sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls
 
 ### 5. 로컬 빌드와 스택 실행
 
-호스트 방화벽 선행 구성을 마친 뒤 실행합니다.
+환경 변수와 owner 키 파일을 준비한 뒤 실행합니다.
 
 ```bash
 ./scripts/deploy-compose.sh
@@ -167,7 +162,7 @@ docker compose -p mytradingdesk --profile cli run --rm -e TRADINGAGENTS_UID="$(i
 
 스택 실행과 별도입니다. [scripts/verify-repository-contracts.sh](scripts/verify-repository-contracts.sh)와 [scripts/validate-all.sh](scripts/validate-all.sh)는 기본적으로 `.venv-tests/bin/python`을 사용합니다. 다른 환경을 쓰려면 `MTD_TEST_PYTHON`에 그 Python 경로를 지정하세요.
 
-사전 요구사항의 Bash·Git·jq·Docker Engine/Compose와 기본 셸 도구에 더해 **ripgrep(`rg`)**을 먼저 설치하고 PATH에서 실행 가능하게 준비하세요. `tests/architecture`는 `rg`·`git`·`node`·`bash`·Python을 호출하고 Compose 설정 검사에는 `docker compose`도 호출합니다. 방화벽 정적 검사는 `jq`와 GNU 기본 도구(`sha256sum`·`date`·`mktemp`·`sort` 등), `awk`를 사용합니다.
+사전 요구사항의 Bash·Git·jq·Docker Engine/Compose와 기본 셸 도구에 더해 **ripgrep(`rg`)**을 먼저 설치하고 PATH에서 실행 가능하게 준비하세요. `tests/architecture`는 `rg`·`git`·`node`·`bash`·Python을 호출하고 Compose 설정 검사에는 `docker compose`도 호출합니다. 증권사 직접 호출 경계는 `tests/architecture/broker_direct_call_contracts.py`가 검사합니다.
 
 아래는 저장소 루트에서 호스트 검사 환경을 만드는 최소 절차입니다. Python 3.11+가 필요합니다(`tomllib` 사용). pytest는 TradingAgents의 dev 의존성, PyYAML은 KIS 의존성, httpx는 잔존 전략 계약 검사에서 직접 import하며 Ruff 버전 범위는 TradingAgents dev 정의를 따릅니다. LLM 애플리케이션 전체 의존성은 호스트 구조 검사에 설치하지 않습니다.
 

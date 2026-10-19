@@ -27,7 +27,7 @@ bash scripts/deploy-compose.sh --verify
 ```
 
 `--build-only`는 **배포 승인 뒤 기본 실행 전에 반드시 먼저 실행해 exit 0 을 확인하는 빌드 게이트**다(2026-09-26 C-6 결정). 최종 소스 검사(`validate-all --full`)는 이미지를 빌드하지 않으므로 그 통과가 이미지 빌드를 보증하지 않는다. 검수한 이미지와 최종 실행 이미지의 일치는 확인한다.
-기본 실행은 coordinator를 먼저 교체하고 firewall identity가 healthy인 뒤 나머지를 교체한다. 이 순서를 손으로 나열한 `up -d --no-deps`로 대체하지 않는다. 앞 단계가 실패하면 로그를 보존하고 복구·재개할 단계와 이미 바뀐 상태를 확인한다. 전체 절차를 무조건 반복하지 않는다.
+기본 실행은 coordinator를 먼저 교체하고 원장·자격·인증 readiness가 healthy인 뒤 나머지를 교체한다. 이 순서를 손으로 나열한 `up -d --no-deps`로 대체하지 않는다. 앞 단계가 실패하면 로그를 보존하고 복구·재개할 단계와 이미 바뀐 상태를 확인한다. 전체 절차를 무조건 반복하지 않는다.
 WTS default bridge 이름은 `mtd-wts-ls`다. 배포 전 실제 default 네트워크의 bridge 옵션을 대조한다. 2026-10-16 K4 조회에서는 이미 일치했으므로 네트워크 재생성을 요구하지 않는다.
 
 현재 `--verify`는 전체 source 이미지·실행 컨테이너의 revision이 실행 디렉터리 HEAD와 같은지 확인한다. NXT 게이트·전체 readiness·운영 설정 무오염까지 증명하지 않는다. 부분 배포에는 그대로 적합하지 않을 수 있다. 승인된 부분 배포를 전량 배포로 조용히 넓히지 말고, 고정 지시서에 서비스별 이미지 식별·실행 revision·설정·readiness·NXT 검사로 된 대체 기준을 적는다. 전체 `--verify` 실패는 실패 그대로 기록한다.
@@ -191,7 +191,7 @@ reader revision이 불변이면 쓰기 없는 검증으로 확인한다. revisio
 - **등록 단위 해제**: 수요에서 빠지거나 다른 키로 옮긴 종목, 끝난 데스크 호가, 실전 봇이 멈춘 종목의 호가는 재접속 없이 한 건씩 해제한다(LS `tr_type 4`, 한투 `tr_type 2`). 체결 해제는 그 영수증을 은퇴시키고, 해제 뒤 늦게 온 프레임은 버린다(`releasedFrames`). 옮길 키의 세션이 아직 없으면 다음 재접속 때 옮긴다.
 - **IP 등록 속도**: LS 공지(2025-03-17) — 실시간 등록은 **공인 IP 단위 초당 100회**, 넘으면 1초 거부. 피드의 모든 LS 세션이 등록·해제를 초당 80회로 나눠 쓴다(`registrationPacer`).
 - **배정**: LS 키가 먼저 찬다. 한투 키는 LS 가 다 찬 뒤의 종목과 사용자가 옮긴 종목만 받는다. 한투 미장은 주간거래(ET 20:00–04:00)면 R+BAQ/BAY/BAA, 그 밖에는 D+NAS/NYS/AMS 로 구독하고, 경계에서 그 한투 세션만 재접속해 바꾼다(피드 로그 `US session phase changed`). 미국은 모든 구간 무료(9/24 공식 문서). 미장 호가는 공식 문서상 무료 10호가(나스닥 마켓센터 호가, 2026-09-24 API 전체문서 엑셀 확인).
-- **방화벽**: `ops.koreainvestment.com:21000`(실시간)과 `openapi.koreainvestment.com:9443`(approval_key 발급)은 막혀 있지 않다(2026-09-24 피드 컨테이너 네트워크에서 TCP 연결 실측). `mtd_ls_egress` 는 8080·9443 의 LS 대상만 제한한다.
+- **접속 경계**: 피드의 한투 실시간·접속키 발급은 직접 호출 허용 목록에 포함된다. 키 소유 범위와 세션 예산을 유지한다.
 - 확인: '실시간 키 현황'에서 한투 #1이 `활성`·세션 ≤ 1·통보 H0STCNI0/H0GSCNI0 등록·종목 예산 38(+통보 2·데스크 1), 다른 키는 예산 40(+데스크 1)인지 확인한다. 한투로 받는 종목의 `md:last:*` 에 `source=kis`, 분봉에 `source=kis_realtime_capture`. approval 실패는 피드 로그 `kis approval unavailable: http <code>`(본문·키 없음).
 
 ## 장애·완료
@@ -227,3 +227,16 @@ inspect/복구·재기동으로 경계를 재확인하기 전 임의로 해제�
 인수와 compose 의존 서비스 기동을 확인한다. 합성 fixture/HTTP 테스트 결과로 이 실기동을
 대체하지 않는다. 운영 데이터·Docker 접근이 금지된 구현 잡은 이를 필수 이월로 보고한다.
 — Codx
+
+## LS 호스트 방화벽 제거 이행 (FW-REMOVE)
+
+2026-10-19 결정으로 LS 전용 nft 정책·설치 unit·상태 파일 관문을 제거했다. 새 호스트에는 설치하지 않는다. 증권사 직접 호출은 `project-contracts.md`의 허용 서비스, 키 파일 마운트 범위, `tests/architecture/broker_direct_call_contracts.py`와 기존 LS 단일 창구 계약으로 검사한다.
+
+기존 호스트는 출고 담당이 다음 순서를 지킨다. 이 절은 실제 이행 완료 기록이 아니다.
+
+1. 새 coordinator 코드와 Compose를 출고하고 revision·healthy를 확인한다. 새 reader가 방화벽 상태를 요구하지 않는 것을 먼저 확인한다. 구 coordinator가 살아 있을 때 상태 갱신부터 끄면 LS가 중단된다.
+2. 설치된 WTS `mytradingdesk-ls-egress-refresh.timer`를 정지·비활성화하고 refresh 서비스의 실행이 끝났는지 확인한 뒤 refresh·bootstrap 서비스를 정지·비활성화한다. 설치된 alert template도 더 이상 참조되지 않게 정리한다. 저장소 파일 삭제만으로 설치본이 사라지지는 않는다.
+3. WTS 전용 `inet mtd_ls_egress` table만 삭제하고 재생성되지 않음을 확인한다. 같은 호스트의 캔들 저장소 table·unit은 그 저장소의 출고 절차로 별도 처리하며, 전역 ruleset을 flush하지 않는다.
+4. coordinator/core/feed readiness와 자격 소유 게이트를 확인한다. 남은 방화벽 상태 파일은 새 코드가 읽지 않으므로 무해하다. 운영 원장 volume은 유지한다. 설치 unit·폐기 상태 파일의 정리는 범위를 확인한 뒤 수행한다.
+
+구 버전으로 롤백할 때는 구 코드가 요구하는 정책·refresh·state를 먼저 복구해야 한다. 일반 healthy 대기는 배포 스크립트에 계속 남아 있다.

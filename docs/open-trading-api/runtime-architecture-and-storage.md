@@ -109,7 +109,6 @@ data/
 | `shared/data-integrity/reconcile-failures/` | reconcile 상한·schema 실패와 마지막 정상본 보존 여부 |
 | `operations/repair-ledger/ls-request-ledger.jsonl` | LS coordinator append-only 전송 원장 |
 | `operations/repair-ledger/ls-order-dedupe-journal.jsonl` | LS 주문 비소멸 dedupe 원장 |
-| `operations/repair-ledger/ls-egress-firewall.state.json` | 현 boot·180초 신선도·kernel exact set 검증을 묶는 coordinator fail-closed 상태 |
 | `api-gateway/kis-runtime-tokens/api-gateway-prod.json` | Gateway KIS 재기동 cache |
 | `core-engine/kis-runtime-tokens/core-engine-prod.json` | Core KIS 재기동 cache |
 | `backtester/workspace/lean/` | Lean job 상태·프로젝트·결과 |

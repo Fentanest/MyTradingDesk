@@ -1,6 +1,6 @@
 [Unit]
 Description=MyTradingDesk bounded LS NQ/ES proxy live verification for %i
-After=docker.service mytradingdesk-ls-egress-bootstrap.service
+After=docker.service
 Requires=docker.service
 
 [Service]
