@@ -635,9 +635,8 @@ func portfolioKISUSDRowAbsent(raw map[string]any) bool {
 
 // kisForeignMarginUSDCash reads TTTC2101R (해외증거금 통화별조회), whose
 // output rows carry frcr_dncl_amt1 (외화예수금액) per currency. Only an explicit
-// USD row from a successful, final (tr_cont D/E) response counts; an error,
-// an absent USD row, or a pending/unobserved continuation leaves USD cash
-// unconfirmed.
+// USD row from a successful, single complete response counts; an error, an
+// absent USD row, or a pending/unknown continuation leaves USD cash unconfirmed.
 func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string, present map[string]any) (float64, bool) {
 	if !portfolioKISUSDRowAbsent(present) {
 		return 0, false
@@ -645,7 +644,7 @@ func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context
 	raw, headers, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R",
 		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode}, nil, nil)
-	if err != nil || !kisContinuationFinal(headers) {
+	if err != nil || !kisSingleResponseFinal(headers) {
 		return 0, false
 	}
 	var doc map[string]any
@@ -757,15 +756,18 @@ func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, user
 	return pages, "page_limit", nil
 }
 
-// KIS documents response tr_cont F/M as "more data" and D/E as the last page.
-// An empty or other value is unobserved, never proof of completeness.
-func kisContinuationFinal(headers http.Header) bool {
-	switch kisContinuationClass(headers) {
-	case "final":
-		return true
-	default:
+// kisSingleResponseFinal is for TTTC2101R only. The 2026-10-19 workbook
+// (해외증거금 통화별조회) gives it no CTX_AREA cursor (request query is CANO and
+// ACNT_PRDT_CD only) and marks response tr_cont optional (Required N: "F or M :
+// 다음 데이터 있음 / D or E : 마지막 데이터"). Only F/M signals more data, so an
+// absent/blank tr_cont is one complete response; F/M or any other value is not.
+// The live gateway response passed every body check yet failed the old D/E-only
+// gate, i.e. it carries no D/E. Cursor listings keep the D/E-only rule.
+func kisSingleResponseFinal(headers http.Header) bool {
+	if headers == nil {
 		return false
 	}
+	return strings.TrimSpace(headers.Get("tr_cont")) == "" || kisContinuationClass(headers) == "final"
 }
 
 func kisContinuationClass(headers http.Header) string {

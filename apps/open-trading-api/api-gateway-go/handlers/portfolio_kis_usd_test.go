@@ -130,7 +130,9 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 		*c = cashPartial(*c)
 	})
 	add("margin pending continuation stays partial", func(c *kisUSDCase) { c.marginTRCont = "M"; *c = cashPartial(*c) })
-	add("margin unobserved continuation stays partial", func(c *kisUSDCase) { c.marginTRCont = ""; *c = cashPartial(*c) })
+	// TTTC2101R has no cursor and an optional tr_cont; absent is one complete response.
+	add("margin absent tr_cont confirms cash", func(c *kisUSDCase) { c.marginTRCont = "" })
+	add("margin unknown tr_cont stays partial", func(c *kisUSDCase) { c.marginTRCont = "X"; *c = cashPartial(*c) })
 	add("domestic cash missing stays partial", func(c *kisUSDCase) {
 		c.domestic = `{"rt_cd":"0","output1":[],"output2":[{"tot_loan_amt":"0"}]}`
 		c.wantStatus = "partial"
