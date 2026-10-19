@@ -11,6 +11,7 @@ export type TossWebDisplay = {
 export const webStateLabel = (status: string): string => ({
  ok: "조회 완료", not_queried: "조회 중", web_session_missing: "채권·실현손익: 토스 웹 로그인 필요",
  web_session_expired: "토스 웹 세션 만료 · 로그인 필요", invalid_session: "세션 파일 오류", session_file_error: "세션 파일 오류", operator_auth_required: "상세는 운영자 인증 필요",
+ operator_token_unconfigured: "운영자 토큰이 설정되지 않음",
  blocked: "접근 차단(403)", rate_limited: "조회 제한(429)", timeout: "응답 시간 초과", server_error: "토스 서버 오류",
  network_error: "연결 실패", format_error: "응답 형식 변경", account_mismatch: "계좌 불일치 · 웹 보강 거부",
  account_unverified: "계좌 확인 불가 · 웹 보강 거부", inconsistent_data: "합계 불일치 · 재확인 필요",

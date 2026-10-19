@@ -360,3 +360,31 @@ func TestTossWebSessionFileErrorStatus(t *testing.T) {
 		t.Fatal("file error not isolated")
 	}
 }
+
+func TestTossWebKRAccountMustMatchWhenPresent(t *testing.T) {
+	for _, accountNo := range []string{"fixture-account", "other-kr-account"} {
+		t.Run(accountNo, func(t *testing.T) {
+			w := testWeb(t)
+			dataCalls := 0
+			w.http.Transport = webTransport(func(r *http.Request) (*http.Response, error) {
+				res, err := webFixture(r)
+				if r.URL.Path == webOverview {
+					raw, _ := io.ReadAll(res.Body)
+					res.Body.Close()
+					res.Body = io.NopCloser(strings.NewReader(strings.Replace(string(raw), `"overviewByMarket":{`, `"overviewByMarket":{"kr":{"accountNo":"`+accountNo+`"},`, 1)))
+				} else if r.URL.Path == webSnapshot || r.URL.Path == webProfit || r.URL.Path == webDaily {
+					dataCalls++
+				}
+				return res, err
+			})
+			runWeb(w)
+			if accountNo == "fixture-account" {
+				if w.display.Status != "ok" || w.display.Realized.Data == nil {
+					t.Fatal("matching KR account rejected")
+				}
+			} else if w.display.Status != "account_mismatch" || w.display.Bonds.Data != nil || w.display.Realized.Data != nil || dataCalls != 0 {
+				t.Fatal("mismatched KR account allowed enrichment")
+			}
+		})
+	}
+}

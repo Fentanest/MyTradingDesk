@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useTossWeb } from "@/components/portfolio/TossWebAssets";
-import { webRealized, webStateLabel, webTotal, webTimestamp } from "@/lib/api/toss-web";
+import { webMoney, webRealized, webStateLabel, webTotal, webTimestamp } from "@/lib/api/toss-web";
 import { Globe2, Settings } from "@/generated/frontend-shared/ui/icons";
 import type { LsRealtimeVI } from "@/lib/api/market";
 import { DeskWatchlistSidebar, deskDirClass } from "../DeskPanels";
@@ -39,7 +39,7 @@ export function DeskMobileHome({
   const web = useTossWeb(isToss, official?.id + (official?.accountNo ?? ""));
   const account = isToss && official ? { ...official, ...webRealized(web, P.id === "us" ? "usd" : "krw") } : official;
   const total = account?.totalEval;
-  const withBonds = webTotal(account?.totalEvalStatus === "complete" ? total : null, web?.bonds.data?.evaluatedAmount[P.id === "us" ? "usd" : "krw"]);
+  const withBonds = P.id === "us" ? webTotal(account?.totalEvalStatus === "complete" ? total : null, web?.bonds.data?.evaluatedAmount.usd) : null;
 
   return (
     <main className="ds-desk-mobile-home" data-testid="desk-mobile-home">
@@ -72,7 +72,7 @@ export function DeskMobileHome({
           <>
             <span title={account.totalEvalStatus === "partial" ? "현금 조회가 완료되지 않은 부분값입니다." : undefined}><small>총 평가{account.totalEvalStatus === "partial" ? " · 일부 미조회" : ""}</small><strong>{total == null ? "미조회" : P.price(total)}</strong></span>
             <span><small>평가손익</small><strong className={deskDirClass(account.unrealized)}>{account.unrealized > 0 ? "+" : ""}{P.price(Math.round(account.unrealized))} · {account.unrealizedRate === null ? "미조회" : `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`}</strong></span>
-            {isToss && web?.bonds.data && <span><small>총자산(현금·채권 포함){web.bonds.status !== "ok" ? " · 마지막 채권 값 포함" : ""}</small><strong>{withBonds == null ? "미조회" : P.price(withBonds)}</strong></span>}
+            {isToss && web?.bonds.data && <span><small>{P.id === "us" ? "USD 총자산(현금·채권 포함)" : "채권 평가 합계"}{web.bonds.status !== "ok" ? " · 마지막 채권 값" : ""}</small><strong>{webMoney(P.id === "us" ? withBonds : web.bonds.data.evaluatedAmount.usd, "usd")}</strong></span>}
             <span><small>{account.realizedLabel ?? "실현손익"}</small><strong className={account.realized === null ? undefined : deskDirClass(account.realized)}>{account.realized === null ? "미조회" : `${account.realized > 0 ? "+" : ""}${P.price(account.realized)}`}</strong></span>
           </>
         ) : (

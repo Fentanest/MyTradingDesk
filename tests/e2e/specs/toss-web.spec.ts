@@ -15,8 +15,12 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  test.setTimeout(120000);
  await page.addInitScript(() => { localStorage.setItem("execution-broker-provider", "toss"); });
  let web = fixture();
+ let detailCalls = 0;
+ let operatorConfigured = true;
  await page.route("**/api/portfolio/toss-web**", r => {
   if (new URL(r.request().url()).pathname.endsWith("/details")) {
+   detailCalls++;
+   if (!operatorConfigured) return r.fulfill({ status: 503, contentType: "application/json", body: '{}' });
    return r.fulfill(r.request().headers().authorization === "Bearer fixture-operator" ? json(web) : { status: 401, contentType: "application/json", body: "{}" });
   }
   const { expires_at: _, ...summary } = web;
@@ -33,8 +37,17 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  const panel = page.getByRole("region", { name: "토스 웹 채권 및 실현손익" });
  await expect(panel).toContainText("상세는 운영자 인증 필요");
  await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
- await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-operator");
+ await expect(panel).toContainText("공식 총평가(현금 포함): 100 KRW / 125 USD");
+ await expect(panel).toContainText("USD 총자산(현금·채권 포함)");
+ await expect(panel).toContainText("225 USD");
+ await expect(panel).not.toContainText("140,100 KRW");
+ await panel.getByLabel("운영자 토큰 (메모리 전용)").pressSequentially("fixture-operator", { delay: 30 });
+ // A public refresh after typing also gives pending effects time to run.
+ await page.waitForResponse(r => new URL(r.url()).pathname === "/api/portfolio/toss-web");
+ expect(detailCalls).toBe(0);
+ await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
  await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toBeVisible();
+ expect(detailCalls).toBe(1);
  await expect(panel).toContainText("2,800 KRW / 2 USD");
  await expect(panel).toContainText("24시간 미만");
  await expect(panel).toContainText("2026-10-19 23:00:00 KST");
@@ -59,7 +72,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  if (isMobile) {
   await expect(page.locator(".ds-mobile-account-strip")).toContainText("총 평가");
   await expect(page.locator(".ds-mobile-account-strip")).toContainText("750");
-  await expect(page.locator(".ds-mobile-account-strip")).toContainText("총자산(현금·채권 포함)");
+  await expect(page.locator(".ds-mobile-account-strip")).toContainText("USD 총자산(현금·채권 포함)");
   await expect(page.locator(".ds-mobile-account-strip")).toContainText("850");
   await page.locator(".ds-mobile-account-strip").click();
  } else {
@@ -70,13 +83,41 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  await expect(panel).toContainText("상세는 운영자 인증 필요");
  await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
  await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-operator");
+ await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
  await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toBeVisible();
  await expect(panel).toContainText("850 USD");
  await expect(panel).toContainText("마지막 값");
  await panel.scrollIntoViewIfNeeded();
  await panel.screenshot({ path: path.join(artifacts, `${info.project.name}-desk.png`) });
  await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("wrong-fixture");
+ await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
  await expect(panel).toContainText("운영자 인증 실패");
  await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
+ operatorConfigured = false;
+ await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-unconfigured");
+ await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
+ await expect(panel.getByRole("alert")).toHaveText("운영자 토큰이 설정되지 않음");
+
+ // Release the portfolio's AAPL-only price fixture to the domestic offline fixture.
+ await page.unroute("**/api/markets/realtime/prices?**");
+ await page.route("**/api/domestic-stock/order/account", r => r.fulfill(json({ status: "success", data: { provider: "toss", deposit: { deposit: 50000, cash_state: "actual", purchase_amount: 90000, eval_amount: 100000, total_eval: 150000, profit_loss: 10000, valuation_status: "complete" }, holdings: [] } })));
+ const krBalanceReady = page.waitForResponse(r => new URL(r.url()).pathname === "/api/domestic-stock/order/account");
+ await page.goto(`${gateway}/markets`, { waitUntil: "domcontentloaded" });
+ await krBalanceReady;
+ if (isMobile) {
+  const strip = page.locator(".ds-mobile-account-strip");
+  await expect(strip).toContainText("150,000");
+  await expect(strip).toContainText("채권 평가 합계");
+  await expect(strip).toContainText("100 USD");
+  await expect(strip).not.toContainText("총자산(현금·채권 포함)");
+  await expect(strip).not.toContainText("290,000");
+  await strip.click();
+ } else {
+  await page.getByRole("button", { name: "계좌", exact: true }).click();
+ }
+ await expect(panel).toContainText("공식 총평가(현금 포함): 150,000 KRW / 미조회");
+ await expect(panel).toContainText("채권 평가 합계: 140,000 KRW / 100 USD");
+ await expect(panel).not.toContainText("총자산(현금·채권 포함)");
+ await expect(panel).not.toContainText("290,000 KRW");
  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });

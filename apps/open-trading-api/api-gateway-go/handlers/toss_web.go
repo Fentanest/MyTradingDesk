@@ -487,8 +487,11 @@ func (w *TossWeb) refresh(account toss.Account, generation uint64, now time.Time
 			if state == "ok" && (!exists || !validNumber(bond.Evaluated)) {
 				state = "account_unverified"
 			}
-			for _, market := range []string{"us", "us-bnd"} {
+			for _, market := range []string{"us", "us-bnd", "kr"} {
 				m, exists := overview.Markets[market]
+				if market == "kr" && !exists {
+					continue
+				}
 				if state == "ok" {
 					if !exists || m.AccountNo == "" {
 						state = "account_unverified"

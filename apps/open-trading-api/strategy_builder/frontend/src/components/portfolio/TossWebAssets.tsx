@@ -18,7 +18,8 @@ export function useTossWeb(enabled: boolean, identity = "", expectedAccountRef =
     if (!value || typeof value.status !== "string" || !value.bonds || !value.realized) throw new Error("format");
     if (!controller.signal.aborted) setState({ identity: scope, value });
    } catch (error) {
-    if (!controller.signal.aborted) setState(previous => ({ identity: scope, value: (error as { statusCode?: number }).statusCode === 401 || (error as { statusCode?: number }).statusCode === 403 ? unavailableTossWeb("operator_auth_required") : previous.identity === scope && previous.value ? {
+    const status = (error as { statusCode?: number }).statusCode;
+    if (!controller.signal.aborted) setState(previous => ({ identity: scope, value: operatorToken && status === 503 ? unavailableTossWeb("operator_token_unconfigured") : status === 401 || status === 403 ? unavailableTossWeb("operator_auth_required") : previous.identity === scope && previous.value ? {
      ...previous.value, status: "network_error", bonds: { ...previous.value.bonds, status: "network_error" }, realized: { ...previous.value.realized, status: "network_error" },
     } : unavailableTossWeb("network_error") }));
    } finally {
@@ -36,6 +37,7 @@ const dual = (amount: WebMoney) => `${webMoney(amount.krw, "krw")} / ${webMoney(
 export function TossWebAssets({ data: summary, officialUSD, officialKRW, officialAsOf, identity = "", accountRef = "" }: {
  data: TossWebDisplay | null; officialUSD?: number | null; officialKRW?: number | null; officialAsOf?: string; identity?: string; accountRef?: string;
 }) {
+ const [tokenInput, setTokenInput] = useState("");
  const [token, setToken] = useState("");
  const detail = useTossWeb(Boolean(token), identity, accountRef, token);
  const data = token && detail.status !== "operator_auth_required" && (detail.bonds.data || detail.realized.data) ? detail : summary;
@@ -48,14 +50,18 @@ export function TossWebAssets({ data: summary, officialUSD, officialKRW, officia
   {data?.expires_at && <p>세션 만료: {stamp(data.expires_at)}{data.expiring ? " · 24시간 미만, 연장 필요" : ""}</p>}
   {!data?.expires_at && data?.expiring && <p>세션 만료까지 24시간 미만 · 연장 필요</p>}
   {!hasDetails && <p>상세는 운영자 인증 필요</p>}
-  <label>운영자 토큰 (메모리 전용) <input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)} /></label>
+  <form onSubmit={e => { e.preventDefault(); setToken(tokenInput); }}>
+   <label>운영자 토큰 (메모리 전용) <input type="password" autoComplete="off" value={tokenInput} onChange={e => setTokenInput(e.target.value)} /></label>
+   <button type="submit">상세 조회</button>
+  </form>
   {token && detail.status === "operator_auth_required" && <p role="alert">운영자 인증 실패 · 토큰을 확인하세요</p>}
+  {token && detail.status === "operator_token_unconfigured" && <p role="alert">{webStateLabel(detail.status)}</p>}
   <p className="ds-caption">로그인·연장: scripts/toss-web-login.py 실행 → QR 승인 → 「이 기기 로그인 유지」 승인 → 게이트웨이 재생성</p>
   <p>공식 총평가(현금 포함): {webMoney(officialKRW, "krw")} / {webMoney(officialUSD, "usd")}</p>
-  {bonds?.data && <><p><strong>총자산(현금·채권 포함){stale ? " · 마지막 채권 값 포함" : ""}</strong></p>
-  <p>{webMoney(webTotal(officialKRW, bonds.data.evaluatedAmount.krw), "krw")} / {webMoney(webTotal(officialUSD, bonds.data.evaluatedAmount.usd), "usd")}</p></>}
+  {bonds?.data && officialUSD !== undefined && <><p><strong>USD 총자산(현금·채권 포함){stale ? " · 마지막 채권 값 포함" : ""}</strong></p>
+  <p>{webMoney(webTotal(officialUSD, bonds.data.evaluatedAmount.usd), "usd")}</p></>}
   <p>채권 평가 합계: {bonds?.data ? dual(bonds.data.evaluatedAmount) : "미조회"}</p>
-  <p className="ds-caption">통화별 공식 총평가 + 검증된 채권 평가액 · 현금 포함 여부 미확인 시 총자산 미조회 · NAV/TWR에는 미반영</p>
+  <p className="ds-caption">미국 채권은 USD 총자산에만 합산 · 채권 KRW는 환산 참고값 · 현금 포함 여부 미확인 시 총자산 미조회 · NAV/TWR에는 미반영</p>
   <p className="ds-caption">공식 총평가 기준: {officialAsOf ? stamp(officialAsOf) : "기준시각 미확인"} · 채권: 토스 웹 {bonds?.as_of ? stamp(bonds.as_of) : "미조회"}</p>
   <p className="ds-caption">좁은 화면에서는 표를 좌우로 밀어 금액을 확인하세요.</p>
   <h4>채권 보유{stale ? " · 마지막 값" : ""}</h4>
