@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -680,6 +681,16 @@ def test_materializer_env_inline_comment_and_interpolation(tmp_path):
     assert not (secrets / "ls-coordinator/credentials/ls-prod-app").exists()
 
 
+
+def test_materializer_env_escaped_double_quote_matches_compose(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text('REDDIT_USER_AGENT="synthetic \\"client\\"" # memo\n'
+                        "KIS_PROD_APP='lit\\\\$x'\n", encoding="utf-8")
+    values, interpolated = _materializer().parse_env(env_file)
+    assert values["REDDIT_USER_AGENT"] == 'synthetic "client"'
+    assert values["KIS_PROD_APP"] == "lit\\\\$x" and not interpolated
+
+
 _DEPLOY_DOCKER_MOCK = r'''#!/usr/bin/env python3
 import csv, json, os, sys
 args = sys.argv[1:]
@@ -744,6 +755,7 @@ def _deploy_harness(tmp_path):
         assert ups and all(r["fingerprints"] == ups[0]["fingerprints"] for r in ups)
         return ups[-1]["fingerprints"]
 
+    deploy.env = env
     return deploy
 
 
@@ -779,3 +791,22 @@ def test_deploy_retry_after_failed_recreate_passes_the_new_fingerprints_again(tm
     assert attempted["CORE_ENGINE_OWNER_SECRET_FINGERPRINT"] != first["CORE_ENGINE_OWNER_SECRET_FINGERPRINT"]
     # Retry: the files already match .env, yet the containers still carry the old label.
     assert deploy() == attempted
+
+
+
+def test_deploy_stops_before_compose_when_secrets_root_is_not_writable(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    deploy = _deploy_harness(tmp_path)
+    secrets = tmp_path / "data/secrets"
+    secrets.mkdir(parents=True)
+    secrets.chmod(0o500)
+    try:
+        result = subprocess.run(["bash", str(tmp_path / "scripts/deploy-compose.sh")], cwd=tmp_path,
+                                env=deploy.env, text=True, capture_output=True, check=False)
+    finally:
+        secrets.chmod(0o700)
+    assert result.returncode != 0
+    assert "Permission" in result.stderr
+    records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    assert not any("up" in r["args"] for r in records)

@@ -212,4 +212,21 @@ mod tests {
         assert!(err.to_string().contains("empty"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn wts_key_files_unreadable_owner_file_disables_orders() {
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root ignores file permissions");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("wts-key-files-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        write(&root, "kis-prod-app", "unreadable-app", 0o000);
+        let err = KisConfig::default()
+            .apply_credential_files(&root)
+            .unwrap_err();
+        assert!(err.to_string().contains("open credential file"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

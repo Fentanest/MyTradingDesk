@@ -523,3 +523,21 @@ func TestLoadProdCredentialRejectsSymlinkAndEmptyOwnerFiles(t *testing.T) {
 		t.Fatalf("empty credential file must fail closed: %v", err)
 	}
 }
+
+func TestLoadProdCredentialFailsClosedOnUnreadableOwnerFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ls-prod-app")
+	if err := os.WriteFile(path, []byte("unreadable-app"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o600)
+	if _, _, err := loadProdCredential(dir, "", ""); err == nil || !strings.Contains(err.Error(), "open credential file") {
+		t.Fatalf("unreadable credential file must fail closed, not look unset: %v", err)
+	}
+}

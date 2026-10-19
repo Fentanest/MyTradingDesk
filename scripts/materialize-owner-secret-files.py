@@ -111,6 +111,19 @@ SERVICE_DIRECTORIES = {
 }
 
 
+def closing_quote(value: str, quote: str) -> int:
+    """Index of the quote closing value[0]; a backslash escapes inside double quotes."""
+    index = 1
+    while index < len(value):
+        if quote == '"' and value[index] == "\\":
+            index += 2
+            continue
+        if value[index] == quote:
+            return index
+        index += 1
+    return -1
+
+
 def parse_env(path: Path) -> tuple[dict[str, str], set[str]]:
     """Read .env like Compose for the cases keys use; never expand ${VAR}.
 
@@ -130,14 +143,17 @@ def parse_env(path: Path) -> tuple[dict[str, str], set[str]]:
         value = raw_value.strip()
         quote = value[:1] if value[:1] in "\"'" else ""
         if quote:
-            end = value.find(quote, 1)
+            end = closing_quote(value, quote)
             trailing = value[end + 1 :].strip() if end != -1 else ""
             if end == -1 or (trailing and not trailing.startswith("#")):
                 raise SystemExit(f"invalid quoted value for {key}")
-            try:
-                value = ast.literal_eval(value[: end + 1])
-            except (SyntaxError, ValueError):
-                raise SystemExit(f"invalid quoted value for {key}") from None
+            if quote == "'":
+                value = value[1:end]  # single quotes are literal in Compose env files
+            else:
+                try:
+                    value = ast.literal_eval(value[: end + 1])
+                except (SyntaxError, ValueError):
+                    raise SystemExit(f"invalid quoted value for {key}") from None
         else:
             value = re.split(r"\s#", raw_value, maxsplit=1)[0].strip()
         if quote != "'" and "$" in value:
