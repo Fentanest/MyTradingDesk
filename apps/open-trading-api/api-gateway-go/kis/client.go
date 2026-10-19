@@ -500,7 +500,8 @@ func allowedAutomaticMarketData(method, path, trID string) bool {
 
 // allowedPortfolioRead is the complete automatic KIS account surface approved
 // for page-entry balance refresh and the daily snapshot. Origin alone is not a
-// grant: method, path, and TR ID must match one of these three read-only tuples.
+// grant: method, path, and TR ID must match one of these four read-only tuples.
+// TTTC2101R is read only when CTRP6504R returned no USD row (TWR-T2).
 func allowedPortfolioRead(method, path, trID string) bool {
 	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodGet {
 		return false
@@ -513,6 +514,7 @@ func allowedPortfolioRead(method, path, trID string) bool {
 		{"/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R"},
 		{"/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R"},
 		{"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R"},
+		{"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R"},
 	}
 	for _, candidate := range allowed {
 		if path == candidate.path && trID == candidate.trID {

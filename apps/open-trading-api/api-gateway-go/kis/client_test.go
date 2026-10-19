@@ -224,7 +224,7 @@ func TestCalendarAllowlistContainsOnlyTheTwoCanonicalGETTuples(t *testing.T) {
 	}
 }
 
-func TestPortfolioReadAllowlistIsExactThreeGETTuples(t *testing.T) {
+func TestPortfolioReadAllowlistIsExactFourGETTuples(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range []struct {
 		method, path, trID string
@@ -233,6 +233,8 @@ func TestPortfolioReadAllowlistIsExactThreeGETTuples(t *testing.T) {
 		{http.MethodGet, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R", true},
 		{http.MethodGet, "/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R", true},
 		{http.MethodGet, "/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R", true},
+		{http.MethodGet, "/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R", true},
+		{http.MethodGet, "/uapi/overseas-stock/v1/trading/foreign-margin", "CTRP6504R", false},
 		{http.MethodPost, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R", false},
 		{http.MethodGet, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTS3012R", false},
 		{http.MethodGet, "/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", false},

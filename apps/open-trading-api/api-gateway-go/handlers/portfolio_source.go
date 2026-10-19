@@ -186,6 +186,9 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			account.Warnings = append(account.Warnings, "USD cash decode failure")
 		} else if amount, ok := portfolioKISUSDCash(present); ok {
 			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
+		} else if amount, ok := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode, present); ok {
+			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
+			setPortfolioCashBasis(&account, "USD", "kis_frcr_dncl_amt1")
 		} else {
 			account.ValuationStatus = "partial"
 			account.Warnings = append(account.Warnings, "USD cash field unavailable")
@@ -594,6 +597,79 @@ func portfolioKISUSDCash(raw map[string]any) (float64, bool) {
 	return amount, found
 }
 
+// portfolioKISUSDRowAbsent is true only for a well-formed CTRP6504R output2
+// that simply has no USD row. That absence is not a zero (no official
+// "missing currency = 0" rule) and only permits the TTTC2101R lookup below.
+func portfolioKISUSDRowAbsent(raw map[string]any) bool {
+	rows, ok := raw["output2"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range rows {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		currency, ok := row["crcy_cd"].(string)
+		if !ok || currency == "USD" {
+			return false
+		}
+	}
+	return true
+}
+
+// kisForeignMarginUSDCash reads TTTC2101R (해외증거금 통화별조회), whose
+// output rows carry frcr_dncl_amt1 (외화예수금액) per currency. Only an explicit
+// USD row from a successful, final (tr_cont not F/M) response counts; an error,
+// an absent USD row, or a pending continuation leaves USD cash unconfirmed.
+func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string, present map[string]any) (float64, bool) {
+	if !portfolioKISUSDRowAbsent(present) {
+		return 0, false
+	}
+	raw, headers, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
+		"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R",
+		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode}, nil, nil)
+	if err != nil || kisHasMore(headers.Get("tr_cont")) {
+		return 0, false
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return 0, false
+	}
+	return portfolioKISForeignMarginUSDCash(doc)
+}
+
+// TTTC2101R repeats one currency under several countries (e.g. USD for 미국,
+// 영국, 홍콩); every USD row must carry the same documented amount.
+func portfolioKISForeignMarginUSDCash(raw map[string]any) (float64, bool) {
+	rows, ok := raw["output"].([]any)
+	if !ok {
+		return 0, false
+	}
+	found := false
+	var amount float64
+	for _, item := range rows {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		currency, ok := row["crcy_cd"].(string)
+		if !ok {
+			return 0, false
+		}
+		if currency != "USD" {
+			continue
+		}
+		v, ok := portfolioRequiredNumber(row, "frcr_dncl_amt1")
+		if !ok || found && v != amount {
+			return 0, false
+		}
+		amount = v
+		found = true
+	}
+	return amount, found
+}
+
 func portfolioLSUSDCash(raw map[string]any) (float64, bool) {
 	rows, ok := raw["COSOQ00201OutBlock3"].([]any)
 	if !ok {
@@ -910,6 +986,13 @@ func setPortfolioHoldingsCoverage(a *portfoliomodel.Account, currency string, co
 			} else {
 				a.ValuationStatus = "partial"
 			}
+		}
+	}
+}
+func setPortfolioCashBasis(a *portfoliomodel.Account, currency, basis string) {
+	for i := range a.NativeCoverage {
+		if a.NativeCoverage[i].Currency == currency {
+			a.NativeCoverage[i].CashBasis = basis
 		}
 	}
 }
