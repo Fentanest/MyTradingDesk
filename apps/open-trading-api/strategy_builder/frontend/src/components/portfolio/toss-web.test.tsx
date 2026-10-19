@@ -37,8 +37,10 @@ test("Public summary renders amounts without private rows and nullable USD stays
  assert.match(html, /공식 총평가\(현금 포함\): 150,000 KRW \/ 1,000 USD/);
  assert.match(html, /<p>미조회<\/p>/);
  assert.doesNotMatch(html, /290,000 KRW/);
- const krDesk = renderToStaticMarkup(<TossWebAssets data={data} officialKRW={150000} />);
- assert.match(krDesk, /공식 총평가\(현금 포함\): 150,000 KRW \/ 미조회/);
+ const krDesk = renderToStaticMarkup(<TossWebAssets data={data} officialKRW={150000} officialCurrency="krw" />);
+ assert.match(krDesk, /공식 총평가\(현금 포함\): 150,000 KRW<\/p>/);
+ const usDesk = renderToStaticMarkup(<TossWebAssets data={data} officialUSD={1000} officialCurrency="usd" />);
+ assert.match(usDesk, /공식 총평가\(현금 포함\): 1,000 USD<\/p>/);
  assert.match(krDesk, /채권 평가 합계: 140,000 KRW \/ 100 USD/);
  assert.doesNotMatch(krDesk, /총자산\(현금·채권 포함\)|290,000 KRW/);
  assert.match(html, /이번 달 실현손익\(전 시장\)/);
