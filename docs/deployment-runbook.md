@@ -78,6 +78,38 @@ B7 구현 국소 시험은 이 구 reader 격리 원복 검사를 대신하지 �
 
 서명: Codx.
 
+### CALIMP P2 reader 수용과 P3 전환·원복
+
+P2는 reader 구현만이며 운영 publish·수집 스케줄·기존 역사 cutoff를 바꾸지 않는다.
+새 `market-calendar-import-v1` proof와 원본 묶음 형식은
+`apps/open-trading-api/contracts/wts-official-calendar-v2.md`의 CALIMP 절을 따른다.
+G와 feed는 같은 Go 판독기, R은 독립 재계산 판독기다. schema 2에서 공식·역사·import
+행이 공존하며, import 근거 실패는 의존 행만 미확인으로 격리한다.
+
+P3 출고 전 준비·실행 순서:
+
+1. 현재 G/R/F 이미지 ID·revision과 `wts-calendar.json`, 그 파일이 참조하는
+   official generation/raw 및 import 묶음(있으면), freshness를 한 원복 세트로 보존한다.
+2. **기존 producer 자료를 유지한 채** 새 G/R/F reader를 먼저 배포한다. 세 서비스의
+   실제 판독·readiness·동일 generation·공식/역사 값 불변을 확인한 뒤에만 producer
+   전환을 진행한다. 사용자 출고 승인·갱신 창·사전 알림 요건은 그대로다.
+3. import archive는 WTS 전용 경로에 보존한다. P1 그림자 출력의 0750/0640과
+   현재·직전 두 묶음 정리 정책을 그대로 출고하지 않는다. 참조 중인 모든 묶음의
+   보존·원자적 발행·공개 파일 0644/디렉터리 0755와 feed UID65532 readonly 판독을
+   **실제 이미지**로 검증한다. private/shared 전체 권한 변경은 하지 않는다.
+4. 전환 전 B7 방식으로 새 reader + 기존 자료, 새 reader + import 혼합 자료,
+   구 reader + 혼합 자료의 실패 범위, 구 reader + 보존 자료의 복원 성공을 확인한다.
+   구현 단계 소스 바이너리 probe와 실제 배포 이미지 gate를 구분해 기록한다.
+5. 장애 원복은 publisher를 멈춘 승인 창에서 **구 G/R/F 이미지와 matching 기존
+   projection/generation/raw를 함께** 복원한다. import KR 행이 섞인 schema 2를
+   구 reader에 남겨 두면 파일 전체가 거부되어 US도 unknown이 된다. 복원 후 실제
+   구 G/R/F로 읽어 KR 일반/특수일과 US 세션 기준값을 대조한다. 신규 원본은 지우지 않는다.
+
+48시간 초과는 stale 경고, 7일 초과·held·해시/변환 불일치는 해당 import 범위 미확인이다.
+파일이 그대로여도 시간 경과를 판독기가 평가하므로, stale 경고만 보고 주문 허용을
+추정하지 않는다. `.sol-logs/CALIMP-P2-WTS/report.md`는 구현·격리 소스 시험 근거이며
+운영 출고·재기동·이미지 UID 검증 완료를 뜻하지 않는다. — Codx
+
 ## NXT 달력 게이트
 
 현재 실행 중인 reader의 새 응답을 파일로 수집한다. 아래 주소는 기존 호스트 기록이므로 현재 포트 매핑도 대조한다.

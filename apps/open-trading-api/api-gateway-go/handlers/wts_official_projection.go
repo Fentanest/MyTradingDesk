@@ -166,8 +166,23 @@ func wtsOrdinaryWindows(d officialObject, venue, date string) []boundaryWindow {
 
 func wtsOfficialReadiness(root string) officialObject {
 	reader := NewWTSCalendar(root)
-	if _, e := reader.sessionSnapshot(); e != nil {
+	snapshot, e := reader.sessionSnapshot()
+	if e != nil {
 		return officialObject{"status": "unavailable", "reason": e.Error()}
+	}
+	if reader.hasImport {
+		rows, unverified := 0, 0
+		stale := false
+		for _, e := range snapshot.(wtsCalendarSnapshot) {
+			if mcalTagged(e) {
+				rows++
+				if e.State == calendarUnverified {
+					unverified++
+				}
+				stale = stale || mcalHealth(e, time.Now())["stale"] == true
+			}
+		}
+		return officialObject{"status": "ready", "evidence_scope": mcalProofKind, "import_rows": rows, "unverified_rows": unverified, "stale": stale}
 	}
 	raw, e := os.ReadFile(reader.path())
 	if e != nil {

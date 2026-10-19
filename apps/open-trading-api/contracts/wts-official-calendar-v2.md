@@ -54,3 +54,60 @@ actually reads them with all three old readers; new-reader success is not rollba
 proof. Schema 1 rollback also requires its corresponding projection and reader.
 
 — Codx
+
+## CALIMP P2: market-calendar import reader coexistence (2026-10-19)
+
+P2 adds readers only. `WTSCalendar.Start`, collection schedules, and production
+`publish` remain unchanged. Schema 1 and existing schema 2 official/historical
+rows keep their previous admission, including the current historical cutoff.
+The 2026 replacement and historical cutoff reduction belong to P3, after reader
+rollout. An import-only schema 2 envelope may omit `official_generation`; a mixed
+file retains the matching official generation for its official rows.
+
+An imported row has source `market-calendar:import`, proof kind
+`market-calendar-import-v1`, and `proof.import` fields `generation_id`,
+`manifest_sha256`, `file_sha256`, `converter_version` (`mcal-convert-v1`), and
+`received_at`. Existing `source_refs` and `source_row_hashes` bind the exact raw
+JSON row bytes, in NYSE/Nasdaq order for US rows. The canonical proof hash includes
+this metadata. Earlier P1 shadow rows without this metadata are unverified and
+must be regenerated before consumption.
+
+Readers use the WTS-owned archive
+`shared/market-calendar-import/bundles/<manifest_sha256>/{manifest.json,
+received.json,calendar-YYYY.json}` and `shared/market-calendar-import/freshness.json`.
+They verify archived manifest and file bytes, generation/receipt, row hashes,
+converter version and publication clock, and recompute the stored internal row.
+Go reuses the P1 converter; feed already imports that Go reader. Rust independently
+implements the same normalization, effective-date contract comparison, US merge,
+proof hash and boundary validation. No new service, library, network reader,
+candle repository input, or gateway HTTP dependency is introduced.
+
+A missing archive, hash mismatch, or conversion mismatch quarantines imported
+rows depending on that evidence as `unverified`; unrelated rows remain readable.
+Malformed JSON/envelope/coordinates and duplicate coordinates retain file-level
+rejection. Verified ordinary imports use the session contract effective on that
+date; special windows replace the defaults. US early-close premarket and after
+remain explicit; unspecified daytime remains unknown. Missing/held/stale scopes
+block admission, except the existing narrow unpublished-US-venue rule. Latest
+freshness may revoke but cannot extend the archived valid scope clock. More than
+48 hours is shown through `official_schedule.stale`; the session/order response
+omits continuously changing `age_seconds` so warning age cannot invalidate an
+unchanged order confirmation (the public query retains age). More than seven days is
+unverified and blocks orders and history admission. File changes (including
+missing-file recovery) and clock thresholds invalidate caches; imported state
+changes also change Rust's snapshot generation.
+P3 producers must republish `wts-calendar.json` for every new manifest bundle; otherwise the archived scope becomes unverified after seven days despite newer freshness.
+
+P3 must preserve all referenced immutable bundles and publish readable public
+archive files for G/R/F (directory traverse and file read permissions, including
+feed UID 65532). The P1 shadow importer's private output modes and two-bundle
+retention are not an approved production publication policy. A successful
+root-user unit test does not prove the feed container can read that archive.
+
+Rollback requires the old G/R/F binaries **and** their matching original
+projection/official generation/raw. Old readers reject a mixed schema 2 file
+containing an imported KR row at file scope; switching only the binaries is not
+a valid rollback. Retain imported bytes for investigation. Deployment gates and
+isolated probe evidence are described in the deployment runbook.
+
+— Codx

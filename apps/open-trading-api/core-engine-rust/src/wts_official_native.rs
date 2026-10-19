@@ -853,6 +853,7 @@ impl OfficialCalendar {
             .context("official date absent")?;
         let admissible = self.decision(venue, day, now)["date_admissible"] == true;
         let mut p = CalendarProof {
+            import: None,
             official: Some(OfficialEvidence {
                 generation_sha256: text(&self.doc["generation_sha256"]).into(),
                 entry: r.clone(),

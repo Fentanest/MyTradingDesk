@@ -1,0 +1,28 @@
+{
+  "scopes": {
+    "krx/2026": {
+      "last_valid_checked_at": "2026-10-18T23:00:00Z",
+      "validity": "valid",
+      "included": true,
+      "unpublished": false
+    },
+    "nasdaq/2026": {
+      "last_valid_checked_at": "2026-10-18T23:00:00Z",
+      "validity": "valid",
+      "included": true,
+      "unpublished": false
+    },
+    "nxt/2026": {
+      "last_valid_checked_at": "2026-10-18T23:00:00Z",
+      "validity": "valid",
+      "included": true,
+      "unpublished": false
+    },
+    "nyse/2026": {
+      "last_valid_checked_at": "2026-10-18T23:00:00Z",
+      "validity": "valid",
+      "included": true,
+      "unpublished": false
+    }
+  }
+}

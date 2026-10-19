@@ -40,6 +40,9 @@ func marketCalendarQuery(d *Deps) fiber.Handler {
 		if exists {
 			payload["state"], payload["basis"], payload["proof"] = entry.State, entry.Basis, entry.Proof
 			payload["reason"] = "calendar_evidence"
+			if mcalTagged(entry) {
+				payload["official_schedule"] = mcalHealth(entry, time.Now())
+			}
 			if officialTagged(entry) {
 				payload["official_schedule"] = wtsOfficialHealth(entry, time.Now())
 			}
