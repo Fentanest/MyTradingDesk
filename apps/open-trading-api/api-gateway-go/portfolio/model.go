@@ -99,6 +99,7 @@ type CashBalance struct {
 }
 
 type Holding struct {
+	ClassificationReason        string    `json:"classification_reason,omitempty"`
 	BrokerPurchaseAmount        *string   `json:"broker_purchase_amount,omitempty"`
 	Market                      string    `json:"market"`
 	Symbol                      string    `json:"symbol"`

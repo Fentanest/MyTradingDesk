@@ -25,6 +25,7 @@ import (
 	"math"
 	"math/big"
 	"net/http"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -149,7 +150,6 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 		account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
 		domesticRowsValid = domesticRowsValid && portfolioHoldingRowsValid(page.doc, "output1", "hldg_qty")
 	}
-	enrichPortfolioDomesticHoldings(deps.DataRoot, account.Holdings)
 	if domesticEnd != "final" {
 		account.Warnings = append(account.Warnings, "KRW holdings continuation "+domesticEnd)
 	}
@@ -231,6 +231,7 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			}
 		}
 	}
+	enrichPortfolioHoldings(deps.DataRoot, account.Holdings)
 	return portfoliomodel.SourceAccount{Identity: accountNo + "-" + productCode, Account: account}, nil
 }
 
@@ -254,7 +255,6 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 	holdings, _ := kiwoomNormalizeBalance(domestic)
 	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty"))
 	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
-	enrichPortfolioDomesticHoldings(deps.DataRoot, account.Holdings)
 	_, deposit, depositErr := deps.Kiwoom.Call(ctx, "prod", "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
 	if depositErr != nil {
 		account.ValuationStatus = "partial"
@@ -303,6 +303,7 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 		}
 	}
 	finalizePortfolioNativeCoverage(&account)
+	enrichPortfolioHoldings(deps.DataRoot, account.Holdings)
 	return portfoliomodel.SourceAccount{Identity: accountNo + "-" + productCode, Account: account}, nil
 }
 
@@ -343,7 +344,6 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	holdings, _ := lsNormalizePortfolioBalance(domestic, projected)
 	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty"))
 	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
-	enrichPortfolioDomesticHoldings(deps.DataRoot, account.Holdings)
 	if amount, state := portfolioCashValue(asMap(domestic["t0424OutBlock"]), "sunamt1"); state == portfolioCashActual {
 		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
 	} else {
@@ -377,6 +377,7 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 		}
 	}
 	finalizePortfolioNativeCoverage(&account)
+	enrichPortfolioHoldings(deps.DataRoot, account.Holdings)
 	return portfoliomodel.SourceAccount{Identity: accountNo, Account: account}, nil
 }
 
@@ -416,12 +417,12 @@ func (source gatewayPortfolioSource) fetchToss(ctx context.Context) (portfoliomo
 			account.Warnings = append(account.Warnings, "broker commission schedule invalid")
 		}
 	}
-	enrichPortfolioDomesticHoldings(deps.DataRoot, account.Holdings)
 	buyingPower, cashErr := tossKRWBuyingPower(ctx, deps.Toss, "prod")
 	applyTossPortfolioCashPolicy(&account, "KRW", float64(buyingPower), cashErr)
 	usdBuyingPower, usdCashErr := tossBuyingPower(ctx, deps.Toss, "prod", "USD")
 	applyTossPortfolioCashPolicy(&account, "USD", usdBuyingPower, usdCashErr)
 	finalizePortfolioNativeCoverage(&account)
+	enrichPortfolioHoldings(deps.DataRoot, account.Holdings)
 	return portfoliomodel.SourceAccount{Identity: fmt.Sprintf("%s:%d", identity.AccountNo, identity.AccountSeq), Account: account}, nil
 }
 
@@ -1100,24 +1101,69 @@ func exactDecimalDifference(gross, net, currency string) (string, bool) {
 	return difference.FloatString(2), true
 }
 
-func enrichPortfolioDomesticHoldings(dataRoot string, holdings []portfoliomodel.Holding) {
-	list, err := (&symbolStore{root: dataRoot}).load()
-	if err != nil {
-		return
+// Both masters are core-owned shared snapshots. Search seeds and feed subscription
+// membership are not classification evidence. Enrich only after both markets have
+// been collected, so every broker's overseas holdings reach the same adapter.
+func enrichPortfolioHoldings(dataRoot string, holdings []portfoliomodel.Holding) {
+	var domestic []Symbol
+	raw, krErr := os.ReadFile((&symbolStore{root: dataRoot}).path())
+	if krErr == nil {
+		krErr = json.Unmarshal(raw, &domestic)
 	}
-	byCode := make(map[string]Symbol, len(list))
-	for _, symbol := range list {
-		byCode[normalizeStockCode(symbol.Code)] = symbol
+	kr := make(map[string]Symbol, len(domestic))
+	for _, row := range domestic {
+		code := normalizeStockCode(row.Code)
+		if _, duplicate := kr[code]; duplicate {
+			row = Symbol{} // conflicting/duplicate master identity is not evidence
+		}
+		kr[code] = row
+	}
+	usRows := newUSSymbolStore(dataRoot).load()
+	us := make(map[string]usSymbol, len(usRows))
+	for _, row := range usRows {
+		code := row.Symbol
+		if _, duplicate := us[code]; duplicate {
+			row = usSymbol{}
+		}
+		us[code] = row
 	}
 	for index := range holdings {
-		if holdings[index].Market != "kr" {
-			continue
+		h := &holdings[index]
+		h.ListingBoard, h.InstrumentType = "", ""
+		h.ClassificationReason = "instrument_master_unavailable"
+		switch h.Market {
+		case "kr":
+			if krErr != nil || len(domestic) == 0 {
+				continue
+			}
+			row, found := kr[normalizeStockCode(h.Symbol)]
+			if !found {
+				h.ClassificationReason = "instrument_master_missing"
+				continue
+			}
+			h.ListingBoard, h.InstrumentType = normalizePortfolioCatalogSymbol(row)
+		case "us":
+			if len(usRows) == 0 {
+				continue
+			}
+			row, found := us[strings.ToUpper(strings.TrimSpace(h.Symbol))]
+			if !found {
+				h.ClassificationReason = "instrument_master_missing"
+				continue
+			}
+			// KIS US master security_type: 2=stock, 3=ETP. Other values
+			// (including an absent field) stay unknown, never default to stock.
+			switch row.SecurityType {
+			case "2":
+				h.InstrumentType = "stock"
+			case "3":
+				h.InstrumentType = "ETF"
+			}
 		}
-		symbol, ok := byCode[normalizeStockCode(holdings[index].Symbol)]
-		if !ok {
-			continue
+		h.ClassificationReason = "instrument_master_ambiguous"
+		if h.InstrumentType != "" {
+			h.ClassificationReason = ""
 		}
-		holdings[index].ListingBoard, holdings[index].InstrumentType = normalizePortfolioCatalogSymbol(symbol)
 	}
 }
 
@@ -1131,7 +1177,10 @@ func normalizePortfolioCatalogSymbol(symbol Symbol) (string, string) {
 		return board, "ETF"
 	case symbol.ETFGubun == "2" && symbol.SecurityGroup == "15":
 		return board, "ETN"
-	case symbol.ETFGubun == "0" && symbol.SecurityGroup == "01":
+	// The current KIS master keeps ST with a blank ETP field for stocks;
+	// older LS-compatible snapshots encode the same class as 01/0.
+	case symbol.ETFGubun == "0" && symbol.SecurityGroup == "01",
+		symbol.SecurityGroup == "ST" && (symbol.ETFGubun == " " || symbol.ETFGubun == "0"):
 		return board, "stock"
 	default:
 		return board, ""

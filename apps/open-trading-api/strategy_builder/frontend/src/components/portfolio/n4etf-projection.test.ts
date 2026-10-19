@@ -46,6 +46,9 @@ test("COST-FIX fund and unpublished commission reasons are explicit", () => {
 // All currently emitted holding-level reasons must stay useful without raw codes.
 test("projection reasons are Korean, including KIS profile guidance and unknown codes", () => {
   const reasons: Record<string, string> = {
+    instrument_master_missing: "종목 마스터에 없음",
+    instrument_master_unavailable: "종목 마스터 조회 불가",
+    instrument_master_ambiguous: "종목 마스터 분류 불명확",
     price_missing: "현재가 정보 없음",
     price_time_unknown: "가격 기준시각 확인 필요",
     quote_future: "가격 기준시각이 미래로 표시되어 확인 필요",

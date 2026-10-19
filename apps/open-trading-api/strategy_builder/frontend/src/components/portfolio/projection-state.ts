@@ -42,6 +42,9 @@ export function projectionCostReason(reason?: string): string {
     case "component_unavailable": return "비용 미확정 · 공식 요율 또는 적용 근거 미확인";
     case "incomplete_venue_pair": return "거래소별 수수료 근거 미확인";
     case "fx_unavailable": return "환전 비용 미확정 · 적용 요율 미확인";
+    case "instrument_master_missing": return "종목 마스터에 없음";
+    case "instrument_master_unavailable": return "종목 마스터 조회 불가";
+    case "instrument_master_ambiguous": return "종목 마스터 분류 불명확";
     case "instrument_unclassified":
     case "classification_unavailable": return "종목 분류 확인 필요";
     case "time_budget_exhausted": return "계산 시간 초과로 미확정";
