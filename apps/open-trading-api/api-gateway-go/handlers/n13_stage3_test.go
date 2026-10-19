@@ -166,7 +166,9 @@ func TestN13U1AllPerformanceRequiresFrozenExpectedComposition(t *testing.T) {
 	missing[1].Expected = append(missing[1].Expected, p.Registration{Broker: "toss"})
 	missing[1].ConfigurationGeneration = ""
 	result = projectPublicPortfolioPerformance(histories, missing)
-	if result.Status != "unavailable" || result.PeriodReturnsPct.OneDay != nil {
+	// The unknown registration slot is excluded, but the changed frozen generation
+	// still starts a new segment. Existing verified contributors remain visible.
+	if result.Status != "insufficient_data" || result.PeriodReturnsPct.OneDay != nil || len(result.Curve) != 1 {
 		t.Fatal(result)
 	}
 	changed := append([]p.CaptureDayState(nil), days...)

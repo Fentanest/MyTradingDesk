@@ -46,6 +46,8 @@ export function publicPerformanceLabel(busy: boolean, failed: boolean, status?: 
  if (busy) return "불러오는 중";
  if (failed) return "수익률 조회 실패";
  if (status === "available") return "수익률 집계 완료";
- if (status === "available_unadjusted") return "수익률 집계 · 입출금 반영 전";
+ if (status === "available_unadjusted") return "수익률 집계 · 미조정(입출금 미반영)";
+ if (status === "unavailable") return "최근 기준일 기록 확인 필요";
+ if (status === "insufficient_data") return "구간 부족";
  return "수익률 집계 준비 중";
 }

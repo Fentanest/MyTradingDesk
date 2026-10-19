@@ -24,9 +24,11 @@ type Registration struct {
 }
 type CaptureAccountState struct {
 	Registration
-	State           string `json:"state"`
-	Reason          string `json:"reason"`
-	InputGeneration string `json:"input_generation"`
+	// Read-time proof only; never trusted from a persisted completion marker.
+	PerformanceSnapshot *Snapshot `json:"-"`
+	State               string    `json:"state"`
+	Reason              string    `json:"reason"`
+	InputGeneration     string    `json:"input_generation"`
 }
 type CaptureDayState struct {
 	Diagnostics             []SourceDiagnostic    `json:"diagnostics,omitempty"`
@@ -407,33 +409,68 @@ func (s *Store) VerifyDay(day CaptureDayState) bool {
 		return false
 	}
 	for _, a := range day.Accounts {
-		if a.State != "complete" {
+		if s.verifyPerformanceAccount(day.LogicalDate, a) == nil {
 			return false
-		}
-		intent, e := readCapture(s.capturePath(a.Broker, a.AccountRef, day.LogicalDate))
-		if e != nil || intent.InputGeneration != a.InputGeneration {
-			return false
-		}
-		for _, row := range intent.Snapshots {
-			if row.Broker != a.Broker || row.AccountRef != a.AccountRef || row.LogicalDate != day.LogicalDate {
-				return false
-			}
-			saved, e := readSnapshot(s.path(row.Broker, row.AccountRef, row.Scope, row.LogicalDate))
-			if e != nil || !reflect.DeepEqual(saved, row) {
-				return false
-			}
 		}
 	}
 	return true
 }
+
+func (s *Store) verifyPerformanceAccount(date string, a CaptureAccountState) *Snapshot {
+	if a.State != "complete" || a.AccountRef == "" {
+		return nil
+	}
+	intent, e := readCapture(s.capturePath(a.Broker, a.AccountRef, date))
+	if e != nil || intent.InputGeneration != a.InputGeneration {
+		return nil
+	}
+	var global *Snapshot
+	for _, row := range intent.Snapshots {
+		if row.Broker != a.Broker || row.AccountRef != a.AccountRef || row.LogicalDate != date {
+			return nil
+		}
+		saved, e := readSnapshot(s.path(row.Broker, row.AccountRef, row.Scope, row.LogicalDate))
+		if e != nil || !reflect.DeepEqual(saved, row) {
+			return nil
+		}
+		if row.Scope == "global" {
+			copy := row
+			global = &copy
+		}
+	}
+	return global
+}
+
 func (s *Store) PerformanceDays() ([]CaptureDayState, error) {
 	days, e := s.CaptureDays()
 	if e != nil {
 		return nil, e
 	}
 	for i := range days {
-		if !s.VerifyDay(days[i]) {
-			days[i].Status = "coverage_unverified"
+		day := &days[i]
+		if day.Status == "market_closed" {
+			if !ConfirmedClosedDay(*day) {
+				day.Status = "coverage_unverified"
+			}
+			continue
+		}
+		verified := 0
+		for j := range day.Accounts {
+			a := &day.Accounts[j]
+			a.PerformanceSnapshot = s.verifyPerformanceAccount(day.LogicalDate, *a)
+			if a.PerformanceSnapshot != nil {
+				verified++
+			} else if a.State == "complete" {
+				a.State = "coverage_unverified"
+				a.Reason = "coverage_unverified"
+			}
+		}
+		day.Status = "coverage_unverified"
+		if verified > 0 {
+			day.Status = "partial"
+			if verified == len(day.Expected) {
+				day.Status = "complete"
+			}
 		}
 	}
 	return days, nil

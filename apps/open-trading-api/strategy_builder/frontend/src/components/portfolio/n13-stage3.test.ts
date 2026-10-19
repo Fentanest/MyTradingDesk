@@ -26,6 +26,6 @@ test("UI-072 record verification reason survives independently of completed acco
 
 test("UI-073 public return badge distinguishes failed requests from pending aggregation", () => {
  assert.equal(publicPerformanceLabel(false, true), "수익률 조회 실패");
- assert.equal(publicPerformanceLabel(false, false, "insufficient_data"), "수익률 집계 준비 중");
+ assert.equal(publicPerformanceLabel(false, false, "insufficient_data"), "구간 부족");
  assert.equal(publicPerformanceLabel(false, false, "available"), "수익률 집계 완료");
 });

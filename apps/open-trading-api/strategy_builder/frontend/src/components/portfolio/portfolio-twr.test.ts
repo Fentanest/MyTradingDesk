@@ -7,7 +7,7 @@ import ts from "typescript";
 import type { PortfolioPageData, PortfolioTWRPoint } from "@/lib/api/portfolio";
 import { decodePortfolioPage } from "@/lib/api/portfolio-contract";
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
-import { performanceRecordLabel, portfolioStateLabel } from "./native-display";
+import { performanceRecordLabel, portfolioStateLabel, publicPerformanceLabel } from "./native-display";
 
 // Execute actual Panel functions/effect/JSX with synthetic responses, following
 // p8-f1-status.test.tsx. No browser, network or additional React renderer.
@@ -121,4 +121,32 @@ test("PORTFOLIO-T1 snapshot closure date and single overview title survive SSR",
   assert.equal((html.match(/<h1/g) ?? []).length, 1);
   assert.equal(performanceRecordLabel("both_markets_closed", "2026-10-18"), "수익률 기준일 10/18(휴장) 기록");
   assert.equal(performanceRecordLabel("market_closed"), "수익률 기준일 미확인(휴장) 기록");
+});
+
+test("TWR-T4 page curve and frozen contributors stay together, with short periods and unadjusted warning", () => {
+  const data = fixture();
+  data.aggregate_performance = {
+    performance: { schema_version: 2, as_of_date: "2026-10-19", status: "available_unadjusted", curve: [{ date: "2026-10-18", cumulative_return_pct: 0 }, { date: "2026-10-19", cumulative_return_pct: 10 }], period_returns_pct: { one_day: 10, one_month: null, ytd: null, all: 10 } },
+    included_accounts: [{ broker: "kis", account_ref: "safe_fixture" }], expected_accounts: 4,
+  };
+  assert.deepEqual(decodePortfolioPage(structuredClone(data)).aggregate_performance, data.aggregate_performance);
+  const malformed = structuredClone(data);
+  (malformed.aggregate_performance!.performance as unknown as Record<string, unknown>).nav_krw = 100;
+  assert.throws(() => decodePortfolioPage(malformed));
+  const declarations = ["aggregate", "displayedPerformance", "performanceBusy", "performanceFailed"].map(name => `const ${find(node => ts.isVariableDeclaration(node) && node.name.getText(source) === name).getText(source)};`).join("\n");
+  const functions = ["relativePercentage", "PublicReturnChart"].map(name => find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(source)).join("\n");
+  const section = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "section" && node.openingElement.attributes.getText(source).includes('aria-label="공개 상대성과"'));
+  const html = renderToStaticMarkup(execute<React.ReactElement>(`${functions}\n${declarations}\nreturn ${section.getText(source)};`, {
+    data, publicPerformance: { ...data.aggregate_performance.performance, curve: [{ date: "1999-01-01", cumulative_return_pct: 999 }] }, publicBusy: true, publicFailed: true,
+    labelsRef: { current: new Map([["safe_fixture", "한투 · 계좌 1"]]) }, publicPerformanceLabel,
+  }));
+  assert.match(html, /한투 · 계좌 1 \(1\/4\)/);
+  assert.match(html, /구간 시작일: 2026-10-18/);
+  assert.match(html, /2026-10-19 동결 등록 계좌/);
+  assert.match(html, /1개월 <strong>구간 부족/);
+  assert.match(html, /연초 이후 <strong>구간 부족/);
+  assert.match(html, /미조정\(입출금 미반영\)/);
+  assert.match(html, /미조정 성과는 입출금으로 왜곡될 수 있습니다/);
+  assert.match(html, /portfolio-public-return-chart/);
+  assert.doesNotMatch(html, /1999-01-01|safe_fixture|수익률 조회 실패|불러오는 중/);
 });

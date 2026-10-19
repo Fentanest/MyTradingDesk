@@ -42,8 +42,8 @@ import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity } from "./p
 import { subscribePricingRevision } from "./pricing-revision-sync";
 import { portfolioHoldingColorClasses, projectionEstimateLabel, projectionKey } from "./projection-state";
 
-function relativePercentage(value: number | null | undefined): string {
-  return value == null || !Number.isFinite(value) ? "—" : `${value.toFixed(2)}%`;
+function relativePercentage(value: number | null | undefined, status?: string): string {
+  return value == null || !Number.isFinite(value) ? (status === "available" || status === "available_unadjusted" || status === "insufficient_data" ? "구간 부족" : "—") : `${value.toFixed(2)}%`;
 }
 
 function twrChartPoints(points: readonly PortfolioTWRPoint[]) {
@@ -112,7 +112,7 @@ function PublicReturnChart({ data }: { data: PortfolioPublicPerformance | null }
     (point) => Number.isFinite(point.cumulative_return_pct) && Boolean(point.date),
   );
   if (chart.length < 2) {
-    return <div className="ds-muted" data-testid="portfolio-public-return-empty" style={{ padding: "42px 8px", textAlign: "center" }}>상대성과 곡선은 스냅샷 2일치부터 표시됩니다.</div>;
+    return <div className="ds-muted" data-testid="portfolio-public-return-empty" style={{ padding: "42px 8px", textAlign: "center" }}>같은 포함 계좌의 연속 스냅샷 2일치부터 표시됩니다.</div>;
   }
   const width = 760;
   const height = 220;
@@ -128,7 +128,7 @@ function PublicReturnChart({ data }: { data: PortfolioPublicPerformance | null }
   const latest = chart.at(-1)!;
   return (
     <div>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`전체 포트폴리오 누적 상대성과, 최신 ${latest.cumulative_return_pct.toFixed(2)}퍼센트`} data-testid="portfolio-public-return-chart" style={{ width: "100%", minHeight: 180 }}>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`조회된 계좌의 최신 연속 구간 상대성과, 최신 ${latest.cumulative_return_pct.toFixed(2)}퍼센트`} data-testid="portfolio-public-return-chart" style={{ width: "100%", minHeight: 180 }}>
         <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="var(--ds-line)" />
         <path d={path} fill="none" stroke="var(--ds-primary)" strokeWidth="3" vectorEffect="non-scaling-stroke" />
       </svg>
@@ -330,6 +330,10 @@ export function PortfolioPanel() {
     for(const a of data?.twr??[]){if(!accounts.some(v=>v.account_ref===a.account_ref))accounts.push({...a,broker_label:a.broker.toUpperCase(),nav_krw:null,status:"history_only",holding_count:0,return_adjustment:"unavailable"});}
     labelsRef.current=stableAccountLabels(accounts,labelsRef.current);return accounts;
   },[data]);
+  const aggregate = data?.aggregate_performance;
+  const displayedPerformance = aggregate?.performance ?? publicPerformance;
+  const performanceBusy = !aggregate && publicBusy;
+  const performanceFailed = !aggregate && publicFailed;
   const activeTWR = data?.twr.find((item) => item.account_ref === selectedAccount);
   const twrValuation = data?.valuations.find((item) => item.account_ref === selectedAccount);
 
@@ -358,15 +362,21 @@ export function PortfolioPanel() {
 
         <section className="ds-card" aria-label="공개 상대성과" style={{ marginTop: 14, padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div><h2 style={{ margin: 0 }}>전체 포트폴리오 상대성과</h2></div>
-            <span className={`ds-badge ${publicFailed ? "ds-negative" : "ds-badge--muted"}`} data-testid="portfolio-public-return-status">{publicPerformanceLabel(publicBusy, publicFailed, publicPerformance?.status)}</span>
+            <div><h2 style={{ margin: 0 }}>포트폴리오 상대성과 · 조회된 계좌만</h2></div>
+            <span className={`ds-badge ${performanceFailed ? "ds-negative" : "ds-badge--muted"}`} data-testid="portfolio-public-return-status">{publicPerformanceLabel(performanceBusy, performanceFailed, displayedPerformance?.status)}</span>
           </div>
-          {publicFailed ? <p role="alert">수익률 조회 실패 · 새로고침 필요</p> : <PublicReturnChart data={publicPerformance} />}
+          <p className="ds-caption" data-testid="portfolio-performance-composition">
+            포함 계좌: {aggregate ? `${aggregate.included_accounts.map(a => labelsRef.current.get(a.account_ref) || a.broker.toUpperCase()).join(", ") || "없음"} (${aggregate.included_accounts.length}/${aggregate.expected_accounts})` : "확인 중"}
+            {" · "}구간 시작일: {displayedPerformance?.curve[0]?.date || "—"}
+            {aggregate?.performance.as_of_date ? ` · 분모: ${aggregate.performance.as_of_date} 동결 등록 계좌` : ""}
+          </p>
+          <p className="ds-caption">계좌 구성 변경·기록 누락 이후의 최신 연속 구간만 표시합니다. 미조정 성과는 입출금으로 왜곡될 수 있습니다.</p>
+          {performanceFailed ? <p role="alert">수익률 조회 실패 · 새로고침 필요</p> : <PublicReturnChart data={displayedPerformance} />}
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginTop: 10 }}>
-            <span>1일 <strong>{relativePercentage(publicPerformance?.period_returns_pct.one_day)}</strong></span>
-            <span>1개월 <strong>{relativePercentage(publicPerformance?.period_returns_pct.one_month)}</strong></span>
-            <span>연초 이후 <strong>{relativePercentage(publicPerformance?.period_returns_pct.ytd)}</strong></span>
-            <span>전체 <strong>{relativePercentage(publicPerformance?.period_returns_pct.all)}</strong></span>
+            <span>1일 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.one_day, displayedPerformance?.status)}</strong></span>
+            <span>1개월 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.one_month, displayedPerformance?.status)}</strong></span>
+            <span>연초 이후 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.ytd, displayedPerformance?.status)}</strong></span>
+            <span>구간 전체 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.all, displayedPerformance?.status)}</strong></span>
           </div>
         </section>
 
