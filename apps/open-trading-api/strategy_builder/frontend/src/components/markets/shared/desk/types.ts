@@ -627,11 +627,11 @@ export type DeskAccount = {
   cashState?: "actual" | "unavailable";
   cashReason?: string;
   totalEvalStatus?: "complete" | "partial";
-  buyAmount: number;
+  buyAmount: number | null;
   evalAmount: number;
   totalEval: number;
   unrealized: number;
-  unrealizedRate: number;
+  unrealizedRate: number | null;
   realized: number;
   /** Source metadata for the LS legacy realized field (KRW-converted valuation P/L). */
   realizedCurrency?: string;

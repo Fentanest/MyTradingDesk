@@ -1238,6 +1238,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       productCode: infoRes?.data?.prod_code,
       // 해외 잔고 API 는 외화 예수금을 싣지 않는다 — 0 표기(지어내지 않음).
       cash: 0,
+      // 토스의 미조회 null을 합계 매입금액·손익률 표시까지 보존한다.
       buyAmount: summary.totalBuyAmount,
       evalAmount: totalEval,
       totalEval,
