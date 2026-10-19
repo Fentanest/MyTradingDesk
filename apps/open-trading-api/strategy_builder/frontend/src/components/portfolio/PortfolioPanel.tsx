@@ -35,6 +35,7 @@ import {
 import { loadAfterCostPreference, saveAfterCostPreference } from "@/lib/portfolio-preferences";
 import { decimalDirection, decimalMoney, decimalPercent, decimalText, stableAccountLabels, portfolioStateLabel, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
 import { NativeCashValue } from "./NativeCashValue";
+import { PortfolioTossWeb } from "./TossWebAssets";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
 import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contract";
 import styles from "./portfolio.module.css";
@@ -402,6 +403,8 @@ export function PortfolioPanel() {
           projectedValuations={acceptedBatch?.account_valuations}
           accountLabels={labelsRef.current}
         />
+
+        <PortfolioTossWeb valuations={data?.valuations ?? []} />
 
         {(data?.broker_errors.length ?? 0) > 0 ? (
           <section className="ds-card" role="alert" style={{ marginTop: 14, padding: 14 }}>

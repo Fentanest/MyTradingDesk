@@ -11,13 +11,15 @@
 | `GET /api/portfolio/snapshots` | 없음 | 영속 Overview cache를 즉시 반환하고 `fast_balance`를 백그라운드 시작/합류 |
 | `GET /api/portfolio/overview` | 없음 | 같은 `fast_balance` singleflight에 합류한 뒤 최신 cache 반환 |
 | `GET /api/portfolio/performance` | 없음 | 최신 Overview cache와 저장 snapshot으로 페이지 DTO 생성 |
+| `GET /api/portfolio/toss-web` | 없음 | 토스 웹 채권 평가 합계·이번 달 전 시장 실현손익 합계·상태·기준시각·만료 상태만 반환 |
+| `GET /api/portfolio/toss-web/details` | operator bearer (`RequireOperator`) | 같은 요약과 채권 종목 행·판매 건별 목록·세션 만료시각 반환(조회 전용, challenge 없음) |
 | `GET /api/portfolio/public-performance` | 없음 | 저장 snapshot만 읽어 날짜·전체 상대수익률 전용 기존 DTO 반환 |
 | `GET /api/portfolio/pricing/settings` | 없음 | 비용 기본 계약·계좌별 현재 적용 값·opaque account 목록 반환 |
 | `POST /api/portfolio/projection` | 없음 | 마지막 성공 Overview와 요청 SSE 가격만으로 가정 청산 비용/수익률 계산 |
 | `POST /api/portfolio/snapshots/capture` | operator bearer + one-shot challenge | `daily_full`과 종가/환율 finality를 확인해 수동 snapshot 저장 |
 | `PATCH/DELETE /api/portfolio/pricing/settings/...` | operator bearer + one-shot challenge | 숫자 leaf sparse patch·행/전체 복원·계좌 요율 profile 저장 |
 
-네 GET은 모두 `200`과 `Cache-Control: no-store`를 사용한다. cache가 없거나 broker
+공개 GET은 모두 `200`과 `Cache-Control: no-store`를 사용한다. cache가 없거나 broker
 갱신이 실패해도 공개 오류 좌표만 가진 빈/stale DTO로 응답한다. `POST capture`는
 token 부재·불일치 시 `401`이고 operation class/scope는
 `portfolio_snapshot_capture`/`portfolio-global`이다. 설정 쓰기는
@@ -29,14 +31,30 @@ token-cache identity로 사용하지 않는다.
 
 ```text
 schema_version, as_of, next_refresh_at, stale,
-holdings, valuations, twr, period_returns_pct, broker_errors
+holdings, valuations, twr, period_returns_pct, broker_errors,
+holding_generation, valuation_generation, native_currency_totals, performance_state
+(선택: aggregate_performance)
 ```
 
 `holdings`는 broker/label/opaque `account_ref`, 종목, 수량, 가격, 평가액, 손익,
 가격수익률만 가진다. `valuations`는 KRW NAV와 상태/종목 수/조정 상태만 가진다.
-`twr`는 날짜와 비율만 가진다. 현금, transaction, cash flow, 실계좌번호, profile,
-broker 원문 오류는 필드 자체가 없다. `public-performance`의 기존 exact-key
+`twr`는 날짜와 비율만 가진다. transaction, cash flow, 실계좌번호, profile, broker 원문 오류는 필드 자체가 없다.
+기존 v3의 `native_currency_totals`에는 통화별 평가액·현금의 금액/상태/기준시각이
+있다. 이 기존 범위는 이번 토스 웹 보강으로 확대하지 않는다. `public-performance`의 기존 exact-key
 `schema_version/as_of_date/status/curve/period_returns_pct`도 바꾸지 않는다.
+
+토스 웹 공개 DTO는 `source/status/expiring/bonds/realized`만 가진다. 각 항목은
+`status/as_of/data`이며 채권 data는 `evaluatedAmount`, 실현손익 data는 `month/total`만
+가진다. 건별 `items`, 종목·수량·수수료·세금, 정확한 세션 만료시각은 이 공개 DTO에 없다.
+상세 경로는 bearer 부재·불일치 시 `401`이며, 화면은 인증 전 요약과
+「상세는 운영자 인증 필요」를 표시한다. 인증 토큰은 브라우저 메모리에만 둔다.
+원화는 필수, 달러는 행별 null 가능이다. 어느 행이든 달러가 없으면 달러 합계도
+null(「미조회」)이며 0으로 채우지 않는다. 모든 표시 기준시각은 KST다.
+
+총자산(현금·채권 포함)은 기존 공식 통화별 평가액+공식 현금+검증된 채권 평가액이다.
+공식 총평가는 웹 조회와 무관하게 유지하고, 채권 자료가 있을 때만 합산값을 별도 표시한다.
+현금이 미조회면 공식 부분 평가액은 보존하고 합산 총자산은 미조회로 남긴다.
+웹 실패 시 마지막 값과 기준시각을 함께 보이며 NAV/TWR·주문 소비자에는 넣지 않는다.
 
 web-gateway의 LAN 주소로 접속한 브라우저에도 같은 무토큰 읽기 계약이 적용된다.
 Gateway CORS는 credential 없이 `Allow-Origin: *`이며 bearer를 요구하지 않는다.
@@ -95,9 +113,9 @@ Toss의 `X-RateLimit-Limit/Remaining/Reset`을 관측하며 `429`에서는
 `Retry-After`를 최우선으로 적용한다. GET만 제한 재시도하고 mutation은 재시도하지
 않는다. LS `charge=0`의 gross `appamt`와 `sunamt1`만 NAV/TWR에 쓰고 `charge=1`은
 종목·수량·가격이 일치한 broker projection 전용이다. projection 호출 실패는 gross
-NAV를 실패시키지 않는다. 토스 `cashBuyingPower`는 주문 직전 매수가능금액이라
-현금에 쓰지 않는다. 별도 cash/liability 계약이 없어 계좌는 partial로 보존된다.
-잔고 차이·체결 내역으로 현금을 역산하지 않는다.
+NAV를 실패시키지 않는다. 토스 현금은 기존 OPS-5 정책에 따라 공식 `cashBuyingPower`의 KRW·USD 값을 사용한다.
+주문가능 현금이므로 출금가능액·결제된 예수금과 다를 수 있다. 조회 실패 시 partial이며
+잔고 차이·체결 내역으로 현금을 역산하지 않는다. 토스 웹 보강은 이 정책을 바꾸지 않는다.
 
 ## 비용 계약·설정·projection
 

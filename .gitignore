@@ -111,3 +111,7 @@ apps/context-service/data/context-service/
 # 운영 설정 실측 중 만든 타임스탬프 백업(.env.bak-HHMMSS). 자격증명이 들어 있다.
 .env.bak-*
 .env.bak
+
+# Disposable operator QR login (never commit browser material)
+.toss-web-login/
+.venv-toss-web/

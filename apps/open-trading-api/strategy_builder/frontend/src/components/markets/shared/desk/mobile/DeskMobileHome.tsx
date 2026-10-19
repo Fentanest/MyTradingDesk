@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useTossWeb } from "@/components/portfolio/TossWebAssets";
+import { webMoney, webRealized, webStateLabel, webTotal, webTimestamp } from "@/lib/api/toss-web";
 import { Globe2, Settings } from "@/generated/frontend-shared/ui/icons";
 import type { LsRealtimeVI } from "@/lib/api/market";
 import { DeskWatchlistSidebar, deskDirClass } from "../DeskPanels";
@@ -32,7 +34,12 @@ export function DeskMobileHome({
           ? "미장 휴장"
           : "현재 세션 미확인"
     : controller.activeSession?.label ?? "세션 확인 중";
-  const account = merged.account;
+  const official = merged.account;
+  const isToss = ["토스증권", "토스", "toss"].includes(official?.broker ?? "");
+  const web = useTossWeb(isToss, official?.id + (official?.accountNo ?? ""));
+  const account = isToss && official ? { ...official, ...webRealized(web, P.id === "us" ? "usd" : "krw") } : official;
+  const total = account?.totalEval;
+  const withBonds = P.id === "us" ? webTotal(account?.totalEvalStatus === "complete" ? total : null, web?.bonds.data?.evaluatedAmount.usd) : null;
 
   return (
     <main className="ds-desk-mobile-home" data-testid="desk-mobile-home">
@@ -63,14 +70,17 @@ export function DeskMobileHome({
       <button type="button" className="ds-mobile-account-strip" onClick={onOpenAccount}>
         {account ? (
           <>
-            <span title={account.totalEvalStatus === "partial" ? "현금 조회가 완료되지 않은 부분값입니다." : undefined}><small>총 평가{account.totalEvalStatus === "partial" ? " · 일부 미조회" : ""}</small><strong>{P.price(Math.round(account.totalEval))}</strong></span>
+            <span title={account.totalEvalStatus === "partial" ? "현금 조회가 완료되지 않은 부분값입니다." : undefined}><small>총 평가{account.totalEvalStatus === "partial" ? " · 일부 미조회" : ""}</small><strong>{total == null ? "미조회" : P.price(total)}</strong></span>
             <span><small>평가손익</small><strong className={deskDirClass(account.unrealized)}>{account.unrealized > 0 ? "+" : ""}{P.price(Math.round(account.unrealized))} · {account.unrealizedRate === null ? "미조회" : `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`}</strong></span>
-            <span><small>실현손익</small><strong className={deskDirClass(account.realized)}>{account.realized > 0 ? "+" : ""}{P.price(Math.round(account.realized))}</strong></span>
+            {isToss && web?.bonds.data && <span><small>{P.id === "us" ? "USD 총자산(현금·채권 포함)" : "채권 평가 합계"}{web.bonds.status !== "ok" ? " · 마지막 채권 값" : ""}</small><strong>{webMoney(P.id === "us" ? withBonds : web.bonds.data.evaluatedAmount.usd, "usd")}</strong></span>}
+            <span><small>{account.realizedLabel ?? "실현손익"}</small><strong className={account.realized === null ? undefined : deskDirClass(account.realized)}>{account.realized === null ? "미조회" : `${account.realized > 0 ? "+" : ""}${P.price(account.realized)}`}</strong></span>
           </>
         ) : (
           <span className="ds-data-sm">{controller.slot("account").reason ?? "계좌 요약 동기화 중"}</span>
         )}
       </button>
+
+      {isToss && <p className="ds-caption">토스 웹 · {webStateLabel(web?.status ?? "web_session_missing")} · {web?.realized.as_of ? `실현손익 기준 ${webTimestamp(web.realized.as_of)}` : "실현손익 미조회"}{web && web.realized.status !== "ok" && web.realized.data ? " · 마지막 값" : ""}{web && web.bonds.status !== "ok" && web.bonds.data ? ` · 마지막 채권 값 ${webTimestamp(web.bonds.as_of)}` : ""} · 채권 기준 {webTimestamp(web?.bonds.as_of ?? "")} · 상세는 계좌 요약을 누르세요</p>}
 
       <div className="ds-desk-mobile-watchlist">
         <DeskWatchlistSidebar

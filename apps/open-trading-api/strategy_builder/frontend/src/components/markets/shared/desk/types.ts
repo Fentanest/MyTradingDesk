@@ -636,7 +636,10 @@ export type DeskAccount = {
   totalEval: number;
   unrealized: number;
   unrealizedRate: number | null;
-  realized: number;
+  realized: number | null;
+  realizedStatus?: string;
+  realizedSource?: string;
+  realizedAsOf?: string;
   /** Source metadata for the LS legacy realized field (KRW-converted valuation P/L). */
   realizedCurrency?: string;
   realizedLabel?: string;

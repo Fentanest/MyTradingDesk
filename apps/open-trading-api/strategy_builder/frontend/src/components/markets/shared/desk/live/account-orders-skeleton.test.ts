@@ -227,3 +227,20 @@ test("holdings mapping preserves zero/negative total weights and input rows", ()
     assert.deepEqual(rows, before);
   }
 });
+
+
+test("us: Toss includes verified cash and keeps stock total when cash is unavailable", async () => {
+ const h = harness("us");
+ h.responses.getAccountInfo = { data: { provider: "toss", provider_display: "토스증권" } };
+ h.responses[h.account] = { ...accountFixture("us", 0), cashAmount: 250.5, totalEvaluation: 550.5, totalEvaluationStatus: "complete" };
+ let result = await h.fetchAccount(h.ctx);
+ assert.equal(result.overlay.account?.cash, 250.5);
+ assert.equal(result.overlay.account?.evalAmount, 300);
+ assert.equal(result.overlay.account?.totalEval, 550.5);
+ assert.equal(result.overlay.account?.totalEvalStatus, "complete");
+ h.responses[h.account] = { ...accountFixture("us", 0), cashAmount: null, totalEvaluation: 300, totalEvaluationStatus: "partial" };
+ result = await h.fetchAccount(h.ctx);
+ assert.equal(result.overlay.account?.cash, null);
+ assert.equal(result.overlay.account?.totalEval, 300);
+ assert.equal(result.overlay.account?.totalEvalStatus, "partial");
+});

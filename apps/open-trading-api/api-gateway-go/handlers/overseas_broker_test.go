@@ -61,6 +61,15 @@ func TestOverseasTossBalanceUsesMarketValuePurchaseAmount(t *testing.T) {
 					_, _ = w.Write([]byte(`{"access_token":"test-only","expires_in":3600}`))
 				case "/api/v1/accounts":
 					_, _ = w.Write([]byte(`{"result":[{"accountNo":"fixture-account","accountSeq":1,"accountType":"BROKERAGE"}]}`))
+				case "/api/v1/buying-power":
+					if r.Method != "GET" || r.URL.Query().Get("currency") != "USD" {
+						t.Error("wrong cash request")
+					}
+					if tc.invalid {
+						_, _ = w.Write([]byte(`{"result":{"currency":"USD","cashBuyingPower":null}}`))
+					} else {
+						_, _ = w.Write([]byte(`{"result":{"currency":"USD","cashBuyingPower":"250.50"}}`))
+					}
 				case "/api/v1/holdings":
 					if r.Method != http.MethodGet {
 						t.Errorf("holdings method = %s, want GET", r.Method)
@@ -90,6 +99,14 @@ func TestOverseasTossBalanceUsesMarketValuePurchaseAmount(t *testing.T) {
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("status=%d, want 200", resp.StatusCode)
 			}
+			summary := asMap(result["output2"])
+			if tc.invalid {
+				if summary["valuation_status"] != "partial" || summary["cash_amount"] != nil || summary["total_eval"] != summary["tot_evlu_amt"] {
+					t.Fatal("missing cash fabricated")
+				}
+			} else if summary["cash_amount"] != 250.5 || summary["valuation_status"] != "complete" || summary["total_eval"] != summary["tot_evlu_amt"].(float64)+250.5 {
+				t.Fatal("cash not included")
+			}
 			var wantBuy, wantRate any
 			if !tc.missing && !tc.invalid {
 				wantBuy, wantRate = float64(1500), 200.0/1500*100
@@ -98,7 +115,7 @@ func TestOverseasTossBalanceUsesMarketValuePurchaseAmount(t *testing.T) {
 			if tc.missing && !tc.partial {
 				wantPnl = 0
 			}
-			summary := asMap(result["output2"])
+
 			for key, want := range map[string]any{
 				"frcr_buy_amt_smtl2": wantBuy, "tot_evlu_amt": float64(1700 * len(rows)),
 				"tot_evlu_pfls_amt": wantPnl, "tot_pftrt": wantRate,

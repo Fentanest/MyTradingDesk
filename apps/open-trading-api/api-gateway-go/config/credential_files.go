@@ -22,6 +22,7 @@ var credentialFileAllowlist = map[string]credentialSetter{
 	// Finnhub is deliberately read by the calendar collector at collection time.
 	// A missing or unreadable optional key must isolate that provider instead of
 	// making gateway startup fail.
+	"toss-web-session":         func(c *Config, v string) { c.TossWebSession = v },
 	"finnhub-api-key":          func(_ *Config, _ string) {},
 	"kis-prod-app":             func(c *Config, v string) { c.MyApp = v },
 	"kis-prod-sec":             func(c *Config, v string) { c.MySec = v },
@@ -85,6 +86,9 @@ func readCredentialFile(root, name string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("credential file is not regular: %s", name)
 	}
+	if name == "toss-web-session" && info.Mode().Perm() != 0o600 {
+		return "", fmt.Errorf("toss web session mode must be 0600")
+	}
 	if perm := info.Mode().Perm(); perm != 0o600 && perm != 0o640 {
 		return "", fmt.Errorf("credential file mode must be 0600 or 0640: %s", name)
 	}
@@ -115,8 +119,15 @@ func loadCredentialFiles(cfg *Config, root string, required []string) error {
 		return fmt.Errorf("read credential directory: %w", err)
 	}
 	present := map[string]bool{}
+	cfg.TossWebSession = ""
+	cfg.TossWebSessionError = false
 	for _, entry := range entries {
 		name := entry.Name()
+		// Only the login writer's exact temporary-name family is isolated.
+		if suffix, ok := strings.CutPrefix(name, ".toss-web-session.tmp-"); ok && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
+			cfg.TossWebSessionError = true
+			continue
+		}
 		setter, ok := credentialFileAllowlist[name]
 		if !ok {
 			return fmt.Errorf("credential directory contains an unallowlisted filename: %s", name)
@@ -126,11 +137,19 @@ func loadCredentialFiles(cfg *Config, root string, required []string) error {
 			continue
 		}
 		value, err := readCredentialFile(root, name)
+		if name == "toss-web-session" && err != nil {
+			cfg.TossWebSessionError = true
+			present[name] = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		setter(cfg, value)
 		present[name] = true
+	}
+	if cfg.TossWebSessionError {
+		cfg.TossWebSession = ""
 	}
 	for _, name := range required {
 		if !present[name] {

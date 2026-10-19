@@ -52,6 +52,7 @@ SERVICE_ADDRESSES = {
     "core-engine": {KIS_REST, KIS_WS, LS_WS, KIWOOM_WS},
     "api-gateway": {KIS_REST, KIWOOM_REST, TOSS_REST} | TOSS_PUBLIC | {
         "tossinvest.com", "forum.tossinvest.com",  # Public media host validation.
+        "https://wts-api.tossinvest.com", # TOSSWEB exact read-only gate in handlers/toss_web.go.
     },
     "context-service": TOSS_PUBLIC,
     "tradingagents-web": TOSS_PUBLIC,
@@ -59,6 +60,9 @@ SERVICE_ADDRESSES = {
 }
 # Exact existing configuration exceptions, not service-wide permissions.
 SOURCE_ADDRESS_EXCEPTIONS = {
+    # TOSSWEB exact comparisons, plus a rejected HTTP URL in an offline transport test.
+    "apps/open-trading-api/api-gateway-go/handlers/toss_web.go": {"www.tossinvest.com", "wts-api.tossinvest.com", "wts-cert-api.tossinvest.com"},
+    "apps/open-trading-api/api-gateway-go/handlers/toss_web_test.go": {"http://wts-cert-api.tossinvest.com", "www.tossinvest.com"},
     # Core fill owner: Kiwoom OAuth for WS LOGIN only (issue_kiwoom_token).
     "apps/open-trading-api/core-engine-rust/src/watch_bot/fill_runtime.rs": {KIWOOM_REST},
     # Gateway config owner: retained shared KIS config field; no WS sender here.
@@ -78,6 +82,7 @@ REFERENCE_SOURCES = (
 MANUAL_DIAGNOSTICS = {
     # Operations owner: manual only, with feed stopped under deployment runbook.
     "scripts/ls-socket-probe.py", "scripts/ls-investor-trkey-verify.py",
+    "scripts/toss-web-login.py", # TOSSWEB operator QR login only; no unattended renewal.
 }
 NON_RUNTIME_SOURCES = (
     "docs/",  # Documentation owner: specifications and historical evidence.
