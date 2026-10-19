@@ -153,10 +153,14 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "KRW cash "+string(state))
 	}
+	if liability := kisPortfolioLiability(domesticDoc); liability != "" {
+		account.ValuationStatus = "partial"
+		account.Warnings = append(account.Warnings, liability)
+	}
 
-	overseasRaw, overseasErr := deps.KIS.Call(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
+	overseasRaw, overseasHeaders, overseasErr := deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R",
-		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""}, nil)
+		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""}, nil, nil)
 	if overseasErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "US holdings unavailable")
@@ -167,7 +171,11 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			account.Warnings = append(account.Warnings, "US holdings decode failure")
 		} else {
 			account.Holdings = append(account.Holdings, portfolioOverseasHoldings(firstArrayObjectsByKeys(overseas, "output1"))...)
-			setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(overseas, "output1", "ovrs_cblc_qty"))
+			final := kisContinuationFinal(overseasHeaders)
+			if !final {
+				account.Warnings = append(account.Warnings, "US holdings continuation "+kisContinuationClass(overseasHeaders))
+			}
+			setPortfolioHoldingsCoverage(&account, "USD", final && portfolioHoldingRowsValid(overseas, "output1", "ovrs_cblc_qty") && kisOverseasEmptyHoldingsExplicit(overseas))
 		}
 	}
 	presentRaw, presentErr := deps.KIS.Call(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
@@ -620,8 +628,9 @@ func portfolioKISUSDRowAbsent(raw map[string]any) bool {
 
 // kisForeignMarginUSDCash reads TTTC2101R (해외증거금 통화별조회), whose
 // output rows carry frcr_dncl_amt1 (외화예수금액) per currency. Only an explicit
-// USD row from a successful, final (tr_cont not F/M) response counts; an error,
-// an absent USD row, or a pending continuation leaves USD cash unconfirmed.
+// USD row from a successful, final (tr_cont D/E) response counts; an error,
+// an absent USD row, or a pending/unobserved continuation leaves USD cash
+// unconfirmed.
 func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string, present map[string]any) (float64, bool) {
 	if !portfolioKISUSDRowAbsent(present) {
 		return 0, false
@@ -629,7 +638,7 @@ func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context
 	raw, headers, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R",
 		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode}, nil, nil)
-	if err != nil || kisHasMore(headers.Get("tr_cont")) {
+	if err != nil || !kisContinuationFinal(headers) {
 		return 0, false
 	}
 	var doc map[string]any
@@ -640,7 +649,10 @@ func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context
 }
 
 // TTTC2101R repeats one currency under several countries (e.g. USD for 미국,
-// 영국, 홍콩); every USD row must carry the same documented amount.
+// 영국, 홍콩). The workbook gives no summing/duplication rule, so repeated USD
+// rows confirm only an agreed zero. 외화예수금액 is eligible cash only when the
+// same row states 미결제매수·미결제매도·외화미수 as explicit zero; otherwise its
+// settlement treatment is unproven.
 func portfolioKISForeignMarginUSDCash(raw map[string]any) (float64, bool) {
 	rows, ok := raw["output"].([]any)
 	if !ok {
@@ -661,13 +673,80 @@ func portfolioKISForeignMarginUSDCash(raw map[string]any) (float64, bool) {
 			continue
 		}
 		v, ok := portfolioRequiredNumber(row, "frcr_dncl_amt1")
-		if !ok || found && v != amount {
+		if !ok || found && (v != amount || v != 0) {
 			return 0, false
+		}
+		for _, field := range []string{"ustl_buy_amt", "ustl_sll_amt", "frcr_rcvb_amt"} {
+			if pending, ok := portfolioRequiredNumber(row, field); !ok || pending != 0 {
+				return 0, false
+			}
 		}
 		amount = v
 		found = true
 	}
 	return amount, found
+}
+
+// KIS documents response tr_cont F/M as "more data" and D/E as the last page.
+// An empty or other value is unobserved, never proof of completeness.
+func kisContinuationFinal(headers http.Header) bool {
+	switch kisContinuationClass(headers) {
+	case "final":
+		return true
+	default:
+		return false
+	}
+}
+
+func kisContinuationClass(headers http.Header) string {
+	value := ""
+	if headers != nil {
+		value = strings.ToUpper(strings.TrimSpace(headers.Get("tr_cont")))
+	}
+	switch value {
+	case "D", "E":
+		return "final"
+	case "F", "M":
+		return "pending"
+	default:
+		return "unobserved"
+	}
+}
+
+// An empty TTTS3012R output1 is a zero holding only when the output2 summary
+// states 외화매입금액1 and 총평가손익금액 as explicit zero.
+func kisOverseasEmptyHoldingsExplicit(raw map[string]any) bool {
+	if rows, ok := raw["output1"].([]any); !ok || len(rows) > 0 {
+		return ok
+	}
+	summary, ok := raw["output2"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, field := range []string{"frcr_pchs_amt1", "tot_evlu_pfls_amt"} {
+		if v, ok := portfolioRequiredNumber(summary, field); !ok || v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// TTTC8434R output2 tot_loan_amt (총대출금액) must be an explicit zero, matching
+// the LS/Kiwoom liability guards; a loan or an unreadable value is partial.
+func kisPortfolioLiability(raw map[string]any) string {
+	rows, ok := raw["output2"].([]any)
+	if !ok || len(rows) != 1 {
+		return "liability_unverified:tot_loan_amt"
+	}
+	row, _ := rows[0].(map[string]any)
+	amount, ok := portfolioRequiredNumber(row, "tot_loan_amt")
+	if !ok {
+		return "liability_unverified:tot_loan_amt"
+	}
+	if amount != 0 {
+		return "liability_present:tot_loan_amt"
+	}
+	return ""
 }
 
 func portfolioLSUSDCash(raw map[string]any) (float64, bool) {
