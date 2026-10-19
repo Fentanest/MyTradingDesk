@@ -5,7 +5,52 @@
  * "1호가부터 담긴 10칸 배열"이라는 같은 모양이라 매핑도 하나면 된다.
  */
 
-import type { DeskLevel } from "../types";
+import type { DeskLevel, DeskOrderbookMeta } from "../types";
+import type { DeskLiveBookSnapshot, DeskLiveOverlay } from "./types";
+
+/** 2초 공백은 폴 재개 조건일 뿐, 더 오래된 REST 호가로 돌아갈 이유가 아니다. */
+export function mergeDeskOrderbook(
+  stream: DeskLiveBookSnapshot | null,
+  polled: Pick<DeskLiveOverlay, "asks" | "bids" | "orderbookMeta">,
+  connection: {
+    connected: boolean;
+    disconnectNote: string | null;
+    axis?: DeskOrderbookMeta["axis"];
+  },
+): { asks?: DeskLevel[]; bids?: DeskLevel[]; meta?: DeskOrderbookMeta } {
+  const meta = polled.orderbookMeta;
+  // 두 경로 모두 피드의 recv_ts를 사용한다. 같은 프레임이면 스트림을 유지한다.
+  const useStream = stream &&
+    ((!polled.asks && !polled.bids) || stream.ts >= (meta?.ts ?? 0));
+  if (useStream) {
+    return {
+      asks: stream.asks,
+      bids: stream.bids,
+      meta: {
+        tradeStrength: stream.tradeStrength,
+        tradeStrengthStatus: stream.tradeStrength != null ? "live" : "idle",
+        orderbookStrength: stream.orderbookStrength,
+        expectedPrice: meta?.expectedPrice ?? null,
+        expectedVolume: meta?.expectedVolume ?? null,
+        spread: stream.spread,
+        origin: "live",
+        ...connection,
+        axisNote: null,
+        syncedAt: stream.syncedAt,
+        ts: stream.ts,
+        error: null,
+        orderEntryOnly: meta?.orderEntryOnly ?? false,
+      },
+    };
+  }
+  return {
+    asks: polled.asks,
+    bids: polled.bids,
+    meta: meta?.origin === "live"
+      ? { ...meta, connected: connection.connected, disconnectNote: connection.disconnectNote }
+      : meta,
+  };
+}
 
 export type LsLadderArrays = {
   ask_prices?: number[];

@@ -482,7 +482,7 @@ export type DeskLiveQuoteSnapshot = {
   durableAt: number | null;
 };
 
-/** 스트림이 채우는 호가 — `overlay.asks/bids` 보다 항상 최신이다. */
+/** 스트림이 채우는 호가 — REST 스냅샷과 원천 수신 시각으로 최신 값을 고른다. */
 export type DeskLiveBookSnapshot = {
   code: string;
   asks: DeskLevel[];

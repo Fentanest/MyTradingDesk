@@ -1077,6 +1077,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
             // 판정해 덮어쓴다(DeskPage 의 bookStreamFresh).
             connected: false,
             syncedAt: nowTimeLabel(),
+            ts: ob.recv_ts,
             error: null,
             orderEntryOnly,
             // 이 사다리는 요청 축(`market=`)의 잔량이다 — 게이트웨이가 UH1 의
@@ -1854,24 +1855,12 @@ function fetchSparkSeed(ctx: DeskLiveStreamContext) {
 /**
  * 호가 스트림 — 선택 종목 1연결. 배치의 **최신 1건**만 반영(호가는 스냅샷).
  *
- * ── 세션 축 부재의 근거와 적용 범위 (CLAUDE.md 규칙 11) ────────────────
- * 이 엔드포인트에는 세션 파라미터가 없고, **프레임에도 축 필드가 없다.**
- * 실측(2026-08-03 16:27 KST, 000660):
- *   `{"stock_code":"000660","market":"kospi","ask_prices":[…],"bid_prices":[…],
- *     "total_ask_volume":22892,"total_bid_volume":197286,"hotime":"162715",
- *     "recv_ts":…,"present":true}`
- * — `feed_mode` 가 없다(같은 시각 시세 프레임에는 `"feed_mode":"unified"` 가 있다).
- * 따라서 호가는 축을 판정할 수 없고, LS 통합 채널 값이 J/NX/UN 어느 탭에서도
- * **그대로** 쓰인다.
- *
- * 적용 범위는 사다리·총잔량·호가강도·스프레드로 한정한다. 이걸 막으면 규칙 12 가
- * 금지하는 상태(J/NX 탭이 영구히 "실시간 동기화 중")가 되므로 막지 않는다.
- * 대신 세션 탭을 바꾸면 훅이 직전 축의 사다리/테이프/타일을 **비운다**
- * (useDeskLiveData 의 세션 리셋) — 이전 탭 값이 새 탭에 남지 않게.
- * 축이 필요한 값(봉 거래량·세션 집계)은 이 연결이 아니라 축을 자기서술하는
- * 시세 프레임(`feed_mode`)과 조회형 폴이 담당한다.
- *
- * 게이트웨이에 세션 필터가 생기면 여기에 파라미터를 추가하고 이 주석을 지운다.
+ * 요청의 market=J/NX/UN에 따라 게이트웨이가 해당 축의 잔량을 골라 준다.
+ * 프레임에도 axis가 있다(2026-10-19 실측: 통합은 axis:"unified").
+ * 화면 메타는 이 호가 연결의 요청 세션을 사용한다. 시세의 feed_mode와 달리
+ * 호가는 이미 선택 축으로 필터링되며, REST도 같은 market= 계약을 따른다.
+ * 세션 전환 시 useDeskLiveData가 직전 사다리와 메타를 비운다.
+ * recv_ts는 REST와 SSE 모두 원천 수신 시각이므로 사다리 최신 선택에 사용한다.
  */
 function openKrOrderbookStream(
   ctx: DeskLiveContext,

@@ -1,6 +1,7 @@
 "use client";
 
 import { auctionPresentation } from "./live/auction";
+import { mergeDeskOrderbook } from "./live/orderbook";
 
 /**
  * 국장·미장 데스크가 공유하는 화면 상태와 라이브 조합 계층.
@@ -210,7 +211,7 @@ export function useDeskController(
     overlay.candleAxis == null;
 
   const quoteStreamFresh = live.quoteStreamAlive;
-  // 데이터 신선도 — 어느 사다리를 그릴지 가른다(스트림 vs REST 폴 스냅샷).
+  // 데이터 신선도 — 폴 재개·실패 상태에 사용하고 사다리는 원천 수신 시각으로 고른다.
   const bookStreamFresh = live.bookStreamAlive;
   // 파이프 생존 — **연결 배지 전용**. 사다리 선택에는 쓰지 않는다: 파이프가
   // 죽은 뒤 임계치(12초)가 지나기 전까지 더 신선한 폴 값을 두고 낡은 스트림
@@ -377,28 +378,15 @@ export function useDeskController(
 
   const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
   const freshBook = usCurrent && bookStreamFresh ? live.book : null;
-  const askLevels = usCurrent ? freshBook?.asks ?? overlay.asks ?? live.book?.asks : undefined;
-  const bidLevels = usCurrent ? freshBook?.bids ?? overlay.bids ?? live.book?.bids : undefined;
-  const polledMeta = overlay.orderbookMeta;
-  const streamMeta = freshBook ?? (polledMeta ? null : live.book);
-  const baseOrderbookMeta: DeskOrderbookMeta | undefined = !usCurrent ? undefined : streamMeta
-    ? {
-        tradeStrength: streamMeta.tradeStrength,
-        tradeStrengthStatus: streamMeta.tradeStrength != null ? "live" : "idle",
-        orderbookStrength: streamMeta.orderbookStrength,
-        expectedPrice: polledMeta?.expectedPrice ?? null,
-        expectedVolume: polledMeta?.expectedVolume ?? null,
-        spread: streamMeta.spread,
-        origin: "live",
+  const { asks: askLevels, bids: bidLevels, meta: baseOrderbookMeta } = usCurrent
+    ? mergeDeskOrderbook(live.book, overlay, {
         connected: bookPipeAlive,
         disconnectNote: live.bookPipeNote,
-        syncedAt: streamMeta.syncedAt,
-        error: null,
-        orderEntryOnly: polledMeta?.orderEntryOnly ?? false,
-      }
-    : polledMeta && polledMeta.origin === "live"
-      ? { ...polledMeta, connected: bookPipeAlive, disconnectNote: live.bookPipeNote }
-      : polledMeta;
+        // 국장 호가 연결은 market=으로 선택 축의 잔량만 받는다(시세 축과 별개).
+        axis: presentation.id === "kr" && (session === "J" || session === "NX" || session === "UN")
+          ? session : undefined,
+      })
+    : {};
 
   const auctionMeta = presentation.id === "kr" ? auctionPresentation(overlay.auction, selected, session) : null;
   // 예상체결은 호가와 독립적으로 도착한다. 호가 원천이 없을 때 메타를
