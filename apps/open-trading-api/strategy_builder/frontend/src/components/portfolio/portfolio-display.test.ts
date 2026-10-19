@@ -8,6 +8,8 @@ import { portfolioDirectionClass, portfolioPurchaseAmount } from "./portfolio-di
 import { NativeCashValue } from "./NativeCashValue";
 import { nativeCashDisplay } from "./native-display";
 import { decodePortfolioPage } from "@/lib/api/portfolio-contract";
+import { PortfolioAccountTable } from "./PortfolioAccountTable";
+import { stableAccountLabels } from "./native-display";
 
 test("N13 U2 방향색은 상승·하락·보합만 분류하고 비수치는 무색이다", () => {
   assert.equal(portfolioDirectionClass(1), "ds-up");
@@ -58,4 +60,64 @@ test("OPS-5 통화별 현금 성공·미조회 조합은 확인된 0과 실패�
     assert.deepEqual(markup.map((row) => row.replace(/<[^>]+>/g, "")), expected);
     for (const row of markup.filter((_, index) => expected[index] === "미조회")) assert.match(row, /title="[^"]*조회 실패/);
   }
+});
+
+test("PORTFOLIO-TABLE SSR keeps four broker columns, snapshot NAV and projected native values", () => {
+  const page = decodePortfolioPage(JSON.parse(readFileSync(new URL("../../../../../../../tests/fixtures/n13-stage3/page-v3.json", import.meta.url), "utf8")));
+  const valuations = ["kis", "kiwoom", "ls", "toss"].map((broker, index) => ({
+    ...page.valuations[0], broker, broker_label: broker, account_ref: `fixture_${broker}`,
+    nav_krw: 1234567 + index, status: index === 3 ? "partial" : "complete",
+    native_currency_totals: page.valuations[0].native_currency_totals!.map(total => ({
+      ...total,
+      purchase_amount: { ...total.purchase_amount, amount: total.currency === "KRW" ? "234567" : "1234.56" },
+      evaluation_amount: { ...total.evaluation_amount, amount: total.currency === "KRW" ? "345678" : "2345.67" },
+      cash_amount: { ...total.cash_amount,
+        amount: index === 3 && total.currency === "USD" ? null : "0",
+        status: index === 3 && total.currency === "USD" ? "partial" as const : "available" as const,
+        basis: index === 3 ? `toss_${total.currency.toLowerCase()}_buying_power` : "kiwoom_krw_d2",
+      },
+    })),
+  }));
+  const projectedValuations = [{ account_ref: valuations[0].account_ref, broker: "kis",
+    native_currency_totals: valuations[0].native_currency_totals.map(total => ({
+      ...total, evaluation_amount: { ...total.evaluation_amount, amount: "987654.32" },
+    })),
+  }];
+  const html = renderToStaticMarkup(createElement(PortfolioAccountTable, { valuations, projectedValuations, accountLabels: stableAccountLabels(valuations) }));
+  const text = (value: string) => value.replace(/<[^>]+>/g, "");
+  const rows = [...html.matchAll(/<tr>(.*?)<\/tr>/g)].map(match => [...match[1].matchAll(/<(?:th|td)\b[^>]*>(.*?)<\/(?:th|td)>/g)].map(cell => text(cell[1])));
+  assert.equal((html.match(/<table\b/g) ?? []).length, 1);
+  assert.deepEqual(rows[0], ["항목", "한국투자", "키움", "LS", "토스"]);
+  assert.equal(rows.length, 9);
+  assert.ok(rows.every(row => row.length === 5));
+  assert.deepEqual(rows[1].slice(1), ["1,234,567원", "1,234,568원", "1,234,569원", "1,234,570원 · 일부 미조회"]);
+  assert.deepEqual(rows[2].slice(1), Array(4).fill("234,567 KRW"));
+  assert.deepEqual(rows[3].slice(1), ["987,654.32 KRW", ...Array(3).fill("345,678 KRW")]);
+  assert.deepEqual(rows[4].slice(1), Array(4).fill("0 KRW"));
+  assert.deepEqual(rows[5].slice(1), Array(4).fill("1,234.56 USD"));
+  assert.deepEqual(rows[6].slice(1), ["987,654.32 USD", ...Array(3).fill("2,345.67 USD")]);
+  assert.deepEqual(rows[7].slice(1), ["0 USD", "0 USD", "0 USD", "미조회"]);
+  assert.match(rows[8][1], /1계좌1종목 · 조회 완료/);
+  assert.match(rows[8][4], /1계좌1종목 · 일부 미반영/);
+  assert.match(html, /title="D\+2 예수금"/);
+  assert.match(html, /title="USD 현금 미조회[^\"]*조회 실패"/);
+  assert.match(rows[4][0], /토스: 주문가능 현금/);
+  assert.match(rows[7][0], /토스: 주문가능 현금/);
+  assert.equal((html.match(/총자산 =/g) ?? []).length, 1);
+  assert.equal((html.match(/토스 예수금 =/g) ?? []).length, 1);
+});
+
+test("PORTFOLIO-TABLE SSR retains separate same-broker accounts and missing values", () => {
+  const valuations = [1, 2].map(index => ({ broker: "kis", broker_label: "한국투자", account_ref: `fixture_${index}`,
+    nav_krw: index === 1 ? 1000 : null, status: index === 1 ? "complete" : "partial", holding_count: index,
+    return_adjustment: "unavailable",
+  }));
+  const html = renderToStaticMarkup(createElement(PortfolioAccountTable, { valuations, accountLabels: stableAccountLabels(valuations) }));
+  assert.match(html, /한국투자 · 계좌 1: <\/small><span>1,000원<\/span>/);
+  assert.match(html, /한국투자 · 계좌 2: <\/small><span[^>]*>— · 일부 미조회<\/span>/);
+  assert.match(html, /2계좌/);
+  assert.match(html, /계좌 2: 2종목 · 일부 미반영/);
+  assert.match(html, /<td class="ds-t-right">—<\/td>/);
+  assert.match(html, /<td class="ds-t-right">미조회<\/td>/);
+  assert.doesNotMatch(html, /fixture_/);
 });

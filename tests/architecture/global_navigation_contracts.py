@@ -191,7 +191,7 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
     assert "TWR 그래프는 계산 가능한 스냅샷 2일치부터 그려집니다." in panel
     # D2 wording; signal-only automatic GETs above still enforce the boundary.
     assert "전 계좌 자동 조회 · 일별 TWR" in panel
-    assert "등록된 증권계좌의 잔고와 수익률을 함께 확인합니다." in panel
+    assert "전체 계좌 잔고·수익률" in panel
     assert "전 계좌 조회 (실계좌 fan-out)" not in panel
     # Exact automatic GETs above remain signal-only and decode the raw DTO.
     assert client.count("decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>") == 3

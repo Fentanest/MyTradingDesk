@@ -7,7 +7,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { formatKstTimestamp, formatPrice } from "@/lib/markets/shared/desk-format";
+import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import {
@@ -32,17 +32,14 @@ import {
   type PortfolioProjection,
 } from "@/lib/api/pricing";
 import { loadAfterCostPreference, saveAfterCostPreference } from "@/lib/portfolio-preferences";
-import { decimalDirection, decimalMoney, decimalPercent, decimalText, stableAccountLabels, cashBasisLabel, portfolioStateLabel, performanceRecordLabel, publicPerformanceLabel } from "./native-display";
+import { decimalDirection, decimalMoney, decimalPercent, decimalText, stableAccountLabels, portfolioStateLabel, performanceRecordLabel, publicPerformanceLabel } from "./native-display";
 import { NativeCashValue } from "./NativeCashValue";
+import { PortfolioAccountTable } from "./PortfolioAccountTable";
 import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contract";
 import styles from "./portfolio.module.css";
 import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity } from "./portfolio-revaluation-scheduler";
 import { subscribePricingRevision } from "./pricing-revision-sync";
 import { portfolioHoldingColorClasses, projectionEstimateLabel, projectionKey } from "./projection-state";
-
-function krw(value: number | null): string {
-  return value != null && Number.isFinite(value) ? formatPrice(value) : "—";
-}
 
 function relativePercentage(value: number | null | undefined): string {
   return value == null || !Number.isFinite(value) ? "—" : `${value.toFixed(2)}%`;
@@ -333,25 +330,25 @@ export function PortfolioPanel() {
         <section className="ds-card" style={{ padding: 16 }}>
           <div className="ds-row" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
             <div style={{ flex: "1 1 440px" }}>
-              <h1 style={{ margin: "4px 0 6px" }}>설정된 모든 증권계좌를 한 화면에서</h1>
+              <h1 style={{ margin: "4px 0 6px" }}>전체 계좌 포트폴리오</h1>
               <p className="ds-muted" style={{ margin: 0 }}>
-                등록된 증권계좌의 잔고와 수익률을 함께 확인합니다.
+                전체 계좌 잔고·수익률
               </p>
               <p className="ds-caption" data-testid="portfolio-freshness" style={{ marginBottom: 0 }}>
                 기준: {data?.as_of ? formatKstTimestamp(data.as_of, { date: true }) : "조회 대기"} · 다음 갱신: {data?.next_refresh_at ? formatKstTimestamp(data.next_refresh_at, { date: true }) : "미정"}
               </p>
             </div>
           </div>
-          <p className="ds-caption" data-testid="portfolio-automatic-capture">계좌 조회 {data?.valuations.filter(account => account.status === "complete").length ?? 0}개 완료 · 일부 미조회 {data?.valuations.filter(account => account.status !== "complete").length ?? 0}개 · 조회 실패 {data?.broker_errors.length ?? 0}개 · 수익률 기록 {data?.performance_state?.complete_accounts ?? 0}/{data?.performance_state?.expected_accounts ?? 0}계좌 · {performanceRecordLabel(data?.performance_state?.reason)}</p>
+          <p className="ds-caption" data-testid="portfolio-automatic-capture">조회 완료 {data?.valuations.filter(account => account.status === "complete").length ?? 0}계좌 · 미조회 {data?.valuations.filter(account => account.status !== "complete").length ?? 0}개 · 조회 실패 {data?.broker_errors.length ?? 0}개 · 수익률 기록 {data?.performance_state?.complete_accounts ?? 0}/{data?.performance_state?.expected_accounts ?? 0}계좌 · {performanceRecordLabel(data?.performance_state?.reason)}</p>
           {error ? <p role="alert" className="ds-negative" style={{ marginBottom: 0 }}>{error}</p> : null}
         </section>
 
         <section className="ds-card" aria-label="공개 상대성과" style={{ marginTop: 14, padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div><h2 style={{ margin: 0 }}>전체 포트폴리오 상대성과</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>전체 계좌 수익률의 일별 변화를 보여줍니다.</p></div>
+            <div><h2 style={{ margin: 0 }}>전체 포트폴리오 상대성과</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>전체 계좌 일별 수익률</p></div>
             <span className={`ds-badge ${publicFailed ? "ds-negative" : "ds-badge--muted"}`} data-testid="portfolio-public-return-status">{publicPerformanceLabel(publicBusy, publicFailed, publicPerformance?.status)}</span>
           </div>
-          {publicFailed ? <p role="alert">수익률을 불러오지 못했습니다. 잠시 후 페이지를 새로고침해 주세요.</p> : <PublicReturnChart data={publicPerformance} />}
+          {publicFailed ? <p role="alert">수익률 조회 실패 · 새로고침 필요</p> : <PublicReturnChart data={publicPerformance} />}
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginTop: 10 }}>
             <span>1일 <strong>{relativePercentage(publicPerformance?.period_returns_pct.one_day)}</strong></span>
             <span>1개월 <strong>{relativePercentage(publicPerformance?.period_returns_pct.one_month)}</strong></span>
@@ -360,22 +357,11 @@ export function PortfolioPanel() {
           </div>
         </section>
 
-        <section aria-label="계좌 요약" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 10, marginTop: 14 }}>
-          {(data?.valuations ?? []).map((valuation) => (
-            <article className="ds-card" key={valuation.account_ref} style={{ padding: 14 }}>
-              <div className="ds-row" style={{ justifyContent: "space-between", gap: 8 }}>
-                <strong>{valuation.broker_label}</strong>
-              </div>
-              <div className="ds-caption" style={{ marginTop: 10 }}>총자산 · 원화 환산 (현금 포함)</div>
-              <div style={{ fontSize: 21, marginTop: 10 }} title={valuation.status === "complete" ? undefined : "현금 또는 평가 자료가 일부 미조회되어 완전한 합계가 아닙니다."}>{krw(valuation.nav_krw)}{valuation.status === "complete" ? "" : " · 일부 미조회"}</div>
-              <p className="ds-caption">잔고 조회 시점의 국내·해외 평가액과 현금을 합산합니다. 아래 평가액은 현재 시세에 따라 달라질 수 있습니다.</p>
-              {(acceptedBatch?.account_valuations?.find(a=>a.account_ref===valuation.account_ref)?.native_currency_totals??valuation.native_currency_totals??unavailableTotals()).map(total=><div key={total.currency} data-testid="portfolio-account-native"><strong>{total.currency === "KRW" ? "국내 보유 · 원화" : "해외 보유 · 미국 달러"}</strong><dl className={styles.metrics}>
-                <div><dt>매입가액</dt><dd>{decimalMoney(total.purchase_amount.amount,total.currency)}</dd></div><div><dt>평가금액</dt><dd>{decimalMoney(total.evaluation_amount.amount,total.currency)}</dd></div>
-				<div><dt>{total.cash_amount.basis === "toss_krw_buying_power" || total.cash_amount.basis === "toss_usd_buying_power" ? "주문가능 현금" : "예수금"}</dt><NativeCashValue cash={total.cash_amount} currency={total.currency} /></div></dl><p className="ds-caption">{total.cash_amount.basis === "toss_krw_buying_power" || total.cash_amount.basis === "toss_usd_buying_power" ? "주문가능 현금" : "예수금"} {portfolioStateLabel(total.cash_amount.status)} · {cashBasisLabel(total.cash_amount.basis)}</p></div>)}
-              <div className="ds-muted" style={{ fontSize: 11, marginTop: 6 }}>{labelsRef.current.get(valuation.account_ref) || valuation.broker_label} · {valuation.holding_count}종목 · {portfolioStateLabel(valuation.status)}</div>
-            </article>
-          ))}
-        </section>
+        <PortfolioAccountTable
+          valuations={data?.valuations ?? []}
+          projectedValuations={acceptedBatch?.account_valuations}
+          accountLabels={labelsRef.current}
+        />
 
         {(data?.broker_errors.length ?? 0) > 0 ? (
           <section className="ds-card" role="alert" style={{ marginTop: 14, padding: 14 }}>
@@ -386,7 +372,7 @@ export function PortfolioPanel() {
 
         <section className="ds-card" style={{ marginTop: 14, padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div><h2 style={{ margin: 0 }}>보유종목 실시간 평가</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>조회한 보유수량과 평균매입가에 선택한 시장의 시세를 반영합니다.</p></div>
+            <div><h2 style={{ margin: 0 }}>보유종목 실시간 평가</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>조회 수량·평균매입가 기준, 선택 시장 시세 반영</p></div>
             <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
               <label><input type="checkbox" checked={afterCostEnabled} onChange={(event) => {
                 const checked = event.target.checked;
@@ -435,7 +421,7 @@ export function PortfolioPanel() {
 
         <section className="ds-card" style={{ marginTop: 14, padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div><h2 style={{ margin: 0 }}>계좌 TWR 누적 그래프</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>일별 계좌 기록을 바탕으로 수익률 변화를 보여줍니다.</p></div>
+            <div><h2 style={{ margin: 0 }}>계좌 TWR 누적 그래프</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>일별 계좌 기록 기준 수익률</p></div>
             <select aria-label="TWR 계좌" value={selectedAccount} onChange={(event) => setSelectedAccount(event.target.value)}>
               {accountOptions.map(item=><option key={item.account_ref} value={item.account_ref}>{labelsRef.current.get(item.account_ref)||item.broker_label}</option>)}
  {selectedAccount&&!accountOptions.some(a=>a.account_ref===selectedAccount)?<option value={selectedAccount}>선택한 계좌 · 현재 수신 없음</option>:null}
