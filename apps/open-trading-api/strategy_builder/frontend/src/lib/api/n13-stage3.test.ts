@@ -24,7 +24,7 @@ test("N13 U8 actual Go page and HTTP projection preserve exact decimal/cash/weig
 });
 test("N13 U8 old page2 and versionless projection keep new metrics unavailable",()=>{
  const page=fixture("page-v3.json");page.schema_version=2;
- for(const k of ["native_currency_totals","holding_generation","valuation_generation","performance_state"])delete page[k];
+ for(const k of ["native_currency_totals","holding_generation","valuation_generation","performance_state","aggregate_performance"])delete page[k];
  for(const row of page.holdings)for(const k of ["native","quantity_decimal","average_price_decimal","broker_purchase_amount"])delete row[k];
  for(const row of page.valuations)delete row.native_currency_totals;
  const result=decodePortfolioPage(page);assert.equal(result.holdings[0].native?.purchase_amount.amount,null);assert.equal(result.native_currency_totals?.[1].cash_amount.amount,null);

@@ -350,7 +350,7 @@ export function PortfolioPanel() {
         <section className="ds-card" style={{ padding: 16 }}>
           <div className="ds-row" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
             <div style={{ flex: "1 1 440px" }}>
-              <h1 style={{ margin: "4px 0 6px" }}>전체 계좌 포트폴리오</h1>
+              <h1 style={{ margin: "4px 0 6px" }}>전체 계좌 잔고·수익률</h1>
               <p className="ds-caption" data-testid="portfolio-freshness" style={{ marginBottom: 0 }}>
                 기준: {data?.as_of ? formatKstTimestamp(data.as_of, { date: true }) : "조회 대기"} · 다음 갱신: {data?.next_refresh_at ? formatKstTimestamp(data.next_refresh_at, { date: true }) : "미정"}
               </p>

@@ -117,7 +117,8 @@ test("PORTFOLIO-T1 snapshot closure date and single overview title survive SSR",
   const section = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "section" && node.getText(source).includes('<h1 style='));
   const html = renderToStaticMarkup(execute<React.ReactElement>(`return ${section.getText(source)};`, { data, error: "", formatKstTimestamp, performanceRecordLabel }));
   assert.match(html, /수익률 기준일 10\/18\(휴장\) 기록/);
-  assert.doesNotMatch(html, /양 시장 휴장|전체 계좌 잔고·수익률/);
+  assert.doesNotMatch(html, /양 시장 휴장/);
+  assert.match(html, /<h1[^>]*>전체 계좌 잔고·수익률<\/h1>/);
   assert.equal((html.match(/<h1/g) ?? []).length, 1);
   assert.equal(performanceRecordLabel("both_markets_closed", "2026-10-18"), "수익률 기준일 10/18(휴장) 기록");
   assert.equal(performanceRecordLabel("market_closed"), "수익률 기준일 미확인(휴장) 기록");
