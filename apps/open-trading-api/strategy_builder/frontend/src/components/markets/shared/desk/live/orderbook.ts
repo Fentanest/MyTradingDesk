@@ -5,7 +5,54 @@
  * "1호가부터 담긴 10칸 배열"이라는 같은 모양이라 매핑도 하나면 된다.
  */
 
-import type { DeskLevel } from "../types";
+import type { DeskLevel, DeskOrderbookMeta } from "../types";
+import type { DeskLiveBookSnapshot, DeskLiveOverlay } from "./types";
+
+/** 2초 공백은 폴 재개 조건일 뿐, 더 오래된 REST 호가로 돌아갈 이유가 아니다. */
+export function mergeDeskOrderbook(
+  stream: DeskLiveBookSnapshot | null,
+  polled: Pick<DeskLiveOverlay, "asks" | "bids" | "orderbookMeta">,
+  connection: {
+    connected: boolean;
+    disconnectNote: string | null;
+    axis?: DeskOrderbookMeta["axis"];
+  },
+): { asks?: DeskLevel[]; bids?: DeskLevel[]; meta?: DeskOrderbookMeta } {
+  const meta = polled.orderbookMeta;
+  // 원천 recv_ts/hotime은 시계가 다르거나 누락될 수 있다. 브라우저 수신 순서만
+  // 비교하며, 마지막 SSE 이후에 받은 REST가 없으면 마지막 스트림을 유지한다.
+  const useStream = stream &&
+    ((!polled.asks && !polled.bids) || stream.receivedAt >= (meta?.receivedAt ?? -Infinity));
+  if (useStream) {
+    return {
+      asks: stream.asks,
+      bids: stream.bids,
+      meta: {
+        tradeStrength: stream.tradeStrength,
+        tradeStrengthStatus: stream.tradeStrength != null ? "live" : "idle",
+        orderbookStrength: stream.orderbookStrength,
+        expectedPrice: meta?.expectedPrice ?? null,
+        expectedVolume: meta?.expectedVolume ?? null,
+        spread: stream.spread,
+        origin: "live",
+        ...connection,
+        axisNote: null,
+        syncedAt: stream.syncedAt,
+        ts: stream.ts,
+        receivedAt: stream.receivedAt,
+        error: null,
+        orderEntryOnly: meta?.orderEntryOnly ?? false,
+      },
+    };
+  }
+  return {
+    asks: polled.asks,
+    bids: polled.bids,
+    meta: meta?.origin === "live"
+      ? { ...meta, connected: connection.connected, disconnectNote: connection.disconnectNote }
+      : meta,
+  };
+}
 
 export type LsLadderArrays = {
   ask_prices?: number[];
