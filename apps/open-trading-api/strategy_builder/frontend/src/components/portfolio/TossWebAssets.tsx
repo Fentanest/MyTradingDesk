@@ -34,8 +34,8 @@ export function useTossWeb(enabled: boolean, identity = "", expectedAccountRef =
 const stamp = webTimestamp;
 const dual = (amount: WebMoney) => `${webMoney(amount.krw, "krw")} / ${webMoney(amount.usd, "usd")}`;
 
-export function TossWebAssets({ data: summary, officialUSD, officialKRW, officialAsOf, identity = "", accountRef = "" }: {
- data: TossWebDisplay | null; officialUSD?: number | null; officialKRW?: number | null; officialAsOf?: string; identity?: string; accountRef?: string;
+export function TossWebAssets({ data: summary, officialUSD, officialKRW, officialCurrency, officialAsOf, identity = "", accountRef = "" }: {
+ data: TossWebDisplay | null; officialUSD?: number | null; officialKRW?: number | null; officialCurrency?: "krw" | "usd"; officialAsOf?: string; identity?: string; accountRef?: string;
 }) {
  const [tokenInput, setTokenInput] = useState("");
  const [token, setToken] = useState("");
@@ -57,7 +57,7 @@ export function TossWebAssets({ data: summary, officialUSD, officialKRW, officia
   {token && detail.status === "operator_auth_required" && <p role="alert">운영자 인증 실패 · 토큰을 확인하세요</p>}
   {token && detail.status === "operator_token_unconfigured" && <p role="alert">{webStateLabel(detail.status)}</p>}
   <p className="ds-caption">로그인·연장: scripts/toss-web-login.py 실행 → QR 승인 → 「이 기기 로그인 유지」 승인 → 게이트웨이 재생성</p>
-  <p>공식 총평가(현금 포함): {webMoney(officialKRW, "krw")} / {webMoney(officialUSD, "usd")}</p>
+  <p>공식 총평가(현금 포함): {officialCurrency ? webMoney(officialCurrency === "krw" ? officialKRW : officialUSD, officialCurrency) : dual({ krw: officialKRW ?? null, usd: officialUSD ?? null })}</p>
   {bonds?.data && officialUSD !== undefined && <><p><strong>USD 총자산(현금·채권 포함){stale ? " · 마지막 채권 값 포함" : ""}</strong></p>
   <p>{webMoney(webTotal(officialUSD, bonds.data.evaluatedAmount.usd), "usd")}</p></>}
   <p>채권 평가 합계: {bonds?.data ? dual(bonds.data.evaluatedAmount) : "미조회"}</p>

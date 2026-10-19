@@ -115,7 +115,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  } else {
   await page.getByRole("button", { name: "계좌", exact: true }).click();
  }
- await expect(panel).toContainText("공식 총평가(현금 포함): 150,000 KRW / 미조회");
+ await expect(panel.getByText("공식 총평가(현금 포함): 150,000 KRW", { exact: true })).toBeVisible();
  await expect(panel).toContainText("채권 평가 합계: 140,000 KRW / 100 USD");
  await expect(panel).not.toContainText("총자산(현금·채권 포함)");
  await expect(panel).not.toContainText("290,000 KRW");

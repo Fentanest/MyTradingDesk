@@ -75,7 +75,7 @@ export function DeskAccountPanel({
 
       {isToss && <>
         <p className="ds-caption">{webStateLabel(account.realizedStatus ?? "web_session_missing")} · 토스 웹 · {webTimestamp(account.realizedAsOf ?? "")}</p>
-        <TossWebAssets key={account.id + account.accountNo} data={web} identity={account.id + account.accountNo} officialUSD={presentation.id === "us" && account.totalEvalStatus === "complete" ? account.totalEval : undefined} officialKRW={presentation.id === "kr" && account.totalEvalStatus === "complete" ? account.totalEval : undefined} />
+        <TossWebAssets key={account.id + account.accountNo} data={web} identity={account.id + account.accountNo} officialCurrency={presentation.id === "us" ? "usd" : "krw"} officialUSD={presentation.id === "us" && account.totalEvalStatus === "complete" ? account.totalEval : undefined} officialKRW={presentation.id === "kr" && account.totalEvalStatus === "complete" ? account.totalEval : undefined} />
       </>}
 
       {/* 보유종목 */}
