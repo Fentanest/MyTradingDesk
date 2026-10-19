@@ -14,6 +14,7 @@ package handlers
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -412,6 +413,7 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		rows := asArray(result["items"])
 		output := make([]fiber.Map, 0, len(rows))
 		var totalBuy, totalEval, totalPnl float64
+		var purchaseCount int
 		for _, item := range rows {
 			row := asMap(item)
 			if row == nil || !isTossUSRow(row) {
@@ -419,19 +421,35 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 			}
 			marketValue := asMap(row["marketValue"])
 			pnl := asMap(row["profitLoss"])
-			buy := overseasLooseFloat(mapString(row, "totalPurchaseAmount", "purchaseAmount"))
+			buy, hasBuy := tossBalanceNumber(mapString(marketValue, "purchaseAmount"), mapString(row, "totalPurchaseAmount"), mapString(row, "purchaseAmount"))
+			var rowBuy any
+			if hasBuy {
+				rowBuy = buy
+				purchaseCount++
+			}
 			eval := overseasAmount(marketValue)
-			profit := overseasAmount(pnl)
+			profit, hasProfit := tossBalanceNumber(mapString(pnl, "usd"), mapString(pnl, "amount"), mapString(pnl, "amountAfterCost"))
+			var rowProfit, rowRate any
+			if hasProfit {
+				rowProfit = profit
+			}
+			if rate, ok := tossBalanceNumber(mapString(pnl, "rate")); ok {
+				rowRate = rate * 100
+			}
 			totalBuy += buy
 			totalEval += eval
 			totalPnl += profit
-			output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "symbol"), "ovrs_cblc_qty": mapString(row, "quantity"), "ord_psbl_qty": mapString(row, "sellableQuantity", "quantity"), "pchs_avg_pric": mapString(row, "averagePurchasePrice"), "now_pric2": mapString(row, "lastPrice"), "ovrs_stck_evlu_amt": eval, "frcr_evlu_pfls_amt": profit, "evlu_pfls_rt": overseasLooseFloat(mapString(pnl, "rate")) * 100, "ovrs_excg_cd": "NAS", "tr_crcy_cd": "USD"})
+			output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "symbol"), "ovrs_cblc_qty": mapString(row, "quantity"), "ord_psbl_qty": mapString(row, "sellableQuantity", "quantity"), "pchs_avg_pric": mapString(row, "averagePurchasePrice"), "pchs_frcr_amt": rowBuy, "now_pric2": mapString(row, "lastPrice"), "ovrs_stck_evlu_amt": eval, "frcr_evlu_pfls_amt": rowProfit, "evlu_pfls_rt": rowRate, "ovrs_excg_cd": "NAS", "tr_crcy_cd": "USD"})
 		}
-		profitRate := float64(0)
-		if totalBuy != 0 {
-			profitRate = totalPnl / totalBuy * 100
+		var buyAmount, profitRate any
+		// A partial purchase sum is not a valid denominator for the whole account.
+		if purchaseCount == len(output) {
+			buyAmount, profitRate = totalBuy, float64(0)
+			if totalBuy != 0 {
+				profitRate = totalPnl / totalBuy * 100
+			}
 		}
-		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 보유잔고", "output1": output, "output2": fiber.Map{"tot_evlu_pfls_amt": totalPnl, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": totalBuy, "tot_evlu_amt": totalEval}}, nil
+		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 보유잔고", "output1": output, "output2": fiber.Map{"tot_evlu_pfls_amt": totalPnl, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": buyAmount, "tot_evlu_amt": totalEval}}, nil
 	}
 	return nil, fmt.Errorf("unsupported overseas broker")
 }
@@ -630,6 +648,17 @@ func overseasLooseFloat(value string) float64 {
 	cleaned := strings.ReplaceAll(strings.TrimSpace(value), ",", "")
 	parsed, _ := strconv.ParseFloat(cleaned, 64)
 	return parsed
+}
+
+// Toss balances distinguish an unavailable amount from a successfully parsed zero.
+func tossBalanceNumber(values ...string) (float64, bool) {
+	for _, value := range values {
+		cleaned := strings.ReplaceAll(strings.TrimSpace(value), ",", "")
+		if parsed, err := strconv.ParseFloat(cleaned, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+			return parsed, true
+		}
+	}
+	return 0, false
 }
 
 func kiwoomOverseasExchange(value string) (string, error) {

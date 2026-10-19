@@ -18,7 +18,7 @@ import {
  * 전달한다. 클라이언트가 호출을 늘려 공백을 메우거나 다른 공급자로 자동 폴백하는
  * 안은 기각했고, 불완전 여부와 서버가 증명한 사유를 그대로 보존한다.
  */
-import { apiGet, apiGetSharedExecution, type ApiRequestOptions } from "./client";
+import { apiGet, apiGetSharedExecution, getStoredExecutionBroker, type ApiRequestOptions } from "./client";
 import {
   getLsRealtimeOrderbook,
   getLsRealtimePrices,
@@ -222,12 +222,12 @@ export interface OverseasHolding {
 export interface OverseasBalanceSummary {
   holdings: OverseasHolding[];
   totalProfitLoss: number;
-  totalProfitRate: number;
+  totalProfitRate: number | null;
   realizedProfitLoss: number;
   /** Only present when the adapter's legacy field differs from the requested currency/meaning. */
   realizedProfitLossCurrency?: string;
   realizedProfitLossLabel?: string;
-  totalBuyAmount: number;
+  totalBuyAmount: number | null;
 }
 
 export interface OverseasPendingOrder {
@@ -2126,6 +2126,7 @@ export async function getOverseasBalanceSummary(
   mode?: string,
   session?: string,
 ): Promise<OverseasBalanceSummary | null> {
+  const isToss = getStoredExecutionBroker() === "toss";
   const params = new URLSearchParams({
     OVRS_EXCG_CD: orderExchange,
     TR_CRCY_CD: currency,
@@ -2159,13 +2160,13 @@ export async function getOverseasBalanceSummary(
       currency: String(item.tr_crcy_cd ?? currency),
     })),
     totalProfitLoss: toNumber(output2.tot_evlu_pfls_amt),
-    totalProfitRate: toNumber(output2.tot_pftrt),
+    totalProfitRate: isToss && output2.tot_pftrt === null ? null : toNumber(output2.tot_pftrt),
     realizedProfitLoss: toNumber(
       output2.ovrs_rlzt_pfls_amt2 || output2.ovrs_rlzt_pfls_amt,
     ),
     ...(output2.ovrs_rlzt_pfls_crcy_cd ? { realizedProfitLossCurrency: String(output2.ovrs_rlzt_pfls_crcy_cd) } : {}),
     ...(output2.ovrs_rlzt_pfls_label ? { realizedProfitLossLabel: String(output2.ovrs_rlzt_pfls_label) } : {}),
-    totalBuyAmount: toNumber(
+    totalBuyAmount: isToss && output2.frcr_buy_amt_smtl2 === null ? null : toNumber(
       output2.frcr_buy_amt_smtl2 || output2.frcr_buy_amt_smtl1,
     ),
   };

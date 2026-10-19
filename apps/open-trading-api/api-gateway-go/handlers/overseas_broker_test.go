@@ -9,7 +9,125 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
 )
+
+func TestOverseasTossBalanceUsesMarketValuePurchaseAmount(t *testing.T) {
+	// Official holdings filteredByUsSymbol example, with one counterexample per failure mode.
+	const example = `{"symbol":"AAPL","name":"Apple Inc.","marketCountry":"US","currency":"USD","quantity":"10","lastPrice":"170.00","averagePurchasePrice":"150.00","marketValue":{"purchaseAmount":"1500.00","amount":"1700.00","amountAfterCost":"1650.00"},"profitLoss":{"amount":"200.00","amountAfterCost":"150.00","rate":"0.1333","rateAfterCost":"0.10"}}`
+	for _, tc := range []struct {
+		name                      string
+		missing, invalid, partial bool
+	}{
+		{name: "MissingAll", missing: true},
+		{name: "MissingSome", missing: true, partial: true},
+		{name: "NonNumeric", invalid: true},
+		{name: "SpecExample"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var row map[string]any
+			if err := json.Unmarshal([]byte(example), &row); err != nil {
+				t.Fatal(err)
+			}
+			rows := []any{}
+			if tc.partial {
+				var valid map[string]any
+				if err := json.Unmarshal([]byte(example), &valid); err != nil {
+					t.Fatal(err)
+				}
+				rows = append(rows, valid)
+				row["symbol"] = "MSFT"
+			}
+			if tc.missing {
+				delete(asMap(row["marketValue"]), "purchaseAmount")
+			}
+			if tc.invalid {
+				asMap(row["marketValue"])["purchaseAmount"] = "not-a-number"
+				row["totalPurchaseAmount"], row["purchaseAmount"] = "invalid", "unknown"
+			}
+			if tc.missing && !tc.partial {
+				delete(row, "profitLoss")
+			}
+			rows = append(rows, row)
+			payload, err := json.Marshal(map[string]any{"result": map[string]any{"items": rows}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/oauth2/token":
+					_, _ = w.Write([]byte(`{"access_token":"test-only","expires_in":3600}`))
+				case "/api/v1/accounts":
+					_, _ = w.Write([]byte(`{"result":[{"accountNo":"fixture-account","accountSeq":1,"accountType":"BROKERAGE"}]}`))
+				case "/api/v1/holdings":
+					if r.Method != http.MethodGet {
+						t.Errorf("holdings method = %s, want GET", r.Method)
+					}
+					_, _ = w.Write(payload)
+				default:
+					t.Errorf("unexpected upstream path %q", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			client := toss.NewClient(&config.Config{TossProdAppKey: "test-only", TossProdSecretKey: "test-only", TossProdURL: upstream.URL})
+			app := fiber.New()
+			RegisterOverseasStockAccountGenerated(app.Group("/api/overseas-stock/account"), &Deps{Toss: client})
+			req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/inquire-balance?OVRS_EXCG_CD=NAS&TR_CRCY_CD=USD", nil)
+			req.Header.Set("X-Execution-Broker", "toss")
+			req.Header.Set("X-Execution-Profile", "prod")
+			resp, err := app.Test(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var result map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status=%d, want 200", resp.StatusCode)
+			}
+			var wantBuy, wantRate any
+			if !tc.missing && !tc.invalid {
+				wantBuy, wantRate = float64(1500), 200.0/1500*100
+			}
+			wantPnl := float64(200 * len(rows))
+			if tc.missing && !tc.partial {
+				wantPnl = 0
+			}
+			summary := asMap(result["output2"])
+			for key, want := range map[string]any{
+				"frcr_buy_amt_smtl2": wantBuy, "tot_evlu_amt": float64(1700 * len(rows)),
+				"tot_evlu_pfls_amt": wantPnl, "tot_pftrt": wantRate,
+			} {
+				if got, exists := summary[key]; !exists || got != want {
+					t.Errorf("%s=%v (exists=%v), want %v", key, got, exists, want)
+				}
+			}
+			output := asArray(result["output1"])
+			if len(output) != len(rows) {
+				t.Fatalf("holdings=%d, want %d", len(output), len(rows))
+			}
+			for i, item := range output {
+				var rowBuy, rowPnl, rowRate any = wantBuy, float64(200), 0.1333 * 100
+				if tc.partial && i == 0 {
+					rowBuy = float64(1500)
+				}
+				if tc.missing && !tc.partial {
+					rowPnl, rowRate = nil, nil
+				}
+				for key, want := range map[string]any{"pchs_frcr_amt": rowBuy, "frcr_evlu_pfls_amt": rowPnl, "evlu_pfls_rt": rowRate} {
+					if got, exists := asMap(item)[key]; !exists || got != want {
+						t.Errorf("row %d %s=%v (exists=%v), want %v", i, key, got, exists, want)
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestOverseasSessionPolicyMatrix(t *testing.T) {
 	t.Parallel()

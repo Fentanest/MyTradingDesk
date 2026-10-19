@@ -64,7 +64,7 @@ export function DeskMobileHome({
         {account ? (
           <>
             <span title={account.totalEvalStatus === "partial" ? "현금 조회가 완료되지 않은 부분값입니다." : undefined}><small>총 평가{account.totalEvalStatus === "partial" ? " · 일부 미조회" : ""}</small><strong>{P.price(Math.round(account.totalEval))}</strong></span>
-            <span><small>평가손익</small><strong className={deskDirClass(account.unrealized)}>{account.unrealized > 0 ? "+" : ""}{P.price(Math.round(account.unrealized))} · {account.unrealizedRate > 0 ? "+" : ""}{account.unrealizedRate.toFixed(2)}%</strong></span>
+            <span><small>평가손익</small><strong className={deskDirClass(account.unrealized)}>{account.unrealized > 0 ? "+" : ""}{P.price(Math.round(account.unrealized))} · {account.unrealizedRate === null ? "미조회" : `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`}</strong></span>
             <span><small>실현손익</small><strong className={deskDirClass(account.realized)}>{account.realized > 0 ? "+" : ""}{P.price(Math.round(account.realized))}</strong></span>
           </>
         ) : (

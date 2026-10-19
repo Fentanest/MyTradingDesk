@@ -52,11 +52,11 @@ export function DeskAccountPanel({
         <div className="ds-hero-stats">
           {[
             { label: account.cashLabel ?? "예수금", value: account.cashState === "unavailable" || account.cash === null ? "미조회" : money(account.cash), title: account.cashState === "unavailable" ? account.cashReason ?? "주문가능 현금 조회 실패" : undefined },
-            { label: "매입금액", value: money(account.buyAmount) },
+            { label: "매입금액", value: account.buyAmount === null ? "미조회" : money(account.buyAmount) },
             { label: "평가금액", value: money(account.evalAmount) },
             { label: account.totalEvalStatus === "partial" ? "총 평가 · 일부 미조회" : "총 평가", value: money(account.totalEval), title: account.totalEvalStatus === "partial" ? "조회된 평가액만 포함한 부분값입니다. 현금 조회가 완료되지 않았습니다." : undefined },
             { label: "평가손익", value: `${account.unrealized > 0 ? "+" : ""}${money(account.unrealized)}`, tone: deskDirClass(account.unrealized) },
-            { label: "평가손익률", value: `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`, tone: deskDirClass(account.unrealizedRate) },
+            { label: "평가손익률", value: account.unrealizedRate === null ? "미조회" : `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`, tone: account.unrealizedRate === null ? undefined : deskDirClass(account.unrealizedRate) },
             { label: presentation.id === "us" ? account.realizedLabel ?? "실현손익" : "실현손익", value: `${account.realized > 0 ? "+" : ""}${money(account.realized, account.realizedCurrency)}`, tone: deskDirClass(account.realized) },
           ].map((r) => (
             <div key={r.label} className="ds-stat" style={{ gap: 2 }} title={r.title}>
@@ -65,6 +65,11 @@ export function DeskAccountPanel({
             </div>
           ))}
         </div>
+        {presentation.id === "us" && (account.broker === "토스증권" || account.broker === "토스") && (
+          <p className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", marginTop: "var(--ds-space-sm)" }}>
+            채권·실현손익 미포함(토스 공식 API 한계)
+          </p>
+        )}
       </div>
 
       {/* 보유종목 */}
