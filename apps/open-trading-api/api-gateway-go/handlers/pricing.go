@@ -613,7 +613,7 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 			decimal, _ := new(big.Rat).SetString(price.Price)
 			row.Native = portfoliomodel.NativeHoldingValue(h, decimal, price.QuotedAt, "projection_price_vector")
 			if h.InstrumentType == "" || (h.Market == "kr" && h.ListingBoard == "") {
-				row.Reason = "instrument_unclassified"
+				row.Reason = firstNonEmptyString(h.ClassificationReason, "instrument_unclassified")
 				result.Projections = append(result.Projections, row)
 				continue
 			}

@@ -1,0 +1,119 @@
+{
+  "kr": [
+    {
+      "code": "000660",
+      "name": "SK하이닉스",
+      "market": "KOSPI",
+      "etf_gubun": " ",
+      "security_group": "ST",
+      "is_spac": false
+    },
+    {
+      "code": "005930",
+      "name": "삼성전자",
+      "market": "KOSPI",
+      "etf_gubun": " ",
+      "security_group": "ST",
+      "is_spac": false
+    },
+    {
+      "code": "009150",
+      "name": "삼성전기",
+      "market": "KOSPI",
+      "etf_gubun": " ",
+      "security_group": "ST",
+      "is_spac": false
+    },
+    {
+      "code": "024110",
+      "name": "기업은행",
+      "market": "KOSPI",
+      "etf_gubun": " ",
+      "security_group": "ST",
+      "is_spac": false
+    },
+    {
+      "code": "032830",
+      "name": "삼성생명",
+      "market": "KOSPI",
+      "etf_gubun": " ",
+      "security_group": "ST",
+      "is_spac": false
+    },
+    {
+      "code": "069500",
+      "name": "KODEX 200",
+      "market": "KOSPI",
+      "etf_gubun": "1",
+      "security_group": "08",
+      "is_spac": false
+    },
+    {
+      "code": "500067",
+      "name": "신한 레버리지 10년 국채선물 ETN",
+      "market": "KOSPI",
+      "etf_gubun": "2",
+      "security_group": "15",
+      "is_spac": false
+    },
+    {
+      "code": "257720",
+      "name": "실리콘투",
+      "market": "KOSDAQ",
+      "etf_gubun": " ",
+      "security_group": "ST",
+      "is_spac": false
+    }
+  ],
+  "us": [
+    {
+      "symbol": "AMZN",
+      "exchange": "NAS",
+      "name_en": "AMAZON COM INC",
+      "name_ko": "아마존닷컴",
+      "security_type": "2"
+    },
+    {
+      "symbol": "HPE",
+      "exchange": "NYS",
+      "name_en": "HEWLETT PACKARD ENTERPRISE CO",
+      "name_ko": "휴렛 팩커드 엔터프라이즈",
+      "security_type": "2"
+    },
+    {
+      "symbol": "HPQ",
+      "exchange": "NYS",
+      "name_en": "HP INCORPORATION",
+      "name_ko": "HP",
+      "security_type": "2"
+    },
+    {
+      "symbol": "IBM",
+      "exchange": "NYS",
+      "name_en": "INTERNATIONAL BUS MACH CORP",
+      "name_ko": "IBM",
+      "security_type": "2"
+    },
+    {
+      "symbol": "NET",
+      "exchange": "NYS",
+      "name_en": "CLOUDFLARE INC",
+      "name_ko": "클라우드플레어",
+      "security_type": "2"
+    },
+    {
+      "symbol": "SPY",
+      "exchange": "AMS",
+      "name_en": "STATE STREET SPDR S&P 500 ETF",
+      "name_ko": "SPDR S&P 500",
+      "security_type": "3"
+    },
+    {
+      "symbol": "STX",
+      "exchange": "NAS",
+      "name_en": "SEAGATE TECHNOLOGY HOLDINGS PLC",
+      "name_ko": "시게이트 테크놀로지 홀딩스",
+      "security_type": "2"
+    }
+  ]
+}

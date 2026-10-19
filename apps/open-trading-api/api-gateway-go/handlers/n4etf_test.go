@@ -26,11 +26,15 @@ import (
 
 func TestN4ETFProjectionGatePriorityAndRawIndependence(t *testing.T) {
 	for _, venue := range []string{"J", "UN"} {
-		for _, scenario := range []string{"fresh", "price_missing", "quote_stale", "unclassified", "domestic_foreign_asset"} {
+		for _, scenario := range []string{"fresh", "price_missing", "quote_stale", "unclassified", "master_missing", "domestic_foreign_asset"} {
 			t.Run(venue+"/"+scenario, func(t *testing.T) {
 				holding := portfoliomodel.Holding{Market: "kr", Symbol: "069500", Name: "비과세처럼 보이는 합성 ETF", ListingBoard: "KOSPI", InstrumentType: "ETF", Currency: "KRW", Quantity: 10, AveragePrice: 10000, PurchaseAmount: 100000, EvaluationAmount: 110000}
 				if scenario == "unclassified" {
 					holding.ListingBoard = ""
+				}
+				if scenario == "master_missing" {
+					holding.InstrumentType = ""
+					holding.ClassificationReason = "instrument_master_missing"
 				}
 				if scenario == "domestic_foreign_asset" {
 					holding.Name = "합성 미국 지수 ETF"
@@ -99,6 +103,8 @@ func TestN4ETFProjectionGatePriorityAndRawIndependence(t *testing.T) {
 						want = scenario
 					case "unclassified":
 						want = "instrument_unclassified"
+					case "master_missing":
+						want = "instrument_master_missing"
 					}
 					if len(envelope.Data.Projections) != 1 {
 						t.Fatalf("rows=%s", body)
