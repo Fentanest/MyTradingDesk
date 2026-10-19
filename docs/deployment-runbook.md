@@ -143,12 +143,12 @@ reader revision이 불변이면 쓰기 없는 검증으로 확인한다. revisio
 - **스크리너 컨테이너 정리**: A1 부터 compose 에 `market-screener` 가 없다. `deploy-compose.sh` 는 `--remove-orphans` 를 쓰지 않으므로 배포 뒤 옛 컨테이너가 남는다. 배포·확인 뒤 `docker stop mytradingdesk-market-screener-1 && docker rm mytradingdesk-market-screener-1` 로 지운다(이미지는 남겨도 된다). Redis 의 `md:screener:*` 키는 소비자가 없어 TTL 없이 남아도 무해하지만 정리하려면 `DEL md:screener:candidates md:screener:metadata`.
 - **체결통보는 주문 키 전용(9/24 사용자 결정)**: 체결통보는 주문을 낸 키로만 온다 — 한투는 HTS ID 짝 앱키에서만 등록된다(다른 키로 등록하면 `OPSP0017` 후 연결 종료, 9/24 실측), LS 는 계좌에 묶인 앱키라 구독 키의 SC1/AS1 은 다른 계좌 체결이다. F2 전환 뒤 피드의 LS #1 시스템 세션에 SC1/AS1, 한투 #1 세션에 H0STCNI0/H0GSCNI0를 등록한다. 코어는 게이트웨이 내부 SSE를 소비한다. 분리 P2-①부터 추가 구독 키 입력은 받지 않는다.
 - LS 는 SC1 만으로 국내 통보 정상, AS1 은 해외 권한 필요. AS1 등록이 거절되면 키 현황의 AS1 `unavailable`·`rsp_cd`를 확인하고 미장 잡은 `Closed`와 15초 REST 대사를 유지한다.
-- **LS 단일 키 입력(P2-①)**: `LS_PROD_APP`·`LS_PROD_SEC` 한 쌍만 코디네이터에 전달한다. 폐기된 `LS_WS_APP/SEC/NAME_1~3` 입력은 env 계약 검사가 거절하며 core의 APP/SEC 값은 Compose에서 빈 값으로 마스킹한다. 키의 전체 세션 한도 3과 legacy 피드2·코어1 / f2 피드3 배분은 유지한다.
+- **LS 단일 키 입력(P2-①)**: `LS_PROD_APP`·`LS_PROD_SEC` 한 쌍만 코디네이터에 전달한다(WTS-KEY-FILES부터 환경변수가 아니라 `data/secrets/ls-coordinator/credentials/ls-prod-{app,sec}` 파일, `deploy-compose.sh`가 `.env`에서 옮기고 바뀐 경우만 코디네이터를 재생성). 폐기된 `LS_WS_APP/SEC/NAME_1~3` 입력은 env 계약 검사가 거절하며 core의 APP/SEC 값은 Compose에서 빈 값으로 마스킹한다. 키의 전체 세션 한도 3과 legacy 피드2·코어1 / f2 피드3 배분은 유지한다.
 - 확인: 시스템 현황 '실시간 키 현황'에서 단일 PROD의 세션 ≤ 3, 세션별 등록 ≤ 195(+ 데스크 호가 예약 5), 주문 키의 SC1/AS1 등록·마지막 수신 시각.
 
 ## F1 B 한투 실시간 키 (2026-09-24~)
 
-- **입력(P2-①)**: `KIS_PROD_APP`·`KIS_PROD_SEC` 한 쌍만 사용한다. 피드는 Compose의 `KIS_ORDER_APP`·`KIS_ORDER_SEC` 별칭으로 approval_key를 발급하고 `KIS_HTS_ID`로 단일 `kis:0` 세션의 체결통보를 등록한다. 폐기된 `KIS_WS_APP/SEC/NAME_1~3` 입력은 env 계약 검사가 거절하며 core의 APP/SEC 값은 빈 값으로 마스킹한다. 계좌번호·HTS ID는 상태 화면·로그에 노출하지 않는다.
+- **입력(P2-①)**: `KIS_PROD_APP`·`KIS_PROD_SEC` 한 쌍만 사용한다. 피드는 Compose의 `KIS_ORDER_APP`·`KIS_ORDER_SEC` 별칭으로 approval_key를 발급하고 `KIS_HTS_ID`로 단일 `kis:0` 세션의 체결통보를 등록한다. 폐기된 `KIS_WS_APP/SEC/NAME_1~3` 입력은 env 계약 검사가 거절하며 core는 APP/SEC를 env 대신 `data/secrets/core-engine/kis-prod-{app,sec}` 파일로 읽는다(env는 빈 값 마스킹, 피드는 UID 65532라 env 별칭 유지). 계좌번호·HTS ID는 상태 화면·로그에 노출하지 않는다.
 - **한도(2026-09-24 실측)**: 세션당 **41건**(42번째부터 `OPSP0008 MAX SUBSCRIBE OVER`), 앱키당 세션 **1개**. 단일 PROD는 통보 2건·데스크 호가 1칸을 빼고 종목 구독 38건을 쓴다. 기존 legacy 양보·f2 전환 조건은 유지한다.
 - **전환 인계**: 기존 폐기 번호 키 env 항목과 owner 파일 정리는 분리 P7/P8에서 수행한다. REST 풀 코드 자체는 P4에서 캔들 핸들러와 함께 제거한다.
 - **데스크 호가**: 게이트웨이가 `data/shared/market-feed/desk-orderbook-demand.json`(90초 만료)에 데스크가 연 호가 종목을 적고, 세션마다 예약칸(LS 5·한투 1)을 가장 최근에 연 종목의 호가에 쓴다(화면 '데스크 호가(예약칸)'). 데스크가 닫히면 그 호가만 해제한다.

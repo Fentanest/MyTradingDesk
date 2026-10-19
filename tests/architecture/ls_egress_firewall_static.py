@@ -194,7 +194,7 @@ elif args[:2] == ["inspect", "-f"] and args[3] in projects:
         print(args[3])
     elif args[2] == "{{range .Config.Env}}{{println .}}{{end}}":
         if args[3] == "wts-coordinator":
-            print("LS_PROD_APP=synthetic\\nLS_PROD_SEC=synthetic\\nLS_PROD_URL=https://example.invalid:8080")
+            print("LS_PROD_URL=https://example.invalid:8080")
         else:
             print("LS_PROD_URL=https://example.invalid:8080")
     else:

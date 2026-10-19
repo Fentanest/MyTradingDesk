@@ -474,3 +474,31 @@ func TestMK1QuarantineAfterTokenPreparationReselectsBeforePhysicalSend(t *testin
 		t.Fatalf("quarantined PROD sent: %+v %v count=%d", out, err, business.Load())
 	}
 }
+
+// WTS-KEY-FILES: the coordinator reads its PROD pair from owner files; a
+// missing file keeps the env result (unset = not configured), a bad file fails.
+func TestLoadProdCredentialPrefersOwnerFilesAndKeepsMissingAsUnconfigured(t *testing.T) {
+	dir := t.TempDir()
+	for name, value := range map[string]string{"ls-prod-app": "file-app\n", "ls-prod-sec": "file-sec\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, sec, err := loadProdCredential(dir, "env-app", "env-sec")
+	if err != nil || app != "file-app" || sec != "file-sec" {
+		t.Fatalf("file pair not used: app=%q sec=%q err=%v", app, sec, err)
+	}
+	app, sec, err = loadProdCredential(t.TempDir(), "", "")
+	if err != nil || app != "" || sec != "" {
+		t.Fatalf("missing files must stay unconfigured: app=%q sec=%q err=%v", app, sec, err)
+	}
+	if newProdCredentialState(app, sec).key != nil {
+		t.Fatal("missing files must not configure a credential")
+	}
+	if err := os.Chmod(filepath.Join(dir, "ls-prod-sec"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadProdCredential(dir, "", ""); err == nil || !strings.Contains(err.Error(), "mode") {
+		t.Fatalf("world-readable credential file must fail closed: %v", err)
+	}
+}

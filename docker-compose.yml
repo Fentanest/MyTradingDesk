@@ -303,8 +303,9 @@ services:
       N18_ISSUER_URL: http://api-gateway:2997
       DATA_ROOT: /app/data
       TZ: ${TZ:-Asia/Seoul}
-      LS_PROD_APP: ${LS_PROD_APP:-}
-      LS_PROD_SEC: ${LS_PROD_SEC:-}
+      # LS 앱키·시크릿은 환경변수가 아니라 owner 파일(ls-prod-app/ls-prod-sec)로 받는다.
+      # scripts/materialize-owner-secret-files.py 가 .env 값을 옮기고 배포가 바뀐 경우만 재생성한다.
+      LS_COORDINATOR_CREDENTIALS_DIR: /run/secrets/ls-coordinator-credentials
       # P2: LS는 단일 PROD 키만 입력받는다. REST 풀 코드 제거는 P4에서 수행한다.
       LS_PROD_URL: ${LS_PROD_URL:-https://openapi.ls-sec.co.kr:8080}
       # 호스트 nft refresh가 현 부팅에서 exact policy/set 재검증에 성공했고 3분 이내인지 확인한다.
@@ -324,6 +325,7 @@ services:
       - "127.0.0.1:2996:2996"
     volumes:
       - ${OPERATIONS_DATA_DIR:-./data/operations}:/app/data
+      - ./data/secrets/ls-coordinator/credentials:/run/secrets/ls-coordinator-credentials:ro
     healthcheck:
       <<: *healthcheck-fast
       test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2996/health/ready" ]
@@ -438,8 +440,11 @@ services:
       CANDLE_UPDATE_AT_NXT: ${CANDLE_UPDATE_AT_NXT:-20:30}
       # watch-bot 신호 평가가 읽는 venue(기본 krx — 공식 정규장).
       WATCH_BOT_CANDLE_VENUE: ${WATCH_BOT_CANDLE_VENUE:-krx}
-      KIS_PROD_APP: ${KIS_PROD_APP:-}
-      KIS_PROD_SEC: ${KIS_PROD_SEC:-}
+      # 한투 앱키·시크릿은 owner 파일(kis-prod-app/kis-prod-sec)로 받는다. env_file(.env)이
+      # 같은 이름을 넘기지 않도록 빈 값으로 마스킹한다.
+      CORE_ENGINE_CREDENTIALS_DIR: /run/secrets/core-engine
+      KIS_PROD_APP: ""
+      KIS_PROD_SEC: ""
       KIS_HTS_ID: ${KIS_HTS_ID:-}
       KIS_PROD_ACCOUNT: ${KIS_PROD_ACCOUNT:-}
       KIS_PRODUCT_CODE: ${KIS_PRODUCT_CODE:-01}
@@ -481,6 +486,7 @@ services:
       - ${SHARED_DATA_DIR:-./data/shared}:/app/data/shared
       - ${SHARED_DATA_DIR:-./data/shared}/writer-authority:/app/data/shared/writer-authority:ro
       - ${OPERATIONS_DATA_DIR:-./data/operations}:/app/data/operations:ro
+      - ./data/secrets/core-engine:/run/secrets/core-engine:ro
     depends_on:
       ls-coordinator:
         # Firewall refresh needs the running core identity, so health ordering
@@ -583,6 +589,8 @@ services:
       # 한투 실시간 구독 키(F1 B). #2는 MK-4 gateway owner 파일에도 주입한다. 주문 키(KIS_ORDER_APP/SEC)는 9/24 사용자
       # 결정으로 한투 #1 구독 키를 겸한다 — 실시간 approval_key 발급에만 쓰고 주문·계좌·REST
       # 시세에는 쓰지 않는다. legacy 동안 코어 체결 소켓에 양보하고 F2 ④에서 해제한다.
+      # 이 서비스는 UID 65532 로 돌아 0600 owner 파일을 읽지 못하므로 환경변수 별칭을 유지한다
+      # (.env 값이 바뀌면 compose up 이 설정 변경으로 감지해 재생성한다).
       KIS_PROD_URL: ${KIS_PROD_URL:-https://openapi.koreainvestment.com:9443}
       KIS_PROD_WS_URL: ${KIS_PROD_WS_URL:-ws://ops.koreainvestment.com:21000}
       KIS_ORDER_APP: ${KIS_PROD_APP:-}

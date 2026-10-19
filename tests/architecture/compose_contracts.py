@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import re
 import shutil
@@ -103,7 +104,8 @@ def test_deploy_path_rejects_an_external_revision_before_compose_build():
 
 def test_deploy_stages_coordinator_until_current_firewall_identity_is_ready():
     source = (ROOT / "scripts/deploy-compose.sh").read_text(encoding="utf-8")
-    staged = "compose up -d --no-deps ls-coordinator"
+    materialize = "materialize-owner-secret-files.py\" --changed-services"
+    staged = 'compose up -d --no-deps "${coordinator_recreate[@]}" ls-coordinator'
     ready = "wait_for_coordinator_firewall_ready"
     full = 'compose up -d --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}"'
 
@@ -111,7 +113,7 @@ def test_deploy_stages_coordinator_until_current_firewall_identity_is_ready():
     assert ready in source
     assert full in source
     deploy_case = source.index("  deploy)")
-    assert deploy_case < source.index(staged, deploy_case)
+    assert deploy_case < source.index(materialize, deploy_case) < source.index(staged, deploy_case)
     assert source.index(staged, deploy_case) < source.index(ready, deploy_case)
     assert source.index(ready, deploy_case) < source.index(full, deploy_case)
 
@@ -448,6 +450,7 @@ def test_track_d_volume_cutover_uses_app_roots_and_exact_domain_mounts():
         },
         "ls-coordinator": {
             "${OPERATIONS_DATA_DIR:-./data/operations}:/app/data",
+            "./data/secrets/ls-coordinator/credentials:/run/secrets/ls-coordinator-credentials:ro",
         },
         "api-gateway": {
             "${API_GATEWAY_DATA_DIR:-./data/api-gateway}:/app/data",
@@ -462,6 +465,7 @@ def test_track_d_volume_cutover_uses_app_roots_and_exact_domain_mounts():
             "${SHARED_DATA_DIR:-./data/shared}:/app/data/shared",
             "${SHARED_DATA_DIR:-./data/shared}/writer-authority:/app/data/shared/writer-authority:ro",
             "${OPERATIONS_DATA_DIR:-./data/operations}:/app/data/operations:ro",
+            "./data/secrets/core-engine:/run/secrets/core-engine:ro",
         },
         "postgres": {
             "${POSTGRES_DATA_DIR:-./data/postgres}:/app/data",
@@ -581,6 +585,89 @@ def test_web_gateway_compresses_large_payloads_without_gzipping_sse():
 def test_wts_ls_pool_has_only_prod_credential_input():
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
     env = services["ls-coordinator"]["environment"]
-    assert env["LS_PROD_APP"] == "${LS_PROD_APP:-}"
-    assert env["LS_PROD_SEC"] == "${LS_PROD_SEC:-}"
+    assert "LS_PROD_APP" not in env and "LS_PROD_SEC" not in env
+    assert env["LS_COORDINATOR_CREDENTIALS_DIR"] == "/run/secrets/ls-coordinator-credentials"
     assert not any(key.startswith("LS_WS_") for key in env)
+
+
+_DEPLOY_DOCKER_MOCK = r'''#!/usr/bin/env python3
+import csv, json, os, sys
+args = sys.argv[1:]
+with open(os.environ["MOCK_CALL_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\n")
+revision = os.environ["IMAGE_REVISION"]
+rows = list(csv.reader(open(os.environ["MOCK_TSV"]), delimiter="\t"))
+if args[0] == "compose":
+    tail = args[args.index("docker-compose.yml") + 1:]
+    if tail[-3:] == ["config", "--format", "json"]:
+        print(json.dumps({"services": {s: {"image": f"local/{o}:t", "build": {"args": {"VCS_REF": revision}}}
+                                       for s, o, _ in rows}}))
+    elif tail == ["config", "--services"]:
+        print("\n".join(s for s, _, _ in rows if s != "tradingagents-cli"))
+    elif tail[:3] == ["ps", "--all", "--quiet"]:
+        print("cid-" + tail[3])
+    sys.exit(0)
+if args[:2] == ["image", "inspect"]:
+    print(revision)
+elif args[0] == "inspect":
+    fmt = args[2]
+    print("healthy" if "Health" in fmt else "running" if "State.Status" in fmt else revision)
+'''
+
+
+def test_deploy_recreates_only_services_whose_owner_key_files_changed(tmp_path):
+    """WTS-KEY-FILES: docker is a synthetic recorder; materializer runs on fixtures."""
+    for relative in ("scripts/deploy-compose.sh", "scripts/source-build-images.tsv",
+                     "scripts/materialize-owner-secret-files.py", "docker-compose.yml"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    (tmp_path / ".env").write_text(
+        "KIS_PROD_APP=synthetic-app\nKIS_PROD_SEC=synthetic-sec\n"
+        "LS_PROD_APP=synthetic-ls-app\nLS_PROD_SEC=\nOPENAI_API_KEY=synthetic-openai\n",
+        encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(_DEPLOY_DOCKER_MOCK)
+    (bin_dir / "docker").chmod(0o755)
+    calls = tmp_path / "calls.jsonl"
+    env = os.environ.copy()
+    env.update(
+        PATH=f"{bin_dir}:{env['PATH']}", MOCK_CALL_LOG=str(calls),
+        MOCK_TSV=str(tmp_path / "scripts/source-build-images.tsv"),
+        GIT_DIR=subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip(),
+        GIT_WORK_TREE=str(ROOT),
+    )
+
+    def deploy() -> tuple[list[list[str]], str]:
+        calls.write_text("")
+        result = subprocess.run(["bash", str(tmp_path / "scripts/deploy-compose.sh")], cwd=tmp_path,
+                                env=env, text=True, capture_output=True, check=False)
+        assert result.returncode == 0, result.stderr
+        assert "synthetic" not in result.stdout + result.stderr
+        ups = [c[c.index("up"):] for c in map(json.loads, calls.read_text().splitlines()) if "up" in c]
+        return ups, result.stdout
+
+    ups, stdout = deploy()
+    assert ups[0] == ["up", "-d", "--no-deps", "--force-recreate", "ls-coordinator"]
+    assert ups[1] == ["up", "-d", "--no-deps", "--force-recreate", "api-gateway", "core-engine",
+                      "tradingagents-web"]
+    assert ups[2][:3] == ["up", "-d", "--wait"] and len(ups) == 3
+    assert "활성 프로필 밖이라 재생성 안 함: tradingagents-cli" in stdout
+    secrets = tmp_path / "data/secrets"
+    assert (secrets / "core-engine/kis-prod-app").read_text() == "synthetic-app"
+    assert (secrets / "ls-coordinator/credentials/ls-prod-app").stat().st_mode & 0o777 == 0o600
+    assert not (secrets / "ls-coordinator/credentials/ls-prod-sec").exists()  # empty value: no file
+
+    ups, _ = deploy()  # unchanged .env: original staging, nothing forced
+    assert ups[0] == ["up", "-d", "--no-deps", "ls-coordinator"]
+    assert len(ups) == 2 and not any("--force-recreate" in up for up in ups)
+
+    (tmp_path / ".env").write_text(  # rotated KIS key, LS value cleared
+        "KIS_PROD_APP=synthetic-app-2\nKIS_PROD_SEC=synthetic-sec\nLS_PROD_APP=\n"
+        "OPENAI_API_KEY=synthetic-openai\n", encoding="utf-8")
+    ups, _ = deploy()
+    assert ups[0] == ["up", "-d", "--no-deps", "ls-coordinator"]
+    assert ups[1] == ["up", "-d", "--no-deps", "--force-recreate", "api-gateway", "core-engine"]
+    assert (secrets / "core-engine/kis-prod-app").read_text() == "synthetic-app-2"
+    assert (secrets / "ls-coordinator/credentials/ls-prod-app").read_text() == "synthetic-ls-app"

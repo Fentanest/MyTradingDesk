@@ -5,6 +5,12 @@ The script never prints values. Writes use an owner-only temporary file plus
 fsync/atomic replace, and symlink targets are rejected. Copying the whole .env
 was rejected because each consumer would retain unrelated credentials. BL-4 adds
 context-service's six static consumers; observed-only pruning was rejected.
+WTS-KEY-FILES: the LS coordinator and core-engine read their broker key pair
+from owner files too, and deploy-compose.sh runs this script before compose up.
+A changed .env value replaces the file (an empty value keeps it), and
+--changed-services prints only the services whose files changed so the deploy
+recreates exactly those. ls-market-feed keeps its env alias: it runs as UID
+65532, which cannot read these 0600 host files.
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ import argparse
 import ast
 import os
 import stat
+import sys
 from pathlib import Path
 
 
@@ -78,6 +85,14 @@ SERVICE_MAPPINGS = {
         "TOSSINVEST_PROD_APP_KEY": "tossinvest-prod-app-key",
         "TOSSINVEST_PROD_SECRET_KEY": "tossinvest-prod-secret-key",
     },
+    "ls-coordinator": {
+        "LS_PROD_APP": "ls-prod-app",
+        "LS_PROD_SEC": "ls-prod-sec",
+    },
+    "core-engine": {
+        "KIS_PROD_APP": "kis-prod-app",
+        "KIS_PROD_SEC": "kis-prod-sec",
+    },
 }
 
 SERVICE_DIRECTORIES = {
@@ -85,6 +100,8 @@ SERVICE_DIRECTORIES = {
     "tradingagents-web": Path("tradingagents-web"),
     "tradingagents-cli": Path("tradingagents-cli"),
     "api-gateway": Path("api-gateway"),
+    "ls-coordinator": Path("ls-coordinator/credentials"),
+    "core-engine": Path("core-engine"),
 }
 
 
@@ -116,7 +133,15 @@ def atomic_write_secret(path: Path, value: str) -> bool:
             raise SystemExit(f"refusing non-regular credential target: {path}")
         if stat.S_IMODE(existing.st_mode) != 0o600:
             raise SystemExit(f"existing credential file mode must be 0600: {path}")
-        return False
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            current = b""
+            while chunk := os.read(fd, 65_536):
+                current += chunk
+        finally:
+            os.close(fd)
+        if current == value.encode("utf-8"):
+            return False
     temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(temporary, flags, 0o600)
@@ -134,6 +159,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
     parser.add_argument("--secrets-root", type=Path, default=Path("data/secrets"))
+    parser.add_argument(
+        "--changed-services",
+        action="store_true",
+        help="print changed service names on stdout and the summary on stderr",
+    )
     args = parser.parse_args()
     values = parse_env(args.env_file)
     counts: dict[str, int] = {}
@@ -151,7 +181,14 @@ def main() -> int:
     summary = ", ".join(
         f"{service}={count}" for service, count in sorted(counts.items())
     )
-    print(f"materialized credential files (values suppressed): {summary}")
+    message = f"materialized credential files (values suppressed): {summary}"
+    if args.changed_services:
+        print(message, file=sys.stderr)
+        for service, count in sorted(counts.items()):
+            if count:
+                print(service)
+    else:
+        print(message)
     return 0
 
 

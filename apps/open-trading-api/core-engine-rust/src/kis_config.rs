@@ -1,6 +1,11 @@
 //! Loads production KIS credentials and account settings from environment variables.
+//! WTS-KEY-FILES: the app key/secret come from owner files `kis-prod-app` /
+//! `kis-prod-sec` under `CORE_ENGINE_CREDENTIALS_DIR` (Compose masks the env
+//! names). A missing file keeps the env value, so an absent key behaves as before.
 //! Broker paper-account keys are intentionally absent; dry-run watch jobs use a
 //! separate simulated portfolio contract and never select a KIS mock endpoint.
+
+use std::path::Path;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -30,6 +35,11 @@ impl KisConfig {
 
         let mut cfg = KisConfig::default();
         cfg.apply_env();
+        if let Ok(dir) = std::env::var("CORE_ENGINE_CREDENTIALS_DIR") {
+            if !dir.trim().is_empty() {
+                cfg.apply_credential_files(Path::new(dir.trim()))?;
+            }
+        }
         if cfg.my_app.is_empty() && cfg.my_acct_stock.is_empty() {
             anyhow::bail!("no KIS credentials/account configured via environment variables (.env)");
         }
@@ -59,6 +69,21 @@ impl KisConfig {
         }
     }
 
+    /// Owner files override env values; a missing file leaves the field as is.
+    /// Symlinks, non-regular files, modes other than 0600/0640 and empty files
+    /// fail closed (the caller then disables order endpoints).
+    fn apply_credential_files(&mut self, dir: &Path) -> Result<()> {
+        for (name, dst) in [
+            ("kis-prod-app", &mut self.my_app),
+            ("kis-prod-sec", &mut self.my_sec),
+        ] {
+            if let Some(value) = read_owner_credential_file(&dir.join(name))? {
+                *dst = value;
+            }
+        }
+        Ok(())
+    }
+
     fn apply_env(&mut self) {
         override_env(&mut self.my_app, &["KIS_PROD_APP"]);
         override_env(&mut self.my_sec, &["KIS_PROD_SEC"]);
@@ -67,6 +92,43 @@ impl KisConfig {
         override_env(&mut self.my_prod, &["KIS_PRODUCT_CODE"]);
         override_env(&mut self.my_agent, &["KIS_USER_AGENT"]);
     }
+}
+
+fn read_owner_credential_file(path: &Path) -> Result<Option<String>> {
+    use std::io::Read;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("credential");
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => anyhow::bail!("open credential file safely {name}: {e}"),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        anyhow::bail!("credential file is not regular: {name}");
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o600 && mode != 0o640 {
+        anyhow::bail!("credential file mode must be 0600 or 0640: {name}");
+    }
+    let mut payload = String::new();
+    (&mut file).take(65_537).read_to_string(&mut payload)?;
+    if payload.len() > 65_536 {
+        anyhow::bail!("credential file is too large: {name}");
+    }
+    let value = payload.trim();
+    if value.is_empty() {
+        anyhow::bail!("credential file is empty: {name}");
+    }
+    Ok(Some(value.to_string()))
 }
 
 fn load_dotenv() {
@@ -84,5 +146,49 @@ fn override_env(dst: &mut String, keys: &[&str]) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write(dir: &Path, name: &str, value: &str, mode: u32) {
+        let path = dir.join(name);
+        std::fs::write(&path, value).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn wts_key_files_owner_files_override_env_and_missing_files_keep_previous_behavior() {
+        let root = std::env::temp_dir().join(format!("wts-key-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut cfg = KisConfig {
+            my_app: "env-app".into(),
+            my_sec: "env-sec".into(),
+            ..KisConfig::default()
+        };
+        write(&root, "kis-prod-app", "file-app\n", 0o600);
+        write(&root, "kis-prod-sec", "file-sec\n", 0o600);
+        cfg.apply_credential_files(&root).unwrap();
+        assert_eq!(
+            cfg.creds_for(Mode::Prod),
+            Some(("file-app".into(), "file-sec".into()))
+        );
+
+        // Missing files: nothing configured stays nothing configured (orders disabled).
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut unset = KisConfig::default();
+        unset.apply_credential_files(&empty).unwrap();
+        assert_eq!(unset.creds_for(Mode::Prod), None);
+
+        // A world-readable key file fails closed.
+        write(&root, "kis-prod-sec", "file-sec", 0o644);
+        assert!(KisConfig::default().apply_credential_files(&root).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -175,6 +175,27 @@ cp .env.example .env
 - LLM: `OPENAI_API_KEY` 또는 사용하는 Provider 키
 - 데이터 소스: 필요 시 `ALPHA_VANTAGE_API_KEY`, `OPENDART_API_KEY`, `KRX_OPENAPI_KEY`, `BOK_ECOS_API_KEY`
 
+#### 2-1. 증권사 키 넣기·바꾸기
+
+`.env`에 키를 넣거나 바꾼 뒤 배포 명령 한 번이면 반영됩니다.
+
+```bash
+./scripts/deploy-compose.sh
+```
+
+배포가 compose 기동 전에 `scripts/materialize-owner-secret-files.py`를 실행해 `.env`의 허용 키를
+서비스별 `data/secrets/<서비스>/` 파일(0600, 값 출력 없음)로 옮기고, 파일이 실제로 바뀐 서비스만
+다시 만듭니다. 바뀐 게 없으면 재생성도 없습니다. `.env`에서 값을 비워 두면 기존 파일은 그대로
+둡니다(키를 없애려면 해당 파일을 지운 뒤 그 서비스를 직접 재생성).
+
+- 한투 `KIS_PROD_APP`/`KIS_PROD_SEC` → `api-gateway`·`core-engine` 파일. 시세 피드(`ls-market-feed`)는
+  UID 65532로 돌아 이 파일을 읽지 못하므로 환경변수 별칭(`KIS_ORDER_APP/SEC`)을 유지하며, 값이
+  바뀌면 compose가 설정 변경으로 감지해 재생성합니다.
+- LS `LS_PROD_APP`/`LS_PROD_SEC` → `ls-coordinator` 파일(`data/secrets/ls-coordinator/credentials/`).
+
+주의: 재생성되는 서비스는 잠시 멈추고 `core-engine`은 기동에 수 분이 걸릴 수 있습니다. 장중
+(국장 08:00~20:00, 미장 거래 시간)과 일봉 정산 시각(16:10·20:30)을 피해 배포하세요.
+
 루트 `.env`는 다음 모두의 단일 소스입니다.
 
 - `docker compose`

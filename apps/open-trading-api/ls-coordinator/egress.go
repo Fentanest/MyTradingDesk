@@ -207,11 +207,16 @@ func NewEgress(coordinator *Coordinator, dataRoot string) (*Egress, error) {
 			return nil, fmt.Errorf("LS coordinator caller auth: %w", err)
 		}
 	}
+	appKey, appSecret, err := loadProdCredential(strings.TrimSpace(os.Getenv("LS_COORDINATOR_CREDENTIALS_DIR")),
+		os.Getenv("LS_PROD_APP"), os.Getenv("LS_PROD_SEC"))
+	if err != nil {
+		return nil, fmt.Errorf("LS PROD credential: %w", err)
+	}
 	egress := &Egress{
 		orderGuard:  orderguard.NewGate(),
 		coordinator: coordinator,
 		baseURL:     strings.TrimRight(envDefault("LS_PROD_URL", "https://openapi.ls-sec.co.kr:8080"), "/"),
-		appKey:      strings.TrimSpace(os.Getenv("LS_PROD_APP")), appSecret: strings.TrimSpace(os.Getenv("LS_PROD_SEC")),
+		appKey:      appKey, appSecret: appSecret,
 		http: &http.Client{Timeout: 25 * time.Second}, contracts: officialTRContracts(),
 		authSecrets: secrets, authRequired: authRequired, tokens: map[string]tokenEntry{}, tokenPending: map[string]chan struct{}{},
 		completed: map[string]dedupeEntry{}, inflight: map[string]chan struct{}{},

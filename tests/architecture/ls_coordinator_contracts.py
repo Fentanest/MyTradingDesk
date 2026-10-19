@@ -122,8 +122,13 @@ def test_all_active_ls_rest_callers_use_v2_and_docker_secret():
 def test_only_central_egress_receives_ls_rest_credentials():
     services = _compose()["services"]
     egress = services["ls-coordinator"]["environment"]
-    assert egress["LS_PROD_APP"] == "${LS_PROD_APP:-}"
-    assert egress["LS_PROD_SEC"] == "${LS_PROD_SEC:-}"
+    # WTS-KEY-FILES: the pair arrives as owner files, never as process env.
+    assert "LS_PROD_APP" not in egress and "LS_PROD_SEC" not in egress
+    assert egress["LS_COORDINATOR_CREDENTIALS_DIR"] == "/run/secrets/ls-coordinator-credentials"
+    mount = "./data/secrets/ls-coordinator/credentials:/run/secrets/ls-coordinator-credentials:ro"
+    assert mount in services["ls-coordinator"]["volumes"]
+    assert all(mount not in (service.get("volumes") or [])
+               for name, service in services.items() if name != "ls-coordinator")
     for name in ("core-engine", "ls-market-feed"):
         env = services[name]["environment"]
         assert env["LS_PROD_APP"] == "", name
@@ -193,9 +198,9 @@ def test_deployment_tree_has_one_ls_rest_domain_and_credential_owner():
         "apps/open-trading-api/ls-coordinator/egress_test.go",
         "docker-compose.yml",
         "scripts/verify-ls-egress-runtime.sh",
+        "scripts/materialize-owner-secret-files.py",  # .env -> coordinator owner files only.
         "tests/architecture/ls_coordinator_contracts.py",
         "tests/architecture/compose_contracts.py",
-        "tests/architecture/ls_egress_firewall_static.py",  # Synthetic runtime gate credentials only.
     }
     # Numbered key literals remain only in rejection tests and empty Compose masks.
     assert ws_credential_owners == {

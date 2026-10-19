@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # 실행 컨테이너의 LS REST 자격증명 소유자가 coordinator 하나인지 값 노출 없이 검사한다.
+# WTS-KEY-FILES: coordinator도 앱키·시크릿을 owner 파일로 읽으므로 어떤 컨테이너 env에도
+# LS_PROD_APP/SEC 값이 있으면 안 되고, LS REST URL은 coordinator만 가진다.
 set -euo pipefail
 
 PROJECT_ROOT="${LS_EGRESS_PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -45,8 +47,12 @@ for container in "${running_containers[@]}"; do
     esac
   done
   if [ "$container_id" = "$coordinator_id" ]; then
-    [ -n "$app" ] && [ -n "$secret" ] && [ -n "$url" ] || {
-      echo "runtime gate: ls-coordinator is missing an LS REST credential/url" >&2
+    [ -n "$url" ] || {
+      echo "runtime gate: ls-coordinator is missing the LS REST url" >&2
+      exit 5
+    }
+    [ -z "$app" ] && [ -z "$secret" ] || {
+      echo "runtime gate: ls-coordinator exposes LS REST credentials in its environment" >&2
       exit 5
     }
     owners=$((owners + 1))
