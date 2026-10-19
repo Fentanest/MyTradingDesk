@@ -28,7 +28,7 @@ export function stableAccountLabels(accounts: readonly { broker: string; broker_
  return labels;
 }
 
-export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금(출금가능·예수금과 다를 수 있음)",toss_usd_buying_power:"주문가능 현금(출금가능·예수금과 다를 수 있음)",cash_unavailable:"확인 불가",cash_unverified:"근거 미확인",legacy_response_unverified:"구 응답 · 근거 미확인"} as Record<string,string>)[basis] ?? "원본 예수금 기준"; }
+export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kis_frcr_dncl_amt1:"외화 예수금(통화별 증거금 조회)",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금(출금가능·예수금과 다를 수 있음)",toss_usd_buying_power:"주문가능 현금(출금가능·예수금과 다를 수 있음)",cash_unavailable:"확인 불가",cash_unverified:"근거 미확인",legacy_response_unverified:"구 응답 · 근거 미확인"} as Record<string,string>)[basis] ?? "원본 예수금 기준"; }
 export function portfolioStateLabel(state: string) { return ({available:"확인",complete:"조회 완료",partial:"일부 미반영",exchange_rate_unavailable:"환율 확인 대기",unavailable:"확인 불가",coverage_unverified:"기록 근거 미확인",legacy_coverage_unverified:"이전 기록의 계좌 구성 미확인",market_closed:"양 시장 휴장",pending:"확인 대기",source_unavailable:"계좌 수신 대기",write_error:"저장 실패"} as Record<string,string>)[state] ?? "근거 확인 중"; }
 
 /** Completed account counts do not prove the stored daily record is verified. */

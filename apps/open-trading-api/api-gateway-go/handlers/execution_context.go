@@ -27,7 +27,7 @@ func marketDataKISContext(ctx context.Context) context.Context {
 	return authpkg.WithKISOrigin(ctx, "market_data")
 }
 
-// portfolioReadKISContext is limited again by kis.Client's three exact GET
+// portfolioReadKISContext is limited again by kis.Client's four exact GET
 // balance tuples. Reusing broad manual would let an automatic page visit reach
 // every generated KIS route, so it is deliberately a distinct origin.
 func portfolioReadKISContext(ctx context.Context) context.Context {

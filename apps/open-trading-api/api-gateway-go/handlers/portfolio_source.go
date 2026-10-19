@@ -133,42 +133,57 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 	}
 	at := source.observedNow()
 	account := basePortfolioAccount("kis", at)
-	raw, err := deps.KIS.Call(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
-		"/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R", kisBalanceParams(accountNo, productCode), nil)
+	domesticPages, domesticEnd, err := source.kisPortfolioPages(ctx, userID, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R",
+		kisBalanceParams(accountNo, productCode), "CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100")
 	if err != nil {
 		return portfoliomodel.SourceAccount{}, fmt.Errorf("KIS domestic balance: %w", err)
 	}
-	holdings, _, err := balanceParts(raw)
-	if err != nil {
-		return portfoliomodel.SourceAccount{}, err
+	domesticRowsValid := true
+	for _, page := range domesticPages {
+		holdings, _, err := balanceParts(page.raw)
+		if err != nil {
+			return portfoliomodel.SourceAccount{}, err
+		}
+		account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
+		domesticRowsValid = domesticRowsValid && portfolioHoldingRowsValid(page.doc, "output1", "hldg_qty")
 	}
-	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
 	enrichPortfolioDomesticHoldings(deps.DataRoot, account.Holdings)
-	var domesticDoc map[string]any
-	_ = json.Unmarshal(raw, &domesticDoc)
-	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(domesticDoc, "output1", "hldg_qty"))
+	if domesticEnd != "final" {
+		account.Warnings = append(account.Warnings, "KRW holdings continuation "+domesticEnd)
+	}
+	setPortfolioHoldingsCoverage(&account, "KRW", domesticEnd == "final" && domesticRowsValid)
+	domesticDoc := domesticPages[0].doc
 	if amount, state := portfolioKISKRWCash(domesticDoc); state == portfolioCashActual {
 		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
 	} else {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "KRW cash "+string(state))
 	}
+	if liability := kisPortfolioLiability(domesticDoc); liability != "" {
+		account.ValuationStatus = "partial"
+		account.Warnings = append(account.Warnings, liability)
+	}
 
-	overseasRaw, overseasErr := deps.KIS.Call(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
-		"/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R",
-		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""}, nil)
+	overseasPages, overseasEnd, overseasErr := source.kisPortfolioPages(ctx, userID, "/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R",
+		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""},
+		"CTX_AREA_FK200", "CTX_AREA_NK200", "ctx_area_fk200", "ctx_area_nk200")
 	if overseasErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "US holdings unavailable")
 	} else {
-		var overseas map[string]any
-		if err := json.Unmarshal(overseasRaw, &overseas); err != nil {
-			account.ValuationStatus = "partial"
-			account.Warnings = append(account.Warnings, "US holdings decode failure")
-		} else {
-			account.Holdings = append(account.Holdings, portfolioOverseasHoldings(firstArrayObjectsByKeys(overseas, "output1"))...)
-			setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(overseas, "output1", "ovrs_cblc_qty"))
+		rowsValid, rowCount := true, 0
+		for _, page := range overseasPages {
+			rows := firstArrayObjectsByKeys(page.doc, "output1")
+			rowCount += len(rows)
+			account.Holdings = append(account.Holdings, portfolioOverseasHoldings(rows)...)
+			rowsValid = rowsValid && portfolioHoldingRowsValid(page.doc, "output1", "ovrs_cblc_qty")
 		}
+		if overseasEnd != "final" {
+			account.Warnings = append(account.Warnings, "US holdings continuation "+overseasEnd)
+		}
+		// An empty listing is zero holdings only with an explicit zero summary.
+		emptyProven := rowCount > 0 || kisOverseasEmptyHoldingsExplicit(overseasPages[len(overseasPages)-1].doc)
+		setPortfolioHoldingsCoverage(&account, "USD", overseasEnd == "final" && rowsValid && emptyProven)
 	}
 	presentRaw, presentErr := deps.KIS.Call(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R",
@@ -186,6 +201,9 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			account.Warnings = append(account.Warnings, "USD cash decode failure")
 		} else if amount, ok := portfolioKISUSDCash(present); ok {
 			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
+		} else if amount, ok := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode, present); ok {
+			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
+			setPortfolioCashBasis(&account, "USD", "kis_frcr_dncl_amt1")
 		} else {
 			account.ValuationStatus = "partial"
 			account.Warnings = append(account.Warnings, "USD cash field unavailable")
@@ -594,6 +612,213 @@ func portfolioKISUSDCash(raw map[string]any) (float64, bool) {
 	return amount, found
 }
 
+// portfolioKISUSDRowAbsent is true only for a well-formed CTRP6504R output2
+// that simply has no USD row. That absence is not a zero (no official
+// "missing currency = 0" rule) and only permits the TTTC2101R lookup below.
+func portfolioKISUSDRowAbsent(raw map[string]any) bool {
+	rows, ok := raw["output2"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range rows {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		currency, ok := row["crcy_cd"].(string)
+		if !ok || currency == "USD" {
+			return false
+		}
+	}
+	return true
+}
+
+// kisForeignMarginUSDCash reads TTTC2101R (해외증거금 통화별조회), whose
+// output rows carry frcr_dncl_amt1 (외화예수금액) per currency. Only an explicit
+// USD row from a successful, final (tr_cont D/E) response counts; an error,
+// an absent USD row, or a pending/unobserved continuation leaves USD cash
+// unconfirmed.
+func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string, present map[string]any) (float64, bool) {
+	if !portfolioKISUSDRowAbsent(present) {
+		return 0, false
+	}
+	raw, headers, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
+		"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R",
+		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode}, nil, nil)
+	if err != nil || !kisContinuationFinal(headers) {
+		return 0, false
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return 0, false
+	}
+	return portfolioKISForeignMarginUSDCash(doc)
+}
+
+// TTTC2101R repeats one currency under several countries (e.g. USD for 미국,
+// 영국, 홍콩). The workbook gives no summing/duplication rule, so repeated USD
+// rows confirm only an agreed zero. 외화예수금액 is eligible cash only when the
+// same row states 미결제매수·미결제매도·외화미수 as explicit zero; otherwise its
+// settlement treatment is unproven.
+func portfolioKISForeignMarginUSDCash(raw map[string]any) (float64, bool) {
+	rows, ok := raw["output"].([]any)
+	if !ok {
+		return 0, false
+	}
+	found := false
+	var amount float64
+	for _, item := range rows {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		currency, ok := row["crcy_cd"].(string)
+		if !ok {
+			return 0, false
+		}
+		if currency != "USD" {
+			continue
+		}
+		v, ok := portfolioRequiredNumber(row, "frcr_dncl_amt1")
+		if !ok || found && (v != amount || v != 0) {
+			return 0, false
+		}
+		for _, field := range []string{"ustl_buy_amt", "ustl_sll_amt", "frcr_rcvb_amt"} {
+			if pending, ok := portfolioRequiredNumber(row, field); !ok || pending != 0 {
+				return 0, false
+			}
+		}
+		amount = v
+		found = true
+	}
+	return amount, found
+}
+
+const kisPortfolioMaxPages = 20
+
+type kisPortfolioPage struct {
+	raw []byte
+	doc map[string]any
+}
+
+// kisPortfolioPages follows the official KIS continuation procedure: on a
+// response tr_cont of F/M it resends with the response ctx_area cursors and
+// request tr_cont=N. It returns every received page and how the listing ended:
+// "final" (D/E) is the only complete outcome; "unobserved", "page_error",
+// "cursor_stalled", "page_repeated" and "page_limit" mean the received pages
+// are not a complete listing. Only a first-page failure is returned as error.
+func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, userID, path, trID string, params map[string]string,
+	fkParam, nkParam, fkField, nkField string) ([]kisPortfolioPage, string, error) {
+	query := make(map[string]string, len(params))
+	for key, value := range params {
+		query[key] = value
+	}
+	seen := map[string]bool{strings.TrimSpace(query[fkParam]) + "\x00" + strings.TrimSpace(query[nkParam]): true}
+	var pages []kisPortfolioPage
+	var headers map[string]string
+	var previousRows []byte
+	for len(pages) < kisPortfolioMaxPages {
+		raw, responseHeaders, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet, path, trID, query, nil, headers)
+		var doc map[string]any
+		if err == nil {
+			if decodeErr := json.Unmarshal(raw, &doc); decodeErr != nil || doc == nil {
+				err = fmt.Errorf("%s page decode failure", trID)
+			}
+		}
+		if err != nil {
+			if len(pages) == 0 {
+				return nil, "", err
+			}
+			return pages, "page_error", nil
+		}
+		rows, _ := json.Marshal(doc["output1"])
+		if len(pages) > 0 && len(firstArrayObjectsByKeys(doc, "output1")) > 0 && string(rows) == string(previousRows) {
+			return pages, "page_repeated", nil
+		}
+		previousRows = rows
+		pages = append(pages, kisPortfolioPage{raw: raw, doc: doc})
+		switch kisContinuationClass(responseHeaders) {
+		case "final":
+			return pages, "final", nil
+		case "pending":
+		default:
+			return pages, "unobserved", nil
+		}
+		fk, _ := doc[fkField].(string)
+		nk, _ := doc[nkField].(string)
+		key := strings.TrimSpace(fk) + "\x00" + strings.TrimSpace(nk)
+		if seen[key] {
+			return pages, "cursor_stalled", nil
+		}
+		seen[key] = true
+		query[fkParam], query[nkParam] = fk, nk
+		headers = map[string]string{"tr_cont": "N"}
+	}
+	return pages, "page_limit", nil
+}
+
+// KIS documents response tr_cont F/M as "more data" and D/E as the last page.
+// An empty or other value is unobserved, never proof of completeness.
+func kisContinuationFinal(headers http.Header) bool {
+	switch kisContinuationClass(headers) {
+	case "final":
+		return true
+	default:
+		return false
+	}
+}
+
+func kisContinuationClass(headers http.Header) string {
+	value := ""
+	if headers != nil {
+		value = strings.ToUpper(strings.TrimSpace(headers.Get("tr_cont")))
+	}
+	switch value {
+	case "D", "E":
+		return "final"
+	case "F", "M":
+		return "pending"
+	default:
+		return "unobserved"
+	}
+}
+
+// An empty TTTS3012R output1 is a zero holding only when the output2 summary
+// states 외화매입금액1 and 총평가손익금액 as explicit zero.
+func kisOverseasEmptyHoldingsExplicit(raw map[string]any) bool {
+	if rows, ok := raw["output1"].([]any); !ok || len(rows) > 0 {
+		return ok
+	}
+	summary, ok := raw["output2"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, field := range []string{"frcr_pchs_amt1", "tot_evlu_pfls_amt"} {
+		if v, ok := portfolioRequiredNumber(summary, field); !ok || v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// TTTC8434R output2 tot_loan_amt (총대출금액) must be an explicit zero, matching
+// the LS/Kiwoom liability guards; a loan or an unreadable value is partial.
+func kisPortfolioLiability(raw map[string]any) string {
+	rows, ok := raw["output2"].([]any)
+	if !ok || len(rows) != 1 {
+		return "liability_unverified:tot_loan_amt"
+	}
+	row, _ := rows[0].(map[string]any)
+	amount, ok := portfolioRequiredNumber(row, "tot_loan_amt")
+	if !ok {
+		return "liability_unverified:tot_loan_amt"
+	}
+	if amount != 0 {
+		return "liability_present:tot_loan_amt"
+	}
+	return ""
+}
+
 func portfolioLSUSDCash(raw map[string]any) (float64, bool) {
 	rows, ok := raw["COSOQ00201OutBlock3"].([]any)
 	if !ok {
@@ -910,6 +1135,13 @@ func setPortfolioHoldingsCoverage(a *portfoliomodel.Account, currency string, co
 			} else {
 				a.ValuationStatus = "partial"
 			}
+		}
+	}
+}
+func setPortfolioCashBasis(a *portfoliomodel.Account, currency, basis string) {
+	for i := range a.NativeCoverage {
+		if a.NativeCoverage[i].Currency == currency {
+			a.NativeCoverage[i].CashBasis = basis
 		}
 	}
 }
