@@ -28,7 +28,18 @@ export function unavailableNative(): NativeHolding { return { display_purchase_a
 export function unavailableTotals(): NativeTotal[] { return (["KRW", "USD"] as const).map(currency => ({ currency, projected_liquidation_cost:unavailableAmount(),...unavailableNative(), display_purchase_amount: unavailableAmount(), cash_amount: unavailableAmount(), projected_after_cost_return_pct: unavailablePercent() })); }
 export function decodePortfolioPage(value: unknown): PortfolioPageData {
  const v = record(value), current = v.schema_version === 3; if (!current && v.schema_version !== 2) fail();
- keys(v, ["schema_version", "as_of", "next_refresh_at", "stale", "holdings", "valuations", "twr", "period_returns_pct", "broker_errors", ...(current ? ["holding_generation", "valuation_generation", "native_currency_totals", "performance_state"] : [])]);
+ keys(v, ["schema_version", "as_of", "next_refresh_at", "stale", "holdings", "valuations", "twr", "period_returns_pct", "broker_errors", ...(current ? ["holding_generation", "valuation_generation", "native_currency_totals", "performance_state"] : [])], current ? ["aggregate_performance"] : []);
+ if (v.aggregate_performance !== undefined) {
+  const a = record(v.aggregate_performance); keys(a, ["performance", "included_accounts", "expected_accounts"]);
+  number(a.expected_accounts); if (!Number.isInteger(a.expected_accounts) || Number(a.expected_accounts) < 0) fail();
+  const accounts = array(a.included_accounts);
+  if (accounts.length > Number(a.expected_accounts)) fail();
+  for (const value of accounts) { const r = record(value); keys(r, ["broker", "account_ref"]); strings(r, ["broker", "account_ref"]); }
+  const p = record(a.performance); keys(p, ["schema_version", "as_of_date", "status", "curve", "period_returns_pct"]);
+  number(p.schema_version); strings(p, ["as_of_date", "status"]);
+  for (const value of array(p.curve)) { const r = record(value); keys(r, ["date", "cumulative_return_pct"]); text(r.date); number(r.cumulative_return_pct); }
+  const periods = record(p.period_returns_pct); keys(periods, ["one_day", "one_month", "ytd", "all"]); Object.values(periods).forEach(x => number(x, true));
+ }
  strings(v, ["as_of", "next_refresh_at"]); if (typeof v.stale !== "boolean") fail();
  for (const value of array(v.holdings)) { const h = record(value); keys(h, ["broker", "broker_label", "account_ref", "market", "symbol", "name", "exchange", "currency", "quantity", "average_price", "current_price", "evaluation_amount", "profit_loss", "unrealized_price_return_pct", "return_unavailable", ...(current ? ["native", "broker_purchase_amount", "quantity_decimal", "average_price_decimal"] : [])]); strings(h, ["broker", "broker_label", "account_ref", "market", "symbol", "name", "exchange", "currency", "return_unavailable"]); ["quantity", "current_price", "evaluation_amount", "profit_loss"].forEach(k => number(h[k],current)); number(h.average_price, true); number(h.unrealized_price_return_pct, true); if (current) { native(h.native); dec(h.broker_purchase_amount); dec(h.quantity_decimal); dec(h.average_price_decimal); } }
  for (const value of array(v.valuations)) { const a = record(value); keys(a, ["broker", "broker_label", "account_ref", "nav_krw", "status", "holding_count", "return_adjustment", ...(current ? ["native_currency_totals"] : [])]); if(current)totals(a.native_currency_totals); strings(a, ["broker", "broker_label", "account_ref", "status", "return_adjustment"]); number(a.nav_krw, true); number(a.holding_count); }

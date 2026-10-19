@@ -1,4 +1,20 @@
 {
+  "aggregate_performance": {
+    "performance": {
+      "schema_version": 2,
+      "as_of_date": "",
+      "status": "unavailable",
+      "curve": [],
+      "period_returns_pct": {
+        "one_day": null,
+        "one_month": null,
+        "ytd": null,
+        "all": null
+      }
+    },
+    "included_accounts": [],
+    "expected_accounts": 0
+  },
   "valuation_generation": "5315316e7c1440d81b7b0c592de053fbfc6520d702274771f040bc7f2dc3b439",
   "holding_generation": "9b467001d5afbeb550dc05b47747c202c203242d92173b9c5016ca139d6e5836",
   "native_currency_totals": [

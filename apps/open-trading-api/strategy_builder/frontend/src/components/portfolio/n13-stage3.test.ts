@@ -19,13 +19,13 @@ test("N13 U12 account labels preserve numbering through reordering, additions an
 
 test("UI-072 record verification reason survives independently of completed account counts", () => {
  assert.equal(performanceRecordLabel("coverage_unverified"), "기록 확인 필요");
- assert.equal(performanceRecordLabel("market_closed"), "양 시장 휴장");
+ assert.equal(performanceRecordLabel("market_closed", "2026-10-18"), "수익률 기준일 10/18(휴장) 기록");
  assert.equal(performanceRecordLabel("complete"), "기록 확인 완료");
  assert.equal(performanceRecordLabel("unknown_reason"), "기록 확인 필요");
 });
 
 test("UI-073 public return badge distinguishes failed requests from pending aggregation", () => {
  assert.equal(publicPerformanceLabel(false, true), "수익률 조회 실패");
- assert.equal(publicPerformanceLabel(false, false, "insufficient_data"), "수익률 집계 준비 중");
+ assert.equal(publicPerformanceLabel(false, false, "insufficient_data"), "구간 부족");
  assert.equal(publicPerformanceLabel(false, false, "available"), "수익률 집계 완료");
 });

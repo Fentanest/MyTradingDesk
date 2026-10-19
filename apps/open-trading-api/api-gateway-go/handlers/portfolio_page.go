@@ -88,20 +88,30 @@ type portfolioPerformanceState struct {
 	UnrecordedAccounts int    `json:"unrecorded_accounts"`
 	RecordedPoints     int    `json:"recorded_points"`
 }
+
+// Curve and composition travel together on the page boundary. The standalone
+// public DTO retains its relative-only allowlist.
+type portfolioPageAggregatePerformance struct {
+	Performance      publicPortfolioPerformance    `json:"performance"`
+	IncludedAccounts []portfoliomodel.Registration `json:"included_accounts"`
+	ExpectedAccounts int                           `json:"expected_accounts"`
+}
+
 type portfolioPageDTO struct {
-	ValuationGeneration string                       `json:"valuation_generation"`
-	HoldingGeneration   string                       `json:"holding_generation"`
-	NativeTotals        []portfoliomodel.NativeTotal `json:"native_currency_totals"`
-	PerformanceState    portfolioPerformanceState    `json:"performance_state"`
-	SchemaVersion       int                          `json:"schema_version"`
-	AsOf                string                       `json:"as_of"`
-	NextRefreshAt       string                       `json:"next_refresh_at"`
-	Stale               bool                         `json:"stale"`
-	Holdings            []portfolioPageHolding       `json:"holdings"`
-	Valuations          []portfolioPageValuation     `json:"valuations"`
-	TWR                 []portfolioPageTWR           `json:"twr"`
-	PeriodReturnsPct    publicPortfolioPeriodReturns `json:"period_returns_pct"`
-	BrokerErrors        []portfolioPageBrokerError   `json:"broker_errors"`
+	AggregatePerformance portfolioPageAggregatePerformance `json:"aggregate_performance"`
+	ValuationGeneration  string                            `json:"valuation_generation"`
+	HoldingGeneration    string                            `json:"holding_generation"`
+	NativeTotals         []portfoliomodel.NativeTotal      `json:"native_currency_totals"`
+	PerformanceState     portfolioPerformanceState         `json:"performance_state"`
+	SchemaVersion        int                               `json:"schema_version"`
+	AsOf                 string                            `json:"as_of"`
+	NextRefreshAt        string                            `json:"next_refresh_at"`
+	Stale                bool                              `json:"stale"`
+	Holdings             []portfolioPageHolding            `json:"holdings"`
+	Valuations           []portfolioPageValuation          `json:"valuations"`
+	TWR                  []portfolioPageTWR                `json:"twr"`
+	PeriodReturnsPct     publicPortfolioPeriodReturns      `json:"period_returns_pct"`
+	BrokerErrors         []portfolioPageBrokerError        `json:"broker_errors"`
 }
 
 func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomodel.OverviewCache, found bool, refreshErr error, now time.Time) portfolioPageDTO {
@@ -151,6 +161,22 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		result.TWR = append(result.TWR, row)
 	}
 	public := projectPublicPortfolioPerformance(histories, days)
+	result.AggregatePerformance = portfolioPageAggregatePerformance{
+		Performance: public, IncludedAccounts: []portfoliomodel.Registration{},
+	}
+	// AsOfDate is the displayed segment's last point, which can precede a closed
+	// day or a day with no verified accounts. Never label it with today's cache.
+	for _, day := range days {
+		if day.LogicalDate != public.AsOfDate {
+			continue
+		}
+		result.AggregatePerformance.ExpectedAccounts = len(day.Expected)
+		for _, a := range day.Accounts {
+			if a.PerformanceSnapshot != nil {
+				result.AggregatePerformance.IncludedAccounts = append(result.AggregatePerformance.IncludedAccounts, a.Registration)
+			}
+		}
+	}
 	result.PeriodReturnsPct = public.PeriodReturnsPct
 	result.PerformanceState.Status = public.Status
 	result.PerformanceState.RecordedPoints = len(public.Curve)
@@ -159,7 +185,7 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		result.PerformanceState.LogicalDate = day.LogicalDate
 		result.PerformanceState.ExpectedAccounts = len(day.Expected)
 		for _, a := range day.Accounts {
-			if a.State == "complete" {
+			if a.PerformanceSnapshot != nil {
 				result.PerformanceState.CompleteAccounts++
 			}
 		}

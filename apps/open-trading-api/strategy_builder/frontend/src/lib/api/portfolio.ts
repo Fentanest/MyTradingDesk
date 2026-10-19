@@ -72,7 +72,14 @@ export type PortfolioTWR = {
   points: PortfolioTWRPoint[];
 };
 
+export type PortfolioAggregatePerformance = {
+  performance: PortfolioPublicPerformance;
+  included_accounts: Array<{ broker: string; account_ref: string }>;
+  expected_accounts: number;
+};
+
 export type PortfolioPageData = {
+ aggregate_performance?: PortfolioAggregatePerformance;
  holding_generation?: string;
  valuation_generation?: string;
  native_currency_totals?: NativeTotal[];

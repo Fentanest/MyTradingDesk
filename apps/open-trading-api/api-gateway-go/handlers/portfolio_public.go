@@ -49,16 +49,11 @@ func RegisterPortfolioPublic(group fiber.Router, deps *Deps) {
 			return c.JSON(result)
 		}
 		defer release()
-		histories, err := bundle.Snapshots.Histories("global")
-		if err != nil {
-			// The public DTO deliberately does not reflect storage error text.
-			return c.JSON(result)
-		}
 		days, err := bundle.Snapshots.PerformanceDays()
 		if err != nil {
 			return c.JSON(result)
 		}
-		return c.JSON(projectPublicPortfolioPerformance(histories, days))
+		return c.JSON(projectPublicPortfolioPerformance(nil, days))
 	})
 	group.Get("/snapshots", func(c *fiber.Ctx) error {
 		startFastPortfolioRefresh(deps)
@@ -84,15 +79,15 @@ func emptyPublicPortfolioPerformance(status string) publicPortfolioPerformance {
 }
 
 // projectPublicPortfolioPerformance builds a single all-portfolio TWR from
-// dates shared by every persisted account. Using a union would create false
-// returns whenever one account missed a capture. Absolute NAV is used only as
+// verified contributors within each date-frozen Expected set. Contributor changes
+// start a new segment rather than creating a false return. Absolute NAV is used only as
 // an internal weighting input and never enters the projection DTO.
 func projectPublicPortfolioPerformance(histories []portfoliomodel.SnapshotHistory, coverage ...[]portfoliomodel.CaptureDayState) publicPortfolioPerformance {
 	result := emptyPublicPortfolioPerformance("insufficient_data")
 	combined, _ := commonPortfolioSnapshots(histories)
 	latestIncomplete := false
 	if len(coverage) > 0 {
-		combined, _, latestIncomplete = coveredPortfolioSnapshots(histories, coverage[0])
+		combined, _, latestIncomplete = coveredPortfolioSnapshots(coverage[0])
 	}
 	if len(combined) == 0 {
 		result.Status = "unavailable"
@@ -102,8 +97,8 @@ func projectPublicPortfolioPerformance(histories []portfoliomodel.SnapshotHistor
 	allAdjusted := true
 	points := portfoliomodel.CalculateTWR(combined)
 	for index, point := range points {
-		if point.Reason == "nav_basis_changed" || point.Reason == "configuration_changed" || point.Reason == "missing_logical_date" || point.Reason == "cash_flow_unavailable" || point.Reason == "cash_flow_coverage_unavailable" {
-			allAdjusted = true
+		if point.Reason == "nav_basis_changed" || point.Reason == "configuration_changed" || point.Reason == "contributors_changed" || point.Reason == "missing_logical_date" || point.Reason == "cash_flow_unavailable" || point.Reason == "cash_flow_coverage_unavailable" {
+			allAdjusted = point.Adjusted
 			// Public period returns must not pick an anchor from the incompatible
 			// pre-cutover NAV basis. Keep only the newest corrected segment.
 			result.Curve = result.Curve[:0]
@@ -111,6 +106,7 @@ func projectPublicPortfolioPerformance(histories []portfoliomodel.SnapshotHistor
 			continue
 		}
 		if index == 0 && point.Reason == "no_prior_snapshot" {
+			allAdjusted = point.Adjusted
 			result.Curve = append(result.Curve, publicPortfolioCurvePoint{
 				Date: point.LogicalDate, CumulativeReturnPct: 0,
 			})
@@ -266,16 +262,7 @@ func finitePublicReturn(value float64) bool {
 
 // Date-frozen registration, not the set of directories that happen to exist,
 // determines the all-account denominator. Missing past composition stays unknown.
-func coveredPortfolioSnapshots(histories []portfoliomodel.SnapshotHistory, days []portfoliomodel.CaptureDayState) ([]portfoliomodel.Snapshot, bool, bool) {
-	byAccount := map[string]map[string]portfoliomodel.Snapshot{}
-	for _, h := range histories {
-		key := h.Broker + "\x00" + h.AccountRef
-		dates := map[string]portfoliomodel.Snapshot{}
-		for _, s := range h.Snapshots {
-			dates[s.LogicalDate] = s
-		}
-		byAccount[key] = dates
-	}
+func coveredPortfolioSnapshots(days []portfoliomodel.CaptureDayState) ([]portfoliomodel.Snapshot, bool, bool) {
 	ordered := append([]portfoliomodel.CaptureDayState(nil), days...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].LogicalDate < ordered[j].LogicalDate })
 	out := []portfoliomodel.Snapshot{}
@@ -288,20 +275,22 @@ func coveredPortfolioSnapshots(histories []portfoliomodel.SnapshotHistory, days 
 			continue
 		}
 		latestIncomplete = true
-		if d.Status != "complete" || d.ConfigurationGeneration == "" || len(d.Expected) == 0 {
+		if len(d.Expected) == 0 {
 			continue
 		}
 		rows := []portfoliomodel.SnapshotHistory{}
-		valid := true
+		verified := map[portfoliomodel.Registration]*portfoliomodel.Snapshot{}
+		for _, a := range d.Accounts {
+			verified[a.Registration] = a.PerformanceSnapshot
+		}
 		nextAccounts := map[string]portfoliomodel.Snapshot{}
 		flowReason := ""
 		for _, a := range d.Expected {
 			key := a.Broker + "\x00" + a.AccountRef
-			row, ok := byAccount[key][d.LogicalDate]
-			if !ok {
-				valid = false
-				break
+			if verified[a] == nil {
+				continue
 			}
+			row := *verified[a]
 			nextAccounts[key] = row
 			if prev, ok := priorAccounts[key]; ok {
 				points := portfoliomodel.CalculateTWR([]portfoliomodel.Snapshot{prev, row})
@@ -311,15 +300,20 @@ func coveredPortfolioSnapshots(histories []portfoliomodel.SnapshotHistory, days 
 			}
 			rows = append(rows, portfoliomodel.SnapshotHistory{Broker: a.Broker, AccountRef: a.AccountRef, Snapshots: []portfoliomodel.Snapshot{row}})
 		}
-		if !valid {
-			continue
-		}
 		combined, allAdjusted := commonPortfolioSnapshots(rows)
 		if len(combined) != 1 {
 			continue
 		}
 		v := combined[0]
-		if priorGeneration != "" && priorGeneration != d.ConfigurationGeneration {
+		contributorsChanged := len(priorAccounts) != len(nextAccounts)
+		for key := range priorAccounts {
+			if _, ok := nextAccounts[key]; !ok {
+				contributorsChanged = true
+			}
+		}
+		if len(out) > 0 && contributorsChanged {
+			v.ContinuityReason = "contributors_changed"
+		} else if len(out) > 0 && priorGeneration != d.ConfigurationGeneration {
 			v.ContinuityReason = "configuration_changed"
 		} else if flowReason != "" {
 			v.ContinuityReason = flowReason
