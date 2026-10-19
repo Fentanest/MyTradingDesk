@@ -123,8 +123,8 @@
 |---|---|
 | ls-coordinator | LS 주문·조회 REST — LS REST 의 유일한 창구 |
 | ls-market-feed | LS 실시간 WebSocket, 한투 실시간 WebSocket(접속키 발급 REST 포함) |
-| core-engine | 한투 REST·실시간, LS·키움 체결 통보 WebSocket(워치봇 체결 수신) |
-| api-gateway | 한투·키움·토스 주문·조회 REST. LS 는 ls-coordinator 경유만 |
+| core-engine | 한투 REST·실시간, LS·키움 체결 통보 WebSocket(워치봇 체결 수신, 키움 WebSocket 로그인용 접근 토큰 발급 REST 포함) |
+| api-gateway | 한투·키움·토스 주문·조회 REST, 토스 웹 공개 미디어 주소 검증(커뮤니티 이미지). LS 는 ls-coordinator 경유만 |
 | context-service, tradingagents | 토스 웹 공개 종목정보·커뮤니티 읽기만(계좌·주문 API 금지) |
 
 그 밖의 서비스·UI·스크립트·에이전트 코드는 직접 호출하지 않고 위 서비스의 API를 쓴다. 예외: 운영 진단 스크립트 `scripts/ls-socket-probe.py`·`scripts/ls-investor-trkey-verify.py` 는 운영자가 피드를 멈춘 창에서 수동 실행할 때만(배포 런북 조건). 보존·참고 코드(`examples_*`, `legacy/`, `MCP/`, `strategy_builder/kis_auth.py`)는 실행 컨테이너에 넣지 않는다. 목록 변경은 사용자 승인 사항이다.
