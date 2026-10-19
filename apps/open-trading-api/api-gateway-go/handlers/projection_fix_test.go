@@ -37,7 +37,7 @@ func TestProjectionFixCloseCacheCoordinatesAndMarketMidnight(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: input.Key, Source: source, AsOf: input.AsOf, Verified: true, Health: "healthy", Bars: []chartCacheBar{bar}})
 	}))
 	defer server.Close()
-	deps := &Deps{RustEngine: server.URL}
+	deps := &Deps{RustEngine: server.URL, projectionCloses: &projectionCloseCache{}}
 	at := time.Date(2026, 10, 19, 14, 59, 59, 0, time.UTC)
 	lookup := func(market, symbol, exchange, axis, date string, now time.Time, want string, count int32) {
 		t.Helper()
@@ -95,7 +95,7 @@ func TestProjectionFixRequestCancellationStopsCoreAndRemainingHoldings(t *testin
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusGatewayTimeout || calls.Load() != 1 {
+	if response.StatusCode != http.StatusOK || calls.Load() != 1 {
 		t.Fatalf("status=%d core calls=%d", response.StatusCode, calls.Load())
 	}
 	select {
@@ -141,5 +141,126 @@ func TestProjectionFixOverviewChangesDuringFlightThenNewGenerationSucceeds(t *te
 	}
 	if len(deps.projectionCloses.entries) != 0 {
 		t.Fatal("failed history response must not be cached")
+	}
+}
+
+func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *testing.T) {
+	deps, _, ref := pricingFixtureDeps(t)
+	n14IEnableFixturePricing(t, deps, ref)
+	cache, _ := deps.PortfolioRefresh.Latest()
+	extra := cache.Overview.Accounts[0].Holdings[1]
+	extra.Symbol = "035420"
+	cache.Overview.Accounts[0].Holdings = append(cache.Overview.Accounts[0].Holdings, extra)
+	deps.PortfolioRefresh.SeedCachePinned(cache)
+	firstSymbol := cache.Overview.Accounts[0].Holdings[0].Symbol
+	deps.OrderAuthority = &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen"}}}
+	at := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var input struct {
+			Key  chartCacheKey `json:"key"`
+			AsOf string        `json:"as_of"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			return
+		}
+		if input.Key.Symbol != firstSymbol {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+				t.Error("deadline did not cancel core lookup")
+			}
+			return
+		}
+		out := chartCacheResponse{Key: input.Key, Source: "KIS", AsOf: input.AsOf, Verified: true, Health: "healthy"}
+		for _, date := range []string{"2026-09-18", "2026-09-21"} {
+			day, _ := time.Parse("2006-01-02", date)
+			bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
+			bar.Candle.Ts, bar.Candle.Close = day.Unix(), 100000
+			out.Bars = append(out.Bars, bar)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer server.Close()
+	deps.RustEngine = server.URL
+	// A short parent deadline exercises the same shared request budget without a 30s test.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	app := fiber.New()
+	app.Post("/projection", func(c *fiber.Ctx) error { c.SetUserContext(ctx); return projectPortfolioCostsAt(c, deps, at) })
+	request := n14IProjectionRequest(ref, "J", "kr", "J", "closed")
+	request.AccountRef = ""
+	request.Accounts = []projectionAccountRequest{{AccountRef: ref}}
+	request.HoldingGeneration = portfolioOverviewGeneration(cache.Overview)
+	raw, _ := json.Marshal(request)
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(raw)), 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var envelope struct {
+		Data projectionResponse `json:"data"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&envelope); err != nil {
+		t.Fatal(err)
+	}
+	result := envelope.Data
+	if response.StatusCode != http.StatusOK || ctx.Err() != context.DeadlineExceeded || len(result.Projections) != 3 || calls.Load() != 3 {
+		t.Fatalf("status=%d deadline=%v rows=%d calls=%d", response.StatusCode, ctx.Err(), len(result.Projections), calls.Load())
+	}
+	first := result.Projections[0]
+	if first.Status != "available" || first.ProjectionPrice == nil || *first.ProjectionPrice != "100000" || first.ProjectedAfterCostReturnPct == nil || first.Native.EvaluationAmount.Amount == nil {
+		t.Fatalf("completed row lost: %+v", first)
+	}
+	for _, row := range result.Projections[1:] {
+		if row.Status != "unavailable" || row.Reason != "time_budget_exhausted" || row.Native.EvaluationAmount.Amount != nil || row.ProjectedAfterCostReturnPct != nil {
+			t.Fatalf("unconfirmed row: %+v", row)
+		}
+	}
+	for _, total := range []portfoliomodel.NativeTotal{result.NativeTotals[0], result.AccountValuations[0].NativeTotals[0]} {
+		if total.EvaluationAmount.Status != "partial" || total.EvaluationAmount.Amount != nil || total.ProjectedLiquidationCost.Status != "partial" {
+			t.Fatalf("partial total must remain unconfirmed under the existing AmountMetric contract: %+v", total)
+		}
+	}
+}
+
+func TestProjectionFixF1ClosedPriceCacheKeepsDatePolicySeparate(t *testing.T) {
+	var calls atomic.Int32
+	delegate := n14ICandleServer(t, []storeCandleRow{{Date: "2026-09-18", Close: 90}, {Date: "2026-09-21", Close: 100}})
+	defer delegate.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		delegate.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	deps := &Deps{RustEngine: server.URL, projectionCloses: &projectionCloseCache{}}
+	deps.OrderAuthority = &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen"}}}
+	holding := portfoliomodel.Holding{Market: "kr", Symbol: "005930"}
+	axis := projectionAxisStateRequest{Market: "kr", Axis: "J", State: "closed"}
+	at := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		price, state, reason := projectionDisplayPrice(context.Background(), deps, portfoliomodel.Account{}, holding, "J", axis, at.Add(time.Duration(i)*time.Minute))
+		if reason != "" || state != "closed" || price.Price != "100" || price.PriceDate != "2026-09-21" {
+			t.Fatalf("price=%+v state=%s reason=%s", price, state, reason)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("closed price was not cached: %d", calls.Load())
+	}
+	// Prior-close semantics must not reuse the current close from the same date/axis.
+	previous, _, reason := projectionPreviousClose(context.Background(), deps, holding, "J", validatedProjectionPrice{Price: "100", PriceDate: "2026-09-21", Axis: "J"}, at)
+	if reason != "" || previous == nil || *previous != "90" || calls.Load() != 2 {
+		t.Fatal("current and previous closes collided")
+	}
+	// A pre-open permissive lookup and an after-close exact-date lookup are distinct.
+	_, _, _, _ = deps.projectionCloses.confirmed(context.Background(), deps, holding, "J", "2026-09-21", "", false, at)
+	if calls.Load() != 3 {
+		t.Fatal("required date policy collided")
+	}
+	_, _, _ = projectionDisplayPrice(context.Background(), deps, portfoliomodel.Account{}, holding, "J", axis, at.Add(6*time.Hour))
+	if calls.Load() != 4 {
+		t.Fatal("KST midnight did not expire display close")
 	}
 }

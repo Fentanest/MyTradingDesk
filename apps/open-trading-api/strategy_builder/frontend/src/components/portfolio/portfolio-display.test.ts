@@ -1,3 +1,4 @@
+import { projectionCostReason } from "./projection-state";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -119,4 +120,9 @@ test("PORTFOLIO-TABLE SSR retains separate same-broker accounts and missing valu
   assert.match(html, /<td class="ds-t-right">—<\/td>/);
   assert.match(html, />미조회<\/span>/);
   assert.doesNotMatch(html, /fixture_/);
+});
+
+
+test("PROJECTION-FIX-F1 budget exhaustion uses the existing unconfirmed reason", () => {
+  assert.equal(projectionCostReason("time_budget_exhausted"), "계산 시간 초과로 미확정");
 });

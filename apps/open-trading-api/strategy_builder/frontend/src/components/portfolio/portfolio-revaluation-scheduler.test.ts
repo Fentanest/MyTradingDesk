@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity } from "./portfolio-revaluation-scheduler";
+import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity, portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
 
 type PendingTimer = { callback: () => void; at: number; cancelled: boolean };
 
@@ -278,5 +278,63 @@ test("PROJECTION-FIX cancellation releases busy and rejects late results", async
   await clock.flush();
   assert.equal(busy.at(-1), false);
   assert.equal((errors[0] as Error).message, "request cancelled");
+  clock.scheduler.dispose();
+});
+
+
+test("PROJECTION-FIX-F1 failed refresh retries at the on/off interval and recovery honors server expiry", async () => {
+  for (const interval of [30_000, 120_000]) {
+    const clock = fixture();
+    let calls = 0;
+    const accepted: string[] = [];
+    const errors: unknown[] = [];
+    const busy: boolean[] = [];
+    clock.scheduler.configure("same", async () => {
+      calls++;
+      if (calls <= 2) throw new Error("temporary 503");
+      return { value: "recovered", identity: "server", nextRevaluationAt: new Date(clock.now() + 5000).toISOString() };
+    }, value => accepted.push(value), value => busy.push(value), error => errors.push(error), interval);
+    await clock.flush();
+    assert.equal(busy.at(-1), false);
+    await clock.flush(1000 + interval - 1);
+    assert.equal(calls, 1);
+    await clock.flush(1000 + interval);
+    assert.equal(calls, 2);
+    await clock.flush(1000 + 2 * interval - 1);
+    assert.equal(calls, 2);
+    await clock.flush(1000 + 2 * interval);
+    assert.equal(calls, 3);
+    assert.equal(errors.length, 2);
+    assert.deepEqual(accepted, ["recovered"]);
+    await clock.flush(1000 + 2 * interval + 4999);
+    assert.equal(calls, 3);
+    await clock.flush(1000 + 2 * interval + 5000);
+    assert.equal(calls, 4);
+    clock.scheduler.dispose();
+    await clock.flush(clock.now() + interval);
+    assert.equal(calls, 4);
+  }
+});
+
+test("PROJECTION-FIX-F1 KR-only result scope stays valid through an irrelevant US session change", async () => {
+  const clock = fixture();
+  let calls = 0;
+  let accepted: { value: string; scope: string } | null = null;
+  const krRequest = { holding_generation: "h1", venue_axis: "J", axis_states: [{ market: "kr", axis: "J", state: "closed" }] };
+  for (const usSession of ["regular", "after"]) {
+    // The KR-only request has no US axis, exactly as the panel's request identity.
+    const request = krRequest;
+    const scope = portfolioProjectionScope(request);
+    const identity = portfolioRevaluationIdentity({ request, holdingGeneration: "h1", valuationGeneration: "v1", pricingChangeSequence: 0, afterCostEnabled: false });
+    clock.scheduler.configure(identity, async () => { calls++; return { value: "KR result", identity: "server", nextRevaluationAt: null }; }, value => { accepted = { value, scope }; }, () => {});
+    await clock.flush();
+    assert.equal(calls, 1);
+    assert.equal((accepted as {value: string; scope: string} | null)?.scope, scope);
+    assert.equal((accepted as {value: string; scope: string} | null)?.value, "KR result");
+    const mixed = { ...request, axis_states: [...request.axis_states, { market: "us", axis: usSession, state: "closed" }] };
+    assert.notEqual(portfolioProjectionScope(mixed), scope);
+  }
+  const mixed = { ...krRequest, axis_states: [{ market: "us", axis: "regular" }] };
+  assert.notEqual(portfolioProjectionScope(mixed), portfolioProjectionScope({ ...mixed, axis_states: [{ market: "us", axis: "after" }] }));
   clock.scheduler.dispose();
 });

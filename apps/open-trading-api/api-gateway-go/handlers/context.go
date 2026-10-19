@@ -62,7 +62,7 @@ type Deps struct {
 	PortfolioGeneration *PortfolioGeneration
 	PricingContract     *pricingmodel.Contract
 	PricingSettings     *pricingmodel.Store
-	projectionCloses    projectionCloseCache
+	projectionCloses    *projectionCloseCache
 	// MarketCalendar owns durable provider evidence and is the only calendar
 	// boundary read by product freshness checks.
 	MarketCalendar *MarketCalendarService

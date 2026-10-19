@@ -390,7 +390,7 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 		market := strings.ToLower(holding.Market)
 		eligible, requireDate, policyKnown := lastKnownDailyClosePolicy(deps, market, lastKnownAxis, at)
 		if policyKnown && eligible {
-			dto, ok, reason := lastKnownDailyCloseDTOContext(ctx, deps, market, lastKnownAxis, holding.Symbol, holding.Exchange, requireDate, at)
+			dto, ok, reason := cachedLastKnownDailyCloseDTO(ctx, deps, deps.projectionCloses, market, lastKnownAxis, holding.Symbol, holding.Exchange, requireDate, at)
 			dailyCloseReason = reason
 			if ok {
 				if price, valid := projectionDTOPrice(dto, holding.Market, axis.Axis); valid {

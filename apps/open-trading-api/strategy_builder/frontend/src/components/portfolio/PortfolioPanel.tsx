@@ -39,7 +39,7 @@ import { PortfolioTossWeb } from "./TossWebAssets";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
 import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contract";
 import styles from "./portfolio.module.css";
-import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity } from "./portfolio-revaluation-scheduler";
+import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity, portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
 import { subscribePricingRevision } from "./pricing-revision-sync";
 import { portfolioHoldingColorClasses, projectionCostReason, projectionEstimateLabel, projectionKey } from "./projection-state";
 
@@ -281,7 +281,7 @@ export function PortfolioPanel() {
         pricingChangeSequence,
         afterCostEnabled,
       }),
-      scope: `${data.holding_generation}:${krSession}:${effectiveUsSession}`,
+      scope: portfolioProjectionScope(request),
     };
   }, [afterCostEnabled, batchPricingRevision, data, effectiveUsSession, krCodes.length, krQuotes.byCode, krSession, pricingChangeSequence, usAuthority, usCodes.length]);
 
@@ -295,7 +295,7 @@ export function PortfolioPanel() {
           response = await getPortfolioProjection(projectionInput.request, signal);
         } catch (cause) {
           if (!signal.aborted && (cause as { statusCode?: number })?.statusCode === 409) {
-            // Read the newly published generation; do not trigger another broker refresh.
+            // Read the latest published generation; snapshots may start a cooldown-gated fast refresh.
             const fresh = await getPortfolioSnapshots(signal);
             if (!signal.aborted) setData(fresh);
             throw new Error("보유 자료 또는 비용 설정이 변경되었습니다. 최신 자료로 다시 계산해 주세요.");
@@ -320,7 +320,7 @@ export function PortfolioPanel() {
     );
   }, [afterCostEnabled, data?.holding_generation, projectionInput, revaluationScheduler]);
   useEffect(() => () => revaluationScheduler.dispose(), [revaluationScheduler]);
-  const acceptedBatch = projectionBatch?.scope===`${data?.holding_generation}:${krSession}:${effectiveUsSession}` ? projectionBatch.response : null;
+  const acceptedBatch = projectionBatch && projectionBatch.scope===projectionInput?.scope ? projectionBatch.response : null;
   const rows=useMemo<HoldingRow[]>(()=>{
     const projections = new Map((acceptedBatch?.projections??[]).map(p=>[projectionKey(p.account_ref??"",p.market,p.symbol),p]));
     return (data?.holdings??[]).map(holding=>{

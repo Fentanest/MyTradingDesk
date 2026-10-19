@@ -364,7 +364,7 @@ func TestN14IPreviousCloseCacheIdentityAndFinality(t *testing.T) {
 	if previous == nil || *previous != "34" || direction != "down" {
 		t.Fatalf("previous=%v direction=%s", previous, direction)
 	}
-	deps.projectionCloses = projectionCloseCache{} // Fresh cache to test changed provider evidence.
+	deps.projectionCloses = &projectionCloseCache{} // Fresh cache to test changed provider evidence.
 	verified = false
 	previous, direction, _ = projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
 	if previous != nil || direction != "unknown" {
@@ -377,7 +377,7 @@ func TestN14IPreviousCloseCacheIdentityAndFinality(t *testing.T) {
 	if previous == nil || *previous != "34" || direction != "down" {
 		t.Fatal(previous, direction)
 	}
-	deps.projectionCloses = projectionCloseCache{} // Fresh cache to test changed provider evidence.
+	deps.projectionCloses = &projectionCloseCache{} // Fresh cache to test changed provider evidence.
 	wrongAdjustment = true
 	previous, direction, _ = projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
 	if previous != nil || direction != "unknown" {
@@ -624,7 +624,7 @@ func TestSplitP3M1F2PreviousCloseAfterLongHalt(t *testing.T) {
 	t.Logf("long halt: prior=34 direction=down cache requests=%d cold KIS pages=%d", calls, pages)
 	// An even longer unresolved halt must stop on the call budget and explain
 	// the missing close, rather than silently imposing another date cutoff.
-	deps.projectionCloses = projectionCloseCache{} // Fresh cache to test changed provider evidence.
+	deps.projectionCloses = &projectionCloseCache{} // Fresh cache to test changed provider evidence.
 	available, lastFrom, calls, pages = false, "", 0, 0
 	previous, direction, reason = projectionPreviousClose(context.Background(), deps, holding, "J", price, at)
 	if previous != nil || direction != "unknown" || reason != "history_search_call_budget_exhausted" || pages > 24 {

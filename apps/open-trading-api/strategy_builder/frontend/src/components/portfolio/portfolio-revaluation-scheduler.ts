@@ -28,6 +28,16 @@ export function portfolioRevaluationIdentity(input: {
   return JSON.stringify({ ...identity, request });
 }
 
+// Use the request's market axes, so absent US holdings cannot invalidate a KR batch.
+export function portfolioProjectionScope(request: {
+  holding_generation: string;
+  venue_axis: string;
+  axis_states: readonly { market: string; axis: string }[];
+}): string {
+  return JSON.stringify([request.holding_generation, request.venue_axis,
+    request.axis_states.map(({ market, axis }) => [market, axis])]);
+}
+
 function deadlineMillis(value: string): number {
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed)) return Number.NaN;
@@ -130,7 +140,13 @@ export class PortfolioRevaluationScheduler<T> {
       }
     } catch (cause) {
       // A cancelled generation must not overwrite the current screen's state.
-      if (generation === this.generation && !controller.signal.aborted) this.failed?.(cause);
+      if (generation === this.generation && !controller.signal.aborted) {
+        this.failed?.(cause);
+        this.timer = this.setTimer(() => {
+          this.timer = null;
+          this.queue(generation);
+        }, this.refreshIntervalMs);
+      }
     } finally {
       if (this.controller === controller) this.controller = null;
       this.busy?.(false);

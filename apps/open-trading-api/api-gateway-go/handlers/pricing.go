@@ -167,6 +167,10 @@ type pricingMutationBody struct {
 }
 
 func registerPricingPublic(group fiber.Router, deps *Deps) {
+	// Initialize before serving requests; copies of Deps share this lock and map.
+	if deps.projectionCloses == nil {
+		deps.projectionCloses = &projectionCloseCache{}
+	}
 	group.Get("/pricing/settings", func(c *fiber.Ctx) error { return getPricingSettings(c, deps) })
 	group.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCosts(c, deps) })
 }
@@ -524,10 +528,12 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 			result.ProjectionAsOf = &v
 		}
 		for _, h := range account.Holdings {
-			if ctx.Err() != nil {
-				return errJSON(c, http.StatusGatewayTimeout, "projection request cancelled or timed out")
-			}
 			row := projectionHoldingDTO{LiquidationCost: portfoliomodel.AmountMetric(nil, "unavailable", "liquidation_cost", calculatedAt), Broker: account.Broker, AccountRef: account.AccountRef, Market: h.Market, Symbol: h.Symbol, Currency: h.Currency, Status: "unavailable", Components: []pricingmodel.ComponentResult{}, Native: portfoliomodel.NativeHoldingValue(h, nil, calculatedAt, "projection_price_vector"), Source: "unavailable", Axis: projectionPriceAxis(h.Market, venue, ""), DayChangeDirection: "unknown"}
+			if ctx.Err() != nil {
+				row.Reason = "time_budget_exhausted"
+				result.Projections = append(result.Projections, row)
+				continue
+			}
 			price, present := prices[projectionHoldingKey(h.Market, h.Symbol)]
 			if basis == "display" {
 				axis, axisPresent := projectionAxisForHolding(axisStates, h, venue)
@@ -546,6 +552,9 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				}
 				var sourceReason string
 				price, row.AxisState, sourceReason = projectionDisplayPrice(ctx, deps, account, h, venue, axis, calculatedAt)
+				if ctx.Err() != nil {
+					sourceReason = "time_budget_exhausted"
+				}
 				row.DailyCloseReason = price.DailyCloseReason
 				if sourceReason != "" {
 					row.Reason = sourceReason
@@ -568,6 +577,11 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				row.PrevClose, row.DayChangeDirection, row.PrevCloseReason = projectionPreviousClose(ctx, deps, h, price.Axis, price, calculatedAt)
 			} else {
 				row.DayChangeDirection = "unknown"
+			}
+			if ctx.Err() != nil {
+				row.Reason = "time_budget_exhausted"
+				result.Projections = append(result.Projections, row)
+				continue
 			}
 			row.ProjectionPrice = &price.Price
 			if !price.TimeKnown {
@@ -661,9 +675,6 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 		}
 	}
 	result.NativeTotals = projectionNativeTotals(selected, batch && len(cache.Overview.Errors) > 0, result.Projections, calculatedAt)
-	if ctx.Err() != nil {
-		return errJSON(c, http.StatusGatewayTimeout, "projection request cancelled or timed out")
-	}
 	latest, ok := bundle.Refresh.Latest()
 	if !ok || portfolioOverviewGeneration(latest.Overview) != result.HoldingGeneration {
 		return errJSON(c, 409, "holding generation changed")
