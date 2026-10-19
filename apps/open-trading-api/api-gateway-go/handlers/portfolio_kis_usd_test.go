@@ -4,9 +4,12 @@ package handlers
 // shapes follow the 2026-10-19 workbook and a masked live read (CTRP6504R
 // output2 [], TTTC2101R USD rows for 미국/영국/홍콩 with frcr_dncl_amt1 "0.000000").
 import (
+	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +41,7 @@ type kisUSDCase struct {
 	wantKRRows, wantUSRows                       int
 	wantMarginCalls                              int32
 	wantWarning                                  string
+	wantGateLog                                  string // TWR-T2-LIVE gate line fragment
 }
 
 func kisDomesticPage(next, code string) string {
@@ -128,11 +132,14 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 	add("no USD row stays partial", func(c *kisUSDCase) {
 		c.margin = `{"rt_cd":"0","output":[{"crcy_cd":"HKD","frcr_dncl_amt1":"0"},{"crcy_cd":"","frcr_dncl_amt1":"0"}]}`
 		*c = cashPartial(*c)
+		c.wantGateLog = "gate=usd_row_missing "
 	})
 	add("margin pending continuation stays partial", func(c *kisUSDCase) { c.marginTRCont = "M"; *c = cashPartial(*c) })
-	// TTTC2101R has no cursor and an optional tr_cont; absent is one complete response.
-	add("margin absent tr_cont confirms cash", func(c *kisUSDCase) { c.marginTRCont = "" })
-	add("margin unknown tr_cont stays partial", func(c *kisUSDCase) { c.marginTRCont = "X"; *c = cashPartial(*c) })
+	add("margin unobserved continuation stays partial", func(c *kisUSDCase) {
+		c.marginTRCont = ""
+		*c = cashPartial(*c)
+		c.wantGateLog = "gate=tr_cont=absent "
+	})
 	add("domestic cash missing stays partial", func(c *kisUSDCase) {
 		c.domestic = `{"rt_cd":"0","output1":[],"output2":[{"tot_loan_amt":"0"}]}`
 		c.wantStatus = "partial"
@@ -203,7 +210,10 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			current = tc
 			marginCalls.Store(0)
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
 			got, err := source.fetchKIS(context.Background(), "test")
+			log.SetOutput(os.Stderr)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -223,6 +233,10 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 			if a.ValuationStatus != tc.wantStatus || usd.CashStatus != tc.wantUSDCash || usd.CashBasis != tc.wantBasis || usd.HoldingsStatus != tc.wantUSDHoldings ||
 				krw.HoldingsStatus != tc.wantKRWHoldings || rows["kr"] != tc.wantKRRows || rows["us"] != tc.wantUSRows || marginCalls.Load() != tc.wantMarginCalls {
 				t.Fatalf("status=%s usd=%+v krw=%+v rows=%v marginCalls=%d warnings=%v", a.ValuationStatus, usd, krw, rows, marginCalls.Load(), a.Warnings)
+			}
+			gateLogged := strings.Contains(logs.String(), "portfolio usd cash unconfirmed broker=kis")
+			if gateLogged == (usd.CashStatus == "complete") || tc.wantGateLog != "" && !strings.Contains(logs.String(), tc.wantGateLog) {
+				t.Fatalf("usd cash=%s gate log=%q want %q", usd.CashStatus, logs.String(), tc.wantGateLog)
 			}
 			if tc.wantWarning != "" && !slices.Contains(a.Warnings, tc.wantWarning) {
 				t.Fatalf("warnings=%v want %q", a.Warnings, tc.wantWarning)

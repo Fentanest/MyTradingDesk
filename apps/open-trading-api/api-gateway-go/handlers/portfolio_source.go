@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"math/big"
 	"net/http"
@@ -191,23 +192,34 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			"CANO": accountNo, "ACNT_PRDT_CD": productCode, "WCRC_FRCR_DVSN_CD": "02",
 			"NATN_CD": "000", "TR_MKET_CD": "00", "INQR_DVSN_CD": "00",
 		}, nil)
+	usdGate := ""
 	if presentErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "USD cash unavailable")
+		usdGate = "present_call_error"
 	} else {
 		var present map[string]any
 		if err := json.Unmarshal(presentRaw, &present); err != nil {
 			account.ValuationStatus = "partial"
 			account.Warnings = append(account.Warnings, "USD cash decode failure")
+			usdGate = "present_decode_error"
 		} else if amount, ok := portfolioKISUSDCash(present); ok {
 			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
-		} else if amount, ok := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode, present); ok {
+		} else if amount, gate := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode, present); gate == "" {
 			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
 			setPortfolioCashBasis(&account, "USD", "kis_frcr_dncl_amt1")
 		} else {
 			account.ValuationStatus = "partial"
 			account.Warnings = append(account.Warnings, "USD cash field unavailable")
+			usdGate = gate
 		}
+	}
+	if usdGate != "" {
+		// TWR-T2-LIVE: one line per live fetch naming the gate that left USD cash
+		// unconfirmed. requested_at equals the account/coverage as_of of this
+		// refresh. No amount, account number, key or token is logged.
+		log.Printf("portfolio usd cash unconfirmed broker=kis requested_at=%s gate=%s cash_status=partial basis=%s",
+			at.UTC().Format(time.RFC3339Nano), usdGate, portfolioNativeCashBasis("kis", "USD"))
 	}
 	finalizePortfolioNativeCoverage(&account)
 	return portfoliomodel.SourceAccount{Identity: accountNo + "-" + productCode, Account: account}, nil
@@ -612,46 +624,65 @@ func portfolioKISUSDCash(raw map[string]any) (float64, bool) {
 	return amount, found
 }
 
-// portfolioKISUSDRowAbsent is true only for a well-formed CTRP6504R output2
-// that simply has no USD row. That absence is not a zero (no official
+// portfolioKISUSDRowAbsentGate returns "" only for a well-formed CTRP6504R
+// output2 that simply has no USD row. That absence is not a zero (no official
 // "missing currency = 0" rule) and only permits the TTTC2101R lookup below.
-func portfolioKISUSDRowAbsent(raw map[string]any) bool {
+func portfolioKISUSDRowAbsentGate(raw map[string]any) string {
 	rows, ok := raw["output2"].([]any)
 	if !ok {
-		return false
+		return "present_output_shape"
 	}
 	for _, item := range rows {
 		row, ok := item.(map[string]any)
 		if !ok {
-			return false
+			return "present_output_shape"
 		}
 		currency, ok := row["crcy_cd"].(string)
-		if !ok || currency == "USD" {
-			return false
+		if !ok {
+			return "present_output_shape"
+		}
+		if currency == "USD" {
+			return "usd_row_present"
 		}
 	}
-	return true
+	return ""
 }
 
 // kisForeignMarginUSDCash reads TTTC2101R (해외증거금 통화별조회), whose
 // output rows carry frcr_dncl_amt1 (외화예수금액) per currency. Only an explicit
-// USD row from a successful, single complete response counts; an error, an
-// absent USD row, or a pending/unknown continuation leaves USD cash unconfirmed.
-func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string, present map[string]any) (float64, bool) {
-	if !portfolioKISUSDRowAbsent(present) {
-		return 0, false
+// USD row from a successful, final (tr_cont D/E) response counts; an error,
+// an absent USD row, or a pending/unobserved continuation leaves USD cash
+// unconfirmed. The returned gate is "" on success, otherwise the failing check.
+func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string, present map[string]any) (float64, string) {
+	if gate := portfolioKISUSDRowAbsentGate(present); gate != "" {
+		return 0, gate
 	}
 	raw, headers, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R",
 		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode}, nil, nil)
-	if err != nil || !kisSingleResponseFinal(headers) {
-		return 0, false
+	if err != nil {
+		return 0, "margin_call_error"
+	}
+	if !kisContinuationFinal(headers) {
+		return 0, "tr_cont=" + kisTRContForLog(headers)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return 0, false
+		return 0, "margin_decode_error"
 	}
 	return portfolioKISForeignMarginUSDCash(doc)
+}
+
+// kisTRContForLog renders the raw response tr_cont: absent, blank, or quoted.
+func kisTRContForLog(headers http.Header) string {
+	values := headers.Values("tr_cont")
+	if len(values) == 0 {
+		return "absent"
+	}
+	if strings.TrimSpace(values[0]) == "" {
+		return "blank"
+	}
+	return strconv.Quote(values[0])
 }
 
 // TTTC2101R repeats one currency under several countries (e.g. USD for 미국,
@@ -659,38 +690,48 @@ func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context
 // rows confirm only an agreed zero. 외화예수금액 is eligible cash only when the
 // same row states 미결제매수·미결제매도·외화미수 as explicit zero; otherwise its
 // settlement treatment is unproven.
-func portfolioKISForeignMarginUSDCash(raw map[string]any) (float64, bool) {
+func portfolioKISForeignMarginUSDCash(raw map[string]any) (float64, string) {
 	rows, ok := raw["output"].([]any)
 	if !ok {
-		return 0, false
+		return 0, "output_shape"
 	}
 	found := false
 	var amount float64
 	for _, item := range rows {
 		row, ok := item.(map[string]any)
 		if !ok {
-			return 0, false
+			return 0, "output_shape"
 		}
 		currency, ok := row["crcy_cd"].(string)
 		if !ok {
-			return 0, false
+			return 0, "output_shape"
 		}
 		if currency != "USD" {
 			continue
 		}
 		v, ok := portfolioRequiredNumber(row, "frcr_dncl_amt1")
-		if !ok || found && (v != amount || v != 0) {
-			return 0, false
+		if !ok {
+			return 0, "number_parse:frcr_dncl_amt1"
+		}
+		if found && (v != amount || v != 0) {
+			return 0, "usd_rows_disagree"
 		}
 		for _, field := range []string{"ustl_buy_amt", "ustl_sll_amt", "frcr_rcvb_amt"} {
-			if pending, ok := portfolioRequiredNumber(row, field); !ok || pending != 0 {
-				return 0, false
+			pending, ok := portfolioRequiredNumber(row, field)
+			if !ok {
+				return 0, "number_parse:" + field
+			}
+			if pending != 0 {
+				return 0, "pending_nonzero:" + field
 			}
 		}
 		amount = v
 		found = true
 	}
-	return amount, found
+	if !found {
+		return 0, "usd_row_missing"
+	}
+	return amount, ""
 }
 
 const kisPortfolioMaxPages = 20
@@ -756,18 +797,15 @@ func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, user
 	return pages, "page_limit", nil
 }
 
-// kisSingleResponseFinal is for TTTC2101R only. The 2026-10-19 workbook
-// (해외증거금 통화별조회) gives it no CTX_AREA cursor (request query is CANO and
-// ACNT_PRDT_CD only) and marks response tr_cont optional (Required N: "F or M :
-// 다음 데이터 있음 / D or E : 마지막 데이터"). Only F/M signals more data, so an
-// absent/blank tr_cont is one complete response; F/M or any other value is not.
-// The live gateway response passed every body check yet failed the old D/E-only
-// gate, i.e. it carries no D/E. Cursor listings keep the D/E-only rule.
-func kisSingleResponseFinal(headers http.Header) bool {
-	if headers == nil {
+// KIS documents response tr_cont F/M as "more data" and D/E as the last page.
+// An empty or other value is unobserved, never proof of completeness.
+func kisContinuationFinal(headers http.Header) bool {
+	switch kisContinuationClass(headers) {
+	case "final":
+		return true
+	default:
 		return false
 	}
-	return strings.TrimSpace(headers.Get("tr_cont")) == "" || kisContinuationClass(headers) == "final"
 }
 
 func kisContinuationClass(headers http.Header) string {
