@@ -65,6 +65,11 @@ export function DeskAccountPanel({
             </div>
           ))}
         </div>
+        {presentation.id === "us" && (account.broker === "토스증권" || account.broker === "토스") && (
+          <p className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", marginTop: "var(--ds-space-sm)" }}>
+            채권·실현손익 미포함(토스 공식 API 한계)
+          </p>
+        )}
       </div>
 
       {/* 보유종목 */}

@@ -9,7 +9,58 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
 )
+
+func TestOverseasTossBalanceUsesMarketValuePurchaseAmount(t *testing.T) {
+	// Official holdings filteredByUsSymbol example: purchaseAmount belongs to marketValue.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth2/token":
+			_, _ = w.Write([]byte(`{"access_token":"test-only","expires_in":3600}`))
+		case "/api/v1/accounts":
+			_, _ = w.Write([]byte(`{"result":[{"accountNo":"fixture-account","accountSeq":1,"accountType":"BROKERAGE"}]}`))
+		case "/api/v1/holdings":
+			if r.Method != http.MethodGet {
+				t.Errorf("holdings method = %s, want GET", r.Method)
+			}
+			_, _ = w.Write([]byte(`{"result":{"items":[{"symbol":"AAPL","name":"Apple Inc.","marketCountry":"US","currency":"USD","quantity":"10","lastPrice":"170.00","averagePurchasePrice":"150.00","marketValue":{"purchaseAmount":"1500.00","amount":"1700.00","amountAfterCost":"1650.00"},"profitLoss":{"amount":"200.00","amountAfterCost":"150.00","rate":"0.1333","rateAfterCost":"0.10"}}]}}`))
+		default:
+			t.Errorf("unexpected upstream path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	client := toss.NewClient(&config.Config{TossProdAppKey: "test-only", TossProdSecretKey: "test-only", TossProdURL: upstream.URL})
+	app := fiber.New()
+	RegisterOverseasStockAccountGenerated(app.Group("/api/overseas-stock/account"), &Deps{Toss: client})
+	req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/inquire-balance?OVRS_EXCG_CD=NAS&TR_CRCY_CD=USD", nil)
+	req.Header.Set("X-Execution-Broker", "toss")
+	req.Header.Set("X-Execution-Profile", "prod")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var result map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d, want 200", resp.StatusCode)
+	}
+	summary := asMap(result["output2"])
+	for key, want := range map[string]float64{
+		"frcr_buy_amt_smtl2": 1500, "tot_evlu_amt": 1700,
+		"tot_evlu_pfls_amt": 200, "tot_pftrt": 200.0 / 1500 * 100,
+	} {
+		if summary[key] != want {
+			t.Errorf("%s=%v, want %v", key, summary[key], want)
+		}
+	}
+}
 
 func TestOverseasSessionPolicyMatrix(t *testing.T) {
 	t.Parallel()

@@ -419,7 +419,11 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 			}
 			marketValue := asMap(row["marketValue"])
 			pnl := asMap(row["profitLoss"])
-			buy := overseasLooseFloat(mapString(row, "totalPurchaseAmount", "purchaseAmount"))
+			purchaseAmount := mapString(marketValue, "purchaseAmount")
+			if purchaseAmount == "" {
+				purchaseAmount = mapString(row, "totalPurchaseAmount", "purchaseAmount")
+			}
+			buy := overseasLooseFloat(purchaseAmount)
 			eval := overseasAmount(marketValue)
 			profit := overseasAmount(pnl)
 			totalBuy += buy
