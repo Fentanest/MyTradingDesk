@@ -1,3 +1,6 @@
+import type { PortfolioPageData, PortfolioPageValuation } from "@/lib/api/portfolio";
+import type { NativeTotal } from "@/lib/api/portfolio-contract";
+
 /** Presentation only: decimal strings are rounded for display with integer
  * arithmetic. Totals, multiplication and weighted returns remain server-owned. */
 export function decimalText(value: string | null | undefined, digits = 2): string {
@@ -29,7 +32,7 @@ export function stableAccountLabels(accounts: readonly { broker: string; broker_
 }
 
 export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kis_frcr_dncl_amt1:"외화 예수금(통화별 증거금 조회)",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금(출금가능·예수금과 다를 수 있음)",toss_usd_buying_power:"주문가능 현금(출금가능·예수금과 다를 수 있음)",cash_unavailable:"확인 불가",cash_unverified:"근거 미확인",legacy_response_unverified:"구 응답 · 근거 미확인"} as Record<string,string>)[basis] ?? "원본 예수금 기준"; }
-export function portfolioStateLabel(state: string) { return ({available:"확인",complete:"조회 완료",partial:"일부 미반영",exchange_rate_unavailable:"환율 확인 대기",unavailable:"확인 불가",coverage_unverified:"기록 근거 미확인",legacy_coverage_unverified:"이전 기록의 계좌 구성 미확인",market_closed:"양 시장 휴장",pending:"확인 대기",source_unavailable:"계좌 수신 대기",write_error:"저장 실패"} as Record<string,string>)[state] ?? "근거 확인 중"; }
+export function portfolioStateLabel(state: string) { return ({available:"확인",complete:"조회 완료",partial:"일부 미반영",exchange_rate_unavailable:"환율 확인 대기",unavailable:"확인 불가",coverage_unverified:"기록 근거 미확인",legacy_coverage_unverified:"이전 기록의 계좌 구성 미확인",market_closed:"기준일 휴장 · 기록 없음",pending:"확인 대기",source_unavailable:"계좌 수신 대기",write_error:"저장 실패"} as Record<string,string>)[state] ?? "근거 확인 중"; }
 
 /** Completed account counts do not prove the stored daily record is verified. */
 export function performanceRecordLabel(reason?: string, logicalDate?: string): string {
@@ -50,4 +53,29 @@ export function publicPerformanceLabel(busy: boolean, failed: boolean, status?: 
  if (status === "unavailable") return "최근 기준일 기록 확인 필요";
  if (status === "insufficient_data") return "구간 부족";
  return "수익률 집계 준비 중";
+}
+
+/** The logical date's capture count is separate from the latest stored curve. */
+export function performanceSummaryLabel(data?: PortfolioPageData | null): string {
+ const state = data?.performance_state;
+ const aggregate = data?.aggregate_performance;
+ const closed = state?.reason === "market_closed" || state?.reason === "both_markets_closed";
+ if (aggregate?.performance.curve.length && /^\d{4}-\d{2}-\d{2}$/.test(aggregate.performance.as_of_date) && (state?.reason === "complete" || closed)) {
+  const date = aggregate.performance.as_of_date;
+  const logicalDate = state?.logical_date ?? "";
+  const closedDate = /^\d{4}-\d{2}-\d{2}$/.test(logicalDate) ? `${Number(logicalDate.slice(5, 7))}/${Number(logicalDate.slice(8, 10))}` : "기준일";
+  return `최근 수익률 기록 ${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} · ${aggregate.included_accounts.length}/${aggregate.expected_accounts}계좌${closed ? ` (${closedDate}은 기록 없는 날)` : ""}`;
+ }
+ return `수익률 기록 ${state?.complete_accounts ?? 0}/${state?.expected_accounts ?? 0}계좌 · ${performanceRecordLabel(state?.reason, state?.logical_date)}`;
+}
+
+/** Explain withheld holdings totals without calculating a partial sum. */
+export function nativeTotalCoverageLabel(total: NativeTotal, valuations: readonly PortfolioPageValuation[]): string {
+ const incomplete = (value: NativeTotal) => [value.purchase_amount, value.evaluation_amount, value.gross_profit_loss].some(metric => metric.status !== "available");
+ if (!incomplete(total)) return `보유 ${portfolioStateLabel(total.purchase_amount.status)}`;
+ const brokers = [...new Set(valuations.filter(account => {
+  const currency = account.native_currency_totals?.find(value => value.currency === total.currency);
+  return currency && incomplete(currency);
+ }).map(account => account.broker_label || account.broker.toUpperCase()))];
+ return `합계 미확정${brokers.length ? ` — ${total.currency === "USD" ? "해외" : "국내"} 잔고 미조회: ${brokers.join("·")}` : " — 잔고 조회 근거 미확인"}`;
 }

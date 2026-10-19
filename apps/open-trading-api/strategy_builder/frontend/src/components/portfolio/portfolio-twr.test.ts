@@ -4,10 +4,11 @@ import test from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { NativeCashValue } from "./NativeCashValue";
 import type { PortfolioPageData, PortfolioTWRPoint } from "@/lib/api/portfolio";
 import { decodePortfolioPage } from "@/lib/api/portfolio-contract";
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
-import { performanceRecordLabel, portfolioStateLabel, publicPerformanceLabel } from "./native-display";
+import { performanceRecordLabel, performanceSummaryLabel, nativeTotalCoverageLabel, decimalMoney, decimalPercent, decimalDirection, portfolioStateLabel, publicPerformanceLabel } from "./native-display";
 
 // Execute actual Panel functions/effect/JSX with synthetic responses, following
 // p8-f1-status.test.tsx. No browser, network or additional React renderer.
@@ -115,7 +116,7 @@ test("PORTFOLIO-T1 snapshot closure date and single overview title survive SSR",
   data.as_of = "2026-10-19T01:00:00Z";
   data.performance_state = { ...data.performance_state!, logical_date: "2026-10-18", reason: "market_closed" };
   const section = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "section" && node.getText(source).includes('<h1 style='));
-  const html = renderToStaticMarkup(execute<React.ReactElement>(`return ${section.getText(source)};`, { data, error: "", formatKstTimestamp, performanceRecordLabel }));
+  const html = renderToStaticMarkup(execute<React.ReactElement>(`return ${section.getText(source)};`, { data, error: "", formatKstTimestamp, performanceSummaryLabel }));
   assert.match(html, /수익률 기준일 10\/18\(휴장\) 기록/);
   assert.doesNotMatch(html, /양 시장 휴장/);
   assert.match(html, /<h1[^>]*>전체 계좌 잔고·수익률<\/h1>/);
@@ -150,4 +151,64 @@ test("TWR-T4 page curve and frozen contributors stay together, with short period
   assert.match(html, /미조정 성과는 입출금으로 왜곡될 수 있습니다/);
   assert.match(html, /portfolio-public-return-chart/);
   assert.doesNotMatch(html, /1999-01-01|safe_fixture|수익률 조회 실패|불러오는 중/);
+});
+
+
+test("TWR-T1B latest record uses aggregate contributors while capture warnings take precedence", () => {
+  const data = fixture();
+  data.aggregate_performance = {
+    performance: { schema_version: 2, as_of_date: "2026-10-16", status: "available", curve: [{ date: "2026-10-15", cumulative_return_pct: 0 }, { date: "2026-10-16", cumulative_return_pct: 1 }], period_returns_pct: data.period_returns_pct },
+    included_accounts: [{ broker: "kiwoom", account_ref: "private_1" }, { broker: "toss", account_ref: "private_2" }], expected_accounts: 4,
+  };
+  const section = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "section" && node.getText(source).includes('<h1 style='));
+  const render = () => renderToStaticMarkup(execute<React.ReactElement>(`return ${section.getText(source)};`, { data, error: "", formatKstTimestamp, performanceSummaryLabel }));
+  for (const reason of ["market_closed", "both_markets_closed", "complete", "write_error", "coverage_unverified", "partial", "pending"]) {
+    data.performance_state = { ...data.performance_state!, logical_date: "2026-10-18", complete_accounts: 0, expected_accounts: 4, reason };
+    const html = render();
+    if (["market_closed", "both_markets_closed", "complete"].includes(reason)) {
+      assert.match(html, /최근 수익률 기록 10\/16 · 2\/4계좌/);
+      assert.doesNotMatch(html, /수익률 기록 0\/4/);
+      assert.equal(html.includes("10/18은 기록 없는 날"), reason !== "complete");
+    } else {
+      assert.match(html, /수익률 기록 0\/4계좌/);
+      assert.ok(html.includes(performanceRecordLabel(reason)));
+      assert.doesNotMatch(html, /최근 수익률 기록/);
+    }
+    assert.doesNotMatch(html, /양 시장 휴장|private_/);
+  }
+  data.performance_state!.reason = "market_closed";
+  data.aggregate_performance.performance.curve = [];
+  assert.match(render(), /수익률 기록 0\/4계좌 · 수익률 기준일 10\/18\(휴장\) 기록/);
+  delete data.aggregate_performance;
+  assert.match(render(), /수익률 기록 0\/4계좌 · 수익률 기준일 10\/18\(휴장\) 기록/);
+  assert.equal(portfolioStateLabel("market_closed"), "기준일 휴장 · 기록 없음");
+});
+
+test("TWR-T1B currency cards explain withheld totals with only affected broker names", () => {
+  const data = fixture();
+  const total = structuredClone(data.native_currency_totals![1]);
+  const section = find(node => ts.isJsxElement(node) && node.openingElement.attributes.getText(source).includes('aria-label="통화별 전체 보유 합계"'));
+  const render = () => renderToStaticMarkup(execute<React.ReactElement>(`return ${section.getText(source)};`, {
+    nativeTotals: [total], data, styles: {}, afterCostEnabled: false, decimalMoney, decimalPercent, decimalDirection, NativeCashValue, nativeTotalCoverageLabel, formatKstTimestamp,
+  }));
+  data.valuations = [];
+  assert.doesNotMatch(render(), /합계 미확정/);
+  for (const status of ["partial", "unavailable"] as const) {
+    for (const field of ["purchase_amount", "evaluation_amount", "gross_profit_loss"] as const) total[field] = { ...total[field], amount: null, status };
+    assert.match(render(), /합계 미확정 — 잔고 조회 근거 미확인/);
+    const account = (broker: string, label: string) => ({ ...fixture().valuations[0], broker, broker_label: label, account_ref: `private_${broker}`, native_currency_totals: [structuredClone(total)] });
+    data.valuations = [account("kis", "한국투자증권")];
+    assert.match(render(), /합계 미확정 — 해외 잔고 미조회: 한국투자증권/);
+    data.valuations.push(account("ls", "LS증권"), account("kis", "한국투자증권"), { ...account("toss", "토스"), native_currency_totals: fixture().native_currency_totals });
+    const html = render();
+    assert.match(html, /합계 미확정 — 해외 잔고 미조회: 한국투자증권·LS증권/);
+    assert.doesNotMatch(html, /private_|한국투자증권·LS증권·한국투자증권|미조회:.*토스/);
+    assert.match(html, /<dt>매입가액<\/dt><dd>—<\/dd>/);
+    assert.match(html, /<dt>평가액<\/dt><dd[^>]*>—<\/dd>/);
+    assert.match(html, /<dt>평가손익<\/dt><dd[^>]*>—<\/dd>/);
+    data.valuations = [];
+  }
+  total.currency = "KRW";
+  data.valuations = [{ ...fixture().valuations[0], broker_label: "키움증권", native_currency_totals: [total] }];
+  assert.match(render(), /합계 미확정 — 국내 잔고 미조회: 키움증권/);
 });
