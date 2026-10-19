@@ -172,3 +172,28 @@ test("N14 I expiry callback queued before input update is cancelled by the new i
   await clock.flush();
   assert.deepEqual(calls, ["a", "b"]);
 });
+
+test("COST-FIX failure is reported, manual retry succeeds, and cancelled failure is ignored", async () => {
+  const clock = fixture();
+  const errors: unknown[] = [];
+  const failed = (cause: unknown) => { errors.push(cause); };
+  const accepted: string[] = [];
+  const busy: boolean[] = [];
+  const failure = new Error("synthetic 503");
+  clock.scheduler.configure("on", async () => { throw failure; }, value => accepted.push(value), value => busy.push(value), failed);
+  await clock.flush();
+  assert.deepEqual(errors, [failure]);
+  assert.equal(busy.at(-1), false);
+  clock.scheduler.configure("retry-1", async () => ({value: "fresh", identity: "server", nextRevaluationAt: null}), value => accepted.push(value), value => busy.push(value), failed);
+  await clock.flush();
+  assert.deepEqual(accepted, ["fresh"]);
+  let rejectOld!: (cause: unknown) => void;
+  clock.scheduler.configure("pending", () => new Promise((_, reject) => { rejectOld = reject; }), () => {}, () => {}, failed);
+  await clock.flush();
+  clock.scheduler.configure("off", async () => ({value: "off", identity: "off", nextRevaluationAt: null}), value => accepted.push(value), () => {}, failed);
+  rejectOld(new Error("old failure"));
+  await clock.flush();
+  assert.deepEqual(errors, [failure]);
+  assert.deepEqual(accepted, ["fresh", "off"]);
+  clock.scheduler.dispose();
+});

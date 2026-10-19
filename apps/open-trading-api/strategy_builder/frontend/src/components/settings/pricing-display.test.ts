@@ -20,7 +20,10 @@ test("UI-081/083/084 settings rows display names, percent and rounding without c
 
 test("UI-082/083 conditional percent, fixed money and unavailable values remain distinct", () => {
   const toss = defaults.broker_pricing.find((row: {row_id: string}) => row.row_id === "toss.us.stock");
-  assert.equal(pricingValue(toss), "10 USD 이하 0 USD / 그 외 0.1%");
+  assert.equal(pricingValue(toss), "0.1%");
+  assert.equal(toss.rounding_mode, "down");
+  assert.equal(toss.rounding_increment, "0.01");
+  assert.equal(toss.rules, undefined);
   assert.equal(pricingValue(null), "미적용");
   assert.equal(pricingValue({...etf, notional_rate: null}), "미확보");
   assert.equal(pricingValue({...etf, notional_rate: "0"}), "0%");

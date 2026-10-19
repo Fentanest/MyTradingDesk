@@ -29,8 +29,32 @@ export function portfolioProjectionDisplay(projection: Projection | undefined) {
   const reason = projection?.reason ?? "projection_pending";
   return {
     projectedReturnPct: value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null,
-    reason: reason === "etf_tax_evidence_unavailable" ? "ETF 과세 근거 미확인" : reason,
+    reason: projectionCostReason(reason),
   };
+}
+
+export function projectionCostReason(reason?: string): string {
+  switch (reason) {
+    case "etf_tax_evidence_unavailable": // Older responses during rollout.
+    case "fund_tax_type_unavailable": return "과세 유형 확인 필요";
+    case "fund_tax_type_and_commission_unavailable": return "과세 유형 확인 필요 · 수수료 공식 요율 미게시";
+    case "kis_account_type_required": return "설정에서 한투 계좌 유형(뱅키스 등) 지정 시 계산";
+    case "component_unavailable": return "비용 미확정 · 공식 요율 또는 적용 근거 미확인";
+    case "incomplete_venue_pair": return "거래소별 수수료 근거 미확인";
+    case "fx_unavailable": return "환전 비용 미확정 · 적용 요율 미확인";
+    case "instrument_unclassified":
+    case "classification_unavailable": return "종목 분류 확인 필요";
+    case "projection_pending": return "비용 계산 대기";
+    case "price_missing": return "현재가 정보 없음";
+    case "price_time_unknown": return "가격 기준시각 확인 필요";
+    case "quote_future": return "가격 기준시각이 미래로 표시되어 확인 필요";
+    case "quote_stale": return "시세 유효시간 경과 · 최신 시세 확인 필요";
+    case "purchase_unavailable": return "매입가액 확인 필요";
+    case "calculation_unavailable": return "계산 입력 확인 필요";
+    case "axis_state_missing": return "선택 시장의 거래 상태 정보 없음";
+    case "axis_state_unknown": return "선택 시장의 거래 상태 확인 필요";
+    default: return "계산 근거 미확인";
+  }
 }
 
 export type DayChangeDirection = "up" | "down" | "flat" | "unknown";

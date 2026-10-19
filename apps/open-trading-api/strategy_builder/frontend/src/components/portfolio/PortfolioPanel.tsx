@@ -40,7 +40,7 @@ import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contra
 import styles from "./portfolio.module.css";
 import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity } from "./portfolio-revaluation-scheduler";
 import { subscribePricingRevision } from "./pricing-revision-sync";
-import { portfolioHoldingColorClasses, projectionEstimateLabel, projectionKey } from "./projection-state";
+import { portfolioHoldingColorClasses, projectionCostReason, projectionEstimateLabel, projectionKey } from "./projection-state";
 
 function relativePercentage(value: number | null | undefined, status?: string): string {
   return value == null || !Number.isFinite(value) ? (status === "available" || status === "available_unadjusted" || status === "insufficient_data" ? "구간 부족" : "—") : `${value.toFixed(2)}%`;
@@ -155,6 +155,7 @@ export function PortfolioPanel() {
   const [krSession, setKrSession] = useState("UN");
   const [afterCostEnabled, setAfterCostEnabled] = useState(false);
   const [projectionBusy, setProjectionBusy] = useState(false);
+  const [projectionError, setProjectionError] = useState("");
   const [batchPricingRevision, setBatchPricingRevision] = useState("");
   const [pricingChangeSequence, setPricingChangeSequence] = useState(0);
   const [projectionBatch, setProjectionBatch] = useState<{response:PortfolioProjection;scope:string} | null>(null);
@@ -304,12 +305,20 @@ export function PortfolioPanel() {
         return { value: response, identity: response.recalc_identity, nextRevaluationAt: response.next_revaluation_at ?? null };
       },
       (response) => {
+        setProjectionError("");
         setBatchPricingRevision(response.pricing_revision);
         if (projectionInput) setProjectionBatch({ response, scope: projectionInput.scope });
       },
       setProjectionBusy,
+      (cause) => {
+        setProjectionBatch(null);
+        setProjectionError(portfolioErrorMessage(cause));
+      },
     );
-    if (changed) setProjectionBatch(null);
+    if (changed) {
+      setProjectionBatch(null);
+      setProjectionError("");
+    }
   }, [data?.holding_generation, projectionInput, revaluationScheduler]);
   useEffect(() => () => revaluationScheduler.dispose(), [revaluationScheduler]);
   const acceptedBatch = projectionBatch?.scope===`${data?.holding_generation}:${krSession}:${effectiveUsSession}` ? projectionBatch.response : null;
@@ -318,12 +327,13 @@ export function PortfolioPanel() {
     return (data?.holdings??[]).map(holding=>{
       const p=projections.get(projectionKey(holding.account_ref,holding.market,holding.symbol));
       const native=p?.native??holding.native??unavailableNative();
-      const reason=p?.reason==="etf_tax_evidence_unavailable"?"ETF 과세 근거 미확인":p?.reason??"시세 평가 대기";
+      const reason=projectionError ? `계산 실패 · ${projectionError}` : projectionCostReason(p?.reason ?? (p ? undefined : "projection_pending"));
       const assumption=p?.assumption_kind==="single_venue"?`${p.applied_venue} 단일 근거 · ${p.missing_venue} 미확인`:p?.assumption_kind==="conservative_max"?"보수적 가정 · 실제 체결 거래소 미상":"가정 청산 후";
       const quote = (holding.market === "kr" ? krQuotes.byCode : usQuotes.byCode)[holding.symbol];
       return {holding,native,price:p ? (p.native?.evaluation_amount.status==="available"?p.projection_price:null) : holding.current_price!=null&&Number.isFinite(holding.current_price)&&holding.current_price>0?String(holding.current_price):null,projectedReturnPct:p?.status==="available"?p.projected_after_cost_return_pct:null,reason,assumption,live:Boolean(p?.native?.evaluation_amount.status==="available"),quoteChange:quote?.change??null,dayChangeDirection:p?.day_change_direction??"unknown",estimateLabel:projectionEstimateLabel(p,holding.market==="kr"?"kr":"us")};
     });
-  },[data,acceptedBatch,krQuotes.byCode,usQuotes.byCode]);
+  },[data,acceptedBatch,krQuotes.byCode,usQuotes.byCode,projectionError]);
+  const unresolvedRows = acceptedBatch ? rows.filter(row => row.projectedReturnPct == null) : [];
   const nativeValuation = acceptedBatch?.native_currency_totals
     ? { totals: acceptedBatch.native_currency_totals, accounts: acceptedBatch.account_valuations ?? [] }
     : { totals: data?.native_currency_totals ?? unavailableTotals(), accounts: data?.valuations ?? [] };
@@ -413,7 +423,13 @@ export function PortfolioPanel() {
               <span>미장 축 {usAuthority?.state === "open" || usAuthority?.state === "closed" ? ({daytime:"주간",premarket:"프리",regular:"정규",after:"애프터"} as Record<string,string>)[effectiveUsSession] : "서버 확인 중"}</span>
             </div>
           </div>
-          <p className="ds-caption" data-testid="portfolio-return-basis">표시 기준: {afterCostEnabled ? "가정 청산 후 순수익률" : "세전 가격수익률(기본)"} · 매입가액은 수량×평균매입가 기준 · 비용 반영 {projectionBusy ? "갱신 중" : batchPricingRevision ? "반영됨" : "대기"}</p>
+          <p className="ds-caption" data-testid="portfolio-return-basis">표시 기준: {afterCostEnabled ? "가정 청산 후 순수익률" : "세전 가격수익률(기본)"} · 매입가액은 수량×평균매입가 기준 · 비용 반영 {!afterCostEnabled ? "끔" : projectionBusy ? "갱신 중" : projectionError ? "실패" : acceptedBatch ? (unresolvedRows.length ? "일부 미확정" : "반영됨") : "대기"}</p>
+          {afterCostEnabled && projectionError ? <p role="alert" data-testid="portfolio-cost-error">비용 계산 실패: {projectionError} <button type="button" className="ds-btn ds-btn--utility" disabled={projectionBusy} onClick={() => setPricingChangeSequence(current => current + 1)}>비용 계산 재시도</button></p> : null}
+          {afterCostEnabled && unresolvedRows.length > 0 ? <div data-testid="portfolio-cost-unresolved" role="status">
+            <strong>{unresolvedRows.length}종목 비용 미확정 · 해당 통화 합계 미확정</strong>
+            <ul>{unresolvedRows.map(row => <li key={projectionKey(row.holding.account_ref, row.holding.market, row.holding.symbol)}>{row.holding.name || row.holding.symbol} ({row.holding.symbol}) · {labelsRef.current.get(row.holding.account_ref) || row.holding.broker_label}: {row.reason}</li>)}</ul>
+          </div> : null}
+          {afterCostEnabled ? <p className="ds-caption" data-testid="portfolio-cost-help">예상 비용: 일 합산 반올림 차이·유관기관 제비용 포함 여부 미공시·토스 SEC 반올림에 따른 1센트 차이가 있을 수 있습니다.</p> : null}
         <section className={styles.nativeCards} aria-label="통화별 전체 보유 합계">{nativeTotals.map(total=><article key={total.currency} className={`ds-card ${styles.nativeCard}`} data-testid={`portfolio-native-${total.currency}`}>
           <h3 style={{margin:0}}>{total.currency} 전체 보유</h3>
           <dl className={styles.metrics}>
@@ -421,7 +437,7 @@ export function PortfolioPanel() {
             <div><dt>평가액</dt><dd className={decimalDirection(total.gross_profit_loss.amount)}>{decimalMoney(total.evaluation_amount.amount,total.currency)}</dd></div>
             <div><dt>평가손익</dt><dd className={decimalDirection(total.gross_profit_loss.amount)}>{decimalMoney(total.gross_profit_loss.amount,total.currency)}</dd></div>
             <div><dt>현금</dt><NativeCashValue cash={total.cash_amount} currency={total.currency} /></div>
-            <div><dt>{afterCostEnabled?"가정 청산 후 수익률":"가중 가격수익률"}</dt><dd className={decimalDirection(afterCostEnabled?total.projected_after_cost_return_pct.value_pct:total.gross_return_pct.value_pct)}>{decimalPercent(afterCostEnabled?total.projected_after_cost_return_pct.value_pct:total.gross_return_pct.value_pct)}</dd></div>
+            <div><dt>{afterCostEnabled?"가정 청산 후 수익률":"가중 가격수익률"}</dt><dd className={decimalDirection(afterCostEnabled?(acceptedBatch ? total.projected_after_cost_return_pct.value_pct : null):total.gross_return_pct.value_pct)}>{decimalPercent(afterCostEnabled?(acceptedBatch ? total.projected_after_cost_return_pct.value_pct : null):total.gross_return_pct.value_pct)}</dd></div>
           </dl><p className="ds-caption">{nativeTotalCoverageLabel(total, nativeValuations)} · {total.evaluation_amount.as_of ? formatKstTimestamp(total.evaluation_amount.as_of, { date: true }) : "기준시각 미확인"}</p>
         </article>)}</section>
 

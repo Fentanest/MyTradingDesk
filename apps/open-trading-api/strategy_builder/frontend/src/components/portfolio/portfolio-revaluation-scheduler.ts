@@ -1,6 +1,6 @@
 /** N14-I projection scheduler.
  *
- * Input changes and server-owned expiry are the only wake-up sources. A zero
+ * Input changes (including explicit retry) and server-owned expiry are the only wake-up sources. A zero
  * delay queue coalesces an expiry and an input update from the same browser
  * turn; periodic polling and browser-calendar reconstruction are rejected.
  */
@@ -46,6 +46,8 @@ export class PortfolioRevaluationScheduler<T> {
   private accept: ((value: T, identity: string) => void) | null = null;
   private busy: ((value: boolean) => void) | null = null;
 
+  private failed: ((cause: unknown) => void) | undefined;
+
   constructor(
     private readonly now: () => number = () => Date.now(),
     private readonly setTimer: (callback: () => void, delay: number) => TimerHandle =
@@ -58,10 +60,12 @@ export class PortfolioRevaluationScheduler<T> {
     execute: Execute<T>,
     accept: (value: T, identity: string) => void,
     busy: (value: boolean) => void,
+    failed?: (cause: unknown) => void,
   ): boolean {
     this.execute = execute;
     this.accept = accept;
     this.busy = busy;
+    this.failed = failed;
     if (inputIdentity === this.inputIdentity) return false;
     this.inputIdentity = inputIdentity;
     this.generation += 1;
@@ -118,10 +122,9 @@ export class PortfolioRevaluationScheduler<T> {
         // the new response owns the following deadline.
         this.queue(generation);
       }
-    } catch {
-      // Fetch failures are represented by the cleared projection state owned by
-      // the caller. A later input/expiry may retry; never leak an unhandled
-      // rejection from the fire-and-forget timer callback.
+    } catch (cause) {
+      // A cancelled generation must not overwrite the current screen's state.
+      if (generation === this.generation && !controller.signal.aborted) this.failed?.(cause);
     } finally {
       if (this.controller === controller) this.controller = null;
       if (generation === this.generation && !controller.signal.aborted) this.busy?.(false);

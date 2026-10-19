@@ -30,7 +30,7 @@ import (
 const (
 	keyFingerprintFilename = "pricing-key-fingerprint.json"
 	keyFingerprintDomain   = "mytradingdesk/pricing/account-ref-key/v1"
-	taxGatePolicyRevision  = "kr-etf-component-block/v1"
+	taxGatePolicyRevision  = "kr-fund-tax-type-and-supported-broker-taf/v2"
 )
 
 var (

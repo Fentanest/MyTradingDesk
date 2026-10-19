@@ -93,7 +93,7 @@ func TestN4ETFProjectionGatePriorityAndRawIndependence(t *testing.T) {
 					if err := json.Unmarshal(body, &envelope); err != nil {
 						t.Fatal(err)
 					}
-					want := "etf_tax_evidence_unavailable"
+					want := "fund_tax_type_unavailable"
 					switch scenario {
 					case "price_missing", "quote_stale":
 						want = scenario

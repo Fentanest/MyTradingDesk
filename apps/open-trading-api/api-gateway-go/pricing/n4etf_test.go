@@ -16,7 +16,7 @@ func n4ETFInput() ResolveInput {
 func assertN4ETFBlocked(t *testing.T, contract *Contract, input ResolveInput) {
 	t.Helper()
 	result, err := contract.Resolve(input)
-	if err != nil || result.Status != "unavailable" || result.Reason != "etf_tax_evidence_unavailable" || result.TotalCost != nil || result.ProjectedAfterCostReturnPct != nil || result.Components == nil || len(result.Components) != 0 {
+	if err != nil || result.Status != "unavailable" || (result.Reason != "fund_tax_type_unavailable" && result.Reason != "fund_tax_type_and_commission_unavailable") || result.TotalCost != nil || result.ProjectedAfterCostReturnPct != nil || result.Components == nil || len(result.Components) != 0 {
 		t.Fatalf("BLOCK violated: %#v err=%v", result, err)
 	}
 	raw, _ := json.Marshal(result)
@@ -50,7 +50,7 @@ func TestN4ETFComponentGate(t *testing.T) {
 		}
 	}
 }
-func TestN4ETFOpaqueEligibilityAndStructuralPrecedence(t *testing.T) {
+func TestN4ETFOpaqueCannotBypassTaxTypeAndStructuralPrecedence(t *testing.T) {
 	contract := loadFixtureContract(t)
 	for _, name := range []string{"valid", "ttl_equal", "currency", "price", "quantity", "expired", "future", "missing_time", "missing_amount"} {
 		t.Run(name, func(t *testing.T) {
@@ -75,14 +75,10 @@ func TestN4ETFOpaqueEligibilityAndStructuralPrecedence(t *testing.T) {
 			case "missing_amount":
 				input.Observed.OpaqueAmount = nil
 			}
-			if name != "valid" && name != "ttl_equal" {
-				assertN4ETFBlocked(t, contract, input)
-				return
-			}
-			result, err := contract.Resolve(input)
-			if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "100" || stringValue(result.ProjectedAfterCostReturnPct) != "9.900000" || len(result.Components) != 1 || result.Components[0].ComponentID != "opaque_total" {
-				t.Fatalf("opaque drift: %#v %v", result, err)
-			}
+			// COST-FIX requires unknown tax type to remain unavailable even when
+			// a broker total is present. Numeric/TTL validation is still covered
+			// by stock opaque-total tests in contract_test.go.
+			assertN4ETFBlocked(t, contract, input)
 		})
 	}
 	for _, instrument := range []string{"ETF", "ETN"} {
@@ -110,11 +106,11 @@ func TestN4ETFOpaqueEligibilityAndStructuralPrecedence(t *testing.T) {
 			t.Fatalf("%s validation bypassed", name)
 		}
 	}
-	for _, instrument := range []string{"stock", "ETN"} {
+	for _, instrument := range []string{"stock"} {
 		input := n4ETFInput()
 		input.InstrumentType = instrument
 		result, err := contract.Resolve(input)
-		if err != nil || result.Reason == "etf_tax_evidence_unavailable" {
+		if err != nil || result.Reason == "fund_tax_type_unavailable" {
 			t.Fatalf("KR %s policy expanded: %#v %v", instrument, result, err)
 		}
 	}
@@ -124,7 +120,7 @@ func TestN4ETFOpaqueEligibilityAndStructuralPrecedence(t *testing.T) {
 	input.VenueAxis = "any"
 	input.ListingBoard = "any"
 	result, err := contract.Resolve(input)
-	if err != nil || result.Reason == "etf_tax_evidence_unavailable" {
+	if err != nil || result.Reason == "fund_tax_type_unavailable" {
 		t.Fatalf("US ETF policy expanded: %#v %v", result, err)
 	}
 }

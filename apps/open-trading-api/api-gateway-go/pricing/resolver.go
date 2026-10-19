@@ -6,9 +6,9 @@ package pricing
 // zone; ProjectionAsOf is freshness metadata only. N14-I display estimates may
 // carry a civil PriceDateBasis instead of inventing a quote timestamp; strict
 // callers still require ProjectionAsOf.
-// N4-ETF rejects component totals for KR ETFs until tax evidence is verified.
+// COST-FIX rejects KR ETF/ETN component totals until tax type is verified.
 // Commission or raw classification strings cannot establish that evidence;
-// the existing eligible opaque-total contract remains independent.
+// A broker total cannot establish a missing domestic-equity classification.
 // N13 U3 admits one eligible UN commission venue symmetrically; it does not
 // bypass any other charge gate. Missing-venue evidence is distinct from max.
 
@@ -85,6 +85,20 @@ type ResolveResult struct {
 	Components                  []ComponentResult `json:"components"`
 }
 
+// These policy predicates are also used by settings; eligibility alone does not
+// mean a published row is used for customer liquidation costs.
+func RequiresFundTaxType(market, instrument string) bool {
+	return market == "KR" && (instrument == "ETF" || instrument == "ETN")
+}
+
+func DefaultChargeNotApplicable(broker, componentID string) bool {
+	return componentID == "us_finra_taf" && (broker == "kis" || broker == "kiwoom" || broker == "ls" || broker == "toss")
+}
+
+func RequiresKISAccountType(input ResolveInput) bool {
+	return input.Broker == "kis" && input.Market == "KR" && (input.AccountType == "any" || input.AccountType == "unknown" || input.AccountType == "")
+}
+
 func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	price, err := positiveDecimal("price", input.Price)
 	if err != nil {
@@ -120,10 +134,24 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	if input.Side == "" {
 		input.Side = "sell"
 	}
-	if input.Market == "KR" && (input.InstrumentType == "ETF" || input.InstrumentType == "ETN") && input.VenueAxis == "NXT" {
+	if RequiresFundTaxType(input.Market, input.InstrumentType) && input.VenueAxis == "NXT" {
 		return ResolveResult{}, fmt.Errorf("ETF/ETN cannot use NXT")
 	}
 	notional := new(big.Rat).Mul(price, quantity)
+	// Holding/catalog inputs have no domestic-equity tax classification. See
+	// portfolio/model.go Holding and handlers/portfolio_source.go catalog mapping.
+	if RequiresFundTaxType(input.Market, input.InstrumentType) {
+		reason := "fund_tax_type_unavailable"
+		commission, _, _ := contract.resolveCommission(input, notional, quantity)
+		_, observedRate := contract.resolveObservedCommission(input, notional, quantity)
+		observed, validObserved := contract.applicableObserved(input, price, quantity)
+		coveredCommission := validObserved && observed.Mode == "covered_components" && observed.CoveredComponents["broker_commission"] != ""
+		if commission.amount == nil && !observedRate && !coveredCommission {
+			reason = "fund_tax_type_and_commission_unavailable"
+		}
+		return ResolveResult{Status: "unavailable", Reason: reason, Components: []ComponentResult{}}, nil
+	}
+
 	if observed, ok := contract.applicableObserved(input, price, quantity); ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
 		amount, _ := parseNonNegativeDecimal(*observed.OpaqueAmount)
 		source := "broker"
@@ -138,10 +166,6 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 			amount.Add(amount, fx.amount)
 		}
 		return completeResult(notional, purchase, amount, components, false, input.Currency), nil
-	}
-
-	if input.Market == "KR" && input.InstrumentType == "ETF" {
-		return ResolveResult{Status: "unavailable", Reason: "etf_tax_evidence_unavailable", Components: []ComponentResult{}}, nil
 	}
 
 	covered := map[string]*big.Rat{}
@@ -174,6 +198,9 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	if commission.amount == nil {
 		unavailable = true
 		reason = commissionReason
+		if RequiresKISAccountType(input) {
+			reason = "kis_account_type_required"
+		}
 	} else {
 		total.Add(total, commission.amount)
 	}
@@ -189,6 +216,15 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 			amount := resolvedAmount{amount: observed, currency: input.Currency, status: "observed", source: "broker"}
 			components = append(components, componentResult(componentID, amount))
 			total.Add(total, observed)
+			continue
+		}
+		// COST-FIX: these brokers list SEC Fee only as a customer charge.
+		// Evidence: each broker's official overseas fee page; the official URLs
+		// are retained as source_url on their broker_pricing rows.
+		// Keep FINRA's market schedule, but do not infer customer pass-through.
+		if DefaultChargeNotApplicable(input.Broker, componentID) {
+			zero, source := "0.00", "default"
+			components = append(components, ComponentResult{ComponentID: componentID, Amount: &zero, Currency: input.Currency, Status: "not_applicable", Source: &source})
 			continue
 		}
 		row, ok := matchedByComponent[componentID]

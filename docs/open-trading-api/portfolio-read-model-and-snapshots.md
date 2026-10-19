@@ -108,11 +108,23 @@ NAV를 실패시키지 않는다. 토스 `cashBuyingPower`는 주문 직전 매�
 descriptor union, `unverified+resolver_eligible`를 기동 시 fail-closed한다. 계산은 Go
 `math/big.Rat` exact decimal이고 행별 rate/min/cap/round 순서와 increment를 따른다.
 
-국내 거래세는 2026-01-02 시행 KOSPI 0.05%+농특세 0.15%, KOSDAQ 0.20%다.
-FINRA TAF와 4사 수수료 후보는 값은 보이되 `미검증 · 계산 미사용`이다. 사용자가
-계좌별 행을 확인/편집하면 서버가 `user_asserted`로 승격한다. 한투 BanKIS는 계좌
-profile 확인 뒤 그 profile 기본 행을 적용한다. 통합축은 KRX/NXT를 같은 입력으로
-금액 계산한 후 큰 금액을 쓰며 한쪽이 없으면 `unavailable(incomplete_venue_pair)`다.
+국내 거래세는 2026-01-01 시행 KOSPI 0.05%+농특세 0.15%, KOSDAQ 0.20%다.
+2026-10-19 공식 원문 확인으로 4사 일반 주식 수수료와 한투·키움 ETF/ETN 수수료는
+검증 요율이다. LS·토스 ETF/ETN 및 FX 요율은 미확정으로 유지한다.
+국내 ETF/ETN은 거래세 면제 행이 있어도 런타임 과세 유형 정보가 없어 전체 비용 계산을 보류한다.
+FINRA TAF 시장 일정은 검증됐지만, 지원 4사의 공식 미국 수수료 안내가 고객 제비용으로
+SEC만 열거하므로 TAF를 고객에게 전가한다고 추정하지 않는다. 유효한 증권사 관측 비용이
+있으면 먼저 적용한다. TAF 일정은 2026-10-01부터 연말까지 0, 2027-01-01부터 재개다.
+근거: 4사 공식 해외 수수료 안내와 FINRA Schedule A·SR-FINRA-2026-021 — 공식 URL은
+`apps/open-trading-api/contracts/cost-pricing-defaults.json`의 각 행 `source_url`에 보존한다.
+한투 미국 온라인 0.25%는 계좌 유형 공통이며, 국내 BanKIS 요율은 설정에서 계좌 유형을
+확인한 뒤 적용한다. 설정 배지는 resolver의 과세 유형·고객 비용 적용 판정을 공유하며,
+미적용·보류 행은 기본 요율만 보이고 현재 적용값은 비운다.
+사용자가 계좌별 행을 확인/편집하면 서버가 `user_asserted`로 승격한다.
+통합축은 KRX/NXT를 같은 입력으로 계산해 큰 금액을 쓰고, 적격한 한쪽만 있으면
+그 거래소와 누락 근거를 표시한다. 양쪽 모두 없으면 미확정이다.
+예상 비용은 일 합산 반올림·유관기관 비용 포함 여부 및 토스 SEC 반올림의 1센트 차이가
+있을 수 있으며, 이 한계는 제세금 반영을 켰을 때 도움말로 표시한다. — Codx
 
 오버레이는 `data/api-gateway/settings/accounts/<opaque-ref>/cost-pricing-overrides.json`의
 `row_id+patch`만 저장한다. 행 복원은 해당 patch 삭제, 전체 복원은 overrides 전건

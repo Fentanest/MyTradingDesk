@@ -276,3 +276,44 @@ func sortStrings(values []string) {
 		}
 	}
 }
+
+// Check every settings row, including unverified sibling funds and account-gated KIS.
+func TestCostFixSettingsCalculationBadges(t *testing.T) {
+	deps, _, _ := pricingFixtureDeps(t)
+	rows := pricingSettingsRows(deps.PricingContract, deps.PricingContract, nil, nil)
+	counts := map[string]int{}
+	for _, row := range rows {
+		want := "계산 사용"
+		switch {
+		case row.Market == "KR" && (row.InstrumentType == "ETF" || row.InstrumentType == "ETN"):
+			want = "과세 유형 확인 전 계산 보류"
+		case row.ComponentID == "us_finra_taf":
+			want = "시장 일정 · 지원 증권사 고객 비용 미적용"
+		case row.Broker == "kis" && row.Market == "KR":
+			want = "계좌 유형 확인 전 계산 보류"
+		case !row.Default.ResolverEligible:
+			want = "미검증 · 계산 미사용"
+		}
+		if row.CalculationBadge != want {
+			t.Fatalf("%s badge=%s want=%s", row.RowID, row.CalculationBadge, want)
+		}
+		if (want == "계산 사용") != (row.Current != nil) {
+			t.Fatalf("%s current disagrees with badge: %+v", row.RowID, row)
+		}
+		counts[want]++
+	}
+	if len(rows) != 35 || counts["과세 유형 확인 전 계산 보류"] != 10 || counts["시장 일정 · 지원 증권사 고객 비용 미적용"] != 3 {
+		t.Fatal(len(rows), counts)
+	}
+	for _, row := range pricingSettingsRows(deps.PricingContract, deps.PricingContract, nil, &pricingmodel.PricingProfile{AccountType: "bankis_direct", Source: "user_asserted"}) {
+		if row.RowID == "kis.kr.stock.krx" && (row.Current == nil || row.CalculationBadge != "계산 사용") {
+			t.Fatal(row)
+		}
+	}
+	// Synthetic API rows for the paired browser render check; no account data.
+	payload, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("COST_FIX_SETTINGS=%s", payload)
+}
