@@ -57,7 +57,7 @@ func TestMcalPastHeld(t *testing.T) {
 }
 
 func TestMcalPastMarketBoundary(t *testing.T) {
-	b, f := mcalTestBundle(2026, nil, validScope("nyse", 2026, "2026-10-01T00:00:00Z"), validScope("krx", 2026, "2026-10-01T00:00:00Z"))
+	b, f := mcalTestBundle(2026, nil, validScope("nyse", 2026, "2026-10-12T04:00:00Z"), validScope("krx", 2026, "2026-10-12T04:00:00Z"))
 	before := mcalPastAt("2026-10-20T03:59:59Z")
 	after := before.Add(time.Second)
 	if mcalScopeState(b, f, "nyse", 2026, "20261019", before).usable {

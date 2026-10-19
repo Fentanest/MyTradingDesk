@@ -35,8 +35,9 @@ func mcalHealth(e marketCalendarLedgerEntry, now time.Time) officialObject {
 		out["generation_id"] = p.GenerationID
 		if at, err := time.Parse(time.RFC3339Nano, p.checkedAt); err == nil {
 			age := now.Sub(at).Seconds()
-			out["as_of"], out["age_seconds"], out["stale"] = p.checkedAt, age, !mcalPast(e.Market, e.Date, now) && age > 48*3600
-			out["degraded"] = !mcalAdmitted(e) || !mcalPast(e.Market, e.Date, now) && age > 48*3600
+			stale := !mcalPastVerified(e.Market, e.Date, at, now) && age > 48*3600
+			out["as_of"], out["age_seconds"], out["stale"] = p.checkedAt, age, stale
+			out["degraded"] = !mcalAdmitted(e) || stale
 		}
 	}
 	return out
@@ -158,7 +159,7 @@ func mcalLoadReplay(root string, c slotContract, p *mcalEvidence, published, now
 func mcalReplayRow(row wtsDay, replay mcalReplay) wtsDay {
 	key := [3]string{row.Entry.Market, row.Entry.Venue, row.Entry.Date}
 	expected, ok := replay.published[key]
-	if !ok || !oe(row, expected.Row) {
+	if !ok || !oe(row, expected.Row) || expected.Row.Entry.State == calendarUnverified {
 		return mcalUnverified(row)
 	}
 	current, ok := replay.current[key]
@@ -223,16 +224,18 @@ func mcalRetainPast(root string, c slotContract, b mcalBundle, old wtsCalendarDo
 			continue
 		}
 		p := e.Proof.Import
+		coordinate := [3]string{e.Market, e.Venue, e.Date}
 		key := p.ManifestSHA256 + ":" + p.GenerationID + ":" + p.ReceivedAt + ":" + p.ConverterVersion
 		replay, ok := replays[key]
 		if !ok {
 			replay, err = mcalLoadReplay(root, c, p, published, now, map[string]os.FileInfo{})
 			if err != nil {
-				return err
+				// A damaged retained proof cannot stop unrelated fresh publication.
+				out[coordinate] = mcalOut{Row: mcalUnverified(row)}
+				continue
 			}
 			replays[key] = replay
 		}
-		coordinate := [3]string{e.Market, e.Venue, e.Date}
 		if expected, ok := replay.published[coordinate]; ok && oe(row, expected.Row) {
 			// Retain the proof even when currently held; readers apply revocation.
 			out[coordinate] = mcalOut{Row: row}

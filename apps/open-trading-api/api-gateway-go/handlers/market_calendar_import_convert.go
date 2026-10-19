@@ -164,7 +164,7 @@ var mcalNY = func() *time.Location {
 	return zone
 }()
 
-// Past dates are settled facts in the market's zone. Today still expires.
+// Date boundaries use the market's zone. Today still expires.
 func mcalMarketZone(market string) *time.Location {
 	if market == "us" {
 		return mcalNY
@@ -174,6 +174,11 @@ func mcalMarketZone(market string) *time.Location {
 
 func mcalPast(market, date string, now time.Time) bool {
 	return date < now.In(mcalMarketZone(market)).Format("20060102")
+}
+
+// Only dates covered by the last valid check's seven calendar days settle.
+func mcalPastVerified(market, date string, checked, now time.Time) bool {
+	return mcalPast(market, date, now) && date <= checked.In(mcalMarketZone(market)).AddDate(0, 0, 7).Format("20060102")
 }
 
 // Archived inclusion and valid evidence remain mandatory; explicit revocations
@@ -201,7 +206,7 @@ func mcalScopeState(b mcalBundle, f mcalFreshness, venue string, year int, date 
 		state.reason = "scope_" + clock.Validity
 	case err != nil:
 		state.reason = "scope_never_valid"
-	case !past && now.Sub(at) > mcalScopeExpiry:
+	case !mcalPastVerified(market, date, at, now) && now.Sub(at) > mcalScopeExpiry:
 		state.reason = "scope_expired"
 	default:
 		state.usable = true
