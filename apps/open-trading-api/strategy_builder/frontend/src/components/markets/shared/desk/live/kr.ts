@@ -1536,13 +1536,14 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         balance.purchase_amount > 0
           ? Math.round((balance.profit_loss / balance.purchase_amount) * 10000) / 100
           : 0,
-      // 실현손익은 이 API 에 없다 — 0 표기(지어내지 않음).
-      realized: 0,
+      // 토스 미제공은 null. 타 브로커의 기존 표시 계약은 유지한다.
+      realized: accountRes.provider === "toss" ? null : 0,
+      ...(accountRes.provider === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
     },
     holdings,
     selected,
     partialNote: [
-      "실현손익은 API 미제공(0 표시)",
+      accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익은 API 미제공(0 표시)",
       accountRes.provider === "toss"
         ? tossCashUnavailable
           ? `주문가능 현금 확인 불가 — ${balance.cash_reason ?? "조회 실패"}`

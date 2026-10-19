@@ -1,3 +1,9 @@
+## 2026-10-19 Codx — TOSSWEB-T1T3 구현 판단(정식 검수 아님)
+
+- 승인된 overview·snapshot·판매수익 요약/목록·세션 만료 조회만 호출한다. POST 본문은 KST 이번 달·sales 또는 KRW 기준 목록으로 고정하고 redirect는 모두 차단한다. 참조 CLI의 거래 쓰기/세션 자동 연장 경로는 도입하지 않았다.
+- overview는 계좌 대조와 채권 교차 확인용이다. 합산에는 snapshot 채권만 사용한다. 채권·판매수익 DTO는 portfolio.Account/Holding과 분리되어 NAV/TWR·시세 구독·매도가능수량에 들어가지 않는다. 익명 계좌 참조도 대조해 이전 포트폴리오 캐시와 새 웹 값의 혼합을 거부한다.
+- 가짜 로그인 페이지·HTTP transport·브라우저 합성 자료로만 확인했다. 실제 토스 호출/주문·운영 데이터 쓰기 없음. 실패와 수리·명령/선택 수·캡처·잔여 운영 확인은 `.sol-logs/TOSSWEB/report.md`에 보존한다. 세션 만료 조회 실패 시에도 과거 만료시각과 마지막 항목별 값을 보존하며 실제 인증 실패를 성공으로 바꾸지 않는다.
+
 - 2026-10-19 Codx: FW-REMOVE-WTS-F1 구현자 국소 확인 — Opus B1·N1~N5를 수정하고 같은 유형의 현행 문서·파일 수집 경로를 함께 점검했다. 계약 39건·coordinator 113건·feed 494건 통과, M5/M6 각각 exit 1로 검출. 출고 전 main checkout 변경이 refresh를 끊는 점과 healthy만으로 LS 연결을 증명하지 못하는 점을 이행 절에 반영했다. 자기 정식 검수·운영 해제 판정은 하지 않았으며 `.sol-logs/FW-REMOVE-WTS/report-f1.md`로 인계한다.
 ## 2026-10-19 Codx — WTS-MAINT-1 구현 판단 (정식 검수 아님)
 

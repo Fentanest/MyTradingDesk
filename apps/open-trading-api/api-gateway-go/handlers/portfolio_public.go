@@ -41,6 +41,7 @@ type publicPortfolioPerformance struct {
 
 func RegisterPortfolioPublic(group fiber.Router, deps *Deps) {
 	registerPricingPublic(group, deps)
+	registerTossWeb(group, deps)
 	group.Get("/public-performance", func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		result := emptyPublicPortfolioPerformance("unavailable")

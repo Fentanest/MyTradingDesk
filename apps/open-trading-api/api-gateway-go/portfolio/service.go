@@ -106,6 +106,12 @@ func (s *Service) Fetch(ctx context.Context, request Request) (Overview, error) 
 	return result, nil
 }
 
+// MatchesAccountReference keeps display supplements bound to the same account
+// as a possibly restart-restored page cache. It exposes neither key nor identity.
+func (s *Service) MatchesAccountReference(ref, broker, identity string) bool {
+	return s != nil && len(s.refKey) >= 32 && ref != "" && identity != "" && hmac.Equal([]byte(ref), []byte(opaqueAccountRef(s.refKey, broker, identity)))
+}
+
 func opaqueAccountRef(key []byte, broker, identity string) string {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(strings.ToLower(strings.TrimSpace(broker))))

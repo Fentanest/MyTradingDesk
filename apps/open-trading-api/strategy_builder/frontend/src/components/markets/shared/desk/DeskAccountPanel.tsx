@@ -13,16 +13,21 @@
  */
 
 import type { DeskAccount, DeskHolding, MarketPresentation } from "./types";
+import { TossWebAssets, useTossWeb } from "@/components/portfolio/TossWebAssets";
+import { webRealized, webStateLabel } from "@/lib/api/toss-web";
 import { deskDirClass } from "./DeskPanels";
 
 export function DeskAccountPanel({
-  presentation, account, holdings,
+  presentation, account: officialAccount, holdings,
 }: {
   presentation: MarketPresentation;
   /** 연결 계좌는 **설정(톱니바퀴)** 에서 고른다. 여기서는 고르지 않고 보여만 준다. */
   account: DeskAccount;
   holdings: DeskHolding[];
 }) {
+  const isToss = ["토스증권", "토스", "toss"].includes(officialAccount.broker);
+  const web = useTossWeb(isToss, officialAccount.id + officialAccount.accountNo);
+  const account = isToss ? { ...officialAccount, ...webRealized(web, presentation.id === "us" ? "usd" : "krw") } : officialAccount;
   const money = (n: number, currency = "USD") => {
     if (presentation.id !== "us") return presentation.price(Math.round(n));
     return currency === "KRW"
@@ -57,7 +62,7 @@ export function DeskAccountPanel({
             { label: account.totalEvalStatus === "partial" ? "총 평가 · 일부 미조회" : "총 평가", value: money(account.totalEval), title: account.totalEvalStatus === "partial" ? "조회된 평가액만 포함한 부분값입니다. 현금 조회가 완료되지 않았습니다." : undefined },
             { label: "평가손익", value: `${account.unrealized > 0 ? "+" : ""}${money(account.unrealized)}`, tone: deskDirClass(account.unrealized) },
             { label: "평가손익률", value: account.unrealizedRate === null ? "미조회" : `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`, tone: account.unrealizedRate === null ? undefined : deskDirClass(account.unrealizedRate) },
-            { label: presentation.id === "us" ? account.realizedLabel ?? "실현손익" : "실현손익", value: `${account.realized > 0 ? "+" : ""}${money(account.realized, account.realizedCurrency)}`, tone: deskDirClass(account.realized) },
+            { label: presentation.id === "us" ? account.realizedLabel ?? "실현손익" : "실현손익", value: account.realized === null ? "미조회" : `${account.realized > 0 ? "+" : ""}${money(account.realized, account.realizedCurrency)}`, tone: account.realized === null ? undefined : deskDirClass(account.realized), title: account.realizedStatus ? `${webStateLabel(account.realizedStatus)} · ${account.realizedSource ?? ""} · ${account.realizedAsOf ?? "기준시각 미확인"}` : undefined },
           ].map((r) => (
             <div key={r.label} className="ds-stat" style={{ gap: 2 }} title={r.title}>
               <span className="ds-stat-label">{r.label}</span>
@@ -65,12 +70,10 @@ export function DeskAccountPanel({
             </div>
           ))}
         </div>
-        {presentation.id === "us" && (account.broker === "토스증권" || account.broker === "토스") && (
-          <p className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", marginTop: "var(--ds-space-sm)" }}>
-            채권·실현손익 미포함(토스 공식 API 한계)
-          </p>
-        )}
+
       </div>
+
+      {isToss && <TossWebAssets data={web} stockUSD={presentation.id === "us" ? account.evalAmount : undefined} stockKRW={presentation.id === "kr" ? account.evalAmount : undefined} />}
 
       {/* 보유종목 */}
       <div className="ds-card ds-card--flush">

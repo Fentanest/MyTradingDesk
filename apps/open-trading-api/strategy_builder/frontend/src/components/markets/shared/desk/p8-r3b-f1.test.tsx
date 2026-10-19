@@ -37,7 +37,7 @@ for (const broker of ["kiwoom", "ls", "kis", "toss"] as const) {
       const account = overlay.account!;
       const holdings = overlay.holdings!;
       assert.deepEqual([account.cash, account.buyAmount, account.evalAmount, account.totalEval, account.unrealized, account.realized],
-        [0, broker === "toss" ? 0 : 1234.56, 1246.9, 1246.9, 12.34, broker === "ls" ? 1364304 : broker === "toss" ? 0 : 2.75]);
+        [0, broker === "toss" ? 0 : 1234.56, 1246.9, 1246.9, 12.34, broker === "ls" ? 1364304 : broker === "toss" ? null : 2.75]);
       const html = renderToStaticMarkup(<DeskAccountPanel presentation={US_PRESENTATION} account={account} holdings={holdings} />);
       const stat = (label: string) => html.match(new RegExp(`<span class="ds-stat-label">${label}</span><span[^>]*>([^<]+)</span>`))?.[1];
       assert.equal(stat("예수금"), "0.00 USD");
@@ -45,7 +45,7 @@ for (const broker of ["kiwoom", "ls", "kis", "toss"] as const) {
       assert.equal(stat("평가금액"), "1,246.90 USD");
       assert.equal(stat("총 평가"), "1,246.90 USD");
       assert.equal(stat("평가손익"), "+12.34 USD");
-      assert.equal(stat(broker === "ls" ? "원화 환산 평가손익" : "실현손익"), broker === "ls" ? "+1,364,304원" : broker === "toss" ? "0.00 USD" : "+2.75 USD");
+      assert.equal(stat(broker === "ls" ? "원화 환산 평가손익" : broker === "toss" ? "이번 달 실현손익" : "실현손익"), broker === "ls" ? "+1,364,304원" : broker === "toss" ? "미조회" : "+2.75 USD");
       for (const value of ["617.28 USD", "623.45 USD", "1,246.90 USD", "+12.34 USD"]) assert.ok(html.includes(value));
       assert.doesNotMatch(html, /1,364,304.00 USD/);
       if (broker === "ls") {

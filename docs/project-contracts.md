@@ -127,7 +127,9 @@
 | api-gateway | 한투·키움·토스 주문·조회 REST, 토스 웹 공개 미디어 주소 검증(커뮤니티 이미지). LS 는 ls-coordinator 경유만 |
 | context-service, tradingagents | 토스 웹 공개 종목정보·커뮤니티 읽기만(계좌·주문 API 금지) |
 
-그 밖의 서비스·UI·스크립트·에이전트 코드는 직접 호출하지 않고 위 서비스의 API를 쓴다. 예외: 운영 진단 스크립트 `scripts/ls-socket-probe.py`·`scripts/ls-investor-trkey-verify.py` 는 운영자가 피드를 멈춘 창에서 수동 실행할 때만(배포 런북 조건). 보존·참고 코드(`examples_*`, `legacy/`, `MCP/`, `strategy_builder/kis_auth.py`)는 실행 컨테이너에 넣지 않는다. 목록 변경은 사용자 승인 사항이다.
+그 밖의 서비스·UI·스크립트·에이전트 코드는 직접 호출하지 않고 위 서비스의 API를 쓴다. TOSSWEB-T1T3(2026-10-19 사용자 승인): `api-gateway`의 토스 웹 계좌 조회는 `handlers/toss_web.go`의 HTTPS 호스트·5개 정확한 경로·고정 파라미터 허용 목록으로 제한한다. 운영자 수동 `scripts/toss-web-login.py`의 QR 로그인·2차 유지 승인·세션 반입을 예외로 허용한다. 게이트웨이의 자동 로그인·연장·웹 주문은 금지한다.
+
+예외: 운영 진단 스크립트 `scripts/ls-socket-probe.py`·`scripts/ls-investor-trkey-verify.py` 는 운영자가 피드를 멈춘 창에서 수동 실행할 때만(배포 런북 조건). 보존·참고 코드(`examples_*`, `legacy/`, `MCP/`, `strategy_builder/kis_auth.py`)는 실행 컨테이너에 넣지 않는다. 목록 변경은 사용자 승인 사항이다.
 
 ## MK-4 KIS REST 보충 키 풀 계약
 

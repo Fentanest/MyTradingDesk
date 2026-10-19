@@ -22,6 +22,7 @@ var credentialFileAllowlist = map[string]credentialSetter{
 	// Finnhub is deliberately read by the calendar collector at collection time.
 	// A missing or unreadable optional key must isolate that provider instead of
 	// making gateway startup fail.
+	"toss-web-session":         func(c *Config, v string) { c.TossWebSession = v },
 	"finnhub-api-key":          func(_ *Config, _ string) {},
 	"kis-prod-app":             func(c *Config, v string) { c.MyApp = v },
 	"kis-prod-sec":             func(c *Config, v string) { c.MySec = v },
@@ -84,6 +85,9 @@ func readCredentialFile(root, name string) (string, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("credential file is not regular: %s", name)
+	}
+	if name == "toss-web-session" && info.Mode().Perm() != 0o600 {
+		return "", fmt.Errorf("toss web session mode must be 0600")
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 && perm != 0o640 {
 		return "", fmt.Errorf("credential file mode must be 0600 or 0640: %s", name)

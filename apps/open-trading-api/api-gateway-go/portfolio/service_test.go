@@ -92,3 +92,17 @@ func fixtureAccount(identity string) SourceAccount {
 		CashFlowCapability: "cashflow_unavailable", ReturnAdjustment: "unadjusted",
 	}}
 }
+
+func TestTossWebPageAccountBinding(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	service := NewService(nil, key, nil)
+	ref := opaqueAccountRef(key, "toss", "fixture:1")
+	if !service.MatchesAccountReference(ref, "toss", "fixture:1") {
+		t.Fatal("matching identity rejected")
+	}
+	for _, identity := range []string{"fixture:2", "other:1", ""} {
+		if service.MatchesAccountReference(ref, "toss", identity) {
+			t.Fatal("stale page account/sequence accepted")
+		}
+	}
+}

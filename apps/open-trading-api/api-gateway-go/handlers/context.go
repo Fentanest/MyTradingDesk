@@ -22,6 +22,7 @@ type Deps struct {
 	Kiwoom         *kiwoom.Client
 	LS             *lsbroker.Client
 	Toss           *toss.Client
+	TossWeb        *TossWeb
 	RustEngine     string // base URL e.g. http://core-engine:2998
 	TradingAgents  string // base URL e.g. http://tradingagents-web:2999
 	ContextService string // base URL e.g. http://context-service:8003
