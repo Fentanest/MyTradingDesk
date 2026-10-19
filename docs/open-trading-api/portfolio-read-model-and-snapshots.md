@@ -115,8 +115,8 @@ descriptor union, `unverified+resolver_eligible`를 기동 시 fail-closed한다
 FINRA TAF 시장 일정은 검증됐지만, 지원 4사의 공식 미국 수수료 안내가 고객 제비용으로
 SEC만 열거하므로 TAF를 고객에게 전가한다고 추정하지 않는다. 유효한 증권사 관측 비용이
 있으면 먼저 적용한다. TAF 일정은 2026-10-01부터 연말까지 0, 2027-01-01부터 재개다.
-근거: `.sol-logs/COST-FIX/verify/raw/`의 4사 해외 수수료 원문 및 `finra-taf-versions.extract.txt`;
-공식 URL은 비용 계약의 각 행에 보존한다.
+근거: 4사 공식 해외 수수료 안내와 FINRA Schedule A·SR-FINRA-2026-021 — 공식 URL은
+`apps/open-trading-api/contracts/cost-pricing-defaults.json`의 각 행 `source_url`에 보존한다.
 한투 미국 온라인 0.25%는 계좌 유형 공통이며, 국내 BanKIS 요율은 설정에서 계좌 유형을
 확인한 뒤 적용한다. 설정 배지는 resolver의 과세 유형·고객 비용 적용 판정을 공유하며,
 미적용·보류 행은 기본 요율만 보이고 현재 적용값은 비운다.

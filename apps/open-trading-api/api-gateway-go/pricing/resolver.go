@@ -219,9 +219,8 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 			continue
 		}
 		// COST-FIX: these brokers list SEC Fee only as a customer charge.
-		// Evidence: .sol-logs/COST-FIX/verify/raw/{kis-overseas-fee,
-		// kiwoom-fee-overseas,ls-overseas-fee,toss-commission}.txt;
-		// official URLs are retained on their broker_pricing rows.
+		// Evidence: each broker's official overseas fee page; the official URLs
+		// are retained as source_url on their broker_pricing rows.
 		// Keep FINRA's market schedule, but do not infer customer pass-through.
 		if DefaultChargeNotApplicable(input.Broker, componentID) {
 			zero, source := "0.00", "default"
