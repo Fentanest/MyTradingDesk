@@ -262,7 +262,8 @@ func pricingFixtureDepsWithHoldings(t *testing.T, holdings []portfoliomodel.Hold
 	}
 	accountRef := cache.Overview.Accounts[0].AccountRef
 	deps := &Deps{
-		DataRoot: root, Portfolio: service, PortfolioOverview: overviewStore, PortfolioRefresh: refresh,
+		projectionCloses: &projectionCloseCache{},
+		DataRoot:         root, Portfolio: service, PortfolioOverview: overviewStore, PortfolioRefresh: refresh,
 		PortfolioSnapshots: portfoliomodel.NewStore(root), PricingContract: contract, PricingSettings: settings,
 	}
 	syncPricingKnownAccounts(deps)

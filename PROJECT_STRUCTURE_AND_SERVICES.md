@@ -41,6 +41,7 @@ mytradingdesk/
 │   │   │   ├── handlers/order_authority.go # N1/N2 주문 세션·동적 capability·무주문 preview/revision 검증
 │   │   │   ├── handlers/order_membership.go # t9945 당일 양 시장 완결 snapshot·정정용 fresh t0425 연속조회
 │   │   │   ├── handlers/pricing.go     # 캐시 전용 projection·설정 조회와 operator challenge 쓰기 API
+│   │   │   ├── handlers/projection_close_cache.go # 포트 표시 전일 종가·시장 날짜/종목/거래소/축별 당일 메모리 캐시
 │   │   │   ├── handlers/product_market_*.go # Track G 292셀 capability·market-data.v1·store-only chart 경계
 │   │   │   ├── handlers/market_minute_today.go # KR 당일 typed 창·coverage·날짜 검증 및 공개 전달
 │   │   │   ├── handlers/market_overseas_chart_absolute_test.go # 해외 차트 실제 HTTP의 절대 만료·잠금·지연·원문 보존 검사

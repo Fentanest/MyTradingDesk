@@ -44,6 +44,7 @@ export function projectionCostReason(reason?: string): string {
     case "fx_unavailable": return "환전 비용 미확정 · 적용 요율 미확인";
     case "instrument_unclassified":
     case "classification_unavailable": return "종목 분류 확인 필요";
+    case "time_budget_exhausted": return "계산 시간 초과로 미확정";
     case "projection_pending": return "비용 계산 대기";
     case "price_missing": return "현재가 정보 없음";
     case "price_time_unknown": return "가격 기준시각 확인 필요";

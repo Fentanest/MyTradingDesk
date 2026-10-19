@@ -39,7 +39,7 @@ import { PortfolioTossWeb } from "./TossWebAssets";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
 import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contract";
 import styles from "./portfolio.module.css";
-import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity } from "./portfolio-revaluation-scheduler";
+import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity, portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
 import { subscribePricingRevision } from "./pricing-revision-sync";
 import { portfolioHoldingColorClasses, projectionCostReason, projectionEstimateLabel, projectionKey } from "./projection-state";
 
@@ -272,14 +272,6 @@ export function PortfolioPanel() {
       pricing_revision_seen: batchPricingRevision,
       valuation_basis: "display" as const,
     };
-    const quoteRevision = [...krValues, ...Object.values(usQuotes.byCode)].map(quote => ({
-      code: quote.code,
-      price: quote.price,
-      source: quote.source,
-      priceDate: quote.priceDate,
-      quotedAt: quote.quotedAt,
-      axis: quote.axis,
-    }));
     return {
       request,
       identity: portfolioRevaluationIdentity({
@@ -288,18 +280,28 @@ export function PortfolioPanel() {
         valuationGeneration: data.valuation_generation ?? "",
         pricingChangeSequence,
         afterCostEnabled,
-        quoteRevision,
       }),
-      scope: `${data.holding_generation}:${krSession}:${effectiveUsSession}`,
+      scope: portfolioProjectionScope(request),
     };
-  }, [afterCostEnabled, batchPricingRevision, data, effectiveUsSession, krCodes.length, krQuotes.byCode, krSession, pricingChangeSequence, usAuthority, usCodes.length, usQuotes.byCode]);
+  }, [afterCostEnabled, batchPricingRevision, data, effectiveUsSession, krCodes.length, krQuotes.byCode, krSession, pricingChangeSequence, usAuthority, usCodes.length]);
 
   useEffect(() => {
-    const changed = revaluationScheduler.configure(
+    revaluationScheduler.configure(
       projectionInput?.identity ?? "",
       async (signal) => {
         if (!projectionInput) throw new Error("projection input unavailable");
-        const response = await getPortfolioProjection(projectionInput.request, signal);
+        let response: PortfolioProjection;
+        try {
+          response = await getPortfolioProjection(projectionInput.request, signal);
+        } catch (cause) {
+          if (!signal.aborted && (cause as { statusCode?: number })?.statusCode === 409) {
+            // Read the latest published generation; snapshots may start a cooldown-gated fast refresh.
+            const fresh = await getPortfolioSnapshots(signal);
+            if (!signal.aborted) setData(fresh);
+            throw new Error("보유 자료 또는 비용 설정이 변경되었습니다. 최신 자료로 다시 계산해 주세요.");
+          }
+          throw cause;
+        }
         if (response.holding_generation !== data?.holding_generation || !response.valuation_generation || !response.recalc_identity) {
           throw new Error("projection identity mismatch");
         }
@@ -312,17 +314,13 @@ export function PortfolioPanel() {
       },
       setProjectionBusy,
       (cause) => {
-        setProjectionBatch(null);
         setProjectionError(portfolioErrorMessage(cause));
       },
+      afterCostEnabled ? 30_000 : 120_000,
     );
-    if (changed) {
-      setProjectionBatch(null);
-      setProjectionError("");
-    }
-  }, [data?.holding_generation, projectionInput, revaluationScheduler]);
+  }, [afterCostEnabled, data?.holding_generation, projectionInput, revaluationScheduler]);
   useEffect(() => () => revaluationScheduler.dispose(), [revaluationScheduler]);
-  const acceptedBatch = projectionBatch?.scope===`${data?.holding_generation}:${krSession}:${effectiveUsSession}` ? projectionBatch.response : null;
+  const acceptedBatch = projectionBatch && projectionBatch.scope===projectionInput?.scope ? projectionBatch.response : null;
   const rows=useMemo<HoldingRow[]>(()=>{
     const projections = new Map((acceptedBatch?.projections??[]).map(p=>[projectionKey(p.account_ref??"",p.market,p.symbol),p]));
     return (data?.holdings??[]).map(holding=>{
@@ -426,8 +424,8 @@ export function PortfolioPanel() {
               <span>미장 축 {usAuthority?.state === "open" || usAuthority?.state === "closed" ? ({daytime:"주간",premarket:"프리",regular:"정규",after:"애프터"} as Record<string,string>)[effectiveUsSession] : "서버 확인 중"}</span>
             </div>
           </div>
-          <p className="ds-caption" data-testid="portfolio-return-basis">표시 기준: {afterCostEnabled ? "가정 청산 후 순수익률" : "세전 가격수익률(기본)"} · 매입가액은 수량×평균매입가 기준 · 비용 반영 {!afterCostEnabled ? "끔" : projectionBusy ? "갱신 중" : projectionError ? "실패" : acceptedBatch ? (unresolvedRows.length ? "일부 미확정" : "반영됨") : "대기"}</p>
-          {afterCostEnabled && projectionError ? <p role="alert" data-testid="portfolio-cost-error">비용 계산 실패: {projectionError} <button type="button" className="ds-btn ds-btn--utility" disabled={projectionBusy} onClick={() => setPricingChangeSequence(current => current + 1)}>비용 계산 재시도</button></p> : null}
+          <p className="ds-caption" data-testid="portfolio-return-basis">표시 기준: {afterCostEnabled ? "가정 청산 후 순수익률" : "세전 가격수익률(기본)"} · 매입가액은 수량×평균매입가 기준 · 비용 반영 {!afterCostEnabled ? "끔" : acceptedBatch ? `${unresolvedRows.length ? "일부 미확정" : "반영됨"} (${formatKstTimestamp(acceptedBatch.calculated_at)})` : projectionBusy ? "갱신 중" : projectionError ? "실패" : "대기"}{acceptedBatch && projectionBusy ? <small role="status"> · 갱신 중</small> : null}</p>
+          {projectionError ? <p role="alert" data-testid="portfolio-cost-error">평가 갱신 실패: {projectionError} <button type="button" className="ds-btn ds-btn--utility" disabled={projectionBusy} onClick={() => setPricingChangeSequence(current => current + 1)}>평가 갱신 재시도</button></p> : null}
           {afterCostEnabled && unresolvedRows.length > 0 ? <div data-testid="portfolio-cost-unresolved" role="status">
             <strong>{unresolvedRows.length}종목 비용 미확정 · 해당 통화 합계 미확정</strong>
             <ul>{unresolvedRows.map(row => <li key={projectionKey(row.holding.account_ref, row.holding.market, row.holding.symbol)}>{row.holding.name || row.holding.symbol} ({row.holding.symbol}) · {labelsRef.current.get(row.holding.account_ref) || row.holding.broker_label}: {row.reason}</li>)}</ul>

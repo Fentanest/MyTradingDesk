@@ -1,8 +1,8 @@
 /** N14-I projection scheduler.
  *
- * Input changes (including explicit retry) and server-owned expiry are the only wake-up sources. A zero
- * delay queue coalesces an expiry and an input update from the same browser
- * turn; periodic polling and browser-calendar reconstruction are rejected.
+ * Input changes, server-owned expiry and a low-frequency display refresh wake
+ * one flight. While it runs, only the latest configuration is retained. Quote
+ * ticks never invalidate it; the server owns display price selection.
  */
 export type RevaluationResult<T> = {
   value: T;
@@ -19,12 +19,23 @@ export function portfolioRevaluationIdentity(input: {
   valuationGeneration: string;
   pricingChangeSequence: number;
   afterCostEnabled: boolean;
-  quoteRevision: unknown;
+  quoteRevision?: unknown; // Ignored even if an older caller still supplies ticks.
 }): string {
   const request = input.request && typeof input.request === "object" && !Array.isArray(input.request)
     ? { ...input.request as Record<string, unknown>, pricing_revision_seen: undefined }
     : input.request;
-  return JSON.stringify({ ...input, request });
+  const { quoteRevision: _quotes, ...identity } = input;
+  return JSON.stringify({ ...identity, request });
+}
+
+// Use the request's market axes, so absent US holdings cannot invalidate a KR batch.
+export function portfolioProjectionScope(request: {
+  holding_generation: string;
+  venue_axis: string;
+  axis_states: readonly { market: string; axis: string }[];
+}): string {
+  return JSON.stringify([request.holding_generation, request.venue_axis,
+    request.axis_states.map(({ market, axis }) => [market, axis])]);
 }
 
 function deadlineMillis(value: string): number {
@@ -46,6 +57,8 @@ export class PortfolioRevaluationScheduler<T> {
   private accept: ((value: T, identity: string) => void) | null = null;
   private busy: ((value: boolean) => void) | null = null;
 
+  private refreshIntervalMs = 60_000;
+
   private failed: ((cause: unknown) => void) | undefined;
 
   constructor(
@@ -61,19 +74,21 @@ export class PortfolioRevaluationScheduler<T> {
     accept: (value: T, identity: string) => void,
     busy: (value: boolean) => void,
     failed?: (cause: unknown) => void,
+    refreshIntervalMs = 60_000,
   ): boolean {
     this.execute = execute;
     this.accept = accept;
     this.busy = busy;
     this.failed = failed;
+    this.refreshIntervalMs = refreshIntervalMs;
     if (inputIdentity === this.inputIdentity) return false;
     this.inputIdentity = inputIdentity;
     this.generation += 1;
-    this.controller?.abort();
-    this.controller = null;
     this.cancelTimer();
-    if (inputIdentity) this.queue(this.generation);
-    else busy(false);
+    if (!inputIdentity) {
+      this.controller?.abort();
+      busy(false);
+    } else if (!this.controller) this.queue(this.generation);
     return true;
   }
 
@@ -81,7 +96,6 @@ export class PortfolioRevaluationScheduler<T> {
     this.generation += 1;
     this.inputIdentity = "";
     this.controller?.abort();
-    this.controller = null;
     this.cancelTimer();
     this.busy?.(false);
   }
@@ -101,7 +115,7 @@ export class PortfolioRevaluationScheduler<T> {
   }
 
   private async run(generation: number): Promise<void> {
-    if (generation !== this.generation || !this.inputIdentity || !this.execute) return;
+    if (this.controller || generation !== this.generation || !this.inputIdentity || !this.execute) return;
     const controller = new AbortController();
     this.controller = controller;
     this.busy?.(true);
@@ -110,7 +124,9 @@ export class PortfolioRevaluationScheduler<T> {
       if (generation !== this.generation || controller.signal.aborted || !result.identity) return;
       this.accept?.(result.value, result.identity);
       const expiresAt = result.nextRevaluationAt == null ? Number.NaN : deadlineMillis(result.nextRevaluationAt);
-      const delay = expiresAt - this.now();
+      const delay = Number.isFinite(expiresAt)
+        ? Math.min(expiresAt - this.now(), this.refreshIntervalMs)
+        : this.refreshIntervalMs;
       if (Number.isFinite(delay) && delay > 0) {
         this.timer = this.setTimer(() => {
           this.timer = null;
@@ -124,10 +140,17 @@ export class PortfolioRevaluationScheduler<T> {
       }
     } catch (cause) {
       // A cancelled generation must not overwrite the current screen's state.
-      if (generation === this.generation && !controller.signal.aborted) this.failed?.(cause);
+      if (generation === this.generation && !controller.signal.aborted) {
+        this.failed?.(cause);
+        this.timer = this.setTimer(() => {
+          this.timer = null;
+          this.queue(generation);
+        }, this.refreshIntervalMs);
+      }
     } finally {
       if (this.controller === controller) this.controller = null;
-      if (generation === this.generation && !controller.signal.aborted) this.busy?.(false);
+      this.busy?.(false);
+      if (generation !== this.generation && this.inputIdentity) this.queue(this.generation);
     }
   }
 }
