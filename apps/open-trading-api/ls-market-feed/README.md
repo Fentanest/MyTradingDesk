@@ -73,7 +73,6 @@ main.go        # 오케스트레이터 + /health + 세션/상태 ticker
 | --- | --- | --- |
 | `md:last:{shcode}` | HASH | 종목 최신 스냅샷. 국내는 `005930`, 미장은 `TSLA`처럼 조회 |
 | `md:tick:{shcode}` | Pub/Sub | 종목별 틱 스트림(JSON). 소비자: `SUBSCRIBE md:tick:005930` 또는 `md:tick:TSLA` |
-| `md:ticks:{market}` | Pub/Sub | 시장 전체 틱 스트림(`kospi`/`kosdaq`/`us-nasdaq`/`us-nyse`/`us-amex`) |
 | `md:orderbook:{shcode}` | HASH | 10단계 통합 호가 스냅샷. 필드: `ask_prices/ask_volumes/bid_prices/bid_volumes`(JSON 배열), `total_ask_volume/total_bid_volume`, `hotime`. 해외 호가 가격은 달러 소수점을 보존한다. |
 | `md:obtick:{shcode}` | Pub/Sub | 종목별 호가 갱신 스트림(JSON) |
 | `md:session` | STRING(JSON) + Pub/Sub | 현재 세션 상태(`detect_session` 결과: krx_phase/nxt_phase/label/flags) |
@@ -184,7 +183,7 @@ trade_volume, acc_volume, turnover, open, high, low, trade_time`.
 
 기존 `api-gateway-go`가 KIS batch quote(`FHKST11300006`)로 받던 현재가/호가를:
 1. `md:last:{code}` HGETALL로 최신 스냅샷 조회로 대체(폴링 → push 캐시).
-2. 실시간 스트림이 필요하면 `md:tick:{code}` 또는 `md:ticks:{market}` 구독.
+2. 실시간 스트림이 필요하면 `md:tick:{code}` 구독.
 3. 세션 상태는 `md:session`으로 통일(정규장/NXT/통합 감지를 한 곳에서).
 
 **구현됨(소비자 측):** api-gateway-go에 `marketdata` 패키지(go-redis) + `/api/markets/realtime/{prices,stream,orderbook,session,status,keys,assignments,reconnect}`

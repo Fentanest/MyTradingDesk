@@ -130,7 +130,7 @@ func TestWriterAuthorityDurabilityActivationAndAtomicCommit(t *testing.T) {
 	}
 
 	perSymbol := rdb.Subscribe(ctx, tickChannel(code))
-	marketWide := rdb.Subscribe(ctx, marketChannel("kospi"))
+	marketWide := rdb.Subscribe(ctx, "md:ticks:kospi")
 	defer perSymbol.Close()
 	defer marketWide.Close()
 	if _, err := perSymbol.Receive(ctx); err != nil {
@@ -148,12 +148,16 @@ func TestWriterAuthorityDurabilityActivationAndAtomicCommit(t *testing.T) {
 	if got, err := rdb.HGet(ctx, lastKey(code), "price").Result(); err != nil || got != "70000" {
 		t.Fatalf("snapshot mutation: value=%q err=%v", got, err)
 	}
-	for name, channel := range map[string]<-chan *redis.Message{"symbol": perSymbol.Channel(), "market": marketWide.Channel()} {
-		select {
-		case <-channel:
-		case <-time.After(time.Second):
-			t.Fatalf("missing %s publish from the accepted atomic commit", name)
-		}
+	select {
+	case <-perSymbol.Channel():
+	case <-time.After(time.Second):
+		t.Fatal("missing per-symbol publish from the accepted atomic commit")
+	}
+
+	select {
+	case message := <-marketWide.Channel():
+		t.Fatalf("obsolete market-wide channel received a tick: %s", message.Channel)
+	case <-time.After(50 * time.Millisecond):
 	}
 
 	if !authority.Retire(ctx, receipt) {
@@ -336,7 +340,7 @@ func TestWriterAuthorityLateActivateAfterReopenIsFenced(t *testing.T) {
 	}
 
 	result, err = authorizedTickCommitScript.Run(ctx, rdb,
-		[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(protectedSink.Symbol), tickChannel(protectedSink.Symbol), marketChannel("kospi"), writerAuthorityRedisIncarnation},
+		[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(protectedSink.Symbol), tickChannel(protectedSink.Symbol), writerAuthorityRedisIncarnation},
 		oldReceipts[0].Namespace, oldReceipts[0].Sink.key(), oldReceipts[0].Token,
 		int64(snapshotKeyTTL/time.Second), "{}", 4, oldIncarnation,
 		"market", "kospi", "price", "1", "shcode", protectedSink.Symbol, "trade_volume", "1").Result()
@@ -907,7 +911,7 @@ func TestWriterAuthorityCommitUnknownDoesNotReplay(t *testing.T) {
 			}
 			controlTracker.armed.Store(true)
 			result, err := authorizedTickCommitScript.Run(ctx, controlRedis,
-				[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(code), tickChannel(code), marketChannel("kospi"), writerAuthorityRedisIncarnation},
+				[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(code), tickChannel(code), writerAuthorityRedisIncarnation},
 				receipt.Namespace, receipt.Sink.key(), receipt.Token, int64(snapshotKeyTTL/time.Second), "{}", 4, authority.incarnation,
 				"market", "kospi", "price", "70000", "shcode", code, "trade_volume", "1").Result()
 			status, _, ok := parseAuthorityPair(result)

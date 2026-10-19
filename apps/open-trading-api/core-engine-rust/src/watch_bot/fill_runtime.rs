@@ -2515,9 +2515,12 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     #[ignore = "requires compiled Go helpers and loopback Redis DB 15; run the F2 E2E command"]
     async fn f2_e2e_feed_gateway_runtime_ledger_and_gap() {
+        // Go helpers run on wall time. Resume for their startup/control phases;
+        // only the two reconciliation windows below use explicit virtual time.
+        tokio::time::resume();
         use std::process::{Child, Command, Stdio};
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -2957,14 +2960,8 @@ mod tests {
                     us_gap_open.store(true, Ordering::SeqCst);
                     tokio::time::pause();
                     tokio::time::advance(Duration::from_secs(15)).await;
-                    for _ in 0..100 {
-                        tokio::task::yield_now().await;
-                    }
                     let recovered =
-                        tokio::time::timeout(Duration::from_secs(2), receivers[1].recv())
-                            .await
-                            .unwrap()
-                            .unwrap();
+                        drive_until("US REST gap recovery", || receivers[1].try_recv().ok()).await;
                     assert_eq!(recovered.fill_id.as_deref(), Some("rest:1001:4"));
                     assert_eq!(recovered.fill_qty, Some(2));
                     assert_eq!(
@@ -3040,14 +3037,9 @@ mod tests {
             let calls_before = rest_calls.load(Ordering::SeqCst);
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(15)).await;
-            for _ in 0..100 {
-                tokio::task::yield_now().await;
-            }
             let restored = loop {
-                let event = tokio::time::timeout(Duration::from_secs(2), receivers[0].recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let event =
+                    drive_until("KR REST gap recovery", || receivers[0].try_recv().ok()).await;
                 if event.fill_id.as_deref() == Some("rest:1001:5") {
                     break event;
                 }
