@@ -9,6 +9,8 @@ from pathlib import Path
 
 import yaml
 
+from .broker_direct_call_contracts import repository_files
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -167,7 +169,8 @@ def test_deployment_tree_has_one_ls_rest_domain_and_credential_owner():
     }
     sources = [
         path
-        for path in ROOT.rglob("*")
+        for relative in repository_files()
+        for path in [ROOT / relative]
         if path.is_file()
         and path.suffix in extensions
         and not excluded_parts.intersection(_repository_relative_parts(path))
@@ -187,6 +190,7 @@ def test_deployment_tree_has_one_ls_rest_domain_and_credential_owner():
 
     assert rest_domain_owners == {
         "apps/open-trading-api/ls-coordinator/egress.go",
+        "tests/architecture/broker_direct_call_contracts.py",  # Literal policy table, not a sender.
         "docker-compose.yml",
         "tests/architecture/ls_coordinator_contracts.py",
     }
@@ -247,7 +251,8 @@ def test_t8412_is_repo_wide_allowlisted_to_w2_closeout_only():
     }
     owners = {
         path.relative_to(ROOT).as_posix()
-        for path in ROOT.rglob("*")
+        for relative in repository_files()
+        for path in [ROOT / relative]
         if path.is_file()
         and path.suffix in extensions
         and not excluded_parts.intersection(_repository_relative_parts(path))
@@ -298,7 +303,8 @@ def test_repair_caller_tr_matrix_and_executable_entrypoints_are_exact():
     )
     owners = {
         path.relative_to(ROOT).as_posix()
-        for path in ROOT.rglob("*")
+        for relative in repository_files()
+        for path in [ROOT / relative]
         if path.is_file()
         and path.suffix in extensions
         and not excluded_parts.intersection(_repository_relative_parts(path))

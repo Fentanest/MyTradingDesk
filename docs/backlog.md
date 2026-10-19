@@ -150,7 +150,7 @@ N17 Go 절대기한 캐시 단위를 별도 d6f045a0 사본에서 Astra가 구�
 - **N13-U11 / M2:** U11은 정본 보완+r1/r2로 독립 구현 가능하며 N2 전략 엔진·M2 전체 완료 대기가 아니다. 원문 fixture 인수·격리 구현·실제 E2E8개 PASS 뒤 독립 반례5건을 수리했다. 네 시간대100개 focused·새 candidate 화면 E2E8개·독립 재검수12개 PASS 후30파일을 primary에 통합했다. 전체 검사·배포는 최종 통합 후 수행한다. N18과 U11의69/30파일은 겹침 없이 검수본으로 통합했다. M2는 r3 D1닫힘/r4 이견0에서 채택한 32개 수치를 같은 값으로 동결·대조했으므로 ‘수치 미정’으로 전부 막지 않는다. 공유 calendar snapshot/raw reader는 U11이 먼저 소유하고 M2가 최종 SHA를 인수한다. 이후 reader-first 배포→도구6명령→24반례/5격리gate→이관→WRITE=new 순서를 유지한다.
 - **N16-0a / C0 / C1:** 0a의 exact numeric·identity·trusted expiry·no_trade 상충·미래필드/필수타입 및 추가 nullable/숫자 동등성 반례를 수리해264파일을 동결했다. 259golden×3언어×4TZ 및 독립 재검수 PASS로264파일을 통합했다. production 연결은 기존 schema를 유지하는 별도 실행서 v2로 Astra가 격리 구현 중이다. 원 준비 adapter34개 중 바뀐9개와 현행 C0 수리 소스를 인수했다. C0는 구 cursor·finished 반례4건 수리와4TZ84 PASS 뒤 독립 검수에서 minute key의 일봉 isolation을 분봉 완료로 오인하는 추가 경계를 재현했다. 검수 반례를 동결한 뒤 실제 저장 좌표·완료본 재개를 수리하여4TZ116개와 독립8개 PASS로 통합했다. C1 Gemini 목록은 source SHA·alias 집합 불일치로 기각했다. 새 원문 대조로 builder67 arms/68 labels·alias38·합집합106·DSL103과 합성158/경계12 측정을 인수했으나 제품 요구조건 registry와 활성화 게이트는 미완이다.
 - **N1 / N7 운영:** 첫100 재수집은 completed93/failed7이며 receipt100/raw101 hash는 일치한다. 구 mutable proof라 CSV/WAL/시리즈 날짜의 완전성을 인증하지 않는다. B3 기존 도구의 calendar v2 거부·venue 충돌을 재현했으며 원 결손117좌표의 유계 관측은 complete107/retry9/원장 창 밖 부재1이었다. 읽는 동안 path교체가 있어 읽은 바이트 SHA의 관측으로만 인수했고 현재 calendar proof 직접일치0/116을 오염·116개 재수집 필요로 확대하지 않는다. N7 미장 D/W/M/Y 말행 census는 완료했으나 실백필·AAPL coverage·live 동등성은 미완이다. 조회가 새 적재를 등록할 수 있어 읽기 관측을 무분별한 chart GET로 대체하지 않는다.
-- **M1 / N9:** 불완전·열린 handle 없는 고아 tmp5개 628,536,538B를 같은 파일시스템의 `data/archive/m1-orphan-tmp-quarantine-20260909T042218Z/`로 격리하고 inode/SHA/fsync를 기록했다. 삭제0, 사용자 최종 처분 답변 대기. M1의9/10 운영 관측248표본/수집 오류0을 인수했다. 같은 코어에서 restart0/OOMfalse·양 readiness를 유지했고 RSS최대2.146GiB/마지막1.577GiB였다. 동일 부하 대조군이 없어 운영 개선율은 확정하지 않는다. N9의 9/9 16:03:15 기동 첫10분 socket error106건(연결거부9/I/O timeout48/read timeout27/EOF22), rate-limit10003·전체storm0. 새 프로세스는 16:13경57/57로 자력 회복했고 운영값/재기동 추가 변경0이다. 오류0 기준은 미달이므로 초기4초 방화벽 identity 갱신과 이후 timeout/EOF 원인을 구별한 근거 및 다음 기동 개선·관측이 남는다. 기존 health만 읽는9/13·9/14 07:54:50~08:00:10 KST 관측 timer를 등록했고 고유 소켓ID 등8경계를 검수했다. 미래 관측은 미실행이며 재부팅 시 transient timer 재등록이 필요하다.
+- **M1 / N9:** 불완전·열린 handle 없는 고아 tmp5개 628,536,538B를 같은 파일시스템의 `data/archive/m1-orphan-tmp-quarantine-20260909T042218Z/`로 격리하고 inode/SHA/fsync를 기록했다. 삭제0, 사용자 최종 처분 답변 대기. M1의9/10 운영 관측248표본/수집 오류0을 인수했다. 같은 코어에서 restart0/OOMfalse·양 readiness를 유지했고 RSS최대2.146GiB/마지막1.577GiB였다. 동일 부하 대조군이 없어 운영 개선율은 확정하지 않는다. N9의 9/9 16:03:15 기동 첫10분 socket error106건(연결거부9/I/O timeout48/read timeout27/EOF22), rate-limit10003·전체storm0. 새 프로세스는 16:13경57/57로 자력 회복했고 운영값/재기동 추가 변경0이다. 오류0 기준은 미달이다. 초기4초 방화벽 identity 갱신 후속은 2026-10-19 FW-REMOVE로 종결하며, 이후 timeout/EOF 원인의 구별과 다음 기동 개선·관측은 남는다. 기존 health만 읽는9/13·9/14 07:54:50~08:00:10 KST 관측 timer를 등록했고 고유 소켓ID 등8경계를 검수했다. 미래 관측은 미실행이며 재부팅 시 transient timer 재등록이 필요하다.
 
 원래 todo 작업서는16개다. 파생 실행서/검수서를 새 작업서로 재계상하지 않는다. 원출력·원문·소스 manifest는 gitignored `docs/jobs/archive/todo-execution-20260909/`에 보존하고, 진행 중 실행 현황은 `docs/jobs/todo/execution-status-20260909.md`에 기록한다.
 
@@ -617,15 +617,22 @@ D 행 부재 전수가 아니다. 사고 전 지문은 일반 후보 658, 범위
 단계 A의 KRX 근거 수집은 `ksq_bydd_trd` 6개 일자에 대한 HTTP 6건이었고,
 이번 교정에서는 새 외부 호출과 현 W2 state·잔여 8건 plan 변경이 없다.
 
+**2026-10-19 FW-REMOVE 갱신:** 아래 8/28~9/1의 nft/DNS inventory·bootstrap·refresh·state 및
+D1b 방화벽 선행조건은 WTS에서 폐기·종결됐다. 당시 장애·수리 근거로만 보존하며 현재
+작업/기동 게이트로 쓰지 않는다. 현행 경계는 서비스별 직접 호출 허용 목록·키 파일 소유·
+계약 시험, coordinator의 원장·인증 readiness다. 구 호스트 해제는 배포 런북의 장외 창으로
+이월하며 이 문서의 구현 종결을 운영 해제 완료로 읽지 않는다. U3 데이터 복구·J3b 및
+실제 caller 관측은 해당 정본의 별도 후속으로 유지한다. — Codx
+
 종결 실행 순서는 오프라인 `post-u3-closeout-20260828.md`에 분리했다. 2026-08-25에
 blocked된 구 Goal의 S1·U5·U0·J1/J2·J4는 이미 완료됐다. TradingAgents ruff F+B 13건과
 방화벽 policy-source fingerprint·확장 v1 rollback·enforcing check·개별 IPv4 회귀는
 2026-08-28에 U3 시간 게이트와 분리해 선행 완료했다. 이때 LS exact 목적지 set이 실제 rule에
 쓰이지 않던 결함도 source+destination 이중 허용으로 좁혔다. 그러나 후속 live 감사에서
 `openapi.ls-sec.co.kr`의 60초 TTL A 두 개가 회전하는데 timer가 매번 단일 DNS snapshot으로
-`ls_ipv4`를 exact replace해 반대편 연결을 거부하는 회귀가 확인됐다. 현행 순서는 주소별
+`ls_ipv4`를 exact replace해 반대편 연결을 거부하는 회귀가 확인됐다. 당시 수리 순서는 주소별
 180초 관측 합집합까지 적용했지만 60초 singleton 표본이 같은 주소를 연속으로 뽑으면 반대 주소가
-prune되는 sampling starvation이 live에서 재발했다. 따라서 D1b의 현행 선행조건은 검증된 두
+prune되는 sampling starvation이 live에서 재발했다. 당시 D1b의 선행조건은 검증된 두
 endpoint의 명시 inventory·unknown DNS fail-closed, 미승인 후보의 영속 증거·health 경보,
 구현과 apply/check 호출 배선을 함께 묶는 capability hash+행위 회귀, inventory exact membership과
 script 1차선의 hard max 8, rate-limited exact tuple reject log와 host NIC outbound 증거다.
@@ -644,7 +651,7 @@ unresolved=0 → J3b로 간다.
 activation이 이후 60초 timer 주기를 만든 뒤에도
 coordinator blocked → feed exit → feed IPv4 부재 → refresh `container_identity_failed`의 순환
 의존이 확정됐다. timer late activation의 자동 첫 실행·유계 재시도와, coordinator가 아직 blocked일
-때 feed가 container identity를 유지하며 token을 재시도하는 계약을 D1b-4로 선행 수리한다. 실제
+때 feed가 container identity를 유지하며 token을 재시도하는 계약이 당시 D1b-4 선행 수리 대상이었다. 실제
 cold boot에서 수동 apply 없이 coordinator/feed healthy와 연속 두 refresh를 증명하기 전에는
 D1b green·LSNQES·04:00 U3를 열지 않는다.
 반복 실패의 `existing_policy_valid=true` 경로는 empty deny-first를 매회 재설치하지 않고 blocked
@@ -658,7 +665,7 @@ fingerprint·네 exact set이 **모두** 일치한 경우에만 기존 state/ker
 따라서 `verified_at`은 갱신되지 않고 자연히 만료하며, stale·다른 boot·set 불일치는 종전대로
 blocked/deny-first다. systemd service는 5초 `Restart=on-failure`, 60초당 6회 상한으로 보강했다.
 DNS 미승인·policy drift·KIS overlap은 이 예외가 아니며 계속 즉시 닫힌다.
-현 Compose의 feed/core → coordinator `service_healthy` 의존은 coordinator가 다시 두 client IP를
+당시 Compose의 feed/core → coordinator `service_healthy` 의존은 coordinator가 다시 두 client IP를
 요구해 clean Compose 기동에서도 순환한다. 이를 `service_started` 등 비-health ordering으로
 교정하되, host reboot의 Docker `restart: unless-stopped` 경로는 Compose 순서를 보장하지 않으므로
 feed/core process liveness와 systemd 자동 first refresh를 함께 닫는다. `depends_on` 단독 수리는
@@ -688,7 +695,7 @@ J3b만 U3 뒤에 유지한다. 구 Goal의 500+100/600 정책은 폐기됐으므
   revision OCI label을 넣어 배포본을 대조한다. 사용자는 2026-08-27 **광역 금지 계약** 규칙을
   승인했고, 실행 가능한 확장자별 repo-wide 재귀 탐색·목적/소유자가 있는 최소 허용목록·
   wildcard/self-generated allowlist 금지를 `AGENTS.md`에 반영했다.
-- **LS 유량제어기·network enforcement — 원자 갱신·검증까지 운영 완료, 시간 게이트 대기**:
+- **LS 유량제어기 — 단일 REST 창구 유지, 호스트 network enforcement는 FW-REMOVE로 종결**:
   coordinator가
   OAuth·TR allowlist·실제
   `/v2/execute` 발신을 소유하고 caller별 HMAC, TR별 lane/aging/backpressure, queue/broker wait
@@ -702,35 +709,14 @@ J3b만 U3 뒤에 유지한다. 구 Goal의 500+100/600 정책은 폐기됐으므
   완료 `00156`도 broker rejection으로 오판하지 않는다.
   core·Gateway·feed·Python repair를 v2로 옮겼고 비-egress LS REST secret, v1 caller, 수동 600과
   스케줄 2,000/10,000 기본 종료조건을 제거했다. LS WS는 feed 시세뿐 아니라 core의 SC1/AS1
-  체결통보에도 필요하므로 LS `9443` 허용 주체는 feed+core다. 같은 포트를 쓰는 KIS REST는
-  별도 KIS DNS set으로 먼저 허용해 KIS·Toss·Kiwoom 주문을 LS gate에 섞지 않는다. LS/KIS DNS
-  set이 겹치면 구분 불가능 상태로 fail-closed하며, 다른 443은 건드리지 않는다. 5차 수리 대상
-  context·core·coordinator·workspace·lean 5개는
-  `0e0d0a48344ea1ea55f07f92ab3e2db89c3674db` revision으로 healthy 배포했고, 6차 주문·network
-  수리의 coordinator·Gateway는 `be0f33e51c34279480c96151c31f0ec95705eb1d` revision으로
-  healthy 교체했다. 후속 원자 refresh·엄격 state reader는 `c08a77259cf38a9a5e749a700e7ecdd678a871f7`
-  revision coordinator로 다시 교체했고 restart 0·주문 grant 0을 유지한다. runtime gate는
-  `docker ps -q`의 host 실행 컨테이너 20개를 자동 전수해 coordinator 정확히 하나만 LS REST
-  app/secret/url을 소유하고 다른 Compose·비-Compose 컨테이너는 비어 있음을 값 무출력으로
-  확인한다. systemd bootstrap은 nftables/ufw 뒤·Docker보다 먼저 빈 source set의 deny-first를
-  설치한다. refresh는 LS/KIS DNS와 coordinator/feed/core identity를 kernel mutation 전에
-  준비하고, 정상 table에서는 네 set을 한 transaction으로 exact 교체해 빈 set·table 창을
-  만들지 않는다. table 부재·정규화된 static JSON fingerprint drift만 rules+full elements로
-  원자 재구축한다. 적용 뒤 실제 fingerprint와 네 set membership을 재조회한 뒤에만 검증 시각·
-  정렬 주소 집합이 있는 additive schema v1 state를 ready로 쓰며 coordinator가 fingerprint·
-  집합 정규형·자기 identity·LS/KIS 비중첩을 엄격히 다시 검사한다. KIS DNS만 실패하면 새 LS와
-  비중첩인 마지막 검증 KIS set을 보존하고, overlap이면 KIS 예외를 닫는다. LS DNS 실패는
-  기존 정상 kernel policy를 보존하되 app state를 blocked로 닫는다. container identity 실패는
-  유계 재시도 뒤 현 boot·fresh ready state와 kernel exact set이 모두 검증될 때만 원 state를
-  무수정 보존하고, 그 외와 table 부재·LS 주소 미확정은 blocked/빈 deny-first로 닫는다. 격리 nft 행렬에서 정상 refresh handle/연결 불변,
-  same-count 오주소, post-readback tamper, drift, TOCTOU, table 부재, nftables
-  start/reload/stop 등가 flush, rollback/reapply와 다른 443 불변을 검증했다. 실제 host에서도
-  script-first 확장 state 뒤 coordinator를 배포하고 수동·timer refresh 전후 table handle
-  `125`가 유지됐다. 현 부팅 ID와 3분 freshness를 가진 exact state가 없거나 불일치하면
-  coordinator OAuth·REST·WS token을 닫고 systemd OnFailure가 알리며, 1초 boot timer/60초
-  refresh가 active다. privileged runtime ruleset flush 직후부터 다음 refresh까지는 bounded
-  recovery이지 zero-window 보장이 아니다. 실제 PID kill의
-  health RTO는 0.804초이며 운영 원장에는 core background/interactive와 feed `t8436` v2 terminal,
+  체결통보에도 필요하므로 WS token 허용 caller는 feed+core로 유지한다. 호스트 nft
+  bootstrap/refresh·DNS/source set·상태 파일 freshness/identity reader는 2026-10-19 제거했다.
+  서로 다른 증권사 주소를 커널 set으로 구분하는 구조는 더 이상 현재 보호 경계가 아니다.
+  서비스별 직접 호출 범위는 `broker_direct_call_contracts.py`, LS REST 단일 창구·키 소유는
+  `ls_coordinator_contracts.py`로 검사한다. runtime 자격 게이트도 유지한다.
+  기존 호스트의 설치본 해제·출고·실제 LS 조회 인수는 배포 런북을 따르며 아직 별도 운영 작업이다.
+  과거 원자 refresh·fault 행렬·health RTO·revision 증거는 CHANGELOG와 review-notes에 보존한다.
+  기존 운영 원장에는 core background/interactive와 feed `t8436` v2 terminal,
   주문 TR 0건이 남았다. F1~F8 및 6차 정적 수리에서는 5개 주문 TR 응답 유실,
   throttle/http5xx 판별, 큰 escape payload compact/restart, mixed-lane 양보/재진행과
   watchdog/readiness 전 발신 0을 자동 회귀로 닫았다. 실제 주문 없이 주문 grant 0을 유지한다.

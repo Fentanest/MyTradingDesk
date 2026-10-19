@@ -37,7 +37,7 @@ func TestCoordinatorRetryClassification(t *testing.T) {
 		want  bool
 		class string
 	}{
-		{"firewall blocked", &coordinatorHTTPError{StatusCode: http.StatusUnprocessableEntity}, true, "coordinator_not_ready"},
+		{"coordinator not ready", &coordinatorHTTPError{StatusCode: http.StatusUnprocessableEntity}, true, "coordinator_not_ready"},
 		{"rate limited", &coordinatorHTTPError{StatusCode: http.StatusTooManyRequests}, true, "coordinator_throttled"},
 		{"server error", &coordinatorHTTPError{StatusCode: http.StatusBadGateway}, true, "coordinator_server"},
 		{"unauthorized", &coordinatorHTTPError{StatusCode: http.StatusUnauthorized}, false, "coordinator_rejected"},

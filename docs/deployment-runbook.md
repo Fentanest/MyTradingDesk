@@ -232,11 +232,38 @@ inspect/복구·재기동으로 경계를 재확인하기 전 임의로 해제�
 
 2026-10-19 결정으로 LS 전용 nft 정책·설치 unit·상태 파일 관문을 제거했다. 새 호스트에는 설치하지 않는다. 증권사 직접 호출은 `project-contracts.md`의 허용 서비스, 키 파일 마운트 범위, `tests/architecture/broker_direct_call_contracts.py`와 기존 LS 단일 창구 계약으로 검사한다.
 
-기존 호스트는 출고 담당이 다음 순서를 지킨다. 이 절은 실제 이행 완료 기록이 아니다.
+기존 호스트는 **장외 유지보수 창 한 번에 아래 순서를 연속 수행**한다. 이 절은 출고 담당을 위한 절차이며 실제 이행 완료 기록이 아니다. 검수·감사·출고 승인을 먼저 회수한다.
 
-1. 새 coordinator 코드와 Compose를 출고하고 revision·healthy를 확인한다. 새 reader가 방화벽 상태를 요구하지 않는 것을 먼저 확인한다. 구 coordinator가 살아 있을 때 상태 갱신부터 끄면 LS가 중단된다.
-2. 설치된 WTS `mytradingdesk-ls-egress-refresh.timer`를 정지·비활성화하고 refresh 서비스의 실행이 끝났는지 확인한 뒤 refresh·bootstrap 서비스를 정지·비활성화한다. 설치된 alert template도 더 이상 참조되지 않게 정리한다. 저장소 파일 삭제만으로 설치본이 사라지지는 않는다.
-3. WTS 전용 `inet mtd_ls_egress` table만 삭제하고 재생성되지 않음을 확인한다. 같은 호스트의 캔들 저장소 table·unit은 그 저장소의 출고 절차로 별도 처리하며, 전역 ruleset을 flush하지 않는다.
-4. coordinator/core/feed readiness와 자격 소유 게이트를 확인한다. 남은 방화벽 상태 파일은 새 코드가 읽지 않으므로 무해하다. 운영 원장 volume은 유지한다. 설치 unit·폐기 상태 파일의 정리는 범위를 확인한 뒤 수행한다.
+설치된 refresh unit은 주 저장소 checkout의 `/home/better0101/projects/mytradingdesk/scripts/enforce-ls-egress-firewall.sh --apply`를 직접 실행한다. 따라서 **main checkout에 제거 커밋을 반영하는 순간 스크립트가 없어져 갱신이 실패**한다. 아래에서는 그 전에 갱신을 명시적으로 멈춘다. 구 coordinator는 마지막 검증 상태의 신선도 **180초가 지나면 OAuth·REST·WS token 발급을 닫는다**. 상태/identity 불일치가 있으면 더 일찍 닫힐 수 있다. 타이머 정지부터 새 coordinator 출고 및 실제 LS 조회 성공까지를 LS 중단 가능 창으로 잡고, main 반영·이미지 빌드 시간도 포함한다. 무중단 이행이나 180초의 가용성을 보장하지 않는다.
 
-구 버전으로 롤백할 때는 구 코드가 요구하는 정책·refresh·state를 먼저 복구해야 한다. 일반 healthy 대기는 배포 스크립트에 계속 남아 있다.
+1. **타이머·서비스 정지·비활성화.** WTS unit의 설치 위치·drop-in·활성 alert 인스턴스를 확인해 기록한 뒤 다음 명령을 실행한다. 다른 저장소의 unit은 건드리지 않는다.
+
+   ```bash
+   sudo systemctl disable --now mytradingdesk-ls-egress-refresh.timer
+   sudo systemctl disable --now mytradingdesk-ls-egress-refresh.service mytradingdesk-ls-egress-bootstrap.service
+   sudo systemctl stop 'mytradingdesk-ls-egress-alert@*.service'
+   sudo systemctl disable mytradingdesk-ls-egress-alert@.service
+   ```
+
+   refresh/bootstrap의 `ActiveState=inactive`, `MainPID=0`과 예약된 restart/job 부재, timer 비활성화를 확인한다. alert template은 static일 수 있으며 실행 중인 인스턴스를 먼저 정지한다. unit이 이미 없는 경우만 기록하고 생략하며, 다른 명령 실패는 해소한 뒤 진행한다. 설치본을 삭제하고 systemd를 다시 읽힌다(저장소 파일 삭제만으로 설치본은 없어지지 않는다).
+
+   ```bash
+   sudo rm -f /etc/systemd/system/mytradingdesk-ls-egress-refresh.timer \
+     /etc/systemd/system/mytradingdesk-ls-egress-refresh.service \
+     /etc/systemd/system/mytradingdesk-ls-egress-bootstrap.service \
+     /etc/systemd/system/mytradingdesk-ls-egress-alert@.service
+   sudo systemctl daemon-reload
+   ```
+
+   별도 위치의 설치본·이 네 unit 전용 drop-in·enable symlink가 있으면 기록한 **정확한 경로만** 정리하고 `daemon-reload`를 다시 한다. `systemctl list-unit-files 'mytradingdesk-ls-egress-*'` 및 `list-units --all`로 활성/enable된 설치본이 남지 않았는지 확인한다. 과거 failed 상태는 실행 증거가 아니므로 현재 PID/job과 구분한다.
+
+2. **WTS nft table 삭제.** refresh 실행이 완전히 끝난 다음 `sudo nft delete table inet mtd_ls_egress`를 실행한다. 이미 부재한 경우는 조회 결과로 확인하고 생략한다. `sudo nft list tables`에서 해당 table 부재를 확인하고 종전 refresh 주기(60초)가 지난 뒤에도 재생성되지 않아야 한다. table을 남겨 두면 재생성 컨테이너의 IP가 옛 허용 IP와 달라져 **새 coordinator가 healthy여도 커널에서 LS가 차단**될 수 있다. 전역 ruleset flush 및 캔들 저장소 table/unit 변경은 금지한다.
+3. **main 반영.** 승인된 고정 후보를 주 저장소 main checkout에 반영한다. 1·2단계가 끝나기 전에 checkout을 바꾸지 않는다. 이 시점부터 삭제된 갱신 스크립트를 재실행하려 하지 않는다.
+4. **출고.** 위 「정본 실행 경로」의 `--check` → `--build-only`(exit 0) → 기본 출고 → `--verify`를 따른다. coordinator/core/feed의 새 revision·readiness 및 `bash scripts/verify-ls-egress-runtime.sh` 자격 소유 게이트를 확인한다. 실패하면 이미 중단된 LS 상태와 실패 단계를 기록하고 승인된 복구 절차로 재개한다.
+5. **LS 실제 조회 1건 확인.** table 부재와 새 revision을 확인한 뒤 [시스템 현황 운영 런북](open-trading-api/system-status-operator-runbook.md#자격증명-수동-검증)의 **LS 수동 검증을 한 번** 실행한다. 기존 gateway `validateOperatorCredential("ls")`는 coordinator를 통해 `t1102`/`005930` 읽기 조회를 실제 발신한다. 이번 실행의 시각·성공 판정과 coordinator의 해당 TR terminal/실제 발신 증거를 함께 기록한다. 이전 성공 시각, 캐시 화면, HTTP health/healthy만으로 인수하지 않는다. 실패하거나 실제 발신을 확인하지 못하면 이행 미완료다. 주문 호출·토큰/키/응답 비밀값 출력은 하지 않는다.
+
+잔여 `ls-egress-firewall.state.json`·동명 `.lock`·`ls-egress-unknown-endpoints.jsonl`은 새 coordinator의 입력이 아니다. 구 unit의 경로 override와 실제 mount를 대조해 WTS 파일을 식별하고, 롤백 보존 기간에는 폐기 상태/관측 이력으로 남긴다. 이후 별도 정리 시 이 파일만 대상으로 하며 **같은 repair-ledger의 전송·주문 원장과 volume은 유지**한다. 구 `LS_EGRESS_FIREWALL_STATE_*` 설정이 외부 override에 남아 있어도 새 코드는 읽지 않는다. override 정리는 소유 경로를 확인해 처리한다.
+
+Compose default 네트워크와 bridge `mtd-wts-ls`는 유지한다. table 제거를 이유로 network prune·네트워크 재생성·Docker 재시작을 하지 않는다. 구 버전으로 롤백할 때는 보존한 구 스크립트·unit·정책·refresh를 먼저 복원하고, **현재 컨테이너 identity로 새 검증 상태를 만든 뒤** 구 coordinator를 기동한다. 남은 오래된 상태 파일을 ready 증거로 재사용하지 않는다. 일반 healthy 대기는 배포 스크립트에 계속 남아 있다.
+
+— Codx

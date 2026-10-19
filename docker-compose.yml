@@ -388,8 +388,6 @@ services:
       KIWOOM_PRODUCT_CODE: ${KIWOOM_PRODUCT_CODE:-01}
       LS_COORDINATOR_AUTH_SECRET_FILE: /run/secrets/ls_coordinator_api_gateway
       FILL_STREAM_SECRET_FILE: /run/secrets/ls_coordinator_api_gateway
-      LS_PROD_WS_URL: ${LS_PROD_WS_URL:-wss://openapi.ls-sec.co.kr:9443/websocket}
-      KIWOOM_PROD_WS_URL: ${KIWOOM_PROD_WS_URL:-wss://api.kiwoom.com:10000}
       TOSSINVEST_PROD_URL: ${TOSSINVEST_PROD_URL:-https://openapi.tossinvest.com}
       ORDER_BROKER_PROVIDER_DEFAULT: ${ORDER_BROKER_PROVIDER_DEFAULT:-kis}
       ORDER_ACCOUNT_PROFILE_DEFAULT: ${ORDER_ACCOUNT_PROFILE_DEFAULT:-prod}
