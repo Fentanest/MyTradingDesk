@@ -101,6 +101,19 @@ func (c *Client) ObserveAuthOutbound(observation auth.OutboundObservation) {
 	c.observeCredential(label, "token", resultClass)
 }
 
+// TransportError marks a business request whose physical send got no HTTP
+// response; ReadError one whose response body could not be read. Both keep
+// the previous error text and unwrap to the cause, so callers see no change.
+type TransportError struct{ err error }
+
+func (e *TransportError) Error() string { return "kis call: " + e.err.Error() }
+func (e *TransportError) Unwrap() error { return e.err }
+
+type ReadError struct{ err error }
+
+func (e *ReadError) Error() string { return e.err.Error() }
+func (e *ReadError) Unwrap() error { return e.err }
+
 func (c *Client) CallWithHeaders(
 	ctx context.Context,
 	user, mode, method, path, trID string,
@@ -346,7 +359,7 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		if err != nil {
 			c.metrics.observeFailure(origin, mode, method, path, trID, "transport", time.Since(startedAt))
 			c.observeCredential(owner.CredentialLabel(), "business", "transport_failure")
-			return nil, nil, fmt.Errorf("kis call: %w", err)
+			return nil, nil, &TransportError{err: err}
 		}
 
 		respBody, readErr := io.ReadAll(resp.Body)
@@ -354,7 +367,7 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		if readErr != nil {
 			c.metrics.observeFailure(origin, mode, method, path, trID, "read", time.Since(startedAt))
 			c.observeCredential(owner.CredentialLabel(), "business", "read_failure")
-			return nil, nil, readErr
+			return nil, nil, &ReadError{err: readErr}
 		}
 		rtCD := extractRTCD(respBody)
 		responseHeaders := resp.Header.Clone()
