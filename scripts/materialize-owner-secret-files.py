@@ -23,6 +23,7 @@ import argparse
 import ast
 import hashlib
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -110,8 +111,16 @@ SERVICE_DIRECTORIES = {
 }
 
 
-def parse_env(path: Path) -> dict[str, str]:
+def parse_env(path: Path) -> tuple[dict[str, str], set[str]]:
+    """Read .env like Compose for the cases keys use; never expand ${VAR}.
+
+    Unquoted values drop an inline comment that starts at whitespace + '#'.
+    Keys whose unquoted or double-quoted value contains '$' are returned in the
+    second set: Compose would interpolate them, so the caller refuses to write
+    them instead of storing a different key. Single quotes stay literal.
+    """
     values: dict[str, str] = {}
+    interpolated: set[str] = set()
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -119,13 +128,22 @@ def parse_env(path: Path) -> dict[str, str]:
         key, raw_value = line.split("=", 1)
         key = key.strip()
         value = raw_value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        quote = value[:1] if value[:1] in "\"'" else ""
+        if quote:
+            end = value.find(quote, 1)
+            trailing = value[end + 1 :].strip() if end != -1 else ""
+            if end == -1 or (trailing and not trailing.startswith("#")):
+                raise SystemExit(f"invalid quoted value for {key}")
             try:
-                value = ast.literal_eval(value)
+                value = ast.literal_eval(value[: end + 1])
             except (SyntaxError, ValueError):
                 raise SystemExit(f"invalid quoted value for {key}") from None
+        else:
+            value = re.split(r"\s#", raw_value, maxsplit=1)[0].strip()
+        if quote != "'" and "$" in value:
+            interpolated.add(key)
         values[key] = value
-    return values
+    return values, interpolated
 
 
 def atomic_write_secret(path: Path, value: str) -> bool:
@@ -152,7 +170,12 @@ def atomic_write_secret(path: Path, value: str) -> bool:
     fd = os.open(temporary, flags, 0o600)
     try:
         try:
-            os.write(fd, value.encode("utf-8"))
+            pending = memoryview(value.encode("utf-8"))
+            while pending:
+                written = os.write(fd, pending)
+                if written <= 0:
+                    raise OSError(f"short write to credential temp file: {path.name}")
+                pending = pending[written:]
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -189,7 +212,18 @@ def main() -> int:
         help="print NAME=fingerprint lines on stdout and the summary on stderr",
     )
     args = parser.parse_args()
-    values = parse_env(args.env_file)
+    values, interpolated = parse_env(args.env_file)
+    refused = sorted(
+        name
+        for mapping in SERVICE_MAPPINGS.values()
+        for name in mapping
+        if name in interpolated and values.get(name)
+    )
+    if refused:
+        raise SystemExit(
+            "credential values with $ interpolation are not supported "
+            f"(single-quote the literal value): {', '.join(dict.fromkeys(refused))}"
+        )
     counts: dict[str, int] = {}
     for service, mapping in SERVICE_MAPPINGS.items():
         root = args.secrets_root / SERVICE_DIRECTORIES[service]

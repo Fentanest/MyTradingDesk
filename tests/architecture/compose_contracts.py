@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -629,6 +630,56 @@ def test_materializer_removes_temp_file_when_replace_fails(tmp_path, monkeypatch
     assert list(tmp_path.iterdir()) == []
 
 
+
+def test_materializer_short_write_keeps_existing_file_and_retry_updates(tmp_path, monkeypatch):
+    module = _materializer()
+    target = tmp_path / "kis-prod-app"
+    target.write_text("old-value")
+    target.chmod(0o600)
+    real_write = os.write
+    calls = []
+
+    def short_write(fd, data):
+        calls.append(len(data))
+        return real_write(fd, bytes(data[:3])) if len(calls) == 1 else 0
+
+    monkeypatch.setattr(module.os, "write", short_write)
+    try:
+        module.atomic_write_secret(target, "new-value")
+    except OSError:
+        pass
+    assert target.read_text() == "old-value"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["kis-prod-app"]
+    monkeypatch.setattr(module.os, "write", real_write)
+    assert module.atomic_write_secret(target, "new-value") is True  # retry completes
+    assert target.read_text() == "new-value"
+
+
+def test_materializer_env_inline_comment_and_interpolation(tmp_path):
+    script = ROOT / "scripts/materialize-owner-secret-files.py"
+    secrets = tmp_path / "secrets"
+    (secrets / "core-engine").mkdir(parents=True)
+    kept = secrets / "core-engine/kis-prod-sec"
+    kept.write_text("old-sec")
+    kept.chmod(0o600)
+    env_file = tmp_path / ".env"
+
+    def run():
+        return subprocess.run([sys.executable, str(script), "--env-file", str(env_file), "--secrets-root",
+                               str(secrets)], text=True, capture_output=True, check=False)
+
+    env_file.write_text("KIS_PROD_APP=new-app # memo\nKIS_PROD_SEC= # keep the file\n")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert (secrets / "core-engine/kis-prod-app").read_text() == "new-app"
+    assert kept.read_text() == "old-sec"
+
+    env_file.write_text("KIS_PROD_APP=new-app\nLS_PROD_APP=${OTHER_KEY}\n")
+    result = run()
+    assert result.returncode != 0 and "LS_PROD_APP" in result.stderr
+    assert not (secrets / "ls-coordinator/credentials/ls-prod-app").exists()
+
+
 _DEPLOY_DOCKER_MOCK = r'''#!/usr/bin/env python3
 import csv, json, os, sys
 args = sys.argv[1:]
@@ -639,6 +690,10 @@ revision = os.environ["IMAGE_REVISION"]
 rows = list(csv.reader(open(os.environ["MOCK_TSV"]), delimiter="\t"))
 if args[0] == "compose":
     tail = args[args.index("docker-compose.yml") + 1:]
+    fail_once = os.environ["MOCK_FAIL_WAIT"]
+    if tail[:3] == ["up", "-d", "--wait"] and os.path.exists(fail_once):
+        os.remove(fail_once)
+        sys.exit(1)
     if tail[-3:] == ["config", "--format", "json"]:
         print(json.dumps({"services": {s: {"image": f"local/{o}:t", "build": {"args": {"VCS_REF": revision}}}
                                        for s, o, _ in rows}}))
@@ -653,21 +708,15 @@ elif args[0] == "inspect":
 '''
 
 
-def test_deploy_passes_value_free_secret_fingerprints_to_plain_compose_up(tmp_path):
-    """WTS-KEY-FILES: docker is a synthetic recorder; materializer runs on fixtures."""
-    module = _materializer()
-    services = _load_compose()["services"]
-    for service in module.SERVICE_MAPPINGS:
-        label = services[service]["labels"]["mytradingdesk.owner-secret-fingerprint"]
-        assert label == "${" + module.fingerprint_variable(service) + ":-}", service
+def _deploy_harness(tmp_path):
+    """docker is a synthetic recorder; the real deploy script and materializer run on fixtures."""
     for relative in ("scripts/deploy-compose.sh", "scripts/source-build-images.tsv",
                      "scripts/materialize-owner-secret-files.py", "docker-compose.yml"):
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, target)
-    env_path = tmp_path / ".env"
-    env_path.write_text("KIS_PROD_APP=synthetic-app\nKIS_PROD_SEC=synthetic-sec\n"
-                        "LS_PROD_APP=synthetic-ls-app\nLS_PROD_SEC=\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("KIS_PROD_APP=synthetic-app\nKIS_PROD_SEC=synthetic-sec\n"
+                                   "LS_PROD_APP=synthetic-ls-app\nLS_PROD_SEC=\n", encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "docker").write_text(_DEPLOY_DOCKER_MOCK)
@@ -677,36 +726,56 @@ def test_deploy_passes_value_free_secret_fingerprints_to_plain_compose_up(tmp_pa
     env.update(
         PATH=f"{bin_dir}:{env['PATH']}", MOCK_CALL_LOG=str(calls),
         MOCK_TSV=str(tmp_path / "scripts/source-build-images.tsv"),
+        MOCK_FAIL_WAIT=str(tmp_path / "fail-wait-once"),
         GIT_DIR=subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip(),
         GIT_WORK_TREE=str(ROOT),
     )
 
-    def deploy() -> dict[str, str]:
+    def deploy(*, expect_ok: bool = True) -> dict[str, str]:
+        """Run one deploy; return the fingerprints exported to the last compose up."""
         calls.write_text("")
         result = subprocess.run(["bash", str(tmp_path / "scripts/deploy-compose.sh")], cwd=tmp_path,
                                 env=env, text=True, capture_output=True, check=False)
-        assert result.returncode == 0, result.stderr
+        assert (result.returncode == 0) == expect_ok, result.stderr
         assert "synthetic" not in result.stdout + result.stderr
         records = [json.loads(line) for line in calls.read_text().splitlines()]
-        ups = [r for r in records if "up" in r["args"]]
-        assert [r["args"][r["args"].index("up"):] for r in ups] == [
-            ["up", "-d", "--no-deps", "ls-coordinator"],
-            ["up", "-d", "--wait", "--wait-timeout", "600"],
-        ]
         assert not any("--force-recreate" in r["args"] for r in records)
-        assert ups[0]["fingerprints"] == ups[1]["fingerprints"]
-        assert len(ups[0]["fingerprints"]) == len(module.SERVICE_MAPPINGS)
-        return ups[0]["fingerprints"]
+        ups = [r for r in records if "up" in r["args"]]
+        assert ups and all(r["fingerprints"] == ups[0]["fingerprints"] for r in ups)
+        return ups[-1]["fingerprints"]
 
+    return deploy
+
+
+def test_deploy_passes_value_free_secret_fingerprints_to_plain_compose_up(tmp_path):
+    module = _materializer()
+    services = _load_compose()["services"]
+    for service in module.SERVICE_MAPPINGS:
+        label = services[service]["labels"]["mytradingdesk.owner-secret-fingerprint"]
+        assert label == "${" + module.fingerprint_variable(service) + ":-unmaterialized}", service
+    deploy = _deploy_harness(tmp_path)
     first = deploy()
+    assert set(first) == {module.fingerprint_variable(s) for s in module.SERVICE_MAPPINGS}
     secrets = tmp_path / "data/secrets"
     assert (secrets / "core-engine/kis-prod-app").read_text() == "synthetic-app"
     assert not (secrets / "ls-coordinator/credentials/ls-prod-sec").exists()  # empty value: no file
     assert deploy() == first  # unchanged .env: same labels, compose keeps containers
 
-    env_path.write_text("KIS_PROD_APP=synthetic-app-2\nKIS_PROD_SEC=synthetic-sec\nLS_PROD_APP=\n",
-                        encoding="utf-8")  # rotated KIS key, LS value cleared
+    (tmp_path / ".env").write_text("KIS_PROD_APP=synthetic-app-2\nKIS_PROD_SEC=synthetic-sec\nLS_PROD_APP=\n",
+                                   encoding="utf-8")  # rotated KIS key, LS value cleared
     rotated = deploy()
     changed = {name for name in first if first[name] != rotated[name]}
     assert changed == {"API_GATEWAY_OWNER_SECRET_FINGERPRINT", "CORE_ENGINE_OWNER_SECRET_FINGERPRINT"}
     assert (secrets / "ls-coordinator/credentials/ls-prod-app").read_text() == "synthetic-ls-app"
+
+
+def test_deploy_retry_after_failed_recreate_passes_the_new_fingerprints_again(tmp_path):
+    deploy = _deploy_harness(tmp_path)
+    first = deploy()
+    (tmp_path / ".env").write_text("KIS_PROD_APP=synthetic-app-2\nKIS_PROD_SEC=synthetic-sec\n",
+                                   encoding="utf-8")
+    (tmp_path / "fail-wait-once").write_text("")  # files replaced, then compose up --wait fails
+    attempted = deploy(expect_ok=False)
+    assert attempted["CORE_ENGINE_OWNER_SECRET_FINGERPRINT"] != first["CORE_ENGINE_OWNER_SECRET_FINGERPRINT"]
+    # Retry: the files already match .env, yet the containers still carry the old label.
+    assert deploy() == attempted

@@ -191,4 +191,25 @@ mod tests {
         assert!(KisConfig::default().apply_credential_files(&root).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn wts_key_files_symlink_and_empty_owner_files_fail_closed() {
+        let root = std::env::temp_dir().join(format!("wts-key-files-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        write(&root, "outside-app", "linked-app", 0o600);
+        std::os::unix::fs::symlink(root.join("outside-app"), root.join("dir/kis-prod-app"))
+            .unwrap();
+        assert!(KisConfig::default()
+            .apply_credential_files(&root.join("dir"))
+            .is_err());
+
+        std::fs::remove_file(root.join("dir/kis-prod-app")).unwrap();
+        write(&root.join("dir"), "kis-prod-sec", "", 0o600);
+        let err = KisConfig::default()
+            .apply_credential_files(&root.join("dir"))
+            .unwrap_err();
+        assert!(err.to_string().contains("empty"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

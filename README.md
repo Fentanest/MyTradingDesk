@@ -188,8 +188,14 @@ cp .env.example .env
 (이름·수정 시각·크기)을 라벨로 넘깁니다. 지문이 바뀐 서비스만 compose가 의존·준비 순서대로 다시
 만들고, 바뀐 게 없으면 재생성도 없습니다. 배포가 중간에 실패해도 다음 배포에서 옛 라벨 컨테이너를
 다시 만듭니다. `.env`에서 값을 비워 두면 기존 파일은 그대로 둡니다(키를 없애려면 해당 파일을 지운 뒤
-배포). 지문 변수는 배포 스크립트만 넘기므로 맨 `docker compose up`은 이 서비스들을 다시 만듭니다 —
-기동은 `./scripts/deploy-compose.sh`로 하세요.
+배포). `.env` 값은 Compose 규칙대로 따옴표 없는 값의 「공백+#」 뒤를 주석으로 버리고, `$`·`${...}`
+보간이 든 키 값은 쓰지 않고 오류로 멈춥니다(`$`가 든 키는 작은따옴표로 감싸세요).
+
+- **첫 배포:** 지문 라벨이 새로 생기므로 대상 서비스(`context-service`, `tradingagents-web`,
+  `api-gateway`, `ls-coordinator`, `core-engine`)가 키 변경이 없어도 한 번 다시 만들어집니다.
+- **`deploy-compose.sh`를 거치지 않은 `docker compose up`:** 지문 라벨이 기본값 `unmaterialized`로
+  바뀌어 대상 서비스가 다시 만들어지고, materializer도 실행되지 않아 `.env`의 새 키가 파일로 옮겨지지
+  않습니다. 기동은 항상 `./scripts/deploy-compose.sh`로 하세요.
 
 - 한투 `KIS_PROD_APP`/`KIS_PROD_SEC` → `api-gateway`·`core-engine` 파일. 시세 피드(`ls-market-feed`)는
   UID 65532로 돌아 이 파일을 읽지 못하므로 환경변수 별칭(`KIS_ORDER_APP/SEC`)을 유지하며, 값이

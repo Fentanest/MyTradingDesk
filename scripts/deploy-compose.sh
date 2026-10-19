@@ -80,7 +80,7 @@ for legacy_key in IMAGE_NAMESPACE IMAGE_TAG IMAGE_PULL_POLICY NO_CACHE; do
   fi
 done
 
-for command_name in git docker jq python3; do
+for command_name in git docker jq; do
   if ! command -v "${command_name}" >/dev/null 2>&1; then
     echo "필수 명령을 찾을 수 없습니다: ${command_name}" >&2
     exit 2
@@ -292,6 +292,7 @@ case "${MODE}" in
     # 지문(파일 이름·mtime_ns·크기)을 라벨 보간 변수로 넘기면 일반 compose up이 의존·
     # healthy 순서를 지키며 키 파일이 바뀐 서비스만 다시 만들고, 실패 뒤 재배포에서도
     # 아직 옛 라벨인 컨테이너를 다시 만든다.
+    command -v python3 >/dev/null 2>&1 || { echo "필수 명령을 찾을 수 없습니다: python3" >&2; exit 2; }
     secret_fingerprints="$(python3 "${REPO_ROOT}/scripts/materialize-owner-secret-files.py" --fingerprints)"
     while IFS='=' read -r fingerprint_name fingerprint_value; do
       if [[ ! "${fingerprint_name}" =~ ^[A-Z_]+_OWNER_SECRET_FINGERPRINT$ || ! "${fingerprint_value}" =~ ^[0-9a-f]{64}$ ]]; then

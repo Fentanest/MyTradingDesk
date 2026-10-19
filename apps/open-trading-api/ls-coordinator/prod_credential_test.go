@@ -502,3 +502,24 @@ func TestLoadProdCredentialPrefersOwnerFilesAndKeepsMissingAsUnconfigured(t *tes
 		t.Fatalf("world-readable credential file must fail closed: %v", err)
 	}
 }
+
+func TestLoadProdCredentialRejectsSymlinkAndEmptyOwnerFiles(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "real-app")
+	if err := os.WriteFile(outside, []byte("linked-app"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "ls-prod-app")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadProdCredential(dir, "", ""); err == nil {
+		t.Fatal("symlinked credential file must fail closed")
+	}
+	empty := t.TempDir()
+	if err := os.WriteFile(filepath.Join(empty, "ls-prod-sec"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadProdCredential(empty, "", ""); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("empty credential file must fail closed: %v", err)
+	}
+}
