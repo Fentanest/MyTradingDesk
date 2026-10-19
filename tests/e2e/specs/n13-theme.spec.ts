@@ -329,13 +329,13 @@ test("후보 manifest가 기준 HEAD와 세 실제 Next build를 식별한다", 
       proof_path: "candidate-source-proof.json",
     },
   });
-  expect(assertSourceSelection("/home/better0101/projects/mytradingdesk", sourcePhase, expectedHead, expectedTree)).toEqual({
+  expect(assertSourceSelection(repoRoot, sourcePhase, expectedHead, expectedTree)).toEqual({
     phase: sourcePhase,
     head: expectedHead,
     tree: expectedTree,
   });
-  expect(() => assertSourceSelection("/home/better0101/projects/mytradingdesk", sourcePhase, "0".repeat(40), expectedTree)).toThrow(/HEAD drift/);
-  expect(() => assertSourceSelection("/home/better0101/projects/mytradingdesk", sourcePhase, expectedHead, "0".repeat(40))).toThrow(/tree drift/);
+  expect(() => assertSourceSelection(repoRoot, sourcePhase, "0".repeat(40), expectedTree)).toThrow(/HEAD drift/);
+  expect(() => assertSourceSelection(repoRoot, sourcePhase, expectedHead, "0".repeat(40))).toThrow(/tree drift/);
   const configHeadNegative = importN13Config({ N13_EXPECTED_HEAD: "0".repeat(40) });
   expect(configHeadNegative.status).not.toBe(0);
   expect(configHeadNegative.output).toMatch(/HEAD drift/);

@@ -39,6 +39,7 @@
 - Python 3.11+와 venv/pip 지원: 초기화·키 파일 이관·검사 준비에 사용
 - 기본 셸 도구(`cp`, `install`, `mktemp` 등). `deploy-compose.sh`의 선행 명령 검사는 `git docker jq`, 실제 배포 분기는 `python3`도 검사합니다.
 - 이미지·패키지 다운로드 및 브로커 접속이 가능한 네트워크, 사용 가능한 KIS·LS 실전 Open API 키
+- **TradingAgents 실행 UID/GID**: 초기화·배포 실행자와 TradingAgents 실행 UID/GID를 맞춥니다. owner 키 파일은 실행자 소유의 0600이므로 UID가 다르면 분석 키를 읽을 수 없습니다. 기본은 `1000:1000`입니다. 다른 계정이면 `id -u`·`id -g`의 결과를 `.env`의 `TRADINGAGENTS_UID`·`TRADINGAGENTS_GID`에 넣으세요. 웹에는 이 override가 전달되지만 CLI에는 전달되지 않으므로 아래 CLI 명령의 `-e`도 필요합니다.
 - **LS 호스트 방화벽 선행 구성**: 현재 Compose는 Linux nftables 기반 방화벽의 최신 검증 상태를 필수로 요구합니다. 아래 첫 설치 제한을 확인하세요.
 
 호스트의 Node.js·Go·Rust는 Docker로 스택만 실행할 때 필요하지 않습니다. 로컬 검사에는 아래 검사 환경 절의 도구가 필요하며, KIS Python 샘플을 직접 실행할 때만 `uv`가 추가로 필요합니다.
@@ -73,14 +74,17 @@ chmod 600 .env
 
 | 입력 | 사용하는 기능 |
 | --- | --- |
-| `DEEPSEEK_API_KEY` | 기본 DeepSeek 분석. LLM 키는 웹 런타임 ready의 필수 조건은 아니지만 분석 실행에는 필요 |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` 등 | 선택한 다른 LLM 공급자 분석. 바꾸면 `.env.example`의 `TRADINGAGENTS_LLM_PROVIDER`·모델·backend URL도 해당 공급자에 맞춤 |
+| `OPENAI_API_KEY` | 복사된 `.env`의 OpenAI 분석용. 공급자 `openai`, quick 모델 `gpt-5.4-mini`, deep 모델 `gpt-5.4`. 아래 backend URL 보정도 필요 |
+| `DEEPSEEK_API_KEY` | DeepSeek을 선택했을 때 사용. 공급자 `deepseek`, quick 모델 `deepseek-chat`, deep 모델 `deepseek-reasoner`, backend URL `https://api.deepseek.com`을 함께 설정 |
+| `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` 등 | 선택한 다른 LLM 공급자 분석. `.env`의 `TRADINGAGENTS_LLM_PROVIDER`·두 모델·`TRADINGAGENTS_LLM_BACKEND_URL`을 공급자에 맞춤 |
 | `OPENDART_API_KEY`, `KRX_OPENAPI_KEY`, `BOK_ECOS_API_KEY` | 각각 국내 공시·KRX 데이터·한국은행 통계 |
 | `FINNHUB_API_KEY`, `FRED_API_KEY`, `ALPHA_VANTAGE_API_KEY`, `SEC_API_USER_AGENT` | 각각 Finnhub·FRED·Alpha Vantage·SEC 데이터 경로 |
 | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` | Reddit 인증 수집 |
 | `LS_PROD_ACCOUNT`, `LS_PROD_ACCOUNT_PASSWORD` | LS 계좌·주문 기능. coordinator의 시세 키 쌍과 별개 |
 | `KIWOOM_PROD_APP_KEY`, `KIWOOM_PROD_SECRET_KEY`, `KIWOOM_PROD_ACCOUNT` | 키움 브로커 기능 |
 | `TOSSINVEST_PROD_APP_KEY`, `TOSSINVEST_PROD_SECRET_KEY` | 토스증권 브로커 기능 |
+
+**현재 LLM 설정 불일치**: `.env.example`를 그대로 복사하면 공급자·모델은 OpenAI인데, 비어 있는 `TRADINGAGENTS_LLM_BACKEND_URL`은 Compose의 `:-` 보간으로 `https://api.deepseek.com`이 됩니다. OpenAI로 분석하려면 `.env`에 `TRADINGAGENTS_LLM_BACKEND_URL=https://api.openai.com/v1`을 명시하고 `OPENAI_API_KEY`를 채우세요. DeepSeek을 쓰려면 위 표의 공급자·두 모델·URL과 `DEEPSEEK_API_KEY`를 함께 맞추세요. LLM 키는 웹 런타임 ready의 필수 조건은 아니지만 분석 실행에는 필요합니다.
 
 전체 입력 이름과 기본값은 [.env.example](.env.example)을 참고하세요. 내부 서비스 인증용 파일은 다음 초기화 단계의 [scripts/provision-runtime-secrets.sh](scripts/provision-runtime-secrets.sh)가 생성하므로 직접 값을 만들 필요가 없습니다.
 
@@ -94,7 +98,29 @@ Compose에 선언된 로컬 bind 디렉터리와 런타임 인증 파일을 준�
 
 키 파일은 `data/secrets/` 아래에 0600으로 저장되며 값은 출력하지 않습니다. **기존 키 파일을 읽을 수 없으면 오류에 표시된 정확한 파일의 소유자를 배포 실행자로 돌리세요.** 예를 들어 LS 앱키 파일이면 `sudo chown -- "$(id -u):$(id -g)" data/secrets/ls-coordinator/credentials/ls-prod-app` 후 실패한 단계를 재실행합니다. 권한을 넓히거나 값을 로그에 출력하지 마세요.
 
-### 4. 로컬 빌드와 스택 실행
+### 4. 피드 최초 초기화 (일반 기동 전 1회)
+
+3단계로 디렉터리·인증 파일을 만든 뒤, [배포 런북의 UID 65532 준비 절차](docs/deployment-runbook.md)를 다음 순서로 수행합니다. 먼저 현재 소스의 이미지만 빌드합니다. 이 단계는 컨테이너를 기동하지 않습니다.
+
+```bash
+./scripts/deploy-compose.sh --build-only
+```
+
+피드 이미지는 `65532:65532`로 실행됩니다. 아래 소유권·그룹·모드 변경에는 관리자 권한이 필요합니다. 경로는 Compose 기본값이며, `.env`에서 경로를 바꿨다면 같은 값을 현재 셸의 `LS_FEED_AUTHORITY_DATA_DIR`·`SHARED_DATA_DIR`·`LS_COORDINATOR_SECRETS_DIR`에도 지정한 뒤 실행하세요. `.env` 복사만으로 현재 셸 변수가 설정되지는 않습니다.
+
+```bash
+sudo install -d -o 65532 -g 65532 -m 0700 "${LS_FEED_AUTHORITY_DATA_DIR:-./data/ls-feed-authority}"
+sudo install -d -o 65532 -g 65532 -m 0755 "${SHARED_DATA_DIR:-./data/shared}/writer-authority"
+sudo install -d -o 65532 -g 65532 -m 0700 "${SHARED_DATA_DIR:-./data/shared}/index-observations"
+sudo chown -R 65532:65532 "${SHARED_DATA_DIR:-./data/shared}/last-known-quotes"
+docker compose run --rm --no-deps ls-market-feed authority-init
+sudo chgrp 65532 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-market-feed.key"
+sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-market-feed.key"
+```
+
+`authority-init`은 새 피드 이미지로 1회 수행합니다. 일반 피드 기동은 authority가 없거나 소유권이 맞지 않으면 실패합니다. 인증 파일은 배포 실행자 소유를 유지하고 **그룹만** 65532로 바꿉니다(기본 실행자 UID 1000이면 `1000:65532`, 모드 0640). 파일 값은 출력하지 않습니다. 이 준비를 마친 뒤 5단계로 진행합니다.
+
+### 5. 로컬 빌드와 스택 실행
 
 호스트 방화벽 선행 구성을 마친 뒤 실행합니다.
 
@@ -114,7 +140,7 @@ Compose에 선언된 로컬 bind 디렉터리와 런타임 인증 파일을 준�
 
 키 변경 시에는 `.env`를 편집하고 `deploy-compose.sh`를 다시 실행합니다. 변경된 owner 파일의 값 없는 지문으로 해당 서비스를 재생성합니다. 빈 `.env` 값은 기존 키 파일을 보존하므로 키 삭제가 아닙니다. `$`가 들어 있는 키는 작은따옴표로 감싸세요. 직접 `docker compose up`하면 키 이관이 생략됩니다. 서비스 재생성이 수반되므로 실제 사용 중에는 [배포 런북](docs/deployment-runbook.md)의 절차를 따르세요.
 
-### 5. 브라우저와 CLI
+### 6. 브라우저와 CLI
 
 아래 URL은 기본 호스트 포트 기준입니다. 경로 정본은 [apps/web-gateway/nginx.conf](apps/web-gateway/nginx.conf)입니다.
 
@@ -131,15 +157,17 @@ Compose에 선언된 로컬 bind 디렉터리와 런타임 인증 파일을 준�
 
 분석 보드에서 종목·날짜·공급자·모델을 선택하고 분석을 실행합니다. 시장 보드에서는 시세·호가·커뮤니티와 보고서를 함께 확인합니다. 빌더에서 전략을 설계하고 dry-run 워치봇으로 실행 흐름을 확인할 수 있습니다.
 
-초기화·배포 완료 후 대화형 CLI를 사용할 수도 있습니다.
+초기화·배포 완료 후 대화형 CLI를 사용할 수도 있습니다. **제약**: 현재 Compose의 CLI 서비스는 `.env`의 UID/GID override를 전달하지 않습니다. 아래 기존 Compose `run -e` 옵션으로 초기화·배포 실행자의 UID/GID를 명시하세요(같은 계정에서 실행).
 
 ```bash
-docker compose -p mytradingdesk --profile cli run --rm tradingagents-cli
+docker compose -p mytradingdesk --profile cli run --rm -e TRADINGAGENTS_UID="$(id -u)" -e TRADINGAGENTS_GID="$(id -g)" tradingagents-cli
 ```
 
 ## 검사 환경 준비 (개발자)
 
 스택 실행과 별도입니다. [scripts/verify-repository-contracts.sh](scripts/verify-repository-contracts.sh)와 [scripts/validate-all.sh](scripts/validate-all.sh)는 기본적으로 `.venv-tests/bin/python`을 사용합니다. 다른 환경을 쓰려면 `MTD_TEST_PYTHON`에 그 Python 경로를 지정하세요.
+
+사전 요구사항의 Bash·Git·jq·Docker Engine/Compose와 기본 셸 도구에 더해 **ripgrep(`rg`)**을 먼저 설치하고 PATH에서 실행 가능하게 준비하세요. `tests/architecture`는 `rg`·`git`·`node`·`bash`·Python을 호출하고 Compose 설정 검사에는 `docker compose`도 호출합니다. 방화벽 정적 검사는 `jq`와 GNU 기본 도구(`sha256sum`·`date`·`mktemp`·`sort` 등), `awk`를 사용합니다.
 
 아래는 저장소 루트에서 호스트 검사 환경을 만드는 최소 절차입니다. Python 3.11+가 필요합니다(`tomllib` 사용). pytest는 TradingAgents의 dev 의존성, PyYAML은 KIS 의존성, httpx는 잔존 전략 계약 검사에서 직접 import하며 Ruff 버전 범위는 TradingAgents dev 정의를 따릅니다. LLM 애플리케이션 전체 의존성은 호스트 구조 검사에 설치하지 않습니다.
 
