@@ -7,6 +7,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,18 +26,49 @@ const kisMarginUSDZero = `{"rt_cd":"0","msg_cd":"KIOK0510","output":[` +
 	`{"natn_name":"홍콩","crcy_cd":"HKD","frcr_dncl_amt1":"0.000000"},` +
 	`{"natn_name":"","crcy_cd":"","frcr_dncl_amt1":"0.000000"}]}`
 
+type kisFixturePage struct{ body, trCont string }
+
 type kisUSDCase struct {
-	name                                string
-	domestic, overseas, present, margin string
-	overseasTRCont, marginTRCont        string
-	wantStatus, wantUSDCash, wantBasis  string
-	wantUSDHoldings                     string
-	wantMarginCalls                     int32
+	name                                         string
+	domestic, overseas, present, margin          string
+	domesticTRCont, overseasTRCont, marginTRCont string
+	domesticMore, overseasMore                   []kisFixturePage // pages reached with cursor "P<n>"
+	wantStatus, wantUSDCash, wantBasis           string
+	wantUSDHoldings, wantKRWHoldings             string
+	wantKRRows, wantUSRows                       int
+	wantMarginCalls                              int32
+	wantWarning                                  string
+}
+
+func kisDomesticPage(next, code string) string {
+	return `{"rt_cd":"0","ctx_area_fk100":"F^01","ctx_area_nk100":"` + next + `","output1":[{"pdno":"` + code +
+		`","prdt_name":"x","hldg_qty":"1","pchs_avg_pric":"100","prpr":"110","evlu_amt":"110"}],"output2":[{"dnca_tot_amt":"1000","tot_loan_amt":"0"}]}`
+}
+
+func kisOverseasPage(next, symbol string) string {
+	return `{"rt_cd":"0","ctx_area_fk200":"F^01","ctx_area_nk200":"` + next + `","output1":[{"ovrs_pdno":"` + symbol +
+		`","ovrs_cblc_qty":"1","pchs_avg_pric":"10","now_pric2":"11","ovrs_stck_evlu_amt":"11","tr_crcy_cd":"USD","ovrs_excg_cd":"NASD"}],"output2":{"frcr_pchs_amt1":"10","tot_evlu_pfls_amt":"1"}}`
 }
 
 func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 	var current kisUSDCase
 	var marginCalls atomic.Int32
+	serve := func(w http.ResponseWriter, r *http.Request, cursor string, first kisFixturePage, more []kisFixturePage) {
+		page := first
+		if next := strings.TrimSpace(r.URL.Query().Get(cursor)); next != "" {
+			n, err := strconv.Atoi(strings.TrimPrefix(next, "P"))
+			if err != nil || n < 1 || n > len(more) || r.Header.Get("tr_cont") != "N" {
+				t.Errorf("bad continuation %s=%q tr_cont=%q", cursor, next, r.Header.Get("tr_cont"))
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			page = more[n-1]
+		}
+		if page.trCont != "" {
+			w.Header().Set("tr_cont", page.trCont)
+		}
+		_, _ = w.Write([]byte(page.body))
+	}
 	expires := time.Now().In(time.FixedZone("KST", 9*3600)).Add(2 * time.Hour).Format("2006-01-02 15:04:05")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -42,12 +76,9 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 		case "/oauth2/tokenP ":
 			_, _ = w.Write([]byte(`{"access_token":"FIXTURE","access_token_token_expired":"` + expires + `"}`))
 		case "/uapi/domestic-stock/v1/trading/inquire-balance TTTC8434R":
-			_, _ = w.Write([]byte(current.domestic))
+			serve(w, r, "CTX_AREA_NK100", kisFixturePage{current.domestic, current.domesticTRCont}, current.domesticMore)
 		case "/uapi/overseas-stock/v1/trading/inquire-balance TTTS3012R":
-			if current.overseasTRCont != "" {
-				w.Header().Set("tr_cont", current.overseasTRCont)
-			}
-			_, _ = w.Write([]byte(current.overseas))
+			serve(w, r, "CTX_AREA_NK200", kisFixturePage{current.overseas, current.overseasTRCont}, current.overseasMore)
 		case "/uapi/overseas-stock/v1/trading/inquire-present-balance CTRP6504R":
 			_, _ = w.Write([]byte(current.present))
 		case "/uapi/overseas-stock/v1/trading/foreign-margin TTTC2101R":
@@ -70,8 +101,8 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 		overseas:       `{"rt_cd":"0","msg_cd":"KIOK0560","output1":[],"output2":{"frcr_pchs_amt1":"0.00","tot_evlu_pfls_amt":"0.00"}}`,
 		present:        `{"rt_cd":"0","output1":[],"output2":[],"output3":{"tot_dncl_amt":"0"}}`,
 		margin:         kisMarginUSDZero,
-		overseasTRCont: "E", marginTRCont: "D",
-		wantStatus: "complete", wantUSDCash: "complete", wantBasis: "kis_frcr_dncl_amt1", wantUSDHoldings: "complete", wantMarginCalls: 1,
+		domesticTRCont: "D", overseasTRCont: "E", marginTRCont: "D",
+		wantStatus: "complete", wantUSDCash: "complete", wantBasis: "kis_frcr_dncl_amt1", wantUSDHoldings: "complete", wantKRWHoldings: "complete", wantMarginCalls: 1,
 	}
 	cashPartial := func(c kisUSDCase) kisUSDCase {
 		c.wantStatus, c.wantUSDCash, c.wantBasis = "partial", "unavailable", "kis_frcr_dncl_amt_2"
@@ -133,6 +164,39 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 		c.present = `{"rt_cd":"0","output2":[{"crcy_cd":"USD","frcr_dncl_amt_2":"5"}]}`
 		c.wantBasis, c.wantMarginCalls = "kis_frcr_dncl_amt_2", 0
 	})
+	add("domestic two pages are followed to the end", func(c *kisUSDCase) {
+		c.domestic, c.domesticTRCont = kisDomesticPage("P1", "005930"), "M"
+		c.domesticMore = []kisFixturePage{{kisDomesticPage("", "000660"), "D"}}
+		c.wantKRRows = 2
+	})
+	add("domestic page error after M stays partial", func(c *kisUSDCase) {
+		c.domestic, c.domesticTRCont = kisDomesticPage("P1", "005930"), "M"
+		c.domesticMore = []kisFixturePage{{`{"rt_cd":"1","msg_cd":"EGW00000","msg1":"x"}`, ""}}
+		c.wantStatus, c.wantKRWHoldings, c.wantKRRows = "partial", "partial", 1
+	})
+	add("overseas two pages are followed to the end", func(c *kisUSDCase) {
+		c.overseas, c.overseasTRCont = kisOverseasPage("P1", "AAPL"), "M"
+		c.overseasMore = []kisFixturePage{{kisOverseasPage("", "MSFT"), "D"}}
+		c.wantUSRows = 2
+	})
+	// A non-empty listing needs no zero summary.
+	add("overseas single final page with holdings is complete", func(c *kisUSDCase) {
+		c.overseas, c.overseasTRCont, c.wantUSRows = kisOverseasPage("", "AAPL"), "D", 1
+	})
+	add("stalled cursor stays partial", func(c *kisUSDCase) {
+		c.overseas, c.overseasTRCont = kisOverseasPage("P1", "AAPL"), "M"
+		c.overseasMore = []kisFixturePage{{kisOverseasPage("P1", "MSFT"), "M"}}
+		*c = holdingsPartial(*c)
+		c.wantUSRows, c.wantWarning = 2, "US holdings continuation cursor_stalled"
+	})
+	add("page limit stays partial", func(c *kisUSDCase) {
+		c.overseas, c.overseasTRCont = kisOverseasPage("P1", "S0"), "M"
+		for n := 1; n <= kisPortfolioMaxPages+5; n++ {
+			c.overseasMore = append(c.overseasMore, kisFixturePage{kisOverseasPage("P"+strconv.Itoa(n+1), "S"+strconv.Itoa(n)), "M"})
+		}
+		*c = holdingsPartial(*c)
+		c.wantUSRows = kisPortfolioMaxPages
+	})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			current = tc
@@ -142,14 +206,24 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := got.Account
-			var usd portfoliomodel.NativeSourceCoverage
+			var usd, krw portfoliomodel.NativeSourceCoverage
 			for _, c := range a.NativeCoverage {
 				if c.Currency == "USD" {
 					usd = c
+				} else {
+					krw = c
 				}
 			}
-			if a.ValuationStatus != tc.wantStatus || usd.CashStatus != tc.wantUSDCash || usd.CashBasis != tc.wantBasis || usd.HoldingsStatus != tc.wantUSDHoldings || marginCalls.Load() != tc.wantMarginCalls {
-				t.Fatalf("status=%s usd=%+v marginCalls=%d", a.ValuationStatus, usd, marginCalls.Load())
+			rows := map[string]int{}
+			for _, h := range a.Holdings {
+				rows[h.Market]++
+			}
+			if a.ValuationStatus != tc.wantStatus || usd.CashStatus != tc.wantUSDCash || usd.CashBasis != tc.wantBasis || usd.HoldingsStatus != tc.wantUSDHoldings ||
+				krw.HoldingsStatus != tc.wantKRWHoldings || rows["kr"] != tc.wantKRRows || rows["us"] != tc.wantUSRows || marginCalls.Load() != tc.wantMarginCalls {
+				t.Fatalf("status=%s usd=%+v krw=%+v rows=%v marginCalls=%d warnings=%v", a.ValuationStatus, usd, krw, rows, marginCalls.Load(), a.Warnings)
+			}
+			if tc.wantWarning != "" && !slices.Contains(a.Warnings, tc.wantWarning) {
+				t.Fatalf("warnings=%v want %q", a.Warnings, tc.wantWarning)
 			}
 			// source -> coverage -> snapshot: only a complete account may pass the partial gate.
 			_, errs := portfoliomodel.BuildSnapshots(portfoliomodel.Overview{Accounts: []portfoliomodel.Account{a}},

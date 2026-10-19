@@ -133,20 +133,26 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 	}
 	at := source.observedNow()
 	account := basePortfolioAccount("kis", at)
-	raw, err := deps.KIS.Call(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
-		"/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R", kisBalanceParams(accountNo, productCode), nil)
+	domesticPages, domesticEnd, err := source.kisPortfolioPages(ctx, userID, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R",
+		kisBalanceParams(accountNo, productCode), "CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100")
 	if err != nil {
 		return portfoliomodel.SourceAccount{}, fmt.Errorf("KIS domestic balance: %w", err)
 	}
-	holdings, _, err := balanceParts(raw)
-	if err != nil {
-		return portfoliomodel.SourceAccount{}, err
+	domesticRowsValid := true
+	for _, page := range domesticPages {
+		holdings, _, err := balanceParts(page.raw)
+		if err != nil {
+			return portfoliomodel.SourceAccount{}, err
+		}
+		account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
+		domesticRowsValid = domesticRowsValid && portfolioHoldingRowsValid(page.doc, "output1", "hldg_qty")
 	}
-	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
 	enrichPortfolioDomesticHoldings(deps.DataRoot, account.Holdings)
-	var domesticDoc map[string]any
-	_ = json.Unmarshal(raw, &domesticDoc)
-	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(domesticDoc, "output1", "hldg_qty"))
+	if domesticEnd != "final" {
+		account.Warnings = append(account.Warnings, "KRW holdings continuation "+domesticEnd)
+	}
+	setPortfolioHoldingsCoverage(&account, "KRW", domesticEnd == "final" && domesticRowsValid)
+	domesticDoc := domesticPages[0].doc
 	if amount, state := portfolioKISKRWCash(domesticDoc); state == portfolioCashActual {
 		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
 	} else {
@@ -158,25 +164,26 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 		account.Warnings = append(account.Warnings, liability)
 	}
 
-	overseasRaw, overseasHeaders, overseasErr := deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
-		"/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R",
-		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""}, nil, nil)
+	overseasPages, overseasEnd, overseasErr := source.kisPortfolioPages(ctx, userID, "/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R",
+		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""},
+		"CTX_AREA_FK200", "CTX_AREA_NK200", "ctx_area_fk200", "ctx_area_nk200")
 	if overseasErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "US holdings unavailable")
 	} else {
-		var overseas map[string]any
-		if err := json.Unmarshal(overseasRaw, &overseas); err != nil {
-			account.ValuationStatus = "partial"
-			account.Warnings = append(account.Warnings, "US holdings decode failure")
-		} else {
-			account.Holdings = append(account.Holdings, portfolioOverseasHoldings(firstArrayObjectsByKeys(overseas, "output1"))...)
-			final := kisContinuationFinal(overseasHeaders)
-			if !final {
-				account.Warnings = append(account.Warnings, "US holdings continuation "+kisContinuationClass(overseasHeaders))
-			}
-			setPortfolioHoldingsCoverage(&account, "USD", final && portfolioHoldingRowsValid(overseas, "output1", "ovrs_cblc_qty") && kisOverseasEmptyHoldingsExplicit(overseas))
+		rowsValid, rowCount := true, 0
+		for _, page := range overseasPages {
+			rows := firstArrayObjectsByKeys(page.doc, "output1")
+			rowCount += len(rows)
+			account.Holdings = append(account.Holdings, portfolioOverseasHoldings(rows)...)
+			rowsValid = rowsValid && portfolioHoldingRowsValid(page.doc, "output1", "ovrs_cblc_qty")
 		}
+		if overseasEnd != "final" {
+			account.Warnings = append(account.Warnings, "US holdings continuation "+overseasEnd)
+		}
+		// An empty listing is zero holdings only with an explicit zero summary.
+		emptyProven := rowCount > 0 || kisOverseasEmptyHoldingsExplicit(overseasPages[len(overseasPages)-1].doc)
+		setPortfolioHoldingsCoverage(&account, "USD", overseasEnd == "final" && rowsValid && emptyProven)
 	}
 	presentRaw, presentErr := deps.KIS.Call(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R",
@@ -685,6 +692,69 @@ func portfolioKISForeignMarginUSDCash(raw map[string]any) (float64, bool) {
 		found = true
 	}
 	return amount, found
+}
+
+const kisPortfolioMaxPages = 20
+
+type kisPortfolioPage struct {
+	raw []byte
+	doc map[string]any
+}
+
+// kisPortfolioPages follows the official KIS continuation procedure: on a
+// response tr_cont of F/M it resends with the response ctx_area cursors and
+// request tr_cont=N. It returns every received page and how the listing ended:
+// "final" (D/E) is the only complete outcome; "unobserved", "page_error",
+// "cursor_stalled", "page_repeated" and "page_limit" mean the received pages
+// are not a complete listing. Only a first-page failure is returned as error.
+func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, userID, path, trID string, params map[string]string,
+	fkParam, nkParam, fkField, nkField string) ([]kisPortfolioPage, string, error) {
+	query := make(map[string]string, len(params))
+	for key, value := range params {
+		query[key] = value
+	}
+	seen := map[string]bool{strings.TrimSpace(query[fkParam]) + "\x00" + strings.TrimSpace(query[nkParam]): true}
+	var pages []kisPortfolioPage
+	var headers map[string]string
+	var previousRows []byte
+	for len(pages) < kisPortfolioMaxPages {
+		raw, responseHeaders, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet, path, trID, query, nil, headers)
+		var doc map[string]any
+		if err == nil {
+			if decodeErr := json.Unmarshal(raw, &doc); decodeErr != nil || doc == nil {
+				err = fmt.Errorf("%s page decode failure", trID)
+			}
+		}
+		if err != nil {
+			if len(pages) == 0 {
+				return nil, "", err
+			}
+			return pages, "page_error", nil
+		}
+		rows, _ := json.Marshal(doc["output1"])
+		if len(pages) > 0 && len(firstArrayObjectsByKeys(doc, "output1")) > 0 && string(rows) == string(previousRows) {
+			return pages, "page_repeated", nil
+		}
+		previousRows = rows
+		pages = append(pages, kisPortfolioPage{raw: raw, doc: doc})
+		switch kisContinuationClass(responseHeaders) {
+		case "final":
+			return pages, "final", nil
+		case "pending":
+		default:
+			return pages, "unobserved", nil
+		}
+		fk, _ := doc[fkField].(string)
+		nk, _ := doc[nkField].(string)
+		key := strings.TrimSpace(fk) + "\x00" + strings.TrimSpace(nk)
+		if seen[key] {
+			return pages, "cursor_stalled", nil
+		}
+		seen[key] = true
+		query[fkParam], query[nkParam] = fk, nk
+		headers = map[string]string{"tr_cont": "N"}
+	}
+	return pages, "page_limit", nil
 }
 
 // KIS documents response tr_cont F/M as "more data" and D/E as the last page.
