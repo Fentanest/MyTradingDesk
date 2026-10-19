@@ -41,7 +41,7 @@ type kisUSDCase struct {
 	wantKRRows, wantUSRows                       int
 	wantMarginCalls                              int32
 	wantWarning                                  string
-	wantGateLog                                  string // TWR-T2-LIVE gate line fragment
+	wantGate                                     string // TWR-T2-LIVE exact logged gate; "" means no line
 }
 
 func kisDomesticPage(next, code string) string {
@@ -108,8 +108,13 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 		domesticTRCont: "D", overseasTRCont: "E", marginTRCont: "D",
 		wantStatus: "complete", wantUSDCash: "complete", wantBasis: "kis_frcr_dncl_amt1", wantUSDHoldings: "complete", wantKRWHoldings: "complete", wantMarginCalls: 1,
 	}
-	cashPartial := func(c kisUSDCase) kisUSDCase {
-		c.wantStatus, c.wantUSDCash, c.wantBasis = "partial", "unavailable", "kis_frcr_dncl_amt_2"
+	cashPartial := func(c kisUSDCase, gate string) kisUSDCase {
+		c.wantStatus, c.wantUSDCash, c.wantBasis, c.wantGate = "partial", "unavailable", "kis_frcr_dncl_amt_2", gate
+		return c
+	}
+	presentPartial := func(c kisUSDCase, gate string) kisUSDCase {
+		c = cashPartial(c, gate)
+		c.wantMarginCalls = 0
 		return c
 	}
 	holdingsPartial := func(c kisUSDCase) kisUSDCase {
@@ -127,18 +132,43 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 	// Error bodies are never evidence, even if they carry a USD row.
 	add("service-not-applied error stays partial", func(c *kisUSDCase) {
 		c.margin = `{"rt_cd":"1","msg_cd":"OPSQ0002","msg1":"해외주식 서비스 미신청","output":[{"crcy_cd":"USD","frcr_dncl_amt1":"0","ustl_buy_amt":"0","ustl_sll_amt":"0","frcr_rcvb_amt":"0"}]}`
-		*c = cashPartial(*c)
+		*c = cashPartial(*c, "margin_call_error")
 	})
 	add("no USD row stays partial", func(c *kisUSDCase) {
 		c.margin = `{"rt_cd":"0","output":[{"crcy_cd":"HKD","frcr_dncl_amt1":"0"},{"crcy_cd":"","frcr_dncl_amt1":"0"}]}`
-		*c = cashPartial(*c)
-		c.wantGateLog = "gate=usd_row_missing "
+		*c = cashPartial(*c, "usd_row_missing")
 	})
-	add("margin pending continuation stays partial", func(c *kisUSDCase) { c.marginTRCont = "M"; *c = cashPartial(*c) })
-	add("margin unobserved continuation stays partial", func(c *kisUSDCase) {
-		c.marginTRCont = ""
-		*c = cashPartial(*c)
-		c.wantGateLog = "gate=tr_cont=absent "
+	add("margin pending continuation stays partial", func(c *kisUSDCase) { c.marginTRCont = "M"; *c = cashPartial(*c, `tr_cont="M"`) })
+	add("margin unobserved continuation stays partial", func(c *kisUSDCase) { c.marginTRCont = ""; *c = cashPartial(*c, "tr_cont=absent") })
+	add("margin output object stays partial", func(c *kisUSDCase) {
+		c.margin = `{"rt_cd":"0","output":{}}`
+		*c = cashPartial(*c, "output_shape:output")
+	})
+	add("margin blank deposit stays partial", func(c *kisUSDCase) {
+		c.margin = `{"rt_cd":"0","output":[{"crcy_cd":"USD","frcr_dncl_amt1":"","ustl_buy_amt":"0","ustl_sll_amt":"0","frcr_rcvb_amt":"0"}]}`
+		*c = cashPartial(*c, "number_blank:frcr_dncl_amt1")
+	})
+	add("margin USD rows disagree stays partial", func(c *kisUSDCase) {
+		c.margin = `{"rt_cd":"0","output":[` +
+			`{"crcy_cd":"USD","frcr_dncl_amt1":"0","ustl_buy_amt":"0","ustl_sll_amt":"0","frcr_rcvb_amt":"0"},` +
+			`{"crcy_cd":"USD","frcr_dncl_amt1":"7","ustl_buy_amt":"0","ustl_sll_amt":"0","frcr_rcvb_amt":"0"}]}`
+		*c = cashPartial(*c, "usd_rows_disagree")
+	})
+	add("present call error stays partial", func(c *kisUSDCase) {
+		c.present = `{"rt_cd":"1","msg_cd":"x","msg1":"x"}`
+		*c = presentPartial(*c, "present_call_error")
+	})
+	add("present output2 object stays partial", func(c *kisUSDCase) {
+		c.present = `{"rt_cd":"0","output2":{}}`
+		*c = presentPartial(*c, "present_output_shape:output2")
+	})
+	add("present blank USD amount stays partial", func(c *kisUSDCase) {
+		c.present = `{"rt_cd":"0","output2":[{"crcy_cd":"USD","frcr_dncl_amt_2":""}]}`
+		*c = presentPartial(*c, "present_number_blank:frcr_dncl_amt_2")
+	})
+	add("present USD rows disagree stays partial", func(c *kisUSDCase) {
+		c.present = `{"rt_cd":"0","output2":[{"crcy_cd":"USD","frcr_dncl_amt_2":"5"},{"crcy_cd":"USD","frcr_dncl_amt_2":"6"}]}`
+		*c = presentPartial(*c, "present_usd_rows_disagree")
 	})
 	add("domestic cash missing stays partial", func(c *kisUSDCase) {
 		c.domestic = `{"rt_cd":"0","output1":[],"output2":[{"tot_loan_amt":"0"}]}`
@@ -161,13 +191,13 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 	})
 	add("unsettled sale beside zero deposit stays partial", func(c *kisUSDCase) {
 		c.margin = `{"rt_cd":"0","output":[{"crcy_cd":"USD","frcr_dncl_amt1":"0","ustl_buy_amt":"0","ustl_sll_amt":"5.00","frcr_rcvb_amt":"0"}]}`
-		*c = cashPartial(*c)
+		*c = cashPartial(*c, "pending_nonzero:ustl_sll_amt")
 	})
 	add("repeated nonzero USD rows stay partial", func(c *kisUSDCase) {
 		c.margin = `{"rt_cd":"0","output":[` +
 			`{"crcy_cd":"USD","frcr_dncl_amt1":"7.00","ustl_buy_amt":"0","ustl_sll_amt":"0","frcr_rcvb_amt":"0"},` +
 			`{"crcy_cd":"USD","frcr_dncl_amt1":"7.00","ustl_buy_amt":"0","ustl_sll_amt":"0","frcr_rcvb_amt":"0"}]}`
-		*c = cashPartial(*c)
+		*c = cashPartial(*c, "usd_rows_duplicate_nonzero")
 	})
 	add("existing USD row needs no extra call", func(c *kisUSDCase) {
 		c.present = `{"rt_cd":"0","output2":[{"crcy_cd":"USD","frcr_dncl_amt_2":"5"}]}`
@@ -234,9 +264,18 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 				krw.HoldingsStatus != tc.wantKRWHoldings || rows["kr"] != tc.wantKRRows || rows["us"] != tc.wantUSRows || marginCalls.Load() != tc.wantMarginCalls {
 				t.Fatalf("status=%s usd=%+v krw=%+v rows=%v marginCalls=%d warnings=%v", a.ValuationStatus, usd, krw, rows, marginCalls.Load(), a.Warnings)
 			}
-			gateLogged := strings.Contains(logs.String(), "portfolio usd cash unconfirmed broker=kis")
-			if gateLogged == (usd.CashStatus == "complete") || tc.wantGateLog != "" && !strings.Contains(logs.String(), tc.wantGateLog) {
-				t.Fatalf("usd cash=%s gate log=%q want %q", usd.CashStatus, logs.String(), tc.wantGateLog)
+			// Confirmed USD cash logs nothing; otherwise exactly one line with the
+			// exact gate and this refresh's USD coverage.
+			var lines []string
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "portfolio usd cash unconfirmed") {
+					lines = append(lines, line)
+				}
+			}
+			wantLine := "portfolio usd cash unconfirmed broker=kis requested_at=" + usd.AsOf.UTC().Format(time.RFC3339Nano) +
+				" gate=" + tc.wantGate + " cash_status=" + usd.CashStatus + " basis=" + usd.CashBasis
+			if tc.wantGate == "" && len(lines) != 0 || tc.wantGate != "" && (len(lines) != 1 || !strings.HasSuffix(lines[0], wantLine)) {
+				t.Fatalf("gate lines=%q want %q", lines, wantLine)
 			}
 			if tc.wantWarning != "" && !slices.Contains(a.Warnings, tc.wantWarning) {
 				t.Fatalf("warnings=%v want %q", a.Warnings, tc.wantWarning)

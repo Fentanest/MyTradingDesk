@@ -203,9 +203,13 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			account.ValuationStatus = "partial"
 			account.Warnings = append(account.Warnings, "USD cash decode failure")
 			usdGate = "present_decode_error"
-		} else if amount, ok := portfolioKISUSDCash(present); ok {
+		} else if amount, gate := portfolioKISUSDCashGate(present); gate == "" {
 			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
-		} else if amount, gate := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode, present); gate == "" {
+		} else if gate != kisPresentUSDRowAbsent {
+			account.ValuationStatus = "partial"
+			account.Warnings = append(account.Warnings, "USD cash field unavailable")
+			usdGate = gate
+		} else if amount, gate := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode); gate == "" {
 			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
 			setPortfolioCashBasis(&account, "USD", "kis_frcr_dncl_amt1")
 		} else {
@@ -214,14 +218,18 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			usdGate = gate
 		}
 	}
+	finalizePortfolioNativeCoverage(&account)
 	if usdGate != "" {
 		// TWR-T2-LIVE: one line per live fetch naming the gate that left USD cash
-		// unconfirmed. requested_at equals the account/coverage as_of of this
-		// refresh. No amount, account number, key or token is logged.
-		log.Printf("portfolio usd cash unconfirmed broker=kis requested_at=%s gate=%s cash_status=partial basis=%s",
-			at.UTC().Format(time.RFC3339Nano), usdGate, portfolioNativeCashBasis("kis", "USD"))
+		// unconfirmed, with this refresh's USD coverage (as_of, status, basis).
+		// No amount, account number, key or token is logged.
+		for _, c := range account.NativeCoverage {
+			if c.Currency == "USD" {
+				log.Printf("portfolio usd cash unconfirmed broker=kis requested_at=%s gate=%s cash_status=%s basis=%s",
+					c.AsOf.UTC().Format(time.RFC3339Nano), usdGate, c.CashStatus, c.CashBasis)
+			}
+		}
 	}
-	finalizePortfolioNativeCoverage(&account)
 	return portfoliomodel.SourceAccount{Identity: accountNo + "-" + productCode, Account: account}, nil
 }
 
@@ -593,59 +601,50 @@ func optionalStringValue(value *string) string {
 }
 
 func portfolioKISUSDCash(raw map[string]any) (float64, bool) {
+	amount, gate := portfolioKISUSDCashGate(raw)
+	return amount, gate == ""
+}
+
+// kisPresentUSDRowAbsent marks a well-formed CTRP6504R output2 that simply has
+// no USD row. That absence is not a zero (no official "missing currency = 0"
+// rule) and only permits the TTTC2101R lookup below; it is never logged.
+const kisPresentUSDRowAbsent = "present_usd_row_absent"
+
+// portfolioKISUSDCashGate returns "" for a confirmed CTRP6504R USD amount,
+// otherwise the failing check.
+func portfolioKISUSDCashGate(raw map[string]any) (float64, string) {
 	rows, ok := raw["output2"].([]any)
 	if !ok {
-		return 0, false
+		return 0, "present_output_shape:output2"
 	}
 	found := false
 	var amount float64
 	for _, item := range rows {
 		row, ok := item.(map[string]any)
 		if !ok {
-			return 0, false
+			return 0, "present_output_shape:row"
 		}
 		currency, ok := row["crcy_cd"].(string)
 		if !ok {
-			return 0, false
+			return 0, "present_output_shape:crcy_cd"
 		}
 		if currency != "USD" {
 			continue
 		}
-		v, ok := portfolioRequiredNumber(row, "frcr_dncl_amt_2")
-		if !ok {
-			return 0, false
+		v, gate := portfolioRequiredNumberGate(row, "frcr_dncl_amt_2")
+		if gate != "" {
+			return 0, "present_" + gate
 		}
 		if found && amount != v {
-			return 0, false
+			return 0, "present_usd_rows_disagree"
 		}
 		amount = v
 		found = true
 	}
-	return amount, found
-}
-
-// portfolioKISUSDRowAbsentGate returns "" only for a well-formed CTRP6504R
-// output2 that simply has no USD row. That absence is not a zero (no official
-// "missing currency = 0" rule) and only permits the TTTC2101R lookup below.
-func portfolioKISUSDRowAbsentGate(raw map[string]any) string {
-	rows, ok := raw["output2"].([]any)
-	if !ok {
-		return "present_output_shape"
+	if !found {
+		return 0, kisPresentUSDRowAbsent
 	}
-	for _, item := range rows {
-		row, ok := item.(map[string]any)
-		if !ok {
-			return "present_output_shape"
-		}
-		currency, ok := row["crcy_cd"].(string)
-		if !ok {
-			return "present_output_shape"
-		}
-		if currency == "USD" {
-			return "usd_row_present"
-		}
-	}
-	return ""
+	return amount, ""
 }
 
 // kisForeignMarginUSDCash reads TTTC2101R (해외증거금 통화별조회), whose
@@ -653,10 +652,8 @@ func portfolioKISUSDRowAbsentGate(raw map[string]any) string {
 // USD row from a successful, final (tr_cont D/E) response counts; an error,
 // an absent USD row, or a pending/unobserved continuation leaves USD cash
 // unconfirmed. The returned gate is "" on success, otherwise the failing check.
-func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string, present map[string]any) (float64, string) {
-	if gate := portfolioKISUSDRowAbsentGate(present); gate != "" {
-		return 0, gate
-	}
+// The caller invokes it only when CTRP6504R had no USD row.
+func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string) (float64, string) {
 	raw, headers, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R",
 		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode}, nil, nil)
@@ -693,33 +690,36 @@ func kisTRContForLog(headers http.Header) string {
 func portfolioKISForeignMarginUSDCash(raw map[string]any) (float64, string) {
 	rows, ok := raw["output"].([]any)
 	if !ok {
-		return 0, "output_shape"
+		return 0, "output_shape:output"
 	}
 	found := false
 	var amount float64
 	for _, item := range rows {
 		row, ok := item.(map[string]any)
 		if !ok {
-			return 0, "output_shape"
+			return 0, "output_shape:row"
 		}
 		currency, ok := row["crcy_cd"].(string)
 		if !ok {
-			return 0, "output_shape"
+			return 0, "output_shape:crcy_cd"
 		}
 		if currency != "USD" {
 			continue
 		}
-		v, ok := portfolioRequiredNumber(row, "frcr_dncl_amt1")
-		if !ok {
-			return 0, "number_parse:frcr_dncl_amt1"
+		v, gate := portfolioRequiredNumberGate(row, "frcr_dncl_amt1")
+		if gate != "" {
+			return 0, gate
 		}
-		if found && (v != amount || v != 0) {
+		if found && v != amount {
 			return 0, "usd_rows_disagree"
 		}
+		if found && v != 0 {
+			return 0, "usd_rows_duplicate_nonzero"
+		}
 		for _, field := range []string{"ustl_buy_amt", "ustl_sll_amt", "frcr_rcvb_amt"} {
-			pending, ok := portfolioRequiredNumber(row, field)
-			if !ok {
-				return 0, "number_parse:" + field
+			pending, gate := portfolioRequiredNumberGate(row, field)
+			if gate != "" {
+				return 0, gate
 			}
 			if pending != 0 {
 				return 0, "pending_nonzero:" + field
@@ -1107,6 +1107,24 @@ func portfolioRequiredNumber(row map[string]any, keys ...string) (float64, bool)
 		return parsed, true
 	}
 	return 0, false
+}
+
+// portfolioRequiredNumberGate is portfolioRequiredNumber for one key, naming
+// why a value is not a number: number_missing, number_blank or number_parse.
+func portfolioRequiredNumberGate(row map[string]any, key string) (float64, string) {
+	value, exists := row[key]
+	if !exists {
+		return 0, "number_missing:" + key
+	}
+	raw := strings.ReplaceAll(strings.TrimSpace(fmt.Sprintf("%v", value)), ",", "")
+	if raw == "" || raw == "<nil>" {
+		return 0, "number_blank:" + key
+	}
+	parsed, ok := portfolioRequiredNumber(row, key)
+	if !ok {
+		return 0, "number_parse:" + key
+	}
+	return parsed, ""
 }
 
 func firstMapValue(row map[string]any, keys ...string) any {
