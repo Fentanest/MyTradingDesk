@@ -164,11 +164,12 @@ impl Reader {
     }
 }
 fn scope<'a>(b: &'a Bundle, venue: &str, year: &str) -> Result<&'a Value> {
+    let year = year.parse::<i64>()?;
     b.manifest["scopes"]
         .as_array()
         .context("mcal scopes")?
         .iter()
-        .find(|s| text(s, "venue") == venue && s["year"].to_string() == year)
+        .find(|s| text(s, "venue") == venue && s["year"].as_i64() == Some(year))
         .context("mcal scope absent")
 }
 fn unpublished(s: &Value) -> bool {
@@ -459,6 +460,18 @@ fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scope_year_accepts_number_and_rejects_string() {
+        let mut bundle = Bundle {
+            manifest: serde_json::json!({"scopes": [{"venue": "krx", "year": 2026}]}),
+            received: Value::Null,
+            rows: BTreeMap::new(),
+            latest: Value::Null,
+        };
+        assert!(scope(&bundle, "krx", "2026").is_ok());
+        bundle.manifest["scopes"][0]["year"] = serde_json::json!("2026");
+        assert!(scope(&bundle, "krx", "2026").is_err());
+    }
     fn replay_unpublished_scope(nasdaq: Value) -> Day {
         let root = calendar_contract::contract_dir().join("fixtures/market-calendar-import");
         let doc: Document =
