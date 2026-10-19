@@ -129,7 +129,7 @@ impl LiveSnapshot {
                 } else {
                     serde_json::json!({"status":"ready", "evidence_scope":import::KIND,
                         "unverified_rows":imported.iter().filter(|e|e.state==CalendarState::Unverified).count(),
-                        "stale":imported.iter().any(|e|e.proof.import.as_ref().is_some_and(|p|
+                        "stale":imported.iter().any(|e|!import::past(&e.market, &e.date, chrono::Utc::now()) && e.proof.import.as_ref().is_some_and(|p|
                             chrono::DateTime::parse_from_rfc3339(&p.checked_at).is_ok_and(|at|chrono::Utc::now().signed_duration_since(at)>chrono::Duration::hours(48))))})
                 }
             }

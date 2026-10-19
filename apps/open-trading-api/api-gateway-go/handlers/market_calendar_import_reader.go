@@ -35,8 +35,8 @@ func mcalHealth(e marketCalendarLedgerEntry, now time.Time) officialObject {
 		out["generation_id"] = p.GenerationID
 		if at, err := time.Parse(time.RFC3339Nano, p.checkedAt); err == nil {
 			age := now.Sub(at).Seconds()
-			out["as_of"], out["age_seconds"], out["stale"] = p.checkedAt, age, age > 48*3600
-			out["degraded"] = !mcalAdmitted(e) || age > 48*3600
+			out["as_of"], out["age_seconds"], out["stale"] = p.checkedAt, age, !mcalPast(e.Market, e.Date, now) && age > 48*3600
+			out["degraded"] = !mcalAdmitted(e) || !mcalPast(e.Market, e.Date, now) && age > 48*3600
 		}
 	}
 	return out
@@ -135,7 +135,6 @@ func mcalLoadReplay(root string, c slotContract, p *mcalEvidence, published, now
 		fresh, ok := latest.Scopes[key]
 		if !ok {
 			old.Validity = "missing"
-			old.Unpublished = false
 		} else {
 			if fresh.Validity != "valid" {
 				old.Validity = fresh.Validity
@@ -191,4 +190,53 @@ func mcalUnverified(row wtsDay) wtsDay {
 		row.Entry.Proof.Import = &p
 	}
 	return row
+}
+
+// Carry only verified, missing past rows, with their original proof and bundle.
+// A present unknown/changed row is authoritative and must never be overwritten.
+func mcalRetainPast(root string, c slotContract, b mcalBundle, old wtsCalendarDocument, out map[[3]string]mcalOut, now time.Time) error {
+	published, err := time.Parse(time.RFC3339Nano, old.GeneratedAt)
+	if err != nil {
+		return err
+	}
+	present := map[[2]string]bool{}
+	for _, rows := range b.Years {
+		for _, r := range rows {
+			present[[2]string{r.Venue, r.Date}] = true
+		}
+	}
+	replays := map[string]mcalReplay{}
+	for _, row := range old.Entries {
+		e := row.Entry
+		if !mcalTagged(e) || e.Proof.Import == nil || row.Status == "unknown" || !mcalPast(e.Market, e.Date, now) {
+			continue
+		}
+		venues := []string{e.Venue}
+		if e.Market == "us" {
+			venues = []string{"nyse", "nasdaq"}
+		}
+		missing := true
+		for _, venue := range venues {
+			missing = missing && !present[[2]string{venue, e.Date}]
+		}
+		if !missing {
+			continue
+		}
+		p := e.Proof.Import
+		key := p.ManifestSHA256 + ":" + p.GenerationID + ":" + p.ReceivedAt + ":" + p.ConverterVersion
+		replay, ok := replays[key]
+		if !ok {
+			replay, err = mcalLoadReplay(root, c, p, published, now, map[string]os.FileInfo{})
+			if err != nil {
+				return err
+			}
+			replays[key] = replay
+		}
+		coordinate := [3]string{e.Market, e.Venue, e.Date}
+		if expected, ok := replay.published[coordinate]; ok && oe(row, expected.Row) {
+			// Retain the proof even when currently held; readers apply revocation.
+			out[coordinate] = mcalOut{Row: row}
+		}
+	}
+	return nil
 }

@@ -205,3 +205,20 @@ func TestMcalP3ProducerFeed(t *testing.T) {
 	}
 	t.Logf("P3 feed generation=%s", pointer.GenerationID)
 }
+
+// F2 consumes the producer's retained proof through the same Go reader as gateway.
+func TestCalendarPastRetainedImport(t *testing.T) {
+	root := os.Getenv("CALIMP_F2_EXPORT")
+	if root == "" {
+		t.Skip("requires F2 producer export")
+	}
+	original := usCalendar
+	t.Cleanup(func() { usCalendar = original })
+	usCalendar = handlers.NewWTSCalendar(root)
+	if got := usSessionFromFrame(map[string]any{"ovsdate": "20261005", "trdtm": "100000"}); got.Code != "regular" {
+		t.Fatalf("retained past: %+v", got)
+	}
+	if got := usSessionFromFrame(map[string]any{"ovsdate": "20261127", "trdtm": "140000"}); got.Code != "unknown" {
+		t.Fatalf("omitted future: %+v", got)
+	}
+}

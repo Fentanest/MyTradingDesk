@@ -84,16 +84,14 @@ func TestMcalProducerPublishesEachManifestAndP2Reads(t *testing.T) {
 	_ = json.Unmarshal(raw, &doc)
 	c, _ := loadSlotContract()
 	for _, row := range doc.Entries {
-		if row.Entry.Date == "20261005" && row.Entry.Venue == "krx" {
+		if row.Entry.Date == "20261127" && row.Entry.Market == "us" {
 			replay, err := mcalLoadReplay(root, c, row.Entry.Proof.Import, now.Add(time.Second), now.Add(8*24*time.Hour), map[string]os.FileInfo{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			expired := mcalReplayRow(row, replay)
-			snapshot := wtsCalendarSnapshot{[3]string{"kr", "krx", "20261005"}: expired.Entry}
-			checkAt, _ := time.ParseInLocation("20060102 15:04", "20261005 10:00", kstZone)
-			if p := ProjectMarketSession(snapshot, "kr", checkAt); p.Venues["krx"].State != "Unknown" {
-				t.Fatalf("expired admitted: %+v", p)
+			if expired.Entry.State != calendarUnverified {
+				t.Fatal("expired future admitted")
 			}
 		}
 	}

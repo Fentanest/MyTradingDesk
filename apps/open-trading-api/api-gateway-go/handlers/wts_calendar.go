@@ -209,7 +209,15 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	}
 	replays := map[string]mcalReplay{}
 	hasImport := false
-	importExpires := now.Add(7 * 24 * time.Hour)
+	importExpires := now.Add(24 * time.Hour)
+	// Age permission can recover when today becomes past, even with no file write.
+	for _, market := range []string{"kr", "us"} {
+		local := now.In(mcalMarketZone(market))
+		midnight := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, local.Location())
+		if midnight.Before(importExpires) {
+			importExpires = midnight
+		}
+	}
 	for _, row := range d.Entries {
 		e := row.Entry
 		if d.FrozenHistorySHA256 != "" && e.Date <= wtsHistoryCutoff {
@@ -484,6 +492,28 @@ func (s *WTSCalendar) publish(now time.Time) error {
 		return err
 	}
 	d := wtsCalendarDocument{SchemaVersion: 2, ContractSHA256: c.hash, GeneratedAt: now.UTC().Format(time.RFC3339Nano)}
+	previous, err := os.ReadFile(s.path())
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		var old wtsCalendarDocument
+		if err := json.Unmarshal(previous, &old); err != nil {
+			return err
+		}
+		if err := mcalRetainPast(s.root, c, b, old, out, now); err != nil {
+			return err
+		}
+		refs, err := mcalPublicationBundles(old)
+		if err != nil {
+			return err
+		}
+		for hash := range refs {
+			d.PreviousImportBundles = append(d.PreviousImportBundles, hash)
+		}
+		sort.Strings(d.PreviousImportBundles)
+	}
+
 	for _, row := range out {
 		d.Entries = append(d.Entries, row.Row)
 	}
@@ -507,24 +537,6 @@ func (s *WTSCalendar) publish(now time.Time) error {
 		if err := validateWTSDay(c, row); err != nil {
 			return err
 		}
-	}
-	previous, err := os.ReadFile(s.path())
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err == nil {
-		var old wtsCalendarDocument
-		if err := json.Unmarshal(previous, &old); err != nil {
-			return err
-		}
-		refs, err := mcalPublicationBundles(old)
-		if err != nil {
-			return err
-		}
-		for hash := range refs {
-			d.PreviousImportBundles = append(d.PreviousImportBundles, hash)
-		}
-		sort.Strings(d.PreviousImportBundles)
 	}
 	// Current rows and the prior publication's references change atomically.
 	raw, err := json.MarshalIndent(d, "", "  ")
