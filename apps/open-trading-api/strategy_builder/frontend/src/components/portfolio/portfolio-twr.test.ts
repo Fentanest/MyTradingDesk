@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { NativeCashValue } from "./NativeCashValue";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
+import { portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
 import type { PortfolioPageData, PortfolioTWRPoint } from "@/lib/api/portfolio";
 import type { PortfolioProjection } from "@/lib/api/pricing";
 import { decodePortfolioPage } from "@/lib/api/portfolio-contract";
@@ -70,12 +71,16 @@ function refresh(cached: PortfolioPageData) {
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function renderNativeCards(data: PortfolioPageData, response: PortfolioProjection | null = null) {
+  const scope = portfolioProjectionScope({
+    holding_generation: data.holding_generation ?? "", venue_axis: "UN",
+    axis_states: [{ market: "us", axis: "regular" }],
+  });
   const declarations = ["acceptedBatch", "nativeValuation", "nativeTotals", "nativeValuations"].map(name =>
     `const ${find(node => ts.isVariableDeclaration(node) && node.name.getText(source) === name).getText(source)};`).join("\n");
   const section = find(node => ts.isJsxElement(node) && node.openingElement.attributes.getText(source).includes('aria-label="통화별 전체 보유 합계"'));
   return renderToStaticMarkup(execute<React.ReactElement>(`${declarations}\nreturn ${section.getText(source)};`, {
-    data, projectionBatch: response ? { response, scope: `${data.holding_generation}:UN:regular` } : null,
-    krSession: "UN", effectiveUsSession: "regular", styles: {}, afterCostEnabled: false,
+    data, projectionBatch: response ? { response, scope } : null,
+    projectionInput: { scope }, styles: {}, afterCostEnabled: false,
     decimalMoney, decimalPercent, decimalDirection, NativeCashValue, nativeTotalCoverageLabel, formatKstTimestamp,
   }));
 }

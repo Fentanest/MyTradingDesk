@@ -636,18 +636,26 @@ def test_split_p3m1_order_account_paths_do_not_use_candle_storage() -> None:
     display = (gateway / "projection_display.go").read_text(encoding="utf-8")
     last_known = (gateway / "last_known_prices.go").read_text(encoding="utf-8")
     pricing = (gateway / "pricing.go").read_text(encoding="utf-8")
+    close_cache = (gateway / "projection_close_cache.go").read_text(encoding="utf-8")
     assert '"/api/history-cache"' in display
-    assert "projectionConfirmedClose(" in last_known
+    assert "return cachedLastKnownDailyCloseDTO(ctx," in last_known
+    assert "cache.confirmed(ctx," in last_known
+    confirmed = close_cache.split("func (cache *projectionCloseCache) confirmed(", 1)[1]
+    assert "projectionConfirmedClose(ctx," in confirmed
     search = display.split("func projectionConfirmedClose(", 1)[1].split("func projectionPreviousClose(", 1)[0]
     assert "projectionDailyHistory(ctx," in search
     previous = display.split("func projectionPreviousClose(", 1)[1]
-    assert "projectionConfirmedClose(" in previous
-    assert "lastKnownDailyCloseDTO(" in display
+    assert "deps.projectionCloses.previous(ctx," in previous
+    cached_previous = close_cache.split("func (cache *projectionCloseCache) previous(", 1)[1].split("func (cache *projectionCloseCache) confirmed(", 1)[0]
+    assert "cache.confirmed(ctx," in cached_previous
+    assert "cachedLastKnownDailyCloseDTO(ctx," in display
     assert "projectionDisplayPrice(" in pricing
-    # Cover the complete display/last-known consumers and their shared helper,
-    # rather than only the previous-close function at the end of the file.
-    for source in (display, last_known, pricing):
-        for forbidden in ("fetchDailyChartFromStore(", "fetchOverseasChart(",
+    assert "projectionPreviousClose(ctx," in pricing
+    # Cover the complete display/last-known consumers, including the close
+    # cache: cache misses must still use the core's confirmed history only.
+    for source in (display, last_known, pricing, close_cache):
+        for forbidden in ("candle_store", "historical_reader",
+                          "fetchDailyChartFromStore(", "fetchOverseasChart(",
                           "HistoricalProductMarket", "CandleBatchReader",
                           '"/api/candles/', '"/api/ls/overseas/candles',
                           '"/api/cache/candles'):
