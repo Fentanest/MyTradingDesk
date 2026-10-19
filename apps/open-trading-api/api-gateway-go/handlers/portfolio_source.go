@@ -661,7 +661,15 @@ func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context
 	if err != nil {
 		return 0, "margin_" + kisCallGate(raw, headers, err)
 	}
-	if !kisContinuationFinal(headers) {
+	// TWR-T2-BLANK: TTTC2101R has no cursor parameter (workbook 해외증거금
+	// 통화별조회 B30:B31: CANO, ACNT_PRDT_CD only), and production logged
+	// "gate=tr_cont=blank" after f6bf98e1 (2026-10-20): the header is present
+	// but blank. The official example examples_llm/overseas_stock/
+	// foreign_margin/foreign_margin.py fetches the next page only on
+	// tr_cont in ["M", "F"] and otherwise ends. So a present-but-blank
+	// tr_cont is final here only; absent and other values stay unconfirmed
+	// (unobserved), F/M stay pending, and cursor listings keep D/E only.
+	if !kisContinuationFinal(headers) && kisTRContForLog(headers) != "blank" {
 		return 0, "tr_cont=" + kisTRContForLog(headers)
 	}
 	var doc map[string]any

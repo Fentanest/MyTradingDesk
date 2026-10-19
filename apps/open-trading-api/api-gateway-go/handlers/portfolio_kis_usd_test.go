@@ -88,7 +88,9 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 			_, _ = w.Write([]byte(current.present))
 		case "/uapi/overseas-stock/v1/trading/foreign-margin TTTC2101R":
 			marginCalls.Add(1)
-			if current.marginTRCont != "" {
+			if current.marginTRCont == "<blank>" {
+				w.Header()["Tr_cont"] = []string{""} // present but blank, as observed live
+			} else if current.marginTRCont != "" {
 				w.Header().Set("tr_cont", current.marginTRCont)
 			}
 			if current.marginStatus != 0 {
@@ -144,6 +146,8 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 	})
 	add("margin pending continuation stays partial", func(c *kisUSDCase) { c.marginTRCont = "M"; *c = cashPartial(*c, `tr_cont="M"`) })
 	add("margin unobserved continuation stays partial", func(c *kisUSDCase) { c.marginTRCont = ""; *c = cashPartial(*c, "tr_cont=absent") })
+	add("margin blank tr_cont confirms cash", func(c *kisUSDCase) { c.marginTRCont = "<blank>" })
+	add("margin unknown tr_cont stays partial", func(c *kisUSDCase) { c.marginTRCont = "X"; *c = cashPartial(*c, `tr_cont="X"`) })
 	add("margin HTTP error stays partial", func(c *kisUSDCase) {
 		c.margin, c.marginStatus = `{"rt_cd":"1","msg_cd":"EGW00500"}`, http.StatusInternalServerError
 		*c = cashPartial(*c, "margin_call_http:500")
