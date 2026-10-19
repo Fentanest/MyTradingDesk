@@ -22,7 +22,7 @@ import { assertMatchingSourceTrees, assertSourceSelection } from "../support/n13
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
 const artifacts = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
-const repoRoot = "/home/better0101/projects/mytradingdesk";
+const repoRoot = path.resolve(__dirname, "../../..");
 const tsxLoader = path.join(
   repoRoot,
   "apps/open-trading-api/strategy_builder/frontend/node_modules/tsx/dist/loader.mjs",
