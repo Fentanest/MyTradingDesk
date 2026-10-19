@@ -418,7 +418,10 @@ export type DeskLiveBookFrame = {
   bids: DeskLevel[];
   totalAsk: number;
   totalBid: number;
-  ts: number;
+  /** 원천 recv_ts — 표시·진단용. 누락 시 브라우저 시각으로 채우지 않는다. */
+  ts?: number;
+  /** SSE 이벤트 수신 시점의 performance.now() (200ms flush 이전). */
+  receivedAt: number;
 };
 
 /* ── 차트 틱 버스 ──────────────────────────────────────────────────────── */
@@ -482,7 +485,7 @@ export type DeskLiveQuoteSnapshot = {
   durableAt: number | null;
 };
 
-/** 스트림이 채우는 호가 — REST 스냅샷과 원천 수신 시각으로 최신 값을 고른다. */
+/** 스트림이 채우는 호가 — REST와 브라우저 수신 시각으로만 최신 값을 고른다. */
 export type DeskLiveBookSnapshot = {
   code: string;
   asks: DeskLevel[];
@@ -494,7 +497,8 @@ export type DeskLiveBookSnapshot = {
   /** 한쪽 호가가 아직 없으면 null. 0(locked)과 음수(crossed)는 실측 상태다. */
   spread: number | null;
   syncedAt: string;
-  ts: number;
+  ts?: number;
+  receivedAt: number;
 };
 
 /**

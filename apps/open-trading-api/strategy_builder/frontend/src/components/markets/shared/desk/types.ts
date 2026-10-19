@@ -65,8 +65,10 @@ export type DeskOrderbookMeta = {
    */
   disconnectNote?: string | null;
   syncedAt: string;
-  /** 원천 호가의 수신 epoch(ms). REST 조회 완료 시각과 구분한다. */
+  /** 원천 호가의 수신 epoch(ms). 표시·진단 전용이며 최신 선택에 쓰지 않는다. */
   ts?: number;
+  /** 브라우저가 호가 응답을 받은 performance.now(). SSE 수신 시각과만 비교한다. */
+  receivedAt?: number;
   error?: string | null;
   /** 선택 세션이 주문 접수 전용/제한 상태인지(다른 실행 창과 겹칠 수 있음) */
   orderEntryOnly: boolean;

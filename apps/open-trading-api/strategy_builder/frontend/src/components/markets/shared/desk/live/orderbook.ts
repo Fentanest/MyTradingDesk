@@ -19,9 +19,10 @@ export function mergeDeskOrderbook(
   },
 ): { asks?: DeskLevel[]; bids?: DeskLevel[]; meta?: DeskOrderbookMeta } {
   const meta = polled.orderbookMeta;
-  // 두 경로 모두 피드의 recv_ts를 사용한다. 같은 프레임이면 스트림을 유지한다.
+  // 원천 recv_ts/hotime은 시계가 다르거나 누락될 수 있다. 브라우저 수신 순서만
+  // 비교하며, 마지막 SSE 이후에 받은 REST가 없으면 마지막 스트림을 유지한다.
   const useStream = stream &&
-    ((!polled.asks && !polled.bids) || stream.ts >= (meta?.ts ?? 0));
+    ((!polled.asks && !polled.bids) || stream.receivedAt >= (meta?.receivedAt ?? -Infinity));
   if (useStream) {
     return {
       asks: stream.asks,
@@ -38,6 +39,7 @@ export function mergeDeskOrderbook(
         axisNote: null,
         syncedAt: stream.syncedAt,
         ts: stream.ts,
+        receivedAt: stream.receivedAt,
         error: null,
         orderEntryOnly: meta?.orderEntryOnly ?? false,
       },

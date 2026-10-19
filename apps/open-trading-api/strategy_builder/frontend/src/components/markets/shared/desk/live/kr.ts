@@ -1038,14 +1038,16 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // J/NX 탭도 통합 책을 그대로 봤다(규칙 12 위반).
   const session = ctx.session as SessionQuoteMarket;
   try {
-    const [obResponse, pxResponse] = await Promise.all([
+    const [bookResponse, pxResponse] = await Promise.all([
       withDeskRequestTimeout(ctx.signal, (signal) =>
         getLsRealtimeOrderbook([code], session, { signal }),
-      ),
+      ).then((response) => ({ response, receivedAt: performance.now() })),
       withDeskRequestTimeout(ctx.signal, (signal) =>
         getLsRealtimePrices([code], session, { signal }),
       ),
     ]);
+    // 보조 시세 응답이 늦어도 호가 응답 자체를 받은 시각을 보존한다.
+    const { response: obResponse, receivedAt } = bookResponse;
     const ob = (obResponse?.orderbooks ?? []).find(
       (item) => normalizeDomesticStockCode(item.stock_code) === code && item.present,
     );
@@ -1078,6 +1080,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
             connected: false,
             syncedAt: nowTimeLabel(),
             ts: ob.recv_ts,
+            receivedAt,
             error: null,
             orderEntryOnly,
             // 이 사다리는 요청 축(`market=`)의 잔량이다 — 게이트웨이가 UH1 의
@@ -1860,7 +1863,7 @@ function fetchSparkSeed(ctx: DeskLiveStreamContext) {
  * 화면 메타는 이 호가 연결의 요청 세션을 사용한다. 시세의 feed_mode와 달리
  * 호가는 이미 선택 축으로 필터링되며, REST도 같은 market= 계약을 따른다.
  * 세션 전환 시 useDeskLiveData가 직전 사다리와 메타를 비운다.
- * recv_ts는 REST와 SSE 모두 원천 수신 시각이므로 사다리 최신 선택에 사용한다.
+ * recv_ts/hotime은 표시·진단용이다. 사다리는 브라우저 수신 시각으로만 비교한다.
  */
 function openKrOrderbookStream(
   ctx: DeskLiveContext,
@@ -1898,6 +1901,7 @@ function openKrOrderbookStream(
       axis: (data) => { onAlive?.(); auction.axis(data); },
       auction: (data) => { onAlive?.(); auction.auction(data); },
       orderbook: (data) => {
+        const receivedAt = performance.now();
         onAlive?.();
         try {
           const raw = JSON.parse(data) as KrBookFrame;
@@ -1911,7 +1915,8 @@ function openKrOrderbookStream(
             bids,
             totalAsk: raw.total_ask_volume ?? 0,
             totalBid: raw.total_bid_volume ?? 0,
-            ts: Number.isFinite(raw.recv_ts) ? Number(raw.recv_ts) : Date.now(),
+            ts: Number.isFinite(raw.recv_ts) ? Number(raw.recv_ts) : undefined,
+            receivedAt,
           });
         } catch {
           // 손상 프레임은 버린다.

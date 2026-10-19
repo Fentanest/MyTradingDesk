@@ -108,7 +108,7 @@ const MISSING_DOMAIN_NOTE = "이 시장에는 해당 도메인의 실데이터 �
 const MOBILE_MINUTE_CANDLE_LIMIT = 3_000;
 
 /**
- * 스트림 "살아 있음" 판정 창(ms). 이보다 최근에 프레임을 **적용**했으면 폴을 쉰다.
+ * 스트림 "살아 있음" 판정 창(ms). 이보다 최근에 프레임을 받았으면 폴을 쉰다.
  *  - 시세: 본장 실측 프레임 간격이 종목당 수십 ms 라 3초면 넉넉하다.
  *  - 호가: 기존 데스크 ORDERBOOK_STREAM_FRESHNESS_MS 와 같은 2초.
  */
@@ -558,9 +558,10 @@ export function useDeskLiveData({
     [code],
   );
 
-  // 스트림 신선도 스탬프 — **프레임을 적용한 시각만** 찍는다(onopen 아님).
+  // 스트림 신선도 스탬프 — 실제 데이터 프레임의 수신/적용 시각만 찍는다(onopen 아님).
   // 폴링 stale-gate 의 유일한 근거이고, 리렌더를 유발하면 안 되므로 ref 다.
-  //  - quoteAt/bookAt : 스트림 프레임 적용 시각
+  //  - quoteAt       : 시세 스트림 프레임 적용 시각(Date.now)
+  //  - bookAt        : 호가 SSE 수신 시각(performance.now, 배치 flush 이전)
   //  - bookPipeAt     : 호가 스트림에서 **어떤 프레임이든** 도착한 시각
   //    (하트비트 포함). 호가가 안 움직이는 구간에도 갱신되므로 "연결됐나"의
   //    근거다. bookAt 과 섞으면 조용한 시장이 끊김으로 보인다.
@@ -569,10 +570,14 @@ export function useDeskLiveData({
   //    있는 동안 바닥 주기가 영원히 갱신돼 폴이 다시는 돌지 않는다.
   const freshRef = useRef({
     quoteAt: 0,
-    bookAt: 0,
+    bookAt: null as number | null,
     bookPipeAt: 0,
     quotePollAt: 0,
   });
+  const orderbookPollRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    freshRef.current.bookAt = null;
+  }, [makeCtx, session]);
   const statusThrottleRef = useRef({ quoteAt: 0, bookAt: 0, tapeAt: 0 });
 
   /**
@@ -869,6 +874,9 @@ export function useDeskLiveData({
           }
         }
       };
+      // 공백 타이머도 같은 러너를 사용하므로 진행 중인 폴은 중복되지 않는다.
+      const pollOrderbook = () => { void run(true); };
+      if (domain === "orderbook") orderbookPollRef.current = pollOrderbook;
       void run();
       const intervalMs = adapter.intervals[domain];
       const intervalId =
@@ -893,6 +901,9 @@ export function useDeskLiveData({
       document.addEventListener("visibilitychange", onVisibility);
       return () => {
         cancelled = true;
+        if (domain === "orderbook" && orderbookPollRef.current === pollOrderbook) {
+          orderbookPollRef.current = null;
+        }
         if (intervalId != null) window.clearInterval(intervalId);
         if (renewId != null) window.clearInterval(renewId);
         if (midnightTimer != null) window.clearTimeout(midnightTimer);
@@ -954,7 +965,8 @@ export function useDeskLiveData({
     const id = window.setInterval(() => {
       const now = Date.now();
       const quote = now - freshRef.current.quoteAt < QUOTE_STREAM_FRESHNESS_MS;
-      const book = now - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
+      const book = freshRef.current.bookAt != null &&
+        performance.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
       const bookPipe =
         now - freshRef.current.bookPipeAt < ORDERBOOK_PIPE_FRESHNESS_MS;
       setStreamAlive((prev) =>
@@ -1086,8 +1098,9 @@ export function useDeskLiveData({
       // LS 스트림이 사다리·강도를 모두 싣는 동안 REST 스냅샷은 완전히 쉰다.
       // 종전 10초 바닥 폴은 LS REST 응답을 먼저 반환해, 주석에 적었던 KIS 전용
       // 예상체결가/량도 실제로는 채우지 못하면서 `/orderbook`과 보조 `/prices`만
-      // 늘렸다. 스트림이 2초 이상 굶으면 다음 3초 tick에서 즉시 폴백한다.
-      return Date.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
+      // 늘렸다. 2초 공백 타이머가 즉시 1회 당기며 이후에는 기존 주기로 폴링한다.
+      return freshRef.current.bookAt != null &&
+        performance.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
     });
   }, [ready, session, adapter, runDomain]);
 
@@ -1382,11 +1395,17 @@ export function useDeskLiveData({
   // 취한다 — 가격 권위는 위 시세 스트림 하나로 고정한다(kr.ts 주석 참고).
   useEffect(() => {
     if (!streamReady || !adapter.openOrderbookStream) return;
-    return adapter.openOrderbookStream(
+    let gapTimer: number | null = null;
+    const close = adapter.openOrderbookStream(
       makeCtx(),
       (book, tradeStrength, syncedAt) => {
         const now = Date.now();
-        freshRef.current.bookAt = now;
+        freshRef.current.bookAt = book.receivedAt;
+        if (gapTimer != null) window.clearTimeout(gapTimer);
+        gapTimer = window.setTimeout(() => {
+          gapTimer = null;
+          orderbookPollRef.current?.();
+        }, Math.max(0, book.receivedAt + ORDERBOOK_STREAM_FRESHNESS_MS - performance.now()));
         // 호가 프레임도 당연히 파이프 생존이다 — 하트비트만 찍으면 프레임이
         // 쏟아지는 본장에서 최대 5초의 공백이 생긴다.
         freshRef.current.bookPipeAt = now;
@@ -1403,6 +1422,7 @@ export function useDeskLiveData({
             spread: ladderSpread(book.asks, book.bids),
             syncedAt,
             ts: book.ts,
+            receivedAt: book.receivedAt,
           },
           bookFrameAt: now,
         }));
@@ -1427,6 +1447,10 @@ export function useDeskLiveData({
       },
       (auction) => { auctionRevision.current += 1; setOverlay((prev) => ({ ...prev, auction })); },
     );
+    return () => {
+      close();
+      if (gapTimer != null) window.clearTimeout(gapTimer);
+    };
   }, [streamReady, session, adapter, makeCtx]);
 
   // 체결 테이프 전용 스트림 — `openQuoteStream` 이 없는 시장(us)만 사용한다.
