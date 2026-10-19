@@ -94,7 +94,7 @@ test("PORTFOLIO-TABLE SSR keeps broker rows, snapshot NAV and projected native v
   assert.deepEqual(rows[1].slice(2, 8), ["234,567 KRW", "987,654.32 KRW", "0 KRW", "1,234.56 USD", "987,654.32 USD", "0 USD"]);
   assert.deepEqual(rows[2].slice(2, 8), ["234,567 KRW", "345,678 KRW", "0 KRW", "1,234.56 USD", "2,345.67 USD", "0 USD"]);
   assert.deepEqual(rows.slice(1).map(row => row[7]), ["0 USD", "0 USD", "0 USD", "미조회"]);
-  assert.match(rows[1][8], /1종목 · 조회 완료/);
+  assert.match(rows[1][8], /1종목 · 재평가 확인/);
   assert.match(rows[4][8], /1종목 · 일부 미반영/);
   assert.match(html, /title="D\+2 예수금"/);
   assert.match(html, /title="USD 현금 미조회[^"]*조회 실패"/);

@@ -33,7 +33,7 @@ import {
   type PortfolioProjection,
 } from "@/lib/api/pricing";
 import { loadAfterCostPreference, saveAfterCostPreference } from "@/lib/portfolio-preferences";
-import { decimalDirection, decimalMoney, decimalPercent, decimalText, stableAccountLabels, portfolioStateLabel, performanceRecordLabel, publicPerformanceLabel } from "./native-display";
+import { decimalDirection, decimalMoney, decimalPercent, decimalText, stableAccountLabels, portfolioStateLabel, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
 import { NativeCashValue } from "./NativeCashValue";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
 import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contract";
@@ -324,7 +324,14 @@ export function PortfolioPanel() {
       return {holding,native,price:p ? (p.native?.evaluation_amount.status==="available"?p.projection_price:null) : holding.current_price!=null&&Number.isFinite(holding.current_price)&&holding.current_price>0?String(holding.current_price):null,projectedReturnPct:p?.status==="available"?p.projected_after_cost_return_pct:null,reason,assumption,live:Boolean(p?.native?.evaluation_amount.status==="available"),quoteChange:quote?.change??null,dayChangeDirection:p?.day_change_direction??"unknown",estimateLabel:projectionEstimateLabel(p,holding.market==="kr"?"kr":"us")};
     });
   },[data,acceptedBatch,krQuotes.byCode,usQuotes.byCode]);
-  const nativeTotals=acceptedBatch?.native_currency_totals??data?.native_currency_totals??unavailableTotals();
+  const nativeValuation = acceptedBatch?.native_currency_totals
+    ? { totals: acceptedBatch.native_currency_totals, accounts: acceptedBatch.account_valuations ?? [] }
+    : { totals: data?.native_currency_totals ?? unavailableTotals(), accounts: data?.valuations ?? [] };
+  const nativeTotals = nativeValuation.totals;
+  const nativeValuations = nativeValuation.accounts.map(account => ({
+    ...account,
+    broker_label: data?.valuations.find(value => value.account_ref === account.account_ref)?.broker_label || account.broker.toUpperCase(),
+  }));
   const accountOptions=useMemo(()=>{
     const accounts=[...(data?.valuations??[])];
     for(const a of data?.twr??[]){if(!accounts.some(v=>v.account_ref===a.account_ref))accounts.push({...a,broker_label:a.broker.toUpperCase(),nav_krw:null,status:"history_only",holding_count:0,return_adjustment:"unavailable"});}
@@ -356,7 +363,7 @@ export function PortfolioPanel() {
               </p>
             </div>
           </div>
-          <p className="ds-caption" data-testid="portfolio-automatic-capture">조회 완료 {data?.valuations.filter(account => account.status === "complete").length ?? 0}계좌 · 미조회 {data?.valuations.filter(account => account.status !== "complete").length ?? 0}개 · 조회 실패 {data?.broker_errors.length ?? 0}개 · 수익률 기록 {data?.performance_state?.complete_accounts ?? 0}/{data?.performance_state?.expected_accounts ?? 0}계좌 · {performanceRecordLabel(data?.performance_state?.reason, data?.performance_state?.logical_date)}</p>
+          <p className="ds-caption" data-testid="portfolio-automatic-capture">조회 완료 {data?.valuations.filter(account => account.status === "complete").length ?? 0}계좌 · 미조회 {data?.valuations.filter(account => account.status !== "complete").length ?? 0}개 · 조회 실패 {data?.broker_errors.length ?? 0}개 · {performanceSummaryLabel(data)}</p>
           {error ? <p role="alert" className="ds-negative" style={{ marginBottom: 0 }}>{error}</p> : null}
         </section>
 
@@ -415,7 +422,7 @@ export function PortfolioPanel() {
             <div><dt>평가손익</dt><dd className={decimalDirection(total.gross_profit_loss.amount)}>{decimalMoney(total.gross_profit_loss.amount,total.currency)}</dd></div>
             <div><dt>현금</dt><NativeCashValue cash={total.cash_amount} currency={total.currency} /></div>
             <div><dt>{afterCostEnabled?"가정 청산 후 수익률":"가중 가격수익률"}</dt><dd className={decimalDirection(afterCostEnabled?total.projected_after_cost_return_pct.value_pct:total.gross_return_pct.value_pct)}>{decimalPercent(afterCostEnabled?total.projected_after_cost_return_pct.value_pct:total.gross_return_pct.value_pct)}</dd></div>
-          </dl><p className="ds-caption">보유 {portfolioStateLabel(total.purchase_amount.status)} · {total.evaluation_amount.as_of ? formatKstTimestamp(total.evaluation_amount.as_of, { date: true }) : "기준시각 미확인"}</p>
+          </dl><p className="ds-caption">{nativeTotalCoverageLabel(total, nativeValuations)} · {total.evaluation_amount.as_of ? formatKstTimestamp(total.evaluation_amount.as_of, { date: true }) : "기준시각 미확인"}</p>
         </article>)}</section>
 
           <div className={styles.tableWrap}>
