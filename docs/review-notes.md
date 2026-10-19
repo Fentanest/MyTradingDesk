@@ -1,3 +1,9 @@
+## 2026-10-20 Codx — REL3-INTEG-FIX 국소 시정(정식 검수 아님)
+
+- 직접 호출 규칙은 API 경계다. 호스트 정규식·서비스 허용 목록은 유지하고 `cost-pricing-defaults.json`의 `source_url` 문자열 값만 근거 출처 표기로 치환해 검사한다. 실행 JS에 같은 4개 웹 도메인을 넣은 변이 1회는 모두 위반으로 검출됐다(exit 1, 실제 pytest 요약 1 failed).
+- TOSS-DESK-1의 고정 안내는 TOSSWEB 도입 전 기대다. 승인된 웹 보강은 공식 총평가를 유지하고 채권과 이번 달 실현손익을 별도 출처·미조회 상태로 표시하므로 제품 회귀로 판정하지 않았다. 시험에서 토스 별칭·국장 보강과 타사 안내 부재를 확인하고, 종전의 일괄 미포함 문구는 기대에서 제거했다.
+- npm test의 기존 glob 방식에 portfolio·desk/mobile TSX를 등록했다. 지정 계약 2건·프런트 960건·tsc 통과. 실패 전용 pytest 출력의 agent_ops 선택 건수는 null이므로 변이는 원본의 `1 failed` 및 네 위치로 확인했다. 전체 full·정식 검수·감사·push·배포로 확대하지 않는다. 상세 입력 해시·원문·로그·배정 기록은 `.sol-logs/REL3-INTEG-FIX/report.md`.
+
 ## 2026-10-20 Codx — TOSSWEB-F1 수리 근거(정식 검수 아님)
 
 - B1은 공개 DTO 전용 투영과 `RequireOperator` 상세 경로로 닫는다. 인증 실패/해제 시 상세를 지우고 공개 요약을 유지한다. 건별 데이터·정확한 만료시각은 공개 응답에 넣지 않는다.
