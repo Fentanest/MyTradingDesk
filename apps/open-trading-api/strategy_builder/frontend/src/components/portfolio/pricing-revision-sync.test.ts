@@ -190,11 +190,13 @@ test("연속 저장 2회는 최대 2회 요청하고 늦은 첫 batch 응답을 
   serverRevision = "batch-save-2";
   publishPricingRevision("account-save-2", fake.target);
   await flush();
-  assert.equal(calls, 3);
-
-  pending.get("batch-save-2")?.({ value: "batch-save-2", identity: "server-2", nextRevaluationAt: null });
-  await flush();
+  assert.equal(calls, 2); // initial + one running save; the latest save waits.
+  assert.deepEqual(accepted, ["batch-initial"]);
   pending.get("batch-save-1")?.({ value: "batch-save-1", identity: "server-1", nextRevaluationAt: null });
+  await flush();
+  await flush();
+  assert.equal(calls, 3);
+  pending.get("batch-save-2")?.({ value: "batch-save-2", identity: "server-2", nextRevaluationAt: null });
   await flush();
   assert.deepEqual(accepted, ["batch-initial", "batch-save-2"]);
   unsubscribe();

@@ -4,6 +4,7 @@ package handlers
 // Redis response remains untouched when the option is absent or false.
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -214,6 +215,10 @@ func lastKnownDailyClosePolicy(d *Deps, market, axis string, now time.Time) (eli
 }
 
 func lastKnownDailyCloseDTO(d *Deps, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
+	return lastKnownDailyCloseDTOContext(context.Background(), d, market, axis, code, exchange, requireDate, now)
+}
+
+func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
 	cacheAxis := axis
 	end := now.In(kstZone).Format("2006-01-02")
 	if market == "kr" {
@@ -231,7 +236,7 @@ func lastKnownDailyCloseDTO(d *Deps, market, axis, code, exchange, requireDate s
 	} else {
 		return lastKnownPriceDTO{}, false, "history_cache_unavailable"
 	}
-	date, price, bars, reason := projectionConfirmedClose(d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now)
+	date, price, bars, reason := projectionConfirmedClose(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
 	}

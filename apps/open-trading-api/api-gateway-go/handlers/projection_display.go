@@ -390,7 +390,7 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 		market := strings.ToLower(holding.Market)
 		eligible, requireDate, policyKnown := lastKnownDailyClosePolicy(deps, market, lastKnownAxis, at)
 		if policyKnown && eligible {
-			dto, ok, reason := lastKnownDailyCloseDTO(deps, market, lastKnownAxis, holding.Symbol, holding.Exchange, requireDate, at)
+			dto, ok, reason := lastKnownDailyCloseDTOContext(ctx, deps, market, lastKnownAxis, holding.Symbol, holding.Exchange, requireDate, at)
 			dailyCloseReason = reason
 			if ok {
 				if price, valid := projectionDTOPrice(dto, holding.Market, axis.Axis); valid {
@@ -488,12 +488,12 @@ func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomo
 // provider failure, or the call/time budget. Windows retain the same end date
 // so the core's two overlap bars do not cause repeated expanding tail queries.
 // Return the successful response's bars so display changes need no second query.
-func projectionConfirmedClose(deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time) (string, float64, []chartCacheBar, string) {
+func projectionConfirmedClose(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time) (string, float64, []chartCacheBar, string) {
 	endDate, err := time.Parse("2006-01-02", end)
 	if err != nil {
 		return "", 0, nil, "history_date_invalid"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
 	const pageDays, maxPages = 90, 24
 	used, previousDays := 0, 0
@@ -540,11 +540,11 @@ func projectionConfirmedClose(deps *Deps, holding portfoliomodel.Holding, axis, 
 
 // Previous-close history keeps the existing adjusted daily basis. Snapshot
 // change fields do not carry dated finality/adjustment proof and are not used.
-func projectionPreviousClose(deps *Deps, holding portfoliomodel.Holding, axis string, price validatedProjectionPrice, at time.Time) (*string, string, string) {
+func projectionPreviousClose(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis string, price validatedProjectionPrice, at time.Time) (*string, string, string) {
 	if _, err := time.Parse("2006-01-02", price.PriceDate); err != nil || deps == nil || deps.RustEngine == "" || price.Axis != axis {
 		return nil, "unknown", "history_cache_unavailable"
 	}
-	_, bestClose, _, reason := projectionConfirmedClose(deps, holding, axis, price.PriceDate, "", true, at)
+	bestClose, reason := deps.projectionCloses.previous(ctx, deps, holding, axis, price.PriceDate, at)
 	if reason != "" {
 		return nil, "unknown", reason
 	}

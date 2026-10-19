@@ -360,31 +360,33 @@ func TestN14IPreviousCloseCacheIdentityAndFinality(t *testing.T) {
 	}))
 	defer server.Close()
 	deps := &Deps{RustEngine: server.URL}
-	previous, direction, _ := projectionPreviousClose(deps, holding, price.Axis, price, at)
+	previous, direction, _ := projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
 	if previous == nil || *previous != "34" || direction != "down" {
 		t.Fatalf("previous=%v direction=%s", previous, direction)
 	}
+	deps.projectionCloses = projectionCloseCache{} // Fresh cache to test changed provider evidence.
 	verified = false
-	previous, direction, _ = projectionPreviousClose(deps, holding, price.Axis, price, at)
+	previous, direction, _ = projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
 	if previous != nil || direction != "unknown" {
 		t.Fatal(previous, direction)
 	}
 	verified = true
 	holding = portfoliomodel.Holding{Market: "kr", Symbol: "005930"}
 	price.Axis = "NX"
-	previous, direction, _ = projectionPreviousClose(deps, holding, price.Axis, price, at)
+	previous, direction, _ = projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
 	if previous == nil || *previous != "34" || direction != "down" {
 		t.Fatal(previous, direction)
 	}
+	deps.projectionCloses = projectionCloseCache{} // Fresh cache to test changed provider evidence.
 	wrongAdjustment = true
-	previous, direction, _ = projectionPreviousClose(deps, holding, price.Axis, price, at)
+	previous, direction, _ = projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
 	if previous != nil || direction != "unknown" {
 		t.Fatal(previous, direction)
 	}
 	holding = portfoliomodel.Holding{Market: "us", Symbol: "AAPL"}
 	price.Axis = "regular"
 	before := calls
-	previous, direction, _ = projectionPreviousClose(deps, holding, price.Axis, price, at)
+	previous, direction, _ = projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
 	if previous != nil || direction != "unknown" || calls != before {
 		t.Fatal(previous, direction, calls)
 	}
@@ -615,15 +617,16 @@ func TestSplitP3M1F2PreviousCloseAfterLongHalt(t *testing.T) {
 	deps := &Deps{RustEngine: server.URL}
 	price := validatedProjectionPrice{Price: "33", PriceDate: "2026-09-21", Axis: "J"}
 	holding := portfoliomodel.Holding{Market: "kr", Symbol: "005930"}
-	previous, direction, reason := projectionPreviousClose(deps, holding, "J", price, at)
+	previous, direction, reason := projectionPreviousClose(context.Background(), deps, holding, "J", price, at)
 	if previous == nil || *previous != "34" || direction != "down" || reason != "" || calls != 3 {
 		t.Fatalf("confirmed prior close 2026-06-01 must survive a long halt; previous=%v direction=%s reason=%s calls=%d", previous, direction, reason, calls)
 	}
 	t.Logf("long halt: prior=34 direction=down cache requests=%d cold KIS pages=%d", calls, pages)
 	// An even longer unresolved halt must stop on the call budget and explain
 	// the missing close, rather than silently imposing another date cutoff.
+	deps.projectionCloses = projectionCloseCache{} // Fresh cache to test changed provider evidence.
 	available, lastFrom, calls, pages = false, "", 0, 0
-	previous, direction, reason = projectionPreviousClose(deps, holding, "J", price, at)
+	previous, direction, reason = projectionPreviousClose(context.Background(), deps, holding, "J", price, at)
 	if previous != nil || direction != "unknown" || reason != "history_search_call_budget_exhausted" || pages > 24 {
 		t.Fatalf("unresolved halt previous=%v direction=%s reason=%s requests=%d pages=%d", previous, direction, reason, calls, pages)
 	}
