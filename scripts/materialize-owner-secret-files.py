@@ -5,14 +5,27 @@ The script never prints values. Writes use an owner-only temporary file plus
 fsync/atomic replace, and symlink targets are rejected. Copying the whole .env
 was rejected because each consumer would retain unrelated credentials. BL-4 adds
 context-service's six static consumers; observed-only pruning was rejected.
+WTS-KEY-FILES: the LS coordinator and core-engine read their broker key pair
+from owner files too, and deploy-compose.sh runs this script before compose up.
+A changed .env value replaces the file (an empty value keeps it), and
+--fingerprints prints one value-free fingerprint per service directory (file
+names, mtime_ns, sizes). Compose puts it in a service label, so a plain
+`compose up` recreates that service in dependency/health order, including on a
+retry after a failed deploy. Remembering "changed services" for
+--force-recreate was rejected: a failed recreate left the old key running and
+the retry saw nothing changed. ls-market-feed keeps its env alias: it runs as
+UID 65532, which cannot read these 0600 host files.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import os
+import re
 import stat
+import sys
 from pathlib import Path
 
 
@@ -78,6 +91,14 @@ SERVICE_MAPPINGS = {
         "TOSSINVEST_PROD_APP_KEY": "tossinvest-prod-app-key",
         "TOSSINVEST_PROD_SECRET_KEY": "tossinvest-prod-secret-key",
     },
+    "ls-coordinator": {
+        "LS_PROD_APP": "ls-prod-app",
+        "LS_PROD_SEC": "ls-prod-sec",
+    },
+    "core-engine": {
+        "KIS_PROD_APP": "kis-prod-app",
+        "KIS_PROD_SEC": "kis-prod-sec",
+    },
 }
 
 SERVICE_DIRECTORIES = {
@@ -85,11 +106,34 @@ SERVICE_DIRECTORIES = {
     "tradingagents-web": Path("tradingagents-web"),
     "tradingagents-cli": Path("tradingagents-cli"),
     "api-gateway": Path("api-gateway"),
+    "ls-coordinator": Path("ls-coordinator/credentials"),
+    "core-engine": Path("core-engine"),
 }
 
 
-def parse_env(path: Path) -> dict[str, str]:
+def closing_quote(value: str, quote: str) -> int:
+    """Index of the quote closing value[0]; a backslash escapes inside double quotes."""
+    index = 1
+    while index < len(value):
+        if quote == '"' and value[index] == "\\":
+            index += 2
+            continue
+        if value[index] == quote:
+            return index
+        index += 1
+    return -1
+
+
+def parse_env(path: Path) -> tuple[dict[str, str], set[str]]:
+    """Read .env like Compose for the cases keys use; never expand ${VAR}.
+
+    Unquoted values drop an inline comment that starts at whitespace + '#'.
+    Keys whose unquoted or double-quoted value contains '$' are returned in the
+    second set: Compose would interpolate them, so the caller refuses to write
+    them instead of storing a different key. Single quotes stay literal.
+    """
     values: dict[str, str] = {}
+    interpolated: set[str] = set()
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -97,13 +141,25 @@ def parse_env(path: Path) -> dict[str, str]:
         key, raw_value = line.split("=", 1)
         key = key.strip()
         value = raw_value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            try:
-                value = ast.literal_eval(value)
-            except (SyntaxError, ValueError):
-                raise SystemExit(f"invalid quoted value for {key}") from None
+        quote = value[:1] if value[:1] in "\"'" else ""
+        if quote:
+            end = closing_quote(value, quote)
+            trailing = value[end + 1 :].strip() if end != -1 else ""
+            if end == -1 or (trailing and not trailing.startswith("#")):
+                raise SystemExit(f"invalid quoted value for {key}")
+            if quote == "'":
+                value = value[1:end]  # single quotes are literal in Compose env files
+            else:
+                try:
+                    value = ast.literal_eval(value[: end + 1])
+                except (SyntaxError, ValueError):
+                    raise SystemExit(f"invalid quoted value for {key}") from None
+        else:
+            value = re.split(r"\s#", raw_value, maxsplit=1)[0].strip()
+        if quote != "'" and "$" in value:
+            interpolated.add(key)
         values[key] = value
-    return values
+    return values, interpolated
 
 
 def atomic_write_secret(path: Path, value: str) -> bool:
@@ -116,26 +172,74 @@ def atomic_write_secret(path: Path, value: str) -> bool:
             raise SystemExit(f"refusing non-regular credential target: {path}")
         if stat.S_IMODE(existing.st_mode) != 0o600:
             raise SystemExit(f"existing credential file mode must be 0600: {path}")
-        return False
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            current = b""
+            while chunk := os.read(fd, 65_536):
+                current += chunk
+        finally:
+            os.close(fd)
+        if current == value.encode("utf-8"):
+            return False
     temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(temporary, flags, 0o600)
     try:
-        os.write(fd, value.encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temporary, path)
+        try:
+            pending = memoryview(value.encode("utf-8"))
+            while pending:
+                written = os.write(fd, pending)
+                if written <= 0:
+                    raise OSError(f"short write to credential temp file: {path.name}")
+                pending = pending[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, path)
+    except BaseException:
+        # A leftover temp name would make allowlist-only consumers refuse to start.
+        temporary.unlink(missing_ok=True)
+        raise
     path.chmod(0o600)
     return True
+
+
+def secret_fingerprint(directory: Path) -> str:
+    """Hash entry names, mtime_ns and sizes only; values are never read."""
+    digest = hashlib.sha256()
+    if directory.is_dir():
+        for entry in sorted(directory.iterdir()):
+            info = entry.lstat()
+            digest.update(f"{entry.name}\0{info.st_mtime_ns}\0{info.st_size}\n".encode())
+    return digest.hexdigest()
+
+
+def fingerprint_variable(service: str) -> str:
+    return service.upper().replace("-", "_") + "_OWNER_SECRET_FINGERPRINT"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
     parser.add_argument("--secrets-root", type=Path, default=Path("data/secrets"))
+    parser.add_argument(
+        "--fingerprints",
+        action="store_true",
+        help="print NAME=fingerprint lines on stdout and the summary on stderr",
+    )
     args = parser.parse_args()
-    values = parse_env(args.env_file)
+    values, interpolated = parse_env(args.env_file)
+    refused = sorted(
+        name
+        for mapping in SERVICE_MAPPINGS.values()
+        for name in mapping
+        if name in interpolated and values.get(name)
+    )
+    if refused:
+        raise SystemExit(
+            "credential values with $ interpolation are not supported "
+            f"(single-quote the literal value): {', '.join(dict.fromkeys(refused))}"
+        )
     counts: dict[str, int] = {}
     for service, mapping in SERVICE_MAPPINGS.items():
         root = args.secrets_root / SERVICE_DIRECTORIES[service]
@@ -151,7 +255,14 @@ def main() -> int:
     summary = ", ".join(
         f"{service}={count}" for service, count in sorted(counts.items())
     )
-    print(f"materialized credential files (values suppressed): {summary}")
+    message = f"materialized credential files (values suppressed): {summary}"
+    if args.fingerprints:
+        print(message, file=sys.stderr)
+        for service in sorted(SERVICE_MAPPINGS):
+            root = args.secrets_root / SERVICE_DIRECTORIES[service]
+            print(f"{fingerprint_variable(service)}={secret_fingerprint(root)}")
+    else:
+        print(message)
     return 0
 
 

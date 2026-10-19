@@ -5,11 +5,77 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
+
+// loadProdCredential reads the PROD pair from owner files ls-prod-app/ls-prod-sec
+// in dir (Compose mounts data/secrets/ls-coordinator/credentials there). A
+// missing file falls back to the env value, so an absent key stays
+// "not configured" exactly as an empty env did. Symlinks, non-regular files,
+// modes other than 0600/0640 and empty files fail closed like the gateway's
+// owner-file loader.
+func loadProdCredential(dir, envApp, envSec string) (app, sec string, err error) {
+	app, sec = strings.TrimSpace(envApp), strings.TrimSpace(envSec)
+	if dir == "" {
+		return app, sec, nil
+	}
+	for _, item := range []struct {
+		name string
+		dst  *string
+	}{{"ls-prod-app", &app}, {"ls-prod-sec", &sec}} {
+		value, found, readErr := readOwnerCredentialFile(filepath.Join(dir, item.name))
+		if readErr != nil {
+			return "", "", readErr
+		}
+		if found {
+			*item.dst = value
+		}
+	}
+	return app, sec, nil
+}
+
+func readOwnerCredentialFile(path string) (string, bool, error) {
+	name := filepath.Base(path)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, syscall.ENOENT) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("open credential file safely %s: %w", name, err)
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", false, fmt.Errorf("stat credential file %s: %w", name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("credential file is not regular: %s", name)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 && perm != 0o640 {
+		return "", false, fmt.Errorf("credential file mode must be 0600 or 0640: %s", name)
+	}
+	payload, err := io.ReadAll(io.LimitReader(file, 65_537))
+	if err != nil {
+		return "", false, fmt.Errorf("read credential file %s: %w", name, err)
+	}
+	if len(payload) > 65_536 {
+		return "", false, fmt.Errorf("credential file is too large: %s", name)
+	}
+	value := strings.TrimSpace(string(payload))
+	if value == "" {
+		return "", false, fmt.Errorf("credential file is empty: %s", name)
+	}
+	return value, true, nil
+}
 
 func keyFingerprint(app string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(app)))

@@ -287,6 +287,20 @@ case "${MODE}" in
     build_args=(build)
     [[ "${NO_CACHE_REQUESTED}" == "0" ]] || build_args+=(--no-cache)
     compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
+    # .env의 allowlist 키를 owner 파일로 옮긴다(값 출력 없음, 빈 값은 기존 파일 보존).
+    # compose보다 먼저 돌아 secrets 디렉터리를 실행자 소유로 만든다. 서비스별 값 없는
+    # 지문(파일 이름·mtime_ns·크기)을 라벨 보간 변수로 넘기면 일반 compose up이 의존·
+    # healthy 순서를 지키며 키 파일이 바뀐 서비스만 다시 만들고, 실패 뒤 재배포에서도
+    # 아직 옛 라벨인 컨테이너를 다시 만든다.
+    command -v python3 >/dev/null 2>&1 || { echo "필수 명령을 찾을 수 없습니다: python3" >&2; exit 2; }
+    secret_fingerprints="$(python3 "${REPO_ROOT}/scripts/materialize-owner-secret-files.py" --fingerprints)"
+    while IFS='=' read -r fingerprint_name fingerprint_value; do
+      if [[ ! "${fingerprint_name}" =~ ^[A-Z_]+_OWNER_SECRET_FINGERPRINT$ || ! "${fingerprint_value}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "owner secret 지문 출력 형식이 잘못됐습니다" >&2
+        exit 1
+      fi
+      export "${fingerprint_name}=${fingerprint_value}"
+    done <<<"${secret_fingerprints}"
     # core 자동 승격이 재시작된 coordinator의 구 firewall identity를 보지
     # 않도록 coordinator를 먼저 교체한다. 기존 core/feed는 host refresh가
     # 필요로 하는 WS source identity를 이 사이에 계속 제공한다.
