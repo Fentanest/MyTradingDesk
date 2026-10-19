@@ -39,7 +39,7 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 			t.Fatalf("row %s = %#v", rowID, row)
 		}
 	}
-	for _, rowID := range []string{"kr.kospi.transaction_tax", "kr.kosdaq.transaction_tax"} {
+	for _, rowID := range []string{"kr.kospi.transaction_tax", "kr.kosdaq.transaction_tax", "kr.etf.transaction_tax", "kr.etn.transaction_tax"} {
 		row := marketRow(t, contract, rowID)
 		if row.EffectiveFrom != "2026-01-01" || row.Resolution != "verified" || !row.ResolverEligible {
 			t.Fatalf("tax row %s = %#v", rowID, row)
@@ -48,7 +48,7 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 	if len(contract.Revision()) != 64 || len(contract.CanonicalJSON()) == 0 {
 		t.Fatalf("revision=%q canonical=%d", contract.Revision(), len(contract.CanonicalJSON()))
 	}
-	if contract.Revision() != "44a9a3baaad744d628fbd5e81d2178f27ff3d9b87834cff966be7bb5b61a0a28" {
+	if contract.Revision() != "96b6e49e61d83c211d2b499877b86bf4dc8740209c2dcf26754dc56d16b1273f" {
 		t.Fatalf("canonical pricing revision drifted: %s", contract.Revision())
 	}
 	t.Logf("canonical pricing revision=%s", contract.Revision())
@@ -238,16 +238,10 @@ func TestResolverObservedCoverageAndOpaqueTotalPreventReaddition(t *testing.T) {
 		"broker_commission": "1", "us_sec_section31": "0.50", "us_finra_taf": "0.25",
 	}}
 	result, err = contract.Resolve(base)
-	if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "1.50" {
+	if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "1.75" {
 		t.Fatalf("covered result=%#v err=%v", result, err)
 	}
 	for _, component := range result.Components {
-		if component.ComponentID == "us_finra_taf" {
-			if component.Status != "not_applicable" || stringValue(component.Amount) != "0.00" {
-				t.Fatal(component)
-			}
-			continue
-		}
 		if component.Status != "observed" || stringValue(component.Source) != "broker" {
 			t.Fatalf("observed component=%#v", component)
 		}

@@ -5,7 +5,7 @@
 import { test,expect } from "../support/n13-offline";
 import { stage3At,stage3Page,stage3Projection,stage3ReadRoutes,emptyRef } from "../support/n13-stage3-fixture";
 import path from "node:path";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 const gateway=process.env.WEB_GATEWAY_URL??"http://127.0.0.1:18080";
 const envelope=(data:unknown)=>JSON.stringify({status:"success",tr_id:"N13-STAGE3-FIXTURE",warnings:[],data});
 test("N13 stage3 native weighted totals compact responsive themes and account selection",async({page,isMobile},info)=>{
@@ -66,7 +66,7 @@ test("COST-FIX failure retry partial and complete costs with toggle cache", asyn
     second.symbol = "MSFT";
     if (mode === "partial") {
       second.status = "unavailable";
-      second.reason = "component_unavailable";
+      second.reason = "price_time_unknown";
       second.projected_after_cost_return_pct = null;
       second.liquidation_cost = {amount:null,status:"unavailable",as_of:null,basis:"component_unavailable"};
       const total = response.native_currency_totals[1];
@@ -82,6 +82,7 @@ test("COST-FIX failure retry partial and complete costs with toggle cache", asyn
   await toggle.check();
   await page.clock.fastForward(1100);
   await expect(page.getByTestId("portfolio-cost-error")).toContainText("합성 비용 서버 일시 오류");
+  await expect(page.getByRole("button", {name:"비용 계산 재시도"})).toHaveClass(/ds-btn--utility/);
   await expect(page.getByTestId("portfolio-return-basis")).toContainText("비용 반영 실패");
   const section = page.getByTestId("portfolio-return-basis").locator("..");
   await section.scrollIntoViewIfNeeded();
@@ -92,7 +93,7 @@ test("COST-FIX failure retry partial and complete costs with toggle cache", asyn
   await expect(page.getByTestId("portfolio-cost-error")).toHaveCount(0);
   await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("1종목 비용 미확정");
   await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("MSFT");
-  await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("공식 요율 또는 적용 근거 미확인");
+  await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("가격 기준시각 확인 필요");
   const rows = page.getByTestId("portfolio-holding-row");
   await expect(rows.first().locator("td").nth(8)).toContainText("-0.01%");
   await expect(rows.nth(1).locator("td").nth(8)).toContainText("—");
@@ -102,6 +103,7 @@ test("COST-FIX failure retry partial and complete costs with toggle cache", asyn
   await page.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-partial.png`)});
   await rows.first().screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-confirmed-row.png`)});
   await toggle.uncheck();
+  await expect(page.getByTestId("portfolio-cost-help")).toHaveCount(0);
   await page.clock.fastForward(1100);
   await expect(page.getByTestId("portfolio-cost-unresolved")).toHaveCount(0);
   await expect(rows.nth(1).locator("td").nth(8)).toContainText("세전 가격 기준");
@@ -120,4 +122,30 @@ test("COST-FIX failure retry partial and complete costs with toggle cache", asyn
   await page.getByTestId("portfolio-return-basis").scrollIntoViewIfNeeded();
   await page.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-complete.png`)});
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+});
+
+// Rows come from the Go handler test log, so the browser never reimplements badges.
+test("COST-FIX-F1 settings resolver badges", async ({page}, info) => {
+  const rows = JSON.parse(readFileSync(process.env.COST_FIX_SETTINGS_ROWS!, "utf8"));
+  await stage3ReadRoutes(page, stage3Page());
+  await page.route("**/api/portfolio/pricing/settings*", route => route.fulfill({
+    status: 200, contentType: "application/json", body: envelope({
+      schema_version: 1, accounts: [], selected_account_ref: "", pricing_profile: null,
+      runtime_policy: {broker_projection_ttl_seconds:30,quote_stale_seconds:10,quote_future_skew_seconds:5,projection_throttle_ms:1000},
+      pricing_revision: "cost-fix-f1", writes_locked: false, warnings: [], rows,
+    }),
+  }));
+  await page.goto(`${gateway}/trading/settings`, {waitUntil:"domcontentloaded"});
+  await expect(page.getByTestId("pricing-settings-panel")).toBeVisible();
+  for (const id of ["us.finra.taf", "us.finra.taf.pause-2026", "us.finra.taf.resume-2027"]) {
+    const row = page.getByTestId(`pricing-row-${id}`);
+    await expect(row).toContainText("시장 일정 · 지원 증권사 고객 비용 미적용");
+    await expect(row.locator("td").nth(2)).toHaveText("미적용");
+  }
+  for (const id of ["kis.kr.etf.krx", "kiwoom.kr.etn.krx", "kr.etf.transaction_tax", "kr.etn.transaction_tax"]) {
+    await expect(page.getByTestId(`pricing-row-${id}`)).toContainText("과세 유형 확인 전 계산 보류");
+  }
+  await expect(page.getByTestId("pricing-row-kis.kr.stock.krx")).toContainText("계좌 유형 확인 전 계산 보류");
+  await expect(page.getByTestId("pricing-row-kis.us.stock")).toContainText("계산 사용");
+  await page.getByTestId("pricing-settings-panel").screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-settings.png`)});
 });

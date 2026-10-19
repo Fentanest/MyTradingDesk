@@ -424,12 +424,12 @@ export function PortfolioPanel() {
             </div>
           </div>
           <p className="ds-caption" data-testid="portfolio-return-basis">표시 기준: {afterCostEnabled ? "가정 청산 후 순수익률" : "세전 가격수익률(기본)"} · 매입가액은 수량×평균매입가 기준 · 비용 반영 {!afterCostEnabled ? "끔" : projectionBusy ? "갱신 중" : projectionError ? "실패" : acceptedBatch ? (unresolvedRows.length ? "일부 미확정" : "반영됨") : "대기"}</p>
-          {afterCostEnabled && projectionError ? <p role="alert" data-testid="portfolio-cost-error">비용 계산 실패: {projectionError} <button type="button" className="ds-btn" disabled={projectionBusy} onClick={() => setPricingChangeSequence(current => current + 1)}>비용 계산 재시도</button></p> : null}
+          {afterCostEnabled && projectionError ? <p role="alert" data-testid="portfolio-cost-error">비용 계산 실패: {projectionError} <button type="button" className="ds-btn ds-btn--utility" disabled={projectionBusy} onClick={() => setPricingChangeSequence(current => current + 1)}>비용 계산 재시도</button></p> : null}
           {afterCostEnabled && unresolvedRows.length > 0 ? <div data-testid="portfolio-cost-unresolved" role="status">
             <strong>{unresolvedRows.length}종목 비용 미확정 · 해당 통화 합계 미확정</strong>
             <ul>{unresolvedRows.map(row => <li key={projectionKey(row.holding.account_ref, row.holding.market, row.holding.symbol)}>{row.holding.name || row.holding.symbol} ({row.holding.symbol}) · {labelsRef.current.get(row.holding.account_ref) || row.holding.broker_label}: {row.reason}</li>)}</ul>
           </div> : null}
-          <p className="ds-caption" data-testid="portfolio-cost-help">예상 비용: 일 합산 반올림 차이·유관기관 제비용 포함 여부 미공시·토스 SEC 반올림에 따른 1센트 차이가 있을 수 있습니다.</p>
+          {afterCostEnabled ? <p className="ds-caption" data-testid="portfolio-cost-help">예상 비용: 일 합산 반올림 차이·유관기관 제비용 포함 여부 미공시·토스 SEC 반올림에 따른 1센트 차이가 있을 수 있습니다.</p> : null}
         <section className={styles.nativeCards} aria-label="통화별 전체 보유 합계">{nativeTotals.map(total=><article key={total.currency} className={`ds-card ${styles.nativeCard}`} data-testid={`portfolio-native-${total.currency}`}>
           <h3 style={{margin:0}}>{total.currency} 전체 보유</h3>
           <dl className={styles.metrics}>

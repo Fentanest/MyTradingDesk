@@ -85,6 +85,20 @@ type ResolveResult struct {
 	Components                  []ComponentResult `json:"components"`
 }
 
+// These policy predicates are also used by settings; eligibility alone does not
+// mean a published row is used for customer liquidation costs.
+func RequiresFundTaxType(market, instrument string) bool {
+	return market == "KR" && (instrument == "ETF" || instrument == "ETN")
+}
+
+func DefaultChargeNotApplicable(broker, componentID string) bool {
+	return componentID == "us_finra_taf" && (broker == "kis" || broker == "kiwoom" || broker == "ls" || broker == "toss")
+}
+
+func RequiresKISAccountType(input ResolveInput) bool {
+	return input.Broker == "kis" && input.Market == "KR" && (input.AccountType == "any" || input.AccountType == "unknown" || input.AccountType == "")
+}
+
 func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	price, err := positiveDecimal("price", input.Price)
 	if err != nil {
@@ -120,13 +134,13 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	if input.Side == "" {
 		input.Side = "sell"
 	}
-	if input.Market == "KR" && (input.InstrumentType == "ETF" || input.InstrumentType == "ETN") && input.VenueAxis == "NXT" {
+	if RequiresFundTaxType(input.Market, input.InstrumentType) && input.VenueAxis == "NXT" {
 		return ResolveResult{}, fmt.Errorf("ETF/ETN cannot use NXT")
 	}
 	notional := new(big.Rat).Mul(price, quantity)
 	// Holding/catalog inputs have no domestic-equity tax classification. See
 	// portfolio/model.go Holding and handlers/portfolio_source.go catalog mapping.
-	if input.Market == "KR" && (input.InstrumentType == "ETF" || input.InstrumentType == "ETN") {
+	if RequiresFundTaxType(input.Market, input.InstrumentType) {
 		reason := "fund_tax_type_unavailable"
 		commission, _, _ := contract.resolveCommission(input, notional, quantity)
 		_, observedRate := contract.resolveObservedCommission(input, notional, quantity)
@@ -184,6 +198,9 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	if commission.amount == nil {
 		unavailable = true
 		reason = commissionReason
+		if RequiresKISAccountType(input) {
+			reason = "kis_account_type_required"
+		}
 	} else {
 		total.Add(total, commission.amount)
 	}
@@ -195,20 +212,20 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		matchedByComponent[row.ComponentID] = row
 	}
 	for _, componentID := range expectedComponents {
+		if observed, ok := covered[componentID]; ok {
+			amount := resolvedAmount{amount: observed, currency: input.Currency, status: "observed", source: "broker"}
+			components = append(components, componentResult(componentID, amount))
+			total.Add(total, observed)
+			continue
+		}
 		// COST-FIX: these brokers list SEC Fee only as a customer charge.
 		// Evidence: .sol-logs/COST-FIX/verify/raw/{kis-overseas-fee,
 		// kiwoom-fee-overseas,ls-overseas-fee,toss-commission}.txt;
 		// official URLs are retained on their broker_pricing rows.
 		// Keep FINRA's market schedule, but do not infer customer pass-through.
-		if componentID == "us_finra_taf" && (input.Broker == "kis" || input.Broker == "kiwoom" || input.Broker == "ls" || input.Broker == "toss") {
+		if DefaultChargeNotApplicable(input.Broker, componentID) {
 			zero, source := "0.00", "default"
 			components = append(components, ComponentResult{ComponentID: componentID, Amount: &zero, Currency: input.Currency, Status: "not_applicable", Source: &source})
-			continue
-		}
-		if observed, ok := covered[componentID]; ok {
-			amount := resolvedAmount{amount: observed, currency: input.Currency, status: "observed", source: "broker"}
-			components = append(components, componentResult(componentID, amount))
-			total.Add(total, observed)
 			continue
 		}
 		row, ok := matchedByComponent[componentID]

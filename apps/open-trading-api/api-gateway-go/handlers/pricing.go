@@ -238,7 +238,7 @@ func getPricingSettings(c *fiber.Ctx, deps *Deps) error {
 		SchemaVersion: pricingmodel.SchemaVersion, Accounts: accounts, Selected: selected,
 		PricingProfile: profile, RuntimePolicy: bundle.PricingContract.RuntimePolicy,
 		PricingRevision: revision, WritesLocked: bundle.PricingSettings.WritesLocked(),
-		Warnings: warnings, Rows: pricingSettingsRows(bundle.PricingContract, contract, selectedPortfolioAccount),
+		Warnings: warnings, Rows: pricingSettingsRows(bundle.PricingContract, contract, selectedPortfolioAccount, profile),
 	}
 	return c.JSON(successEnvelope("PRICING-SETTINGS", result))
 }
@@ -257,8 +257,12 @@ func pricingAccounts(overview portfoliomodel.Overview) []pricingAccountDTO {
 	return accounts
 }
 
-func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAccount *portfoliomodel.Account) []pricingSettingsRowDTO {
+func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAccount *portfoliomodel.Account, profile *pricingmodel.PricingProfile) []pricingSettingsRowDTO {
 	rows := []pricingSettingsRowDTO{}
+	accountType := "any"
+	if profile != nil {
+		accountType = profile.AccountType
+	}
 	selectedBroker := ""
 	if selectedAccount != nil {
 		selectedBroker = selectedAccount.Broker
@@ -274,14 +278,14 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 	for _, row := range defaults.MarketCharges {
 		current := row.ChargeFields
 		var currentValue *pricingmodel.ChargeFields
-		if current.ResolverEligible && current.Resolution != "unverified" {
+		if current.ResolverEligible && current.Resolution != "unverified" && !pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) && !marketChargeNotApplicable(defaults, row.ComponentID) {
 			currentValue = &current
 		}
 		rows = append(rows, pricingSettingsRowDTO{
 			RowID: row.RowID, OwnerArray: "market_charges", ComponentID: row.ComponentID, Market: row.Market,
 			ListingBoard: row.ListingBoard, InstrumentType: row.InstrumentType, Side: row.Side,
 			Default: row.ChargeFields, Current: currentValue, Editable: false,
-			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current),
+			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current, row.Market, row.InstrumentType, marketChargeNotApplicable(defaults, row.ComponentID), false),
 		})
 	}
 	for _, row := range defaults.BrokerPricing {
@@ -291,7 +295,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			current = observedSettingsCharge(current, row.Market, selectedAccount.BrokerCommissionRates)
 		}
 		var currentValue *pricingmodel.ChargeFields
-		if current.ResolverEligible && current.Resolution != "unverified" {
+		if current.ResolverEligible && current.Resolution != "unverified" && !pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) && !pricingmodel.RequiresKISAccountType(pricingmodel.ResolveInput{Broker: row.Broker, Market: row.Market, AccountType: accountType}) {
 			currentValue = &current
 		}
 		rows = append(rows, pricingSettingsRowDTO{
@@ -299,7 +303,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			Market: row.Market, ExecutionVenue: row.ExecutionVenue, InstrumentType: row.InstrumentType,
 			AccountType: row.AccountType, Side: row.Side, Default: row.ChargeFields, Current: currentValue,
 			Editable:      selectedBroker != "" && row.Broker == selectedBroker,
-			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current),
+			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current, row.Market, row.InstrumentType, false, pricingmodel.RequiresKISAccountType(pricingmodel.ResolveInput{Broker: row.Broker, Market: row.Market, AccountType: accountType})),
 		})
 	}
 	for _, row := range defaults.FXPricing {
@@ -313,7 +317,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			RowID: row.RowID, OwnerArray: "fx_pricing", ComponentID: row.ComponentID, Broker: row.Broker,
 			CurrencyPair: row.CurrencyPair, Default: row.ChargeFields, Current: currentValue,
 			Editable:      selectedBroker != "" && row.Broker == selectedBroker,
-			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current),
+			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current, "", "", false, false),
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].RowID < rows[j].RowID })
@@ -333,7 +337,30 @@ func pricingEvidenceBadge(kind string) string {
 	}
 }
 
-func pricingCalculationBadge(fields pricingmodel.ChargeFields) string {
+// A market schedule has no broker axis. Check every broker represented in the
+// contract through the resolver's customer applicability predicate.
+func marketChargeNotApplicable(contract *pricingmodel.Contract, componentID string) bool {
+	if len(contract.BrokerPricing) == 0 {
+		return false
+	}
+	for _, row := range contract.BrokerPricing {
+		if !pricingmodel.DefaultChargeNotApplicable(row.Broker, componentID) {
+			return false
+		}
+	}
+	return true
+}
+
+func pricingCalculationBadge(fields pricingmodel.ChargeFields, market, instrument string, notApplicable, accountTypeRequired bool) string {
+	if pricingmodel.RequiresFundTaxType(market, instrument) {
+		return "과세 유형 확인 전 계산 보류"
+	}
+	if notApplicable {
+		return "시장 일정 · 지원 증권사 고객 비용 미적용"
+	}
+	if accountTypeRequired {
+		return "계좌 유형 확인 전 계산 보류"
+	}
 	if fields.Resolution == "observed" && fields.ResolverEligible {
 		return "계좌 실측 · 계산 사용"
 	}

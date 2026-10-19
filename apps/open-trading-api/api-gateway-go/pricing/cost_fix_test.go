@@ -149,3 +149,23 @@ func TestCostFixTAFPeriodsAndNoCustomerPassThrough(t *testing.T) {
 		t.Logf("%s: market TAF=%s; four supported brokers=0.00", tc.at, tc.amount)
 	}
 }
+
+func TestCostFixKISProfile(t *testing.T) {
+	c := loadFixtureContract(t)
+	at := time.Date(2026, 10, 19, 14, 0, 0, 0, time.UTC)
+	input := ResolveInput{Broker: "kis", Market: "US", ListingBoard: "any", InstrumentType: "stock", AccountType: "any", VenueAxis: "any", Side: "sell", Currency: "USD", Price: "100", Quantity: "10", PurchaseAmount: "900", CalculatedAt: at, ProjectionAsOf: at}
+	r, err := c.Resolve(input)
+	if err != nil || r.Status != "available" || stringValue(r.TotalCost) != "2.53" {
+		t.Fatal(r, err)
+	}
+	input.Market, input.ListingBoard, input.VenueAxis, input.Currency = "KR", "KOSPI", "KRX", "KRW"
+	r, err = c.Resolve(input)
+	if err != nil || r.Status != "unavailable" || r.Reason != "kis_account_type_required" {
+		t.Fatal(r, err)
+	}
+	input.AccountType = "bankis_direct"
+	r, err = c.Resolve(input)
+	if err != nil || r.Status != "available" {
+		t.Fatal(r, err)
+	}
+}
