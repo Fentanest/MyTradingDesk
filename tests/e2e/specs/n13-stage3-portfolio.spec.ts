@@ -45,3 +45,79 @@ test("N13 stage3 partial metrics long text and late projection success error",as
  await page.addStyleTag({content:"html{font-size:20px} [data-testid=portfolio-holding-row] td{font-size:18px;line-height:1.6}"});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);expect(await row.evaluate(el=>[...el.querySelectorAll("td")].every(td=>td.scrollHeight<=td.clientHeight+1))).toBe(true);
  await page.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!,`${info.project.name}-stage3-partial-long.png`),fullPage:true});
 });
+
+// COST-FIX: one synthetic interaction covers the three cost states and toggle
+// cache invalidation; the offline fixture denies all non-owned mutations.
+test("COST-FIX failure retry partial and complete costs with toggle cache", async ({page}, info) => {
+  await page.clock.install({time: stage3At});
+  const data = stage3Page();
+  data.holdings.push({...structuredClone(data.holdings[0]), symbol: "MSFT", name: "합성 비용 미확정 종목"});
+  data.valuations[0].holding_count = 2;
+  await stage3ReadRoutes(page, data);
+  let mode: "failure" | "partial" | "complete" = "failure";
+  let requests = 0;
+  await page.route("**/api/portfolio/projection", async route => {
+    requests++;
+    if (mode === "failure") return route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({message:"합성 비용 서버 일시 오류"})});
+    const response = stage3Projection(data, route.request().postDataJSON().venue_axis);
+    response.recalc_identity = requests.toString(16).padStart(64, "0");
+    response.next_revaluation_at = null;
+    const second = structuredClone(response.projections[0]);
+    second.symbol = "MSFT";
+    if (mode === "partial") {
+      second.status = "unavailable";
+      second.reason = "component_unavailable";
+      second.projected_after_cost_return_pct = null;
+      second.liquidation_cost = {amount:null,status:"unavailable",as_of:null,basis:"component_unavailable"};
+      const total = response.native_currency_totals[1];
+      total.projected_liquidation_cost = {amount:null,status:"partial",as_of:null,basis:"liquidation_cost"};
+      total.projected_after_cost_return_pct = {value_pct:null,status:"partial",as_of:null,basis:"liquidation_cost"};
+    }
+    response.projections.push(second);
+    response.account_valuations[0].native_currency_totals = response.native_currency_totals;
+    return route.fulfill({status:200,contentType:"application/json",body:envelope(response)});
+  });
+  await page.goto(`${gateway}/trading/portfolio`, {waitUntil:"domcontentloaded"});
+  const toggle = page.getByRole("checkbox", {name:"제세금 반영"});
+  await toggle.check();
+  await page.clock.fastForward(1100);
+  await expect(page.getByTestId("portfolio-cost-error")).toContainText("합성 비용 서버 일시 오류");
+  await expect(page.getByTestId("portfolio-return-basis")).toContainText("비용 반영 실패");
+  const section = page.getByTestId("portfolio-return-basis").locator("..");
+  await section.scrollIntoViewIfNeeded();
+  await page.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-failure.png`)});
+  mode = "partial";
+  await page.getByRole("button", {name:"비용 계산 재시도"}).click();
+  await page.clock.fastForward(1100);
+  await expect(page.getByTestId("portfolio-cost-error")).toHaveCount(0);
+  await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("1종목 비용 미확정");
+  await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("MSFT");
+  await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("공식 요율 또는 적용 근거 미확인");
+  const rows = page.getByTestId("portfolio-holding-row");
+  await expect(rows.first().locator("td").nth(8)).toContainText("-0.01%");
+  await expect(rows.nth(1).locator("td").nth(8)).toContainText("—");
+  await expect(page.getByTestId("portfolio-native-USD").locator("dl div").last()).toContainText("—");
+  await expect(page.getByTestId("portfolio-cost-help")).toContainText("1센트");
+  await page.getByTestId("portfolio-cost-unresolved").scrollIntoViewIfNeeded();
+  await page.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-partial.png`)});
+  await rows.first().screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-confirmed-row.png`)});
+  await toggle.uncheck();
+  await page.clock.fastForward(1100);
+  await expect(page.getByTestId("portfolio-cost-unresolved")).toHaveCount(0);
+  await expect(rows.nth(1).locator("td").nth(8)).toContainText("세전 가격 기준");
+  mode = "complete";
+  const before = requests;
+  await toggle.check();
+  await page.clock.fastForward(1100);
+  await expect.poll(() => requests).toBeGreaterThan(before);
+  await expect(page.getByTestId("portfolio-return-basis")).toContainText("비용 반영 반영됨");
+  await expect(page.getByTestId("portfolio-cost-unresolved")).toHaveCount(0);
+  await expect(rows.nth(1).locator("td").nth(8)).toContainText("-0.01%");
+  await page.reload({waitUntil:"domcontentloaded"});
+  await expect(toggle).toBeChecked();
+  await page.clock.fastForward(1100);
+  await expect(page.getByTestId("portfolio-return-basis")).toContainText("비용 반영 반영됨");
+  await page.getByTestId("portfolio-return-basis").scrollIntoViewIfNeeded();
+  await page.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-complete.png`)});
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+});

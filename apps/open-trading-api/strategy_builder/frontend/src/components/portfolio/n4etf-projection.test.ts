@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { PortfolioProjection } from "../../lib/api/pricing";
-import { portfolioProjectionDisplay, projectionKey, replacePortfolioProjections } from "./projection-state";
+import { portfolioProjectionDisplay, projectionCostReason, projectionKey, replacePortfolioProjections } from "./projection-state";
 
 const block: PortfolioProjection["projections"][number] = {
   market: "kr", symbol: "069500", projection_price: "11000", currency: "KRW",
@@ -16,7 +16,7 @@ const response = (revision: string, projections: PortfolioProjection["projection
 });
 
 test("N4 ETF display shows Korean reason and keeps unavailable return null", () => {
-  assert.deepEqual(portfolioProjectionDisplay(block), { projectedReturnPct: null, reason: "ETF 과세 근거 미확인" });
+  assert.deepEqual(portfolioProjectionDisplay(block), { projectedReturnPct: null, reason: "과세 유형 확인 필요" });
   assert.equal(portfolioProjectionDisplay(undefined).projectedReturnPct, null);
   assert.equal(portfolioProjectionDisplay({ ...block, reason: "quote_stale" }).reason, "quote_stale");
   assert.equal(portfolioProjectionDisplay({ ...block, projected_after_cost_return_pct: "0" }).projectedReturnPct, 0);
@@ -35,5 +35,10 @@ test("N4 policy revision replacement discards previous available rows and keeps 
   assert.equal(state.projections[projectionKey(a, "kr", "old-row")], undefined);
   assert.equal(state.projections[projectionKey(b, "kr", "069500")], undefined);
   assert.equal(portfolioProjectionDisplay(state.projections[key]).projectedReturnPct, null);
-  assert.equal(portfolioProjectionDisplay(state.projections[key]).reason, "ETF 과세 근거 미확인");
+  assert.equal(portfolioProjectionDisplay(state.projections[key]).reason, "과세 유형 확인 필요");
+});
+
+test("COST-FIX fund and unpublished commission reasons are explicit", () => {
+  assert.equal(projectionCostReason("fund_tax_type_unavailable"), "과세 유형 확인 필요");
+  assert.equal(projectionCostReason("fund_tax_type_and_commission_unavailable"), "과세 유형 확인 필요 · 수수료 공식 요율 미게시");
 });

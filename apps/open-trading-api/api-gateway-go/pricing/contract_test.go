@@ -18,7 +18,7 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(contract.Components) != 6 || len(contract.MarketCharges) != 9 || len(contract.BrokerPricing) != 20 || len(contract.BrokerCostSource) != 2 || len(contract.FXPricing) != 4 {
+	if len(contract.Components) != 6 || len(contract.MarketCharges) != 11 || len(contract.BrokerPricing) != 20 || len(contract.BrokerCostSource) != 2 || len(contract.FXPricing) != 4 {
 		t.Fatalf("contract cardinality components=%d market=%d broker=%d sources=%d fx=%d", len(contract.Components), len(contract.MarketCharges), len(contract.BrokerPricing), len(contract.BrokerCostSource), len(contract.FXPricing))
 	}
 	want := map[string]*string{
@@ -35,20 +35,20 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 	}
 	for rowID, expected := range want {
 		row := brokerRow(t, contract, rowID)
-		if !sameOptionalString(row.NotionalRate, expected) || row.EffectiveFrom != "2026-09-05" || row.Resolution != "unverified" || row.ResolverEligible {
+		if !sameOptionalString(row.NotionalRate, expected) || row.EffectiveFrom != "2026-09-05" || row.ResolverEligible != (expected != nil) || (expected != nil && row.Resolution != "verified") || (expected == nil && row.Resolution != "unverified") {
 			t.Fatalf("row %s = %#v", rowID, row)
 		}
 	}
 	for _, rowID := range []string{"kr.kospi.transaction_tax", "kr.kosdaq.transaction_tax"} {
 		row := marketRow(t, contract, rowID)
-		if row.EffectiveFrom != "2026-01-02" || row.Resolution != "verified" || !row.ResolverEligible {
+		if row.EffectiveFrom != "2026-01-01" || row.Resolution != "verified" || !row.ResolverEligible {
 			t.Fatalf("tax row %s = %#v", rowID, row)
 		}
 	}
 	if len(contract.Revision()) != 64 || len(contract.CanonicalJSON()) == 0 {
 		t.Fatalf("revision=%q canonical=%d", contract.Revision(), len(contract.CanonicalJSON()))
 	}
-	if contract.Revision() != "3ddfc0eed188df6bfd6ff19c9aad36c7b95cf3a376240fc0a7fd5710f0e75631" {
+	if contract.Revision() != "44a9a3baaad744d628fbd5e81d2178f27ff3d9b87834cff966be7bb5b61a0a28" {
 		t.Fatalf("canonical pricing revision drifted: %s", contract.Revision())
 	}
 	t.Logf("canonical pricing revision=%s", contract.Revision())
@@ -57,6 +57,7 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 func TestLoaderRejectsUnverifiedEligibleAndPredicateOverlap(t *testing.T) {
 	assertMutatedContractRejected(t, func(root map[string]any) {
 		row := root["broker_pricing"].([]any)[0].(map[string]any)
+		row["resolution_status"] = "unverified"
 		row["resolver_eligible"] = true
 	}, "unverified and resolver_eligible")
 
@@ -148,6 +149,9 @@ func TestResolverConservativeVenueUsesAmountMaxAndAllMarketCharges(t *testing.T)
 
 func TestResolverSingleEligibleVenueKeepsUnverifiedPeerUnavailable(t *testing.T) {
 	contract := loadFixtureContract(t)
+	peer := brokerRow(t, contract, "kis.kr.stock.nxt")
+	peer.ResolverEligible, peer.Resolution = false, "unverified"
+	replaceBrokerRow(contract, peer)
 	row := brokerRow(t, contract, "kis.kr.stock.krx")
 	row.Resolution = "user_asserted"
 	row.ResolverEligible = true
@@ -183,7 +187,7 @@ func TestResolverUsesCalculatedAtMarketDateNotProjectionAsOf(t *testing.T) {
 	}
 }
 
-func TestResolverAddsSECAndTAFAndAppliesCapThenRounding(t *testing.T) {
+func TestResolverSupportedBrokerSECOnlyAndMarketTAFCapThenRounding(t *testing.T) {
 	contract := loadFixtureContract(t)
 	for index := range contract.BrokerPricing {
 		if contract.BrokerPricing[index].RowID == "toss.us.stock" {
@@ -202,10 +206,10 @@ func TestResolverAddsSECAndTAFAndAppliesCapThenRounding(t *testing.T) {
 		VenueAxis: "any", Side: "sell", Currency: "USD", Price: "100", Quantity: "100", PurchaseAmount: "9000",
 		CalculatedAt: time.Date(2026, 9, 5, 15, 0, 0, 0, time.UTC), ProjectionAsOf: time.Date(2026, 9, 5, 14, 59, 59, 0, time.UTC),
 	})
-	if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "10.23" {
+	if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "10.21" {
 		t.Fatalf("US result=%#v err=%v", result, err)
 	}
-	if amountFor(result.Components, "broker_commission") != "10.00" || amountFor(result.Components, "us_sec_section31") != "0.21" || amountFor(result.Components, "us_finra_taf") != "0.02" {
+	if amountFor(result.Components, "broker_commission") != "10.00" || amountFor(result.Components, "us_sec_section31") != "0.21" || amountFor(result.Components, "us_finra_taf") != "0.00" {
 		t.Fatalf("US components=%#v", result.Components)
 	}
 	row := marketRow(t, contract, "us.finra.taf")
@@ -234,10 +238,16 @@ func TestResolverObservedCoverageAndOpaqueTotalPreventReaddition(t *testing.T) {
 		"broker_commission": "1", "us_sec_section31": "0.50", "us_finra_taf": "0.25",
 	}}
 	result, err = contract.Resolve(base)
-	if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "1.75" {
+	if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "1.50" {
 		t.Fatalf("covered result=%#v err=%v", result, err)
 	}
 	for _, component := range result.Components {
+		if component.ComponentID == "us_finra_taf" {
+			if component.Status != "not_applicable" || stringValue(component.Amount) != "0.00" {
+				t.Fatal(component)
+			}
+			continue
+		}
 		if component.Status != "observed" || stringValue(component.Source) != "broker" {
 			t.Fatalf("observed component=%#v", component)
 		}
@@ -245,7 +255,7 @@ func TestResolverObservedCoverageAndOpaqueTotalPreventReaddition(t *testing.T) {
 
 	base.Observed.ObservedAt = now.Add(-31 * time.Second)
 	result, err = contract.Resolve(base)
-	if err != nil || result.Status != "unavailable" {
+	if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "1.03" {
 		t.Fatalf("stale broker projection kept priority: result=%#v err=%v", result, err)
 	}
 }

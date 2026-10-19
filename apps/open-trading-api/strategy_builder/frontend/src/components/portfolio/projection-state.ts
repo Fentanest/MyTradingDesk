@@ -29,8 +29,23 @@ export function portfolioProjectionDisplay(projection: Projection | undefined) {
   const reason = projection?.reason ?? "projection_pending";
   return {
     projectedReturnPct: value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null,
-    reason: reason === "etf_tax_evidence_unavailable" ? "ETF 과세 근거 미확인" : reason,
+    reason: projectionCostReason(reason),
   };
+}
+
+export function projectionCostReason(reason?: string): string {
+  switch (reason) {
+    case "etf_tax_evidence_unavailable": // Older responses during rollout.
+    case "fund_tax_type_unavailable": return "과세 유형 확인 필요";
+    case "fund_tax_type_and_commission_unavailable": return "과세 유형 확인 필요 · 수수료 공식 요율 미게시";
+    case "component_unavailable": return "비용 미확정 · 공식 요율 또는 적용 근거 미확인";
+    case "incomplete_venue_pair": return "거래소별 수수료 근거 미확인";
+    case "fx_unavailable": return "환전 비용 미확정 · 적용 요율 미확인";
+    case "instrument_unclassified":
+    case "classification_unavailable": return "종목 분류 확인 필요";
+    case "projection_pending": return "비용 계산 대기";
+    default: return reason || "비용 계산 근거 미확인";
+  }
 }
 
 export type DayChangeDirection = "up" | "down" | "flat" | "unknown";

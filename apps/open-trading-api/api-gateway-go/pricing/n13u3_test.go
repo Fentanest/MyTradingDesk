@@ -12,6 +12,9 @@ func TestN13U3SingleVenueSymmetric(t *testing.T) {
 	for _, venue := range []string{"krx", "nxt"} {
 		t.Run(venue, func(t *testing.T) {
 			c := loadFixtureContract(t)
+			for i := range c.BrokerPricing {
+				c.BrokerPricing[i].ResolverEligible = false
+			}
 			r := brokerRow(t, c, "kis.kr.stock."+venue)
 			r.Resolution = "user_asserted"
 			r.ResolverEligible = true
@@ -78,6 +81,9 @@ func TestN13U3SingleVenueDoesNotRelaxOtherComponentOrEffectiveDate(t *testing.T)
 		t.Fatal(out, e)
 	}
 	c = loadFixtureContract(t)
+	for i := range c.BrokerPricing {
+		c.BrokerPricing[i].ResolverEligible = false
+	}
 	r = brokerRow(t, c, "kis.kr.stock.nxt")
 	r.ResolverEligible = true
 	r.Resolution = "user_asserted"

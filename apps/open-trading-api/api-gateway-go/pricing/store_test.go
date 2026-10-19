@@ -61,6 +61,14 @@ func TestStoreSparseOverlayMergeRestoreAndRevision(t *testing.T) {
 
 func TestStorePatchWhitelistAndOrderedRuleLeafPaths(t *testing.T) {
 	contract := loadFixtureContract(t)
+	row := brokerRow(t, contract, "toss.us.stock")
+	row.NotionalRate = nil
+	row.CalculationOrder = []string{"ordered_rules", "round"}
+	row.Rules = []ConditionalRule{
+		{When: &RulePredicate{NotionalLTE: "10"}, Charge: RuleCharge{Fixed: decimalPointer("0")}},
+		{Otherwise: true, Charge: RuleCharge{NotionalRate: decimalPointer("0.001")}},
+	}
+	replaceBrokerRow(contract, row)
 	store := newFixtureStore(t, contract, bytesOf('b'))
 	store.SetKnownAccounts(map[string]string{fixtureAccountRef: "toss"})
 	for _, patch := range []map[string]string{
@@ -87,7 +95,7 @@ func TestStorePatchWhitelistAndOrderedRuleLeafPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := brokerRow(t, resolved, "toss.us.stock")
+	row = brokerRow(t, resolved, "toss.us.stock")
 	if row.Rules[0].When.NotionalLTE != "12" || stringValue(row.Rules[0].Charge.Fixed) != "0.01" || stringValue(row.Rules[1].Charge.NotionalRate) != "0.0012" {
 		t.Fatalf("ordered rules=%#v", row.Rules)
 	}
