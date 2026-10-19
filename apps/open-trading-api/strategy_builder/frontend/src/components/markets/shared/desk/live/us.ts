@@ -1220,6 +1220,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     pnl: h.profitLoss,
     pnlRate: h.profitRate,
   }));
+  const isToss = (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss";
   const selected = normalizeSymbol(ctx.code);
   const rawMine = summary.holdings.find((h) => normalizeSymbol(h.symbol) === selected);
   return buildAccountPatch({
@@ -1236,12 +1237,14 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       mode: "실전",
       accountNo: infoRes?.data?.account_no_full ?? infoRes?.data?.account_no ?? "—",
       productCode: infoRes?.data?.prod_code,
-      // 해외 잔고 API 는 외화 예수금을 싣지 않는다 — 0 표기(지어내지 않음).
-      cash: 0,
+      cash: isToss ? summary.cashAmount ?? null : 0,
+      ...(isToss ? { cashLabel: "주문가능 현금", cashState: summary.cashAmount == null ? "unavailable" as const : "actual" as const,
+        cashReason: summary.cashAmount == null ? "USD 주문가능 현금 조회 실패" : undefined,
+        totalEvalStatus: summary.totalEvaluationStatus ?? "partial" as const } : {}),
       // 토스의 미조회 null을 합계 매입금액·손익률 표시까지 보존한다.
       buyAmount: summary.totalBuyAmount,
       evalAmount: totalEval,
-      totalEval,
+      totalEval: isToss ? summary.totalEvaluation ?? totalEval : totalEval,
       unrealized: summary.totalProfitLoss,
       unrealizedRate: summary.totalProfitRate,
       realized: (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss" ? null : summary.realizedProfitLoss,
@@ -1252,7 +1255,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     holdings,
     selected,
     orderableQty: rawMine?.orderableQty,
-    partialNote: "브로커 공통 잔고 계약에 외화 예수금이 없어 0으로 표시",
+    partialNote: isToss ? summary.cashAmount == null ? "USD 주문가능 현금 확인 불가 · 부분 총평가" : "공식 주문가능 현금 포함 · 출금가능·예수금과 다를 수 있음" : "브로커 공통 잔고 계약에 외화 예수금이 없어 0으로 표시",
   });
 }
 

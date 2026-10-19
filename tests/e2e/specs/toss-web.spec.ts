@@ -15,7 +15,15 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  test.setTimeout(120000);
  await page.addInitScript(() => { localStorage.setItem("execution-broker-provider", "toss"); });
  let web = fixture();
- await page.route("**/api/portfolio/toss-web**", r => r.fulfill(json(web)));
+ await page.route("**/api/portfolio/toss-web**", r => {
+  if (new URL(r.request().url()).pathname.endsWith("/details")) {
+   return r.fulfill(r.request().headers().authorization === "Bearer fixture-operator" ? json(web) : { status: 401, contentType: "application/json", body: "{}" });
+  }
+  const { expires_at: _, ...summary } = web;
+  const { items: _b, ...bonds } = web.bonds.data;
+  const { items: _s, ...realized } = web.realized.data;
+  return r.fulfill(json({ ...summary, bonds: { ...web.bonds, data: bonds }, realized: { ...web.realized, data: realized } }));
+ });
  const data = stage3Page();
  data.valuations[0].broker = "toss"; data.valuations[0].broker_label = "토스증권";
  data.holdings[0].broker = "toss"; data.holdings[0].broker_label = "토스증권";
@@ -23,6 +31,9 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  await page.route("**/api/portfolio/projection", r => r.fulfill({ status: 503, contentType: "application/json", body: '{"error":"synthetic_projection_unavailable"}' }));
  await page.goto(`${gateway}/portfolio`, { waitUntil: "domcontentloaded" });
  const panel = page.getByRole("region", { name: "토스 웹 채권 및 실현손익" });
+ await expect(panel).toContainText("상세는 운영자 인증 필요");
+ await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
+ await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-operator");
  await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toBeVisible();
  await expect(panel).toContainText("2,800 KRW / 2 USD");
  await expect(panel).toContainText("24시간 미만");
@@ -36,7 +47,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
 
  await page.route("**/api/auth/status", r => r.fulfill(json({ authenticated: true, mode: "prod", hts_id: "fixture", cooldown_remaining: 0 })));
  await page.route("**/api/domestic-stock/account/info", r => r.fulfill(json({status:"success", data:{provider:"toss",provider_display:"토스증권",account_no:"합성 계좌",account_no_full:"fixture-account"}})));
- await page.route("**/api/overseas-stock/account/inquire-balance?**", r => r.fulfill(json({rt_cd:"0",output1:[{ovrs_pdno:"AAPL",ovrs_cblc_qty:"2",ord_psbl_qty:"2",pchs_avg_pric:"200",now_pric2:"250",ovrs_stck_evlu_amt:"500",frcr_evlu_pfls_amt:"100",evlu_pfls_rt:"25",tr_crcy_cd:"USD"}],output2:{frcr_buy_amt_smtl2:"400",tot_evlu_pfls_amt:"100",tot_pftrt:"25"}})));
+ await page.route("**/api/overseas-stock/account/inquire-balance?**", r => r.fulfill(json({rt_cd:"0",output1:[{ovrs_pdno:"AAPL",ovrs_cblc_qty:"2",ord_psbl_qty:"2",pchs_avg_pric:"200",now_pric2:"250",ovrs_stck_evlu_amt:"500",frcr_evlu_pfls_amt:"100",evlu_pfls_rt:"25",tr_crcy_cd:"USD"}],output2:{frcr_buy_amt_smtl2:"400",tot_evlu_pfls_amt:"100",tot_pftrt:"25",cash_amount:250,total_eval:750,valuation_status:"complete"}})));
  await page.route("**/api/markets/watchlists/overseas",r=>r.fulfill(json({status:"success",data:{market:"overseas",configured:true,count:1,entries:[{symbol:"AAPL",name:"Apple",exchange:"NAS"}]}})));
  await page.route("**/api/markets/overseas/session-authority?**", r => {
   const now = Math.floor(Date.now() / 1000);
@@ -46,17 +57,26 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  await page.goto(`${gateway}/markets/overseas-stock`, { waitUntil: "domcontentloaded" });
  await balanceReady;
  if (isMobile) {
-  await expect(page.locator(".ds-mobile-account-strip")).toContainText("주식+채권");
+  await expect(page.locator(".ds-mobile-account-strip")).toContainText("총 평가");
+  await expect(page.locator(".ds-mobile-account-strip")).toContainText("750");
+  await expect(page.locator(".ds-mobile-account-strip")).toContainText("총자산(현금·채권 포함)");
+  await expect(page.locator(".ds-mobile-account-strip")).toContainText("850");
   await page.locator(".ds-mobile-account-strip").click();
  } else {
   const accountTab = page.getByRole("button", { name: "계좌", exact: true });
   await accountTab.click();
   await expect(accountTab).toHaveClass(/ds-btn--primary/);
  }
+ await expect(panel).toContainText("상세는 운영자 인증 필요");
+ await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
+ await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-operator");
  await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toBeVisible();
- await expect(panel).toContainText("600 USD");
+ await expect(panel).toContainText("850 USD");
  await expect(panel).toContainText("마지막 값");
  await panel.scrollIntoViewIfNeeded();
  await panel.screenshot({ path: path.join(artifacts, `${info.project.name}-desk.png`) });
+ await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("wrong-fixture");
+ await expect(panel).toContainText("운영자 인증 실패");
+ await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });

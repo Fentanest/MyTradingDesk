@@ -220,6 +220,9 @@ export interface OverseasHolding {
 }
 
 export interface OverseasBalanceSummary {
+  cashAmount?: number | null;
+  totalEvaluation?: number;
+  totalEvaluationStatus?: "complete" | "partial";
   holdings: OverseasHolding[];
   totalProfitLoss: number;
   totalProfitRate: number | null;
@@ -2159,6 +2162,11 @@ export async function getOverseasBalanceSummary(
       exchange: String(item.ovrs_excg_cd ?? orderExchange),
       currency: String(item.tr_crcy_cd ?? currency),
     })),
+    ...(isToss || "cash_amount" in output2 ? {
+      cashAmount: typeof output2.cash_amount === "number" && Number.isFinite(output2.cash_amount) ? output2.cash_amount : null,
+      totalEvaluation: typeof output2.total_eval === "number" && Number.isFinite(output2.total_eval) ? output2.total_eval : undefined,
+      totalEvaluationStatus: output2.valuation_status === "complete" && typeof output2.total_eval === "number" && Number.isFinite(output2.total_eval) && typeof output2.cash_amount === "number" && Number.isFinite(output2.cash_amount) ? "complete" as const : "partial" as const,
+    } : {}),
     totalProfitLoss: toNumber(output2.tot_evlu_pfls_amt),
     totalProfitRate: isToss && output2.tot_pftrt === null ? null : toNumber(output2.tot_pftrt),
     realizedProfitLoss: toNumber(

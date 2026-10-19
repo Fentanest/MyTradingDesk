@@ -20,6 +20,35 @@ COOKIE_NAMES = {"SESSION", "XSRF-TOKEN", "UTK", "LTK", "FTK", "browserSessionId"
 QR_PATHS = {"/api/v2/login/wts/toss/qr", "/api/v2/login/wts/toss/status"}
 
 
+class LoginFailure(Exception):
+    """A fixed, secret-free reason code, never upstream exception text."""
+
+
+FAILURE_LABELS = {
+    "playwright_missing": "Playwright 미설치: requirements-toss-web-login.txt를 설치하세요.",
+    "browser_missing": "Playwright Chromium 미설치: python3 -m playwright install chromium을 실행하세요.",
+    "qr_not_found": "QR 버튼 미발견: 로그인 화면의 QR 버튼을 확인하세요.",
+    "login_timeout": "로그인 시간 초과: QR을 다시 스캔하고 1차 승인을 완료하세요.",
+    "second_approval_missing": "2차 승인 없음: 휴대폰에서 ‘이 기기 로그인 유지’를 승인하세요.",
+}
+
+
+def failure_message(error):
+    if isinstance(error, LoginFailure):
+        reason = FAILURE_LABELS.get(str(error), "로그인 처리 실패")
+    elif isinstance(error, KeyboardInterrupt):
+        reason = "사용자가 로그인을 중단했습니다."
+    elif isinstance(error, PermissionError):
+        reason = "세션 파일 접근 권한 오류: 실행 사용자와 디렉터리 권한을 확인하세요."
+    elif isinstance(error, TimeoutError) or type(error).__name__ == "TimeoutError":
+        reason = "브라우저 응답 시간 초과: 연결 상태를 확인하세요."
+    elif isinstance(error, (ValueError, OSError, SystemExit)):
+        reason = "로그인/세션 저장 실패: 경로·소유자·권한을 확인하세요."
+    else:
+        reason = "브라우저 로그인 실패: 브라우저 실행 환경을 확인하세요."
+    return reason + " 기존 세션 파일은 유지됩니다."
+
+
 def private_directory(path):
     path = Path(os.path.abspath(path))
     for part in [*reversed(path.parents), path]:
@@ -108,7 +137,7 @@ def wait_for_login(context, page, flow, timeout=600):
         if payload is not None:
             return payload
         page.wait_for_timeout(250)
-    raise TimeoutError("persistent approval not received")
+    raise LoginFailure("second_approval_missing" if flow.first_approval else "login_timeout")
 
 
 def main():
@@ -125,16 +154,27 @@ def main():
     with tempfile.TemporaryDirectory(dir=runtime, prefix="login-") as run:
         os.environ["TMPDIR"] = run
         tempfile.tempdir = run
-        from playwright.sync_api import sync_playwright
+        try:
+            from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout, Error as PlaywrightError
+        except ModuleNotFoundError:
+            raise LoginFailure("playwright_missing") from None
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=args.headless)
+            try:
+                browser = playwright.chromium.launch(headless=args.headless)
+            except PlaywrightError as error:
+                if "Executable doesn't exist" in str(error):
+                    raise LoginFailure("browser_missing") from None
+                raise
             try:
                 context = browser.new_context()
                 page = context.new_page()
                 flow = LoginFlow(Path(run) / "qr.png")
                 page.on("response", flow.response)
                 page.goto("https://www.tossinvest.com/account", wait_until="domcontentloaded")
-                page.get_by_role("button", name=re.compile("QR")).first.click(timeout=10000)
+                try:
+                    page.get_by_role("button", name=re.compile("QR")).first.click(timeout=10000)
+                except PlaywrightTimeout:
+                    raise LoginFailure("qr_not_found") from None
                 payload = wait_for_login(context, page, flow, args.timeout)
                 save_session(target, payload)
                 print("persistent SESSION 저장 완료. 게이트웨이 재생성 후 반영됩니다.", flush=True)
@@ -148,5 +188,5 @@ if __name__ == "__main__":
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         if isinstance(error, SystemExit) and error.code == 0:
             raise
-        print("로그인/저장 실패. 기존 세션 파일은 유지됩니다. 권한과 2차 승인을 확인하세요.", flush=True)
+        print(failure_message(error), flush=True)
         raise SystemExit(1) from None

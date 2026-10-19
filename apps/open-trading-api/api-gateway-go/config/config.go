@@ -33,10 +33,11 @@ type Config struct {
 	LSProdAccountPassword string
 	LSProdWsURL           string
 
-	TossWebSession    string // startup-only; never logged or copied to environment
-	TossProdAppKey    string
-	TossProdSecretKey string
-	TossProdURL       string
+	TossWebSessionError bool
+	TossWebSession      string // startup-only; never logged or copied to environment
+	TossProdAppKey      string
+	TossProdSecretKey   string
+	TossProdURL         string
 
 	OrderBrokerDefault         string
 	OrderAccountProfileDefault string

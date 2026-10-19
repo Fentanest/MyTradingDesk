@@ -449,7 +449,14 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 				profitRate = totalPnl / totalBuy * 100
 			}
 		}
-		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 보유잔고", "output1": output, "output2": fiber.Map{"tot_evlu_pfls_amt": totalPnl, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": buyAmount, "tot_evlu_amt": totalEval}}, nil
+		summary := fiber.Map{"tot_evlu_pfls_amt": totalPnl, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": buyAmount, "tot_evlu_amt": totalEval,
+			"cash_amount": nil, "total_eval": totalEval, "valuation_status": "partial", "cash_state": "unavailable", "cash_basis": "toss_usd_buying_power"}
+		// Same official cash policy as portfolio_source; web enrichment never feeds this route.
+		if cash, cashErr := tossBuyingPower(c.Context(), d.Toss, profile, "USD"); cashErr == nil {
+			summary["cash_amount"], summary["total_eval"] = cash, totalEval+cash
+			summary["cash_state"], summary["valuation_status"] = "actual", "complete"
+		}
+		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 보유잔고", "output1": output, "output2": summary}, nil
 	}
 	return nil, fmt.Errorf("unsupported overseas broker")
 }

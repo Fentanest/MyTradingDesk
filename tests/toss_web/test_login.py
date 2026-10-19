@@ -76,4 +76,16 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(len(waits), 2)
         self.assertTrue(payload['persistent'])
 
+    def test_failure_reasons_are_fixed_and_secret_free(self):
+        for code, phrase in [("playwright_missing", "Playwright 미설치"), ("browser_missing", "Chromium 미설치"), ("qr_not_found", "QR 버튼 미발견"), ("login_timeout", "시간 초과"), ("second_approval_missing", "2차 승인 없음")]:
+            self.assertIn(phrase, login.failure_message(login.LoginFailure(code)))
+        for error in [RuntimeError("private-cookie"), PermissionError("private-path"), TimeoutError("private-token")]:
+            self.assertNotIn("private-", login.failure_message(error))
+        for first in [False, True]:
+            flow = login.LoginFlow(Path("unused"), lambda _: None)
+            flow.first_approval = first
+            with self.assertRaises(login.LoginFailure) as caught:
+                login.wait_for_login(Context(), Page(), flow, timeout=0)
+            self.assertEqual(str(caught.exception), "second_approval_missing" if first else "login_timeout")
+
 if __name__ == '__main__': unittest.main()

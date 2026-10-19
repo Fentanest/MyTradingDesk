@@ -80,6 +80,36 @@ type tossWebDisplay struct {
 	Bonds     webPart[webBondData]   `json:"bonds"`
 	Realized  webPart[webProfitData] `json:"realized"`
 }
+
+// Public projection deliberately has no item lists or session expiry timestamp.
+type webBondSummary struct {
+	Evaluated webMoney `json:"evaluatedAmount"`
+}
+type webProfitSummary struct {
+	Month string   `json:"month"`
+	Total webMoney `json:"total"`
+}
+type tossWebSummary struct {
+	Source   string                    `json:"source"`
+	Status   string                    `json:"status"`
+	Expiring bool                      `json:"expiring"`
+	Bonds    webPart[webBondSummary]   `json:"bonds"`
+	Realized webPart[webProfitSummary] `json:"realized"`
+}
+
+func publicTossWeb(d tossWebDisplay) tossWebSummary {
+	out := tossWebSummary{Source: d.Source, Status: d.Status, Expiring: d.Expiring,
+		Bonds:    webPart[webBondSummary]{Status: d.Bonds.Status, AsOf: d.Bonds.AsOf},
+		Realized: webPart[webProfitSummary]{Status: d.Realized.Status, AsOf: d.Realized.AsOf}}
+	if d.Bonds.Data != nil {
+		out.Bonds.Data = &webBondSummary{Evaluated: d.Bonds.Data.Evaluated}
+	}
+	if d.Realized.Data != nil {
+		out.Realized.Data = &webProfitSummary{Month: d.Realized.Data.Month, Total: d.Realized.Data.Total}
+	}
+	return out
+}
+
 type webCookie struct {
 	Name    string  `json:"name"`
 	Value   string  `json:"value"`
@@ -110,8 +140,12 @@ type TossWeb struct {
 func emptyTossWeb(status string) tossWebDisplay {
 	return tossWebDisplay{Source: "토스 웹", Status: status, Bonds: webPart[webBondData]{Status: status}, Realized: webPart[webProfitData]{Status: status}}
 }
-func NewTossWeb(raw string) *TossWeb {
+func NewTossWeb(raw string, fileError bool) *TossWeb {
 	w := &TossWeb{http: &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errWebRedirect }}, display: emptyTossWeb("web_session_missing")}
+	if fileError {
+		w.display = emptyTossWeb("session_file_error")
+		return w
+	}
 	if raw == "" {
 		return w
 	}
@@ -276,7 +310,6 @@ func (w *TossWeb) read(ctx context.Context, method, endpoint string, body []byte
 }
 func validNumber(n *float64) bool                   { return n != nil && !math.IsNaN(*n) && !math.IsInf(*n, 0) }
 func validMoney(m webMoney) bool                    { return validNumber(m.KRW) && (m.USD == nil || validNumber(m.USD)) }
-func bothMoney(m webMoney) bool                     { return validMoney(m) && validNumber(m.USD) }
 func closeMoney(a, b float64, epsilon float64) bool { return math.Abs(a-b) <= epsilon+1e-8 }
 func (w *TossWeb) bonds(ctx context.Context, now time.Time, expected float64) (*webBondData, string) {
 	var snapshot struct {
@@ -289,23 +322,31 @@ func (w *TossWeb) bonds(ctx context.Context, now time.Time, expected float64) (*
 		return nil, status
 	}
 	b := snapshot.Bond
-	if snapshot.Date != now.In(kstZone).Format("2006-01-02") || snapshot.Complete == nil || !*snapshot.Complete || b == nil || b.Items == nil || !bothMoney(b.Evaluated) {
+	if snapshot.Date != now.In(kstZone).Format("2006-01-02") || snapshot.Complete == nil || !*snapshot.Complete || b == nil || b.Items == nil || !validMoney(b.Evaluated) {
 		return nil, "format_error"
 	}
 	seen := map[string]bool{}
 	krw, usd := 0.0, 0.0
+	allUSD := true
 	for _, row := range b.Items {
 		_, err := time.Parse("2006-01-02", row.Maturity)
-		if row.Code == "" || row.Name == "" || row.Type != "BOND" || err != nil || seen[row.Code] || !validNumber(row.Quantity) || *row.Quantity <= 0 || !bothMoney(row.Evaluated) || !bothMoney(row.Profit) || *row.Evaluated.KRW < 0 || *row.Evaluated.USD < 0 {
+		if row.Code == "" || row.Name == "" || row.Type != "BOND" || err != nil || seen[row.Code] || !validNumber(row.Quantity) || *row.Quantity <= 0 || !validMoney(row.Evaluated) || !validMoney(row.Profit) || *row.Evaluated.KRW < 0 || (row.Evaluated.USD != nil && *row.Evaluated.USD < 0) {
 			return nil, "format_error"
 		}
 		seen[row.Code] = true
 		krw += *row.Evaluated.KRW
-		usd += *row.Evaluated.USD
+		if row.Evaluated.USD == nil {
+			allUSD = false
+		} else {
+			usd += *row.Evaluated.USD
+		}
 	}
 	// overview is identity/cross-check evidence only; never add its bond again.
-	if !closeMoney(krw, *b.Evaluated.KRW, 1) || !closeMoney(usd, *b.Evaluated.USD, 0.01) || !closeMoney(expected, krw, 1) {
+	if !closeMoney(krw, *b.Evaluated.KRW, 1) || (allUSD && b.Evaluated.USD != nil && !closeMoney(usd, *b.Evaluated.USD, 0.01)) || !closeMoney(expected, krw, 1) {
 		return nil, "inconsistent_data"
+	}
+	if !allUSD {
+		b.Evaluated.USD = nil
 	}
 	return b, "ok"
 }
@@ -332,12 +373,13 @@ func (w *TossWeb) profits(ctx context.Context, now time.Time) (*webProfitData, s
 	if state := w.read(ctx, "POST", webCert+webProfit, body(map[string]any{"profitType": "sales"}), now, &total); state != "ok" {
 		return nil, state
 	}
-	if !bothMoney(total.Amount) {
+	if !validMoney(total.Amount) {
 		return nil, "format_error"
 	}
 	out := &webProfitData{Month: now.In(kstZone).Format("2006-01"), Total: total.Amount, Items: []webSale{}}
 	seen := map[string]string{}
 	krw, usd := 0.0, 0.0
+	allUSD := true
 	for page := 0; page < 50; page++ {
 		var data struct {
 			Content []json.RawMessage `json:"content"`
@@ -360,7 +402,7 @@ func (w *TossWeb) profits(ctx context.Context, now time.Time) (*webProfitData, s
 				return nil, "format_error"
 			}
 			date := webDate(row.Date)
-			if key.Key == "" || row.Code == "" || row.Name == "" || date < from || date > to || !validNumber(row.Quantity) || *row.Quantity <= 0 || !bothMoney(row.Profit) || !validMoney(row.Commission) || !validMoney(row.Tax) {
+			if key.Key == "" || row.Code == "" || row.Name == "" || date < from || date > to || !validNumber(row.Quantity) || *row.Quantity <= 0 || !validMoney(row.Profit) || !validMoney(row.Commission) || !validMoney(row.Tax) {
 				return nil, "format_error"
 			}
 			canonical, _ := json.Marshal(row)
@@ -375,11 +417,18 @@ func (w *TossWeb) profits(ctx context.Context, now time.Time) (*webProfitData, s
 			row.Date = date[:4] + "-" + date[4:6] + "-" + date[6:]
 			out.Items = append(out.Items, row)
 			krw += *row.Profit.KRW
-			usd += *row.Profit.USD
+			if row.Profit.USD == nil {
+				allUSD = false
+			} else {
+				usd += *row.Profit.USD
+			}
 		}
 		if !*data.HasNext {
-			if !closeMoney(krw, *total.Amount.KRW, 1) || !closeMoney(usd, *total.Amount.USD, 0.01) {
+			if !closeMoney(krw, *total.Amount.KRW, 1) || (allUSD && total.Amount.USD != nil && !closeMoney(usd, *total.Amount.USD, 0.01)) {
 				return nil, "inconsistent_data"
+			}
+			if !allUSD {
+				out.Total.USD = nil
 			}
 			return out, "ok"
 		}
@@ -431,16 +480,21 @@ func (w *TossWeb) refresh(account toss.Account, generation uint64, now time.Time
 		}
 		state = w.read(ctx, "GET", webCert+webOverview, nil, now, &overview)
 		if state == "ok" {
-			if account.AccountNo == "" || account.AccountSeq <= 0 || overview.AccountNo != account.AccountNo {
+			if account.AccountNo == "" || account.AccountSeq <= 0 {
 				state = "account_mismatch"
 			}
 			bond, exists := overview.Markets["us-bnd"]
-			if state == "ok" && (!exists || bond.AccountNo != account.AccountNo || !validNumber(bond.Evaluated)) {
+			if state == "ok" && (!exists || !validNumber(bond.Evaluated)) {
 				state = "account_unverified"
 			}
-			for _, m := range overview.Markets {
-				if state == "ok" && (!validNumber(m.Evaluated) || m.AccountNo == "" || m.AccountNo != account.AccountNo && *m.Evaluated != 0) {
-					state = "account_unverified"
+			for _, market := range []string{"us", "us-bnd"} {
+				m, exists := overview.Markets[market]
+				if state == "ok" {
+					if !exists || m.AccountNo == "" {
+						state = "account_unverified"
+					} else if m.AccountNo != account.AccountNo {
+						state = "account_mismatch"
+					}
 				}
 			}
 			if state == "ok" {
@@ -516,36 +570,46 @@ func (w *TossWeb) snapshot(account toss.Account, now time.Time) tossWebDisplay {
 	}
 	return out
 }
-func registerTossWeb(group fiber.Router, deps *Deps) {
-	group.Get("/toss-web", func(c *fiber.Ctx) error {
+func registerTossWeb(group fiber.Router, deps *Deps, details bool) {
+	path := "/toss-web"
+	if details {
+		path += "/details"
+	}
+	group.Get(path, func(c *fiber.Ctx) error {
+		respond := func(d tossWebDisplay) error {
+			if details {
+				return c.JSON(d)
+			}
+			return c.JSON(publicTossWeb(d))
+		}
 		c.Set("Cache-Control", "no-store")
 		if deps == nil || deps.TossWeb == nil {
-			return c.JSON(emptyTossWeb("web_session_missing"))
+			return respond(emptyTossWeb("web_session_missing"))
 		}
 		w := deps.TossWeb
 		if w.session.Version == 0 {
-			return c.JSON(w.snapshot(toss.Account{}, time.Now()))
+			return respond(w.snapshot(toss.Account{}, time.Now()))
 		}
 		if deps.Toss == nil {
-			return c.JSON(emptyTossWeb("account_unverified"))
+			return respond(emptyTossWeb("account_unverified"))
 		}
 		// This separate display request never holds up the official portfolio route.
 		ctx, cancel := context.WithTimeout(c.UserContext(), 2*time.Second)
 		defer cancel()
 		account, err := deps.Toss.Account(ctx, "prod")
 		if err != nil {
-			return c.JSON(emptyTossWeb("account_unverified"))
+			return respond(emptyTossWeb("account_unverified"))
 		}
 		if ref := c.Query("account_ref"); ref != "" {
 			bundle, release, err := acquirePortfolioGeneration(ctx, deps)
 			if err != nil {
-				return c.JSON(emptyTossWeb("account_unverified"))
+				return respond(emptyTossWeb("account_unverified"))
 			}
 			defer release()
 			if !bundle.Service.MatchesAccountReference(ref, "toss", account.AccountNo+":"+strconv.FormatInt(account.AccountSeq, 10)) {
-				return c.JSON(emptyTossWeb("account_mismatch"))
+				return respond(emptyTossWeb("account_mismatch"))
 			}
 		}
-		return c.JSON(w.snapshot(account, time.Now()))
+		return respond(w.snapshot(account, time.Now()))
 	})
 }

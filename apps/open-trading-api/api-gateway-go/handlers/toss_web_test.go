@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/gofiber/fiber/v2"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +30,7 @@ func webFixture(r *http.Request) (*http.Response, error) {
 	case webExpiry:
 		v = `"2026-10-26T23:00:00+09:00"`
 	case webOverview:
-		v = `{"accountNo":"fixture-account","overviewByMarket":{"us-bnd":{"accountNo":"fixture-account","evaluatedAmount":1400}}}`
+		v = `{"accountNo":"fixture-account","overviewByMarket":{"us":{"accountNo":"fixture-account","evaluatedAmount":100},"us-bnd":{"accountNo":"fixture-account","evaluatedAmount":1400}}}`
 	case webSnapshot:
 		v = `{"baseDate":"2026-10-19","evaluationComplete":true,"bond":{"evaluatedAmount":{"krw":1400,"usd":1},"items":[{"productCode":"bond-fixture","productName":"합성 국채","type":"BOND","maturityDate":"2030-01-01","quantity":2,"evaluatedAmount":{"krw":1400,"usd":1},"profitLossAmount":{"krw":140,"usd":0.1}}]}}`
 	case webProfit:
@@ -44,7 +46,7 @@ func testWeb(t *testing.T) *TossWeb {
 	t.Helper()
 	s := webSession{Version: 1, Persistent: true, UA: "fixture-browser", Device: "fixture-device", Cookies: []webCookie{{Name: "SESSION", Value: "fixture-only", Domain: ".tossinvest.com", Path: "/", Secure: true, Expires: float64(time.Now().Add(365 * 24 * time.Hour).Unix())}}}
 	b, _ := json.Marshal(s)
-	w := NewTossWeb(string(b))
+	w := NewTossWeb(string(b), false)
 	w.http.Transport = webTransport(webFixture)
 	return w
 }
@@ -247,4 +249,114 @@ func TestTossWebBondCrossCheckAndCookieDeletion(t *testing.T) {
 		t.Fatal("web delayed display read")
 	}
 	close(wait)
+}
+
+func TestTossWebPublicSummaryAndOperatorDetails(t *testing.T) {
+	w := testWeb(t)
+	runWeb(w)
+	// Freeze synthetic data and bypass refresh; no official or web network calls.
+	w.session = webSession{}
+	control, _ := newTestOperatorControl(t)
+	token := strings.Repeat("a", 64)
+	deps := &Deps{TossWeb: w, Operator: control}
+	app := fiber.New()
+	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+	RegisterPortfolio(app.Group("/api/portfolio", control.RequireOperator), deps)
+	for _, tc := range []struct {
+		path, token string
+		status      int
+		details     bool
+	}{
+		{"/toss-web", "", 200, false}, {"/toss-web/details", "", 401, false}, {"/toss-web/details", token, 200, true},
+	} {
+		req := httptest.NewRequest("GET", "/api/portfolio"+tc.path, nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != tc.status {
+			t.Fatalf("%s status %d", tc.path, res.StatusCode)
+		}
+		if tc.status != 200 {
+			continue
+		}
+		if res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatal("cache allowed")
+		}
+		var payload map[string]any
+		json.Unmarshal(raw, &payload)
+		for _, part := range []string{"bonds", "realized"} {
+			data := payload[part].(map[string]any)["data"].(map[string]any)
+			_, has := data["items"]
+			if has != tc.details {
+				t.Fatalf("%s items exposed/absent", part)
+			}
+		}
+		if !tc.details && (strings.Contains(string(raw), "productCode") || strings.Contains(string(raw), "expires_at")) {
+			t.Fatal("private fields in public DTO")
+		}
+	}
+}
+
+func TestTossWebNullableUSDAndUsedMarketsOnly(t *testing.T) {
+	w := testWeb(t)
+	w.http.Transport = webTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == webOverview {
+			return webResponse(`{"result":{"accountNo":"other-overall","overviewByMarket":{"us":{"accountNo":"fixture-account"},"us-bnd":{"accountNo":"fixture-account","evaluatedAmount":1400},"option":{"accountNo":"other-option","evaluatedAmount":900}}}}`, 200), nil
+		}
+		res, err := webFixture(r)
+		if r.URL.Path == webDaily || r.URL.Path == webSnapshot {
+			raw, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			// A domestic sale/bond row may have KRW only while the upstream total still has USD.
+			if r.URL.Path == webDaily {
+				raw = []byte(strings.ReplaceAll(string(raw), `"usd":0.1`, `"usd":null`))
+			} else {
+				raw = []byte(strings.Replace(string(raw), `"evaluatedAmount":{"krw":1400,"usd":1},"profitLossAmount"`, `"evaluatedAmount":{"krw":1400,"usd":null},"profitLossAmount"`, 1))
+				raw = []byte(strings.ReplaceAll(string(raw), `"usd":0.1`, `"usd":null`))
+			}
+			res.Body = io.NopCloser(strings.NewReader(string(raw)))
+		}
+		return res, err
+	})
+	runWeb(w)
+	d := w.display
+	if d.Status != "ok" || d.Bonds.Data == nil || d.Realized.Data == nil {
+		t.Fatalf("nullable/other market rejected: %s %s %s", d.Status, d.Bonds.Status, d.Realized.Status)
+	}
+	if d.Realized.Data.Total.USD != nil || d.Realized.Data.Items[0].Profit.USD != nil || d.Bonds.Data.Evaluated.USD != nil {
+		t.Fatal("missing USD became a total")
+	}
+	if *d.Realized.Data.Total.KRW != 140 || *d.Bonds.Data.Evaluated.KRW != 1400 {
+		t.Fatal("KRW lost")
+	}
+	// Summary USD null is valid too; missing KRW remains invalid.
+	w.http.Transport = webTransport(func(r *http.Request) (*http.Response, error) {
+		res, e := webFixture(r)
+		raw, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if r.URL.Path == webProfit {
+			raw = []byte(strings.Replace(string(raw), `"usd":0.1`, `"usd":null`, 1))
+		}
+		res.Body = io.NopCloser(strings.NewReader(string(raw)))
+		return res, e
+	})
+	if p, state := w.profits(context.Background(), webTestNow); state != "ok" || p.Total.USD != nil {
+		t.Fatal("nullable total rejected")
+	}
+	if validMoney(webMoney{}) {
+		t.Fatal("missing KRW accepted")
+	}
+}
+
+func TestTossWebSessionFileErrorStatus(t *testing.T) {
+	w := NewTossWeb("", true)
+	if d := w.snapshot(toss.Account{}, webTestNow); d.Status != "session_file_error" || d.Bonds.Status != d.Status || d.Realized.Status != d.Status {
+		t.Fatal("file error not isolated")
+	}
 }

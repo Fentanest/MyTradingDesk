@@ -69,7 +69,7 @@ func main() {
 		Kiwoom:     kiwoomClient,
 		LS:         lsClient,
 		Toss:       tossClient,
-		TossWeb:    handlers.NewTossWeb(cfg.TossWebSession),
+		TossWeb:    handlers.NewTossWeb(cfg.TossWebSession, cfg.TossWebSessionError),
 		RustEngine: envDefault("RUST_ENGINE_URL", "http://core-engine:2998"),
 		// tradingagents-web API는 WEB_BASE_PATH=/agents 로 내부 마운트되므로 접두사 포함이 기본값.
 		TradingAgents:      envDefault("TRADINGAGENTS_WEB_URL", "http://tradingagents-web:2999/agents"),

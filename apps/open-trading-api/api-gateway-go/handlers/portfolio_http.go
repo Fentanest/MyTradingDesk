@@ -785,6 +785,7 @@ func readPortfolioHMACKey(path string) ([]byte, error) {
 }
 
 func RegisterPortfolio(group fiber.Router, deps *Deps) {
+	registerTossWeb(group, deps, true)
 	registerPricingMutations(group, deps)
 	group.Post("/snapshots/capture", func(c *fiber.Ctx) error {
 		return capturePortfolioSnapshots(c, deps)

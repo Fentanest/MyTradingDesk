@@ -119,8 +119,15 @@ func loadCredentialFiles(cfg *Config, root string, required []string) error {
 		return fmt.Errorf("read credential directory: %w", err)
 	}
 	present := map[string]bool{}
+	cfg.TossWebSession = ""
+	cfg.TossWebSessionError = false
 	for _, entry := range entries {
 		name := entry.Name()
+		// Only the login writer's exact temporary-name family is isolated.
+		if suffix, ok := strings.CutPrefix(name, ".toss-web-session.tmp-"); ok && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
+			cfg.TossWebSessionError = true
+			continue
+		}
 		setter, ok := credentialFileAllowlist[name]
 		if !ok {
 			return fmt.Errorf("credential directory contains an unallowlisted filename: %s", name)
@@ -130,11 +137,19 @@ func loadCredentialFiles(cfg *Config, root string, required []string) error {
 			continue
 		}
 		value, err := readCredentialFile(root, name)
+		if name == "toss-web-session" && err != nil {
+			cfg.TossWebSessionError = true
+			present[name] = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		setter(cfg, value)
 		present[name] = true
+	}
+	if cfg.TossWebSessionError {
+		cfg.TossWebSession = ""
 	}
 	for _, name := range required {
 		if !present[name] {
