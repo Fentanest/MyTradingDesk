@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 )
 
@@ -186,17 +187,17 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 		emptyProven := rowCount > 0 || kisOverseasEmptyHoldingsExplicit(overseasPages[len(overseasPages)-1].doc)
 		setPortfolioHoldingsCoverage(&account, "USD", overseasEnd == "final" && rowsValid && emptyProven)
 	}
-	presentRaw, presentErr := deps.KIS.Call(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
+	presentRaw, presentHeaders, presentErr := deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R",
 		map[string]string{
 			"CANO": accountNo, "ACNT_PRDT_CD": productCode, "WCRC_FRCR_DVSN_CD": "02",
 			"NATN_CD": "000", "TR_MKET_CD": "00", "INQR_DVSN_CD": "00",
-		}, nil)
+		}, nil, nil)
 	usdGate := ""
 	if presentErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "USD cash unavailable")
-		usdGate = "present_call_error"
+		usdGate = "present_" + kisCallGate(presentRaw, presentHeaders, presentErr)
 	} else {
 		var present map[string]any
 		if err := json.Unmarshal(presentRaw, &present); err != nil {
@@ -658,7 +659,7 @@ func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context
 		"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R",
 		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode}, nil, nil)
 	if err != nil {
-		return 0, "margin_call_error"
+		return 0, "margin_" + kisCallGate(raw, headers, err)
 	}
 	if !kisContinuationFinal(headers) {
 		return 0, "tr_cont=" + kisTRContForLog(headers)
@@ -668,6 +669,51 @@ func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context
 		return 0, "margin_decode_error"
 	}
 	return portfolioKISForeignMarginUSDCash(doc)
+}
+
+var kisLogCode = regexp.MustCompile(`^[A-Za-z0-9_]{1,16}$`)
+
+// kisCallGate names a failed kis.Client call from what the client returns.
+// Without a response: call_context, call_transport (kis.TransportError, the
+// business send), call_read (kis.ReadError) or call_not_sent (token, config,
+// origin and other pre-send failures). With a response the client sets
+// X-MTD-HTTP-Status: non-2xx is call_http:<status>, a non-"0" rt_cd is
+// call_rt_cd:<rt_cd>:<msg_cd> (public codes only, never msg1), else call_schema.
+func kisCallGate(raw []byte, headers http.Header, err error) string {
+	if headers == nil {
+		var transportErr *kis.TransportError
+		var readErr *kis.ReadError
+		switch {
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			return "call_context"
+		case errors.As(err, &transportErr):
+			return "call_transport"
+		case errors.As(err, &readErr):
+			return "call_read"
+		default:
+			return "call_not_sent"
+		}
+	}
+	if status, convErr := strconv.Atoi(headers.Get("X-MTD-HTTP-Status")); convErr == nil && (status < 200 || status >= 300) {
+		return "call_http:" + strconv.Itoa(status)
+	}
+	var envelope struct {
+		RTCD  string `json:"rt_cd"`
+		MsgCD string `json:"msg_cd"`
+	}
+	if json.Unmarshal(raw, &envelope) == nil {
+		rtCD, msgCD := strings.TrimSpace(envelope.RTCD), strings.TrimSpace(envelope.MsgCD)
+		if rtCD != "" && rtCD != "0" {
+			if !kisLogCode.MatchString(rtCD) {
+				rtCD = "invalid"
+			}
+			if !kisLogCode.MatchString(msgCD) {
+				msgCD = "invalid"
+			}
+			return "call_rt_cd:" + rtCD + ":" + msgCD
+		}
+	}
+	return "call_schema"
 }
 
 // kisTRContForLog renders the raw response tr_cont: absent, blank, or quoted.
