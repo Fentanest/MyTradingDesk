@@ -70,7 +70,7 @@ export function performanceSummaryLabel(data?: PortfolioPageData | null): string
 }
 
 /** Explain withheld holdings totals without calculating a partial sum. */
-export function nativeTotalCoverageLabel(total: NativeTotal, valuations: readonly PortfolioPageValuation[]): string {
+export function nativeTotalCoverageLabel(total: NativeTotal, valuations: readonly Pick<PortfolioPageValuation, "broker" | "broker_label" | "native_currency_totals">[]): string {
  const incomplete = (value: NativeTotal) => [value.purchase_amount, value.evaluation_amount, value.gross_profit_loss].some(metric => metric.status !== "available");
  if (!incomplete(total)) return `보유 ${portfolioStateLabel(total.purchase_amount.status)}`;
  const brokers = [...new Set(valuations.filter(account => {

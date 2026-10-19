@@ -44,8 +44,13 @@ export function PortfolioAccountTable({ valuations, projectedValuations, account
           </tr></thead>
           <tbody>
             {rows.map(({ broker, account }) => {
-              const totals = projectedValuations?.find(value => value.account_ref === account?.account_ref)?.native_currency_totals
+              const projectedAccount = projectedValuations?.find(value => value.account_ref === account?.account_ref);
+              const totals = projectedAccount?.native_currency_totals
                 ?? account?.native_currency_totals ?? unavailableTotals();
+              const status = projectedAccount
+                ? totals.every(total => [total.purchase_amount, total.evaluation_amount, total.cash_amount].every(metric => metric.status === "available"))
+                  ? "재평가 확인" : "재평가 일부 미확인"
+                : portfolioStateLabel(account?.status ?? "source_unavailable");
               return <tr key={account?.account_ref ?? broker.id}>
                 <th scope="row" style={rowHeader}>{account ? accountLabels.get(account.account_ref) || broker.label : broker.label}</th>
                 <td className="ds-t-right">{account ? <span title={account.status === "complete" ? undefined : "현금 또는 평가 자료 일부 미조회"}>
@@ -59,7 +64,7 @@ export function PortfolioAccountTable({ valuations, projectedValuations, account
                     ? cash ? <span title={cash.reason}>{cash.value}</span> : "미조회"
                     : decimalMoney(total?.[metric.field].amount, metric.currency)}</td>;
                 })}
-                <td className="ds-t-right">{account ? `${account.holding_count}종목 · ${portfolioStateLabel(account.status)}` : "미조회"}</td>
+                <td className="ds-t-right">{account ? `${account.holding_count}종목 · ${status}` : "미조회"}</td>
               </tr>;
             })}
           </tbody>

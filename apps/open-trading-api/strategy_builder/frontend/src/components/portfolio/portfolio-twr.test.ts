@@ -5,7 +5,9 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { NativeCashValue } from "./NativeCashValue";
+import { PortfolioAccountTable } from "./PortfolioAccountTable";
 import type { PortfolioPageData, PortfolioTWRPoint } from "@/lib/api/portfolio";
+import type { PortfolioProjection } from "@/lib/api/pricing";
 import { decodePortfolioPage } from "@/lib/api/portfolio-contract";
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import { performanceRecordLabel, performanceSummaryLabel, nativeTotalCoverageLabel, decimalMoney, decimalPercent, decimalDirection, portfolioStateLabel, publicPerformanceLabel } from "./native-display";
@@ -66,6 +68,17 @@ function refresh(cached: PortfolioPageData) {
   return { selected: () => selected, data: () => data, deliverFresh, choose: (value: string) => choose({ target: { value } }) };
 }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+function renderNativeCards(data: PortfolioPageData, response: PortfolioProjection | null = null) {
+  const declarations = ["acceptedBatch", "nativeValuation", "nativeTotals", "nativeValuations"].map(name =>
+    `const ${find(node => ts.isVariableDeclaration(node) && node.name.getText(source) === name).getText(source)};`).join("\n");
+  const section = find(node => ts.isJsxElement(node) && node.openingElement.attributes.getText(source).includes('aria-label="통화별 전체 보유 합계"'));
+  return renderToStaticMarkup(execute<React.ReactElement>(`${declarations}\nreturn ${section.getText(source)};`, {
+    data, projectionBatch: response ? { response, scope: `${data.holding_generation}:UN:regular` } : null,
+    krSession: "UN", effectiveUsSession: "regular", styles: {}, afterCostEnabled: false,
+    decimalMoney, decimalPercent, decimalDirection, NativeCashValue, nativeTotalCoverageLabel, formatKstTimestamp,
+  }));
+}
 
 test("PORTFOLIO-T1 raw two points with only one finite point cannot win default or draw a chart", () => {
   const data = page([[0, null], [0, 1]]);
@@ -187,10 +200,8 @@ test("TWR-T1B latest record uses aggregate contributors while capture warnings t
 test("TWR-T1B currency cards explain withheld totals with only affected broker names", () => {
   const data = fixture();
   const total = structuredClone(data.native_currency_totals![1]);
-  const section = find(node => ts.isJsxElement(node) && node.openingElement.attributes.getText(source).includes('aria-label="통화별 전체 보유 합계"'));
-  const render = () => renderToStaticMarkup(execute<React.ReactElement>(`return ${section.getText(source)};`, {
-    nativeTotals: [total], data, styles: {}, afterCostEnabled: false, decimalMoney, decimalPercent, decimalDirection, NativeCashValue, nativeTotalCoverageLabel, formatKstTimestamp,
-  }));
+  data.native_currency_totals = [total];
+  const render = () => renderNativeCards(data);
   data.valuations = [];
   assert.doesNotMatch(render(), /합계 미확정/);
   for (const status of ["partial", "unavailable"] as const) {
@@ -211,4 +222,37 @@ test("TWR-T1B currency cards explain withheld totals with only affected broker n
   total.currency = "KRW";
   data.valuations = [{ ...fixture().valuations[0], broker_label: "키움증권", native_currency_totals: [total] }];
   assert.match(render(), /합계 미확정 — 국내 잔고 미조회: 키움증권/);
+});
+
+test("TWR-T1B-F1 accepted projection totals and reasons use the same response", () => {
+  const data = fixture();
+  const available = structuredClone(data.native_currency_totals![1]);
+  const partial = structuredClone(available);
+  for (const field of ["purchase_amount", "evaluation_amount", "gross_profit_loss"] as const) {
+    partial[field] = { ...partial[field], amount: null, status: "partial" };
+  }
+  const account = (broker: string, broker_label: string, total: typeof available) => ({
+    ...data.valuations[0], broker, broker_label, account_ref: `private_${broker}`,
+    status: total === partial ? "partial" : "complete", native_currency_totals: [total],
+  });
+  data.valuations = [account("kis", "한국투자증권", partial), account("toss", "토스", available)];
+  data.native_currency_totals = [{ ...partial, cash_amount: { ...available.cash_amount, amount: "777" } }];
+  const response: PortfolioProjection = {
+    calculated_at: data.as_of, projection_as_of: data.as_of, pricing_revision: "fixture-f1",
+    holding_generation: data.holding_generation, projections: [], native_currency_totals: [partial],
+    account_valuations: [
+      { account_ref: "private_kis", broker: "kis", native_currency_totals: [available] },
+      { account_ref: "private_toss", broker: "toss", native_currency_totals: [partial] },
+    ],
+  };
+  const html = renderNativeCards(data, response);
+  assert.match(html, /합계 미확정 — 해외 잔고 미조회: 토스/);
+  assert.doesNotMatch(html, /미조회:.*한국투자|777 USD|private_/);
+  assert.match(html, /<dt>평가액<\/dt><dd[^>]*>—<\/dd>/);
+  const table = renderToStaticMarkup(React.createElement(PortfolioAccountTable, {
+    valuations: data.valuations, projectedValuations: response.account_valuations, accountLabels: new Map(),
+  }));
+  const rows = [...table.matchAll(/<tr>(.*?)<\/tr>/g)].map(row => row[1].replace(/<[^>]+>/g, ""));
+  assert.match(rows.find(row => row.startsWith("한국투자"))!, /재평가 확인$/);
+  assert.match(rows.find(row => row.startsWith("토스"))!, /재평가 일부 미확인$/);
 });
