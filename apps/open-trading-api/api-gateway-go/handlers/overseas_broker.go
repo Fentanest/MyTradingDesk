@@ -13,6 +13,8 @@ package handlers
 //   - Toss: the common /api/v1/orders, holdings and order-info resources
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -344,10 +346,20 @@ func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker AccountBroker, op
 		if operation == "inquire-ccnl" || operation == "inquire-nccs" {
 			// Do not expose broker response text, or an incomplete list, to consumers.
 			status := fiber.StatusBadGateway
+			message := "주문 조회 실패"
 			if e, ok := err.(*fiber.Error); ok {
 				status = e.Code
+				switch status {
+				case fiber.StatusBadRequest:
+					message = "조회 기간 확인"
+				case fiber.StatusUnprocessableEntity:
+					message = "조회 기간을 줄여 주세요"
+				}
 			}
-			return errJSON(c, status, "주문 조회 실패")
+			if errors.Is(err, context.DeadlineExceeded) {
+				status, message = fiber.StatusGatewayTimeout, "주문 조회 시간 초과. 다시 조회해 주세요"
+			}
+			return errJSON(c, status, message)
 		}
 		return errJSON(c, fiber.StatusBadGateway, err.Error())
 	}
@@ -474,7 +486,7 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 
 // overseasOrderDates preserves explicit broker ledger dates. A one-sided range
 // denotes that day; an omitted range keeps the broker's current-day semantics.
-func overseasOrderDates(c *fiber.Ctx) ([]string, error) {
+func overseasOrderDates(c *fiber.Ctx, daily bool) ([]string, error) {
 	start, end := c.Query("ORD_STRT_DT"), c.Query("ORD_END_DT")
 	if start == "" && end == "" {
 		return []string{""}, nil
@@ -489,6 +501,15 @@ func overseasOrderDates(c *fiber.Ctx) ([]string, error) {
 	last, err2 := time.Parse("20060102", end)
 	if err1 != nil || err2 != nil || first.After(last) {
 		return nil, fiber.NewError(fiber.StatusBadRequest, "조회 기간 확인")
+	}
+	// Toss accepts a range in one request; do not enumerate its calendar days.
+	if !daily {
+		return []string{start, end}, nil
+	}
+	// The watch bot requests eight inclusive calendar days. Reject wider
+	// daily-ledger fanout before any upstream call or allocation.
+	if last.Sub(first) > 7*24*time.Hour {
+		return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 기간을 줄여 주세요")
 	}
 	dates := []string{}
 	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
@@ -515,10 +536,14 @@ func overseasOrderRows(raw map[string]any, key string) ([]map[string]any, error)
 }
 
 func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending bool) (fiber.Map, error) {
-	dates, err := overseasOrderDates(c)
+	dates, err := overseasOrderDates(c, provider == "kiwoom" || provider == "ls")
 	if err != nil {
 		return nil, err
 	}
+	// Leave three seconds for the HTTP response within the Rust caller's 15s
+	// timeout. This budget covers every date, page, cooldown and client retry.
+	ctx, cancel := context.WithTimeout(c.UserContext(), 12*time.Second)
+	defer cancel()
 	symbol := strings.ToUpper(strings.TrimSpace(c.Query("PDNO")))
 	mapped := make([]fiber.Map, 0)
 	switch provider {
@@ -539,13 +564,20 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 				dates[0] = usTradeDate()
 			}
 		}
+		calls := 0
 		for _, date := range dates {
 			cursor := ""
 			seen := map[string]bool{}
-			for page := 0; ; page++ {
-				if page >= 100 {
-					return nil, fmt.Errorf("overseas orders: page limit")
+			for {
+				if err := ctx.Err(); err != nil {
+					return nil, err
 				}
+				// Request-wide bound, including the one rate retry per page:
+				// eight days plus at most two extra pages/retries.
+				if calls >= 10 {
+					return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 기간을 줄여 주세요")
+				}
+				calls++
 				var raw map[string]any
 				var more bool
 				var next, listKey string
@@ -556,15 +588,26 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 						apiID = "ust21050"
 						body = map[string]any{"ord_dt": date, "slby_tp": "0", "stex_tp": "", "stk_cd": symbol}
 					}
-					_, response, continuation, callErr := d.Kiwoom.CallWithContinuation(c.Context(), profile, "/api/us/acnt", apiID, body, cursor)
+					_, response, continuation, callErr := d.Kiwoom.CallWithContinuation(ctx, profile, "/api/us/acnt", apiID, body, cursor)
+					// These two read TRs are outside the client's read-retry
+					// allowlist. Reuse its registered cooldown, same date/cursor,
+					// and retry once within this request's total call/time budget.
+					if code := mapString(response, "return_code"); callErr != nil && calls < 10 &&
+						(code == "1700" || code == "1701" || code == "1702") {
+						calls++
+						_, response, continuation, callErr = d.Kiwoom.CallWithContinuation(ctx, profile, "/api/us/acnt", apiID, body, cursor)
+					}
 					raw, err = response, callErr
 					more, next, listKey = continuation.More, continuation.NextKey, "result_list"
 				} else {
 					body := map[string]any{"COSAQ00102InBlock1": map[string]any{"RecCnt": 1, "QryTpCode": "1", "BkseqTpCode": "1", "OrdMktCode": market, "BnsTpCode": "0", "IsuNo": symbol, "SrtOrdNo": 999999999, "OrdDt": date, "ExecYn": "0", "CrcyCode": "000", "ThdayBnsAppYn": "0", "LoanBalHldYn": "0"}}
-					_, raw, err = d.LS.CallWithContinuation(c.Context(), profile, "/overseas-stock/accno", "COSAQ00102", body, cursor)
+					_, raw, err = d.LS.CallWithContinuation(ctx, profile, "/overseas-stock/accno", "COSAQ00102", body, cursor)
 					transport := asMap(raw["_ls_transport"])
 					more = strings.EqualFold(mapString(transport, "tr_cont"), "Y")
 					next, listKey = mapString(transport, "tr_cont_key"), "COSAQ00102OutBlock3"
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
 				}
 				if err != nil {
 					return nil, err
@@ -628,7 +671,10 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 			if page >= 100 {
 				return nil, fmt.Errorf("overseas orders: page limit")
 			}
-			_, raw, callErr := d.Toss.Call(c.Context(), profile, http.MethodGet, "/api/v1/orders?"+query.Encode(), nil, true)
+			_, raw, callErr := d.Toss.Call(ctx, profile, http.MethodGet, "/api/v1/orders?"+query.Encode(), nil, true)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if callErr != nil {
 				return nil, callErr
 			}
