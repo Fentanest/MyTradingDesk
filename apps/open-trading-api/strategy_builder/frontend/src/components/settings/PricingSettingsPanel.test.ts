@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import ts from "typescript";
+import { ApiError } from "@/lib/api/client";
+
+// SW-P6 D08·D37: execute the actual Panel load/select/write code with
+// controllable responses. Late answers for an earlier account must not move the
+// selection or rows; a failed first load must be retryable.
+const source = ts.createSourceFile("PricingSettingsPanel.tsx", readFileSync(new URL("./PricingSettingsPanel.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function declaration(name: string): string {
+  let found = "";
+  const visit = (node: ts.Node) => {
+    if (found) return;
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) found = `const ${node.getText(source)};`;
+    else if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node.getText(source);
+    else ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.ok(found, name);
+  return found;
+}
+const code = ["loadFailureText", "load", "selectAccount", "challengeFor", "write", "saveRow"].map(declaration).join("\n")
+  + "\nreturn { load, selectAccount, saveRow, selectedRef };";
+const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+
+type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (cause: unknown) => void };
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void; let reject!: (cause: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+const settingsFor = (account: string) => ({ selected_account_ref: account || undefined, accounts: [{ account_ref: "acct_A" }, { account_ref: "acct_B" }], rows: [{ row_id: `row-${account}` }] });
+
+function panel(selectedAccount = "") {
+  const state = { settings: null as null | { selected_account_ref?: string }, selectedAccount, loading: false, busy: false, loadError: "", error: "", notice: "" };
+  const requests: Array<{ account: string; reply: Deferred<unknown> }> = [];
+  const patches: Array<{ account: string; reply: Deferred<unknown> }> = [];
+  const deps = {
+    useCallback: (fn: unknown) => fn, ApiError,
+    selectedRef: { current: selectedAccount }, loadSeq: { current: 0 },
+    getPricingSettings: (account: string) => { const reply = deferred<unknown>(); requests.push({ account, reply }); return reply.promise; },
+    setSettings: (value: typeof state.settings) => { state.settings = value; },
+    setSelectedAccount: (value: string) => { state.selectedAccount = value; },
+    setDrafts: () => undefined,
+    setLoading: (value: boolean) => { state.loading = value; },
+    setLoadError: (value: string) => { state.loadError = value; },
+    setBusy: (value: boolean) => { state.busy = value; },
+    setError: (value: string) => { state.error = value; },
+    setNotice: (value: string) => { state.notice = value; },
+    operatorToken: "memory-only", crypto: { randomUUID: () => "uuid" },
+    issueOperatorChallenge: async () => ({ challenge_id: "challenge" }),
+    patchPricingRow: (_token: string, account: string) => { const reply = deferred<unknown>(); patches.push({ account, reply }); return reply.promise; },
+    publishPricingRevision: () => undefined, formatOperatorError: () => "write failed",
+    editablePath: () => "/notional_rate", drafts: { "row-acct_A": "0.001" }, selectedAccount,
+  };
+  const api = new Function(...Object.keys(deps), js)(...Object.values(deps)) as {
+    load: (account: string) => Promise<void>; selectAccount: (account: string) => void;
+    saveRow: (row: { row_id: string }) => Promise<void>; selectedRef: { current: string };
+  };
+  return { state, requests, patches, api };
+}
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("SW-P6 D08 late discovery and late account A answers do not revert a later pick of B", async () => {
+  const { state, requests, api } = panel();
+  void api.load(""); // initial discovery
+  api.selectAccount("acct_A");
+  api.selectAccount("acct_B");
+  requests[2].reply.resolve(settingsFor("acct_B"));
+  await tick();
+  requests[1].reply.resolve(settingsFor("acct_A"));
+  requests[0].reply.resolve(settingsFor("acct_A")); // a single-account style discovery answer arriving last
+  await tick();
+  assert.equal(state.selectedAccount, "acct_B");
+  assert.equal(state.settings?.selected_account_ref, "acct_B");
+  assert.equal(state.loading, false);
+});
+
+test("SW-P6 D08 control: discovery alone adopts the server's single-account pick", async () => {
+  const { state, requests, api } = panel();
+  void api.load("");
+  requests[0].reply.resolve(settingsFor("acct_A"));
+  await tick();
+  assert.equal(state.selectedAccount, "acct_A");
+  assert.equal(api.selectedRef.current, "acct_A");
+});
+
+test("SW-P6 D08 a save on A that finishes after switching to B neither reloads A nor moves the screen", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  const saving = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  api.selectAccount("acct_B");
+  requests[0].reply.resolve(settingsFor("acct_B"));
+  await tick();
+  assert.equal(patches[0].account, "acct_A"); // the write stays bound to the account it started on
+  patches[0].reply.resolve({ pricing_revision: "r2" });
+  await saving;
+  assert.deepEqual(requests.map(request => request.account), ["acct_B"]);
+  assert.equal(state.selectedAccount, "acct_B");
+  assert.equal(state.settings?.selected_account_ref, "acct_B");
+  assert.match(state.notice, /^acct_A · /);
+});
+
+test("SW-P6 D08 control: a save without switching reloads the same account", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  const saving = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  patches[0].reply.resolve({ pricing_revision: "r2" });
+  await tick();
+  requests[0].reply.resolve(settingsFor("acct_A"));
+  await saving;
+  assert.deepEqual(requests.map(request => request.account), ["acct_A"]);
+  assert.equal(state.settings?.selected_account_ref, "acct_A");
+  assert.equal(state.notice, "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+});
+
+test("SW-P6 D37 a failed first load shows a status and the retry loads again", async () => {
+  const { state, requests, api } = panel();
+  void api.load("");
+  requests[0].reply.reject(new ApiError(503, "pricing settings runtime unavailable"));
+  await tick();
+  assert.equal(state.loadError, "비용 설정 조회 실패 (HTTP 503)");
+  assert.equal(state.loading, false);
+  void api.load(api.selectedRef.current); // 다시 조회
+  assert.equal(state.loadError, "");
+  requests[1].reply.resolve(settingsFor(""));
+  await tick();
+  assert.ok(state.settings);
+  assert.equal(state.loadError, "");
+  const retry = source.getFullText().match(/<button[^>]*onClick=\{\(\) => void load\(selectedRef\.current\)\}>다시 조회<\/button>/);
+  assert.ok(retry && !retry[0].includes("selectedAccount"), "retry button stays usable without any account option");
+});
+
+test("SW-P6 D37 a network failure shows no raw browser text", async () => {
+  const { state, requests, api } = panel();
+  void api.load("");
+  requests[0].reply.reject(new TypeError("Failed to fetch"));
+  await tick();
+  assert.equal(state.loadError, "비용 설정 조회 실패");
+});
