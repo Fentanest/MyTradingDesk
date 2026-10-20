@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -343,6 +344,10 @@ func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker AccountBroker, op
 		return errJSON(c, fiber.StatusNotImplemented, "selected broker does not implement this KIS-only overseas account route")
 	}
 	if err != nil {
+		if operation == "inquire-balance" {
+			log.Printf("overseas balance failed broker=%s reason=%q", broker.Name(), err.Error())
+			return errJSON(c, fiber.StatusBadGateway, "해외 잔고 조회 지연")
+		}
 		if operation == "inquire-ccnl" || operation == "inquire-nccs" {
 			// Do not expose broker response text, or an incomplete list, to consumers.
 			status := fiber.StatusBadGateway
@@ -437,11 +442,11 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 			transport := asMap(raw["_ls_transport"])
 			cont := strings.TrimSpace(mapString(transport, "tr_cont"))
 			next := strings.TrimSpace(mapString(transport, "tr_cont_key"))
-			// COSOQ00201 has no body CTS: only its transport key can advance.
-			if cont != "Y" && next == "" {
+			// tr_cont determines completion; terminal responses may retain a key.
+			if cont != "Y" {
 				break
 			}
-			if cont != "Y" || next == "" || seen[next] {
+			if next == "" || seen[next] {
 				return nil, fmt.Errorf("조회 미완료")
 			}
 			seen[next], cursor = true, next
@@ -662,11 +667,7 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 							err = nil
 						}
 					}
-					// COSAQ00102 has no body CTS (SrtOrdNo is a query bound).
-					// A non-Y response with a remaining transport key is incomplete.
-					if err == nil && !more && next != "" {
-						err = fmt.Errorf("overseas orders: incomplete continuation")
-					}
+					// Only tr_cont=Y advances; a terminal transport key is ignored.
 				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()

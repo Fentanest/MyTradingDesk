@@ -10,7 +10,7 @@ import (
 )
 
 // The overseas TRs have transport keys, not body CTS fields. Cover the same
-// completion truth table without inventing undocumented body parameters.
+// completion rules without treating a terminal transport key as body CTS.
 func TestF4LSOverseasContinuation(t *testing.T) {
 	for _, balance := range []bool{true, false} {
 		for _, cont := range []string{"0", "N", "Y", " "} {
@@ -108,7 +108,7 @@ func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatal(err)
 	}
-	valid := ((cont != "Y" && key == "") || (cont == "Y" && key != "")) && mode == ""
+	valid := (cont != "Y" || key != "") && mode == ""
 	wantCalls := 1
 	if cont == "Y" && key != "" {
 		wantCalls = 2
