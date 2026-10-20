@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -81,6 +82,8 @@ def build_snapshot_restore_seed(snapshot_path: Path) -> Optional[RuntimeSnapshot
         run_kwargs={
             "run_id": run_id,
             "request": request,
+            # Capture older snapshots before prepare_run_for_restart mutates request.
+            "submitted_request": deepcopy(payload.get("submitted_request") or request),
             "status": payload.get("status", "completed"),
             "created_at": restore_timestamp(payload.get("created_at")),
             "started_at": restore_timestamp(payload.get("started_at")),

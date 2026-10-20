@@ -55,6 +55,8 @@ class AnalysisRun:
     # 이 값을 확인해 RunCancelledError를 던지고 status를 cancelled로 정리한다.
     cancel_requested: bool = field(default=False, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Submission identity stays unchanged when restart adjusts execution options.
+    submitted_request: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
 
 class RunCancelledError(Exception):

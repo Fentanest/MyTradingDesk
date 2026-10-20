@@ -1,7 +1,8 @@
-"""Submission retries never enqueue a second paid analysis within 24 hours."""
+"""Submission retries reuse retained runs in the 24h comparison window."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import threading
+import json
 
 from fastapi.testclient import TestClient
 
@@ -62,6 +63,34 @@ def test_no_id_preserves_independent_submissions_and_response(tmp_path, monkeypa
     assert set(first.json()) == set(second.json()) == {"run_id"}
     assert first.json()["run_id"] != second.json()["run_id"]
     assert len(manager._runs) == len(manager._queue) == 2
+
+
+def test_retry_after_restart_compares_original_clear_checkpoints(tmp_path, monkeypatch):
+    client, manager = client_and_manager(tmp_path, monkeypatch)
+    payload = {**PAYLOAD, "clear_checkpoints": True}
+    first = client.post("/api/runs", json=payload)
+    assert first.status_code == 202
+    run_id = first.json()["run_id"]
+    snapshot_path, = tmp_path.rglob("run_state.json")
+    snapshot = json.loads(snapshot_path.read_text())
+    assert snapshot.pop("submitted_request")["clear_checkpoints"] is True
+    # A pre-fix queued snapshot must capture its input before restart changes it.
+    snapshot_path.write_text(json.dumps(snapshot))
+
+    for _ in range(2):
+        restored = TradingAgentsWebManager()  # worker disabled by existing fixture
+        monkeypatch.setattr(app_module, "manager", restored)
+        run = restored._runs[run_id]
+        assert run.request["clear_checkpoints"] is False
+        assert run.submitted_request["clear_checkpoints"] is True
+        retry = client.post("/api/runs", json=payload)
+        assert retry.status_code == 202
+        assert retry.json() == first.json()
+        changed = client.post("/api/runs", json={**payload, "clear_checkpoints": False})
+        assert changed.status_code == 409
+        assert list(restored._runs) == list(restored._queue) == [run_id]
+        restored._persist_run_snapshot(run)
+    assert len(list(tmp_path.rglob("run_state.json"))) == 1
 
 
 def test_same_id_changed_analysis_input_is_409(tmp_path, monkeypatch):

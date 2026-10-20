@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import (
@@ -61,6 +62,7 @@ def submit_runtime_run(
         default_backend_url_fn=default_backend_url_fn,
         run_id_factory=run_id_factory,
     )
+    run.submitted_request = deepcopy(run.request)
     with condition:
         # Reuse the persisted request and creation time, including restored runs.
         # The fixed 24h window is bounded by retained/restored run history (100
@@ -74,7 +76,8 @@ def submit_runtime_run(
                 created_at = datetime.fromisoformat(existing.created_at.replace("Z", "+00:00"))
                 if now_fn() - created_at >= timedelta(hours=24):
                     continue
-                if existing.request != run.request:
+                original_request = existing.submitted_request or existing.request
+                if original_request != run.submitted_request:
                     raise ClientRequestConflict("client_request_id already used with different analysis inputs.")
                 return existing.run_id
         initialize_run_state_fn(run)
