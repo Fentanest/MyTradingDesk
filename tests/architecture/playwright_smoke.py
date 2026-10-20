@@ -39,7 +39,7 @@ def test_desktop_specs_cover_each_promoted_workspace():
     assert 'name: "통합"' not in desks  # 세션 배열로 J/NX/UN을 함께 검증한다.
     assert '"정규장", "NXT", "통합"' in desks
     # 미장은 수동 4세션 버튼 대신 서버의 활성 세션 권위와 불명 상태를 표시한다.
-    assert normalize_source('toHaveAttribute("data-market", "us")') in normalize_source(desks)
+    assert normalize_source('toHaveAttribute("data-market", "us")', language="ts") in normalize_source(desks, language="ts")
     assert '[data-desk-us-authority-state]' in desks
     assert 'toContainText(' in desks
     assert '현재 세션 확인 불가|현재 .+|장 마감|현재 세션 미확인' in desks
@@ -66,7 +66,7 @@ def test_desktop_specs_cover_each_promoted_workspace():
     ):
         assert path in navigation
     assert any(template["head"] == '[data-nav-id="' and len(template["spans"]) == 1
-               and normalize_source(template["spans"][0]["expression"]) == normalize_source('route.id')
+               and normalize_source(template["spans"][0]["expression"], language="ts") == normalize_source('route.id', language="ts")
                and template["spans"][0]["literal"] == '"]'
                for template in extract_ts_functions(navigation, templates=True))
     assert "TRACK_F_SCREENSHOT_DIR" in navigation
@@ -101,8 +101,8 @@ def test_mutating_e2e_paths_are_opt_in_and_live_writes_are_absent():
     assert 'BUILDER_MUTATION_E2E !== "1"' in builder_mobile
     assert 'WATCHBOT_DRY_MUTATION_E2E !== "1"' in watch_bot_mobile
     assert 'DESK_ORDER_DRY_E2E !== "1"' in desks_mobile
-    assert normalize_source('route("**/api/domestic-stock/order/execute"') in normalize_source(desks_mobile)
-    assert normalize_source('confirmLiveHeader).toBeUndefined()') in normalize_source(desks_mobile)
+    assert normalize_source('route("**/api/domestic-stock/order/execute"', language="ts") in normalize_source(desks_mobile, language="ts")
+    assert normalize_source('confirmLiveHeader).toBeUndefined()', language="ts") in normalize_source(desks_mobile, language="ts")
     assert "WATCHBOT_LIVE_MUTATION_E2E" not in watch_bot
     assert "WATCHBOT_LIVE_MUTATION_E2E" not in watch_bot_mobile
     assert "X-Confirm-Live" not in watch_bot
@@ -124,7 +124,7 @@ def test_mobile_specs_cover_navigation_layout_and_overflow_contracts():
     builder = _read("builder.mobile.spec.ts")
 
     assert 'data-mobile-screen", "home"' in desks
-    assert normalize_source('await page.goBack()') in normalize_source(desks)
+    assert normalize_source('await page.goBack()', language="ts") in normalize_source(desks, language="ts")
     assert 'name: "주문 전송"' in desks
     assert "toBeDisabled()" in desks
     assert 'name: "전역 주요 화면"' in desks
@@ -137,7 +137,7 @@ def test_mobile_specs_cover_navigation_layout_and_overflow_contracts():
     assert '.ds-desk-mobile-sessions [data-desk-us-authority-state]' in desks
     assert '현재 세션 확인 불가|현재 .+|장 마감|현재 세션 미확인' in desks
     assert '"주간거래", "프리마켓", "정규장", "애프터마켓"' not in desks
-    assert normalize_source('locator("[data-desk-chart-viewport]")') in normalize_source(desks)
+    assert normalize_source('locator("[data-desk-chart-viewport]")', language="ts") in normalize_source(desks, language="ts")
     assert "toBeGreaterThanOrEqual(300)" in desks
     assert 'toBe("3000")' in desks
     assert "setViewportSize" in desks
@@ -156,7 +156,7 @@ def test_mobile_specs_cover_navigation_layout_and_overflow_contracts():
     assert "/trading/builder" in workspace
     assert "/trading/watch-bot" in workspace
     assert "__mytradingdeskSheet" in workspace
-    assert normalize_source('await page.goBack()') in normalize_source(workspace)
+    assert normalize_source('await page.goBack()', language="ts") in normalize_source(workspace, language="ts")
     assert "expectNoPageOverflow" in workspace
 
 

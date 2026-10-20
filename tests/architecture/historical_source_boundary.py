@@ -484,8 +484,8 @@ def test_allowlists_are_static_exact_and_owned() -> None:
         assert directory.strip() and category in EXCLUSION_POLICIES
 
     source = Path(__file__).read_text(encoding="utf-8")
-    assert normalize_source('TRANSPORT_ALLOWLIST = {') in normalize_source(source)
-    assert normalize_source('REGISTRY_ALLOWLIST = {') in normalize_source(source)
+    assert normalize_source('TRANSPORT_ALLOWLIST = {', language="python") in normalize_source(source, language="python")
+    assert normalize_source('REGISTRY_ALLOWLIST = {', language="python") in normalize_source(source, language="python")
     assert "TRANSPORT_ALLOWLIST = " + "runtime" not in source
     assert "REGISTRY_ALLOWLIST = " + "runtime" not in source
 
@@ -630,7 +630,7 @@ def test_split_p3m1_order_account_paths_do_not_use_candle_storage() -> None:
         runtime = source.split("#[cfg(test)]", 1)[0]
         assert "crate::candle::" not in runtime
         assert "candle_store" not in runtime and "historical_reader" not in runtime
-        assert normalize_source('crate::candle_time::kst_naive_to_epoch(') in normalize_source(source)
+        assert normalize_source('crate::candle_time::kst_naive_to_epoch(', language="rust") in normalize_source(source, language="rust")
     utility = (engine / "src/candle_time.rs").read_text(encoding="utf-8")
     assert "pub fn kst_naive_to_epoch(" in utility
     assert "candle_store" not in utility and "historical_reader" not in utility

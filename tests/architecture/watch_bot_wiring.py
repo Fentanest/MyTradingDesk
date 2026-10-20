@@ -7,7 +7,7 @@ import re
 
 import yaml
 
-from .conftest import normalize_source
+from .conftest import normalize_source, code_without_comments, parse_entries
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -703,13 +703,13 @@ def test_watch_bot_durable_ownership_erasure_and_orphaning_writes_are_allowliste
     # in-memory workspaces. They are not production ownership writers. Keep
     # exact counts and the cfg(test) linkage, never a directory-wide exception.
     history = (ROOT / "apps/open-trading-api/core-engine-rust/src/watch_bot/history.rs").read_text()
-    assert normalize_source('#[cfg(test)]\n#[path = "history_tests.rs"]\nmod tests;') in normalize_source(history)
+    assert normalize_source('#[cfg(test)]\n#[path = "history_tests.rs"]\nmod tests;', language="rust") in normalize_source(history, language="rust")
     protection = (ROOT / "apps/open-trading-api/core-engine-rust/src/watch_bot/protect_ledger.rs").read_text()
-    assert normalize_source('#[cfg(test)]\n#[path = "protect_ledger_tests.rs"]\nmod tests;') in normalize_source(protection)
+    assert normalize_source('#[cfg(test)]\n#[path = "protect_ledger_tests.rs"]\nmod tests;', language="rust") in normalize_source(protection, language="rust")
     rebase = (ROOT / "apps/open-trading-api/core-engine-rust/src/watch_bot/protect_rebase.rs").read_text()
-    assert normalize_source('let revision = candidate.runtime.state_revision;') in normalize_source(rebase)
-    assert normalize_source('replace_workspace_job_if_revision_matches(workspace, revision, candidate)?') in normalize_source(rebase)
-    assert normalize_source('save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?') in normalize_source(rebase)
+    assert normalize_source('let revision = candidate.runtime.state_revision;', language="rust") in normalize_source(rebase, language="rust")
+    assert normalize_source('replace_workspace_job_if_revision_matches(workspace, revision, candidate)?', language="rust") in normalize_source(rebase, language="rust")
+    assert normalize_source('save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?', language="rust") in normalize_source(rebase, language="rust")
     # SPL-S4A/F1: offline intent-fsync bootstrap and two synthetic mismatch fixtures.
     assert writes == Counter({
         ("apps/open-trading-api/core-engine-rust/src/watch_bot/protect_ledger_tests.rs", "workspace_map_insert"): 1,
@@ -746,9 +746,9 @@ def test_watch_bot_durable_ownership_erasure_and_orphaning_writes_are_allowliste
     manager = (ROOT / "apps/open-trading-api/core-engine-rust/src/watch_bot/manager_api.rs").read_text()
     cycle = (ROOT / "apps/open-trading-api/core-engine-rust/src/watch_bot/cycle.rs").read_text()
     assert "validate_job_deletion(job)?" in control
-    assert normalize_source('validate_stock_removal(current, &request.stocks)?') in normalize_source(manager)
-    assert normalize_source('replace_workspace_job_if_revision_matches(') in normalize_source(cycle)
-    assert normalize_source('restore_authored_stocks(&mut updated.authored_stocks') in normalize_source(cycle)
+    assert normalize_source('validate_stock_removal(current, &request.stocks)?', language="rust") in normalize_source(manager, language="rust")
+    assert normalize_source('replace_workspace_job_if_revision_matches(', language="rust") in normalize_source(cycle, language="rust")
+    assert normalize_source('restore_authored_stocks(&mut updated.authored_stocks', language="rust") in normalize_source(cycle, language="rust")
 
 
 def test_watch_bot_architecture_scanner_detects_synthetic_multiline_bypasses():
@@ -1150,7 +1150,7 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
         / "auto-trading-watch-bot-behavior.md"
     ).read_text(encoding="utf-8")
 
-    assert normalize_source('route("/api/auto-trading/dashboard"') in normalize_source(rust_main)
+    assert normalize_source('route("/api/auto-trading/dashboard"', language="rust") in normalize_source(rust_main, language="rust")
     assert '"/api/auto-trading/jobs"' in rust_main
     assert '"/api/auto-trading/kill-switch"' in rust_main
     assert '"/api/auto-trading/settings"' in rust_main
@@ -1176,7 +1176,7 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
     assert "rebuild_job_owned_state" in rust_watch_bot
     assert "rebuild_live_strategy_state" not in rust_watch_bot
     assert "fetch_gateway_order_history" in rust_watch_bot
-    assert normalize_source('"{}/api/domestic-stock/order/history?mode={}&execution_provider={}&execution_profile={}&date_from={}&date_to={}"') in normalize_source(rust_watch_bot)
+    assert normalize_source('"{}/api/domestic-stock/order/history?mode={}&execution_provider={}&execution_profile={}&date_from={}&date_to={}"', language="rust") in normalize_source(rust_watch_bot, language="rust")
     assert "last_checkpoint_message" in rust_watch_bot
     assert "recovery_note" in rust_watch_bot
     assert "sync_all()" in rust_watch_bot
@@ -1200,11 +1200,12 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
     # 주문내역 조회는 AccountBroker 통일 때 broker_kis.go로 이동 — History가
     # 체결구분 전체("00")로 KIS daily-ccld를 호출하는 계약을 확인한다.
     assert normalize_source('kisDailyCcldParams(acct, prod, startDate, endDate, "00")') in normalize_source(broker_kis)
-    flavor = re.search(r"\btype\s+AppFlavor\s*=([^;]+);", app_flavor)
+    flavor = re.search(r"\btype\s+AppFlavor\s*=([^;]+);", code_without_comments(app_flavor))
     assert flavor is not None
-    assert {normalize_source(member) for member in flavor[1].split("|")} == {
-        normalize_source(repr(member)) for member in ("builder", "trading", "watchbot", "workspace")
-    }
+    members = parse_entries(flavor[1], r'''\s*("[a-z]+"|'[a-z]+')\s*(?:\|\s*|$)''')
+    names = [member[0][1:-1] for member in members]
+    assert len(names) == len(set(names))
+    assert set(names) == {"builder", "trading", "watchbot", "workspace"}
     assert '"/watch-bot"' in app_flavor
     assert "MobileWorkspaceNav" not in board_shell
     assert "BOARD_MENU_GROUPS" not in board_shell
@@ -1363,7 +1364,7 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
     assert 'job.status === "recovering"' in watch_bot_dashboard
     # 구 워치봇의 새 서킷 트립 브라우저 알림과 항상 보이는 작업별 headroom을
     # 신 ds 표현 경로로 옮긴다. 대시보드 외 추가 API 호출은 만들지 않는다.
-    assert normalize_source('Notification.requestPermission()') in normalize_source(watch_bot_risk_alerts)
+    assert normalize_source('Notification.requestPermission()', language="ts") in normalize_source(watch_bot_risk_alerts, language="ts")
     assert 'new Notification("감시봇 리스크 서킷 트립"' in watch_bot_risk_alerts
     assert "trippedMetricKeys" in watch_bot_risk_alerts
     assert "데스크톱 알림 켜기" in watch_bot_risk_alerts
@@ -1409,11 +1410,11 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
     assert 'title="주문 상태"' in watch_bot_stock_detail
     assert "VIBadge" in watch_bot_stock_detail
     assert "useVisiblePolling" in watch_bot_stock_detail
-    assert normalize_source('const PERIODS:') in normalize_source(watch_bot_stock_chart)
+    assert normalize_source('const PERIODS:', language="ts") in normalize_source(watch_bot_stock_chart, language="ts")
     assert '["D", "일봉"]' in watch_bot_stock_chart
     assert '["W", "주봉"]' in watch_bot_stock_chart
     assert '["M", "월봉"]' in watch_bot_stock_chart
-    assert normalize_source('const VENUES:') in normalize_source(watch_bot_stock_chart)
+    assert normalize_source('const VENUES:', language="ts") in normalize_source(watch_bot_stock_chart, language="ts")
     assert '["J", "KRX"]' in watch_bot_stock_chart
     assert '["NX", "NXT"]' in watch_bot_stock_chart
     assert '["UN", "통합"]' in watch_bot_stock_chart
@@ -1425,7 +1426,7 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
     assert "benchmarkComposite" in analytics_logic
     assert "informationRatio" in analytics_logic
     # 잡 상세는 5개 딥링크 탭과 폴링 중 편집값 보호 배너를 함께 보존한다.
-    assert normalize_source('["overview", "stocks", "analytics", "settings", "events"]') in normalize_source(watch_bot_job_detail)
+    assert normalize_source('["overview", "stocks", "analytics", "settings", "events"]', language="ts") in normalize_source(watch_bot_job_detail, language="ts")
     assert "서버 설정이 변경되었습니다" in watch_bot_job_detail
     assert ".runAction(jobId" in watch_bot_job_detail
     assert "WatchBotJobForm" in watch_bot_job_detail

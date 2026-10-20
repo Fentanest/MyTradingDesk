@@ -32,8 +32,8 @@ def test_builder_new_board_keeps_real_state_and_removes_draft_surface():
     assert "ALL_INDICATORS.length" in indicator
     # D2 changes the label; the real primitive inventory remains visible.
     assert "조건 구성 요소" in indicator
-    assert normalize_source('primitiveAnalysis.inventory.operators.map') in normalize_source(indicator)
-    assert normalize_source('primitiveAnalysis.inventory.operandTypes.map') in normalize_source(indicator)
+    assert normalize_source('primitiveAnalysis.inventory.operators.map', language="ts") in normalize_source(indicator, language="ts")
+    assert normalize_source('primitiveAnalysis.inventory.operandTypes.map', language="ts") in normalize_source(indicator, language="ts")
     assert "현재 구성에 보완하면 좋은 지표군" in indicator
     assert "handleAddIndicator(indicator)" in indicator
     assert 'aria-label="조건 논리 연산자"' in condition
@@ -127,10 +127,10 @@ def test_fill_event_condition_sources_are_visible_and_execute_in_stage_builder()
 
     for field in ("side", "fill_qty", "fill_price", "order_id"):
         assert f'value: "{field}"' in condition
-    assert normalize_source('eventFieldsEnabled={eventFieldsEnabled}') in normalize_source(read('components/board/builder/BuilderWorkspacePage.tsx'))
+    assert normalize_source('eventFieldsEnabled={eventFieldsEnabled}', language="ts") in normalize_source(read('components/board/builder/BuilderWorkspacePage.tsx'), language="ts")
     assert any(template["head"] == 'event.' and len(template["spans"]) == 1
-               and normalize_source(template["spans"][0]["expression"]) == normalize_source('left.eventField || "side"')
+               and normalize_source(template["spans"][0]["expression"], language="ts") == normalize_source('left.eventField || "side"', language="ts")
                and template["spans"][0]["literal"] == ''
                for template in extract_ts_functions(serializer, templates=True))
-    assert normalize_source('Value::String("event".to_string())') in normalize_source(rust_model)
-    assert normalize_source('state.get(&format!("event.{field}"))') in normalize_source(rust_runtime)
+    assert normalize_source('Value::String("event".to_string())', language="rust") in normalize_source(rust_model, language="rust")
+    assert normalize_source('state.get(&format!("event.{field}"))', language="rust") in normalize_source(rust_runtime, language="rust")

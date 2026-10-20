@@ -95,10 +95,10 @@ def test_deploy_path_rejects_an_external_revision_before_compose_build():
     source = script.read_text(encoding="utf-8")
     revision_command = re.search(r'(?m)^\s*EXPECTED_REVISION=("?)\$\((.*?)\)\1', source, re.S)
     assert revision_command and shlex.split(revision_command[2]) == ["git", "rev-parse", "--verify", "HEAD"]
-    assert any(shlex.split('git cat-file -e "${EXPECTED_REVISION}^{commit}"') == shlex.split(line.strip())[:4]
+    assert any(shlex.split('git cat-file -e "${EXPECTED_REVISION}^{commit}"', posix=False) == shlex.split(line.strip(), posix=False, comments=True)[:4]
                for line in source.replace("\\\n", "").splitlines() if re.match(r"\s*git\s+cat-file\b", line)
                and not re.search(r"'[^']*\$\{EXPECTED_REVISION\}[^']*'", line))
-    assert any(shlex.split(line) == ["export", "IMAGE_REVISION=${EXPECTED_REVISION}"]
+    assert any(shlex.split(line, posix=False, comments=True) == ["export", 'IMAGE_REVISION="${EXPECTED_REVISION}"']
                for line in source.replace("\\\n", "").splitlines() if re.match(r"\s*export\s+IMAGE_REVISION=", line)
                and not re.search(r"'[^']*\$\{EXPECTED_REVISION\}[^']*'", line))
     assert "source-build-images.tsv" in source
@@ -141,7 +141,7 @@ def test_manual_image_build_path_always_passes_the_actual_revision():
     assert "LIST_ARGS=(--list-images)" in push_source
     revision_command = re.search(r'(?m)^\s*EXPECTED_REVISION=("?)\$\((.*?)\)\1', deploy_source, re.S)
     assert revision_command and shlex.split(revision_command[2]) == ["git", "rev-parse", "--verify", "HEAD"]
-    assert any(shlex.split(line) == ["export", "IMAGE_REVISION=${EXPECTED_REVISION}"]
+    assert any(shlex.split(line, posix=False, comments=True) == ["export", 'IMAGE_REVISION="${EXPECTED_REVISION}"']
                for line in deploy_source.replace("\\\n", "").splitlines() if re.match(r"\s*export\s+IMAGE_REVISION=", line)
                and not re.search(r"'[^']*\$\{EXPECTED_REVISION\}[^']*'", line))
     assert "source-build-images.tsv" in deploy_source
@@ -209,20 +209,20 @@ def test_dev_init_derives_bind_directories_and_delegates_secret_provisioning():
     assert "config --format json" in source
     assert 'volume.get("type") != "bind"' in source
     assert "source.relative_to(project_root)" in source
-    assert any('${PROJECT_ROOT}/scripts/provision-runtime-secrets.sh' in shlex.split(line)
+    assert any('"${PROJECT_ROOT}/scripts/provision-runtime-secrets.sh"' in shlex.split(line, posix=False, comments=True)
                for line in source.replace("\\\n", "").splitlines()
                if "provision-runtime-secrets.sh" in line and not line.lstrip().startswith("#")
                and not re.search(r"'[^']*\$\{PROJECT_ROOT\}[^']*'", line))
-    assert any('${PROJECT_ROOT}/scripts/materialize-owner-secret-files.py' in shlex.split(line)
+    assert any('"${PROJECT_ROOT}/scripts/materialize-owner-secret-files.py"' in shlex.split(line, posix=False, comments=True)
                for line in source.replace("\\\n", "").splitlines()
                if "materialize-owner-secret-files.py" in line and not line.lstrip().startswith("#")
                and not re.search(r"'[^']*\$\{PROJECT_ROOT\}[^']*'", line))
     assert "token_hex" not in source
-    assert any(shlex.split('install -m 0640 "${PROJECT_ROOT}/.env.example"') == shlex.split(line.strip())[:4]
-               for line in source.splitlines() if line.strip().startswith("install")
+    assert any(shlex.split('install -m 0640 "${PROJECT_ROOT}/.env.example"', posix=False) == shlex.split(line.strip(), posix=False, comments=True)[:4]
+               for line in source.replace("\\\n", "").splitlines() if line.strip().startswith("install")
                and not re.search(r"'[^']*\$\{PROJECT_ROOT\}[^']*'", line))
-    assert any(shlex.split('[[ ! -e "${PROJECT_ROOT}/.env" ]]') == shlex.split(condition)
-               for condition in re.findall(r"\[\[[\s\S]*?\]\]", source)
+    assert any(shlex.split('[[ ! -e "${PROJECT_ROOT}/.env" ]]', posix=False) == shlex.split(condition, posix=False, comments=True)
+               for condition in re.findall(r"(?m)^[ \t]*if\s+(\[\[[\s\S]*?\]\])", source)
                if not re.search(r"'[^']*\$\{PROJECT_ROOT\}[^']*'", condition))
 
     compose = _load_compose()
@@ -251,10 +251,10 @@ def test_runtime_secret_provisioning_owns_portfolio_hmac_without_printing_values
     materializer = (ROOT / "scripts/materialize-owner-secret-files.py").read_text(
         encoding="utf-8"
     )
-    assert normalize_source('"tradingagents-web": TRADINGAGENTS_MAPPING') in normalize_source(materializer)
-    assert normalize_source('"tradingagents-cli": TRADINGAGENTS_MAPPING') in normalize_source(materializer)
-    assert normalize_source('"context-service": CONTEXT_SERVICE_MAPPING') in normalize_source(materializer)
-    assert normalize_source('"context-service": Path("context-service/credentials")') in normalize_source(materializer)
+    assert normalize_source('"tradingagents-web": TRADINGAGENTS_MAPPING', language="python") in normalize_source(materializer, language="python")
+    assert normalize_source('"tradingagents-cli": TRADINGAGENTS_MAPPING', language="python") in normalize_source(materializer, language="python")
+    assert normalize_source('"context-service": CONTEXT_SERVICE_MAPPING', language="python") in normalize_source(materializer, language="python")
+    assert normalize_source('"context-service": Path("context-service/credentials")', language="python") in normalize_source(materializer, language="python")
 
 
 def test_compose_keeps_wts_go_rust_boundaries_without_backtest_services():
@@ -590,7 +590,18 @@ def test_workspace_routes_stay_synchronized_across_registry_gateway_and_entry():
     assert "http://strategy-builder-ui:3000" not in nginx
     assert "http://trading-ui:3000" not in nginx
     assert "http://watch-bot-dry-ui:3000" not in nginx
-    redirects = re.findall(r"\breturn\s+(\d+)\s+([^;]+);", nginx)
+    lexer = shlex.shlex(nginx, posix=True, punctuation_chars="{};")
+    lexer.whitespace_split = True
+    tokens = list(lexer)  # shlex excludes # comments and retains directive values.
+    return_starts = [i for i, token in enumerate(tokens) if token == "return"]
+    redirects = []
+    for start in return_starts:
+        end = next((i for i in range(start + 1, len(tokens)) if tokens[i] == ";"), None)
+        assert end is not None, "unterminated nginx return"
+        words = tokens[start:end]
+        assert len(words) in (2, 3) and words[1].isdigit(), "unparsed nginx return"
+        redirects.append((int(words[1]), words[2] if len(words) == 3 else ""))
+    assert len(redirects) == len(return_starts)
     assert any(int(status) == 308 and path.startswith("/trading/builder")
                for status, path in redirects)
     assert any(int(status) == 308 and path.startswith("/trading/watch-bot")

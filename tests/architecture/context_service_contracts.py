@@ -31,11 +31,11 @@ def test_sec_recovery_control_plane_is_secret_authenticated_and_single_worker():
                and any(keyword.arg == "workers" and ast.literal_eval(keyword.value) == 1
                        for keyword in node.keywords)
                for node in ast.walk(main))
-    assert normalize_source('"coordination_mode": "single-process"') in normalize_source(app_source)
+    assert normalize_source('"coordination_mode": "single-process"', language="python") in normalize_source(app_source, language="python")
     assert '"/api/ops/sec/recovery-probe"' in app_source
     assert "secrets.compare_digest" in app_source
     assert "confirm_exact_url_browser_success" in app_source
-    assert normalize_source('source_maintenance.build(\n                    "financials_diagnostic"') in normalize_source(app_source)
+    assert normalize_source('source_maintenance.build(\n                    "financials_diagnostic"', language="python") in normalize_source(app_source, language="python")
 
     sec_source = (
         ROOT / "apps/context-service/service/providers/adapters/us_sec.py"
@@ -43,7 +43,7 @@ def test_sec_recovery_control_plane_is_secret_authenticated_and_single_worker():
     assert sec_source.count("recovery_cooldown_override=True") == 1
     assert "browser impersonation is forbidden" in sec_source
     assert '"response_diagnostics"' in sec_source
-    assert normalize_source('fcntl.flock(descriptor, fcntl.LOCK_EX)') in normalize_source(sec_source)
+    assert normalize_source('fcntl.flock(descriptor, fcntl.LOCK_EX)', language="python") in normalize_source(sec_source, language="python")
     assert '"sec-egress-rate-state.json"' in sec_source
     backoff = next(node.value for node in ast.parse(sec_source).body
                    if isinstance(node, ast.Assign)
@@ -92,7 +92,7 @@ def test_tradingagents_stays_bundle_only_and_context_service_driven():
     ).read_text(encoding="utf-8")
 
     assert "tool-round analysts are not supported by the bundle-only graph" in graph_setup
-    assert normalize_source('or "http://context-service:8003"') in normalize_source(context_client)
+    assert normalize_source('or "http://context-service:8003"', language="python") in normalize_source(context_client, language="python")
     assert '/api/context/{market}/{ticker}/bundle' in context_client
 def test_tradingagents_runtime_keeps_context_bundle_and_clear_api_after_jinja_retirement():
     runtime_path = (
@@ -127,7 +127,7 @@ def test_tradingagents_runtime_keeps_context_bundle_and_clear_api_after_jinja_re
         / "page.tsx"
     ).read_text(encoding="utf-8")
 
-    assert normalize_source('def clear_saved_reports(self) -> Dict[str, int]:') in normalize_source(runtime_source)
+    assert normalize_source('def clear_saved_reports(self) -> Dict[str, int]:', language="python") in normalize_source(runtime_source, language="python")
     assert "context_bundle_summary" in runtime_source
     assert "context-service bundle 수신" in runtime_source
     assert '@app.post("/api/reports/clear")' in web_app_source
@@ -573,9 +573,9 @@ def test_context_service_tests_never_write_the_compose_runtime_data_volume():
         encoding="utf-8"
     )
 
-    assert normalize_source('tempfile.mkdtemp(prefix="mytradingdesk-context-tests-")') in normalize_source(conftest)
-    assert normalize_source('os.environ["CONTEXT_SERVICE_DATA_ROOT"] = _TEST_DATA_ROOT') in normalize_source(conftest)
-    assert normalize_source('atexit.register(shutil.rmtree, _TEST_DATA_ROOT, ignore_errors=True)') in normalize_source(conftest)
+    assert normalize_source('tempfile.mkdtemp(prefix="mytradingdesk-context-tests-")', language="python") in normalize_source(conftest, language="python")
+    assert normalize_source('os.environ["CONTEXT_SERVICE_DATA_ROOT"] = _TEST_DATA_ROOT', language="python") in normalize_source(conftest, language="python")
+    assert normalize_source('atexit.register(shutil.rmtree, _TEST_DATA_ROOT, ignore_errors=True)', language="python") in normalize_source(conftest, language="python")
 
 
 def test_context_service_data_root_never_falls_back_to_the_source_tree():
@@ -586,7 +586,7 @@ def test_context_service_data_root_never_falls_back_to_the_source_tree():
 
     assert "Path.cwd()" not in config_source
     assert 'parent / "docker-compose.yml"' in config_source
-    assert normalize_source('parent / "data" / "context-service"') in normalize_source(config_source)
+    assert normalize_source('parent / "data" / "context-service"', language="python") in normalize_source(config_source, language="python")
     assert '"./data/context-service"' not in config_source
     assert "apps/context-service/data/context-service/" in gitignore
 
@@ -969,11 +969,11 @@ def test_context_service_kr_provider_keeps_support_helpers_outside_bundle_builde
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == None
                and {('kr_support', None)} <= {(alias.name, alias.asname) for alias in node.names}
                for node in ast.walk(ast.parse(kr_provider_source)))
-    assert normalize_source('return kr_support._enrich_kr_report_entries(') in normalize_source(kr_provider_source)
-    assert normalize_source('return kr_support._derive_kr_company_name(') in normalize_source(kr_provider_source)
-    assert normalize_source('return kr_support._resolve_company_query(') in normalize_source(kr_provider_source)
-    assert normalize_source('return kr_support._normalize_kr_context_ticker(') in normalize_source(kr_provider_source)
-    assert normalize_source('return kr_support._resolve_scope_groups(scope)') in normalize_source(kr_provider_source)
+    assert normalize_source('return kr_support._enrich_kr_report_entries(', language="python") in normalize_source(kr_provider_source, language="python")
+    assert normalize_source('return kr_support._derive_kr_company_name(', language="python") in normalize_source(kr_provider_source, language="python")
+    assert normalize_source('return kr_support._resolve_company_query(', language="python") in normalize_source(kr_provider_source, language="python")
+    assert normalize_source('return kr_support._normalize_kr_context_ticker(', language="python") in normalize_source(kr_provider_source, language="python")
+    assert normalize_source('return kr_support._resolve_scope_groups(scope)', language="python") in normalize_source(kr_provider_source, language="python")
     assert "def _enrich_kr_report_entries(" in kr_support_source
     assert "def _derive_kr_company_name(" in kr_support_source
     assert "def _resolve_company_query(" in kr_support_source
@@ -1007,10 +1007,10 @@ def test_context_service_kr_provider_delegates_bundle_build_to_builder_module():
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'kr_task_registry'
                and {('KR_GROUP_TASKS', None)} <= {(alias.name, alias.asname) for alias in node.names}
                for node in ast.walk(ast.parse(kr_provider_source)))
-    assert normalize_source('return build_kr_bundle_impl(') in normalize_source(kr_provider_source)
+    assert normalize_source('return build_kr_bundle_impl(', language="python") in normalize_source(kr_provider_source, language="python")
     assert "def build_kr_bundle(" in kr_builder_source
     assert "group_tasks=KR_GROUP_TASKS" in kr_provider_source
-    assert normalize_source('parse_simple_headlines_fn=parse_simple_headlines') in normalize_source(kr_provider_source)
+    assert normalize_source('parse_simple_headlines_fn=parse_simple_headlines', language="python") in normalize_source(kr_provider_source, language="python")
     assert "from .kr_task_registry import build_kr_named_tasks" in kr_builder_source
     assert "build_kr_named_tasks(" in kr_builder_source
 
@@ -1038,11 +1038,11 @@ def test_context_service_us_provider_keeps_support_helpers_outside_bundle_builde
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == None
                and {('us_support', None)} <= {(alias.name, alias.asname) for alias in node.names}
                for node in ast.walk(ast.parse(us_provider_source)))
-    assert normalize_source('return us_support._enrich_us_report_entries(') in normalize_source(us_provider_source)
-    assert normalize_source('return us_support._seven_days_back(analysis_date)') in normalize_source(us_provider_source)
-    assert normalize_source('return us_support._resolve_scope_groups(scope)') in normalize_source(us_provider_source)
-    assert normalize_source('return us_support._normalize_us_context_ticker(ticker)') in normalize_source(us_provider_source)
-    assert normalize_source('return us_support._get_us_financial_statements_block(') in normalize_source(us_provider_source)
+    assert normalize_source('return us_support._enrich_us_report_entries(', language="python") in normalize_source(us_provider_source, language="python")
+    assert normalize_source('return us_support._seven_days_back(analysis_date)', language="python") in normalize_source(us_provider_source, language="python")
+    assert normalize_source('return us_support._resolve_scope_groups(scope)', language="python") in normalize_source(us_provider_source, language="python")
+    assert normalize_source('return us_support._normalize_us_context_ticker(ticker)', language="python") in normalize_source(us_provider_source, language="python")
+    assert normalize_source('return us_support._get_us_financial_statements_block(', language="python") in normalize_source(us_provider_source, language="python")
     assert "def _enrich_us_report_entries(" in us_support_source
     assert "def _seven_days_back(" in us_support_source
     assert "def _resolve_scope_groups(" in us_support_source
@@ -1077,10 +1077,10 @@ def test_context_service_us_provider_delegates_bundle_build_to_builder_module():
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'us_task_registry'
                and {('US_GROUP_TASKS', None)} <= {(alias.name, alias.asname) for alias in node.names}
                for node in ast.walk(ast.parse(us_provider_source)))
-    assert normalize_source('return build_us_bundle_impl(') in normalize_source(us_provider_source)
+    assert normalize_source('return build_us_bundle_impl(', language="python") in normalize_source(us_provider_source, language="python")
     assert "def build_us_bundle(" in us_builder_source
     assert "group_tasks=US_GROUP_TASKS" in us_provider_source
-    assert normalize_source('build_statement_history_groups_fn=build_statement_history_groups') in normalize_source(us_provider_source)
+    assert normalize_source('build_statement_history_groups_fn=build_statement_history_groups', language="python") in normalize_source(us_provider_source, language="python")
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'us_task_registry'
                and {('build_us_named_tasks', None)} <= {(alias.name, alias.asname) for alias in node.names}
                for node in ast.walk(ast.parse(us_builder_source)))

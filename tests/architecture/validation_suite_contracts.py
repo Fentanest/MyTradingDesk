@@ -400,7 +400,7 @@ def test_validate_all_keeps_explicit_language_boundaries() -> None:
     assert "scripts/verify-api-spec-index.py" in source
     assert "scripts/verify-context-api-index.py" in source
     assert "scripts/check-generated-drift.py" in source
-    assert any(shlex.split(line.rstrip("\\"))[-2:] == ["all", "--strict"]
+    assert any(shlex.split(line.rstrip("\\"), comments=True)[-2:] == ["all", "--strict"]
                for line in source.splitlines() if "scripts/tz-matrix-test.sh" in line)
     assert 'scripts/tests/upstream-merge-scaffold.test.sh' in source
     assert 'scripts/test-wts-startup.py' in source
@@ -425,7 +425,7 @@ def test_validate_all_keeps_explicit_language_boundaries() -> None:
         encoding="utf-8"
     )
     assert "EXPECTED_FILES = frozenset(" in broker_index_source
-    assert normalize_source('CLASSIFIED_FILES = {') in normalize_source(broker_index_source)
+    assert normalize_source('CLASSIFIED_FILES = {', language="python") in normalize_source(broker_index_source, language="python")
     assert 'BROKER_ROOT.glob("*.md")' in broker_index_source
     assert "verify-context-api-index.py" in broker_index_source
 
@@ -464,7 +464,7 @@ def test_generated_drift_gate_pins_outputs_and_deleted_openapi_policy() -> None:
     assert "ls-market-event-contract.json" in source
     assert ".pytest_cache/phase2-openapi.yaml" not in source
     assert 'cache_dir / "phase2-openapi.yaml"' in source
-    assert normalize_source('OPEN_API_ROOT / "docs/openapi.yaml"') in normalize_source(source)
+    assert normalize_source('OPEN_API_ROOT / "docs/openapi.yaml"', language="python") in normalize_source(source, language="python")
     assert "check-generated-drift:" in makefile
 
 
@@ -489,7 +489,7 @@ def test_registry_overrides_own_preexisting_generated_handler_corrections() -> N
     builder_source = (
         ROOT / "apps/open-trading-api/tools/build_tr_registry.py"
     ).read_text(encoding="utf-8")
-    assert normalize_source('override_fields.pop("param_overrides", {})') in normalize_source(builder_source)
+    assert normalize_source('override_fields.pop("param_overrides", {})', language="python") in normalize_source(builder_source, language="python")
     assert "param_overrides references unknown params" in builder_source
 
 

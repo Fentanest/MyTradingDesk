@@ -37,6 +37,6 @@ def test_mk4_reservation_is_wired_at_both_token_owners():
     assert "m.reserveTokenIssue(appKey)" in go
     assert '"shared", "kis-token-issuance"' in go_res
     assert '.join("shared/kis-token-issuance")' in rust
-    assert normalize_source('Reservation::acquire(&dir, &reservation_key)') in normalize_source(rust)
-    assert normalize_source('require_kis_execution_origin(origin)?') in normalize_source(rust)
+    assert normalize_source('Reservation::acquire(&dir, &reservation_key)', language="rust") in normalize_source(rust, language="rust")
+    assert normalize_source('require_kis_execution_origin(origin)?', language="rust") in normalize_source(rust, language="rust")
     assert "KISApp2" not in rust and "KIS_WS_APP_2" not in rust

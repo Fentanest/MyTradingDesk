@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 
-from .conftest import normalize_source
+from .conftest import normalize_source, code_without_comments, parse_entries
 
 ROOT = Path(__file__).resolve().parents[2]
 OPEN_API = ROOT / "apps" / "open-trading-api"
@@ -47,7 +47,7 @@ def test_global_navigation_registry_lists_every_top_level_page_once():
         source.index("export const GLOBAL_NAVIGATION_BY_ID")
     ]
 
-    assert normalize_source('export const GLOBAL_NAVIGATION') in normalize_source(source)
+    assert normalize_source('export const GLOBAL_NAVIGATION', language="ts") in normalize_source(source, language="ts")
     assert "currentGlobalNavigationId" in source
     for page_id, public_path in EXPECTED_PAGES.items():
         assert navigation.count(f'id: "{page_id}"') == 1
@@ -69,11 +69,13 @@ def test_global_rail_is_static_and_has_no_market_or_session_data_dependency():
     assert "GLOBAL_NAVIGATION.map" in source
     assert 'data-testid="global-nav-rail"' in source
     assert 'data-testid="global-nav-content"' in source
-    scroll = re.search(r"\bnode\s*\.\s*scrollIntoView\s*\(\s*\{([^{}]*)\}", source)
+    scroll = re.search(r"\bnode\s*\.\s*scrollIntoView\s*\(\s*\{([^{}]*)\}", code_without_comments(source))
     assert scroll is not None
-    assert all(normalize_source(field) in normalize_source(scroll[1])
-               for field in ('block: "nearest"', 'inline: "center"'))
-    assert normalize_source('if (onNavigate) onNavigate(navigate)') in normalize_source(source)
+    entries = parse_entries(scroll[1], r"\s*(\w+)\s*:\s*([^,{}]+?)\s*(?:,\s*|$)")
+    options = dict(entries)
+    assert len(entries) == len(options), "duplicate scroll option"
+    assert options == {"block": '"nearest"', "inline": '"center"'}
+    assert normalize_source('if (onNavigate) onNavigate(navigate)', language="ts") in normalize_source(source, language="ts")
     for forbidden in (
         "useState",
         "useEffect",
@@ -129,10 +131,10 @@ def test_system_status_is_admitted_and_operator_token_is_memory_only():
 
     assert '"/system/status"' in flavor
     assert 'appPath: "/system/status"' in registry
-    assert normalize_source('<BoardShell') in normalize_source(panel)
+    assert normalize_source('<BoardShell', language="ts") in normalize_source(panel, language="ts")
     assert 'active="/system/status"' in panel
     assert "15_000" in panel
-    assert normalize_source('document.visibilityState === "visible"') in normalize_source(panel)
+    assert normalize_source('document.visibilityState === "visible"', language="ts") in normalize_source(panel, language="ts")
     assert 'type="password"' in panel
     assert "실계좌 안전 경계 — 수동 검증 제외" in panel
     assert "키움 실계좌에는 자동·수동 live ping을 실행하지 않습니다." in panel
@@ -173,7 +175,7 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
 
     assert '"/portfolio"' in flavor
     assert 'appPath: "/portfolio"' in registry
-    assert normalize_source('<BoardShell') in normalize_source(panel)
+    assert normalize_source('<BoardShell', language="ts") in normalize_source(panel, language="ts")
     assert 'active="/portfolio"' in panel
     # N13 U1 removes manual controls/imports/state from this page, not the
     # authenticated capture API used by operators outside the page.
@@ -183,17 +185,17 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
         "operatorOptions", "setToken", "setChallenge", "challengeID",
     ):
         assert forbidden not in panel
-    assert normalize_source('void getPortfolioPublicPerformance(controller.signal)') in normalize_source(panel)
-    assert normalize_source('const cached = await getPortfolioSnapshots(controller.signal)') in normalize_source(panel)
-    assert normalize_source('const fresh = await getPortfolioOverview(controller.signal)') in normalize_source(panel)
+    assert normalize_source('void getPortfolioPublicPerformance(controller.signal)', language="ts") in normalize_source(panel, language="ts")
+    assert normalize_source('const cached = await getPortfolioSnapshots(controller.signal)', language="ts") in normalize_source(panel, language="ts")
+    assert normalize_source('const fresh = await getPortfolioOverview(controller.signal)', language="ts") in normalize_source(panel, language="ts")
     assert panel.index("getPortfolioSnapshots(controller.signal)") < panel.index(
         "getPortfolioOverview(controller.signal)"
     )
     for path in ("snapshots", "overview", "performance"):
         assert f'"/api/portfolio/{path}"' in client
-    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/snapshots", { signal })') in normalize_source(client)
-    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/overview", { signal })') in normalize_source(client)
-    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/performance", { signal })') in normalize_source(client)
+    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/snapshots", { signal })', language="ts") in normalize_source(client, language="ts")
+    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/overview", { signal })', language="ts") in normalize_source(client, language="ts")
+    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/performance", { signal })', language="ts") in normalize_source(client, language="ts")
     assert "TWR 그래프는 계산 가능한 스냅샷 2일치부터 그려집니다." in panel
     # D2 wording; signal-only automatic GETs above still enforce the boundary.
     assert "전 계좌 자동 조회 · 일별 TWR" in panel
@@ -201,15 +203,21 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
     assert "전 계좌 조회 (실계좌 fan-out)" not in panel
     # Exact automatic GETs above remain signal-only and decode the raw DTO.
     assert client.count("decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>") == 3
-    assert normalize_source('apiGet<PortfolioPublicPerformance>("/api/portfolio/public-performance", { signal })') in normalize_source(client)
-    assert normalize_source('export async function capturePortfolioSnapshots(') in normalize_source(client)
+    assert normalize_source('apiGet<PortfolioPublicPerformance>("/api/portfolio/public-performance", { signal })', language="ts") in normalize_source(client, language="ts")
+    assert normalize_source('export async function capturePortfolioSnapshots(', language="ts") in normalize_source(client, language="ts")
     assert '"/api/portfolio/snapshots/capture"' in client
-    assert any(all(normalize_source(field) in normalize_source(body)
-                   for field in ("idempotency_key: idempotencyKey", "challenge_id: challengeID"))
-               for body in re.findall(r"\{([^{}]*)\}", client))
+    capture_body = re.search(
+        r'"/api/portfolio/snapshots/capture"\s*,\s*\{([^{}]*)\}',
+        code_without_comments(client),
+    )
+    assert capture_body is not None
+    entries = parse_entries(capture_body[1], r"\s*(\w+)\s*:\s*([^,{}]+?)\s*(?:,\s*|$)")
+    fields = dict(entries)
+    assert len(entries) == len(fields), "duplicate capture field"
+    assert fields == {"idempotency_key": "idempotencyKey", "challenge_id": "challengeID"}
     assert "deskPortfolioQuoteCodes" in panel
     assert panel.count("useQuoteOnlyStream({") == 2
-    assert normalize_source('useQuoteOnlyStream({') in normalize_source(desk_hook)
+    assert normalize_source('useQuoteOnlyStream({', language="ts") in normalize_source(desk_hook, language="ts")
     assert "/api/markets/realtime/stream" not in quote_hook
     assert "new EventSource" not in quote_hook
     assert "frame.axis === axis" in quote_hook

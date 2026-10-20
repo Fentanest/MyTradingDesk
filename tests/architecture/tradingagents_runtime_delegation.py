@@ -200,7 +200,7 @@ def test_tradingagents_runtime_delegates_persisted_run_restore_loop_to_runtime_p
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'runtime_persisted_runs'
                and {('load_persisted_runs', None)} <= {(alias.name, alias.asname) for alias in node.names}
                for node in ast.walk(ast.parse(runtime_manager_bindings_source)))
-    assert normalize_source('restored_runs, pending_requeue = load_persisted_runs(') in normalize_source(runtime_manager_bindings_source)
+    assert normalize_source('restored_runs, pending_requeue = load_persisted_runs(', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
     assert "def load_persisted_runs(" in runtime_persisted_runs_source
     assert "discover_runtime_snapshot_paths_fn" in runtime_persisted_runs_source
     assert "build_snapshot_restore_seed_fn" in runtime_persisted_runs_source
@@ -209,9 +209,9 @@ def test_tradingagents_runtime_delegates_persisted_run_restore_loop_to_runtime_p
     assert "reconstruct_individual_reports_from_grouped_fn" in runtime_persisted_runs_source
     assert "prepare_run_for_restart_fn" in runtime_persisted_runs_source
     assert "refresh_report_views_fn" in runtime_persisted_runs_source
-    assert normalize_source('base_dir = Path(results_root) / "by_date"') in normalize_source(runtime_persisted_runs_source)
-    assert normalize_source('snapshot_paths = discover_runtime_snapshot_paths_fn(base_dir, limit=limit)') in normalize_source(runtime_persisted_runs_source)
-    assert normalize_source('legacy_summary_paths = discover_legacy_summary_paths_fn(') in normalize_source(runtime_persisted_runs_source)
+    assert normalize_source('base_dir = Path(results_root) / "by_date"', language="python") in normalize_source(runtime_persisted_runs_source, language="python")
+    assert normalize_source('snapshot_paths = discover_runtime_snapshot_paths_fn(base_dir, limit=limit)', language="python") in normalize_source(runtime_persisted_runs_source, language="python")
+    assert normalize_source('legacy_summary_paths = discover_legacy_summary_paths_fn(', language="python") in normalize_source(runtime_persisted_runs_source, language="python")
     assert "snapshot_paths = discover_runtime_snapshot_paths(" not in runtime_source
     assert "legacy_summary_paths = discover_legacy_summary_paths(" not in runtime_source
 
@@ -323,8 +323,8 @@ def test_tradingagents_runtime_delegates_model_helpers_to_runtime_model_module()
     assert "class AnalysisRun:" in runtime_model_source
     assert "processed_message_ids" in runtime_model_source
     assert "lock: threading.Lock" in runtime_model_source
-    assert normalize_source('def detect_asset_type(ticker: str) -> str:') in normalize_source(runtime_model_source)
-    assert normalize_source('if is_crypto_ticker(ticker):') in normalize_source(runtime_model_source)
+    assert normalize_source('def detect_asset_type(ticker: str) -> str:', language="python") in normalize_source(runtime_model_source, language="python")
+    assert normalize_source('if is_crypto_ticker(ticker):', language="python") in normalize_source(runtime_model_source, language="python")
 
 
 
@@ -398,12 +398,12 @@ def test_tradingagents_runtime_delegates_submit_helpers_to_runtime_submit_module
     assert 'raise ValueError("Analysis date must use YYYY-MM-DD.")' not in runtime_source
     assert 'raise ValueError("Quick-thinking model is required.")' not in runtime_source
     assert "def build_submitted_run(" in runtime_submit_source
-    assert normalize_source('raise ValueError("Ticker is required.")') in normalize_source(runtime_submit_source)
-    assert normalize_source('raise ValueError("LLM provider is required.")') in normalize_source(runtime_submit_source)
-    assert normalize_source('raise ValueError("Analysis date must use YYYY-MM-DD.")') in normalize_source(runtime_submit_source)
-    assert normalize_source('raise ValueError("Quick-thinking model is required.")') in normalize_source(runtime_submit_source)
-    assert normalize_source('if asset_type == "crypto":') in normalize_source(runtime_submit_source)
-    assert normalize_source('request["backend_url"] = request.get("backend_url") or default_backend_url_fn(request["llm_provider"])') in normalize_source(runtime_submit_source)
+    assert normalize_source('raise ValueError("Ticker is required.")', language="python") in normalize_source(runtime_submit_source, language="python")
+    assert normalize_source('raise ValueError("LLM provider is required.")', language="python") in normalize_source(runtime_submit_source, language="python")
+    assert normalize_source('raise ValueError("Analysis date must use YYYY-MM-DD.")', language="python") in normalize_source(runtime_submit_source, language="python")
+    assert normalize_source('raise ValueError("Quick-thinking model is required.")', language="python") in normalize_source(runtime_submit_source, language="python")
+    assert normalize_source('if asset_type == "crypto":', language="python") in normalize_source(runtime_submit_source, language="python")
+    assert normalize_source('request["backend_url"] = request.get("backend_url") or default_backend_url_fn(request["llm_provider"])', language="python") in normalize_source(runtime_submit_source, language="python")
 
 
 
@@ -452,7 +452,7 @@ def test_tradingagents_runtime_delegates_query_helpers_to_runtime_query_api_modu
     assert "def build_run_detail_payload(" in runtime_query_api_source
     assert "def resolve_optional_run_value(" in runtime_query_api_source
     assert "def lookup_reports_for_runs(" in runtime_query_api_source
-    assert normalize_source('sorted(runs, key=lambda item: item.created_at, reverse=True)') in normalize_source(runtime_query_api_source)
+    assert normalize_source('sorted(runs, key=lambda item: item.created_at, reverse=True)', language="python") in normalize_source(runtime_query_api_source, language="python")
     assert "raise KeyError(run_id)" in runtime_query_api_source
     assert "build_report_lookup_results_fn(" in runtime_query_api_source
 
@@ -541,7 +541,7 @@ def test_tradingagents_runtime_delegates_report_update_helpers_to_runtime_report
 
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'runtime_manager_bindings'
                for node in ast.walk(ast.parse(runtime_source)))
-    assert normalize_source('bind_runtime_manager_callbacks(self)') in normalize_source(runtime_source)
+    assert normalize_source('bind_runtime_manager_callbacks(self)', language="python") in normalize_source(runtime_source, language="python")
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'runtime_state_service'
                for node in ast.walk(ast.parse(runtime_manager_bindings_source)))
     assert "update_runtime_agent_status" in runtime_manager_bindings_source
@@ -558,7 +558,7 @@ def test_tradingagents_runtime_delegates_report_update_helpers_to_runtime_report
     assert "def update_agent_status(" in runtime_report_updates_source
     assert "def update_report_section(" in runtime_report_updates_source
     assert "def update_individual_report(" in runtime_report_updates_source
-    assert normalize_source('individual_to_grouped_section.get(agent_key)') in normalize_source(runtime_report_updates_source)
+    assert normalize_source('individual_to_grouped_section.get(agent_key)', language="python") in normalize_source(runtime_report_updates_source, language="python")
     assert "persist_run_snapshot(run)" in runtime_report_updates_source
 
 
@@ -725,7 +725,7 @@ def test_tradingagents_runtime_delegates_event_helpers_to_runtime_events_module(
     assert "def append_message_event(" in runtime_events_source
     assert "def append_tool_call_event(" in runtime_events_source
     assert "def process_chunk_events(" in runtime_events_source
-    assert normalize_source('run.processed_message_ids.add(msg_id)') in normalize_source(runtime_events_source)
+    assert normalize_source('run.processed_message_ids.add(msg_id)', language="python") in normalize_source(runtime_events_source, language="python")
     assert "classify_message_type" in runtime_events_source
 
 
@@ -766,18 +766,18 @@ def test_tradingagents_runtime_delegates_config_helpers_to_runtime_config_module
     assert "build_runtime_model_options" in runtime_source
     assert "default_backend_url" in runtime_source
     assert "fetch_openrouter_models" in runtime_source
-    assert normalize_source('bind_runtime_manager_config_helpers(') in normalize_source(runtime_source)
-    assert normalize_source('build_runtime_model_options_fn=build_runtime_model_options') in normalize_source(runtime_source)
-    assert normalize_source('default_backend_url_fn=default_backend_url') in normalize_source(runtime_source)
-    assert normalize_source('fetch_openrouter_models_fn=fetch_openrouter_models') in normalize_source(runtime_source)
-    assert normalize_source('get_model_options_fn=get_model_options') in normalize_source(runtime_source)
+    assert normalize_source('bind_runtime_manager_config_helpers(', language="python") in normalize_source(runtime_source, language="python")
+    assert normalize_source('build_runtime_model_options_fn=build_runtime_model_options', language="python") in normalize_source(runtime_source, language="python")
+    assert normalize_source('default_backend_url_fn=default_backend_url', language="python") in normalize_source(runtime_source, language="python")
+    assert normalize_source('fetch_openrouter_models_fn=fetch_openrouter_models', language="python") in normalize_source(runtime_source, language="python")
+    assert normalize_source('get_model_options_fn=get_model_options', language="python") in normalize_source(runtime_source, language="python")
     assert "persist_runtime_env_request" not in runtime_manager_bindings_source
     assert "set_runtime_env_value" not in runtime_manager_bindings_source
     assert any(isinstance(node, ast.FunctionDef) and node.name == 'bind_runtime_manager_config_helpers'
                for node in ast.walk(ast.parse(runtime_manager_bindings_source)))
-    assert normalize_source('manager._default_backend_url = default_backend_url_fn') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._fetch_openrouter_models = partial(') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._get_model_options = partial(') in normalize_source(runtime_manager_bindings_source)
+    assert normalize_source('manager._default_backend_url = default_backend_url_fn', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._fetch_openrouter_models = partial(', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._get_model_options = partial(', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
     assert "def default_backend_url(" in runtime_config_source
     assert "def build_runtime_model_options(" in runtime_config_source
     assert "def fetch_openrouter_models(" in runtime_config_source
@@ -825,8 +825,8 @@ def test_tradingagents_runtime_delegates_lifecycle_helpers_to_runtime_lifecycle_
     assert "prepare_run_for_restart" in runtime_manager_bindings_source
     assert "def initialize_run_state(" in runtime_lifecycle_source
     assert "def prepare_run_for_restart(" in runtime_lifecycle_source
-    assert normalize_source('run.request["clear_checkpoints"] = False') in normalize_source(runtime_lifecycle_source)
-    assert normalize_source('run.processed_message_ids.clear()') in normalize_source(runtime_lifecycle_source)
+    assert normalize_source('run.request["clear_checkpoints"] = False', language="python") in normalize_source(runtime_lifecycle_source, language="python")
+    assert normalize_source('run.processed_message_ids.clear()', language="python") in normalize_source(runtime_lifecycle_source, language="python")
     assert "REPORT_SECTION_TITLES" in runtime_lifecycle_source
     assert "AGENT_INDIVIDUAL_REPORT_MAP" in runtime_lifecycle_source
 
@@ -973,10 +973,10 @@ def test_tradingagents_runtime_delegates_manager_callback_binding_to_runtime_man
 
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'runtime_manager_bindings'
                for node in ast.walk(ast.parse(runtime_source)))
-    assert normalize_source('bind_runtime_manager_private_helpers(') in normalize_source(runtime_source)
-    assert normalize_source('bind_runtime_manager_runtime_helpers(') in normalize_source(runtime_source)
-    assert normalize_source('bind_runtime_manager_callbacks(self)') in normalize_source(runtime_source)
-    assert normalize_source('bind_runtime_manager_config_helpers(') in normalize_source(runtime_source)
+    assert normalize_source('bind_runtime_manager_private_helpers(', language="python") in normalize_source(runtime_source, language="python")
+    assert normalize_source('bind_runtime_manager_runtime_helpers(', language="python") in normalize_source(runtime_source, language="python")
+    assert normalize_source('bind_runtime_manager_callbacks(self)', language="python") in normalize_source(runtime_source, language="python")
+    assert normalize_source('bind_runtime_manager_config_helpers(', language="python") in normalize_source(runtime_source, language="python")
     assert "from functools import partial" not in runtime_source
     assert any(isinstance(node, ast.FunctionDef) and node.name == 'bind_runtime_manager_private_helpers'
                for node in ast.walk(ast.parse(runtime_manager_bindings_source)))
@@ -1017,18 +1017,18 @@ def test_tradingagents_runtime_delegates_private_manager_helpers_to_runtime_mana
         / "runtime_manager_bindings.py"
     ).read_text(encoding="utf-8")
 
-    assert normalize_source('bind_runtime_manager_private_helpers(') in normalize_source(runtime_source)
-    assert normalize_source('results_root=DEFAULT_CONFIG["results_dir"]') in normalize_source(runtime_source)
+    assert normalize_source('bind_runtime_manager_private_helpers(', language="python") in normalize_source(runtime_source, language="python")
+    assert normalize_source('results_root=DEFAULT_CONFIG["results_dir"]', language="python") in normalize_source(runtime_source, language="python")
     assert any(isinstance(node, ast.FunctionDef) and node.name == 'bind_runtime_manager_private_helpers'
                for node in ast.walk(ast.parse(runtime_manager_bindings_source)))
-    assert normalize_source('manager._results_dir_for = partial(results_dir_for, results_root=results_root)') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._manifest_for_run = build_run_manifest') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._structured_report_for_run = build_run_structured_report') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._saved_report_dir_for_run = resolve_run_saved_report_dir') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._initialize_run_state = initialize_run_state') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._prepare_run_for_restart = partial(') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._initialize_run_storage = partial(_initialize_manager_run_storage, manager)') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('manager._persist_run_snapshot = partial(_persist_manager_run_snapshot, manager)') in normalize_source(runtime_manager_bindings_source)
+    assert normalize_source('manager._results_dir_for = partial(results_dir_for, results_root=results_root)', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._manifest_for_run = build_run_manifest', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._structured_report_for_run = build_run_structured_report', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._saved_report_dir_for_run = resolve_run_saved_report_dir', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._initialize_run_state = initialize_run_state', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._prepare_run_for_restart = partial(', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._initialize_run_storage = partial(_initialize_manager_run_storage, manager)', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('manager._persist_run_snapshot = partial(_persist_manager_run_snapshot, manager)', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
     assert "manager._set_env_value = partial(" not in runtime_manager_bindings_source
     assert "manager._persist_runtime_env = partial(" not in runtime_manager_bindings_source
     assert "def _results_dir_for(" not in runtime_source
@@ -1063,19 +1063,19 @@ def test_tradingagents_runtime_delegates_runtime_cycle_helpers_to_runtime_manage
         / "runtime_manager_bindings.py"
     ).read_text(encoding="utf-8")
 
-    assert normalize_source('bind_runtime_manager_runtime_helpers(') in normalize_source(runtime_source)
+    assert normalize_source('bind_runtime_manager_runtime_helpers(', language="python") in normalize_source(runtime_source, language="python")
     assert 'default_config=DEFAULT_CONFIG' in runtime_source
     assert "analysis_run_cls=AnalysisRun" in runtime_source
     assert any(isinstance(node, ast.FunctionDef) and node.name == 'bind_runtime_manager_runtime_helpers'
                for node in ast.walk(ast.parse(runtime_manager_bindings_source)))
-    assert normalize_source('manager._load_persisted_runs = partial(') in normalize_source(runtime_manager_bindings_source)
+    assert normalize_source('manager._load_persisted_runs = partial(', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
     assert "manager._execute_run = partial(" in runtime_manager_bindings_source
     assert "def _load_manager_persisted_runs(" in runtime_manager_bindings_source
     assert "def _execute_manager_run(" in runtime_manager_bindings_source
-    assert normalize_source('rebuild_grouped_sections_fn=rebuild_grouped_sections') in normalize_source(runtime_manager_bindings_source)
-    assert normalize_source('refresh_report_views_fn=refresh_report_views') in normalize_source(runtime_manager_bindings_source)
+    assert normalize_source('rebuild_grouped_sections_fn=rebuild_grouped_sections', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
+    assert normalize_source('refresh_report_views_fn=refresh_report_views', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
     assert "persist_runtime_env_fn=manager._persist_runtime_env" not in runtime_manager_bindings_source
-    assert normalize_source('results_dir_for_fn=manager._results_dir_for') in normalize_source(runtime_manager_bindings_source)
+    assert normalize_source('results_dir_for_fn=manager._results_dir_for', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
     assert "def _load_persisted_runs(" not in runtime_source
     assert "def _execute_run(" not in runtime_source
 
@@ -1121,7 +1121,7 @@ def test_tradingagents_runtime_delegates_thread_glue_to_runtime_manager_threads_
     assert "bootstrap_runtime_manager" in runtime_source
     assert "def _worker_loop(" in runtime_source
     assert "bootstrap_runtime_manager(self)" in runtime_source
-    assert normalize_source('_run_worker_loop()') in normalize_source(runtime_source)
+    assert normalize_source('_run_worker_loop()', language="python") in normalize_source(runtime_source, language="python")
     assert "self._load_persisted_runs()" not in runtime_source
     assert "self._worker = start_runtime_manager_worker(self)" not in runtime_source
     assert "target=self._worker_loop" not in runtime_source
@@ -1130,9 +1130,9 @@ def test_tradingagents_runtime_delegates_thread_glue_to_runtime_manager_threads_
     assert "def start_runtime_manager_worker(" in runtime_manager_threads_source
     assert any(isinstance(node, ast.FunctionDef) and node.name == 'run_runtime_manager_worker_loop'
                for node in ast.walk(ast.parse(runtime_manager_threads_source)))
-    assert normalize_source('manager._load_persisted_runs()') in normalize_source(runtime_manager_threads_source)
-    assert normalize_source('manager._worker = start_worker_fn(manager)') in normalize_source(runtime_manager_threads_source)
-    assert normalize_source('thread_cls(target=manager._worker_loop, daemon=True)') in normalize_source(runtime_manager_threads_source)
+    assert normalize_source('manager._load_persisted_runs()', language="python") in normalize_source(runtime_manager_threads_source, language="python")
+    assert normalize_source('manager._worker = start_worker_fn(manager)', language="python") in normalize_source(runtime_manager_threads_source, language="python")
+    assert normalize_source('thread_cls(target=manager._worker_loop, daemon=True)', language="python") in normalize_source(runtime_manager_threads_source, language="python")
     assert "worker.start()" in runtime_manager_threads_source
     assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'runtime_worker'
                and {('run_worker_cycle', None)} <= {(alias.name, alias.asname) for alias in node.names}
@@ -1141,7 +1141,7 @@ def test_tradingagents_runtime_delegates_thread_glue_to_runtime_manager_threads_
     assert "def run_worker_cycle(" in runtime_worker_source
     # 함수 참조 직접 할당은 인스턴스 속성이라 self 미바인딩 → TypeError로 워커 즉사하던 버그를
     # partial(manager 캡처)로 고침 — runtime_manager_bindings.py:156의 현행 바인딩으로 단언 이동
-    assert normalize_source('manager._run_worker_loop = partial(run_runtime_manager_worker_loop, manager)') in normalize_source(runtime_manager_bindings_source)
+    assert normalize_source('manager._run_worker_loop = partial(run_runtime_manager_worker_loop, manager)', language="python") in normalize_source(runtime_manager_bindings_source, language="python")
 
 
 
@@ -1229,8 +1229,8 @@ def test_tradingagents_runtime_delegates_setup_helpers_to_runtime_setup_module()
     message_call = ast.parse("append_message_fn(run, \"시스템\", f\"선택한 티커: {request['ticker']}\")", mode="eval").body
     assert any(isinstance(node, ast.Call) and ast.dump(node) == ast.dump(message_call)
                for node in ast.walk(ast.parse(runtime_setup_source)))
-    assert normalize_source('update_agent_status_fn(run, first_analyst, "in_progress")') in normalize_source(runtime_setup_source)
-    assert normalize_source('(results_dir / "reports").mkdir(parents=True, exist_ok=True)') in normalize_source(runtime_setup_source)
+    assert normalize_source('update_agent_status_fn(run, first_analyst, "in_progress")', language="python") in normalize_source(runtime_setup_source, language="python")
+    assert normalize_source('(results_dir / "reports").mkdir(parents=True, exist_ok=True)', language="python") in normalize_source(runtime_setup_source, language="python")
     assert "prepare_runtime_execution(" not in runtime_source
     assert "ensure_runtime_results_dir(" not in runtime_source
 
@@ -1281,7 +1281,7 @@ def test_tradingagents_runtime_delegates_execution_helpers_to_runtime_execution_
     assert "def apply_final_state_to_run(" in runtime_execution_source
     assert "def build_docx_sections(" in runtime_execution_source
     assert "def finalize_completed_run(" in runtime_execution_source
-    assert normalize_source('config["max_debate_rounds"] = request["research_depth"]') in normalize_source(runtime_execution_source)
+    assert normalize_source('config["max_debate_rounds"] = request["research_depth"]', language="python") in normalize_source(runtime_execution_source, language="python")
     assert "context-service bundle 수신:" in runtime_execution_source
     assert "final_trade_decision" in runtime_execution_source
     assert 'run.status = "completed"' in runtime_execution_source
@@ -1343,10 +1343,10 @@ def test_tradingagents_runtime_delegates_manager_api_helpers_to_runtime_manager_
     assert "def build_report_lookup_results(" in runtime_manager_api_source
     assert "def clear_saved_reports_state(" in runtime_manager_api_source
     assert 'provider == "ollama"' in runtime_manager_api_source
-    assert normalize_source('raise RuntimeError("Cannot clear saved reports while a run is queued or running.")') in normalize_source(runtime_manager_api_source)
-    assert normalize_source('def get_meta(self) -> Dict[str, Any]:') in normalize_source(runtime_source)
+    assert normalize_source('raise RuntimeError("Cannot clear saved reports while a run is queued or running.")', language="python") in normalize_source(runtime_manager_api_source, language="python")
+    assert normalize_source('def get_meta(self) -> Dict[str, Any]:', language="python") in normalize_source(runtime_source, language="python")
     assert "def lookup_reports(" in runtime_source
-    assert normalize_source('def clear_saved_reports(self) -> Dict[str, int]:') in normalize_source(runtime_source)
+    assert normalize_source('def clear_saved_reports(self) -> Dict[str, int]:', language="python") in normalize_source(runtime_source, language="python")
     assert "clear_saved_reports_state" not in runtime_source
     assert "build_manager_meta" not in runtime_source
     assert "resolve_structured_report_payload" not in runtime_source
@@ -1432,10 +1432,10 @@ def test_tradingagents_runtime_delegates_graph_run_helpers_to_runtime_graph_run_
     assert any(isinstance(node, ast.FunctionDef) and node.name == 'configure_graph_market_context'
                for node in ast.walk(ast.parse(runtime_graph_run_source)))
     assert "def execute_runtime_graph(" in runtime_graph_run_source
-    assert normalize_source('graph._resolve_pending_entries(request["ticker"])') in normalize_source(runtime_graph_run_source)
+    assert normalize_source('graph._resolve_pending_entries(request["ticker"])', language="python") in normalize_source(runtime_graph_run_source, language="python")
     assert 'run.checkpoint_note = note' in runtime_graph_run_source
-    assert normalize_source('args.setdefault("config", {}).setdefault("configurable", {})["thread_id"] = tid') in normalize_source(runtime_graph_run_source)
+    assert normalize_source('args.setdefault("config", {}).setdefault("configurable", {})["thread_id"] = tid', language="python") in normalize_source(runtime_graph_run_source, language="python")
     assert "graph.memory_log.store_decision(" in runtime_graph_run_source
-    assert normalize_source('graph.graph = graph.workflow.compile()') in normalize_source(runtime_graph_run_source)
+    assert normalize_source('graph.graph = graph.workflow.compile()', language="python") in normalize_source(runtime_graph_run_source, language="python")
     assert "configure_graph_market_context(" not in runtime_source
     assert "execute_runtime_graph(" not in runtime_source
