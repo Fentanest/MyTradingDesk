@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import concurrent.futures
+import re
 from datetime import datetime
-import pandas as pd
 from typing import Any
 
-from .kr_official import _request_json, _resolve_corp_meta, _api_key
+import pandas as pd
+
 from ._clock import kst_now
+from .kr_official import _api_key, _request_json, _resolve_corp_meta
 
 _REPORT_CODES = {
     "11013": "03-31", # Q1
@@ -45,16 +47,22 @@ _ACCOUNT_ALIASES = {
     # 005930 2023 사업보고서처럼 최상단 매출 라인을 '영업수익'으로 싣는 보고서가 있다
     # (금융업권은 원래 '영업수익'이 매출 표기다). 같은 top-line 계정으로 취급한다.
     "영업수익": "매출액",
-    "영업활동 현금흐름": "영업활동현금흐름",
-    "투자활동 현금흐름": "투자활동현금흐름",
-    "재무활동 현금흐름": "재무활동현금흐름",
-    "영업활동으로 인한 현금흐름": "영업활동현금흐름",
-    "투자활동으로 인한 현금흐름": "투자활동현금흐름",
-    "재무활동으로 인한 현금흐름": "재무활동현금흐름",
+    # 키는 공백 제거 뒤 형태다(_normalize_account_name 이 먼저 공백을 없앤다).
+    "영업활동으로인한현금흐름": "영업활동현금흐름",
+    "투자활동으로인한현금흐름": "투자활동현금흐름",
+    "재무활동으로인한현금흐름": "재무활동현금흐름",
 }
 
 
 def _normalize_account_name(acc: str) -> str:
+    # 같은 계정이 보고서마다 띄어쓰기·'합계' 꼬리만 달리 실린다(009150 실측,
+    # fnlttSinglAcntAll CFS): 2022·2023 1분기·2023 반기·2026 1분기·반기는 '자산 총계'·
+    # '부채 총계'·'자본 총계', 2024 1분기 이후는 '유동자산 합계'·'유동부채 합계'. 이 표기만
+    # 다른 행을 '자산총계'·'유동자산' 등과 같은 계정으로 맞추지 않으면 그 보고서의 재무상태표
+    # 칸이 비어 부채비율·유동비율 추이가 끊긴다. 값은 원문 행 그대로이고 합성하지 않는다.
+    acc = re.sub(r"\s+", "", acc)
+    if acc.endswith("합계") and len(acc) > len("합계"):
+        acc = acc[: -len("합계")]
     # '...(손실)' 접미는 흑자/적자 표기 차이일 뿐 같은 계정이다
     # (예: 2024년 1분기 '분기순이익(손실)' vs 반기 '반기순이익').
     if acc.endswith("(손실)"):
