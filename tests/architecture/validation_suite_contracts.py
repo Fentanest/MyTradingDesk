@@ -671,7 +671,7 @@ def test_tz_matrix_control_only_failure_is_unstable_not_pass(tmp_path: Path) -> 
     # 네 존은 통과, 다섯 번째 실행(대조군)만 실패.
     body = (
         'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
-        'if [ $n -le 4 ]; then printf "ok  \\tgithub.com/x/feed\\t0.1s\\n"; exit 0; fi\n'
+        'if [ $n -le 4 ]; then printf -- "--- PASS: TestBudget (0.10s)\\nok  \\tgithub.com/x/feed\\t0.1s\\n"; exit 0; fi\n'
         "printf -- '--- FAIL: TestBudget (0.30s)\\nFAIL\\n'; exit 1\n"
     )
     result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
@@ -690,11 +690,37 @@ def test_tz_matrix_zero_tests_is_not_run_and_real_pass_is_pass(tmp_path: Path) -
     assert "계약 유지" not in zero.stdout
 
     passing = _run_tz_matrix(
-        tmp_path / "pass", "go", 'printf "ok  \\tgithub.com/x/feed\\t0.%ds\\n" $RANDOM\n',
+        tmp_path / "pass", "go",
+        'printf -- "--- PASS: TestUnit (0.00s)\\nok  \\tgithub.com/x/feed\\t0.%ds\\n" $RANDOM\n',
         "feed", "--strict",
     )
     assert passing.returncode == 0, passing.stdout
     assert "모든 TZ 에서 동일하게 통과 — 계약 유지" in passing.stdout
+
+
+def test_tz_matrix_go_package_with_only_skipped_tests_is_not_run(tmp_path: Path) -> None:
+    # 실제 `go test -v` 형식: Redis 전용 패키지는 전부 t.Skip(상위 시험은 하위가 전부
+    # 건너뛰어도 PASS 로 찍힌다), 다른 패키지는 실제 통과.
+    template = (
+        "printf -- '=== RUN   TestRedisReplay\\n    x_test.go:9: REDIS_TEST_URL unset\\n"
+        "--- {redis} TestRedisReplay (0.00s)\\n=== RUN   TestParent\\n=== RUN   TestParent/sub\\n"
+        "--- PASS: TestParent (0.00s)\\n    --- SKIP: TestParent/sub (0.00s)\\nPASS\\n"
+        "ok  \\tgithub.com/x/feed/redisonly\\t0.01s\\n=== RUN   TestUnit\\n"
+        "--- PASS: TestUnit (0.00s)\\nPASS\\nok  \\tgithub.com/x/feed\\t0.02s\\n'\n"
+    )
+    skipped = _run_tz_matrix(
+        tmp_path / "skip", "go", template.format(redis="SKIP:"), "feed", "--strict"
+    )
+    assert skipped.returncode == 1, skipped.stdout
+    assert "0건 실행" in skipped.stdout
+    assert "전부 건너뜀: github.com/x/feed/redisonly" in skipped.stdout
+    assert "계약 유지" not in skipped.stdout
+
+    ran = _run_tz_matrix(
+        tmp_path / "ran", "go", template.format(redis="PASS:"), "feed", "--strict"
+    )
+    assert ran.returncode == 0, ran.stdout
+    assert "계약 유지" in ran.stdout
 
 
 def _run_ruff_upi_checker(

@@ -85,8 +85,10 @@ run_python_suite() (
 run_suite() {
 	case "$1" in
 	n13-u9) (cd "$ROOT/apps/open-trading-api/strategy_builder/frontend" && node --import tsx --test src/components/board/indices/*.test.ts src/components/markets/shared/desk/live/relative-strength*.test.ts) ;;
-	feed)      (cd "$ROOT/apps/open-trading-api/ls-market-feed"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 ./... ) ;;
-	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 ./... ) ;;
+	# Go 는 `-v` 로 돌린다 — 기본 출력은 전부 t.Skip 인 패키지도 `ok` 한 줄이라
+	# (예: REDIS_TEST_URL 없이 Redis 시험만 있는 패키지) 실행 여부를 셀 수 없다.
+	feed)      (cd "$ROOT/apps/open-trading-api/ls-market-feed"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
+	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
 	engine)    (cd "$ROOT/apps/open-trading-api/core-engine-rust" && cargo test --locked -j 4 -q -- --test-threads=4 ) ;;
 	# 국장 시계 계약만 의존 없이 고정한 것. 전체 pytest 스위트는 외부 의존이 무거워
 	# 이 환경에서 수집되지 않으므로(requests 등), 계약 자체를 unittest 로 분리했다.
@@ -143,17 +145,52 @@ failure_signature() {
 		sort -u | tr '\n' ';'
 }
 
+# Go `-v` 출력의 패키지별 집계. `go test` 는 패키지 출력을 묶어서 찍고 각 묶음은
+# `ok|FAIL<TAB>패키지` 로 끝난다. 하위 시험이 있는 상위 시험은 하위가 전부 건너뛰어도
+# `--- PASS` 이므로 **말단 시험의 PASS** 만 센다. 출력: `pass <말단 통과 수>` 한 줄과
+# 시험은 있었으나 말단 통과·실패가 모두 0 인(전부 건너뛴) 패키지마다 `skip-only <패키지>`.
+go_census() {
+	awk '
+	function flush(pkg,   i, k, passes, fails) {
+		passes = 0; fails = 0
+		for (i = 1; i <= cnt; i++) {
+			if (st[i] == "PASS" && !(nm[i] in parent)) passes++
+			if (st[i] == "FAIL") fails++
+		}
+		total += passes
+		if (cnt > 0 && passes == 0 && fails == 0) print "skip-only " pkg
+		for (k in parent) delete parent[k]
+		cnt = 0
+	}
+	/^[[:space:]]*--- (PASS|SKIP|FAIL): / {
+		line = $0
+		sub(/^[[:space:]]*--- /, "", line)
+		cnt++
+		st[cnt] = substr(line, 1, 4)
+		sub(/^[A-Z]+: /, "", line)
+		sub(/ .*/, "", line)
+		nm[cnt] = line
+		while (sub(/\/[^\/]*$/, "", line)) parent[line] = 1
+		next
+	}
+	/^(ok|FAIL)[[:space:]]+[^[:space:]]+/ { flush($2); next }
+	END { print "pass " total + 0 }
+	' <<<"$1"
+}
+
 # 실제로 시험이 1건 이상 **통과까지** 돌았다는 흔적. 통과(exit 0)인데 이것이 없으면
 # 0건 실행이다. 건너뜀(skip)·todo 는 실행 증거가 아니다:
-#   go       `ok<TAB>패키지<TAB>0.12s` (`[no tests to run]` 는 끝이 `s` 가 아니라 제외)
+#   go       go_census 의 말단 PASS 수(N≥1). 패키지 하나라도 전부 건너뛰면 classify_run 이 0건
 #   rust·pytest `N passed`(N≥1; `0 passed; 3 ignored`, `3 skipped` 는 제외)
 #   node TAP `# pass N`(N≥1; `ok 1 - x # SKIP` 행은 셈하지 않는다)
 #   unittest `Ran N tests` 이고 `OK (skipped=N)` 로 전부 건너뛴 경우가 아닐 때
 # 출력은 파이프가 아니라 here-string 으로 넘긴다 — `pipefail` 아래에서 `grep -q` 가 일찍
 # 끝나면 앞쪽 쓰기가 SIGPIPE(141)로 끝나 일치를 불일치로 읽을 수 있다.
 ran_any_test() {
-	local hits ran_n skipped_n
-	hits=$(grep -cE '^ok[[:space:]]+[^[:space:]]+[[:space:]]+[0-9.]+s$|(^|[^0-9])[1-9][0-9]* passed|^# pass [1-9]' <<<"$1")
+	local hits ran_n skipped_n go_pass
+	hits=$(grep -cE '(^|[^0-9])[1-9][0-9]* passed|^# pass [1-9]' <<<"$1")
+	go_pass=$(go_census "$1" | sed -n 's/^pass //p')
+	[ "${go_pass:-0}" -gt 0 ] && hits=$((hits + 1))
 	ran_n=$(sed -nE 's/^Ran ([0-9]+) tests? in .*/\1/p' <<<"$1" | tail -1)
 	skipped_n=$(sed -nE 's/^OK \(skipped=([0-9]+)\)$/\1/p' <<<"$1" | tail -1)
 	[ "${ran_n:-0}" -gt "${skipped_n:-0}" ] && hits=$((hits + 1))
@@ -170,7 +207,7 @@ classify_run() {
 	local out="$1" rc="$2"
 	if is_not_run "$out"; then
 		echo "skip"
-	elif [ "$rc" -eq 0 ] && ! ran_any_test "$out"; then
+	elif [ "$rc" -eq 0 ] && { ! ran_any_test "$out" || grep -q '^skip-only ' <<<"$(go_census "$out")"; }; then
 		echo "zero"
 	else
 		echo "${rc}:$(failure_signature <<<"$out")"
@@ -234,7 +271,10 @@ for suite in "${SUITES[@]}"; do
 		# 성공으로 표시하면 "덮었다" 는 착각만 남는다.
 		case "$result" in
 		skip) printf "   %-20s ⏭  미실행 — 러너/의존 없음(검사 안 됨)\n" "TZ=$tz" ;;
-		zero) printf "   %-20s ⏭  0건 실행 — 돌아간 시험이 없다(검사 안 됨)\n" "TZ=$tz" ;;
+		zero)
+			printf "   %-20s ⏭  0건 실행 — 돌아간 시험이 없다(검사 안 됨)\n" "TZ=$tz"
+			go_census "$out" | sed -n 's/^skip-only /        전부 건너뜀: /p' | head -5
+			;;
 		0:*)  printf "   %-20s ✅ 통과\n" "TZ=$tz" ;;
 		*)
 			printf "   %-20s ❌ 실패 (exit %d)\n" "TZ=$tz" "$rc"
