@@ -18,6 +18,10 @@ from tradingagents.web.runtime_events import (
 from tradingagents.web.runtime_lifecycle import prepare_run_for_restart
 from tradingagents.web.runtime_model import AnalysisRun
 from tradingagents.web.runtime_query_api import build_run_list_payloads
+from tradingagents.web.runtime_report_access import (
+    build_run_manifest,
+    build_run_structured_report,
+)
 from tradingagents.web.runtime_restore import (
     build_legacy_summary_restore_seed,
     build_snapshot_restore_seed,
@@ -85,14 +89,30 @@ def test_snapshot_restore_requires_recorded_zone(tmp_path, stored, expected):
     assert len(rows) == 2  # null times must not break collection queries
 
 
-def test_legacy_summary_mtime_is_absolute(tmp_path):
+def test_legacy_summary_mtime_does_not_prove_run_times(tmp_path):
     path = tmp_path / "by_date/2026-10-20/AAPL/legacy/final_state_summary.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"trade_date": "2026-10-20", "company_of_interest": "AAPL"}))
-    os.utime(path, (INSTANT.timestamp(), INSTANT.timestamp()))
-    seed = build_legacy_summary_restore_seed(path, results_dir=str(tmp_path))
-    assert seed.run_kwargs["created_at"] == seed.run_kwargs["completed_at"] == STAMP
-    assert seed.run_kwargs["messages"][0]["timestamp"] == STAMP
+    for mtime in (INSTANT.timestamp(), INSTANT.timestamp() + 86400):
+        os.utime(path, (mtime, mtime))
+        seed = build_legacy_summary_restore_seed(path, results_dir=str(tmp_path))
+        run = AnalysisRun(**seed.run_kwargs)
+        assert run.created_at is None
+        assert run.started_at is None
+        assert run.completed_at is None
+        assert run.messages[0]["timestamp"] is None
+        assert run.status == "completed"
+        assert run.request["ticker"] == "AAPL"
+        assert run.request["analysis_date"] == "2026-10-20"
+
+
+@pytest.mark.parametrize("stored", [None, STAMP])
+def test_rebuilt_reports_preserve_unknown_and_recorded_times(stored):
+    run = AnalysisRun("restored", {"ticker": "AAPL", "analysis_date": "2026-10-20"},
+                      created_at=None, started_at=None, completed_at=stored)
+    expected = "2026-10-20T16:30:00+00:00" if stored else None
+    assert build_run_manifest(run)["generated_at"] == expected
+    assert build_run_structured_report(run)["generated_at"] == expected
 
 
 def test_successful_completion_has_utc_zone(tmp_path, monkeypatch, fixed_clock):

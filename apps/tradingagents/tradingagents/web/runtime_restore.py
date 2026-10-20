@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from tradingagents.report_manifest import canonical_structured_report_path
 from tradingagents.run_constants import REPORT_ANALYST_MAP
 
-from ._runtime_clock import iso_timestamp, restore_timestamp
+from ._runtime_clock import restore_timestamp
 from .runtime_reports import infer_combined_report_paths
 
 
@@ -197,14 +196,14 @@ def build_legacy_summary_restore_seed(
         ticker=ticker,
         analysis_date=trade_date,
     )
-    created_at = iso_timestamp(datetime.fromtimestamp(summary_path.stat().st_mtime, timezone.utc))
+    # A summary's file modification time does not prove when the run executed.
     return LegacySummarySeed(
         run_kwargs={
             "run_id": run_id,
             "request": request,
             "status": "completed",
-            "created_at": created_at,
-            "completed_at": created_at,
+            "created_at": None,
+            "completed_at": None,
             "ticker": ticker,
             "asset_type": payload.get("asset_type", "stock"),
             "market_profile": payload.get("market_profile", "auto"),
@@ -220,7 +219,7 @@ def build_legacy_summary_restore_seed(
             "final_decision_markdown": payload.get("final_trade_decision"),
             "messages": [
                 {
-                    "timestamp": created_at,
+                    "timestamp": None,
                     "type": "시스템",
                     "content": "기존 저장 보고서에서 복원된 실행입니다.",
                 }
