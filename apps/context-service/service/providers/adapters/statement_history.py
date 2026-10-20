@@ -739,6 +739,25 @@ def _mark_failed_periods(
     return group
 
 
+def _fetch_failed_groups() -> list[dict[str, Any]]:
+    """원천 조회가 실패해 시계열을 만들지 못했음을 알리는 상태 항목 하나.
+
+    빈 목록(``[]``)은 '원천이 자료 없음'만 뜻한다. 이 항목은 ``granularity`` 가 없어
+    기간 축을 읽는 소비자는 건너뛰고, 상태를 읽는 소비자는 ``status == "failed"`` 로 가른다."""
+    return [
+        {
+            "id": "fetch_failed",
+            "title": "재무 추이",
+            "group_kind": "status",
+            "status": "failed",
+            "granularity": None,
+            "periods": [],
+            "series": [],
+            "rows": [],
+        }
+    ]
+
+
 def build_growth_change_markdown(groups: list[dict[str, Any]] | None) -> dict[str, str]:
     """statement_history_groups의 '성장성' 그룹에서 QoQ/YoY 성장률을 분리해 markdown으로 만든다.
     fundamentals 분석가의 qoq_changes/yoy_changes를 financial_statement 재탕이 아니라
@@ -749,16 +768,23 @@ def build_growth_change_markdown(groups: list[dict[str, Any]] | None) -> dict[st
         if group.get("category") != "growth":
             continue
         periods = group.get("periods") or []
-        period_label = periods[-1] if periods else ""
+        failed = set(group.get("failed_periods") or [])
         for series in group.get("series") or []:
             label = str(series.get("label", ""))
             values = series.get("values") or []
-            latest = next((v for v in reversed(values) if v is not None), None)
-            if latest is None:
+            # 값과 그 값의 기간을 함께 쓴다 — 마지막 축이 비었을 때 앞 기간 값에 마지막
+            # 기간 이름을 붙이면 다른 분기의 성장률이 최신 분기 것으로 둔갑한다.
+            index = next((i for i in range(len(values) - 1, -1, -1) if values[i] is not None), None)
+            if index is None:
                 continue
+            latest = values[index]
+            period_label = periods[index] if index < len(periods) else ""
             line = f"- {label}: {latest:+.2f}%"
             if period_label:
                 line += f" ({period_label} 기준)"
+            later_failed = [period for period in periods[index + 1 :] if period in failed]
+            if later_failed:
+                line += f" — 이후 {', '.join(later_failed)} 조회 실패"
             if "(QoQ)" in label:
                 qoq_lines.append(line)
             else:
@@ -780,6 +806,8 @@ def build_statement_history_groups(
     source_diagnostics: dict[str, Any] = {}
     # 국장 DART 조회 실패 기간 {"annual"|"quarterly": {제표: {"YYYY-MM-DD"}}}.
     kr_failed: dict[str, dict[str, set[str]]] = {}
+    # 원천 조회 자체가 실패했는가. 결과가 비었을 때 '자료 없음'과 '조회 실패'를 가른다.
+    fetch_failed = False
 
     if market == "us":
         try:
@@ -798,12 +826,14 @@ def build_statement_history_groups(
                 },
             }
         except Exception:
-            pass
+            fetch_failed = True
     elif market == "kr":
         try:
             annual_sets, quarterly_sets, kr_failed = get_kr_dart_dataframes(ticker, curr_date)
         except Exception:
-            pass
+            fetch_failed = True
+        if any(periods for by_kind in kr_failed.values() for periods in by_kind.values()):
+            fetch_failed = True
 
     # 국장은 DART 실패 시 기존 Yahoo 폴백을 유지한다. 미장은 SEC가 비면 다른
     # 벤더 값을 추측해 채우지 않는다(표준계정 매핑 실패와 소스 장애를 숨기지 않음).
@@ -815,7 +845,7 @@ def build_statement_history_groups(
     if market == "us" and (
         _is_empty_or_all_empty(annual_sets) or _is_empty_or_all_empty(quarterly_sets)
     ):
-        return []
+        return _fetch_failed_groups() if fetch_failed else []
 
     if market == "kr" and (
         _is_empty_or_all_empty(annual_sets) or _is_empty_or_all_empty(quarterly_sets)
@@ -834,7 +864,7 @@ def build_statement_history_groups(
                 "cashflow": yf_retry(lambda: ticker_obj.quarterly_cashflow),
             }
         except Exception:
-            return []
+            return _fetch_failed_groups()
 
     annual_sets = {
         "income": _prepare_dataset(
@@ -958,4 +988,6 @@ def build_statement_history_groups(
                 }
             rendered_groups.append(rendered)
 
+    if not rendered_groups and fetch_failed:
+        return _fetch_failed_groups()
     return rendered_groups

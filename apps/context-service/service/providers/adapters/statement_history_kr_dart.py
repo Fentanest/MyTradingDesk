@@ -8,7 +8,7 @@ from typing import Any
 import pandas as pd
 
 from ._clock import kst_now
-from .kr_official import _api_key, _request_json, _resolve_corp_meta
+from .kr_official import _api_key, _request_json, _resolve_corp_meta_or_raise
 
 _REPORT_CODES = {
     "11013": "03-31", # Q1
@@ -125,7 +125,8 @@ def get_kr_dart_dataframes(
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, dict[str, set[str]]]]:
     """(연간, 분기, 조회 실패 기간). 세 번째는 ``{"annual"|"quarterly": {제표: {"YYYY-MM-DD"}}}``
     — 그 기간 칸이 비면 무자료가 아니라 조회 실패다."""
-    corp_meta = _resolve_corp_meta(ticker)
+    # 고유번호 매핑을 못 받으면 예외(조회 실패), DART 에 없는 종목이면 빈 결과(자료 없음).
+    corp_meta = _resolve_corp_meta_or_raise(ticker)
     if not corp_meta:
         return {}, {}, {}
         

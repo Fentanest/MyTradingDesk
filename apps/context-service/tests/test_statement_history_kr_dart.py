@@ -71,7 +71,7 @@ _RECORDS = {
 
 def _groups(monkeypatch, failed: frozenset = frozenset()) -> list[dict]:
     # failed 에 든 (사업연도, 보고서코드)는 조회 실패(None), 나머지 없는 보고서는 무자료([]).
-    monkeypatch.setattr(kr_dart, "_resolve_corp_meta", lambda _ticker: {"corp_code": "00000000"})
+    monkeypatch.setattr(kr_dart, "_resolve_corp_meta_or_raise", lambda _ticker: {"corp_code": "00000000"})
     monkeypatch.setattr(
         kr_dart,
         "_fetch_dart_period",
