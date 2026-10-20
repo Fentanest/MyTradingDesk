@@ -747,7 +747,9 @@ if args[0] == "compose":
         os.remove(fail_once)
         sys.exit(1)
     if tail[-3:] == ["config", "--format", "json"]:
-        print(json.dumps({"services": {s: {"image": f"local/{o}:t", "build": {"args": {"VCS_REF": revision}}}
+        builds = json.loads(os.environ["MOCK_BUILDS"])
+        print(json.dumps({"services": {s: {"image": f"local/{o}:t",
+                                           "build": {"args": {"VCS_REF": revision}, **builds[s]}}
                                        for s, o, _ in rows}}))
     elif tail[:3] == ["ps", "--all", "--quiet"]:
         print("cid-" + tail[3])
@@ -776,7 +778,22 @@ def _deploy_harness(tmp_path):
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, target)
-    (tmp_path / ".gitignore").write_text("/bin/\n/calls.jsonl\n/fail-wait-once\n.env\n/data/\n", encoding="utf-8")
+    # Real build contexts with their real .dockerignore files and the real .gitignore, so the
+    # build-input gate judges the same ignore rules as a checkout.
+    builds = {}
+    for name, service in _load_compose()["services"].items():
+        if "build" not in service:
+            continue
+        context = tmp_path / service["build"]["context"]
+        dockerfile = service["build"].get("dockerfile", "Dockerfile")
+        builds[name] = {"context": str(context), "dockerfile": dockerfile}
+        for relative in (Path(service["build"]["context"]) / ".dockerignore",
+                         Path(service["build"]["context"]) / dockerfile):
+            if (ROOT / relative).exists():
+                (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, tmp_path / relative)
+    (tmp_path / ".gitignore").write_text((ROOT / ".gitignore").read_text(encoding="utf-8")
+                                         + "\n/bin/\n/calls.jsonl\n/fail-wait-once\n", encoding="utf-8")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "fixture")
@@ -791,6 +808,7 @@ def _deploy_harness(tmp_path):
     env.update(
         PATH=f"{bin_dir}:{env['PATH']}", MOCK_CALL_LOG=str(calls),
         MOCK_TSV=str(tmp_path / "scripts/source-build-images.tsv"),
+        MOCK_BUILDS=json.dumps(builds),
         MOCK_FAIL_WAIT=str(tmp_path / "fail-wait-once"),
         MOCK_REVISION=_git(tmp_path, "rev-parse", "HEAD"),
     )
@@ -880,27 +898,36 @@ def _compose_tail(records, verb):
 
 
 def test_build_refuses_to_label_uncommitted_build_inputs_with_head(tmp_path):
-    # D20: the build context is the worktree, so a HEAD label is valid only for a clean checkout.
+    # D20: a HEAD label is valid only when every file in a build context that its
+    # .dockerignore keeps (plus Dockerfile, ignore file, compose file) matches HEAD.
     deploy = _deploy_harness(tmp_path)
+    frontend = tmp_path / "apps/open-trading-api/strategy_builder/frontend"
+    # Outside every context's kept set: root note and git-ignored .env are excluded by the root .dockerignore.
+    (tmp_path / "review-note.txt").write_text("x")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/draft.md").write_text("x")
     ok, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--build-only")
     assert ok.returncode == 0, ok.stderr
     assert len(_compose_tail(records, "build")) == 1 and "images=9" in ok.stdout
 
-    (tmp_path / "docker-compose.yml").write_text(  # tracked edit
-        (tmp_path / "docker-compose.yml").read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    probe = frontend / "public/dist/sw-p10-probe.js"  # git-ignored (apps/**/dist/) but inside the build context
+    probe.parent.mkdir(parents=True)
+    probe.write_text("x")
+    assert _git(tmp_path, "check-ignore", str(probe))
     for mode in ("--build-only", None):
         dirty, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", *([mode] if mode else []))
-        assert dirty.returncode == 2 and "커밋되지 않은 변경 1개" in dirty.stderr, dirty.stderr
+        assert dirty.returncode == 2 and "빌드 입력 1개" in dirty.stderr and "sw-p10-probe.js" in dirty.stderr, dirty.stderr
         assert not _compose_tail(records, "build") and not _compose_tail(records, "up")
-    _git(tmp_path, "checkout", "--", "docker-compose.yml")
+    probe.unlink()
 
-    (tmp_path / "scripts/untracked-input.txt").write_text("x")  # untracked file inside the build context
+    (tmp_path / "docker-compose.yml").write_text(  # tracked edit of the build definition
+        (tmp_path / "docker-compose.yml").read_text(encoding="utf-8") + "\n", encoding="utf-8")
     dirty, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--build-only")
     assert dirty.returncode == 2 and not _compose_tail(records, "build")
-    (tmp_path / "scripts/untracked-input.txt").unlink()
+    _git(tmp_path, "checkout", "--", "docker-compose.yml")
 
     # Race: the tree changes while compose builds; the deploy must stop before any container change.
-    env = dict(deploy.env, MOCK_EDIT_DURING_BUILD=str(tmp_path / "scripts/late-edit.txt"))
+    env = dict(deploy.env, MOCK_EDIT_DURING_BUILD=str(frontend / "late-edit.ts"))
     raced, records = _run_script(tmp_path, env, "deploy-compose.sh")
     assert raced.returncode == 2 and "빌드 뒤" in raced.stderr
     assert len(_compose_tail(records, "build")) == 1 and not _compose_tail(records, "up")
