@@ -30,6 +30,7 @@ import {
 } from "@/lib/api/portfolio";
 import {
   getPortfolioProjection,
+  PortfolioProjectionStale,
   type PortfolioProjection,
 } from "@/lib/api/pricing";
 import { loadAfterCostPreference, saveAfterCostPreference } from "@/lib/portfolio-preferences";
@@ -248,7 +249,7 @@ export function PortfolioPanel() {
   const projectionInput = useMemo(() => {
     // /snapshots returns the previous cache and may start a fast refresh that
     // /overview joins. A projection bound to that cached generation is rejected
-    // (409) or superseded once the refresh publishes, so wait for the page load.
+    // (stale) or superseded once the refresh publishes, so wait for the page load.
     if (pageBusy || !data?.holding_generation) return null;
     const accounts = data.valuations.map(account => ({ account_ref: account.account_ref, prices: [] }));
     const krValues = Object.values(krQuotes.byCode);
@@ -297,11 +298,17 @@ export function PortfolioPanel() {
         try {
           response = await getPortfolioProjection(projectionInput.request, signal);
         } catch (cause) {
-          if (!signal.aborted && (cause as { statusCode?: number })?.statusCode === 409) {
-            // Read the latest published generation; snapshots may start a cooldown-gated fast refresh.
-            const fresh = await getPortfolioSnapshots(signal);
-            if (!signal.aborted) setData(fresh);
-            throw new Error("보유 자료 또는 비용 설정이 변경되었습니다. 최신 자료로 다시 계산해 주세요.");
+          if (!signal.aborted && cause instanceof PortfolioProjectionStale) {
+            // Expected race: another page, tab or automation published a newer
+            // overview or pricing revision. /overview joins an in-flight refresh
+            // and returns the latest generation (/snapshots would return first
+            // and start another refresh); the new identity reruns and the
+            // scheduler drops this superseded error.
+            if (cause.stale === "pricing_revision") setPricingChangeSequence((current) => current + 1);
+            else {
+              const fresh = await getPortfolioOverview(signal);
+              if (!signal.aborted) setData(fresh);
+            }
           }
           throw cause;
         }

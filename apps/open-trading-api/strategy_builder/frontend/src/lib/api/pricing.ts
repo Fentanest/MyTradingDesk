@@ -191,7 +191,31 @@ export async function getPortfolioProjection(
   },
   signal?: AbortSignal,
 ): Promise<PortfolioProjection> {
-  return decodePortfolioProjection(requireData(await apiPost<ApiResponse<unknown>>("/api/portfolio/projection", request, { signal })));
+  const data = requireData(await apiPost<ApiResponse<unknown>>("/api/portfolio/projection", request, { signal }));
+  const stale = portfolioProjectionStale(data);
+  if (stale) throw stale;
+  return decodePortfolioProjection(data);
+}
+
+/** The holding generation or pricing revision changed before/while the server
+ * calculated. No rows are returned; reload the latest generation and recalculate. */
+export class PortfolioProjectionStale extends Error {
+  readonly stale: "holding_generation" | "pricing_revision";
+  readonly holdingGeneration: string;
+  constructor(stale: "holding_generation" | "pricing_revision", holdingGeneration: string) {
+    super("보유 자료 또는 비용 설정이 변경되었습니다. 최신 자료로 다시 계산합니다.");
+    this.stale = stale;
+    this.holdingGeneration = holdingGeneration;
+  }
+}
+
+export function portfolioProjectionStale(value: unknown): PortfolioProjectionStale | null {
+  if (!value || typeof value !== "object" || !("stale" in value)) return null;
+  const { schema_version: schema, stale, holding_generation: generation, ...rest } = value as Record<string, unknown>;
+  if (schema !== 2 || (stale !== "holding_generation" && stale !== "pricing_revision") || typeof generation !== "string" || Object.keys(rest).length > 0) {
+    throw new Error("projection stale response is invalid");
+  }
+  return new PortfolioProjectionStale(stale, generation);
 }
 
 type MutationAuth = { idempotency_key: string; challenge_id: string };
