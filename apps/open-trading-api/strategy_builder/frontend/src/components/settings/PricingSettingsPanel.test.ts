@@ -21,8 +21,8 @@ function declaration(name: string): string {
   assert.ok(found, name);
   return found;
 }
-const code = ["loadFailureText", "load", "selectAccount", "challengeFor", "write", "saveRow"].map(declaration).join("\n")
-  + "\nreturn { load, selectAccount, saveRow, selectedRef };";
+const code = ["loadFailureText", "load", "scopedMessage", "selectAccount", "challengeFor", "write", "saveRow"].map(declaration).join("\n")
+  + "\nreturn { load, selectAccount, saveRow, selectedRef, scopedMessage };";
 const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (cause: unknown) => void };
@@ -34,14 +34,14 @@ function deferred<T>(): Deferred<T> {
 const settingsFor = (account: string) => ({ selected_account_ref: account || undefined, accounts: [{ broker: "kis", broker_label: "한국투자증권", account_ref: "acct_A" }, { broker: "kiwoom", broker_label: "키움증권", account_ref: "acct_B" }], rows: [{ row_id: `row-${account}` }] });
 
 function panel(selectedAccount = "") {
-  const state = { settings: null as null | { selected_account_ref?: string }, selectedAccount, loading: false, busy: false, loadError: "", error: "", notice: "", unconfirmed: null as unknown };
+  const state = { settings: null as null | { selected_account_ref?: string }, selectedAccount, loading: false, busy: false, loadError: "", error: null as unknown, notice: null as null | { account: string; text: string }, unconfirmed: {} as Record<string, unknown> };
   const requests: Array<{ account: string; reply: Deferred<unknown> }> = [];
   const patches: Array<{ account: string; reply: Deferred<unknown> }> = [];
   const deps = {
     useCallback: (fn: unknown) => fn, ApiError,
     selectedRef: { current: selectedAccount }, loadSeq: { current: 0 },
     labelsRef: { current: stableAccountLabels(settingsFor("").accounts) }, stableAccountLabels,
-    setUnconfirmed: (value: unknown) => { state.unconfirmed = value; },
+    setUnconfirmed: (value: unknown) => { state.unconfirmed = typeof value === "function" ? value(state.unconfirmed) : value; },
     getPricingSettings: (account: string) => { const reply = deferred<unknown>(); requests.push({ account, reply }); return reply.promise; },
     setSettings: (value: typeof state.settings) => { state.settings = value; },
     setSelectedAccount: (value: string) => { state.selectedAccount = value; },
@@ -49,17 +49,18 @@ function panel(selectedAccount = "") {
     setLoading: (value: boolean) => { state.loading = value; },
     setLoadError: (value: string) => { state.loadError = value; },
     setBusy: (value: boolean) => { state.busy = value; },
-    setError: (value: string) => { state.error = value; },
-    setNotice: (value: string) => { state.notice = value; },
+    setError: (value: unknown) => { state.error = value; },
+    setNotice: (value: typeof state.notice) => { state.notice = value; },
     operatorToken: "memory-only", crypto: { randomUUID: () => "uuid" },
     issueOperatorChallenge: async () => ({ challenge_id: "challenge" }),
     patchPricingRow: (_token: string, account: string) => { const reply = deferred<unknown>(); patches.push({ account, reply }); return reply.promise; },
     publishPricingRevision: () => undefined, formatOperatorError: () => "write failed",
-    editablePath: () => "/notional_rate", drafts: { "row-acct_A": "0.001" }, selectedAccount,
+    editablePath: () => "/notional_rate", drafts: { "row-acct_A": "0.001", "row-2": "0.002" }, selectedAccount,
   };
   const api = new Function(...Object.keys(deps), js)(...Object.values(deps)) as {
     load: (account: string) => Promise<void>; selectAccount: (account: string) => void;
     saveRow: (row: { row_id: string }) => Promise<void>; selectedRef: { current: string };
+    scopedMessage: (message: { account: string; text: string }) => string;
   };
   return { state, requests, patches, api };
 }
@@ -102,8 +103,10 @@ test("SW-P6 D08 a save on A that finishes after switching to B neither reloads A
   assert.deepEqual(requests.map(request => request.account), ["acct_B"]);
   assert.equal(state.selectedAccount, "acct_B");
   assert.equal(state.settings?.selected_account_ref, "acct_B");
-  assert.equal(state.notice, "한국투자증권 · 계좌 1 · 저장했습니다. 보유종목 비용 평가에 반영됩니다.");
-  assert.doesNotMatch(state.notice, /acct_/);
+  assert.deepEqual(state.notice, { account: "acct_A", text: "저장했습니다. 보유종목 비용 평가에 반영됩니다." });
+  const shownOnB = panel("acct_B").api.scopedMessage(state.notice!);
+  assert.equal(shownOnB, "한국투자증권 · 계좌 1 · 저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+  assert.doesNotMatch(shownOnB, /acct_/);
 });
 
 test("SW-P6 D08 control: a save without switching reloads the same account", async () => {
@@ -116,8 +119,8 @@ test("SW-P6 D08 control: a save without switching reloads the same account", asy
   await saving;
   assert.deepEqual(requests.map(request => request.account), ["acct_A"]);
   assert.equal(state.settings?.selected_account_ref, "acct_A");
-  assert.equal(state.notice, "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
-  assert.equal(state.unconfirmed, null);
+  assert.equal(api.scopedMessage(state.notice!), "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+  assert.deepEqual(state.unconfirmed, {}); // the successful reload confirmed the saved row
 });
 
 test("SW-P6-F1 a save whose reload fails marks that row saved but not reconfirmed", async () => {
@@ -128,7 +131,7 @@ test("SW-P6-F1 a save whose reload fails marks that row saved but not reconfirme
   await tick();
   requests[0].reply.reject(new ApiError(503, "unavailable"));
   await saving;
-  assert.deepEqual(state.unconfirmed, { account: "acct_A", rowID: "row-acct_A" });
+  assert.deepEqual(state.unconfirmed, { acct_A: ["row-acct_A"] });
   assert.equal(state.loadError, "비용 설정 조회 실패 (HTTP 503)");
   assert.match(source.getFullText(), /저장됨 · 최신 값 미확인/);
 });
@@ -178,4 +181,49 @@ test("SW-P6-F2 excluded rows show user wording instead of internal badges", asyn
   assert.equal(pricingEditNote(row("market_charges"), true), "세금·제도 비용 · 변경 불가"); // US TAF is a fee, not a tax row
   assert.equal(pricingEditNote(row("broker_pricing"), false), "계좌 선택 후 변경");
   assert.equal(pricingEditNote(row("broker_pricing"), true), "다른 증권사용");
+});
+
+test("SW-P6-F4 B1 two saves whose reloads both fail keep both rows unconfirmed until a successful load", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  for (const [index, rowID] of ["row-acct_A", "row-2"].entries()) {
+    const saving = api.saveRow({ row_id: rowID });
+    await tick();
+    patches[index].reply.resolve({ pricing_revision: `r${index}` });
+    await tick();
+    requests[index].reply.reject(new ApiError(503, "unavailable"));
+    await saving;
+  }
+  assert.deepEqual(state.unconfirmed, { acct_A: ["row-acct_A", "row-2"] });
+  void api.load("acct_A"); // 다시 조회 succeeds
+  requests[2].reply.resolve(settingsFor("acct_A"));
+  await tick();
+  assert.deepEqual(state.unconfirmed, {});
+});
+
+test("SW-P6-F4 B1 control: another account's successful load keeps A's unconfirmed rows", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  const saving = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  patches[0].reply.resolve({ pricing_revision: "r1" });
+  await tick();
+  requests[0].reply.reject(new ApiError(503, "unavailable"));
+  await saving;
+  api.selectAccount("acct_B");
+  requests[1].reply.resolve(settingsFor("acct_B"));
+  await tick();
+  assert.deepEqual(state.unconfirmed, { acct_A: ["row-acct_A"] });
+});
+
+test("SW-P6-F4 N1 a success notice left while switching to B names the account it belongs to", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  const saving = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  patches[0].reply.resolve({ pricing_revision: "r1" });
+  await tick(); // notice set, reload of A in flight
+  api.selectAccount("acct_B");
+  requests[1].reply.resolve(settingsFor("acct_B"));
+  requests[0].reply.resolve(settingsFor("acct_A")); // late A answer is ignored
+  await saving;
+  assert.equal(state.selectedAccount, "acct_B");
+  assert.equal(panel("acct_B").api.scopedMessage(state.notice!), "한국투자증권 · 계좌 1 · 저장했습니다. 보유종목 비용 평가에 반영됩니다.");
 });

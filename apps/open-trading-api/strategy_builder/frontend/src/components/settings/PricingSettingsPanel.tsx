@@ -77,6 +77,8 @@ export function pricingEditNote(row: PricingSettingsRow, hasAccount: boolean): s
   return "변경 불가";
 }
 
+type AccountMessage = { account: string; text: string };
+
 // Load failures show only a status and the HTTP number, never the raw server/browser text.
 function loadFailureText(cause: unknown): string {
   return cause instanceof ApiError ? `비용 설정 조회 실패 (HTTP ${cause.statusCode})` : "비용 설정 조회 실패";
@@ -91,11 +93,13 @@ export function PricingSettingsPanel() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  // Write results keep the account they belong to; another account's result is shown with its name.
+  const [error, setError] = useState<AccountMessage | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [notice, setNotice] = useState("");
-  // A write that succeeded but whose reload failed: the shown values may predate it.
-  const [unconfirmed, setUnconfirmed] = useState<{ account: string; rowID: string | null } | null>(null);
+  const [notice, setNotice] = useState<AccountMessage | null>(null);
+  // Per account: rows saved since its last successful load ("all" for account-wide writes).
+  // The shown values may predate those saves until that account loads again.
+  const [unconfirmed, setUnconfirmed] = useState<Record<string, string[] | "all">>({});
   // The user's current pick and the newest load. A response is applied only
   // while it is the newest load, so a late answer for an earlier account (or
   // the initial discovery) never moves the selection or replaces the rows.
@@ -118,7 +122,8 @@ export function PricingSettingsPanel() {
       }
       setSettings(next);
       setDrafts({});
-      setUnconfirmed(null);
+      const loaded = next.selected_account_ref ?? "";
+      setUnconfirmed((current) => { const rest = { ...current }; delete rest[loaded]; return rest; });
       return "ok";
     } catch (cause) {
       if (seq !== loadSeq.current || signal?.aborted) return "stale";
@@ -134,6 +139,10 @@ export function PricingSettingsPanel() {
     void load("", controller.signal);
     return () => controller.abort();
   }, [load]);
+
+  function scopedMessage(message: AccountMessage): string {
+    return message.account === selectedAccount ? message.text : `${labelsRef.current.get(message.account) ?? "이전 계좌"} · ${message.text}`;
+  }
 
   function selectAccount(value: string) {
     selectedRef.current = value;
@@ -164,16 +173,19 @@ export function PricingSettingsPanel() {
   // screen is not reloaded back to it.
   async function write(target: string, rowID: string | null, send: (account: string, auth: Awaited<ReturnType<typeof challengeFor>>) => Promise<PricingMutationResult>, done: string) {
     const account = selectedAccount;
-    const forAccount = (text: string) => (selectedRef.current === account ? text : `${labelsRef.current.get(account) ?? "이전 계좌"} · ${text}`);
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); setError(null); setNotice(null);
     try {
       const auth = await challengeFor(account, target);
       const result = await send(account, auth);
       publishPricingRevision(result.pricing_revision);
-      setNotice(forAccount(done));
-      if (selectedRef.current === account && await load(account) === "failed") setUnconfirmed({ account, rowID });
+      setNotice({ account, text: done });
+      setUnconfirmed((current) => {
+        const previous = current[account] ?? [];
+        return { ...current, [account]: rowID == null || previous === "all" ? "all" : [...previous.filter((id) => id !== rowID), rowID] };
+      });
+      if (selectedRef.current === account) await load(account);
     } catch (cause) {
-      setError(forAccount(formatOperatorError(cause)));
+      setError({ account, text: formatOperatorError(cause) });
     } finally {
       setBusy(false);
     }
@@ -203,7 +215,8 @@ export function PricingSettingsPanel() {
   function rowCells(row: PricingSettingsRow) {
     const path = editablePath(row);
     const sourceURL = row.default.source_url;
-    const rowUnconfirmed = unconfirmed && unconfirmed.account === selectedAccount && (unconfirmed.rowID ?? row.row_id) === row.row_id;
+    const pending = unconfirmed[selectedAccount];
+    const rowUnconfirmed = pending === "all" || !!pending?.includes(row.row_id);
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
@@ -253,9 +266,9 @@ export function PricingSettingsPanel() {
             </div>
           </div>
           <p className="ds-caption" data-testid="pricing-return-impact">설정을 저장하면 보유종목의 비용 평가에 반영됩니다.</p>
-          {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{notice}</p> : null}
+          {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{scopedMessage(notice)}</p> : null}
           {loadError ? <p role="alert" className="ds-negative">{loadError}</p> : null}
-          {error ? <p role="alert" className="ds-negative">{error}</p> : null}
+          {error ? <p role="alert" className="ds-negative">{scopedMessage(error)}</p> : null}
           {(selectedSettings?.warnings ?? []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
         </section>
 
