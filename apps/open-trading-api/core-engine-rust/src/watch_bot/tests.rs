@@ -794,6 +794,7 @@ fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
         )]),
     }];
     let history = vec![GatewayOrderHistoryOrder {
+        order_date: crate::util::today_kst_date().format("%Y%m%d").to_string(),
         order_no: "1001".to_string(),
         stock_code: "005930".to_string(),
         stock_name: "삼성전자".to_string(),

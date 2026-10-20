@@ -44,17 +44,14 @@ pub(super) struct GatewayMarketStatus {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct GatewayHoldingsResponse {
-    #[serde(default)]
     pub(super) data: Vec<GatewayHolding>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct GatewayHolding {
-    #[serde(default)]
     pub(super) stock_code: String,
     #[serde(default)]
     pub(super) stock_name: String,
-    #[serde(default)]
     pub(super) quantity: u64,
     /// Broker-reported immediately sellable quantity when that account API
     /// exposes it. A missing value falls back to total account quantity only
@@ -71,8 +68,34 @@ pub(super) struct GatewayHolding {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayBalanceSummaryResponse {
+    pub(super) data: GatewayBalanceSummaryInput,
+}
+
+/// Wire values may be absent/null. Only a complete snapshot is admitted to the
+/// existing numeric sizing/accounting consumers; unknown is never converted to 0.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayBalanceSummaryInput {
+    pub(super) deposit: Option<u64>,
+    pub(super) total_eval: Option<u64>,
+    pub(super) purchase_amount: Option<u64>,
+    pub(super) eval_amount: Option<u64>,
     #[serde(default)]
-    pub(super) data: GatewayBalanceSummary,
+    pub(super) cash_state: String,
+    #[serde(default)]
+    pub(super) valuation_status: String,
+}
+
+impl GatewayBalanceSummaryInput {
+    pub(super) fn confirmed(self) -> Option<GatewayBalanceSummary> {
+        if !matches!(self.cash_state.as_str(), "" | "actual" | "available" | "confirmed")
+            || !matches!(self.valuation_status.as_str(), "" | "complete") {
+            return None;
+        }
+        Some(GatewayBalanceSummary {
+            deposit: self.deposit?, total_eval: self.total_eval?,
+            purchase_amount: self.purchase_amount?, eval_amount: self.eval_amount?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -89,13 +112,11 @@ pub(super) struct GatewayBalanceSummary {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct GatewayPendingResponse {
-    #[serde(default)]
     pub(super) data: GatewayPendingData,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayPendingData {
-    #[serde(default)]
     pub(super) orders: Vec<GatewayPendingOrder>,
 }
 
@@ -111,7 +132,6 @@ pub(super) struct GatewayPendingOrder {
 pub(super) struct GatewayOrderHistoryResponse {
     #[serde(default)]
     pub(super) stale: bool,
-    #[serde(default)]
     pub(super) data: GatewayOrderHistoryData,
 }
 
@@ -119,7 +139,6 @@ pub(super) struct GatewayOrderHistoryResponse {
 pub(super) struct GatewayOrderHistoryData {
     #[serde(default)]
     pub(super) stale: bool,
-    #[serde(default)]
     pub(super) orders: Vec<GatewayOrderHistoryOrder>,
 }
 

@@ -567,7 +567,7 @@ impl WatchBotManager {
         {
             (
                 HashMap::<String, GatewayHolding>::new(),
-                GatewayBalanceSummary::default(),
+                Some(GatewayBalanceSummary::default()),
                 HashMap::<String, u64>::new(),
                 Vec::<GatewayOrderHistoryOrder>::new(),
             )
@@ -640,6 +640,23 @@ impl WatchBotManager {
                     acc
                 });
             (holdings_map, balance_summary, pending_map, order_history)
+        };
+
+        let Some(balance_summary) = balance_summary else {
+            // Preserve the last account/ledger values and leave pending events
+            // unconsumed. A later complete response retries this same cycle.
+            mark_account_unconfirmed(&mut snapshot);
+            let retry_interval = snapshot.config.interval_seconds.max(MIN_INTERVAL_SECONDS);
+            self.persist_job_update(
+                &state.data_root, user_id, mode, workspace_kind,
+                expected_revision, &execution_account, snapshot,
+            ).await?;
+            if runtime_event.is_some() {
+                // The event loop immediately revisits accepted events on Ok.
+                // Wait here without consuming its finite failure retry budget.
+                tokio::time::sleep(std::time::Duration::from_secs(retry_interval)).await;
+            }
+            return Ok(());
         };
 
         // A0 only proposes facts. The manager owner lock rechecks the complete
@@ -901,7 +918,7 @@ impl WatchBotManager {
         for fill in &mut updated.fills {
             super::protect_ledger::reserve(fill, money);
             super::protect_ledger::confirm(fill);
-            if let Some(history) = order_history.iter().find(|h| fill.order_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&h.order_no))) {
+            if let Some(history) = super::reconcile::matching_order_history(fill, &order_history) {
                 if has_fill_entrypoint && history.filled_qty <= fill.quantity {
                     reconcile_live_fill_records(std::slice::from_mut(fill), std::slice::from_ref(history), &execution_settings.costs);
                 }
@@ -3836,6 +3853,16 @@ impl WatchBotManager {
     }
 }
 
+fn mark_account_unconfirmed(job: &mut WatchBotPersistedJob) {
+    job.account.source = "unavailable".into();
+    job.account.note = Some("계좌 미확인".into());
+    job.runtime.total_cycles += 1;
+    job.runtime.last_run_at = Some(now_rfc3339());
+    job.runtime.last_error = None;
+    job.runtime.status = "running".into();
+    set_runtime_checkpoint(&mut job.runtime, "account_unconfirmed", "계좌 미확인");
+}
+
 fn extract_broker_order_id(payload: &serde_json::Value) -> Option<String> {
     let paths = [
         &["data", "order_id"][..],
@@ -4149,6 +4176,32 @@ async fn cancel_broker_stop_any(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swp4_unconfirmed_cycle_preserves_account_positions_and_pending_events() {
+        let mut job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
+            "config":{"id":"fixture","name":"fixture","strategy_name":"fixture"},
+            "account":{"deposit":123,"updated_at":"2026-10-20T10:00:00Z"},
+            "account_positions":[{"stock_code":"005930","quantity":2}],
+            "fills":[{"id":"pending","stock_code":"005930","quantity":0,"remaining_quantity":2}]
+        }))
+        .unwrap();
+        let before = serde_json::to_value(&job).unwrap();
+        mark_account_unconfirmed(&mut job);
+        let after = serde_json::to_value(&job).unwrap();
+        assert_eq!(job.account.deposit, 123);
+        assert_eq!(
+            job.account.updated_at.as_deref(),
+            Some("2026-10-20T10:00:00Z")
+        );
+        assert_eq!(job.account.source, "unavailable");
+        assert_eq!(job.account.note.as_deref(), Some("계좌 미확인"));
+        assert_eq!(after["fills"], before["fills"]);
+        assert_eq!(after["account_positions"], before["account_positions"]);
+        assert_eq!(job.runtime.total_cycles, 1);
+        assert!(job.runtime.last_error.is_none());
+    }
+
 
     fn sell(signal_label: &'static str, quantity: u64) -> OrderDecision {
         OrderDecision::Ready {
