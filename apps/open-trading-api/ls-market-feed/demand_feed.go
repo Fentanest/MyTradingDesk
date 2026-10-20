@@ -254,6 +254,12 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 			if targets[symbolSubscriptionIdentity(symbol)] != shard {
 				moved = append(moved, symbol)
 			}
+			// A retained symbol can lose only its live book. Clear every old
+			// book before the priority loop enables any replacement book.
+			id := symbolIdentityKey(symbol)
+			if !in.botLive[id] && shard.quotes.setLive(id, false) {
+				shard.wakeRegistrations()
+			}
 		}
 		shard.RemoveSymbols(moved)
 	}

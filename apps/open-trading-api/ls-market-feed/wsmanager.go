@@ -192,6 +192,9 @@ type Shard struct {
 	// beforeRegistrationWrite is a test hook (nil in production) after the
 	// pacer wait and immediately before the write.
 	beforeRegistrationWrite func(Sub)
+	// afterRegistrationRelease is a test barrier (nil in production) before
+	// the writer selects additions from its registration snapshot.
+	afterRegistrationRelease func()
 	// afterAuctionCleanup is a test hook (nil in production) run right after
 	// endAuctions on the serveConn exit path.
 	afterAuctionCleanup func()
@@ -398,6 +401,10 @@ func (s *Shard) planningRegistrationCount() int {
 func (s *Shard) registrationSet(includeReserved bool) []Sub {
 	s.symbolsMu.RLock()
 	defer s.symbolsMu.RUnlock()
+	// Read all live/desk books under one lock: a replacement must not appear
+	// as the old book on one symbol and the new book on a later symbol.
+	s.quotes.mu.RLock()
+	defer s.quotes.mu.RUnlock()
 	var subs []Sub
 	if s.system && !s.isKIS() {
 		// Account notices use the order key and must be registered before every
@@ -417,11 +424,12 @@ func (s *Shard) registrationSet(includeReserved bool) []Sub {
 		subs = append(subs, s.kisSafetySubscriptions()...)
 	}
 	for _, sym := range s.symbols {
+		id := symbolIdentityKey(sym)
+		quote := s.quotes.live[id]
 		if includeReserved {
-			subs = append(subs, s.subscriptionsFor(sym)...)
-		} else {
-			subs = append(subs, SubscriptionsFor(sym, lsKinds(s.kinds, s.quotes.isLive(symbolIdentityKey(sym))), s.mode)...)
+			quote = quote || s.quotes.desk[id]
 		}
+		subs = append(subs, s.subscriptionsForQuote(sym, quote)...)
 	}
 	// NVI/UVI are market-wide. The same system-shard ownership used by JIF keeps
 	// them off every per-symbol shard and prevents duplicate event delivery.
@@ -600,8 +608,12 @@ func (s *Shard) waitRegistrationTurn(ctx context.Context) error {
 // on them — frames that still arrive for a released symbol are dropped by
 // carriesCode.
 func (s *Shard) releaseRegistrations(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}, writers *writerGeneration) error {
+	return s.releaseRegistrationSet(ctx, conn, sent, writers, s.registrations())
+}
+
+func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}, writers *writerGeneration, desired []Sub) error {
 	current := map[Sub]bool{}
-	for _, sub := range s.registrations() {
+	for _, sub := range desired {
 		current[sub] = true
 	}
 	var gone []Sub
@@ -1065,8 +1077,14 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 	sent := map[Sub]struct{}{}
 	for {
 		var auctionRetryWake time.Time
-		if err := s.releaseRegistrations(ctx, conn, sent, writers); err != nil {
+		// Releases and additions must use the same snapshot. Demand may change
+		// while we write; its wake is consumed by the next complete diff.
+		desired := s.registrations()
+		if err := s.releaseRegistrationSet(ctx, conn, sent, writers, desired); err != nil {
 			return &registrationWriteError{Kind: "authority_unavailable", Stage: "websocket_write", Err: err}
+		}
+		if s.afterRegistrationRelease != nil {
+			s.afterRegistrationRelease()
 		}
 		s.sweepNoticeDeadlines(ctx, s.noticeNow())
 		// LS account ACKs carry tr_cd null, so account registrations are
@@ -1074,7 +1092,7 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 		// Market-data registrations (tr_type "3", ACK names its tr_cd) keep
 		// flowing on the shared pacer while an account ACK is awaited.
 		var accounts, others []Sub
-		for _, sub := range s.registrations() {
+		for _, sub := range desired {
 			account := accountTRs[sub.TrCd] && s.hasLSAccountNotices()
 			if _, exists := sent[sub]; exists {
 				if account && s.noticeRetryDue(sub.TrCd, s.noticeNow()) {
