@@ -1074,12 +1074,17 @@ func portfolioTossHolding(row map[string]any, observedAt time.Time) portfoliomod
 		text := strconv.FormatFloat(purchase, 'f', -1, 64)
 		holding.BrokerPurchaseAmount = &text
 	}
-	if cost, ok := exactDecimalDifference(mapString(marketValue, "amount"), mapString(marketValue, "amountAfterCost"), currency); ok {
-		holding.BrokerProjectedCost = cost
-		holding.BrokerProjectionPrice = mapString(row, "lastPrice")
-		holding.BrokerProjectionQuantity = mapString(row, "quantity")
-		holding.BrokerProjectionObservedAt = observedAt.UTC()
-		holding.BrokerProjectionMode = "opaque_total"
+	// US amountAfterCost is a P/L evaluation amount with purchase-side costs
+	// (TOSS-OPAQUE-FIX: STX 1.64 buy + 1.30 sell), not a sell-only total.
+	// Keep the decomposed liquidation calculation; KR cost scope is unconfirmed.
+	if market == "kr" {
+		if cost, ok := exactDecimalDifference(mapString(marketValue, "amount"), mapString(marketValue, "amountAfterCost"), currency); ok {
+			holding.BrokerProjectedCost = cost
+			holding.BrokerProjectionPrice = mapString(row, "lastPrice")
+			holding.BrokerProjectionQuantity = mapString(row, "quantity")
+			holding.BrokerProjectionObservedAt = observedAt.UTC()
+			holding.BrokerProjectionMode = "opaque_total"
+		}
 	}
 	portfoliomodel.ApplyUnrealizedPriceReturn(&holding)
 	return holding
