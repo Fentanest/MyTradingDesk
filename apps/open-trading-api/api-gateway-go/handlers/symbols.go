@@ -262,6 +262,11 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 				row.Exchange = lsOverseasExchangeFromCodes(row.ExchCD, "", "")
 			}
 			row = enrichLSOverseasSymbol(row)
+			// Every source (master, probe, feed list, assist table) obeys the
+			// requested exchange group, the same NAS / NYS+AMS split as g3190.
+			if exgubun != "0" && lsOverseasExchangeGroup(row.Exchange) != exgubun {
+				return
+			}
 			key := strings.TrimSpace(row.KeySymbol)
 			if key == "" {
 				key = row.Exchange + ":" + row.Symbol
@@ -275,15 +280,25 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		}
 
 		upperQuery := strings.ToUpper(q)
-		if looksLikeLSOverseasTicker(upperQuery) {
+		items, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
+		// g3104 only verifies the exact ticker. When the loaded master (fresh or
+		// expired) already has it, do not make the search wait on LS for it; the
+		// probe stays for a cold master and for listings g3190 omits (2026-10-21
+		// live master: no SPY, DIA, IWM, GLD, VOO, ARKK).
+		masterHasTicker := false
+		for _, row := range items {
+			if strings.EqualFold(row.Symbol, upperQuery) {
+				masterHasTicker = true
+				break
+			}
+		}
+		if !masterHasTicker && looksLikeLSOverseasTicker(upperQuery) {
 			for _, exchcd := range lsOverseasProbeExchanges(exgubun) {
 				if row, err := store.probeTicker(c.Context(), profile, exchcd, upperQuery); err == nil && row.Symbol != "" {
 					add(row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
 				}
 			}
 		}
-
-		items, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
 		for _, row := range items {
 			if !lsOverseasContains(row, q) {
 				continue

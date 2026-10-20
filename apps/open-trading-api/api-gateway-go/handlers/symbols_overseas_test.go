@@ -86,7 +86,11 @@ func (f *fakeLSOverseasSymbolClient) CallWithContinuation(
 	return raw, payload, nil
 }
 
-func TestLSOverseasSymbolSearchUsesLSMasterAndTickerProbe(t *testing.T) {
+// D17: a ticker already in the loaded master is answered from it, never by
+// waiting on a synchronous g3104 probe. The cold probe stays covered by
+// TestLSOverseasSymbolSearchKeepsBlankVerifiedTicker, the probe for listings
+// missing from g3190 by TestLSOverseasSearchProbesTickerMissingFromMaster.
+func TestLSOverseasSymbolSearchUsesLoadedMasterWithoutTickerProbe(t *testing.T) {
 	client := &fakeLSOverseasSymbolClient{}
 	app := fiber.New()
 	store := &lsOverseasSymbolStore{root: t.TempDir(), client: client}
@@ -121,8 +125,99 @@ func TestLSOverseasSymbolSearchUsesLSMasterAndTickerProbe(t *testing.T) {
 	if first["symbol"] != "TSLA" || first["exchange"] != "NAS" {
 		t.Fatalf("first item = %#v", first)
 	}
-	if client.tickerCalls == 0 || client.masterCalls == 0 {
-		t.Fatalf("expected ticker and master LS calls, got ticker=%d master=%d", client.tickerCalls, client.masterCalls)
+	if client.tickerCalls != 0 || client.masterCalls == 0 {
+		t.Fatalf("want master only, got ticker=%d master=%d", client.tickerCalls, client.masterCalls)
+	}
+	if payload["partial"] != nil || payload["stale"] != nil {
+		t.Fatalf("complete master reported partial/stale: %#v", payload)
+	}
+}
+
+// g3104 answers only 81SPY; the master (TSLA, MSFT) lacks it, as the live
+// g3190 master lacks NYSE Arca ETFs.
+type fakeLSOverseasArcaProbeClient struct {
+	fakeLSOverseasSymbolClient
+}
+
+func (f *fakeLSOverseasArcaProbeClient) Call(ctx context.Context, profile, resourceURL, trCD string, body map[string]any) ([]byte, map[string]any, error) {
+	f.tickerCalls++
+	block, _ := body["g3104InBlock"].(map[string]any)
+	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "[g3104] 해당종목이 없습니다."}
+	if block["keysymbol"] == "81SPY" {
+		payload = map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료", "g3104OutBlock": map[string]any{
+			"keysymbol": "81SPY", "exchcd": "81", "exchange_name": "NYSE", "symbol": "SPY", "engname": "SPDR S&P 500 ETF TRUST",
+		}}
+	}
+	raw, _ := json.Marshal(payload)
+	return raw, payload, nil
+}
+
+func TestLSOverseasSearchProbesTickerMissingFromMaster(t *testing.T) {
+	client := &fakeLSOverseasArcaProbeClient{}
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: client}
+	preloadLSOverseasMaster(t, store, "0")
+	app := fiber.New()
+	app.Get("/search", lsOverseasSymbolSearchHandler(store))
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q=SPY&exchange=all", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Items []struct{ Symbol, Exchange string } `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) == 0 || body.Items[0].Symbol != "SPY" || body.Items[0].Exchange != "NYS" || client.tickerCalls != 2 {
+		t.Fatalf("items=%+v probes=%d", body.Items, client.tickerCalls)
+	}
+}
+
+// D18: feed-list and assist rows obey the exchange group like the master.
+func TestLSOverseasSearchSupplementalRowsObeyExchangeFilter(t *testing.T) {
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: &fakeLSOverseasBlankVerifiedTickerClient{}}
+	for _, group := range []string{"0", "1", "2"} {
+		preloadLSOverseasMaster(t, store, group)
+	}
+	app := fiber.New()
+	app.Get("/search", lsOverseasSymbolSearchHandler(store))
+	exchanges := func(query, exchange string) map[string]string {
+		t.Helper()
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q="+url.QueryEscape(query)+"&exchange="+exchange+"&limit=50", nil), -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var body struct {
+			Items []struct{ Symbol, Exchange string } `json:"items"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s/%s status=%d err=%v", query, exchange, resp.StatusCode, err)
+		}
+		out := map[string]string{}
+		for _, item := range body.Items {
+			out[item.Symbol] = item.Exchange
+		}
+		return out
+	}
+	for _, tc := range []struct{ query, exchange, symbol, want string }{
+		{"KO", "nasdaq", "KO", ""},
+		{"SPY", "nasdaq", "SPY", ""},
+		{"애플", "nyse", "AAPL", ""},
+		{"KO", "all", "KO", "NYS"},
+		{"SPY", "nyse", "SPY", "AMS"},
+		{"애플", "nasdaq", "AAPL", "NAS"},
+	} {
+		got := exchanges(tc.query, tc.exchange)
+		if got[tc.symbol] != tc.want {
+			t.Fatalf("q=%s exchange=%s %s=%q want %q (all=%v)", tc.query, tc.exchange, tc.symbol, got[tc.symbol], tc.want, got)
+		}
+		for symbol, exchange := range got {
+			if tc.exchange != "all" && lsOverseasExchangeGroup(exchange) != lsOverseasExchangeGroup(tc.exchange) {
+				t.Fatalf("q=%s exchange=%s leaked %s on %s", tc.query, tc.exchange, symbol, exchange)
+			}
+		}
 	}
 }
 
