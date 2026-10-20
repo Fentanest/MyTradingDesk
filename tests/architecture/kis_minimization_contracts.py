@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import ast
 import re
 
+
+from .conftest import normalize_source, code_without_comments, parse_entries
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -25,14 +28,14 @@ def test_execution_provider_missing_is_fail_closed_at_gateway_and_watch_bot() ->
     rust_api = _read("apps/open-trading-api/core-engine-rust/src/watch_bot/api.rs")
     rust_model = _read("apps/open-trading-api/core-engine-rust/src/watch_bot/model.rs")
 
-    assert 'case "kis":' in gateway_context
-    assert 'return ""' in gateway_context
+    assert normalize_source('case "kis":') in normalize_source(gateway_context)
+    assert normalize_source('return ""') in normalize_source(gateway_context)
     assert "DefaultExecutionBroker()" not in gateway_context
-    assert "return unavailableBroker{provider: provider}" in gateway_registry
+    assert normalize_source('return unavailableBroker{provider: provider}') in normalize_source(gateway_registry)
     assert gateway_main.count("handlers.RequireExecutionProvider(deps)") >= 10
-    assert '"kis" => "kis".to_string()' in rust_api
-    assert "_ => String::new()" in rust_api
-    assert 'pub(super) fn default_execution_provider() -> String {\n    String::new()' in rust_model
+    assert normalize_source('"kis" => "kis".to_string()', language="rust") in normalize_source(rust_api, language="rust")
+    assert normalize_source('_ => String::new()', language="rust") in normalize_source(rust_api, language="rust")
+    assert normalize_source('pub(super) fn default_execution_provider() -> String {\n    String::new()', language="rust") in normalize_source(rust_model, language="rust")
 
 
 def test_kis_outbound_metrics_include_origin_and_auth_tokenp() -> None:
@@ -47,18 +50,18 @@ def test_kis_outbound_metrics_include_origin_and_auth_tokenp() -> None:
     assert 'Path: "/oauth2/tokenP"' in gateway_auth
     assert 'TRID: "oauth2/tokenP"' in gateway_auth
     assert '"oauth2/tokenP",' in core_auth
-    assert "SetOutboundObserver(kisClient.ObserveAuthOutbound)" in gateway_main
+    assert normalize_source('SetOutboundObserver(kisClient.ObserveAuthOutbound)') in normalize_source(gateway_main)
     # 사용자 2026-09-01 예외: 투자자 수급 0403/0433/0416만 method+path+TR
     # 정확 일치로 자동 허용한다. origin 문자열만으로는 절대 통과하지 않는다.
-    assert "allowedAutomaticMarketData(method, path, trID)" in gateway_client
-    assert 'origin != "market_data" || !allowedAutomaticMarketData' in gateway_client
+    assert normalize_source('allowedAutomaticMarketData(method, path, trID)') in normalize_source(gateway_client)
+    assert normalize_source('origin != "market_data" || !allowedAutomaticMarketData') in normalize_source(gateway_client)
     automatic_allowlist = gateway_client.split(
         "func allowedAutomaticMarketData", 1
     )[1].split("// Call invokes", 1)[0]
     assert "HHDFC55010000" not in automatic_allowlist
     for tr_id in ("FHPTJ04030000", "FHKST644400C0", "HHPTJ04160200"):
         assert gateway_client.count(tr_id) == 1
-    assert 'origin != "portfolio_read" || !allowedPortfolioRead(method, path, trID)' in gateway_client
+    assert normalize_source('origin != "portfolio_read" || !allowedPortfolioRead(method, path, trID)') in normalize_source(gateway_client)
     portfolio_allowlist = gateway_client.split("func allowedPortfolioRead", 1)[1].split(
         "// Call invokes", 1
     )[0]
@@ -69,7 +72,7 @@ def test_kis_outbound_metrics_include_origin_and_auth_tokenp() -> None:
     ):
         assert all(value in portfolio_allowlist for value in method_path_tr)
     assert 'origin=\\"{}\\"' in core_metrics
-    assert 'pub async fn token(&self, mode: Mode, origin: &str)' in core_auth
+    assert normalize_source('pub async fn token(&self, mode: Mode, origin: &str)', language="rust") in normalize_source(core_auth, language="rust")
 
 
 def test_context_source_maintenance_tracks_all_builds_and_sec_sent_vs_skipped() -> None:
@@ -83,23 +86,29 @@ def test_context_source_maintenance_tracks_all_builds_and_sec_sent_vs_skipped() 
     assert "self._active[build_id]" in maintenance
     assert "ContextVar[BuildContext | None]" in maintenance
     assert "self._local = threading.local()" not in maintenance
-    assert "copy_context().run" in provider_common
+    assert normalize_source('copy_context().run', language="python") in normalize_source(provider_common, language="python")
     assert "probe_build_started" in maintenance
     assert "drain timed out" in maintenance
-    assert "@app.exception_handler(SourceMaintenanceBlocked)" in context_app
-    assert "source_maintenance.build(build_origin, maintenance_token)" in context_app
-    assert 'build_origin=f"worker:scheduled-refresh:{scope}"' in context_app
-    assert 'f"route:bundle:{_normalize_scope(scope)}:consumer="' in context_app
+    assert normalize_source('@app.exception_handler(SourceMaintenanceBlocked)', language="python") in normalize_source(context_app, language="python")
+    assert normalize_source('source_maintenance.build(build_origin, maintenance_token)', language="python") in normalize_source(context_app, language="python")
+    expected_origin = ast.parse('f"worker:scheduled-refresh:{scope}"', mode="eval").body
+    assert any(isinstance(node, ast.keyword) and node.arg == "build_origin"
+               and ast.dump(node.value) == ast.dump(expected_origin)
+               for node in ast.walk(ast.parse(context_app)))
+    expected_route = ast.parse('f"route:bundle:{_normalize_scope(scope)}:consumer="', mode="eval").body
+    assert any(isinstance(node, ast.JoinedStr)
+               and ast.dump(ast.JoinedStr(values=node.values[:len(expected_route.values)])) == ast.dump(expected_route)
+               for node in ast.walk(ast.parse(context_app)))
     assert 'X-Source-Maintenance-Lease' not in context_app
     assert '"/api/ops/sec/recovery-probe"' in context_app
     assert "maintenance_token=lease_token" in context_app
-    assert "dispatch_allowed=source_maintenance.normal_build_allowed" in context_app
-    assert "if not self._dispatch_allowed():" in scheduler
+    assert normalize_source('dispatch_allowed=source_maintenance.normal_build_allowed', language="python") in normalize_source(context_app, language="python")
+    assert normalize_source('if not self._dispatch_allowed():', language="python") in normalize_source(scheduler, language="python")
     assert 'outcome="sent"' in sec
     assert 'outcome="skipped"' in sec
     assert '"last_sent_at_utc"' in sec
     assert "_schedule_full_bundle_warm" not in context_app
-    assert 'if "financials" in included_groups' in us_builder
+    assert normalize_source('if "financials" in included_groups', language="python") in normalize_source(us_builder, language="python")
 
 
 def test_automatic_market_data_consumers_do_not_fall_back_to_kis() -> None:
@@ -183,16 +192,16 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
 
     # File admission does not grant an origin arbitrary outbound access.
     client = _read("apps/open-trading-api/api-gateway-go/kis/client.go")
-    assert 'origin != "market_data" || !allowedAutomaticMarketData(method, path, trID)' in client
-    assert 'history := historyCollectionTuple(origin, method, path, trID)' in client
-    assert 'if !haltStatus && !history && origin != "execution" && origin != "manual"' in client
+    assert normalize_source('origin != "market_data" || !allowedAutomaticMarketData(method, path, trID)') in normalize_source(client)
+    assert normalize_source('history := historyCollectionTuple(origin, method, path, trID)') in normalize_source(client)
+    assert normalize_source('if !haltStatus && !history && origin != "execution" && origin != "manual"') in normalize_source(client)
     assert 'KIS outbound origin %q is denied' in client
     automatic = client.split("func allowedAutomaticMarketData", 1)[1].split("func allowedPortfolioRead", 1)[0]
-    assert 'if strings.ToUpper(strings.TrimSpace(method)) != http.MethodGet {' in automatic
-    assert 'if path == candidate.path && trID == candidate.trID {' in automatic
-    assert 'return false' in automatic
+    assert normalize_source('if strings.ToUpper(strings.TrimSpace(method)) != http.MethodGet {') in normalize_source(automatic)
+    assert normalize_source('if path == candidate.path && trID == candidate.trID {') in normalize_source(automatic)
+    assert normalize_source('return false') in normalize_source(automatic)
     history_gate = _read("apps/open-trading-api/api-gateway-go/kis/history_cache.go")
-    assert 'if origin != "history_cache" || method != http.MethodGet {' in history_gate
+    assert normalize_source('if origin != "history_cache" || method != http.MethodGet {') in normalize_source(history_gate)
     assert set(re.findall(r'path == "([^"]+)" && tr == "([^"]+)"', history_gate)) == {
         ("/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice", "FHKST03010100"),
         ("/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice", "FHKST03010230"),
@@ -201,18 +210,18 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
     }
     stock_info = _read("apps/open-trading-api/api-gateway-go/handlers/wts_stock_info.go")
     assert 'unsupported WTS stock-info TR' in stock_info
-    assert 'd.KIS.CallWithHeaders(marketDataKISContext(c.Context()), "default", "prod", http.MethodGet' in stock_info
+    assert normalize_source('d.KIS.CallWithHeaders(marketDataKISContext(c.Context()), "default", "prod", http.MethodGet') in normalize_source(stock_info)
     investor_rest = _read("apps/open-trading-api/api-gateway-go/handlers/kis_investor_rest.go")
-    assert 'd.KIS.Call(marketDataKISContext(ctx), "default", "prod", http.MethodGet, box.path, box.tr' in investor_rest
+    assert normalize_source('d.KIS.Call(marketDataKISContext(ctx), "default", "prod", http.MethodGet, box.path, box.tr') in normalize_source(investor_rest)
 
     gateway_main = _read("apps/open-trading-api/api-gateway-go/main.go")
     portfolio_http = _read(
         "apps/open-trading-api/api-gateway-go/handlers/portfolio_http.go"
     )
-    assert 'RegisterPortfolioPublic(api.Group("/portfolio"), deps)' in gateway_main
-    assert 'RegisterPortfolio(api.Group("/portfolio", deps.Operator.RequireOperator), deps)' in gateway_main
-    assert 'OperationClass: "portfolio_snapshot_capture"' in portfolio_http
-    assert "authorizeOperatorOperation(c, deps, binding, body.ChallengeID)" in portfolio_http
+    assert normalize_source('RegisterPortfolioPublic(api.Group("/portfolio"), deps)') in normalize_source(gateway_main)
+    assert normalize_source('RegisterPortfolio(api.Group("/portfolio", deps.Operator.RequireOperator), deps)') in normalize_source(gateway_main)
+    assert normalize_source('OperationClass: "portfolio_snapshot_capture"') in normalize_source(portfolio_http)
+    assert normalize_source('authorizeOperatorOperation(c, deps, binding, body.ChallengeID)') in normalize_source(portfolio_http)
     assert "RecordLedgerResult(" in portfolio_http
     portfolio_public = _read(
         "apps/open-trading-api/api-gateway-go/handlers/portfolio_public.go"
@@ -224,14 +233,14 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
     )
     assert portfolio_source.count("portfolioReadKISContext(ctx)") == 3
     assert "manualKISContext" not in portfolio_source
-    assert "request.Mode == portfoliomodel.RefreshDailyFull" in portfolio_source
-    assert "if includeLedger {" in portfolio_source
+    assert normalize_source('request.Mode == portfoliomodel.RefreshDailyFull') in normalize_source(portfolio_source)
+    assert normalize_source('if includeLedger {') in normalize_source(portfolio_source)
 
     system_ops = _read(
         "apps/open-trading-api/api-gateway-go/handlers/system_ops.go"
     )
-    assert "d.KIS.Call(manualKISOperationContext(ctx)" in system_ops
-    assert '"/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100"' in system_ops
+    assert normalize_source('d.KIS.Call(manualKISOperationContext(ctx)') in normalize_source(system_ops)
+    assert normalize_source('"/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100"') in normalize_source(system_ops)
     assert '"FID_INPUT_ISCD": "005930"' in system_ops
 
     # Auth manager의 tokenP는 KIS client보다 앞에서 직접 송신한다. 현재 호출점
@@ -330,7 +339,7 @@ def test_custom_live_root_and_cache_chart_route_precedes_generated_kis_route() -
     generated = "RegisterDomesticStockQuoteGenerated(g, d)"
     assert 0 <= market.index(custom) < market.index(generated)
     assert '"/api/ls/index-quote/"' in index_handler
-    assert "fetchChartCache(d, params[\"FID_INPUT_ISCD\"]" in index_handler
+    assert normalize_source('fetchChartCache(d, params["FID_INPUT_ISCD"]') in normalize_source(index_handler)
     assert "fetchCoreCandlePayload(" not in index_handler
     assert "/api/candles" not in index_handler
     # SPLIT §9 / P3-e retains the compatibility URL, but its live owner now
@@ -371,10 +380,10 @@ def test_sec_and_kis_websocket_external_credentials_are_explicit_allowlists() ->
     # Gateway mode must close both entries into the core KIS socket path;
     # socket mode stays available for the fixed rollback order.
     assert "KIS execution notices use the gateway fill stream" in ws
-    assert "Ok(crate::watch_bot::FillNoticeMode::Socket)" in ws
+    assert normalize_source('Ok(crate::watch_bot::FillNoticeMode::Socket)', language="rust") in normalize_source(ws, language="rust")
     assert "run_kis_gateway_connection(" in fill_runtime
     assert "FillNoticeMode::Gateway" in fill_runtime
-    assert 'connect_kis_upstream(&state, mode, &app_key, &app_sec, "execution")' in ws
+    assert normalize_source('connect_kis_upstream(&state, mode, &app_key, &app_sec, "execution")', language="rust") in normalize_source(ws, language="rust")
     for market_data_tr in ("HDFSASP0", "H0STASP0", "H0STCNT0"):
         assert market_data_tr in ws
     assert '"market_data").await' not in ws
@@ -401,7 +410,7 @@ def test_k2_ls_meaning_preservation_and_cftc_admission_are_wired() -> None:
     assert 'outcome="sent"' in cftc and 'outcome="skipped"' in cftc
     assert '@app.post("/api/ops/cftc/refresh")' in context_app
     assert "confirm_external_contact" in context_app
-    assert 'origin.startswith("isolated_probe:")' in context_app
+    assert normalize_source('origin.startswith("isolated_probe:")', language="python") in normalize_source(context_app, language="python")
 
     # SPLIT §9 / P3-e: KR fundamentals use KIS; the legacy LS functions stay
     # until P4. US hero g3101 and its unsupported market-cap meaning stay LS.
@@ -412,7 +421,7 @@ def test_k2_ls_meaning_preservation_and_cftc_admission_are_wired() -> None:
         assert f'"{tr}"' in fundamentals
     assert 'wts_kis(' in fundamentals
     assert 'ls_rest::' not in fundamentals
-    assert 'let axis = kis_axis(&exchange)' in fundamentals
+    assert normalize_source('let axis = kis_axis(&exchange)', language="rust") in normalize_source(fundamentals, language="rust")
     assert 'missing or blank provider fields remain null' in fundamentals
     assert 'financial/basic information is issuer-level, independent of the selected quote venue' in fundamentals
     assert "fetch_domestic_future_multi_quotes" not in ls_rest
@@ -425,8 +434,8 @@ def test_k2_ls_meaning_preservation_and_cftc_admission_are_wired() -> None:
     assert "todayYmdKst" not in market_net_buy
     assert "getOverseasQuoteDetail" in us_live
     # D2 hides TR/status jargon, while missing LS detail stays explicit.
-    assert 'getOverseasQuoteDetail(symbol, exchange, { signal }).catch(() => null)' in us_live
-    assert 'if (!d && !detail) throw new Error("종목 정보를 불러올 수 없습니다.")' in us_live
+    assert normalize_source('getOverseasQuoteDetail(symbol, exchange, { signal }).catch(() => null)', language="ts") in normalize_source(us_live, language="ts")
+    assert normalize_source('if (!d && !detail) throw new Error("종목 정보를 불러올 수 없습니다.")', language="ts") in normalize_source(us_live, language="ts")
     assert '"일부 종목 정보를 불러올 수 없습니다."' in us_live
     assert 'label: "Market Cap"' in us_live
 
@@ -473,34 +482,54 @@ def test_coordinator_is_fail_closed_durable_and_uses_progress_not_daily_quota() 
     # g3190 is the sole multi-page Gateway caller. It is a documented local
     # exception to per-permit done:true: at most 20 pages per group, with
     # repeated cursors and exhausted page budgets returning incomplete errors.
-    assert re.search(r"(?m)^\s*lsOverseasMaxPages\s*=\s*20\b", gateway_symbols)
-    assert gateway_symbols.count(".CallWithContinuation(") == 1
-    fetch = gateway_symbols.split("func (s *lsOverseasSymbolStore) fetch(", 1)[1].split(
-        "\nfunc ", 1
-    )[0]
-    fetch = " ".join(fetch.split())
-    assert "for page := 0; page < lsOverseasMaxPages; page++ {" in fetch
-    assert 'seenCursors := map[string]bool{"": true}' in fetch
-    assert 'if len(rows) == 0 || next == "" || seenCursors[next] { return nil, fmt.Errorf(' in fetch
-    assert "seenCursors[next] = true cursor = next" in fetch
-    assert fetch.endswith(
+    gateway_symbols = code_without_comments(gateway_symbols)
+    page_limit = re.search(r"(?m)^[ \t]*lsOverseasMaxPages\s*=\s*([1-9][\d_]*)\s*(?=\n|$)", gateway_symbols)
+    assert page_limit and int(page_limit[1].replace("_", "")) == 20
+    assert len(re.findall(r"\.\s*CallWithContinuation\s*\(", gateway_symbols)) == 1
+    declaration = re.search(
+        r"func\s*\(\s*s\s*\*\s*lsOverseasSymbolStore\s*\)\s*fetch\s*\(",
+        gateway_symbols,
+    )
+    assert declaration is not None
+    fetch = re.split(r"(?m)^\s*func\b", gateway_symbols[declaration.end():], maxsplit=1)[0]
+    # symbols_g3190_pages_test.go::TestG3190IncompletePagesNeverCache covers
+    # limit/cursor-repeat/empty-continuing behavior. Keep each corresponding
+    # control-flow unit here; do not pin the layout of the whole function body.
+    loop = re.search(r"\bfor\s+([^;]+);([^;]+);([^{}]+)\{", fetch)
+    assert loop is not None
+    assert tuple(normalize_source(part) for part in loop.groups()) == tuple(
+        normalize_source(part) for part in
+        ("page := 0", "page < lsOverseasMaxPages", "page++")
+    )
+    assert normalize_source('seenCursors := map[string]bool{"": true}') in normalize_source(fetch)
+    stop_guard = next(
+        (match for match in re.finditer(r"\bif\s+([^{}]+)\{([^{}]*)\}", fetch)
+         if normalize_source(match[1]) == normalize_source(
+             'len(rows) == 0 || next == "" || seenCursors[next]')),
+        None,
+    )
+    assert stop_guard is not None
+    assert normalize_source(stop_guard[2]).startswith(normalize_source("return nil, fmt.Errorf("))
+    advance = normalize_source(fetch[stop_guard.end():])
+    assert advance.startswith(normalize_source("seenCursors[next] = true cursor = next"))
+    assert normalize_source(fetch).endswith(normalize_source(
         '} return nil, fmt.Errorf("ls g3190 incomplete group %s: page limit %d reached", '
         'exgubun, lsOverseasMaxPages) }'
-    )
+    ))
     assert "standalone LS feed REST is disabled" in feed
-    assert "maxAttempts := 3" in gateway
+    assert normalize_source('maxAttempts := 3') in normalize_source(gateway)
     assert '"/v2/execute"' in feed
     assert "retryableLSResult" not in feed_auth
     assert "retryableLSResult" not in feed_universe
     assert "fn ls_retry_delay" in ls_rest
-    assert "let coordinator = crate::ls_coordinator::Client::from_env()?" in ls_rest
+    assert normalize_source('let coordinator = crate::ls_coordinator::Client::from_env()?', language="rust") in normalize_source(ls_rest, language="rust")
     assert "self.pace().await" not in ls_rest
     assert "fn coordinator_retry_delay" in rust_coordinator
     assert "pub struct ExecuteResponse" in rust_coordinator
     assert "outcome_unknown" in rust_coordinator
     assert 'send_coordinated(' in ls_rest
     assert "200 * attempt" not in rust_coordinator
-    assert "random.uniform(0.8, 1.2)" in python_coordinator
+    assert normalize_source('random.uniform(0.8, 1.2)', language="python") in normalize_source(python_coordinator, language="python")
     assert "2**attempt" in python_coordinator
     # P4b removed consumer-owned full-history wrappers. The background writer
     # and explicit today-leg APIs remain, but a read miss must enter E1 instead.
@@ -508,10 +537,10 @@ def test_coordinator_is_fail_closed_durable_and_uses_progress_not_daily_quota() 
     assert "fetch_daily_chart_interactive" not in ls_rest
     assert '"interactive-market-data"' in ls_rest
     assert "InvalidExecutionBrokerProviderError" in frontend_execution
-    assert "throw new InvalidExecutionBrokerProviderError(value)" in frontend_execution
-    assert "const executionReady = ready && pageVisible && authenticated" in frontend_live
-    assert "batchCache := map[string]trendBatchResult{}" in trend_recorder
-    assert "len(cfg.Domestic) == 0 && len(cfg.Overseas) == 0" in trend_storage
+    assert normalize_source('throw new InvalidExecutionBrokerProviderError(value)', language="ts") in normalize_source(frontend_execution, language="ts")
+    assert normalize_source('const executionReady = ready && pageVisible && authenticated', language="ts") in normalize_source(frontend_live, language="ts")
+    assert normalize_source('batchCache := map[string]trendBatchResult{}') in normalize_source(trend_recorder)
+    assert normalize_source('len(cfg.Domestic) == 0 && len(cfg.Overseas) == 0') in normalize_source(trend_storage)
 
 
 def test_execution_account_and_orders_use_shared_scoped_singleflight() -> None:
@@ -543,7 +572,7 @@ def test_execution_account_and_orders_use_shared_scoped_singleflight() -> None:
     assert "apiGetSharedExecution" in account
     assert orders.count("apiGetSharedExecution") >= 4
     assert overseas.count("apiGetSharedExecution") >= 3
-    assert "getOrdersAccount()" in kr_live
+    assert normalize_source('getOrdersAccount()', language="ts") in normalize_source(kr_live, language="ts")
     assert "getBalance()" not in kr_live
     assert "getHoldings()" not in kr_live
 
@@ -577,10 +606,10 @@ def test_ui_nps_context_and_watch_bot_use_ls_without_generated_kis_consumers() -
     assert "fetchSessionBatchQuotes" not in kr_desk
     assert "getOrderbook(" not in kr_desk
     assert "function selectedSessionMarket" in kr_desk
-    assert 'session !== "J" && session !== "NX" && session !== "UN"' in kr_desk
-    assert "return [session];" in kr_desk
+    assert normalize_source('session !== "J" && session !== "NX" && session !== "UN"', language="ts") in normalize_source(kr_desk, language="ts")
+    assert normalize_source('return [session];', language="ts") in normalize_source(kr_desk, language="ts")
     assert "getInquireInvestorDailyByMarket" not in investor_board
-    assert 'getInvestorDailyTrend(SCOPE_MARKET[scope], "K")' in investor_board
+    assert normalize_source('getInvestorDailyTrend(SCOPE_MARKET[scope], "K")', language="ts") in normalize_source(investor_board, language="ts")
     assert "basisDate: latest.date" in investor_board
     assert "todayYmdKst" not in investor_board
     assert "/api/domestic-stock/quote/daily/" not in nps_store
@@ -589,8 +618,8 @@ def test_ui_nps_context_and_watch_bot_use_ls_without_generated_kis_consumers() -
     assert '"market_microstructure",' in kr_groups
     assert '"short_loan_summary"' not in kr_groups
     overview = us_micro.split("def get_market_microstructure_overview", 1)[1]
-    assert '("orderbook", get_realtime_quote_orderbook)' in overview
-    assert '("derivatives_context", get_us_derivatives_context_summary)' in overview
+    assert normalize_source('("orderbook", get_realtime_quote_orderbook)', language="python") in normalize_source(overview, language="python")
+    assert normalize_source('("derivatives_context", get_us_derivatives_context_summary)', language="python") in normalize_source(overview, language="python")
     # 사용자 2026-09-02 P3R-B v3: KIS CME 소비 티어는 폐기한다. LS
     # o3101/o3105/o3106 observer 진단은 별도 운영 도구에만 보존한다.
     assert "/overseas-fo/quote/inquire-price" not in us_micro
@@ -614,9 +643,9 @@ def test_ui_nps_context_and_watch_bot_use_ls_without_generated_kis_consumers() -
     assert "/api/domestic-stock/quote/prices" not in watch_gateway
     assert "WATCH_BOT_BATCH_MARKETS" not in watch_gateway
     # W1 사용자 결정: 투자자 집계만 공식 0440 단일 tuple을 exact 예외로 쓴다.
-    assert 'kisInvestorAggregatePath        = "/uapi/domestic-stock/v1/quotations/foreign-institution-total"' in investor_desk
-    assert 'kisInvestorAggregateTRID        = "FHPTJ04400000"' in investor_desk
-    assert "validKISInvestorQuery(kisInvestorAggregatePath, kisInvestorAggregateTRID, query)" in investor_desk
+    assert normalize_source('kisInvestorAggregatePath        = "/uapi/domestic-stock/v1/quotations/foreign-institution-total"') in normalize_source(investor_desk)
+    assert normalize_source('kisInvestorAggregateTRID        = "FHPTJ04400000"') in normalize_source(investor_desk)
+    assert normalize_source('validKISInvestorQuery(kisInvestorAggregatePath, kisInvestorAggregateTRID, query)') in normalize_source(investor_desk)
     assert "fetchCachedInvestorAggregateKIS" in investor_desk
     assert 'aggregateSource == "ls-store"' not in investor_desk
 
@@ -633,10 +662,10 @@ def test_u3_observer_is_not_an_investor_series_producer() -> None:
         "def observe_", 1
     )[0]
 
-    assert 'subscribe(["md:investor:raw-stream"]' in investor_observer
+    assert normalize_source('subscribe(["md:investor:raw-stream"]', language="python") in normalize_source(investor_observer, language="python")
     assert "publish" not in investor_observer.lower()
-    assert "pipe.Publish(ctx, investorRawChannel, rawEventJSON)" in feed_bus
-    assert "const seriesStore = new Map<InvestorSeriesKey, InvestorBucket>()" in frontend_store
+    assert normalize_source('pipe.Publish(ctx, investorRawChannel, rawEventJSON)') in normalize_source(feed_bus)
+    assert normalize_source('const seriesStore = new Map<InvestorSeriesKey, InvestorBucket>()', language="ts") in normalize_source(frontend_store, language="ts")
     assert "investorBaselineReady" in frontend_store
 
 
@@ -657,22 +686,30 @@ def test_k4_master_legacy_and_runtime_documentation_gates_are_fail_closed() -> N
     fetch = feed_universe.split("func FetchUniverse", 1)[1]
     # SPLIT §9 / P3-e: core master.rs is the sole official KIS file downloader;
     # feed consumes its receipt and catalog without an LS REST fallback.
-    assert 'filepath.Join(filepath.Dir(root), "kr", "symbols.json")' in fetch
+    assert normalize_source('filepath.Join(filepath.Dir(root), "kr", "symbols.json")') in normalize_source(fetch)
     assert '"kis-master-date.txt"' in fetch
     assert 'KIS domestic master has not been refreshed' in fetch
     assert 'KIS domestic master returned no valid symbols' in fetch
-    assert 'ETFGubun: row.ETF, SecurityGroup: row.Group, IsSpac: row.Spac' in fetch
+    symbol_bodies = re.findall(r"\bSymbol\s*\{([^{}]*)\}", code_without_comments(fetch))
+    assert len(symbol_bodies) == len(re.findall(r"\bSymbol\s*\{", code_without_comments(fetch))) == 1
+    entries = parse_entries(symbol_bodies[0], r"\s*(\w+)\s*:\s*([^,{}]+?)\s*(?:,\s*|$)")
+    fields = dict(entries)
+    assert len(entries) == len(fields), "duplicate Symbol field"
+    assert {key: normalize_source(fields[key]) for key in ("ETFGubun", "SecurityGroup", "IsSpac")} == {
+        key: normalize_source(value)
+        for key, value in {"ETFGubun": "row.ETF", "SecurityGroup": "row.Group", "IsSpac": "row.Spac"}.items()
+    }
     assert '"t8436"' not in fetch and '"t8430"' not in fetch
     assert 'CallLS' not in fetch
     refresh = rust_master.split("async fn refresh_kis_domestic_at", 1)[1].split("#[cfg(test)]", 1)[0]
     for filename in ("kospi_code.mst.zip", "kosdaq_code.mst.zip"):
         assert f'"{filename}"' in refresh
-    assert 'symbols.extend(parse_kis_domestic_master(&mst, market)?)' in refresh
+    assert normalize_source('symbols.extend(parse_kis_domestic_master(&mst, market)?)', language="rust") in normalize_source(refresh, language="rust")
     assert refresh.index('write_domestic_json(path, &symbols)?') < refresh.index('write_atomic(&receipt, &today)?')
     for failure in ("invalid CP949 master", "truncated KIS master record", "empty KIS master", "KIS master contains duplicate codes"):
         assert failure in refresh
-    assert "'1' | '2' => \"1\".to_string()" in refresh
-    assert "'3' | '4' => \"2\".to_string()" in refresh
+    assert normalize_source('\'1\' | \'2\' => "1".to_string()', language="rust") in normalize_source(refresh, language="rust")
+    assert normalize_source('\'3\' | \'4\' => "2".to_string()', language="rust") in normalize_source(refresh, language="rust")
     assert "is_spac: spac == 'Y'" in refresh
     assert "pub async fn collect_all" not in rust_master
 
@@ -689,7 +726,7 @@ def test_p3k3_product_history_is_bounded_kis_display_without_store() -> None:
     assert "/api/candles/history/" not in history
     assert "RustEngine" not in history
     assert "marketDataKISContext(ctx)" in history
-    assert "waitInvestorFlowCallSlot()" in history
+    assert normalize_source('waitInvestorFlowCallSlot()') in normalize_source(history)
     assert "kisRestCacheTTL, kisRestCacheTTL" in history
     assert "seedGatedProductMarketCapabilities" not in capability
     automatic = client.split("func allowedAutomaticMarketData", 1)[1].split("// Call invokes", 1)[0]

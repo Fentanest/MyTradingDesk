@@ -5,6 +5,8 @@ import tomllib
 
 import yaml
 
+import ast
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -1016,7 +1018,8 @@ def test_tradingagents_doc_sync_registry_delegates_human_matrix_rendering_to_doc
     assert "PROMPT_DOC_SYNC_REGISTRY" in registry_source
     assert "DATA_SOURCE_DOC_SYNC_REGISTRY" in registry_source
     assert "def render_doc_sync_matrix(" not in registry_source
-    assert "from .doc_sync_registry import (" in markdown_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'doc_sync_registry'
+               for node in ast.walk(ast.parse(markdown_source)))
     assert "PROMPT_DOC_SYNC_REGISTRY" in markdown_source
     assert "DATA_SOURCE_DOC_SYNC_REGISTRY" in markdown_source
     assert "def render_doc_sync_matrix(" in markdown_source

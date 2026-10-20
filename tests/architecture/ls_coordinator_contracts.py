@@ -11,6 +11,8 @@ import yaml
 
 from .broker_direct_call_contracts import repository_files
 
+from .conftest import normalize_source, code_without_comments, parse_entries, braced_body
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -269,18 +271,35 @@ def test_t8412_is_repo_wide_allowlisted_to_w2_closeout_only():
 
 def test_repair_caller_tr_matrix_and_executable_entrypoints_are_exact():
     egress = (ROOT / "apps/open-trading-api/ls-coordinator/egress.go").read_text()
+    egress_code = code_without_comments(egress)
     matrix = re.search(
-        r"var repairTRAllowlist = map\[string\]map\[string\]struct\{\}\{(.*?)\n\}",
-        egress,
-        re.S,
+        r"\bvar\s+repairTRAllowlist\s*=\s*map\s*\[\s*string\s*\]\s*"
+        r"map\s*\[\s*string\s*\]\s*struct\s*\{\s*\}\s*\{",
+        egress_code,
     )
     assert matrix is not None
-    assert set(re.findall(r'"(repair-[^"]+)": \{([^}]*)\}', matrix.group(1))) == {
-        ("repair-f4", '"t8452": {'),
-        ("repair-w2", '"t8412": {'),
-    }
-    assert '"repair-w2": {"t8412": {}, "t8452": {}}' in matrix.group(0)
-    assert 'case "ls-socket-probe", "ls-investor-trkey-verify"' in egress
+    body = braced_body(egress_code, matrix.end() - 1)
+    # Full consumption rejects unknown syntax as well as extra callers.
+    # Explicit struct{}{} and shorthand {} values are both valid Go.
+    value = r'(?:struct\s*\{\s*\}\s*)?\{\s*\}'
+    key = r'(?:"[^"\\]+"|`[^`]+`)'
+    entry = r'\s*(' + key + r')\s*:\s*' + value + r'\s*(?:,\s*|$)'
+    rows = parse_entries(
+        body, r'\s*(' + key + r')\s*:\s*\{((?:\s*' + key + r'\s*:\s*'
+        + value + r'\s*,?\s*)*)\}\s*(?:,\s*|$)',
+    )
+    callers = {}
+    for caller, inner in rows:
+        caller = caller[1:-1]
+        assert caller not in callers, "duplicate caller"
+        trs = [tr[0][1:-1] for tr in parse_entries(inner, entry)]
+        assert len(trs) == len(set(trs)), "duplicate TR"
+        callers[caller] = set(trs)
+    assert len(rows) == len(callers)
+    assert set(callers) == {"repair-f4", "repair-w2"}
+    assert callers["repair-f4"] == {"t8452"}
+    assert callers["repair-w2"] == {"t8412", "t8452"}
+    assert normalize_source('case "ls-socket-probe", "ls-investor-trkey-verify"') in normalize_source(egress)
     assert "LS probe caller may request only /v2/ws-token" in egress
     assert '"us-backfill"' not in egress
 
@@ -323,11 +342,11 @@ def test_central_egress_owns_order_safety_readiness_and_wait_metrics():
         ROOT / "apps/open-trading-api/ls-coordinator/coordinator.go"
     ).read_text()
     main = (ROOT / "apps/open-trading-api/ls-coordinator/main.go").read_text()
-    assert "maxAttempts = 1" in egress
+    assert normalize_source('maxAttempts = 1') in normalize_source(egress)
     assert 'Result: "outcome_unknown"' in egress
     assert "restoreUnresolvedOrders" in egress
     assert "send_started" in egress and "send_terminal" in egress
-    assert "coordinator.Ready()" in egress
+    assert normalize_source('coordinator.Ready()') in normalize_source(egress)
     assert "queue_wait_milliseconds" in coordinator
     assert "broker_wait_milliseconds" in coordinator
     assert "watchdog terminating unhealthy process" in main
