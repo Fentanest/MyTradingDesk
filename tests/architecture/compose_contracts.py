@@ -910,13 +910,19 @@ def test_build_refuses_to_label_uncommitted_build_inputs_with_head(tmp_path):
     assert ok.returncode == 0, ok.stderr
     assert len(_compose_tail(records, "build")) == 1 and "images=9" in ok.stdout
 
-    probe = frontend / "public/dist/sw-p10-probe.js"  # git-ignored (apps/**/dist/) but inside the build context
+    # Excluded by the frontend .dockerignore (**/dist): never reaches the image, so allowed.
+    (frontend / "public/dist").mkdir(parents=True)
+    (frontend / "public/dist/sw-p10-probe.js").write_text("x")
+    ok, _ = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--build-only")
+    assert ok.returncode == 0, ok.stderr
+
+    probe = frontend / "coverage/lcov.info"  # git-ignored (coverage/) but kept by the frontend context
     probe.parent.mkdir(parents=True)
     probe.write_text("x")
     assert _git(tmp_path, "check-ignore", str(probe))
     for mode in ("--build-only", None):
         dirty, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", *([mode] if mode else []))
-        assert dirty.returncode == 2 and "빌드 입력 1개" in dirty.stderr and "sw-p10-probe.js" in dirty.stderr, dirty.stderr
+        assert dirty.returncode == 2 and "빌드 입력 1개" in dirty.stderr and "coverage/lcov.info" in dirty.stderr, dirty.stderr
         assert not _compose_tail(records, "build") and not _compose_tail(records, "up")
     probe.unlink()
 
@@ -931,6 +937,25 @@ def test_build_refuses_to_label_uncommitted_build_inputs_with_head(tmp_path):
     raced, records = _run_script(tmp_path, env, "deploy-compose.sh")
     assert raced.returncode == 2 and "빌드 뒤" in raced.stderr
     assert len(_compose_tail(records, "build")) == 1 and not _compose_tail(records, "up")
+
+
+def test_tokens_keys_and_local_artifacts_are_outside_every_build_context(tmp_path):
+    # Credentials and local build/cache output must not be sent by any build context.
+    deploy = _deploy_harness(tmp_path)
+    ota = "apps/open-trading-api"
+    for relative in (f"{ota}/backtester/data/open-trading-api/kis/tokens/KIS20260826",
+                     f"{ota}/strategy_builder/data/open-trading-api/kis/tokens/KIS20260617",
+                     f"{ota}/api-gateway-go/.kis_token_prod.json", f"{ota}/api-gateway-go/certs/client.key",
+                     "apps/tradingagents/.env", "apps/context-service/.env.local",
+                     f"{ota}/ls-market-feed/ls-market-feed", f"{ota}/core-engine-rust/target/release/core-engine-rust",
+                     "apps/tradingagents/tests/__pycache__/t.cpython-312.pyc",
+                     f"{ota}/strategy_builder/frontend/tsconfig.tsbuildinfo",
+                     f"{ota}/strategy_builder/frontend/src/run.log"):
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text("synthetic")
+    result, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--build-only")
+    assert result.returncode == 0, result.stderr
+    assert len(_compose_tail(records, "build")) == 1
 
 
 def test_push_accepts_the_nine_image_contract_and_pushes_nothing_on_bad_input(tmp_path):
