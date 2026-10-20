@@ -158,7 +158,8 @@ quote stale 10초/future skew 5초, 프런트 호출 최소간격 1초다. 이 e
 `200` 성공 봉투에 `data`=`{schema_version:2, stale:"holding_generation"|"pricing_revision",
 holding_generation:<최신>}`만 주고 행·합계는 주지 않는다(옛 세대·리비전 결과 미반환).
 화면은 기존 비용 결과를 즉시 버리고 holding이면 `/overview`, pricing이면 재계산으로 다시
-받는다. Latest 부재·revision 읽기 실패는 `409`를 유지한다. — Claude
+받는다. 계산 뒤 재확인 단계의 Latest 부재·revision 읽기 실패는 `409`를 유지한다(최초 조회 단계 실패는
+Latest 부재 `503`, revision 읽기 실패 `500`). — Claude
 미관측 component가 하나라도 있으면 aggregate 수익률은 null이고 확인된 component만
 금액을 표시한다. 체크박스 기본은 세전 가격수익률이며 browser-local 표시 선호만 저장한다.
 
