@@ -2297,6 +2297,16 @@ interface LsOverseasSymbolSearchItem {
 
 interface LsOverseasSymbolSearchResponse {
   items?: LsOverseasSymbolSearchItem[];
+  partial?: boolean;
+  warning?: string;
+  stale?: boolean;
+}
+
+export interface OverseasWatchlistSearchResult {
+  entries: OverseasWatchlistEntry[];
+  partial: boolean;
+  warning?: string;
+  stale?: boolean;
 }
 
 function rankOverseasSearchCandidate(
@@ -2330,10 +2340,13 @@ function rankOverseasSearchCandidate(
 export async function searchOverseasWatchlistEntries(
   query: string,
   mode?: string,
-): Promise<OverseasWatchlistEntry[]> {
+): Promise<OverseasWatchlistSearchResult> {
   const keyword = query.trim();
   const lowerKeyword = keyword.toLowerCase();
   const deduped = new Map<string, OverseasWatchlistEntry>();
+  let partial = false;
+  let warning: string | undefined;
+  let stale = false;
 
   const addEntry = (entry: OverseasWatchlistEntry | null | undefined) => {
     if (!entry) {
@@ -2355,6 +2368,9 @@ export async function searchOverseasWatchlistEntries(
       const response = await apiGet<LsOverseasSymbolSearchResponse>(
         `/api/symbols/overseas/search?${params.toString()}`,
       );
+      partial = response.partial === true;
+      warning = response.warning;
+      stale = response.stale === true;
       for (const item of response.items ?? []) {
         const symbol = item.symbol ?? item.code ?? "";
         if (!symbol.trim()) {
@@ -2371,6 +2387,7 @@ export async function searchOverseasWatchlistEntries(
       }
     } catch {
       // Keep the local seed universe usable when LS is temporarily unavailable.
+      warning = "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시";
     }
   }
 
@@ -2388,7 +2405,7 @@ export async function searchOverseasWatchlistEntries(
     addEntry(entry);
   }
 
-  return [...deduped.values()].sort((left, right) => {
+  const entries = [...deduped.values()].sort((left, right) => {
     const scoreDiff =
       rankOverseasSearchCandidate(left, keyword) -
       rankOverseasSearchCandidate(right, keyword);
@@ -2397,6 +2414,7 @@ export async function searchOverseasWatchlistEntries(
     }
     return left.symbol.localeCompare(right.symbol, "en");
   });
+  return { entries, partial, warning, stale };
 }
 
 export async function getOverseasHolidayCalendar(

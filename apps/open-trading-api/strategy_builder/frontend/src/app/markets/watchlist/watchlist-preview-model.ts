@@ -187,6 +187,7 @@ export interface WatchlistPreviewState {
   candidates: WatchCandidate[];
   searching: boolean;
   searchError: string | null;
+  searchNotice: string | null;
   saving: boolean;
   notice: WatchlistNotice | null;
   addCandidate: (candidate: WatchCandidate) => void;
@@ -206,6 +207,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
   const [candidates, setCandidates] = useState<WatchCandidate[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<WatchlistNotice | null>(null);
 
@@ -233,6 +235,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
 
   useEffect(() => {
     const keyword = query.trim();
+    setSearchNotice(null);
     if (!keyword) {
       setCandidates([]);
       setSearchError(null);
@@ -245,6 +248,9 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     const subscribed = new Set(subscribedSignature.split(","));
     const handle = window.setTimeout(async () => {
       try {
+        const overseas = tab === "overseas"
+          ? await searchOverseasWatchlistEntries(keyword)
+          : null;
         const next: WatchCandidate[] =
           tab === "domestic"
             ? (
@@ -262,7 +268,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
                   already: subscribed.has(key),
                 };
               })
-            : (await searchOverseasWatchlistEntries(keyword)).map((entry) => ({
+            : overseas!.entries.map((entry) => ({
                 market: "overseas",
                 entry,
                 key: entry.symbol,
@@ -276,6 +282,11 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           return;
         }
         setCandidates(next);
+        setSearchNotice(overseas?.partial
+          ? "종목 목록을 불러오는 중 — 일부 결과만 표시"
+          : overseas?.stale
+            ? "종목 목록 갱신 지연 — 이전 결과 표시"
+            : overseas?.warning ?? null);
         setSearchError(null);
       } catch (error) {
         if (cancelled) {
@@ -434,6 +445,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     setQuery("");
     setCandidates([]);
     setSearchError(null);
+    setSearchNotice(null);
     setNotice(null);
   };
 
@@ -451,6 +463,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     candidates,
     searching,
     searchError,
+    searchNotice,
     saving,
     notice,
     addCandidate,

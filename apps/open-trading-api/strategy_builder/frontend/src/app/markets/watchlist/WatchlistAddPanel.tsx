@@ -16,6 +16,7 @@ interface WatchlistAddPanelProps {
   candidates: WatchCandidate[];
   searching: boolean;
   searchError: string | null;
+  searchNotice: string | null;
   /** 게이트웨이 미응답(샘플 표시 중)이거나 저장 진행 중이면 추가를 막는다. */
   disabled: boolean;
   onAdd: (candidate: WatchCandidate) => void;
@@ -28,6 +29,7 @@ export function WatchlistAddPanel({
   candidates,
   searching,
   searchError,
+  searchNotice,
   disabled,
   onAdd,
 }: WatchlistAddPanelProps) {
@@ -101,7 +103,13 @@ export function WatchlistAddPanel({
         </p>
       )}
 
-      {trimmed && !searching && candidates.length === 0 && !searchError && (
+      {trimmed && !searching && searchNotice && (
+        <p role="status" className="ds-caption" style={{ marginTop: "var(--ds-space-sm)" }}>
+          {searchNotice}
+        </p>
+      )}
+
+      {trimmed && !searching && candidates.length === 0 && !searchError && !searchNotice && (
         <p className="ds-caption" style={{ marginTop: "var(--ds-space-sm)" }}>
           {domestic
             ? "검색 조건에 맞는 국장 종목이 없습니다."
