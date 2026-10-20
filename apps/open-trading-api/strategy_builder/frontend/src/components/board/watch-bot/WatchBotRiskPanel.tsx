@@ -54,7 +54,7 @@ function RiskGauge({ metric }: { metric: RiskMetric }) {
   const width = `${Math.min(100, consumedPct)}%`;
   const color = SEVERITY_COLOR[metric.severity];
   return (
-    <div aria-label={`${metric.label} 서킷 여유 ${remainingPct}%`}>
+    <div aria-label={`${metric.label} 위험 한도 여유 ${remainingPct}%`}>
       <div className="ds-row" style={{ justifyContent: "space-between" }}>
         <span className="ds-caption">{metric.label}</span>
         <strong className="ds-data-sm" style={{ color }}>
@@ -87,7 +87,7 @@ function RiskGauge({ metric }: { metric: RiskMetric }) {
   );
 }
 
-/** 기존 대시보드 응답만으로 노출·집중도와 작업별 서킷 여유를 계속 표시한다. */
+/** 기존 대시보드 응답만으로 노출·집중도와 작업별 위험 한도를 계속 표시한다. */
 export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
   const { exposure, jobRisks, tripped, warned } = risk;
   const severity: RiskSeverity = tripped > 0 ? "trip" : warned > 0 ? "warn" : "ok";
@@ -120,7 +120,7 @@ export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
         </div>
         <span className="ds-badge" style={{ color, borderColor: color }}>
           {tripped > 0
-            ? `서킷 트립 ${tripped}건`
+            ? `위험 한도 초과 ${tripped}건`
             : warned > 0
               ? `주의 ${warned}건`
               : "정상"}
@@ -129,7 +129,7 @@ export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
 
       <div className="ds-grid-2" style={{ marginTop: 12 }}>
         <RiskStat
-          label="포지션 노출"
+          label="보유 비중"
           value={currency === "MIXED" ? "통화별 분리" : `${formatNumber(exposure.exposurePct)}%`}
           detail={formatMoney(exposure.position, currency)}
           severity={exposureSeverity}
@@ -144,12 +144,12 @@ export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
 
       <div className="ds-divider" />
       <div className="ds-row" style={{ justifyContent: "space-between" }}>
-        <strong>작업별 서킷 여유</strong>
-        <span className="ds-caption">추가 API 호출 없음</span>
+        <strong>작업별 위험 한도</strong>
+
       </div>
       {jobRisks.length === 0 ? (
         <div className="ds-empty" style={{ marginTop: 10 }}>
-          리스크 한도가 설정된 작업이 없습니다. 작업 설정에서 일일손실·드로다운·연속손절·동시보유 한도를 지정하면 소진율을 추적합니다.
+          리스크 한도가 설정된 작업이 없습니다. 작업 설정에서 일일손실·최대 낙폭·연속손절·동시보유 한도를 지정하면 소진율을 추적합니다.
         </div>
       ) : (
         <div style={{ display: "grid", gap: 10, marginTop: 10 }}>

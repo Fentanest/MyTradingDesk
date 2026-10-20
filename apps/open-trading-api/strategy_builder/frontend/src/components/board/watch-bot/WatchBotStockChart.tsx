@@ -199,7 +199,7 @@ export function WatchBotStockChart({
         else setError("선택한 기간·세션의 차트 데이터가 없습니다.");
       } catch (reason) {
         if (active)
-          setError(reason instanceof Error ? reason.message : "차트 조회 실패");
+          setError("차트 조회 실패");
       } finally {
         if (active) setLoading(false);
       }

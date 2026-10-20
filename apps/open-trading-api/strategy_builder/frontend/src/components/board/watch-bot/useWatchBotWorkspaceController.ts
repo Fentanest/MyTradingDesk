@@ -26,6 +26,7 @@ import type {
   WatchBotWorkspaceKind,
 } from "@/types/watch-bot";
 import { useVisiblePolling } from "./useVisiblePolling";
+import { watchBotErrorMessage } from "./workspace-display";
 
 const POLL_MS = 15_000;
 
@@ -118,7 +119,7 @@ function reducer(
         ...base,
         phase: base.dashboard ? "ready" : "failed",
         stale: Boolean(base.dashboard),
-        error: action.background && base.dashboard ? base.error : action.error,
+        error: action.error,
       };
     case "select":
       return {
@@ -150,7 +151,7 @@ function reducer(
 }
 
 function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
+  return watchBotErrorMessage(error, fallback);
 }
 
 export function useWatchBotWorkspaceController(
@@ -171,14 +172,7 @@ export function useWatchBotWorkspaceController(
 
   const visibleState = state.kind === kind ? state : initialState(kind);
   const dashboard = visibleState.dashboard;
-  const selectedJobId = dashboard
-    ? ((visibleState.selectedJobId &&
-      dashboard.jobs.some((job) => job.id === visibleState.selectedJobId)
-        ? visibleState.selectedJobId
-        : null) ??
-      dashboard.jobs[0]?.id ??
-      null)
-    : visibleState.selectedJobId;
+  const selectedJobId = initialJobId ?? visibleState.selectedJobId;
   selectedRef.current = selectedJobId;
 
   const refresh = useCallback(
@@ -191,14 +185,10 @@ export function useWatchBotWorkspaceController(
         try {
           const nextDashboard = await getWatchBotDashboard(kind);
           const preferred = selectedRef.current;
-          const nextSelected =
-            (preferred && nextDashboard.jobs.some((job) => job.id === preferred)
-              ? preferred
-              : null) ??
-            nextDashboard.jobs[0]?.id ??
-            null;
-          const detail = nextSelected
-            ? await getWatchBotJob(kind, nextSelected).catch(() => null)
+          const nextSelected = initialJobId ?? preferred;
+          const exists = nextDashboard.jobs.some((job) => job.id === nextSelected);
+          const detail = nextSelected && exists
+            ? await getWatchBotJob(kind, nextSelected)
             : null;
           if (!mountedRef.current || requestVersionRef.current !== version)
             return;
@@ -216,7 +206,7 @@ export function useWatchBotWorkspaceController(
           dispatch({
             type: "refresh-failure",
             kind,
-            error: errorMessage(error, "워치봇 워크스페이스 조회 실패"),
+            error: errorMessage(error, "워치봇 조회 실패"),
             background,
           });
         } finally {
@@ -228,17 +218,19 @@ export function useWatchBotWorkspaceController(
       refreshPromiseRef.current = { version, promise: request };
       return request;
     },
-    [kind],
+    [kind, initialJobId],
   );
 
   useEffect(() => {
     mountedRef.current = true;
+    selectedRef.current = initialJobId;
+    setLiveConfirmedState(false);
     return () => {
       mountedRef.current = false;
       requestVersionRef.current += 1;
       refreshPromiseRef.current = null;
     };
-  }, [kind]);
+  }, [kind, initialJobId]);
   useVisiblePolling(refresh, POLL_MS);
 
   const selectJob = useCallback(
@@ -259,7 +251,7 @@ export function useWatchBotWorkspaceController(
             dispatch({
               type: "error",
               kind,
-              error: errorMessage(error, "잡 상세 조회 실패"),
+              error: errorMessage(error, "작업 상세 조회 실패"),
             });
           }
         });
@@ -270,7 +262,7 @@ export function useWatchBotWorkspaceController(
   const requireLiveConfirmation = useCallback(
     (action: string) => {
       if (kind === "live-order" && !liveConfirmed) {
-        throw new Error(`실계좌 ${action} 전에 live 확인 체크가 필요합니다`);
+        throw new Error(`실계좌 ${action} 전에 실계좌 확인이 필요합니다`);
       }
     },
     [kind, liveConfirmed],
@@ -305,14 +297,14 @@ export function useWatchBotWorkspaceController(
           type: "message",
           kind,
           message:
-            action === "delete" ? "잡을 삭제했습니다" : "요청을 반영했습니다",
+            action === "delete" ? "작업을 삭제했습니다" : "요청을 반영했습니다",
         });
         await refresh(true, true);
       } catch (error) {
         dispatch({
           type: "error",
           kind,
-          error: errorMessage(error, "잡 조작 실패"),
+          error: errorMessage(error, "작업 처리 실패"),
         });
         throw error;
       } finally {
@@ -352,7 +344,7 @@ export function useWatchBotWorkspaceController(
           kind,
           message: runAfterSave
             ? "저장 후 즉시 실행했습니다"
-            : "잡을 저장했습니다",
+            : "작업을 저장했습니다",
         });
         selectedRef.current = saved.config.id;
         await refresh(true, true);
@@ -361,7 +353,7 @@ export function useWatchBotWorkspaceController(
         dispatch({
           type: "error",
           kind,
-          error: errorMessage(error, "잡 저장 실패"),
+          error: errorMessage(error, "작업 저장 실패"),
         });
         throw error;
       } finally {
@@ -412,7 +404,7 @@ export function useWatchBotWorkspaceController(
         dispatch({
           type: "message",
           kind,
-          message: `비활성 live 잡 '${created.config.name}'을 만들었습니다`,
+          message: `중지된 실전 작업 '${created.config.name}'을 만들었습니다`,
         });
         selectedRef.current = created.config.id;
         await refresh(true, true);
@@ -441,6 +433,7 @@ export function useWatchBotWorkspaceController(
     [],
   );
   const selectedDetail = selectedJobId
+    && dashboard?.jobs.some((job) => job.id === selectedJobId)
     ? (visibleState.details[selectedJobId] ?? null)
     : null;
   const selectedSummary =

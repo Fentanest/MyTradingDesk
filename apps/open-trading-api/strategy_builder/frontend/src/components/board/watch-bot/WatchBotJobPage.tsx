@@ -1,5 +1,7 @@
 "use client";
 
+import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+
 // N7-F renders persisted quote protection in the existing status area.
 // A candle-backed last_price is not evidence that software protection is active.
 
@@ -16,7 +18,6 @@ import { useViewportMode } from "@/hooks/useViewportMode";
 import { computeJobRiskMetrics } from "@/lib/watch-bot/risk";
 import {
   formatCount,
-  formatDateTime,
   formatMoney,
   formatSignedMoney,
   formatSignedPercent,
@@ -125,10 +126,10 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
           <div className="ds-card-head">
             <strong>실행·복구 상태</strong>
             <span className="ds-badge ds-badge--muted">
-              {job.runtime.status}
+              {watchBotStatusLabel(job.runtime.status)}
             </span>
           </div>
-          <p className="ds-caption" title={`상태 시작: ${formatDateTime(job.runtime.since)} · 마지막 신선한 시세: ${formatDateTime(job.runtime.last_fresh_quote_at)} · 시세 경과: ${job.runtime.quote_age == null ? "미확인" : `${job.runtime.quote_age}ms`} · ${job.runtime.reason ?? "정상"}`}>
+          <p className="ds-caption" title={`상태 시작: ${formatDateTime(job.runtime.since)} · 마지막 신선한 시세: ${formatDateTime(job.runtime.last_fresh_quote_at)} · 시세 경과: ${job.runtime.quote_age == null ? "미확인" : `${job.runtime.quote_age}ms`} · ${watchBotMessage(job.runtime.reason)}`}>
             <span className={`ds-badge ${job.runtime.protection_status === "active" ? "ds-badge--muted" : "ds-badge--down"}`}>
               {job.runtime.reason === "protection_not_required" ? "보호 대상 없음" : job.runtime.protection_status === "active" ? "보호 시세 정상" : "보호 저하 · 신선한 시세 없음"}
             </span>
@@ -149,20 +150,18 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
             <Metric
               label="실패"
               value={formatCount(job.runtime.total_failures)}
-              hint={job.runtime.last_error ?? undefined}
+              hint={job.runtime.last_error ? "실행 실패" : undefined}
             />
           </div>
           <p className="ds-caption" style={{ marginTop: 8 }}>
-            {job.runtime.recovery_note ??
-              job.runtime.last_checkpoint_message ??
-              "복구 메모 없음"}
+            {watchBotMessage(job.runtime.recovery_note ?? job.runtime.last_checkpoint_message)}
           </p>
         </div>
         <div className="ds-card">
           <div className="ds-card-head">
-            <strong>계좌 스냅샷</strong>
+            <strong>계좌 현황</strong>
             <span className="ds-caption">
-              {job.account.source} · {formatDateTime(job.account.updated_at)}
+              {job.config.dry_run ? "모의 계좌" : "실계좌"} · {formatDateTime(job.account.updated_at)}
             </span>
           </div>
           <div className="ds-grid-2">
@@ -175,7 +174,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
               value={formatMoney(job.account.available_cash, job.currency)}
             />
             <Metric
-              label="포지션 평가"
+              label="보유 평가"
               value={formatMoney(job.account.eval_amount, job.currency)}
             />
             <Metric label="보유 종목" value={`${holdings}개`} />
@@ -184,14 +183,14 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
       </div>
       <div className="ds-card">
         <div className="ds-card-head">
-          <strong>실제 사건 소스 상태</strong>
+          <strong>데이터 연결 상태</strong>
           <span className="ds-caption">
             {job.config.execution_provider || "브로커 미지정"} · {job.config.market_session || "세션 미지정"}
           </span>
         </div>
         {benchmarkResolutions.length > 0 ? (
           <p className="ds-caption" style={{ marginBottom: 12 }}>
-            beta/alpha 실행 스냅샷 · {benchmarkResolutions
+            비교 기준 · {benchmarkResolutions
               .map(([scope, target]) => `${scope}=${target}`)
               .join(" · ")}
           </p>
@@ -203,8 +202,8 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
             {eventSources.map(([sourceName, source]) => (
               <div key={sourceName} className="ds-stat">
                 <span className="ds-stat-label">{eventSourceDisplayName(sourceName)}</span>
-                <strong>{source.status || "대기"}</strong>
-                <span className="ds-caption">{source.message || sourceName}</span>
+                <strong>{watchBotStatusLabel(source.status)}</strong>
+                <span className="ds-caption">{watchBotMessage(source.message)}</span>
                 <span className="ds-caption">
                   {formatDateTime(source.updated_at)} · 재연결 {source.reconnects}회
                   {source.rejected_frames > 0 ? ` · 거부 ${source.rejected_frames}건` : ""}
@@ -272,7 +271,7 @@ function Stocks({ job, mobile, refresh }: { job: WatchBotPersistedJob; mobile: b
     try {
       await rebaseWatchBotProtection(WATCH_BOT_WORKSPACE_KIND, job.config.id, rebaseCode, reason);
       setRebaseCode(null); setReason(""); await refresh();
-    } catch (e) { setError(e instanceof Error ? e.message : "재기준 실패"); }
+    } catch (e) { setError(watchBotErrorMessage(e, "기준 변경 실패")); }
     finally { setBusy(false); }
   };
   return (
@@ -324,10 +323,10 @@ function Stocks({ job, mobile, refresh }: { job: WatchBotPersistedJob; mobile: b
                     <span
                       className={`ds-badge ${stock.last_signal_action === "BUY" ? "ds-badge--up" : stock.last_signal_action === "SELL" ? "ds-badge--down" : "ds-badge--muted"}`}
                     >
-                      {stock.last_signal_action ?? "HOLD"}
+                      {watchBotStatusLabel(stock.last_signal_action ?? "HOLD")}
                     </span>
                     <div className="ds-caption">
-                      {stock.last_signal_reason ?? "—"}
+                      {watchBotMessage(stock.last_signal_reason)}
                     </div>
                   </td>
                   <td data-label="최근가" className="ds-t-right">{formatMoney(stock.last_price, job.currency)}</td>
@@ -339,21 +338,21 @@ function Stocks({ job, mobile, refresh }: { job: WatchBotPersistedJob; mobile: b
                     {formatSignedMoney(stock.strategy_unrealized_pnl, job.currency)}
                   </td>
                   <td data-label="보호 추적">
-                    고점 {formatMoney(stock.protect?.peak, job.currency)} · L {formatMoney(stock.protect?.exit_level, job.currency)}
-                    <div className="ds-caption">추적 {stock.protect?.trail_armed ? "활성" : "대기"} · 수익 보호 {stock.protect?.protect_armed ? "활성" : "대기"} · 래치 {stock.protect?.latched ? stock.protect.latch_reason ?? "켜짐" : "꺼짐"}</div>
+                    고점 {formatMoney(stock.protect?.peak, job.currency)} · 청산 기준 {formatMoney(stock.protect?.exit_level, job.currency)}
+                    <div className="ds-caption">추적 {stock.protect?.trail_armed ? "활성" : "대기"} · 수익 보호 {stock.protect?.protect_armed ? "활성" : "대기"} · 청산 잠금 {stock.protect?.latched ? "켜짐" : "꺼짐"}</div>
                   </td>
                   <td data-label="오늘 매수 횟수">
                     확정 {stock.daily_buys?.date === job.runtime.daily_buy_date ? stock.daily_buys?.confirmed_ids.length ?? 0 : 0} / 예약 {Object.values(stock.daily_buys?.reserved_ids ?? {}).filter(date => date === job.runtime.daily_buy_date).length} / 한도 {job.runtime.max_daily_buys_per_symbol ?? "없음"}
                     <div className="ds-caption">{job.runtime.daily_buy_date ?? "거래일 확인 중"}</div>
                   </td>
                   <td data-label="주문·보류">
-                    {stock.last_order_status ?? "—"}
+                    {watchBotStatusLabel(stock.last_order_status)}
                     <div className="ds-caption">
-                      {stock.current_regime ?? "레짐 없음"}
-                      {stock.protect?.gap && <div>protect_gap: {stock.protect.gap.reason}</div>}
+                      {watchBotStatusLabel(stock.current_regime)}
+                      {stock.protect?.gap && <div>보호 상태 미확인</div>}
                       {job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed" && <div>계좌 불일치: 자동 주문 보류</div>}
-                      {job.runtime.buy_halt && <div>buy_halt: {job.runtime.buy_halt.reason}</div>}
-                      {stock.last_order_message && <div>{stock.last_order_message}</div>}
+                      {job.runtime.buy_halt && <div>매수 보류</div>}
+                      {stock.last_order_message && <div>{watchBotMessage(stock.last_order_message)}</div>}
                       {stock.protect?.gap && <button className="ds-btn ds-btn--secondary" onClick={() => { setRebaseCode(stock.code); setReason(""); setError(""); }}>보호 추적 재기준</button>}
 
                     </div>
@@ -476,7 +475,7 @@ function Events({ events, mobile }: { events: WatchBotEvent[]; mobile: boolean }
           >
             <option value="all">전체 레벨</option>
             {levels.map((value) => (
-              <option key={value}>{value}</option>
+              <option key={value} value={value}>{watchBotStatusLabel(value)}</option>
             ))}
           </select>
           <select
@@ -486,7 +485,7 @@ function Events({ events, mobile }: { events: WatchBotEvent[]; mobile: boolean }
           >
             <option value="all">전체 종류</option>
             {kinds.map((value) => (
-              <option key={value}>{value}</option>
+              <option key={value} value={value}>{watchBotStatusLabel(value)}</option>
             ))}
           </select>
           <select
@@ -526,12 +525,12 @@ function Events({ events, mobile }: { events: WatchBotEvent[]; mobile: boolean }
                   <td data-label="시각">{formatDateTime(event.timestamp)}</td>
                   <td data-label="레벨">
                     <span className="ds-badge ds-badge--muted">
-                      {event.level}
+                      {watchBotStatusLabel(event.level)}
                     </span>
                   </td>
-                  <td data-label="종류">{event.kind}</td>
+                  <td data-label="종류">{watchBotStatusLabel(event.kind)}</td>
                   <td data-label="종목">{event.stock_name ?? event.stock_code ?? "—"}</td>
-                  <td data-label="메시지">{event.message}</td>
+                  <td data-label="메시지">{watchBotMessage(event.message)}</td>
                   <td data-label="주문">{event.order_id ?? "—"}</td>
                 </tr>
               ))
@@ -544,6 +543,10 @@ function Events({ events, mobile }: { events: WatchBotEvent[]; mobile: boolean }
 }
 
 export function WatchBotJobPage({ jobId }: { jobId: string }) {
+  return <JobDetail key={jobId} jobId={jobId} />;
+}
+
+function JobDetail({ jobId }: { jobId: string }) {
   const [theme, toggleTheme] = useDsTheme();
   const viewportMode = useViewportMode();
   const router = useRouter();
@@ -559,17 +562,12 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
   const [pendingDryAction, setPendingDryAction] = useState<PendingDryAction | null>(null);
   const [confirmation, setConfirmation] = useState<JobConfirmation | null>(null);
   const confirmationSheet = useSheetHistory("watchbot-job-confirm");
-  const job = controller.state.details[jobId] ?? controller.selectedDetail;
+  const job = controller.selectedDetail?.config.id === jobId ? controller.selectedDetail : null;
+  const missingJob = controller.state.phase === "ready" && !controller.state.stale && !controller.dashboard?.jobs.some((item) => item.id === jobId);
   const sessionBlockReason = watchBotPersistedSessionBlockReason(
     job?.config.market_session,
   );
-  const status = controller.state.stale
-    ? "stale · 마지막 성공 데이터"
-    : controller.state.phase === "failed"
-      ? "명시적 오류"
-      : controller.state.phase === "pending"
-        ? "연결 중"
-        : `실데이터 · ${controller.state.syncedAt ? new Date(controller.state.syncedAt).toLocaleTimeString("ko-KR", { hour12: false }) : "—"}`;
+  const status = watchBotSyncLabel(controller.state.phase, controller.state.stale, controller.state.syncedAt);
   const selectTab = (next: Tab) =>
     router.replace(`/watch-bot/jobs/${encodeURIComponent(jobId)}?tab=${next}`, {
       scroll: false,
@@ -594,7 +592,7 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
     if (viewportMode === "mobile" && !isLive && (action === "start" || action === "run-now")) {
       setPendingDryAction({
         action,
-        label: action === "start" ? "잡을 시작할까요?" : "이 잡을 지금 즉시 실행할까요?",
+        label: action === "start" ? "작업을 시작할까요?" : "이 작업을 지금 실행할까요?",
       });
       return;
     }
@@ -608,8 +606,8 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
 
   return (
     <BoardShell
-      title={job?.config.name ?? "워치 잡 상세"}
-      subtitle={`${isLive ? "LIVE" : "DRY"} · ${jobId}`}
+      title={job?.config.name ?? "워치봇 작업 상세"}
+      subtitle={`${isLive ? "실전" : "모의"} · ${jobId}`}
       active="/watch-bot"
       theme={theme}
       onToggleTheme={toggleTheme}
@@ -622,6 +620,7 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
         </span>
       }
     >
+      <p className="ds-caption" role="status">{status}</p>
       <div className="ds-card">
         <div className="ds-card-head ds-watchbot-job-head">
           <div>
@@ -633,11 +632,11 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
                 className={`ds-dot ${running ? "ds-dot--live" : "ds-dot--idle"}`}
               />
               <strong className="ds-data-lg">
-                {job?.config.strategy_name ?? "잡 조회 중"}
+                {job?.config.strategy_name ?? (missingJob ? "잡 없음" : "작업 상세")}
               </strong>
               {job?.runtime.recovery_note ? (
                 <span className="ds-badge ds-badge--muted">
-                  복구 {job.runtime.recovery_note}
+                  복구 {watchBotMessage(job.runtime.recovery_note)}
                 </span>
               ) : null}
             </div>
@@ -662,7 +661,7 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
                         controller.setLiveConfirmed(event.target.checked)
                       }
                     />{" "}
-                    live 확인
+                    실계좌 확인
                   </label>
                 ) : null}
                 {running ? (
@@ -703,7 +702,7 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
                   title="삭제"
                   onClick={() => {
                     requestConfirmation({
-                      title: "워치 잡 삭제",
+                      title: "워치봇 작업 삭제",
                       description: `'${job.config.name}'을 삭제할까요?`,
                       confirmLabel: "삭제",
                       action: () => void controller
@@ -718,7 +717,7 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
               </>
             ) : null}
             {pendingDryAction ? (
-              <div className="ds-watchbot-inline-confirm" role="group" aria-label="dry 조작 확인">
+              <div className="ds-watchbot-inline-confirm" role="group" aria-label="모의 작업 확인">
                 <span>{pendingDryAction.label}</span>
                 <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" onClick={acceptDryAction}>실행</button>
                 <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={() => setPendingDryAction(null)}>취소</button>
@@ -771,9 +770,9 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
       {!job ? (
         <div className="ds-card">
           <div className="ds-empty">
-            {controller.state.phase === "failed"
-              ? "표시할 마지막 성공 잡 데이터가 없습니다."
-              : "잡 상세를 불러오는 중입니다."}
+            {missingJob ? "잡 없음" : controller.state.phase === "failed"
+              ? "작업 상세 조회 실패"
+              : "작업 상세를 불러오는 중입니다."}
           </div>
         </div>
       ) : tab === "overview" ? (

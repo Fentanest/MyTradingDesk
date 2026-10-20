@@ -1,5 +1,7 @@
 "use client";
 
+import { formatWatchBotTime as formatDateTime, watchBotStatusLabel } from "./workspace-display";
+
 import { useMemo, useState } from "react";
 import {
   buildWatchBotAnalyticsReport,
@@ -8,7 +10,6 @@ import {
 } from "@/lib/watch-bot/analytics";
 import {
   formatCount,
-  formatDateTime,
   formatMoney,
   formatPercent,
   formatSignedMoney,
@@ -20,7 +21,7 @@ const MAX_SYMBOL_OVERLAYS = 8;
 
 function nullable(value: number | null, suffix = ""): string {
   return value == null || Number.isNaN(value)
-    ? "N/A"
+    ? "—"
     : `${value.toFixed(2)}${suffix}`;
 }
 
@@ -93,16 +94,16 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
           value={formatSignedPercent(report.metrics.basic.totalReturnPct)}
         />
         <Metric
-          label="CAGR"
+          label="연환산 수익률"
           value={formatSignedPercent(
             report.metrics.basic.annualReturnPct,
-            "N/A",
+            "—",
           )}
         />
         <Metric
           label="최대 낙폭"
           value={formatPercent(report.metrics.basic.maxDrawdownPct, {
-            emptyLabel: "N/A",
+            emptyLabel: "—",
           })}
         />
         <Metric
@@ -141,7 +142,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
               />
               <span style={{ color: series.color }}>●</span>
               {series.label}{" "}
-              {formatSignedPercent(series.latestReturnPct, "N/A")}
+              {formatSignedPercent(series.latestReturnPct, "—")}
             </label>
           ))}
         </div>
@@ -208,15 +209,15 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
           <strong>위험조정 성과</strong>
           <div className="ds-grid-2" style={{ marginTop: 10 }}>
             <Metric
-              label="Sharpe"
+              label="샤프 지수"
               value={nullable(report.metrics.risk.sharpe)}
             />
             <Metric
-              label="Sortino"
+              label="소르티노 지수"
               value={nullable(report.metrics.risk.sortino)}
             />
             <Metric
-              label="Calmar"
+              label="칼마 지수"
               value={nullable(report.metrics.risk.calmar)}
             />
             <Metric
@@ -232,15 +233,15 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
               label="벤치마크"
               value={formatSignedPercent(
                 report.metrics.benchmark.benchmarkReturnPct,
-                "N/A",
+                "—",
               )}
             />
             <Metric
-              label="Alpha"
+              label="초과수익률"
               value={nullable(report.metrics.benchmark.alpha, "%")}
             />
             <Metric
-              label="Beta"
+              label="시장 민감도"
               value={nullable(report.metrics.benchmark.beta)}
             />
             <Metric
@@ -252,7 +253,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
               value={nullable(report.metrics.benchmark.trackingErrorPct, "%")}
             />
             <Metric
-              label="Treynor"
+              label="트레이너 지수"
               value={nullable(report.metrics.benchmark.treynorRatio)}
             />
           </div>
@@ -267,32 +268,32 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
             <Metric
               label="승률"
               value={formatPercent(report.metrics.trading.winRatePct, {
-                emptyLabel: "N/A",
+                emptyLabel: "—",
               })}
             />
             <Metric
               label="평균 이익"
               value={formatSignedPercent(
                 report.metrics.trading.avgWinPct,
-                "N/A",
+                "—",
               )}
             />
             <Metric
               label="평균 손실"
               value={formatSignedPercent(
                 report.metrics.trading.avgLossPct,
-                "N/A",
+                "—",
               )}
             />
             <Metric
-              label="Profit factor"
+              label="손익비"
               value={nullable(report.metrics.trading.profitFactor)}
             />
             <Metric
               label="기대값"
               value={formatSignedPercent(
                 report.metrics.trading.expectancyPct,
-                "N/A",
+                "—",
               )}
             />
           </div>
@@ -308,7 +309,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
               {formatMoney(report.metrics.other.totalTaxes, job.currency)} · 슬리피지{" "}
               {formatMoney(report.metrics.other.totalSlippage, job.currency)} · 회전율{" "}
               {formatPercent(report.metrics.other.portfolioTurnoverPct, {
-                emptyLabel: "N/A",
+                emptyLabel: "—",
               })}
             </p>
           </div>
@@ -358,7 +359,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
                     <td>
                       {fill.order_id ?? "—"}
                       <div className="ds-caption">
-                        {fill.reconciliation_status ?? "대사 정보 없음"}
+                        {watchBotStatusLabel(fill.reconciliation_status)}
                         {fill.reconciled_at
                           ? ` · ${formatDateTime(fill.reconciled_at)}`
                           : ""}

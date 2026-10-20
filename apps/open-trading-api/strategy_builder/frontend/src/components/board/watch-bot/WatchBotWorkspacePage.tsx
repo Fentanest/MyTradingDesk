@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import { systemStateLabel } from "@/components/system/status-display";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -31,7 +30,6 @@ import { watchBotPersistedSessionBlockReason } from "@/lib/watch-bot/runtime-eve
 import { fetchRealtimeFeedStatus, type RealtimeFeedStatus } from "@/lib/api/market";
 import {
   formatCount,
-  formatDateTime,
   formatMoney,
   formatSignedMoney,
   formatSignedPercent,
@@ -43,7 +41,7 @@ import type {
 } from "@/types/watch-bot";
 import { WatchBotJobForm } from "./WatchBotJobForm";
 import { WatchBotRiskAlerts } from "./WatchBotRiskAlerts";
-import { totalProfitLabel, readGapLabel } from "./workspace-display";
+import { totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 import { WatchBotRiskPanel } from "./WatchBotRiskPanel";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
 
@@ -77,7 +75,7 @@ function tone(status: string): string {
 
 function MiniEquity({ points }: { points?: WatchBotEquityTailPoint[] }) {
   if (!points || points.length < 2)
-    return <div className="ds-empty">자산곡선 표본 없음</div>;
+    return <div className="ds-empty">자산 기록 없음</div>;
   const values = points.map((point) => point.equity);
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -94,7 +92,7 @@ function MiniEquity({ points }: { points?: WatchBotEquityTailPoint[] }) {
       viewBox="0 0 100 44"
       preserveAspectRatio="none"
       style={{ width: "100%", height: 88 }}
-      aria-label="워크스페이스 자산곡선"
+      aria-label="전체 자산 추이"
     >
       <path
         d={path}
@@ -212,7 +210,7 @@ function Dialog({
   );
 }
 
-function LivePromotion({
+export function LivePromotion({
   busy,
   onRequestPromote,
 }: {
@@ -221,12 +219,15 @@ function LivePromotion({
 }) {
   const [jobs, setJobs] = useState<WatchBotJobSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "ready" | "failed">("idle");
   const load = async () => {
     setLoading(true);
+    setPhase("idle");
     try {
       setJobs(await getPromotableDryJobs("dry-run"));
+      setPhase("ready");
     } catch {
-      setJobs([]);
+      setPhase("failed");
     } finally {
       setLoading(false);
     }
@@ -235,25 +236,26 @@ function LivePromotion({
     <div className="ds-card" style={{ borderColor: "var(--ds-warning)" }}>
       <div className="ds-card-head">
         <div>
-          <strong>dry → live 승격</strong>
-          <p className="ds-caption">비활성 live 잡으로만 복제됩니다.</p>
+          <strong>모의 작업을 실전으로 복사</strong>
+          <p className="ds-caption">중지된 실전 작업으로 복사합니다.</p>
         </div>
         <button
           type="button"
           className="ds-btn ds-btn--sm ds-btn--utility"
           onClick={() => void load()}
+          disabled={loading}
         >
           {loading ? (
             <Loader2 className="ds-icon ds-icon--sm" />
           ) : (
             <RefreshCw className="ds-icon ds-icon--sm" />
           )}{" "}
-          후보 조회
+          {phase === "failed" ? "재조회" : "후보 조회"}
         </button>
       </div>
-      {jobs.length === 0 ? (
+      {loading || phase !== "ready" || jobs.length === 0 ? (
         <div className="ds-empty">
-          후보 조회 전이거나 승격 가능한 dry 잡이 없습니다.
+          {loading ? "조회 중" : phase === "failed" ? "승격 후보 조회 실패" : phase === "idle" ? "후보 미조회" : "승격 가능한 모의 작업이 없습니다."}
         </div>
       ) : (
         <div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -287,6 +289,7 @@ export function WatchBotWorkspacePage({
   const [pendingDryAction, setPendingDryAction] = useState<PendingDryAction | null>(null);
   const [confirmation, setConfirmation] = useState<WorkspaceConfirmation | null>(null);
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [policyBusy, setPolicyBusy] = useState<string | null>(null);
   const [ownershipBusy, setOwnershipBusy] = useState<string | null>(null);
   const [feedStatus, setFeedStatus] = useState<RealtimeFeedStatus | null>(null);
@@ -376,18 +379,17 @@ export function WatchBotWorkspacePage({
       }
     }
     setApprovalBusy(candidateId);
+    setActionError(null);
     try {
       await decideWatchBotApproval(jobId, candidateId, decision, quantity);
       await controller.refresh(false, true);
+    } catch {
+      setActionError("승인 처리 실패 · 처리 상태를 재조회하세요.");
     } finally {
       setApprovalBusy(null);
     }
   };
   const requestConfirmation = (request: WorkspaceConfirmation) => {
-    if (viewportMode === "desktop") {
-      if (window.confirm(request.description)) request.action();
-      return;
-    }
     setConfirmation(request);
     confirmationSheet.openSheet();
   };
@@ -396,8 +398,8 @@ export function WatchBotWorkspacePage({
     approvalMode: "manual" | "automatic",
   ) => {
     const description = approvalMode === "automatic"
-      ? `'${job.name}'의 과거 자동 주문 의미를 보존합니다. 일반 리스크·세션·중복 가드는 계속 적용되지만 주문별 사람 승인은 생략됩니다.`
-      : `'${job.name}'에 새 안전 기본을 적용합니다. 모든 가드를 통과한 주문도 승인 큐에서 사람이 승인해야 실행됩니다.`;
+      ? `'${job.name}'은 실행 조건을 충족하면 별도 승인 없이 주문합니다.`
+      : `'${job.name}'의 주문은 매번 승인 후 실행합니다.`;
     requestConfirmation({
       title: approvalMode === "automatic" ? "기존 자동 의미 보존" : "수동 승인으로 전환",
       description,
@@ -407,6 +409,7 @@ export function WatchBotWorkspacePage({
         setPolicyBusy(job.id);
         void admitWatchBotApprovalPolicy(job.id, approvalMode)
           .then(() => controller.refresh(false, true))
+          .catch(() => setActionError("변경 처리 실패 · 처리 상태를 재조회하세요."))
           .finally(() => setPolicyBusy(null));
       },
     });
@@ -440,7 +443,7 @@ export function WatchBotWorkspacePage({
     const rowKey = `${job.id}:${stockCode}`;
     const description = decision === "owned"
       ? `'${job.name}'의 ${stockCode} 중 ${quantity}주를 이 작업 소유분(평균가 ${avgEntryPrice} ${job.currency})으로 확정합니다.`
-      : `'${job.name}'은 ${stockCode}의 기존 계좌 보유분을 소유하지 않은 것으로 확정합니다. 미체결 작업 intent가 있으면 별도로 계속 추적됩니다.`;
+      : `'${job.name}'은 ${stockCode}의 기존 계좌 보유분을 소유하지 않은 것으로 확정합니다. 접수된 미체결 주문은 계속 확인합니다.`;
     requestConfirmation({
       title: decision === "owned" ? "작업 소유 수량 확정" : "작업 소유 아님 확정",
       description,
@@ -459,6 +462,7 @@ export function WatchBotWorkspacePage({
           job.execution_profile,
         )
           .then(() => controller.refresh(false, true))
+          .catch(() => setActionError("변경 처리 실패 · 처리 상태를 재조회하세요."))
           .finally(() => setOwnershipBusy(null));
       },
     });
@@ -486,6 +490,7 @@ export function WatchBotWorkspacePage({
           job.execution_profile,
         )
           .then(() => controller.refresh(false, true))
+          .catch(() => setActionError("변경 처리 실패 · 처리 상태를 재조회하세요."))
           .finally(() => setOwnershipBusy(null));
       },
     });
@@ -523,6 +528,7 @@ export function WatchBotWorkspacePage({
           job.execution_profile,
         )
           .then(() => controller.refresh(false, true))
+          .catch(() => setActionError("변경 처리 실패 · 처리 상태를 재조회하세요."))
           .finally(() => setOwnershipBusy(null));
       },
     });
@@ -538,7 +544,7 @@ export function WatchBotWorkspacePage({
       setPendingDryAction({
         jobId,
         action,
-        label: action === "start" ? "잡을 시작할까요?" : "이 잡을 지금 즉시 실행할까요?",
+        label: action === "start" ? "작업을 시작할까요?" : "이 작업을 지금 실행할까요?",
       });
       return;
     }
@@ -553,20 +559,13 @@ export function WatchBotWorkspacePage({
     setCreateOpen(false);
     controller.resetLiveConfirmation();
   };
-  const status =
-    controller.state.phase === "pending"
-      ? "연결 중"
-      : controller.state.stale
-        ? "stale · 마지막 성공 데이터"
-        : controller.state.phase === "failed"
-          ? "명시적 오류"
-          : `실데이터 · ${controller.state.syncedAt ? new Date(controller.state.syncedAt).toLocaleTimeString("ko-KR", { hour12: false }) : "—"}`;
+  const status = watchBotSyncLabel(controller.state.phase, controller.state.stale, controller.state.syncedAt);
 
   return (
     <BoardShell
-      title={isLive ? "워치봇 LIVE" : "워치봇 DRY"}
+      title={isLive ? "워치봇 실전" : "워치봇 모의"}
       subtitle={
-        isLive ? "실주문 격리 워크스페이스" : "dry-run 시뮬레이션 워크스페이스"
+        isLive ? "실계좌 자동매매" : "모의 자동매매"
       }
       active="/watch-bot"
       theme={theme}
@@ -580,6 +579,11 @@ export function WatchBotWorkspacePage({
         </span>
       }
     >
+      <div className="ds-row" style={{ flexWrap: "wrap", justifyContent: "space-between" }}>
+        <span className="ds-caption" role="status">{status}</span>
+        {!dashboard || actionError ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={() => { setActionError(null); void controller.refresh(false); }}>재조회</button> : null}
+      </div>
+      {actionError ? <div className="ds-card" role="alert">{actionError}</div> : null}
       {controller.state.error ? (
         <div
           className="ds-card"
@@ -603,8 +607,8 @@ export function WatchBotWorkspacePage({
         <div className="ds-card">
           <div className="ds-empty">
             {controller.state.phase === "pending"
-              ? "워크스페이스를 불러오는 중입니다."
-              : "표시할 마지막 성공 데이터가 없습니다. live는 목업으로 강등하지 않습니다."}
+              ? "작업 목록 조회 중"
+              : "조회 실패 · 표시할 자료가 없습니다."}
           </div>
         </div>
       ) : (
@@ -613,8 +617,8 @@ export function WatchBotWorkspacePage({
             className="ds-card"
             style={isLive ? { borderColor: "var(--ds-danger)" } : undefined}
           >
-            <div className="ds-card-head ds-watchbot-workspace-head">
-              <div className="ds-row" style={{ flexWrap: "wrap" }}>
+            <div className="ds-card-head ds-watchbot-workspace-head" style={viewportMode === "mobile" ? { display: "flex", flexDirection: "column", alignItems: "stretch", gap: 12 } : undefined}>
+              <div className="ds-row" style={{ flexWrap: "wrap", flexDirection: "row", justifyContent: "flex-start", alignItems: "center" }}>
                 <span
                   className={`ds-badge ${isLive ? "" : "ds-badge--solid"}`}
                   style={
@@ -626,10 +630,10 @@ export function WatchBotWorkspacePage({
                       : undefined
                   }
                 >
-                  {kind}
+                  {isLive ? "실전" : "모의"}
                 </span>
                 <span className="ds-badge ds-badge--muted">
-                  킬스위치 {dashboard.kill_switch ? "활성" : "해제"}
+                  주문 실행: {dashboard.kill_switch ? "차단 중" : "허용"}
                 </span>
                 {isLive ? (
                   <span
@@ -643,7 +647,7 @@ export function WatchBotWorkspacePage({
                   </span>
                 ) : null}
               </div>
-              <div className="ds-row ds-watchbot-workspace-actions">
+              <div className="ds-row ds-watchbot-workspace-actions" style={viewportMode === "mobile" ? { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8, width: "100%" } : undefined}>
                 <button
                   type="button"
                   className="ds-btn ds-btn--sm ds-btn--utility"
@@ -660,7 +664,9 @@ export function WatchBotWorkspacePage({
                     const next = !dashboard.kill_switch;
                     requestConfirmation({
                       title: "킬스위치 확인",
-                      description: `킬스위치를 ${next ? "켜" : "해제하"}시겠습니까?`,
+                      description: next
+                        ? "이 화면의 모든 워치봇 주문 실행을 차단합니다. 기존 보유분을 매도하거나 접수된 주문을 취소하지 않습니다. 킬스위치를 해제하면 활성 작업의 주문 실행이 재개됩니다."
+                        : "활성 워치봇 작업의 주문 실행을 다시 허용합니다.",
                       confirmLabel: next ? "킬스위치 켜기" : "킬스위치 해제",
                       variant: "danger",
                       action: () => void controller.setKillSwitch(next).catch(() => undefined),
@@ -675,7 +681,7 @@ export function WatchBotWorkspacePage({
                   className="ds-btn ds-btn--sm ds-btn--primary"
                   onClick={() => setCreateOpen(true)}
                 >
-                  <Plus className="ds-icon ds-icon--sm" /> 새 잡
+                  <Plus className="ds-icon ds-icon--sm" /> 새 작업
                 </button>
               </div>
             </div>
@@ -690,9 +696,7 @@ export function WatchBotWorkspacePage({
                   totalProfitLabel(dashboard.performance.total_pnl, dashboard.performance.total_return_pct, dashboard.currency)
                 }
                 toneColor={
-                  (dashboard.performance.total_pnl ?? 0) >= 0
-                    ? "var(--ds-up)"
-                    : "var(--ds-down)"
+                  profitColor(dashboard.performance.total_pnl)
                 }
               />
               <Metric
@@ -734,16 +738,16 @@ export function WatchBotWorkspacePage({
               <Metric label="시세 전달 오류" value={String(feedStatus?.slo?.publish_errors ?? "—")} />
               <Metric label="재연결 횟수" value={String(feedStatus?.slo?.reconnects ?? "—")} />
             </div>
-            <p className="ds-caption">시세 {systemStateLabel(feedStatus?.slo?.startup_state)} · 최근 인증 {feedStatus?.slo?.token_last_success_at ? formatKstTimestamp(feedStatus.slo.token_last_success_at, { date: true }) : "확인 중"}</p>
+            <p className="ds-caption">시세 {systemStateLabel(feedStatus?.slo?.startup_state)} · 최근 인증 {feedStatus?.slo?.token_last_success_at ? formatDateTime(feedStatus.slo.token_last_success_at) : "확인 중"}</p>
           </div>
           {isLive ? (
             <LivePromotion
               busy={controller.state.busy}
               onRequestPromote={(job) => {
                 requestConfirmation({
-                  title: "live 승격 확인",
-                  description: `'${job.name}'을 비활성 live 잡으로 승격할까요?`,
-                  confirmLabel: "비활성 live 잡 생성",
+                  title: "실전 전환 확인",
+                  description: `'${job.name}'을 중지된 실전 작업으로 복사할까요?`,
+                  confirmLabel: "중지된 실전 작업 생성",
                   variant: "danger",
                   action: () => void controller.promote(job.id).catch(() => undefined),
                 });
@@ -787,7 +791,7 @@ export function WatchBotWorkspacePage({
               <div className="ds-card-head">
                 <div>
                   <strong className="ds-data-lg">작업 소유권 입장</strong>
-                  <p className="ds-caption">근거가 없거나 실행 계좌 범위가 불명확한 보유분은 계좌 전체 수량으로 추측하지 않습니다. 종목별 소유 수량과 범위를 확정하기 전까지 해당 잡의 BUY·SELL을 모두 차단합니다.</p>
+                  <p className="ds-caption">근거가 없거나 실행 계좌 범위가 불명확한 보유분은 계좌 전체 수량으로 추측하지 않습니다. 종목별 소유 수량과 범위를 확정하기 전까지 해당 작업의 매수·매도을 모두 차단합니다.</p>
                 </div>
                 <span className={`ds-badge ${ownershipAdmissions.length + ownershipIssues.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{ownershipAdmissions.length + ownershipIssues.length}건 필요</span>
               </div>
@@ -802,9 +806,9 @@ export function WatchBotWorkspacePage({
                       return (
                         <tr key={rowKey}>
                           <td>{job.name}<div className="ds-caption">{job.id}</div></td>
-                          <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{issue.message}</div><div className="ds-caption">현재 근거: {issue.provenance_source || "unknown"} · 저장 범위: {issue.provider || "-"}/{issue.profile || "-"}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
+                          <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{watchBotMessage(issue.message)}</div><div className="ds-caption">보유 확인: {watchBotStatusLabel(issue.status)}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
                           <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
-                            {issue.kind === "execution_scope_mismatch" ? <span className="ds-caption">다른 scope 재귀속은 broker 근거 대사 후 별도 처리해야 합니다.</span> : issue.kind.startsWith("ownership_scope_") ? <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipScopeConfirmation(job, issue)}>현재 실행 범위로 확인</button> : null}
+                            {issue.kind === "execution_scope_mismatch" ? <span className="ds-caption">증권사 보유 수량 확인 필요</span> : issue.kind.startsWith("ownership_scope_") ? <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipScopeConfirmation(job, issue)}>현재 실행 범위로 확인</button> : null}
                             {issue.job_owned_quantity > 1 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipQuantityAdjustment(job, issue)}>작업 소유 수량 조정</button> : null}
                             {issue.job_owned_quantity > 0 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--danger" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipAdmission(job, issue.stock_code, "not_owned")}>작업 소유 아님</button> : null}
                           </div></td>
@@ -828,8 +832,8 @@ export function WatchBotWorkspacePage({
               )}
               {ownershipAdjustments.length > 0 ? <div className="ds-stack">
                 <strong>비거래 귀속 조정 이력</strong>
-                {ownershipAdjustments.map(({ job, adjustment }) => <div className="ds-caption" key={`${job.id}:${adjustment.stock_code}:${adjustment.adjusted_at}:${adjustment.decision}`}>
-                  {adjustment.adjusted_at} · {job.name} / {adjustment.stock_code} · {adjustment.before_quantity}→{adjustment.after_quantity}주 · {adjustment.decision}
+                {ownershipAdjustments.map(({ job, adjustment }) => <div className="ds-caption" key={`${job.id}:${adjustment.stock_code}:${formatDateTime(adjustment.adjusted_at)}:${watchBotStatusLabel(adjustment.decision)}`}>
+                  {formatDateTime(adjustment.adjusted_at)} · {job.name} / {adjustment.stock_code} · {adjustment.before_quantity}→{adjustment.after_quantity}주 · {watchBotStatusLabel(adjustment.decision)}
                 </div>)}
               </div> : null}
             </div>
@@ -840,7 +844,7 @@ export function WatchBotWorkspacePage({
               <div className="ds-card-head">
                 <div>
                   <strong className="ds-data-lg">실주문 승인 큐</strong>
-                  <p className="ds-caption">리스크·유동성·세션·라우팅 가드를 통과한 후보만 표시됩니다. 승인 뒤 실행 시 가드를 다시 평가합니다.</p>
+                  <p className="ds-caption">실행 조건을 충족한 승인 대기 주문입니다.</p>
                 </div>
                 <span className="ds-badge ds-badge--muted">{pendingApprovals.length}건 대기</span>
               </div>
@@ -849,11 +853,11 @@ export function WatchBotWorkspacePage({
               ) : (
                 <div className="ds-table-scroll">
                   <table className="ds-table">
-                    <thead><tr><th>잡 / 종목</th><th>방향</th><th className="ds-t-right">제안 수량</th><th>가드 통과</th><th>결정</th></tr></thead>
+                    <thead><tr><th>작업 / 종목</th><th>방향</th><th className="ds-t-right">제안 수량</th><th>조건 확인</th><th>결정</th></tr></thead>
                     <tbody>{pendingApprovals.map(({ job, candidate }) => (
                       <tr key={candidate.id}>
                         <td>{job.name}<div className="ds-caption">{candidate.stock_code}</div></td>
-                        <td>{candidate.side}</td>
+                        <td>{watchBotStatusLabel(candidate.side)}</td>
                         <td className="ds-t-right">{formatCount(candidate.proposed_quantity)}</td>
                         <td>{formatDateTime(candidate.guards_passed_at)}</td>
                         <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -872,24 +876,24 @@ export function WatchBotWorkspacePage({
           <div className="ds-card ds-card--flush">
             <div className="ds-card-head">
               <div>
-                <strong className="ds-data-lg">계좌·포지션 통합 원장</strong>
+                <strong className="ds-data-lg">계좌 보유 현황</strong>
                 <p className="ds-caption">계좌별 보유종목을 통화별로 표시합니다. 갱신이 늦은 자료는 별도로 안내합니다.</p>
               </div>
               <span className="ds-caption">{dashboard.account_sources.length}계좌 · {dashboard.portfolio_positions.length}포지션</span>
             </div>
             <div className="ds-table-scroll">
               <table className="ds-table">
-                <thead><tr><th>계좌 원천</th><th>종목</th><th className="ds-t-right">수량</th><th className="ds-t-right">평가액</th><th>관측</th></tr></thead>
+                <thead><tr><th>계좌 구분</th><th>종목</th><th className="ds-t-right">수량</th><th className="ds-t-right">평가액</th><th>조회 시각</th></tr></thead>
                 <tbody>
                   {dashboard.portfolio_positions.length === 0 ? (
-                    <tr><td colSpan={5} className="ds-empty">보존된 계좌 포지션이 없습니다.</td></tr>
+                    <tr><td colSpan={5} className="ds-empty">조회된 보유 종목이 없습니다.</td></tr>
                   ) : dashboard.portfolio_positions.map((position) => (
                     <tr key={position.key}>
                       <td>{position.provider}/{position.profile}/{position.account}<div className="ds-caption">{position.currency}</div></td>
                       <td>{position.stock_name || position.stock_code}<div className="ds-caption">{position.stock_code}</div></td>
                       <td className="ds-t-right">{formatCount(position.quantity)}</td>
                       <td className="ds-t-right">{formatMoney(position.eval_amount, position.currency)}</td>
-                      <td><span className={`ds-badge ${position.stale ? "ds-badge--muted" : "ds-badge--solid"}`}>{position.stale ? "stale" : "fresh"}</span><div className="ds-caption">{formatDateTime(position.observed_at)}</div></td>
+                      <td><span className={`ds-badge ${position.stale ? "ds-badge--muted" : "ds-badge--solid"}`}>{position.stale ? "이전 자료" : "조회 완료"}</span><div className="ds-caption">{formatDateTime(position.observed_at)}</div></td>
                     </tr>
                   ))}
                 </tbody>
@@ -900,16 +904,16 @@ export function WatchBotWorkspacePage({
           <div className="ds-card ds-card--flush">
             <div className="ds-card-head">
               <strong className="ds-data-lg">
-                감시 잡 · {dashboard.jobs.length}
+                감시 작업 · {dashboard.jobs.length}
               </strong>
-              <span className="ds-caption">조작은 잡 행에만 배치</span>
+
             </div>
             <div className={viewportMode === "mobile" ? "ds-watchbot-card-list" : "ds-table-scroll"}>
               <table className={viewportMode === "mobile" ? "ds-watchbot-card-table ds-watchbot-job-card-table" : "ds-table"}>
                 <thead>
                   <tr>
                     <th>상태</th>
-                    <th>잡 / 전략</th>
+                    <th>작업 / 전략</th>
                     <th>종목</th>
                     <th>최근 실행 / 복구</th>
                     <th className="ds-t-right">성과</th>
@@ -920,7 +924,7 @@ export function WatchBotWorkspacePage({
                   {dashboard.jobs.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="ds-empty">
-                        등록된 잡이 없습니다.
+                        등록된 작업이 없습니다.
                       </td>
                     </tr>
                   ) : null}
@@ -937,10 +941,10 @@ export function WatchBotWorkspacePage({
                         <td data-label="상태">
                           <span className="ds-row">
                             <span className={`ds-dot ${tone(job.status)}`} />
-                            {STATUS_LABEL[job.status] ?? job.status}
+                            {STATUS_LABEL[job.status] ?? watchBotStatusLabel(job.status)}
                           </span>
                         </td>
-                        <td data-label="잡 / 전략">
+                        <td data-label="작업 / 전략">
                           <Link
                             href={`/watch-bot/jobs/${encodeURIComponent(job.id)}`}
                             style={{ fontWeight: 700 }}
@@ -960,9 +964,7 @@ export function WatchBotWorkspacePage({
                         <td data-label="최근 실행 / 복구" className="ds-data-sm">
                           {formatDateTime(job.last_run_at)}
                           <div className="ds-caption">
-                            {job.recovery_note ??
-                              job.last_checkpoint_message ??
-                              "—"}
+                            {watchBotMessage(job.recovery_note ?? job.last_checkpoint_message)}
                           </div>
                         </td>
                         <td data-label="성과" className="ds-t-right">
@@ -992,7 +994,7 @@ export function WatchBotWorkspacePage({
                                     );
                                   }}
                                 />{" "}
-                                live 확인
+                                실계좌 확인
                               </label>
                             ) : null}
                             {job.status === "running" ? (
@@ -1056,7 +1058,7 @@ export function WatchBotWorkspacePage({
                               disabled={busy}
                               onClick={() => {
                                 requestConfirmation({
-                                  title: "워치 잡 삭제",
+                                  title: "워치봇 작업 삭제",
                                   description: `'${job.name}'과 성과·이벤트를 삭제할까요?`,
                                   confirmLabel: "삭제",
                                   variant: "danger",
@@ -1068,7 +1070,7 @@ export function WatchBotWorkspacePage({
                             </button>
                           </div>
                           {pendingDryAction?.jobId === job.id ? (
-                            <div className="ds-watchbot-inline-confirm" role="group" aria-label={`${job.name} dry 조작 확인`}>
+                            <div className="ds-watchbot-inline-confirm" role="group" aria-label={`${job.name} 모의 작업 확인`}>
                               <span>{pendingDryAction.label}</span>
                               <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" onClick={acceptDryAction}>실행</button>
                               <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={() => setPendingDryAction(null)}>취소</button>
@@ -1088,7 +1090,7 @@ export function WatchBotWorkspacePage({
               <strong className="ds-data-lg">
                 감시 종목 · {dashboard.stocks.length}
               </strong>
-              <span className="ds-caption">포지션 → 신호·주문 → 대기 순</span>
+
             </div>
             <div
               className={viewportMode === "mobile" ? "ds-watchbot-card-list" : "ds-table-scroll"}
@@ -1127,10 +1129,10 @@ export function WatchBotWorkspacePage({
                           <span
                             className={`ds-badge ${stock.last_signal_action === "BUY" ? "ds-badge--up" : stock.last_signal_action === "SELL" ? "ds-badge--down" : "ds-badge--muted"}`}
                           >
-                            {stock.last_signal_action ?? "HOLD"}
+                            {watchBotStatusLabel(stock.last_signal_action ?? "HOLD")}
                           </span>
                           <div className="ds-caption">
-                            {stock.last_signal_reason ?? "—"}
+                            {watchBotMessage(stock.last_signal_reason)}
                           </div>
                         </td>
                         <td data-label="현재가" className="ds-t-right">
@@ -1142,7 +1144,7 @@ export function WatchBotWorkspacePage({
                         <td data-label="평가손익" className="ds-t-right">
                           {formatSignedMoney(stock.strategy_unrealized_pnl, stock.currency)}
                         </td>
-                        <td data-label="주문">{stock.last_order_status ?? "—"}</td>
+                        <td data-label="주문">{watchBotStatusLabel(stock.last_order_status)}</td>
                       </tr>
                     ))}
                 </tbody>
@@ -1153,7 +1155,7 @@ export function WatchBotWorkspacePage({
       )}
 
       {createOpen ? (
-        <Dialog title="새 워치 잡 · 6단 설정" onClose={closeCreate}>
+        <Dialog title="새 워치봇 작업 · 6단계 설정" onClose={closeCreate}>
           <WatchBotJobForm
             key={`create:${kind}`}
             kind={kind}
@@ -1168,8 +1170,17 @@ export function WatchBotWorkspacePage({
           />
         </Dialog>
       ) : null}
+      {viewportMode === "desktop" && confirmationSheet.open && confirmation ? (
+        <Dialog title={confirmation.title} onClose={confirmationSheet.closeSheet}>
+          <p>{confirmation.description}</p>
+          <div className="ds-row" style={{ justifyContent: "flex-end", marginTop: 16 }}>
+            <button type="button" className="ds-btn ds-btn--utility" onClick={confirmationSheet.closeSheet}>취소</button>
+            <button type="button" className={`ds-btn ${confirmation.variant === "danger" ? "ds-btn--danger" : "ds-btn--primary"}`} onClick={acceptConfirmation}>{confirmation.confirmLabel}</button>
+          </div>
+        </Dialog>
+      ) : null}
       <DsConfirmSheet
-        open={confirmationSheet.open && Boolean(confirmation)}
+        open={viewportMode === "mobile" && confirmationSheet.open && Boolean(confirmation)}
         title={confirmation?.title ?? "조작 확인"}
         description={confirmation?.description}
         variant={confirmation?.variant ?? "primary"}

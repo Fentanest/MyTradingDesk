@@ -35,9 +35,7 @@ interface WatchBotWorkspaceFile {
 }
 
 // 표준 봉투 해제: status=success && data 존재 시 data 반환, 아니면 서버 message
-// (없으면 fallback)로 throw. status만 보고 data를 요구하지 않는 사이트
-// (deleteWatchBotJob)와 실패를 빈 목록으로 삼키는 사이트(getPromotableDryJobs)는
-// 이 헬퍼를 쓰지 않는다.
+// (없으면 fallback)로 throw. 삭제처럼 data를 요구하지 않는 응답은 별도 처리한다.
 function unwrapEnvelope<T>(
   response: WatchBotEnvelope<T>,
   fallbackMessage: string,
@@ -334,10 +332,9 @@ export async function getPromotableDryJobs(
   const response = await apiGet<WatchBotEnvelope<WatchBotDashboardData>>(
     `${source.prefix}/dashboard${watchBotQuery(sourceKind)}`,
   );
-  if (response.status !== "success" || !response.data) {
-    return [];
-  }
-  return (response.data.jobs ?? []).map(normalizeSummary);
+  const data = unwrapEnvelope(response, "승격 후보 조회 실패");
+  if (!Array.isArray(data.jobs)) throw new Error("승격 후보 조회 실패");
+  return data.jobs.map(normalizeSummary);
 }
 
 export async function promoteDryJobToLive(

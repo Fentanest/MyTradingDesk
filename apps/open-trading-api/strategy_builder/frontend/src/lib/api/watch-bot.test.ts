@@ -41,6 +41,17 @@ function success(data: unknown): Response {
   });
 }
 
+test("D34: 승격 후보 실패·불완전 응답은 0건이 아니며 정상 빈 목록으로 재시도된다", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => new Response(JSON.stringify({ status: "error", message: "upstream unavailable" }));
+  await assert.rejects(getPromotableDryJobs("dry-run"));
+  globalThis.fetch = async () => success({});
+  await assert.rejects(getPromotableDryJobs("dry-run"));
+  globalThis.fetch = async () => success({ jobs: [] });
+  assert.deepEqual(await getPromotableDryJobs("dry-run"), []);
+});
+
 test("B3: saved job start/run-now preserve the backend period rejection without extra GET", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
