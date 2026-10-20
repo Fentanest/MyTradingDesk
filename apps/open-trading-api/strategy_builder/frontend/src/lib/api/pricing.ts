@@ -79,8 +79,8 @@ export type PricingCalculationBadgeCode =
 export type PricingSettings = {
   schema_version: number;
   accounts: PricingAccount[];
-  /** available = confirmed list (0 accounts included), partial = some accounts failed. Unconfirmed lists are HTTP 503 accounts_unavailable. */
-  accounts_status?: "available" | "partial" | string;
+  /** available = confirmed list (0 accounts included), partial = some accounts failed, unavailable = list not confirmed (rows still sent). Older gateways answer HTTP 503 accounts_unavailable instead. */
+  accounts_status?: "available" | "partial" | "unavailable" | string;
   selected_account_ref?: string;
   pricing_profile?: { account_type: string; source: string };
   runtime_policy: {

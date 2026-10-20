@@ -87,6 +87,13 @@ export function pricingEditNote(row: PricingSettingsRow, hasAccount: boolean): s
   return "변경 불가";
 }
 
+// The account list state next to the picker; the rate table is shown regardless.
+export function pricingAccountListNote(settings: Pick<PricingSettings, "accounts" | "accounts_status">): string {
+  if (settings.accounts_status === "unavailable") return "계좌 목록 미확인";
+  if (settings.accounts_status === "partial") return "일부 계좌 목록 미확인";
+  return settings.accounts_status === "available" && settings.accounts.length === 0 ? "계좌 0개" : "";
+}
+
 type AccountMessage = { account: string; text: string };
 
 // Load failures show only a status and the HTTP number, never the raw server/browser text.
@@ -172,6 +179,7 @@ export function PricingSettingsPanel() {
   const selectedSettings = settings && (settings.selected_account_ref ?? "") === selectedAccount ? settings : null;
   const rows = useMemo(() => selectedSettings?.rows ?? [], [selectedSettings]);
   const locked = busy || loading;
+  const accountNote = settings ? pricingAccountListNote(settings) : "";
   const adminRef = useRef<HTMLDetailsElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
   // Shortcut from a "요율 유형 미지정" row to the account rate-type control in the admin area.
@@ -275,6 +283,7 @@ export function PricingSettingsPanel() {
                 <option value="">계좌 선택</option>
                 {(settings?.accounts ?? []).map((account) => <option key={account.account_ref} value={account.account_ref}>{labelsRef.current.get(account.account_ref) ?? account.broker_label}</option>)}
               </select></label>
+              {accountNote ? <span className={settings?.accounts_status === "unavailable" ? "ds-negative" : "ds-caption"} data-testid="pricing-account-note">{accountNote}</span> : null}
               <button className="ds-btn ds-btn--utility" disabled={loading} onClick={() => void load(selectedRef.current)}>다시 조회</button>
               <details ref={adminRef}>
                 <summary className="ds-btn ds-btn--utility" style={{ listStyle: "none" }}>관리자 설정 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary>
@@ -293,7 +302,6 @@ export function PricingSettingsPanel() {
           <p className="ds-caption" data-testid="pricing-return-impact">설정을 저장하면 보유종목의 비용 평가에 반영됩니다.</p>
           {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{scopedMessage(notice)}</p> : null}
           {loadError ? <p role="alert" className="ds-negative">{loadError}</p> : null}
-          {settings?.accounts_status === "partial" ? <p className="ds-caption">일부 계좌 목록 미확인</p> : null}
           {error ? <p role="alert" className="ds-negative">{scopedMessage(error)}</p> : null}
           {(selectedSettings?.warnings ?? []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
         </section>

@@ -270,3 +270,16 @@ test("SW-P6-F6 an unconfirmed account list keeps the loaded table and says only 
   assert.ok(state.settings, "default rate table stays");
   assert.equal(api.selectedRef.current, ""); // not turned into an empty account list
 });
+
+test("SW-P6-F7 an unavailable account list still shows the rate table and says 계좌 목록 미확인", async () => {
+  const { pricingAccountListNote } = await import("./PricingSettingsPanel");
+  const { state, requests, api } = panel();
+  void api.load("");
+  requests[0].reply.resolve({ ...settingsFor(""), accounts: [], accounts_status: "unavailable" });
+  await tick();
+  const loaded = state.settings as unknown as Parameters<typeof pricingAccountListNote>[0] & { rows: unknown[] };
+  assert.equal(loaded.rows.length, 1); // table rows kept for display
+  assert.equal(state.loadError, "");
+  assert.equal(pricingAccountListNote(loaded), "계좌 목록 미확인");
+  assert.equal(pricingAccountListNote({ accounts: [], accounts_status: "available" }), "계좌 0개"); // control: a confirmed empty list
+});
