@@ -197,12 +197,12 @@ func TestLSOverseasFailedRefreshKeepsCacheAndThrottlesRetry(t *testing.T) {
 }
 
 type lsOverseasSearchBody struct {
-	Stale           bool                                `json:"stale"`
-	Partial         bool                                `json:"partial"`
-	Warning         string                              `json:"warning"`
-	MasterFetchedAt string                              `json:"master_fetched_at"`
-	Total           int                                 `json:"total"`
-	Items           []struct{ Symbol, Exchange string } `json:"items"`
+	Stale           bool                                          `json:"stale"`
+	Partial         bool                                          `json:"partial"`
+	Warning         string                                        `json:"warning"`
+	MasterFetchedAt string                                        `json:"master_fetched_at"`
+	Total           int                                           `json:"total"`
+	Items           []struct{ Symbol, Exchange, Industry string } `json:"items"`
 }
 
 func lsOverseasSearch(t *testing.T, app *fiber.App, query string) (int, lsOverseasSearchBody) {
@@ -305,13 +305,14 @@ func slowProbeSearchApp(t *testing.T, delay time.Duration) (*fiber.App, *lsOvers
 }
 
 // F2: a name-like query with no exact ticker in the loaded master still probes,
-// but a slow LS must not hold the master's answer.
+// but a slow LS must not hold the master's answer; the answer says it is
+// incomplete (F4) instead of passing for a final one.
 func TestLSOverseasLoadedMasterAnswersWithoutWaitingForSlowProbe(t *testing.T) {
 	app, _, client := slowProbeSearchApp(t, 2*time.Second)
 	started := time.Now()
 	status, body := lsOverseasSearch(t, app, "q=apple&exchange=all")
 	elapsed := time.Since(started)
-	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "AAPL" || elapsed > time.Second {
+	if status != 200 || !body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "AAPL" || elapsed > time.Second {
 		t.Fatalf("status=%d elapsed=%v body=%+v", status, elapsed, body)
 	}
 	if client.calls.Load() != 2 {
@@ -323,8 +324,10 @@ func TestLSOverseasLoadedMasterAnswersWithoutWaitingForSlowProbe(t *testing.T) {
 // kept and merged by the next search, without a second LS call.
 func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
 	app, store, client := slowProbeSearchApp(t, 600*time.Millisecond)
-	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 {
-		t.Fatalf("probe slower than the wait was merged: %+v", body)
+	// F4: the first answer lacks the late probe, so it is partial, not a
+	// final "no such symbol".
+	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 || !body.Partial {
+		t.Fatalf("first answer without the late probe: %+v", body)
 	}
 	store.mu.RLock()
 	probe := store.probes["81VOO"]
@@ -335,7 +338,9 @@ func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
 		t.Fatal("probe did not finish")
 	}
 	status, body := lsOverseasSearch(t, app, "q=VOO&exchange=all")
-	if status != 200 || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || body.Items[0].Exchange != "NYS" || client.calls.Load() != 2 {
+	// The probe row carries no sector LS did not give (F4: no placeholder).
+	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || body.Items[0].Exchange != "NYS" ||
+		body.Items[0].Industry != "" || client.calls.Load() != 2 {
 		t.Fatalf("status=%d body=%+v calls=%d", status, body, client.calls.Load())
 	}
 }

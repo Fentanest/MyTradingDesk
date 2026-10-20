@@ -166,12 +166,14 @@ func TestLSOverseasSearchProbesTickerMissingFromMaster(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	var body struct {
-		Items []struct{ Symbol, Exchange string } `json:"items"`
+		Partial bool                                `json:"partial"`
+		Items   []struct{ Symbol, Exchange string } `json:"items"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Items) == 0 || body.Items[0].Symbol != "SPY" || body.Items[0].Exchange != "AMS" || client.probes.Load() != 2 {
+	// A probe that answers within the wait leaves the answer complete.
+	if body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "SPY" || body.Items[0].Exchange != "AMS" || client.probes.Load() != 2 {
 		t.Fatalf("items=%+v probes=%d", body.Items, client.probes.Load())
 	}
 }
@@ -357,8 +359,11 @@ func TestLSOverseasSymbolSearchFindsAssistCatalogByNameAndAlias(t *testing.T) {
 	}
 }
 
-// LS g3104 per symbol, captured 2026-10-21 through the gateway search probe
-// (.sol-logs/SW-P8/f3-ls-g3104-live.json; WMT from q=WMT&exchange=nasdaq).
+// LS venue per symbol, captured 2026-10-21 through the gateway search probe.
+// 38 symbols are g3104 rows in .sol-logs/SW-P8/f3-ls-g3104-live.json. WMT is
+// not: that capture kept the assist row (81/NYSE, from_g3104 false). Its value
+// comes from the g3190 master (82WMT NAS in US_0 and US_2), the KIS master
+// (NAS), and the g3104 row 82 "나스닥" in .sol-logs/SW-P8/f4-wmt-nasdaq-live.json.
 var lsG3104Live20261021 = map[string][2]string{
 	"AAPL": {"82", "나스닥"}, "AMD": {"82", "나스닥"}, "AMZN": {"82", "나스닥"}, "AVGO": {"82", "나스닥"},
 	"BA": {"81", "뉴욕"}, "COST": {"82", "나스닥"}, "CRM": {"81", "뉴욕"}, "DIA": {"81", "아멕스"},

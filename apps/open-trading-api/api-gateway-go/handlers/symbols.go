@@ -310,6 +310,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		// lsOverseasProbeWait and a later result is merged by the next search;
 		// without one it waits for the probe as before.
 		masterHasTicker := false
+		probePending := false
 		for _, row := range items {
 			if strings.EqualFold(row.Symbol, upperQuery) {
 				masterHasTicker = true
@@ -330,8 +331,16 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			for _, probe := range probes {
 				select {
 				case <-probe.done:
-				case <-timeout:
-					continue
+				default:
+					select {
+					case <-probe.done:
+					case <-timeout:
+						// Not a "no such symbol": the answer is incomplete. The
+						// probe keeps running in store.probes and the next same
+						// search merges its result.
+						probePending = true
+						continue
+					}
 				}
 				if probe.err == nil && probe.row.Symbol != "" {
 					add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
@@ -391,6 +400,8 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		if !hasMaster {
 			response["partial"] = true
 			response["warning"] = loadErr.Error()
+		} else if probePending {
+			response["partial"] = true
 		}
 		return c.JSON(response)
 	}
@@ -496,9 +507,6 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 	}
 	if row.Currency == "" {
 		row.Currency = "USD"
-	}
-	if row.Industry == "" {
-		row.Industry = "LS VERIFIED TICKER"
 	}
 	return row, nil
 }
@@ -889,7 +897,7 @@ func enrichLSOverseasSymbol(row lsOverseasSymbol) lsOverseasSymbol {
 		if row.EnglishName == "" || strings.EqualFold(row.EnglishName, row.Symbol) {
 			row.EnglishName = assist.EnglishName
 		}
-		if row.Industry == "" || row.Industry == "LS VERIFIED TICKER" || row.Industry == "LS FEED" {
+		if row.Industry == "" || row.Industry == "LS FEED" {
 			row.Industry = assist.Industry
 		}
 		if len(row.Aliases) == 0 {
