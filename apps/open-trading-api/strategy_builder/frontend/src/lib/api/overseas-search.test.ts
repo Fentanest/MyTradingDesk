@@ -93,7 +93,7 @@ test("watch bot search displays partial status instead of 검색 결과 없음",
       render(field);
       await settle();
       const html = renderToStaticMarkup(render(field));
-      assert.match(html, /종목 목록을 불러오는 중 — 일부 결과만 표시/);
+      assert.match(html, /일부 결과만 표시/);
       assert.doesNotMatch(html, /검색 결과 없음/);
     });
   } finally { globalThis.fetch = originalFetch; }

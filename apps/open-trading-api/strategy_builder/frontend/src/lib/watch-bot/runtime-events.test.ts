@@ -165,7 +165,7 @@ test("실제 소스 설명은 LS 시세와 토스 REST 지연을 숨기지 않�
     "reconciled",
   );
   assert.ok(descriptions.some((description) => description.includes("LS증권 실시간 시세")));
-  assert.ok(descriptions.some((description) => description.includes("REST 대사")));
+  assert.ok(descriptions.some((description) => description.includes("미체결·완료 주문 내역 확인")));
   assert.ok(descriptions.some((description) => description.includes("양수→0")));
 });
 

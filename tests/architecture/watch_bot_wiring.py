@@ -1048,6 +1048,11 @@ def test_watch_bot_config_inferred_is_anchored_but_has_no_producer():
             "apps/open-trading-api/core-engine-rust/src/watch_bot/ownership.rs",
             "config_inferred_literal",
         ): 1,
+        # 사용자 표시 사전의 읽기용 이름. 실제 생성 금지는 아래에서 유지한다.
+        (
+            "apps/open-trading-api/strategy_builder/frontend/src/components/board/watch-bot/workspace-display.ts",
+            "config_inferred_literal",
+        ): 1,
     })
     assert _repo_executable_matches(CONFIG_INFERRED_PRODUCER_PATTERNS) == []
 
