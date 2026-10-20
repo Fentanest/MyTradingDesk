@@ -3,15 +3,57 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
 )
+
+var brokerReadCodePatterns = map[string]*regexp.Regexp{
+	"kis":    regexp.MustCompile(`^kis api error: [0-9]+ ([A-Z]{4}[0-9]{5})(?: |$)`),
+	"kiwoom": regexp.MustCompile(`^kiwoom api error: return_code=([0-9]{1,6})(?: |$)`),
+	"ls":     regexp.MustCompile(`^ls api error: ([0-9]{5}|[A-Z]{3}[0-9]{5})(?: |$)`),
+	"toss":   regexp.MustCompile(`^toss api error: ([A-Z][A-Z0-9_]{0,63})(?: |$)`),
+}
+
+// Never log the upstream error itself: it may contain credentials, account
+// identifiers or an entire response. Only known code syntax and fixed reasons
+// cross this diagnostic boundary. broker/TR are constants from read call sites.
+func logBrokerReadFailure(broker, tr string, cause error) {
+	code, reason := "unknown", "read_failed"
+	if cause != nil {
+		message := cause.Error()
+		if pattern := brokerReadCodePatterns[broker]; pattern != nil {
+			if match := pattern.FindStringSubmatch(message); len(match) == 2 {
+				code, reason = match[1], "broker_rejected"
+			}
+		}
+		if code == "unknown" {
+			switch {
+			case errors.Is(cause, context.DeadlineExceeded):
+				reason = "timeout"
+			case errors.Is(cause, context.Canceled):
+				reason = "cancelled"
+			case strings.Contains(message, "조회 미완료"), strings.Contains(message, "continuation"), strings.Contains(message, "cursor"):
+				reason = "pagination_incomplete"
+			case strings.Contains(message, "schema"), strings.Contains(message, "decode"), message == "조회 실패":
+				reason = "invalid_response"
+			case strings.Contains(message, "credentials"), strings.Contains(message, "config"):
+				reason = "configuration_unavailable"
+			case strings.Contains(message, "request"), strings.Contains(message, "transport"), strings.Contains(message, "status"):
+				reason = "transport_failed"
+			}
+		}
+	}
+	log.Printf("broker_read_failed broker=%s tr=%s code=%s reason=%s", broker, tr, code, reason)
+}
 
 func successEnvelope(trID string, data any) fiber.Map {
 	return fiber.Map{

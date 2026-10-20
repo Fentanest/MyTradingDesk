@@ -364,7 +364,11 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	_, overseas, overseasErr := deps.LS.Call(ctx, "prod", "/overseas-stock/accno", "COSOQ00201", map[string]any{"COSOQ00201InBlock1": map[string]any{
 		"RecCnt": 1, "BaseDt": at.In(mustPortfolioET()).Format("20060102"), "CrcyCode": "ALL", "AstkBalTpCode": "00",
 	}})
+	if overseasErr != nil && lsReadNoData(overseas, "COSOQ00201") {
+		overseasErr = nil
+	}
 	if overseasErr != nil {
+		logBrokerReadFailure("ls", "COSOQ00201", overseasErr)
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "US holdings unavailable")
 		account.Diagnostics = append(account.Diagnostics, portfolioLSDiagnostic("COSOQ00201", overseas, overseasErr))
@@ -839,6 +843,9 @@ func kisAccountPages(ctx context.Context, deps *Deps, userID, mode, path, trID s
 			if len(pages) == 0 {
 				return nil, "", err
 			}
+			// Later-page errors otherwise become only "page_error"; retain the
+			// bounded broker cause before returning partial coverage.
+			logBrokerReadFailure("kis", trID, err)
 			return pages, "page_error", nil
 		}
 		rows, _ := json.Marshal(doc["output1"])

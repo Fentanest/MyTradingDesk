@@ -33,6 +33,7 @@ func lsAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
 	_, raw, err := lsEvaluationBalance(c, d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0424", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	_, summary := lsNormalizeBalance(raw)
@@ -42,6 +43,7 @@ func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
 func lsHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	_, raw, err := lsEvaluationBalance(c, d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0424", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	holdings, _ := lsNormalizeBalance(raw)
@@ -55,6 +57,7 @@ func lsBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice 
 	}
 	account, password, err := lsAccount(d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "CSPAQ12200", err)
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
 	_, raw, err := d.LS.Call(
@@ -72,6 +75,7 @@ func lsBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice 
 		},
 	)
 	if err != nil {
+		logBrokerReadFailure("ls", "CSPAQ12200", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -98,6 +102,7 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	account, password, err := lsAccount(d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0425", err)
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
 	raw, err := lsDomesticPages(
@@ -116,6 +121,7 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 		},
 	)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0425", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
@@ -141,6 +147,7 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	account, password, err := lsAccount(d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0425", err)
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
 	raw, err := lsDomesticPages(
@@ -159,6 +166,7 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		},
 	)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0425", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -183,6 +191,7 @@ func lsOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	_, raw, err := lsEvaluationBalance(c, d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0424", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -585,6 +594,9 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 	seen, seenRows := map[string]bool{}, map[string]bool{}
 	for page := 0; page < 20; page++ {
 		_, raw, err := client.CallWithContinuation(ctx, profile, "/stock/accno", tr, request, key)
+		if err != nil && lsReadNoData(raw, tr) {
+			err = nil
+		}
 		if err != nil {
 			return merged, err
 		}
@@ -624,4 +636,25 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 		input[cursorField] = cursor
 	}
 	return merged, fmt.Errorf("조회 미완료")
+}
+
+// A documented no-history business response is not a generic success code.
+// Require the exact code/message, an explicitly empty detail list, and the
+// final-page transport signal. Cash/summary fields still need their own checks.
+func lsReadNoData(raw map[string]any, tr string) bool {
+	rowsKey := ""
+	switch tr {
+	case "t0424", "t0425":
+		rowsKey = tr + "OutBlock1"
+	case "COSOQ00201":
+		rowsKey = tr + "OutBlock4"
+	default:
+		return false
+	}
+	rows, ok := raw[rowsKey].([]any)
+	transport := asMap(raw["_ls_transport"])
+	return ok && len(rows) == 0 &&
+		asString(raw["rsp_cd"]) == "02679" &&
+		strings.TrimSpace(asString(raw["rsp_msg"])) == "조회내역이 없습니다." &&
+		asInt(transport["http_status"]) == 200 && asString(transport["tr_cont"]) == "N"
 }

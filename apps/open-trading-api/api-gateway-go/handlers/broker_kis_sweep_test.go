@@ -179,7 +179,7 @@ func TestSWP2KiwoomPagesFailureRetryAndNXT(t *testing.T) {
 func TestSWP2TossUnknownCashIsNotTotal(t *testing.T) {
 	raw := map[string]any{"result": map[string]any{"items": []any{}, "marketValue": map[string]any{"amount": "240"}}}
 	_, partial := tossNormalizeHoldings(raw, nil, fmt.Errorf("private upstream detail"))
-	if partial["total_eval"] != nil || partial["valuation_status"] != "partial" || strings.Contains(asString(partial["cash_reason"]), "private") {
+	if partial["eval_amount"] != 240 || partial["total_eval"] != nil || partial["valuation_status"] != "partial" || strings.Contains(asString(partial["cash_reason"]), "private") {
 		t.Fatalf("unknown cash promoted to total or leaked: %v", partial)
 	}
 	zero := 0

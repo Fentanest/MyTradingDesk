@@ -39,6 +39,7 @@ func kiwoomAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
 	if err != nil {
+		logBrokerReadFailure("kiwoom", "kt00018", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	_, summary := kiwoomNormalizeBalance(raw)
@@ -48,6 +49,7 @@ func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 func kiwoomHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
 	if err != nil {
+		logBrokerReadFailure("kiwoom", "kt00018", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	holdings, _ := kiwoomNormalizeBalance(raw)
@@ -74,6 +76,7 @@ func kiwoomBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPr
 		},
 	)
 	if err != nil {
+		logBrokerReadFailure("kiwoom", "kt00010", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	amount, valid := portfolioRequiredNumber(raw, "ord_alowa", "wthd_alowa")
@@ -88,6 +91,7 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	raw, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
 	if err != nil {
+		logBrokerReadFailure("kiwoom", "ka10075", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
@@ -130,6 +134,7 @@ func kiwoomOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		_, raw, err = d.Kiwoom.Call(c.Context(), profile, "/api/dostk/acnt", apiID, body)
 	}
 	if err != nil {
+		logBrokerReadFailure("kiwoom", apiID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -157,6 +162,7 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
 	if err != nil {
+		logBrokerReadFailure("kiwoom", "kt00018", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -642,6 +648,10 @@ func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr
 			return merged, err
 		}
 		values, ok := raw[rowsKey].([]any)
+		// ka10075 oso is optional (Required N); an absent list on success is empty.
+		if _, exists := raw[rowsKey]; tr == "ka10075" && rowsKey == "oso" && !exists {
+			values, ok = []any{}, true
+		}
 		if !ok {
 			return merged, fmt.Errorf("조회 실패")
 		}
@@ -691,7 +701,7 @@ func kiwoomOrderVenue(row map[string]any) string {
 func kiwoomOriginalVenue(raw map[string]any, orderNo, stockCode string) (string, error) {
 	venue := ""
 	for _, row := range firstArrayObjectsByKeys(raw, "oso") {
-		if mapFirstString(row, "ord_no") != orderNo || normalizeStockCode(mapFirstString(row, "stk_cd")) != normalizeStockCode(stockCode) {
+		if strings.TrimLeft(mapFirstString(row, "ord_no"), "0") != strings.TrimLeft(orderNo, "0") || normalizeStockCode(mapFirstString(row, "stk_cd")) != normalizeStockCode(stockCode) {
 			continue
 		}
 		candidate := kiwoomOrderVenue(row)

@@ -72,9 +72,9 @@ func (kisBroker) CancelOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOr
 func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 	provider := executionProvider(c, d)
 	m := executionTradeMode(c, d)
-	trID := "TTTC8001R"
+	trID := "TTTC0081R"
 	if m != "prod" {
-		trID = "VTTC8001R"
+		trID = "VTTC0081R"
 	}
 	day := kstDate()
 	cacheKey := marketCacheKey("order-pending", user(c), m, provider, normalizeExecutionProfile(profile), day)
@@ -90,15 +90,20 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 	if err := validateConfiguredAccount(m, acct, prod); err != nil {
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
+	query := kisDailyCcldParams(acct, prod, day, day, "02")
+	if m != "prod" {
+		query["EXCG_ID_DVSN_CD"] = "KRX" // Paper trading supports KRX only.
+	}
 	raw, err := kisDomesticRead(d,
 		executionKISContext(c), user(c), m,
 		"/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
 		trID,
 		// 당일 체결 조회 구간(시작=종료=오늘). 국장 벽시계 날짜(kst.go).
-		kisDailyCcldParams(acct, prod, day, day, "02"),
+		query,
 		nil,
 	)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
@@ -110,6 +115,7 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	out, err := normalizedPending(trID, raw)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
@@ -127,9 +133,9 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 func (kisBroker) History(c *fiber.Ctx, d *Deps, profile string) error {
 	provider := executionProvider(c, d)
 	m := executionTradeMode(c, d)
-	trID := "TTTC8001R"
+	trID := "TTTC0081R"
 	if m != "prod" {
-		trID = "VTTC8001R"
+		trID = "VTTC0081R"
 	}
 	startDate := normalizeOrderHistoryDate(c.Query("date_from"), kstDate())
 	endDate := normalizeOrderHistoryDate(c.Query("date_to"), startDate)
@@ -145,14 +151,19 @@ func (kisBroker) History(c *fiber.Ctx, d *Deps, profile string) error {
 	if err := validateConfiguredAccount(m, acct, prod); err != nil {
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
+	query := kisDailyCcldParams(acct, prod, startDate, endDate, "00")
+	if m != "prod" {
+		query["EXCG_ID_DVSN_CD"] = "KRX" // Paper trading supports KRX only.
+	}
 	raw, err := kisDomesticRead(d,
 		executionKISContext(c), user(c), m,
 		"/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
 		trID,
-		kisDailyCcldParams(acct, prod, startDate, endDate, "00"),
+		query,
 		nil,
 	)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -164,6 +175,7 @@ func (kisBroker) History(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	out, err := normalizedOrderHistory(trID, raw)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -204,6 +216,7 @@ func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		nil,
 	)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -215,6 +228,7 @@ func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	holdings, summary, err := balanceParts(raw)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
@@ -277,10 +291,12 @@ func (kisBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
 		nil,
 	)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	_, summary, err := balanceParts(raw)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	return c.JSON(successEnvelope(trID, summary))
@@ -308,10 +324,12 @@ func (kisBroker) Holdings(c *fiber.Ctx, d *Deps, profile string) error {
 		nil,
 	)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	holdings, _, err := balanceParts(raw)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	return c.JSON(successEnvelope(trID, holdings))
@@ -353,21 +371,23 @@ func (kisBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPri
 		nil,
 	)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = describeKISError(err, raw)
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	out, err := normalizedBuyable(trID, raw, code, requestPrice)
 	if err != nil {
+		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
@@ -417,6 +437,7 @@ func kisDailyCcldParams(acct, prod, startDate, endDate, ccldDvsn string) map[str
 		"INQR_DVSN":       "00",
 		"PDNO":            "",
 		"CCLD_DVSN":       ccldDvsn,
+		"EXCG_ID_DVSN_CD": "ALL",
 		"ORD_GNO_BRNO":    "",
 		"ODNO":            "",
 		"INQR_DVSN_3":     "00",
