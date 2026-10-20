@@ -6,7 +6,7 @@ package pricing
 // zone; ProjectionAsOf is freshness metadata only. N14-I display estimates may
 // carry a civil PriceDateBasis instead of inventing a quote timestamp; strict
 // callers still require ProjectionAsOf.
-// COST-FIX rejects KR ETF/ETN component totals until tax type is verified.
+// SW-P22 retains KIS/Kiwoom fund commissions while tax and totals remain unknown.
 // Commission or raw classification strings cannot establish that evidence;
 // A broker total cannot establish a missing domestic-equity classification.
 // N13 U3 admits one eligible UN commission venue symmetrically; it does not
@@ -140,7 +140,8 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	notional := new(big.Rat).Mul(price, quantity)
 	// Holding/catalog inputs have no domestic-equity tax classification. See
 	// portfolio/model.go Holding and handlers/portfolio_source.go catalog mapping.
-	if RequiresFundTaxType(input.Market, input.InstrumentType) {
+	fundTaxUnknown := RequiresFundTaxType(input.Market, input.InstrumentType)
+	if fundTaxUnknown && input.Broker != "kis" && input.Broker != "kiwoom" {
 		reason := "fund_tax_type_unavailable"
 		commission, _, _ := contract.resolveCommission(input, notional, quantity)
 		_, observedRate := contract.resolveObservedCommission(input, notional, quantity)
@@ -152,7 +153,7 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		return ResolveResult{Status: "unavailable", Reason: reason, Components: []ComponentResult{}}, nil
 	}
 
-	if observed, ok := contract.applicableObserved(input, price, quantity); ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
+	if observed, ok := contract.applicableObserved(input, price, quantity); !fundTaxUnknown && ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
 		amount, _ := parseNonNegativeDecimal(*observed.OpaqueAmount)
 		source := "broker"
 		formatted := formatCurrency(amount, input.Currency)
@@ -203,6 +204,20 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		}
 	} else {
 		total.Add(total, commission.amount)
+	}
+
+	if fundTaxUnknown {
+		// A transaction-tax exemption cannot establish fund income-tax treatment.
+		// Keep the commission, but never publish it as a complete cost or return.
+		components = append(components, ComponentResult{ComponentID: "kr_fund_tax", Currency: input.Currency, Status: "unavailable"})
+		status, fundReason := "partial", "fund_tax_type_unavailable"
+		if commission.amount == nil {
+			status, fundReason = "unavailable", "fund_tax_type_and_commission_unavailable"
+			if RequiresKISAccountType(input) {
+				fundReason = "kis_account_type_required"
+			}
+		}
+		return applyCommissionEvidence(ResolveResult{Status: status, Reason: fundReason, Components: components}, commission), nil
 	}
 
 	marketRows := contract.matchMarketRows(input, true)

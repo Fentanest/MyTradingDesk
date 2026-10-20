@@ -40,27 +40,30 @@ type pricingAccountDTO struct {
 }
 
 type pricingSettingsRowDTO struct {
-	RowID            string                     `json:"row_id"`
-	OwnerArray       string                     `json:"owner_array"`
-	ComponentID      string                     `json:"component_id"`
-	Broker           string                     `json:"broker,omitempty"`
-	Market           string                     `json:"market,omitempty"`
-	ListingBoard     string                     `json:"listing_board,omitempty"`
-	ExecutionVenue   string                     `json:"execution_venue,omitempty"`
-	InstrumentType   string                     `json:"instrument_type,omitempty"`
-	AccountType      string                     `json:"account_type,omitempty"`
-	Side             string                     `json:"side,omitempty"`
-	CurrencyPair     string                     `json:"currency_pair,omitempty"`
-	Default          pricingmodel.ChargeFields  `json:"default"`
-	Current          *pricingmodel.ChargeFields `json:"current"`
-	Editable         bool                       `json:"editable"`
-	EvidenceBadge    string                     `json:"evidence_badge"`
-	CalculationBadge string                     `json:"calculation_badge"`
+	RowID                string                     `json:"row_id"`
+	OwnerArray           string                     `json:"owner_array"`
+	ComponentID          string                     `json:"component_id"`
+	Broker               string                     `json:"broker,omitempty"`
+	Market               string                     `json:"market,omitempty"`
+	ListingBoard         string                     `json:"listing_board,omitempty"`
+	ExecutionVenue       string                     `json:"execution_venue,omitempty"`
+	InstrumentType       string                     `json:"instrument_type,omitempty"`
+	AccountType          string                     `json:"account_type,omitempty"`
+	Side                 string                     `json:"side,omitempty"`
+	CurrencyPair         string                     `json:"currency_pair,omitempty"`
+	Default              pricingmodel.ChargeFields  `json:"default"`
+	Current              *pricingmodel.ChargeFields `json:"current"`
+	Editable             bool                       `json:"editable"`
+	EvidenceBadge        string                     `json:"evidence_badge"`
+	CalculationBadge     string                     `json:"calculation_badge"`
+	EvidenceBadgeCode    string                     `json:"evidence_badge_code"`
+	CalculationBadgeCode string                     `json:"calculation_badge_code"`
 }
 
 type pricingSettingsDTO struct {
 	SchemaVersion   int                          `json:"schema_version"`
 	Accounts        []pricingAccountDTO          `json:"accounts"`
+	AccountsStatus  string                       `json:"accounts_status"`
 	Selected        string                       `json:"selected_account_ref,omitempty"`
 	PricingProfile  *pricingmodel.PricingProfile `json:"pricing_profile,omitempty"`
 	RuntimePolicy   pricingmodel.RuntimePolicy   `json:"runtime_policy"`
@@ -198,6 +201,16 @@ func getPricingSettings(c *fiber.Ctx, deps *Deps) error {
 	}
 	defer release()
 	cache, found := bundle.Refresh.Latest()
+	if !found || (len(cache.Overview.Accounts) == 0 && len(cache.Overview.Errors) > 0) {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(httpErrorEnvelope{
+			Code: "accounts_unavailable", Message: "계좌 목록 미확인",
+			Details: fiber.Map{"accounts_status": "unavailable"},
+		})
+	}
+	accountsStatus := "available"
+	if len(cache.Overview.Errors) > 0 {
+		accountsStatus = "partial"
+	}
 	accounts := []pricingAccountDTO{}
 	if found {
 		accounts = pricingAccounts(cache.Overview)
@@ -240,7 +253,7 @@ func getPricingSettings(c *fiber.Ctx, deps *Deps) error {
 		}
 	}
 	result := pricingSettingsDTO{
-		SchemaVersion: pricingmodel.SchemaVersion, Accounts: accounts, Selected: selected,
+		SchemaVersion: pricingmodel.SchemaVersion, Accounts: accounts, AccountsStatus: accountsStatus, Selected: selected,
 		PricingProfile: profile, RuntimePolicy: bundle.PricingContract.RuntimePolicy,
 		PricingRevision: revision, WritesLocked: bundle.PricingSettings.WritesLocked(),
 		Warnings: warnings, Rows: pricingSettingsRows(bundle.PricingContract, contract, selectedPortfolioAccount, profile),
@@ -282,6 +295,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 	}
 	for _, row := range defaults.MarketCharges {
 		current := row.ChargeFields
+		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, marketChargeNotApplicable(defaults, row.ComponentID), false, false)
 		var currentValue *pricingmodel.ChargeFields
 		if current.ResolverEligible && current.Resolution != "unverified" && !pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) && !marketChargeNotApplicable(defaults, row.ComponentID) {
 			currentValue = &current
@@ -290,7 +304,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			RowID: row.RowID, OwnerArray: "market_charges", ComponentID: row.ComponentID, Market: row.Market,
 			ListingBoard: row.ListingBoard, InstrumentType: row.InstrumentType, Side: row.Side,
 			Default: row.ChargeFields, Current: currentValue, Editable: false,
-			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current, row.Market, row.InstrumentType, marketChargeNotApplicable(defaults, row.ComponentID), false),
+			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), EvidenceBadgeCode: row.EvidenceKind, CalculationBadge: badge, CalculationBadgeCode: code,
 		})
 	}
 	for _, row := range defaults.BrokerPricing {
@@ -300,7 +314,10 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			current = observedSettingsCharge(current, row.Market, selectedAccount.BrokerCommissionRates)
 		}
 		var currentValue *pricingmodel.ChargeFields
-		if current.ResolverEligible && current.Resolution != "unverified" && !pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) && !pricingmodel.RequiresKISAccountType(pricingmodel.ResolveInput{Broker: row.Broker, Market: row.Market, AccountType: accountType}) {
+		fundCommission := row.Broker == "kis" || row.Broker == "kiwoom"
+		accountRequired := pricingmodel.RequiresKISAccountType(pricingmodel.ResolveInput{Broker: row.Broker, Market: row.Market, AccountType: accountType})
+		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, false, accountRequired, fundCommission)
+		if current.ResolverEligible && current.Resolution != "unverified" && (!pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) || fundCommission) && !accountRequired {
 			currentValue = &current
 		}
 		rows = append(rows, pricingSettingsRowDTO{
@@ -308,12 +325,13 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			Market: row.Market, ExecutionVenue: row.ExecutionVenue, InstrumentType: row.InstrumentType,
 			AccountType: row.AccountType, Side: row.Side, Default: row.ChargeFields, Current: currentValue,
 			Editable:      selectedBroker != "" && row.Broker == selectedBroker,
-			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current, row.Market, row.InstrumentType, false, pricingmodel.RequiresKISAccountType(pricingmodel.ResolveInput{Broker: row.Broker, Market: row.Market, AccountType: accountType})),
+			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), EvidenceBadgeCode: row.EvidenceKind, CalculationBadge: badge, CalculationBadgeCode: code,
 		})
 	}
 	for _, row := range defaults.FXPricing {
 		currentRow := resolvedFX[row.RowID]
 		current := currentRow.ChargeFields
+		badge, code := pricingCalculationBadge(current, "", "", false, false, false)
 		var currentValue *pricingmodel.ChargeFields
 		if current.ResolverEligible && current.Resolution != "unverified" {
 			currentValue = &current
@@ -322,7 +340,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			RowID: row.RowID, OwnerArray: "fx_pricing", ComponentID: row.ComponentID, Broker: row.Broker,
 			CurrencyPair: row.CurrencyPair, Default: row.ChargeFields, Current: currentValue,
 			Editable:      selectedBroker != "" && row.Broker == selectedBroker,
-			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), CalculationBadge: pricingCalculationBadge(current, "", "", false, false),
+			EvidenceBadge: pricingEvidenceBadge(row.EvidenceKind), EvidenceBadgeCode: row.EvidenceKind, CalculationBadge: badge, CalculationBadgeCode: code,
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].RowID < rows[j].RowID })
@@ -356,23 +374,26 @@ func marketChargeNotApplicable(contract *pricingmodel.Contract, componentID stri
 	return true
 }
 
-func pricingCalculationBadge(fields pricingmodel.ChargeFields, market, instrument string, notApplicable, accountTypeRequired bool) string {
+func pricingCalculationBadge(fields pricingmodel.ChargeFields, market, instrument string, notApplicable, accountTypeRequired, fundCommission bool) (string, string) {
+	if accountTypeRequired {
+		return "계좌 요율 유형 미지정 — 계산에서 제외", "kis_account_type_required"
+	}
 	if pricingmodel.RequiresFundTaxType(market, instrument) {
-		return "과세 유형 확인 전 계산 보류"
+		if fundCommission && fields.ResolverEligible && fields.Resolution != "unverified" {
+			return "수수료 계산 · 과세 유형 미확인", "commission_only_tax_unavailable"
+		}
+		return "과세 유형 확인 전 계산 보류", "fund_tax_type_unavailable"
 	}
 	if notApplicable {
-		return "시장 일정 · 지원 증권사 고객 비용 미적용"
-	}
-	if accountTypeRequired {
-		return "계좌 유형 확인 전 계산 보류"
+		return "시장 일정 · 지원 증권사 고객 비용 미적용", "not_applicable"
 	}
 	if fields.Resolution == "observed" && fields.ResolverEligible {
-		return "계좌 실측 · 계산 사용"
+		return "계좌 실측 · 계산 사용", "observed"
 	}
 	if fields.Resolution == "unverified" || !fields.ResolverEligible {
-		return "미검증 · 계산 미사용"
+		return "미검증 · 계산 미사용", "unverified"
 	}
-	return "계산 사용"
+	return "계산 사용", "applied"
 }
 
 func observedSettingsCharge(fields pricingmodel.ChargeFields, market string, rates []portfoliomodel.BrokerCommissionRate) pricingmodel.ChargeFields {
@@ -649,6 +670,9 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 			row.AssumptionKind = resolved.AssumptionKind
 			row.MissingVenueReason = resolved.MissingVenueReason
 			_, _, row.exactCost, _ = resolved.ExactAmounts()
+			if resolved.Status == "partial" {
+				row.LiquidationCost = portfoliomodel.AmountMetric(nil, "partial", "liquidation_cost", price.QuotedAt)
+			}
 			if row.exactCost != nil {
 				row.LiquidationCost = portfoliomodel.AmountMetric(row.exactCost, "available", "liquidation_cost", price.QuotedAt)
 			}
