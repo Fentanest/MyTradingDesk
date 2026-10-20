@@ -169,6 +169,12 @@ func (w *LastKnownWriter) Close() {
 }
 
 func (w *LastKnownWriter) Status() map[string]any {
+	return w.statusWithInput(time.Now(), time.Time{})
+}
+
+// A live loop is insufficient: recent in-session trades must reach Observe.
+// lastTrade is zero when the existing session authority says no market is open.
+func (w *LastKnownWriter) statusWithInput(now, lastTrade time.Time) map[string]any {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	status := "ok"
@@ -177,8 +183,11 @@ func (w *LastKnownWriter) Status() map[string]any {
 	case <-w.stop:
 		errorClass = "writer_stopped"
 	default:
-		if time.Since(w.lastRun) > 5*lastKnownFlushEvery {
+		if now.Sub(w.lastRun) > 5*lastKnownFlushEvery {
 			errorClass = "writer_stalled"
+		} else if errorClass == "" && lastTrade.After(w.lastObserve) &&
+			now.Sub(lastTrade) <= 5*lastKnownFlushEvery && now.Sub(w.lastObserve) > 5*lastKnownFlushEvery {
+			errorClass = "writer_input_stalled"
 		}
 	}
 	if errorClass != "" {

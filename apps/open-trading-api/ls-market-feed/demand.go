@@ -77,9 +77,10 @@ type demandInputs struct {
 	watchOverseas []string // EXCH:SYMBOL
 	botDomestic   []string
 	botOverseas   []string
-	botLive       map[string]bool   // subscription identity -> live
-	operator      []string          // EXCH:SYMBOL from LS_FEED_OVERSEAS_SYMBOLS
-	pins          map[string]string // user moves: identity -> ls:<n> (F1 A1)
+	botLive       map[string]bool      // subscription identity -> live
+	operator      []string             // EXCH:SYMBOL from LS_FEED_OVERSEAS_SYMBOLS
+	pins          map[string]string    // user moves: identity -> ls:<n> (F1 A1)
+	desk          map[string]time.Time // lowest-priority, expiring desk demand
 }
 
 func (in demandInputs) signature() string {
@@ -104,6 +105,12 @@ func (in demandInputs) signature() string {
 	}
 	sort.Strings(pinned)
 	parts = append(parts, "pins="+strings.Join(pinned, ","))
+	desk := make([]string, 0, len(in.desk))
+	for id := range in.desk {
+		desk = append(desk, id)
+	}
+	sort.Strings(desk)
+	parts = append(parts, "desk="+strings.Join(desk, ","))
 	return strings.Join(parts, "|")
 }
 
@@ -388,11 +395,21 @@ func planSessions(lookup demandLookup, in demandInputs, kinds []string, mode str
 		return out
 	}
 	yes, no := true, false
+	var deskCandidates []demandCandidate
+	for _, id := range sortedDeskIDs(in.desk) {
+		if strings.HasPrefix(id, "kr:") {
+			deskCandidates = append(deskCandidates, domestic([]string{strings.TrimPrefix(id, "kr:")}, nil)...)
+		} else if symbol, ok := lookup.manifest[strings.TrimPrefix(id, "us:")]; ok {
+			// The desk export carries no exchange. Only the master can resolve it.
+			deskCandidates = append(deskCandidates, demandCandidate{symbol: symbol, key: id})
+		}
+	}
 	tiers := [][]demandCandidate{
 		append(domestic(in.botDomestic, &yes), overseas(in.botOverseas, &yes)...),
 		append(domestic(in.watchDomestic, nil), overseas(in.watchOverseas, nil)...),
 		append(domestic(in.botDomestic, &no), overseas(in.botOverseas, &no)...),
 		overseas(in.operator, nil),
+		deskCandidates,
 	}
 	fits := func(index int, candidate demandCandidate) (int, bool) {
 		cost := plan.Sessions[index].Spec.cost(candidate.symbol, in.botLive[candidate.key], kinds, mode)

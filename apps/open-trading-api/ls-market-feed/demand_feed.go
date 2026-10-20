@@ -66,6 +66,7 @@ func (f *Feed) loadDemandInputs() demandInputs {
 		botLive:       live,
 		operator:      f.cfg.OverseasSymbols,
 		pins:          LoadAssignments(f.cfg.AssignmentPath),
+		desk:          LoadDeskOrderbookDemand(f.cfg.DeskDemandPath, time.Now()),
 	}
 }
 
@@ -186,16 +187,12 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 	registrations := map[*Shard]int{}
 	current := map[string]*Shard{}
 	for _, shard := range shards {
-		registrations[shard] = shard.planningRegistrationCount()
+		// Every desk book, including a KIS trade's LS overflow book, already
+		// has capacity reserved outside subscriptionBudget.
+		registrations[shard] = len(shard.registrationSet(false))
 		for _, symbol := range shard.symbolSnapshot() {
 			current[symbolSubscriptionIdentity(symbol)] = shard
 			quote := shard.quotes.isLive(symbolIdentityKey(symbol))
-			// Match registrationSet's includeReserved choice: when it counts
-			// desk books, subtract them too. Their capacity is already reserved
-			// outside subscriptionBudget, so only non-symbol rows remain here.
-			if !shard.auction.enabled || shard.isKIS() {
-				quote = shard.quotes.wants(symbolIdentityKey(symbol))
-			}
 			registrations[shard] -= shard.costFor(symbol, quote)
 		}
 	}
@@ -304,15 +301,48 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 }
 
 // applyDeskOrderbookDemand gives each session's reserved orderbook slots (LS 5,
-// KIS 1) to the most recently opened desk symbols it carries without a live-bot
-// orderbook (D3, LS 호가 방식 B). A desk that moves on releases its orderbook.
+// KIS 1) to desks without a live-bot book. KIS trades keep their assignment;
+// excess domestic desk books use LS's existing reserved slots.
 func (f *Feed) applyDeskOrderbookDemand(demand map[string]time.Time) {
-	for _, shard := range f.getShards() {
-		if shard == nil || shard.isInvestor() {
-			continue
+	shards := f.symbolShards()
+	remaining := make(map[string]time.Time, len(demand))
+	for id, until := range demand {
+		remaining[id] = until
+	}
+	var kisSymbols []Symbol
+	for _, shard := range shards {
+		for _, symbol := range shard.symbolSnapshot() {
+			id := symbolIdentityKey(symbol)
+			if shard.quotes.isLive(id) {
+				delete(remaining, id)
+			}
+			if shard.isKIS() {
+				kisSymbols = append(kisSymbols, symbol)
+			}
 		}
-		if shard.quotes.setDesk(shard.pickDeskOrderbooks(demand)) {
-			shard.wakeRegistrations()
+	}
+	for _, kis := range []bool{true, false} {
+		for _, shard := range shards {
+			if shard.isKIS() != kis {
+				continue
+			}
+			var candidates []Symbol
+			if !kis {
+				candidates = kisSymbols
+			}
+			ids := shard.pickDeskOrderbooks(remaining, candidates...)
+			var overflow []Symbol
+			for _, id := range ids {
+				delete(remaining, id)
+				for _, symbol := range candidates {
+					if symbolIdentityKey(symbol) == id {
+						overflow = append(overflow, symbol)
+					}
+				}
+			}
+			if shard.quotes.setDesk(ids, overflow...) {
+				shard.wakeRegistrations()
+			}
 		}
 	}
 }
@@ -394,7 +424,6 @@ func (f *Feed) watchlistTicker(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		f.applyDeskOrderbookDemand(LoadDeskOrderbookDemand(f.cfg.DeskDemandPath, time.Now()))
 		if f.cfg.AuctionIndication {
 			demand := loadAuctionDemand(filepath.Join(filepath.Dir(f.cfg.DeskDemandPath), "desk-auction-demand.json"), time.Now())
 			for _, shard := range f.getShards() {
@@ -411,9 +440,11 @@ func (f *Feed) watchlistTicker(ctx context.Context) {
 		next := in.signature()
 		current, _ := f.demand.signature.Load().(string)
 		if next == current {
+			f.applyDeskOrderbookDemand(in.desk)
 			continue
 		}
 		added, pending, removals := f.applyDemandChange(in)
+		f.applyDeskOrderbookDemand(in.desk)
 		f.demand.signature.Store(next)
 		log.Printf("demand changed; %d symbol(s) registered incrementally, %d over the session budgets, %d no longer demanded, %d pinned elsewhere (removals and moves apply at next reconnect; socket reconnects=0)",
 			added, pending, removals, f.demand.pendingMoves.Load())

@@ -124,7 +124,8 @@ const accountACKTimeout = 5 * time.Second
 // unverified whether LS rejects or closes the socket for them. If the system
 // socket closes within futuresBreakerWindow after such a TR was sent and
 // before it was confirmed, the TR is excluded for the rest of the process
-// (lsAccountBreaker). Stock TRs (SC*, AS*) are never excluded.
+// (lsAccountBreaker). MK2 uses the same close window, plus explicit rejection.
+// Stock TRs (SC*, AS*) are never excluded.
 var lsFuturesAccountTRs = map[string]bool{"O01": true, "C01": true, "H01": true, "TC1": true, "TC2": true, "TC3": true}
 
 const futuresBreakerWindow = 10 * time.Second
@@ -166,7 +167,7 @@ func (b *accountTRBreaker) excludedAt(trCd string) (int64, bool) {
 
 // exclude reports whether trCd was newly excluded. Stock TRs are refused.
 func (b *accountTRBreaker) exclude(trCd string, at time.Time) bool {
-	if !lsFuturesAccountTRs[trCd] {
+	if !lsFuturesAccountTRs[trCd] && trCd != usIndexTR {
 		return false
 	}
 	b.mu.Lock()
@@ -824,7 +825,11 @@ func (s *Shard) noticeSocketClosed(ctx context.Context, at time.Time) {
 	for _, trCd := range suspects {
 		if lsAccountBreaker.exclude(trCd, at) {
 			tripped = true
-			log.Printf("TERMINAL WARNING: LS futures account TR %s excluded for this process: system socket closed within %s of its registration before confirmation (rejected:socket_closed)", trCd, futuresBreakerWindow)
+			kind := "futures account"
+			if trCd == usIndexTR {
+				kind = "index"
+			}
+			log.Printf("TERMINAL WARNING: LS %s TR %s excluded for this process: system socket closed within %s of its registration before confirmation (rejected:socket_closed)", kind, trCd, futuresBreakerWindow)
 		}
 	}
 	if tripped {
