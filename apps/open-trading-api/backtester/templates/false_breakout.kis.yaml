@@ -2,7 +2,7 @@ version: "1.0"
 
 metadata:
   name: "추세 돌파 후 이탈"
-  description: "N일 고점을 돌파한 후 다시 하락하면 매도하는 반전 전략"
+  description: "20일 최고가를 상향 돌파하면 매수, 다시 그 아래로 내려오면 매도 (손절 3%)"
   author: "기본 제공"
   tags:
     - "추세"
@@ -21,18 +21,6 @@ strategy:
       max: 60
       type: int
       description: "전고점 계산 기간"
-    exit_days:
-      default: 3
-      min: 1
-      max: 10
-      type: int
-      description: "이탈 확인 일수"
-    stop_loss_pct:
-      default: 3.0
-      min: 1
-      max: 10
-      type: float
-      description: "손절 %"
 
   indicators:
     - id: max

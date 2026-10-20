@@ -2,7 +2,7 @@ version: "1.0"
 
 metadata:
   name: "52주 신고가 돌파"
-  description: "종가가 52주(252거래일) 최고가를 돌파하면 매수, 손절/익절로 관리"
+  description: "종가가 52주(252거래일) 최고가를 돌파하면 매수, 손절 5%·익절 15%로 관리"
   author: "기본 제공"
   tags:
     - "추세"
@@ -21,18 +21,6 @@ strategy:
       max: 504
       type: int
       description: "최고가 계산 기간 (252=52주)"
-    stop_loss_pct:
-      default: 5.0
-      min: 2
-      max: 15
-      type: float
-      description: "손절 %"
-    take_profit_pct:
-      default: 15.0
-      min: 5
-      max: 30
-      type: float
-      description: "익절 %"
 
   indicators:
     - id: max

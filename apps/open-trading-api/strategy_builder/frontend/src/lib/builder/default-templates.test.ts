@@ -43,20 +43,26 @@ test("a trading action left unconnected while trading conditions exist is still 
   assert.ok(result.recommendations.some((row) => row.id === "connect-control-path"));
 });
 
-// BD-04: 설명의 비율·일수 매개변수가 조건에 쓰이지 않아(close<ma, 1일 변화) 설명과 다르게 동작했다.
-test("ratio and day-count parameters of default templates drive the actual conditions", () => {
-  const RISK_ONLY = new Set(["stop_loss_pct", "take_profit_pct"]);
-  for (const id of ["ma_divergence", "short_term_reversal", "consecutive_moves"]) {
-    const doc = load(templates.find((row) => row.name === `${id}.kis.yaml`)!.text) as TemplateDoc;
-    const body = JSON.stringify({ indicators: doc.strategy.indicators, entry: doc.strategy.entry, exit: doc.strategy.exit });
-    for (const param of Object.keys(doc.strategy.params)) {
-      if (RISK_ONLY.has(param)) continue;
-      assert.ok(body.includes(`"$${param}"`), `${id}.${param} declared but unused`);
+// BD-04·F4: 설명의 매개변수가 조건에 쓰이지 않아 설명과 다르게 동작했다(ma_divergence 등). 선언한 매개변수는
+// 모두 지표·조건에서 쓰여야 한다 — risk 위치는 계약상 참조가 해석되지 않으므로 손절·익절 매개변수도 두지 않는다.
+test("every declared template parameter drives the strategy", () => {
+  for (const { name, text } of templates) {
+    const doc = load(text) as TemplateDoc;
+    const { params, ...rest } = doc.strategy;
+    const body = JSON.stringify(rest);
+    for (const param of Object.keys(params ?? {})) {
+      assert.ok(body.includes(`"$${param}"`), `${name}: ${param} declared but unused`);
     }
   }
   const ma = (load(templates.find((row) => row.name === "ma_divergence.kis.yaml")!.text) as TemplateDoc).strategy;
   assert.equal(ma.indicators[0].id, "disparity");
   assert.deepEqual(ma.entry.conditions[0], { indicator: "gap", operator: "less_equal", value: "$buy_level" });
+  // F4: 변동성 축소(정규화 ATR ≤ 기준) AND 돌파 — 설명의 두 조건이 모두 진입 조건에 있다.
+  const vb = (load(templates.find((row) => row.name === "volatility_breakout.kis.yaml")!.text) as TemplateDoc).strategy;
+  assert.deepEqual(vb.entry.conditions, [
+    { indicator: "natr", operator: "less_equal", value: "$max_natr" },
+    { indicator: "daily_return", operator: "greater_than", value: "$breakout_pct" },
+  ]);
 });
 
 // BD-01~03·D59: 이름·설명·분류·태그에 영문 코드·개발 메모가 없다.

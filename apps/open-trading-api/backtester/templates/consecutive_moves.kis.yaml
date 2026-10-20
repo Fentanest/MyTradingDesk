@@ -2,7 +2,7 @@ version: "1.0"
 
 metadata:
   name: "연속 상승/하락"
-  description: "5일 연속 상승하면 매수, 5일 연속 하락하면 매도하는 모멘텀 전략"
+  description: "5일 연속 상승하면 매수, 5일 연속 하락하면 매도하는 모멘텀 전략 (손절 5%)"
   author: "기본 제공"
   tags:
     - "모멘텀"
@@ -25,12 +25,6 @@ strategy:
       max: 10
       type: int
       description: "연속 하락일"
-    stop_loss_pct:
-      default: 5.0
-      min: 1
-      max: 15
-      type: float
-      description: "손절 %"
 
   # 연속 상승·하락 일수 지표로 N일 기준을 실제 조건에 쓴다(전일 대비 1일 변화가 아니다).
   indicators:

@@ -2,7 +2,7 @@ version: "1.0"
 
 metadata:
   name: "모멘텀"
-  description: "N일 수익률이 임계치를 초과하면 매수, 반대 방향으로 임계치를 초과하면 매도"
+  description: "60일 수익률이 기준(기본 0%)을 넘으면 매수, 0 아래로 내려가면 매도 (손절 10%)"
   author: "기본 제공"
   tags:
     - "모멘텀"
@@ -27,12 +27,6 @@ strategy:
       max: 10
       type: float
       description: "진입 임계치 %"
-    stop_loss_pct:
-      default: 10.0
-      min: 2
-      max: 20
-      type: float
-      description: "손절 %"
 
   indicators:
     - id: roc

@@ -2,7 +2,7 @@ version: "1.0"
 
 metadata:
   name: "단기 반전"
-  description: "주가가 5일 이동평균보다 3% 이상 낮아지면(이격도 97 이하) 매수, 이동평균 위로 올라서면(이격도 100 초과) 매도"
+  description: "주가가 5일 이동평균보다 3% 이상 낮아지면(이격도 97 이하) 매수, 이동평균 위로 올라서면(이격도 100 초과) 매도 (손절 5%)"
   author: "기본 제공"
   tags:
     - "평균회귀"
@@ -27,12 +27,6 @@ strategy:
       max: 99
       type: float
       description: "매수 이격도 (이하)"
-    stop_loss_pct:
-      default: 5.0
-      min: 2
-      max: 15
-      type: float
-      description: "손절 %"
 
   # 이격도 = 현재가 / 이동평균 × 100. 하락 폭 기준을 실제 진입 조건에 쓴다.
   indicators:
