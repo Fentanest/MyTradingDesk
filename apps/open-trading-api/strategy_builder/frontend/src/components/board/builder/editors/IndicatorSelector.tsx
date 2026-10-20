@@ -20,13 +20,12 @@ import {
   getIndicatorById,
   ALL_INDICATORS,
   BENCHMARK_TARGET_OPTIONS,
-  DAILY_MOVING_AVERAGE_MAX_PERIOD,
   DAILY_MOVING_AVERAGE_LIMIT_REASON,
 } from "@/lib/builder/constants";
 import { movingAveragePeriodMax } from "@/lib/builder/movingAverageValidation";
 import { analyzePrimitiveStructure } from "@/lib/builder/primitiveRecommendations";
 import { paramLabelKo } from "@/lib/builder/paramLabels";
-import { resolveParamForDisplay } from "../builder-workspace-model";
+import { paramInputNumber, resolveParamForDisplay } from "../builder-workspace-model";
 
 interface IndicatorSelectorProps {
   signalTimeframe?: string;
@@ -158,7 +157,8 @@ export function IndicatorSelector({
       const indicator = selectedIndicators.find((item) => item.id === indicatorId);
       if (indicator && paramName === "period" &&
           getIndicatorById(indicator.indicatorId)?.category === "moving_average" &&
-          Number(value) > (movingAveragePeriodMax(indicator, { entry, trading, exit, algorithm: { graph } }, signalTimeframe) ?? 500)) return;
+          // 상한을 모르면(일봉: 실행 시 확보 봉 수로 판정) 여기서 막지 않는다 — 임의 값(500)을 확보량처럼 쓰지 않는다.
+          Number(value) > (movingAveragePeriodMax(indicator, { entry, trading, exit, algorithm: { graph } }, signalTimeframe) ?? Number.POSITIVE_INFINITY)) return;
       onUpdateIndicator(indicatorId, {
         params: {
           ...selectedIndicators.find((i) => i.id === indicatorId)?.params,
@@ -330,7 +330,10 @@ export function IndicatorSelector({
 
               const isExpanded = expandedIndicator === ind.id;
               const periodMax = movingAveragePeriodMax(ind, { entry, trading, exit, algorithm: { graph } }, signalTimeframe);
-              const dailyLimited = def.category === "moving_average" && periodMax === DAILY_MOVING_AVERAGE_MAX_PERIOD;
+              // 일봉 이동평균 판별은 고정 상수(240) 없이 — 상한이 지표 목록의 기본 상한과 다르거나(확보 봉 수 N) 모를 때(undefined).
+              // P17 계약(movingAveragePeriodMax: 확보 봉 수 N 또는 미상 undefined)과 그 이전 계약 모두에서 같은 판별이 된다.
+              const catalogPeriodMax = def.params.find((param) => param.name === "period")?.max;
+              const dailyLimited = def.category === "moving_average" && periodMax !== catalogPeriodMax;
 
               return (
                 <div
@@ -490,7 +493,7 @@ export function IndicatorSelector({
                                   ) : (
                                     <input
                                       type="text"
-                                      value={String(ind.params[param.name] ?? param.default)}
+                                      value={String(resolveParamForDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams))}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
@@ -501,24 +504,21 @@ export function IndicatorSelector({
                                   // Number 타입
                                   <input
                                     type="number"
-                                    value={
-                                      !isNaN(ind.params[param.name] as number) && ind.params[param.name] !== undefined
-                                        ? (ind.params[param.name] as number)
-                                        : (param.default as number)
-                                    }
+                                    // F6: `$atr_period` 같은 참조는 지표 기본값(14)이 아니라 그 전략 매개변수 기본값(10)으로 보인다.
+                                    value={paramInputNumber(ind.params[param.name], param.default as number, runtimeParams) ?? ""}
                                     onChange={(e) => {
                                       const v = parseFloat(e.target.value);
                                       if (!isNaN(v)) handleParamChange(ind.id, param.name, v);
                                     }}
                                     min={param.min}
                                     max={param.name === "period" ? periodMax : param.max}
-                                    aria-invalid={param.name === "period" && dailyLimited && Number(ind.params.period) > (periodMax ?? 500)}
+                                    aria-invalid={param.name === "period" && dailyLimited && periodMax !== undefined && Number(ind.params.period) > periodMax}
                                     step={param.step ?? 1}
                                     className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                   />
                                 )}
                                 {param.name === "period" && dailyLimited && (
-                                  <p className="mt-1 text-xs text-slate-500">상한 {periodMax} · {DAILY_MOVING_AVERAGE_LIMIT_REASON}</p>
+                                  <p className="mt-1 text-xs text-slate-500">{periodMax !== undefined ? `상한 ${periodMax}봉` : DAILY_MOVING_AVERAGE_LIMIT_REASON}</p>
                                 )}
                               </div>
                             ))}

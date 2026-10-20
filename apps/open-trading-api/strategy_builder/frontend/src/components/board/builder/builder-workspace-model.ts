@@ -101,3 +101,18 @@ export function indicatorsForDisplay(
     ),
   }));
 }
+
+/**
+ * SW-P16-F6: 입력 칸에 보일 값 — 참조(`$이름`)면 그 전략 매개변수의 기본값, 없으면 fallback(지표 자체 기본값).
+ * 숫자 칸은 숫자만 받으므로 숫자로 바꿀 수 없는 값도 fallback 으로 둔다. 저장 값은 바꾸지 않는다.
+ */
+export function paramInputNumber(
+  raw: ParamValue | undefined,
+  fallback: number | undefined,
+  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
+): number | undefined {
+  const resolved = raw === undefined ? undefined : resolveParamForDisplay(raw, runtimeParams);
+  if (typeof resolved === "number" && Number.isFinite(resolved)) return resolved;
+  if (typeof resolved === "string" && resolved.trim() !== "" && Number.isFinite(Number(resolved))) return Number(resolved);
+  return fallback;
+}

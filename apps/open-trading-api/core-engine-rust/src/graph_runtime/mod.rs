@@ -13,3 +13,6 @@ mod u7_legacy_builder_tests;
 pub mod protection;
 
 pub mod risk_policy;
+
+#[cfg(test)]
+mod default_template_signal_tests;

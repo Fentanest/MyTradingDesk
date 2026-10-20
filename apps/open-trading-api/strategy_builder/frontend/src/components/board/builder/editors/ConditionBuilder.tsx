@@ -10,6 +10,7 @@ import { useState, useCallback, useMemo, useEffect } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2, AlertCircle, GripVertical, Sparkles } from "@/generated/frontend-shared/ui/icons";
 import { cn } from "@/lib/utils";
 import type {
+  BuilderRuntimeParam,
   BuilderIndicator,
   BuilderCondition,
   BuilderConditionGroup,
@@ -36,6 +37,7 @@ import {
   CANDLESTICK_SIGNAL_OPTIONS,
 } from "@/types/builder";
 import { CANDLESTICK_PATTERNS } from "@/lib/builder/constants";
+import { paramInputNumber } from "../builder-workspace-model";
 import {
   CANDLE_REFERENCE_OPTIONS,
   PRICE_FIELDS,
@@ -60,6 +62,8 @@ interface ConditionBuilderProps {
   onReorderConditions: (conditions: BuilderCondition[]) => void;
   onSetLogic: (logic: "AND" | "OR") => void;
   eventFieldsEnabled?: boolean;
+  /** `$buy_level` 같은 값 참조를 그 전략 매개변수 기본값으로 보이기 위한 목록(표시 전용). */
+  runtimeParams?: BuilderRuntimeParam[];
 }
 
 const TEMPLATE_CATEGORY_LABELS: Record<string, string> = {
@@ -245,6 +249,7 @@ export function ConditionBuilder({
   onReorderConditions,
   onSetLogic,
   eventFieldsEnabled = false,
+  runtimeParams = [],
 }: ConditionBuilderProps) {
   const [showTemplates, setShowTemplates] = useState(false);
   const [showCandlestickTemplates, setShowCandlestickTemplates] = useState(false);
@@ -534,6 +539,7 @@ export function ConditionBuilder({
                 canMoveUp={index > 0}
                 canMoveDown={index < conditionGroup.conditions.length - 1}
                 eventFieldsEnabled={eventFieldsEnabled}
+                runtimeParams={runtimeParams}
               />
             )}
           </div>
@@ -712,6 +718,7 @@ interface ConditionCardProps {
   canMoveUp: boolean;
   canMoveDown: boolean;
   eventFieldsEnabled: boolean;
+  runtimeParams: BuilderRuntimeParam[];
 }
 
 function ConditionCard({
@@ -735,6 +742,7 @@ function ConditionCard({
   canMoveUp,
   canMoveDown,
   eventFieldsEnabled,
+  runtimeParams,
 }: ConditionCardProps) {
   const leftTypes = eventFieldsEnabled
     ? [...LEFT_OPERAND_TYPES, "event" as const]
@@ -857,6 +865,7 @@ function ConditionCard({
           avoidAlias={condition.left.type === "indicator" ? condition.left.indicatorAlias : undefined}
           onChange={onRightChange}
           label="오른쪽"
+          runtimeParams={runtimeParams}
           textEventField={textEventField}
         />
       </div>
@@ -1096,6 +1105,7 @@ interface OperandEditorProps {
   onChange: (operand: ConditionOperand) => void;
   label: string;
   textEventField?: "side" | "order_id";
+  runtimeParams?: BuilderRuntimeParam[];
 }
 
 function OperandEditor({
@@ -1106,6 +1116,7 @@ function OperandEditor({
   onChange,
   label,
   textEventField,
+  runtimeParams = [],
 }: OperandEditorProps) {
   const canSelectIndicator = indicators.length > 0;
   const fallbackType = allowedTypes.find((type) => type !== "indicator" || canSelectIndicator) || allowedTypes[0];
@@ -1154,7 +1165,10 @@ function OperandEditor({
         ) : (
           <input
             type={textEventField === "order_id" ? "text" : "number"}
-            value={String(displayOperand.value ?? (textEventField ? "" : 0))}
+            // F6: `$buy_level` 같은 참조는 숫자 칸에 그 전략 매개변수 기본값으로 보인다(저장 값은 참조 그대로).
+            value={textEventField === "order_id"
+              ? String(displayOperand.value ?? "")
+              : String(paramInputNumber(displayOperand.value, 0, runtimeParams) ?? 0)}
             onChange={(event) =>
               onChange({
                 type: "value",

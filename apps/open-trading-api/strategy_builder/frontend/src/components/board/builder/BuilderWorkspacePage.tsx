@@ -773,6 +773,7 @@ export function BuilderWorkspacePage() {
                     onReorderConditions={builder.reorderEntryConditions}
                     onSetLogic={builder.setEntryLogic}
                     eventFieldsEnabled={eventFieldsEnabled}
+                    runtimeParams={builder.state.algorithm.runtimeParams}
                   />
                 ) : null}
 
@@ -790,6 +791,7 @@ export function BuilderWorkspacePage() {
                     onReorderConditions={builder.reorderTradingConditions}
                     onSetLogic={builder.setTradingLogic}
                     eventFieldsEnabled={eventFieldsEnabled}
+                    runtimeParams={builder.state.algorithm.runtimeParams}
                   />
                 ) : null}
 
@@ -807,6 +809,7 @@ export function BuilderWorkspacePage() {
                     onReorderConditions={builder.reorderExitConditions}
                     onSetLogic={builder.setExitLogic}
                     eventFieldsEnabled={eventFieldsEnabled}
+                    runtimeParams={builder.state.algorithm.runtimeParams}
                   />
                 ) : null}
 
