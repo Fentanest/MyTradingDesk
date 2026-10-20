@@ -284,7 +284,7 @@ func overseasDailyFixture(t *testing.T, provider string, reply func(map[string]a
 			fmt.Fprint(w, `{"token":"fixture-token","expires_in":3600,"return_code":0}`)
 			return
 		}
-		if r.URL.Path != "/api/us/acnt" || r.Header.Get("api-id") != "ust21150" {
+		if r.URL.Path != "/api/us/acnt" || (r.Header.Get("api-id") != "ust21150" && r.Header.Get("api-id") != "ust21050") {
 			t.Errorf("unexpected read path/TR: %s %s", r.URL.Path, r.Header.Get("api-id"))
 		}
 		var request map[string]any
@@ -446,6 +446,102 @@ func TestOverseasOrdersLSNoHistoryRange(t *testing.T) {
 	status, body = overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261018&ORD_END_DT=20261019")
 	if status != 502 || body["output"] != nil || calls != 2 {
 		t.Fatalf("later failure converted to empty success: HTTP %d calls=%d %v", status, calls, body)
+	}
+}
+
+func TestOverseasOrdersKiwoomNoHistoryResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		code   int
+		detail string
+		rows   any
+		omit   bool
+		want   int
+	}{
+		{"empty", 20, "571758", []any{}, false, 200},
+		{"null", 20, "571758", nil, false, 200},
+		{"missing", 20, "571758", nil, true, 200},
+		{"other-detail", 20, "571759", []any{}, false, 502},
+		{"detail-prefix", 20, "5717580", []any{}, false, 502},
+		{"detail-suffix", 20, "1571758", []any{}, false, 502},
+		{"other-code", 21, "571758", []any{}, false, 502},
+		{"contradictory-rows", 20, "571758", []any{map[string]any{"ord_no": "1"}}, false, 502},
+		{"malformed-list", 20, "571758", map[string]any{}, false, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			message := "해당 계좌의 체결내역이 없습니다."
+			app := overseasDailyFixture(t, "kiwoom", func(_ map[string]any, _ string) (map[string]any, bool) {
+				calls++
+				raw := map[string]any{"return_code": tc.code, "return_msg": "[2000](" + tc.detail + ":" + message + ")"}
+				if !tc.omit {
+					raw["result_list"] = tc.rows
+				}
+				return raw, false
+			})
+			for _, route := range []string{"inquire-ccnl", "inquire-nccs"} {
+				if route == "inquire-nccs" {
+					message = "해당 계좌의미체결내역이 없습니다."
+				}
+				req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/"+route+"?ORD_STRT_DT=20261018", nil)
+				req.Header.Set("X-Execution-Broker", "kiwoom")
+				req.Header.Set("X-Execution-Profile", "prod")
+				resp, err := app.Test(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != tc.want {
+					t.Fatalf("%s: HTTP %d want %d: %v", route, resp.StatusCode, tc.want, body)
+				}
+				if tc.want == 200 {
+					rows, ok := body["output"].([]any)
+					if !ok || len(rows) != 0 || body["rt_cd"] != "0" {
+						t.Fatalf("no-history response: %v", body)
+					}
+				} else if body["output"] != nil || body["message"] != "주문 조회 실패" {
+					t.Fatalf("invalid response exposed as success/raw error: %v", body)
+				}
+			}
+			if calls != 2 {
+				t.Fatalf("unexpected retry/page calls: %d", calls)
+			}
+		})
+	}
+}
+
+func TestOverseasOrdersKiwoomNoHistoryRangeAndMiddlePage(t *testing.T) {
+	calls := 0
+	failLastPage := false
+	app := overseasDailyFixture(t, "kiwoom", func(request map[string]any, cursor string) (map[string]any, bool) {
+		calls++
+		date := mapString(request, "ord_dt")
+		if date == "20261018" || cursor == "page2" {
+			return map[string]any{"return_code": 20, "return_msg": "[2000](571758:해당 계좌의 체결내역이 없습니다.)",
+				"fixture_cursor": "page3"}, cursor == "page2"
+		}
+		if failLastPage && cursor == "page3" {
+			return map[string]any{"return_code": 20, "return_msg": "[2000](571759:fixture failure)"}, false
+		}
+		raw := overseasDailyResponse("kiwoom", []any{map[string]any{"ord_no": cursor + "1", "stk_cd": "AAPL", "ord_qty": "1"}})
+		raw["fixture_cursor"] = "page2"
+		return raw, cursor == ""
+	})
+	query := "ORD_STRT_DT=20261018&ORD_END_DT=20261019"
+	status, body := overseasHistoryRequest(t, app, "kiwoom", query)
+	rows := firstArrayObjectsByKeys(body, "output")
+	if status != 200 || calls != 4 || len(rows) != 2 || rows[0]["odno"] != "1" || rows[1]["odno"] != "page31" ||
+		rows[0]["ord_dt"] != "20261019" || rows[1]["ord_dt"] != "20261019" {
+		t.Fatalf("empty day/page lost traversal or rows: HTTP %d calls=%d %v", status, calls, body)
+	}
+	failLastPage, calls = true, 0
+	status, body = overseasHistoryRequest(t, app, "kiwoom", query)
+	if status != 502 || body["output"] != nil || calls != 4 {
+		t.Fatalf("later failure hidden by no-history page: HTTP %d calls=%d %v", status, calls, body)
 	}
 }
 

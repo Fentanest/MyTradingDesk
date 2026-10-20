@@ -599,6 +599,16 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 					}
 					raw, err = response, callErr
 					more, next, listKey = continuation.More, continuation.NextKey, "result_list"
+					// Only these two history TRs define code 20 / detail 571758
+					// as no history. The delimiters match the exact detail code,
+					// not a numeric prefix. Preserve pagination and date traversal.
+					if err != nil && mapString(raw, "return_code") == "20" &&
+						strings.Contains(mapString(raw, "return_msg"), "(571758:") {
+						if rows, ok := raw[listKey].([]any); raw[listKey] == nil || (ok && len(rows) == 0) {
+							raw[listKey] = []any{}
+							err = nil
+						}
+					}
 				} else {
 					body := map[string]any{"COSAQ00102InBlock1": map[string]any{"RecCnt": 1, "QryTpCode": "1", "BkseqTpCode": "1", "OrdMktCode": market, "BnsTpCode": "0", "IsuNo": symbol, "SrtOrdNo": 999999999, "OrdDt": date, "ExecYn": "0", "CrcyCode": "000", "ThdayBnsAppYn": "0", "LoanBalHldYn": "0"}}
 					_, raw, err = d.LS.CallWithContinuation(ctx, profile, "/overseas-stock/accno", "COSAQ00102", body, cursor)

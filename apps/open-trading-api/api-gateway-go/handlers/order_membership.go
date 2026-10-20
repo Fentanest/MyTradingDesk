@@ -122,7 +122,7 @@ func (s *NxtOrderMembership) Collect(ctx context.Context, d *Deps) error {
 			if page >= 100 {
 				return fmt.Errorf("membership_pagination_incomplete")
 			}
-			raw, parsed, err := d.LS.CallWithContinuation(ctx, "prod", "/stock/etc", "t9945", map[string]any{"t9945InBlock": map[string]any{"gubun": market.gubun}}, continuation)
+			raw, parsed, err := d.LS.CallWithContinuation(ctx, "prod", "/stock/market-data", "t9945", map[string]any{"t9945InBlock": map[string]any{"gubun": market.gubun}}, continuation)
 			if err != nil {
 				return err
 			}

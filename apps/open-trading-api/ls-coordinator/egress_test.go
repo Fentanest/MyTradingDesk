@@ -272,9 +272,12 @@ func TestIngestionPrincipalUsesExactBackgroundChartMatrix(t *testing.T) {
 			t.Fatalf("overseas derivative contract drifted: %s=%+v", tr, contract)
 		}
 	}
-	for _, tr := range []string{"t1901", "t1904", "t1950", "t1971"} {
+	for tr, path := range map[string]string{
+		"t1901": "/stock/etf", "t1904": "/stock/etf",
+		"t1950": "/stock/elw", "t1971": "/stock/elw",
+	} {
 		contract := officialTRContracts()[tr]
-		if contract.Path != "/stock/market-data" || contract.Order {
+		if contract.Path != path || contract.Order {
 			t.Fatalf("ETF/ELW contract drifted: %s=%+v", tr, contract)
 		}
 	}
@@ -885,7 +888,7 @@ func TestRestartReturnsDurableTerminalOrderWithoutReplay(t *testing.T) {
 func TestN6MasterMembershipContractHasNoOrderTransport(t *testing.T) {
 	realSends := 0
 	contract, ok := officialTRContracts()["t9945"]
-	if !ok || contract.Path != "/stock/etc" || contract.Order {
+	if !ok || contract.Path != "/stock/market-data" || contract.Order {
 		t.Fatalf("t9945 contract=%+v", contract)
 	}
 	if officialRateTable()["t9945"] != 550*time.Millisecond {
@@ -893,5 +896,45 @@ func TestN6MasterMembershipContractHasNoOrderTransport(t *testing.T) {
 	}
 	if realSends != 0 {
 		t.Fatal("실주문=0 키움=0 LS/KIS 실전송=0")
+	}
+}
+
+func TestOfficialTRContractPathsMatchSpec(t *testing.T) {
+	data, err := os.ReadFile("../../../docs/broker-apis/ls-sec-openapi-tr-field-spec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groups []struct {
+		URL string `json:"url"`
+		TRs []struct {
+			Code string `json:"trCode"`
+		} `json:"trs"`
+	}
+	if err := json.Unmarshal(data, &groups); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, group := range groups {
+		for _, tr := range group.TRs {
+			if previous, ok := paths[tr.Code]; ok && previous != group.URL {
+				t.Fatalf("conflicting spec paths for %s: %s, %s", tr.Code, previous, group.URL)
+			}
+			paths[tr.Code] = group.URL
+		}
+	}
+	contracts := officialTRContracts()
+	if len(contracts) == 0 || len(paths) == 0 {
+		t.Fatal("empty contracts or specification")
+	}
+	for tr, contract := range contracts {
+		t.Run(tr, func(t *testing.T) {
+			path, ok := paths[tr]
+			if !ok {
+				t.Fatalf("%s is missing from the official specification", tr)
+			}
+			if path == "" || contract.Path != path {
+				t.Errorf("%s path=%q want official %q", tr, contract.Path, path)
+			}
+		})
 	}
 }
