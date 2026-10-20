@@ -236,6 +236,48 @@ func TestTossUSHoldingLiquidationExcludesRoundTripCost(t *testing.T) {
 	}
 }
 
+// One synthetic public KR stock in the holdings response shape, not a capture.
+// Its 2285 difference includes a synthetic 135 purchase fee; sell costs are 2150.
+func TestTossKRHoldingLiquidationUsesDecomposedCost(t *testing.T) {
+	raw, err := os.ReadFile("testdata/toss-holdings-kr.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response map[string]any
+	if err := json.Unmarshal(raw, &response); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 10, 20, 6, 58, 48, 0, time.UTC)
+	row := asMap(asArray(asMap(response["result"])["items"])[0])
+	holding := portfolioTossHolding(row, at)
+	if holding.BrokerPurchaseAmount == nil || *holding.BrokerPurchaseAmount != "900000" {
+		t.Fatalf("broker purchase amount lost: %#v", holding.BrokerPurchaseAmount)
+	}
+	contract, err := pricingmodel.LoadFile("../../contracts/cost-pricing-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := contract.Resolve(pricingmodel.ResolveInput{
+		Broker: "toss", Market: "KR", ListingBoard: "KOSPI", InstrumentType: "stock", AccountType: "any",
+		VenueAxis: "KRX", Side: "sell", Currency: holding.Currency,
+		Price: fmt.Sprint(holding.CurrentPrice), Quantity: fmt.Sprint(holding.Quantity), PurchaseAmount: *holding.BrokerPurchaseAmount,
+		CalculatedAt: at, ProjectionAsOf: at, Observed: observedHoldingCost(holding),
+	})
+	if err != nil || result.Status != "available" || result.TotalCost == nil || *result.TotalCost != "2150" {
+		t.Fatalf("observed immediately result=%#v err=%v", result, err)
+	}
+	want := map[string]string{"broker_commission": "150", "kr_securities_transaction_tax": "500", "kr_rural_special_tax": "1500"}
+	if len(result.Components) != len(want) {
+		t.Fatalf("components=%#v", result.Components)
+	}
+	for _, component := range result.Components {
+		if amount, ok := want[component.ComponentID]; !ok || component.Amount == nil || *component.Amount != amount {
+			t.Fatalf("component=%#v", component)
+		}
+	}
+	t.Logf("elapsed=0s liquidation_cost=%s components=%#v", *result.TotalCost, result.Components)
+}
+
 func TestTossFastBalanceUsesOfficialBuyingPowerCash(t *testing.T) {
 	var mu sync.Mutex
 	paths := []string{}

@@ -146,6 +146,7 @@
         "TestReviewN13KnownKRWDuplicatePreservesVerifiedEmptyUSD",
         "TestReviewN13RegisteredSlotsDurableBeforeFirstFetch",
         "TestTossUSHoldingLiquidationExcludesRoundTripCost",
+        "TestTossKRHoldingLiquidationUsesDecomposedCost",
         "TestTossBuyingPowerIsNeverPortfolioCash",
         "TestTossFastBalanceUsesHoldingsAndCommissionScheduleButNeverBuyingPowerCash",
         "TestTossPortfolioEvaluationKeepsUnconfirmedUSCloseStale",

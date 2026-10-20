@@ -1074,19 +1074,10 @@ func portfolioTossHolding(row map[string]any, observedAt time.Time) portfoliomod
 		text := strconv.FormatFloat(purchase, 'f', -1, 64)
 		holding.BrokerPurchaseAmount = &text
 	}
-	// Observed US cost differences match buy + sell costs (TOSS-OPAQUE-FIX:
-	// STX 1.64 + 1.30 = 2.94; IBM 1.26 + 1.18 = 2.44), suggesting purchase-side
-	// costs are included; the Toss spec does not define the deduction scope.
-	// Keep the decomposed liquidation calculation; KR cost scope is unconfirmed.
-	if market == "kr" {
-		if cost, ok := exactDecimalDifference(mapString(marketValue, "amount"), mapString(marketValue, "amountAfterCost"), currency); ok {
-			holding.BrokerProjectedCost = cost
-			holding.BrokerProjectionPrice = mapString(row, "lastPrice")
-			holding.BrokerProjectionQuantity = mapString(row, "quantity")
-			holding.BrokerProjectionObservedAt = observedAt.UTC()
-			holding.BrokerProjectionMode = "opaque_total"
-		}
-	}
+	// US differences match buy + sell costs (STX 1.64 + 1.30 = 2.94;
+	// IBM 1.26 + 1.18 = 2.44). The spec leaves deduction scope undefined,
+	// and its KR example has inconsistent fee/tax rates (0.2%/1.88%).
+	// Use decomposed liquidation costs for both markets, never this difference.
 	portfoliomodel.ApplyUnrealizedPriceReturn(&holding)
 	return holding
 }
