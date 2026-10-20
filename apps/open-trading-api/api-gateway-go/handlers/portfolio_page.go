@@ -126,20 +126,13 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		TWR: []portfolioPageTWR{}, BrokerErrors: []portfolioPageBrokerError{},
 	}
 	histories := []portfoliomodel.SnapshotHistory{}
-	var historyReadErr error
-	if snapshots != nil {
-		histories, historyReadErr = snapshots.Histories("global")
-	}
 	days := []portfoliomodel.CaptureDayState{}
-	if snapshots == nil {
-		result.PerformanceState.Reason = "read_failed"
-		return result
-	}
-	var err error
-	days, err = snapshots.PerformanceDays()
-	if err != nil {
-		result.PerformanceState.Reason = "read_failed"
-		return result
+	readFailed := snapshots == nil
+	if snapshots != nil {
+		var historyErr, daysErr error
+		histories, historyErr = snapshots.Histories("global")
+		days, daysErr = snapshots.PerformanceDays()
+		readFailed = historyErr != nil || daysErr != nil
 	}
 	historyByAccount := make(map[string][]portfoliomodel.Snapshot, len(histories))
 	for _, history := range histories {
@@ -202,10 +195,16 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		result.PerformanceState.UnrecordedAccounts = result.PerformanceState.ExpectedAccounts - result.PerformanceState.CompleteAccounts
 		result.PerformanceState.Reason = day.Status
 	}
-	if historyReadErr != nil {
-		// Keep the independently verified aggregate in the projection, while the
-		// HTTP owner reports the failed account-history read as a failure.
-		result.PerformanceState.Reason = "read_failed"
+	if readFailed {
+		// Page routes also serve holdings and valuation from the independent
+		// overview cache. Report the performance failure without discarding
+		// cached holdings.
+		result.PerformanceState = portfolioPerformanceState{Status: "unavailable", Reason: "read_failed"}
+		result.AggregatePerformance = portfolioPageAggregatePerformance{
+			Performance: emptyPublicPortfolioPerformance("unavailable"), IncludedAccounts: []portfoliomodel.Registration{},
+		}
+		result.TWR = []portfolioPageTWR{}
+		result.PeriodReturnsPct = publicPortfolioPeriodReturns{}
 	}
 	if !found {
 		if refreshErr != nil {
@@ -339,9 +338,6 @@ func portfolioPageResponse(c *fiber.Ctx, deps *Deps, refresh bool) error {
 		setPortfolioRetryAfter(c, cache.NextRefreshAt, now)
 	}
 	page := portfolioPageFromCache(bundle.Snapshots, cache, found, refreshErr, now)
-	if page.PerformanceState.Reason == "read_failed" {
-		return errJSON(c, fiber.StatusServiceUnavailable, "성과 조회 실패")
-	}
 	return c.Status(http.StatusOK).JSON(successEnvelope("PORTFOLIO-PAGE", page))
 }
 
