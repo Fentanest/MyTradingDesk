@@ -15,6 +15,7 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
+	pricingmodel "github.com/koreainvestment/open-trading-api/api-gateway-go/pricing"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
 )
 
@@ -188,17 +189,93 @@ func TestPortfolioCatalogSpecialFiftyRemainUnavailable(t *testing.T) {
 	}
 }
 
-func TestTossBrokerProjectionUsesExactAmountAfterCostDifference(t *testing.T) {
-	at := time.Date(2026, 9, 5, 1, 2, 3, 0, time.UTC)
-	holding := portfolioTossHolding(map[string]any{
-		"symbol": "AAPL", "name": "Apple", "marketCountry": "US", "currency": "USD",
-		"quantity": "10", "lastPrice": "178.5", "averagePurchasePrice": "155.3",
-		"marketValue": map[string]any{"purchaseAmount": "1553", "amount": "1785", "amountAfterCost": "1771.43"},
-		"profitLoss":  map[string]any{"amount": "232"},
-	}, at)
-	if holding.BrokerProjectedCost != "13.57" || holding.BrokerProjectionPrice != "178.5" || holding.BrokerProjectionQuantity != "10" || holding.BrokerProjectionMode != "opaque_total" || !holding.BrokerProjectionObservedAt.Equal(at) {
-		t.Fatalf("Toss projection=%#v", holding)
+// Raw holdings response shape from TestTossFastBalanceUsesOfficialBuyingPowerCash
+// and the official HoldingsItem schema. Public STX amounts reproduce the reported
+// snapshot; amountAfterCost is reconstructed as 1302.08 - 2.94, not a live capture.
+func TestTossUSHoldingLiquidationExcludesRoundTripCost(t *testing.T) {
+	raw, err := os.ReadFile("testdata/toss-holdings-stx.json")
+	if err != nil {
+		t.Fatal(err)
 	}
+	var response map[string]any
+	if err := json.Unmarshal(raw, &response); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 10, 20, 6, 58, 48, 0, time.UTC)
+	row := asMap(asArray(asMap(response["result"])["items"])[0])
+	holding := portfolioTossHolding(row, at)
+	if holding.BrokerPurchaseAmount == nil || *holding.BrokerPurchaseAmount != "1648.35" {
+		t.Fatalf("broker purchase amount lost: %#v", holding.BrokerPurchaseAmount)
+	}
+	contract, err := pricingmodel.LoadFile("../../contracts/cost-pricing-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One reported row, immediately after observation and just beyond the 30s TTL.
+	for _, elapsed := range []time.Duration{0, 30*time.Second + time.Nanosecond} {
+		result, err := contract.Resolve(pricingmodel.ResolveInput{
+			Broker: "toss", Market: "US", ListingBoard: "NASDAQ", InstrumentType: "stock", AccountType: "any",
+			VenueAxis: "any", Side: "sell", Currency: holding.Currency,
+			Price: fmt.Sprint(holding.CurrentPrice), Quantity: fmt.Sprint(holding.Quantity), PurchaseAmount: *holding.BrokerPurchaseAmount,
+			CalculatedAt: at.Add(elapsed), ProjectionAsOf: at, Observed: observedHoldingCost(holding),
+			ObservedCommission: &pricingmodel.ObservedCommissionRate{Market: "US", Rate: "0.001", ObservedAt: at},
+		})
+		if err != nil || result.Status != "available" || result.TotalCost == nil || *result.TotalCost != "1.33" {
+			t.Fatalf("elapsed=%s result=%#v err=%v", elapsed, result, err)
+		}
+		want := map[string]string{"broker_commission": "1.30", "us_sec_section31": "0.03", "us_finra_taf": "0.00"}
+		if len(result.Components) != len(want) {
+			t.Fatalf("elapsed=%s components=%#v", elapsed, result.Components)
+		}
+		for _, component := range result.Components {
+			if amount, ok := want[component.ComponentID]; !ok || component.Amount == nil || *component.Amount != amount {
+				t.Fatalf("elapsed=%s component=%#v", elapsed, component)
+			}
+		}
+		t.Logf("elapsed=%s liquidation_cost=%s", elapsed, *result.TotalCost)
+	}
+}
+
+// One synthetic public KR stock in the holdings response shape, not a capture.
+// Its 2285 difference includes a synthetic 135 purchase fee; sell costs are 2150.
+func TestTossKRHoldingLiquidationUsesDecomposedCost(t *testing.T) {
+	raw, err := os.ReadFile("testdata/toss-holdings-kr.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response map[string]any
+	if err := json.Unmarshal(raw, &response); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 10, 20, 6, 58, 48, 0, time.UTC)
+	row := asMap(asArray(asMap(response["result"])["items"])[0])
+	holding := portfolioTossHolding(row, at)
+	if holding.BrokerPurchaseAmount == nil || *holding.BrokerPurchaseAmount != "900000" {
+		t.Fatalf("broker purchase amount lost: %#v", holding.BrokerPurchaseAmount)
+	}
+	contract, err := pricingmodel.LoadFile("../../contracts/cost-pricing-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := contract.Resolve(pricingmodel.ResolveInput{
+		Broker: "toss", Market: "KR", ListingBoard: "KOSPI", InstrumentType: "stock", AccountType: "any",
+		VenueAxis: "KRX", Side: "sell", Currency: holding.Currency,
+		Price: fmt.Sprint(holding.CurrentPrice), Quantity: fmt.Sprint(holding.Quantity), PurchaseAmount: *holding.BrokerPurchaseAmount,
+		CalculatedAt: at, ProjectionAsOf: at, Observed: observedHoldingCost(holding),
+	})
+	if err != nil || result.Status != "available" || result.TotalCost == nil || *result.TotalCost != "2150" {
+		t.Fatalf("observed immediately result=%#v err=%v", result, err)
+	}
+	want := map[string]string{"broker_commission": "150", "kr_securities_transaction_tax": "500", "kr_rural_special_tax": "1500"}
+	if len(result.Components) != len(want) {
+		t.Fatalf("components=%#v", result.Components)
+	}
+	for _, component := range result.Components {
+		if amount, ok := want[component.ComponentID]; !ok || component.Amount == nil || *component.Amount != amount {
+			t.Fatalf("component=%#v", component)
+		}
+	}
+	t.Logf("elapsed=0s liquidation_cost=%s components=%#v", *result.TotalCost, result.Components)
 }
 
 func TestTossFastBalanceUsesOfficialBuyingPowerCash(t *testing.T) {

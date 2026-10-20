@@ -1,0 +1,23 @@
+{
+  "result": {
+    "items": [
+      {
+        "symbol": "STX",
+        "name": "Seagate Technology",
+        "marketCountry": "US",
+        "currency": "USD",
+        "quantity": "2",
+        "lastPrice": "651.04",
+        "averagePurchasePrice": "824.175",
+        "marketValue": {
+          "purchaseAmount": "1648.35",
+          "amount": "1302.08",
+          "amountAfterCost": "1299.14"
+        },
+        "profitLoss": {
+          "amount": "-346.27"
+        }
+      }
+    ]
+  }
+}

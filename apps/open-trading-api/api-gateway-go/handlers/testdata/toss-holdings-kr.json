@@ -1,0 +1,23 @@
+{
+  "result": {
+    "items": [
+      {
+        "symbol": "005930",
+        "name": "삼성전자",
+        "marketCountry": "KR",
+        "currency": "KRW",
+        "quantity": "10",
+        "lastPrice": "100000",
+        "averagePurchasePrice": "90000",
+        "marketValue": {
+          "purchaseAmount": "900000",
+          "amount": "1000000",
+          "amountAfterCost": "997715"
+        },
+        "profitLoss": {
+          "amount": "100000"
+        }
+      }
+    ]
+  }
+}
