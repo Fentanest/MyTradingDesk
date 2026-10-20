@@ -600,6 +600,9 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 		if err != nil {
 			return merged, err
 		}
+		if len(asMap(raw[outputKey])) == 0 {
+			return merged, fmt.Errorf("조회 실패")
+		}
 		values, ok := raw[rowsKey].([]any)
 		if !ok {
 			return merged, fmt.Errorf("조회 실패")
@@ -620,15 +623,16 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 		rows = append(rows, values...)
 		merged[rowsKey] = rows
 		transport := asMap(raw["_ls_transport"])
-		switch mapString(transport, "tr_cont") {
-		case "N":
-			return merged, nil
-		case "Y":
-		default:
+		cursor := strings.TrimSpace(mapString(asMap(raw[outputKey]), cursorField))
+		// t0424 also returns "0" in production. Only an empty body CTS
+		// proves completion when the header does not request another page.
+		if strings.TrimSpace(mapString(transport, "tr_cont")) != "Y" {
+			if cursor == "" {
+				return merged, nil
+			}
 			return merged, fmt.Errorf("조회 미완료")
 		}
 		key = strings.TrimSpace(mapString(transport, "tr_cont_key"))
-		cursor := strings.TrimSpace(mapString(asMap(raw[outputKey]), cursorField))
 		if key == "" || cursor == "" || (seen["key:"+key] || seen["cursor:"+cursor]) {
 			return merged, fmt.Errorf("조회 미완료")
 		}
@@ -640,21 +644,32 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 
 // A documented no-history business response is not a generic success code.
 // Require the exact code/message, an explicitly empty detail list, and the
-// final-page transport signal. Cash/summary fields still need their own checks.
+// final-page signal. Domestic summaries must exist; cash values still need
+// their own validation. Overseas no-data keeps its observed N-only boundary.
 func lsReadNoData(raw map[string]any, tr string) bool {
 	rowsKey := ""
+	transport := asMap(raw["_ls_transport"])
+	final := asString(transport["tr_cont"]) == "N"
 	switch tr {
 	case "t0424", "t0425":
 		rowsKey = tr + "OutBlock1"
+		summary := asMap(raw[tr+"OutBlock"])
+		if len(summary) == 0 {
+			return false
+		}
+		cursorField := "cts_expcode"
+		if tr == "t0425" {
+			cursorField = "cts_ordno"
+		}
+		final = strings.TrimSpace(mapString(transport, "tr_cont")) != "Y" && strings.TrimSpace(mapString(summary, cursorField)) == ""
 	case "COSOQ00201":
 		rowsKey = tr + "OutBlock4"
 	default:
 		return false
 	}
 	rows, ok := raw[rowsKey].([]any)
-	transport := asMap(raw["_ls_transport"])
 	return ok && len(rows) == 0 &&
 		asString(raw["rsp_cd"]) == "02679" &&
 		strings.TrimSpace(asString(raw["rsp_msg"])) == "조회내역이 없습니다." &&
-		asInt(transport["http_status"]) == 200 && asString(transport["tr_cont"]) == "N"
+		asInt(transport["http_status"]) == 200 && final
 }

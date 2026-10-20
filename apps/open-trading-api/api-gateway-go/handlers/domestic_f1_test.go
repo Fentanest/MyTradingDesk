@@ -81,7 +81,7 @@ func TestSWP2F1FailedReadPreservesStaleAsError(t *testing.T) {
 				}
 				if failThis {
 					if strings.HasPrefix(kind, "kis") {
-						fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"APBK00001","msg1":"private upstream detail"}`)
+						fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"APBK0952","msg1":"private upstream detail"}`)
 					} else {
 						fmt.Fprint(w, `{"error":{"code":"LOOKUP_FAILED","message":"private upstream detail"}}`)
 					}
@@ -145,7 +145,7 @@ func TestSWP2F1SafeDiagnostic(t *testing.T) {
 	log.SetOutput(&output)
 	defer log.SetOutput(previous)
 	for _, tc := range []struct{ broker, tr, cause, code string }{
-		{"kis", "TTTC0081R", "kis api error: 1 APBK00001 private-account secret-token\nraw-response", "APBK00001"},
+		{"kis", "TTTC0081R", "kis api error: 1 APBK0952 private-account secret-token\nraw-response", "APBK0952"},
 		{"kiwoom", "ka10075", "kiwoom api error: return_code=20 private-account secret-token", "20"},
 		{"ls", "COSOQ00201", "ls api error: 99999 private-account secret-token", "99999"},
 		{"toss", "TOSS-BUYING-POWER", "toss api error: LOOKUP_FAILED private-account secret-token", "LOOKUP_FAILED"},

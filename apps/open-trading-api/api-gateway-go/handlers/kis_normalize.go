@@ -17,7 +17,7 @@ import (
 )
 
 var brokerReadCodePatterns = map[string]*regexp.Regexp{
-	"kis":    regexp.MustCompile(`^kis api error: [0-9]+ ([A-Z]{4}[0-9]{5})(?: |$)`),
+	"kis":    regexp.MustCompile(`^kis api error: [0-9]+ ([A-Z]{3}[0-9]{5}|[A-Z]{4}[0-9]{4})(?: |$)`),
 	"kiwoom": regexp.MustCompile(`^kiwoom api error: return_code=([0-9]{1,6})(?: |$)`),
 	"ls":     regexp.MustCompile(`^ls api error: ([0-9]{5}|[A-Z]{3}[0-9]{5})(?: |$)`),
 	"toss":   regexp.MustCompile(`^toss api error: ([A-Z][A-Z0-9_]{0,63})(?: |$)`),
@@ -503,6 +503,7 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 		orders = append(orders, fiber.Map{
 			"order_no":     orderNo,
 			"org_no":       asString(row["ord_orgno"]),
+			"venue":        mapString(row, "excg_id_dvsn_Cd", "excg_id_dvsn_cd", "EXCG_ID_DVSN_CD"),
 			"stock_code":   asString(row["pdno"]),
 			"stock_name":   asString(row["prdt_name"]),
 			"order_type":   asString(row["sll_buy_dvsn_cd_name"]),
