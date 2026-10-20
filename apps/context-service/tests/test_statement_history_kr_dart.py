@@ -69,16 +69,22 @@ _RECORDS = {
 }
 
 
-def _stability_quarterly(monkeypatch) -> dict[str, dict[str, float | None]]:
+def _groups(monkeypatch, failed: frozenset = frozenset()) -> list[dict]:
+    # failed 에 든 (사업연도, 보고서코드)는 조회 실패(None), 나머지 없는 보고서는 무자료([]).
     monkeypatch.setattr(kr_dart, "_resolve_corp_meta", lambda _ticker: {"corp_code": "00000000"})
     monkeypatch.setattr(
         kr_dart,
         "_fetch_dart_period",
-        lambda _corp, year, code: _RECORDS.get((year, code), []),
+        lambda _corp, year, code: None if (year, code) in failed else _RECORDS.get((year, code), []),
     )
-    groups = statement_history.build_statement_history_groups(
+    return statement_history.build_statement_history_groups(
         "009150", curr_date="2026-10-20", market="kr"
     )
+
+
+def _stability_quarterly(monkeypatch) -> dict[str, dict[str, float | None]]:
+    groups = _groups(monkeypatch)
+    assert not any("failed_periods" in g for g in groups)
     group = next(g for g in groups if g["id"] == "stability_quarterly")
     by_label = {series["label"]: series["values"] for series in group["series"]}
     return {
@@ -113,3 +119,31 @@ def test_standard_names_unchanged_and_missing_rows_stay_empty(monkeypatch):
     # 현금흐름 별칭(공백 있는/없는 '…으로 인한 현금흐름')은 그대로 같은 계정이다.
     assert kr_dart._normalize_account_name("영업활동으로 인한 현금흐름") == "영업활동현금흐름"
     assert kr_dart._normalize_account_name("영업활동 현금흐름") == "영업활동현금흐름"
+
+
+def test_fetch_failure_is_not_no_data(monkeypatch):
+    monkeypatch.setattr(kr_dart, "_api_key", lambda: "dummy")
+    monkeypatch.setattr(kr_dart, "_request_json", lambda *_a, **_k: {"status": "013", "list": None})
+    assert kr_dart._fetch_dart_period("00000000", "2025", "11014") == []
+
+    def _boom(*_a, **_k):
+        raise ValueError("OpenDART error 020")
+
+    monkeypatch.setattr(kr_dart, "_request_json", _boom)
+    assert kr_dart._fetch_dart_period("00000000", "2025", "11014") is None
+
+
+def test_failed_report_period_is_marked_failed_not_dropped(monkeypatch):
+    # 반례: 2026 반기(11012) 조회 실패. 종전에는 그 칸이 축에서 사라지거나 무자료처럼 비었다.
+    # 대조: 2025 3분기(11014)는 무자료 — 축에 없고 실패 표시도 없다.
+    groups = _groups(monkeypatch, failed=frozenset({("2026", "11012")}))
+    by_id = {g["id"]: g for g in groups}
+
+    stability = by_id["stability_quarterly"]
+    index = stability["periods"].index("2026Q2")
+    assert all(series["values"][index] is None for series in stability["series"])
+    assert stability["failed_periods"] == ["2026Q2"]
+    assert "2025Q3" not in stability["periods"]
+    assert by_id["balance_quarterly"]["failed_periods"] == ["2026Q2"]
+    # 실패와 무관한 기간 값은 그대로다.
+    assert stability["series"][0]["values"][stability["periods"].index("2026Q1")] == 55.19

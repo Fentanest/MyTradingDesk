@@ -215,6 +215,7 @@ def _unify_statement_columns(
     datasets: dict[str, pd.DataFrame],
     *,
     max_periods: int,
+    failed_columns: set[pd.Timestamp] | None = None,
 ) -> tuple[dict[str, pd.DataFrame], list[Any]]:
     """Align income/balance/cashflow onto one shared, date-sorted period axis.
 
@@ -224,6 +225,9 @@ def _unify_statement_columns(
     instead reindex every statement onto the union of their dates (capped to
     ``max_periods``), so every produced series shares the same length and the
     same date at each index.
+
+    ``failed_columns`` (조회 실패 기간) are kept on the axis as empty cells so a
+    failed report shows up as a failed cell instead of silently vanishing.
     """
     normalized: dict[str, pd.DataFrame] = {}
     timestamps: set[pd.Timestamp] = set()
@@ -237,6 +241,7 @@ def _unify_statement_columns(
         timestamps.update(reframed.columns)
     if not timestamps:
         return {key: pd.DataFrame() for key in datasets}, []
+    timestamps.update(failed_columns or ())
     unified = sorted(timestamps)[-max_periods:]
     aligned = {
         key: (frame.reindex(columns=unified) if not frame.empty else pd.DataFrame())
@@ -688,6 +693,52 @@ def _build_semiannual_frame(
     return semiannual
 
 
+def _failed_columns_by_granularity(
+    kr_failed: dict[str, dict[str, set[str]]],
+    curr_date: str | None,
+) -> dict[str, dict[str, set[pd.Timestamp]]]:
+    """DART 조회 실패 기간을 축 날짜로. 반기는 그 반기를 이루는 분기가 실패하면 실패다.
+    분석일 이후 기간(아직 올 수 없는 보고서)은 넣지 않는다."""
+    cutoff = pd.Timestamp(curr_date) if curr_date else None
+
+    def _until_cutoff(stamps) -> set[pd.Timestamp]:
+        return {stamp for stamp in stamps if cutoff is None or stamp <= cutoff}
+
+    def _half_end(stamp: pd.Timestamp) -> pd.Timestamp:
+        return pd.Timestamp(f"{stamp.year}-06-30" if stamp.month <= 6 else f"{stamp.year}-12-31")
+
+    annual = {
+        kind: _until_cutoff(pd.Timestamp(value) for value in values)
+        for kind, values in kr_failed.get("annual", {}).items()
+    }
+    quarterly = {
+        kind: _until_cutoff(pd.Timestamp(value) for value in values)
+        for kind, values in kr_failed.get("quarterly", {}).items()
+    }
+    semiannual = {
+        kind: _until_cutoff(_half_end(stamp) for stamp in stamps)
+        for kind, stamps in quarterly.items()
+    }
+    return {"annual": annual, "semiannual": semiannual, "quarterly": quarterly}
+
+
+def _mark_failed_periods(
+    group: dict[str, Any],
+    failed: set[pd.Timestamp],
+    period_labeler: Callable[[Any], str],
+) -> dict[str, Any]:
+    """조회 실패 기간 라벨을 ``failed_periods`` 로 싣는다(실패가 없으면 키를 두지 않는다).
+    값이 빈 칸 중 여기 있는 기간은 「조회 실패」, 나머지는 「자료 없음」이다."""
+    if not failed:
+        return group
+    failed_labels = {period_labeler(stamp) for stamp in failed}
+    marked = [period for period in group.get("periods") or [] if period in failed_labels]
+    if marked:
+        group = dict(group)
+        group["failed_periods"] = marked
+    return group
+
+
 def build_growth_change_markdown(groups: list[dict[str, Any]] | None) -> dict[str, str]:
     """statement_history_groups의 '성장성' 그룹에서 QoQ/YoY 성장률을 분리해 markdown으로 만든다.
     fundamentals 분석가의 qoq_changes/yoy_changes를 financial_statement 재탕이 아니라
@@ -727,6 +778,8 @@ def build_statement_history_groups(
     annual_sets = {}
     quarterly_sets = {}
     source_diagnostics: dict[str, Any] = {}
+    # 국장 DART 조회 실패 기간 {"annual"|"quarterly": {제표: {"YYYY-MM-DD"}}}.
+    kr_failed: dict[str, dict[str, set[str]]] = {}
 
     if market == "us":
         try:
@@ -748,7 +801,7 @@ def build_statement_history_groups(
             pass
     elif market == "kr":
         try:
-            annual_sets, quarterly_sets = get_kr_dart_dataframes(ticker, curr_date)
+            annual_sets, quarterly_sets, kr_failed = get_kr_dart_dataframes(ticker, curr_date)
         except Exception:
             pass
 
@@ -767,6 +820,7 @@ def build_statement_history_groups(
     if market == "kr" and (
         _is_empty_or_all_empty(annual_sets) or _is_empty_or_all_empty(quarterly_sets)
     ):
+        kr_failed = {}  # 폴백 원천의 칸에는 DART 실패 표시를 붙이지 않는다.
         try:
             ticker_obj = yf.Ticker(ticker.upper())
             annual_sets = {
@@ -833,12 +887,16 @@ def build_statement_history_groups(
         "quarterly": quarterly_sets,
     }
 
+    failed_by_granularity = _failed_columns_by_granularity(kr_failed, curr_date)
+
     rendered_groups: list[dict[str, Any]] = []
     for granularity, datasets in datasets_by_granularity.items():
         period_labeler = periods_by_granularity[granularity]
+        failed_by_kind = failed_by_granularity.get(granularity, {})
         aligned, unified_columns = _unify_statement_columns(
             datasets,
             max_periods=_fetch_periods_for(granularity),
+            failed_columns=set().union(*failed_by_kind.values()) if failed_by_kind else None,
         )
         if not unified_columns:
             continue
@@ -868,7 +926,11 @@ def build_statement_history_groups(
             if group is None:
                 continue
             # 계산용으로 더 읽은 앞 구간을 여기서 잘라 표시 개수로 맞춘다.
-            rendered = _trim_group_to_display(group, granularity)
+            rendered = _mark_failed_periods(
+                _trim_group_to_display(group, granularity),
+                failed_by_kind.get(group_id, set()),
+                period_labeler,
+            )
             if source_diagnostics:
                 source_key = "annual" if granularity == "annual" else "quarterly"
                 rendered["source_diagnostics"] = {
@@ -882,7 +944,12 @@ def build_statement_history_groups(
             granularity=granularity,
             periods=periods,
         ):
-            rendered = _trim_group_to_display(group, granularity)
+            # 비율은 세 제표를 섞어 쓰므로 어느 제표든 실패한 기간을 표시한다.
+            rendered = _mark_failed_periods(
+                _trim_group_to_display(group, granularity),
+                set().union(*failed_by_kind.values()) if failed_by_kind else set(),
+                period_labeler,
+            )
             if source_diagnostics:
                 source_key = "annual" if granularity == "annual" else "quarterly"
                 rendered["source_diagnostics"] = {

@@ -35,6 +35,7 @@ _REPORT_CODE_BY_PREFIX = {
     "반기보고서": "11012",
     "사업보고서": "11011",
 }
+_REPORT_PERIOD_RE = re.compile(r"\((\d{4})\.(\d{2})\)")
 _CORP_CODE_CACHE_REFRESH_DAYS = 1
 _NO_DATA_STATUS_CODES = {"013"}
 _REPORT_LOOKUP_LOCK = Lock()
@@ -419,8 +420,28 @@ def _find_latest_periodic_report(ticker: str, curr_date: str | None = None) -> d
 def _report_code_from_name(report_name: str) -> str | None:
     for prefix, code in _REPORT_CODE_BY_PREFIX.items():
         if (report_name or "").startswith(prefix):
+            # '분기보고서'는 1분기·3분기 둘 다 같은 이름이다. 보고 기간 '(YYYY.09)'면
+            # 3분기(11014)다 — 종전에는 항상 11013 이라 3분기 보고서를 고른 날에도
+            # 1분기 값을 보였다(009150 실측: '분기보고서 (2024.09)'에 2024 1분기 금액).
+            if code == "11013":
+                period = _REPORT_PERIOD_RE.search(report_name)
+                if period and period.group(2) == "09":
+                    return "11014"
             return code
     return None
+
+
+def _report_business_year(report: dict) -> str:
+    """정기보고서의 사업연도 — report_nm 의 '(YYYY.MM)' 연도.
+
+    접수일 연도를 쓰면 이듬해 3월에 접수하는 사업보고서를 사업연도+1 로 조회해
+    무자료가 된다(009150 실측: '사업보고서 (2025.12)' → bsns_year 2026 → 실패).
+    이름에 기간이 없을 때만 접수일 연도로 둔다.
+    """
+    period = _REPORT_PERIOD_RE.search(report.get("report_nm") or "")
+    if period:
+        return period.group(1)
+    return (report.get("rcept_dt") or "")[:4]
 
 
 @lru_cache(maxsize=256)
@@ -520,7 +541,7 @@ def get_financial_statement_details_dart(
 
     report_name = report.get("report_nm") or "Periodic report"
     reprt_code = _report_code_from_name(report_name)
-    bsns_year = (report.get("rcept_dt") or "")[:4]
+    bsns_year = _report_business_year(report)
     corp_meta = _resolve_corp_meta(ticker)
     if not reprt_code or not bsns_year or not corp_meta:
         return f"<OpenDART financial statements unavailable: could not resolve report metadata for {ticker}>"
@@ -692,7 +713,7 @@ def get_normalized_insider_activity_dart(
         return f"<OpenDART insider activity unavailable: no corp code mapping found for {ticker}>"
 
     report = _find_latest_periodic_report(ticker, curr_date)
-    bsns_year = ((report or {}).get("rcept_dt") or kst_today_compact())[:4]
+    bsns_year = _report_business_year(report or {}) or kst_today_compact()[:4]
     reprt_code = _report_code_from_name((report or {}).get("report_nm") or "") or "11013"
 
     executive_rows: list[dict] = []

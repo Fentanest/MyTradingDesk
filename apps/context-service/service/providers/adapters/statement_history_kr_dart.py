@@ -17,10 +17,14 @@ _REPORT_CODES = {
     "11011": "12-31", # Q4 / Cumulative Annual
 }
 
-def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[dict]:
+def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[dict] | None:
+    """보고서 1건의 행 목록. ``[]`` = DART 무자료(013), ``None`` = 조회 실패.
+
+    둘을 섞으면 통신 오류로 빈 칸이 "보고서 없음"처럼 보인다.
+    """
     key = _api_key()
     if not key:
-        return []
+        return None
     try:
         payload = _request_json(
             "fnlttSinglAcntAll.json",
@@ -36,8 +40,7 @@ def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[
         )
         return payload.get("list") or []
     except Exception:
-        # Fallback to separate if CFS not available? We'll just ignore for simplicity
-        return []
+        return None
 
 # 같은 계정이 연도/보고서에 따라 표기만 바뀌는 알려진 변형(005930 실측).
 # 누적 차감 체인이 계정명 기준이라, 정규화하지 않으면 경계 분기가 비거나
@@ -117,10 +120,14 @@ def _process_dart_records(records: list[dict]) -> dict[str, dict[str, float]]:
                 parsed[sj][acc] = val
     return parsed
 
-def get_kr_dart_dataframes(ticker: str, curr_date: str | None = None) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
+def get_kr_dart_dataframes(
+    ticker: str, curr_date: str | None = None
+) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, dict[str, set[str]]]]:
+    """(연간, 분기, 조회 실패 기간). 세 번째는 ``{"annual"|"quarterly": {제표: {"YYYY-MM-DD"}}}``
+    — 그 기간 칸이 비면 무자료가 아니라 조회 실패다."""
     corp_meta = _resolve_corp_meta(ticker)
     if not corp_meta:
-        return {}, {}
+        return {}, {}, {}
         
     corp_code = corp_meta["corp_code"]
     base_year = datetime.strptime(curr_date, "%Y-%m-%d").year if curr_date else kst_now().year
@@ -140,10 +147,31 @@ def get_kr_dart_dataframes(ticker: str, curr_date: str | None = None) -> tuple[d
                 )
 
     results_by_period = {}
+    failed_reports: set[str] = set()
     for year, code, future in tasks:
         records = future.result()
-        if records:
-            results_by_period[f"{year}-{_REPORT_CODES[code]}"] = _process_dart_records(records)
+        period_key = f"{year}-{_REPORT_CODES[code]}"
+        if records is None:
+            failed_reports.add(period_key)
+        elif records:
+            results_by_period[period_key] = _process_dart_records(records)
+
+    # 손익·현금흐름 분기 단독치는 직전 누적을 빼서 만들므로, 보고서는 받았어도 직전
+    # 보고서 조회가 실패한 분기는 그 실패 때문에 빈다(그 분기 보고서가 무자료면 무자료).
+    flow_failed = set(failed_reports)
+    for year in years:
+        for prev_md, curr_md in (("03-31", "06-30"), ("06-30", "09-30"), ("09-30", "12-31")):
+            if f"{year}-{prev_md}" in failed_reports and f"{year}-{curr_md}" in results_by_period:
+                flow_failed.add(f"{year}-{curr_md}")
+    annual_failed = {key for key in failed_reports if key.endswith("-12-31")}
+    failed_periods = {
+        "annual": {kind: set(annual_failed) for kind in ("income", "balance", "cashflow")},
+        "quarterly": {
+            "income": flow_failed,
+            "balance": set(failed_reports),
+            "cashflow": set(flow_failed),
+        },
+    }
 
     # Now we must isolate quarterly data for Income Statement and Cash Flow
     # Balance sheet is snapshot, so Q2 = Q2.
@@ -198,4 +226,4 @@ def get_kr_dart_dataframes(ticker: str, curr_date: str | None = None) -> tuple[d
         k: pd.DataFrame(v).fillna(value=pd.NA) for k, v in quarterly_data.items() if v
     }
     
-    return annual_sets, quarterly_sets
+    return annual_sets, quarterly_sets, failed_periods
