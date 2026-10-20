@@ -9,7 +9,7 @@
 | method/path | 인증 | 동작 |
 | --- | --- | --- |
 | `GET /api/portfolio/snapshots` | 없음 | 영속 Overview cache를 즉시 반환하고 `fast_balance`를 백그라운드 시작/합류 |
-| `GET /api/portfolio/overview` | 없음 | 같은 `fast_balance` singleflight에 합류한 뒤 최신 cache 반환 |
+| `GET /api/portfolio/overview` | 없음 | 같은 `fast_balance` singleflight에 합류한 뒤 최신 cache 반환(쿨다운 cache보다 `Latest()`가 새로우면 `Latest()`) |
 | `GET /api/portfolio/performance` | 없음 | 최신 Overview cache와 저장 snapshot으로 페이지 DTO 생성 |
 | `GET /api/portfolio/toss-web` | 없음 | 토스 웹 채권 평가 합계·이번 달 전 시장 실현손익 합계·상태·기준시각·만료 상태만 반환 |
 | `GET /api/portfolio/toss-web/details` | operator bearer (`RequireOperator`) | 같은 요약과 채권 종목 행·판매 건별 목록·세션 만료시각 반환(조회 전용, challenge 없음) |
@@ -154,6 +154,12 @@ projection 요청의 가격 키는 `(account_ref, market, symbol)`이며 통화�
 `projection_price=null/unavailable(price_missing)`이다. broker projection TTL 30초,
 quote stale 10초/future skew 5초, 프런트 호출 최소간격 1초다. 이 endpoint는
 `PortfolioRefresh.Latest()`만 읽고 broker refresh·Overview 재조회·지속 저장을 하지 않는다.
+배치 요청의 `holding_generation`이나 계산 중 pricing revision이 최신과 다르면 `409`가 아니라
+`200` 성공 봉투에 `data`=`{schema_version:2, stale:"holding_generation"|"pricing_revision",
+holding_generation:<최신>}`만 주고 행·합계는 주지 않는다(옛 세대·리비전 결과 미반환).
+화면은 기존 비용 결과를 즉시 버리고 holding이면 `/overview`, pricing이면 재계산으로 다시
+받는다. 계산 뒤 재확인 단계의 Latest 부재·revision 읽기 실패는 `409`를 유지한다(최초 조회 단계 실패는
+Latest 부재 `503`, revision 읽기 실패 `500`). — Claude
 미관측 component가 하나라도 있으면 aggregate 수익률은 null이고 확인된 component만
 금액을 표시한다. 체크박스 기본은 세전 가격수익률이며 browser-local 표시 선호만 저장한다.
 

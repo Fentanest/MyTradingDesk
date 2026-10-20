@@ -73,7 +73,10 @@ export function PricingSettingsPanel() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- initial account discovery runs once
 
   const selectedBroker = settings?.accounts.find((account) => account.account_ref === selectedAccount)?.broker ?? "";
-  const rows = useMemo(() => settings?.rows ?? [], [settings]);
+  // Rows belong to the account the server answered for. While another account
+  // loads (or after its load fails) never show or edit them under that account.
+  const selectedSettings = settings && (settings.selected_account_ref ?? "") === selectedAccount ? settings : null;
+  const rows = useMemo(() => selectedSettings?.rows ?? [], [selectedSettings]);
 
   async function challengeFor(target: string) {
     if (!operatorToken || !selectedAccount) throw new Error("계좌를 선택하고 관리자 인증을 완료하세요.");
@@ -179,7 +182,7 @@ export function PricingSettingsPanel() {
           <p className="ds-caption" data-testid="pricing-return-impact">설정을 저장하면 보유종목의 비용 평가에 반영됩니다.</p>
           {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{notice}</p> : null}
           {error ? <p role="alert" className="ds-negative">{error}</p> : null}
-          {(settings?.warnings ?? []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
+          {(selectedSettings?.warnings ?? []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
         </section>
 
         <section className="ds-card" style={{ marginTop: 14, padding: 16, overflowX: "auto" }}>

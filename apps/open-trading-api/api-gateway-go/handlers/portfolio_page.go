@@ -314,8 +314,11 @@ func portfolioPageResponse(c *fiber.Ctx, deps *Deps, refresh bool) error {
 		cancel()
 		found = cache.SchemaVersion == portfoliomodel.SchemaVersion
 	}
-	if !found {
-		cache, found = bundle.Refresh.Latest()
+	// A cooldown can return an older fast cache than the published latest
+	// (a daily_full finished meanwhile). Projection binds to Latest, so the page
+	// must not show an older generation (FIRST-LOAD-PF-F1).
+	if latest, ok := bundle.Refresh.Latest(); ok && (!found || latest.CompletedAt.After(cache.CompletedAt)) {
+		cache, found = latest, true
 	}
 	if found {
 		setPortfolioRetryAfter(c, cache.NextRefreshAt, now)

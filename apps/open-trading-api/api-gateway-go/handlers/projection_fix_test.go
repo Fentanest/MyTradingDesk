@@ -130,10 +130,12 @@ func TestProjectionFixOverviewChangesDuringFlightThenNewGenerationSucceeds(t *te
 	request := n14IProjectionRequest(ref, "J", "kr", "J", "open")
 	request.HoldingGeneration = oldGeneration
 	at := time.Date(2026, 9, 21, 1, 0, 0, 0, time.UTC)
-	if _, status := n14IProjectionAt(t, deps, request, at); status != http.StatusConflict {
-		t.Fatalf("stale in-flight batch must be rejected: %d", status)
-	}
 	current, _ := deps.PortfolioRefresh.Latest()
+	// FIRST-LOAD-PF-F1: refused without rows; the latest generation is announced.
+	if stale, status, rows := firstLoadPFStale(t, deps, request, at); status != http.StatusOK || rows || stale.Stale != "holding_generation" || stale.HoldingGeneration == oldGeneration {
+		t.Fatalf("stale in-flight batch must be rejected: %d rows=%v %+v", status, rows, stale)
+	}
+	current, _ = deps.PortfolioRefresh.Latest()
 	request.HoldingGeneration = portfolioOverviewGeneration(current.Overview)
 	result, status := n14IProjectionAt(t, deps, request, at)
 	if request.HoldingGeneration == oldGeneration || status != http.StatusOK || result.HoldingGeneration != request.HoldingGeneration {

@@ -89,8 +89,9 @@ func TestN13U8BatchActualHTTPUsesOneVectorAndSameAccountCoordinates(t *testing.T
 		t.Fatal(status, result)
 	}
 	request.HoldingGeneration = "old"
-	if _, status = n13Stage3Projection(t, deps, request); status != 409 {
-		t.Fatal(status)
+	// FIRST-LOAD-PF-F1: refused without rows; the latest generation is announced.
+	if result, status = n13Stage3Projection(t, deps, request); status != 200 || result.Projections != nil || result.NativeTotals != nil || result.HoldingGeneration != portfolioOverviewGeneration(cache.Overview) {
+		t.Fatal(status, result)
 	}
 	request.HoldingGeneration = portfolioOverviewGeneration(cache.Overview)
 	request.Accounts = request.Accounts[:1]

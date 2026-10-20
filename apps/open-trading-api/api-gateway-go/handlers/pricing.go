@@ -456,8 +456,8 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 		if request.AccountRef != "" || len(request.Prices) > 0 || request.HoldingGeneration == "" {
 			return errJSON(c, 400, "ambiguous projection scope")
 		}
-		if request.HoldingGeneration != portfolioOverviewGeneration(cache.Overview) {
-			return errJSON(c, 409, "holding generation changed")
+		if current := portfolioOverviewGeneration(cache.Overview); request.HoldingGeneration != current {
+			return staleProjection(c, "holding_generation", current)
 		}
 		if len(requests) != len(cache.Overview.Accounts) {
 			return errJSON(c, 422, "projection account set is incomplete")
@@ -535,6 +535,7 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				continue
 			}
 			price, present := prices[projectionHoldingKey(h.Market, h.Symbol)]
+			priceReadAt := calculatedAt
 			if basis == "display" {
 				axis, axisPresent := projectionAxisForHolding(axisStates, h, venue)
 				row.Axis = axis.Axis
@@ -552,6 +553,13 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				}
 				var sourceReason string
 				price, row.AxisState, sourceReason = projectionDisplayPrice(ctx, deps, account, h, venue, axis, calculatedAt)
+				// The server reads display prices during this request, after calculatedAt
+				// was fixed; a tick received meanwhile is not future. Never earlier than
+				// calculatedAt, so this only narrows the old rejection.
+				priceReadAt = time.Now().UTC()
+				if priceReadAt.Before(calculatedAt) {
+					priceReadAt = calculatedAt
+				}
 				if ctx.Err() != nil {
 					sourceReason = "time_budget_exhausted"
 				}
@@ -595,7 +603,7 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				result.Projections = append(result.Projections, row)
 				continue
 			}
-			if basis == "display" && priceFutureOfMarketDate(price, h.Market, calculatedAt) {
+			if basis == "display" && priceFutureOfMarketDate(price, h.Market, calculatedAt, priceReadAt) {
 				row.Reason = "quote_future"
 				result.Projections = append(result.Projections, row)
 				continue
@@ -676,17 +684,40 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 	}
 	result.NativeTotals = projectionNativeTotals(selected, batch && len(cache.Overview.Errors) > 0, result.Projections, calculatedAt)
 	latest, ok := bundle.Refresh.Latest()
-	if !ok || portfolioOverviewGeneration(latest.Overview) != result.HoldingGeneration {
+	if !ok {
 		return errJSON(c, 409, "holding generation changed")
+	}
+	if current := portfolioOverviewGeneration(latest.Overview); current != result.HoldingGeneration {
+		return staleProjection(c, "holding_generation", current)
 	}
 	for ref, revision := range revisions {
 		v, e := bundle.PricingSettings.Revision(ref)
-		if e != nil || v != revision {
+		if e != nil {
 			return errJSON(c, 409, "pricing revision changed")
+		}
+		if v != revision {
+			return staleProjection(c, "pricing_revision", result.HoldingGeneration)
 		}
 	}
 	return c.Status(http.StatusOK).JSON(successEnvelope("PORTFOLIO-PROJECTION", result))
 }
+
+// FIRST-LOAD-PF-F1: a holding generation or pricing revision that changed
+// before or during the calculation is an expected race (another page/tab or an
+// automation refresh published a new overview), not a client error. No rows or
+// totals are returned for the stale binding; the caller reloads the latest
+// generation and recalculates. A 2xx keeps this expected race out of the browser
+// console while preserving the generation-binding safety contract.
+type projectionStaleResponse struct {
+	SchemaVersion     int    `json:"schema_version"`
+	Stale             string `json:"stale"`
+	HoldingGeneration string `json:"holding_generation"`
+}
+
+func staleProjection(c *fiber.Ctx, kind, holdingGeneration string) error {
+	return c.Status(http.StatusOK).JSON(successEnvelope("PORTFOLIO-PROJECTION", projectionStaleResponse{SchemaVersion: 2, Stale: kind, HoldingGeneration: holdingGeneration}))
+}
+
 func hashProjectionBinding(v any) string {
 	b, _ := json.Marshal(v)
 	h := sha256.Sum256(b)
@@ -930,15 +961,22 @@ func formatOptionalProjectionTime(value time.Time) *string {
 	return &formatted
 }
 
-func priceFutureOfMarketDate(price validatedProjectionPrice, market string, calculatedAt time.Time) bool {
+// A display price is future when it is stamped after the moment the server read
+// it (readAt), or belongs to a later market date than calculatedAt: cost rows and
+// effective dates are resolved for calculatedAt's market date, so a later date
+// must not mix in even when it arrived during the request.
+func priceFutureOfMarketDate(price validatedProjectionPrice, market string, calculatedAt, readAt time.Time) bool {
+	location := marketLocationForProjection(market)
+	local := calculatedAt.In(location)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
 	if !price.QuotedAt.IsZero() {
-		return price.QuotedAt.After(calculatedAt)
+		quoted := price.QuotedAt.In(location)
+		quotedDay := time.Date(quoted.Year(), quoted.Month(), quoted.Day(), 0, 0, 0, 0, location)
+		return price.QuotedAt.After(readAt) || quotedDay.After(today)
 	}
 	if price.DateBasis.IsZero() {
 		return false
 	}
-	local := calculatedAt.In(marketLocationForProjection(market))
-	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, local.Location())
 	return price.DateBasis.After(today)
 }
 
