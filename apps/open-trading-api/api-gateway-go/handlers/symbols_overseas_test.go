@@ -89,10 +89,9 @@ func (f *fakeLSOverseasSymbolClient) CallWithContinuation(
 func TestLSOverseasSymbolSearchUsesLSMasterAndTickerProbe(t *testing.T) {
 	client := &fakeLSOverseasSymbolClient{}
 	app := fiber.New()
-	app.Get("/api/symbols/overseas/search", lsOverseasSymbolSearchHandler(&lsOverseasSymbolStore{
-		root:   t.TempDir(),
-		client: client,
-	}))
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: client}
+	preloadLSOverseasMaster(t, store, "2")
+	app.Get("/api/symbols/overseas/search", lsOverseasSymbolSearchHandler(store))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/symbols/overseas/search?q=TSLA&exchange=nasdaq&limit=5", nil)
 	resp, err := app.Test(req, -1)
@@ -174,11 +173,10 @@ func (f *fakeLSOverseasBlankVerifiedTickerClient) CallWithContinuation(
 
 func TestLSOverseasSymbolSearchKeepsBlankVerifiedTicker(t *testing.T) {
 	app := fiber.New()
-	app.Get("/api/symbols/overseas/search", lsOverseasSymbolSearchHandler(&lsOverseasSymbolStore{
-		root:   t.TempDir(),
-		client: &fakeLSOverseasBlankVerifiedTickerClient{},
-	}))
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: &fakeLSOverseasBlankVerifiedTickerClient{}}
+	app.Get("/api/symbols/overseas/search", lsOverseasSymbolSearchHandler(store))
 
+	t.Cleanup(func() { waitLSOverseasRefresh(t, store, "1") })
 	req := httptest.NewRequest(http.MethodGet, "/api/symbols/overseas/search?q=IBM&exchange=nyse&limit=5", nil)
 	resp, err := app.Test(req, -1)
 	if err != nil {
@@ -208,11 +206,10 @@ func TestLSOverseasSymbolSearchKeepsBlankVerifiedTicker(t *testing.T) {
 
 func TestLSOverseasSymbolSearchFindsAssistCatalogByNameAndAlias(t *testing.T) {
 	app := fiber.New()
-	app.Get("/api/symbols/overseas/search", lsOverseasSymbolSearchHandler(&lsOverseasSymbolStore{
-		root:   t.TempDir(),
-		client: &fakeLSOverseasBlankVerifiedTickerClient{},
-	}))
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: &fakeLSOverseasBlankVerifiedTickerClient{}}
+	app.Get("/api/symbols/overseas/search", lsOverseasSymbolSearchHandler(store))
 
+	t.Cleanup(func() { waitLSOverseasRefresh(t, store, "0") })
 	for _, query := range []string{"SpaceX", "space", "스페이스"} {
 		req := httptest.NewRequest(http.MethodGet, "/api/symbols/overseas/search?q="+url.QueryEscape(query)+"&exchange=all&limit=5", nil)
 		resp, err := app.Test(req, -1)

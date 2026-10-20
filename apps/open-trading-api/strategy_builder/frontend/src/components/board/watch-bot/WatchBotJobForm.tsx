@@ -144,9 +144,10 @@ type WatchBotSearchResult = {
   exchange_name: string;
 };
 
-function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps) {
+export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<WatchBotSearchResult[]>([]);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const searchVersion = useRef(0);
   const selected = useMemo(
@@ -156,18 +157,24 @@ function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps) {
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed) return;
     const version = ++searchVersion.current;
+    setSearchNotice(null);
+    if (!trimmed) {
+      setResults([]);
+      setLoading(false);
+      return;
+    }
     const timer = window.setTimeout(() => {
       setLoading(true);
       void Promise.all([
-        searchSymbols(trimmed, 8).then((response) => response.items).catch(() => [] as Symbol[]),
-        searchOverseasWatchlistEntries(trimmed).then((entries) => entries.slice(0, 8)).catch(() => []),
+        searchSymbols(trimmed, 8).then((response) => ({ items: response.items, warning: null as string | null }))
+          .catch(() => ({ items: [] as Symbol[], warning: "국장 종목 목록을 불러오지 못했습니다" })),
+        searchOverseasWatchlistEntries(trimmed),
       ])
         .then(([domestic, overseas]) => {
           const combined = new Map<string, WatchBotSearchResult>();
-          domestic.forEach((item) => combined.set(item.code.toUpperCase(), item));
-          overseas.forEach((item) => {
+          domestic.items.forEach((item) => combined.set(item.code.toUpperCase(), item));
+          overseas.entries.slice(0, 8).forEach((item) => {
             const code = item.symbol.toUpperCase();
             if (!combined.has(code)) {
               combined.set(code, {
@@ -178,16 +185,29 @@ function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps) {
               });
             }
           });
-          if (searchVersion.current === version) setResults([...combined.values()].slice(0, 12));
+          if (searchVersion.current === version) {
+            setResults([...combined.values()].slice(0, 12));
+            setSearchNotice([domestic.warning, overseas.partial
+              ? "종목 목록을 불러오는 중 — 일부 결과만 표시"
+              : overseas.stale
+                ? "종목 목록 갱신 지연 — 이전 결과 표시"
+                : overseas.warning].filter(Boolean).join(" · ") || null);
+          }
         })
         .catch(() => {
-          if (searchVersion.current === version) setResults([]);
+          if (searchVersion.current === version) {
+            setResults([]);
+            setSearchNotice("종목 목록을 불러오지 못했습니다");
+          }
         })
         .finally(() => {
           if (searchVersion.current === version) setLoading(false);
         });
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      searchVersion.current++;
+    };
   }, [query]);
 
   const add = (stock: WatchBotStock) => {
@@ -242,7 +262,10 @@ function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps) {
                 <Loader2 className="ds-icon ds-icon--sm" /> 검색 중
               </div>
             ) : null}
-            {!loading && results.length === 0 ? (
+            {!loading && searchNotice ? (
+              <div role="status" className="ds-empty">{searchNotice}</div>
+            ) : null}
+            {!loading && !searchNotice && results.length === 0 ? (
               <div className="ds-empty">검색 결과 없음</div>
             ) : null}
             {results.map((result) => (

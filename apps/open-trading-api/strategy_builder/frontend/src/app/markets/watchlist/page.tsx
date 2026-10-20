@@ -150,6 +150,7 @@ export default function MarketsWatchlistPage() {
         candidates={state.candidates}
         searching={state.searching}
         searchError={state.searchError}
+        searchNotice={state.searchNotice}
         disabled={mutationBlocked}
         onAdd={state.addCandidate}
       />
