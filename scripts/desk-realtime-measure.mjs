@@ -574,7 +574,7 @@ main()
     process.exitCode = code;
   })
   .catch((error) => {
-    process.stderr.write(`${error.stack ?? error.message}\n`);
     // Playwright/Redis 자식 프로세스가 남아 systemd 작업을 붙잡지 않게 실패 즉시 종료한다.
-    process.exit(1);
+    // 단 오류 문구가 파이프에 다 나간 뒤(쓰기 콜백) 종료한다 — 직후 exit 는 미전송분을 버린다.
+    process.stderr.write(`${error.stack ?? error.message}\n`, () => process.exit(1));
   });

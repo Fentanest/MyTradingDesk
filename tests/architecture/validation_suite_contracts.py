@@ -997,3 +997,24 @@ def test_validate_all_runs_ruff_upi_baseline_for_three_packages() -> None:
     assert script.index("TradingAgents Ruff warning baseline") < script.index(
         "ruff_upi_packages=("
     )
+
+
+def test_ts_ast_extractor_output_larger_than_pipe_buffer_is_not_truncated() -> None:
+    # process.exit() right after stdout.write dropped the unflushed rest (8/16 KiB JSON).
+    import time
+
+    source = "export function P(){return (<div>" + "".join(
+        f'<span className="c{i}" data-x={{v{i}}} />' for i in range(3000)
+    ) + "</div>);}"
+    proc = subprocess.Popen(
+        ["node", os.fspath(ROOT / "tests/architecture/ts_ast_extract.mjs"), "--jsx"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    assert proc.stdin is not None
+    proc.stdin.write(source.encode())
+    proc.stdin.close()
+    time.sleep(1)  # a slow reader: the >64 KiB output cannot fit in the pipe meanwhile
+    stdout, stderr = proc.communicate(timeout=60)
+    assert proc.returncode == 0, stderr.decode()
+    assert len(stdout) > 64 * 1024
+    assert len(json.loads(stdout)) == 3001

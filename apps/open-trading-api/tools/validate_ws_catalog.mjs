@@ -416,6 +416,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
-  process.exit(1);
+  // Exit only after the message is flushed; exit right after a pipe write drops the rest.
+  process.stderr.write(`${error?.stack ?? error}\n`, () => process.exit(1));
 });
