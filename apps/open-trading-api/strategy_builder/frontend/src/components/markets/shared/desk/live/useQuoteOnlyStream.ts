@@ -363,6 +363,7 @@ export function useQuoteOnlyStream({
     const close = openStream(
       { code: primary, session, timeframe, codes: streamCodes },
       (frames, syncedAt) => {
+        if (stopped) return;
         onRawFrames?.(frames, syncedAt);
         const scoped = marketRulesFor(market).frameScope === "trading-date"
           ? frames.filter((frame) => quoteContext.tradingDate != null && frame.tradingDate === quoteContext.tradingDate)
@@ -386,6 +387,7 @@ export function useQuoteOnlyStream({
         if (tapeFrames.length > 0) onFrames?.(tapeFrames, syncedAt);
       },
       (error) => {
+        if (stopped) return;
         store.fail(error);
         onDown?.(error);
         void bootstrap();
@@ -415,5 +417,5 @@ export function useQuoteOnlyStream({
     quoteContext.tradingDate,
   ]);
 
-  return snapshot;
+  return enabled && snapshot.connectionKey === connectionKey ? snapshot : EMPTY_QUOTE_ONLY_SNAPSHOT;
 }

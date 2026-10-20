@@ -92,10 +92,13 @@ export function useDeskController(
   const [feedEnabled, setFeedEnabled] = useState(true);
   const [filterVisible, setFilterVisible] = useState(false);
   const [filter, setFilter] = useState("");
-  const [prefilledPrice, setPrefilledPrice] = useState<DeskPrefillRequest | null>(null);
+  const prefillKey = `${market}:${selected}:${session}`;
+  const [prefill, setPrefill] = useState<{ key: string; request: DeskPrefillRequest } | null>(null);
+  const prefilledPrice = prefill?.key === prefillKey ? prefill.request : null;
+  if (prefill && prefill.key !== prefillKey) setPrefill(null);
   const requestPrefill = useCallback((price: number) => {
-    setPrefilledPrice({ price });
-  }, []);
+    setPrefill({ key: prefillKey, request: { price } });
+  }, [prefillKey]);
 
   // 브로커 변경 직후 한 프레임 동안 어댑터를 끊어 계좌·주문을 포함한 모든
   // 도메인이 새 X-Execution-Broker 문맥으로 즉시 재조회되게 한다.
@@ -106,16 +109,21 @@ export function useDeskController(
   }, [feedEnabled]);
 
   const [authorityLifetime] = useState(() => new SessionAuthorityLifetime());
-  const [authorityResult, setAuthorityResult] = useState<AuthorityResult>({
-    state: "unavailable",
-    reason: "not_requested",
-  });
   const authorityExchange: AuthorityExchange | null = rules.authorityExchange(selected, selectedExchange);
+  const [authoritySnapshot, setAuthoritySnapshot] = useState<{
+    exchange: AuthorityExchange | null; result: AuthorityResult;
+  }>({ exchange: null, result: { state: "unavailable", reason: "not_requested" } });
+  const authorityResult: AuthorityResult = authoritySnapshot.exchange === authorityExchange
+    ? authoritySnapshot.result
+    : { state: "unavailable", reason: authorityExchange ? "not_requested" : "selected_exchange_unknown" };
+  if (authoritySnapshot.exchange !== authorityExchange) {
+    setAuthoritySnapshot({ exchange: authorityExchange, result: authorityResult });
+  }
   useEffect(() => {
     if (!rules.requiresSessionAuthority) return;
     authorityLifetime.reset();
     if (!authorityExchange) {
-      setAuthorityResult({ state: "unavailable", reason: "selected_exchange_unknown" });
+      setAuthoritySnapshot({ exchange: null, result: { state: "unavailable", reason: "selected_exchange_unknown" } });
       setSession("");
       return;
     }
@@ -124,19 +132,21 @@ export function useDeskController(
     let lastRefresh = 0;
     const publish = (next: AuthorityResult) => {
       if (cancelled) return;
-      setAuthorityResult((prev) => {
-        if (prev.state !== next.state) return next;
+      setAuthoritySnapshot((snapshot) => {
+        const replacement = { exchange: authorityExchange, result: next };
+        const prev = snapshot.result;
+        if (snapshot.exchange !== authorityExchange || prev.state !== next.state) return replacement;
         if (prev.state === "unavailable" && next.state === "unavailable") {
-          return prev.reason === next.reason ? prev : next;
+          return prev.reason === next.reason ? snapshot : replacement;
         }
         if (prev.state === "available" && next.state === "available") {
           return prev.expiresMono === next.expiresMono &&
             prev.authority.authority_generation === next.authority.authority_generation &&
             prev.authority.as_of === next.authority.as_of
-            ? prev
-            : next;
+            ? snapshot
+            : replacement;
         }
-        return next;
+        return replacement;
       });
     };
     const refresh = async () => {

@@ -77,6 +77,7 @@ type Confirmation = { title: string; name: string; code: string; side: Side; qua
 type Buyable = { amount: number; quantity: number };
 
 type OrderState = {
+  orderCapabilityKey?: string;
   orderCapability: OrderCapability | null;
   panelVenue: { fingerprint: string; venue: string } | null;
   venueManual: boolean;
@@ -95,6 +96,7 @@ type OrderState = {
   message: string | null;
   error: string | null;
   buyable: Buyable | null;
+  buyableKey?: string;
   buyableLoading: boolean;
   buyableError: string | null;
   clockMs: number;
@@ -289,7 +291,18 @@ export function useDeskOrderController({
 }): DeskOrderController {
   const { authenticated, mode } = useAuth();
   const { provider, profile, providerLabel, setProvider, hydrated, selectionRevision } = useExecutionBroker();
-  const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  const [storedState, dispatch] = useReducer(reducer, INITIAL_STATE);
+  const executionKey = JSON.stringify([provider, profile, selectionRevision, hydrated, authenticated, mode]);
+  const orderCapabilityKey = JSON.stringify([executionKey, market, code, storedState.side, enabled]);
+  const latestCapabilityKey = useRef(orderCapabilityKey);
+  latestCapabilityKey.current = orderCapabilityKey;
+  // 렌더부터 제외한다. effect의 정리/재조회가 실행되기 전에도 이전 정책을
+  // 검증·거래소 버튼·preview 입력으로 사용할 수 없다.
+  const state = {
+    ...storedState,
+    orderCapability: storedState.orderCapabilityKey === orderCapabilityKey
+      ? storedState.orderCapability : null,
+  };
   const brokerCapabilities = state.orderCapability?.broker === provider && state.orderCapability?.profile === profile
     ? state.orderCapability.broker_capabilities : undefined;
   const confirmationRef = useRef<((accepted: boolean) => void) | null>(null);
@@ -299,25 +312,30 @@ export function useDeskOrderController({
   useEffect(() => {
     if (!enabled || !hydrated || !code) return;
     let cancelled = false;
+    dispatch({ type: "patch", patch: { orderCapability: null } });
     const refresh = async () => {
       try {
         const capability = await getOrderCapability(market, code, state.side, requestOptions);
-        if (cancelled) return;
+        if (cancelled || latestCapabilityKey.current !== orderCapabilityKey ||
+            capability.broker !== provider || capability.profile !== profile ||
+            capability.stock_code !== code || capability.action !== state.side) return;
         const choice = capabilitySelection.current;
         const explicit = market === "kr" && capability.routing_mode === "explicit_exchange";
         const invalid = explicit && (choice.invalid || (choice.manual && !capability.allowed_venues.includes(choice.venue)));
         if (invalid) resetOrderConfirmation(market);
-        dispatch({ type: "patch", patch: { orderCapability: capability, ...(explicit ? { venueInvalid: invalid } : {}),
+        dispatch({ type: "patch", patch: { orderCapabilityKey, orderCapability: capability, ...(explicit ? { venueInvalid: invalid } : {}),
           ...(explicit && !choice.manual ? { lsVenue: (capability.default_venue || "") as LsVenue } : {}),
         } });
       } catch {
-        if (!cancelled) dispatch({ type: "patch", patch: { orderCapability: null } });
+        if (!cancelled && latestCapabilityKey.current === orderCapabilityKey) {
+          dispatch({ type: "patch", patch: { orderCapability: null } });
+        }
       }
     };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5_000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [code, enabled, hydrated, market, requestOptions, state.side]);
+  }, [code, enabled, hydrated, market, requestOptions, state.side, provider, profile, orderCapabilityKey]);
   const confirmOrder = useCallback((accepted: boolean) => {
     confirmationRef.current?.(accepted); confirmationRef.current = null;
     dispatch({ type: "patch", patch: { confirmation: null } });
@@ -365,7 +383,7 @@ export function useDeskOrderController({
   const usSession = state.clockMs > 0 ? usSessionAt(new Date(state.clockMs)) : null;
   const usReferenceKey =
     market === "us" && usSession
-      ? `${code}:${normalizeOverseasExchangeCode(exchange)}:${usSession.etDate}`
+      ? `${executionKey}:${code}:${normalizeOverseasExchangeCode(exchange)}:${usSession.etDate}`
       : "";
   const usEtDate = usSession?.etDate ?? "";
   const capabilitySession =
@@ -376,7 +394,7 @@ export function useDeskOrderController({
       : null;
   const capabilityKey =
     market === "us" && capabilitySession
-      ? `${provider}:${capabilitySession}:${code}`
+      ? `${executionKey}:${capabilitySession}:${code}`
       : "";
 
   useEffect(() => {
@@ -433,6 +451,7 @@ export function useDeskOrderController({
     }
     let cancelled = false;
     const regular = normalizeOverseasExchangeCode(exchange);
+    dispatch({ type: "patch", patch: { usReference: null } });
     const productType = productTypeForOverseasMarket(regular);
     void Promise.all([
       getOverseasSearchInfo(productType, code, mode),
@@ -488,6 +507,16 @@ export function useDeskOrderController({
   const brokerReady =
     enabled &&
     !!brokerCapabilities && (!brokerCapabilities.requires_account_auth || authenticated);
+  const buyableKey = JSON.stringify([
+    executionKey, market, code, exchange, session, capabilitySession, state.side,
+    state.priceType, effectivePrice, state.lsVenue, account?.accountNo, account?.productCode,
+  ]);
+  const buyableEligible = brokerReady && state.side === "BUY" && !!code && effectivePrice > 0;
+  const buyableCurrent = buyableEligible && state.buyableKey === buyableKey;
+  const currentBuyable = buyableCurrent && !state.buyableLoading ? state.buyable : null;
+  const buyableLoading = buyableEligible && (!buyableCurrent || state.buyableLoading);
+  const currentReference = enabled && brokerCapabilities?.overseas_reference &&
+    state.usReference?.key === usReferenceKey ? state.usReference : null;
 
   useEffect(() => {
     if (!brokerReady || state.side !== "BUY" || !code || deferredPrice <= 0) {
@@ -497,8 +526,10 @@ export function useDeskOrderController({
       });
       return;
     }
+    // deferred price가 이전 입력을 가리키는 렌더에서는 이전 가격으로 다시 묻지 않는다.
+    if (deferredPrice !== effectivePrice) return;
     let cancelled = false;
-    dispatch({ type: "patch", patch: { buyableLoading: true, buyableError: null } });
+    dispatch({ type: "patch", patch: { buyableKey, buyable: null, buyableLoading: true, buyableError: null } });
     const request =
       market === "kr"
         ? getBuyableAmount(code, state.priceType === "market" ? 0 : deferredPrice)
@@ -521,7 +552,7 @@ export function useDeskOrderController({
     void request
       .then((buyable) => {
         if (!cancelled) {
-          dispatch({ type: "patch", patch: { buyable, buyableError: null } });
+          dispatch({ type: "patch", patch: { buyableKey, buyable, buyableError: null } });
         }
       })
       .catch((error) => {
@@ -544,17 +575,20 @@ export function useDeskOrderController({
     return () => {
       cancelled = true;
     };
-  }, [brokerReady, capabilitySession, code, deferredPrice, exchange, market, mode, state.priceType, state.side]);
+  }, [brokerReady, capabilitySession, code, deferredPrice, effectivePrice, exchange, market, mode, state.priceType, state.side, buyableKey]);
 
   const maxQuantity =
-    state.side === "BUY" ? (state.buyable?.quantity ?? 0) : (position?.orderableQty ?? position?.qty ?? 0);
+    state.side === "BUY" ? (currentBuyable?.quantity ?? 0) : (position?.orderableQty ?? position?.qty ?? 0);
+  const ratioContext = JSON.stringify([buyableKey, maxQuantity, buyableLoading, brokerReady]);
+  const latestRatioContext = useRef(ratioContext);
+  latestRatioContext.current = ratioContext;
   const applyRatio = useCallback(
     (ratio: number) => {
-      if (maxQuantity <= 0) return;
+      if (latestRatioContext.current !== ratioContext || maxQuantity <= 0) return;
       const next = ratio >= 1 ? maxQuantity : Math.max(1, Math.floor(maxQuantity * ratio));
       dispatch({ type: "patch", patch: { quantity: String(next) } });
     },
-    [maxQuantity],
+    [maxQuantity, ratioContext],
   );
 
   useEffect(() => {
@@ -591,7 +625,7 @@ export function useDeskOrderController({
 
   const usRoute = usRouteAt(
     state.clockMs,
-    state.usReference?.key === usReferenceKey ? state.usReference : null,
+    currentReference,
   );
   const currentCapability =
     state.usCapability?.key === capabilityKey ? state.usCapability : null;
@@ -652,7 +686,7 @@ export function useDeskOrderController({
     if (!(lastPrice && lastPrice > 0)) return "실시간 현재가 동기화 후 주문할 수 있습니다";
     if (quantity <= 0) return "주문 수량을 1주 이상 입력해 주세요";
     if (state.priceType === "limit" && effectivePrice <= 0) return "지정가 주문 가격을 확인해 주세요";
-    if (state.side === "BUY" && state.buyable && quantity > state.buyable.quantity) {
+    if (state.side === "BUY" && currentBuyable && quantity > currentBuyable.quantity) {
       return "매수 가능 수량을 초과했습니다";
     }
     if (state.side === "SELL" && maxQuantity <= 0) return "매도 가능한 실제 보유 수량이 없습니다";
@@ -661,7 +695,7 @@ export function useDeskOrderController({
       return "실전 주문 전송 전에는 실전 보호 헤더를 체크하거나 dry-run only로 먼저 점검해 주세요";
     }
     return null;
-  }, [venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, mode, quantity, state.buyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
@@ -932,7 +966,9 @@ export function useDeskOrderController({
   }, [resolveAndConfirm, cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route]);
 
   return {
-    state,
+    state: { ...state, buyable: currentBuyable, buyableLoading,
+      buyableError: buyableCurrent ? state.buyableError : null,
+      usReference: currentReference, usCapability: currentCapability },
     market,
     session,
     provider,

@@ -462,6 +462,8 @@ function DeskOrderActivityPanelImpl({
 
   // 주문 목록이 아직 없다 — 표를 목업 주문으로 채우지 않는다.
   if (!orders || !meta) {
+    // 계좌/종목 전환 후 같은 주문번호가 와도 이전 정정 입력을 이어 쓰지 않는다.
+    if (editingOrderNo !== null) setEditingOrderNo(null);
     return (
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>

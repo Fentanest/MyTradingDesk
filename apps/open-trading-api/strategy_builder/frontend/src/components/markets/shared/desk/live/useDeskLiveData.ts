@@ -402,7 +402,7 @@ export function useDeskLiveData({
   const adapter = deskLiveAdapterFor(market);
   const rules = adapter.rules;
   const { authenticated, mode, hts_id: realtimeUserId } = useAuth();
-  const { provider: executionBroker } = useExecutionBroker();
+  const { provider: executionBroker, profile, selectionRevision, hydrated } = useExecutionBroker();
   const pageVisible = useSyncExternalStore(
     subscribePageVisibility,
     getPageVisibleSnapshot,
@@ -453,8 +453,14 @@ export function useDeskLiveData({
   // 시장 전환·목업 토글에서는 목록 자체가 다른 것이라 그대로 비운다.
   const identity = `${market}:${code}:${enabled ? "live" : "off"}`;
   const listIdentity = `${market}:${enabled ? "live" : "off"}`;
+  const executionIdentity = JSON.stringify([executionBroker, profile, selectionRevision, hydrated, authenticated, mode, realtimeUserId]);
+  const chartIdentity = JSON.stringify([timeframe, rules.candleSession(session, timeframe)]);
+  const requestScope = useRef({ identity, executionIdentity, chartIdentity, session });
+  requestScope.current = { identity, executionIdentity, chartIdentity, session };
   const [lastIdentity, setLastIdentity] = useState(identity);
   const [lastListIdentity, setLastListIdentity] = useState(listIdentity);
+  const [lastExecutionIdentity, setLastExecutionIdentity] = useState(executionIdentity);
+  const [lastChartIdentity, setLastChartIdentity] = useState(chartIdentity);
   /**
    * 사이드바 스파크라인의 코드별 계열 — **백필 시드 + 이 연결의 라이브 꼬리**.
    * 종전에는 등락률을 시드로 쓴 LCG 난수 곡선을 그렸고(가짜), 그걸 지운 뒤에는
@@ -496,6 +502,23 @@ export function useDeskLiveData({
     }
   }
 
+  if (lastExecutionIdentity !== executionIdentity) {
+    setLastExecutionIdentity(executionIdentity);
+    setOverlay((prev) => ({ ...prev, account: undefined, holdings: undefined,
+      myPosition: undefined, orders: undefined, orderMeta: undefined, orderHistory: undefined }));
+    setStatus((prev) => ({ ...prev, account: { origin: "sample" }, orders: { origin: "sample" } }));
+  }
+  // 전 주기·국장 선택 축은 서로 다른 봉이다. 미장 전 세션 분봉은
+  // candleSession="all"이므로 활성 세션 변화만으로 이력을 지우지 않는다.
+  if (lastChartIdentity !== chartIdentity) {
+    setLastChartIdentity(chartIdentity);
+    setOverlay((prev) => ({ ...prev, candles: undefined, officialCandles: undefined,
+      indicators: undefined, rsSeries: undefined, rsNote: undefined, candleAxis: undefined,
+      candleAuthority: undefined, candleEvidence: undefined, persistenceCoverage: undefined,
+      deskChart: undefined, sessionFormingBar: undefined, liveBarPolicy: undefined }));
+    setStatus((prev) => ({ ...prev, candles: { origin: "sample" } }));
+  }
+
   // 세션 탭 전환 — 고빈도 스냅샷과 **overlay 의 세션 종속 조각**을 함께 비운다.
   // overlay 를 통째로 비우지는 않는다: 세션과 무관한 카드(재무·뉴스·AI 분석·
   // 계좌 …)까지 탭을 누를 때마다 빈 상태로 깜빡이기 때문이다.
@@ -506,9 +529,8 @@ export function useDeskLiveData({
   //   · hero                    — 현재가/거래량 요약(세션 축 조회)
   //   · intraday                — 당일 3분봉(미장은 세션 창으로 잘린 계열)
   //   · sparkStore              — 사이드바 체결가 꼬리(축별 계열)
-  // candles/indicators 는 남긴다 — 세션이 deps 인 effect 가 즉시 재조회하고,
-  // 어느 축으로 그렸는지는 `candleAxis` 와 status 사유로 화면에 남는다. 매 탭
-  // 클릭마다 차트를 비우면 규칙 13 이 지키려는 "이미 그려진 구간"이 사라진다.
+  // 봉은 위 chartIdentity가 소유한다. 미장 전 세션 이력은 유지하고,
+  // 국장 선택 축의 봉·지표는 새 축 응답 전까지 비운다.
   const [lastSession, setLastSession] = useState(session);
   if (lastSession !== session) {
     setLastSession(session);
@@ -526,6 +548,10 @@ export function useDeskLiveData({
       setSparkNote(null);
     }
     setOverlay((prev) => resetOverlayForSessionChange(prev, rules));
+    if (market === "kr") {
+      setOverlay((prev) => ({ ...prev, technical: undefined, flow: undefined }));
+      setStatus((prev) => ({ ...prev, technical: { origin: "sample" }, flow: { origin: "sample" } }));
+    }
   }
 
   // 인터벌 콜백이 항상 최신 세션/기간을 읽도록 ref 경유 — ref 갱신은 렌더가
@@ -769,6 +795,17 @@ export function useDeskLiveData({
       // refcount 로 받아, **마지막 소비자가 떠날 때만** 실제 요청을 끊는다 —
       // 한 도메인의 정리가 남의 조회를 죽이지 않게 하기 위해서다.
       const controller = new AbortController();
+      const scope = requestScope.current;
+      const scopeCurrent = () => {
+        const current = requestScope.current;
+        const sessionScoped = (adapter.market === "kr"
+          ? ["quote", "hero", "orderbook", "intraday", "technical", "flow"]
+          : ["quote", "hero", "orderbook"]).includes(domain);
+        return scope.identity === current.identity &&
+          (!sessionScoped || scope.session === current.session) &&
+          (domain !== "candles" || scope.chartIdentity === current.chartIdentity) &&
+          (!(domain === "account" || domain === "orders") || scope.executionIdentity === current.executionIdentity);
+      };
       // US authority arrives after the first requests. Only session-sensitive
       // domains restart on that change; discarding company/account/all-session
       // history responses here left their initial slots pending indefinitely.
@@ -813,7 +850,7 @@ export function useDeskLiveData({
         if (domain === "orderbook" && adapter.fetchAuction) {
           void adapter.fetchAuction({ ...context, signal: controller.signal }).then((patch) => {
             const current = makeCtx();
-            if (cancelled || controller.signal.aborted || generation !== requestGeneration ||
+            if (cancelled || !scopeCurrent() || controller.signal.aborted || generation !== requestGeneration ||
                 context.code !== current.code || context.session !== current.session ||
                 requestedAuctionRevision !== auctionRevision.current) return;
             // Apply only the independent indication, even if the book request fails.
@@ -825,7 +862,7 @@ export function useDeskLiveData({
             ? withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }))
             : fetcher({ ...context, signal: controller.signal }));
           const current = makeCtx();
-          if (!responseStillCurrent(
+          if (!scopeCurrent() || !responseStillCurrent(
             { code: context.code, session: responseSession(context), generation },
             { code: current.code, session: responseSession(current), generation: requestGeneration },
             cancelled,
@@ -851,7 +888,7 @@ export function useDeskLiveData({
           apply(domain, patch);
         } catch (error) {
           const current = makeCtx();
-          if (!controller.signal.aborted && responseStillCurrent(
+          if (scopeCurrent() && !controller.signal.aborted && responseStillCurrent(
             { code: context.code, session: responseSession(context), generation },
             { code: current.code, session: responseSession(current), generation: requestGeneration },
             cancelled,
@@ -1668,12 +1705,12 @@ export function useDeskLiveData({
   useEffect(() => {
     if (!executionReady) return;
     return runDomain("account", adapter.fetchAccount);
-  }, [executionReady, adapter, runDomain]);
+  }, [executionReady, executionIdentity, adapter, runDomain]);
 
   useEffect(() => {
     if (!executionReady) return;
     return runDomain("orders", adapter.fetchOrders);
-  }, [executionReady, adapter, runDomain]);
+  }, [executionReady, executionIdentity, adapter, runDomain]);
 
   // ── 체결통보 스트림(WS) — **계좌/모드 단위 1연결** ────────────────────
   // 종목·세션과 무관한 스트림이라 deps 에 code/session 이 없다(구
@@ -1696,12 +1733,16 @@ export function useDeskLiveData({
     // 다른 브로커의 통보 코드를 추측해 구독하지 않고 주문 REST 폴만 유지한다.
     // 인증/모드/HTS ID/브로커를 React 상태에서 직접 읽으므로 로그아웃·재로그인·
     // 전환 때 이 effect 정리가 이전 연결을 닫고 새 문맥으로만 다시 연다.
+    let cancelled = false;
+    const scope = requestScope.current;
+    const current = () => !cancelled && scope.executionIdentity === requestScope.current.executionIdentity;
     const close = adapter.openNoticeStream(
       { mode, realtimeUserId },
-      applyOrderNotice,
-      applyNoticeStatus,
+      (notice) => { if (current()) applyOrderNotice(notice); },
+      (connected) => { if (current()) applyNoticeStatus(connected); },
     );
     return () => {
+      cancelled = true;
       close();
       // 배지가 죽은 연결을 광고하지 않게 정리 시점에 내린다 — 시장 전환이면
       // 새 어댑터 스트림의 onStatus 가 다시 올린다.
@@ -1714,6 +1755,7 @@ export function useDeskLiveData({
     mode,
     realtimeUserId,
     executionBroker,
+    executionIdentity,
     applyOrderNotice,
     applyNoticeStatus,
   ]);

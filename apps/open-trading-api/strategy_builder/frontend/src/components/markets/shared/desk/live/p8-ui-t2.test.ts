@@ -12,14 +12,15 @@ function runnerHarness() {
  const start = source.indexOf("  const runDomain = useCallback(");
  const end = source.indexOf("\n  // 정식 경로", start);
  const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
- const create = new Function("useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "withDeskRequestTimeout", js + ";return runDomain;");
+ const create = new Function("useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "withDeskRequestTimeout", "requestScope", js + ";return runDomain;");
  let context = { code: "AAPL", session: "", timeframe: "D" };
  const applied: string[] = [], failed: string[] = [];
  const browser = { setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {} };
  const doc = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
  const run = create((f: unknown) => f, { market: "us", rules: { intradayTodayMode: false }, intervals: {} },
   (domain: string) => applied.push(domain), (domain: string) => failed.push(domain), () => ({ ...context }), class {}, responseStillCurrent, performance, browser, doc, "hidden",
-  (signal: AbortSignal, request: (signal: AbortSignal) => Promise<unknown>) => withDeskRequestTimeout(signal, request, 15));
+  (signal: AbortSignal, request: (signal: AbortSignal) => Promise<unknown>) => withDeskRequestTimeout(signal, request, 15),
+  { get current() { return { identity: context.code, session: context.session, chartIdentity: context.timeframe, executionIdentity: "fixture" }; } });
  return { run, applied, failed, setContext: (next: typeof context) => { context = next; } };
 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
