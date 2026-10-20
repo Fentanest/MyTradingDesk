@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -226,6 +227,7 @@ func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	holdings, summary, err := balanceParts(raw)
 	if err != nil {
 		logBrokerReadFailure("kis", trID, err)
@@ -239,6 +241,7 @@ func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	result := successEnvelope(trID, fiber.Map{
+		"cached_at":      observedAt,
 		"deposit":        summary,
 		"holdings":       holdings,
 		"holdings_count": len(holdings),
@@ -270,6 +273,7 @@ func (kisBroker) AccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func (kisBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "kis", normalizeExecutionProfile(profile), "balance")
 	m := executionTradeMode(c, d)
 	trID := "TTTC8434R"
 	if m != "prod" {
@@ -292,14 +296,31 @@ func (kisBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
 	)
 	if err != nil {
 		logBrokerReadFailure("kis", trID, err)
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
+		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	_, summary, err := balanceParts(raw)
 	if err != nil {
 		logBrokerReadFailure("kis", trID, err)
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
+		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	return c.JSON(successEnvelope(trID, summary))
+	summary["cached_at"] = observedAt
+	result := successEnvelope(trID, summary)
+	// Preserve the last success for failures; normal balance requests still fetch.
+	storeMarketCache(cacheKey, trID, result, 0, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
 }
 
 func (kisBroker) Holdings(c *fiber.Ctx, d *Deps, profile string) error {

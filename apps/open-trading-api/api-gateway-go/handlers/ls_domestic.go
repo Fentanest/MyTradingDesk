@@ -6,6 +6,7 @@ import (
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
@@ -31,13 +32,25 @@ func lsAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "ls", normalizeExecutionProfile(profile), "balance")
 	_, raw, err := lsEvaluationBalance(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("ls", "t0424", err)
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
+		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	_, summary := lsNormalizeBalance(raw)
-	return c.JSON(successEnvelope("t0424", summary))
+	summary["cached_at"] = observedAt
+	result := successEnvelope("t0424", summary)
+	// Preserve the last success for failures; normal balance requests still fetch.
+	storeMarketCache(cacheKey, "t0424", result, 0, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
 }
 
 func lsHoldings(c *fiber.Ctx, d *Deps, profile string) error {
@@ -200,8 +213,10 @@ func lsOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	holdings, summary := lsNormalizeBalance(raw)
 	result := successEnvelope("t0424", fiber.Map{
+		"cached_at":        observedAt,
 		"deposit":          summary,
 		"holdings":         holdings,
 		"holdings_count":   len(holdings),

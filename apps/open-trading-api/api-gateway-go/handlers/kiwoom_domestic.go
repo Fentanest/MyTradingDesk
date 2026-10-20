@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
@@ -37,13 +38,25 @@ func kiwoomAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile), "balance")
 	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "kt00018", err)
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
+		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	_, summary := kiwoomNormalizeBalance(raw)
-	return c.JSON(successEnvelope("kt00018", summary))
+	summary["cached_at"] = observedAt
+	result := successEnvelope("kt00018", summary)
+	// Preserve the last success for failures; normal balance requests still fetch.
+	storeMarketCache(cacheKey, "kt00018", result, 0, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
 }
 
 func kiwoomHoldings(c *fiber.Ctx, d *Deps, profile string) error {
@@ -171,8 +184,10 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	holdings, summary := kiwoomNormalizeBalance(raw)
 	result := successEnvelope("kt00018", fiber.Map{
+		"cached_at":        observedAt,
 		"deposit":          summary,
 		"holdings":         holdings,
 		"holdings_count":   len(holdings),

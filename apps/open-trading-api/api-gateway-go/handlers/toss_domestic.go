@@ -41,17 +41,28 @@ func tossAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
-	raw, cash, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "toss", normalizeExecutionProfile(profile), "balance")
+	raw, cash, observedAt, cashErr, err := tossHoldingsWithCash(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			stale["stale"] = true
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
+		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	_, summary := tossNormalizeHoldings(raw, cash, cashErr)
-	return c.JSON(successEnvelope("TOSS-HOLDINGS", summary))
+	summary["cached_at"] = observedAt.Format(time.RFC3339Nano)
+	result := successEnvelope("TOSS-HOLDINGS", summary)
+	// Preserve the last success for failures; normal balance requests still fetch.
+	storeMarketCache(cacheKey, "TOSS-HOLDINGS", result, 0, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
 }
 
 func tossHoldings(c *fiber.Ctx, d *Deps, profile string) error {
-	raw, cash, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	raw, cash, _, cashErr, err := tossHoldingsWithCash(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
@@ -175,7 +186,7 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
 		return c.JSON(cloneMarketPayload(entry.payload))
 	}
-	raw, cash, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	raw, cash, observedAt, cashErr, err := tossHoldingsWithCash(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -188,6 +199,7 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	holdings, summary := tossNormalizeHoldings(raw, cash, cashErr)
 	result := successEnvelope("TOSS-HOLDINGS", fiber.Map{
+		"cached_at":        observedAt.Format(time.RFC3339Nano),
 		"deposit":          summary,
 		"holdings":         holdings,
 		"holdings_count":   len(holdings),
@@ -291,19 +303,21 @@ func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCance
 	}, nil
 }
 
-func tossHoldingsWithCash(c *fiber.Ctx, d *Deps, profile string) (map[string]any, *int, error, error) {
+func tossHoldingsWithCash(c *fiber.Ctx, d *Deps, profile string) (map[string]any, *int, time.Time, error, error) {
 	if d.Toss == nil || !d.Toss.Available(profile) {
-		return nil, nil, nil, fmt.Errorf("toss credentials not configured")
+		return nil, nil, time.Time{}, nil, fmt.Errorf("toss credentials not configured")
 	}
 	_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodGet, "/api/v1/holdings", nil, true)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, time.Time{}, nil, err
 	}
+	// Retain the holdings receipt time when the optional cash lookup fails.
+	observedAt := time.Now().UTC()
 	amount, cashErr := tossKRWBuyingPower(c.Context(), d.Toss, profile)
 	if cashErr != nil {
-		return raw, nil, cashErr, nil
+		return raw, nil, observedAt, cashErr, nil
 	}
-	return raw, &amount, nil, nil
+	return raw, &amount, time.Now().UTC(), nil, nil
 }
 
 // Buying power is orderable KRW cash, not withdrawable cash or a settled deposit.
