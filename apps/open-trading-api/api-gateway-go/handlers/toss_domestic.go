@@ -22,7 +22,7 @@ func tossAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	account, err := d.Toss.Account(c.Context(), profile)
 	if err != nil {
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	return c.JSON(successEnvelope("TOSS-ACCOUNT-INFO", fiber.Map{
 		"account_no":              maskAccount(account.AccountNo),
@@ -42,7 +42,7 @@ func tossAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
 	raw, cash, cashErr, err := tossHoldingsWithCash(c, d, profile)
 	if err != nil {
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	_, summary := tossNormalizeHoldings(raw, cash, cashErr)
 	return c.JSON(successEnvelope("TOSS-HOLDINGS", summary))
@@ -51,7 +51,7 @@ func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
 func tossHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	raw, cash, cashErr, err := tossHoldingsWithCash(c, d, profile)
 	if err != nil {
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	holdings, _ := tossNormalizeHoldings(raw, cash, cashErr)
 	return c.JSON(successEnvelope("TOSS-HOLDINGS", holdings))
@@ -80,22 +80,11 @@ func tossBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPric
 			stale["stale_reason"] = err.Error()
 			return c.JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	result := asMap(raw["result"])
-	amount := asInt(result["cashBuyingPower"])
-	price := requestPrice
-	quantity := 0
-	if price > 0 && amount > 0 {
-		quantity = amount / price
-	}
-	out := successEnvelope("TOSS-BUYING-POWER", fiber.Map{
-		"stock_code":       normalizeStockCode(code),
-		"price":            price,
-		"amount":           amount,
-		"quantity":         quantity,
-		"amount_formatted": formatWon(amount),
-	})
+	amount, valid := portfolioRequiredNumber(result, "cashBuyingPower")
+	out := successEnvelope("TOSS-BUYING-POWER", domesticCashBuyable(code, requestPrice, amount, valid))
 	storeMarketCache(cacheKey, "TOSS-BUYING-POWER", out, buyableCacheTTL, buyableCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))
 }
@@ -114,7 +103,7 @@ func tossPending(c *fiber.Ctx, d *Deps, profile string) error {
 			stale["stale_reason"] = err.Error()
 			return c.JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	_ = raw
 	out := successEnvelope("TOSS-ORDERS-OPEN", fiber.Map{
@@ -139,7 +128,7 @@ func tossOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 			stale["stale_reason"] = err.Error()
 			return c.JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	closedOrders, _, err := tossFetchOrders(c, d, profile, "CLOSED")
 	if err != nil {
@@ -149,7 +138,7 @@ func tossOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 			stale["stale_reason"] = err.Error()
 			return c.JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	byOrder := make(map[string]fiber.Map, len(openOrders)+len(closedOrders))
 	for _, order := range openOrders {
@@ -187,7 +176,7 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 			stale["stale_reason"] = err.Error()
 			return c.JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	holdings, summary := tossNormalizeHoldings(raw, cash, cashErr)
 	result := successEnvelope("TOSS-HOLDINGS", fiber.Map{
@@ -429,12 +418,10 @@ func tossNormalizeHoldings(raw map[string]any, cash *int, cashErr error) ([]fibe
 	if cash == nil {
 		summary["cash_state"] = "unavailable"
 		summary["cash_reason"] = "주문가능 현금 조회 실패"
-		if cashErr != nil {
-			summary["cash_reason"] = cashErr.Error()
-		}
 		summary["valuation_status"] = "partial"
-		summary["total_eval"] = evalAmount
-		summary["total_eval_formatted"] = formatWon(evalAmount)
+		summary["deposit"] = nil
+		summary["total_eval"] = nil
+		summary["total_eval_formatted"] = "—"
 		return holdings, summary
 	}
 	summary["deposit"] = *cash

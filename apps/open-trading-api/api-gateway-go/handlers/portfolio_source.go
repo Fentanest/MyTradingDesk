@@ -248,12 +248,12 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 	at := source.observedNow()
 	account := basePortfolioAccount("kiwoom", at)
 	account.FlowCoverage = &portfoliomodel.FlowCoverage{Status: "not_requested"}
-	_, domestic, err := deps.Kiwoom.Call(ctx, "prod", "/api/dostk/acnt", "kt00018", map[string]any{"qry_tp": "2", "dmst_stex_tp": "KRX"})
-	if err != nil {
+	domestic, err := kiwoomDomesticPages(ctx, deps.Kiwoom, "prod", "kt00018", map[string]any{"qry_tp": "2", "dmst_stex_tp": "KRX"}, "acnt_evlt_remn_indv_tot")
+	if err != nil && domestic == nil {
 		return portfoliomodel.SourceAccount{}, fmt.Errorf("kiwoom domestic balance: %w", err)
 	}
 	holdings, _ := kiwoomNormalizeBalance(domestic)
-	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty"))
+	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty"))
 	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
 	_, deposit, depositErr := deps.Kiwoom.Call(ctx, "prod", "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
 	if depositErr != nil {
@@ -336,13 +336,16 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	}
 	at := source.observedNow()
 	account := basePortfolioAccount("ls", at)
-	_, domestic, err := deps.LS.Call(ctx, "prod", "/stock/accno", "t0424", lsPortfolioBalanceRequest(accountNo, password, "0"))
-	if err != nil {
+	domestic, err := lsDomesticPages(ctx, deps.LS, "prod", "t0424", lsPortfolioBalanceRequest(accountNo, password, "0"))
+	if err != nil && domestic == nil {
 		return portfoliomodel.SourceAccount{}, portfolioLSError{portfolioLSDiagnostic("t0424", domestic, err)}
 	}
-	_, projected, projectionErr := deps.LS.Call(ctx, "prod", "/stock/accno", "t0424", lsPortfolioBalanceRequest(accountNo, password, "1"))
+	projected, projectionErr := lsDomesticPages(ctx, deps.LS, "prod", "t0424", lsPortfolioBalanceRequest(accountNo, password, "1"))
+	if projectionErr != nil {
+		projected = nil
+	}
 	holdings, _ := lsNormalizePortfolioBalance(domestic, projected)
-	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty"))
+	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty"))
 	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
 	if amount, state := portfolioCashValue(asMap(domestic["t0424OutBlock"]), "sunamt1"); state == portfolioCashActual {
 		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
@@ -811,6 +814,11 @@ type kisPortfolioPage struct {
 // are not a complete listing. Only a first-page failure is returned as error.
 func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, userID, path, trID string, params map[string]string,
 	fkParam, nkParam, fkField, nkField string) ([]kisPortfolioPage, string, error) {
+	return kisAccountPages(portfolioReadKISContext(ctx), source.deps, userID, "prod", path, trID, params, fkParam, nkParam, fkField, nkField)
+}
+
+func kisAccountPages(ctx context.Context, deps *Deps, userID, mode, path, trID string, params map[string]string,
+	fkParam, nkParam, fkField, nkField string) ([]kisPortfolioPage, string, error) {
 	query := make(map[string]string, len(params))
 	for key, value := range params {
 		query[key] = value
@@ -818,9 +826,9 @@ func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, user
 	seen := map[string]bool{strings.TrimSpace(query[fkParam]) + "\x00" + strings.TrimSpace(query[nkParam]): true}
 	var pages []kisPortfolioPage
 	var headers map[string]string
-	var previousRows []byte
+	seenRows := map[string]bool{}
 	for len(pages) < kisPortfolioMaxPages {
-		raw, responseHeaders, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet, path, trID, query, nil, headers)
+		raw, responseHeaders, err := deps.KIS.CallWithHeaders(ctx, userID, mode, http.MethodGet, path, trID, query, nil, headers)
 		var doc map[string]any
 		if err == nil {
 			if decodeErr := json.Unmarshal(raw, &doc); decodeErr != nil || doc == nil {
@@ -834,10 +842,10 @@ func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, user
 			return pages, "page_error", nil
 		}
 		rows, _ := json.Marshal(doc["output1"])
-		if len(pages) > 0 && len(firstArrayObjectsByKeys(doc, "output1")) > 0 && string(rows) == string(previousRows) {
+		if len(pages) > 0 && len(firstArrayObjectsByKeys(doc, "output1")) > 0 && seenRows[string(rows)] {
 			return pages, "page_repeated", nil
 		}
-		previousRows = rows
+		seenRows[string(rows)] = true
 		pages = append(pages, kisPortfolioPage{raw: raw, doc: doc})
 		switch kisContinuationClass(responseHeaders) {
 		case "final":

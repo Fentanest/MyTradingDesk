@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -617,4 +618,48 @@ func formatGrouped(n int64) string {
 		out = append(out, s[i:i+3]...)
 	}
 	return sign + string(out)
+}
+
+// A cash ceiling without an order price cannot establish a market-order quantity.
+// A positive price yields an estimate, never a broker-confirmed hard limit.
+func domesticCashBuyable(code string, price int, amount float64, valid bool) fiber.Map {
+	out := fiber.Map{"stock_code": normalizeStockCode(code), "price": price,
+		"amount": nil, "quantity": nil, "amount_state": "unavailable", "quantity_state": "unavailable"}
+	if !valid || amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return out
+	}
+	out["amount"], out["amount_state"] = amount, "actual"
+	out["amount_formatted"] = formatWon(int(amount))
+	if price > 0 {
+		out["quantity"], out["quantity_state"] = math.Floor(amount/float64(price)), "estimated"
+	}
+	return out
+}
+
+// Desktop lists must reach the provider's final page before entering the cache.
+func kisDomesticRead(d *Deps, ctx context.Context, userID, mode, path, trID string, params map[string]string, _ any) ([]byte, error) {
+	pages, end, err := kisAccountPages(ctx, d, userID, mode, path, trID, params,
+		"CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100")
+	if err != nil {
+		return nil, err
+	}
+	if end != "final" {
+		return nil, fmt.Errorf("조회 미완료")
+	}
+	merged := pages[0].doc
+	rows := []any{}
+	for _, page := range pages {
+		values, ok := page.doc["output1"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("조회 실패")
+		}
+		for _, value := range values {
+			if _, ok := value.(map[string]any); !ok {
+				return nil, fmt.Errorf("조회 실패")
+			}
+		}
+		rows = append(rows, values...)
+	}
+	merged["output1"] = rows
+	return json.Marshal(merged)
 }

@@ -79,7 +79,7 @@ func TestTossHoldingsOfficialKRWCashAndFailurePartial(t *testing.T) {
 				if summary["deposit"] != float64(tc.wantAmount) || summary["total_eval"] != float64(tc.wantAmount+240) || summary["cash_basis"] != "toss_krw_buying_power" || summary["valuation_status"] != "complete" {
 					t.Fatalf("cash summary = %#v", summary)
 				}
-			} else if _, ok := summary["deposit"]; ok || summary["valuation_status"] != "partial" || summary["cash_state"] != "unavailable" || summary["cash_reason"] == "" || strings.Contains(asString(summary["cash_reason"]), "upstream unavailable") {
+			} else if summary["deposit"] != nil || summary["total_eval"] != nil || summary["valuation_status"] != "partial" || summary["cash_state"] != "unavailable" || summary["cash_reason"] == "" || strings.Contains(asString(summary["cash_reason"]), "upstream unavailable") {
 				t.Fatalf("failed cash lookup summary = %#v", summary)
 			}
 			infoResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/info", nil))
