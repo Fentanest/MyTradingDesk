@@ -76,8 +76,9 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 				live, failed = quotes[code], err != nil
 			}
 			value := selectLastKnownPrice(c.Context(), d, "kr", axis, code, live, lastKnownNow(d))
-			failed = failed || value.StaleReason == "last_known_reader_degraded"
-			if failed {
+			failed = failed || value.QueryFailed
+			value.QueryFailed = failed
+			if failed && value.Price == nil {
 				c.Status(fiber.StatusBadGateway)
 			}
 			payload := successEnvelope(lsPriceSeedTRID, fiber.Map{
@@ -86,9 +87,11 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 				"source": value.Source, "quote_axis": axis, "kind": value.Kind,
 				"price_date": value.PriceDate, "quoted_at": value.QuotedAt,
 				"observed_at": value.ObservedAt, "display_only": true,
+				"stale_reason": value.StaleReason, "daily_close_reason": value.DailyCloseReason,
+				"durable_at":  value.DurableAt,
 				"unavailable": value.Price == nil, "query_failed": failed,
 			})
-			if failed {
+			if failed && value.Price == nil {
 				payload["status"] = "error"
 			}
 			return c.JSON(payload)
@@ -144,17 +147,14 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 			lsFundamentalsExchange(c.Query("market", "UN")),
 		)
 		if fundamentalsErr != nil {
-			c.Status(fiber.StatusBadGateway)
-			data["query_failed"] = true
+			data["fundamentals_query_failed"] = true
 			log.Printf("fundamentals lookup failed symbol=%s reason=%q", code, fundamentalsErr.Error())
 		}
 		if fundamentals == nil || !parseBoolLoose(fundamentals["available"]) {
 			data["fundamentals_unavailable"] = true
-			data["fundamentals_unavailable_reason"] = "조회 실패"
-			data["query_failed"] = true
-			c.Status(fiber.StatusBadGateway)
-			if fundamentalsErr == nil {
-				log.Printf("fundamentals lookup failed symbol=%s reason=no_supported_fields", code)
+			data["fundamentals_unavailable_reason"] = "데이터 없음"
+			if fundamentalsErr != nil {
+				data["fundamentals_unavailable_reason"] = "조회 실패"
 			}
 		} else {
 			fields := asMap(fundamentals["fields"])
@@ -167,9 +167,9 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 				}
 			}
 			data["fundamentals_unavailable"] = false
-			if fundamentalsErr != nil {
+			if fundamentalsErr != nil || parseBoolLoose(fundamentals["stale"]) {
 				data["fundamentals_stale"] = true
-				data["fundamentals_unavailable_reason"] = "조회 실패"
+				data["fundamentals_unavailable_reason"] = fundamentals["stale_reason"]
 			}
 			data["fundamentals_partial"] = parseBoolLoose(fundamentals["partial"])
 			data["fundamentals_sources"] = fundamentals["raw_availability"]
@@ -215,9 +215,6 @@ func fetchDomesticFundamentalsLS(
 		if err == nil && parseBoolLoose(payload["available"]) {
 			break
 		}
-		if err == nil {
-			err = fmt.Errorf("KIS stock-info returned no supported fields")
-		}
 		if attempt < domesticFundamentalsAttempts {
 			timer := time.NewTimer(time.Duration(attempt) * domesticFundamentalsBackoff)
 			select {
@@ -230,11 +227,14 @@ func fetchDomesticFundamentalsLS(
 			}
 		}
 	}
-	if err != nil {
+	if err != nil || !parseBoolLoose(payload["available"]) {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = "조회 실패"
+			stale["stale_reason"] = "데이터 없음"
+			if err != nil {
+				stale["stale_reason"] = "조회 실패"
+			}
 			return stale, err
 		}
 		return nil, err
@@ -277,12 +277,13 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 				live, failed = books[code], err != nil
 			}
 			value := selectLastKnownBook(d, "kr", venueForMarket(c.Query("market", "UN")), code, live)
-			failed = failed || value.StaleReason == "last_known_reader_degraded"
-			if failed {
+			failed = failed || value.QueryFailed
+			value.QueryFailed = failed
+			if failed && !value.Present {
 				c.Status(fiber.StatusBadGateway)
 			}
 			payload := successEnvelope(lsOrderbookSeedTRID, value)
-			if failed {
+			if failed && !value.Present {
 				payload["status"] = "error"
 			}
 			return c.JSON(payload)

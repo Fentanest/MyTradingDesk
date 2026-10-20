@@ -36,6 +36,7 @@ type lastKnownPriceDTO struct {
 	ChangePct        *float64 `json:"change_pct,omitempty"`
 	PreviousClose    *float64 `json:"previous_close,omitempty"`
 	DisplayOnly      bool     `json:"display_only"`
+	QueryFailed      bool     `json:"query_failed"`
 }
 
 func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
@@ -58,14 +59,18 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 		}
 	}
 	now := lastKnownNow(d)
+	redisFailed := readError
+	available := false
 	out := make([]lastKnownPriceDTO, 0, len(codes))
 	for _, code := range codes {
 		value := selectLastKnownPrice(c.Context(), d, market, axis, code, quotes[code], now)
-		readError = readError || value.StaleReason == "last_known_reader_degraded"
+		value.QueryFailed = redisFailed || value.QueryFailed
+		readError = readError || value.QueryFailed
+		available = available || value.Price != nil
 		out = append(out, value)
 	}
 
-	if readError {
+	if readError && !available {
 		c.Status(fiber.StatusBadGateway)
 	}
 	return c.JSON(fiber.Map{"source": "ls-last-known", "market": market, "quote_axis": axis, "quotes": out, "query_failed": readError})
@@ -211,17 +216,30 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 	}
 
 	var quoted *string
+	source, staleReason, dailyReason := "daily_close", "official_daily_close", ""
 	if market == "kr" && axis == "krx" {
 		regular, at, failure := lastKnownRegularClose(ctx, d, cache, code, date, now)
-		if failure != "" {
-			return lastKnownPriceDTO{}, false, failure
+		if failure == "" {
+			price, quoted = *regular, at
+		} else {
+			// U-KH5: the verified full-session daily close remains a valid
+			// display value. Missing regular evidence must not erase it.
+			source, staleReason, dailyReason = "daily_close_full", "regular_close_unavailable", failure
+			for _, bar := range bars {
+				if time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02") == date && bar.QuotedAt != nil {
+					trade, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt)
+					if err == nil && trade.In(kstZone).Format("2006-01-02") == date && !trade.After(now) {
+						quoted = bar.QuotedAt
+					}
+				}
+			}
 		}
-		price, quoted = *regular, at
 	}
 	result := lastKnownPriceDTO{
 		Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis,
-		Price: &price, Source: "daily_close", PriceDate: date, QuotedAt: quoted,
-		ObservedAt: nil, StaleReason: "official_daily_close", DurableAt: nil,
+		Price: &price, Source: source, PriceDate: date, QuotedAt: quoted,
+		ObservedAt: nil, StaleReason: staleReason, DurableAt: nil,
+		DailyCloseReason: dailyReason, DisplayOnly: true,
 	}
 	// D4: US closed-market display only. Use the same adjusted regular-history
 	// response for both closes; never query again or attach a current/daytime
@@ -241,7 +259,7 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 			result.Change, result.ChangePct, result.PreviousClose = &change, &rate, &previousClose
 		}
 	}
-	return result, true, ""
+	return result, true, dailyReason
 }
 
 func lastKnownDTOAfter(candidate, current lastKnownPriceDTO) bool {
@@ -398,6 +416,7 @@ type lastKnownOrderbookDTO struct {
 	Source      string  `json:"source"`
 	StaleReason string  `json:"stale_reason"`
 	DisplayOnly bool    `json:"display_only"`
+	QueryFailed bool    `json:"query_failed"`
 }
 
 func lastKnownBookView(book marketdata.Orderbook, market, axis string) (marketdata.Orderbook, bool) {
@@ -456,7 +475,7 @@ func selectLastKnownBook(d *Deps, market, axis, code string, live marketdata.Ord
 	}
 	record, found, err := d.LastKnownQuotes.Read("equity", market, code, axis, "orderbook")
 	if err != nil {
-		out.StaleReason = "last_known_reader_degraded"
+		out.QueryFailed = true
 	}
 	if !found {
 		return out
@@ -484,7 +503,7 @@ func selectLastKnownBook(d *Deps, market, axis, code string, live marketdata.Ord
 		out.QuotedAt, out.ObservedAt, out.DurableAt = record.QuotedAt, &record.ObservedAt, &record.DurableAt
 		out.StaleReason = "last_known_snapshot"
 		if err != nil {
-			out.StaleReason = "last_known_reader_degraded"
+			out.QueryFailed = true
 		}
 	}
 	return out
@@ -504,13 +523,17 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
 		books, err = d.MarketData.BatchOrderbook(c.Context(), codes)
 		failed = err != nil
 	}
+	redisFailed := failed
+	available := false
 	out := make([]lastKnownOrderbookDTO, 0, len(codes))
 	for _, code := range codes {
 		value := selectLastKnownBook(d, market, axis, code, books[code])
-		failed = failed || value.StaleReason == "last_known_reader_degraded"
+		value.QueryFailed = redisFailed || value.QueryFailed
+		failed = failed || value.QueryFailed
+		available = available || value.Present
 		out = append(out, value)
 	}
-	if failed {
+	if failed && !available {
 		c.Status(fiber.StatusBadGateway)
 	}
 	return c.JSON(fiber.Map{"market": market, "quote_axis": axis, "orderbooks": out, "query_failed": failed})
@@ -549,9 +572,6 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 		if found {
 			durable, valid := lastKnownRecordDTO(record)
 			if valid {
-				if readErr != nil {
-					durable.StaleReason = "last_known_reader_degraded"
-				}
 				if selected == nil || lastKnownDTOAfter(durable, *selected) {
 					selected = &durable
 				}
@@ -566,9 +586,7 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 		value := lastKnownUnavailableDTO(market, code, axis, reason)
 		selected = &value
 	}
-	if readFailed {
-		selected.StaleReason = "last_known_reader_degraded"
-	}
+	selected.QueryFailed = readFailed
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
 	return *selected
@@ -588,15 +606,29 @@ func lastKnownRegularClose(ctx context.Context, d *Deps, cache *projectionCloseC
 			minutes = chartCacheResponse{Key: chartCacheKey{Axis: "J"}, AsOf: now.UTC().Format(time.RFC3339), Verified: true, Health: "healthy", Bars: entry.bars}
 		}
 	}
+	engine := ""
+	if d != nil {
+		engine = d.RustEngine
+	}
+	negativeKey := marketCacheKey("regular-close-missing", engine, code, date, key.day)
 	if minutes.Bars == nil {
+		if entry, hit := loadFreshMarketCache(negativeKey); hit {
+			return nil, nil, entry.payload["reason"].(string)
+		}
 		var failure string
 		minutes, failure = fetchChartCacheContext(ctx, d, code, "krx", "30m", date, date, false, now)
 		if failure != "" {
+			if ctx.Err() == nil {
+				storeMarketCache(negativeKey, "", fiber.Map{"reason": "regular_close_query_failed"}, 20*time.Second, 20*time.Second)
+			}
 			return nil, nil, "regular_close_query_failed"
 		}
 	}
 	price, quoted := regularCloseFromMinutes(strings.ReplaceAll(date, "-", ""), minutes)
 	if price == nil {
+		if ctx.Err() == nil {
+			storeMarketCache(negativeKey, "", fiber.Map{"reason": "regular_close_unavailable"}, 20*time.Second, 20*time.Second)
+		}
 		return nil, nil, "regular_close_unavailable"
 	}
 	if cache != nil && ctx.Err() == nil {

@@ -96,8 +96,8 @@ func TestSWP12F1DailyCloseAxesAndBoundaries(t *testing.T) {
 		}
 	}
 	missing = true
-	if _, ok, _ := lastKnownDailyCloseDTO(deps, "kr", "krx", "009150", "", "", day.Add(23*time.Hour)); ok {
-		t.Fatal("daily aftermarket close used without regular minute")
+	if got, ok, reason := lastKnownDailyCloseDTO(deps, "kr", "krx", "009150", "", "", day.Add(23*time.Hour)); !ok || got.Price == nil || *got.Price != 1125000 || got.Source != "daily_close_full" || reason != "regular_close_unavailable" {
+		t.Fatal("full daily close must survive missing regular evidence", got, reason)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestSWP12F1StoreFailureWithAndWithoutRecord(t *testing.T) {
 		wire    []byte
 		status  int
 		present bool
-	}{{[]byte("broken\n"), 502, false}, {append(raw, '\n'), 200, true}, {[]byte("broken again\n"), 502, true}} {
+	}{{[]byte("broken\n"), 502, false}, {append(raw, '\n'), 200, true}, {[]byte("broken again\n"), 200, true}} {
 		if err := os.WriteFile(file, step.wire, 0600); err != nil {
 			t.Fatal(err)
 		}

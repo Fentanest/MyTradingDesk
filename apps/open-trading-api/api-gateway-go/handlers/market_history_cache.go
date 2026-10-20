@@ -174,10 +174,10 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 			return chartCacheResponse{}, "시세 캐시 봉 확인 실패"
 		}
 
-		if bar.QuotedAt != nil {
+		if minute && bar.QuotedAt != nil {
 			quoted, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt)
 			minutes, parseErr := time.ParseDuration(period)
-			if !minute || parseErr != nil || err != nil || quoted.Unix() < c.Ts || !quoted.Before(time.Unix(c.Ts, 0).Add(minutes)) || quoted.After(now) {
+			if parseErr != nil || err != nil || quoted.Unix() < c.Ts || !quoted.Before(time.Unix(c.Ts, 0).Add(minutes)) || quoted.After(now) {
 				return chartCacheResponse{}, "시세 캐시 체결 시각 확인 실패"
 			}
 		}

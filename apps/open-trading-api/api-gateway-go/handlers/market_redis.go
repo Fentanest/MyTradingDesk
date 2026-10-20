@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -566,9 +567,10 @@ func marketRedisVI(d *Deps) fiber.Handler {
 		}
 		status, err := d.MarketData.FeedStatus(c.Context())
 		if err != nil {
-			return marketLookupFailure(c, fiber.StatusBadGateway, "redis safety status unavailable")
+			log.Printf("market safety lookup failed path=%s reason=%q", c.Path(), err.Error())
+			status = nil // unknown safety must never become permission to enter.
 		}
-		return c.JSON(fiber.Map{"source": "redis", "active": active, "entry_safety": marketdata.ParseEntrySafety(status)})
+		return c.JSON(fiber.Map{"source": "redis", "active": active, "entry_safety": marketdata.ParseEntrySafety(status), "entry_safety_query_failed": err != nil})
 	}
 }
 
@@ -585,9 +587,10 @@ func marketRedisMarketStatus(d *Deps) fiber.Handler {
 		}
 		status, err := d.MarketData.FeedStatus(c.Context())
 		if err != nil {
-			return marketLookupFailure(c, fiber.StatusBadGateway, "redis safety status unavailable")
+			log.Printf("market safety lookup failed path=%s reason=%q", c.Path(), err.Error())
+			status = nil // preserve the primary rows, not a stale safety approval.
 		}
-		return c.JSON(fiber.Map{"source": "redis", "markets": statuses, "entry_safety": marketdata.ParseEntrySafety(status)})
+		return c.JSON(fiber.Map{"source": "redis", "markets": statuses, "entry_safety": marketdata.ParseEntrySafety(status), "entry_safety_query_failed": err != nil})
 	}
 }
 

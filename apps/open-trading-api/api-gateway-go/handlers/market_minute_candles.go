@@ -485,7 +485,8 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		}
 	}
 
-	failed := !storeAvailable || feedFailed || correctionError != ""
+	failed := !storeAvailable && feedFailed
+	partial := !storeAvailable || feedFailed || correctionError != ""
 	if storeNote != "" || feedNote != "" || correctionError != "" {
 		log.Printf("minute lookup symbol=%s store=%q feed=%q correction=%q", symbol, storeNote, feedNote, correctionError)
 	}
@@ -519,6 +520,10 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		"session": session,
 		// Legacy store_* response fields now describe the cache leg. 행 수와 실패 사유를 따로 내보내
 		// 한 레그의 장애를 다른 레그의 "빈 데이터"로 접지 않는다.
+		"query_failed":              failed,
+		"partial":                   partial,
+		"store_query_failed":        !storeAvailable,
+		"feed_query_failed":         feedFailed,
 		"store_available":           storeAvailable,
 		"store_rows":                len(storeBars),
 		"store_note":                storeNote,

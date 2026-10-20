@@ -104,7 +104,7 @@ func TestSWP12DurableOrderbookExactAxisAndLateResponse(t *testing.T) {
 	}
 }
 
-func TestSWP12ReadFailureRetainsBodyButNotSuccessStatus(t *testing.T) {
+func TestSWP12ReadFailureRetainsAvailableResource(t *testing.T) {
 	bus, err := marketdata.New("redis://127.0.0.1:6416/0")
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestSWP12ReadFailureRetainsBodyButNotSuccessStatus(t *testing.T) {
 		var body map[string]any
 		json.NewDecoder(resp.Body).Decode(&body)
 		resp.Body.Close()
-		if resp.StatusCode != 502 || body["query_failed"] != true {
+		if resp.StatusCode != 200 || body["query_failed"] != true {
 			t.Fatal(resp.StatusCode, body)
 		}
 		if path == "/prices" {
@@ -142,7 +142,7 @@ func TestSWP12ReadFailureRetainsBodyButNotSuccessStatus(t *testing.T) {
 	for _, step := range []struct {
 		data   []byte
 		status int
-	}{{raw, 200}, {[]byte("broken\n"), 502}, {raw, 200}} {
+	}{{raw, 200}, {[]byte("broken\n"), 200}, {raw, 200}} {
 		if err := os.WriteFile(file, step.data, 0600); err != nil {
 			t.Fatal(err)
 		}
