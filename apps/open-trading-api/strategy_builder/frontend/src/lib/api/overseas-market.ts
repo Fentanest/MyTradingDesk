@@ -2204,6 +2204,7 @@ async function fetchKisListEnvelope<Row>(
     const response = sharedExecutionRead
       ? await apiGetSharedExecution<OverseasKisEnvelope>(requestPath, 8_000)
       : await apiGet<OverseasKisEnvelope>(requestPath);
+    if (response?.rt_cd !== "0") throw new Error(String(response?.msg1 || errorFallback));
     const output = Array.isArray(response?.output) ? response.output : [];
     return {
       supported: true,
@@ -2212,8 +2213,9 @@ async function fetchKisListEnvelope<Row>(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : errorFallback;
+    if (!isModeUnsupportedMessage(message)) throw error;
     return {
-      supported: !isModeUnsupportedMessage(message),
+      supported: false,
       rows: [],
       message,
     };
@@ -2300,6 +2302,7 @@ interface LsOverseasSymbolSearchResponse {
   partial?: boolean;
   warning?: string;
   stale?: boolean;
+  master_fetched_at?: string;
 }
 
 export interface OverseasWatchlistSearchResult {
@@ -2307,6 +2310,7 @@ export interface OverseasWatchlistSearchResult {
   partial: boolean;
   warning?: string;
   stale?: boolean;
+  master_fetched_at?: string;
 }
 
 function rankOverseasSearchCandidate(
@@ -2347,6 +2351,7 @@ export async function searchOverseasWatchlistEntries(
   let partial = false;
   let warning: string | undefined;
   let stale = false;
+  let master_fetched_at: string | undefined;
 
   const addEntry = (entry: OverseasWatchlistEntry | null | undefined) => {
     if (!entry) {
@@ -2371,6 +2376,7 @@ export async function searchOverseasWatchlistEntries(
       partial = response.partial === true;
       warning = response.warning;
       stale = response.stale === true;
+      master_fetched_at = response.master_fetched_at;
       for (const item of response.items ?? []) {
         const symbol = item.symbol ?? item.code ?? "";
         if (!symbol.trim()) {
@@ -2386,7 +2392,8 @@ export async function searchOverseasWatchlistEntries(
         );
       }
     } catch {
-      // Keep the local seed universe usable when LS is temporarily unavailable.
+      // Local results are partial when the server search failed.
+      partial = true;
       warning = "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시";
     }
   }
@@ -2402,7 +2409,7 @@ export async function searchOverseasWatchlistEntries(
     );
   });
   for (const entry of curatedMatches) {
-    addEntry(entry);
+    if (!deduped.has(entry.symbol)) addEntry(entry);
   }
 
   const entries = [...deduped.values()].sort((left, right) => {
@@ -2414,7 +2421,7 @@ export async function searchOverseasWatchlistEntries(
     }
     return left.symbol.localeCompare(right.symbol, "en");
   });
-  return { entries, partial, warning, stale };
+  return { entries, partial, warning, stale, master_fetched_at };
 }
 
 export async function getOverseasHolidayCalendar(

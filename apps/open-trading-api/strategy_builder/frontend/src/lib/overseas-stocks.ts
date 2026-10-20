@@ -231,7 +231,7 @@ export const DEFAULT_OVERSEAS_WATCHLIST_ENTRIES: OverseasWatchlistEntry[] = [
   nyseEntry("KO", "Coca-Cola", "소비재"),
   nyseEntry("JPM", "JPMorgan Chase", "금융"),
   nyseEntry("XOM", "Exxon Mobil", "에너지"),
-  nyseEntry("WMT", "Walmart", "소비재"),
+  nasdaqEntry("WMT", "Walmart", "소비재"),
   nyseEntry("LLY", "Eli Lilly", "헬스케어"),
   amexEntry("SPY", "SPDR S&P 500 ETF", "ETF"),
   amexEntry("DIA", "SPDR Dow Jones ETF", "ETF"),

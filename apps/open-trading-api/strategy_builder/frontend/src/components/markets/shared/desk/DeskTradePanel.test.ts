@@ -29,3 +29,20 @@ test("미장 신규·정정·취소 주문은 세션과 무관하게 KIS 주문 
   assert.equal(overseasOrderExchangeForRoute("NYS", "order-resv"), "NYSE");
   assert.equal(overseasOrderExchangeForRoute("AMS", "order"), "AMEX");
 });
+
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DeskAccountPanel } from "./DeskAccountPanel";
+import { KR_PRESENTATION } from "./presentation";
+import type { DeskAccount } from "./types";
+
+test("SW-P1 DESK-42/P2: masked account and unknown cash/total with holding subtotal; complete zero and empty state", () => {
+  const base: DeskAccount = { id: "fixture", broker: "합성", label: "합성", mode: "실전", accountNo: "1234567890", cash: null, cashState: "unavailable", totalEval: null, totalEvalStatus: "partial", buyAmount: 1000, evalAmount: 1200, unrealized: 200, unrealizedRate: 20, realized: null, stale: true, cachedAt: "2026-10-20T14:00:00Z" };
+  const render = (account: DeskAccount) => renderToStaticMarkup(createElement(DeskAccountPanel, { presentation: KR_PRESENTATION, account, holdings: [] }));
+  const html = render(base);
+  assert.doesNotMatch(html, /1234567890|스냅샷|주문 액션|>0원</);
+  assert.match(html, /\*{6}7890/); assert.match(html, /— · 일부 미조회/); assert.match(html, /1,200원/);
+  assert.match(html, /계좌 조회 지연 · 이전 조회 자료/); assert.match(html, /10.*20/); assert.match(html, /보유종목 조회 지연/);
+  const complete = render({ ...base, stale: false, cash: 0, cashState: "actual", totalEval: 0, totalEvalStatus: "complete", evalAmount: 0 });
+  assert.match(complete, /0원/); assert.match(complete, /보유종목이 없습니다/); assert.doesNotMatch(complete, /일부 미조회/);
+});

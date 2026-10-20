@@ -541,7 +541,7 @@ function DeskOrderActivityPanelImpl({
           </div>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{pendingUncertain || historyUncertain ? "조회 지연·확인 중" : meta.syncedAt}</span>
         </div>
-        {pendingUncertain && <div className="ds-ob-note">{pendingState.reason ?? "미체결 조회 확인 중"}</div>}
+        {pendingUncertain && <div className="ds-ob-note">미체결 조회 지연 · 확인 중</div>}
         {open.length === 0 ? (
           pendingUncertain ? null : <div className="ds-ob-note">미체결 주문이 없습니다.</div>
         ) : (
@@ -656,7 +656,7 @@ function DeskOrderActivityPanelImpl({
               미체결만 보이면서 "최근 체결 내역"이라고 적으면 거짓말이 된다. */}
           {historyUncertain && (
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
-              {historyState.reason ?? "체결 이력 소스 미제공"}
+              주문 이력 조회 지연 · 확인 중
             </span>
           )}
         </div>
