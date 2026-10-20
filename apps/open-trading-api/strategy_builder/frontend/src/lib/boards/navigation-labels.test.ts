@@ -10,3 +10,10 @@ test("global navigation short labels are Korean (AI is the only abbreviation)", 
     assert.doesNotMatch(label, /[A-Za-z]/, label);
   }
 });
+
+// SW-P16-F5: 전역 메뉴 이름·설명에 영문 제품명(TradingAgents)·「LLM」을 내지 않는다.
+test("AI analysis menu entry uses Korean label and description", () => {
+  const agents = GLOBAL_NAVIGATION.find((item) => item.id === "agents");
+  assert.equal(agents?.label, "AI 분석");
+  assert.doesNotMatch(`${agents?.label} ${agents?.description}`, /TradingAgents|LLM/);
+});
