@@ -440,6 +440,19 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 	if s == nil || s.client == nil {
 		return nil, fmt.Errorf("ls client not configured")
 	}
+	// g3190 does not accept the UI's all-exchanges group ("0"): LS returns
+	// empty rsp_cd/rsp_msg without OutBlocks. Load the two supported groups.
+	if exgubun == "0" {
+		nasdaq, err := s.fetch(ctx, profile, natcode, "2")
+		if err != nil {
+			return nil, err
+		}
+		nyse, err := s.fetch(ctx, profile, natcode, "1")
+		if err != nil {
+			return nil, err
+		}
+		return append(nasdaq, nyse...), nil
+	}
 	out := []lsOverseasSymbol{}
 	cursor := ""
 	seen := map[string]bool{}

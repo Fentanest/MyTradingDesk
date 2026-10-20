@@ -1,3 +1,8 @@
+## 2026-10-20 — US-SEARCH-FIX (Codx)
+
+- 운영 g3190 그룹0은 `{"rsp_cd":"","rsp_msg":""}`/OutBlock 없음; 그룹2·1과 연속 조회는 code00000/OutBlock 정상. 공식 예시에 rsp_cd가 없다는 조사 메모는 원문과 불일치했다. validator 면제가 아니라 master의 전체 거래소 입력을 수리했다.
+- 제품 변경13줄, 공개 fixture 성공1·실패코드 반례1과 기존 공용검증3개 subtest 통과, 원복 변이1 검출. 운영 인수·정식 검수는 미실행. 상세 `.sol-logs/US-SEARCH-FIX/report.md`.
+
 ## 2026-10-20 Codx — PROJECTION-FIX-F1 국소 수리(정식 검수 대기)
 
 - 시간 예산 만료의 504 폐기를 제거하고 완료 행과 미확정 행을 함께 반환한다. 합계는 기존 `AmountMetric` 의미대로 `partial`/금액 null이며, 완료 행의 가격·비용은 유지한다.
