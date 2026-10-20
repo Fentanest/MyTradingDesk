@@ -70,6 +70,7 @@ export function DeskMobileHome({
       <button type="button" className="ds-mobile-account-strip" onClick={onOpenAccount}>
         {account ? (
           <>
+            {account.stale && <span className="ds-data-sm">계좌 조회 지연 · 확인 중 — 이전 조회 자료</span>}
             <span title={account.totalEvalStatus === "partial" ? "현금 조회가 완료되지 않은 부분값입니다." : undefined}><small>총 평가{account.totalEvalStatus === "partial" ? " · 일부 미조회" : ""}</small><strong>{total == null ? "미조회" : P.price(total)}</strong></span>
             <span><small>평가손익</small><strong className={deskDirClass(account.unrealized)}>{account.unrealized > 0 ? "+" : ""}{P.price(Math.round(account.unrealized))} · {account.unrealizedRate === null ? "미조회" : `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`}</strong></span>
             {isToss && web?.bonds.data && <span><small>{P.id === "us" ? "USD 총자산(현금·채권 포함)" : "채권 평가 합계"}{web.bonds.status !== "ok" ? " · 마지막 채권 값" : ""}</small><strong>{P.id === "us" ? webMoney(withBonds, "usd") : <>{webMoney(web.bonds.data.evaluatedAmount.krw, "krw")} (환산 참고값){web.bonds.data.evaluatedAmount.usd != null && ` / ${webMoney(web.bonds.data.evaluatedAmount.usd, "usd")}`}</>}</strong></span>}

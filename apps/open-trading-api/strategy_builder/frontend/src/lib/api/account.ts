@@ -23,7 +23,7 @@ export async function getBalance(): Promise<ApiResponse<Balance>> {
 export async function getBuyableAmount(
   stockCode: string,
   price: number = 0
-): Promise<ApiResponse<BuyableInfo>> {
+): Promise<ApiResponse<BuyableInfo> & { stale?: boolean; stale_reason?: string }> {
   const query = price > 0 ? `?price=${price}` : "";
   return apiGet<ApiResponse<BuyableInfo>>(`/api/domestic-stock/account/buyable/${stockCode}${query}`);
 }

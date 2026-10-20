@@ -1512,6 +1512,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   return buildAccountPatch({
     account: {
       id: "kis-real",
+      ...(accountRes.stale ? { stale: true, staleReason: accountRes.stale_reason } : {}),
       // 계좌 API 는 4사 brokerFor 디스패치라 "한국투자증권" 하드코딩은 키움/LS/
       // 토스 선택 시 실계좌를 남의 명의로 표시한다 — 응답 provider_display 를
       // 쓰고, 부재 시 브로커 셀렉터 저장값 라벨로 폴백한다.
@@ -1543,6 +1544,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     holdings,
     selected,
     partialNote: [
+      accountRes.stale ? `계좌 조회 지연 · 확인 중 — ${accountRes.stale_reason ?? "이전 조회 자료"}` : undefined,
       accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익은 API 미제공(0 표시)",
       accountRes.provider === "toss"
         ? tossCashUnavailable
@@ -1596,25 +1598,29 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
 
   // data 봉투 자체가 없으면 실패, 있는데 orders 만 비면 정상(0건)이다.
   const pendingRows =
-    pendingRes.status === "fulfilled" && pendingRes.value.data
+    pendingRes.status === "fulfilled" && !pendingRes.value.stale && pendingRes.value.data
       ? pendingRes.value.data.orders ?? []
       : null;
   const historyRows =
-    historyRes.status === "fulfilled" && historyRes.value.data
+    historyRes.status === "fulfilled" && !historyRes.value.stale && historyRes.value.data
       ? historyRes.value.data.orders ?? []
       : null;
   const pendingError: unknown =
     pendingRes.status === "rejected"
       ? pendingRes.reason
-      : pendingRows === null
-        ? new Error("미체결 조회 응답이 비어 있습니다")
-        : null;
+      : pendingRes.value.stale
+        ? new Error(`미체결 조회 지연 · 확인 중 — ${pendingRes.value.stale_reason ?? "이전 조회 자료"}`)
+        : pendingRows === null
+          ? new Error("미체결 조회 응답이 비어 있습니다")
+          : null;
   const historyError: unknown =
     historyRes.status === "rejected"
       ? historyRes.reason
-      : historyRows === null
-        ? new Error("이력 조회 응답이 비어 있습니다")
-        : null;
+      : historyRes.value.stale
+        ? new Error(`이력 조회 지연 · 확인 중 — ${historyRes.value.stale_reason ?? "이전 조회 자료"}`)
+        : historyRows === null
+          ? new Error("이력 조회 응답이 비어 있습니다")
+          : null;
 
   // 인증 만료면 기존 주문 목록을 덮어쓰지 않고 인증 필요 배지를 띄운다.
   const isAuthError = (e: unknown) =>
@@ -1683,6 +1689,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
 
   return buildOrdersPatch({
     orders,
+    pendingError,
     historyError,
     timeLabel: nowTimeLabel(),
     // 부분 실패는 성공분만 싣고 그 사실을 남긴다 — 조용히 반쪽을 전체인 척하지 않는다.

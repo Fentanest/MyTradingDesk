@@ -67,7 +67,7 @@ function controller(market: "kr" | "us" = "kr"): DeskOrderController {
     market, session: "UN", provider: "kis", providerLabel: "합성 계좌", route: null, routeLabel: "시험",
     brokerCapabilities: undefined, sessionPolicy: null, selectSuggestedProvider: null,
     venue: "SOR", brokerReady: false, disabledReason: "시험", submitDisabledReason: "시험",
-    maxQuantity: 2000, effectivePrice: 1461000, estimatedAmount: 1461000000,
+    maxQuantity: 2000, quantityPending: false, accountPending: false, effectivePrice: 1461000, estimatedAmount: 1461000000,
     keyboardShortcutsEnabled: true, transmissionVenue: "SOR",
     state: {
       orderCapability: null, panelVenue: null, venueManual: false, venueInvalid: false,

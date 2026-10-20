@@ -1349,6 +1349,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 
   return buildOrdersPatch({
     orders,
+    pendingError: pendingOutcome.error,
     historyError: historyOutcome.error,
     timeLabel: nowTimeLabel(),
     // 부분 실패는 성공분만 싣고 그 사실을 남긴다. 전부 성공이어도 이력의 종목

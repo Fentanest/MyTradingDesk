@@ -19,6 +19,9 @@ test("Toss mobile keeps official total when web session is absent", () => {
   assert.match(html, /총 평가<\/small><strong>750<\/strong>/);
   assert.doesNotMatch(html, /총자산\(현금·채권 포함\)|주식\+채권/);
   assert.match(html, /이번 달 실현손익\(전 시장\)/);
+  controller.merged.account!.stale = true;
+  const delayed = renderToStaticMarkup(<DeskMobileHome controller={controller} otherMarketHref="/markets" activeVIs={new Map()} onOpenSettings={()=>{}} onOpenSymbol={()=>{}} onOpenAccount={()=>{}} />);
+  assert.match(delayed, /계좌 조회 지연 · 확인 중 — 이전 조회 자료/);
  }
 });
 

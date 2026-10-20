@@ -41,6 +41,7 @@ export function buildAccountPatch(config: {
       holdings: config.holdings,
       myPosition: mine
         ? {
+            ...(config.account.stale ? { stale: true } : {}),
             qty: mine.qty,
             orderableQty: config.orderableQty ?? mine.qty,
             avgPrice: mine.avgPrice,
@@ -73,6 +74,7 @@ export function mergeOrderRows<H, P>(
 /** Authentication and failure policy run in the adapter before this result assembly. */
 export function buildOrdersPatch(config: {
   orders: DeskOrder[];
+  pendingError?: unknown;
   historyError: unknown;
   timeLabel: string;
   partialNote: string | undefined;
@@ -83,8 +85,11 @@ export function buildOrdersPatch(config: {
       orderMeta: {
         authRequired: false,
         syncing: false,
+        ...(config.pendingError ? {
+          pendingStatus: { phase: "failed" as const, reason: `미체결 확인 중 — ${errorMessage(config.pendingError, "조회 실패")}` },
+        } : {}),
         // The live hook owns noticeConnected; polling must not overwrite it.
-        syncedAt: `${config.timeLabel} 동기화`,
+        syncedAt: `${config.timeLabel} ${config.pendingError || config.historyError ? "일부 조회 확인 중" : "동기화"}`,
       },
       orderHistory: config.historyError
         ? {

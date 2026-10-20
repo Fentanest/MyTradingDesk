@@ -462,6 +462,8 @@ function DeskOrderActivityPanelImpl({
 
   // 주문 목록이 아직 없다 — 표를 목업 주문으로 채우지 않는다.
   if (!orders || !meta) {
+    // 계좌/종목 전환 후 같은 주문번호가 와도 이전 정정 입력을 이어 쓰지 않는다.
+    if (editingOrderNo !== null) setEditingOrderNo(null);
     return (
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
@@ -479,6 +481,11 @@ function DeskOrderActivityPanelImpl({
   }
 
   const open = orders.filter((o) => o.openQty > 0 && o.status !== "취소" && o.status !== "거부");
+  // 폴 전체 실패는 남아 있는 목록의 이전 성공 상태보다 우선한다.
+  const pendingState = status.phase === "failed" ? status : meta.pendingStatus;
+  const historyState = status.phase === "failed" ? status : historyStatus;
+  const pendingUncertain = pendingState && pendingState.phase !== "live";
+  const historyUncertain = historyState && historyState.phase !== "live";
 
   const startModify = (order: DeskOrder) => {
     if (!order.orderNo) return;
@@ -500,7 +507,7 @@ function DeskOrderActivityPanelImpl({
     if (!onModify || !order.orderNo) return;
     const quantity = Number.parseInt(editQuantity, 10);
     const price = Number(editPrice.replaceAll(",", ""));
-    if (!(quantity > 0) || !(price > 0)) return;
+    if (!(quantity > 0 && quantity <= order.openQty) || !(price > 0)) return;
     // N6: controller snapshots and previews before opening structured confirmation.
     await onModify(order, quantity, price);
     setEditingOrderNo(null);
@@ -526,16 +533,17 @@ function DeskOrderActivityPanelImpl({
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
           <div className="ds-row">
             <span className="ds-data-lg" style={{ fontWeight: 600 }}>미체결내역</span>
-            <span className={`ds-badge ${open.length ? "ds-badge--solid" : "ds-badge--muted"}`}>{open.length}건</span>
+            <span className={`ds-badge ${open.length ? "ds-badge--solid" : "ds-badge--muted"}`}>{pendingUncertain ? "확인 중" : `${open.length}건`}</span>
             <span className={`ds-badge ${meta.noticeConnected ? "ds-badge--up" : "ds-badge--muted"}`}>
               {meta.noticeConnected ? "체결통보 연결됨" : "체결통보 대기"}
             </span>
             {meta.syncing && <span className="ds-badge ds-badge--muted">동기화 중</span>}
           </div>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{meta.syncedAt}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{pendingUncertain || historyUncertain ? "조회 지연·확인 중" : meta.syncedAt}</span>
         </div>
+        {pendingUncertain && <div className="ds-ob-note">{pendingState.reason ?? "미체결 조회 확인 중"}</div>}
         {open.length === 0 ? (
-          <div className="ds-ob-note">미체결 주문이 없습니다.</div>
+          pendingUncertain ? null : <div className="ds-ob-note">미체결 주문이 없습니다.</div>
         ) : (
           <div className="ds-table-scroll">
             <table className="ds-table">
@@ -589,11 +597,12 @@ function DeskOrderActivityPanelImpl({
                             width={82}
                           />
                         </div>
+                        {Number.parseInt(editQuantity, 10) > o.openQty && <span className="ds-ob-note">마지막 확인 미체결 수량을 초과했습니다.</span>}
                         <div className="ds-row" style={{ gap: 4 }}>
                           <button
                             type="button"
                             className="ds-btn ds-btn--sm ds-btn--primary"
-                            disabled={actionsDisabled || !(Number.parseInt(editQuantity, 10) > 0) || !(Number(editPrice) > 0)}
+                            disabled={actionsDisabled || !(Number.parseInt(editQuantity, 10) > 0 && Number.parseInt(editQuantity, 10) <= o.openQty) || !(Number(editPrice) > 0)}
                             onClick={() => void confirmModify(o)}
                           >
                             {busy ? "처리 중" : "확인"}
@@ -642,12 +651,12 @@ function DeskOrderActivityPanelImpl({
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>최근 주문/체결 내역</span>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{orders.length}건</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{historyUncertain ? "확인 중" : `${orders.length}건`}</span>
           {/* 체결 이력 소스가 없는 구성이면 그 사실을 카드 안에 남긴다 —
               미체결만 보이면서 "최근 체결 내역"이라고 적으면 거짓말이 된다. */}
-          {historyStatus && historyStatus.phase !== "live" && (
+          {historyUncertain && (
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
-              {historyStatus.reason ?? "체결 이력 소스 미제공"}
+              {historyState.reason ?? "체결 이력 소스 미제공"}
             </span>
           )}
         </div>
@@ -1410,7 +1419,7 @@ export function DeskHeroStatsBar({
 
   const positionEntries = position
     ? [
-        { label: "보유수량", value: `${presentation.qty(position.qty)}주`, tone: "" },
+        { label: position.stale ? "보유수량 · 지연 확인 중" : "보유수량", value: `${presentation.qty(position.qty)}주`, tone: "" },
         { label: "평균단가", value: presentation.price(position.avgPrice), tone: "" },
         { label: "현재가", value: presentation.price(position.lastPrice), tone: "" },
         {

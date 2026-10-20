@@ -129,8 +129,9 @@ test("N13 U11 actual hook runner drops midnight and stale context replies",async
  const timers=new Map<number,()=>void>();let timer=0;
  const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
  const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
- const create=new Function("useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE",js+";return runDomain;");
- const runner=create((f:unknown)=>f,{market:"kr",rules:{intradayTodayMode:true},intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden");
+ const create=new Function("useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope",js+";return runDomain;");
+ const runner=create((f:unknown)=>f,{market:"kr",rules:{intradayTodayMode:true},intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
+  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}});
  const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
  const packet=(asOf:string,tradingDate:string)=>({overlay:{intraday:{today:{asOf,tradingDate}}}});
  const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));

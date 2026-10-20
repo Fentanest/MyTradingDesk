@@ -16,6 +16,7 @@ import type { DeskAccount, DeskHolding, MarketPresentation } from "./types";
 import { TossWebAssets, useTossWeb } from "@/components/portfolio/TossWebAssets";
 import { webRealized, webStateLabel, webTimestamp } from "@/lib/api/toss-web";
 import { deskDirClass } from "./DeskPanels";
+import { deskUserReason } from "./DeskEmptyState";
 
 export function DeskAccountPanel({
   presentation, account: officialAccount, holdings,
@@ -53,6 +54,7 @@ export function DeskAccountPanel({
       </div>
 
       {/* 잔고 요약 */}
+      {account.stale && <div className="ds-ob-note">계좌 조회 지연 · 확인 중 — 이전 조회 자료입니다. {deskUserReason(account.staleReason)}</div>}
       <div className="ds-card">
         <div className="ds-hero-stats">
           {[
@@ -82,9 +84,9 @@ export function DeskAccountPanel({
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>보유종목</span>
-          <span className="ds-badge ds-badge--muted">{holdings.length}종목</span>
+          <span className="ds-badge ds-badge--muted">{account.stale ? "보유종목 확인 중" : `${holdings.length}종목`}</span>
           <span className={`ds-badge ${account.valuationLive ? "ds-badge--up" : "ds-badge--muted"}`}>
-            {account.valuationLive ? "평가 실시간 · 수량 30초" : "평가·수량 30초 스냅샷"}
+            {account.stale ? "지연된 계좌 스냅샷" : account.valuationLive ? "평가 실시간 · 수량 30초" : "평가·수량 30초 스냅샷"}
           </span>
         </div>
         <div className="ds-table-scroll">
