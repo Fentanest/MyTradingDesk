@@ -37,3 +37,26 @@ test("feed summary drops to degraded when any socket is in error, and stays heal
   assert.equal(feedSummaryState({ status: "healthy", sockets: [{ status: "ok", connected: true }] }), "healthy");
   assert.equal(feedSummaryState(undefined), undefined);
 });
+
+// SW-P16-F3 D47: 보존된 10/21 00:41 KST 응답 — 서비스·시세는 healthy, 자격증명 최근 결과 실패 2건(ls:prod·opendart-tradingagents).
+test("header and credential card report the preserved 00:41 failures instead of 정상", async () => {
+  const { credentialSummary, systemHeaderState, systemStateLabel } = await import("./status-display");
+  const at0041 = [
+    { id: "kis:prod", configured: true, last_result_class: "success" },
+    { id: "ls:prod", configured: true, last_result_class: "http_5xx_failure" },
+    { id: "opendart-tradingagents", configured: true, last_result_class: "provider_failure" },
+    { id: "toss:prod", configured: true, last_result_class: "success" },
+  ];
+  assert.deepEqual(credentialSummary(at0041), { text: "최근 실패 2건", tone: "negative" });
+  assert.equal(systemStateLabel(systemHeaderState("healthy", "healthy", at0041)), "점검 필요");
+  // 설정됐지만 관측이 없는 자격증명은 정상이 아니라 미확인이다.
+  assert.deepEqual(credentialSummary([{ configured: true, last_result_class: "" }, { configured: true, last_result_class: "success" }]), { text: "미확인 1건", tone: "muted" });
+});
+
+test("header stays healthy when every credential and socket is fine", async () => {
+  const { credentialSummary, systemHeaderState } = await import("./status-display");
+  const ok = [{ configured: true, last_result_class: "success" }, { configured: false, last_result_class: "" }];
+  assert.deepEqual(credentialSummary(ok), { text: "정상", tone: "positive" });
+  assert.equal(systemHeaderState("healthy", "healthy", ok), "healthy");
+  assert.equal(systemHeaderState("healthy", "degraded", ok), "degraded");
+});

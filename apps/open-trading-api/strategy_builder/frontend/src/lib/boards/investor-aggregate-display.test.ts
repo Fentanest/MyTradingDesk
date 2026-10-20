@@ -16,7 +16,7 @@ const onTide = { foreign_value: -85000, institution_value: 0, other_value: 15300
 test("INV-01: the row total is foreign + institution + other corp/org, shown as its own column", () => {
   for (const r of [hyundaiGf, onTide]) {
     assert.notEqual(r.foreign_value + r.institution_value, r.net_value, "fixture is the reported mismatch");
-    assert.equal(r.foreign_value + r.institution_value + otherInvestorValue(r), r.net_value);
+    assert.equal(r.foreign_value + r.institution_value + (otherInvestorValue(r) ?? Number.NaN), r.net_value);
   }
   assert.equal(otherInvestorValue({ other_value: 18000, national_local_value: 5000 }), 23000);
 });
@@ -45,4 +45,19 @@ test("INV-05/08: net-buy card titles the chosen scope and keeps institution deta
   const group = html.indexOf('aria-label="기관계 세부"');
   assert.ok(group > html.indexOf(">기관계<"), "details group must follow the main grid");
   assert.ok(html.indexOf("금융투자") > group, "sub item rendered outside its group");
+});
+
+// SW-P16-F3: 0441 매도 쪽만 실패(rows:null) — 화면 전체가 「Cannot read properties of null」로 멈췄다.
+test("one failed 0441 table does not take down the other", async () => {
+  const { aggregate0441TableRows } = await import("../../app/markets/investor-aggregates/investor-aggregate-display");
+  const section = { available: true };
+  const buy = { available: true, rows: [{ code: "316140" }] };
+  assert.deepEqual(aggregate0441TableRows(section, buy), [{ code: "316140" }]);
+  assert.equal(aggregate0441TableRows(section, { available: false, rows: [] }), "failed");
+  // 구버전 게이트웨이: 표 상태 없이 rows 만 null.
+  assert.equal(aggregate0441TableRows(section, { rows: null }), "failed");
+  assert.equal(aggregate0441TableRows(null, buy), null, "no response yet is not a failure");
+  // 결측 금액은 0 이 아니라 null(「—」).
+  assert.equal(otherInvestorValue({ other_value: null, national_local_value: 0 }), null);
+  assert.equal(aggregate0441Net({ net_qty: 236000, net_amount: null }, "amount"), null);
 });

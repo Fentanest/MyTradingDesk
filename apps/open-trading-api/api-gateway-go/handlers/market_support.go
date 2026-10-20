@@ -77,6 +77,29 @@ func firstNonEmpty(row map[string]any, keys ...string) string {
 	return ""
 }
 
+// parseInt64Optional — 결측(누락·빈 문자열·숫자 아님)은 nil 로 돌려 0 과 구분한다.
+// 기존 parseInt64Loose(결측=0)는 다른 소비자가 쓰므로 그대로 둔다.
+func parseInt64Optional(value any) any {
+	text := strings.TrimSpace(strings.ReplaceAll(asString(value), ",", ""))
+	if text == "" {
+		return nil
+	}
+	parsed, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return nil
+	}
+	return parsed
+}
+
+// parseMillionKRWOptional — 공식 백만원 단위를 원으로. 결측은 nil.
+func parseMillionKRWOptional(value any) any {
+	parsed, ok := parseInt64Optional(value).(int64)
+	if !ok {
+		return nil
+	}
+	return parsed * 1_000_000
+}
+
 func parseMillionKRW(value any) int64 {
 	return parseInt64Loose(value) * 1_000_000
 }

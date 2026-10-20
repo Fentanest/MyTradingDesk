@@ -39,7 +39,7 @@ import {
 } from "@/lib/boards/mock-boards";
 import { fetchMarketNetBuy, type MarketNetBuyData } from "./market-net-buy";
 import { MarketNetBuyCard } from "./market-net-buy-card";
-import { aggregate0441Metric, aggregate0441Net, otherInvestorValue } from "./investor-aggregate-display";
+import { aggregate0441Metric, aggregate0441Net, aggregate0441TableRows, otherInvestorValue } from "./investor-aggregate-display";
 import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
 
 /** UI 라벨 → API 파라미터. 버튼이 라벨만 바꾸던 버그를 없애는 단일 매핑점. */
@@ -58,7 +58,21 @@ const SIDE_PARAM: Record<"순매수상위" | "순매도상위", InvestorAggregat
 };
 
 /** 집계 값 표기 — 게이트웨이 원값은 수량=주, 금액=원. unit_label(만주/억원)에 맞춰 나눈다. */
-function fmtAggValue(value: number, metric: string): string {
+/** 숫자 표기 — 응답에 없는 값(null)은 「—」. */
+function fmtNum(value: number | null): string {
+  return value == null ? "—" : formatNumber(value);
+}
+
+function fmtPct(value: number | null): string {
+  return value == null ? "—" : formatPercent(value);
+}
+
+function fmtChange(value: number | null): string {
+  return value == null ? "—" : `${value > 0 ? "+" : ""}${formatNumber(value)}`;
+}
+
+function fmtAggValue(value: number | null, metric: string): string {
+  if (value == null) return "—";
   const scaled = metric === "amount" ? value / 100_000_000 : value / 10_000;
   const sign = scaled > 0 ? "+" : "";
   return `${sign}${formatNumber(scaled, 1, 1)}`;
@@ -113,8 +127,8 @@ export default function InvestorAggregatesPage() {
   } : null;
   // 0441 표도 화면의 수량/금액 전환을 따른다(INV-03). 금액 값이 없는 구버전 응답은 「—」.
   const metric0441 = aggregate0441Metric(s0441);
-  const net0441 = (r: { net_qty: number; net_amount?: number }) => aggregate0441Net(r, metric0441);
-  const net0441Text = (r: { net_qty: number; net_amount?: number }) => {
+  const net0441 = (r: { net_qty: number | null; net_amount?: number | null }) => aggregate0441Net(r, metric0441);
+  const net0441Text = (r: { net_qty: number | null; net_amount?: number | null }) => {
     const value = net0441(r);
     return value == null ? "—" : fmtAggValue(value, metric0441);
   };
@@ -219,16 +233,16 @@ export default function InvestorAggregatesPage() {
                     title={r.name}
                     subtitle={r.code}
                     highlights={[
-                      { label: "현재가", value: formatNumber(r.current_price) },
-                      { label: "등락률", value: <span className={deskDirClass(r.change_pct)}>{formatPercent(r.change_pct)}</span> },
+                      { label: "현재가", value: fmtNum(r.current_price) },
+                      { label: "등락률", value: <span className={deskDirClass(r.change_pct)}>{fmtPct(r.change_pct)}</span> },
                       { label: netTotalLabel, value: <span className={deskDirClass(r.net_value)}>{fmtAggValue(r.net_value, s0440.metric as string)}</span> },
                     ]}
                     details={[
-                      { label: "전일대비", value: <span className={deskDirClass(r.change)}>{r.change > 0 ? "+" : ""}{formatNumber(r.change)}</span> },
+                      { label: "전일대비", value: <span className={deskDirClass(r.change)}>{fmtChange(r.change)}</span> },
                       { label: "외국인", value: <span className={deskDirClass(r.foreign_value)}>{fmtAggValue(r.foreign_value, s0440.metric as string)}</span> },
                       { label: "기관계", value: <span className={deskDirClass(r.institution_value)}>{fmtAggValue(r.institution_value, s0440.metric as string)}</span> },
                       { label: "기타법인·단체", value: <span className={deskDirClass(otherInvestorValue(r))}>{fmtAggValue(otherInvestorValue(r), s0440.metric as string)}</span> },
-                      { label: "거래량 (주)", value: formatNumber(r.volume) },
+                      { label: "거래량 (주)", value: fmtNum(r.volume) },
                     ]}
                   />
                 ))
@@ -258,12 +272,12 @@ export default function InvestorAggregatesPage() {
                         <span style={{ fontWeight: 600 }}>{r.name}</span>
                         <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", marginLeft: 6 }}>{r.code}</span>
                       </td>
-                      <td className="ds-t-right">{formatNumber(r.current_price)}</td>
+                      <td className="ds-t-right">{fmtNum(r.current_price)}</td>
                       <td className={`ds-t-right ${deskDirClass(r.change)}`}>
-                        {r.change > 0 ? "+" : ""}{formatNumber(r.change)}
+                        {fmtChange(r.change)}
                       </td>
                       <td className={`ds-t-right ${deskDirClass(r.change_pct)}`}>
-                        {formatPercent(r.change_pct)}
+                        {fmtPct(r.change_pct)}
                       </td>
                       <td className={`ds-t-right ${deskDirClass(r.foreign_value)}`} style={{ fontWeight: 600 }}>
                         {fmtAggValue(r.foreign_value, s0440.metric as string)}
@@ -277,7 +291,7 @@ export default function InvestorAggregatesPage() {
                       <td className={`ds-t-right ${deskDirClass(r.net_value)}`} style={{ fontWeight: 600 }}>
                         {fmtAggValue(r.net_value, s0440.metric as string)}
                       </td>
-                      <td className="ds-t-right">{formatNumber(r.volume)}</td>
+                      <td className="ds-t-right">{fmtNum(r.volume)}</td>
                     </tr>
                   ))
                 : <tr><td colSpan={9} className="ds-t-center">{pending ? "불러오는 중…" : "매매종목 가집계 자료를 불러오지 못했습니다."}</td></tr>}
@@ -292,38 +306,46 @@ export default function InvestorAggregatesPage() {
           공식 응답에 gross 매수/매도 수량은 없어 typed unsupported로 둔다. */}
       <div className="ds-grid-2">
         {(["순매수상위", "순매도상위"] as const).map((s441) => {
-          const liveTable = s0441?.available ? (s441 === "순매수상위" ? s0441.buy_top : s0441.sell_top) : null;
+          // F3: 한쪽 표만 실패해도 다른 표는 보이고, 실패한 표만 「조회 실패」와 재조회를 둔다.
+          const tableRows = aggregate0441TableRows(s0441, s441 === "순매수상위" ? s0441?.buy_top : s0441?.sell_top);
+          const liveRows = Array.isArray(tableRows) ? tableRows : null;
+          const failedTable = (
+            <span className="ds-row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <span>조회 실패</span>
+              <button className="ds-btn ds-btn--sm ds-btn--utility" onClick={() => void board.refresh()} disabled={board.loading}>다시 조회</button>
+            </span>
+          );
           return (
             <DeskResizable key={s441} storageKey={`agg-0441-${s441}`} initial={560} min={200} maxHeight={viewportMode === "mobile" ? "60dvh" : undefined}>
             <div className="ds-card ds-card--flush" style={{ display: "flex", flexDirection: "column" }}>
               <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
                 <span className="ds-data-lg" style={{ fontWeight: 600 }}>{s441 === "순매수상위" ? "기관 순매수 상위" : "기관 순매도 상위"}</span>
-                {liveTable ? (
+                {liveRows ? (
                   <span className="ds-badge ds-badge--muted">단위 {s0441?.unit_label ?? "만주"}</span>
-                ) : data ? (
-                  <span className="ds-badge ds-badge--muted">미지원</span>
+                ) : tableRows === "failed" ? (
+                  <span className="ds-badge ds-badge--muted">조회 실패</span>
                 ) : null}
               </div>
               {viewportMode === "mobile" ? (
                 <div className="ds-mobile-data-list" data-testid={`investor-0441-${s441}-mobile-cards`}>
-                  {liveTable
-                    ? liveTable.rows.map((r) => (
+                  {liveRows
+                    ? liveRows.map((r) => (
                         <MobileDataCard
                           key={`${r.rank}-${r.code}`}
                           title={r.name}
                           subtitle={r.code}
                           highlights={[
                             { label: net0441Label, value: <span className={deskDirClass(net0441(r) ?? 0)}>{net0441Text(r)}</span> },
-                            { label: "현재가", value: formatNumber(r.current_price) },
-                            { label: "등락률", value: <span className={deskDirClass(r.change_pct)}>{formatPercent(r.change_pct)}</span> },
+                            { label: "현재가", value: fmtNum(r.current_price) },
+                            { label: "등락률", value: <span className={deskDirClass(r.change_pct)}>{fmtPct(r.change_pct)}</span> },
                           ]}
                           details={[
-                            { label: "전일대비", value: <span className={deskDirClass(r.change)}>{r.change > 0 ? "+" : ""}{formatNumber(r.change)}</span> },
-                            { label: "거래량 (주)", value: formatNumber(r.volume) },
+                            { label: "전일대비", value: <span className={deskDirClass(r.change)}>{fmtChange(r.change)}</span> },
+                            { label: "거래량 (주)", value: fmtNum(r.volume) },
                           ]}
                         />
                       ))
-                    : <p className="ds-caption">{pending ? "불러오는 중…" : `기관 ${s441 === "순매수상위" ? "순매수" : "순매도"} 상위 자료를 불러오지 못했습니다.`}</p>}
+                    : <div className="ds-caption">{pending ? "불러오는 중…" : failedTable}</div>}
                 </div>
               ) : (
               <div className="ds-table-scroll" style={{ flex: 1, minHeight: 0 }}>
@@ -337,8 +359,8 @@ export default function InvestorAggregatesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {liveTable
-                      ? liveTable.rows.map((r) => (
+                    {liveRows
+                      ? liveRows.map((r) => (
                           /* 실응답 매핑: net_qty→기관계 순수량, current_price→현재가,
                              change→전일대비, change_pct→등락률, volume→환산하지 않은 거래량. */
                           <tr key={`${r.rank}-${r.code}`}>
@@ -349,17 +371,17 @@ export default function InvestorAggregatesPage() {
                             <td className={`ds-t-right ${deskDirClass(net0441(r) ?? 0)}`} style={{ fontWeight: 600 }}>
                               {net0441Text(r)}
                             </td>
-                            <td className="ds-t-right">{formatNumber(r.current_price)}</td>
+                            <td className="ds-t-right">{fmtNum(r.current_price)}</td>
                             <td className={`ds-t-right ${deskDirClass(r.change)}`}>
-                              {r.change > 0 ? "+" : ""}{formatNumber(r.change)}
+                              {fmtChange(r.change)}
                             </td>
                             <td className={`ds-t-right ${deskDirClass(r.change_pct)}`}>
-                              {formatPercent(r.change_pct)}
+                              {fmtPct(r.change_pct)}
                             </td>
-                            <td className="ds-t-right">{formatNumber(r.volume)}</td>
+                            <td className="ds-t-right">{fmtNum(r.volume)}</td>
                           </tr>
                         ))
-                      : <tr><td colSpan={6} className="ds-t-center">{pending ? "불러오는 중…" : `기관 ${s441 === "순매수상위" ? "순매수" : "순매도"} 상위 자료를 불러오지 못했습니다.`}</td></tr>}
+                      : <tr><td colSpan={6} className="ds-t-center">{pending ? "불러오는 중…" : failedTable}</td></tr>}
                   </tbody>
                 </table>
               </div>

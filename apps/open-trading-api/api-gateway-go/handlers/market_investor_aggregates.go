@@ -10,6 +10,7 @@ package handlers
 import (
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -45,6 +46,26 @@ func signedIntBySign(sign string, value any) int64 {
 	default:
 		return parsed
 	}
+}
+
+// signedIntBySignOptional / signedFloatBySignOptional — signed*BySign 과 같은 부호 규칙이되
+// 결측은 nil(0 으로 확정하지 않는다). 투자자 집계 화면 전용.
+func signedIntBySignOptional(sign string, value any) any {
+	if parseInt64Optional(value) == nil {
+		return nil
+	}
+	return signedIntBySign(sign, value)
+}
+
+func signedFloatBySignOptional(sign string, value any) any {
+	text := strings.TrimSpace(strings.ReplaceAll(asString(value), ",", ""))
+	if text == "" {
+		return nil
+	}
+	if _, err := strconv.ParseFloat(text, 64); err != nil {
+		return nil
+	}
+	return signedFloatBySign(sign, value)
 }
 
 func signedFloatBySign(sign string, value any) float64 {

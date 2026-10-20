@@ -271,17 +271,20 @@ func buildInvestorAggregate0441Payload(
 		"absolute_values_unsupported_reason": "gross_buy_sell_not_in_official_response",
 		"absolute_values_after_cutoff":       false,
 		"absolute_values_basis_date":         "",
+		// SW-P16-F3: 한쪽만 실패해도 묶음은 available 이므로, 표마다 성공 여부를 따로 싣고 rows 는 null 이 아닌 빈 목록으로 둔다.
 		"sell_top": fiber.Map{
 			"label":     "순매도상위",
 			"direction": "sell",
-			"rows":      sellRows,
+			"available": sellErr == nil,
+			"rows":      nonNilFiberMaps(sellRows),
 			"row_count": len(sellRows),
 			"error":     errorString(sellErr),
 		},
 		"buy_top": fiber.Map{
 			"label":     "순매수상위",
 			"direction": "buy",
-			"rows":      buyRows,
+			"available": buyErr == nil,
+			"rows":      nonNilFiberMaps(buyRows),
 			"row_count": len(buyRows),
 			"error":     errorString(buyErr),
 		},
@@ -487,40 +490,43 @@ func buildInvestorAggregate0440Rows(items []any, metric string) []fiber.Map {
 		if code == "" {
 			continue
 		}
-		insuranceOtherFinanceQty := parseInt64Loose(row["insu_ntby_qty"]) + parseInt64Loose(row["mrbn_ntby_qty"])
-		insuranceOtherFinanceAmount := parseMillionKRW(row["insu_ntby_tr_pbmn"]) + parseMillionKRW(row["mrbn_ntby_tr_pbmn"])
-		netAmount := parseMillionKRW(row["frgn_ntby_tr_pbmn"]) +
-			parseMillionKRW(row["orgn_ntby_tr_pbmn"]) +
-			parseMillionKRW(row["etc_orgt_ntby_tr_pbmn"]) +
-			parseMillionKRW(row["etc_corp_ntby_tr_pbmn"])
-		display := func(qtyKey string, amountValue int64) int64 {
+		// SW-P16-F3: 응답에 없는 값은 null(화면 「—」) — 0 으로 확정하지 않는다. 합계는 한 항목이라도 없으면 null.
+		insuranceOtherFinanceQty := sumOptionalInt64(parseInt64Optional(row["insu_ntby_qty"]), parseInt64Optional(row["mrbn_ntby_qty"]))
+		insuranceOtherFinanceAmount := sumOptionalInt64(parseMillionKRWOptional(row["insu_ntby_tr_pbmn"]), parseMillionKRWOptional(row["mrbn_ntby_tr_pbmn"]))
+		netAmount := sumOptionalInt64(
+			parseMillionKRWOptional(row["frgn_ntby_tr_pbmn"]),
+			parseMillionKRWOptional(row["orgn_ntby_tr_pbmn"]),
+			parseMillionKRWOptional(row["etc_orgt_ntby_tr_pbmn"]),
+			parseMillionKRWOptional(row["etc_corp_ntby_tr_pbmn"]),
+		)
+		display := func(qtyKey string, amountValue any) any {
 			if normalizeInvestorAggregateDeskMetric(metric) == "amount" {
 				return amountValue
 			}
-			return parseInt64Loose(row[qtyKey])
+			return parseInt64Optional(row[qtyKey])
 		}
 		rows = append(rows, fiber.Map{
 			"rank":                   len(rows) + 1,
 			"code":                   code,
 			"name":                   asString(row["hts_kor_isnm"]),
-			"current_price":          parseInt64Loose(row["stck_prpr"]),
-			"change":                 signedIntBySign(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),
-			"change_pct":             signedFloatBySign(asString(row["prdy_vrss_sign"]), row["prdy_ctrt"]),
-			"volume":                 parseInt64Loose(row["acml_vol"]),
+			"current_price":          parseInt64Optional(row["stck_prpr"]),
+			"change":                 signedIntBySignOptional(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),
+			"change_pct":             signedFloatBySignOptional(asString(row["prdy_vrss_sign"]), row["prdy_ctrt"]),
+			"volume":                 parseInt64Optional(row["acml_vol"]),
 			"net_value":              display("ntby_qty", netAmount),
-			"foreign_value":          display("frgn_ntby_qty", parseMillionKRW(row["frgn_ntby_tr_pbmn"])),
-			"institution_value":      display("orgn_ntby_qty", parseMillionKRW(row["orgn_ntby_tr_pbmn"])),
-			"investment_trust_value": display("ivtr_ntby_qty", parseMillionKRW(row["ivtr_ntby_tr_pbmn"])),
-			"bank_value":             display("bank_ntby_qty", parseMillionKRW(row["bank_ntby_tr_pbmn"])),
-			"insurance_other_finance_value": func() int64 {
+			"foreign_value":          display("frgn_ntby_qty", parseMillionKRWOptional(row["frgn_ntby_tr_pbmn"])),
+			"institution_value":      display("orgn_ntby_qty", parseMillionKRWOptional(row["orgn_ntby_tr_pbmn"])),
+			"investment_trust_value": display("ivtr_ntby_qty", parseMillionKRWOptional(row["ivtr_ntby_tr_pbmn"])),
+			"bank_value":             display("bank_ntby_qty", parseMillionKRWOptional(row["bank_ntby_tr_pbmn"])),
+			"insurance_other_finance_value": func() any {
 				if normalizeInvestorAggregateDeskMetric(metric) == "amount" {
 					return insuranceOtherFinanceAmount
 				}
 				return insuranceOtherFinanceQty
 			}(),
-			"pension_value":        display("fund_ntby_qty", parseMillionKRW(row["fund_ntby_tr_pbmn"])),
-			"national_local_value": display("etc_orgt_ntby_vol", parseMillionKRW(row["etc_orgt_ntby_tr_pbmn"])),
-			"other_value":          display("etc_corp_ntby_vol", parseMillionKRW(row["etc_corp_ntby_tr_pbmn"])),
+			"pension_value":        display("fund_ntby_qty", parseMillionKRWOptional(row["fund_ntby_tr_pbmn"])),
+			"national_local_value": display("etc_orgt_ntby_vol", parseMillionKRWOptional(row["etc_orgt_ntby_tr_pbmn"])),
+			"other_value":          display("etc_corp_ntby_vol", parseMillionKRWOptional(row["etc_corp_ntby_tr_pbmn"])),
 		})
 	}
 	return rows
@@ -565,12 +571,12 @@ func buildInvestorAggregate0441Rows(items []any) []fiber.Map {
 			"name":          asString(row["hts_kor_isnm"]),
 			"sell_qty":      nil,
 			"buy_qty":       nil,
-			"net_qty":       parseInt64Loose(row["orgn_ntby_qty"]),
-			"net_amount":    parseMillionKRW(row["orgn_ntby_tr_pbmn"]),
-			"volume":        parseInt64Loose(row["acml_vol"]),
-			"current_price": parseInt64Loose(row["stck_prpr"]),
-			"change":        signedIntBySign(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),
-			"change_pct":    signedFloatBySign(asString(row["prdy_vrss_sign"]), row["prdy_ctrt"]),
+			"net_qty":       parseInt64Optional(row["orgn_ntby_qty"]),
+			"net_amount":    parseMillionKRWOptional(row["orgn_ntby_tr_pbmn"]),
+			"volume":        parseInt64Optional(row["acml_vol"]),
+			"current_price": parseInt64Optional(row["stck_prpr"]),
+			"change":        signedIntBySignOptional(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),
+			"change_pct":    signedFloatBySignOptional(asString(row["prdy_vrss_sign"]), row["prdy_ctrt"]),
 		})
 	}
 	return rows
@@ -586,4 +592,24 @@ func joinErrorTexts(values ...string) string {
 		parts = append(parts, value)
 	}
 	return strings.Join(parts, " / ")
+}
+
+// sumOptionalInt64 — 모든 항목이 있을 때만 합, 하나라도 결측(nil)이면 nil.
+func sumOptionalInt64(values ...any) any {
+	var total int64
+	for _, value := range values {
+		parsed, ok := value.(int64)
+		if !ok {
+			return nil
+		}
+		total += parsed
+	}
+	return total
+}
+
+func nonNilFiberMaps(rows []fiber.Map) []fiber.Map {
+	if rows == nil {
+		return []fiber.Map{}
+	}
+	return rows
 }

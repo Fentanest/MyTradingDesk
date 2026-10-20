@@ -75,3 +75,32 @@ const API_PROVIDER_LABELS: Record<string, string> = {
 export function apiProviderLabel(id: string): string {
   return API_PROVIDER_LABELS[id] ?? id;
 }
+
+/** 설정은 됐지만 관측 결과가 아직 없는 자격증명 수 — 「정상」이 아니라 「미확인」이다(SW-P16-F3). */
+export function credentialUnobservedCount(credentials: readonly { configured: boolean; last_result_class: string }[] | null | undefined): number {
+  return (credentials ?? []).filter((item) => item.configured && !item.last_result_class).length;
+}
+
+/** 자격증명 요약 카드 — 실패 > 미확인 > 정상 순으로 사실만. */
+export function credentialSummary(credentials: readonly { configured: boolean; last_result_class: string }[] | null | undefined): { text: string; tone: "negative" | "muted" | "positive" } {
+  const failures = credentialFailureCount(credentials);
+  if (failures > 0) return { text: `최근 실패 ${failures}건`, tone: "negative" };
+  const unobserved = credentialUnobservedCount(credentials);
+  if (unobserved > 0) return { text: `미확인 ${unobserved}건`, tone: "muted" };
+  return { text: "정상", tone: "positive" };
+}
+
+/**
+ * 머리줄 종합 상태 — 서비스가 healthy 여도 시세 연결 일부 오류는 「일부 연결 불안정」,
+ * 자격증명 최근 실패는 「점검 필요」로 낮춘다. 요약 카드와 같은 사실을 쓴다(SW-P16-F3 D47).
+ */
+export function systemHeaderState(
+  status: string | undefined,
+  feedState: string | undefined,
+  credentials: readonly { configured: boolean; last_result_class: string }[] | null | undefined,
+): string | undefined {
+  if (status !== "healthy") return status;
+  if (credentialFailureCount(credentials) > 0) return "unhealthy";
+  if (feedState === "degraded") return "degraded";
+  return status;
+}

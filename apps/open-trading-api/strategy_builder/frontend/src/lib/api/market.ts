@@ -192,23 +192,24 @@ export type InvestorAggregateDeskScope = "KOSPI" | "KOSDAQ" | "KOSPI200";
 export type InvestorAggregateDeskMetric = "qty" | "amount";
 export type InvestorAggregateDeskDirection = "buy" | "sell";
 
+/** 응답에 없는 값은 null(화면 「—」) — 0 과 구분한다(SW-P16-F3). */
 export interface InvestorAggregateDesk0440Row {
   rank: number;
   code: string;
   name: string;
-  current_price: number;
-  change: number;
-  change_pct: number;
-  volume: number;
-  net_value: number;
-  foreign_value: number;
-  institution_value: number;
-  investment_trust_value: number;
-  bank_value: number;
-  insurance_other_finance_value: number;
-  pension_value: number;
-  national_local_value: number;
-  other_value: number;
+  current_price: number | null;
+  change: number | null;
+  change_pct: number | null;
+  volume: number | null;
+  net_value: number | null;
+  foreign_value: number | null;
+  institution_value: number | null;
+  investment_trust_value: number | null;
+  bank_value: number | null;
+  insurance_other_finance_value: number | null;
+  pension_value: number | null;
+  national_local_value: number | null;
+  other_value: number | null;
 }
 
 export interface InvestorAggregateDesk0440Section {
@@ -239,19 +240,21 @@ export interface InvestorAggregateDesk0441Row {
   name: string;
   sell_qty: number | null;
   buy_qty: number | null;
-  net_qty: number;
+  net_qty: number | null;
   /** 기관계 순매수 대금(원). 금액 보기(metric=amount)에서 쓴다. 구버전 응답에는 없다. */
-  net_amount?: number;
-  volume: number;
-  current_price: number;
-  change: number;
-  change_pct: number;
+  net_amount?: number | null;
+  volume: number | null;
+  current_price: number | null;
+  change: number | null;
+  change_pct: number | null;
 }
 
 export interface InvestorAggregateDesk0441Table {
   label: string;
   direction: InvestorAggregateDeskDirection | string;
-  rows: InvestorAggregateDesk0441Row[];
+  /** 이 표의 조회 성공 여부 — 매수·매도 한쪽만 실패할 수 있다. 구버전 응답에는 없다. */
+  available?: boolean;
+  rows: InvestorAggregateDesk0441Row[] | null;
   row_count: number;
   error?: string;
 }

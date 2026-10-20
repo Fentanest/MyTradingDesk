@@ -15,10 +15,11 @@ import { useCallback, useEffect, useState } from "react";
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import {
   apiProviderLabel,
-  credentialFailureCount,
   feedSummaryState,
   credentialOperationLabel,
   credentialResultLabel,
+  credentialSummary,
+  systemHeaderState,
   systemStateLabel,
   systemServiceLabel,
 } from "./status-display";
@@ -145,10 +146,11 @@ export function SystemStatusPanel() {
   const cycles = status?.watch_bot_cycles;
   const cycleSeconds = (us: number | null | undefined) => us == null ? "—" : `${(us / 1_000_000).toFixed(3)}초`;
   // 요약과 상세(자격증명 표)가 어긋나지 않게 같은 기준으로 센다.
-  const credentialFailures = credentialFailureCount(status?.credentials);
+  const credentialCard = credentialSummary(status?.credentials);
   // SY-01: 소켓 하나라도 오류면 시세 요약·머리줄을 낮춘다(원문 진단과 같은 사실).
   const feedState = feedSummaryState(feed);
-  const headerState = status && status.status === "healthy" && feedState === "degraded" ? "degraded" : status?.status;
+  // D47: 머리줄도 자격증명 실패·시세 연결 오류를 같은 사실로 반영한다.
+  const headerState = systemHeaderState(status?.status, feedState, status?.credentials);
   const serviceState = (name: string, state: string) => (name === "ls-market-feed" && state === "healthy" && feedState === "degraded" ? "degraded" : state);
 
   return (
@@ -174,8 +176,8 @@ export function SystemStatusPanel() {
           {status?.credentials?.length ? (
             <article className="ds-card" style={{ padding: 14 }}>
               <div className="ds-stat-label">자격증명</div>
-              <strong style={{ color: credentialFailures > 0 ? "var(--ds-negative)" : "var(--ds-positive)" }}>
-                {credentialFailures > 0 ? `최근 실패 ${credentialFailures}건` : "정상"}
+              <strong style={{ color: credentialCard.tone === "negative" ? "var(--ds-negative)" : credentialCard.tone === "positive" ? "var(--ds-positive)" : "var(--ds-ink-muted)" }}>
+                {credentialCard.text}
               </strong>
             </article>
           ) : null}

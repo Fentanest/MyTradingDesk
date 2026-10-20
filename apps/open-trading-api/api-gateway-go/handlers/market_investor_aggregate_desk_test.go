@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -229,5 +231,55 @@ func TestInvestorAggregate0441PayloadFollowsMetric(t *testing.T) {
 	}
 	if q := investorAggregateKISQuery("KOSPI", "amount", "buy", "2"); q["FID_DIV_CLS_CODE"] != "1" {
 		t.Fatalf("0441 amount ranking must request FID_DIV_CLS_CODE=1, got %#v", q)
+	}
+}
+
+// SW-P16-F3: 매도 쪽만 실패하면 그 표만 실패로 표시하고 rows 는 null 이 아닌 빈 목록이다.
+func TestInvestorAggregate0441PartialFailureMarksOnlyFailedTable(t *testing.T) {
+	t.Parallel()
+	rows := buildInvestorAggregate0441Rows([]any{map[string]any{"mksc_shrn_iscd": "316140", "orgn_ntby_qty": "236000"}})
+	payload := buildInvestorAggregate0441Payload("KOSPI", "qty", rows, nil, nil, errors.New("KIS 0440 refresh backoff"))
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Available bool `json:"available"`
+		BuyTop    struct {
+			Available bool              `json:"available"`
+			Rows      []json.RawMessage `json:"rows"`
+		} `json:"buy_top"`
+		SellTop struct {
+			Available bool               `json:"available"`
+			Rows      *[]json.RawMessage `json:"rows"`
+		} `json:"sell_top"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.Available || !decoded.BuyTop.Available || len(decoded.BuyTop.Rows) != 1 {
+		t.Fatalf("successful buy table must stay available with its row: %s", encoded)
+	}
+	if decoded.SellTop.Available || decoded.SellTop.Rows == nil || len(*decoded.SellTop.Rows) != 0 {
+		t.Fatalf("failed sell table must be marked unavailable with an empty (non-null) row list: %s", encoded)
+	}
+}
+
+// SW-P16-F3: 응답에 없는 금액·수량은 null — 실제 0 과 구분한다.
+func TestInvestorAggregateMissingValuesStayNull(t *testing.T) {
+	t.Parallel()
+	missing := buildInvestorAggregate0441Rows([]any{map[string]any{"mksc_shrn_iscd": "005930", "orgn_ntby_qty": "-1301000"}})
+	if missing[0]["net_amount"] != nil || missing[0]["current_price"] != nil || missing[0]["change_pct"] != nil {
+		t.Fatalf("missing fields must be nil, got %#v", missing[0])
+	}
+	zero := buildInvestorAggregate0441Rows([]any{map[string]any{"mksc_shrn_iscd": "005930", "orgn_ntby_tr_pbmn": "0", "stck_prpr": "209000"}})
+	if zero[0]["net_amount"] != int64(0) || zero[0]["current_price"] != int64(209000) {
+		t.Fatalf("reported zero must stay 0, got %#v", zero[0])
+	}
+	partialAmount := buildInvestorAggregate0440Rows([]any{map[string]any{
+		"mksc_shrn_iscd": "005440", "frgn_ntby_tr_pbmn": "-10", "orgn_ntby_tr_pbmn": "1", "etc_corp_ntby_tr_pbmn": "20",
+	}}, "amount")
+	if partialAmount[0]["net_value"] != nil || partialAmount[0]["national_local_value"] != nil {
+		t.Fatalf("a total with a missing part must be nil, got %#v", partialAmount[0])
 	}
 }
