@@ -34,22 +34,8 @@ export const CATEGORY_ORDER: IndicatorCategory[] = [
   "candlestick",
 ];
 
-/**
- * Same 400 calendar-day span as watch_bot/history.rs::request_start (_ => 400).
- * 400 consecutive days contain >= 285 weekdays. Reserve 20 weekday closures
- * per year for two years, plus 5 for a third-year edge / exceptional closures:
- * 285 - 2 * 20 - 5 = 240. KRX 2025/2026 have 19/17 weekday closures;
- * NYSE 2025/2026 have 11/10 (early closes still provide a daily candle).
- * Sources checked 2026-10-04: KRX official snapshot in
- * api-gateway-go/handlers/wts-calendar-2026.json (sources.krx + capture SHA),
- * https://www.customs.go.kr/engportal/cm/cntnts/cntntsView.do?cntntsId=7401&mi=13284
- * (2025/2026 holidays, plus KRX year-end closure), and
- * https://www.nyse.com/trade/hours-calendars . Calendar bound, not a guarantee
- * against missing provider data, suspended/new listings or unlimited closures.
- */
-export const DAILY_MOVING_AVERAGE_MAX_PERIOD = 240;
-export const DAILY_MOVING_AVERAGE_LIMIT_REASON =
-  `일봉은 최근 400일(보수적으로 약 ${DAILY_MOVING_AVERAGE_MAX_PERIOD}봉)만 받아 이 기간은 계산할 수 없습니다`;
+/** Daily MA availability is determined from the execution's actual history. */
+export const DAILY_MOVING_AVERAGE_LIMIT_REASON = "실행 시 확보 봉 수로 판정";
 
 // ============================================================
 // Indicator Definitions (80 indicators)

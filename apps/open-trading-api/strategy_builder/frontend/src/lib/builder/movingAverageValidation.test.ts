@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { DAILY_MOVING_AVERAGE_MAX_PERIOD } from "./constants";
-import { movingAveragePeriodMax, movingAverageValidationErrors } from "./movingAverageValidation";
+import { DAILY_MOVING_AVERAGE_LIMIT_REASON } from "./constants";
+import { dailyMovingAveragePeriodError, movingAveragePeriodMax, movingAverageValidationErrors } from "./movingAverageValidation";
 import { movingAverageRuntimeParamLimits, parseYamlToBuilderState } from "./yamlImporter";
 import { buildYamlString } from "./yamlSerializer";
 import { executeStrategy } from "../api/strategies";
@@ -44,7 +44,8 @@ test("B4: server YAML merges omitted scope with explicit 15m and allows SMA241 b
   assert.equal(movingAveragePeriodMax(state.indicators[0], state, "1d", "server_yaml"), 500);
   assert.deepEqual(movingAverageValidationErrors(state, "1d", {}, "server_yaml"), []);
   // The imported local graph still has a context indicator (r1 B1).
-  assert.match(movingAverageValidationErrors(state, "1d")[0], /period 241 > 240/);
+  const node = state.algorithm.graph.nodes.find((node) => node.kind === "indicator")!;
+  assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", { [node.id]: 240 })[0], /봉 부족\(확보 240봉\)/);
   const oldFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = oldFetch; });
   const methods: string[] = [];
@@ -73,15 +74,33 @@ test("server YAML skips omitted timeframe with other metadata but rejects explic
     /conflicting series_timeframe: `context` vs `15m`/);
 });
 
-test("B1: stage builder validates the transmitted context indicator graph on a daily base", async () => {
-  const state = parseYamlToBuilderState(source(DAILY_MOVING_AVERAGE_MAX_PERIOD + 1, "15m")).state;
-  assert.equal(movingAveragePeriodMax(state.indicators[0], state, "1d"), DAILY_MOVING_AVERAGE_MAX_PERIOD);
-  assert.match(movingAverageValidationErrors(state, "1d")[0], /400일/);
-  await assert.rejects(executeStrategy("local_demo", ["005930"], {}, state, "1d"), /period 241 > 240/);
+test("D38: stage graph admits 241 of 265 actual bars and rejects 241 of 240", () => {
+  const state = parseYamlToBuilderState(source(241, "15m")).state;
+  const node = state.algorithm.graph.nodes.find((node) => node.kind === "indicator")!;
+  const counts = { [node.id]: 265 };
+  assert.equal(movingAveragePeriodMax(state.indicators[0], state, "1d", "builder_state", counts), 265);
+  assert.deepEqual(movingAverageValidationErrors(state, "1d", {}, "builder_state", counts), []);
+  counts[node.id] = 240;
+  assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", counts)[0], /봉 부족\(확보 240봉\)/);
+  assert.equal(movingAveragePeriodMax(state.indicators[0], state, "1d"), undefined);
+});
+
+test("D38: unverified count differs from zero; retry uses only the new snapshot", () => {
+  const state = parseYamlToBuilderState(source(241)).state;
+  const node = state.algorithm.graph.nodes.find((node) => node.kind === "indicator")!;
+  assert.deepEqual(movingAverageValidationErrors(state), []);
+  assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", {})[0], /확보 봉 수 미확인/);
+  assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", { [node.id]: 0 })[0], /봉 부족\(확보 0봉\)/);
+  assert.deepEqual(movingAverageValidationErrors(state, "1d", {}, "builder_state", { [node.id]: 241 }), []);
+  assert.equal(dailyMovingAveragePeriodError(265, 265), undefined);
+  assert.equal(dailyMovingAveragePeriodError(266, 265), "봉 부족(확보 265봉)");
+  assert.equal(DAILY_MOVING_AVERAGE_LIMIT_REASON, "실행 시 확보 봉 수로 판정");
+  delete (node.data!.params as Record<string, unknown>).period;
+  assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", { [node.id]: 19 })[0], /봉 부족\(확보 19봉\)/);
 });
 
 test("daily conditions do not block a minute indicator graph (500 retained)", () => {
-  const state = parseYamlToBuilderState(source(DAILY_MOVING_AVERAGE_MAX_PERIOD + 1, "1d")).state;
+  const state = parseYamlToBuilderState(source(241, "1d")).state;
   const node = state.algorithm.graph.nodes.find((node) => node.kind === "indicator")!;
   node.data!.series_timeframe = "15m";
   assert.equal(movingAveragePeriodMax(state.indicators[0], state, "1d"), 500);
@@ -89,7 +108,7 @@ test("daily conditions do not block a minute indicator graph (500 retained)", ()
 });
 
 test("B2: P6 rejects noncanonical daily alias before execute POST", async (t) => {
-  const yaml = source(DAILY_MOVING_AVERAGE_MAX_PERIOD + 1, "d");
+  const yaml = source(241, "d");
   assert.throws(() => parseYamlToBuilderState(yaml), /TIMEFRAME_UNSUPPORTED/);
   const oldFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = oldFetch; });
@@ -102,15 +121,16 @@ test("B2: P6 rejects noncanonical daily alias before execute POST", async (t) =>
   assert.deepEqual(methods, ["GET"]);
 });
 
-test("P6 preserves MA references while WTS validates server overrides before POST", async (t) => {
+test("P6 preserves MA references; WTS validates overrides against actual bars", async (t) => {
   const yaml = source(20).replace("  indicators:", "  params:\n    kind: {default: sma}\n    period: {default: 20}\n  indicators:")
     .replace("id: sma", "id: $kind").replace("period: 20", "period: $period");
-  const params = { period: DAILY_MOVING_AVERAGE_MAX_PERIOD + 1 };
+  const params = { period: 241 };
   const { state } = parseYamlToBuilderState(yaml, params);
   assert.equal(state.indicators[0].indicatorId, "$kind");
   assert.equal(state.indicators[0].params.period, "$period");
-  assert.deepEqual(movingAverageRuntimeParamLimits(yaml, params, "1d"), { period: DAILY_MOVING_AVERAGE_MAX_PERIOD });
-  assert.match(movingAverageValidationErrors(state, "1d", params, "server_yaml")[0], /period 241 > 240/);
+  assert.deepEqual(movingAverageRuntimeParamLimits(yaml, params, "1d"), {});
+  assert.match(movingAverageValidationErrors(state, "1d", params, "server_yaml", { average: 240 })[0], /봉 부족\(확보 240봉\)/);
+  assert.deepEqual(movingAverageValidationErrors(state, "1d", params, "server_yaml", { average: 265 }), []);
   const oldFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = oldFetch; });
   const methods: string[] = [];
@@ -118,19 +138,18 @@ test("P6 preserves MA references while WTS validates server overrides before POS
     methods.push(init?.method ?? "GET");
     return new Response(JSON.stringify({ success: true, data: { yaml } }), { status: 200 });
   };
-  await assert.rejects(executeStrategy("server_demo", ["SYNTHETIC"], params, undefined, "1d"), /period 241 > 240/);
-  assert.deepEqual(methods, ["GET"]);
+  await executeStrategy("server_demo", ["SYNTHETIC"], params, undefined, "1d");
+  assert.deepEqual(methods, ["GET", "POST"]);
 });
 
-test("YAML import exposes validation errors without reducing the original period", () => {
-  const result = parseYamlToBuilderState(source(DAILY_MOVING_AVERAGE_MAX_PERIOD + 1));
-  assert.equal(result.state.indicators[0].params.period, DAILY_MOVING_AVERAGE_MAX_PERIOD + 1);
-  assert.equal(result.validationErrors.length, 1);
-  assert.match(result.validationErrors[0], /period 241 > 240/);
+test("YAML import defers availability without reducing the original period", () => {
+  const result = parseYamlToBuilderState(source(241));
+  assert.equal(result.state.indicators[0].params.period, 241);
+  assert.deepEqual(result.validationErrors, []);
 });
 
-test("YAML at the daily limit round-trips byte for byte", () => {
-  const state = parseYamlToBuilderState(source(DAILY_MOVING_AVERAGE_MAX_PERIOD)).state;
+test("YAML above the former daily limit round-trips byte for byte", () => {
+  const state = parseYamlToBuilderState(source(265)).state;
   // Full graph YAML retains its stable node IDs/positions on import. Legacy
   // stage YAML rebuilds those UI details independently of period validation.
   state.algorithm.builderMode = "algorithm_graph";
