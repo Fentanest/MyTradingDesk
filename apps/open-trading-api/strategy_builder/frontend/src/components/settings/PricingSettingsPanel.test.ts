@@ -171,6 +171,8 @@ test("SW-P6-F2 excluded rows show user wording instead of internal badges", asyn
   for (const badge of internal) assert.match(pricingCalculationText(badge), /— 계산에서 제외$/, badge);
   assert.equal(pricingCalculationText("계좌 유형 확인 전 계산 보류"), "계좌 요율 유형 미지정 — 계산에서 제외");
   assert.equal(pricingCalculationText("계산 사용"), "계산에 사용"); // control: applied rows stay applied
+  assert.equal(pricingCalculationText("수수료 계산 · 과세 유형 미확인"), "수수료 계산에 사용 · ETF·ETN 과세 구분 미확인");
+  assert.equal(pricingCalculationText("새 서버 상태"), "새 서버 상태"); // unknown badges are shown as received
   assert.equal(pricingEvidenceText("2차출처"), "비공식 출처");
   const row = (owner: string, editable = false) => ({ owner_array: owner, editable, default: {} }) as unknown as Parameters<typeof pricingEditNote>[0];
   assert.equal(pricingEditNote(row("market_charges"), true), "세금·제도 비용 · 변경 불가"); // US TAF is a fee, not a tax row

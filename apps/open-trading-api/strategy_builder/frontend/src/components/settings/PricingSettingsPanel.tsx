@@ -59,6 +59,8 @@ const calculationText: Record<string, string> = {
   "미검증 · 계산 미사용": "수수료 미확인 — 계산에서 제외",
   "계좌 실측 · 계산 사용": "계좌 실측 값 · 계산에 사용",
   "계산 사용": "계산에 사용",
+  // Prepared for the gateway's ETF/ETN decision (commission counted, tax class unknown); unknown badges pass through.
+  "수수료 계산 · 과세 유형 미확인": "수수료 계산에 사용 · ETF·ETN 과세 구분 미확인",
 };
 const evidenceText: Record<string, string> = { 공식: "공식 공시", 교차확인: "교차 확인", 사용자제공: "사용자 입력", "2차출처": "비공식 출처" };
 export const pricingCalculationText = (badge: string) => calculationText[badge] ?? badge;
@@ -205,7 +207,7 @@ export function PricingSettingsPanel() {
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
-      current: <>{pricingValue(row.current)}{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
+      current: <><span data-testid="pricing-current">{pricingValue(row.current)}</span>{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
       defaultValue: defaultText(row.default),
       evidence: <span className="ds-row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}><span className="ds-badge ds-badge--muted">{pricingEvidenceText(row.evidence_badge)}</span>{sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : null}</span>,
       calculation: <span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row.calculation_badge)}</span>,
