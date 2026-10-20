@@ -39,13 +39,19 @@ func TestOverseasResvListCountryTR(t *testing.T) {
 	manager.SetOutboundObserver(func(observation authpkg.OutboundObservation) { client.ObserveAuthOutbound(observation) })
 	app := fiber.New()
 	RegisterOverseasStockAccountGenerated(app.Group("/account"), &Deps{Auth: manager, KIS: client})
-	for _, tc := range []struct{ country, exchange, want string }{
-		{"asia", "SEHK", "TTTS3014R"}, // Reported counterexample.
-		{"us", "NASD", "TTTT3039R"},   // Normal control, after Asia on the same spec.
+	for _, tc := range []struct{ name, country, exchange, want string }{
+		{"inferred_us", "", "NASD", "TTTT3039R"},
+		{"inferred_asia", "", "SEHK", "TTTS3014R"},
+		{"unknown_exchange", "", "UNKNOWN", "TTTT3039R"},
+		{"explicit_asia", "asia", "SEHK", "TTTS3014R"},
+		{"explicit_us", "us", "NASD", "TTTT3039R"},
 	} {
-		t.Run(tc.country, func(t *testing.T) {
-			query := "execution_provider=kis&mode=prod&nat_dv=" + tc.country + "&OVRS_EXCG_CD=" + tc.exchange +
+		t.Run(tc.name, func(t *testing.T) {
+			query := "execution_provider=kis&mode=prod&OVRS_EXCG_CD=" + tc.exchange +
 				"&CANO=12345678&ACNT_PRDT_CD=01&INQR_STRT_DT=20260101&INQR_END_DT=20260102&INQR_DVSN_CD=00"
+			if tc.country != "" {
+				query += "&nat_dv=" + tc.country
+			}
 			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/account/order-resv-list?"+query, nil))
 			if err != nil {
 				t.Fatal(err)

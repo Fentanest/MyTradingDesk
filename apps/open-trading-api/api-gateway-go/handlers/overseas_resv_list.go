@@ -13,6 +13,17 @@ func overseasResvListTRID(c *fiber.Ctx, _ *Deps) (string, error) {
 		return "", fmt.Errorf("overseas reservation inquiry is unavailable in paper mode")
 	}
 	natDV, _ := firstQueryValue(c, "nat_dv", "NAT_DV")
+	if natDV == "" {
+		exchange, _ := firstQueryValue(c, "OVRS_EXCG_CD", "ovrs_excg_cd")
+		// Only exchange values documented by the official order_resv_list example.
+		switch exchange {
+		case "SEHK", "SHAA", "SZAA", "TKSE", "HASE", "VNSE":
+			natDV = "asia"
+		default:
+			// NASD/NYSE/AMEX and unrecognized exchanges retain the legacy US TR.
+			natDV = "us"
+		}
+	}
 	switch natDV {
 	case "us":
 		return "TTTT3039R", nil
