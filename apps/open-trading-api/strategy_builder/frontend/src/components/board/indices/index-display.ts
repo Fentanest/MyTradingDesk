@@ -1,7 +1,7 @@
 /** 오류 원문은 거래 화면에 노출하지 않고 데이터 부재의 이유만 안내한다. */
 export function indexDataNotice(reason: string | undefined, intraday: boolean): string {
   void intraday;
-  return reason ? "조회 실패" : "데이터 없음";
+  return reason && reason !== "데이터 없음" ? "조회 실패" : "데이터 없음";
 }
 import type { TileSnapshot } from "@/lib/boards/indices-data";
 import type { IndexTimeframe } from "@/lib/boards/indices-data";
@@ -49,4 +49,9 @@ export function retainIndexChart(next: TileSnapshot, previous?: TileSnapshot | n
     chartFreshness: "stale", chartError: undefined,
     chartStaleReason: next.chartError ?? next.chartStaleReason ?? "chart_unavailable",
   };
+}
+
+/** The chips and plotted lines use the same effective selection. */
+export function effectiveIndexIndicators<T extends { ma20: boolean; ma50: boolean; ma100: boolean; ma200: boolean }>(indicators: T, allowed: boolean): T {
+  return allowed ? indicators : { ...indicators, ma20: false, ma50: false, ma100: false, ma200: false };
 }

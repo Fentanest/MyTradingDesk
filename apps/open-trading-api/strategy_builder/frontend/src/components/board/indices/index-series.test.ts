@@ -1,7 +1,7 @@
 /** U9 synthetic source DTOs: no live provider/prefix evidence is invented. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dateEpoch, domesticMinuteEpoch, epochSeconds, domesticDateRange, formatIndexTime, normalizeTimeline } from "@/lib/boards/index-series";
+import { dateEpoch, domesticMinuteEpoch, epochSeconds, domesticDateRange, formatIndexTime, normalizeTimeline, IndexSeriesUnavailable } from "@/lib/boards/index-series";
 import { buildOverlayPoints } from "./overlay-points";
 import { toChartRows, toLineData } from "./overlay-points";
 import { MAJOR_INDICES, fetchDomesticTile, fetchDomesticDailySeries, fetchOverseasTile, fetchOverseasDailySeries, fetchCachedIndexSeries, fetchSectorSeries } from "@/lib/boards/indices-data";
@@ -101,4 +101,45 @@ test("U9 preserves actual overseas stale_reason independently from unavailable",
   const tile=await fetchOverseasTile(MAJOR_INDICES[3]);assert.equal(tile.chartFreshness,"stale");assert.equal(tile.chartStaleReason,"synthetic retained store failure");
  });
  await mock(()=>({candles:[us(dateEpoch("20260903"))],stale:true,stale_reason:"synthetic retained store failure"}),async()=>{await assert.rejects(fetchOverseasDailySeries("SPX"),/synthetic retained store failure/)});
+});
+
+
+test("SW-P14-F2 domestic display rows never claim current authority; verified output still works", async () => {
+ const metadata={...krResponse([]).data,output2:undefined,output:[],display_bars:[kr],chart_cache_verified:false,chart_cache_health:"unverified",chart_intraday_verified:false,chart_freshness:"stale"};
+ await mock(()=>({data:metadata}),async()=>{
+  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartIntradayVerified,false);assert.equal(p.chartDataAsOf,"20260903");
+ });
+ await mock(()=>({data:{...metadata,display_bars:[],output:[kr],chart_cache_verified:true,chart_cache_health:"healthy",chart_intraday_verified:true,chart_freshness:"fresh",chart_expected_data_as_of:"20260903"}}),async()=>{
+  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartIntradayVerified,true);
+ });
+});
+
+test("SW-P14-F2 fresh and retained US displays keep the same dates; automatic daily reader rejects stale", async () => {
+ const candle=us(dateEpoch("20260903"));
+ await mock(url=>url.includes("index-quote")?usQuote:{candles:[],display_bars:[candle],stale:true,unavailable:true,stale_reason:"supply failed"},async()=>{
+  const tile=await fetchOverseasTile(MAJOR_INDICES[3]);assert.equal(tile.points.length,1);assert.equal(tile.chartFreshness,"stale");
+  await assert.rejects(fetchOverseasDailySeries("SPX"),e=>e instanceof IndexSeriesUnavailable && e.displayPoints.length===1 && e.displayPoints[0].timestamp===candle.ts);
+ });
+ await mock(()=>({candles:[candle]}),async()=>assert.equal((await fetchOverseasDailySeries("SPX"))[0].timestamp,candle.ts));
+});
+
+test("SW-P14-F2 HTTP business no-data is distinct from transport failure", async () => {
+ const prior=globalThis.fetch;
+ try {
+  for(const status of ["no_data","query_failed"]) {
+   globalThis.fetch=(async input=>new Response(JSON.stringify(String(input).includes("index-quote")?usQuote:{unavailable:true,series_status:status,candles:[]}),{status:String(input).includes("index-quote")?200:503,headers:{"content-type":"application/json"}})) as typeof fetch;
+   const p=await fetchOverseasTile(MAJOR_INDICES[3]);assert.equal(p.points.length,0);
+   if(status==="no_data")assert.equal(p.chartError,"데이터 없음");else assert.match(p.chartError!,/지수 시계열/);
+  }
+ } finally {globalThis.fetch=prior;}
+});
+
+test("SW-P14-F2 KIS category responses retain four-digit rows in the requested market only", async () => {
+ const { fetchSectorRows, SECTOR_GROUPS }=await import("@/lib/boards/indices-data");
+ for(const [i,code,root] of [[0,"0005","001"],[1,"1006","301"],[2,"2007","101"]] as const) {
+  const row={bstp_cls_code:code,root,hts_kor_isnm:"업종",bstp_nmix_prpr:"102",bstp_nmix_prdy_ctrt:"1"};
+  await mock(()=>({detail_price_status:"available",output2:[row,{...row,bstp_cls_code:"002"},{...row,root:"wrong"},{...row,bstp_cls_code:SECTOR_GROUPS[i].rootCode}]}),async()=>{
+   const r=await fetchSectorRows(SECTOR_GROUPS[i]);assert.equal(r.detailPriceStatus,"available");assert.deepEqual(r.rows.map(r=>r.code),[code]);
+  });
+ }
 });

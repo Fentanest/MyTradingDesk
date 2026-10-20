@@ -152,7 +152,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 							"state":  "Closed", "settlement_at": indexMinuteTestTS(2026, 8, 24, 9, 6),
 						}},
 					}
-					if tc.reason == "overlap_verification_unavailable" {
+					if tc.reason == "overlap_verification_unavailable" || tc.health == "query_failed" {
 						payload["display_bars"] = payload["bars"]
 						payload["bars"] = []any{}
 					}
@@ -192,11 +192,15 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 					t.Fatalf("unexpected quote/owner: %#v", body)
 				}
 				if tc.health == "healthy" {
-					if len(asArray(body["output"])) != 1 || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != "20260824" {
+					expectedOutput := 1
+					if attempt == 1 {
+						expectedOutput = 0
+					} // Old-day fresh GW cache is display-only after date transition.
+					if len(asArray(body["output"])) != expectedOutput || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != "20260824" {
 						t.Fatalf("healthy chart: %#v", body)
 					}
-				} else if tc.reason == "overlap_verification_unavailable" {
-					if len(asArray(body["output"])) != 1 || body["chart_freshness"] != "stale" || body["chart_intraday_verified"] != false || body["chart_cache_verified"] != false || body["chart_data_as_of"] != "20260824" {
+				} else if tc.reason == "overlap_verification_unavailable" || tc.health == "query_failed" {
+					if len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_freshness"] != "stale" || body["chart_intraday_verified"] != false || body["chart_cache_verified"] != false || body["chart_data_as_of"] != "20260824" {
 						t.Fatalf("display must retain source date without verification: %#v", body)
 					}
 				} else if len(asArray(body["output"])) != 0 || body["chart_freshness"] != "unavailable" || !strings.Contains(asString(body["chart_stale_reason"]), tc.reason) {
@@ -232,4 +236,27 @@ func TestIndexMinuteBoundaryUsesConfirmedTodayBeforeDailyFinality(t *testing.T) 
 		t.Fatal(err)
 	}
 	response.Body.Close()
+}
+
+func TestSWP14IndexStaleQuoteCacheDoesNotFeedBenchmark(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
+	defer server.Close()
+	key := marketCacheKey("index-root-live", "001", "1")
+	row := fiber.Map{"bstp_nmix_prpr": 100, "stck_bsop_date": "20261020", "bsop_hour": "153000"}
+	storeMarketCache(key, domesticIndexTimepriceTRID, fiber.Map{"output": []any{row}, "live_quote": row, "chart_data_as_of": "20261020", "chart_intraday_verified": true}, -time.Second, time.Hour)
+	defer func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() }()
+	app := fiber.New()
+	app.Get("/index", marketIndexTimeprice(&Deps{RustEngine: server.URL}))
+	resp, err := app.Test(httptest.NewRequest("GET", "/index?FID_INPUT_HOUR_1=60&FID_INPUT_ISCD=0001&FID_COND_MRKT_DIV_CODE=U", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 || len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_intraday_verified"] != false || body["freshness"] != "stale" {
+		t.Fatalf("cached observation leaked to current benchmark input: %#v", body)
+	}
 }

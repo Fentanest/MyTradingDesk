@@ -32,7 +32,7 @@ import { useIndicesChartConfig } from "@/hooks/markets/useIndicesChartConfig";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
-import { indexDataNotice, retainIndexChart, indexRanges, indexRangeLabels, indexRangeCount } from "./index-display";
+import { effectiveIndexIndicators, indexDataNotice, retainIndexChart, indexRanges, indexRangeLabels, indexRangeCount } from "./index-display";
 import "./indices-workbench.css";
 import {
   IndicesWorkbenchChart,
@@ -57,6 +57,8 @@ import {
   type SectorRow,
   type TileSnapshot,
 } from "@/lib/boards/indices-data";
+
+import { IndexSeriesUnavailable } from "@/lib/boards/index-series";
 
 /* ── 포맷터 ────────────────────────────────────────────────────────────── */
 
@@ -428,7 +430,11 @@ export function IndicesWorkbenchPage() {
           }
           const key = targets[index];
           const existing = next[key];
-          if (existing?.points.length && existing.context === viewContext) {
+          if (result.reason instanceof IndexSeriesUnavailable && result.reason.displayPoints.length) {
+            const definition = MAJOR_INDICES.find(item => item.id === key.slice(6));
+            next[key] = { label: definition?.label ?? key, region: definition?.region ?? "overseas",
+              context: viewContext, points: result.reason.displayPoints, source: "stale", reason: result.reason.message };
+          } else if (existing?.points.length && existing.context === viewContext) {
             next[key] = { ...existing, source: "stale", reason: String(result.reason?.message ?? result.reason) };
           } else {
             const definition = key.startsWith("major:")
@@ -547,9 +553,12 @@ export function IndicesWorkbenchPage() {
   const rangeCount = indexRangeCount(activePoints.map(point => point.timestamp), effectiveRange);
   const activeFirst = rangeCount ? activePoints[activePoints.length - rangeCount] : undefined;
   const activeLast = activeEntry?.points.at(-1);
-  const calculationAllowed = timeframe !== "intraday" || visibleKeys.every(key =>
+  const calculationAllowed = timeframe !== "intraday"
+    ? visibleKeys.every(key => currentSeries[key]?.source === "stored")
+    : visibleKeys.every(key =>
     key.startsWith("major:") && currentTiles[key.slice(6)]?.snap?.chartIntradayVerified === true
       && !currentTiles[key.slice(6)]?.requestError);
+  const effectiveIndicators = effectiveIndexIndicators(indicators, calculationAllowed);
   const activeRangeReturn =
     calculationAllowed && activeFirst && activeLast && activeFirst.value !== 0
       ? (activeLast.value / activeFirst.value - 1) * 100
@@ -722,7 +731,7 @@ export function IndicesWorkbenchPage() {
                     vectorEffect="non-scaling-stroke"
                   />
                 </svg>
-              ) : <div className="indices-spark-empty ds-data-sm">{spark.length === 1 ? "차트 1개 지점" : tile.requestError || snap?.chartError ? "차트 조회 실패" : "차트 데이터 없음"}</div>}
+              ) : <div className="indices-spark-empty ds-data-sm">{spark.length === 1 ? "차트 1개 지점" : `차트 ${indexDataNotice(tile.requestError ?? snap?.chartError, true)}`}</div>}
             </button>
           );
         })}
@@ -843,9 +852,11 @@ export function IndicesWorkbenchPage() {
               <button
                 key={key}
                 onClick={() => toggleIndicator(key)}
-                className={`ds-btn ds-btn--sm ${indicators[key] ? "ds-btn--primary" : "ds-btn--utility"}`}
+                disabled={key !== "volume" && !calculationAllowed}
+                aria-pressed={effectiveIndicators[key]}
+                className={`ds-btn ds-btn--sm ${effectiveIndicators[key] ? "ds-btn--primary" : "ds-btn--utility"}`}
               >
-                {indicators[key] && <Check className="ds-icon ds-icon--sm" />}
+                {effectiveIndicators[key] && <Check className="ds-icon ds-icon--sm" />}
                 {label}
               </button>
             ))}
@@ -910,7 +921,7 @@ export function IndicesWorkbenchPage() {
               primaryKey={activeKey}
               market={activeMarket}
               chartType={chartType}
-              indicators={calculationAllowed ? indicators : { ...indicators, ma20: false, ma50: false, ma100: false, ma200: false }}
+              indicators={effectiveIndicators}
               tool={tool}
               rangePreset={effectiveRange}
               normalize={normalize && calculationAllowed}

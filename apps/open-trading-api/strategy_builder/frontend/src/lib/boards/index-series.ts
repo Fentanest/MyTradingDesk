@@ -6,6 +6,10 @@ export type IndexChartPoint = {
   timestamp: number; label: string; value: number;
   open: number; high: number; low: number; close: number; volume: number;
 };
+/** Automatic series readers reject; the board alone may display these points. */
+export class IndexSeriesUnavailable extends Error {
+  constructor(message: string, public readonly displayPoints: IndexChartPoint[]) { super(message); }
+}
 export class IndexDataError extends Error {}
 export function dataError(detail: string): IndexDataError {
   return new IndexDataError(`지수 데이터 오류: ${detail}`);

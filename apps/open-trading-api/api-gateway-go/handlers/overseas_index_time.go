@@ -141,11 +141,24 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			if err != nil {
 				diagnostic = err.Error()
 			}
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+			status := "query_failed"
+			if strings.Contains(diagnostic, "t3518 no_data:") {
+				status = "no_data"
+			}
+			result := fiber.Map{
 				"source": "ls-t3518", "candles": []any{}, "unavailable": true,
 				"unavailable_reason": "LS index series is unavailable",
-				"diagnostic":         diagnostic,
-			})
+				"diagnostic":         diagnostic, "series_status": status,
+			}
+			if entry, ok := loadStaleMarketCache(cacheKey); ok {
+				result["display_bars"] = entry.payload["candles"]
+				result["stale"] = true
+				result["stale_reason"] = diagnostic
+				// Display clients receive the last observation, while automatic
+				// readers still see unavailable + an empty candles input.
+				return c.JSON(result)
+			}
+			return c.Status(fiber.StatusServiceUnavailable).JSON(result)
 		}
 		result := fiber.Map{
 			"source": "ls-t3518", "code": code, "timeframe": timeframe,

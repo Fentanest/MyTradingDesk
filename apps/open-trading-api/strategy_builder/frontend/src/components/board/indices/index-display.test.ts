@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { indexDataNotice, retainIndexChart, indexRanges, indexRangeCount } from "./index-display";
+import { effectiveIndexIndicators, indexDataNotice, retainIndexChart, indexRanges, indexRangeCount } from "./index-display";
 
 test("SW-P14-F1 ranges match the bar period and actual dates", () => {
   assert.deepEqual(indexRanges("intraday"), ["ALL"]);
@@ -43,4 +43,13 @@ test("SW-P14 quote refresh failure retains last chart; recovery replaces it", ()
   assert.equal(indexDataNotice(retained.chartStaleReason, true), "조회 실패");
   assert.equal(retainIndexChart(previous, retained), previous);
   assert.equal(retainIndexChart(failed, null), failed);
+});
+
+
+test("SW-P14-F2 blocked averages are unchecked while volume and saved preference survive", () => {
+ const selected={ma20:true,ma50:true,ma100:false,ma200:false,volume:true};
+ assert.deepEqual(effectiveIndexIndicators(selected,false),{...selected,ma20:false,ma50:false});
+ assert.equal(effectiveIndexIndicators(selected,true),selected);
+ assert.equal(indexDataNotice("데이터 없음",true),"데이터 없음");
+ assert.equal(indexDataNotice("network error",true),"조회 실패");
 });

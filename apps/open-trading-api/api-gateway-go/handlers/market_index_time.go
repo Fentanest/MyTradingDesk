@@ -48,6 +48,7 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 		if entry, ok := loadFreshMarketCache(cacheKey); ok {
 			payload := cloneMarketPayload(entry.payload)
 			if payload["chart_data_as_of"] != time.Now().In(kstZone).Format("20060102") {
+				isolateIndexDisplayBars(payload)
 				payload["chart_intraday_verified"] = false
 			}
 			return c.JSON(payload)
@@ -59,6 +60,8 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 		if quoteErr != nil || liveRow == nil {
 			if entry, ok := loadStaleMarketCache(cacheKey); ok {
 				stale := cloneMarketPayload(entry.payload)
+				isolateIndexDisplayBars(stale)
+				stale["chart_freshness"] = "stale"
 				stale["freshness"] = "stale"
 				stale["chart_intraday_verified"] = false
 				stale["stale"] = true
@@ -111,7 +114,11 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 				}
 				rows := indexMinuteCandlesToKISOutput(candles)
 				chartMeta := addIndexFreshness(fiber.Map{}, rows, boundary)
-				result["output"] = rows
+				if reason == "" {
+					result["output"] = rows
+				} else {
+					result["display_bars"] = rows
+				}
 				result["chart_data_as_of"] = chartMeta["data_as_of"]
 				result["chart_expected_data_as_of"] = chartMeta["expected_data_as_of"]
 				result["chart_freshness"] = chartMeta["freshness"]
@@ -129,6 +136,15 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 		storeMarketCache(cacheKey, domesticIndexTimepriceTRID, result, indexMinuteChartCacheTTL, indexMinuteChartCacheStale)
 		return c.JSON(cloneMarketPayload(result))
 	}
+}
+
+// The benchmark reader consumes output without inspecting freshness metadata.
+// A cached failure/day rollover therefore keeps rows exclusively for display.
+func isolateIndexDisplayBars(payload fiber.Map) {
+	if rows := asArray(payload["output"]); len(rows) > 0 {
+		payload["display_bars"] = rows
+	}
+	payload["output"] = []any{}
 }
 
 // Minute charts may use today's confirmed open day before daily finality.
