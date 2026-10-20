@@ -514,6 +514,7 @@ def test_tz_matrix_strict_rejects_uniform_failure_without_changing_default(
     env = os.environ.copy()
     env["TZ_MATRIX_ROOT"] = os.fspath(fake_root)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["REDIS_TEST_URL"] = "redis://127.0.0.1:6416/15"  # fake go never connects
     script = ROOT / "scripts/tz-matrix-test.sh"
 
     default = subprocess.run(
@@ -556,6 +557,7 @@ def _run_tz_matrix(
     env["TZ_MATRIX_ROOT"] = os.fspath(fake_root)
     env["TZ_MATRIX_GO_CACHE"] = os.fspath(tmp_path / "gocache")
     env["COUNTER"] = os.fspath(tmp_path / "count")
+    env["REDIS_TEST_URL"] = "redis://127.0.0.1:6416/15"  # fake runners never connect
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env.update(extra_env or {})
     return subprocess.run(
@@ -653,6 +655,23 @@ def test_tz_matrix_node_tap_skip_only_is_not_a_pass(tmp_path: Path) -> None:
     ut = _run_tz_matrix(tmp_path / "ut", "python3", unittest_skip, "context", "--strict")
     assert ut.returncode == 1, ut.stdout
     assert "0건 실행" in ut.stdout
+
+
+def test_tz_matrix_strict_go_suite_without_redis_test_env_is_not_run(tmp_path: Path) -> None:
+    body = (
+        "printf -- '--- PASS: TestUnit (0.00s)\\n--- SKIP: TestRedisReplay (0.00s)\\n"
+        "PASS\\nok  \\tgithub.com/x/feed\\t0.02s\\n'\n"
+    )
+    missing = _run_tz_matrix(
+        tmp_path / "missing", "go", body, "feed", "--strict", extra_env={"REDIS_TEST_URL": ""}
+    )
+    assert missing.returncode == 1, missing.stdout
+    assert "미실행 — Redis 시험 환경 없음" in missing.stdout
+    assert "계약 유지" not in missing.stdout
+
+    present = _run_tz_matrix(tmp_path / "present", "go", body, "feed", "--strict")
+    assert present.returncode == 0, present.stdout
+    assert "✅ 통과 · 건너뜀 1" in present.stdout
 
 
 def test_tz_matrix_distinguishes_different_rust_failures_by_zone(tmp_path: Path) -> None:

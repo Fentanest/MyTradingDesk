@@ -260,24 +260,39 @@ for suite in "${SUITES[@]}"; do
 	# 존별 요약. **배열로 비교한다** — 서명에는 공백이 들어간다(`--- FAIL: X`). 종전에는
 	# 문자열을 따옴표 없이 단어 분할해 비교해서, 네 존에서 똑같은 실패도 조각끼리
 	# 달라 "시간대 결함" 이 됐다(2026-10-20 시험 Redis 6417 F2 fixture 실측).
+	# strict 에서 feed·gateway 는 Redis 시험 환경이 필수다. 없으면 Redis 시험이 패키지
+	# 안에서 t.Skip 되고(일반 시험과 섞여 있어 패키지는 통과) 검사되지 않은 채 남는다.
+	no_redis=0
+	case "$suite" in
+	feed|gateway) [ $STRICT -ne 0 ] && [ -z "${REDIS_TEST_URL:-}" ] && no_redis=1 ;;
+	esac
 	zone_results=()
 	for tz in "${ZONES[@]}"; do
+		if [ $no_redis -eq 1 ]; then
+			zone_results+=("skip")
+			printf "   %-20s ⏭  미실행 — Redis 시험 환경 없음(REDIS_TEST_URL 미설정, 검사 안 됨)\n" "TZ=$tz"
+			continue
+		fi
 		# TZ 는 호스트 프로세스와 컨테이너 양쪽에 걸어야 한다(docker 스위트용).
 		out=$(TZ="$tz" TZ_MATRIX_ZONE="$tz" run_suite "$suite" 2>&1)
 		rc=$?
 		result=$(classify_run "$out" "$rc")
 		zone_results+=("$result")
+		# Go 의 건너뛴 시험 수(-v 의 `--- SKIP`). 통과·실패 줄 옆에 그대로 보인다.
+		skipped=$(grep -cE '^[[:space:]]*--- SKIP: ' <<<"$out")
+		skipped_note=""
+		[ "${skipped:-0}" -gt 0 ] && skipped_note=" · 건너뜀 ${skipped}"
 		# **실행 불가·0건을 통과로 읽지 않는다.** 아무 검사도 하지 않은 것인데, 침묵을
 		# 성공으로 표시하면 "덮었다" 는 착각만 남는다.
 		case "$result" in
 		skip) printf "   %-20s ⏭  미실행 — 러너/의존 없음(검사 안 됨)\n" "TZ=$tz" ;;
 		zero)
-			printf "   %-20s ⏭  0건 실행 — 돌아간 시험이 없다(검사 안 됨)\n" "TZ=$tz"
+			printf "   %-20s ⏭  0건 실행 — 돌아간 시험이 없다(검사 안 됨)%s\n" "TZ=$tz" "$skipped_note"
 			go_census "$out" | sed -n 's/^skip-only /        전부 건너뜀: /p' | head -5
 			;;
-		0:*)  printf "   %-20s ✅ 통과\n" "TZ=$tz" ;;
+		0:*)  printf "   %-20s ✅ 통과%s\n" "TZ=$tz" "$skipped_note" ;;
 		*)
-			printf "   %-20s ❌ 실패 (exit %d)\n" "TZ=$tz" "$rc"
+			printf "   %-20s ❌ 실패 (exit %d)%s\n" "TZ=$tz" "$rc" "$skipped_note"
 			# 실패한 테스트 이름만 추려 보여준다 — 전문은 직접 돌려서 본다.
 			echo "$out" | grep -E "^(---|\s+---) FAIL|^FAIL|^---- .* stdout ----|panicked at|^E   |assert" | head -8 | sed 's/^/        /'
 			;;
@@ -291,9 +306,13 @@ for suite in "${SUITES[@]}"; do
 	# 테스트). 네 존이 같아도 대조군만 다르면(예: 네 존 통과 뒤 재실행 실패) 역시
 	# 비결정적이다 — 통과로 읽지 않는다.
 	control_tz="${ZONES[0]}"
-	control_out=$(TZ="$control_tz" TZ_MATRIX_ZONE="$control_tz" run_suite "$suite" 2>&1)
-	control_rc=$?
-	control_result=$(classify_run "$control_out" "$control_rc")
+	if [ $no_redis -eq 1 ]; then
+		control_result="skip"
+	else
+		control_out=$(TZ="$control_tz" TZ_MATRIX_ZONE="$control_tz" run_suite "$suite" 2>&1)
+		control_rc=$?
+		control_result=$(classify_run "$control_out" "$control_rc")
+	fi
 	nondeterministic=0
 	[ "$control_result" != "${zone_results[0]}" ] && nondeterministic=1
 
