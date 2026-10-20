@@ -134,8 +134,8 @@ func TestLSOverseasSymbolSearchUsesLoadedMasterWithoutTickerProbe(t *testing.T) 
 	}
 }
 
-// g3104 answers only 81SPY; the master (TSLA, MSFT) lacks it, as the live
-// g3190 master lacks NYSE Arca ETFs.
+// g3104 answers only 81SPY (live 2026-10-21: exchange_name "아멕스"); the
+// master (TSLA, MSFT) lacks it, as the live g3190 master lacks NYSE Arca ETFs.
 type fakeLSOverseasArcaProbeClient struct {
 	fakeLSOverseasSymbolClient
 	probes atomic.Int32 // probes for 82 and 81 run concurrently
@@ -147,7 +147,7 @@ func (f *fakeLSOverseasArcaProbeClient) Call(ctx context.Context, profile, resou
 	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "[g3104] 해당종목이 없습니다."}
 	if block["keysymbol"] == "81SPY" {
 		payload = map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료", "g3104OutBlock": map[string]any{
-			"keysymbol": "81SPY", "exchcd": "81", "exchange_name": "NYSE", "symbol": "SPY", "engname": "SPDR S&P 500 ETF TRUST",
+			"keysymbol": "81SPY", "exchcd": "81", "exchange_name": "아멕스", "symbol": "SPY", "engname": "STATE STREET SPDR S&P 500 ETF",
 		}}
 	}
 	raw, _ := json.Marshal(payload)
@@ -171,7 +171,7 @@ func TestLSOverseasSearchProbesTickerMissingFromMaster(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Items) == 0 || body.Items[0].Symbol != "SPY" || body.Items[0].Exchange != "NYS" || client.probes.Load() != 2 {
+	if len(body.Items) == 0 || body.Items[0].Symbol != "SPY" || body.Items[0].Exchange != "AMS" || client.probes.Load() != 2 {
 		t.Fatalf("items=%+v probes=%d", body.Items, client.probes.Load())
 	}
 }
@@ -353,6 +353,43 @@ func TestLSOverseasSymbolSearchFindsAssistCatalogByNameAndAlias(t *testing.T) {
 		}
 		if first["symbol"] != "SNDK" || first["name"] != "샌디스크" || first["exchange"] != "NAS" {
 			t.Fatalf("first item for %q = %#v", query, first)
+		}
+	}
+}
+
+// LS g3104 per symbol, captured 2026-10-21 through the gateway search probe
+// (.sol-logs/SW-P8/f3-ls-g3104-live.json; WMT from q=WMT&exchange=nasdaq).
+var lsG3104Live20261021 = map[string][2]string{
+	"AAPL": {"82", "나스닥"}, "AMD": {"82", "나스닥"}, "AMZN": {"82", "나스닥"}, "AVGO": {"82", "나스닥"},
+	"BA": {"81", "뉴욕"}, "COST": {"82", "나스닥"}, "CRM": {"81", "뉴욕"}, "DIA": {"81", "아멕스"},
+	"DIS": {"81", "뉴욕"}, "GE": {"81", "뉴욕"}, "GOOGL": {"82", "나스닥"}, "HD": {"81", "뉴욕"},
+	"IBM": {"81", "뉴욕"}, "INTC": {"82", "나스닥"}, "IWM": {"81", "아멕스"}, "JPM": {"81", "뉴욕"},
+	"KO": {"81", "뉴욕"}, "LLY": {"81", "뉴욕"}, "MA": {"81", "뉴욕"}, "MCD": {"81", "뉴욕"},
+	"META": {"82", "나스닥"}, "MSFT": {"82", "나스닥"}, "MU": {"82", "나스닥"}, "NFLX": {"82", "나스닥"},
+	"NKE": {"81", "뉴욕"}, "NVDA": {"82", "나스닥"}, "ORCL": {"81", "뉴욕"}, "PLTR": {"82", "나스닥"},
+	"QQQ": {"82", "나스닥"}, "SNDK": {"82", "나스닥"}, "SOXX": {"82", "나스닥"}, "SPCX": {"82", "나스닥"},
+	"SPY": {"81", "아멕스"}, "TSLA": {"82", "나스닥"}, "UBER": {"81", "뉴욕"}, "UNH": {"81", "뉴욕"},
+	"V": {"81", "뉴욕"}, "WMT": {"82", "나스닥"}, "XOM": {"81", "뉴욕"},
+}
+
+// F3: every assist and default feed row names the venue LS g3104 reports, and
+// the probe parser reads LS's Korean venue names the same way.
+func TestLSOverseasAssistAndFeedRowsMatchLSVenue(t *testing.T) {
+	t.Setenv("LS_FEED_OVERSEAS_SYMBOLS", "")
+	rows := append(append([]lsOverseasSymbol(nil), lsSearchAssistOverseasSymbols()...), lsConfiguredOverseasSymbols()...)
+	for _, row := range rows {
+		live, ok := lsG3104Live20261021[row.Symbol]
+		if !ok {
+			t.Fatalf("%s has no LS capture", row.Symbol)
+		}
+		want := lsOverseasExchangeFromCodes(live[0], "", live[1])
+		if row.Exchange != want || row.ExchCD != live[0] || row.KeySymbol != live[0]+row.Symbol {
+			t.Fatalf("%s row=%s/%s/%s LS=%s %s -> %s", row.Symbol, row.Exchange, row.ExchCD, row.KeySymbol, live[0], live[1], want)
+		}
+	}
+	for name, want := range map[string]string{"아멕스": "AMS", "나스닥": "NAS", "뉴욕": "NYS"} {
+		if got := lsOverseasExchangeFromCodes("81", "", name); got != want {
+			t.Fatalf("%s -> %s want %s", name, got, want)
 		}
 	}
 }

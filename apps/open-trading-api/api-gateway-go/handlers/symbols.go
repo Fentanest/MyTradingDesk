@@ -786,7 +786,7 @@ func lsOverseasProbeExchanges(exgubun string) []string {
 	}
 }
 
-const defaultLSOverseasFeedSymbols = "NAS:AAPL,NAS:NVDA,NAS:MSFT,NAS:AMZN,NAS:META,NAS:GOOGL,NAS:AVGO,NAS:AMD,NAS:MU,NAS:SPCX,NAS:SNDK,NAS:TSLA,NAS:PLTR,NAS:QQQ,NAS:SOXX,NYS:KO,NYS:JPM,NYS:XOM,NYS:WMT,NYS:LLY,AMS:SPY,AMS:DIA,AMS:IWM"
+const defaultLSOverseasFeedSymbols = "NAS:AAPL,NAS:NVDA,NAS:MSFT,NAS:AMZN,NAS:META,NAS:GOOGL,NAS:AVGO,NAS:AMD,NAS:MU,NAS:SPCX,NAS:SNDK,NAS:TSLA,NAS:PLTR,NAS:QQQ,NAS:SOXX,NYS:KO,NYS:JPM,NYS:XOM,NAS:WMT,NYS:LLY,AMS:SPY,AMS:DIA,AMS:IWM"
 
 func lsAssistSymbol(symbol string, exchange string, englishName string, koreanName string, industry string, aliases ...string) lsOverseasSymbol {
 	symbol = strings.ToUpper(strings.TrimSpace(symbol))
@@ -849,7 +849,7 @@ var lsSearchAssistOverseasSymbolsTable = []lsOverseasSymbol{
 	lsAssistSymbol("MCD", "NYS", "McDonald's Corp", "맥도날드", "소비재", "McDonalds"),
 	lsAssistSymbol("HD", "NYS", "Home Depot Inc", "홈디포", "소비재", "Home Depot"),
 	lsAssistSymbol("COST", "NAS", "Costco Wholesale Corp", "코스트코", "소비재", "Costco"),
-	lsAssistSymbol("WMT", "NYS", "Walmart Inc", "월마트", "소비재", "Walmart"),
+	lsAssistSymbol("WMT", "NAS", "Walmart Inc", "월마트", "소비재", "Walmart"),
 	lsAssistSymbol("KO", "NYS", "Coca-Cola Co", "코카콜라", "소비재", "Coca Cola"),
 	lsAssistSymbol("JPM", "NYS", "JPMorgan Chase & Co", "JP모건", "금융", "JPMorgan"),
 	lsAssistSymbol("XOM", "NYS", "Exxon Mobil Corp", "엑슨모빌", "에너지", "Exxon"),
@@ -958,14 +958,17 @@ func lsOverseasExchCDForInput(exchange string) string {
 }
 
 func lsOverseasExchangeFromCodes(exchcd string, rawExchange string, exchangeName string) string {
+	// LS g3104 names the venue in Korean (2026-10-21 live: SPY/DIA/IWM 81
+	// "아멕스", AAPL 82 "나스닥", KO 81 "뉴욕"); exchcd 81 alone does not
+	// separate NYSE from AMEX/Arca.
 	haystack := strings.ToUpper(strings.TrimSpace(rawExchange + " " + exchangeName))
-	if strings.Contains(haystack, "AMEX") || strings.Contains(haystack, "ARCA") || strings.Contains(haystack, "AMS") {
+	if strings.Contains(haystack, "AMEX") || strings.Contains(haystack, "ARCA") || strings.Contains(haystack, "AMS") || strings.Contains(haystack, "아멕스") {
 		return "AMS"
 	}
-	if strings.Contains(haystack, "NAS") {
+	if strings.Contains(haystack, "NAS") || strings.Contains(haystack, "나스닥") {
 		return "NAS"
 	}
-	if strings.Contains(haystack, "NYSE") || strings.Contains(haystack, "NYS") {
+	if strings.Contains(haystack, "NYSE") || strings.Contains(haystack, "NYS") || strings.Contains(haystack, "뉴욕") {
 		return "NYS"
 	}
 	switch strings.TrimSpace(exchcd) {
