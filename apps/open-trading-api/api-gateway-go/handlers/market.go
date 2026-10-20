@@ -65,6 +65,33 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 		if c.Query("raw") == "1" {
 			return errJSON(c, fiber.StatusBadRequest, "raw KIS quote is available only through the explicit generated API explorer")
 		}
+		if c.Query("include_stale") == "true" {
+			c.Set(fiber.HeaderCacheControl, "no-store")
+			axis := venueForMarket(c.Query("market", "UN"))
+			var live marketdata.Quote
+			failed := false
+			if d.MarketData != nil {
+				quotes, err := d.MarketData.BatchLast(c.Context(), []string{code})
+				live, failed = quotes[code], err != nil
+			}
+			value := selectLastKnownPrice(c.Context(), d, "kr", axis, code, live, lastKnownNow(d))
+			failed = failed || value.StaleReason == "last_known_reader_degraded"
+			if failed {
+				c.Status(fiber.StatusBadGateway)
+			}
+			payload := successEnvelope(lsPriceSeedTRID, fiber.Map{
+				"stock_code": code, "price": value.Price, "change": value.Change,
+				"change_rate": value.ChangePct, "previous_close": value.PreviousClose,
+				"source": value.Source, "quote_axis": axis, "kind": value.Kind,
+				"price_date": value.PriceDate, "quoted_at": value.QuotedAt,
+				"observed_at": value.ObservedAt, "display_only": true,
+				"unavailable": value.Price == nil, "query_failed": failed,
+			})
+			if failed {
+				payload["status"] = "error"
+			}
+			return c.JSON(payload)
+		}
 		if d.MarketData == nil {
 			return marketDataUnavailable(c, lsPriceSeedTRID, code, "LS market-data bus is unavailable")
 		}
@@ -222,6 +249,25 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 		}
 		if c.Query("raw") == "1" {
 			return errJSON(c, fiber.StatusBadRequest, "raw KIS orderbook is available only through the explicit generated API explorer")
+		}
+		if c.Query("include_stale") == "true" {
+			c.Set(fiber.HeaderCacheControl, "no-store")
+			var live marketdata.Orderbook
+			failed := false
+			if d.MarketData != nil {
+				books, err := d.MarketData.BatchOrderbook(c.Context(), []string{code})
+				live, failed = books[code], err != nil
+			}
+			value := selectLastKnownBook(d, "kr", venueForMarket(c.Query("market", "UN")), code, live)
+			failed = failed || value.StaleReason == "last_known_reader_degraded"
+			if failed {
+				c.Status(fiber.StatusBadGateway)
+			}
+			payload := successEnvelope(lsOrderbookSeedTRID, value)
+			if failed {
+				payload["status"] = "error"
+			}
+			return c.JSON(payload)
 		}
 		if d.MarketData == nil {
 			return marketDataUnavailable(c, lsOrderbookSeedTRID, code, "LS market-data bus is unavailable")

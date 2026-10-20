@@ -144,6 +144,9 @@ func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted boo
 	minute := strings.HasSuffix(period, "m")
 	for _, bar := range out.Bars {
 		c := bar.Candle
+		if !finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) {
+			return chartCacheResponse{}, "시세 캐시 봉 확인 실패"
+		}
 		day := time.Unix(c.Ts, 0).UTC()
 		if minute {
 			day = time.Unix(c.Ts, 0).In(kstZone)
@@ -175,11 +178,27 @@ func chartCacheNote(r chartCacheResponse) string {
 		return ""
 	}()
 }
+
+// The shared diagnostic remains intact for its other consumers. KR display
+// endpoints expose a short status and retain the original in diagnostic fields.
+func chartCacheDisplayNote(r chartCacheResponse) string {
+	if r.Verified && r.Health == "healthy" {
+		return ""
+	}
+	if r.Health == "gap" {
+		return "일부 데이터 없음"
+	}
+	return "조회 실패"
+}
 func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 	f := engineSeriesFacts{CurrentBarState: "not_expected", StateAsOf: r.AsOf, CurrentBarSource: "history-cache:KIS", ProviderFinality: "unknown", ExpectedSourceAxis: expectedDomesticAxis(venueForMarket(r.Key.Axis))}
 	if note := chartCacheNote(r); note != "" {
-		f.EmptyReason = note
+		f.EmptyReason = chartCacheDisplayNote(r)
 		f.EmptyKind = "cache_unavailable"
+		f.ProviderErrorClass, f.ProviderErrorMessage = r.Health, r.Reason
+		if r.Health == "query_failed" || r.Health == "unverified" {
+			f.EmptyKind = "query_failed"
+		}
 	}
 	for _, b := range r.Bars {
 		if b.State == "Forming" {
@@ -192,6 +211,10 @@ func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 	}
 	if len(r.Bars) > 0 {
 		f.LatestBarDate = time.Unix(r.Bars[len(r.Bars)-1].Candle.Ts, 0).UTC().Format("20060102")
+		if strings.HasSuffix(r.Key.Timeframe, "m") {
+			f.LatestBarDate = time.Unix(r.Bars[len(r.Bars)-1].Candle.Ts, 0).In(kstZone).Format("20060102")
+		}
+		f.TradingDate = f.LatestBarDate
 	}
 	return f
 }

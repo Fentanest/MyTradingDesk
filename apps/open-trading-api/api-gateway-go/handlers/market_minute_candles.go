@@ -116,7 +116,7 @@ func fetchStoreMinuteCandles(d *Deps, code, venue, period string, limit int, fro
 	default:
 		sourcePeriod = "1m"
 	}
-	r, err := fetchChartCache(d, code, venue, sourcePeriod, from, to, false, time.Now())
+	r, err := fetchChartCache(d, code, venue, sourcePeriod, from, to, false, lastKnownNow(d))
 	out := chartCacheMinutes(r)
 	if sourcePeriod != period {
 		if r.Health != "healthy" || !r.Verified {
@@ -574,9 +574,10 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		feedOverlay := false
 		applyCurrentMinuteFacts(&facts, out)
 		payload := fiber.Map{
-			"source": source,
-			"venue":  venue,
-			"period": periodTok,
+			"stock_code": code,
+			"source":     source,
+			"venue":      venue,
+			"period":     periodTok,
 			// 축 자기서술 — 프론트가 "지금 어느 축을 보는지" 표시하고, 오버레이가
 			// 꺼진 이유(버스가 다른 축)를 사용자에게 그대로 옮길 수 있게 한다.
 			"feed_venue":   feedVenue,
@@ -590,6 +591,9 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		if len(out) == 0 && payload["empty_reason"] == "" && fetchError != "" {
 			payload["empty_reason"] = fetchError
 			payload["empty_kind"] = "fetch_failed"
+		}
+		if fetchError != "" || facts.EmptyKind == "query_failed" {
+			c.Status(fiber.StatusBadGateway)
 		}
 		return intradayJSON(c, payload)
 	}

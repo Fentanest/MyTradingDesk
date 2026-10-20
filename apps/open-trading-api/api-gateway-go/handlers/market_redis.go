@@ -407,7 +407,7 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 			return c.JSON(fiber.Map{
 				"source": "ls-redis", "quotes": out,
 				"bus_venue": busVenue, "requested_venue": venueForMarket(requested),
-				"note": "LS 실시간 버스가 이 세션 축을 싣지 않는다(축별 원본으로 조회할 것)",
+				"status": "unavailable",
 			})
 		}
 		quotes, err := d.MarketData.BatchLast(c.Context(), codes)
@@ -438,6 +438,13 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 // 그 축이 없으면 다른 축으로 채우지 않고 `present:false` + `axes` 로 비운다.
 func marketRedisOrderbook(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
+		includeStale := strings.ToLower(strings.TrimSpace(c.Query("include_stale")))
+		if includeStale != "" && includeStale != "true" && includeStale != "false" {
+			return errJSON(c, fiber.StatusBadRequest, "include_stale must be true or false")
+		}
+		if includeStale == "true" {
+			return marketRedisLastKnownOrderbooks(c, d)
+		}
 		if d.MarketData == nil {
 			return redisUnavailable(c)
 		}

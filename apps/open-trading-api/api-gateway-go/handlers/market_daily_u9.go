@@ -7,21 +7,25 @@ import (
 )
 
 type dailyU9 struct {
+	RegularClose  float64  `json:"regular_close"`
 	RegularVolume *float64 `json:"regular_volume"`
 	AfterHigh     *float64 `json:"after_high"`
 	AfterLow      *float64 `json:"after_low"`
 	AfterClose    *float64 `json:"after_close"`
 	Reason        string   `json:"reason"`
+	QuotedAt      *string  `json:"quoted_at"`
+	DisplayOnly   bool     `json:"display_only"`
 }
 
 // 30m cache bars are complete aggregates of KIS 1m, and 16:00/20:00
 // are exact grid boundaries. Only the after window contributes; never add V.
 func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError string) *dailyU9 {
-	out := &dailyU9{Reason: fetchError}
+	out := &dailyU9{RegularClose: b.C, Reason: fetchError, DisplayOnly: true}
 	if out.Reason == "" {
 		out.Reason = chartCacheNote(r)
 	}
 	if out.Reason != "" {
+		out.Reason = "조회 실패"
 		return out
 	}
 	day, err := time.ParseInLocation("20060102", b.Date, kstZone)
@@ -38,6 +42,7 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 	}
 	h, l, c, v := b.H, b.L, b.C, 0.0
 	count := 0
+	var last int64
 	for _, bar := range r.Bars {
 		m := bar.Candle
 		if m.Ts < start || m.Ts >= end || m.Ts > asof.Unix() {
@@ -48,15 +53,16 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 		c = m.Close
 		v += m.Volume
 		count++
+		last = m.Ts
 	}
 	// A healthy cache proves its selected window; missing after rows during
 	// elapsed trading time must still not be interpreted as zero volume.
-	if asof.Unix() > start && count == 0 {
-		out.Reason = "애프터 분봉 미확보"
+	if count == 0 {
+		out.Reason = "데이터 없음"
 		return out
 	}
 	if v > b.V {
-		out.Reason = "애프터 거래량이 J 총거래량보다 큼"
+		out.Reason = "조회 실패"
 		return out
 	}
 	regular := b.V - v
@@ -64,6 +70,8 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 	out.AfterHigh = &h
 	out.AfterLow = &l
 	out.AfterClose = &c
+	quoted := time.Unix(last, 0).UTC().Format(time.RFC3339)
+	out.QuotedAt = &quoted
 	return out
 }
 func applyDailyU9(d *Deps, code string, bars []dailyLiveCandle, now time.Time) {
