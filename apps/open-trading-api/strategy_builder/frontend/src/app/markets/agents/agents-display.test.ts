@@ -21,6 +21,8 @@ import {
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
+import { clearPendingSubmit, createOutcome, pendingFor, readPendingSubmit } from "./pending-submit";
+import type { TradingAgentsCreateRunRequest } from "@/lib/api/trading-agents";
 
 test("UI-069 잔여 배지는 데이터 조회 추정 횟수와 한도 감지를 구분한다", () => {
   const quota = { et_day_calls: 7, rolling_24h_calls: 9, estimated_remaining: 16, authoritative: false as const, rate_limit_detected_at: null };
@@ -179,4 +181,53 @@ test("F2-3 실행 기록 시각은 UTC ISO 를 KST 로, 존 없는 값·null 은
   assert.equal(formatMessageTime("2026-10-21T01:17:07Z"), "2026-10-21 10:17 KST");
   assert.equal(formatMessageTime("10:17:07"), "—");
   assert.equal(formatMessageTime(null), "—");
+});
+
+function memoryStore() {
+  const map = new Map<string, string>();
+  return { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v), removeItem: (k: string) => void map.delete(k) };
+}
+const runInput: TradingAgentsCreateRunRequest = {
+  ticker: "005930.KS", analysis_date: "2026-10-21", analysts: ["market"], research_depth: 3, llm_provider: "deepseek",
+  backend_url: null, quick_model: "q", deep_model: "d", market_profile: "auto", output_language: "Korean",
+  checkpoint_enabled: false, clear_checkpoints: false,
+};
+
+test("F3-1 응답 유실 뒤 다시 시도·화면 재진입은 같은 요청 번호 — 번호로 중복을 거르는 서버에서 생성 1건", () => {
+  const store = memoryStore();
+  let seq = 0;
+  const makeId = () => `id-${++seq}`;
+  const serverIds = new Set<string>();
+  let created = 0;
+  const serverCreate = (id: string) => { if (!serverIds.has(id)) { serverIds.add(id); created += 1; } };
+  // 첫 제출 — 서버는 접수했지만 응답이 유실(망 오류)
+  const first = pendingFor(runInput, "삼성전자 (005930)", makeId, store);
+  serverCreate(first.id);
+  assert.equal(createOutcome(new TypeError("Failed to fetch")), "uncertain");
+  // 같은 화면에서 다시 시도
+  const retry = pendingFor({ ...runInput }, "삼성전자 (005930)", makeId, store);
+  serverCreate(retry.id);
+  // 화면을 떠났다 돌아온 새 화면(같은 세션 저장소)에서 같은 입력으로 다시 시작
+  assert.equal(readPendingSubmit(store)?.id, first.id);
+  const remount = pendingFor({ ...runInput }, "삼성전자 (005930)", makeId, store);
+  serverCreate(remount.id);
+  assert.deepEqual([retry.id, remount.id], [first.id, first.id]);
+  assert.equal(created, 1);
+});
+
+test("F3-2 확정 실패(서버 응답)·성공 뒤나 다른 입력은 새 요청 번호", () => {
+  const store = memoryStore();
+  let seq = 0;
+  const makeId = () => `id-${++seq}`;
+  const first = pendingFor(runInput, "삼성전자 (005930)", makeId, store);
+  assert.equal(createOutcome(Object.assign(new Error("bad"), { statusCode: 422 })), "failed");
+  assert.equal(createOutcome(Object.assign(new Error("gw"), { statusCode: 504 })), "uncertain");
+  clearPendingSubmit(first.id, store);
+  assert.equal(readPendingSubmit(store), null);
+  const next = pendingFor(runInput, "삼성전자 (005930)", makeId, store);
+  assert.notEqual(next.id, first.id);
+  const other = pendingFor({ ...runInput, ticker: "000660.KS" }, "SK하이닉스 (000660)", makeId, store);
+  assert.notEqual(other.id, next.id);
+  clearPendingSubmit(next.id, store);
+  assert.equal(readPendingSubmit(store)?.id, other.id, "다른 요청 기록은 지우지 않는다");
 });

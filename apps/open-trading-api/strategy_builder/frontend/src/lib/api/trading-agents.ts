@@ -246,6 +246,8 @@ export interface TradingAgentsCreateRunRequest {
   google_thinking_level?: string | null;
   openai_reasoning_effort?: string | null;
   anthropic_effort?: string | null;
+  /** 제출 1회마다 하나 — 같은 번호의 재전송은 서버가 새 실행을 만들지 않는다(SW-P23-F2). */
+  client_request_id?: string | null;
 }
 
 export interface TradingAgentsReportSection {

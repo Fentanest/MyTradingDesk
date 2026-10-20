@@ -89,6 +89,10 @@ async function mockAgentsApi(
   mutationBodies?: Record<string, unknown>,
   readCounts?: Record<string, number>,
 ) {
+  // 종목 확인(국장 코드 → 이름·시장) 고정값 — 실서버 마스터 상태와 무관하게 005930.KS 로 보낸다.
+  await page.route("**/api/symbols/005930", (route: Route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "success", data: { code: "005930", name: "삼성전자", exchange: "kospi", exchange_name: "KOSPI" } }) }),
+  );
   await page.route("**/api/trading-agents/**", async (route: Route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
