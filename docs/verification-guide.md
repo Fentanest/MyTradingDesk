@@ -23,7 +23,7 @@
 
 검사 파일이 작업트리에만 있고 최종 후보에는 없으면 최종 후보 증거로 사용하지 않는다. 실제 옵션·버전·필터를 후보에서 확인한다. 필터가 없으면 기존 관련 검사·최소 대체와 필수 기준의 차이를 기록한다. 낡은 CLI 옵션을 추정하지 않는다.
 
-`python3 scripts/find-contract-tests.py <base>`는 `git diff <base>...HEAD` 경로를 문자열로 참조하는 아키텍처·기타 Python 계약 시험의 pytest 명령을 출력한다. 미커밋 경로는 `--files apps/.../file.go`로 지정하며, 구현·검수 국소 검사에 출력된 시험을 포함한다(0건도 표시; 문자열로 이어지지 않는 의존성은 직접 확인).
+제품 코드·설정·시험을 바꾼 구현·검수의 국소 검사는 `tests/architecture` 전체(약 4분, 정규 환경 `MTD_TEST_PYTHON`·`rg` PATH)를 실행한다 — 계약 시험이 바뀐 파일을 읽는지 경로만으로 알 수 없기 때문이다(전역 순회·glob·상수 조합 경로). `python3 scripts/find-contract-tests.py <base>`(미커밋 경로는 `--files apps/.../file.go`)는 `git diff <base>...HEAD` 경로를 문자열로 참조하는 계약 시험만 고르는 빠른 1차 확인이며 누락이 있을 수 있다(0건도 표시).
 
 ## 최종 통합 후보 검증·통합 대상 반영 전
 
