@@ -128,7 +128,7 @@ test("UC5 estimate-only 5m bucket becomes mixed on its first and later socket tr
  const crosshairRows = new Map(render.candles.map(row => [row.time,row]));
  crosshairRows.set(firstTrade.candle.time,firstTrade.candle);
  assert.equal(usEstimateTooltip(crosshairRows.get(firstTrade.candle.time)),
-   "추정 분 포함 1분 · OHLCV는 실거래만");
+   "추정 분 포함 1분 · 실거래 기준");
  const later = update(firstTrade.bar,boundary+20,107,3);
  assert.equal(later.kind,"update");
  if (later.kind!=="update") return;
@@ -138,7 +138,7 @@ test("UC5 estimate-only 5m bucket becomes mixed on its first and later socket tr
  assert.equal(later.candle.estimatedMinuteCount,1);
  crosshairRows.set(later.candle.time,later.candle);
  assert.equal(usEstimateTooltip(crosshairRows.get(later.candle.time)),
-   "추정 분 포함 1분 · OHLCV는 실거래만");
+   "추정 분 포함 1분 · 실거래 기준");
 });
 
 test("UC5 first real trade replaces a 1m inferred bar with an ordinary bar", () => {

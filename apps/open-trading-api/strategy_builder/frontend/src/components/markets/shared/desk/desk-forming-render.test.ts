@@ -290,13 +290,13 @@ test("N15-R3-5 session transitions swap source, colour, notice, tooltip and auth
     assert.equal(out.slot.style?.borderColor, deskFormingCandleStyle(f.kind!, "light", "us", f.bar!.close >= f.bar!.open).borderColor);
     const own = f.kind === "own_feed_aggregate";
     assert.equal(out.slot.status, own ? "appended" : "styled_existing", session);
-    assert.match(badge.text, own ? /API 관측 기준 세션 집계/ : /정규 기준 공급자 미확정 D/);
-    assert.match(tooltip, own ? /원천 API 관측 기준/ : /원천 정규 기준 공급자 미확정 D/);
+    assert.match(badge.text, own ? /세션 일부 반영/ : /정규장 잠정값/);
+    assert.match(tooltip, own ? /세션 일부 반영/ : /정규장 잠정값/);
     assert.doesNotMatch(tooltip, own ? /공급자 미확정/ : /우리 피드/);
-    assert.match(tooltip, new RegExp(`표시 세션 ${{ premarket: "프리마켓", regular: "정규장", after: "애프터마켓", daytime: "주간거래" }[session]}`));
-    assert.match(tooltip, new RegExp(`권위 ${f.identityKey!.slice(0, 12)}`));
-    if (session === "after") assert.match(tooltip, /가격 기준 정규장\(official_regular\)/);
-    if (own) assert.match(tooltip, /공식 MA\/RSI·전략·백테스트·워치봇 입력 제외/);
+    assert.match(tooltip, new RegExp(`${{ premarket: "프리마켓", regular: "정규장", after: "애프터마켓", daytime: "주간거래" }[session]}`));
+    assert.doesNotMatch(tooltip, /권위 identity-/, "내부 권위 키는 사용자 문구에서 숨긴다");
+    if (session === "after") assert.match(tooltip, /정규장 잠정값/);
+    if (own) assert.match(tooltip, /지표 제외/);
     const current = { key: f.identityKey!, kind: f.kind, border: out.slot.style?.borderColor, tooltip, badge: badge.text };
     if (previous) {
       assert.notEqual(current.key, previous.key, session);
@@ -354,9 +354,9 @@ test("N15-R3-5 provider no-row/error and quote-seed capture time are shown as au
   const rows = official(30, true);
   const seed = { ...providerF(rows, "quote_seed"), observedAt: Date.UTC(2026, 8, 9, 15, 33) / 1000 };
   const tooltip = sessionFormingTooltip(seed, render(rows, seed).indicatorBasis);
-  assert.match(tooltip, /정규장 보정 시드\(공급자 행 아님 · provisional\)/);
-  assert.match(tooltip, /취득 2026-09-09T15:33:00Z\(체결 시각 아님\)/);
-  assert.match(tooltip, /공식 지표 기준일 2026-09-09\(공급자 미확정 D 포함\)/);
+  assert.match(tooltip, /정규장 잠정값/);
+  assert.match(tooltip, /관측 2026-09-09T15:33:00Z/);
+  assert.match(tooltip, /지표 기준 2026-09-09/);
 });
 
 test("N15-R3-5 the panel passes the render data itself to the chart (not a text-only label)", () => {
@@ -374,11 +374,12 @@ test("N15-R3-5 the panel passes the render data itself to the chart (not a text-
     assert.match(panel, new RegExp(`data-desk-forming-${attr}=`));
   }
   assert.match(panel, /data-desk-indicator-basis-date=/);
-  // P3-c U9: only the KRX D display toggle recomputes indicators from its
-  // selected display rows; other charts still use the supplied indicators.
+  // P3-c U9 + D29: combine paged history before display/indicators; preserve
+  // the KRX toggle and use supplied indicators when no history is loaded.
   assert.match(panel, /const hasKrDailyView = presentation\.id === "kr" && timeframe === "D" && candleAxis === "J";/);
-  assert.match(panel, /const rows = useMemo\(\(\) => hasKrDailyView \? krDailyDisplay\(candles \?\? NO_CANDLES, krDailyView\) : candles \?\? NO_CANDLES,/);
-  assert.match(panel, /const ind = useMemo\(\(\) => hasKrDailyView \? buildDeskIndicators\(rows\) : indicators \?\? NO_INDICATORS,/);
+  assert.match(panel, /const combined = useMemo\(\(\) => normalizeCandleSeries\(\[\.\.\.historyRows, \.\.\.\(candles \?\? NO_CANDLES\)\]\)/);
+  assert.match(panel, /const rows = useMemo\(\(\) => hasKrDailyView \? krDailyDisplay\(combined, krDailyView\) : combined,/);
+  assert.match(panel, /const ind = useMemo\(\(\) => hasKrDailyView \|\| historyRows\.length[\s\S]*?buildDeskIndicatorsWithGaps\(rows, deskIntervalMinutes\(timeframe\)! \* 60\) : buildDeskIndicators\(rows\)\s*: indicators \?\? NO_INDICATORS,/);
   assert.equal(panel.match(/buildDeskIndicators\(/g)?.length, 1);
   assert.match(panel, /deskFormingRender\(\{\s*rows,\s*forming: sessionFormingBar,\s*timeframe,\s*theme,\s*market: presentation\.id,\s*indicators: ind,/);
 });

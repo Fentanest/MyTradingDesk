@@ -115,6 +115,9 @@ function chartPayload(bars: RawBar[], extra: Record<string, unknown> = {}) {
     truncated: false,
     stale: false,
     error: "",
+    live_error: "",
+    live_leg_outcome: bars.length ? "bars" : "no_row",
+    live_leg_rows: bars.length,
     empty_reason: "",
     count: bars.length,
     candles: bars,
@@ -675,7 +678,7 @@ test("fetchCandles: error 가 실린 빈 응답은 도메인 실패로 올린다
   );
   await assert.rejects(
     () => usDeskLiveAdapter.fetchCandles(ctx("FAIL1", "regular")),
-    /LS 예산 초과/,
+    /차트 조회 실패/,
   );
 });
 
@@ -810,9 +813,9 @@ test("fetchIntraday: 다른 세션 선택값도 관측된 원문을 숨기지 �
 
 /* ── 호가: 라벨은 "고른 탭"이 아니라 "이 책의 시각" ─────────────────────── */
 
-function orderbookPayload(hotime: string, date = "20260807") {
+function orderbookPayload(hotime: string, axis = "premarket") {
   return {
-    source: "ls",
+    market: "us", quote_axis: axis, query_failed: false,
     orderbooks: [
       {
         stock_code: "BOOK1",
@@ -825,7 +828,10 @@ function orderbookPayload(hotime: string, date = "20260807") {
         total_bid_volume: 400,
         hotime,
         tz: "America/New_York",
-        date,
+        date: "20260807",
+        quote_axis: axis, price_date: "2026-08-07", quoted_at: null,
+        source: "feed_snapshot", kind: "snapshot", display_only: true, query_failed: false,
+        stale_reason: "last_known_snapshot",
         recv_ts: 1786120000000,
         present: true,
       },
@@ -833,31 +839,49 @@ function orderbookPayload(hotime: string, date = "20260807") {
   };
 }
 
-// ET 10:30 에 프리마켓 탭을 눌러도 책은 정규장 것이다(미장 호가는 한 벌뿐).
-// 선택 탭 이름을 붙이면 사용자가 그것을 "오늘 프리마켓 호가"로 읽는다.
+// P12/P13 last-known DTO: an explicit original date/axis allows a display-only
+// snapshot. Neither receipt time nor the quote clock proves a current live book.
 test("fetchOrderbook: receipt-derived date cannot prove a current premarket book", async () => {
   const calls = installFetch(chartRoute({ orderbook: orderbookPayload("053000") }));
   const patch = await usDeskLiveAdapter.fetchOrderbook!(ctx("BOOK1", "pre"));
-  assert.deepEqual(patch.overlay, { asks: undefined, bids: undefined });
-  assert.equal(patch.partialNote, "현재 세션의 호가 데이터가 없습니다.");
-  assert.equal(calls.filter((call) => call.url.includes("realtime/orderbook")).length, 0);
+  assert.equal(patch.overlay.asks?.[0].px, 313.6);
+  assert.equal(patch.overlay.bids?.[0].px, 313.4);
+  assert.equal(patch.overlay.orderbookMeta?.displayOnly, true);
+  assert.equal(patch.overlay.orderbookMeta?.connected, false);
+  assert.equal(patch.overlay.orderbookMeta?.priceDate, "2026-08-07");
+  assert.equal(patch.overlay.orderbookMeta?.quotedAt, null);
+  assert.equal(patch.overlay.orderbookMeta?.source, "feed_snapshot");
+  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 미상 ET");
+  assert.equal(calls.filter((call) => call.url.includes("realtime/orderbook") && call.url.includes("include_stale=true")).length, 1);
 });
 
 test("fetchOrderbook: quote time is not attached as regular book proof", async () => {
-  const calls = installFetch(chartRoute({ orderbook: orderbookPayload("103000") }));
+  const calls = installFetch(chartRoute({ orderbook: orderbookPayload("103000", "regular") }));
   const patch = await usDeskLiveAdapter.fetchOrderbook!(ctx("BOOK1", "regular"));
-  assert.deepEqual(patch.overlay, { asks: undefined, bids: undefined });
-  assert.equal(patch.partialNote, "현재 세션의 호가 데이터가 없습니다.");
-  assert.equal(calls.filter((call) => call.url.includes("realtime/orderbook")).length, 0);
+  assert.equal(patch.overlay.asks?.[0].px, 313.6);
+  assert.equal(patch.overlay.bids?.[0].px, 313.4);
+  assert.equal(patch.overlay.orderbookMeta?.displayOnly, true);
+  assert.equal(patch.overlay.orderbookMeta?.connected, false);
+  assert.equal(patch.overlay.orderbookMeta?.priceDate, "2026-08-07");
+  assert.equal(patch.overlay.orderbookMeta?.quotedAt, null);
+  assert.equal(patch.overlay.orderbookMeta?.source, "feed_snapshot");
+  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 미상 ET");
+  assert.equal(calls.filter((call) => call.url.includes("realtime/orderbook") && call.url.includes("include_stale=true")).length, 1);
 });
 
 test("fetchOrderbook: missing local time remains explicitly unavailable", async () => {
-  const payload = orderbookPayload("", "");
+  const payload = orderbookPayload("");
   payload.orderbooks[0].recv_ts = 0;
   installFetch(chartRoute({ orderbook: payload }));
   const patch = await usDeskLiveAdapter.fetchOrderbook!(ctx("BOOK1", "pre"));
-  assert.deepEqual(patch.overlay, { asks: undefined, bids: undefined });
-  assert.equal(patch.partialNote, "현재 세션의 호가 데이터가 없습니다.");
+  assert.equal(patch.overlay.asks?.[0].px, 313.6);
+  assert.equal(patch.overlay.bids?.[0].px, 313.4);
+  assert.equal(patch.overlay.orderbookMeta?.displayOnly, true);
+  assert.equal(patch.overlay.orderbookMeta?.connected, false);
+  assert.equal(patch.overlay.orderbookMeta?.priceDate, "2026-08-07");
+  assert.equal(patch.overlay.orderbookMeta?.quotedAt, null);
+  assert.equal(patch.overlay.orderbookMeta?.source, "feed_snapshot");
+  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 미상 ET");
 });
 
 /* ── 계산 지표 ─────────────────────────────────────────────────────────── */

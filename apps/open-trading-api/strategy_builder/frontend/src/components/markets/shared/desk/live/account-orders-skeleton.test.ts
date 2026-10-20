@@ -81,7 +81,7 @@ function orderFixture(market: Market, id: string, time: string, pending = false)
     order_venue: "fixture-venue", exchname: "fixture-fallback", requested_venue: "fixture-requested",
     orgordno: "fixture-original", hogagb: "fixture-price", resolved_order_type_label: "합성 유형", org_no: "fixture-org",
   } : {
-    orderNo: id, orderTime: time, sideCode: "01", sideLabel: "매도", orderedPrice: 50, orderPrice: 50,
+    orderDate: "20260924", orderNo: id, orderTime: time, sideCode: "01", sideLabel: "매도", orderedPrice: 50, orderPrice: 50,
     orderedQty: 3, remainingQty: pending ? 2 : 0, filledQty: pending ? 1 : 3, symbol: "aapl",
     exchange: "NASD", orderBranchNo: "fixture-org", reviseCancelLabel: "", rejectReason: "",
   };
@@ -123,11 +123,12 @@ for (const market of ["kr", "us"] as const) {
     assert.deepEqual(result.overlay.account, {
       id: market === "kr" ? "kis-real" : "fixture-us", broker: market === "kr" ? "키움증권" : "합성 표시명",
       label: market === "kr" ? "키움증권" : "합성 브로커 해외", mode: "실전",
-      accountNo: "fixture-account", productCode: "fixture-product", cash: market === "kr" ? 100 : 0,
-      buyAmount: 300, evalAmount: market === "kr" ? 450 : 300, totalEval: market === "kr" ? 550 : 300,
+      accountNo: "fixture-account", productCode: "fixture-product", cash: market === "kr" ? 100 : null,
+      buyAmount: 300, evalAmount: market === "kr" ? 450 : 300, totalEval: market === "kr" ? 550 : null,
       unrealized: 150, unrealizedRate: 50, realized: market === "kr" ? 0 : 12,
+      ...(market === "us" ? { cashState: "unavailable", totalEvalStatus: "partial", cachedAt: undefined, stale: undefined, staleReason: undefined } : {}),
     });
-    assert.equal(result.partialNote, market === "kr" ? "실현손익은 API 미제공(0 표시)" : "브로커 공통 잔고 계약에 외화 예수금이 없어 0으로 표시");
+    assert.equal(result.partialNote, market === "kr" ? "실현손익은 API 미제공(0 표시)" : "현금 미조회 · 일부 평가");
   });
 
   test(`${market}: account fallback, empty holdings and source failure remain unchanged`, async () => {
@@ -157,15 +158,17 @@ for (const market of ["kr", "us"] as const) {
       ? [[h.pending, []], [h.history, [{ dateFrom: "20260925", dateTo: "20260925" }]]]
       : [[h.pending, ["NASD", undefined, "pre"]], [h.history, ["AAPL", "NASD", "20260924", "20260924", undefined, "pre"]]]);
     const orders = result.overlay.orders!;
-    assert.deepEqual(orders.map((row) => [row.orderNo, row.time, row.status, row.openQty]), [["", "12:00:00", "부분체결", 2], ["same", "11:00:00", "부분체결", 2], ["", "10:00:00", "체결", 0]]);
+    // KR pending rows have no server date: never bind a reused number alone.
+    // US fixture has an explicit same-day identity, so pending still takes precedence.
+    assert.deepEqual(orders.map((row) => [row.orderNo, row.time, row.status, row.openQty]), [["", "12:00:00", "부분체결", 2], ["same", "11:00:00", "부분체결", 2], ["", "10:00:00", "체결", 0], ...(market === "kr" ? [["same", "09:00:00", "체결", 0]] : [])]);
     assert.deepEqual(orders[1], {
       time: "11:00:00", side: "매도", priceType: "지정가", price: 50, qty: 3, openQty: 2,
-      status: "부분체결", orderNo: "same", code: market === "kr" ? "005930" : "AAPL",
+      status: "부분체결", orderNo: "same", ...(market === "us" ? { orderDate: "20260924" } : {}), code: market === "kr" ? "005930" : "AAPL",
       ...(market === "kr" ? { orderVenue: "fixture-venue", requestedVenue: "fixture-requested", originalOrderNo: "fixture-original", brokerPriceType: "fixture-price", priceTypeLabel: "합성 유형", orgNo: "fixture-org" } : { orderVenue: "NASD" }),
     });
     assert.deepEqual(result.overlay.orderMeta, { authRequired: false, syncing: false, syncedAt: "10:11:12 동기화" });
     assert.deepEqual(result.overlay.orderHistory, { phase: "live" });
-    assert.equal(result.partialNote, market === "kr" ? undefined : "이력은 선택 종목 기준 브로커 어댑터 필터 · 미체결은 계좌 전체");
+    assert.equal(result.partialNote, market === "kr" ? undefined : "이력은 선택 종목 · 미체결은 계좌 전체");
   });
 
   test(`${market}: empty, partial and total failure retain messages and failure identity`, async () => {

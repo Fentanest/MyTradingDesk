@@ -44,7 +44,7 @@ test("OS-1 정상 SSE 호가는 성공 배지, 실패 뒤 남은 호가는 이�
   const current = card({ ...prior, connected: true, expectedPrice: auction.expectedPrice }, false);
   const retained = card(prior, true);
   assert.match(current, /data-desk-orderbook-source="stream"/);
-  assert.match(current, /WS 실시간/);
+  assert.match(current, />실시간<\/span>/);
   assert.match(retained, /data-desk-orderbook-source="stale"/);
   assert.match(retained, /조회 실패 · 이전 호가/);
   assert.match(retained, /시가 단일가 접수 중/);

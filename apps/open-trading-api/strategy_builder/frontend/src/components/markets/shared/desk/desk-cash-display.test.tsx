@@ -23,8 +23,8 @@ test("OPS-5 계좌 카드에서 조회 실패와 실제 0원을 구별하고 부
     account: { ...base, cash: null, cashState: "unavailable", cashReason: "KRW buying power request failed", totalEvalStatus: "partial" },
     holdings: [],
   }));
-  assert.match(missing, /주문가능 현금 조회 실패|KRW buying power request failed/);
-  assert.match(missing, /주문가능 현금<\/span><span[^>]*>미조회<\/span>/);
+  assert.match(missing, /title="현금 미조회"/);
+  assert.match(missing, /주문가능 현금<\/span><span[^>]*>— · 일부 미조회<\/span>/);
   assert.match(missing, /총 평가 · 일부 미조회/);
   assert.doesNotMatch(missing, /주문가능 현금<\/span><span[^>]*>0원<\/span>/);
 });
