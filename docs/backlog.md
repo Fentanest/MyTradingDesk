@@ -1,6 +1,7 @@
 ## 2026-10-20 — US-SEARCH-FIX 후속 (Codx)
 
-- g3190 완전성/종료: 기존 그룹당10쪽×500행 상한으로 NAS tail 미포함, NYS 마지막 응답은 tr_cont=N이지만 body cursor가 1로 돌아가 기존 fetch가 중복 조회한다. 이번 전체그룹 입력 수정과 분리해 후속 검토. 5,000 NAS + 2,813 NYS 공개 행 및 종료 원형은 `.sol-logs/US-SEARCH-FIX/`에 보존; 전체 마스터 완주/지연 해결로 판정하지 않는다.
+- g3190 완전성/종료는 후속으로 미루지 않고 Astra 차단 B1·동일 원인 N1로 US-SEARCH-FIX-F1에서 수리했다(정식 재검수 대기). NAS 실측 11쪽·5,191행, 기존 NYS 6쪽·2,813행; `tr_cont=N` 종료·20쪽 안전 상한의 미완 오류 처리. 근거 `.sol-logs/US-SEARCH-FIX/report-f1.md`.
+- N2 유지: 보조목록(configured/search-assist)이 요청 거래소 필터를 적용하지 않아 다른 거래소 종목이 섞이는 기존 결함(`handlers/symbols.go`의 보조목록 추가 경로). F1 수리 범위 밖이며 별도 후속 검토.
 
 - **PROJECTION-FIX 남은 요구·제안(2026-10-20, Codx):** Fiber 2.52.5/fasthttp 1.51.0에서 개별 연결 종료 시 UserContext 취소는 불가능(원문·TCP 실험 `.sol-logs/PROJECTION-FIX/report.md`). projection 전체 30초 예산과 하위 조회 취소 전파까지 구현. 실제 단절 즉시 중단은 cancellation-aware HTTP ingress와 프록시 단절 전파 설계가 필요하며 미충족 요구로 남김. core history-cache 전역 OWNER의 키별 잠금 분할은 별도 범위. 형제 후보: 데스크 시장가 preview가 lastPrice→effectivePrice→fingerprint 변경으로 250ms 타이머/진행 요청을 중단하며, 워치봇 GET 15초 폴링은 진행 가드 없이 version이 갱신돼 느린 응답을 계속 버릴 수 있음(정적 반례, 운영 재현 없음). 이번에는 포트폴리오만 수정.
 - **integ-21 후속(2026-10-04, Claude):** ① FLAKY-BLOCKPARSER 비차단(Astra) — `us_candle_store/cal0k_tests.rs` 58행 dispatch 프로파일(`parser_busy_on_dispatch_ms`) 650ms 수면 잠금 시간 의존 잔존, 부하 시 간헐 위험 ② integ-21(31260c6e) 은 validate-all --full exit 0·운영 복제본(ready·pending 0·CSV 불변) 통과 뒤 1차 출고 중 사용자 10/4 「운영 스택 내리고 분리 시작」 결정으로 출고 중단·스택 종료(데이터 보존) ③ 분리 기준 태그 `split-base-20261004` — 캔들·백테스트 분리 계획(`docs/jobs/todo/split-*`)이 정본.
