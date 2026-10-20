@@ -15,6 +15,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from .conftest import normalize_source
+import shlex
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -37,10 +40,14 @@ def test_every_compose_built_image_carries_the_source_revision_label():
         context = (ROOT / build["context"]).resolve()
         dockerfile = (context / build.get("dockerfile", "Dockerfile")).resolve()
         source = dockerfile.read_text(encoding="utf-8")
-        assert 'ARG VCS_REF="unversioned"' in source, dockerfile
-        assert 'LABEL org.opencontainers.image.revision="${VCS_REF}"' in source, (
-            dockerfile
-        )
+        instructions = [shlex.split(line) for line in source.replace("\\\n", "").splitlines()
+                        if re.match(r"\s*(?:ARG|LABEL)\b", line)]
+        assert ["ARG", "VCS_REF=unversioned"] in instructions, dockerfile
+        # Variable expansion is semantic: single quotes preserve literal $ text.
+        assert any("org.opencontainers.image.revision=${VCS_REF}" in shlex.split(line)[1:]
+                   and not re.search(r"'[^']*\$\{VCS_REF\}[^']*'", line)
+                   for line in source.replace("\\\n", "").splitlines()
+                   if re.match(r"\s*LABEL\b", line)), dockerfile
         checked_dockerfiles.add(dockerfile)
 
     assert len(checked_dockerfiles) == 8
@@ -86,9 +93,14 @@ def test_deploy_path_rejects_an_external_revision_before_compose_build():
     script = ROOT / "scripts/deploy-compose.sh"
     assert os.access(script, os.X_OK)
     source = script.read_text(encoding="utf-8")
-    assert 'EXPECTED_REVISION="$(git rev-parse --verify HEAD)"' in source
-    assert 'git cat-file -e "${EXPECTED_REVISION}^{commit}"' in source
-    assert 'export IMAGE_REVISION="${EXPECTED_REVISION}"' in source
+    revision_command = re.search(r'(?m)^\s*EXPECTED_REVISION=("?)\$\((.*?)\)\1', source, re.S)
+    assert revision_command and shlex.split(revision_command[2]) == ["git", "rev-parse", "--verify", "HEAD"]
+    assert any(shlex.split('git cat-file -e "${EXPECTED_REVISION}^{commit}"') == shlex.split(line.strip())[:4]
+               for line in source.replace("\\\n", "").splitlines() if re.match(r"\s*git\s+cat-file\b", line)
+               and not re.search(r"'[^']*\$\{EXPECTED_REVISION\}[^']*'", line))
+    assert any(shlex.split(line) == ["export", "IMAGE_REVISION=${EXPECTED_REVISION}"]
+               for line in source.replace("\\\n", "").splitlines() if re.match(r"\s*export\s+IMAGE_REVISION=", line)
+               and not re.search(r"'[^']*\$\{EXPECTED_REVISION\}[^']*'", line))
     assert "source-build-images.tsv" in source
 
     env = os.environ.copy()
@@ -127,8 +139,11 @@ def test_manual_image_build_path_always_passes_the_actual_revision():
     deploy_source = (ROOT / "scripts/deploy-compose.sh").read_text(encoding="utf-8")
     assert "DEPLOY_ARGS=(--build-only)" in source
     assert "LIST_ARGS=(--list-images)" in push_source
-    assert 'EXPECTED_REVISION="$(git rev-parse --verify HEAD)"' in deploy_source
-    assert 'export IMAGE_REVISION="${EXPECTED_REVISION}"' in deploy_source
+    revision_command = re.search(r'(?m)^\s*EXPECTED_REVISION=("?)\$\((.*?)\)\1', deploy_source, re.S)
+    assert revision_command and shlex.split(revision_command[2]) == ["git", "rev-parse", "--verify", "HEAD"]
+    assert any(shlex.split(line) == ["export", "IMAGE_REVISION=${EXPECTED_REVISION}"]
+               for line in deploy_source.replace("\\\n", "").splitlines() if re.match(r"\s*export\s+IMAGE_REVISION=", line)
+               and not re.search(r"'[^']*\$\{EXPECTED_REVISION\}[^']*'", line))
     assert "source-build-images.tsv" in deploy_source
     compose_source = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     for legacy in ("IMAGE_NAMESPACE", "IMAGE_TAG", "IMAGE_PULL_POLICY", "NO_CACHE"):
@@ -194,11 +209,21 @@ def test_dev_init_derives_bind_directories_and_delegates_secret_provisioning():
     assert "config --format json" in source
     assert 'volume.get("type") != "bind"' in source
     assert "source.relative_to(project_root)" in source
-    assert '"${PROJECT_ROOT}/scripts/provision-runtime-secrets.sh"' in source
-    assert '"${PROJECT_ROOT}/scripts/materialize-owner-secret-files.py"' in source
+    assert any('${PROJECT_ROOT}/scripts/provision-runtime-secrets.sh' in shlex.split(line)
+               for line in source.replace("\\\n", "").splitlines()
+               if "provision-runtime-secrets.sh" in line and not line.lstrip().startswith("#")
+               and not re.search(r"'[^']*\$\{PROJECT_ROOT\}[^']*'", line))
+    assert any('${PROJECT_ROOT}/scripts/materialize-owner-secret-files.py' in shlex.split(line)
+               for line in source.replace("\\\n", "").splitlines()
+               if "materialize-owner-secret-files.py" in line and not line.lstrip().startswith("#")
+               and not re.search(r"'[^']*\$\{PROJECT_ROOT\}[^']*'", line))
     assert "token_hex" not in source
-    assert 'install -m 0640 "${PROJECT_ROOT}/.env.example"' in source
-    assert '[[ ! -e "${PROJECT_ROOT}/.env" ]]' in source
+    assert any(shlex.split('install -m 0640 "${PROJECT_ROOT}/.env.example"') == shlex.split(line.strip())[:4]
+               for line in source.splitlines() if line.strip().startswith("install")
+               and not re.search(r"'[^']*\$\{PROJECT_ROOT\}[^']*'", line))
+    assert any(shlex.split('[[ ! -e "${PROJECT_ROOT}/.env" ]]') == shlex.split(condition)
+               for condition in re.findall(r"\[\[[\s\S]*?\]\]", source)
+               if not re.search(r"'[^']*\$\{PROJECT_ROOT\}[^']*'", condition))
 
     compose = _load_compose()
     local_bind_defaults: set[str] = set()
@@ -226,10 +251,10 @@ def test_runtime_secret_provisioning_owns_portfolio_hmac_without_printing_values
     materializer = (ROOT / "scripts/materialize-owner-secret-files.py").read_text(
         encoding="utf-8"
     )
-    assert '"tradingagents-web": TRADINGAGENTS_MAPPING' in materializer
-    assert '"tradingagents-cli": TRADINGAGENTS_MAPPING' in materializer
-    assert '"context-service": CONTEXT_SERVICE_MAPPING' in materializer
-    assert '"context-service": Path("context-service/credentials")' in materializer
+    assert normalize_source('"tradingagents-web": TRADINGAGENTS_MAPPING') in normalize_source(materializer)
+    assert normalize_source('"tradingagents-cli": TRADINGAGENTS_MAPPING') in normalize_source(materializer)
+    assert normalize_source('"context-service": CONTEXT_SERVICE_MAPPING') in normalize_source(materializer)
+    assert normalize_source('"context-service": Path("context-service/credentials")') in normalize_source(materializer)
 
 
 def test_compose_keeps_wts_go_rust_boundaries_without_backtest_services():
@@ -539,8 +564,8 @@ def test_track_d_entrypoints_and_defaults_stay_inside_exact_mounts():
     strategies = (
         ROOT / "apps/open-trading-api/api-gateway-go/handlers/strategies.go"
     ).read_text(encoding="utf-8")
-    assert 'return "/app/data/shared/strategies"' in strategies
-    assert 'dirs = append(dirs, "/opt/mytradingdesk/default-templates")' in strategies
+    assert normalize_source('return "/app/data/shared/strategies"') in normalize_source(strategies)
+    assert normalize_source('dirs = append(dirs, "/opt/mytradingdesk/default-templates")') in normalize_source(strategies)
 
 
 def test_workspace_routes_stay_synchronized_across_registry_gateway_and_entry():
@@ -565,8 +590,11 @@ def test_workspace_routes_stay_synchronized_across_registry_gateway_and_entry():
     assert "http://strategy-builder-ui:3000" not in nginx
     assert "http://trading-ui:3000" not in nginx
     assert "http://watch-bot-dry-ui:3000" not in nginx
-    assert "return 308 /trading/builder" in nginx
-    assert "return 308 /trading/watch-bot" in nginx
+    redirects = re.findall(r"\breturn\s+(\d+)\s+([^;]+);", nginx)
+    assert any(int(status) == 308 and path.startswith("/trading/builder")
+               for status, path in redirects)
+    assert any(int(status) == 308 and path.startswith("/trading/watch-bot")
+               for status, path in redirects)
 
 
 def test_web_gateway_compresses_large_payloads_without_gzipping_sse():

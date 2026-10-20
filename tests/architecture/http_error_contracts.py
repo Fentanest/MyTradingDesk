@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 
 
+from .conftest import normalize_source
+
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = ROOT / "apps/open-trading-api/contracts/http-error-contract.json"
 
@@ -76,12 +78,12 @@ def test_runtime_adapters_and_exclusions_are_narrow_and_explicit() -> None:
     rust_adapter = (
         ROOT / "apps/open-trading-api/core-engine-rust/src/http_error.rs"
     ).read_text(encoding="utf-8")
-    assert 'status == StatusCode::BAD_GATEWAY && path.starts_with("/api/ls/")' in rust_adapter
+    assert normalize_source('status == StatusCode::BAD_GATEWAY && path.starts_with("/api/ls/")') in normalize_source(rust_adapter)
 
     watch_bot = (
         ROOT / "apps/open-trading-api/core-engine-rust/src/watch_bot_api.rs"
     ).read_text(encoding="utf-8")
-    assert 'Json(json!({"status": "error", "message": message}))' in watch_bot
+    assert normalize_source('Json(json!({"status": "error", "message": message}))') in normalize_source(watch_bot)
     assert "StatusCode" not in watch_bot
     for symbol in ("unavailable_workspaces", "save_workspace_file_or_restore"):
         assert symbol in (

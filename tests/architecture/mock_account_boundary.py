@@ -16,6 +16,8 @@ import re
 from pathlib import Path
 
 
+from .conftest import normalize_source
+
 ROOT = Path(__file__).resolve().parents[2]
 EXECUTABLE_EXTENSIONS = {".go", ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".sh"}
 EXCLUDED_TREES = {
@@ -233,4 +235,4 @@ def test_watch_bot_dry_run_and_registry_paper_metadata_are_preserved() -> None:
     assert 'executionProfile: "paper"' in client
     assert 'payload["tr_id_paper"] = paperTRID' in proxy
     assert 'rename = "tr_id_paper"' in order_api
-    assert "let tr_id = req.tr_id_real;" in order_api
+    assert normalize_source('let tr_id = req.tr_id_real;') in normalize_source(order_api)

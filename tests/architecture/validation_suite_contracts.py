@@ -15,6 +15,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .conftest import normalize_source
+import ast
+import shlex
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -396,7 +400,8 @@ def test_validate_all_keeps_explicit_language_boundaries() -> None:
     assert "scripts/verify-api-spec-index.py" in source
     assert "scripts/verify-context-api-index.py" in source
     assert "scripts/check-generated-drift.py" in source
-    assert "scripts/tz-matrix-test.sh\" all --strict" in source
+    assert any(shlex.split(line.rstrip("\\"))[-2:] == ["all", "--strict"]
+               for line in source.splitlines() if "scripts/tz-matrix-test.sh" in line)
     assert 'scripts/tests/upstream-merge-scaffold.test.sh' in source
     assert 'scripts/test-wts-startup.py' in source
     assert 'scripts/test-core-startup-recovery.py' not in source
@@ -420,7 +425,7 @@ def test_validate_all_keeps_explicit_language_boundaries() -> None:
         encoding="utf-8"
     )
     assert "EXPECTED_FILES = frozenset(" in broker_index_source
-    assert "CLASSIFIED_FILES = {" in broker_index_source
+    assert normalize_source('CLASSIFIED_FILES = {') in normalize_source(broker_index_source)
     assert 'BROKER_ROOT.glob("*.md")' in broker_index_source
     assert "verify-context-api-index.py" in broker_index_source
 
@@ -444,7 +449,11 @@ def test_generated_drift_gate_pins_outputs_and_deleted_openapi_policy() -> None:
     makefile = (ROOT / "apps/open-trading-api/Makefile").read_text(encoding="utf-8")
 
     assert "EXPECTED_GENERATED_PATHS = (" in source
-    assert "git\",\n            \"diff\",\n            \"--exit-code\",\n            \"--\"," in source
+    assert any(ast.unparse(node.func) == "run"
+               and [ast.literal_eval(value) for value in node.args[1:5]] == ["git", "diff", "--exit-code", "--"]
+               for node in ast.walk(ast.parse(source))
+               if isinstance(node, ast.Call) and len(node.args) >= 5
+               and all(isinstance(value, ast.Constant) for value in node.args[1:5]))
     assert "apps/open-trading-api/tr_registry.json" in source
     assert "generated_domestic_stock_quote.go" in source
     assert "core-engine-rust/src/ws_generated.rs" in source
@@ -455,7 +464,7 @@ def test_generated_drift_gate_pins_outputs_and_deleted_openapi_policy() -> None:
     assert "ls-market-event-contract.json" in source
     assert ".pytest_cache/phase2-openapi.yaml" not in source
     assert 'cache_dir / "phase2-openapi.yaml"' in source
-    assert 'OPEN_API_ROOT / "docs/openapi.yaml"' in source
+    assert normalize_source('OPEN_API_ROOT / "docs/openapi.yaml"') in normalize_source(source)
     assert "check-generated-drift:" in makefile
 
 
@@ -480,7 +489,7 @@ def test_registry_overrides_own_preexisting_generated_handler_corrections() -> N
     builder_source = (
         ROOT / "apps/open-trading-api/tools/build_tr_registry.py"
     ).read_text(encoding="utf-8")
-    assert 'override_fields.pop("param_overrides", {})' in builder_source
+    assert normalize_source('override_fields.pop("param_overrides", {})') in normalize_source(builder_source)
     assert "param_overrides references unknown params" in builder_source
 
 

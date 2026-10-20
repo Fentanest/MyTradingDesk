@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 
 
+from .conftest import normalize_source
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -23,9 +25,9 @@ def test_strategy_preview_rejects_live_only_graphs_before_any_market_data_read()
     ):
         assert execute_body.index(forbidden_before_guard) > guard_at
 
-    assert "graph_runtime::model::live_only_entry_triggers(plan)" in main
+    assert normalize_source('graph_runtime::model::live_only_entry_triggers(plan)') in normalize_source(main)
     for trigger in ("quote_tick", "order_fill", "position_closed"):
         assert f'"{trigger}"' in model
     assert "LIVE_ONLY_SIMULATION_BLOCK_REASON" in main
     assert "모의실행에서는 '실전 전용' 평가 시점이 포함된 잡을 시작할 수 없습니다" in model
-    assert '"error_code": "live_only_preview_unsupported"' in main
+    assert normalize_source('"error_code": "live_only_preview_unsupported"') in normalize_source(main)

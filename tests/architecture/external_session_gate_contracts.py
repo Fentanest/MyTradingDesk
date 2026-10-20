@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
+
+import shlex
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,7 +47,12 @@ def test_retired_nqes_timer_is_network_free_but_manual_diagnostic_is_preserved()
     main = source.split("def main()", 1)[1]
     assert '"nqes": retired_nqes_timer' in main
     assert '"nqes-diagnostic": observe_nqes' in main
-    assert "observe-ls-live-gates.py nqes-diagnostic" in service
+    assert any(
+        shlex.split(line.partition("=")[2])[-2:] == [
+            "scripts/observe-ls-live-gates.py", "nqes-diagnostic"
+        ]
+        for line in service.splitlines() if re.match(r"\s*ExecStart\s*=", line)
+    )
 
 
 def test_nasdaq_observer_uses_checked_in_trade_event_and_manifest_intersection():

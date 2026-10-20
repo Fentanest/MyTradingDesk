@@ -8,11 +8,53 @@
 """
 
 from pathlib import Path
+import ast
+import json
+import re
+import warnings
+from functools import lru_cache
 
 import pytest
 
 
 ARCHITECTURE_DIR = Path(__file__).parent.resolve()
+
+
+@lru_cache(maxsize=256)
+def normalize_source(source: str) -> str:
+    """Compare code tokens, not layout; keep literal values and token boundaries.
+
+    Only positive source-fragment contracts use this. In particular, never feed
+    its output to a forbidden-pattern (``not in``) assertion. Quoted whitespace
+    is data, and operators, argument order and statement order remain intact.
+    This is lexical normalization, not proof of execution or an AST substitute.
+    Python imports and JSX attributes are checked separately with their ASTs.
+    """
+    tokens = re.findall(
+        r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\''
+        r'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
+        r'|`(?:\\.|[^`\\])*`'
+        r'|(?:0[xX][\da-fA-F_]+|0[oO][0-7_]+|\d[\d_]*(?:\.[\d_]+)?)'
+        r'|[\w$]+|===|!==|=>|:=|==|!=|<=|>=|&&|\|\||\+\+|--|'
+        r'\*\*|::|->|\?\.|[^\s]',
+        source,
+    )
+    result = []
+    for token in tokens:
+        if token.startswith(("'", '"')):
+            try:
+                # Other languages permit escapes Python warns about (e.g. \s).
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", SyntaxWarning)
+                    token = json.dumps(ast.literal_eval(token), ensure_ascii=False)
+            except (ValueError, SyntaxError):
+                # Foreign-language escape syntax: preserve its content exactly.
+                token = json.dumps(token[1:-1], ensure_ascii=False)
+        elif re.fullmatch(r"\d[\d_]*", token):
+            token = str(int(token.replace("_", "")))
+        result.append(token)
+    # Delimit both ends so a symbol/value cannot match part of another token.
+    return "\x1f" + "\x1f".join(result) + "\x1f"
 
 
 def pytest_collect_file(

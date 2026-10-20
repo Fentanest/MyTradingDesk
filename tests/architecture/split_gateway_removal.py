@@ -1,6 +1,8 @@
 """P4-c: removed gateway entrypoints and single PROD transport ownership."""
 from pathlib import Path
 
+from .conftest import normalize_source
+
 ROOT = Path(__file__).resolve().parents[2]
 GATEWAY = ROOT / "apps/open-trading-api/api-gateway-go"
 COORDINATOR = ROOT / "apps/open-trading-api/ls-coordinator"
@@ -13,8 +15,8 @@ def test_p4c_removed_routes_do_not_return_and_wts_history_stays_mounted():
     for filename in ("backtest.go", "candle_ingestion.go", "coordinate_retry.go", "ingestion_observability.go", "market_overseas_chart_ax.go", "nps.go"):
         assert not (GATEWAY / "handlers" / filename).exists()
     history = (GATEWAY / "handlers/history_cache_kis.go").read_text()
-    assert 'RegisterWTSHistory(app.Group("/internal/candle-ingestion"), deps)' in main
-    assert 'g.Get("/history-cache/:symbol", privateHistoryCacheKIS(d))' in history
+    assert normalize_source('RegisterWTSHistory(app.Group("/internal/candle-ingestion"), deps)') in normalize_source(main)
+    assert normalize_source('g.Get("/history-cache/:symbol", privateHistoryCacheKIS(d))') in normalize_source(history)
     provider = (ROOT / "apps/open-trading-api/core-engine-rust/src/history_cache/provider.rs").read_text()
     assert '/internal/candle-ingestion/history-cache/{}' in provider
     status = (GATEWAY / "handlers/system_status.go").read_text()
@@ -23,7 +25,7 @@ def test_p4c_removed_routes_do_not_return_and_wts_history_stays_mounted():
     assert "/candle-ingestion" not in ops and "callECTL" not in ops
     overseas = (GATEWAY / "handlers/market_overseas_chart.go").read_text()
     assert "overseasAX" not in overseas and "forming_client_id" not in overseas
-    assert 'formingRequested := forming != "" && view == "" && period == "D"' in overseas
+    assert normalize_source('formingRequested := forming != "" && view == "" && period == "D"') in normalize_source(overseas)
 
 
 def test_p4c_broker_transport_has_one_prod_key_and_no_collection_selector():
@@ -37,5 +39,5 @@ def test_p4c_broker_transport_has_one_prod_key_and_no_collection_selector():
     assert "slots" not in prod and "PoolRead" not in prod
     assert "*prodCredential" in prod
     egress = (COORDINATOR / "egress.go").read_text()
-    assert "newProdCredentialState(egress.appKey, egress.appSecret)" in egress
+    assert normalize_source('newProdCredentialState(egress.appKey, egress.appSecret)') in normalize_source(egress)
     assert "pool.eligible" not in egress

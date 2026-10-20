@@ -9,7 +9,10 @@ Requiring its removed confirmation/token controls on the page is rejected.
 """
 
 from pathlib import Path
+import re
 
+
+from .conftest import normalize_source
 
 ROOT = Path(__file__).resolve().parents[2]
 OPEN_API = ROOT / "apps" / "open-trading-api"
@@ -44,7 +47,7 @@ def test_global_navigation_registry_lists_every_top_level_page_once():
         source.index("export const GLOBAL_NAVIGATION_BY_ID")
     ]
 
-    assert "export const GLOBAL_NAVIGATION" in source
+    assert normalize_source('export const GLOBAL_NAVIGATION') in normalize_source(source)
     assert "currentGlobalNavigationId" in source
     for page_id, public_path in EXPECTED_PAGES.items():
         assert navigation.count(f'id: "{page_id}"') == 1
@@ -66,8 +69,11 @@ def test_global_rail_is_static_and_has_no_market_or_session_data_dependency():
     assert "GLOBAL_NAVIGATION.map" in source
     assert 'data-testid="global-nav-rail"' in source
     assert 'data-testid="global-nav-content"' in source
-    assert 'node.scrollIntoView({ block: "nearest", inline: "center" })' in source
-    assert "if (onNavigate) onNavigate(navigate)" in source
+    scroll = re.search(r"\bnode\s*\.\s*scrollIntoView\s*\(\s*\{([^{}]*)\}", source)
+    assert scroll is not None
+    assert all(normalize_source(field) in normalize_source(scroll[1])
+               for field in ('block: "nearest"', 'inline: "center"'))
+    assert normalize_source('if (onNavigate) onNavigate(navigate)') in normalize_source(source)
     for forbidden in (
         "useState",
         "useEffect",
@@ -123,10 +129,10 @@ def test_system_status_is_admitted_and_operator_token_is_memory_only():
 
     assert '"/system/status"' in flavor
     assert 'appPath: "/system/status"' in registry
-    assert '<BoardShell' in panel
+    assert normalize_source('<BoardShell') in normalize_source(panel)
     assert 'active="/system/status"' in panel
     assert "15_000" in panel
-    assert 'document.visibilityState === "visible"' in panel
+    assert normalize_source('document.visibilityState === "visible"') in normalize_source(panel)
     assert 'type="password"' in panel
     assert "실계좌 안전 경계 — 수동 검증 제외" in panel
     assert "키움 실계좌에는 자동·수동 live ping을 실행하지 않습니다." in panel
@@ -167,7 +173,7 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
 
     assert '"/portfolio"' in flavor
     assert 'appPath: "/portfolio"' in registry
-    assert '<BoardShell' in panel
+    assert normalize_source('<BoardShell') in normalize_source(panel)
     assert 'active="/portfolio"' in panel
     # N13 U1 removes manual controls/imports/state from this page, not the
     # authenticated capture API used by operators outside the page.
@@ -177,17 +183,17 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
         "operatorOptions", "setToken", "setChallenge", "challengeID",
     ):
         assert forbidden not in panel
-    assert "void getPortfolioPublicPerformance(controller.signal)" in panel
-    assert "const cached = await getPortfolioSnapshots(controller.signal)" in panel
-    assert "const fresh = await getPortfolioOverview(controller.signal)" in panel
+    assert normalize_source('void getPortfolioPublicPerformance(controller.signal)') in normalize_source(panel)
+    assert normalize_source('const cached = await getPortfolioSnapshots(controller.signal)') in normalize_source(panel)
+    assert normalize_source('const fresh = await getPortfolioOverview(controller.signal)') in normalize_source(panel)
     assert panel.index("getPortfolioSnapshots(controller.signal)") < panel.index(
         "getPortfolioOverview(controller.signal)"
     )
     for path in ("snapshots", "overview", "performance"):
         assert f'"/api/portfolio/{path}"' in client
-    assert 'apiGet<ApiResponse<unknown>>("/api/portfolio/snapshots", { signal })' in client
-    assert 'apiGet<ApiResponse<unknown>>("/api/portfolio/overview", { signal })' in client
-    assert 'apiGet<ApiResponse<unknown>>("/api/portfolio/performance", { signal })' in client
+    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/snapshots", { signal })') in normalize_source(client)
+    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/overview", { signal })') in normalize_source(client)
+    assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/performance", { signal })') in normalize_source(client)
     assert "TWR 그래프는 계산 가능한 스냅샷 2일치부터 그려집니다." in panel
     # D2 wording; signal-only automatic GETs above still enforce the boundary.
     assert "전 계좌 자동 조회 · 일별 TWR" in panel
@@ -195,13 +201,15 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
     assert "전 계좌 조회 (실계좌 fan-out)" not in panel
     # Exact automatic GETs above remain signal-only and decode the raw DTO.
     assert client.count("decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>") == 3
-    assert 'apiGet<PortfolioPublicPerformance>("/api/portfolio/public-performance", { signal })' in client
-    assert "export async function capturePortfolioSnapshots(" in client
+    assert normalize_source('apiGet<PortfolioPublicPerformance>("/api/portfolio/public-performance", { signal })') in normalize_source(client)
+    assert normalize_source('export async function capturePortfolioSnapshots(') in normalize_source(client)
     assert '"/api/portfolio/snapshots/capture"' in client
-    assert "idempotency_key: idempotencyKey, challenge_id: challengeID" in client
+    assert any(all(normalize_source(field) in normalize_source(body)
+                   for field in ("idempotency_key: idempotencyKey", "challenge_id: challengeID"))
+               for body in re.findall(r"\{([^{}]*)\}", client))
     assert "deskPortfolioQuoteCodes" in panel
     assert panel.count("useQuoteOnlyStream({") == 2
-    assert "useQuoteOnlyStream({" in desk_hook
+    assert normalize_source('useQuoteOnlyStream({') in normalize_source(desk_hook)
     assert "/api/markets/realtime/stream" not in quote_hook
     assert "new EventSource" not in quote_hook
     assert "frame.axis === axis" in quote_hook

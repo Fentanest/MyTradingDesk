@@ -4,6 +4,9 @@ from pathlib import Path
 
 import yaml
 
+from .conftest import normalize_source
+import ast
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -22,12 +25,17 @@ def test_sec_recovery_control_plane_is_secret_authenticated_and_single_worker():
 
     app_source = (ROOT / "apps/context-service/service/app.py").read_text(encoding="utf-8")
     assert "uvicorn.run(" in app_source
-    assert "workers=1" in app_source.split("def main() -> None:", 1)[1]
-    assert '"coordination_mode": "single-process"' in app_source
+    main = next(node for node in ast.parse(app_source).body
+                if isinstance(node, ast.FunctionDef) and node.name == "main")
+    assert any(isinstance(node, ast.Call) and ast.unparse(node.func) == "uvicorn.run"
+               and any(keyword.arg == "workers" and ast.literal_eval(keyword.value) == 1
+                       for keyword in node.keywords)
+               for node in ast.walk(main))
+    assert normalize_source('"coordination_mode": "single-process"') in normalize_source(app_source)
     assert '"/api/ops/sec/recovery-probe"' in app_source
     assert "secrets.compare_digest" in app_source
     assert "confirm_exact_url_browser_success" in app_source
-    assert 'source_maintenance.build(\n                    "financials_diagnostic"' in app_source
+    assert normalize_source('source_maintenance.build(\n                    "financials_diagnostic"') in normalize_source(app_source)
 
     sec_source = (
         ROOT / "apps/context-service/service/providers/adapters/us_sec.py"
@@ -35,9 +43,16 @@ def test_sec_recovery_control_plane_is_secret_authenticated_and_single_worker():
     assert sec_source.count("recovery_cooldown_override=True") == 1
     assert "browser impersonation is forbidden" in sec_source
     assert '"response_diagnostics"' in sec_source
-    assert "fcntl.flock(descriptor, fcntl.LOCK_EX)" in sec_source
+    assert normalize_source('fcntl.flock(descriptor, fcntl.LOCK_EX)') in normalize_source(sec_source)
     assert '"sec-egress-rate-state.json"' in sec_source
-    assert "_SEC_RATE_BACKOFF_SECONDS = 24 * 60 * 60.0" in sec_source
+    backoff = next(node.value for node in ast.parse(sec_source).body
+                   if isinstance(node, ast.Assign)
+                   and any(isinstance(target, ast.Name) and target.id == "_SEC_RATE_BACKOFF_SECONDS"
+                           for target in node.targets))
+    # The one-day value is policy; multiplication layout is not.
+    assert all(isinstance(node, (ast.Expression, ast.Constant, ast.BinOp, ast.Mult))
+               for node in ast.walk(ast.Expression(backoff)))
+    assert eval(compile(ast.Expression(backoff), "<SEC backoff>", "eval"), {"__builtins__": {}}) == 86400
 
 
 def test_sec_direct_transport_inventory_is_context_adapter_only():
@@ -77,7 +92,7 @@ def test_tradingagents_stays_bundle_only_and_context_service_driven():
     ).read_text(encoding="utf-8")
 
     assert "tool-round analysts are not supported by the bundle-only graph" in graph_setup
-    assert 'or "http://context-service:8003"' in context_client
+    assert normalize_source('or "http://context-service:8003"') in normalize_source(context_client)
     assert '/api/context/{market}/{ticker}/bundle' in context_client
 def test_tradingagents_runtime_keeps_context_bundle_and_clear_api_after_jinja_retirement():
     runtime_path = (
@@ -112,7 +127,7 @@ def test_tradingagents_runtime_keeps_context_bundle_and_clear_api_after_jinja_re
         / "page.tsx"
     ).read_text(encoding="utf-8")
 
-    assert "def clear_saved_reports(self) -> Dict[str, int]:" in runtime_source
+    assert normalize_source('def clear_saved_reports(self) -> Dict[str, int]:') in normalize_source(runtime_source)
     assert "context_bundle_summary" in runtime_source
     assert "context-service bundle 수신" in runtime_source
     assert '@app.post("/api/reports/clear")' in web_app_source
@@ -558,9 +573,9 @@ def test_context_service_tests_never_write_the_compose_runtime_data_volume():
         encoding="utf-8"
     )
 
-    assert 'tempfile.mkdtemp(prefix="mytradingdesk-context-tests-")' in conftest
-    assert 'os.environ["CONTEXT_SERVICE_DATA_ROOT"] = _TEST_DATA_ROOT' in conftest
-    assert "atexit.register(shutil.rmtree, _TEST_DATA_ROOT, ignore_errors=True)" in conftest
+    assert normalize_source('tempfile.mkdtemp(prefix="mytradingdesk-context-tests-")') in normalize_source(conftest)
+    assert normalize_source('os.environ["CONTEXT_SERVICE_DATA_ROOT"] = _TEST_DATA_ROOT') in normalize_source(conftest)
+    assert normalize_source('atexit.register(shutil.rmtree, _TEST_DATA_ROOT, ignore_errors=True)') in normalize_source(conftest)
 
 
 def test_context_service_data_root_never_falls_back_to_the_source_tree():
@@ -571,7 +586,7 @@ def test_context_service_data_root_never_falls_back_to_the_source_tree():
 
     assert "Path.cwd()" not in config_source
     assert 'parent / "docker-compose.yml"' in config_source
-    assert 'parent / "data" / "context-service"' in config_source
+    assert normalize_source('parent / "data" / "context-service"') in normalize_source(config_source)
     assert '"./data/context-service"' not in config_source
     assert "apps/context-service/data/context-service/" in gitignore
 
@@ -795,14 +810,20 @@ def test_context_service_provider_common_keeps_split_contract_and_extractor_boun
         / "panel_meta.py"
     ).read_text(encoding="utf-8")
 
-    assert "from .market_cards import build_market_summary_cards" in common_source
-    assert "from .panel_meta import build_panel_meta, extract_filing_entries" in common_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'market_cards'
+               and {('build_market_summary_cards', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(common_source)))
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'panel_meta'
+               and {('build_panel_meta', None), ('extract_filing_entries', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(common_source)))
     assert "def build_market_summary_cards(" not in common_source
     assert "def build_panel_meta(" not in common_source
     assert "def extract_filing_entries(" not in common_source
     assert "def build_market_summary_cards(" in market_cards_source
     assert "def build_panel_meta(" in panel_meta_source
-    assert "from .panel_meta_reports import extract_filing_entries, extract_report_entries" in panel_meta_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'panel_meta_reports'
+               and {('extract_filing_entries', None), ('extract_report_entries', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(panel_meta_source)))
 
 
 
@@ -823,7 +844,8 @@ def test_context_service_config_delegates_scope_profiles_to_schema_module():
         / "scope_profiles.py"
     ).read_text(encoding="utf-8")
 
-    assert "from .scope_profiles import (" in config_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'scope_profiles'
+               for node in ast.walk(ast.parse(config_source)))
     assert "get_kr_context_scope_profile" in config_source
     assert "get_us_context_scope_profile" in config_source
     assert "class KrContextScopeProfile" not in config_source
@@ -856,7 +878,9 @@ def test_context_service_panel_meta_keeps_report_and_filing_extractors_split():
         / "panel_meta_reports.py"
     ).read_text(encoding="utf-8")
 
-    assert "from .panel_meta_reports import extract_filing_entries, extract_report_entries" in panel_meta_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'panel_meta_reports'
+               and {('extract_filing_entries', None), ('extract_report_entries', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(panel_meta_source)))
     assert "def extract_report_entries(" not in panel_meta_source
     assert "def extract_filing_entries(" not in panel_meta_source
     assert "def extract_report_entries(" in panel_meta_reports_source
@@ -883,7 +907,8 @@ def test_context_service_panel_meta_keeps_financial_extractors_split():
         / "panel_meta_financials.py"
     ).read_text(encoding="utf-8")
 
-    assert "from .panel_meta_financials import (" in panel_meta_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'panel_meta_financials'
+               for node in ast.walk(ast.parse(panel_meta_source)))
     assert "def extract_statement_format(" not in panel_meta_source
     assert "def extract_statement_groups(" not in panel_meta_source
     assert "def extract_statement_metrics(" not in panel_meta_source
@@ -912,7 +937,9 @@ def test_context_service_panel_meta_keeps_content_extractors_split():
         / "panel_meta_content.py"
     ).read_text(encoding="utf-8")
 
-    assert "from .panel_meta_content import extract_community_entries, extract_headline_entries" in panel_meta_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'panel_meta_content'
+               and {('extract_headline_entries', None), ('extract_community_entries', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(panel_meta_source)))
     assert "def extract_headline_entries(" not in panel_meta_source
     assert "def extract_community_entries(" not in panel_meta_source
     assert "def extract_headline_entries(" in panel_meta_content_source
@@ -939,12 +966,14 @@ def test_context_service_kr_provider_keeps_support_helpers_outside_bundle_builde
         / "kr_support.py"
     ).read_text(encoding="utf-8")
 
-    assert "from . import kr_support" in kr_provider_source
-    assert "return kr_support._enrich_kr_report_entries(" in kr_provider_source
-    assert "return kr_support._derive_kr_company_name(" in kr_provider_source
-    assert "return kr_support._resolve_company_query(" in kr_provider_source
-    assert "return kr_support._normalize_kr_context_ticker(" in kr_provider_source
-    assert "return kr_support._resolve_scope_groups(scope)" in kr_provider_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == None
+               and {('kr_support', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(kr_provider_source)))
+    assert normalize_source('return kr_support._enrich_kr_report_entries(') in normalize_source(kr_provider_source)
+    assert normalize_source('return kr_support._derive_kr_company_name(') in normalize_source(kr_provider_source)
+    assert normalize_source('return kr_support._resolve_company_query(') in normalize_source(kr_provider_source)
+    assert normalize_source('return kr_support._normalize_kr_context_ticker(') in normalize_source(kr_provider_source)
+    assert normalize_source('return kr_support._resolve_scope_groups(scope)') in normalize_source(kr_provider_source)
     assert "def _enrich_kr_report_entries(" in kr_support_source
     assert "def _derive_kr_company_name(" in kr_support_source
     assert "def _resolve_company_query(" in kr_support_source
@@ -972,12 +1001,16 @@ def test_context_service_kr_provider_delegates_bundle_build_to_builder_module():
         / "kr_builder.py"
     ).read_text(encoding="utf-8")
 
-    assert "from .kr_builder import build_kr_bundle as build_kr_bundle_impl" in kr_provider_source
-    assert "from .kr_task_registry import KR_GROUP_TASKS" in kr_provider_source
-    assert "return build_kr_bundle_impl(" in kr_provider_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'kr_builder'
+               and {('build_kr_bundle', 'build_kr_bundle_impl')} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(kr_provider_source)))
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'kr_task_registry'
+               and {('KR_GROUP_TASKS', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(kr_provider_source)))
+    assert normalize_source('return build_kr_bundle_impl(') in normalize_source(kr_provider_source)
     assert "def build_kr_bundle(" in kr_builder_source
     assert "group_tasks=KR_GROUP_TASKS" in kr_provider_source
-    assert "parse_simple_headlines_fn=parse_simple_headlines" in kr_provider_source
+    assert normalize_source('parse_simple_headlines_fn=parse_simple_headlines') in normalize_source(kr_provider_source)
     assert "from .kr_task_registry import build_kr_named_tasks" in kr_builder_source
     assert "build_kr_named_tasks(" in kr_builder_source
 
@@ -1002,17 +1035,20 @@ def test_context_service_us_provider_keeps_support_helpers_outside_bundle_builde
         / "us_support.py"
     ).read_text(encoding="utf-8")
 
-    assert "from . import us_support" in us_provider_source
-    assert "return us_support._enrich_us_report_entries(" in us_provider_source
-    assert "return us_support._seven_days_back(analysis_date)" in us_provider_source
-    assert "return us_support._resolve_scope_groups(scope)" in us_provider_source
-    assert "return us_support._normalize_us_context_ticker(ticker)" in us_provider_source
-    assert "return us_support._get_us_financial_statements_block(" in us_provider_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == None
+               and {('us_support', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(us_provider_source)))
+    assert normalize_source('return us_support._enrich_us_report_entries(') in normalize_source(us_provider_source)
+    assert normalize_source('return us_support._seven_days_back(analysis_date)') in normalize_source(us_provider_source)
+    assert normalize_source('return us_support._resolve_scope_groups(scope)') in normalize_source(us_provider_source)
+    assert normalize_source('return us_support._normalize_us_context_ticker(ticker)') in normalize_source(us_provider_source)
+    assert normalize_source('return us_support._get_us_financial_statements_block(') in normalize_source(us_provider_source)
     assert "def _enrich_us_report_entries(" in us_support_source
     assert "def _seven_days_back(" in us_support_source
     assert "def _resolve_scope_groups(" in us_support_source
     assert "def _normalize_us_context_ticker(" in us_support_source
-    assert "def _get_us_financial_statements_block(" in us_support_source
+    assert any(isinstance(node, ast.FunctionDef) and node.name == '_get_us_financial_statements_block'
+               for node in ast.walk(ast.parse(us_support_source)))
 
 
 
@@ -1035,11 +1071,17 @@ def test_context_service_us_provider_delegates_bundle_build_to_builder_module():
         / "us_builder.py"
     ).read_text(encoding="utf-8")
 
-    assert "from .us_builder import build_us_bundle as build_us_bundle_impl" in us_provider_source
-    assert "from .us_task_registry import US_GROUP_TASKS" in us_provider_source
-    assert "return build_us_bundle_impl(" in us_provider_source
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'us_builder'
+               and {('build_us_bundle', 'build_us_bundle_impl')} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(us_provider_source)))
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'us_task_registry'
+               and {('US_GROUP_TASKS', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(us_provider_source)))
+    assert normalize_source('return build_us_bundle_impl(') in normalize_source(us_provider_source)
     assert "def build_us_bundle(" in us_builder_source
     assert "group_tasks=US_GROUP_TASKS" in us_provider_source
-    assert "build_statement_history_groups_fn=build_statement_history_groups" in us_provider_source
-    assert "from .us_task_registry import build_us_named_tasks" in us_builder_source
+    assert normalize_source('build_statement_history_groups_fn=build_statement_history_groups') in normalize_source(us_provider_source)
+    assert any(isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == 'us_task_registry'
+               and {('build_us_named_tasks', None)} <= {(alias.name, alias.asname) for alias in node.names}
+               for node in ast.walk(ast.parse(us_builder_source)))
     assert "build_us_named_tasks(" in us_builder_source

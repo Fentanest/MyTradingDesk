@@ -22,15 +22,19 @@ from pathlib import Path
 import pytest
 import yaml
 
+from .conftest import normalize_source
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def extract_ts_functions(source_path: Path) -> dict[str, dict[str, list[str]]]:
-    """Read TypeScript function-body calls and delete targets from its AST."""
+def extract_ts_functions(source_path: Path | str, *, jsx: bool = False, templates: bool = False):
+    """Read function bodies, JSX props, or template text/expressions with TypeScript."""
     script = ROOT / "tests/architecture/ts_ast_extract.mjs"
+    from_stdin = jsx or templates
     try:
         result = subprocess.run(
-            ["node", str(script), str(source_path)],
+            ["node", str(script), "--templates" if templates else "--jsx" if jsx else str(source_path)],
+            input=str(source_path) if from_stdin else None,
             capture_output=True,
             text=True,
             check=False,
@@ -38,7 +42,8 @@ def extract_ts_functions(source_path: Path) -> dict[str, dict[str, list[str]]]:
     except FileNotFoundError as error:
         raise AssertionError("Node.js is required for the TypeScript AST contract") from error
     assert result.returncode == 0, f"TypeScript AST extraction failed: {result.stderr}"
-    return json.loads(result.stdout)["functions"]
+    parsed = json.loads(result.stdout)
+    return parsed if from_stdin else parsed["functions"]
 
 
 def assert_market_rules_reset_contract(source_path: Path) -> None:
@@ -52,6 +57,15 @@ def assert_market_rules_reset_contract(source_path: Path) -> None:
         "common reset must delete orderbookMeta"
     )
     assert "next.tiles" in common_reset["deletes"], "common reset must delete tiles"
+
+
+def test_source_normalization_preserves_literal_values_and_token_boundaries():
+    assert normalize_source('limit = 3_000; call("label with space", limit)') == normalize_source(
+        "limit=3000;\ncall( 'label with space' , limit )"
+    )
+    assert normalize_source('"label with space"') != normalize_source('"labelwithspace"')
+    assert normalize_source("first second") != normalize_source("firstsecond")
+    assert normalize_source("page < limit") != normalize_source("page <= limit")
 
 
 def test_0441_desk_uses_official_net_ranking_and_types_gross_values_unsupported():
@@ -79,9 +93,9 @@ def test_0441_desk_uses_official_net_ranking_and_types_gross_values_unsupported(
         / "market_investor_aggregate_desk.go"
     ).read_text(encoding="utf-8")
 
-    assert '"기관계 순수량", "현재가", "전일대비", "등락률", "거래량"' in desk_page
+    assert normalize_source('"기관계 순수량", "현재가", "전일대비", "등락률", "거래량"') in normalize_source(desk_page)
     assert "{s0441.note}" in desk_page
-    assert '"absolute_values_unsupported_reason": "gross_buy_sell_not_in_official_response"' in desk_handler
+    assert normalize_source('"absolute_values_unsupported_reason": "gross_buy_sell_not_in_official_response"') in normalize_source(desk_handler)
     assert "0441 전용 공개 TR은 없습니다." in desk_handler
     assert "순매수상위" in desk_page
     assert "순매도상위" in desk_page
@@ -102,10 +116,10 @@ def test_investor_aggregate_desk_supports_kosdaq_scope_without_folding_to_kospi(
     # scope 정규화가 KOSDAQ 을 별도 값으로 유지한다.
     assert '"KOSDAQ", "KQ", "1001"' in desk_handler
     # KIS 0440 공식 예제의 업종코드 1001(코스닥) 분기.
-    assert 'return "1001"' in desk_handler
+    assert normalize_source('return "1001"') in normalize_source(desk_handler)
     # 자동 KIS 호출은 full six-field query builder와 exact query allowlist를 함께 쓴다.
-    assert 'investorAggregateKISQuery(scope, metric, direction, "0")' in desk_handler
-    assert "validKISInvestorQuery(kisInvestorAggregatePath" in desk_handler
+    assert normalize_source('investorAggregateKISQuery(scope, metric, direction, "0")') in normalize_source(desk_handler)
+    assert normalize_source('validKISInvestorQuery(kisInvestorAggregatePath') in normalize_source(desk_handler)
 
 
 def test_investor_trade_by_stock_daily_proxy_keeps_documented_blank_params_optional():
@@ -118,9 +132,9 @@ def test_investor_trade_by_stock_daily_proxy_keeps_documented_blank_params_optio
         / "generated_domestic_stock_quote.go"
     ).read_text(encoding="utf-8")
 
-    assert 'g.Get("/investor-trade-by-stock-daily"' in generated_quote
-    assert 'AnyQueryParam("", "FID_ORG_ADJ_PRC", "fid_org_adj_prc")' in generated_quote
-    assert 'AnyQueryParam("", "FID_ETC_CLS_CODE", "fid_etc_cls_code")' in generated_quote
+    assert normalize_source('g.Get("/investor-trade-by-stock-daily"') in normalize_source(generated_quote)
+    assert normalize_source('AnyQueryParam("", "FID_ORG_ADJ_PRC", "fid_org_adj_prc")') in normalize_source(generated_quote)
+    assert normalize_source('AnyQueryParam("", "FID_ETC_CLS_CODE", "fid_etc_cls_code")') in normalize_source(generated_quote)
 
 
 def test_investor_time_trend_t1602_is_wired_end_to_end():
@@ -200,12 +214,12 @@ def test_investor_time_trend_t1602_is_wired_end_to_end():
     # 코어엔진: t1602 연속조회 fetch + 핸들러 + 라우트.
     assert "fetch_investor_time_trend" in ls_rest
     assert '"t1602InBlock"' in ls_rest
-    assert "pub(crate) async fn ls_investor_time_trend" in ls_api
-    assert '.route("/api/ls/investor-time-trend", get(ls_investor_time_trend))' in core_main
+    assert normalize_source('pub(crate) async fn ls_investor_time_trend') in normalize_source(ls_api)
+    assert normalize_source('.route("/api/ls/investor-time-trend", get(ls_investor_time_trend))') in normalize_source(core_main)
     # 게이트웨이: 60s 캐시(프론트 폴링 ≥60s 규약) 뒤에서만 LS 를 태운다.
-    assert "investorTimeTrendCacheTTL = 60 * time.Second" in gateway_handler
+    assert normalize_source('investorTimeTrendCacheTTL = 60 * time.Second') in normalize_source(gateway_handler)
     assert '"/api/ls/investor-time-trend?"' in gateway_handler
-    assert 'g.Get("/investor-time-trend", marketInvestorTimeTrend(d))' in gateway_trends
+    assert normalize_source('g.Get("/investor-time-trend", marketInvestorTimeTrend(d))') in normalize_source(gateway_trends)
     # 프론트: 곡선 매핑(억원 환산) + DeskSeriesChart 재사용, 스냅샷 바 공존.
     assert "getInvestorTimeTrend" in kr_live
     assert "marketInvestorIntradaySeries" in kr_live
@@ -231,12 +245,12 @@ def test_domestic_live_feed_session_resolution_never_switches_the_selected_axis(
     ).read_text(encoding="utf-8")
 
     assert "function selectedSessionMarket" in live
-    assert 'session !== "J" && session !== "NX" && session !== "UN"' in live
-    assert "return [session];" in live
+    assert normalize_source('session !== "J" && session !== "NX" && session !== "UN"') in normalize_source(live)
+    assert normalize_source('return [session];') in normalize_source(live)
     assert "sessionFallbackMarkets" not in live
-    assert 'if (feedMode === "krx") return "J";' in live
-    assert 'if (feedMode === "nxt") return "NX";' in live
-    assert 'if (feedMode === "unified") return "UN";' in live
+    assert normalize_source('if (feedMode === "krx") return "J";') in normalize_source(live)
+    assert normalize_source('if (feedMode === "nxt") return "NX";') in normalize_source(live)
+    assert normalize_source('if (feedMode === "unified") return "UN";') in normalize_source(live)
     assert "비어 있다는 사실은 다른 거래소/세션 값을" in live
 
 
@@ -260,16 +274,16 @@ def test_domestic_integrated_session_invariants_keep_selected_context_and_split_
     rules_path = live_dir / "market-rules.ts"
     rules = rules_path.read_text(encoding="utf-8")
 
-    assert "const key =" in live
+    assert normalize_source('const key =') in normalize_source(live)
     assert "priceCache.get(key)" in live
-    assert "const streamContextKey =" in hook
-    assert "streamContextRef.current = streamContextKey" in hook
+    assert normalize_source('const streamContextKey =') in normalize_source(hook)
+    assert normalize_source('streamContextRef.current = streamContextKey') in normalize_source(hook)
     assert "세션 탭 전환" in hook
     assert "setLiveState(EMPTY_LIVE_STATE)" in hook
-    assert "sparkStore.clear()" in hook
-    assert "setOverlay((prev) => resetOverlayForSessionChange(prev, rules))" in hook
-    assert "return rules.resetOverlayOnSessionChange(prev)" in session_overlay
-    assert "resetOverlayOnSessionChange: resetKrOverlay" in rules
+    assert normalize_source('sparkStore.clear()') in normalize_source(hook)
+    assert normalize_source('setOverlay((prev) => resetOverlayForSessionChange(prev, rules))') in normalize_source(hook)
+    assert normalize_source('return rules.resetOverlayOnSessionChange(prev)') in normalize_source(session_overlay)
+    assert normalize_source('resetOverlayOnSessionChange: resetKrOverlay') in normalize_source(rules)
     assert_market_rules_reset_contract(rules_path)
     assert "장 마감/세션 공백이어도 선택 세션을 다른 축으로 바꾸지 않는다" in live
 
@@ -432,13 +446,13 @@ def test_desk_live_visibility_guard_pauses_polls_and_reconnects_every_stream():
         / "useDeskLiveData.ts"
     ).read_text(encoding="utf-8")
 
-    assert 'const HIDDEN_VISIBILITY_STATE: DocumentVisibilityState = "hidden"' in hook
+    assert normalize_source('const HIDDEN_VISIBILITY_STATE: DocumentVisibilityState = "hidden"') in normalize_source(hook)
     assert "useSyncExternalStore(" in hook
-    assert "let skippedHidden = false" in hook
+    assert normalize_source('let skippedHidden = false') in normalize_source(hook)
     assert "void run(true)" in hook
-    assert 'document.addEventListener("visibilitychange", onVisibility)' in hook
-    assert 'document.removeEventListener("visibilitychange", onVisibility)' in hook
-    assert "const streamReady = ready && pageVisible" in hook
+    assert normalize_source('document.addEventListener("visibilitychange", onVisibility)') in normalize_source(hook)
+    assert normalize_source('document.removeEventListener("visibilitychange", onVisibility)') in normalize_source(hook)
+    assert normalize_source('const streamReady = ready && pageVisible') in normalize_source(hook)
     quote_hook = (
         ROOT
         / "apps"
@@ -453,12 +467,12 @@ def test_desk_live_visibility_guard_pauses_polls_and_reconnects_every_stream():
         / "live"
         / "useQuoteOnlyStream.ts"
     ).read_text(encoding="utf-8")
-    assert "useQuoteOnlyStream({" in hook
+    assert normalize_source('useQuoteOnlyStream({') in normalize_source(hook)
     assert "enabled: streamReady" in hook
-    assert "const close = openStream(" in quote_hook
-    assert "return () => {" in quote_hook
+    assert normalize_source('const close = openStream(') in normalize_source(quote_hook)
+    assert normalize_source('return () => {') in normalize_source(quote_hook)
     assert "close();" in quote_hook
-    assert 'document.addEventListener("visibilitychange"' in quote_hook
+    assert normalize_source('document.addEventListener("visibilitychange"') in normalize_source(quote_hook)
     assert "!pageVisible" in quote_hook
     for stream in (
         "adapter.openOrderbookStream(",
@@ -468,8 +482,8 @@ def test_desk_live_visibility_guard_pauses_polls_and_reconnects_every_stream():
     ):
         assert stream in hook
     assert hook.count("if (!streamReady") >= 5
-    assert "quoteStreamAlive: pageVisible && streamAlive.quote" in hook
-    assert "bookStreamAlive: pageVisible && streamAlive.book" in hook
+    assert normalize_source('quoteStreamAlive: pageVisible && streamAlive.quote') in normalize_source(hook)
+    assert normalize_source('bookStreamAlive: pageVisible && streamAlive.book') in normalize_source(hook)
 
 
 def test_shared_design_tokens_document_the_only_responsive_breakpoints():
@@ -505,7 +519,7 @@ def test_frontends_use_the_shared_icon_boundary():
     source = shared.read_text(encoding="utf-8")
 
     assert "size = ICON_SIZES.md" in source
-    assert "strokeWidth = 1.75" in source
+    assert normalize_source('strokeWidth = 1.75') in normalize_source(source)
     assert 'from "lucide-react"' in source
 
     for frontend in ("strategy_builder/frontend",):
@@ -574,10 +588,10 @@ def test_mobile_sheet_history_preserves_next_state_and_consumes_navigation_marke
         "stateWithoutSheetMarker(window.history.state)",
     ):
         assert contract in hook
-    assert "if (onNavigate) onNavigate(navigate)" in nav
+    assert normalize_source('if (onNavigate) onNavigate(navigate)') in normalize_source(nav)
     assert "window.location.assign(href)" in nav
-    assert "onNavigate?: (navigate: () => void) => void" in nav
-    assert "symbolScreen.open ? symbolScreen.replaceSheetForNavigation : undefined" in shell
+    assert normalize_source('onNavigate?: (navigate: () => void) => void') in normalize_source(nav)
+    assert normalize_source('symbolScreen.open ? symbolScreen.replaceSheetForNavigation : undefined') in normalize_source(shell)
     assert "MobileWorkspaceNav" not in shell
 
 
@@ -596,12 +610,12 @@ def test_mobile_desk_shell_reuses_controller_and_does_not_reimplement_sessions()
         "DeskMobileTicketSheet.tsx",
     ):
         assert (mobile_dir / name).is_file()
-    assert "const controller = useDeskController" in page
-    assert 'keyboardShortcuts: viewportMode === "desktop"' in page
-    assert '<DeskMobileShell' in page
-    assert '<DeskLayout' in page
+    assert normalize_source('const controller = useDeskController') in normalize_source(page)
+    assert normalize_source('keyboardShortcuts: viewportMode === "desktop"') in normalize_source(page)
+    assert normalize_source('<DeskMobileShell') in normalize_source(page)
+    assert normalize_source('<DeskLayout') in normalize_source(page)
     assert page.count("<DeskSettingsModal") == 1
-    assert 'tabs={tabsFor(P.hasFlow, "mobile")}' in page
+    assert normalize_source('tabs={tabsFor(P.hasFlow, "mobile")}') in normalize_source(page)
 
     for forbidden in (
         "sessionFallbackMarkets",
@@ -637,17 +651,31 @@ def test_mobile_desk_shell_reuses_controller_and_does_not_reimplement_sessions()
     css = (frontend / "app" / "globals.css").read_text(encoding="utf-8")
     assert symbol.count("resizable={false}") == 3
     assert "disabled?: boolean" in resizable
-    assert "if (props.disabled) return <>{props.children}</>" in resizable
-    assert "disabled={!resizable}" in feature_panels
+    assert normalize_source('if (props.disabled) return <>{props.children}</>') in normalize_source(resizable)
+    assert normalize_source('disabled={!resizable}') in normalize_source(feature_panels)
     assert financials.count("disabled={!resizable}") == 2
     assert flow.count("disabled={!resizable}") == 2
-    assert ".ds-desk-mobile-info .ds-table-tall {" in css
+    assert normalize_source('.ds-desk-mobile-info .ds-table-tall {') in normalize_source(css)
     assert "overflow-x: auto" in css
-    assert ".ds-desk-mobile-info .ds-table-tall > .ds-table { min-width: 720px; }" in css
-    assert ".ds-mobile-menu-head > .ds-icon-btn { width: 44px; height: 44px; }" in css
-    assert ".ds-desk-mobile-symbol-title-row > .ds-badge { min-height: 44px;" in css
+    rule = next(body for head, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+                if normalize_source(head) == normalize_source('.ds-desk-mobile-info .ds-table-tall > .ds-table'))
+    declarations = {key: value.strip() for key, value in re.findall(r"([\w-]+)\s*:\s*([^;]+)", rule)}
+    assert {'min-width': '720px'}.items() <= declarations.items()
+    rule = next(body for head, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+                if normalize_source(head) == normalize_source('.ds-mobile-menu-head > .ds-icon-btn'))
+    declarations = {key: value.strip() for key, value in re.findall(r"([\w-]+)\s*:\s*([^;]+)", rule)}
+    assert {'width': '44px', 'height': '44px'}.items() <= declarations.items()
+    rule = next(body for head, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+                if normalize_source(head) == normalize_source('.ds-desk-mobile-symbol-title-row > .ds-badge'))
+    declarations = {key: value.strip() for key, value in re.findall(r"([\w-]+)\s*:\s*([^;]+)", rule)}
+    assert {'min-height': '44px'}.items() <= declarations.items()
     assert "D7의 유일한 32px 예외" in css
-    assert '<nav className="ds-mobile-market-switch" aria-label="시장 선택">' in home
+    assert any(
+        element["tag"] == "nav" and not element["spreads"]
+        and element["attributes"].get("className") == {"kind": "string", "text": "ds-mobile-market-switch"}
+        and element["attributes"].get("aria-label") == {"kind": "string", "text": "시장 선택"}
+        for element in extract_ts_functions(home, jsx=True)
+    )
     assert home.count("aria-current=") == 2
     assert "onSelectPrice?.(a.px)" in panels
     assert "onSelectPrice?.(b.px)" in panels
@@ -769,14 +797,14 @@ def test_order_surfaces_keep_dry_run_controls():
     ).read_text(encoding="utf-8")
     assert "useDeskController(market," in desk_page
     assert "useDeskOrderController" in desk_controller
-    assert "controller={orderController}" in desk_page
-    assert "executeOrder(request, mutationOptions)" in shared_trade_panel
+    assert normalize_source('controller={orderController}') in normalize_source(desk_page)
+    assert normalize_source('executeOrder(request, mutationOptions)') in normalize_source(shared_trade_panel)
     assert "dry-run only" in shared_trade_panel
     assert "실전 보호 헤더" in shared_trade_panel
     assert '"X-Confirm-Live": "yes"' in shared_trade_panel
     assert "postDaytimeOrder(" in shared_trade_panel
     assert "postOrderResv(" in shared_trade_panel
-    assert "currentCapability.value.reservation" in shared_trade_panel
+    assert normalize_source('currentCapability.value.reservation') in normalize_source(shared_trade_panel)
     assert 'usRoute.route === "order-resv" && provider !== "kis"' not in shared_trade_panel
     assert "modifyOrder(" in shared_trade_panel
     assert "cancelOrder(" in shared_trade_panel
@@ -842,8 +870,12 @@ def test_formal_market_routes_use_live_desk_and_legacy_desk_is_removed_after_tic
         encoding="utf-8"
     )
 
-    assert '<DeskPage market="kr"' in domestic_page
-    assert '<DeskPage market="us"' in overseas_page
+    assert any(element["tag"] == "DeskPage" and not element["spreads"]
+               and element["attributes"].get("market") == {"kind": "string", "text": "kr"}
+               for element in extract_ts_functions(domestic_page, jsx=True))
+    assert any(element["tag"] == "DeskPage" and not element["spreads"]
+               and element["attributes"].get("market") == {"kind": "string", "text": "us"}
+               for element in extract_ts_functions(overseas_page, jsx=True))
     assert "mock=" not in domestic_page
     assert "mock=" not in overseas_page
     assert not (frontend / "src" / "app" / "design-preview").exists()
@@ -864,10 +896,13 @@ def test_formal_market_routes_use_live_desk_and_legacy_desk_is_removed_after_tic
     assert not (frontend / "src" / "components" / "markets" / "domestic").exists()
     assert not (frontend / "src" / "components" / "markets" / "overseas").exists()
     assert "md:tick:${code}" in measure_script
-    assert "md:obtick:${code}" in measure_script
+    assert any(template["head"] == 'md:obtick:' and len(template["spans"]) == 1
+               and normalize_source(template["spans"][0]["expression"]) == normalize_source('code')
+               and template["spans"][0]["literal"] == ''
+               for template in extract_ts_functions(measure_script, templates=True))
     assert "currentPriceAtLeast80PctOfServerTransitions" in measure_script
     assert "bestLevelAtLeast100Changes" in measure_script
-    assert "export const viewport: Viewport" in layout
+    assert normalize_source('export const viewport: Viewport') in normalize_source(layout)
     assert 'viewportFit: "cover"' in layout
     assert "color: VIEWPORT_THEME_COLORS.light" in layout
     assert "color: VIEWPORT_THEME_COLORS.dark" in layout
@@ -875,18 +910,15 @@ def test_formal_market_routes_use_live_desk_and_legacy_desk_is_removed_after_tic
         assert "horzTouchDrag: true" in chart
         assert "vertTouchDrag: false" in chart
         assert "pinch: true" in chart
-        assert "trackingMode: { exitMode: 1" in chart
-    assert 'className="ds-data-xs ds-desk-chart-readout"' in desk_chart
+        assert normalize_source('trackingMode: { exitMode: 1') in normalize_source(chart)
+    assert normalize_source('className="ds-data-xs ds-desk-chart-readout"') in normalize_source(desk_chart)
     assert ".ds-desk-chart-readout" in globals_css
     assert "transform: translateX(-50%)" in globals_css
-    assert (
-        "useSyncExternalStore(subscribe, getViewportSnapshot, getViewportServerSnapshot)"
-        in viewport_hook
-    )
-    assert 'return "desktop"' in viewport_hook
+    assert normalize_source('useSyncExternalStore(subscribe, getViewportSnapshot, getViewportServerSnapshot)') in normalize_source(viewport_hook)
+    assert normalize_source('return "desktop"') in normalize_source(viewport_hook)
     assert 'viewportMode === "mobile"' in desk_page
-    assert '<DeskMobileShell' in desk_page
-    assert '<DeskLayout' in desk_page
+    assert normalize_source('<DeskMobileShell') in normalize_source(desk_page)
+    assert normalize_source('<DeskLayout') in normalize_source(desk_page)
     assert 'viewportMode' not in desk_layout
 
 
@@ -931,11 +963,11 @@ def test_domestic_code_normalization_stays_canonical_across_watchlist_and_orderb
         / "watchlist-preview-model.ts"
     ).read_text(encoding="utf-8")
 
-    assert "digits.length > 6" in helper
+    assert normalize_source('digits.length > 6') in normalize_source(helper)
     assert "digits.slice(-6)" not in helper
-    assert "normalizeDomesticStockCode(ctx.code)" in orderbook_adapter
-    assert "normalizeDomesticStockCodeWithPrefix(symbol.code)" in watchlist_preview_model
-    assert "normalizeDomesticStockCodeWithPrefix(candidate.symbol.code)" in watchlist_preview_model
+    assert normalize_source('normalizeDomesticStockCode(ctx.code)') in normalize_source(orderbook_adapter)
+    assert normalize_source('normalizeDomesticStockCodeWithPrefix(symbol.code)') in normalize_source(watchlist_preview_model)
+    assert normalize_source('normalizeDomesticStockCodeWithPrefix(candidate.symbol.code)') in normalize_source(watchlist_preview_model)
 
 
 def test_watchlists_and_symbol_search_stay_volume_backed_and_bootstrap_catalog():
@@ -972,17 +1004,17 @@ def test_watchlists_and_symbol_search_stay_volume_backed_and_bootstrap_catalog()
     ).read_text(encoding="utf-8")
 
     assert "getDomesticTrendWatchlist" in domestic_watchlist_hook
-    assert "syncDomesticTrendWatchlist(nextEntries)" in domestic_watchlist_hook
+    assert normalize_source('syncDomesticTrendWatchlist(nextEntries)') in normalize_source(domestic_watchlist_hook)
     assert "readCachedWatchlistEntries" in domestic_watchlist_hook
     assert "persistCachedWatchlistEntries" in domestic_watchlist_hook
-    assert "isDefaultWatchlistEntries(remoteEntries)" in domestic_watchlist_hook
+    assert normalize_source('isDefaultWatchlistEntries(remoteEntries)') in normalize_source(domestic_watchlist_hook)
     assert "getOverseasTrendWatchlist" in overseas_watchlist_hook
-    assert "syncOverseasTrendWatchlist(nextEntries)" in overseas_watchlist_hook
+    assert normalize_source('syncOverseasTrendWatchlist(nextEntries)') in normalize_source(overseas_watchlist_hook)
     assert "readCachedWatchlistEntries" in overseas_watchlist_hook
     assert "persistCachedWatchlistEntries" in overseas_watchlist_hook
     assert "ensureSymbolCatalogReady" in symbols_api
-    assert "collectMasterFiles()" in symbols_api
-    assert "return fetchSymbolSearch(query, limit, exchange);" in symbols_api
+    assert normalize_source('collectMasterFiles()') in normalize_source(symbols_api)
+    assert normalize_source('return fetchSymbolSearch(query, limit, exchange);') in normalize_source(symbols_api)
 
 
 def test_browser_only_audit_items_now_use_workspace_volume_endpoints():
@@ -1012,7 +1044,7 @@ def test_browser_only_audit_items_now_use_workspace_volume_endpoints():
         / "builder"
         / "storage.ts"
     ).read_text(encoding="utf-8")
-    assert "RegisterWorkspaceState(api.Group(\"/workspace\"), deps)" in gateway_main
+    assert normalize_source('RegisterWorkspaceState(api.Group("/workspace"), deps)') in normalize_source(gateway_main)
     assert "/strategy-builder/custom-strategies" in workspace_handler
     assert "/strategy-builder/execute-stocks" in workspace_handler
     assert "/backtester/stocks" not in workspace_handler
@@ -1092,10 +1124,10 @@ def test_indices_workbench_keeps_chart_tools_session_colors_and_batched_polling(
         "Promise.allSettled",
     ):
         assert contract in board
-    assert 'data-market={def.region === "overseas" ? "us" : "kr"}' in board
-    assert 'market={activeMarket}' in board
-    assert 'directionColors("dark", market)' in chart
-    assert 'FID_INPUT_HOUR_1: DOMESTIC_CHART_GRANULARITY' in data
+    assert normalize_source('data-market={def.region === "overseas" ? "us" : "kr"}') in normalize_source(board)
+    assert normalize_source('market={activeMarket}') in normalize_source(board)
+    assert normalize_source('directionColors("dark", market)') in normalize_source(chart)
+    assert normalize_source('FID_INPUT_HOUR_1: DOMESTIC_CHART_GRANULARITY') in normalize_source(data)
     assert 'FID_PERIOD_DIV_CODE: period' in data
 
 
@@ -1149,14 +1181,20 @@ def test_m2_mobile_builder_and_watchbot_keep_existing_domain_controllers():
     assert "handleMoveCondition" in conditions
     assert "onReorderConditions(newConditions)" in conditions
     assert conditions.count("ds-builder-mobile-order") >= 2
-    assert "조건 ${index + 1} 위로 이동" in conditions
-    assert "캔들스틱 조건 ${index + 1} 위로 이동" in conditions
+    assert any(template["head"] == '조건 ' and len(template["spans"]) == 1
+               and normalize_source(template["spans"][0]["expression"]) == normalize_source('index + 1')
+               and template["spans"][0]["literal"] == ' 위로 이동'
+               for template in extract_ts_functions(conditions, templates=True))
+    assert any(template["head"] == '캔들스틱 조건 ' and len(template["spans"]) == 1
+               and normalize_source(template["spans"][0]["expression"]) == normalize_source('index + 1')
+               and template["spans"][0]["literal"] == ' 위로 이동'
+               for template in extract_ts_functions(conditions, templates=True))
     assert "useViewportMode" in workspace
     assert "useViewportMode" in job
     assert "DsConfirmSheet" in workspace
     assert "DsConfirmSheet" in job
-    assert "window.confirm(request.description)" in workspace
-    assert "window.confirm(request.description)" in job
+    assert normalize_source('window.confirm(request.description)') in normalize_source(workspace)
+    assert normalize_source('window.confirm(request.description)') in normalize_source(job)
     assert "ds-watchbot-inline-confirm" in workspace
     assert "ds-watchbot-inline-confirm" in job
     assert "ds-watchbot-card-table" in workspace
@@ -1184,9 +1222,9 @@ def test_m3_mobile_satellites_and_indices_share_responsive_contracts():
     ).read_text(encoding="utf-8")
     assert "maxHeight?: number | string" in resizable
     assert "contentMinimum?: boolean" in resizable
-    assert "appliedResizableHeight(preferredHeight, measuredMinimum)" in resizable
-    assert "maxHeight: contentMinimum ? undefined : maxHeight" in resizable
-    assert "localStorage.setItem(STORE_PREFIX + key" in resizable
+    assert normalize_source('appliedResizableHeight(preferredHeight, measuredMinimum)') in normalize_source(resizable)
+    assert normalize_source('maxHeight: contentMinimum ? undefined : maxHeight') in normalize_source(resizable)
+    assert normalize_source('localStorage.setItem(STORE_PREFIX + key') in normalize_source(resizable)
 
     for route, marker in (
         ("investor-aggregates", "investor-0440-mobile-cards"),
@@ -1208,12 +1246,15 @@ def test_m3_mobile_satellites_and_indices_share_responsive_contracts():
         / "IndicesWorkbenchPage.tsx"
     ).read_text(encoding="utf-8")
     workspace_css = (frontend / "app" / "globals.css").read_text(encoding="utf-8")
-    assert 'classList.add("ds-indices-expanded-open")' in indices
-    assert 'aria-controls="indices-secondary-tools"' in indices
-    assert 'className="ds-row ds-indices-toolbar"' in indices
-    assert ".ds-indices-toolbar { width: 100%; min-width: 0; }" in workspace_css
+    assert normalize_source('classList.add("ds-indices-expanded-open")') in normalize_source(indices)
+    assert normalize_source('aria-controls="indices-secondary-tools"') in normalize_source(indices)
+    assert normalize_source('className="ds-row ds-indices-toolbar"') in normalize_source(indices)
+    rule = next(body for head, body in re.findall(r"([^{}]+)\{([^{}]*)\}", workspace_css)
+                if normalize_source(head) == normalize_source('.ds-indices-toolbar'))
+    declarations = {key: value.strip() for key, value in re.findall(r"([\w-]+)\s*:\s*([^;]+)", rule)}
+    assert {'width': '100%', 'min-width': '0'}.items() <= declarations.items()
     assert ".ds-indices-chart-shell.is-expanded" in workspace_css
-    assert "z-index: 140" in workspace_css
+    assert normalize_source('z-index: 140') in normalize_source(workspace_css)
 
     frontend_root = open_api / "strategy_builder" / "frontend"
     assert not (frontend_root / "eslint_output.json").exists()
@@ -1287,8 +1328,8 @@ def test_m4_workspace_pwa_candle_budget_and_measurement_contracts():
     )
     assert 'APP_FLAVOR === "workspace"' in layout
     assert "NEXT_PUBLIC_BASE_PATH" in layout
-    assert 'manifest: publicAsset("/manifest.webmanifest")' in layout
-    assert 'publicAsset("/apple-touch-icon.png")' in layout
+    assert normalize_source('manifest: publicAsset("/manifest.webmanifest")') in normalize_source(layout)
+    assert normalize_source('publicAsset("/apple-touch-icon.png")') in normalize_source(layout)
     assert '"start_url": "./markets"' in manifest
     assert '"display": "standalone"' in manifest
     for icon in ("icon-192.png", "icon-512.png", "apple-touch-icon.png"):
@@ -1332,15 +1373,15 @@ def test_m4_workspace_pwa_candle_budget_and_measurement_contracts():
     ).read_text(encoding="utf-8")
     market_api = (frontend / "lib" / "api" / "market.ts").read_text(encoding="utf-8")
     assert "viewportMode," in desk_page
-    assert "MOBILE_MINUTE_CANDLE_LIMIT = 3_000" in live_hook
+    assert normalize_source('MOBILE_MINUTE_CANDLE_LIMIT = 3_000') in normalize_source(live_hook)
     assert "MINUTE_CANDLES_DEEP_LIMIT" in live_hook
     assert "candleLimitRef" in live_hook
     assert "viewportModeRef" in live_hook
     assert "ctx.candleLimit" in kr_adapter
     assert "ctx.candleLimit" in us_adapter
-    assert 'url.includes("limit=3000")' in us_adapter_test
-    assert 'url.includes("limit=20000")' in us_adapter_test
-    assert "DAILY_CANDLES_DEEP_LIMIT = 20_000" in market_api
+    assert normalize_source('url.includes("limit=3000")') in normalize_source(us_adapter_test)
+    assert normalize_source('url.includes("limit=20000")') in normalize_source(us_adapter_test)
+    assert normalize_source('DAILY_CANDLES_DEEP_LIMIT = 20_000') in normalize_source(market_api)
     assert "limit = DAILY_CANDLES_DEEP_LIMIT" in market_api
 
     measure = (ROOT / "scripts" / "desk-realtime-measure.mjs").read_text(
@@ -1363,7 +1404,7 @@ def test_m4_workspace_pwa_candle_budget_and_measurement_contracts():
     chart_panel = (
         frontend / "components" / "markets" / "shared" / "desk" / "DeskChartPanel.tsx"
     ).read_text(encoding="utf-8")
-    assert "data-desk-chart-code={instrument.code}" in chart_panel
+    assert normalize_source('data-desk-chart-code={instrument.code}') in normalize_source(chart_panel)
 
     for retired in (
         "MobileBottomSheet.tsx",

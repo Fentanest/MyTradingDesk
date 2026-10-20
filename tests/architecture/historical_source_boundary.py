@@ -33,6 +33,8 @@ from pathlib import Path
 
 import pytest
 
+from .conftest import normalize_source
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # Documentation is an explicit non-runtime class, not a runtime allowlist. Other
@@ -482,8 +484,8 @@ def test_allowlists_are_static_exact_and_owned() -> None:
         assert directory.strip() and category in EXCLUSION_POLICIES
 
     source = Path(__file__).read_text(encoding="utf-8")
-    assert "TRANSPORT_ALLOWLIST = {" in source
-    assert "REGISTRY_ALLOWLIST = {" in source
+    assert normalize_source('TRANSPORT_ALLOWLIST = {') in normalize_source(source)
+    assert normalize_source('REGISTRY_ALLOWLIST = {') in normalize_source(source)
     assert "TRANSPORT_ALLOWLIST = " + "runtime" not in source
     assert "REGISTRY_ALLOWLIST = " + "runtime" not in source
 
@@ -628,7 +630,7 @@ def test_split_p3m1_order_account_paths_do_not_use_candle_storage() -> None:
         runtime = source.split("#[cfg(test)]", 1)[0]
         assert "crate::candle::" not in runtime
         assert "candle_store" not in runtime and "historical_reader" not in runtime
-        assert "crate::candle_time::kst_naive_to_epoch(" in source
+        assert normalize_source('crate::candle_time::kst_naive_to_epoch(') in normalize_source(source)
     utility = (engine / "src/candle_time.rs").read_text(encoding="utf-8")
     assert "pub fn kst_naive_to_epoch(" in utility
     assert "candle_store" not in utility and "historical_reader" not in utility
@@ -638,14 +640,14 @@ def test_split_p3m1_order_account_paths_do_not_use_candle_storage() -> None:
     pricing = (gateway / "pricing.go").read_text(encoding="utf-8")
     close_cache = (gateway / "projection_close_cache.go").read_text(encoding="utf-8")
     assert '"/api/history-cache"' in display
-    assert "return cachedLastKnownDailyCloseDTO(ctx," in last_known
+    assert normalize_source('return cachedLastKnownDailyCloseDTO(ctx,') in normalize_source(last_known)
     assert "cache.confirmed(ctx," in last_known
     confirmed = close_cache.split("func (cache *projectionCloseCache) confirmed(", 1)[1]
     assert "projectionConfirmedClose(ctx," in confirmed
     search = display.split("func projectionConfirmedClose(", 1)[1].split("func projectionPreviousClose(", 1)[0]
     assert "projectionDailyHistory(ctx," in search
     previous = display.split("func projectionPreviousClose(", 1)[1]
-    assert "deps.projectionCloses.previous(ctx," in previous
+    assert normalize_source('deps.projectionCloses.previous(ctx,') in normalize_source(previous)
     cached_previous = close_cache.split("func (cache *projectionCloseCache) previous(", 1)[1].split("func (cache *projectionCloseCache) confirmed(", 1)[0]
     assert "cache.confirmed(ctx," in cached_previous
     assert "cachedLastKnownDailyCloseDTO(ctx," in display

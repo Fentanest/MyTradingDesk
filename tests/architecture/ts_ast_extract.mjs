@@ -15,18 +15,69 @@ if (process.argv.length !== 3) {
   throw new Error("usage: node ts_ast_extract.mjs <source.ts>");
 }
 
-const filename = process.argv[2];
+const jsx = process.argv[2] === "--jsx";
+const templates = process.argv[2] === "--templates";
+const fromStdin = jsx || templates;
+const filename = fromStdin ? "contract.tsx" : process.argv[2];
 const source = ts.createSourceFile(
   filename,
-  readFileSync(filename, "utf8"),
+  readFileSync(fromStdin ? 0 : filename, "utf8"),
   ts.ScriptTarget.Latest,
   true,
-  ts.ScriptKind.TS,
+  fromStdin ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
 );
 if (source.parseDiagnostics.length > 0) {
   throw new Error(source.parseDiagnostics.map((diagnostic) =>
     ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")
   ).join("\n"));
+}
+
+if (templates) {
+  const values = [];
+  function visit(node) {
+    if (ts.isTemplateExpression(node)) {
+      values.push({
+        head: node.head.text,
+        spans: node.templateSpans.map(span => ({
+          expression: span.expression.getText(source),
+          literal: span.literal.text,
+        })),
+      });
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  process.stdout.write(JSON.stringify(values) + "\n");
+  process.exit(0);
+}
+
+if (jsx) {
+  const elements = [];
+  function visit(node) {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const attributes = {};
+      for (const attribute of node.attributes.properties) {
+        if (!ts.isJsxAttribute(attribute)) continue;
+        const name = attribute.name.getText(source);
+        // Duplicates and spreads can overwrite props: never silently approve
+        // an earlier value when a later attribute can replace it.
+        if (Object.hasOwn(attributes, name)) throw new Error(`duplicate JSX prop: ${name}`);
+        const value = attribute.initializer;
+        attributes[name] = !value ? { kind: "boolean", text: "true" }
+          : ts.isStringLiteral(value) ? { kind: "string", text: value.text }
+          : { kind: "expression", text: value.expression?.getText(source) ?? "" };
+      }
+      elements.push({
+        tag: node.tagName.getText(source),
+        attributes,
+        spreads: node.attributes.properties.some(ts.isJsxSpreadAttribute),
+      });
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  process.stdout.write(JSON.stringify(elements) + "\n");
+  process.exit(0);
 }
 
 const functions = {};

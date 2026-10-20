@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from .conftest import normalize_source
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -35,6 +37,6 @@ def test_mk4_reservation_is_wired_at_both_token_owners():
     assert "m.reserveTokenIssue(appKey)" in go
     assert '"shared", "kis-token-issuance"' in go_res
     assert '.join("shared/kis-token-issuance")' in rust
-    assert "Reservation::acquire(&dir, &reservation_key)" in rust
-    assert "require_kis_execution_origin(origin)?" in rust
+    assert normalize_source('Reservation::acquire(&dir, &reservation_key)') in normalize_source(rust)
+    assert normalize_source('require_kis_execution_origin(origin)?') in normalize_source(rust)
     assert "KISApp2" not in rust and "KIS_WS_APP_2" not in rust
