@@ -1,3 +1,4 @@
+import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -124,7 +125,7 @@ function orderHarness(market = "kr", preview = false) {
   };
   const forbidden = () => { throw new Error("order API must not be called"); };
   const props: Value = { market, code: market === "kr" ? "005930" : "AAPL", name: "합성 종목", session: market === "kr" ? "UN" : "regular", exchange: "NAS", lastPrice: 100, enabled: true, onRefresh() {}, account: { accountNo: "fixture-account-a", productCode: "fixture" } };
-  const module = load("DeskTradePanel.tsx", r, {
+  const loaded = load("DeskTradePanel.tsx", r, {
     "@/hooks": { useAuth: () => auth, useExecutionBroker: () => broker },
     "@/lib/api/order-resolution": { getOrderCapability: read("capability"), previewOrder: preview ? read("preview") : forbidden },
     "@/lib/api/orders": { cancelOrder: forbidden, executeOrder: forbidden, modifyOrder: forbidden, clearAccountCache: forbidden },
@@ -136,14 +137,14 @@ function orderHarness(market = "kr", preview = false) {
     },
     "@/lib/order-confirmation": { resetOrderConfirmation() {}, orderConfirmationRevision: () => 0, canSkipOrderConfirmation: () => false },
   });
-  const hook = module.useDeskOrderController;
+  const hook = loaded.useDeskOrderController;
   const capability = (call: Value, extra = {}) => ({
     broker: call.args[3].headers["X-Execution-Broker"], profile: call.args[3].headers["X-Execution-Profile"],
     stock_code: call.args[1], action: call.args[2], routing_mode: "explicit_exchange", allowed_venues: ["KRX", "NXT"], default_venue: "KRX",
     broker_capabilities: { routing_mode: "explicit_exchange", requires_account_auth: true, overseas_reference: true }, ...extra,
   });
   r.mount(() => hook(props));
-  return { r, broker, auth, calls, props, capability, Panel: module.DeskTradePanel };
+  return { r, broker, auth, calls, props, capability, Panel: loaded.DeskTradePanel };
 }
 async function readyOrder(market = "kr") {
   const h = orderHarness(market);
@@ -651,4 +652,97 @@ test("SW-P1 DESK-31/34: untouched price follows quote; edited price and safety d
   const html = () => renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
   assert.doesNotMatch(html(), /수량을 초과|dry-run|broker write|실전 보호 헤더/);
   c.setQuantity("2"); c = await h.r.settle(); assert.match(html(), /수량을 초과/);
+});
+
+test("SW-P1-F1 B1: order result and Korean actions survive; diagnostics and raw English do not", async () => {
+  const h = await readyOrder();
+  const c = h.r.render();
+  const render = (error: string | null, reason: string | null = null) => renderToStaticMarkup(createElement(h.Panel, {
+    presentation: KR_PRESENTATION, controller: { ...c, submitDisabledReason: reason, state: { ...c.state, error } },
+  }));
+  const envelope = { message: "LS 주문 전송 후 브로커 응답을 확인하지 못해 결과가 미확정입니다.", hint: "같은 주문을 다시 보내지 말고 LS 주문·체결 내역을 먼저 확인해 주세요.", retryable: false, error_code: "result_indeterminate", trace_id: "fixture-trace", upstream_status: "502" };
+  // Both domestic and overseas formatters feed this same ticket for submit/amend/cancel.
+  for (const error of [formatMutationErrorMessage(envelope, "주문 실패"), formatMutationErrorMessage(new ApiError(502, envelope.message, envelope), "주문 실패")]) {
+    const html = render(error);
+    assert.match(html, /결과가 미확정/); assert.match(html, /같은 주문을 다시 보내지 말고 LS 주문·체결 내역을 먼저 확인/);
+    assert.match(html, /재시도 가능: 아니오/);
+    assert.doesNotMatch(html, /result_indeterminate|fixture-trace|Upstream|잠시 후 다시 시도/);
+  }
+  const sor = formatMutationErrorMessage({ error_code: "investor-exchange-not-integrated" }, "주문 실패");
+  assert.match(render(sor), /토스 계좌의 투자자지시 거래소를 통합\(SOR\)으로 설정/);
+  for (const reason of ["KIS 시세 인증 후 주문할 수 있습니다", "거래일·거래소 또는 주문 정책이 변경되었습니다. 다시 확인해 주세요"]) {
+    assert.ok(render(null, reason).includes(reason));
+  }
+  for (const raw of ["Failed to fetch", "upstream rejected order"]) {
+    const html = render(formatMutationErrorMessage(new Error(raw), "주문 실패")); assert.ok(!html.includes(raw));
+    assert.match(html, /같은 주문을 다시 보내지 말고 주문·체결 내역을 먼저 확인/);
+    assert.doesNotMatch(html, /잠시 후 다시 시도/);
+  }
+  assert.match(render("주문 수량을 확인해 주세요"), /주문 수량을 확인해 주세요/);
+  assert.doesNotMatch(render(null), /결과를 확인하지 못했습니다/);
+});
+
+test("SW-P1-F1 N3: failed or unsupported calendar blocks; same-input retry recovers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-20T15:00:00Z") });
+  const h = orderHarness("us"); await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1), {
+    broker_capabilities: { overseas_reference: true, requires_account_auth: false },
+  }));
+  await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ orderableAmount: 1000, maxOrderQty: 10 });
+  h.r.render().setConfirmLive(true);
+  h.calls.reference.at(-1).resolve({ info: {} });
+  h.calls.calendar.at(-1).reject(new Error("fixture calendar failure"));
+  let c = await h.r.settle();
+  assert.equal(c.route, null); assert.equal(c.submitDisabledReason, "장 달력 확인 실패");
+  assert.match(renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c })), /장 달력 다시 조회/);
+  const previous = h.calls.calendar.at(-1).args;
+  c.retryReference(); assert.equal(h.r.render().route, null); await h.r.settle();
+  assert.deepEqual(h.calls.calendar.at(-1).args, previous);
+  h.calls.reference.at(-1).resolve({ info: {} });
+  h.calls.calendar.at(-1).resolve({ supported: false, markets: [] });
+  c = await h.r.settle(); assert.equal(c.submitDisabledReason, "장 달력 확인 실패");
+  c.retryReference(); await h.r.settle();
+  h.calls.reference.at(-1).resolve({ info: {} });
+  h.calls.calendar.at(-1).resolve({ supported: true, markets: [{ productTypeCode: "512" }] });
+  c = await h.r.settle(); assert.equal(c.route, "order"); assert.equal(c.submitDisabledReason, null);
+});
+
+test("SW-P1-F1 N4: estimated quantity warns without a cap; actual quantity still caps", async () => {
+  const h = await readyOrder();
+  h.r.render().setConfirmLive(true); h.r.render().setQuantity("5"); h.r.render().retryBuyable(); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 100, quantity: 1, quantity_state: "estimated" } });
+  let c = await h.r.settle(); assert.equal(c.submitDisabledReason, null); assert.equal(c.maxQuantity, 1);
+  let html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+  assert.match(html, /추정 1주/); assert.match(html, /최종 주문 가능 여부는 증권사에서 확인/);
+  c.retryBuyable(); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 100, quantity: 1, quantity_state: "actual" } });
+  c = await h.r.settle(); assert.equal(c.submitDisabledReason, "매수 가능 수량을 초과했습니다");
+  html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+  assert.doesNotMatch(html, /추정치|추정 1주/);
+  c.setQuantity("1"); assert.equal(h.r.render().submitDisabledReason, null);
+});
+
+test("SW-P1-F1 N8: suggested KIS switch renders its existing action only when offered", async () => {
+  const h = await readyOrder(); const c = h.r.render(); let selected = 0;
+  const props = { presentation: KR_PRESENTATION, controller: { ...c, market: "us", selectSuggestedProvider: () => { selected++; } } };
+  assert.match(renderToStaticMarkup(createElement(h.Panel, props)), /KIS로 전환/);
+  const find = (node: Value): Value => {
+    if (node?.type === "button" && node.props.children === "KIS로 전환") return node;
+    for (const child of [node?.props?.children].flat(Infinity).filter(Boolean)) { const match = find(child); if (match) return match; }
+  };
+  find(h.Panel(props)).props.onClick(); assert.equal(selected, 1);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(h.Panel, { ...props, controller: { ...props.controller, selectSuggestedProvider: null } })), /KIS로 전환/);
+});
+
+test("SW-P1-F1 N9: mock-unsupported order reads differ from delay and successful empty", () => {
+  const Panel = load("DeskFeaturePanels.tsx", runtime(), {}).DeskOrderActivityPanel;
+  const render = (phase: string, reason?: string) => renderToStaticMarkup(createElement(Panel, {
+    presentation: KR_PRESENTATION, orders: [], status: { phase: "live" },
+    meta: { pendingStatus: { phase, reason }, syncedAt: "10:00" }, historyStatus: { phase, reason },
+  }));
+  const unsupported = render("failed", "모의투자 TR 이 아닙니다");
+  assert.match(unsupported, /모의 계좌 미지원/); assert.doesNotMatch(unsupported, /지연|0건|미체결 주문이 없습니다/);
+  assert.match(render("failed", "응답 지연"), /조회 지연/);
+  assert.match(render("live"), /0건/); assert.doesNotMatch(render("live"), /모의 계좌 미지원|조회 지연/);
 });

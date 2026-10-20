@@ -814,8 +814,8 @@ def test_order_surfaces_keep_dry_run_controls():
     assert "useDeskOrderController" in desk_controller
     assert normalize_source('controller={orderController}', language="ts") in normalize_source(desk_page, language="ts")
     assert normalize_source('executeOrder(request, mutationOptions)', language="ts") in normalize_source(shared_trade_panel, language="ts")
-    assert "dry-run only" in shared_trade_panel
-    assert "실전 보호 헤더" in shared_trade_panel
+    assert "주문 점검 (전송 안 함)" in shared_trade_panel
+    assert "실전 주문 동의" in shared_trade_panel
     assert '"X-Confirm-Live": "yes"' in shared_trade_panel
     assert "postDaytimeOrder(" in shared_trade_panel
     assert "postOrderResv(" in shared_trade_panel

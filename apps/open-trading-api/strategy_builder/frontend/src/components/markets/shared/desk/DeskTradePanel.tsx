@@ -45,7 +45,6 @@ import type { GeneratedApiEnvelope } from "@/lib/api/generated/base";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import {
   describeUsOrderCapabilities,
-  normalizeOverseasOrderError,
   type OrderRoute,
 } from "@/components/markets/shared/overseas-market-utils";
 import { usSessionAt } from "@/components/markets/shared/us-session";
@@ -67,14 +66,13 @@ import type {
 import { getOrderCapability, previewOrder, type OrderCapability, type OrderResolution, type OrderResolutionRequest } from "@/lib/api/order-resolution";
 import { canSkipOrderConfirmation, rememberOrderConfirmation, resetOrderConfirmation, orderConfirmationRevision } from "@/lib/order-confirmation";
 import { DsConfirmSheet } from "@/components/ui/DsConfirmSheet";
-import { deskUserReason } from "./DeskEmptyState";
 import { DeskOrderNumberInput, normalizeOrderInput, parseOrderPrice } from "./DeskOrderNumberInput";
 
 type Side = "BUY" | "SELL";
 type PriceType = "limit" | "market";
 type LsVenue = "KRX" | "NXT" | "";
 type Confirmation = { title: string; name: string; code: string; side: Side; quantity: number; price: number; amount: number; resolution: OrderResolution; allowSkip: boolean };
-type Buyable = { amount: number | null; quantity: number | null; staleReason?: string };
+type Buyable = { amount: number | null; quantity: number | null; estimated?: boolean; staleReason?: string };
 
 type OrderState = {
   orderCapabilityKey?: string;
@@ -100,12 +98,13 @@ type OrderState = {
   buyableLoading: boolean;
   buyableError: string | null;
   buyableRetry: number;
+  referenceRetry: number;
   quantityTouched: boolean;
   clockMs: number;
   usReference: {
     key: string;
     daytimeSupported: boolean | null;
-    holiday: boolean;
+    holiday: boolean | null;
     note: string | null;
   } | null;
   usCapability: {
@@ -132,6 +131,7 @@ const INITIAL_STATE: OrderState = {
   buyableLoading: false,
   buyableError: null,
   buyableRetry: 0,
+  referenceRetry: 0,
   quantityTouched: false,
   clockMs: 0,
   usReference: null,
@@ -156,6 +156,14 @@ function reducer(state: OrderState, action: OrderAction): OrderState {
     };
   }
   return { ...state, ...action.patch };
+}
+
+// 주문 결과·조치 안내는 조회 오류 문구로 치환하지 않는다.
+function orderUserReason(reason: string): string {
+  const unknown = "주문 처리 결과를 확인하지 못했습니다. 같은 주문을 다시 보내지 말고 주문·체결 내역을 먼저 확인해 주세요.";
+  const lines = reason.split("\n").map((line) => line.trim())
+    .filter((line) => line && !/^(오류 코드|추적 ID|Upstream HTTP)\s*:/i.test(line));
+  return lines.map((line) => /[가-힣]/.test(line) ? line : unknown).join("\n") || unknown;
 }
 
 function roundKrPrice(value: number) {
@@ -200,6 +208,7 @@ function isDryRunEnvelope(value: unknown): boolean {
 function usRouteAt(
   clockMs: number,
   reference: OrderState["usReference"],
+  referenceRequired: boolean,
 ): { route: OrderRoute | null; label: string } {
   if (clockMs <= 0) return { route: null, label: "미장 주문 세션 판정 중" };
   const now = new Date(clockMs);
@@ -207,6 +216,9 @@ function usRouteAt(
   const tradingDay = new Date(`${session.tradingDate}T00:00:00Z`).getUTCDay();
   if (tradingDay === 0 || tradingDay === 6) {
     return { route: null, label: "미국 거래일 기준 주말 휴장" };
+  }
+  if (referenceRequired && (!reference || reference.holiday === null)) {
+    return { route: null, label: reference ? "장 달력 확인 실패" : "장 달력 확인 중" };
   }
   if (reference?.holiday) {
     return { route: null, label: "KIS 휴장 캘린더 기준 미국 휴장" };
@@ -252,6 +264,7 @@ export type DeskOrderController = {
   transmissionVenue: string;
   setSide: (side: Side) => void;
   retryBuyable: () => void;
+  retryReference: () => void;
   setPriceType: (priceType: PriceType) => void;
   setQuantity: (value: string) => void;
   setPrice: (value: string) => void;
@@ -392,7 +405,7 @@ export function useDeskOrderController({
   const usSession = state.clockMs > 0 ? usSessionAt(new Date(state.clockMs)) : null;
   const usReferenceKey =
     market === "us" && usSession
-      ? `${executionKey}:${code}:${normalizeOverseasExchangeCode(exchange)}:${usSession.etDate}`
+      ? `${executionKey}:${code}:${normalizeOverseasExchangeCode(exchange)}:${usSession.etDate}:${state.referenceRetry}`
       : "";
   const usEtDate = usSession?.etDate ?? "";
   const capabilitySession =
@@ -468,8 +481,9 @@ export function useDeskOrderController({
     ]).then(([info, calendar]) => {
       if (cancelled) return;
       const holiday =
-        calendar.supported &&
-        !calendar.markets.some((row) => row.productTypeCode === productType);
+        calendar.supported
+          ? !calendar.markets.some((row) => row.productTypeCode === productType)
+          : null;
       const notes = [
         info.message,
         calendar.message,
@@ -493,7 +507,7 @@ export function useDeskOrderController({
           usReference: {
             key: usReferenceKey,
             daytimeSupported: null,
-            holiday: false,
+            holiday: null,
             note: error instanceof Error ? error.message : "미장 주문 참조정보 조회 실패",
           },
         },
@@ -551,6 +565,7 @@ export function useDeskOrderController({
               }
               return {
                 amount: response.data.amount, quantity: response.data.quantity_state === "unavailable" ? null : response.data.quantity,
+                estimated: response.data.quantity_state === "estimated",
                 ...(response.stale ? { staleReason: response.stale_reason || "이전 조회 자료" } : {}),
               };
             })
@@ -571,7 +586,7 @@ export function useDeskOrderController({
             buyableError: buyable.staleReason ? "매수 가능 조회 지연" : null } });
         }
       })
-      .catch((error) => {
+      .catch(() => {
         if (!cancelled) {
           dispatch({
             type: "patch",
@@ -648,6 +663,7 @@ export function useDeskOrderController({
   const usRoute = usRouteAt(
     state.clockMs,
     currentReference,
+    !!brokerCapabilities?.overseas_reference,
   );
   const currentCapability =
     state.usCapability?.key === capabilityKey ? state.usCapability : null;
@@ -709,7 +725,7 @@ export function useDeskOrderController({
     if (quantity <= 0) return "주문 수량을 1주 이상 입력해 주세요";
     if (state.priceType === "limit" && effectivePrice <= 0) return "지정가 주문 가격을 확인해 주세요";
     if (state.side === "BUY" && !currentBuyable) return "매수 가능 수량 확인 중";
-    if (state.side === "BUY" && currentBuyable && currentBuyable.quantity !== null && quantity > currentBuyable.quantity) {
+    if (state.side === "BUY" && currentBuyable && !currentBuyable.estimated && currentBuyable.quantity !== null && quantity > currentBuyable.quantity) {
       return "매수 가능 수량을 초과했습니다";
     }
     if (state.side === "SELL" && !sellQuantityKnown) return "보유 수량 확인 중";
@@ -855,7 +871,7 @@ export function useDeskOrderController({
             mutationOptions,
           );
         }
-        if (response.status !== "success") throw new Error(normalizeOverseasOrderError(response));
+        if (response.status !== "success") throw new Error(formatMutationErrorMessage(response, "주문 요청 실행 실패"));
         dryRun = isDryRunEnvelope(response);
       }
       dispatch({
@@ -870,9 +886,7 @@ export function useDeskOrderController({
     } catch (error) {
       if (!state.dryRun) resetOrderConfirmation(market);
       setError(
-        market === "us"
-          ? normalizeOverseasOrderError(error)
-          : formatMutationErrorMessage(error, "주문 처리 중 오류가 발생했습니다"),
+        formatMutationErrorMessage(error, "주문 처리 중 오류가 발생했습니다"),
       );
     } finally {
       dispatch({ type: "patch", patch: { submitting: false } });
@@ -924,14 +938,14 @@ export function useDeskOrderController({
         const response = usRoute.route === "daytime-order"
           ? await postDaytimeOrderRvsecncl({ ...body, CTAC_TLNO: "" }, mutationOptions)
           : await postOrderRvsecncl(body, mutationOptions);
-        if (response.status !== "success") throw new Error(normalizeOverseasOrderError(response));
+        if (response.status !== "success") throw new Error(formatMutationErrorMessage(response, "주문 요청 실행 실패"));
         dryRun = isDryRunEnvelope(response);
       }
       dispatch({ type: "patch", patch: { message: dryRun ? "주문 점검 완료: 취소는 실제 전송되지 않았습니다" : "미체결 주문 취소가 접수되었습니다" } });
       if (!dryRun) await refreshAfterMutation();
     } catch (error) {
       if (!state.dryRun) resetOrderConfirmation(market);
-      setError(market === "us" ? normalizeOverseasOrderError(error) : formatMutationErrorMessage(error, "주문 취소 중 오류가 발생했습니다"));
+      setError(formatMutationErrorMessage(error, "주문 취소 중 오류가 발생했습니다"));
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
@@ -977,14 +991,14 @@ export function useDeskOrderController({
         const response = usRoute.route === "daytime-order"
           ? await postDaytimeOrderRvsecncl({ ...body, CTAC_TLNO: "" }, mutationOptions)
           : await postOrderRvsecncl(body, mutationOptions);
-        if (response.status !== "success") throw new Error(normalizeOverseasOrderError(response));
+        if (response.status !== "success") throw new Error(formatMutationErrorMessage(response, "주문 요청 실행 실패"));
         dryRun = isDryRunEnvelope(response);
       }
       dispatch({ type: "patch", patch: { message: dryRun ? "주문 점검 완료: 정정은 실제 전송되지 않았습니다" : "미체결 주문 정정이 접수되었습니다" } });
       if (!dryRun) await refreshAfterMutation();
     } catch (error) {
       if (!state.dryRun) resetOrderConfirmation(market);
-      setError(market === "us" ? normalizeOverseasOrderError(error) : formatMutationErrorMessage(error, "주문 정정 중 오류가 발생했습니다"));
+      setError(formatMutationErrorMessage(error, "주문 정정 중 오류가 발생했습니다"));
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
@@ -1018,6 +1032,7 @@ export function useDeskOrderController({
     keyboardShortcutsEnabled: keyboardShortcuts !== false,
     transmissionVenue: market === "us" ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : state.orderCapability?.routing_mode === "sor_supported" ? (state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue : "서버 확인 중") : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
     setSide: (side) => dispatch({ type: "patch", patch: { side } }),
+    retryReference: () => dispatch({ type: "patch", patch: { referenceRetry: state.referenceRetry + 1 } }),
     retryBuyable: () => dispatch({ type: "patch", patch: { buyableRetry: state.buyableRetry + 1 } }),
     setPriceType: (priceType) => dispatch({ type: "patch", patch: { priceType } }),
     setQuantity: (value) => {
@@ -1054,7 +1069,7 @@ export function DeskTradePanel({
   const { state } = controller;
   const sideTone = state.side === "BUY" ? "var(--ds-up)" : "var(--ds-down)";
   const money = (value: number) => `${presentation.price(value)}${controller.market === "us" ? " USD" : ""}`;
-  const shownReason = !state.quantityTouched && controller.submitDisabledReason?.includes("수량을 초과") ? null : deskUserReason(controller.submitDisabledReason ?? undefined);
+  const shownReason = !state.quantityTouched && controller.submitDisabledReason?.includes("수량을 초과") ? null : (controller.submitDisabledReason ? orderUserReason(controller.submitDisabledReason) : null);
   return (
     <div className="ds-card ds-card--flush" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
@@ -1108,7 +1123,7 @@ export function DeskTradePanel({
             </button>
           ))}
         </div>
-        <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">주문 가능</span><span className="ds-data-sm">{state.buyableLoading ? "계산 중" : state.buyable?.quantity === null ? "계산 불가" : controller.quantityPending ? `확인 중${controller.maxQuantity > 0 ? ` · 마지막 확인 ${presentation.qty(controller.maxQuantity)}주` : ""}` : `${presentation.qty(controller.maxQuantity)}주`}</span></div>
+        <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">주문 가능</span><span className="ds-data-sm">{state.buyableLoading ? "계산 중" : state.buyable?.quantity === null ? "계산 불가" : controller.quantityPending ? `확인 중${controller.maxQuantity > 0 ? ` · 마지막 확인 ${presentation.qty(controller.maxQuantity)}주` : ""}` : `${state.buyable?.estimated ? "추정 " : ""}${presentation.qty(controller.maxQuantity)}주`}</span></div>
         <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">예상 주문금액</span><span className="ds-data-lg" style={{ fontWeight: 700, color: controller.estimatedAmount > 0 ? sideTone : "var(--ds-ink-muted)" }}>{controller.estimatedAmount > 0 ? money(Math.round(controller.estimatedAmount * 100) / 100) : "—"}</span></div>
         {availableCash != null ? <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">계좌 현금</span><span className="ds-data-sm">{controller.accountPending ? "확인 중" : money(availableCash)}</span></div> : null}
         <div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -1116,10 +1131,13 @@ export function DeskTradePanel({
           <label className="ds-row ds-data-sm"><input type="checkbox" checked={state.confirmLive} onChange={(event) => controller.setConfirmLive(event.target.checked)} /> 실전 주문 동의</label>
         </div>
         {controller.market === "us" && controller.sessionPolicy && !controller.sessionPolicy.enabled ? <div className="ds-ob-note">현재 세션 주문 불가</div> : null}
+        {controller.selectSuggestedProvider ? <button className="ds-btn ds-btn--sm ds-btn--utility" type="button" onClick={controller.selectSuggestedProvider}>KIS로 전환</button> : null}
+        {controller.market === "us" && state.usReference?.holiday === null ? <div className="ds-row"><span className="ds-ob-note">장 달력 확인 실패</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={controller.retryReference}>장 달력 다시 조회</button></div> : null}
+        {state.side === "BUY" && state.buyable?.estimated ? <div className="ds-ob-note">매수 가능 수량은 추정치입니다. 최종 주문 가능 여부는 증권사에서 확인합니다.</div> : null}
         {shownReason ? <div className="ds-ob-note" data-testid="desk-submit-reason">{shownReason}</div> : null}
         {state.buyableError ? <div className="ds-row"><span className="ds-ob-note">{state.buyableError}</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={state.buyableLoading} onClick={controller.retryBuyable}>다시 조회</button></div> : null}
         {state.side === "SELL" && controller.quantityPending ? <div className="ds-ob-note">보유 수량 확인 중 — 마지막 확인 수량까지만 매도할 수 있습니다.</div> : null}
-        {state.error ? <div className="ds-ob-note" style={{ color: "var(--ds-danger)" }}>{deskUserReason(state.error)}</div> : null}
+        {state.error ? <div className="ds-ob-note" style={{ color: "var(--ds-danger)", whiteSpace: "pre-line" }}>{orderUserReason(state.error)}</div> : null}
         {state.message ? <div className="ds-ob-note" style={{ color: "var(--ds-success)" }}>{state.message}</div> : null}
       </div>
       <div style={{ padding: "6px var(--ds-space-md)", flexShrink: 0 }}>
