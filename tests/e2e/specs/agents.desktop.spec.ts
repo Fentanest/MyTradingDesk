@@ -128,13 +128,13 @@ test.describe("정식 TradingAgents 실행 보드", () => {
     await mockAgentsApi(page, undefined, reads);
     await page.goto(agentsUrl, { waitUntil: "networkidle" });
 
-    await expect(page.locator(".ds-topbar-title")).toHaveText("TradingAgents");
+    await expect(page.locator(".ds-topbar-title")).toHaveText("AI 분석");
     await expect(page.getByTestId("tradingagents-run-form")).toContainText("Codex Test Provider");
     await expect(page.getByTestId("tradingagents-run-form")).toContainText("Quick Dynamic");
-    await page.getByText("005930.KS", { exact: true }).first().click();
+    await page.getByRole("row", { name: /005930/ }).first().click();
     await expect(page.getByText("최종 매매 결정", { exact: true })).toBeVisible();
     await expect(page.getByText("포트폴리오 매니저", { exact: true })).toBeVisible();
-    await expect(page.getByTestId("tradingagents-watch-job-panel")).toContainText("모의(dry)");
+    await expect(page.getByTestId("tradingagents-watch-job-panel")).toContainText("워치봇 모의");
     expect(reads.list).toBe(1);
     expect(reads.detail).toBe(1);
   });
@@ -144,7 +144,11 @@ test.describe("정식 TradingAgents 실행 보드", () => {
     const bodies: Record<string, unknown> = {};
     await mockAgentsApi(page, bodies);
     await page.goto(agentsUrl, { waitUntil: "networkidle" });
-    await page.getByText("005930.KS", { exact: true }).first().click();
+    await page.getByRole("row", { name: /005930/ }).first().click();
+    await page.getByRole("button", { name: "관리자 인증" }).click();
+    await page.getByLabel("인증 키").fill("codex-test-token");
+    await page.getByRole("button", { name: "인증", exact: true }).click();
+    await page.getByPlaceholder(/종목코드 또는 미국 종목 기호/).first().fill("005930");
 
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "분석 시작" }).click();
@@ -158,7 +162,7 @@ test.describe("정식 TradingAgents 실행 보드", () => {
     });
 
     page.once("dialog", (dialog) => dialog.accept());
-    await page.getByRole("button", { name: "감시봇 잡 생성" }).click();
+    await page.getByRole("button", { name: "워치봇 작업 만들기" }).click();
     await expect.poll(() => bodies.watch).toBeTruthy();
     expect(bodies.watch).toEqual({
       targets: ["dry"],

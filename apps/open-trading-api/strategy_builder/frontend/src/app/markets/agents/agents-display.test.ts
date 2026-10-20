@@ -2,7 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { alphaQuotaNotice } from "./agents-display";
+import {
+  RUN_STATUS_META,
+  alphaQuotaNotice,
+  defaultProvider,
+  formatAgentTicker,
+  formatRunTime,
+  messageContentText,
+  modelOptionLabel,
+  outputLanguageLabel,
+  parseAgentTicker,
+  providerUsable,
+  requestErrorText,
+  toneBadge,
+} from "./agents-display";
+import { lookupAgentTicker } from "./ticker-names";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
 
 test("UI-069 잔여 배지는 데이터 조회 추정 횟수와 한도 감지를 구분한다", () => {
@@ -19,4 +33,76 @@ test("UI-067 인증 입력은 관리자 모달을 열 때만 렌더링한다", (
   assert.match(open, /<dialog[^>]*aria-labelledby="agents-auth-title"/);
   assert.match(open, /type="password"/);
   assert.match(open, /인증 해제/);
+});
+
+test("AG-07 인증 창은 확인 버튼이 있고 인증 전에는 인증 해제·인증이 잠긴다", () => {
+  const props = { onTokenChange: () => {}, onClose: () => {}, open: true };
+  const empty = renderToStaticMarkup(createElement(OperatorAuthDialog, { ...props, token: "" }));
+  assert.match(empty, /<button[^>]*type="button"[^>]*disabled=""[^>]*>인증 해제<\/button>/);
+  assert.match(empty, /<button class="ds-btn ds-btn--primary" type="submit" disabled="">인증<\/button>/);
+  const filled = renderToStaticMarkup(createElement(OperatorAuthDialog, { ...props, token: "abc" }));
+  assert.match(filled, /<button class="ds-btn ds-btn--primary" type="submit">인증<\/button>/);
+  assert.match(filled, /<button class="ds-btn ds-btn--utility" type="button">인증 해제<\/button>/);
+});
+
+test("AG-03 완료는 성공 색, 실패는 위험 색 — 가격 상승·하락 색을 쓰지 않는다", () => {
+  const completed = toneBadge(RUN_STATUS_META.completed.tone);
+  const failed = toneBadge(RUN_STATUS_META.failed.tone);
+  assert.equal(completed.dot, "ds-dot ds-dot--live");
+  assert.equal(completed.color, "var(--ds-success)");
+  assert.equal(failed.dot, "ds-dot ds-dot--danger");
+  assert.equal(failed.color, "var(--ds-danger)");
+  for (const badge of [completed, failed]) assert.doesNotMatch(badge.className, /ds-badge--(up|down)/);
+});
+
+test("AG-04 실행 시각은 존이 있으면 KST 로 채우고, 존 없는 값은 추정하지 않는다", () => {
+  assert.equal(formatRunTime("2026-08-29T09:28:37+09:00"), "2026-08-29 09:28 KST");
+  assert.equal(formatRunTime("2026-08-29T00:28:37Z"), "2026-08-29 09:28 KST");
+  assert.equal(formatRunTime("2026-08-29T09:28:37"), "—");
+  assert.equal(formatRunTime(null), "—");
+});
+
+test("AG-05 종목은 이름+코드, 이름이 없으면 코드만 — .KS 접미사는 보이지 않는다", () => {
+  assert.deepEqual(parseAgentTicker("005930"), { kind: "kr", code: "005930", suffix: null });
+  assert.deepEqual(parseAgentTicker(" 000660.ks "), { kind: "kr", code: "000660", suffix: "KS" });
+  assert.deepEqual(parseAgentTicker("spcx"), { kind: "other", symbol: "SPCX" });
+  assert.equal(parseAgentTicker("  "), null);
+  assert.equal(formatAgentTicker("000660.KS", "SK하이닉스"), "SK하이닉스 (000660)");
+  assert.equal(formatAgentTicker("000660.KS", null), "000660");
+  assert.equal(formatAgentTicker("SPCX", "스페이스X"), "스페이스X (SPCX)");
+});
+
+test("AG-05 종목 확인은 시장으로 접미사를 고르고, 없음과 조회 실패를 구분한다", async () => {
+  const kosdaq = await lookupAgentTicker("247540", async <T>() => ({ data: { code: "247540", name: "에코프로비엠", exchange: "kosdaq" } }) as T);
+  assert.deepEqual(kosdaq, { status: "found", ticker: "247540.KQ", name: "에코프로비엠", market: "코스닥" });
+  const missing = await lookupAgentTicker("999999", async () => { throw Object.assign(new Error("not found"), { statusCode: 404 }); });
+  assert.deepEqual(missing, { status: "not_found" });
+  const offline = await lookupAgentTicker("005930", async () => { throw new TypeError("Failed to fetch"); });
+  assert.deepEqual(offline, { status: "failed" });
+  const us = await lookupAgentTicker("SPCX", async <T>() => ({ items: [{ symbol: "ELOL", name: "다른 종목" }, { symbol: "SPCX", korean_name: "스페이스X" }] }) as T);
+  assert.deepEqual(us, { status: "found", ticker: "SPCX", name: "스페이스X", market: null });
+});
+
+test("AG-06 기본 공급자는 키가 설정된 첫 공급자이고, 없으면 기본값을 두지 않는다", () => {
+  const providers = [
+    { provider: "openai", env_var: "OPENAI_API_KEY" },
+    { provider: "ollama", env_var: null },
+    { provider: "deepseek", env_var: "DEEPSEEK_API_KEY" },
+  ];
+  assert.equal(defaultProvider(providers, { OPENAI_API_KEY: false, DEEPSEEK_API_KEY: true })?.provider, "deepseek");
+  assert.equal(defaultProvider(providers, { OPENAI_API_KEY: true, DEEPSEEK_API_KEY: true })?.provider, "openai");
+  assert.equal(defaultProvider(providers, { OPENAI_API_KEY: false, DEEPSEEK_API_KEY: false }), null);
+  assert.equal(providerUsable(providers[0], { OPENAI_API_KEY: false }), false);
+  assert.equal(providerUsable(providers[1], {}), true);
+  assert.equal(modelOptionLabel({ value: "gpt-5.6-luna", label: "GPT-5.6 Luna - Fast, cost-efficient frontier" }), "GPT-5.6 Luna");
+  assert.equal(modelOptionLabel({ value: "custom", label: "Custom model ID" }), "직접 입력");
+  assert.equal(outputLanguageLabel("Korean"), "한국어");
+});
+
+test("화면 오류는 영문 원문·내부 주소 대신 상태별 문구", () => {
+  assert.equal(requestErrorText(Object.assign(new Error("Unauthorized"), { statusCode: 401 })), "관리자 인증이 맞지 않습니다. 관리자 인증을 다시 입력하세요.");
+  assert.equal(requestErrorText(new TypeError("Failed to fetch")), "분석 서버에 요청하지 못했습니다. 잠시 후 다시 시도하세요.");
+  const failed = messageContentText({ type: "오류", content: "context-service 번들 요청 실패 (http://context-service:8003/api/context/kr/000660.KS/bundle): HTTPError: 502" });
+  assert.equal(failed, "분석 자료를 받지 못해 분석을 중단했습니다.");
+  assert.equal(messageContentText({ type: "시스템", content: "분석 날짜: 2026-08-29" }), "분석 날짜: 2026-08-29");
 });

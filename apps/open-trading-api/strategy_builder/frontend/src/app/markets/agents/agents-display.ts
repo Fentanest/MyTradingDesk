@@ -1,9 +1,224 @@
-import type { TradingAgentsAlphaQuotaResponse } from "@/lib/api/trading-agents";
-import { formatNumber } from "@/generated/frontend-shared/utils/desk-format";
+import type {
+  TradingAgentsAlphaQuotaResponse,
+  TradingAgentsModelOption,
+  TradingAgentsProviderMeta,
+  TradingAgentsRunMessage,
+} from "@/lib/api/trading-agents";
+import { formatKstTimestamp, formatNumber } from "@/generated/frontend-shared/utils/desk-format";
 
 /** Alpha Vantage 데이터 조회 횟수이며 분석 실행 횟수와 같지 않다. */
 export function alphaQuotaNotice(quota: TradingAgentsAlphaQuotaResponse | null): string {
   if (!quota) return "분석 데이터 조회 잔여 확인 중";
   if (quota.rate_limit_detected_at) return "분석 데이터 조회 한도 도달";
   return `분석 데이터 조회 잔여 약 ${formatNumber(quota.estimated_remaining)}/25회`;
+}
+
+/*
+ * 상태 색 — 완료·정상은 성공 색(초록 점), 실패는 위험 색(빨강 점), 진행 중은 강조,
+ * 나머지는 중립이다. 상승·하락 색(국장 빨강·파랑)은 가격 방향 전용이라 상태에 쓰지 않는다.
+ */
+export type StatusTone = "ok" | "fail" | "warn" | "active" | "idle";
+
+export function toneBadge(tone: StatusTone): { className: string; dot: string | null; color?: string } {
+  switch (tone) {
+    case "ok":
+      return { className: "ds-badge ds-badge--muted", dot: "ds-dot ds-dot--live", color: "var(--ds-success)" };
+    case "fail":
+      return { className: "ds-badge ds-badge--muted", dot: "ds-dot ds-dot--danger", color: "var(--ds-danger)" };
+    case "warn":
+      return { className: "ds-badge ds-badge--muted", dot: "ds-dot ds-dot--warn", color: "var(--ds-warning)" };
+    case "active":
+      return { className: "ds-badge ds-badge--solid", dot: null };
+    default:
+      return { className: "ds-badge ds-badge--muted", dot: null };
+  }
+}
+
+export const RUN_STATUS_META: Record<string, { label: string; tone: StatusTone }> = {
+  queued: { label: "대기", tone: "idle" },
+  running: { label: "실행 중", tone: "active" },
+  completed: { label: "완료", tone: "ok" },
+  failed: { label: "실패", tone: "fail" },
+  cancelled: { label: "취소", tone: "idle" },
+};
+
+export const AGENT_STATUS_META: Record<string, { label: string; tone: StatusTone }> = {
+  pending: { label: "대기", tone: "idle" },
+  in_progress: { label: "진행 중", tone: "active" },
+  completed: { label: "완료", tone: "ok" },
+};
+
+/** 자료 수집 원천별 상태. 알 수 없는 값은 실패로 숨기지 않고 「확인 필요」로 둔다. */
+export function sourceStatusMeta(status: string): { label: string; tone: StatusTone } {
+  if (["ok", "fresh", "complete", "completed"].includes(status)) return { label: "수집됨", tone: "ok" };
+  if (status === "partial") return { label: "일부 수집", tone: "warn" };
+  if (status === "empty") return { label: "자료 없음", tone: "idle" };
+  if (["missing", "failed", "error", "unavailable"].includes(status)) return { label: "수집 실패", tone: "fail" };
+  return { label: "확인 필요", tone: "warn" };
+}
+
+export function contextBundleText(status: string | null | undefined, sources: Record<string, string> | null | undefined): string {
+  const entries = Object.values(sources ?? {});
+  const collected = entries.filter((value) => sourceStatusMeta(value).tone === "ok").length;
+  const counts = entries.length ? ` (${entries.length}곳 중 ${collected}곳)` : "";
+  if (!status) return "—";
+  if (status === "ok") return `정상 수집${counts}`;
+  if (status === "partial") return `일부 수집${counts}`;
+  if (status === "missing") return "수집 실패";
+  return `확인 필요${counts}`;
+}
+
+/*
+ * 종목 표기. TradingAgents 는 국장 종목을 `000660.KS`/`.KQ` 로 받는다(서버
+ * trading_graph.py 가 접미사로 국장 경로를 고른다). 사용자는 코드만 입력하고,
+ * 접미사는 종목 마스터의 시장(코스피/코스닥)으로 붙인다.
+ */
+const KR_TICKER_RE = /^A?(\d[0-9A-Z]{5})(?:\.(KS|KQ))?$/;
+
+export type ParsedAgentTicker =
+  | { kind: "kr"; code: string; suffix: "KS" | "KQ" | null }
+  | { kind: "other"; symbol: string };
+
+export function parseAgentTicker(input: string): ParsedAgentTicker | null {
+  const value = input.trim().toUpperCase();
+  if (!value) return null;
+  const kr = KR_TICKER_RE.exec(value);
+  if (kr) return { kind: "kr", code: kr[1], suffix: (kr[2] as "KS" | "KQ" | undefined) ?? null };
+  return { kind: "other", symbol: value };
+}
+
+export function krAgentTicker(code: string, exchange: "kospi" | "kosdaq"): string {
+  return `${code}.${exchange === "kosdaq" ? "KQ" : "KS"}`;
+}
+
+/** 화면용 코드 — 국장은 접미사 없는 6자리, 그 밖은 기호 그대로. */
+export function agentTickerCode(ticker: string): string {
+  const parsed = parseAgentTicker(ticker);
+  return parsed ? (parsed.kind === "kr" ? parsed.code : parsed.symbol) : ticker;
+}
+
+/** 이름이 있으면 「이름 (코드)」, 없으면 코드만 — 다른 종목 이름으로 채우지 않는다. */
+export function formatAgentTicker(ticker: string, name: string | null | undefined): string {
+  const code = agentTickerCode(ticker);
+  return name ? `${name} (${code})` : code;
+}
+
+/* ── 실행 옵션 표기 ─────────────────────────────────────────────────── */
+
+const PROVIDER_LABELS: Record<string, string> = {
+  qwen: "Qwen (해외)",
+  "qwen-cn": "Qwen (중국)",
+  glm: "GLM / Z.AI (해외)",
+  "glm-cn": "GLM / BigModel (중국)",
+  minimax: "MiniMax (해외)",
+  "minimax-cn": "MiniMax (중국)",
+  openai_compatible: "OpenAI 호환 (주소 직접 지정)",
+};
+
+export function providerLabel(provider: Pick<TradingAgentsProviderMeta, "provider" | "label">): string {
+  return PROVIDER_LABELS[provider.provider] ?? provider.label;
+}
+
+/**
+ * 키가 필요한 공급자는 서버 meta 의 키 설정 여부(env_status, 참·거짓만)로 판단한다.
+ * 키가 필요 없는 공급자(env_var 없음)는 막지 않는다.
+ */
+export function providerUsable(
+  provider: Pick<TradingAgentsProviderMeta, "env_var">,
+  envStatus: Record<string, boolean> | null | undefined,
+): boolean {
+  if (!provider.env_var) return true;
+  return envStatus?.[provider.env_var] === true;
+}
+
+/** 기본 공급자는 키가 설정된 첫 공급자. 하나도 없으면 null(실행 잠금 + 안내). */
+export function defaultProvider<T extends Pick<TradingAgentsProviderMeta, "env_var">>(
+  providers: T[],
+  envStatus: Record<string, boolean> | null | undefined,
+): T | null {
+  return providers.find((provider) => provider.env_var && envStatus?.[provider.env_var] === true) ?? null;
+}
+
+/** 모델 이름만 보인다(서버 설명 문구는 영문이라 뺀다). */
+export function modelOptionLabel(option: TradingAgentsModelOption): string {
+  if (option.value === "custom") return "직접 입력";
+  const [name] = option.label.split(" - ");
+  return name.trim() || option.value;
+}
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  Korean: "한국어",
+  English: "영어",
+  Chinese: "중국어",
+  Japanese: "일본어",
+  Hindi: "힌디어",
+  Spanish: "스페인어",
+  Portuguese: "포르투갈어",
+  French: "프랑스어",
+  German: "독일어",
+  Arabic: "아랍어",
+  Russian: "러시아어",
+  __custom__: "직접 입력",
+};
+
+export function outputLanguageLabel(value: string): string {
+  return LANGUAGE_LABELS[value] ?? value;
+}
+
+const SIGNAL_LABELS: Record<string, string> = {
+  buy: "매수",
+  overweight: "비중 확대",
+  hold: "보유",
+  underweight: "비중 축소",
+  sell: "매도",
+};
+
+export function signalLabel(signal: string): string {
+  return SIGNAL_LABELS[signal.trim().toLowerCase()] ?? signal;
+}
+
+/* ── 시각 ───────────────────────────────────────────────────────────── */
+
+/** 존이 있는 시각만 KST 로 보인다. 존 없는 값·빈 값은 추정하지 않고 「—」. */
+export function formatRunTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const text = formatKstTimestamp(iso, { date: true });
+  return text === "―" ? "—" : text;
+}
+
+/* ── 오류·실행 기록 ─────────────────────────────────────────────────── */
+
+/** 서버 실패 원문(영문 예외·내부 주소)은 화면에 옮기지 않는다. 원문은 서버 실행 기록에 남는다. */
+export function runErrorText(error: string): string {
+  if (/ContextBundle|context-service|번들/i.test(error)) return "분석 자료를 받지 못해 분석을 중단했습니다.";
+  if (/cancel/i.test(error)) return "분석이 중지되었습니다.";
+  return "분석 중 오류로 중단되었습니다.";
+}
+
+const MESSAGE_TYPE_LABELS: Record<string, string> = {
+  Agent: "분석가",
+  User: "요청",
+  Control: "진행",
+  System: "시스템",
+};
+
+export function messageTypeLabel(type: string | undefined): string {
+  if (!type) return "기록";
+  return MESSAGE_TYPE_LABELS[type] ?? type;
+}
+
+export function messageContentText(message: TradingAgentsRunMessage): string {
+  const content = String(message.content ?? "");
+  if (message.type === "오류" || /^실행 실패:/.test(content)) return runErrorText(content);
+  return content;
+}
+
+/** 쓰기 요청 실패. 서버 원문(영문) 대신 상태별 사용자 문구. */
+export function requestErrorText(error: unknown): string {
+  const status = typeof error === "object" && error !== null ? (error as { statusCode?: unknown }).statusCode : undefined;
+  if (status === 401 || status === 403) return "관리자 인증이 맞지 않습니다. 관리자 인증을 다시 입력하세요.";
+  if (status === 404) return "해당 분석을 찾지 못했습니다. 목록을 새로 고친 뒤 다시 시도하세요.";
+  if (status === 409) return "현재 상태에서는 처리할 수 없습니다. 목록을 새로 고친 뒤 다시 확인하세요.";
+  if (status === 400 || status === 422) return "입력값을 처리하지 못했습니다. 종목·분석일·모델을 확인하세요.";
+  return "분석 서버에 요청하지 못했습니다. 잠시 후 다시 시도하세요.";
 }
