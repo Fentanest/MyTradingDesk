@@ -170,6 +170,8 @@ export function PortfolioPanel() {
   }, []);
 
   useEffect(() => subscribePricingRevision(() => {
+    // Costs and returns of the previous pricing revision are no longer valid.
+    setProjectionBatch(null);
     setPricingChangeSequence((current) => current + 1);
   }), []);
 
@@ -300,10 +302,13 @@ export function PortfolioPanel() {
         } catch (cause) {
           if (!signal.aborted && cause instanceof PortfolioProjectionStale) {
             // Expected race: another page, tab or automation published a newer
-            // overview or pricing revision. /overview joins an in-flight refresh
-            // and returns the latest generation (/snapshots would return first
-            // and start another refresh); the new identity reruns and the
-            // scheduler drops this superseded error.
+            // overview or pricing revision. The displayed batch is now known to
+            // be invalid: drop it even if reloading or recalculating fails.
+            // /overview joins an in-flight refresh and returns the latest
+            // generation (/snapshots would return first and start another
+            // refresh); the new identity reruns and the scheduler drops this
+            // superseded error.
+            setProjectionBatch(null);
             if (cause.stale === "pricing_revision") setPricingChangeSequence((current) => current + 1);
             else {
               const fresh = await getPortfolioOverview(signal);
@@ -325,6 +330,12 @@ export function PortfolioPanel() {
       setProjectionBusy,
       (cause) => {
         setProjectionError(portfolioErrorMessage(cause));
+        // Past its server-issued revaluation deadline the batch is expired; a
+        // failed refresh must not leave it on screen. A still-valid batch stays.
+        setProjectionBatch((current) => {
+          const deadline = current?.response.next_revaluation_at;
+          return deadline != null && Date.parse(deadline) <= Date.now() ? null : current;
+        });
       },
       afterCostEnabled ? 30_000 : 120_000,
     );

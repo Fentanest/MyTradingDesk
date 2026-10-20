@@ -69,19 +69,26 @@ test("FIRST-LOAD-PF-F1 stale projection signal is decoded and malformed signals 
 });
 
 const executeProjection = find(node => ts.isArrowFunction(node) && node.parameters[0]?.name.getText(source) === "signal" && node.getText(source).includes("response = await getPortfolioProjection(projectionInput.request, signal)")).getText(source);
-function runStale(kind: "holding_generation" | "pricing_revision") {
+// A previously accepted R0 batch (12.34%) is on screen when the stale signal arrives.
+const acceptedBatchDeclaration = find(node => ts.isVariableDeclaration(node) && node.name.getText(source) === "acceptedBatch").getText(source);
+const scope = "scope-G0";
+const shownBatch = (batch: unknown) => execute<unknown>(`const ${acceptedBatchDeclaration}; return acceptedBatch;`, { projectionBatch: batch, projectionInput: { scope } });
+const r0 = { response: { pricing_revision: "R0", projections: [{ projected_after_cost_return_pct: "12.34" }] }, scope };
+function runStale(kind: "holding_generation" | "pricing_revision", overviewFails = false) {
   const calls: string[] = [];
   let data: PortfolioPageData | null = page("G0");
   let sequence = 0;
+  let batch: unknown = r0;
   const run = execute<(signal: AbortSignal) => Promise<unknown>>(`return (${executeProjection});`, {
     projectionInput: { request: {} }, data, PortfolioProjectionStale,
     getPortfolioProjection: async () => { throw new PortfolioProjectionStale(kind, "G1"); },
-    getPortfolioOverview: async () => { calls.push("overview"); return page("G1"); },
+    getPortfolioOverview: async () => { calls.push("overview"); if (overviewFails) throw new Error("overview failed"); return page("G1"); },
     getPortfolioSnapshots: async () => { calls.push("snapshots"); return page("G1"); },
     setData: (value: PortfolioPageData) => { data = value; },
     setPricingChangeSequence: (update: (current: number) => number) => { sequence = update(sequence); },
+    setProjectionBatch: (value: unknown) => { batch = value; },
   });
-  return { run, calls, data: () => data, sequence: () => sequence };
+  return { run, calls, data: () => data, sequence: () => sequence, shown: () => shownBatch(batch) };
 }
 
 test("FIRST-LOAD-PF-F1 stale holding generation reloads through overview, never snapshots", async () => {
@@ -96,4 +103,73 @@ test("FIRST-LOAD-PF-F1 stale pricing revision reruns without a page reload", asy
   await assert.rejects(state.run(new AbortController().signal), PortfolioProjectionStale);
   assert.deepEqual(state.calls, []);
   assert.equal(state.sequence(), 1);
+});
+
+// FIRST-LOAD-PF-F2: a batch the server declared stale must leave the screen at
+// once — before, and regardless of, the recalculation (delayed or failing).
+test("FIRST-LOAD-PF-F2 stale pricing revision removes the shown R0 costs while recalculation is pending", async () => {
+  const state = runStale("pricing_revision");
+  assert.equal(state.shown(), r0.response);
+  await assert.rejects(state.run(new AbortController().signal), PortfolioProjectionStale);
+  assert.equal(state.shown(), null); // no recalculation has completed
+});
+
+test("FIRST-LOAD-PF-F2 stale holding generation removes the shown costs even when reloading fails", async () => {
+  const state = runStale("holding_generation", true);
+  await assert.rejects(state.run(new AbortController().signal), /overview failed/);
+  assert.equal(state.data()?.holding_generation, "G0");
+  assert.equal(state.shown(), null);
+});
+
+test("FIRST-LOAD-PF-F2 a pricing revision saved on any page removes the shown costs before recalculating", () => {
+  let batch: unknown = r0;
+  let sequence = 0;
+  let notify!: () => void;
+  execute(call("subscribePricingRevision("), {
+    useEffect: (callback: () => unknown) => callback(),
+    subscribePricingRevision: (callback: () => void) => { notify = callback; return () => {}; },
+    setProjectionBatch: (value: unknown) => { batch = value; },
+    setPricingChangeSequence: (update: (current: number) => number) => { sequence = update(sequence); },
+  });
+  notify();
+  assert.equal(sequence, 1);
+  assert.equal(shownBatch(batch), null);
+});
+
+// FIRST-LOAD-PF-F2 sweep: a batch past its server revaluation deadline is expired.
+const failedCallback = find(node => ts.isArrowFunction(node) && node.parameters[0]?.name.getText(source) === "cause" && node.getText(source).includes("setProjectionError(portfolioErrorMessage(cause))")).getText(source);
+function failWith(batch: { response: { next_revaluation_at: string | null } }) {
+  let current: unknown = batch;
+  execute<(cause: unknown) => void>(`return (${failedCallback});`, {
+    setProjectionError() {}, portfolioErrorMessage: String,
+    setProjectionBatch: (update: (value: unknown) => unknown) => { current = update(current); },
+  })(new Error("refresh failed"));
+  return current;
+}
+
+test("FIRST-LOAD-PF-F2 a failed refresh drops an expired batch but keeps a still-valid one", () => {
+  assert.equal(failWith({ response: { next_revaluation_at: new Date(Date.now() - 1000).toISOString() } }), null);
+  const valid = { response: { next_revaluation_at: new Date(Date.now() + 60_000).toISOString() } };
+  assert.equal(failWith(valid), valid);
+});
+
+// FIRST-LOAD-PF-F2 sweep: pricing settings rows belong to the account the server answered for.
+const settingsSource = ts.createSourceFile("PricingSettingsPanel.tsx", readFileSync(new URL("../settings/PricingSettingsPanel.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function settingsDeclaration(name: string): string {
+  let found = "";
+  const visit = (node: ts.Node) => {
+    if (!found && ts.isVariableDeclaration(node) && node.name.getText(settingsSource) === name) found = node.getText(settingsSource);
+    else ts.forEachChild(node, visit);
+  };
+  visit(settingsSource);
+  assert.ok(found, name);
+  return found;
+}
+test("FIRST-LOAD-PF-F2 pricing settings never show account A rows under a newly selected account B", () => {
+  const shownRows = (selectedAccount: string) => execute<unknown[]>(`const ${settingsDeclaration("selectedSettings")}; const ${settingsDeclaration("rows")}; return rows;`, {
+    useMemo: (factory: () => unknown) => factory(), selectedAccount,
+    settings: { selected_account_ref: "acct_A", rows: [{ row_id: "kiwoom.kr.stock.krx" }], warnings: [] },
+  });
+  assert.equal(shownRows("acct_A").length, 1);
+  assert.deepEqual(shownRows("acct_B"), []); // B is loading or its load failed
 });
