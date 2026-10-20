@@ -38,7 +38,9 @@ func g3190FixtureStore(t *testing.T, failureCode string) (*lsOverseasSymbolStore
 			w.WriteHeader(400)
 			return
 		}
-		payload := map[string]any{"rsp_cd": "IGW99999", "rsp_msg": "fixture ticker unavailable"}
+		// g3104 for these names (not tickers LS knows): the no-data shape LS
+		// gave for g3101 ZZZQX on 2026-10-21 — success code, no OutBlock.
+		payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료"}
 		if req.TR == "g3190" {
 			group, _ := req.Body["g3190InBlock"]["exgubun"].(string)
 			calls[group]++

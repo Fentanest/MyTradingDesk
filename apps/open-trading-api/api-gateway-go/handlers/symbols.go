@@ -310,7 +310,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		// lsOverseasProbeWait and a later result is merged by the next search;
 		// without one it waits for the probe as before.
 		masterHasTicker := false
-		probePending := false
+		probeIncomplete := false
 		for _, row := range items {
 			if strings.EqualFold(row.Symbol, upperQuery) {
 				masterHasTicker = true
@@ -338,9 +338,15 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 						// Not a "no such symbol": the answer is incomplete. The
 						// probe keeps running in store.probes and the next same
 						// search merges its result.
-						probePending = true
+						probeIncomplete = true
 						continue
 					}
+				}
+				if probe.err != nil && probe.err != errLSOverseasNoSuchSymbol {
+					// A failed lookup is not "no such symbol"; store.probe does
+					// not keep it, so the next same search asks LS again.
+					probeIncomplete = true
+					continue
 				}
 				if probe.err == nil && probe.row.Symbol != "" {
 					add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
@@ -400,7 +406,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		if !hasMaster {
 			response["partial"] = true
 			response["warning"] = loadErr.Error()
-		} else if probePending {
+		} else if probeIncomplete {
 			response["partial"] = true
 		}
 		return c.JSON(response)
@@ -474,11 +480,21 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 		},
 	}
 	_, raw, err := s.client.Call(ctx, profile, "/overseas-stock/market-data", "g3104", body)
+	// LS answers an unknown symbol with a success or no-data code and no
+	// OutBlock (live 2026-10-21: g3101 ZZZQX -> "missing expected g3101OutBlock"
+	// after the rsp_cd check), which the client reports as a schema error.
+	// That is "no such symbol"; every other failure stays a failed lookup.
+	if raw != nil && lsOverseasNoSuchSymbol(raw) {
+		return lsOverseasSymbol{}, errLSOverseasNoSuchSymbol
+	}
+	if _, hasBlock := raw["g3104OutBlock"]; raw != nil && !hasBlock {
+		switch strings.TrimSpace(asString(raw["rsp_cd"])) {
+		case "00000", "00001", "00136", "IGW40011":
+			return lsOverseasSymbol{}, errLSOverseasNoSuchSymbol
+		}
+	}
 	if err != nil {
 		return lsOverseasSymbol{}, err
-	}
-	if lsOverseasNoSuchSymbol(raw) {
-		return lsOverseasSymbol{}, errLSOverseasNoSuchSymbol
 	}
 	block := asMap(raw["g3104OutBlock"])
 	hasExchangeHint := firstNonEmptyString(

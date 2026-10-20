@@ -272,12 +272,15 @@ func TestLSOverseasGroupSearchFiltersAllExchangesMaster(t *testing.T) {
 // g3104 answers after delay; only 81VOO exists (VOO is absent from g3190).
 type slowLSOverseasProbeClient struct {
 	fakeLSOverseasSymbolClient
-	delay time.Duration
-	calls atomic.Int32
+	delay     time.Duration
+	calls     atomic.Int32
+	failUntil atomic.Int32 // calls up to this count fail like a coordinator error
 }
 
 func (f *slowLSOverseasProbeClient) Call(ctx context.Context, profile, resourceURL, trCD string, body map[string]any) ([]byte, map[string]any, error) {
-	f.calls.Add(1)
+	if f.calls.Add(1) <= f.failUntil.Load() {
+		return nil, nil, fmt.Errorf("fixture coordinator unavailable")
+	}
 	time.Sleep(f.delay)
 	block, _ := body["g3104InBlock"].(map[string]any)
 	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "[g3104] 해당종목이 없습니다."}
@@ -342,5 +345,23 @@ func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
 	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || body.Items[0].Exchange != "NYS" ||
 		body.Items[0].Industry != "" || client.calls.Load() != 2 {
 		t.Fatalf("status=%d body=%+v calls=%d", status, body, client.calls.Load())
+	}
+}
+
+// F5: a probe that fails fast is not "no such symbol". The answer is partial,
+// the failure is not kept as a 10-minute result, and the next search finds it.
+// A genuine no-such stays a complete 0-row answer.
+func TestLSOverseasFailedProbeIsPartialAndRetried(t *testing.T) {
+	app, _, client := slowProbeSearchApp(t, 0)
+	if _, body := lsOverseasSearch(t, app, "q=ZZZQ&exchange=all"); len(body.Items) != 0 || body.Partial {
+		t.Fatalf("no-such answer: %+v", body)
+	}
+	client.failUntil.Store(client.calls.Load() + 2)
+	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 || !body.Partial {
+		t.Fatalf("failed probe answer: %+v", body)
+	}
+	status, body := lsOverseasSearch(t, app, "q=VOO&exchange=all")
+	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || client.calls.Load() != 6 {
+		t.Fatalf("retry status=%d body=%+v calls=%d", status, body, client.calls.Load())
 	}
 }
