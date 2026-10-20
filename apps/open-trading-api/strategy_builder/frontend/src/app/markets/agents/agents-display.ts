@@ -6,9 +6,12 @@ import type {
 } from "@/lib/api/trading-agents";
 import { formatKstTimestamp, formatNumber } from "@/generated/frontend-shared/utils/desk-format";
 
-/** Alpha Vantage 데이터 조회 횟수이며 분석 실행 횟수와 같지 않다. */
-export function alphaQuotaNotice(quota: TradingAgentsAlphaQuotaResponse | null): string {
-  if (!quota) return "분석 데이터 조회 잔여 확인 중";
+/**
+ * Alpha Vantage 데이터 조회 횟수이며 분석 실행 횟수와 같지 않다.
+ * `settled` — 이번 조회 회차가 끝났는데(성공·실패) 잔여 값이 없으면 「조회 실패」.
+ */
+export function alphaQuotaNotice(quota: TradingAgentsAlphaQuotaResponse | null, settled = false): string {
+  if (!quota) return settled ? "분석 데이터 조회 잔여 조회 실패" : "분석 데이터 조회 잔여 확인 중";
   if (quota.rate_limit_detected_at) return "분석 데이터 조회 한도 도달";
   return `분석 데이터 조회 잔여 약 ${formatNumber(quota.estimated_remaining)}/25회`;
 }
@@ -228,19 +231,25 @@ export function requestErrorText(error: unknown): string {
 /**
  * 비동기 확인 단계(종목 확인 → 확인 창 → 등록)가 끝날 때까지 같은 동작의 재진입을 막는다.
  * React 상태(busy)는 다음 렌더 전까지 반영되지 않으므로 동기 깃발로 막는다.
+ * 화면이 해제되면 `close()` — 그 전에 시작한 진행은 `current()` 가 거짓이 되어 확인 창·등록으로 넘어가지 않는다.
  */
 export function createFlightGate() {
   let running = false;
+  let generation = 0;
   return {
-    async run(action: () => Promise<void>): Promise<boolean> {
+    async run(action: (current: () => boolean) => Promise<void>): Promise<boolean> {
       if (running) return false;
       running = true;
+      const mine = generation;
       try {
-        await action();
+        await action(() => mine === generation);
         return true;
       } finally {
         running = false;
       }
+    },
+    close() {
+      generation += 1;
     },
   };
 }

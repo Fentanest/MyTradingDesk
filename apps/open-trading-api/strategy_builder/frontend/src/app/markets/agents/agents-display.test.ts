@@ -11,6 +11,7 @@ import {
   formatAgentTicker,
   formatRunTime,
   messageContentText,
+  formatRunTime as formatMessageTime,
   modelOptionLabel,
   outputLanguageLabel,
   parseAgentTicker,
@@ -151,4 +152,31 @@ test("F1-3 성공 응답이 없으면 상태 집계는 0 이 아니라 「—」
   assert.equal(statusCountText(null, "failed"), "—");
   assert.equal(statusCountText({}, "failed"), "0");
   assert.equal(statusCountText({ completed: 4 }, "completed"), "4");
+});
+
+test("F2-1 화면 해제 뒤 도착한 종목 확인은 확인 창·등록으로 넘어가지 않고, 새 화면의 제출은 진행된다", async () => {
+  const oldScreen = createFlightGate();
+  let created = 0;
+  let release!: () => void;
+  const delayedCheck = new Promise<void>((resolve) => { release = resolve; });
+  const pending = oldScreen.run(async (current) => { await delayedCheck; if (!current()) return; created += 1; });
+  oldScreen.close();
+  const newScreen = createFlightGate();
+  await newScreen.run(async (current) => { if (!current()) return; created += 1; });
+  release();
+  await pending;
+  assert.equal(created, 1);
+  const stays = createFlightGate();
+  assert.equal(await stays.run(async (current) => { await Promise.resolve(); assert.equal(current(), true); }), true);
+});
+
+test("F2-2 첫 목록 조회 실패 등 회차가 끝났는데 잔여 값이 없으면 「조회 실패」, 아직 조회 중이면 「확인 중」", () => {
+  assert.equal(alphaQuotaNotice(null, true), "분석 데이터 조회 잔여 조회 실패");
+  assert.equal(alphaQuotaNotice(null, false), "분석 데이터 조회 잔여 확인 중");
+});
+
+test("F2-3 실행 기록 시각은 UTC ISO 를 KST 로, 존 없는 값·null 은 「—」", () => {
+  assert.equal(formatMessageTime("2026-10-21T01:17:07Z"), "2026-10-21 10:17 KST");
+  assert.equal(formatMessageTime("10:17:07"), "—");
+  assert.equal(formatMessageTime(null), "—");
 });

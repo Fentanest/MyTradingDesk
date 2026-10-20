@@ -258,7 +258,8 @@ export interface TradingAgentsReportSection {
 
 export interface TradingAgentsRunMessage {
   type?: string;
-  timestamp?: string;
+  /** 서버(SW-P23) 기준 UTC ISO 문자열. 존 없는 옛 값·null 은 화면에서 「—」. */
+  timestamp?: string | null;
   content?: string;
   [key: string]: unknown;
 }

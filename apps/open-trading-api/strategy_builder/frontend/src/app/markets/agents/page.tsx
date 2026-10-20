@@ -263,6 +263,12 @@ export default function AgentsBoardPage() {
     if (!form && meta) setForm(buildInitialForm(meta));
   }, [form, meta]);
 
+  // 화면이 해제되면 아직 등록 전인 제출을 무효화한다(재진입한 새 화면과 잠금을 공유하지 않으므로).
+  useEffect(() => {
+    const gate = submitGate.current;
+    return () => gate.close();
+  }, []);
+
   // 목록·조회 결과의 종목 이름 — 받은 이름은 다시 묻지 않고, 조회 실패는 목록이 갱신될 때마다(자동·즉시 갱신) 다시 묻는다.
   const nameTickers = useMemo(
     () => [...new Set([...runs.map((run) => run.ticker), ...lookup.items.map((item) => item.ticker)])].sort().join("|"),
@@ -448,16 +454,16 @@ export default function AgentsBoardPage() {
 
   // 종목 확인을 기다리는 동안에도 「분석 시작」이 잠기도록 등록 전 과정 동안 busy 를 두고, 동기 깃발로 재진입을 막는다.
   const submitRun = () =>
-    submitGate.current.run(async () => {
+    submitGate.current.run(async (current) => {
       setMutation((previous) => ({ ...previous, busy: "create", message: null, error: null }));
       try {
-        await submitRunOnce();
+        await submitRunOnce(current);
       } finally {
         setMutation((previous) => (previous.busy === "create" ? { ...previous, busy: null } : previous));
       }
     });
 
-  const submitRunOnce = async () => {
+  const submitRunOnce = async (current: () => boolean) => {
     if (!form || !meta || source !== "live") return;
     const token = operatorToken.trim();
     if (!token) {
@@ -484,6 +490,8 @@ export default function AgentsBoardPage() {
     let ticker = parsed.kind === "kr" ? `${parsed.code}.${parsed.suffix ?? "KS"}` : parsed.symbol;
     let display = parsed.kind === "kr" ? parsed.code : parsed.symbol;
     const check = await checkTicker(form.ticker);
+    // 확인을 기다리는 사이 화면을 떠났으면(해제) 확인 창·등록으로 넘어가지 않는다.
+    if (!current()) return;
     if (check?.status === "found") {
       ticker = check.ticker;
       display = `${check.name} (${display})`;
@@ -593,7 +601,7 @@ export default function AgentsBoardPage() {
 
   const healthOk = board.ok && health?.status === "ok";
   // 목록은 받았는데 잔여 조회만 실패하면 「확인 중」으로 두지 않는다.
-  const alphaText = board.data && !alphaQuota ? "분석 데이터 조회 잔여 조회 실패" : alphaQuotaNotice(alphaQuota);
+  const alphaText = alphaQuotaNotice(alphaQuota, Boolean(board.data || board.error));
   // 상세를 아직 못 받았거나 실패하면 수집 상태를 「없음」으로 보이지 않는다.
   const detailLoaded = Boolean(selected && selectedDetail?.run_id === selected.run_id);
   const canCancel = selected?.status === "queued" || selected?.status === "running";
@@ -800,7 +808,7 @@ export default function AgentsBoardPage() {
               {recentMessages.length ? (
                 <details style={{ marginTop: "var(--ds-space-xs)" }}>
                   <summary className="ds-link ds-data-sm" style={{ cursor: "pointer" }}>상세 실행 기록 ({recentMessages.length}건)</summary>
-                  <div className="ds-stack" style={{ marginTop: "var(--ds-space-xs)", maxHeight: 300, overflowY: "auto" }}>{recentMessages.map((message, index) => <div className="ds-card ds-card--sunken ds-data-sm" key={`${message.timestamp ?? "message"}-${index}`}><strong style={{ color: message.type === "오류" ? "var(--ds-danger)" : undefined }}>{messageTypeLabel(message.type)}</strong>{message.timestamp ? ` · ${message.timestamp}` : ""}<div style={{ whiteSpace: "pre-wrap" }}>{messageContentText(message)}</div></div>)}</div>
+                  <div className="ds-stack" style={{ marginTop: "var(--ds-space-xs)", maxHeight: 300, overflowY: "auto" }}>{recentMessages.map((message, index) => <div className="ds-card ds-card--sunken ds-data-sm" key={`${message.timestamp ?? "message"}-${index}`}><strong style={{ color: message.type === "오류" ? "var(--ds-danger)" : undefined }}>{messageTypeLabel(message.type)}</strong> · {formatRunTime(message.timestamp)}<div style={{ whiteSpace: "pre-wrap" }}>{messageContentText(message)}</div></div>)}</div>
                 </details>
               ) : null}
             </div>
@@ -844,7 +852,7 @@ export default function AgentsBoardPage() {
           <form className="ds-stack" onSubmit={(event) => { event.preventDefault(); void submitRun(); }}>
             {keyedProviders === 0 ? <p className="ds-hint" role="alert" style={{ color: "var(--ds-danger)", margin: 0 }}>키가 설정된 AI 서비스가 없습니다. 관리자에게 AI 서비스 키 설정을 요청하세요.</p> : null}
             <div className="ds-grid-3">
-              <div className="ds-field"><span className="ds-label">종목</span><input className="ds-input" value={form.ticker} onChange={(event) => setForm({ ...form, ticker: event.target.value })} onBlur={() => void checkTicker(form.ticker)} placeholder="종목코드 또는 미국 종목 기호 (예: 005930, AAPL)" required />{tickerHint ? <span className="ds-data-sm" style={{ color: tickerHint.danger ? "var(--ds-danger)" : "var(--ds-ink-muted)" }}>{tickerHint.text}</span> : null}</div>
+              <div className="ds-field"><span className="ds-label">종목</span><input className="ds-input" value={form.ticker} onChange={(event) => setForm({ ...form, ticker: event.target.value })} onBlur={() => void checkTicker(form.ticker)} placeholder="종목코드 또는 미국 종목 기호 (예: 005930, AAPL)" required /><span className="ds-data-sm" aria-live="polite" style={{ minHeight: "1.5em", color: tickerHint?.danger ? "var(--ds-danger)" : "var(--ds-ink-muted)" }}>{tickerHint?.text ?? ""}</span></div>
               <div className="ds-field"><span className="ds-label">분석일</span><input className="ds-input" type="date" max={meta.defaults.analysis_date} value={form.analysisDate} onChange={(event) => setForm({ ...form, analysisDate: event.target.value })} required /></div>
               <div className="ds-field"><span className="ds-label">시장</span><select className="ds-select" value={form.marketProfile} onChange={(event) => setForm({ ...form, marketProfile: event.target.value })}>{meta.market_profiles.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
             </div>
