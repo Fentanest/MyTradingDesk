@@ -696,8 +696,9 @@ J3b만 U3 뒤에 유지한다. 구 Goal의 500+100/600 정책은 폐기됐으므
   키로 한 짧은 공유 cache/singleflight로 동시 중복을 합친다.
 - **후속 정적 방어 완료**: Gateway auth manager가 미분류 tokenP를 cache/network 전에
   거부한다. KIS 광역 금지는 배포 Go tree·Python 자동 소비 tree를 재귀 검사하고 명시
-  manual/execution allowlist만 허용한다. `g3190`은 최대 10페이지·동일 cursor 중단을 갖는
-  유일한 Gateway pagination 예외로 고정했다. 모든 source-built 이미지에는 구현 커밋
+  manual/execution allowlist만 허용한다. `g3190`은 그룹당 최대 20페이지·반복 cursor 중단을 갖는
+  유일한 Gateway pagination 예외로 고정했다. 상한 소진·반복 cursor는 정상 완료가 아닌
+  미완 오류로 반환한다(US-SEARCH-FIX-F1). 모든 source-built 이미지에는 구현 커밋
   revision OCI label을 넣어 배포본을 대조한다. 사용자는 2026-08-27 **광역 금지 계약** 규칙을
   승인했고, 실행 가능한 확장자별 repo-wide 재귀 탐색·목적/소유자가 있는 최소 허용목록·
   wildcard/self-generated allowlist 금지를 `AGENTS.md`에 반영했다.

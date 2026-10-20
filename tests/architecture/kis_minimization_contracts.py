@@ -471,11 +471,22 @@ def test_coordinator_is_fail_closed_durable_and_uses_progress_not_daily_quota() 
     assert '"/v2/execute"' in gateway
     assert "OutcomeUnknown" in gateway
     # g3190 is the sole multi-page Gateway caller. It is a documented local
-    # exception to per-permit done:true and must retain both finite-page and
-    # same-cursor stops.
-    assert "lsOverseasMaxPages       = 10" in gateway_symbols
+    # exception to per-permit done:true: at most 20 pages per group, with
+    # repeated cursors and exhausted page budgets returning incomplete errors.
+    assert re.search(r"(?m)^\s*lsOverseasMaxPages\s*=\s*20\b", gateway_symbols)
     assert gateway_symbols.count(".CallWithContinuation(") == 1
-    assert 'if next == "" || next == cursor {' in gateway_symbols
+    fetch = gateway_symbols.split("func (s *lsOverseasSymbolStore) fetch(", 1)[1].split(
+        "\nfunc ", 1
+    )[0]
+    fetch = " ".join(fetch.split())
+    assert "for page := 0; page < lsOverseasMaxPages; page++ {" in fetch
+    assert 'seenCursors := map[string]bool{"": true}' in fetch
+    assert 'if len(rows) == 0 || next == "" || seenCursors[next] { return nil, fmt.Errorf(' in fetch
+    assert "seenCursors[next] = true cursor = next" in fetch
+    assert fetch.endswith(
+        '} return nil, fmt.Errorf("ls g3190 incomplete group %s: page limit %d reached", '
+        'exgubun, lsOverseasMaxPages) }'
+    )
     assert "standalone LS feed REST is disabled" in feed
     assert "maxAttempts := 3" in gateway
     assert '"/v2/execute"' in feed
