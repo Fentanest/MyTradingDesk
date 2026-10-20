@@ -399,17 +399,53 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		// **일자 축은 미국 동부(ET) 날짜다 — 실측 근거는 `kst.go::usTradeDate`.**
 		// 종전에는 한국 날짜를 보내, 한국시간 00:00~13:00 구간(미장 마감 직후 포함)에서
 		// 하루 앞선 장부일을 조회했다.
-		_, raw, err = d.LS.Call(c.Context(), profile, "/overseas-stock/accno", "COSOQ00201", map[string]any{"COSOQ00201InBlock1": map[string]any{"RecCnt": 1, "BaseDt": usTradeDate(), "CrcyCode": "ALL", "AstkBalTpCode": "00"}})
-		if err != nil {
-			return nil, err
+		ctx, cancel := context.WithTimeout(c.UserContext(), 12*time.Second)
+		defer cancel()
+		body := map[string]any{"COSOQ00201InBlock1": map[string]any{"RecCnt": 1, "BaseDt": usTradeDate(), "CrcyCode": "ALL", "AstkBalTpCode": "00"}}
+		cursor := ""
+		seen := map[string]bool{}
+		output := make([]fiber.Map, 0)
+		var summary map[string]any
+		var currency []map[string]any
+		for calls := 0; ; calls++ {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if calls >= 10 {
+				return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 미완료")
+			}
+			_, raw, err = d.LS.CallWithContinuation(ctx, profile, "/overseas-stock/accno", "COSOQ00201", body, cursor)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err != nil {
+				return nil, err
+			}
+			rows, rowsErr := overseasOrderRows(raw, "COSOQ00201OutBlock4")
+			if rowsErr != nil {
+				return nil, rowsErr
+			}
+			for _, row := range rows {
+				output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "ShtnIsuNo"), "ovrs_cblc_qty": mapString(row, "AstkBalQty"), "ord_psbl_qty": mapString(row, "AstkSellAbleQty"), "pchs_avg_pric": mapString(row, "FcstckUprc"), "now_pric2": mapString(row, "OvrsScrtsCurpri"), "ovrs_stck_evlu_amt": mapString(row, "FcurrEvalAmt"), "frcr_evlu_pfls_amt": mapString(row, "FcurrEvalPnlAmt"), "evlu_pfls_rt": mapString(row, "PnlRat"), "ovrs_excg_cd": lsMarketExchange(mapString(row, "FcurrMktCode")), "tr_crcy_cd": mapString(row, "CrcyCode")})
+			}
+			// Account totals are not page subtotals. Keep the first summary;
+			// currency rows may occur on later pages and must also be retained.
+			if calls == 0 {
+				summary = firstObjectByKeys(raw, "COSOQ00201OutBlock2")
+			}
+			currency = append(currency, firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock3")...)
+			transport := asMap(raw["_ls_transport"])
+			cont := strings.TrimSpace(mapString(transport, "tr_cont"))
+			next := strings.TrimSpace(mapString(transport, "tr_cont_key"))
+			// COSOQ00201 has no body CTS: only its transport key can advance.
+			if cont != "Y" && next == "" {
+				break
+			}
+			if cont != "Y" || next == "" || seen[next] {
+				return nil, fmt.Errorf("조회 미완료")
+			}
+			seen[next], cursor = true, next
 		}
-		rows := firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock4")
-		output := make([]fiber.Map, 0, len(rows))
-		for _, row := range rows {
-			output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "ShtnIsuNo"), "ovrs_cblc_qty": mapString(row, "AstkBalQty"), "ord_psbl_qty": mapString(row, "AstkSellAbleQty"), "pchs_avg_pric": mapString(row, "FcstckUprc"), "now_pric2": mapString(row, "OvrsScrtsCurpri"), "ovrs_stck_evlu_amt": mapString(row, "FcurrEvalAmt"), "frcr_evlu_pfls_amt": mapString(row, "FcurrEvalPnlAmt"), "evlu_pfls_rt": mapString(row, "PnlRat"), "ovrs_excg_cd": lsMarketExchange(mapString(row, "FcurrMktCode")), "tr_crcy_cd": mapString(row, "CrcyCode")})
-		}
-		summary := firstObjectByKeys(raw, "COSOQ00201OutBlock2")
-		currency := firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock3")
 		usd := map[string]any{}
 		for _, row := range currency {
 			if mapString(row, "CrcyCode") == "USD" {
@@ -613,8 +649,8 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 					body := map[string]any{"COSAQ00102InBlock1": map[string]any{"RecCnt": 1, "QryTpCode": "1", "BkseqTpCode": "1", "OrdMktCode": market, "BnsTpCode": "0", "IsuNo": symbol, "SrtOrdNo": 999999999, "OrdDt": date, "ExecYn": "0", "CrcyCode": "000", "ThdayBnsAppYn": "0", "LoanBalHldYn": "0"}}
 					_, raw, err = d.LS.CallWithContinuation(ctx, profile, "/overseas-stock/accno", "COSAQ00102", body, cursor)
 					transport := asMap(raw["_ls_transport"])
-					more = strings.EqualFold(mapString(transport, "tr_cont"), "Y")
-					next, listKey = mapString(transport, "tr_cont_key"), "COSAQ00102OutBlock3"
+					more = strings.TrimSpace(mapString(transport, "tr_cont")) == "Y"
+					next, listKey = strings.TrimSpace(mapString(transport, "tr_cont_key")), "COSAQ00102OutBlock3"
 					// COSAQ00102's observed no-history response is HTTP 200,
 					// rsp_cd 02679 and an explicit empty OutBlock3, tr_cont N.
 					// Keep this exception here, not in the shared LS success
@@ -625,6 +661,11 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 						if rows, ok := raw[listKey].([]any); ok && len(rows) == 0 {
 							err = nil
 						}
+					}
+					// COSAQ00102 has no body CTS (SrtOrdNo is a query bound).
+					// A non-Y response with a remaining transport key is incomplete.
+					if err == nil && !more && next != "" {
+						err = fmt.Errorf("overseas orders: incomplete continuation")
 					}
 				}
 				if ctx.Err() != nil {

@@ -368,7 +368,11 @@ func TestN6ModifyFreshPaginationProvenanceAndRevision(t *testing.T) {
 				if kind == "fresh-failure" {
 					body["rsp_cd"] = "ERR"
 				}
-				return body, map[string]string{"tr_cont": "N"}
+				headers := map[string]string{"tr_cont": "N"}
+				if next != "" {
+					headers = map[string]string{"tr_cont": "Y", "tr_cont_key": "page-2"}
+				}
+				return body, headers
 			}
 			req := n6Snapshot()
 			req.Operation = "modify"

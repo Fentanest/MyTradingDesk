@@ -85,3 +85,47 @@ func TestN18LSOriginalProofBeforeImmutablePreparation(t *testing.T) {
 		})
 	}
 }
+
+// Verify directly: never prepare or submit an order, even to the fixture.
+func TestF4N18OriginalContinuation(t *testing.T) {
+	for _, cont := range []string{"0", "N", "Y", " "} {
+		for _, cts := range []string{"", "500"} {
+			t.Run(cont+"/cts="+cts, func(t *testing.T) { f4N18OriginalCase(t, cont, cts, false) })
+		}
+	}
+	t.Run("middle-failure", func(t *testing.T) { f4N18OriginalCase(t, "Y", "500", true) })
+}
+
+func f4N18OriginalCase(t *testing.T, cont, cts string, failSecond bool) {
+	calls := 0
+	client := v2TestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var q executeV2Request
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil || q.TR != "t0425" {
+			t.Fatal("non-read request")
+		}
+		rows := []any{map[string]any{"ordno": "123", "expcode": "005930", "medosu": "2", "exchname": "KRX", "hogagb": "00", "ordrem": "2"}}
+		next, header, code := cts, cont, "00000"
+		if calls > 1 {
+			input := q.Body["t0425InBlock"].(map[string]any)
+			if calls != 2 || input["cts_ordno"] != "500" || q.ContinuationKey != "page-2" {
+				t.Fatal("wrong continuation")
+			}
+			rows, next, header = []any{}, "", "0"
+			if failSecond {
+				code = "ERR"
+			}
+		}
+		body, _ := json.Marshal(map[string]any{"rsp_cd": code, "t0425OutBlock": map[string]any{"cts_ordno": next}, "t0425OutBlock1": rows})
+		json.NewEncoder(w).Encode(executeV2Response{RequestID: q.RequestID, TR: q.TR, Status: 200, Result: "success", Payload: body, Headers: map[string]string{"tr_cont": header, "tr_cont_key": "page-2"}})
+	})
+	err := client.n18VerifyOriginal(context.Background(), orderguard.Draft{Profile: "prod", Symbol: "005930", Side: "BUY", Venue: "KRX", Operation: orderguard.Cancel, OriginalOrder: "123", Quantity: 1, OrderType: "00"})
+	valid := ((cont != "Y" && cts == "") || (cont == "Y" && cts != "")) && !failSecond
+	wantCalls := 1
+	if cont == "Y" && cts != "" {
+		wantCalls = 2
+	}
+	if (err == nil) != valid || calls != wantCalls {
+		t.Fatalf("success=%v calls=%d want success=%v calls=%d", err == nil, calls, valid, wantCalls)
+	}
+}

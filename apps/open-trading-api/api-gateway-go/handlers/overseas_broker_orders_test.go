@@ -634,3 +634,18 @@ func TestOverseasOrdersLateResponseKeepsRequestScope(t *testing.T) {
 		}
 	}
 }
+
+func TestF4LSNoHistoryOnContinuationFails(t *testing.T) {
+	calls := 0
+	app := overseasDailyFixture(t, "ls", func(_ map[string]any, cursor string) (map[string]any, bool) {
+		calls++
+		if cursor == "" {
+			return map[string]any{"rsp_cd": "00000", "COSAQ00102OutBlock3": []any{map[string]any{"OrdNo": 1, "ShtnIsuNo": "AAPL"}}, "fixture_cursor": "page-2"}, true
+		}
+		return map[string]any{"rsp_cd": "02679", "rsp_msg": "조회내역이 없습니다.", "COSAQ00102OutBlock3": []any{}}, false
+	})
+	status, body := overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261020")
+	if status != 502 || calls != 2 || body["output"] != nil || body["rt_cd"] == "0" {
+		t.Fatalf("status=%d calls=%d partial=%v", status, calls, body["output"] != nil)
+	}
+}
