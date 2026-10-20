@@ -110,7 +110,7 @@ func TestPortfolioPublicPerformanceIsNoTokenStoreOnlyProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertExactJSONKeys(t, body, "schema_version", "as_of_date", "status", "curve", "period_returns_pct")
-	if body["status"] != "unavailable" || body["as_of_date"] != "" {
+	if body["status"] != "no_data" || body["as_of_date"] != "" {
 		t.Fatalf("unexpected public status: %#v", body)
 	}
 	curve := asArray(body["curve"])
@@ -188,11 +188,10 @@ func TestPortfolioPublicPerformanceWithoutStoreFailsClosedInsideAllowlist(t *tes
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	assertExactJSONKeys(t, body, "schema_version", "as_of_date", "status", "curve", "period_returns_pct")
-	if body["status"] != "unavailable" || len(asArray(body["curve"])) != 0 {
+	assertExactJSONKeys(t, body, "code", "message", "details")
+	if response.StatusCode != http.StatusServiceUnavailable || body["code"] != "service_unavailable" || body["details"] != nil || body["message"] != "성과 조회 실패" {
 		t.Fatalf("unexpected unavailable projection: %#v", body)
 	}
-	assertExactJSONKeys(t, asMap(body["period_returns_pct"]), "one_day", "one_month", "ytd", "all")
 }
 
 func TestCommonPortfolioSnapshotsPropagatesAnyAccountNAVBasisBreak(t *testing.T) {

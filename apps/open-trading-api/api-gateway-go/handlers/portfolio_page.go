@@ -117,22 +117,29 @@ type portfolioPageDTO struct {
 func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomodel.OverviewCache, found bool, refreshErr error, now time.Time) portfolioPageDTO {
 	result := portfolioPageDTO{
 		SchemaVersion: portfolioPageSchemaVersion, Stale: true,
+		AggregatePerformance: portfolioPageAggregatePerformance{
+			Performance: emptyPublicPortfolioPerformance("unavailable"), IncludedAccounts: []portfoliomodel.Registration{},
+		},
 		NativeTotals:     portfoliomodel.NativeTotals(nil, true, time.Time{}),
 		PerformanceState: portfolioPerformanceState{Status: "unavailable", Reason: "coverage_unverified"},
 		Holdings:         []portfolioPageHolding{}, Valuations: []portfolioPageValuation{},
 		TWR: []portfolioPageTWR{}, BrokerErrors: []portfolioPageBrokerError{},
 	}
 	histories := []portfoliomodel.SnapshotHistory{}
+	var historyReadErr error
 	if snapshots != nil {
-		if stored, err := snapshots.Histories("global"); err == nil {
-			histories = stored
-		}
+		histories, historyReadErr = snapshots.Histories("global")
 	}
 	days := []portfoliomodel.CaptureDayState{}
-	if snapshots != nil {
-		if v, e := snapshots.PerformanceDays(); e == nil {
-			days = v
-		}
+	if snapshots == nil {
+		result.PerformanceState.Reason = "read_failed"
+		return result
+	}
+	var err error
+	days, err = snapshots.PerformanceDays()
+	if err != nil {
+		result.PerformanceState.Reason = "read_failed"
+		return result
 	}
 	historyByAccount := make(map[string][]portfoliomodel.Snapshot, len(histories))
 	for _, history := range histories {
@@ -180,6 +187,9 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 	result.PeriodReturnsPct = public.PeriodReturnsPct
 	result.PerformanceState.Status = public.Status
 	result.PerformanceState.RecordedPoints = len(public.Curve)
+	if len(days) == 0 {
+		result.PerformanceState.Reason = "no_records"
+	}
 	if len(days) > 0 {
 		day := days[len(days)-1]
 		result.PerformanceState.LogicalDate = day.LogicalDate
@@ -191,6 +201,11 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		}
 		result.PerformanceState.UnrecordedAccounts = result.PerformanceState.ExpectedAccounts - result.PerformanceState.CompleteAccounts
 		result.PerformanceState.Reason = day.Status
+	}
+	if historyReadErr != nil {
+		// Keep the independently verified aggregate in the projection, while the
+		// HTTP owner reports the failed account-history read as a failure.
+		result.PerformanceState.Reason = "read_failed"
 	}
 	if !found {
 		if refreshErr != nil {
@@ -323,7 +338,11 @@ func portfolioPageResponse(c *fiber.Ctx, deps *Deps, refresh bool) error {
 	if found {
 		setPortfolioRetryAfter(c, cache.NextRefreshAt, now)
 	}
-	return c.Status(http.StatusOK).JSON(successEnvelope("PORTFOLIO-PAGE", portfolioPageFromCache(bundle.Snapshots, cache, found, refreshErr, now)))
+	page := portfolioPageFromCache(bundle.Snapshots, cache, found, refreshErr, now)
+	if page.PerformanceState.Reason == "read_failed" {
+		return errJSON(c, fiber.StatusServiceUnavailable, "성과 조회 실패")
+	}
+	return c.Status(http.StatusOK).JSON(successEnvelope("PORTFOLIO-PAGE", page))
 }
 
 func portfolioDecimalPointer(v float64, positive bool) *string {
