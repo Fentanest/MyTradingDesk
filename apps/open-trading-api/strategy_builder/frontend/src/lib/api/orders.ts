@@ -88,7 +88,6 @@ export interface PendingOrder {
 
 export interface PendingOrdersResponse {
   status: string;
-  stale?: boolean;
   tr_id?: string;
   data?: {
     orders: PendingOrder[];
@@ -160,17 +159,20 @@ export async function getOrdersAccount(): Promise<AccountInfo> {
   const response = await apiGetSharedExecution<{
     status: string;
     data?: AccountInfo;
-    stale?: boolean;
   }>("/api/domestic-stock/order/account", 10_000);
-  // A stale empty snapshot does not establish that the current account is empty.
-  // Use the desk's existing failed-refresh state, retaining any prior live data.
-  if (response.stale || response.data?.stale) {
-    throw new Error("계좌 최신 조회 실패 — 잔고와 보유종목을 확인할 수 없습니다");
-  }
-  if (!response.data) {
-    throw new Error("계좌 조회 응답이 비어 있습니다");
-  }
-  return response.data;
+  return (
+    response.data || {
+      deposit: {
+        deposit: 0,
+        total_eval: 0,
+        purchase_amount: 0,
+        eval_amount: 0,
+        profit_loss: 0,
+      },
+      holdings: [],
+      holdings_count: 0,
+    }
+  );
 }
 
 /**
@@ -189,14 +191,10 @@ export async function clearAccountCache(): Promise<{
  * 미체결 주문 목록 조회
  */
 export async function getPendingOrders(): Promise<PendingOrdersResponse> {
-  const response = await apiGetSharedExecution<PendingOrdersResponse>(
+  return apiGetSharedExecution<PendingOrdersResponse>(
     "/api/domestic-stock/order/pending",
     8_000,
   );
-  if (response.stale) {
-    throw new Error("미체결 최신 조회 실패 — 주문 목록을 확인할 수 없습니다");
-  }
-  return response;
 }
 
 /**
@@ -242,7 +240,6 @@ export interface OrderHistoryRow {
 
 export interface OrderHistoryResponse {
   status: string;
-  stale?: boolean;
   tr_id?: string;
   data?: {
     orders: OrderHistoryRow[];
@@ -267,14 +264,10 @@ export async function getOrderHistory(params?: {
   if (params?.dateFrom) qs.set("date_from", params.dateFrom);
   if (params?.dateTo) qs.set("date_to", params.dateTo);
   const suffix = qs.toString();
-  const response = await apiGetSharedExecution<OrderHistoryResponse>(
+  return apiGetSharedExecution<OrderHistoryResponse>(
     `/api/domestic-stock/order/history${suffix ? `?${suffix}` : ""}`,
     8_000,
   );
-  if (response.stale) {
-    throw new Error("이력 최신 조회 실패 — 주문 목록을 확인할 수 없습니다");
-  }
-  return response;
 }
 
 /**
