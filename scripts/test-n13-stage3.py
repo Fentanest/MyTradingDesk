@@ -5,21 +5,28 @@ cannot become a timezone PASS. Full services and UI execution are separate.
 """
 import hashlib,json,os,re,subprocess,sys,tempfile,time
 from pathlib import Path
+from test_selection import check_names, check_selection
 ROOT=Path(__file__).resolve().parents[1]
 SELECTION=json.loads((ROOT/'scripts/tests/n13-stage3-selection.json').read_text())
 def check_go(output,expected):
     events=[json.loads(x) for x in output.splitlines() if x.startswith('{')]
-    assert expected and len(set(expected))==len(expected),'empty/duplicate selection'
     assert not any(e.get('Action') in ('fail','skip') for e in events),'Go fail/skip'
     actual=[e['Test'] for e in events if e.get('Action')=='pass' and 'Test' in e and '/' not in e['Test']]
+    check_names(actual,expected)
     assert sorted(actual)==sorted(expected),'Go selection drift/zero'
 def check_tap(output,expected):
     actual=re.findall(r'^# Subtest: (.+)$',output,re.M)
+    check_names(actual,expected)
     assert expected and sorted(actual)==sorted(expected),'TAP selection drift/zero'
     for kind in ('fail','skipped','cancelled'):
         assert re.search(r'^# '+kind+r' 0$',output,re.M),kind
 if '--list' in sys.argv:
     print(json.dumps(SELECTION,ensure_ascii=False,indent=2));sys.exit(0)
+if '--check-selection' in sys.argv:
+    assert SELECTION['go'], 'empty Go selection'
+    count=sum(check_selection(ROOT/'apps/open-trading-api/api-gateway-go', v) for v in SELECTION['go'].values())
+    count+=check_selection(ROOT/'apps/open-trading-api/strategy_builder/frontend', SELECTION['frontend'])
+    print(f'PASS stage3 definitions selected={count}');sys.exit(0)
 if '--self-test' in sys.argv:
     controls=[(check_go,'', ['TestA']),(check_go,'{"Action":"pass","Test":"TestB"}', ['TestA']), (check_go,'{"Action":"fail","Test":"TestA"}', ['TestA']), (check_go,'{"Action":"skip","Test":"TestA"}', ['TestA']), (check_tap,'', ['A']), (check_tap,'# Subtest: B\n# fail 0\n# skipped 0\n# cancelled 0',['A']), (check_tap,'# Subtest: A\n# fail 1\n# skipped 0\n# cancelled 0',['A'])]
     for fn,output,names in controls:

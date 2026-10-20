@@ -75,6 +75,7 @@ run_in_dir() {
 
 run_step "저장소 계약 정본" env MTD_TEST_PYTHON="${TEST_PYTHON}" \
   "${ROOT}/scripts/verify-repository-contracts.sh"
+run_step "N13 선택 이름 정의" "${TEST_PYTHON}" "${ROOT}/scripts/check-test-selections.py"
 
 run_step "N18 주문 전송 경계·이미지 정책" \
   "${TEST_PYTHON}" "${ROOT}/scripts/check-n18-order-boundaries.py"

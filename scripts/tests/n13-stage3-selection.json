@@ -52,7 +52,9 @@
         "TestTWRDoesNotReconstructBeforeFirstSnapshot",
         "TestTWRRepeatedTransactionRangeAppliesFlowOnce",
         "TestTWRUsesAsymmetricDepositAndWithdrawalWithoutNetting",
-        "TestUnrealizedPriceLogReturnNameAndGuards"
+        "TestUnrealizedPriceLogReturnNameAndGuards",
+        "TestBuildSnapshotsRejectsUnavailableNativeCashEvenIfValuationSaysComplete",
+        "TestTossWebPageAccountBinding"
       ]
     },
     "pricing": {
@@ -73,11 +75,9 @@
         "TestN13U3SingleVenueDoesNotRelaxOtherComponentOrEffectiveDate",
         "TestN13U3SingleVenueSymmetric",
         "TestN4ETFComponentGate",
-        "TestN4ETFOpaqueEligibilityAndStructuralPrecedence",
         "TestN4ETFPolicyRevisionPreservesOverlayAndFingerprint",
         "TestResolverAccountCommissionSchedulePrecedesUnverifiedDefaults",
         "TestResolverAddsFXOnlyWhenExplicitlyRequired",
-        "TestResolverAddsSECAndTAFAndAppliesCapThenRounding",
         "TestResolverConservativeVenueUsesAmountMaxAndAllMarketCharges",
         "TestResolverObservedCoverageAndOpaqueTotalPreventReaddition",
         "TestResolverSingleEligibleVenueKeepsUnverifiedPeerUnavailable",
@@ -88,7 +88,9 @@
         "TestStoreOrphanOverridesAreQuarantinedWithWarning",
         "TestStorePatchWhitelistAndOrderedRuleLeafPaths",
         "TestStorePricingProfileIsServerConstrained",
-        "TestStoreSparseOverlayMergeRestoreAndRevision"
+        "TestStoreSparseOverlayMergeRestoreAndRevision",
+        "TestN4ETFOpaqueCannotBypassTaxTypeAndStructuralPrecedence",
+        "TestResolverSupportedBrokerSECOnlyAndMarketTAFCapThenRounding"
       ]
     },
     "handlers": {
@@ -147,10 +149,12 @@
         "TestReviewN13RegisteredSlotsDurableBeforeFirstFetch",
         "TestTossUSHoldingLiquidationExcludesRoundTripCost",
         "TestTossKRHoldingLiquidationUsesDecomposedCost",
-        "TestTossBuyingPowerIsNeverPortfolioCash",
-        "TestTossFastBalanceUsesHoldingsAndCommissionScheduleButNeverBuyingPowerCash",
         "TestTossPortfolioEvaluationKeepsUnconfirmedUSCloseStale",
-        "TestTossPortfolioEvaluationUsesCalendarAndMidRateAtETCutoff"
+        "TestTossPortfolioEvaluationUsesCalendarAndMidRateAtETCutoff",
+        "TestCostFixSettingsCalculationBadges",
+        "TestTossBuyingPowerIsLabeledPortfolioCash",
+        "TestTossCashCoverageControlsSnapshotForEmptyAndSoldHoldings",
+        "TestTossFastBalanceUsesOfficialBuyingPowerCash"
       ]
     }
   },
@@ -177,7 +181,16 @@
       "public portfolio performance is fetched immediately without credentials",
       "three page GETs are credential-free and capture alone binds operator challenge",
       "pricing reads are tokenless and mutations carry bearer plus exact sparse patch",
-      "N4 ETF BLOCK response preserves reason, null, empty components and policy revision"
+      "N4 ETF BLOCK response preserves reason, null, empty components and policy revision",
+      "COST-FIX fund and unpublished commission reasons are explicit",
+      "OPS-5 Toss cash basis names orderable cash and its limit",
+      "OPS-5 통화별 현금 성공·미조회 조합은 확인된 0과 실패를 구분한다",
+      "PORTFOLIO-TABLE SSR keeps broker rows, snapshot NAV and projected native values",
+      "PORTFOLIO-TABLE SSR retains separate same-broker accounts and missing values",
+      "PROJECTION-FIX-F1 budget exhaustion uses the existing unconfirmed reason",
+      "UI-072 record verification reason survives independently of completed account counts",
+      "UI-073 public return badge distinguishes failed requests from pending aggregation",
+      "projection reasons are Korean, including KIS profile guidance and unknown codes"
     ]
   },
   "excluded": {
