@@ -262,7 +262,7 @@ function buildKrSources(
           excerpt: decodeEntities((e.excerpt ?? "").trim()) || undefined,
         }))
         .filter((p) => p.title.length > 0);
-      parsed.set(spec.slug, { posts, note: posts.length > 0 ? "요약 항목만 표시(원문 블록 파싱 실패)" : undefined });
+      parsed.set(spec.slug, { posts, note: posts.length > 0 ? "일부 내용" : undefined });
     }
   }
 

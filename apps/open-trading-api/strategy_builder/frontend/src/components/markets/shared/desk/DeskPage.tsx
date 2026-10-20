@@ -135,9 +135,11 @@ export function tabsFor(
 export default function DeskPage({
   market,
   otherMarketHref,
+  initialCode = "",
 }: {
   market: MarketId;
   otherMarketHref: string;
+  initialCode?: string;
 }) {
   const [theme, toggleTheme] = useDsTheme();
   const [heroCollapsed, setHeroCollapsed] = useState(false);
@@ -146,6 +148,7 @@ export default function DeskPage({
   const controller = useDeskController(market, {
     keyboardShortcuts: viewportMode === "desktop",
     viewportMode,
+    initialCode,
   });
   const {
     presentation: P,
@@ -300,7 +303,7 @@ export default function DeskPage({
               >
                 {P.price(livePrice)}
               </span>
-              <span className={`ds-badge ${liveRate != null && liveRate > 0 ? "ds-badge--up" : liveRate != null && liveRate < 0 ? "ds-badge--down" : "ds-badge--muted"}`}>
+              <span style={{ whiteSpace: "nowrap", flex: "none" }} className={`ds-badge ${liveRate != null && liveRate > 0 ? "ds-badge--up" : liveRate != null && liveRate < 0 ? "ds-badge--down" : "ds-badge--muted"}`}>
                 {liveRate == null ? "등락률 없음" : `${liveRate > 0 ? "▲" : liveRate < 0 ? "▼" : "―"} ${Math.abs(liveRate).toFixed(2)}%`}
               </span>
             </>
@@ -377,8 +380,8 @@ export default function DeskPage({
               className={`ds-badge ${authority?.state === "open" ? "ds-badge--up" : "ds-badge--muted"}`}
               style={{ flex: "none", whiteSpace: "nowrap" }}
               title={authorityResult.state === "available"
-                ? `서버 세션 권위 · ${authority?.exchange ?? "거래소 미확인"} · ${authority?.trading_date ?? "거래일 미확인"} · ${US_SESSION_WINDOW_NOTICE}`
-                : `서버 세션 권위 확인 불가 · ${authorityResult.reason}`}
+                ? `${authority?.trading_date ?? "거래일 미확인"} · ET`
+                : "거래 시간 조회 실패"}
             >
               {authorityResult.state !== "available"
                 ? "현재 세션 확인 불가"
@@ -395,18 +398,11 @@ export default function DeskPage({
                 className="ds-badge ds-badge--muted"
                 data-testid="domestic-session-label"
                 style={{ flex: "none", whiteSpace: "nowrap" }}
-                title={domesticMarketStatus.hint}
+                title={domesticMarketStatus.label}
               >
                 {domesticMarketStatus.label}
               </span>
-              <span
-                className="ds-hint hidden md:inline"
-                data-testid="domestic-session-schedule"
-                title={domesticMarketStatus.hint}
-                style={{ flex: "none", whiteSpace: "nowrap" }}
-              >
-                {domesticMarketStatus.hint}
-              </span>
+
             </>
           ) : null}
           {/* **지금 보고 있는 차트 계열**이 세션으로 갈리지 않았다는 고지.
@@ -426,7 +422,7 @@ export default function DeskPage({
               차트 세션 미분리
             </span>
           ) : null}
-          {aftermarketNote && session === "J" ? (
+          {aftermarketNote && session === "J" && domesticMarketStatus?.label !== "장 마감" ? (
             <span
               className="ds-badge ds-badge--muted"
               data-testid="aftermarket-support-note"
@@ -448,10 +444,10 @@ export default function DeskPage({
               aria-expanded={dataStatusOpen}
               aria-controls="desk-live-data-status"
               onClick={() => setDataStatusOpen((open) => !open)}
-              style={{ cursor: "pointer", font: "inherit" }}
+              style={{ cursor: "pointer" }}
             >
               {quoteStreamFresh ? "실시간 연결됨" : liveDomains.length > 0 ? "최근 조회" : "연결 대기"}
-              {lastSync ? ` · ${lastSync}` : ""}
+              {lastSync ? ` · ${lastSync} KST` : ""}
             </button>
             {slot("account").phase === "failed" && merged.account ? (
               <span role="status" className="ds-caption ds-down" style={{ display: "block" }}>
@@ -466,7 +462,7 @@ export default function DeskPage({
                 className="ds-card ds-data-sm"
                 style={{ position: "absolute", zIndex: 80, top: "calc(100% + 6px)", left: 0, minWidth: 330, maxWidth: "min(560px, 80vw)", maxHeight: 360, overflow: "auto", margin: 0, padding: 12, whiteSpace: "pre-wrap" }}
               >
-                시세 {quoteStreamFresh ? "실시간 연결됨" : "최근 조회값 표시"} · 호가 {orderbookMeta?.connected ? "실시간 연결됨" : "연결 대기"}
+                시세 {quoteStreamFresh ? "실시간" : livePrice != null ? "마지막 조회" : "미조회"} · 호가 {orderbookMeta?.connected ? "실시간" : orderbookMeta ? "마지막 호가" : "미조회"}
               </pre>
             ) : null}
           </div>
@@ -569,6 +565,7 @@ export default function DeskPage({
             /* 봉을 만든 세션 축. 거래소 축(국장)이면 축이 달라도 가격은 쓰고
                거래량만 막는다. 시각 창 축(미장 세션)이면 계열이 그 창으로 이미
                잘려 있어 다른 세션 표본은 통째로 버린다(규칙 12). */
+            selectedSession={session}
             candleAxis={feedEnabled ? overlay.candleAxis : undefined}
             candleAuthority={feedEnabled ? overlay.candleAuthority : undefined}
             persistenceCoverage={feedEnabled ? overlay.persistenceCoverage : undefined}
@@ -641,7 +638,7 @@ export default function DeskPage({
         <>
           {/* 레일 박스도 전부 세로 조절 가능하다 — 호가를 길게 보고 싶은
               사람과 체결을 길게 보고 싶은 사람이 다르다. */}
-          <DeskResizable storageKey="rail-orderbook" storagePrefix={storagePrefix} initial={420} min={200} contentMinimum>
+          <DeskResizable storageKey="rail-orderbook" storagePrefix={storagePrefix} initial={askLevels?.length ? 360 : 120} min={120}>
             <DeskPanelBoundary label="호가" resetKey={`${selected}|${session}`}>
               <DeskOrderBook
                 presentation={P}
@@ -692,13 +689,13 @@ export default function DeskPage({
               mutationDisabledReason={orderController.disabledReason}
             />
           </DeskResizable>
-          <DeskResizable storageKey="rail-peers" storagePrefix={storagePrefix} initial={240} min={120}>
+          {P.hasFlow && <DeskResizable storageKey="rail-peers" storagePrefix={storagePrefix} initial={240} min={120}>
             <DeskPeerPanel presentation={P} rows={merged.peers} status={slot("flow")} />
-          </DeskResizable>
+          </DeskResizable>}
         </>
       }
       /* 종목 기본 정보는 페이지 최하단으로 — 위쪽 세로 공간을 차트에 준다. */
-      footer={
+      footer={merged.hero?.rows.length ?
         <DeskHeroStatsBar
           stats={merged.hero}
           status={slot("hero")}
@@ -707,7 +704,7 @@ export default function DeskPage({
           collapsed={heroCollapsed}
           onToggle={() => setHeroCollapsed((v) => !v)}
           variant="footer"
-        />
+        /> : undefined
       }
       />
       )}

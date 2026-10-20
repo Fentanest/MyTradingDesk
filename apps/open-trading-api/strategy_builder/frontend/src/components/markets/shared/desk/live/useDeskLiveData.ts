@@ -871,9 +871,7 @@ export function useDeskLiveData({
           }).catch(() => { /* The adapter returns an empty indication on lookup failure. */ });
         }
         try {
-          const patch = await (adapter.market === "us"
-            ? withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }))
-            : fetcher({ ...context, signal: controller.signal }));
+          const patch = await withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }));
           const current = makeCtx();
           if (!scopeCurrent() || !responseStillCurrent(
             { code: context.code, session: responseSession(context), generation },
@@ -983,7 +981,7 @@ export function useDeskLiveData({
   // a list failure, or an unauthenticated account). Successful replies recover
   // normally; a poll or authority refresh does not reset this display deadline.
   useEffect(() => {
-    if (market !== "us" || !enabled) return;
+    if (!enabled) return;
     const timer = window.setTimeout(() => setStatus(prev => {
       const next = { ...prev };
       for (const domain of Object.keys(next) as DeskLiveDomain[]) {

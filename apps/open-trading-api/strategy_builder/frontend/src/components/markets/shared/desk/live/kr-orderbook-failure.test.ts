@@ -19,7 +19,7 @@ for (const failure of ["network_error", "503", "present_false"]) {
     try {
       const ctx = { code: "005930", session: "J" as const, timeframe: "D" };
       const auction = krDeskLiveAdapter.fetchAuction!(ctx);
-      await assert.rejects(krDeskLiveAdapter.fetchOrderbook(ctx), /LS 호가 데이터가 없습니다/);
+      await assert.rejects(krDeskLiveAdapter.fetchOrderbook(ctx), /offline fixture|unavailable|호가 자료 없음/);
       assert.deepEqual(await auction, { overlay: { auction: null } });
     } finally { globalThis.fetch = original; }
   });

@@ -412,6 +412,7 @@ export type DeskLiveQuoteFrame = {
 
 /** 호가 스트림 한 프레임 — 사다리 순서는 `fetchOrderbook` 과 동일 규약. */
 export type DeskLiveBookFrame = {
+  quotedLabel?: string;
   code: string;
   /** 먼 매도호가가 배열 앞(사다리 상단). */
   asks: DeskLevel[];

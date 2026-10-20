@@ -406,7 +406,8 @@ test("N15-R3-3 supply_paused keeps the last verified prefix out of the current v
   const badge = sessionFormingBadge(f);
   assert.equal(badge.tone, "muted");
   assert.match(badge.text, /공급 중단/);
-  assert.match(badge.text, /g3203_preserved_sample_daytime_supply_gap/);
+  assert.equal(f.supply?.reason, "g3203_preserved_sample_daytime_supply_gap");
+  assert.doesNotMatch(badge.text, /g3203_preserved_sample_daytime_supply_gap/);
   assert.match(badge.text, /현재값 아님/);
   assert.doesNotMatch(badge.text, /체결 없음|무체결|휴장|마감/);
 });
@@ -500,7 +501,7 @@ test("N15-R3-3 provider D keeps its name in every session (not an after-hours cu
     assert.equal(f.supply?.state, "unknown");
     const badge = sessionFormingBadge(f);
     assert.equal(badge.tone, "current");
-    assert.match(badge.text, /정규 기준 공급자 미확정 D/);
+    assert.match(badge.text, /정규장 잠정값/);
     assert.doesNotMatch(badge.text, /애프터|누적/);
   }
 });

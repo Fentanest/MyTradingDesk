@@ -118,7 +118,7 @@ export function revalueDeskPortfolio({
     account: {
       ...account,
       evalAmount: account.evalAmount + (liveEval - snapshotEval),
-      totalEval: account.totalEval + (liveEval - snapshotEval),
+      totalEval: account.totalEval == null ? null : account.totalEval + (liveEval - snapshotEval),
       unrealized: nextUnrealized,
       unrealizedRate: account.buyAmount === null || account.unrealizedRate === null
         ? null : account.buyAmount > 0 ? (nextUnrealized / account.buyAmount) * 100 : 0,

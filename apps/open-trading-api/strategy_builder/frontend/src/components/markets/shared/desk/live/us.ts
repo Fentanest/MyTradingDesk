@@ -1,3 +1,5 @@
+import { fetchLastDeskOrderbook } from "./orderbook";
+import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
 import { receiveSessionAuthority } from "@/lib/api/session-authority";
 import type { IntradayDelivery } from "@/lib/api/intraday-http";
 import { US_RULES } from "./market-rules";
@@ -378,7 +380,7 @@ async function loadUsChart(
  */
 function chartSourceNote(series: OverseasLsChartSeries): string {
   const notes: string[] = [];
-  if (series.stale) notes.push("스테일 캐시 응답");
+  if (series.stale) notes.push("마지막 조회");
   if (series.error) notes.push(series.error);
   if (series.liveError) notes.push(series.liveError);
   if (series.truncated) {
@@ -477,10 +479,10 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   });
   const picked = rows.get(selected);
   if (picked) overlay.tiles = [
-    { label: "Open", value: picked.open > 0 ? usdPrice(picked.open) : "―" },
-    { label: "High", value: picked.high > 0 ? usdPrice(picked.high) : "―", tone: picked.high > 0 ? "ds-up" : undefined },
-    { label: "Low", value: picked.low > 0 ? usdPrice(picked.low) : "―", tone: picked.low > 0 ? "ds-down" : undefined },
-    { label: "Volume", value: Number.isFinite(picked.quoteFrame?.acc_volume) || Number.isFinite(picked.quoteFrame?.trade_volume) ? usdQty(picked.volume) : "―" },
+    { label: "시가", value: picked.open > 0 ? usdPrice(picked.open) : "―" },
+    { label: "고가", value: picked.high > 0 ? usdPrice(picked.high) : "―", tone: picked.high > 0 ? "ds-up" : undefined },
+    { label: "저가", value: picked.low > 0 ? usdPrice(picked.low) : "―", tone: picked.low > 0 ? "ds-down" : undefined },
+    { label: "거래량", value: Number.isFinite(picked.quoteFrame?.acc_volume) || Number.isFinite(picked.quoteFrame?.trade_volume) ? usdQty(picked.volume) : "―" },
   ];
   return { overlay, partialNote: notes.join(" · ") || undefined, quoteError };
 }
@@ -501,19 +503,10 @@ async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const d = authority && quote?.quoteFrame && usCurrentQuoteAxis(quote.quoteFrame, ctx.session, authority) ? quote : undefined;
   if (!d && !detail) throw new Error("종목 정보를 불러올 수 없습니다.");
   const rows: { label: string; value: string; tone?: string }[] = [];
-  if (d && d.volume > 0) rows.push({ label: "Volume", value: usdQty(d.volume) });
-  if (d && d.turnover > 0) rows.push({ label: "Turnover", value: usdCompact(d.turnover) });
-  if (d && d.open > 0) rows.push({ label: "Open", value: usdPrice(d.open) });
-  if (d && d.high > 0) rows.push({ label: "High", value: usdPrice(d.high), tone: "ds-up" });
-  if (d && d.low > 0) rows.push({ label: "Low", value: usdPrice(d.low), tone: "ds-down" });
-  if ((detail?.fields.w52_high ?? 0) > 0) rows.push({ label: "52 Week High", value: usdPrice(detail?.fields.w52_high ?? 0), tone: "ds-up" });
-  if ((detail?.fields.w52_low ?? 0) > 0) rows.push({ label: "52 Week Low", value: usdPrice(detail?.fields.w52_low ?? 0), tone: "ds-down" });
+  if ((detail?.fields.w52_high ?? 0) > 0) rows.push({ label: "52주 최고", value: usdPrice(detail?.fields.w52_high ?? 0), tone: "ds-up" });
+  if ((detail?.fields.w52_low ?? 0) > 0) rows.push({ label: "52주 최저", value: usdPrice(detail?.fields.w52_low ?? 0), tone: "ds-down" });
   if ((detail?.fields.per ?? 0) !== 0) rows.push({ label: "PER", value: (detail?.fields.per ?? 0).toFixed(2) });
   if ((detail?.fields.eps ?? 0) !== 0) rows.push({ label: "EPS", value: usdPrice(detail?.fields.eps ?? 0) });
-  rows.push({
-    label: "Market Cap",
-    value: "미제공",
-  });
   if (rows.length === 0) throw new Error("표시할 요약 항목이 없습니다");
   return {
     overlay: { hero: { rows } },
@@ -707,7 +700,7 @@ async function loadUsPeriodCandles(
 }> {
   const series = await loadUsChart(symbol, timeframe, signal, undefined, validation, formingRenew);
   const sourceNote = chartSourceNote(series);
-  if (series.bars.length === 0 && series.error) throw new Error(series.error);
+  if (series.bars.length === 0 && (series.error || series.liveError || series.liveLegOutcome === "error")) throw new Error("차트 조회 실패");
 
   const dailyNote = "확정 D/W/M/Y는 정규장 기준 공식 봉";
   // 미장 D는 서버가 지목한 현재 권위 봉만 regular 틱 overlay 대상으로 삼는다.
@@ -850,7 +843,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 
   // 조회 자체가 실패했으면 도메인 실패로 올려 직전 표시를 유지한다(사유는 status 칩).
   // 성공했는데 봉이 0 이면 그건 **실제 상태**라 빈 계열 + 사유로 남긴다(아래).
-  if (series.bars.length === 0 && series.error) throw new Error(series.error);
+  if (series.bars.length === 0 && (series.error || series.liveError || series.liveLegOutcome === "error")) throw new Error("차트 조회 실패");
   // 부분 분봉을 그리면 직후 실시간 틱이 지표를 다시 계산하면서 과거 공백 양쪽을
   // 같은 MA/볼린저 창으로 잇는다. 서버가 미완을 증명한 계열은 아예 적용하지 않아
   // 직전 완전 계열을 유지한다. 추가 provider 호출이나 다른 축 폴백은 만들지 않는다.
@@ -957,18 +950,10 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 
 async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
-  const session = activeUsSession(ctx.session);
-  const authority = currentUsAuthority(ctx);
-  if (!authority || !session || session !== authority.active_session) {
-    return { overlay: { asks: undefined, bids: undefined }, partialNote: "현재 세션의 호가 데이터가 없습니다." };
-  }
-  const exchange = actualExchangeOf(symbol);
-  if (!exchange) throw new Error("선택 종목의 실제 거래소를 확인할 수 없습니다");
-  // GSH currently exposes a receipt-derived date rather than an original book
-  // date. Hotime alone cannot prove the current trading date/session, and quote
-  // provenance must not be attached to the book. Preserve explicit unavailable.
-  void exchange;
-  return { overlay: { asks: undefined, bids: undefined }, partialNote: "현재 세션의 호가 데이터가 없습니다." };
+  // Existing snapshot read also registers the selected desk's book demand.
+  // The display response, not a receipt-derived local clock, proves date/session.
+  await getOverseasOrderbookSnapshot(symbol, undefined, actualExchangeOf(symbol) ?? undefined, { signal: ctx.signal });
+  return fetchLastDeskOrderbook({ ...ctx, code: symbol }, "us");
 }
 
 /* ── 당일 3분봉 ─────────────────────────────────────────────────────────
@@ -1017,7 +1002,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     // 공유하므로 추가 홉이 실질적으로 0 이다.
     loadUsChart(symbol, "D", ctx.signal).catch(() => null),
   ]);
-  if (minuteSeries.bars.length === 0 && minuteSeries.error) throw new Error(minuteSeries.error);
+  if (minuteSeries.bars.length === 0 && (minuteSeries.error || minuteSeries.liveError || minuteSeries.liveLegOutcome === "error")) throw new Error("분봉 조회 실패");
   const notes: string[] = [];
   notes.push(`전 세션 · ${US_SESSION_WINDOW_NOTICE}`);
   if (!minuteSeries.deskChart || minuteSeries.deskChart.state !== "available") {
@@ -1237,14 +1222,16 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       mode: "실전",
       accountNo: infoRes?.data?.account_no_full ?? infoRes?.data?.account_no ?? "—",
       productCode: infoRes?.data?.prod_code,
-      cash: isToss ? summary.cashAmount ?? null : 0,
+      cash: summary.cashAmount ?? null,
+      cashState: summary.cashAmount == null ? "unavailable" : "actual",
+      totalEvalStatus: summary.totalEvaluationStatus ?? "partial",
       ...(isToss ? { cashLabel: "주문가능 현금", cashState: summary.cashAmount == null ? "unavailable" as const : "actual" as const,
         cashReason: summary.cashAmount == null ? "USD 주문가능 현금 조회 실패" : undefined,
         totalEvalStatus: summary.totalEvaluationStatus ?? "partial" as const } : {}),
       // 토스의 미조회 null을 합계 매입금액·손익률 표시까지 보존한다.
       buyAmount: summary.totalBuyAmount,
       evalAmount: totalEval,
-      totalEval: isToss ? summary.totalEvaluation ?? totalEval : totalEval,
+      totalEval: summary.totalEvaluation ?? null,
       unrealized: summary.totalProfitLoss,
       unrealizedRate: summary.totalProfitRate,
       realized: (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss" ? null : summary.realizedProfitLoss,
@@ -1255,7 +1242,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     holdings,
     selected,
     orderableQty: rawMine?.orderableQty,
-    partialNote: isToss ? summary.cashAmount == null ? "USD 주문가능 현금 확인 불가 · 부분 총평가" : "공식 주문가능 현금 포함 · 출금가능·예수금과 다를 수 있음" : "브로커 공통 잔고 계약에 외화 예수금이 없어 0으로 표시",
+    partialNote: summary.cashAmount == null ? "현금 미조회 · 일부 평가" : "",
   });
 }
 
@@ -1323,6 +1310,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       openQty: row.remainingQty,
       status: usHistoryDeskStatus(row),
       orderNo: row.orderNo,
+      orderDate: row.orderDate,
       orderVenue: row.exchange || undefined,
       orgNo: row.orderBranchNo || undefined,
       code: normalizeSymbol(row.symbol),
@@ -1342,6 +1330,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
             ? "체결"
             : "접수",
       orderNo: order.orderNo,
+      orderDate: "orderDate" in order && typeof order.orderDate === "string" ? order.orderDate : undefined,
       orderVenue: order.exchange || undefined,
       code: normalizeSymbol(order.symbol),
     }),

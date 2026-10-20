@@ -283,12 +283,12 @@ function DeskWatchlistSidebarImpl({
              줄바꿈 대신 말줄임(title 로 전문 노출)으로 처리한다. */
           style={{
             background: "none", border: "none", width: "100%", textAlign: "left",
-            flexDirection: "column", alignItems: "stretch", gap: 2,
+            flexDirection: "column", alignItems: "stretch", gap: 4, flexShrink: 0, minHeight: 84,
           }}
         >
           <span
             style={{
-              display: "block", fontWeight: 600,
+              display: "block", fontWeight: 600, flexShrink: 0,
               whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
             }}
             title={w.name}
@@ -317,6 +317,7 @@ function DeskWatchlistSidebarImpl({
               {w.rate == null ? "―" : `${w.rate > 0 ? "+" : ""}${w.rate.toFixed(2)}%`}
             </span>
           </span>
+          {w.quoteLabel && <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>{w.quoteLabel}</span>}
         </button>
       ))}
     </aside>
@@ -349,7 +350,7 @@ export function DeskQuoteTiles({
                 </>
               ) : (
                 <>
-                  <span className="ds-stat-label">―</span>
+                  <span className="ds-stat-label">{["시가", "고가", "저가", "거래량"][i]}</span>
                   <span className="ds-data-lg" style={{ fontWeight: 700, color: "var(--ds-ink-faint)" }}>―</span>
                 </>
               )}
@@ -385,9 +386,9 @@ const strengthText = (v: number | null): string | null =>
 
 /** 호가 사다리의 거래소 축 라벨(J/NX/UN). */
 const ORDERBOOK_AXIS_LABEL: Record<"J" | "NX" | "UN", string> = {
-  J: "KRX 정규장 호가",
+  J: "KRX 호가",
   NX: "NXT 호가",
-  UN: "통합 호가(KRX+NXT)",
+  UN: "통합 호가",
 };
 
 /**
@@ -502,15 +503,9 @@ function DeskOrderBookImpl({
             <span
               className={`ds-badge ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}
               data-desk-orderbook-source={meta.connected ? "stream" : "rest-fallback"}
-              title={
-                meta.connected
-                  ? "호가 스트림(SSE)이 연결돼 있습니다(하트비트 수신 중)"
-                  : meta.disconnectNote
-                    ? `스트림이 끊겨 REST 폴 응답을 그리는 중입니다 — ${meta.disconnectNote}`
-                    : "스트림이 끊겨 REST 폴 응답을 그리는 중입니다"
-              }
+              title={meta.error ?? `${meta.sessionLabel ?? ""} · ${meta.source === "feed_snapshot" ? "마지막 관측" : "호가 조회"} · ${meta.syncedAt}`}
             >
-              {meta.connected ? "WS 실시간" : "REST 폴백"}
+              {meta.connected && !meta.displayOnly ? "실시간" : "마지막 호가"}
             </span>
           )}
         </div>
@@ -519,12 +514,12 @@ function DeskOrderBookImpl({
               NXT 잔량만 남는 것이 정상인데(unt_ = krx_ + nxt_), 표기가 없으면
               사용자에게는 "통합인데 NXT 호가가 보인다"로만 읽힌다 — 실제 제보가
               그것이었다. axisNote 는 축별 폴백이 일어났을 때 그 사유다(규칙 11). */}
-          {meta?.axis && (
+          {(meta?.axis || meta?.sessionLabel) && (
             <span
               className="ds-badge ds-badge--muted"
-              title={meta.axisNote ?? `이 사다리는 ${ORDERBOOK_AXIS_LABEL[meta.axis]} 잔량입니다`}
+              title={meta.axisNote ?? `이 사다리는 ${(meta.axis ? ORDERBOOK_AXIS_LABEL[meta.axis] : meta.sessionLabel)} 잔량입니다`}
             >
-              {ORDERBOOK_AXIS_LABEL[meta.axis]}
+              {(meta.axis ? ORDERBOOK_AXIS_LABEL[meta.axis] : meta.sessionLabel)}
             </span>
           )}
           {meta?.axisNote && (
@@ -583,7 +578,7 @@ function DeskOrderBookImpl({
                 <span className="ds-ob-qty-num">{presentation.qty(a.qty)}주</span>
               </td>
               <td className="ds-ob-price-cell ds-down" style={{ fontWeight: 600 }}>
-                <button className="ds-ob-price" onClick={() => onSelectPrice?.(a.px)}>{presentation.price(a.px)}</button>
+                <button className="ds-ob-price" onClick={() => !meta?.displayOnly && onSelectPrice?.(a.px)}>{presentation.price(a.px)}</button>
               </td>
               <td className="ds-ob-void" />
             </tr>
@@ -599,7 +594,7 @@ function DeskOrderBookImpl({
             <tr key={b.px}>
               <td className="ds-ob-void" />
               <td className="ds-ob-price-cell ds-up" style={{ fontWeight: 600 }}>
-                <button className="ds-ob-price" onClick={() => onSelectPrice?.(b.px)}>{presentation.price(b.px)}</button>
+                <button className="ds-ob-price" onClick={() => !meta?.displayOnly && onSelectPrice?.(b.px)}>{presentation.price(b.px)}</button>
               </td>
               <td
                 className="ds-data-sm ds-ob-qty ds-ob-qty--bid"
@@ -650,7 +645,7 @@ function DeskTapeImpl({
         <tbody>
           {(trades ?? []).map((t, i) => (
             <tr key={i}>
-              <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{t.t}</td>
+              <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{t.t} {presentation.id === "us" ? "ET" : "KST"}</td>
               <td className={`ds-t-right ${t.side === "매수" ? "ds-up" : "ds-down"}`} style={{ fontWeight: 600 }}>
                 {presentation.price(t.px)}
               </td>

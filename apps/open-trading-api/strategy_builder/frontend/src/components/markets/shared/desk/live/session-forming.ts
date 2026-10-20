@@ -185,16 +185,16 @@ export function sessionFormingBadge(forming: DeskSessionFormingBar): {
       return {
         text:
           forming.kind === "quote_seed"
-            ? "오늘 칸 · 정규 기준 보정 시드 · 표시 전용"
+            ? "오늘 · 정규장 잠정값"
             : forming.kind === "own_feed_aggregate"
-              ? "오늘 칸 · API 관측 기준 세션 집계 · 표시 전용"
-              : "오늘 칸 · 정규 기준 공급자 미확정 D · 표시 전용",
+              ? "오늘 · 세션 일부 반영"
+              : "오늘 · 정규장 잠정값",
         tone: "current",
       };
     case "no_trade":
       return { text: "오늘 칸 · 거래 없음 또는 미제공 · 표시 전용", tone: "muted" };
     case "supply_paused": {
-      const why = forming.supply?.reason ? ` · ${forming.supply.reason}` : "";
+      const why = "";
       return {
         text: forming.reason === "last_observed_prefix"
           ? `오늘 칸 · 공급 중단${why} · 마지막 관측 구간까지만(현재값 아님)`
@@ -203,11 +203,11 @@ export function sessionFormingBadge(forming: DeskSessionFormingBar): {
       };
     }
     case "stale":
-      return { text: "오늘 칸 · 서버 권위 만료 · 갱신 중", tone: "muted" };
+      return { text: "오늘 · 갱신 중", tone: "muted" };
     default: {
       // N15-R3-5: the provider-D and quote-seed outcomes are authority states.
       const provider = PROVIDER_AUTHORITY_TEXT[forming.reason];
-      return { text: provider ? `오늘 칸 · ${provider}` : `오늘 칸 unavailable · ${forming.reason}`, tone: "muted" };
+      return { text: provider ? `오늘 칸 · ${provider}` : "오늘 · 조회 실패", tone: "muted" };
     }
   }
 }
@@ -242,41 +242,11 @@ export function sessionFormingTooltip(
   forming: DeskSessionFormingBar,
   indicatorBasis: { tradingDate: string | null; includesUnsettled: boolean },
 ): string {
-  const parts: string[] = [];
-  const source =
-    forming.kind === "quote_seed"
-      ? "정규장 보정 시드(공급자 행 아님 · provisional)"
-      : forming.kind === "provider_unsettled"
-        ? "정규 기준 공급자 미확정 D"
-        : forming.kind === "own_feed_aggregate"
-          ? "API 관측 기준 1분 prefix 집계 · 탐지 불가능한 공급 누락이 포함될 수 있음"
-          : "원천 없음";
-  parts.push(`원천 ${source}${forming.supply?.source ? ` · TR ${forming.supply.source}` : ""}`);
-  if (forming.session) {
-    const basis = forming.priceBasis === "official_regular" ? "정규장(official_regular)" : forming.priceBasis ?? "미상";
-    parts.push(`표시 세션 ${SESSION_TEXT[forming.session] ?? forming.session} · 가격 기준 ${basis}`);
-  }
-  parts.push(`상태 ${forming.state} · 사유 ${forming.reason}`);
-  if (forming.supply?.state === "supply_unavailable") {
-    parts.push(`공급 정책 ${forming.supply.reason ?? "사유 미상"}(무체결·휴장 아님)`);
-  }
-  if (forming.kind === "provider_unsettled" || forming.kind === "quote_seed") {
-    if (forming.observedAt != null) parts.push(`취득 ${utc(forming.observedAt)}(체결 시각 아님)`);
-  } else if (forming.observedAt != null) {
-    parts.push(`관측 ${utc(forming.observedAt)}(체결 시각 아님)`);
-  }
-  parts.push(
-    forming.dataAsOf != null
-      ? `data_as_of ${utc(forming.dataAsOf)}`
-      : `data_as_of 없음(${forming.dataAsOfReason ?? "unreported"})`,
-  );
-  if (forming.identityKey) parts.push(`권위 ${forming.identityKey.slice(0, 12)}`);
-  const basisDate = indicatorBasis.tradingDate ?? "없음";
-  parts.push(
-    forming.kind === "provider_unsettled" || forming.kind === "quote_seed"
-      ? `공식 지표 기준일 ${basisDate}${indicatorBasis.includesUnsettled ? "(공급자 미확정 D 포함)" : ""}`
-      : `공식 MA/RSI·전략·백테스트·워치봇 입력 제외 · 공식 지표 기준일 ${basisDate}`,
-  );
-  parts.push("표시 전용 · 저장 안 함");
+  const parts = [sessionFormingBadge(forming).text];
+  if (forming.session) parts.push(SESSION_TEXT[forming.session] ?? "세션 미확인");
+  if (forming.dataAsOf != null) parts.push(`자료 기준 ${utc(forming.dataAsOf)}`);
+  else if (forming.observedAt != null) parts.push(`관측 ${utc(forming.observedAt)}`);
+  if (forming.kind === "own_feed_aggregate") parts.push("지표 제외");
+  if (indicatorBasis.tradingDate) parts.push(`지표 기준 ${indicatorBasis.tradingDate}`);
   return parts.join(" · ");
 }

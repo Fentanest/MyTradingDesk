@@ -155,7 +155,7 @@ const KR_FACTS: FactSpec[] = [
 const US_FACTS: FactSpec[] = [
   { label: "종목명", keys: ["Name"] },
   { label: "섹터", keys: ["Sector"] },
-  { label: "산업", keys: ["Industry"] },
+  { label: "산업", keys: ["Industry"], format: (raw) => ({ Technology: "기술", Healthcare: "헬스케어", Financial: "금융", Industrials: "산업재", Energy: "에너지", "Consumer Cyclical": "경기소비재" }[raw] ?? raw) },
   {
     label: "시가총액",
     keys: ["Market Cap"],
@@ -197,7 +197,10 @@ function buildFacts(panel: ContextPanelResponse, market: ContextMarket): DeskSto
     const key = spec.keys.find((k) => (kv.get(k) ?? "").trim().length > 0);
     if (!key) continue;
     const raw = (kv.get(key) ?? "").trim();
-    const value = spec.format ? spec.format(raw) : raw;
+    // Finnhub profile2's capitalization is millions of USD; Yahoo's is USD.
+    const finnhub = /Finnhub/i.test(kv.get("Source") ?? "");
+    const value = market === "us" && spec.label === "시가총액" && finnhub && toNumber(raw) != null
+      ? formatUsdFromMillion(toNumber(raw)!) : spec.format ? spec.format(raw) : raw;
     if (value) facts.push({ label: spec.label, value });
   }
   return facts;
@@ -531,7 +534,7 @@ export async function fetchContextStockInfo(
   // 목록 페이지로 대체한 건수를 카드 부제에 그대로 노출한다.
   const hubOnly = stockInfo.reports.filter((r) => r.hrefIsHub).length;
   if (hubOnly > 0) {
-    notes.push(`리포트 원문 링크 미제공 ${hubOnly}건 — 커버리지·종목 목록 페이지로 연결`);
+    notes.push(`리포트 링크 없음 ${hubOnly}건 — 커버리지·종목 목록 페이지로 연결`);
   }
 
   return { overlay: { stockInfo }, partialNote: notes.join(" · ") || undefined };

@@ -64,11 +64,11 @@ export function mergeOrderRows<H, P>(
 ): DeskOrder[] {
   const byNo = new Map<string, DeskOrder>();
   const noId: DeskOrder[] = [];
-  const put = (order: DeskOrder) => (order.orderNo ? byNo.set(order.orderNo, order) : noId.push(order));
+  const put = (order: DeskOrder) => (order.orderNo && order.orderDate ? byNo.set(`${order.orderDate}:${order.code ?? ""}:${order.orderNo}`, order) : noId.push(order));
   for (const row of historyRows ?? []) put(mapHistory(row));
   for (const row of pendingRows ?? []) put(mapPending(row));
   // Both adapters request today's rows and use HH:MM:SS labels.
-  return [...byNo.values(), ...noId].sort((a, b) => b.time.localeCompare(a.time));
+  return [...byNo.values(), ...noId].sort((a, b) => `${b.orderDate ?? ""} ${b.time}`.localeCompare(`${a.orderDate ?? ""} ${a.time}`));
 }
 
 /** Authentication and failure policy run in the adapter before this result assembly. */

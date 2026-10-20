@@ -1,3 +1,4 @@
+import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
 import type { IntradayDelivery } from "@/lib/api/intraday-http";
 /**
@@ -440,31 +441,22 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     if (ctx.signal?.aborted) throw error;
     // LS 버스 미가동(장 마감 등) — 다른 원천이나 세션으로 자동 폴백하지 않는다.
   }
-  if (quotes.size === 0) throw new Error("시세 응답이 비어 있습니다");
+
 
   const overlay: DeskDomainPatch["overlay"] = {};
   const notes: string[] = [];
   if (watchlistError) notes.push(watchlistError);
 
-  if (entries.length > 0) {
-    const instruments = entries
-      .map((entry) => {
-        const quote = quotes.get(entry.code);
-        if (!quote) return null;
-        return {
-          code: entry.code,
-          name: entry.name,
-          price: quote.price,
-          rate: quote.change_rate,
-        };
-      })
-      .filter((v): v is NonNullable<typeof v> => v !== null);
-    if (instruments.length > 0) {
-      overlay.watchlist = instruments;
-      if (instruments.length < entries.length) {
-        notes.push(`시세 미수신 ${entries.length - instruments.length}종목 제외`);
-      }
-    }
+  // Membership is independent of quote availability, including a cold closed-market visit.
+  if (!watchlistError) {
+    overlay.watchlist = entries.map((entry) => ({
+      code: entry.code, name: entry.name, exchange: entry.exchange,
+      price: quotes.get(entry.code)?.price ?? null,
+      rate: quotes.get(entry.code)?.change_rate ?? null,
+    }));
+    overlay.watchlistStatus = { state: entries.length ? "ready" : "empty" };
+  } else {
+    overlay.watchlistStatus = { state: "error", reason: "종목 목록 조회 실패" };
   }
 
   const picked = quotes.get(selected);
@@ -479,7 +471,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     notes.push("선택 종목 시세 미수신 — 타일 실데이터 없음");
   }
 
-  return { overlay, partialNote: notes.join(" · ") || undefined };
+  return { overlay, quoteError: quotes.size === 0 ? "시세 조회 실패" : undefined, partialNote: notes.join(" · ") || undefined };
 }
 
 /* ── 종목 상단 요약 ─────────────────────────────────────────────────────── */
@@ -1044,7 +1036,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       ).then((response) => ({ response, receivedAt: performance.now() })),
       withDeskRequestTimeout(ctx.signal, (signal) =>
         getLsRealtimePrices([code], session, { signal }),
-      ),
+      ).catch(() => null),
     ]);
     // 보조 시세 응답이 늦어도 호가 응답 자체를 받은 시각을 보존한다.
     const { response: obResponse, receivedAt } = bookResponse;
@@ -1078,7 +1070,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
             // 실제 연결 여부는 소비자가 **마지막 스트림 프레임 적용 시각**으로
             // 판정해 덮어쓴다(DeskPage 의 bookStreamFresh).
             connected: false,
-            syncedAt: nowTimeLabel(),
+            syncedAt: bookObservationLabel(ob),
             ts: ob.recv_ts,
             receivedAt,
             error: null,
@@ -1096,7 +1088,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     if (ctx.signal?.aborted) throw error;
     // LS 미가동 — 다른 원천으로 자동 폴백하지 않는다.
   }
-  throw new Error(`선택 세션(${ctx.session}) LS 호가 데이터가 없습니다`);
+  return fetchLastDeskOrderbook(ctx, "kr");
 }
 
 // Expected values have their own patch: a missing book must still fail and
@@ -1737,6 +1729,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
  */
 
 type KrBookFrame = {
+  date?: string; hotime?: string; tz?: string;
   stock_code?: string;
   ask_prices?: number[];
   ask_volumes?: number[];
@@ -1896,7 +1889,7 @@ function openKrOrderbookStream(
   let strength: number | null = null;
   const buffer = createFlushBuffer<DeskLiveBookFrame>((batch) => {
     const latest = batch[batch.length - 1];
-    if (latest) onBook(latest, strength, nowTimeLabel());
+    if (latest) onBook(latest, strength, latest.quotedLabel ?? "호가 시각 미상");
   });
   const close = openDeskSse(
     realtimeOrderbookStreamUrl([code], ctx.session as SessionQuoteMarket),
@@ -1921,6 +1914,7 @@ function openKrOrderbookStream(
             code,
             asks,
             bids,
+            quotedLabel: bookObservationLabel(raw),
             totalAsk: raw.total_ask_volume ?? 0,
             totalBid: raw.total_bid_volume ?? 0,
             ts: Number.isFinite(raw.recv_ts) ? Number(raw.recv_ts) : undefined,

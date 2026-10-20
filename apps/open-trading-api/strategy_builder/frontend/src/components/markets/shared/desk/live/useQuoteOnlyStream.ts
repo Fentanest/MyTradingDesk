@@ -18,8 +18,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   getLastKnownPrices,
+  decodeLastKnownPrices,
   type LastKnownPriceAxis,
 } from "@/lib/api/market";
+import { ApiError } from "@/lib/api/client";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import type { MarketId } from "../types";
 import { marketRulesFor } from "./market-rules";
@@ -145,9 +147,9 @@ export function quoteSnapshotAfter(
   if (
     axisState === "closed" && candidate.priceDate !== "" &&
     candidate.priceDate === current.priceDate &&
-    (candidate.source === "daily_close" || current.source === "daily_close")
+    (["daily_close", "daily_close_full"].includes(candidate.source) || ["daily_close", "daily_close_full"].includes(current.source))
   ) {
-    return candidate.source === "daily_close" && current.source !== "daily_close";
+    return ["daily_close", "daily_close_full"].includes(candidate.source) && !["daily_close", "daily_close_full"].includes(current.source);
   }
   if (candidate.quotedAt != null && current.quotedAt != null) {
     if (candidate.quotedAt !== current.quotedAt) return candidate.quotedAt > current.quotedAt;
@@ -168,13 +170,14 @@ export function quoteSourceLabel(
   market: MarketId,
 ): string | null {
   if (!quote) return null;
-  if (quote.source === "daily_close") {
-    return `종가 (${quote.priceDate || "거래일 미상"}) · 공식 일봉`;
+  if ((quote.source === "daily_close" || quote.source === "daily_close_full")) {
+    return `${quote.source === "daily_close_full" ? "애프터 포함 일봉" : market === "kr" && quote.axis !== "J" ? "일봉 종가" : "정규장 종가"} · ${quote.priceDate || "거래일 미상"}`;
   }
   let when = quote.priceDate || "시각 미상";
   if (quote.quotedAt != null) {
     when = new Intl.DateTimeFormat("ko-KR", {
       timeZone: marketRulesFor(market).timeZone,
+      year: "numeric", month: "2-digit", day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -182,7 +185,7 @@ export function quoteSourceLabel(
     }).format(new Date(quote.quotedAt));
   }
   const source = quote.source === "ls_sse" ? "LS 실시간" : "피드";
-  return `마지막 체결 (${when}) · ${source}`;
+  return `마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"} · ${source}`;
 }
 
 export function createQuoteOnlyStore(): QuoteOnlyStore {
@@ -318,7 +321,7 @@ export function useQuoteOnlyStream({
   );
 
   useEffect(() => {
-    store.reset(connectionKey);
+    if (store.getSnapshot().connectionKey !== connectionKey) store.reset(connectionKey);
     if (!enabled || !pageVisible || !openStream || !codesKey) return;
     const streamCodes = codesKey.split(",");
     const primary =
@@ -338,19 +341,26 @@ export function useQuoteOnlyStream({
       if (stopped || bootstrapPending) return;
       bootstrapPending = true;
       try {
+        let queryFailed = false;
         const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
           signal: abort.signal,
+        }).catch(error => {
+          if (!(error instanceof ApiError) || !error.payload) throw error;
+          const last = decodeLastKnownPrices(error.payload);
+          queryFailed = true;
+          return last;
         });
         if (stopped) return;
         const quotes = response.quotes
-          .filter(quote => market !== "us" || quoteContext.state !== "closed" || quote.source === "daily_close")
+          .filter(quote => market !== "us" || quoteContext.state !== "closed" || (quote.source === "daily_close" || quote.source === "daily_close_full"))
           .map((quote) => toLastKnownQuoteSnapshot(quote, market))
           .filter((quote): quote is DeskLiveQuoteSnapshot => quote != null);
         inferredAxisState = quoteContext.state ?? (
-          quotes.some((quote) => quote.source === "daily_close") ? "closed" : "open"
+          quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
         );
         store.applySnapshots(quotes, axis, inferredAxisState, connectionKey);
-        store.settleBootstrap(connectionKey);
+        if (queryFailed || ("query_failed" in response && response.query_failed)) store.fail("시세 갱신 실패 · 마지막 조회");
+        else store.settleBootstrap(connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {
           store.fail(error instanceof Error ? error.message : "마지막 체결 조회 실패");
@@ -393,7 +403,11 @@ export function useQuoteOnlyStream({
         void bootstrap();
       },
     );
+    const refresh = window.setInterval(() => {
+      if (Date.now() - store.getSnapshot().lastFrameAt > 30_000) void bootstrap();
+    }, 30_000);
     return () => {
+      window.clearInterval(refresh);
       stopped = true;
       abort.abort();
       close();

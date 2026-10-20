@@ -191,12 +191,14 @@ export async function fetchContextFinancials(
   const meta = panel.meta;
   const history = meta?.statement_history_groups ?? [];
   if (history.length === 0) {
-    throw new Error(panel.stale_reason || "재무 시계열이 비어 있습니다");
+    if (panel.status === "failed") throw new Error("재무 조회 실패");
   }
+
+  if (history.some(group => group.status === "failed") && !history.some(group => group.granularity)) throw new Error("재무 조회 실패");
 
   const unitLabel = meta?.statement_format?.unit_label?.trim() || (market === "kr" ? "백만원" : "백만USD");
   const scale = absoluteScale(unitLabel);
-  const notes: string[] = ["포괄손익계산서는 소스 미제공"];
+  const notes: string[] = [];
 
   // granularity 별 그룹 색인.
   const byGran = new Map<Granularity, HistoryGroup[]>();
@@ -263,6 +265,7 @@ export async function fetchContextFinancials(
           label: row.label,
           unit: rowUnit(row),
           values: slice(row.values),
+          failedPeriods: group.failed_periods,
         })),
       });
     }
@@ -280,6 +283,7 @@ export async function fetchContextFinancials(
           series: (income.series ?? []).map((row) => ({
             label: row.label,
             unit: scale.unit,
+            failedPeriods: income.failed_periods,
             values: slice(row.values).map((v) => (v == null ? null : Number((v * scale.factor).toFixed(2)))),
           })),
         }],
@@ -302,7 +306,9 @@ export async function fetchContextFinancials(
           return {
             label: row.label,
             // 소스는 과거→최신 순 — 최신이 왼쪽이 되게 뒤에서부터 읽는다.
-            values: reversed.map((_, i) => fmtMillion(values[tablePeriods.length - 1 - i])),
+            values: reversed.map((period, i) => values[tablePeriods.length - 1 - i] == null
+              ? group?.failed_periods?.includes(period) ? "조회 실패" : "자료 없음"
+              : fmtMillion(values[tablePeriods.length - 1 - i])),
           };
         }),
       };
@@ -328,27 +334,29 @@ export async function fetchContextFinancials(
         series: (income.series ?? []).map((row) => ({
           label: row.label,
           unit: scale.unit,
-          values: slice(row.values).map((v) => (v == null ? 0 : Number((v * scale.factor).toFixed(2)))),
+          failedPeriods: income.failed_periods,
+          values: slice(row.values).map((v) => (v == null ? null : Number((v * scale.factor).toFixed(2)))),
         })),
       };
     }
   }
 
   if (granularities.length === 0 || !fiveYear) {
-    throw new Error("재무 시계열 granularity 를 해석하지 못했습니다");
+    if (history.length > 0 && granularities.length === 0) throw new Error("재무 조회 실패");
+    fiveYear ??= { years: [], series: [] };
   }
 
   // byPeriod 는 Record 전체 키가 필요하다 — 소스에 없는 축은 연간으로 채운다
   // (현재 실측상 3축 전부 존재해 실행되지 않는 방어 경로).
   for (const p of ["연", "반기", "분기"] as DeskFinancialPeriod[]) {
-    if (!byPeriod[p]) byPeriod[p] = byPeriod["연"] ?? byPeriod[granularities[0]];
+    if (!byPeriod[p]) byPeriod[p] = byPeriod["연"] ?? byPeriod[granularities[0]] ?? { statements: { "손익계산서": { periods: [], rows: [] }, "포괄손익계산서": { periods: [], rows: [] }, "재무상태표": { periods: [], rows: [] }, "자본변동표": { periods: [], rows: [] }, "현금흐름표": { periods: [], rows: [] } } };
   }
 
   if (market === "us") {
-    notes.push("미장 재무상태·현금흐름은 최근 분기 스냅샷, 자본변동표 미제공(us_finance)");
+    notes.push("재무상태·현금흐름 · 최근 분기");
   }
-  if (panel.status && panel.status !== "ok") notes.push(`소스 상태: ${panel.status}`);
-  if (panel.stale_reason) notes.push(panel.stale_reason);
+  if (panel.status && panel.status !== "ok") notes.push("재무 일부 미조회");
+  if (panel.stale_reason) notes.push("마지막 조회 자료");
 
   const financials: Partial<DeskFinancials> = {
     ratioSeries,

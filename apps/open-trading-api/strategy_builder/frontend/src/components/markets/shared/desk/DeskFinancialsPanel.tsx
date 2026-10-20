@@ -118,7 +118,7 @@ export function DeskFinancialsPanel({
              빈 상태를 명시한다(예: 포괄손익계산서, 미장 자본변동표). */
           <div className="ds-data-md"
                style={{ color: "var(--ds-ink-muted)", padding: "var(--ds-space-lg) var(--ds-space-md)", textAlign: "center" }}>
-            이 재무제표는 소스에서 제공되지 않습니다
+            자료 없음
           </div>
         ) : (
           <div className="ds-table-scroll ds-table-tall">

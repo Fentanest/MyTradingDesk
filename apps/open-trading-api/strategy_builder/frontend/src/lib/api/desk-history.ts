@@ -1,0 +1,45 @@
+/** Bounded, user-requested chart history. No writes or background backfill. */
+import { apiGet, type ApiRequestOptions } from "./client";
+import { getOverseasLsChart } from "./overseas-market";
+import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "./market";
+import type { DeskCandle } from "@/components/markets/shared/desk/types";
+import { normalizeCandleSeries } from "@/components/markets/shared/desk/live/candles";
+import { toDeskCandles } from "@/components/markets/shared/desk/live/us";
+
+export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us") {
+  const minute = timeframe.endsWith("m");
+  const date = minute ? new Intl.DateTimeFormat("en-CA", {
+    timeZone: market === "us" ? "America/New_York" : "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(before * 1000)) : new Date(before * 1000).toISOString().slice(0, 10);
+  const end = new Date(`${date}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() - 1);
+  const start = new Date(end);
+  const days = minute ? 2 : timeframe === "D" ? 180 : timeframe === "W" ? 730 : 3650;
+  start.setUTCDate(start.getUTCDate() - days);
+  return { from: start.toISOString().slice(0, 10), to: end.toISOString().slice(0, 10), days };
+}
+
+export async function getDeskHistory(args: {
+  code: string; market: "kr" | "us"; session: string; exchange?: string; timeframe: string; before: number;
+}, options?: ApiRequestOptions): Promise<DeskCandle[]> {
+  const minute = args.timeframe.endsWith("m");
+  const range = deskHistoryRange(args.before, args.timeframe, args.market);
+  if (args.market === "us") {
+    if (!args.exchange) throw new Error("거래소 미확인");
+    const series = await getOverseasLsChart({ symbol: args.code, exchange: args.exchange, period: args.timeframe,
+      to: range.to.replaceAll("-", ""), days: minute ? 2 : range.days, limit: 2000,
+      includeToday: false, ...(minute ? { view: "desk_all_sessions_v1" as const } : {}),
+    }, options);
+    if (series.error || series.liveError || series.truncated) throw new Error("과거 시세 조회 실패");
+    return toDeskCandles(series.bars, null, series.deskChart, series.deskChartReason, minute).filter(row => row.time < args.before);
+  }
+  const params = new URLSearchParams({ market: args.session, period: args.timeframe, from: range.from, to: range.to, limit: "2000" });
+  const response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
+    `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
+  if (response.error || (!response.candles?.length && ["fetch_failed", "cache_unavailable"].includes(response.empty_kind ?? ""))) throw new Error("과거 시세 조회 실패");
+  const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
+  if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
+  return normalizeCandleSeries(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
+    ...("daily_display" in bar ? { dailyDisplay: bar.daily_display } : {}),
+  }))).filter(row => row.time < args.before);
+}

@@ -255,7 +255,7 @@ export function buildDeskTechnical(
       ]},
       { title: "거래량", caption: "수급 체력 확인", rows: [
         { label: "거래량", value: `${presentation.qty(lastVolume)}주`, role: "최근 봉 기준" },
-        { label: "20D 평균 거래량", value: `${presentation.qty(Math.round(avgVolume20))}주`, role: `평균 대비 ${Math.round(volumeRatio)}%` },
+        { label: "20일 평균 거래량", value: `${presentation.qty(Math.round(avgVolume20))}주`, role: daily.at(-1)?.unsettled ? "하루 전체 기준" : `평균 대비 ${Math.round(volumeRatio)}%` },
       ]},
     ],
   };
