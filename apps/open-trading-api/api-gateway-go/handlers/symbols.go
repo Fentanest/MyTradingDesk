@@ -204,6 +204,24 @@ type lsOverseasSymbolCache struct {
 
 var errLSOverseasSymbolsLoading = errors.New("ls overseas symbol master loading")
 
+var errLSOverseasNoSuchSymbol = errors.New("ls g3104 returned no such symbol")
+
+const (
+	// With a master loaded, a search waits this long at most for g3104; a
+	// later probe result is kept for the next search (live probe pair ~0.2 s).
+	lsOverseasProbeWait = 300 * time.Millisecond
+	lsOverseasProbeTTL  = 10 * time.Minute
+)
+
+// lsOverseasProbe is one g3104 ticker check shared by concurrent searches.
+// Its fields are written before done is closed.
+type lsOverseasProbe struct {
+	done chan struct{}
+	at   time.Time
+	row  lsOverseasSymbol
+	err  error
+}
+
 type lsOverseasSymbolRefresh struct {
 	loading bool
 	retryAt time.Time
@@ -219,6 +237,7 @@ type lsOverseasSymbolStore struct {
 	mu      sync.RWMutex
 	cache   map[string]lsOverseasSymbolCache
 	refresh map[string]lsOverseasSymbolRefresh
+	probes  map[string]*lsOverseasProbe
 }
 
 func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
@@ -285,9 +304,11 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		// the probe, feed list and assist table were searched.
 		hasMaster := loadErr == nil || stale
 		// g3104 only verifies the exact ticker. When the loaded master (fresh or
-		// expired) already has it, do not make the search wait on LS for it; the
-		// probe stays for a cold master and for listings g3190 omits (2026-10-21
-		// live master: no SPY, DIA, IWM, GLD, VOO, ARKK).
+		// expired) already has it there is no probe. Otherwise the probe is for
+		// listings g3190 omits (2026-10-21 live master: no SPY, DIA, IWM, GLD,
+		// VOO, ARKK) and for a cold master: with a master the search waits at most
+		// lsOverseasProbeWait and a later result is merged by the next search;
+		// without one it waits for the probe as before.
 		masterHasTicker := false
 		for _, row := range items {
 			if strings.EqualFold(row.Symbol, upperQuery) {
@@ -296,9 +317,24 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			}
 		}
 		if !masterHasTicker && looksLikeLSOverseasTicker(upperQuery) {
+			var timeout <-chan struct{} // nil: wait (cold); closed: stop waiting
+			if hasMaster {
+				wait, cancel := context.WithTimeout(context.Background(), lsOverseasProbeWait)
+				defer cancel()
+				timeout = wait.Done()
+			}
+			probes := []*lsOverseasProbe{}
 			for _, exchcd := range lsOverseasProbeExchanges(exgubun) {
-				if row, err := store.probeTicker(c.Context(), profile, exchcd, upperQuery); err == nil && row.Symbol != "" {
-					add(row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
+				probes = append(probes, store.probe(profile, exchcd, upperQuery))
+			}
+			for _, probe := range probes {
+				select {
+				case <-probe.done:
+				case <-timeout:
+					continue
+				}
+				if probe.err == nil && probe.row.Symbol != "" {
+					add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
 				}
 			}
 		}
@@ -373,6 +409,46 @@ const (
 	lsOverseasScoreSubstring    = 50
 )
 
+// probe returns the shared g3104 check for exchcd+symbol, starting it in the
+// background unless one is in flight or a found/no-such result is younger than
+// lsOverseasProbeTTL. Other failures are not kept, so the next search retries.
+func (s *lsOverseasSymbolStore) probe(profile string, exchcd string, symbol string) *lsOverseasProbe {
+	key := exchcd + symbol
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.probes == nil {
+		s.probes = map[string]*lsOverseasProbe{}
+	}
+	if probe := s.probes[key]; probe != nil {
+		select {
+		case <-probe.done:
+			if (probe.err == nil || probe.err == errLSOverseasNoSuchSymbol) && now.Sub(probe.at) < lsOverseasProbeTTL {
+				return probe
+			}
+		default:
+			return probe
+		}
+	}
+	for old, probe := range s.probes {
+		select {
+		case <-probe.done:
+			if now.Sub(probe.at) >= lsOverseasProbeTTL {
+				delete(s.probes, old)
+			}
+		default:
+		}
+	}
+	probe := &lsOverseasProbe{done: make(chan struct{})}
+	s.probes[key] = probe
+	go func() {
+		probe.row, probe.err = s.probeTicker(context.Background(), profile, exchcd, symbol)
+		probe.at = time.Now()
+		close(probe.done)
+	}()
+	return probe
+}
+
 func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string, exchcd string, symbol string) (lsOverseasSymbol, error) {
 	if s == nil || s.client == nil {
 		return lsOverseasSymbol{}, fmt.Errorf("ls client not configured")
@@ -391,7 +467,7 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 		return lsOverseasSymbol{}, err
 	}
 	if lsOverseasNoSuchSymbol(raw) {
-		return lsOverseasSymbol{}, fmt.Errorf("ls g3104 returned no such symbol")
+		return lsOverseasSymbol{}, errLSOverseasNoSuchSymbol
 	}
 	block := asMap(raw["g3104OutBlock"])
 	hasExchangeHint := firstNonEmptyString(

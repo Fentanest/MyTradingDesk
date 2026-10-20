@@ -268,3 +268,74 @@ func TestLSOverseasGroupSearchFiltersAllExchangesMaster(t *testing.T) {
 		t.Fatalf("group master loaded although the all-exchanges master exists: calls=%d", got)
 	}
 }
+
+// g3104 answers after delay; only 81VOO exists (VOO is absent from g3190).
+type slowLSOverseasProbeClient struct {
+	fakeLSOverseasSymbolClient
+	delay time.Duration
+	calls atomic.Int32
+}
+
+func (f *slowLSOverseasProbeClient) Call(ctx context.Context, profile, resourceURL, trCD string, body map[string]any) ([]byte, map[string]any, error) {
+	f.calls.Add(1)
+	time.Sleep(f.delay)
+	block, _ := body["g3104InBlock"].(map[string]any)
+	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "[g3104] 해당종목이 없습니다."}
+	if block["keysymbol"] == "81VOO" {
+		payload = map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료", "g3104OutBlock": map[string]any{
+			"keysymbol": "81VOO", "exchcd": "81", "exchange_name": "NYSE", "symbol": "VOO", "engname": "VANGUARD S&P 500 ETF",
+		}}
+	}
+	raw, _ := json.Marshal(payload)
+	return raw, payload, nil
+}
+
+func slowProbeSearchApp(t *testing.T, delay time.Duration) (*fiber.App, *lsOverseasSymbolStore, *slowLSOverseasProbeClient) {
+	t.Helper()
+	client := &slowLSOverseasProbeClient{delay: delay}
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: client}
+	if err := store.storeDisk("US", "0", []lsOverseasSymbol{
+		{Symbol: "AAPL", KeySymbol: "82AAPL", EnglishName: "Apple Inc", Exchange: "NAS", ExchCD: "82"},
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	app.Get("/search", lsOverseasSymbolSearchHandler(store))
+	return app, store, client
+}
+
+// F2: a name-like query with no exact ticker in the loaded master still probes,
+// but a slow LS must not hold the master's answer.
+func TestLSOverseasLoadedMasterAnswersWithoutWaitingForSlowProbe(t *testing.T) {
+	app, _, client := slowProbeSearchApp(t, 2*time.Second)
+	started := time.Now()
+	status, body := lsOverseasSearch(t, app, "q=apple&exchange=all")
+	elapsed := time.Since(started)
+	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "AAPL" || elapsed > time.Second {
+		t.Fatalf("status=%d elapsed=%v body=%+v", status, elapsed, body)
+	}
+	if client.calls.Load() != 2 {
+		t.Fatalf("probe calls=%d want 2", client.calls.Load())
+	}
+}
+
+// F2: a listing g3190 omits is still found: a probe slower than the wait is
+// kept and merged by the next search, without a second LS call.
+func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
+	app, store, client := slowProbeSearchApp(t, 600*time.Millisecond)
+	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 {
+		t.Fatalf("probe slower than the wait was merged: %+v", body)
+	}
+	store.mu.RLock()
+	probe := store.probes["81VOO"]
+	store.mu.RUnlock()
+	select {
+	case <-probe.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("probe did not finish")
+	}
+	status, body := lsOverseasSearch(t, app, "q=VOO&exchange=all")
+	if status != 200 || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || body.Items[0].Exchange != "NYS" || client.calls.Load() != 2 {
+		t.Fatalf("status=%d body=%+v calls=%d", status, body, client.calls.Load())
+	}
+}

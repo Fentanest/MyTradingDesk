@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
@@ -137,10 +138,11 @@ func TestLSOverseasSymbolSearchUsesLoadedMasterWithoutTickerProbe(t *testing.T) 
 // g3190 master lacks NYSE Arca ETFs.
 type fakeLSOverseasArcaProbeClient struct {
 	fakeLSOverseasSymbolClient
+	probes atomic.Int32 // probes for 82 and 81 run concurrently
 }
 
 func (f *fakeLSOverseasArcaProbeClient) Call(ctx context.Context, profile, resourceURL, trCD string, body map[string]any) ([]byte, map[string]any, error) {
-	f.tickerCalls++
+	f.probes.Add(1)
 	block, _ := body["g3104InBlock"].(map[string]any)
 	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "[g3104] 해당종목이 없습니다."}
 	if block["keysymbol"] == "81SPY" {
@@ -169,8 +171,8 @@ func TestLSOverseasSearchProbesTickerMissingFromMaster(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Items) == 0 || body.Items[0].Symbol != "SPY" || body.Items[0].Exchange != "NYS" || client.tickerCalls != 2 {
-		t.Fatalf("items=%+v probes=%d", body.Items, client.tickerCalls)
+	if len(body.Items) == 0 || body.Items[0].Symbol != "SPY" || body.Items[0].Exchange != "NYS" || client.probes.Load() != 2 {
+		t.Fatalf("items=%+v probes=%d", body.Items, client.probes.Load())
 	}
 }
 
