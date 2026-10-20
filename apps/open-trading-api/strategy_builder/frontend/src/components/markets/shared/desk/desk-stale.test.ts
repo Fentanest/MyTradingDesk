@@ -182,7 +182,7 @@ test("6: deferred price/account changes remove old max/ratio/validation until th
   h.r.defer(true); h.r.render().setPrice("200");
   let current = h.r.render();
   assert.equal(current.maxQuantity, 0); assert.equal(current.state.buyableLoading, true);
-  assert.notEqual(current.submitDisabledReason, "매수 가능 수량을 초과했습니다");
+  assert.equal(current.submitDisabledReason, "매수 가능 수량 확인 중");
   current.applyRatio(1);
   assert.equal(h.r.render().state.quantity, "20");
   // The global listener still holds the previous render's callback until cleanup.
@@ -340,19 +340,28 @@ test("additional: a quote click from the previous symbol is not reapplied to the
   h.r.render().requestPrefill(456); assert.equal(h.r.render().orderController.prefilledPrice.price, 456);
 });
 
-test("additional: clearing account orders closes amendment input even if the next account has the same order number", () => {
+test("additional: amendment uses latest open quantity, including delayed rows; account change clears input", async () => {
   const r = runtime();
   const exported = load("DeskFeaturePanels.tsx", r, {}).DeskOrderActivityPanel;
   const component = exported.type ?? exported;
+  const modifications: Value[] = [];
   const props: Value = { presentation: KR_PRESENTATION,
     orders: [{ orderNo: "same-id", openQty: 10, price: 100, qty: 10, status: "접수" }], meta: {},
-    onModify: () => { throw new Error("order API must not be called"); } };
+    onModify: (...args: Value[]) => { modifications.push(args); } };
   const nodes = (node: Value): Value[] => !node || typeof node !== "object" ? []
     : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
   const button = (label: string) => nodes(r.render()).find(node => node.type === "button" && node.props.children === label);
   const quantity = () => nodes(r.render()).find(node => node.props?.label === "정정 수량");
   r.mount(() => component(props));
   button("정정").props.onClick(); assert.equal(quantity().props.value, "10");
+  props.orders = [{ ...props.orders[0], openQty: 3 }];
+  props.meta = { pendingStatus: { phase: "failed", reason: "미체결 조회 지연 · 확인 중" } };
+  assert.equal(button("확인").props.disabled, true);
+  await button("확인").props.onClick(); assert.equal(modifications.length, 0);
+  quantity().props.onValueChange("3");
+  assert.equal(button("확인").props.disabled, false);
+  await button("확인").props.onClick(); assert.equal(modifications[0][1], 3);
+  button("정정").props.onClick();
   props.orders = undefined; r.render();
   props.orders = [{ orderNo: "same-id", openQty: 2, price: 200, qty: 2, status: "접수" }];
   assert.equal(quantity(), undefined);
@@ -451,7 +460,7 @@ test("F1-1: stale pending/history cannot render synchronized zero; fresh empty r
   assert.match(rendered, /조회 지연/);
 });
 
-test("F1-2: stale first account preserves 10 shares without a new sell block; unknown is not zero", async () => {
+test("F2 A / F1-2: stale first account preserves 10-share sell; missing account blocks 100 shares", async () => {
   const reads = staleReads();
   reads.responses.account.stale = true;
   reads.responses.account.stale_reason = "fixture delay";
@@ -472,7 +481,7 @@ test("F1-2: stale first account preserves 10 shares without a new sell block; un
   assert.equal(current.submitDisabledReason, null);
   assert.equal(current.quantityPending, true);
   current.applyRatio(1); h.r.key("3");
-  assert.equal(h.r.render().state.quantity, "5");
+  assert.equal(h.r.render().state.quantity, "10");
   const ticket = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: current, availableCash: 0 }));
   assert.match(ticket, /보유 수량 확인 중/);
   assert.match(ticket, /계좌 현금<\/span><span[^>]*>확인 중/);
@@ -489,7 +498,8 @@ test("F1-2: stale first account preserves 10 shares without a new sell block; un
   h.props.account = empty.overlay.account; h.props.position = empty.overlay.myPosition;
   assert.equal(h.r.render().submitDisabledReason, "매도 가능한 실제 보유 수량이 없습니다");
   h.props.account = undefined; h.props.position = undefined;
-  assert.equal(h.r.render().submitDisabledReason, null);
+  h.r.render().setQuantity("100");
+  assert.equal(h.r.render().submitDisabledReason, "보유 수량 확인 중");
   assert.equal(h.r.render().quantityPending, true);
   reads.responses.account = { status: "success" };
   await assert.rejects(reads.account(), /계좌 조회 응답이 비어/);
@@ -504,24 +514,83 @@ test("F1-2: stale first account preserves 10 shares without a new sell block; un
   assert.equal(failed.overlay.myPosition.stale, true);
 });
 
-test("F1-3: stale buyable zero is unknown, not the current limit; fresh quantity recovers", async () => {
+test("F2 buy bounds: missing blocks, stale keeps last limit and pending label, fresh recovers", async () => {
   const h = await readyOrder();
   h.r.render().setDryRun(true);
   h.r.render().setQuantity("5"); h.r.render().setPrice("200");
   await h.r.settle();
-  h.calls.buyable.at(-1).resolve({ status: "success", stale: true, stale_reason: "fixture delay", data: { amount: 0, quantity: 0 } });
+  assert.equal(h.r.render().submitDisabledReason, "매수 가능 수량 확인 중");
+  h.calls.buyable.at(-1).reject(new Error("fixture read failure"));
+  await h.r.settle();
+  assert.equal(h.r.render().submitDisabledReason, "매수 가능 수량 확인 중");
+  h.r.render().setPrice("210"); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", stale: true, stale_reason: "fixture delay", data: { amount: 630, quantity: 3 } });
   let current = await h.r.settle();
-  assert.equal(current.state.buyable, null);
+  assert.equal(current.maxQuantity, 3);
   assert.equal(current.quantityPending, true);
   assert.match(current.state.buyableError, /조회 지연 · 확인 중/);
-  assert.equal(current.submitDisabledReason, null);
-  current.applyRatio(1); h.r.key("3"); assert.equal(h.r.render().state.quantity, "5");
+  assert.equal(current.submitDisabledReason, "매수 가능 수량을 초과했습니다");
+  current.applyRatio(0.5); assert.equal(h.r.render().state.quantity, "1");
+  h.r.key("3"); assert.equal(h.r.render().state.quantity, "3");
+  assert.equal(h.r.render().submitDisabledReason, null);
   const rendered = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: current }));
-  assert.match(rendered, /주문 가능<\/span><span[^>]*>확인 중/);
+  assert.match(rendered, /주문 가능<\/span><span[^>]*>확인 중 · 마지막 확인 3주/);
+  h.r.render().setPrice("220"); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", stale: true, data: { amount: 0, quantity: 0 } });
+  current = await h.r.settle();
+  assert.equal(current.maxQuantity, 0); assert.equal(current.quantityPending, true);
+  assert.equal(current.submitDisabledReason, "매수 가능 수량을 초과했습니다");
+  current.applyRatio(1); assert.equal(h.r.render().state.quantity, "3");
   h.r.render().setPrice("300"); await h.r.settle();
   h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 600, quantity: 2 } });
   current = await h.r.settle();
   assert.equal(current.quantityPending, false); assert.equal(current.maxQuantity, 2);
   assert.equal(current.submitDisabledReason, "매수 가능 수량을 초과했습니다");
   current.applyRatio(1); assert.equal(h.r.render().state.quantity, "2");
+});
+
+test("F2 B: stale 10 held / 3 orderable caps sell validation and ratio shortcuts at 3", async () => {
+  const h = await readyOrder();
+  h.props.account.stale = true;
+  h.props.position = { qty: 10, orderableQty: 3, stale: true };
+  h.r.render().setDryRun(true); h.r.render().setSide("SELL");
+  await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1)));
+  let current = await h.r.settle();
+  assert.equal(current.maxQuantity, 3); assert.equal(current.quantityPending, true);
+  for (const quantity of ["5", "10"]) {
+    current.setQuantity(quantity);
+    assert.equal(h.r.render().submitDisabledReason, "실제 보유 수량을 초과했습니다");
+  }
+  current.applyRatio(0.5); assert.equal(h.r.render().state.quantity, "1");
+  h.r.key("3"); current = h.r.render();
+  assert.equal(current.state.quantity, "3"); assert.equal(current.submitDisabledReason, null);
+  // Pending passive listener must also stop using that limit when account disappears.
+  h.props.account = undefined; h.props.position = undefined;
+  h.r.render().setQuantity("100");
+  current = h.r.render();
+  assert.equal(current.submitDisabledReason, "보유 수량 확인 중");
+  current.applyRatio(1); h.r.key("3"); assert.equal(h.r.render().state.quantity, "100");
+});
+
+test("F2 C: KR market quote ticks reuse price-zero buyable and shortcuts; limit edits requery", async () => {
+  const h = await readyOrder();
+  h.r.render().setDryRun(true); h.r.render().setPriceType("market");
+  await h.r.settle();
+  assert.equal(h.calls.buyable.at(-1).args[1], 0);
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 300, quantity: 3 } });
+  await h.r.settle();
+  const count = h.calls.buyable.length;
+  h.r.defer(true); h.props.lastPrice = 110;
+  let current = h.r.render();
+  assert.equal(current.state.buyableLoading, false); assert.equal(current.maxQuantity, 3);
+  h.r.key("3"); assert.equal(h.r.render().state.quantity, "3");
+  current.applyRatio(0.5); assert.equal(h.r.render().state.quantity, "1");
+  h.r.defer(false); await h.r.settle();
+  assert.equal(h.calls.buyable.length, count);
+  h.r.render().setPriceType("limit"); h.r.render().setPrice("120");
+  current = h.r.render();
+  assert.equal(current.maxQuantity, 0); assert.equal(current.submitDisabledReason, "매수 가능 수량 확인 중");
+  await h.r.settle();
+  assert.equal(h.calls.buyable.length, count + 1); assert.equal(h.calls.buyable.at(-1).args[1], 120);
 });

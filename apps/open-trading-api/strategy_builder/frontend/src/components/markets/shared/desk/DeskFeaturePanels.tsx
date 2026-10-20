@@ -507,7 +507,7 @@ function DeskOrderActivityPanelImpl({
     if (!onModify || !order.orderNo) return;
     const quantity = Number.parseInt(editQuantity, 10);
     const price = Number(editPrice.replaceAll(",", ""));
-    if (!(quantity > 0) || !(price > 0)) return;
+    if (!(quantity > 0 && quantity <= order.openQty) || !(price > 0)) return;
     // N6: controller snapshots and previews before opening structured confirmation.
     await onModify(order, quantity, price);
     setEditingOrderNo(null);
@@ -597,11 +597,12 @@ function DeskOrderActivityPanelImpl({
                             width={82}
                           />
                         </div>
+                        {Number.parseInt(editQuantity, 10) > o.openQty && <span className="ds-ob-note">마지막 확인 미체결 수량을 초과했습니다.</span>}
                         <div className="ds-row" style={{ gap: 4 }}>
                           <button
                             type="button"
                             className="ds-btn ds-btn--sm ds-btn--primary"
-                            disabled={actionsDisabled || !(Number.parseInt(editQuantity, 10) > 0) || !(Number(editPrice) > 0)}
+                            disabled={actionsDisabled || !(Number.parseInt(editQuantity, 10) > 0 && Number.parseInt(editQuantity, 10) <= o.openQty) || !(Number(editPrice) > 0)}
                             onClick={() => void confirmModify(o)}
                           >
                             {busy ? "처리 중" : "확인"}

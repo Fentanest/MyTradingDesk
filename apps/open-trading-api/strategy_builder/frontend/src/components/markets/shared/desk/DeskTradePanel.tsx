@@ -74,7 +74,7 @@ type Side = "BUY" | "SELL";
 type PriceType = "limit" | "market";
 type LsVenue = "KRX" | "NXT" | "";
 type Confirmation = { title: string; name: string; code: string; side: Side; quantity: number; price: number; amount: number; resolution: OrderResolution; allowSkip: boolean };
-type Buyable = { amount: number; quantity: number };
+type Buyable = { amount: number; quantity: number; staleReason?: string };
 
 type OrderState = {
   orderCapabilityKey?: string;
@@ -505,15 +505,18 @@ export function useDeskOrderController({
       : Number.isFinite(parsedPrice)
         ? parsedPrice
         : 0;
-  const deferredPrice = useDeferredValue(effectivePrice);
+  // 조회 키와 deferred 값 모두 실제 요청 가격을 따른다. 국장 시장가는 항상 0.
+  const buyablePrice = market === "kr" && state.priceType === "market" ? 0 : effectivePrice;
+  const deferredPrice = useDeferredValue(buyablePrice);
   const brokerReady =
     enabled &&
     !!brokerCapabilities && (!brokerCapabilities.requires_account_auth || authenticated);
   const buyableKey = JSON.stringify([
     executionKey, market, code, exchange, session, capabilitySession, state.side,
-    state.priceType, effectivePrice, state.lsVenue, account?.accountNo, account?.productCode,
+    state.priceType, buyablePrice, state.lsVenue, account?.accountNo, account?.productCode,
   ]);
-  const buyableEligible = brokerReady && state.side === "BUY" && !!code && effectivePrice > 0;
+  const buyableEligible = brokerReady && state.side === "BUY" && !!code &&
+    ((market === "kr" && state.priceType === "market") || buyablePrice > 0);
   const buyableCurrent = buyableEligible && state.buyableKey === buyableKey;
   const currentBuyable = buyableCurrent && !state.buyableLoading ? state.buyable : null;
   const buyableLoading = buyableEligible && (!buyableCurrent || state.buyableLoading);
@@ -521,7 +524,7 @@ export function useDeskOrderController({
     state.usReference?.key === usReferenceKey ? state.usReference : null;
 
   useEffect(() => {
-    if (!brokerReady || state.side !== "BUY" || !code || deferredPrice <= 0) {
+    if (!buyableEligible) {
       dispatch({
         type: "patch",
         patch: { buyable: null, buyableLoading: false, buyableError: null },
@@ -529,20 +532,20 @@ export function useDeskOrderController({
       return;
     }
     // deferred price가 이전 입력을 가리키는 렌더에서는 이전 가격으로 다시 묻지 않는다.
-    if (deferredPrice !== effectivePrice) return;
+    if (deferredPrice !== buyablePrice) return;
     let cancelled = false;
     dispatch({ type: "patch", patch: { buyableKey, buyable: null, buyableLoading: true, buyableError: null } });
     const request =
       market === "kr"
-        ? getBuyableAmount(code, state.priceType === "market" ? 0 : deferredPrice)
+        ? getBuyableAmount(code, deferredPrice)
             .then((response) => {
               if (response.status !== "success" || !response.data) {
                 throw new Error(response.message || "매수 가능 수량 조회 실패");
               }
-              if (response.stale) {
-                throw new Error(`조회 지연 · 확인 중 — ${response.stale_reason ?? "이전 조회 자료"}`);
-              }
-              return { amount: response.data.amount, quantity: response.data.quantity };
+              return {
+                amount: response.data.amount, quantity: response.data.quantity,
+                ...(response.stale ? { staleReason: response.stale_reason || "이전 조회 자료" } : {}),
+              };
             })
         : getOverseasBuyableInfo(
             code,
@@ -555,9 +558,10 @@ export function useDeskOrderController({
             return { amount: value.orderableAmount, quantity: value.maxOrderQty };
           });
     void request
-      .then((buyable) => {
+      .then((buyable: Buyable) => {
         if (!cancelled) {
-          dispatch({ type: "patch", patch: { buyableKey, buyable, buyableError: null } });
+          dispatch({ type: "patch", patch: { buyableKey, buyable,
+            buyableError: buyable.staleReason ? `조회 지연 · 확인 중 — ${buyable.staleReason}` : null } });
         }
       })
       .catch((error) => {
@@ -580,11 +584,13 @@ export function useDeskOrderController({
     return () => {
       cancelled = true;
     };
-  }, [brokerReady, capabilitySession, code, deferredPrice, effectivePrice, exchange, market, mode, state.priceType, state.side, buyableKey]);
+  }, [buyableEligible, capabilitySession, code, deferredPrice, buyablePrice, exchange, market, mode, buyableKey]);
 
-  // 조회 지연/부재는 무보유가 아니다. 확인된 현재 수량만 비율 입력과 상한 검증에 쓴다.
-  const sellQuantityKnown = !!account && !account.stale;
-  const quantityPending = state.side === "BUY" ? !currentBuyable : !sellQuantityKnown;
+  // 부재는 미확인, 지연은 마지막 확인 수량을 상한으로 유지한다.
+  const sellQuantityKnown = !!account;
+  const quantityPending = state.side === "BUY"
+    ? !currentBuyable || !!currentBuyable.staleReason
+    : !sellQuantityKnown || !!account.stale;
   const maxQuantity = state.side === "BUY"
     ? (currentBuyable?.quantity ?? 0)
     : sellQuantityKnown ? (position?.orderableQty ?? position?.qty ?? 0) : 0;
@@ -695,9 +701,11 @@ export function useDeskOrderController({
     if (!(lastPrice && lastPrice > 0)) return "실시간 현재가 동기화 후 주문할 수 있습니다";
     if (quantity <= 0) return "주문 수량을 1주 이상 입력해 주세요";
     if (state.priceType === "limit" && effectivePrice <= 0) return "지정가 주문 가격을 확인해 주세요";
+    if (state.side === "BUY" && !currentBuyable) return "매수 가능 수량 확인 중";
     if (state.side === "BUY" && currentBuyable && quantity > currentBuyable.quantity) {
       return "매수 가능 수량을 초과했습니다";
     }
+    if (state.side === "SELL" && !sellQuantityKnown) return "보유 수량 확인 중";
     if (state.side === "SELL" && sellQuantityKnown && maxQuantity <= 0) return "매도 가능한 실제 보유 수량이 없습니다";
     if (state.side === "SELL" && sellQuantityKnown && quantity > maxQuantity) return "실제 보유 수량을 초과했습니다";
     if (mode === "prod" && !state.dryRun && !state.confirmLive) {
@@ -994,7 +1002,7 @@ export function useDeskOrderController({
     brokerReady,
     disabledReason,
     submitDisabledReason,
-    accountPending: !sellQuantityKnown,
+    accountPending: !sellQuantityKnown || !!account.stale,
     quantityPending,
     maxQuantity,
     effectivePrice,
@@ -1092,7 +1100,7 @@ export function DeskTradePanel({
             </button>
           ))}
         </div>
-        <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">주문 가능</span><span className="ds-data-sm">{state.buyableLoading ? "계산 중" : controller.quantityPending ? "확인 중" : `${presentation.qty(controller.maxQuantity)}주`}</span></div>
+        <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">주문 가능</span><span className="ds-data-sm">{state.buyableLoading ? "계산 중" : controller.quantityPending ? `확인 중${controller.maxQuantity > 0 ? ` · 마지막 확인 ${presentation.qty(controller.maxQuantity)}주` : ""}` : `${presentation.qty(controller.maxQuantity)}주`}</span></div>
         <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">예상 주문금액</span><span className="ds-data-lg" style={{ fontWeight: 700, color: controller.estimatedAmount > 0 ? sideTone : "var(--ds-ink-muted)" }}>{controller.estimatedAmount > 0 ? presentation.price(Math.round(controller.estimatedAmount * 100) / 100) : "—"}</span></div>
         {availableCash != null ? <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">계좌 현금</span><span className="ds-data-sm">{controller.accountPending ? "확인 중" : presentation.price(availableCash)}</span></div> : null}
         <div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -1130,7 +1138,7 @@ export function DeskTradePanel({
         {aftermarketNote ? <div className="ds-ob-note" data-testid="order-aftermarket-support-note">{aftermarketNote}</div> : null}
         {state.usReference?.note && controller.market === "us" ? <div className="ds-ob-note">{state.usReference.note}</div> : null}
         {state.buyableError ? <div className="ds-ob-note">매수 가능 조회: {state.buyableError}</div> : null}
-        {state.side === "SELL" && controller.quantityPending ? <div className="ds-ob-note">보유 수량 확인 중 — 현재 매도 가능 수량을 확인하지 못했습니다.</div> : null}
+        {state.side === "SELL" && controller.quantityPending ? <div className="ds-ob-note">보유 수량 확인 중 — 마지막 확인 수량까지만 매도할 수 있습니다.</div> : null}
         {state.error ? <div className="ds-ob-note" style={{ color: "var(--ds-danger)" }}>{state.error}</div> : null}
         {state.message ? <div className="ds-ob-note" style={{ color: "var(--ds-success)" }}>{state.message}</div> : null}
         <button className="ds-btn ds-btn--primary" type="button" disabled={Boolean(controller.submitDisabledReason) || state.submitting || state.buyableLoading} onClick={() => void controller.submit()} style={{ width: "100%" }}>
