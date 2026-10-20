@@ -1,4 +1,4 @@
-"""국장 벽시계 — 어댑터가 "오늘" 을 만들 때 쓰는 단일 출처.
+"""시장별 벽시계 — 어댑터가 "오늘" 을 만들 때 쓰는 출처.
 
 # 왜 있나
 
@@ -22,13 +22,12 @@
 `b38f321c`(2026-07-30) 도 같은 뿌리다: "context-service 가 UTC 날짜를 거래일로 썼다.
 KRX 정규장은 우연히 맞았지만 NXT 프리마켓(08:01 KST)은 UTC 로 전날이라 거래일이 밀린다."
 
-# 미장은 여기를 쓰지 않는다
+# 시장별 날짜
 
-미장 날짜가 필요하면 ET 로 계산해야 한다. 이 모듈은 **국장 전용**이다.
+미장 날짜는 `et_now()`의 America/New_York 벽시계를 사용한다.
 
-Track 2에서는 adapters 패키지 안의 KST 생성만 여기로 수렴했다. ET
-`America/New_York`는 DST가 있는 별도 IANA 계약이라 이 KST 헬퍼에 합치지 않았고,
-service 상위 계층의 시계도 adapters 격리 경계를 거슬러 import하지 않게 유지했다.
+KST와 ET는 별도 IANA 계약을 유지한다. service 상위 계층의 시계는
+adapters 격리 경계를 거슬러 import하지 않는다.
 """
 
 from __future__ import annotations
@@ -39,6 +38,7 @@ from zoneinfo import ZoneInfo
 # `timezone(timedelta(hours=9))` 가 아니라 IANA 존을 쓴다 — KST 는 현재 고정 오프셋이라
 # 결과가 같지만, 존 이름을 남겨 두면 이 값이 "한국 시간" 이라는 의도가 코드에 남는다.
 KST = ZoneInfo("Asia/Seoul")
+ET = ZoneInfo("America/New_York")
 
 
 def kst_now() -> datetime:
@@ -58,3 +58,8 @@ def kst_naive_now() -> datetime:
 def kst_today_compact() -> str:
     """국장 벽시계 날짜를 `YYYYMMDD` 로. KRX/DART 조회 일자 형식이다."""
     return kst_now().strftime("%Y%m%d")
+
+
+def et_now() -> datetime:
+    """미장 벽시계의 현재 시각(tz-aware, DST 반영)."""
+    return datetime.now(ET)

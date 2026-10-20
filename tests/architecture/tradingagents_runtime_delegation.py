@@ -452,7 +452,7 @@ def test_tradingagents_runtime_delegates_query_helpers_to_runtime_query_api_modu
     assert "def build_run_detail_payload(" in runtime_query_api_source
     assert "def resolve_optional_run_value(" in runtime_query_api_source
     assert "def lookup_reports_for_runs(" in runtime_query_api_source
-    assert normalize_source('sorted(runs, key=lambda item: item.created_at, reverse=True)', language="python") in normalize_source(runtime_query_api_source, language="python")
+    assert normalize_source('sorted(runs, key=lambda item: item.created_at or "", reverse=True)', language="python") in normalize_source(runtime_query_api_source, language="python")
     assert "raise KeyError(run_id)" in runtime_query_api_source
     assert "build_report_lookup_results_fn(" in runtime_query_api_source
 

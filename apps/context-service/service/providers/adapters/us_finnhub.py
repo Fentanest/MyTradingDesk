@@ -13,6 +13,7 @@ from typing import Any, Callable
 import requests
 
 from ...credential_observability import record_credential_observation
+from ._clock import et_now
 from .finnhub_cache import FinnhubRawResponse, fetch_finnhub_raw
 
 _BASE_URL = "https://finnhub.io/api/v1"
@@ -116,7 +117,7 @@ def _source_lines(values: dict[str, Any]) -> list[str]:
 
 
 def _date_window(curr_date: str | None, days: int = 365) -> tuple[str, str]:
-    end = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
+    end = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else et_now()
     return (end - timedelta(days=days)).strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
 
 

@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
 import json
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from tradingagents.report_manifest import canonical_structured_report_path
 from tradingagents.run_constants import REPORT_ANALYST_MAP
 
+from ._runtime_clock import iso_timestamp, restore_timestamp
 from .runtime_reports import infer_combined_report_paths
 
 
@@ -82,9 +83,9 @@ def build_snapshot_restore_seed(snapshot_path: Path) -> Optional[RuntimeSnapshot
             "run_id": run_id,
             "request": request,
             "status": payload.get("status", "completed"),
-            "created_at": payload.get("created_at") or datetime.now().isoformat(timespec="seconds"),
-            "started_at": payload.get("started_at"),
-            "completed_at": payload.get("completed_at"),
+            "created_at": restore_timestamp(payload.get("created_at")),
+            "started_at": restore_timestamp(payload.get("started_at")),
+            "completed_at": restore_timestamp(payload.get("completed_at")),
             "ticker": payload.get("ticker") or request.get("ticker", ""),
             "asset_type": payload.get("asset_type") or request.get("asset_type", "stock"),
             "market_profile": payload.get("market_profile") or request.get("market_profile", "auto"),
@@ -96,8 +97,10 @@ def build_snapshot_restore_seed(snapshot_path: Path) -> Optional[RuntimeSnapshot
             },
             "current_report_section": payload.get("current_report_section"),
             "current_report_markdown": payload.get("current_report_markdown"),
-            "messages": list(payload.get("messages") or []),
-            "tool_calls": list(payload.get("tool_calls") or []),
+            "messages": [{**event, "timestamp": restore_timestamp(event.get("timestamp"))}
+                for event in (payload.get("messages") or [])],
+            "tool_calls": [{**event, "timestamp": restore_timestamp(event.get("timestamp"))}
+                for event in (payload.get("tool_calls") or [])],
             "stats": dict(
                 payload.get("stats")
                 or {"llm_calls": 0, "tool_calls": 0, "tokens_in": 0, "tokens_out": 0}
@@ -194,7 +197,7 @@ def build_legacy_summary_restore_seed(
         ticker=ticker,
         analysis_date=trade_date,
     )
-    created_at = datetime.fromtimestamp(summary_path.stat().st_mtime).isoformat(timespec="seconds")
+    created_at = iso_timestamp(datetime.fromtimestamp(summary_path.stat().st_mtime, timezone.utc))
     return LegacySummarySeed(
         run_kwargs={
             "run_id": run_id,
@@ -217,7 +220,7 @@ def build_legacy_summary_restore_seed(
             "final_decision_markdown": payload.get("final_trade_decision"),
             "messages": [
                 {
-                    "timestamp": datetime.fromtimestamp(summary_path.stat().st_mtime).strftime("%H:%M:%S"),
+                    "timestamp": created_at,
                     "type": "시스템",
                     "content": "기존 저장 보고서에서 복원된 실행입니다.",
                 }

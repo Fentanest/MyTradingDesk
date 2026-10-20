@@ -2,8 +2,19 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, MutableMapping, MutableSequence, Optional, Sequence, Type
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Mapping,
+    MutableMapping,
+    MutableSequence,
+    Optional,
+    Sequence,
+    Type,
+)
 
+from ._runtime_clock import iso_timestamp, utc_now
 from .runtime_manager_api import clear_saved_reports_state
 from .runtime_submit import build_submitted_run
 
@@ -58,7 +69,7 @@ def cancel_runtime_run(
     queue: MutableSequence[str],
     *,
     persist_run_snapshot_fn: Callable[[Any], None],
-    now_fn: Callable[[], datetime] = datetime.now,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> Dict[str, Any]:
     """분석 강제 중지. queued면 큐에서 빼 즉시 취소, running이면 다음 chunk 경계에서
     중단하도록 플래그를 세운다(graph 루프가 RunCancelledError를 던진다)."""
@@ -73,10 +84,10 @@ def cancel_runtime_run(
             except ValueError:
                 pass
             run.status = "cancelled"
-            run.completed_at = now_fn().isoformat(timespec="seconds")
+            run.completed_at = iso_timestamp(now_fn())
             run.messages.append(
                 {
-                    "timestamp": now_fn().strftime("%H:%M:%S"),
+                    "timestamp": iso_timestamp(now_fn()),
                     "type": "시스템",
                     "content": "대기열에서 분석을 취소했습니다.",
                 }
@@ -98,7 +109,7 @@ def requeue_runtime_run(
     queue: MutableSequence[str],
     *,
     persist_run_snapshot_fn: Callable[[Any], None],
-    now_fn: Callable[[], datetime] = datetime.now,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> Dict[str, Any]:
     """멈춘/실패/취소된 분석을 다시 큐에 넣어 재시작한다(체크포인트가 있으면 이어서)."""
     with condition:
@@ -115,7 +126,7 @@ def requeue_runtime_run(
             queue.append(run_id)
         run.messages.append(
             {
-                "timestamp": now_fn().strftime("%H:%M:%S"),
+                "timestamp": iso_timestamp(now_fn()),
                 "type": "시스템",
                 "content": "분석을 다시 시작합니다.",
             }

@@ -11,6 +11,8 @@ from tradingagents.run_constants import (
     REPORT_SECTION_TITLES,
 )
 
+from ._runtime_clock import iso_timestamp, utc_now
+
 
 def initialize_run_state(run: Any) -> None:
     run.agent_status = {}
@@ -46,7 +48,7 @@ def prepare_run_for_restart(
     *,
     original_status: str,
     initialize_run_state_fn: Callable[[Any], None],
-    now_fn: Callable[[], datetime] = datetime.now,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> None:
     checkpoint_enabled = bool(run.request.get("checkpoint_enabled"))
     if original_status == "running":
@@ -81,7 +83,7 @@ def prepare_run_for_restart(
         run.processed_message_ids.clear()
         run.messages.append(
             {
-                "timestamp": now_fn().strftime("%H:%M:%S"),
+                "timestamp": iso_timestamp(now_fn()),
                 "type": "시스템",
                 "content": note,
             }

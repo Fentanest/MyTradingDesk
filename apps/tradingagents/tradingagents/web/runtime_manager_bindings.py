@@ -10,8 +10,8 @@ from functools import partial
 from typing import Any
 
 from .runtime_lifecycle import initialize_run_state, prepare_run_for_restart
-from .runtime_persisted_runs import load_persisted_runs
 from .runtime_manager_threads import run_runtime_manager_worker_loop
+from .runtime_persisted_runs import load_persisted_runs
 from .runtime_report_access import (
     build_run_manifest,
     build_run_structured_report,
@@ -41,7 +41,11 @@ from .runtime_state_service import (
     update_runtime_report_section,
     update_runtime_section_docx,
 )
-from .runtime_storage import initialize_run_storage, persist_run_snapshot, results_dir_for
+from .runtime_storage import (
+    initialize_run_storage,
+    persist_run_snapshot,
+    results_dir_for,
+)
 
 
 def _initialize_manager_run_storage(manager: Any, run: Any) -> None:
@@ -84,7 +88,7 @@ def _load_manager_persisted_runs(
         refresh_report_views_fn=refresh_report_views,
     )
     manager._runs.update(restored_runs)
-    for run in sorted(pending_requeue, key=lambda item: item.created_at):
+    for run in sorted(pending_requeue, key=lambda item: item.created_at or ""):
         manager._queue.append(run.run_id)
         manager._persist_run_snapshot(run)
 
