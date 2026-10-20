@@ -422,6 +422,10 @@ export function DeskAmendNumberInput({ value, decimals = false, label, width, on
   );
 }
 
+function orderReadUnsupported(reason?: string): boolean {
+  return !!reason && /모의.*(미지원|지원하지|TR 이 아닙니다)/.test(reason);
+}
+
 // memo — 우측 레일 상시 표시 패널이다. 페이지가 라이브 스냅샷(5Hz)을 소비하는
 // 지금, 주문 목록은 15초 폴로만 바뀌므로 그 사이 재조정을 막는다(규칙 14).
 function DeskOrderActivityPanelImpl({
@@ -474,7 +478,7 @@ function DeskOrderActivityPanelImpl({
         </div>
         <div style={{ padding: "var(--ds-space-md)" }}>
           {status.phase === "pending" && <DeskSkeletonRows rows={4} height={14} />}
-          <DeskEmptyNote subject="주문 내역" status={status} />
+          {orderReadUnsupported(status.reason) ? <div className="ds-ob-note">모의 계좌 미지원</div> : <DeskEmptyNote subject="주문 내역" status={status} />}
         </div>
       </div>
     );
@@ -486,6 +490,8 @@ function DeskOrderActivityPanelImpl({
   const historyState = status.phase === "failed" ? status : historyStatus;
   const pendingUncertain = pendingState && pendingState.phase !== "live";
   const historyUncertain = historyState && historyState.phase !== "live";
+  const pendingNote = orderReadUnsupported(pendingState?.reason) ? "모의 계좌 미지원" : "미체결 조회 지연 · 확인 중";
+  const historyNote = orderReadUnsupported(historyState?.reason) ? "모의 계좌 미지원" : "주문 이력 조회 지연 · 확인 중";
 
   const startModify = (order: DeskOrder) => {
     if (!order.orderNo) return;
@@ -533,15 +539,15 @@ function DeskOrderActivityPanelImpl({
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
           <div className="ds-row">
             <span className="ds-data-lg" style={{ fontWeight: 600 }}>미체결내역</span>
-            <span className={`ds-badge ${open.length ? "ds-badge--solid" : "ds-badge--muted"}`}>{pendingUncertain ? "확인 중" : `${open.length}건`}</span>
+            <span className={`ds-badge ${open.length ? "ds-badge--solid" : "ds-badge--muted"}`}>{pendingUncertain ? (orderReadUnsupported(pendingState?.reason) ? "모의 계좌 미지원" : "확인 중") : `${open.length}건`}</span>
             <span className={`ds-badge ${meta.noticeConnected ? "ds-badge--up" : "ds-badge--muted"}`}>
               {meta.noticeConnected ? "체결통보 연결됨" : "체결통보 대기"}
             </span>
             {meta.syncing && <span className="ds-badge ds-badge--muted">동기화 중</span>}
           </div>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{pendingUncertain || historyUncertain ? "조회 지연·확인 중" : meta.syncedAt}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{pendingUncertain || historyUncertain ? "조회 상태 확인 필요" : meta.syncedAt}</span>
         </div>
-        {pendingUncertain && <div className="ds-ob-note">{pendingState.reason ?? "미체결 조회 확인 중"}</div>}
+        {pendingUncertain && <div className="ds-ob-note">{pendingNote}</div>}
         {open.length === 0 ? (
           pendingUncertain ? null : <div className="ds-ob-note">미체결 주문이 없습니다.</div>
         ) : (
@@ -651,12 +657,12 @@ function DeskOrderActivityPanelImpl({
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>최근 주문/체결 내역</span>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{historyUncertain ? "확인 중" : `${orders.length}건`}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{historyUncertain ? (orderReadUnsupported(historyState?.reason) ? "모의 계좌 미지원" : "확인 중") : `${orders.length}건`}</span>
           {/* 체결 이력 소스가 없는 구성이면 그 사실을 카드 안에 남긴다 —
               미체결만 보이면서 "최근 체결 내역"이라고 적으면 거짓말이 된다. */}
           {historyUncertain && (
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
-              {historyState.reason ?? "체결 이력 소스 미제공"}
+              {historyNote}
             </span>
           )}
         </div>

@@ -629,6 +629,8 @@ export type DeskAgentReport = {
 
 /** 증권사 계좌 — 4사(KIS/키움/LS/토스) 실전·모의. */
 export type DeskAccount = {
+  /** 마지막 성공 계좌 응답 시각. 실패 때 현재 시각으로 바꾸지 않는다. */
+  cachedAt?: string;
   /** 서버 지연 캐시 또는 마지막 계좌 조회 실패. 현재 수량 한도로 쓰지 않는다. */
   stale?: boolean;
   staleReason?: string;
