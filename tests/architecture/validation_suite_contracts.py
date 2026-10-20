@@ -539,7 +539,8 @@ def test_tz_matrix_strict_rejects_uniform_failure_without_changing_default(
 
 
 def _run_tz_matrix(
-    tmp_path: Path, tool: str, body: str, suite: str, *args: str
+    tmp_path: Path, tool: str, body: str, suite: str, *args: str,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the real matrix judge over a synthetic runner (no real suites)."""
     fake_root = tmp_path / "repo"
@@ -556,6 +557,7 @@ def _run_tz_matrix(
     env["TZ_MATRIX_GO_CACHE"] = os.fspath(tmp_path / "gocache")
     env["COUNTER"] = os.fspath(tmp_path / "count")
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env.update(extra_env or {})
     return subprocess.run(
         ["bash", os.fspath(ROOT / "scripts/tz-matrix-test.sh"), suite, *args],
         cwd=ROOT, env=env, text=True, capture_output=True, check=False,
@@ -573,7 +575,7 @@ def test_tz_matrix_same_go_failure_with_different_timings_is_uniform(
     )
     result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
     assert result.returncode == 1, result.stdout
-    assert "똑같이** 실패" in result.stdout
+    assert "실행된 4개 존(4개 중)에서 **똑같이** 실패" in result.stdout
     assert "시간대 결함" not in result.stdout.replace("시간대 결함은 아니지만", "")
     assert "대조군(같은 존 재실행)이 첫 실행과 달랐다" not in result.stdout
 
@@ -585,6 +587,32 @@ def test_tz_matrix_same_go_failure_with_different_timings_is_uniform(
     unittest_result = _run_tz_matrix(tmp_path / "unittest", "python3", unittest_body, "context")
     assert "똑같이** 실패" in unittest_result.stdout, unittest_result.stdout
     assert "시간대 결함이다" not in unittest_result.stdout
+
+
+def test_tz_matrix_partial_not_run_reports_actual_zone_count(tmp_path: Path) -> None:
+    body = (
+        'if [ "$TZ" = Pacific/Kiritimati ]; then echo "go: command not found"; exit 127; fi\n'
+        "printf -- '--- FAIL: TestF2Fixture (0.00s)\\nFAIL\\n'; exit 1\n"
+    )
+    result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "실행된 3개 존(4개 중)에서 **똑같이** 실패" in result.stdout
+    assert "미실행·0건 존(Pacific/Kiritimati)은 검사 안 됨" in result.stdout
+    assert "네 존에서 **똑같이**" not in result.stdout
+
+
+def test_tz_matrix_container_source_snapshot_follows_tmpdir(tmp_path: Path) -> None:
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    body = 'printf "%s\\n" "$@" >> "$COUNTER.args"; echo "3 passed in 0.1s"\n'
+    result = _run_tz_matrix(
+        tmp_path, "docker", body, "context-full", extra_env={"TMPDIR": os.fspath(tmpdir)}
+    )
+    assert result.returncode == 0, result.stdout
+    args = (tmp_path / "count.args").read_text(encoding="utf-8").splitlines()
+    mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "-v"]
+    assert len(mounts) == 5
+    assert all(m.startswith(f"{tmpdir}/mytradingdesk-tz-source.") for m in mounts), mounts
 
 
 def test_tz_matrix_distinguishes_different_rust_failures_by_zone(tmp_path: Path) -> None:

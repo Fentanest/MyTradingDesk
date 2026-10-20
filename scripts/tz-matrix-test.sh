@@ -73,7 +73,7 @@ mkdir -p "$TZ_MATRIX_GO_CACHE"
 run_python_suite() (
 	app="$1"
 	shift
-	source_dir=$(mktemp -d /tmp/mytradingdesk-tz-source.XXXXXX) || return
+	source_dir=$(mktemp -d "${TMPDIR:-/tmp}/mytradingdesk-tz-source.XXXXXX") || return
 	trap 'rm -rf "$source_dir"' EXIT
 	tar -C "$ROOT/apps/$app" --exclude='.env*' --exclude='data' -cf - . |
 	    tar -C "$source_dir" -xf - || return
@@ -250,12 +250,13 @@ for suite in "${SUITES[@]}"; do
 	[ "$control_result" != "${zone_results[0]}" ] && nondeterministic=1
 
 	# 실제로 돈 존끼리만 비교한다(미실행·0건은 비교 대상이 아니라 별도 미확인).
-	first=""; differs=0; ran=0; not_run=0
-	for r in "${zone_results[@]}"; do
+	first=""; differs=0; ran=0; not_run=0; not_run_zones=""
+	for i in "${!zone_results[@]}"; do
+		r="${zone_results[$i]}"
 		case "$r" in
-		skip|zero) not_run=1; continue ;;
+		skip|zero) not_run=1; not_run_zones="${not_run_zones:+$not_run_zones }${ZONES[$i]}"; continue ;;
 		esac
-		ran=1
+		ran=$((ran + 1))
 		[ -z "$first" ] && first="$r"
 		[ "$r" != "$first" ] && differs=1
 	done
@@ -271,10 +272,11 @@ for suite in "${SUITES[@]}"; do
 	elif [ $ran -eq 0 ]; then
 		echo "   ⟹ 어느 존에서도 시험이 돌지 않았다 — 검사 안 됨."
 	elif [ "${first%%:*}" = "0" ]; then
-		[ $not_run -eq 1 ] && echo "   ⟹ 돈 존은 통과, 미실행·0건 존이 있다 — 그 존은 검사 안 됨."
+		[ $not_run -eq 1 ] && echo "   ⟹ 실행된 ${ran}개 존은 통과, 미실행·0건 존(${not_run_zones})은 검사 안 됨."
 	else
 		uniform=1
-		echo "   ⟹ 네 존에서 **똑같이** 실패 — 시간대 무관(환경·불안정 등 별개 문제)."
+		echo "   ⟹ 실행된 ${ran}개 존(${#ZONES[@]}개 중)에서 **똑같이** 실패 — 시간대 무관(환경·불안정 등 별개 문제)."
+		[ $not_run -eq 1 ] && echo "      미실행·0건 존(${not_run_zones})은 검사 안 됨."
 	fi
 	echo
 done
