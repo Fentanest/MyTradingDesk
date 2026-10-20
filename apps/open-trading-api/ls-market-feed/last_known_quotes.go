@@ -48,16 +48,19 @@ func (r lastKnownRecord) key() string {
 }
 
 type LastKnownWriter struct {
-	root       string
-	now        func() time.Time
-	mu         sync.Mutex
-	latest     map[string]lastKnownRecord
-	dirty      map[string]lastKnownRecord
-	dirtyBytes int64
-	lastError  string
-	stop       chan struct{}
-	done       chan struct{}
-	closeOnce  sync.Once
+	root        string
+	now         func() time.Time
+	mu          sync.Mutex
+	latest      map[string]lastKnownRecord
+	dirty       map[string]lastKnownRecord
+	dirtyBytes  int64
+	lastError   string
+	lastRun     time.Time // loop activity, including idle market hours
+	lastObserve time.Time
+	lastDurable time.Time
+	stop        chan struct{}
+	done        chan struct{}
+	closeOnce   sync.Once
 }
 
 func OpenLastKnownWriter(root string) (*LastKnownWriter, error) {
@@ -71,7 +74,7 @@ func OpenLastKnownWriter(root string) (*LastKnownWriter, error) {
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		return nil, err
 	}
-	w := &LastKnownWriter{root: root, now: time.Now, latest: map[string]lastKnownRecord{}, dirty: map[string]lastKnownRecord{}, stop: make(chan struct{}), done: make(chan struct{})}
+	w := &LastKnownWriter{root: root, now: time.Now, lastRun: time.Now(), latest: map[string]lastKnownRecord{}, dirty: map[string]lastKnownRecord{}, stop: make(chan struct{}), done: make(chan struct{})}
 	if err := w.restore(); err != nil {
 		return nil, err
 	}
@@ -86,6 +89,13 @@ func (w *LastKnownWriter) Observe(snap map[string]string) error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	select {
+	case <-w.stop:
+		w.lastError = "writer_stopped"
+		return errors.New("last-known quote writer stopped")
+	default:
+	}
+	w.lastObserve = time.Now()
 	for _, record := range records {
 		raw, err := json.Marshal(record)
 		if err != nil || len(raw)+1 > lastKnownMaxRecord {
@@ -162,10 +172,26 @@ func (w *LastKnownWriter) Status() map[string]any {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	status := "ok"
-	if w.lastError != "" {
+	errorClass := w.lastError
+	select {
+	case <-w.stop:
+		errorClass = "writer_stopped"
+	default:
+		if time.Since(w.lastRun) > 5*lastKnownFlushEvery {
+			errorClass = "writer_stalled"
+		}
+	}
+	if errorClass != "" {
 		status = "degraded"
 	}
-	return map[string]any{"status": status, "keys": len(w.latest), "dirty_keys": len(w.dirty), "last_error_class": w.lastError}
+	stamp := func(at time.Time) string {
+		if at.IsZero() {
+			return ""
+		}
+		return at.UTC().Format(time.RFC3339Nano)
+	}
+	return map[string]any{"status": status, "keys": len(w.latest), "dirty_keys": len(w.dirty), "last_error_class": errorClass,
+		"last_activity_at": stamp(w.lastRun), "last_observed_at": stamp(w.lastObserve), "last_durable_at": stamp(w.lastDurable)}
 }
 
 func (w *LastKnownWriter) reportAdmissionError() {
@@ -176,6 +202,7 @@ func (w *LastKnownWriter) reportAdmissionError() {
 
 func (w *LastKnownWriter) flush() {
 	w.mu.Lock()
+	w.lastRun = time.Now()
 	if len(w.dirty) == 0 {
 		w.mu.Unlock()
 		return
@@ -224,6 +251,7 @@ func (w *LastKnownWriter) flush() {
 			w.latest[key] = record
 		}
 		w.lastError = ""
+		w.lastDurable = time.Now()
 		w.mu.Unlock()
 		if info, statErr := os.Stat(journal); statErr == nil && info.Size() >= lastKnownCompactAt {
 			if compactErr := w.compact(); compactErr != nil {
@@ -439,9 +467,6 @@ func lastKnownRecords(snap map[string]string, now time.Time) ([]lastKnownRecord,
 	}
 	var axes []string
 	if market == "us" {
-		if kind == "orderbook" {
-			return nil, nil
-		}
 		axis := strings.ToLower(strings.TrimSpace(snap["session_code"]))
 		if axis != "daytime" && axis != "premarket" && axis != "regular" && axis != "after" {
 			return nil, nil
@@ -471,6 +496,9 @@ func lastKnownRecords(snap map[string]string, now time.Time) ([]lastKnownRecord,
 	payload := make(map[string]string, len(snap))
 	for key, value := range snap {
 		payload[key] = value
+	}
+	if payload["source"] == "" {
+		payload["source"] = providerLS
 	}
 	quoted := lastKnownQuotedAt(snap, kind)
 	out := make([]lastKnownRecord, 0, len(axes))

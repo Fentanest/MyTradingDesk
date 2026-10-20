@@ -816,6 +816,9 @@ func (f *Feed) healthPayloadForQuery(query url.Values) (map[string]any, bool) {
 	} else {
 		payload["last_known_quotes"] = map[string]any{"status": "disabled"}
 	}
+	if payload["last_known_quotes"].(map[string]any)["status"] == "degraded" {
+		payload["status"], payload["ready"], ready = "degraded", false, false
+	}
 	if query != nil && query.Get("observations") == "1" && strings.EqualFold(strings.TrimSpace(query.Get("market")), "index") {
 		codes, valid := indexObservationCodes(query.Get("codes"))
 		if !valid {

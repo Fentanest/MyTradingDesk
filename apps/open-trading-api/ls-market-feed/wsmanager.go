@@ -441,6 +441,9 @@ func (s *Shard) registrationSet(includeReserved bool) []Sub {
 	if s.system && s.indexObservations != nil {
 		subs = append(subs, indexObservationSubscriptions()...)
 	}
+	if s.system && !s.isKIS() {
+		subs = append(subs, usIndexSubscriptions()...)
+	}
 	if includeReserved {
 		subs = append(subs, s.auctionSubscriptions()...)
 	}
@@ -1350,6 +1353,18 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 			}
 			if s.indexObservations.RecordFrame(generation, header, body, session, now) {
 				s.indexticks.Add(1)
+			}
+		}
+		return nil
+	}
+	if trCd == usIndexTR {
+		if s.system && !s.isKIS() {
+			if snap, ok := normalizeUSIndex(header, body, now); ok {
+				if err := s.bus.publishUSIndex(ctx, snap); err == nil {
+					s.indexticks.Add(1)
+				} else {
+					s.publishErrs.Add(1)
+				}
 			}
 		}
 		return nil

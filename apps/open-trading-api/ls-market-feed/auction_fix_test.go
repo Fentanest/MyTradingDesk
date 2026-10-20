@@ -103,7 +103,7 @@ func TestN13R6FixBudgetReservesOnlyOnce(t *testing.T) {
 	// integ-5: the system session carries the 16 F2-18 LS account TRs (was
 	// SC1/AS1 = 2 when this test was written against 188 symbols). Fill the
 	// same 190-row base: system rows + trade rows.
-	symbols := 190 - len(lsAccountTROrder)
+	symbols := 190 - len(lsAccountTROrder) - 1 // MK2 index also consumes one system slot
 	for i := 0; i < symbols; i++ {
 		symbol := Symbol{Shcode: fmt.Sprintf("%06d", i), Market: "kospi"}
 		s.AddSymbols([]Symbol{symbol})
