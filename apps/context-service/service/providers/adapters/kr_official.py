@@ -23,7 +23,7 @@ import requests
 
 from ...config import get_settings
 from ...credential_observability import record_credential_observation
-from ._clock import kst_naive_now, kst_today_compact
+from ._clock import kst_naive_now
 from .kr_web_common import stock_code_from_ticker
 
 logger = logging.getLogger(__name__)
@@ -310,17 +310,22 @@ def get_recent_disclosures_dart(ticker: str, start_date: str, end_date: str, *, 
     stock_code = stock_code_from_ticker(ticker)
     if not stock_code:
         return f"<OpenDART disclosures unavailable: unsupported ticker format {ticker}>"
+    corp_meta = _resolve_corp_meta(ticker)
+    if not corp_meta:
+        return f"<OpenDART disclosures unavailable: no corp code mapping found for {ticker}>"
 
     try:
+        # 회사 지정은 명세 인자 corp_code 로 한다(stock_code 는 list.json 요청 인자가 아니다).
+        # corp_code 가 있으면 명세의 '검색기간 3개월 제한'도 걸리지 않는다.
         payload = _request_json(
             "list.json",
             {
                 "crtfc_key": key,
+                "corp_code": corp_meta["corp_code"],
                 "bgn_de": start_date.replace("-", ""),
                 "end_de": end_date.replace("-", ""),
                 "last_reprt_at": "Y",
                 "page_count": min(limit, 100),
-                "stock_code": stock_code,
             },
             allow_no_data=True,
         )
@@ -735,10 +740,9 @@ def get_normalized_insider_activity_dart(
     if not corp_meta:
         return f"<OpenDART insider activity unavailable: no corp code mapping found for {ticker}>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
-    bsns_year = _report_business_year(report or {}) or kst_today_compact()[:4]
-    reprt_code = _report_code_from_name((report or {}).get("report_nm") or "") or "11013"
-
+    # elestock·majorstock 의 명세 요청 인자는 crtfc_key·corp_code 뿐이다. 서버는 기간을
+    # 거르지 않고 오래된 순으로 돌려준다(005930 실측: 분석일 2024-06-15·2025-06-15·
+    # 2026-10-19 모두 같은 2024-10-22~11-14 12건). 분석일까지의 건을 최신순으로 자른다.
     executive_rows: list[dict] = []
     major_rows: list[dict] = []
     try:
@@ -747,8 +751,6 @@ def get_normalized_insider_activity_dart(
             {
                 "crtfc_key": key,
                 "corp_code": corp_meta["corp_code"],
-                "bsns_year": bsns_year,
-                "reprt_code": reprt_code,
             },
             allow_no_data=True,
             timeout_seconds=request_timeout_seconds,
@@ -772,6 +774,8 @@ def get_normalized_insider_activity_dart(
         except Exception as exc:
             _log_request_issue("OpenDART major-stock holding fetch failed", ticker, exc)
 
+    executive_rows = _latest_rows_until(executive_rows, curr_date, max_items)
+    major_rows = _latest_rows_until(major_rows, curr_date, max_items)
     if not executive_rows and not major_rows:
         return f"<no OpenDART insider/shareholding activity found for {ticker}>"
 
@@ -779,7 +783,7 @@ def get_normalized_insider_activity_dart(
 
     if executive_rows:
         lines.append("### Executive / insider disclosures")
-        for row in executive_rows[:max_items]:
+        for row in executive_rows:
             delta = row.get("sp_stock_lmp_irds_cnt") or "0"
             lines.append(
                 f"- {row.get('rcept_dt')}: {row.get('repror')} "
@@ -791,7 +795,7 @@ def get_normalized_insider_activity_dart(
 
     if major_rows:
         lines.append("### Major shareholder / 5%+ holder disclosures")
-        for row in major_rows[:max_items]:
+        for row in major_rows:
             lines.append(
                 f"- {row.get('rcept_dt')}: {row.get('repror')} "
                 f"holding {row.get('stkqy')} shares ({row.get('stkrt')}%), "
@@ -801,6 +805,18 @@ def get_normalized_insider_activity_dart(
         lines.append("")
 
     return "\n".join(lines).strip()
+
+
+def _latest_rows_until(rows: list[dict], curr_date: str | None, limit: int) -> list[dict]:
+    """접수일(rcept_dt, 'YYYY-MM-DD' 또는 'YYYYMMDD')이 분석일 이하인 건을 최신순으로 limit 건."""
+    cutoff = (curr_date or "").replace("-", "")
+
+    def _day(row: dict) -> str:
+        return str(row.get("rcept_dt") or "").replace("-", "")
+
+    kept = [row for row in rows if not cutoff or (_day(row) and _day(row) <= cutoff)]
+    kept.sort(key=_day, reverse=True)
+    return kept[:limit]
 
 
 def get_prioritized_note_sections_dart(

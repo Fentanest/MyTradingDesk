@@ -85,3 +85,14 @@ def test_latest_period_then_latest_filing_and_withdrawn_excluded(monkeypatch):
     assert picked["rcept_no"] == "1"
     picked, _ = _pick(monkeypatch, [withdrawn, late_q3_fix, corrected, original, _Q3_2023], "2024-04-15")
     assert picked["rcept_no"] == "2"
+
+
+def test_corrected_quarter_and_half_reports_replace_stale_annual(monkeypatch):
+    # 000020(동화약품) 실측: '[기재정정]분기보고서 (2026.03)'(20260617)·'[기재정정]반기보고서 (2026.06)'
+    # (20261002)만 최종본이라, 종전 코드는 2026-10-20 에도 '사업보고서 (2025.12)'를 골랐다.
+    annual = {"report_nm": "사업보고서 (2025.12)", "rcept_dt": "20260318", "rcept_no": "20260318001027", "rm": "유연"}
+    q1_fix = {"report_nm": "[기재정정]분기보고서 (2026.03)", "rcept_dt": "20260617", "rcept_no": "5", "rm": "유연"}
+    h1_fix = {"report_nm": "[기재정정]반기보고서 (2026.06)", "rcept_dt": "20261002", "rcept_no": "6", "rm": "유연"}
+    picked, _ = _pick(monkeypatch, [h1_fix, q1_fix, annual], "2026-10-20")
+    assert picked["rcept_no"] == "6"
+    assert kr_official._report_code_from_name(picked["report_nm"]) == "11012"
