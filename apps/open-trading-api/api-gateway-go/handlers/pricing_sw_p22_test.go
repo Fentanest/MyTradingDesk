@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,15 +15,15 @@ import (
 )
 
 func TestSWP22SettingsUnknownAccountsAndRetryToConfirmedEmpty(t *testing.T) {
-	deps, source, _ := pricingFixtureDeps(t)
+	deps, source, ref := pricingFixtureDeps(t)
 	deps.PortfolioRefresh = portfoliomodel.NewRefreshCoordinator(deps.Portfolio, nil, time.Now)
 	source.calls.Store(0)
 	app := fiber.New()
 	app.Use(StandardizeHTTPErrors)
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
-	read := func() (int, map[string]any) {
+	read := func(query string) (int, map[string]any) {
 		t.Helper()
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings", nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings"+query, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -33,21 +34,49 @@ func TestSWP22SettingsUnknownAccountsAndRetryToConfirmedEmpty(t *testing.T) {
 		}
 		return response.StatusCode, body
 	}
-	status, body := read()
-	if status != 503 || body["code"] != "accounts_unavailable" || body["message"] != "계좌 목록 미확인" {
+	status, body := read("")
+	if status != 200 {
 		t.Fatalf("unknown list: %d %+v", status, body)
+	}
+	data := body["data"].(map[string]any)
+	rows := data["rows"].([]any)
+	wantRows := len(deps.PricingContract.MarketCharges) + len(deps.PricingContract.BrokerPricing) + len(deps.PricingContract.FXPricing)
+	if data["accounts_status"] != "unavailable" || len(data["accounts"].([]any)) != 0 || len(rows) == 0 || len(rows) != wantRows {
+		t.Fatalf("unknown list must retain default rates: %+v", data)
+	}
+	for _, raw := range rows {
+		if row := raw.(map[string]any); row["editable"] != false {
+			t.Fatalf("unknown account must not enable account edits: %+v", row)
+		}
+	}
+	deps.PortfolioRefresh.SeedCachePinned(portfoliomodel.OverviewCache{
+		Mode: portfoliomodel.RefreshFastBalance, CompletedAt: time.Now(),
+		Overview: portfoliomodel.Overview{Errors: []portfoliomodel.AccountError{{Broker: "kiwoom", Message: "unavailable"}}},
+	})
+	status, body = read("?account_ref=" + ref)
+	if status != 200 {
+		t.Fatalf("failed list with previous selection: %d %+v", status, body)
+	}
+	data = body["data"].(map[string]any)
+	if data["accounts_status"] != "unavailable" || len(data["accounts"].([]any)) != 0 || data["selected_account_ref"] != nil || data["pricing_profile"] != nil || !reflect.DeepEqual(data["rows"], rows) {
+		t.Fatalf("failed list must omit account settings and retain default rates: %+v", data)
 	}
 	deps.PortfolioRefresh.SeedCachePinned(portfoliomodel.OverviewCache{
 		Mode: portfoliomodel.RefreshFastBalance, CompletedAt: time.Now(),
 		Overview: portfoliomodel.Overview{Accounts: []portfoliomodel.Account{}},
 	})
-	status, body = read()
+	status, body = read("")
 	if status != 200 {
 		t.Fatalf("confirmed empty retry: %d %+v", status, body)
 	}
-	data := body["data"].(map[string]any)
-	if data["accounts_status"] != "available" || len(data["accounts"].([]any)) != 0 || source.calls.Load() != 0 {
+	data = body["data"].(map[string]any)
+	if data["accounts_status"] != "available" || len(data["accounts"].([]any)) != 0 || !reflect.DeepEqual(data["rows"], rows) || source.calls.Load() != 0 {
 		t.Fatalf("empty/retry must be cache only: %+v calls=%d", data, source.calls.Load())
+	}
+	deps.PricingContract = nil
+	status, body = read("")
+	if status != 503 {
+		t.Fatalf("missing rate table must fail: %d %+v", status, body)
 	}
 }
 

@@ -201,14 +201,10 @@ func getPricingSettings(c *fiber.Ctx, deps *Deps) error {
 	}
 	defer release()
 	cache, found := bundle.Refresh.Latest()
-	if !found || (len(cache.Overview.Accounts) == 0 && len(cache.Overview.Errors) > 0) {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(httpErrorEnvelope{
-			Code: "accounts_unavailable", Message: "계좌 목록 미확인",
-			Details: fiber.Map{"accounts_status": "unavailable"},
-		})
-	}
 	accountsStatus := "available"
-	if len(cache.Overview.Errors) > 0 {
+	if !found || (len(cache.Overview.Accounts) == 0 && len(cache.Overview.Errors) > 0) {
+		accountsStatus = "unavailable"
+	} else if len(cache.Overview.Errors) > 0 {
 		accountsStatus = "partial"
 	}
 	accounts := []pricingAccountDTO{}
@@ -217,6 +213,11 @@ func getPricingSettings(c *fiber.Ctx, deps *Deps) error {
 		bundle.PricingSettings.SetKnownAccountsPinned(knownAccountsFromRefresh(bundle.Refresh))
 	}
 	selected := strings.TrimSpace(c.Query("account_ref"))
+	// The default rate table remains available without an account list.
+	// Do not resolve account-specific settings from an unconfirmed selection.
+	if accountsStatus == "unavailable" {
+		selected = ""
+	}
 	if selected == "" && len(accounts) == 1 {
 		selected = accounts[0].AccountRef
 	}
