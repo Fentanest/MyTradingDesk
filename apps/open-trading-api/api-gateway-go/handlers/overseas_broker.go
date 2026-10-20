@@ -605,6 +605,17 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 					transport := asMap(raw["_ls_transport"])
 					more = strings.EqualFold(mapString(transport, "tr_cont"), "Y")
 					next, listKey = mapString(transport, "tr_cont_key"), "COSAQ00102OutBlock3"
+					// COSAQ00102's observed no-history response is HTTP 200,
+					// rsp_cd 02679 and an explicit empty OutBlock3, tr_cont N.
+					// Keep this exception here, not in the shared LS success
+					// codes. Missing rows, other errors and pagination failures
+					// still cannot establish a complete empty day.
+					if err != nil && cursor == "" && mapString(transport, "tr_cont") == "N" &&
+						mapString(raw, "rsp_cd") == "02679" && mapString(raw, "rsp_msg") == "조회내역이 없습니다." {
+						if rows, ok := raw[listKey].([]any); ok && len(rows) == 0 {
+							err = nil
+						}
+					}
 				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()

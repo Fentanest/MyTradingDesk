@@ -371,6 +371,84 @@ func TestOverseasOrdersEmptyVersusUnverifiedDay(t *testing.T) {
 	}
 }
 
+func TestOverseasOrdersLSNoHistoryResponse(t *testing.T) {
+	// Sanitized production shape (2026-10-20): HTTP 200, 02679, empty
+	// OutBlock3, tr_cont N. Do not infer zero from the error text alone.
+	for _, tc := range []struct {
+		name string
+		code string
+		rows any
+		more bool
+		want int
+	}{
+		{"observed-empty", "02679", []any{}, false, 200},
+		{"other-business-error", "99999", []any{}, false, 502},
+		{"unverified-null", "02679", nil, false, 502},
+		{"contradictory-rows", "02679", []any{map[string]any{"OrdNo": 1}}, false, 502},
+		{"incomplete-page", "02679", []any{}, true, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			app := overseasDailyFixture(t, "ls", func(_ map[string]any, _ string) (map[string]any, bool) {
+				calls++
+				return map[string]any{"rsp_cd": tc.code, "rsp_msg": "조회내역이 없습니다.",
+					"COSAQ00102OutBlock3": tc.rows, "fixture_cursor": "next-page"}, tc.more
+			})
+			for _, route := range []string{"inquire-ccnl", "inquire-nccs"} {
+				req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/"+route+"?ORD_STRT_DT=20261018", nil)
+				req.Header.Set("X-Execution-Broker", "ls")
+				req.Header.Set("X-Execution-Profile", "prod")
+				resp, err := app.Test(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var body map[string]any
+				json.NewDecoder(resp.Body).Decode(&body)
+				resp.Body.Close()
+				if resp.StatusCode != tc.want {
+					t.Fatalf("%s: HTTP %d want %d: %v", route, resp.StatusCode, tc.want, body)
+				}
+				if tc.want == 200 {
+					rows, ok := body["output"].([]any)
+					if !ok || len(rows) != 0 || body["rt_cd"] != "0" {
+						t.Fatalf("verified empty day: %v", body)
+					}
+				} else if body["output"] != nil || body["message"] != "주문 조회 실패" {
+					t.Fatalf("unverified response exposed as empty/raw error: %v", body)
+				}
+			}
+			if calls != 2 {
+				t.Fatalf("unexpected retry/page calls: %d", calls)
+			}
+		})
+	}
+}
+
+func TestOverseasOrdersLSNoHistoryRange(t *testing.T) {
+	fail := false
+	calls := 0
+	app := overseasDailyFixture(t, "ls", func(body map[string]any, _ string) (map[string]any, bool) {
+		calls++
+		if mapString(body, "OrdDt") == "20261018" {
+			return map[string]any{"rsp_cd": "02679", "rsp_msg": "조회내역이 없습니다.", "COSAQ00102OutBlock3": []any{}}, false
+		}
+		if fail {
+			return map[string]any{"rsp_cd": "99999", "rsp_msg": "fixture failure"}, false
+		}
+		return overseasDailyResponse("ls", []any{map[string]any{"OrdNo": 1, "ShtnIsuNo": "AAPL", "OrdQty": 1}}), false
+	})
+	status, body := overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261018&ORD_END_DT=20261019")
+	rows := firstArrayObjectsByKeys(body, "output")
+	if status != 200 || len(rows) != 1 || rows[0]["ord_dt"] != "20261019" || calls != 2 {
+		t.Fatalf("empty day stopped range or lost date: HTTP %d calls=%d %v", status, calls, body)
+	}
+	fail, calls = true, 0
+	status, body = overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261018&ORD_END_DT=20261019")
+	if status != 502 || body["output"] != nil || calls != 2 {
+		t.Fatalf("later failure converted to empty success: HTTP %d calls=%d %v", status, calls, body)
+	}
+}
+
 func TestOverseasOrdersEightDayBudget(t *testing.T) {
 	for _, provider := range []string{"ls", "kiwoom"} {
 		t.Run(provider, func(t *testing.T) {
