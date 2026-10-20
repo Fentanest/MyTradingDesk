@@ -6,7 +6,7 @@
  * 덮는 방식과 광역 class-substring 보정은 background-image가 남으므로 기각했다.
  */
 
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import {
   Upload,
   Copy,
@@ -43,6 +43,12 @@ import {
 import { parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
 import { graphTriggerDefinitions } from "@/lib/builder/runtimeSupport";
 import type { BuilderState, StoredStrategy } from "@/types/builder";
+import {
+  loadPresetTemplates,
+  presetLoadIssueText,
+  strategyCategoryLabel,
+  type BackendPresetStrategy,
+} from "./builder-workspace-model";
 
 type BuilderTab = "timing" | "indicators" | "entry" | "trading" | "exit" | "risk" | "metadata";
 
@@ -62,15 +68,6 @@ function firstStageTabForState(state: BuilderState): BuilderTab {
   if (state.exit.conditions.length > 0) return "exit";
   if (state.indicators.length > 0) return "indicators";
   return "metadata";
-}
-
-interface BackendPresetStrategy {
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  tags: string[];
-  state: BuilderState;
 }
 
 type WorkspaceStrategySource = "preset" | "local" | "imported" | "scratch";
@@ -93,6 +90,9 @@ export function BuilderWorkspacePage() {
   });
   const [presetStrategies, setPresetStrategies] = useState<BackendPresetStrategy[]>([]);
   const [isLoadingStrategies, setIsLoadingStrategies] = useState(true);
+  // 기본 전략 적재 실패(목록 실패·일부 상세 실패) — 「전략 없음」과 구분해 표시하고 재조회를 연다.
+  const [presetLoadIssue, setPresetLoadIssue] = useState<string | null>(null);
+  const presetLoadSeqRef = useRef(0);
 
   const toast = useToast();
   const localStrategies = useLocalStrategies();
@@ -109,38 +109,26 @@ export function BuilderWorkspacePage() {
     [],
   );
 
-  useEffect(() => {
-    async function loadStrategies() {
-      try {
-        const response = await listStrategyTemplates();
-        const templates = response.templates || response.data || [];
-        const loaded = await Promise.allSettled(
-          templates.map(async (template) => {
-            const detail = await getStrategyTemplate(template.id);
-            const parsed = parseYamlToBuilderState(detail.data.yaml);
-            return {
-              id: template.id,
-              name: template.name,
-              description: template.description,
-              category: template.category,
-              tags: template.tags || [],
-              state: parsed.state,
-            } satisfies BackendPresetStrategy;
-          }),
-        );
-        setPresetStrategies(
-          loaded.flatMap((item) =>
-            item.status === "fulfilled" ? [item.value] : [],
-          ),
-        );
-      } catch {
-        // 기본 전략 로딩 실패는 편집 화면 자체를 막지 않습니다.
-      } finally {
-        setIsLoadingStrategies(false);
-      }
-    }
-    loadStrategies();
+  const loadStrategies = useCallback(async () => {
+    // 늦게 끝난 이전 회차가 재조회 결과를 덮지 않게 한다.
+    const seq = ++presetLoadSeqRef.current;
+    setIsLoadingStrategies(true);
+    const result = await loadPresetTemplates(
+      listStrategyTemplates,
+      getStrategyTemplate,
+      (yaml) => parseYamlToBuilderState(yaml),
+    );
+    if (seq !== presetLoadSeqRef.current) return;
+    // 목록 자체 실패면 이전에 받은 기본 전략을 지우지 않는다. 편집 화면은 막지 않는다.
+    if (!result.listFailed) setPresetStrategies(result.presets);
+    setPresetLoadIssue(presetLoadIssueText(result));
+    setIsLoadingStrategies(false);
   }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 마운트 1회 적재(로딩 표시 전이 포함)
+    void loadStrategies();
+  }, [loadStrategies]);
 
   const handleImport = useCallback((_: File, content: string) => {
     try {
@@ -379,8 +367,12 @@ export function BuilderWorkspacePage() {
       onToggleTheme={toggleTheme}
       status={
         <span className="ds-badge">
-          <span className={`ds-dot ${isLoadingStrategies ? "ds-dot--idle" : "ds-dot--live"}`} />
-          {isLoadingStrategies ? "전략 동기화 중" : `기본 전략 ${presetStrategies.length}개`}
+          <span className={`ds-dot ${isLoadingStrategies ? "ds-dot--idle" : presetLoadIssue ? "ds-dot--warn" : "ds-dot--live"}`} />
+          {isLoadingStrategies
+            ? "전략 동기화 중"
+            : presetLoadIssue && presetStrategies.length === 0
+              ? "기본 전략 조회 실패"
+              : `기본 전략 ${presetStrategies.length}개${presetLoadIssue ? " · 조회 실패 있음" : ""}`}
         </span>
       }
     >
@@ -468,13 +460,24 @@ export function BuilderWorkspacePage() {
               <span className="text-caption font-normal text-slate-400">({presetStrategies.length})</span>
             </h2>
             <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1 scrollbar-thin">
-              {isLoadingStrategies ? (
+              {presetLoadIssue && !isLoadingStrategies ? (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                  <span>{presetLoadIssue}</span>
+                  <button
+                    onClick={() => void loadStrategies()}
+                    className="rounded-md border border-amber-300 px-2 py-1 font-semibold focus-ring dark:border-amber-800"
+                  >
+                    다시 조회
+                  </button>
+                </div>
+              ) : null}
+              {isLoadingStrategies && presetStrategies.length === 0 ? (
                 <div className="flex items-center justify-center py-8 text-slate-400">
                   <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
                   <span className="text-sm">전략 로딩 중...</span>
                 </div>
               ) : presetStrategies.length === 0 ? (
-                <div className="py-8 text-center text-sm text-slate-400">전략이 없습니다</div>
+                presetLoadIssue ? null : <div className="py-8 text-center text-sm text-slate-400">전략이 없습니다</div>
               ) : (
                 presetStrategies.map((preset) => {
                   const isSelected = activeWorkspace.source === "preset" && activeWorkspace.id === preset.id;
@@ -503,9 +506,9 @@ export function BuilderWorkspacePage() {
                               읽기 전용
                             </span>
                           </div>
-                          <div className="mt-1 text-xs text-slate-500">{preset.category}</div>
+                          <div className="mt-1 text-xs text-slate-500">{strategyCategoryLabel(preset.category)}</div>
                           {preset.description ? (
-                            <div className="mt-1 line-clamp-2 text-[11px] text-slate-400">{preset.description}</div>
+                            <div className="mt-1 text-[11px] text-slate-400 sm:line-clamp-2">{preset.description}</div>
                           ) : null}
                           <div className="mt-2 flex flex-wrap gap-1">
                             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
@@ -589,7 +592,7 @@ export function BuilderWorkspacePage() {
                     {activeWorkspaceLabel}
                   </span>
                   <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-300">
-                    category {builder.state.metadata.category || "custom"}
+                    분류 {strategyCategoryLabel(builder.state.metadata.category || "custom")}
                   </span>
                   {builder.state.metadata.tags.slice(0, 3).map((tag) => (
                     <span

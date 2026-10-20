@@ -13,7 +13,13 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
-import { systemStateLabel, systemServiceLabel } from "./status-display";
+import {
+  credentialFailureCount,
+  credentialOperationLabel,
+  credentialResultLabel,
+  systemStateLabel,
+  systemServiceLabel,
+} from "./status-display";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import {
@@ -41,7 +47,23 @@ function statusTone(status: string): string {
 }
 
 function credentialLabel(item: SystemCredential): string {
-  return item.credential_kind === "client_identity" ? `${item.id} · client identity` : item.id;
+  return item.credential_kind === "client_identity" ? `${item.id} · 클라이언트 식별자` : item.id;
+}
+
+function kstOrDash(value: string | null | undefined): string {
+  return value ? formatKstTimestamp(value, { date: true, seconds: true }) : "—";
+}
+
+function credentialResultText(item: SystemCredential): string {
+  const label = `${credentialOperationLabel(item.last_operation_class)} · ${credentialResultLabel(item.last_result_class)}`;
+  if (item.last_result_class && item.last_result_class !== "success" && item.last_success_at) {
+    return `${label} · 최근 성공 ${kstOrDash(item.last_success_at)}`;
+  }
+  return label;
+}
+
+function apiUsageClassLabel(classification: string): string {
+  return classification === "estimated" ? "추정" : classification === "unsupported" ? "잔여량 미제공" : "확인 필요";
 }
 
 export function SystemStatusPanel() {
@@ -92,7 +114,7 @@ export function SystemStatusPanel() {
         idempotency_key: key,
       });
       const result = await validateCredentialNow(operatorToken, target, key, issued.challenge_id);
-      setOperatorNotice(`${item.id} 검증 ${result.result_class ?? "완료"} · ${result.request_id}`);
+      setOperatorNotice(`${item.id} 검증 ${result.result_class ? credentialResultLabel(result.result_class) : "완료"} · 요청 ${result.request_id}`);
       await refresh();
     } catch (cause) {
       setOperatorNotice(messageOf(cause));
@@ -120,6 +142,8 @@ export function SystemStatusPanel() {
   const feed = status?.market_feed;
   const cycles = status?.watch_bot_cycles;
   const cycleSeconds = (us: number | null | undefined) => us == null ? "—" : `${(us / 1_000_000).toFixed(3)}초`;
+  // 요약과 상세(자격증명 표)가 어긋나지 않게 같은 기준으로 센다.
+  const credentialFailures = credentialFailureCount(status?.credentials);
 
   return (
     <BoardShell
@@ -150,6 +174,14 @@ export function SystemStatusPanel() {
 
             </article>
           ))}
+          {status?.credentials?.length ? (
+            <article className="ds-card" style={{ padding: 14 }}>
+              <div className="ds-stat-label">자격증명</div>
+              <strong style={{ color: credentialFailures > 0 ? "var(--ds-negative)" : "var(--ds-positive)" }}>
+                {credentialFailures > 0 ? `최근 실패 ${credentialFailures}건` : "정상"}
+              </strong>
+            </article>
+          ) : null}
         </section>
 
         <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 도구 · 수집 및 인증 상세</summary>
@@ -170,8 +202,8 @@ export function SystemStatusPanel() {
 
         <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 12, marginTop: 14 }}>
           <article className="ds-card" style={{ padding: 16 }}>
-            <div className="ds-stat-label">READINESS</div>
-            <h2 style={{ color: statusTone(status?.readiness.status ?? "unknown") }}>{status?.readiness.status ?? "unknown"}</h2>
+            <div className="ds-stat-label">서비스 준비 상태</div>
+            <h2 style={{ color: statusTone(status?.readiness.status ?? "unknown") }}>{status ? systemStateLabel(status.readiness.status) : "확인 중"}</h2>
             <p className="ds-muted">WTS 서비스의 준비 상태를 확인합니다.</p>
           </article>
         </section>
@@ -180,9 +212,9 @@ export function SystemStatusPanel() {
           <h2 style={{ marginTop: 0 }}>API 사용량</h2>
           {(status?.api_usage ?? []).map((usage) => (
             <div key={usage.id} style={{ marginBottom: 10 }}>
-              <strong>{usage.id}</strong> <span className="ds-badge ds-badge--muted">{usage.classification}</span>
-              {usage.classification === "estimated" ? <span> · ET 오늘 {usage.et_day_calls ?? 0} · 24h {usage.rolling_24h_calls ?? 0} · 보수적 잔여 {usage.estimated_remaining ?? 0}</span> : null}
-              <div className="ds-muted" style={{ fontSize: 12 }}>{usage.description}</div>
+              <strong>{usage.id}</strong> <span className="ds-badge ds-badge--muted">{apiUsageClassLabel(usage.classification)}</span>
+              {usage.classification === "estimated" ? <span> · 미국 동부 기준 오늘 {usage.et_day_calls ?? 0}회 · 최근 24시간 {usage.rolling_24h_calls ?? 0}회 · 예상 잔여 {usage.estimated_remaining ?? 0}회</span> : null}
+              <div className="ds-muted" style={{ fontSize: 12 }}>{usage.classification === "estimated" ? "이 앱의 호출 기록으로 계산한 값입니다." : usage.classification === "unsupported" ? "공급자가 잔여 호출량을 제공하지 않습니다." : null}</div>
             </div>
           ))}
         </section>
@@ -197,7 +229,7 @@ export function SystemStatusPanel() {
             <tbody>{(status?.credentials ?? []).map((item) => {
               const target = manualCredentialTarget(item.id);
               const excluded = item.id.startsWith("kiwoom");
-              return <tr key={`${item.owner}:${item.id}`}><td>{credentialLabel(item)}</td><td>{item.owner}</td><td>{item.configured ? item.masked_value || "••••" : "미설정"}</td><td>{item.last_observed_at || "—"}</td><td>{item.last_operation_class || "—"} / {item.last_result_class || "—"}</td><td><button className="ds-btn" title={excluded ? "키움 실계좌에는 자동·수동 live ping을 실행하지 않습니다." : undefined} disabled={!operatorToken || !target || excluded || validating !== ""} onClick={() => void validateCredential(item)}>{excluded ? "실계좌 안전 경계 — 수동 검증 제외" : validating === item.id ? "검증 중" : "지금 검증"}</button></td></tr>;
+              return <tr key={`${item.owner}:${item.id}`}><td>{credentialLabel(item)}</td><td>{systemServiceLabel(item.owner)}</td><td>{item.configured ? item.masked_value || "••••" : "미설정"}</td><td>{kstOrDash(item.last_observed_at)}</td><td>{credentialResultText(item)}</td><td><button className="ds-btn" title={excluded ? "키움 실계좌에는 자동·수동 live ping을 실행하지 않습니다." : undefined} disabled={!operatorToken || !target || excluded || validating !== ""} onClick={() => void validateCredential(item)}>{excluded ? "실계좌 안전 경계 — 수동 검증 제외" : validating === item.id ? "검증 중" : "지금 검증"}</button></td></tr>;
             })}</tbody>
           </table>
         </section>

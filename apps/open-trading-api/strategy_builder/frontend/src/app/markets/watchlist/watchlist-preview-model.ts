@@ -41,6 +41,7 @@ import {
   syncOverseasTrendWatchlist,
 } from "@/lib/api/trend-recorder";
 import { searchSymbols } from "@/lib/api/symbols";
+import { ApiError } from "@/lib/api/client";
 import { searchOverseasWatchlistEntries } from "@/lib/api/overseas-market";
 import {
   displayDomesticStockCode,
@@ -113,19 +114,30 @@ const SEARCH_DEBOUNCE_MS = 220;
 /** 국장 검색 건수 — 실서비스 SymbolSearch 와 같은 10건. */
 const DOMESTIC_SEARCH_LIMIT = 10;
 
-function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+/**
+ * 화면용 오류 문구 — 브라우저(「Failed to fetch」)·게이트웨이 원문(영문 내부 사유)은
+ * 그대로 내지 않고 연결 실패/서버 처리 실패/요청 거부만 구분한다.
+ */
+export function watchlistErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    return error.statusCode >= 500 ? "서버가 처리하지 못했습니다" : "요청이 거부되었습니다";
+  }
+  if (error instanceof TypeError) {
+    return "서버에 연결하지 못했습니다";
+  }
+  return "서버가 처리하지 못했습니다";
 }
 
-async function loadWatchlists(): Promise<WatchlistBundle> {
+export async function loadWatchlists(): Promise<WatchlistBundle> {
+  // 실패 사유는 화면에 그대로 나가므로(구독 목록 조회 실패 — …) 사용자 문구로 바꿔 던진다.
   const [domestic, overseas] = await Promise.all([
     getDomesticTrendWatchlist(),
     getOverseasTrendWatchlist(),
-  ]);
+  ]).catch((error: unknown) => {
+    throw new Error(watchlistErrorText(error));
+  });
   if (domestic.status !== "success" || overseas.status !== "success") {
-    throw new Error(
-      domestic.message || overseas.message || "구독 목록 조회에 실패했습니다.",
-    );
+    throw new Error(watchlistErrorText(null));
   }
   return {
     domestic: normalizeDomesticEntries(domestic.data?.entries ?? []),
@@ -293,7 +305,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           return;
         }
         setCandidates([]);
-        setSearchError(errorText(error));
+        setSearchError(watchlistErrorText(error));
       } finally {
         if (!cancelled) {
           setSearching(false);
@@ -329,7 +341,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           ? await syncDomesticTrendWatchlist(next as WatchlistEntrySeed[])
           : await syncOverseasTrendWatchlist(next as OverseasWatchlistEntry[]);
       if (response.status !== "success") {
-        throw new Error(response.message || "게이트웨이가 저장 실패를 응답했습니다.");
+        throw new Error("저장 응답 실패");
       }
       setNotice({ tone: "ok", text: successText });
       // 저장 후 목록 재조회 — 서버가 정규화·정렬한 결과로 화면을 맞춘다.
@@ -347,7 +359,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
         );
       }
     } catch (error) {
-      setNotice({ tone: "error", text: `저장 실패 — ${errorText(error)}` });
+      setNotice({ tone: "error", text: `저장 실패 — ${watchlistErrorText(error)}` });
     } finally {
       setSaving(false);
     }

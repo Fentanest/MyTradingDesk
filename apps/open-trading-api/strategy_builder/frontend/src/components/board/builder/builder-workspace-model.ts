@@ -1,0 +1,75 @@
+/**
+ * 빌더 작업공간의 표시·기본 전략 적재 규칙(SW-P16 D37·D48).
+ *
+ * - 분류는 화면에 한국어 이름으로만 낸다. 저장 값(YAML category)은 그대로 둔다.
+ * - 기본 전략 적재는 목록 실패·일부 상세 실패를 「전략 0개」와 구분해 돌려준다.
+ */
+
+import type { StrategyTemplateDetailResponse, StrategyTemplatesResponse } from "@/lib/api/strategies";
+import type { BuilderState } from "@/types/builder";
+
+export const STRATEGY_CATEGORY_OPTIONS: readonly { value: string; label: string }[] = [
+  { value: "trend", label: "추세" },
+  { value: "momentum", label: "모멘텀" },
+  { value: "mean_reversion", label: "평균회귀" },
+  { value: "volatility", label: "변동성" },
+  { value: "volume", label: "거래량" },
+  { value: "intraday", label: "장중" },
+  { value: "composite", label: "복합" },
+  { value: "custom", label: "커스텀" },
+];
+
+export function strategyCategoryLabel(category: string | null | undefined): string {
+  return STRATEGY_CATEGORY_OPTIONS.find((option) => option.value === category)?.label ?? "기타";
+}
+
+export interface BackendPresetStrategy {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  tags: string[];
+  state: BuilderState;
+}
+
+export interface PresetLoadResult {
+  presets: BackendPresetStrategy[];
+  /** 목록 자체를 받지 못함 — 0개와 다르다. */
+  listFailed: boolean;
+  /** 목록에 있었지만 상세·해석에 실패한 수. */
+  failed: number;
+  total: number;
+}
+
+export async function loadPresetTemplates(
+  list: () => Promise<StrategyTemplatesResponse>,
+  detail: (id: string) => Promise<StrategyTemplateDetailResponse>,
+  parse: (yaml: string) => { state: BuilderState },
+): Promise<PresetLoadResult> {
+  let templates: StrategyTemplatesResponse["templates"];
+  try {
+    const response = await list();
+    templates = response.templates || response.data || [];
+  } catch {
+    return { presets: [], listFailed: true, failed: 0, total: 0 };
+  }
+  const loaded = await Promise.allSettled(
+    templates.map(async (template) => ({
+      id: template.id,
+      name: template.name,
+      description: template.description,
+      category: template.category,
+      tags: template.tags || [],
+      state: parse((await detail(template.id)).data.yaml).state,
+    } satisfies BackendPresetStrategy)),
+  );
+  const presets = loaded.flatMap((item) => (item.status === "fulfilled" ? [item.value] : []));
+  return { presets, listFailed: false, failed: templates.length - presets.length, total: templates.length };
+}
+
+/** 기본 전략 적재 상태 문구 — 실패가 없으면 null. */
+export function presetLoadIssueText(result: Pick<PresetLoadResult, "listFailed" | "failed" | "total">): string | null {
+  if (result.listFailed) return "기본 전략 목록을 불러오지 못했습니다.";
+  if (result.failed > 0) return `기본 전략 ${result.total}개 중 ${result.failed}개를 불러오지 못했습니다.`;
+  return null;
+}

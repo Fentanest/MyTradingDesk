@@ -5,7 +5,9 @@
  *
  * 규약(이 훅을 쓰는 4개 보드 — 구독 설정·투자자 집계·국민연금·TradingAgents — 공통):
  * - GET 전용 — 여기서는 어떤 변이 요청도 하지 않는다.
- * - 마지막 성공 응답을 유지한다. 재조회/실패 중에도 표를 비우지 않는다(깜빡임 금지).
+ * - 같은 `key` 안에서는 마지막 성공 응답을 유지한다. 재조회/실패 중에도 표를 비우지 않는다(깜빡임 금지).
+ * - `key` 가 바뀌면 이전 key 의 응답·상태를 내보내지 않는다 — 시장·범위를 바꾼 화면에
+ *   이전 선택의 숫자가 남지 않게 한다. 새 key 의 첫 응답 전에는 data=null·loading=true.
  * - unmount 가드 + 요청 seq 가드 — 늦게 도착한 응답이 새 상태를 덮어쓰지 않는다.
  * - `key` 가 바뀌면(조회 파라미터 변경) 즉시 재조회한다.
  * - `intervalMs`(성공 후) / `retryMs`(실패 후)로 폴링·재시도를 선언한다.
@@ -17,7 +19,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface LiveBoardState<T> {
-  /** 마지막으로 성공한 응답 — 실패해도 이전 성공분을 유지한다. null 이면 한 번도 성공 못함(목업 폴백). */
+  /** 현재 key 의 마지막 성공 응답 — 같은 key 실패 때는 유지. null 이면 이 key 로 아직 성공 못함. */
   data: T | null;
   /** 마지막 요청의 성공 여부 — data 를 유지 중이어도 연결 상태를 구분한다. */
   ok: boolean;
@@ -45,18 +47,16 @@ export function useLiveBoard<T>({
 }: {
   /** 실데이터 fetch. 응답이 비정상이면 throw 해서 폴백/재시도 경로로 보낸다. */
   load: () => Promise<T>;
-  /** 조회 파라미터 직렬화 — 바뀌면 즉시 재조회(이전 데이터는 유지). */
+  /** 조회 파라미터 직렬화 — 바뀌면 즉시 재조회. 이전 key 의 데이터는 내보내지 않는다. */
   key?: string;
   /** 성공 후 다음 조회까지 ms. null 이면 폴링 없음. 함수면 최신 응답 기준으로 결정(예: NPS building 20s). */
   intervalMs?: number | null | ((latest: T) => number | null);
   /** 실패 후 재시도까지 ms. null 이면 재시도 없음. */
   retryMs?: number | null;
 }): LiveBoardState<T> {
-  const [data, setData] = useState<T | null>(null);
-  const [ok, setOk] = useState(false);
+  const [result, setResult] = useState<LiveBoardResult<T> | null>(null);
+  const [outcome, setOutcome] = useState<LiveBoardOutcome | null>(null);
   const [loading, setLoading] = useState(true);
-  const [syncedAt, setSyncedAt] = useState<Date | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   /*
    * 폴링 체인은 `run` 하나가 자기 자신을 계속 예약하는 구조라 deps 가 `[]` 다.
@@ -67,6 +67,7 @@ export function useLiveBoard<T>({
    * 이펙트 순서상 아래 동기화가 항상 먼저 끝난다.
    */
   const loadRef = useRef(load);
+  const keyRef = useRef(key);
   const intervalRef = useRef(intervalMs);
   const retryRef = useRef(retryMs);
 
@@ -87,6 +88,7 @@ export function useLiveBoard<T>({
   // 서버 기준값을 바로 쓸 수 있게 한다. 무효화(unmount/후속 요청)·실패는 null.
   const run = useCallback(async (): Promise<T | null> => {
     const seq = ++seqRef.current;
+    const runKey = keyRef.current;
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -98,17 +100,14 @@ export function useLiveBoard<T>({
     try {
       const res = await loadRef.current();
       if (!aliveRef.current || seq !== seqRef.current) return null;
-      setData(res);
-      setOk(true);
-      setSyncedAt(new Date());
-      setError(null);
+      setResult({ key: runKey, data: res, syncedAt: new Date() });
+      setOutcome({ key: runKey, ok: true, error: null });
       latest = res;
       const iv = intervalRef.current;
       delay = typeof iv === "function" ? iv(res) : iv;
     } catch (e) {
       if (!aliveRef.current || seq !== seqRef.current) return null;
-      setOk(false);
-      setError(e instanceof Error ? e.message : String(e));
+      setOutcome({ key: runKey, ok: false, error: e instanceof Error ? e.message : String(e) });
       delay = retryRef.current;
     }
     setLoading(false);
@@ -130,6 +129,7 @@ export function useLiveBoard<T>({
   useEffect(() => {
     runRef.current = run;
     loadRef.current = load;
+    keyRef.current = key;
     intervalRef.current = intervalMs;
     retryRef.current = retryMs;
   });
@@ -180,7 +180,40 @@ export function useLiveBoard<T>({
     };
   }, [key, run]);
 
-  return { data, ok, loading, syncedAt, error, refresh: run };
+  return { ...liveBoardView(key, result, outcome, loading), refresh: run };
+}
+
+interface LiveBoardResult<T> {
+  key: string;
+  data: T;
+  syncedAt: Date;
+}
+
+interface LiveBoardOutcome {
+  key: string;
+  ok: boolean;
+  error: string | null;
+}
+
+/**
+ * 현재 key 의 결과만 내보낸다 — 다른 key(이전 시장·범위)의 응답은 data=null 로 본다.
+ * key 가 바뀐 첫 렌더(이펙트가 재조회를 시작하기 전)도 현재 key 의 결과가 없으면 loading 으로 둔다.
+ */
+export function liveBoardView<T>(
+  key: string,
+  result: LiveBoardResult<T> | null,
+  outcome: LiveBoardOutcome | null,
+  loading: boolean,
+): Pick<LiveBoardState<T>, "data" | "ok" | "syncedAt" | "error" | "loading"> {
+  const current = result?.key === key ? result : null;
+  const currentOutcome = outcome?.key === key ? outcome : null;
+  return {
+    data: current ? current.data : null,
+    syncedAt: current ? current.syncedAt : null,
+    ok: currentOutcome?.ok ?? false,
+    error: currentOutcome?.error ?? null,
+    loading: loading || currentOutcome === null,
+  };
 }
 
 /** 상태 칩용 "HH:MM:SS". */

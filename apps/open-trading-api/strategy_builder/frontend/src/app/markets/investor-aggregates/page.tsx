@@ -79,12 +79,12 @@ export default function InvestorAggregatesPage() {
   const modeParam = authStatus.mode;
 
   const board = useLiveBoard<InvestorAggregateDeskData>({
-    // scope/기준/방향 버튼과 mode 전환이 key 를 바꿔 즉시 재조회한다 — 이전 데이터는 유지(깜빡임 금지).
+    // scope/기준/방향 버튼과 mode 전환이 key 를 바꿔 즉시 재조회한다 — 이전 선택의 데이터는 표시하지 않는다.
     key: `${scopeParam}|${metricParam}|${directionParam}|${modeParam}`,
     load: async () => {
       const res = await getInvestorAggregateDesk(scopeParam, metricParam, directionParam, modeParam);
       if (res.status !== "success" || !res.data) {
-        throw new Error(res.message || "게이트웨이 응답 없음");
+        throw new Error("매매동향 조회 실패");
       }
       return res.data;
     },
@@ -102,6 +102,8 @@ export default function InvestorAggregatesPage() {
   const netBuy = netBuyBoard.data;
 
   const data = board.data;
+  // 현재 선택의 첫 응답 전 — 실패와 구분해 「불러오는 중」으로 둔다.
+  const pending = !data && board.loading;
   const s0440 = data?.hts_0440?.available ? data.hts_0440 : null;
   // 미지원 응답도 안내 유무를 보존하되 TR 번호·개발 진단을 표시하지 않는다.
   const s0441 = data?.hts_0441 ? {
@@ -122,6 +124,11 @@ export default function InvestorAggregatesPage() {
         <span className="ds-badge ds-badge--muted">
           <span className="ds-dot ds-dot--warn" />
           실데이터 · {formatSyncTime(board.syncedAt)} 동기화 · 재시도 중
+        </span>
+      ) : pending ? (
+        <span className="ds-badge ds-badge--muted">
+          <span className="ds-dot ds-dot--idle" />
+          불러오는 중
         </span>
       ) : (
         <span className="ds-badge ds-badge--muted">
@@ -145,7 +152,7 @@ export default function InvestorAggregatesPage() {
       onToggleTheme={toggleTheme}
       status={status}
     >
-      <MarketNetBuyCard data={netBuy} scope={scope} error={netBuyBoard.error} />
+      <MarketNetBuyCard data={netBuy} scope={scope} loading={netBuyBoard.loading} />
 
       {/* 0440 전체표 — 전종목이라 행이 많다. 기본을 크게 잡고 손잡이로 더 늘린다. */}
       <DeskResizable storageKey="agg-0440" initial={720} min={220} maxHeight={viewportMode === "mobile" ? "60dvh" : undefined}>
@@ -156,9 +163,9 @@ export default function InvestorAggregatesPage() {
             <span className="ds-badge ds-badge--muted">전체표</span>
             {s0440 ? (
               <span className="ds-badge ds-badge--muted">단위 {s0440.unit_label}</span>
-            ) : (
-              <span className="ds-badge ds-badge--muted">{data?.hts_0440?.unsupported ? "미지원" : "미수신"}</span>
-            )}
+            ) : data ? (
+              <span className="ds-badge ds-badge--muted">{data.hts_0440?.unsupported ? "미지원" : "미수신"}</span>
+            ) : null}
             {scopeSubstituted && (
               <span className="ds-badge ds-badge--muted" title="게이트웨이가 해당 범위를 지원하지 않아 대체 응답을 반환했다.">
                 {scope} 미지원 — {data?.scope_label} 응답
@@ -166,9 +173,6 @@ export default function InvestorAggregatesPage() {
             )}
             {data?.stale && (
               <span className="ds-badge ds-badge--muted">지연 데이터</span>
-            )}
-            {data?.kospi200_support_status === "observed_supported_official_enumeration_unconfirmed" && scopeParam === "KOSPI200" && (
-              <span className="ds-badge ds-badge--muted">코스피200 조회 범위 확인 중</span>
             )}
           </div>
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -212,11 +216,11 @@ export default function InvestorAggregatesPage() {
                       { label: "전일대비", value: <span className={deskDirClass(r.change)}>{r.change > 0 ? "+" : ""}{formatNumber(r.change)}</span> },
                       { label: "외국인", value: <span className={deskDirClass(r.foreign_value)}>{fmtAggValue(r.foreign_value, s0440.metric as string)}</span> },
                       { label: "기관계", value: <span className={deskDirClass(r.institution_value)}>{fmtAggValue(r.institution_value, s0440.metric as string)}</span> },
-                      { label: "거래량 (단위 확인 중)", value: formatNumber(r.volume) },
+                      { label: "거래량 (주)", value: formatNumber(r.volume) },
                     ]}
                   />
                 ))
-              : <p className="ds-caption">매매종목 가집계 자료를 불러오지 못했습니다.</p>}
+              : <p className="ds-caption">{pending ? "불러오는 중…" : "매매종목 가집계 자료를 불러오지 못했습니다."}</p>}
           </div>
         ) : (
         <div className="ds-table-scroll" style={{ flex: 1, minHeight: 0 }}>
@@ -227,7 +231,7 @@ export default function InvestorAggregatesPage() {
                 <th className="ds-t-right">전일대비</th><th className="ds-t-right">등락률</th>
                 <th className="ds-t-right">외국인</th><th className="ds-t-right">기관계</th>
                 <th className="ds-t-right">{basis === "수량" ? "순매수량" : "순매수대금"}</th>
-                <th className="ds-t-right">거래량 <small className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>단위 확인 중</small></th>
+                <th className="ds-t-right">거래량 <small className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>주</small></th>
               </tr>
             </thead>
             <tbody>
@@ -235,7 +239,7 @@ export default function InvestorAggregatesPage() {
                 ? s0440.rows.map((r) => (
                     /* 실응답 매핑: current_price→현재가, change→전일대비, change_pct→등락률,
                        foreign_value→외국인, institution_value→기관계, net_value→순매수(수량/금액),
-                       volume→거래량. 별도 누적 거래량 필드는 실응답 미제공. */
+                       volume→거래량(acml_vol, 주 — 10/20 005930 16,561,224 가 같은 날 KRX 일봉 거래량과 일치). */
                     <tr key={`${r.rank}-${r.code}`}>
                       <td>
                         <span style={{ fontWeight: 600 }}>{r.name}</span>
@@ -260,7 +264,7 @@ export default function InvestorAggregatesPage() {
                       <td className="ds-t-right">{formatNumber(r.volume)}</td>
                     </tr>
                   ))
-                : <tr><td colSpan={8} className="ds-t-center">매매종목 가집계 자료를 불러오지 못했습니다.</td></tr>}
+                : <tr><td colSpan={8} className="ds-t-center">{pending ? "불러오는 중…" : "매매종목 가집계 자료를 불러오지 못했습니다."}</td></tr>}
             </tbody>
           </table>
         </div>
@@ -280,9 +284,9 @@ export default function InvestorAggregatesPage() {
                 <span className="ds-data-lg" style={{ fontWeight: 600 }}>{s441 === "순매수상위" ? "기관 순매수 상위" : "기관 순매도 상위"}</span>
                 {liveTable ? (
                   <span className="ds-badge ds-badge--muted">단위 {s0441?.unit_label ?? "만주"}</span>
-                ) : (
+                ) : data ? (
                   <span className="ds-badge ds-badge--muted">미지원</span>
-                )}
+                ) : null}
               </div>
               {viewportMode === "mobile" ? (
                 <div className="ds-mobile-data-list" data-testid={`investor-0441-${s441}-mobile-cards`}>
@@ -299,11 +303,11 @@ export default function InvestorAggregatesPage() {
                           ]}
                           details={[
                             { label: "전일대비", value: <span className={deskDirClass(r.change)}>{r.change > 0 ? "+" : ""}{formatNumber(r.change)}</span> },
-                            { label: "거래량 (단위 확인 중)", value: formatNumber(r.volume) },
+                            { label: "거래량 (주)", value: formatNumber(r.volume) },
                           ]}
                         />
                       ))
-                    : <p className="ds-caption">기관 {s441 === "순매수상위" ? "순매수" : "순매도"} 상위 자료를 불러오지 못했습니다.</p>}
+                    : <p className="ds-caption">{pending ? "불러오는 중…" : `기관 ${s441 === "순매수상위" ? "순매수" : "순매도"} 상위 자료를 불러오지 못했습니다.`}</p>}
                 </div>
               ) : (
               <div className="ds-table-scroll" style={{ flex: 1, minHeight: 0 }}>
@@ -312,7 +316,7 @@ export default function InvestorAggregatesPage() {
                     <tr>
                       <th>종목</th>
                       {["기관계 순수량", "현재가", "전일대비", "등락률", "거래량"].map((c) => (
-                        <th key={c} className="ds-t-right">{c}{c === "거래량" && <> <small className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>단위 확인 중</small></>}</th>
+                        <th key={c} className="ds-t-right">{c}{c === "거래량" && <> <small className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>주</small></>}</th>
                       ))}
                     </tr>
                   </thead>
@@ -339,7 +343,7 @@ export default function InvestorAggregatesPage() {
                             <td className="ds-t-right">{formatNumber(r.volume)}</td>
                           </tr>
                         ))
-                      : <tr><td colSpan={6} className="ds-t-center">기관 {s441 === "순매수상위" ? "순매수" : "순매도"} 상위 자료를 불러오지 못했습니다.</td></tr>}
+                      : <tr><td colSpan={6} className="ds-t-center">{pending ? "불러오는 중…" : `기관 ${s441 === "순매수상위" ? "순매수" : "순매도"} 상위 자료를 불러오지 못했습니다.`}</td></tr>}
                   </tbody>
                 </table>
               </div>

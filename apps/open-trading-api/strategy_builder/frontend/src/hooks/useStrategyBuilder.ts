@@ -505,7 +505,7 @@ function generateAutoConditions(
 export const INITIAL_STATE: BuilderState = {
   metadata: {
     id: "",
-    name: "custom_strategy",
+    name: "새 전략",
     description: "직접 만든 전략입니다",
     category: "custom",
     tags: [],
@@ -529,7 +529,7 @@ export const INITIAL_STATE: BuilderState = {
   algorithm: createInitialAlgorithmState({
     metadata: {
       id: "",
-      name: "custom_strategy",
+      name: "새 전략",
       description: "직접 만든 전략입니다",
       category: "custom",
       tags: [],

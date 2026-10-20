@@ -3,21 +3,14 @@
 import { useCallback, useState } from "react";
 import { Tag, X } from "@/generated/frontend-shared/ui/icons";
 import type { BuilderMetadata } from "@/types/builder";
+import { STRATEGY_CATEGORY_OPTIONS } from "../builder-workspace-model";
 
 interface MetadataEditorProps {
   metadata: BuilderMetadata;
   onChange: (updates: Partial<BuilderMetadata>) => void;
 }
 
-const CATEGORY_OPTIONS = [
-  { value: "trend", label: "추세" },
-  { value: "momentum", label: "모멘텀" },
-  { value: "mean_reversion", label: "평균회귀" },
-  { value: "volatility", label: "변동성" },
-  { value: "volume", label: "거래량" },
-  { value: "composite", label: "복합" },
-  { value: "custom", label: "커스텀" },
-];
+const CATEGORY_OPTIONS = STRATEGY_CATEGORY_OPTIONS;
 
 const SUGGESTED_TAGS = [
   "단기",

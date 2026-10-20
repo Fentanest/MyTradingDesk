@@ -21,3 +21,37 @@ export function systemStateLabel(state?: string | null): string {
 export function systemServiceLabel(name: string): string {
   return ({"core-engine":"거래 엔진","api-gateway":"API 연결","market-feed":"시세 연결","context-service":"종목 정보", "ls-coordinator":"증권사 연결 관리", "ls-market-feed":"실시간 시세", redis:"실시간 데이터 저장",tradingagents:"AI 분석", "trading-agents":"AI 분석"} as Record<string,string>)[name] ?? "연결 서비스";
 }
+
+// SW-P16 D47: 자격증명 최근 결과는 내부 분류 코드 대신 사용자 문구로 낸다.
+const CREDENTIAL_RESULT_LABELS: Record<string, string> = {
+  success: "정상",
+  http_5xx_failure: "서버 오류",
+  http_4xx_failure: "요청 거부",
+  http_failure: "응답 오류",
+  throttle_failure: "호출 한도 초과",
+  rate_limit_failure: "호출 한도 초과",
+  empty_failure: "빈 응답",
+  broker_rejected_failure: "증권사 거부",
+  provider_failure: "공급자 오류",
+  transport_failure: "연결 실패",
+  transport_error_failure: "연결 실패",
+  read_failure: "응답 읽기 실패",
+  decode_failure: "응답 형식 오류",
+  schema_failure: "응답 형식 오류",
+  broker_failure: "증권사 오류",
+};
+
+export function credentialResultLabel(result?: string | null): string {
+  if (!result) return "—";
+  return CREDENTIAL_RESULT_LABELS[result] ?? (result.endsWith("_failure") ? "실패" : "확인 필요");
+}
+
+export function credentialOperationLabel(operation?: string | null): string {
+  if (!operation) return "—";
+  return ({ business: "업무 호출", token: "토큰 발급", credential_validation: "수동 검증" } as Record<string, string>)[operation] ?? "기타 호출";
+}
+
+/** 요약 카드용 — 설정된 자격증명 중 최근 결과가 실패인 수. 상세 표와 같은 기준이다. */
+export function credentialFailureCount(credentials: readonly { configured: boolean; last_result_class: string }[] | null | undefined): number {
+  return (credentials ?? []).filter((item) => item.configured && !!item.last_result_class && item.last_result_class !== "success").length;
+}
