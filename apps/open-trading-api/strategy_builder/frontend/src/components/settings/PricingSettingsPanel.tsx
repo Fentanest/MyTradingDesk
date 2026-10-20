@@ -105,11 +105,16 @@ export function PricingSettingsPanel() {
   // the initial discovery) never moves the selection or replaces the rows.
   const selectedRef = useRef("");
   const loadSeq = useRef(0);
+  // One clock for load starts and successful writes. A load confirms an account's
+  // saves only if it started after that account's last successful write.
+  const clock = useRef(0);
+  const savedAt = useRef<Record<string, number>>({});
   // Same "증권사 · 계좌 N" names as the portfolio screen; internal refs never reach the screen.
   const labelsRef = useRef<Map<string, string>>(new Map());
 
   const load = useCallback(async (accountRef: string, signal?: AbortSignal): Promise<"ok" | "failed" | "stale"> => {
     const seq = ++loadSeq.current;
+    const startedAt = ++clock.current;
     setLoading(true); setLoadError("");
     try {
       const next = await getPricingSettings(accountRef, signal);
@@ -123,7 +128,7 @@ export function PricingSettingsPanel() {
       setSettings(next);
       setDrafts({});
       const loaded = next.selected_account_ref ?? "";
-      setUnconfirmed((current) => { const rest = { ...current }; delete rest[loaded]; return rest; });
+      if (startedAt > (savedAt.current[loaded] ?? 0)) setUnconfirmed((current) => { const rest = { ...current }; delete rest[loaded]; return rest; });
       return "ok";
     } catch (cause) {
       if (seq !== loadSeq.current || signal?.aborted) return "stale";
@@ -178,6 +183,7 @@ export function PricingSettingsPanel() {
       const auth = await challengeFor(account, target);
       const result = await send(account, auth);
       publishPricingRevision(result.pricing_revision);
+      savedAt.current[account] = ++clock.current;
       setNotice({ account, text: done });
       setUnconfirmed((current) => {
         const previous = current[account] ?? [];

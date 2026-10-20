@@ -39,7 +39,7 @@ function panel(selectedAccount = "") {
   const patches: Array<{ account: string; reply: Deferred<unknown> }> = [];
   const deps = {
     useCallback: (fn: unknown) => fn, ApiError,
-    selectedRef: { current: selectedAccount }, loadSeq: { current: 0 },
+    selectedRef: { current: selectedAccount }, loadSeq: { current: 0 }, clock: { current: 0 }, savedAt: { current: {} },
     labelsRef: { current: stableAccountLabels(settingsFor("").accounts) }, stableAccountLabels,
     setUnconfirmed: (value: unknown) => { state.unconfirmed = typeof value === "function" ? value(state.unconfirmed) : value; },
     getPricingSettings: (account: string) => { const reply = deferred<unknown>(); requests.push({ account, reply }); return reply.promise; },
@@ -226,4 +226,31 @@ test("SW-P6-F4 N1 a success notice left while switching to B names the account i
   await saving;
   assert.equal(state.selectedAccount, "acct_B");
   assert.equal(panel("acct_B").api.scopedMessage(state.notice!), "한국투자증권 · 계좌 1 · 저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+});
+
+test("SW-P6-F5 a rediscovery started before the save does not confirm it, even when it auto-selects that account", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  const saving = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  api.selectAccount(""); // 계좌 선택 → rediscovery in flight
+  patches[0].reply.resolve({ pricing_revision: "r1" });
+  await saving; // selection is "" so the write does not reload
+  requests[0].reply.resolve(settingsFor("acct_A")); // pre-save answer; single account auto-selected
+  await tick();
+  assert.equal(state.selectedAccount, "acct_A");
+  assert.deepEqual(state.unconfirmed, { acct_A: ["row-acct_A"] });
+});
+
+test("SW-P6-F5 control: a load started after the save confirms it", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  const saving = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  api.selectAccount("");
+  patches[0].reply.resolve({ pricing_revision: "r1" });
+  await saving;
+  void api.load(api.selectedRef.current); // 다시 조회 after the save supersedes the earlier answer
+  requests[0].reply.resolve(settingsFor("acct_A"));
+  requests[1].reply.resolve(settingsFor("acct_A"));
+  await tick();
+  assert.deepEqual(state.unconfirmed, {});
 });
