@@ -145,7 +145,7 @@
         "TestReviewN13CurrencyCompletenessControls",
         "TestReviewN13KnownKRWDuplicatePreservesVerifiedEmptyUSD",
         "TestReviewN13RegisteredSlotsDurableBeforeFirstFetch",
-        "TestTossBrokerProjectionUsesExactAmountAfterCostDifference",
+        "TestTossUSHoldingLiquidationExcludesRoundTripCost",
         "TestTossBuyingPowerIsNeverPortfolioCash",
         "TestTossFastBalanceUsesHoldingsAndCommissionScheduleButNeverBuyingPowerCash",
         "TestTossPortfolioEvaluationKeepsUnconfirmedUSCloseStale",
