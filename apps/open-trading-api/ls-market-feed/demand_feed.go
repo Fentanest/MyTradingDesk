@@ -189,7 +189,14 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 		registrations[shard] = shard.planningRegistrationCount()
 		for _, symbol := range shard.symbolSnapshot() {
 			current[symbolSubscriptionIdentity(symbol)] = shard
-			registrations[shard] -= shard.costFor(symbol, shard.quotes.isLive(symbolIdentityKey(symbol)))
+			quote := shard.quotes.isLive(symbolIdentityKey(symbol))
+			// Match registrationSet's includeReserved choice: when it counts
+			// desk books, subtract them too. Their capacity is already reserved
+			// outside subscriptionBudget, so only non-symbol rows remain here.
+			if !shard.auction.enabled || shard.isKIS() {
+				quote = shard.quotes.wants(symbolIdentityKey(symbol))
+			}
+			registrations[shard] -= shard.costFor(symbol, quote)
 		}
 	}
 	targets := map[string]*Shard{}
