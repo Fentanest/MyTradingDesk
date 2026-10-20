@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import (
     Any,
@@ -17,6 +17,10 @@ from typing import (
 from ._runtime_clock import iso_timestamp, utc_now
 from .runtime_manager_api import clear_saved_reports_state
 from .runtime_submit import build_submitted_run
+
+
+class ClientRequestConflict(ValueError):
+    """A submission ID was reused with different analysis inputs."""
 
 
 def submit_runtime_run(
@@ -38,7 +42,13 @@ def submit_runtime_run(
     persist_run_snapshot_fn: Callable[[Any], None],
     run_id_factory: Callable[[], str],
     build_submitted_run_fn: Callable[..., Any] = build_submitted_run,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> str:
+    client_request_id = payload.get("client_request_id")
+    if client_request_id is not None and (
+        not isinstance(client_request_id, str) or not 1 <= len(client_request_id) <= 128
+    ):
+        raise ValueError("client_request_id must be a string of 1 to 128 characters.")
     run = build_submitted_run_fn(
         payload,
         analysis_run_cls=analysis_run_cls,
@@ -51,14 +61,29 @@ def submit_runtime_run(
         default_backend_url_fn=default_backend_url_fn,
         run_id_factory=run_id_factory,
     )
-    initialize_run_state_fn(run)
-    initialize_run_storage_fn(run)
-
     with condition:
+        # Reuse the persisted request and creation time, including restored runs.
+        # The fixed 24h window is bounded by retained/restored run history (100
+        # snapshots after restart); clearing that history also removes the key.
+        if client_request_id is not None:
+            for existing in runs.values():
+                if existing.request.get("client_request_id") != client_request_id:
+                    continue
+                if not existing.created_at:
+                    continue
+                created_at = datetime.fromisoformat(existing.created_at.replace("Z", "+00:00"))
+                if now_fn() - created_at >= timedelta(hours=24):
+                    continue
+                if existing.request != run.request:
+                    raise ClientRequestConflict("client_request_id already used with different analysis inputs.")
+                return existing.run_id
+        initialize_run_state_fn(run)
+        initialize_run_storage_fn(run)
+        # Save the key before making paid work available to the worker.
+        persist_run_snapshot_fn(run)
         runs[run.run_id] = run
         queue.append(run.run_id)
         condition.notify_all()
-    persist_run_snapshot_fn(run)
     return run.run_id
 
 
