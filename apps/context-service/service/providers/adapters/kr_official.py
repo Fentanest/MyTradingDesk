@@ -36,6 +36,9 @@ _REPORT_CODE_BY_PREFIX = {
     "사업보고서": "11011",
 }
 _REPORT_PERIOD_RE = re.compile(r"\((\d{4})\.(\d{2})\)")
+# list.json 의 report_nm 은 '공시구분+보고서명+기타정보'라 정정·첨부 머리말이 앞에 붙는다
+# (공식 명세: '[기재정정] : 본 보고서명으로 이미 제출된 보고서의 기재내용이 변경되어 제출된 것임').
+_REPORT_HEAD_RE = re.compile(r"^(?:\[[^\]]*\]\s*)+")
 _CORP_CODE_CACHE_REFRESH_DAYS = 1
 _NO_DATA_STATUS_CODES = {"013"}
 _REPORT_LOOKUP_LOCK = Lock()
@@ -369,7 +372,9 @@ def _find_latest_periodic_report_cached_raw(ticker: str, curr_date: str | None =
                 "crtfc_key": key,
                 "bgn_de": start_date.replace("-", ""),
                 "end_de": end_date.replace("-", ""),
-                "last_reprt_at": "Y",
+                # 'Y'(최종보고서만)는 오늘 기준이라, 분석일 뒤에 정정된 보고서의 원본이
+                # 빠져 그 기간 보고서가 통째로 사라진다. 전부 받아 분석일까지의 최신본을 고른다.
+                "last_reprt_at": "N",
                 "page_count": 100,
                 "corp_code": corp_meta["corp_code"],
                 "pblntf_ty": "A",
@@ -381,13 +386,30 @@ def _find_latest_periodic_report_cached_raw(ticker: str, curr_date: str | None =
         return None
 
     items = payload.get("list") or []
+    # 정정본도 원 보고서와 같은 기간이다. 가장 최근 보고 기간을 고르고, 같은 기간이면
+    # 가장 늦게 접수된 정정본을 쓴다. 비고 '철'(철회·철회간주)은 제외한다.
     periodic = [
         item
         for item in items
-        if any((item.get("report_nm") or "").startswith(prefix) for prefix in _PERIODIC_REPORT_NAMES)
+        if _base_report_name(item.get("report_nm") or "").startswith(_PERIODIC_REPORT_NAMES)
+        and "철" not in (item.get("rm") or "")
     ]
-    periodic.sort(key=lambda item: (item.get("rcept_dt") or "", item.get("rcept_no") or ""), reverse=True)
+    periodic.sort(key=_periodic_report_sort_key, reverse=True)
     return dict(periodic[0]) if periodic else None
+
+
+def _base_report_name(report_name: str) -> str:
+    """'[기재정정]사업보고서 (2023.12)' → '사업보고서 (2023.12)'."""
+    return _REPORT_HEAD_RE.sub("", report_name or "")
+
+
+def _periodic_report_sort_key(item: dict) -> tuple[str, str, str]:
+    period = _REPORT_PERIOD_RE.search(item.get("report_nm") or "")
+    return (
+        "".join(period.groups()) if period else "",
+        item.get("rcept_dt") or "",
+        item.get("rcept_no") or "",
+    )
 
 
 def _find_latest_periodic_report_cached(ticker: str, curr_date: str | None = None) -> dict | None:
@@ -418,8 +440,9 @@ def _find_latest_periodic_report(ticker: str, curr_date: str | None = None) -> d
 
 
 def _report_code_from_name(report_name: str) -> str | None:
+    report_name = _base_report_name(report_name)
     for prefix, code in _REPORT_CODE_BY_PREFIX.items():
-        if (report_name or "").startswith(prefix):
+        if report_name.startswith(prefix):
             # '분기보고서'는 1분기·3분기 둘 다 같은 이름이다. 보고 기간 '(YYYY.09)'면
             # 3분기(11014)다 — 종전에는 항상 11013 이라 3분기 보고서를 고른 날에도
             # 1분기 값을 보였다(009150 실측: '분기보고서 (2024.09)'에 2024 1분기 금액).
