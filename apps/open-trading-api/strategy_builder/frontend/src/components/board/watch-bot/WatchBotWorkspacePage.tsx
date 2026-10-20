@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { Dialog } from "./WatchBotDialog";
 import { systemStateLabel } from "@/components/system/status-display";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Loader2,
   Pause,
@@ -124,91 +125,6 @@ function Metric({
   );
 }
 
-function Dialog({
-  title,
-  onClose,
-  children,
-}: {
-  title: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const panelRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    panelRef.current
-      ?.querySelector<HTMLElement>("input,select,button")
-      ?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-      if (event.key !== "Tab" || !panelRef.current) return;
-      const focusable = [
-        ...panelRef.current.querySelectorAll<HTMLElement>(
-          "button,input,select,textarea,[tabindex]:not([tabindex='-1'])",
-        ),
-      ].filter((element) => !element.hasAttribute("disabled"));
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.body.style.overflow = previous;
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [onClose]);
-  return (
-    <div
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-      style={{
-        position: "fixed",
-        inset: 0,
-        // z계급: 내비100 < 모달120 < 시트130 < 풀스크린140 (원 지시서 §10-8)
-        zIndex: 120,
-        background: "rgba(2,6,23,.64)",
-        display: "grid",
-        placeItems: "center",
-        padding: 20,
-      }}
-    >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="ds-card"
-        style={{
-          width: "min(1100px, 96vw)",
-          maxHeight: "92vh",
-          overflow: "auto",
-        }}
-      >
-        <div className="ds-card-head">
-          <strong className="ds-data-lg">{title}</strong>
-          <button
-            type="button"
-            className="ds-btn ds-btn--sm ds-btn--utility"
-            onClick={onClose}
-          >
-            닫기
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
 
 export function LivePromotion({
   busy,
@@ -401,7 +317,7 @@ export function WatchBotWorkspacePage({
       ? `'${job.name}'은 실행 조건을 충족하면 별도 승인 없이 주문합니다.`
       : `'${job.name}'의 주문은 매번 승인 후 실행합니다.`;
     requestConfirmation({
-      title: approvalMode === "automatic" ? "기존 자동 의미 보존" : "수동 승인으로 전환",
+      title: approvalMode === "automatic" ? "자동 승인 유지" : "수동 승인으로 전환",
       description,
       confirmLabel: approvalMode === "automatic" ? "자동으로 확정" : "수동으로 확정",
       variant: approvalMode === "automatic" ? "danger" : "primary",
@@ -474,7 +390,7 @@ export function WatchBotWorkspacePage({
     const rowKey = `${job.id}:${issue.stock_code}:scope`;
     requestConfirmation({
       title: "작업 소유권 범위 확인",
-      description: `'${job.name}'의 ${issue.stock_code} ${issue.job_owned_quantity}주를 현재 ${job.execution_provider ?? "미지정"} / ${job.execution_profile ?? "미지정"} 실행 계좌 범위의 작업 소유분으로 확인합니다. 계좌 보유 전체를 자동 귀속하지 않습니다.`,
+      description: `'${job.name}'의 ${issue.stock_code} ${issue.job_owned_quantity}주를 현재 ${watchBotStatusLabel(job.execution_provider)} / ${watchBotStatusLabel(job.execution_profile)} 실행 계좌 범위의 작업 소유분으로 확인합니다. 계좌 보유 전체를 자동 귀속하지 않습니다.`,
       confirmLabel: "현재 범위로 확인",
       variant: "primary",
       action: () => {
@@ -759,24 +675,24 @@ export function WatchBotWorkspacePage({
             <div className="ds-card ds-card--flush">
               <div className="ds-card-head">
                 <div>
-                  <strong className="ds-data-lg">레거시 승인 정책 입장</strong>
-                  <p className="ds-caption">과거 실주문 잡은 새 수동 기본으로 조용히 바꾸지 않습니다. 운영자가 기존 자동 의미 보존 또는 수동 승인을 한 번 명시하기 전까지 주문만 차단됩니다.</p>
+                  <strong className="ds-data-lg">기존 실전 작업 승인 방식</strong>
+                  <p className="ds-caption">기존 실전 작업의 승인 방식을 확인하세요. 자동 승인 유지 또는 수동 승인을 선택하기 전까지 주문이 차단됩니다.</p>
                 </div>
                 <span className={`ds-badge ${policyAdmissions.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{policyAdmissions.length}건 필요</span>
               </div>
               {policyAdmissions.length === 0 ? (
-                <div className="ds-empty">입장 결정이 필요한 레거시 잡이 없습니다.</div>
+                <div className="ds-empty">승인 방식 확인이 필요한 작업이 없습니다.</div>
               ) : (
                 <div className="ds-table-scroll">
                   <table className="ds-table">
-                    <thead><tr><th>잡</th><th>현재 저장값</th><th>입장 결정</th></tr></thead>
+                    <thead><tr><th>작업</th><th>현재 승인 방식</th><th>승인 방식 선택</th></tr></thead>
                     <tbody>{policyAdmissions.map((job) => (
                       <tr key={job.id}>
                         <td>{job.name}<div className="ds-caption">{job.id}</div></td>
-                        <td>{job.approval_mode ?? "legacy 자동 의미"}<div className="ds-caption">policy v{job.approval_policy_version ?? 0}</div></td>
+                        <td>{job.approval_mode ? watchBotStatusLabel(job.approval_mode) : "기존 자동 승인"}<div className="ds-caption">승인 설정 버전 {job.approval_policy_version ?? 0}</div></td>
                         <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
                           <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={policyBusy === job.id} onClick={() => requestPolicyAdmission(job, "manual")}>수동 승인 적용</button>
-                          <button type="button" className="ds-btn ds-btn--sm ds-btn--danger" disabled={policyBusy === job.id} onClick={() => requestPolicyAdmission(job, "automatic")}>기존 자동 보존</button>
+                          <button type="button" className="ds-btn ds-btn--sm ds-btn--danger" disabled={policyBusy === job.id} onClick={() => requestPolicyAdmission(job, "automatic")}>자동 승인 유지</button>
                         </div></td>
                       </tr>
                     ))}</tbody>
@@ -791,7 +707,7 @@ export function WatchBotWorkspacePage({
               <div className="ds-card-head">
                 <div>
                   <strong className="ds-data-lg">작업 소유권 입장</strong>
-                  <p className="ds-caption">근거가 없거나 실행 계좌 범위가 불명확한 보유분은 계좌 전체 수량으로 추측하지 않습니다. 종목별 소유 수량과 범위를 확정하기 전까지 해당 작업의 매수·매도을 모두 차단합니다.</p>
+                  <p className="ds-caption">근거가 없거나 실행 계좌 범위가 불명확한 보유분은 계좌 전체 수량으로 추측하지 않습니다. 종목별 소유 수량과 범위를 확정하기 전까지 해당 작업의 매수·매도를 모두 차단합니다.</p>
                 </div>
                 <span className={`ds-badge ${ownershipAdmissions.length + ownershipIssues.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{ownershipAdmissions.length + ownershipIssues.length}건 필요</span>
               </div>
@@ -806,7 +722,7 @@ export function WatchBotWorkspacePage({
                       return (
                         <tr key={rowKey}>
                           <td>{job.name}<div className="ds-caption">{job.id}</div></td>
-                          <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{watchBotMessage(issue.message)}</div><div className="ds-caption">보유 확인: {watchBotStatusLabel(issue.status)}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
+                          <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{watchBotMessage(issue.message)}</div><div className="ds-caption">보유 확인: {watchBotStatusLabel(issue.status)} · 근거: {watchBotStatusLabel(issue.provenance_source)} · 저장 범위: {watchBotStatusLabel(issue.provider)} / {watchBotStatusLabel(issue.profile)}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
                           <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
                             {issue.kind === "execution_scope_mismatch" ? <span className="ds-caption">증권사 보유 수량 확인 필요</span> : issue.kind.startsWith("ownership_scope_") ? <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipScopeConfirmation(job, issue)}>현재 실행 범위로 확인</button> : null}
                             {issue.job_owned_quantity > 1 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipQuantityAdjustment(job, issue)}>작업 소유 수량 조정</button> : null}
@@ -889,7 +805,7 @@ export function WatchBotWorkspacePage({
                     <tr><td colSpan={5} className="ds-empty">조회된 보유 종목이 없습니다.</td></tr>
                   ) : dashboard.portfolio_positions.map((position) => (
                     <tr key={position.key}>
-                      <td>{position.provider}/{position.profile}/{position.account}<div className="ds-caption">{position.currency}</div></td>
+                      <td>{watchBotStatusLabel(position.provider)} / {watchBotStatusLabel(position.profile)} / 계좌 {position.account}<div className="ds-caption">{position.currency}</div></td>
                       <td>{position.stock_name || position.stock_code}<div className="ds-caption">{position.stock_code}</div></td>
                       <td className="ds-t-right">{formatCount(position.quantity)}</td>
                       <td className="ds-t-right">{formatMoney(position.eval_amount, position.currency)}</td>

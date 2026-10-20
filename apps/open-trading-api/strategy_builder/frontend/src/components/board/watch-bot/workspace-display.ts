@@ -24,9 +24,12 @@ export function watchBotSyncLabel(phase: string, stale: boolean, syncedAt: numbe
   return `마지막 조회 ${formatWatchBotTime(syncedAt)}`;
 }
 
-// 서버 오류 원문은 API 오류에 보존하고, 화면에는 수행한 작업의 실패만 표시한다.
-export function watchBotErrorMessage(_error: unknown, fallback: string): string {
-  return fallback;
+// 사용자용 거부 사유는 보존한다. 망/HTTP/영문 오류만 작업별 문구로 표시한다.
+export function watchBotErrorMessage(error: unknown, fallback: string): string {
+  const message = typeof error === "string" ? error
+    : error instanceof Error ? error.message : "";
+  const reason = message.replace(/^(?:HTTP\s+\d{3}(?:\s+[A-Za-z ]+)?|Error)\s*[:：-]\s*/i, "").trim();
+  return /[가-힣]/.test(reason) ? watchBotMessage(reason) : fallback;
 }
 
 export function profitColor(value: number | null | undefined): string {
@@ -36,6 +39,109 @@ export function profitColor(value: number | null | undefined): string {
 
 export function watchBotStatusLabel(value?: string | null): string {
   const labels: Record<string, string> = {
+    manual: "수동 승인", automatic: "자동 승인",
+    normal: "일반", supercycle: "장기 상승 추세", reduce_owned: "작업 보유 수량 축소",
+    reserved: "예약됨", released: "예약 해제",
+    hold: "보유 유지", exit: "청산", evidence_unavailable: "근거 확인 불가",
+    estimated_fill: "추정 체결", uninitialized: "초기화 전", protection_not_required: "보호 주문 불필요",
+    PROTECTIVE_SELL: "보호 매도", FORCE_SELL: "강제 청산", PROTECT_TRAIL: "추적 손절", PROTECT_PROFIT: "이익 보호 매도",
+    "blocked": "차단됨",
+    "simulated_fill": "모의 체결",
+    "approval_pending": "승인 대기",
+    "approval_policy_admission_required": "승인 방식 확인 필요",
+    "submission_unknown": "주문 접수 여부 미확인",
+    "retry_ready": "재시도 가능",
+    "broker_stop_cancel_unconfirmed": "보호 주문 취소 미확인",
+    "intent": "주문 준비",
+    "intent_persisted": "주문 준비 기록 완료",
+    "broker_submit": "증권사 주문 접수",
+    "broker_event": "증권사 주문 알림",
+    "reconciliation": "주문 내역 확인",
+    "partial": "일부 체결",
+    "partial_cancelled": "일부 체결 후 취소",
+    "watch_bot_submission_journal": "워치봇 주문 준비 기록",
+    "broker_order_binding": "증권사 주문 번호 확인",
+    "broker_history_or_fill_notice": "증권사 주문 내역·체결 알림",
+    "watch_bot_event_ledger": "워치봇 활동 기록",
+    "cycle": "평가 주기",
+    "approval_policy": "승인 방식",
+    "approval": "주문 승인",
+    "operator": "사용자 조작",
+    "ownership": "보유 귀속",
+    "state": "상태 변경",
+    "ownership_orphan_recovered": "보유 귀속 복구",
+    "protective_price_unavailable": "보호 주문 가격 확인 불가",
+    "buy_halted": "매수 중단",
+    "cash_blocked": "가용 현금 부족",
+    "kis_session_blocked": "한국투자증권 거래 시간 제한",
+    "limit_blocked": "한도 초과",
+    "orderbook_quality": "호가 확인 필요",
+    "stale_quote": "시세 지연",
+    "us_exact_route_missing": "미국 주문 경로 미확인",
+    "us_session_closed": "미국 거래 시간 아님",
+    "venue_capability": "거래소 주문 지원 확인 필요",
+    "venue_quality": "거래소 시세 확인 필요",
+    "accepted": "접수됨",
+    "ready": "준비 완료",
+    "admission_required": "보유 귀속 확인 필요",
+    "fill": "체결 기록",
+    "operator_confirmed": "사용자 확인",
+    "config_inferred": "설정에서 추정",
+    "authoritative": "근거 확인 완료",
+    "scope_unknown": "계좌 범위 미확인",
+    "scope_unavailable": "계좌 범위 조회 불가",
+    "scope_mismatch": "계좌 범위 불일치",
+    "clear": "불일치 없음",
+    "suspected": "불일치 의심",
+    "ownership_scope": "보유 계좌 범위",
+    "ownership_scope_recovered": "보유 계좌 범위 복구",
+    "ownership_mismatch": "보유 수량 불일치",
+    "ownership_mismatch_recovered": "보유 수량 불일치 해소",
+    "ownership_scope_unknown": "보유 계좌 범위 미확인",
+    "ownership_scope_unavailable": "보유 계좌 범위 조회 불가",
+    "execution_scope_mismatch": "실행 계좌 범위 불일치",
+    "ownership_quantity_mismatch": "작업 보유 수량 불일치",
+    "operator_adjustment": "사용자 수량 조정",
+    "connected": "연결됨",
+    "connecting": "연결 중",
+    "reconnecting": "재연결 중",
+    "reconciling": "주문 내역 확인 중",
+    "degraded": "일부 기능 지연",
+    "unconfirmed": "확인되지 않음",
+    "watching": "감시 중",
+    "completed": "완료",
+    "consumed": "사용 완료",
+    "expired": "만료",
+    "processed": "처리 완료",
+    "quote_tick": "시세 갱신",
+    "order_fill": "주문 체결",
+    "position_closed": "전량 청산",
+    "polling": "주기 조회",
+    "virtual": "모의 계좌",
+    "gateway": "증권사 계좌",
+    "validated_exact_axis_1m": "거래 시간 확인된 1분봉",
+    "validated_exact_axis_quote_tick": "거래 시간 확인된 시세",
+    "LONG_HORIZON_SELL": "보유 기한 매도",
+    "STOP_LOSS": "손절",
+    "TAKE_PROFIT": "익절",
+    "TRAILING_STOP": "추적 손절",
+    "FORCE_EXIT": "종료 시각 청산",
+    "kis": "한국투자증권",
+    "ls": "LS증권",
+    "kiwoom": "키움증권",
+    "toss": "토스증권",
+    "paper": "모의",
+    "prod": "실전",
+    "live": "실전",
+    "dry-run": "모의",
+    "live-order": "실전",
+    "roe": "자기자본이익률",
+    "operating_margin": "영업이익률",
+    "high": "높음",
+    "neutral": "중립",
+    "ls-redis-sse": "LS증권 실시간 시세",
+    "runtime-event-contention": "실시간 처리 경합",
+    "runtime-event-queue": "실시간 처리 대기",
     BUY: "매수", SELL: "매도", HOLD: "대기", buy: "매수", sell: "매도",
     running: "실행 중", recovering: "복구 중", stopped: "정지", idle: "대기",
     paused: "일시 정지", error: "오류", failed: "실패", pending: "대기",
@@ -47,7 +153,7 @@ export function watchBotStatusLabel(value?: string | null): string {
     confirmed: "확인 완료", unknown: "미확인", bullish: "상승", bearish: "하락",
     active: "활성", inactive: "비활성", healthy: "정상", stale: "이전 자료",
   };
-  return value ? labels[value] ?? "미확인" : "—";
+  return value ? (Object.hasOwn(labels, value) ? labels[value] : value) : "—";
 }
 
 export function watchBotStrategyName(name: string): string {
@@ -56,12 +162,17 @@ export function watchBotStrategyName(name: string): string {
 
 export function watchBotMessage(message?: string | null): string {
   if (!message) return "—";
-  return /[a-zA-Z]|계약|원장|캐시|폴백|가드/.test(message) ? "상세 미확인" : message;
+  return message.replace(/\b(?:BUY|SELL|HOLD|market_session|dry-run|live-order|roe|operating_margin)\b/g,
+    (term) => term === "market_session" ? "거래 시간" : watchBotStatusLabel(term))
+    .replace(/주문이력 대사/g, "주문 내역 확인")
+    .replace(/레거시 실주문 잡의 기존 자동 의미와 새 수동 기본을 운영자가 확정해야 합니다\./g, "기존 실전 작업의 승인 방식을 확인하세요. 자동 승인 유지 또는 수동 승인을 선택해야 주문할 수 있습니다.")
+    .replace(/원장/g, "거래 기록").replace(/캐시/g, "임시 저장 자료")
+    .replace(/폴백/g, "대체 처리").replace(/가드/g, "보호 조건");
 }
 
-export function watchBotSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string | null }): string | null {
+export function watchBotSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string | null }, retryComplete = false): string | null {
   return [
-    result.partial ? "종목 목록을 불러오는 중 — 일부 결과만 표시" : null,
+    result.partial ? (retryComplete ? "일부 결과만 표시" : "종목 목록을 불러오는 중 — 일부 결과만 표시") : null,
     result.stale ? "이전 목록" : null,
     !result.partial && !result.stale && result.warning ? "종목 목록 조회 실패" : null,
   ].filter(Boolean).join(" · ") || null;

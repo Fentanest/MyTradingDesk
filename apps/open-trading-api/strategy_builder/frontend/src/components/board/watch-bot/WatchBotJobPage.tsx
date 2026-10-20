@@ -6,6 +6,7 @@ import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorM
 // A candle-backed last_price is not evidence that software protection is active.
 
 import Link from "next/link";
+import { Dialog } from "./WatchBotDialog";
 import { rebaseWatchBotProtection } from "@/lib/api/watch-bot";
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -185,7 +186,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
         <div className="ds-card-head">
           <strong>데이터 연결 상태</strong>
           <span className="ds-caption">
-            {job.config.execution_provider || "브로커 미지정"} · {job.config.market_session || "세션 미지정"}
+            {job.config.execution_provider ? watchBotStatusLabel(job.config.execution_provider) : "증권사 미지정"} · {job.config.market_session || "세션 미지정"}
           </span>
         </div>
         {benchmarkResolutions.length > 0 ? (
@@ -575,10 +576,6 @@ function JobDetail({ jobId }: { jobId: string }) {
   const isLive = controller.kind === "live-order";
   const running = job?.runtime.status === "running";
   const requestConfirmation = (request: JobConfirmation) => {
-    if (viewportMode === "desktop") {
-      if (window.confirm(request.description)) request.action();
-      return;
-    }
     setConfirmation(request);
     confirmationSheet.openSheet();
   };
@@ -786,8 +783,17 @@ function JobDetail({ jobId }: { jobId: string }) {
       ) : (
         <Events events={job.events} mobile={viewportMode === "mobile"} />
       )}
+      {viewportMode === "desktop" && confirmationSheet.open && confirmation ? (
+        <Dialog title={confirmation.title} onClose={confirmationSheet.closeSheet}>
+          <p>{confirmation.description}</p>
+          <div className="ds-row">
+            <button type="button" className="ds-btn ds-btn--utility" onClick={confirmationSheet.closeSheet}>취소</button>
+            <button type="button" className="ds-btn ds-btn--danger" onClick={acceptConfirmation}>{confirmation.confirmLabel}</button>
+          </div>
+        </Dialog>
+      ) : null}
       <DsConfirmSheet
-        open={confirmationSheet.open && Boolean(confirmation)}
+        open={viewportMode === "mobile" && confirmationSheet.open && Boolean(confirmation)}
         title={confirmation?.title ?? "조작 확인"}
         description={confirmation?.description}
         variant="danger"

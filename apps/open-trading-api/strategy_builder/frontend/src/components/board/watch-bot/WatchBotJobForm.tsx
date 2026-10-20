@@ -160,20 +160,21 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
   useEffect(() => {
     const trimmed = query.trim();
     const version = ++searchVersion.current;
-    setSearchNotice(null);
-    if (!trimmed) {
-      setResults([]);
-      setLoading(false);
-      return;
-    }
     const timer = window.setTimeout(() => {
+      setSearchNotice(null);
+      if (!trimmed) {
+        setResults([]);
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       void Promise.all([
         searchSymbols(trimmed, 8).then((response) => ({ items: response.items, warning: null as string | null }))
           .catch(() => ({ items: [] as Symbol[], warning: "국장 종목 목록을 불러오지 못했습니다" })),
         searchOverseasWatchlistEntries(trimmed),
       ])
-        .then(([domestic, overseas]) => {
+        .then(async ([domestic, overseas]) => {
+          if (searchVersion.current !== version) return;
           const combined = new Map<string, WatchBotSearchResult>();
           domestic.items.forEach((item) => combined.set(item.code.toUpperCase(), item));
           overseas.entries.slice(0, 8).forEach((item) => {
@@ -187,9 +188,25 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
               });
             }
           });
-          if (searchVersion.current === version) {
-            setResults([...combined.values()].slice(0, 12));
-            setSearchNotice([domestic.warning, watchBotSearchNotice(overseas)].filter(Boolean).join(" · ") || null);
+          setResults([...combined.values()].slice(0, 12));
+          setSearchNotice([domestic.warning, watchBotSearchNotice(overseas)].filter(Boolean).join(" · ") || null);
+          if (overseas.partial) {
+            try {
+              const retried = await searchOverseasWatchlistEntries(trimmed);
+              if (searchVersion.current !== version) return;
+              const refreshed = new Map<string, WatchBotSearchResult>();
+              domestic.items.forEach((item) => refreshed.set(item.code.toUpperCase(), item));
+              retried.entries.slice(0, 8).forEach((item) => {
+                const code = item.symbol.toUpperCase();
+                if (!refreshed.has(code)) refreshed.set(code, {
+                  code, name: item.name || code, exchange: item.exchange, exchange_name: item.exchange,
+                });
+              });
+              setResults([...refreshed.values()].slice(0, 12));
+              setSearchNotice([domestic.warning, watchBotSearchNotice(retried, true)].filter(Boolean).join(" · ") || null);
+            } catch {
+              if (searchVersion.current === version) setSearchNotice("종목 목록 재조회 실패 · 일부 결과만 표시");
+            }
           }
         })
         .catch(() => {
@@ -201,10 +218,10 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
         .finally(() => {
           if (searchVersion.current === version) setLoading(false);
         });
-    }, 180);
+    }, trimmed ? 180 : 0);
     return () => {
       window.clearTimeout(timer);
-      searchVersion.current++;
+      searchVersion.current = version + 1;
     };
   }, [query]);
 
@@ -633,7 +650,7 @@ export function WatchBotJobForm({
       );
       setSignals(response.results ?? []);
       if (response.status !== "success")
-        setLocalError("신호 미리보기 조회 실패");
+        setLocalError(watchBotErrorMessage(response.message, "신호 미리보기 조회 실패"));
     } catch (error) {
       setLocalError(
         watchBotErrorMessage(error, "신호 미리보기 조회 실패"),
@@ -1297,8 +1314,8 @@ export function WatchBotJobForm({
               <Field label="보유 기한">
                 <input className="ds-input" type="date" value={form.longTermHorizonDate} onChange={(event) => form.setLongTermHorizonDate(event.target.value)} />
               </Field>
-              <Field label="악화 감시 재무지표" hint="예: roe, operating_margin">
-                <input className="ds-input" value={form.longTermFundamentalMetric} onChange={(event) => form.setLongTermFundamentalMetric(event.target.value)} />
+              <Field label="악화 감시 재무지표" hint="예: 자기자본이익률, 영업이익률">
+                <input className="ds-input" value={form.longTermFundamentalMetric.replace(/^roe$/, "자기자본이익률").replace(/^operating_margin$/, "영업이익률")} onChange={(event) => form.setLongTermFundamentalMetric(event.target.value.replace(/^자기자본이익률$/, "roe").replace(/^영업이익률$/, "operating_margin"))} />
               </Field>
               <Field label="기준값 / 허용 훼손(%)">
                 <div className="ds-row">
@@ -1622,7 +1639,7 @@ export function WatchBotJobForm({
           </Field>
           {!usesUsMarket && (form.venueRouting === "fixed" || form.venueRouting === "best_explicit") ? <label className="ds-stack"><span>{form.venueRouting === "fixed" ? "고정 거래소" : "호가 비교 불가 시 거래소"}</span><select className="ds-select" value={form.venueRouting === "fixed" ? form.fixedVenue : form.fallbackVenue} onChange={(event) => { const value = event.target.value as "" | "KRX" | "NXT"; if (form.venueRouting === "fixed") form.setFixedVenue(value); else form.setFallbackVenue(value); }}><option value="">선택 필요</option><option value="KRX">KRX</option><option value="NXT">NXT</option></select></label> : null}
           {form.venueRouting === "best_explicit" && !usesUsMarket ? (
-            <Field label="KRX / NXT 수수료(bps)">
+            <Field label="KRX / NXT 수수료(0.01% 단위)">
               <div className="ds-row">
                 <input className="ds-input" type="number" min={0} step={0.001} value={form.krxFeeBps} onChange={(event) => form.setKrxFeeBps(numberValue(event.target.value))} />
                 <input className="ds-input" type="number" min={0} step={0.001} value={form.nxtFeeBps} onChange={(event) => form.setNxtFeeBps(numberValue(event.target.value))} />

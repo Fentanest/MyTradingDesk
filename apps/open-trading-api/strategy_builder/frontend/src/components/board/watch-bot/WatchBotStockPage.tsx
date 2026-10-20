@@ -257,6 +257,7 @@ function StockDetail({
         >
           <strong>소유권 {watchBotStatusLabel(issue.status)}</strong>
           <p className="ds-caption">{watchBotMessage(issue.message)}</p>
+          <p className="ds-caption">근거: {watchBotStatusLabel(issue.provenance_source)} · 저장 범위: {watchBotStatusLabel(issue.provider)} / {watchBotStatusLabel(issue.profile)}</p>
           <p className="ds-caption">
             작업 {issue.job_owned_quantity}주 · 같은 계좌 작업 합계 {issue.account_owned_total ?? "미확인"}주 · 브로커 {issue.broker_quantity ?? "미확인"}주
             {issue.allocation_ambiguous ? " · 잡별 부족분 배분 불명확" : ""}
@@ -498,7 +499,7 @@ function StockDetail({
                       <td>{formatDateTime(entry.timestamp)}</td>
                       <td>{watchBotStatusLabel(entry.phase)}<div className="ds-caption">{watchBotStatusLabel(entry.status)}</div></td>
                       <td>{entry.client_intent_id ?? "—"}</td>
-                      <td>{entry.order_id ?? "—"}<div className="ds-caption">{entry.provider}/{entry.profile}</div></td>
+                      <td>{entry.order_id ?? "—"}<div className="ds-caption">{watchBotStatusLabel(entry.provider)} / {watchBotStatusLabel(entry.profile)}</div></td>
                       <td className="ds-t-right">{formatCount(entry.quantity)} / {formatCount(entry.remaining_quantity)}</td>
                       <td>{watchBotStatusLabel(entry.source)}<div className="ds-caption">{watchBotMessage(entry.message)}</div></td>
                     </tr>
