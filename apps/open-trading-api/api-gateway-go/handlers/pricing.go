@@ -730,16 +730,15 @@ func portfolioOverviewGeneration(overview portfoliomodel.Overview) string {
 }
 func projectionNativeTotals(accounts []portfoliomodel.Account, unknown bool, rows []projectionHoldingDTO, at time.Time) []portfoliomodel.NativeTotal {
 	totals := portfoliomodel.NativeTotals(accounts, unknown, at)
-	// Price availability is independent of purchase/average availability. Derive
-	// source/quantity coverage without using an old balance price as a live gate.
-	coverageAccounts := append([]portfoliomodel.Account(nil), accounts...)
-	for i := range coverageAccounts {
-		coverageAccounts[i].Holdings = append([]portfoliomodel.Holding(nil), coverageAccounts[i].Holdings...)
-		for j := range coverageAccounts[i].Holdings {
-			coverageAccounts[i].Holdings[j].CurrentPrice = 1
+	// Check quantity/source coverage per account independently of balance prices.
+	coverage := make([][]portfoliomodel.NativeTotal, len(accounts))
+	for i, a := range accounts {
+		a.Holdings = append([]portfoliomodel.Holding(nil), a.Holdings...)
+		for j := range a.Holdings {
+			a.Holdings[j].CurrentPrice = 1
 		}
+		coverage[i] = portfoliomodel.NativeTotals([]portfoliomodel.Account{a}, false, at)
 	}
-	coverage := portfoliomodel.NativeTotals(coverageAccounts, unknown, at)
 	byRow := map[string]projectionHoldingDTO{}
 	for _, r := range rows {
 		byRow[r.AccountRef+"\x00"+projectionHoldingKey(r.Market, r.Symbol)] = r
@@ -748,50 +747,83 @@ func projectionNativeTotals(accounts []portfoliomodel.Account, unknown bool, row
 		total := &totals[i]
 		value, cost := new(big.Rat), new(big.Rat)
 		vs, cs := "available", "available"
-		if unknown || coverage[i].EvaluationAmount.Status != "available" {
+		hasValue, hasCost := len(accounts) == 0 && !unknown, len(accounts) == 0 && !unknown
+		sameGrossScope, sameCostScope := true, true
+		if unknown {
 			vs, cs = "partial", "partial"
 		}
-		for _, a := range accounts {
+		for j, a := range accounts {
+			accountValue, accountCost := new(big.Rat), new(big.Rat)
+			valueKnown := coverage[j][i].EvaluationAmount.Status == "available"
+			costKnown := valueKnown
 			for _, h := range a.Holdings {
-				if h.Currency != total.Currency {
-					continue
-				}
-				if h.Quantity == 0 {
+				if h.Currency != total.Currency || h.Quantity == 0 {
 					continue
 				}
 				r, ok := byRow[a.AccountRef+"\x00"+projectionHoldingKey(h.Market, h.Symbol)]
 				if !ok || r.Native.EvaluationAmount.Amount == nil {
-					vs = "partial"
+					valueKnown = false
 				} else if v, ok := new(big.Rat).SetString(*r.Native.EvaluationAmount.Amount); ok {
-					value.Add(value, v)
+					accountValue.Add(accountValue, v)
 				} else {
-					vs = "partial"
+					valueKnown = false
 				}
 				if !ok || r.exactCost == nil {
-					cs = "partial"
+					costKnown = false
 				} else {
-					cost.Add(cost, r.exactCost)
+					accountCost.Add(accountCost, r.exactCost)
 				}
 			}
+			if valueKnown {
+				value.Add(value, accountValue)
+				hasValue = true
+			} else {
+				vs = "partial"
+			}
+			if costKnown {
+				cost.Add(cost, accountCost)
+				hasCost = true
+			} else {
+				cs = "partial"
+			}
+			purchaseKnown := coverage[j][i].PurchaseAmount.Amount != nil
+			if purchaseKnown != valueKnown {
+				sameGrossScope = false
+			}
+			if purchaseKnown != costKnown {
+				sameCostScope = false
+			}
+		}
+		if !hasValue {
+			value = nil
+		}
+		if !hasCost {
+			cost = nil
 		}
 		total.EvaluationAmount = portfoliomodel.AmountMetric(value, vs, "projection_price_vector", at)
-		var purchase *big.Rat
+		var purchase, gross, afterCost *big.Rat
 		if total.PurchaseAmount.Amount != nil {
 			purchase, _ = new(big.Rat).SetString(*total.PurchaseAmount.Amount)
 		}
 		gs := vs
-		if purchase == nil {
+		if total.PurchaseAmount.Status != "available" {
 			gs = "partial"
-			purchase = new(big.Rat)
 		}
-		gross := new(big.Rat).Sub(value, purchase)
+		// Partial status alone cannot prove that numerator and denominator
+		// cover the same accounts. Missing inputs never become synthetic zeros.
+		if value != nil && purchase != nil && sameGrossScope {
+			gross = new(big.Rat).Sub(value, purchase)
+		}
 		total.GrossProfitLoss = portfoliomodel.AmountMetric(gross, gs, "quantity_average;projection_price_vector", at)
 		total.GrossReturnPct = portfoliomodel.ReturnMetric(gross, purchase, gs, "quantity_average;projection_price_vector", at)
 		if gs != "available" {
 			cs = "partial"
 		}
+		if gross != nil && cost != nil && sameCostScope {
+			afterCost = new(big.Rat).Sub(gross, cost)
+		}
 		total.ProjectedLiquidationCost = portfoliomodel.AmountMetric(cost, cs, "liquidation_cost", at)
-		total.ProjectedAfterCostReturnPct = portfoliomodel.ReturnMetric(new(big.Rat).Sub(gross, cost), purchase, cs, "quantity_average;projection_price_vector;liquidation_cost", at)
+		total.ProjectedAfterCostReturnPct = portfoliomodel.ReturnMetric(afterCost, purchase, cs, "quantity_average;projection_price_vector;liquidation_cost", at)
 	}
 	return totals
 }
