@@ -4,6 +4,13 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ApiError } from "@/lib/api/client";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
+import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel } from "./live/domain-factories";
+import { errorMessage } from "./live/types";
 import { KR_RULES, US_RULES } from "./live/market-rules";
 import { buildEmptyDeskLiveStatus } from "./live/types";
 import { KR_PRESENTATION } from "./presentation";
@@ -116,8 +123,8 @@ function orderHarness(market = "kr") {
     const response = deferred(); calls[kind].push({ args, ...response }); return response.promise;
   };
   const forbidden = () => { throw new Error("order API must not be called"); };
-  const props = { market, code: market === "kr" ? "005930" : "AAPL", name: "합성 종목", session: market === "kr" ? "UN" : "regular", exchange: "NAS", lastPrice: 100, enabled: true, onRefresh() {}, account: { accountNo: "fixture-account-a", productCode: "fixture" } };
-  const hook = load("DeskTradePanel.tsx", r, {
+  const props: Value = { market, code: market === "kr" ? "005930" : "AAPL", name: "합성 종목", session: market === "kr" ? "UN" : "regular", exchange: "NAS", lastPrice: 100, enabled: true, onRefresh() {}, account: { accountNo: "fixture-account-a", productCode: "fixture" } };
+  const module = load("DeskTradePanel.tsx", r, {
     "@/hooks": { useAuth: () => auth, useExecutionBroker: () => broker },
     "@/lib/api/order-resolution": { getOrderCapability: read("capability"), previewOrder: forbidden },
     "@/lib/api/orders": { cancelOrder: forbidden, executeOrder: forbidden, modifyOrder: forbidden, clearAccountCache: forbidden },
@@ -128,14 +135,15 @@ function orderHarness(market = "kr") {
       getOverseasBrokerCapabilities: async () => ({ overseas: true, reservation: true, policy: { enabled: true } }),
     },
     "@/lib/order-confirmation": { resetOrderConfirmation() {}, orderConfirmationRevision: () => 0 },
-  }).useDeskOrderController;
+  });
+  const hook = module.useDeskOrderController;
   const capability = (call: Value, extra = {}) => ({
     broker: call.args[3].headers["X-Execution-Broker"], profile: call.args[3].headers["X-Execution-Profile"],
     stock_code: call.args[1], action: call.args[2], routing_mode: "explicit_exchange", allowed_venues: ["KRX", "NXT"], default_venue: "KRX",
     broker_capabilities: { routing_mode: "explicit_exchange", requires_account_auth: true, overseas_reference: true }, ...extra,
   });
   r.mount(() => hook(props));
-  return { r, broker, auth, calls, props, capability };
+  return { r, broker, auth, calls, props, capability, Panel: module.DeskTradePanel };
 }
 async function readyOrder(market = "kr") {
   const h = orderHarness(market);
@@ -230,7 +238,7 @@ function liveHarness(market = "kr") {
     "@/lib/api/market": { MINUTE_CANDLES_DEEP_LIMIT: 20000, fetchRealtimeFeedStatus: () => { throw new Error("unexpected request"); } },
   }).useDeskLiveData;
   r.mount(() => hook(props));
-  return { r, calls, props, broker };
+  return { r, calls, props, broker, adapter };
 }
 const bars = (close: number) => [{ time: 1, open: close, high: close, low: close, close, volume: 1 }];
 
@@ -365,4 +373,155 @@ test("additional: quote snapshot is empty on the first render of a new axis; old
   props.session = "NX"; assert.deepEqual(r.render().byCode, {});
   await r.settle(); old([frame("J", 999)], "late"); assert.deepEqual(r.render().byCode, {});
   streams.at(-1)([frame("NX", 200)], "fixture"); assert.equal(r.render().byCode["005930"].price, 200);
+});
+
+// Actual GET wrappers -> KR adapter functions. All transport is synthetic and
+// any mutation fails. Reuse the same source override for baseline/mutation runs.
+function staleReads() {
+  const responses: Record<string, Value> = {
+    pending: { status: "success", data: { orders: [] } },
+    history: { status: "success", data: { orders: [] } },
+    account: { status: "success", data: {
+      deposit: { deposit: 0, total_eval: 1000, purchase_amount: 1000, eval_amount: 1000, profit_loss: 0 },
+      holdings: [{ stock_code: "005930", stock_name: "합성", quantity: 10, avg_price: 100, current_price: 100, eval_amount: 1000, profit_loss: 0, profit_rate: 0 }],
+      holdings_count: 1,
+    } },
+  };
+  const api = load("../../../../lib/api/orders.ts", runtime(), {
+    "./client": {
+      apiGetSharedExecution: async (url: string) => responses[url.includes("/history") ? "history" : url.split("/").at(-1)!],
+      apiPost: () => { throw new Error("mutation forbidden"); },
+    },
+  });
+  const file = path.join(process.env.DESK_STALE_SOURCE_ROOT ?? path.resolve("src/components/markets/shared/desk"), "live/kr.ts");
+  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  const names = ["fetchAccount", "fetchOrders", "orderSide", "historyDeskStatus"];
+  const functions = source.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ""));
+  assert.equal(functions.length, 4);
+  const deps = {
+    buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel, errorMessage,
+    ApiError, normalizeDomesticStockCode, executionBrokerLabel, normalizeExecutionBrokerProvider,
+    getOrdersAccount: api.getOrdersAccount, getPendingOrders: api.getPendingOrders, getOrderHistory: api.getOrderHistory,
+    getAccountInfo: async () => ({ data: { account_no_full: "fixture", provider: "ls" } }),
+    getStoredExecutionBroker: () => "ls", currentSeoulDateDigits: () => "20261020", nowTimeLabel: () => "10:00:00",
+  };
+  const js = ts.transpileModule(functions.map(n => n.getText(source)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const reads = new Function(...Object.keys(deps), `${js}; return { fetchAccount, fetchOrders };`)(...Object.values(deps));
+  return { responses, api, account: () => reads.fetchAccount({ code: "005930" }), orders: () => reads.fetchOrders({}) };
+}
+
+test("F1-1: stale pending/history cannot render synchronized zero; fresh empty recovers", async () => {
+  const h = staleReads();
+  const Panel = load("DeskFeaturePanels.tsx", runtime(), {}).DeskOrderActivityPanel;
+  const html = (patch: Value, status: Value = { phase: "live" }) => renderToStaticMarkup(createElement(Panel, {
+    presentation: KR_PRESENTATION, orders: patch.overlay.orders, meta: patch.overlay.orderMeta,
+    historyStatus: patch.overlay.orderHistory, status,
+  }));
+  h.responses.pending = { ...h.responses.pending, stale: true, stale_reason: "fixture delay" };
+  let patch = await h.orders();
+  let rendered = html(patch);
+  assert.match(rendered, /미체결 조회 지연.*확인 중/);
+  assert.doesNotMatch(rendered.split("최근 주문/체결 내역")[0], /0건|미체결 주문이 없습니다|10:00:00 동기화/);
+  h.responses.pending.stale = false; h.responses.history.stale = true;
+  patch = await h.orders(); rendered = html(patch);
+  assert.match(rendered, /이력 조회 지연.*확인 중/);
+  assert.doesNotMatch(rendered.split("최근 주문/체결 내역")[1], /0건/);
+  h.responses.history.stale = false;
+  patch = await h.orders(); rendered = html(patch);
+  assert.match(rendered, /0건/); assert.match(rendered, /미체결 주문이 없습니다/);
+  assert.match(rendered, /10:00:00 동기화/);
+  // A later total polling failure must override the retained successful meta.
+  rendered = html(patch, { phase: "failed", reason: "양쪽 조회 지연" });
+  assert.doesNotMatch(rendered, /0건|미체결 주문이 없습니다|10:00:00 동기화/);
+  const live = liveHarness(); live.broker.provider = "kis"; live.adapter.intervals.orders = 1000;
+  let notice!: (value: Value) => void;
+  live.adapter.openNoticeStream = (_ctx: Value, callback: typeof notice) => { notice = callback; return () => {}; };
+  await live.r.settle();
+  live.calls.Orders.at(-1).resolve(patch); await live.r.settle();
+  for (const tick of live.r.timers.values()) tick();
+  await live.r.settle();
+  live.calls.Orders.at(-1).reject(new Error("양쪽 조회 지연"));
+  await live.r.settle();
+  notice({ orderNo: "fixture", code: "005930", name: "합성", side: "매수",
+    fillQty: 1, fillPrice: 100, fillTime: "10:00:01", orderQty: 1, isFill: true, isRejected: false, isAccepted: false });
+  const afterNotice = await live.r.settle();
+  assert.equal(afterNotice.status.orders.origin, "live");
+  rendered = html({ overlay: afterNotice.overlay });
+  assert.doesNotMatch(rendered, /0건|미체결 주문이 없습니다|10:00:00 동기화/);
+  assert.match(rendered, /조회 지연/);
+});
+
+test("F1-2: stale first account preserves 10 shares without a new sell block; unknown is not zero", async () => {
+  const reads = staleReads();
+  reads.responses.account.stale = true;
+  reads.responses.account.stale_reason = "fixture delay";
+  const patch = await reads.account();
+  assert.equal(patch.overlay.myPosition.qty, 10);
+  assert.equal(patch.overlay.account.stale, true);
+  const AccountPanel = load("DeskAccountPanel.tsx", runtime(), {}).DeskAccountPanel;
+  assert.match(renderToStaticMarkup(createElement(AccountPanel, {
+    presentation: KR_PRESENTATION, account: patch.overlay.account, holdings: patch.overlay.holdings,
+  })), /계좌 조회 지연 · 확인 중/);
+  const h = await readyOrder();
+  h.props.account = patch.overlay.account; h.props.position = patch.overlay.myPosition;
+  h.r.render().setDryRun(true);
+  h.r.render().setSide("SELL"); h.r.render().setQuantity("5");
+  await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1)));
+  let current = await h.r.settle();
+  assert.equal(current.submitDisabledReason, null);
+  assert.equal(current.quantityPending, true);
+  current.applyRatio(1); h.r.key("3");
+  assert.equal(h.r.render().state.quantity, "5");
+  const ticket = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: current, availableCash: 0 }));
+  assert.match(ticket, /보유 수량 확인 중/);
+  assert.match(ticket, /계좌 현금<\/span><span[^>]*>확인 중/);
+  assert.doesNotMatch(ticket.match(/<button[^>]*>dry-run 주문 점검<\/button>/)?.[0] ?? "disabled", /disabled/);
+  // Recovery restores the real bounds and shortcuts.
+  reads.responses.account.stale = false;
+  const fresh = await reads.account();
+  h.props.account = fresh.overlay.account; h.props.position = fresh.overlay.myPosition;
+  current = h.r.render(); assert.equal(current.maxQuantity, 10);
+  current.applyRatio(1); assert.equal(h.r.render().state.quantity, "10");
+  h.r.render().setQuantity("11"); assert.equal(h.r.render().submitDisabledReason, "실제 보유 수량을 초과했습니다");
+  reads.responses.account.data.holdings = [];
+  const empty = await reads.account();
+  h.props.account = empty.overlay.account; h.props.position = empty.overlay.myPosition;
+  assert.equal(h.r.render().submitDisabledReason, "매도 가능한 실제 보유 수량이 없습니다");
+  h.props.account = undefined; h.props.position = undefined;
+  assert.equal(h.r.render().submitDisabledReason, null);
+  assert.equal(h.r.render().quantityPending, true);
+  reads.responses.account = { status: "success" };
+  await assert.rejects(reads.account(), /계좌 조회 응답이 비어/);
+  // A later failed account poll marks the preserved snapshot as delayed.
+  const live = liveHarness(); live.adapter.intervals.account = 1000; await live.r.settle();
+  live.calls.Account.at(-1).resolve(fresh); await live.r.settle();
+  for (const tick of live.r.timers.values()) tick();
+  await live.r.settle();
+  live.calls.Account.at(-1).reject(new Error("fixture account failure"));
+  const failed = await live.r.settle();
+  assert.equal(failed.overlay.account.stale, true);
+  assert.equal(failed.overlay.myPosition.stale, true);
+});
+
+test("F1-3: stale buyable zero is unknown, not the current limit; fresh quantity recovers", async () => {
+  const h = await readyOrder();
+  h.r.render().setDryRun(true);
+  h.r.render().setQuantity("5"); h.r.render().setPrice("200");
+  await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", stale: true, stale_reason: "fixture delay", data: { amount: 0, quantity: 0 } });
+  let current = await h.r.settle();
+  assert.equal(current.state.buyable, null);
+  assert.equal(current.quantityPending, true);
+  assert.match(current.state.buyableError, /조회 지연 · 확인 중/);
+  assert.equal(current.submitDisabledReason, null);
+  current.applyRatio(1); h.r.key("3"); assert.equal(h.r.render().state.quantity, "5");
+  const rendered = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: current }));
+  assert.match(rendered, /주문 가능<\/span><span[^>]*>확인 중/);
+  h.r.render().setPrice("300"); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 600, quantity: 2 } });
+  current = await h.r.settle();
+  assert.equal(current.quantityPending, false); assert.equal(current.maxQuantity, 2);
+  assert.equal(current.submitDisabledReason, "매수 가능 수량을 초과했습니다");
+  current.applyRatio(1); assert.equal(h.r.render().state.quantity, "2");
 });

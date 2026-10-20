@@ -50,6 +50,7 @@ export interface AccountInfo {
   provider?: string;
   cached_at?: string;
   stale?: boolean;
+  stale_reason?: string;
   error?: string;
 }
 
@@ -88,6 +89,8 @@ export interface PendingOrder {
 
 export interface PendingOrdersResponse {
   status: string;
+  stale?: boolean;
+  stale_reason?: string;
   tr_id?: string;
   data?: {
     orders: PendingOrder[];
@@ -158,21 +161,16 @@ export async function executeOrder(
 export async function getOrdersAccount(): Promise<AccountInfo> {
   const response = await apiGetSharedExecution<{
     status: string;
+    stale?: boolean;
+    stale_reason?: string;
     data?: AccountInfo;
   }>("/api/domestic-stock/order/account", 10_000);
-  return (
-    response.data || {
-      deposit: {
-        deposit: 0,
-        total_eval: 0,
-        purchase_amount: 0,
-        eval_amount: 0,
-        profit_loss: 0,
-      },
-      holdings: [],
-      holdings_count: 0,
-    }
-  );
+  if (!response.data) throw new Error("계좌 조회 응답이 비어 있습니다");
+  return {
+    ...response.data,
+    stale: response.stale || response.data.stale,
+    stale_reason: response.stale_reason ?? response.data.stale_reason,
+  };
 }
 
 /**
@@ -240,6 +238,8 @@ export interface OrderHistoryRow {
 
 export interface OrderHistoryResponse {
   status: string;
+  stale?: boolean;
+  stale_reason?: string;
   tr_id?: string;
   data?: {
     orders: OrderHistoryRow[];

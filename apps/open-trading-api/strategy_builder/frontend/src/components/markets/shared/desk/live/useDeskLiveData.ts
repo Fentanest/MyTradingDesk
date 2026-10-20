@@ -711,6 +711,19 @@ export function useDeskLiveData({
   }, [code]);
 
   const fail = useCallback((domain: DeskLiveDomain, error: unknown) => {
+    // WS 통보 한 건이 뒤따라도 전체 REST 조회의 실패를 동기화 성공으로 바꾸지 않는다.
+    if (domain === "orders") setOverlay((prev) => ({
+      ...prev,
+      orderMeta: prev.orderMeta ? { ...prev.orderMeta,
+        pendingStatus: { phase: "failed", reason: errorMessage(error, "미체결 조회 확인 중") },
+      } : undefined,
+      orderHistory: { phase: "failed", reason: errorMessage(error, "이력 조회 확인 중") },
+    }));
+    if (domain === "account") setOverlay((prev) => ({
+      ...prev,
+      account: prev.account ? { ...prev.account, stale: true, staleReason: errorMessage(error, "조회 실패") } : undefined,
+      myPosition: prev.myPosition ? { ...prev.myPosition, stale: true } : prev.myPosition,
+    }));
     if (domain === "intraday" && rules.intradayTodayMode) setOverlay((prev)=>({...prev,intraday:resetTodayIntraday(prev.intraday),intradayEvidence:null}));
     // N15-R3-2: a failed D poll leaves the F state unknown — show the lost
     // connection and drop the value instead of keeping the last one.

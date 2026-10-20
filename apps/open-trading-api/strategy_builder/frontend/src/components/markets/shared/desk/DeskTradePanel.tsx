@@ -224,6 +224,8 @@ function usRouteAt(
 }
 
 export type DeskOrderController = {
+  accountPending: boolean;
+  quantityPending: boolean;
   state: OrderState;
   market: MarketId;
   session: string;
@@ -537,6 +539,9 @@ export function useDeskOrderController({
               if (response.status !== "success" || !response.data) {
                 throw new Error(response.message || "매수 가능 수량 조회 실패");
               }
+              if (response.stale) {
+                throw new Error(`조회 지연 · 확인 중 — ${response.stale_reason ?? "이전 조회 자료"}`);
+              }
               return { amount: response.data.amount, quantity: response.data.quantity };
             })
         : getOverseasBuyableInfo(
@@ -577,8 +582,12 @@ export function useDeskOrderController({
     };
   }, [brokerReady, capabilitySession, code, deferredPrice, effectivePrice, exchange, market, mode, state.priceType, state.side, buyableKey]);
 
-  const maxQuantity =
-    state.side === "BUY" ? (currentBuyable?.quantity ?? 0) : (position?.orderableQty ?? position?.qty ?? 0);
+  // 조회 지연/부재는 무보유가 아니다. 확인된 현재 수량만 비율 입력과 상한 검증에 쓴다.
+  const sellQuantityKnown = !!account && !account.stale;
+  const quantityPending = state.side === "BUY" ? !currentBuyable : !sellQuantityKnown;
+  const maxQuantity = state.side === "BUY"
+    ? (currentBuyable?.quantity ?? 0)
+    : sellQuantityKnown ? (position?.orderableQty ?? position?.qty ?? 0) : 0;
   const ratioContext = JSON.stringify([buyableKey, maxQuantity, buyableLoading, brokerReady]);
   const latestRatioContext = useRef(ratioContext);
   latestRatioContext.current = ratioContext;
@@ -689,13 +698,13 @@ export function useDeskOrderController({
     if (state.side === "BUY" && currentBuyable && quantity > currentBuyable.quantity) {
       return "매수 가능 수량을 초과했습니다";
     }
-    if (state.side === "SELL" && maxQuantity <= 0) return "매도 가능한 실제 보유 수량이 없습니다";
-    if (state.side === "SELL" && quantity > maxQuantity) return "실제 보유 수량을 초과했습니다";
+    if (state.side === "SELL" && sellQuantityKnown && maxQuantity <= 0) return "매도 가능한 실제 보유 수량이 없습니다";
+    if (state.side === "SELL" && sellQuantityKnown && quantity > maxQuantity) return "실제 보유 수량을 초과했습니다";
     if (mode === "prod" && !state.dryRun && !state.confirmLive) {
       return "실전 주문 전송 전에는 실전 보호 헤더를 체크하거나 dry-run only로 먼저 점검해 주세요";
     }
     return null;
-  }, [venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
@@ -985,6 +994,8 @@ export function useDeskOrderController({
     brokerReady,
     disabledReason,
     submitDisabledReason,
+    accountPending: !sellQuantityKnown,
+    quantityPending,
     maxQuantity,
     effectivePrice,
     estimatedAmount: effectivePrice > 0 && quantity > 0 ? effectivePrice * quantity : 0,
@@ -1081,9 +1092,9 @@ export function DeskTradePanel({
             </button>
           ))}
         </div>
-        <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">주문 가능</span><span className="ds-data-sm">{state.buyableLoading ? "계산 중" : `${presentation.qty(controller.maxQuantity)}주`}</span></div>
+        <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">주문 가능</span><span className="ds-data-sm">{state.buyableLoading ? "계산 중" : controller.quantityPending ? "확인 중" : `${presentation.qty(controller.maxQuantity)}주`}</span></div>
         <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">예상 주문금액</span><span className="ds-data-lg" style={{ fontWeight: 700, color: controller.estimatedAmount > 0 ? sideTone : "var(--ds-ink-muted)" }}>{controller.estimatedAmount > 0 ? presentation.price(Math.round(controller.estimatedAmount * 100) / 100) : "—"}</span></div>
-        {availableCash != null ? <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">계좌 현금</span><span className="ds-data-sm">{presentation.price(availableCash)}</span></div> : null}
+        {availableCash != null ? <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">계좌 현금</span><span className="ds-data-sm">{controller.accountPending ? "확인 중" : presentation.price(availableCash)}</span></div> : null}
         <div className="ds-row" style={{ flexWrap: "wrap" }}>
           <label className="ds-row ds-data-sm"><input type="checkbox" checked={state.dryRun} onChange={(event) => controller.setDryRun(event.target.checked)} /> dry-run only</label>
           <label className="ds-row ds-data-sm"><input type="checkbox" checked={state.confirmLive} onChange={(event) => controller.setConfirmLive(event.target.checked)} /> 실전 보호 헤더</label>
@@ -1119,6 +1130,7 @@ export function DeskTradePanel({
         {aftermarketNote ? <div className="ds-ob-note" data-testid="order-aftermarket-support-note">{aftermarketNote}</div> : null}
         {state.usReference?.note && controller.market === "us" ? <div className="ds-ob-note">{state.usReference.note}</div> : null}
         {state.buyableError ? <div className="ds-ob-note">매수 가능 조회: {state.buyableError}</div> : null}
+        {state.side === "SELL" && controller.quantityPending ? <div className="ds-ob-note">보유 수량 확인 중 — 현재 매도 가능 수량을 확인하지 못했습니다.</div> : null}
         {state.error ? <div className="ds-ob-note" style={{ color: "var(--ds-danger)" }}>{state.error}</div> : null}
         {state.message ? <div className="ds-ob-note" style={{ color: "var(--ds-success)" }}>{state.message}</div> : null}
         <button className="ds-btn ds-btn--primary" type="button" disabled={Boolean(controller.submitDisabledReason) || state.submitting || state.buyableLoading} onClick={() => void controller.submit()} style={{ width: "100%" }}>

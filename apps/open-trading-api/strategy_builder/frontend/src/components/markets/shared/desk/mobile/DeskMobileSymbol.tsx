@@ -178,6 +178,7 @@ export function DeskMobileSymbol({
   const P = controller.presentation;
   const active = controller.active;
   const position = controller.merged.myPosition;
+  const positionPending = !controller.merged.account || controller.merged.account.stale;
   const storagePrefix = `ds:${P.id}:`;
   const aftermarketNote = P.id === "kr"
     ? aftermarketSupportMessage(controller.session, controller.overlay.aftermarketSupport)
@@ -223,7 +224,7 @@ export function DeskMobileSymbol({
             <VIBadge vi={activeVIs.get(controller.selected)} />
           </div>
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
-            {position ? <span className="ds-mobile-position-chip">보유 {P.qty(position.qty)}주 · <strong className={deskDirClass(position.pnl)}>{position.pnlRate > 0 ? "+" : ""}{position.pnlRate.toFixed(2)}%</strong></span> : <span className="ds-mobile-position-chip">미보유</span>}
+            {positionPending ? <span className="ds-mobile-position-chip">보유 확인 중</span> : position ? <span className="ds-mobile-position-chip">보유 {P.qty(position.qty)}주 · <strong className={deskDirClass(position.pnl)}>{position.pnlRate > 0 ? "+" : ""}{position.pnlRate.toFixed(2)}%</strong></span> : <span className="ds-mobile-position-chip">미보유</span>}
             {P.id === "kr" ? <MarketStatusBanner alerts={marketAlerts} /> : null}
           </div>
         </header>
@@ -263,7 +264,7 @@ export function DeskMobileSymbol({
       </section>
 
       <div className="ds-desk-mobile-cta ds-m-cta" data-testid="desk-mobile-cta">
-        <span className="ds-mobile-position-chip">{position ? `보유 ${P.qty(position.qty)}주` : "미보유"}</span>
+        <span className="ds-mobile-position-chip">{positionPending ? "보유 확인 중" : position ? `보유 ${P.qty(position.qty)}주` : "미보유"}</span>
         <button type="button" className="is-sell" onClick={() => openTicket("SELL")}>매도</button>
         <button type="button" className="is-buy" onClick={() => openTicket("BUY")}>매수</button>
       </div>

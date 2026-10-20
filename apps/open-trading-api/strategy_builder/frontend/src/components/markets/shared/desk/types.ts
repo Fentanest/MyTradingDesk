@@ -12,6 +12,8 @@
  * 이렇게 나눠야 개발 샘플과 정식 라이브가 같은 컴포넌트를 쓸 수 있다.
  */
 
+import type { DeskSlotStatus } from "./DeskEmptyState";
+
 export type MarketId = "kr" | "us";
 
 export type DeskInstrument = {
@@ -306,6 +308,7 @@ export type DeskOrder = {
 export type DeskOrderMeta = {
   authRequired: boolean;
   syncing: boolean;
+  pendingStatus?: DeskSlotStatus;
   /**
    * 체결통보 WS **실제** 연결 상태. optional 인 이유: 이 값을 아는 것은
    * WS 를 소유한 훅(useDeskLiveData 의 openNoticeStream 배선)뿐이라, REST 폴
@@ -618,6 +621,9 @@ export type DeskAgentReport = {
 
 /** 증권사 계좌 — 4사(KIS/키움/LS/토스) 실전·모의. */
 export type DeskAccount = {
+  /** 서버 지연 캐시 또는 마지막 계좌 조회 실패. 현재 수량 한도로 쓰지 않는다. */
+  stale?: boolean;
+  staleReason?: string;
   id: string;
   broker: string;
   label: string;
@@ -661,6 +667,7 @@ export type DeskHolding = {
 
 /** 보유 중일 때 종목 상단에 함께 띄우는 내 포지션 요약. */
 export type DeskMyPosition = {
+  stale?: boolean;
   qty: number;
   /** 주문 가능 수량이 별도로 제공될 때 실제 매도 상한으로 사용한다. */
   orderableQty?: number;

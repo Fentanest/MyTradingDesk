@@ -10,6 +10,7 @@ import { DeskHeroStatsBar } from "./DeskFeaturePanels";
 import { KR_PRESENTATION } from "./presentation";
 import { errorMessage } from "./live/types";
 import type { InvestorRestData } from "./DeskInvestorRest";
+import type { DeskLiveOverlay } from "./live/types";
 
 // Like account-orders-skeleton.test.ts, execute selected actual source with
 // synthetic hook state. No browser, requests, order mutations or new renderer.
@@ -41,14 +42,17 @@ const account = {
 
 test("P8-T4-F1: 잔고 성공 뒤 재조회 실패는 이전 잔고와 마지막 성공 안내를 함께 표시", () => {
   let status = { account: { origin: "live", syncedAt: "11:32:12", error: "" } };
+  let overlay: DeskLiveOverlay = { account, holdings: [] };
   const liveSource = source("live/useDeskLiveData.ts");
   const fail = find(liveSource, (n) => ts.isVariableDeclaration(n) && n.name.getText(liveSource) === "fail");
   const failAccount = execute(`const ${fail.getText(liveSource)}; return fail;`, {
     useCallback: (fn: unknown) => fn, rules: { intradayTodayMode: false }, errorMessage,
     setStatus: (update: (prev: typeof status) => typeof status) => { status = update(status); },
-    setOverlay: () => assert.fail("account failure must retain its overlay"),
+    setOverlay: (update: (prev: DeskLiveOverlay) => DeskLiveOverlay) => { overlay = update(overlay); },
   }) as (domain: string, error: unknown) => void;
   failAccount("account", new Error("HTTP 503 fixture"));
+  assert.deepEqual(overlay.account, { ...account, stale: true, staleReason: "HTTP 503 fixture" });
+  assert.deepEqual(overlay.holdings, []);
   assert.equal(status.account.syncedAt, "11:32:12");
   const page = source("DeskPage.tsx");
   const button = find(page, (n) => ts.isJsxElement(n) && n.openingElement.tagName.getText(page) === "button" &&
@@ -60,11 +64,12 @@ test("P8-T4-F1: 잔고 성공 뒤 재조회 실패는 이전 잔고와 마지막
     slot: () => ({ phase: status.account.origin === "sample" ? "failed" : "live" }),
   }) as React.ReactElement;
   const rendered = renderToStaticMarkup(html) + renderToStaticMarkup(React.createElement(DeskAccountPanel, {
-    presentation: KR_PRESENTATION, account, holdings: [],
+    presentation: KR_PRESENTATION, account: overlay.account!, holdings: [],
   }));
   assert.match(rendered, /잔고 갱신 실패/);
   assert.match(rendered, /마지막 성공 11:32:12/);
   assert.match(rendered, /1,234원/);
+  assert.match(rendered, /계좌 조회 지연 · 확인 중/);
   assert.doesNotMatch(rendered, /HTTP 503 fixture/);
 });
 
