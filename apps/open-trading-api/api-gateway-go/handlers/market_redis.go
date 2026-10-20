@@ -79,7 +79,7 @@ func marketRedisCandles(d *Deps) fiber.Handler {
 		}
 		bars, err := d.MarketData.BatchCandles(c.Context(), codes)
 		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
 		return c.JSON(fiber.Map{
 			"source": "ls-redis", "candles": bars, "bus_venue": busVenue,
@@ -374,7 +374,7 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 }
 
 func redisUnavailable(c *fiber.Ctx) error {
-	return errJSON(c, fiber.StatusServiceUnavailable, "realtime market-data bus is not configured (REDIS_URL unset)")
+	return marketLookupFailure(c, fiber.StatusServiceUnavailable, "realtime market-data bus is not configured (REDIS_URL unset)")
 }
 
 // marketRedisPrices — `?market=J|NX|UN` 이 오면 **그 축을 버스가 실제로 싣고 있을
@@ -412,7 +412,7 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		}
 		quotes, err := d.MarketData.BatchLast(c.Context(), codes)
 		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
 		// preserve request order
 		//
@@ -420,7 +420,7 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		// 전일 값이 그대로 살아 있는데, 이 엔드포인트는 KIS 폴백이 없어 그대로
 		// 내보내면 데스크가 어제 종가를 오늘 실시간으로 그린다. 종전 TTL(1h)에서
 		// 자연 만료로 없던 것과 같은 상태를 명시적으로 만든다.
-		now := time.Now()
+		now := lastKnownNow(d)
 		out := make([]any, 0, len(codes))
 		for _, code := range codes {
 			quote := quotes[code]
@@ -455,10 +455,10 @@ func marketRedisOrderbook(d *Deps) fiber.Handler {
 		noteDeskOrderbookDemand(d, codes)
 		books, err := d.MarketData.BatchOrderbook(c.Context(), codes)
 		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
 		requested := strings.TrimSpace(c.Query("market"))
-		obNow := time.Now()
+		obNow := lastKnownNow(d)
 		out := make([]any, 0, len(codes))
 		for _, code := range codes {
 			book := books[code]
@@ -495,7 +495,7 @@ func marketRedisSession(d *Deps) fiber.Handler {
 		}
 		state, err := d.MarketData.Session(c.Context())
 		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "redis session error: "+err.Error())
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis session error: "+err.Error())
 		}
 		return c.JSON(state)
 	}
@@ -552,7 +552,7 @@ func marketRedisVI(d *Deps) fiber.Handler {
 		if len(codes) > 0 {
 			byCode, err := d.MarketData.VIFor(c.Context(), codes)
 			if err != nil {
-				return errJSON(c, fiber.StatusBadGateway, "redis vi error: "+err.Error())
+				return marketLookupFailure(c, fiber.StatusBadGateway, "redis vi error: "+err.Error())
 			}
 			out := make([]any, 0, len(codes))
 			for _, code := range codes {
@@ -562,11 +562,11 @@ func marketRedisVI(d *Deps) fiber.Handler {
 		}
 		active, err := d.MarketData.ActiveVIs(c.Context())
 		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "redis vi error: "+err.Error())
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis vi error: "+err.Error())
 		}
 		status, err := d.MarketData.FeedStatus(c.Context())
 		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "redis safety status unavailable")
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis safety status unavailable")
 		}
 		return c.JSON(fiber.Map{"source": "redis", "active": active, "entry_safety": marketdata.ParseEntrySafety(status)})
 	}
@@ -581,11 +581,11 @@ func marketRedisMarketStatus(d *Deps) fiber.Handler {
 		}
 		statuses, err := d.MarketData.MarketStatuses(c.Context())
 		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "redis market-status error: "+err.Error())
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-status error: "+err.Error())
 		}
 		status, err := d.MarketData.FeedStatus(c.Context())
 		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "redis safety status unavailable")
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis safety status unavailable")
 		}
 		return c.JSON(fiber.Map{"source": "redis", "markets": statuses, "entry_safety": marketdata.ParseEntrySafety(status)})
 	}

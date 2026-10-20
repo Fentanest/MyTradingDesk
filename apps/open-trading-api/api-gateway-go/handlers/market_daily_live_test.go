@@ -197,7 +197,7 @@ func TestDailyLiveReportsFetchFailureInsteadOfSilentlyEmptying(t *testing.T) {
 	if fetchErr == "" {
 		t.Fatal("실패 사유가 비어 있다 — 조용한 세션 폴백이 다시 생긴다")
 	}
-	if !strings.Contains(fetchErr, "500") {
-		t.Fatalf("사유에 상태코드가 없다: %q", fetchErr)
+	if fetchErr != "조회 실패" {
+		t.Fatalf("public failure leaked diagnostics: %q", fetchErr)
 	}
 }

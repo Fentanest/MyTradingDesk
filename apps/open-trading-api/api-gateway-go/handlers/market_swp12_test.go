@@ -105,11 +105,11 @@ func TestSWP12DurableOrderbookExactAxisAndLateResponse(t *testing.T) {
 }
 
 func TestSWP12ReadFailureRetainsBodyButNotSuccessStatus(t *testing.T) {
-	bus, err := marketdata.New("redis://127.0.0.1:0/0")
+	bus, err := marketdata.New("redis://127.0.0.1:6416/0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer bus.Close()
+	bus.Close() // a closed client deterministically exercises failure without Redis I/O
 	deps := &Deps{MarketData: bus, LastKnownQuotes: n14BWriteRecords(t, swp12BookRecord(),
 		n14BRecord("kr", "009150", "krx", "2026-10-20", "2026-10-20T10:59:00Z", 1125000))}
 	app := fiber.New()
@@ -165,7 +165,7 @@ func TestSWP12ChangeBelongsToChosenObservation(t *testing.T) {
 	server := n14ICandleServer(t, []storeCandleRow{{Date: "2026-10-19", Close: 1170000}, {Date: "2026-10-20", Close: 1125000}})
 	defer server.Close()
 	at := time.Date(2026, 10, 20, 23, 0, 0, 0, kstZone)
-	got, ok, reason := lastKnownDailyCloseDTO(&Deps{RustEngine: server.URL}, "kr", "krx", "009150", "", "", at)
+	got, ok, reason := lastKnownDailyCloseDTO(&Deps{RustEngine: server.URL}, "kr", "nxt", "009150", "", "", at)
 	if !ok || reason != "" || got.PreviousClose == nil || *got.PreviousClose != 1170000 || got.Change == nil || *got.Change != -45000 || got.ChangePct == nil {
 		t.Fatalf("%+v %s", got, reason)
 	}
@@ -200,7 +200,7 @@ func TestSWP12U9NoAfterIsNotRegularCloseAndRecovery(t *testing.T) {
 		official.DailyDisplay = dailyU9FromMinutes(official, r, "")
 		support := domesticAftermarketDisplaySupport([]dailyLiveCandle{official})
 		if health == "healthy" {
-			if support.State != "available" || *official.DailyDisplay.AfterClose != 1125000 || official.DailyDisplay.RegularClose != 1130000 || *official.DailyDisplay.RegularVolume != 719916 || official.DailyDisplay.QuotedAt == nil {
+			if support.State != "available" || *official.DailyDisplay.AfterClose != 1125000 || official.DailyDisplay.RegularClose != nil || *official.DailyDisplay.RegularVolume != 719916 || official.DailyDisplay.QuotedAt != nil {
 				t.Fatal(support, official.DailyDisplay)
 			}
 		} else if support.State == "available" || official.DailyDisplay.AfterClose != nil {

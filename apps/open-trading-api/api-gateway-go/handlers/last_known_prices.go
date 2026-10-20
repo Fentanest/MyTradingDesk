@@ -209,11 +209,19 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 	if requireDate != "" && date != requireDate {
 		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
 	}
-	observed := now.UTC().Format(time.RFC3339Nano)
+
+	var quoted *string
+	if market == "kr" && axis == "krx" {
+		regular, at, failure := lastKnownRegularClose(ctx, d, cache, code, date, now)
+		if failure != "" {
+			return lastKnownPriceDTO{}, false, failure
+		}
+		price, quoted = *regular, at
+	}
 	result := lastKnownPriceDTO{
 		Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis,
-		Price: &price, Source: "daily_close", PriceDate: date, QuotedAt: nil,
-		ObservedAt: &observed, StaleReason: "official_daily_close", DurableAt: nil,
+		Price: &price, Source: "daily_close", PriceDate: date, QuotedAt: quoted,
+		ObservedAt: nil, StaleReason: "official_daily_close", DurableAt: nil,
 	}
 	// D4: US closed-market display only. Use the same adjusted regular-history
 	// response for both closes; never query again or attach a current/daytime
@@ -436,6 +444,11 @@ func selectLastKnownBook(d *Deps, market, axis, code string, live marketdata.Ord
 			out.Orderbook, out.Source, out.PriceDate = view, "feed_snapshot", formatLastKnownDate(view.Date)
 			out.QuotedAt = quoteTimestamp(view.Date, view.Hotime, view.TZ, "", "")
 			out.ObservedAt, out.StaleReason = &observed, "last_observation"
+			now := lastKnownNow(d)
+			received := time.UnixMilli(view.RecvTs)
+			if view.FromTradingDay(now) && now.Sub(received) <= domesticFeedStatusFreshness && !received.After(now.Add(5*time.Second)) {
+				out.Kind, out.Source, out.StaleReason = "live_tick", "ls-redis", ""
+			}
 		}
 	}
 	if d == nil || d.LastKnownQuotes == nil {
@@ -467,6 +480,7 @@ func selectLastKnownBook(d *Deps, market, axis, code string, live marketdata.Ord
 	}
 	if newer {
 		out.Orderbook, out.Source, out.PriceDate = view, "feed_snapshot", record.PriceDate
+		out.Kind = "snapshot"
 		out.QuotedAt, out.ObservedAt, out.DurableAt = record.QuotedAt, &record.ObservedAt, &record.DurableAt
 		out.StaleReason = "last_known_snapshot"
 		if err != nil {
@@ -527,8 +541,9 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 			selected = &value
 		}
 	}
-	readFailed := d == nil || d.LastKnownQuotes == nil
-	if !readFailed {
+	storeUnavailable := d == nil || d.LastKnownQuotes == nil
+	readFailed := false
+	if !storeUnavailable {
 		record, found, readErr := d.LastKnownQuotes.Read("equity", market, code, axis, "trade")
 		readFailed = readErr != nil
 		if found {
@@ -545,13 +560,52 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 	}
 	if selected == nil {
 		reason := "last_known_absent"
-		if readFailed {
+		if storeUnavailable {
 			reason = "last_known_store_unavailable"
 		}
 		value := lastKnownUnavailableDTO(market, code, axis, reason)
 		selected = &value
 	}
+	if readFailed {
+		selected.StaleReason = "last_known_reader_degraded"
+	}
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
 	return *selected
+}
+
+// Reuse the display projection's existing bounded cache and request deadline.
+// The minute-evidence key is separate from current/previous daily-bar keys.
+func lastKnownRegularClose(ctx context.Context, d *Deps, cache *projectionCloseCache, code, date string, now time.Time) (*float64, *string, string) {
+	local := now.In(kstZone)
+	key := projectionCloseKey{market: "kr", symbol: code, axis: "J:regular-close", priceDate: date, day: local.Format("2006-01-02")}
+	var minutes chartCacheResponse
+	if cache != nil {
+		cache.mu.Lock()
+		entry, hit := cache.entries[key]
+		cache.mu.Unlock()
+		if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
+			minutes = chartCacheResponse{Key: chartCacheKey{Axis: "J"}, AsOf: now.UTC().Format(time.RFC3339), Verified: true, Health: "healthy", Bars: entry.bars}
+		}
+	}
+	if minutes.Bars == nil {
+		var failure string
+		minutes, failure = fetchChartCacheContext(ctx, d, code, "krx", "30m", date, date, false, now)
+		if failure != "" {
+			return nil, nil, "regular_close_query_failed"
+		}
+	}
+	price, quoted := regularCloseFromMinutes(strings.ReplaceAll(date, "-", ""), minutes)
+	if price == nil {
+		return nil, nil, "regular_close_unavailable"
+	}
+	if cache != nil && ctx.Err() == nil {
+		cache.mu.Lock()
+		if cache.entries == nil {
+			cache.entries = make(map[projectionCloseKey]projectionCloseEntry)
+		}
+		cache.entries[key] = projectionCloseEntry{date: date, close: *price, bars: minutes.Bars, observed: now, expires: time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, kstZone)}
+		cache.mu.Unlock()
+	}
+	return price, quoted, ""
 }

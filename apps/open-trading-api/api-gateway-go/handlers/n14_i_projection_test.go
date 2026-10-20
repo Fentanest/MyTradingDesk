@@ -86,6 +86,8 @@ func n14ICandleServer(t *testing.T, candles []storeCandleRow) *httptest.Server {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/history-cache" {
 			var input struct {
 				Key  chartCacheKey `json:"key"`
+				From string        `json:"from"`
+				To   string        `json:"to"`
 				AsOf string        `json:"as_of"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -102,6 +104,13 @@ func n14ICandleServer(t *testing.T, candles []storeCandleRow) *httptest.Server {
 				}
 				bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
 				bar.Candle.Ts, bar.Candle.Close = day.Unix(), candle.Close
+				if input.Key.Timeframe == "30m" {
+					if candle.Date < input.From || candle.Date > input.To {
+						continue
+					}
+					closeAt := time.Date(day.Year(), day.Month(), day.Day(), 15, 30, 0, 0, kstZone)
+					bar = f1Bar(closeAt, candle.Close)
+				}
 				out.Bars = append(out.Bars, bar)
 			}
 			_ = json.NewEncoder(w).Encode(out)
@@ -530,7 +539,7 @@ func TestSplitP3M1F1CurrentCloseFromCacheOnly(t *testing.T) {
 // B1: a cold-cache latest close must not request 20 years before returning.
 func TestSplitP3M1F2LatestCloseCallVolume(t *testing.T) {
 	at := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
-	calls, pages := 0, 0
+	calls, pages, minuteCalls := 0, 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if r.Method != http.MethodPost || r.URL.Path != "/api/history-cache" {
@@ -546,6 +555,15 @@ func TestSplitP3M1F2LatestCloseCallVolume(t *testing.T) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			t.Error(err)
+			return
+		}
+		if input.Key.Timeframe == "30m" {
+			minuteCalls++
+			if input.Key != (chartCacheKey{"kr", "J", "005930", "30m", false, "J"}) || input.From != "2026-09-18" || input.To != input.From {
+				t.Errorf("unexpected minute evidence request %+v", input)
+			}
+			bar := f1Bar(time.Date(2026, 9, 18, 15, 30, 0, 0, kstZone), 34)
+			json.NewEncoder(w).Encode(chartCacheResponse{Key: input.Key, Source: "KIS", AsOf: input.AsOf, Health: "healthy", Verified: true, Bars: []chartCacheBar{bar}})
 			return
 		}
 		from, _ := time.Parse("2006-01-02", input.From)
@@ -566,7 +584,7 @@ func TestSplitP3M1F2LatestCloseCallVolume(t *testing.T) {
 	}))
 	defer server.Close()
 	dto, ok, reason := lastKnownDailyCloseDTO(&Deps{RustEngine: server.URL}, "kr", "krx", "005930", "", "", at)
-	if !ok || reason != "" || dto.Price == nil || *dto.Price != 34 || dto.PriceDate != "2026-09-18" || calls != 1 || pages != 1 {
+	if !ok || reason != "" || dto.Price == nil || *dto.Price != 34 || dto.PriceDate != "2026-09-18" || calls != 2 || pages != 1 || minuteCalls != 1 {
 		t.Fatalf("latest close=%+v ok=%v reason=%s requests=%d KIS pages=%d", dto, ok, reason, calls, pages)
 	}
 	t.Logf("latest close: cache requests=%d, cold KIS 90-date pages=%d (baseline 82)", calls, pages)
