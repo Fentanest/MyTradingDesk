@@ -42,7 +42,7 @@ import {
 } from "@/lib/api/trend-recorder";
 import { searchSymbols } from "@/lib/api/symbols";
 import { ApiError } from "@/lib/api/client";
-import { searchOverseasWatchlistEntries } from "@/lib/api/overseas-market";
+import { searchOverseasWatchlistEntries, type OverseasWatchlistSearchResult } from "@/lib/api/overseas-market";
 import {
   displayDomesticStockCode,
   normalizeDomesticStockCodeWithPrefix,
@@ -174,6 +174,38 @@ export function overseasSearchNotice(result: { partial?: boolean; stale?: boolea
   return null;
 }
 
+/** partial 응답 뒤 같은 검색어를 다시 조회하기까지의 지연 — 게이트웨이가 늦은 확인 결과를 다음 조회에 싣는다. */
+const PARTIAL_RETRY_MS = 1_500;
+
+/**
+ * 미장 검색 — 응답이 partial(시간 초과로 일부만)이면 받은 결과를 먼저 보이고, 짧은 지연 뒤
+ * 같은 검색어로 **한 번만** 다시 조회해 교체한다. 다시 받은 것도 partial 이면 그대로 둔다(무한 반복 금지).
+ * 검색어가 바뀌어 취소된 뒤 도착한 응답은 버린다. 재조회 실패는 먼저 받은 결과를 유지한다.
+ */
+export async function searchOverseasWithPartialRetry(
+  search: () => Promise<OverseasWatchlistSearchResult>,
+  onResult: (result: OverseasWatchlistSearchResult) => void,
+  isCancelled: () => boolean,
+  /** 재조회 예약 — 호출자가 handle 을 보관해 검색어가 바뀌면 지운다. */
+  schedule: (run: () => void, ms: number) => void,
+): Promise<void> {
+  const first = await search();
+  if (isCancelled()) return;
+  onResult(first);
+  if (!first.partial) return;
+  schedule(() => {
+    void (async () => {
+      if (isCancelled()) return;
+      try {
+        const second = await search();
+        if (!isCancelled()) onResult(second);
+      } catch {
+        // 재조회 실패 — 먼저 받은 결과와 「일부 결과만 표시」를 그대로 둔다.
+      }
+    })();
+  }, PARTIAL_RETRY_MS);
+}
+
 export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
   return {
     key: entry.code,
@@ -283,16 +315,35 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     }
 
     let cancelled = false;
+    let retryHandle: number | undefined;
     setSearching(true);
     const subscribed = new Set(subscribedSignature.split(","));
     const handle = window.setTimeout(async () => {
       try {
-        const overseas = tab === "overseas"
-          ? await searchOverseasWatchlistEntries(keyword)
-          : null;
-        const next: WatchCandidate[] =
-          tab === "domestic"
-            ? (
+        if (tab === "overseas") {
+          await searchOverseasWithPartialRetry(
+            () => searchOverseasWatchlistEntries(keyword),
+            (overseas) => {
+              setCandidates(overseas.entries.map((entry) => ({
+                market: "overseas",
+                entry,
+                key: entry.symbol,
+                code: entry.symbol,
+                name: entry.name,
+                exchange: exchangeDisplayName(entry.exchange),
+                sector: watchlistSectorText(entry.sector),
+                already: subscribed.has(entry.symbol),
+              })));
+              setSearchNotice(overseasSearchNotice(overseas));
+              setSearchError(null);
+              setSearching(false);
+            },
+            () => cancelled,
+            (run, ms) => { retryHandle = window.setTimeout(run, ms); },
+          );
+          return;
+        }
+        const next: WatchCandidate[] = (
                 await searchSymbols(keyword, DOMESTIC_SEARCH_LIMIT)
               ).items.map((symbol) => {
                 const key = normalizeDomesticStockCodeWithPrefix(symbol.code);
@@ -306,22 +357,12 @@ export function useWatchlistPreview(): WatchlistPreviewState {
                   sector: null,
                   already: subscribed.has(key),
                 };
-              })
-            : overseas!.entries.map((entry) => ({
-                market: "overseas",
-                entry,
-                key: entry.symbol,
-                code: entry.symbol,
-                name: entry.name,
-                exchange: exchangeDisplayName(entry.exchange),
-                sector: watchlistSectorText(entry.sector),
-                already: subscribed.has(entry.symbol),
-              }));
+              });
         if (cancelled) {
           return;
         }
         setCandidates(next);
-        setSearchNotice(overseasSearchNotice(overseas));
+        setSearchNotice(null);
         setSearchError(null);
       } catch (error) {
         if (cancelled) {
@@ -339,6 +380,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     return () => {
       cancelled = true;
       window.clearTimeout(handle);
+      if (retryHandle !== undefined) window.clearTimeout(retryHandle);
     };
   }, [query, tab, subscribedSignature]);
 
