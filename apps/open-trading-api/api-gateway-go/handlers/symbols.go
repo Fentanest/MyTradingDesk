@@ -164,7 +164,8 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 const (
 	lsOverseasSymbolCacheTTL = 24 * time.Hour
 	lsOverseasReadCount      = 500
-	lsOverseasMaxPages       = 10
+	// 2026-10-20: NAS 11 pages/5,191 rows; NYS 6 pages/2,813 rows.
+	lsOverseasMaxPages = 20 // 10,000 rows per group, with incomplete reads rejected.
 )
 
 type lsOverseasSymbol struct {
@@ -440,9 +441,23 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 	if s == nil || s.client == nil {
 		return nil, fmt.Errorf("ls client not configured")
 	}
+	// g3190 does not accept the UI's all-exchanges group ("0"): LS returns
+	// empty rsp_cd/rsp_msg without OutBlocks. Load the two supported groups.
+	if exgubun == "0" {
+		nasdaq, err := s.fetch(ctx, profile, natcode, "2")
+		if err != nil {
+			return nil, err
+		}
+		nyse, err := s.fetch(ctx, profile, natcode, "1")
+		if err != nil {
+			return nil, err
+		}
+		return append(nasdaq, nyse...), nil
+	}
 	out := []lsOverseasSymbol{}
 	cursor := ""
 	seen := map[string]bool{}
+	seenCursors := map[string]bool{"": true}
 	for page := 0; page < lsOverseasMaxPages; page++ {
 		body := map[string]any{
 			"g3190InBlock": map[string]any{
@@ -458,9 +473,6 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 			return nil, err
 		}
 		rows := asArray(raw["g3190OutBlock1"])
-		if len(rows) == 0 {
-			break
-		}
 		for _, value := range rows {
 			row := parseLSOverseasSymbol(asMap(value))
 			if row.Symbol == "" {
@@ -477,12 +489,18 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 			out = append(out, row)
 		}
 		next := asString(asMap(raw["g3190OutBlock"])["cts_value"])
-		if next == "" || next == cursor {
-			break
+		continuation := asString(asMap(raw["_ls_transport"])["tr_cont"])
+		// LS resets the body cursor to 1 on the final page; its N header wins.
+		if continuation == "N" || (next == "" && continuation != "Y") {
+			return out, nil
 		}
+		if len(rows) == 0 || next == "" || seenCursors[next] {
+			return nil, fmt.Errorf("ls g3190 incomplete group %s: empty page or non-progressing cursor at page %d", exgubun, page+1)
+		}
+		seenCursors[next] = true
 		cursor = next
 	}
-	return out, nil
+	return nil, fmt.Errorf("ls g3190 incomplete group %s: page limit %d reached", exgubun, lsOverseasMaxPages)
 }
 
 func (s *lsOverseasSymbolStore) storeMemory(key string, items []lsOverseasSymbol, fetchedAt time.Time) {

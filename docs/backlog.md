@@ -1,3 +1,8 @@
+## 2026-10-20 — US-SEARCH-FIX 후속 (Codx)
+
+- g3190 완전성/종료는 후속으로 미루지 않고 Astra 차단 B1·동일 원인 N1로 US-SEARCH-FIX-F1에서 수리했다(정식 재검수 대기). NAS 실측 11쪽·5,191행, 기존 NYS 6쪽·2,813행; `tr_cont=N` 종료·20쪽 안전 상한의 미완 오류 처리. 근거 `.sol-logs/US-SEARCH-FIX/report-f1.md`.
+- N2 유지: 보조목록(configured/search-assist)이 요청 거래소 필터를 적용하지 않아 다른 거래소 종목이 섞이는 기존 결함(`handlers/symbols.go`의 보조목록 추가 경로). F1 수리 범위 밖이며 별도 후속 검토.
+
 - **PROJECTION-FIX 남은 요구·제안(2026-10-20, Codx):** Fiber 2.52.5/fasthttp 1.51.0에서 개별 연결 종료 시 UserContext 취소는 불가능(원문·TCP 실험 `.sol-logs/PROJECTION-FIX/report.md`). projection 전체 30초 예산과 하위 조회 취소 전파까지 구현. 실제 단절 즉시 중단은 cancellation-aware HTTP ingress와 프록시 단절 전파 설계가 필요하며 미충족 요구로 남김. core history-cache 전역 OWNER의 키별 잠금 분할은 별도 범위. 형제 후보: 데스크 시장가 preview가 lastPrice→effectivePrice→fingerprint 변경으로 250ms 타이머/진행 요청을 중단하며, 워치봇 GET 15초 폴링은 진행 가드 없이 version이 갱신돼 느린 응답을 계속 버릴 수 있음(정적 반례, 운영 재현 없음). 이번에는 포트폴리오만 수정.
 - **integ-21 후속(2026-10-04, Claude):** ① FLAKY-BLOCKPARSER 비차단(Astra) — `us_candle_store/cal0k_tests.rs` 58행 dispatch 프로파일(`parser_busy_on_dispatch_ms`) 650ms 수면 잠금 시간 의존 잔존, 부하 시 간헐 위험 ② integ-21(31260c6e) 은 validate-all --full exit 0·운영 복제본(ready·pending 0·CSV 불변) 통과 뒤 1차 출고 중 사용자 10/4 「운영 스택 내리고 분리 시작」 결정으로 출고 중단·스택 종료(데이터 보존) ③ 분리 기준 태그 `split-base-20261004` — 캔들·백테스트 분리 계획(`docs/jobs/todo/split-*`)이 정본.
 - **integ-14 후속(2026-09-28, Claude):** ① MK-2 배포 뒤 국장 1 캠페인 처리량 전후 비교(배포 전 MK-1 만으로 분당 약 32좌표)·오류율·GenerationBusy 증가 상한 ② MK-2 비차단 N1~N14(중단 사유 구분, 관측 행 범위, 상한 설정 compose·문서 미노출, 재기동 저널 전체 재생 cold 3.3s, 관측 화면 snapshot 지연 최대 약 64좌표, 좌표 완료마다 상태 복사 비용, 외부 소비자 즉시 재대기 시 캠페인 밀림, 캠페인 시작 정리 async 동기 삭제 약 0.2s, 정리 실패 관측 지표 없음 등 — opus-review-MK-2.md) ③ 건강 키 0 복구는 다른 소비자 요청에 의존(결정 (b)).

@@ -1,0 +1,499 @@
+{
+  "2": [
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000000501",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82BAER",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "BAER",
+            "korname": "브리저 에어로스페이스 그룹",
+            "engname": "BRIDGER AEROSPACE GROUP HOLDIGS INC",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000001001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82CHTRP",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "CHTRP",
+            "korname": "차터 커뮤니케이션스 누적 상환우선주 A",
+            "engname": "CHARTER COMMUNICATIONS INC CUMULATIVE REDEEMABLE PFD SER A",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000001501",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82EPSM",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "EPSM",
+            "korname": "엡시엄 엔터프라이즈",
+            "engname": "EPSIUM ENTERPRISE LIMITED",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000002001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82GRDX",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "GRDX",
+            "korname": "그리드 AI 테크놀로지스",
+            "engname": "GRIDAI TECHNOLOGIES CORP",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000002501",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82JLHL",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "JLHL",
+            "korname": "쥐룽 홀딩",
+            "engname": "JULONG HOLDING LIMITED",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000003001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82MRM",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "MRM",
+            "korname": "메디롬 헬스케어 테크놀로지스(ADR)",
+            "engname": "MEDIROM HEALTHCARE TECHNOLOGIES INC SPON ADS EACH REP 1 ORD",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000003501",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82PBSC",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "PBSC",
+            "korname": "PACER BARINGS SECURED CREDIT FLEX",
+            "engname": "PACER BARINGS SECURED CREDIT FLEX ETF",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000004001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82ROP",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "ROP",
+            "korname": "로퍼 테크놀로지스",
+            "engname": "ROPER TECHNOLOGIES INC",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000004501",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82TELA",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "TELA",
+            "korname": "텔라 바이오",
+            "engname": "TELA BIO INC",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000005001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82WLFC",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "WLFC",
+            "korname": "윌리스 리스 파이낸스",
+            "engname": "WILLIS LEASE FINANCE CORP",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "N",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "2",
+          "cts_value": "0000000000000001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "82ZYME",
+            "natcode": "US",
+            "exchcd": "82",
+            "symbol": "ZYME",
+            "korname": "자임웍스",
+            "engname": "ZYMEWORKS INC (US)",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    }
+  ],
+  "1": [
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "1",
+          "cts_value": "0000000000000501",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "81CBL",
+            "natcode": "US",
+            "exchcd": "81",
+            "symbol": "CBL",
+            "korname": "CBL 앤드 어소시에이츠 프라퍼티스",
+            "engname": "CBL & ASSOCIATES PROPERTIES INC",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "1",
+          "cts_value": "0000000000001001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "81FLG-U",
+            "natcode": "US",
+            "exchcd": "81",
+            "symbol": "FLG-U",
+            "korname": "플래그스타 뱅크 내셔널 어소시에이션 우선주 U(6.000% 전환)",
+            "engname": "FLAGSTAR BANK NATIONAL ASSOCIATION 6% CNV 01/11/2051 USD",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "1",
+          "cts_value": "0000000000001501",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "81LION",
+            "natcode": "US",
+            "exchcd": "81",
+            "symbol": "LION",
+            "korname": "라이언스게이트 스튜디오스",
+            "engname": "LIONSGATE STUDIOS CORP",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "1",
+          "cts_value": "0000000000002001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "81PM",
+            "natcode": "US",
+            "exchcd": "81",
+            "symbol": "PM",
+            "korname": "필립 모리스 인터내셔널",
+            "engname": "PHILIP MORRIS INTERNATIONAL INC",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "Y",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "1",
+          "cts_value": "0000000000002501",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "81TNET",
+            "natcode": "US",
+            "exchcd": "81",
+            "symbol": "TNET",
+            "korname": "트라이넷 그룹",
+            "engname": "TRINET GROUP INC",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    },
+    {
+      "headers": {
+        "content-type": "application/json;charset=UTF-8",
+        "tr_cont": "N",
+        "tr_cont_key": "0"
+      },
+      "payload": {
+        "g3190OutBlock": {
+          "delaygb": "R",
+          "natcode": "US",
+          "exgubun": "1",
+          "cts_value": "0000000000000001",
+          "rec_count": 1
+        },
+        "g3190OutBlock1": [
+          {
+            "keysymbol": "81ZWS",
+            "natcode": "US",
+            "exchcd": "81",
+            "symbol": "ZWS",
+            "korname": "전 엘케이 워터 솔루션스",
+            "engname": "ZURN ELKAY WATER SOLUTIONS CORPORTN",
+            "currency": "USD"
+          }
+        ],
+        "rsp_cd": "00000",
+        "rsp_msg": "조회완료"
+      }
+    }
+  ]
+}
