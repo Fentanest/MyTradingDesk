@@ -400,8 +400,13 @@ def test_validate_all_keeps_explicit_language_boundaries() -> None:
     assert "scripts/verify-api-spec-index.py" in source
     assert "scripts/verify-context-api-index.py" in source
     assert "scripts/check-generated-drift.py" in source
-    assert any(shlex.split(line.rstrip("\\"), comments=True)[-2:] == ["all", "--strict"]
-               for line in source.splitlines() if "scripts/tz-matrix-test.sh" in line)
+    matrix_calls = [shlex.split(line.rstrip("\\"), comments=True)
+                    for line in source.splitlines() if "scripts/tz-matrix-test.sh" in line]
+    assert any(call[-2:] == ["all", "--strict"] for call in matrix_calls)
+    # D22: baseline is a validation mode too; the diagnostic default exits 0 on
+    # uniform/flaky/skip results and must not reach "모든 검증 통과".
+    assert len(matrix_calls) == 2
+    assert all(call[-1] == "--strict" for call in matrix_calls)
     assert 'scripts/tests/upstream-merge-scaffold.test.sh' in source
     assert 'scripts/test-wts-startup.py' in source
     assert 'scripts/test-core-startup-recovery.py' not in source
@@ -531,6 +536,97 @@ def test_tz_matrix_strict_rejects_uniform_failure_without_changing_default(
     assert "똑같이 실패" in default.stdout
     assert strict.returncode == 1
     assert "strict 판정" in strict.stdout
+
+
+def _run_tz_matrix(
+    tmp_path: Path, tool: str, body: str, suite: str, *args: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the real matrix judge over a synthetic runner (no real suites)."""
+    fake_root = tmp_path / "repo"
+    for app in ("open-trading-api/ls-market-feed", "open-trading-api/core-engine-rust",
+                "context-service"):
+        (fake_root / "apps" / app).mkdir(parents=True, exist_ok=True)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    runner = fake_bin / tool
+    runner.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+    runner.chmod(0o755)
+    env = os.environ.copy()
+    env["TZ_MATRIX_ROOT"] = os.fspath(fake_root)
+    env["TZ_MATRIX_GO_CACHE"] = os.fspath(tmp_path / "gocache")
+    env["COUNTER"] = os.fspath(tmp_path / "count")
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    return subprocess.run(
+        ["bash", os.fspath(ROOT / "scripts/tz-matrix-test.sh"), suite, *args],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+    )
+
+
+def test_tz_matrix_same_go_failure_with_different_timings_is_uniform(
+    tmp_path: Path,
+) -> None:
+    # 2026-10-20 실측 형태: 같은 F2 fixture 실패가 네 존에서 반복되고 소요 시간만 다르다.
+    body = (
+        'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
+        "printf -- '--- FAIL: TestF2Fixture (0.0%ds)\\n    --- FAIL: TestF2Fixture/redis (0.0%ds)\\n"
+        "FAIL\\nFAIL\\tgithub.com/x/feed\\t18.%ds\\nFAIL\\n' $n $n $n\nexit 1\n"
+    )
+    result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "똑같이** 실패" in result.stdout
+    assert "시간대 결함" not in result.stdout.replace("시간대 결함은 아니지만", "")
+    assert "대조군(같은 존 재실행)이 첫 실행과 달랐다" not in result.stdout
+
+    # unittest 실패 이름에는 공백이 있다 — 서명을 단어 단위로 쪼개 비교하면 같은 실패도 갈린다.
+    unittest_body = (
+        "printf 'FAIL: test_kst_day (tests.test_kst_clock_contract.T.test_kst_day)\\n"
+        "Ran 3 tests in 0.0%ds\\n\\nFAILED (failures=1)\\n' $RANDOM >&2\nexit 1\n"
+    )
+    unittest_result = _run_tz_matrix(tmp_path / "unittest", "python3", unittest_body, "context")
+    assert "똑같이** 실패" in unittest_result.stdout, unittest_result.stdout
+    assert "시간대 결함이다" not in unittest_result.stdout
+
+
+def test_tz_matrix_distinguishes_different_rust_failures_by_zone(tmp_path: Path) -> None:
+    body = (
+        'case "$TZ" in UTC|Asia/Seoul) name=ledger::a ;; *) name=ledger::b ;; esac\n'
+        "printf -- 'running 2 tests\\n%s --- FAILED\\n\\nfailures:\\n\\n---- %s stdout ----\\n"
+        "panicked\\n\\ntest result: FAILED. 1 passed; 1 failed; finished in 0.0%ds\\n' "
+        '"$name" "$name" $RANDOM\nexit 101\n'
+    )
+    result = _run_tz_matrix(tmp_path, "cargo", body, "engine")
+    assert result.returncode == 1, result.stdout
+    assert "존마다 결과가 다르고 대조군은 동일하다 — 시간대 결함이다" in result.stdout
+
+
+def test_tz_matrix_control_only_failure_is_unstable_not_pass(tmp_path: Path) -> None:
+    # 네 존은 통과, 다섯 번째 실행(대조군)만 실패.
+    body = (
+        'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
+        'if [ $n -le 4 ]; then printf "ok  \\tgithub.com/x/feed\\t0.1s\\n"; exit 0; fi\n'
+        "printf -- '--- FAIL: TestBudget (0.30s)\\nFAIL\\n'; exit 1\n"
+    )
+    result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "대조군(같은 존 재실행)이 첫 실행과 달랐다" in result.stdout
+    assert "계약 유지" not in result.stdout
+
+
+def test_tz_matrix_zero_tests_is_not_run_and_real_pass_is_pass(tmp_path: Path) -> None:
+    zero = _run_tz_matrix(
+        tmp_path / "zero", "go", 'printf "?   \\tgithub.com/x/feed\\t[no test files]\\n"\n',
+        "feed", "--strict",
+    )
+    assert zero.returncode == 1, zero.stdout
+    assert "0건 실행" in zero.stdout
+    assert "계약 유지" not in zero.stdout
+
+    passing = _run_tz_matrix(
+        tmp_path / "pass", "go", 'printf "ok  \\tgithub.com/x/feed\\t0.%ds\\n" $RANDOM\n',
+        "feed", "--strict",
+    )
+    assert passing.returncode == 0, passing.stdout
+    assert "모든 TZ 에서 동일하게 통과 — 계약 유지" in passing.stdout
 
 
 def _run_ruff_upi_checker(
