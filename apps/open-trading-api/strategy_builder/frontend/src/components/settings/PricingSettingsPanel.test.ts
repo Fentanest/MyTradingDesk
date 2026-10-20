@@ -283,3 +283,34 @@ test("SW-P6-F7 an unavailable account list still shows the rate table and says �
   assert.equal(pricingAccountListNote(loaded), "계좌 목록 미확인");
   assert.equal(pricingAccountListNote({ accounts: [], accounts_status: "available" }), "계좌 0개"); // control: a confirmed empty list
 });
+
+// SW-P6-F8: the rate table and account-specific editing are separate conditions.
+function shownTable(selectedAccount: string, settings: Record<string, unknown>) {
+  const names = ["accountConfirmed", "selectedSettings", "rows"];
+  const body = names.map(declaration).join("\n") + "\nreturn { rows, accountConfirmed };";
+  const out = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  return new Function("useMemo", "selectedAccount", "settings", out)((factory: () => unknown) => factory(), selectedAccount, settings) as { rows: unknown[]; accountConfirmed: boolean };
+}
+const editCondition = (() => {
+  let found = "";
+  const visit = (node: ts.Node) => {
+    if (!found && ts.isPropertyAssignment(node) && node.name.getText(source) === "edit" && ts.isConditionalExpression(node.initializer)) found = node.initializer.condition.getText(source);
+    else ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+})();
+
+test("SW-P6-F8 an unavailable account list shows the default rows under a selected account but locks editing", () => {
+  const unavailable = { accounts: [], accounts_status: "unavailable", rows: [{ row_id: "kis.kr.stock.krx", editable: true }], warnings: [] };
+  const shown = shownTable("acct_A", unavailable);
+  assert.ok(shown.rows.length >= 1);
+  assert.equal(shown.accountConfirmed, false);
+  assert.match(editCondition, /^accountConfirmed && /); // the row editor needs the confirmed account
+});
+
+test("SW-P6-F8 control: an available answer for A shows A's rows and allows editing", () => {
+  const shown = shownTable("acct_A", { ...settingsFor("acct_A"), accounts_status: "available" });
+  assert.deepEqual(shown.rows, [{ row_id: "row-acct_A" }]);
+  assert.equal(shown.accountConfirmed, true);
+});

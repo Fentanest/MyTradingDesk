@@ -80,9 +80,10 @@ function defaultText(fields: PricingChargeFields): string {
   return hasValue ? pricingValue(fields) : "공시 값 없음";
 }
 // Why a row has no edit control, in user terms.
-export function pricingEditNote(row: PricingSettingsRow, hasAccount: boolean): string {
+export function pricingEditNote(row: PricingSettingsRow, hasAccount: boolean, accountConfirmed = true): string {
   if (row.owner_array === "market_charges") return "세금·제도 비용 · 변경 불가";
   if (row.default.rules?.length) return "조건별 요율 · 변경 불가";
+  if (hasAccount && !accountConfirmed) return "계좌 확인 후 변경";
   if (!row.editable) return hasAccount ? "다른 증권사용" : "계좌 선택 후 변경";
   return "변경 불가";
 }
@@ -173,10 +174,13 @@ export function PricingSettingsPanel() {
     void load(value);
   }
 
-  const selectedBroker = settings?.accounts.find((account) => account.account_ref === selectedAccount)?.broker ?? "";
-  // Rows belong to the account the server answered for. While another account
-  // loads (or after its load fails) never show or edit them under that account.
-  const selectedSettings = settings && (settings.selected_account_ref ?? "") === selectedAccount ? settings : null;
+  // Account-specific values and every write need the response to be for the selected account.
+  const accountConfirmed = !!settings && (settings.selected_account_ref ?? "") === selectedAccount;
+  const selectedBroker = settings && accountConfirmed ? settings.accounts.find((account) => account.account_ref === selectedAccount)?.broker ?? "" : "";
+  // The rate table: rows answered for the selected account, or the account-independent
+  // default rows sent with an unconfirmed account list. Another account's rows are never
+  // shown under this one while it loads or after its load fails.
+  const selectedSettings = settings && ((settings.selected_account_ref ?? "") === selectedAccount || settings.accounts_status === "unavailable") ? settings : null;
   const rows = useMemo(() => selectedSettings?.rows ?? [], [selectedSettings]);
   const locked = busy || loading;
   const accountNote = settings ? pricingAccountListNote(settings) : "";
@@ -253,16 +257,16 @@ export function PricingSettingsPanel() {
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
-      current: <><span data-testid="pricing-current">{pricingValue(row.current)}</span>{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
+      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "계좌 미확인"}</span>{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
       defaultValue: defaultText(row.default),
       evidence: <span className="ds-row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}><span className="ds-badge ds-badge--muted">{pricingEvidenceText(row)}</span>{sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : null}</span>,
       calculation: <><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>{pricingCalculationCode(row) === "kis_account_type_required" && selectedBroker === "kis" ? <div><button type="button" className="ds-link" style={{ background: "none", border: 0, padding: 0, cursor: "pointer" }} onClick={openKISProfile}>요율 유형 지정</button></div> : null}</>,
       period: <>{row.default.effective_from} ~ {row.default.effective_to ?? "현재"}<div className="ds-muted">{pricingRounding(row.default)}</div></>,
-      edit: row.editable && path ? <details><summary className="ds-btn ds-btn--utility ds-btn--sm" style={{ listStyle: "none" }}>값 변경 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary><div className="ds-row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+      edit: accountConfirmed && row.editable && path ? <details><summary className="ds-btn ds-btn--utility ds-btn--sm" style={{ listStyle: "none" }}>값 변경 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary><div className="ds-row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
         <input className="ds-input" aria-label={`${pricingRowLabel(row)} 수정 값 (${path.includes("notional_rate") ? "소수 비율" : row.default.currency})`} title={path.includes("notional_rate") ? "소수 비율로 입력 (예: 0.001 = 0.1%)" : undefined} inputMode="decimal" value={drafts[row.row_id] ?? ""} placeholder={editableDefaultValue(row, path) || "값 입력"} onChange={(event) => setDrafts((current) => ({ ...current, [row.row_id]: event.target.value }))} />
         <button className="ds-btn ds-btn--primary" disabled={locked || !operatorToken || !drafts[row.row_id]?.trim()} onClick={() => void saveRow(row)}>저장</button>
         <button className="ds-btn ds-btn--utility" disabled={locked || !operatorToken} onClick={() => void restoreRow(row)}>행 복원</button>
-      </div></details> : <span className="ds-muted">{pricingEditNote(row, !!selectedAccount)}</span>,
+      </div></details> : <span className="ds-muted">{pricingEditNote(row, !!selectedAccount, accountConfirmed)}</span>,
     };
   }
 
@@ -281,6 +285,7 @@ export function PricingSettingsPanel() {
             <div className="ds-row" style={{ flexWrap: "wrap", gap: 8, alignItems: "center" }}>
               <label className="ds-row" style={{ gap: 6, alignItems: "center", whiteSpace: "nowrap" }}>계좌 <select className="ds-select" aria-label="비용 설정 계좌" value={selectedAccount} onChange={(event) => selectAccount(event.target.value)}>
                 <option value="">계좌 선택</option>
+                {selectedAccount && !(settings?.accounts ?? []).some((account) => account.account_ref === selectedAccount) ? <option value={selectedAccount}>{labelsRef.current.get(selectedAccount) ?? "이전 계좌"}</option> : null}
                 {(settings?.accounts ?? []).map((account) => <option key={account.account_ref} value={account.account_ref}>{labelsRef.current.get(account.account_ref) ?? account.broker_label}</option>)}
               </select></label>
               {accountNote ? <span className={settings?.accounts_status === "unavailable" ? "ds-negative" : "ds-caption"} data-testid="pricing-account-note">{accountNote}</span> : null}
@@ -289,7 +294,7 @@ export function PricingSettingsPanel() {
                 <summary className="ds-btn ds-btn--utility" style={{ listStyle: "none" }}>관리자 설정 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary>
                 <div className="ds-field" style={{ marginTop: 8, gap: 8 }}>
                   <label className="ds-field">관리자 인증 토큰<input className="ds-input" aria-label="관리자 인증 토큰" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
-                  <button className="ds-btn ds-btn--utility" disabled={locked || !selectedAccount || !operatorToken || settings?.writes_locked} onClick={() => void restoreAll()}>전체 기본값 복원</button>
+                  <button className="ds-btn ds-btn--utility" disabled={locked || !selectedAccount || !accountConfirmed || !operatorToken || settings?.writes_locked} onClick={() => void restoreAll()}>전체 기본값 복원</button>
                   {selectedBroker === "kis" ? <div ref={profileRef} className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                     <span>한투 계좌 요율 유형</span>
                     <button className="ds-btn ds-btn--utility" disabled={locked || !operatorToken} onClick={() => void saveKISProfile("bankis_direct")}>BanKIS 비대면으로 확인</button>
@@ -303,7 +308,7 @@ export function PricingSettingsPanel() {
           {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{scopedMessage(notice)}</p> : null}
           {loadError ? <p role="alert" className="ds-negative">{loadError}</p> : null}
           {error ? <p role="alert" className="ds-negative">{scopedMessage(error)}</p> : null}
-          {(selectedSettings?.warnings ?? []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
+          {(settings && accountConfirmed ? settings.warnings : []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
         </section>
 
         {viewportMode === "mobile" ? (
