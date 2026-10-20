@@ -1,14 +1,14 @@
 version: "1.0"
 
 metadata:
-  name: "모멘텀 (Momentum)"
+  name: "모멘텀"
   description: "N일 수익률이 임계치를 초과하면 매수, 반대 방향으로 임계치를 초과하면 매도"
-  author: "kis_backtest"
+  author: "기본 제공"
   tags:
-    - momentum
-    - ranking
-    - relative
-    - absolute
+    - "모멘텀"
+    - "순위"
+    - "상대"
+    - "절대"
 
 strategy:
   id: momentum

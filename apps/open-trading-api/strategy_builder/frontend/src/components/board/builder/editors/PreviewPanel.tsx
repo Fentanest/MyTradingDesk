@@ -96,18 +96,23 @@ export function PreviewPanel({
   collapsible = false,
   defaultCollapsed = false,
 }: PreviewPanelProps) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"done" | "failed" | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editedYaml, setEditedYaml] = useState(yamlContent);
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed);
   const [editError, setEditError] = useState<string | null>(null);
 
-  const handleCopy = useCallback(() => {
+  // BD-16: 복사 결과(성공·실패)를 그대로 보여 준다 — 권한 거부를 「복사됨」으로 보이지 않는다.
+  const handleCopy = useCallback(async () => {
     const contentToCopy = isEditMode ? editedYaml : yamlContent;
     if (!contentToCopy) return;
-    navigator.clipboard.writeText(contentToCopy);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(contentToCopy);
+      setCopied("done");
+    } catch {
+      setCopied("failed");
+    }
+    setTimeout(() => setCopied(null), 2000);
   }, [editedYaml, isEditMode, yamlContent]);
 
   const handleEditToggle = useCallback(() => {
@@ -183,16 +188,18 @@ export function PreviewPanel({
         {!isCollapsed ? (
           <div className="flex items-center gap-1">
             <button
-              onClick={handleCopy}
+              onClick={() => void handleCopy()}
               disabled={!displayContent}
               className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-500 transition-colors hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800"
-              aria-label={copied ? "복사 완료" : "YAML 복사"}
+              aria-label={copied === "done" ? "복사 완료" : copied === "failed" ? "복사 실패" : "YAML 복사"}
             >
-              {copied ? (
+              {copied === "done" ? (
                 <>
                   <Check className="h-3.5 w-3.5 text-green-500" />
                   <span className="text-green-600">복사됨</span>
                 </>
+              ) : copied === "failed" ? (
+                <span className="text-red-600">복사하지 못했습니다</span>
               ) : (
                 <>
                   <Copy className="h-3.5 w-3.5" />
@@ -208,7 +215,7 @@ export function PreviewPanel({
                 aria-label="YAML 내보내기"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>Export</span>
+                <span>내보내기</span>
               </button>
             ) : null}
           </div>
@@ -223,7 +230,7 @@ export function PreviewPanel({
                 <textarea
                   value={editedYaml}
                   onChange={(e) => setEditedYaml(e.target.value)}
-                  className="h-full w-full resize-none bg-slate-900 p-4 font-mono text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  className="h-full min-h-[480px] w-full resize-y bg-slate-900 p-4 font-mono text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                   spellCheck={false}
                   aria-label="YAML 편집기"
                 />
@@ -250,13 +257,13 @@ export function PreviewPanel({
                 </>
               ) : (
                 <>
-                  <strong>YAML 단일 소스 모드:</strong> 편집 후 <span className="font-semibold">YAML 적용</span>을 누르면 빌더 상태와 캔버스가 새 YAML로 다시 로드됩니다.
+                  고친 내용은 <span className="font-semibold">YAML 적용</span>을 눌러야 전략에 반영됩니다.
                 </>
               )}
             </div>
           ) : (
             <div className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
-              현재 빌더는 YAML을 기준으로 저장됩니다. 캔버스와 폼 편집 결과는 모두 같은 `.kis.yaml`에 직렬화됩니다.
+              단계별로 편집한 내용이 이 전략 파일로 저장되고 내보내집니다.
             </div>
           )}
         </>

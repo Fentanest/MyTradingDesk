@@ -164,8 +164,8 @@ const FUNDAMENTAL_FIELD_OPTIONS: { value: string; label: string }[] = [
 const OPERATOR_HELP_TEXT: Record<ConditionOperator, string> = {
   not_equal: "두 값이 다르면 참입니다.",
   breaks: "왼쪽 값이 오른쪽 값보다 크면 참입니다.",
-  greater_than: "왼쪽 값이 오른쪽 값보다 큰 순간만 참입니다. 같은 값은 제외됩니다.",
-  less_than: "왼쪽 값이 오른쪽 값보다 작은 순간만 참입니다. 같은 값은 제외됩니다.",
+  greater_than: "왼쪽 값이 오른쪽 값보다 큰 동안 계속 참입니다. 같은 값은 제외됩니다.",
+  less_than: "왼쪽 값이 오른쪽 값보다 작은 동안 계속 참입니다. 같은 값은 제외됩니다.",
   greater_equal: "왼쪽 값이 오른쪽 값보다 크거나 같으면 참입니다. 같은 값도 포함합니다.",
   less_equal: "왼쪽 값이 오른쪽 값보다 작거나 같으면 참입니다. 같은 값도 포함합니다.",
   cross_above: "직전 봉에서는 아래였고 이번 기준 봉에서 위로 올라선 경우만 참입니다.",
@@ -453,7 +453,7 @@ export function ConditionBuilder({
       {hasNoIndicators && (
         <div className="flex items-center gap-2 px-3 py-2 text-xs text-slate-500 bg-slate-50 dark:bg-slate-800/50 rounded-lg" role="alert">
           <AlertCircle className="w-4 h-4 text-slate-400" />
-          <span>가격과 숫자 조건은 바로 만들 수 있습니다. 이평선·RSI 같은 지표 비교가 필요하면 지표 탭에서 먼저 지표를 추가하세요.</span>
+          <span>가격과 숫자 조건은 지표 없이 바로 만들 수 있습니다. 이평선·RSI 같은 지표 비교가 필요하면 지표 단계에서 먼저 지표를 추가하세요.</span>
         </div>
       )}
 
@@ -468,7 +468,7 @@ export function ConditionBuilder({
           role="note"
         >
           <div className="font-semibold">
-            {hasMixedTradingActions ? "추가매수와 분할매도는 액션별로 분리 실행됩니다" : "AND/OR는 트레이딩 조건 묶음의 판정 방식입니다"}
+            {hasMixedTradingActions ? "추가매수와 분할매도는 액션별로 분리 실행됩니다" : "모두 충족/하나 이상 충족은 보유 중 조건 묶음의 판정 방식입니다"}
           </div>
           <p className="mt-1">
             AND는 같은 동작의 조건이 모두 참일 때, OR는 같은 동작의 조건 중 하나라도 참일 때 실행합니다.
@@ -844,7 +844,7 @@ function ConditionCard({
               </option>
             ))}
           </select>
-          <p className="max-w-[180px] text-center text-[10px] leading-4 text-slate-400 dark:text-slate-500">
+          <p className="max-w-[200px] text-center text-xs leading-5 text-slate-500 dark:text-slate-400">
             {OPERATOR_HELP_TEXT[condition.operator]}
           </p>
         </div>
@@ -1025,7 +1025,7 @@ function TradingStageActionEditor({ action, onChange }: TradingStageActionEditor
   return (
     <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 dark:border-emerald-900/70 dark:bg-emerald-950/20">
       <div className="mb-2">
-        <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-200">트레이딩 스테이지 실행</div>
+        <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-200">보유 중 조건 실행</div>
         <p className="mt-0.5 text-[11px] leading-5 text-emerald-700/80 dark:text-emerald-300/80">
           진입 후 청산 전까지 이 조건이 충족될 때 추가매수 또는 분할매도를 실행합니다.
         </p>

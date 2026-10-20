@@ -1,14 +1,14 @@
 version: "1.0"
 
 metadata:
-  name: "추세 돌파 후 이탈 (False Breakout)"
+  name: "추세 돌파 후 이탈"
   description: "N일 고점을 돌파한 후 다시 하락하면 매도하는 반전 전략"
-  author: "kis_backtest"
+  author: "기본 제공"
   tags:
-    - trend
-    - breakout
-    - false_breakout
-    - reversal
+    - "추세"
+    - "돌파"
+    - "돌파 실패"
+    - "반전"
 
 strategy:
   id: false_breakout

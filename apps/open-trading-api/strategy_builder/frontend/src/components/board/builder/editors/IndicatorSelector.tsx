@@ -7,6 +7,7 @@ import type {
   BuilderAlgorithmGraph,
   BuilderConditionGroup,
   BuilderIndicator,
+  BuilderRuntimeParam,
   IndicatorCategory,
   IndicatorDefinition,
 } from "@/types/builder";
@@ -24,6 +25,8 @@ import {
 } from "@/lib/builder/constants";
 import { movingAveragePeriodMax } from "@/lib/builder/movingAverageValidation";
 import { analyzePrimitiveStructure } from "@/lib/builder/primitiveRecommendations";
+import { paramLabelKo } from "@/lib/builder/paramLabels";
+import { resolveParamForDisplay } from "../builder-workspace-model";
 
 interface IndicatorSelectorProps {
   signalTimeframe?: string;
@@ -38,6 +41,8 @@ interface IndicatorSelectorProps {
   exit: BuilderConditionGroup;
   graph: BuilderAlgorithmGraph;
   onOpenStage: (stage: "timing" | "entry" | "trading" | "exit") => void;
+  /** `$period` 같은 매개변수 참조를 기본값으로 보이기 위한 전략 매개변수(표시 전용). */
+  runtimeParams?: BuilderRuntimeParam[];
 }
 
 // 카테고리 아이콘
@@ -65,6 +70,7 @@ export function IndicatorSelector({
   exit,
   graph,
   onOpenStage,
+  runtimeParams = [],
 }: IndicatorSelectorProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedIndicator, setExpandedIndicator] = useState<string | null>(null);
@@ -240,17 +246,15 @@ export function IndicatorSelector({
           <span className="ds-badge ds-badge--muted">추가한 조건은 전략에 저장됩니다</span>
         </div>
         <div className="ds-builder-primitive-groups">
-          <div><span>논리·제어</span><b>IF</b><b>AND</b><b>OR</b><b>NOT(역비교)</b></div>
+          <div><span>논리·제어</span><b>조건</b><b>모두 충족</b><b>하나 이상 충족</b><b>반대 비교</b></div>
           <div><span>비교</span><b>&gt;</b><b>&lt;</b><b>≥</b><b>≤</b><b>상향돌파</b><b>하향돌파</b></div>
           <div><span>수학·입력</span><b>값</b><b>가격</b><b>지표 출력</b><b>시장 시리즈</b></div>
         </div>
-        <div className="ds-caption">
-          목표 문맥: {strategyGoal.trim() || "전략 설명 없음"} · 현재 조건 {currentConditionCount}개 · 연결 노드 {primitiveAnalysis.inventory.connectedNodeCount}/{primitiveAnalysis.inventory.nodeCount}
-        </div>
+        <div className="ds-caption">현재 조건 {currentConditionCount}개</div>
         <div className="ds-builder-primitive-groups">
           <div><span>비교 연산자</span>{primitiveAnalysis.inventory.operators.length > 0 ? primitiveAnalysis.inventory.operators.map((operator) => <b key={operator}>{OPERATOR_LABELS[operator as ConditionOperator] ?? "연산자 확인 필요"}</b>) : <b>미선택</b>}</div>
           <div><span>비교 대상</span>{primitiveAnalysis.inventory.operandTypes.length > 0 ? primitiveAnalysis.inventory.operandTypes.map((operand) => <b key={operand}>{({price:"가격",indicator:"지표",value:"값",fundamental:"재무",session:"거래 시간",event:"체결 정보"} as Record<string,string>)[operand] ?? "대상 확인 필요"}</b>) : <b>미선택</b>}</div>
-          <div><span>조건 연결</span>{primitiveAnalysis.inventory.groupLogic.map((logic) => <b key={logic}>{logic}</b>)}{primitiveAnalysis.inventory.hasLoop ? <b>LOOP</b> : null}{primitiveAnalysis.inventory.hasArithmeticExpression ? <b>산술식</b> : null}</div>
+          <div><span>조건 연결</span>{primitiveAnalysis.inventory.groupLogic.map((logic) => <b key={logic}>{logic === "OR" ? "하나 이상 충족" : "모두 충족"}</b>)}{primitiveAnalysis.inventory.hasLoop ? <b>보유 중 반복</b> : null}{primitiveAnalysis.inventory.hasArithmeticExpression ? <b>계산식</b> : null}</div>
         </div>
         {primitiveAnalysis.recommendations.length > 0 ? (
           <div className="ds-builder-recommendations">
@@ -268,9 +272,7 @@ export function IndicatorSelector({
                     >
                       편집 열기
                     </button>
-                  ) : (
-                    <span className="ds-badge ds-badge--down">현재 폼 미지원</span>
-                  )}
+                  ) : null}
                 </div>
                 <p className="ds-caption">{recommendation.detail}</p>
               </div>
@@ -362,7 +364,7 @@ export function IndicatorSelector({
                           <span className="font-mono">{ind.alias}</span>
                           {Object.keys(ind.params).length > 0 && (
                             <span className="text-slate-400">
-                              ({Object.entries(ind.params).map(([k, v]) => `${k}=${v}`).join(", ")})
+                              ({Object.entries(ind.params).map(([k, v]) => `${paramLabelKo(k).label} ${resolveParamForDisplay(v, runtimeParams)}`).join(", ")})
                             </span>
                           )}
                         </div>

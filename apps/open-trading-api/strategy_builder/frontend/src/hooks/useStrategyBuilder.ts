@@ -1079,9 +1079,7 @@ export function useStrategyBuilder(initialState?: BuilderState, onRiskNotice?: (
     if (!state.metadata.name.trim()) {
       errors.push("전략 이름을 입력하세요");
     }
-    if (state.indicators.length === 0) {
-      errors.push("최소 1개의 지표를 추가하세요");
-    }
+    // BD-15: 지표 없이 가격·숫자만 비교하는 전략도 실행 엔진이 받는다(Rust validate 는 지표를 요구하지 않음).
     if (state.entry.conditions.length === 0) {
       errors.push("진입 조건을 추가하세요");
     }

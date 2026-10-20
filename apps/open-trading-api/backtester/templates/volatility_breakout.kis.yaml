@@ -1,14 +1,14 @@
 version: "1.0"
 
 metadata:
-  name: "변동성 축소 후 확장 (Volatility Squeeze Breakout)"
+  name: "변동성 축소 후 확장"
   description: "ATR이 평균 이하로 축소된 후 일정 비율 돌파하면 매수"
-  author: "kis_backtest"
+  author: "기본 제공"
   tags:
-    - volatility
-    - atr
-    - breakout
-    - squeeze
+    - "변동성"
+    - "평균 진폭"
+    - "돌파"
+    - "수렴"
 
 strategy:
   id: volatility_breakout

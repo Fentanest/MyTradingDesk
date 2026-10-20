@@ -6,7 +6,8 @@
  */
 
 import type { StrategyTemplateDetailResponse, StrategyTemplatesResponse } from "@/lib/api/strategies";
-import type { BuilderState } from "@/types/builder";
+import type { BuilderIndicator, BuilderRuntimeParam, BuilderState } from "@/types/builder";
+import type { ParamValue } from "@/types/file";
 
 export const STRATEGY_CATEGORY_OPTIONS: readonly { value: string; label: string }[] = [
   { value: "trend", label: "추세" },
@@ -72,4 +73,31 @@ export function presetLoadIssueText(result: Pick<PresetLoadResult, "listFailed" 
   if (result.listFailed) return "기본 전략 목록을 불러오지 못했습니다.";
   if (result.failed > 0) return `기본 전략 ${result.total}개 중 ${result.failed}개를 불러오지 못했습니다.`;
   return null;
+}
+
+/**
+ * BD-06: 지표 매개변수가 전략 매개변수 참조(`$period`)면 화면에는 그 기본값을 보인다.
+ * 표시 전용 사본이다 — 저장 문서의 참조는 그대로 둔다.
+ */
+export function resolveParamForDisplay(
+  value: ParamValue,
+  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
+): ParamValue {
+  if (typeof value !== "string") return value;
+  const name = /^\$(?:params\.)?([A-Za-z_][A-Za-z0-9_]*)$/.exec(value)?.[1];
+  if (!name) return value;
+  const param = runtimeParams.find((candidate) => candidate.id === name || candidate.name === name);
+  return param?.defaultValue ?? value;
+}
+
+export function indicatorsForDisplay(
+  indicators: readonly BuilderIndicator[],
+  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
+): BuilderIndicator[] {
+  return indicators.map((indicator) => ({
+    ...indicator,
+    params: Object.fromEntries(
+      Object.entries(indicator.params).map(([key, value]) => [key, resolveParamForDisplay(value, runtimeParams)]),
+    ),
+  }));
 }

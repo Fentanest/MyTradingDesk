@@ -1,0 +1,78 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { load } from "js-yaml";
+import { parseYamlToBuilderState } from "./yamlImporter";
+import { analyzePrimitiveStructure } from "./primitiveRecommendations";
+import { resolveParamForDisplay, strategyCategoryLabel } from "../../components/board/builder/builder-workspace-model";
+
+type TemplateDoc = {
+  metadata: { name: string; description: string; author?: string; tags?: string[] };
+  strategy: { category: string; params: Record<string, unknown>; indicators: { id: string }[]; entry: { conditions: unknown[] }; exit: { conditions: unknown[] } };
+};
+const DIR = new URL("../../../../../backtester/templates/", import.meta.url);
+const templates = fs.readdirSync(DIR).filter((name) => name.endsWith(".kis.yaml"))
+  .map((name) => ({ name, text: fs.readFileSync(new URL(name, DIR), "utf8") }));
+
+function analysis(text: string) {
+  const { state } = parseYamlToBuilderState(text);
+  return analyzePrimitiveStructure({
+    goal: [state.metadata.name, state.metadata.description, ...state.metadata.tags].join(" "),
+    entry: state.entry, trading: state.trading, exit: state.exit, graph: state.algorithm.graph,
+  });
+}
+
+// SW-P16-F2 BD-05: 기본 전략 14개 모두 「연결선 누락으로 실행되지 않음」이 떴다 — 원인은 보유 중 조건이 없을 때도
+// 그려지는 빈 「보유 중 관리」 동작 칸. 실행 엔진은 stage_builder 문서를 단계에서 다시 만든다(model.rs 2140).
+test("default templates are not reported as non-executable", () => {
+  assert.ok(templates.length >= 14);
+  for (const { name, text } of templates) {
+    const ids = analysis(text).recommendations.map((row) => row.id);
+    assert.ok(!ids.includes("connect-control-path"), `${name}: false disconnected warning`);
+  }
+});
+
+test("a trading action left unconnected while trading conditions exist is still reported", () => {
+  const result = analyzePrimitiveStructure({
+    goal: "",
+    entry: { logic: "AND", conditions: [] },
+    trading: { logic: "AND", conditions: [{ id: "t", left: { type: "price", priceField: "close" }, operator: "less_than", right: { type: "value", value: 1 } }] },
+    exit: { logic: "AND", conditions: [] },
+    graph: { entryTrigger: "bar_close", entrypoints: [], edges: [], nodes: [{ id: "action_manage", kind: "action", title: "관리", position: { x: 0, y: 0 } }] },
+  });
+  assert.ok(result.recommendations.some((row) => row.id === "connect-control-path"));
+});
+
+// BD-04: 설명의 비율·일수 매개변수가 조건에 쓰이지 않아(close<ma, 1일 변화) 설명과 다르게 동작했다.
+test("ratio and day-count parameters of default templates drive the actual conditions", () => {
+  const RISK_ONLY = new Set(["stop_loss_pct", "take_profit_pct"]);
+  for (const id of ["ma_divergence", "short_term_reversal", "consecutive_moves"]) {
+    const doc = load(templates.find((row) => row.name === `${id}.kis.yaml`)!.text) as TemplateDoc;
+    const body = JSON.stringify({ indicators: doc.strategy.indicators, entry: doc.strategy.entry, exit: doc.strategy.exit });
+    for (const param of Object.keys(doc.strategy.params)) {
+      if (RISK_ONLY.has(param)) continue;
+      assert.ok(body.includes(`"$${param}"`), `${id}.${param} declared but unused`);
+    }
+  }
+  const ma = (load(templates.find((row) => row.name === "ma_divergence.kis.yaml")!.text) as TemplateDoc).strategy;
+  assert.equal(ma.indicators[0].id, "disparity");
+  assert.deepEqual(ma.entry.conditions[0], { indicator: "gap", operator: "less_equal", value: "$buy_level" });
+});
+
+// BD-01~03·D59: 이름·설명·분류·태그에 영문 코드·개발 메모가 없다.
+test("default templates use Korean names, descriptions, tags and known categories", () => {
+  for (const { name, text } of templates) {
+    const doc = load(text) as TemplateDoc;
+    assert.notEqual(strategyCategoryLabel(doc.strategy.category), "기타", `${name} category`);
+    for (const value of [doc.metadata.name, doc.metadata.description, doc.metadata.author, ...(doc.metadata.tags ?? [])]) {
+      assert.doesNotMatch(String(value), /[a-z]{3,}|stage builder|LEAN|Rust|샘플|표본/, `${name}: ${value}`);
+    }
+  }
+});
+
+test("BD-06: parameter references show their default value", () => {
+  const params = [{ id: "period", name: "period", defaultValue: 20 }];
+  assert.equal(resolveParamForDisplay("$period", params), 20);
+  assert.equal(resolveParamForDisplay(14, params), 14);
+  assert.equal(resolveParamForDisplay("$missing", params), "$missing");
+});

@@ -1,14 +1,14 @@
 version: "1.0"
 
 metadata:
-  name: "52주 신고가 돌파 (52-Week High Breakout)"
+  name: "52주 신고가 돌파"
   description: "종가가 52주(252거래일) 최고가를 돌파하면 매수, 손절/익절로 관리"
-  author: "kis_backtest"
+  author: "기본 제공"
   tags:
-    - trend
-    - breakout
-    - 52week
-    - high
+    - "추세"
+    - "돌파"
+    - "52주"
+    - "고가"
 
 strategy:
   id: week52_high

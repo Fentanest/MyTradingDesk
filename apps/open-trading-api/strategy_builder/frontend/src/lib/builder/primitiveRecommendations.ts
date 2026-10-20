@@ -43,6 +43,8 @@ type PrimitiveAnalysisInput = {
   graph: BuilderAlgorithmGraph;
 };
 
+const RATIO_INDICATOR_IDS = new Set(["disparity", "roc"]);
+
 const UP_OPERATORS = new Set(["greater_than", "greater_equal", "cross_above"]);
 const DOWN_OPERATORS = new Set(["less_than", "less_equal", "cross_below"]);
 const CROSS_OPERATORS = new Set(["cross_above", "cross_below"]);
@@ -204,15 +206,20 @@ export function analyzePrimitiveStructure(
     });
   }
 
+  // 비율·변화율을 직접 내는 지표(이격도=현재가÷이동평균×100, 변화율)는 그 자체가 비율 계산이다.
+  const hasRatioIndicator = input.graph.nodes.some(
+    (node) => node.kind === "indicator" && RATIO_INDICATOR_IDS.has(String(node.data?.indicator_id ?? "")),
+  );
   if (
     /(차이|비율|스프레드|가중|합성|difference|ratio|spread|weighted)/.test(goal) &&
-    !inventory.hasArithmeticExpression
+    !inventory.hasArithmeticExpression &&
+    !hasRatioIndicator
   ) {
     recommendations.push({
       id: "arithmetic-expression",
       family: "수학",
-      title: "산술 계산 블록 필요",
-      detail: "차이·비율·가중 합성을 계산할 +, −, ×, ÷ 연산이 없습니다. 현재 입력 폼에서는 이 계산을 지원하지 않습니다.",
+      title: "비율 지표로 비교",
+      detail: "차이·비율 비교는 이격도(현재가÷이동평균×100)나 변화율 지표를 추가해 조건으로 만들 수 있습니다.",
       target: null,
     });
   }
@@ -232,10 +239,14 @@ export function analyzePrimitiveStructure(
     });
   }
 
+  // 보유 중 조건이 없으면 「보유 중 관리」 동작 칸은 비어 있는 자리일 뿐 실행 경로가 아니다
+  // (실행 엔진은 stage_builder 문서를 단계에서 다시 만들고 보유 중 조건이 있을 때만 이 동작을 둔다).
+  const hasTradingConditions = (input.trading?.conditions.length ?? 0) > 0;
   const disconnectedControlNodes = input.graph.nodes.filter(
     (node) =>
       ["condition", "flow", "action"].includes(node.kind) &&
-      !connectedNodeIds.has(node.id),
+      !connectedNodeIds.has(node.id) &&
+      !(node.id === "action_manage" && !hasTradingConditions),
   );
   if (disconnectedControlNodes.length > 0) {
     recommendations.push({
