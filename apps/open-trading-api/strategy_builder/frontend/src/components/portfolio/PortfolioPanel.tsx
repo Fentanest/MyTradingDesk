@@ -246,7 +246,10 @@ export function PortfolioPanel() {
   const krQuotes = useQuoteOnlyStream({ market: "kr", session: krSession, codes: krCodes, enabled: krCodes.length > 0, openStream: krDeskLiveAdapter.openQuoteStream });
   const usQuotes = useQuoteOnlyStream({ market: "us", session: effectiveUsSession, codes: usCodes, usAuthority, enabled: usCodes.length > 0, openStream: usDeskLiveAdapter.openQuoteStream });
   const projectionInput = useMemo(() => {
-    if (!data?.holding_generation) return null;
+    // /snapshots returns the previous cache and may start a fast refresh that
+    // /overview joins. A projection bound to that cached generation is rejected
+    // (409) or superseded once the refresh publishes, so wait for the page load.
+    if (pageBusy || !data?.holding_generation) return null;
     const accounts = data.valuations.map(account => ({ account_ref: account.account_ref, prices: [] }));
     const krValues = Object.values(krQuotes.byCode);
     const krAxisState = krValues.some(quote => quote.source === "daily_close")
@@ -283,7 +286,7 @@ export function PortfolioPanel() {
       }),
       scope: portfolioProjectionScope(request),
     };
-  }, [afterCostEnabled, batchPricingRevision, data, effectiveUsSession, krCodes.length, krQuotes.byCode, krSession, pricingChangeSequence, usAuthority, usCodes.length]);
+  }, [afterCostEnabled, batchPricingRevision, data, effectiveUsSession, krCodes.length, krQuotes.byCode, krSession, pageBusy, pricingChangeSequence, usAuthority, usCodes.length]);
 
   useEffect(() => {
     revaluationScheduler.configure(

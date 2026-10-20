@@ -535,6 +535,7 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				continue
 			}
 			price, present := prices[projectionHoldingKey(h.Market, h.Symbol)]
+			priceReadAt := calculatedAt
 			if basis == "display" {
 				axis, axisPresent := projectionAxisForHolding(axisStates, h, venue)
 				row.Axis = axis.Axis
@@ -552,6 +553,13 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				}
 				var sourceReason string
 				price, row.AxisState, sourceReason = projectionDisplayPrice(ctx, deps, account, h, venue, axis, calculatedAt)
+				// The server reads display prices during this request, after calculatedAt
+				// was fixed; a tick received meanwhile is not future. Never earlier than
+				// calculatedAt, so this only narrows the old rejection.
+				priceReadAt = time.Now().UTC()
+				if priceReadAt.Before(calculatedAt) {
+					priceReadAt = calculatedAt
+				}
 				if ctx.Err() != nil {
 					sourceReason = "time_budget_exhausted"
 				}
@@ -595,7 +603,7 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				result.Projections = append(result.Projections, row)
 				continue
 			}
-			if basis == "display" && priceFutureOfMarketDate(price, h.Market, calculatedAt) {
+			if basis == "display" && priceFutureOfMarketDate(price, h.Market, calculatedAt, priceReadAt) {
 				row.Reason = "quote_future"
 				result.Projections = append(result.Projections, row)
 				continue
@@ -930,15 +938,22 @@ func formatOptionalProjectionTime(value time.Time) *string {
 	return &formatted
 }
 
-func priceFutureOfMarketDate(price validatedProjectionPrice, market string, calculatedAt time.Time) bool {
+// A display price is future when it is stamped after the moment the server read
+// it (readAt), or belongs to a later market date than calculatedAt: cost rows and
+// effective dates are resolved for calculatedAt's market date, so a later date
+// must not mix in even when it arrived during the request.
+func priceFutureOfMarketDate(price validatedProjectionPrice, market string, calculatedAt, readAt time.Time) bool {
+	location := marketLocationForProjection(market)
+	local := calculatedAt.In(location)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
 	if !price.QuotedAt.IsZero() {
-		return price.QuotedAt.After(calculatedAt)
+		quoted := price.QuotedAt.In(location)
+		quotedDay := time.Date(quoted.Year(), quoted.Month(), quoted.Day(), 0, 0, 0, 0, location)
+		return price.QuotedAt.After(readAt) || quotedDay.After(today)
 	}
 	if price.DateBasis.IsZero() {
 		return false
 	}
-	local := calculatedAt.In(marketLocationForProjection(market))
-	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, local.Location())
 	return price.DateBasis.After(today)
 }
 
