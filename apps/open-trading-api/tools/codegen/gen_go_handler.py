@@ -112,6 +112,11 @@ def render_entry(entry: dict, surface: str) -> str:
         if not isinstance(preflight, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", preflight):
             raise ValueError(f"invalid Go preflight identifier for {entry['key']}: {preflight!r}")
         lines.append(f"\t\tPreflight: {preflight},")
+    tr_id_resolver = entry.get("tr_id_resolver")
+    if tr_id_resolver:
+        if not isinstance(tr_id_resolver, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tr_id_resolver):
+            raise ValueError(f"invalid Go TR resolver identifier for {entry['key']}: {tr_id_resolver!r}")
+        lines.append(f"\t\tResolveTRID: {tr_id_resolver},")
     params = entry.get("params") or []
     if params:
         lines.append("\t\tParams: map[string]ParamResolver{")

@@ -106,6 +106,20 @@ overseas_stock.order_resv_ccnl:
     dynamic_tr_id: true
     selector_fields: ["mode"]
     description: "해외주식 예약취소는 실전/모의 mode 에 따라 TR_ID가 동적으로 선택됩니다."
+overseas_stock.order_resv_list:
+  # The example's second TR is Asia, not paper. This API is real-only.
+  tr_id:
+    real: TTTT3039R
+    paper: ""
+    paper_inferred: false
+  tr_id_resolver: overseasResvListTRID
+  routing:
+    dynamic_tr_id: true
+    selector_fields: ["nat_dv"]
+    description: "예약주문조회는 nat_dv(us/asia)로 TR을 선택하며 모의투자는 지원하지 않습니다."
+    tr_id_matrix:
+      us: {real: "TTTT3039R", paper: ""}
+      asia: {real: "TTTS3014R", paper: ""}
 overseas_futureoption.order_rvsecncl:
   routing:
     dynamic_tr_id: true

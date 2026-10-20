@@ -21365,7 +21365,7 @@
       "api_url": "/uapi/overseas-stock/v1/trading/order-resv-list",
       "tr_id": {
         "real": "TTTT3039R",
-        "paper": "TTTS3014R",
+        "paper": "",
         "paper_inferred": false
       },
       "params": [
@@ -21425,6 +21425,24 @@
       "source": {
         "file": "examples_llm/overseas_stock/order_resv_list/order_resv_list.py",
         "function": "order_resv_list"
+      },
+      "tr_id_resolver": "overseasResvListTRID",
+      "routing": {
+        "dynamic_tr_id": true,
+        "selector_fields": [
+          "nat_dv"
+        ],
+        "description": "예약주문조회는 nat_dv(us/asia)로 TR을 선택하며 모의투자는 지원하지 않습니다.",
+        "tr_id_matrix": {
+          "us": {
+            "real": "TTTT3039R",
+            "paper": ""
+          },
+          "asia": {
+            "real": "TTTS3014R",
+            "paper": ""
+          }
+        }
       }
     },
     "overseas_stock.order_rvsecncl": {

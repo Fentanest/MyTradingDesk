@@ -173,8 +173,9 @@ func RegisterOverseasStockAccountGenerated(g fiber.Router, d *Deps) {
 
 	// 해외주식 예약주문조회 [v1_해외주식-013]
 	g.Get("/order-resv-list", brokerProductAccount(d, OverseasStock, "order-resv-list", proxyGetTR(d, &TRSpec{
-		APIURL: "/uapi/overseas-stock/v1/trading/order-resv-list",
-		TRID:   TRID{Real: "TTTT3039R", Paper: "TTTS3014R"},
+		APIURL:      "/uapi/overseas-stock/v1/trading/order-resv-list",
+		TRID:        TRID{Real: "TTTT3039R", Paper: ""},
+		ResolveTRID: overseasResvListTRID,
 		Params: map[string]ParamResolver{
 			"CANO":           ConfiguredAccountParam("CANO", "cano"),
 			"ACNT_PRDT_CD":   ConfiguredProductParam("ACNT_PRDT_CD", "acnt_prdt_cd"),
