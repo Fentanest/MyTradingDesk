@@ -10,6 +10,21 @@
 #
 # param_overrides preserves the gateway's pre-Track-9 optional-query contract
 # in the registry input without hiding parameters added by later source syncs.
+domestic_stock.inquire_daily_ccld:
+  # Generated static consumers use the recent-period pair, matching P2's
+  # handwritten handler. Keep the other period in existing routing metadata;
+  # this matrix does not add a runtime pd_dv selector to generated handlers.
+  tr_id:
+    real: TTTC0081R
+    paper: VTTC0081R
+    paper_inferred: false
+  routing:
+    dynamic_tr_id: false
+    selector_fields: ["pd_dv"]
+    description: "원 예제의 기간별 TR. 생성 핸들러의 기본 TR은 inner(3개월 이내)이며 pd_dv 동적 선택은 지원하지 않습니다."
+    tr_id_matrix:
+      inner: {real: "TTTC0081R", paper: "VTTC0081R"}
+      before: {real: "CTSC9215R", paper: "VTSC9215R"}
 domestic_stock.investor_trade_by_stock_daily:
   param_overrides:
     FID_ORG_ADJ_PRC: {required: false}

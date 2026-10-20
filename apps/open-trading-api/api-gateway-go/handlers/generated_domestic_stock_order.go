@@ -6,7 +6,7 @@ import "github.com/gofiber/fiber/v2"
 // RegisterDomesticStockOrderGenerated wires 5 registry-backed order routes.
 func RegisterDomesticStockOrderGenerated(g fiber.Router, d *Deps) {
 	// 주식주문(현금) [v1_국내주식-001]
-	g.Post("/order-cash", proxyPostTR(d, "/uapi/domestic-stock/v1/trading/order-cash", TRID{Real: "TTTC0011U", Paper: "TTTC0012U"}))
+	g.Post("/order-cash", proxyPostTR(d, "/uapi/domestic-stock/v1/trading/order-cash", TRID{Real: "TTTC0011U", Paper: "VTTC0011U"}))
 
 	// 주식주문(신용) [v1_국내주식-002]
 	g.Post("/order-credit", proxyPostTR(d, "/uapi/domestic-stock/v1/trading/order-credit", TRID{Real: "TTTC0052U", Paper: "TTTC0051U"}))

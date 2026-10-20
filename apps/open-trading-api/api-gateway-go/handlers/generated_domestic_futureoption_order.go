@@ -6,8 +6,8 @@ import "github.com/gofiber/fiber/v2"
 // RegisterDomesticFutureoptionOrderGenerated wires 2 registry-backed order routes.
 func RegisterDomesticFutureoptionOrderGenerated(g fiber.Router, d *Deps) {
 	// 선물옵션 주문 [v1_국내선물-001]
-	g.Post("/order", brokerProductOrder(d, DomesticFutureOption, "order", proxyPostTR(d, "/uapi/domestic-futureoption/v1/trading/order", TRID{Real: "TTTO1101U", Paper: "STTN1101U"})))
+	g.Post("/order", brokerProductOrder(d, DomesticFutureOption, "order", proxyPostTR(d, "/uapi/domestic-futureoption/v1/trading/order", TRID{Real: "TTTO1101U", Paper: "VTTO1101U"})))
 
 	// 선물옵션 정정취소주문 [v1_국내선물-002]
-	g.Post("/order-rvsecncl", brokerProductOrder(d, DomesticFutureOption, "order-rvsecncl", proxyPostTR(d, "/uapi/domestic-futureoption/v1/trading/order-rvsecncl", TRID{Real: "TTTO1103U", Paper: "TTTN1103U"})))
+	g.Post("/order-rvsecncl", brokerProductOrder(d, DomesticFutureOption, "order-rvsecncl", proxyPostTR(d, "/uapi/domestic-futureoption/v1/trading/order-rvsecncl", TRID{Real: "TTTO1103U", Paper: "VTTO1103U"})))
 }

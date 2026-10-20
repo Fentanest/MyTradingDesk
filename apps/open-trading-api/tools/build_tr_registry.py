@@ -85,11 +85,34 @@ def infer_method(tree: ast.Module, source: str) -> tuple[str, str]:
 
 
 def infer_tr_ids(source: str, method: str) -> dict[str, Any]:
-    real_match = re.search(r'if\s+env_dv\s*==\s*"real"\s*:\s*[\r\n]+\s*tr_id\s*=\s*"([^"]+)"', source)
-    paper_match = re.search(r'elif\s+env_dv\s*==\s*"demo"\s*:\s*[\r\n]+\s*tr_id\s*=\s*"([^"]+)"', source)
-    if real_match or paper_match:
-        real = real_match.group(1) if real_match else None
-        paper = paper_match.group(1) if paper_match else real
+    # Read each environment's body, excluding its elif/else siblings. Source
+    # order supplies a representative for other axes; input overrides choose
+    # a different default when needed (e.g. daily executions' recent period).
+    env_ids: dict[str, str] = {}
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        if not (
+            isinstance(test, ast.Compare)
+            and isinstance(test.left, ast.Name) and test.left.id == "env_dv"
+            and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)
+            and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value in ("real", "demo")
+        ):
+            continue
+        assignments = sorted(
+            (child for statement in node.body for child in ast.walk(statement)
+             if isinstance(child, ast.Assign)
+             and any(isinstance(target, ast.Name) and target.id == "tr_id" for target in child.targets)
+             and isinstance(child.value, ast.Constant) and isinstance(child.value.value, str)),
+            key=lambda child: child.lineno,
+        )
+        if assignments:
+            env_ids.setdefault(test.comparators[0].value, assignments[0].value.value)
+    if env_ids:
+        real = env_ids.get("real")
+        paper = env_ids.get("demo", real)
         return {"real": real, "paper": paper, "paper_inferred": False}
 
     values = list(dict.fromkeys(re.findall(r'\btr_id\s*=\s*"([^"]+)"', source)))
