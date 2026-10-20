@@ -34,3 +34,19 @@ test("watchlist load still returns both lists when the gateway answers", async (
   }
   assert.equal(watchlistErrorText(new ApiError(400, "invalid domestic watchlist payload")), "요청이 거부되었습니다");
 });
+
+// SW-P16-F1 WL-02·WL-04·검색 문구.
+test("watchlist display hides internal sector markers, exchange codes and English search warnings", async () => {
+  const { exchangeDisplayName, overseasSearchNotice, watchlistSectorText, overseasRow } = await import("../../app/markets/watchlist/watchlist-preview-model");
+  // 운영 GET 의 IBM 저장값 그대로.
+  const ibm = overseasRow({ symbol: "IBM", name: "IBM", exchange: "NYS", sector: "LS VERIFIED TICKER" } as never);
+  assert.equal(ibm.sector, null);
+  assert.equal(ibm.exchange, "뉴욕");
+  assert.equal(watchlistSectorText("빅테크"), "빅테크");
+  assert.equal(exchangeDisplayName("NAS"), "나스닥");
+  assert.equal(exchangeDisplayName("KOSDAQ"), "코스닥");
+  assert.equal(overseasSearchNotice({ partial: true, warning: "master load failed: timeout" }), "종목 목록을 불러오는 중 — 일부 결과만 표시");
+  assert.equal(overseasSearchNotice({ stale: true }), "이전 목록");
+  assert.equal(overseasSearchNotice({ warning: "ls master unavailable" }), "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
+  assert.equal(overseasSearchNotice({ partial: false, stale: false }), null);
+});

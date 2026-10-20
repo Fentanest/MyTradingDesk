@@ -82,9 +82,9 @@ func buildInvestorAggregateDeskPayload(
 	aggregateRows, aggregateStale, aggregateStaleReason, aggregateErr :=
 		fetchInvestorAggregate0440Rows(d, c.Context(), scope, metric, direction)
 	buyRows, buyStale, buyStaleReason, buyErr :=
-		fetchInvestorAggregate0441Rows(d, c.Context(), scope, "buy")
+		fetchInvestorAggregate0441Rows(d, c.Context(), scope, metric, "buy")
 	sellRows, sellStale, sellStaleReason, sellErr :=
-		fetchInvestorAggregate0441Rows(d, c.Context(), scope, "sell")
+		fetchInvestorAggregate0441Rows(d, c.Context(), scope, metric, "sell")
 
 	buildErrors := make([]string, 0, 3)
 	for _, err := range []error{aggregateErr, buyErr, sellErr} {
@@ -99,19 +99,18 @@ func buildInvestorAggregateDeskPayload(
 	}
 
 	payload := fiber.Map{
-		"scope":                   scope,
-		"scope_label":             investorAggregateDeskScopeLabel(scope),
-		"metric":                  metric,
-		"metric_label":            investorAggregateDeskMetricLabel(metric),
-		"direction":               direction,
-		"direction_label":         investorAggregateDeskDirectionLabel(direction),
-		"fetched_at":              time.Now().Format(time.RFC3339),
-		"hts_0440":                buildInvestorAggregate0440Payload(scope, metric, direction, aggregateRows, aggregateErr, "kis", ""),
-		"hts_0441":                buildInvestorAggregate0441Payload(scope, buyRows, sellRows, buyErr, sellErr),
-		"note":                    "0440과 0441 기관 순위는 공식 FHPTJ04400000 가집계입니다. 외국인·기관 입력 시각이 다른 수기 누계이며, gross 매수·매도 수량은 공식 응답에 없어 지원하지 않습니다.",
-		"supports_kospi200":       true,
-		"supports_kosdaq":         true,
-		"kospi200_support_status": "observed_supported_official_enumeration_unconfirmed",
+		"scope":             scope,
+		"scope_label":       investorAggregateDeskScopeLabel(scope),
+		"metric":            metric,
+		"metric_label":      investorAggregateDeskMetricLabel(metric),
+		"direction":         direction,
+		"direction_label":   investorAggregateDeskDirectionLabel(direction),
+		"fetched_at":        time.Now().Format(time.RFC3339),
+		"hts_0440":          buildInvestorAggregate0440Payload(scope, metric, direction, aggregateRows, aggregateErr, "kis", ""),
+		"hts_0441":          buildInvestorAggregate0441Payload(scope, metric, buyRows, sellRows, buyErr, sellErr),
+		"note":              "외국인·기관 순매수는 장중 입력 누계(가집계, 잠정치)입니다. 순매수 합계는 외국인·기관계·기타법인·기타단체의 합이며 매수·매도 총량은 제공되지 않습니다.",
+		"supports_kospi200": true,
+		"supports_kosdaq":   true,
 	}
 	if aggregateStale || buyStale || sellStale {
 		payload["stale"] = true
@@ -252,6 +251,7 @@ func formatInvestorAggregateBasisDate(basisDate string) string {
 
 func buildInvestorAggregate0441Payload(
 	scope string,
+	metric string,
 	buyRows []fiber.Map,
 	sellRows []fiber.Map,
 	buyErr error,
@@ -264,7 +264,8 @@ func buildInvestorAggregate0441Payload(
 		"label":                              "0441 기관 매매 가집계 상위",
 		"scope":                              normalizeInvestorAggregateDeskScope(scope),
 		"scope_label":                        investorAggregateDeskScopeLabel(scope),
-		"unit_label":                         "만주",
+		"metric":                             normalizeInvestorAggregateDeskMetric(metric),
+		"unit_label":                         investorAggregateDeskMetricUnit(metric),
 		"absolute_values_available":          false,
 		"absolute_values_unsupported":        true,
 		"absolute_values_unsupported_reason": "gross_buy_sell_not_in_official_response",
@@ -525,16 +526,19 @@ func buildInvestorAggregate0440Rows(items []any, metric string) []fiber.Map {
 	return rows
 }
 
+// fetchInvestorAggregate0441Rows — 기관계(ETC=2) 순위. 화면의 수량/금액 전환을
+// 그대로 따른다(FID_DIV_CLS_CODE). 금액 기준이면 순위·값 모두 순매수 대금이다.
 func fetchInvestorAggregate0441Rows(
 	d *Deps,
 	ctx context.Context,
 	scope string,
+	metric string,
 	direction string,
 ) ([]fiber.Map, bool, string, error) {
 	payload, stale, staleReason, err := fetchCachedInvestorAggregateKIS(
 		d,
 		ctx,
-		investorAggregateKISQuery(scope, "qty", direction, "2"),
+		investorAggregateKISQuery(scope, metric, direction, "2"),
 	)
 	if err != nil {
 		return nil, false, "", err
@@ -542,6 +546,8 @@ func fetchInvestorAggregate0441Rows(
 	return buildInvestorAggregate0441Rows(asArray(payload["output"])), stale, staleReason, nil
 }
 
+// buildInvestorAggregate0441Rows — net_qty(주)와 net_amount(원, 공식 백만원 ×1e6)를
+// 함께 싣는다. 소비자는 payload metric 으로 고른다.
 func buildInvestorAggregate0441Rows(items []any) []fiber.Map {
 	rows := make([]fiber.Map, 0, len(items))
 	for _, item := range items {
@@ -560,6 +566,7 @@ func buildInvestorAggregate0441Rows(items []any) []fiber.Map {
 			"sell_qty":      nil,
 			"buy_qty":       nil,
 			"net_qty":       parseInt64Loose(row["orgn_ntby_qty"]),
+			"net_amount":    parseMillionKRW(row["orgn_ntby_tr_pbmn"]),
 			"volume":        parseInt64Loose(row["acml_vol"]),
 			"current_price": parseInt64Loose(row["stck_prpr"]),
 			"change":        signedIntBySign(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),

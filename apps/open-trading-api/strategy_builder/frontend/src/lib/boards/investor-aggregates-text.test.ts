@@ -16,3 +16,12 @@ test("investor aggregates volume columns state the share unit", () => {
   assert.equal(page.match(/label: "거래량 \(주\)"/g)?.length, 2);
   assert.equal(page.match(/>주<\/small>/g)?.length, 2);
 });
+
+// SW-P16-F1 INV-04·INV-06: 끝난 거래일도 가집계는 잠정치로 밝히고, 의미 없는 칩은 두지 않는다.
+test("investor aggregates labels provisional data and drops internal chips", () => {
+  assert.match(page, /title="투자자 매매동향"/);
+  assert.match(page, /장중 잠정치/);
+  assert.doesNotMatch(page, />전체표</);
+  assert.doesNotMatch(page, /실데이터 ·|^\s*실데이터\s*$/m);
+  assert.match(page, /기타법인·단체/);
+});

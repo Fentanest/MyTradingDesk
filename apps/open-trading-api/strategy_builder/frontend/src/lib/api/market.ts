@@ -240,6 +240,8 @@ export interface InvestorAggregateDesk0441Row {
   sell_qty: number | null;
   buy_qty: number | null;
   net_qty: number;
+  /** 기관계 순매수 대금(원). 금액 보기(metric=amount)에서 쓴다. 구버전 응답에는 없다. */
+  net_amount?: number;
   volume: number;
   current_price: number;
   change: number;
@@ -260,6 +262,8 @@ export interface InvestorAggregateDesk0441Section {
   label: string;
   scope: InvestorAggregateDeskScope | string;
   scope_label: string;
+  /** 0441 표의 기준 — 화면 수량/금액 전환을 따른다. 구버전 응답에는 없다(수량). */
+  metric?: InvestorAggregateDeskMetric | string;
   unit_label: string;
   absolute_values_available?: boolean;
   absolute_values_unsupported?: boolean;
@@ -284,7 +288,6 @@ export interface InvestorAggregateDeskData {
   hts_0441: InvestorAggregateDesk0441Section;
   note?: string;
   supports_kospi200?: boolean;
-  kospi200_support_status?: "observed_supported_official_enumeration_unconfirmed" | string;
   stale?: boolean;
   stale_reason?: string;
 }

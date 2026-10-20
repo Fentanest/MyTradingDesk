@@ -6,6 +6,7 @@
  */
 
 import { Trash2 } from "@/generated/frontend-shared/ui/icons";
+import { useViewportMode } from "@/hooks/useViewportMode";
 import type { WatchRow, WatchlistMarketTab } from "./watchlist-preview-model";
 
 interface WatchlistListPanelProps {
@@ -31,6 +32,7 @@ export function WatchlistListPanel({
   onRemove,
 }: WatchlistListPanelProps) {
   const domestic = tab === "domestic";
+  const mobile = useViewportMode() === "mobile";
 
   return (
     <div className="ds-card ds-card--flush">
@@ -58,6 +60,33 @@ export function WatchlistListPanel({
             ? "필터에 맞는 구독 종목이 없습니다."
             : "구독 중인 종목이 없습니다. 오른쪽 검색으로 추가하세요."}
         </div>
+      ) : mobile ? (
+        // WL-05: 모바일은 표 대신 줄 목록 — 제거 버튼이 화면 안에, 같은 줄에 종목명과 함께 보인다.
+        <ul style={{ listStyle: "none", margin: 0, padding: 0 }} data-testid="watchlist-mobile-rows">
+          {rows.map((row) => (
+            <li
+              key={row.key}
+              style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderTop: "1px solid var(--ds-hairline)" }}
+            >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.name}</div>
+                <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
+                  {[row.code, row.exchange, row.sector].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ds-btn ds-btn--sm ds-btn--utility"
+                disabled={disabled}
+                onClick={() => onRemove(row)}
+                aria-label={`${row.name} 구독 제거`}
+              >
+                <Trash2 className="ds-icon ds-icon--sm" />
+                제거
+              </button>
+            </li>
+          ))}
+        </ul>
       ) : (
         // ds-table-scroll 은 표에 720px 최소폭을 강제한다 — 여기 표는 4~5열뿐이라
         // 그 최소폭이 오히려 가로 스크롤을 만든다. 자연폭 + 넘칠 때만 스크롤.

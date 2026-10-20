@@ -147,12 +147,39 @@ export async function loadWatchlists(): Promise<WatchlistBundle> {
   };
 }
 
+const EXCHANGE_LABELS: Record<string, string> = {
+  NAS: "나스닥", NASDAQ: "나스닥", NYS: "뉴욕", NYSE: "뉴욕", AMS: "아멕스", AMEX: "아멕스",
+  KOSPI: "코스피", KOSDAQ: "코스닥", KONEX: "코넥스",
+};
+
+/** 거래소 표시 이름 — 내부 약어(NAS·NYS·KOSPI)를 화면에 그대로 내지 않는다(WL-04). */
+export function exchangeDisplayName(raw: string | null | undefined): string {
+  const code = (raw ?? "").trim();
+  return EXCHANGE_LABELS[code.toUpperCase()] ?? code;
+}
+
+/** 섹터 표시 — 게이트웨이 내부 표식(「LS VERIFIED TICKER」 등)은 섹터가 아니다(WL-02). 저장값은 건드리지 않는다. */
+export function watchlistSectorText(raw: string | null | undefined): string | null {
+  const sector = (raw ?? "").trim();
+  if (!sector || /^LS (VERIFIED TICKER|FEED)$/i.test(sector)) return null;
+  return sector;
+}
+
+/** 미장 검색 상태 문구 — 서버 영문 warning 원문은 내지 않는다. 기준 시각은 아직 전달되지 않아 생략한다. */
+export function overseasSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string } | null): string | null {
+  if (!result) return null;
+  if (result.partial) return "종목 목록을 불러오는 중 — 일부 결과만 표시";
+  if (result.stale) return "이전 목록";
+  if (result.warning) return "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시";
+  return null;
+}
+
 export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
   return {
     key: entry.code,
     code: displayDomesticStockCode(entry.code),
     name: entry.name,
-    exchange: entry.exchange_name,
+    exchange: exchangeDisplayName(entry.exchange_name),
     sector: null,
   };
 }
@@ -162,8 +189,8 @@ export function overseasRow(entry: OverseasWatchlistEntry): WatchRow {
     key: entry.symbol,
     code: entry.symbol,
     name: entry.name,
-    exchange: entry.exchange,
-    sector: entry.sector,
+    exchange: exchangeDisplayName(entry.exchange),
+    sector: watchlistSectorText(entry.sector),
   };
 }
 
@@ -275,7 +302,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
                   key,
                   code: displayDomesticStockCode(symbol.code),
                   name: symbol.name,
-                  exchange: symbol.exchange_name,
+                  exchange: exchangeDisplayName(symbol.exchange_name),
                   sector: null,
                   already: subscribed.has(key),
                 };
@@ -286,19 +313,15 @@ export function useWatchlistPreview(): WatchlistPreviewState {
                 key: entry.symbol,
                 code: entry.symbol,
                 name: entry.name,
-                exchange: entry.exchange,
-                sector: entry.sector,
+                exchange: exchangeDisplayName(entry.exchange),
+                sector: watchlistSectorText(entry.sector),
                 already: subscribed.has(entry.symbol),
               }));
         if (cancelled) {
           return;
         }
         setCandidates(next);
-        setSearchNotice(overseas?.partial
-          ? "종목 목록을 불러오는 중 — 일부 결과만 표시"
-          : overseas?.stale
-            ? "종목 목록 갱신 지연 — 이전 결과 표시"
-            : overseas?.warning ?? null);
+        setSearchNotice(overseasSearchNotice(overseas));
         setSearchError(null);
       } catch (error) {
         if (cancelled) {
@@ -371,7 +394,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     }
     setNotice({
       tone: "error",
-      text: "게이트웨이 응답이 없어 저장할 수 없습니다. 지금 목록은 샘플입니다.",
+      text: "서버 응답이 없어 저장할 수 없습니다. 지금 목록은 샘플입니다.",
     });
     return true;
   };

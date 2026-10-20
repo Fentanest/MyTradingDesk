@@ -75,12 +75,20 @@ test("E-CTL error renderer exposes only the typed error coordinates", () => {
     },
   }));
 
-  assert.equal(
-    rendered,
-    "[invalid_transition / state_conflict] paused 상태에서만 재개할 수 있습니다. · 재개 가능",
-  );
+  // SW-P16-F1: 내부 코드 좌표([code / category])는 화면에 내지 않는다. 한국어 안내 문장만 남긴다.
+  assert.equal(rendered, "paused 상태에서만 재개할 수 있습니다. · 재개 가능");
   assert.ok(!rendered.includes("raw response"));
   assert.ok(!rendered.includes("credential"));
+  assert.ok(!rendered.includes("invalid_transition"));
+});
+
+test("operator errors replace English server text and browser errors with user wording", () => {
+  assert.equal(
+    formatOperatorError(new ApiError(401, "Unauthorized", { error: { code: "operator_token_invalid", message: "operator token is invalid" } })),
+    "운영자 인증에 실패했습니다. 토큰을 확인해 주세요.",
+  );
+  assert.equal(formatOperatorError(new ApiError(503, "Service Unavailable", { message: "upstream timeout" })), "서버가 요청을 처리하지 못했습니다.");
+  assert.equal(formatOperatorError(new TypeError("Failed to fetch")), "서버에 연결하지 못했습니다.");
 });
 
 

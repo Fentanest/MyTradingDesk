@@ -55,3 +55,23 @@ export function credentialOperationLabel(operation?: string | null): string {
 export function credentialFailureCount(credentials: readonly { configured: boolean; last_result_class: string }[] | null | undefined): number {
   return (credentials ?? []).filter((item) => item.configured && !!item.last_result_class && item.last_result_class !== "success").length;
 }
+
+/**
+ * SW-P16-F1 SY-01: 시세 연결 요약 상태. 피드 전체가 healthy 여도 연결(소켓) 하나가
+ * 오류·끊김이면 요약을 「일부 연결 불안정」(degraded)으로 낮춘다 — 원문 진단과 어긋나지 않게.
+ */
+export function feedSummaryState(feed: { status?: string; sockets?: readonly { status?: string; connected?: boolean }[] } | null | undefined): string | undefined {
+  if (!feed?.status) return undefined;
+  const healthy = ["healthy", "ok", "live", "streaming"].includes(feed.status);
+  const brokenSocket = (feed.sockets ?? []).some((socket) => socket.connected === false || (socket.status !== undefined && socket.status !== "ok"));
+  return healthy && brokenSocket ? "degraded" : feed.status;
+}
+
+const API_PROVIDER_LABELS: Record<string, string> = {
+  kis: "한국투자증권", kiwoom: "키움증권", ls: "LS증권", toss: "토스증권",
+  finnhub: "Finnhub", "alpha-vantage": "Alpha Vantage", opendart: "전자공시(OpenDART)", sec: "미국 SEC",
+};
+
+export function apiProviderLabel(id: string): string {
+  return API_PROVIDER_LABELS[id] ?? id;
+}

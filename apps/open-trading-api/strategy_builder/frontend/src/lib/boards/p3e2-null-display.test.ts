@@ -23,7 +23,7 @@ test("market net buy card leaves missing amount empty and displays actual zero",
     scope: "코스피200", data: null,
   }));
   assert.match(unavailable, /조회 실패/);
-  assert.match(unavailable, /시장 전체 순매수를 불러오지 못했습니다/);
+  assert.match(unavailable, /투자자별 순매수를 불러오지 못했습니다/);
   assert.doesNotMatch(unavailable, /unavailable|0404|샘플/);
   // 첫 응답 전에는 실패로 표시하지 않는다(로딩·실패 구분).
   const pending = renderToStaticMarkup(createElement(MarketNetBuyCard, {

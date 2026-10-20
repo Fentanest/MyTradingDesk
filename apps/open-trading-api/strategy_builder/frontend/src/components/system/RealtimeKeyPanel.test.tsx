@@ -72,6 +72,6 @@ test("P3J shows each market slot and masks notice keys", async () => {
       { tr_id: "US3", tr_key: "U005930", purpose: "시세" },
     ],
   } }));
-  for (const text of ["H0STVIC0", "20261005", "H0STMKO0", "005930", "US3", "4/41칸", "등록 키 비공개"]) assert.ok(html.includes(text), text);
+  for (const text of ["H0STVIC0", "20261005", "H0STMKO0", "005930", "US3", "등록 4/40칸", "한도 41칸 중 1칸 예약", "등록 키 비공개"]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /fixture-private-id/);
 });

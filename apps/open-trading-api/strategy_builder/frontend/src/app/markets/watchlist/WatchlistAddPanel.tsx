@@ -47,7 +47,7 @@ export function WatchlistAddPanel({
       <p className="ds-caption" style={{ marginTop: "var(--ds-space-xxs)" }}>
         {domestic
           ? "종목명이나 종목코드를 검색한 뒤 선택하면 바로 국장 구독 목록에 들어갑니다."
-          : "LS 해외주식 마스터에서 종목 코드와 이름을 찾아 미장 구독 목록을 구성합니다."}
+          : "종목 코드나 이름으로 찾아 선택하면 바로 미장 구독 목록에 들어갑니다."}
       </p>
 
       <div style={{ position: "relative", marginTop: "var(--ds-space-sm)" }}>

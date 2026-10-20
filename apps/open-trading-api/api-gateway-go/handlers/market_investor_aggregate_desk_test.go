@@ -64,11 +64,15 @@ func TestBuildInvestorAggregate0441PayloadSupportsNetRankingButNotGrossValues(t 
 
 	rows := buildInvestorAggregate0441Rows([]any{map[string]any{
 		"mksc_shrn_iscd": "005930", "hts_kor_isnm": "삼성전자",
-		"orgn_ntby_qty": "1234", "acml_vol": "999", "stck_prpr": "71000",
+		"orgn_ntby_qty": "1234", "orgn_ntby_tr_pbmn": "-88", "acml_vol": "999", "stck_prpr": "71000",
 		"prdy_vrss_sign": "5", "prdy_vrss": "100", "prdy_ctrt": "0.14",
 	}})
+	if rows[0]["net_qty"] != int64(1234) || rows[0]["net_amount"] != int64(-88)*1_000_000 {
+		t.Fatalf("0441 row must carry both net quantity and net amount, got %#v", rows[0])
+	}
 	payload := buildInvestorAggregate0441Payload(
 		"KOSPI",
+		"qty",
 		rows,
 		rows,
 		nil,
@@ -210,4 +214,20 @@ func resetInvestorAggregateKISCacheForTest() {
 	investorAggregateKISCache.items = map[string]investorAggregateKISCacheEntry{}
 	investorAggregateKISCache.inflight = map[string]*investorAggregateKISFlight{}
 	investorAggregateKISCache.mu.Unlock()
+}
+
+// SW-P16-F1 INV-03: 금액 전환 때 기관 상위표도 금액 단위로 바뀐다(수량 고정 회귀 금지).
+func TestInvestorAggregate0441PayloadFollowsMetric(t *testing.T) {
+	t.Parallel()
+	amount := buildInvestorAggregate0441Payload("KOSPI", "amount", nil, nil, nil, nil)
+	if amount["metric"] != "amount" || amount["unit_label"] != "억원" {
+		t.Fatalf("amount view must label 0441 in 억원, got metric=%v unit=%v", amount["metric"], amount["unit_label"])
+	}
+	qty := buildInvestorAggregate0441Payload("KOSPI", "qty", nil, nil, nil, nil)
+	if qty["metric"] != "qty" || qty["unit_label"] != "만주" {
+		t.Fatalf("qty view must stay 만주, got metric=%v unit=%v", qty["metric"], qty["unit_label"])
+	}
+	if q := investorAggregateKISQuery("KOSPI", "amount", "buy", "2"); q["FID_DIV_CLS_CODE"] != "1" {
+		t.Fatalf("0441 amount ranking must request FID_DIV_CLS_CODE=1, got %#v", q)
+	}
 }
