@@ -210,6 +210,41 @@ func (s *Store) History(broker, accountRef, scope string) ([]Snapshot, error) {
 	return out, nil
 }
 
+// LatestGlobalExchangeRate supplies the page's current valuation independently
+// of performance history and capture coverage. Read only the latest canonical
+// v2 global snapshot: old corrupt files and other accounts cannot erase its FX.
+// If that latest snapshot is unreadable, do not silently substitute an older rate.
+func (s *Store) LatestGlobalExchangeRate(broker, accountRef string) (ExchangeRate, error) {
+	if err := validateSnapshotKey(broker, accountRef, "global", "2000-01-01"); err != nil {
+		return ExchangeRate{}, err
+	}
+	directory := filepath.Join(s.root, broker, accountRef, "global")
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return ExchangeRate{}, err
+	}
+	// ReadDir sorts names; canonical ISO dates therefore sort chronologically.
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".v2.json") {
+			continue
+		}
+		date := strings.TrimSuffix(entry.Name(), ".v2.json")
+		if !datePattern.MatchString(date) {
+			continue
+		}
+		snapshot, err := readSnapshot(filepath.Join(directory, entry.Name()))
+		if err != nil {
+			return ExchangeRate{}, err
+		}
+		if snapshot.Broker != broker || snapshot.AccountRef != accountRef || snapshot.Scope != "global" || snapshot.LogicalDate != date {
+			return ExchangeRate{}, fmt.Errorf("snapshot identity mismatch: %s", entry.Name())
+		}
+		return snapshot.ExchangeRate, nil
+	}
+	return ExchangeRate{}, os.ErrNotExist
+}
+
 // Histories enumerates only identities already present in the private snapshot
 // root. It never calls a broker Source and skips unknown directory names rather
 // than reflecting them into the API response.

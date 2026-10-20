@@ -173,15 +173,7 @@ func TestTWRPortfolioScopeFailureOnlyExcludesThatAccount(t *testing.T) {
 				}
 			}
 			page := portfolioPageFromCache(store, p.OverviewCache{}, false, nil, time.Time{})
-			if scope == "global" {
-				// The shared page isolates history read failures in its performance
-				// state; the independent public aggregate below still excludes only
-				// the unverified account.
-				if page.PerformanceState.Reason != "read_failed" || page.PerformanceState.Status != "unavailable" ||
-					page.AggregatePerformance.Performance.Status != "unavailable" || len(page.AggregatePerformance.Performance.Curve) != 0 {
-					t.Fatal(page.AggregatePerformance, page.PerformanceState)
-				}
-			} else if page.PerformanceState.CompleteAccounts != 1 || page.AggregatePerformance.ExpectedAccounts != 2 || len(page.AggregatePerformance.IncludedAccounts) != 1 || page.AggregatePerformance.IncludedAccounts[0].AccountRef != t4Refs[1] {
+			if page.PerformanceState.CompleteAccounts != 1 || page.AggregatePerformance.ExpectedAccounts != 2 || len(page.AggregatePerformance.IncludedAccounts) != 1 || page.AggregatePerformance.IncludedAccounts[0].AccountRef != t4Refs[1] {
 				t.Fatal(page.AggregatePerformance, page.PerformanceState)
 			}
 			// Exercise the actual public route: no directory reader may let the broken

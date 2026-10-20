@@ -75,21 +75,20 @@ func TestSWP15PerformanceReadFailureAndRetry(t *testing.T) {
 	read("public-performance", http.StatusOK, "available_unadjusted")
 	read("performance", http.StatusOK, "available_unadjusted")
 
-	// The page reports the failed history read inside its performance state.
-	// The independent public aggregate remains readable.
+	// The failed account-history read does not erase either aggregate.
 	orphan := filepath.Join(root, "portfolio", "snapshots", "kis", t4Refs[0], "global", "2026-10-17.v2.json")
 	if err = os.WriteFile(orphan, []byte("{broken"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	read("performance", http.StatusOK, "unavailable")
+	read("performance", http.StatusOK, "available_unadjusted")
 	read("public-performance", http.StatusOK, "available_unadjusted")
 }
 
 func TestSWP15F1PerformanceFailurePreservesPage(t *testing.T) {
 	root := t.TempDir()
 	store := p.NewStore(root)
-	t4Capture(t, store, "2026-10-18", 100, 1, false)
-	t4Capture(t, store, "2026-10-19", 110, 1, false)
+	t4Capture(t, store, "2026-10-18", 100, 3, false)
+	t4Capture(t, store, "2026-10-19", 110, 3, false)
 	at := time.Date(2026, 10, 20, 1, 0, 0, 0, time.UTC)
 	overview := p.NewOverviewStore(root)
 	cache := p.OverviewCache{
@@ -144,6 +143,8 @@ func TestSWP15F1PerformanceFailurePreservesPage(t *testing.T) {
 			}
 			performance := page.AggregatePerformance.Performance
 			if page.PerformanceState.Status != "available_unadjusted" || len(performance.Curve) != 2 ||
+				page.PerformanceState.CompleteAccounts != 2 || page.PerformanceState.ExpectedAccounts != 2 ||
+				len(page.AggregatePerformance.IncludedAccounts) != 2 || page.TWRStatus != "ready" || len(page.TWR) != 2 ||
 				performance.PeriodReturnsPct.All == nil || math.Abs(*performance.PeriodReturnsPct.All-10) > 1e-8 {
 				t.Fatalf("%s: normal performance lost: %+v", route, page)
 			}
@@ -182,6 +183,29 @@ func TestSWP15F1PerformanceFailurePreservesPage(t *testing.T) {
 					t.Fatalf("%s: performance failure changed cached holdings/valuation/totals", route)
 				}
 				aggregate := page.AggregatePerformance
+				if page.TWRStatus != "read_failed" || len(page.TWR) != 0 ||
+					!reflect.DeepEqual(page.BrokerErrors, before.BrokerErrors) {
+					t.Fatalf("%s: account TWR failure not isolated: %+v", route, page)
+				}
+				if damaged.name == "history" {
+					response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/public-performance", nil))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var public publicPortfolioPerformance
+					err = json.NewDecoder(response.Body).Decode(&public)
+					response.Body.Close()
+					if err != nil || response.StatusCode != http.StatusOK {
+						t.Fatalf("public aggregate: HTTP %d, err=%v", response.StatusCode, err)
+					}
+					if !reflect.DeepEqual(aggregate.Performance, public) ||
+						!reflect.DeepEqual(aggregate, before.AggregatePerformance) ||
+						!reflect.DeepEqual(page.PeriodReturnsPct, before.PeriodReturnsPct) ||
+						page.PerformanceState != before.PerformanceState {
+						t.Fatalf("%s: history failure erased days-based aggregate: page=%+v public=%+v", route, page, public)
+					}
+					continue
+				}
 				if page.PerformanceState.Status != "unavailable" || page.PerformanceState.Reason != "read_failed" ||
 					aggregate.Performance.Status != "unavailable" || len(aggregate.Performance.Curve) != 0 ||
 					len(aggregate.IncludedAccounts) != 0 || len(page.TWR) != 0 ||
@@ -192,6 +216,67 @@ func TestSWP15F1PerformanceFailurePreservesPage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSWP15F2HistoryFailurePreservesUSDValuation(t *testing.T) {
+	root := t.TempDir()
+	store := p.NewStore(root)
+	// Existing snapshots without a capture-day manifest still supply valuation
+	// FX. Performance eligibility must not become a new valuation prerequisite.
+	for i, date := range []string{"2026-10-18", "2026-10-19"} {
+		if _, _, err := store.Write(p.Snapshot{
+			SchemaVersion: p.SchemaVersion, NAVBasis: p.NAVBasisCorrectedGross,
+			Broker: "kis", AccountRef: t4Refs[0], Scope: "global", LogicalDate: date,
+			ExchangeRate: p.ExchangeRate{MidRate: 1300 + float64(i)*100},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 10, 20, 1, 0, 0, 0, time.UTC)
+	cache := p.OverviewCache{
+		CompletedAt: at, Overview: p.Overview{AsOf: at, Accounts: []p.Account{{
+			Broker: "kis", AccountRef: t4Refs[0], AsOf: at, ValuationStatus: "complete",
+			NativeCoverage: []p.NativeSourceCoverage{{Currency: "USD", HoldingsStatus: "complete", CashStatus: "complete"}},
+			Cash:           []p.CashBalance{{Currency: "USD", Amount: 100}},
+			Holdings: []p.Holding{{
+				Market: "us", Symbol: "AAPL", Currency: "USD", Quantity: 2,
+				AveragePrice: 40, CurrentPrice: 50, EvaluationAmount: 100, ProfitLoss: 20,
+			}},
+		}}},
+	}
+	var normal portfolioPageDTO
+	t.Run("normal", func(t *testing.T) {
+		normal = portfolioPageFromCache(store, cache, true, nil, at)
+		if len(normal.Valuations) != 1 || normal.Valuations[0].Status != "complete" ||
+			normal.Valuations[0].NAVKRW == nil || *normal.Valuations[0].NAVKRW != 280000 {
+			t.Fatalf("USD 200 × 1400 valuation missing: %+v", normal.Valuations)
+		}
+	})
+	t.Run("history", func(t *testing.T) {
+		orphan := filepath.Join(root, "portfolio", "snapshots", "kis", t4Refs[0], "global", "2026-10-17.v2.json")
+		if err := os.WriteFile(orphan, []byte("{broken"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		page := portfolioPageFromCache(store, cache, true, nil, at)
+		if !reflect.DeepEqual(page.Valuations, normal.Valuations) ||
+			!reflect.DeepEqual(page.Holdings, normal.Holdings) ||
+			!reflect.DeepEqual(page.NativeTotals, normal.NativeTotals) ||
+			page.HoldingGeneration != normal.HoldingGeneration || page.ValuationGeneration != normal.ValuationGeneration {
+			t.Fatalf("history failure changed USD valuation: before=%+v after=%+v", normal.Valuations, page.Valuations)
+		}
+	})
+	t.Run("latest_rate_unreadable", func(t *testing.T) {
+		latest := filepath.Join(root, "portfolio", "snapshots", "kis", t4Refs[0], "global", "2026-10-19.v2.json")
+		if err := os.WriteFile(latest, []byte("{broken"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		page := portfolioPageFromCache(store, cache, true, nil, at)
+		if len(page.Valuations) != 1 || page.Valuations[0].NAVKRW != nil ||
+			page.Valuations[0].Status != "exchange_rate_unavailable" ||
+			!reflect.DeepEqual(page.Holdings, normal.Holdings) || !reflect.DeepEqual(page.NativeTotals, normal.NativeTotals) {
+			t.Fatalf("unreadable latest FX substituted or affected native values: %+v", page)
+		}
+	})
 }
 
 func TestSWP15EligibleAggregateReachesPageAcrossMidnight(t *testing.T) {

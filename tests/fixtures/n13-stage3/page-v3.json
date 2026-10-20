@@ -304,6 +304,7 @@
     }
   ],
   "twr": [],
+  "twr_status": "ready",
   "period_returns_pct": {
     "one_day": null,
     "one_month": null,

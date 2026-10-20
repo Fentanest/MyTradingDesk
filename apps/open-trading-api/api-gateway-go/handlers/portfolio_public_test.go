@@ -155,7 +155,7 @@ func TestPortfolioPublicPerformanceIsNoTokenStoreOnlyProjection(t *testing.T) {
 		}
 		assertExactJSONKeys(t, envelope, "status", "tr_id", "data", "warnings")
 		page := asMap(envelope["data"])
-		assertExactJSONKeys(t, page, "schema_version", "as_of", "next_refresh_at", "stale", "holdings", "valuations", "twr", "period_returns_pct", "broker_errors", "holding_generation", "valuation_generation", "native_currency_totals", "performance_state", "aggregate_performance")
+		assertExactJSONKeys(t, page, "schema_version", "as_of", "next_refresh_at", "stale", "holdings", "valuations", "twr", "twr_status", "period_returns_pct", "broker_errors", "holding_generation", "valuation_generation", "native_currency_totals", "performance_state", "aggregate_performance")
 		for _, item := range asArray(page["holdings"]) {
 			assertExactJSONKeys(t, asMap(item), "broker", "broker_label", "account_ref", "market", "symbol", "name", "exchange", "currency", "quantity", "average_price", "current_price", "evaluation_amount", "profit_loss", "unrealized_price_return_pct", "return_unavailable", "native", "broker_purchase_amount", "quantity_decimal", "average_price_decimal")
 		}

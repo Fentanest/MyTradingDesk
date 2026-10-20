@@ -110,6 +110,7 @@ type portfolioPageDTO struct {
 	Holdings             []portfolioPageHolding            `json:"holdings"`
 	Valuations           []portfolioPageValuation          `json:"valuations"`
 	TWR                  []portfolioPageTWR                `json:"twr"`
+	TWRStatus            string                            `json:"twr_status"`
 	PeriodReturnsPct     publicPortfolioPeriodReturns      `json:"period_returns_pct"`
 	BrokerErrors         []portfolioPageBrokerError        `json:"broker_errors"`
 }
@@ -123,21 +124,18 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		NativeTotals:     portfoliomodel.NativeTotals(nil, true, time.Time{}),
 		PerformanceState: portfolioPerformanceState{Status: "unavailable", Reason: "coverage_unverified"},
 		Holdings:         []portfolioPageHolding{}, Valuations: []portfolioPageValuation{},
-		TWR: []portfolioPageTWR{}, BrokerErrors: []portfolioPageBrokerError{},
+		TWR: []portfolioPageTWR{}, TWRStatus: "ready", BrokerErrors: []portfolioPageBrokerError{},
 	}
 	histories := []portfoliomodel.SnapshotHistory{}
 	days := []portfoliomodel.CaptureDayState{}
-	readFailed := snapshots == nil
+	historyReadFailed, daysReadFailed := snapshots == nil, snapshots == nil
 	if snapshots != nil {
 		var historyErr, daysErr error
 		histories, historyErr = snapshots.Histories("global")
 		days, daysErr = snapshots.PerformanceDays()
-		readFailed = historyErr != nil || daysErr != nil
+		historyReadFailed, daysReadFailed = historyErr != nil, daysErr != nil
 	}
-	historyByAccount := make(map[string][]portfoliomodel.Snapshot, len(histories))
 	for _, history := range histories {
-		key := history.Broker + "\x00" + history.AccountRef
-		historyByAccount[key] = history.Snapshots
 		points := portfoliomodel.CalculateTWR(portfoliomodel.CalendarBoundSnapshots(history.Snapshots, days))
 		row := portfolioPageTWR{Broker: history.Broker, AccountRef: history.AccountRef, Points: []portfolioPageTWRPoint{}}
 		for index, point := range points {
@@ -195,7 +193,7 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		result.PerformanceState.UnrecordedAccounts = result.PerformanceState.ExpectedAccounts - result.PerformanceState.CompleteAccounts
 		result.PerformanceState.Reason = day.Status
 	}
-	if readFailed {
+	if daysReadFailed {
 		// Page routes also serve holdings and valuation from the independent
 		// overview cache. Report the performance failure without discarding
 		// cached holdings.
@@ -203,8 +201,13 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		result.AggregatePerformance = portfolioPageAggregatePerformance{
 			Performance: emptyPublicPortfolioPerformance("unavailable"), IncludedAccounts: []portfoliomodel.Registration{},
 		}
-		result.TWR = []portfolioPageTWR{}
 		result.PeriodReturnsPct = publicPortfolioPeriodReturns{}
+	}
+	if historyReadFailed || daysReadFailed {
+		// Collection read status is separate from each point's calculation
+		// status and from the independent days-based aggregate.
+		result.TWRStatus = "read_failed"
+		result.TWR = []portfolioPageTWR{}
 	}
 	if !found {
 		if refreshErr != nil {
@@ -223,13 +226,13 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 		result.BrokerErrors = append(result.BrokerErrors, portfolioPageBrokerError{Broker: item.Broker, ErrorClass: item.ErrorClass})
 	}
 	for _, account := range cache.Overview.Accounts {
-		key := account.Broker + "\x00" + account.AccountRef
-		history := historyByAccount[key]
-		var midRate float64
-		if len(history) > 0 {
-			midRate = history[len(history)-1].ExchangeRate.MidRate
+		// Valuation needs this account's latest stored FX, not readable TWR
+		// history or capture coverage. A missing rate affects only its USD NAV.
+		var rate portfoliomodel.ExchangeRate
+		if snapshots != nil {
+			rate, _ = snapshots.LatestGlobalExchangeRate(account.Broker, account.AccountRef)
 		}
-		nav, available := accountPageNAV(account, midRate)
+		nav, available := accountPageNAV(account, rate.MidRate)
 		valuation := portfolioPageValuation{
 			NativeTotals: portfoliomodel.NativeTotals([]portfoliomodel.Account{account}, false, account.AsOf),
 			Broker:       account.Broker, BrokerLabel: account.BrokerLabel, AccountRef: account.AccountRef,
