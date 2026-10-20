@@ -12,6 +12,7 @@ type ValidationSource = "builder_state" | "server_yaml";
 export type DailyMovingAverageBarCounts = Readonly<Record<string, number | undefined>>;
 
 export function dailyMovingAveragePeriodError(period: number, availableBars?: number): string | undefined {
+  if (!Number.isSafeInteger(period) || period < 1) return "기간은 1 이상의 정수여야 합니다";
   if (availableBars === undefined) return undefined; // Save-time validation; execution is final.
   if (!Number.isSafeInteger(availableBars) || availableBars < 0) return "확보 봉 수 미확인";
   return period > availableBars ? `봉 부족(확보 ${availableBars}봉)` : undefined;
@@ -57,7 +58,7 @@ export function movingAveragePeriodMax(
   return isDaily(legacyIndicatorTimeframe(indicator, state), baseTimeframe) ? availableBars?.[indicator.alias] : max;
 }
 
-function legacyIndicatorTimeframe(indicator: BuilderIndicator, state: SeriesContext): string | undefined {
+export function legacyIndicatorTimeframe(indicator: BuilderIndicator, state: SeriesContext): string | undefined {
   // Rust collect_legacy_indicator_metadata merges only non-empty explicit
   // values, rejects conflicts before normalization, then resolves the node once.
   let timeframe: string | undefined;

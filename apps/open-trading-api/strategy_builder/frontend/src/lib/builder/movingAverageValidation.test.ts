@@ -92,6 +92,7 @@ test("D38: unverified count differs from zero; retry uses only the new snapshot"
   assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", {})[0], /확보 봉 수 미확인/);
   assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", { [node.id]: 0 })[0], /봉 부족\(확보 0봉\)/);
   assert.deepEqual(movingAverageValidationErrors(state, "1d", {}, "builder_state", { [node.id]: 241 }), []);
+  assert.equal(dailyMovingAveragePeriodError(0), "기간은 1 이상의 정수여야 합니다");
   assert.equal(dailyMovingAveragePeriodError(265, 265), undefined);
   assert.equal(dailyMovingAveragePeriodError(266, 265), "봉 부족(확보 265봉)");
   assert.equal(DAILY_MOVING_AVERAGE_LIMIT_REASON, "실행 시 확보 봉 수로 판정");
@@ -129,6 +130,9 @@ test("P6 preserves MA references; WTS validates overrides against actual bars", 
   assert.equal(state.indicators[0].indicatorId, "$kind");
   assert.equal(state.indicators[0].params.period, "$period");
   assert.deepEqual(movingAverageRuntimeParamLimits(yaml, params, "1d"), {});
+  assert.deepEqual(movingAverageRuntimeParamLimits(yaml, params, "1d", { average: 265 }), { period: 265 });
+  assert.deepEqual(movingAverageRuntimeParamLimits(yaml, params, "1d", { average: 0 }), { period: 0 });
+  assert.deepEqual(movingAverageRuntimeParamLimits(yaml, params, "15m", { average: 265 }), {});
   assert.match(movingAverageValidationErrors(state, "1d", params, "server_yaml", { average: 240 })[0], /봉 부족\(확보 240봉\)/);
   assert.deepEqual(movingAverageValidationErrors(state, "1d", params, "server_yaml", { average: 265 }), []);
   const oldFetch = globalThis.fetch;

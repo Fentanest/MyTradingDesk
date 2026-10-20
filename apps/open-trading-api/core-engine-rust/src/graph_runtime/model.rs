@@ -242,14 +242,13 @@ pub fn node_series_ref(node: &RuntimeGraphNode, base_timeframe: &str) -> Runtime
     }
 }
 
-/// Execution without observed history must not authorize a daily MA.
-/// Callers must use `_with_bars` after history admission; save-time deferral
-/// is not evidence that a strategy is ready to execute.
+/// Save/activation checks validate the period, not history availability.
+/// Execution must additionally call `_with_bars` after history admission.
 pub fn validate_daily_moving_average_periods(
     plan: &RuntimeGraphPlan,
     base_timeframe: &str,
 ) -> Result<(), String> {
-    validate_daily_moving_average_periods_with_bars(plan, base_timeframe, &HashMap::new())
+    validate_daily_moving_average_periods_impl(plan, base_timeframe, None)
 }
 
 /// Counts must come from this execution's eligible series in the 400-day window,
@@ -260,28 +259,23 @@ pub fn validate_daily_moving_average_periods_with_bars(
     base_timeframe: &str,
     available_bars: &HashMap<RuntimeSeriesRef, usize>,
 ) -> Result<(), String> {
-    for node in plan.nodes.values().filter(|node| node.kind == "indicator") {
+    validate_daily_moving_average_periods_impl(plan, base_timeframe, Some(available_bars))
+}
+
+pub(crate) fn is_daily_moving_average_node(node: &RuntimeGraphNode, base_timeframe: &str) -> bool {
+    let id = read_json_string(node.data.get("indicator_id")).unwrap_or_default();
+    node.kind == "indicator" && node_series_ref(node, base_timeframe).timeframe == "1d"
+        && matches!(id.as_str(), "sma" | "ema" | "dema" | "tema" | "hma" | "kama"
+            | "alma" | "lwma" | "trima" | "t3" | "zlema" | "wma" | "frama" | "vidya")
+}
+
+fn validate_daily_moving_average_periods_impl(
+    plan: &RuntimeGraphPlan,
+    base_timeframe: &str,
+    available_bars: Option<&HashMap<RuntimeSeriesRef, usize>>,
+) -> Result<(), String> {
+    for node in plan.nodes.values().filter(|node| is_daily_moving_average_node(node, base_timeframe)) {
         let id = read_json_string(node.data.get("indicator_id")).unwrap_or_default();
-        if !matches!(
-            id.as_str(),
-            "sma"
-                | "ema"
-                | "dema"
-                | "tema"
-                | "hma"
-                | "kama"
-                | "alma"
-                | "lwma"
-                | "trima"
-                | "t3"
-                | "zlema"
-                | "wma"
-                | "frama"
-                | "vidya"
-        ) || node_series_ref(node, base_timeframe).timeframe != "1d"
-        {
-            continue;
-        }
         let params = node.data.get("params").and_then(Value::as_object)
             .map(|params| params.iter().map(|(key, value)| (
                 key.clone(), super::interpreter::resolve_param_value(value, &plan.params),
@@ -290,6 +284,10 @@ pub fn validate_daily_moving_average_periods_with_bars(
         let period = resolve_indicator(&id, "value", &params)
             .and_then(|resolved| resolved.params.first().copied())
             .ok_or_else(|| format!("{}: 기간 미확인", node.title))?;
+        if !period.is_finite() || period < 1.0 || period.fract() != 0.0 {
+            return Err(format!("{}: 기간은 1 이상의 정수여야 합니다", node.title));
+        }
+        let Some(available_bars) = available_bars else { continue };
         let count = available_bars.get(&node_series_ref(node, base_timeframe))
             .ok_or_else(|| format!("{}: 확보 봉 수 미확인", node.title))?;
         if period > *count as f64 {
@@ -2302,8 +2300,8 @@ mod tests {
     #[test]
     fn sw_p17_daily_actual_bars_and_unknown() {
         let plan = period_limit_plan("context");
-        // Execution cannot infer availability from calendar days.
-        assert!(validate_daily_moving_average_periods(&plan, "1d").unwrap_err().contains("확보 봉 수 미확인"));
+        // Activation defers availability; execution requires observed counts.
+        validate_daily_moving_average_periods(&plan, "1d").unwrap();
         let key = RuntimeSeriesRef::new("self", "1d");
         let mut counts = HashMap::from([(key.clone(), 265)]);
         validate_daily_moving_average_periods_with_bars(&plan, "1d", &counts).unwrap();
