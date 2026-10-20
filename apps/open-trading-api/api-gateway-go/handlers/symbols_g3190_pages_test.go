@@ -94,6 +94,7 @@ func TestG3190PagesCompletePastOldLimitAndStopAtN(t *testing.T) {
 	for _, group := range []string{"0", "2", "1"} {
 		t.Run(group, func(t *testing.T) {
 			store, calls := g3190PagesStore(t, g3190Pages(t))
+			preloadLSOverseasMaster(t, store, group)
 			items, stale, err := store.load(context.Background(), "prod", "US", group)
 			wantRows, wantNAS, wantNYS := 17, 11, 6
 			if group == "2" {
@@ -146,6 +147,7 @@ func TestG3190IncompletePagesNeverCache(t *testing.T) {
 				pages["2"][0].Payload["g3190OutBlock1"] = []any{}
 			}
 			store, calls := g3190PagesStore(t, pages)
+			preloadLSOverseasMaster(t, store, "0")
 			app := fiber.New()
 			app.Get("/search", lsOverseasSymbolSearchHandler(store))
 			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q=seagate&exchange=all", nil), -1)

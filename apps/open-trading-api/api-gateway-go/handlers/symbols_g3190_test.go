@@ -67,6 +67,7 @@ func g3190FixtureStore(t *testing.T, failureCode string) (*lsOverseasSymbolStore
 
 func TestG3190ProductionFixtureFillsCacheAndSearchesNames(t *testing.T) {
 	store, calls := g3190FixtureStore(t, "")
+	preloadLSOverseasMaster(t, store, "0")
 	app := fiber.New()
 	app.Get("/api/symbols/overseas/search", lsOverseasSymbolSearchHandler(store))
 	for _, query := range []struct{ name, symbol string }{{"seagate", "STX"}, {"apple", "AAPL"}, {"cloudflare", "NET"}} {
@@ -110,6 +111,7 @@ func TestG3190ProductionFixtureFillsCacheAndSearchesNames(t *testing.T) {
 
 func TestG3190FailureCodeStillRejectsPopulatedOutBlock(t *testing.T) {
 	store, _ := g3190FixtureStore(t, "IGW99999")
+	preloadLSOverseasMaster(t, store, "0")
 	app := fiber.New()
 	app.Get("/search", lsOverseasSymbolSearchHandler(store))
 	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q=seagate&exchange=all", nil), -1)

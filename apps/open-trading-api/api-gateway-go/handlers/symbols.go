@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,8 @@ import (
 func RegisterSymbols(g fiber.Router, d *Deps) {
 	store := &symbolStore{root: d.DataRoot}
 	overseasStore := &lsOverseasSymbolStore{root: d.DataRoot, client: d.LS}
+	// Warm the default master without making startup or a search wait for LS.
+	_, _, _ = overseasStore.load(context.Background(), "prod", "US", "0")
 
 	g.Get("/search", func(c *fiber.Ctx) error {
 		q := strings.TrimSpace(c.Query("q"))
@@ -199,14 +202,23 @@ type lsOverseasSymbolCache struct {
 	fetchedAt time.Time
 }
 
+var errLSOverseasSymbolsLoading = errors.New("ls overseas symbol master loading")
+
+type lsOverseasSymbolRefresh struct {
+	loading bool
+	retryAt time.Time
+	err     error
+}
+
 type lsOverseasSymbolStore struct {
 	root   string
 	client interface {
 		Call(ctx context.Context, profile string, resourceURL string, trCD string, body map[string]any) ([]byte, map[string]any, error)
 		CallWithContinuation(ctx context.Context, profile string, resourceURL string, trCD string, body map[string]any, continuationKey string) ([]byte, map[string]any, error)
 	}
-	mu    sync.RWMutex
-	cache map[string]lsOverseasSymbolCache
+	mu      sync.RWMutex
+	cache   map[string]lsOverseasSymbolCache
+	refresh map[string]lsOverseasSymbolRefresh
 }
 
 func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
@@ -272,13 +284,11 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		}
 
 		items, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
-		if loadErr == nil {
-			for _, row := range items {
-				if !lsOverseasContains(row, q) {
-					continue
-				}
-				add(row, lsOverseasScore(row, q, upperQuery))
+		for _, row := range items {
+			if !lsOverseasContains(row, q) {
+				continue
 			}
+			add(row, lsOverseasScore(row, q, upperQuery))
 		}
 		for _, row := range lsConfiguredOverseasSymbols() {
 			if !lsOverseasContains(row, q) {
@@ -292,7 +302,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			}
 			add(row, lsOverseasScore(row, q, upperQuery))
 		}
-		if loadErr != nil && len(scored) == 0 {
+		if loadErr != nil && loadErr != errLSOverseasSymbolsLoading && len(scored) == 0 {
 			return errJSON(c, fiber.StatusBadGateway, loadErr.Error())
 		}
 
@@ -396,45 +406,59 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 	return row, nil
 }
 
-func (s *lsOverseasSymbolStore) load(ctx context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, bool, error) {
+// load returns the last complete master immediately and starts at most one refresh
+// per key. A failed refresh keeps the old master and is retried only on a later
+// request after a cooldown; per-call retries remain owned by the LS client.
+func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, bool, error) {
 	if s == nil {
 		return nil, false, fmt.Errorf("ls overseas symbol store not configured")
 	}
-	if s.cache == nil {
-		s.mu.Lock()
-		if s.cache == nil {
-			s.cache = map[string]lsOverseasSymbolCache{}
-		}
-		s.mu.Unlock()
-	}
 	key := natcode + ":" + exgubun
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cache == nil {
+		s.cache = map[string]lsOverseasSymbolCache{}
+	}
+	if s.refresh == nil {
+		s.refresh = map[string]lsOverseasSymbolRefresh{}
+	}
+	entry, ok := s.cache[key]
+	if !ok {
+		if items, fetchedAt, found := s.loadDisk(natcode, exgubun); found {
+			entry = lsOverseasSymbolCache{items: items, fetchedAt: fetchedAt}
+			s.cache[key] = entry
+			ok = true
+		}
+	}
+	items := append([]lsOverseasSymbol(nil), entry.items...)
 	now := time.Now()
-
-	s.mu.RLock()
-	if entry, ok := s.cache[key]; ok && now.Sub(entry.fetchedAt) < lsOverseasSymbolCacheTTL {
-		items := append([]lsOverseasSymbol(nil), entry.items...)
-		s.mu.RUnlock()
+	if ok && now.Sub(entry.fetchedAt) < lsOverseasSymbolCacheTTL {
 		return items, false, nil
 	}
-	s.mu.RUnlock()
-
-	if items, fetchedAt, ok := s.loadDisk(natcode, exgubun); ok && now.Sub(fetchedAt) < lsOverseasSymbolCacheTTL {
-		s.storeMemory(key, items, fetchedAt)
-		return append([]lsOverseasSymbol(nil), items...), false, nil
+	state := s.refresh[key]
+	if !state.loading && !now.Before(state.retryAt) {
+		s.refresh[key] = lsOverseasSymbolRefresh{loading: true}
+		go func() {
+			items, err := s.fetch(context.Background(), profile, natcode, exgubun)
+			if err == nil {
+				fetchedAt := time.Now()
+				s.storeMemory(key, items, fetchedAt)
+				_ = s.storeDisk(natcode, exgubun, items, fetchedAt)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			state := lsOverseasSymbolRefresh{err: err}
+			if err != nil {
+				state.retryAt = time.Now().Add(30 * time.Second)
+			}
+			s.refresh[key] = state
+		}()
+		state = s.refresh[key]
 	}
-
-	items, err := s.fetch(ctx, profile, natcode, exgubun)
-	if err == nil {
-		fetchedAt := time.Now()
-		s.storeMemory(key, items, fetchedAt)
-		_ = s.storeDisk(natcode, exgubun, items, fetchedAt)
-		return append([]lsOverseasSymbol(nil), items...), false, nil
+	if state.err != nil {
+		return items, ok, state.err
 	}
-	if items, fetchedAt, ok := s.loadDisk(natcode, exgubun); ok {
-		s.storeMemory(key, items, fetchedAt)
-		return append([]lsOverseasSymbol(nil), items...), true, err
-	}
-	return nil, false, err
+	return items, ok, errLSOverseasSymbolsLoading
 }
 
 func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, error) {
