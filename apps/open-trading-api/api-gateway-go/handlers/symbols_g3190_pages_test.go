@@ -95,7 +95,7 @@ func TestG3190PagesCompletePastOldLimitAndStopAtN(t *testing.T) {
 		t.Run(group, func(t *testing.T) {
 			store, calls := g3190PagesStore(t, g3190Pages(t))
 			preloadLSOverseasMaster(t, store, group)
-			items, stale, err := store.load(context.Background(), "prod", "US", group)
+			items, _, stale, err := store.load(context.Background(), "prod", "US", group)
 			wantRows, wantNAS, wantNYS := 17, 11, 6
 			if group == "2" {
 				wantRows, wantNYS = 11, 0
@@ -115,7 +115,7 @@ func TestG3190PagesCompletePastOldLimitAndStopAtN(t *testing.T) {
 			if len(store.cache["US:"+group].items) != wantRows {
 				t.Fatal("memory cache incomplete")
 			}
-			if _, _, err := store.load(context.Background(), "prod", "US", group); err != nil || calls["2"] != wantNAS || calls["1"] != wantNYS {
+			if _, _, _, err := store.load(context.Background(), "prod", "US", group); err != nil || calls["2"] != wantNAS || calls["1"] != wantNYS {
 				t.Fatalf("cache reuse: err=%v calls=%v", err, calls)
 			}
 		})

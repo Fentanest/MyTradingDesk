@@ -177,9 +177,8 @@ func TestLSOverseasSearchProbesTickerMissingFromMaster(t *testing.T) {
 // D18: feed-list and assist rows obey the exchange group like the master.
 func TestLSOverseasSearchSupplementalRowsObeyExchangeFilter(t *testing.T) {
 	store := &lsOverseasSymbolStore{root: t.TempDir(), client: &fakeLSOverseasBlankVerifiedTickerClient{}}
-	for _, group := range []string{"0", "1", "2"} {
-		preloadLSOverseasMaster(t, store, group)
-	}
+	// Groups are filtered from the all-exchanges master once it is loaded.
+	preloadLSOverseasMaster(t, store, "0")
 	app := fiber.New()
 	app.Get("/search", lsOverseasSymbolSearchHandler(store))
 	exchanges := func(query, exchange string) map[string]string {

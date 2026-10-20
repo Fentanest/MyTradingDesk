@@ -24,7 +24,7 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 	store := &symbolStore{root: d.DataRoot}
 	overseasStore := &lsOverseasSymbolStore{root: d.DataRoot, client: d.LS}
 	// Warm the default master without making startup or a search wait for LS.
-	_, _, _ = overseasStore.load(context.Background(), "prod", "US", "0")
+	_, _, _, _ = overseasStore.load(context.Background(), "prod", "US", "0")
 
 	g.Get("/search", func(c *fiber.Ctx) error {
 		q := strings.TrimSpace(c.Query("q"))
@@ -280,7 +280,10 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		}
 
 		upperQuery := strings.ToUpper(q)
-		items, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
+		items, fetchedAt, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
+		// A master (fresh or expired) is a complete listing; without one only
+		// the probe, feed list and assist table were searched.
+		hasMaster := loadErr == nil || stale
 		// g3104 only verifies the exact ticker. When the loaded master (fresh or
 		// expired) already has it, do not make the search wait on LS for it; the
 		// probe stays for a cold master and for listings g3190 omits (2026-10-21
@@ -317,7 +320,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			}
 			add(row, lsOverseasScore(row, q, upperQuery))
 		}
-		if loadErr != nil && loadErr != errLSOverseasSymbolsLoading && len(scored) == 0 {
+		if !hasMaster && loadErr != errLSOverseasSymbolsLoading && len(scored) == 0 {
 			return errJSON(c, fiber.StatusBadGateway, loadErr.Error())
 		}
 
@@ -343,10 +346,13 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			"total":           len(out),
 			"items":           out,
 		}
+		if hasMaster {
+			response["master_fetched_at"] = fetchedAt.Format(time.RFC3339)
+		}
 		if stale {
 			response["stale"] = true
 		}
-		if loadErr != nil {
+		if !hasMaster {
 			response["partial"] = true
 			response["warning"] = loadErr.Error()
 		}
@@ -421,14 +427,16 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 	return row, nil
 }
 
-// load returns the last complete master immediately and starts at most one refresh
-// per key. A failed refresh keeps the old master and is retried only on a later
-// request after a cooldown; per-call retries remain owned by the LS client.
-func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, bool, error) {
+// load returns the last complete master immediately (with its fetch time) and
+// starts at most one refresh per key. A failed refresh keeps the old master and
+// is retried only on a later request after a cooldown; per-call retries remain
+// owned by the LS client. The NAS ("2") and NYS+AMS ("1") groups are subsets of
+// the all-exchanges master ("0"), so a group is filtered from it whenever it is
+// in memory or on disk; the group's own g3190 master is read only without it.
+func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, time.Time, bool, error) {
 	if s == nil {
-		return nil, false, fmt.Errorf("ls overseas symbol store not configured")
+		return nil, time.Time{}, false, fmt.Errorf("ls overseas symbol store not configured")
 	}
-	key := natcode + ":" + exgubun
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cache == nil {
@@ -437,6 +445,24 @@ func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode 
 	if s.refresh == nil {
 		s.refresh = map[string]lsOverseasSymbolRefresh{}
 	}
+	if exgubun != "0" {
+		if _, ok := s.cachedLocked(natcode, "0"); ok {
+			all, fetchedAt, stale, err := s.loadLocked(profile, natcode, "0")
+			group := make([]lsOverseasSymbol, 0, len(all))
+			for _, row := range all {
+				if lsOverseasExchangeGroup(row.Exchange) == exgubun {
+					group = append(group, row)
+				}
+			}
+			return group, fetchedAt, stale, err
+		}
+	}
+	return s.loadLocked(profile, natcode, exgubun)
+}
+
+// cachedLocked returns the memory entry, adopting a disk cache file first.
+func (s *lsOverseasSymbolStore) cachedLocked(natcode string, exgubun string) (lsOverseasSymbolCache, bool) {
+	key := natcode + ":" + exgubun
 	entry, ok := s.cache[key]
 	if !ok {
 		if items, fetchedAt, found := s.loadDisk(natcode, exgubun); found {
@@ -445,10 +471,16 @@ func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode 
 			ok = true
 		}
 	}
+	return entry, ok
+}
+
+func (s *lsOverseasSymbolStore) loadLocked(profile string, natcode string, exgubun string) ([]lsOverseasSymbol, time.Time, bool, error) {
+	key := natcode + ":" + exgubun
+	entry, ok := s.cachedLocked(natcode, exgubun)
 	items := append([]lsOverseasSymbol(nil), entry.items...)
 	now := time.Now()
 	if ok && now.Sub(entry.fetchedAt) < lsOverseasSymbolCacheTTL {
-		return items, false, nil
+		return items, entry.fetchedAt, false, nil
 	}
 	state := s.refresh[key]
 	if !state.loading && !now.Before(state.retryAt) {
@@ -471,9 +503,9 @@ func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode 
 		state = s.refresh[key]
 	}
 	if state.err != nil {
-		return items, ok, state.err
+		return items, entry.fetchedAt, ok, state.err
 	}
-	return items, ok, errLSOverseasSymbolsLoading
+	return items, entry.fetchedAt, ok, errLSOverseasSymbolsLoading
 }
 
 func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, error) {
