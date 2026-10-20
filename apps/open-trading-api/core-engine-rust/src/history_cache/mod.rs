@@ -641,6 +641,16 @@ async fn read_for_consumer<P: provider::Provider>(
         }
     };
     response.provider_calls = calls;
+    // KIS index minutes have no historical cursor. Once the entire saved
+    // segment precedes the supplied window, overlap is impossible. Compare
+    // BEFORE normalization: filtering/aggregation must not hide an overlap.
+    let starts_new_segment = request.key.market == "kr"
+        && request.key.index()
+        && request.key.timeframe.ends_with('m')
+        && batch.pending_before.is_none()
+        && saved.as_ref().and_then(|s| s.bars.last()).is_some_and(|last| {
+            batch.bars.first_key_value().is_some_and(|(first, _)| last.ts < *first)
+        });
     if provider::normalize(root, &query, &mut batch).is_err() {
         return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
     }
@@ -665,7 +675,16 @@ async fn read_for_consumer<P: provider::Provider>(
                 return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
             }
         } else if absent {
-            return Ok(response.fail(Health::Unverified, "overlap_verification_unavailable"));
+            if starts_new_segment && !batch.bars.is_empty() {
+                // No old row is verified or merged. Atomically replace only
+                // after calendar/finality checks below; missing dates retain
+                // provider_not_provided continuity, never fabricated candles.
+                saved = None;
+                response.display_bars.clear();
+                response.discarded = true;
+            } else {
+                return Ok(response.fail(Health::Unverified, "overlap_verification_unavailable"));
+            }
         }
     }
     response.provider_calls = calls;
@@ -745,9 +764,10 @@ async fn read_for_consumer<P: provider::Provider>(
     }
     let first_supplied = merged.keys().next().copied();
     for e in &calendar {
-        if watch_bot && pending_before.is_none() && first_supplied.is_some_and(|first| e.ts < first)
+        if watch_bot && !request.key.index() && pending_before.is_none()
+            && first_supplied.is_some_and(|first| e.ts < first)
         {
-            continue; // pre-listing is not a missing bar
+            continue; // stock pre-listing; an index's expired supply window is missing history
         }
         if e.state == PeriodState::Forming {
             if let Some(c) = batch.bars.get(&e.ts) {
