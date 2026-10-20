@@ -163,3 +163,17 @@ test("SW-P6 D37 a network failure shows no raw browser text", async () => {
   await tick();
   assert.equal(state.loadError, "비용 설정 조회 실패");
 });
+
+// SW-P6-F2 ST-02·ST-03·ST-05: rows say what an exclusion means for the user, not the gateway's internal state.
+test("SW-P6-F2 excluded rows show user wording instead of internal badges", async () => {
+  const { pricingCalculationText, pricingEvidenceText, pricingEditNote } = await import("./PricingSettingsPanel");
+  const internal = ["과세 유형 확인 전 계산 보류", "시장 일정 · 지원 증권사 고객 비용 미적용", "계좌 유형 확인 전 계산 보류", "미검증 · 계산 미사용"];
+  for (const badge of internal) assert.match(pricingCalculationText(badge), /— 계산에서 제외$/, badge);
+  assert.equal(pricingCalculationText("계좌 유형 확인 전 계산 보류"), "계좌 요율 유형 미지정 — 계산에서 제외");
+  assert.equal(pricingCalculationText("계산 사용"), "계산에 사용"); // control: applied rows stay applied
+  assert.equal(pricingEvidenceText("2차출처"), "비공식 출처");
+  const row = (owner: string, editable = false) => ({ owner_array: owner, editable, default: {} }) as unknown as Parameters<typeof pricingEditNote>[0];
+  assert.equal(pricingEditNote(row("market_charges"), true), "세금·제도 비용 · 변경 불가"); // US TAF is a fee, not a tax row
+  assert.equal(pricingEditNote(row("broker_pricing"), false), "계좌 선택 후 변경");
+  assert.equal(pricingEditNote(row("broker_pricing"), true), "다른 증권사용");
+});
