@@ -210,6 +210,21 @@ for service in "${SOURCE_SERVICES[@]}"; do
   fi
 done
 
+# 빌드 문맥은 작업트리다. HEAD revision 라벨은 작업트리가 그 커밋과 같을 때만 붙인다.
+# 빌드 전과 빌드 뒤에 모두 확인해 빌드 중 HEAD 이동·파일 변경도 잡는다.
+require_clean_build_inputs() {
+  local stage="$1" current_head status
+  if ! current_head="$(git rev-parse --verify HEAD)" || ! status="$(git status --porcelain --untracked-files=normal)"; then
+    echo "작업트리 상태를 확인할 수 없어 revision ${EXPECTED_REVISION}로 빌드하지 않습니다" >&2
+    exit 2
+  fi
+  if [[ "${current_head}" != "${EXPECTED_REVISION}" || -n "${status}" ]]; then
+    echo "빌드 입력이 revision ${EXPECTED_REVISION}과 다릅니다(${stage}): HEAD=${current_head} 커밋되지 않은 변경 $(grep -c . <<<"${status}")개" >&2
+    [[ -z "${status}" ]] || printf '%s\n' "${status}" >&2
+    exit 2
+  fi
+}
+
 verify_images() {
   local image label
   for image in "${!UNIQUE_IMAGES[@]}"; do
@@ -270,7 +285,9 @@ case "${MODE}" in
   build)
     build_args=(build)
     [[ "${NO_CACHE_REQUESTED}" == "0" ]] || build_args+=(--no-cache)
+    require_clean_build_inputs "빌드 전"
     compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
+    require_clean_build_inputs "빌드 뒤"
     verify_images
     echo "source image 빌드 확인 완료: revision=${EXPECTED_REVISION} images=9"
     ;;
@@ -282,7 +299,9 @@ case "${MODE}" in
   deploy)
     build_args=(build)
     [[ "${NO_CACHE_REQUESTED}" == "0" ]] || build_args+=(--no-cache)
+    require_clean_build_inputs "빌드 전"
     compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
+    require_clean_build_inputs "빌드 뒤"
     # .env의 allowlist 키를 owner 파일로 옮긴다(값 출력 없음, 빈 값은 기존 파일 보존).
     # compose보다 먼저 돌아 secrets 디렉터리를 실행자 소유로 만든다. 서비스별 값 없는
     # 지문(파일 이름·mtime_ns·크기)을 라벨 보간 변수로 넘기면 일반 compose up이 의존·
