@@ -4,6 +4,41 @@ export function indexDataNotice(reason: string | undefined, intraday: boolean): 
   return reason ? "조회 실패" : "데이터 없음";
 }
 import type { TileSnapshot } from "@/lib/boards/indices-data";
+import type { IndexTimeframe } from "@/lib/boards/indices-data";
+import type { IndicesRangePreset } from "./IndicesWorkbenchChart";
+
+export const indexRangeLabels: Record<IndicesRangePreset, string> = {
+  "1D": "1일", "5D": "5일", "1M": "1개월", "3M": "3개월", "6M": "6개월",
+  YTD: "연초부터", "1Y": "1년", "5Y": "5년", ALL: "전체",
+};
+
+/** The intraday endpoint contains one session; a year bar cannot show one day. */
+export function indexRanges(timeframe: IndexTimeframe): IndicesRangePreset[] {
+  if (timeframe === "intraday") return ["ALL"];
+  if (timeframe === "Y") return ["5Y", "ALL"];
+  if (timeframe === "M") return ["1Y", "5Y", "ALL"];
+  if (timeframe === "W") return ["3M", "6M", "YTD", "1Y", "5Y", "ALL"];
+  return ["1M", "3M", "6M", "YTD", "1Y", "ALL"];
+}
+
+/** Date ranges follow actual source dates, not an assumed number of daily bars. */
+export function indexRangeCount(times: readonly number[], preset: IndicesRangePreset): number {
+  if (!times.length || preset === "ALL") return times.length;
+  const end = new Date(times[times.length - 1] * 1000);
+  const start = new Date(end);
+  if (preset === "YTD") start.setUTCMonth(0, 1);
+  else if (preset.endsWith("Y")) start.setUTCFullYear(start.getUTCFullYear() - Number(preset[0]));
+  else if (preset.endsWith("M")) {
+    // Clamp month-end instead of overflowing Feb into March.
+    const day = start.getUTCDate();
+    start.setUTCDate(1);
+    start.setUTCMonth(start.getUTCMonth() - Number(preset[0]));
+    const lastDay = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate();
+    start.setUTCDate(Math.min(day, lastDay));
+  } else start.setUTCDate(start.getUTCDate() - Number(preset[0]));
+  const first = times.findIndex(time => time >= start.getTime() / 1000);
+  return first < 0 ? 0 : times.length - first;
+}
 
 /** A quote-only refresh cannot erase the last chart from the same tile context. */
 export function retainIndexChart(next: TileSnapshot, previous?: TileSnapshot | null): TileSnapshot {

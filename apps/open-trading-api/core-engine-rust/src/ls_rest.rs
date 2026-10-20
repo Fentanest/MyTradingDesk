@@ -1055,6 +1055,18 @@ impl LsAuth {
                 ));
             }
             if payload.get(&expected_out_block).is_none() {
+                // t3518 returns success + this business message, without either
+                // output block, for an unavailable series (SPX/DJI minutes and
+                // ticks, observed 2026-10-21). Keep it an upstream failure, not
+                // an empty successful chart or a schema-change diagnosis.
+                if tr_cd == "t3518"
+                    && payload.get("rsp_msg").and_then(Value::as_str)
+                        == Some("자료가 존재하지 않습니다.")
+                {
+                    return Err(anyhow!(
+                        "ls t3518 no_data: rsp_cd={rsp_cd}, rsp_msg=자료가 존재하지 않습니다."
+                    ));
+                }
                 return Err(anyhow!(
                     "ls {tr_cd} response missing expected {expected_out_block}"
                 ));
@@ -1186,7 +1198,8 @@ impl LsAuth {
             .ok_or_else(|| anyhow!("unsupported overseas index timeframe"))?;
         let count = count.clamp(2, 500);
         let mut rows = std::collections::BTreeMap::new();
-        let (mut date, mut time, mut key) = (String::new(), String::new(), String::new());
+        // Official first-page cursor is a space, not an empty string.
+        let (mut date, mut time, mut key) = (" ".to_owned(), " ".to_owned(), String::new());
         let mut seen = std::collections::HashSet::new();
         let mut pages = 0;
         let mut complete = false;
@@ -2531,6 +2544,35 @@ mod tests {
 
 
     #[tokio::test]
+    async fn sw_p14_t3518_no_data_is_not_schema_success_or_business_error_masking() {
+        // Exact no-data envelope observed for SPI@SPX / DJI@DJI via coordinator.
+        let app = axum::Router::new().route("/v2/execute", axum::routing::post(
+            |axum::Json(request): axum::Json<Value>| async move {
+                let symbol = request["body"]["t3518InBlock"]["symbol"].as_str().unwrap();
+                let payload = match symbol {
+                    "SPI@SPX" => json!({"rsp_cd":"00000","rsp_msg":"자료가 존재하지 않습니다."}),
+                    "DJI@DJI" => json!({"rsp_cd":"09999","rsp_msg":"자료가 존재하지 않습니다.","t3518OutBlock":{}}),
+                    _ => json!({"rsp_cd":"00000","rsp_msg":"조회완료"}),
+                };
+                axum::Json(json!({"status":200, "headers":{"tr_cont":"N","tr_cont_key":"0"},
+                    "payload":payload, "attempts":1, "result":"success", "outcome_unknown":false}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let ls = LsAuth::test_fixture_at(&format!("http://{addr}"));
+        for (symbol, expected) in [
+            ("SPI@SPX", "no_data: rsp_cd=00000, rsp_msg=자료가 존재하지 않습니다."),
+            ("DJI@DJI", "rsp_cd=09999"),
+            ("NAS@IXIC", "response missing expected t3518OutBlock"),
+        ] {
+            let error = ls.fetch_overseas_index_series(symbol, "15m", 2).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{symbol}: {error}");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn split_p3d_index_walk_preserves_continuation_and_quote() {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let seen = calls.clone();
@@ -2576,6 +2618,8 @@ mod tests {
         assert_eq!(seen.len(), 3);
         assert_eq!(seen[0]["lane"], "interactive-market-data");
         assert_eq!(seen[0]["body"]["t3518InBlock"]["kind"], "S");
+        assert_eq!(seen[0]["body"]["t3518InBlock"]["cts_date"], " ");
+        assert_eq!(seen[0]["body"]["t3518InBlock"]["cts_time"], " ");
         assert_eq!(seen[1]["body"]["t3518InBlock"]["cts_date"], "20260601");
         assert_eq!(seen[1]["body"]["t3518InBlock"]["cts_time"], "093000");
         assert_eq!(seen[1]["continuation"], true);

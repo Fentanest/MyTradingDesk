@@ -29,6 +29,7 @@ import {
 } from "@/generated/frontend-shared/design/tokens";
 import { formatIndexTime } from "@/lib/boards/index-series";
 import { assignPriceScales } from "./price-scale-assignment";
+import { indexRangeCount } from "./index-display";
 
 import { toLineData, toChartRows, type LineRow, type ChartRow, type OverlayPoint } from "./overlay-points";
 export { buildOverlayPoints, type OverlayPoint } from "./overlay-points";
@@ -93,10 +94,10 @@ const MA_DEFINITIONS: {
   period: number;
   color: string;
 }[] = [
-  { key: "ma20", label: "SMA 20", period: 20, color: TV_COLORS.ma20 },
-  { key: "ma50", label: "SMA 50", period: 50, color: TV_COLORS.ma50 },
-  { key: "ma100", label: "SMA 100", period: 100, color: TV_COLORS.ma100 },
-  { key: "ma200", label: "SMA 200", period: 200, color: TV_COLORS.ma200 },
+  { key: "ma20", label: "이동평균 20", period: 20, color: TV_COLORS.ma20 },
+  { key: "ma50", label: "이동평균 50", period: 50, color: TV_COLORS.ma50 },
+  { key: "ma100", label: "이동평균 100", period: 100, color: TV_COLORS.ma100 },
+  { key: "ma200", label: "이동평균 200", period: 200, color: TV_COLORS.ma200 },
 ];
 
 function formatSeriesValue(value: number, normalize: boolean) {
@@ -126,18 +127,6 @@ function movingAverage(rows: ChartRow[], period: number) {
     }
   });
   return result;
-}
-
-function rangeBarCount(preset: IndicesRangePreset, total: number) {
-  if (preset === "ALL") return total;
-  if (preset === "1D") return Math.min(total, 120);
-  if (preset === "5D") return Math.min(total, 5 * 120);
-  if (preset === "1M") return Math.min(total, 22);
-  if (preset === "3M") return Math.min(total, 66);
-  if (preset === "6M") return Math.min(total, 132);
-  if (preset === "YTD") return Math.min(total, 180);
-  if (preset === "1Y") return Math.min(total, 252);
-  return Math.min(total, 252 * 5);
 }
 
 function latestValue(row: ChartRow | LineRow | undefined) {
@@ -175,6 +164,7 @@ export function IndicesWorkbenchChart({
   const directionRef = useRef(directionColors("dark", market));
   const toolRef = useRef(tool);
   const latestRowCountRef = useRef(0);
+  const latestTimesRef = useRef<number[]>([]);
   const lastFitKeyRef = useRef("");
   // 시리즈 "구조"(종류/옵션에 구워지는 값들)의 시그니처. 구조가 그대로면 5초
   // 데이터 갱신 때 시리즈를 파괴/재생성하지 않고 setData만 호출해 팬/줌·그린
@@ -185,7 +175,7 @@ export function IndicesWorkbenchChart({
   const onDrawingsChangeRef = useRef(onDrawingsChange);
 
   const primary = useMemo(
-    () => series.find((item) => item.key === primaryKey) ?? series[0] ?? null,
+    () => primaryKey ? series.find((item) => item.key === primaryKey) ?? null : series[0] ?? null,
     [primaryKey, series],
   );
   const priceScales = useMemo(
@@ -264,15 +254,18 @@ export function IndicesWorkbenchChart({
       rightPriceScale: {
         borderVisible: false,
         visible: true,
+        entireTextOnly: true,
         scaleMargins: { top: 0.12, bottom: 0.24 },
       },
       leftPriceScale: {
         borderVisible: false,
         visible: false,
+        entireTextOnly: true,
         scaleMargins: { top: 0.12, bottom: 0.24 },
       },
       timeScale: {
         borderVisible: false,
+        lockVisibleTimeRangeOnResize: true,
         barSpacing: 8,
         minBarSpacing: 2,
         rightOffset: 10,
@@ -418,11 +411,11 @@ export function IndicesWorkbenchChart({
       chart.timeScale().fitContent();
       return;
     }
-    const count = rangeBarCount(rangePreset, latestRowCountRef.current);
+    const count = indexRangeCount(latestTimesRef.current, rangePreset);
     if (count > 0) {
       chart.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, latestRowCountRef.current - count),
-        to: latestRowCountRef.current + 8,
+        from: Math.max(0, latestRowCountRef.current - count) - 0.5,
+        to: latestRowCountRef.current - 0.5,
       });
     }
   }, [rangePreset]);
@@ -457,11 +450,9 @@ export function IndicesWorkbenchChart({
     const primaryLineData = primary
       ? toLineData(primary.points, normalize)
       : [];
-    latestRowCountRef.current = Math.max(
-      primaryRows.length,
-      primaryLineData.length,
-      ...series.map((item) => item.points.length),
-    );
+    // Lightweight Charts logical positions use the union of all series times.
+    latestTimesRef.current = [...new Set(series.flatMap(item => item.points.map(point => Number(point.time))))].sort((a, b) => a - b);
+    latestRowCountRef.current = latestTimesRef.current.length;
 
     const primaryData: ChartRow[] | LineRow[] = hasPrimaryCandles
       ? primaryRows
@@ -718,10 +709,10 @@ export function IndicesWorkbenchChart({
       if (rangePreset === "ALL") {
         chart.timeScale().fitContent();
       } else {
-        const count = rangeBarCount(rangePreset, latestRowCountRef.current);
+        const count = indexRangeCount(latestTimesRef.current, rangePreset);
         chart.timeScale().setVisibleLogicalRange({
-          from: Math.max(0, latestRowCountRef.current - count),
-          to: latestRowCountRef.current + 8,
+          from: Math.max(0, latestRowCountRef.current - count) - 0.5,
+          to: latestRowCountRef.current - 0.5,
         });
       }
     }
@@ -784,7 +775,7 @@ export function IndicesWorkbenchChart({
         style={{ display: "none", borderColor: TV_COLORS.border, background: TV_COLORS.bg, color: TV_COLORS.text }}
       />
       {latestRows.length > 0 ? (
-        <div className="pointer-events-none absolute left-3 top-3 z-10 flex max-w-[calc(100%-112px)] flex-wrap gap-x-4 gap-y-1 text-[11px] font-medium" style={{ color: TV_COLORS.text }}>
+        <div className="pointer-events-none absolute top-3 z-10 flex max-w-[calc(100%-152px)] flex-wrap gap-x-4 gap-y-1 text-[11px] font-medium" style={{ color: TV_COLORS.text, left: !normalize && [...priceScales.values()].includes("left") ? 76 : 12 }}>
           {latestRows.slice(0, 10).map((item) => (
             <span
               key={item.key}

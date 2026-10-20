@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { indexDataNotice, retainIndexChart } from "./index-display";
+import { indexDataNotice, retainIndexChart, indexRanges, indexRangeCount } from "./index-display";
+
+test("SW-P14-F1 ranges match the bar period and actual dates", () => {
+  assert.deepEqual(indexRanges("intraday"), ["ALL"]);
+  assert.deepEqual(indexRanges("Y"), ["5Y", "ALL"]);
+  assert.ok(indexRanges("D").includes("1M"));
+  const yearly = [2010, 2019, 2020, 2024, 2025].map(year => Date.UTC(year, 0, 1) / 1000);
+  assert.equal(indexRangeCount(yearly, "5Y"), 3);
+  assert.equal(indexRangeCount(yearly, "ALL"), 5);
+  const daily = ["2024-02-28", "2024-02-29", "2024-03-30", "2024-03-31"].map(date => Date.parse(date + "T00:00:00Z") / 1000);
+  assert.equal(indexRangeCount(daily, "1M"), 3);
+});
 
 test("UI-060 달력 미확정 오류는 당일 데이터 안내로 표시한다", () => {
   assert.equal(

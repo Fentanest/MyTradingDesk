@@ -108,6 +108,24 @@ test("P8 T2 US provider quote survives absent intraday series and keeps signed p
   });
 });
 
+test("SW-P14-F1 date-only t3521 updates retain the source date without claiming a stored close or live freshness", async () => {
+  const { fetchOverseasTile } = await import("./indices-data");
+  let price = "26474.50";
+  await withFetch(url => url.includes("index-quote")
+    ? { data: { t3521OutBlock: { close: price, date: "20261020", sign: "2", change: "43.61", diff: "0.16" } } }
+    : { unavailable: true, candles: [] }, async () => {
+    const first = await fetchOverseasTile(MAJOR_INDICES[4]);
+    price = "26475.10";
+    const next = await fetchOverseasTile(MAJOR_INDICES[4]);
+    assert.equal(first.price, 26474.50);
+    assert.equal(next.price, 26475.10);
+    assert.equal(next.dataAsOf, "20261020");
+    assert.equal(next.quoteSource, "observed");
+    assert.equal(next.freshness, undefined);
+    assert.equal(next.chartFreshness, "unavailable");
+  });
+});
+
 test("SW-P14 newer US observation keeps its price/date and excludes prior-day change", async () => {
   const { fetchOverseasTile, fetchOverseasDailySeries } = await import("./indices-data");
   await withFetch(url => url.includes("index-quote")
@@ -119,7 +137,7 @@ test("SW-P14 newer US observation keeps its price/date and excludes prior-day ch
     assert.equal(tile.dataAsOf, "20261020");
     assert.equal(tile.change, null);
     assert.equal(tile.changePct, null);
-    assert.equal(tile.quoteSource, "stored");
+    assert.equal(tile.quoteSource, "observed");
   });
   await withFetch(url => {
     assert.match(url, /timeframe=1y/);

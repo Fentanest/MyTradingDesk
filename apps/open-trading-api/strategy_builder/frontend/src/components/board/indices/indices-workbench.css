@@ -1,0 +1,87 @@
+/* Local layout repairs; shared market colours and board theme stay authoritative. */
+.indices-tile.ds-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+.indices-tile > .ds-row,
+.indices-tile > .ds-row > .ds-row {
+  flex-wrap: wrap;
+}
+.indices-tile .ds-prose-title,
+.indices-tile .ds-badge,
+.ds-indices-chart-shell .ds-badge,
+.ds-indices-chart-shell .ds-btn,
+.indices-heading strong {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.indices-tile svg { margin-top: auto !important; }
+.indices-tile-dates { min-height: 20px; }
+.indices-spark-empty {
+  height: 36px;
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  color: var(--ds-ink-muted);
+}
+.ds-indices-chart-shell .indices-heading {
+  flex-wrap: wrap;
+  overflow: visible !important;
+}
+.indices-chart-column { display: flex; flex-direction: column; min-height: 0; }
+.indices-plot { height: 520px; min-height: 300px; }
+.ds-indices-chart-shell .indices-plot .ds-indices-chart { height: 100% !important; }
+.indices-chart-empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--ds-ink-muted);
+  background: var(--ds-surface-sunken);
+}
+.indices-range-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px;
+  background: var(--ds-surface-sunken);
+}
+.indices-ranges { display: flex; flex-wrap: wrap; gap: 4px; }
+.indices-chart-summary { white-space: nowrap; color: var(--ds-ink-muted); }
+.ds-indices-chart-shell.is-expanded { display: flex; flex-direction: column; overflow: auto; }
+.ds-indices-chart-shell.is-expanded > .ds-card-head,
+.ds-indices-chart-shell.is-expanded > .ds-indices-secondary-tools { flex-shrink: 0; }
+.ds-indices-chart-shell.is-expanded .ds-indices-workbench-grid { flex: 1; }
+.ds-indices-chart-shell.is-expanded .indices-plot { flex: 1; height: auto; }
+
+@media (max-width: 900px) {
+  .ds-indices-chart-shell .ds-indices-workbench-grid {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+  }
+  .ds-indices-chart-shell .indices-chart-column { flex: none; }
+  .ds-indices-chart-shell.is-expanded .ds-indices-workbench-grid { flex: none; }
+  .ds-indices-chart-shell.is-expanded .indices-plot { flex: none; height: 360px; }
+  .ds-indices-chart-shell .ds-indices-toolbar { flex-wrap: wrap; }
+  .ds-indices-chart-shell .ds-indices-primary-tools {
+    flex: 1 1 100%;
+    flex-wrap: wrap !important;
+    overflow: visible;
+  }
+  .ds-indices-chart-shell .ds-indices-secondary-tools.is-open { flex-wrap: wrap; }
+  .ds-indices-chart-shell .ds-indices-secondary-tools > .ds-row {
+    flex: 1 1 100% !important;
+    flex-wrap: wrap;
+    flex-direction: row;
+    gap: 6px;
+  }
+  .ds-indices-chart-shell .ds-indices-secondary-tools .ds-btn { flex: 0 0 auto; }
+  .ds-indices-chart-shell .ds-indices-tools-toggle { min-height: 44px; }
+  .indices-plot { height: 360px; }
+  .ds-indices-chart-shell.is-expanded .indices-plot { min-height: 360px; }
+  .indices-range-bar .ds-btn { min-height: 44px; }
+}

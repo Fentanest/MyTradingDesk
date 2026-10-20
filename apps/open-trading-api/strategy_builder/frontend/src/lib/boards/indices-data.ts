@@ -159,7 +159,7 @@ export type TileSnapshot = {
   spark: number[];
   points: IndexChartPoint[];
   dataAsOf?: string;
-  quoteSource?: "live" | "stored";
+  quoteSource?: "live" | "observed";
   chartDataAsOf?: string;
   chartIntradayVerified?: boolean;
   chartError?: string;
@@ -439,6 +439,7 @@ export async function fetchOverseasTile(
   const price = toNumber(quote?.close);
   const date = String(quote?.date ?? "");
   if (price == null || price <= 0 || !/^\d{8}$/.test(date)) throw dataError("해외 지수 시세");
+  dateEpoch(date);
   const sign = String(quote?.sign ?? "");
   const signed = (value: unknown) => {
     const n = toNumber(value);
@@ -455,9 +456,10 @@ export async function fetchOverseasTile(
   const newerChart = hasChart && !stored?.stale && chartDateLabel! > date;
   return {
     price: newerChart ? points.at(-1)!.close : price,
-    // Date-only provider quote is a reference value, not a live timestamp.
-    quoteSource: "stored",
-    freshness: "fresh",
+    // t3521 is a polling observation, not a stored close: NASDAQ changes
+    // intraday while SPX/DJI can still report the preceding date. No provider
+    // time is present, so a successful HTTP fetch cannot prove live freshness.
+    quoteSource: "observed",
     dataAsOf: newerChart ? chartDateLabel : date,
     change: newerChart ? null : signed(quote?.change),
     changePct: newerChart ? null : signed(quote?.diff),

@@ -65,7 +65,7 @@ test("SW-P14 native periods keep UTC dates and US Y requests the server annual c
 
 test("U9 US numeric/string epoch, final stored date and conflicting duplicate errors",async()=>{
  const ts=Date.parse("2026-09-03T13:30:00Z")/1000;
- await mock(url=>url.includes("index-quote") ? usQuote : ({candles:[us(ts+900),us(String(ts)),us(ts)]}),async()=>{const p=await fetchOverseasTile(MAJOR_INDICES[3]);assert.equal(p.quoteSource,"stored");assert.equal(p.chartDataAsOf,"20260903");assert.deepEqual(p.points.map(x=>x.timestamp),[ts,ts+900]);});
+ await mock(url=>url.includes("index-quote") ? usQuote : ({candles:[us(ts+900),us(String(ts)),us(ts)]}),async()=>{const p=await fetchOverseasTile(MAJOR_INDICES[3]);assert.equal(p.quoteSource,"observed");assert.equal(p.chartDataAsOf,"20260903");assert.deepEqual(p.points.map(x=>x.timestamp),[ts,ts+900]);});
  await mock(url=>url.includes("index-quote") ? usQuote : ({candles:[us(ts),{...us(ts),volume:1}]}),async()=>{await assert.rejects(fetchOverseasTile(MAJOR_INDICES[3]),/충돌/);});
 });
 
