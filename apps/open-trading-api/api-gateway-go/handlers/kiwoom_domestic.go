@@ -649,7 +649,7 @@ func kiwoomPendingPages(ctx context.Context, client *kiwoom.Client, profile stri
 
 // A partial result is returned only alongside an error, for portfolio coverage.
 // Desktop callers must not cache it as a complete account or pending list.
-func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string) (map[string]any, error) {
+func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, onPage ...func()) (map[string]any, error) {
 	if client == nil {
 		return nil, fmt.Errorf("조회 실패")
 	}
@@ -680,6 +680,9 @@ func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr
 			return merged, fmt.Errorf("조회 미완료")
 		}
 		seenRows[string(signature)] = true
+		for _, observe := range onPage {
+			observe()
+		}
 		if merged == nil {
 			merged = raw
 		}

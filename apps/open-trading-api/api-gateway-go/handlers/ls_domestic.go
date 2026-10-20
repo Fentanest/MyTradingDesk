@@ -118,6 +118,8 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("ls", "t0425", err)
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
+	// t0425 queries the current book; it has no date input. Capture before I/O.
+	bookDate := kstDate()
 	raw, err := lsDomesticPages(
 		c.UserContext(), d.LS, profile,
 		"t0425",
@@ -143,7 +145,7 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	orders := lsNormalizeOrders(raw, true)
+	orders := lsNormalizeOrders(raw, true, bookDate)
 	out := successEnvelope("t0425", fiber.Map{
 		"orders":      orders,
 		"total_count": len(orders),
@@ -163,6 +165,8 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("ls", "t0425", err)
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
+	// t0425 queries the current book; it has no date input. Capture before I/O.
+	bookDate := kstDate()
 	raw, err := lsDomesticPages(
 		c.UserContext(), d.LS, profile,
 		"t0425",
@@ -188,7 +192,7 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	orders := lsNormalizeOrders(raw, false)
+	orders := lsNormalizeOrders(raw, false, bookDate)
 	out := successEnvelope("t0425", fiber.Map{
 		"orders":      orders,
 		"total_count": len(orders),
@@ -447,7 +451,7 @@ func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 	return holdings, summary
 }
 
-func lsNormalizeOrders(raw map[string]any, pendingOnly bool) []fiber.Map {
+func lsNormalizeOrders(raw map[string]any, pendingOnly bool, requestDate ...string) []fiber.Map {
 	items := firstArrayObjectsByKeys(raw, "t0425OutBlock1", "T0425OutBlock1", "output1", "orders")
 	orders := make([]fiber.Map, 0, len(items))
 	for _, item := range items {
@@ -468,6 +472,10 @@ func lsNormalizeOrders(raw map[string]any, pendingOnly bool) []fiber.Map {
 		if avgPrice == 0 {
 			avgPrice = mapFirstInt(item, "price", "Price", "order_price")
 		}
+		orderDate := mapFirstString(item, "orddt", "OrdDt", "ord_dt", "order_date")
+		if orderDate == "" && len(requestDate) > 0 {
+			orderDate = requestDate[0]
+		}
 		orders = append(orders, fiber.Map{
 			"order_no":                  orderNo,
 			"orgordno":                  asString(item["orgordno"]),
@@ -485,7 +493,7 @@ func lsNormalizeOrders(raw map[string]any, pendingOnly bool) []fiber.Map {
 			"total_filled_amount":       avgPrice * filledQty,
 			"filled_qty":                filledQty,
 			"unfilled_qty":              unfilledQty,
-			"order_date":                kstDate(),
+			"order_date":                orderDate,
 			"order_time":                mapFirstString(item, "ordtime", "OrdTime", "order_time"),
 			"cancelled":                 strings.Contains(mapFirstString(item, "status", "Status"), "취소"),
 			"status":                    firstNonEmptyString(mapFirstString(item, "status", "Status"), "open"),
@@ -592,7 +600,7 @@ func (lsBroker) ValidateResolution(req OrderResolutionRequest, revision string, 
 
 // Both the body CTS and transport continuation key belong to the same page.
 // Preserve the first summary (account-wide totals), append only detail rows.
-func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string, body map[string]any) (map[string]any, error) {
+func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string, body map[string]any, onPage ...func()) (map[string]any, error) {
 	inputKey, outputKey, rowsKey := tr+"InBlock", tr+"OutBlock", tr+"OutBlock1"
 	cursorField := "cts_expcode"
 	if tr == "t0425" {
@@ -632,6 +640,9 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 			return merged, fmt.Errorf("조회 미완료")
 		}
 		seenRows[string(signature)] = true
+		for _, observe := range onPage {
+			observe()
+		}
 		if merged == nil {
 			merged = raw
 		}
