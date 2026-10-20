@@ -26,6 +26,7 @@ import {
 import { ApiError } from "@/lib/api/client";
 import { formatOperatorError, issueOperatorChallenge } from "@/lib/api/system-status";
 import { publishPricingRevision } from "@/components/portfolio/pricing-revision-sync";
+import { stableAccountLabels } from "@/components/portfolio/native-display";
 
 function editablePath(row: PricingSettingsRow): string | null {
   if (row.default.rules?.length) {
@@ -63,18 +64,23 @@ export function PricingSettingsPanel() {
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
+  // A write that succeeded but whose reload failed: the shown values may predate it.
+  const [unconfirmed, setUnconfirmed] = useState<{ account: string; rowID: string | null } | null>(null);
   // The user's current pick and the newest load. A response is applied only
   // while it is the newest load, so a late answer for an earlier account (or
   // the initial discovery) never moves the selection or replaces the rows.
   const selectedRef = useRef("");
   const loadSeq = useRef(0);
+  // Same "증권사 · 계좌 N" names as the portfolio screen; internal refs never reach the screen.
+  const labelsRef = useRef<Map<string, string>>(new Map());
 
-  const load = useCallback(async (accountRef: string, signal?: AbortSignal) => {
+  const load = useCallback(async (accountRef: string, signal?: AbortSignal): Promise<"ok" | "failed" | "stale"> => {
     const seq = ++loadSeq.current;
     setLoading(true); setLoadError("");
     try {
       const next = await getPricingSettings(accountRef, signal);
-      if (seq !== loadSeq.current) return;
+      if (seq !== loadSeq.current) return "stale";
+      labelsRef.current = stableAccountLabels(next.accounts, labelsRef.current);
       // Only discovery ("") adopts the server's pick (single account); an explicit pick stays the user's.
       if (accountRef === "") {
         selectedRef.current = next.selected_account_ref ?? "";
@@ -82,8 +88,12 @@ export function PricingSettingsPanel() {
       }
       setSettings(next);
       setDrafts({});
+      setUnconfirmed(null);
+      return "ok";
     } catch (cause) {
-      if (seq === loadSeq.current && !signal?.aborted) setLoadError(loadFailureText(cause));
+      if (seq !== loadSeq.current || signal?.aborted) return "stale";
+      setLoadError(loadFailureText(cause));
+      return "failed";
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -122,16 +132,16 @@ export function PricingSettingsPanel() {
   // A write belongs to the account selected when it started. If the user has
   // moved to another account meanwhile, the result names that account and the
   // screen is not reloaded back to it.
-  async function write(target: string, send: (account: string, auth: Awaited<ReturnType<typeof challengeFor>>) => Promise<PricingMutationResult>, done: string) {
+  async function write(target: string, rowID: string | null, send: (account: string, auth: Awaited<ReturnType<typeof challengeFor>>) => Promise<PricingMutationResult>, done: string) {
     const account = selectedAccount;
-    const forAccount = (text: string) => (selectedRef.current === account ? text : `${account} · ${text}`);
+    const forAccount = (text: string) => (selectedRef.current === account ? text : `${labelsRef.current.get(account) ?? "이전 계좌"} · ${text}`);
     setBusy(true); setError(""); setNotice("");
     try {
       const auth = await challengeFor(account, target);
       const result = await send(account, auth);
       publishPricingRevision(result.pricing_revision);
       setNotice(forAccount(done));
-      if (selectedRef.current === account) await load(account);
+      if (selectedRef.current === account && await load(account) === "failed") setUnconfirmed({ account, rowID });
     } catch (cause) {
       setError(forAccount(formatOperatorError(cause)));
     } finally {
@@ -143,21 +153,21 @@ export function PricingSettingsPanel() {
     const path = editablePath(row);
     const value = drafts[row.row_id];
     if (!path || value == null || value.trim() === "") return;
-    await write(row.row_id, (account, auth) => patchPricingRow(operatorToken, account, row.row_id, { [path]: value.trim() }, auth), "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+    await write(row.row_id, row.row_id, (account, auth) => patchPricingRow(operatorToken, account, row.row_id, { [path]: value.trim() }, auth), "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
   }
 
   async function restoreRow(row: PricingSettingsRow) {
     if (!window.confirm(`${pricingRowLabel(row)}의 계좌 설정을 삭제하고 기본값을 다시 따를까요?`)) return;
-    await write(row.row_id, (account, auth) => restorePricingRow(operatorToken, account, row.row_id, auth), "기본값으로 복원했습니다.");
+    await write(row.row_id, row.row_id, (account, auth) => restorePricingRow(operatorToken, account, row.row_id, auth), "기본값으로 복원했습니다.");
   }
 
   async function restoreAll() {
     if (!window.confirm("이 계좌의 수수료·환전 개별 설정을 모두 삭제하고 기본값을 따를까요?")) return;
-    await write("__all__", (account, auth) => restoreAllPricing(operatorToken, account, auth), "전체 기본값으로 복원했습니다.");
+    await write("__all__", null, (account, auth) => restoreAllPricing(operatorToken, account, auth), "전체 기본값으로 복원했습니다.");
   }
 
   async function saveKISProfile(accountType: string) {
-    await write("__profile__", (account, auth) => patchPricingProfile(operatorToken, account, accountType, auth), "계좌 요율 유형을 저장했습니다.");
+    await write("__profile__", null, (account, auth) => patchPricingProfile(operatorToken, account, accountType, auth), "계좌 요율 유형을 저장했습니다.");
   }
 
   return (
@@ -173,7 +183,7 @@ export function PricingSettingsPanel() {
             <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
               <label>계좌 <select aria-label="비용 설정 계좌" value={selectedAccount} onChange={(event) => selectAccount(event.target.value)}>
                 <option value="">계좌 선택</option>
-                {(settings?.accounts ?? []).map((account) => <option key={account.account_ref} value={account.account_ref}>{account.broker_label} · {account.account_ref}</option>)}
+                {(settings?.accounts ?? []).map((account) => <option key={account.account_ref} value={account.account_ref}>{labelsRef.current.get(account.account_ref) ?? account.broker_label}</option>)}
               </select></label>
               <button className="ds-btn ds-btn--utility" disabled={loading} onClick={() => void load(selectedRef.current)}>다시 조회</button>
               <details><summary>관리자 설정</summary><label>관리자 인증 토큰 <input aria-label="관리자 인증 토큰" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
@@ -202,7 +212,7 @@ export function PricingSettingsPanel() {
               return <tr key={row.row_id} data-testid={`pricing-row-${row.row_id}`}>
                 <td><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></td>
                 <td>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</td>
-                <td>{pricingValue(row.current)}</td>
+                <td>{pricingValue(row.current)}{unconfirmed && unconfirmed.account === selectedAccount && (unconfirmed.rowID ?? row.row_id) === row.row_id ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</td>
                 <td>{pricingValue(row.default)}</td>
                 <td><span className="ds-badge ds-badge--muted">{row.evidence_badge}</span>{sourceURL ? <div><a href={sourceURL} target="_blank" rel="noreferrer">원문</a></div> : null}</td>
                 <td><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`}>{row.calculation_badge}</span></td>

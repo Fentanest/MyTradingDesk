@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import { ApiError } from "@/lib/api/client";
+import { stableAccountLabels } from "@/components/portfolio/native-display";
 
 // SW-P6 D08·D37: execute the actual Panel load/select/write code with
 // controllable responses. Late answers for an earlier account must not move the
@@ -30,15 +31,17 @@ function deferred<T>(): Deferred<T> {
   const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
   return { promise, resolve, reject };
 }
-const settingsFor = (account: string) => ({ selected_account_ref: account || undefined, accounts: [{ account_ref: "acct_A" }, { account_ref: "acct_B" }], rows: [{ row_id: `row-${account}` }] });
+const settingsFor = (account: string) => ({ selected_account_ref: account || undefined, accounts: [{ broker: "kis", broker_label: "한국투자증권", account_ref: "acct_A" }, { broker: "kiwoom", broker_label: "키움증권", account_ref: "acct_B" }], rows: [{ row_id: `row-${account}` }] });
 
 function panel(selectedAccount = "") {
-  const state = { settings: null as null | { selected_account_ref?: string }, selectedAccount, loading: false, busy: false, loadError: "", error: "", notice: "" };
+  const state = { settings: null as null | { selected_account_ref?: string }, selectedAccount, loading: false, busy: false, loadError: "", error: "", notice: "", unconfirmed: null as unknown };
   const requests: Array<{ account: string; reply: Deferred<unknown> }> = [];
   const patches: Array<{ account: string; reply: Deferred<unknown> }> = [];
   const deps = {
     useCallback: (fn: unknown) => fn, ApiError,
     selectedRef: { current: selectedAccount }, loadSeq: { current: 0 },
+    labelsRef: { current: stableAccountLabels(settingsFor("").accounts) }, stableAccountLabels,
+    setUnconfirmed: (value: unknown) => { state.unconfirmed = value; },
     getPricingSettings: (account: string) => { const reply = deferred<unknown>(); requests.push({ account, reply }); return reply.promise; },
     setSettings: (value: typeof state.settings) => { state.settings = value; },
     setSelectedAccount: (value: string) => { state.selectedAccount = value; },
@@ -99,7 +102,8 @@ test("SW-P6 D08 a save on A that finishes after switching to B neither reloads A
   assert.deepEqual(requests.map(request => request.account), ["acct_B"]);
   assert.equal(state.selectedAccount, "acct_B");
   assert.equal(state.settings?.selected_account_ref, "acct_B");
-  assert.match(state.notice, /^acct_A · /);
+  assert.equal(state.notice, "한국투자증권 · 계좌 1 · 저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+  assert.doesNotMatch(state.notice, /acct_/);
 });
 
 test("SW-P6 D08 control: a save without switching reloads the same account", async () => {
@@ -113,6 +117,26 @@ test("SW-P6 D08 control: a save without switching reloads the same account", asy
   assert.deepEqual(requests.map(request => request.account), ["acct_A"]);
   assert.equal(state.settings?.selected_account_ref, "acct_A");
   assert.equal(state.notice, "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+  assert.equal(state.unconfirmed, null);
+});
+
+test("SW-P6-F1 a save whose reload fails marks that row saved but not reconfirmed", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  const saving = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  patches[0].reply.resolve({ pricing_revision: "r2" });
+  await tick();
+  requests[0].reply.reject(new ApiError(503, "unavailable"));
+  await saving;
+  assert.deepEqual(state.unconfirmed, { account: "acct_A", rowID: "row-acct_A" });
+  assert.equal(state.loadError, "비용 설정 조회 실패 (HTTP 503)");
+  assert.match(source.getFullText(), /저장됨 · 최신 값 미확인/);
+});
+
+test("SW-P6-F1 account options use the portfolio display names, not internal refs", () => {
+  const option = source.getFullText().match(/<option key=\{account\.account_ref\}[^\n]*<\/option>/);
+  assert.ok(option && option[0].includes("labelsRef.current.get(account.account_ref)") && !option[0].includes("{account.account_ref}</option>"));
+  assert.deepEqual([...stableAccountLabels(settingsFor("").accounts).values()], ["한국투자증권 · 계좌 1", "키움증권 · 계좌 1"]);
 });
 
 test("SW-P6 D37 a failed first load shows a status and the retry loads again", async () => {
