@@ -171,12 +171,15 @@ test("SW-P6 D37 a network failure shows no raw browser text", async () => {
 test("SW-P6-F2 excluded rows show user wording instead of internal badges", async () => {
   const { pricingCalculationText, pricingEvidenceText, pricingEditNote } = await import("./PricingSettingsPanel");
   const internal = ["과세 유형 확인 전 계산 보류", "시장 일정 · 지원 증권사 고객 비용 미적용", "계좌 유형 확인 전 계산 보류", "미검증 · 계산 미사용"];
-  for (const badge of internal) assert.match(pricingCalculationText(badge), /— 계산에서 제외$/, badge);
-  assert.equal(pricingCalculationText("계좌 유형 확인 전 계산 보류"), "계좌 요율 유형 미지정 — 계산에서 제외");
-  assert.equal(pricingCalculationText("계산 사용"), "계산에 사용"); // control: applied rows stay applied
-  assert.equal(pricingCalculationText("수수료 계산 · 과세 유형 미확인"), "수수료 계산에 사용 · ETF·ETN 과세 구분 미확인");
-  assert.equal(pricingCalculationText("새 서버 상태"), "새 서버 상태"); // unknown badges are shown as received
-  assert.equal(pricingEvidenceText("2차출처"), "비공식 출처");
+  const legacy = (calculation_badge: string) => ({ calculation_badge });
+  for (const badge of internal) assert.match(pricingCalculationText(legacy(badge)), /— 계산에서 제외$/, badge); // older gateway without codes
+  assert.equal(pricingCalculationText(legacy("계산 사용")), "계산에 사용"); // control: applied rows stay applied
+  assert.equal(pricingCalculationText(legacy("새 서버 상태")), "새 서버 상태"); // unknown badges are shown as received
+  assert.equal(pricingEvidenceText({ evidence_badge: "2차출처" }), "비공식 출처");
+  // SW-P6-F6: codes decide the meaning even when the badge string differs.
+  assert.equal(pricingCalculationText({ calculation_badge: "다른 문구", calculation_badge_code: "kis_account_type_required" }), "계좌 요율 유형 미지정 — 계산에서 제외");
+  assert.equal(pricingCalculationText({ calculation_badge: "다른 문구", calculation_badge_code: "commission_only_tax_unavailable" }), "수수료 계산 · 과세 유형 미확인");
+  assert.equal(pricingEvidenceText({ evidence_badge: "다른 문구", evidence_badge_code: "official" }), "공식 공시");
   const row = (owner: string, editable = false) => ({ owner_array: owner, editable, default: {} }) as unknown as Parameters<typeof pricingEditNote>[0];
   assert.equal(pricingEditNote(row("market_charges"), true), "세금·제도 비용 · 변경 불가"); // US TAF is a fee, not a tax row
   assert.equal(pricingEditNote(row("broker_pricing"), false), "계좌 선택 후 변경");
@@ -253,4 +256,17 @@ test("SW-P6-F5 control: a load started after the save confirms it", async () => 
   requests[1].reply.resolve(settingsFor("acct_A"));
   await tick();
   assert.deepEqual(state.unconfirmed, {});
+});
+
+test("SW-P6-F6 an unconfirmed account list keeps the loaded table and says only 계좌 목록 미확인", async () => {
+  const { state, requests, api } = panel();
+  void api.load("");
+  requests[0].reply.resolve(settingsFor(""));
+  await tick();
+  void api.load(api.selectedRef.current); // 다시 조회
+  requests[1].reply.reject(new ApiError(503, "계좌 목록 미확인", { code: "accounts_unavailable", accounts_status: "unavailable" }));
+  await tick();
+  assert.equal(state.loadError, "계좌 목록 미확인");
+  assert.ok(state.settings, "default rate table stays");
+  assert.equal(api.selectedRef.current, ""); // not turned into an empty account list
 });

@@ -51,20 +51,30 @@ function editableDefaultValue(row: PricingSettingsRow, path: string): string {
   return "";
 }
 
-// The gateway's calculation/evidence badges are internal states; show what they mean for the user.
-const calculationText: Record<string, string> = {
-  "과세 유형 확인 전 계산 보류": "ETF·ETN 과세 구분 미확인 — 계산에서 제외",
-  "시장 일정 · 지원 증권사 고객 비용 미적용": "증권사 고객 부과 표기 없음 — 계산에서 제외",
-  "계좌 유형 확인 전 계산 보류": "계좌 요율 유형 미지정 — 계산에서 제외",
-  "미검증 · 계산 미사용": "수수료 미확인 — 계산에서 제외",
-  "계좌 실측 · 계산 사용": "계좌 실측 값 · 계산에 사용",
-  "계산 사용": "계산에 사용",
-  // Prepared for the gateway's ETF/ETN decision (commission counted, tax class unknown); unknown badges pass through.
-  "수수료 계산 · 과세 유형 미확인": "수수료 계산에 사용 · ETF·ETN 과세 구분 미확인",
+// Meaning comes from the gateway's badge codes. The badge strings are read only
+// for responses without codes (older gateway); anything unknown is shown as received.
+const calculationCodeText: Record<string, string> = {
+  applied: "계산에 사용",
+  observed: "계좌 실측 값 · 계산에 사용",
+  unverified: "수수료 미확인 — 계산에서 제외",
+  not_applicable: "증권사 고객 부과 표기 없음 — 계산에서 제외",
+  fund_tax_type_unavailable: "ETF·ETN 과세 구분 미확인 — 계산에서 제외",
+  commission_only_tax_unavailable: "수수료 계산 · 과세 유형 미확인",
+  kis_account_type_required: "계좌 요율 유형 미지정 — 계산에서 제외",
 };
-const evidenceText: Record<string, string> = { 공식: "공식 공시", 교차확인: "교차 확인", 사용자제공: "사용자 입력", "2차출처": "비공식 출처" };
-export const pricingCalculationText = (badge: string) => calculationText[badge] ?? badge;
-export const pricingEvidenceText = (badge: string) => evidenceText[badge] ?? badge;
+const legacyCalculationCode: Record<string, string> = {
+  "계산 사용": "applied", "계좌 실측 · 계산 사용": "observed", "미검증 · 계산 미사용": "unverified",
+  "시장 일정 · 지원 증권사 고객 비용 미적용": "not_applicable", "과세 유형 확인 전 계산 보류": "fund_tax_type_unavailable",
+  "계좌 유형 확인 전 계산 보류": "kis_account_type_required",
+};
+const evidenceCodeText: Record<string, string> = { official: "공식 공시", corroborated: "교차 확인", user_provided: "사용자 입력", secondary: "비공식 출처" };
+const legacyEvidenceCode: Record<string, string> = { 공식: "official", 교차확인: "corroborated", 사용자제공: "user_provided", "2차출처": "secondary" };
+export const pricingCalculationCode = (row: Pick<PricingSettingsRow, "calculation_badge" | "calculation_badge_code">) =>
+  row.calculation_badge_code || legacyCalculationCode[row.calculation_badge] || "";
+export const pricingCalculationText = (row: Pick<PricingSettingsRow, "calculation_badge" | "calculation_badge_code">) =>
+  calculationCodeText[pricingCalculationCode(row)] ?? row.calculation_badge;
+export const pricingEvidenceText = (row: Pick<PricingSettingsRow, "evidence_badge" | "evidence_badge_code">) =>
+  evidenceCodeText[row.evidence_badge_code || legacyEvidenceCode[row.evidence_badge] || ""] ?? row.evidence_badge;
 function defaultText(fields: PricingChargeFields): string {
   const hasValue = fields.applicability_status === "not_applicable" || fields.notional_rate != null || fields.per_share != null || fields.fixed != null || !!fields.rules?.length;
   return hasValue ? pricingValue(fields) : "공시 값 없음";
@@ -81,6 +91,7 @@ type AccountMessage = { account: string; text: string };
 
 // Load failures show only a status and the HTTP number, never the raw server/browser text.
 function loadFailureText(cause: unknown): string {
+  if (cause instanceof ApiError && cause.payload?.code === "accounts_unavailable") return "계좌 목록 미확인";
   return cause instanceof ApiError ? `비용 설정 조회 실패 (HTTP ${cause.statusCode})` : "비용 설정 조회 실패";
 }
 
@@ -161,6 +172,14 @@ export function PricingSettingsPanel() {
   const selectedSettings = settings && (settings.selected_account_ref ?? "") === selectedAccount ? settings : null;
   const rows = useMemo(() => selectedSettings?.rows ?? [], [selectedSettings]);
   const locked = busy || loading;
+  const adminRef = useRef<HTMLDetailsElement>(null);
+  const profileRef = useRef<HTMLDivElement>(null);
+  // Shortcut from a "요율 유형 미지정" row to the account rate-type control in the admin area.
+  function openKISProfile() {
+    if (adminRef.current) adminRef.current.open = true;
+    profileRef.current?.scrollIntoView({ block: "center" });
+    profileRef.current?.querySelector("button")?.focus();
+  }
 
   async function challengeFor(account: string, target: string) {
     if (!operatorToken || !account) throw new Error("계좌를 선택하고 관리자 인증을 완료하세요.");
@@ -228,8 +247,8 @@ export function PricingSettingsPanel() {
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
       current: <><span data-testid="pricing-current">{pricingValue(row.current)}</span>{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
       defaultValue: defaultText(row.default),
-      evidence: <span className="ds-row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}><span className="ds-badge ds-badge--muted">{pricingEvidenceText(row.evidence_badge)}</span>{sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : null}</span>,
-      calculation: <span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row.calculation_badge)}</span>,
+      evidence: <span className="ds-row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}><span className="ds-badge ds-badge--muted">{pricingEvidenceText(row)}</span>{sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : null}</span>,
+      calculation: <><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>{pricingCalculationCode(row) === "kis_account_type_required" && selectedBroker === "kis" ? <div><button type="button" className="ds-link" style={{ background: "none", border: 0, padding: 0, cursor: "pointer" }} onClick={openKISProfile}>요율 유형 지정</button></div> : null}</>,
       period: <>{row.default.effective_from} ~ {row.default.effective_to ?? "현재"}<div className="ds-muted">{pricingRounding(row.default)}</div></>,
       edit: row.editable && path ? <details><summary className="ds-btn ds-btn--utility ds-btn--sm" style={{ listStyle: "none" }}>값 변경 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary><div className="ds-row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
         <input className="ds-input" aria-label={`${pricingRowLabel(row)} 수정 값 (${path.includes("notional_rate") ? "소수 비율" : row.default.currency})`} title={path.includes("notional_rate") ? "소수 비율로 입력 (예: 0.001 = 0.1%)" : undefined} inputMode="decimal" value={drafts[row.row_id] ?? ""} placeholder={editableDefaultValue(row, path) || "값 입력"} onChange={(event) => setDrafts((current) => ({ ...current, [row.row_id]: event.target.value }))} />
@@ -257,12 +276,12 @@ export function PricingSettingsPanel() {
                 {(settings?.accounts ?? []).map((account) => <option key={account.account_ref} value={account.account_ref}>{labelsRef.current.get(account.account_ref) ?? account.broker_label}</option>)}
               </select></label>
               <button className="ds-btn ds-btn--utility" disabled={loading} onClick={() => void load(selectedRef.current)}>다시 조회</button>
-              <details>
+              <details ref={adminRef}>
                 <summary className="ds-btn ds-btn--utility" style={{ listStyle: "none" }}>관리자 설정 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary>
                 <div className="ds-field" style={{ marginTop: 8, gap: 8 }}>
                   <label className="ds-field">관리자 인증 토큰<input className="ds-input" aria-label="관리자 인증 토큰" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
                   <button className="ds-btn ds-btn--utility" disabled={locked || !selectedAccount || !operatorToken || settings?.writes_locked} onClick={() => void restoreAll()}>전체 기본값 복원</button>
-                  {selectedBroker === "kis" ? <div className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  {selectedBroker === "kis" ? <div ref={profileRef} className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                     <span>한투 계좌 요율 유형</span>
                     <button className="ds-btn ds-btn--utility" disabled={locked || !operatorToken} onClick={() => void saveKISProfile("bankis_direct")}>BanKIS 비대면으로 확인</button>
                     <button className="ds-btn ds-btn--utility" disabled={locked || !operatorToken} onClick={() => void saveKISProfile("unknown")}>미확인으로 되돌림</button>
@@ -274,6 +293,7 @@ export function PricingSettingsPanel() {
           <p className="ds-caption" data-testid="pricing-return-impact">설정을 저장하면 보유종목의 비용 평가에 반영됩니다.</p>
           {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{scopedMessage(notice)}</p> : null}
           {loadError ? <p role="alert" className="ds-negative">{loadError}</p> : null}
+          {settings?.accounts_status === "partial" ? <p className="ds-caption">일부 계좌 목록 미확인</p> : null}
           {error ? <p role="alert" className="ds-negative">{scopedMessage(error)}</p> : null}
           {(selectedSettings?.warnings ?? []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
         </section>

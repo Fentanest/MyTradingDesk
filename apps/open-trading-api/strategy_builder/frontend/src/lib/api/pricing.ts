@@ -67,11 +67,20 @@ export type PricingSettingsRow = {
   editable: boolean;
   evidence_badge: string;
   calculation_badge: string;
+  /** Gateway SW-P22 codes; absent from older gateways. */
+  evidence_badge_code?: "official" | "corroborated" | "user_provided" | "secondary" | string;
+  calculation_badge_code?: PricingCalculationBadgeCode | string;
 };
+
+export type PricingCalculationBadgeCode =
+  | "applied" | "observed" | "unverified" | "not_applicable"
+  | "fund_tax_type_unavailable" | "commission_only_tax_unavailable" | "kis_account_type_required";
 
 export type PricingSettings = {
   schema_version: number;
   accounts: PricingAccount[];
+  /** available = confirmed list (0 accounts included), partial = some accounts failed. Unconfirmed lists are HTTP 503 accounts_unavailable. */
+  accounts_status?: "available" | "partial" | string;
   selected_account_ref?: string;
   pricing_profile?: { account_type: string; source: string };
   runtime_policy: {
