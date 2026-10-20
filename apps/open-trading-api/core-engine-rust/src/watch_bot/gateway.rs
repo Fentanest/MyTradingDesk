@@ -521,6 +521,7 @@ pub(super) async fn fetch_gateway_overseas_account(
                 GatewayPendingOrder {
                     stock_code: code,
                     unfilled_qty: loose_u64(row.get("nccs_qty")),
+                    ..GatewayPendingOrder::default()
                 },
             );
         }

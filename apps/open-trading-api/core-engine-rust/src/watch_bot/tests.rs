@@ -252,14 +252,14 @@ fn workspace_gateway_account_snapshot_is_not_summed() {
     let mut aggregate = WatchBotAccountSnapshot::default();
     let gateway = WatchBotAccountSnapshot {
         source: "gateway".to_string(),
-        total_equity: 50_000_000,
-        available_cash: 5_000_000,
+        total_equity: Some(50_000_000),
+        available_cash: Some(5_000_000),
         ..WatchBotAccountSnapshot::default()
     };
     merge_workspace_account_snapshot(&mut aggregate, &gateway);
     merge_workspace_account_snapshot(&mut aggregate, &gateway);
-    assert_eq!(aggregate.total_equity, 50_000_000);
-    assert_eq!(aggregate.available_cash, 5_000_000);
+    assert_eq!(aggregate.total_equity, Some(50_000_000));
+    assert_eq!(aggregate.available_cash, Some(5_000_000));
 }
 
 #[test]
@@ -502,10 +502,10 @@ fn dry_run_starting_cash_rebase_updates_virtual_ledger_and_curves() {
     assert_eq!(job.performance.initial_capital, new_initial_capital);
     assert_eq!(job.performance.cash_balance, 99_000_000);
     assert_eq!(job.performance.current_equity, 100_500_000);
-    assert_eq!(job.account.available_cash, 99_000_000);
-    assert_eq!(job.account.total_equity, 100_500_000);
-    assert_eq!(job.account.purchase_amount, 1_000_000);
-    assert_eq!(job.account.eval_amount, 1_500_000);
+    assert_eq!(job.account.available_cash, Some(99_000_000));
+    assert_eq!(job.account.total_equity, Some(100_500_000));
+    assert_eq!(job.account.purchase_amount, Some(1_000_000));
+    assert_eq!(job.account.eval_amount, Some(1_500_000));
     assert!((job.performance.total_return_pct.unwrap_or_default() - 0.5).abs() < 1e-9);
     assert_eq!(job.equity_curve[2].cash, 99_000_000);
     assert_eq!(job.equity_curve[2].equity, 100_500_000);
@@ -945,9 +945,9 @@ fn dashboard_dedupes_jobs_sharing_one_broker_account() {
             }
         }))
         .unwrap();
-        job.account.source = "gateway".to_string();
-        job.account.available_cash = cash;
-        job.account.total_equity = cash;
+        job.account = super::analytics::build_gateway_account_snapshot(&job.config, &GatewayBalanceSummary::default());
+        job.account.available_cash = Some(cash);
+        job.account.total_equity = Some(cash);
         job.account.updated_at = Some(observed.to_string());
         job.account_positions = vec![WatchBotAccountPosition {
             stock_code: "005930".to_string(),
@@ -973,7 +973,7 @@ fn dashboard_dedupes_jobs_sharing_one_broker_account() {
     );
     assert_eq!(dashboard.account_sources.len(), 1);
     assert_eq!(dashboard.portfolio_positions.len(), 1);
-    assert_eq!(dashboard.account.available_cash, 2_000);
+    assert_eq!(dashboard.account.available_cash, Some(2_000));
     assert_eq!(dashboard.portfolio_positions[0].quantity, 2);
 }
 
@@ -1588,4 +1588,36 @@ fn workspace_equity_tail_downsamples_combined_curve() {
     assert_eq!(tail[0].t, curve[0].timestamp);
     assert_eq!(tail.last().unwrap().t, curve.last().unwrap().timestamp);
     assert!((tail.last().unwrap().equity - 2_000_249.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn swp4f1_nullable_account_legacy_snapshot_and_mixed_aggregation() {
+    let legacy = serde_json::json!({"source":"gateway", "deposit":100,
+        "purchase_amount":20, "eval_amount":30, "total_eval":130,
+        "available_cash":100, "total_equity":130});
+    let known: WatchBotAccountSnapshot = serde_json::from_value(legacy.clone()).unwrap();
+    let roundtrip = serde_json::to_value(&known).unwrap();
+    for field in ["deposit", "purchase_amount", "eval_amount", "total_eval", "available_cash", "total_equity"] {
+        assert_eq!(roundtrip[field], legacy[field]);
+    }
+    let mut unknown = known.clone();
+    unknown.source = "unavailable".into();
+    unknown.note = Some("계좌 미확인".into());
+    assert!(serde_json::to_value(&unknown).unwrap()["available_cash"].is_null());
+    let missing: WatchBotAccountSnapshot = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(missing.deposit, None);
+    for snapshots in [[&known, &unknown], [&unknown, &known]] {
+        let mut aggregate = WatchBotAccountSnapshot::default();
+        for snapshot in snapshots { super::analytics::merge_distinct_account_snapshot(&mut aggregate, snapshot); }
+        let json = serde_json::to_value(&aggregate).unwrap();
+        for field in ["deposit", "purchase_amount", "eval_amount", "total_eval", "available_cash", "total_equity"] {
+            assert!(json[field].is_null(), "{field}");
+        }
+        assert_eq!(aggregate.source, "unavailable");
+    }
+    let mut total = WatchBotAccountSnapshot::default();
+    super::analytics::merge_distinct_account_snapshot(&mut total, &known);
+    super::analytics::merge_distinct_account_snapshot(&mut total, &known);
+    assert_eq!(total.available_cash, Some(200));
+    assert_eq!(total.total_equity, Some(260));
 }

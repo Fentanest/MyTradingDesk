@@ -123,6 +123,14 @@ pub(super) struct GatewayPendingData {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayPendingOrder {
     #[serde(default)]
+    pub(super) order_no: String,
+    #[serde(default)]
+    pub(super) org_no: String,
+    /// P2-F2: original response venue, empty when the broker did not provide it.
+    #[serde(default)]
+    pub(super) venue: String,
+
+    #[serde(default)]
     pub(super) stock_code: String,
     #[serde(default)]
     pub(super) unfilled_qty: u64,

@@ -799,28 +799,48 @@ pub struct WatchBotRiskUsage {
     pub updated_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct WatchBotAccountSnapshot {
     #[serde(default)]
     pub source: String,
     #[serde(default)]
     pub basis: String,
     #[serde(default)]
-    pub deposit: u64,
+    pub deposit: Option<u64>,
     #[serde(default)]
-    pub purchase_amount: u64,
+    pub purchase_amount: Option<u64>,
     #[serde(default)]
-    pub eval_amount: u64,
+    pub eval_amount: Option<u64>,
     #[serde(default)]
-    pub total_eval: u64,
+    pub total_eval: Option<u64>,
     #[serde(default)]
-    pub available_cash: u64,
+    pub available_cash: Option<u64>,
     #[serde(default)]
-    pub total_equity: u64,
+    pub total_equity: Option<u64>,
     #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+}
+
+// Older persisted snapshots may carry last-known numbers with source=unavailable.
+// Keep them readable, but never publish those numbers as current confirmed money.
+impl Serialize for WatchBotAccountSnapshot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut record = serializer.serialize_struct("WatchBotAccountSnapshot", 10)?;
+        record.serialize_field("source", &self.source)?;
+        record.serialize_field("basis", &self.basis)?;
+        record.serialize_field("deposit", &self.deposit.filter(|_| self.source != "unavailable"))?;
+        record.serialize_field("purchase_amount", &self.purchase_amount.filter(|_| self.source != "unavailable"))?;
+        record.serialize_field("eval_amount", &self.eval_amount.filter(|_| self.source != "unavailable"))?;
+        record.serialize_field("total_eval", &self.total_eval.filter(|_| self.source != "unavailable"))?;
+        record.serialize_field("available_cash", &self.available_cash.filter(|_| self.source != "unavailable"))?;
+        record.serialize_field("total_equity", &self.total_equity.filter(|_| self.source != "unavailable"))?;
+        record.serialize_field("updated_at", &self.updated_at)?;
+        record.serialize_field("note", &self.note)?;
+        record.end()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

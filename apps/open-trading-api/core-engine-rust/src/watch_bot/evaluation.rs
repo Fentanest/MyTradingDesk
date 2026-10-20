@@ -643,7 +643,7 @@ impl WatchBotManager {
         };
 
         let Some(balance_summary) = balance_summary else {
-            // Preserve the last account/ledger values and leave pending events
+            // Preserve ledger values and leave pending events
             // unconsumed. A later complete response retries this same cycle.
             mark_account_unconfirmed(&mut snapshot);
             let retry_interval = snapshot.config.interval_seconds.max(MIN_INTERVAL_SECONDS);
@@ -3854,6 +3854,12 @@ impl WatchBotManager {
 }
 
 fn mark_account_unconfirmed(job: &mut WatchBotPersistedJob) {
+    job.account.deposit = None;
+    job.account.purchase_amount = None;
+    job.account.eval_amount = None;
+    job.account.total_eval = None;
+    job.account.available_cash = None;
+    job.account.total_equity = None;
     job.account.source = "unavailable".into();
     job.account.note = Some("계좌 미확인".into());
     job.runtime.total_cycles += 1;
@@ -4114,6 +4120,25 @@ async fn place_broker_stop(
     Ok((odno, org))
 }
 
+fn broker_stop_cancel_request(
+    account: &str, product_code: &str, order_no: &str, org_no: &str,
+) -> kis_rest::CancelRequest {
+    kis_rest::CancelRequest {
+        _mode: "prod".to_string(),
+        account: account.to_string(),
+        product_code: product_code.to_string(),
+        krx_fwdg_ord_orgno: org_no.to_string(),
+        orgn_odno: order_no.to_string(),
+        // This legacy stop is created by place_broker_stop with explicit KRX.
+        excg_id: "KRX".into(),
+        ord_dvsn: "00".to_string(),
+        rvse_cncl_dvsn_cd: "02".to_string(), // 취소
+        qty_all_ord_yn: "Y".to_string(),
+        qty: 0,
+        price: 0,
+    }
+}
+
 /// 잔류 보호 스톱 취소 결과를 상위 SELL 게이트에 전달한다.
 async fn cancel_broker_stop(
     client: &reqwest::Client,
@@ -4125,18 +4150,7 @@ async fn cancel_broker_stop(
     org_no: &str,
 ) -> Result<(), String> {
     let _transport_stage = enter(Stage::OrderTransport);
-    let cancel = kis_rest::CancelRequest {
-        _mode: "prod".to_string(),
-        account: account.to_string(),
-        product_code: product_code.to_string(),
-        krx_fwdg_ord_orgno: org_no.to_string(),
-        orgn_odno: order_no.to_string(),
-        ord_dvsn: "00".to_string(),
-        rvse_cncl_dvsn_cd: "02".to_string(), // 취소
-        qty_all_ord_yn: "Y".to_string(),
-        qty: 0,
-        price: 0,
-    };
+    let cancel = broker_stop_cancel_request(account, product_code, order_no, org_no);
     kis_rest::submit_cancel(client, mode, creds, &cancel)
         .await
         .and_then(|payload| {
@@ -4178,6 +4192,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn swp4f1_legacy_protective_stop_cancel_is_confirmed_krx() {
+        let req = broker_stop_cancel_request("fixture", "01", "123", "org");
+        let body = kis_rest::cancel_body(&req).unwrap();
+        assert_eq!(body["EXCG_ID_DVSN_CD"], "KRX");
+        assert_eq!(body["ORGN_ODNO"], "123");
+        assert_eq!(body["RVSE_CNCL_DVSN_CD"], "02");
+    }
+
+    #[test]
     fn swp4_unconfirmed_cycle_preserves_account_positions_and_pending_events() {
         let mut job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
             "config":{"id":"fixture","name":"fixture","strategy_name":"fixture"},
@@ -4189,7 +4212,7 @@ mod tests {
         let before = serde_json::to_value(&job).unwrap();
         mark_account_unconfirmed(&mut job);
         let after = serde_json::to_value(&job).unwrap();
-        assert_eq!(job.account.deposit, 123);
+        assert_eq!(job.account.deposit, None);
         assert_eq!(
             job.account.updated_at.as_deref(),
             Some("2026-10-20T10:00:00Z")

@@ -264,7 +264,26 @@ pub(super) fn risk_based_quantity(
 
 #[cfg(test)]
 mod tests {
-    use super::risk_based_quantity;
+    use super::{risk_based_quantity, build_position_sizing_snapshot, WatchBotJobConfig, JobExecutionCostSettings, WatchBotMoney};
+
+    #[test]
+    fn swp4f1_unconfirmed_cash_never_enters_sizing() {
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"fixture", "name":"fixture", "strategy_name":"fixture"
+        })).unwrap();
+        let settings = JobExecutionCostSettings { commission_rate_pct: 0.0, tax_rate_pct: 0.0, slippage_rate_pct: 0.0 };
+        let size = |wire| {
+            serde_json::from_value::<super::super::gateway_types::GatewayBalanceSummaryInput>(wire)
+                .unwrap().confirmed().map(|summary| build_position_sizing_snapshot(
+                    &config, &settings, None, &summary, 10.0, WatchBotMoney::KRW))
+        };
+        assert!(size(serde_json::json!({"deposit":null,"total_eval":null,
+            "purchase_amount":0,"eval_amount":0,"cash_state":"unavailable","valuation_status":"partial"})).is_none());
+        let zero = size(serde_json::json!({"deposit":0,"total_eval":0,
+            "purchase_amount":0,"eval_amount":0,"cash_state":"actual","valuation_status":"complete"})).unwrap();
+        assert_eq!(zero.available_cash, 0);
+        assert_eq!(zero.total_basis_amount, 0);
+    }
 
     #[test]
     fn risk_sizing_matches_one_r_definition() {

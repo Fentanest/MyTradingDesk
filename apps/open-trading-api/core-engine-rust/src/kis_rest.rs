@@ -128,6 +128,9 @@ pub struct CancelRequest {
     pub product_code: String,
     pub krx_fwdg_ord_orgno: String, // 한국거래소 전송 주문 조직 번호
     pub orgn_odno: String,          // 원주문번호
+    /// Verified original order venue; never derived from the current session.
+    #[serde(default)]
+    pub excg_id: String,
     pub ord_dvsn: String,
     pub rvse_cncl_dvsn_cd: String, // "01" 정정, "02" 취소
     /// 잔량 전체 취소면 "Y"
@@ -203,8 +206,16 @@ pub fn order_body(req: &OrderRequest) -> serde_json::Value {
     body
 }
 
-pub fn cancel_body(req: &CancelRequest) -> serde_json::Value {
-    serde_json::json!({
+pub(crate) fn verified_cancel_venue(value: &str) -> Result<&str> {
+    match value.trim() {
+        venue @ ("KRX" | "NXT" | "SOR") => Ok(venue),
+        _ => anyhow::bail!("원주문 거래소 확인 실패"),
+    }
+}
+
+pub fn cancel_body(req: &CancelRequest) -> Result<serde_json::Value> {
+    let venue = verified_cancel_venue(&req.excg_id)?;
+    Ok(serde_json::json!({
         "CANO": req.account,
         "ACNT_PRDT_CD": req.product_code,
         "KRX_FWDG_ORD_ORGNO": req.krx_fwdg_ord_orgno,
@@ -214,7 +225,8 @@ pub fn cancel_body(req: &CancelRequest) -> serde_json::Value {
         "ORD_QTY": req.qty.to_string(),
         "ORD_UNPR": req.price.to_string(),
         "QTY_ALL_ORD_YN": req.qty_all_ord_yn,
-    })
+        "EXCG_ID_DVSN_CD": venue,
+    }))
 }
 
 pub fn order_path() -> &'static str {
@@ -496,7 +508,7 @@ pub async fn submit_cancel(
             creds,
             cancel_path(),
             cancel_tr_id(mode),
-            &cancel_body(req),
+            &cancel_body(req)?,
             1,
         )
         .await
@@ -621,6 +633,26 @@ fn parse_yyyymmdd_hhmmss(date: &str, time: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swp4f1_cancel_body_requires_original_venue() {
+        let mut req: CancelRequest = serde_json::from_value(serde_json::json!({
+            "mode":"prod", "account":"fixture", "product_code":"01",
+            "krx_fwdg_ord_orgno":"org", "orgn_odno":"123", "ord_dvsn":"00",
+            "rvse_cncl_dvsn_cd":"02"
+        })).unwrap();
+        assert_eq!(cancel_body(&req).unwrap_err().to_string(), "원주문 거래소 확인 실패");
+        for venue in ["KRX", "NXT", "SOR"] {
+            req.excg_id = venue.into();
+            let body = cancel_body(&req).unwrap();
+            assert_eq!(body["EXCG_ID_DVSN_CD"], venue);
+            assert_eq!(body["ORGN_ODNO"], "123");
+        }
+        req.rvse_cncl_dvsn_cd = "01".into();
+        assert_eq!(cancel_body(&req).unwrap()["EXCG_ID_DVSN_CD"], "SOR");
+        req.excg_id = " ".into();
+        assert!(cancel_body(&req).is_err());
+    }
 
     #[test]
     fn tr_ids_match_docs() {

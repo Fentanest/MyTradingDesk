@@ -186,6 +186,9 @@ pub(crate) async fn order_execute(
 
 #[derive(Deserialize)]
 pub(crate) struct UiCancelRequest {
+    #[serde(default, alias = "code")]
+    stock_code: String,
+
     #[serde(default = "default_mode")]
     mode: String,
     #[serde(default)]
@@ -218,6 +221,7 @@ fn default_rvse() -> String {
 
 pub(crate) async fn order_cancel(
     State(state): State<Arc<EngineState>>,
+    headers: axum::http::HeaderMap,
     raw: axum::body::Bytes,
 ) -> Json<Value> {
     let req: UiCancelRequest = match n18::strict_json(&raw).and_then(|value| {
@@ -244,12 +248,28 @@ pub(crate) async fn order_cancel(
         Ok(mode) => mode,
         Err(error) => return Json(json!({"status": "error", "message": error.to_string()})),
     };
+    let (cfg_account, cfg_prod) = auth.config().account_for(mode);
+    // Pending lookup uses the configured account, so overrides cannot borrow its venue.
+    if req.account.as_ref().is_some_and(|a| a != &cfg_account)
+        || req.product_code.as_ref().is_some_and(|p| p != &cfg_prod)
+    {
+        return Json(json!({"status":"error", "message":"원주문 거래소 확인 실패"}));
+    }
+    let order_no = if req.orgn_odno.is_empty() { &req.order_no } else { &req.orgn_odno };
+    let org_no = if req.krx_fwdg_ord_orgno.is_empty() { &req.org_no } else { &req.krx_fwdg_ord_orgno };
+    let user_id = headers.get("x-user-id").and_then(|v| v.to_str().ok()).unwrap_or("default");
+    let excg_id = match state.watch_bot.kis_cancel_venue(
+        &state, user_id, &cfg_account, order_no, org_no, &req.stock_code,
+    ).await {
+        Ok(venue) => venue,
+        Err(message) => return Json(json!({"status":"error", "message":message})),
+    };
     let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
         Ok(c) => c,
         Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
     };
-    let (cfg_account, cfg_prod) = auth.config().account_for(mode);
     let cancel = kis_rest::CancelRequest {
+        excg_id,
         _mode: req.mode.clone(),
         account: req.account.unwrap_or(cfg_account),
         product_code: req.product_code.unwrap_or(cfg_prod),
