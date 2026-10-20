@@ -155,27 +155,17 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 	}
 	f.demand.mu.Lock()
 	lookup := f.demand.lookup
-	systemRegistrations := f.demand.systemRegistrations
 	f.demand.lastInputs = in
 	f.demand.mu.Unlock()
-	plan := planSubscriptions(lookup, in, shards[0].kinds, shards[0].mode, systemRegistrations)
+	// Build the complete priority order without a single-session cutoff.
+	plan := planSessions(lookup, in, shards[0].kinds, shards[0].mode, 0,
+		[]sessionSpec{{Key: "all", Budget: 1 << 30}}, nil)
 	wanted := map[string]Symbol{}
 	order := []string{}
 	for _, symbol := range plan.Symbols {
 		identity := symbolSubscriptionIdentity(symbol)
 		wanted[identity] = symbol
 		order = append(order, identity)
-	}
-	// planSubscriptions stops at one session; demand beyond it is still wanted
-	// when other sessions exist, so the full priority list is appended below.
-	all := planSessions(lookup, in, shards[0].kinds, shards[0].mode, 0,
-		[]sessionSpec{{Key: "all", Budget: 1 << 30}}, nil)
-	for _, symbol := range all.Symbols {
-		identity := symbolSubscriptionIdentity(symbol)
-		if _, ok := wanted[identity]; !ok {
-			wanted[identity] = symbol
-			order = append(order, identity)
-		}
 	}
 
 	// 1. Release symbols no longer demanded.
@@ -190,108 +180,42 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 		removals += shard.RemoveSymbols(gone)
 	}
 
-	// 2. Live-bot orderbooks follow the bot status of symbols already carried.
-	for _, shard := range shards {
-		changed := false
-		for _, symbol := range shard.symbolSnapshot() {
-			id := symbolIdentityKey(symbol)
-			if in.botLive[id] && !shard.quotes.isLive(id) {
-				extra := shard.costFor(symbol, true) - shard.costFor(symbol, false)
-				if shard.planningRegistrationCount()+extra > shard.subscriptionBudget() {
-					// Reassign the whole trade+book pair below. A live promotion
-					// must not consume the desk or market/notice reservations.
-					shard.RemoveSymbols([]Symbol{symbol})
-					continue
-				}
-			}
-			if shard.quotes.setLive(id, in.botLive[id]) {
-				changed = true
-			}
-		}
-		if changed {
-			shard.wakeRegistrations()
-		}
-	}
-
+	// 2. Plan against the running sessions in demand priority order. Retain
+	// non-symbol registrations (market signals, notices and reserved books),
+	// but let a new live bot displace lower-priority watchlist registrations.
 	registrations := map[*Shard]int{}
+	current := map[string]*Shard{}
 	for _, shard := range shards {
 		registrations[shard] = shard.planningRegistrationCount()
-	}
-	room := func(shard *Shard, symbol Symbol, live bool) (int, bool) {
-		c := shard.costFor(symbol, live)
-		return c, c > 0 && registrations[shard]+c <= shard.subscriptionBudget()
-	}
-
-	// 3. Honour pins, and return unpinned domestic overflow to KIS when room
-	// opens there. RemoveSymbols retires the old writer through the existing
-	// registration release path; no extra socket is opened.
-	moves := 0
-	for _, shard := range shards {
 		for _, symbol := range shard.symbolSnapshot() {
-			id := symbolIdentityKey(symbol)
-			pinned := in.pins[id]
-			preferKIS := pinned == "" && !shard.isKIS() && !isOverseasSymbol(symbol)
-			if (!preferKIS && pinned == "") || pinned == shard.keyID {
-				continue
-			}
-			if isOverseasSymbol(symbol) && strings.HasPrefix(pinned, "kis:") {
-				continue // a KIS pin cannot become a pending US market-data move
-			}
-			var target *Shard
-			cost := 0
-			for _, candidate := range shards {
-				if preferKIS && !candidate.isKIS() || !preferKIS && candidate.keyID != pinned {
-					continue
-				}
-				if c, ok := room(candidate, symbol, in.botLive[id]); ok && (target == nil || registrations[candidate] < registrations[target]) {
-					target, cost = candidate, c
-				}
-			}
-			if target == nil {
-				if pinned != "" {
-					moves++ // waits for a reconnect that opens the pinned key's session
-				}
-				continue
-			}
-			freed := len(shard.subscriptionsFor(symbol))
-			shard.RemoveSymbols([]Symbol{symbol})
-			registrations[shard] -= freed
-			target.quotes.setLive(id, in.botLive[id])
-			if target.AddSymbols([]Symbol{symbol}) == 1 {
-				registrations[target] += cost
-			}
+			current[symbolSubscriptionIdentity(symbol)] = shard
+			registrations[shard] -= shard.costFor(symbol, shard.quotes.isLive(symbolIdentityKey(symbol)))
 		}
 	}
-
-	// 4. Add newly demanded symbols.
-	current := map[string]bool{}
-	for _, shard := range shards {
-		for _, symbol := range shard.symbolSnapshot() {
-			current[symbolSubscriptionIdentity(symbol)] = true
-		}
-	}
+	targets := map[string]*Shard{}
 	var pendingIDs []string
+	moves := 0
 	for _, identity := range order {
-		if current[identity] {
-			continue
-		}
 		symbol := wanted[identity]
 		id := symbolIdentityKey(symbol)
-		live := in.botLive[id]
-		pinned := in.pins[id]
+		live, pinned := in.botLive[id], in.pins[id]
 		var target *Shard
 		cost := 0
-		// Explicit user pin, then domestic KIS capacity, then LS overflow.
-		// accepts/costFor still prohibit every US market-data path on KIS.
+		// Explicit pin, then KIS, then LS. Within the same preference keep
+		// the current session when it fits, avoiding unrelated LS moves.
 		for pass := 0; pass < 3; pass++ {
 			for _, shard := range shards {
 				if pass == 0 && (pinned == "" || shard.keyID != pinned) ||
 					pass == 1 && !shard.isKIS() || pass == 2 && shard.isKIS() {
 					continue
 				}
-				c, ok := room(shard, symbol, live)
-				if !ok {
+				c := shard.costFor(symbol, live)
+				if c <= 0 || registrations[shard]+c > shard.subscriptionBudget() {
 					continue
+				}
+				if shard == current[identity] {
+					target, cost = shard, c
+					break
 				}
 				if target == nil || registrations[shard] < registrations[target] {
 					target, cost = shard, c
@@ -304,11 +228,41 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 		if target == nil {
 			pending++
 			pendingIDs = append(pendingIDs, id)
+		} else {
+			targets[identity] = target
+			registrations[target] += cost
+		}
+		if current[identity] != nil && pinned != "" && (target == nil || target.keyID != pinned) &&
+			!(isOverseasSymbol(symbol) && strings.HasPrefix(pinned, "kis:")) {
+			moves++
+		}
+	}
+
+	// 3. Release changed assignments before adding any replacements. The
+	// existing registration writer retires receipts and drops late frames;
+	// neither provider needs a new socket or a full reconnect.
+	for _, shard := range shards {
+		var moved []Symbol
+		for _, symbol := range shard.symbolSnapshot() {
+			if targets[symbolSubscriptionIdentity(symbol)] != shard {
+				moved = append(moved, symbol)
+			}
+		}
+		shard.RemoveSymbols(moved)
+	}
+
+	// 4. Apply the priority plan, including live trade+book costs together.
+	for _, identity := range order {
+		target := targets[identity]
+		if target == nil {
 			continue
 		}
-		target.quotes.setLive(id, live)
-		if target.AddSymbols([]Symbol{symbol}) == 1 {
-			registrations[target] += cost
+		symbol := wanted[identity]
+		id := symbolIdentityKey(symbol)
+		if target.quotes.setLive(id, in.botLive[id]) {
+			target.wakeRegistrations()
+		}
+		if target != current[identity] && target.AddSymbols([]Symbol{symbol}) == 1 && current[identity] == nil {
 			added++
 		}
 	}

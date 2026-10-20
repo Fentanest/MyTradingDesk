@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -69,8 +70,51 @@ func TestSWP13LiveDemandPrefersKISAndReclaimsOverflow(t *testing.T) {
 	in.botDomestic = []string{codes[2]}
 	in.botLive = map[string]bool{"kr:" + codes[2]: true}
 	feed.applyDemandChange(in)
-	if len(kis.registrations()) > 40 || !ls.hasSymbol(master[2]) || !ls.quotes.isLive("kr:"+codes[2]) {
+	if len(kis.registrations()) > 40 || !kis.hasSymbol(master[2]) || !kis.quotes.isLive("kr:"+codes[2]) {
 		t.Fatalf("live promotion exceeded KIS capacity: KIS=%d LS=%v", len(kis.registrations()), ls.symbolSnapshot())
+	}
+}
+
+func TestSWP13RunningWatchbotDisplacesLowerPriorityWatchlist(t *testing.T) {
+	cfg := Config{Subscribe: []string{"trade", "quote"}, FeedMode: "unified", KISHTSID: "fixture-hts"}
+	ls := NewShard(0, cfg, "fixture-token", nil, nil, nil, false)
+	ls.keyID = orderKeyID
+	kis := NewKISShard(1, cfg, kisKey{ID: kisOrderKeyID, SharedWithOrder: true}, nil, nil, nil, nil, nil)
+	kis.kis.entry = newKISEntryState(map[string][]string{"kospi": {"005930"}, "kosdaq": {"035900"}})
+	kis.resetKISEntry("20261020")
+	feed := newFeed(cfg, nil, kstZone)
+	shards := []*Shard{ls, kis}
+	feed.shards.Store(&shards)
+	master, codes := krCodes(1, 37)
+	feed.demand.lookup = newDemandLookup(master, nil)
+	in := demandInputs{watchDomestic: codes[:36]}
+	feed.applyDemandChange(in)
+	if len(kis.symbolSnapshot()) != 35 || !ls.hasSymbol(master[35]) {
+		t.Fatal("control: 36 watchlist symbols must use KIS 35 + LS 1")
+	}
+	bot := master[36]
+	in.botDomestic = codes[36:]
+	in.botLive = map[string]bool{"kr:" + bot.Shcode: true}
+	check := func(t *testing.T, wantLS int) {
+		t.Helper()
+		if !kis.hasSymbol(bot) || !kis.quotes.isLive("kr:"+bot.Shcode) || ls.hasSymbol(bot) ||
+			len(kis.registrations()) != 40 || len(ls.symbolSnapshot()) != wantLS || feed.demand.overflow.Load() != 0 {
+			t.Errorf("live bot must take KIS trade+book slots: KIS=%v LS=%v registrations=%d",
+				kis.symbolSnapshot(), ls.symbolSnapshot(), len(kis.registrations()))
+		}
+	}
+	feed.applyDemandChange(in)
+	t.Run("new_live_bot", func(t *testing.T) { check(t, 3) })
+	// Opening two slots must not let earlier LS watchlist overflow beat the bot.
+	in.watchDomestic = codes[2:36]
+	feed.applyDemandChange(in)
+	t.Run("after_two_removals", func(t *testing.T) { check(t, 1) })
+	// An unchanged demand does not release/re-add either provider's symbols.
+	beforeKIS, beforeLS := kis.symbolSnapshot(), ls.symbolSnapshot()
+	added, pending, removed := feed.applyDemandChange(in)
+	if added != 0 || pending != 0 || removed != 0 ||
+		!reflect.DeepEqual(beforeKIS, kis.symbolSnapshot()) || !reflect.DeepEqual(beforeLS, ls.symbolSnapshot()) {
+		t.Fatal("unchanged demand moved symbols")
 	}
 }
 
@@ -84,7 +128,8 @@ func TestSWP13KISLastValueSurvivesCloseMidnightAndFailedReceive(t *testing.T) {
 	defer writer.Close()
 	bus.lastKnown = writer
 	symbol := krSymbol("009150")
-	shard := NewKISShard(1, Config{FeedMode: "unified"}, kisKey{ID: kisOrderKeyID}, nil, []Symbol{symbol}, nil, bus, func() string { return "애프터" })
+	shard := NewKISShard(1, Config{FeedMode: "unified"}, kisKey{ID: kisOrderKeyID}, nil, []Symbol{symbol}, nil, bus,
+		func() string { return sessionLabel(KrxAftermarket, NxtAfter, 19*3600) })
 	frame, err := shard.kisFrameFromRecord(kisDomesticTradeTR, map[string]string{
 		"MKSC_SHRN_ISCD": symbol.Shcode, "STCK_CNTG_HOUR": "195959", "STCK_PRPR": "320000", "CNTG_VOL": "1",
 	})
@@ -103,7 +148,8 @@ func TestSWP13KISLastValueSurvivesCloseMidnightAndFailedReceive(t *testing.T) {
 	for _, record := range writer.latest {
 		saved = record
 	}
-	if saved.Payload["source"] != providerKIS || saved.QuoteAxis != "unified" || saved.Payload["price"] != "320000" {
+	if saved.Payload["source"] != providerKIS || saved.QuoteAxis != "unified" || saved.Payload["price"] != "320000" ||
+		saved.Payload["session_code"] != "nxt_after" || saved.Payload["session"] != "KRX + NXT 애프터마켓" {
 		t.Fatalf("KIS source/axis/value lost: %+v", saved)
 	}
 	if _, _, err := shard.decodeKIS([]byte("0|H0UNCNT0|1|broken")); err == nil {
