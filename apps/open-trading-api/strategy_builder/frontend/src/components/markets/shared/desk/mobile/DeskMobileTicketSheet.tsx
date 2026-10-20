@@ -41,7 +41,7 @@ export function DeskMobileTicketSheet({
       <section className="ds-mobile-ticket-sheet ds-m-sheet" role="dialog" aria-modal="true" aria-label="주문 티켓">
         <header className="ds-mobile-menu-head">
           <div>
-            <span className="ds-eyebrow">ORDER TICKET</span>
+            <span className="ds-eyebrow">주문 티켓</span>
             <strong>{controller.active?.name ?? controller.selected} · {controller.selected}</strong>
           </div>
           <button type="button" className="ds-icon-btn" onClick={onClose} aria-label="주문 티켓 닫기">

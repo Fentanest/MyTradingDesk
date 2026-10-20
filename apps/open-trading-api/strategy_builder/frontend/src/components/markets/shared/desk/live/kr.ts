@@ -1504,6 +1504,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   return buildAccountPatch({
     account: {
       id: "kis-real",
+      ...(accountRes.cached_at ? { cachedAt: accountRes.cached_at } : {}),
       ...(accountRes.stale ? { stale: true, staleReason: accountRes.stale_reason } : {}),
       // 계좌 API 는 4사 brokerFor 디스패치라 "한국투자증권" 하드코딩은 키움/LS/
       // 토스 선택 시 실계좌를 남의 명의로 표시한다 — 응답 provider_display 를
@@ -1514,7 +1515,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       mode: "실전",
       accountNo: infoRes?.data?.account_no_full ?? infoRes?.data?.account_no ?? "—",
       productCode: infoRes?.data?.prod_code,
-      cash: tossCashUnavailable ? null : balance.deposit ?? 0,
+      cash: tossCashUnavailable ? null : balance.deposit ?? null,
       ...(accountRes.provider === "toss" ? {
         cashLabel: "주문가능 현금",
         cashState: tossCashUnavailable ? "unavailable" : "actual",
@@ -1647,6 +1648,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       openQty: row.unfilled_qty,
       status: historyDeskStatus(row),
       orderNo: row.order_no,
+      orderDate: row.order_date,
       orderVenue: row.order_venue || row.exchname,
       requestedVenue: row.requested_venue,
       originalOrderNo: row.orgordno,
@@ -1669,7 +1671,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
             ? "체결"
             : "접수",
       orderNo: order.order_no,
-      orderVenue: order.order_venue || order.exchname,
+      orderVenue: order.venue ?? (order.order_venue || order.exchname),
       requestedVenue: order.requested_venue,
       originalOrderNo: order.orgordno,
       brokerPriceType: order.hogagb,

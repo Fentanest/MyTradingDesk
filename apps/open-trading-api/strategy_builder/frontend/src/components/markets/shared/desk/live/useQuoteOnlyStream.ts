@@ -18,10 +18,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   getLastKnownPrices,
-  decodeLastKnownPrices,
   type LastKnownPriceAxis,
 } from "@/lib/api/market";
-import { ApiError } from "@/lib/api/client";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import type { MarketId } from "../types";
 import { marketRulesFor } from "./market-rules";
@@ -202,7 +200,11 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
     },
     getSnapshot: () => snapshot,
     reset(connectionKey) {
-      snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey };
+      const sameScope = snapshot.connectionKey.split(":").slice(0, 4).join(":") === connectionKey.split(":").slice(0, 4).join(":");
+      const codes = new Set(connectionKey.split(":").slice(4).join(":").split(","));
+      snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
+        byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code))) : {},
+      };
       emit();
     },
     apply(frames, axis, axisState, now) {
@@ -233,7 +235,9 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         ) continue;
         const current = latest[candidate.code];
         if (current && !quoteSnapshotAfter(candidate, current, axisState)) continue;
-        latest[candidate.code] = candidate;
+        latest[candidate.code] = current && current.priceDate === candidate.priceDate && current.price === candidate.price
+          ? { ...candidate, changeRate: candidate.changeRate ?? current.changeRate, change: candidate.change ?? current.change }
+          : candidate;
         accepted += 1;
       }
       if (accepted > 0) {
@@ -341,14 +345,8 @@ export function useQuoteOnlyStream({
       if (stopped || bootstrapPending) return;
       bootstrapPending = true;
       try {
-        let queryFailed = false;
         const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
           signal: abort.signal,
-        }).catch(error => {
-          if (!(error instanceof ApiError) || !error.payload) throw error;
-          const last = decodeLastKnownPrices(error.payload);
-          queryFailed = true;
-          return last;
         });
         if (stopped) return;
         const quotes = response.quotes
@@ -359,7 +357,7 @@ export function useQuoteOnlyStream({
           quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
         );
         store.applySnapshots(quotes, axis, inferredAxisState, connectionKey);
-        if (queryFailed || ("query_failed" in response && response.query_failed)) store.fail("시세 갱신 실패 · 마지막 조회");
+        if (response.query_failed || response.status === "error") store.fail("시세 조회 지연");
         else store.settleBootstrap(connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {

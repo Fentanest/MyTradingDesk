@@ -66,6 +66,8 @@ export interface HoldingItem {
 }
 
 export interface PendingOrder {
+  /** Original KIS venue; an empty value must never default to KRX. */
+  venue?: string;
   echoed_mbr_no?: string;
   resolved_order_type_label?: string;
   requested_venue?: string;
@@ -99,6 +101,7 @@ export interface PendingOrdersResponse {
 }
 
 export interface CancelOrderRequest {
+  venue?: string;
   order_no: string;
   org_no: string;
   stock_code: string;

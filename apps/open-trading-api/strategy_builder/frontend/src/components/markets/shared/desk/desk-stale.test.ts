@@ -360,6 +360,8 @@ test("additional: amendment uses latest open quantity, including delayed rows; a
   assert.equal(button("확인").props.disabled, true);
   await button("확인").props.onClick(); assert.equal(modifications.length, 0);
   quantity().props.onValueChange("3");
+  assert.equal(button("확인").props.disabled, true);
+  props.meta = { pendingStatus: { phase: "live" } }; props.historyStatus = { phase: "live" };
   assert.equal(button("확인").props.disabled, false);
   await button("확인").props.onClick(); assert.equal(modifications[0][1], 3);
   button("정정").props.onClick();
@@ -745,4 +747,28 @@ test("SW-P1-F1 N9: mock-unsupported order reads differ from delay and successful
   assert.match(unsupported, /모의 계좌 미지원/); assert.doesNotMatch(unsupported, /지연|0건|미체결 주문이 없습니다/);
   assert.match(render("failed", "응답 지연"), /조회 지연/);
   assert.match(render("live"), /0건/); assert.doesNotMatch(render("live"), /모의 계좌 미지원|조회 지연/);
+});
+
+
+test("F1 original KIS venue missing blocks cancel/modify before any order API; normal venue survives request DTO", async () => {
+  const h = await readyOrder(); h.broker.provider = "kis";
+  await h.r.settle(); h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1)));
+  await h.r.settle(); h.r.render().setDryRun(true); await h.r.settle();
+  const order = { orderNo: "7", code: "005930", openQty: 2, side: "매수", orderVenue: "" };
+  await h.r.render().cancel(order); assert.equal(h.r.render().state.error, "원주문 거래소 확인 실패");
+  await h.r.render().modify(order, 1, 10); assert.equal(h.r.render().state.error, "원주문 거래소 확인 실패");
+  // Normal venue reaches the deliberately forbidden mock, proving the guard is conditional.
+  await h.r.render().cancel({ ...order, orderVenue: "NXT" });
+  assert.notEqual(h.r.render().state.error, "원주문 거래소 확인 실패");
+});
+
+test("F1 financial bars render failed/missing separately from numeric zero without NaN", () => {
+  const r = runtime();
+  const { DeskFinancialBars } = load("DeskFeaturePanels.tsx", r, {});
+  const html = renderToStaticMarkup(createElement(DeskFinancialBars, { theme: "light", financials: {
+    years: ["2023", "2024", "2025", "2026"], series: [{ label: "매출", values: [0, null, 0], unit: "억원", failedPeriods: ["2025"] }],
+  } }));
+  assert.match(html, /2023 매출 0 억원/); assert.match(html, /2024 매출 · 자료 없음/);
+  assert.match(html, /2025 매출 · 조회 실패/); assert.match(html, /2026 매출 · 조회 실패/);
+  assert.doesNotMatch(html, /NaN/);
 });

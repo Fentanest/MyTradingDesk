@@ -40,7 +40,7 @@ test("N15 retained prefix stays stale beside a fresh tail",()=>{
  assert.match(patch.partialNote??"",/오래된 분봉 1개/);
  const presentation={price:(n:number)=>String(n),qty:(n:number)=>String(n)} as MarketPresentation;
  const html=renderToStaticMarkup(createElement(DeskIntradayPanel,{presentation,data:patch.overlay.intraday!}));
- assert.equal((html.match(/data-testid="today-stale"/g)||[]).length,1);
+ assert.doesNotMatch(html, /<circle/); // Stale remains visible through the actual volume bars below.
  const bars=html.match(/<div[^>]*data-testid="today-volume"[^>]*>/g)??[];
  assert.match(bars[0]!,/class="ds-today-volume--stale"[^>]*data-today-bar-stale="true"/);
  assert.match(bars[1]!,/class="ds-today-volume--fresh"[^>]*data-today-bar-stale="false"/);
@@ -79,7 +79,7 @@ test("N13 U11 full epoch window and discontinuities",async()=>{
  const volumes=sparse.candles.map((c)=>({...c,v:0}));assert.equal(todayIntradayPatch({...sparse,candles:volumes}).overlay.intraday!.vwap,null);
  const presentation={price:(n:number)=>String(n),qty:(n:number)=>String(n)} as MarketPresentation;
  const html=renderToStaticMarkup(createElement(DeskIntradayPanel,{presentation,data:{...part,points:[{...part.points![0],volume:0},{...part.points![1],volume:null}]}}));
- assert.match(html,/3분 종가 가중평균/);assert.equal((html.match(/data-testid="today-volume"/g)||[]).length,1);assert.match(html,/height:0%/);assert.equal((html.match(/data-testid="today-single"/g)||[]).length,2);
+ assert.match(html,/거래량 가중평균[(]3분 종가[)]/);assert.equal((html.match(/data-testid="today-volume"/g)||[]).length,1);assert.match(html,/height:0%/);assert.equal((html.match(/data-testid="today-single"/g)||[]).length,2);
  const originalFetch=globalThis.fetch;const calls:string[]=[];
  try{globalThis.fetch=(async(input)=>{calls.push(String(input));return new Response(JSON.stringify(dto),{status:200,headers:{"Content-Type":"application/json"}})}) as typeof fetch;
   const result=await krDeskLiveAdapter.fetchIntraday!({code:"005930",session:"J",timeframe:"3m"});

@@ -373,7 +373,7 @@ export function useDeskController(
     code: selected,
     name: active?.name ?? selected,
     session,
-    exchange: active?.exchange,
+    exchange: presentation.id === "us" ? active?.orderExchange : active?.exchange,
     lastPrice: eventPrice,
     prefilledPrice,
     account: merged.account,

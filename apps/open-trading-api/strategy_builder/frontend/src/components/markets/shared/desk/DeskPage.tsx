@@ -289,7 +289,7 @@ export default function DeskPage({
             style={{ color: "var(--ds-ink-muted)" }}
           >
             {selected} · {P.id === "us"
-              ? `${active?.exchange || "거래소 미상"}${activeSession ? ` · ${activeSession.label}` : ""}`
+              ? `${({ NAS: "나스닥", NYS: "뉴욕증권거래소", AMS: "아멕스" } as Record<string, string>)[active?.exchange ?? ""] || active?.exchange || "거래소 미상"}${activeSession ? ` · ${activeSession.label}` : ""}`
               : activeSession?.axisLabel ?? P.exchange}
           </span>
           {/* 현재가·등락은 시세 SSE 가 1순위다. 선택 종목이 구독 목록에 없어도
@@ -447,7 +447,7 @@ export default function DeskPage({
               style={{ cursor: "pointer" }}
             >
               {quoteStreamFresh ? "실시간 연결됨" : liveDomains.length > 0 ? "최근 조회" : "연결 대기"}
-              {lastSync ? ` · ${lastSync} KST` : ""}
+              {lastSync ? ` · ${lastSync}` : ""}
             </button>
             {slot("account").phase === "failed" && merged.account ? (
               <span role="status" className="ds-caption ds-down" style={{ display: "block" }}>
@@ -636,6 +636,17 @@ export default function DeskPage({
       }
       rail={
         <>
+          {/* 주문 티켓 — 호가 클릭이 가격으로 들어오고 공용 controller가 주문·
+              안전 확인·매수가능 조회·사후 재동기화를 한 덩어리로 소유한다. */}
+          <div data-desk-order-ticket="" style={{ flexShrink: 0 }}>
+            <DeskPanelBoundary label="주문 티켓" resetKey={selected}>
+              <DeskTradePanel
+                presentation={P}
+                controller={orderController}
+                availableCash={merged.account?.cash ?? null}
+              />
+            </DeskPanelBoundary>
+          </div>
           {/* 레일 박스도 전부 세로 조절 가능하다 — 호가를 길게 보고 싶은
               사람과 체결을 길게 보고 싶은 사람이 다르다. */}
           <DeskResizable storageKey="rail-orderbook" storagePrefix={storagePrefix} initial={askLevels?.length ? 360 : 120} min={120}>
@@ -650,17 +661,6 @@ export default function DeskPage({
                 retainedBookAfterFailure={retainedBookAfterFailure}
                 status={slot("orderbook")}
                 onSelectPrice={requestPrefill}
-              />
-            </DeskPanelBoundary>
-          </DeskResizable>
-          {/* 주문 티켓 — 호가 클릭이 가격으로 들어오고 공용 controller가 주문·
-              안전 확인·매수가능 조회·사후 재동기화를 한 덩어리로 소유한다. */}
-          <DeskResizable storageKey="rail-trade" storagePrefix={storagePrefix} initial={340} min={200}>
-            <DeskPanelBoundary label="주문 티켓" resetKey={selected}>
-              <DeskTradePanel
-                presentation={P}
-                controller={orderController}
-                availableCash={merged.account?.cash ?? null}
               />
             </DeskPanelBoundary>
           </DeskResizable>

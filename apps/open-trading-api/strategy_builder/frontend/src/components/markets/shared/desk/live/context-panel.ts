@@ -417,7 +417,7 @@ const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 export function formatShortClock(ms: number): string {
   const d = new Date(ms + KST_OFFSET_MS);
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} KST`;
 }
 
 /** epoch ms → `MM-DD`(KST 고정). 공시·리포트 발행일 칸 전용. */

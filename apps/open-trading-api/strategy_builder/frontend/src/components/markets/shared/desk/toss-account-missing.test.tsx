@@ -25,7 +25,8 @@ for (const fixture of [
       assert.equal(init?.method, "GET");
       assert.equal((init?.headers as Record<string, string>)["X-Execution-Broker"], "toss");
       const url = String(input);
-      if (url.includes("watchlists/overseas")) return Response.json({ status: "success", data: { entries: [{ symbol: "AAPL", exchange: "NAS", name: "Apple" }] } });
+      if (url.includes("symbols/overseas/search")) return Response.json({ items: [{ symbol: "AAPL", exchange: "NAS" }, { symbol: "IBM", exchange: "NYS" }] });
+    if (url.includes("watchlists/overseas")) return Response.json({ status: "success", data: { entries: [{ symbol: "AAPL", exchange: "NAS", name: "Apple" }] } });
       if (url.includes("realtime/prices")) return Response.json({ quotes: [] });
       if (url.includes("account/info")) return Response.json({ status: "success", data: { provider: "toss", provider_display: "토스증권", account_no: "***" } });
       if (url.includes("inquire-balance")) return Response.json({ rt_cd: "0",

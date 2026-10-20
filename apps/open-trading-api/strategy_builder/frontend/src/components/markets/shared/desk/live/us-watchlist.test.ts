@@ -46,7 +46,7 @@ test("U7 actual list success with zero/partial quotes, stale/error/empty and sel
     quoteError=true;p=await usDeskLiveAdapter.fetchQuote(ctx);assert.ok(p.quoteError);assert.equal(p.overlay.watchlistStatus?.state,"ready");assert.ok(p.overlay.watchlist?.every(x=>x.price===null));
     quoteError=false;listError=true;now+=300_001;p=await usDeskLiveAdapter.fetchQuote(ctx);assert.equal(p.overlay.watchlistStatus?.state,"stale");assert.equal(p.overlay.watchlist?.length,2);
     listError=false;empty=true;p=await usDeskLiveAdapter.fetchQuote({...ctx,code:""});assert.equal(p.overlay.watchlistStatus?.state,"empty");assert.deepEqual(p.overlay.watchlist,[]);
-    assert.ok(calls.every(x=>x.includes("watchlists/overseas")||x.includes("realtime/prices")));
+    assert.ok(calls.every(x=>x.includes("watchlists/overseas")||x.includes("realtime/prices")||x.includes("symbols/overseas/search")));
   } finally {globalThis.fetch=fetch0;Date.now=now0;}
 });
 test("U7 loader initial error, true empty and stale empty are distinct",async()=>{
@@ -103,6 +103,7 @@ test("R3-B: newer REST quotes require a fresh server authority; changed identity
   const calls: string[] = [];
   globalThis.fetch = async input => {
     const url = String(input); calls.push(url);
+    if (url.includes("symbols/overseas/search")) return Response.json({ items: [{ symbol: "AAPL", exchange: "NAS" }, { symbol: "IBM", exchange: "NYS" }] });
     if (url.includes("watchlists/overseas")) return Response.json({ status: "success", data: { entries } });
     if (url.includes("realtime/prices")) return Response.json({ quotes: [quote] });
     if (url.includes("session-authority")) return Response.json(refreshed);

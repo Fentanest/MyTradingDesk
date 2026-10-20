@@ -640,7 +640,7 @@ function DeskTapeImpl({
       {/* 표 헤더는 남긴다(P2) — 행만 비운다 */}
       <table className="ds-table">
         <thead>
-          <tr><th>시각</th><th className="ds-t-right">체결가</th><th className="ds-t-right">수량</th></tr>
+          <tr><th>시각 ({presentation.id === "us" ? "ET" : "KST"})</th><th className="ds-t-right">체결가</th><th className="ds-t-right">수량</th></tr>
         </thead>
         <tbody>
           {(trades ?? []).map((t, i) => (

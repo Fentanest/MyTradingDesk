@@ -21,7 +21,8 @@ for (const broker of ["kiwoom", "ls", "kis", "toss"] as const) {
     };
     globalThis.fetch = async input => {
       const url = String(input);
-      if (url.includes("watchlists/overseas")) return Response.json({ status: "success", data: { entries: [{ symbol: "AAPL", exchange: "NAS", name: "Apple" }] } });
+      if (url.includes("symbols/overseas/search")) return Response.json({ items: [{ symbol: "AAPL", exchange: "NAS" }, { symbol: "IBM", exchange: "NYS" }] });
+    if (url.includes("watchlists/overseas")) return Response.json({ status: "success", data: { entries: [{ symbol: "AAPL", exchange: "NAS", name: "Apple" }] } });
       if (url.includes("realtime/prices")) return Response.json({ quotes: [] });
       if (url.includes("account/info")) return Response.json({ status: "success", data: { provider: broker, provider_display: broker, account_no: "***" } });
       if (url.includes("inquire-balance")) {

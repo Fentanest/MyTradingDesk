@@ -191,7 +191,7 @@ function tvChartOptions(theme: ThemeName, market: MarketId, timeframe: string) {
   const T = TV_THEMES[theme];
   const time = tvTimeOptions(market, timeframe);
   return {
-    layout: { background: { color: T.bg }, textColor: T.text, attributionLogo: false },
+    layout: { background: { color: T.bg }, textColor: T.text, attributionLogo: false, panes: { separatorColor: T.border, separatorHoverColor: T.border } },
     grid: { vertLines: { color: T.grid }, horzLines: { color: T.grid } },
     rightPriceScale: { borderColor: T.border },
     timeScale: {
@@ -337,12 +337,12 @@ function DeskChartPanelImpl({
   const requestOlderRef = useRef<() => void>(() => {});
   const historyArmed = useRef(false);
   const priorData = useRef<{ key: string; times: number[] }>({ key: "", times: [] });
+  if (history.key !== historyKey) setHistory({ key: historyKey, rows: [], state: "" });
   useEffect(() => {
-    setHistory({ key: historyKey, rows: [], state: "" });
     historyArmed.current = false;
     return () => { historyRequest.current?.abort(); historyRequest.current = null; };
   }, [historyKey]);
-  const historyRows = history.key === historyKey ? history.rows : [];
+  const historyRows = useMemo(() => history.key === historyKey ? history.rows : [], [history, historyKey]);
   const combined = useMemo(() => normalizeCandleSeries([...historyRows, ...(candles ?? NO_CANDLES)]), [historyRows, candles]);
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
@@ -384,6 +384,7 @@ function DeskChartPanelImpl({
   // Only the first socket-only candle changes React state; ordinary ticks
   // continue to paint through the series API without a React render.
   const [socketTailRender, setSocketTailRender] = useState<typeof formingRender | null>(null);
+  const formingTailHeldRef = useRef<FormingTailBar | null>(null);
   const socketTailRenderRef = useRef<typeof formingRender | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -836,7 +837,6 @@ function DeskChartPanelImpl({
   const deskChartRef = useRef(deskChart);
   const indicatorForTailRef = useRef(ind);
   const formingForTailRef = useRef(sessionFormingBar);
-  const formingTailHeldRef = useRef<FormingTailBar | null>(null);
   const authorityBlockedRef = useRef(onAuthorityBlocked);
   useEffect(() => {
     rowsRef.current = officialCandles ?? rows;
@@ -1091,18 +1091,16 @@ function DeskChartPanelImpl({
         )
       : { kind: "skip" };
   const liveOk = readoutPlan.kind === "update";
-  const last: DeskCandle | undefined =
-    liveOkPrice && serverLast != null && readoutPlan.kind === "update"
-      ? {
-          ...serverLast,
-          high: Math.max(serverLast.high, livePrice),
-          low: Math.min(serverLast.low, livePrice),
-          close: livePrice,
-        }
-      : serverLast;
+  const last = formingRender.candles.at(-1) ?? serverLast;
+  useEffect(() => {
+    const held = liveBarRef.current;
+    if (held?.src === rows && liveHeaderRef.current) {
+      const bar = held.bar;
+      liveHeaderRef.current.textContent = `시 ${presentation.price(bar.open)} · 고 ${presentation.price(bar.high)} · 저 ${presentation.price(bar.low)} · 종 ${presentation.price(bar.close)}`;
+    }
+  });
   const prev = rows[rows.length - 2] ?? serverLast;
   const chg = last && prev ? last.close - prev.close : null;
-  const pct = chg != null && prev && prev.close ? (chg / prev.close) * 100 : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
   const num = (v: number | undefined) => (v == null ? "―" : v.toLocaleString("ko-KR"));
   // R35-02: empty = nothing rendered. A today-cell slot without any official
@@ -1284,10 +1282,10 @@ function DeskChartPanelImpl({
           ) : null}
           {persistenceCoverage ? (
             <span data-desk-persistence-coverage="" style={{ fontSize: 11, color: TV.muted }}>
-              과거 시세 보존 · {persistenceCoverage.coverage_complete ? "확인 완료" : {
+              과거 시세 · {persistenceCoverage.coverage_complete ? "조회 완료" : {
                 verified: "일부만 확인",
                 partial: "일부만 확인",
-                unavailable: "확인 불가",
+                unavailable: "조회 상태 미확인",
                 conflict: "자료 불일치",
                 empty: "보존 자료 없음",
               }[persistenceCoverage.status]}

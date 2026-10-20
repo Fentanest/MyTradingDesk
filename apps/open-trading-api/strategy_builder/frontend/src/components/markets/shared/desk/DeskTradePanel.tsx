@@ -678,6 +678,8 @@ export function useDeskOrderController({
     .slice(0, 2);
   const disabledReason = !enabled
     ? "주문을 사용할 수 없습니다"
+    : market === "us" && !exchange
+      ? "종목 거래소 확인 실패"
     : market === "us" && capabilitySession && (!currentCapability || (!currentCapability.value && !currentCapability.error))
         ? "해외 주문 가능 여부 확인 중"
         : market === "us" && currentCapability?.error
@@ -907,12 +909,15 @@ export function useDeskOrderController({
 
   const cancel = useCallback(async (order: DeskOrder) => {
     if (!order.orderNo || !requireMutationSafety("취소")) return;
+    if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
+      setError("원주문 거래소 확인 실패"); return;
+    }
     dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
     try {
       let dryRun = state.dryRun;
       if (market === "kr") {
         const response = await cancelOrder(
-          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: order.code ?? code, qty: order.openQty },
+          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: order.code ?? code, venue: order.orderVenue, qty: order.openQty },
           mutationOptions,
         );
         if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 취소에 실패했습니다"));
@@ -949,10 +954,13 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
-  }, [cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route]);
+  }, [cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, provider, setError, state.dryRun, usRoute.route]);
 
   const modify = useCallback(async (order: DeskOrder, nextQuantity: number, nextPrice: number) => {
     if (!order.orderNo || !requireMutationSafety("정정")) return;
+    if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
+      setError("원주문 거래소 확인 실패"); return;
+    }
     if (nextQuantity <= 0 || nextPrice <= 0) {
       setError("정정 수량과 가격을 확인해 주세요");
       return;
@@ -965,7 +973,7 @@ export function useDeskOrderController({
       let dryRun = state.dryRun;
       if (market === "kr") {
         const response = await modifyOrder(
-          { order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision },
+          { order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, venue: order.orderVenue, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision },
           mutationOptions,
         );
         if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 정정에 실패했습니다"));
@@ -1002,7 +1010,7 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
-  }, [resolveAndConfirm, cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route]);
+  }, [resolveAndConfirm, cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, provider, setError, state.dryRun, usRoute.route]);
 
   return {
     state: { ...state, buyable: currentBuyable, buyableLoading,
@@ -1079,7 +1087,7 @@ export function DeskTradePanel({
         </span>
       </div>
       <div className="ds-stack" style={{ padding: "6px var(--ds-space-md)", gap: 6, minHeight: 0, overflow: "auto" }}>
-        <div className="ds-row" data-testid="order-venue"><span>전송 거래소</span><strong>{controller.transmissionVenue}</strong></div>
+        <div className="ds-row" data-testid="order-venue"><span>전송 거래소</span><strong>{({ NAS: "나스닥", NASD: "나스닥", NYS: "뉴욕증권거래소", NYSE: "뉴욕증권거래소", AMS: "아멕스", AMEX: "아멕스" } as Record<string, string>)[controller.transmissionVenue] ?? controller.transmissionVenue}</strong></div>
         {state.orderCapability?.basis === "rule_projected" ? <small data-testid="order-calendar-basis">거래일·세션: 규정 기준</small> : null}
         <div className="ds-row" style={{ gap: 6 }}>
           {(["BUY", "SELL"] as const).map((side) => (

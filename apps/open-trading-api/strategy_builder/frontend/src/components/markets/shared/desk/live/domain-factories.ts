@@ -80,6 +80,7 @@ export function buildOrdersPatch(config: {
   partialNote: string | undefined;
 }): DeskDomainPatch {
   return {
+    retainOrders: Boolean(config.pendingError || config.historyError),
     overlay: {
       orders: config.orders,
       orderMeta: {

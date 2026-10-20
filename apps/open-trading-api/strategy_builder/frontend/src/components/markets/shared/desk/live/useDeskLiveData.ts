@@ -323,9 +323,16 @@ const DEAD_STREAMS: StreamAlive = { quote: false, book: false, bookPipe: false }
  *    통보에는 주문가 구분이 없어 체결가 유무로만 표기하고, 다음 폴이 원주문
  *    기준으로 교정한다(지어내지 않고 아는 값만 싣는다).
  */
-function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): DeskOrder[] {
-  const idx = notice.orderNo
-    ? rows.findIndex((row) => row.orderNo === notice.orderNo)
+export function mergeRetainedOrders(previous: DeskOrder[], incoming: DeskOrder[]): DeskOrder[] {
+  return [...incoming, ...previous.filter(row => !incoming.some(next =>
+    (row.orderDate && row.orderNo && row.orderDate === next.orderDate && row.orderNo === next.orderNo && row.code === next.code) ||
+    JSON.stringify(row) === JSON.stringify(next),
+  ))];
+}
+
+export function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): DeskOrder[] {
+  const idx = notice.orderNo && notice.orderDate
+    ? rows.findIndex((row) => row.orderNo === notice.orderNo && row.orderDate === notice.orderDate && row.code === notice.code)
     : -1;
   if (idx >= 0) {
     const row = rows[idx];
@@ -370,6 +377,7 @@ function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): DeskOrder
           : "접수",
       fromNotice: true,
       orderNo: notice.orderNo || undefined,
+      orderDate: notice.orderDate,
       code: notice.code,
     },
     ...rows,
@@ -680,6 +688,10 @@ export function useDeskLiveData({
     setOverlay((prev) => ({
       ...prev,
       ...overlayPatch,
+      ...(domain === "orders" && patch.retainOrders ? {
+        orders: mergeRetainedOrders(prev.orders ?? [], overlayPatch.orders ?? []),
+        orderMeta: overlayPatch.orderMeta ? { ...overlayPatch.orderMeta, syncedAt: prev.orderMeta?.syncedAt ?? overlayPatch.orderMeta.syncedAt } : prev.orderMeta,
+      } : {}),
       ...(domain === "candles" && !("officialCandles" in overlayPatch)
         ? { officialCandles: undefined } : {}),
       ...domainEvidencePatch(domain, overlayPatch),

@@ -30,7 +30,7 @@ export function DeskAccountPanel({
   const web = useTossWeb(isToss, officialAccount.id + officialAccount.accountNo);
   const account = isToss ? { ...officialAccount, ...webRealized(web, presentation.id === "us" ? "usd" : "krw") } : officialAccount;
   const money = (n: number | null | undefined, currency = "USD") => {
-    if (n == null || !Number.isFinite(n)) return "— · 일부 미조회";
+    if (n == null || !Number.isFinite(n)) return "— · 미조회";
     if (presentation.id !== "us") return presentation.price(Math.round(n));
     return currency === "KRW"
       ? `${n.toLocaleString("ko-KR", { maximumFractionDigits: 20 })}원`

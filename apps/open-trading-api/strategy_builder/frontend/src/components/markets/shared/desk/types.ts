@@ -21,6 +21,8 @@ export type DeskInstrument = {
   name: string;
   /** 주문·상세 조회에 쓰는 원 거래소 코드(NAS/NYS/AMS 등). */
   exchange?: string;
+  /** Selected-symbol master lookup, independent of saved watchlist metadata. */
+  orderExchange?: string;
   /** Missing quote never removes list membership or invents zero. */
   price: number | null;
   rate: number | null;

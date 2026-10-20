@@ -48,7 +48,8 @@ import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 
 // U7: list membership survives missing quotes; original ET frame proof is
 // mandatory for current quote consumers. N15-B activation/tab removal is separate.
-import { apiGet, getStoredExecutionBroker } from "@/lib/api/client";
+import { apiGet, apiGetSharedExecution, getStoredExecutionBroker } from "@/lib/api/client";
+import { findOverseasWatchlistEntry } from "@/lib/overseas-stocks";
 import { getAccountInfo } from "@/lib/api/account";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import {
@@ -148,6 +149,11 @@ function usdCompact(v: number): string {
   return `$${usdQty(Math.round(v))}`;
 }
 
+function usDisplayName(symbol: string, name: string): string {
+  const names: Record<string, string> = { AAPL: "애플", NVDA: "엔비디아", MSFT: "마이크로소프트", AMZN: "아마존", META: "메타", GOOGL: "알파벳", AVGO: "브로드컴", TSLA: "테슬라", PLTR: "팔란티어", KO: "코카콜라", JPM: "JP모건", XOM: "엑손모빌", WMT: "월마트", LLY: "일라이릴리" };
+  return names[normalizeSymbol(symbol)] ?? name;
+}
+
 function normalizeSymbol(value: string) {
   return value.trim().toUpperCase();
 }
@@ -158,13 +164,24 @@ const listLoader = createUsListLoader(async (signal) => {
   if (response.status !== "success" || !Array.isArray(response.data?.entries)) throw new Error("구독 목록 응답을 확인할 수 없습니다");
   return response.data.entries.map((entry) => ({
     symbol: normalizeSymbol(entry.symbol),
-    name: entry.name,
+    name: usDisplayName(entry.symbol, findOverseasWatchlistEntry(entry.symbol)?.name ?? entry.name),
     exchange: ["NAS", "NYS", "AMS"].includes(entry.exchange) ? entry.exchange : "",
   }));
 });
 
+// All panels consume the same membership. Concurrent first reads must not
+// supersede the quote panel while it is establishing the selected exchange.
+let pendingList: ReturnType<typeof listLoader.load> | undefined;
+export async function loadUsWatchlist(signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  pendingList ??= listLoader.load().finally(() => { pendingList = undefined; });
+  const result = await pendingList;
+  signal?.throwIfAborted();
+  return result;
+}
+
 async function loadWatchlistEntries() {
-  const result = await listLoader.load();
+  const result = await loadUsWatchlist();
   if (!result.entries) throw new Error(result.status.reason);
   return result.entries;
 }
@@ -176,8 +193,12 @@ function actualExchangeOf(symbol: string): "NAS" | "NYS" | "AMS" | null {
   return exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null;
 }
 
-function orderExchangeOf(symbol: string): string | null {
-  const ex = actualExchangeOf(symbol);
+export async function orderExchangeOf(symbol: string): Promise<string | null> {
+  const normalized = normalizeSymbol(symbol);
+  const result = await apiGetSharedExecution<{ items?: { symbol?: string; code?: string; exchange?: string }[] }>(
+    `/api/symbols/overseas/search?q=${encodeURIComponent(normalized)}&limit=30&exchange=all`, 30_000,
+  );
+  const ex = result.items?.find(item => normalizeSymbol(item.symbol ?? item.code ?? "") === normalized)?.exchange;
   if (ex === "NYS") return "NYSE";
   if (ex === "AMS") return "AMEX";
   return ex === "NAS" ? "NASD" : null;
@@ -410,9 +431,11 @@ function daytimeWindowNoteFor(
 
 /* ── 시세 (LS 배치 1회, 미수신 심볼은 unavailable) ────────────────────── */
 async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const list = await listLoader.load(ctx.signal);
-  const entries = list.entries ?? [];
+  const list = await loadUsWatchlist(ctx.signal);
   const selected = normalizeSymbol(ctx.code);
+  const masterExchange = await orderExchangeOf(selected).catch(() => null);
+  const selectedExchange = masterExchange === "NASD" ? "NAS" : masterExchange === "NYSE" ? "NYS" : masterExchange === "AMEX" ? "AMS" : "";
+  const entries = (list.entries ?? []).map(entry => entry.symbol === selected ? { ...entry, orderExchange: selectedExchange } : entry);
   const symbols = Array.from(new Set([...entries.map(e => e.symbol), selected].filter(Boolean)));
   let authority = currentUsAuthority(ctx);
   if (!authority) {
@@ -423,6 +446,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
           code: entry.symbol,
           name: entry.name,
           exchange: entry.exchange,
+          orderExchange: entry.symbol === selected ? selectedExchange : undefined,
           price: null,
           rate: null,
         })),
@@ -473,7 +497,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const overlay: DeskDomainPatch["overlay"] = { watchlistStatus: list.status, tiles: [] };
   if (list.entries) overlay.watchlist = entries.map(entry => {
     const q = rows.get(entry.symbol);
-    return { code: entry.symbol, name: entry.name, exchange: entry.exchange, price: q?.price ?? null,
+    return { code: entry.symbol, name: entry.name, exchange: entry.exchange, orderExchange: entry.symbol === selected ? selectedExchange : undefined, price: q?.price ?? null,
       quoteFrame: q?.quoteFrame, quoteValidatedAt: q ? Date.now() : undefined,
       rate: q && Number.isFinite(q.quoteFrame?.change_pct) ? Math.round(q.changePct*100)/100 : null };
   });
@@ -1186,7 +1210,7 @@ const fetchAgents = createAgentFetcher({
 
 /* ── 계좌 / 보유 ───────────────────────────────────────────────────────── */
 async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const orderExchange = orderExchangeOf(ctx.code);
+  const orderExchange = await orderExchangeOf(ctx.code);
   if (!orderExchange) throw new Error("선택 종목의 실제 거래소를 확인할 수 없습니다");
   const [summary, infoRes] = await Promise.all([
     getOverseasBalanceSummary(orderExchange, "USD", undefined, ctx.session),
@@ -1211,6 +1235,9 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   return buildAccountPatch({
     account: {
       id: `${getStoredExecutionBroker()}-us`,
+      cachedAt: summary.cachedAt,
+      stale: summary.stale,
+      staleReason: summary.staleReason,
       // "한국투자증권" 하드코딩 금지 — 키움/LS/토스 선택 시 실계좌가 남의
       // 명의로 표시된다. 정상 표시명을 보존하고 미지정만 provider/저장값으로 보완.
       broker: infoRes?.data?.provider_display?.trim() && infoRes.data.provider_display.trim() !== "미지정"
@@ -1242,7 +1269,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     holdings,
     selected,
     orderableQty: rawMine?.orderableQty,
-    partialNote: summary.cashAmount == null ? "현금 미조회 · 일부 평가" : "",
+    partialNote: [summary.stale ? "계좌 조회 지연 · 이전 조회 자료" : "", summary.cashAmount == null ? "현금 미조회 · 일부 평가" : ""].filter(Boolean).join(" · "),
   });
 }
 
@@ -1264,11 +1291,17 @@ function usHistoryDeskStatus(row: OverseasOrderHistoryRow): DeskOrder["status"] 
 async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // 미체결 + 당일 이력을 **같은 폴 주기에** 병렬 조회한다 — 추가 폴 금지(규칙 7,
   // 주기는 어댑터 intervals.orders 하나뿐이다).
-  const exchange = orderExchangeOf(ctx.code);
+  const exchange = await orderExchangeOf(ctx.code);
   if (!exchange) throw new Error("선택 종목의 실제 거래소를 확인할 수 없습니다");
   const symbol = normalizeSymbol(ctx.code);
   // "오늘"은 ET 거래일 기준 — KST 고정 오프셋 계산 금지(규칙 12).
   const range = recentNewYorkDateRange(1);
+  if (getStoredExecutionBroker() === "kiwoom") {
+    const date = range.end;
+    const next = new Date(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    range.end = next.toISOString().slice(0, 10).replaceAll("-", "");
+  }
   const [pendingRes, historyRes] = await Promise.allSettled([
     getOverseasPendingOrders(exchange, undefined, ctx.session),
     // KIS inquire-ccnl 은 PDNO 필터를 받는다 — 이 이력은 계좌 전체가 아니라
@@ -1281,7 +1314,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     pendingRes.status === "rejected"
       ? { rows: null, error: pendingRes.reason as unknown }
       : pendingRes.value.supported
-        ? { rows: pendingRes.value.orders ?? [], error: null }
+        ? { rows: pendingRes.value.orders, error: pendingRes.value.queryFailed || pendingRes.value.partial ? new Error("미체결 조회 지연") : null }
         : {
             rows: null,
             error: new Error(pendingRes.value.message || "해외 미체결 조회 미지원"),
@@ -1290,13 +1323,13 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     historyRes.status === "rejected"
       ? { rows: null, error: historyRes.reason as unknown }
       : historyRes.value.supported
-        ? { rows: historyRes.value.orders ?? [], error: null }
+        ? { rows: historyRes.value.orders, error: historyRes.value.queryFailed || historyRes.value.partial ? new Error("주문 이력 조회 지연") : null }
         : {
             rows: null,
             error: new Error(historyRes.value.message || "해외 이력 조회 미지원"),
           };
   // 양쪽 다 실패 — 도메인 실패로 올려 화면에 실패 사유를 표시한다.
-  if (pendingOutcome.error && historyOutcome.error) throw pendingOutcome.error;
+  if (pendingOutcome.error && historyOutcome.error && !pendingOutcome.rows && !historyOutcome.rows) throw pendingOutcome.error;
 
   const orders = mergeOrderRows(
     historyOutcome.rows,
@@ -1330,7 +1363,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
             ? "체결"
             : "접수",
       orderNo: order.orderNo,
-      orderDate: "orderDate" in order && typeof order.orderDate === "string" ? order.orderDate : undefined,
+      orderDate: order.orderDate,
       orderVenue: order.exchange || undefined,
       code: normalizeSymbol(order.symbol),
     }),
@@ -1340,14 +1373,14 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     orders,
     pendingError: pendingOutcome.error,
     historyError: historyOutcome.error,
-    timeLabel: nowTimeLabel(),
+    timeLabel: (pendingRes.status === "fulfilled" && pendingRes.value.cachedAt) || (historyRes.status === "fulfilled" && historyRes.value.cachedAt) || (pendingOutcome.error || historyOutcome.error ? "시각 미확인" : nowTimeLabel()),
     // 부분 실패는 성공분만 싣고 그 사실을 남긴다. 전부 성공이어도 이력의 종목
     // 필터 범위는 고지한다 — 반쪽을 전체인 척하지 않는다.
     partialNote: pendingOutcome.error
       ? `미체결 조회 실패 — 선택 종목 당일 이력만 표시 (${errorMessage(pendingOutcome.error, "원인 미상")})`
       : historyOutcome.error
         ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyOutcome.error, "원인 미상")})`
-        : "이력은 선택 종목 기준 브로커 어댑터 필터 · 미체결은 계좌 전체",
+        : "이력은 선택 종목 · 미체결은 계좌 전체",
   });
 }
 
