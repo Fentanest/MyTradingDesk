@@ -5,15 +5,20 @@ are produced separately by the existing N13 Playwright fixture environment.
 """
 import json, os, re, subprocess, sys, tempfile, hashlib
 from pathlib import Path
+from test_selection import check_names, check_selection
 root=Path(__file__).resolve().parents[1]
 selection=json.loads((root/'scripts/tests/n13-u7-selection.json').read_text())
 def check(output):
     actual=re.findall(r'^# Subtest: (.+)$',output,re.M)
+    check_names(actual,selection['tests'])
     assert selection['tests'] and sorted(actual)==sorted(selection['tests']),'selection drift/zero'
     for kind in ['fail','skipped','cancelled']:
         assert re.search(r'^# '+kind+r' 0$',output,re.M),kind
 if '--list' in sys.argv:
     print(json.dumps(selection,ensure_ascii=False,indent=2));sys.exit(0)
+if '--check-selection' in sys.argv:
+    count=check_selection(root/'apps/open-trading-api/strategy_builder/frontend', selection)
+    print(f'PASS U7 definitions selected={count}');sys.exit(0)
 if '--self-test' in sys.argv:
     for text in ['', '# Subtest: wrong\n# fail 0\n# skipped 0\n# cancelled 0', '\n'.join('# Subtest: '+n for n in selection['tests'])+'\n# fail 65\n# skipped 0\n# cancelled 0']:
         try:check(text)
