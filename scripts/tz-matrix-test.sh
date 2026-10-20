@@ -128,7 +128,8 @@ run_suite() {
 # 지운다 — 남기면 같은 실패가 "존마다 다르다" 로 읽힌다. 러너별 실패 행:
 #   go       `--- FAIL: 이름 (시간)`(하위 시험은 들여쓰기), `FAIL<TAB>패키지 ...`
 #   rust     `---- 모듈::이름 stdout ----`(-q 에서도 출력된다)
-#   pytest   `FAILED 경로::이름 - 메시지`, `ERROR 경로::이름 - 메시지`(메시지는 버린다)
+#   pytest   `FAILED 경로::이름[파라미터] - 메시지`, `ERROR ...`(파라미터는 공백이 있어도
+#            첫 `]` 까지 보존, 메시지는 버린다)
 #   unittest `FAIL: 이름 (모듈.클래스.이름)`, `ERROR: ...`
 #   node     `not ok N - 이름`(비TTY TAP)
 failure_signature() {
@@ -136,19 +137,26 @@ failure_signature() {
 		-e 's/^[[:space:]]*--- FAIL: ([^[:space:]]+).*/go:\1/p' \
 		-e 's/^FAIL[[:space:]]+([^[:space:]]+).*/go-pkg:\1/p' \
 		-e 's/^---- (.+) std(out|err) ----$/rust:\1/p' \
-		-e 's/^(FAILED|ERROR) ([^[:space:]]+::[^[:space:]]+).*/pytest:\2/p' \
+		-e 's/^(FAILED|ERROR) ([^[:space:]]+::[^[:space:][]+(\[[^]]*\])?).*/pytest:\2/p' \
 		-e 's/^(FAIL|ERROR): (.+)$/unittest:\2/p' \
 		-e 's/^[[:space:]]*not ok [0-9]+ - (.+)$/node:\1/p' |
 		sort -u | tr '\n' ';'
 }
 
-# 실제로 시험이 1건 이상 돌았다는 흔적. 통과(exit 0)인데 이것이 없으면 0건 실행이다.
+# 실제로 시험이 1건 이상 **통과까지** 돌았다는 흔적. 통과(exit 0)인데 이것이 없으면
+# 0건 실행이다. 건너뜀(skip)·todo 는 실행 증거가 아니다:
+#   go       `ok<TAB>패키지<TAB>0.12s` (`[no tests to run]` 는 끝이 `s` 가 아니라 제외)
+#   rust·pytest `N passed`(N≥1; `0 passed; 3 ignored`, `3 skipped` 는 제외)
+#   node TAP `# pass N`(N≥1; `ok 1 - x # SKIP` 행은 셈하지 않는다)
+#   unittest `Ran N tests` 이고 `OK (skipped=N)` 로 전부 건너뛴 경우가 아닐 때
 # 출력은 파이프가 아니라 here-string 으로 넘긴다 — `pipefail` 아래에서 `grep -q` 가 일찍
 # 끝나면 앞쪽 쓰기가 SIGPIPE(141)로 끝나 일치를 불일치로 읽을 수 있다.
 ran_any_test() {
-	local hits
-	hits=$(grep -E '^ok[[:space:]]|(^|[^0-9])[1-9][0-9]* passed|^Ran [1-9][0-9]* tests?|^# pass [1-9]' <<<"$1" |
-		grep -vc 'no tests to run')
+	local hits ran_n skipped_n
+	hits=$(grep -cE '^ok[[:space:]]+[^[:space:]]+[[:space:]]+[0-9.]+s$|(^|[^0-9])[1-9][0-9]* passed|^# pass [1-9]' <<<"$1")
+	ran_n=$(sed -nE 's/^Ran ([0-9]+) tests? in .*/\1/p' <<<"$1" | tail -1)
+	skipped_n=$(sed -nE 's/^OK \(skipped=([0-9]+)\)$/\1/p' <<<"$1" | tail -1)
+	[ "${ran_n:-0}" -gt "${skipped_n:-0}" ] && hits=$((hits + 1))
 	[ "${hits:-0}" -gt 0 ]
 }
 
@@ -290,7 +298,7 @@ if [ $flaky -ne 0 ]; then
 	echo "   비결정적이라 시간대 결함 여부를 말할 수 없다. 먼저 그 비결정성을 없애야 한다."
 fi
 if [ $uniform -ne 0 ]; then
-	echo "⚠️  **네 존에서 똑같이 실패하는** 스위트가 있다 — 시간대 결함은 아니지만 실패다."
+	echo "⚠️  **실행된 존 전부에서 똑같이 실패하는** 스위트가 있다 — 시간대 결함은 아니지만 실패다."
 	echo "   시간대와 무관한 별개 문제이므로 따로 본다."
 fi
 if [ $skip -ne 0 ]; then

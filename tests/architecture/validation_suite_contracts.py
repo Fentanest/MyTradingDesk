@@ -545,7 +545,7 @@ def _run_tz_matrix(
     """Run the real matrix judge over a synthetic runner (no real suites)."""
     fake_root = tmp_path / "repo"
     for app in ("open-trading-api/ls-market-feed", "open-trading-api/core-engine-rust",
-                "context-service"):
+                "open-trading-api/strategy_builder/frontend", "context-service"):
         (fake_root / "apps" / app).mkdir(parents=True, exist_ok=True)
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
@@ -598,7 +598,7 @@ def test_tz_matrix_partial_not_run_reports_actual_zone_count(tmp_path: Path) -> 
     assert result.returncode == 1, result.stdout
     assert "실행된 3개 존(4개 중)에서 **똑같이** 실패" in result.stdout
     assert "미실행·0건 존(Pacific/Kiritimati)은 검사 안 됨" in result.stdout
-    assert "네 존에서 **똑같이**" not in result.stdout
+    assert "네 존" not in result.stdout  # 존별·마지막 요약 모두 실행 존 기준
 
 
 def test_tz_matrix_container_source_snapshot_follows_tmpdir(tmp_path: Path) -> None:
@@ -613,6 +613,46 @@ def test_tz_matrix_container_source_snapshot_follows_tmpdir(tmp_path: Path) -> N
     mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "-v"]
     assert len(mounts) == 5
     assert all(m.startswith(f"{tmpdir}/mytradingdesk-tz-source.") for m in mounts), mounts
+
+
+def test_tz_matrix_keeps_full_pytest_parameter_ids(tmp_path: Path) -> None:
+    # 실제 pytest -q 요약 형식. 파라미터에 공백이 있다.
+    differ = (
+        'case "$TZ" in UTC|Asia/Seoul) p="same first" ;; *) p="same second" ;; esac\n'
+        'echo "FAILED tests/test_p.py::test_case[$p] - AssertionError: assert \'$p\'..."\n'
+        'echo "1 failed, 3 passed in 0.0${RANDOM}s"; exit 1\n'
+    )
+    env = {"TMPDIR": os.fspath(tmp_path)}
+    result = _run_tz_matrix(tmp_path / "differ", "docker", differ, "context-full", extra_env=env)
+    assert result.returncode == 1, result.stdout
+    assert "시간대 결함이다" in result.stdout
+
+    same = differ.replace('p="same second"', 'p="same first"')
+    control = _run_tz_matrix(tmp_path / "same", "docker", same, "context-full", extra_env=env)
+    assert control.returncode == 0, control.stdout
+    assert "똑같이** 실패" in control.stdout
+
+
+def test_tz_matrix_node_tap_skip_only_is_not_a_pass(tmp_path: Path) -> None:
+    # 실제 node --test(비TTY TAP) 출력: skip 1건·todo 1건, 통과 0건, exit 0.
+    skipped = (
+        "printf 'TAP version 13\\nok 1 - sample skip # SKIP\\nnot ok 2 - sample todo # TODO\\n"
+        "1..2\\n# tests 2\\n# pass 0\\n# fail 0\\n# skipped 1\\n# todo 1\\n'\n"
+    )
+    result = _run_tz_matrix(tmp_path / "skip", "node", skipped, "n13-u9", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "0건 실행" in result.stdout
+    assert "계약 유지" not in result.stdout
+
+    passing = "printf 'TAP version 13\\nok 1 - sample\\n1..1\\n# tests 1\\n# pass 1\\n# fail 0\\n'\n"
+    control = _run_tz_matrix(tmp_path / "pass", "node", passing, "n13-u9", "--strict")
+    assert control.returncode == 0, control.stdout
+
+    # 같은 유형: unittest 가 전부 건너뛰면 `Ran 2 tests` 가 있어도 실행 0건이다.
+    unittest_skip = "printf 'Ran 2 tests in 0.000s\\n\\nOK (skipped=2)\\n' >&2\n"
+    ut = _run_tz_matrix(tmp_path / "ut", "python3", unittest_skip, "context", "--strict")
+    assert ut.returncode == 1, ut.stdout
+    assert "0건 실행" in ut.stdout
 
 
 def test_tz_matrix_distinguishes_different_rust_failures_by_zone(tmp_path: Path) -> None:
