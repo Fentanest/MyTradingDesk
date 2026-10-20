@@ -85,24 +85,27 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 			result["chart_freshness"] = "unavailable"
 			result["chart_stale_reason"] = calendarErr.Error()
 		} else {
-			cache, cacheErr := fetchChartCache(d, params["FID_INPUT_ISCD"], "krx", strconv.Itoa(ncnt)+"m", boundary.Date, boundary.Date, true, now)
+			cache, cacheErr := fetchIndexChartCache(d, params["FID_INPUT_ISCD"], strconv.Itoa(ncnt)+"m", boundary.Date, boundary.Date, now)
 			result["chart_cache_health"] = cache.Health
 			result["chart_cache_verified"] = cache.Verified
 			result["chart_cache_reason"] = cache.Reason
 			result["chart_continuity"] = cache.Continuity
 			reason := cacheErr
 			if reason == "" {
-				reason = chartCacheNote(cache)
+				reason = chartCacheNote(cache.chartCacheResponse)
 			}
 			if reason == "" && len(cache.Bars) == 0 {
 				reason = "시세 캐시 지수 구간이 비어 있습니다"
 			}
+			bars := cache.Bars
 			if reason != "" {
+				bars = cache.DisplayBars
 				result["chart_freshness"] = "unavailable"
 				result["chart_stale_reason"] = reason
-			} else {
-				candles := make([]any, 0, len(cache.Bars))
-				for _, bar := range cache.Bars {
+			}
+			if cacheErr == "" && len(bars) > 0 {
+				candles := make([]any, 0, len(bars))
+				for _, bar := range bars {
 					c := bar.Candle
 					candles = append(candles, fiber.Map{"ts": c.Ts, "open": c.Open, "high": c.High, "low": c.Low, "close": c.Close, "volume": c.Volume})
 				}
@@ -112,9 +115,12 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 				result["chart_data_as_of"] = chartMeta["data_as_of"]
 				result["chart_expected_data_as_of"] = chartMeta["expected_data_as_of"]
 				result["chart_freshness"] = chartMeta["freshness"]
+				if reason != "" {
+					result["chart_freshness"] = "stale"
+				}
 				// Core healthy covers every elapsed calendar slot in this one day.
 				// A holiday/previous-day cache is never promoted to today.
-				result["chart_intraday_verified"] = boundary.Date == now.In(kstZone).Format("20060102") && chartMeta["data_as_of"] == boundary.Date
+				result["chart_intraday_verified"] = reason == "" && boundary.Date == now.In(kstZone).Format("20060102") && chartMeta["data_as_of"] == boundary.Date
 				if reason, ok := chartMeta["stale_reason"]; ok {
 					result["chart_stale_reason"] = reason
 				}
@@ -132,7 +138,32 @@ func indexMinuteBoundary(c *fiber.Ctx, d *Deps, now time.Time) (indexCalendarBou
 		date := now.In(kstZone).Format("20060102")
 		entry, err := NewWTSCalendar(d.DataRoot).MarketLiveEntry("kr", "krx", date)
 		if err == nil && entry.State == calendarConfirmedOpen {
-			return indexCalendarBoundary{Date: date, Source: entry.Source, CheckedAt: now}, nil
+			declaration, ok := projectionDomesticDeclaration()
+			open, known := declaration.Boundaries[declaration.Projections.EvaluationSessions["J"].OpenBoundary]
+			if officialTagged(entry) {
+				known = false
+				for _, value := range oa(entry.Proof.Official.Entry["windows"]) {
+					window := oo(value)
+					if window["window_code"] == "regular" {
+						var e error
+						open, e = boundaryClock(osText(window["start"]))
+						known = e == nil && officialAdmitted(entry)
+					}
+				}
+			} else if entry.BoundaryOverrides != nil {
+				known = false
+				for _, window := range entry.BoundaryOverrides.Windows {
+					if window.WindowCode == "regular" {
+						var e error
+						open, e = boundaryClock(window.Start)
+						known = e == nil
+					}
+				}
+			}
+			local := now.In(kstZone)
+			if ok && known && local.Hour()*3600+local.Minute()*60+local.Second() >= open {
+				return indexCalendarBoundary{Date: date, Source: entry.Source, CheckedAt: now}, nil
+			}
 		}
 	}
 	return latestConfirmedKRXTradingDay(c.UserContext(), d, now)

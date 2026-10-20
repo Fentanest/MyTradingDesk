@@ -161,7 +161,7 @@ impl Request {
     fn validate(&self) -> Result<()> {
         self.key.validate()?;
         if self.from > self.to
-            || (self.to - self.from).num_days() > 7300
+            || self.from.checked_add_months(chrono::Months::new(240)).is_none_or(|end| self.to > end)
             || self.min_bars == 0
             || self.min_bars > MAX_BARS
         {
@@ -198,6 +198,9 @@ pub struct Response {
     pub source: String,
     pub as_of: DateTime<Utc>,
     pub bars: Vec<Bar>,
+    /// Last provider observations for charts only. Never strategy input and
+    /// never evidence that an overlap or missing interval has been verified.
+    pub display_bars: Vec<Bar>,
     pub continuity: Vec<Continuity>,
     /// Older provider bars are returned unchanged, outside calendar continuity.
     pub continuity_from: Option<NaiveDate>,
@@ -449,6 +452,7 @@ impl Response {
             source: if r.key.market == "kr" { "KIS" } else { "LS" }.into(),
             as_of: r.as_of,
             bars: vec![],
+            display_bars: vec![],
             continuity: vec![],
             continuity_from: None,
             health: Health::Unverified,
@@ -583,8 +587,21 @@ async fn read_for_consumer<P: provider::Provider>(
     };
     let anchors = saved
         .as_ref()
-        .map(|s| s.bars.iter().rev().take(2).copied().collect::<Vec<_>>())
+        .map(|s| s.bars.iter().rev()
+            .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
+            .take(2).copied().collect::<Vec<_>>())
         .unwrap_or_default();
+    if request.key.index() {
+        // Saved rows have already passed schema and settlement validation.
+        // Recheck this request's calendar before exposing their original dates.
+        if let Some(s) = &saved {
+            response.display_bars = calendar.iter()
+                .filter(|e| e.state == PeriodState::Closed)
+                .filter_map(|e| s.bars.iter().find(|c| c.ts == e.ts).map(|c| Bar {
+                    candle: *c, state: e.state, settlement_at: e.settled_at,
+                })).collect();
+        }
+    }
     let pending_before = saved.as_ref().and_then(|s| s.pending_before);
     let mut query = request.clone();
     if let Some(first) = anchors.last() {
@@ -633,6 +650,7 @@ async fn read_for_consumer<P: provider::Provider>(
             .any(|old| batch.bars.get(&old.ts).is_some_and(|new| old != new));
         let absent = anchors.iter().any(|old| !batch.bars.contains_key(&old.ts));
         if mismatch || batch.rights_changed {
+            response.display_bars.clear();
             discard(&path)?;
             response.discarded = true;
             saved = None;
@@ -799,9 +817,13 @@ async fn read_for_consumer<P: provider::Provider>(
         .as_ref()
         .is_none_or(|s| !s.is_current().unwrap_or(false))
     {
+        response.display_bars.clear();
         return Ok(response.fail(Health::Unverified, "calendar_changed_during_fetch"));
     }
     response.verified = pending_before.is_none();
+    if request.key.index() {
+        response.display_bars = response.bars.clone();
+    }
     response.block_new_buy = response.health != Health::Healthy;
     response.block_additional_entry = response.block_new_buy;
     let mut bars = merged.into_values().collect::<Vec<_>>();

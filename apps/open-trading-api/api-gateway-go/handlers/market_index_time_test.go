@@ -18,6 +18,37 @@ func indexMinuteTestTS(year int, month time.Month, day, hour, minute int) int64 
 	return time.Date(year, month, day, hour, minute, 0, 0, kst).Unix()
 }
 
+func TestSWP14IndexBoundaryAtCloseMidnightAndOpen(t *testing.T) {
+	root := t.TempDir()
+	entries := []marketCalendarLedgerEntry{}
+	for _, date := range []string{"20261019", "20261020"} {
+		e := marketCalendarLedgerEntry{Market: "kr", Venue: "krx", Date: date, State: calendarConfirmedOpen, Source: "fixture"}
+		e.Proof.ProofID = "fixture-" + date
+		entries = append(entries, e)
+	}
+	writeP3GIndexArtifact(t, root, entries)
+	for _, tc := range []struct{ at, want string }{
+		{"2026-10-19T23:00:00+09:00", "20261019"},
+		{"2026-10-20T00:01:00+09:00", "20261019"},
+		{"2026-10-20T11:00:00+09:00", "20261020"},
+	} {
+		app := fiber.New()
+		app.Get("/", func(c *fiber.Ctx) error {
+			now, _ := time.Parse(time.RFC3339, tc.at)
+			got, err := indexMinuteBoundary(c, &Deps{DataRoot: root}, now)
+			if err != nil || got.Date != tc.want {
+				t.Errorf("%s: got %+v err=%v, want %s", tc.at, got, err, tc.want)
+			}
+			return c.SendStatus(200)
+		})
+		resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+}
+
 func TestIndexMinuteCandlesToKISOutputKeepsLatestKSTDayAndDerivesChange(t *testing.T) {
 	rows := indexMinuteCandlesToKISOutput([]any{
 		map[string]any{"ts": indexMinuteTestTS(2026, 8, 21, 15, 30), "open": 99.0, "high": 101.0, "low": 98.0, "close": 100.0, "volume": 7.0},
@@ -85,6 +116,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 		{"0001", "001", "healthy", "", true},
 		{"1001", "301", "missing", "synthetic missing minute", true},
 		{"2001", "101", "query_failed", "synthetic provider failure", false},
+		{"0001", "001", "unverified", "overlap_verification_unavailable", false},
 	} {
 		t.Run(tc.symbol, func(t *testing.T) {
 			var calls, storeCalls atomic.Int32
@@ -92,10 +124,11 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 				calls.Add(1)
 				switch r.URL.Path {
 				case "/api/ls/index-quote/" + tc.upcode:
-					_ = json.NewEncoder(w).Encode(map[string]any{
+					payload := map[string]any{
 						"upcode": tc.upcode, "index_value": 110, "prev_index": 100,
 						"open": 104, "high": 111, "low": 103, "volume": 30,
-					})
+					}
+					_ = json.NewEncoder(w).Encode(payload)
 				case "/api/history-cache":
 					var input struct {
 						Key      chartCacheKey `json:"key"`
@@ -111,14 +144,19 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 					}
 					// Even abnormal replies contain a real bar: it must not be
 					// promoted into a normal chart or trigger a store fallback.
-					_ = json.NewEncoder(w).Encode(map[string]any{
+					payload := map[string]any{
 						"key": input.Key, "as_of": input.AsOf, "source": "KIS",
 						"health": tc.health, "verified": tc.verified, "reason": tc.reason,
 						"bars": []any{map[string]any{
 							"candle": map[string]any{"ts": indexMinuteTestTS(2026, 8, 24, 9, 5), "open": 104, "high": 106, "low": 103, "close": 105, "volume": 10},
 							"state":  "Closed", "settlement_at": indexMinuteTestTS(2026, 8, 24, 9, 6),
 						}},
-					})
+					}
+					if tc.reason == "overlap_verification_unavailable" {
+						payload["display_bars"] = payload["bars"]
+						payload["bars"] = []any{}
+					}
+					_ = json.NewEncoder(w).Encode(payload)
 				default:
 					storeCalls.Add(1)
 					t.Errorf("unexpected core/store request: %s", r.URL.String())
@@ -156,6 +194,10 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 				if tc.health == "healthy" {
 					if len(asArray(body["output"])) != 1 || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != "20260824" {
 						t.Fatalf("healthy chart: %#v", body)
+					}
+				} else if tc.reason == "overlap_verification_unavailable" {
+					if len(asArray(body["output"])) != 1 || body["chart_freshness"] != "stale" || body["chart_intraday_verified"] != false || body["chart_cache_verified"] != false || body["chart_data_as_of"] != "20260824" {
+						t.Fatalf("display must retain source date without verification: %#v", body)
 					}
 				} else if len(asArray(body["output"])) != 0 || body["chart_freshness"] != "unavailable" || !strings.Contains(asString(body["chart_stale_reason"]), tc.reason) {
 					t.Fatalf("abnormal cache must expose reason without filling: %#v", body)

@@ -54,12 +54,12 @@ test("U9 actual domestic decoder keeps server Sep3 and live quote despite chart 
  });
 });
 
-test("U9 native periods keep UTC dates and US Y never requests monthly synthesis",async()=>{
+test("SW-P14 native periods keep UTC dates and US Y requests the server annual contract",async()=>{
  await mock(()=>krResponse([kr]),async()=>{for(const p of ["D","W","M","Y"] as const)assert.equal((await fetchDomesticDailySeries("0001",undefined,p))[0].timestamp,dateEpoch("20260903"));});
  let calls=0;
  await mock(()=>{calls++;return {source:"candle-store",candles:[us(dateEpoch("20260903"))]}},async()=>{
   for(const p of ["D","W","M"] as const)assert.equal((await fetchOverseasDailySeries("SPX",undefined,p))[0].timestamp,dateEpoch("20260903"));
-  assert.equal(calls,3);await assert.rejects(fetchOverseasDailySeries("SPX",undefined,"Y"),/원본 연봉 미지원/);assert.equal(calls,3);
+  assert.equal(calls,3); await fetchOverseasDailySeries("SPX",undefined,"Y"); assert.equal(calls,4);
  });
 });
 

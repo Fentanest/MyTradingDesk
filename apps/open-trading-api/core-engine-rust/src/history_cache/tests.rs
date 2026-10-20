@@ -5,6 +5,62 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+#[test]
+fn sw_p14_twenty_calendar_years_include_leap_days() {
+    let mut r = request("Y");
+    r.from = "2006-10-21".parse().unwrap();
+    r.to = "2026-10-21".parse().unwrap();
+    assert!((r.to - r.from).num_days() > 7300);
+    assert!(r.validate().is_ok());
+    r.to = "2026-10-22".parse().unwrap();
+    assert!(r.validate().is_err());
+}
+
+#[tokio::test]
+async fn sw_p14_closed_index_display_survives_overlap_failure_without_entry_eligibility() {
+    let root = FixtureRoot::new();
+    let mut r = request("5m");
+    r.key.symbol = "0001".into();
+    r.key.adjusted = true;
+    r.from = r.to;
+    r.min_bars = 1;
+    r.as_of = "2026-10-02T14:00:00Z".parse().unwrap(); // 23:00 KST
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
+    let healthy = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(healthy.health, Health::Healthy);
+    assert!(!healthy.block_new_buy);
+    let expected = healthy.bars.last().unwrap().candle.ts;
+    for at in ["2026-10-02T14:00:00Z", "2026-10-02T15:01:00Z"] {
+        r.as_of = at.parse().unwrap();
+        let mut p = Fixture::new(vec![Ok(Batch::default())]);
+        let last = read(root.root(), &r, &mut p).await.unwrap();
+        assert_eq!(last.reason.as_deref(), Some("overlap_verification_unavailable"));
+        assert!(last.bars.is_empty() && !last.verified && last.block_new_buy && last.block_additional_entry);
+        assert_eq!(last.display_bars.len(), healthy.bars.len());
+        assert_eq!(last.display_bars.last().unwrap().candle.ts, expected);
+    }
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
+    assert_eq!(read(root.root(), &r, &mut p).await.unwrap().health, Health::Healthy);
+}
+
+#[tokio::test]
+async fn sw_p14_older_window_does_not_expand_to_newer_saved_anchor() {
+    let root = FixtureRoot::new();
+    let r = request("D");
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
+    assert_eq!(read(root.root(), &r, &mut p).await.unwrap().health, Health::Healthy);
+    let mut older = r.clone();
+    older.from = "2026-09-21".parse().unwrap();
+    older.to = "2026-09-25".parse().unwrap();
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &older))]);
+    let response = read(root.root(), &older, &mut p).await.unwrap();
+    assert_eq!(p.requests[0].to, older.to);
+    assert_eq!(response.bars.len(), 5);
+    assert!(response.verified);
+    assert!(response.block_new_buy); // older display is not today's strategy input
+    assert!(response.bars.iter().all(|b| provider::bar_date(&r.key, b.candle.ts).unwrap() <= older.to));
+}
+
 // SPLIT-P3F-F1: the complete pre-split TA/context index universe.
 #[test]
 fn analysis_index_keys_use_exact_provider_coordinates() {

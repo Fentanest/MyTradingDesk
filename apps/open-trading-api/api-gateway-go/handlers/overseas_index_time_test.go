@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -78,6 +79,7 @@ func TestMarketOverseasIndexSeriesLSFailureIsUnavailable(t *testing.T) {
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, cacheKey)
 	marketDataCache.mu.Unlock()
+	storeMarketCache(cacheKey, "LS-t3518", fiber.Map{"candles": []any{fiber.Map{"ts": 1, "close": 100}}}, -time.Second, time.Hour)
 
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))

@@ -5,8 +5,8 @@
  * 당일 분봉/기간봉·캔들/라인·SMA·거래량·수평선·다중 오버레이를 한 상태 경계에서
  * 관리한다. 폴링은 숨김 탭에서 중지하고 실패 시 마지막 성공값을 보존한다.
  * 국내 카드는 KIS 현재값을, 차트는 core 시세 캐시를 사용한다. 서버가 당일
- * 전체 경과 구간을 검증한 국내 지수만 당일 차트로 표시한다. 그 밖의 저장
- * 분봉은 명시적 저장일 보기에서만 그린다. 브라우저
+ * 전체 경과 구간을 검증한 국내 지수만 당일로 표시한다. 마지막 관측 곡선은
+ * 원래 거래일과 조회 상태를 표시하고 자동 계산에서 제외한다. 브라우저
  * 오늘·순차 시각 조립과 해외 월봉→연봉 OHLCV 합성은 기각한다.
  */
 
@@ -32,7 +32,7 @@ import { useIndicesChartConfig } from "@/hooks/markets/useIndicesChartConfig";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
-import { indexDataNotice } from "./index-display";
+import { indexDataNotice, retainIndexChart } from "./index-display";
 import {
   IndicesWorkbenchChart,
   buildOverlayPoints,
@@ -75,7 +75,6 @@ const fmtDate = (date: string | undefined) => date?.replace(/(\d{4})(\d{2})(\d{2
 
 type DataState = "live" | "stored" | "stale" | "unavailable";
 type TileView = { snap: TileSnapshot | null; source: DataState; context?: string; requestError?: string };
-type DailyEntry = { points: IndexChartPoint[]; source: DataState };
 type SeriesEntry = {
   context?: string;
   reason?: string;
@@ -142,7 +141,6 @@ export function IndicesWorkbenchPage() {
     () => new Set(["major:kospi", "major:kosdaq"]),
   );
   const [timeframe, setTimeframe] = useState<IndexTimeframe>("intraday");
-  const [showStored, setShowStored] = useState(false);
   const modeKey = mode || "prod";
   const viewContext = `${modeKey}:${timeframe}`;
   const [query, setQuery] = useState("");
@@ -213,32 +211,8 @@ export function IndicesWorkbenchPage() {
       ) ?? null)
     : null;
 
-  /* 일봉 로더 — 지수당 1년치 1회 + 5분 캐시. 동시 요청은 promise 캐시로 합쳐
-     타일 폴백과 차트가 같은 호출을 공유한다(실패 결과도 TTL 캐시해 재시도 폭주 방지). */
-  const dailyCacheRef = useRef(
-    new Map<string, { at: number; promise: Promise<DailyEntry> }>(),
-  );
   const seriesCacheRef = useRef(
     new Map<string, { at: number; promise: Promise<IndexChartPoint[]> }>(),
-  );
-  const loadDaily = useCallback(
-    (def: IndexDef): Promise<DailyEntry> => {
-      const key = `${modeKey}:${def.id}`;
-      const hit = dailyCacheRef.current.get(key);
-      if (hit && Date.now() - hit.at < DAILY_CACHE_MS) return hit.promise;
-      const promise = (async (): Promise<DailyEntry> => {
-        try {
-          const points = await fetchCachedIndexSeries(def, "D", mode);
-          if (points.length === 0) throw new Error("빈 일봉 응답");
-          return { points, source: "live" };
-        } catch {
-          return { points: [], source: "unavailable" };
-        }
-      })();
-      dailyCacheRef.current.set(key, { at: Date.now(), promise });
-      return promise;
-    },
-    [mode, modeKey],
   );
 
   useEffect(() => {
@@ -269,7 +243,7 @@ export function IndicesWorkbenchPage() {
           const def = definitions[index];
           if (result.status === "fulfilled") {
             next[def.id] = {
-              snap: result.value,
+              snap: retainIndexChart(result.value, next[def.id]?.context === modeKey ? next[def.id].snap : null),
               context: modeKey,
               source:
                 result.value.freshness === "stale"
@@ -291,19 +265,22 @@ export function IndicesWorkbenchPage() {
     [modeKey],
   );
 
-  /* 1. 국내 대표 지수 — 3종 LS t1511 root quote를 15초마다 조회한다.
-     게이트웨이의 같은 길이 캐시가 동시 렌더를 합치고, store는 spark/chart만 낸다. */
+  /* 1. 국내 대표 지수 — 한투 현재가와 날짜가 있는 차트를 15초마다 조회한다. */
   useEffect(() => {
     const definitions = MAJOR_INDICES.filter(
       (definition) => definition.region === "domestic",
     );
     let cancelled = false;
     let request = 0;
+    let pending = false;
     const load = async () => {
+      if (pending) return;
+      pending = true;
       const generation = ++request;
       const results = await Promise.allSettled(
         definitions.map((definition) => fetchDomesticTile(definition, mode)),
       );
+      pending = false;
       if (!cancelled && generation === request) applyTileResults(definitions, results);
     };
     void load();
@@ -316,45 +293,22 @@ export function IndicesWorkbenchPage() {
     };
   }, [mode, applyTileResults]);
 
-  /* 2. 해외 대표 지수 — 3종을 60초마다 조회한다. 분봉이 장외로 비면 일봉
-     캐시로만 보완해 15초 국내 폴이 해외 KIS 요청을 다시 일으키지 않게 한다. */
+  /* 2. 해외 대표 지수 — 60초 조회. 실패 시 같은 지수의 마지막 관측만 유지한다. */
   useEffect(() => {
     const definitions = MAJOR_INDICES.filter(
       (definition) => definition.region === "overseas",
     );
     let cancelled = false;
     let request = 0;
+    let pending = false;
     const load = async () => {
+      if (pending) return;
+      pending = true;
       const generation = ++request;
       const results = await Promise.allSettled(
-        definitions.map(async (def): Promise<TileSnapshot> => {
-          try {
-            return await fetchOverseasTile(def, mode);
-          } catch (error) {
-            const daily = await loadDaily(def);
-            if (daily.source === "unavailable" || daily.points.length === 0) {
-              throw new Error("해외 지수 폴백 실패");
-            }
-            const last = daily.points[daily.points.length - 1];
-            const prev = daily.points[daily.points.length - 2] ?? last;
-            return {
-              price: last.value,
-              change: last.value - prev.value,
-              changePct:
-                prev.value !== 0
-                  ? ((last.value - prev.value) / prev.value) * 100
-                  : 0,
-              quoteSource: "stored",
-              dataAsOf: marketDate(last.timestamp, "UTC"),
-              chartDataAsOf: undefined,
-              chartError: `저장 분봉 조회 실패 · ${error instanceof Error ? error.message : String(error)}`,
-              chartStaleReason: "저장 분봉 없음 · 기간봉 보기에서 확인",
-              spark: [],
-              points: [],
-            };
-          }
-        }),
+        definitions.map((def) => fetchOverseasTile(def, mode)),
       );
+      pending = false;
       if (!cancelled && generation === request) applyTileResults(definitions, results);
     };
     void load();
@@ -365,7 +319,7 @@ export function IndicesWorkbenchPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [mode, loadDaily, applyTileResults]);
+  }, [mode, applyTileResults]);
 
   /* 3. 업종 시세 — 활성 탭 1건만 60초 폴. */
   useEffect(() => {
@@ -527,9 +481,6 @@ export function IndicesWorkbenchPage() {
       const definition = key.startsWith("major:")
         ? MAJOR_INDICES.find((item) => item.id === key.slice(6))
         : null;
-      if (timeframe === "intraday" && !showStored
-        && (!definition || !currentTiles[definition.id]?.snap?.chartIntradayVerified
-          || currentTiles[definition.id]?.requestError)) return [];
       const entry =
         definition && timeframe === "intraday"
           ? tileSeries(definition, currentTiles[definition.id])
@@ -558,7 +509,7 @@ export function IndicesWorkbenchPage() {
         } satisfies OverlaySeries,
       ];
     });
-  }, [timeframe, currentSeries, theme, currentTiles, visibleKeys, showStored]);
+  }, [timeframe, currentSeries, theme, currentTiles, visibleKeys]);
 
   const chartSource: DataState =
     overlaySeries.length === 0
@@ -582,9 +533,10 @@ export function IndicesWorkbenchPage() {
     : null;
   // Retain U9 absence + reason + CTA unless the server proves today's prefix.
   const intradayTile = timeframe === "intraday" && activeMajor ? currentTiles[activeMajor.id] : undefined;
-  const intradayCurrent = timeframe === "intraday" && !showStored
+  const intradayCurrent = timeframe === "intraday"
     && intradayTile?.snap?.chartIntradayVerified === true && !intradayTile.requestError;
-  const intradayEmpty = timeframe === "intraday" && !showStored && !intradayCurrent;
+  const intradayEmpty = timeframe === "intraday" && activeMajor != null
+    && tileSeries(activeMajor, intradayTile).points.length === 0;
   const intradayEmptyReason = intradayTile?.requestError ?? intradayTile?.snap?.chartError ?? intradayTile?.snap?.chartStaleReason;
   const activeEntry = intradayEmpty ? undefined :
     activeMajor && timeframe === "intraday"
@@ -604,8 +556,11 @@ export function IndicesWorkbenchPage() {
     Number.isFinite(point.value),
   );
   const activeLast = activeEntry?.points.at(-1);
+  const calculationAllowed = timeframe !== "intraday" || visibleKeys.every(key =>
+    key.startsWith("major:") && currentTiles[key.slice(6)]?.snap?.chartIntradayVerified === true
+      && !currentTiles[key.slice(6)]?.requestError);
   const activeRangeReturn =
-    activeFirst && activeLast && activeFirst.value !== 0
+    calculationAllowed && activeFirst && activeLast && activeFirst.value !== 0
       ? (activeLast.value / activeFirst.value - 1) * 100
       : null;
 
@@ -726,15 +681,15 @@ export function IndicesWorkbenchPage() {
                     ? " · 지연"
                     : tile.source === "unavailable"
                       ? " · 미수신"
-                      : tile.source === "stored" ? " · 저장값" : ""}
+                      : tile.source === "stored" ? " · 마지막 조회" : ""}
                 </span>
               </div>
               {snap?.dataAsOf ? (
                 <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
-                  마지막 저장일 {fmtDate(snap.dataAsOf)} · 저장 종가
+                  기준일 {fmtDate(snap.dataAsOf)}
                 </div>
               ) : null}
-              {snap?.chartDataAsOf && <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>차트 마지막 저장일 {fmtDate(snap.chartDataAsOf)}</div>}
+              {snap?.chartDataAsOf && <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>차트 기준일 {fmtDate(snap.chartDataAsOf)}</div>}
               <div className="ds-stat">
                 <span className="ds-stat-value">
                   {snap ? fmtIndex(snap.price) : "—"}
@@ -834,7 +789,6 @@ export function IndicesWorkbenchPage() {
                   {option.label}
                 </button>
               ))}
-              {timeframe === "intraday" && showStored && <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" aria-pressed={showStored} onClick={() => setShowStored(false)}>당일 보기</button>}
               <button
                 className={`ds-icon-btn ${chartType === "candles" ? "ds-icon-btn--active" : ""}`}
                 onClick={() => setChartType("candles")}
@@ -947,12 +901,11 @@ export function IndicesWorkbenchPage() {
               <div role="status" data-testid="indices-data-state" className="ds-data-sm" style={{ minWidth: 0 }}>
                 {intradayEmpty ? indexDataNotice(intradayEmptyReason, true) :
                   intradayCurrent ? `${fmtDate(intradayTile?.snap?.chartDataAsOf)} · 당일 · 한투 · KST` :
-                  activeEntry?.points.length ? `마지막 저장일 ${fmtDate(marketDate(activeEntry.points.at(-1)!.timestamp, timeframe === "intraday" ? (activeMarket === "us" ? "America/New_York" : "Asia/Seoul") : "UTC"))} · 캔들스토어 · ${timeframe === "intraday" ? (activeMarket === "us" ? "ET" : "KST") : "UTC 날짜"}` : "저장 데이터 없음"}
+                  activeEntry?.points.length ? `${fmtDate(marketDate(activeEntry.points.at(-1)!.timestamp, timeframe === "intraday" ? (activeMarket === "us" ? "America/New_York" : "Asia/Seoul") : "UTC"))} · 마지막 조회 · ${activeMarket === "us" ? "LS" : "한투"}` : "데이터 없음"}
                 {intradayEmpty
-                  ? `${intradayTile?.snap?.chartDataAsOf ? ` · 저장된 마지막 분봉 ${fmtDate(intradayTile.snap.chartDataAsOf)}` : ""}`
+                  ? `${intradayTile?.snap?.chartDataAsOf ? ` · 기준일 ${fmtDate(intradayTile.snap.chartDataAsOf)}` : ""}`
                   : activeEntry?.reason ? ` · ${indexDataNotice(activeEntry.reason, false)}` : ""}
               </div>
-              {intradayEmpty && <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" aria-pressed={false} onClick={() => setShowStored(true)}>마지막 저장일 보기</button>}
             </div>
             {overlaySeries.length === 0 ? (
               <div role="status" className="ds-empty" style={{ minHeight: isExpanded ? 650 : 520, display: "grid", placeItems: "center", color: "var(--ds-ink-muted)", background: "var(--ds-surface-sunken)", padding: 24 }}>
@@ -963,10 +916,10 @@ export function IndicesWorkbenchPage() {
               primaryKey={activeKey}
               market={activeMarket}
               chartType={chartType}
-              indicators={indicators}
+              indicators={calculationAllowed ? indicators : { ...indicators, ma20: false, ma50: false, ma100: false, ma200: false }}
               tool={tool}
               rangePreset={rangePreset}
-              normalize={normalize}
+              normalize={normalize && calculationAllowed}
               showDate={timeframe !== "intraday"}
               clearDrawingsToken={clearDrawingsToken}
               resetViewToken={resetViewToken}
@@ -1224,7 +1177,7 @@ export function IndicesWorkbenchPage() {
                 style={{ color: "var(--ds-ink-muted)" }}
               >
                 60초 갱신
-                {" · 상세 업종 시세는 준비 중"}
+                {" · 상세 시세 없음"}
               </span>
             </div>
             <div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -1258,7 +1211,7 @@ export function IndicesWorkbenchPage() {
                   <tr>
                     <td colSpan={hasIssueCounts ? 6 : 5}>
                       {currentSectors.detailPriceStatus === "unimplemented"
-                        ? "상세 업종 시세는 준비 중입니다."
+                        ? "상세 시세 없음"
                         : "업종 시세를 불러오지 못했습니다."}
                     </td>
                   </tr>

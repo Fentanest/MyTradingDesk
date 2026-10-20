@@ -287,14 +287,14 @@ async function fetchStoreOverseasIndexSeries(
   );
   if (response.unavailable || !Array.isArray(response.candles)) {
     throw new Error(
-      response.unavailable_reason || "캔들스토어 해외 지수가 unavailable 입니다.",
+      response.unavailable_reason || "지수 조회 실패",
     );
   }
   const points = response.candles.map((raw) => {
     const row = asRecord(raw);
     if (!row) throw dataError("해외 지수 행");
     const ts = epochSeconds(row.ts);
-    if (["1d", "1w", "1mo"].includes(timeframe) && ts % 86400 !== 0) throw dataError("기간봉 UTC 자정");
+    if (["1d", "1w", "1mo", "1y"].includes(timeframe) && ts % 86400 !== 0) throw dataError("기간봉 UTC 자정");
     const field = (key: string) => { const n = row[key]; if (typeof n !== "number" || !Number.isFinite(n)) throw dataError(key); return n; };
     return { ts, value: field("close"), open: field("open"), high: field("high"), low: field("low"), close: field("close"), volume: field("volume") };
   });
@@ -449,17 +449,21 @@ export async function fetchOverseasTile(
   const chartDate = candles.length ? usSessionAt(new Date(candles.at(-1)!.ts * 1000)).etDate : undefined;
   const points = candles.filter(candle => usSessionAt(new Date(candle.ts * 1000)).etDate === chartDate).map(storeIntradayIndexPoint);
   const hasChart = points.length > 0;
+  // A newer provider minute is a last observation, never a live quote. Its
+  // price/date move together; yesterday's change cannot describe today's price.
+  const chartDateLabel = chartDate?.replaceAll("-", "");
+  const newerChart = hasChart && !stored?.stale && chartDateLabel! > date;
   return {
-    price,
+    price: newerChart ? points.at(-1)!.close : price,
     // Date-only provider quote is a reference value, not a live timestamp.
     quoteSource: "stored",
     freshness: "fresh",
-    dataAsOf: date,
-    change: signed(quote?.change),
-    changePct: signed(quote?.diff),
+    dataAsOf: newerChart ? chartDateLabel : date,
+    change: newerChart ? null : signed(quote?.change),
+    changePct: newerChart ? null : signed(quote?.diff),
     spark: points.map(point => point.value),
     points,
-    chartDataAsOf: chartDate?.replaceAll("-", ""),
+    chartDataAsOf: chartDateLabel,
     chartFreshness: hasChart ? stored?.stale ? "stale" : "fresh" : "unavailable",
     chartStaleReason: stored?.reason,
     chartError: hasChart ? undefined : "지수 시계열을 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
@@ -506,8 +510,7 @@ export async function fetchOverseasDailySeries(
   _mode?: string,
   period: Exclude<IndexTimeframe, "intraday"> = "D",
 ): Promise<DailyPoint[]> {
-  if (period === "Y") throw new Error("해외 지수 원본 연봉 미지원");
-  const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : "1mo";
+  const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : period === "Y" ? "1y" : "1mo";
   const stored = await fetchStoreOverseasIndexSeries(code, timeframe, 500);
   if (stored.stale) throw new Error(stored.reason || "해외 지수 기간봉이 stale 입니다.");
   return stored.candles.map(storeDailyIndexPoint);

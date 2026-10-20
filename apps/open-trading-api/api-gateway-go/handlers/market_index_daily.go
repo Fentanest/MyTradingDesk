@@ -74,6 +74,13 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			"cache_note": chartCacheNote(cached),
 		}
 		result = addIndexFreshness(result, rows, boundary)
+		// W/M/Y dates label the start of a period. Core settlement/coverage,
+		// not equality with the latest daily date, determines their freshness.
+		if cached.Verified && cached.Health == "healthy" {
+			result["freshness"] = "fresh"
+			delete(result, "stale")
+			delete(result, "stale_reason")
+		}
 		return c.JSON(cloneMarketPayload(result))
 	}
 }

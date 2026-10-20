@@ -108,6 +108,29 @@ test("P8 T2 US provider quote survives absent intraday series and keeps signed p
   });
 });
 
+test("SW-P14 newer US observation keeps its price/date and excludes prior-day change", async () => {
+  const { fetchOverseasTile, fetchOverseasDailySeries } = await import("./indices-data");
+  await withFetch(url => url.includes("index-quote")
+    ? { data: { t3521OutBlock: { close: "100", date: "20261019", sign: "2", change: "1", diff: "1" } } }
+    : { candles: [{ ts: Date.parse("2026-10-20T15:00:00Z") / 1000, open: 102, high: 103, low: 101, close: 102, volume: 0 }] },
+  async () => {
+    const tile = await fetchOverseasTile(MAJOR_INDICES[3]);
+    assert.equal(tile.price, 102);
+    assert.equal(tile.dataAsOf, "20261020");
+    assert.equal(tile.change, null);
+    assert.equal(tile.changePct, null);
+    assert.equal(tile.quoteSource, "stored");
+  });
+  await withFetch(url => {
+    assert.match(url, /timeframe=1y/);
+    return { candles: [{ ts: dateEpoch("20250101"), open: 100, high: 120, low: 90, close: 110, volume: 0 }] };
+  }, async () => {
+    const points = await fetchOverseasDailySeries("SPX", undefined, "Y");
+    assert.equal(points[0].date, "20250101");
+    assert.equal(points[0].close, 110);
+  });
+});
+
 test("UI-059 only a server-verified complete domestic session enables today's chart", async () => {
   const complete = {
     freshness: "fresh", chart_intraday_verified: true, chart_cache_verified: true, chart_cache_health: "healthy",
