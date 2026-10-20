@@ -51,6 +51,8 @@ import {
   AGENT_STATUS_META,
   RUN_STATUS_META,
   agentTickerCode,
+  createFlightGate,
+  statusCountText,
   alphaQuotaNotice,
   contextBundleText,
   defaultProvider,
@@ -70,7 +72,7 @@ import {
   toneBadge,
   type StatusTone,
 } from "./agents-display";
-import { lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
+import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
 import styles from "./agents.module.css";
 import { formatNumber, formatKstTimestamp } from "@/generated/frontend-shared/utils/desk-format";
@@ -214,7 +216,8 @@ export default function AgentsBoardPage() {
   const [form, setForm] = useState<FormState | null>(null);
   const [tickerCheck, setTickerCheck] = useState<{ input: string; result: AgentTickerLookup | "checking" } | null>(null);
   const [tickerNames, setTickerNames] = useState<Record<string, string | null>>({});
-  const requestedNames = useRef(new Set<string>());
+  const nameLookups = useRef(createNameLookups());
+  const submitGate = useRef(createFlightGate());
   const [operatorToken, setOperatorToken] = useState("");
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [mutation, setMutation] = useState<MutationState>({
@@ -260,25 +263,18 @@ export default function AgentsBoardPage() {
     if (!form && meta) setForm(buildInitialForm(meta));
   }, [form, meta]);
 
-  // 목록·조회 결과의 종목 이름 — 종목마다 한 번만 조회한다. 실패는 코드만 표시하고 다음 목록 변화 때 다시 조회한다.
+  // 목록·조회 결과의 종목 이름 — 받은 이름은 다시 묻지 않고, 조회 실패는 목록이 갱신될 때마다(자동·즉시 갱신) 다시 묻는다.
   const nameTickers = useMemo(
     () => [...new Set([...runs.map((run) => run.ticker), ...lookup.items.map((item) => item.ticker)])].sort().join("|"),
     [runs, lookup.items],
   );
+  const syncedAtMs = board.syncedAt?.getTime() ?? 0;
   useEffect(() => {
     if (!nameTickers) return;
-    for (const ticker of nameTickers.split("|")) {
-      if (requestedNames.current.has(ticker)) continue;
-      requestedNames.current.add(ticker);
-      void lookupAgentTicker(ticker).then((result) => {
-        if (result.status === "failed") {
-          requestedNames.current.delete(ticker);
-          return;
-        }
-        setTickerNames((previous) => ({ ...previous, [ticker]: result.status === "found" ? result.name : null }));
-      });
-    }
-  }, [nameTickers]);
+    nameLookups.current(nameTickers.split("|"), (ticker, name) =>
+      setTickerNames((previous) => ({ ...previous, [ticker]: name })),
+    );
+  }, [nameTickers, syncedAtMs]);
   const tickerText = (ticker: string) => formatAgentTicker(ticker, tickerNames[ticker]);
 
   const selectedSummary = selectedId
@@ -331,10 +327,11 @@ export default function AgentsBoardPage() {
   }, [effectiveSelectedId, selectedSummary?.status, source, detailRetry]);
 
   const statusCounts = useMemo(() => {
+    if (!board.data) return null;
     const counts: Record<string, number> = {};
     for (const run of runs) counts[run.status] = (counts[run.status] ?? 0) + 1;
     return counts;
-  }, [runs]);
+  }, [runs, board.data]);
 
   const agentGroups = useMemo(() => {
     const statuses = selected?.agent_status ?? {};
@@ -449,7 +446,18 @@ export default function AgentsBoardPage() {
 
   const failForm = (error: string) => setMutation((previous) => ({ ...previous, message: null, error }));
 
-  const submitRun = async () => {
+  // 종목 확인을 기다리는 동안에도 「분석 시작」이 잠기도록 등록 전 과정 동안 busy 를 두고, 동기 깃발로 재진입을 막는다.
+  const submitRun = () =>
+    submitGate.current.run(async () => {
+      setMutation((previous) => ({ ...previous, busy: "create", message: null, error: null }));
+      try {
+        await submitRunOnce();
+      } finally {
+        setMutation((previous) => (previous.busy === "create" ? { ...previous, busy: null } : previous));
+      }
+    });
+
+  const submitRunOnce = async () => {
     if (!form || !meta || source !== "live") return;
     const token = operatorToken.trim();
     if (!token) {
@@ -584,6 +592,10 @@ export default function AgentsBoardPage() {
     );
 
   const healthOk = board.ok && health?.status === "ok";
+  // 목록은 받았는데 잔여 조회만 실패하면 「확인 중」으로 두지 않는다.
+  const alphaText = board.data && !alphaQuota ? "분석 데이터 조회 잔여 조회 실패" : alphaQuotaNotice(alphaQuota);
+  // 상세를 아직 못 받았거나 실패하면 수집 상태를 「없음」으로 보이지 않는다.
+  const detailLoaded = Boolean(selected && selectedDetail?.run_id === selected.run_id);
   const canCancel = selected?.status === "queued" || selected?.status === "running";
   const canRequeue = selected?.status === "failed" || selected?.status === "cancelled";
   const selectedActive = selected?.status === "queued" || selected?.status === "running";
@@ -631,9 +643,9 @@ export default function AgentsBoardPage() {
             <ToneBadge tone={healthOk ? "ok" : "fail"}>{healthOk ? "분석 서버 연결됨" : "분석 서버 응답 없음"}</ToneBadge>
           )}
           <span className="ds-data-md" style={{ color: "var(--ds-ink-muted)" }}>
-            대기 {statusCounts.queued ?? 0} · 실행 중 {statusCounts.running ?? 0} · 완료{" "}
-            {statusCounts.completed ?? 0} · 실패 {statusCounts.failed ?? 0} · 취소{" "}
-            {statusCounts.cancelled ?? 0}
+            대기 {statusCountText(statusCounts, "queued")} · 실행 중 {statusCountText(statusCounts, "running")} · 완료{" "}
+            {statusCountText(statusCounts, "completed")} · 실패 {statusCountText(statusCounts, "failed")} · 취소{" "}
+            {statusCountText(statusCounts, "cancelled")}
           </span>
           <div className="ds-topbar-spacer" />
           <span
@@ -641,9 +653,9 @@ export default function AgentsBoardPage() {
             style={alphaQuota?.rate_limit_detected_at ? { color: "var(--ds-danger)" } : undefined}
             data-testid="alpha-vantage-quota"
             title={ALPHA_QUOTA_TOOLTIP}
-            aria-label={`${alphaQuotaNotice(alphaQuota)}. ${ALPHA_QUOTA_TOOLTIP}`}
+            aria-label={`${alphaText}. ${ALPHA_QUOTA_TOOLTIP}`}
           >
-            {alphaQuotaNotice(alphaQuota)}
+            {alphaText}
           </span>
           <button className="ds-btn ds-btn--utility" type="button" onClick={() => setAuthDialogOpen(true)}>
             {operatorToken.trim() ? "관리자 인증됨" : "관리자 인증"}
@@ -765,7 +777,7 @@ export default function AgentsBoardPage() {
               <tr><td>AI 입력 / 출력량(토큰)</td><td className="ds-t-right">{fmtInt(selected.stats?.tokens_in)} / {fmtInt(selected.stats?.tokens_out)}</td></tr>
               <tr><td>소요 시간</td><td className="ds-t-right">{fmtDuration(selected.started_at, selected.completed_at) ?? "—"}</td></tr>
               <tr><td>사용 모델</td><td className="ds-t-right ds-data-sm" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{selectedProvider ? providerLabel(selectedProvider) : selected.request?.llm_provider ?? "—"} · {selected.request?.quick_model ?? "—"} / {selected.request?.deep_model ?? "—"}</td></tr>
-              <tr><td>분석 자료 수집</td><td className="ds-t-right ds-data-sm" style={{ whiteSpace: "normal" }} title={selected.context_bundle_summary ?? undefined}>{contextBundleText(selected.context_bundle_status, selected.context_bundle_source_status)}</td></tr>
+              <tr><td>분석 자료 수집</td><td className="ds-t-right ds-data-sm" style={{ whiteSpace: "normal" }} title={selected.context_bundle_summary ?? undefined}>{detailLoaded ? contextBundleText(selected.context_bundle_status, selected.context_bundle_source_status) : "—"}</td></tr>
               {secRecovery ? <tr><td>SEC 공식 재무</td><td className="ds-t-right ds-data-sm">{secRecovery.recovery_required ? `복구 대기 · 다음 확인 ${formatRunTime(secRecovery.next_eligible_at)}` : secRecovery.status === "available" ? "수집 가능" : secRecovery.status === "unavailable" ? "수집 불가" : "확인 필요"}</td></tr> : null}
             </tbody></table></div>
             <div className="ds-row" style={{ flexWrap: "wrap", marginTop: "var(--ds-space-sm)" }}>
@@ -783,7 +795,7 @@ export default function AgentsBoardPage() {
                 {sourceStatuses.length ? sourceStatuses.map(([name, sourceStatus]) => {
                   const status = sourceStatusMeta(sourceStatus);
                   return <ToneBadge key={name} tone={status.tone}>{sourceLabels.get(name) ?? name} · {status.label}</ToneBadge>;
-                }) : <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{selectedActive ? "수집을 기다리는 중입니다." : "수집 기록 없음"}</span>}
+                }) : <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{!detailLoaded ? (detailError ? "조회 실패" : "불러오는 중…") : selectedActive ? "수집을 기다리는 중입니다." : "수집 기록 없음"}</span>}
               </div>
               {recentMessages.length ? (
                 <details style={{ marginTop: "var(--ds-space-xs)" }}>

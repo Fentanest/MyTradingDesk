@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   RUN_STATUS_META,
   alphaQuotaNotice,
+  createFlightGate,
+  statusCountText,
   defaultProvider,
   formatAgentTicker,
   formatRunTime,
@@ -16,7 +18,7 @@ import {
   requestErrorText,
   toneBadge,
 } from "./agents-display";
-import { lookupAgentTicker } from "./ticker-names";
+import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
 
 test("UI-069 잔여 배지는 데이터 조회 추정 횟수와 한도 감지를 구분한다", () => {
@@ -105,4 +107,48 @@ test("화면 오류는 영문 원문·내부 주소 대신 상태별 문구", ()
   const failed = messageContentText({ type: "오류", content: "context-service 번들 요청 실패 (http://context-service:8003/api/context/kr/000660.KS/bundle): HTTPError: 502" });
   assert.equal(failed, "분석 자료를 받지 못해 분석을 중단했습니다.");
   assert.equal(messageContentText({ type: "시스템", content: "분석 날짜: 2026-08-29" }), "분석 날짜: 2026-08-29");
+});
+
+test("F1-1 등록 과정(종목 확인 대기 포함) 중 두 번째 시작은 들어오지 못하고, 끝난 뒤에는 다시 된다", async () => {
+  const gate = createFlightGate();
+  let created = 0;
+  let release!: () => void;
+  const tickerCheck = new Promise<void>((resolve) => { release = resolve; });
+  const first = gate.run(async () => { await tickerCheck; created += 1; });
+  const second = await gate.run(async () => { created += 1; });
+  assert.equal(second, false);
+  release();
+  assert.equal(await first, true);
+  assert.equal(created, 1);
+  assert.equal(await gate.run(async () => { created += 1; }), true);
+  assert.equal(created, 2);
+  await assert.rejects(gate.run(async () => { throw new Error("등록 실패"); }));
+  assert.equal(await gate.run(async () => {}), true, "실패 뒤에도 잠김이 풀린다");
+});
+
+test("F1-2 이름 조회 실패는 다음 갱신 때 다시 묻고, 받은 이름은 다시 묻지 않는다", async () => {
+  const calls: string[] = [];
+  let online = false;
+  const lookups = createNameLookups(async (ticker): Promise<AgentTickerLookup> => {
+    calls.push(ticker);
+    return online ? { status: "found", ticker, name: "SK하이닉스", market: "코스피" } : { status: "failed" };
+  });
+  const names: Record<string, string | null> = {};
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  lookups(["000660.KS"], (ticker, name) => { names[ticker] = name; });
+  await settle();
+  assert.deepEqual(names, {});
+  online = true;
+  lookups(["000660.KS"], (ticker, name) => { names[ticker] = name; });
+  await settle();
+  assert.equal(names["000660.KS"], "SK하이닉스");
+  lookups(["000660.KS"], () => {});
+  await settle();
+  assert.equal(calls.length, 2);
+});
+
+test("F1-3 성공 응답이 없으면 상태 집계는 0 이 아니라 「—」", () => {
+  assert.equal(statusCountText(null, "failed"), "—");
+  assert.equal(statusCountText({}, "failed"), "0");
+  assert.equal(statusCountText({ completed: 4 }, "completed"), "4");
 });

@@ -47,3 +47,24 @@ export async function lookupAgentTicker(input: string, get: GetJson = apiGet): P
     return statusCode(error) === 404 ? { status: "not_found" } : { status: "failed" };
   }
 }
+
+/**
+ * 종목 이름 조회 묶음 — 이름을 받았거나(찾음·없음) 조회 중인 종목은 다시 묻지 않는다.
+ * 조회 실패는 기억하지 않아 다음 호출(목록 갱신·즉시 갱신)에서 다시 묻는다.
+ */
+export function createNameLookups(lookup: (ticker: string) => Promise<AgentTickerLookup> = lookupAgentTicker) {
+  const settled = new Set<string>();
+  const inflight = new Set<string>();
+  return (tickers: string[], onName: (ticker: string, name: string | null) => void) => {
+    for (const ticker of tickers) {
+      if (settled.has(ticker) || inflight.has(ticker)) continue;
+      inflight.add(ticker);
+      void lookup(ticker).then((result) => {
+        inflight.delete(ticker);
+        if (result.status === "failed") return;
+        settled.add(ticker);
+        onName(ticker, result.status === "found" ? result.name : null);
+      });
+    }
+  };
+}

@@ -222,3 +222,30 @@ export function requestErrorText(error: unknown): string {
   if (status === 400 || status === 422) return "입력값을 처리하지 못했습니다. 종목·분석일·모델을 확인하세요.";
   return "분석 서버에 요청하지 못했습니다. 잠시 후 다시 시도하세요.";
 }
+
+/* ── 중복 진입·미확인 집계 ─────────────────────────────────────────── */
+
+/**
+ * 비동기 확인 단계(종목 확인 → 확인 창 → 등록)가 끝날 때까지 같은 동작의 재진입을 막는다.
+ * React 상태(busy)는 다음 렌더 전까지 반영되지 않으므로 동기 깃발로 막는다.
+ */
+export function createFlightGate() {
+  let running = false;
+  return {
+    async run(action: () => Promise<void>): Promise<boolean> {
+      if (running) return false;
+      running = true;
+      try {
+        await action();
+        return true;
+      } finally {
+        running = false;
+      }
+    },
+  };
+}
+
+/** 성공 응답이 한 번도 없으면 집계는 0 이 아니라 미확인(「—」). */
+export function statusCountText(counts: Record<string, number> | null, status: string): string {
+  return counts ? String(counts[status] ?? 0) : "—";
+}
