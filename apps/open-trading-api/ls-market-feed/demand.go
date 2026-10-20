@@ -340,8 +340,9 @@ func planSubscriptions(lookup demandLookup, in demandInputs, kinds []string, mod
 		[]sessionSpec{{Key: "ls:0", Budget: lsSessionSubscriptionBudget}}, nil)
 }
 
-// planSessions orders demand by priority, drops duplicates and fills sessions
-// in order. A symbol pinned to a key (user move, F1 A1) goes to that key's
+// planSessions orders demand by priority, drops duplicates and fills KIS
+// before LS for domestic symbols. Session indices keep the LS system session
+// at 0. A symbol pinned to a key (user move, F1 A1) goes to that key's
 // sessions first; if none has room it falls back to any session and is
 // reported. Session 0 carries systemRegistrations market-wide rows.
 func planSessions(lookup demandLookup, in demandInputs, kinds []string, mode string, systemRegistrations int, sessions []sessionSpec, pins map[string]string) demandPlan {
@@ -425,9 +426,17 @@ func planSessions(lookup demandLookup, in demandInputs, kinds []string, mode str
 				}
 			}
 			if target < 0 {
-				for index := range plan.Sessions {
-					if c, ok := fits(index, candidate); ok {
-						target, cost = index, c
+				for _, kisFirst := range []bool{true, false} {
+					for index, session := range plan.Sessions {
+						if session.Spec.isKIS() != kisFirst {
+							continue
+						}
+						if c, ok := fits(index, candidate); ok {
+							target, cost = index, c
+							break
+						}
+					}
+					if target >= 0 {
 						break
 					}
 				}

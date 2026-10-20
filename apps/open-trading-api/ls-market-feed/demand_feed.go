@@ -195,6 +195,15 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 		changed := false
 		for _, symbol := range shard.symbolSnapshot() {
 			id := symbolIdentityKey(symbol)
+			if in.botLive[id] && !shard.quotes.isLive(id) {
+				extra := shard.costFor(symbol, true) - shard.costFor(symbol, false)
+				if shard.planningRegistrationCount()+extra > shard.subscriptionBudget() {
+					// Reassign the whole trade+book pair below. A live promotion
+					// must not consume the desk or market/notice reservations.
+					shard.RemoveSymbols([]Symbol{symbol})
+					continue
+				}
+			}
 			if shard.quotes.setLive(id, in.botLive[id]) {
 				changed = true
 			}
@@ -213,13 +222,16 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 		return c, c > 0 && registrations[shard]+c <= shard.subscriptionBudget()
 	}
 
-	// 3. Move pinned symbols to their key when a running session there has room.
+	// 3. Honour pins, and return unpinned domestic overflow to KIS when room
+	// opens there. RemoveSymbols retires the old writer through the existing
+	// registration release path; no extra socket is opened.
 	moves := 0
 	for _, shard := range shards {
 		for _, symbol := range shard.symbolSnapshot() {
 			id := symbolIdentityKey(symbol)
 			pinned := in.pins[id]
-			if pinned == "" || pinned == shard.keyID {
+			preferKIS := pinned == "" && !shard.isKIS() && !isOverseasSymbol(symbol)
+			if (!preferKIS && pinned == "") || pinned == shard.keyID {
 				continue
 			}
 			if isOverseasSymbol(symbol) && strings.HasPrefix(pinned, "kis:") {
@@ -228,7 +240,7 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 			var target *Shard
 			cost := 0
 			for _, candidate := range shards {
-				if candidate.keyID != pinned {
+				if preferKIS && !candidate.isKIS() || !preferKIS && candidate.keyID != pinned {
 					continue
 				}
 				if c, ok := room(candidate, symbol, in.botLive[id]); ok && (target == nil || registrations[candidate] < registrations[target]) {
@@ -236,7 +248,9 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 				}
 			}
 			if target == nil {
-				moves++ // waits for a reconnect that opens the pinned key's session
+				if pinned != "" {
+					moves++ // waits for a reconnect that opens the pinned key's session
+				}
 				continue
 			}
 			freed := len(shard.subscriptionsFor(symbol))
@@ -267,9 +281,12 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 		pinned := in.pins[id]
 		var target *Shard
 		cost := 0
-		for _, pass := range []bool{true, false} {
+		// Explicit user pin, then domestic KIS capacity, then LS overflow.
+		// accepts/costFor still prohibit every US market-data path on KIS.
+		for pass := 0; pass < 3; pass++ {
 			for _, shard := range shards {
-				if pass && (pinned == "" || shard.keyID != pinned) {
+				if pass == 0 && (pinned == "" || shard.keyID != pinned) ||
+					pass == 1 && !shard.isKIS() || pass == 2 && shard.isKIS() {
 					continue
 				}
 				c, ok := room(shard, symbol, live)

@@ -397,7 +397,7 @@ func TestKISApprovalIsCachedAndErrorsCarryNoBody(t *testing.T) {
 	}
 }
 
-func TestPlanSessionsPutsDomesticOverflowOnKISButUSOnlyOnLS(t *testing.T) {
+func TestPlanSessionsPutsDomesticOnKISFirstButUSOnlyOnLS(t *testing.T) {
 	master, codes := krCodes(1, 120)
 	us := []string{"NAS:AAPL", "NAS:MSFT"}
 	live := map[string]bool{"kr:" + codes[110]: true}
@@ -409,13 +409,12 @@ func TestPlanSessionsPutsDomesticOverflowOnKISButUSOnlyOnLS(t *testing.T) {
 		demandInputs{watchDomestic: codes[:110], watchOverseas: us, botDomestic: codes[110:111], botLive: live},
 		[]string{"trade", "quote"}, "unified", 0, specs, nil)
 	kis := plan.Sessions[1]
-	// ls:0 (101 slots) holds the live bot symbol first (trade + orderbook = 2) and
-	// 99 watch symbols at one slot each; KIS takes only domestic overflow.
-	if len(plan.Sessions[0].Symbols) != 100 || len(kis.Symbols) != 11 {
+	// KIS takes the live symbol (2 slots) and 38 watch symbols. LS takes the
+	// remaining 72 domestic symbols and both US symbols.
+	if len(plan.Sessions[0].Symbols) != 74 || len(kis.Symbols) != 39 || kis.Symbols[0].Shcode != codes[110] {
 		t.Fatalf("ls=%d kis=%d/%d overflow=%v", len(plan.Sessions[0].Symbols), len(kis.Symbols), kis.Registrations, plan.Overflow)
 	}
-	// Neither US trade nor quote may spill onto KIS when LS is full.
-	if len(plan.Overflow) != 2 || plan.Overflow[0] != "us:AAPL" || plan.Overflow[1] != "us:MSFT" || kis.Registrations != 11 {
+	if len(plan.Overflow) != 0 || kis.Registrations != 40 {
 		t.Fatalf("overflow=%v kis registrations=%d", plan.Overflow, kis.Registrations)
 	}
 	pins := map[string]string{"kr:" + codes[110]: "kis:1"}

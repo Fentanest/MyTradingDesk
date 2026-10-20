@@ -435,8 +435,9 @@ func (f *Feed) buildShards(ctx context.Context) error {
 			specs = append(specs, sessionSpec{Key: status.ID, Budget: auctionPlanningBudget(f.cfg.AuctionIndication)})
 		}
 	}
-	// KIS realtime keys (F1 B) come after every LS key, so they carry what LS
-	// cannot, plus symbols the user pinned to them.
+	// Keep LS system session at index 0 for its market/account registrations.
+	// planSessions assigns domestic demand to KIS first (U5/U19), regardless
+	// of this physical session order; LS carries overflow and US symbols.
 	kisKeys := map[string]kisKey{}
 	kisCandidates := kisMarketCandidates(symbols)
 	orderKeyWanted := f.cfg.FillBudgetMode != "f2" && LoadKISOrderKeyWanted(f.cfg.BotDemandPath)
