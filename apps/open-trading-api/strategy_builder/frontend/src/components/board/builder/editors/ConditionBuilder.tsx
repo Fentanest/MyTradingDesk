@@ -921,6 +921,9 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
   const target = refDisplay(current.seriesTarget, runtimeParams, "strategy.entry.conditions[].series_target");
   const timeframe = refDisplay(current.timeframe, runtimeParams, "strategy.entry.conditions[].series_timeframe");
   const reference = refDisplay(current.reference, runtimeParams, "strategy.entry.conditions[].candle_reference");
+  // 직접 값이 목록 밖이면 보정된 값이 아니라 원문을 선택 칸에 보인다.
+  const referenceValue = !reference.result.ref && typeof current.reference === "string" && !CANDLE_REFERENCE_OPTIONS.some((option) => option.value === current.reference)
+    ? current.reference : reference.value;
   // F8: 이전 봉 수는 참조를 1 로 덮지 않는다(못 풀거나 숫자가 아니면 빈칸에 사실 문구).
   const offsetInput = numericInputDisplay(current.offsetBars, 1, runtimeParams, "strategy.entry.conditions[].candle_offset_bars");
   const offset = resolveParamRef("strategy.entry.conditions[].candle_offset_bars", current.offsetBars, runtimeParams);
@@ -1002,12 +1005,12 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
         <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
           사용할 봉
           <select
-            value={reference.value}
+            value={referenceValue}
             onChange={(e) => update({ reference: e.target.value as BuilderCandleReference })}
             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="조건에서 사용할 캔들 시점"
           >
-            {refOption(current.reference, CANDLE_REFERENCE_OPTIONS, reference.value, "candle_reference")}
+            {refOption(current.reference, CANDLE_REFERENCE_OPTIONS, referenceValue, "candle_reference")}
             {CANDLE_REFERENCE_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}

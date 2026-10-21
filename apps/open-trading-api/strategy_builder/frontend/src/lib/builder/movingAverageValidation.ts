@@ -98,7 +98,8 @@ export function movingAverageValidationErrors(state: BuilderState, baseTimeframe
       if (!isDaily(legacyIndicatorTimeframe(indicator, state), baseTimeframe)) continue;
       const raw = indicator.params.period ?? getIndicatorById(indicator.indicatorId)?.params.find((param) => param.name === "period")?.default;
       const resolved = resolveParamRef("strategy.indicators[].params.period", raw as ParamValue | undefined, params);
-      const period = resolved.status === "resolved" ? Number(resolved.value) : Number.NaN;
+      if (resolved.status !== "resolved") continue; // 해석 불가·거부 참조는 판정하지 않고 화면이 사실대로 표시한다
+      const period = Number(resolved.value);
       const count = availableBars?.[indicator.alias];
       const error = availableBars && count === undefined ? "확보 봉 수 미확인"
         : dailyMovingAveragePeriodError(period, count);
@@ -115,7 +116,8 @@ export function movingAverageValidationErrors(state: BuilderState, baseTimeframe
           !isDaily(data.series_timeframe, baseTimeframe)) continue;
       const raw = (data.params as Record<string, unknown> | undefined)?.period ?? getIndicatorById(indicatorId)?.params.find((param) => param.name === "period")?.default;
       const resolved = resolveParamRef("strategy.graph.nodes[].data.params.period", raw as ParamValue | undefined, params);
-      const period = resolved.status === "resolved" ? Number(resolved.value) : Number.NaN;
+      if (resolved.status !== "resolved") continue; // 해석 불가·거부 참조는 판정하지 않고 화면이 사실대로 표시한다
+      const period = Number(resolved.value);
       const count = availableBars?.[node.id];
       const error = availableBars && count === undefined ? "확보 봉 수 미확인"
         : dailyMovingAveragePeriodError(period, count);

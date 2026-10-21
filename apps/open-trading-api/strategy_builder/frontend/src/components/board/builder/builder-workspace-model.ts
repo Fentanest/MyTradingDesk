@@ -103,8 +103,10 @@ export function unresolvedRefLabel(ref: string): string { return `참조: ${ref}
 export function refOptionLabel(raw: ParamValue | undefined, params: DisplayParams, known: readonly string[], location = "strategy.indicators[].id", context: Parameters<typeof resolveParamRef>[3] = {}): string | null {
   const result = resolveParamRef(location, raw, params, context);
   if (result.label) return result.label;
-  if (raw === undefined || known.includes(String(result.value))) return null;
-  return `${result.ref ? `참조: ${result.ref} = ` : ""}${String(result.value)}(목록에 없음)`;
+  // 직접 값은 결과가 보정(예: candle_reference → last_closed)돼도 원문 그대로 보인다.
+  const shown = !result.ref && typeof raw === "string" ? raw : String(result.value);
+  if (raw === undefined || known.includes(shown)) return null;
+  return `${result.ref ? `참조: ${result.ref} = ` : ""}${shown}(목록에 없음)`;
 }
 
 export function numericInputDisplay(raw: ParamValue | undefined, fallback: number | undefined, params: DisplayParams, location = "strategy.indicators[].params.period"): { value: number | ""; placeholder?: string } {

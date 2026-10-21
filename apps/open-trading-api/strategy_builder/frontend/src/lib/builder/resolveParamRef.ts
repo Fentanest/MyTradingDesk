@@ -34,7 +34,7 @@ export function resolveParamRef(
   const result: ParamResolution = { status: "resolved", kind, value, ...(ref ? { ref } : {}),
     ...(location.endsWith(".candle_offset_bars") ? { preserveOffset: context.candleReference === "closed_offset" || (typeof context.candleReference === "string" && context.candleReference.startsWith("$")) || !!ref } : {}) };
   const fail = (status: "unresolved" | "rejected", reason: string): ParamResolution => ({ ...result, status, reason,
-    label: status === "unresolved" ? `참조: ${ref}(해석 불가)` : `${ref ? `참조: ${ref} = ` : ""}${typeof value === "object" ? JSON.stringify(value) : String(value)}(실행 시 거부)` });
+    label: status === "unresolved" ? `참조: ${ref}(해석 불가)` : `${ref ? `참조: ${ref} = ` : ""}${value === undefined ? "값 없음" : typeof value === "object" ? JSON.stringify(value) : String(value)}(실행 시 거부)` });
   const key = location.split(".").at(-1) ?? "";
   const indicatorParam = location.includes(".params.");
   const stageOperand = /^strategy\.(entry|trading|exit)\.conditions\[\]\.(indicator|compare_to|value)$/.test(location);
