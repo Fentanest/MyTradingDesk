@@ -95,10 +95,10 @@ export type SystemStatus = {
     status: string;
     classification: "authoritative" | "estimated" | "unsupported" | string;
     description: string;
-    et_day_calls?: number;
-    rolling_24h_calls?: number;
+    et_day_calls?: number | null;
+    rolling_24h_calls?: number | null;
     rate_limit_detected_at?: string | null;
-    estimated_remaining?: number;
+    estimated_remaining?: number | null;
     authoritative: boolean;
   }>;
   credentials: SystemCredential[];

@@ -235,8 +235,9 @@ func indexRootQuoteUnavailable(c *fiber.Ctx, reason string) error {
 // tile never draws several days with duplicate HH:MM labels.
 func indexMinuteCandlesToKISOutput(candles []any) []any {
 	type bar struct {
-		ts                             int64
-		open, high, low, close, volume float64
+		ts                     int64
+		open, high, low, close float64
+		volume                 any // nil = unknown
 	}
 	bars := make([]bar, 0, len(candles))
 	for _, item := range candles {
@@ -244,15 +245,18 @@ func indexMinuteCandlesToKISOutput(candles []any) []any {
 		if row == nil {
 			continue
 		}
-		ts := int64(math.Round(parseFloat64Loose(row["ts"])))
-		closeValue := parseFloat64Loose(row["close"])
-		if ts <= 0 || closeValue == 0 {
+		// A bar needs a known time and OHLC; an unknown price is not drawn as 0.
+		ts, tsOK := parseFloat64Optional(row["ts"]).(float64)
+		open, openOK := parseFloat64Optional(row["open"]).(float64)
+		high, highOK := parseFloat64Optional(row["high"]).(float64)
+		low, lowOK := parseFloat64Optional(row["low"]).(float64)
+		closeValue, closeOK := parseFloat64Optional(row["close"]).(float64)
+		if !tsOK || !openOK || !highOK || !lowOK || !closeOK || ts <= 0 || closeValue == 0 {
 			continue
 		}
 		bars = append(bars, bar{
-			ts: ts, open: parseFloat64Loose(row["open"]),
-			high: parseFloat64Loose(row["high"]), low: parseFloat64Loose(row["low"]),
-			close: closeValue, volume: parseFloat64Loose(row["volume"]),
+			ts: int64(math.Round(ts)), open: open, high: high, low: low,
+			close: closeValue, volume: parseFloat64Optional(row["volume"]),
 		})
 	}
 	if len(bars) == 0 {
@@ -268,20 +272,26 @@ func indexMinuteCandlesToKISOutput(candles []any) []any {
 		}
 	}
 	latestClose := bars[len(bars)-1].close
-	change := 0.0
-	changePct := 0.0
+	// Without a previous-day close the change is unknown, not 0.
+	var change, changePct any
 	if previousClose != 0 {
 		change = latestClose - previousClose
-		changePct = change / previousClose * 100
+		changePct = (latestClose - previousClose) / previousClose * 100
 	}
 	rows := make([]any, 0, len(bars))
-	cumulativeVolume := 0.0
+	var cumulativeVolume any = 0.0
 	for _, current := range bars {
 		clock := time.Unix(current.ts, 0).In(kstZone)
 		if clock.Format("20060102") != latestDate {
 			continue
 		}
-		cumulativeVolume += current.volume
+		total, totalOK := cumulativeVolume.(float64)
+		volume, volumeOK := current.volume.(float64)
+		if totalOK && volumeOK {
+			cumulativeVolume = total + volume
+		} else {
+			cumulativeVolume = nil
+		}
 		rows = append(rows, map[string]any{
 			"stck_bsop_date":      latestDate,
 			"bsop_hour":           clock.Format("150405"),

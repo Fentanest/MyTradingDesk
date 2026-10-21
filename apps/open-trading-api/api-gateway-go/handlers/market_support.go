@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -98,6 +99,50 @@ func parseMillionKRWOptional(value any) any {
 		return nil
 	}
 	return parsed * 1_000_000
+}
+
+// parseFloat64Optional — 결측·빈 문자열·숫자 아님·NaN/Inf 는 nil. 화면·거래 입력 DTO 용.
+func parseFloat64Optional(value any) any {
+	text := strings.TrimSpace(strings.ReplaceAll(asString(value), ",", ""))
+	if text == "" {
+		return nil
+	}
+	parsed, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		return nil
+	}
+	return parsed
+}
+
+// parseIntOptional — parseFloat64Optional 을 정수(소수점 버림, asInt 와 같은 규칙)로. 결측은 nil.
+func parseIntOptional(value any) any {
+	parsed, ok := parseFloat64Optional(value).(float64)
+	if !ok {
+		return nil
+	}
+	return int(parsed)
+}
+
+// requiredInt — 정수 필드가 반드시 있어야 하는 행(수량·주문 가격). 결측이면 오류.
+func requiredInt(row map[string]any, key string) (int, error) {
+	parsed, ok := parseIntOptional(row[key]).(int)
+	if !ok {
+		return 0, fmt.Errorf("required number %s is missing or invalid", key)
+	}
+	return parsed, nil
+}
+
+// requiredInts reads several required integer fields in order.
+func requiredInts(row map[string]any, keys ...string) ([]int, error) {
+	out := make([]int, len(keys))
+	for index, key := range keys {
+		parsed, err := requiredInt(row, key)
+		if err != nil {
+			return nil, err
+		}
+		out[index] = parsed
+	}
+	return out, nil
 }
 
 func parseMillionKRW(value any) int64 {

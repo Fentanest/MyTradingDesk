@@ -26,7 +26,7 @@ func TestKiwoomPortfolioCashUsesD2DepositAndNeverEstimatedAssets(t *testing.T) {
 			"tot_evlt_amt":       "500000",
 		},
 	}
-	_, summary := kiwoomNormalizeBalance(balance)
+	_, summary, _ := kiwoomNormalizeBalance(balance)
 	if _, present := summary["deposit"]; present {
 		t.Fatalf("kt00018 estimated assets leaked into cash: %#v", summary)
 	}
@@ -88,11 +88,11 @@ func TestLSGrossPortfolioBalanceUsesSunamt1AndExcludesChargeOneValuation(t *test
 			"appamt": 150_283, "fee": 17, "tax": 300, "sinamt": 0, "sininter": 0,
 		}},
 	}
-	holdings, summary := lsNormalizePortfolioBalance(gross, netProjection)
-	if summary["deposit"] != int64(800_000) || summary["total_eval"] != int64(950_600) {
+	holdings, summary, _ := lsNormalizePortfolioBalance(gross, netProjection)
+	if summary["deposit"] != 800_000 || summary["total_eval"] != 950_600 {
 		t.Fatalf("LS gross NAV summary = %#v", summary)
 	}
-	if len(holdings) != 1 || holdings[0]["eval_amount"] != int64(150_600) {
+	if len(holdings) != 1 || holdings[0]["eval_amount"] != 150_600 {
 		t.Fatalf("LS charge=1 valuation leaked into NAV: %#v", holdings)
 	}
 	if holdings[0]["projected_sale_cost"] != int64(317) {
@@ -105,7 +105,7 @@ func TestLSGrossPortfolioBalanceUsesSunamt1AndExcludesChargeOneValuation(t *test
 			t.Fatalf("LS request charge=%v, want %s", block["charge"], charge)
 		}
 	}
-	_, missingSummary := lsNormalizePortfolioBalance(map[string]any{"t0424OutBlock": map[string]any{"sunamt": 999_999}}, nil)
+	_, missingSummary, _ := lsNormalizePortfolioBalance(map[string]any{"t0424OutBlock": map[string]any{"sunamt": 999_999}}, nil)
 	if _, present := missingSummary["deposit"]; present || missingSummary["cash_state"] != "missing" {
 		t.Fatalf("missing sunamt1 became zero cash: %#v", missingSummary)
 	}
@@ -114,7 +114,7 @@ func TestLSGrossPortfolioBalanceUsesSunamt1AndExcludesChargeOneValuation(t *test
 		netProjection["t0424OutBlock1"].([]any)[0],
 		netProjection["t0424OutBlock1"].([]any)[0],
 	}
-	duplicateHoldings, _ := lsNormalizePortfolioBalance(gross, duplicateProjection)
+	duplicateHoldings, _, _ := lsNormalizePortfolioBalance(gross, duplicateProjection)
 	if _, present := duplicateHoldings[0]["projected_sale_cost"]; present {
 		t.Fatalf("ambiguous LS projection was accepted: %#v", duplicateHoldings)
 	}

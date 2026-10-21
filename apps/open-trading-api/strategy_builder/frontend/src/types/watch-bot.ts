@@ -260,9 +260,9 @@ export interface WatchBotPortfolioPosition {
   stock_code: string;
   stock_name: string;
   quantity: number;
-  avg_price: number;
-  current_price: number;
-  eval_amount: number;
+  avg_price: number | null;
+  current_price: number | null;
+  eval_amount: number | null;
   stale: boolean;
   observed_at?: string | null;
 }

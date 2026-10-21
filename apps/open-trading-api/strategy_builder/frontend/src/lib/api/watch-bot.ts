@@ -189,9 +189,10 @@ function normalizeDashboard(data: WatchBotDashboardData): WatchBotDashboardData 
       return {
         ...position,
         money_scale: positionScale,
-        avg_price: fromLedger(position.avg_price, positionScale) ?? 0,
-        current_price: fromLedger(position.current_price, positionScale) ?? 0,
-        eval_amount: fromLedger(position.eval_amount, positionScale) ?? 0,
+        // A missing amount stays unknown (formatMoney shows "-"), never 0.
+        avg_price: fromLedger(position.avg_price, positionScale) ?? null,
+        current_price: fromLedger(position.current_price, positionScale) ?? null,
+        eval_amount: fromLedger(position.eval_amount, positionScale) ?? null,
       };
     }),
     performance: normalizePerformance(data.performance, scale),

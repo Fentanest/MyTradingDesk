@@ -87,3 +87,11 @@ class EqualsTickerArtifactNameTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_unknown_report_time_is_not_replaced_with_now():
+    from tradingagents.report_artifacts import report_timestamp_display, report_timestamp_token
+
+    assert report_timestamp_display(None) == "미확인"
+    assert report_timestamp_token("not-a-time") == "unknown-time"
+    assert report_timestamp_display("2026-10-21T09:00:00") == "2026-10-21 09:00:00"

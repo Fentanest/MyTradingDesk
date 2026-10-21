@@ -170,8 +170,8 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
       }
       setLoading(true);
       void Promise.all([
-        searchSymbols(trimmed, 8).then((response) => ({ items: response.items, warning: null as string | null }))
-          .catch(() => ({ items: [] as Symbol[], warning: "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시" })),
+        searchSymbols(trimmed, 8).then((response) => ({ items: response.items, warning: ((notice) => notice ? `국장 ${notice}` : null)(watchBotSearchNotice(response)) }))
+          .catch(() => ({ items: [] as Symbol[], warning: "국장 조회 실패 · 일부 결과만 표시" as string | null })),
         searchOverseasWatchlistEntries(trimmed),
       ])
         .then(async ([domestic, overseas]) => {

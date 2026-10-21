@@ -174,7 +174,19 @@ func absFloat(value float64) float64 {
 
 // kt00015 trade rows can back the period history route because they carry the
 // requested date range. They are deliberately not treated as cash flows.
-func kiwoomNormalizeLedgerOrders(raw map[string]any) []fiber.Map {
+func kiwoomNormalizeLedgerOrders(raw map[string]any) ([]fiber.Map, error) {
+	// A trade row without its quantity or unit price is unknown, not a 0-share order.
+	for _, row := range firstArrayObjectsByKeys(raw, "trst_ovrl_trde_prps_array") {
+		kind := kiwoomTransactionKind(mapFirstString(row, "rmrk_nm", "trde_kind_nm"), strings.TrimSpace(mapFirstString(row, "io_tp_nm")), mapFirstString(row, "trde_ocr_tp"))
+		if kind != "trade" || normalizeStockCode(mapFirstString(row, "stk_cd")) == "" {
+			continue
+		}
+		for _, key := range []string{"trde_qty_jwa_cnt", "trde_unit", "exct_amt"} {
+			if _, ok := portfolioRequiredNumber(row, key); !ok {
+				return nil, fmt.Errorf("kiwoom ledger trade %s unavailable", key)
+			}
+		}
+	}
 	transactions, _ := kiwoomNormalizeTransactions(raw)
 	orders := make([]fiber.Map, 0, len(transactions))
 	for _, transaction := range transactions {
@@ -190,5 +202,5 @@ func kiwoomNormalizeLedgerOrders(raw map[string]any) []fiber.Map {
 			"order_date": transaction.OccurredAt.In(kstZone).Format("20060102"), "status": "체결",
 		})
 	}
-	return orders
+	return orders, nil
 }

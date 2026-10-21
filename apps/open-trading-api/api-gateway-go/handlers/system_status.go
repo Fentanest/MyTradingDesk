@@ -331,15 +331,18 @@ func normalizedHealthStatus(statusCode int, payload map[string]any) string {
 func alphaVantageUsage(result probeResult) map[string]any {
 	usage := map[string]any{
 		"id": "alpha-vantage", "status": result.probe.Status, "classification": "estimated",
-		"description":  "본 앱 관측 기반 보수적 추정이며 공급자 권위 quota가 아님",
-		"et_day_calls": 0, "rolling_24h_calls": 0, "rate_limit_detected_at": nil,
-		"estimated_remaining": 0, "authoritative": false,
+		"description":  "앱 호출 기록 기준",
+		"et_day_calls": nil, "rolling_24h_calls": nil, "rate_limit_detected_at": nil,
+		"estimated_remaining": nil, "authoritative": false,
 	}
 	if result.probe.Status != "healthy" {
 		return usage
 	}
+	// A missing or invalid count stays null; it is not reported as 0 calls.
 	for _, key := range []string{"et_day_calls", "rolling_24h_calls", "estimated_remaining"} {
-		usage[key] = safeNonNegativeInt(result.payload[key])
+		if parsed, ok := asNonNegativeInt(result.payload[key]); ok {
+			usage[key] = parsed
+		}
 	}
 	if value := sanitizedTimestamp(result.payload["rate_limit_detected_at"]); value != "" {
 		usage["rate_limit_detected_at"] = value
@@ -448,7 +451,3 @@ func asNonNegativeInt(value any) (int, bool) {
 	return 0, false
 }
 
-func safeNonNegativeInt(value any) int {
-	parsed, _ := asNonNegativeInt(value)
-	return parsed
-}

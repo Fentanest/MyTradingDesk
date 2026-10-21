@@ -33,7 +33,7 @@ func lsAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 
 func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
 	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "ls", normalizeExecutionProfile(profile), "balance")
-	_, raw, err := lsEvaluationBalance(c, d, profile)
+	_, summary, err := lsBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("ls", "t0424", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -46,7 +46,6 @@ func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	_, summary := lsNormalizeBalance(raw)
 	summary["cached_at"] = observedAt
 	result := successEnvelope("t0424", summary)
 	// Preserve the last success for failures; normal balance requests still fetch.
@@ -55,13 +54,21 @@ func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func lsHoldings(c *fiber.Ctx, d *Deps, profile string) error {
-	_, raw, err := lsEvaluationBalance(c, d, profile)
+	holdings, _, err := lsBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("ls", "t0424", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	holdings, _ := lsNormalizeBalance(raw)
 	return c.JSON(successEnvelope("t0424", holdings))
+}
+
+// lsBalanceRead fetches t0424 and normalizes it; a malformed row is a read failure.
+func lsBalanceRead(c *fiber.Ctx, d *Deps, profile string) ([]fiber.Map, fiber.Map, error) {
+	_, raw, err := lsEvaluationBalance(c, d, profile)
+	if err != nil {
+		return nil, nil, err
+	}
+	return lsNormalizeBalance(raw)
 }
 
 func lsBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice int) error {
@@ -136,6 +143,10 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 			},
 		},
 	)
+	var orders []fiber.Map
+	if err == nil {
+		orders, err = lsNormalizeOrders(raw, true, bookDate)
+	}
 	if err != nil {
 		logBrokerReadFailure("ls", "t0425", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -146,7 +157,6 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	orders := lsNormalizeOrders(raw, true, bookDate)
 	out := successEnvelope("t0425", fiber.Map{
 		"orders":      orders,
 		"total_count": len(orders),
@@ -183,6 +193,10 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 			},
 		},
 	)
+	var orders []fiber.Map
+	if err == nil {
+		orders, err = lsNormalizeOrders(raw, false, bookDate)
+	}
 	if err != nil {
 		logBrokerReadFailure("ls", "t0425", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -193,7 +207,6 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	orders := lsNormalizeOrders(raw, false, bookDate)
 	out := successEnvelope("t0425", fiber.Map{
 		"orders":      orders,
 		"total_count": len(orders),
@@ -207,7 +220,7 @@ func lsOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
 		return c.JSON(cloneMarketPayload(entry.payload))
 	}
-	_, raw, err := lsEvaluationBalance(c, d, profile)
+	holdings, summary, err := lsBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("ls", "t0424", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -220,7 +233,6 @@ func lsOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	holdings, summary := lsNormalizeBalance(raw)
 	result := successEnvelope("t0424", fiber.Map{
 		"cached_at":        observedAt,
 		"deposit":          summary,
@@ -409,15 +421,21 @@ func lsEvaluationBalance(c *fiber.Ctx, d *Deps, profile string) ([]byte, map[str
 	return nil, raw, err
 }
 
-func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
+func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map, error) {
+	// IGW40011 passes the LS client without an OutBlock. Without the summary block
+	// the cash and evaluation are unknown, and an empty holdings list is not proof
+	// of no holdings — fail the read instead.
 	summarySource := firstObjectByKeys(raw, "t0424OutBlock", "T0424OutBlock", "output", "data")
 	if summarySource == nil {
-		summarySource = raw
+		return nil, nil, fmt.Errorf("ls t0424 summary block is missing")
 	}
 	holdingsSource := firstArrayObjectsByKeys(raw, "t0424OutBlock1", "T0424OutBlock1", "output1", "items")
 	holdings := make([]fiber.Map, 0, len(holdingsSource))
 	for _, item := range holdingsSource {
-		quantity := mapFirstInt(item, "janqty", "JanQty", "qty", "quantity")
+		quantity, err := mapFirstRequiredInt(item, "janqty", "JanQty", "qty", "quantity")
+		if err != nil {
+			return nil, nil, err
+		}
 		if quantity <= 0 {
 			continue
 		}
@@ -425,36 +443,38 @@ func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 			"stock_code":    normalizeStockCode(mapFirstString(item, "expcode", "ExpCode", "stock_code")),
 			"stock_name":    mapFirstString(item, "hname", "Hname", "stock_name"),
 			"quantity":      quantity,
-			"avg_price":     mapFirstInt(item, "pamt", "Pamt", "avg_price"),
-			"current_price": mapFirstInt(item, "price", "Price", "current_price"),
-			"eval_amount":   mapFirstInt(item, "appamt", "AppAmt", "eval_amount"),
-			"profit_loss":   mapFirstInt(item, "dtsunik", "Dtsunik", "profit_loss"),
-			"profit_rate":   mapFirstFloat(item, "sunikrt", "SunikRt", "profit_rate"),
+			"avg_price":     mapFirstOptionalInt(item, "pamt", "Pamt", "avg_price"),
+			"current_price": mapFirstOptionalInt(item, "price", "Price", "current_price"),
+			"eval_amount":   mapFirstOptionalInt(item, "appamt", "AppAmt", "eval_amount"),
+			"profit_loss":   mapFirstOptionalInt(item, "dtsunik", "Dtsunik", "profit_loss"),
+			"profit_rate":   mapFirstOptionalFloat(item, "sunikrt", "SunikRt", "profit_rate"),
 		})
 	}
-	purchaseAmount := mapFirstInt(summarySource, "mamt", "Mamt", "purchase_amount")
-	evalAmount := mapFirstInt(summarySource, "tappamt", "TappAmt", "eval_amount")
-	profitLoss := mapFirstInt(summarySource, "tdtsunik", "Tdtsunik", "profit_loss")
+	evalAmount := mapFirstOptionalInt(summarySource, "tappamt", "TappAmt", "eval_amount")
+	profitLoss := mapFirstOptionalInt(summarySource, "tdtsunik", "Tdtsunik", "profit_loss")
 	summary := fiber.Map{
-		"purchase_amount":       purchaseAmount,
+		"purchase_amount":       mapFirstOptionalInt(summarySource, "mamt", "Mamt", "purchase_amount"),
 		"eval_amount":           evalAmount,
 		"profit_loss":           profitLoss,
 		"profit_loss_formatted": formatSignedWon(profitLoss),
 	}
 	addSettlementDeposit(summary, summarySource, "sunamt1", "Sunamt1")
 	if deposit, state := portfolioCashValue(summarySource, "sunamt1", "Sunamt1"); state == portfolioCashActual {
-		depositInt := int64(deposit)
+		depositInt := int(deposit)
 		summary["deposit"] = depositInt
-		summary["total_eval"] = depositInt + evalAmount
 		summary["deposit_formatted"] = formatWon(depositInt)
-		summary["total_eval_formatted"] = formatWon(depositInt + evalAmount)
+		summary["total_eval"], summary["total_eval_formatted"] = nil, "—"
+		if evalKnown, ok := evalAmount.(int); ok {
+			summary["total_eval"] = depositInt + evalKnown
+			summary["total_eval_formatted"] = formatWon(depositInt + evalKnown)
+		}
 	} else {
 		summary["cash_state"] = string(state)
 	}
-	return holdings, summary
+	return holdings, summary, nil
 }
 
-func lsNormalizeOrders(raw map[string]any, pendingOnly bool, requestDate ...string) []fiber.Map {
+func lsNormalizeOrders(raw map[string]any, pendingOnly bool, requestDate ...string) ([]fiber.Map, error) {
 	items := firstArrayObjectsByKeys(raw, "t0425OutBlock1", "T0425OutBlock1", "output1", "orders")
 	orders := make([]fiber.Map, 0, len(items))
 	for _, item := range items {
@@ -462,18 +482,21 @@ func lsNormalizeOrders(raw map[string]any, pendingOnly bool, requestDate ...stri
 		if orderNo == "" {
 			continue
 		}
-		orderQty := mapFirstInt(item, "qty", "Qty", "order_qty")
-		filledQty := mapFirstInt(item, "cheqty", "CheQty", "filled_qty")
-		unfilledQty := mapFirstInt(item, "ordrem", "OrdRem", "unfilled_qty")
+		numbers, err := mapFirstRequiredInts(item, []string{"qty", "Qty", "order_qty"}, []string{"cheqty", "CheQty", "filled_qty"},
+			[]string{"ordrem", "OrdRem", "unfilled_qty"}, []string{"price", "Price", "order_price"})
+		if err != nil {
+			return nil, err
+		}
+		orderQty, filledQty, unfilledQty, orderPrice := numbers[0], numbers[1], numbers[2], numbers[3]
 		if unfilledQty == 0 && orderQty > filledQty {
 			unfilledQty = orderQty - filledQty
 		}
 		if pendingOnly && unfilledQty <= 0 {
 			continue
 		}
-		avgPrice := mapFirstInt(item, "cheprice", "ChePrice", "avg_price")
-		if avgPrice == 0 {
-			avgPrice = mapFirstInt(item, "price", "Price", "order_price")
+		avgPrice, ok := mapFirstOptionalInt(item, "cheprice", "ChePrice", "avg_price").(int)
+		if !ok || avgPrice == 0 {
+			avgPrice = orderPrice
 		}
 		orderDate := mapFirstString(item, "orddt", "OrdDt", "ord_dt", "order_date")
 		if orderDate == "" && len(requestDate) > 0 {
@@ -491,7 +514,7 @@ func lsNormalizeOrders(raw map[string]any, pendingOnly bool, requestDate ...stri
 			"stock_name":                mapFirstString(item, "hname", "Hname", "stock_name"),
 			"order_type":                lsSideLabel(mapFirstString(item, "medosu", "Medosu", "order_type")),
 			"order_qty":                 orderQty,
-			"order_price":               mapFirstInt(item, "price", "Price", "order_price"),
+			"order_price":               orderPrice,
 			"avg_price":                 avgPrice,
 			"total_filled_amount":       avgPrice * filledQty,
 			"filled_qty":                filledQty,
@@ -502,7 +525,7 @@ func lsNormalizeOrders(raw map[string]any, pendingOnly bool, requestDate ...stri
 			"status":                    firstNonEmptyString(mapFirstString(item, "status", "Status"), "open"),
 		})
 	}
-	return orders
+	return orders, nil
 }
 
 func lsSideLabel(value string) string {

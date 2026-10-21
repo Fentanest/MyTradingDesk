@@ -12,6 +12,8 @@
       "ord_qty": "10",
       "ord_unpr": "71000",
       "tot_ccld_qty": "4",
+      "avg_prvs": "71000",
+      "tot_ccld_amt": "284000",
       "rmn_qty": "6",
       "ord_tmd": "091501"
     },
@@ -24,6 +26,8 @@
       "ord_qty": "10",
       "ord_unpr": "71000",
       "tot_ccld_qty": "4",
+      "avg_prvs": "71000",
+      "tot_ccld_amt": "284000",
       "rmn_qty": "6",
       "ord_tmd": "091501"
     },
@@ -36,6 +40,8 @@
       "ord_qty": "5",
       "ord_unpr": "180000",
       "tot_ccld_qty": "5",
+      "avg_prvs": "180000",
+      "tot_ccld_amt": "900000",
       "rmn_qty": "0",
       "ord_tmd": "091530"
     }

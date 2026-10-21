@@ -186,8 +186,14 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 	isModify := operation == "revise-cancel" && operationCode == "01"
 	isCancel := operation == "revise-cancel" && !isModify
 	if !isModify && !isCancel {
-		if overseasLooseFloat(qty) <= 0 {
-			return overseasPreparedCall{}, fmt.Errorf("ORD_QTY must be positive")
+		if parsed, ok := tossBalanceNumber(qty); !ok || parsed <= 0 || parsed != math.Trunc(parsed) {
+			return overseasPreparedCall{}, fmt.Errorf("ORD_QTY must be a positive whole number")
+		}
+	}
+	// An unreadable price must never turn into a market order (price 0).
+	if strings.TrimSpace(price) != "" {
+		if parsed, ok := tossBalanceNumber(price); !ok || parsed < 0 {
+			return overseasPreparedCall{}, fmt.Errorf("OVRS_ORD_UNPR must be a non-negative number")
 		}
 	}
 	side := strings.ToLower(mapString(raw, "ord_dv", "order_dv", "side"))
@@ -477,7 +483,7 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		rows := asArray(result["items"])
 		output := make([]fiber.Map, 0, len(rows))
 		var totalBuy, totalEval, totalPnl float64
-		var purchaseCount int
+		var purchaseCount, evalCount, profitCount int
 		for _, item := range rows {
 			row := asMap(item)
 			if row == nil || !isTossUSRow(row) {
@@ -491,11 +497,17 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 				rowBuy = buy
 				purchaseCount++
 			}
-			eval := overseasAmount(marketValue)
+			eval, hasEval := overseasAmount(marketValue)
+			var rowEval any
+			if hasEval {
+				rowEval = eval
+				evalCount++
+			}
 			profit, hasProfit := tossBalanceNumber(mapString(pnl, "usd"), mapString(pnl, "amount"), mapString(pnl, "amountAfterCost"))
 			var rowProfit, rowRate any
 			if hasProfit {
 				rowProfit = profit
+				profitCount++
 			}
 			if rate, ok := tossBalanceNumber(mapString(pnl, "rate")); ok {
 				rowRate = rate * 100
@@ -503,7 +515,7 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 			totalBuy += buy
 			totalEval += eval
 			totalPnl += profit
-			output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "symbol"), "ovrs_cblc_qty": mapString(row, "quantity"), "ord_psbl_qty": mapString(row, "sellableQuantity", "quantity"), "pchs_avg_pric": mapString(row, "averagePurchasePrice"), "pchs_frcr_amt": rowBuy, "now_pric2": mapString(row, "lastPrice"), "ovrs_stck_evlu_amt": eval, "frcr_evlu_pfls_amt": rowProfit, "evlu_pfls_rt": rowRate, "ovrs_excg_cd": "NAS", "tr_crcy_cd": "USD"})
+			output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "symbol"), "ovrs_cblc_qty": mapString(row, "quantity"), "ord_psbl_qty": mapString(row, "sellableQuantity", "quantity"), "pchs_avg_pric": mapString(row, "averagePurchasePrice"), "pchs_frcr_amt": rowBuy, "now_pric2": mapString(row, "lastPrice"), "ovrs_stck_evlu_amt": rowEval, "frcr_evlu_pfls_amt": rowProfit, "evlu_pfls_rt": rowRate, "ovrs_excg_cd": "NAS", "tr_crcy_cd": "USD"})
 		}
 		var buyAmount, profitRate any
 		// A partial purchase sum is not a valid denominator for the whole account.
@@ -513,12 +525,24 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 				profitRate = totalPnl / totalBuy * 100
 			}
 		}
-		summary := fiber.Map{"tot_evlu_pfls_amt": totalPnl, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": buyAmount, "tot_evlu_amt": totalEval,
-			"cash_amount": nil, "total_eval": totalEval, "valuation_status": "partial", "cash_state": "unavailable", "cash_basis": "toss_usd_buying_power"}
+		// Sums over rows with an unknown amount are unknown, not partial sums.
+		var evalTotal, pnlTotal any
+		if evalCount == len(output) {
+			evalTotal = totalEval
+		}
+		if profitCount == len(output) {
+			pnlTotal = totalPnl
+		} else {
+			profitRate = nil
+		}
+		summary := fiber.Map{"tot_evlu_pfls_amt": pnlTotal, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": buyAmount, "tot_evlu_amt": evalTotal,
+			"cash_amount": nil, "total_eval": nil, "valuation_status": "partial", "cash_state": "unavailable", "cash_basis": "toss_usd_buying_power"}
 		// Same official cash policy as portfolio_source; web enrichment never feeds this route.
 		if cash, cashErr := tossBuyingPower(c.Context(), d.Toss, profile, "USD"); cashErr == nil {
-			summary["cash_amount"], summary["total_eval"] = cash, totalEval+cash
-			summary["cash_state"], summary["valuation_status"] = "actual", "complete"
+			summary["cash_amount"], summary["cash_state"] = cash, "actual"
+			if evalTotal != nil {
+				summary["total_eval"], summary["valuation_status"] = totalEval+cash, "complete"
+			}
 		}
 		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 보유잔고", "output1": output, "output2": summary}, nil
 	}
@@ -684,8 +708,14 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 						if symbol != "" && !strings.EqualFold(symbol, mapString(row, "stk_cd")) {
 							continue
 						}
-						if pending && overseasLooseFloat(mapString(row, "ord_remnq")) <= 0 {
-							continue
+						if pending {
+							remaining, ok := tossBalanceNumber(mapString(row, "ord_remnq"))
+							if !ok {
+								return nil, fmt.Errorf("overseas orders: remaining quantity unavailable")
+							}
+							if remaining <= 0 {
+								continue
+							}
 						}
 						// These day-scoped TRs omit a row date. Keep the queried ledger
 						// date; an implicit current-day query remains unknown (empty).
@@ -694,8 +724,14 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 						if symbol != "" && !strings.EqualFold(symbol, mapString(row, "ShtnIsuNo", "IsuNo")) {
 							continue
 						}
-						if pending && overseasLooseFloat(mapString(row, "UnercQty")) <= 0 {
-							continue
+						if pending {
+							remaining, ok := tossBalanceNumber(mapString(row, "UnercQty"))
+							if !ok {
+								return nil, fmt.Errorf("overseas orders: remaining quantity unavailable")
+							}
+							if remaining <= 0 {
+								continue
+							}
 						}
 						mapped = append(mapped, kisOrderRow(date, mapString(row, "OrdNo"), mapString(row, "OrgOrdNo"), mapString(row, "ShtnIsuNo", "IsuNo"), mapString(row, "JpnMktHanglIsuNm"), mapString(row, "OrdPtnCode", "OrdPtnNm"), mapString(row, "OrdQty"), mapString(row, "ExecQty"), mapString(row, "UnercQty"), mapString(row, "OvrsOrdPrc"), mapString(row, "OvrsExecPrc"), mapString(row, "OrdTime"), mapString(row, "OrdTrxPtnNm"), mapString(row, "MktNm"), mapString(row, "CrcyCode"), ""))
 					}
@@ -765,8 +801,11 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 					}
 				}
 				exec := asMap(row["execution"])
-				qty := overseasLooseFloat(mapString(row, "quantity"))
-				filled := overseasLooseFloat(mapString(exec, "filledQuantity"))
+				qty, qtyOK := tossBalanceNumber(mapString(row, "quantity"))
+				filled, filledOK := tossBalanceNumber(mapString(exec, "filledQuantity"))
+				if !qtyOK || !filledOK {
+					return nil, fmt.Errorf("overseas orders: order quantity unavailable")
+				}
 				remaining := math.Max(0, qty-filled)
 				mapped = append(mapped, kisOrderRow(date, mapString(row, "orderId"), "", mapString(row, "symbol"), mapString(row, "symbol"), mapString(row, "side"), fmt.Sprint(qty), fmt.Sprint(filled), fmt.Sprint(remaining), mapString(row, "price"), mapString(exec, "averageFilledPrice"), tossCompactTime(mapString(row, "orderedAt")), mapString(row, "status"), "", mapString(row, "currency"), ""))
 			}
@@ -796,7 +835,7 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 
 func overseasBuyable(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map, error) {
 	symbol := c.Query("ITEM_CD")
-	price := overseasLooseFloat(c.Query("OVRS_ORD_UNPR"))
+	price, _ := tossBalanceNumber(c.Query("OVRS_ORD_UNPR"))
 	exchange := c.Query("OVRS_EXCG_CD")
 	var amount, quantity, exchangeRate float64
 	switch provider {
@@ -812,9 +851,13 @@ func overseasBuyable(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		if err != nil {
 			return nil, err
 		}
-		amount = overseasLooseFloat(mapString(raw, "min_ord_alowa", "ord_alowa_100", "ord_alowa_50"))
-		quantity = overseasLooseFloat(mapString(raw, "min_ord_alowq", "ord_alowq_100", "ord_alowq_50"))
-		exchangeRate = overseasLooseFloat(mapString(raw, "exch_rate"))
+		var amountOK, quantityOK bool
+		amount, amountOK = tossBalanceNumber(mapString(raw, "min_ord_alowa", "ord_alowa_100", "ord_alowa_50"))
+		quantity, quantityOK = tossBalanceNumber(mapString(raw, "min_ord_alowq", "ord_alowq_100", "ord_alowq_50"))
+		if !amountOK || !quantityOK {
+			return nil, fmt.Errorf("kiwoom overseas buying power unavailable")
+		}
+		exchangeRate, _ = tossBalanceNumber(mapString(raw, "exch_rate"))
 	case "ls":
 		if d.LS == nil || !d.LS.Available(profile) {
 			return nil, fmt.Errorf("ls credentials not configured")
@@ -823,12 +866,16 @@ func overseasBuyable(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		if err != nil {
 			return nil, err
 		}
+		amountOK := false
 		for _, row := range firstArrayObjectsByKeys(raw, "COSOQ02701OutBlock3") {
 			if mapString(row, "CrcyCode") == "USD" {
-				amount = overseasLooseFloat(mapString(row, "FcurrOrdAbleAmt", "PrexchOrdAbleAmt"))
-				exchangeRate = overseasLooseFloat(mapString(row, "BaseXchrat"))
+				amount, amountOK = tossBalanceNumber(mapString(row, "FcurrOrdAbleAmt", "PrexchOrdAbleAmt"))
+				exchangeRate, _ = tossBalanceNumber(mapString(row, "BaseXchrat"))
 				break
 			}
+		}
+		if !amountOK {
+			return nil, fmt.Errorf("ls overseas buying power unavailable")
 		}
 		if price > 0 {
 			quantity = float64(int64(amount / price))
@@ -841,8 +888,11 @@ func overseasBuyable(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		if err != nil {
 			return nil, err
 		}
-		result := asMap(raw["result"])
-		amount = overseasLooseFloat(mapString(result, "cashBuyingPower"))
+		var amountOK bool
+		amount, amountOK = tossBalanceNumber(mapString(asMap(raw["result"]), "cashBuyingPower"))
+		if !amountOK {
+			return nil, fmt.Errorf("toss overseas buying power unavailable")
+		}
 		if price > 0 {
 			quantity = float64(int64(amount / price))
 		}
@@ -951,16 +1001,14 @@ func lsMarketExchange(value string) string {
 	return "NAS"
 }
 
-func overseasAmount(raw map[string]any) float64 {
-	if raw == nil {
-		return 0
-	}
+// overseasAmount reads the first present amount; ok=false means unknown, not 0.
+func overseasAmount(raw map[string]any) (float64, bool) {
 	for _, key := range []string{"usd", "amount", "amountAfterCost"} {
-		if hasValue(raw[key]) {
-			return overseasLooseFloat(asString(raw[key]))
+		if raw != nil && hasValue(raw[key]) {
+			return tossBalanceNumber(asString(raw[key]))
 		}
 	}
-	return 0
+	return 0, false
 }
 
 func isTossUSRow(row map[string]any) bool {

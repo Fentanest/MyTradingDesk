@@ -398,8 +398,8 @@ export function DeskFlowPanel({
                 <tr key={slot.t}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{slot.t}</td>
                   {slot.values.map((v, i) => (
-                    <td key={i} className={`ds-t-right ${deskDirClass(v)}`} style={{ fontWeight: 600 }}>
-                      {v > 0 ? "+" : ""}{v.toLocaleString("ko-KR")}
+                    <td key={i} className={`ds-t-right ${v == null ? "" : deskDirClass(v)}`} style={{ fontWeight: 600 }}>
+                      {v == null ? "—" : `${v > 0 ? "+" : ""}${v.toLocaleString("ko-KR")}`}
                     </td>
                   ))}
                 </tr>
@@ -515,7 +515,7 @@ export function DeskFlowPanel({
             (["주체", "기관 세부", "기타"] as const).map((group) => {
             const rows = data.marketInvestorToday!.rows.filter((r) => r.group === group);
             if (rows.length === 0) return null;
-            const peakAmt = Math.max(1, ...rows.map((r) => Math.abs(r.netAmtEok)));
+            const peakAmt = Math.max(1, ...rows.map((r) => Math.abs(r.netAmtEok ?? 0)));
             return (
               <div key={group} className="ds-stack" style={{ gap: 6 }}>
                 <span className="ds-eyebrow" style={{ color: "var(--ds-ink-faint)" }}>{group}</span>
@@ -525,18 +525,18 @@ export function DeskFlowPanel({
                     {/* 0 중앙 기준 좌(매도)/우(매수) 바 — 방향을 폭이 아니라 위치로도 읽게 */}
                     <div style={{ flex: 1, display: "flex", height: 10, borderRadius: "var(--ds-radius-xs)", overflow: "hidden", background: "var(--ds-surface-sunken)" }}>
                       <div style={{ width: "50%", display: "flex", justifyContent: "flex-end" }}>
-                        {r.netAmtEok < 0 && (
+                        {r.netAmtEok != null && r.netAmtEok < 0 && (
                           <div style={{ width: `${(Math.abs(r.netAmtEok) / peakAmt) * 100}%`, background: "var(--ds-down)", height: "100%" }} />
                         )}
                       </div>
                       <div style={{ width: "50%" }}>
-                        {r.netAmtEok > 0 && (
+                        {r.netAmtEok != null && r.netAmtEok > 0 && (
                           <div style={{ width: `${(r.netAmtEok / peakAmt) * 100}%`, background: "var(--ds-up)", height: "100%" }} />
                         )}
                       </div>
                     </div>
-                    <span className={`ds-data-sm ds-t-right ${deskDirClass(r.netAmtEok)}`} style={{ width: 92, fontWeight: 600 }}>
-                      {r.netAmtEok > 0 ? "+" : ""}{r.netAmtEok.toLocaleString("ko-KR")}억
+                    <span className={`ds-data-sm ds-t-right ${r.netAmtEok == null ? "" : deskDirClass(r.netAmtEok)}`} style={{ width: 92, fontWeight: 600 }}>
+                      {r.netAmtEok == null ? "—" : `${r.netAmtEok > 0 ? "+" : ""}${r.netAmtEok.toLocaleString("ko-KR")}억`}
                     </span>
                   </div>
                 ))}
@@ -559,8 +559,8 @@ export function DeskFlowPanel({
           {data.memberTotals.map((m) => (
             <div key={m.label} className="ds-stat" style={{ gap: 2 }}>
               <span className="ds-stat-label">{m.label}</span>
-              <span className={`ds-data-lg ${deskDirClass(m.value)}`} style={{ fontWeight: 700 }}>
-                {m.value > 0 ? "+" : ""}{presentation.qty(m.value)}주
+              <span className={`ds-data-lg ${m.value == null ? "" : deskDirClass(m.value)}`} style={{ fontWeight: 700 }}>
+                {m.value == null ? "—" : `${m.value > 0 ? "+" : ""}${presentation.qty(m.value)}주`}
               </span>
             </div>
           ))}

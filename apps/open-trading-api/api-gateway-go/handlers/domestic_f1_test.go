@@ -32,9 +32,9 @@ func TestSWP2F1KISAllVenues(t *testing.T) {
 					t.Error("old TR")
 				}
 				w.Header().Set("tr_cont", "D")
-				rows := `[{"odno":"1","pdno":"005930","rmn_qty":"2","ord_qty":"2"}]`
+				rows := `[{"odno":"1","pdno":"005930","rmn_qty":"2","ord_qty":"2","ord_unpr":"1000","tot_ccld_qty":"0","avg_prvs":"0","tot_ccld_amt":"0"}]`
 				if r.URL.Query().Get("EXCG_ID_DVSN_CD") == "ALL" {
-					rows = `[{"odno":"1","pdno":"005930","rmn_qty":"2","ord_qty":"2"},{"odno":"2","pdno":"000660","rmn_qty":"1","ord_qty":"1"}]`
+					rows = `[{"odno":"1","pdno":"005930","rmn_qty":"2","ord_qty":"2","ord_unpr":"1000","tot_ccld_qty":"0","avg_prvs":"0","tot_ccld_amt":"0"},{"odno":"2","pdno":"000660","rmn_qty":"1","ord_qty":"1","ord_unpr":"1000","tot_ccld_qty":"0","avg_prvs":"0","tot_ccld_amt":"0"}]`
 				}
 				fmt.Fprintf(w, `{"rt_cd":"0","output1":%s}`, rows)
 			}))
@@ -188,12 +188,12 @@ func TestSWP2F1KiwoomOptionalListAndOrderNumber(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v", err)
 			}
-			if err == nil && len(kiwoomNormalizePendingOrders(raw)) != 0 {
+			if orders, normalizeErr := kiwoomNormalizePendingOrders(raw); err == nil && (normalizeErr != nil || len(orders) != 0) {
 				t.Fatal("expected empty list")
 			}
 		})
 	}
-	raw := map[string]any{"oso": []any{map[string]any{"ord_no": "000123", "stk_cd": "005930", "stex_tp": "2", "oso_qty": "1"}}}
+	raw := map[string]any{"oso": []any{map[string]any{"ord_no": "000123", "stk_cd": "005930", "stex_tp": "2", "oso_qty": "1", "ord_qty": "1", "ord_pric": "1000", "cntr_qty": "0"}}}
 	for _, order := range []string{"123", "000123"} {
 		v, err := kiwoomOriginalVenue(raw, order, "005930")
 		if err != nil || v != "NXT" {

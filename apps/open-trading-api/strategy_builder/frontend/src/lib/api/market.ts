@@ -119,9 +119,9 @@ export interface InvestorFlowHistoryItem {
 export interface InvestorFlowIntradayEstimateSlot {
   slot: string;
   label: string;
-  foreignNetQty: number;
-  institutionNetQty: number;
-  combinedNetQty: number;
+  foreignNetQty: number | null;
+  institutionNetQty: number | null;
+  combinedNetQty: number | null;
 }
 
 export interface InvestorFlowIntradayEstimate {
@@ -136,14 +136,14 @@ export interface InvestorFlowIntradayEstimate {
 export interface ForeignTimeTrendPoint {
   time: string;
   label: string;
-  current_price: number;
-  change: number;
-  change_pct: number;
-  volume: number;
-  foreign_sell_volume: number;
-  foreign_buy_volume: number;
-  global_net_buy_qty: number;
-  foreign_net_buy_qty_delta: number;
+  current_price: number | null;
+  change: number | null;
+  change_pct: number | null;
+  volume: number | null;
+  foreign_sell_volume: number | null;
+  foreign_buy_volume: number | null;
+  global_net_buy_qty: number | null;
+  foreign_net_buy_qty_delta: number | null;
 }
 
 export interface MemberSnapshotPartyView {
@@ -155,9 +155,9 @@ export interface MemberSnapshotPartyView {
 }
 
 export interface MemberSnapshotViewData {
-  foreign_net_qty: number;
-  foreign_total_buy_qty: number;
-  foreign_total_sell_qty: number;
+  foreign_net_qty: number | null;
+  foreign_total_buy_qty: number | null;
+  foreign_total_sell_qty: number | null;
   foreign_buy_ratio?: number | null;
   foreign_sell_ratio?: number | null;
   buyers: MemberSnapshotPartyView[];
@@ -305,19 +305,20 @@ export interface InvestorAggregateDeskResponse {
 // KRX 코스피/코스닥 당일 금액은 KIS 0403의 분별 영속 스냅샷, NXT/통합과
 // 미확인 축은 LS t1602다. 두 소스 모두 아래 InvestorBreakdown 이름과 백만원
 // 단위를 지켜 프론트 시계열 스토어가 같은 계약으로 병합한다.
+/** 한투 응답의 빈 값은 null(0 으로 확정하지 않음). */
 export interface InvestorTimeTrendInvestors {
-  individual: number;
-  foreign_total: number;
-  institution_total: number;
-  securities: number;
-  invest_trust: number;
-  private_fund: number;
-  bank: number;
-  insurance: number;
-  merchant_bank: number;
-  pension_fund: number;
-  other_corp: number;
-  state_org: number;
+  individual: number | null;
+  foreign_total: number | null;
+  institution_total: number | null;
+  securities: number | null;
+  invest_trust: number | null;
+  private_fund: number | null;
+  bank: number | null;
+  insurance: number | null;
+  merchant_bank: number | null;
+  pension_fund: number | null;
+  other_corp: number | null;
+  state_org: number | null;
 }
 
 export interface InvestorTimeTrendRow {

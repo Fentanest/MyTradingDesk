@@ -19,19 +19,19 @@ export interface Holding {
   stock_code: string;
   stock_name: string;
   quantity: number;
-  avg_price: number;
-  current_price: number;
-  eval_amount: number;
-  profit_loss: number;
-  profit_rate: number;
+  avg_price: number | null;
+  current_price: number | null;
+  eval_amount: number | null;
+  profit_loss: number | null;
+  profit_rate: number | null;
 }
 
 export interface Balance {
-  deposit: number;
-  total_eval: number;
-  purchase_amount: number;
-  eval_amount: number;
-  profit_loss: number;
+  deposit: number | null;
+  total_eval: number | null;
+  purchase_amount: number | null;
+  eval_amount: number | null;
+  profit_loss: number | null;
   deposit_formatted?: string;
   total_eval_formatted?: string;
   profit_loss_formatted?: string;

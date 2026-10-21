@@ -39,7 +39,7 @@ func kiwoomAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 
 func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile), "balance")
-	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
+	raw, _, summary, err := kiwoomBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "kt00018", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -51,7 +51,6 @@ func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	_, summary := kiwoomNormalizeBalance(raw)
 	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	summary["cached_at"] = observedAt
@@ -65,13 +64,22 @@ func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func kiwoomHoldings(c *fiber.Ctx, d *Deps, profile string) error {
-	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
+	_, holdings, _, err := kiwoomBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "kt00018", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	holdings, _ := kiwoomNormalizeBalance(raw)
 	return c.JSON(successEnvelope("kt00018", holdings))
+}
+
+// kiwoomBalanceRead fetches kt00018 and normalizes it; a malformed row is a read failure.
+func kiwoomBalanceRead(c *fiber.Ctx, d *Deps, profile string) (map[string]any, []fiber.Map, fiber.Map, error) {
+	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	holdings, summary, err := kiwoomNormalizeBalance(raw)
+	return raw, holdings, summary, err
 }
 
 func kiwoomBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice int) error {
@@ -107,7 +115,11 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
 		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload)))
 	}
+	var orders []fiber.Map
 	raw, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
+	if err == nil {
+		orders, err = kiwoomNormalizePendingOrders(raw)
+	}
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "ka10075", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -118,7 +130,6 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	orders := kiwoomNormalizePendingOrders(raw)
 	out := successEnvelope("ka10075", fiber.Map{
 		"orders":      orders,
 		"total_count": len(orders),
@@ -151,6 +162,14 @@ func kiwoomOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 	} else {
 		_, raw, err = d.Kiwoom.Call(c.Context(), profile, "/api/dostk/acnt", apiID, body)
 	}
+	var orders []fiber.Map
+	if err == nil {
+		if apiID == "kt00015" {
+			orders, err = kiwoomNormalizeLedgerOrders(raw)
+		} else {
+			orders, err = kiwoomNormalizeOrderHistory(raw)
+		}
+	}
 	if err != nil {
 		logBrokerReadFailure("kiwoom", apiID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -160,10 +179,6 @@ func kiwoomOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
-	}
-	orders := kiwoomNormalizeOrderHistory(raw)
-	if apiID == "kt00015" {
-		orders = kiwoomNormalizeLedgerOrders(raw)
 	}
 	out := successEnvelope(apiID, fiber.Map{
 		"orders":      orders,
@@ -178,7 +193,7 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
 		return c.JSON(cloneMarketPayload(entry.payload))
 	}
-	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
+	raw, holdings, summary, err := kiwoomBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "kt00018", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -190,7 +205,6 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	holdings, summary := kiwoomNormalizeBalance(raw)
 	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	result := successEnvelope("kt00018", fiber.Map{
@@ -450,7 +464,7 @@ func kiwoomAddDeposit(c *fiber.Ctx, d *Deps, profile string, raw map[string]any,
 	return nil
 }
 
-func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
+func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map, error) {
 	summarySource := firstObjectByKeys(raw, "acnt_evlt_remn_tot", "output", "data")
 	if summarySource == nil {
 		summarySource = raw
@@ -458,62 +472,74 @@ func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 	holdingsSource := firstArrayObjectsByKeys(raw, "acnt_evlt_remn_indv_tot", "output1", "items")
 	holdings := make([]fiber.Map, 0, len(holdingsSource))
 	for _, item := range holdingsSource {
+		quantity, err := mapFirstRequiredInt(item, "rmnd_qty", "qty", "quantity")
+		if err != nil {
+			return nil, nil, err
+		}
 		holdings = append(holdings, fiber.Map{
 			"stock_code":    normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":    mapFirstString(item, "stk_nm", "stock_name"),
-			"quantity":      mapFirstInt(item, "rmnd_qty", "qty", "quantity"),
-			"avg_price":     mapFirstInt(item, "pur_pric", "avg_price"),
-			"current_price": mapFirstInt(item, "cur_prc", "current_price"),
-			"eval_amount":   mapFirstInt(item, "evlt_amt"),
-			"profit_loss":   mapFirstInt(item, "evltv_prft", "profit_loss"),
-			"profit_rate":   mapFirstFloat(item, "prft_rt", "profit_rate"),
+			"quantity":      quantity,
+			"avg_price":     mapFirstOptionalInt(item, "pur_pric", "avg_price"),
+			"current_price": mapFirstOptionalInt(item, "cur_prc", "current_price"),
+			"eval_amount":   mapFirstOptionalInt(item, "evlt_amt"),
+			"profit_loss":   mapFirstOptionalInt(item, "evltv_prft", "profit_loss"),
+			"profit_rate":   mapFirstOptionalFloat(item, "prft_rt", "profit_rate"),
 		})
 	}
-	purchaseAmount := mapFirstInt(summarySource, "tot_pur_amt", "purchase_amount")
-	evalAmount := mapFirstInt(summarySource, "tot_evlt_amt")
-	profitLoss := mapFirstInt(summarySource, "tot_evlt_pl", "profit_loss")
 	return holdings, fiber.Map{
 		"settlement_deposit":       nil,
 		"settlement_deposit_state": "unavailable",
-		"purchase_amount":          purchaseAmount,
-		"eval_amount":              evalAmount,
-		"profit_loss":              profitLoss,
-	}
+		"purchase_amount":          mapFirstOptionalInt(summarySource, "tot_pur_amt", "purchase_amount"),
+		"eval_amount":              mapFirstOptionalInt(summarySource, "tot_evlt_amt"),
+		"profit_loss":              mapFirstOptionalInt(summarySource, "tot_evlt_pl", "profit_loss"),
+	}, nil
 }
 
-func kiwoomNormalizePendingOrders(raw map[string]any) []fiber.Map {
+func kiwoomNormalizePendingOrders(raw map[string]any) ([]fiber.Map, error) {
 	items := firstArrayObjectsByKeys(raw, "oso", "orders", "output", "output1")
 	orders := make([]fiber.Map, 0, len(items))
 	for _, item := range items {
+		numbers, err := mapFirstRequiredInts(item, []string{"ord_qty", "order_qty"}, []string{"ord_pric", "order_price"},
+			[]string{"cntr_qty", "ccld_qty", "filled_qty"}, []string{"oso_qty", "unfilled_qty"})
+		if err != nil {
+			return nil, err
+		}
 		orders = append(orders, fiber.Map{
 			"venue":        kiwoomOrderVenue(item),
 			"order_no":     mapFirstString(item, "ord_no", "order_no"),
 			"stock_code":   normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":   mapFirstString(item, "stk_nm", "stock_name"),
 			"order_type":   firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),
-			"order_qty":    mapFirstInt(item, "ord_qty", "order_qty"),
-			"order_price":  mapFirstInt(item, "ord_pric", "order_price"),
-			"filled_qty":   mapFirstInt(item, "cntr_qty", "ccld_qty", "filled_qty"),
-			"unfilled_qty": mapFirstInt(item, "oso_qty", "unfilled_qty"),
+			"order_qty":    numbers[0],
+			"order_price":  numbers[1],
+			"filled_qty":   numbers[2],
+			"unfilled_qty": numbers[3],
 			"order_time":   mapFirstString(item, "tm", "order_time"),
 		})
 	}
-	return orders
+	return orders, nil
 }
 
-func kiwoomNormalizeOrderHistory(raw map[string]any) []fiber.Map {
+func kiwoomNormalizeOrderHistory(raw map[string]any) ([]fiber.Map, error) {
 	items := firstArrayObjectsByKeys(raw, "filled_orders", "ccld", "output", "output1", "orders")
 	orders := make([]fiber.Map, 0, len(items))
 	for _, item := range items {
-		filledQty := mapFirstInt(item, "ccld_qty", "filled_qty")
-		orderQty := mapFirstInt(item, "ord_qty", "order_qty")
-		unfilledQty := mapFirstInt(item, "oso_qty", "unfilled_qty")
+		numbers, err := mapFirstRequiredInts(item, []string{"ccld_qty", "filled_qty"}, []string{"ord_qty", "order_qty"},
+			[]string{"oso_qty", "unfilled_qty"}, []string{"ord_pric", "order_price"})
+		if err != nil {
+			return nil, err
+		}
+		filledQty, orderQty, unfilledQty, orderPrice := numbers[0], numbers[1], numbers[2], numbers[3]
 		if unfilledQty == 0 && orderQty > filledQty {
 			unfilledQty = orderQty - filledQty
 		}
-		avgPrice := mapFirstInt(item, "avg_pric", "avg_price")
-		if avgPrice == 0 {
-			avgPrice = mapFirstInt(item, "ccld_pric", "filled_price", "order_price")
+		avgPrice, ok := mapFirstOptionalInt(item, "avg_pric", "avg_price").(int)
+		if !ok || avgPrice == 0 {
+			avgPrice, err = mapFirstRequiredInt(item, "ccld_pric", "filled_price", "order_price")
+			if err != nil {
+				return nil, err
+			}
 		}
 		orders = append(orders, fiber.Map{
 			"order_no":            mapFirstString(item, "ord_no", "order_no"),
@@ -521,7 +547,7 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) []fiber.Map {
 			"stock_name":          mapFirstString(item, "stk_nm", "stock_name"),
 			"order_type":          firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),
 			"order_qty":           orderQty,
-			"order_price":         mapFirstInt(item, "ord_pric", "order_price"),
+			"order_price":         orderPrice,
 			"avg_price":           avgPrice,
 			"total_filled_amount": avgPrice * filledQty,
 			"filled_qty":          filledQty,
@@ -532,7 +558,7 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) []fiber.Map {
 			"status":              firstNonEmptyString(mapFirstString(item, "ord_stat", "status"), "filled"),
 		})
 	}
-	return orders
+	return orders, nil
 }
 
 // Shared broker field-pick helpers: walk a raw map trying each candidate key in
@@ -592,26 +618,45 @@ func mapFirstString(raw map[string]any, keys ...string) string {
 	return ""
 }
 
-func mapFirstInt(raw map[string]any, keys ...string) int64 {
+// mapFirstOptionalInt / mapFirstOptionalFloat read the first non-blank alias.
+// Missing, blank or non-numeric values stay nil; they are never confirmed as 0.
+func mapFirstOptionalInt(raw map[string]any, keys ...string) any {
 	for _, key := range keys {
-		if value, ok := raw[key]; ok {
-			if parsed := kiwoomLooseInt(value); parsed != 0 {
-				return parsed
-			}
+		if value, ok := raw[key]; ok && kiwoomLooseString(value) != "" {
+			return parseIntOptional(value)
 		}
 	}
-	return 0
+	return nil
 }
 
-func mapFirstFloat(raw map[string]any, keys ...string) float64 {
+func mapFirstOptionalFloat(raw map[string]any, keys ...string) any {
 	for _, key := range keys {
-		if value, ok := raw[key]; ok {
-			if parsed := kiwoomLooseFloat(value); parsed != 0 {
-				return parsed
-			}
+		if value, ok := raw[key]; ok && kiwoomLooseString(value) != "" {
+			return parseFloat64Optional(value)
 		}
 	}
-	return 0
+	return nil
+}
+
+// mapFirstRequiredInt is for quantities and order prices that decide a row's meaning.
+func mapFirstRequiredInt(raw map[string]any, keys ...string) (int, error) {
+	if parsed, ok := mapFirstOptionalInt(raw, keys...).(int); ok {
+		return parsed, nil
+	}
+	return 0, fmt.Errorf("required number %s is missing or invalid", keys[0])
+}
+
+// mapFirstRequiredInts reads several required aliases groups in order.
+func mapFirstRequiredInts(raw map[string]any, groups ...[]string) ([]int, error) {
+	out := make([]int, len(groups))
+	for index, keys := range groups {
+		parsed, err := mapFirstRequiredInt(raw, keys...)
+		if err != nil {
+			return nil, err
+		}
+		out[index] = parsed
+	}
+	return out, nil
 }
 
 func kiwoomLooseString(value any) string {
@@ -771,7 +816,8 @@ func kiwoomOriginalVenue(raw map[string]any, orderNo, stockCode string) (string,
 			continue
 		}
 		candidate := kiwoomOrderVenue(row)
-		if venue != "" || candidate == "" || mapFirstInt(row, "oso_qty") <= 0 {
+		remaining, err := mapFirstRequiredInt(row, "oso_qty")
+		if venue != "" || candidate == "" || err != nil || remaining <= 0 {
 			return "", fmt.Errorf("원주문 확인 실패")
 		}
 		venue = candidate

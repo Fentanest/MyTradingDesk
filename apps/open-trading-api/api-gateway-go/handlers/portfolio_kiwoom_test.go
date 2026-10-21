@@ -40,8 +40,8 @@ func TestKiwoomKT00015WorkbookFixtureSeparatesExternalCashFlows(t *testing.T) {
 	if transactions[1].CostMode != "opaque_total" || transactions[1].CostTotal != 102 || transactions[1].Fee != 0 || transactions[1].Tax != 0 {
 		t.Fatalf("tax_sum_cmsn was recomposed with cmsn: %#v", transactions[1])
 	}
-	orders := kiwoomNormalizeLedgerOrders(raw)
-	if len(orders) != 1 || orders[0]["order_date"] != "20260901" {
+	orders, err := kiwoomNormalizeLedgerOrders(raw)
+	if err != nil || len(orders) != 1 || orders[0]["order_date"] != "20260901" {
 		t.Fatalf("period trade history=%#v", orders)
 	}
 }

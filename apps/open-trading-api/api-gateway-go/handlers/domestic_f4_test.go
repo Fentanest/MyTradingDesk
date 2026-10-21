@@ -175,9 +175,9 @@ func TestSWP2F4LSOrderDate(t *testing.T) {
 		{"unknown stays empty", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := map[string]any{"t0425OutBlock1": []any{map[string]any{"ordno": "1", "qty": 1, "ordrem": 1, "orddt": tc.response}}}
-			got := lsNormalizeOrders(raw, true, tc.request)
-			if len(got) != 1 || got[0]["order_date"] != tc.want {
+			raw := map[string]any{"t0425OutBlock1": []any{map[string]any{"ordno": "1", "qty": 1, "cheqty": 0, "ordrem": 1, "price": 1000, "orddt": tc.response}}}
+			got, err := lsNormalizeOrders(raw, true, tc.request)
+			if err != nil || len(got) != 1 || got[0]["order_date"] != tc.want {
 				t.Fatalf("order date=%v want=%s", got, tc.want)
 			}
 		})

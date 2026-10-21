@@ -304,90 +304,6 @@ func accountTypeName(prod string) string {
 	}
 }
 
-func normalizedPrice(_ *fiber.Ctx, trID string, raw []byte) (fiber.Map, error) {
-	doc, err := parseKISBody(raw)
-	if err != nil {
-		return nil, err
-	}
-	out := asMap(doc["output"])
-	if out == nil {
-		out = map[string]any{}
-	}
-	data := fiber.Map{
-		"price":       asInt(out["stck_prpr"]),
-		"change":      asInt(out["prdy_vrss"]),
-		"change_rate": asFloat(out["prdy_ctrt"]),
-		"high":        asInt(out["stck_hgpr"]),
-		"low":         asInt(out["stck_lwpr"]),
-		"volume":      asInt(out["acml_vol"]),
-		"w52_high":    asInt(out["w52_hgpr"]),
-		"w52_low":     asInt(out["w52_lwpr"]),
-	}
-	if hasValue(out["hts_avls"]) {
-		data["market_cap"] = int64(math.Round(asFloat(out["hts_avls"]) * 100_000_000))
-	}
-	if hasValue(out["hts_frgn_ehrt"]) {
-		data["foreign_ownership"] = asFloat(out["hts_frgn_ehrt"])
-	}
-	if hasValue(out["per"]) {
-		data["per"] = asFloat(out["per"])
-	}
-	if hasValue(out["pbr"]) {
-		data["pbr"] = asFloat(out["pbr"])
-	}
-	if hasValue(out["eps"]) {
-		data["eps"] = asInt(out["eps"])
-	}
-	if hasValue(out["bps"]) {
-		data["bps"] = asInt(out["bps"])
-	}
-	if hasValue(out["whol_loan_rmnd_rate"]) {
-		data["credit_ratio"] = asFloat(out["whol_loan_rmnd_rate"])
-	}
-	return successEnvelope(trID, data), nil
-}
-
-func normalizedOrderbook(_ *fiber.Ctx, trID string, raw []byte, code string) (fiber.Map, error) {
-	doc, err := parseKISBody(raw)
-	if err != nil {
-		return nil, err
-	}
-	output1 := asMap(doc["output1"])
-	output2 := asMap(doc["output2"])
-	if output1 == nil {
-		output1 = map[string]any{}
-	}
-	if output2 == nil {
-		output2 = map[string]any{}
-	}
-
-	askPrices := make([]int, 0, 10)
-	askVolumes := make([]int, 0, 10)
-	bidPrices := make([]int, 0, 10)
-	bidVolumes := make([]int, 0, 10)
-	for i := 1; i <= 10; i++ {
-		suffix := strconv.Itoa(i)
-		askPrices = append(askPrices, asInt(output1["askp"+suffix]))
-		askVolumes = append(askVolumes, asInt(output1["askp_rsqn"+suffix]))
-		bidPrices = append(bidPrices, asInt(output1["bidp"+suffix]))
-		bidVolumes = append(bidVolumes, asInt(output1["bidp_rsqn"+suffix]))
-	}
-
-	return successEnvelope(trID, fiber.Map{
-		"stock_code":       code,
-		"stock_name":       asString(output1["hts_kor_isnm"]),
-		"current_price":    asInt(output2["stck_prpr"]),
-		"ask_prices":       askPrices,
-		"ask_volumes":      askVolumes,
-		"bid_prices":       bidPrices,
-		"bid_volumes":      bidVolumes,
-		"total_ask_volume": asInt(output1["total_askp_rsqn"]),
-		"total_bid_volume": asInt(output1["total_bidp_rsqn"]),
-		"expected_price":   asInt(output2["antc_cnpr"]),
-		"expected_volume":  asInt(output2["antc_cnqn"]),
-	}), nil
-}
-
 func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 	doc, err := parseKISBody(raw)
 	if err != nil {
@@ -398,6 +314,14 @@ func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 	if output1 == nil {
 		output1 = []any{}
 	}
+	// KIS always returns one summary row; without it every amount is unknown.
+	var summaryRow map[string]any
+	if len(output2) > 0 {
+		summaryRow = asMap(output2[0])
+	}
+	if summaryRow == nil {
+		return nil, nil, fmt.Errorf("KIS balance output2 summary is missing")
+	}
 
 	holdings := make([]fiber.Map, 0, len(output1))
 	for _, item := range output1 {
@@ -405,7 +329,10 @@ func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 		if row == nil {
 			continue
 		}
-		quantity := asInt(row["hldg_qty"])
+		quantity, err := requiredInt(row, "hldg_qty")
+		if err != nil {
+			return nil, nil, err
+		}
 		if quantity <= 0 {
 			continue
 		}
@@ -413,49 +340,26 @@ func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 			"stock_code":    asString(row["pdno"]),
 			"stock_name":    asString(row["prdt_name"]),
 			"quantity":      quantity,
-			"avg_price":     asInt(row["pchs_avg_pric"]),
-			"current_price": asInt(row["prpr"]),
-			"eval_amount":   asInt(row["evlu_amt"]),
-			"profit_loss":   asInt(row["evlu_pfls_amt"]),
-			"profit_rate":   asFloat(row["evlu_pfls_rt"]),
+			"avg_price":     parseIntOptional(row["pchs_avg_pric"]),
+			"current_price": parseIntOptional(row["prpr"]),
+			"eval_amount":   parseIntOptional(row["evlu_amt"]),
+			"profit_loss":   parseIntOptional(row["evlu_pfls_amt"]),
+			"profit_rate":   parseFloat64Optional(row["evlu_pfls_rt"]),
 		})
 	}
 
-	summary := defaultBalanceSummary()
-	if len(output2) > 0 {
-		if row := asMap(output2[0]); row != nil {
-			summary = fiber.Map{
-				"deposit":               asInt(row["dnca_tot_amt"]),
-				"total_eval":            asInt(row["tot_evlu_amt"]),
-				"purchase_amount":       asInt(row["pchs_amt_smtl_amt"]),
-				"eval_amount":           asInt(row["evlu_amt_smtl_amt"]),
-				"profit_loss":           asInt(row["evlu_pfls_smtl_amt"]),
-				"deposit_formatted":     strconv.Itoa(asInt(row["dnca_tot_amt"])),
-				"total_eval_formatted":  strconv.Itoa(asInt(row["tot_evlu_amt"])),
-				"profit_loss_formatted": strconv.Itoa(asInt(row["evlu_pfls_smtl_amt"])),
-			}
-			addSettlementDeposit(summary, row, "prvs_rcdl_excc_amt")
-			summary["deposit_formatted"] = formatWon(summary["deposit"])
-			summary["total_eval_formatted"] = formatWon(summary["total_eval"])
-			summary["profit_loss_formatted"] = formatSignedWon(summary["profit_loss"])
-		}
+	summary := fiber.Map{
+		"deposit":         parseIntOptional(summaryRow["dnca_tot_amt"]),
+		"total_eval":      parseIntOptional(summaryRow["tot_evlu_amt"]),
+		"purchase_amount": parseIntOptional(summaryRow["pchs_amt_smtl_amt"]),
+		"eval_amount":     parseIntOptional(summaryRow["evlu_amt_smtl_amt"]),
+		"profit_loss":     parseIntOptional(summaryRow["evlu_pfls_smtl_amt"]),
 	}
+	addSettlementDeposit(summary, summaryRow, "prvs_rcdl_excc_amt")
+	summary["deposit_formatted"] = formatWon(summary["deposit"])
+	summary["total_eval_formatted"] = formatWon(summary["total_eval"])
+	summary["profit_loss_formatted"] = formatSignedWon(summary["profit_loss"])
 	return holdings, summary, nil
-}
-
-func defaultBalanceSummary() fiber.Map {
-	return fiber.Map{
-		"settlement_deposit":       nil,
-		"settlement_deposit_state": "missing",
-		"deposit":                  0,
-		"total_eval":               0,
-		"purchase_amount":          0,
-		"eval_amount":              0,
-		"profit_loss":              0,
-		"deposit_formatted":        formatWon(0),
-		"total_eval_formatted":     formatWon(0),
-		"profit_loss_formatted":    formatSignedWon(0),
-	}
 }
 
 // addSettlementDeposit exposes only whole, non-negative KRW as a JSON integer.
@@ -505,15 +409,14 @@ func normalizedBuyable(trID string, raw []byte, code string, price int) (fiber.M
 	}
 	out := asMap(doc["output"])
 	if out == nil {
-		out = map[string]any{}
+		return nil, fmt.Errorf("KIS buyable output is missing")
 	}
-	amount := asInt(out["nrcvb_buy_amt"])
-	quantity := asInt(out["nrcvb_buy_qty"])
+	amount := parseIntOptional(out["nrcvb_buy_amt"])
 	return successEnvelope(trID, fiber.Map{
 		"stock_code":       code,
 		"price":            price,
 		"amount":           amount,
-		"quantity":         quantity,
+		"quantity":         parseIntOptional(out["nrcvb_buy_qty"]),
 		"amount_formatted": formatWon(amount),
 	}), nil
 }
@@ -539,9 +442,16 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 			continue
 		}
 		seen[orderNo] = struct{}{}
-		unfilled := asInt(row["rmn_qty"])
+		unfilled, err := requiredInt(row, "rmn_qty")
+		if err != nil {
+			return nil, err
+		}
 		if unfilled <= 0 {
 			continue
+		}
+		numbers, err := requiredInts(row, "ord_qty", "ord_unpr", "tot_ccld_qty")
+		if err != nil {
+			return nil, err
 		}
 		orders = append(orders, fiber.Map{
 			"order_no":     orderNo,
@@ -550,9 +460,9 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 			"stock_code":   asString(row["pdno"]),
 			"stock_name":   asString(row["prdt_name"]),
 			"order_type":   asString(row["sll_buy_dvsn_cd_name"]),
-			"order_qty":    asInt(row["ord_qty"]),
-			"order_price":  asInt(row["ord_unpr"]),
-			"filled_qty":   asInt(row["tot_ccld_qty"]),
+			"order_qty":    numbers[0],
+			"order_price":  numbers[1],
+			"filled_qty":   numbers[2],
 			"unfilled_qty": unfilled,
 			"order_time":   asString(row["ord_tmd"]),
 		})
@@ -579,6 +489,11 @@ func normalizedOrderHistory(trID string, raw []byte) (fiber.Map, error) {
 		if orderNo == "" {
 			continue
 		}
+		// Quantities and prices decide the order status; a missing one fails the read.
+		numbers, err := requiredInts(row, "ord_qty", "ord_unpr", "avg_prvs", "tot_ccld_amt", "tot_ccld_qty", "rmn_qty")
+		if err != nil {
+			return nil, err
+		}
 		candidate := fiber.Map{
 			"order_no":            orderNo,
 			"original_order_no":   asString(row["orgn_odno"]),
@@ -586,12 +501,12 @@ func normalizedOrderHistory(trID string, raw []byte) (fiber.Map, error) {
 			"stock_code":          asString(row["pdno"]),
 			"stock_name":          asString(row["prdt_name"]),
 			"order_type":          asString(row["sll_buy_dvsn_cd_name"]),
-			"order_qty":           asInt(row["ord_qty"]),
-			"order_price":         asInt(row["ord_unpr"]),
-			"avg_price":           asInt(row["avg_prvs"]),
-			"total_filled_amount": asInt(row["tot_ccld_amt"]),
-			"filled_qty":          asInt(row["tot_ccld_qty"]),
-			"unfilled_qty":        asInt(row["rmn_qty"]),
+			"order_qty":           numbers[0],
+			"order_price":         numbers[1],
+			"avg_price":           numbers[2],
+			"total_filled_amount": numbers[3],
+			"filled_qty":          numbers[4],
+			"unfilled_qty":        numbers[5],
 			"order_date":          asString(row["ord_dt"]),
 			"order_time":          asString(row["ord_tmd"]),
 			"cancelled":           strings.EqualFold(asString(row["cncl_yn"]), "Y"),
@@ -671,12 +586,20 @@ func orderHistoryRowRank(row fiber.Map) int {
 	return rank
 }
 
+// formatWon / formatSignedWon show "—" for an unknown amount, never 0원.
 func formatWon(v any) string {
-	return formatGrouped(int64(asInt(v))) + "원"
+	n, ok := parseIntOptional(v).(int)
+	if !ok {
+		return "—"
+	}
+	return formatGrouped(int64(n)) + "원"
 }
 
 func formatSignedWon(v any) string {
-	n := asInt(v)
+	n, ok := parseIntOptional(v).(int)
+	if !ok {
+		return "—"
+	}
 	if n > 0 {
 		return "+" + formatGrouped(int64(n)) + "원"
 	}

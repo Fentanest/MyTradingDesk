@@ -61,7 +61,7 @@ func TestSWP2KISPagesAndPendingFilter(t *testing.T) {
 				}
 				rows := `[]`
 				if r.URL.Query().Get("CCLD_DVSN") == "02" {
-					rows = fmt.Sprintf(`[{"odno":%q,"pdno":%q,"rmn_qty":"3","ord_qty":"3","tot_ccld_qty":"0"}]`, order, code)
+					rows = fmt.Sprintf(`[{"odno":%q,"pdno":%q,"rmn_qty":"3","ord_qty":"3","ord_unpr":"1000","tot_ccld_qty":"0","avg_prvs":"0","tot_ccld_amt":"0"}]`, order, code)
 				}
 				fmt.Fprintf(w, `{"rt_cd":"0","ctx_area_fk100":"F","ctx_area_nk100":%q,"output1":%s}`, next, rows)
 			}))
@@ -127,9 +127,9 @@ func TestSWP2KiwoomPagesFailureRetryAndNXT(t *testing.T) {
 					}
 				}
 				if kind == "pending" {
-					fmt.Fprintf(w, `{"return_code":0,"oso":[{"ord_no":%q,"stk_cd":"005930","oso_qty":"2","stex_tp":"2","stex_tp_txt":"NXT"}]}`, page)
+					fmt.Fprintf(w, `{"return_code":0,"oso":[{"ord_no":%q,"stk_cd":"005930","oso_qty":"2","ord_qty":"2","ord_pric":"1000","cntr_qty":"0","stex_tp":"2","stex_tp_txt":"NXT"}]}`, page)
 				} else {
-					fmt.Fprintf(w, `{"return_code":0,"tot_evlt_amt":"0","acnt_evlt_remn_indv_tot":[{"stk_cd":%q,"rmnd_qty":"2"}]}`, "00000"+page)
+					fmt.Fprintf(w, `{"return_code":0,"tot_evlt_amt":"0","acnt_evlt_remn_indv_tot":[{"stk_cd":%q,"rmnd_qty":"2","evlt_amt":"2000","cur_prc":"1000","pur_pric":"1000"}]}`, "00000"+page)
 				}
 			}))
 			defer upstream.Close()
@@ -178,12 +178,12 @@ func TestSWP2KiwoomPagesFailureRetryAndNXT(t *testing.T) {
 
 func TestSWP2TossUnknownCashIsNotTotal(t *testing.T) {
 	raw := map[string]any{"result": map[string]any{"items": []any{}, "marketValue": map[string]any{"amount": "240"}}}
-	_, partial := tossNormalizeHoldings(raw, nil, fmt.Errorf("private upstream detail"))
+	_, partial, _ := tossNormalizeHoldings(raw, nil, fmt.Errorf("private upstream detail"))
 	if partial["eval_amount"] != 240 || partial["total_eval"] != nil || partial["valuation_status"] != "partial" || strings.Contains(asString(partial["cash_reason"]), "private") {
 		t.Fatalf("unknown cash promoted to total or leaked: %v", partial)
 	}
 	zero := 0
-	_, complete := tossNormalizeHoldings(raw, &zero, nil)
+	_, complete, _ := tossNormalizeHoldings(raw, &zero, nil)
 	if complete["total_eval"] != 240 || complete["valuation_status"] != "complete" {
 		t.Fatalf("confirmed zero cash rejected: %v", complete)
 	}

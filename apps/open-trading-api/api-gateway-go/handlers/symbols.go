@@ -37,12 +37,10 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())
 		}
+		state := store.searchState()
 		if q == "" {
-			return c.JSON(fiber.Map{
-				"query": "",
-				"total": 0,
-				"items": []fiber.Map{},
-			})
+			state["query"], state["total"], state["items"] = "", 0, []fiber.Map{}
+			return c.JSON(state)
 		}
 
 		out := make([]Symbol, 0, limit)
@@ -58,11 +56,8 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 				}
 			}
 		}
-		return c.JSON(fiber.Map{
-			"query": q,
-			"total": len(out),
-			"items": normalizeSymbols(out),
-		})
+		state["query"], state["total"], state["items"] = q, len(out), normalizeSymbols(out)
+		return c.JSON(state)
 	})
 
 	g.Get("/overseas/search", lsOverseasSymbolSearchHandler(overseasStore))
@@ -108,7 +103,10 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 		}
 		defer resp.Body.Close()
 
-		body, _ := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			return errJSON(c, fiber.StatusBadGateway, "수집 결과 미확인")
+		}
 		if resp.StatusCode >= fiber.StatusBadRequest {
 			msg := fmt.Sprintf("symbols collect upstream returned %d", resp.StatusCode)
 			if len(body) > 0 {
@@ -117,7 +115,11 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 			return errJSON(c, fiber.StatusBadGateway, msg)
 		}
 		if len(body) > 0 {
-			if doc, err := parseKISBody(body); err == nil && asString(doc["status"]) == "error" {
+			doc, err := parseKISBody(body)
+			if err != nil {
+				return errJSON(c, fiber.StatusBadGateway, "수집 결과 미확인")
+			}
+			if asString(doc["status"]) == "error" {
 				msg := asString(doc["message"])
 				if msg == "" {
 					msg = "symbols collect failed"
@@ -1150,6 +1152,22 @@ type symbolStore struct {
 	cache       []Symbol
 	cachedMtime int64
 	updatedAt   string
+	// listState: "complete" (master file read), "stale" (file unreadable, previous
+	// list kept) or "seed" (no master yet, five-symbol seed). fetchedAt is the master
+	// file time of the list actually served.
+	listState string
+	fetchedAt time.Time
+}
+
+// searchState reports the served list state for the search response.
+func (s *symbolStore) searchState() fiber.Map {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := fiber.Map{"partial": s.listState == "seed", "stale": s.listState == "stale"}
+	if !s.fetchedAt.IsZero() {
+		out["master_fetched_at"] = s.fetchedAt.UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 func (s *symbolStore) path() string {
@@ -1170,9 +1188,10 @@ func (s *symbolStore) load() ([]Symbol, error) {
 	s.mu.RLock()
 	currentMtime := s.cachedMtime
 	currentLen := len(s.cache)
+	currentState := s.listState
 	s.mu.RUnlock()
 
-	if statErr == nil && info.ModTime().UnixNano() == currentMtime && currentLen > 0 {
+	if statErr == nil && info.ModTime().UnixNano() == currentMtime && currentLen > 0 && currentState == "complete" {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		return s.cache, nil
@@ -1184,6 +1203,7 @@ func (s *symbolStore) load() ([]Symbol, error) {
 	if statErr != nil {
 		// Fallback minimal seed list — UI is usable even before collection runs.
 		if currentLen > 0 {
+			s.listState = "stale"
 			return s.cache, nil
 		}
 		seed := []Symbol{
@@ -1195,6 +1215,7 @@ func (s *symbolStore) load() ([]Symbol, error) {
 		}
 		s.cache = seed
 		s.updatedAt = "seed"
+		s.listState, s.fetchedAt = "seed", time.Time{}
 		return seed, nil
 	}
 
@@ -1208,6 +1229,7 @@ func (s *symbolStore) load() ([]Symbol, error) {
 	}
 	s.cachedMtime = info.ModTime().UnixNano()
 	s.updatedAt = info.ModTime().Format("2006-01-02 15:04:05")
+	s.listState, s.fetchedAt = "complete", info.ModTime()
 	s.cache = list
 	return list, nil
 }

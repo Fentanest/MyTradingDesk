@@ -37,9 +37,10 @@ export interface AccountInfo {
   deposit: {
     deposit?: number | null;
     total_eval: number | null;
-    purchase_amount: number;
-    eval_amount: number;
-    profit_loss: number;
+    /** null = 증권사 응답에 값이 없거나 읽을 수 없음(0 으로 확정하지 않음). */
+    purchase_amount: number | null;
+    eval_amount: number | null;
+    profit_loss: number | null;
     /** Toss KRW deposit is official orderable cash; unavailable means no amount was verified. */
     cash_state?: "actual" | "unavailable";
     cash_reason?: string;
@@ -58,11 +59,12 @@ export interface HoldingItem {
   stock_code: string;
   stock_name: string;
   quantity: number;
-  avg_price: number;
-  current_price: number;
-  eval_amount: number;
-  profit_loss: number;
-  profit_rate: number;
+  /** null = 증권사 응답에 값이 없음. 수량은 없으면 조회 실패로 처리된다. */
+  avg_price: number | null;
+  current_price: number | null;
+  eval_amount: number | null;
+  profit_loss: number | null;
+  profit_rate: number | null;
 }
 
 export interface PendingOrder {

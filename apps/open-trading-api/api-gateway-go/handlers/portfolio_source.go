@@ -162,7 +162,7 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			return portfoliomodel.SourceAccount{}, err
 		}
 		account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
-		domesticRowsValid = domesticRowsValid && portfolioHoldingRowsValid(page.doc, "output1", "hldg_qty")
+		domesticRowsValid = domesticRowsValid && portfolioHoldingRowsValid(page.doc, "output1", "hldg_qty", "evlu_amt", "prpr", "pchs_avg_pric")
 	}
 	if domesticEnd != "final" {
 		account.Warnings = append(account.Warnings, "KRW holdings continuation "+domesticEnd)
@@ -192,7 +192,7 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			rows := firstArrayObjectsByKeys(page.doc, "output1")
 			rowCount += len(rows)
 			account.Holdings = append(account.Holdings, portfolioOverseasHoldings(rows)...)
-			rowsValid = rowsValid && portfolioHoldingRowsValid(page.doc, "output1", "ovrs_cblc_qty")
+			rowsValid = rowsValid && portfolioHoldingRowsValid(page.doc, "output1", "ovrs_cblc_qty", "ovrs_stck_evlu_amt", "now_pric2", "pchs_avg_pric")
 		}
 		if overseasEnd != "final" {
 			account.Warnings = append(account.Warnings, "US holdings continuation "+overseasEnd)
@@ -268,8 +268,8 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 	if err != nil && domestic == nil {
 		return portfoliomodel.SourceAccount{}, fmt.Errorf("kiwoom domestic balance: %w", err)
 	}
-	holdings, _ := kiwoomNormalizeBalance(domestic)
-	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty"))
+	holdings, _, normalizeErr := kiwoomNormalizeBalance(domestic)
+	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && normalizeErr == nil && portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty", "evlt_amt", "cur_prc", "pur_pric"))
 	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
 	_, deposit, depositErr := deps.Kiwoom.Call(ctx, "prod", "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
 	if depositErr == nil {
@@ -297,7 +297,7 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 		account.Warnings = append(account.Warnings, "US holdings unavailable")
 	} else {
 		account.Holdings = append(account.Holdings, portfolioKiwoomOverseasHoldings(overseas)...)
-		setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(overseas, "result_list", "poss_qty"))
+		setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(overseas, "result_list", "poss_qty", "evlt_amt", "now_pric", "frgn_stk_book_uv"))
 	}
 	_, overseasCash, cashErr := deps.Kiwoom.Call(ctx, "prod", "/api/us/acnt", "ust21160", map[string]any{})
 	if cashErr == nil {
@@ -369,8 +369,8 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	if projectionErr != nil {
 		projected = nil
 	}
-	holdings, _ := lsNormalizePortfolioBalance(domestic, projected)
-	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty"))
+	holdings, _, normalizeErr := lsNormalizePortfolioBalance(domestic, projected)
+	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && normalizeErr == nil && portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty", "appamt", "price", "pamt"))
 	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
 	if amount, state := portfolioCashValue(asMap(domestic["t0424OutBlock"]), "sunamt1"); state == portfolioCashActual {
 		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
@@ -389,7 +389,7 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	overseas, overseasErr := source.lsPortfolioOverseasPages(ctx, requestDate, source.observePortfolio(&account, "USD"))
 	if overseas != nil {
 		account.Holdings = append(account.Holdings, portfolioLSOverseasHoldings(overseas)...)
-		setPortfolioHoldingsCoverage(&account, "USD", overseasErr == nil && portfolioHoldingRowsValid(overseas, "COSOQ00201OutBlock4", "AstkBalQty"))
+		setPortfolioHoldingsCoverage(&account, "USD", overseasErr == nil && portfolioHoldingRowsValid(overseas, "COSOQ00201OutBlock4", "AstkBalQty", "FcurrEvalAmt", "OvrsScrtsCurpri", "FcstckUprc"))
 	}
 	if overseasErr != nil {
 		logBrokerReadFailure("ls", "COSOQ00201", overseasErr)
@@ -476,8 +476,8 @@ func (source gatewayPortfolioSource) fetchToss(ctx context.Context) (portfoliomo
 	}
 	account := basePortfolioAccount("toss", source.observedNow())
 	result := asMap(raw["result"])
-	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(result, "items", "quantity"))
-	setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(result, "items", "quantity"))
+	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(result, "items", "quantity", "lastPrice", "averagePurchasePrice"))
+	setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(result, "items", "quantity", "lastPrice", "averagePurchasePrice"))
 	for _, item := range asArray(result["items"]) {
 		row := asMap(item)
 		if row == nil {
@@ -486,6 +486,9 @@ func (source gatewayPortfolioSource) fetchToss(ctx context.Context) (portfoliomo
 		holding := portfolioTossHolding(row, account.AsOf)
 		if holding.Symbol != "" {
 			account.Holdings = append(account.Holdings, holding)
+			if _, known := overseasAmount(asMap(row["marketValue"])); !known && holding.Quantity > 0 {
+				setPortfolioHoldingsCoverage(&account, holding.Currency, false)
+			}
 		}
 	}
 	_, commissionsRaw, commissionsErr := deps.Toss.Call(ctx, "prod", http.MethodGet, "/api/v1/commissions", nil, true)
@@ -575,12 +578,15 @@ func lsPortfolioBalanceRequest(accountNo, password, charge string) map[string]an
 	}}
 }
 
-func lsNormalizePortfolioBalance(gross, projected map[string]any) ([]fiber.Map, fiber.Map) {
-	holdings, summary := lsNormalizeBalance(gross)
+func lsNormalizePortfolioBalance(gross, projected map[string]any) ([]fiber.Map, fiber.Map, error) {
+	holdings, summary, err := lsNormalizeBalance(gross)
+	if err != nil {
+		return nil, nil, err
+	}
 	projectedByKey := make(map[string]map[string]any)
 	duplicateKeys := make(map[string]struct{})
 	for _, row := range firstArrayObjectsByKeys(projected, "t0424OutBlock1", "T0424OutBlock1", "output1", "items") {
-		key := fmt.Sprintf("%s\x00%d\x00%d", normalizeStockCode(mapFirstString(row, "expcode", "ExpCode", "stock_code")), mapFirstInt(row, "janqty", "JanQty", "qty", "quantity"), mapFirstInt(row, "price", "Price", "current_price"))
+		key := fmt.Sprintf("%s\x00%v\x00%v", normalizeStockCode(mapFirstString(row, "expcode", "ExpCode", "stock_code")), mapFirstOptionalInt(row, "janqty", "JanQty", "qty", "quantity"), mapFirstOptionalInt(row, "price", "Price", "current_price"))
 		if _, exists := projectedByKey[key]; exists {
 			duplicateKeys[key] = struct{}{}
 			delete(projectedByKey, key)
@@ -592,19 +598,20 @@ func lsNormalizePortfolioBalance(gross, projected map[string]any) ([]fiber.Map, 
 		projectedByKey[key] = row
 	}
 	for _, holding := range holdings {
-		key := fmt.Sprintf("%s\x00%d\x00%d", asString(holding["stock_code"]), holding["quantity"], holding["current_price"])
+		key := fmt.Sprintf("%s\x00%v\x00%v", asString(holding["stock_code"]), holding["quantity"], holding["current_price"])
 		row, ok := projectedByKey[key]
 		if !ok {
 			continue
 		}
-		grossAmount := asInt(holding["eval_amount"])
-		netAmount := int(mapFirstInt(row, "appamt", "AppAmt", "eval_amount"))
-		if grossAmount >= netAmount {
+		// Both amounts must be known; an unknown one yields no projected cost.
+		grossAmount, grossOK := holding["eval_amount"].(int)
+		netAmount, netOK := mapFirstOptionalInt(row, "appamt", "AppAmt", "eval_amount").(int)
+		if grossOK && netOK && grossAmount >= netAmount {
 			holding["projected_sale_cost"] = int64(grossAmount - netAmount)
 			holding["projected_cost_mode"] = "opaque_total"
 		}
 	}
-	return holdings, summary
+	return holdings, summary, nil
 }
 
 func lsPortfolioLiabilities(raw map[string]any) []string {
@@ -1166,8 +1173,10 @@ func portfolioTossHolding(row map[string]any, observedAt time.Time) portfoliomod
 	holding := portfoliomodel.Holding{
 		Market: market, Symbol: symbol, Name: mapString(row, "name"), Currency: currency,
 		Quantity: quantity, AveragePrice: portfolioNumber(row["averagePurchasePrice"]), CurrentPrice: portfolioNumber(row["lastPrice"]),
-		EvaluationAmount: overseasAmount(asMap(row["marketValue"])), ProfitLoss: overseasAmount(asMap(row["profitLoss"])),
 	}
+	// An unknown amount stays 0 here only with the account coverage set to partial (caller).
+	holding.EvaluationAmount, _ = overseasAmount(asMap(row["marketValue"]))
+	holding.ProfitLoss, _ = overseasAmount(asMap(row["profitLoss"]))
 	holding.PurchaseAmount = holding.AveragePrice * holding.Quantity
 	marketValue := asMap(row["marketValue"])
 	if purchase, ok := portfolioRequiredNumber(marketValue, "purchaseAmount"); ok {
@@ -1282,10 +1291,6 @@ func normalizePortfolioCatalogSymbol(symbol Symbol) (string, string) {
 	default:
 		return board, ""
 	}
-}
-
-func appendKRWCash(cash []portfoliomodel.CashBalance, value any) []portfoliomodel.CashBalance {
-	return append(cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: portfolioNumber(value)})
 }
 
 func portfolioNumber(value any) float64 {
@@ -1425,7 +1430,10 @@ func finalizePortfolioNativeCoverage(a *portfoliomodel.Account) {
 		}
 	}
 }
-func portfolioHoldingRowsValid(raw map[string]any, key, quantityKey string) bool {
+
+// portfolioHoldingRowsValid also requires the valuation numbers of each held row:
+// an unknown price or evaluation must not enter the NAV as 0.
+func portfolioHoldingRowsValid(raw map[string]any, key, quantityKey string, valuationKeys ...string) bool {
 	rows, ok := raw[key].([]any)
 	if !ok {
 		return false
@@ -1438,6 +1446,11 @@ func portfolioHoldingRowsValid(raw map[string]any, key, quantityKey string) bool
 		q, ok := portfolioRequiredNumber(row, quantityKey)
 		if !ok || q < 0 {
 			return false
+		}
+		for _, valuationKey := range valuationKeys {
+			if _, ok := portfolioRequiredNumber(row, valuationKey); q > 0 && !ok {
+				return false
+			}
 		}
 	}
 	return true

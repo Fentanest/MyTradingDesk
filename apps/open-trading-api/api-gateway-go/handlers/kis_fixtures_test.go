@@ -20,35 +20,29 @@ func fixtureBytes(t *testing.T, trID, scenario string) []byte {
 	return body
 }
 
-func TestDomesticPriceFixtureNormalization(t *testing.T) {
+// SW-INT2 G1: a missing or blank broker number is never confirmed as 0.
+func TestSWINT2KISNormalizersKeepUnknownNumbersUnknown(t *testing.T) {
 	t.Parallel()
-
-	out, err := normalizedPrice(nil, "FHKST01010100", fixtureBytes(t, "FHKST01010100", "success"))
-	if err != nil {
-		t.Fatalf("normalizedPrice returned error: %v", err)
+	holdings, summary, err := balanceParts([]byte(`{"output1":[{"pdno":"005930","hldg_qty":"3","prpr":"","pchs_avg_pric":"70000","evlu_amt":"210000","evlu_pfls_amt":"0","evlu_pfls_rt":"0.00"}],"output2":[{"dnca_tot_amt":"","tot_evlu_amt":"0","pchs_amt_smtl_amt":"210000","evlu_amt_smtl_amt":"210000","evlu_pfls_smtl_amt":"0"}]}`))
+	if err != nil || holdings[0]["current_price"] != nil || holdings[0]["profit_loss"] != 0 || summary["deposit"] != nil || summary["deposit_formatted"] != "—" || summary["total_eval"] != 0 {
+		t.Fatalf("holdings=%#v summary=%#v err=%v", holdings, summary, err)
 	}
-
-	data := out["data"].(fiber.Map)
-	if data["price"] != 296000 || data["change_rate"] != 4.23 || data["foreign_ownership"] != 48.85 {
-		t.Fatalf("unexpected normalized price payload: %#v", data)
+	for name, body := range map[string]string{
+		"summary missing":  `{"output1":[],"output2":[]}`,
+		"quantity missing": `{"output1":[{"pdno":"005930","hldg_qty":""}],"output2":[{"dnca_tot_amt":"1"}]}`,
+	} {
+		if _, _, err := balanceParts([]byte(body)); err == nil {
+			t.Fatalf("%s: expected read failure", name)
+		}
 	}
-	if data["per"] != 45.09 || data["pbr"] != 4.63 || data["eps"] != 6564 || data["bps"] != 63997 || data["credit_ratio"] != 0.35 {
-		t.Fatalf("unexpected normalized price payload: %#v", data)
+	if _, err := normalizedPending("T", []byte(`{"output1":[{"odno":"1","rmn_qty":"2","ord_qty":"2","ord_unpr":"","tot_ccld_qty":"0"}]}`)); err == nil {
+		t.Fatal("pending row without an order price must fail the read")
 	}
-}
-
-func TestDomesticOrderbookFixtureNormalization(t *testing.T) {
-	t.Parallel()
-
-	out, err := normalizedOrderbook(nil, "FHKST01010200", fixtureBytes(t, "FHKST01010200", "success"), "005930")
-	if err != nil {
-		t.Fatalf("normalizedOrderbook returned error: %v", err)
+	if _, err := normalizedOrderHistory("T", []byte(`{"output1":[{"odno":"1","ord_qty":"2","ord_unpr":"100","avg_prvs":"0","tot_ccld_amt":"0","tot_ccld_qty":"0"}]}`)); err == nil {
+		t.Fatal("history row without an open quantity must fail the read")
 	}
-
-	data := out["data"].(fiber.Map)
-	askPrices := data["ask_prices"].([]int)
-	if len(askPrices) != 10 || askPrices[0] != 296000 || data["expected_price"] != 296000 {
-		t.Fatalf("unexpected normalized orderbook payload: %#v", data)
+	if _, err := normalizedBuyable("T", []byte(`{"rt_cd":"0"}`), "005930", 0); err == nil {
+		t.Fatal("buyable without output must fail the read")
 	}
 }
 

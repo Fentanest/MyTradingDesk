@@ -347,9 +347,8 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           );
           return;
         }
-        const next: WatchCandidate[] = (
-                await searchSymbols(keyword, DOMESTIC_SEARCH_LIMIT)
-              ).items.map((symbol) => {
+        const domestic = await searchSymbols(keyword, DOMESTIC_SEARCH_LIMIT);
+        const next: WatchCandidate[] = domestic.items.map((symbol) => {
                 const key = normalizeDomesticStockCodeWithPrefix(symbol.code);
                 return {
                   market: "domestic",
@@ -366,7 +365,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           return;
         }
         setCandidates(next);
-        setSearchNotice(null);
+        setSearchNotice(overseasSearchNotice(domestic));
         setSearchError(null);
       } catch (error) {
         if (cancelled) {

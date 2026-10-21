@@ -190,3 +190,24 @@ def test_opendart_request_failures_never_expose_api_key(
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_opendart_report_period_and_lookup_failure_are_not_guessed(monkeypatch):
+    for name, code, year in [
+        ("분기보고서 (2024.09)", "11014", "2024"),
+        ("분기보고서 (2024.03)", "11013", "2024"),
+        ("[기재정정]사업보고서 (2025.12)", "11011", "2025"),
+    ]:
+        assert opendart._report_code_from_name(name) == code
+        assert opendart._report_business_year({"report_nm": name, "rcept_dt": "20260310"}) == year
+
+    monkeypatch.setattr(opendart, "_api_key", lambda: "k")
+    monkeypatch.setattr(opendart, "_resolve_corp_meta", lambda ticker: {"corp_code": "1"})
+
+    def failing_request(path, params, *, allow_no_data=False):
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(opendart, "_request_json", failing_request)
+    assert "lookup failed" in opendart.get_financial_statement_details_dart("005930.KS")
+    rendered = opendart.get_normalized_insider_activity_dart("005930.KS")
+    assert "unavailable" in rendered and "no OpenDART insider" not in rendered

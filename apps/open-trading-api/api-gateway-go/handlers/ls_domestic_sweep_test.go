@@ -65,7 +65,7 @@ func TestSWP2LSPagesAndCursorFailure(t *testing.T) {
 						cursor, cont, key = "", "N", ""
 					}
 				}
-				rows := []any{map[string]any{"expcode": "00000" + id, "janqty": 1, "ordno": id, "ordrem": 1}}
+				rows := []any{map[string]any{"expcode": "00000" + id, "janqty": 1, "appamt": 1000, "price": 1000, "pamt": 1000, "ordno": id, "qty": 1, "cheqty": 0, "ordrem": 1}}
 				return map[string]any{"rsp_cd": "00000", tr + "OutBlock": map[string]any{cursorField: cursor, "sunamt1": 1000},
 					tr + "OutBlock1": rows}, cont, key
 			})

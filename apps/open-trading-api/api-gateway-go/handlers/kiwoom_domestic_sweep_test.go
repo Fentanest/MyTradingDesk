@@ -32,7 +32,7 @@ func TestSWP2KiwoomOriginalExchangeCancelModify(t *testing.T) {
 				case "/oauth2/token":
 					fmt.Fprint(w, `{"return_code":0,"token":"fixture","expires_in":86400}`)
 				case "/api/dostk/acnt":
-					fmt.Fprintf(w, `{"return_code":0,"oso":[{"ord_no":"123","stk_cd":"005930","oso_qty":"2","stex_tp":%q}]}`, venue)
+					fmt.Fprintf(w, `{"return_code":0,"oso":[{"ord_no":"123","stk_cd":"005930","oso_qty":"2","ord_qty":"2","ord_pric":"1000","cntr_qty":"0","stex_tp":%q}]}`, venue)
 				case "/api/dostk/ordr":
 					var body map[string]any
 					json.NewDecoder(r.Body).Decode(&body)
@@ -89,13 +89,13 @@ func TestSWP2LatePartialFailureKeepsNewCompleteCache(t *testing.T) {
 		case 1:
 			w.Header().Set("cont-yn", "Y")
 			w.Header().Set("next-key", "P1")
-			fmt.Fprint(w, `{"return_code":0,"oso":[{"ord_no":"old","oso_qty":"1"}]}`)
+			fmt.Fprint(w, `{"return_code":0,"oso":[{"ord_no":"old","oso_qty":"1","ord_qty":"1","ord_pric":"1000","cntr_qty":"0"}]}`)
 		case 2:
 			close(entered)
 			<-release
 			fmt.Fprint(w, `{"return_code":999,"return_msg":"fixture failure"}`)
 		default:
-			fmt.Fprint(w, `{"return_code":0,"oso":[{"ord_no":"new","oso_qty":"2"}]}`)
+			fmt.Fprint(w, `{"return_code":0,"oso":[{"ord_no":"new","oso_qty":"2","ord_qty":"2","ord_pric":"1000","cntr_qty":"0"}]}`)
 		}
 	}))
 	defer server.Close()
@@ -136,7 +136,7 @@ func TestSWP2LatePartialFailureKeepsNewCompleteCache(t *testing.T) {
 // SW-INT1-F2 B2: a missing/blank original order is a pre-send failure; the common
 // error envelope must classify it as a 400 invalid_request, not result_indeterminate.
 func TestSWINT1KiwoomOriginalOrderMissingIsPreflight400(t *testing.T) {
-	for _, oso := range []string{`[]`, `[{"ord_no":"123","stk_cd":"005930","oso_qty":"2","stex_tp":""}]`} {
+	for _, oso := range []string{`[]`, `[{"ord_no":"123","stk_cd":"005930","oso_qty":"2","ord_qty":"2","ord_pric":"1000","cntr_qty":"0","stex_tp":""}]`} {
 		var ordr atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {

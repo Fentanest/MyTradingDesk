@@ -32,6 +32,9 @@ _REPORT_CODE_BY_PREFIX = {
     "반기보고서": "11012",
     "사업보고서": "11011",
 }
+_REPORT_PERIOD_RE = re.compile(r"\((\d{4})\.(\d{2})\)")
+# report_nm may start with correction notes such as '[기재정정]'.
+_REPORT_HEAD_RE = re.compile(r"^(?:\[[^\]]*\]\s*)+")
 _CORP_CODE_CACHE_REFRESH_DAYS = 1
 _NO_DATA_STATUS_CODES = {"013"}
 
@@ -379,23 +382,51 @@ def _find_latest_periodic_report(ticker: str, curr_date: str | None = None) -> d
         )
     except Exception as exc:
         _log_request_issue("OpenDART periodic-report lookup failed", ticker, exc)
-        return None
+        # A failed lookup is not "no report"; callers report it as unavailable.
+        raise OpenDartRequestError("periodic-report lookup failed") from None
 
     items = payload.get("list") or []
     periodic = [
         item
         for item in items
-        if any((item.get("report_nm") or "").startswith(prefix) for prefix in _PERIODIC_REPORT_NAMES)
+        if any(_base_report_name(item.get("report_nm") or "").startswith(prefix) for prefix in _PERIODIC_REPORT_NAMES)
     ]
     periodic.sort(key=lambda item: (item.get("rcept_dt") or "", item.get("rcept_no") or ""), reverse=True)
     return periodic[0] if periodic else None
 
 
+def _base_report_name(report_name: str) -> str:
+    return _REPORT_HEAD_RE.sub("", report_name or "")
+
+
 def _report_code_from_name(report_name: str) -> str | None:
+    report_name = _base_report_name(report_name)
     for prefix, code in _REPORT_CODE_BY_PREFIX.items():
-        if (report_name or "").startswith(prefix):
+        if report_name.startswith(prefix):
+            # '분기보고서' covers Q1 and Q3; a '(YYYY.09)' period is Q3 (11014).
+            period = _REPORT_PERIOD_RE.search(report_name)
+            if code == "11013" and period and period.group(2) == "09":
+                return "11014"
             return code
     return None
+
+
+def _report_business_year(report: dict) -> str:
+    """Business year from '(YYYY.MM)'; annual reports are filed the next year."""
+    period = _REPORT_PERIOD_RE.search(report.get("report_nm") or "")
+    if period:
+        return period.group(1)
+    return (report.get("rcept_dt") or "")[:4]
+
+
+def _latest_periodic_report_or_unavailable(ticker: str, curr_date: str | None, label: str) -> tuple[dict | None, str | None]:
+    try:
+        report = _find_latest_periodic_report(ticker, curr_date)
+    except OpenDartRequestError:
+        return None, f"<OpenDART {label} unavailable: periodic-report lookup failed for {ticker}>"
+    if not report:
+        return None, f"<OpenDART {label} unavailable: no recent periodic report found for {ticker}>"
+    return report, None
 
 
 def _download_document_xml(rcept_no: str) -> str:
@@ -420,13 +451,13 @@ def get_financial_statement_details_dart(
     if not key:
         return "<OpenDART financial statements unavailable: OPENDART_API_KEY not set>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
-    if not report:
-        return f"<OpenDART financial statements unavailable: no recent periodic report found for {ticker}>"
+    report, unavailable = _latest_periodic_report_or_unavailable(ticker, curr_date, "financial statements")
+    if unavailable:
+        return unavailable
 
     report_name = report.get("report_nm") or "Periodic report"
     reprt_code = _report_code_from_name(report_name)
-    bsns_year = (report.get("rcept_dt") or "")[:4]
+    bsns_year = _report_business_year(report)
     if not reprt_code or not bsns_year:
         return f"<OpenDART financial statements unavailable: could not resolve report metadata for {ticker}>"
 
@@ -516,9 +547,9 @@ def get_recent_periodic_report_body_dart(
     if not key:
         return "<OpenDART report body unavailable: OPENDART_API_KEY not set>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
-    if not report:
-        return f"<OpenDART report body unavailable: no recent periodic report found for {ticker}>"
+    report, unavailable = _latest_periodic_report_or_unavailable(ticker, curr_date, "report body")
+    if unavailable:
+        return unavailable
 
     try:
         xml_text = _download_document_xml(report["rcept_no"])
@@ -612,26 +643,29 @@ def get_normalized_insider_activity_dart(
     if not corp_meta:
         return f"<OpenDART insider activity unavailable: no corp code mapping found for {ticker}>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
-    bsns_year = ((report or {}).get("rcept_dt") or datetime.now().strftime("%Y%m%d"))[:4]
-    reprt_code = _report_code_from_name((report or {}).get("report_nm") or "") or "11013"
-
+    report, report_unavailable = _latest_periodic_report_or_unavailable(ticker, curr_date, "executive holdings")
+    failed: list[str] = []
     executive_rows: list[dict] = []
     major_rows: list[dict] = []
-    try:
-        executive_payload = _request_json(
-            "elestock.json",
-            {
-                "crtfc_key": key,
-                "corp_code": corp_meta["corp_code"],
-                "bsns_year": bsns_year,
-                "reprt_code": reprt_code,
-            },
-            allow_no_data=True,
-        )
-        executive_rows = executive_payload.get("list") or []
-    except Exception as exc:
-        _log_request_issue("OpenDART executive holding fetch failed", ticker, exc)
+    if report_unavailable:
+        # Without the report, the business year and report code are unknown.
+        failed.append(report_unavailable)
+    else:
+        try:
+            executive_payload = _request_json(
+                "elestock.json",
+                {
+                    "crtfc_key": key,
+                    "corp_code": corp_meta["corp_code"],
+                    "bsns_year": _report_business_year(report),
+                    "reprt_code": _report_code_from_name(report.get("report_nm") or "") or "",
+                },
+                allow_no_data=True,
+            )
+            executive_rows = executive_payload.get("list") or []
+        except Exception as exc:
+            _log_request_issue("OpenDART executive holding fetch failed", ticker, exc)
+            failed.append("<OpenDART executive holdings unavailable: request failed>")
 
     try:
         major_payload = _request_json(
@@ -645,16 +679,19 @@ def get_normalized_insider_activity_dart(
         major_rows = major_payload.get("list") or []
     except Exception as exc:
         _log_request_issue("OpenDART major-stock holding fetch failed", ticker, exc)
+        failed.append("<OpenDART major-shareholder holdings unavailable: request failed>")
 
+    if failed and not executive_rows and not major_rows:
+        return "\n".join(failed)
     if not executive_rows and not major_rows:
         return f"<no OpenDART insider/shareholding activity found for {ticker}>"
 
-    lines = [f"## Normalized Korean insider/shareholding activity for {ticker}", ""]
+    lines = [f"## Normalized Korean insider/shareholding activity for {ticker}", *failed, ""]
 
     if executive_rows:
         lines.append("### Executive / insider disclosures")
         for row in executive_rows[:max_items]:
-            delta = row.get("sp_stock_lmp_irds_cnt") or "0"
+            delta = row.get("sp_stock_lmp_irds_cnt") or "unknown"
             lines.append(
                 f"- {row.get('rcept_dt')}: {row.get('repror')} "
                 f"({row.get('isu_exctv_ofcps')}, {row.get('isu_exctv_rgist_at')}) "
@@ -688,9 +725,9 @@ def get_prioritized_note_sections_dart(
     if not key:
         return "<OpenDART note-section analysis unavailable: OPENDART_API_KEY not set>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
-    if not report:
-        return f"<OpenDART note-section analysis unavailable: no recent periodic report found for {ticker}>"
+    report, unavailable = _latest_periodic_report_or_unavailable(ticker, curr_date, "note-section analysis")
+    if unavailable:
+        return unavailable
 
     try:
         xml_text = _download_document_xml(report["rcept_no"])

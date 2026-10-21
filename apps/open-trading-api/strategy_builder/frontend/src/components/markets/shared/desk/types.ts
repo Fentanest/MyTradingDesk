@@ -385,7 +385,8 @@ export type DeskFlow = {
   /** HTS 0442 장중 기관 추정 — 확정 전 가집계 */
   institutionEstimate: {
     asOf: string;
-    slots: { t: string; values: number[] }[];
+    /** null = 한투 응답의 빈 값(표에는 —) */
+    slots: { t: string; values: (number | null)[] }[];
     columns: string[];
   };
   /**
@@ -413,7 +414,7 @@ export type DeskFlow = {
   marketInvestorUnavailableReason?: string;
   marketInvestorToday?: {
     asOf: string;
-    rows: { label: string; group: "주체" | "기관 세부" | "기타"; netAmtEok: number }[];
+    rows: { label: string; group: "주체" | "기관 세부" | "기타"; netAmtEok: number | null }[];
     note?: string;
   };
   /**
@@ -437,7 +438,7 @@ export type DeskFlow = {
     note?: string;
   };
   /** 회원사 합산 현재치 */
-  memberTotals: { label: string; value: number }[];
+  memberTotals: { label: string; value: number | null }[];
 };
 
 /**

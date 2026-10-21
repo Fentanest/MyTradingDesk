@@ -95,6 +95,14 @@ func lsInt64(value any) int64 {
 	return int64(math.Round(parseFloat64Loose(value)))
 }
 
+// lsRoundedOptional rounds an LS float to an integer; unknown stays nil.
+func lsRoundedOptional(value any) any {
+	if parsed, ok := parseFloat64Optional(value).(float64); ok {
+		return int64(math.Round(parsed))
+	}
+	return nil
+}
+
 // lsInvestorFlowLabelKeys maps the KIS 투자자 라벨(프론트 계약, 순서 고정) to the
 // LS InvestorBreakdown field names (t1702 tjj00xx / t1665 sv_xx·sa_xx 통일 스키마).
 var lsInvestorFlowLabelKeys = []struct {
@@ -158,11 +166,13 @@ func buildInvestorHistoryFromLS(valueRows, volumeRows []any) []fiber.Map {
 				"netQty":             nil,
 				"unavailable_reason": "blank or missing KIS fields remain empty",
 			}
-			if valueInvestors[spec.key] != nil {
-				flow["netBuy"] = int64(math.Round(parseFloat64Loose(valueInvestors[spec.key]) * 1_000_000))
+			if value, ok := parseFloat64Optional(valueInvestors[spec.key]).(float64); ok {
+				flow["netBuy"] = int64(math.Round(value * 1_000_000))
 			}
-			if volumeInvestors != nil && volumeInvestors[spec.key] != nil {
-				flow["netQty"] = lsInt64(volumeInvestors[spec.key])
+			if volumeInvestors != nil {
+				if value, ok := parseFloat64Optional(volumeInvestors[spec.key]).(float64); ok {
+					flow["netQty"] = int64(math.Round(value))
+				}
 			}
 			flows = append(flows, flow)
 		}
@@ -171,17 +181,11 @@ func buildInvestorHistoryFromLS(valueRows, volumeRows []any) []fiber.Map {
 		historyRow := fiber.Map{
 			"date":      date,
 			"close":     row["close"],
-			"change":    signedIntBySign(sign, lsInt64(row["change"])),
-			"changePct": signedFloatBySign(sign, row["diff_pct"]),
+			"change":    signedIntBySignOptional(sign, lsRoundedOptional(row["change"])),
+			"changePct": signedFloatBySignOptional(sign, row["diff_pct"]),
 			"volume":    row["volume"],
 			"turnover":  row["value"],
 			"flows":     flows,
-		}
-		if row["change"] == nil {
-			historyRow["change"] = nil
-		}
-		if row["diff_pct"] == nil {
-			historyRow["changePct"] = nil
 		}
 		historyRow["unavailable_reason"] = "blank or missing KIS fields remain empty"
 		history = append(history, historyRow)
@@ -190,15 +194,13 @@ func buildInvestorHistoryFromLS(valueRows, volumeRows []any) []fiber.Map {
 }
 
 // fetchMemberSnapshotViewLS replaces KIS FHKST01010600 (당일 회원사 스냅샷) with
-// the LS t1752 top-members snapshot (core-engine /api/ls/members). dayVolume(당일
-// 누적거래량, t1702 최신행)로 외국계 매수/매도 비중을 재계산해 기존 표시(비중 %)를
-// 유지한다.
+// the LS t1752 top-members snapshot (core-engine /api/ls/members). 비중은 응답의
+// weight·foreign_*_ratio 를 그대로 쓴다.
 func fetchMemberSnapshotViewLS(
 	d *Deps,
 	c *fiber.Ctx,
 	code string,
 	market string,
-	dayVolume int64,
 ) (fiber.Map, error) {
 	date := investorHistoryQueryDateKST(time.Now()).Format("20060102")
 	path := "/api/ls/members/" + url.PathEscape(code) +
@@ -248,8 +250,10 @@ func fetchMemberSnapshotViewLS(
 	}
 
 	var foreignNet any
-	if payload["foreign_buy_total"] != nil && payload["foreign_sell_total"] != nil {
-		foreignNet = lsInt64(payload["foreign_buy_total"]) - lsInt64(payload["foreign_sell_total"])
+	buyTotal, buyOK := parseFloat64Optional(payload["foreign_buy_total"]).(float64)
+	sellTotal, sellOK := parseFloat64Optional(payload["foreign_sell_total"]).(float64)
+	if buyOK && sellOK {
+		foreignNet = int64(math.Round(buyTotal)) - int64(math.Round(sellTotal))
 	}
 	return fiber.Map{
 		"source": "kis", "tr": "FHKST01010600", "snapshot_scope": "current", "unavailable_reason": payload["unavailable_reason"],

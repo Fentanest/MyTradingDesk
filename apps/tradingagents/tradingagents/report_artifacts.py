@@ -17,7 +17,7 @@ import re
 _TICKER_PATH_RE = re.compile(r"^[A-Za-z0-9._\-\^=+]+$")
 
 
-def _coerce_datetime(value: datetime | str | None) -> datetime:
+def _coerce_datetime(value: datetime | str | None) -> datetime | None:
     if isinstance(value, datetime):
         return value
     if isinstance(value, str):
@@ -33,15 +33,18 @@ def _coerce_datetime(value: datetime | str | None) -> datetime:
                     return datetime.strptime(text, fmt)
                 except ValueError:
                     continue
-    return datetime.now()
+    # An unknown time stays unknown; it is never replaced with the current time.
+    return None
 
 
 def report_timestamp_token(value: datetime | str | None = None) -> str:
-    return _coerce_datetime(value).strftime("%Y%m%d_%H%M%S")
+    moment = _coerce_datetime(value)
+    return moment.strftime("%Y%m%d_%H%M%S") if moment else "unknown-time"
 
 
 def report_timestamp_display(value: datetime | str | None = None) -> str:
-    return _coerce_datetime(value).strftime("%Y-%m-%d %H:%M:%S")
+    moment = _coerce_datetime(value)
+    return moment.strftime("%Y-%m-%d %H:%M:%S") if moment else "미확인"
 
 
 def report_label_slug(value: str) -> str:

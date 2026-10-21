@@ -34,7 +34,7 @@ func TestSWP2F8SettlementDeposit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, lsSummary := lsNormalizeBalance(map[string]any{"t0424OutBlock": lsRow})
+			_, lsSummary, _ := lsNormalizeBalance(map[string]any{"t0424OutBlock": lsRow})
 			for provider, summary := range map[string]fiber.Map{"kis": kisSummary, "ls": lsSummary} {
 				wire, err := json.Marshal(summary)
 				if err != nil {
@@ -57,12 +57,12 @@ func TestSWP2F8SettlementDeposit(t *testing.T) {
 			}
 		})
 	}
-	_, missing, err := balanceParts([]byte(`{"output2":[]}`))
-	if err != nil || missing["settlement_deposit"] != nil || missing["settlement_deposit_state"] != "missing" {
+	// SW-INT2 G1: a response without the summary row is a read failure, not 0 cash.
+	if _, _, err := balanceParts([]byte(`{"output2":[]}`)); err == nil {
 		t.Fatal("empty KIS summary invented cash")
 	}
 	cash := 125
-	_, tossSummary := tossNormalizeHoldings(map[string]any{}, &cash, nil)
+	_, tossSummary, _ := tossNormalizeHoldings(map[string]any{"result": map[string]any{}}, &cash, nil)
 	if value, exists := tossSummary["settlement_deposit"]; !exists || value != nil {
 		t.Fatal("Toss buying power became settlement cash")
 	}

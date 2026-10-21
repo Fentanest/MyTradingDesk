@@ -69,6 +69,11 @@ function apiUsageClassLabel(classification: string): string {
   return classification === "estimated" ? "추정" : classification === "unsupported" ? "잔여량 미제공" : "확인 필요";
 }
 
+// 모르는 호출 수는 0회가 아니라 —.
+function usageCount(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? `${value}회` : "—";
+}
+
 export function SystemStatusPanel() {
   const [theme, toggleTheme] = useDsTheme();
   const [status, setStatus] = useState<SystemStatus | null>(null);
@@ -212,7 +217,6 @@ export function SystemStatusPanel() {
           <article className="ds-card" style={{ padding: 16 }}>
             <div className="ds-stat-label">서비스 준비 상태</div>
             <h2 style={{ color: statusTone(status?.readiness.status ?? "unknown") }}>{status ? systemStateLabel(status.readiness.status) : "확인 중"}</h2>
-            <p className="ds-muted">거래 서비스가 요청을 받을 준비가 됐는지 보여 줍니다.</p>
           </article>
         </section>
 
@@ -221,8 +225,8 @@ export function SystemStatusPanel() {
           {(status?.api_usage ?? []).map((usage) => (
             <div key={usage.id} style={{ marginBottom: 10 }}>
               <strong>{apiProviderLabel(usage.id)}</strong> <span className="ds-badge ds-badge--muted">{apiUsageClassLabel(usage.classification)}</span>
-              {usage.classification === "estimated" ? <span> · 미국 동부 기준 오늘 {usage.et_day_calls ?? 0}회 · 최근 24시간 {usage.rolling_24h_calls ?? 0}회 · 예상 잔여 {usage.estimated_remaining ?? 0}회</span> : null}
-              <div className="ds-muted" style={{ fontSize: 12 }}>{usage.classification === "estimated" ? "이 앱의 호출 기록으로 계산한 값입니다." : usage.classification === "unsupported" ? "공급자가 잔여 호출량을 제공하지 않습니다." : null}</div>
+              {usage.classification === "estimated" ? <span> · 미국 동부 기준 오늘 {usageCount(usage.et_day_calls)} · 최근 24시간 {usageCount(usage.rolling_24h_calls)} · 예상 잔여 {usageCount(usage.estimated_remaining)}</span> : null}
+              <div className="ds-muted" style={{ fontSize: 12 }}>{usage.classification === "estimated" ? "앱 호출 기록 기준" : usage.classification === "unsupported" ? "잔여량 미제공" : null}</div>
             </div>
           ))}
         </section>

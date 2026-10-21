@@ -101,8 +101,8 @@ func marketBatchPrices(d *Deps) fiber.Handler {
 // derives it from price*volume, same as the LS poll/stream path).
 func lsBatchPriceRow(code, market string, quote marketdata.Quote, book marketdata.Orderbook) fiber.Map {
 	change := normalizedLSChange(quote)
-	askPrice := 0
-	bidPrice := 0
+	// Unknown values are null, not 0 (no orderbook, no 52-week range on this path).
+	var askPrice, bidPrice any
 	if book.Present {
 		if len(book.AskPrices) > 0 {
 			askPrice = int(math.Round(book.AskPrices[0]))
@@ -122,12 +122,12 @@ func lsBatchPriceRow(code, market string, quote marketdata.Quote, book marketdat
 		"high":           int(math.Round(quote.High)),
 		"low":            int(math.Round(quote.Low)),
 		"volume":         int(math.Round(quote.AccVolume)),
-		"turnover":       0,
+		"turnover":       nil,
 		"previous_close": int(math.Round(quote.Price - change)),
 		"ask_price":      askPrice,
 		"bid_price":      bidPrice,
-		"w52_high":       0,
-		"w52_low":        0,
+		"w52_high":       nil,
+		"w52_low":        nil,
 		"source":         "ls-redis",
 		"recv_ts":        quote.RecvTs,
 	}

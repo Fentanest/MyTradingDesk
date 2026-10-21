@@ -83,6 +83,9 @@ async function fetchSymbolSearch(
           !!item && typeof item === "object",
       )
       .map(normalizeSymbol),
+    partial: response.partial === true,
+    stale: response.stale === true,
+    ...(typeof response.master_fetched_at === "string" ? { master_fetched_at: response.master_fetched_at } : {}),
   };
 }
 

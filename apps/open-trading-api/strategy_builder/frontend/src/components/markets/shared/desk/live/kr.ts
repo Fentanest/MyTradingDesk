@@ -1254,10 +1254,11 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
   // 외국계 시간흐름 (HTS 0433 대응).
   const trend = data.foreign_time_trend ?? [];
   if (trend.length > 0) {
-    flow.foreignIntraday = trend.map((p) => ({
+    // 값이 빈 시각은 선에 0 으로 넣지 않는다.
+    flow.foreignIntraday = trend.flatMap((p) => p.global_net_buy_qty == null ? [] : [{
       t: p.label || p.time,
       net: p.global_net_buy_qty,
-    }));
+    }]);
     flow.foreignIntradayStatus = "live";
   } else {
     flow.foreignIntradayStatus =
@@ -1286,12 +1287,12 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
     flow.institutionIntraday = {
       slots: [...estimate.slots]
         .sort((a, b) => Number(a.slot) - Number(b.slot))
-        .map((slot) => ({
+        .flatMap((slot) => slot.foreignNetQty == null || slot.institutionNetQty == null || slot.combinedNetQty == null ? [] : [{
           t: slot.label || slot.slot,
           foreign: slot.foreignNetQty,
           institution: slot.institutionNetQty,
           combined: slot.combinedNetQty,
-        })),
+        }]),
       ...(estimate.note ? { note: estimate.note } : {}),
     };
   } else {
@@ -1378,7 +1379,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         rows: summarySpec.map(([field, label, group]) => ({
           label,
           group,
-          netAmtEok: Math.round(trend.data!.summary[field] / 100),
+          netAmtEok: trend.data!.summary[field] == null ? null : Math.round(trend.data!.summary[field]! / 100),
         })),
         note: `현재 누적 · ${INVESTOR_MARKET_LABEL[pick.market]} · ${exchange === "K" ? "KRX" : exchange === "N" ? "NXT" : "통합"} · 억원`,
       };

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -45,7 +46,7 @@ func TestKISInvestorRecorderPersistsAndReloadsSameDayHistory(t *testing.T) {
 	if !ok || len(rows) != 2 || rows[0].Label != "10:01" || rows[1].Label != "10:02" {
 		t.Fatalf("unexpected persisted rows: %#v", snapshot["rows"])
 	}
-	if rows[1].Investors.ForeignTotal != -123 || rows[1].Investors.InstitutionTotal != 234 {
+	if value := rows[1].Investors.ForeignTotal; value == nil || *value != -123 || rows[1].Investors.InstitutionTotal == nil || *rows[1].Investors.InstitutionTotal != 234 {
 		t.Fatalf("unexpected normalized breakdown: %+v", rows[1].Investors)
 	}
 	if got := reloaded.path("kospi", "20260901"); !strings.HasSuffix(got, filepath.Join("investor-kis", "krx-v2", "kospi", "20260901.json")) {
@@ -173,4 +174,16 @@ func resetInvestorFlowRateLimiterForTest() {
 	investorFlowRateLimiter.mu.Lock()
 	investorFlowRateLimiter.nextRun = time.Time{}
 	investorFlowRateLimiter.mu.Unlock()
+}
+
+// SW-INT2 G1: a blank KIS investor value is stored and served as null, not 0.
+func TestSWINT2KISInvestorBlankValuesStayNull(t *testing.T) {
+	breakdown := parseKISInvestorBreakdown(map[string]any{"prsn_ntby_tr_pbmn": "", "frgn_ntby_tr_pbmn": "0", "orgn_ntby_tr_pbmn": "x"})
+	if breakdown.Individual != nil || breakdown.ForeignTotal == nil || *breakdown.ForeignTotal != 0 || breakdown.InstitutionTotal != nil || breakdown.Bank != nil {
+		t.Fatalf("breakdown=%+v", breakdown)
+	}
+	wire, _ := json.Marshal(breakdown)
+	if !strings.Contains(string(wire), `"individual":null`) || !strings.Contains(string(wire), `"foreign_total":0`) {
+		t.Fatalf("wire=%s", wire)
+	}
 }

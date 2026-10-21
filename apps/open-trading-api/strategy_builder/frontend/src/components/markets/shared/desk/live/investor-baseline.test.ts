@@ -15,7 +15,7 @@ import {
 	type InvestorSeriesKey,
 } from "./investor";
 
-const investors: InvestorTimeTrendInvestors = {
+const investors = {
 	individual: 100,
 	foreign_total: -30,
 	institution_total: -70,
@@ -28,7 +28,7 @@ const investors: InvestorTimeTrendInvestors = {
 	pension_fund: -25,
 	other_corp: 0,
 	state_org: 0,
-};
+} satisfies InvestorTimeTrendInvestors;
 
 const realtimeInvestors: LsRealtimeInvestorBreakdown = {
 	...investors,

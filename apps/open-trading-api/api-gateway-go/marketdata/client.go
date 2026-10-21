@@ -26,12 +26,13 @@ type Quote struct {
 	ChangePct   float64 `json:"change_pct"`
 	TradeVolume float64 `json:"trade_volume"`
 	AccVolume   float64 `json:"acc_volume"`
-	Turnover    float64 `json:"turnover"`
-	Open        float64 `json:"open"`
-	High        float64 `json:"high"`
-	Low         float64 `json:"low"`
-	TradeTime   string  `json:"trade_time,omitempty"`
-	Session     string  `json:"session"`
+	// Turnover is absent on frames without a value field (US GSC); nil, not 0.
+	Turnover  *float64 `json:"turnover"`
+	Open      float64  `json:"open"`
+	High      float64  `json:"high"`
+	Low       float64  `json:"low"`
+	TradeTime string   `json:"trade_time,omitempty"`
+	Session   string   `json:"session"`
 	// SessionCode 는 기계 판정용 세션 코드다(국장: regular|nxt_after…, 미장:
 	// daytime|premarket|regular|after|closed). Session 은 화면용 한글 라벨이라
 	// 문자열 비교로 세션을 가르면 라벨 문구 하나에 로직이 깨진다.
@@ -140,7 +141,9 @@ func ParseSnapshot(code string, h map[string]string) Quote {
 	q.ChangePct = atof(h["change_pct"])
 	q.TradeVolume = atof(h["trade_volume"])
 	q.AccVolume = atof(h["acc_volume"])
-	q.Turnover = atof(h["turnover"])
+	if v, err := strconv.ParseFloat(strings.TrimSpace(h["turnover"]), 64); err == nil {
+		q.Turnover = &v
+	}
 	q.Open = atof(h["open"])
 	q.High = atof(h["high"])
 	q.Low = atof(h["low"])

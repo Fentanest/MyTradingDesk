@@ -15,6 +15,12 @@ export interface SymbolSearchResponse {
   query: string;
   total: number;
   items: Symbol[];
+  /** 마스터 수집 전 기본 목록 — 일부 결과만 */
+  partial?: boolean;
+  /** 마스터 파일을 읽지 못해 이전 목록을 쓴 응답 */
+  stale?: boolean;
+  /** 실제 사용한 목록의 기준 시각(ISO) */
+  master_fetched_at?: string;
 }
 
 export interface MasterStatus {

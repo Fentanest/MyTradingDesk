@@ -101,7 +101,8 @@ func TestOverseasTossBalanceUsesMarketValuePurchaseAmount(t *testing.T) {
 			}
 			summary := asMap(result["output2"])
 			if tc.invalid {
-				if summary["valuation_status"] != "partial" || summary["cash_amount"] != nil || summary["total_eval"] != summary["tot_evlu_amt"] {
+				// SW-INT2 G1: unknown cash leaves the account total unknown (null).
+				if summary["valuation_status"] != "partial" || summary["cash_amount"] != nil || summary["total_eval"] != nil {
 					t.Fatal("missing cash fabricated")
 				}
 			} else if summary["cash_amount"] != 250.5 || summary["valuation_status"] != "complete" || summary["total_eval"] != summary["tot_evlu_amt"].(float64)+250.5 {
@@ -111,9 +112,9 @@ func TestOverseasTossBalanceUsesMarketValuePurchaseAmount(t *testing.T) {
 			if !tc.missing && !tc.invalid {
 				wantBuy, wantRate = float64(1500), 200.0/1500*100
 			}
-			wantPnl := float64(200 * len(rows))
+			var wantPnl any = float64(200 * len(rows))
 			if tc.missing && !tc.partial {
-				wantPnl = 0
+				wantPnl = nil // a missing profit is unknown, not 0
 			}
 
 			for key, want := range map[string]any{

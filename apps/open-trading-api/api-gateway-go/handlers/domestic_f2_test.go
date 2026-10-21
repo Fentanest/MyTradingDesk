@@ -34,7 +34,7 @@ func TestSWP2F2LSContinuation(t *testing.T) {
 							cursor, header, key = "", "0", ""
 						}
 						return map[string]any{"rsp_cd": "00000", tr + "OutBlock": map[string]any{cursorField: cursor, "sunamt1": "17"},
-							tr + "OutBlock1": []any{map[string]any{"ordno": fmt.Sprint(calls), "ordrem": "1"}}}, header, key
+							tr + "OutBlock1": []any{map[string]any{"ordno": fmt.Sprint(calls), "qty": "1", "cheqty": "0", "ordrem": "1", "price": "1000"}}}, header, key
 					})
 					app := fiber.New()
 					app.Get("/", func(c *fiber.Ctx) error {
@@ -126,7 +126,7 @@ func TestSWP2F2KISPendingVenue(t *testing.T) {
 			rows := []any{}
 			for i, field := range []string{"excg_id_dvsn_Cd", "excg_id_dvsn_cd", "EXCG_ID_DVSN_CD", "absent"} {
 				venue := []string{"KRX", "NXT", "SOR", ""}[i]
-				row := map[string]any{"odno": fmt.Sprint(i + 1), "rmn_qty": "2", field: venue}
+				row := map[string]any{"odno": fmt.Sprint(i + 1), "rmn_qty": "2", "ord_qty": "2", "ord_unpr": "1000", "tot_ccld_qty": "0", field: venue}
 				rows = append(rows, row)
 			}
 			rows = append(rows, rows[0]) // Same order/venue repeated across pages.

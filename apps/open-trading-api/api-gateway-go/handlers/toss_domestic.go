@@ -42,7 +42,7 @@ func tossAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 
 func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
 	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "toss", normalizeExecutionProfile(profile), "balance")
-	raw, cash, observedAt, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	_, summary, observedAt, err := tossAccountRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -54,7 +54,6 @@ func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	_, summary := tossNormalizeHoldings(raw, cash, cashErr)
 	summary["cached_at"] = observedAt.Format(time.RFC3339Nano)
 	result := successEnvelope("TOSS-HOLDINGS", summary)
 	// Preserve the last success for failures; normal balance requests still fetch.
@@ -63,12 +62,11 @@ func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func tossHoldings(c *fiber.Ctx, d *Deps, profile string) error {
-	raw, cash, _, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	holdings, _, _, err := tossAccountRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	holdings, _ := tossNormalizeHoldings(raw, cash, cashErr)
 	return c.JSON(successEnvelope("TOSS-HOLDINGS", holdings))
 }
 
@@ -187,7 +185,7 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
 		return c.JSON(cloneMarketPayload(entry.payload))
 	}
-	raw, cash, observedAt, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	holdings, summary, observedAt, err := tossAccountRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
@@ -199,7 +197,6 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	holdings, summary := tossNormalizeHoldings(raw, cash, cashErr)
 	result := successEnvelope("TOSS-HOLDINGS", fiber.Map{
 		"cached_at":        observedAt.Format(time.RFC3339Nano),
 		"deposit":          summary,
@@ -305,6 +302,17 @@ func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCance
 	}, nil
 }
 
+// tossAccountRead fetches holdings with cash and normalizes them; a malformed
+// holdings response is a read failure like a transport error.
+func tossAccountRead(c *fiber.Ctx, d *Deps, profile string) ([]fiber.Map, fiber.Map, time.Time, error) {
+	raw, cash, observedAt, cashErr, err := tossHoldingsWithCash(c, d, profile)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	holdings, summary, err := tossNormalizeHoldings(raw, cash, cashErr)
+	return holdings, summary, observedAt, err
+}
+
 func tossHoldingsWithCash(c *fiber.Ctx, d *Deps, profile string) (map[string]any, *int, time.Time, error, error) {
 	if d.Toss == nil || !d.Toss.Available(profile) {
 		return nil, nil, time.Time{}, nil, fmt.Errorf("toss credentials not configured")
@@ -379,7 +387,11 @@ func tossFetchOrders(c *fiber.Ctx, d *Deps, profile, status string) ([]fiber.Map
 			return nil, raw, err
 		}
 		lastRaw = raw
-		orders = append(orders, tossNormalizeOrders(raw)...)
+		pageOrders, err := tossNormalizeOrders(raw)
+		if err != nil {
+			return nil, raw, err
+		}
+		orders = append(orders, pageOrders...)
 		result := asMap(raw["result"])
 		hasNext, _ := result["hasNext"].(bool)
 		next := asString(result["nextCursor"])
@@ -391,10 +403,10 @@ func tossFetchOrders(c *fiber.Ctx, d *Deps, profile, status string) ([]fiber.Map
 	return nil, lastRaw, fmt.Errorf("toss CLOSED order history exceeded 100 cursor pages")
 }
 
-func tossNormalizeHoldings(raw map[string]any, cash *int, cashErr error) ([]fiber.Map, fiber.Map) {
+func tossNormalizeHoldings(raw map[string]any, cash *int, cashErr error) ([]fiber.Map, fiber.Map, error) {
 	result := asMap(raw["result"])
 	if result == nil {
-		result = map[string]any{}
+		return nil, nil, fmt.Errorf("toss holdings result is missing")
 	}
 	items := asArray(result["items"])
 	holdings := make([]fiber.Map, 0, len(items))
@@ -407,34 +419,30 @@ func tossNormalizeHoldings(raw map[string]any, cash *int, cashErr error) ([]fibe
 		if !looksDomesticStockCode(code) && !strings.EqualFold(asString(row["marketCountry"]), "KR") {
 			continue
 		}
+		quantity, err := requiredInt(row, "quantity")
+		if err != nil {
+			return nil, nil, err
+		}
 		marketValue := asMap(row["marketValue"])
 		profitLoss := asMap(row["profitLoss"])
-		rate := asFloat(profitLoss["rate"])
-		if rate != 0 {
-			rate *= 100
+		var rate any
+		if parsed, ok := parseFloat64Optional(profitLoss["rate"]).(float64); ok {
+			rate = parsed * 100
 		}
 		holdings = append(holdings, fiber.Map{
 			"stock_code":    code,
 			"stock_name":    asString(row["name"]),
-			"quantity":      asInt(row["quantity"]),
-			"avg_price":     asInt(row["averagePurchasePrice"]),
-			"current_price": asInt(row["lastPrice"]),
-			"eval_amount":   asInt(marketValue["amount"]),
-			"profit_loss":   asInt(profitLoss["amount"]),
+			"quantity":      quantity,
+			"avg_price":     parseIntOptional(row["averagePurchasePrice"]),
+			"current_price": parseIntOptional(row["lastPrice"]),
+			"eval_amount":   parseIntOptional(marketValue["amount"]),
+			"profit_loss":   parseIntOptional(profitLoss["amount"]),
 			"profit_rate":   rate,
 		})
 	}
 	purchaseAmount := tossKRWAmount(result["totalPurchaseAmount"])
-	marketValue := asMap(result["marketValue"])
-	evalAmount := 0
-	if marketValue != nil {
-		evalAmount = tossKRWAmount(marketValue["amount"])
-	}
-	profitLoss := asMap(result["profitLoss"])
-	profitAmount := 0
-	if profitLoss != nil {
-		profitAmount = tossKRWAmount(profitLoss["amount"])
-	}
+	evalAmount := tossKRWAmount(asMap(result["marketValue"])["amount"])
+	profitAmount := tossKRWAmount(asMap(result["profitLoss"])["amount"])
 	summary := fiber.Map{
 		"settlement_deposit":       nil,
 		"settlement_deposit_state": "unavailable",
@@ -445,26 +453,33 @@ func tossNormalizeHoldings(raw map[string]any, cash *int, cashErr error) ([]fibe
 		"cash_basis":               "toss_krw_buying_power",
 	}
 	// eval_amount is the confirmed holdings subtotal, including when cash is unknown.
-	if cash == nil {
-		summary["cash_state"] = "unavailable"
-		summary["cash_reason"] = "주문가능 현금 조회 실패"
+	evalKnown, hasEval := evalAmount.(int)
+	if cash == nil || !hasEval {
 		summary["valuation_status"] = "partial"
-		summary["deposit"] = nil
 		summary["total_eval"] = nil
 		summary["total_eval_formatted"] = "—"
-		return holdings, summary
+		if cash == nil {
+			summary["cash_state"] = "unavailable"
+			summary["cash_reason"] = "주문가능 현금 조회 실패"
+			summary["deposit"] = nil
+			return holdings, summary, nil
+		}
+	} else {
+		summary["total_eval"] = evalKnown + *cash
+		summary["total_eval_formatted"] = formatWon(evalKnown + *cash)
+		summary["valuation_status"] = "complete"
 	}
 	summary["deposit"] = *cash
 	summary["deposit_formatted"] = formatWon(*cash)
-	summary["total_eval"] = evalAmount + *cash
-	summary["total_eval_formatted"] = formatWon(evalAmount + *cash)
 	summary["cash_state"] = "actual"
-	summary["valuation_status"] = "complete"
-	return holdings, summary
+	return holdings, summary, nil
 }
 
-func tossNormalizeOrders(raw map[string]any) []fiber.Map {
+func tossNormalizeOrders(raw map[string]any) ([]fiber.Map, error) {
 	result := asMap(raw["result"])
+	if result == nil {
+		return nil, fmt.Errorf("toss orders result is missing")
+	}
 	rows := asArray(result["orders"])
 	orders := make([]fiber.Map, 0, len(rows))
 	for _, item := range rows {
@@ -476,23 +491,34 @@ func tossNormalizeOrders(raw map[string]any) []fiber.Map {
 		if !looksDomesticStockCode(code) && !strings.EqualFold(asString(row["marketCountry"]), "KR") {
 			continue
 		}
-		execution := asMap(row["execution"])
-		orderQty := asInt(row["quantity"])
-		filledQty := asInt(execution["filledQuantity"])
-		unfilledQty := orderQty - filledQty
-		if unfilledQty < 0 {
-			unfilledQty = 0
+		orderQty, err := requiredInt(row, "quantity")
+		if err != nil {
+			return nil, err
 		}
+		execution := asMap(row["execution"])
+		// The spec reports filledQuantity=0 when nothing has filled.
+		filledQty, err := requiredInt(execution, "filledQuantity")
+		if err != nil {
+			return nil, err
+		}
+		// MARKET orders carry price=null by spec; 0 is the existing market-order marker.
+		orderPrice := 0
+		if !strings.EqualFold(asString(row["orderType"]), "MARKET") {
+			if orderPrice, err = requiredInt(row, "price"); err != nil {
+				return nil, err
+			}
+		}
+		unfilledQty := max(orderQty-filledQty, 0)
 		status := asString(row["status"])
 		if strings.Contains(status, "CANCELED") || strings.Contains(status, "REJECTED") || status == "FILLED" {
 			unfilledQty = 0
 		}
-		avgPrice := asInt(execution["averageFilledPrice"])
-		if avgPrice == 0 {
-			avgPrice = asInt(row["price"])
+		avgPrice, ok := parseIntOptional(execution["averageFilledPrice"]).(int)
+		if !ok || avgPrice == 0 {
+			avgPrice = orderPrice
 		}
-		totalFilledAmount := asInt(execution["filledAmount"])
-		if totalFilledAmount == 0 {
+		totalFilledAmount, ok := parseIntOptional(execution["filledAmount"]).(int)
+		if !ok || totalFilledAmount == 0 {
 			totalFilledAmount = avgPrice * filledQty
 		}
 		orderedAt := asString(row["orderedAt"])
@@ -502,7 +528,7 @@ func tossNormalizeOrders(raw map[string]any) []fiber.Map {
 			"stock_name":          asString(row["symbol"]),
 			"order_type":          tossSideLabel(asString(row["side"])),
 			"order_qty":           orderQty,
-			"order_price":         asInt(row["price"]),
+			"order_price":         orderPrice,
 			"avg_price":           avgPrice,
 			"total_filled_amount": totalFilledAmount,
 			"filled_qty":          filledQty,
@@ -513,22 +539,20 @@ func tossNormalizeOrders(raw map[string]any) []fiber.Map {
 			"status":              status,
 		})
 	}
-	return orders
+	return orders, nil
 }
 
-func tossKRWAmount(value any) int {
+// tossKRWAmount reads a KRW amount object; an unknown amount stays nil.
+func tossKRWAmount(value any) any {
 	if object := asMap(value); object != nil {
-		if hasValue(object["krw"]) {
-			return asInt(object["krw"])
+		for _, key := range []string{"krw", "amount", "amountAfterCost"} {
+			if hasValue(object[key]) {
+				return parseIntOptional(object[key])
+			}
 		}
-		if hasValue(object["amount"]) {
-			return asInt(object["amount"])
-		}
-		if hasValue(object["amountAfterCost"]) {
-			return asInt(object["amountAfterCost"])
-		}
+		return nil
 	}
-	return asInt(value)
+	return parseIntOptional(value)
 }
 
 func tossSideLabel(value string) string {

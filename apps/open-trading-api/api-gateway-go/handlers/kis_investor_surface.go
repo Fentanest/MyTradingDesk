@@ -39,19 +39,20 @@ var kisInvestorMarkets = map[string][2]string{
 	"kosdaq": {"KSQ", "1001"},
 }
 
+// Blank or missing KIS values stay null (JSON); they are never stored as 0.
 type kisInvestorBreakdown struct {
-	Individual       int64 `json:"individual"`
-	ForeignTotal     int64 `json:"foreign_total"`
-	InstitutionTotal int64 `json:"institution_total"`
-	Securities       int64 `json:"securities"`
-	InvestTrust      int64 `json:"invest_trust"`
-	PrivateFund      int64 `json:"private_fund"`
-	Bank             int64 `json:"bank"`
-	Insurance        int64 `json:"insurance"`
-	MerchantBank     int64 `json:"merchant_bank"`
-	PensionFund      int64 `json:"pension_fund"`
-	OtherCorp        int64 `json:"other_corp"`
-	StateOrg         int64 `json:"state_org"`
+	Individual       *int64 `json:"individual"`
+	ForeignTotal     *int64 `json:"foreign_total"`
+	InstitutionTotal *int64 `json:"institution_total"`
+	Securities       *int64 `json:"securities"`
+	InvestTrust      *int64 `json:"invest_trust"`
+	PrivateFund      *int64 `json:"private_fund"`
+	Bank             *int64 `json:"bank"`
+	Insurance        *int64 `json:"insurance"`
+	MerchantBank     *int64 `json:"merchant_bank"`
+	PensionFund      *int64 `json:"pension_fund"`
+	OtherCorp        *int64 `json:"other_corp"`
+	StateOrg         *int64 `json:"state_org"`
 }
 
 type kisInvestorTimeRow struct {
@@ -324,19 +325,25 @@ func unavailableKISInvestorSnapshot(market, reason string) fiber.Map {
 }
 
 func parseKISInvestorBreakdown(row map[string]any) kisInvestorBreakdown {
+	value := func(key string) *int64 {
+		if parsed, ok := parseInt64Optional(row[key]).(int64); ok {
+			return &parsed
+		}
+		return nil
+	}
 	return kisInvestorBreakdown{
-		Individual:       parseInt64Loose(row["prsn_ntby_tr_pbmn"]),
-		ForeignTotal:     parseInt64Loose(row["frgn_ntby_tr_pbmn"]),
-		InstitutionTotal: parseInt64Loose(row["orgn_ntby_tr_pbmn"]),
-		Securities:       parseInt64Loose(row["scrt_ntby_tr_pbmn"]),
-		InvestTrust:      parseInt64Loose(row["ivtr_ntby_tr_pbmn"]),
-		PrivateFund:      parseInt64Loose(row["pe_fund_ntby_tr_pbmn"]),
-		Bank:             parseInt64Loose(row["bank_ntby_tr_pbmn"]),
-		Insurance:        parseInt64Loose(row["insu_ntby_tr_pbmn"]),
-		MerchantBank:     parseInt64Loose(row["mrbn_ntby_tr_pbmn"]),
-		PensionFund:      parseInt64Loose(row["fund_ntby_tr_pbmn"]),
-		OtherCorp:        parseInt64Loose(row["etc_corp_ntby_tr_pbmn"]),
-		StateOrg:         parseInt64Loose(row["etc_orgt_ntby_tr_pbmn"]),
+		Individual:       value("prsn_ntby_tr_pbmn"),
+		ForeignTotal:     value("frgn_ntby_tr_pbmn"),
+		InstitutionTotal: value("orgn_ntby_tr_pbmn"),
+		Securities:       value("scrt_ntby_tr_pbmn"),
+		InvestTrust:      value("ivtr_ntby_tr_pbmn"),
+		PrivateFund:      value("pe_fund_ntby_tr_pbmn"),
+		Bank:             value("bank_ntby_tr_pbmn"),
+		Insurance:        value("insu_ntby_tr_pbmn"),
+		MerchantBank:     value("mrbn_ntby_tr_pbmn"),
+		PensionFund:      value("fund_ntby_tr_pbmn"),
+		OtherCorp:        value("etc_corp_ntby_tr_pbmn"),
+		StateOrg:         value("etc_orgt_ntby_tr_pbmn"),
 	}
 }
 
@@ -429,14 +436,14 @@ func fetchKISForeignMemberTrend(d *Deps, c *fiber.Ctx, code string) ([]fiber.Map
 		trend = append(trend, fiber.Map{
 			"time":                      rawTime,
 			"label":                     rawTime[0:2] + ":" + rawTime[2:4],
-			"current_price":             parseInt64Loose(row["stck_prpr"]),
-			"change":                    signedIntBySign(sign, parseInt64Loose(row["prdy_vrss"])),
-			"change_pct":                signedFloatBySign(sign, row["prdy_ctrt"]),
-			"volume":                    parseInt64Loose(row["acml_vol"]),
-			"foreign_sell_volume":       parseInt64Loose(row["frgn_seln_vol"]),
-			"foreign_buy_volume":        parseInt64Loose(row["frgn_shnu_vol"]),
-			"global_net_buy_qty":        parseInt64Loose(row["glob_ntby_qty"]),
-			"foreign_net_buy_qty_delta": parseInt64Loose(row["frgn_ntby_qty_icdc"]),
+			"current_price":             parseInt64Optional(row["stck_prpr"]),
+			"change":                    signedIntBySignOptional(sign, row["prdy_vrss"]),
+			"change_pct":                signedFloatBySignOptional(sign, row["prdy_ctrt"]),
+			"volume":                    parseInt64Optional(row["acml_vol"]),
+			"foreign_sell_volume":       parseInt64Optional(row["frgn_seln_vol"]),
+			"foreign_buy_volume":        parseInt64Optional(row["frgn_shnu_vol"]),
+			"global_net_buy_qty":        parseInt64Optional(row["glob_ntby_qty"]),
+			"foreign_net_buy_qty_delta": parseInt64Optional(row["frgn_ntby_qty_icdc"]),
 		})
 	}
 	sortFiberMaps(trend, func(left, right fiber.Map) bool {

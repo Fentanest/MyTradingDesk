@@ -208,8 +208,8 @@ func TestPreparedExecutionPreservesLSCallAndRevisionRecheck(t *testing.T) {
 	if status != 400 || len(transport.bodies) != 2 {
 		t.Fatalf("stale revision sent: status=%d calls=%d", status, len(transport.bodies))
 	}
-	normalized := lsNormalizeOrders(map[string]any{"t0425OutBlock1": []any{map[string]any{"ordno": "123", "orgordno": "17", "qty": 2, "ordrem": 1}}}, true)
-	if len(normalized) != 1 || normalized[0]["org_no"] != "17" {
+	normalized, err := lsNormalizeOrders(map[string]any{"t0425OutBlock1": []any{map[string]any{"ordno": "123", "orgordno": "17", "qty": 2, "cheqty": 1, "ordrem": 1, "price": 1000}}}, true)
+	if err != nil || len(normalized) != 1 || normalized[0]["org_no"] != "17" {
 		t.Fatalf("org_no: %+v", normalized)
 	}
 }

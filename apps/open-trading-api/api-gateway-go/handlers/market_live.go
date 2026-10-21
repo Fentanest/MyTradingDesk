@@ -68,16 +68,12 @@ func buildInvestorFlowPayload(d *Deps, c *fiber.Ctx, code, market string, scope 
 		basisDate = investorHistoryQueryDateKST(time.Now()).Format("20060102")
 	}
 	latestFlows := []fiber.Map{}
-	dayVolume := int64(0)
 	if len(history) > 0 {
 		if flows, ok := history[0]["flows"].([]fiber.Map); ok {
 			latestFlows = flows
 		}
-		dayVolume = parseInt64Loose(history[0]["volume"])
 	}
-	// 회원사 스냅샷은 LS t1752(members)로 대체 — 외국계 비중은 당일 누적거래량
-	// 기준으로 재계산해 기존 표시를 유지한다.
-	memberSnapshot, memberSnapshotErr := fetchMemberSnapshotViewLS(d, c, code, market, dayVolume)
+	memberSnapshot, memberSnapshotErr := fetchMemberSnapshotViewLS(d, c, code, market)
 
 	notes := []string{
 		fmt.Sprintf("한투 연속조회·한투 전용 디스크 이력에서 받은 %d거래일 수급과 KIS 장중 추정치를 제공합니다. 당일 일별 수급은 15:40 이후 제공됩니다. 장중 추정치는 외국인/기관만 지원됩니다.", len(history)),
@@ -181,9 +177,9 @@ func fetchInvestorTrendEstimate(d *Deps, c *fiber.Ctx, code string) (fiber.Map, 
 		slots = append(slots, fiber.Map{
 			"slot":              slot,
 			"label":             estimateSlotLabel(slot),
-			"foreignNetQty":     parseInt64Loose(row["frgn_fake_ntby_qty"]),
-			"institutionNetQty": parseInt64Loose(row["orgn_fake_ntby_qty"]),
-			"combinedNetQty":    parseInt64Loose(row["sum_fake_ntby_qty"]),
+			"foreignNetQty":     parseInt64Optional(row["frgn_fake_ntby_qty"]),
+			"institutionNetQty": parseInt64Optional(row["orgn_fake_ntby_qty"]),
+			"combinedNetQty":    parseInt64Optional(row["sum_fake_ntby_qty"]),
 		})
 	}
 	sortFiberMaps(slots, func(left, right fiber.Map) bool {

@@ -130,10 +130,13 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 			// 누적거래대금(원). 피드가 LS `value`(백만원)를 원으로 정규화해 싣는다.
 			// 종전에는 피드 별칭이 `tamt` 하나라 md:last 에 아예 없었고, hero 의
 			// "거래대금" 행이 영구히 렌더되지 않았다.
-			"turnover": int64(math.Round(quote.Turnover)),
+			"turnover": nil,
 			"w52_high": nil,
 			"w52_low":  nil,
 			"source":   "ls-redis",
+		}
+		if quote.Turnover != nil {
+			data["turnover"] = int64(math.Round(*quote.Turnover))
 		}
 		// 체결강도(LS chdegree): 스냅샷에 있을 때만 실어 프론트가 "데이터 없음"과
 		// 실제 값(0 근처 포함)을 구분할 수 있게 한다.
