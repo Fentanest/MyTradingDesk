@@ -185,7 +185,8 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	unavailable := false
 	reason := ""
 	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
-	if observedCommission, ok := contract.resolveObservedCommission(input, notional, quantity); ok {
+	// Explicit account input > observed rate > official default.
+	if observedCommission, ok := contract.resolveObservedCommission(input, notional, quantity); ok && commission.source != "overlay" {
 		commission = observedCommission
 		conservative = false
 		commissionReason = ""

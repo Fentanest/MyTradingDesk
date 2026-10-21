@@ -142,8 +142,8 @@ func TestSWP22F3SettingsSavedOverrideIndependentOfCurrent(t *testing.T) {
 					t.Fatalf("saved patch lost: override=%s error=%v", row.UserOverride, err)
 				}
 				if tc.observed {
-					if row.Current["resolution_status"] != "observed" || row.Current["notional_rate"] != "0.0001" {
-						t.Fatalf("observed current changed: %+v", row.Current)
+					if row.Current["resolution_status"] != "user_asserted" || row.Current["notional_rate"] != "0.0002" {
+						t.Fatalf("saved rate must take precedence: %+v", row.Current)
 					}
 				} else if row.Current != nil {
 					t.Fatalf("fund tax eligibility changed: %+v", row.Current)
@@ -195,5 +195,84 @@ func TestSWP22ProjectionRetainsCommissionAndPartialTotals(t *testing.T) {
 	if len(wire.Data.Totals) != 2 || wire.Data.Totals[0].Currency != "KRW" || wire.Data.Totals[0].GrossReturnPct.Status != "available" ||
 		wire.Data.Totals[0].ProjectedLiquidationCost.Status != "partial" || wire.Data.Totals[0].ProjectedAfterCostReturnPct.ValuePct != nil || source.calls.Load() != 0 {
 		t.Fatalf("aggregate: %s calls=%d", raw, source.calls.Load())
+	}
+}
+
+func TestSWP22F4UserRatePrecedesObservedRate(t *testing.T) {
+	for _, tc := range []struct {
+		name, rate, resolution, source, amount string
+		override                               bool
+	}{
+		{"override", "0.0002", "user_asserted", "overlay", "200", true},
+		{"observed_without_override", "0.0001", "observed", "broker", "100", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps, source, ref := pricingFixtureDepsWithHoldings(t, []portfoliomodel.Holding{
+				{Market: "kr", Symbol: "005930", ListingBoard: "KOSPI", InstrumentType: "stock", Currency: "KRW", Quantity: 10, AveragePrice: 90000, PurchaseAmount: 900000, EvaluationAmount: 1000000},
+			})
+			cache, _ := deps.PortfolioRefresh.Latest()
+			cache.Overview.Accounts[0].Broker = "toss"
+			cache.Overview.Accounts[0].BrokerCommissionRates = []portfoliomodel.BrokerCommissionRate{{Market: "KR", Rate: "0.0001", ObservedAt: time.Now().UTC()}}
+			deps.PortfolioRefresh.SeedCachePinned(cache)
+			deps.PricingSettings.SetKnownAccounts(map[string]string{ref: "toss"})
+			if tc.override {
+				if _, err := deps.PricingSettings.SavePatch(ref, "toss", "toss.kr.stock.krx", map[string]string{"/notional_rate": tc.rate}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source.calls.Store(0)
+			app := fiber.New()
+			RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var settings struct {
+				Data pricingSettingsDTO `json:"data"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&settings); err != nil || response.StatusCode != 200 {
+				t.Fatalf("settings status=%d err=%v", response.StatusCode, err)
+			}
+			found := false
+			for _, row := range settings.Data.Rows {
+				if row.RowID == "toss.kr.stock.krx" {
+					found = true
+					if row.Current == nil || row.Current.NotionalRate == nil || *row.Current.NotionalRate != tc.rate || row.Current.Resolution != tc.resolution {
+						t.Errorf("current=%+v; want rate=%s resolution=%s", row.Current, tc.rate, tc.resolution)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("Toss commission settings row missing")
+			}
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			body := `{"account_ref":"` + ref + `","venue_axis":"J","prices":[{"market":"kr","symbol":"005930","price":"100000","quoted_at":"` + now + `"}]}`
+			response, err = app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(body)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var projection struct {
+				Data struct {
+					Projections []projectionHoldingDTO `json:"projections"`
+				} `json:"data"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&projection); err != nil || response.StatusCode != 200 || len(projection.Data.Projections) != 1 {
+				t.Fatalf("projection status=%d body=%+v err=%v", response.StatusCode, projection, err)
+			}
+			row := projection.Data.Projections[0]
+			if len(row.Components) == 0 {
+				t.Fatalf("missing commission: %+v", row)
+			}
+			commission := row.Components[0]
+			if commission.ComponentID != "broker_commission" || commission.Amount == nil || *commission.Amount != tc.amount || commission.Source == nil || *commission.Source != tc.source {
+				t.Errorf("commission=%+v; want amount=%s source=%s", commission, tc.amount, tc.source)
+			}
+			after, _ := deps.PortfolioRefresh.Latest()
+			if !reflect.DeepEqual(after.Overview.Accounts[0].BrokerCommissionRates, cache.Overview.Accounts[0].BrokerCommissionRates) || source.calls.Load() != 0 {
+				t.Fatal("observed rate changed or broker fetch triggered")
+			}
+		})
 	}
 }

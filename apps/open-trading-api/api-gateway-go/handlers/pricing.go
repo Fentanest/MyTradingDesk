@@ -400,6 +400,10 @@ func pricingCalculationBadge(fields pricingmodel.ChargeFields, market, instrumen
 }
 
 func observedSettingsCharge(fields pricingmodel.ChargeFields, market string, rates []portfoliomodel.BrokerCommissionRate) pricingmodel.ChargeFields {
+	// Explicit account input takes precedence over an observed rate.
+	if fields.Resolution == "user_asserted" {
+		return fields
+	}
 	for _, rate := range rates {
 		if !strings.EqualFold(rate.Market, market) {
 			continue
