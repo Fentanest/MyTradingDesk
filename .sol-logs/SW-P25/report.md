@@ -69,6 +69,7 @@
 - 실제 검사 프로세스는 모두 종료했다. 대화 밖 실행·감시를 남기지 않았다.
 - 작업 공간 내 target, TMPDIR 시험 자료, 이번에 독립 복사한 TypeScript를 삭제했다. `/tmp`·실주문·운영 데이터 변경 없음.
 - 제품 변경은 interpreter.rs, replay.rs, replay_daily_tests.rs, main.rs의 :911 호출, history.rs의 미리보기 전용 함수다. 공통 CHANGELOG·review-notes·배정 표는 병렬 소유 규칙에 따라 수정하지 않았다. 통합 담당이 이 보고를 취합한다.
-- 보존용 커밋 결과는 아래에 기록한다. push·정식 통합·배포는 수행하지 않는다.
+- 제품·시험·원문·검사 증거 보존 커밋: `fb1ffd0c` (`fix: align preview auxiliary daily bars at calendar settlement`). 지정 Co-Authored-By를 포함했다. 이 문단을 확정하는 후속 보고 커밋에는 제품 변경이 없으며 위 테스트 입력 해시는 유지된다. push·정식 통합·배포는 수행하지 않았다.
+- 한 번의 혼합 셸 호출에서 보고서 재-staging이 index.lock read-only 오류로 실패했으나, 이후 허가된 Git 전용 호출의 실제 보존 커밋은 성공했다. 권한 우회·승인 요청은 없었다. 원시 로그·원문 발췌의 공백은 증거 해시 보존을 위해 바꾸지 않았다. 제품 diff의 공백 검사는 통과했다.
 
 서명 — Codx
