@@ -92,11 +92,13 @@ function money(value: number | null | undefined, currency: "krw" | "usd") {
 }
 const portfolioDual = (amount: WebMoney) => `${money(amount.krw, "krw")} / ${money(amount.usd, "usd")}`;
 
-/** Portfolio state words: short facts, no HTTP codes or internal handling notes. */
+/** Portfolio state words: short facts only. Every status maps here; none falls back
+ * to the shared toss-web labels (they carry handling notes such as session files). */
 const portfolioWebState = (status: string) => ({
- blocked: "조회 실패", rate_limited: "조회 지연", format_error: "조회 실패", request_blocked: "조회 실패", redirect_blocked: "조회 실패",
- account_mismatch: "계좌 확인 불가", account_unverified: "계좌 확인 불가", inconsistent_data: "합계 불일치", operator_auth_required: "미조회", operator_token_unconfigured: "미조회",
-} as Record<string, string>)[status] ?? webStateLabel(status);
+ ok: "조회 완료", not_queried: "조회 중", web_session_missing: "토스 웹 로그인 필요", web_session_expired: "토스 웹 로그인 필요",
+ previous_month: "이전 달 값", partial: "일부 조회 실패", inconsistent_data: "합계 불일치",
+ account_mismatch: "계좌 확인 불가", account_unverified: "계좌 확인 불가", rate_limited: "조회 지연",
+} as Record<string, string>)[status] ?? "조회 실패";
 /** Portfolio Toss web supplement shown to the account holder: amounts, states and
  * times only. Operator authentication and login procedures are not part of this
  * screen (the desk keeps TossWebAssets). */

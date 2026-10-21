@@ -41,6 +41,7 @@ const constants = { RETRY_MS: 30_000, REFRESH_MIN_MS: 60_000, REFRESH_MAX_MS: 60
 const functions = ["finitePoints", "twrChartPoints", "defaultTwrAccount", "ReturnCurve", "ReturnFact", "TwrChart", "relativePercentage", "PublicReturnChart"].map(fn).join("\n");
 const keepLast = source.text.includes("function keepLastPerformance") ? execute<(previous: PortfolioPageData | null, fresh: PortfolioPageData) => PortfolioPageData>(`${fn("keepLastPerformance")}; return keepLastPerformance;`) : (_: unknown, fresh: PortfolioPageData) => fresh;
 const defaultAccount = execute<(data: PortfolioPageData) => string>(`${functions}; return defaultTwrAccount;`);
+const applyPage = source.text.includes("function applyPortfolioPage") ? execute<unknown>(`${["finitePoints", "twrChartPoints", "defaultTwrAccount", "autoTwrAccount", "keepLastPerformance", "applyPortfolioPage"].map(fn).join("\n")}; return applyPortfolioPage;`) : undefined;
 const Chart = execute<React.ComponentType<{ points: PortfolioTWRPoint[]; readFailed?: boolean }>>(`${functions}; return TwrChart;`);
 function fixture(): PortfolioPageData {
   return decodePortfolioPage(JSON.parse(readFileSync(new URL("../../../../../../../tests/fixtures/n13-stage3/page-v3.json", import.meta.url), "utf8")));
@@ -65,7 +66,7 @@ function load(reads: { snapshots: () => Promise<PortfolioPageData>; overview: ()
     getPortfolioPublicPerformance: reads.performance ?? (async () => ({ schema_version: 2, as_of_date: "", status: "no_data", curve: [], period_returns_pct: { one_day: null, one_month: null, ytd: null, all: null } })),
     setPageBusy: (value: boolean) => { state.busy = value; }, setError: (message: string) => { state.error = message; },
     setData: (value: PortfolioPageData | ((previous: PortfolioPageData | null) => PortfolioPageData)) => { state.data = typeof value === "function" ? value(state.data) : value; },
-    keepLastPerformance: keepLast,
+    keepLastPerformance: keepLast, applyPortfolioPage: applyPage, shownPage: { current: null },
     setPublicPerformance: (value: PortfolioPublicPerformance) => { state.publicPerformance = value; },
     setPublicFailed: (value: boolean) => { state.publicFailed = value; }, setPublicBusy: (value: boolean) => { state.publicBusy = value; },
     setTimeout: (callback: () => void, delay: number) => { state.timers.push({ delay, callback }); return state.timers.length; }, clearTimeout() {},
@@ -493,4 +494,62 @@ test("SW-P5-F2 B3 a pending performance read does not block the page retry", asy
   const run = load({ snapshots: async () => { throw new Error("503"); }, overview: async () => { throw new Error("503"); }, performance: () => new Promise(() => {}) });
   await tick(); await tick(); await tick();
   assert.deepEqual(run.state.timers.map(timer => timer.delay), [30_000]);
+});
+
+// Astra r2 B1: the chart the user sees goes through the real selection path; a read failure keeps the account and its curve.
+test("SW-P5-F3 B1 read_failed keeps the automatically selected account and its curve", async () => {
+  const good = page([[0], [0, 1.5]]); // fixture_0 one point, fixture_1 two points
+  good.twr[1].points[1].date = "2026-10-19";
+  const failed = page([[], []]);
+  failed.twr = []; failed.twr_status = "read_failed";
+  failed.performance_state = { ...failed.performance_state!, status: "unavailable", reason: "read_failed" };
+  const answers = [good, failed];
+  const run = load({ snapshots: async () => { throw new Error("cached 503"); }, overview: async () => answers.shift() ?? good });
+  await tick(); await tick();
+  assert.equal(run.state.selected, "fixture_1");
+  run.fireDelay(60_000); await tick(); await tick(); await tick();
+  assert.equal(run.state.selected, "fixture_1");
+  const declarations = ["activeTWR", "twrValuation"].map(declaration).join("\n");
+  const chart = find(node => ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === "TwrChart" && node.getText(source).includes("activeTWR"));
+  const html = renderToStaticMarkup(execute<React.ReactElement>(`${functions}\n${declarations}\nreturn ${chart.getText(source)};`, { data: run.state.data, selectedAccount: run.state.selected }));
+  assert.match(html, /portfolio-twr-chart/);
+  assert.match(html, /조회 실패 · 2026-10-19 기준 마지막 기록/);
+  // A later page where an earlier account also becomes drawable keeps the account on screen.
+  const both = load({ snapshots: async () => page([[0], [0, 1]]), overview: async () => page([[0, 3], [0, 1]]) });
+  await tick(); await tick(); await tick();
+  assert.equal(both.state.selected, "fixture_1");
+  // Normal control: an automatic fallback still moves to an account that gains a drawable curve.
+  const fallback = load({ snapshots: async () => page([[0], []]), overview: async () => page([[0], [0, 2]]) });
+  await tick(); await tick(); await tick();
+  assert.equal(fallback.state.selected, "fixture_1");
+});
+
+// Astra r2 B2: a refresh joins the performance read in flight; its late answer is used.
+test("SW-P5-F3 B2 a page refresh joins a slow performance read instead of cancelling it", async () => {
+  const two: PortfolioPublicPerformance = { schema_version: 2, as_of_date: "2026-10-20", status: "available", curve: [{ date: "2026-10-19", cumulative_return_pct: 0 }, { date: "2026-10-20", cumulative_return_pct: 1 }], period_returns_pct: { one_day: 1, one_month: null, ytd: null, all: 1 } };
+  let reads = 0; let answer!: (value: PortfolioPublicPerformance) => void;
+  const run = load({ snapshots: async () => fixture(), overview: async () => fixture(), performance: () => { reads += 1; return new Promise(resolve => { answer = resolve; }); } });
+  await tick(); await tick();
+  run.fireDelay(60_000); await tick(); await tick(); // scheduled page refresh while the first read is pending
+  assert.equal(reads, 1);
+  answer(two); await tick(); await tick();
+  assert.equal(run.state.publicPerformance, two);
+  // Normal control: once it completed, the next scheduled refresh reads again.
+  run.fireDelay(60_000); await tick(); await tick();
+  assert.equal(reads, 2);
+});
+
+test("SW-P5-F3 US session lookup joins a lookup in flight when the tab returns", async () => {
+  let calls = 0; let release!: (value: unknown) => void; let onVisibility!: () => void;
+  execute(effect('authorityLifetime.refresh("NAS")'), {
+    useEffect: (callback: () => unknown) => callback(), ...constants,
+    authorityLifetime: { refresh: () => { calls += 1; return new Promise(resolve => { release = resolve; }); }, reset() {} },
+    setUsAuthority() {}, setTimeout: () => 1, clearTimeout() {}, performance: { now: () => 1_000 },
+    document: { visibilityState: "visible", addEventListener: (_: string, handler: () => void) => { onVisibility = handler; }, removeEventListener() {} },
+  });
+  onVisibility(); onVisibility();
+  assert.equal(calls, 1);
+  release({ state: "unavailable", reason: "authority_request_failed" }); await tick();
+  onVisibility();
+  assert.equal(calls, 2);
 });

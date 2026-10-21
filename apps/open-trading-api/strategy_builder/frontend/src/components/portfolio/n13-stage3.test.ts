@@ -39,3 +39,8 @@ test("SW-P5 one money format per currency and tiny nonzero returns are not shown
  assert.equal(decimalPercent("0.000000000000"),"0.00%");
  assert.equal(decimalPercent("-41.93"),"-41.93%");
 });
+
+test("SW-P5-F3 D+2 cash basis of KIS (SW-P2-F7), Kiwoom and LS, and a short label for an unknown basis",()=>{
+ for(const basis of ["kis_prvs_rcdl_excc_amt","kiwoom_krw_d2","ls_krw_d2"])assert.equal(cashBasisLabel(basis),"D+2 예수금");
+ assert.equal(cashBasisLabel("new_server_basis"),"예수금");
+});

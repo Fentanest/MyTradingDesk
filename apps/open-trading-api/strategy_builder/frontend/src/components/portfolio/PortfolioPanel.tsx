@@ -33,7 +33,7 @@ import {
   type PortfolioProjection,
 } from "@/lib/api/pricing";
 import { loadAfterCostPreference, saveAfterCostPreference } from "@/lib/portfolio-preferences";
-import { captureSummaryLabel, decimalDirection, decimalMoney, decimalPercent, decimalSubtract, decimalText, excludedAccounts, metricScopeLabel, nativeMetricDisplay, stableAccountLabels, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
+import { brokerName, captureSummaryLabel, decimalDirection, decimalMoney, decimalPercent, decimalSubtract, decimalText, excludedAccounts, metricScopeLabel, nativeMetricDisplay, stableAccountLabels, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
 import { NativeCashValue } from "./NativeCashValue";
 import { PortfolioTossWeb } from "./TossWebAssets";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
@@ -66,6 +66,27 @@ function twrChartPoints(points: readonly PortfolioTWRPoint[]) {
 function defaultTwrAccount(data: PortfolioPageData): string {
   return data.twr.find(account => twrChartPoints(account.points).length >= 2)?.account_ref
     || data.valuations[0]?.account_ref || data.twr[0]?.account_ref || "";
+}
+
+/** Automatic choice keeps the account already on screen while its curve (fresh or
+ * kept after a read failure) can still be drawn; otherwise it takes the default. */
+function autoTwrAccount(data: PortfolioPageData, current: string): string {
+  const shown = data.twr.find(account => account.account_ref === current);
+  return current && shown && twrChartPoints(shown.points).length >= 2 ? current : defaultTwrAccount(data);
+}
+
+/** One place applies a page response: keep the last successful curves, then the automatic account choice from that same result. */
+function applyPortfolioPage(
+  shown: { current: PortfolioPageData | null },
+  fresh: PortfolioPageData,
+  setData: (value: PortfolioPageData) => void,
+  setSelectedAccount: (update: (current: string) => string) => void,
+  userSelectedAccount: { current: boolean },
+) {
+  const kept = keepLastPerformance(shown.current, fresh);
+  shown.current = kept;
+  setData(kept);
+  setSelectedAccount((current) => userSelectedAccount.current ? current : autoTwrAccount(kept, current));
 }
 
 /** A performance read failure keeps the last successful curves on screen: the
@@ -150,6 +171,8 @@ export function PortfolioPanel() {
   const [reloadSequence, setReloadSequence] = useState(0);
   const [selectedAccount, setSelectedAccount] = useState("");
   const userSelectedAccount = useRef(false);
+  // The page last applied, so a failed read can keep its curves (shared by the load and projection-stale reloads).
+  const shownPage = useRef<PortfolioPageData | null>(null);
   const [krSession, setKrSession] = useState("UN");
   const [afterCostEnabled, setAfterCostEnabled] = useState(false);
   const [projectionBusy, setProjectionBusy] = useState(false);
@@ -178,9 +201,13 @@ export function PortfolioPanel() {
       if (timer != null) clearTimeout(timer);
       timer = setTimeout(() => { void refresh(); }, delay);
     };
+    let inFlight = false;
     const refresh = async () => {
-      const result = await authorityLifetime.refresh("NAS");
-      // A newer refresh (visibility) owns the next schedule.
+      // Returning to the tab joins a lookup already in flight instead of superseding it.
+      if (inFlight) return;
+      inFlight = true;
+      let result;
+      try { result = await authorityLifetime.refresh("NAS"); } finally { inFlight = false; }
       if (cancelled || (result.state === "unavailable" && result.reason === "superseded_response")) return;
       if (result.state !== "available") {
         setUsAuthority(undefined);
@@ -207,7 +234,8 @@ export function PortfolioPanel() {
 
   // Page and relative performance are read and retried independently: one read
   // pending or failing never blocks the other's schedule, a failure keeps the last
-  // successful values, and a later response of an aborted read is dropped.
+  // successful values, and a refresh never cancels a read in flight (the page is
+  // rescheduled only after it completes; the performance read is joined).
   useEffect(() => {
     let disposed = false;
     let loaded = false;
@@ -215,10 +243,12 @@ export function PortfolioPanel() {
     let publicTimer: ReturnType<typeof setTimeout> | null = null;
     let active: AbortController | null = null;
     let publicActive: AbortController | null = null;
+    // A refresh joins a read already in flight instead of cancelling it; its answer
+    // is used when it arrives. Only unmount (or a manual reload) aborts it.
     const runPublic = async () => {
+      if (publicActive) return;
       if (publicTimer != null) clearTimeout(publicTimer);
       publicTimer = null;
-      publicActive?.abort();
       const controller = new AbortController();
       publicActive = controller;
       try {
@@ -231,6 +261,7 @@ export function PortfolioPanel() {
         setPublicFailed(true);
         publicTimer = setTimeout(() => { void runPublic(); }, RETRY_MS);
       } finally {
+        if (publicActive === controller) publicActive = null;
         if (!controller.signal.aborted) setPublicBusy(false);
       }
     };
@@ -246,8 +277,7 @@ export function PortfolioPanel() {
             const cached = await getPortfolioSnapshots(controller.signal);
             if (controller.signal.aborted) return;
             loaded = true;
-            setData((previous) => keepLastPerformance(previous, cached));
-            setSelectedAccount((current) => userSelectedAccount.current ? current : defaultTwrAccount(cached));
+            applyPortfolioPage(shownPage, cached, setData, setSelectedAccount, userSelectedAccount);
           } catch {
             if (controller.signal.aborted) return;
             // The cached read failing must not block the fresh read.
@@ -256,9 +286,8 @@ export function PortfolioPanel() {
         const fresh = await getPortfolioOverview(controller.signal);
         if (controller.signal.aborted) return;
         loaded = true;
-        setData((previous) => keepLastPerformance(previous, fresh));
+        applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, userSelectedAccount);
         setError("");
-        setSelectedAccount((current) => userSelectedAccount.current ? current : defaultTwrAccount(fresh));
         next = fresh.next_refresh_at;
       } catch (cause) {
         if (!controller.signal.aborted) setError(portfolioErrorMessage(cause));
@@ -350,7 +379,7 @@ export function PortfolioPanel() {
             if (cause.stale === "pricing_revision") setPricingChangeSequence((current) => current + 1);
             else {
               const fresh = await getPortfolioOverview(signal);
-              if (!signal.aborted) setData((previous) => keepLastPerformance(previous, fresh));
+              if (!signal.aborted) applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, userSelectedAccount);
             }
           }
           throw cause;
@@ -447,7 +476,7 @@ export function PortfolioPanel() {
             <span className={`ds-badge ${performanceFailed ? "ds-negative" : "ds-badge--muted"}`} data-testid="portfolio-public-return-status">{publicPerformanceLabel(performanceBusy, performanceFailed, displayedPerformance?.status)}{performanceStale ? " · 갱신 실패" : ""}</span>
           </div>
           <p className="ds-caption" data-testid="portfolio-performance-composition">
-            {pagePerformance && aggregate ? `포함 계좌 ${aggregate.included_accounts.map(a => labelsRef.current.get(a.account_ref) || a.broker.toUpperCase()).join(", ") || "없음"} (${aggregate.included_accounts.length}/${aggregate.expected_accounts}) · ` : ""}
+            {pagePerformance && aggregate ? `포함 계좌 ${aggregate.included_accounts.map(a => labelsRef.current.get(a.account_ref) || brokerName(a.broker)).join(", ") || "없음"} (${aggregate.included_accounts.length}/${aggregate.expected_accounts}) · ` : ""}
             시작일 {displayedPerformance?.curve[0]?.date || "—"}
           </p>
           <PublicReturnChart data={displayedPerformance} busy={performanceBusy} failed={performanceFailed} />

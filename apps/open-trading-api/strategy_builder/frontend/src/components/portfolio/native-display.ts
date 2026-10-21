@@ -58,11 +58,11 @@ export function decimalDirection(value: string | null | undefined) { if (value =
 export function stableAccountLabels(accounts: readonly { broker: string; broker_label: string; account_ref: string }[], previous: ReadonlyMap<string, string> = new Map()) {
  const labels = new Map(previous); const counts = new Map<string, number>();
  for (const label of labels.values()) { const match = /^(.*) · 계좌 (\d+)$/.exec(label); if (match) counts.set(match[1], Math.max(counts.get(match[1]) ?? 0, Number(match[2]))); }
- for (const a of [...accounts].sort((a,b) => `${a.broker}:${a.account_ref}`.localeCompare(`${b.broker}:${b.account_ref}`))) { if (labels.has(a.account_ref)) continue; const broker = a.broker_label || brokerNames[a.broker] || a.broker.toUpperCase(); const count = (counts.get(broker) ?? 0) + 1; counts.set(broker, count); labels.set(a.account_ref, `${broker} · 계좌 ${count}`); }
+ for (const a of [...accounts].sort((a,b) => `${a.broker}:${a.account_ref}`.localeCompare(`${b.broker}:${b.account_ref}`))) { if (labels.has(a.account_ref)) continue; const broker = a.broker_label || brokerName(a.broker); const count = (counts.get(broker) ?? 0) + 1; counts.set(broker, count); labels.set(a.account_ref, `${broker} · 계좌 ${count}`); }
  return labels;
 }
 
-export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kis_frcr_dncl_amt1:"외화 예수금(통화별 증거금 조회)",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금",toss_usd_buying_power:"주문가능 현금",cash_unavailable:"미조회",cash_unverified:"미확인",legacy_response_unverified:"미확인"} as Record<string,string>)[basis] ?? "예수금"; }
+export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_prvs_rcdl_excc_amt:"D+2 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kis_frcr_dncl_amt1:"외화 예수금(통화별 증거금 조회)",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금",toss_usd_buying_power:"주문가능 현금",cash_unavailable:"미조회",cash_unverified:"미확인",legacy_response_unverified:"미확인"} as Record<string,string>)[basis] ?? "예수금"; }
 export function portfolioStateLabel(state: string) { return ({available:"확인",complete:"조회 완료",partial:"일부 미조회",exchange_rate_unavailable:"환율 확인 대기",unavailable:"확인 불가",coverage_unverified:"기록 확인 불가",legacy_coverage_unverified:"이전 기록 확인 불가",market_closed:"기준일 휴장 · 기록 없음",pending:"확인 대기",source_unavailable:"미조회",write_error:"저장 실패",read_failed:"조회 실패",no_records:"기록 없음",no_data:"기록 없음"} as Record<string,string>)[state] ?? "확인 중"; }
 
 /** Completed account counts do not prove the stored daily record is verified. */
@@ -105,7 +105,9 @@ export function performanceSummaryLabel(data?: PortfolioPageData | null): string
  return `수익률 기록 ${state?.complete_accounts ?? 0}/${state?.expected_accounts ?? 0}계좌 · ${performanceRecordLabel(state?.reason, state?.logical_date)}`;
 }
 
-const accountName = (account: Pick<PortfolioPageValuation, "broker" | "broker_label">) => account.broker_label || brokerNames[account.broker] || account.broker.toUpperCase();
+/** Korean broker name; an unknown code never reaches the screen as raw text. */
+export const brokerName = (broker: string) => brokerNames[broker] || "기타 증권사";
+const accountName = (account: Pick<PortfolioPageValuation, "broker" | "broker_label">) => account.broker_label || brokerName(account.broker);
 const metricsComplete = (total: NativeTotal | undefined) => !total || [total.purchase_amount, total.evaluation_amount, total.cash_amount].every(metric => metric.status === "available");
 
 /** What part of one account is unread, from the same per-currency metrics the table shows. */
@@ -122,7 +124,7 @@ export function captureSummaryLabel(data: Pick<PortfolioPageData, "valuations" |
  if (!data) return "잔고 조회 중";
  const complete = data.valuations.filter(account => account.status === "complete").length;
  const unread = data.valuations.filter(account => account.status !== "complete").map(account => `${accountName(account)} ${accountUnreadDetail(account)}`.trim());
- const failed = [...new Set(data.broker_errors.map(item => brokerNames[item.broker] || "기타 증권사"))];
+ const failed = [...new Set(data.broker_errors.map(item => brokerName(item.broker)))];
  return [
   `조회 완료 ${complete}계좌`,
   unread.length ? `일부 미조회 ${unread.length}계좌(${unread.join(", ")})` : "",

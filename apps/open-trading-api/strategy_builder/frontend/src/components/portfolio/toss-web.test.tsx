@@ -70,10 +70,21 @@ test("SW-P5 portfolio Toss summary has no operator procedure and uses the portfo
  assert.match(html, /공식 총평가\(현금 포함\)<\/dt><dd[^>]*>150,000원 \/ 1,000.00 USD/);
  assert.match(html, /USD 총자산\(현금·채권 포함\) · 마지막 채권 값<\/dt><dd[^>]*>1,100.00 USD/);
  assert.match(html, /이번 달 실현손익\(전 시장\) 2026-10<\/dt><dd[^>]*>1,400원 \/ 미조회/);
- assert.match(html, /2026-10-19 21:00:00 KST · 응답 시간 초과/);
+ assert.match(html, /2026-10-19 21:00:00 KST · 조회 실패/);
  assert.match(html, /24시간 미만/);
  const missing = renderToStaticMarkup(<PortfolioTossWebSummary data={null} />);
- assert.match(missing, /채권·실현손익: 토스 웹 로그인 필요/);
+ assert.match(missing, /토스 웹 로그인 필요/);
  assert.match(missing, /채권 평가 합계<\/dt><dd[^>]*>미조회/);
  assert.doesNotMatch(renderToStaticMarkup(<TossWebAssets data={summary} officialUSD={1000} />), /150,000원/); // the desk component is unchanged
+});
+
+// Astra r2 B3: handling notes from the shared toss-web labels never reach the portfolio.
+test("SW-P5-F3 B3 portfolio Toss summary shows short states for internal statuses", () => {
+ for (const status of ["session_file_error", "invalid_session", "blocked", "format_error", "redirect_blocked", "unknown_new_code"]) {
+  const html = renderToStaticMarkup(<PortfolioTossWebSummary data={{ ...data, status }} />);
+  assert.match(html, /role="status">조회 실패</);
+  assert.doesNotMatch(html, /세션 파일|session|403|429|웹 보강|형식|차단/);
+ }
+ assert.match(renderToStaticMarkup(<PortfolioTossWebSummary data={{ ...data, status: "ok" }} />), /role="status">조회 완료</);
+ assert.match(renderToStaticMarkup(<PortfolioTossWebSummary data={null} />), /role="status">토스 웹 로그인 필요</);
 });
