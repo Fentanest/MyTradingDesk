@@ -908,12 +908,11 @@ async fn execute_strategy_at(
                                     "timestamp": crate::util::now_kst_naive().format("%H:%M:%S").to_string(),
                                 }));
                         }
-                        match graph_runtime::replay::replay_execute_preview_with_context(
-                            plan,
-                            code,
-                            &candles,
-                            Some(&series_context),
-                        ) {
+                        match history::preview_visibility(
+                            &state.data_root, code, selected_session, now, plan, &candles, &series_context,
+                        ).and_then(|(decisions, visible)| graph_runtime::replay::replay_execute_preview_with_visibility(
+                            plan, code, &candles, Some(&series_context), Some((&decisions, &visible)),
+                        )) {
                             Ok(preview) => {
                                 logs.push(json!({
                                 "type": "info",
@@ -939,13 +938,13 @@ async fn execute_strategy_at(
                                 }
                             }
                             Err(err) => {
-                                warnings.push(format!("{code}: graph preview error: {err}"));
+                                warnings.push(format!("{code}: 미리보기 중단 · {err}"));
                                 strategy::SignalResult {
                                     code: code.clone(),
                                     name: code.clone(),
                                     action: strategy::Action::Hold,
                                     strength: 0.0,
-                                    reason: format!("graph preview error: {err}"),
+                                    reason: format!("미리보기 중단 · {err}"),
                                 }
                             }
                         }

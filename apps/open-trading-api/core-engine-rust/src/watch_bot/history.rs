@@ -102,6 +102,97 @@ pub(super) fn coordinate(
     })
 }
 
+/// Preview-only settlement axes. OHLCV and original calculation labels stay intact.
+/// Both the base decision and every auxiliary read use the history-cache authority.
+pub(crate) fn preview_visibility(
+    root: &str,
+    symbol: &str,
+    session: &str,
+    now: chrono::DateTime<Utc>,
+    plan: &model::RuntimeGraphPlan,
+    candles: &[Candle],
+    context: &RuntimeSeriesContext,
+) -> Result<(Vec<Candle>, RuntimeSeriesContext), String> {
+    use crate::candle_expectations::{DateRange, FormingReason, PeriodOutcome, SlotOutcome};
+    let mut visible = context.clone();
+    let mut decisions = candles.to_vec();
+    if context.series.is_empty() && context.benchmarks.is_empty() {
+        return Ok((decisions, visible));
+    }
+    // Keep the public warning short; retain the authority's reason in tracing.
+    let unavailable = |message: &str, cause: &dyn std::fmt::Debug| {
+        tracing::warn!(reason = ?cause, "preview visibility: {message}");
+        message.to_string()
+    };
+    let engine = crate::history_cache::expectation_engine(root)
+        .map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
+    let shift = |target: &str, timeframe: &str, rows: &mut Vec<Candle>| -> Result<(), String> {
+        if rows.is_empty() { return Ok(()); }
+        // Preserve the separate U35 year authority, already used by history_cache.
+        if timeframe == "1y" && matches!(target, "spx" | "comp" | "dji") {
+            for row in rows { row.ts = crate::history_cache::index_year_visible_at(row.ts); }
+            return Ok(());
+        }
+        let key = coordinate(root, symbol, target, timeframe, session)
+            .map_err(|error| unavailable("봉 시장 미확인", &error))?;
+        let date = |ts| chrono::DateTime::from_timestamp(ts, 0)
+            .ok_or_else(|| unavailable("봉 시각 미확인", &ts));
+        let mut settlements = std::collections::BTreeMap::new();
+        if minute_ncnt(timeframe).is_some() {
+            let dates = rows.iter().map(|row| {
+                series::freshness::trading_date(&key.session, date(row.ts)?, true)
+                    .map_err(|error| unavailable("봉 거래일 미확인", &error))
+            }).collect::<Result<std::collections::BTreeSet<_>, String>>()?;
+            for day in dates {
+                let outcome = engine.expected_slots(&key.session, day, timeframe)
+                    .map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
+                let SlotOutcome::Available { slots, .. } = outcome else {
+                    return Err(unavailable("봉 확정 달력 미확인", &outcome));
+                };
+                settlements.extend(slots.into_iter().map(|slot| (slot.ts, slot.settled_at)));
+            }
+        } else {
+            let venue = series::freshness::session_venue(&key.session)
+                .map_err(|error| unavailable("봉 시장 미확인", &error))?;
+            let outcome = engine.expected_periods(
+                &key.session, if venue == "us" { "regular" } else { venue }, &key.timeframe,
+                DateRange { start: date(rows[0].ts)?.date_naive(),
+                    end: date(rows.last().unwrap().ts)?.date_naive(), as_of: now },
+            ).map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
+            let PeriodOutcome::Available { periods, .. } = outcome else {
+                return Err(unavailable("봉 확정 달력 미확인", &outcome));
+            };
+            for period in periods {
+                let at = match period.forming_reason {
+                    Some(ref reason @ FormingReason::RemainingDatesUnverified { .. }) =>
+                        return Err(unavailable("봉 확정 달력 미확인", reason)),
+                    Some(FormingReason::NotYetEnded) => i64::MAX,
+                    _ => period.settlement_at,
+                };
+                settlements.insert(period.physical_ts, at);
+            }
+        }
+        for row in rows {
+            row.ts = *settlements.get(&row.ts).ok_or_else(|| unavailable("봉 확정 시각 미확인", &row.ts))?;
+        }
+        Ok(())
+    };
+    shift("self", &context.base_timeframe, &mut decisions)?;
+    if decisions.iter().any(|bar| bar.ts > now.timestamp()) {
+        return Err("기본 봉 미확정".into());
+    }
+    model::collect_series_visibility(plan, &context.base_timeframe)?;
+    // Historical data contains final OHLCV, not the forming values observed then.
+    // Even explicit forming references must wait for settlement in preview replay.
+    for (series_ref, rows) in &mut visible.series {
+        shift(&series_ref.target, &series_ref.timeframe, rows)?;
+    }
+    for benchmark in visible.benchmarks.values_mut() {
+        shift(&benchmark.resolved_target, &benchmark.timeframe, &mut benchmark.candles)?;
+    }
+    Ok((decisions, visible))
+}
+
 // F4: only capped minute inputs need convergence guards. Source: indicators.rs
 // ema: q=1-2/(n+1), Wilder (rsi/atr/adx): q=1-1/n. After k updates the
 // seed residual is q^k, so k=ceil(ln(1e-6)/ln(q)), PLUS the seed window.
