@@ -72,10 +72,10 @@ export const pricingCalculationCode = (row: Pick<PricingSettingsRow, "calculatio
   row.calculation_badge_code || legacyCalculationCode[row.calculation_badge] || "";
 export const pricingCalculationText = (row: Pick<PricingSettingsRow, "calculation_badge" | "calculation_badge_code">) =>
   calculationCodeText[pricingCalculationCode(row)] ?? row.calculation_badge;
-// A row the user overrode for this account: the gateway marks it user_asserted and its value differs from the default.
-const chargeValue = (fields: PricingChargeFields) => JSON.stringify([fields.notional_rate ?? null, fields.per_share ?? null, fields.fixed ?? null, fields.rules ?? null]);
-export const pricingOverridden = (row: Pick<PricingSettingsRow, "current" | "default">) =>
-  !!row.current && row.current.resolution_status === "user_asserted" && chargeValue(row.current) !== chargeValue(row.default);
+// A row with an account override: the gateway marks only overridden rows user_asserted
+// (pricing/store.go applyOverride), whatever value was saved — even one equal to the default.
+export const pricingOverridden = (row: Pick<PricingSettingsRow, "current">) =>
+  row.current?.resolution_status === "user_asserted";
 // Account overlay warnings from the gateway are internal codes; show counts in user terms.
 export function pricingWarningTexts(warnings: string[]): string[] {
   const orphan = warnings.filter((warning) => warning.startsWith("orphan_override:")).length;

@@ -67,7 +67,7 @@ function shiftDecimal(value: string, places: number): string | null {
 /** "0.0036396" (%) → "0.000036396"; null unless 0 ≤ value < 100. */
 export function percentToRatio(percent: string): string | null {
   const ratio = shiftDecimal(percent, -2);
-  return ratio != null && Number(ratio) < 1 ? ratio : null;
+  return ratio != null && /^0(\.|$)/.test(ratio) ? ratio : null; // integer part 0 ⇔ below 100%, compared as text
 }
 /** "0.00015" → "0.015" (%). */
 export const ratioToPercent = (ratio: string): string | null => shiftDecimal(ratio, 2);

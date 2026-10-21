@@ -5,6 +5,7 @@ import ts from "typescript";
 import { ApiError } from "@/lib/api/client";
 import { stableAccountLabels } from "@/components/portfolio/native-display";
 import { percentToRatio, ratioToPercent } from "./pricing-display";
+import type { PricingChargeFields } from "@/lib/api/pricing";
 
 // SW-P6 D08·D37: execute the actual Panel load/select/write code with
 // controllable responses. Late answers for an earlier account must not move the
@@ -330,4 +331,19 @@ test("SW-P6-F9 control: defaults show in percent and an out-of-range percent is 
   assert.deepEqual(state.error, { account: "acct_A", text: "요율은 0 이상 100 미만의 퍼센트 숫자로 입력하세요." });
   const panelText = source.getFullText() + readFileSync(new URL("./pricing-display.ts", import.meta.url), "utf8");
   for (const banned of ["보수적", "가정", "미상", "BanKIS", "소수 비율", "비공식 출처", "요율 유형 미지정"]) assert.ok(!panelText.includes(banned), banned);
+});
+
+// SW-P6-F10: "직접 입력" follows the gateway's override marker, not a value comparison.
+test("SW-P6-F10 a saved rate equal to the default is still an own-account rate with 기본값으로", async () => {
+  const { pricingOverridden } = await import("./PricingSettingsPanel");
+  const base = { notional_rate: "0.00015", resolution_status: "verified" } as PricingChargeFields;
+  assert.equal(pricingOverridden({ current: { ...base, resolution_status: "user_asserted" } }), true);
+});
+
+test("SW-P6-F10 control: a default row is not marked, and 99.9999999999999999% is accepted", async () => {
+  const { pricingOverridden } = await import("./PricingSettingsPanel");
+  const base = { notional_rate: "0.00015", resolution_status: "verified" } as PricingChargeFields;
+  assert.equal(pricingOverridden({ current: base }), false);
+  assert.equal(percentToRatio("99.9999999999999999"), "0.999999999999999999");
+  assert.equal(percentToRatio("100.0"), null);
 });
