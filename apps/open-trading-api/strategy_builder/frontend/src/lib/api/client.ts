@@ -52,12 +52,14 @@ export type ApiRequestOptions = SharedApiRequestOptions;
 
 /**
  * 화면에 옮겨도 되는 서버·예외 문구인지 — HTTP 상태 조각은 떼고, 한글이 없거나 알려진
- * 영문 오류 꼴만 fallback 으로 바꾼다.
- * Raw transport/runtime error forms (Go, Node, browser). Only these, or text
- * with no Korean at all, are replaced. Names inside a Korean fact (stock,
- * venue, indicator, job, strategy, expression function) stay on screen.
+ * 영문 원문 오류 꼴만 가린다. 한국어 사실 안의 이름(종목·지표·작업·전략·조건·수식 함수,
+ * 소문자로 지은 이름 포함)은 남긴다.
+ * Raw transport/runtime error forms (Go, Rust reqwest/serde, Node, browser).
  */
-const RAW_ERROR_FORM = /(dial tcp|connection (?:refused|reset)|i\/o timeout|timed out|\btimeout\b|\bEOF\b|\bECONN[A-Z]+|\bENOTFOUND\b|Failed to fetch|NetworkError|socket hang up|context deadline exceeded|broken pipe|no such host|Unexpected end of JSON|status code \d{3})/i;
+const RAW_ERROR_FORM = /(dial tcp|connection (?:refused|reset)|i\/o timeout|timed out|timeout (?:exceeded|awaiting)|\bECONN[A-Z]+|\bENOTFOUND\b|Failed to fetch|NetworkError|socket hang up|context deadline exceeded|broken pipe|no such host|Unexpected end of JSON|status code \d{3}|error sending request|error decoding response|invalid character '|cannot unmarshal|x509: |certificate signed by unknown authority)/i;
+/** Case-sensitive raw tokens: EOF in capitals is an I/O error, not a word. */
+const RAW_ERROR_TOKEN = /\bEOF\b/;
+const isRawError = (text: string) => RAW_ERROR_FORM.test(text) || RAW_ERROR_TOKEN.test(text);
 
 /** Korean screen text, or null when only a fallback can be shown. */
 export function koreanOnlyText(message: string | null | undefined): string | null {
@@ -65,24 +67,25 @@ export function koreanOnlyText(message: string | null | undefined): string | nul
     // 밑줄이 든 계약 사유 코드 머리말(「CODE_X: path: 설명」)만 지운다. AAPL:·NXT: 는 남긴다.
     .replace(/^[A-Z][A-Z0-9]*_[A-Z0-9_]+:\s*(?:[A-Za-z_$][\w.$\[\]=-]*:\s*)?(?=.*[가-힣])/, "");
   if (!/[가-힣]/.test(text)) return null;
-  if (!RAW_ERROR_FORM.test(text)) {
-    // 「한글: 원문」 — 꼬리에 한글이 없고 주소·key=value·소문자 영단어 여럿이면 원문이다.
-    const colon = text.search(/[:：]/);
-    if (colon < 0) return text;
+  // 「한글: 원문」 — 첫 「:」 뒤 꼬리에 한글이 없고 원문 오류 꼴·주소·key=value 면 앞부분만.
+  const colon = text.search(/[:：]/);
+  if (colon >= 0) {
     const lead = text.slice(0, colon).trim();
-    return /[가-힣]/.test(lead) && isRawTail(text.slice(colon + 1)) ? lead : text;
+    const tail = text.slice(colon + 1);
+    if (/[가-힣]/.test(lead) && !isRawError(lead) && !/[가-힣]/.test(tail) && (isRawError(tail) || isRawTail(tail))) return lead;
+    if (!isRawError(text)) return text;
+  } else if (!isRawError(text)) {
+    return text;
   }
   const lead = text.split(/\s*(?:[:：(]|\s[—-]\s)/)[0].trim();
-  return /[가-힣]/.test(lead) && !RAW_ERROR_FORM.test(lead) ? lead : null;
+  return /[가-힣]/.test(lead) && !isRawError(lead) ? lead : null;
 }
 
+/** An address, scheme, host:port or space-separated key=value marks a raw tail. */
 function isRawTail(tail: string): boolean {
-  if (/[가-힣]/.test(tail)) return false;
   return /[a-z][a-z0-9+.-]*:\/\//i.test(tail)
-    || /\b(?:localhost|[a-z][\w-]*(?:\.[\w-]+)*):\d{2,5}\b/i.test(tail)
-    || /\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(tail)
-    || /\b[a-z_]+=/.test(tail)
-    || (tail.match(/\b[a-z]{2,}\b/g) ?? []).length >= 3;
+    || /\b(?:localhost|[a-z0-9][\w.-]*):\d{4,5}\b/i.test(tail)
+    || /(?:^|\s)[a-z_]+=\S/i.test(tail);
 }
 
 export function screenText(message: string | null | undefined, fallback: string): string {

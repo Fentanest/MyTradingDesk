@@ -51,7 +51,27 @@ const CASES: Array<[string, string]> = [
   ["조회 실패: json: cannot unmarshal string into Go value of type int", "조회 실패"],
   ["조회 실패: x509: certificate signed by unknown authority", "조회 실패"],
   ["조회 실패: upstream status=500 body=oops", "조회 실패"],
+  // SW-INT2-F6 review A N-F5-4: 정상 문구 20개(소문자로 지은 작업·전략·조건 이름 포함)는 그대로.
   ["작업 시작: Golden Cross", "작업 시작: Golden Cross"],
+  ["지표: RSI(14) · MACD", "지표: RSI(14) · MACD"],
+  ["종목: AAPL · NVDA", "종목: AAPL · NVDA"],
+  ["종목: BRK.B", "종목: BRK.B"],
+  ["시각: 16:10:00 KST", "시각: 16:10:00 KST"],
+  ["조건 미충족: 종가 > 이동평균", "조건 미충족: 종가 > 이동평균"],
+  ["감시 대상: 005930 삼성전자", "감시 대상: 005930 삼성전자"],
+  ["이름: momentum_v2", "이름: momentum_v2"],
+  ["설명: 시장가 매수 후 trailing stop 적용", "설명: 시장가 매수 후 trailing stop 적용"],
+  ["전략: ma cross", "전략: ma cross"],
+  ["작업 시작: golden cross with volume", "작업 시작: golden cross with volume"],
+  ["전략 저장: my first strategy", "전략 저장: my first strategy"],
+  ["작업: watch bot alpha", "작업: watch bot alpha"],
+  ["지표: ma(period=20)", "지표: ma(period=20)"],
+  ["버전: 1.2.3.4", "버전: 1.2.3.4"],
+  ["작업 중지: my momentum strategy", "작업 중지: my momentum strategy"],
+  ["진입 조건 충족: golden cross with volume", "진입 조건 충족: golden cross with volume"],
+  ["청산 조건 충족: trailing stop exit on weakness", "청산 조건 충족: trailing stop exit on weakness"],
+  ["작업 시작: timeout scalper", "작업 시작: timeout scalper"],
+  ["조건: rsi:30 breakout", "조건: rsi:30 breakout"],
 ];
 
 test("SW-INT2-F3: 반례 33건과 F3-N1 원문 꼬리 — 한국어 사실 안의 이름은 남고 원문 오류만 가린다", () => {

@@ -135,22 +135,20 @@ var publicErrorLabels = map[int]string{
 	fiber.StatusGatewayTimeout:      "응답 지연",
 }
 
-// rawErrorForm matches raw transport/runtime error text. Only it, or text with
-// no Korean at all, is replaced; names inside a Korean fact stay.
-var rawErrorForm = regexp.MustCompile(`(?i)(dial tcp|connection (?:refused|reset)|i/o timeout|timed out|\btimeout\b|\bEOF\b|\bECONN[A-Z]+|\bENOTFOUND\b|Failed to fetch|NetworkError|socket hang up|context deadline exceeded|broken pipe|no such host|Unexpected end of JSON|status code \d{3})`)
+// rawErrorForm matches raw transport/runtime error text (Go, Rust, Node,
+// browser). Only it, an address/key=value tail, or text with no Korean is
+// replaced; names inside a Korean fact (also lowercase names) stay.
+var rawErrorForm = regexp.MustCompile(`(?i)(dial tcp|connection (?:refused|reset)|i/o timeout|timed out|timeout (?:exceeded|awaiting)|\bECONN[A-Z]+|\bENOTFOUND\b|Failed to fetch|NetworkError|socket hang up|context deadline exceeded|broken pipe|no such host|Unexpected end of JSON|status code \d{3}|error sending request|error decoding response|invalid character '|cannot unmarshal|x509: |certificate signed by unknown authority)`)
+
+// rawErrorToken is case-sensitive: EOF in capitals is an I/O error, not a word.
+var rawErrorToken = regexp.MustCompile(`\bEOF\b`)
 
 var koreanLeadSplit = regexp.MustCompile(`\s*(?:[:：(]|\s[—-]\s)`)
 
-var (
-	rawTailAddress = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|\b(?:localhost|[a-z][\w-]*(?:\.[\w-]+)*):\d{2,5}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[a-z_]+=`)
-	lowercaseWord  = regexp.MustCompile(`\b[a-z]{2,}\b`)
-)
+var rawTailAddress = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|\b(?:localhost|[a-z0-9][\w.-]*):\d{4,5}\b|(?:^|\s)[a-z_]+=\S`)
 
-func isRawTail(tail string) bool {
-	if hangulText.MatchString(tail) {
-		return false
-	}
-	return rawTailAddress.MatchString(tail) || len(lowercaseWord.FindAllString(tail, -1)) >= 3
+func isRawError(text string) bool {
+	return rawErrorForm.MatchString(text) || rawErrorToken.MatchString(text)
 }
 
 // koreanOnlyText returns a showable Korean message; a 「한글: 원문 오류」 keeps
@@ -159,19 +157,19 @@ func koreanOnlyText(text string) string {
 	if !hangulText.MatchString(text) {
 		return ""
 	}
-	if !rawErrorForm.MatchString(text) {
-		// 「한글: 원문」: a tail without Korean that carries an address,
-		// key=value or several lowercase words is raw; keep the lead.
-		if colon := strings.IndexAny(text, ":："); colon >= 0 {
-			lead := strings.TrimSpace(text[:colon])
-			if hangulText.MatchString(lead) && isRawTail(text[colon+1:]) {
-				return lead
-			}
+	if colon := strings.IndexAny(text, ":："); colon >= 0 {
+		lead := strings.TrimSpace(text[:colon])
+		tail := text[colon+1:]
+		if hangulText.MatchString(lead) && !isRawError(lead) && !hangulText.MatchString(tail) &&
+			(isRawError(tail) || rawTailAddress.MatchString(tail)) {
+			return lead
 		}
+	}
+	if !isRawError(text) {
 		return text
 	}
 	lead := strings.TrimSpace(koreanLeadSplit.Split(text, 2)[0])
-	if hangulText.MatchString(lead) && !rawErrorForm.MatchString(lead) {
+	if hangulText.MatchString(lead) && !isRawError(lead) {
 		return lead
 	}
 	return ""
