@@ -272,12 +272,14 @@ func (f *fakeLSOverseasBlankVerifiedTickerClient) CallWithContinuation(
 	return raw, payload, nil
 }
 
-func TestLSOverseasSymbolSearchKeepsBlankVerifiedTicker(t *testing.T) {
+// A blank g3104 reply is not a verified ticker: the answer is partial, and IBM
+// comes from the assist table only.
+func TestLSOverseasBlankProbeReplyIsPartialAndAssistServesIBM(t *testing.T) {
 	app := fiber.New()
 	store := &lsOverseasSymbolStore{root: t.TempDir(), client: &fakeLSOverseasBlankVerifiedTickerClient{}}
 	app.Get("/api/symbols/overseas/search", lsOverseasSymbolSearchHandler(store))
-
-	t.Cleanup(func() { waitLSOverseasRefresh(t, store, "1") })
+	// A loaded (empty) master, so partial can only come from the probe.
+	preloadLSOverseasMaster(t, store, "1")
 	req := httptest.NewRequest(http.MethodGet, "/api/symbols/overseas/search?q=IBM&exchange=nyse&limit=5", nil)
 	resp, err := app.Test(req, -1)
 	if err != nil {
@@ -300,8 +302,9 @@ func TestLSOverseasSymbolSearchKeepsBlankVerifiedTicker(t *testing.T) {
 	if !ok {
 		t.Fatalf("first item type = %T", items[0])
 	}
-	if first["symbol"] != "IBM" || first["exchange"] != "NYS" || first["exchange_name"] != "NYSE" || first["english_name"] != "International Business Machines Corp" {
-		t.Fatalf("first item = %#v", first)
+	if first["symbol"] != "IBM" || first["exchange"] != "NYS" || first["exchange_name"] != "NYSE" || first["english_name"] != "International Business Machines Corp" ||
+		first["industry"] != "소프트웨어/인프라" || payload["partial"] != true {
+		t.Fatalf("first item = %#v partial=%v", first, payload["partial"])
 	}
 }
 

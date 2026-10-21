@@ -204,8 +204,6 @@ type lsOverseasSymbolCache struct {
 
 var errLSOverseasSymbolsLoading = errors.New("ls overseas symbol master loading")
 
-var errLSOverseasNoSuchSymbol = errors.New("ls g3104 returned no such symbol")
-
 const (
 	// With a master loaded, a search waits this long at most for g3104; a
 	// later probe result is kept for the next search (live probe pair ~0.2 s).
@@ -310,7 +308,10 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		// lsOverseasProbeWait and a later result is merged by the next search;
 		// without one it waits for the probe as before.
 		masterHasTicker := false
-		probeIncomplete := false
+		// g3104 has no documented "no such symbol" reply (F7): a probe that
+		// did not find the ticker leaves the answer unconfirmed (partial),
+		// unless another venue's probe found it — a US ticker lists on one venue.
+		probeIncomplete, probeFound := false, false
 		for _, row := range items {
 			if strings.EqualFold(row.Symbol, upperQuery) {
 				masterHasTicker = true
@@ -335,22 +336,19 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 					select {
 					case <-probe.done:
 					case <-timeout:
-						// Not a "no such symbol": the answer is incomplete. The
-						// probe keeps running in store.probes and the next same
-						// search merges its result.
+						// Still running in store.probes; the next same search
+						// merges its result.
 						probeIncomplete = true
 						continue
 					}
 				}
-				if probe.err != nil && probe.err != errLSOverseasNoSuchSymbol {
-					// A failed lookup is not "no such symbol"; store.probe does
-					// not keep it, so the next same search asks LS again.
+				if probe.err != nil {
+					// Not kept by store.probe, so the next same search asks LS again.
 					probeIncomplete = true
 					continue
 				}
-				if probe.err == nil && probe.row.Symbol != "" {
-					add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
-				}
+				probeFound = true
+				add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
 			}
 		}
 		for _, row := range items {
@@ -406,7 +404,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		if !hasMaster {
 			response["partial"] = true
 			response["warning"] = loadErr.Error()
-		} else if probeIncomplete {
+		} else if probeIncomplete && !probeFound {
 			response["partial"] = true
 		}
 		return c.JSON(response)
@@ -427,8 +425,8 @@ const (
 )
 
 // probe returns the shared g3104 check for exchcd+symbol, starting it in the
-// background unless one is in flight or a found/no-such result is younger than
-// lsOverseasProbeTTL. Other failures are not kept, so the next search retries.
+// background unless one is in flight or a found listing is younger than
+// lsOverseasProbeTTL. Any other outcome is not kept, so the next search retries.
 func (s *lsOverseasSymbolStore) probe(profile string, exchcd string, symbol string) *lsOverseasProbe {
 	key := exchcd + symbol
 	now := time.Now()
@@ -440,7 +438,7 @@ func (s *lsOverseasSymbolStore) probe(profile string, exchcd string, symbol stri
 	if probe := s.probes[key]; probe != nil {
 		select {
 		case <-probe.done:
-			if (probe.err == nil || probe.err == errLSOverseasNoSuchSymbol) && now.Sub(probe.at) < lsOverseasProbeTTL {
+			if probe.err == nil && now.Sub(probe.at) < lsOverseasProbeTTL {
 				return probe
 			}
 		default:
@@ -480,13 +478,8 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 		},
 	}
 	_, raw, err := s.client.Call(ctx, profile, "/overseas-stock/market-data", "g3104", body)
-	// Order: transport/code/schema errors (the client's err), then LS's one
-	// documented no-data reply, which the client reports as a missing-OutBlock
-	// schema error. Anything else that is not a listing is a failed lookup:
-	// the search turns partial and store.probe does not keep it.
-	if lsDocumentedNoData(raw) {
-		return lsOverseasSymbol{}, errLSOverseasNoSuchSymbol
-	}
+	// Only a listing block is a result. Transport, code and schema errors
+	// and every other reply are failed lookups; none confirms "no such symbol".
 	if err != nil {
 		return lsOverseasSymbol{}, err
 	}
@@ -647,9 +640,19 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 		if code := strings.TrimSpace(asString(raw["rsp_cd"])); code == "IGW40011" {
 			return nil, fmt.Errorf("ls g3190 incomplete group %s: rsp_cd %s at page %d", exgubun, code, page+1)
 		}
-		rows := asArray(raw["g3190OutBlock1"])
+		// Every documented page carries a header object and a row array (the
+		// last page's array may be empty); null or mistyped blocks are not a page.
+		header, headerOK := raw["g3190OutBlock"].(map[string]any)
+		rows, rowsOK := raw["g3190OutBlock1"].([]any)
+		if !headerOK || !rowsOK {
+			return nil, fmt.Errorf("ls g3190 incomplete group %s: missing or malformed OutBlock at page %d", exgubun, page+1)
+		}
 		for _, value := range rows {
-			row := parseLSOverseasSymbol(asMap(value))
+			fields, ok := value.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("ls g3190 incomplete group %s: malformed row at page %d", exgubun, page+1)
+			}
+			row := parseLSOverseasSymbol(fields)
 			if row.Symbol == "" {
 				continue
 			}
@@ -663,7 +666,7 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 			seen[key] = true
 			out = append(out, row)
 		}
-		next := asString(asMap(raw["g3190OutBlock"])["cts_value"])
+		next := asString(header["cts_value"])
 		continuation := asString(asMap(raw["_ls_transport"])["tr_cont"])
 		// LS resets the body cursor to 1 on the final page; its N header wins.
 		if continuation == "N" || (next == "" && continuation != "Y") {
@@ -760,22 +763,6 @@ func parseLSOverseasSymbol(row map[string]any) lsOverseasSymbol {
 		SellOnly:     asString(row["sellonly"]),
 		Fractional:   asString(row["point"]),
 	}
-}
-
-// lsDocumentedNoData matches LS's documented no-data reply: rsp_cd 00000,
-// rsp_msg "해당자료가 없습니다." and no OutBlock (t8411, t1664, t2545 examples in
-// docs/broker-apis/attachments/ls/apis-public-20261003.json).
-func lsDocumentedNoData(raw map[string]any) bool {
-	if raw == nil || strings.TrimSpace(asString(raw["rsp_cd"])) != "00000" ||
-		strings.TrimSuffix(strings.TrimSpace(asString(raw["rsp_msg"])), ".") != "해당자료가 없습니다" {
-		return false
-	}
-	for key := range raw {
-		if strings.Contains(strings.ToLower(key), "outblock") {
-			return false
-		}
-	}
-	return true
 }
 
 func normalizeLSOverseasSymbol(row lsOverseasSymbol) fiber.Map {

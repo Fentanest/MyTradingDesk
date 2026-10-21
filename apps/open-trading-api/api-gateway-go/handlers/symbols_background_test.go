@@ -332,18 +332,20 @@ func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
 	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 || !body.Partial {
 		t.Fatalf("first answer without the late probe: %+v", body)
 	}
-	store.mu.RLock()
-	probe := store.probes["81VOO"]
-	store.mu.RUnlock()
-	select {
-	case <-probe.done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("probe did not finish")
+	for _, key := range []string{"81VOO", "82VOO"} {
+		store.mu.RLock()
+		probe := store.probes[key]
+		store.mu.RUnlock()
+		select {
+		case <-probe.done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("probe did not finish:", key)
+		}
 	}
 	status, body := lsOverseasSearch(t, app, "q=VOO&exchange=all")
 	// The probe row carries no sector LS did not give (F4: no placeholder).
 	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || body.Items[0].Exchange != "NYS" ||
-		body.Items[0].Industry != "" || client.calls.Load() != 2 {
+		body.Items[0].Industry != "" || client.calls.Load() != 3 {
 		t.Fatalf("status=%d body=%+v calls=%d", status, body, client.calls.Load())
 	}
 }
@@ -353,15 +355,21 @@ func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
 // A genuine no-such stays a complete 0-row answer.
 func TestLSOverseasFailedProbeIsPartialAndRetried(t *testing.T) {
 	app, _, client := slowProbeSearchApp(t, 0)
-	if _, body := lsOverseasSearch(t, app, "q=ZZZQ&exchange=all"); len(body.Items) != 0 || body.Partial {
-		t.Fatalf("no-such answer: %+v", body)
+	// F7: g3104 has no confirmed "no such symbol" reply; ZZZQ stays an
+	// unconfirmed lookup, partial and asked again by the next search.
+	for i := 1; i <= 2; i++ {
+		if _, body := lsOverseasSearch(t, app, "q=ZZZQ&exchange=all"); len(body.Items) != 0 || !body.Partial || client.calls.Load() != int32(2*i) {
+			t.Fatalf("unconfirmed answer %d: %+v calls=%d", i, body, client.calls.Load())
+		}
 	}
 	client.failUntil.Store(client.calls.Load() + 2)
 	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 || !body.Partial {
 		t.Fatalf("failed probe answer: %+v", body)
 	}
 	status, body := lsOverseasSearch(t, app, "q=VOO&exchange=all")
-	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || client.calls.Load() != 6 {
+	// Found on 81: a US ticker lists on one venue, so 82's unconfirmed reply
+	// does not make the answer partial.
+	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || client.calls.Load() != 8 {
 		t.Fatalf("retry status=%d body=%+v calls=%d", status, body, client.calls.Load())
 	}
 }

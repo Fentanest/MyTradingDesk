@@ -1,8 +1,8 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,8 +39,8 @@ func g3190FixtureStore(t *testing.T, failureCode string) (*lsOverseasSymbolStore
 			w.WriteHeader(400)
 			return
 		}
-		// g3104 for these names (not tickers LS knows): LS's documented
-		// no-data reply (see TestG3104ReplyClassification).
+		// g3104 for these names (not tickers LS knows): the no-data reply of
+		// other TRs, which stays an unconfirmed lookup (F7).
 		payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}
 		if req.TR == "g3190" {
 			group, _ := req.Body["g3190InBlock"]["exgubun"].(string)
@@ -96,7 +96,9 @@ func TestG3190ProductionFixtureFillsCacheAndSearchesNames(t *testing.T) {
 				found = true
 			}
 		}
-		if response.StatusCode != 200 || body.Partial || body.Warning != "" || !found {
+		// The names are ticker-like, so g3104 is asked; its no-data reply is
+		// unconfirmed (F7), so the master answer is marked partial, no warning.
+		if response.StatusCode != 200 || !body.Partial || body.Warning != "" || !found {
 			t.Fatalf("%s: status=%d body=%+v", query.name, response.StatusCode, body)
 		}
 	}
@@ -109,7 +111,7 @@ func TestG3190ProductionFixtureFillsCacheAndSearchesNames(t *testing.T) {
 	if items, _, ok := store.loadDisk("US", "0"); !ok || len(items) != 3 {
 		t.Fatalf("disk cache: ok=%v items=%d", ok, len(items))
 	}
-	t.Log("seagate=STX apple=AAPL cloudflare=NET; no partial/warning; memory+disk cache=3; master calls 2=1,1=1,0=0")
+	t.Log("seagate=STX apple=AAPL cloudflare=NET; partial (unconfirmed g3104), no warning; memory+disk cache=3; master calls 2=1,1=1,0=0")
 }
 
 func TestG3190FailureCodeStillRejectsPopulatedOutBlock(t *testing.T) {
@@ -135,33 +137,34 @@ func TestG3190FailureCodeStillRejectsPopulatedOutBlock(t *testing.T) {
 	}
 }
 
-// F6: g3104 replies through the real LS client. Only LS's documented no-data
-// reply (rsp_cd 00000, rsp_msg "해당자료가 없습니다.", no OutBlock — t8411,
-// t1664, t2545 in docs/broker-apis/attachments/ls/apis-public-20261003.json)
-// is "no such symbol"; failures, schema mismatches and empty or null blocks
-// make no row and are not kept as no-such.
+// F6/F7: g3104 replies through the real LS client. Only a listing block is a
+// result. No g3104 reply is documented as "no such symbol" (the no-data
+// example in docs/broker-apis belongs to t8411/t1664/t2545), so every other
+// reply, that one included, is a failed lookup: no row, not kept.
 func TestG3104ReplyClassification(t *testing.T) {
 	found := map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료", "g3104OutBlock": map[string]any{
 		"keysymbol": "82TSLA", "exchcd": "82", "symbol": "TSLA", "exchange_name": "나스닥", "korname": "테슬라"}}
 	for _, tc := range []struct {
 		name    string
 		payload map[string]any
-		want    string // found | nosuch | failed
+		want    string // found | failed
 	}{
 		{"other TR block", map[string]any{"rsp_cd": "00000", "g3101OutBlock": map[string]any{}}, "failed"},
 		{"failure code with matching text", map[string]any{"rsp_cd": "IGW99999", "rsp_msg": "해당종목 조회 처리 실패"}, "failed"},
 		{"IGW40011 empty block", map[string]any{"rsp_cd": "IGW40011", "rsp_msg": "조회할 자료가 없습니다.", "g3104OutBlock": map[string]any{}}, "failed"},
 		{"IGW40011 null block", map[string]any{"rsp_cd": "IGW40011", "rsp_msg": "조회할 자료가 없습니다.", "g3104OutBlock": nil}, "failed"},
-		{"documented no-data", map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}, "nosuch"},
+		{"other TRs' no-data reply", map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}, "failed"},
 		{"found", found, "found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					RequestID string `json:"request_id"`
 					TR        string `json:"tr"`
 				}
 				_ = json.NewDecoder(r.Body).Decode(&req)
+				calls++
 				_ = json.NewEncoder(w).Encode(map[string]any{"request_id": req.RequestID, "tr": req.TR, "status": 200, "result": "success", "payload": tc.payload})
 			}))
 			t.Cleanup(server.Close)
@@ -172,18 +175,21 @@ func TestG3104ReplyClassification(t *testing.T) {
 			t.Setenv("LS_COORDINATOR_URL", server.URL)
 			t.Setenv("LS_COORDINATOR_AUTH_SECRET_FILE", secret)
 			store := &lsOverseasSymbolStore{root: t.TempDir(), client: ls.NewClient(&config.Config{})}
-			row, err := store.probeTicker(context.Background(), "prod", "82", "TSLA")
+			// Two searches in a row: a found listing is reused, anything else
+			// is asked again (not kept).
+			first := store.probe("prod", "82", "TSLA")
+			<-first.done
+			second := store.probe("prod", "82", "TSLA")
+			<-second.done
 			got := "failed"
 			switch {
-			case err == nil && row.Symbol == "TSLA":
+			case first.err == nil && first.row.Symbol == "TSLA" && calls == 1:
 				got = "found"
-			case err == errLSOverseasNoSuchSymbol:
-				got = "nosuch"
-			case err == nil:
-				got = "row without error"
+			case first.err == nil || first.row.Symbol != "" || calls != 2:
+				got = fmt.Sprintf("bad (calls=%d)", calls)
 			}
-			if got != tc.want || (got != "found" && row.Symbol != "") {
-				t.Fatalf("got %s row=%+v err=%v want %s", got, row, err, tc.want)
+			if got != tc.want {
+				t.Fatalf("got %s row=%+v err=%v want %s", got, first.row, first.err, tc.want)
 			}
 		})
 	}
