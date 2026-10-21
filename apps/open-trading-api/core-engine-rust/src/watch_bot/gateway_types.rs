@@ -75,8 +75,9 @@ pub(super) struct GatewayBalanceSummaryResponse {
 /// existing numeric sizing/accounting consumers; unknown is never converted to 0.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayBalanceSummaryInput {
-    #[serde(default)]
-    pub(super) settlement_deposit: Option<u64>,
+    // None = old gateway omitted the key; Some(None) = explicit unknown.
+    #[serde(default, deserialize_with = "present_settlement_deposit")]
+    pub(super) settlement_deposit: Option<Option<u64>>,
     pub(super) deposit: Option<u64>,
     pub(super) total_eval: Option<u64>,
     pub(super) purchase_amount: Option<u64>,
@@ -87,12 +88,19 @@ pub(super) struct GatewayBalanceSummaryInput {
     pub(super) valuation_status: String,
 }
 
+fn present_settlement_deposit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<u64>>, D::Error> {
+    Option::<u64>::deserialize(deserializer).map(Some)
+}
+
 impl GatewayBalanceSummaryInput {
     pub(super) fn confirmed_domestic(self, provider: &str) -> Option<GatewayBalanceSummary> {
+        let settlement_key_absent = self.settlement_deposit.is_none();
         let mut summary = self.confirmed()?;
         // Older LS gateways expose D+2 cash as deposit = t0424.sunamt1.
         // Prefer the explicit wire value, including zero. Never infer cash.
-        if provider == "ls" && summary.settlement_deposit.is_none() {
+        if provider == "ls" && settlement_key_absent {
             summary.settlement_deposit = Some(summary.deposit);
         }
         Some(summary)
@@ -104,9 +112,9 @@ impl GatewayBalanceSummaryInput {
             return None;
         }
         Some(GatewayBalanceSummary {
-            deposit: self.deposit?, total_eval: self.total_eval?,
+            deposit: self.deposit?, total_eval: Some(self.total_eval?),
             purchase_amount: self.purchase_amount?, eval_amount: self.eval_amount?,
-            settlement_deposit: self.settlement_deposit,
+            settlement_deposit: self.settlement_deposit.flatten(),
         })
     }
 }
@@ -120,7 +128,8 @@ pub(super) struct GatewayBalanceSummary {
     #[serde(default)]
     pub(super) deposit: u64,
     #[serde(default)]
-    pub(super) total_eval: u64,
+    // Overseas buying power + holdings is not confirmed account equity.
+    pub(super) total_eval: Option<u64>,
     #[serde(default)]
     pub(super) purchase_amount: u64,
     #[serde(default)]

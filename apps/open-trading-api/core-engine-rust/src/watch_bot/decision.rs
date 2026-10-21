@@ -116,7 +116,11 @@ pub(super) fn desired_order_for_signal(
             let Some(sizing) = sizing else {
                 return OrderDecision::Blocked {
                     signal_label: "BUY",
-                    message: "계좌 미확인".into(),
+                    message: if money.is_us() {
+                        "해외 계좌 평가 기준 미확인 · 매수 보류"
+                    } else {
+                        "계좌 미확인"
+                    }.into(),
                 };
             };
             let decision = resolve_buy_quantity(

@@ -2250,9 +2250,11 @@ impl WatchBotManager {
                         quantity,
                         signal_label,
                         note,
-                    } => {
-                        let candidate_amount =
-                            quantity.saturating_mul(sizing.as_ref().expect("BUY requires confirmed sizing").estimated_unit_amount);
+                    } => (|| {
+                        let Some(sizing) = sizing.as_ref() else {
+                            return OrderDecision::Blocked { signal_label, message: "계좌 미확인".into() };
+                        };
+                        let candidate_amount = quantity.saturating_mul(sizing.estimated_unit_amount);
                         match super::portfolio_risk::exposure_block_reason(
                             &updated.config.risk_policy,
                             &risk_usage,
@@ -2270,7 +2272,7 @@ impl WatchBotManager {
                                 note,
                             },
                         }
-                    }
+                    })(),
                     other => other,
                 };
                 // Held history uses the same cache health gate, including additional entry.
@@ -2547,6 +2549,36 @@ impl WatchBotManager {
                     }
                 }
 
+                let order_decision = match order_decision {
+                    OrderDecision::Ready { side: Side::Buy, quantity, signal_label, note } => (|| {
+                        let Some(sizing) = sizing.as_ref() else {
+                            return OrderDecision::Blocked { signal_label, message: "계좌 미확인".into() };
+                        };
+                        // Reserve portfolio exposure only after every later skip
+                        // condition (kill switch, signal de-duplication, cooldown)
+                        // has passed. Reserving before those checks would make a
+                        // skipped candidate consume another candidate's risk budget.
+                        super::portfolio_risk::reserve_candidate_exposure(
+                            &updated.config.risk_policy,
+                            &mut risk_usage,
+                            &normalized_code,
+                            quantity.saturating_mul(sizing.estimated_unit_amount),
+                        );
+                        updated.runtime.risk_usage = risk_usage.clone();
+                        cycle_committed_buys = cycle_committed_buys.saturating_add(
+                            quantity.saturating_mul(sizing.estimated_unit_amount),
+                        );
+                        // A3: a buy into a flat symbol opens a new concurrent
+                        // position — tally it so later candidates respect the cap.
+                        if decision_holding_qty == 0 {
+                            new_symbols_opened_this_cycle =
+                                new_symbols_opened_this_cycle.saturating_add(1);
+                        }
+                        OrderDecision::Ready { side: Side::Buy, quantity, signal_label, note }
+                    })(),
+                    other => other,
+                };
+
                 match order_decision {
                     OrderDecision::None => {}
                     OrderDecision::Ready {
@@ -2555,30 +2587,6 @@ impl WatchBotManager {
                         signal_label,
                         note,
                     } => {
-                        // Count a queued buy toward this cycle's committed total so later
-                        // symbols in the same cycle see the reduced remaining budget.
-                        if matches!(side, Side::Buy) {
-                            // Reserve portfolio exposure only after every later skip
-                            // condition (kill switch, signal de-duplication, cooldown)
-                            // has passed. Reserving before those checks would make a
-                            // skipped candidate consume another candidate's risk budget.
-                            super::portfolio_risk::reserve_candidate_exposure(
-                                &updated.config.risk_policy,
-                                &mut risk_usage,
-                                &normalized_code,
-                                quantity.saturating_mul(sizing.as_ref().expect("BUY requires confirmed sizing").estimated_unit_amount),
-                            );
-                            updated.runtime.risk_usage = risk_usage.clone();
-                            cycle_committed_buys = cycle_committed_buys.saturating_add(
-                                quantity.saturating_mul(sizing.as_ref().expect("BUY requires confirmed sizing").estimated_unit_amount),
-                            );
-                            // A3: a buy into a flat symbol opens a new concurrent
-                            // position — tally it so later candidates respect the cap.
-                            if decision_holding_qty == 0 {
-                                new_symbols_opened_this_cycle =
-                                    new_symbols_opened_this_cycle.saturating_add(1);
-                            }
-                        }
                         pending_orders.push(PendingOrderCandidate {
                             row_index,
                             stock_code: stock_code.clone(),
@@ -2598,7 +2606,12 @@ impl WatchBotManager {
                         message,
                     } => {
                         updated.runtime.risk_usage.blocked_reason = Some(message.clone());
-                        record_blocked_attempt(row, signal_label, "limit_blocked", &message);
+                        let reason_code = if signal_label == "BUY" && sizing.is_none() && money.is_us() {
+                            "overseas_equity_unconfirmed"
+                        } else {
+                            "limit_blocked"
+                        };
+                        record_blocked_attempt(row, signal_label, reason_code, &message);
                         push_event(
                             &mut updated.events,
                             new_event(
@@ -2640,7 +2653,8 @@ impl WatchBotManager {
             let mut planned_cash_balance = if updated.config.dry_run {
                 Some(updated.performance.cash_balance)
             } else {
-                balance_summary.as_ref().map(|summary| summary.deposit)
+                balance_summary.as_ref().and_then(|summary|
+                    super::sizing::available_buy_cash(&updated.config, summary, money))
             };
             let mut remaining_buy_candidates = pending_orders
                 .iter()
@@ -4198,7 +4212,7 @@ mod tests {
             let value = match request.uri().path() {
                 "/api/markets/realtime/prices" => json!({"quotes":[{"code":"005930","price":90.0,"recv_ts":Utc::now().timestamp_millis()}]}),
                 "/api/domestic-stock/account/holdings" => json!({"data":[{"stock_code":"005930","quantity":2,"avg_price":100,"current_price":90,"eval_amount":180}]}),
-                "/api/domestic-stock/account/balance" if confirmed => json!({"data":{"deposit":1000,"total_eval":1180,"purchase_amount":200,"eval_amount":180}}),
+                "/api/domestic-stock/account/balance" if confirmed => json!({"data":{"deposit":1000,"settlement_deposit":1000,"total_eval":1180,"purchase_amount":200,"eval_amount":180}}),
                 "/api/domestic-stock/account/balance" => json!({"data":{"purchase_amount":200,"eval_amount":180,"profit_loss":-20}}),
                 "/api/domestic-stock/order/pending" => json!({"data":{"orders":[]}}),
                 "/api/domestic-stock/order/history" => json!({"data":{"orders":[]}}),
@@ -4288,7 +4302,7 @@ mod tests {
         assert!(wire.confirmed().is_none());
         assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
             OrderDecision::Blocked { signal_label:"BUY", .. }));
-        let summary = GatewayBalanceSummary { deposit:1000,total_eval:1180,purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
+        let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
         let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
         let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, true, 90.0, WatchBotMoney::KRW).unwrap();
         let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,Some(&sizing),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);

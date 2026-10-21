@@ -614,11 +614,11 @@ pub(super) async fn fetch_gateway_overseas_account(
     Ok((
         holdings,
         deposit.map(|deposit| GatewayBalanceSummary {
-            // ovrs_ord_psbl_amt is buying power; its settlement relationship
-            // to holdings is unverified. Do not use it as purchase-basis cash.
+            // Buying power is retained as cash, but neither purchase nor
+            // evaluation equity is confirmed. Both sizing bases block BUY only.
             settlement_deposit: None,
             deposit,
-            total_eval: deposit.saturating_add(eval_amount),
+            total_eval: None,
             purchase_amount,
             eval_amount,
         }),
@@ -1322,6 +1322,64 @@ mod n6_tests {
         let quote: Value = gateway_get_json(&client, format!("{base}/api/markets/realtime/status"), "fixture", "prod", "fixture").await.unwrap();
         assert_eq!(quote["stale"], true, "non-account metadata stays available to its own consumer");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn swp4f6_overseas_equity_unknown_blocks_buys_keeps_protection() {
+        use axum::{Json, Router};
+        use super::super::{sizing::build_position_sizing_snapshot, analytics::build_gateway_account_snapshot,
+            decision::desired_order_for_signal, evaluation::protection_order_decision,
+            JobExecutionCostSettings, WatchBotJobConfig, WatchBotStockRuntime, OrderDecision, Side};
+        use crate::{strategy::Action, graph_runtime::interpreter::GraphOrderSize};
+        // Local synthetic gateway only. No order submission endpoint exists.
+        let app = Router::new().fallback(|request: axum::extract::Request| async move {
+            assert_eq!(request.method(), axum::http::Method::GET);
+            let value = match request.uri().path() {
+                "/api/overseas-stock/account/inquire-balance" => serde_json::json!({"rt_cd":"0","output1":[
+                    {"ovrs_pdno":"AAPL","ovrs_cblc_qty":"10","ord_psbl_qty":"10",
+                     "pchs_avg_pric":"10","now_pric2":"10","ovrs_stck_evlu_amt":"100"}]}),
+                "/api/overseas-stock/account/inquire-nccs" | "/api/overseas-stock/account/inquire-ccnl" =>
+                    serde_json::json!({"rt_cd":"0","output":[]}),
+                "/api/overseas-stock/account/inquire-psamount" =>
+                    serde_json::json!({"rt_cd":"0","output":{"ovrs_ord_psbl_amt":"125"}}),
+                path => panic!("unexpected mock path: {path}"),
+            };
+            Json(value)
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let stocks = vec![WatchBotStock { code:"AAPL".into(),exchange:"NAS".into(),..Default::default() }];
+        let (holdings, summary, _, _) = fetch_gateway_overseas_account(&reqwest::Client::new(), &base,
+            "fixture","prod","kiwoom","prod",&stocks,&HashMap::new(),"20261020","20261021",WatchBotMoney::USD).await.unwrap();
+        server.abort();
+        let summary = summary.unwrap();
+        assert_eq!(summary.deposit, WatchBotMoney::USD.to_ledger(125.0));
+        assert_eq!(summary.total_eval, None);
+        let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
+        let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f6","name":"fixture","strategy_name":"fixture","dry_run":false,
+            "execution_provider":"kiwoom","auto_sell":true,"quantity_per_trade":1
+        })).unwrap();
+        config.stocks = stocks;
+        for basis in ["purchase", "evaluation"] {
+            config.position_limit_basis = basis.into();
+            let sizing = build_position_sizing_snapshot(&config,&costs,holdings.first(),&summary,true,10.0,WatchBotMoney::USD);
+            assert!(sizing.is_none());
+            for held in [0,10] {
+                assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,held,0,sizing.as_ref(),GraphOrderSize::Full,None,true,0,WatchBotMoney::USD),
+                    OrderDecision::Blocked { message, .. } if message == "해외 계좌 평가 기준 미확인 · 매수 보류"));
+            }
+            assert!(matches!(desired_order_for_signal(&config,None,&Action::Sell,10,0,sizing.as_ref(),GraphOrderSize::Full,None,true,0,WatchBotMoney::USD),
+                OrderDecision::Ready { side:Side::Sell,quantity:10,.. }));
+        }
+        let account = build_gateway_account_snapshot(&config,&summary,true);
+        assert_eq!(account.total_equity,None);
+        assert_eq!(account.total_eval,None);
+        assert_eq!(account.available_cash,Some(summary.deposit));
+        let stop = protection_order_decision(&WatchBotStockRuntime::default(),&[],OrderDecision::None,"",
+            &Default::default(),None,10,true,false,Some("stop"),None);
+        assert!(matches!(stop,OrderDecision::Ready { side:Side::Sell,quantity:10,.. }));
     }
 
     #[tokio::test]

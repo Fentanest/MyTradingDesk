@@ -260,8 +260,9 @@ pub(super) fn actual_account_total_equity(
     summary: &GatewayBalanceSummary,
     account_has_holdings: bool,
 ) -> Option<u64> {
-    if summary.total_eval > 0 {
-        Some(summary.total_eval)
+    let total_eval = summary.total_eval?;
+    if total_eval > 0 {
+        Some(total_eval)
     } else if account_has_holdings {
         None
     } else {
@@ -307,11 +308,16 @@ pub(super) fn build_gateway_account_snapshot(
         deposit: Some(summary.deposit),
         purchase_amount: Some(summary.purchase_amount),
         eval_amount: Some(summary.eval_amount),
-        total_eval: Some(summary.total_eval),
-        available_cash: Some(summary.deposit),
+        total_eval: summary.total_eval,
+        available_cash: resolve_job_money(&config.stocks).ok()
+            .and_then(|money| super::sizing::available_buy_cash(config, summary, money)),
         total_equity: actual_account_total_equity(summary, account_has_holdings),
         updated_at: Some(now_rfc3339()),
-        note: Some("3004 live-order 실제 계좌 스냅샷".to_string()),
+        note: Some(if summary.total_eval.is_none() {
+            "해외 계좌 평가 기준 미확인 · 매수 보류"
+        } else {
+            "3004 live-order 실제 계좌 스냅샷"
+        }.to_string()),
     }
 }
 

@@ -304,7 +304,7 @@ mod tests {
             let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
                 quantity:purchase / 10, available_quantity:None, avg_price:10, current_price:10, eval_amount:purchase };
             let summary = GatewayBalanceSummary { deposit:d0, settlement_deposit:Some(d2),
-                total_eval:expected_total, purchase_amount:purchase, eval_amount:purchase };
+                total_eval:Some(expected_total), purchase_amount:purchase, eval_amount:purchase };
             let sizing = build_position_sizing_snapshot(&config, &settings, Some(&holding), &summary, true, 10.0, WatchBotMoney::KRW).unwrap();
             assert_eq!(sizing.total_basis_amount, expected_total);
             assert_eq!(sizing.holding_ratio_pct, Some(purchase as f64 / expected_total as f64 * 100.0));
@@ -342,11 +342,62 @@ mod tests {
         })).unwrap();
         assert!(missing.confirmed_domestic("ls").is_none());
         // Overseas buying power is not proof of cash on the holdings basis.
-        let overseas = GatewayBalanceSummary { deposit:12500,total_eval:22500,purchase_amount:10000,eval_amount:10000,settlement_deposit:None };
+        let overseas = GatewayBalanceSummary { deposit:12500,total_eval:None,purchase_amount:10000,eval_amount:10000,settlement_deposit:None };
         assert!(build_position_sizing_snapshot(&config,&settings,None,&overseas,true,10.0,WatchBotMoney::USD).is_none());
         // Evaluation basis retains its separately supplied total valuation.
         config.position_limit_basis = "evaluation".into();
+        config.execution_provider = "ls".into();
         assert_eq!(build_position_sizing_snapshot(&config,&settings,None,&ls,true,10.0,WatchBotMoney::KRW).unwrap().total_basis_amount,125);
+    }
+
+    #[test]
+    fn swp4f6_cash_cap_and_yaml_use_settlement() {
+        use super::*;
+        use super::super::{gateway_types::GatewayBalanceSummaryInput, effective_policy,
+            decision::runtime_from_strategy};
+        let costs = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f6", "name":"fixture", "strategy_name":"fixture", "dry_run":false,
+            "position_limit_basis":"evaluation", "buy_sizing_basis":"available_cash_pct", "buy_sizing_value":100.0
+        })).unwrap();
+        // Unsettled purchase, unsettled sale, settled control, missing and zero D2.
+        for provider in ["kis", "kiwoom"] {
+            config.execution_provider = provider.into();
+            for (d0, d2) in [(125,Some(25)), (25,Some(125)), (25,Some(25)), (125,None), (125,Some(0))] {
+                let summary = serde_json::from_value::<GatewayBalanceSummaryInput>(serde_json::json!({
+                    "deposit":d0,"settlement_deposit":d2,"total_eval":225,"purchase_amount":100,"eval_amount":100
+                })).unwrap().confirmed_domestic(provider).unwrap();
+                let sizing = build_position_sizing_snapshot(&config,&costs,None,&summary,true,1.0,WatchBotMoney::KRW);
+                assert_eq!(sizing.as_ref().map(|s| s.available_cash), d2, "{provider}: D0={d0}");
+                // This is also the live candidate-distribution cash source.
+                assert_eq!(available_buy_cash(&config,&summary,WatchBotMoney::KRW),d2);
+                let Some(sizing) = sizing else { continue; };
+                assert_eq!(resolve_base_buy_quantity(&config,&sizing), d2.unwrap());
+                assert_eq!(affordable_quantity_for_cash(sizing.available_cash,1,&costs), d2.unwrap());
+                let mut yaml_config = config.clone();
+                yaml_config.buy_sizing_basis = None;
+                yaml_config.buy_sizing_value = None;
+                yaml_config.quantity_per_trade = None;
+                // Cash percentage and fixed quantity both obey the same cash ceiling.
+                for rule in ["{basis: cash_pct, value: 100}", "{basis: fixed_qty, value: 200}"] {
+                    let doc = crate::parser::parse_yaml_str(&format!(
+                        "metadata: {{name: f6}}\nstrategy:\n  id: f6\n  position_sizing: {rule}\n"
+                    )).unwrap();
+                    let runtime = runtime_from_strategy(&doc,&yaml_config).unwrap();
+                    assert_eq!(effective_policy::order_config(&yaml_config,&runtime,&sizing,WatchBotMoney::KRW)
+                        .quantity_per_trade, d2);
+                }
+            }
+        }
+        // LS D+2 and Toss buying power retain their established cash axis.
+        for provider in ["ls", "toss"] {
+            config.execution_provider = provider.into();
+            let summary = serde_json::from_value::<GatewayBalanceSummaryInput>(serde_json::json!({
+                "deposit":25,"total_eval":125,"purchase_amount":100,"eval_amount":100
+            })).unwrap().confirmed_domestic(provider).unwrap();
+            assert_eq!(build_position_sizing_snapshot(&config,&costs,None,&summary,true,1.0,WatchBotMoney::KRW)
+                .unwrap().available_cash,25);
+        }
     }
 
     #[test]
@@ -385,7 +436,7 @@ mod tests {
         }
         // Old LS fallback, explicit new LS zero/value, and null semantics.
         for (provider, field, expected) in [("ls",None,Some(125)),("ls",Some(serde_json::json!(0)),Some(0)),
-            ("ls",Some(serde_json::json!(25)),Some(25)),("ls",Some(serde_json::Value::Null),Some(125)),
+            ("ls",Some(serde_json::json!(25)),Some(25)),("ls",Some(serde_json::Value::Null),None),
             ("kis",Some(serde_json::Value::Null),None)] {
             let mut wire = old.clone();
             if let Some(field) = field { wire["settlement_deposit"] = field; }
@@ -409,7 +460,7 @@ mod tests {
             (true,0,Some(25),None), (false,0,Some(25),Some(25)),
             (false,0,None,None), (false,0,Some(0),Some(0)), (true,125,Some(25),Some(125)),
         ] {
-            let summary = GatewayBalanceSummary { deposit:125, total_eval,
+            let summary = GatewayBalanceSummary { deposit:125, total_eval:Some(total_eval),
                 purchase_amount:if held {100} else {0}, eval_amount:0, settlement_deposit:cash };
             // A zero-priced holding still counts. None for this symbol must
             // also respect other account holdings via the account-wide flag.
@@ -527,6 +578,22 @@ pub(super) fn configured_stock_limit_ratio_count(config: &WatchBotJobConfig) -> 
     }
 }
 
+/// Domestic KIS/Kiwoom deposit is D0. All buy cash consumers share D+2;
+/// LS deposit already is D+2, Toss and overseas retain their buying-power axis.
+pub(super) fn available_buy_cash(
+    config: &WatchBotJobConfig,
+    summary: &GatewayBalanceSummary,
+    money: WatchBotMoney,
+) -> Option<u64> {
+    if !money.is_us()
+        && matches!(super::api::normalize_execution_provider(&config.execution_provider).as_str(), "kis" | "kiwoom")
+    {
+        summary.settlement_deposit
+    } else {
+        Some(summary.deposit)
+    }
+}
+
 pub(super) fn build_position_sizing_snapshot(
     config: &WatchBotJobConfig,
     settings: &JobExecutionCostSettings,
@@ -587,7 +654,7 @@ pub(super) fn build_position_sizing_snapshot(
         holding_purchase_amount,
         holding_basis_amount,
         total_basis_amount,
-        available_cash: balance_summary.deposit,
+        available_cash: available_buy_cash(config, balance_summary, money)?,
         holding_ratio_pct,
         estimated_unit_amount: estimated_unit_amount.max(1),
     })
