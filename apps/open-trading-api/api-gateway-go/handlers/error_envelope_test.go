@@ -81,6 +81,8 @@ func TestSWINT2PublicErrorMessageKeepsKoreanAndDropsHTTPFragments(t *testing.T) 
 		{418, "teapot", "요청 실패"},
 		{502, "코어엔진 차트 조회 실패: connection refused", "코어엔진 차트 조회 실패"},
 		{503, "AAPL: 주문 거부", "AAPL: 주문 거부"},
+		{502, "감시 실행 오류: error sending request for url (http://api-gateway:8080/api/orders)", "감시 실행 오류"},
+		{502, "조회 실패: upstream status=500 body=oops", "조회 실패"},
 		{502, "시세 조회 실패: dial tcp 10.0.0.1:443: i/o timeout", "시세 조회 실패"},
 		{502, "KRX 시세 조회 실패", "KRX 시세 조회 실패"},
 	} {

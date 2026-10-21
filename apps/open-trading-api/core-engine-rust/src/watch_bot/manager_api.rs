@@ -1211,9 +1211,11 @@ impl WatchBotManager {
                     })
                 }
                 None => Err(if let Some(reason) = unavailable.as_deref() {
-                    format!("workspace가 불가용해 비활성 상태를 저장하지 못했습니다: {reason}")
+                    tracing::warn!(%job_id, %reason, "workspace unavailable after task stop");
+                    "작업 저장소를 사용할 수 없어 비활성 상태를 저장하지 못했습니다".to_string()
                 } else {
-                    format!("job not found after task stop: {job_id}")
+                    tracing::warn!(%job_id, "job not found after task stop");
+                    "작업을 찾을 수 없습니다".to_string()
                 }),
             }
         };

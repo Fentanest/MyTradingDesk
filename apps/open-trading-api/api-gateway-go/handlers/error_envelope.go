@@ -141,6 +141,18 @@ var rawErrorForm = regexp.MustCompile(`(?i)(dial tcp|connection (?:refused|reset
 
 var koreanLeadSplit = regexp.MustCompile(`\s*(?:[:：(]|\s[—-]\s)`)
 
+var (
+	rawTailAddress = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|\b(?:localhost|[a-z][\w-]*(?:\.[\w-]+)*):\d{2,5}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[a-z_]+=`)
+	lowercaseWord  = regexp.MustCompile(`\b[a-z]{2,}\b`)
+)
+
+func isRawTail(tail string) bool {
+	if hangulText.MatchString(tail) {
+		return false
+	}
+	return rawTailAddress.MatchString(tail) || len(lowercaseWord.FindAllString(tail, -1)) >= 3
+}
+
 // koreanOnlyText returns a showable Korean message; a 「한글: 원문 오류」 keeps
 // only its Korean lead. Empty means nothing showable.
 func koreanOnlyText(text string) string {
@@ -148,6 +160,14 @@ func koreanOnlyText(text string) string {
 		return ""
 	}
 	if !rawErrorForm.MatchString(text) {
+		// 「한글: 원문」: a tail without Korean that carries an address,
+		// key=value or several lowercase words is raw; keep the lead.
+		if colon := strings.IndexAny(text, ":："); colon >= 0 {
+			lead := strings.TrimSpace(text[:colon])
+			if hangulText.MatchString(lead) && isRawTail(text[colon+1:]) {
+				return lead
+			}
+		}
 		return text
 	}
 	lead := strings.TrimSpace(koreanLeadSplit.Split(text, 2)[0])

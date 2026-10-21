@@ -4,7 +4,8 @@ import { screenText } from "./client";
 import { watchBotMessage } from "../../components/board/watch-bot/workspace-display";
 
 /**
- * SW-INT2-F3 review B F2 block 1: the 33 counterexamples the reviewer ran.
+ * SW-INT2-F3 review B F2 block 1: the 33 counterexamples the reviewer ran,
+ * plus the F3-N1 raw tails behind a Korean lead.
  * Names inside a Korean fact stay on screen; only text without Korean and raw
  * transport error forms fall back. [input, screenText(·, "대체")].
  */
@@ -43,9 +44,17 @@ const CASES: Array<[string, string]> = [
   ["시세 조회 실패: dial tcp 10.0.0.1:443: i/o timeout", "시세 조회 실패"],
   ["조회 실패 (HTTP 502)", "조회 실패"],
   ["응답 없음: EOF", "응답 없음"],
+  // SW-INT2-F4 review B F3-N1: 한글 머리말 + 목록 밖 영문 원문(내부 주소 포함)은 머리말만.
+  ["감시 실행 오류: error sending request for url (http://api-gateway:8080/api/orders)", "감시 실행 오류"],
+  ["감시 실행 오류: error decoding response body: expected value at line 1 column 1", "감시 실행 오류"],
+  ["조회 실패: invalid character '<' looking for beginning of value", "조회 실패"],
+  ["조회 실패: json: cannot unmarshal string into Go value of type int", "조회 실패"],
+  ["조회 실패: x509: certificate signed by unknown authority", "조회 실패"],
+  ["조회 실패: upstream status=500 body=oops", "조회 실패"],
+  ["작업 시작: Golden Cross", "작업 시작: Golden Cross"],
 ];
 
-test("SW-INT2-F3: 반례 33건 — 한국어 사실 안의 이름은 남고 원문 오류만 가린다", () => {
+test("SW-INT2-F3: 반례 33건과 F3-N1 원문 꼬리 — 한국어 사실 안의 이름은 남고 원문 오류만 가린다", () => {
   assert.ok(CASES.length >= 33);
   for (const [input, expected] of CASES) {
     assert.equal(screenText(input, "대체"), expected, input);

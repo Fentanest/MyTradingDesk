@@ -1016,11 +1016,14 @@ impl WatchBotManager {
             .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         job.runtime.status = "error".to_string();
         job.runtime.last_error = Some(error.to_string());
-        set_runtime_checkpoint(
-            &mut job.runtime,
-            "loop_error",
-            format!("감시 실행 오류: {error}"),
-        );
+        // A Korean cause (e.g. 「보유 종목 조회 실패」) is shown; a raw one stays in the log.
+        let screen = if error.chars().any(|c| ('가'..='힣').contains(&c)) {
+            format!("감시 실행 오류: {error}")
+        } else {
+            tracing::warn!(%job_id, %error, "watch loop error");
+            "감시 실행 오류".to_string()
+        };
+        set_runtime_checkpoint(&mut job.runtime, "loop_error", screen.clone());
         push_event(
             &mut job.events,
             new_event(
@@ -1028,7 +1031,7 @@ impl WatchBotManager {
                 "error",
                 None,
                 None,
-                format!("감시 실행 오류: {error}"),
+                screen,
                 job.config.dry_run,
                 None,
             ),

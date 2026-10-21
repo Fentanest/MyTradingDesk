@@ -65,9 +65,24 @@ export function koreanOnlyText(message: string | null | undefined): string | nul
     // 밑줄이 든 계약 사유 코드 머리말(「CODE_X: path: 설명」)만 지운다. AAPL:·NXT: 는 남긴다.
     .replace(/^[A-Z][A-Z0-9]*_[A-Z0-9_]+:\s*(?:[A-Za-z_$][\w.$\[\]=-]*:\s*)?(?=.*[가-힣])/, "");
   if (!/[가-힣]/.test(text)) return null;
-  if (!RAW_ERROR_FORM.test(text)) return text;
+  if (!RAW_ERROR_FORM.test(text)) {
+    // 「한글: 원문」 — 꼬리에 한글이 없고 주소·key=value·소문자 영단어 여럿이면 원문이다.
+    const colon = text.search(/[:：]/);
+    if (colon < 0) return text;
+    const lead = text.slice(0, colon).trim();
+    return /[가-힣]/.test(lead) && isRawTail(text.slice(colon + 1)) ? lead : text;
+  }
   const lead = text.split(/\s*(?:[:：(]|\s[—-]\s)/)[0].trim();
   return /[가-힣]/.test(lead) && !RAW_ERROR_FORM.test(lead) ? lead : null;
+}
+
+function isRawTail(tail: string): boolean {
+  if (/[가-힣]/.test(tail)) return false;
+  return /[a-z][a-z0-9+.-]*:\/\//i.test(tail)
+    || /\b(?:localhost|[a-z][\w-]*(?:\.[\w-]+)*):\d{2,5}\b/i.test(tail)
+    || /\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(tail)
+    || /\b[a-z_]+=/.test(tail)
+    || (tail.match(/\b[a-z]{2,}\b/g) ?? []).length >= 3;
 }
 
 export function screenText(message: string | null | undefined, fallback: string): string {
