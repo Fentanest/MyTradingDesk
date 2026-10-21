@@ -51,28 +51,23 @@ export interface LogEntry {
 export type ApiRequestOptions = SharedApiRequestOptions;
 
 /**
- * 화면에 옮겨도 되는 서버·예외 문구인지 — 한국어 문구만 쓰고 HTTP 상태 조각은 뗀다.
- * 영문 원문(브라우저 예외, 서버 내부 사유)은 fallback 으로 바꾼다.
+ * 화면에 옮겨도 되는 서버·예외 문구인지 — HTTP 상태 조각은 떼고, 한글이 없거나 알려진
+ * 영문 오류 꼴만 fallback 으로 바꾼다.
+ * Raw transport/runtime error forms (Go, Node, browser). Only these, or text
+ * with no Korean at all, are replaced. Names inside a Korean fact (stock,
+ * venue, indicator, job, strategy, expression function) stay on screen.
  */
-const ALLOWED_LOWER_WORDS = new Set(["ms", "bp", "bps"]);
+const RAW_ERROR_FORM = /(dial tcp|connection (?:refused|reset)|i\/o timeout|timed out|\btimeout\b|\bEOF\b|\bECONN[A-Z]+|\bENOTFOUND\b|Failed to fetch|NetworkError|socket hang up|context deadline exceeded|broken pipe|no such host|Unexpected end of JSON|status code \d{3})/i;
 
-/** True when the text carries an English word (capital acronyms such as KRX and units excepted). */
-export function hasEnglishWords(text: string): boolean {
-  for (const [word] of text.matchAll(/[A-Za-z]+/g)) {
-    if (word.length >= 2 && /[a-z]/.test(word) && !ALLOWED_LOWER_WORDS.has(word)) return true;
-  }
-  return false;
-}
-
-/** Korean text with no English words; a mixed 「한글: 영문 오류」 keeps only its Korean lead. */
+/** Korean screen text, or null when only a fallback can be shown. */
 export function koreanOnlyText(message: string | null | undefined): string | null {
   const text = (message ?? "").replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim()
-    // 계약 사유 코드·입력 경로 머리말(「CODE: path: 설명」, 「risk.x: 설명」)은 설명만 남긴다.
-    .replace(/^(?:[A-Z][A-Z0-9_]+:\s*)?(?:[A-Za-z_$][\w.$\[\]=-]*:\s*)?(?=.*[가-힣])/, "");
+    // 밑줄이 든 계약 사유 코드 머리말(「CODE_X: path: 설명」)만 지운다. AAPL:·NXT: 는 남긴다.
+    .replace(/^[A-Z][A-Z0-9]*_[A-Z0-9_]+:\s*(?:[A-Za-z_$][\w.$\[\]=-]*:\s*)?(?=.*[가-힣])/, "");
   if (!/[가-힣]/.test(text)) return null;
-  if (!hasEnglishWords(text)) return text;
+  if (!RAW_ERROR_FORM.test(text)) return text;
   const lead = text.split(/\s*(?:[:：(]|\s[—-]\s)/)[0].trim();
-  return /[가-힣]/.test(lead) && !hasEnglishWords(lead) ? lead : null;
+  return /[가-힣]/.test(lead) && !RAW_ERROR_FORM.test(lead) ? lead : null;
 }
 
 export function screenText(message: string | null | undefined, fallback: string): string {

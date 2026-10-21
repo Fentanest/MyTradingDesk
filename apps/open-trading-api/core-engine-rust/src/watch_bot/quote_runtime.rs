@@ -786,10 +786,16 @@ impl WatchBotManager {
         reconnects: u64,
     ) -> Result<(), String> {
         // Transport diagnostics stay in logs; event_sources is a public DTO.
+        let has_korean = message.chars().any(|c| ('가'..='힣').contains(&c));
         let display_message = match status {
             "connecting" => "연결 중",
             "connected" => "연결됨",
             "reconnecting" => "재연결 중",
+            // A raw (non-Korean) cause never reaches the screen as is, but the
+            // status still says what happened instead of an omitted detail.
+            "blocked" if !has_korean => "연결 불가 — 설정 확인 필요",
+            "degraded" if !has_korean => "연결 불안정 — 주문 내역으로 확인 중",
+            _ if !has_korean && !message.is_empty() => "상태 확인 필요",
             _ => message,
         };
         if display_message != message {

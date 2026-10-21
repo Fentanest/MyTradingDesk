@@ -80,7 +80,8 @@ func TestSWINT2PublicErrorMessageKeepsKoreanAndDropsHTTPFragments(t *testing.T) 
 		{502, "community media upstream returned HTTP 500", "조회 실패"},
 		{418, "teapot", "요청 실패"},
 		{502, "코어엔진 차트 조회 실패: connection refused", "코어엔진 차트 조회 실패"},
-		{503, "graph entry matched: 골든크로스", "사용 불가"},
+		{503, "AAPL: 주문 거부", "AAPL: 주문 거부"},
+		{502, "시세 조회 실패: dial tcp 10.0.0.1:443: i/o timeout", "시세 조회 실패"},
 		{502, "KRX 시세 조회 실패", "KRX 시세 조회 실패"},
 	} {
 		if got := publicErrorMessage(tc.status, tc.message); got != tc.want {

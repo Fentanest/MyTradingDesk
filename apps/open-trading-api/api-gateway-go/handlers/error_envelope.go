@@ -135,32 +135,23 @@ var publicErrorLabels = map[int]string{
 	fiber.StatusGatewayTimeout:      "응답 지연",
 }
 
-var (
-	englishWordText = regexp.MustCompile(`[A-Za-z]+`)
-	koreanLeadSplit = regexp.MustCompile(`\s*(?:[:：(]|\s[—-]\s)`)
-)
+// rawErrorForm matches raw transport/runtime error text. Only it, or text with
+// no Korean at all, is replaced; names inside a Korean fact stay.
+var rawErrorForm = regexp.MustCompile(`(?i)(dial tcp|connection (?:refused|reset)|i/o timeout|timed out|\btimeout\b|\bEOF\b|\bECONN[A-Z]+|\bENOTFOUND\b|Failed to fetch|NetworkError|socket hang up|context deadline exceeded|broken pipe|no such host|Unexpected end of JSON|status code \d{3})`)
 
-// hasEnglishWords reports an English word; capital acronyms (KRX, LS) and units are allowed.
-func hasEnglishWords(text string) bool {
-	for _, word := range englishWordText.FindAllString(text, -1) {
-		if len(word) >= 2 && strings.ToUpper(word) != word && word != "ms" && word != "bp" && word != "bps" {
-			return true
-		}
-	}
-	return false
-}
+var koreanLeadSplit = regexp.MustCompile(`\s*(?:[:：(]|\s[—-]\s)`)
 
-// koreanOnlyText returns Korean text without English words; a mixed
-// 「한글: 영문 오류」 keeps only its Korean lead. Empty means nothing showable.
+// koreanOnlyText returns a showable Korean message; a 「한글: 원문 오류」 keeps
+// only its Korean lead. Empty means nothing showable.
 func koreanOnlyText(text string) string {
 	if !hangulText.MatchString(text) {
 		return ""
 	}
-	if !hasEnglishWords(text) {
+	if !rawErrorForm.MatchString(text) {
 		return text
 	}
 	lead := strings.TrimSpace(koreanLeadSplit.Split(text, 2)[0])
-	if hangulText.MatchString(lead) && !hasEnglishWords(lead) {
+	if hangulText.MatchString(lead) && !rawErrorForm.MatchString(lead) {
 		return lead
 	}
 	return ""

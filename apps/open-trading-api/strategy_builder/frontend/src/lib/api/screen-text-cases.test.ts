@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { screenText } from "./client";
+import { watchBotMessage } from "../../components/board/watch-bot/workspace-display";
+
+/**
+ * SW-INT2-F3 review B F2 block 1: the 33 counterexamples the reviewer ran.
+ * Names inside a Korean fact stay on screen; only text without Korean and raw
+ * transport error forms fall back. [input, screenText(·, "대체")].
+ */
+const CASES: Array<[string, string]> = [
+  ["AAPL 주문 거부: 주문가능금액 부족", "AAPL 주문 거부: 주문가능금액 부족"],
+  ["NXT 주문 불가 시간", "NXT 주문 불가 시간"],
+  ["RSI 기간은 1 이상", "RSI 기간은 1 이상"],
+  ["SPY ETF 수수료 미확인", "SPY ETF 수수료 미확인"],
+  ["KRX/NXT 통합 호가 없음", "KRX/NXT 통합 호가 없음"],
+  ["TSLA 손절 -5%", "TSLA 손절 -5%"],
+  ["EMA(20) 위 · 종가 기준", "EMA(20) 위 · 종가 기준"],
+  ["AAPL: 주문 거부", "AAPL: 주문 거부"],
+  ["NXT: 주문 불가 시간", "NXT: 주문 불가 시간"],
+  ["Fast MA: 봉 부족(확보 3봉)", "Fast MA: 봉 부족(확보 3봉)"],
+  ["sma_fast: 봉 부족(확보 3봉)", "sma_fast: 봉 부족(확보 3봉)"],
+  ["sma_slow: 봉 부족(확보 3봉)", "sma_slow: 봉 부족(확보 3봉)"],
+  ["수식 오류: highest(식, 기간)에는 값 2개가 필요함", "수식 오류: highest(식, 기간)에는 값 2개가 필요함"],
+  ["수식 오류: lowest(식, 기간)에는 값 2개가 필요함", "수식 오류: lowest(식, 기간)에는 값 2개가 필요함"],
+  ["수식 오류: slope(식, 기간)에는 값 2개가 필요함", "수식 오류: slope(식, 기간)에는 값 2개가 필요함"],
+  ["수식 오류: rising(식, 기간)에는 값 2개가 필요함", "수식 오류: rising(식, 기간)에는 값 2개가 필요함"],
+  ["수식 오류: falling(식, 기간)에는 값 2개가 필요함", "수식 오류: falling(식, 기간)에는 값 2개가 필요함"],
+  ["수식 오류: bars_since(식)에는 값 1개가 필요함", "수식 오류: bars_since(식)에는 값 1개가 필요함"],
+  ["수식 오류: pivot_high에는 값 2개(식, 범위) 또는 3개(식, 왼쪽, 오른쪽)가 필요함", "수식 오류: pivot_high에는 값 2개(식, 범위) 또는 3개(식, 왼쪽, 오른쪽)가 필요함"],
+  ["수식 오류: pivot_low에는 값 2개(식, 범위) 또는 3개(식, 왼쪽, 오른쪽)가 필요함", "수식 오류: pivot_low에는 값 2개(식, 범위) 또는 3개(식, 왼쪽, 오른쪽)가 필요함"],
+  ["수식 오류: 지원하지 않는 함수 foo", "수식 오류: 지원하지 않는 함수 foo"],
+  ["작업 시작: Tesla 단타", "작업 시작: Tesla 단타"],
+  ["작업 저장: 미국 스윙 / 종목 2개 / 전략 Golden Cross", "작업 저장: 미국 스윙 / 종목 2개 / 전략 Golden Cross"],
+  ["과거 봉 한도로 재현 불가: obv", "과거 봉 한도로 재현 불가: obv"],
+  ["Apple Inc. 보유 수량 부족", "Apple Inc. 보유 수량 부족"],
+  ["Williams %R 기간은 1 이상", "Williams %R 기간은 1 이상"],
+  ["토스 iPhone 앱에서 확인", "토스 iPhone 앱에서 확인"],
+  ["STATE_SEMANTICS_UNRESOLVED: builder_state.stateScope: 상태 범위는 종목별만 지원합니다", "상태 범위는 종목별만 지원합니다"],
+  ["Failed to fetch", "대체"],
+  ["dial tcp 127.0.0.1:8080: connect: connection refused", "대체"],
+  ["HTTP 503 Service Unavailable", "대체"],
+  ["시세 조회 실패: dial tcp 10.0.0.1:443: i/o timeout", "시세 조회 실패"],
+  ["조회 실패 (HTTP 502)", "조회 실패"],
+  ["응답 없음: EOF", "응답 없음"],
+];
+
+test("SW-INT2-F3: 반례 33건 — 한국어 사실 안의 이름은 남고 원문 오류만 가린다", () => {
+  assert.ok(CASES.length >= 33);
+  for (const [input, expected] of CASES) {
+    assert.equal(screenText(input, "대체"), expected, input);
+    const shown = watchBotMessage(input);
+    assert.equal(shown, expected === "대체" ? "세부 내용 생략" : expected, input);
+  }
+});

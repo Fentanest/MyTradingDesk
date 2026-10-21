@@ -178,7 +178,7 @@ export function watchBotStrategyName(name: string): string {
   return name.replace(/\s*\([^)]*[a-zA-Z][^)]*\)/g, "").replace(/\bSMA\b/g, "단순이동평균");
 }
 
-/** Shown when a stored message has no displayable Korean text (English or internal only). */
+/** Shown when a stored message has no Korean text or is a raw transport error. */
 export const WATCH_BOT_MESSAGE_OMITTED = "세부 내용 생략";
 
 export function watchBotMessage(message?: string | null): string {
@@ -195,7 +195,7 @@ export function watchBotMessage(message?: string | null): string {
     .replace(/주문이력 대사/g, "주문 내역 확인")
     .replace(/원장/g, "거래 기록").replace(/캐시/g, "임시 저장 자료")
     .replace(/폴백/g, "대체 처리").replace(/가드/g, "보호 조건");
-  // 영문 원문(연결·내부 오류)은 화면에 옮기지 않는다. 「한글: 영문」은 한글 앞부분만 남긴다.
+  // 한글 없는 원문과 알려진 영문 오류 꼴만 가린다(「한글: dial tcp …」는 한글 앞부분만).
   return koreanOnlyText(replaced) ?? WATCH_BOT_MESSAGE_OMITTED;
 }
 
