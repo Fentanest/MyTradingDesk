@@ -323,6 +323,15 @@ fn consumed_index_year(target: &str, timeframe: &str) -> bool {
     timeframe == "1y" && matches!(target, "spx" | "comp" | "dji")
 }
 
+/// Replay timestamp views: decision cutoff, calculation-source axis, and the
+/// condition's output axis (which can be an auxiliary axis for closed_offset).
+#[derive(Clone, Copy)]
+pub(crate) struct ReplayAlignment<'a> {
+    pub context: &'a RuntimeSeriesContext,
+    pub base: &'a [Candle],
+    pub output: &'a [Candle],
+}
+
 fn indicator_node_series_for_mode(
     node: &RuntimeGraphNode,
     plan_params: &BTreeMap<String, Value>,
@@ -330,7 +339,7 @@ fn indicator_node_series_for_mode(
     series_context: Option<&RuntimeSeriesContext>,
     replay: bool,
     through: Option<i64>,
-    daily_visibility: Option<&RuntimeSeriesContext>,
+    visibility: Option<ReplayAlignment<'_>>,
 ) -> Option<(String, Vec<f64>)> {
     let base_timeframe = series_context
         .map(|context| context.base_timeframe.as_str())
@@ -348,13 +357,18 @@ fn indicator_node_series_for_mode(
         .and_then(|context| context.series.get(&series_ref))
         .map(Vec::as_slice)
         .unwrap_or(candles);
+    let alignment_base = visibility.map(|v| v.output).unwrap_or(candles);
+    let cutoff = visibility.map(|v| v.base).unwrap_or(candles).last().map(|c| c.ts).unwrap_or(i64::MIN);
+    let visible_source = visibility.and_then(|v| v.context.series.get(&series_ref));
+    let source_candles = if let Some(axis) = visible_source {
+        &source_candles[..axis.partition_point(|c| c.ts <= cutoff)]
+    } else { source_candles };
     // Scoped live conditions use only source values visible at this evaluation.
     let source_candles = match through {
         Some(end) => &source_candles[..source_candles.partition_point(|c| c.ts <= end)],
         None => source_candles,
     };
-    let year_source = replay && consumed_index_year(&series_ref.target, &series_ref.timeframe);
-    let cutoff = candles.last().map(|c| c.ts).unwrap_or(i64::MIN);
+    let year_source = replay && visibility.is_none() && consumed_index_year(&series_ref.target, &series_ref.timeframe);
     let closed_prefix = |rows: &[Candle]| {
         rows.partition_point(|c| crate::history_cache::index_year_visible_at(c.ts) <= cutoff)
     };
@@ -385,9 +399,13 @@ fn indicator_node_series_for_mode(
         series_context
             .and_then(|context| context.benchmarks.get(&node.id))
             .map(|benchmark| {
-                year_benchmark = replay
+                year_benchmark = replay && visibility.is_none()
                     && consumed_index_year(&benchmark.resolved_target, &benchmark.timeframe);
-                let benchmark_candles = if year_benchmark {
+                let visible_benchmark = visibility
+                    .and_then(|v| v.context.benchmarks.get(&node.id));
+                let benchmark_candles = if let Some(axis) = visible_benchmark {
+                    &benchmark.candles[..axis.candles.partition_point(|c| c.ts <= cutoff)]
+                } else if year_benchmark {
                     &benchmark.candles[..closed_prefix(&benchmark.candles)]
                 } else {
                     &benchmark.candles
@@ -426,16 +444,17 @@ fn indicator_node_series_for_mode(
             source_candles,
         )
     };
-    // Calculate on original date labels (including exact benchmark intersections),
-    // then align the resulting values at calendar settlement for intraday preview.
-    let visible_source = daily_visibility
-        .and_then(|context| context.series.get(&series_ref));
-    let source_candles = visible_source.map(Vec::as_slice).unwrap_or(source_candles);
+    // Calculate on original labels (including exact benchmark intersections),
+    // then align values on settlement timestamps. Never calculate on moved dates.
+    let source_axis = visible_source.map(|rows| &rows[..source_candles.len()])
+        .unwrap_or_else(|| if std::ptr::eq(source_candles, candles) {
+            visibility.map(|v| v.base).unwrap_or(candles)
+        } else { source_candles });
     let year_visibility = year_source || year_benchmark;
-    let series = if std::ptr::eq(source_candles, candles) && !year_visibility {
+    let series = if std::ptr::eq(source_axis, alignment_base) && !year_visibility {
         source_series
     } else {
-        align_series_to_base(source_candles, &source_series, candles, year_visibility)
+        align_series_to_base(source_axis, &source_series, alignment_base, year_visibility)
     };
     Some((alias, series))
 }
@@ -597,33 +616,29 @@ fn dsl_indicator_prefix_stable(name: &str) -> bool {
     )
 }
 
-/// Precomputed indicator cache for a bar-by-bar replay over a fixed candle array
-/// (graph strategy preview). Instead of re-running `resolve_series` over the
-/// growing prefix for every indicator on every bar (O(N²)), each series is
-/// computed ONCE over the full range and indexed per bar. This is valid because
-/// every interpreter read of the cache is cursor-bounded (`operand_series` /
-/// `ExpressionContext::indicator_at` only read indices `<= candles.len()-1` of the
-/// current prefix), so a longer-than-prefix series yields identical values as long
-/// as entries at indices `<= i` match the prefix computation. Two cases:
-/// U35 overseas index years are the exception: compute only the closed prefix
-/// and align on completion time. For other series:
-/// - context-sourced series (external symbol/timeframe): the source candles are a
-///   *fixed* full array on every bar already, and `align_series_to_base` is a
-///   left-to-right scan whose output at base index `j` depends only on base
-///   candles `[..=j]` — aligning once to the full base is bitwise identical;
-/// - self-sourced series: precomputed only when `dsl_indicator_prefix_stable`
-///   proves full-range-then-index == prefix value; otherwise (divergence family)
-///   the alias is recomputed per prefix, exactly like the old code path.
+/// Prefix-stable indicators are calculated once on original labels, then aligned
+/// on visibility timestamps. Divergence and benchmark inputs are bounded and
+/// recalculated at each decision; context sourcing does not prove prefix stability.
 pub(crate) struct ReplayIndicatorCache {
     cache: HashMap<String, Vec<f64>>,
     /// Node ids of indicator nodes whose alias must be recomputed per prefix.
     prefix_dependent: Vec<String>,
 }
 
+#[cfg(test)]
 pub(crate) fn build_replay_indicator_cache(
     plan: &RuntimeGraphPlan,
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
+) -> ReplayIndicatorCache {
+    build_replay_indicator_cache_with_visibility(plan, candles, series_context, None)
+}
+
+pub(crate) fn build_replay_indicator_cache_with_visibility(
+    plan: &RuntimeGraphPlan,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    visibility: Option<ReplayAlignment<'_>>,
 ) -> ReplayIndicatorCache {
     let base_timeframe = series_context
         .map(|context| context.base_timeframe.as_str())
@@ -662,27 +677,20 @@ pub(crate) fn build_replay_indicator_cache(
             .map(|resolved| resolved.name)
             .unwrap_or_else(|| indicator_id.clone());
         let series_ref = node_series_ref(node, base_timeframe);
-        let context_sourced = series_context
-            .map(|context| {
-                context.series.contains_key(&series_ref)
-                    || context.benchmarks.contains_key(&node.id)
-            })
-            .unwrap_or(false);
         // U35 years are bounded before calculation and aligned at completion,
-        // including beta/alpha's separate benchmark. Other aux keep their semantics.
+        // including beta/alpha's separate benchmark.
         let index_year = consumed_index_year(&series_ref.target, &series_ref.timeframe)
             || series_context
                 .and_then(|context| context.benchmarks.get(&node.id))
                 .is_some_and(|b| consumed_index_year(&b.resolved_target, &b.timeframe));
-        let stable = !index_year
-            && (context_sourced
-                || indicator_id == "price_source"
+        let stable = !index_year && !matches!(indicator_id.as_str(), "beta" | "alpha")
+            && (indicator_id == "price_source"
                 || crate::candlestick::native_warmup(&runtime_name).is_some()
                 || runtime_name == "change"
                 || dsl_indicator_prefix_stable(&runtime_name.to_lowercase()));
         if stable {
             if let Some((alias, series)) =
-                indicator_node_series(node, &plan.params, candles, series_context)
+                indicator_node_series_for_mode(node, &plan.params, candles, series_context, true, None, visibility)
             {
                 cache.insert(alias, series);
             }
@@ -697,34 +705,6 @@ pub(crate) fn build_replay_indicator_cache(
 }
 
 impl ReplayIndicatorCache {
-    pub(crate) fn align_daily_visibility(
-        &mut self,
-        plan: &RuntimeGraphPlan,
-        candles: &[Candle],
-        original: &RuntimeSeriesContext,
-        visible: &RuntimeSeriesContext,
-    ) {
-        if crate::candle_time::minute_ncnt(&original.base_timeframe).is_none() { return; }
-        // Match the ordinary cache's duplicate-alias winner before replacement.
-        let mut winners = HashMap::new();
-        for node in plan.nodes.values().filter(|n| n.kind == "indicator") {
-            if let Some(alias) = read_string(&node.data, "alias") {
-                winners.insert(alias, node);
-            }
-        }
-        for node in winners.into_values() {
-            let source = node_series_ref(node, &original.base_timeframe);
-            if source.timeframe == "1d" && original.series.contains_key(&source) {
-                if let Some((alias, values)) = indicator_node_series_for_mode(
-                    node, &plan.params, candles, Some(original), false, None, Some(visible),
-                ) {
-                    self.cache.insert(alias, values);
-                    self.prefix_dependent.retain(|id| id != &node.id);
-                }
-            }
-        }
-    }
-
     /// Refresh the prefix-dependent aliases for the prefix ending at the current
     /// bar and return the cache to evaluate against. Precomputed aliases are
     /// shared untouched across bars (O(1) per bar); prefix-dependent aliases run
@@ -735,12 +715,22 @@ impl ReplayIndicatorCache {
         prefix: &[Candle],
         series_context: Option<&RuntimeSeriesContext>,
     ) -> &HashMap<String, Vec<f64>> {
+        self.for_visible_prefix(plan, prefix, series_context, None)
+    }
+
+    pub(crate) fn for_visible_prefix(
+        &mut self,
+        plan: &RuntimeGraphPlan,
+        prefix: &[Candle],
+        series_context: Option<&RuntimeSeriesContext>,
+        visibility: Option<ReplayAlignment<'_>>,
+    ) -> &HashMap<String, Vec<f64>> {
         for node_id in &self.prefix_dependent {
             let Some(node) = plan.nodes.get(node_id) else {
                 continue;
             };
             if let Some((alias, series)) =
-                indicator_node_series_for_mode(node, &plan.params, prefix, series_context, true, None, None)
+                indicator_node_series_for_mode(node, &plan.params, prefix, series_context, true, None, visibility)
             {
                 self.cache.insert(alias, series);
             }
@@ -1114,6 +1104,7 @@ fn evaluate_scoped_condition_node(
     state: &BTreeMap<String, Value>,
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
+    replay_original: Option<(&[Candle], &RuntimeSeriesContext)>,
 ) -> Result<bool, String> {
     let base_timeframe = series_context.map(|c| c.base_timeframe.as_str()).unwrap_or("1d");
     let Some(series_ref) = auxiliary_closed_offset_ref(node, base_timeframe) else {
@@ -1125,15 +1116,21 @@ fn evaluate_scoped_condition_node(
         return Ok(false);
     };
     let end = candles.last().map(|c| c.ts).unwrap_or(i64::MIN);
+    let base_decisions = candles;
     let candles = &source[..source.partition_point(|c| c.ts <= end)];
     let aliases: Vec<_> = ["left_indicator_alias", "right_indicator_alias"].iter()
         .filter_map(|key| read_string(&node.data, key)).collect();
     let scoped_cache = plan.nodes.values()
         .filter(|n| n.kind == "indicator")
         .filter(|n| read_string(&n.data, "alias").is_some_and(|a| aliases.contains(&a)))
-        .filter_map(|n| indicator_node_series_for_mode(
-            n, &plan.params, candles, series_context, false, Some(end), None,
-        ))
+        .filter_map(|n| match (replay_original, series_context) {
+            (Some((base, original)), Some(visible)) => indicator_node_series_for_mode(
+                n, &plan.params, base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }),
+            ),
+            _ => indicator_node_series_for_mode(
+                n, &plan.params, candles, series_context, false, Some(end), None,
+            ),
+        })
         .collect();
     evaluate_condition_node(
         node, candles, &scoped_cache, state, &plan.params, series_context, fundamentals,
@@ -1701,6 +1698,7 @@ struct EvalSession<'a> {
     plan: &'a RuntimeGraphPlan,
     candles: &'a [Candle],
     series_context: Option<&'a RuntimeSeriesContext>,
+    replay_original: Option<(&'a [Candle], &'a RuntimeSeriesContext)>,
     /// Shared, read-only indicator cache. The cache is a pure function of
     /// (plan, candles, series_context) — never of `state` — so every session of
     /// one evaluation cycle shares a single borrowed instance instead of
@@ -1726,6 +1724,7 @@ impl<'a> EvalSession<'a> {
             plan,
             candles,
             series_context,
+            replay_original: None,
             indicator_cache,
             state,
             fundamentals,
@@ -1818,6 +1817,7 @@ impl<'a> EvalSession<'a> {
                             self.state,
                             self.series_context,
                             self.fundamentals,
+                            self.replay_original,
                         )
                         .unwrap_or(false)
                     } else {
@@ -2032,6 +2032,7 @@ pub fn evaluate_graph_plan_with_context(
         &BTreeMap::new(),
         true,
         None,
+        None,
     )
 }
 
@@ -2056,6 +2057,7 @@ pub fn evaluate_graph_plan_with_session_context(
         &BTreeMap::new(),
         true,
         Some(session_context),
+        None,
     )
 }
 
@@ -2080,6 +2082,7 @@ fn evaluate_graph_plan_for_event_with_context(
         &active_entrypoints,
         &event.values,
         false,
+        None,
         None,
     )
 }
@@ -2106,6 +2109,7 @@ pub fn evaluate_graph_plan_for_event_with_session_context(
         &event.values,
         false,
         Some(session_context),
+        None,
     )
 }
 
@@ -2153,6 +2157,22 @@ pub(crate) fn evaluate_graph_plan_with_prepared_cache(
         &BTreeMap::new(),
         true,
         None,
+        None,
+    )
+}
+
+/// Calendar-aligned preview entrypoint; live evaluation remains unchanged.
+pub(crate) fn evaluate_graph_plan_with_visibility(
+    plan: &RuntimeGraphPlan,
+    row: &WatchBotStockRuntime,
+    decisions: &[Candle],
+    original: (&[Candle], &RuntimeSeriesContext),
+    visible: &RuntimeSeriesContext,
+    cache: &HashMap<String, Vec<f64>>,
+) -> Result<RuntimeGraphSignal, String> {
+    evaluate_graph_plan_with_prepared_cache_internal(
+        plan, row, decisions, Some(visible), &BTreeMap::new(), cache,
+        &legacy_bar_cycle_entrypoints(plan), &BTreeMap::new(), true, None, Some(original),
     )
 }
 
@@ -2167,6 +2187,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     event_values: &BTreeMap<String, Value>,
     legacy_bar_cycle: bool,
     session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
+    replay_original: Option<(&[Candle], &RuntimeSeriesContext)>,
 ) -> Result<RuntimeGraphSignal, String> {
     if active_entrypoints.is_empty() {
         return Ok(RuntimeGraphSignal {
@@ -2213,6 +2234,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             fundamentals,
             active_entrypoints,
         );
+        state_session.replay_original = replay_original;
         let mut pass_updates = BTreeMap::new();
 
         for action in &actions {
@@ -2250,6 +2272,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         active_entrypoints,
     );
 
+    session.replay_original = replay_original;
     for action in &actions {
         let kind = read_string(&action.data, "action").unwrap_or_default();
         if kind == "set_state" || !session.evaluate_node(&action.id).reached {

@@ -29,13 +29,13 @@ fn probe(after_settlement: bool) {
             }).collect())]),
             ..Default::default()
         };
-        let visible = crate::watch_bot::history::preview_daily_visibility(
-            root.to_str().unwrap(), "005930", session, now, &original,
+        let yaml = format!("metadata:\n  name: SW-P25\nstrategy:\n  id: sw_p25\n  indicators:\n    - id: sma\n      alias: average\n      params: {{period: 1}}\n  entry:\n    conditions:\n      - indicator: average\n        operator: greater_than\n        value: 150\n        series_target: {target}\n        series_timeframe: 1d\n        candle_reference: last_closed\n");
+        let plan = build_plan_from_strategy(&crate::parser::parse_yaml_str(&yaml).unwrap(), &BTreeMap::new()).unwrap().unwrap();
+        let (_, visible) = crate::watch_bot::history::preview_visibility(
+            root.to_str().unwrap(), "005930", session, now, &plan, &[], &original,
         ).unwrap();
         assert_eq!(visible.series[&key][1].ts, after.parse::<DateTime<Utc>>().unwrap().timestamp());
         assert_eq!(original.series[&key][1].ts, today.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp());
-        let yaml = format!("metadata:\n  name: SW-P25\nstrategy:\n  id: sw_p25\n  indicators:\n    - id: sma\n      alias: average\n      params: {{period: 1}}\n  entry:\n    conditions:\n      - indicator: average\n        operator: greater_than\n        value: 150\n        series_target: {target}\n        series_timeframe: 1d\n        candle_reference: last_closed\n");
-        let plan = build_plan_from_strategy(&crate::parser::parse_yaml_str(&yaml).unwrap(), &BTreeMap::new()).unwrap().unwrap();
         // The production preview entrypoint consumes the original calculation
         // context and the calendar-aligned visibility copy together.
         for direct_price in [false, true] {
@@ -47,8 +47,8 @@ fn probe(after_settlement: bool) {
                 condition.data.insert("left_series_target".into(), serde_json::json!(target));
                 condition.data.insert("left_series_timeframe".into(), serde_json::json!("1d"));
             }
-            let result = replay_execute_preview_with_daily_visibility(
-                &plan, "005930", &candles, Some(&original), Some(&visible),
+            let result = replay_execute_preview_with_visibility(
+                &plan, "005930", &candles, Some(&original), Some((&candles, &visible)),
             ).unwrap();
             println!("SW-P25 {target} {as_of} direct_price={direct_price} orders={}", result.simulated_orders);
             assert_eq!(result.simulated_orders, usize::from(after_settlement), "{target} direct_price={direct_price}");

@@ -2,7 +2,8 @@ use crate::{
     candle::Candle,
     graph_runtime::{
         interpreter::{
-            build_replay_indicator_cache, evaluate_graph_plan_with_prepared_cache, GraphOrderSize,
+            build_replay_indicator_cache_with_visibility,
+            evaluate_graph_plan_with_prepared_cache, evaluate_graph_plan_with_visibility, GraphOrderSize, ReplayAlignment,
             RuntimeGraphSignal,
         },
         model::{RuntimeGraphPlan, RuntimeSeriesContext},
@@ -73,15 +74,15 @@ pub fn replay_execute_preview_with_context(
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
 ) -> Result<ExecutePreviewOutcome, String> {
-    replay_execute_preview_with_daily_visibility(plan, symbol, candles, series_context, series_context)
+    replay_execute_preview_with_visibility(plan, symbol, candles, series_context, None)
 }
 
-pub(crate) fn replay_execute_preview_with_daily_visibility(
+pub(crate) fn replay_execute_preview_with_visibility(
     plan: &RuntimeGraphPlan,
     symbol: &str,
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
-    daily_visibility: Option<&RuntimeSeriesContext>,
+    visibility: Option<(&[Candle], &RuntimeSeriesContext)>,
 ) -> Result<ExecutePreviewOutcome, String> {
     let mut row = WatchBotStockRuntime {
         code: symbol.to_string(),
@@ -100,15 +101,13 @@ pub(crate) fn replay_execute_preview_with_daily_visibility(
         post_fill_state_updates: Default::default(),
     };
     let mut simulated_orders = 0_usize;
-    // O(N) replay: every prefix-stable indicator series is computed once over the
+    // Every prefix-stable indicator series is computed once over the
     // full candle range up front; only prefix-dependent aliases (divergence
-    // family) are recomputed per bar. See `build_replay_indicator_cache` for the
+    // family and bounded benchmarks) are recomputed per bar. See `build_replay_indicator_cache` for the
     // per-indicator identity proof (bar i still only observes data <= i).
-    let mut indicator_cache = build_replay_indicator_cache(plan, candles, series_context);
-
-    if let (Some(original), Some(visible)) = (series_context, daily_visibility) {
-        indicator_cache.align_daily_visibility(plan, candles, original, visible);
-    }
+    let mut indicator_cache = build_replay_indicator_cache_with_visibility(
+        plan, candles, series_context, visibility.map(|(base, context)| ReplayAlignment { context, base, output: base }),
+    );
 
     for index in 0..candles.len() {
         let candle = candles[index];
@@ -130,14 +129,18 @@ pub(crate) fn replay_execute_preview_with_daily_visibility(
             sync_builtin_state_from_price(&mut row, None);
         }
 
-        let signal = evaluate_graph_plan_with_prepared_cache(
-            plan,
-            &row,
-            history,
-            daily_visibility,
-            &std::collections::BTreeMap::new(),
-            indicator_cache.for_prefix(plan, history, series_context),
-        )?;
+        let signal = if let (Some(original), Some((decisions, visible))) = (series_context, visibility) {
+            let decisions = &decisions[..=index];
+            let cache = indicator_cache.for_visible_prefix(
+                plan, history, Some(original), Some(ReplayAlignment { context: visible, base: decisions, output: decisions }),
+            );
+            evaluate_graph_plan_with_visibility(plan, &row, decisions, (history, original), visible, cache)?
+        } else {
+            evaluate_graph_plan_with_prepared_cache(
+                plan, &row, history, series_context, &std::collections::BTreeMap::new(),
+                indicator_cache.for_prefix(plan, history, series_context),
+            )?
+        };
         if !signal.immediate_state_updates.is_empty() {
             apply_graph_state_updates(&mut row, &signal.immediate_state_updates);
         }
@@ -176,6 +179,7 @@ mod tests {
     use serde_json::{Map, Value};
 
     use super::*;
+    use crate::graph_runtime::interpreter::build_replay_indicator_cache;
     use crate::graph_runtime::model::{build_plan, RuntimeGraphEdge, RuntimeGraphNode};
 
     fn sample_candle(ts: i64, close: f64) -> Candle {
@@ -595,3 +599,7 @@ mod tests {
 #[cfg(test)]
 #[path = "replay_daily_tests.rs"]
 mod daily_tests;
+
+#[cfg(test)]
+#[path = "replay_alignment_tests.rs"]
+mod alignment_tests;

@@ -138,8 +138,9 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     wts_calendar::write_fixture(
         &root,
         entries
-            .into_iter()
+            .iter()
             .filter(|e| e.date.starts_with("2026"))
+            .cloned()
             .collect(),
     );
     std::fs::create_dir_all(root.join("shared/catalog/kr")).unwrap();
@@ -238,6 +239,12 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     ] {
         state.candles.put(&key, bars.clone()).unwrap();
     }
+    // Warmup-only base prices remain usable above. Auxiliary replay also needs
+    // settlement authority for those older rows; an unknown date must Hold.
+    let unknown = preview_without_store(state.clone(), graph_request(), now).await;
+    assert_eq!(unknown["results"][0]["action"], "HOLD", "{unknown}");
+    assert!(unknown["warnings"].to_string().contains("봉 확정 달력 미확인"), "{unknown}");
+    wts_calendar::write_fixture(&root, entries);
     let graph = preview_without_store(state.clone(), graph_request(), now).await;
     assert!(graph["warnings"].as_array().unwrap().is_empty(), "{graph}");
     for symbol in ["005930", "2001", "0001"] {

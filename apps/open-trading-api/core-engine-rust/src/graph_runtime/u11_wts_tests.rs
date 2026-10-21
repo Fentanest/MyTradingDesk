@@ -133,7 +133,7 @@ fn f13_probes() -> Vec<(String, usize, Value, Value)> {
             let cache = build_indicator_cache(&plan, &base, Some(&context));
             let signals = ["entry", "exit"].map(|stage| {
                 let node = plan.nodes.values().find(|n| n.id.ends_with(&format!("{stage}_condition_1"))).unwrap();
-                evaluate_scoped_condition_node(node, &plan, &base, &cache, &BTreeMap::new(), Some(&context), &BTreeMap::new())
+                evaluate_scoped_condition_node(node, &plan, &base, &cache, &BTreeMap::new(), Some(&context), &BTreeMap::new(), None)
                     .unwrap()
             });
             let value = cache["aux_volume"].last().copied().filter(|v| v.is_finite());

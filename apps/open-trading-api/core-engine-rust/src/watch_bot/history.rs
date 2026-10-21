@@ -102,55 +102,90 @@ pub(super) fn coordinate(
     })
 }
 
-/// Preview-only alignment copy. Keep the live context and indicator input dates
-/// intact; expose auxiliary daily values on the same calendar settlement axis
-/// that history_cache uses. Missing calendar authority fails the preview closed.
-pub(crate) fn preview_daily_visibility(
+/// Preview-only settlement axes. OHLCV and original calculation labels stay intact.
+/// Both the base decision and every auxiliary read use the history-cache authority.
+pub(crate) fn preview_visibility(
     root: &str,
     symbol: &str,
     session: &str,
     now: chrono::DateTime<Utc>,
+    plan: &model::RuntimeGraphPlan,
+    candles: &[Candle],
     context: &RuntimeSeriesContext,
-) -> Result<RuntimeSeriesContext, String> {
-    use crate::candle_expectations::{DateRange, PeriodOutcome};
+) -> Result<(Vec<Candle>, RuntimeSeriesContext), String> {
+    use crate::candle_expectations::{DateRange, FormingReason, PeriodOutcome, SlotOutcome};
     let mut visible = context.clone();
-    if minute_ncnt(&context.base_timeframe).is_none()
-        || !context.series.keys().any(|r| r.timeframe == "1d")
-    {
-        return Ok(visible);
+    let mut decisions = candles.to_vec();
+    if context.series.is_empty() && context.benchmarks.is_empty() {
+        return Ok((decisions, visible));
     }
-    let engine = crate::history_cache::expectation_engine(root).map_err(|e| e.to_string())?;
-    let shift = |target: &str, rows: &mut Vec<Candle>| -> Result<(), String> {
+    let engine = crate::history_cache::expectation_engine(root)
+        .map_err(|_| "봉 확정 달력 미확인")?;
+    let shift = |target: &str, timeframe: &str, rows: &mut Vec<Candle>| -> Result<(), String> {
         if rows.is_empty() { return Ok(()); }
-        let key = coordinate(root, symbol, target, "1d", session)?;
-        let venue = match key.axis.as_str() {
-            "J" => "krx", "NX" => "nxt", "UN" => "unified", _ => "regular",
-        };
+        // Preserve the separate U35 year authority, already used by history_cache.
+        if timeframe == "1y" && matches!(target, "spx" | "comp" | "dji") {
+            for row in rows { row.ts = crate::history_cache::index_year_visible_at(row.ts); }
+            return Ok(());
+        }
+        let key = coordinate(root, symbol, target, timeframe, session)
+            .map_err(|_| "봉 시장 미확인")?;
         let date = |ts| chrono::DateTime::from_timestamp(ts, 0)
-            .map(|d| d.date_naive()).ok_or("preview daily date invalid");
-        let outcome = engine.expected_periods(&key.session, venue, "D", DateRange {
-            start: date(rows[0].ts)?, end: date(rows.last().unwrap().ts)?, as_of: now,
-        }).map_err(|e| e.to_string())?;
-        let PeriodOutcome::Available { periods, .. } = outcome else {
-            return Err("preview daily settlement calendar unavailable".into());
-        };
-        let settlements: std::collections::BTreeMap<_, _> = periods.into_iter()
-            .map(|p| (p.physical_ts, p.settlement_at)).collect();
+            .ok_or("봉 시각 미확인");
+        let mut settlements = std::collections::BTreeMap::new();
+        if minute_ncnt(timeframe).is_some() {
+            let dates = rows.iter().map(|row| {
+                series::freshness::trading_date(&key.session, date(row.ts)?, true)
+                    .map_err(|_| "봉 거래일 미확인".to_string())
+            }).collect::<Result<std::collections::BTreeSet<_>, String>>()?;
+            for day in dates {
+                let SlotOutcome::Available { slots, .. } = engine
+                    .expected_slots(&key.session, day, timeframe)
+                    .map_err(|_| "봉 확정 달력 미확인")? else {
+                        return Err("봉 확정 달력 미확인".into());
+                    };
+                settlements.extend(slots.into_iter().map(|slot| (slot.ts, slot.settled_at)));
+            }
+        } else {
+            let venue = series::freshness::session_venue(&key.session)
+                .map_err(|_| "봉 시장 미확인")?;
+            let outcome = engine.expected_periods(
+                &key.session, if venue == "us" { "regular" } else { venue }, &key.timeframe,
+                DateRange { start: date(rows[0].ts)?.date_naive(),
+                    end: date(rows.last().unwrap().ts)?.date_naive(), as_of: now },
+            ).map_err(|_| "봉 확정 달력 미확인")?;
+            let PeriodOutcome::Available { periods, .. } = outcome else {
+                return Err("봉 확정 달력 미확인".into());
+            };
+            for period in periods {
+                let at = match period.forming_reason {
+                    Some(FormingReason::RemainingDatesUnverified { .. }) =>
+                        return Err("봉 확정 달력 미확인".into()),
+                    Some(FormingReason::NotYetEnded) => i64::MAX,
+                    _ => period.settlement_at,
+                };
+                settlements.insert(period.physical_ts, at);
+            }
+        }
         for row in rows {
-            row.ts = *settlements.get(&row.ts)
-                .ok_or("preview daily settlement missing")?;
+            row.ts = *settlements.get(&row.ts).ok_or("봉 확정 시각 미확인")?;
         }
         Ok(())
     };
-    for (series_ref, rows) in &mut visible.series {
-        if series_ref.timeframe == "1d" { shift(&series_ref.target, rows)?; }
+    shift("self", &context.base_timeframe, &mut decisions)?;
+    if decisions.iter().any(|bar| bar.ts > now.timestamp()) {
+        return Err("기본 봉 미확정".into());
     }
-    for benchmark in visible.benchmarks.values_mut() {
-        if benchmark.timeframe == "1d" {
-            shift(&benchmark.resolved_target, &mut benchmark.candles)?;
+    let visibility = model::collect_series_visibility(plan, &context.base_timeframe)?;
+    for (series_ref, rows) in &mut visible.series {
+        if visibility.get(series_ref) != Some(&model::SeriesVisibility::Forming) {
+            shift(&series_ref.target, &series_ref.timeframe, rows)?;
         }
     }
-    Ok(visible)
+    for benchmark in visible.benchmarks.values_mut() {
+        shift(&benchmark.resolved_target, &benchmark.timeframe, &mut benchmark.candles)?;
+    }
+    Ok((decisions, visible))
 }
 
 // F4: only capped minute inputs need convergence guards. Source: indicators.rs
