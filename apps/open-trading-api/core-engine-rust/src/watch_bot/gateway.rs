@@ -1482,6 +1482,40 @@ mod n6_tests {
             OrderDecision::Ready { side:Side::Sell,quantity:10,.. }));
     }
 
+    /// SW-INT2-F6 A N-F5-0: a blank history quantity fails the fill-poll
+    /// history read and leaves the account read unconfirmed (never 0).
+    #[tokio::test]
+    async fn swint2_f6_blank_overseas_history_quantity_fails_history_and_unconfirms_account() {
+        use axum::{Json, Router};
+        let app = Router::new().fallback(|request: axum::extract::Request| async move {
+            let value = match request.uri().path() {
+                "/api/overseas-stock/account/inquire-balance" => serde_json::json!({"rt_cd":"0","output1":[
+                    {"ovrs_pdno":"AAPL","ovrs_cblc_qty":"10","ord_psbl_qty":"10",
+                     "pchs_avg_pric":"10","now_pric2":"10","ovrs_stck_evlu_amt":"100"}]}),
+                "/api/overseas-stock/account/inquire-nccs" => serde_json::json!({"rt_cd":"0","output":[]}),
+                "/api/overseas-stock/account/inquire-ccnl" => serde_json::json!({"rt_cd":"0","output":[
+                    {"pdno":"AAPL","odno":"1","ord_dt":"20261021","ft_ord_qty":"2","ft_ccld_qty":"2","nccs_qty":""}]}),
+                "/api/overseas-stock/account/inquire-psamount" =>
+                    serde_json::json!({"rt_cd":"0","output":{"ovrs_ord_psbl_amt":"125"}}),
+                path => panic!("unexpected mock path: {path}"),
+            };
+            Json(value)
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let stocks = vec![WatchBotStock { code:"AAPL".into(),exchange:"NAS".into(),..Default::default() }];
+        let history = fetch_gateway_overseas_order_history(&reqwest::Client::new(), &base,
+            "fixture","prod","kiwoom","prod",&stocks,"20261020","20261021",WatchBotMoney::USD).await;
+        assert_eq!(history.unwrap_err(), "해외 주문 내역 수량 미확인");
+        let (holdings, summary, _, history) = fetch_gateway_overseas_account(&reqwest::Client::new(), &base,
+            "fixture","prod","kiwoom","prod",&stocks,&HashMap::new(),"20261020","20261021",WatchBotMoney::USD).await.unwrap();
+        server.abort();
+        assert!(summary.is_none(), "unknown history quantity leaves the account unconfirmed");
+        assert!(history.is_empty(), "an unknown quantity row is never stored with 0");
+        assert_eq!(holdings[0].quantity, 10);
+    }
+
     #[tokio::test]
     async fn swp4_partial_cash_is_unknown_then_complete_zero_recovers() {
         use axum::{routing::get, Json, Router};
