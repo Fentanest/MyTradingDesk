@@ -94,18 +94,18 @@ export function watchBotEventSourceDescriptions(
   const descriptions: string[] = [];
   if (triggers.includes("quote_tick")) {
     const axis = market === "kr" ? `국장 ${session || "세션 미선택"}` : market === "us" ? `미장 ${session || "세션 미선택"}` : "시장 미확정";
-    descriptions.push(`실시간 시세 갱신 · LS Redis SSE · ${axis} 축의 실제 체결 틱 · 스트림 도착 즉시`);
+    descriptions.push(`실시간 시세 갱신 · LS증권 실시간 시세 · ${axis} 축의 실제 체결 틱 · 스트림 도착 즉시`);
   }
   if (triggers.includes("order_fill") || triggers.includes("position_closed")) {
     const broker = executionBrokerLabel(provider);
     if (fillKind === "native") {
-      descriptions.push(`${broker} 체결 · 네이티브 실시간 통보 + 15초 주문이력 공백 대사`);
+      descriptions.push(`${broker} 체결 · 실시간 체결 알림 + 15초마다 주문 내역 확인`);
     } else if (fillKind === "reconciled") {
-      descriptions.push(`${broker} 체결 · OPEN/CLOSED 주문이력 REST 대사 · 약 15초 지연 가능`);
+      descriptions.push(`${broker} 체결 · 미체결·완료 주문 내역 확인 · 약 15초 지연 가능`);
     } else if (fillKind === "none") {
-      descriptions.push(`${broker} 체결 · 현재 provider capability에서 지원하지 않음`);
+      descriptions.push(`${broker} 체결 · 현재 증권사에서 지원하지 않음`);
     } else {
-      descriptions.push(`${broker} 체결 · provider capability 확인 중`);
+      descriptions.push(`${broker} 체결 · 증권사 지원 여부 확인 중`);
     }
   }
   if (triggers.includes("position_closed")) {

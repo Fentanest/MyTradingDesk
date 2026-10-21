@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { totalProfitLabel, readGapLabel } from "./workspace-display";
+import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage } from "./workspace-display";
 import { formatKstTimestamp } from "../../../lib/markets/shared/desk-format";
 import { systemStateLabel } from "../../system/status-display";
 
@@ -29,4 +29,100 @@ test("UI-077/087 probe errors and stopped feed cannot appear to be a normal wait
   assert.equal(systemStateLabel("initializing"), "초기화 중");
   assert.equal(systemStateLabel("waiting_coordinator"), "증권사 연결 관리 서비스 대기");
   assert.equal(systemStateLabel("healthy"), "정상");
+});
+
+test("WB-04/06: 0은 중립이며 장 종료와 날짜 전환 시각은 같은 KST 형식이다", () => {
+  assert.equal(profitColor(0), "var(--ds-ink)");
+  assert.equal(profitColor(1), "var(--ds-up)");
+  assert.equal(profitColor(-1), "var(--ds-down)");
+  assert.equal(formatWatchBotTime("2026-10-20T14:00:00Z"), "2026-10-20 23:00:00 KST");
+  assert.equal(formatWatchBotTime("2026-10-20T15:00:00Z"), "2026-10-21 00:00:00 KST");
+  const at = Date.parse("2026-10-20T14:00:00Z");
+  assert.equal(watchBotSyncLabel("ready", true, at), "조회 실패 · 마지막 조회 2026-10-20 23:00:00 KST");
+  assert.equal(watchBotSyncLabel("ready", false, at), "마지막 조회 2026-10-20 23:00:00 KST");
+});
+
+test("D43/D57: 오류 원문은 사용자 문구로, 기본 전략 이름은 한국어로 표시한다", () => {
+  assert.equal(watchBotErrorMessage(new Error("Failed to fetch"), "조회 실패"), "조회 실패");
+  assert.equal(watchBotStrategyName("연속 상승/하락 (Consecutive Moves)"), "연속 상승/하락");
+  assert.equal(watchBotStrategyName("거래량 돌파"), "거래량 돌파");
+  assert.equal(watchBotFormMessage("market_session이 없어 실행할 수 없습니다."), "거래 시간이 없어 실행할 수 없습니다.");
+  assert.equal(watchBotFormMessage("작업 이름을 입력해주세요."), "작업 이름을 입력해주세요.");
+});
+
+test("P8 검색: 부분·이전 목록은 보존하고 영문 경고를 노출하지 않는다", () => {
+  assert.equal(watchBotSearchNotice({ partial: true, stale: true, warning: "upstream timeout" }), "종목 목록을 불러오는 중 — 일부 결과만 표시 · 이전 목록");
+  assert.equal(watchBotSearchNotice({ warning: "Failed to fetch" }), "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
+  assert.equal(watchBotSearchNotice({ partial: false, stale: false }), null);
+  assert.equal(watchBotSearchNotice({ stale: true, master_fetched_at: "2026-10-20T15:02:00Z" }), "이전 목록 · 기준 2026-10-21 00:02");
+  assert.equal(watchBotSearchNotice({ stale: true }), "이전 목록");
+});
+
+test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국어로 표시한다", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const { watchBotStatusLabel } = await import("./workspace-display");
+  const root = resolve("../../core-engine-rust/src/watch_bot");
+  const values = new Set<string>();
+  // 문자열 DTO의 생산 지점을 직접 읽는다. 테스트 fixture의 임의 상태는 제외한다.
+  for (const file of readdirSync(root).filter((name) => name.endsWith(".rs"))) {
+    const raw = readFileSync(resolve(root, file), "utf8");
+    // Runtime event source ids also occur in Rust replay fixtures and assignments.
+    for (const match of raw.matchAll(/\bsource\s*(?::|=)\s*"((?:kis|toss|broker-fill)-[\w-]+)"/g)) values.add(match[1]);
+    for (const match of raw.matchAll(/"(CANCELED|CANCEL_REJECTED)"/g)) values.add(match[1]);
+    if (file.includes("test")) continue;
+    const source = raw.split(/#\[cfg\(test\)\]\s*mod \w+/)[0];
+    const patterns = [
+      /(?:last_order_status|runtime\.status|reconciliation_status|current_regime|protection_status)\s*=\s*[^;]+/g,
+      /\b(?:phase|status|source|kind|reconciliation_status):\s*(?:Some\()?"[\w-]+"/g,
+      /new_event\(\s*"[\w-]+"/g,
+      /(?:event_sources\.entry|event_sources\.insert)\(\s*"[\w-]+"/g,
+      /"(?:CANCELED|CANCEL_REJECTED)"/g,
+      /new_event\(\s*if[^,]+,/g,
+      /let kind = if status[^;]+/g,
+      /\.set_event_source_status\((?:[^,]+,){6}\s*"[\w-]+"/g,
+      /fn default_(?:runtime_status|ownership_(?:status|scope_status|mismatch_status|provenance_source))\(\)[^}]+}/g,
+      /decision:\s*"[\w-]+"/g,
+      /record_blocked_attempt\(\s*\w+,\s*[^,]+,\s*"[\w-]+"/g,
+      /const (?:OWNERSHIP|PROVENANCE)_\w+: &str = "[\w-]+"/g,
+      /fn derive_live_order_status\([^}]+(?:}[^}]+)?}/g,
+    ];
+    for (const pattern of patterns) for (const match of source.matchAll(pattern)) {
+      for (const literal of match[0].matchAll(/"([\w-]+)"/g)) values.add(literal[1]);
+    }
+  }
+  assert.ok(values.has("simulated_fill") && values.has("blocked") && values.has("broker_event"));
+  for (const value of values) {
+    const label = watchBotStatusLabel(value);
+    assert.match(label, /[가-힣]/, value);
+    if (value !== "unknown") assert.notEqual(label, "미확인", value);
+  }
+  for (const id of ["kis-h0stcni0", "toss-order-history", "broker-fill-kis-reconcile", "CANCELED", "CANCEL_REJECTED"]) assert.ok(values.has(id), id);
+  assert.equal(watchBotStatusLabel("simulated_fill"), "모의 체결");
+  assert.equal(watchBotStatusLabel("submitted"), "접수");
+  assert.equal(watchBotStatusLabel("future_status_v2"), "future_status_v2");
+  assert.equal(watchBotStatusLabel(null), "—");
+});
+
+test("B1: 지표·티커가 섞인 사용자 문장은 보존하고 알려진 용어만 바꾼다", async () => {
+  const { watchBotMessage } = await import("./workspace-display");
+  assert.equal(watchBotMessage("가상 체결: BUY 10주"), "가상 체결: 매수 10주");
+  assert.equal(watchBotMessage("RSI 28 < 30 · AAPL 매수 조건 충족"), "RSI 28 < 30 · AAPL 매수 조건 충족");
+  assert.equal(watchBotMessage("주문이 접수되었습니다"), "주문이 접수되었습니다");
+});
+
+test("B2: 한국어 서버·검증 사유는 유지하고 망·HTTP·영문 오류는 사용자 문구로 표시한다", () => {
+  const reason = "평균: period 241 > 240. 일봉은 최근 400일만 받아 이 기간은 계산할 수 없습니다";
+  assert.equal(watchBotErrorMessage(new Error(reason), "작업 처리 실패"), reason);
+  assert.equal(watchBotErrorMessage("신규 진입 허용 시작 시각은 마감 시각보다 늦을 수 없습니다", "작업 저장 실패"), "신규 진입 허용 시작 시각은 마감 시각보다 늦을 수 없습니다");
+  for (const message of ["Failed to fetch", "HTTP 503 Service Unavailable", "Invalid period: 241 > 240"]) {
+    assert.equal(watchBotErrorMessage(new Error(message), "작업 처리 실패"), "작업 처리 실패");
+  }
+  assert.equal(watchBotErrorMessage(new Error(`HTTP 400: ${reason}`), "작업 처리 실패"), reason);
+});
+
+test("P4: 계좌 미확인과 확인된 0을 구분한다", () => {
+  assert.equal(watchBotAccountMoney(null, "KRW"), "— · 미확인");
+  assert.equal(watchBotAccountMoney(0, "KRW"), "0원");
+  assert.equal(watchBotAccountMoney(123, "KRW"), "123원");
 });

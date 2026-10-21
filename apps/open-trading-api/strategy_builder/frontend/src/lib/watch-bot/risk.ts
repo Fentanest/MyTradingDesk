@@ -31,12 +31,12 @@ export interface JobRisk {
 }
 
 export interface WorkspaceExposure {
-  equity: number;
-  position: number;
-  cash: number;
-  exposurePct: number;
+  equity: number | null;
+  position: number | null;
+  cash: number | null;
+  exposurePct: number | null;
   holdings: number;
-  concentrationPct: number;
+  concentrationPct: number | null;
   worstDd: number;
 }
 
@@ -272,7 +272,7 @@ export function computeJobRiskMetrics(
 export function computeWorkspaceRisk(
   dashboard: WatchBotDashboardData,
 ): WorkspaceRisk {
-  const { account, performance, jobs, stocks } = dashboard;
+  const { account, jobs, stocks } = dashboard;
   const aggregateAvailable = dashboard.currency !== "MIXED";
 
   const holdingsByJob = new Map<string, number>();
@@ -302,15 +302,18 @@ export function computeWorkspaceRisk(
   // that workspace MIXED and deliberately sends no aggregate; job-level
   // percentage/count circuit metrics remain valid and are still shown.
   const equity = aggregateAvailable
-    ? account.total_equity || performance.current_equity || 0
-    : 0;
+    ? account.total_equity
+    : null;
   const position = aggregateAvailable
-    ? account.eval_amount || performance.position_value || 0
-    : 0;
+    ? account.eval_amount
+    : null;
   const cash = aggregateAvailable
-    ? account.available_cash || performance.cash_balance || 0
-    : 0;
-  const exposurePct = equity > 0 ? (position / equity) * 100 : 0;
+    ? account.available_cash
+    : null;
+  const exposurePct =
+    equity != null && position != null && equity > 0
+      ? (position / equity) * 100
+      : null;
   const heldRows = stocks.filter(
     (row) => (row.holding_qty ?? 0) > 0 || (row.strategy_qty ?? 0) > 0,
   );
@@ -321,7 +324,8 @@ export function computeWorkspaceRisk(
         : 0;
     return Math.max(max, value);
   }, 0) : 0;
-  const concentrationPct = equity > 0 ? (largest / equity) * 100 : 0;
+  const concentrationPct =
+    equity != null && equity > 0 ? (largest / equity) * 100 : null;
   const worstDd = jobs.reduce(
     (max, job) => Math.max(max, job.performance.max_drawdown_pct ?? 0),
     0,

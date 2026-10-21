@@ -19,10 +19,10 @@ test.describe("정식 워치봇 보드", () => {
     });
 
     await page.goto(dryUrl, { waitUntil: "networkidle" });
-    await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 DRY");
-    await expect(page.getByText("dry-run", { exact: true })).toBeVisible();
+    await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 모의");
+    await expect(page.getByText("모의", { exact: true })).toBeVisible();
     await expect(
-      page.getByText(/실데이터|stale · 마지막 성공 데이터/),
+      page.getByRole("status").filter({ hasText: /마지막 조회|조회 실패/ }),
     ).toBeVisible();
 
     const firstJob = page.locator('a[href*="/watch-bot/jobs/"]').first();
@@ -37,10 +37,10 @@ test.describe("정식 워치봇 보드", () => {
     }
 
     await page.goto(liveUrl, { waitUntil: "networkidle" });
-    await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 LIVE");
-    await expect(page.getByText("live-order", { exact: true })).toBeVisible();
+    await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 실전");
+    await expect(page.getByText("실전", { exact: true })).toBeVisible();
     await expect(
-      page.getByText("실계좌 · 자동 검증은 GET만", { exact: true }),
+      page.getByText("실계좌 · 잔고 조회", { exact: true }),
     ).toBeVisible();
     await expect(page.getByText(/샘플 데이터|목업 데이터/)).toHaveCount(0);
 
@@ -169,7 +169,7 @@ test.describe("정식 워치봇 보드", () => {
     });
 
     await page.goto(dryUrl, { waitUntil: "networkidle" });
-    await expect(page.getByText("작업별 서킷 여유", { exact: true })).toBeVisible();
+    await expect(page.getByText("작업별 위험 한도", { exact: true })).toBeVisible();
     await expect(page.getByText("주의 1건", { exact: true })).toBeVisible();
     await page
       .getByRole("button", { name: "데스크톱 알림 켜기", exact: true })
@@ -177,7 +177,7 @@ test.describe("정식 워치봇 보드", () => {
     await expect(page.getByText("데스크톱 알림 켜짐", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "새로고침", exact: true }).click();
-    await expect(page.getByText("서킷 트립 1건", { exact: true })).toBeVisible();
+    await expect(page.getByText("위험 한도 초과 1건", { exact: true })).toBeVisible();
     await expect
       .poll(() =>
         page.evaluate(
@@ -199,7 +199,7 @@ test.describe("정식 워치봇 보드", () => {
             }
           ).__watchBotNotifications[0]?.title,
       ),
-    ).toContain("서킷 트립");
+    ).toContain("위험 한도 초과");
   });
 
   test("dry 잡 생성→시작→실행→5탭·종목→편집→정지→삭제와 킬스위치를 복구한다", async ({
@@ -221,8 +221,8 @@ test.describe("정식 워치봇 보드", () => {
           .textContent()
       )?.includes("해제") ?? false;
 
-    await page.getByRole("button", { name: "새 잡", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "새 워치 잡 · 6단 설정" });
+    await page.getByRole("button", { name: "새 작업", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 6단계 설정" });
     await expect(dialog).toBeVisible();
 
     await dialog
@@ -301,7 +301,7 @@ test.describe("정식 워치봇 보드", () => {
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect(
       page.getByText(
-        /저장 후 즉시 실행했습니다|잡을 저장했습니다|서버 설정이 변경되었습니다/,
+        /저장 후 즉시 실행했습니다|작업을 저장했습니다|서버 설정이 변경되었습니다/,
       ).first(),
     ).toBeVisible();
 
@@ -316,27 +316,27 @@ test.describe("정식 워치봇 보드", () => {
     }
 
     if (!killWasEnabled) {
-      page.once("dialog", (next) => next.accept());
       await page
         .getByRole("button", { name: "킬스위치 켜기", exact: true })
         .click();
+      await page.getByRole("dialog", { name: "킬스위치 확인" }).getByRole("button", { name: "킬스위치 켜기", exact: true }).click();
       await expect(
         page.getByRole("button", { name: "킬스위치 해제", exact: true }),
       ).toBeVisible();
-      page.once("dialog", (next) => next.accept());
       await page
         .getByRole("button", { name: "킬스위치 해제", exact: true })
         .click();
+      await page.getByRole("dialog", { name: "킬스위치 확인" }).getByRole("button", { name: "킬스위치 해제", exact: true }).click();
       await expect(
         page.getByRole("button", { name: "킬스위치 켜기", exact: true }),
       ).toBeVisible();
     }
 
-    page.once("dialog", (next) => next.dismiss());
     await row.getByTitle("삭제").click();
+    await page.getByRole("dialog", { name: "워치봇 작업 삭제" }).getByRole("button", { name: "취소", exact: true }).click();
     await expect(row).toBeVisible();
-    page.once("dialog", (next) => next.accept());
     await row.getByTitle("삭제").click();
+    await page.getByRole("dialog", { name: "워치봇 작업 삭제" }).getByRole("button", { name: "삭제", exact: true }).click();
     await expect(
       page.getByRole("link", { name: editedName, exact: true }),
     ).toHaveCount(0);

@@ -736,10 +736,10 @@ export function validateWatchBotJobForm(
       const parsed = JSON.parse(input.riskClassificationsJson?.trim() || "{}");
       if (!parsed || Array.isArray(parsed) || typeof parsed !== "object" || Object.keys(parsed).length === 0) {
         errors.riskClassificationsJson =
-          "sector/factor 한도를 쓰려면 출처가 포함된 종목별 분류 JSON이 필요합니다.";
+          "업종·요인별 한도를 사용하려면 종목별 분류와 출처를 입력하세요.";
       }
     } catch {
-      errors.riskClassificationsJson = "종목별 분류 JSON 문법을 확인해주세요.";
+      errors.riskClassificationsJson = "종목별 분류 입력 형식을 확인해주세요.";
     }
   }
   return errors;
@@ -790,7 +790,7 @@ export function collectWatchBotJobSafetyWarnings(
     warnings.push({
       key: "zeroExecutionCosts",
       message:
-        "체결 비용이 0%라 dry-run 수익률이 실제보다 낙관적으로 계산됩니다.",
+        "체결 비용이 0%로 설정되어 모의 수익률에 비용이 반영되지 않습니다.",
     });
   }
   if (

@@ -199,7 +199,7 @@ export function WatchBotRiskAlerts({
       )
       .join("\n");
     try {
-      new Notification("감시봇 리스크 서킷 트립", {
+      new Notification("워치봇 위험 한도 초과", {
         body: body || "리스크 한도를 초과한 작업이 있습니다.",
         tag: "watch-bot-risk",
       });
@@ -246,13 +246,13 @@ export function WatchBotRiskAlerts({
       aria-live="assertive"
       style={{ borderColor: color }}
     >
-      <div className="ds-card-head" style={{ padding: "0 0 12px" }}>
-        <div className="ds-row" style={{ color }}>
+      <div className="ds-card-head" style={{ padding: "0 0 12px", flexWrap: "wrap", gap: 12 }}>
+        <div className="ds-row" style={{ color, flexWrap: "wrap" }}>
           <AlertTriangle className="ds-icon" />
-          <strong>리스크 알림</strong>
+          <strong style={{ whiteSpace: "nowrap" }}>리스크 알림</strong>
           {killSwitch ? (
-            <span className="ds-badge" style={{ color, borderColor: color }}>
-              킬스위치 ON
+            <span className="ds-badge" style={{ color, borderColor: color, whiteSpace: "nowrap" }}>
+              주문 차단 중
             </span>
           ) : null}
         </div>

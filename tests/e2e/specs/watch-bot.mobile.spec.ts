@@ -133,8 +133,8 @@ test.describe("워치봇 모바일 조작 안전 UX", () => {
     expect(box?.height).toBeGreaterThanOrEqual(44);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
 
-    await page.getByRole("button", { name: "새 잡", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "새 워치 잡 · 6단 설정" });
+    await page.getByRole("button", { name: "새 작업", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 6단계 설정" });
     await expect(dialog).toBeVisible();
     const dialogLayer = dialog.locator("xpath=..");
     const rail = page.getByTestId("global-nav-rail");
@@ -173,8 +173,8 @@ test.describe("워치봇 모바일 조작 안전 UX", () => {
     await page.goto(dryUrl, { waitUntil: "networkidle" });
     const start = page.getByRole("button", { name: "모바일 E2E 잡 시작" });
     await start.click();
-    const inline = page.getByRole("group", { name: "모바일 E2E 잡 dry 조작 확인" });
-    await expect(inline).toContainText("잡을 시작할까요?");
+    const inline = page.getByRole("group", { name: "모바일 E2E 잡 모의 작업 확인" });
+    await expect(inline).toContainText("작업을 시작할까요?");
     expect(startRequests).toBe(0);
     await inline.getByRole("button", { name: "취소", exact: true }).click();
     expect(startRequests).toBe(0);

@@ -163,7 +163,7 @@ def test_mobile_specs_cover_navigation_layout_and_overflow_contracts():
     assert ".ds-watchbot-job-card-table" in watch_bot
     assert ".ds-watchbot-stock-card-table" in watch_bot
     assert 'name: "킬스위치 확인"' in watch_bot
-    assert 'name: "모바일 E2E 잡 dry 조작 확인"' in watch_bot
+    assert 'name: "모바일 E2E 잡 모의 작업 확인"' in watch_bot
     assert 'name: "취소", exact: true' in watch_bot
     assert 'name: "실행", exact: true' in watch_bot
 

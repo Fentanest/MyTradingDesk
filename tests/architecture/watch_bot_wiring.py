@@ -1048,6 +1048,11 @@ def test_watch_bot_config_inferred_is_anchored_but_has_no_producer():
             "apps/open-trading-api/core-engine-rust/src/watch_bot/ownership.rs",
             "config_inferred_literal",
         ): 1,
+        # 사용자 표시 사전의 읽기용 이름. 실제 생성 금지는 아래에서 유지한다.
+        (
+            "apps/open-trading-api/strategy_builder/frontend/src/components/board/watch-bot/workspace-display.ts",
+            "config_inferred_literal",
+        ): 1,
     })
     assert _repo_executable_matches(CONFIG_INFERRED_PRODUCER_PATTERNS) == []
 
@@ -1354,7 +1359,7 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
         / "watch-bot.ts"
     ).read_text(encoding="utf-8")
     assert "useWatchBotWorkspaceController" in watch_bot_dashboard
-    assert "새 잡" in watch_bot_dashboard
+    assert "새 작업" in watch_bot_dashboard
     assert "WatchBotJobForm" in watch_bot_dashboard
     assert ".setKillSwitch(next)" in watch_bot_dashboard
     assert "LivePromotion" in watch_bot_dashboard
@@ -1365,12 +1370,12 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
     # 구 워치봇의 새 서킷 트립 브라우저 알림과 항상 보이는 작업별 headroom을
     # 신 ds 표현 경로로 옮긴다. 대시보드 외 추가 API 호출은 만들지 않는다.
     assert normalize_source('Notification.requestPermission()', language="ts") in normalize_source(watch_bot_risk_alerts, language="ts")
-    assert 'new Notification("감시봇 리스크 서킷 트립"' in watch_bot_risk_alerts
+    assert 'new Notification("워치봇 위험 한도 초과"' in watch_bot_risk_alerts
     assert "trippedMetricKeys" in watch_bot_risk_alerts
     assert "데스크톱 알림 켜기" in watch_bot_risk_alerts
-    assert "작업별 서킷 여유" in watch_bot_risk_panel
+    assert "작업별 위험 한도" in watch_bot_risk_panel
     assert re.search(r"소진 \{\s*consumedPct\s*\}% · 여유 \{\s*remainingPct\s*\}%", watch_bot_risk_panel)
-    assert "추가 API 호출 없음" in watch_bot_risk_panel
+    assert not re.search(r'from\s+[\"\'](?:@/|(?:\.\./)+)lib/api(?:[/\"\'])', watch_bot_risk_panel)
     assert "useVisiblePolling" in watch_bot_controller
     assert "liveConfirmed" in watch_bot_controller
     assert 'promoteDryJobToLive(' in watch_bot_controller
@@ -1432,17 +1437,17 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
     assert "WatchBotJobForm" in watch_bot_job_detail
     assert "저장 후 즉시 시작" in watch_bot_job_form
     assert "전략 캔들 기준" in watch_bot_job_form
-    assert "SELL 자동 청산 허용" in watch_bot_job_form
-    assert "시그널 프리뷰" in watch_bot_job_form
+    assert "매도 신호 자동 청산 허용" in watch_bot_job_form
+    assert "신호 미리보기" in watch_bot_job_form
     # S1-5: 작성·검토·상태 화면은 첫 entry_trigger만 축약하지 않고, 사용자가
     # 고른 세션과 실제 시세/체결 소스를 그대로 보여 주고 실행 가능성을 닫는다.
     assert "watchBotStrategyTriggers" in watch_bot_job_form
     assert "form.setMarketSession" in watch_bot_job_form
     assert "runtimeBlockReasons" in watch_bot_job_form
-    assert "실제 사건 소스" in watch_bot_job_form
+    assert "평가 시점" in watch_bot_job_form
     assert "eventSourceDisplayName" in watch_bot_job_detail
-    assert "LS Redis SSE" in watch_bot_runtime_events
-    assert "OPEN/CLOSED 주문이력 REST 대사" in watch_bot_runtime_events
+    assert "LS증권 실시간 시세" in watch_bot_runtime_events
+    assert "미체결·완료 주문 내역 확인" in watch_bot_runtime_events
     assert "LIVE_ONLY_SIMULATION_BLOCK_REASON" in watch_bot_runtime_events
     assert "watchBotFillOnlyDeadStart" in watch_bot_runtime_events
     assert "watchBotFillOnlyDeadStart" not in watch_bot_job_form

@@ -1208,8 +1208,20 @@ def test_m2_mobile_builder_and_watchbot_keep_existing_domain_controllers():
     assert "useViewportMode" in job
     assert "DsConfirmSheet" in workspace
     assert "DsConfirmSheet" in job
-    assert normalize_source('window.confirm(request.description)', language="ts") in normalize_source(workspace, language="ts")
-    assert normalize_source('window.confirm(request.description)', language="ts") in normalize_source(job, language="ts")
+    for page in (workspace, job):
+        assert '<Dialog title={confirmation.title}' in page
+        assert 'onClick={acceptConfirmation}' in page
+        assert 'open={viewportMode === "mobile" && confirmationSheet.open' in page
+        request = page.split('const requestConfirmation =', 1)[1].split('\n  };', 1)[0]
+        assert 'setConfirmation(request)' in request
+        assert 'confirmationSheet.openSheet()' in request
+        assert not re.search(r'\b(?:action|acceptConfirmation)\s*\(', request)
+        assert 'window.confirm' not in request
+        accept = page.split('const acceptConfirmation =', 1)[1].split('\n  };', 1)[0]
+        assert 'const action = confirmation?.action' in accept
+        assert 'setConfirmation(null)' in accept
+        assert 'confirmationSheet.closeSheet()' in accept
+        assert 'action?.()' in accept
     assert "ds-watchbot-inline-confirm" in workspace
     assert "ds-watchbot-inline-confirm" in job
     assert "ds-watchbot-card-table" in workspace

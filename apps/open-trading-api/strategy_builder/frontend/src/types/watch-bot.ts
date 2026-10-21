@@ -229,12 +229,12 @@ export interface WatchBotEventSourceStatus {
 export interface WatchBotAccountSnapshot {
   source: string;
   basis: PositionLimitBasis | string;
-  deposit: number;
-  purchase_amount: number;
-  eval_amount: number;
-  total_eval: number;
-  available_cash: number;
-  total_equity: number;
+  deposit: number | null;
+  purchase_amount: number | null;
+  eval_amount: number | null;
+  total_eval: number | null;
+  available_cash: number | null;
+  total_equity: number | null;
   updated_at?: string | null;
   note?: string | null;
 }

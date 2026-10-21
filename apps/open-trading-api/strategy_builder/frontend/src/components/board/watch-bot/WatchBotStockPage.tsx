@@ -11,7 +11,6 @@ import { useViewportMode } from "@/hooks/useViewportMode";
 import { getWatchBotStockDetail, upsertWatchBotJournal } from "@/lib/api/watch-bot";
 import {
   formatCount,
-  formatDateTime,
   formatMoney,
   formatSignedMoney,
   formatSignedPercent,
@@ -20,6 +19,7 @@ import { WATCH_BOT_WORKSPACE_KIND } from "@/lib/watch-bot-profile";
 import type { WatchBotStockDetailData } from "@/types/watch-bot";
 import { WatchBotStockChart } from "./WatchBotStockChart";
 import { useVisiblePolling } from "./useVisiblePolling";
+import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 
 function Metric({
   label,
@@ -63,6 +63,16 @@ export function WatchBotStockPage({
   jobId: string;
   stockCode: string;
 }) {
+  return <StockDetail key={`${jobId}:${stockCode}`} jobId={jobId} stockCode={stockCode} />;
+}
+
+function StockDetail({
+  jobId,
+  stockCode,
+}: {
+  jobId: string;
+  stockCode: string;
+}) {
   const [theme, toggleTheme] = useDsTheme();
   const [detail, setDetail] = useState<WatchBotStockDetailData | null>(null);
   const [phase, setPhase] = useState<"pending" | "ready" | "failed">("pending");
@@ -82,13 +92,16 @@ export function WatchBotStockPage({
   const requestVersion = useRef(0);
   const mounted = useRef(true);
   const detailRef = useRef<WatchBotStockDetailData | null>(null);
+  const inFlight = useRef<Promise<void> | null>(null);
   const activeVIs = useActiveVIs();
   const viDigits = stockCode.replace(/[^0-9]/g, "").slice(-6);
   const stockVI = activeVIs.get(stockCode) ?? activeVIs.get(viDigits) ?? null;
 
   const refresh = useCallback(
-    async (background: boolean) => {
+    (background: boolean): Promise<void> => {
+      if (inFlight.current) return inFlight.current;
       const version = ++requestVersion.current;
+      const request = Promise.resolve().then(async () => {
       if (!background)
         setPhase((current) => (detailRef.current ? current : "pending"));
       try {
@@ -109,11 +122,14 @@ export function WatchBotStockPage({
         setPhase(detailRef.current ? "ready" : "failed");
         setStale(Boolean(detailRef.current));
         setError(
-          reason instanceof Error
-            ? reason.message
-            : "워치봇 종목 상세 조회 실패",
+          watchBotErrorMessage(reason, "종목 상세 조회 실패"),
         );
+      } finally {
+        if (version === requestVersion.current) inFlight.current = null;
       }
+      });
+      inFlight.current = request;
+      return request;
     },
     [jobId, stockCode],
   );
@@ -122,6 +138,7 @@ export function WatchBotStockPage({
     return () => {
       mounted.current = false;
       requestVersion.current += 1;
+      inFlight.current = null;
     };
   }, []);
   useEffect(() => {
@@ -142,14 +159,7 @@ export function WatchBotStockPage({
       ),
     [detail, eventLevel],
   );
-  const status =
-    phase === "pending"
-      ? "연결 중"
-      : stale
-        ? "stale · 마지막 성공 데이터"
-        : phase === "failed"
-          ? "명시적 오류"
-          : `실데이터 · ${syncedAt ? new Date(syncedAt).toLocaleTimeString("ko-KR", { hour12: false }) : "—"}`;
+  const status = watchBotSyncLabel(phase, stale, syncedAt);
   const jobHref = `/watch-bot/jobs/${encodeURIComponent(jobId)}`;
   const resetJournal = useCallback(() => {
     setJournalId("");
@@ -176,7 +186,7 @@ export function WatchBotStockPage({
       resetJournal();
       await refresh(true);
     } catch (reason) {
-      setJournalError(reason instanceof Error ? reason.message : "트레이드 저널 저장 실패");
+      setJournalError(watchBotErrorMessage(reason, "매매 기록 저장 실패"));
     } finally {
       setJournalSaving(false);
     }
@@ -185,7 +195,7 @@ export function WatchBotStockPage({
   return (
     <BoardShell
       title={stock?.name ?? stockCode}
-      subtitle={`${WATCH_BOT_WORKSPACE_KIND === "live-order" ? "LIVE" : "DRY"} · 종목 상세`}
+      subtitle={`${WATCH_BOT_WORKSPACE_KIND === "live-order" ? "실전" : "모의"} · 종목 상세`}
       active="/watch-bot"
       theme={theme}
       onToggleTheme={toggleTheme}
@@ -198,11 +208,12 @@ export function WatchBotStockPage({
         </span>
       }
     >
+      <p className="ds-caption" role="status">{status}</p>
       <div className="ds-card">
         <div className="ds-card-head">
           <div>
             <Link href={jobHref} className="ds-row ds-caption">
-              <ArrowLeft className="ds-icon ds-icon--sm" /> 잡 상세
+              <ArrowLeft className="ds-icon ds-icon--sm" /> 작업 상세
             </Link>
             <div className="ds-row" style={{ marginTop: 6 }}>
               <strong className="ds-data-lg">{stock?.name ?? stockCode}</strong>
@@ -244,8 +255,9 @@ export function WatchBotStockPage({
           className="ds-card"
           style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}
         >
-          <strong>소유권 {issue.status}</strong>
-          <p className="ds-caption">{issue.message}</p>
+          <strong>소유권 {watchBotStatusLabel(issue.status)}</strong>
+          <p className="ds-caption">{watchBotMessage(issue.message)}</p>
+          <p className="ds-caption">근거: {watchBotStatusLabel(issue.provenance_source)} · 저장 범위: {watchBotStatusLabel(issue.provider)} / {watchBotStatusLabel(issue.profile)}</p>
           <p className="ds-caption">
             작업 {issue.job_owned_quantity}주 · 같은 계좌 작업 합계 {issue.account_owned_total ?? "미확인"}주 · 브로커 {issue.broker_quantity ?? "미확인"}주
             {issue.allocation_ambiguous ? " · 잡별 부족분 배분 불명확" : ""}
@@ -257,7 +269,7 @@ export function WatchBotStockPage({
         <div className="ds-card">
           <div className="ds-empty">
             {phase === "failed"
-              ? "표시할 마지막 성공 데이터가 없습니다. live는 목업으로 강등하지 않습니다."
+              ? "조회 실패 · 표시할 자료가 없습니다."
               : "종목 상세를 불러오는 중입니다."}
           </div>
         </div>
@@ -268,7 +280,7 @@ export function WatchBotStockPage({
               <div>
                 <strong>가격 차트</strong>
                 <p className="ds-caption">
-                  D/W/M × KRX/NXT/통합 · 매수/매도 체결 마커
+                  일봉·주봉·월봉 · 거래소별 매수·매도 체결
                 </p>
               </div>
             </div>
@@ -299,8 +311,8 @@ export function WatchBotStockPage({
           <div className="ds-card">
             <div className="ds-card-head">
               <div>
-                <strong>트레이드 저널 · {detail.journal_entries.length}</strong>
-                <p className="ds-caption">전략 비교·근거·스크린샷 참조·사후 평가를 잡 원장에 영속 보존합니다.</p>
+                <strong>매매 기록 · {detail.journal_entries.length}</strong>
+                <p className="ds-caption">전략 비교와 매매 근거를 기록합니다.</p>
               </div>
               {journalId ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={resetJournal}>새 기록</button> : null}
             </div>
@@ -318,11 +330,11 @@ export function WatchBotStockPage({
                 <textarea className="ds-input" rows={4} value={journalEvidence} onChange={(event) => setJournalEvidence(event.target.value)} />
               </label>
               <label className="ds-field">
-                <span className="ds-label">스크린샷 URL/저장소 상대경로 · 한 줄에 하나</span>
+                <span className="ds-label">스크린샷 주소 · 한 줄에 하나</span>
                 <textarea className="ds-input" rows={4} value={journalScreenshots} onChange={(event) => setJournalScreenshots(event.target.value)} />
               </label>
               <label className="ds-field">
-                <span className="ds-label">비교 전략 ID · 한 줄에 하나</span>
+                <span className="ds-label">비교 전략 번호 · 한 줄에 하나</span>
                 <textarea className="ds-input" rows={3} value={journalComparedStrategies} onChange={(event) => setJournalComparedStrategies(event.target.value)} />
               </label>
             </div>
@@ -354,7 +366,7 @@ export function WatchBotStockPage({
                   {entry.postmortem ? <p className="ds-caption">사후 평가: {entry.postmortem}</p> : null}
                 </article>
               ))}
-              {detail.journal_entries.length === 0 ? <div className="ds-empty">보존된 저널이 없습니다.</div> : null}
+              {detail.journal_entries.length === 0 ? <div className="ds-empty">매매 기록이 없습니다.</div> : null}
             </div>
           </div>
           <div className="ds-grid-3">
@@ -374,7 +386,7 @@ export function WatchBotStockPage({
                     ? "—"
                     : `${stock.holding_ratio_pct.toFixed(2)}%`
                 }
-                hint={stock.holding_ratio_basis ?? undefined}
+                hint={stock.holding_ratio_basis === "evaluation" ? "평가금액 기준" : stock.holding_ratio_basis === "purchase" ? "매입금액 기준" : undefined}
               />
               <Metric
                 label="전략 평균단가"
@@ -392,7 +404,7 @@ export function WatchBotStockPage({
             <Group title="신호·레짐">
               <Metric
                 label="최근 신호"
-                value={stock.last_signal_action ?? "HOLD"}
+                value={watchBotStatusLabel(stock.last_signal_action ?? "HOLD")}
                 hint={formatDateTime(stock.last_signal_at)}
               />
               <Metric
@@ -402,11 +414,11 @@ export function WatchBotStockPage({
                     ? "—"
                     : stock.last_signal_strength.toFixed(2)
                 }
-                hint={stock.last_signal_reason ?? undefined}
+                hint={watchBotMessage(stock.last_signal_reason)}
               />
               <Metric
                 label="레짐"
-                value={stock.current_regime ?? "—"}
+                value={watchBotStatusLabel(stock.current_regime)}
                 hint={
                   stock.current_regime_score == null
                     ? undefined
@@ -423,7 +435,7 @@ export function WatchBotStockPage({
                 value={`${formatMoney(stock.strategy_peak_price, detail.currency)} / ${formatMoney(stock.strategy_trough_price, detail.currency)}`}
               />
               <Metric
-                label="Opening range"
+                label="장 시작 가격 범위"
                 value={`${formatMoney(stock.opening_range_low, detail.currency)} – ${formatMoney(stock.opening_range_high, detail.currency)}`}
                 hint={
                   stock.opening_range_range_pct == null
@@ -439,11 +451,11 @@ export function WatchBotStockPage({
               />
               <Metric
                 label="최근 액션"
-                value={stock.last_order_action ?? "—"}
+                value={watchBotStatusLabel(stock.last_order_action)}
               />
               <Metric
                 label="최근 상태"
-                value={stock.last_order_status ?? "—"}
+                value={watchBotStatusLabel(stock.last_order_status)}
               />
               <Metric
                 label="최근 주문"
@@ -454,17 +466,17 @@ export function WatchBotStockPage({
                 value={formatDateTime(stock.last_attempt_at)}
               />
               <Metric
-                label="주문 ID"
+                label="주문 번호"
                 value={stock.last_order_id ?? "—"}
-                hint={stock.last_order_message ?? undefined}
+                hint={watchBotMessage(stock.last_order_message)}
               />
             </Group>
           </div>
           <div className="ds-card ds-card--flush">
             <div className="ds-card-head">
               <div>
-                <strong>주문 종단 감사 · {detail.order_timeline.length}</strong>
-                <p className="ds-caption">intent → broker submit → fill/취소/불확정 → 재기동 대사</p>
+                <strong>주문 처리 이력 · {detail.order_timeline.length}</strong>
+                <p className="ds-caption">주문 접수·체결·취소 및 확인 상태</p>
               </div>
             </div>
             <div className="ds-table-scroll">
@@ -473,23 +485,23 @@ export function WatchBotStockPage({
                   <tr>
                     <th>시각</th>
                     <th>단계 / 상태</th>
-                    <th>Intent</th>
+                    <th>요청 번호</th>
                     <th>브로커 주문</th>
                     <th className="ds-t-right">체결 / 잔량</th>
-                    <th>원천</th>
+                    <th>구분</th>
                   </tr>
                 </thead>
                 <tbody>
                   {detail.order_timeline.length === 0 ? (
-                    <tr><td colSpan={6} className="ds-empty">연결할 주문 원장이 없습니다.</td></tr>
+                    <tr><td colSpan={6} className="ds-empty">주문 처리 기록이 없습니다.</td></tr>
                   ) : detail.order_timeline.map((entry) => (
                     <tr key={entry.id}>
                       <td>{formatDateTime(entry.timestamp)}</td>
-                      <td>{entry.phase}<div className="ds-caption">{entry.status}</div></td>
+                      <td>{watchBotStatusLabel(entry.phase)}<div className="ds-caption">{watchBotStatusLabel(entry.status)}</div></td>
                       <td>{entry.client_intent_id ?? "—"}</td>
-                      <td>{entry.order_id ?? "—"}<div className="ds-caption">{entry.provider}/{entry.profile}</div></td>
+                      <td>{entry.order_id ?? "—"}<div className="ds-caption">{watchBotStatusLabel(entry.provider)} / {watchBotStatusLabel(entry.profile)}</div></td>
                       <td className="ds-t-right">{formatCount(entry.quantity)} / {formatCount(entry.remaining_quantity)}</td>
-                      <td>{entry.source}<div className="ds-caption">{entry.message ?? ""}</div></td>
+                      <td>{watchBotStatusLabel(entry.source)}<div className="ds-caption">{watchBotMessage(entry.message)}</div></td>
                     </tr>
                   ))}
                 </tbody>
@@ -541,7 +553,7 @@ export function WatchBotStockPage({
                         <td>
                           {fill.order_id ?? "—"}
                           <div className="ds-caption">
-                            {fill.reconciliation_status ?? "대사 정보 없음"}
+                            {watchBotStatusLabel(fill.reconciliation_status)}
                           </div>
                         </td>
                       </tr>
@@ -563,7 +575,7 @@ export function WatchBotStockPage({
               >
                 <option value="all">전체 레벨</option>
                 {levels.map((level) => (
-                  <option key={level}>{level}</option>
+                  <option key={level} value={level}>{watchBotStatusLabel(level)}</option>
                 ))}
               </select>
             </div>
@@ -589,10 +601,10 @@ export function WatchBotStockPage({
                     events.map((event) => (
                       <tr key={event.id}>
                         <td data-label="시각">{formatDateTime(event.timestamp)}</td>
-                        <td data-label="레벨">{event.level}</td>
-                        <td data-label="종류">{event.kind}</td>
-                        <td data-label="액션">{event.action ?? "—"}</td>
-                        <td data-label="메시지">{event.message}</td>
+                        <td data-label="레벨">{watchBotStatusLabel(event.level)}</td>
+                        <td data-label="종류">{watchBotStatusLabel(event.kind)}</td>
+                        <td data-label="액션">{watchBotStatusLabel(event.action)}</td>
+                        <td data-label="메시지">{watchBotMessage(event.message)}</td>
                       </tr>
                     ))
                   )}
