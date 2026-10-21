@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import concurrent.futures
+import re
 from datetime import datetime
-import pandas as pd
 from typing import Any
 
-from .kr_official import _request_json, _resolve_corp_meta, _api_key
+import pandas as pd
+
 from ._clock import kst_now
+from .kr_official import _api_key, _request_json, _resolve_corp_meta_or_raise
 
 _REPORT_CODES = {
     "11013": "03-31", # Q1
@@ -15,10 +17,14 @@ _REPORT_CODES = {
     "11011": "12-31", # Q4 / Cumulative Annual
 }
 
-def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[dict]:
+def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[dict] | None:
+    """보고서 1건의 행 목록. ``[]`` = DART 무자료(013), ``None`` = 조회 실패.
+
+    둘을 섞으면 통신 오류로 빈 칸이 "보고서 없음"처럼 보인다.
+    """
     key = _api_key()
     if not key:
-        return []
+        return None
     try:
         payload = _request_json(
             "fnlttSinglAcntAll.json",
@@ -34,8 +40,7 @@ def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[
         )
         return payload.get("list") or []
     except Exception:
-        # Fallback to separate if CFS not available? We'll just ignore for simplicity
-        return []
+        return None
 
 # 같은 계정이 연도/보고서에 따라 표기만 바뀌는 알려진 변형(005930 실측).
 # 누적 차감 체인이 계정명 기준이라, 정규화하지 않으면 경계 분기가 비거나
@@ -45,16 +50,22 @@ _ACCOUNT_ALIASES = {
     # 005930 2023 사업보고서처럼 최상단 매출 라인을 '영업수익'으로 싣는 보고서가 있다
     # (금융업권은 원래 '영업수익'이 매출 표기다). 같은 top-line 계정으로 취급한다.
     "영업수익": "매출액",
-    "영업활동 현금흐름": "영업활동현금흐름",
-    "투자활동 현금흐름": "투자활동현금흐름",
-    "재무활동 현금흐름": "재무활동현금흐름",
-    "영업활동으로 인한 현금흐름": "영업활동현금흐름",
-    "투자활동으로 인한 현금흐름": "투자활동현금흐름",
-    "재무활동으로 인한 현금흐름": "재무활동현금흐름",
+    # 키는 공백 제거 뒤 형태다(_normalize_account_name 이 먼저 공백을 없앤다).
+    "영업활동으로인한현금흐름": "영업활동현금흐름",
+    "투자활동으로인한현금흐름": "투자활동현금흐름",
+    "재무활동으로인한현금흐름": "재무활동현금흐름",
 }
 
 
 def _normalize_account_name(acc: str) -> str:
+    # 같은 계정이 보고서마다 띄어쓰기·'합계' 꼬리만 달리 실린다(009150 실측,
+    # fnlttSinglAcntAll CFS): 2022·2023 1분기·2023 반기·2026 1분기·반기는 '자산 총계'·
+    # '부채 총계'·'자본 총계', 2024 1분기 이후는 '유동자산 합계'·'유동부채 합계'. 이 표기만
+    # 다른 행을 '자산총계'·'유동자산' 등과 같은 계정으로 맞추지 않으면 그 보고서의 재무상태표
+    # 칸이 비어 부채비율·유동비율 추이가 끊긴다. 값은 원문 행 그대로이고 합성하지 않는다.
+    acc = re.sub(r"\s+", "", acc)
+    if acc.endswith("합계") and len(acc) > len("합계"):
+        acc = acc[: -len("합계")]
     # '...(손실)' 접미는 흑자/적자 표기 차이일 뿐 같은 계정이다
     # (예: 2024년 1분기 '분기순이익(손실)' vs 반기 '반기순이익').
     if acc.endswith("(손실)"):
@@ -109,10 +120,15 @@ def _process_dart_records(records: list[dict]) -> dict[str, dict[str, float]]:
                 parsed[sj][acc] = val
     return parsed
 
-def get_kr_dart_dataframes(ticker: str, curr_date: str | None = None) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
-    corp_meta = _resolve_corp_meta(ticker)
+def get_kr_dart_dataframes(
+    ticker: str, curr_date: str | None = None
+) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, dict[str, set[str]]]]:
+    """(연간, 분기, 조회 실패 기간). 세 번째는 ``{"annual"|"quarterly": {제표: {"YYYY-MM-DD"}}}``
+    — 그 기간 칸이 비면 무자료가 아니라 조회 실패다."""
+    # 고유번호 매핑을 못 받으면 예외(조회 실패), DART 에 없는 종목이면 빈 결과(자료 없음).
+    corp_meta = _resolve_corp_meta_or_raise(ticker)
     if not corp_meta:
-        return {}, {}
+        return {}, {}, {}
         
     corp_code = corp_meta["corp_code"]
     base_year = datetime.strptime(curr_date, "%Y-%m-%d").year if curr_date else kst_now().year
@@ -132,10 +148,31 @@ def get_kr_dart_dataframes(ticker: str, curr_date: str | None = None) -> tuple[d
                 )
 
     results_by_period = {}
+    failed_reports: set[str] = set()
     for year, code, future in tasks:
         records = future.result()
-        if records:
-            results_by_period[f"{year}-{_REPORT_CODES[code]}"] = _process_dart_records(records)
+        period_key = f"{year}-{_REPORT_CODES[code]}"
+        if records is None:
+            failed_reports.add(period_key)
+        elif records:
+            results_by_period[period_key] = _process_dart_records(records)
+
+    # 손익·현금흐름 분기 단독치는 직전 누적을 빼서 만들므로, 보고서는 받았어도 직전
+    # 보고서 조회가 실패한 분기는 그 실패 때문에 빈다(그 분기 보고서가 무자료면 무자료).
+    flow_failed = set(failed_reports)
+    for year in years:
+        for prev_md, curr_md in (("03-31", "06-30"), ("06-30", "09-30"), ("09-30", "12-31")):
+            if f"{year}-{prev_md}" in failed_reports and f"{year}-{curr_md}" in results_by_period:
+                flow_failed.add(f"{year}-{curr_md}")
+    annual_failed = {key for key in failed_reports if key.endswith("-12-31")}
+    failed_periods = {
+        "annual": {kind: set(annual_failed) for kind in ("income", "balance", "cashflow")},
+        "quarterly": {
+            "income": flow_failed,
+            "balance": set(failed_reports),
+            "cashflow": set(flow_failed),
+        },
+    }
 
     # Now we must isolate quarterly data for Income Statement and Cash Flow
     # Balance sheet is snapshot, so Q2 = Q2.
@@ -190,4 +227,4 @@ def get_kr_dart_dataframes(ticker: str, curr_date: str | None = None) -> tuple[d
         k: pd.DataFrame(v).fillna(value=pd.NA) for k, v in quarterly_data.items() if v
     }
     
-    return annual_sets, quarterly_sets
+    return annual_sets, quarterly_sets, failed_periods

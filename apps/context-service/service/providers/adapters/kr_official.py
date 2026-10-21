@@ -23,7 +23,7 @@ import requests
 
 from ...config import get_settings
 from ...credential_observability import record_credential_observation
-from ._clock import kst_naive_now, kst_today_compact
+from ._clock import kst_naive_now
 from .kr_web_common import stock_code_from_ticker
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,10 @@ _REPORT_CODE_BY_PREFIX = {
     "반기보고서": "11012",
     "사업보고서": "11011",
 }
+_REPORT_PERIOD_RE = re.compile(r"\((\d{4})\.(\d{2})\)")
+# list.json 의 report_nm 은 '공시구분+보고서명+기타정보'라 정정·첨부 머리말이 앞에 붙는다
+# (공식 명세: '[기재정정] : 본 보고서명으로 이미 제출된 보고서의 기재내용이 변경되어 제출된 것임').
+_REPORT_HEAD_RE = re.compile(r"^(?:\[[^\]]*\]\s*)+")
 _CORP_CODE_CACHE_REFRESH_DAYS = 1
 _NO_DATA_STATUS_CODES = {"013"}
 _REPORT_LOOKUP_LOCK = Lock()
@@ -223,6 +227,14 @@ def _resolve_corp_meta(ticker: str) -> dict | None:
     return _ensure_corp_codes().get(stock_code)
 
 
+def _resolve_corp_meta_or_raise(ticker: str) -> dict | None:
+    """``None`` = DART 에 없는 종목. 고유번호 매핑 자체를 못 받았으면(빈 매핑) 조회 실패로 올린다."""
+    corp_meta = _resolve_corp_meta(ticker)
+    if corp_meta is None and stock_code_from_ticker(ticker) and not _ensure_corp_codes():
+        raise OpenDartRequestError("OpenDART corp-code mapping unavailable")
+    return corp_meta
+
+
 def get_company_overview_dart(ticker: str, curr_date: str | None = None) -> str:
     del curr_date
     key = _api_key()
@@ -306,17 +318,22 @@ def get_recent_disclosures_dart(ticker: str, start_date: str, end_date: str, *, 
     stock_code = stock_code_from_ticker(ticker)
     if not stock_code:
         return f"<OpenDART disclosures unavailable: unsupported ticker format {ticker}>"
+    corp_meta = _resolve_corp_meta(ticker)
+    if not corp_meta:
+        return f"<OpenDART disclosures unavailable: no corp code mapping found for {ticker}>"
 
     try:
+        # 회사 지정은 명세 인자 corp_code 로 한다(stock_code 는 list.json 요청 인자가 아니다).
+        # corp_code 가 있으면 명세의 '검색기간 3개월 제한'도 걸리지 않는다.
         payload = _request_json(
             "list.json",
             {
                 "crtfc_key": key,
+                "corp_code": corp_meta["corp_code"],
                 "bgn_de": start_date.replace("-", ""),
                 "end_de": end_date.replace("-", ""),
                 "last_reprt_at": "Y",
                 "page_count": min(limit, 100),
-                "stock_code": stock_code,
             },
             allow_no_data=True,
         )
@@ -353,10 +370,12 @@ def _periodic_lookup_window(curr_date: str | None = None) -> tuple[str, str]:
 
 @lru_cache(maxsize=256)
 def _find_latest_periodic_report_cached_raw(ticker: str, curr_date: str | None = None) -> dict | None:
+    """분석일까지의 최신 정기보고서. ``None`` = 정기보고서 없음, 조회 실패는 예외로 올린다
+    (lru_cache 는 예외를 저장하지 않으므로 일시 실패가 '보고서 없음'으로 굳지 않는다)."""
     key = _api_key()
     if not key:
-        return None
-    corp_meta = _resolve_corp_meta(ticker)
+        raise OpenDartRequestError("OPENDART_API_KEY not set")
+    corp_meta = _resolve_corp_meta_or_raise(ticker)
     if not corp_meta:
         return None
 
@@ -368,7 +387,9 @@ def _find_latest_periodic_report_cached_raw(ticker: str, curr_date: str | None =
                 "crtfc_key": key,
                 "bgn_de": start_date.replace("-", ""),
                 "end_de": end_date.replace("-", ""),
-                "last_reprt_at": "Y",
+                # 'Y'(최종보고서만)는 오늘 기준이라, 분석일 뒤에 정정된 보고서의 원본이
+                # 빠져 그 기간 보고서가 통째로 사라진다. 전부 받아 분석일까지의 최신본을 고른다.
+                "last_reprt_at": "N",
                 "page_count": 100,
                 "corp_code": corp_meta["corp_code"],
                 "pblntf_ty": "A",
@@ -377,16 +398,43 @@ def _find_latest_periodic_report_cached_raw(ticker: str, curr_date: str | None =
         )
     except Exception as exc:
         _log_request_issue("OpenDART periodic-report lookup failed", ticker, exc)
-        return None
+        raise
 
     items = payload.get("list") or []
+    # 정정본도 원 보고서와 같은 기간이다. 가장 최근 보고 기간을 고르고, 같은 기간이면
+    # 가장 늦게 접수된 정정본을 쓴다. 비고 '철'(철회·철회간주)은 제외한다.
     periodic = [
         item
         for item in items
-        if any((item.get("report_nm") or "").startswith(prefix) for prefix in _PERIODIC_REPORT_NAMES)
+        if _base_report_name(item.get("report_nm") or "").startswith(_PERIODIC_REPORT_NAMES)
+        and "철" not in (item.get("rm") or "")
     ]
-    periodic.sort(key=lambda item: (item.get("rcept_dt") or "", item.get("rcept_no") or ""), reverse=True)
-    return dict(periodic[0]) if periodic else None
+    periodic.sort(key=_periodic_report_sort_key, reverse=True)
+    if not periodic:
+        return None
+    chosen = dict(periodic[0])
+    # 같은 보고서(원본·정정본)로 분석일까지 접수된 접수번호. 재무 값의 접수번호 대조에 쓴다.
+    chosen_name = _base_report_name(chosen.get("report_nm") or "")
+    chosen["period_rcept_nos"] = [
+        item.get("rcept_no")
+        for item in periodic
+        if item.get("rcept_no") and _base_report_name(item.get("report_nm") or "") == chosen_name
+    ]
+    return chosen
+
+
+def _base_report_name(report_name: str) -> str:
+    """'[기재정정]사업보고서 (2023.12)' → '사업보고서 (2023.12)'."""
+    return _REPORT_HEAD_RE.sub("", report_name or "")
+
+
+def _periodic_report_sort_key(item: dict) -> tuple[str, str, str]:
+    period = _REPORT_PERIOD_RE.search(item.get("report_nm") or "")
+    return (
+        "".join(period.groups()) if period else "",
+        item.get("rcept_dt") or "",
+        item.get("rcept_no") or "",
+    )
 
 
 def _find_latest_periodic_report_cached(ticker: str, curr_date: str | None = None) -> dict | None:
@@ -417,10 +465,31 @@ def _find_latest_periodic_report(ticker: str, curr_date: str | None = None) -> d
 
 
 def _report_code_from_name(report_name: str) -> str | None:
+    report_name = _base_report_name(report_name)
     for prefix, code in _REPORT_CODE_BY_PREFIX.items():
-        if (report_name or "").startswith(prefix):
+        if report_name.startswith(prefix):
+            # '분기보고서'는 1분기·3분기 둘 다 같은 이름이다. 보고 기간 '(YYYY.09)'면
+            # 3분기(11014)다 — 종전에는 항상 11013 이라 3분기 보고서를 고른 날에도
+            # 1분기 값을 보였다(009150 실측: '분기보고서 (2024.09)'에 2024 1분기 금액).
+            if code == "11013":
+                period = _REPORT_PERIOD_RE.search(report_name)
+                if period and period.group(2) == "09":
+                    return "11014"
             return code
     return None
+
+
+def _report_business_year(report: dict) -> str:
+    """정기보고서의 사업연도 — report_nm 의 '(YYYY.MM)' 연도.
+
+    접수일 연도를 쓰면 이듬해 3월에 접수하는 사업보고서를 사업연도+1 로 조회해
+    무자료가 된다(009150 실측: '사업보고서 (2025.12)' → bsns_year 2026 → 실패).
+    이름에 기간이 없을 때만 접수일 연도로 둔다.
+    """
+    period = _REPORT_PERIOD_RE.search(report.get("report_nm") or "")
+    if period:
+        return period.group(1)
+    return (report.get("rcept_dt") or "")[:4]
 
 
 @lru_cache(maxsize=256)
@@ -514,13 +583,16 @@ def get_financial_statement_details_dart(
     if not key:
         return "<OpenDART financial statements unavailable: OPENDART_API_KEY not set>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
+    try:
+        report = _find_latest_periodic_report(ticker, curr_date)
+    except Exception as exc:
+        return f"<OpenDART financial statements unavailable: {type(exc).__name__}>"
     if not report:
-        return f"<OpenDART financial statements unavailable: no recent periodic report found for {ticker}>"
+        return f"<no OpenDART periodic report found for {ticker}>"
 
     report_name = report.get("report_nm") or "Periodic report"
     reprt_code = _report_code_from_name(report_name)
-    bsns_year = (report.get("rcept_dt") or "")[:4]
+    bsns_year = _report_business_year(report)
     corp_meta = _resolve_corp_meta(ticker)
     if not reprt_code or not bsns_year or not corp_meta:
         return f"<OpenDART financial statements unavailable: could not resolve report metadata for {ticker}>"
@@ -535,6 +607,7 @@ def get_financial_statement_details_dart(
                 "reprt_code": reprt_code,
                 "fs_div": fs_div,
             },
+            allow_no_data=True,
         )
     except Exception as exc:
         logger.warning("OpenDART financial statements failed for %s: %s", ticker, exc)
@@ -543,6 +616,21 @@ def get_financial_statement_details_dart(
     rows = payload.get("list") or []
     if not rows:
         return f"<no OpenDART financial statement rows found for {ticker}>"
+
+    # 재무 API 는 사업연도·보고서코드로 조회해 그때의 최신 접수본 값을 준다. 응답 접수번호가
+    # 고른 보고서와 다르면 그 값을 고른 보고서 값으로 쓰지 않는다. 분석일까지 접수된 같은
+    # 보고서(원본·정정본)면 그 접수번호로 밝혀 싣고, 아니면(분석일 뒤 정정본 등) 싣지 않는다.
+    selected_no = report.get("rcept_no") or ""
+    values_nos = sorted({str(row.get("rcept_no")) for row in rows if row.get("rcept_no")})
+    values_no_line = ""
+    if selected_no and values_nos and values_nos != [selected_no]:
+        filed_by_date = set(report.get("period_rcept_nos") or [selected_no])
+        if not set(values_nos) <= filed_by_date:
+            return (
+                f"<OpenDART financial statements unconfirmed for {ticker}: values are from filing "
+                f"{', '.join(values_nos)}, not one filed for {report_name} by the analysis date>"
+            )
+        values_no_line = f"- Values receipt no: {', '.join(values_nos)}"
 
     key_account_names = {
         "자산총계",
@@ -568,6 +656,7 @@ def get_financial_statement_details_dart(
         f"- Report: {report_name}",
         f"- Receipt date: {report.get('rcept_dt') or '?'}",
         f"- Receipt no: {report.get('rcept_no') or '?'}",
+        *([values_no_line] if values_no_line else []),
         "",
         "### Key financial lines",
     ]
@@ -611,9 +700,12 @@ def get_recent_periodic_report_body_dart(
     if not key:
         return "<OpenDART report body unavailable: OPENDART_API_KEY not set>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
+    try:
+        report = _find_latest_periodic_report(ticker, curr_date)
+    except Exception as exc:
+        return f"<OpenDART report body unavailable: {type(exc).__name__}>"
     if not report:
-        return f"<OpenDART report body unavailable: no recent periodic report found for {ticker}>"
+        return f"<no OpenDART periodic report found for {ticker}>"
 
     try:
         xml_text = _download_document_xml(report["rcept_no"])
@@ -691,20 +783,18 @@ def get_normalized_insider_activity_dart(
     if not corp_meta:
         return f"<OpenDART insider activity unavailable: no corp code mapping found for {ticker}>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
-    bsns_year = ((report or {}).get("rcept_dt") or kst_today_compact())[:4]
-    reprt_code = _report_code_from_name((report or {}).get("report_nm") or "") or "11013"
-
+    # elestock·majorstock 의 명세 요청 인자는 crtfc_key·corp_code 뿐이다. 서버는 기간을
+    # 거르지 않고 오래된 순으로 돌려준다(005930 실측: 분석일 2024-06-15·2025-06-15·
+    # 2026-10-19 모두 같은 2024-10-22~11-14 12건). 분석일까지의 건을 최신순으로 자른다.
     executive_rows: list[dict] = []
     major_rows: list[dict] = []
+    failed_sections: list[str] = []
     try:
         executive_payload = _request_json(
             "elestock.json",
             {
                 "crtfc_key": key,
                 "corp_code": corp_meta["corp_code"],
-                "bsns_year": bsns_year,
-                "reprt_code": reprt_code,
             },
             allow_no_data=True,
             timeout_seconds=request_timeout_seconds,
@@ -712,6 +802,7 @@ def get_normalized_insider_activity_dart(
         executive_rows = executive_payload.get("list") or []
     except Exception as exc:
         _log_request_issue("OpenDART executive holding fetch failed", ticker, exc)
+        failed_sections.append(f"executive holdings ({type(exc).__name__})")
 
     if include_major_shareholders:
         try:
@@ -727,15 +818,23 @@ def get_normalized_insider_activity_dart(
             major_rows = major_payload.get("list") or []
         except Exception as exc:
             _log_request_issue("OpenDART major-stock holding fetch failed", ticker, exc)
+            failed_sections.append(f"major-holder disclosures ({type(exc).__name__})")
 
+    executive_rows = _latest_rows_until(executive_rows, curr_date, max_items)
+    major_rows = _latest_rows_until(major_rows, curr_date, max_items)
     if not executive_rows and not major_rows:
+        if failed_sections:
+            # 하나라도 실패했으면 '없음'이라고 말할 수 없다.
+            return f"<OpenDART insider activity unavailable: {'; '.join(failed_sections)} failed>"
         return f"<no OpenDART insider/shareholding activity found for {ticker}>"
 
     lines = [f"## Normalized Korean insider/shareholding activity for {ticker}", ""]
+    if failed_sections:
+        lines += [f"- Fetch failed: {'; '.join(failed_sections)}", ""]
 
     if executive_rows:
         lines.append("### Executive / insider disclosures")
-        for row in executive_rows[:max_items]:
+        for row in executive_rows:
             delta = row.get("sp_stock_lmp_irds_cnt") or "0"
             lines.append(
                 f"- {row.get('rcept_dt')}: {row.get('repror')} "
@@ -747,7 +846,7 @@ def get_normalized_insider_activity_dart(
 
     if major_rows:
         lines.append("### Major shareholder / 5%+ holder disclosures")
-        for row in major_rows[:max_items]:
+        for row in major_rows:
             lines.append(
                 f"- {row.get('rcept_dt')}: {row.get('repror')} "
                 f"holding {row.get('stkqy')} shares ({row.get('stkrt')}%), "
@@ -757,6 +856,18 @@ def get_normalized_insider_activity_dart(
         lines.append("")
 
     return "\n".join(lines).strip()
+
+
+def _latest_rows_until(rows: list[dict], curr_date: str | None, limit: int) -> list[dict]:
+    """접수일(rcept_dt, 'YYYY-MM-DD' 또는 'YYYYMMDD')이 분석일 이하인 건을 최신순으로 limit 건."""
+    cutoff = (curr_date or "").replace("-", "")
+
+    def _day(row: dict) -> str:
+        return str(row.get("rcept_dt") or "").replace("-", "")
+
+    kept = [row for row in rows if not cutoff or (_day(row) and _day(row) <= cutoff)]
+    kept.sort(key=_day, reverse=True)
+    return kept[:limit]
 
 
 def get_prioritized_note_sections_dart(
@@ -770,9 +881,12 @@ def get_prioritized_note_sections_dart(
     if not key:
         return "<OpenDART note-section analysis unavailable: OPENDART_API_KEY not set>"
 
-    report = _find_latest_periodic_report(ticker, curr_date)
+    try:
+        report = _find_latest_periodic_report(ticker, curr_date)
+    except Exception as exc:
+        return f"<OpenDART note-section analysis unavailable: {type(exc).__name__}>"
     if not report:
-        return f"<OpenDART note-section analysis unavailable: no recent periodic report found for {ticker}>"
+        return f"<no OpenDART periodic report found for {ticker}>"
 
     try:
         xml_text = _download_document_xml(report["rcept_no"])
