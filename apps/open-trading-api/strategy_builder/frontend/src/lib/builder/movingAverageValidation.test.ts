@@ -162,3 +162,26 @@ test("YAML above the former daily limit round-trips byte for byte", () => {
   assert.deepEqual(restored.validationErrors, []);
   assert.equal(buildYamlString(restored.state), original);
 });
+
+test("SW-INT1-F2: bogus and unresolved periods are rejected before execute POST; normal 20 passes", async (t) => {
+  const oldFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = oldFetch; });
+  const run = async (yaml: string) => {
+    const methods: string[] = [];
+    globalThis.fetch = async (_url, init) => {
+      methods.push(init?.method ?? "GET");
+      return new Response(JSON.stringify({ success: true, data: { yaml } }), { status: 200 });
+    };
+    let error: unknown;
+    try { await executeStrategy("server_demo", ["SYNTHETIC"], {}, undefined, "1d"); } catch (e) { error = e; }
+    return { methods, error };
+  };
+  for (const period of ['"bogus"', "$missing"]) {
+    const { methods, error } = await run(source(20).replace("period: 20", `period: ${period}`));
+    assert.match(String(error), /기간은 1 이상의 정수/, period);
+    assert.deepEqual(methods, ["GET"], `${period}: execute POST 0`);
+  }
+  const ok = await run(source(20));
+  assert.equal(ok.error, undefined);
+  assert.deepEqual(ok.methods, ["GET", "POST"]);
+});

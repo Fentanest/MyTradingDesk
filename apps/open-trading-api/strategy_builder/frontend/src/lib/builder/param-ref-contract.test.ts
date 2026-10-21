@@ -138,8 +138,9 @@ test("SW-P16-F9 shared reference table: display and document round-trip", () => 
         assert.equal(graph.nodes.find(n => n.kind === "condition" && n.data?.mode === "condition")?.data?.candle_offset_bars, "$r", "candlestick graph preserves rejected offset binding");
       }
       if (row.validation) {
-        assert.deepEqual(movingAverageValidationErrors(state, "1d"), [], "graph MA validation uses the same typed binding");
-        assert.deepEqual(movingAverageValidationErrors(state, "1d", {}, "server_yaml"), [], "invalid period not coerced for MA limit");
+        // P17 계약: 해석 불가·거부된 기간은 건너뛰지 않고 사전 거부한다(표시는 별개).
+        assert.match(movingAverageValidationErrors(state, "1d")[0] ?? "", /기간은 1 이상의 정수/, "graph MA validation rejects the invalid binding");
+        assert.match(movingAverageValidationErrors(state, "1d", {}, "server_yaml")[0] ?? "", /기간은 1 이상의 정수/, "invalid period rejected for server yaml");
         assert.deepEqual(movingAverageRuntimeParamLimits(text, {}, "1d"), {}, "invalid binding not offered an MA limit");
       }
       console.log(`${row.id}: PASS`);
