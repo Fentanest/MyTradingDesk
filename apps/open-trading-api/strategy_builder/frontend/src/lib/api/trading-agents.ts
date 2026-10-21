@@ -344,6 +344,8 @@ export interface TradingAgentsWatchJobRequest {
   targets: Array<"dry" | "live">;
   execution_provider: "kis" | "kiwoom" | "ls" | "toss";
   quantity_per_trade: number;
+  /** 응답을 못 받은 요청을 다시 보낼 때 같은 번호를 쓰면 서버가 처음 결과를 돌려준다. */
+  client_request_id?: string;
 }
 
 export interface TradingAgentsWatchJobResult {

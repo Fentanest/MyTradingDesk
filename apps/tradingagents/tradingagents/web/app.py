@@ -15,7 +15,8 @@ runtime as a separate application brand was rejected.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional
+import threading
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
@@ -72,6 +73,8 @@ class WatchJobCreateRequest(BaseModel):
     targets: List[str] = Field(default_factory=lambda: ["dry"])
     execution_provider: str = "kis"
     quantity_per_trade: int = Field(default=1, ge=1)
+    # A retry after a lost response reuses this key and receives the first result.
+    client_request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
 
 
 # Go Gateway가 내부에서 호출하는 API 접두사(`/agents`). 비면 루트에서 돈다.
@@ -247,8 +250,29 @@ def api_run_report_structured(run_id: str) -> Dict[str, Any]:
     return payload
 
 
+# Process-local results by (run_id, client_request_id); creation is serialized.
+_watch_job_lock = threading.Lock()
+_watch_job_results: Dict[Tuple[str, str], Tuple[Dict[str, Any], Dict[str, Any]]] = {}
+
+
 @app.post("/api/runs/{run_id}/watch-job")
 def api_run_create_watch_job(run_id: str, payload: WatchJobCreateRequest) -> Dict[str, Any]:
+    if payload.client_request_id is None:
+        return _create_watch_job(run_id, payload)
+    key = (run_id, payload.client_request_id)
+    inputs = payload.model_dump(exclude={"client_request_id"})
+    with _watch_job_lock:
+        previous = _watch_job_results.get(key)
+        if previous is not None:
+            if previous[0] != inputs:
+                raise HTTPException(status_code=409, detail="client_request_id already used with different inputs")
+            return previous[1]
+        response = _create_watch_job(run_id, payload)
+        _watch_job_results[key] = (inputs, response)
+        return response
+
+
+def _create_watch_job(run_id: str, payload: WatchJobCreateRequest) -> Dict[str, Any]:
     """테마 D2 Unit3 — 리포트 트레이드플랜으로 감시봇(watch-bot) 잡 생성.
 
     리포트의 진입가/손절/목표가를 읽어 "진입가 지정가 진입 + 보호 스톱/익절" 잡을

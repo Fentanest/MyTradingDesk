@@ -202,6 +202,32 @@ def test_watch_job_endpoint_reads_report_and_creates_jobs(monkeypatch):
     assert captured["broker"] == "ls"
 
 
+def test_watch_job_endpoint_retry_with_same_key_does_not_create_again(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tradingagents.web import app as web_app
+
+    monkeypatch.setattr(web_app.manager, "get_structured_report", lambda run_id: _buy_report())
+    monkeypatch.setattr(web_app, "_watch_job_results", {})
+    calls = []
+
+    def fake_create(report, *, targets, execution_provider, quantity_per_trade):
+        calls.append(list(targets))
+        return [{"target": t, "ok": True, "status_code": 200, "job": {"id": f"J{len(calls)}"}, "message": None} for t in targets]
+
+    monkeypatch.setattr(web_app, "create_watch_bot_jobs", fake_create)
+    client = TestClient(web_app.app)
+    body = {"targets": ["dry"], "client_request_id": "k1"}
+    first = client.post("/api/runs/run-xyz/watch-job", json=body)
+    retry = client.post("/api/runs/run-xyz/watch-job", json=body)
+    assert first.status_code == retry.status_code == 200
+    assert retry.json() == first.json() and len(calls) == 1
+    changed = client.post("/api/runs/run-xyz/watch-job", json={**body, "quantity_per_trade": 2})
+    assert changed.status_code == 409 and len(calls) == 1
+    other = client.post("/api/runs/run-xyz/watch-job", json={"targets": ["dry"], "client_request_id": "k2"})
+    assert other.status_code == 200 and len(calls) == 2
+
+
 def test_watch_job_endpoint_404_when_no_report(monkeypatch):
     from fastapi.testclient import TestClient
 

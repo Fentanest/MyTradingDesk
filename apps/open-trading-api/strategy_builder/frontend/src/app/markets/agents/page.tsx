@@ -73,7 +73,7 @@ import {
   type StatusTone,
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
-import { isUncertainFailure, pendingSubmits, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
+import { isUncertainFailure, newRequestId, pendingSubmits, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
 import { PendingChoiceDialog, type PendingChoice } from "./PendingChoiceDialog";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
 import styles from "./agents.module.css";
@@ -215,6 +215,8 @@ export default function AgentsBoardPage() {
     queriedTicker: null,
   });
   const lookupSeq = useRef(0);
+  // 결과를 모르는 워치봇 작업 요청 — 같은 입력으로 다시 누르면 같은 번호로 보내 중복 생성을 막는다.
+  const uncertainWatchJob = useRef<{ id: string; key: string } | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [tickerCheck, setTickerCheck] = useState<{ input: string; result: AgentTickerLookup | "checking" } | null>(null);
   const [tickerNames, setTickerNames] = useState<Record<string, string | null>>({});
@@ -454,9 +456,8 @@ export default function AgentsBoardPage() {
           ...previous,
           busy: null,
           message: null,
-          // 워치봇 작업 생성은 서버 중복 방지가 없다 — 응답을 못 받았으면 다시 만들기 전에 워치봇 화면에서 확인하게 한다.
           error: kind === "watch-job" && isUncertainFailure(error)
-            ? "워치봇 작업 생성 여부 확인 중 — 다시 만들기 전에 워치봇 화면에서 확인하세요."
+            ? "워치봇 작업 생성 결과 미확인 · 같은 입력으로 다시 누르면 결과만 확인합니다."
             : requestErrorText(error),
         }));
       }
@@ -648,11 +649,18 @@ export default function AgentsBoardPage() {
     await mutate(
       "watch-job",
       async () => {
-        const response = await createTradingAgentsWatchJob(selected.run_id, {
-          targets,
-          execution_provider: mutation.watch.executionProvider,
-          quantity_per_trade: quantity,
-        }, operatorToken.trim());
+        const request = { targets, execution_provider: mutation.watch.executionProvider, quantity_per_trade: quantity };
+        const key = JSON.stringify([selected.run_id, request]);
+        const pending = uncertainWatchJob.current?.key === key ? uncertainWatchJob.current : { id: newRequestId(), key };
+        uncertainWatchJob.current = pending;
+        let response;
+        try {
+          response = await createTradingAgentsWatchJob(selected.run_id, { ...request, client_request_id: pending.id }, operatorToken.trim());
+        } catch (error) {
+          if (!isUncertainFailure(error)) uncertainWatchJob.current = null;
+          throw error;
+        }
+        uncertainWatchJob.current = null;
         const summary = response.results
           .map((result) => `${WATCH_TARGET_LABELS[result.target] ?? result.target}: ${result.ok ? "성공" : "실패"}`)
           .join(" · ");

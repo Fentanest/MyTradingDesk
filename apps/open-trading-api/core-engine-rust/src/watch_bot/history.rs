@@ -146,8 +146,11 @@ pub(crate) fn preview_visibility(
             for day in dates {
                 let outcome = engine.expected_slots(&key.session, day, timeframe)
                     .map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
-                let SlotOutcome::Available { slots, .. } = outcome else {
-                    return Err(unavailable("봉 확정 달력 미확인", &outcome));
+                let slots = match outcome {
+                    SlotOutcome::Available { slots, .. } => slots,
+                    // Log the reason only; the calendar proof can be very long.
+                    SlotOutcome::Unavailable { reason, .. } => return Err(unavailable("봉 확정 달력 미확인", &reason)),
+                    SlotOutcome::KnownClosed { .. } => return Err(unavailable("봉 확정 달력 미확인", &"known_closed")),
                 };
                 settlements.extend(slots.into_iter().map(|slot| (slot.ts, slot.settled_at)));
             }
@@ -159,8 +162,10 @@ pub(crate) fn preview_visibility(
                 DateRange { start: date(rows[0].ts)?.date_naive(),
                     end: date(rows.last().unwrap().ts)?.date_naive(), as_of: now },
             ).map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
-            let PeriodOutcome::Available { periods, .. } = outcome else {
-                return Err(unavailable("봉 확정 달력 미확인", &outcome));
+            let periods = match outcome {
+                PeriodOutcome::Available { periods, .. } => periods,
+                PeriodOutcome::Unavailable { reason, .. } => return Err(unavailable("봉 확정 달력 미확인", &reason)),
+                PeriodOutcome::KnownClosed { .. } => return Err(unavailable("봉 확정 달력 미확인", &"known_closed")),
             };
             for period in periods {
                 let at = match period.forming_reason {
