@@ -79,6 +79,7 @@ export function buildOrdersPatch(config: {
   orders: DeskOrder[];
   pendingError?: unknown;
   historyError: unknown;
+  historyUnsupported?: boolean;
   timeLabel: string;
   partialNote: string | undefined;
 }): DeskDomainPatch {
@@ -95,7 +96,9 @@ export function buildOrdersPatch(config: {
         // The live hook owns noticeConnected; polling must not overwrite it.
         syncedAt: `${config.timeLabel} ${config.pendingError || config.historyError ? "일부 조회 확인 중" : "동기화"}`,
       },
-      orderHistory: config.historyError
+      orderHistory: config.historyUnsupported
+        ? { phase: "unsupported", reason: "이 계좌는 주문 이력 조회를 지원하지 않습니다" }
+        : config.historyError
         ? {
             phase: "failed",
             reason: `당일 이력 조회 실패 — ${errorMessage(config.historyError, "조회 실패")}`,

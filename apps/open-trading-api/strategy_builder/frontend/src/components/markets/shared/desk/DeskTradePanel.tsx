@@ -43,6 +43,8 @@ import {
   postOrderRvsecncl,
 } from "@/lib/api/generated/overseasStockOrder";
 import type { GeneratedApiEnvelope } from "@/lib/api/generated/base";
+import { ApiError, normalizeApiErrorPayload } from "@/lib/api/client";
+import type { DeskOrderCheckResult } from "./live/types";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import {
   describeUsOrderCapabilities,
@@ -163,7 +165,15 @@ function reducer(state: OrderState, action: OrderAction): OrderState {
 
 // 주문 결과·조치 안내는 조회 오류 문구로 치환하지 않는다.
 export function orderResultIndeterminate(reason: string | null): boolean {
-  return !!reason && /(?:오류 코드:\s*result_indeterminate(?:\s|$)|^주문 결과 미확정)/.test(reason);
+  return reason === ORDER_RESULT_LOCK_MESSAGE || !!reason && /(?:오류 코드:\s*result_indeterminate(?:\s|$)|^주문 결과 미확정)/.test(reason);
+}
+
+// Only a server classification can establish a rejected/retryable mutation.
+// A transport failure after sending cannot tell us whether the broker accepted it.
+function orderMutationError(value: unknown): string {
+  const payload = value instanceof ApiError ? value.payload : value instanceof Error ? undefined : normalizeApiErrorPayload(value);
+  if (!payload?.error_code) return ORDER_RESULT_LOCK_MESSAGE;
+  return formatMutationErrorMessage(value, "주문 요청을 확인해 주세요.");
 }
 
 export function orderUserReason(reason: string, beforeSubmission = false): string {
@@ -174,6 +184,10 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
     session_unavailable: "현재 거래 시간에는 주문할 수 없습니다.",
     upstream_rejected: "주문이 거절되었습니다 · 주문 조건과 계좌 상태를 확인해 주세요.",
   };
+  // The first line is the envelope's user message; hints/diagnostics are not reasons.
+  const userMessage = reason.split("\n")[0].trim();
+  if (/오류 코드:/.test(reason) && !/재시도 가능: 예/.test(reason) && /[가-힣]/.test(userMessage) &&
+      !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP/i.test(userMessage)) return userMessage;
   if (blocked[code]) return blocked[code];
   if (!beforeSubmission && /재시도 가능: 예/.test(reason)) return "주문 연결이 지연되었습니다 · 잠시 후 다시 시도해 주세요.";
   const line = reason.split("\n").map(line => line.trim()).find(line =>
@@ -294,6 +308,8 @@ export type DeskOrderController = {
   resultLocked: boolean;
   checkingOrders: boolean;
   checkOrders: () => Promise<void>;
+  resultUnlockPending: boolean;
+  confirmResultUnlock: (accepted: boolean) => void;
   submit: () => Promise<void>;
   cancel: (order: DeskOrder) => Promise<void>;
   modify: (order: DeskOrder, quantity: number, price: number) => Promise<void>;
@@ -329,7 +345,7 @@ export function useDeskOrderController({
   /** 모바일은 입력 UI가 단축키를 등가 대체하므로 전역 B/S/비중 키를 등록하지 않는다. */
   keyboardShortcuts?: boolean;
   onRefresh: () => void;
-  onCheckOrders?: () => Promise<boolean>;
+  onCheckOrders?: () => Promise<DeskOrderCheckResult>;
 }): DeskOrderController {
   const { authenticated, mode } = useAuth();
   const { provider, profile, providerLabel, setProvider, hydrated, selectionRevision } = useExecutionBroker();
@@ -338,8 +354,10 @@ export function useDeskOrderController({
   const lockVersion = useSyncExternalStore(subscribeOrderResultLock, () => readOrderResultLock(lockKey), () => 0);
   const checkInFlight = useRef(false);
   const [checkingOrders, setCheckingOrders] = useReducer((_old: boolean, next: boolean) => next, false);
+  const [unlockCheck, setUnlockCheck] = useReducer((_old: { key: string; version: number } | null, next: { key: string; version: number } | null) => next, null);
   const currentLockKey = useRef(lockKey);
   currentLockKey.current = lockKey;
+  useEffect(() => { setUnlockCheck(null); }, [lockKey]);
   const executionKey = JSON.stringify([provider, profile, selectionRevision, hydrated, authenticated, mode]);
   const orderCapabilityKey = JSON.stringify([executionKey, market, code, storedState.side, enabled]);
   const latestCapabilityKey = useRef(orderCapabilityKey);
@@ -749,7 +767,9 @@ export function useDeskOrderController({
     try {
       const success = await onCheckOrders();
       if (currentLockKey.current !== lockKey) return;
-      if (success) {
+      if (success === "history_unsupported") {
+        if (readOrderResultLock(lockKey) === checkedVersion) setUnlockCheck({ key: lockKey, version: checkedVersion });
+      } else if (success === true) {
         clearOrderResultLock(lockKey, checkedVersion);
         dispatch({ type: "patch", patch: { error: null, message: "주문 내역을 확인했습니다" } });
       } else setError("주문 내역 조회 실패 · 다시 확인해 주세요");
@@ -757,6 +777,14 @@ export function useDeskOrderController({
       if (currentLockKey.current === lockKey) setError("주문 내역 조회 실패 · 다시 확인해 주세요");
     } finally { checkInFlight.current = false; setCheckingOrders(false); }
   }, [lockKey, onCheckOrders, setError]);
+
+  const confirmResultUnlock = useCallback((accepted: boolean) => {
+    if (accepted && unlockCheck?.key === lockKey && readOrderResultLock(lockKey) === unlockCheck.version) {
+      clearOrderResultLock(lockKey, unlockCheck.version);
+      dispatch({ type: "patch", patch: { error: null, message: "주문 결과를 확인했습니다" } });
+    }
+    setUnlockCheck(null);
+  }, [lockKey, unlockCheck]);
 
   const validate = useCallback((): string | null => {
     if (readOrderResultLock(lockKey)) return ORDER_RESULT_LOCK_MESSAGE;
@@ -853,6 +881,7 @@ export function useDeskOrderController({
       return;
     }
     dispatch({ type: "patch", patch: { submitting: true, error: null, message: null } });
+    let sent = false;
     try {
       const snapshot: OrderResolutionRequest = Object.freeze({ operation: "new", market, stock_code: code, action: state.side, quantity, price: state.priceType === "market" ? 0 : market === "kr" ? Math.round(effectivePrice) : Number(effectivePrice.toFixed(2)), order_type: state.priceType, requested_venue: market === "kr" ? venue : overseasOrderExchangeForRoute(exchange, usRoute.route!) });
       const resolution = await resolveAndConfirm(snapshot, "신규 주문 확인");
@@ -871,9 +900,10 @@ export function useDeskOrderController({
           signal_reason: "신 데스크 수동 주문",
           venue,
         };
+        sent = true;
         const response = await executeOrder(request, mutationOptions);
         if (response.status !== "success") {
-          throw new Error(formatMutationErrorMessage(response, "주문 접수에 실패했습니다"));
+          throw response;
         }
         dryRun = Boolean(response.dry_run);
       } else {
@@ -891,6 +921,7 @@ export function useDeskOrderController({
           ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
           ...(state.dryRun ? { dry_run: true } : {}),
         };
+        sent = true;
         let response: GeneratedApiEnvelope;
         if (route === "daytime-order") {
           response = await postDaytimeOrder(
@@ -920,7 +951,7 @@ export function useDeskOrderController({
             mutationOptions,
           );
         }
-        if (response.status !== "success") throw new Error(formatMutationErrorMessage(response, "주문 요청 실행 실패"));
+        if (response.status !== "success") throw response;
         dryRun = isDryRunEnvelope(response);
       }
       dispatch({
@@ -931,11 +962,12 @@ export function useDeskOrderController({
             : `${state.side === "BUY" ? "매수" : "매도"} 주문이 접수되었습니다`,
         },
       });
+      sent = false; // A successful response already established the outcome.
       if (!dryRun) await refreshAfterMutation();
     } catch (error) {
       if (!state.dryRun) resetOrderConfirmation(market);
       setError(
-        formatMutationErrorMessage(error, "주문 처리 중 오류가 발생했습니다"),
+        sent ? orderMutationError(error) : formatMutationErrorMessage(error, "주문 처리 중 오류가 발생했습니다"),
       );
     } finally {
       dispatch({ type: "patch", patch: { submitting: false } });
@@ -1014,6 +1046,7 @@ export function useDeskOrderController({
       return;
     }
     dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
+    let sent = false;
     try {
       const snapshot: OrderResolutionRequest = { operation: "modify", market, stock_code: order.code ?? code, action: order.side === "매수" ? "BUY" : "SELL", quantity: nextQuantity, price: market === "kr" ? Math.round(nextPrice) : Number(nextPrice.toFixed(2)), order_type: "limit", order_no: order.orderNo, org_no: order.orgNo ?? "" };
       const resolution = await resolveAndConfirm(snapshot, "주문 정정 확인", order.orderVenue);
@@ -1021,11 +1054,12 @@ export function useDeskOrderController({
       if (readOrderResultLock(orderResultLockKey(provider, profile, market, snapshot.stock_code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
       let dryRun = state.dryRun;
       if (market === "kr") {
+        sent = true;
         const response = await modifyOrder(
           { order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, venue: order.orderVenue, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision },
           mutationOptions,
         );
-        if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 정정에 실패했습니다"));
+        if (!response.success) throw response;
         dryRun = Boolean(response.dry_run);
       } else {
         if (usRoute.route !== "daytime-order" && usRoute.route !== "order") {
@@ -1045,17 +1079,19 @@ export function useDeskOrderController({
           ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
           ...(state.dryRun ? { dry_run: true } : {}),
         };
+        sent = true;
         const response = usRoute.route === "daytime-order"
           ? await postDaytimeOrderRvsecncl({ ...body, CTAC_TLNO: "" }, mutationOptions)
           : await postOrderRvsecncl(body, mutationOptions);
-        if (response.status !== "success") throw new Error(formatMutationErrorMessage(response, "주문 요청 실행 실패"));
+        if (response.status !== "success") throw response;
         dryRun = isDryRunEnvelope(response);
       }
       dispatch({ type: "patch", patch: { message: dryRun ? "주문 점검 완료: 정정은 실제 전송되지 않았습니다" : "미체결 주문 정정이 접수되었습니다" } });
+      sent = false; // A successful response already established the outcome.
       if (!dryRun) await refreshAfterMutation();
     } catch (error) {
       if (!state.dryRun) resetOrderConfirmation(market);
-      setError(formatMutationErrorMessage(error, "주문 정정 중 오류가 발생했습니다"), order.code ?? code);
+      setError(sent ? orderMutationError(error) : formatMutationErrorMessage(error, "주문 정정 중 오류가 발생했습니다"), order.code ?? code);
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
@@ -1088,6 +1124,8 @@ export function useDeskOrderController({
     estimatedAmount: effectivePrice > 0 && quantity > 0 ? effectivePrice * quantity : 0,
     resultLocked: !!lockVersion,
     checkingOrders,
+    resultUnlockPending: unlockCheck?.key === lockKey && unlockCheck.version === lockVersion,
+    confirmResultUnlock,
     checkOrders,
     keyboardShortcutsEnabled: keyboardShortcuts !== false,
     transmissionVenue: market === "us" ? (exchange ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : "") : state.orderCapability?.routing_mode === "sor_supported" ? (state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue : "서버 확인 중") : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
@@ -1197,6 +1235,7 @@ export function DeskTradePanel({
         {shownReason ? <div className="ds-ob-note" data-testid="desk-submit-reason">{shownReason}</div> : null}
         {state.buyableError ? <div className="ds-row"><span className="ds-ob-note">{state.buyableError}</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={state.buyableLoading} onClick={controller.retryBuyable}>다시 조회</button></div> : null}
         {state.side === "SELL" && controller.quantityPending ? <div className="ds-ob-note">보유 수량 확인 중 — 마지막 확인 수량까지만 매도할 수 있습니다.</div> : null}
+        {controller.resultUnlockPending ? <DeskResultUnlockConfirmation controller={controller} /> : null}
         {controller.resultLocked ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={controller.checkingOrders} onClick={() => void controller.checkOrders()}>{controller.checkingOrders ? "주문 내역 확인 중" : "주문 내역 확인"}</button> : null}
         {state.error && orderUserReason(state.error) !== shownReason ? <div className="ds-ob-note" style={{ color: "var(--ds-danger)", whiteSpace: "pre-line" }}>{orderUserReason(state.error)}</div> : null}
         {state.message ? <div className="ds-ob-note" style={{ color: "var(--ds-success)" }}>{state.message}</div> : null}
@@ -1208,6 +1247,22 @@ export function DeskTradePanel({
       </div>
     </div>
   );
+}
+
+function DeskResultUnlockConfirmation({ controller }: { controller: DeskOrderController }) {
+  const description = "이 계좌는 주문 이력 조회를 지원하지 않습니다 · 증권사 앱에서 결과를 확인한 뒤 해제하세요";
+  const label = "증권사에서 주문 결과를 확인했습니다";
+  const close = () => controller.confirmResultUnlock(false);
+  const confirm = () => controller.confirmResultUnlock(true);
+  if (!controller.keyboardShortcutsEnabled) return <div className="ds-result-unlock">
+    <style>{`.ds-result-unlock .ds-confirm-sheet-actions { grid-template-columns: minmax(0, 1fr); } .ds-result-unlock .ds-confirm-sheet-actions .ds-btn { white-space: normal; height: auto; }`}</style>
+    <DsConfirmSheet open layerIndex={320} title="주문 결과 확인" description={description} confirmLabel={label} cancelLabel="돌아가기" onConfirm={confirm} onClose={close} />
+  </div>;
+  return <div className="ds-modal-backdrop" style={{ position: "fixed", inset: 0, zIndex: 320, background: "rgba(0,0,0,.55)", display: "grid", placeItems: "center" }} onClick={close}>
+    <section className="ds-card ds-stack" role="dialog" aria-modal="true" aria-label="주문 결과 확인" style={{ width: "min(480px,90vw)", padding: 24, gap: 16 }} onClick={(event) => event.stopPropagation()}>
+      <strong>주문 결과 확인</strong><p>{description}</p><div className="ds-stack"><button autoFocus type="button" className="ds-btn ds-btn--secondary" onClick={close}>돌아가기</button><button type="button" className="ds-btn ds-btn--primary" onClick={confirm}>{label}</button></div>
+    </section>
+  </div>;
 }
 
 /** Desktop has a structured modal; mobile reuses the existing sheet body. */

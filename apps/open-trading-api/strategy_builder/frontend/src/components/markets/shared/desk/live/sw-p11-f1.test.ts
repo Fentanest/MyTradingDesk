@@ -116,3 +116,13 @@ test("F1 initial panel reads share list retrieval; one aborted consumer cannot f
     assert.equal((await loadUsWatchlist()).status.state, "ready"); assert.equal(count, 1);
   } finally { globalThis.fetch = saved; }
 });
+
+
+test("F5 N1: unsupported history survives the real US adapter", async () => {
+  await fixture(url => url.includes("symbols/overseas") ? { items: [{ symbol: "AAPL", exchange: "NAS" }] } : url.includes("inquire-ccnl") ? { rt_cd: "1", msg1: "모의투자 TR 이 아닙니다" } : { rt_cd: "0", output: [] }, 200, async () => {
+    const patch = await usDeskLiveAdapter.fetchOrders!({ code: "AAPL", session: "regular", timeframe: "D" });
+    assert.equal(patch.overlay.orderHistory?.phase, "unsupported");
+    assert.notEqual(patch.overlay.orderMeta?.pendingStatus?.phase, "failed");
+    assert.equal(patch.retainOrders, true);
+  });
+});

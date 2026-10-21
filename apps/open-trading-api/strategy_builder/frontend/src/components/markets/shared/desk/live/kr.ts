@@ -459,7 +459,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       { label: "거래량", value: formatShareCount(picked.volume) },
     ];
   } else {
-    notes.push("선택 종목 시세 미수신 — 타일 실데이터 없음");
+    notes.push("선택 종목 시세를 받지 못했습니다");
   }
 
   return { overlay, quoteError: quotes.size === 0 ? "시세 조회 실패" : undefined, partialNote: notes.join(" · ") || undefined };

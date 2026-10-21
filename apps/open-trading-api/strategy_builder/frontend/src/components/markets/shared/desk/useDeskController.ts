@@ -47,7 +47,7 @@ import { deskLiveAdapterFor } from "./live/registry";
 import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
 
 /** `useDeskLiveData`의 미구현 도메인 사유 식별 조각. */
-const MISSING_DOMAIN_MARK = "실데이터 소스가 없습니다";
+const MISSING_DOMAIN_MARK = "이 시장은 지원하지 않습니다";
 
 function toSlotStatus(s: DeskLiveDomainStatus | undefined): DeskSlotStatus {
   if (!s) return { phase: "pending" };

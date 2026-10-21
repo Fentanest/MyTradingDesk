@@ -215,7 +215,7 @@ export function DeskMobileSymbol({
               <span className="ds-data-sm" data-desk-selected-code={controller.selected}>{controller.selected || "―"} · {P.id === "us" ? `${active?.exchange || "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
             </div>
             <div className="ds-topbar-spacer" />
-            <button type="button" className={`ds-badge ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>실데이터 {controller.liveDomains.length}/{controller.domains.length}</button>
+            <button type="button" className={`ds-badge ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>조회 {controller.liveDomains.length}/{controller.domains.length}</button>
           </div>
           <div className="ds-desk-mobile-price-row">
             <strong className={`ds-desk-mobile-price ${deskDirClass(controller.liveRate ?? 0)}`} data-desk-current-price="">{controller.livePrice == null ? "―" : P.price(controller.livePrice)}</strong>
@@ -270,7 +270,7 @@ export function DeskMobileSymbol({
       </div>
 
       <DeskMobileTicketSheet controller={controller} open={ticket.open} onClose={ticket.closeSheet} />
-      <DsConfirmSheet open={dataStatus.open} title="실데이터 상태" variant="info" cancelLabel="닫기" onClose={dataStatus.closeSheet}>
+      <DsConfirmSheet open={dataStatus.open} title="조회 상태" variant="info" cancelLabel="닫기" onClose={dataStatus.closeSheet}>
         <pre className="ds-mobile-data-status">{controller.statusTitle}</pre>
       </DsConfirmSheet>
     </main>

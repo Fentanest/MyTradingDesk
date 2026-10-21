@@ -305,7 +305,7 @@ export function panelSource(panel: ContextPanelResponse, match: RegExp) {
  */
 export function panelNotes(panel: ContextPanelResponse, label: string): string[] {
   const notes: string[] = [];
-  if (panel.status && panel.status !== "ok") notes.push(`${label} 소스 상태: ${panel.status}`);
+  if (panel.status && panel.status !== "ok") notes.push(`${label} 조회 확인 필요`);
   if (panel.stale_reason) notes.push(`${label}: ${panel.stale_reason}`);
   const age = refreshAgeHours(panel.last_refresh_at);
   if (age != null && age >= 6) {

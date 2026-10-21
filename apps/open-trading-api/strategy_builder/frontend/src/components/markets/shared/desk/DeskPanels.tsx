@@ -498,7 +498,7 @@ function DeskOrderBookImpl({
           ) : retainedBookAfterFailure ? (
             <span className="ds-badge ds-badge--down" data-desk-orderbook-source="stale">조회 실패 · 이전 호가</span>
           ) : meta.origin === "sample" ? (
-            <span className="ds-badge ds-badge--muted" title="실데이터가 아닌 목업 호가입니다">샘플</span>
+            <span className="ds-badge ds-badge--muted" title="예시 호가입니다">샘플</span>
           ) : (
             <span
               className={`ds-badge ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}

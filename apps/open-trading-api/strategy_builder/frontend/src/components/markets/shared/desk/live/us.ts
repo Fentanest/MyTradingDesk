@@ -1377,6 +1377,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     orders,
     pendingError: pendingOutcome.error,
     historyError: historyOutcome.error,
+    historyUnsupported: historyRes.status === "fulfilled" && !historyRes.value.supported,
     timeLabel: (pendingRes.status === "fulfilled" && pendingRes.value.cachedAt) || (historyRes.status === "fulfilled" && historyRes.value.cachedAt) || (pendingOutcome.error || historyOutcome.error ? "시각 미확인" : nowTimeLabel()),
     // 부분 실패는 성공분만 싣고 그 사실을 남긴다. 전부 성공이어도 이력의 종목
     // 필터 범위는 고지한다 — 반쪽을 전체인 척하지 않는다.

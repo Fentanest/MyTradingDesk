@@ -1268,7 +1268,7 @@ function DeskCommunityColumn({
       {src.posts.length === 0 ? (
         <div className="ds-ob-note">
           {src.status === "unavailable"
-            ? "현재 이 소스는 공개 응답이나 페이지 구조 문제로 읽지 못하고 있습니다."
+            ? "게시글을 불러오지 못했습니다."
             : "표시할 게시글이 아직 없습니다."}
         </div>
       ) : (
@@ -1371,7 +1371,7 @@ export function DeskCommunityPanel({ data }: { data: DeskCommunity }) {
         <span className="ds-data-md" style={{ color: "var(--ds-ink-muted)" }}>
           {sourceNames
             ? `${sourceNames} 글을 주기적으로 갱신합니다.`
-            : "연동된 커뮤니티 소스가 없습니다."}
+            : "연동된 커뮤니티가 없습니다."}
         </span>
         <div className="ds-topbar-spacer" />
         <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>갱신 {data.refreshedAt}</span>
@@ -1380,7 +1380,7 @@ export function DeskCommunityPanel({ data }: { data: DeskCommunity }) {
       </div>
 
       {sources.length === 0 ? (
-        <div className="ds-ob-note">표시할 커뮤니티 소스가 아직 없습니다.</div>
+        <div className="ds-ob-note">표시할 커뮤니티가 아직 없습니다.</div>
       ) : (
         <div className={`${deskGridClass(sourceCols)} ds-desk-community-sources`} style={{ alignItems: "start" }}>
           {sources.map((src) => (

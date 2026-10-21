@@ -660,6 +660,8 @@ export type DeskDomainPatch = {
 export type DeskDomainFetcher = (ctx: DeskLiveContext) => Promise<DeskDomainPatch>;
 
 /** 도메인 내부의 별도 lazy 소스 상태(기록 보기·주문 이력). */
+export type DeskOrderCheckResult = boolean | "history_unsupported";
+
 export type DeskAuxiliaryStatus = {
   phase: "pending" | "live" | "failed" | "unsupported";
   reason?: string;

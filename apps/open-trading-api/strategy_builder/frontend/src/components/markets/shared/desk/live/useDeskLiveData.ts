@@ -1,5 +1,7 @@
 "use client";
 
+import type { DeskOrderCheckResult } from "./types";
+
 /**
  * 데스크 라이브 데이터 훅 — 스트림 우선, 폴링은 안전망.
  *
@@ -106,7 +108,7 @@ import {
   type DeskTickSource,
 } from "./types";
 
-const MISSING_DOMAIN_NOTE = "이 시장에는 해당 도메인의 실데이터 소스가 없습니다";
+const MISSING_DOMAIN_NOTE = "이 시장은 지원하지 않습니다";
 const MOBILE_MINUTE_CANDLE_LIMIT = 3_000;
 
 /**
@@ -406,7 +408,7 @@ export function useDeskLiveData({
   overlay: DeskLiveOverlay;
   status: DeskLiveStatus;
   live: DeskLiveSnapshot;
-  checkOrders: () => Promise<boolean>;
+  checkOrders: () => Promise<DeskOrderCheckResult>;
   selectIntradayHistoryDate: (date: string) => void;
   reportCandleAuthorityBlocked: (expectedBucket: number) => void;
 } {
@@ -1641,7 +1643,7 @@ export function useDeskLiveData({
         ...prev,
         intradayHistory: {
           phase: "unsupported",
-          reason: "이 시장에는 저장 기록 소스가 없습니다",
+          reason: "이 시장은 저장 기록 조회를 지원하지 않습니다",
         },
       }));
       return;
@@ -1738,7 +1740,7 @@ export function useDeskLiveData({
     return runDomain("orders", adapter.fetchOrders);
   }, [executionReady, executionIdentity, adapter, runDomain]);
 
-  const checkOrders = useCallback(async (): Promise<boolean> => {
+  const checkOrders = useCallback(async (): Promise<DeskOrderCheckResult> => {
     if (!executionReady || !adapter.fetchOrders) return false;
     const scope = requestScope.current;
     try {
@@ -1747,6 +1749,9 @@ export function useDeskLiveData({
       const current = requestScope.current;
       if (scope.identity !== current.identity || scope.executionIdentity !== current.executionIdentity) return false;
       apply("orders", patch);
+      if (Array.isArray(patch.overlay.orders) && !patch.overlay.orderMeta?.authRequired &&
+          patch.overlay.orderMeta?.pendingStatus?.phase !== "failed" &&
+          patch.overlay.orderHistory?.phase === "unsupported") return "history_unsupported";
       return !patch.retainOrders && Array.isArray(patch.overlay.orders) &&
         !patch.overlay.orderMeta?.authRequired &&
         patch.overlay.orderMeta?.pendingStatus?.phase !== "failed" &&
