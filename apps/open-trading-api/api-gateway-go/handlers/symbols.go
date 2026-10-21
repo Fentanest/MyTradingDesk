@@ -310,7 +310,8 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		masterHasTicker := false
 		// g3104 has no documented "no such symbol" reply (F7): a probe that
 		// did not find the ticker leaves the answer unconfirmed (partial),
-		// unless another venue's probe found it — a US ticker lists on one venue.
+		// unless another venue's probe found it — a valid exact match is then
+		// in the answer (this does not prove the other venue has none).
 		probeIncomplete, probeFound := false, false
 		for _, row := range items {
 			if strings.EqualFold(row.Symbol, upperQuery) {
@@ -654,7 +655,9 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 			}
 			row := parseLSOverseasSymbol(fields)
 			if row.Symbol == "" {
-				continue
+				// Unlike an empty last page ([]), a row naming no symbol cannot be
+				// identified; dropping it would finish the group short.
+				return nil, fmt.Errorf("ls g3190 incomplete group %s: row without symbol at page %d", exgubun, page+1)
 			}
 			key := strings.ToUpper(strings.TrimSpace(row.KeySymbol))
 			if key == "" {

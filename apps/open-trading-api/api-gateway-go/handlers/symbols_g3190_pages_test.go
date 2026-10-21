@@ -123,7 +123,7 @@ func TestG3190PagesCompletePastOldLimitAndStopAtN(t *testing.T) {
 }
 
 func TestG3190IncompletePagesNeverCache(t *testing.T) {
-	for _, scenario := range []string{"limit", "cursor-repeat", "second-group-failure", "empty-continuing", "igw40011-final", "null-blocks-final"} {
+	for _, scenario := range []string{"limit", "cursor-repeat", "second-group-failure", "empty-continuing", "igw40011-final", "null-blocks-final", "symbol-less-row-final"} {
 		t.Run(scenario, func(t *testing.T) {
 			pages := g3190Pages(t)
 			wantError, wantNAS, wantNYS := "incomplete", 1, 0
@@ -154,6 +154,11 @@ func TestG3190IncompletePagesNeverCache(t *testing.T) {
 				// Success code but null blocks and no continuation header: not
 				// the documented last page (header object + row array).
 				pages["2"][0] = g3190Page{Headers: map[string]string{}, Payload: map[string]any{"rsp_cd": "00000", "g3190OutBlock": nil, "g3190OutBlock1": nil}}
+			case "symbol-less-row-final":
+				// A row that names no symbol is not the documented empty last
+				// page ([]); dropping it must not finish the group as empty.
+				pages["2"][0] = g3190Page{Headers: map[string]string{"tr_cont": "N"}, Payload: map[string]any{
+					"rsp_cd": "00000", "g3190OutBlock": map[string]any{"cts_value": ""}, "g3190OutBlock1": []any{map[string]any{}}}}
 			}
 			store, calls := g3190PagesStore(t, pages)
 			preloadLSOverseasMaster(t, store, "0")

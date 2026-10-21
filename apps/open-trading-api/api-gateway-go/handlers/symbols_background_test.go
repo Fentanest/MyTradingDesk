@@ -367,8 +367,8 @@ func TestLSOverseasFailedProbeIsPartialAndRetried(t *testing.T) {
 		t.Fatalf("failed probe answer: %+v", body)
 	}
 	status, body := lsOverseasSearch(t, app, "q=VOO&exchange=all")
-	// Found on 81: a US ticker lists on one venue, so 82's unconfirmed reply
-	// does not make the answer partial.
+	// Found on 81: a valid exact match is in the answer, so 82's unconfirmed
+	// reply does not make it partial.
 	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || client.calls.Load() != 8 {
 		t.Fatalf("retry status=%d body=%+v calls=%d", status, body, client.calls.Load())
 	}
