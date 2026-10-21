@@ -94,6 +94,8 @@ test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국
   }
   // record_blocked_attempt 사유 코드(evaluation.rs 호출 전수 + n18_order_guard.rs 거부 코드)는 모두 라벨이 있어야 한다.
   for (const code of ["protective_price_unavailable", "account_unconfirmed", "cash_blocked", "buy_halted", "venue_capability", "venue_quality", "orderbook_quality", "stale_quote", "us_exact_route_missing", "us_session_closed", "kis_session_blocked", "overseas_equity_unconfirmed", "limit_blocked", "n18_invalid_order_command", "n18_policy_unavailable", "n18_domestic_evening_blocked"]) values.add(code);
+  assert.deepEqual(["account_unconfirmed", "overseas_equity_unconfirmed", "n18_policy_unavailable", "n18_domestic_evening_blocked", "n18_invalid_order_command"].map(watchBotStatusLabel),
+    ["계좌 미확인", "해외 계좌 자산 미확인", "주문 정책 미확인 · 전송 차단", "국내 저녁 주문 차단", "잘못된 주문 명령 · 전송 차단"]);
   assert.ok(values.has("simulated_fill") && values.has("blocked") && values.has("broker_event"));
   for (const value of values) {
     const label = watchBotStatusLabel(value);
