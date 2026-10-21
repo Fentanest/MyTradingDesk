@@ -371,7 +371,7 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	}
 	venue, err := kiwoomOriginalVenue(rawPending, req.OrderNo, req.StockCode)
 	if err != nil {
-		return nil, err
+		return nil, brokerPreflightError(err)
 	}
 	apiID := "kt10003"
 	body := map[string]any{

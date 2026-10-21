@@ -132,3 +132,35 @@ func TestSWP2LatePartialFailureKeepsNewCompleteCache(t *testing.T) {
 		t.Fatalf("late partial overwrote complete cache: %v", body)
 	}
 }
+
+// SW-INT1-F2 B2: a missing/blank original order is a pre-send failure; the common
+// error envelope must classify it as a 400 invalid_request, not result_indeterminate.
+func TestSWINT1KiwoomOriginalOrderMissingIsPreflight400(t *testing.T) {
+	for _, oso := range []string{`[]`, `[{"ord_no":"123","stk_cd":"005930","oso_qty":"2","stex_tp":""}]`} {
+		var ordr atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/oauth2/token":
+				fmt.Fprint(w, `{"return_code":0,"token":"fixture","expires_in":86400}`)
+			case "/api/dostk/acnt":
+				fmt.Fprintf(w, `{"return_code":0,"oso":%s}`, oso)
+			default:
+				ordr.Add(1)
+			}
+		}))
+		client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
+		at := time.Date(2026, 10, 20, 11, 0, 0, 0, time.FixedZone("KST", 9*3600))
+		client.OrderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: sweepClock{at}}
+		d := &Deps{Kiwoom: client, OrderAuthority: &OrderAuthority{Now: func() time.Time { return at }}}
+		app := fiber.New()
+		app.Get("/", func(c *fiber.Ctx) error {
+			_, err := cancelKiwoomOrder(c, d, "prod", brokerOrderCancelRequest{OrderNo: "123", StockCode: "005930", Qty: 1})
+			return formatBrokerErr(c, err)
+		})
+		status, body := sweepResponse(t, app, "/")
+		server.Close()
+		if status != 400 || body["error_code"] != "invalid_request" || ordr.Load() != 0 {
+			t.Fatalf("oso=%s status=%d body=%v order calls=%d", oso, status, body, ordr.Load())
+		}
+	}
+}
