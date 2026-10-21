@@ -1018,3 +1018,26 @@ def test_ts_ast_extractor_output_larger_than_pipe_buffer_is_not_truncated() -> N
     assert proc.returncode == 0, stderr.decode()
     assert len(stdout) > 64 * 1024
     assert len(json.loads(stdout)) == 3001
+
+
+def test_container_python_keeps_image_python_when_node_is_a_system_binary(tmp_path: Path) -> None:
+    """SW-INT2-F2 B1: a node in /usr/bin (apt, NodeSource) must not mount /usr over the image."""
+    import shutil
+
+    import pytest
+
+    docker = shutil.which("docker")
+    if docker is None or subprocess.run([docker, "info"], capture_output=True).returncode != 0:
+        pytest.skip("docker daemon is not reachable from this interpreter")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    # Any real (non-symlink) file in /usr/bin resolves to the root /usr, like apt /usr/bin/node.
+    system_file = next(p for p in sorted(Path("/usr/bin").iterdir()) if p.is_file() and not p.is_symlink())
+    (fake_bin / "node").symlink_to(system_file)
+    env = {**os.environ, "PATH": f"{fake_bin}:/usr/bin:{os.environ.get('PATH', '')}"}
+    result = subprocess.run(
+        [str(ROOT / "scripts/container-python.sh"), "-c", "import sys; print(sys.version_info[0])"],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=900,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().endswith("3")
