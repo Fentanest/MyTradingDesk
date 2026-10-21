@@ -185,7 +185,7 @@
       "COST-FIX fund and unpublished commission reasons are explicit",
       "OPS-5 Toss cash basis names orderable cash and its limit",
       "OPS-5 통화별 현금 성공·미조회 조합은 확인된 0과 실패를 구분한다",
-      "PORTFOLIO-TABLE SSR keeps broker rows, snapshot NAV and projected native values",
+      "PORTFOLIO-TABLE SSR keeps broker rows and shows NAV with the same snapshot's native values",
       "PORTFOLIO-TABLE SSR retains separate same-broker accounts and missing values",
       "PROJECTION-FIX-F1 budget exhaustion uses the existing unconfirmed reason",
       "UI-072 record verification reason survives independently of completed account counts",
