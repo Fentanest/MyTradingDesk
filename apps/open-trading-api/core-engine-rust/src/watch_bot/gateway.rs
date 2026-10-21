@@ -320,6 +320,15 @@ fn loose_f64(value: Option<&Value>) -> f64 {
 }
 
 /// A missing, blank or non-numeric broker amount stays None (SW-INT2-F2).
+/// Overseas sellable quantity. A blank or unreadable value is unknown (None):
+/// the sell ceiling then uses the held quantity and the broker has the final
+/// word. It is never confirmed as 0, which would stop SELL and stops.
+pub(super) fn overseas_available_quantity(row: &Value) -> Option<u64> {
+    optional_f64(row.get("ord_psbl_qty"))
+        .filter(|quantity| *quantity >= 0.0)
+        .map(|quantity| quantity.trunc() as u64)
+}
+
 fn optional_f64(value: Option<&Value>) -> Option<f64> {
     value
         .and_then(|value| match value {
@@ -506,7 +515,7 @@ pub(super) async fn fetch_gateway_overseas_account(
             let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
                 .ok_or("보유 수량 미확인")?;
             let quantity = loose_u64(Some(quantity));
-            let available_quantity = row.get("ord_psbl_qty").map(|value| loose_u64(Some(value)));
+            let available_quantity = overseas_available_quantity(row);
             let avg = optional_f64(row.get("pchs_avg_pric"));
             let current = optional_f64(row.get("now_pric2"));
             let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
@@ -684,7 +693,7 @@ pub(super) async fn fetch_gateway_overseas_holdings(
             let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
                 .ok_or("보유 수량 미확인")?;
             let quantity = loose_u64(Some(quantity));
-            let available_quantity = row.get("ord_psbl_qty").map(|value| loose_u64(Some(value)));
+            let available_quantity = overseas_available_quantity(row);
             let avg = optional_f64(row.get("pchs_avg_pric"));
             let current = optional_f64(row.get("now_pric2"));
             let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));

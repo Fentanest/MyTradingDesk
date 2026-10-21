@@ -4364,6 +4364,22 @@ mod tests {
         assert_eq!(ready_quantity(apply_sell_quantity_ceiling(sell("SELL", 1), false, 1, Some(&known))), 1);
     }
 
+    /// SW-INT2-F3 A N-F2-1: a blank overseas sellable quantity is unknown, so
+    /// SELL and the stop are capped by the held quantity instead of stopping at 0.
+    #[test]
+    fn swint2_f3_blank_overseas_sellable_quantity_keeps_sell_and_stop() {
+        use super::super::gateway::overseas_available_quantity as sellable;
+        assert_eq!(sellable(&serde_json::json!({"ord_psbl_qty": ""})), None);
+        assert_eq!(sellable(&serde_json::json!({})), None);
+        assert_eq!(sellable(&serde_json::json!({"ord_psbl_qty": "1"})), Some(1));
+        assert_eq!(sellable(&serde_json::json!({"ord_psbl_qty": 0})), Some(0));
+        let held = holding(2, sellable(&serde_json::json!({"ord_psbl_qty": ""})));
+        assert_eq!(ready_quantity(apply_sell_quantity_ceiling(sell("SELL", 2), false, 2, Some(&held))), 2);
+        let row = WatchBotStockRuntime::default();
+        let stop = protection_order_decision(&row,&[],OrderDecision::None,"",&Default::default(),None,2,true,false,Some("stop"),None);
+        assert_eq!(ready_quantity(apply_sell_quantity_ceiling(stop, false, 2, Some(&held))), 2);
+    }
+
     #[test]
     fn swp4f1_legacy_protective_stop_cancel_is_confirmed_krx() {
         let req = broker_stop_cancel_request("fixture", "01", "123", "org");
