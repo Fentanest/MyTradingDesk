@@ -924,7 +924,7 @@ export function useDeskLiveData({
             if (domain === "candles" && (context.chartValidation === "periodic" || context.formingRenew)) {
               setStatus((prev) => ({ ...prev, candles: {
                 ...prev.candles,
-                error: `주기 점검 실패(${errorMessage(error, "조회 오류")}) · 표시·경계 유지`,
+                error: "주기 점검 실패 · 표시 유지",
               } }));
             } else fail(domain, error);
           }

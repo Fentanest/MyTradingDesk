@@ -123,6 +123,9 @@ test("B2: 한국어 서버·검증 사유는 유지하고 망·HTTP·영문 오�
   // SW-INT2-F2: 한글이 섞여도 영문 단어가 남으면 그대로 내지 않는다. 「한글: 영문」은 한글 앞부분만.
   assert.equal(watchBotErrorMessage(new Error("코어엔진 조회 실패: connection refused"), "작업 처리 실패"), "코어엔진 조회 실패");
   assert.equal(watchBotMessage("graph entry matched: 골든크로스"), "세부 내용 생략");
+  assert.equal(watchBotMessage("BREAK_EVEN"), "본전 청산");
+  assert.equal(watchBotErrorMessage("risk.max_position_size: 최대 포지션 비중은 0에서 1 사이여야 합니다", "작업 저장 실패"), "최대 포지션 비중은 0에서 1 사이여야 합니다");
+  assert.equal(watchBotErrorMessage("STATE_SEMANTICS_UNRESOLVED: builder_state.stateScope: 상태 범위는 종목별만 지원합니다", "작업 저장 실패"), "상태 범위는 종목별만 지원합니다");
   for (const message of ["Failed to fetch", "HTTP 503 Service Unavailable", "Invalid period: 241 > 240"]) {
     assert.equal(watchBotErrorMessage(new Error(message), "작업 처리 실패"), "작업 처리 실패");
   }

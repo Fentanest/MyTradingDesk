@@ -436,7 +436,7 @@ function specificGuide(indicator: IndicatorDefinition): IndicatorGuide | undefin
       judgment: [
         "단일 지표보다 보수적인 진입 필터로 쓰기 좋습니다.",
         "active는 빠른 게이트, score는 얼마나 강하게 통과했는지 구분하는 용도로 좋습니다.",
-        "trend-following 전략에 특히 잘 맞고, mean reversion 전략에는 너무 늦을 수 있습니다.",
+        "추세 추종 전략에 잘 맞고, 평균 회귀 전략에는 늦습니다.",
       ],
       examples: [
         "강한 장만 진입: supercycle_regime_active > 0.5",
@@ -462,7 +462,7 @@ function specificGuide(indicator: IndicatorDefinition): IndicatorGuide | undefin
       judgment: [
         "단일 RSI 값보다 '최근 구간이 계속 강했는가'를 보고 싶을 때 유용합니다.",
         "bull 출력은 추세 추종 진입 필터, bear 출력은 회피/숏 필터로 쓰기 좋습니다.",
-        "lookback을 너무 짧게 주면 순간 노이즈에 민감해질 수 있습니다.",
+        "조회 기간을 너무 짧게 주면 순간 노이즈에 민감해집니다.",
       ],
       examples: [
         "강세장만 매수: rsi_regime_bull > 0.5",

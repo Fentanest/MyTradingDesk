@@ -415,7 +415,7 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 				"ovrs_excg_cd": kiwoomExchangeNameCode(mapString(row, "stex_nm")), "tr_crcy_cd": mapString(row, "crnc_code"),
 			})
 		}
-		return fiber.Map{"rt_cd": "0", "msg1": "키움 미국주식 원장잔고", "output1": output, "output2": fiber.Map{"tot_evlu_pfls_amt": mapString(raw, "tot_pl_amt"), "tot_pftrt": mapString(raw, "tot_pl_rt"), "frcr_buy_amt_smtl2": mapString(raw, "tot_prch_amt"), "ovrs_rlzt_pfls_amt2": mapString(raw, "tdy_pl_amt")}}, nil
+		return fiber.Map{"rt_cd": "0", "msg1": "키움증권 미국주식 잔고", "output1": output, "output2": fiber.Map{"tot_evlu_pfls_amt": mapString(raw, "tot_pl_amt"), "tot_pftrt": mapString(raw, "tot_pl_rt"), "frcr_buy_amt_smtl2": mapString(raw, "tot_prch_amt"), "ovrs_rlzt_pfls_amt2": mapString(raw, "tdy_pl_amt")}}, nil
 	case "ls":
 		if d.LS == nil || !d.LS.Available(profile) {
 			return nil, fmt.Errorf("ls credentials not configured")

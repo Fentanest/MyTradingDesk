@@ -339,9 +339,9 @@ test("N15-R3-5 after an inserted slot, N bars, zoom and line indicators never jo
 
 test("N15-R3-5 provider no-row/error and quote-seed capture time are shown as authority states", () => {
   for (const [reason, text] of [
-    ["provider_error", /공급자 D 조회 오류/],
-    ["provider_no_row", /공급자 D 행 없음 · 보정 시드 없음/],
-    ["quote_seed_error", /보정 시드 조회 오류/],
+    ["provider_error", /일봉 조회 오류/],
+    ["provider_no_row", /일봉 값 없음/],
+    ["quote_seed_error", /현재가 조회 오류/],
   ] as const) {
     const f = forming({ state: "unavailable", reason, bar: null });
     assert.match(sessionFormingBadge(f).text, text);

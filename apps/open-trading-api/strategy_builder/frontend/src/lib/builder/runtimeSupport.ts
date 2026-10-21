@@ -32,7 +32,7 @@ export const GRAPH_TRIGGER_DEFINITIONS: readonly GraphTriggerDefinition[] = [
     value: "quote_tick",
     label: "실시간 시세 갱신",
     description:
-      "실시간 체결이 들어와 형성 중인 봉에 반영될 때마다 평가합니다. 짧은 시간에 몰린 체결은 봉 단위로 병합될 수 있습니다. (실전 전용)",
+      "실시간 체결이 들어와 형성 중인 봉에 반영될 때마다 평가합니다. 짧은 시간에 몰린 체결은 봉 단위로 합쳐 평가합니다. (실전 전용)",
     runtimeMode: "native_event",
     backtest: "live_only",
   },

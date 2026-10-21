@@ -104,11 +104,11 @@ export function periodicOutcome(
   // D has no desk_chart envelope. Its F response carries the provider walk
   // outcome; a failed walk must not erase the last observed display value.
   if (!check) {
-    if (requiresCheck) return { retain: true, note: "주기 점검 결과 확인 불가 · 표시·경계 유지" };
+    if (requiresCheck) return { retain: true, note: "주기 점검 결과 미확인 · 표시 유지" };
     if (formingReason && [
       "chart_validation_budget_exhausted", "api_error", "pagination_incomplete",
       "parsing_failed", "session_start_not_reached",
-    ].includes(formingReason)) return { retain: true, note: `주기 점검 건너뜀(${formingReason}) · 표시·경계 유지` };
+    ].includes(formingReason)) return { retain: true, note: "주기 점검 생략 · 표시 유지" };
     return { retain: false, note: "" };
   }
   switch (check.state) {
@@ -125,14 +125,14 @@ export function periodicOutcome(
     case "full_recompletion":
       return { retain: false, note: "주기 점검 · 직전 관측 없음 → 전체 재완주" };
     case "skipped":
-      return { retain: true, note: "주기 점검 건너뜀 · 검증 호출 예산 초과 · 표시·경계 유지" };
+      return { retain: true, note: "주기 점검 생략 · 표시 유지" };
     case "prefix_not_connected":
       return {
         retain: true,
-        note: "주기 점검 미연결 · 연속조회가 남아 직전 검증 구간과 잇지 못함 · 표시·경계 유지",
+        note: "주기 점검 미연결 · 표시 유지",
       };
     default:
-      return { retain: true, note: `주기 점검 실패(${check.reason || "unknown"}) · 표시·경계 유지` };
+      return { retain: true, note: "주기 점검 실패 · 표시 유지" };
   }
 }
 

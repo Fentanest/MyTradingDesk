@@ -215,11 +215,11 @@ export function sessionFormingBadge(forming: DeskSessionFormingBar): {
 /** N15-R3-5 server authority reasons of the regular/after provider D. */
 const PROVIDER_AUTHORITY_TEXT: Record<string, string> = {
   no_trades_or_not_provided: "거래 없음 또는 미제공",
-  chart_validation_budget_exhausted: "검증 호출 예산 초과 · 이번 조회 건너뜀",
-  provider_error: "공급자 D 조회 오류 · 값 없음",
-  provider_no_row: "공급자 D 행 없음 · 보정 시드 없음",
-  quote_seed_error: "공급자 D 행 없음 · 보정 시드 조회 오류",
-  provider_captured_at_unreported: "공급자 D 취득 시각 미보고 · 값 표시 안 함",
+  chart_validation_budget_exhausted: "이번 조회 생략",
+  provider_error: "일봉 조회 오류 · 값 없음",
+  provider_no_row: "일봉 값 없음",
+  quote_seed_error: "일봉 값 없음 · 현재가 조회 오류",
+  provider_captured_at_unreported: "일봉 취득 시각 미확인 · 값 표시 안 함",
 };
 
 const SESSION_TEXT: Record<string, string> = {

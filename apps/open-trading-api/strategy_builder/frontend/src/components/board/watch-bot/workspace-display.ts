@@ -138,6 +138,10 @@ export function watchBotStatusLabel(value?: string | null): string {
     "TAKE_PROFIT": "익절",
     "TRAILING_STOP": "추적 손절",
     "FORCE_EXIT": "종료 시각 청산",
+    "BREAK_EVEN": "본전 청산",
+    "TIME_STOP": "보유 시간 청산",
+    "entry_quote_unavailable": "진입 시세 없음",
+    "evaluation-contention": "평가 처리 경합",
     "kis": "한국투자증권",
     "ls": "LS증권",
     "kiwoom": "키움증권",
@@ -179,6 +183,11 @@ export const WATCH_BOT_MESSAGE_OMITTED = "세부 내용 생략";
 
 export function watchBotMessage(message?: string | null): string {
   if (!message) return "—";
+  // 사유 코드 하나만 온 경우(STOP_LOSS·entry_quote_unavailable 등)는 라벨로 보인다.
+  if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(message)) {
+    const label = watchBotStatusLabel(message);
+    if (label !== "기타") return label;
+  }
   const replaced = message.replace(/\b(?:BUY|SELL|HOLD|market_session|dry-run|live-order|roe|operating_margin)\b/g,
     (term) => term === "market_session" ? "거래 시간" : watchBotStatusLabel(term))
     // 이미 저장된 옛 사건·점검 문구도 현재 문구로 보인다(SW-INT2-F2 N7).

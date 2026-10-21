@@ -66,7 +66,9 @@ export function hasEnglishWords(text: string): boolean {
 
 /** Korean text with no English words; a mixed 「한글: 영문 오류」 keeps only its Korean lead. */
 export function koreanOnlyText(message: string | null | undefined): string | null {
-  const text = (message ?? "").replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim();
+  const text = (message ?? "").replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim()
+    // 계약 사유 코드·입력 경로 머리말(「CODE: path: 설명」, 「risk.x: 설명」)은 설명만 남긴다.
+    .replace(/^(?:[A-Z][A-Z0-9_]+:\s*)?(?:[A-Za-z_$][\w.$\[\]=-]*:\s*)?(?=.*[가-힣])/, "");
   if (!/[가-힣]/.test(text)) return null;
   if (!hasEnglishWords(text)) return text;
   const lead = text.split(/\s*(?:[:：(]|\s[—-]\s)/)[0].trim();

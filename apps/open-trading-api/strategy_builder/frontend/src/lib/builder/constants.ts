@@ -1645,7 +1645,7 @@ export const CANDLE_REFERENCE_OPTIONS = [
   {
     value: "forming",
     label: "현재 그려지고 있는 봉",
-    description: "실시간 평가 중인 미완성 봉입니다. 빠르지만 봉 마감 전 값이 바뀔 수 있습니다.",
+    description: "실시간 평가 중인 미완성 봉입니다. 빠르지만 봉 마감 전까지 값이 바뀝니다.",
   },
   {
     value: "last_closed",
