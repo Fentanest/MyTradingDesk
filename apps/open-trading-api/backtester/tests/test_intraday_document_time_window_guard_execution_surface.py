@@ -55,7 +55,8 @@ def test_s8_cap_is_wired_after_volatility_before_daily_gate_and_reductions() -> 
         _read(EVALUATION_PATH), "async fn evaluate_job_once_measured(",
         "async fn load_symbol_fundamentals(",
     ).split())
-    cap = "let order_decision = super::effective_policy::cap_order(order_decision, &strategy_runtime, &policy_sizing);"
+    # SW-P4-F2 (ef01fd48) caps only when a sizing policy exists; the call stays at the same step.
+    cap = "super::effective_policy::cap_order(order_decision, &strategy_runtime, sizing)"
     assert evaluation.count("super::effective_policy::cap_order(") == 1
     assert evaluation.index("super::effective_policy::order_config(") < evaluation.index("desired_order_for_signal(")
     assert (
