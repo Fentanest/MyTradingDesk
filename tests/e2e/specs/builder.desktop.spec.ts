@@ -8,10 +8,10 @@ test.describe("정식 전략 빌더 보드", () => {
     test.skip(Boolean(isMobile), "데스크톱 빌더 계약은 모바일 프로젝트에서 건너뛴다.");
   });
 
-  test("BuilderState 편집기·조합 프리미티브를 노출하고 백테스터 링크는 제거한다", async ({ page }) => {
+  test("BuilderState 편집기·조건 구성 요소를 노출하고 백테스터 링크는 제거한다", async ({ page }) => {
     await page.goto(builderUrl, { waitUntil: "networkidle" });
     await expect(page.locator(".ds-topbar-title")).toHaveText("전략 빌더");
-    await expect(page.getByText("조합 프리미티브", { exact: true })).toBeVisible();
+    await expect(page.getByText("조건 구성 요소", { exact: true })).toBeVisible();
     await expect(page.getByText(/지표 163종을 조건과 연산으로 조합/)).toBeVisible();
     await expect(page.getByRole("link", { name: /LEAN 백테스터/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "백테스트 실행" })).toHaveCount(0);
