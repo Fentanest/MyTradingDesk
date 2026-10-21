@@ -5,7 +5,8 @@ package portfolio
 // F4 conclusion: operator-authenticated onboarding may enumerate persisted
 // global histories without constructing a broker Source or performing fan-out.
 // N4 writes date.v2.json beside preserved date.json v1 files. The first v2 point
-// after any v1 history is marked break_before/nav_basis_changed; numerically
+// after any v1 history, and the first point on a changed NAV basis, are marked
+// break_before/nav_basis_changed; numerically
 // promoting the old total-only NAV was rejected because its double-counted cash
 // cannot be reconstructed. Returning raw account identities or treating the
 // store as a public endpoint was rejected because snapshots contain valuation.
@@ -90,7 +91,7 @@ func (s *Store) WritePinned(snapshot Snapshot) (Snapshot, bool, error) {
 	if snapshot.SchemaVersion != SchemaVersion {
 		return Snapshot{}, false, fmt.Errorf("unsupported snapshot schema_version %d", snapshot.SchemaVersion)
 	}
-	if snapshot.NAVBasis != NAVBasisCorrectedGross {
+	if !supportedNAVBasis(snapshot.NAVBasis) {
 		return Snapshot{}, false, fmt.Errorf("unsupported snapshot nav_basis %q", snapshot.NAVBasis)
 	}
 	s.mu.Lock()
@@ -101,14 +102,10 @@ func (s *Store) WritePinned(snapshot Snapshot) (Snapshot, bool, error) {
 	} else if !os.IsNotExist(err) {
 		return Snapshot{}, false, err
 	}
-	if hasV2, err := s.hasV2History(snapshot.Broker, snapshot.AccountRef, snapshot.Scope); err != nil {
+	if changed, err := s.navBasisChanged(snapshot); err != nil {
 		return Snapshot{}, false, err
-	} else if !hasV2 {
-		legacy, err := s.hasLegacyV1History(snapshot.Broker, snapshot.AccountRef, snapshot.Scope)
-		if err != nil {
-			return Snapshot{}, false, err
-		}
-		snapshot.BreakBefore = legacy
+	} else {
+		snapshot.BreakBefore = snapshot.BreakBefore || changed
 	}
 	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, 0o750); err != nil {
@@ -306,12 +303,30 @@ func (s *Store) path(broker, accountRef, scope, date string) string {
 	return filepath.Join(s.root, broker, accountRef, scope, date+".v2.json")
 }
 
-func (s *Store) hasV2History(broker, accountRef, scope string) (bool, error) {
-	matches, err := filepath.Glob(filepath.Join(s.root, broker, accountRef, scope, "????-??-??.v2.json"))
+// Both direct writes and immutable capture intents must freeze the same break.
+// Compare only prior dates: a same-date retry keeps its original stored input.
+func (s *Store) navBasisChanged(snapshot Snapshot) (bool, error) {
+	paths, err := filepath.Glob(filepath.Join(s.root, snapshot.Broker, snapshot.AccountRef, snapshot.Scope, "????-??-??.v2.json"))
 	if err != nil {
 		return false, err
 	}
-	return len(matches) > 0, nil
+	sort.Strings(paths)
+	for i := len(paths) - 1; i >= 0; i-- {
+		date := strings.TrimSuffix(filepath.Base(paths[i]), ".v2.json")
+		if date < snapshot.LogicalDate {
+			previous, err := readSnapshot(paths[i])
+			// A damaged older day must not stop a fresh capture. Its readers
+			// still report the damage; this new point cannot bridge that basis.
+			if err != nil || previous.Broker != snapshot.Broker || previous.AccountRef != snapshot.AccountRef || previous.Scope != snapshot.Scope || previous.LogicalDate != date {
+				return true, nil
+			}
+			return previous.NAVBasis != snapshot.NAVBasis, nil
+		}
+	}
+	if len(paths) > 0 {
+		return false, nil
+	}
+	return s.hasLegacyV1History(snapshot.Broker, snapshot.AccountRef, snapshot.Scope)
 }
 
 func (s *Store) hasLegacyV1History(broker, accountRef, scope string) (bool, error) {
@@ -371,7 +386,7 @@ func readSnapshot(path string) (Snapshot, error) {
 	if version != SchemaVersion {
 		return Snapshot{}, fmt.Errorf("unsupported snapshot schema_version %d", version)
 	}
-	if snapshot.NAVBasis != NAVBasisCorrectedGross {
+	if !supportedNAVBasis(snapshot.NAVBasis) {
 		return Snapshot{}, fmt.Errorf("unsupported snapshot nav_basis %q", snapshot.NAVBasis)
 	}
 	return snapshot, nil
@@ -395,7 +410,7 @@ func readSnapshotVersion(path string) (Snapshot, int, error) {
 	if err := json.Unmarshal(payload, &snapshot); err != nil {
 		return Snapshot{}, 0, err
 	}
-	if snapshot.SchemaVersion != SchemaVersion || snapshot.NAVBasis != NAVBasisCorrectedGross {
+	if snapshot.SchemaVersion != SchemaVersion || !supportedNAVBasis(snapshot.NAVBasis) {
 		return Snapshot{}, snapshot.SchemaVersion, fmt.Errorf("unsupported v2 snapshot contract")
 	}
 	return snapshot, snapshot.SchemaVersion, nil
