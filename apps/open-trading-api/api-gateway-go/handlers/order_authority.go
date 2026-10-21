@@ -418,7 +418,7 @@ func (a *OrderAuthority) Prepare(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 			checkRevision = "pending-preview"
 		}
 		if err := validator.ValidateResolution(req, checkRevision, brokerStop, hasVenue); err != nil {
-			return nil, err
+			return nil, brokerPreflightError(err)
 		}
 	} else if req.Operation != "new" || revision == "" {
 		return nil, nil
@@ -426,7 +426,7 @@ func (a *OrderAuthority) Prepare(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 	if automated && required && revision == "" {
 		preview, err := a.Resolve(c, d, req)
 		if err != nil {
-			return nil, err
+			return nil, brokerPreflightError(err)
 		}
 		revision = preview.CapabilityRevision
 	}
@@ -435,7 +435,7 @@ func (a *OrderAuthority) Prepare(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 		err = checkResolutionRevision(revision, resolution)
 	}
 	if err != nil {
-		return nil, err
+		return nil, brokerPreflightError(err)
 	}
 	// Optional revisions validate non-LS orders without changing their
 	// optimistic pending fields. Only the validating adapter consumes resolution.

@@ -182,7 +182,8 @@ function orderMutationError(value: unknown): string {
     !/response|body=|status=[5]\d{2}/i.test(message) && !/^5/.test(payload?.upstream_status ?? "");
   const legacyRejection = code === "mutation_failed" && /[가-힣]/.test(message) &&
     !/order send|parse order response|timeout|timed out|deadline|\beof\b|status=5\d{2}/i.test(message);
-  if (!rejected && !notSent && !legacyRejection) return ORDER_RESULT_LOCK_MESSAGE;
+  const plainRejection = !code && !!payload && value instanceof ApiError && value.statusCode >= 400 && value.statusCode < 500 && value.statusCode !== 408;
+  if (!rejected && !notSent && !legacyRejection && !plainRejection) return ORDER_RESULT_LOCK_MESSAGE;
   return formatMutationErrorMessage(value, "주문 요청을 확인해 주세요.");
 }
 
@@ -195,12 +196,12 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
     upstream_rejected: "주문이 거절되었습니다 · 주문 조건과 계좌 상태를 확인해 주세요.",
   };
   // The first line is the envelope's user message; hints/diagnostics are not reasons.
-  const cleanReason = (line: string) => line.replace(/^(?:안내|order):\s*/i, "").replace(/\s*\([A-Z][A-Z0-9_=-]*(?:,\s*[A-Za-z_]+=[A-Za-z0-9_-]+)*\)\s*$/i, "").trim();
+  const cleanReason = (line: string) => line.replace(/^(?:안내|order):\s*/i, "").replace(/\s*\([A-Z0-9][A-Z0-9_=-]*(?:,\s*[A-Za-z_]+=[A-Za-z0-9_-]+)*\)\s*$/i, "").replace(/\s*\(세션:\s*([^)]*)\)\s*$/, " · $1").trim();
   const userMessage = cleanReason(reason.split("\n")[0].trim());
-  if (/오류 코드:/.test(reason) && !/재시도 가능: 예/.test(reason) && /[가-힣]/.test(userMessage) &&
+  if (!/재시도 가능: 예/.test(reason) && /[가-힣]/.test(userMessage) &&
       !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP/i.test(userMessage)) return userMessage;
   if (blocked[code]) return blocked[code];
-  if (!beforeSubmission && /재시도 가능: 예/.test(reason)) return "주문 연결이 지연되었습니다 · 잠시 후 다시 시도해 주세요.";
+  if (!beforeSubmission && /재시도 가능: 예/.test(reason)) return "주문 연결에 실패했습니다 · 잠시 후 다시 시도해 주세요.";
   const line = reason.split("\n").map(line => line.trim()).find(line =>
     /[가-힣]/.test(line) && !/^(오류 코드|추적 ID|재시도 가능|Upstream HTTP)\s*:/i.test(line) &&
     !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP|\b[45]\d\d\b/i.test(line));

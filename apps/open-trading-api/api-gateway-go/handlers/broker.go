@@ -1,8 +1,12 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,11 +133,11 @@ func asMutationError(err error) error { return brokerMutationError{err: err} }
 // errBrokerStopUnsupported is returned when a broker-resident stop (B2) is
 // requested for a broker whose API does not support it (LS/토스 — D2 소프트스톱 사용).
 func errBrokerStopUnsupported(broker string) error {
-	return fmt.Errorf("%s 스톱 주문 미지원", executionProviderDisplay(broker))
+	return fiber.NewError(400, fmt.Sprintf("%s 스톱 주문 미지원", executionProviderDisplay(broker)))
 }
 
-// formatBrokerErr renders a write-op error preserving the original per-broker
-// format: KIS (brokerMutationError) → mutateErrJSON; adapters → errJSON BadGateway.
+// All adapter write errors retain the phase/rejection evidence. Unknown results
+// remain locked; account/read handlers continue using their ordinary envelopes.
 func formatBrokerErr(c *fiber.Ctx, err error) error {
 	if response, ok := maybeLSResultIndeterminateJSON(c, err); ok {
 		return response
@@ -142,7 +146,63 @@ func formatBrokerErr(c *fiber.Ctx, err error) error {
 	if errors.As(err, &me) {
 		return mutateErrJSON(c, me.err)
 	}
-	return errJSON(c, brokerErrorStatus(err), err.Error())
+	status, payload := brokerOrderFailure(err)
+	payload["trace_id"] = ensureMutationTraceID(c)
+	return c.Status(status).JSON(payload)
+}
+
+// Match only strings emitted at the client boundary, never arbitrary broker
+// body text. LS has nonzero success codes: only a documented rejection is
+// admitted here (official CSPAT00701 resExample, broker-apis field spec).
+var brokerRejectionPattern = regexp.MustCompile(`(?s)^(?:ls api error: (03181)|kiwoom api error: return_code=(-?[0-9]+)|toss api error: ([a-z][a-z0-9-]*)) (.*)$`)
+var brokerHTTPFailurePattern = regexp.MustCompile(`(?s)^(?:ls|kiwoom|toss) request failed: status=([0-9]{3}) (?:body|result)=(.*)$`)
+
+func brokerOrderFailure(err error) (int, fiber.Map) {
+	message := err.Error()
+	status := brokerErrorStatus(err)
+	code, hint := "result_indeterminate", "주문 결과를 확인하지 못했습니다 · 주문 내역을 확인해 주세요."
+	var denial *orderguard.Denial
+	if errors.As(err, &denial) {
+		status, code, message, hint = 400, "invalid_request", denial.Message, "주문 조건을 확인해 주세요."
+	} else if status >= 400 && status < 500 && status != 408 {
+		code, hint = "invalid_request", "주문 조건을 확인해 주세요."
+	} else if match := brokerRejectionPattern.FindStringSubmatch(message); match != nil && match[2] != "0" {
+		status, code, message = 422, "upstream_rejected", strings.TrimSpace(match[4])
+		hint = "주문이 거절되었습니다."
+	} else if match := brokerHTTPFailurePattern.FindStringSubmatch(message); match != nil {
+		upstream, _ := strconv.Atoi(match[1])
+		if upstream >= 400 && upstream < 500 && upstream != 408 {
+			status, code, hint = upstream, "upstream_rejected", "주문이 거절되었습니다."
+			// Keep diagnostics in the original error/audit; expose broker reason only.
+			var body map[string]any
+			if json.Unmarshal([]byte(match[2]), &body) == nil {
+				if detail := asMap(body["error"]); detail != nil {
+					body = detail
+				}
+				if reason := firstNonEmpty(body, "message", "return_msg", "rsp_msg"); reason != "" {
+					message = reason
+				}
+			}
+		}
+	} else {
+		// These prefixes are emitted before the order HTTP request, including
+		// OAuth failures (a token request is not an order transmission).
+		for _, prefix := range []string{"kiwoom token ", "toss token ", "kiwoom request encode failed:", "LS coordinator v2 encode:", "LS coordinator auth secret is unavailable", "LS coordinator URL is required", "config not loaded"} {
+			if strings.HasPrefix(message, prefix) {
+				status, code, hint = 400, "invalid_request", "증권사 연결 설정을 확인해 주세요."
+				break
+			}
+		}
+	}
+	return status, fiber.Map{"status": "error", "message": message, "error_code": code, "retryable": false, "hint": hint}
+}
+
+// Used only at sites known to precede the broker mutation call.
+func brokerPreflightError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fiber.NewError(400, err.Error())
 }
 
 func brokerErrorStatus(err error) int {

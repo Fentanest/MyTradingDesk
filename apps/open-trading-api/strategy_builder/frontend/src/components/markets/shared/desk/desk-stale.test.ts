@@ -975,7 +975,7 @@ for (const [index, message] of ["parse order response", "context deadline exceed
 
 test("F6 controls: pre-send refusal can retry; Korean rejection strips only diagnostic suffix; invalid request has no prefix", async () => {
   for (const [error_code, message, hint, expected] of [
-    ["upstream_unreachable", "dial tcp: connection refused", "", /다시 시도/],
+    ["upstream_unreachable", "dial tcp: connection refused", "", /주문 연결에 실패했습니다/],
     ["mutation_failed", "주문가능금액 500원을 초과했습니다(APBK0952)", "", /주문가능금액 500원을 초과했습니다/],
     ["invalid_request", "invalid json body", "주문 요청을 확인해 주세요.", /주문 요청을 확인해 주세요/],
   ] as const) {
@@ -1001,4 +1001,25 @@ test("F6: indeterminate cancel reports uncertainty without creating a submit/ame
   await h.r.render().cancel({ orderNo: "fixture", code: "005930", openQty: 1, orderVenue: "KRX" });
   assert.match(h.r.render().state.error, /미확정/);
   assert.equal(readOrderResultLock(key), 0);
+});
+
+for (const [name, status, payload, locked, expected] of [
+  ["KIS aftermarket", 200, {message:"현재 세션에서 지원하지 않는 가격조건 (세션: KRX 애프터마켓)",error_code:"invalid_request"}, false, "현재 세션에서 지원하지 않는 가격조건 · KRX 애프터마켓"],
+  ["plain Korean amount",400,{message:"주문가능금액 500원을 초과했습니다"},false,"주문가능금액 500원을 초과했습니다"],
+  ["LS venue",400,{code:"invalid_request",message:"주문 거래소를 선택해 주세요"},false,"주문 거래소를 선택해 주세요"],
+  ["Toss stop",400,{code:"invalid_request",message:"토스증권 스톱 주문 미지원"},false,"토스증권 스톱 주문 미지원"],
+  ["Kiwoom rejection",422,{error_code:"upstream_rejected",message:"주문가능금액을 초과했습니다(20)"},false,"주문가능금액을 초과했습니다"],
+  ["LS timeout",502,{code:"upstream_error",message:"LS 응답 시간 초과"},true,"결과 미확정"],
+  ["Kiwoom timeout",408,{code:"http_error",message:"키움 응답 시간 초과"},true,"결과 미확정"],
+  ["Toss timeout",504,{code:"upstream_timeout",message:"토스 응답 시간 초과"},true,"결과 미확정"],
+  ["KIS parse",200,undefined,true,"결과 미확정"],
+  ["no envelope",400,undefined,true,"결과 미확정"],
+] as const) test(`F7 outcome: ${name}`, async()=>{
+  const {h,run,key}=await failedMutation(name==="Kiwoom rejection"?"modify":"submit",new ApiError(status,payload?.message??"parse order response",payload));
+  try {
+    await run;assert.equal(readOrderResultLock(key)>0,locked);
+    const html=renderToStaticMarkup(createElement(h.Panel,{presentation:KR_PRESENTATION,controller:h.r.render()}));
+    assert.ok(html.includes(expected),html);
+    if(!locked)assert.doesNotMatch(html,/미확정|세션:|\(20\)/);
+  } finally {clearOrderResultLock(key,readOrderResultLock(key));}
 });

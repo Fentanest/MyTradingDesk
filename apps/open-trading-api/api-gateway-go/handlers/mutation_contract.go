@@ -144,10 +144,14 @@ func normalizeMutationPayloadBytes(body []byte, status int, traceID string) []by
 		message = "unknown mutation error"
 	}
 	diag := classifyMutation(status, message)
-	// n18_order_guard::error_json is a core preflight denial, with explicit
-	// proof that submit_order was never reached. Preserve that distinction.
-	if sent, ok := payload["sent"].(bool); ok && !sent && strings.HasPrefix(asString(payload["code"]), "n18_") {
+	// All core preflight returns carry explicit proof that submit_* was not reached.
+	if sent, ok := payload["sent"].(bool); ok && !sent {
 		diag = mutationDiagnostic{ErrorCode: "invalid_request", Hint: "주문 조건을 확인해 주세요."}
+		if strings.HasPrefix(message, "token ") || strings.HasPrefix(message, "appkey/appsecret") {
+			diag = mutationDiagnostic{ErrorCode: "auth_failed", Hint: "증권사 인증을 확인해 주세요."}
+		} else if message == "KIS environment not loaded" {
+			diag = mutationDiagnostic{ErrorCode: "upstream_not_configured", Hint: "주문 연결을 사용할 수 없습니다."}
+		}
 	}
 	payload["status"] = "error"
 	payload["message"] = message

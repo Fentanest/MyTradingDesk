@@ -90,23 +90,24 @@ pub(crate) async fn order_execute(
     if stop_conflicts_with_price_intent(req.stop_price, req.intent.as_deref()) {
         return Json(json!({
             "status": "error",
+            "sent": false,
             "message": "broker_stop_price_conflicts_with_explicit_price_intent"
         }));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "message": "KIS environment not loaded"}));
+        return Json(json!({"status": "error", "sent": false, "message": "KIS environment not loaded"}));
     };
     let side = match parse_order_side(&req) {
         Some(side) => side,
-        None => return Json(json!({"status":"error","message":"invalid order side","logs":[] })),
+        None => return Json(json!({"status":"error","sent":false,"message":"invalid order side","logs":[] })),
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,
-        Err(error) => return Json(json!({"status": "error", "message": error.to_string()})),
+        Err(error) => return Json(json!({"status": "error", "sent": false, "message": error.to_string()})),
     };
     let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
         Ok(c) => c,
-        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => return Json(json!({"status": "error", "sent": false, "message": e.to_string()})),
     };
     let (cfg_account, cfg_prod) = auth.config().account_for(mode);
     // 세션 라우팅: 진입 시각의 세션에 맞는 거래소(KRX/NXT/SOR)·주문구분을 고르고,
@@ -124,6 +125,7 @@ pub(crate) async fn order_execute(
     if let Some(reason) = plan.blocked {
         return Json(json!({
             "status": "error",
+            "sent": false,
             "message": format!("{reason} (세션: {})", plan.session_label),
             "session": plan.session_label,
             "logs": []
@@ -238,15 +240,15 @@ pub(crate) async fn order_cancel(
         return Json(n18::error_json(&e));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "message": "KIS environment not loaded"}));
+        return Json(json!({"status": "error", "sent": false, "message": "KIS environment not loaded"}));
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,
-        Err(error) => return Json(json!({"status": "error", "message": error.to_string()})),
+        Err(error) => return Json(json!({"status": "error", "sent": false, "message": error.to_string()})),
     };
     let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
         Ok(c) => c,
-        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => return Json(json!({"status": "error", "sent": false, "message": e.to_string()})),
     };
     let (cfg_account, cfg_prod) = auth.config().account_for(mode);
     let cancel = kis_rest::CancelRequest {
@@ -330,15 +332,15 @@ pub(crate) async fn order_proxy(
         return Json(n18::error_json(&e));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "message": "KIS environment not loaded"}));
+        return Json(json!({"status": "error", "sent": false, "message": "KIS environment not loaded"}));
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,
-        Err(error) => return Json(json!({"status": "error", "message": error.to_string()})),
+        Err(error) => return Json(json!({"status": "error", "sent": false, "message": error.to_string()})),
     };
     let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
         Ok(c) => c,
-        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => return Json(json!({"status": "error", "sent": false, "message": e.to_string()})),
     };
     let (cfg_account, cfg_prod) = auth.config().account_for(mode);
 
