@@ -65,21 +65,24 @@ function load(reads: { snapshots: () => Promise<PortfolioPageData>; overview: ()
   const setSelectedAccount = (update: string | ((current: string) => string)) => { state.selected = typeof update === "function" ? update(state.selected) : update; };
   const pageOrder = { current: { issued: 0, applied: 0 } };
   const shownPage = { current: null };
+  const userSelectedAccount = { current: "" };
   const deps = {
     useEffect: (callback: () => () => void) => { state.cleanup = callback(); }, AbortController, ...constants, reloadSequence: 0, pageOrder,
     getPortfolioSnapshots: reads.snapshots, getPortfolioOverview: reads.overview,
     getPortfolioPublicPerformance: reads.performance ?? (async () => ({ schema_version: 2, as_of_date: "", status: "no_data", curve: [], period_returns_pct: { one_day: null, one_month: null, ytd: null, all: null } })),
     setPageBusy: (value: boolean) => { state.busy = value; }, setError: (message: string) => { state.error = message; },
     setData: (value: PortfolioPageData | ((previous: PortfolioPageData | null) => PortfolioPageData)) => { state.data = typeof value === "function" ? value(state.data) : value; },
-    keepLastPerformance: keepLast, applyPortfolioPage: applyPage, shownPage,
+    keepLastPerformance: keepLast, applyPortfolioPage: applyPage, shownPage, userSelectedAccount,
     setPublicPerformance: (value: PortfolioPublicPerformance) => { state.publicPerformance = value; },
     setPublicFailed: (value: boolean) => { state.publicFailed = value; }, setPublicBusy: (value: boolean) => { state.publicBusy = value; },
     setTimeout: (callback: () => void, delay: number) => { state.timers.push({ delay, callback }); return state.timers.length; }, clearTimeout() {},
     setSelectedAccount, defaultTwrAccount: defaultAccount, portfolioErrorMessage: (cause: unknown) => cause instanceof Error ? cause.message : "failed",
   };
   execute(effect("const cached = await getPortfolioSnapshots"), deps);
+  const onChange = find(node => ts.isJsxAttribute(node) && node.name.getText(source) === "onChange" && node.getText(source).includes("setSelectedAccount")) as ts.JsxAttribute;
+  const selectAccount = execute<(event: { target: { value: string } }) => void>(`return ${((onChange.initializer as ts.JsxExpression).expression!).getText(source)};`, deps);
   const fireDelay = (delay: number) => { const due = state.timers.filter(timer => timer.delay === delay); assert.ok(due.length, `timer ${delay}`); state.timers = state.timers.filter(timer => timer.delay !== delay); due.forEach(timer => timer.callback()); };
-  return { state, deps, setSelectedAccount, fire: () => state.timers.shift()!.callback(), fireDelay };
+  return { state, deps, selectAccount: (value: string) => selectAccount({ target: { value } }), fire: () => state.timers.shift()!.callback(), fireDelay };
 }
 
 test("PORTFOLIO-T1 raw two points with only one finite point cannot win default or draw a chart", () => {
@@ -90,23 +93,23 @@ test("PORTFOLIO-T1 raw two points with only one finite point cannot win default 
   assert.match(renderToStaticMarkup(React.createElement(Chart, { points: data.twr[1].points })), /portfolio-twr-chart/);
 });
 
-test("PORTFOLIO-T1 rule 2 keeps the shown account when a different account gains a curve", async () => {
+test("PORTFOLIO-T1 automatically selects the fresh curve missing from the zero-point cache", async () => {
   let deliverFresh!: (value: PortfolioPageData) => void;
-  const run = load({ snapshots: async () => page([[0, null], []]), overview: () => new Promise(resolve => { deliverFresh = resolve; }) });
+  const run = load({ snapshots: async () => page([[], []]), overview: () => new Promise(resolve => { deliverFresh = resolve; }) });
   await tick();
   assert.equal(run.state.selected, "fixture_0");
-  const fresh = page([[0, null], [0, 3]]);
+  const fresh = page([[], [0, 3]]);
   deliverFresh(fresh);
   await tick();
   assert.equal(run.state.data, fresh);
-  assert.equal(run.state.selected, "fixture_0");
+  assert.equal(run.state.selected, "fixture_1");
 });
 
 test("PORTFOLIO-T1 rule 2 replaces a user selection only when it has no remaining display", async () => {
   let deliverFresh!: (value: PortfolioPageData) => void;
   const run = load({ snapshots: async () => page([[0, 1], [], []]), overview: () => new Promise(resolve => { deliverFresh = resolve; }) });
   await tick();
-  run.setSelectedAccount("fixture_2");
+  run.selectAccount("fixture_2");
   deliverFresh(page([[0, 1], [0, 3]]));
   await tick();
   assert.equal(run.state.selected, "fixture_0"); // no balance, holding or history remains for fixture_2
@@ -523,10 +526,15 @@ regression("SW-P5-F3 B1 read_failed keeps the automatically selected account and
   const both = load({ snapshots: async () => page([[0], [0, 1]]), overview: async () => page([[0, 3], [0, 1]]) });
   await tick(); await tick(); await tick();
   assert.equal(both.state.selected, "fixture_1");
-  // Rule 2 normal control: a shown single point remains even when another account gains a curve.
+  // T1: an automatic single-point choice moves when another account gains a curve.
   const fallback = load({ snapshots: async () => page([[0], []]), overview: async () => page([[0], [0, 2]]) });
   await tick(); await tick(); await tick();
-  assert.equal(fallback.state.selected, "fixture_0");
+  assert.equal(fallback.state.selected, "fixture_1");
+  // Without a two-point candidate, an automatic choice stays even if this read has no display for it.
+  const noCurve = page([[]]); noCurve.valuations[0].account_ref = "other"; noCurve.twr = [];
+  const unchanged = load({ snapshots: async () => page([[]]), overview: async () => noCurve });
+  await tick();
+  assert.equal(unchanged.state.selected, "fixture_0");
 });
 
 // Astra r2 B2: a refresh joins the performance read in flight; its late answer is used.
@@ -606,6 +614,29 @@ regression("r3 B2 rule 2: read_failed retains a single point even without a valu
   run.state.cleanup!();
 });
 
+test("SW-P5-F5 N-1 rejected overview cannot schedule its next refresh after a newer recovery", async () => {
+  const initial = page([[0]]);
+  const latest = page([[0, 2]]); latest.holding_generation = "G2";
+  const old = page([[0, 1]]); old.holding_generation = "G1";
+  old.next_refresh_at = new Date(Date.now() + 600_000).toISOString();
+  let release!: (value: PortfolioPageData) => void;
+  let reads = 0;
+  const run = load({ snapshots: async () => initial, overview: () => ++reads === 1
+    ? new Promise(resolve => { release = resolve; }) : Promise.resolve(latest), performance: () => new Promise(() => {}) });
+  await tick();
+  const callback = find(node => ts.isArrowFunction(node) && node.parameters[0]?.name.getText(source) === "signal" && node.getText(source).includes("response = await getPortfolioProjection(projectionInput.request, signal)"));
+  const recover = execute<(signal: AbortSignal) => Promise<never>>(`return (${callback.getText(source)});`, {
+    ...run.deps, projectionInput: { request: {} }, data: initial, PortfolioProjectionStale,
+    getPortfolioProjection: async () => { throw new PortfolioProjectionStale("holding_generation", "G2"); },
+    setProjectionBatch() {}, setPricingChangeSequence() {},
+  });
+  await assert.rejects(recover(new AbortController().signal), PortfolioProjectionStale);
+  release(old); await tick();
+  assert.equal(run.state.data?.holding_generation, "G2");
+  assert.deepEqual(run.state.timers.map(timer => timer.delay), [30_000]);
+  run.state.cleanup!();
+});
+
 regression("r3 B3 rule 3: public success keeps refreshing while every balance read fails", async () => {
   let publicReads = 0;
   const run = load({ snapshots: async () => { throw Error("503"); }, overview: async () => { throw Error("503"); }, performance: async () => {
@@ -637,7 +668,7 @@ regression("normal rule 2: manual balance-only choice is kept until all its disp
   let deliver!: (value: PortfolioPageData) => void;
   const run = load({ snapshots: async () => good, overview: () => new Promise(resolve => { deliver = resolve; }) });
   await tick();
-  run.setSelectedAccount("fixture_1");
+  run.selectAccount("fixture_1");
   deliver(good); await tick();
   assert.equal(run.state.selected, "fixture_1");
   run.state.cleanup!();

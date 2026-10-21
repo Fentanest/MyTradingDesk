@@ -68,14 +68,19 @@ function defaultTwrAccount(data: PortfolioPageData): string {
     || data.valuations[0]?.account_ref || data.twr[0]?.account_ref || "";
 }
 
-/** Keep the shown account while it has a balance, holding or finite history point.
- * Automatic and manual choices obey the same rule, including kept history. */
-function autoTwrAccount(data: PortfolioPageData, current: string): string {
+/** Keep a manual choice while it has anything to display. An automatic choice
+ * without a curve can move to a newly drawable account, including kept history. */
+function autoTwrAccount(data: PortfolioPageData, current: string, userSelected: string): string {
   const shown = data.twr.find(account => account.account_ref === current);
+  const pointCount = shown ? twrChartPoints(shown.points).length : 0;
   const hasDisplay = data.valuations.some(account => account.account_ref === current)
     || data.holdings.some(holding => holding.account_ref === current)
-    || (shown && twrChartPoints(shown.points).length > 0);
-  return current && hasDisplay ? current : defaultTwrAccount(data);
+    || pointCount > 0;
+  if (current !== userSelected && pointCount < 2) {
+    const candidate = data.twr.find(account => twrChartPoints(account.points).length >= 2);
+    if (candidate) return candidate.account_ref;
+  }
+  return current && (current !== userSelected || hasDisplay) ? current : defaultTwrAccount(data);
 }
 
 /** Every page read gets an issue number before awaiting. Only this exit applies
@@ -87,13 +92,14 @@ function applyPortfolioPage(
   setSelectedAccount: (update: (current: string) => string) => void,
   pageOrder: { current: { issued: number; applied: number } },
   request: number,
+  userSelectedAccount: { current: string },
 ) {
   if (request < pageOrder.current.applied) return;
   pageOrder.current.applied = request;
   const kept = keepLastPerformance(shown.current, fresh);
   shown.current = kept;
   setData(kept);
-  setSelectedAccount((current) => autoTwrAccount(kept, current));
+  setSelectedAccount((current) => autoTwrAccount(kept, current, userSelectedAccount.current));
 }
 
 /** A performance read failure keeps the last successful curves on screen: the
@@ -177,6 +183,7 @@ export function PortfolioPanel() {
   const [error, setError] = useState("");
   const [reloadSequence, setReloadSequence] = useState(0);
   const [selectedAccount, setSelectedAccount] = useState("");
+  const userSelectedAccount = useRef("");
   const pageOrder = useRef({ issued: 0, applied: 0 });
   // The page last applied, so a failed read can keep its curves (shared by the load and projection-stale reloads).
   const shownPage = useRef<PortfolioPageData | null>(null);
@@ -290,7 +297,7 @@ export function PortfolioPanel() {
             const cached = await getPortfolioSnapshots(controller.signal);
             if (controller.signal.aborted) return;
             loaded = true;
-            applyPortfolioPage(shownPage, cached, setData, setSelectedAccount, pageOrder, request);
+            applyPortfolioPage(shownPage, cached, setData, setSelectedAccount, pageOrder, request, userSelectedAccount);
           } catch {
             if (controller.signal.aborted) return;
             // The cached read failing must not block the fresh read.
@@ -300,9 +307,9 @@ export function PortfolioPanel() {
         const fresh = await getPortfolioOverview(controller.signal);
         if (controller.signal.aborted) return;
         loaded = true;
-        applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, pageOrder, request);
+        applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, pageOrder, request, userSelectedAccount);
         setError("");
-        next = fresh.next_refresh_at;
+        next = request === pageOrder.current.applied ? fresh.next_refresh_at : null;
       } catch (cause) {
         if (!controller.signal.aborted) setError(portfolioErrorMessage(cause));
       } finally {
@@ -394,7 +401,7 @@ export function PortfolioPanel() {
             else {
               const request = ++pageOrder.current.issued;
               const fresh = await getPortfolioOverview(signal);
-              if (!signal.aborted) applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, pageOrder, request);
+              if (!signal.aborted) applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, pageOrder, request, userSelectedAccount);
             }
           }
           throw cause;
@@ -587,6 +594,7 @@ export function PortfolioPanel() {
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
             <h2 style={{ margin: 0 }}>계좌별 누적 수익률</h2>
             <select className={`ds-select ${styles.accountSelect}`} aria-label="수익률 계좌" value={selectedAccount} onChange={(event) => {
+              userSelectedAccount.current = event.target.value;
               setSelectedAccount(event.target.value);
             }}>
               {accountOptions.map(item=><option key={item.account_ref} value={item.account_ref}>{labelsRef.current.get(item.account_ref)||item.broker_label}</option>)}
