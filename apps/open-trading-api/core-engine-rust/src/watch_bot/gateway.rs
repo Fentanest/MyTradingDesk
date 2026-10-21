@@ -439,6 +439,7 @@ pub(super) async fn fetch_gateway_overseas_order_history(
                 continue;
             }
             let status = loose_string(row.get("prcs_stat_name"));
+            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
             let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
                 optional_quantity(row.get("ft_ord_qty")),
                 optional_quantity(row.get("ft_ccld_qty")),
@@ -446,7 +447,6 @@ pub(super) async fn fetch_gateway_overseas_order_history(
             ) else {
                 return Err("해외 주문 내역 수량 미확인".to_string());
             };
-            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
             history_by_order.insert(
                 key,
                 GatewayOrderHistoryOrder {
@@ -590,6 +590,10 @@ pub(super) async fn fetch_gateway_overseas_account(
             if order_no.is_empty() || code.is_empty() {
                 continue;
             }
+            let status = loose_string(row.get("prcs_stat_name"));
+            let cancelled =
+                status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
+            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
             let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
                 optional_quantity(row.get("ft_ord_qty")),
                 optional_quantity(row.get("ft_ccld_qty")),
@@ -598,10 +602,6 @@ pub(super) async fn fetch_gateway_overseas_account(
                 quantities_unknown = true;
                 continue;
             };
-            let status = loose_string(row.get("prcs_stat_name"));
-            let cancelled =
-                status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
-            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
             history_by_order.insert(
                 key,
                 GatewayOrderHistoryOrder {
@@ -1564,9 +1564,9 @@ mod n6_tests {
                 async move {
                     seen.fetch_add(1, Ordering::SeqCst);
                     Json(serde_json::json!({"rt_cd":"0","output":[
-                        {"ord_dt":"20261020","odno":"141","pdno":"AAPL"},
-                        {"ord_dt":"20261021","odno":"141","pdno":"AAPL"},
-                        {"ord_dt":"20261021","odno":"141","pdno":"KO"},
+                        {"ord_dt":"20261020","odno":"141","pdno":"AAPL","ft_ord_qty":"1","ft_ccld_qty":"0","nccs_qty":"1"},
+                        {"ord_dt":"20261021","odno":"141","pdno":"AAPL","ft_ord_qty":"1","ft_ccld_qty":"0","nccs_qty":"1"},
+                        {"ord_dt":"20261021","odno":"141","pdno":"KO","ft_ord_qty":"1","ft_ccld_qty":"0","nccs_qty":"1"},
                         {"ord_dt":"","odno":"142","pdno":"AAPL"}
                     ]}))
                 }
