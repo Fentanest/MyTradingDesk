@@ -60,3 +60,23 @@ func normalizeAuthoritativeTradingDate(raw string) (string, bool) {
 	}
 	return parsed.Format("20060102"), true
 }
+
+// Availability is evidence about this display response, never order authority.
+// Keep the capability producer separate: calendar eligibility alone cannot
+// certify an aftermarket close.
+func domesticAftermarketDisplaySupport(bars []dailyLiveCandle) *DomesticAftermarketSupport {
+	if len(bars) == 0 {
+		return domesticAftermarketSupport("", false)
+	}
+	last := bars[len(bars)-1]
+	out := domesticAftermarketSupport(last.Date, true)
+	if out.State == "not_effective" {
+		return out
+	}
+	out.Reason = "data_unavailable"
+	if last.DailyDisplay != nil && last.DailyDisplay.Reason == "" &&
+		last.DailyDisplay.AfterClose != nil && last.DailyDisplay.RegularVolume != nil {
+		out.State, out.Reason = "available", "applied"
+	}
+	return out
+}

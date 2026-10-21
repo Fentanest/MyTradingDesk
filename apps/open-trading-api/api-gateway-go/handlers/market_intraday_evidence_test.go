@@ -159,7 +159,15 @@ func TestN160aProductionR05USColdWarmStale(t *testing.T) {
 func TestN160aProductionR06USLegacy(t *testing.T) {
 	app := fiber.New()
 	RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{DataRoot: t.TempDir()})
-	b := n160aRequest(t, app, "/api/markets/realtime/minute-candles/TEST?market=US&period=1m&session=regular")
+	response, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/minute-candles/TEST?market=US&period=1m&session=regular", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	b, _ := io.ReadAll(response.Body)
+	if response.StatusCode != 502 {
+		t.Fatalf("missing providers must fail: %d %s", response.StatusCode, b)
+	}
 	if !strings.Contains(string(b), `"intraday_evidence_result":{"error":"generation_unavailable:source","evidence":null}`) {
 		t.Fatalf("legacy source invented %s", b)
 	}

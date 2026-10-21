@@ -214,7 +214,7 @@ func marketDailyChart(d *Deps) fiber.Handler {
 		}
 		limit := normalizeDailyChartLimit(c.Query("limit", ""))
 
-		r, fetchError := fetchChartCache(d, code, venueForMarket(market), normalizeDailyPeriod(period), from, to, adjusted == "0", time.Now())
+		r, fetchError := fetchChartCache(d, code, venueForMarket(market), normalizeDailyPeriod(period), from, to, adjusted == "0", lastKnownNow(d))
 		rows := make([]any, 0, len(r.Bars))
 		for i := len(r.Bars) - 1; i >= 0; i-- {
 			b := r.Bars[i]
@@ -224,10 +224,13 @@ func marketDailyChart(d *Deps) fiber.Handler {
 				break
 			}
 		}
-		result := fiber.Map{"source": "history-cache:KIS", "output2": rows, "cache_health": r.Health, "cache_verified": r.Verified, "unavailable_reason": chartCacheNote(r), "error": fetchError, "rt_cd": "0"}
-		if fetchError != "" {
+		result := fiber.Map{"stock_code": code, "venue": venueForMarket(market), "as_of": r.AsOf, "source": "history-cache:KIS", "output2": rows, "cache_health": r.Health, "cache_verified": r.Verified, "cache_reason": r.Reason, "unavailable_reason": chartCacheDisplayNote(r), "error": fetchError, "rt_cd": "0"}
+		if fetchError != "" || r.Health == "query_failed" || r.Health == "unverified" {
+			c.Status(fiber.StatusBadGateway)
 			result["rt_cd"] = "1"
-			result["unavailable_reason"] = fetchError
+			if fetchError != "" {
+				result["unavailable_reason"] = fetchError
+			}
 		}
 		return c.JSON(result)
 	}

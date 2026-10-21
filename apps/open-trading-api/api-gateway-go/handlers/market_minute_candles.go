@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,7 +117,7 @@ func fetchStoreMinuteCandles(d *Deps, code, venue, period string, limit int, fro
 	default:
 		sourcePeriod = "1m"
 	}
-	r, err := fetchChartCache(d, code, venue, sourcePeriod, from, to, false, time.Now())
+	r, err := fetchChartCache(d, code, venue, sourcePeriod, from, to, false, lastKnownNow(d))
 	out := chartCacheMinutes(r)
 	if sourcePeriod != period {
 		if r.Health != "healthy" || !r.Verified {
@@ -391,7 +392,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 	}
 
 	store1m, storeNote, storeAvailable := readUSCacheMinuteCandles(
-		d, symbol, c.Query("exchange"), session, from, to, c.Query("days"), time.Now(),
+		d, symbol, c.Query("exchange"), session, from, to, c.Query("days"), lastKnownNow(d),
 	)
 	storeBars := aggregateMinuteOutBars(store1m, periodMin)
 
@@ -399,9 +400,12 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 	feedNote := ""
 	unlabeled := 0
 	feedServed := false
+	feedFailed := false
 	if d.MarketData == nil {
+		feedFailed = true
 		feedNote = "실시간 버스(Redis)가 구성되지 않았습니다"
 	} else if bars, err := d.MarketData.BatchCandles(c.Context(), []string{symbol}); err != nil {
+		feedFailed = true
 		feedNote = "실시간 버스 조회 실패: " + err.Error()
 	} else {
 		kept, dropped := filterFeedBarsBySession(bars[symbol], session)
@@ -480,6 +484,30 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 			break
 		}
 	}
+
+	failed := !storeAvailable && feedFailed
+	partial := !storeAvailable || feedFailed || correctionError != ""
+	if storeNote != "" || feedNote != "" || correctionError != "" {
+		log.Printf("minute lookup symbol=%s store=%q feed=%q correction=%q", symbol, storeNote, feedNote, correctionError)
+	}
+	if storeNote != "" {
+		storeNote = "일부 데이터 없음"
+		if !storeAvailable {
+			storeNote = "조회 실패"
+		}
+	}
+	if feedNote != "" {
+		feedNote = "데이터 없음"
+		if feedFailed {
+			feedNote = "조회 실패"
+		}
+	}
+	if correctionError != "" {
+		correctionError = "조회 실패"
+	}
+	if failed {
+		c.Status(fiber.StatusBadGateway)
+	}
 	note := ""
 	if len(out) == 0 {
 		note = strings.Trim(strings.Join([]string{storeNote, feedNote}, " / "), " / ")
@@ -492,6 +520,10 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		"session": session,
 		// Legacy store_* response fields now describe the cache leg. 행 수와 실패 사유를 따로 내보내
 		// 한 레그의 장애를 다른 레그의 "빈 데이터"로 접지 않는다.
+		"query_failed":              failed,
+		"partial":                   partial,
+		"store_query_failed":        !storeAvailable,
+		"feed_query_failed":         feedFailed,
 		"store_available":           storeAvailable,
 		"store_rows":                len(storeBars),
 		"store_note":                storeNote,
@@ -574,9 +606,10 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		feedOverlay := false
 		applyCurrentMinuteFacts(&facts, out)
 		payload := fiber.Map{
-			"source": source,
-			"venue":  venue,
-			"period": periodTok,
+			"stock_code": code,
+			"source":     source,
+			"venue":      venue,
+			"period":     periodTok,
 			// 축 자기서술 — 프론트가 "지금 어느 축을 보는지" 표시하고, 오버레이가
 			// 꺼진 이유(버스가 다른 축)를 사용자에게 그대로 옮길 수 있게 한다.
 			"feed_venue":   feedVenue,
@@ -590,6 +623,9 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		if len(out) == 0 && payload["empty_reason"] == "" && fetchError != "" {
 			payload["empty_reason"] = fetchError
 			payload["empty_kind"] = "fetch_failed"
+		}
+		if fetchError != "" || facts.EmptyKind == "query_failed" {
+			c.Status(fiber.StatusBadGateway)
 		}
 		return intradayJSON(c, payload)
 	}

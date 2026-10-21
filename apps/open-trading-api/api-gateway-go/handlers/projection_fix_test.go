@@ -181,6 +181,12 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 			day, _ := time.Parse("2006-01-02", date)
 			bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
 			bar.Candle.Ts, bar.Candle.Close = day.Unix(), 100000
+			if input.Key.Timeframe == "30m" {
+				if date != "2026-09-21" {
+					continue
+				}
+				bar = f1Bar(time.Date(2026, 9, 21, 15, 30, 0, 0, kstZone), 100000)
+			}
 			out.Bars = append(out.Bars, bar)
 		}
 		_ = json.NewEncoder(w).Encode(out)
@@ -209,7 +215,7 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 		t.Fatal(err)
 	}
 	result := envelope.Data
-	if response.StatusCode != http.StatusOK || ctx.Err() != context.DeadlineExceeded || len(result.Projections) != 3 || calls.Load() != 3 {
+	if response.StatusCode != http.StatusOK || ctx.Err() != context.DeadlineExceeded || len(result.Projections) != 3 || calls.Load() != 4 {
 		t.Fatalf("status=%d deadline=%v rows=%d calls=%d", response.StatusCode, ctx.Err(), len(result.Projections), calls.Load())
 	}
 	first := result.Projections[0]
@@ -248,21 +254,21 @@ func TestProjectionFixF1ClosedPriceCacheKeepsDatePolicySeparate(t *testing.T) {
 			t.Fatalf("price=%+v state=%s reason=%s", price, state, reason)
 		}
 	}
-	if calls.Load() != 1 {
+	if calls.Load() != 2 {
 		t.Fatalf("closed price was not cached: %d", calls.Load())
 	}
 	// Prior-close semantics must not reuse the current close from the same date/axis.
 	previous, _, reason := projectionPreviousClose(context.Background(), deps, holding, "J", validatedProjectionPrice{Price: "100", PriceDate: "2026-09-21", Axis: "J"}, at)
-	if reason != "" || previous == nil || *previous != "90" || calls.Load() != 2 {
+	if reason != "" || previous == nil || *previous != "90" || calls.Load() != 3 {
 		t.Fatal("current and previous closes collided")
 	}
 	// A pre-open permissive lookup and an after-close exact-date lookup are distinct.
 	_, _, _, _ = deps.projectionCloses.confirmed(context.Background(), deps, holding, "J", "2026-09-21", "", false, at)
-	if calls.Load() != 3 {
+	if calls.Load() != 4 {
 		t.Fatal("required date policy collided")
 	}
 	_, _, _ = projectionDisplayPrice(context.Background(), deps, portfoliomodel.Account{}, holding, "J", axis, at.Add(6*time.Hour))
-	if calls.Load() != 4 {
+	if calls.Load() != 6 {
 		t.Fatal("KST midnight did not expire display close")
 	}
 }

@@ -3,9 +3,11 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/gofiber/fiber/v2"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -28,8 +30,9 @@ type chartCacheBar struct {
 		Close  float64 `json:"close"`
 		Volume float64 `json:"volume"`
 	} `json:"candle"`
-	State      string `json:"state"`
-	Settlement int64  `json:"settlement_at"`
+	State      string  `json:"state"`
+	Settlement int64   `json:"settlement_at"`
+	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
 	ProviderCalls int                    `json:"provider_calls"`
@@ -64,7 +67,17 @@ func chartDate(raw string, fallback time.Time) (time.Time, error) {
 	return time.Parse("20060102", strings.ReplaceAll(raw, "-", ""))
 }
 func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (chartCacheResponse, string) {
-	var out chartCacheResponse
+	return fetchChartCacheContext(context.Background(), d, code, venue, period, from, to, adjusted, now)
+}
+func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (out chartCacheResponse, failure string) {
+	defer func() {
+		if failure != "" {
+			log.Printf("chart lookup failed symbol=%s axis=%s period=%s reason=%q", code, chartAxis(venue), period, failure)
+			failure = "조회 실패"
+		} else if note := chartCacheNote(out); note != "" {
+			log.Printf("chart lookup incomplete symbol=%s axis=%s period=%s reason=%q", code, chartAxis(venue), period, note)
+		}
+	}()
 	if d == nil || d.RustEngine == "" {
 		return out, "core-engine 미설정"
 	}
@@ -123,7 +136,7 @@ func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted boo
 		MinBars int           `json:"min_bars"`
 	}{key, start.Format("2006-01-02"), end.Format("2006-01-02"), now.UTC().Format(time.RFC3339), 1}
 	body, _ := json.Marshal(input)
-	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
 	if err != nil {
 		return out, "시세 캐시 요청 생성 실패"
 	}
@@ -144,6 +157,9 @@ func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted boo
 	minute := strings.HasSuffix(period, "m")
 	for _, bar := range out.Bars {
 		c := bar.Candle
+		if !finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) {
+			return chartCacheResponse{}, "시세 캐시 봉 확인 실패"
+		}
 		day := time.Unix(c.Ts, 0).UTC()
 		if minute {
 			day = time.Unix(c.Ts, 0).In(kstZone)
@@ -156,6 +172,14 @@ func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted boo
 		}
 		if c.Ts <= previous || date < input.From || date > input.To || future || c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 || (bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
 			return chartCacheResponse{}, "시세 캐시 봉 확인 실패"
+		}
+
+		if minute && bar.QuotedAt != nil {
+			quoted, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt)
+			minutes, parseErr := time.ParseDuration(period)
+			if parseErr != nil || err != nil || quoted.Unix() < c.Ts || !quoted.Before(time.Unix(c.Ts, 0).Add(minutes)) || quoted.After(now) {
+				return chartCacheResponse{}, "시세 캐시 체결 시각 확인 실패"
+			}
 		}
 		previous = c.Ts
 	}
@@ -175,11 +199,27 @@ func chartCacheNote(r chartCacheResponse) string {
 		return ""
 	}()
 }
+
+// The shared diagnostic remains intact for its other consumers. KR display
+// endpoints expose a short status and retain the original in diagnostic fields.
+func chartCacheDisplayNote(r chartCacheResponse) string {
+	if r.Verified && r.Health == "healthy" {
+		return ""
+	}
+	if r.Health == "gap" {
+		return "일부 데이터 없음"
+	}
+	return "조회 실패"
+}
 func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 	f := engineSeriesFacts{CurrentBarState: "not_expected", StateAsOf: r.AsOf, CurrentBarSource: "history-cache:KIS", ProviderFinality: "unknown", ExpectedSourceAxis: expectedDomesticAxis(venueForMarket(r.Key.Axis))}
 	if note := chartCacheNote(r); note != "" {
-		f.EmptyReason = note
+		f.EmptyReason = chartCacheDisplayNote(r)
 		f.EmptyKind = "cache_unavailable"
+		f.ProviderErrorClass, f.ProviderErrorMessage = r.Health, r.Reason
+		if r.Health == "query_failed" || r.Health == "unverified" {
+			f.EmptyKind = "query_failed"
+		}
 	}
 	for _, b := range r.Bars {
 		if b.State == "Forming" {
@@ -192,11 +232,15 @@ func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 	}
 	if len(r.Bars) > 0 {
 		f.LatestBarDate = time.Unix(r.Bars[len(r.Bars)-1].Candle.Ts, 0).UTC().Format("20060102")
+		if strings.HasSuffix(r.Key.Timeframe, "m") {
+			f.LatestBarDate = time.Unix(r.Bars[len(r.Bars)-1].Candle.Ts, 0).In(kstZone).Format("20060102")
+		}
+		f.TradingDate = f.LatestBarDate
 	}
 	return f
 }
 func chartCachePayload(r chartCacheResponse, fetchError, venue, period string, bars []minuteOutCandle) fiber.Map {
-	out := fiber.Map{"source": "history-cache:KIS", "venue": venue, "period": period, "candles": bars, "error": fetchError, "cache_health": r.Health, "cache_verified": r.Verified, "cache_reason": r.Reason, "continuity": r.Continuity, "as_of": r.AsOf, "empty_reason": chartCacheNote(r), "empty_kind": "cache_unavailable", "feed_overlay": false}
+	out := fiber.Map{"source": "history-cache:KIS", "venue": venue, "period": period, "candles": bars, "error": fetchError, "cache_health": r.Health, "cache_verified": r.Verified, "cache_reason": r.Reason, "continuity": r.Continuity, "as_of": r.AsOf, "empty_reason": chartCacheDisplayNote(r), "empty_kind": "cache_unavailable", "feed_overlay": false}
 	if fetchError != "" {
 		out["empty_reason"] = fetchError
 	}

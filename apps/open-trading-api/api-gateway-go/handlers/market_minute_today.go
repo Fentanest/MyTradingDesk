@@ -750,13 +750,16 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 	if len(code) != 6 || strings.Trim(code, "0123456789") != "" {
 		return errJSON(c, 400, "today requires a six-digit KR symbol")
 	}
-	now := time.Now()
+	now := lastKnownNow(d)
 	date := now.In(kstZone).Format("20060102")
 	r, fetchError := fetchChartCache(d, code, venueForMarket(session), "3m", date, date, false, now)
 	payload := chartCachePayload(r, fetchError, venueForMarket(session), "3m", chartCacheMinutes(r))
 	payload["trading_date"] = now.In(kstZone).Format("2006-01-02")
 	for key, value := range cacheTodayDisplay(d, session, now, r, fetchError) {
 		payload[key] = value
+	}
+	if fetchError != "" || r.Health == "query_failed" || r.Health == "unverified" {
+		c.Status(fiber.StatusBadGateway)
 	}
 	return c.JSON(payload)
 }

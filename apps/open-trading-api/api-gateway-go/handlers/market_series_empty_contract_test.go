@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -58,7 +57,7 @@ func assertEmptyContract(t *testing.T, path string, got map[string]any) {
 	}
 }
 
-// 코어엔진이 사유를 실어 보내면 게이트웨이는 **통과만** 시킨다. 일봉·분봉 둘 다.
+// Public status is short; the original provider reason remains diagnostic.
 func TestEmptySeriesReasonPassesThroughBothChartPaths(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p3cCacheWire(t, w, r, []chartCacheBar{}, "provider_not_provided")
@@ -72,8 +71,8 @@ func TestEmptySeriesReasonPassesThroughBothChartPaths(t *testing.T) {
 	} {
 		got := seriesGet(t, app, path)
 		assertEmptyContract(t, path, got)
-		if !strings.Contains(got["empty_reason"].(string), "provider_not_provided") {
-			t.Fatalf("%s: 엔진 사유가 통과되지 않았다: %+v", path, got["empty_reason"])
+		if got["empty_reason"] != "조회 실패" || got["provider_error_message"] != "provider_not_provided" {
+			t.Fatalf("%s: 공개 상태 또는 원인 진단이 유실됨: %+v", path, got)
 		}
 		if got["empty_kind"] != "cache_unavailable" {
 			t.Fatalf("%s: 기계 분기 어휘가 통과되지 않았다: %+v", path, got["empty_kind"])
@@ -134,7 +133,7 @@ func TestCacheGapIsVisibleEvenWhenRowsExist(t *testing.T) {
 	app := seriesApp(server.URL)
 	for _, path := range []string{"/api/markets/realtime/daily-candles/000050?market=NX&period=D", "/api/markets/realtime/minute-candles/000050?market=NX&period=3m"} {
 		got := seriesGet(t, app, path)
-		if len(got["candles"].([]any)) != 1 || !strings.Contains(got["empty_reason"].(string), "gap") || got["source"] != "history-cache:KIS" {
+		if len(got["candles"].([]any)) != 1 || got["empty_reason"] != "일부 데이터 없음" || got["provider_error_class"] != "gap" || got["source"] != "history-cache:KIS" {
 			t.Fatal(path, got)
 		}
 	}

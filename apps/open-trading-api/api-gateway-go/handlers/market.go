@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"log"
 	"math"
 	"net/url"
 	"time"
@@ -65,21 +66,51 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 		if c.Query("raw") == "1" {
 			return errJSON(c, fiber.StatusBadRequest, "raw KIS quote is available only through the explicit generated API explorer")
 		}
+		if c.Query("include_stale") == "true" {
+			c.Set(fiber.HeaderCacheControl, "no-store")
+			axis := venueForMarket(c.Query("market", "UN"))
+			var live marketdata.Quote
+			failed := false
+			if d.MarketData != nil {
+				quotes, err := d.MarketData.BatchLast(c.Context(), []string{code})
+				live, failed = quotes[code], err != nil
+			}
+			value := selectLastKnownPrice(c.Context(), d, "kr", axis, code, live, lastKnownNow(d))
+			failed = failed || value.QueryFailed
+			value.QueryFailed = failed
+			if failed && value.Price == nil {
+				c.Status(fiber.StatusBadGateway)
+			}
+			payload := successEnvelope(lsPriceSeedTRID, fiber.Map{
+				"stock_code": code, "price": value.Price, "change": value.Change,
+				"change_rate": value.ChangePct, "previous_close": value.PreviousClose,
+				"source": value.Source, "quote_axis": axis, "kind": value.Kind,
+				"price_date": value.PriceDate, "quoted_at": value.QuotedAt,
+				"observed_at": value.ObservedAt, "display_only": true,
+				"stale_reason": value.StaleReason, "daily_close_reason": value.DailyCloseReason,
+				"durable_at":  value.DurableAt,
+				"unavailable": value.Price == nil, "query_failed": failed,
+			})
+			if failed && value.Price == nil {
+				payload["status"] = "error"
+			}
+			return c.JSON(payload)
+		}
 		if d.MarketData == nil {
-			return marketDataUnavailable(c, lsPriceSeedTRID, code, "LS market-data bus is unavailable")
+			return marketDataUnavailable(c.Status(503), lsPriceSeedTRID, code, "LS market-data bus is unavailable")
 		}
 		if !lsBusServesVenue(c.Context(), d, venueForMarket(c.Query("market", "UN"))) {
 			return marketDataUnavailable(c, lsPriceSeedTRID, code, "requested LS session is not served by the active feed")
 		}
 		quotes, err := d.MarketData.BatchLast(c.Context(), []string{code})
 		if err != nil {
-			return marketDataUnavailable(c, lsPriceSeedTRID, code, "LS price snapshot is unavailable")
+			return marketDataUnavailable(c.Status(502), lsPriceSeedTRID, code, "LS price snapshot is unavailable: "+err.Error())
 		}
 		quote := quotes[code]
 		// 전일 스냅샷을 오늘 시세로 내보내지 않는다 — md:last TTL 이 26h 라
 		// 다음 거래일 개장 시점에 전일 값이 살아 있다(경계는 TTL 이 아니라
 		// payload date, ls-market-feed/redisbus.go snapshotKeyTTL 주석).
-		if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(time.Now()) {
+		if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(lastKnownNow(d)) {
 			return marketDataUnavailable(c, lsPriceSeedTRID, code, "LS price snapshot is missing or stale")
 		}
 
@@ -115,12 +146,15 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 			code,
 			lsFundamentalsExchange(c.Query("market", "UN")),
 		)
-		if fundamentalsErr != nil || fundamentals == nil || !parseBoolLoose(fundamentals["available"]) {
+		if fundamentalsErr != nil {
+			data["fundamentals_query_failed"] = true
+			log.Printf("fundamentals lookup failed symbol=%s reason=%q", code, fundamentalsErr.Error())
+		}
+		if fundamentals == nil || !parseBoolLoose(fundamentals["available"]) {
 			data["fundamentals_unavailable"] = true
+			data["fundamentals_unavailable_reason"] = "데이터 없음"
 			if fundamentalsErr != nil {
-				data["fundamentals_unavailable_reason"] = fundamentalsErr.Error()
-			} else {
-				data["fundamentals_unavailable_reason"] = "KIS stock-info returned no supported fields"
+				data["fundamentals_unavailable_reason"] = "조회 실패"
 			}
 		} else {
 			fields := asMap(fundamentals["fields"])
@@ -133,11 +167,22 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 				}
 			}
 			data["fundamentals_unavailable"] = false
+			if fundamentalsErr != nil || parseBoolLoose(fundamentals["stale"]) {
+				data["fundamentals_stale"] = true
+				data["fundamentals_unavailable_reason"] = fundamentals["stale_reason"]
+			}
 			data["fundamentals_partial"] = parseBoolLoose(fundamentals["partial"])
 			data["fundamentals_sources"] = fundamentals["raw_availability"]
-			data["fundamentals_errors"] = fundamentals["errors"]
+			if parseBoolLoose(fundamentals["partial"]) {
+				log.Printf("fundamentals partial symbol=%s reason=%q", code, fmt.Sprint(fundamentals["errors"]))
+				data["fundamentals_errors"] = "일부 데이터 없음"
+			}
 		}
-		return c.JSON(successEnvelope(lsPriceSeedTRID, data))
+		payload := successEnvelope(lsPriceSeedTRID, data)
+		if c.Response().StatusCode() >= 400 {
+			payload["status"] = "error"
+		}
+		return c.JSON(payload)
 	}
 }
 
@@ -170,9 +215,6 @@ func fetchDomesticFundamentalsLS(
 		if err == nil && parseBoolLoose(payload["available"]) {
 			break
 		}
-		if err == nil {
-			err = fmt.Errorf("KIS stock-info returned no supported fields")
-		}
 		if attempt < domesticFundamentalsAttempts {
 			timer := time.NewTimer(time.Duration(attempt) * domesticFundamentalsBackoff)
 			select {
@@ -185,12 +227,15 @@ func fetchDomesticFundamentalsLS(
 			}
 		}
 	}
-	if err != nil {
+	if err != nil || !parseBoolLoose(payload["available"]) {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return stale, nil
+			stale["stale_reason"] = "데이터 없음"
+			if err != nil {
+				stale["stale_reason"] = "조회 실패"
+			}
+			return stale, err
 		}
 		return nil, err
 	}
@@ -223,16 +268,36 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 		if c.Query("raw") == "1" {
 			return errJSON(c, fiber.StatusBadRequest, "raw KIS orderbook is available only through the explicit generated API explorer")
 		}
+		if c.Query("include_stale") == "true" {
+			c.Set(fiber.HeaderCacheControl, "no-store")
+			var live marketdata.Orderbook
+			failed := false
+			if d.MarketData != nil {
+				books, err := d.MarketData.BatchOrderbook(c.Context(), []string{code})
+				live, failed = books[code], err != nil
+			}
+			value := selectLastKnownBook(d, "kr", venueForMarket(c.Query("market", "UN")), code, live)
+			failed = failed || value.QueryFailed
+			value.QueryFailed = failed
+			if failed && !value.Present {
+				c.Status(fiber.StatusBadGateway)
+			}
+			payload := successEnvelope(lsOrderbookSeedTRID, value)
+			if failed && !value.Present {
+				payload["status"] = "error"
+			}
+			return c.JSON(payload)
+		}
 		if d.MarketData == nil {
-			return marketDataUnavailable(c, lsOrderbookSeedTRID, code, "LS market-data bus is unavailable")
+			return marketDataUnavailable(c.Status(503), lsOrderbookSeedTRID, code, "LS market-data bus is unavailable")
 		}
 		venue := venueForMarket(c.Query("market", "UN"))
 		books, err := d.MarketData.BatchOrderbook(c.Context(), []string{code})
 		if err != nil {
-			return marketDataUnavailable(c, lsOrderbookSeedTRID, code, "LS orderbook snapshot is unavailable")
+			return marketDataUnavailable(c.Status(502), lsOrderbookSeedTRID, code, "LS orderbook snapshot is unavailable: "+err.Error())
 		}
 		book := books[code]
-		if !book.Present || !book.FromTradingDay(time.Now()) {
+		if !book.Present || !book.FromTradingDay(lastKnownNow(d)) {
 			return marketDataUnavailable(c, lsOrderbookSeedTRID, code, "LS orderbook snapshot is missing or stale")
 		}
 		// 요청 축 잔량이 실제로 있을 때만 LS 를 쓴다. 없으면 다른 축으로 채우지 않고
@@ -245,7 +310,7 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 		currentPrice := 0
 		priceAxis := ""
 		if quotes, err := d.MarketData.BatchLast(c.Context(), []string{code}); err == nil {
-			if quote := quotes[code]; quote.Present && quote.Price > 0 && quote.FromTradingDay(time.Now()) {
+			if quote := quotes[code]; quote.Present && quote.Price > 0 && quote.FromTradingDay(lastKnownNow(d)) {
 				// 체결(US3/S3_/NS3)은 축 분해가 없다 — 버스 축과 요청 축이 같을 때만
 				// 현재가를 싣는다. 다르면 0으로 두고 `price_axis` 를 비워 프론트가
 				// "이 축 현재가 없음"으로 다루게 한다.
@@ -278,13 +343,26 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 	}
 }
 
+func marketLookupFailure(c *fiber.Ctx, status int, reason string) error {
+	log.Printf("market lookup failed path=%s reason=%q", c.Path(), reason)
+	return errJSON(c, status, "조회 실패")
+}
+
 func marketDataUnavailable(c *fiber.Ctx, trID, code, reason string) error {
-	return c.JSON(successEnvelope(trID, fiber.Map{
-		"stock_code":         code,
-		"source":             "ls-redis",
-		"unavailable":        true,
-		"unavailable_reason": reason,
-	}))
+	log.Printf("market data unavailable symbol=%s reason=%q", code, reason)
+	failed := c.Response().StatusCode() >= 400
+	note := "데이터 없음"
+	if failed {
+		note = "조회 실패"
+	}
+	payload := successEnvelope(trID, fiber.Map{
+		"stock_code": code, "source": "ls-redis", "unavailable": true,
+		"unavailable_reason": note, "query_failed": failed,
+	})
+	if failed {
+		payload["status"] = "error"
+	}
+	return c.JSON(payload)
 }
 
 func lsOrderbookHasLevels(book marketdata.Orderbook) bool {

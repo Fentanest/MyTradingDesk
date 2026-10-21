@@ -175,7 +175,7 @@ func parseDailyLiveLimit(raw string) int {
 }
 
 func fetchDailyLiveCandles(d *Deps, code, venue, period string, limit int, from, to string) ([]dailyLiveCandle, string, string, engineSeriesFacts) {
-	r, fetchError := fetchChartCache(d, code, venue, period, from, to, false, time.Now())
+	r, fetchError := fetchChartCache(d, code, venue, period, from, to, false, lastKnownNow(d))
 	out := make([]dailyLiveCandle, 0, len(r.Bars))
 	for _, b := range r.Bars {
 		c := b.Candle
@@ -340,7 +340,7 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 
 		candles, unsettledSource, fetchError, facts := fetchDailyLiveCandles(d, code, venue, period, limit, from, to)
 		if venue == "krx" && period == "D" && fetchError == "" {
-			applyDailyU9(d, code, candles, time.Now())
+			applyDailyU9(d, code, candles, lastKnownNow(d))
 		}
 		if candles == nil {
 			candles = []dailyLiveCandle{}
@@ -373,11 +373,18 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 			"candles": candles,
 		}
 		seriesFactsJSON(facts, out)
+		out["stock_code"] = code
+		if venue == "krx" && period == "D" {
+			out["aftermarket_support"] = domesticAftermarketDisplaySupport(candles)
+		}
 		// 홉이 실패한 회차에는 엔진 사유가 없다 — 계약 불변식(0행이면 사유 하나는
 		// 있다)을 지키려고 홉 실패 문장을 여기에도 싣는다(미장과 같은 모양).
 		if len(candles) == 0 && out["empty_reason"] == "" && fetchError != "" {
 			out["empty_reason"] = fetchError
 			out["empty_kind"] = "fetch_failed"
+		}
+		if fetchError != "" || facts.EmptyKind == "query_failed" {
+			c.Status(fiber.StatusBadGateway)
 		}
 		return intradayJSON(c, out)
 	}

@@ -117,7 +117,7 @@ func TestN14BAbsentOptionPreservesLegacyUnavailableBranch(t *testing.T) {
 	}
 	body, _ := io.ReadAll(response.Body)
 	response.Body.Close()
-	if response.StatusCode != 503 || !strings.Contains(string(body), "REDIS_URL unset") {
+	if response.StatusCode != 503 || !strings.Contains(string(body), "조회 실패") {
 		t.Fatalf("legacy status=%d body=%s", response.StatusCode, body)
 	}
 	falseResponse, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=NX&include_stale=false", nil))
@@ -166,7 +166,7 @@ func TestN14BClosedDomesticAxesPreferTheirConfirmedDailyClose(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&input)
 		venue := map[string]string{"J": "krx", "NX": "nxt", "UN": "unified"}[input.Key.Axis]
 		price, ok := prices[venue]
-		if r.Method != http.MethodPost || r.URL.Path != "/api/history-cache" || !ok || input.Key != (chartCacheKey{"kr", input.Key.Axis, "005930", "D", true, input.Key.Axis}) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/history-cache" || !ok || (input.Key.Timeframe != "D" && !(input.Key.Axis == "J" && input.Key.Timeframe == "30m")) {
 			t.Errorf("unexpected core request %s %+v", r.URL.RequestURI(), input)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -174,6 +174,11 @@ func TestN14BClosedDomesticAxesPreferTheirConfirmedDailyClose(t *testing.T) {
 		day, _ := time.Parse("2006-01-02", "2026-09-18")
 		bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
 		bar.Candle.Ts, bar.Candle.Close = day.Unix(), price
+		if input.Key.Timeframe == "30m" {
+			closeAt := time.Date(2026, 9, 18, 15, 30, 0, 0, kstZone).Unix()
+			bar = p3cBar(closeAt, 100, "Closed")
+			bar.Candle.Open, bar.Candle.High, bar.Candle.Low, bar.Candle.Close = price, price, price, price
+		}
 		_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: input.Key, Source: "KIS", AsOf: input.AsOf, Health: "healthy", Verified: true, Bars: []chartCacheBar{bar}})
 	}))
 	defer server.Close()
@@ -184,7 +189,7 @@ func TestN14BClosedDomesticAxesPreferTheirConfirmedDailyClose(t *testing.T) {
 	}}
 	for _, tc := range []struct{ market, venue string }{{"J", "krx"}, {"NX", "nxt"}, {"UN", "unified"}} {
 		quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=005930&market=kr&venue="+tc.venue+"&include_stale=true"))
-		if quote["kind"] != "snapshot" || quote["source"] != "daily_close" || quote["quote_axis"] != tc.venue || quote["price_date"] != "2026-09-18" || quote["quoted_at"] != nil || quote["price"] != prices[tc.venue] {
+		if quote["kind"] != "snapshot" || quote["source"] != "daily_close" || quote["quote_axis"] != tc.venue || quote["price_date"] != "2026-09-18" || (tc.venue == "krx" && quote["quoted_at"] != "2026-09-18T06:30:00Z") || (tc.venue != "krx" && quote["quoted_at"] != nil) || quote["price"] != prices[tc.venue] {
 			t.Fatalf("%s daily close mismatch: %#v", tc.market, quote)
 		}
 	}

@@ -287,7 +287,7 @@ func TestN13U11TodaySchemaAndOldCoreFailure(t *testing.T) {
 	defer response.Body.Close()
 	var out map[string]any
 	json.NewDecoder(response.Body).Decode(&out)
-	if response.StatusCode != 200 || out["error"] == "" {
+	if response.StatusCode != 502 || out["error"] != "조회 실패" {
 		t.Fatal("old core accepted", out)
 	}
 	for _, replacement := range []string{`"yesterday"`, `null`} {
