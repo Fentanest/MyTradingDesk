@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -34,7 +35,7 @@ func waitLSOverseasRefresh(t *testing.T, store *lsOverseasSymbolStore, group str
 // same production search handler. Cold/nonblocking behavior is tested below.
 func preloadLSOverseasMaster(t *testing.T, store *lsOverseasSymbolStore, group string) {
 	t.Helper()
-	_, _, _ = store.load(context.Background(), "prod", "US", group)
+	_, _, _, _ = store.load(context.Background(), "prod", "US", group)
 	waitLSOverseasRefresh(t, store, group)
 }
 
@@ -74,7 +75,7 @@ func TestLSOverseasColdSearchDoesNotWaitAndLoadsOnce(t *testing.T) {
 			app := fiber.New()
 			app.Get("/search", lsOverseasSymbolSearchHandler(store))
 			// Startup warmup and simultaneous first searches must share one load.
-			_, _, _ = store.load(context.Background(), "prod", "US", "0")
+			_, _, _, _ = store.load(context.Background(), "prod", "US", "0")
 			var requests sync.WaitGroup
 			for i := 0; i < 8; i++ {
 				requests.Add(1)
@@ -131,15 +132,17 @@ func TestLSOverseasExpiredCacheRespondsWhileRefreshing(t *testing.T) {
 	}
 	defer response.Body.Close()
 	var body struct {
-		Stale bool `json:"stale"`
-		Items []struct {
+		Stale   bool `json:"stale"`
+		Partial bool `json:"partial"`
+		Items   []struct {
 			Symbol string `json:"symbol"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != 200 || !body.Stale || len(body.Items) != 1 || body.Items[0].Symbol != "OLD" {
+	// The expired master is a complete (older) listing: stale, never partial.
+	if response.StatusCode != 200 || !body.Stale || body.Partial || len(body.Items) != 1 || body.Items[0].Symbol != "OLD" {
 		t.Fatalf("status=%d body=%+v", response.StatusCode, body)
 	}
 	select {
@@ -149,7 +152,7 @@ func TestLSOverseasExpiredCacheRespondsWhileRefreshing(t *testing.T) {
 	}
 	release.Do(func() { close(client.release) })
 	waitLSOverseasRefresh(t, store, "2")
-	items, stale, err := store.load(context.Background(), "prod", "US", "2")
+	items, _, stale, err := store.load(context.Background(), "prod", "US", "2")
 	if err != nil || stale || len(items) != 2 || items[0].Symbol != "TSLA" {
 		t.Fatalf("refreshed items=%+v stale=%v err=%v", items, stale, err)
 	}
@@ -165,11 +168,11 @@ func TestLSOverseasFailedRefreshKeepsCacheAndThrottlesRetry(t *testing.T) {
 	if err := store.storeDisk("US", "2", []lsOverseasSymbol{{Symbol: "OLD", KoreanName: "기존마스터", Exchange: "NAS"}}, old); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _ = store.load(context.Background(), "prod", "US", "2")
+	_, _, _, _ = store.load(context.Background(), "prod", "US", "2")
 	close(client.release)
 	waitLSOverseasRefresh(t, store, "2")
 	for i := 0; i < 8; i++ {
-		items, stale, err := store.load(context.Background(), "prod", "US", "2")
+		items, _, stale, err := store.load(context.Background(), "prod", "US", "2")
 		if err == nil || !stale || len(items) != 1 || items[0].Symbol != "OLD" {
 			t.Fatalf("failed refresh items=%+v stale=%v err=%v", items, stale, err)
 		}
@@ -186,9 +189,187 @@ func TestLSOverseasFailedRefreshKeepsCacheAndThrottlesRetry(t *testing.T) {
 	state.retryAt = time.Now().Add(-time.Second)
 	store.refresh["US:2"] = state
 	store.mu.Unlock()
-	_, _, _ = store.load(context.Background(), "prod", "US", "2")
+	_, _, _, _ = store.load(context.Background(), "prod", "US", "2")
 	waitLSOverseasRefresh(t, store, "2")
 	if client.calls.Load() != 2 {
 		t.Fatal("later request did not retry after cooldown")
+	}
+}
+
+type lsOverseasSearchBody struct {
+	Stale           bool                                          `json:"stale"`
+	Partial         bool                                          `json:"partial"`
+	Warning         string                                        `json:"warning"`
+	MasterFetchedAt string                                        `json:"master_fetched_at"`
+	Total           int                                           `json:"total"`
+	Items           []struct{ Symbol, Exchange, Industry string } `json:"items"`
+}
+
+func lsOverseasSearch(t *testing.T, app *fiber.App, query string) (int, lsOverseasSearchBody) {
+	t.Helper()
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?"+query, nil), 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var body lsOverseasSearchBody
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, body
+}
+
+// An expired master whose refresh failed still answers as the older complete
+// listing: stale with its fetch time, no partial, and a genuine 0 match is 200.
+func TestLSOverseasFailedRefreshAnswersStaleNotPartial(t *testing.T) {
+	client := &blockedLSOverseasClient{started: make(chan struct{}, 1), release: make(chan struct{}), fail: true}
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: client}
+	old := time.Now().Add(-lsOverseasSymbolCacheTTL - time.Hour).Truncate(time.Second)
+	if err := store.storeDisk("US", "0", []lsOverseasSymbol{{Symbol: "OLD", KoreanName: "기존마스터", Exchange: "NAS"}}, old); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _ = store.load(context.Background(), "prod", "US", "0")
+	close(client.release)
+	waitLSOverseasRefresh(t, store, "0")
+	app := fiber.New()
+	app.Get("/search", lsOverseasSymbolSearchHandler(store))
+	status, body := lsOverseasSearch(t, app, "q="+url.QueryEscape("기존마스터")+"&exchange=all")
+	if status != 200 || !body.Stale || body.Partial || body.Warning != "" || body.MasterFetchedAt != old.Format(time.RFC3339) || len(body.Items) != 1 {
+		t.Fatalf("status=%d body=%+v", status, body)
+	}
+	status, body = lsOverseasSearch(t, app, "q="+url.QueryEscape("없는이름")+"&exchange=all")
+	if status != 200 || !body.Stale || body.Partial || body.Total != 0 {
+		t.Fatalf("no-match status=%d body=%+v", status, body)
+	}
+}
+
+// A group search filters the all-exchanges master instead of loading its own
+// g3190 master; the group file is used only without it (TestLSOverseasExpired
+// CacheRespondsWhileRefreshing).
+func TestLSOverseasGroupSearchFiltersAllExchangesMaster(t *testing.T) {
+	client := &blockedLSOverseasClient{started: make(chan struct{}, 1), release: make(chan struct{})}
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: client}
+	t.Cleanup(func() { close(client.release) })
+	if err := store.storeDisk("US", "0", []lsOverseasSymbol{
+		{Symbol: "NASQ", KoreanName: "시험나스닥", Exchange: "NAS", ExchCD: "82"},
+		{Symbol: "NYSQ", KoreanName: "시험뉴욕", Exchange: "NYS", ExchCD: "81"},
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	app.Get("/search", lsOverseasSymbolSearchHandler(store))
+	for exchange, want := range map[string]string{"nasdaq": "NASQ", "nyse": "NYSQ"} {
+		status, body := lsOverseasSearch(t, app, "q="+url.QueryEscape("시험")+"&exchange="+exchange)
+		if status != 200 || body.Partial || body.Stale || body.MasterFetchedAt == "" || len(body.Items) != 1 || body.Items[0].Symbol != want {
+			t.Fatalf("%s status=%d body=%+v", exchange, status, body)
+		}
+	}
+	if got := client.calls.Load(); got != 0 {
+		t.Fatalf("group master loaded although the all-exchanges master exists: calls=%d", got)
+	}
+}
+
+// g3104 answers after delay; only 81VOO exists (VOO is absent from g3190).
+type slowLSOverseasProbeClient struct {
+	fakeLSOverseasSymbolClient
+	delay     time.Duration
+	calls     atomic.Int32
+	failUntil atomic.Int32 // calls up to this count fail like a coordinator error
+}
+
+func (f *slowLSOverseasProbeClient) Call(ctx context.Context, profile, resourceURL, trCD string, body map[string]any) ([]byte, map[string]any, error) {
+	if f.calls.Add(1) <= f.failUntil.Load() {
+		return nil, nil, fmt.Errorf("fixture coordinator unavailable")
+	}
+	time.Sleep(f.delay)
+	block, _ := body["g3104InBlock"].(map[string]any)
+	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}
+	if block["keysymbol"] == "81VOO" {
+		payload = map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료", "g3104OutBlock": map[string]any{
+			"keysymbol": "81VOO", "exchcd": "81", "exchange_name": "NYSE", "symbol": "VOO", "engname": "VANGUARD S&P 500 ETF",
+		}}
+	}
+	raw, _ := json.Marshal(payload)
+	return raw, payload, nil
+}
+
+func slowProbeSearchApp(t *testing.T, delay time.Duration) (*fiber.App, *lsOverseasSymbolStore, *slowLSOverseasProbeClient) {
+	t.Helper()
+	client := &slowLSOverseasProbeClient{delay: delay}
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: client}
+	if err := store.storeDisk("US", "0", []lsOverseasSymbol{
+		{Symbol: "AAPL", KeySymbol: "82AAPL", EnglishName: "Apple Inc", Exchange: "NAS", ExchCD: "82"},
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	app.Get("/search", lsOverseasSymbolSearchHandler(store))
+	return app, store, client
+}
+
+// F2: a name-like query with no exact ticker in the loaded master still probes,
+// but a slow LS must not hold the master's answer; the answer says it is
+// incomplete (F4) instead of passing for a final one.
+func TestLSOverseasLoadedMasterAnswersWithoutWaitingForSlowProbe(t *testing.T) {
+	app, _, client := slowProbeSearchApp(t, 2*time.Second)
+	started := time.Now()
+	status, body := lsOverseasSearch(t, app, "q=apple&exchange=all")
+	elapsed := time.Since(started)
+	if status != 200 || !body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "AAPL" || elapsed > time.Second {
+		t.Fatalf("status=%d elapsed=%v body=%+v", status, elapsed, body)
+	}
+	if client.calls.Load() != 2 {
+		t.Fatalf("probe calls=%d want 2", client.calls.Load())
+	}
+}
+
+// F2: a listing g3190 omits is still found: a probe slower than the wait is
+// kept and merged by the next search, without a second LS call.
+func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
+	app, store, client := slowProbeSearchApp(t, 600*time.Millisecond)
+	// F4: the first answer lacks the late probe, so it is partial, not a
+	// final "no such symbol".
+	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 || !body.Partial {
+		t.Fatalf("first answer without the late probe: %+v", body)
+	}
+	for _, key := range []string{"81VOO", "82VOO"} {
+		store.mu.RLock()
+		probe := store.probes[key]
+		store.mu.RUnlock()
+		select {
+		case <-probe.done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("probe did not finish:", key)
+		}
+	}
+	status, body := lsOverseasSearch(t, app, "q=VOO&exchange=all")
+	// The probe row carries no sector LS did not give (F4: no placeholder).
+	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || body.Items[0].Exchange != "NYS" ||
+		body.Items[0].Industry != "" || client.calls.Load() != 3 {
+		t.Fatalf("status=%d body=%+v calls=%d", status, body, client.calls.Load())
+	}
+}
+
+// F5: a probe that fails fast is not "no such symbol". The answer is partial,
+// the failure is not kept as a 10-minute result, and the next search finds it.
+// A genuine no-such stays a complete 0-row answer.
+func TestLSOverseasFailedProbeIsPartialAndRetried(t *testing.T) {
+	app, _, client := slowProbeSearchApp(t, 0)
+	// F7: g3104 has no confirmed "no such symbol" reply; ZZZQ stays an
+	// unconfirmed lookup, partial and asked again by the next search.
+	for i := 1; i <= 2; i++ {
+		if _, body := lsOverseasSearch(t, app, "q=ZZZQ&exchange=all"); len(body.Items) != 0 || !body.Partial || client.calls.Load() != int32(2*i) {
+			t.Fatalf("unconfirmed answer %d: %+v calls=%d", i, body, client.calls.Load())
+		}
+	}
+	client.failUntil.Store(client.calls.Load() + 2)
+	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 || !body.Partial {
+		t.Fatalf("failed probe answer: %+v", body)
+	}
+	status, body := lsOverseasSearch(t, app, "q=VOO&exchange=all")
+	// Found on 81: a valid exact match is in the answer, so 82's unconfirmed
+	// reply does not make it partial.
+	if status != 200 || body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "VOO" || client.calls.Load() != 8 {
+		t.Fatalf("retry status=%d body=%+v calls=%d", status, body, client.calls.Load())
 	}
 }

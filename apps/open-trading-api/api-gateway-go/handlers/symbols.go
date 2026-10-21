@@ -24,7 +24,7 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 	store := &symbolStore{root: d.DataRoot}
 	overseasStore := &lsOverseasSymbolStore{root: d.DataRoot, client: d.LS}
 	// Warm the default master without making startup or a search wait for LS.
-	_, _, _ = overseasStore.load(context.Background(), "prod", "US", "0")
+	_, _, _, _ = overseasStore.load(context.Background(), "prod", "US", "0")
 
 	g.Get("/search", func(c *fiber.Ctx) error {
 		q := strings.TrimSpace(c.Query("q"))
@@ -204,6 +204,22 @@ type lsOverseasSymbolCache struct {
 
 var errLSOverseasSymbolsLoading = errors.New("ls overseas symbol master loading")
 
+const (
+	// With a master loaded, a search waits this long at most for g3104; a
+	// later probe result is kept for the next search (live probe pair ~0.2 s).
+	lsOverseasProbeWait = 300 * time.Millisecond
+	lsOverseasProbeTTL  = 10 * time.Minute
+)
+
+// lsOverseasProbe is one g3104 ticker check shared by concurrent searches.
+// Its fields are written before done is closed.
+type lsOverseasProbe struct {
+	done chan struct{}
+	at   time.Time
+	row  lsOverseasSymbol
+	err  error
+}
+
 type lsOverseasSymbolRefresh struct {
 	loading bool
 	retryAt time.Time
@@ -219,6 +235,7 @@ type lsOverseasSymbolStore struct {
 	mu      sync.RWMutex
 	cache   map[string]lsOverseasSymbolCache
 	refresh map[string]lsOverseasSymbolRefresh
+	probes  map[string]*lsOverseasProbe
 }
 
 func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
@@ -262,6 +279,11 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 				row.Exchange = lsOverseasExchangeFromCodes(row.ExchCD, "", "")
 			}
 			row = enrichLSOverseasSymbol(row)
+			// Every source (master, probe, feed list, assist table) obeys the
+			// requested exchange group, the same NAS / NYS+AMS split as g3190.
+			if exgubun != "0" && lsOverseasExchangeGroup(row.Exchange) != exgubun {
+				return
+			}
 			key := strings.TrimSpace(row.KeySymbol)
 			if key == "" {
 				key = row.Exchange + ":" + row.Symbol
@@ -275,15 +297,61 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		}
 
 		upperQuery := strings.ToUpper(q)
-		if looksLikeLSOverseasTicker(upperQuery) {
-			for _, exchcd := range lsOverseasProbeExchanges(exgubun) {
-				if row, err := store.probeTicker(c.Context(), profile, exchcd, upperQuery); err == nil && row.Symbol != "" {
-					add(row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
-				}
+		items, fetchedAt, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
+		// A master (fresh or expired) is a complete listing; without one only
+		// the probe, feed list and assist table were searched.
+		hasMaster := loadErr == nil || stale
+		// g3104 only verifies the exact ticker. When the loaded master (fresh or
+		// expired) already has it there is no probe. Otherwise the probe is for
+		// listings g3190 omits (2026-10-21 live master: no SPY, DIA, IWM, GLD,
+		// VOO, ARKK) and for a cold master: with a master the search waits at most
+		// lsOverseasProbeWait and a later result is merged by the next search;
+		// without one it waits for the probe as before.
+		masterHasTicker := false
+		// g3104 has no documented "no such symbol" reply (F7): a probe that
+		// did not find the ticker leaves the answer unconfirmed (partial),
+		// unless another venue's probe found it — a valid exact match is then
+		// in the answer (this does not prove the other venue has none).
+		probeIncomplete, probeFound := false, false
+		for _, row := range items {
+			if strings.EqualFold(row.Symbol, upperQuery) {
+				masterHasTicker = true
+				break
 			}
 		}
-
-		items, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
+		if !masterHasTicker && looksLikeLSOverseasTicker(upperQuery) {
+			var timeout <-chan struct{} // nil: wait (cold); closed: stop waiting
+			if hasMaster {
+				wait, cancel := context.WithTimeout(context.Background(), lsOverseasProbeWait)
+				defer cancel()
+				timeout = wait.Done()
+			}
+			probes := []*lsOverseasProbe{}
+			for _, exchcd := range lsOverseasProbeExchanges(exgubun) {
+				probes = append(probes, store.probe(profile, exchcd, upperQuery))
+			}
+			for _, probe := range probes {
+				select {
+				case <-probe.done:
+				default:
+					select {
+					case <-probe.done:
+					case <-timeout:
+						// Still running in store.probes; the next same search
+						// merges its result.
+						probeIncomplete = true
+						continue
+					}
+				}
+				if probe.err != nil {
+					// Not kept by store.probe, so the next same search asks LS again.
+					probeIncomplete = true
+					continue
+				}
+				probeFound = true
+				add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
+			}
+		}
 		for _, row := range items {
 			if !lsOverseasContains(row, q) {
 				continue
@@ -302,7 +370,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			}
 			add(row, lsOverseasScore(row, q, upperQuery))
 		}
-		if loadErr != nil && loadErr != errLSOverseasSymbolsLoading && len(scored) == 0 {
+		if !hasMaster && loadErr != errLSOverseasSymbolsLoading && len(scored) == 0 {
 			return errJSON(c, fiber.StatusBadGateway, loadErr.Error())
 		}
 
@@ -328,12 +396,17 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			"total":           len(out),
 			"items":           out,
 		}
+		if hasMaster {
+			response["master_fetched_at"] = fetchedAt.Format(time.RFC3339)
+		}
 		if stale {
 			response["stale"] = true
 		}
-		if loadErr != nil {
+		if !hasMaster {
 			response["partial"] = true
 			response["warning"] = loadErr.Error()
+		} else if probeIncomplete && !probeFound {
+			response["partial"] = true
 		}
 		return c.JSON(response)
 	}
@@ -352,6 +425,46 @@ const (
 	lsOverseasScoreSubstring    = 50
 )
 
+// probe returns the shared g3104 check for exchcd+symbol, starting it in the
+// background unless one is in flight or a found listing is younger than
+// lsOverseasProbeTTL. Any other outcome is not kept, so the next search retries.
+func (s *lsOverseasSymbolStore) probe(profile string, exchcd string, symbol string) *lsOverseasProbe {
+	key := exchcd + symbol
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.probes == nil {
+		s.probes = map[string]*lsOverseasProbe{}
+	}
+	if probe := s.probes[key]; probe != nil {
+		select {
+		case <-probe.done:
+			if probe.err == nil && now.Sub(probe.at) < lsOverseasProbeTTL {
+				return probe
+			}
+		default:
+			return probe
+		}
+	}
+	for old, probe := range s.probes {
+		select {
+		case <-probe.done:
+			if now.Sub(probe.at) >= lsOverseasProbeTTL {
+				delete(s.probes, old)
+			}
+		default:
+		}
+	}
+	probe := &lsOverseasProbe{done: make(chan struct{})}
+	s.probes[key] = probe
+	go func() {
+		probe.row, probe.err = s.probeTicker(context.Background(), profile, exchcd, symbol)
+		probe.at = time.Now()
+		close(probe.done)
+	}()
+	return probe
+}
+
 func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string, exchcd string, symbol string) (lsOverseasSymbol, error) {
 	if s == nil || s.client == nil {
 		return lsOverseasSymbol{}, fmt.Errorf("ls client not configured")
@@ -366,13 +479,17 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 		},
 	}
 	_, raw, err := s.client.Call(ctx, profile, "/overseas-stock/market-data", "g3104", body)
+	// Only a listing block is a result. Transport, code and schema errors
+	// and every other reply are failed lookups; none confirms "no such symbol".
 	if err != nil {
 		return lsOverseasSymbol{}, err
 	}
-	if lsOverseasNoSuchSymbol(raw) {
-		return lsOverseasSymbol{}, fmt.Errorf("ls g3104 returned no such symbol")
-	}
 	block := asMap(raw["g3104OutBlock"])
+	// The client passes IGW40011 without an OutBlock check; it is not a
+	// documented g3104 reply, and an empty or null block names no listing.
+	if code := strings.TrimSpace(asString(raw["rsp_cd"])); code == "IGW40011" || strings.TrimSpace(asString(block["symbol"])) == "" {
+		return lsOverseasSymbol{}, fmt.Errorf("ls g3104 reply without listing data (rsp_cd %s)", code)
+	}
 	hasExchangeHint := firstNonEmptyString(
 		asString(block["exchcd"]),
 		asString(block["exchange"]),
@@ -400,20 +517,19 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 	if row.Currency == "" {
 		row.Currency = "USD"
 	}
-	if row.Industry == "" {
-		row.Industry = "LS VERIFIED TICKER"
-	}
 	return row, nil
 }
 
-// load returns the last complete master immediately and starts at most one refresh
-// per key. A failed refresh keeps the old master and is retried only on a later
-// request after a cooldown; per-call retries remain owned by the LS client.
-func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, bool, error) {
+// load returns the last complete master immediately (with its fetch time) and
+// starts at most one refresh per key. A failed refresh keeps the old master and
+// is retried only on a later request after a cooldown; per-call retries remain
+// owned by the LS client. The NAS ("2") and NYS+AMS ("1") groups are subsets of
+// the all-exchanges master ("0"), so a group is filtered from it whenever it is
+// in memory or on disk; the group's own g3190 master is read only without it.
+func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, time.Time, bool, error) {
 	if s == nil {
-		return nil, false, fmt.Errorf("ls overseas symbol store not configured")
+		return nil, time.Time{}, false, fmt.Errorf("ls overseas symbol store not configured")
 	}
-	key := natcode + ":" + exgubun
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cache == nil {
@@ -422,6 +538,24 @@ func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode 
 	if s.refresh == nil {
 		s.refresh = map[string]lsOverseasSymbolRefresh{}
 	}
+	if exgubun != "0" {
+		if _, ok := s.cachedLocked(natcode, "0"); ok {
+			all, fetchedAt, stale, err := s.loadLocked(profile, natcode, "0")
+			group := make([]lsOverseasSymbol, 0, len(all))
+			for _, row := range all {
+				if lsOverseasExchangeGroup(row.Exchange) == exgubun {
+					group = append(group, row)
+				}
+			}
+			return group, fetchedAt, stale, err
+		}
+	}
+	return s.loadLocked(profile, natcode, exgubun)
+}
+
+// cachedLocked returns the memory entry, adopting a disk cache file first.
+func (s *lsOverseasSymbolStore) cachedLocked(natcode string, exgubun string) (lsOverseasSymbolCache, bool) {
+	key := natcode + ":" + exgubun
 	entry, ok := s.cache[key]
 	if !ok {
 		if items, fetchedAt, found := s.loadDisk(natcode, exgubun); found {
@@ -430,10 +564,16 @@ func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode 
 			ok = true
 		}
 	}
+	return entry, ok
+}
+
+func (s *lsOverseasSymbolStore) loadLocked(profile string, natcode string, exgubun string) ([]lsOverseasSymbol, time.Time, bool, error) {
+	key := natcode + ":" + exgubun
+	entry, ok := s.cachedLocked(natcode, exgubun)
 	items := append([]lsOverseasSymbol(nil), entry.items...)
 	now := time.Now()
 	if ok && now.Sub(entry.fetchedAt) < lsOverseasSymbolCacheTTL {
-		return items, false, nil
+		return items, entry.fetchedAt, false, nil
 	}
 	state := s.refresh[key]
 	if !state.loading && !now.Before(state.retryAt) {
@@ -456,9 +596,9 @@ func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode 
 		state = s.refresh[key]
 	}
 	if state.err != nil {
-		return items, ok, state.err
+		return items, entry.fetchedAt, ok, state.err
 	}
-	return items, ok, errLSOverseasSymbolsLoading
+	return items, entry.fetchedAt, ok, errLSOverseasSymbolsLoading
 }
 
 func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, error) {
@@ -496,11 +636,28 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 		if err != nil {
 			return nil, err
 		}
-		rows := asArray(raw["g3190OutBlock1"])
+		// The client passes IGW40011 without an OutBlock check; it is not a
+		// documented g3190 reply, so it must not end the master as complete.
+		if code := strings.TrimSpace(asString(raw["rsp_cd"])); code == "IGW40011" {
+			return nil, fmt.Errorf("ls g3190 incomplete group %s: rsp_cd %s at page %d", exgubun, code, page+1)
+		}
+		// Every documented page carries a header object and a row array (the
+		// last page's array may be empty); null or mistyped blocks are not a page.
+		header, headerOK := raw["g3190OutBlock"].(map[string]any)
+		rows, rowsOK := raw["g3190OutBlock1"].([]any)
+		if !headerOK || !rowsOK {
+			return nil, fmt.Errorf("ls g3190 incomplete group %s: missing or malformed OutBlock at page %d", exgubun, page+1)
+		}
 		for _, value := range rows {
-			row := parseLSOverseasSymbol(asMap(value))
+			fields, ok := value.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("ls g3190 incomplete group %s: malformed row at page %d", exgubun, page+1)
+			}
+			row := parseLSOverseasSymbol(fields)
 			if row.Symbol == "" {
-				continue
+				// Unlike an empty last page ([]), a row naming no symbol cannot be
+				// identified; dropping it would finish the group short.
+				return nil, fmt.Errorf("ls g3190 incomplete group %s: row without symbol at page %d", exgubun, page+1)
 			}
 			key := strings.ToUpper(strings.TrimSpace(row.KeySymbol))
 			if key == "" {
@@ -512,7 +669,7 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 			seen[key] = true
 			out = append(out, row)
 		}
-		next := asString(asMap(raw["g3190OutBlock"])["cts_value"])
+		next := asString(header["cts_value"])
 		continuation := asString(asMap(raw["_ls_transport"])["tr_cont"])
 		// LS resets the body cursor to 1 on the final page; its N header wins.
 		if continuation == "N" || (next == "" && continuation != "Y") {
@@ -611,11 +768,6 @@ func parseLSOverseasSymbol(row map[string]any) lsOverseasSymbol {
 	}
 }
 
-func lsOverseasNoSuchSymbol(raw map[string]any) bool {
-	msg := strings.ToLower(firstNonEmptyString(asString(raw["rsp_msg"]), asString(raw["message"])))
-	return strings.Contains(msg, "해당종목") || strings.Contains(msg, "no such") || strings.Contains(msg, "not found")
-}
-
 func normalizeLSOverseasSymbol(row lsOverseasSymbol) fiber.Map {
 	name := firstNonEmptyString(row.KoreanName, row.EnglishName, row.Symbol)
 	sector := firstNonEmptyString(row.Industry, "기타")
@@ -663,7 +815,7 @@ func lsOverseasProbeExchanges(exgubun string) []string {
 	}
 }
 
-const defaultLSOverseasFeedSymbols = "NAS:AAPL,NAS:NVDA,NAS:MSFT,NAS:AMZN,NAS:META,NAS:GOOGL,NAS:AVGO,NAS:AMD,NAS:MU,NAS:SPCX,NAS:SNDK,NAS:TSLA,NAS:PLTR,NAS:QQQ,NAS:SOXX,NYS:KO,NYS:JPM,NYS:XOM,NYS:WMT,NYS:LLY,AMS:SPY,AMS:DIA,AMS:IWM"
+const defaultLSOverseasFeedSymbols = "NAS:AAPL,NAS:NVDA,NAS:MSFT,NAS:AMZN,NAS:META,NAS:GOOGL,NAS:AVGO,NAS:AMD,NAS:MU,NAS:SPCX,NAS:SNDK,NAS:TSLA,NAS:PLTR,NAS:QQQ,NAS:SOXX,NYS:KO,NYS:JPM,NYS:XOM,NAS:WMT,NYS:LLY,AMS:SPY,AMS:DIA,AMS:IWM"
 
 func lsAssistSymbol(symbol string, exchange string, englishName string, koreanName string, industry string, aliases ...string) lsOverseasSymbol {
 	symbol = strings.ToUpper(strings.TrimSpace(symbol))
@@ -726,7 +878,7 @@ var lsSearchAssistOverseasSymbolsTable = []lsOverseasSymbol{
 	lsAssistSymbol("MCD", "NYS", "McDonald's Corp", "맥도날드", "소비재", "McDonalds"),
 	lsAssistSymbol("HD", "NYS", "Home Depot Inc", "홈디포", "소비재", "Home Depot"),
 	lsAssistSymbol("COST", "NAS", "Costco Wholesale Corp", "코스트코", "소비재", "Costco"),
-	lsAssistSymbol("WMT", "NYS", "Walmart Inc", "월마트", "소비재", "Walmart"),
+	lsAssistSymbol("WMT", "NAS", "Walmart Inc", "월마트", "소비재", "Walmart"),
 	lsAssistSymbol("KO", "NYS", "Coca-Cola Co", "코카콜라", "소비재", "Coca Cola"),
 	lsAssistSymbol("JPM", "NYS", "JPMorgan Chase & Co", "JP모건", "금융", "JPMorgan"),
 	lsAssistSymbol("XOM", "NYS", "Exxon Mobil Corp", "엑슨모빌", "에너지", "Exxon"),
@@ -766,7 +918,7 @@ func enrichLSOverseasSymbol(row lsOverseasSymbol) lsOverseasSymbol {
 		if row.EnglishName == "" || strings.EqualFold(row.EnglishName, row.Symbol) {
 			row.EnglishName = assist.EnglishName
 		}
-		if row.Industry == "" || row.Industry == "LS VERIFIED TICKER" || row.Industry == "LS FEED" {
+		if row.Industry == "" || row.Industry == "LS FEED" {
 			row.Industry = assist.Industry
 		}
 		if len(row.Aliases) == 0 {
@@ -835,14 +987,17 @@ func lsOverseasExchCDForInput(exchange string) string {
 }
 
 func lsOverseasExchangeFromCodes(exchcd string, rawExchange string, exchangeName string) string {
+	// LS g3104 names the venue in Korean (2026-10-21 live: SPY/DIA/IWM 81
+	// "아멕스", AAPL 82 "나스닥", KO 81 "뉴욕"); exchcd 81 alone does not
+	// separate NYSE from AMEX/Arca.
 	haystack := strings.ToUpper(strings.TrimSpace(rawExchange + " " + exchangeName))
-	if strings.Contains(haystack, "AMEX") || strings.Contains(haystack, "ARCA") || strings.Contains(haystack, "AMS") {
+	if strings.Contains(haystack, "AMEX") || strings.Contains(haystack, "ARCA") || strings.Contains(haystack, "AMS") || strings.Contains(haystack, "아멕스") {
 		return "AMS"
 	}
-	if strings.Contains(haystack, "NAS") {
+	if strings.Contains(haystack, "NAS") || strings.Contains(haystack, "나스닥") {
 		return "NAS"
 	}
-	if strings.Contains(haystack, "NYSE") || strings.Contains(haystack, "NYS") {
+	if strings.Contains(haystack, "NYSE") || strings.Contains(haystack, "NYS") || strings.Contains(haystack, "뉴욕") {
 		return "NYS"
 	}
 	switch strings.TrimSpace(exchcd) {

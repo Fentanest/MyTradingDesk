@@ -95,7 +95,7 @@ func TestG3190PagesCompletePastOldLimitAndStopAtN(t *testing.T) {
 		t.Run(group, func(t *testing.T) {
 			store, calls := g3190PagesStore(t, g3190Pages(t))
 			preloadLSOverseasMaster(t, store, group)
-			items, stale, err := store.load(context.Background(), "prod", "US", group)
+			items, _, stale, err := store.load(context.Background(), "prod", "US", group)
 			wantRows, wantNAS, wantNYS := 17, 11, 6
 			if group == "2" {
 				wantRows, wantNYS = 11, 0
@@ -115,7 +115,7 @@ func TestG3190PagesCompletePastOldLimitAndStopAtN(t *testing.T) {
 			if len(store.cache["US:"+group].items) != wantRows {
 				t.Fatal("memory cache incomplete")
 			}
-			if _, _, err := store.load(context.Background(), "prod", "US", group); err != nil || calls["2"] != wantNAS || calls["1"] != wantNYS {
+			if _, _, _, err := store.load(context.Background(), "prod", "US", group); err != nil || calls["2"] != wantNAS || calls["1"] != wantNYS {
 				t.Fatalf("cache reuse: err=%v calls=%v", err, calls)
 			}
 		})
@@ -123,7 +123,7 @@ func TestG3190PagesCompletePastOldLimitAndStopAtN(t *testing.T) {
 }
 
 func TestG3190IncompletePagesNeverCache(t *testing.T) {
-	for _, scenario := range []string{"limit", "cursor-repeat", "second-group-failure", "empty-continuing"} {
+	for _, scenario := range []string{"limit", "cursor-repeat", "second-group-failure", "empty-continuing", "igw40011-final", "null-blocks-final", "symbol-less-row-final"} {
 		t.Run(scenario, func(t *testing.T) {
 			pages := g3190Pages(t)
 			wantError, wantNAS, wantNYS := "incomplete", 1, 0
@@ -145,6 +145,20 @@ func TestG3190IncompletePagesNeverCache(t *testing.T) {
 				wantError, wantNAS, wantNYS = "IGW99999", 11, 1
 			case "empty-continuing":
 				pages["2"][0].Payload["g3190OutBlock1"] = []any{}
+			case "igw40011-final":
+				// The client passes IGW40011 without an OutBlock check; without a
+				// continuation header it read as a complete empty group.
+				pages["2"][0] = g3190Page{Headers: map[string]string{}, Payload: map[string]any{"rsp_cd": "IGW40011", "rsp_msg": "조회할 자료가 없습니다."}}
+				wantError = "IGW40011"
+			case "null-blocks-final":
+				// Success code but null blocks and no continuation header: not
+				// the documented last page (header object + row array).
+				pages["2"][0] = g3190Page{Headers: map[string]string{}, Payload: map[string]any{"rsp_cd": "00000", "g3190OutBlock": nil, "g3190OutBlock1": nil}}
+			case "symbol-less-row-final":
+				// A row that names no symbol is not the documented empty last
+				// page ([]); dropping it must not finish the group as empty.
+				pages["2"][0] = g3190Page{Headers: map[string]string{"tr_cont": "N"}, Payload: map[string]any{
+					"rsp_cd": "00000", "g3190OutBlock": map[string]any{"cts_value": ""}, "g3190OutBlock1": []any{map[string]any{}}}}
 			}
 			store, calls := g3190PagesStore(t, pages)
 			preloadLSOverseasMaster(t, store, "0")
