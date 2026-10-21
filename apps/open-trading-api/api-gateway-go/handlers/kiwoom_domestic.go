@@ -367,7 +367,7 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	// input is evidence of the exchange where this order was submitted.
 	rawPending, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
 	if err != nil {
-		return nil, err
+		return nil, brokerPreflightError(err)
 	}
 	venue, err := kiwoomOriginalVenue(rawPending, req.OrderNo, req.StockCode)
 	if err != nil {
