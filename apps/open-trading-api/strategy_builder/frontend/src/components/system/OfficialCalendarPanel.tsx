@@ -58,7 +58,7 @@ export function OfficialCalendarPanel({ status, busy, authorized, notice, onColl
       <button className="ds-btn" disabled={!authorized || busy || status?.running} onClick={onCollect}>
         {busy || status?.running ? "공식 달력 수집 진행 중" : "공식 달력 지금 수집"}
       </button>
-      {!authorized ? <p className="ds-caption">아래 자격증명 현황에서 운영자 토큰을 입력해 주세요.</p> : null}
+      {!authorized ? <p className="ds-caption">관리자 인증 필요</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
       <table className="ds-table" style={{ width: "100%" }}>
         <thead><tr><th>출처</th><th>최근 결과</th><th>마지막 성공 (한국 시각)</th></tr></thead>

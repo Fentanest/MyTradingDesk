@@ -51,7 +51,7 @@ test("P8-T4-F1: 잔고 성공 뒤 재조회 실패는 이전 잔고와 마지막
     setOverlay: (update: (prev: DeskLiveOverlay) => DeskLiveOverlay) => { overlay = update(overlay); },
   }) as (domain: string, error: unknown) => void;
   failAccount("account", new Error("HTTP 503 fixture"));
-  assert.deepEqual(overlay.account, { ...account, stale: true, staleReason: "HTTP 503 fixture" });
+  assert.deepEqual(overlay.account, { ...account, stale: true, staleReason: "조회 실패" }); // SW-INT2: English/HTTP text is not shown
   assert.deepEqual(overlay.holdings, []);
   assert.equal(status.account.syncedAt, "11:32:12");
   const page = source("DeskPage.tsx");

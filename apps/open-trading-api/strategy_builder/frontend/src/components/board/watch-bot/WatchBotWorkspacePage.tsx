@@ -711,7 +711,7 @@ export function WatchBotWorkspacePage({
               <div className="ds-card-head">
                 <div>
                   <strong className="ds-data-lg">작업 소유권 입장</strong>
-                  <p className="ds-caption">근거가 없거나 실행 계좌 범위가 불명확한 보유분은 계좌 전체 수량으로 추측하지 않습니다. 종목별 소유 수량과 범위를 확정하기 전까지 해당 작업의 매수·매도를 모두 차단합니다.</p>
+                  <p className="ds-caption">소유 수량·계좌 미확정 작업 · 매수·매도 차단</p>
                 </div>
                 <span className={`ds-badge ${ownershipAdmissions.length + ownershipIssues.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{ownershipAdmissions.length + ownershipIssues.length}건 필요</span>
               </div>
@@ -726,7 +726,7 @@ export function WatchBotWorkspacePage({
                       return (
                         <tr key={rowKey}>
                           <td>{job.name}<div className="ds-caption">{job.id}</div></td>
-                          <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{watchBotMessage(issue.message)}</div><div className="ds-caption">보유 확인: {watchBotStatusLabel(issue.status)} · 근거: {watchBotStatusLabel(issue.provenance_source)} · 저장 범위: {watchBotStatusLabel(issue.provider)} / {watchBotStatusLabel(issue.profile)}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
+                          <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{watchBotMessage(issue.message)}</div><div className="ds-caption">보유 확인: {watchBotStatusLabel(issue.status)} · 출처: {watchBotStatusLabel(issue.provenance_source)} · 저장 범위: {watchBotStatusLabel(issue.provider)} / {watchBotStatusLabel(issue.profile)}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
                           <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
                             {issue.kind === "execution_scope_mismatch" ? <span className="ds-caption">증권사 보유 수량 확인 필요</span> : issue.kind.startsWith("ownership_scope_") ? <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipScopeConfirmation(job, issue)}>현재 실행 범위로 확인</button> : null}
                             {issue.job_owned_quantity > 1 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipQuantityAdjustment(job, issue)}>작업 소유 수량 조정</button> : null}

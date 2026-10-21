@@ -6,6 +6,7 @@
  * 않는다. operator bearer와 challenge는 수동 capture에만 사용한다.
  */
 
+import { screenText } from "@/lib/api/client";
 import { decodePortfolioPage, type NativeHolding, type NativeTotal, type PerformanceState } from "./portfolio-contract";
 import { apiGet, apiPost, type ApiResponse } from "./client";
 
@@ -120,7 +121,7 @@ export type PortfolioCaptureResponse = {
 
 function requireData<T>(response: ApiResponse<T>): T {
   if (response.status !== "success" || !response.data) {
-    throw new Error(response.message || "포트폴리오 응답에 data가 없습니다.");
+    throw new Error(screenText(response.message, "포트폴리오 조회 실패"));
   }
   return response.data;
 }
@@ -160,5 +161,5 @@ export async function capturePortfolioSnapshots(
 }
 
 export function portfolioErrorMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : "포트폴리오 요청을 완료하지 못했습니다.";
+  return screenText(cause instanceof Error ? cause.message : "", "포트폴리오 조회 실패");
 }

@@ -199,7 +199,7 @@ const INDICATOR_CATALOG: IndicatorDefinition[] = [
   {
     id: "price_source",
     name: "Price Source",
-    nameKo: "캔들 소스",
+    nameKo: "봉 가격",
     category: "misc",
     description: "선택한 종목/지수와 시간봉의 캔들 필드를 그대로 가져옵니다.",
     params: [],

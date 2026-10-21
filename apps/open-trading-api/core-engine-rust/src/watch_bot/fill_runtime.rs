@@ -71,7 +71,7 @@ impl NativeFillKind {
         Ok(match fill_kind {
             FillDeliveryKind::None => {
                 return Err(format!(
-                    "실행 브로커 {provider}는 fill 사건을 지원하지 않습니다"
+                    "{provider} 체결 알림 미지원"
                 ));
             }
             FillDeliveryKind::Reconciled => NativeFillKind::None,
@@ -227,7 +227,7 @@ pub(super) fn validate_fill_entrypoint_startability(
     });
     if has_fill && !has_starter && !has_persisted_owned_pending_order(&snapshot.fills) {
         return Err(
-            "fill 계열 entrypoint만 있는 잡은 최초 주문을 만들 사건이 없어 시작할 수 없습니다. bar_close/quote_tick/session_open/session_close 중 하나를 함께 선택하세요. 재기동 잡은 이 잡 소유의 지속 pending 주문이 있을 때만 fill-only 대기를 허용합니다."
+            "체결 사건만으로는 시작 불가 · 봉 마감·시세·장 시작·장 마감 중 하나 추가"
                 .to_string(),
         );
     }
@@ -245,11 +245,11 @@ pub(super) async fn resolve_fill_source_spec(
     let authored_fill = plan.entrypoints.iter().any(|entrypoint| matches!(entrypoint.trigger.as_str(), "order_fill" | "position_closed"));
     if !plan.risk.protection.enabled() && !authored_fill { return Ok(None); }
     if snapshot.config.dry_run {
-        return if authored_fill { Err("dry-run은 실제 broker fill 소스를 구독하지 않습니다".to_string()) } else { Ok(None) };
+        return if authored_fill { Err("모의 작업은 실제 체결 알림을 받지 않음".to_string()) } else { Ok(None) };
     }
     if has_unresolved_live_order_intent(&snapshot.fills) {
         return Err(
-            "broker order id가 없는 미결 주문 intent를 REST 주문이력으로 대사하기 전에는 fill source를 열 수 없습니다"
+            "주문번호 미확인 주문 확인 전 · 체결 알림 대기"
                 .to_string(),
         );
     }
@@ -308,23 +308,28 @@ async fn fetch_fill_delivery_kind(
         .get(&url)
         .send()
         .await
-        .map_err(|error| format!("execution provider capability 조회 실패: {error}"))?;
+        .map_err(|error| {
+            tracing::warn!(%error, "execution provider capability request");
+            "증권사 지원 기능 조회 실패".to_string()
+        })?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!(
-            "execution provider capability 조회가 HTTP {status}로 실패했습니다"
-        ));
+        tracing::warn!(%status, "execution provider capability status");
+        return Err("증권사 지원 기능 조회 실패".to_string());
     }
     let capabilities = response
         .json::<ExecutionProviderCapabilities>()
         .await
-        .map_err(|error| format!("execution provider capability 응답 형식 오류: {error}"))?;
+        .map_err(|error| {
+            tracing::warn!(%error, "execution provider capability decode");
+            "증권사 지원 기능 응답 오류".to_string()
+        })?;
     capabilities
         .providers
         .into_iter()
         .find(|item| item.provider.eq_ignore_ascii_case(provider))
         .map(|item| item.fill_kind)
-        .ok_or_else(|| format!("실행 브로커 {provider}의 fill capability가 없습니다"))
+        .ok_or_else(|| format!("{provider} 체결 알림 미지원"))
 }
 
 fn native_fingerprint(native: &NativeFillKind) -> u64 {
@@ -1034,7 +1039,7 @@ async fn run_reconcile_supervisor(
                 &job_id,
                 &source_name,
                 "reconciling",
-                "broker 주문이력의 신규 체결분을 대사 중입니다.",
+                "주문 내역 신규 체결 확인 중",
                 0,
             )
             .await;
@@ -1103,7 +1108,7 @@ async fn reconcile_once(
         .await
         .ok_or_else(|| format!("job not found: {job_id}"))?;
     if has_unresolved_live_order_intent(&snapshot.fills) {
-        return Err("미결 주문 intent 대사 전 fill cursor를 열 수 없습니다".to_string());
+        return Err("미결 주문 확인 전 · 체결 확인 대기".to_string());
     }
     let end = if spec.money.is_us() {
         chrono::NaiveDate::parse_from_str(

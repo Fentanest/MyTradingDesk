@@ -8,7 +8,9 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -110,6 +112,72 @@ func normalizeErrorBody(status int, body []byte) ([]byte, error) {
 	})
 }
 
+var (
+	hangulText     = regexp.MustCompile(`[가-힣]`)
+	httpStatusText = regexp.MustCompile(`\(?\s*HTTP\s*\d{3}\s*\)?`)
+)
+
+// publicErrorLabels are the short screen labels for a status whose server text
+// is English or internal (SW-INT2 SW-TXT). The original text stays in the log.
+var publicErrorLabels = map[int]string{
+	fiber.StatusBadRequest:          "요청 확인 필요",
+	fiber.StatusUnauthorized:        "인증 필요",
+	fiber.StatusForbidden:           "권한 없음",
+	fiber.StatusNotFound:            "찾을 수 없음",
+	fiber.StatusMethodNotAllowed:    "지원하지 않는 요청",
+	fiber.StatusConflict:            "상태 충돌",
+	fiber.StatusGone:                "지원 종료",
+	fiber.StatusUnprocessableEntity: "입력 확인 필요",
+	fiber.StatusTooManyRequests:     "요청 한도 초과",
+	fiber.StatusInternalServerError: "처리 실패",
+	fiber.StatusBadGateway:          "조회 실패",
+	fiber.StatusServiceUnavailable:  "사용 불가",
+	fiber.StatusGatewayTimeout:      "응답 지연",
+}
+
+// publicErrorMessage keeps a Korean message without HTTP status fragments and
+// replaces English/internal text with the status label.
+func publicErrorMessage(status int, message string) string {
+	cleaned := strings.TrimSpace(httpStatusText.ReplaceAllString(message, ""))
+	if hangulText.MatchString(cleaned) {
+		return cleaned
+	}
+	if label, ok := publicErrorLabels[status]; ok {
+		return label
+	}
+	return "요청 실패"
+}
+
+// publicErrorBody rewrites the envelope message for the screen.
+func publicErrorBody(c *fiber.Ctx, status int, body []byte) []byte {
+	var envelope map[string]any
+	if json.Unmarshal(body, &envelope) != nil {
+		return body
+	}
+	// Order mutation envelopes (error_code) keep their message: the desk
+	// classifies send/no-send from it and shows only its Korean hint lines.
+	if _, ok := envelope["error_code"]; ok {
+		return body
+	}
+	if details, ok := envelope["details"].(map[string]any); ok {
+		if _, ok := details["error_code"]; ok {
+			return body
+		}
+	}
+	message, _ := envelope["message"].(string)
+	public := publicErrorMessage(status, message)
+	if public == message {
+		return body
+	}
+	log.Printf("http %d %s %s: %s", status, c.Method(), c.Path(), message)
+	envelope["message"] = public
+	rewritten, err := json.Marshal(envelope)
+	if err != nil {
+		return body
+	}
+	return rewritten
+}
+
 func StandardizeHTTPErrors(c *fiber.Ctx) error {
 	if err := c.Next(); err != nil {
 		status := fiber.StatusInternalServerError
@@ -118,6 +186,10 @@ func StandardizeHTTPErrors(c *fiber.Ctx) error {
 		if errors.As(err, &fiberError) {
 			status = fiberError.Code
 			message = fiberError.Message
+		}
+		if public := publicErrorMessage(status, message); public != message {
+			log.Printf("http %d %s %s: %s", status, c.Method(), c.Path(), message)
+			message = public
 		}
 		return writeErrorEnvelope(c, status, message, nil)
 	}
@@ -128,8 +200,9 @@ func StandardizeHTTPErrors(c *fiber.Ctx) error {
 	}
 	body, err := normalizeErrorBody(status, c.Response().Body())
 	if err != nil {
-		return writeErrorEnvelope(c, fiber.StatusInternalServerError, "internal server error", nil)
+		return writeErrorEnvelope(c, fiber.StatusInternalServerError, "처리 실패", nil)
 	}
+	body = publicErrorBody(c, status, body)
 	c.Response().Header.Del(fiber.HeaderContentLength)
 	c.Response().Header.SetContentType(fiber.MIMEApplicationJSONCharsetUTF8)
 	c.Response().SetBodyRaw(body)

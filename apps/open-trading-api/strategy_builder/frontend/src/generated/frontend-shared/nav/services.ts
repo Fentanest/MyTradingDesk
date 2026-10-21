@@ -202,7 +202,7 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     service: "trading",
     label: "수수료·세금 설정",
     shortLabel: "설정",
-    description: "계좌별 수수료 기본값·오버레이와 세금 근거",
+    description: "계좌별 수수료·세금 설정",
     icon: "settings",
   },
   {

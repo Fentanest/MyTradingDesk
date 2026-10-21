@@ -6,6 +6,7 @@
  * 덮는 방식과 광역 class-substring 보정은 background-image가 남으므로 기각했다.
  */
 
+import { screenText } from "@/lib/api/client";
 import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import {
   Upload,
@@ -145,7 +146,7 @@ export function BuilderWorkspacePage() {
       validationErrors.forEach((msg) => toast.error(msg));
     } catch (error) {
       toast.error(
-        `YAML 파싱 실패: ${error instanceof Error ? error.message : "알 수 없는 오류"}`,
+        screenText(error instanceof Error ? error.message : "", "YAML 형식 오류"),
       );
     }
   }, [activateWorkspace, builder, toast]);
@@ -250,7 +251,7 @@ export function BuilderWorkspacePage() {
         toast.success("YAML을 전략 빌더 상태에 반영했습니다.");
         return null;
       } catch (error) {
-        return error instanceof Error ? error.message : "YAML 적용 중 알 수 없는 오류가 발생했습니다.";
+        return screenText(error instanceof Error ? error.message : "", "YAML 적용 실패");
       }
     },
     [builder, toast],

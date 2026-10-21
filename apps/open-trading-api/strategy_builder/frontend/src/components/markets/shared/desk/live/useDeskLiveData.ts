@@ -301,7 +301,7 @@ function snapshotSparkSeries(store: Map<string, SparkEntry>): {
  * 어느 쪽인지 알 수 없다. `md:feed:status` 의 샤드 수가 그걸 가른다.
  */
 function describeFeedStatus(res: RealtimeFeedStatus): string {
-  if (!res.configured) return "게이트웨이에 실시간 피드가 설정되지 않았습니다";
+  if (!res.configured) return "실시간 시세 미설정";
   if (res.reachable === false) {
     return res.error ? `피드 상태 조회 불가 (${res.error})` : "피드 상태 조회 불가";
   }

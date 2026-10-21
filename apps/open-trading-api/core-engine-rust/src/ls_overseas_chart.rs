@@ -3980,8 +3980,10 @@ fn market_hours_note(market_open_local: &str, market_close_local: &str) -> Strin
     // 실측(2026-08-07 AAPL): s_time=200000, e_time=180000. 종료가 시작보다 이르므로
     // 한 거래일이 자정을 넘긴다는 뜻이다 — 그 사실을 문장이 직접 말하게 한다.
     let overnight = open.len() == 6 && close.len() == 6 && close < open;
-    let mut note = format!(
-        "LS 헤더 장 운영 구간(현지 ET): 시작 {} / 종료 {}{}.",
+    // Screen text: the window only. A header is one observation, not a
+    // provider-wide absence policy, so no verdict about empty slots is added.
+    format!(
+        "장 운영(ET) {}~{}{}",
         if open.is_empty() {
             "-".to_string()
         } else {
@@ -3993,11 +3995,7 @@ fn market_hours_note(market_open_local: &str, market_close_local: &str) -> Strin
             fmt(close)
         },
         if overnight { "(익일)" } else { "" }
-    );
-    // A header is one observation, not a provider-wide, all-date absence
-    // policy. The dated g3203 policy supplies any stronger window verdict.
-    note.push_str(" 헤더 밖 빈 슬롯의 원인은 별도 정책 증거가 없으면 미확인이다.");
-    note
+    )
 }
 
 #[cfg(test)]
@@ -5495,8 +5493,7 @@ mod tests {
         // supply verdict. Only a dated policy window may carry that state.
         let hours = out["market_hours_note"].as_str().unwrap();
         assert!(hours.contains("18:00"), "{hours}");
-        assert!(hours.contains("미확인"), "{hours}");
-        assert!(!hours.contains("공급 종료"), "{hours}");
+        assert!(!hours.contains("공급 종료") && !hours.contains("헤더"), "{hours}");
 
         // 헤더가 다른 값을 주면 "계약본 표 단독"이라고 정직하게 말한다.
         let mut f = fetch_with(vec![bar("20260806", "213000")]);

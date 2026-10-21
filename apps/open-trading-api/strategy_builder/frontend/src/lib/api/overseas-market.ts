@@ -18,7 +18,7 @@ import {
  * 전달한다. 클라이언트가 호출을 늘려 공백을 메우거나 다른 공급자로 자동 폴백하는
  * 안은 기각했고, 불완전 여부와 서버가 증명한 사유를 그대로 보존한다.
  */
-import { ApiError, apiGet, apiGetSharedExecution, getStoredExecutionBroker, type ApiRequestOptions } from "./client";
+import { ApiError, apiGet, apiGetSharedExecution, getStoredExecutionBroker, screenText, type ApiRequestOptions } from "./client";
 import {
   getLsRealtimeOrderbook,
   getLsRealtimePrices,
@@ -1679,8 +1679,8 @@ async function fetchOverseasLsChart(args: {
   const labelingNote = !shiftBack
     ? ""
     : barLabeling === "interval_end"
-      ? "구 서버(구간 끝 라벨) — 클라이언트가 한 주기 되돌려 그림"
-      : "서버가 봉 라벨 규약(bar_labeling)을 밝히지 않음 — 구 서버로 보고 한 주기 되돌림";
+      ? "봉 시각 보정"
+      : "봉 시각 보정";
   const bars: OverseasLsChartBar[] = [];
   for (const raw of response?.candles ?? []) {
     const labelTs = toNumber(raw.ts);
@@ -1945,31 +1945,20 @@ export async function getOverseasChartSeries(args: {
     return null;
   }
 
+  // 화면에는 짧은 상태만 — 서버 사유 원문·봉 시각 규약 설명은 옮기지 않는다.
   const notes: string[] = [];
   if (series.stale) notes.push("마지막 조회");
-  if (series.error) notes.push(series.error);
+  if (series.error) notes.push("조회 실패");
   // 일봉은 **오늘 봉만 실패**한 경우다. 분봉은 과거 provider가 요청 범위를 확보하지
   // 못한 경우도 같은 호환 필드로 오므로 "오늘"이라고 좁혀 말하지 않는다.
-  if (series.liveError) {
-    notes.push(
-      series.minute
-        ? `분봉 조회 실패: ${series.liveError}`
-        : `오늘 봉 조회 실패: ${series.liveError}`,
-    );
-  }
-  // 페이지 상한 또는 완료 거래일 공백으로 요청 범위가 불완전하다. 서버의 정확한
-  // 사유를 우선하고, 구 서버처럼 사유가 없을 때만 호환 문구를 쓴다.
-  if (series.truncated) {
-    notes.push(series.truncatedReason || "페이지 상한에 걸려 앞 구간이 잘렸습니다");
-  }
+  if (series.liveError) notes.push(series.minute ? "분봉 일부 조회 실패" : "오늘 봉 조회 실패");
+  if (series.truncated) notes.push("앞 구간 일부");
   if (series.labelingNote) notes.push(series.labelingNote);
-  // LS 헤더 `e_time` 은 실측 ET 18:00 인데 애프터 창은 20:00 까지다. 이 페이지는
-  // 하루치를 통짜로 그리므로 그 공백이 실제로 보인다 — 사유를 안 적으면 사용자가
-  // 결측/피드 장애로 읽는다. 일봉 계열에는 그런 공백이 없어 붙이지 않는다.
+  // LS 장 운영 구간 종료(ET 18:00) 뒤 공백을 결측으로 읽지 않도록 짧게 적는다.
   if (minute && series.marketHoursNote) notes.push(series.marketHoursNote);
 
   const points = lsChartToIntradayPoints(series.bars);
-  const emptyReason = series.emptyReason;
+  const emptyReason = series.emptyReason ? screenText(series.emptyReason, "자료 없음") : "";
 
   // 조회 자체가 실패한 것이면 "데이터 없음"이 아니다 — 호출부가 오류로 다루게
   // null 을 돌려 준다. 봉이 0이지만 실패가 아니면(휴장 등) 빈 계열 + 사유다.

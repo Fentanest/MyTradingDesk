@@ -53,7 +53,7 @@ func buildInvestorFlowPayload(d *Deps, c *fiber.Ctx, code, market string, scope 
 	if estimateErr != nil {
 		estimate = fiber.Map{
 			"available": false,
-			"note":      "장중 추정치는 외국인/기관만 제공되며 현재 조회에 실패했습니다.",
+			"note":      "장중 가집계 조회 실패",
 			"slots":     []fiber.Map{},
 			"error":     estimateErr.Error(),
 		}
@@ -75,28 +75,24 @@ func buildInvestorFlowPayload(d *Deps, c *fiber.Ctx, code, market string, scope 
 	}
 	memberSnapshot, memberSnapshotErr := fetchMemberSnapshotViewLS(d, c, code, market)
 
-	notes := []string{
-		fmt.Sprintf("한투 연속조회·한투 전용 디스크 이력에서 받은 %d거래일 수급과 KIS 장중 추정치를 제공합니다. 당일 일별 수급은 15:40 이후 제공됩니다. 장중 추정치는 외국인/기관만 지원됩니다.", len(history)),
-		fmt.Sprintf("0442식 선택 종목 구성은 KIS 0416 추정 슬롯으로 복원했고, 0440·0441 전체 표는 별도 데스크에서 제공합니다. 현재 기준 범위는 %s입니다.", investorScopeLabel(scope)),
-	}
+	// Short facts only; TR names and procedure explanations stay out of the screen.
+	notes := []string{}
 	if len(history) > 0 {
 		if complete, ok := history[0]["history_complete"].(bool); ok && !complete {
-			notes = append(notes, "한투 과거 이력 조회 미완료 — 확보된 구간만 표시합니다.")
+			notes = append(notes, "과거 이력 일부")
 		}
 		if history[0]["cache_error"] != nil {
-			notes = append(notes, "한투 이력 디스크 기록 실패 — 이번 조회 결과만 표시합니다.")
+			notes = append(notes, "이력 저장 실패")
 		}
 	}
 	if historyErr != nil {
-		notes = append(notes, "한투 상세 수급 이력은 현재 조회에 실패했습니다.")
+		notes = append(notes, "상세 수급 조회 실패")
 	}
 	if foreignTrendErr != nil {
-		notes = append(notes, "KIS 0433 외국계 시간흐름은 현재 조회에 실패했습니다.")
-	} else {
-		notes = append(notes, "외국계 시간흐름은 KIS 0433(KRX) 기준입니다.")
+		notes = append(notes, "외국계 시간흐름 조회 실패")
 	}
 	if memberSnapshotErr != nil {
-		notes = append(notes, "회원사 스냅샷은 현재 조회에 실패했습니다.")
+		notes = append(notes, "회원사 조회 실패")
 	}
 
 	return fiber.Map{
@@ -112,7 +108,7 @@ func buildInvestorFlowPayload(d *Deps, c *fiber.Ctx, code, market string, scope 
 		"foreign_time_trend":        foreignTrend,
 		"foreign_time_trend_status": foreignTrendStatus,
 		"member_snapshot":           memberSnapshot,
-		"note":                      strings.Join(notes, " "),
+		"note":                      strings.Join(notes, " · "),
 	}, investorFlowTRID, nil
 }
 
@@ -192,7 +188,6 @@ func fetchInvestorTrendEstimate(d *Deps, c *fiber.Ctx, code string) (fiber.Map, 
 		"available": true,
 		"source":    "kis",
 		"tr":        investorTrendEstimateTRID,
-		"note":      "KIS 0416 외국인·기관 장중 추정 입력 시각은 공식 안내상 변동될 수 있습니다.",
 		"slots":     slots,
 	}, nil
 }
@@ -200,15 +195,15 @@ func fetchInvestorTrendEstimate(d *Deps, c *fiber.Ctx, code string) (fiber.Map, 
 func estimateSlotLabel(slot string) string {
 	switch slot {
 	case "1":
-		return "1차 추정 (09:30/10:00)"
+		return "1차 (09:30/10:00)"
 	case "2":
-		return "2차 추정 (11:20)"
+		return "2차 (11:20)"
 	case "3":
-		return "3차 추정 (13:20)"
+		return "3차 (13:20)"
 	case "4":
-		return "4차 추정 (14:30)"
+		return "4차 (14:30)"
 	default:
-		return fmt.Sprintf("%s차 추정", slot)
+		return fmt.Sprintf("%s차", slot)
 	}
 }
 

@@ -5,6 +5,7 @@
  * 카드 표기는 억원(÷100)이며 결측은 null과 원천 사유를 보존한다.
  */
 
+import { screenText } from "@/lib/api/client";
 import {
   getInvestorDailyTrend,
   type InvestorTimeTrendInvestors,
@@ -54,7 +55,7 @@ export async function fetchMarketNetBuy(scope: MarketNetBuyScope, mode?: string)
   void mode; // 공개 시장 데이터는 계좌 모드와 무관하다.
   const response = await getInvestorDailyTrend(SCOPE_MARKET[scope], "K");
   if (response.status !== "success" || !response.data) {
-    throw new Error(response.message || "한투 시장별 일별 투자자 조회 실패");
+    throw new Error(screenText(response.message, "시장별 투자자 조회 실패"));
   }
   const latest = response.data.rows.at(-1);
   if (!latest?.date) {

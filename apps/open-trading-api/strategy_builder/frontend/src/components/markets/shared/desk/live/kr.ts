@@ -37,7 +37,7 @@ import {
   quoteStreamCodes,
 } from "./domain-factories";
 import { getAccountInfo } from "@/lib/api/account";
-import { ApiError, getStoredExecutionBroker } from "@/lib/api/client";
+import { ApiError, getStoredExecutionBroker, screenText } from "@/lib/api/client";
 import type { AftermarketSupport } from "@/lib/api/aftermarket-support";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
@@ -535,7 +535,7 @@ async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   );
   const data = response.data;
   if (response.status !== "success" || !data) {
-    throw new Error(response.message || "시세 상세 조회 실패");
+    throw new Error(screenText(response.message, "시세 상세 조회 실패"));
   }
   const rows: { label: string; value: string; tone?: string }[] = [];
   if (data.volume > 0) rows.push({ label: "거래량", value: formatShareCount(data.volume) });
@@ -1147,7 +1147,7 @@ async function fetchIntradayHistory(
     ...(date ? { date } : {}),
   });
   if (response.status !== "success" || !response.data) {
-    throw new Error(response.message ?? "국장 저장 기록 조회 실패");
+    throw new Error(screenText(response.message, "국장 저장 기록 조회 실패"));
   }
   return mapRecordedTrendHistory(response.data, formatKstMinuteEpochMilliseconds);
 }
@@ -1197,7 +1197,7 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
   const response = await getInvestorFlow(code);
   const data = response.data;
   if (response.status !== "success" || !data) {
-    throw new Error(response.message || "수급 조회 실패");
+    throw new Error(screenText(response.message, "수급 조회 실패"));
   }
 
   const flow: Partial<DeskFlow> = {};
@@ -1393,7 +1393,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       mergeInvestorBaseline(key, rows);
       filled = true;
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "빈 응답";
+      const reason = screenText(error instanceof Error ? error.message : "", "조회 실패");
       flow.marketInvestorUnavailableReason = `투자자 수급 조회 실패: ${reason}`;
       notes.push(flow.marketInvestorUnavailableReason);
     }
@@ -1513,6 +1513,11 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         cashReason: balance.cash_reason ?? (tossCashUnavailable ? "주문가능 현금 조회 실패" : undefined),
         totalEvalStatus: tossCashUnavailable ? "partial" : balance.valuation_status ?? "complete",
       } : {}),
+      // 키움 등: 예수금만 실패한 200 응답은 현금 미조회·총평가 일부로 표시한다(0원 아님).
+      ...(accountRes.provider !== "toss" && (balance.cash_state === "unavailable" || balance.valuation_status === "partial") ? {
+        cashState: balance.cash_state === "unavailable" ? "unavailable" as const : "actual" as const,
+        totalEvalStatus: "partial" as const,
+      } : {}),
       buyAmount: balance.purchase_amount ?? null,
       evalAmount: balance.eval_amount ?? null,
       totalEval: balance.total_eval,
@@ -1532,8 +1537,8 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익 자료 없음",
       accountRes.provider === "toss"
         ? tossCashUnavailable
-          ? `주문가능 현금 확인 불가 — ${balance.cash_reason ?? "조회 실패"}`
-          : "주문가능 현금은 출금가능·예수금과 다를 수 있음"
+          ? "주문가능 현금 확인 불가"
+          : "주문가능 현금 기준"
         : undefined,
     ].filter(Boolean).join(" · "),
   });

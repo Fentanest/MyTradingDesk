@@ -125,7 +125,7 @@ export function DeskIntradayPanel({
           <button onClick={() => setTab("live")} className="ds-btn ds-btn--sm ds-btn--ghost">기록 종료</button>
         )}
         {unconfirmedCount > 0 ? (
-          <span className="ds-badge ds-badge--warning" data-desk-intraday-unconfirmed="" title="거래 시간 미확인 봉은 가중평균 계산에서 제외됩니다.">
+          <span className="ds-badge ds-badge--warning" data-desk-intraday-unconfirmed="" title="가중평균 미포함">
             거래 시간 미확인 {unconfirmedCount}점
           </span>
         ) : null}
@@ -473,7 +473,7 @@ function DeskOrderActivityPanelImpl({
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>미체결 / 주문</span>
           <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
-            {status.phase === "pending" ? "동기화 중" : status.phase === "failed" ? "조회 실패" : "소스 미제공"}
+            {status.phase === "pending" ? "동기화 중" : status.phase === "failed" ? "조회 실패" : "미제공"}
           </span>
         </div>
         <div style={{ padding: "var(--ds-space-md)" }}>

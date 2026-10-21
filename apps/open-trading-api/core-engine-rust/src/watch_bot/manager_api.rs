@@ -232,7 +232,7 @@ impl WatchBotManager {
                                 job.runtime.last_error =
                                     Some(format!("beta/alpha capability gate: {error}"));
                                 job.runtime.recovery_note = Some(
-                                    "benchmark capability를 충족한 뒤 다시 시작해야 합니다."
+                                    "비교 지수 조건 미충족 · 재시작 필요"
                                         .to_string(),
                                 );
                                 workspace_dirty = true;
@@ -627,7 +627,7 @@ impl WatchBotManager {
                 None,
                 None,
                 format!(
-                    "운영자가 레거시 실주문 잡 승인 정책을 {} 모드로 확정했습니다.",
+                    "기존 실전 작업 승인 방식 확정: {}",
                     job.config.approval_mode
                 ),
                 false,
@@ -683,7 +683,7 @@ impl WatchBotManager {
                 .is_some_and(|requested| requested != configured_provider)
         {
             return Err(
-                "소유권 확인 provider는 서버에 저장된 job execution provider와 같아야 합니다."
+                "증권사 불일치"
                     .to_string(),
             );
         }
@@ -705,7 +705,7 @@ impl WatchBotManager {
             ) || normalize_execution_profile(requested) != profile
             {
                 return Err(
-                    "소유권 확인 profile은 서버에 저장된 job execution profile과 같아야 합니다."
+                    "계좌 구분 불일치"
                         .to_string(),
                 );
             }
@@ -733,7 +733,7 @@ impl WatchBotManager {
                     Some(stock_code),
                     None,
                     format!(
-                        "운영자가 작업 소유권을 {}로 확정했습니다({} / {}). 남은 승인 대상 {}개",
+                        "작업 소유권 확정: {} ({} / {}) · 남은 승인 {}개",
                         decision,
                         provider,
                         profile,

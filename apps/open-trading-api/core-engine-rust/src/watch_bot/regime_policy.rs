@@ -24,12 +24,12 @@ pub(super) fn regime_quantity(
         return Ok((quantity, 1.0, true));
     };
     if source != "supercycle_score" {
-        return Err("지원하지 않는 regime source로 BUY를 차단합니다.".to_string());
+        return Err("지원하지 않는 레짐 지표 · 매수 차단".to_string());
     }
     let score = row
         .current_regime_score
         .filter(|value| value.is_finite())
-        .ok_or_else(|| "레짐 점수 근거가 없어 BUY를 차단합니다.".to_string())?;
+        .ok_or_else(|| "레짐 점수 없음 · 매수 차단".to_string())?;
     let interval = timeframe_seconds(timeframe)
         .ok_or_else(|| "레짐 갱신주기를 해석할 수 없는 timeframe입니다.".to_string())?;
     let cadence = interval.saturating_mul(policy.regime_update_every_bars.unwrap_or(1) as i64);
@@ -58,9 +58,8 @@ pub(super) fn regime_quantity(
     }
     let adjusted = ((quantity as f64) * weight).floor() as u64;
     if adjusted == 0 {
-        return Err(format!(
-            "레짐 정책({source}, active={active}, score={score:.3}) 비중이 0이라 BUY를 차단합니다."
-        ));
+        tracing::debug!(%source, active, score, "regime weight rounds the quantity to 0");
+        return Err("레짐 비중 0 · 매수 차단".to_string());
     }
     Ok((adjusted.min(quantity), weight, active))
 }

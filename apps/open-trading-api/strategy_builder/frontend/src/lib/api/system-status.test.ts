@@ -85,7 +85,7 @@ test("E-CTL error renderer exposes only the typed error coordinates", () => {
 test("operator errors replace English server text and browser errors with user wording", () => {
   assert.equal(
     formatOperatorError(new ApiError(401, "Unauthorized", { error: { code: "operator_token_invalid", message: "operator token is invalid" } })),
-    "운영자 인증에 실패했습니다. 토큰을 확인해 주세요.",
+    "관리자 인증 실패",
   );
   assert.equal(formatOperatorError(new ApiError(503, "Service Unavailable", { message: "upstream timeout" })), "서버가 요청을 처리하지 못했습니다.");
   assert.equal(formatOperatorError(new TypeError("Failed to fetch")), "서버에 연결하지 못했습니다.");

@@ -403,10 +403,11 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 	feedFailed := false
 	if d.MarketData == nil {
 		feedFailed = true
-		feedNote = "실시간 버스(Redis)가 구성되지 않았습니다"
+		feedNote = "실시간 봉 미설정"
 	} else if bars, err := d.MarketData.BatchCandles(c.Context(), []string{symbol}); err != nil {
 		feedFailed = true
-		feedNote = "실시간 버스 조회 실패: " + err.Error()
+		log.Printf("minute candles feed %s: %v", symbol, err)
+		feedNote = "실시간 봉 조회 실패"
 	} else {
 		kept, dropped := filterFeedBarsBySession(bars[symbol], session)
 		unlabeled = dropped
@@ -415,12 +416,11 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		if len(feedBars) == 0 {
 			switch {
 			case unlabeled > 0:
-				feedNote = "이 세션으로 라벨된 봉이 없습니다 — 세션 미상 봉 " +
-					strconv.Itoa(unlabeled) + "개를 제외했습니다"
+				feedNote = "세션 미확인 봉 " + strconv.Itoa(unlabeled) + "개 제외"
 			case session != "":
-				feedNote = "실시간 버스에 이 세션 체결이 없습니다"
+				feedNote = "이 세션 체결 없음"
 			default:
-				feedNote = "실시간 버스에 이 종목 봉이 없습니다"
+				feedNote = "실시간 봉 없음"
 			}
 		}
 	}

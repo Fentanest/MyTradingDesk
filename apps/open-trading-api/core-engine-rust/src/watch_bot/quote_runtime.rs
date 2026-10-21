@@ -93,7 +93,7 @@ pub(super) async fn resolve_quote_source_spec(
         return Ok(None);
     }
     if snapshot.config.dry_run {
-        return Err("dry-run은 실제 quote_tick 소스를 구독하지 않습니다".to_string());
+        return Err("모의 작업은 실시간 시세 사건을 받지 않음".to_string());
     }
 
     let money = resolve_job_money(&snapshot.config.stocks)?;

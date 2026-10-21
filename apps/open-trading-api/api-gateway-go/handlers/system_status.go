@@ -356,7 +356,7 @@ func apiUsageStatus(alpha probeResult) []map[string]any {
 	for _, id := range []string{"kis", "kiwoom", "ls", "toss", "finnhub", "opendart", "sec"} {
 		items = append(items, map[string]any{
 			"id": id, "status": "unsupported", "classification": "unsupported",
-			"description":   "공급자 권위 잔여량 API가 없어 임의 추정하지 않음",
+			"description":   "잔여량 미제공",
 			"authoritative": false,
 		})
 	}
@@ -450,4 +450,3 @@ func asNonNegativeInt(value any) (int, bool) {
 	}
 	return 0, false
 }
-

@@ -398,7 +398,7 @@ impl WatchBotManager {
         if !super::persisted_money_matches(&snapshot.currency, snapshot.money_scale, money) {
             if !snapshot.fills.is_empty() {
                 return Err(
-                    "기존 체결 원장의 통화와 현재 종목 시장이 달라 잡을 실행할 수 없습니다. 시장별로 새 잡을 만들어 주세요."
+                    "체결 기록 통화와 종목 시장 불일치 · 시장별 새 작업 필요"
                         .to_string(),
                 );
             }
@@ -442,7 +442,7 @@ impl WatchBotManager {
                     != normalize_account_scope(&execution_account)
             {
                 return Err(format!(
-                    "사건 account({})가 잡 execution account({execution_account})와 다릅니다",
+                    "사건 계좌({})와 작업 계좌({execution_account}) 불일치",
                     record.event.account
                 ));
             }
@@ -476,7 +476,7 @@ impl WatchBotManager {
         let (protect_config, daily_buy_limit) = super::protect_ledger::settings(&strategy_runtime);
         if runtime_event.is_some() && !matches!(&strategy_runtime, ResolvedJobRuntime::Graph(_)) {
             return Err(
-                "실시간 사건 트리거는 graph.entrypoints[] 전략에서만 실행할 수 있습니다"
+                "실시간 사건 실행은 그래프 전략만 지원"
                     .to_string(),
             );
         }
@@ -729,7 +729,7 @@ impl WatchBotManager {
                 set_runtime_checkpoint(
                     &mut updated.runtime,
                     "order_intent_reconciliation_blocked",
-                    "broker order id가 결합되지 않은 주문 intent가 있어 재전송과 fill trigger를 차단합니다.",
+                    "주문번호 미확인 주문 있음 · 재전송·체결 실행 차단",
                 );
                 self.persist_job_update(
                     &state.data_root,
@@ -742,7 +742,7 @@ impl WatchBotManager {
                 )
                 .await?;
                 return Err(
-                    "미결 주문 intent를 주문이력에서 유일하게 대사하지 못했습니다. 중복 주문 방지를 위해 실행을 차단합니다."
+                    "미결 주문 확인 실패 · 중복 주문 방지로 실행 차단"
                         .to_string(),
                 );
             }
@@ -756,7 +756,7 @@ impl WatchBotManager {
                     set_runtime_checkpoint(
                         &mut updated.runtime,
                         "limit_timeout_capability_blocked",
-                        "해외 주문 취소 capability가 이 실행기와 결속되지 않아 timeout 정책을 fail-closed합니다.",
+                        "해외 주문 취소 미지원 · 시간 초과 처리 중단",
                     );
                     self.persist_job_update(
                         &state.data_root,
@@ -769,7 +769,7 @@ impl WatchBotManager {
                     )
                     .await?;
                     return Err(
-                        "해외 주문 cancel-replace capability가 없어 timeout 주문을 안전하게 처리할 수 없습니다."
+                        "해외 정정 주문 미지원 · 시간 초과 주문 처리 불가"
                             .to_string(),
                     );
                 }
@@ -829,7 +829,7 @@ impl WatchBotManager {
                                 cancellation.order_id,
                                 cancellation.remaining_quantity,
                                 if cancellation.replace_remaining {
-                                    " — 다음 평가에서 동일 root intent로 제한 재주문"
+                                    " · 다음 평가에서 재주문"
                                 } else {
                                     ""
                                 }
@@ -872,7 +872,7 @@ impl WatchBotManager {
                     set_runtime_checkpoint(
                         &mut updated.runtime,
                         "fill_already_reflected",
-                        "다른 체결 소스가 이미 반영한 누적 구간이라 그래프 재평가 없이 사건을 종결합니다.",
+                        "이미 반영된 체결 · 재평가 생략",
                     );
                     super::event_runtime::mark_runtime_event_processed(
                         &mut updated,
@@ -3282,7 +3282,7 @@ impl WatchBotManager {
                 {
                     row.last_order_status = Some("approval_policy_admission_required".to_string());
                     row.last_order_message = Some(
-                    "레거시 실주문 잡의 기존 자동 의미와 새 수동 기본을 운영자가 확정해야 합니다."
+                    "기존 실전 작업 승인 방식 확인 필요 · 자동 승인 유지 또는 수동 승인 선택"
                         .to_string(),
                 );
                     push_event(

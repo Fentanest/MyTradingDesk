@@ -871,6 +871,7 @@ export function nowTimeLabel(): string {
   }) + " KST";
 }
 
+/** 화면 문구 — 영문 원문(브라우저·서버 예외)은 옮기지 않고 fallback 을 쓴다. */
 export function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
+  return error instanceof Error && /[가-힣]/.test(error.message) ? error.message : fallback;
 }

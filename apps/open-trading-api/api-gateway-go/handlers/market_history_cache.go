@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"github.com/gofiber/fiber/v2"
 	"log"
 	"net/http"
@@ -138,19 +137,21 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 	body, _ := json.Marshal(input)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
 	if err != nil {
-		return out, "시세 캐시 요청 생성 실패"
+		return out, "시세 조회 실패"
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClientFactory(30 * time.Second).Do(req)
 	if err != nil {
-		return out, "시세 캐시 조회 실패"
+		return out, "시세 조회 실패"
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return out, fmt.Sprintf("시세 캐시 조회 실패 (HTTP %d)", resp.StatusCode)
+		// The status stays in the operator log; the screen reason is short.
+		log.Printf("history cache %v: HTTP %d", key, resp.StatusCode)
+		return out, "시세 조회 실패"
 	}
 	if json.NewDecoder(resp.Body).Decode(&out) != nil || out.Key != key || out.Source != "KIS" || out.AsOf != input.AsOf || out.Bars == nil || out.Health == "" {
-		return chartCacheResponse{}, "시세 캐시 응답 확인 실패"
+		return chartCacheResponse{}, "시세 응답 확인 실패"
 	}
 
 	previous := int64(0)
@@ -158,7 +159,7 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 	for _, bar := range out.Bars {
 		c := bar.Candle
 		if !finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) {
-			return chartCacheResponse{}, "시세 캐시 봉 확인 실패"
+			return chartCacheResponse{}, "봉 확인 실패"
 		}
 		day := time.Unix(c.Ts, 0).UTC()
 		if minute {
@@ -171,14 +172,14 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 			future = c.Ts > now.Unix()
 		}
 		if c.Ts <= previous || date < input.From || date > input.To || future || c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 || (bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
-			return chartCacheResponse{}, "시세 캐시 봉 확인 실패"
+			return chartCacheResponse{}, "봉 확인 실패"
 		}
 
 		if minute && bar.QuotedAt != nil {
 			quoted, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt)
 			minutes, parseErr := time.ParseDuration(period)
 			if parseErr != nil || err != nil || quoted.Unix() < c.Ts || !quoted.Before(time.Unix(c.Ts, 0).Add(minutes)) || quoted.After(now) {
-				return chartCacheResponse{}, "시세 캐시 체결 시각 확인 실패"
+				return chartCacheResponse{}, "체결 시각 확인 실패"
 			}
 		}
 		previous = c.Ts

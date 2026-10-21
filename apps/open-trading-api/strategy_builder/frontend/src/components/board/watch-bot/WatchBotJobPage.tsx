@@ -197,7 +197,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
           </p>
         ) : null}
         {eventSources.length === 0 ? (
-          <div className="ds-empty">연결된 실시간 사건 소스가 없습니다.</div>
+          <div className="ds-empty">실시간 연결 없음</div>
         ) : (
           <div className="ds-grid-3">
             {eventSources.map(([sourceName, source]) => (

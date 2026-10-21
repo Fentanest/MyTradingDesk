@@ -493,7 +493,7 @@ function DeskOrderBookImpl({
               와 "연결이 끊겼다"는 다른 사건이다. */}
           {!meta ? (
             <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
-              {status.phase === "pending" ? "연결 대기" : status.phase === "failed" ? "조회 실패" : "소스 미제공"}
+              {status.phase === "pending" ? "연결 대기" : status.phase === "failed" ? "조회 실패" : "미제공"}
             </span>
           ) : retainedBookAfterFailure ? (
             <span className="ds-badge ds-badge--down" data-desk-orderbook-source="stale">조회 실패 · 이전 호가</span>
@@ -634,7 +634,7 @@ function DeskTapeImpl({
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>체결</span>
         {!trades && (
           <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
-            {status.phase === "pending" ? "수신 대기" : status.phase === "failed" ? "연결 실패" : "소스 미제공"}
+            {status.phase === "pending" ? "수신 대기" : status.phase === "failed" ? "연결 실패" : "미제공"}
           </span>
         )}
       </div>

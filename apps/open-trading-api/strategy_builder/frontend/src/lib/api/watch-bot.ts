@@ -1,3 +1,4 @@
+import { screenText } from "@/lib/api/client";
 import { apiDelete, apiGet, apiPost, getStoredExecutionBroker } from "./client";
 import { type WatchBotWorkspaceKind } from "@/lib/watch-bot-profile";
 import type {
@@ -41,7 +42,7 @@ function unwrapEnvelope<T>(
   fallbackMessage: string,
 ): T {
   if (response.status !== "success" || !response.data) {
-    throw new Error(response.message || fallbackMessage);
+    throw new Error(screenText(response.message, fallbackMessage));
   }
   return response.data;
 }
@@ -398,7 +399,7 @@ export async function deleteWatchBotJob(
     `${workspace.prefix}/jobs/${encodeURIComponent(jobId)}${watchBotQuery(kind)}`,
   );
   if (response.status !== "success") {
-    throw new Error(response.message || "자동매매 작업 삭제 실패");
+    throw new Error(screenText(response.message, "자동매매 작업 삭제 실패"));
   }
 }
 

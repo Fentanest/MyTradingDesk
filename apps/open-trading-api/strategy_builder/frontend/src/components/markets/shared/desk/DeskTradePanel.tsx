@@ -43,7 +43,7 @@ import {
   postOrderRvsecncl,
 } from "@/lib/api/generated/overseasStockOrder";
 import type { GeneratedApiEnvelope } from "@/lib/api/generated/base";
-import { ApiError, normalizeApiErrorPayload } from "@/lib/api/client";
+import { ApiError, normalizeApiErrorPayload, screenText } from "@/lib/api/client";
 import type { DeskOrderCheckResult } from "./live/types";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import {
@@ -566,7 +566,7 @@ export function useDeskOrderController({
             key: usReferenceKey,
             daytimeSupported: null,
             holiday: null,
-            note: error instanceof Error ? error.message : "미장 주문 참조정보 조회 실패",
+            note: screenText(error instanceof Error ? error.message : "", "미장 주문 참조정보 조회 실패"),
           },
         },
       });
@@ -619,7 +619,7 @@ export function useDeskOrderController({
         ? getBuyableAmount(code, deferredPrice)
             .then((response) => {
               if (response.status !== "success" || !response.data) {
-                throw new Error(response.message || "매수 가능 수량 조회 실패");
+                throw new Error(screenText(response.message, "매수 가능 수량 조회 실패"));
               }
               return {
                 amount: response.data.amount, quantity: response.data.quantity_state === "unavailable" ? null : response.data.quantity,

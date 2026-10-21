@@ -120,7 +120,7 @@ pub(super) fn stale_quote_block_reason(
     if is_dry_run || price_is_live || !order_is_limit {
         return None;
     }
-    Some("실시간 시세가 신선하지 않아(폴백 종가) 지정가 라이브 주문을 건너뜁니다.")
+    Some("시세 지연 · 실전 지정가 주문 건너뜀")
 }
 
 /// B4 — active volatility interruption / market halt gate. Only new BUYs are

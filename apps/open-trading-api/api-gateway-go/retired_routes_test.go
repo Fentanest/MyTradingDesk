@@ -81,7 +81,7 @@ func TestRetiredObserveRoutesAndMiddlewareOrder(t *testing.T) {
 		if err := json.Unmarshal(body, &envelope); err != nil {
 			t.Fatal(err)
 		}
-		if res.StatusCode != 410 || envelope["code"] != "http_error" || envelope["message"] != "route_retired_observation" || envelope["details"] != nil {
+		if res.StatusCode != 410 || envelope["code"] != "http_error" || envelope["message"] != "지원 종료" || envelope["details"] != nil {
 			t.Fatalf("%s: %d %s", path, res.StatusCode, body)
 		}
 	}
@@ -184,7 +184,7 @@ func TestRetiredLSAliasesKeepCORSLegacyGateAndPreflight(t *testing.T) {
 					}
 					body, _ := io.ReadAll(res.Body)
 					_ = res.Body.Close()
-					if res.StatusCode != 400 || !strings.Contains(string(body), "broker paper mode is disabled") {
+					if res.StatusCode != 400 || !strings.Contains(string(body), "요청 확인 필요") { // SW-INT2: English reason stays in the log
 						t.Fatalf("LS legacy: status=%d body=%s", res.StatusCode, body)
 					}
 					preflight := httptest.NewRequest("OPTIONS", path, nil)

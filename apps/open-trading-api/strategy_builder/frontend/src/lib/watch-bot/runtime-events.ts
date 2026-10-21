@@ -172,13 +172,13 @@ export function watchBotRuntimeBlockReasons({
       reasons.push("브로커 자격증명 구성을 확인하는 중입니다.");
     } else {
       if (triggers.includes("quote_tick") && !configuredProviders.includes("ls")) {
-        reasons.push("실시간 시세 갱신에 필요한 LS 시세 자격증명이 없습니다. LS 실전 계정 환경변수를 구성하세요.");
+        reasons.push("LS 실시간 시세 키 미설정");
       }
       if (
         (triggers.includes("order_fill") || triggers.includes("position_closed")) &&
         !configuredProviders.includes(provider)
       ) {
-        reasons.push(`${executionBrokerLabel(provider)} 체결 소스 자격증명이 없습니다. 실행 브로커 계정을 먼저 구성하세요.`);
+        reasons.push(`${executionBrokerLabel(provider)} 체결 알림 키 미설정`);
       } else if (
         (triggers.includes("order_fill") || triggers.includes("position_closed")) &&
         fillKind === "none"

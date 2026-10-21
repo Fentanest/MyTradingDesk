@@ -98,7 +98,7 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 				reason = chartCacheNote(cache.chartCacheResponse)
 			}
 			if reason == "" && len(cache.Bars) == 0 {
-				reason = "시세 캐시 지수 구간이 비어 있습니다"
+				reason = "지수 분봉 없음"
 			}
 			bars := cache.Bars
 			if reason != "" {

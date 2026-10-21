@@ -64,7 +64,7 @@ func TestReviewP3K2WeekendKeepsLatestTradingDay(t *testing.T) {
 		t.Fatalf("holiday lost preceding Friday: rows=%d note=%q", len(bars), note)
 	}
 	_, note, _ = readUSCacheMinuteCandles(d, "AAPL", "NAS", "regular", "", "", "10", atET(2026, 8, 9, 12, 0))
-	if !strings.Contains(note, "2,048") || !strings.Contains(note, "잘라") {
+	if !strings.Contains(note, "최근") || !strings.Contains(note, "거래일만 조회") { // SW-INT2: short fact
 		t.Fatalf("capacity truncation not explained: %q", note)
 	}
 }
@@ -180,7 +180,7 @@ func TestReviewP3K2R2EarlyCloseWindowFitsCoreCapacity(t *testing.T) {
 	if dates != 8 || start.Format("2006-01-02") != "2026-11-17" || end.Format("2006-01-02") != "2026-11-27" {
 		t.Fatalf("early-close date not counted in selected window: %s..%s active_dates=%d", start.Format("2006-01-02"), end.Format("2006-01-02"), dates)
 	}
-	if !strings.Contains(note, "2,048") || !strings.Contains(note, "최근 8 거래일") || !strings.Contains(note, "잘라") {
+	if !strings.Contains(note, "최근 8거래일만 조회") { // SW-INT2: short fact
 		t.Fatalf("truncation reason does not match actual range: %q", note)
 	}
 }

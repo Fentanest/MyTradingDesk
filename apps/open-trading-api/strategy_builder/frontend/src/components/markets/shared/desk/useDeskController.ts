@@ -440,7 +440,7 @@ export function useDeskController(
               : domainSlot.phase === "failed"
                 ? "조회 실패"
                 : domainSlot.phase === "unsupported"
-                  ? "소스 미제공"
+                  ? "미제공"
                   : "불러오는 중";
           return `${mark} ${label} — ${what}${domainSlot.reason ? ` (${domainSlot.reason})` : ""}`;
         })

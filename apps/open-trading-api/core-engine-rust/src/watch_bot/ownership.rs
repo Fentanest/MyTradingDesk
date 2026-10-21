@@ -191,7 +191,7 @@ pub(super) fn validate_execution_scope_change(
             .any(|row| row.strategy_qty.unwrap_or_default() > 0)
         {
             return Err(
-                "소유권 schema 이전의 보유 수량이 있어 실행 계좌를 자동 변경할 수 없습니다. 먼저 운영자 소유권 확인이 필요합니다."
+                "기존 보유 수량 · 실행 계좌 자동 변경 불가 · 소유권 확인 필요"
                     .to_string(),
             );
         }
@@ -216,7 +216,7 @@ pub(super) fn validate_execution_scope_change(
     }) {
         return Ok(());
     }
-    Err("보유 포지션의 권위 execution scope와 다른 계좌로 변경할 수 없습니다. 소유권 scope를 먼저 확정하거나 포지션을 해소해 주세요.".to_string())
+    Err("보유 포지션 계좌와 다른 계좌로 변경 불가".to_string())
 }
 
 pub(super) fn validate_job_deletion(job: &WatchBotPersistedJob) -> Result<(), String> {
@@ -229,7 +229,7 @@ pub(super) fn validate_job_deletion(job: &WatchBotPersistedJob) -> Result<(), St
     {
         return Ok(());
     }
-    Err("브로커 포지션은 남고 자동 보호가 사라질 수 있어 이 live job을 삭제할 수 없습니다. 체결 대사와 소유권 귀속을 먼저 해소해 주세요.".to_string())
+    Err("보유 포지션 있음 · 실전 작업 삭제 불가 · 체결·소유권 확인 필요".to_string())
 }
 
 pub(super) fn validate_stock_removal(
@@ -578,7 +578,7 @@ pub(super) fn ensure_job_ownership(
                 Some((
                     "ownership_scope_unknown",
                     "scope_unknown",
-                    "소유권 execution scope가 확인되지 않아 자동 주문을 차단했습니다. 운영자 scope 확인이 필요합니다."
+                    "소유 계좌 미확인 · 자동 주문 차단"
                         .to_string(),
                 )),
                 &now,
@@ -1085,7 +1085,7 @@ pub(super) fn apply_workspace_execution_scope_diagnostics(
                 Some(&code),
                 None,
                 if recovered {
-                    "소유권 execution scope 무결성이 복구되었습니다.".to_string()
+                    "소유 계좌 확인 복구".to_string()
                 } else {
                     message
                 },
@@ -1415,7 +1415,7 @@ fn position_scope_problem(
         return Some((
             "ownership_scope_unknown",
             "scope_unknown",
-            "소유권 execution scope가 확인되지 않아 자동 주문을 차단했습니다. 운영자 scope 확인이 필요합니다."
+            "소유 계좌 미확인 · 자동 주문 차단"
                 .to_string(),
         ));
     }
@@ -1430,7 +1430,7 @@ fn position_scope_problem(
         return Some((
             "execution_scope_mismatch",
             "scope_mismatch",
-            "보유 포지션의 execution scope와 현재 잡 실행 계좌가 달라 BUY/SELL을 차단했습니다. 현재 자동 보호 밖이므로 scope를 복구하거나 수동 청산을 검토해 주세요."
+            "보유 계좌와 작업 계좌 불일치 · 매수·매도 차단"
                 .to_string(),
         ));
     }
@@ -1470,7 +1470,7 @@ pub(super) fn execution_scope_block_reason(
             )
         {
             return Some(
-                "미결 주문 intent의 execution scope와 현재 잡 실행 계좌가 달라 BUY/SELL을 차단했습니다. 주문 대사를 먼저 완료해 주세요."
+                "미결 주문 계좌와 작업 계좌 불일치 · 매수·매도 차단"
                     .to_string(),
             );
         }
@@ -1520,7 +1520,7 @@ pub(super) fn ownership_issue_summaries(job: &WatchBotPersistedJob) -> Vec<Watch
                 "ownership_scope_unknown".to_string(),
                 "high".to_string(),
                 "scope_unknown".to_string(),
-                "소유권 execution scope를 운영자가 확인해야 자동 보호와 주문을 재개할 수 있습니다."
+                "소유 계좌 확인 후 자동 보호·주문 재개"
                     .to_string(),
                 position.diagnostic.scope_updated_at.clone(),
             );
@@ -1636,7 +1636,7 @@ pub(super) fn admit_ownership_symbol(
     confirm_scope: bool,
 ) -> Result<bool, String> {
     if job.config.dry_run {
-        return Err("dry-run 작업에는 broker 소유권 승인을 적용하지 않습니다.".to_string());
+        return Err("모의 작업은 소유권 승인 대상 아님".to_string());
     }
     let code = normalized_code(symbol);
     let legacy_admission = job.ownership.status == OWNERSHIP_ADMISSION_REQUIRED
@@ -1661,7 +1661,7 @@ pub(super) fn admit_ownership_symbol(
     let decision = decision.trim().to_ascii_lowercase();
     if decision == "reassign_owned" || decision == "reassign-owned" {
         return Err(
-            "다른 execution scope로의 재귀속은 별도 결정이며, 현재 새 scope의 broker 보유 근거가 없어 거부했습니다. 기존 scope를 복구하거나 수동 대사해 주세요."
+            "새 계좌 보유 미확인 · 계좌 변경 거부"
                 .to_string(),
         );
     }
@@ -1676,7 +1676,7 @@ pub(super) fn admit_ownership_symbol(
             account,
         ) {
             return Err(
-                "현재 scope 확인은 기존 position scope와 같은 경우에만 허용됩니다. 다른 scope로 바꾸는 재귀속은 broker 근거가 있는 별도 결정이 필요합니다."
+                "기존 보유 계좌와 같을 때만 확인 가능"
                     .to_string(),
             );
         }
@@ -1738,11 +1738,11 @@ pub(super) fn admit_ownership_symbol(
         }
         "owned" => {
             if !confirm_scope {
-                return Err("owned 승인에는 execution scope 명시 확인이 필요합니다.".to_string());
+                return Err("소유 승인에는 계좌 확인 필요".to_string());
             }
             if !ownership_scope_complete(provider, profile, account, money.currency) {
                 return Err(
-                    "선택한 provider/profile의 broker account scope를 확인할 수 없습니다."
+                    "선택한 증권사 계좌 확인 불가"
                         .to_string(),
                 );
             }
@@ -1795,7 +1795,7 @@ pub(super) fn admit_ownership_symbol(
                 })
             {
                 return Err(
-                    "broker 수량 불일치는 같은 수량의 scope 확인으로 해소할 수 없습니다. 작업 소유 수량을 실제로 감액하거나 not_owned로 해소해 주세요."
+                    "보유 수량 불일치 · 작업 소유 수량 감액 또는 소유 해제 필요"
                         .to_string(),
                 );
             }
@@ -2391,7 +2391,7 @@ mod tests {
         assert!(
             execution_scope_block_reason(&job, "KRW", "kis", "prod", "87654321")
                 .unwrap()
-                .contains("자동 보호 밖")
+                .contains("계좌 불일치")
         );
     }
 

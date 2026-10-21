@@ -633,7 +633,7 @@ pub(super) fn migrate_legacy_job_execution_settings(workspace: &mut WatchBotWork
                 "persisted dry_run과 workspace kind가 달라 자동 변환하지 않았습니다.".to_string(),
             );
             job.runtime.recovery_note = Some(
-                "원래 workspace와 실행 의미를 확인한 뒤 새 job identity로 복구하세요.".to_string(),
+                "원래 작업 공간 확인 후 새 작업으로 복구".to_string(),
             );
             changed = true;
             continue;
@@ -648,7 +648,7 @@ pub(super) fn migrate_legacy_job_execution_settings(workspace: &mut WatchBotWork
                 job.config.enabled = false;
                 job.runtime.status = "blocked".to_string();
                 job.runtime.last_error = Some(format!(
-                    "레거시 market_session `{raw}`를 안전하게 변환할 수 없어 비활성화했습니다."
+                    "이전 작업 거래 시간 설정({raw}) 변환 불가 · 비활성화"
                 ));
                 job.runtime.recovery_note = Some(
                     "국장 J/NX/UN 또는 미장 daytime/premarket/regular/after를 명시한 뒤 다시 시작해 주세요."
@@ -660,7 +660,7 @@ pub(super) fn migrate_legacy_job_execution_settings(workspace: &mut WatchBotWork
             job.config.enabled = false;
             job.runtime.status = "blocked".to_string();
             job.runtime.last_error = Some(
-                "레거시 잡에 market_session이 없어 자동 J 기본값 없이 비활성화했습니다."
+                "이전 작업에 거래 시간 설정 없음 · 비활성화"
                     .to_string(),
             );
             job.runtime.recovery_note =
@@ -709,7 +709,7 @@ pub(super) fn migrate_legacy_job_execution_settings(workspace: &mut WatchBotWork
                 job.runtime.status = "blocked".to_string();
                 job.runtime.last_error = Some(message.clone());
                 job.runtime.recovery_note = Some(format!(
-                    "레거시 실행 프로필 자동 변경을 중단했습니다. 소유 포지션을 정리하거나 동일 범위로 복구하세요: {message}"
+                    "이전 작업 실행 계좌 자동 변경 중단 · 보유 정리 또는 같은 계좌로 복구: {message}"
                 ));
                 changed = true;
             } else {

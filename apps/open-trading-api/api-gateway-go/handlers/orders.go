@@ -276,7 +276,7 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 		clearMarketCacheForUser(user(c), "order-pending", "order-history", "order-account", "buyable")
 		return c.JSON(fiber.Map{
 			"status":  "success",
-			"message": "캐시가 삭제되었습니다",
+			"message": "다시 조회합니다",
 		})
 	})
 

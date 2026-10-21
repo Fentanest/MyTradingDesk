@@ -812,7 +812,7 @@ pub(super) fn validate_ls_venue_policy(
     if policy.venue_routing.as_deref() == Some("best_explicit")
         && !matches!(policy.fallback_venue.as_deref(), Some("KRX" | "NXT"))
     {
-        return Err("LS best_explicit fallback_venue가 필요합니다".into());
+        return Err("LS 대체 거래소 설정 필요".into());
     }
     match session {
         Some("J" | "NX") => Ok(()),
@@ -824,7 +824,7 @@ pub(super) fn validate_ls_venue_policy(
                 Ok(())
             }
             _ => Err(
-                "LS 통합 세션은 고정 거래소 또는 best_explicit과 fallback_venue가 필요합니다"
+                "LS 통합 세션은 고정 거래소 또는 대체 거래소 설정 필요"
                     .into(),
             ),
         },

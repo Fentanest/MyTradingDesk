@@ -48,7 +48,7 @@ export class DeskPanelBoundary extends Component<
       <div className="ds-card ds-stack" style={{ alignItems: "flex-start" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>{this.props.label}</span>
         <span className="ds-data-sm" style={{ color: "var(--ds-down)" }}>
-          패널을 그리는 중 오류가 발생했습니다{error.message ? ` — ${error.message}` : ""}
+          패널 표시 오류
         </span>
         {/* 리셋 = 경계 상태만 비우고 재렌더 — 원인 데이터가 그대로면 다시 잡힌다. */}
         <button className="ds-btn ds-btn--sm ds-btn--utility" onClick={() => this.setState({ error: null })}>

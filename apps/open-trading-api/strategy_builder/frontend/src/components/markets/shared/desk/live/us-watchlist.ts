@@ -3,6 +3,7 @@
  * Quote authority consumes the calendar-backed feed stamp and server window; request labels or receive
  * time alone cannot prove a trade's session/date. No new provider fallback.
  */
+import { screenText } from "@/lib/api/client";
 import { parseUsSessionCode, usSessionAt, usSessionFromLocal } from "../../us-session";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import type { DeskLiveAxis } from "./types";
@@ -26,7 +27,7 @@ export function createUsListLoader(fetcher: (signal?: AbortSignal) => Promise<Us
         return { entries, status: { state: entries.length ? "ready" : "empty" } };
       } catch (error) {
         if (signal?.aborted || request !== generation || (error instanceof Error && error.name === "AbortError")) throw error;
-        const detail = error instanceof Error ? error.message : "조회 실패";
+        const detail = screenText(error instanceof Error ? error.message : "", "조회 실패");
         return { entries: cached?.entries, status: { state: cached ? "stale" : "error", reason: `구독 종목 목록 조회 실패${cached ? " — 마지막 성공 목록" : ""}: ${detail}` } };
       }
     },

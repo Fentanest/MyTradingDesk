@@ -27,7 +27,8 @@ export default function GlobalError({
           <div className="ds-card ds-stack" style={{ maxWidth: 560, alignItems: "flex-start" }}>
             <span className="ds-prose-h3">앱 전체를 그리는 중 오류가 발생했습니다</span>
             <span className="ds-data-md" style={{ color: "var(--ds-ink-muted)" }}>
-              {error.message || "원인 미상의 렌더 예외입니다."}
+              {/* 예외 원문은 화면에 옮기지 않는다(개발자 도구 콘솔에 남는다). */}
+          화면 오류
               {error.digest ? ` (digest: ${error.digest})` : ""}
             </span>
             <div className="ds-row">

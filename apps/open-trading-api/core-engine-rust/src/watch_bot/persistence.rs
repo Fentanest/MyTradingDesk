@@ -3827,7 +3827,7 @@ mod tests {
                 .last_error
                 .as_deref()
                 .unwrap()
-                .contains("market_session"));
+                .contains("거래 시간 설정"));
         }
         assert!(!job("editable").config.enabled);
         assert!(job("editable").config.market_session.is_none());

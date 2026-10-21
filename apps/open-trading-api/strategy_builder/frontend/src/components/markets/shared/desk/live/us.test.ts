@@ -337,7 +337,7 @@ test("fetchCandles: 구 서버(끝 라벨)면 한 주기 되돌리고 그 사실
   assert.deepEqual((patch.overlay.candles ?? []).map((c) => c.volume), AAPL_3M_BARS.map((bar) => bar.v));
   assert.equal(patch.overlay.candles?.find((candle) => candle.volume === 108233)?.time, 1786109400);
   // 보정이 걸렸다는 사실을 숨기지 않는다.
-  assert.ok(patch.partialNote?.includes("bar_labeling"), patch.partialNote);
+  assert.ok(patch.partialNote?.includes("봉 시각 보정"), patch.partialNote);
 });
 
 test("fetchCandles: 신 서버에서는 호환 보정 사유가 붙지 않는다", async () => {

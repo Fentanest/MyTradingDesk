@@ -332,7 +332,7 @@ def _gateway_base_url(explicit: Optional[str] = None) -> str:
     )
     if not base:
         raise WatchBotBridgeError(
-            "OPEN_TRADING_API_BASE_URL이 설정되지 않아 게이트웨이에 접근할 수 없습니다"
+            "워치봇 연결 미설정"
         )
     return base
 

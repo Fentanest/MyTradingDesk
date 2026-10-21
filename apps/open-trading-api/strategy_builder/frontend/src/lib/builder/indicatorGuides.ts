@@ -159,10 +159,10 @@ function categoryGuide(indicator: IndicatorDefinition): IndicatorGuide {
 function specificGuide(indicator: IndicatorDefinition): IndicatorGuide | undefined {
   const guides: Record<string, IndicatorGuide> = {
     price_source: {
-      meaning: "캔들 소스는 계산을 새로 만드는 지표가 아니라, 선택한 종목/지수와 시간봉의 원본 가격 필드를 그대로 꺼내오는 입력 노드입니다.",
+      meaning: "봉 가격은 선택한 종목·지수와 시간봉의 가격 필드를 그대로 쓰는 입력입니다.",
       judgment: [
         "상위 필터를 만들 때 가장 단순하고 설명력 좋습니다. 예를 들어 코스피 일봉 종가, 나스닥 1시간 고가 같은 값을 바로 참조할 수 있습니다.",
-        "다른 계산이 들어가지 않으므로 '조건 기준값'으로 쓰기에 좋고, 여러 전략이 같은 소스를 공유해도 의미가 흔들리지 않습니다.",
+        "다른 계산이 없어 조건 기준값으로 쓰기 좋습니다.",
         "출력값은 close/open/high/low/volume/change 중 무엇을 쓸지 꼭 명확히 고르는 편이 좋습니다.",
       ],
       examples: [

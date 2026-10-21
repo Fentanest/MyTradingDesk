@@ -343,7 +343,7 @@ test("오늘 봉만 실패한 응답은 사유가 화면까지 간다(조용한 
     timeframe: "D",
   });
   assert.ok(series);
-  assert.match(series.sourceNote ?? "", /오늘 봉 조회 실패: LS 예산\(8s\) 초과/);
+  assert.match(series.sourceNote ?? "", /오늘 봉 조회 실패/); // SW-INT2: server reason text stays off the screen
   // 전체 실패가 아니므로 과거 봉은 그대로 나온다.
   assert.equal(series.points.length, 1);
 });
@@ -364,8 +364,7 @@ test("truncated 응답은 잘렸다는 사실을 고지한다", async () => {
     exchange: "NAS",
     timeframe: "D",
   });
-  assert.match(series?.sourceNote ?? "", /20260828/);
-  assert.match(series?.sourceNote ?? "", /불완전 계열/);
+  assert.match(series?.sourceNote ?? "", /앞 구간 일부/);
 });
 
 /* ── 응답 매핑 ─────────────────────────────────────────────────────────── */
@@ -512,7 +511,7 @@ test("stale/error/라벨 보정 사유가 sourceNote 로 나온다", async () =>
   });
   assert.equal(series!.source, "LS");
   assert.ok(series!.sourceNote?.includes("마지막 조회"));
-  assert.ok(series!.sourceNote?.includes("코어엔진 지연"));
+  assert.ok(series!.sourceNote?.includes("조회 실패") && !series!.sourceNote?.includes("코어엔진"));
   assert.ok(series!.sourceNote?.includes("ET 18:00"));
 });
 
@@ -551,7 +550,7 @@ test("구 서버(끝 라벨)면 한 주기 되돌리고 그 사실을 사유로 
     timeframe: "3m",
   });
   assert.equal(series!.points[2].timestamp, etSec(9, 30) * 1000);
-  assert.ok(series!.sourceNote?.includes("한 주기 되돌"));
+  assert.ok(series!.sourceNote?.includes("봉 시각 보정"));
 });
 
 /* ── 빈 응답 / 실패 ────────────────────────────────────────────────────── */

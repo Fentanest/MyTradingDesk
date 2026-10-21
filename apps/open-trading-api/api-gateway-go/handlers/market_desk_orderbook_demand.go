@@ -2,9 +2,9 @@ package handlers
 
 // F1 D3 — which symbols a desk has an orderbook open for.
 //
-// LS sessions subscribe the orderbook of every symbol, but a KIS session keeps
-// its orderbook slots for live bots and holds one reserved slot per session
-// (40 − 39). The feed spends that slot on the desk's open symbol. The gateway
+// LS and KIS sessions subscribe orderbooks only for demanded symbols within
+// their slot budgets; a KIS session keeps its orderbook slots for live bots and
+// holds one reserved slot per session (40 − 39). The feed spends that slot on the desk's open symbol. The gateway
 // is the only place that sees desk orderbook requests, so it records them in a
 // short-lived file the feed polls. An entry expires unless the desk keeps
 // asking; the file is rewritten only when an entry is new or near expiry.

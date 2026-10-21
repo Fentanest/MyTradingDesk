@@ -88,7 +88,7 @@ pub(super) fn start_job_in_workspace(
                 "info",
                 None,
                 None,
-                format!("watch job 시작: {}", job.config.name),
+                format!("작업 시작: {}", job.config.name),
                 job.config.dry_run,
                 None,
             ),
@@ -191,7 +191,7 @@ pub(super) fn stop_job_in_workspace(
                 "info",
                 None,
                 None,
-                format!("watch job 중지: {}", job.config.name),
+                format!("작업 중지: {}", job.config.name),
                 job.config.dry_run,
                 None,
             ),
@@ -324,7 +324,7 @@ pub(super) fn apply_workspace_settings_request(
                             None,
                             None,
                             format!(
-                                "가상 시작 자금을 {}에서 {}으로 반영하고 dry-run 원장을 즉시 재계산했습니다.",
+                                "모의 시작 자금 {} → {} · 거래 기록 재계산",
                                 money.format_ledger(money.config_amount_to_ledger(old_cash)),
                                 money.format_ledger(money.config_amount_to_ledger(new_cash))
                             ),

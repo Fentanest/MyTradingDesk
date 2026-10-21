@@ -50,6 +50,15 @@ export interface LogEntry {
 
 export type ApiRequestOptions = SharedApiRequestOptions;
 
+/**
+ * 화면에 옮겨도 되는 서버·예외 문구인지 — 한국어 문구만 쓰고 HTTP 상태 조각은 뗀다.
+ * 영문 원문(브라우저 예외, 서버 내부 사유)은 fallback 으로 바꾼다.
+ */
+export function screenText(message: string | null | undefined, fallback: string): string {
+  const text = (message ?? "").replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim();
+  return /[가-힣]/.test(text) ? text : fallback;
+}
+
 class ApiError extends Error {
   public statusCode: number;
   public payload?: ApiErrorPayload;

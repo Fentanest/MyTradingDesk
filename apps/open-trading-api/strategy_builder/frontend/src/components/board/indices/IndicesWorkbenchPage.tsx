@@ -10,6 +10,7 @@
  * 오늘·순차 시각 조립과 해외 월봉→연봉 OHLCV 합성은 기각한다.
  */
 
+import { screenText } from "@/lib/api/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CandlestickChart,
@@ -244,9 +245,9 @@ export function IndicesWorkbenchPage() {
                     : result.value.quoteSource === "observed" ? "observed" : "live",
             };
           } else if (next[def.id]?.snap && next[def.id].context === modeKey) {
-            next[def.id] = { ...next[def.id], source: "stale", requestError: String(result.reason?.message ?? result.reason) };
+            next[def.id] = { ...next[def.id], source: "stale", requestError: screenText(result.reason?.message, "조회 실패") };
           } else {
-            next[def.id] = { snap: null, source: "unavailable", context: modeKey, requestError: String(result.reason?.message ?? result.reason) };
+            next[def.id] = { snap: null, source: "unavailable", context: modeKey, requestError: screenText(result.reason?.message, "조회 실패") };
           }
         });
         return next;
@@ -435,7 +436,7 @@ export function IndicesWorkbenchPage() {
             next[key] = { label: definition?.label ?? key, region: definition?.region ?? "overseas",
               context: viewContext, points: result.reason.displayPoints, source: "stale", reason: result.reason.message };
           } else if (existing?.points.length && existing.context === viewContext) {
-            next[key] = { ...existing, source: "stale", reason: String(result.reason?.message ?? result.reason) };
+            next[key] = { ...existing, source: "stale", reason: screenText(result.reason?.message, "조회 실패") };
           } else {
             const definition = key.startsWith("major:")
               ? MAJOR_INDICES.find((item) => item.id === key.slice(6))
@@ -446,7 +447,7 @@ export function IndicesWorkbenchPage() {
               points: [],
               context: viewContext,
               source: "unavailable",
-              reason: String(result.reason?.message ?? result.reason),
+              reason: screenText(result.reason?.message, "조회 실패"),
             };
           }
         });

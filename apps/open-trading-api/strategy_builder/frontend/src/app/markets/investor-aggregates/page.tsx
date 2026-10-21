@@ -185,14 +185,14 @@ export default function InvestorAggregatesPage() {
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
             <span className="ds-data-lg" style={{ fontWeight: 600 }}>외국인/기관 매매종목 가집계</span>
             {/* INV-04: 공식 가집계는 장중 수기 입력 누계 — 장 마감 뒤에도 확정치가 아니다. */}
-            <span className="ds-badge ds-badge--muted" title="증권사가 장중에 입력한 누계입니다. 거래소 확정치와 다를 수 있습니다.">장중 잠정치</span>
+            <span className="ds-badge ds-badge--muted" title="장중 입력 누계 · 확정 전">장중 잠정치</span>
             {s0440 ? (
               <span className="ds-badge ds-badge--muted">단위 {s0440.unit_label}</span>
             ) : data ? (
               <span className="ds-badge ds-badge--muted">{data.hts_0440?.unsupported ? "미지원" : "미수신"}</span>
             ) : null}
             {scopeSubstituted && (
-              <span className="ds-badge ds-badge--muted" title="게이트웨이가 해당 범위를 지원하지 않아 대체 응답을 반환했다.">
+              <span className="ds-badge ds-badge--muted" title="범위 미지원 · 대체 범위 응답">
                 {scope} 미지원 — {data?.scope_label} 응답
               </span>
             )}

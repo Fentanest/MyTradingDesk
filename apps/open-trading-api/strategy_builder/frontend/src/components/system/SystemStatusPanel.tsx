@@ -66,7 +66,7 @@ function credentialResultText(item: SystemCredential): string {
 }
 
 function apiUsageClassLabel(classification: string): string {
-  return classification === "estimated" ? "추정" : classification === "unsupported" ? "잔여량 미제공" : "확인 필요";
+  return classification === "estimated" ? "앱 집계" : classification === "unsupported" ? "잔여량 미제공" : "확인 필요";
 }
 
 // 모르는 호출 수는 0회가 아니라 —.
@@ -188,7 +188,7 @@ export function SystemStatusPanel() {
           ) : null}
         </section>
 
-        <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 상세 · 원문 진단</summary>
+        <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 진단</summary>
         {readError ? <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{readError}</pre> : null}
         <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify({ services: status?.services, readiness: status?.readiness, market_feed: feed }, null, 2)}</pre>
         <div className="ds-muted" style={{ fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -199,14 +199,13 @@ export function SystemStatusPanel() {
         </details>
         <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 도구 · 수집 및 인증 상세</summary>
         <OfficialCalendarPanel status={status?.official_calendar} busy={collectingCalendar} authorized={!!operatorToken} notice={calendarNotice} onCollect={() => void collectCalendar()} />
-        <section className="ds-card" style={{ padding: 16, marginTop: 14 }} aria-label="실데이터 소스">
+        <section className="ds-card" style={{ padding: 16, marginTop: 14 }} aria-label="AI 분석 자료 출처">
           <h2 style={{ marginTop: 0 }}>AI 분석 자료 출처</h2>
-          <p className="ds-muted">AI 분석이 쓰는 자료 출처입니다. 수집에 실패하면 해당 보고서 영역이 빠집니다.</p>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 7 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 7 }}>
             {(status?.data_sources ?? []).map((source) => (
               <div key={source.key} className="ds-card ds-card--sunken" style={{ padding: 9 }}>
                 <strong>{source.label}</strong>
-                <div className="ds-muted" style={{ fontSize: 11 }}>빠질 때 영향: {source.impact || "미상"}</div>
+                <div className="ds-muted" style={{ fontSize: 11 }}>빠질 때 영향: {source.impact || "—"}</div>
               </div>
             ))}
             {!(status?.data_sources?.length) ? <div className="ds-empty">AI 분석 자료 출처를 불러오지 못했습니다.</div> : null}
@@ -234,7 +233,7 @@ export function SystemStatusPanel() {
         <section className="ds-card" style={{ padding: 16, marginTop: 14, overflowX: "auto" }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "end", flexWrap: "wrap" }}>
             <div><h2 style={{ margin: 0 }}>자격증명 현황</h2><p className="ds-muted">값은 표시하지 않습니다. 자동 주기 검증은 없으며 키움은 실계좌 안전 경계로 수동 검증에서 제외됩니다.</p></div>
-            <label>운영자 토큰 (메모리 전용)<input className="ds-input" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
+            <label>관리자 토큰<input className="ds-input" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
           </div>
           <table className="ds-table" style={{ width: "100%", minWidth: 900 }}>
             <thead><tr><th>자격증명</th><th>소유자</th><th>설정</th><th>최근 관측</th><th>최근 결과</th><th>수동 검증</th></tr></thead>

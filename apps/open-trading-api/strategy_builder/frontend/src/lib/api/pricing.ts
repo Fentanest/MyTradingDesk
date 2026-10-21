@@ -5,6 +5,7 @@
  * 운반한다. 계좌번호 타입, TS 수수료 계산, 저장 뒤 Overview 재조회는 기각했다.
  */
 
+import { screenText } from "@/lib/api/client";
 import { decodePortfolioProjection, type NativeHolding, type NativeTotal, type DecimalMetric } from "./portfolio-contract";
 import {
   apiDeleteWithBody,
@@ -160,7 +161,7 @@ export type PricingMutationResult = {
 
 function requireData<T>(response: ApiResponse<T>): T {
   if (response.status !== "success" || !response.data) {
-    throw new Error(response.message || "비용 설정 응답에 data가 없습니다.");
+    throw new Error(screenText(response.message, "비용 설정 조회 실패"));
   }
   return response.data;
 }

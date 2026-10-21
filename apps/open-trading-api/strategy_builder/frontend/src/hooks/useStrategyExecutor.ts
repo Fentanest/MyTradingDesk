@@ -1,5 +1,6 @@
 "use client";
 
+import { screenText } from "@/lib/api/client";
 import { useState, useCallback, useEffect } from "react";
 import {
   listStrategies,
@@ -154,7 +155,7 @@ export function useStrategyExecutor(): UseStrategyExecutorResult {
       ]);
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : "전략 목록 조회 오류";
+        screenText(err instanceof Error ? err.message : "", "전략 목록 조회 실패");
       setError(message);
     } finally {
       setIsLoading(false);
@@ -227,12 +228,12 @@ export function useStrategyExecutor(): UseStrategyExecutorResult {
           setLogs(nextLogs);
           return nextResults;
         } else {
-          setError(response.message || "전략 실행 실패");
+          setError(screenText(response.message, "전략 실행 실패"));
           setLogs(nextLogs);
           return [];
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : "전략 실행 오류";
+        const message = screenText(err instanceof Error ? err.message : "", "전략 실행 실패");
         setError(message);
         return [];
       } finally {

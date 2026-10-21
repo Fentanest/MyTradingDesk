@@ -37,20 +37,10 @@ func productHistorySelector(product, operation string) (path, tr, sheet, fixture
 	return "", "", "", ""
 }
 
-func productHistoryUnsupportedReason(broker, product string) string {
-	if broker != "kis" {
-		return "미지원: 공용 상품 차트는 한투 공식 TR 조회만 지원합니다"
-	}
-	switch product {
-	case "overseas_future", "overseas_option":
-		return "미지원: 해외 파생 차트 TR은 있으나 종목별 거래소·계산소수점·응답 시간대 근거가 현재 요청에 없습니다"
-	case "bond_yield_indicator":
-		return "미지원: 한투 금리 종합은 현재 지표이며 이 수익률 자산의 과거 차트 TR은 확인되지 않았습니다"
-	case "bond_security":
-		return "미지원: 장내채권 분봉 차트 TR은 공식 시트에서 확인되지 않았습니다"
-	default:
-		return "미지원: 해당 상품·주기의 한투 공식 차트 TR 근거가 없습니다"
-	}
+// productHistoryUnsupportedReason is the screen text; the TR detail stays in
+// the capability table (product_market_capabilities.go).
+func productHistoryUnsupportedReason(_, _ string) string {
+	return "미지원"
 }
 
 type historicalProductMarketReader struct {

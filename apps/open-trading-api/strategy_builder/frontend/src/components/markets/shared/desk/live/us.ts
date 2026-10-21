@@ -48,7 +48,7 @@ import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 
 // U7: list membership survives missing quotes; original ET frame proof is
 // mandatory for current quote consumers. N15-B activation/tab removal is separate.
-import { apiGet, apiGetSharedExecution, getStoredExecutionBroker } from "@/lib/api/client";
+import { apiGet, apiGetSharedExecution, getStoredExecutionBroker, screenText } from "@/lib/api/client";
 import { findOverseasWatchlistEntry } from "@/lib/overseas-stocks";
 import { getAccountInfo } from "@/lib/api/account";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
@@ -398,12 +398,11 @@ async function loadUsChart(
  */
 function chartSourceNote(series: OverseasLsChartSeries): string {
   const notes: string[] = [];
+  // 짧은 상태만 — 서버 사유 원문은 화면에 옮기지 않는다.
   if (series.stale) notes.push("마지막 조회");
-  if (series.error) notes.push(series.error);
-  if (series.liveError) notes.push(series.liveError);
-  if (series.truncated) {
-    notes.push(series.truncatedReason || "요청한 분봉 범위를 완전히 확보하지 못했습니다");
-  }
+  if (series.error) notes.push("조회 실패");
+  if (series.liveError) notes.push("일부 조회 실패");
+  if (series.truncated) notes.push("앞 구간 일부");
   if (series.labelingNote) notes.push(series.labelingNote);
   return notes.join(" · ");
 }
@@ -1134,7 +1133,7 @@ async function fetchIntradayHistory(
     ...(date ? { date } : {}),
   });
   if (response.status !== "success" || !response.data) {
-    throw new Error(response.message ?? "미장 저장 기록 조회 실패");
+    throw new Error(screenText(response.message, "미장 저장 기록 조회 실패"));
   }
   return mapRecordedTrendHistory(
     response.data,
@@ -1321,7 +1320,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         ? { rows: pendingRes.value.orders, error: pendingRes.value.queryFailed || pendingRes.value.partial ? new Error("미체결 조회 지연") : null }
         : {
             rows: null,
-            error: new Error(pendingRes.value.message || "해외 미체결 조회 미지원"),
+            error: new Error(screenText(pendingRes.value.message, "해외 미체결 조회 미지원")),
           };
   const historyOutcome =
     historyRes.status === "rejected"
@@ -1330,7 +1329,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         ? { rows: historyRes.value.orders, error: historyRes.value.queryFailed || historyRes.value.partial ? new Error("주문 이력 조회 지연") : null }
         : {
             rows: null,
-            error: new Error(historyRes.value.message || "해외 이력 조회 미지원"),
+            error: new Error(screenText(historyRes.value.message, "해외 이력 조회 미지원")),
           };
   // 양쪽 다 실패 — 도메인 실패로 올려 화면에 실패 사유를 표시한다.
   if (pendingOutcome.error && historyOutcome.error && !pendingOutcome.rows && !historyOutcome.rows) throw pendingOutcome.error;

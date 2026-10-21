@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
-import { ApiError } from "@/lib/api/client";
+import { ApiError, screenText } from "@/lib/api/client";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
@@ -32,7 +32,7 @@ function harness(market: Market) {
   };
   const deps = {
     buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows,
-    orderTimeLabel, errorMessage, ApiError, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
+    orderTimeLabel, errorMessage, ApiError, screenText, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
     getStoredExecutionBroker: () => market === "kr" ? "ls" : "fixture",
     executionBrokerLabel: market === "kr" ? executionBrokerLabel : () => "합성 브로커",
     nowTimeLabel: () => "10:11:12",
@@ -88,6 +88,18 @@ function orderFixture(market: Market, id: string, time: string, pending = false)
   };
 }
 
+// SW-INT2 (원장 96): a Kiwoom deposit-only failure is 200 + unknown cash, not 0원.
+test("kr: deposit-only failure shows unknown cash and partial total", async () => {
+  const h = harness("kr");
+  h.responses[h.account] = { provider: "kiwoom", holdings: [], deposit: { deposit: null, total_eval: null, purchase_amount: 300, eval_amount: 450, profit_loss: 150, cash_state: "unavailable", valuation_status: "partial" } };
+  const patch = await h.fetchAccount(h.ctx);
+  assert.equal(patch.overlay.account?.cash, null);
+  assert.equal(patch.overlay.account?.cashState, "unavailable");
+  assert.equal(patch.overlay.account?.totalEvalStatus, "partial");
+  h.responses[h.account] = { provider: "kiwoom", holdings: [], deposit: { deposit: 100, total_eval: 550, purchase_amount: 300, eval_amount: 450, profit_loss: 150, cash_state: "actual", valuation_status: "complete" } };
+  assert.equal((await h.fetchAccount(h.ctx)).overlay.account?.totalEvalStatus, undefined);
+});
+
 test("kr: Toss orderable cash label and unavailable reason follow provider", async () => {
   const h = harness("kr");
   const base = { deposit: { deposit: 100, purchase_amount: 300, eval_amount: 450, total_eval: 550, profit_loss: 150 }, holdings: [] };
@@ -97,7 +109,7 @@ test("kr: Toss orderable cash label and unavailable reason follow provider", asy
   assert.equal(complete.overlay.account?.cashState, "actual");
   assert.equal(complete.overlay.account?.totalEvalStatus, "complete");
   assert.equal(complete.overlay.account?.cashLabel, "주문가능 현금");
-  assert.match(complete.partialNote ?? "", /출금가능·예수금과 다를 수 있음/);
+  assert.match(complete.partialNote ?? "", /주문가능 현금 기준/);
 
   h.responses[h.account] = { ...base, provider: "toss", deposit: { ...base.deposit, deposit: undefined, cash_state: "unavailable", cash_reason: "KRW buying power request failed" } };
   const partial = await h.fetchAccount(h.ctx);

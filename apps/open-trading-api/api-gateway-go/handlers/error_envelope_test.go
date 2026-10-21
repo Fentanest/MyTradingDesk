@@ -12,15 +12,18 @@ import (
 )
 
 func TestStandardizeHTTPErrorsRepresentativeFixtures(t *testing.T) {
+	// SW-INT2: an English body message reaches the screen as the status label;
+	// the original stays in details and the log.
 	fixtures := []struct {
 		status int
 		code   string
+		label  string
 	}{
-		{400, "invalid_request"},
-		{404, "not_found"},
-		{409, "conflict"},
-		{422, "validation_error"},
-		{500, "internal_error"},
+		{400, "invalid_request", "요청 확인 필요"},
+		{404, "not_found", "찾을 수 없음"},
+		{409, "conflict", "상태 충돌"},
+		{422, "validation_error", "입력 확인 필요"},
+		{500, "internal_error", "처리 실패"},
 	}
 	for _, fixture := range fixtures {
 		fixture := fixture
@@ -39,7 +42,7 @@ func TestStandardizeHTTPErrorsRepresentativeFixtures(t *testing.T) {
 			if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 				t.Fatal(err)
 			}
-			if payload.Code != fixture.code || payload.Message != "fixture message" || payload.Details == nil {
+			if payload.Code != fixture.code || payload.Message != fixture.label || payload.Details == nil {
 				t.Fatalf("unexpected envelope: %#v", payload)
 			}
 		})
@@ -62,8 +65,24 @@ func TestStandardizeHTTPErrorsWrapsReturnedFiberErrors(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Code != "conflict" || payload.Message != "busy" {
+	if payload.Code != "conflict" || payload.Message != "상태 충돌" {
 		t.Fatalf("unexpected envelope: %#v", payload)
+	}
+}
+
+func TestSWINT2PublicErrorMessageKeepsKoreanAndDropsHTTPFragments(t *testing.T) {
+	for _, tc := range []struct {
+		status        int
+		message, want string
+	}{
+		{502, "조회 실패", "조회 실패"},
+		{502, "시세 조회 실패 (HTTP 503)", "시세 조회 실패"},
+		{502, "community media upstream returned HTTP 500", "조회 실패"},
+		{418, "teapot", "요청 실패"},
+	} {
+		if got := publicErrorMessage(tc.status, tc.message); got != tc.want {
+			t.Errorf("publicErrorMessage(%d, %q)=%q want %q", tc.status, tc.message, got, tc.want)
+		}
 	}
 }
 
@@ -127,5 +146,25 @@ func TestWriteErrorEnvelopeNeverDropsMessage(t *testing.T) {
 	}
 	if payload.Message == "" {
 		t.Fatal("message must be present")
+	}
+}
+
+func TestSWINT2OrderMutationEnvelopeKeepsItsMessage(t *testing.T) {
+	app := fiber.New()
+	app.Use(StandardizeHTTPErrors)
+	app.Get("/order", func(c *fiber.Ctx) error {
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"status": "error", "message": "dial tcp: connection refused", "hint": "주문 연결에 실패했습니다 · 잠시 후 다시 시도해 주세요.", "error_code": "upstream_unreachable"})
+	})
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/order", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var payload map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if details, _ := payload["details"].(map[string]any); payload["message"] != "dial tcp: connection refused" && (details == nil || details["message"] != "dial tcp: connection refused") {
+		t.Fatalf("payload=%v", payload)
 	}
 }

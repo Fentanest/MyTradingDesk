@@ -15,6 +15,7 @@
  * 인증/visibility 정리를 섞으면 한 화면의 unmount가 다른 화면 구독을 끊기 때문이다.
  */
 
+import { screenText } from "@/lib/api/client";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   getLastKnownPrices,
@@ -361,7 +362,7 @@ export function useQuoteOnlyStream({
         else store.settleBootstrap(connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {
-          store.fail(error instanceof Error ? error.message : "마지막 체결 조회 실패");
+          store.fail(screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
         }
       } finally {
         bootstrapPending = false;

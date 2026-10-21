@@ -298,7 +298,7 @@ test("F6-3 재전송 확인 문구 — 경과 시간·접수 미확인·과금 �
   const text = resendConfirmText(record, clock);
   assert.equal(text, "삼성전자 (005930) · 처음 보낸 지 2시간 0분 · 접수 여부 미확인. 새로 보내면 새 분석으로 실행되어 AI 사용량(요금)이 발생할 수 있습니다.");
   assert.doesNotMatch(text, /새로 만들지 않|24시간/);
-  assert.match(resendConfirmText({ ...record, firstSentAt: undefined }, clock), /보낸 시각 미상/);
+  assert.match(resendConfirmText({ ...record, firstSentAt: undefined }, clock), /보낸 시각 미확인/);
   for (const status of [502, 504, undefined]) assert.equal(isUncertainFailure(Object.assign(new Error("x"), { statusCode: status })), true);
   assert.equal(isUncertainFailure(Object.assign(new Error("x"), { statusCode: 500 })), false);
 });

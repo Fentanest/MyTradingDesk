@@ -19,6 +19,7 @@
  * position:fixed 오버레이라 DOM 위치는 화면 배치에 영향을 주지 않는다.
  */
 
+import { screenText } from "@/lib/api/client";
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -124,7 +125,7 @@ export function DeskSettingsModal({
       setMaster(data);
       setMasterError(null);
     } catch (error: unknown) {
-      setMasterError(error instanceof Error ? error.message : "조회 실패");
+      setMasterError(screenText(error instanceof Error ? error.message : "", "조회 실패"));
     }
   }, []);
 
@@ -161,7 +162,7 @@ export function DeskSettingsModal({
         `수집 완료 · KOSPI ${formatCount(result.kospi_count)} / KOSDAQ ${formatCount(result.kosdaq_count)}`,
       );
     } catch (error: unknown) {
-      setMasterError(error instanceof Error ? error.message : "수집 실패");
+      setMasterError(screenText(error instanceof Error ? error.message : "", "수집 실패"));
     } finally {
       setIsCollecting(false);
     }

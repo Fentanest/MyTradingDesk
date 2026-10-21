@@ -855,7 +855,7 @@ pub(super) fn normalize_upsert_request(
             || policy.limit_timeout_seconds.is_some()
             || policy.venue_routing.as_deref() == Some("best_explicit"))
     {
-        return Err("미장 advanced execution은 broker별 정정·취소 capability가 정본화되기 전에는 사용할 수 없습니다".to_string());
+        return Err("미장 고급 주문 방식 미지원".to_string());
     }
     request.paper_starting_cash = request.paper_starting_cash.max(1);
     request.commission_rate_pct = Some(request.commission_rate_pct.unwrap_or_default().max(0.0));
@@ -1112,7 +1112,7 @@ pub(super) fn build_upserted_job(
             None,
             None,
             format!(
-                "watch job 저장: {} / 종목 {}개 / 전략 {}",
+                "작업 저장: {} / 종목 {}개 / 전략 {}",
                 existing.config.name,
                 existing.config.stocks.len(),
                 existing.config.strategy_name

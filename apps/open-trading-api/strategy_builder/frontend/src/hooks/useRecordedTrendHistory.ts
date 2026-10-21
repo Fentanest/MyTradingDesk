@@ -1,5 +1,6 @@
 "use client";
 
+import { screenText } from "@/lib/api/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getRecordedTrendHistory,
@@ -110,7 +111,7 @@ export function useRecordedTrendHistory({
           selectedDate: null,
           points: null,
           loading: false,
-          error: response.status === "error" ? response.message ?? "기록 조회 실패" : null,
+          error: response.status === "error" ? screenText(response.message, "기록 조회 실패") : null,
         });
       }
     } catch (error) {
@@ -120,7 +121,7 @@ export function useRecordedTrendHistory({
       setState((previous) => ({
         ...previous,
         loading: false,
-        error: error instanceof Error ? error.message : "기록 조회 오류",
+        error: screenText(error instanceof Error ? error.message : "", "기록 조회 실패"),
       }));
     }
   }, [applyData, enabled, exchange, market, session, symbol]);

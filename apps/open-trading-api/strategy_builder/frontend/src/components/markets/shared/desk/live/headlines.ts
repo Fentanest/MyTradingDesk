@@ -111,7 +111,7 @@ export async function fetchContextHeadlines(
   if (undated > 0) notes.push(`발행시각 미제공 ${undated}건(목록 하단)`);
   const usable = entries.length - dropped;
   if (usable > rows.length) notes.push(`최근 ${rows.length}건만 표시(전체 ${usable}건)`);
-  notes.push("감성 태그는 소스 미제공");
+  notes.push("감성 태그 미제공");
 
   const news: DeskNewsItem[] = rows.map((row) => {
     const item: DeskNewsItem & { sortAt?: number } = { ...row };

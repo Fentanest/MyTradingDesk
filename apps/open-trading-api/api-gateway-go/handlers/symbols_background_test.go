@@ -352,7 +352,7 @@ func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
 
 // F5: a probe that fails fast is not "no such symbol". The answer is partial,
 // the failure is not kept as a 10-minute result, and the next search finds it.
-// A genuine no-such stays a complete 0-row answer.
+// An empty g3104 reply is not proof of no such symbol (F7); it stays partial.
 func TestLSOverseasFailedProbeIsPartialAndRetried(t *testing.T) {
 	app, _, client := slowProbeSearchApp(t, 0)
 	// F7: g3104 has no confirmed "no such symbol" reply; ZZZQ stays an

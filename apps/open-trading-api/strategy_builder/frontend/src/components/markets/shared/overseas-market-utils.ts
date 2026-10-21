@@ -3,7 +3,6 @@ import {
   sessionCacheKey as buildSessionCacheKey,
   writeSessionCacheEntry as writeSharedSessionCacheEntry,
 } from "@/generated/frontend-shared/cache/session-cache";
-import { ApiError } from "@/lib/api/client";
 import type { CommunitySource as MarketCommunitySource } from "@/lib/api/market";
 import type {
   OverseasIntradayPoint,
@@ -467,78 +466,6 @@ export function describeNoticeState(notice: LiveNotice) {
     return { label: "접수", tone: "text-cyan-300" };
   }
   return { label: "통보", tone: "text-slate-300" };
-}
-
-export function normalizeOverseasOrderError(error: unknown) {
-  if (error instanceof ApiError) {
-    const lines = [
-      error.payload?.message?.trim() ||
-        error.message.trim() ||
-        "주문 요청 실행 실패",
-    ];
-    if (error.payload?.hint?.trim()) {
-      lines.push(`안내: ${error.payload.hint.trim()}`);
-    }
-    if (typeof error.payload?.retryable === "boolean") {
-      lines.push(`재시도 가능: ${error.payload.retryable ? "예" : "아니오"}`);
-    }
-    if (error.payload?.error_code?.trim()) {
-      lines.push(`오류 코드: ${error.payload.error_code.trim()}`);
-    }
-    if (error.payload?.upstream_status?.trim()) {
-      lines.push(`Upstream HTTP: ${error.payload.upstream_status.trim()}`);
-    }
-    if (error.payload?.trace_id?.trim()) {
-      lines.push(`추적 ID: ${error.payload.trace_id.trim()}`);
-    }
-    return lines.join("\n");
-  }
-  if (typeof error === "object" && error !== null) {
-    const payload = error as {
-      message?: string;
-      hint?: string;
-      retryable?: boolean;
-      error_code?: string;
-      trace_id?: string;
-      upstream_status?: string;
-    };
-    if (payload.message?.trim()) {
-      const lines = [payload.message.trim()];
-      if (payload.hint?.trim()) {
-        lines.push(`안내: ${payload.hint.trim()}`);
-      }
-      if (typeof payload.retryable === "boolean") {
-        lines.push(`재시도 가능: ${payload.retryable ? "예" : "아니오"}`);
-      }
-      if (payload.error_code?.trim()) {
-        lines.push(`오류 코드: ${payload.error_code.trim()}`);
-      }
-      if (payload.upstream_status?.trim()) {
-        lines.push(`Upstream HTTP: ${payload.upstream_status.trim()}`);
-      }
-      if (payload.trace_id?.trim()) {
-        lines.push(`추적 ID: ${payload.trace_id.trim()}`);
-      }
-      return lines.join("\n");
-    }
-  }
-  if (!(error instanceof Error)) {
-    return "주문 요청 실행 실패";
-  }
-  const message = error.message.trim();
-  if (!message || message === "Failed to fetch") {
-    return "주문 요청이 서버까지 정상 전달되지 않았습니다. API 게이트웨이 또는 코어 엔진 연결 상태를 확인해 주세요.";
-  }
-  if (message.includes("generic order request")) {
-    return "주문 요청 중 KIS 응답을 기다리다 실패했습니다. 잠시 후 다시 시도해 주세요.";
-  }
-  if (
-    message.includes("Client.Timeout exceeded") ||
-    message.includes("context deadline exceeded")
-  ) {
-    return "KIS 응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.";
-  }
-  return message;
 }
 
 export function formatYmd(value: string) {

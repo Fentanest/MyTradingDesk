@@ -128,18 +128,18 @@ func usMinuteCacheWindow(d *Deps, selected, from, to, daysRaw string, now time.T
 	}
 	note := ""
 	if truncated {
-		note = fmt.Sprintf("%s: §6 키당 2,048봉 한도로 과거 범위를 잘라 최근 %d 거래일만 조회", selected, count)
+		note = fmt.Sprintf("%s: 최근 %d거래일만 조회", selected, count)
 	}
 	return oldest, newest, note, nil
 }
 
 func readUSCacheMinuteCandles(d *Deps, symbol, exchange, session, from, to, daysRaw string, now time.Time) ([]minuteOutCandle, string, bool) {
 	if d == nil || d.RustEngine == "" {
-		return nil, "미장 시세 캐시 core-engine 미설정", false
+		return nil, "미장 분봉 미설정", false
 	}
 	axis, ok := normalizeDeskChartExchange(exchange)
 	if !ok {
-		return nil, "미장 시세 캐시는 실제 거래소 NAS/NYS/AMS가 필요합니다", false
+		return nil, "거래소 미지정", false
 	}
 	sessions := []string{session}
 	if session == "" {
@@ -174,18 +174,18 @@ func readUSCacheMinuteCandles(d *Deps, symbol, exchange, session, from, to, days
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := httpClientFactory(30 * time.Second).Do(req)
 		if err != nil {
-			notes = append(notes, selected+": 시세 캐시 조회 실패")
+			notes = append(notes, selected+": 조회 실패")
 			continue
 		}
 		var result chartCacheResponse
 		decodeErr := json.NewDecoder(resp.Body).Decode(&result)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			notes = append(notes, fmt.Sprintf("%s: 시세 캐시 HTTP %d", selected, resp.StatusCode))
+			notes = append(notes, selected+": 조회 실패")
 			continue
 		}
 		if decodeErr != nil || result.Key != key || result.Source != "LS" || result.AsOf != input.AsOf || result.Bars == nil || result.Health == "" {
-			notes = append(notes, selected+": 시세 캐시 응답 확인 실패")
+			notes = append(notes, selected+": 응답 확인 실패")
 			continue
 		}
 		if !result.Verified || result.Health == "query_failed" || result.Health == "unverified" {
@@ -215,7 +215,7 @@ func readUSCacheMinuteCandles(d *Deps, symbol, exchange, session, from, to, days
 			bars = append(bars, minuteOutCandle{Ts: c.Ts, O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Finality: finality, Source: "history-cache:LS"})
 		}
 		if !valid {
-			notes = append(notes, selected+": 시세 캐시 봉 확인 실패")
+			notes = append(notes, selected+": 봉 확인 실패")
 			continue
 		}
 		available = true

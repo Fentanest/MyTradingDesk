@@ -874,7 +874,7 @@ export function WatchBotJobForm({
                       <th>종목</th>
                       <th>액션</th>
                       <th>강도</th>
-                      <th>근거</th>
+                      <th>조건</th>
                     </tr>
                   </thead>
                   <tbody>

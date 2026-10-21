@@ -526,9 +526,9 @@ export async function fetchContextStockInfo(
   if (stockInfo.financials.length === 0) empties.push("재무 요약");
   if (stockInfo.filings.length === 0) empties.push("공시");
   if (stockInfo.reports.length === 0) empties.push("증권사 리포트");
-  if (empties.length > 0) notes.push(`소스 미제공: ${empties.join(" · ")}`);
+  if (empties.length > 0) notes.push(`미제공: ${empties.join(" · ")}`);
   if (stockInfo.reports.some((r) => r.target == null)) {
-    notes.push("일부 리포트는 목표주가 소스 미제공 · 괴리율은 전 건 미산출");
+    notes.push("일부 리포트 목표주가 미제공 · 괴리율 미산출");
   }
   // 커뮤니티 패널이 permalink 부재를 열 머리 note 로 밝히는 것과 같은 규약 —
   // 목록 페이지로 대체한 건수를 카드 부제에 그대로 노출한다.

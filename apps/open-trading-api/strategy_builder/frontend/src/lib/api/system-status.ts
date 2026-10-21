@@ -194,7 +194,7 @@ function koreanMessage(value: string | undefined): string | null {
 }
 
 function operatorStatusMessage(statusCode: number): string {
-  if (statusCode === 401 || statusCode === 403) return "운영자 인증에 실패했습니다. 토큰을 확인해 주세요.";
+  if (statusCode === 401 || statusCode === 403) return "관리자 인증 실패";
   if (statusCode === 409) return "현재 상태에서는 실행할 수 없습니다.";
   if (statusCode === 429) return "요청이 많습니다. 잠시 후 다시 시도해 주세요.";
   if (statusCode >= 500) return "서버가 요청을 처리하지 못했습니다.";
