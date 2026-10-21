@@ -56,8 +56,14 @@ def test_s8_cap_is_wired_after_volatility_before_daily_gate_and_reductions() -> 
         "async fn load_symbol_fundamentals(",
     ).split())
     # SW-P4-F2 (ef01fd48) caps only when a sizing policy exists; the call stays at the same step.
-    cap = "super::effective_policy::cap_order(order_decision, &strategy_runtime, sizing)"
+    # The whole assignment is the anchor, so discarding the capped result fails (SW-INT2-F2 N6).
+    cap = (
+        "let order_decision = if let Some(sizing) = policy_sizing.as_ref() {"
+        " super::effective_policy::cap_order(order_decision, &strategy_runtime, sizing)"
+        " } else { order_decision };"
+    )
     assert evaluation.count("super::effective_policy::cap_order(") == 1
+    assert evaluation.count(cap) == 1
     assert evaluation.index("super::effective_policy::order_config(") < evaluation.index("desired_order_for_signal(")
     assert (
         evaluation.index("volatility_target_quantity(")
