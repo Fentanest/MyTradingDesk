@@ -78,7 +78,7 @@ test("default templates use Korean names, descriptions, tags and known categorie
 
 test("BD-06: parameter references show their default value", () => {
   const params = [{ id: "period", name: "period", defaultValue: 20 }];
-  assert.equal(resolveParamForDisplay("$period", params), 20);
-  assert.equal(resolveParamForDisplay(14, params), 14);
-  assert.equal(resolveParamForDisplay("$missing", params), "$missing");
+  assert.equal(resolveParamForDisplay("$period", params, "strategy.indicators[].params.period"), 20);
+  assert.equal(resolveParamForDisplay(14, params, "strategy.indicators[].params.period"), 14);
+  assert.equal(resolveParamForDisplay("$missing", params, "strategy.indicators[].params.period"), "$missing");
 });

@@ -22,3 +22,78 @@ fn param_nested_state_and_location_contract() {
     doc["strategy"]["entry"]["conditions"][0]["output"] = Value::String("$p".into());
     assert!(crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).unwrap()).unwrap_err().to_string().contains("PARAM_REFERENCE_INVALID"));
 }
+
+// The frontend renders and round-trips these same rows; compare against real binding
+// and public plan construction, not a second implementation of the Rust rules.
+#[test]
+fn builder_f9_shared_reference_table() {
+    let rows: Vec<Json> = serde_json::from_str(include_str!(
+        "../../strategy_builder/frontend/src/lib/builder/param-ref-cases.json"
+    )).unwrap();
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        let location = row["location"].as_str().unwrap();
+        let mut condition = json!({"indicator": row["left"], "operator": "equals", "compare_to": row.get("right").cloned().unwrap_or(json!(20))});
+        let mut indicator = json!({"id": "bollinger", "alias": "bands", "params": {"period": 20, "std": 2}, "output": "middle"});
+        match location {
+            "id" => { indicator["id"] = json!("$r"); indicator["output"] = json!("value"); }
+            "params.period" => indicator["params"]["period"] = json!("$r"),
+            key => condition[key] = json!("$r"),
+        }
+        if let Some(output) = row.get("output") { condition["compare_output"] = output.clone(); }
+        if location == "candle_offset_bars" { condition["candle_reference"] = json!("closed_offset"); }
+        let doc = json!({"version": "1.2", "metadata": {"name": "F9"}, "strategy": {
+            "id": "f9", "builder_mode": "stage_builder",
+            "params": if row["default"].is_null() { json!({}) } else { json!({"r": {"default": row["default"]}}) },
+            "indicators": if row["noIndicators"] == true { json!([]) } else { json!([indicator]) },
+            "entry": {"logic": "AND", "conditions": [condition]}
+        }});
+        let strategy = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).unwrap()).unwrap();
+        let bound = resolve(&strategy, &BTreeMap::new());
+        if row["status"] == "unresolved" {
+            assert!(bound.unwrap_err().contains("PARAM_UNDEFINED"), "{id}");
+            continue;
+        }
+        let plan = crate::graph_runtime::model::build_plan_from_strategy(&strategy, &BTreeMap::new());
+        if row["status"] == "rejected" {
+            assert!(plan.is_err(), "{id}: accepted {plan:?}");
+            continue;
+        }
+        let (bound, _) = bound.unwrap_or_else(|error| panic!("{id}: {error}"));
+        let plan = plan.unwrap_or_else(|error| panic!("{id}: {error}")).unwrap();
+        let expected = row.get("expectedValue").unwrap_or(&row["default"]);
+        match location {
+            "id" => assert_eq!(bound.strategy.indicators.as_ref().unwrap()[0].id, expected.as_str().unwrap(), "{id}"),
+            "params.period" => assert_eq!(serde_json::to_value(&bound.strategy.indicators.as_ref().unwrap()[0].params["period"]).unwrap(), *expected, "{id}"),
+            "series_target" => assert_eq!(bound.strategy.entry.as_ref().unwrap().conditions[0].series_target.as_deref(), expected.as_str(), "{id}"),
+            _ => {
+                let node = plan.nodes.values().find(|node| node.kind == "condition" && node.data.get("mode").and_then(Json::as_str) == Some("condition")).unwrap();
+                let prefix = if location == "indicator" { "left" } else { "right" };
+                let kind = row["kind"].as_str().unwrap();
+                let (engine_kind, field) = match kind {
+                    "number" | "string" | "boolean" => ("value", "value"),
+                    "indicator" => ("indicator", "indicator_alias"),
+                    "price" => ("price", "price_field"),
+                    "fundamental" => ("fundamental", "fundamental_field"),
+                    "session" => ("session", "session_field"),
+                    "event" => ("event", "event_field"),
+                    other => panic!("{id}: unexpected kind {other}"),
+                };
+                assert_eq!(node.data[&format!("{prefix}_type")], json!(engine_kind), "{id}");
+                let expected = if matches!(kind, "fundamental" | "session" | "event") {
+                    json!(expected.as_str().unwrap().split_once('.').unwrap().1)
+                } else if kind == "indicator" && row.get("output").is_some() {
+                    // Public planning lowers an output selection to a separate indicator node.
+                    let alias = format!("{}:{}", expected.as_str().unwrap(), row["output"].as_str().unwrap());
+                    let selected = plan.nodes.values().find(|n| n.data.get("alias") == Some(&json!(alias))).unwrap();
+                    assert_eq!(selected.data["indicator_id"], json!("bollinger"), "{id}");
+                    assert_eq!(selected.data["output"], row["output"], "{id}");
+                    json!(alias)
+                } else { expected.clone() };
+                assert_eq!(node.data[&format!("{prefix}_{field}")], expected, "{id}");
+                if let Some(output) = row.get("output") { assert_eq!(&node.data["right_output"], output, "{id}"); }
+            }
+        }
+        println!("{id}: kind/value/acceptance match");
+    }
+}

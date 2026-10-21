@@ -28,7 +28,7 @@ test("indicator inputs show the strategy parameter default for $references", () 
   }
   // 대조: 숫자 값은 그대로, 풀 수 없는 참조는 지표 기본값.
   assert.equal(paramInputNumber(14, 20, []), 14);
-  assert.equal(paramInputNumber("$missing", 20, []), 20);
+  assert.equal(paramInputNumber("$missing", 20, []), undefined);
 });
 
 // 조건의 숫자 칸: `$buy_level`·`$up_days`·`$max_natr` 가 숫자 칸에 그대로 들어가 빈칸/0 으로 보였다.

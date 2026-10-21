@@ -1,0 +1,174 @@
+[
+  {
+    "id": "r5-1-string",
+    "location": "compare_to",
+    "default": "hello",
+    "kind": "string",
+    "status": "rejected",
+    "left": "close"
+  },
+  {
+    "id": "r5-2-fund.roe-indicator",
+    "location": "indicator",
+    "default": "fund.roe",
+    "kind": "fundamental",
+    "status": "resolved",
+    "left": "close"
+  },
+  {
+    "id": "r5-2-fund.roe-compare_to",
+    "location": "compare_to",
+    "default": "fund.roe",
+    "kind": "fundamental",
+    "status": "resolved",
+    "left": "close"
+  },
+  {
+    "id": "r5-2-session.high-indicator",
+    "location": "indicator",
+    "default": "session.high",
+    "kind": "session",
+    "status": "resolved",
+    "left": "close"
+  },
+  {
+    "id": "r5-2-session.high-compare_to",
+    "location": "compare_to",
+    "default": "session.high",
+    "kind": "session",
+    "status": "resolved",
+    "left": "close"
+  },
+  {
+    "id": "r5-3-event",
+    "location": "indicator",
+    "default": "event.side",
+    "kind": "event",
+    "status": "resolved",
+    "left": "close",
+    "right": "BUY"
+  },
+  {
+    "id": "r5-4-undefined",
+    "location": "indicator",
+    "default": null,
+    "kind": "undefined",
+    "status": "unresolved",
+    "left": "close",
+    "noIndicators": true
+  },
+  {
+    "id": "r5-5-volume",
+    "location": "compare_to",
+    "default": "volume",
+    "kind": "price",
+    "status": "resolved",
+    "left": "close"
+  },
+  {
+    "id": "r5-5-price",
+    "location": "compare_to",
+    "default": "price",
+    "kind": "price",
+    "status": "resolved",
+    "left": "close"
+  },
+  {
+    "id": "r5-6-order-id",
+    "location": "compare_to",
+    "default": "high",
+    "kind": "string",
+    "status": "resolved",
+    "left": "event.order_id"
+  },
+  {
+    "id": "r5-7-00123",
+    "location": "compare_to",
+    "default": "00123",
+    "kind": "string",
+    "status": "rejected",
+    "left": "close"
+  },
+  {
+    "id": "r5-7-20",
+    "location": "compare_to",
+    "default": "20",
+    "kind": "string",
+    "status": "rejected",
+    "left": "close"
+  },
+  {
+    "id": "r5-7-period",
+    "location": "params.period",
+    "default": "20",
+    "kind": "string",
+    "status": "rejected",
+    "left": "close"
+  },
+  {
+    "id": "r5-8-bool",
+    "location": "compare_to",
+    "default": true,
+    "kind": "boolean",
+    "status": "rejected",
+    "left": "close"
+  },
+  {
+    "id": "r5-9-max",
+    "location": "id",
+    "default": "max",
+    "kind": "indicator_id",
+    "status": "resolved",
+    "left": "close",
+    "expectedValue": "maximum"
+  },
+  {
+    "id": "r5-output",
+    "location": "compare_to",
+    "default": "bands",
+    "kind": "indicator",
+    "status": "resolved",
+    "left": "close",
+    "output": "upper"
+  },
+  {
+    "id": "r5-scope-offset",
+    "location": "candle_offset_bars",
+    "default": null,
+    "kind": "undefined",
+    "status": "unresolved",
+    "left": "close"
+  },
+  {
+    "id": "r5-scope-target",
+    "location": "series_target",
+    "default": "outside",
+    "kind": "string",
+    "status": "resolved",
+    "left": "close"
+  },
+  {
+    "id": "r5-scope-reference",
+    "location": "candle_reference",
+    "default": "invalid",
+    "kind": "string",
+    "status": "rejected",
+    "left": "close"
+  },
+  {
+    "id": "control-number",
+    "location": "compare_to",
+    "default": 20,
+    "kind": "number",
+    "status": "resolved",
+    "left": "close"
+  },
+  {
+    "id": "control-period",
+    "location": "params.period",
+    "default": 20,
+    "kind": "number",
+    "status": "resolved",
+    "left": "close"
+  }
+]

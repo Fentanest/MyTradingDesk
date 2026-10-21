@@ -6,7 +6,7 @@
  */
 
 import type { StrategyTemplateDetailResponse, StrategyTemplatesResponse } from "@/lib/api/strategies";
-import type { BuilderIndicator, BuilderRuntimeParam, BuilderState } from "@/types/builder";
+import type { BuilderIndicator, BuilderState } from "@/types/builder";
 import type { ParamValue } from "@/types/file";
 
 export const STRATEGY_CATEGORY_OPTIONS: readonly { value: string; label: string }[] = [
@@ -75,125 +75,46 @@ export function presetLoadIssueText(result: Pick<PresetLoadResult, "listFailed" 
   return null;
 }
 
-/**
- * BD-06: 지표 매개변수가 전략 매개변수 참조(`$period`)면 화면에는 그 기본값을 보인다.
- * 표시 전용 사본이다 — 저장 문서의 참조는 그대로 둔다.
- */
-export function resolveParamForDisplay(
-  value: ParamValue,
-  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
-): ParamValue {
-  if (typeof value !== "string") return value;
-  const name = /^\$(?:params\.)?([A-Za-z_][A-Za-z0-9_]*)$/.exec(value)?.[1];
-  if (!name) return value;
-  const param = runtimeParams.find((candidate) => candidate.id === name || candidate.name === name);
-  return param?.defaultValue ?? value;
+// All reference semantics live in resolveParamRef; these adapters only format widgets.
+export { resolveParamRef, operandForDisplay } from "@/lib/builder/resolveParamRef";
+import { resolveParamRef, type DisplayParams } from "@/lib/builder/resolveParamRef";
+
+export function resolveParamForDisplay(value: ParamValue, params: DisplayParams, location: string): ParamValue {
+  const result = resolveParamRef(location, value, params);
+  return result.status === "resolved" ? result.value! : value;
 }
 
-export function indicatorsForDisplay(
-  indicators: readonly BuilderIndicator[],
-  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
-): BuilderIndicator[] {
-  return indicators.map((indicator) => ({
-    ...indicator,
-    // F7: 지표 종류 참조(`$kospi_ma_type`)도 표시용으로 푼다 — 못 풀면 원 참조 그대로(이름은 별칭으로 보인다).
-    indicatorId: String(resolveParamForDisplay(indicator.indicatorId, runtimeParams)),
-    params: Object.fromEntries(
-      Object.entries(indicator.params).map(([key, value]) => [key, resolveParamForDisplay(value, runtimeParams)]),
-    ),
+export function indicatorsForDisplay(indicators: readonly BuilderIndicator[], params: DisplayParams): BuilderIndicator[] {
+  return indicators.map((indicator) => ({ ...indicator,
+    indicatorId: String(resolveParamForDisplay(indicator.indicatorId, params, "strategy.indicators[].id")),
+    params: Object.fromEntries(Object.entries(indicator.params).map(([key, value]) =>
+      [key, resolveParamForDisplay(value, params, `strategy.indicators[].params.${key}`)])),
   }));
 }
 
-/**
- * SW-P16-F6: 입력 칸에 보일 값 — 참조(`$이름`)면 그 전략 매개변수의 기본값, 없으면 fallback(지표 자체 기본값).
- * 숫자 칸은 숫자만 받으므로 숫자로 바꿀 수 없는 값도 fallback 으로 둔다. 저장 값은 바꾸지 않는다.
- */
-export function paramInputNumber(
-  raw: ParamValue | undefined,
-  fallback: number | undefined,
-  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
-): number | undefined {
-  const resolved = raw === undefined ? undefined : resolveParamForDisplay(raw, runtimeParams);
-  if (typeof resolved === "number" && Number.isFinite(resolved)) return resolved;
-  if (typeof resolved === "string" && resolved.trim() !== "" && Number.isFinite(Number(resolved))) return Number(resolved);
-  return fallback;
+export function refDisplay(raw: ParamValue | undefined, params: DisplayParams, location = "strategy.indicators[].id") {
+  const result = resolveParamRef(location, raw, params);
+  return { value: String(result.value ?? raw ?? ""), unresolved: result.status === "unresolved" ? result.ref ?? null : null,
+    label: result.label, result };
 }
 
-/**
- * SW-P16-F7: 선택 칸·지표 종류처럼 문자열 자리에 들어간 참조의 표시값. 풀리면 기본값,
- * 못 풀면 원 참조를 unresolved 로 돌려 화면이 「참조: $이름(해석 불가)」로 사실대로 보이게 한다
- * (숨기거나 첫 선택지·기본값으로 바꿔 보이지 않는다). 저장 값은 바꾸지 않는다.
- */
-export function refDisplay(
-  value: ParamValue | undefined,
-  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
-): { value: string; unresolved: string | null } {
-  const shown = value === undefined ? "" : String(resolveParamForDisplay(value, runtimeParams) ?? "");
-  return { value: shown, unresolved: /^\$/.test(shown) ? shown : null };
+export function unresolvedRefLabel(ref: string): string { return `참조: ${ref}(해석 불가)`; }
+
+export function refOptionLabel(raw: ParamValue | undefined, params: DisplayParams, known: readonly string[], location = "strategy.indicators[].id"): string | null {
+  const result = resolveParamRef(location, raw, params);
+  if (result.label) return result.label;
+  if (raw === undefined || known.includes(String(result.value))) return null;
+  return `${result.ref ? `참조: ${result.ref} = ` : ""}${String(result.value)}(목록에 없음)`;
 }
 
-export function unresolvedRefLabel(ref: string): string {
-  return `참조: ${ref}(해석 불가)`;
+export function numericInputDisplay(raw: ParamValue | undefined, fallback: number | undefined, params: DisplayParams, location = "strategy.indicators[].params.period"): { value: number | ""; placeholder?: string } {
+  const result = resolveParamRef(location, raw ?? fallback, params);
+  if (result.label) return { value: "", placeholder: result.label };
+  return typeof result.value === "number" ? { value: result.value } : { value: "", placeholder: String(result.value ?? "") };
 }
 
-function isRef(value: unknown): boolean {
-  return typeof value === "string" && /^\$(?:params\.)?[A-Za-z_][A-Za-z0-9_]*$/.test(value);
-}
-
-/**
- * SW-P16-F8: 선택 칸에서 참조가 목록 밖 값이면(못 풀었거나, 풀었지만 선택지에 없음) 그 사실을 보이는 선택지 문구.
- * 참조가 아니거나 목록 안 값이면 null — 선택 칸이 첫 선택지로 바뀌어 보이는 일을 막는다.
- */
-export function refOptionLabel(
-  raw: ParamValue | undefined,
-  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
-  known: readonly string[],
-): string | null {
-  if (!isRef(raw)) return null;
-  const shown = refDisplay(raw, runtimeParams);
-  if (shown.unresolved) return unresolvedRefLabel(shown.unresolved);
-  return known.includes(shown.value) ? null : `참조: ${String(raw)} = ${shown.value}(목록에 없음)`;
-}
-
-/**
- * SW-P16-F8: 숫자 칸 표시 — 참조가 숫자로 풀리면 그 값, 못 풀거나 숫자가 아니면 빈칸과 사실 문구(placeholder).
- * 참조를 fallback(0·지표 기본값)으로 덮지 않는다. 참조가 아닌 값은 기존대로(숫자 아니면 fallback).
- */
-export function numericInputDisplay(
-  raw: ParamValue | undefined,
-  fallback: number | undefined,
-  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
-): { value: number | ""; placeholder?: string } {
-  if (isRef(raw)) {
-    const shown = refDisplay(raw, runtimeParams);
-    if (shown.unresolved) return { value: "", placeholder: unresolvedRefLabel(shown.unresolved) };
-    const parsed = paramInputNumber(raw, undefined, runtimeParams);
-    return parsed === undefined ? { value: "", placeholder: `참조: ${String(raw)} = ${shown.value}(숫자 아님)` } : { value: parsed };
-  }
-  return { value: paramInputNumber(raw, fallback, runtimeParams) ?? "" };
-}
-
-const PRICE_OPERAND_FIELDS = new Set(["close", "open", "high", "low", "price", "volume"]);
-
-/**
- * SW-P16-F8: 조건 피연산자 표시 — 비교 대상이 참조(`compare_to: $rhs`, `indicator: $lhs`)면 가져오기는 값/별칭으로
- * 담아 둔다. 표시할 때는 그 기본값이 가리키는 실제 종류로 보인다: 지표 별칭이면 지표, 가격 필드면 가격,
- * 숫자면 숫자, 그 밖의 문자·불리언은 그 값. 못 풀면 unresolvedRef 로 알린다. 저장 피연산자는 바꾸지 않는다.
- */
-export function operandForDisplay<T extends { type: string; value?: unknown; indicatorAlias?: string; indicatorOutput?: string }>(
-  operand: T,
-  indicatorAliases: readonly { alias: string; output?: string }[],
-  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
-): { operand: T | { type: "value"; value: ParamValue } | { type: "price"; priceField: string } | { type: "indicator"; indicatorAlias: string; indicatorOutput: string }; unresolvedRef: string | null } {
-  const raw = operand.type === "value" ? operand.value : operand.type === "indicator" ? operand.indicatorAlias : undefined;
-  if (!isRef(raw)) return { operand, unresolvedRef: null };
-  const resolved = resolveParamForDisplay(raw as string, runtimeParams);
-  if (isRef(resolved)) return { operand, unresolvedRef: String(resolved) };
-  if (typeof resolved === "string") {
-    const indicator = indicatorAliases.find((row) => row.alias === resolved);
-    if (indicator) return { operand: { type: "indicator", indicatorAlias: resolved, indicatorOutput: operand.indicatorOutput ?? indicator.output ?? "value" }, unresolvedRef: null };
-    if (PRICE_OPERAND_FIELDS.has(resolved)) return { operand: { type: "price", priceField: resolved }, unresolvedRef: null };
-    if (resolved.trim() !== "" && Number.isFinite(Number(resolved))) return { operand: { type: "value", value: Number(resolved) }, unresolvedRef: null };
-  }
-  return { operand: { type: "value", value: resolved }, unresolvedRef: null };
+// Compatibility for existing non-widget callers; widgets use numericInputDisplay.
+export function paramInputNumber(raw: ParamValue | undefined, fallback: number | undefined, params: DisplayParams): number | undefined {
+  const result = resolveParamRef("strategy.indicators[].params.period", raw, params);
+  return result.status === "resolved" && typeof result.value === "number" ? result.value : result.ref ? undefined : fallback;
 }

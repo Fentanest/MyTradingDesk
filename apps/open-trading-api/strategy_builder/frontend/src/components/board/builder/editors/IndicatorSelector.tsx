@@ -25,13 +25,13 @@ import {
 import { movingAveragePeriodMax } from "@/lib/builder/movingAverageValidation";
 import { analyzePrimitiveStructure } from "@/lib/builder/primitiveRecommendations";
 import { paramLabelKo } from "@/lib/builder/paramLabels";
-import { numericInputDisplay, refDisplay, refOptionLabel, resolveParamForDisplay, unresolvedRefLabel } from "../builder-workspace-model";
+import { numericInputDisplay, refDisplay, refOptionLabel, resolveParamForDisplay, resolveParamRef } from "../builder-workspace-model";
 import type { ParamValue } from "@/types/file";
 
 /** F7·F8: 선택 칸 값이 참조인데 선택지 밖이면(못 풀었거나 목록에 없음) 그 사실을 선택지로 보인다(첫 선택지로 바뀌어 보이지 않게). */
-function RefNoteOption({ value, known, runtimeParams }: { value: ParamValue | undefined; known: readonly string[]; runtimeParams: BuilderRuntimeParam[] }) {
-  const note = refOptionLabel(value, runtimeParams, known);
-  return note ? <option value={refDisplay(value, runtimeParams).value}>{note}</option> : null;
+function RefNoteOption({ value, known, runtimeParams, location }: { location: string; value: ParamValue | undefined; known: readonly string[]; runtimeParams: BuilderRuntimeParam[] }) {
+  const note = refOptionLabel(value, runtimeParams, known, location);
+  return note ? <option value={refDisplay(value, runtimeParams, location).value}>{note}</option> : null;
 }
 
 interface IndicatorSelectorProps {
@@ -88,7 +88,7 @@ export function IndicatorSelector({
 
   // 이미 추가된 지표 ID 목록
   const addedIndicatorIds = useMemo(() => {
-    return new Set(selectedIndicators.map(ind => String(resolveParamForDisplay(ind.indicatorId, runtimeParams))));
+    return new Set(selectedIndicators.map(ind => String(resolveParamForDisplay(ind.indicatorId, runtimeParams, "strategy.indicators[].id"))));
   }, [selectedIndicators, runtimeParams]);
 
   // 인기 지표 정의들
@@ -110,7 +110,7 @@ export function IndicatorSelector({
     const normalizedGoal = strategyGoal.toLocaleLowerCase("ko-KR");
     const categories = new Set(
       selectedIndicators
-        .map((indicator) => getIndicatorById(String(resolveParamForDisplay(indicator.indicatorId, runtimeParams)))?.category)
+        .map((indicator) => getIndicatorById(String(resolveParamForDisplay(indicator.indicatorId, runtimeParams, "strategy.indicators[].id")))?.category)
         .filter((category): category is IndicatorCategory => Boolean(category)),
     );
     const goalIds = [
@@ -163,7 +163,7 @@ export function IndicatorSelector({
     (indicatorId: string, paramName: string, value: number | string) => {
       const stored = selectedIndicators.find((item) => item.id === indicatorId);
       // 종류가 참조(`$kospi_ma_type`)여도 판정은 표시용으로 푼 종류로 한다(저장 값은 그대로).
-      const indicator = stored && { ...stored, indicatorId: String(resolveParamForDisplay(stored.indicatorId, runtimeParams)) };
+      const indicator = stored && { ...stored, indicatorId: String(resolveParamForDisplay(stored.indicatorId, runtimeParams, "strategy.indicators[].id")) };
       if (indicator && paramName === "period" &&
           getIndicatorById(indicator.indicatorId)?.category === "moving_average" &&
           // 상한을 모르면(일봉: 실행 시 확보 봉 수로 판정) 여기서 막지 않는다 — 임의 값(500)을 확보량처럼 쓰지 않는다.
@@ -337,12 +337,12 @@ export function IndicatorSelector({
               // F7: 지표 종류가 매개변수 참조면 그 전략 기본값으로 풀어 카드를 그린다. 못 풀면 숨기지 않고 사실대로 보인다.
               const shownType = refDisplay(ind.indicatorId, runtimeParams);
               const def = getIndicatorById(shownType.value);
-              if (!def) {
+              if (!def || shownType.label) {
                 return (
                   <div key={ind.id} className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm dark:border-amber-900/60 dark:bg-amber-950/30" data-testid="indicator-unresolved">
                     <div className="min-w-0">
                       <div className="font-medium text-amber-800 dark:text-amber-200">
-                        {shownType.unresolved ? unresolvedRefLabel(shownType.unresolved) : `지표 종류 확인 불가: ${shownType.value}`}
+                        {shownType.label ?? (shownType.result.ref ? `참조: ${shownType.result.ref} = ${shownType.value}(해석 불가)` : `지표 종류 확인 불가: ${shownType.value}`)}
                       </div>
                       <div className="font-mono text-xs text-amber-700 dark:text-amber-300">{ind.displayName || ind.alias}</div>
                     </div>
@@ -396,7 +396,7 @@ export function IndicatorSelector({
                           <span className="font-mono">{ind.alias}</span>
                           {Object.keys(ind.params).length > 0 && (
                             <span className="text-slate-400">
-                              ({Object.entries(ind.params).map(([k, v]) => `${paramLabelKo(k).label} ${resolveParamForDisplay(v, runtimeParams)}`).join(", ")})
+                              ({Object.entries(ind.params).map(([k, v]) => `${paramLabelKo(k).label} ${(() => { const r = resolveParamRef(`strategy.indicators[].params.${k}`, v, runtimeParams); return r.label ?? (typeof r.value === "object" ? JSON.stringify(r.value) : String(r.value)); })()}`).join(", ")})
                             </span>
                           )}
                         </div>
@@ -474,13 +474,13 @@ export function IndicatorSelector({
                                   // String 타입: select 또는 text input
                                   param.options ? (
                                     <select
-                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams).value}
+                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams, `strategy.indicators[].params.${param.name}`).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
-                                      <RefNoteOption value={ind.params[param.name] ?? param.default} known={param.options.map((opt) => String(opt.value))} runtimeParams={runtimeParams} />
+                                      <RefNoteOption location={`strategy.indicators[].params.${param.name}`} value={ind.params[param.name] ?? param.default} known={param.options.map((opt) => String(opt.value))} runtimeParams={runtimeParams} />
                                       {param.options.map((opt) => (
                                         <option key={opt.value} value={opt.value}>
                                           {opt.label}
@@ -489,44 +489,44 @@ export function IndicatorSelector({
                                     </select>
                                   ) : param.name === "direction" ? (
                                     <select
-                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams).value}
+                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams, `strategy.indicators[].params.${param.name}`).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
-                                      <RefNoteOption value={ind.params[param.name] ?? param.default} known={["up", "down"]} runtimeParams={runtimeParams} />
+                                      <RefNoteOption location={`strategy.indicators[].params.${param.name}`} value={ind.params[param.name] ?? param.default} known={["up", "down"]} runtimeParams={runtimeParams} />
                                       <option value="up">up (상승)</option>
                                       <option value="down">down (하락)</option>
                                     </select>
                                   ) : param.name === "anchor_side" ? (
                                     <select
-                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams).value}
+                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams, `strategy.indicators[].params.${param.name}`).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
-                                      <RefNoteOption value={ind.params[param.name] ?? param.default} known={["high", "low"]} runtimeParams={runtimeParams} />
+                                      <RefNoteOption location={`strategy.indicators[].params.${param.name}`} value={ind.params[param.name] ?? param.default} known={["high", "low"]} runtimeParams={runtimeParams} />
                                       <option value="high">high (최근 최고가 기준)</option>
                                       <option value="low">low (최근 최저가 기준)</option>
                                     </select>
                                   ) : param.name === "other_side_mode" ? (
                                     <select
-                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams).value}
+                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams, `strategy.indicators[].params.${param.name}`).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
-                                      <RefNoteOption value={ind.params[param.name] ?? param.default} known={["ratio", "absolute"]} runtimeParams={runtimeParams} />
+                                      <RefNoteOption location={`strategy.indicators[].params.${param.name}`} value={ind.params[param.name] ?? param.default} known={["ratio", "absolute"]} runtimeParams={runtimeParams} />
                                       <option value="ratio">ratio (기준값 비례)</option>
                                       <option value="absolute">absolute (절대 퍼센트)</option>
                                     </select>
                                   ) : (
                                     <input
                                       type="text"
-                                      value={String(resolveParamForDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams))}
+                                      value={refDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams, `strategy.indicators[].params.${param.name}`).label ?? refDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams, `strategy.indicators[].params.${param.name}`).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
@@ -539,8 +539,8 @@ export function IndicatorSelector({
                                     type="number"
                                     // F6: `$atr_period` 같은 참조는 지표 기본값(14)이 아니라 그 전략 매개변수 기본값(10)으로 보인다.
                                     // F8: 참조가 숫자로 풀리면 그 값, 못 풀거나 숫자가 아니면 지표 기본값으로 덮지 않고 사실 문구.
-                                    value={numericInputDisplay(ind.params[param.name], param.default as number, runtimeParams).value}
-                                    placeholder={numericInputDisplay(ind.params[param.name], param.default as number, runtimeParams).placeholder}
+                                    value={numericInputDisplay(ind.params[param.name], param.default as number, runtimeParams, `strategy.indicators[].params.${param.name}`).value}
+                                    placeholder={numericInputDisplay(ind.params[param.name], param.default as number, runtimeParams, `strategy.indicators[].params.${param.name}`).placeholder}
                                     onChange={(e) => {
                                       const v = parseFloat(e.target.value);
                                       if (!isNaN(v)) handleParamChange(ind.id, param.name, v);

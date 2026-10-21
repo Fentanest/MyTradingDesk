@@ -60,10 +60,12 @@ function convertConditionToYaml(
 
   let indicatorName = "";
   let compareTo: string | number | boolean = 0;
-  let output: string | undefined;
-  let compareOutput: string | undefined;
+  let output: string | undefined = left.indicatorOutput;
+  let compareOutput: string | undefined = right.indicatorOutput;
 
-  if (left.type === "indicator") {
+  if (left.type === "value") {
+    indicatorName = String(left.value ?? "");
+  } else if (left.type === "indicator") {
     indicatorName = left.indicatorAlias || "";
     if (left.indicatorOutput !== undefined && left.indicatorOutput !== "value") {
       output = left.indicatorOutput;
@@ -131,8 +133,8 @@ export function buildYamlStrategy(state: BuilderState): YamlStrategy {
       Object.entries(indicator.params).map(([key, value]) => [key, serializeParamValue(value)]),
     ),
     output: indicator.output !== "value" ? indicator.output : undefined,
-    ...(["beta", "alpha"].includes(indicator.indicatorId)
-      ? { benchmark_target: indicator.benchmarkTarget || "auto" }
+    ...(indicator.benchmarkTarget !== undefined || ["beta", "alpha"].includes(indicator.indicatorId)
+      ? { benchmark_target: indicator.benchmarkTarget ?? "auto" }
       : {}),
   }));
 
@@ -372,7 +374,7 @@ function serializeConditionScope(condition: BuilderCondition): Partial<YamlCondi
           series_target: scope.seriesTarget,
           series_timeframe: scope.timeframe,
           candle_reference: scope.reference,
-          candle_offset_bars: scope.reference === "closed_offset" || scope.reference.startsWith("$") ? scope.offsetBars : undefined,
+          candle_offset_bars: scope.offsetBars,
         }
       : {}),
     ...(action && action.type !== "none"
