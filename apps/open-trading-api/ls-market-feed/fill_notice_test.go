@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1338,12 +1339,28 @@ func TestFuturesAccountTRBreakerThroughRunReconnect(t *testing.T) {
 			second = append(second, connections[1]...)
 		}
 		mu.Unlock()
-		if len(second) == len(lsAccountTROrder)-1 && shard.noticeStatus()["session_state"] == "registered" {
-			for _, trCd := range second {
-				if trCd == "O01" {
-					t.Fatal("O01 sent after the breaker tripped")
-				}
+		// The system shard also registers the MK2 index (SW-P13-F3). MK2 shares
+		// the breaker: it is excluded too when its unconfirmed send raced the
+		// socket close, and its position among the account TRs varies. Both
+		// outcomes are valid, so the second socket is judged by the account TRs
+		// alone: every one except O01, as a set.
+		var got, want []string
+		for _, trCd := range second {
+			if trCd == "O01" {
+				t.Fatal("O01 sent after the breaker tripped")
 			}
+			if trCd != usIndexTR {
+				got = append(got, trCd)
+			}
+		}
+		for _, trCd := range lsAccountTROrder {
+			if trCd != "O01" {
+				want = append(want, trCd)
+			}
+		}
+		sort.Strings(got)
+		sort.Strings(want)
+		if reflect.DeepEqual(got, want) && shard.noticeStatus()["session_state"] == "registered" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -1452,7 +1469,9 @@ func TestFuturesBreakerReaderCloseBeforeNoticeSentBarrier(t *testing.T) {
 	}
 	excludedBeforeLateSent := lsAccountBreaker.isExcluded("O01")
 	close(release)
-	time.Sleep(20 * time.Millisecond) // let the held writer run its late noticeSent
+	// Wait for the held writer's late noticeSent (it stamps o01_sent_at) instead
+	// of a fixed sleep that a loaded host can outrun.
+	waitNoticeStatus(t, shard, "late noticeSent", func(st map[string]string) bool { return st["o01_sent_at"] != "0" })
 	if !excludedBeforeLateSent || !lsAccountBreaker.isExcluded("O01") {
 		t.Fatalf("breaker missed O01 closed between write and noticeSent: before=%v after=%v", excludedBeforeLateSent, lsAccountBreaker.isExcluded("O01"))
 	}
@@ -1580,7 +1599,8 @@ func TestFuturesBreakerLongPacerWaitThenCloseBarrier(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serveConn did not return on the LS close")
 	}
-	time.Sleep(20 * time.Millisecond) // let the writer finish its last step
+	for deadline := time.Now().Add(5 * time.Second); !lsAccountBreaker.isExcluded("O01") && time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+	} // the breaker runs on the reader path; wait for it instead of a fixed sleep
 	if !sentObserved.Load() {
 		t.Fatal("the fake LS closed before the completed write was recorded; post-write branch not exercised")
 	}

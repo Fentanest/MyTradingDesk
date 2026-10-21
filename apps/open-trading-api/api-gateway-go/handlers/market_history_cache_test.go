@@ -33,6 +33,15 @@ func p3cCacheWire(t *testing.T, w http.ResponseWriter, r *http.Request, bars []c
 		return ""
 	}()})
 }
+
+// p3cPinnedDeps fixes the handler clock (Deps.OrderAuthority.Now) at a mid-day
+// KST time. Bars built from time.Now() fell on the previous KST date when a run
+// crossed midnight (00:00-00:01 KST), so the "today" window rejected them.
+var p3cPinnedNow = time.Date(2026, 10, 21, 11, 0, 0, 0, kstZone)
+
+func p3cPinnedDeps(url string) *Deps {
+	return &Deps{RustEngine: url, OrderAuthority: &OrderAuthority{Now: func() time.Time { return p3cPinnedNow }}}
+}
 func p3cBar(ts int64, v float64, state string) chartCacheBar {
 	var b chartCacheBar
 	b.Candle.Ts = ts
@@ -50,15 +59,14 @@ func TestP3CChartRoutesUseCacheAndRequestTimeValues(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		var b []chartCacheBar
-		now := time.Now()
-		ts := now.In(kstZone).Add(-time.Minute).Unix()
+		ts := p3cPinnedNow.Add(-time.Minute).Unix()
 		// Route DTOs keep request-time forming values; no local 6-hour cache.
 		b = append(b, p3cBar(ts, float64(calls), "Forming"))
 		p3cCacheWire(t, w, r, b, "healthy")
 	}))
 	defer server.Close()
 	app := fiber.New()
-	d := &Deps{RustEngine: server.URL}
+	d := p3cPinnedDeps(server.URL)
 	app.Get("/daily/:code", marketDailyChart(d))
 	app.Get("/live/:code", marketDailyLiveCandles(d))
 	app.Get("/minute/:code", marketMinuteCandles(d))
