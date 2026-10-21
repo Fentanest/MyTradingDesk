@@ -361,7 +361,9 @@ func (f *Feed) buildShards(ctx context.Context) error {
 		path := USManifestPath(f.cfg.DataRoot)
 		loaded, err := LoadUSManifestSymbols(path, usSecurityTypeSet(f.cfg.OverseasSecurityTypes))
 		if err != nil {
-			log.Printf("us manifest %s 읽기 실패: %v — 미장 종목은 마스터 없이 구독하지 않는다", path, err)
+			log.Printf("us manifest %s 읽기 실패: %v — 거래소가 저장된 미장 종목만 저장값으로 구독하고 나머지는 미확인으로 둔다", path, err)
+		} else if loaded == nil {
+			manifest = []Symbol{} // loaded but empty is still "loaded"
 		} else {
 			manifest = loaded
 		}

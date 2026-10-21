@@ -281,7 +281,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 				row.Exchange = lsOverseasExchangeFromCodes(row.ExchCD, "", "")
 			}
 			row = enrichLSOverseasSymbol(row)
-			// Every source (master, probe, feed list, assist table) obeys the
+			// Every source (master, probe, assist table) obeys the
 			// requested exchange group, the same NAS / NYS+AMS split as g3190.
 			if exgubun != "0" && lsOverseasExchangeGroup(row.Exchange) != exgubun {
 				return
@@ -301,7 +301,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		upperQuery := strings.ToUpper(q)
 		items, fetchedAt, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
 		// A master (fresh or expired) is a complete listing; without one only
-		// the probe, feed list and assist table were searched.
+		// the probe and assist table were searched.
 		hasMaster := loadErr == nil || stale
 		// g3104 only verifies the exact ticker. When the loaded master (fresh or
 		// expired) already has it there is no probe. Otherwise the probe is for

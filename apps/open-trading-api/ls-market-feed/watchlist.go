@@ -39,11 +39,11 @@ func LoadOverseasWatchlistSymbols(root string) []string {
 			if symbol == "" {
 				continue
 			}
-			exchange := strings.ToUpper(strings.TrimSpace(item.Exchange))
-			if exchange == "" {
-				exchange = "NAS"
+			// An empty exchange stays empty: the master decides, never a guess.
+			key := symbol
+			if exchange := strings.ToUpper(strings.TrimSpace(item.Exchange)); exchange != "" {
+				key = exchange + ":" + symbol
 			}
-			key := exchange + ":" + symbol
 			if seen[key] {
 				continue
 			}

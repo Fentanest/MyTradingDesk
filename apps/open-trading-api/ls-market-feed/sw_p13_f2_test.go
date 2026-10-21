@@ -8,19 +8,30 @@ import (
 	"time"
 )
 
-// A ticker the LS master does not list is never guessed as NAS: it is skipped.
+// A loaded manifest never lets an unlisted ticker be guessed as NAS: it is
+// skipped and reported as unknown. Without a loaded manifest only an entry that
+// carries a stored exchange is subscribed (as stored); a bare ticker is unknown.
 func TestUnlistedOverseasTickerIsNotSubscribed(t *testing.T) {
-	for _, manifest := range [][]Symbol{nil, {usSymbol("NAS", "AAPL")}} {
-		lookup := newDemandLookup(nil, manifest)
-		if got := lookup.resolveOverseas([]string{"WMT", "NYS:WMT"}); len(got) != 0 {
-			t.Fatalf("unlisted ticker must not be subscribed: %+v", got)
-		}
+	loaded := newDemandLookup(nil, []Symbol{usSymbol("NAS", "AAPL")})
+	got, unknown := loaded.resolveOverseas([]string{"WMT", "NYS:WMT"})
+	if len(got) != 0 || !reflect.DeepEqual(unknown, []string{"us:WMT"}) {
+		t.Fatalf("loaded manifest: got=%+v unknown=%v", got, unknown)
+	}
+	none := newDemandLookup(nil, nil)
+	got, unknown = none.resolveOverseas([]string{"NYS:KO", "WMT"})
+	if !reflect.DeepEqual(got, []Symbol{usSymbol("NYS", "KO")}) || !reflect.DeepEqual(unknown, []string{"us:WMT"}) {
+		t.Fatalf("no manifest: got=%+v unknown=%v", got, unknown)
+	}
+	plan := planSubscriptions(none, demandInputs{watchOverseas: []string{"NYS:KO", "WMT"}},
+		[]string{"trade"}, "unified", 0)
+	if len(plan.Symbols) != 1 || !reflect.DeepEqual(plan.Unknown, []string{"us:WMT"}) {
+		t.Fatalf("plan: symbols=%+v unknown=%v", plan.Symbols, plan.Unknown)
 	}
 }
 
 func TestSWP13F2WMTMasterControl(t *testing.T) {
 	lookup := newDemandLookup(nil, []Symbol{usSymbol("NAS", "WMT"), usSymbol("NYS", "KO")})
-	got := lookup.resolveOverseas([]string{"NYS:WMT", "NYS:KO"})
+	got, _ := lookup.resolveOverseas([]string{"NYS:WMT", "NYS:KO"})
 	want := []Symbol{usSymbol("NAS", "WMT"), usSymbol("NYS", "KO")}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("master correction / NYS control: got=%+v want=%+v", got, want)

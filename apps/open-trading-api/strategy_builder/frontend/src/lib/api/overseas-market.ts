@@ -27,7 +27,6 @@ import {
 } from "./market";
 import {
   createOverseasWatchlistEntry,
-  DEFAULT_OVERSEAS_WATCHLIST_ENTRIES,
   type OverseasWatchlistEntry,
 } from "@/lib/overseas-stocks";
 import { formatKstYmd } from "@/lib/markets/shared/desk-format";
@@ -2379,7 +2378,6 @@ export async function searchOverseasWatchlistEntries(
   mode?: string,
 ): Promise<OverseasWatchlistSearchResult> {
   const keyword = query.trim();
-  const lowerKeyword = keyword.toLowerCase();
   const deduped = new Map<string, OverseasWatchlistEntry>();
   let partial = false;
   let warning: string | undefined;
@@ -2429,20 +2427,6 @@ export async function searchOverseasWatchlistEntries(
       partial = true;
       warning = "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시";
     }
-  }
-
-  const curatedMatches = DEFAULT_OVERSEAS_WATCHLIST_ENTRIES.filter((entry) => {
-    if (!keyword) {
-      return true;
-    }
-    return (
-      entry.symbol.toLowerCase().includes(lowerKeyword) ||
-      entry.name.toLowerCase().includes(lowerKeyword) ||
-      entry.sector.toLowerCase().includes(lowerKeyword)
-    );
-  });
-  for (const entry of curatedMatches) {
-    if (!deduped.has(entry.symbol)) addEntry(entry);
   }
 
   const entries = [...deduped.values()].sort((left, right) => {

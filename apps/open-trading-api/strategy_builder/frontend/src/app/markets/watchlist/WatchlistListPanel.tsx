@@ -42,7 +42,6 @@ export function WatchlistListPanel({
             {domestic ? "현재 구독 중인 국장 종목" : "현재 구독 중인 미장 종목"}
           </span>
           <span className="ds-badge ds-badge--muted">총 {totalCount}개</span>
-          {!live && <span className="ds-badge ds-badge--muted">샘플</span>}
         </div>
         <input
           className="ds-input"
@@ -56,9 +55,11 @@ export function WatchlistListPanel({
 
       {rows.length === 0 ? (
         <div className="ds-empty ds-data-md">
-          {filter.trim()
-            ? "필터에 맞는 구독 종목이 없습니다."
-            : "구독 중인 종목이 없습니다. 오른쪽 검색으로 추가하세요."}
+          {!live
+            ? "서버 응답이 없어 구독 목록을 불러오지 못했습니다."
+            : filter.trim()
+              ? "필터에 맞는 구독 종목이 없습니다."
+              : "구독 중인 종목이 없습니다. 오른쪽 검색으로 추가하세요."}
         </div>
       ) : mobile ? (
         // WL-05: 모바일은 표 대신 줄 목록 — 제거 버튼이 화면 안에, 같은 줄에 종목명과 함께 보인다.

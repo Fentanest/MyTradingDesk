@@ -19,7 +19,7 @@ LS증권(이베스트) OpenAPI WebSocket으로 **봇·관심종목이 쓰는 국
 그래서 종전의 "전종목을 샤드 수·소켓당 종목 수로 쪼개는" 방식(`LS_FEED_SYMBOLS_PER_SOCKET`·
 `LS_FEED_OVERSEAS_SYMBOLS_PER_SOCKET`·`LS_FEED_MAX_SOCKETS`)은 없앴다. 지금은 **수요만** 구독한다.
 
-- 수요 우선순위: 실전 봇 종목 > 관심종목(국장·미장) > 모의 봇 종목. 운영자가 env 에 종목을 고정하지 않는다(2026-10-21). 미장 종목의 거래소는 LS 마스터가 정하며 마스터에 없는 티커는 구독하지 않고 로그만 남긴다.
+- 수요 우선순위: 실전 봇 종목 > 관심종목(국장·미장) > 모의 봇 종목. 운영자가 env 에 종목을 고정하지 않는다(2026-10-21). 미장 종목의 거래소는 미장 종목 마스터(core-engine 이 KIS 정적 마스터로 만든 `symbols.json`)가 정하며, 로드된 마스터에 없는 티커는 구독하지 않고 미확인(`demand_unknown_overseas`)으로 센다. 마스터를 못 읽었거나 `LS_FEED_OVERSEAS_UNIVERSE=off` 이면(`us_manifest_loaded=false`) 사용자가 저장한 거래소가 있는 항목만 저장값으로 구독하고 거래소가 빈 항목은 미확인이다.
   실전 봇 종목은 체결+호가로 2칸, 나머지는 체결 1칸이다 — LS·한투 같음(LS 호가 방식 B, 9/24, `orderbook_slots.go`).
 - LS 세션당 **195건**을 계획하고 5칸은 데스크에서 연 종목의 호가용으로 남긴다. 한투는 #1 종목 38건(+통보 2·데스크 1), 추가 키 종목 40건(+데스크 1)이다. 넘치는 종목은 보내지 않고 `md:feed:status` 에 넘침으로 보고한다.
 - 등록·해제는 모든 LS 세션이 합쳐 초당 80회 이하(LS 공인 IP 단위 초당 100회 제한, 2025-03-17 공지).
@@ -48,8 +48,8 @@ LS증권(이베스트) OpenAPI WebSocket으로 **봇·관심종목이 쓰는 국
 config.go      # 환경변수(LS_*, REDIS_URL, LS_FEED_*) → Config
 sessions.go    # KR 세션 감지(프리/본장/애프터/시간외/동시호가, KRX+NXT) — 순수, 테스트됨
 universe.go    # t8430 로드 + 구독대상 필터(ETF/ETN/스팩 제외, 우선주 포함) + 해외 심볼 파싱 + realtimeKey(N/U/81/82 접두) — 순수, 테스트됨
-universe_us.go # 미장 종목 마스터: symbols.json(KIS 마스터) 로드 — 수요 종목의 조회 축(exchcd) 확인용, 충돌 시 마스터 우선 — 순수, 테스트됨
-demand.go      # 수요(봇·관심종목·운영 목록) → 키·세션별 구독 계획(LS 세션당 195) — 순수, 테스트됨
+universe_us.go # 미장 종목 마스터: symbols.json(KIS 마스터) 로드 — 수요 종목의 구독 자격·거래소(exchcd) 판정, 충돌 시 마스터 우선 — 순수, 테스트됨
+demand.go      # 수요(봇·관심종목·데스크) → 키·세션별 구독 계획(LS 세션당 195) — 순수, 테스트됨
 orderbook_slots.go # 호가 칸(실전 봇·데스크 예약)과 LS IP 등록 속도 제한
 demand_feed.go # 계획 기록·키별 현황 보고·종목 키 이동 반영
 writer_journal.go # 쓰기 권한 원장 저널(변경 한 줄 추가+fsync, 8 MiB 에서 스냅숏으로 접기, 기동 때 재생) — 테스트됨

@@ -4,7 +4,7 @@ import { ApiError, clearSharedExecutionReads } from "./client";
 import { getOrdersAccount } from "./orders";
 import { getLastKnownPrices } from "./market";
 import { getOverseasBalanceSummary, getOverseasPendingOrders, searchOverseasWatchlistEntries } from "./overseas-market";
-import { DEFAULT_OVERSEAS_WATCHLIST_ENTRIES, orderExchangeForOverseasMarket } from "../overseas-stocks";
+import { findOverseasWatchlistEntry, orderExchangeForOverseasMarket } from "../overseas-stocks";
 
 async function fixture(body: unknown, status: number, run: () => Promise<void>) {
   const saved = globalThis.fetch; clearSharedExecutionReads();
@@ -36,7 +36,7 @@ test("SW-P1 P8: server exchange wins over seed; Korean and ticker share NASD; pa
     }
     assert.equal((await searchOverseasWatchlistEntries("AAPL")).entries.find(e => e.symbol === "AAPL")!.exchange, "NYS");
   });
-  assert.equal(DEFAULT_OVERSEAS_WATCHLIST_ENTRIES.find(e => e.symbol === "WMT")!.exchange, "NAS");
+  assert.equal(findOverseasWatchlistEntry("WMT")!.exchange, "NAS");
   await fixture({ items: [], partial: false }, 200, async () => assert.equal((await searchOverseasWatchlistEntries("없는종목")).partial, false));
   await fixture({}, 502, async () => assert.equal((await searchOverseasWatchlistEntries("WMT")).partial, true));
 });

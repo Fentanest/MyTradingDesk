@@ -215,7 +215,8 @@ function amexEntry(
   };
 }
 
-export const DEFAULT_OVERSEAS_WATCHLIST_ENTRIES: OverseasWatchlistEntry[] = [
+// 데스크 이름·거래소 보정용 이름표다. 구독 목록·검색 결과·기본 관심종목으로 쓰지 않는다.
+const OVERSEAS_NAME_TABLE: OverseasWatchlistEntry[] = [
   nasdaqEntry("AAPL", "Apple", "빅테크"),
   nasdaqEntry("NVDA", "NVIDIA", "반도체"),
   nasdaqEntry("MSFT", "Microsoft", "빅테크"),
@@ -237,8 +238,6 @@ export const DEFAULT_OVERSEAS_WATCHLIST_ENTRIES: OverseasWatchlistEntry[] = [
   amexEntry("DIA", "SPDR Dow Jones ETF", "ETF"),
   amexEntry("IWM", "iShares Russell 2000 ETF", "ETF"),
 ];
-
-export const OVERSEAS_WATCHLIST = DEFAULT_OVERSEAS_WATCHLIST_ENTRIES;
 
 export function getSessionAwareOverseasExchange(
   entry: OverseasWatchlistEntry,
@@ -311,7 +310,7 @@ export function getOverseasIndustryGroup(
 
 export function findOverseasWatchlistEntry(
   symbol: string,
-  entries: OverseasWatchlistEntry[] = DEFAULT_OVERSEAS_WATCHLIST_ENTRIES,
+  entries: OverseasWatchlistEntry[] = OVERSEAS_NAME_TABLE,
 ) {
   const normalizedSymbol = normalizeTickerSymbol(symbol);
   return entries.find((entry) => entry.symbol === normalizedSymbol);

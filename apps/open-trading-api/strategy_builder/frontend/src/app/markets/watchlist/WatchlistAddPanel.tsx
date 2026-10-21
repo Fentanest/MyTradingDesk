@@ -17,7 +17,7 @@ interface WatchlistAddPanelProps {
   searching: boolean;
   searchError: string | null;
   searchNotice: string | null;
-  /** 게이트웨이 미응답(샘플 표시 중)이거나 저장 진행 중이면 추가를 막는다. */
+  /** 게이트웨이 미응답이거나 저장 진행 중이면 추가를 막는다. */
   disabled: boolean;
   onAdd: (candidate: WatchCandidate) => void;
 }
