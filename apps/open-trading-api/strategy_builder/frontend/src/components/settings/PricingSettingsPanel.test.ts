@@ -5,7 +5,7 @@ import ts from "typescript";
 import { ApiError } from "@/lib/api/client";
 import { stableAccountLabels } from "@/components/portfolio/native-display";
 import { percentToRatio, ratioToPercent } from "./pricing-display";
-import type { PricingChargeFields } from "@/lib/api/pricing";
+import type { PricingChargeFields, PricingSettingsRow } from "@/lib/api/pricing";
 
 // SW-P6 D08·D37: execute the actual Panel load/select/write code with
 // controllable responses. Late answers for an earlier account must not move the
@@ -346,4 +346,26 @@ test("SW-P6-F10 control: a default row is not marked, and 99.9999999999999999% i
   assert.equal(pricingOverridden({ current: base }), false);
   assert.equal(percentToRatio("99.9999999999999999"), "0.999999999999999999");
   assert.equal(percentToRatio("100.0"), null);
+});
+
+// SW-P6-F11: a saved override (gateway user_override, SW-P22-F3) is shown and restorable whatever the current value's source.
+const overrideRow = (current: PricingChargeFields | null, user_override?: Record<string, string> | null) =>
+  ({ owner_array: "broker_pricing", default: { notional_rate: "0.00015", currency: "KRW" }, current, ...(user_override === undefined ? {} : { user_override }) }) as unknown as PricingSettingsRow;
+test("SW-P6-F11 a saved rate stays visible and restorable when an observed rate or a tax gate hides it", async () => {
+  const { pricingOverridden, pricingOverrideText } = await import("./PricingSettingsPanel");
+  const observed = overrideRow({ notional_rate: "0.0002", resolution_status: "observed" } as PricingChargeFields, { "/notional_rate": "0.0001" });
+  assert.equal(pricingOverridden(observed), true); // ①
+  assert.equal(pricingOverrideText(observed), "직접 입력 0.01% · 현재 실측 요율 적용");
+  const taxGated = overrideRow(null, { "/notional_rate": "0.0001" }); // ② LS/Toss ETF/ETN: current null
+  assert.equal(pricingOverridden(taxGated), true);
+  assert.equal(pricingOverrideText(taxGated), "직접 입력 0.01%");
+});
+
+test("SW-P6-F11 control: no saved override shows nothing; an older gateway without the field keeps the status rule", async () => {
+  const { pricingOverridden, pricingOverrideText } = await import("./PricingSettingsPanel");
+  const asserted = { notional_rate: "0.0001", resolution_status: "user_asserted" } as PricingChargeFields;
+  assert.equal(pricingOverridden(overrideRow(asserted, null)), false);
+  assert.equal(pricingOverrideText(overrideRow(asserted, null)), "");
+  assert.equal(pricingOverridden(overrideRow(asserted)), true); // field absent → resolution_status
+  assert.equal(pricingOverrideText(overrideRow(asserted)), "직접 입력 0.01%");
 });

@@ -70,6 +70,8 @@ export type PricingSettingsRow = {
   /** Gateway SW-P22 codes; absent from older gateways. */
   evidence_badge_code?: "official" | "corroborated" | "user_provided" | "secondary" | string;
   calculation_badge_code?: PricingCalculationBadgeCode | string;
+  /** Gateway SW-P22-F3: the saved account patch for this row, or null; independent of the current value's source. Absent from older gateways. */
+  user_override?: Record<string, string> | null;
 };
 
 export type PricingCalculationBadgeCode =

@@ -42,14 +42,16 @@ function editablePath(row: PricingSettingsRow): string | null {
   return null;
 }
 
-function editableDefaultValue(row: PricingSettingsRow, path: string): string {
-  if (path === "/notional_rate") return row.default.notional_rate ?? "";
-  if (path === "/per_share") return row.default.per_share ?? "";
-  if (path === "/fixed") return row.default.fixed ?? "";
+function chargeAt(fields: PricingChargeFields | null, path: string): string {
+  if (!fields) return "";
+  if (path === "/notional_rate") return fields.notional_rate ?? "";
+  if (path === "/per_share") return fields.per_share ?? "";
+  if (path === "/fixed") return fields.fixed ?? "";
   const match = path.match(/^\/rules\/(\d+)\/charge\/notional_rate$/);
-  if (match) return row.default.rules?.[Number(match[1])]?.charge.notional_rate ?? "";
+  if (match) return fields.rules?.[Number(match[1])]?.charge.notional_rate ?? "";
   return "";
 }
+const editableDefaultValue = (row: PricingSettingsRow, path: string) => chargeAt(row.default, path);
 
 // Meaning comes from the gateway's badge codes. The badge strings are read only
 // for responses without codes (older gateway); anything unknown is shown as received.
@@ -72,10 +74,19 @@ export const pricingCalculationCode = (row: Pick<PricingSettingsRow, "calculatio
   row.calculation_badge_code || legacyCalculationCode[row.calculation_badge] || "";
 export const pricingCalculationText = (row: Pick<PricingSettingsRow, "calculation_badge" | "calculation_badge_code">) =>
   calculationCodeText[pricingCalculationCode(row)] ?? row.calculation_badge;
-// A row with an account override: the gateway marks only overridden rows user_asserted
-// (pricing/store.go applyOverride), whatever value was saved — even one equal to the default.
-export const pricingOverridden = (row: Pick<PricingSettingsRow, "current">) =>
-  row.current?.resolution_status === "user_asserted";
+// A row with a saved account override: the gateway's user_override (SW-P22-F3) is the saved
+// patch whatever the current value's source (observed rate, tax gate). Older gateways without
+// the field: only overridden rows are user_asserted (pricing/store.go applyOverride).
+export const pricingOverridden = (row: Pick<PricingSettingsRow, "current" | "user_override">) =>
+  row.user_override !== undefined ? row.user_override !== null : row.current?.resolution_status === "user_asserted";
+// The saved own-account value (percent for rates), plus the current source when another one applies.
+export function pricingOverrideText(row: PricingSettingsRow): string {
+  if (!pricingOverridden(row)) return "";
+  const path = editablePath(row);
+  const saved = path ? (row.user_override ? row.user_override[path] ?? "" : chargeAt(row.current, path)) : "";
+  const value = !saved || !path ? "" : path.endsWith("notional_rate") ? ` ${ratioToPercent(saved) ?? saved}%` : ` ${saved} ${row.default.currency}`;
+  return `직접 입력${value}${row.current?.resolution_status === "observed" ? " · 현재 실측 요율 적용" : ""}`;
+}
 // Account overlay warnings from the gateway are internal codes; show counts in user terms.
 export function pricingWarningTexts(warnings: string[]): string[] {
   const orphan = warnings.filter((warning) => warning.startsWith("orphan_override:")).length;
@@ -278,7 +289,7 @@ export function PricingSettingsPanel() {
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
-      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "계좌 미확인"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted">직접 입력</span></div> : null}{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
+      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "계좌 미확인"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
       defaultValue: defaultText(row.default),
       evidence: sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : <span className="ds-muted">—</span>,
       calculation: <span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>,
