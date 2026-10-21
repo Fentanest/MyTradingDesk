@@ -213,6 +213,14 @@ export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
   };
 }
 
+/** 거래소를 인식할 수 없어 숨겨 두었던 저장 항목 — 「거래소 미확인」 줄로 보여 사용자가 지울 수 있다. */
+export function hiddenOverseasRow(raw: unknown, index: number): WatchRow {
+  const row = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const symbol = typeof row.symbol === "string" && row.symbol.trim() ? row.symbol.trim().toUpperCase() : "?";
+  const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : symbol;
+  return { key: `hidden:${index}`, code: symbol, name, exchange: "거래소 미확인", sector: null };
+}
+
 export function overseasRow(entry: OverseasWatchlistEntry): WatchRow {
   return {
     key: entry.symbol,
@@ -287,7 +295,10 @@ export function useWatchlistPreview(): WatchlistPreviewState {
   const rows =
     tab === "domestic"
       ? domesticEntries.map(domesticRow)
-      : overseasEntries.map(overseasRow);
+      : [
+          ...overseasEntries.map(overseasRow),
+          ...(board.data?.overseasHidden ?? []).map(hiddenOverseasRow),
+        ];
   const configured =
     tab === "domestic"
       ? board.data?.domesticConfigured === true
@@ -392,6 +403,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     market: WatchlistMarketTab,
     next: WatchlistEntrySeed[] | OverseasWatchlistEntry[],
     successText: string,
+    hiddenOverseas: unknown[] = board.data?.overseasHidden ?? [],
   ) => {
     setSaving(true);
     setNotice(null);
@@ -401,7 +413,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           ? await syncDomesticTrendWatchlist(next as WatchlistEntrySeed[])
           : await syncOverseasTrendWatchlist([
               ...(next as OverseasWatchlistEntry[]),
-              ...((board.data?.overseasHidden ?? []) as OverseasWatchlistEntry[]),
+              ...(hiddenOverseas as OverseasWatchlistEntry[]),
             ]);
       if (response.status !== "success") {
         throw new Error("저장 응답 실패");
@@ -489,6 +501,16 @@ export function useWatchlistPreview(): WatchlistPreviewState {
         "domestic",
         domesticEntries.filter((entry) => entry.code !== row.key),
         `${row.name}을 구독 목록에서 제거했습니다.`,
+      );
+      return;
+    }
+    if (row.key.startsWith("hidden:")) {
+      const hidden = board.data?.overseasHidden ?? [];
+      void commit(
+        "overseas",
+        overseasEntries,
+        `${row.name}을 미장 구독 목록에서 제거했습니다.`,
+        hidden.filter((_, index) => `hidden:${index}` !== row.key),
       );
       return;
     }

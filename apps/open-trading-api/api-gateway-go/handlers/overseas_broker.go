@@ -732,7 +732,10 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 						}
 						// These day-scoped TRs omit a row date. Keep the queried ledger
 						// date; an implicit current-day query remains unknown (empty).
-						mapped = append(mapped, kisOrderRow(date, mapString(row, "ord_no"), mapString(row, "orig_ord_no"), mapString(row, "stk_cd"), mapString(row, "frgn_stk_nm"), mapString(row, "slby_tp", "slby_tp_nm"), mapString(row, "ord_qty"), mapString(row, "cntr_qty"), mapString(row, "ord_remnq"), mapString(row, "ord_uv"), mapString(row, "cntr_uv"), mapString(row, "ord_time"), mapString(row, "ord_stat", "ord_stat_nm"), mapString(row, "stex_nm"), mapString(row, "crnc_code"), mapString(row, "text1")))
+						kiwoomRow := kisOrderRow(date, mapString(row, "ord_no"), mapString(row, "orig_ord_no"), mapString(row, "stk_cd"), mapString(row, "frgn_stk_nm"), mapString(row, "slby_tp", "slby_tp_nm"), mapString(row, "ord_qty"), mapString(row, "cntr_qty"), mapString(row, "ord_remnq"), mapString(row, "ord_uv"), mapString(row, "cntr_uv"), mapString(row, "ord_time"), mapString(row, "ord_stat", "ord_stat_nm"), kiwoomExchangeNameCode(mapString(row, "stex_nm")), mapString(row, "crnc_code"), mapString(row, "text1"))
+						// Same interpretation as holdings/open orders: unknown stays "" (거래소 미확인), never the queried exchange.
+						kiwoomRow["ovrs_excg_cd"] = kiwoomRow["tr_mket_name"]
+						mapped = append(mapped, kiwoomRow)
 					} else {
 						if symbol != "" && !strings.EqualFold(symbol, mapString(row, "ShtnIsuNo", "IsuNo")) {
 							continue
