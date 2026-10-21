@@ -253,7 +253,8 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     failed.lock().unwrap().clear();
     let recovered = preview_without_store(state.clone(), graph_request(), now).await;
     assert_eq!(graph["results"], recovered["results"]);
-    // U26 rejects before the history/cache boundary, including cache-only reads.
+    // Invalid daily periods are rejected before history/cache reads; valid
+    // periods are checked against the bars actually returned by history.
     let admission = preview_source.split_once("let symbol_names =").unwrap().0;
     assert!(admission.contains("validate_daily_moving_average_periods"));
     assert!(
@@ -272,7 +273,7 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     }
     let count = calls.lock().unwrap().len();
 
-    let rejected = execute_strategy_at(state.clone(), indicator_request("sma", 500, "1d"), now)
+    let rejected = execute_strategy_at(state.clone(), indicator_request("sma", 0, "1d"), now)
         .await
         .0;
     assert_eq!(rejected["status"], "error", "{rejected}");
@@ -280,10 +281,22 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
         rejected["message"]
             .as_str()
             .unwrap()
-            .contains("period 500 > 240"),
+            .contains("기간은 1 이상의 정수여야 합니다"),
         "{rejected}"
     );
-    assert_eq!(calls.lock().unwrap().len(), count, "daily cap broker calls");
+    assert_eq!(calls.lock().unwrap().len(), count, "invalid period broker calls");
+    // Force a history read so the shortage is based on the provider fixture,
+    // not an admission cap or a cache left by the parity/recovery phases.
+    std::fs::remove_dir_all(root.join("history-cache")).unwrap();
+    let insufficient =
+        preview_without_store(state.clone(), indicator_request("sma", 500, "1d"), now).await;
+    assert!(calls.lock().unwrap().len() > count, "valid period must read history");
+    assert_eq!(insufficient["results"][0]["action"], "HOLD", "{insufficient}");
+    assert_eq!(
+        insufficient["results"][0]["reason"],
+        format!("봉 부족(확보 {}봉)", bars.len()),
+        "{insufficient}"
+    );
     // Only the shortage phase receives 239 bars; parity/recovery keep the full
     // fixture. Discard this test's disposable cache so its older prefix cannot
     // fill the shortened provider response back up to 286 bars.
