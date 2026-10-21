@@ -225,7 +225,7 @@ func applyLsRequestedVenue(route lsRouting, requested string) (lsRouting, error)
 		route.MbrNo = normalized
 		return route, nil
 	case "SOR":
-		return route, fiber.NewError(fiber.StatusBadRequest, "LS OpenAPI는 SOR 주문을 지원하지 않습니다 — KRX 또는 NXT를 선택해 주세요")
+		return route, fiber.NewError(fiber.StatusBadRequest, "주문 거래소를 선택해 주세요")
 	default:
 		return route, fiber.NewError(fiber.StatusBadRequest, "지원하지 않는 LS 주문 거래소입니다")
 	}

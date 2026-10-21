@@ -31,7 +31,7 @@ func maybeLSResultIndeterminateJSON(c *fiber.Ctx, err error) (error, bool) {
 
 func mutateErrJSON(c *fiber.Ctx, err error) error {
 	if err == nil {
-		return errJSON(c, fiber.StatusBadGateway, "unknown mutation error")
+		return mutationPayloadJSON(c, fiber.StatusBadGateway, "unknown mutation error")
 	}
 
 	var fiberErr *fiber.Error
@@ -43,7 +43,7 @@ func mutateErrJSON(c *fiber.Ctx, err error) error {
 
 func mutationPayloadJSON(c *fiber.Ctx, status int, message string) error {
 	lower := strings.ToLower(strings.TrimSpace(message))
-	if status == fiber.StatusUnauthorized || strings.Contains(lower, "appkey/appsecret") || strings.Contains(lower, "config not loaded") || strings.Contains(lower, "token request") {
+	if status == fiber.StatusUnauthorized || strings.HasPrefix(lower, "appkey/appsecret missing") || strings.HasPrefix(lower, "config not loaded") || strings.HasPrefix(lower, "token request:") || strings.HasPrefix(lower, "token request failed:") {
 		return authErrJSON(c, status, errors.New(message))
 	}
 	traceID := ensureMutationTraceID(c)

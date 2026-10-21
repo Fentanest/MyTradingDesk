@@ -129,7 +129,7 @@ func asMutationError(err error) error { return brokerMutationError{err: err} }
 // errBrokerStopUnsupported is returned when a broker-resident stop (B2) is
 // requested for a broker whose API does not support it (LS/토스 — D2 소프트스톱 사용).
 func errBrokerStopUnsupported(broker string) error {
-	return fmt.Errorf("%s는 브로커 잔류 스톱(B2)을 지원하지 않습니다 (D2 소프트스톱 사용)", broker)
+	return fmt.Errorf("%s 스톱 주문 미지원", executionProviderDisplay(broker))
 }
 
 // formatBrokerErr renders a write-op error preserving the original per-broker

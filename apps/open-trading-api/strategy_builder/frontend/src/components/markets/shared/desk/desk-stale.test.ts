@@ -130,7 +130,7 @@ function orderHarness(market = "kr", preview = false, mutation?: () => Promise<V
   const loaded = load("DeskTradePanel.tsx", r, {
     "@/hooks": { useAuth: () => auth, useExecutionBroker: () => broker },
     "@/lib/api/order-resolution": { getOrderCapability: read("capability"), previewOrder: preview ? read("preview") : forbidden },
-    "@/lib/api/orders": { cancelOrder: forbidden, executeOrder: mutation ?? forbidden, modifyOrder: mutation ?? forbidden, clearAccountCache: forbidden },
+    "@/lib/api/orders": { cancelOrder: mutation ?? forbidden, executeOrder: mutation ?? forbidden, modifyOrder: mutation ?? forbidden, clearAccountCache: forbidden },
     "@/lib/api/generated/overseasStockOrder": new Proxy({}, { get: () => forbidden }),
     "@/lib/api/account": { getBuyableAmount: read("buyable") },
     "@/lib/api/overseas-market": {
@@ -778,7 +778,7 @@ test("F1 financial bars render failed/missing separately from numeric zero witho
 });
 
 
-test("F3 N2/N3: rejection, retryable timeout and indeterminate result keep distinct actions", async () => {
+test("F6 supersedes F3 N3: rejection, pre-send refusal and indeterminate result keep distinct actions", async () => {
   const h = await readyOrder();
   const c = h.r.render();
   const render = (error: string | null, reason: string | null = null) => renderToStaticMarkup(createElement(h.Panel, {
@@ -788,7 +788,7 @@ test("F3 N2/N3: rejection, retryable timeout and indeterminate result keep disti
   assert.match(blocked, /이 종목은 선택한 거래소에서 주문할 수 없습니다/);
   assert.doesNotMatch(blocked, /미확정|다시 보내지|venue_unavailable/);
   assert.match(render(null, "주문 수량을 확인해 주세요"), /주문 수량을 확인해 주세요/);
-  const timeout = render(formatMutationErrorMessage({ message: "context deadline exceeded", error_code: "upstream_unreachable", retryable: true, hint: "KIS upstream 또는 core-engine 연결 상태를 확인한 뒤 다시 시도해 주세요." }, "주문 실패"));
+  const timeout = render(formatMutationErrorMessage({ message: "dial tcp: connection refused", error_code: "upstream_unreachable", retryable: true, hint: "KIS upstream 또는 core-engine 연결 상태를 확인한 뒤 다시 시도해 주세요." }, "주문 실패"));
   assert.equal((timeout.match(/다시 시도/g) ?? []).length, 1);
   const rejected = render(formatMutationErrorMessage({ message: "upstream denied", error_code: "upstream_rejected", retryable: false }, "주문 실패"));
   assert.match(rejected, /주문이 거절되었습니다/); assert.doesNotMatch(rejected, /미확정|재시도 가능/);
@@ -953,4 +953,52 @@ test("F5 N2: short unsupported reason retains the controller slot classification
   h.data.status.flow = { origin: "empty", error: "이 시장은 지원하지 않습니다", loading: false } as Value;
   assert.equal(h.r.render().slot("flow").phase, "unsupported");
   assert.equal(h.r.render().slot("flow").reason, "이 시장은 지원하지 않습니다");
+});
+
+// F6: accepted-but-unreadable, core deadline and broker 504 must all lock.
+// Include the old gateway envelope for each cause: error_code alone is not proof.
+for (const [index, message] of ["parse order response", "context deadline exceeded", "order failed: status=504 body=Gateway Timeout"].entries()) {
+  for (const legacy of [false, true]) test(`F6 B1: ${index} ${legacy ? "legacy" : "current"} unknown result locks`, async () => {
+    const error_code = legacy ? index === 0 ? "mutation_failed" : "upstream_unreachable" : "result_indeterminate";
+    const { h, run, key } = await failedMutation(index === 1 ? "modify" : "submit", new ApiError(502, message, { message, error_code, retryable: legacy && index !== 0 }));
+    try {
+      await run;
+      assert.ok(readOrderResultLock(key));
+      const c = h.r.render();
+      assert.match(c.submitDisabledReason, /결과 미확정/);
+      const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+      assert.match(html, /결과 미확정 주문/);
+      assert.doesNotMatch(html, /처리하지 못했습니다|다시 시도|Gateway Timeout|deadline|parse order/);
+    } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+  });
+}
+
+test("F6 controls: pre-send refusal can retry; Korean rejection strips only diagnostic suffix; invalid request has no prefix", async () => {
+  for (const [error_code, message, hint, expected] of [
+    ["upstream_unreachable", "dial tcp: connection refused", "", /다시 시도/],
+    ["mutation_failed", "주문가능금액 500원을 초과했습니다(APBK0952)", "", /주문가능금액 500원을 초과했습니다/],
+    ["invalid_request", "invalid json body", "주문 요청을 확인해 주세요.", /주문 요청을 확인해 주세요/],
+  ] as const) {
+    const { h, run, key } = await failedMutation("submit", new ApiError(400, message, { message, hint, error_code, retryable: error_code === "upstream_unreachable" }));
+    try {
+      await run;
+      assert.equal(readOrderResultLock(key), 0);
+      const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: h.r.render() }));
+      assert.match(html, expected);
+      assert.doesNotMatch(html, /APBK0952|안내:|미확정/);
+      assert.match(formatMutationErrorMessage({ message, error_code }, ""), new RegExp(error_code));
+    } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+  }
+});
+
+test("F6: indeterminate cancel reports uncertainty without creating a submit/amend lock", async () => {
+  const message = "주문 결과 미확정";
+  const h = orderHarness("kr", true, async () => { throw new ApiError(502, message, { message, error_code: "result_indeterminate", retryable: false }); });
+  await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  h.r.render().setConfirmLive(true); await h.r.settle();
+  const key = orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code);
+  await h.r.render().cancel({ orderNo: "fixture", code: "005930", openQty: 1, orderVenue: "KRX" });
+  assert.match(h.r.render().state.error, /미확정/);
+  assert.equal(readOrderResultLock(key), 0);
 });

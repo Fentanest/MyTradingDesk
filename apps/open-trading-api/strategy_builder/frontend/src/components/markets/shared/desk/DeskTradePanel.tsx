@@ -172,7 +172,17 @@ export function orderResultIndeterminate(reason: string | null): boolean {
 // A transport failure after sending cannot tell us whether the broker accepted it.
 function orderMutationError(value: unknown): string {
   const payload = value instanceof ApiError ? value.payload : value instanceof Error ? undefined : normalizeApiErrorPayload(value);
-  if (!payload?.error_code) return ORDER_RESULT_LOCK_MESSAGE;
+  const code = payload?.error_code;
+  const message = payload?.message ?? "";
+  const rejected = code && ["upstream_rejected", "invalid_request", "confirmation_required", "upstream_not_configured",
+    "config_missing", "missing_credentials", "auth_failed", "unauthorized", "forbidden", "upstream_rate_limited"].includes(code);
+  // Old gateways marked all timeouts/5xx/EOF as retryable. Only evidence of
+  // failure before sending allows that legacy classification through.
+  const notSent = code === "upstream_unreachable" && /connection refused|dial tcp/i.test(message) &&
+    !/response|body=|status=[5]\d{2}/i.test(message) && !/^5/.test(payload?.upstream_status ?? "");
+  const legacyRejection = code === "mutation_failed" && /[가-힣]/.test(message) &&
+    !/order send|parse order response|timeout|timed out|deadline|\beof\b|status=5\d{2}/i.test(message);
+  if (!rejected && !notSent && !legacyRejection) return ORDER_RESULT_LOCK_MESSAGE;
   return formatMutationErrorMessage(value, "주문 요청을 확인해 주세요.");
 }
 
@@ -185,7 +195,8 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
     upstream_rejected: "주문이 거절되었습니다 · 주문 조건과 계좌 상태를 확인해 주세요.",
   };
   // The first line is the envelope's user message; hints/diagnostics are not reasons.
-  const userMessage = reason.split("\n")[0].trim();
+  const cleanReason = (line: string) => line.replace(/^(?:안내|order):\s*/i, "").replace(/\s*\([A-Z][A-Z0-9_=-]*(?:,\s*[A-Za-z_]+=[A-Za-z0-9_-]+)*\)\s*$/i, "").trim();
+  const userMessage = cleanReason(reason.split("\n")[0].trim());
   if (/오류 코드:/.test(reason) && !/재시도 가능: 예/.test(reason) && /[가-힣]/.test(userMessage) &&
       !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP/i.test(userMessage)) return userMessage;
   if (blocked[code]) return blocked[code];
@@ -193,7 +204,7 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
   const line = reason.split("\n").map(line => line.trim()).find(line =>
     /[가-힣]/.test(line) && !/^(오류 코드|추적 ID|재시도 가능|Upstream HTTP)\s*:/i.test(line) &&
     !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP|\b[45]\d\d\b/i.test(line));
-  return line?.replace(/\bLS\b(?!증권)/g, "LS증권").replace(/\bKIS\b/g, "한국투자증권") ??
+  return (line ? cleanReason(line).replace(/\bLS\b(?!증권)/g, "LS증권").replace(/\bKIS\b/g, "한국투자증권") : undefined) ??
     (beforeSubmission ? "주문 조건을 확인해 주세요." : "주문을 처리하지 못했습니다 · 주문 조건과 계좌 상태를 확인해 주세요.");
 }
 
@@ -1029,7 +1040,7 @@ export function useDeskOrderController({
       if (!dryRun) await refreshAfterMutation();
     } catch (error) {
       if (!state.dryRun) resetOrderConfirmation(market);
-      setError(formatMutationErrorMessage(error, "주문 취소 중 오류가 발생했습니다"), order.code ?? code);
+      dispatch({ type: "patch", patch: { error: formatMutationErrorMessage(error, "주문 취소 중 오류가 발생했습니다"), message: null } });
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
