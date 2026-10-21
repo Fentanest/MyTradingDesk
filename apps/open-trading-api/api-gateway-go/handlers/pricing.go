@@ -278,10 +278,6 @@ func pricingAccounts(overview portfoliomodel.Overview) []pricingAccountDTO {
 
 func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAccount *portfoliomodel.Account, profile *pricingmodel.PricingProfile) []pricingSettingsRowDTO {
 	rows := []pricingSettingsRowDTO{}
-	accountType := "any"
-	if profile != nil {
-		accountType = profile.AccountType
-	}
 	selectedBroker := ""
 	if selectedAccount != nil {
 		selectedBroker = selectedAccount.Broker
@@ -296,7 +292,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 	}
 	for _, row := range defaults.MarketCharges {
 		current := row.ChargeFields
-		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, marketChargeNotApplicable(defaults, row.ComponentID), false, false)
+		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, marketChargeNotApplicable(defaults, row.ComponentID), false)
 		var currentValue *pricingmodel.ChargeFields
 		if current.ResolverEligible && current.Resolution != "unverified" && !pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) && !marketChargeNotApplicable(defaults, row.ComponentID) {
 			currentValue = &current
@@ -316,9 +312,8 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 		}
 		var currentValue *pricingmodel.ChargeFields
 		fundCommission := row.Broker == "kis" || row.Broker == "kiwoom"
-		accountRequired := pricingmodel.RequiresKISAccountType(pricingmodel.ResolveInput{Broker: row.Broker, Market: row.Market, AccountType: accountType})
-		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, false, accountRequired, fundCommission)
-		if current.ResolverEligible && current.Resolution != "unverified" && (!pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) || fundCommission) && !accountRequired {
+		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, false, fundCommission)
+		if current.ResolverEligible && current.Resolution != "unverified" && (!pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) || fundCommission) {
 			currentValue = &current
 		}
 		rows = append(rows, pricingSettingsRowDTO{
@@ -332,7 +327,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 	for _, row := range defaults.FXPricing {
 		currentRow := resolvedFX[row.RowID]
 		current := currentRow.ChargeFields
-		badge, code := pricingCalculationBadge(current, "", "", false, false, false)
+		badge, code := pricingCalculationBadge(current, "", "", false, false)
 		var currentValue *pricingmodel.ChargeFields
 		if current.ResolverEligible && current.Resolution != "unverified" {
 			currentValue = &current
@@ -375,10 +370,7 @@ func marketChargeNotApplicable(contract *pricingmodel.Contract, componentID stri
 	return true
 }
 
-func pricingCalculationBadge(fields pricingmodel.ChargeFields, market, instrument string, notApplicable, accountTypeRequired, fundCommission bool) (string, string) {
-	if accountTypeRequired {
-		return "계좌 요율 유형 미지정 — 계산에서 제외", "kis_account_type_required"
-	}
+func pricingCalculationBadge(fields pricingmodel.ChargeFields, market, instrument string, notApplicable, fundCommission bool) (string, string) {
 	if pricingmodel.RequiresFundTaxType(market, instrument) {
 		if fundCommission && fields.ResolverEligible && fields.Resolution != "unverified" {
 			return "수수료 계산 · 과세 유형 미확인", "commission_only_tax_unavailable"

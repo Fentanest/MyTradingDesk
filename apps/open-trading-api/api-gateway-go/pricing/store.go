@@ -429,7 +429,7 @@ func (store *Store) SaveProfilePinned(accountRef, broker string, profile Pricing
 	if err := store.validateWrite(accountRef, broker); err != nil {
 		return Overlay{}, err
 	}
-	if profile.Source != "user_asserted" || (profile.AccountType != "bankis_direct" && profile.AccountType != "unknown") {
+	if profile.Source != "user_asserted" || (profile.AccountType != "bankis_direct" && profile.AccountType != "branch_managed" && profile.AccountType != "unknown") {
 		return Overlay{}, fmt.Errorf("invalid pricing_profile")
 	}
 	overlay, err := store.readUnlocked(accountRef)
@@ -482,15 +482,6 @@ func (store *Store) ResolvedContract(accountRef string) (*Contract, []string, er
 			continue
 		}
 		warnings = append(warnings, "orphan_override:"+override.RowID)
-	}
-	if overlay.PricingProfile != nil && overlay.PricingProfile.AccountType == "bankis_direct" && overlay.PricingProfile.Source == "user_asserted" {
-		for index := range merged.BrokerPricing {
-			row := &merged.BrokerPricing[index]
-			if row.Broker == "kis" && row.AccountType == "bankis_direct" && chargeFormPresent(row.ChargeFields) {
-				row.Resolution = "user_asserted"
-				row.ResolverEligible = true
-			}
-		}
 	}
 	return &merged, warnings, nil
 }

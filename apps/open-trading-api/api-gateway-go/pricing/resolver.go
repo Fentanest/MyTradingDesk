@@ -95,10 +95,6 @@ func DefaultChargeNotApplicable(broker, componentID string) bool {
 	return componentID == "us_finra_taf" && (broker == "kis" || broker == "kiwoom" || broker == "ls" || broker == "toss")
 }
 
-func RequiresKISAccountType(input ResolveInput) bool {
-	return input.Broker == "kis" && input.Market == "KR" && (input.AccountType == "any" || input.AccountType == "unknown" || input.AccountType == "")
-}
-
 func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	price, err := positiveDecimal("price", input.Price)
 	if err != nil {
@@ -131,6 +127,10 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	input.VenueAxis = strings.ToUpper(strings.TrimSpace(input.VenueAxis))
 	input.Side = strings.ToLower(strings.TrimSpace(input.Side))
 	input.Broker = strings.ToLower(strings.TrimSpace(input.Broker))
+	// Unspecified and legacy unknown profiles use the standard BanKIS schedule.
+	if input.Broker == "kis" && input.Market == "KR" && (input.AccountType == "" || input.AccountType == "any" || input.AccountType == "unknown") {
+		input.AccountType = "bankis_direct"
+	}
 	if input.Side == "" {
 		input.Side = "sell"
 	}
@@ -199,9 +199,6 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	if commission.amount == nil {
 		unavailable = true
 		reason = commissionReason
-		if RequiresKISAccountType(input) {
-			reason = "kis_account_type_required"
-		}
 	} else {
 		total.Add(total, commission.amount)
 	}
@@ -213,9 +210,6 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		status, fundReason := "partial", "fund_tax_type_unavailable"
 		if commission.amount == nil {
 			status, fundReason = "unavailable", "fund_tax_type_and_commission_unavailable"
-			if RequiresKISAccountType(input) {
-				fundReason = "kis_account_type_required"
-			}
 		}
 		return applyCommissionEvidence(ResolveResult{Status: status, Reason: fundReason, Components: components}, commission), nil
 	}
@@ -317,6 +311,9 @@ func (contract *Contract) NextRevaluationAt(input ResolveInput) *time.Time {
 		}
 	}
 	market := strings.ToUpper(strings.TrimSpace(input.Market))
+	if strings.EqualFold(input.Broker, "kis") && market == "KR" && (input.AccountType == "" || input.AccountType == "any" || input.AccountType == "unknown") {
+		input.AccountType = "bankis_direct"
+	}
 	venue := strings.ToUpper(strings.TrimSpace(input.VenueAxis))
 	for _, row := range contract.MarketCharges {
 		if axisMatches(row.Market, market) && axisMatches(row.ListingBoard, input.ListingBoard) &&

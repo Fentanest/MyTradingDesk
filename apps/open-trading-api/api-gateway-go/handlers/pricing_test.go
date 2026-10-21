@@ -278,7 +278,7 @@ func sortStrings(values []string) {
 	}
 }
 
-// Check every settings row, including unverified sibling funds and account-gated KIS.
+// Check every settings row, including unverified sibling funds and standard KIS rates.
 func TestCostFixSettingsCalculationBadges(t *testing.T) {
 	deps, _, _ := pricingFixtureDeps(t)
 	rows := pricingSettingsRows(deps.PricingContract, deps.PricingContract, nil, nil)
@@ -286,9 +286,7 @@ func TestCostFixSettingsCalculationBadges(t *testing.T) {
 	for _, row := range rows {
 		want := "계산 사용"
 		switch {
-		case row.Broker == "kis" && row.Market == "KR":
-			want = "계좌 요율 유형 미지정 — 계산에서 제외"
-		case row.Broker == "kiwoom" && row.Market == "KR" && (row.InstrumentType == "ETF" || row.InstrumentType == "ETN"):
+		case (row.Broker == "kiwoom" || row.Broker == "kis") && row.Market == "KR" && (row.InstrumentType == "ETF" || row.InstrumentType == "ETN"):
 			want = "수수료 계산 · 과세 유형 미확인"
 		case row.Market == "KR" && (row.InstrumentType == "ETF" || row.InstrumentType == "ETN"):
 			want = "과세 유형 확인 전 계산 보류"
@@ -307,14 +305,11 @@ func TestCostFixSettingsCalculationBadges(t *testing.T) {
 		if row.EvidenceBadgeCode != row.Default.EvidenceKind || row.CalculationBadgeCode == "" {
 			t.Fatalf("missing badge codes: %+v", row)
 		}
-		if row.Broker == "kis" && row.Market == "KR" && row.CalculationBadgeCode != "kis_account_type_required" {
-			t.Fatalf("account type code: %+v", row)
-		}
 		if want == "수수료 계산 · 과세 유형 미확인" && row.CalculationBadgeCode != "commission_only_tax_unavailable" {
 			t.Fatalf("fund commission code: %+v", row)
 		}
 	}
-	if len(rows) != 35 || counts["과세 유형 확인 전 계산 보류"] != 6 || counts["수수료 계산 · 과세 유형 미확인"] != 2 || counts["시장 일정 · 지원 증권사 고객 비용 미적용"] != 3 {
+	if len(rows) != 39 || counts["과세 유형 확인 전 계산 보류"] != 6 || counts["수수료 계산 · 과세 유형 미확인"] != 6 || counts["시장 일정 · 지원 증권사 고객 비용 미적용"] != 3 {
 		t.Fatal(len(rows), counts)
 	}
 	for _, row := range pricingSettingsRows(deps.PricingContract, deps.PricingContract, nil, &pricingmodel.PricingProfile{AccountType: "bankis_direct", Source: "user_asserted"}) {

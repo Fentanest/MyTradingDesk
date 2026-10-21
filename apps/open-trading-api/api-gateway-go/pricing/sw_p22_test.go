@@ -44,21 +44,21 @@ func TestSWP22FundCommissionAndUnknownTax(t *testing.T) {
 	}
 }
 
-func TestSWP22KISFundRequiresExplicitAccountType(t *testing.T) {
+func TestSWP22KISFundUsesDefaultAccountType(t *testing.T) {
 	c := loadFixtureContract(t)
 	input := n4ETFInput()
 	input.Broker = "kis"
-	for _, account := range []string{"unknown", "bankis_direct"} {
+	for _, account := range []string{"", "unknown", "bankis_direct", "branch_managed"} {
 		input.AccountType = account
 		r, err := c.Resolve(input)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if account == "unknown" {
-			if r.Reason != "kis_account_type_required" || amountFor(r.Components, "broker_commission") != "" {
-				t.Fatal(r)
-			}
-		} else if r.Status != "partial" || amountFor(r.Components, "broker_commission") != "16" {
+		want := "16"
+		if account == "branch_managed" {
+			want = "161"
+		}
+		if r.Status != "partial" || amountFor(r.Components, "broker_commission") != want {
 			t.Fatal(r)
 		}
 	}

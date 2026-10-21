@@ -18,7 +18,7 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(contract.Components) != 6 || len(contract.MarketCharges) != 11 || len(contract.BrokerPricing) != 20 || len(contract.BrokerCostSource) != 2 || len(contract.FXPricing) != 4 {
+	if len(contract.Components) != 6 || len(contract.MarketCharges) != 11 || len(contract.BrokerPricing) != 24 || len(contract.BrokerCostSource) != 2 || len(contract.FXPricing) != 4 {
 		t.Fatalf("contract cardinality components=%d market=%d broker=%d sources=%d fx=%d", len(contract.Components), len(contract.MarketCharges), len(contract.BrokerPricing), len(contract.BrokerCostSource), len(contract.FXPricing))
 	}
 	want := map[string]*string{
@@ -48,7 +48,7 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 	if len(contract.Revision()) != 64 || len(contract.CanonicalJSON()) == 0 {
 		t.Fatalf("revision=%q canonical=%d", contract.Revision(), len(contract.CanonicalJSON()))
 	}
-	if contract.Revision() != "96b6e49e61d83c211d2b499877b86bf4dc8740209c2dcf26754dc56d16b1273f" {
+	if contract.Revision() != "db7bb123b9499d88ee6b276a20566696eaf61629b95bcd52b706ddd5bc4bf252" {
 		t.Fatalf("canonical pricing revision drifted: %s", contract.Revision())
 	}
 	t.Logf("canonical pricing revision=%s", contract.Revision())
