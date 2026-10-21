@@ -431,6 +431,10 @@ pub(super) fn exposure_block_reason(
     if !exposure_policy_enabled {
         return None;
     }
+    // The numbers of an unavailable usage are the last cycle's; they never size a BUY.
+    if usage.status == "unavailable" {
+        return Some("계좌 미확인".to_string());
+    }
     let equity = usage.equity;
     if equity == 0 {
         return Some("계좌 총자산이 0/미확정이라 노출 한도를 평가할 수 없습니다.".to_string());

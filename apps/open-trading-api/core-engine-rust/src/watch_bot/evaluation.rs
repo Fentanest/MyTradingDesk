@@ -1018,11 +1018,7 @@ impl WatchBotManager {
                 })
                 .collect::<Vec<_>>())
         } else {
-            // An unknown holding evaluation makes the exposure unknown (BUY only).
-            holdings_map
-                .iter()
-                .map(|(symbol, holding)| holding.eval_amount.map(|amount| (symbol.clone(), amount)))
-                .collect::<Option<Vec<_>>>()
+            live_risk_holdings(&holdings_map)
         };
         let mut risk_usage = if let (Some(equity), Some(risk_holdings)) = (risk_equity, risk_holdings) {
             super::portfolio_risk::build_risk_usage(
@@ -4197,6 +4193,15 @@ async fn cancel_broker_stop_any(
     super::protect_ledger::StopCancelResult::from_result(result)
 }
 
+/// Live account exposure inputs. One unknown holding evaluation makes the
+/// whole exposure unknown (BUY only); it is never counted as 0.
+fn live_risk_holdings(holdings: &HashMap<String, GatewayHolding>) -> Option<Vec<(String, u64)>> {
+    holdings
+        .iter()
+        .map(|(symbol, holding)| holding.eval_amount.map(|amount| (symbol.clone(), amount)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4340,6 +4345,23 @@ mod tests {
         let row = WatchBotStockRuntime::default();
         let stop = protection_order_decision(&row,&[],OrderDecision::None,"",&Default::default(),None,2,true,false,Some("stop"),None);
         assert_eq!(ready_quantity(apply_sell_quantity_ceiling(stop,false,2,Some(holding))),2);
+    }
+
+    /// SW-INT2-F3 A B-F2-1: one holding without an evaluation makes the live
+    /// exposure unknown; an exposure-limited BUY of another symbol is blocked
+    /// instead of using last cycle's numbers, and SELL keeps its quantity.
+    #[test]
+    fn swint2_f3_unknown_holding_value_blocks_exposure_limited_buy_but_keeps_sell() {
+        let mut unknown = holding(2, Some(2));
+        unknown.stock_code = "000660".into();
+        unknown.eval_amount = None;
+        let known = holding(1, Some(1));
+        let holdings = HashMap::from([("000660".to_string(), unknown), ("005930".to_string(), known.clone())]);
+        assert!(super::live_risk_holdings(&holdings).is_none(), "unknown evaluation must not count as 0");
+        let usage = WatchBotRiskUsage { status: "unavailable".into(), equity: 10_000_000, ..Default::default() };
+        let policy: WatchBotRiskPolicy = serde_json::from_value(serde_json::json!({"max_account_gross_exposure_pct": 90.0})).unwrap();
+        assert_eq!(super::super::portfolio_risk::exposure_block_reason(&policy, &usage, "005930", 71_000).as_deref(), Some("계좌 미확인"));
+        assert_eq!(ready_quantity(apply_sell_quantity_ceiling(sell("SELL", 1), false, 1, Some(&known))), 1);
     }
 
     #[test]
