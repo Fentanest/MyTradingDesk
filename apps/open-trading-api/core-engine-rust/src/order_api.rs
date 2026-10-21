@@ -255,7 +255,7 @@ pub(crate) async fn order_cancel(
     if req.account.as_ref().is_some_and(|a| a != &cfg_account)
         || req.product_code.as_ref().is_some_and(|p| p != &cfg_prod)
     {
-        return Json(json!({"status":"error", "message":"원주문 거래소 확인 실패"}));
+        return Json(json!({"status":"error", "sent": false, "message":"원주문 거래소 확인 실패"}));
     }
     let order_no = if req.orgn_odno.is_empty() { &req.order_no } else { &req.orgn_odno };
     let org_no = if req.krx_fwdg_ord_orgno.is_empty() { &req.org_no } else { &req.krx_fwdg_ord_orgno };
@@ -264,7 +264,7 @@ pub(crate) async fn order_cancel(
         &state, user_id, &cfg_account, order_no, org_no, &req.stock_code,
     ).await {
         Ok(venue) => venue,
-        Err(message) => return Json(json!({"status":"error", "message":message})),
+        Err(message) => return Json(json!({"status":"error", "sent": false, "message":message})),
     };
     let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
         Ok(c) => c,
