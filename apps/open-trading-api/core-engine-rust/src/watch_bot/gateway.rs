@@ -315,6 +315,17 @@ fn loose_f64(value: Option<&Value>) -> f64 {
         .unwrap_or_default()
 }
 
+/// A missing, blank or non-numeric broker amount stays None (SW-INT2-F2).
+fn optional_f64(value: Option<&Value>) -> Option<f64> {
+    value
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.replace(',', "").trim().parse::<f64>().ok(),
+            _ => None,
+        })
+        .filter(|value| value.is_finite())
+}
+
 fn loose_u64(value: Option<&Value>) -> u64 {
     loose_f64(value).round().max(0.0) as u64
 }
@@ -494,9 +505,9 @@ pub(super) async fn fetch_gateway_overseas_account(
                 .ok_or("보유 수량 미확인")?;
             let quantity = loose_u64(Some(quantity));
             let available_quantity = row.get("ord_psbl_qty").map(|value| loose_u64(Some(value)));
-            let avg = loose_f64(row.get("pchs_avg_pric"));
-            let current = loose_f64(row.get("now_pric2"));
-            let eval = loose_f64(row.get("ovrs_stck_evlu_amt"));
+            let avg = optional_f64(row.get("pchs_avg_pric"));
+            let current = optional_f64(row.get("now_pric2"));
+            let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
             holdings_by_code.insert(
                 code.clone(),
                 GatewayHolding {
@@ -504,9 +515,9 @@ pub(super) async fn fetch_gateway_overseas_account(
                     stock_name: String::new(),
                     quantity,
                     available_quantity,
-                    avg_price: money.to_ledger(avg),
-                    current_price: money.to_ledger(current),
-                    eval_amount: money.to_ledger(eval),
+                    avg_price: avg.map(|value| money.to_ledger(value)),
+                    current_price: current.map(|value| money.to_ledger(value)),
+                    eval_amount: eval.map(|value| money.to_ledger(value)),
                 },
             );
         }
@@ -605,15 +616,17 @@ pub(super) async fn fetch_gateway_overseas_account(
         .map(|amount| money.to_ledger(amount));
 
     let holdings = holdings_by_code.into_values().collect::<Vec<_>>();
-    let purchase_amount = holdings.iter().fold(0_u64, |total, holding| {
-        total.saturating_add(holding.avg_price.saturating_mul(holding.quantity))
+    // A sum over a row with an unknown amount is unknown: no summary (BUY only).
+    let purchase_amount = holdings.iter().try_fold(0_u64, |total, holding| {
+        Some(total.saturating_add(holding.avg_price?.saturating_mul(holding.quantity)))
     });
-    let eval_amount = holdings.iter().fold(0_u64, |total, holding| {
-        total.saturating_add(holding.eval_amount)
+    let eval_amount = holdings.iter().try_fold(0_u64, |total, holding| {
+        Some(total.saturating_add(holding.eval_amount?))
     });
+    let amounts = purchase_amount.zip(eval_amount);
     Ok((
         holdings,
-        deposit.map(|deposit| GatewayBalanceSummary {
+        deposit.zip(amounts).map(|(deposit, (purchase_amount, eval_amount))| GatewayBalanceSummary {
             // Buying power is retained as cash, but neither purchase nor
             // evaluation equity is confirmed. Both sizing bases block BUY only.
             settlement_deposit: None,
@@ -670,9 +683,9 @@ pub(super) async fn fetch_gateway_overseas_holdings(
                 .ok_or("보유 수량 미확인")?;
             let quantity = loose_u64(Some(quantity));
             let available_quantity = row.get("ord_psbl_qty").map(|value| loose_u64(Some(value)));
-            let avg = loose_f64(row.get("pchs_avg_pric"));
-            let current = loose_f64(row.get("now_pric2"));
-            let eval = loose_f64(row.get("ovrs_stck_evlu_amt"));
+            let avg = optional_f64(row.get("pchs_avg_pric"));
+            let current = optional_f64(row.get("now_pric2"));
+            let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
             holdings_by_code.insert(
                 code.clone(),
                 GatewayHolding {
@@ -680,9 +693,9 @@ pub(super) async fn fetch_gateway_overseas_holdings(
                     stock_name: String::new(),
                     quantity,
                     available_quantity,
-                    avg_price: money.to_ledger(avg),
-                    current_price: money.to_ledger(current),
-                    eval_amount: money.to_ledger(eval),
+                    avg_price: avg.map(|value| money.to_ledger(value)),
+                    current_price: current.map(|value| money.to_ledger(value)),
+                    eval_amount: eval.map(|value| money.to_ledger(value)),
                 },
             );
         }

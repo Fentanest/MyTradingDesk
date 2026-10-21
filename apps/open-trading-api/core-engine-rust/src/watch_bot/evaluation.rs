@@ -1023,7 +1023,7 @@ impl WatchBotManager {
                 .and_then(|summary| actual_account_total_equity(summary, account_has_holdings))
         };
         let risk_holdings = if updated.config.dry_run {
-            next_rows
+            Some(next_rows
                 .iter()
                 .map(|row| {
                     (
@@ -1031,14 +1031,15 @@ impl WatchBotManager {
                         row.strategy_market_value.unwrap_or_default(),
                     )
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>())
         } else {
+            // An unknown holding evaluation makes the exposure unknown (BUY only).
             holdings_map
                 .iter()
-                .map(|(symbol, holding)| (symbol.clone(), holding.eval_amount))
-                .collect::<Vec<_>>()
+                .map(|(symbol, holding)| holding.eval_amount.map(|amount| (symbol.clone(), amount)))
+                .collect::<Option<Vec<_>>>()
         };
-        let mut risk_usage = if let Some(equity) = risk_equity {
+        let mut risk_usage = if let (Some(equity), Some(risk_holdings)) = (risk_equity, risk_holdings) {
             super::portfolio_risk::build_risk_usage(
                 &updated.config.risk_policy, &risk_scope, money.currency, equity, risk_holdings,
             )
@@ -1671,9 +1672,9 @@ impl WatchBotManager {
                 row.pending_qty = Some(pending_qty);
                 let holding = holdings_map.get(&normalized_code);
                 row.holding_eval_amount = sizing.as_ref().map(|s| s.holding_eval_amount)
-                    .or_else(|| holding.map(|h| h.eval_amount));
+                    .or_else(|| holding.and_then(|h| h.eval_amount));
                 row.holding_purchase_amount = sizing.as_ref().map(|s| s.holding_purchase_amount)
-                    .or_else(|| holding.map(|h| h.avg_price.saturating_mul(h.quantity)));
+                    .or_else(|| holding.and_then(|h| h.avg_price.map(|price| price.saturating_mul(h.quantity))));
                 row.holding_ratio_pct = sizing.as_ref().and_then(|s| s.holding_ratio_pct);
                 row.holding_ratio_basis = Some(normalize_position_limit_basis(&updated.config.position_limit_basis));
                 let before_state = capture_runtime_state(row);
@@ -3775,10 +3776,9 @@ impl WatchBotManager {
                         stock_code: row.code.clone(),
                         stock_name: row.name.clone(),
                         quantity,
-                        avg_price: money
-                            .to_ledger(row.strategy_avg_entry_price.unwrap_or_default()),
-                        current_price: money.to_ledger(row.last_price.unwrap_or_default()),
-                        eval_amount: row.strategy_market_value.unwrap_or_default(),
+                        avg_price: row.strategy_avg_entry_price.map(|price| money.to_ledger(price)),
+                        current_price: row.last_price.map(|price| money.to_ledger(price)),
+                        eval_amount: row.strategy_market_value,
                     })
                 })
                 .collect();
@@ -4316,6 +4316,32 @@ mod tests {
         assert_eq!(ready_quantity(apply_sell_quantity_ceiling(stop,false,2,Some(&holding(2,Some(1))))),1);
     }
 
+    /// SW-INT2-F2 B1: a holding row whose amounts are null (gateway G1 output,
+    /// same shape as swint2_g1_test.go) still deserializes; BUY is blocked,
+    /// SELL and the stop keep their quantities.
+    #[test]
+    fn swint2_f2_null_holding_amounts_block_buy_but_keep_sell_and_stop() {
+        let wire: super::super::gateway_types::GatewayHoldingsResponse = serde_json::from_value(serde_json::json!({"data":[
+            {"stock_code":"005930","stock_name":"","quantity":2,"avg_price":null,"current_price":null,"eval_amount":null}
+        ]})).unwrap();
+        let holding = &wire.data[0];
+        assert_eq!((holding.quantity, holding.avg_price, holding.eval_amount), (2, None, None));
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f2b1", "name":"fixture", "strategy_name":"fixture", "auto_sell":true,
+            "quantity_per_trade":1,"sell_sizing_basis":"holding_pct","sell_sizing_value":50.0
+        })).unwrap();
+        let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
+        let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
+        let sizing = build_position_sizing_snapshot(&config, &costs, Some(holding), &summary, true, 90.0, WatchBotMoney::KRW);
+        assert!(sizing.is_none(), "unknown holding amount must leave the weight unknown");
+        assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,sizing.as_ref(),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
+            OrderDecision::Blocked { signal_label:"BUY", .. }));
+        assert_eq!(ready_quantity(desired_order_for_signal(&config,None,&Action::Sell,2,0,sizing.as_ref(),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW)), 1);
+        let row = WatchBotStockRuntime::default();
+        let stop = protection_order_decision(&row,&[],OrderDecision::None,"",&Default::default(),None,2,true,false,Some("stop"),None);
+        assert_eq!(ready_quantity(apply_sell_quantity_ceiling(stop,false,2,Some(holding))),2);
+    }
+
     #[test]
     fn swp4f1_legacy_protective_stop_cancel_is_confirmed_krx() {
         let req = broker_stop_cancel_request("fixture", "01", "123", "org");
@@ -4374,9 +4400,9 @@ mod tests {
             stock_name: "삼성전자".to_string(),
             quantity,
             available_quantity,
-            avg_price: 70_000,
-            current_price: 71_000,
-            eval_amount: quantity.saturating_mul(71_000),
+            avg_price: Some(70_000),
+            current_price: Some(71_000),
+            eval_amount: Some(quantity.saturating_mul(71_000)),
         }
     }
 

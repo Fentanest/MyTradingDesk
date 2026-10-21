@@ -540,8 +540,8 @@ async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const rows: { label: string; value: string; tone?: string }[] = [];
   if (data.volume > 0) rows.push({ label: "거래량", value: formatShareCount(data.volume) });
   if ((data.turnover ?? 0) > 0) rows.push({ label: "거래대금", value: fmtKrwCompact(data.turnover ?? 0) });
-  if (data.w52_high > 0) rows.push({ label: "52주 최고", value: formatPrice(data.w52_high), tone: "ds-up" });
-  if (data.w52_low > 0) rows.push({ label: "52주 최저", value: formatPrice(data.w52_low), tone: "ds-down" });
+  if (data.w52_high != null && data.w52_high > 0) rows.push({ label: "52주 최고", value: formatPrice(data.w52_high), tone: "ds-up" });
+  if (data.w52_low != null && data.w52_low > 0) rows.push({ label: "52주 최저", value: formatPrice(data.w52_low), tone: "ds-down" });
   // market_cap이 제공되면 이미 원 단위다. LS에 없는 펀더멘털은 0으로 생략한다.
   if ((data.market_cap ?? 0) > 0) rows.push({ label: "시가총액", value: fmtKrwCompact(data.market_cap ?? 0) });
   if ((data.per ?? 0) !== 0) rows.push({ label: "PER", value: `${data.per?.toFixed(2)}배` });

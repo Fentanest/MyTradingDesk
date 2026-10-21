@@ -58,12 +58,15 @@ pub(super) struct GatewayHolding {
     /// as a conservative ceiling; it never defines job ownership.
     #[serde(default)]
     pub(super) available_quantity: Option<u64>,
+    /// SW-INT2-F2: the gateway sends null for an unknown amount. None blocks
+    /// new buys for the symbol (weight unknown); sells and protection use the
+    /// quantity only and keep running. Never read as 0.
     #[serde(default)]
-    pub(super) avg_price: u64,
+    pub(super) avg_price: Option<u64>,
     #[serde(default)]
-    pub(super) current_price: u64,
+    pub(super) current_price: Option<u64>,
     #[serde(default)]
-    pub(super) eval_amount: u64,
+    pub(super) eval_amount: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

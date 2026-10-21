@@ -4,7 +4,9 @@
  */
 export type IndexChartPoint = {
   timestamp: number; label: string; value: number;
-  open: number; high: number; low: number; close: number; volume: number;
+  open: number; high: number; low: number; close: number;
+  /** null = 공급처가 거래량을 주지 않은 봉(0 으로 그리지 않음) */
+  volume: number | null;
 };
 /** Automatic series readers reject; the board alone may display these points. */
 export class IndexSeriesUnavailable extends Error {
@@ -46,12 +48,12 @@ export function domesticDateRange(now: number, years: number): [string, string] 
   const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
   return [`${y}${String(m).padStart(2, "0")}${String(Math.min(d, last)).padStart(2, "0")}`, end];
 }
-type Values = { value: number; open?: number; high?: number; low?: number; close?: number; volume?: number };
+type Values = { value: number; open?: number; high?: number; low?: number; close?: number; volume?: number | null };
 export function normalizeTimeline<T extends Values>(points: readonly T[], time: (point: T) => number): T[] {
   const keys = ["value", "open", "high", "low", "close", "volume"] as const;
   for (const p of points) {
     epochSeconds(time(p));
-    if (typeof time(p) !== "number" || !Number.isFinite(p.value) || keys.some(k => p[k] !== undefined && !Number.isFinite(p[k]))) throw dataError("시각/OHLCV");
+    if (typeof time(p) !== "number" || !Number.isFinite(p.value) || keys.some(k => p[k] !== undefined && p[k] !== null && !Number.isFinite(p[k]))) throw dataError("시각/OHLCV");
   }
   const ordered = [...points].sort((a, b) => time(a) - time(b));
   return ordered.filter((p, i) => {

@@ -41,12 +41,13 @@ export interface PriceData {
   high: number;
   low: number;
   volume: number;
-  turnover?: number;
+  /** null = 미제공(LS 피드 경로) */
+  turnover?: number | null;
   previous_close?: number;
   stock_code?: string;
   stock_name?: string;
-  w52_high: number;
-  w52_low: number;
+  w52_high: number | null;
+  w52_low: number | null;
   market_cap?: number;
   foreign_ownership?: number;
   per?: number;
@@ -109,8 +110,9 @@ export interface InvestorFlowItem {
 export interface InvestorFlowHistoryItem {
   date: string;
   close: number;
-  change: number;
-  changePct: number;
+  /** null = 원천 값 없음(G1) */
+  change: number | null;
+  changePct: number | null;
   volume: number;
   turnover: number;
   flows: InvestorFlowItem[];

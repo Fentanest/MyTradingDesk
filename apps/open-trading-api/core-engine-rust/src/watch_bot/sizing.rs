@@ -302,7 +302,7 @@ mod tests {
             (100, 125, 0, 100, None),
         ] {
             let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
-                quantity:purchase / 10, available_quantity:None, avg_price:10, current_price:10, eval_amount:purchase };
+                quantity:purchase / 10, available_quantity:None, avg_price:Some(10), current_price:Some(10), eval_amount:Some(purchase) };
             let summary = GatewayBalanceSummary { deposit:d0, settlement_deposit:Some(d2),
                 total_eval:Some(expected_total), purchase_amount:purchase, eval_amount:purchase };
             let sizing = build_position_sizing_snapshot(&config, &settings, Some(&holding), &summary, true, 10.0, WatchBotMoney::KRW).unwrap();
@@ -412,7 +412,7 @@ mod tests {
         })).unwrap();
         let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
         let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
-            quantity:10, available_quantity:None, avg_price:10, current_price:10, eval_amount:100 };
+            quantity:10, available_quantity:None, avg_price:Some(10), current_price:Some(10), eval_amount:Some(100) };
         let old = serde_json::json!({"deposit":125,"total_eval":125,"purchase_amount":100,"eval_amount":100});
         // Same unsettled purchase: old/unknown gateway blocks; new D2 permits
         // one share at 90%, but blocks at 80% (the holding already uses 80%).
@@ -465,7 +465,7 @@ mod tests {
             // A zero-priced holding still counts. None for this symbol must
             // also respect other account holdings via the account-wide flag.
             let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
-                quantity:if held {10} else {0}, available_quantity:None, avg_price:10, current_price:0, eval_amount:0 };
+                quantity:if held {10} else {0}, available_quantity:None, avg_price:Some(10), current_price:Some(0), eval_amount:Some(0) };
             let sizing = build_position_sizing_snapshot(&config,&settings,Some(&holding),&summary,held,10.0,WatchBotMoney::KRW);
             assert_eq!(sizing.as_ref().map(|s| s.total_basis_amount), expected);
             assert_eq!(build_position_sizing_snapshot(&config,&settings,None,&summary,held,10.0,WatchBotMoney::KRW)
@@ -605,18 +605,18 @@ pub(super) fn build_position_sizing_snapshot(
 ) -> Option<PositionSizingSnapshot> {
     let basis = normalize_position_limit_basis(&config.position_limit_basis);
     let holding_qty = holding.map(|item| item.quantity).unwrap_or_default();
-    let holding_purchase_amount = holding
-        .map(|item| item.avg_price.saturating_mul(item.quantity))
-        .unwrap_or_default();
-    let holding_eval_amount = holding.map(|item| item.eval_amount).unwrap_or_default();
+    // SW-INT2-F2: an unknown holding amount leaves the weight unknown. The
+    // snapshot is None, which blocks only new buys; sells use quantities.
+    let holding_purchase_amount = match holding {
+        Some(item) => item.avg_price?.saturating_mul(item.quantity),
+        None => 0,
+    };
+    let holding_eval_amount = match holding {
+        Some(item) => item.eval_amount?,
+        None => 0,
+    };
     let market_unit_price = holding
-        .and_then(|item| {
-            if item.current_price > 0 {
-                Some(item.current_price)
-            } else {
-                None
-            }
-        })
+        .and_then(|item| item.current_price.filter(|price| *price > 0))
         .unwrap_or_else(|| {
             if fallback_price > 0.0 {
                 money.to_ledger(fallback_price)

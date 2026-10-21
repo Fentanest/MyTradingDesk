@@ -56,8 +56,8 @@ export function buildLsPriceData(
       volume: quote.acc_volume,
       previous_close: quote.price - change,
       stock_code: code,
-      w52_high: 0,
-      w52_low: 0,
+      w52_high: null,
+      w52_low: null,
     },
   };
 }

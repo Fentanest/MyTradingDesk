@@ -959,7 +959,7 @@ fn dashboard_dedupes_jobs_sharing_one_broker_account() {
             stock_code: "005930".to_string(),
             stock_name: "삼성전자".to_string(),
             quantity,
-            eval_amount: quantity * 100,
+            eval_amount: Some(quantity * 100),
             ..WatchBotAccountPosition::default()
         }];
         job

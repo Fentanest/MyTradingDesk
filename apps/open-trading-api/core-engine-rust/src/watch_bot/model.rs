@@ -850,12 +850,13 @@ pub struct WatchBotAccountPosition {
     pub stock_name: String,
     #[serde(default)]
     pub quantity: u64,
+    /// None = the broker amount was not available (shown as —, never 0).
     #[serde(default)]
-    pub avg_price: u64,
+    pub avg_price: Option<u64>,
     #[serde(default)]
-    pub current_price: u64,
+    pub current_price: Option<u64>,
     #[serde(default)]
-    pub eval_amount: u64,
+    pub eval_amount: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -881,9 +882,9 @@ pub struct WatchBotPortfolioPosition {
     pub stock_code: String,
     pub stock_name: String,
     pub quantity: u64,
-    pub avg_price: u64,
-    pub current_price: u64,
-    pub eval_amount: u64,
+    pub avg_price: Option<u64>,
+    pub current_price: Option<u64>,
+    pub eval_amount: Option<u64>,
     pub stale: bool,
     pub observed_at: Option<String>,
 }

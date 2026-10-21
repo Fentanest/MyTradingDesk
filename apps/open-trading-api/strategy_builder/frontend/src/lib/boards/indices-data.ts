@@ -250,7 +250,8 @@ function domesticPoint(
     high: field("bstp_nmix_hgpr"),
     low: field("bstp_nmix_lwpr"),
     close: value,
-    volume: field(row.cntg_vol === undefined ? "acml_vol" : "cntg_vol"),
+    // An unknown volume does not invalidate the price bar (G1).
+    volume: toNumber(row.cntg_vol === undefined ? row.acml_vol : row.cntg_vol),
   };
 }
 

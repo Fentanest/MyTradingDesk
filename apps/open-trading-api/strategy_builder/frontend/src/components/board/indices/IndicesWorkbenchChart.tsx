@@ -530,14 +530,14 @@ export function IndicesWorkbenchChart({
       }
       if (volumeActive) {
         volumeSeriesRef.current?.setData(
-          primaryRows.map((row) => ({
+          primaryRows.flatMap((row) => row.volume == null ? [] : [{
             time: row.time,
             value: row.volume,
             color:
               row.close >= row.open
                 ? withAlpha(direction.up, 0.35)
                 : withAlpha(direction.down, 0.35),
-          })),
+          }]),
         );
       }
     } else {
@@ -672,14 +672,14 @@ export function IndicesWorkbenchChart({
           priceLineVisible: false,
         });
         volume.setData(
-          primaryRows.map((row) => ({
+          primaryRows.flatMap((row) => row.volume == null ? [] : [{
             time: row.time,
             value: row.volume,
             color:
               row.close >= row.open
                 ? withAlpha(direction.up, 0.35)
                 : withAlpha(direction.down, 0.35),
-          })),
+          }]),
         );
         volumeSeriesRef.current = volume;
         chart.priceScale("").applyOptions({

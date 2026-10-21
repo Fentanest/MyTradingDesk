@@ -2,7 +2,7 @@
 import { normalizeTimeline } from "@/lib/boards/index-series";
 export interface OverlayPoint {
   time: number; value: number; open?: number; high?: number; low?: number;
-  close?: number; volume?: number; label?: string;
+  close?: number; volume?: number | null; label?: string;
 }
 export function buildOverlayPoints(raw: OverlayPoint[]): OverlayPoint[] {
   return normalizeTimeline(raw, point => point.time);
@@ -19,7 +19,8 @@ export type ChartRow = LineRow & {
   high: number;
   low: number;
   close: number;
-  volume: number;
+  /** null = 거래량 미제공(막대를 그리지 않음) */
+  volume: number | null;
   label: string;
 };
 
@@ -41,6 +42,6 @@ export function toChartRows(points: OverlayPoint[], normalize: boolean): ChartRo
     return { time: point.time as UTCTimestamp, value: scaleValue(close, base, normalize),
       open: scaleValue(open, base, normalize), high: scaleValue(point.high ?? Math.max(open, close), base, normalize),
       low: scaleValue(point.low ?? Math.min(open, close), base, normalize), close: scaleValue(close, base, normalize),
-      volume: point.volume ?? 0, label: point.label ?? "" };
+      volume: point.volume ?? null, label: point.label ?? "" };
   });
 }
