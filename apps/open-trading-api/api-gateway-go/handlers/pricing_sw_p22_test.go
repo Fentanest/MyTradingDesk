@@ -16,6 +16,9 @@ import (
 
 func TestSWP22SettingsUnknownAccountsAndRetryToConfirmedEmpty(t *testing.T) {
 	deps, source, ref := pricingFixtureDeps(t)
+	if _, err := deps.PricingSettings.SavePatch(ref, "kiwoom", "kiwoom.kr.stock.krx", map[string]string{"/notional_rate": "0.0002"}); err != nil {
+		t.Fatal(err)
+	}
 	deps.PortfolioRefresh = portfoliomodel.NewRefreshCoordinator(deps.Portfolio, nil, time.Now)
 	source.calls.Store(0)
 	app := fiber.New()
@@ -45,8 +48,12 @@ func TestSWP22SettingsUnknownAccountsAndRetryToConfirmedEmpty(t *testing.T) {
 		t.Fatalf("unknown list must retain default rates: %+v", data)
 	}
 	for _, raw := range rows {
-		if row := raw.(map[string]any); row["editable"] != false {
+		row := raw.(map[string]any)
+		if row["editable"] != false {
 			t.Fatalf("unknown account must not enable account edits: %+v", row)
+		}
+		if override, present := row["user_override"]; !present || override != nil {
+			t.Fatalf("unknown account must expose an explicit null override: %+v", row)
 		}
 	}
 	deps.PortfolioRefresh.SeedCachePinned(portfoliomodel.OverviewCache{
@@ -77,6 +84,75 @@ func TestSWP22SettingsUnknownAccountsAndRetryToConfirmedEmpty(t *testing.T) {
 	status, body = read("")
 	if status != 503 {
 		t.Fatalf("missing rate table must fail: %d %+v", status, body)
+	}
+}
+
+func TestSWP22F3SettingsSavedOverrideIndependentOfCurrent(t *testing.T) {
+	for _, tc := range []struct {
+		name, broker, rowID string
+		observed            bool
+	}{
+		{"observed", "toss", "toss.kr.stock.krx", true},
+		{"fund_tax_unavailable", "ls", "ls.kr.etf.krx", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps, source, ref := pricingFixtureDeps(t)
+			cache, _ := deps.PortfolioRefresh.Latest()
+			cache.Overview.Accounts[0].Broker = tc.broker
+			if tc.observed {
+				cache.Overview.Accounts[0].BrokerCommissionRates = []portfoliomodel.BrokerCommissionRate{{Market: "KR", Rate: "0.0001"}}
+			}
+			deps.PortfolioRefresh.SeedCachePinned(cache)
+			deps.PricingSettings.SetKnownAccounts(map[string]string{ref: tc.broker})
+			patch := map[string]string{"/notional_rate": "0.0002"}
+			if _, err := deps.PricingSettings.SavePatch(ref, tc.broker, tc.rowID, patch); err != nil {
+				t.Fatal(err)
+			}
+			source.calls.Store(0)
+			app := fiber.New()
+			RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var wire struct {
+				Data struct {
+					Rows []struct {
+						RowID        string          `json:"row_id"`
+						Current      map[string]any  `json:"current"`
+						UserOverride json.RawMessage `json:"user_override"`
+					} `json:"rows"`
+				} `json:"data"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&wire); err != nil || response.StatusCode != 200 {
+				t.Fatalf("settings status=%d error=%v", response.StatusCode, err)
+			}
+			found := false
+			for _, row := range wire.Data.Rows {
+				if row.RowID != tc.rowID {
+					if string(row.UserOverride) != "null" {
+						t.Fatalf("unsaved row %s override=%s; want explicit null", row.RowID, row.UserOverride)
+					}
+					continue
+				}
+				found = true
+				var saved map[string]string
+				if err := json.Unmarshal(row.UserOverride, &saved); err != nil || !reflect.DeepEqual(saved, patch) {
+					t.Fatalf("saved patch lost: override=%s error=%v", row.UserOverride, err)
+				}
+				if tc.observed {
+					if row.Current["resolution_status"] != "observed" || row.Current["notional_rate"] != "0.0001" {
+						t.Fatalf("observed current changed: %+v", row.Current)
+					}
+				} else if row.Current != nil {
+					t.Fatalf("fund tax eligibility changed: %+v", row.Current)
+				}
+			}
+			if !found || source.calls.Load() != 0 {
+				t.Fatalf("row found=%v broker fetches=%d", found, source.calls.Load())
+			}
+		})
 	}
 }
 

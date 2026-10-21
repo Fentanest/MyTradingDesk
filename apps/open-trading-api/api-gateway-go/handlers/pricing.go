@@ -53,6 +53,7 @@ type pricingSettingsRowDTO struct {
 	CurrencyPair         string                     `json:"currency_pair,omitempty"`
 	Default              pricingmodel.ChargeFields  `json:"default"`
 	Current              *pricingmodel.ChargeFields `json:"current"`
+	UserOverride         map[string]string          `json:"user_override"`
 	Editable             bool                       `json:"editable"`
 	EvidenceBadge        string                     `json:"evidence_badge"`
 	CalculationBadge     string                     `json:"calculation_badge"`
@@ -233,6 +234,7 @@ func getPricingSettings(c *fiber.Ctx, deps *Deps) error {
 	}
 	warnings := []string{}
 	var profile *pricingmodel.PricingProfile
+	userOverrides := make(map[string]map[string]string)
 	if selected != "" {
 		resolved, overlayWarnings, err := bundle.PricingSettings.ResolvedContract(selected)
 		if err != nil {
@@ -243,6 +245,9 @@ func getPricingSettings(c *fiber.Ctx, deps *Deps) error {
 		overlay, _, err := bundle.PricingSettings.Read(selected)
 		if err == nil {
 			profile = overlay.PricingProfile
+			for _, override := range overlay.Overrides {
+				userOverrides[override.RowID] = override.Patch
+			}
 		}
 	}
 	revision := bundle.PricingContract.Revision()
@@ -258,6 +263,11 @@ func getPricingSettings(c *fiber.Ctx, deps *Deps) error {
 		PricingProfile: profile, RuntimePolicy: bundle.PricingContract.RuntimePolicy,
 		PricingRevision: revision, WritesLocked: bundle.PricingSettings.WritesLocked(),
 		Warnings: warnings, Rows: pricingSettingsRows(bundle.PricingContract, contract, selectedPortfolioAccount, profile),
+	}
+	// Saved input remains restorable even when observed rates or tax eligibility
+	// change the currently applied charge. A missing selection leaves every row null.
+	for index := range result.Rows {
+		result.Rows[index].UserOverride = userOverrides[result.Rows[index].RowID]
 	}
 	return c.JSON(successEnvelope("PRICING-SETTINGS", result))
 }
