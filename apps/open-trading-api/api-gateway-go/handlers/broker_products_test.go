@@ -134,7 +134,7 @@ func TestBrokerProductContract(t *testing.T) {
 						continue
 					}
 					if method == http.MethodGet { // Existing adapter error, never a KIS fallback.
-						if res.StatusCode != 502 || !strings.Contains(string(raw), provider+" credentials not configured") {
+						if res.StatusCode != 502 || !strings.Contains(string(raw), `"message":"해외 잔고 조회 지연"`) {
 							t.Fatalf("account adapter: %d %s", res.StatusCode, raw)
 						}
 						continue

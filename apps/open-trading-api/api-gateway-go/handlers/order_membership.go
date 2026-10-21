@@ -122,7 +122,7 @@ func (s *NxtOrderMembership) Collect(ctx context.Context, d *Deps) error {
 			if page >= 100 {
 				return fmt.Errorf("membership_pagination_incomplete")
 			}
-			raw, parsed, err := d.LS.CallWithContinuation(ctx, "prod", "/stock/etc", "t9945", map[string]any{"t9945InBlock": map[string]any{"gubun": market.gubun}}, continuation)
+			raw, parsed, err := d.LS.CallWithContinuation(ctx, "prod", "/stock/market-data", "t9945", map[string]any{"t9945InBlock": map[string]any{"gubun": market.gubun}}, continuation)
 			if err != nil {
 				return err
 			}
@@ -227,7 +227,8 @@ func lsFreshOriginalOrder(c *fiber.Ctx, d *Deps, profile string, req OrderResolu
 			return nil, fiber.NewError(400, "original_order_fresh_lookup_failed")
 		}
 		rows, ok := raw["t0425OutBlock1"].([]any)
-		if !ok || raw["t0425OutBlock"] == nil {
+		header, headerOK := raw["t0425OutBlock"].(map[string]any)
+		if !ok || !headerOK {
 			return nil, fiber.NewError(400, "original_order_schema_invalid")
 		}
 		for _, row := range rows {
@@ -239,14 +240,15 @@ func lsFreshOriginalOrder(c *fiber.Ctx, d *Deps, profile string, req OrderResolu
 				matches = append(matches, item)
 			}
 		}
-		cursor = asString(asMap(raw["t0425OutBlock"])["cts_ordno"])
+		cursor = strings.TrimSpace(asString(header["cts_ordno"]))
 		transport := asMap(raw["_ls_transport"])
-		cont := asString(transport["tr_cont"])
-		continuation = asString(transport["tr_cont_key"])
-		if strings.Trim(cursor, "0 ") == "" && cont == "N" {
+		cont := strings.TrimSpace(asString(transport["tr_cont"]))
+		continuation = strings.TrimSpace(asString(transport["tr_cont_key"]))
+		// A non-Y header (including LS "0") is terminal only with empty CTS.
+		if strings.Trim(cursor, "0 ") == "" && cont != "Y" {
 			break
 		}
-		if cursor == "" || seen[cursor] || cont == "Y" && continuation == "" || cont != "Y" && cont != "N" {
+		if strings.Trim(cursor, "0 ") == "" || seen[cursor] || cont != "Y" || continuation == "" {
 			return nil, fiber.NewError(400, "original_order_search_incomplete")
 		}
 		seen[cursor] = true

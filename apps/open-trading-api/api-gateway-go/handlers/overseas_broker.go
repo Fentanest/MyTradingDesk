@@ -13,12 +13,18 @@ package handlers
 //   - Toss: the common /api/v1/orders, holdings and order-info resources
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -338,6 +344,28 @@ func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker AccountBroker, op
 		return errJSON(c, fiber.StatusNotImplemented, "selected broker does not implement this KIS-only overseas account route")
 	}
 	if err != nil {
+		if operation == "inquire-balance" {
+			log.Printf("overseas balance failed broker=%s reason=%q", broker.Name(), err.Error())
+			return errJSON(c, fiber.StatusBadGateway, "해외 잔고 조회 지연")
+		}
+		if operation == "inquire-ccnl" || operation == "inquire-nccs" {
+			// Do not expose broker response text, or an incomplete list, to consumers.
+			status := fiber.StatusBadGateway
+			message := "주문 조회 실패"
+			if e, ok := err.(*fiber.Error); ok {
+				status = e.Code
+				switch status {
+				case fiber.StatusBadRequest:
+					message = "조회 기간 확인"
+				case fiber.StatusUnprocessableEntity:
+					message = "조회 기간을 줄여 주세요"
+				}
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				status, message = fiber.StatusGatewayTimeout, "주문 조회 시간 초과. 다시 조회해 주세요"
+			}
+			return errJSON(c, status, message)
+		}
 		return errJSON(c, fiber.StatusBadGateway, err.Error())
 	}
 	payload["broker"] = broker.Name()
@@ -376,17 +404,53 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		// **일자 축은 미국 동부(ET) 날짜다 — 실측 근거는 `kst.go::usTradeDate`.**
 		// 종전에는 한국 날짜를 보내, 한국시간 00:00~13:00 구간(미장 마감 직후 포함)에서
 		// 하루 앞선 장부일을 조회했다.
-		_, raw, err = d.LS.Call(c.Context(), profile, "/overseas-stock/accno", "COSOQ00201", map[string]any{"COSOQ00201InBlock1": map[string]any{"RecCnt": 1, "BaseDt": usTradeDate(), "CrcyCode": "ALL", "AstkBalTpCode": "00"}})
-		if err != nil {
-			return nil, err
+		ctx, cancel := context.WithTimeout(c.UserContext(), 12*time.Second)
+		defer cancel()
+		body := map[string]any{"COSOQ00201InBlock1": map[string]any{"RecCnt": 1, "BaseDt": usTradeDate(), "CrcyCode": "ALL", "AstkBalTpCode": "00"}}
+		cursor := ""
+		seen := map[string]bool{}
+		output := make([]fiber.Map, 0)
+		var summary map[string]any
+		var currency []map[string]any
+		for calls := 0; ; calls++ {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if calls >= 10 {
+				return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 미완료")
+			}
+			_, raw, err = d.LS.CallWithContinuation(ctx, profile, "/overseas-stock/accno", "COSOQ00201", body, cursor)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err != nil {
+				return nil, err
+			}
+			rows, rowsErr := overseasOrderRows(raw, "COSOQ00201OutBlock4")
+			if rowsErr != nil {
+				return nil, rowsErr
+			}
+			for _, row := range rows {
+				output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "ShtnIsuNo"), "ovrs_cblc_qty": mapString(row, "AstkBalQty"), "ord_psbl_qty": mapString(row, "AstkSellAbleQty"), "pchs_avg_pric": mapString(row, "FcstckUprc"), "now_pric2": mapString(row, "OvrsScrtsCurpri"), "ovrs_stck_evlu_amt": mapString(row, "FcurrEvalAmt"), "frcr_evlu_pfls_amt": mapString(row, "FcurrEvalPnlAmt"), "evlu_pfls_rt": mapString(row, "PnlRat"), "ovrs_excg_cd": lsMarketExchange(mapString(row, "FcurrMktCode")), "tr_crcy_cd": mapString(row, "CrcyCode")})
+			}
+			// Account totals are not page subtotals. Keep the first summary;
+			// currency rows may occur on later pages and must also be retained.
+			if calls == 0 {
+				summary = firstObjectByKeys(raw, "COSOQ00201OutBlock2")
+			}
+			currency = append(currency, firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock3")...)
+			transport := asMap(raw["_ls_transport"])
+			cont := strings.TrimSpace(mapString(transport, "tr_cont"))
+			next := strings.TrimSpace(mapString(transport, "tr_cont_key"))
+			// tr_cont determines completion; terminal responses may retain a key.
+			if cont != "Y" {
+				break
+			}
+			if next == "" || seen[next] {
+				return nil, fmt.Errorf("조회 미완료")
+			}
+			seen[next], cursor = true, next
 		}
-		rows := firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock4")
-		output := make([]fiber.Map, 0, len(rows))
-		for _, row := range rows {
-			output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "ShtnIsuNo"), "ovrs_cblc_qty": mapString(row, "AstkBalQty"), "ord_psbl_qty": mapString(row, "AstkSellAbleQty"), "pchs_avg_pric": mapString(row, "FcstckUprc"), "now_pric2": mapString(row, "OvrsScrtsCurpri"), "ovrs_stck_evlu_amt": mapString(row, "FcurrEvalAmt"), "frcr_evlu_pfls_amt": mapString(row, "FcurrEvalPnlAmt"), "evlu_pfls_rt": mapString(row, "PnlRat"), "ovrs_excg_cd": lsMarketExchange(mapString(row, "FcurrMktCode")), "tr_crcy_cd": mapString(row, "CrcyCode")})
-		}
-		summary := firstObjectByKeys(raw, "COSOQ00201OutBlock2")
-		currency := firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock3")
 		usd := map[string]any{}
 		for _, row := range currency {
 			if mapString(row, "CrcyCode") == "USD" {
@@ -461,97 +525,273 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 	return nil, fmt.Errorf("unsupported overseas broker")
 }
 
+// overseasOrderDates preserves explicit broker ledger dates. A one-sided range
+// denotes that day; an omitted range keeps the broker's current-day semantics.
+func overseasOrderDates(c *fiber.Ctx, daily bool) ([]string, error) {
+	start, end := c.Query("ORD_STRT_DT"), c.Query("ORD_END_DT")
+	if start == "" && end == "" {
+		return []string{""}, nil
+	}
+	if start == "" {
+		start = end
+	}
+	if end == "" {
+		end = start
+	}
+	first, err1 := time.Parse("20060102", start)
+	last, err2 := time.Parse("20060102", end)
+	if err1 != nil || err2 != nil || first.After(last) {
+		return nil, fiber.NewError(fiber.StatusBadRequest, "조회 기간 확인")
+	}
+	// Toss accepts a range in one request; do not enumerate its calendar days.
+	if !daily {
+		return []string{start, end}, nil
+	}
+	// The watch bot requests eight inclusive calendar days. Reject wider
+	// daily-ledger fanout before any upstream call or allocation.
+	if last.Sub(first) > 7*24*time.Hour {
+		return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 기간을 줄여 주세요")
+	}
+	dates := []string{}
+	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
+		dates = append(dates, day.Format("20060102"))
+	}
+	return dates, nil
+}
+
+// Missing/malformed lists are not verified empty results.
+func overseasOrderRows(raw map[string]any, key string) ([]map[string]any, error) {
+	items, ok := raw[key].([]any)
+	if !ok {
+		return nil, fmt.Errorf("overseas orders: missing %s list", key)
+	}
+	rows := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("overseas orders: invalid %s row", key)
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
 func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending bool) (fiber.Map, error) {
-	var raw map[string]any
-	var err error
-	var rows []map[string]any
+	dates, err := overseasOrderDates(c, provider == "kiwoom" || provider == "ls")
+	if err != nil {
+		return nil, err
+	}
+	// Leave three seconds for the HTTP response within the Rust caller's 15s
+	// timeout. This budget covers every date, page, cooldown and client retry.
+	ctx, cancel := context.WithTimeout(c.UserContext(), 12*time.Second)
+	defer cancel()
+	symbol := strings.ToUpper(strings.TrimSpace(c.Query("PDNO")))
+	mapped := make([]fiber.Map, 0)
 	switch provider {
-	case "kiwoom":
-		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
+	case "kiwoom", "ls":
+		if provider == "kiwoom" && (d.Kiwoom == nil || !d.Kiwoom.Available(profile)) {
 			return nil, fmt.Errorf("kiwoom credentials not configured")
 		}
-		apiID := "ust21150"
-		body := map[string]any{"ord_dt": c.Query("ORD_STRT_DT"), "query_tp": "2", "slby_tp": "0", "stex_tp": "", "stk_cd": c.Query("PDNO"), "oppo_trde_tp": "%", "fr_ord_no": ""}
-		if pending {
-			apiID = "ust21050"
-			body = map[string]any{"ord_dt": "", "slby_tp": "0", "stex_tp": "", "stk_cd": ""}
-		}
-		_, raw, err = d.Kiwoom.Call(c.Context(), profile, "/api/us/acnt", apiID, body)
-		if err != nil {
-			return nil, err
-		}
-		rows = firstArrayObjectsByKeys(raw, "result_list")
-		mapped := make([]fiber.Map, 0, len(rows))
-		for _, row := range rows {
-			remaining := overseasLooseFloat(mapString(row, "ord_remnq"))
-			if pending && remaining <= 0 {
-				continue
-			}
-			mapped = append(mapped, kisOrderRow(mapString(row, "ord_no"), mapString(row, "orig_ord_no"), mapString(row, "stk_cd"), mapString(row, "frgn_stk_nm"), mapString(row, "slby_tp", "slby_tp_nm"), mapString(row, "ord_qty"), mapString(row, "cntr_qty"), mapString(row, "ord_remnq"), mapString(row, "ord_uv"), mapString(row, "cntr_uv"), mapString(row, "ord_time"), mapString(row, "ord_stat", "ord_stat_nm"), mapString(row, "stex_nm"), mapString(row, "crnc_code"), mapString(row, "text1")))
-		}
-		return fiber.Map{"rt_cd": "0", "msg1": "키움 미국주식 주문내역", "output": mapped}, nil
-	case "ls":
-		if d.LS == nil || !d.LS.Available(profile) {
+		if provider == "ls" && (d.LS == nil || !d.LS.Available(profile)) {
 			return nil, fmt.Errorf("ls credentials not configured")
 		}
-		market, mapErr := lsOverseasMarket(c.Query("OVRS_EXCG_CD"))
-		if mapErr != nil {
-			market = "82"
-		}
-		date := c.Query("ORD_STRT_DT")
-		if date == "" {
-			// 미국 동부(ET) 날짜(`kst.go::usTradeDate` 주석의 실측). 데스크는 이미
-			// ET 날짜를 넘기므로(`recentNewYorkDateRange`) 이 기본값은 날짜를 생략한
-			// 호출에서만 쓰인다.
-			date = usTradeDate()
-		}
-		body := map[string]any{"COSAQ00102InBlock1": map[string]any{"RecCnt": 1, "QryTpCode": "1", "BkseqTpCode": "1", "OrdMktCode": market, "BnsTpCode": "0", "IsuNo": c.Query("PDNO"), "SrtOrdNo": 999999999, "OrdDt": date, "ExecYn": "0", "CrcyCode": "000", "ThdayBnsAppYn": "0", "LoanBalHldYn": "0"}}
-		_, raw, err = d.LS.Call(c.Context(), profile, "/overseas-stock/accno", "COSAQ00102", body)
-		if err != nil {
-			return nil, err
-		}
-		rows = firstArrayObjectsByKeys(raw, "COSAQ00102OutBlock3")
-		mapped := make([]fiber.Map, 0, len(rows))
-		for _, row := range rows {
-			remaining := overseasLooseFloat(mapString(row, "UnercQty"))
-			if pending && remaining <= 0 {
-				continue
+		market := ""
+		if provider == "ls" {
+			market, err = lsOverseasMarket(c.Query("OVRS_EXCG_CD"))
+			if err != nil {
+				market = "82"
 			}
-			mapped = append(mapped, kisOrderRow(mapString(row, "OrdNo"), mapString(row, "OrgOrdNo"), mapString(row, "ShtnIsuNo", "IsuNo"), mapString(row, "JpnMktHanglIsuNm"), mapString(row, "OrdPtnCode", "OrdPtnNm"), mapString(row, "OrdQty"), mapString(row, "ExecQty"), mapString(row, "UnercQty"), mapString(row, "OvrsOrdPrc"), mapString(row, "OvrsExecPrc"), mapString(row, "OrdTime"), mapString(row, "OrdTrxPtnNm"), mapString(row, "MktNm"), mapString(row, "CrcyCode"), ""))
+			if dates[0] == "" {
+				dates[0] = usTradeDate()
+			}
 		}
-		return fiber.Map{"rt_cd": "0", "msg1": mapString(raw, "rsp_msg"), "output": mapped}, nil
+		calls := 0
+		for _, date := range dates {
+			cursor := ""
+			seen := map[string]bool{}
+			for {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				// Request-wide bound, including the one rate retry per page:
+				// eight days plus at most two extra pages/retries.
+				if calls >= 10 {
+					return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 기간을 줄여 주세요")
+				}
+				calls++
+				var raw map[string]any
+				var more bool
+				var next, listKey string
+				if provider == "kiwoom" {
+					apiID := "ust21150"
+					body := map[string]any{"ord_dt": date, "query_tp": "2", "slby_tp": "0", "stex_tp": "", "stk_cd": symbol, "oppo_trde_tp": "%", "fr_ord_no": ""}
+					if pending {
+						apiID = "ust21050"
+						body = map[string]any{"ord_dt": date, "slby_tp": "0", "stex_tp": "", "stk_cd": symbol}
+					}
+					_, response, continuation, callErr := d.Kiwoom.CallWithContinuation(ctx, profile, "/api/us/acnt", apiID, body, cursor)
+					// These two read TRs are outside the client's read-retry
+					// allowlist. Reuse its registered cooldown, same date/cursor,
+					// and retry once within this request's total call/time budget.
+					if code := mapString(response, "return_code"); callErr != nil && calls < 10 &&
+						(code == "1700" || code == "1701" || code == "1702") {
+						calls++
+						_, response, continuation, callErr = d.Kiwoom.CallWithContinuation(ctx, profile, "/api/us/acnt", apiID, body, cursor)
+					}
+					raw, err = response, callErr
+					more, next, listKey = continuation.More, continuation.NextKey, "result_list"
+					// Only these two history TRs define code 20 / detail 571758
+					// as no history. The delimiters match the exact detail code,
+					// not a numeric prefix. Preserve pagination and date traversal.
+					if err != nil && mapString(raw, "return_code") == "20" &&
+						strings.Contains(mapString(raw, "return_msg"), "(571758:") {
+						if rows, ok := raw[listKey].([]any); raw[listKey] == nil || (ok && len(rows) == 0) {
+							raw[listKey] = []any{}
+							err = nil
+						}
+					}
+				} else {
+					body := map[string]any{"COSAQ00102InBlock1": map[string]any{"RecCnt": 1, "QryTpCode": "1", "BkseqTpCode": "1", "OrdMktCode": market, "BnsTpCode": "0", "IsuNo": symbol, "SrtOrdNo": 999999999, "OrdDt": date, "ExecYn": "0", "CrcyCode": "000", "ThdayBnsAppYn": "0", "LoanBalHldYn": "0"}}
+					_, raw, err = d.LS.CallWithContinuation(ctx, profile, "/overseas-stock/accno", "COSAQ00102", body, cursor)
+					transport := asMap(raw["_ls_transport"])
+					more = strings.TrimSpace(mapString(transport, "tr_cont")) == "Y"
+					next, listKey = strings.TrimSpace(mapString(transport, "tr_cont_key")), "COSAQ00102OutBlock3"
+					// COSAQ00102's observed no-history response is HTTP 200,
+					// rsp_cd 02679 and an explicit empty OutBlock3, tr_cont N.
+					// Keep this exception here, not in the shared LS success
+					// codes. Missing rows, other errors and pagination failures
+					// still cannot establish a complete empty day.
+					if err != nil && cursor == "" && mapString(transport, "tr_cont") == "N" &&
+						mapString(raw, "rsp_cd") == "02679" && mapString(raw, "rsp_msg") == "조회내역이 없습니다." {
+						if rows, ok := raw[listKey].([]any); ok && len(rows) == 0 {
+							err = nil
+						}
+					}
+					// Only tr_cont=Y advances; a terminal transport key is ignored.
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if err != nil {
+					return nil, err
+				}
+				rows, rowsErr := overseasOrderRows(raw, listKey)
+				if rowsErr != nil {
+					return nil, rowsErr
+				}
+				for _, row := range rows {
+					if provider == "kiwoom" {
+						if symbol != "" && !strings.EqualFold(symbol, mapString(row, "stk_cd")) {
+							continue
+						}
+						if pending && overseasLooseFloat(mapString(row, "ord_remnq")) <= 0 {
+							continue
+						}
+						// These day-scoped TRs omit a row date. Keep the queried ledger
+						// date; an implicit current-day query remains unknown (empty).
+						mapped = append(mapped, kisOrderRow(date, mapString(row, "ord_no"), mapString(row, "orig_ord_no"), mapString(row, "stk_cd"), mapString(row, "frgn_stk_nm"), mapString(row, "slby_tp", "slby_tp_nm"), mapString(row, "ord_qty"), mapString(row, "cntr_qty"), mapString(row, "ord_remnq"), mapString(row, "ord_uv"), mapString(row, "cntr_uv"), mapString(row, "ord_time"), mapString(row, "ord_stat", "ord_stat_nm"), mapString(row, "stex_nm"), mapString(row, "crnc_code"), mapString(row, "text1")))
+					} else {
+						if symbol != "" && !strings.EqualFold(symbol, mapString(row, "ShtnIsuNo", "IsuNo")) {
+							continue
+						}
+						if pending && overseasLooseFloat(mapString(row, "UnercQty")) <= 0 {
+							continue
+						}
+						mapped = append(mapped, kisOrderRow(date, mapString(row, "OrdNo"), mapString(row, "OrgOrdNo"), mapString(row, "ShtnIsuNo", "IsuNo"), mapString(row, "JpnMktHanglIsuNm"), mapString(row, "OrdPtnCode", "OrdPtnNm"), mapString(row, "OrdQty"), mapString(row, "ExecQty"), mapString(row, "UnercQty"), mapString(row, "OvrsOrdPrc"), mapString(row, "OvrsExecPrc"), mapString(row, "OrdTime"), mapString(row, "OrdTrxPtnNm"), mapString(row, "MktNm"), mapString(row, "CrcyCode"), ""))
+					}
+				}
+				if !more {
+					break
+				}
+				if next == "" || seen[next] {
+					return nil, fmt.Errorf("overseas orders: invalid continuation")
+				}
+				seen[next], cursor = true, next
+			}
+		}
 	case "toss":
 		if d.Toss == nil || !d.Toss.Available(profile) {
 			return nil, fmt.Errorf("toss credentials not configured")
 		}
-		status := "CLOSED"
+		query := url.Values{"status": {"CLOSED"}, "limit": {"100"}}
 		if pending {
-			status = "OPEN"
+			query.Set("status", "OPEN")
 		}
-		_, raw, err = d.Toss.Call(c.Context(), profile, http.MethodGet, "/api/v1/orders?status="+status+"&limit=100", nil, true)
-		if err != nil {
-			return nil, err
+		if symbol != "" {
+			query.Set("symbol", symbol)
 		}
-		result := asMap(raw["result"])
-		rowsAny := asArray(result["orders"])
-		mapped := make([]fiber.Map, 0, len(rowsAny))
-		for _, item := range rowsAny {
-			row := asMap(item)
-			if row == nil || !isTossUSOrder(row) {
-				continue
+		start, end := dates[0], dates[len(dates)-1]
+		if start != "" {
+			// The public overseas range is ET; Toss from/to are inclusive KST
+			// calendar days. Fetch the covering KST window then filter in ET.
+			first, _ := time.ParseInLocation("20060102", start, ussession.Location())
+			last, _ := time.ParseInLocation("20060102", end, ussession.Location())
+			query.Set("from", first.In(kstZone).Format("2006-01-02"))
+			query.Set("to", last.AddDate(0, 0, 1).Add(-time.Nanosecond).In(kstZone).Format("2006-01-02"))
+		}
+		seen := map[string]bool{}
+		for page := 0; ; page++ {
+			if page >= 100 {
+				return nil, fmt.Errorf("overseas orders: page limit")
 			}
-			exec := asMap(row["execution"])
-			qty := overseasLooseFloat(mapString(row, "quantity"))
-			filled := overseasLooseFloat(mapString(exec, "filledQuantity"))
-			remaining := qty - filled
-			if remaining < 0 {
-				remaining = 0
+			_, raw, callErr := d.Toss.Call(ctx, profile, http.MethodGet, "/api/v1/orders?"+query.Encode(), nil, true)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
-			mapped = append(mapped, kisOrderRow(mapString(row, "orderId"), "", mapString(row, "symbol"), mapString(row, "symbol"), mapString(row, "side"), fmt.Sprint(qty), fmt.Sprint(filled), fmt.Sprint(remaining), mapString(row, "price"), mapString(exec, "averageFilledPrice"), tossCompactTime(mapString(row, "orderedAt")), mapString(row, "status"), "", mapString(row, "currency"), ""))
+			if callErr != nil {
+				return nil, callErr
+			}
+			result := asMap(raw["result"])
+			rows, rowsErr := overseasOrderRows(result, "orders")
+			if rowsErr != nil {
+				return nil, rowsErr
+			}
+			for _, row := range rows {
+				if !isTossUSOrder(row) || (symbol != "" && !strings.EqualFold(symbol, mapString(row, "symbol"))) {
+					continue
+				}
+				orderedAt, parseErr := time.Parse(time.RFC3339, mapString(row, "orderedAt"))
+				date := ""
+				if parseErr == nil {
+					date = orderedAt.In(ussession.Location()).Format("20060102")
+				}
+				// Do not guess a date, or silently drop a row whose scope is unknown.
+				if start != "" {
+					if date == "" {
+						return nil, fmt.Errorf("overseas orders: order date unavailable")
+					}
+					if date < start || date > end {
+						continue
+					}
+				}
+				exec := asMap(row["execution"])
+				qty := overseasLooseFloat(mapString(row, "quantity"))
+				filled := overseasLooseFloat(mapString(exec, "filledQuantity"))
+				remaining := math.Max(0, qty-filled)
+				mapped = append(mapped, kisOrderRow(date, mapString(row, "orderId"), "", mapString(row, "symbol"), mapString(row, "symbol"), mapString(row, "side"), fmt.Sprint(qty), fmt.Sprint(filled), fmt.Sprint(remaining), mapString(row, "price"), mapString(exec, "averageFilledPrice"), tossCompactTime(mapString(row, "orderedAt")), mapString(row, "status"), "", mapString(row, "currency"), ""))
+			}
+			// OPEN is documented as unpaginated. CLOSED needs an explicit end.
+			if pending {
+				break
+			}
+			more, ok := result["hasNext"].(bool)
+			if !ok {
+				return nil, fmt.Errorf("overseas orders: missing completion flag")
+			}
+			if !more {
+				break
+			}
+			next := mapString(result, "nextCursor")
+			if next == "" || seen[next] {
+				return nil, fmt.Errorf("overseas orders: invalid continuation")
+			}
+			seen[next] = true
+			query.Set("cursor", next)
 		}
-		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 주문내역", "output": mapped}, nil
+	default:
+		return nil, fmt.Errorf("unsupported overseas broker")
 	}
-	return nil, fmt.Errorf("unsupported overseas broker")
+	return fiber.Map{"rt_cd": "0", "msg1": "주문 조회 완료", "output": mapped}, nil
 }
 
 func overseasBuyable(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map, error) {
@@ -612,7 +852,7 @@ func overseasBuyable(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 	return fiber.Map{"rt_cd": "0", "msg1": "해외 매수가능 조회", "output": fiber.Map{"tr_crcy_cd": "USD", "ovrs_ord_psbl_amt": amount, "max_ord_psbl_qty": quantity, "ord_psbl_qty": quantity, "echm_af_ord_psbl_amt": amount, "echm_af_ord_psbl_qty": quantity, "exrt": exchangeRate}}, nil
 }
 
-func kisOrderRow(orderNo, original, symbol, name, side, qty, filled, remaining, price, filledPrice, orderTime, status, exchange, currency, reject string) fiber.Map {
+func kisOrderRow(orderDate, orderNo, original, symbol, name, side, qty, filled, remaining, price, filledPrice, orderTime, status, exchange, currency, reject string) fiber.Map {
 	sideCode := "02"
 	sideLabel := side
 	upper := strings.ToUpper(side)
@@ -624,7 +864,7 @@ func kisOrderRow(orderNo, original, symbol, name, side, qty, filled, remaining, 
 	} else if sideLabel == "2" || strings.EqualFold(sideLabel, "BUY") {
 		sideLabel = "매수"
 	}
-	return fiber.Map{"odno": orderNo, "orgn_odno": original, "pdno": symbol, "prdt_name": name, "sll_buy_dvsn_cd": sideCode, "sll_buy_dvsn_cd_name": sideLabel, "ft_ord_qty": qty, "ft_ccld_qty": filled, "nccs_qty": remaining, "ft_ord_unpr3": price, "ft_ccld_unpr3": filledPrice, "ord_tmd": orderTime, "prcs_stat_name": status, "tr_mket_name": exchange, "tr_crcy_cd": firstNonEmptyString(currency, "USD"), "rjct_rson": reject}
+	return fiber.Map{"ord_dt": orderDate, "odno": orderNo, "orgn_odno": original, "pdno": symbol, "prdt_name": name, "sll_buy_dvsn_cd": sideCode, "sll_buy_dvsn_cd_name": sideLabel, "ft_ord_qty": qty, "ft_ccld_qty": filled, "nccs_qty": remaining, "ft_ord_unpr3": price, "ft_ccld_unpr3": filledPrice, "ord_tmd": orderTime, "prcs_stat_name": status, "tr_mket_name": exchange, "tr_crcy_cd": firstNonEmptyString(currency, "USD"), "rjct_rson": reject}
 }
 
 func mapString(raw map[string]any, keys ...string) string {

@@ -92,16 +92,18 @@ func (c *Client) n18VerifyOriginal(ctx context.Context, d orderguard.Draft) erro
 				return orderguard.Invalid()
 			}
 		}
-		cursor = fmt.Sprint(header["cts_ordno"])
+		cursor = strings.TrimSpace(fmt.Sprint(header["cts_ordno"]))
 		cont, _ := transport["tr_cont"].(string)
 		key, _ = transport["tr_cont_key"].(string)
-		if strings.Trim(cursor, "0 ") == "" && cont == "N" {
+		cont, key = strings.TrimSpace(cont), strings.TrimSpace(key)
+		// Match the ordinary resolver: non-Y needs an empty body CTS.
+		if strings.Trim(cursor, "0 ") == "" && cont != "Y" {
 			if matches == 1 {
 				return nil
 			}
 			return orderguard.Invalid()
 		}
-		if cursor == "" || seen[cursor] || cont != "Y" || key == "" {
+		if strings.Trim(cursor, "0 ") == "" || seen[cursor] || cont != "Y" || key == "" {
 			return orderguard.Invalid()
 		}
 		seen[cursor] = true
