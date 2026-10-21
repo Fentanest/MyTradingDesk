@@ -210,6 +210,159 @@ for service in "${SOURCE_SERVICES[@]}"; do
   fi
 done
 
+# HEAD revision 라벨은 실제 빌드 입력이 그 커밋과 같을 때만 붙인다. 빌드 입력은 각 서비스의
+# Compose build context 안에서 그 문맥의 .dockerignore(또는 <Dockerfile>.dockerignore)로
+# 빠지지 않는 파일과 Dockerfile·ignore 파일·docker-compose.yml이다. 그중 수정·삭제·미추적·
+# git 무시 파일이 하나라도 있으면 막고, 문맥 밖이거나 .dockerignore로 빠지는 파일은 허용한다.
+# .dockerignore 해석은 Docker patternmatcher 규칙(ReadAll 정리, 마지막 일치 우선, 부모 경로
+# 일치, 제외 디렉터리는 그 아래를 가리키는 ! 패턴이 없을 때만 건너뜀)을 따른다. 차이: 정규식
+# 엔진이 Go RE2가 아니라 Python re이고, 빈 디렉터리는 입력으로 보지 않는다.
+# 빌드 전과 빌드 뒤에 모두 확인해 빌드 중 HEAD 이동·파일 변경도 잡는다.
+require_clean_build_inputs() {
+  local stage="$1" current_head changed
+  local -a context_args=()
+  command -v python3 >/dev/null 2>&1 || { echo "필수 명령을 찾을 수 없습니다: python3" >&2; exit 2; }
+  mapfile -t context_args < <(
+    jq -r '.services[] | select(.build != null) | .build.context, (.build.dockerfile // "Dockerfile")' <<<"${COMPOSE_JSON}"
+  )
+  if ! current_head="$(git rev-parse --verify HEAD)" || (( ${#context_args[@]} == 0 )) \
+    || ! changed="$(python3 - "${context_args[@]}" <<'PY'
+import os, re, subprocess, sys
+
+
+def compile_pattern(text):
+    out, i, in_class = "^", 0, False
+    while i < len(text):
+        ch = text[i]
+        i += 1
+        if in_class:
+            out += ch
+            in_class = ch != "]"
+        elif ch == "[":
+            out, in_class = out + ch, True
+        elif ch == "*":
+            if i < len(text) and text[i] == "*":
+                i += 1
+                if i < len(text) and text[i] == "/":
+                    i += 1
+                out += ".*" if i >= len(text) else "(.*/)?"
+            else:
+                out += "[^/]*"
+        elif ch == "?":
+            out += "[^/]"
+        elif ch == "\\":
+            out += re.escape(text[i]) if i < len(text) else "\\\\"
+            i += 1
+        else:
+            out += re.escape(ch)
+    return re.compile(out + "$")
+
+
+def load_patterns(path):
+    patterns = []
+    if not os.path.exists(path):
+        return patterns
+    for line in open(path, encoding="utf-8").read().splitlines():
+        if line.startswith("#"):
+            continue
+        line = line.strip()
+        if not line:
+            continue
+        negated = line[0] == "!"
+        if negated:
+            line = line[1:].strip()
+        if line:
+            line = os.path.normpath(line)
+            if len(line) > 1 and line[0] == "/":
+                line = line[1:]
+        patterns.append((negated, line, compile_pattern(line)))
+    return patterns
+
+
+def excluded(patterns, rel):
+    parents = rel.split("/")[:-1]
+    matched = False
+    for negated, _text, regex in patterns:
+        if negated != matched:
+            continue
+        if regex.match(rel) or any(regex.match("/".join(parents[:k + 1])) for k in range(len(parents))):
+            matched = not negated
+    return matched
+
+
+def first_included(context_abs, rel_dir, patterns):
+    for current, dirs, files in os.walk(os.path.join(context_abs, rel_dir)):
+        prefix = os.path.relpath(current, context_abs)
+        prefix = "" if prefix == "." else prefix + "/"
+        kept = []
+        for name in dirs:
+            rel = prefix + name
+            if os.path.islink(os.path.join(current, name)):
+                files.append(name)
+            elif not excluded(patterns, rel) or any(n and (t + "/").startswith(rel + "/") for n, t, _ in patterns):
+                kept.append(name)
+        dirs[:] = kept
+        for name in files:
+            if not excluded(patterns, prefix + name):
+                return prefix + name
+    return None
+
+
+top = os.path.realpath(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+always = {"docker-compose.yml"}
+contexts = []
+for context, dockerfile in zip(sys.argv[1::2], sys.argv[2::2]):
+    context_abs = os.path.realpath(context)
+    context_rel = os.path.relpath(context_abs, top)
+    if not os.path.isdir(context_abs) or context_rel == ".." or context_rel.startswith("../"):
+        print(f"{context}: 저장소 안 빌드 문맥 디렉터리가 아님")
+        continue
+    dockerfile_abs = os.path.join(context_abs, dockerfile)
+    ignore = dockerfile_abs + ".dockerignore"
+    if not os.path.exists(ignore):
+        ignore = os.path.join(context_abs, ".dockerignore")
+    always.update(os.path.relpath(os.path.realpath(p), top) for p in (dockerfile_abs, ignore))
+    contexts.append((context_abs, "" if context_rel == "." else context_rel + "/", load_patterns(ignore)))
+
+raw = subprocess.check_output(["git", "status", "--porcelain=v1", "-z", "--ignored=traditional",
+                               "--untracked-files=normal"], cwd=top).decode("utf-8", "surrogateescape")
+entries, paths, i = raw.split("\0"), [], 0
+while i < len(entries):
+    entry = entries[i]
+    i += 1
+    if entry:
+        paths.append(entry[3:])
+        if "R" in entry[:2] or "C" in entry[:2]:
+            paths.append(entries[i])
+            i += 1
+
+for path in paths:
+    hit = path if path in always or (path.endswith("/") and any(p.startswith(path) for p in always)) else None
+    for context_abs, prefix, patterns in contexts:
+        if hit:
+            break
+        if path.endswith("/") and prefix.startswith(path):
+            found = first_included(context_abs, "", patterns)
+            hit = found and prefix + found
+        elif path.startswith(prefix):
+            rel = path[len(prefix):]
+            found = first_included(context_abs, rel, patterns) if rel.endswith("/") else (
+                None if excluded(patterns, rel) else rel)
+            hit = found and prefix + found
+    if hit:
+        print(hit)
+PY
+)"; then
+    echo "작업트리 상태를 확인할 수 없어 revision ${EXPECTED_REVISION}로 빌드하지 않습니다" >&2
+    exit 2
+  fi
+  if [[ "${current_head}" != "${EXPECTED_REVISION}" || -n "${changed}" ]]; then
+    echo "빌드 입력이 revision ${EXPECTED_REVISION}과 다릅니다(${stage}): HEAD=${current_head} 커밋되지 않은 빌드 입력 $(grep -c . <<<"${changed}")개" >&2
+    [[ -z "${changed}" ]] || printf '%s\n' "${changed}" >&2
+    exit 2
+  fi
+}
+
 verify_images() {
   local image label
   for image in "${!UNIQUE_IMAGES[@]}"; do
@@ -270,7 +423,9 @@ case "${MODE}" in
   build)
     build_args=(build)
     [[ "${NO_CACHE_REQUESTED}" == "0" ]] || build_args+=(--no-cache)
+    require_clean_build_inputs "빌드 전"
     compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
+    require_clean_build_inputs "빌드 뒤"
     verify_images
     echo "source image 빌드 확인 완료: revision=${EXPECTED_REVISION} images=9"
     ;;
@@ -282,7 +437,9 @@ case "${MODE}" in
   deploy)
     build_args=(build)
     [[ "${NO_CACHE_REQUESTED}" == "0" ]] || build_args+=(--no-cache)
+    require_clean_build_inputs "빌드 전"
     compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
+    require_clean_build_inputs "빌드 뒤"
     # .env의 allowlist 키를 owner 파일로 옮긴다(값 출력 없음, 빈 값은 기존 파일 보존).
     # compose보다 먼저 돌아 secrets 디렉터리를 실행자 소유로 만든다. 서비스별 값 없는
     # 지문(파일 이름·mtime_ns·크기)을 라벨 보간 변수로 넘기면 일반 compose up이 의존·

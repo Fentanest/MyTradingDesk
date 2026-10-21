@@ -25,20 +25,33 @@ while [[ "$#" -gt 0 ]]; do
 done
 
 EXPECTED_REVISION="$(git -C "${ROOT_DIR}" rev-parse --verify HEAD)"
-mapfile -t images < <("${ROOT_DIR}/scripts/deploy-compose.sh" "${LIST_ARGS[@]}")
-if [[ "${#images[@]}" -ne 12 ]]; then
-  echo "push할 source image 수가 계약과 다릅니다: ${#images[@]}" >&2
+# deploy-compose.sh의 고유 source image 수(images=9)와 같아야 한다.
+EXPECTED_IMAGE_COUNT=9
+# 목록 명령의 실패를 놓치지 않도록 프로세스 치환 대신 명령 치환으로 받는다.
+image_list="$("${ROOT_DIR}/scripts/deploy-compose.sh" "${LIST_ARGS[@]}")"
+mapfile -t images <<<"${image_list}"
+if [[ -z "${image_list}" || "${#images[@]}" -ne "${EXPECTED_IMAGE_COUNT}" ]]; then
+  echo "push할 source image 수가 계약과 다릅니다: ${#images[@]} != ${EXPECTED_IMAGE_COUNT}" >&2
   exit 2
 fi
 
+# 하나라도 revision이 다르면 아무것도 push하지 않도록 전부 먼저 확인한다.
 for image in "${images[@]}"; do
   label="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${image}")"
   if [[ "${label}" != "${EXPECTED_REVISION}" ]]; then
     echo "source image revision 불일치: ${image}: ${label:-<empty>} != ${EXPECTED_REVISION}" >&2
     exit 1
   fi
-  echo "==> ${image}"
-  docker push "${image}"
 done
 
-echo "이미지 푸시 완료: revision=${EXPECTED_REVISION} images=13"
+pushed=0
+for image in "${images[@]}"; do
+  echo "==> ${image}"
+  if ! docker push "${image}"; then
+    echo "이미지 푸시 실패: ${image} (완료 ${pushed}/${#images[@]})" >&2
+    exit 1
+  fi
+  pushed=$((pushed + 1))
+done
+
+echo "이미지 푸시 완료: revision=${EXPECTED_REVISION} images=${pushed}"
