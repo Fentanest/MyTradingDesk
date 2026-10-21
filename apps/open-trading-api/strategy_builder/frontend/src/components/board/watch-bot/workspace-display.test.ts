@@ -105,7 +105,7 @@ test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국
   for (const id of ["kis-h0stcni0", "toss-order-history", "broker-fill-kis-reconcile", "CANCELED", "CANCEL_REJECTED"]) assert.ok(values.has(id), id);
   assert.equal(watchBotStatusLabel("simulated_fill"), "모의 체결");
   assert.equal(watchBotStatusLabel("submitted"), "접수");
-  assert.equal(watchBotStatusLabel("future_status_v2"), "future_status_v2");
+  assert.equal(watchBotStatusLabel("future_status_v2"), "기타"); // SW-INT2: no raw code on screen
   assert.equal(watchBotStatusLabel(null), "—");
 });
 

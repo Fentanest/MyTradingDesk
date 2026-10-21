@@ -42,8 +42,8 @@ export function watchBotStatusLabel(value?: string | null): string {
     manual: "수동 승인", automatic: "자동 승인",
     normal: "일반", supercycle: "장기 상승 추세", reduce_owned: "작업 보유 수량 축소",
     reserved: "예약됨", released: "예약 해제",
-    hold: "보유 유지", exit: "청산", evidence_unavailable: "근거 확인 불가",
-    estimated_fill: "추정 체결", uninitialized: "초기화 전", protection_not_required: "보호 주문 불필요",
+    hold: "보유 유지", exit: "청산", evidence_unavailable: "확인 불가",
+    estimated_fill: "체결 확인 전", uninitialized: "초기화 전", protection_not_required: "보호 주문 불필요",
     PROTECTIVE_SELL: "보호 매도", FORCE_SELL: "강제 청산", PROTECT_TRAIL: "추적 손절", PROTECT_PROFIT: "이익 보호 매도",
     CANCELED: "취소", CANCEL_REJECTED: "취소 거부",
     "kis-h0stcni0": "한국투자증권 체결 알림",
@@ -95,8 +95,8 @@ export function watchBotStatusLabel(value?: string | null): string {
     "admission_required": "보유 귀속 확인 필요",
     "fill": "체결 기록",
     "operator_confirmed": "사용자 확인",
-    "config_inferred": "설정에서 추정",
-    "authoritative": "근거 확인 완료",
+    "config_inferred": "설정값 기준",
+    "authoritative": "확인 완료",
     "scope_unknown": "계좌 범위 미확인",
     "scope_unavailable": "계좌 범위 조회 불가",
     "scope_mismatch": "계좌 범위 불일치",
@@ -161,8 +161,10 @@ export function watchBotStatusLabel(value?: string | null): string {
     owned: "작업 보유", not_owned: "작업 보유 아님",
     confirmed: "확인 완료", unknown: "미확인", bullish: "상승", bearish: "하락",
     active: "활성", inactive: "비활성", healthy: "정상", stale: "이전 자료",
+    unavailable: "확인 불가",
   };
-  return value ? (Object.hasOwn(labels, value) ? labels[value] : value) : "—";
+  // An unlabelled code is not shown raw (SW-INT2 SW-TXT).
+  return value ? (Object.hasOwn(labels, value) ? labels[value] : "기타") : "—";
 }
 
 export function watchBotStrategyName(name: string): string {
@@ -171,10 +173,11 @@ export function watchBotStrategyName(name: string): string {
 
 export function watchBotMessage(message?: string | null): string {
   if (!message) return "—";
+  // 영문 원문(연결·내부 오류)은 화면에 옮기지 않는다.
+  if (!/[가-힣]/.test(message)) return "처리 기록";
   return message.replace(/\b(?:BUY|SELL|HOLD|market_session|dry-run|live-order|roe|operating_margin)\b/g,
     (term) => term === "market_session" ? "거래 시간" : watchBotStatusLabel(term))
     .replace(/주문이력 대사/g, "주문 내역 확인")
-    .replace(/레거시 실주문 잡의 기존 자동 의미와 새 수동 기본을 운영자가 확정해야 합니다\./g, "기존 실전 작업의 승인 방식을 확인하세요. 자동 승인 유지 또는 수동 승인을 선택해야 주문할 수 있습니다.")
     .replace(/원장/g, "거래 기록").replace(/캐시/g, "임시 저장 자료")
     .replace(/폴백/g, "대체 처리").replace(/가드/g, "보호 조건");
 }
