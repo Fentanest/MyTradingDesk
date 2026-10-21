@@ -96,8 +96,8 @@ export const SERVICES: ServiceEntry[] = [
   {
     id: "agents",
     path: "/trading/markets/agents",
-    label: "TradingAgents",
-    description: "LLM 멀티 에이전트 분석 실행과 리포트",
+    label: "AI 분석",
+    description: "여러 AI 분석가의 종목 분석과 보고서",
   },
   {
     id: "watch-dry",
@@ -220,9 +220,9 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     path: "/trading/markets/agents",
     appPath: "/markets/agents",
     service: "agents",
-    label: "TradingAgents",
+    label: "AI 분석",
     shortLabel: "AI",
-    description: "멀티 에이전트 분석과 리포트",
+    description: "여러 AI 분석가의 종목 분석과 보고서",
     icon: "bot",
   },
   {
@@ -231,8 +231,8 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     appPath: "/watch-bot",
     service: "watch-dry",
     label: "워치봇 모의",
-    shortLabel: "DRY",
-    description: "dry-run 자동매매 감시",
+    shortLabel: "모의",
+    description: "주문을 보내지 않는 모의 자동매매 감시",
     icon: "radar",
   },
   {
@@ -241,7 +241,7 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     appPath: "/watch-bot",
     service: "watch-live",
     label: "워치봇 실전",
-    shortLabel: "LIVE",
+    shortLabel: "실전",
     description: "실계좌 자동매매 감시",
     icon: "shield",
     danger: true,

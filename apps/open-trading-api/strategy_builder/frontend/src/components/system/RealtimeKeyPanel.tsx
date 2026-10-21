@@ -22,6 +22,7 @@ import {
   type RealtimeKeysResponse,
   type RealtimeKeySession,
 } from "@/lib/api/realtime-keys";
+import { systemStateLabel } from "./status-display";
 
 function keyTitle(key: RealtimeKeyReport) {
   const provider = realtimeKeyProvider(key) === "kis" ? "한투" : "LS";
@@ -87,7 +88,12 @@ export function RealtimeFillNoticeStatus({ keyReport }: { keyReport: RealtimeKey
 export function RealtimeRegistrationSlots({ session }: { session: RealtimeKeySession }) {
   return (
     <div style={{ marginTop: 8 }} aria-label={`세션 ${session.shard_id} 등록 칸`}>
-      <div className="ds-caption">등록 대상 {session.slots?.length ?? 0}/{session.capacity ?? session.budget}칸 · {session.connected ? "연결" : "끊김"} (수신 확인과 별도)</div>
+      {/* SY-04: 키·세션 줄과 같은 사용 가능 칸(budget)으로 센다. 공급자 한도와 다르면 예약 칸 수를 밝힌다. */}
+      <div className="ds-caption">
+        등록 {session.slots?.length ?? 0}/{session.budget}칸
+        {session.capacity && session.capacity > session.budget ? ` (한도 ${session.capacity}칸 중 ${session.capacity - session.budget}칸 예약)` : ""}
+        {" · "}{session.connected ? "연결" : "끊김"} (수신 확인과 별도)
+      </div>
       {session.slots?.length ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 4, marginTop: 4 }}>
           {session.slots.map((slot, index) => (
@@ -198,16 +204,15 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
       <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
         <h2 style={{ margin: 0 }}>실시간 키 현황</h2>
         {/* 시스템 현황을 아직 못 받았으면 "확인 중" — 받지 못한 것을 "unavailable" 로 단정하지 않는다. */}
-        <span className={`ds-badge ${feedStatus === "healthy" ? "ds-badge--up" : feedStatus ? "ds-badge--down" : "ds-badge--muted"}`}>{feedStatus ?? "확인 중"}</span>
+        <span className={`ds-badge ${feedStatus === "healthy" ? "ds-badge--up" : feedStatus ? "ds-badge--down" : "ds-badge--muted"}`}>{feedStatus ? systemStateLabel(feedStatus) : "확인 중"}</span>
         <span className="ds-data-sm">LS 키 {lsCount}개</span>
         <span className="ds-data-sm">한투 키 {kisCount}개</span>
         <span className={`ds-data-sm ${overflow > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow}</span>
         <span className={`ds-data-sm ${(recentErrors ?? 0) > 0 ? "ds-down" : ""}`}>최근 오류 {recentErrors ?? 0}</span>
       </div>
       <p className="ds-caption" style={{ marginTop: 6 }}>
-        LS는 2026-10-01부터 앱키당 세션 3개·세션당 구독 200건(체결·호가 각 1건)만 허용합니다. 세션마다 195건까지 쓰고 5칸은 데스크에서 연 종목의 호가용으로 남깁니다.
-        한투는 세션당 41칸(9/24 실측)에서 체결통보 2·데스크 호가 1·VI 1·장운영 2칸을 먼저 확보합니다. 시장 프로그램 2·선택 종목 부가 2칸 연결 시 31칸이 남으며, 기존 지수 등 나머지 등록도 여기서 차감됩니다. 종목은 체결 1칸, 실전 봇 종목만 호가 1칸을 더 씁니다(LS·한투 같음).
-        미장 시세·호가는 LS 전용입니다. 저장된 미장→한투 배정은 무시되며 자동 삭제하지 않습니다. 한투 주문 키 #1의 체결통보는 유지됩니다.
+        {/* SY-02: 개발 실측 메모·내부 동작 설명 대신 사용자가 칸 수를 읽는 데 필요한 규칙만 둔다. */}
+        종목마다 체결 1칸을 쓰고, 실전 봇 종목은 호가 1칸을 더 씁니다. 일부 칸은 데스크 호가·체결통보·장운영 정보용으로 먼저 잡힙니다. 미장 시세·호가는 LS 키만 씁니다.
         {pendingMoves + pendingRemovals > 0 ? ` 반영 대기: 이동 ${pendingMoves} · 해제 ${pendingRemovals}.` : ""}
       </p>
       <div className="ds-row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -236,7 +241,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
                 </span>
                 <span className="ds-data-sm">세션 {key.sessions_used}/{key.session_limit}</span>
                 <span className="ds-data-sm">칸 {totals.registrations}/{totals.budget || "—"}</span>
-                <span className="ds-data-sm">남은 {Math.max(0, realtimeKeyFreeSlots(keys, key, assignments))}칸</span>
+                <span className="ds-data-sm" title="아직 열지 않은 세션의 칸까지 더한 값입니다.">남은 {Math.max(0, realtimeKeyFreeSlots(keys, key, assignments))}칸(전체 세션)</span>
                 <span className="ds-data-sm">체결 {totals.trade}</span>
                 <span className="ds-data-sm">호가 {totals.orderbook}</span>
                 {totals.market > 0 ? <span className="ds-data-sm">시장 단위 {totals.market}</span> : null}

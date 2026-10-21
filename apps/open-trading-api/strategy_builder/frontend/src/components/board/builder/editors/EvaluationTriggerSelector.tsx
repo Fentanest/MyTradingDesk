@@ -40,8 +40,8 @@ export function EvaluationTriggerSelector({
           평가 시점
         </h2>
         <p className="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
-          여러 시작 사건을 함께 고를 수 있습니다. 체결 후속 사건만 고르면 최초 주문을 만들 수 없으므로
-          봉 마감·실시간 시세·세션 경계 중 하나를 함께 선택하세요.
+          전략을 언제 평가할지 고릅니다. 여러 개를 함께 고를 수 있습니다. 「주문 체결」·「포지션 전량 청산」은 이미 낸 주문의 결과로만
+          생기므로, 첫 주문을 내려면 봉 마감·실시간 시세·세션 시작/종료 중 하나를 함께 고르세요.
         </p>
       </div>
 
@@ -83,7 +83,8 @@ export function EvaluationTriggerSelector({
                   </span>
                 </span>
                 <span className="mt-1 block text-xs leading-5 text-slate-500 dark:text-slate-400">
-                  {definition.description}
+                  {/* BD-12: 옆 배지가 이미 「라이브 전용」을 말하므로 설명 끝의 같은 표시는 뺀다. */}
+                  {definition.description.replace(/\s*\(실전 전용\)$/, "")}
                 </span>
               </span>
               {checked ? <Check className="mt-1 h-4 w-4 flex-none text-primary" aria-hidden="true" /> : null}
@@ -95,7 +96,7 @@ export function EvaluationTriggerSelector({
       {graphHasLiveOnlyTrigger(entrypoints) ? (
         <div className="flex gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 flex-none" aria-hidden="true" />
-          실제 틱·체결 순서가 없는 OHLC 백테스트와 dry-run에서는 라이브 전용 사건을 만들어내지 않습니다.
+          백테스트와 모의 실행에는 실제 체결 순서가 없어 실전에서만 생기는 사건으로는 평가하지 않습니다.
         </div>
       ) : null}
       {hasBarAndSession ? (

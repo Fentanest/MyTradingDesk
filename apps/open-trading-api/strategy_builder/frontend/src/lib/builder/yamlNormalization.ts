@@ -1,12 +1,13 @@
+import { resolveParamRef } from "./resolveParamRef";
 import type { KisStrategyFile } from "@/types/file";
 
 // Historical graph output selectors were not consumed; do not turn them into overrides.
 const LEGACY_BUILDER_DECORATION_KEYS: Record<string, string> = {"trigger": "strategy", "indicator": "display_name", "condition": "stage left_indicator_output right_indicator_output", "state": "scope", "action": "stage", "risk": "stop_loss take_profit trailing_stop time_stop entry_window adaptive_exit regime_guard"};
 
-type ObjectValue = Record<string, any>;
+type ObjectValue = Record<string, unknown>;
 const record = (v: unknown): v is ObjectValue => !!v && typeof v === "object" && !Array.isArray(v);
 
-export function legacy_normalization(doc: ObjectValue): void {
+export function legacy_normalization(doc: { version?: unknown }): void {
   if (doc.version !== undefined && doc.version !== "1.0" && doc.version !== "1.1" && doc.version !== "1.2") {
     throw new Error(`SCHEMA_VERSION_UNSUPPORTED: version=${JSON.stringify(doc.version)}`);
   }
@@ -113,7 +114,7 @@ export function validateDocumentSemantics(doc: KisStrategyFile): void {
   if (error) throw new Error(error);
 }
 
-export function indicator_output_normalization(condition: ObjectValue, path: string): void {
+export function indicator_output_normalization(condition: { output?: unknown; indicator_output?: unknown }, path: string): void {
   if ("indicator_output" in condition) {
     if ("output" in condition && condition.output !== condition.indicator_output) {
       throw new Error(`OUTPUT_ALIAS_CONFLICT: ${path}: output=${JSON.stringify(condition.output)}, indicator_output=${JSON.stringify(condition.indicator_output)}`);
@@ -193,12 +194,12 @@ export function normalizeDocument(doc: KisStrategyFile): KisStrategyFile {
   const counts = new Map<string, number>();
   const references = new Map<string, string[]>();
   const aliases = new Set<string>();
-  const ids: Record<string, string> = { max: "maximum", "max.": "maximum", highest: "maximum", min: "minimum", "min.": "minimum", lowest: "minimum" };
   for (const collection of ["indicators", "candlesticks"] as const) {
     (strategy[collection] || []).forEach((item, i) => {
       knownKeys(item, collection === "indicators" ? "id alias name note params output benchmark_target" : "id alias", `strategy.${collection}[${i}]`);
+      if (typeof item.id !== "string") throw new Error(`EXECUTION_TYPE_MISMATCH: strategy.${collection}[${i}].id`);
       const original = item.id;
-      item.id = ids[item.id] || item.id;
+      item.id = String(resolveParamRef("strategy.indicators[].id", item.id, []).value ?? item.id);
       const count = (counts.get(item.id) || 0) + 1;
       counts.set(item.id, count);
       item.alias ||= `${item.id}_${count}`;
@@ -217,6 +218,7 @@ export function normalizeDocument(doc: KisStrategyFile): KisStrategyFile {
       indicator_output_normalization(condition, path);
       knownKeys(condition, "indicator operator compare_to value output compare_output compare_scalar compare_operation candlestick signal series_target series_timeframe candle_reference candle_offset_bars action sizing_basis sizing_value", path);
       if (!condition.candlestick) {
+        if (typeof condition.indicator !== "string") throw new Error(`EXECUTION_TYPE_MISMATCH: ${path}.indicator`);
         const rhs = [condition.compare_to, condition.value].filter(v => v !== undefined && v !== null);
         if (rhs.length === 2) throw new Error(`RHS_AMBIGUOUS: ${path}`);
         if (rhs.length === 0) throw new Error(`RHS_MISSING: ${path}`);

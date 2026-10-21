@@ -6,10 +6,11 @@
  * 밝은 active tab을 덮는 방식은 저장 테마와 갈릴 수 있어 기각했다.
  */
 
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2, AlertCircle, GripVertical, Sparkles } from "@/generated/frontend-shared/ui/icons";
 import { cn } from "@/lib/utils";
 import type {
+  BuilderRuntimeParam,
   BuilderIndicator,
   BuilderCondition,
   BuilderConditionGroup,
@@ -36,6 +37,8 @@ import {
   CANDLESTICK_SIGNAL_OPTIONS,
 } from "@/types/builder";
 import { CANDLESTICK_PATTERNS } from "@/lib/builder/constants";
+import { numericInputDisplay, operandForDisplay, refDisplay, refOptionLabel, resolveParamRef } from "../builder-workspace-model";
+import type { ParamValue } from "@/types/file";
 import {
   CANDLE_REFERENCE_OPTIONS,
   PRICE_FIELDS,
@@ -60,6 +63,8 @@ interface ConditionBuilderProps {
   onReorderConditions: (conditions: BuilderCondition[]) => void;
   onSetLogic: (logic: "AND" | "OR") => void;
   eventFieldsEnabled?: boolean;
+  /** `$buy_level` 같은 값 참조를 그 전략 매개변수 기본값으로 보이기 위한 목록(표시 전용). */
+  runtimeParams?: BuilderRuntimeParam[];
 }
 
 const TEMPLATE_CATEGORY_LABELS: Record<string, string> = {
@@ -164,8 +169,8 @@ const FUNDAMENTAL_FIELD_OPTIONS: { value: string; label: string }[] = [
 const OPERATOR_HELP_TEXT: Record<ConditionOperator, string> = {
   not_equal: "두 값이 다르면 참입니다.",
   breaks: "왼쪽 값이 오른쪽 값보다 크면 참입니다.",
-  greater_than: "왼쪽 값이 오른쪽 값보다 큰 순간만 참입니다. 같은 값은 제외됩니다.",
-  less_than: "왼쪽 값이 오른쪽 값보다 작은 순간만 참입니다. 같은 값은 제외됩니다.",
+  greater_than: "왼쪽 값이 오른쪽 값보다 큰 동안 계속 참입니다. 같은 값은 제외됩니다.",
+  less_than: "왼쪽 값이 오른쪽 값보다 작은 동안 계속 참입니다. 같은 값은 제외됩니다.",
   greater_equal: "왼쪽 값이 오른쪽 값보다 크거나 같으면 참입니다. 같은 값도 포함합니다.",
   less_equal: "왼쪽 값이 오른쪽 값보다 작거나 같으면 참입니다. 같은 값도 포함합니다.",
   cross_above: "직전 봉에서는 아래였고 이번 기준 봉에서 위로 올라선 경우만 참입니다.",
@@ -245,6 +250,7 @@ export function ConditionBuilder({
   onReorderConditions,
   onSetLogic,
   eventFieldsEnabled = false,
+  runtimeParams = [],
 }: ConditionBuilderProps) {
   const [showTemplates, setShowTemplates] = useState(false);
   const [showCandlestickTemplates, setShowCandlestickTemplates] = useState(false);
@@ -453,7 +459,7 @@ export function ConditionBuilder({
       {hasNoIndicators && (
         <div className="flex items-center gap-2 px-3 py-2 text-xs text-slate-500 bg-slate-50 dark:bg-slate-800/50 rounded-lg" role="alert">
           <AlertCircle className="w-4 h-4 text-slate-400" />
-          <span>가격과 숫자 조건은 바로 만들 수 있습니다. 이평선·RSI 같은 지표 비교가 필요하면 지표 탭에서 먼저 지표를 추가하세요.</span>
+          <span>가격과 숫자 조건은 지표 없이 바로 만들 수 있습니다. 이평선·RSI 같은 지표 비교가 필요하면 지표 단계에서 먼저 지표를 추가하세요.</span>
         </div>
       )}
 
@@ -468,7 +474,7 @@ export function ConditionBuilder({
           role="note"
         >
           <div className="font-semibold">
-            {hasMixedTradingActions ? "추가매수와 분할매도는 액션별로 분리 실행됩니다" : "AND/OR는 트레이딩 조건 묶음의 판정 방식입니다"}
+            {hasMixedTradingActions ? "추가매수와 분할매도는 액션별로 분리 실행됩니다" : "모두 충족/하나 이상 충족은 보유 중 조건 묶음의 판정 방식입니다"}
           </div>
           <p className="mt-1">
             AND는 같은 동작의 조건이 모두 참일 때, OR는 같은 동작의 조건 중 하나라도 참일 때 실행합니다.
@@ -511,6 +517,7 @@ export function ConditionBuilder({
                 onMoveDown={() => handleMoveCondition(index, 1)}
                 canMoveUp={index > 0}
                 canMoveDown={index < conditionGroup.conditions.length - 1}
+                runtimeParams={runtimeParams}
               />
             ) : (
               <ConditionCard
@@ -534,6 +541,7 @@ export function ConditionBuilder({
                 canMoveUp={index > 0}
                 canMoveDown={index < conditionGroup.conditions.length - 1}
                 eventFieldsEnabled={eventFieldsEnabled}
+                runtimeParams={runtimeParams}
               />
             )}
           </div>
@@ -712,6 +720,7 @@ interface ConditionCardProps {
   canMoveUp: boolean;
   canMoveDown: boolean;
   eventFieldsEnabled: boolean;
+  runtimeParams: BuilderRuntimeParam[];
 }
 
 function ConditionCard({
@@ -735,14 +744,16 @@ function ConditionCard({
   canMoveUp,
   canMoveDown,
   eventFieldsEnabled,
+  runtimeParams,
 }: ConditionCardProps) {
   const leftTypes = eventFieldsEnabled
     ? [...LEFT_OPERAND_TYPES, "event" as const]
     : LEFT_OPERAND_TYPES;
+  const displayLeft = operandForDisplay(condition.left, indicators, runtimeParams, "strategy.entry.conditions[].indicator").operand;
   const textEventField =
-    condition.left.type === "event" &&
-    (condition.left.eventField === "side" || condition.left.eventField === "order_id")
-      ? condition.left.eventField
+    displayLeft.type === "event" &&
+    (displayLeft.eventField === "side" || displayLeft.eventField === "order_id")
+      ? displayLeft.eventField
       : undefined;
   const updateLeft = (operand: ConditionOperand) => {
     onLeftChange(operand);
@@ -825,9 +836,11 @@ function ConditionCard({
           operand={condition.left}
           indicators={indicators}
           allowedTypes={leftTypes}
+          location="strategy.entry.conditions[].indicator"
           avoidAlias={condition.right.type === "indicator" ? condition.right.indicatorAlias : undefined}
           onChange={updateLeft}
           label="왼쪽"
+          runtimeParams={runtimeParams}
         />
 
         {/* Operator */}
@@ -844,7 +857,7 @@ function ConditionCard({
               </option>
             ))}
           </select>
-          <p className="max-w-[180px] text-center text-[10px] leading-4 text-slate-400 dark:text-slate-500">
+          <p className="max-w-[200px] text-center text-xs leading-5 text-slate-500 dark:text-slate-400">
             {OPERATOR_HELP_TEXT[condition.operator]}
           </p>
         </div>
@@ -854,9 +867,11 @@ function ConditionCard({
           operand={condition.right}
           indicators={indicators}
           allowedTypes={RIGHT_OPERAND_TYPES}
+          location={`strategy.entry.conditions[].${condition.rhsKey ?? "compare_to"}`}
           avoidAlias={condition.left.type === "indicator" ? condition.left.indicatorAlias : undefined}
           onChange={onRightChange}
           label="오른쪽"
+          runtimeParams={runtimeParams}
           textEventField={textEventField}
         />
       </div>
@@ -864,11 +879,13 @@ function ConditionCard({
       <ConditionScopeEditor
         scope={condition.candleScope}
         onChange={onUpdateCandleScope}
+        runtimeParams={runtimeParams}
       />
 
       {stage === "trading" ? (
         <TradingStageActionEditor
           action={condition.stageAction}
+          runtimeParams={runtimeParams}
           onChange={onUpdateStageAction}
         />
       ) : null}
@@ -880,7 +897,7 @@ function normalizeCandleScope(scope?: BuilderCandleScope): BuilderCandleScope {
   return {
     ...DEFAULT_CANDLE_SCOPE,
     ...scope,
-    offsetBars: typeof scope?.offsetBars === "string" ? scope.offsetBars : Math.max(1, Number(scope?.offsetBars ?? DEFAULT_CANDLE_SCOPE.offsetBars) || 1),
+    offsetBars: scope?.offsetBars ?? DEFAULT_CANDLE_SCOPE.offsetBars,
   };
 }
 
@@ -888,17 +905,30 @@ function normalizeStageAction(action?: BuilderStageAction): BuilderStageAction {
   return {
     ...DEFAULT_STAGE_ACTION,
     ...action,
-    value: Math.max(0, Number(action?.value ?? DEFAULT_STAGE_ACTION.value) || 0),
+    value: action?.value ?? DEFAULT_STAGE_ACTION.value,
   };
 }
 
 interface ConditionScopeEditorProps {
   scope?: BuilderCandleScope;
   onChange: (scope: BuilderCandleScope) => void;
+  runtimeParams?: BuilderRuntimeParam[];
 }
 
-function ConditionScopeEditor({ scope, onChange }: ConditionScopeEditorProps) {
+function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: ConditionScopeEditorProps) {
   const current = normalizeCandleScope(scope);
+  // F7: 대상·봉 종류·사용할 봉·이전 봉 수가 참조면 그 전략 기본값으로 보이고, 못 풀면 사실대로 보인다.
+  const target = refDisplay(current.seriesTarget, runtimeParams, "strategy.entry.conditions[].series_target");
+  const timeframe = refDisplay(current.timeframe, runtimeParams, "strategy.entry.conditions[].series_timeframe");
+  const reference = refDisplay(current.reference, runtimeParams, "strategy.entry.conditions[].candle_reference");
+  // F8: 이전 봉 수는 참조를 1 로 덮지 않는다(못 풀거나 숫자가 아니면 빈칸에 사실 문구).
+  const offsetInput = numericInputDisplay(current.offsetBars, 1, runtimeParams, "strategy.entry.conditions[].candle_offset_bars");
+  const offset = resolveParamRef("strategy.entry.conditions[].candle_offset_bars", current.offsetBars, runtimeParams);
+  // F8: 참조가 선택지 밖 값이면(못 풀었거나 목록에 없음) 그 사실을 선택지로 보인다.
+  const refOption = (raw: string | undefined, known: readonly { value: string }[], shownValue: string, key: string) => {
+    const note = refOptionLabel(raw, runtimeParams, known.map((option) => option.value), `strategy.entry.conditions[].${key}`);
+    return note ? <option value={shownValue}>{note}</option> : null;
+  };
   const update = (updates: Partial<BuilderCandleScope>) => {
     onChange(normalizeCandleScope({ ...current, ...updates }));
   };
@@ -930,7 +960,7 @@ function ConditionScopeEditor({ scope, onChange }: ConditionScopeEditorProps) {
               : "bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-900/30 dark:text-sky-200 dark:ring-sky-800"
           }`}
         >
-          {seriesTargetLabel(current.seriesTarget)} · {seriesTimeframeLabel(current.timeframe)} · {candleReferenceLabel(current.reference, current.offsetBars)}
+          {target.label ?? refOptionLabel(current.seriesTarget, runtimeParams, SERIES_TARGET_OPTIONS.map(o => o.value), "strategy.entry.conditions[].series_target") ?? seriesTargetLabel(target.value)} · {timeframe.label ?? seriesTimeframeLabel(timeframe.value)} · {reference.label ?? (offset.label ?? candleReferenceLabel(reference.value, String(offset.value)))}
         </span>
       </summary>
 
@@ -938,11 +968,12 @@ function ConditionScopeEditor({ scope, onChange }: ConditionScopeEditorProps) {
         <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
           대상
           <select
-            value={current.seriesTarget}
+            value={target.value}
             onChange={(e) => update({ seriesTarget: e.target.value })}
             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="조건 대상 시장 또는 종목"
           >
+            {refOption(current.seriesTarget, SERIES_TARGET_OPTIONS, target.value, "series_target")}
             {SERIES_TARGET_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
@@ -954,11 +985,12 @@ function ConditionScopeEditor({ scope, onChange }: ConditionScopeEditorProps) {
         <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
           봉 종류
           <select
-            value={current.timeframe}
+            value={timeframe.value}
             onChange={(e) => update({ timeframe: e.target.value as BuilderCandleTimeframe })}
             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="조건 봉 종류"
           >
+            {refOption(current.timeframe, SERIES_TIMEFRAME_OPTIONS, timeframe.value, "series_timeframe")}
             {SERIES_TIMEFRAME_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
@@ -970,11 +1002,12 @@ function ConditionScopeEditor({ scope, onChange }: ConditionScopeEditorProps) {
         <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
           사용할 봉
           <select
-            value={current.reference}
+            value={reference.value}
             onChange={(e) => update({ reference: e.target.value as BuilderCandleReference })}
             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="조건에서 사용할 캔들 시점"
           >
+            {refOption(current.reference, CANDLE_REFERENCE_OPTIONS, reference.value, "candle_reference")}
             {CANDLE_REFERENCE_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
@@ -984,8 +1017,8 @@ function ConditionScopeEditor({ scope, onChange }: ConditionScopeEditorProps) {
         </label>
       </div>
 
-      {current.reference === "forming" &&
-      (current.seriesTarget !== "self" || current.timeframe !== "context") ? (
+      {reference.value === "forming" &&
+      (target.value !== "self" || timeframe.value !== "context") ? (
         <p className="mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-700 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
           다른 종목/주기 계열에서 &lsquo;현재 그려지고 있는 봉&rsquo;은 <strong>실행 전용</strong>입니다 —
           저장된 봉은 마감본뿐이라 백테스트가 이 조건을 거부합니다. 백테스트로 검증하려면
@@ -993,13 +1026,14 @@ function ConditionScopeEditor({ scope, onChange }: ConditionScopeEditorProps) {
         </p>
       ) : null}
 
-      {current.reference === "closed_offset" ? (
+      {reference.value === "closed_offset" ? (
         <label className="mt-2 block text-[11px] font-medium text-slate-500 dark:text-slate-400">
           최근 완성봉으로부터 몇 봉 전
           <input
             type="number"
             min={1}
-            value={current.offsetBars}
+            value={offsetInput.value}
+            placeholder={offsetInput.placeholder}
             onChange={(e) => update({ offsetBars: Math.max(1, Number(e.target.value) || 1) })}
             className="mt-1 w-full max-w-[180px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="최근 완성봉 기준 이전 봉 수"
@@ -1011,21 +1045,23 @@ function ConditionScopeEditor({ scope, onChange }: ConditionScopeEditorProps) {
 }
 
 interface TradingStageActionEditorProps {
+  runtimeParams?: BuilderRuntimeParam[];
   action?: BuilderStageAction;
   onChange: (action: BuilderStageAction) => void;
 }
 
-function TradingStageActionEditor({ action, onChange }: TradingStageActionEditorProps) {
+function TradingStageActionEditor({ action, onChange, runtimeParams = [] }: TradingStageActionEditorProps) {
   const current = normalizeStageAction(action);
   const update = (updates: Partial<BuilderStageAction>) => {
     onChange(normalizeStageAction({ ...current, ...updates }));
   };
+  const sizing = numericInputDisplay(current.value, undefined, runtimeParams, "strategy.trading.conditions[].sizing_value");
   const needsValue = current.type !== "none" && current.sizingBasis !== "strategy_default";
 
   return (
     <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 dark:border-emerald-900/70 dark:bg-emerald-950/20">
       <div className="mb-2">
-        <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-200">트레이딩 스테이지 실행</div>
+        <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-200">보유 중 조건 실행</div>
         <p className="mt-0.5 text-[11px] leading-5 text-emerald-700/80 dark:text-emerald-300/80">
           진입 후 청산 전까지 이 조건이 충족될 때 추가매수 또는 분할매도를 실행합니다.
         </p>
@@ -1072,8 +1108,8 @@ function TradingStageActionEditor({ action, onChange }: TradingStageActionEditor
             min={0}
             step="any"
             disabled={!needsValue}
-            value={needsValue ? current.value : ""}
-            placeholder={current.sizingBasis === "strategy_default" ? "watch-bot 설정" : "0"}
+            value={needsValue ? sizing.value : ""}
+            placeholder={sizing.placeholder ?? (current.sizingBasis === "strategy_default" ? "watch-bot 설정" : "0")}
             onChange={(e) => update({ value: Number(e.target.value) || 0 })}
             className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-700 focus-ring disabled:opacity-50 dark:border-emerald-900 dark:bg-slate-800 dark:text-slate-200"
             aria-label="트레이딩 스테이지 수량 값"
@@ -1095,7 +1131,9 @@ interface OperandEditorProps {
   avoidAlias?: string;
   onChange: (operand: ConditionOperand) => void;
   label: string;
+  location: string;
   textEventField?: "side" | "order_id";
+  runtimeParams?: BuilderRuntimeParam[];
 }
 
 function OperandEditor({
@@ -1106,15 +1144,22 @@ function OperandEditor({
   onChange,
   label,
   textEventField,
+  location,
+  runtimeParams = [],
 }: OperandEditorProps) {
   const canSelectIndicator = indicators.length > 0;
-  const fallbackType = allowedTypes.find((type) => type !== "indicator" || canSelectIndicator) || allowedTypes[0];
-  const effectiveType =
-    allowedTypes.includes(operand.type) && (operand.type !== "indicator" || canSelectIndicator)
-      ? operand.type
-      : fallbackType;
-  const displayOperand =
-    operand.type === effectiveType ? operand : createDefaultOperand(effectiveType, indicators, avoidAlias);
+  const shown = operandForDisplay(operand, indicators, runtimeParams, location, textEventField);
+  const displayOperand = shown.operand;
+  const effectiveType = displayOperand.type;
+  const types = allowedTypes.includes(effectiveType) ? allowedTypes : [...allowedTypes, effectiveType];
+  const valueNumber = numericInputDisplay(displayOperand.value, undefined, runtimeParams, location);
+  // A failed resolution has no concrete operand to select. Keep the original binding
+  // until an explicit edit, including when no indicator exists.
+  const metadata = resolveParamRef(location.replace(/[^.]+$/, location.endsWith(".indicator") ? "output" : "compare_output"), operand.indicatorOutput, runtimeParams);
+  const operandNote = shown.result.label ?? (displayOperand.type !== "indicator" ? metadata.label : undefined);
+  if (operandNote) return <input type="text" value="" placeholder={operandNote}
+    aria-label={`${label} 값`} className="w-full rounded-lg border px-3 py-2 text-sm"
+    onChange={event => onChange({ type: "value", value: event.target.value })} />;
 
   const handleTypeChange = (type: ConditionOperandType) => {
     onChange(createDefaultOperand(type, indicators, avoidAlias));
@@ -1132,7 +1177,7 @@ function OperandEditor({
           className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-600 focus-ring dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
           aria-label={`${label} 값 종류`}
         >
-          {allowedTypes.map((type) => (
+          {types.map((type) => (
             <option key={type} value={type} disabled={type === "indicator" && !canSelectIndicator}>
               {OPERAND_TYPE_LABELS[type]}
             </option>
@@ -1143,18 +1188,34 @@ function OperandEditor({
       {displayOperand.type === "value" ? (
         textEventField === "side" ? (
           <select
-            value={typeof displayOperand.value === "string" ? displayOperand.value : "SELL"}
+            value={String(displayOperand.value)}
             onChange={(event) => onChange({ type: "value", value: event.target.value })}
             className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-sm font-medium text-emerald-700 focus-ring dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-400"
             aria-label={`${label} 체결 방향`}
           >
+            {(() => {
+              const note = refOptionLabel(operand.value as ParamValue | undefined, runtimeParams, ["BUY", "SELL"], location, { textEventField });
+              return note ? <option value={String(displayOperand.value)}>{note}</option> : null;
+            })()}
             <option value="BUY">BUY · 매수</option>
             <option value="SELL">SELL · 매도</option>
           </select>
+        ) : textEventField !== "order_id" &&
+          (typeof displayOperand.value === "boolean" || typeof displayOperand.value === "string") ? (
+          // F8: 숫자가 아닌 값(문자·불리언, 또는 그런 값으로 풀린 참조)은 0 으로 바꾸지 않고 그대로 보인다.
+          <input
+            type="text"
+            value={String(displayOperand.value)}
+            onChange={(event) => onChange({ type: "value", value: event.target.value })}
+            className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-sm font-medium text-emerald-700 focus-ring dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-400"
+            aria-label={`${label} 값`}
+          />
         ) : (
           <input
             type={textEventField === "order_id" ? "text" : "number"}
-            value={String(displayOperand.value ?? (textEventField ? "" : 0))}
+            // F6~F8: 참조는 그 전략 기본값으로 보이고, 못 풀면 0 대신 「참조: $이름(해석 불가)」를 칸에 적는다.
+            value={textEventField === "order_id" ? String(displayOperand.value ?? "") : valueNumber.value}
+            placeholder={textEventField === "order_id" ? undefined : valueNumber.placeholder}
             onChange={(event) =>
               onChange({
                 type: "value",
@@ -1172,8 +1233,12 @@ function OperandEditor({
         <OperandSelect
           operand={displayOperand}
           indicators={indicators}
-          onChange={onChange}
+          onChange={(next) => onChange(shown.result.ref && next.type === "indicator" &&
+            displayOperand.type === "indicator" && next.indicatorAlias === displayOperand.indicatorAlias
+              ? { ...operand, indicatorOutput: next.indicatorOutput } : next)}
           label={label}
+          runtimeParams={runtimeParams}
+          location={location}
         />
       )}
     </div>
@@ -1181,32 +1246,25 @@ function OperandEditor({
 }
 
 interface OperandSelectProps {
+  location: string;
   operand: ConditionOperand;
   indicators: BuilderIndicator[];
   onChange: (operand: ConditionOperand) => void;
   label: string;
+  runtimeParams?: BuilderRuntimeParam[];
 }
 
-function OperandSelect({ operand, indicators, onChange, label }: OperandSelectProps) {
-  const selectedIndicator = indicators.find(i => i.alias === operand.indicatorAlias);
+function OperandSelect({ operand, indicators, onChange, label, location, runtimeParams = [] }: OperandSelectProps) {
+  // F7: 지표 별칭이 참조(`$이름`)면 표시용으로 풀고, 못 풀면 「참조: …(해석 불가)」로 보인다.
+  const aliasShown = resolveParamRef("strategy.entry.conditions[].indicator", operand.indicatorAlias, runtimeParams, { indicatorAliases: indicators });
+  const shownAlias = String(aliasShown.value ?? "");
+  const aliasNote = operand.type === "indicator" ? aliasShown.label : null;
+  const selectedIndicator = indicators.find(i => i.alias === shownAlias);
   const indicatorDef = selectedIndicator ? getIndicatorById(selectedIndicator.indicatorId) : null;
-  const hasMultiOutput = indicatorDef && indicatorDef.outputs.length > 1;
+  const output = resolveParamRef(location.replace(/[^.]+$/, location.endsWith(".indicator") ? "output" : "compare_output"), operand.indicatorOutput ?? "value", runtimeParams, { outputs: indicatorDef?.outputs.map(o => o.id) });
+  const outputNote = output.label ?? (indicatorDef && !indicatorDef.outputs.some(o => o.id === (operand.indicatorOutput ?? "value")) ? `${operand.indicatorOutput ?? "value"}(목록에 없음)` : null);
+  const hasMultiOutput = indicatorDef && (indicatorDef.outputs.length > 1 || outputNote);
   const indicatorNameCounts = useMemo(() => buildIndicatorNameCounts(indicators), [indicators]);
-
-  // 지표 alias가 현재 목록에 없으면 첫 번째 지표로 자동 교정 (stale alias 방지)
-  useEffect(() => {
-    if (operand.type !== "indicator" || indicators.length === 0) return;
-    const isValid = indicators.some((i) => i.alias === operand.indicatorAlias);
-    if (!isValid) {
-      const first = indicators[0];
-      const def = getIndicatorById(first.indicatorId);
-      onChange({
-        type: "indicator",
-        indicatorAlias: first.alias,
-        indicatorOutput: def?.outputs[0]?.id || first.output || "value",
-      });
-    }
-  }, [operand.type, operand.indicatorAlias, indicators, onChange]);
 
   if (operand.type === "price") {
     return (
@@ -1219,7 +1277,7 @@ function OperandSelect({ operand, indicators, onChange, label }: OperandSelectPr
         className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
         aria-label={`${label} 가격 필드`}
       >
-        {PRICE_FIELDS.map((p) => (
+        {[...PRICE_FIELDS, { id: "price", name: "현재가" }, { id: "volume", name: "거래량" }].map((p) => (
           <option key={p.id} value={p.id}>{p.name}</option>
         ))}
       </select>
@@ -1239,6 +1297,7 @@ function OperandSelect({ operand, indicators, onChange, label }: OperandSelectPr
         className="w-full px-3 py-2 text-sm border border-violet-200 dark:border-violet-800 rounded-lg bg-violet-50 dark:bg-violet-900/20 text-violet-700 dark:text-violet-300 focus-ring"
         aria-label={`${label} 펀더멘털 지표`}
       >
+        {!FUNDAMENTAL_FIELD_OPTIONS.some(f => f.value === operand.fundamentalField) ? <option value={operand.fundamentalField}>{operand.fundamentalField}(목록에 없음)</option> : null}
         {FUNDAMENTAL_FIELD_OPTIONS.map((f) => (
           <option key={f.value} value={f.value}>{f.label}</option>
         ))}
@@ -1259,6 +1318,7 @@ function OperandSelect({ operand, indicators, onChange, label }: OperandSelectPr
         className="w-full px-3 py-2 text-sm border border-amber-200 dark:border-amber-800 rounded-lg bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 focus-ring"
         aria-label={`${label} 당일 세션 항목`}
       >
+        {!SESSION_FIELD_OPTIONS.some(f => f.value === operand.sessionField) ? <option value={operand.sessionField}>{operand.sessionField}(목록에 없음)</option> : null}
         {SESSION_FIELD_OPTIONS.map((f) => (
           <option key={f.value} value={f.value}>{f.label}</option>
         ))}
@@ -1292,7 +1352,7 @@ function OperandSelect({ operand, indicators, onChange, label }: OperandSelectPr
   // Multi-output: 지표+출력을 하나의 select로 통합 표시
   if (hasMultiOutput) {
     // Composite key: "alias::output"
-    const currentKey = `${operand.indicatorAlias}::${operand.indicatorOutput || "value"}`;
+    const currentKey = `${shownAlias}::${operand.indicatorOutput || "value"}`;
 
     return (
       <select
@@ -1308,6 +1368,7 @@ function OperandSelect({ operand, indicators, onChange, label }: OperandSelectPr
         className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
         aria-label={`${label} 지표 및 출력값`}
       >
+        {aliasNote || outputNote ? <option value={currentKey}>{aliasNote ?? outputNote}</option> : null}
         {indicators.map((ind) => {
           const def = getIndicatorById(ind.indicatorId);
           if (def && def.outputs.length > 1) {
@@ -1330,7 +1391,7 @@ function OperandSelect({ operand, indicators, onChange, label }: OperandSelectPr
 
   return (
     <select
-      value={operand.indicatorAlias || ""}
+      value={shownAlias}
       onChange={(e) => {
         const ind = indicators.find(i => i.alias === e.target.value);
         onChange({
@@ -1342,6 +1403,7 @@ function OperandSelect({ operand, indicators, onChange, label }: OperandSelectPr
       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
       aria-label={`${label} 지표`}
     >
+      {aliasNote ? <option value={shownAlias}>{aliasNote}</option> : null}
       {indicators.map((ind) => (
         <option key={ind.alias} value={ind.alias}>
           {getIndicatorOptionLabel(ind, indicatorNameCounts)}
@@ -1372,6 +1434,8 @@ interface CandlestickConditionCardProps {
   onMoveDown: () => void;
   canMoveUp: boolean;
   canMoveDown: boolean;
+  /** F8: 캔들 기준의 참조를 일반 조건 카드와 같이 풀어 보이기 위한 전략 매개변수. */
+  runtimeParams: BuilderRuntimeParam[];
 }
 
 function CandlestickConditionCard({
@@ -1391,6 +1455,7 @@ function CandlestickConditionCard({
   onMoveDown,
   canMoveUp,
   canMoveDown,
+  runtimeParams,
 }: CandlestickConditionCardProps) {
   const candlestickIndicators = indicators.filter(ind =>
     CANDLESTICK_PATTERNS.some(p => p.id === ind.indicatorId)
@@ -1501,6 +1566,7 @@ function CandlestickConditionCard({
       <ConditionScopeEditor
         scope={condition.candleScope}
         onChange={onUpdateCandleScope}
+        runtimeParams={runtimeParams}
       />
     </div>
   );

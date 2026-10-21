@@ -1,3 +1,4 @@
+import { operandForDisplay, resolveParamRef } from "./resolveParamRef";
 /**
  * YAML Import → BuilderState Converter
  *
@@ -41,7 +42,6 @@ import { type DailyMovingAverageBarCounts, isDaily, legacyIndicatorTimeframe, mo
 const CANDLESTICK_IDS = new Set(CANDLESTICK_PATTERNS.map((p) => p.id));
 
 // Price fields recognized as price operands
-const PRICE_FIELDS = new Set(["close", "open", "high", "low", "price", "volume"]);
 
 /**
  * Maps YAML operator strings (short/long forms) to BuilderState ConditionOperator.
@@ -174,33 +174,35 @@ export function movingAverageRuntimeParamLimits(yamlString: string, runtimeParam
   const parsed = yaml.load(yamlString) as KisStrategyFile;
   const { state } = parseYamlToBuilderState(yamlString, runtimeParams);
   const defaults = { ...extractStrategyParamDefaults(parsed), ...runtimeParams };
+  const params = state.algorithm.runtimeParams.map(p => ({ ...p, defaultValue: defaults[p.name] }));
   const limits: Record<string, number> = {};
-  const add = (raw: unknown, count: number | undefined) => {
-    if (count !== undefined && Number.isSafeInteger(count) && count >= 0 && typeof raw === "string" && raw.startsWith("$")) {
-      const name = raw.replace(/^\$(?:params\.)?/, "");
+  const add = (raw: unknown, count: number | undefined, location: string) => {
+    const resolved = resolveParamRef(location, raw as ParamValue | undefined, params);
+    if (count !== undefined && Number.isSafeInteger(count) && count >= 0 && resolved.status === "resolved" && resolved.ref) {
+      const name = resolved.ref.replace(/^\$(?:params\.)?/, "");
       limits[name] = Math.min(limits[name] ?? count, count);
     }
   };
   if (state.algorithm.builderMode === "stage_builder") {
     (parsed.strategy.indicators ?? []).forEach((indicator, index) => {
       const declared = state.indicators[index];
-      const resolved = declared && { ...declared, indicatorId: declared.indicatorId.startsWith("$")
-        ? String(defaults[declared.indicatorId.replace(/^\$(?:params\.)?/, "")]) : declared.indicatorId };
+      const id = declared && resolveParamRef("strategy.indicators[].id", declared.indicatorId, params);
+      const resolved = id?.status === "resolved" ? { ...declared, indicatorId: String(id.value) } : undefined;
       add(indicator.params?.period, resolved &&
         getIndicatorById(resolved.indicatorId)?.category === "moving_average" &&
         isDaily(legacyIndicatorTimeframe(resolved, state), baseTimeframe)
-          ? availableBars?.[resolved.alias] : undefined);
+          ? availableBars?.[resolved.alias] : undefined, "strategy.indicators[].params.period");
     });
   } else {
     for (const node of state.algorithm.graph.nodes) {
       const data = node.data;
       const rawId = data?.indicator_id;
-      const id = typeof rawId === "string" && rawId.startsWith("$")
-        ? String(defaults[rawId.replace(/^\$(?:params\.)?/, "")]) : rawId;
+      const resolved = resolveParamRef("strategy.graph.nodes[].data.indicator_id", rawId as ParamValue | undefined, params);
+      const id = resolved.status === "resolved" ? resolved.value : undefined;
       add((data?.params as Record<string, unknown> | undefined)?.period,
         node.kind === "indicator" && typeof id === "string" &&
         getIndicatorById(id)?.category === "moving_average" && isDaily(data?.series_timeframe, baseTimeframe)
-          ? availableBars?.[node.id] : undefined);
+          ? availableBars?.[node.id] : undefined, "strategy.graph.nodes[].data.params.period");
     }
   }
   return limits;
@@ -387,8 +389,8 @@ function convertIndicators(
       ),
       output: ind.output ?? "value",
       note: ind.note,
-      ...(["beta", "alpha"].includes(indicatorId)
-        ? { benchmarkTarget: (ind.benchmark_target || "auto") as BuilderIndicator["benchmarkTarget"] }
+      ...(ind.benchmark_target !== undefined || ["beta", "alpha"].includes(indicatorId)
+        ? { benchmarkTarget: (ind.benchmark_target ?? "auto") as BuilderIndicator["benchmarkTarget"] }
         : {}),
     });
   }
@@ -488,7 +490,7 @@ function convertCondition(
 
   // Regular indicator condition
   const operator = resolveOperator(cond.operator);
-  const left = resolveLeftOperand(cond);
+  const left = resolveLeftOperand(cond, indicatorAliases);
   const right = resolveRightOperand(
     cond,
     indicatorAliases,
@@ -498,7 +500,10 @@ function convertCondition(
   );
 
   return {
-    id, left, operator, right, ...extractConditionMetadata(cond),
+    id, operator,
+    left: { ...left, ...(cond.output !== undefined ? { indicatorOutput: cond.output } : {}) },
+    right: { ...right, ...(cond.compare_output !== undefined ? { indicatorOutput: cond.compare_output } : {}) },
+    ...extractConditionMetadata(cond),
     sourceSeriesTimeframe: cond.series_timeframe ?? "",
   };
 }
@@ -510,12 +515,12 @@ function extractConditionMetadata(cond: YamlConditionDef): Pick<BuilderCondition
     compareOperation: cond.compare_operation,
     rhsKey: "value" in cond ? "value" : "compare_to",
     candleScope:
-      cond.series_target || cond.series_timeframe || cond.candle_reference
+      cond.series_target !== undefined || cond.series_timeframe !== undefined || cond.candle_reference !== undefined || cond.candle_offset_bars !== undefined
         ? {
-            seriesTarget: cond.series_target || "self",
+            seriesTarget: cond.series_target ?? "self",
             timeframe: normalizeCandleTimeframe(cond.series_timeframe),
             reference,
-            offsetBars: cond.candle_offset_bars ?? 1,
+            offsetBars: cond.candle_offset_bars,
           }
         : undefined,
     stageAction:
@@ -523,7 +528,7 @@ function extractConditionMetadata(cond: YamlConditionDef): Pick<BuilderCondition
         ? {
             type: normalizeStageActionType(cond.action),
             sizingBasis: normalizeStageSizingBasis(cond.sizing_basis),
-            value: typeof cond.sizing_value === "number" ? cond.sizing_value : 1,
+            value: cond.sizing_value ?? 1,
           }
         : undefined,
   };
@@ -534,11 +539,7 @@ function normalizeCandleTimeframe(value?: string): BuilderCandleTimeframe {
 }
 
 function normalizeCandleReference(value?: string): BuilderCandleReference {
-  if (value?.startsWith("$")) return value as BuilderCandleReference;
-  if (value === "forming" || value === "closed_offset") {
-    return value;
-  }
-  return "last_closed";
+  return (value ?? "last_closed") as BuilderCandleReference;
 }
 
 function normalizeStageActionType(value?: string): BuilderStageActionType {
@@ -574,46 +575,12 @@ function resolveOperator(op: string | undefined): ConditionOperator {
 /**
  * Build the left operand from a YAML condition.
  */
-function resolveLeftOperand(cond: YamlConditionDef): ConditionOperand {
-  const indicator = cond.indicator || "";
-  const indicatorOutput = cond.output ?? cond.indicator_output ?? "value";
-
-  if (PRICE_FIELDS.has(indicator)) {
-    return {
-      type: "price",
-      priceField: indicator as ConditionOperand["priceField"],
-    };
-  }
-
-  if (indicator.startsWith("fund.")) {
-    return {
-      type: "fundamental",
-      fundamentalField: indicator.slice(5) as ConditionOperand["fundamentalField"],
-    };
-  }
-  if (indicator.startsWith("session.")) {
-    return {
-      type: "session",
-      sessionField: indicator.slice(8) as ConditionOperand["sessionField"],
-    };
-  }
-  if (indicator.startsWith("event.")) {
-    return {
-      type: "event",
-      eventField: indicator.slice(6) as ConditionOperand["eventField"],
-    };
-  }
-
-  return {
-    type: "indicator",
-    indicatorAlias: indicator,
-    indicatorOutput,
-  };
+function resolveLeftOperand(cond: YamlConditionDef, aliases: Set<string>): ConditionOperand {
+  const raw: ConditionOperand = { type: "indicator", indicatorAlias: cond.indicator, indicatorOutput: cond.output };
+  const shown = operandForDisplay(raw, [...aliases].map(alias => ({ alias })), [], "strategy.entry.conditions[].indicator").operand;
+  return shown.type === "value" ? raw : shown;
 }
 
-/**
- * Build the right operand from a YAML condition's compare_to field.
- */
 function resolveRightOperand(
   cond: YamlConditionDef,
   indicatorAliases: Set<string>,
@@ -621,66 +588,14 @@ function resolveRightOperand(
   warnings: string[],
   left: ConditionOperand,
 ): ConditionOperand {
-  // A value declaration is a typed constant; only compare_to can name an operand.
-  if (cond.compare_to === undefined && cond.value !== undefined) {
-    return { type: "value", value: cond.value };
-  }
-  const compareTo = cond.compare_to;
-
-  // No compare_to → default value 0
-  if (compareTo === undefined || compareTo === null) {
-    return { type: "value", value: 0 };
-  }
-
-  // Typed constants remain typed in the document.
-  if (typeof cond.value === "boolean" || typeof cond.compare_to === "boolean") {
-    return { type: "value", value: cond.compare_to ?? cond.value };
-  }
-  // Numeric value
-  if (typeof compareTo === "number") {
-    return { type: "value", value: compareTo };
-  }
-
-  // String compare_to
-  if (typeof compareTo === "string") {
-    if (
-      left.type === "event" &&
-      (left.eventField === "side" || left.eventField === "order_id")
-    ) {
-      return { type: "value", value: compareTo };
-    }
-    if (compareTo.startsWith("$")) return { type: "value", value: compareTo };
-    // Price field
-    if (PRICE_FIELDS.has(compareTo)) {
-      return {
-        type: "price",
-        priceField: compareTo as ConditionOperand["priceField"],
-      };
-    }
-
-    // Known indicator alias
-    if (indicatorAliases.has(compareTo)) {
-      return {
-        type: "indicator",
-        indicatorAlias: compareTo,
-        indicatorOutput: cond.compare_output ?? "value",
-      };
-    }
-
-    // Numeric strings retain their declared type.
-    if (compareTo.trim() !== "" && Number.isFinite(Number(compareTo))) {
-      return { type: "value", value: compareTo };
-    }
-
-    // Fallback: treat as indicator alias (best effort for unknown aliases)
-    return {
-      type: "indicator",
-      indicatorAlias: compareTo,
-      indicatorOutput: cond.compare_output ?? "value",
-    };
-  }
-
-  return { type: "value", value: 0 };
+  const operand: ConditionOperand = { type: "value", value: cond.compare_to ?? cond.value ?? 0, ...(cond.compare_output !== undefined ? { indicatorOutput: cond.compare_output } : {}) };
+  // Document constants and bindings retain their exact typed value. Display resolution
+  // is independent, so loading/saving cannot replace $r or a quoted numeric string.
+  if (cond.compare_to === undefined || typeof cond.compare_to !== "string" || cond.compare_to.includes("$")) return operand;
+  const displayed = operandForDisplay(operand, [...indicatorAliases].map(alias => ({ alias })), [],
+    "strategy.entry.conditions[].compare_to",
+    left.type === "event" && (left.eventField === "side" || left.eventField === "order_id") ? left.eventField : undefined).operand;
+  return displayed.type === "value" ? operand : { ...displayed, ...(cond.compare_output !== undefined ? { indicatorOutput: cond.compare_output } : {}) };
 }
 
 /**

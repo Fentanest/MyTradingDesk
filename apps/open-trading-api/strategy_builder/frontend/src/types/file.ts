@@ -62,7 +62,7 @@ export interface YamlConditionDef {
   series_target?: string;
   series_timeframe?: string;
   candle_reference?: "forming" | "last_closed" | "closed_offset" | `$${string}`;
-  candle_offset_bars?: number | string;
+  candle_offset_bars?: number | string | null;
   action?: "none" | "scale_in" | "scale_out";
   sizing_basis?:
     | "strategy_default"
@@ -70,7 +70,7 @@ export interface YamlConditionDef {
     | "available_cash_pct"
     | "entry_quantity_pct"
     | "holding_quantity_pct";
-  sizing_value?: number;
+  sizing_value?: number | string;
   candlestick?: string;
   signal?: "bullish" | "bearish" | "detected";
 }

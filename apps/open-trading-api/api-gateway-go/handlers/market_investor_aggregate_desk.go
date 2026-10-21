@@ -82,9 +82,9 @@ func buildInvestorAggregateDeskPayload(
 	aggregateRows, aggregateStale, aggregateStaleReason, aggregateErr :=
 		fetchInvestorAggregate0440Rows(d, c.Context(), scope, metric, direction)
 	buyRows, buyStale, buyStaleReason, buyErr :=
-		fetchInvestorAggregate0441Rows(d, c.Context(), scope, "buy")
+		fetchInvestorAggregate0441Rows(d, c.Context(), scope, metric, "buy")
 	sellRows, sellStale, sellStaleReason, sellErr :=
-		fetchInvestorAggregate0441Rows(d, c.Context(), scope, "sell")
+		fetchInvestorAggregate0441Rows(d, c.Context(), scope, metric, "sell")
 
 	buildErrors := make([]string, 0, 3)
 	for _, err := range []error{aggregateErr, buyErr, sellErr} {
@@ -99,19 +99,18 @@ func buildInvestorAggregateDeskPayload(
 	}
 
 	payload := fiber.Map{
-		"scope":                   scope,
-		"scope_label":             investorAggregateDeskScopeLabel(scope),
-		"metric":                  metric,
-		"metric_label":            investorAggregateDeskMetricLabel(metric),
-		"direction":               direction,
-		"direction_label":         investorAggregateDeskDirectionLabel(direction),
-		"fetched_at":              time.Now().Format(time.RFC3339),
-		"hts_0440":                buildInvestorAggregate0440Payload(scope, metric, direction, aggregateRows, aggregateErr, "kis", ""),
-		"hts_0441":                buildInvestorAggregate0441Payload(scope, buyRows, sellRows, buyErr, sellErr),
-		"note":                    "0440과 0441 기관 순위는 공식 FHPTJ04400000 가집계입니다. 외국인·기관 입력 시각이 다른 수기 누계이며, gross 매수·매도 수량은 공식 응답에 없어 지원하지 않습니다.",
-		"supports_kospi200":       true,
-		"supports_kosdaq":         true,
-		"kospi200_support_status": "observed_supported_official_enumeration_unconfirmed",
+		"scope":             scope,
+		"scope_label":       investorAggregateDeskScopeLabel(scope),
+		"metric":            metric,
+		"metric_label":      investorAggregateDeskMetricLabel(metric),
+		"direction":         direction,
+		"direction_label":   investorAggregateDeskDirectionLabel(direction),
+		"fetched_at":        time.Now().Format(time.RFC3339),
+		"hts_0440":          buildInvestorAggregate0440Payload(scope, metric, direction, aggregateRows, aggregateErr, "kis", ""),
+		"hts_0441":          buildInvestorAggregate0441Payload(scope, metric, buyRows, sellRows, buyErr, sellErr),
+		"note":              "외국인·기관 순매수는 장중 입력 누계(가집계, 잠정치)입니다. 순매수 합계는 외국인·기관계·기타법인·기타단체의 합이며 매수·매도 총량은 제공되지 않습니다.",
+		"supports_kospi200": true,
+		"supports_kosdaq":   true,
 	}
 	if aggregateStale || buyStale || sellStale {
 		payload["stale"] = true
@@ -252,6 +251,7 @@ func formatInvestorAggregateBasisDate(basisDate string) string {
 
 func buildInvestorAggregate0441Payload(
 	scope string,
+	metric string,
 	buyRows []fiber.Map,
 	sellRows []fiber.Map,
 	buyErr error,
@@ -264,23 +264,27 @@ func buildInvestorAggregate0441Payload(
 		"label":                              "0441 기관 매매 가집계 상위",
 		"scope":                              normalizeInvestorAggregateDeskScope(scope),
 		"scope_label":                        investorAggregateDeskScopeLabel(scope),
-		"unit_label":                         "만주",
+		"metric":                             normalizeInvestorAggregateDeskMetric(metric),
+		"unit_label":                         investorAggregateDeskMetricUnit(metric),
 		"absolute_values_available":          false,
 		"absolute_values_unsupported":        true,
 		"absolute_values_unsupported_reason": "gross_buy_sell_not_in_official_response",
 		"absolute_values_after_cutoff":       false,
 		"absolute_values_basis_date":         "",
+		// SW-P16-F3: 한쪽만 실패해도 묶음은 available 이므로, 표마다 성공 여부를 따로 싣고 rows 는 null 이 아닌 빈 목록으로 둔다.
 		"sell_top": fiber.Map{
 			"label":     "순매도상위",
 			"direction": "sell",
-			"rows":      sellRows,
+			"available": sellErr == nil,
+			"rows":      nonNilFiberMaps(sellRows),
 			"row_count": len(sellRows),
 			"error":     errorString(sellErr),
 		},
 		"buy_top": fiber.Map{
 			"label":     "순매수상위",
 			"direction": "buy",
-			"rows":      buyRows,
+			"available": buyErr == nil,
+			"rows":      nonNilFiberMaps(buyRows),
 			"row_count": len(buyRows),
 			"error":     errorString(buyErr),
 		},
@@ -486,55 +490,61 @@ func buildInvestorAggregate0440Rows(items []any, metric string) []fiber.Map {
 		if code == "" {
 			continue
 		}
-		insuranceOtherFinanceQty := parseInt64Loose(row["insu_ntby_qty"]) + parseInt64Loose(row["mrbn_ntby_qty"])
-		insuranceOtherFinanceAmount := parseMillionKRW(row["insu_ntby_tr_pbmn"]) + parseMillionKRW(row["mrbn_ntby_tr_pbmn"])
-		netAmount := parseMillionKRW(row["frgn_ntby_tr_pbmn"]) +
-			parseMillionKRW(row["orgn_ntby_tr_pbmn"]) +
-			parseMillionKRW(row["etc_orgt_ntby_tr_pbmn"]) +
-			parseMillionKRW(row["etc_corp_ntby_tr_pbmn"])
-		display := func(qtyKey string, amountValue int64) int64 {
+		// SW-P16-F3: 응답에 없는 값은 null(화면 「—」) — 0 으로 확정하지 않는다. 합계는 한 항목이라도 없으면 null.
+		insuranceOtherFinanceQty := sumOptionalInt64(parseInt64Optional(row["insu_ntby_qty"]), parseInt64Optional(row["mrbn_ntby_qty"]))
+		insuranceOtherFinanceAmount := sumOptionalInt64(parseMillionKRWOptional(row["insu_ntby_tr_pbmn"]), parseMillionKRWOptional(row["mrbn_ntby_tr_pbmn"]))
+		netAmount := sumOptionalInt64(
+			parseMillionKRWOptional(row["frgn_ntby_tr_pbmn"]),
+			parseMillionKRWOptional(row["orgn_ntby_tr_pbmn"]),
+			parseMillionKRWOptional(row["etc_orgt_ntby_tr_pbmn"]),
+			parseMillionKRWOptional(row["etc_corp_ntby_tr_pbmn"]),
+		)
+		display := func(qtyKey string, amountValue any) any {
 			if normalizeInvestorAggregateDeskMetric(metric) == "amount" {
 				return amountValue
 			}
-			return parseInt64Loose(row[qtyKey])
+			return parseInt64Optional(row[qtyKey])
 		}
 		rows = append(rows, fiber.Map{
 			"rank":                   len(rows) + 1,
 			"code":                   code,
 			"name":                   asString(row["hts_kor_isnm"]),
-			"current_price":          parseInt64Loose(row["stck_prpr"]),
-			"change":                 signedIntBySign(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),
-			"change_pct":             signedFloatBySign(asString(row["prdy_vrss_sign"]), row["prdy_ctrt"]),
-			"volume":                 parseInt64Loose(row["acml_vol"]),
+			"current_price":          parseInt64Optional(row["stck_prpr"]),
+			"change":                 signedIntBySignOptional(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),
+			"change_pct":             signedFloatBySignOptional(asString(row["prdy_vrss_sign"]), row["prdy_ctrt"]),
+			"volume":                 parseInt64Optional(row["acml_vol"]),
 			"net_value":              display("ntby_qty", netAmount),
-			"foreign_value":          display("frgn_ntby_qty", parseMillionKRW(row["frgn_ntby_tr_pbmn"])),
-			"institution_value":      display("orgn_ntby_qty", parseMillionKRW(row["orgn_ntby_tr_pbmn"])),
-			"investment_trust_value": display("ivtr_ntby_qty", parseMillionKRW(row["ivtr_ntby_tr_pbmn"])),
-			"bank_value":             display("bank_ntby_qty", parseMillionKRW(row["bank_ntby_tr_pbmn"])),
-			"insurance_other_finance_value": func() int64 {
+			"foreign_value":          display("frgn_ntby_qty", parseMillionKRWOptional(row["frgn_ntby_tr_pbmn"])),
+			"institution_value":      display("orgn_ntby_qty", parseMillionKRWOptional(row["orgn_ntby_tr_pbmn"])),
+			"investment_trust_value": display("ivtr_ntby_qty", parseMillionKRWOptional(row["ivtr_ntby_tr_pbmn"])),
+			"bank_value":             display("bank_ntby_qty", parseMillionKRWOptional(row["bank_ntby_tr_pbmn"])),
+			"insurance_other_finance_value": func() any {
 				if normalizeInvestorAggregateDeskMetric(metric) == "amount" {
 					return insuranceOtherFinanceAmount
 				}
 				return insuranceOtherFinanceQty
 			}(),
-			"pension_value":        display("fund_ntby_qty", parseMillionKRW(row["fund_ntby_tr_pbmn"])),
-			"national_local_value": display("etc_orgt_ntby_vol", parseMillionKRW(row["etc_orgt_ntby_tr_pbmn"])),
-			"other_value":          display("etc_corp_ntby_vol", parseMillionKRW(row["etc_corp_ntby_tr_pbmn"])),
+			"pension_value":        display("fund_ntby_qty", parseMillionKRWOptional(row["fund_ntby_tr_pbmn"])),
+			"national_local_value": display("etc_orgt_ntby_vol", parseMillionKRWOptional(row["etc_orgt_ntby_tr_pbmn"])),
+			"other_value":          display("etc_corp_ntby_vol", parseMillionKRWOptional(row["etc_corp_ntby_tr_pbmn"])),
 		})
 	}
 	return rows
 }
 
+// fetchInvestorAggregate0441Rows — 기관계(ETC=2) 순위. 화면의 수량/금액 전환을
+// 그대로 따른다(FID_DIV_CLS_CODE). 금액 기준이면 순위·값 모두 순매수 대금이다.
 func fetchInvestorAggregate0441Rows(
 	d *Deps,
 	ctx context.Context,
 	scope string,
+	metric string,
 	direction string,
 ) ([]fiber.Map, bool, string, error) {
 	payload, stale, staleReason, err := fetchCachedInvestorAggregateKIS(
 		d,
 		ctx,
-		investorAggregateKISQuery(scope, "qty", direction, "2"),
+		investorAggregateKISQuery(scope, metric, direction, "2"),
 	)
 	if err != nil {
 		return nil, false, "", err
@@ -542,6 +552,8 @@ func fetchInvestorAggregate0441Rows(
 	return buildInvestorAggregate0441Rows(asArray(payload["output"])), stale, staleReason, nil
 }
 
+// buildInvestorAggregate0441Rows — net_qty(주)와 net_amount(원, 공식 백만원 ×1e6)를
+// 함께 싣는다. 소비자는 payload metric 으로 고른다.
 func buildInvestorAggregate0441Rows(items []any) []fiber.Map {
 	rows := make([]fiber.Map, 0, len(items))
 	for _, item := range items {
@@ -559,11 +571,12 @@ func buildInvestorAggregate0441Rows(items []any) []fiber.Map {
 			"name":          asString(row["hts_kor_isnm"]),
 			"sell_qty":      nil,
 			"buy_qty":       nil,
-			"net_qty":       parseInt64Loose(row["orgn_ntby_qty"]),
-			"volume":        parseInt64Loose(row["acml_vol"]),
-			"current_price": parseInt64Loose(row["stck_prpr"]),
-			"change":        signedIntBySign(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),
-			"change_pct":    signedFloatBySign(asString(row["prdy_vrss_sign"]), row["prdy_ctrt"]),
+			"net_qty":       parseInt64Optional(row["orgn_ntby_qty"]),
+			"net_amount":    parseMillionKRWOptional(row["orgn_ntby_tr_pbmn"]),
+			"volume":        parseInt64Optional(row["acml_vol"]),
+			"current_price": parseInt64Optional(row["stck_prpr"]),
+			"change":        signedIntBySignOptional(asString(row["prdy_vrss_sign"]), row["prdy_vrss"]),
+			"change_pct":    signedFloatBySignOptional(asString(row["prdy_vrss_sign"]), row["prdy_ctrt"]),
 		})
 	}
 	return rows
@@ -579,4 +592,24 @@ func joinErrorTexts(values ...string) string {
 		parts = append(parts, value)
 	}
 	return strings.Join(parts, " / ")
+}
+
+// sumOptionalInt64 — 모든 항목이 있을 때만 합, 하나라도 결측(nil)이면 nil.
+func sumOptionalInt64(values ...any) any {
+	var total int64
+	for _, value := range values {
+		parsed, ok := value.(int64)
+		if !ok {
+			return nil
+		}
+		total += parsed
+	}
+	return total
+}
+
+func nonNilFiberMaps(rows []fiber.Map) []fiber.Map {
+	if rows == nil {
+		return []fiber.Map{}
+	}
+	return rows
 }

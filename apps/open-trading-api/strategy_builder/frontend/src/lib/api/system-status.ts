@@ -184,23 +184,35 @@ function operatorErrorDTO(value: unknown): OperatorErrorDTO | null {
   };
 }
 
-/** Render only the reviewed E-CTL error DTO fields; never echo a raw response. */
+/**
+ * 운영 요청 오류의 화면 문구. 원문 응답·내부 코드(「[code / category]」)·영문 서버 문구는 내지 않는다
+ * (SW-P16-F1). 서버가 준 한국어 안내 문장만 그대로 쓰고, 그 밖에는 HTTP 상태로 사용자 문구를 고른다.
+ */
+function koreanMessage(value: string | undefined): string | null {
+  const text = value?.trim();
+  return text && /[가-힣]/.test(text) ? text : null;
+}
+
+function operatorStatusMessage(statusCode: number): string {
+  if (statusCode === 401 || statusCode === 403) return "운영자 인증에 실패했습니다. 토큰을 확인해 주세요.";
+  if (statusCode === 409) return "현재 상태에서는 실행할 수 없습니다.";
+  if (statusCode === 429) return "요청이 많습니다. 잠시 후 다시 시도해 주세요.";
+  if (statusCode >= 500) return "서버가 요청을 처리하지 못했습니다.";
+  return "요청이 거부되었습니다.";
+}
+
 export function formatOperatorError(cause: unknown): string {
   if (!(cause instanceof ApiError)) {
-    return cause instanceof Error ? cause.message : "요청을 완료하지 못했습니다.";
+    if (cause instanceof TypeError) return "서버에 연결하지 못했습니다.";
+    // 화면 쪽에서 만든 한국어 검증 문구(예: 비용 설정 입력 오류)는 그대로 보여 준다.
+    return (cause instanceof Error ? koreanMessage(cause.message) : null) ?? "요청을 완료하지 못했습니다.";
   }
   const nested = operatorErrorDTO(cause.payload?.error);
   const flattened = operatorErrorDTO(cause.payload);
   const dto = nested ?? flattened;
-  if (!dto || (!dto.code && !dto.category && !dto.message)) {
-    return cause.payload?.message || `운영 요청 실패 (HTTP ${cause.statusCode})`;
-  }
-  const coordinates = [dto.code, dto.category].filter(Boolean).join(" / ");
-  return [
-    coordinates ? `[${coordinates}]` : "",
-    dto.message || "E-CTL 요청을 완료하지 못했습니다.",
-    dto.resumable === undefined ? "" : dto.resumable ? "· 재개 가능" : "· 재개 불가",
-  ].filter(Boolean).join(" ");
+  const message = koreanMessage(dto?.message) ?? koreanMessage(cause.payload?.message) ?? operatorStatusMessage(cause.statusCode);
+  const resumable = dto?.resumable === undefined ? "" : dto.resumable ? " · 재개 가능" : " · 재개 불가";
+  return `${message}${resumable}`;
 }
 
 function operatorOptions(token: string): ApiRequestOptions {

@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -64,11 +66,15 @@ func TestBuildInvestorAggregate0441PayloadSupportsNetRankingButNotGrossValues(t 
 
 	rows := buildInvestorAggregate0441Rows([]any{map[string]any{
 		"mksc_shrn_iscd": "005930", "hts_kor_isnm": "삼성전자",
-		"orgn_ntby_qty": "1234", "acml_vol": "999", "stck_prpr": "71000",
+		"orgn_ntby_qty": "1234", "orgn_ntby_tr_pbmn": "-88", "acml_vol": "999", "stck_prpr": "71000",
 		"prdy_vrss_sign": "5", "prdy_vrss": "100", "prdy_ctrt": "0.14",
 	}})
+	if rows[0]["net_qty"] != int64(1234) || rows[0]["net_amount"] != int64(-88)*1_000_000 {
+		t.Fatalf("0441 row must carry both net quantity and net amount, got %#v", rows[0])
+	}
 	payload := buildInvestorAggregate0441Payload(
 		"KOSPI",
+		"qty",
 		rows,
 		rows,
 		nil,
@@ -210,4 +216,70 @@ func resetInvestorAggregateKISCacheForTest() {
 	investorAggregateKISCache.items = map[string]investorAggregateKISCacheEntry{}
 	investorAggregateKISCache.inflight = map[string]*investorAggregateKISFlight{}
 	investorAggregateKISCache.mu.Unlock()
+}
+
+// SW-P16-F1 INV-03: 금액 전환 때 기관 상위표도 금액 단위로 바뀐다(수량 고정 회귀 금지).
+func TestInvestorAggregate0441PayloadFollowsMetric(t *testing.T) {
+	t.Parallel()
+	amount := buildInvestorAggregate0441Payload("KOSPI", "amount", nil, nil, nil, nil)
+	if amount["metric"] != "amount" || amount["unit_label"] != "억원" {
+		t.Fatalf("amount view must label 0441 in 억원, got metric=%v unit=%v", amount["metric"], amount["unit_label"])
+	}
+	qty := buildInvestorAggregate0441Payload("KOSPI", "qty", nil, nil, nil, nil)
+	if qty["metric"] != "qty" || qty["unit_label"] != "만주" {
+		t.Fatalf("qty view must stay 만주, got metric=%v unit=%v", qty["metric"], qty["unit_label"])
+	}
+	if q := investorAggregateKISQuery("KOSPI", "amount", "buy", "2"); q["FID_DIV_CLS_CODE"] != "1" {
+		t.Fatalf("0441 amount ranking must request FID_DIV_CLS_CODE=1, got %#v", q)
+	}
+}
+
+// SW-P16-F3: 매도 쪽만 실패하면 그 표만 실패로 표시하고 rows 는 null 이 아닌 빈 목록이다.
+func TestInvestorAggregate0441PartialFailureMarksOnlyFailedTable(t *testing.T) {
+	t.Parallel()
+	rows := buildInvestorAggregate0441Rows([]any{map[string]any{"mksc_shrn_iscd": "316140", "orgn_ntby_qty": "236000"}})
+	payload := buildInvestorAggregate0441Payload("KOSPI", "qty", rows, nil, nil, errors.New("KIS 0440 refresh backoff"))
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Available bool `json:"available"`
+		BuyTop    struct {
+			Available bool              `json:"available"`
+			Rows      []json.RawMessage `json:"rows"`
+		} `json:"buy_top"`
+		SellTop struct {
+			Available bool               `json:"available"`
+			Rows      *[]json.RawMessage `json:"rows"`
+		} `json:"sell_top"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.Available || !decoded.BuyTop.Available || len(decoded.BuyTop.Rows) != 1 {
+		t.Fatalf("successful buy table must stay available with its row: %s", encoded)
+	}
+	if decoded.SellTop.Available || decoded.SellTop.Rows == nil || len(*decoded.SellTop.Rows) != 0 {
+		t.Fatalf("failed sell table must be marked unavailable with an empty (non-null) row list: %s", encoded)
+	}
+}
+
+// SW-P16-F3: 응답에 없는 금액·수량은 null — 실제 0 과 구분한다.
+func TestInvestorAggregateMissingValuesStayNull(t *testing.T) {
+	t.Parallel()
+	missing := buildInvestorAggregate0441Rows([]any{map[string]any{"mksc_shrn_iscd": "005930", "orgn_ntby_qty": "-1301000"}})
+	if missing[0]["net_amount"] != nil || missing[0]["current_price"] != nil || missing[0]["change_pct"] != nil {
+		t.Fatalf("missing fields must be nil, got %#v", missing[0])
+	}
+	zero := buildInvestorAggregate0441Rows([]any{map[string]any{"mksc_shrn_iscd": "005930", "orgn_ntby_tr_pbmn": "0", "stck_prpr": "209000"}})
+	if zero[0]["net_amount"] != int64(0) || zero[0]["current_price"] != int64(209000) {
+		t.Fatalf("reported zero must stay 0, got %#v", zero[0])
+	}
+	partialAmount := buildInvestorAggregate0440Rows([]any{map[string]any{
+		"mksc_shrn_iscd": "005440", "frgn_ntby_tr_pbmn": "-10", "orgn_ntby_tr_pbmn": "1", "etc_corp_ntby_tr_pbmn": "20",
+	}}, "amount")
+	if partialAmount[0]["net_value"] != nil || partialAmount[0]["national_local_value"] != nil {
+		t.Fatalf("a total with a missing part must be nil, got %#v", partialAmount[0])
+	}
 }

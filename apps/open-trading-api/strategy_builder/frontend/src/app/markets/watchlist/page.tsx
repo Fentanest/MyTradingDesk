@@ -39,21 +39,21 @@ export default function MarketsWatchlistPage() {
   const mutationBlocked = !live || saving;
 
   const status = (
-    <>
+    <span className="ds-row" style={{ gap: 8, flexWrap: "wrap" }}>
       {live && board.ok ? (
-        <span className="ds-badge ds-badge--solid">
+        <span className="ds-badge">
           <span className="ds-dot ds-dot--live" />
-          실데이터 · {formatSyncTime(board.syncedAt)} 동기화
+          {formatSyncTime(board.syncedAt)} 갱신
         </span>
       ) : live ? (
         <span className="ds-badge ds-badge--muted">
           <span className="ds-dot ds-dot--warn" />
-          실데이터 · {formatSyncTime(board.syncedAt)} 동기화 · 재시도 중
+          {formatSyncTime(board.syncedAt)} 갱신 · 재시도 중
         </span>
       ) : (
         <span className="ds-badge ds-badge--muted">
           <span className="ds-dot ds-dot--idle" />
-          샘플 데이터 — 게이트웨이 응답 없음
+          {board.loading ? "불러오는 중" : "샘플 목록 — 서버 응답 없음"}
         </span>
       )}
       {saving && (
@@ -70,7 +70,7 @@ export default function MarketsWatchlistPage() {
         <RefreshCw className="ds-icon ds-icon--sm" />
         새로고침
       </button>
-    </>
+    </span>
   );
 
   return (

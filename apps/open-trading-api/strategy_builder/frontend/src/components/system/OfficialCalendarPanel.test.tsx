@@ -38,7 +38,19 @@ test("calendar button binds authenticated collection and shows busy/source resul
   assert.match(render({ busy: true }), /disabled=""[^>]*>공식 달력 수집 진행 중/);
   assert.match(render({ status: { running: true } }), /공식 달력 수집 진행 중/);
   const completed = render({ status, notice: "수집에 실패한 항목이 있습니다." });
-  for (const text of ["krx-annual-2026", "성공", "nxt-notice-index", "실패 (transient)", "2026-10-17 09:00:00 KST", 'role="status"']) {
+  for (const text of ["한국거래소 2026년 휴장일", "성공", "넥스트레이드 공지", "실패 (일시 오류", "2026-10-17 09:00:00 KST", 'role="status"']) {
     assert.ok(completed.includes(text), text);
   }
+  // SW-P16-F1 SY-05: 내부 수집 식별자·영문 상태는 화면에 내지 않는다.
+  assert.doesNotMatch(completed, /krx-annual-2026|nxt-notice-index|transient/);
+});
+
+test("calendar source names cover the operational identifiers without leaking them", async () => {
+  const { officialSourceLabels } = await import("./OfficialCalendarPanel");
+  // 10/21 운영 응답의 실제 식별자 표본.
+  const ids = ["kasi-annual-2025", "krx-rule-210228704", "krx-rule-330007789", "nxt-file-13-1", "nxt-notice-44", "nxt-reg-list-1", "rules_pdf.pdf", "krx-monitor-times", "nxt-bylaw", "unknown-new-id"];
+  const labels = officialSourceLabels(ids);
+  assert.deepEqual(labels.slice(0, 3), ["천문연구원 2025년 공휴일", "한국거래소 규정 1", "한국거래소 규정 2"]);
+  assert.equal(labels.at(-1), "기타 출처");
+  for (const label of labels) assert.doesNotMatch(label, /[a-z_]{3,}|\.pdf|-\d/, label);
 });

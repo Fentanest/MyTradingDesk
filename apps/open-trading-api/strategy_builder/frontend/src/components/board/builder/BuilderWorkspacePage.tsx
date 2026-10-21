@@ -6,7 +6,7 @@
  * 덮는 방식과 광역 class-substring 보정은 background-image가 남으므로 기각했다.
  */
 
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import {
   Upload,
   Copy,
@@ -43,6 +43,13 @@ import {
 import { parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
 import { graphTriggerDefinitions } from "@/lib/builder/runtimeSupport";
 import type { BuilderState, StoredStrategy } from "@/types/builder";
+import {
+  indicatorsForDisplay,
+  loadPresetTemplates,
+  presetLoadIssueText,
+  strategyCategoryLabel,
+  type BackendPresetStrategy,
+} from "./builder-workspace-model";
 
 type BuilderTab = "timing" | "indicators" | "entry" | "trading" | "exit" | "risk" | "metadata";
 
@@ -50,7 +57,7 @@ const STEPS: readonly { id: BuilderTab; label: string; shortLabel: string; stepN
   { id: "timing", label: "평가 시점", shortLabel: "시점", stepNum: 1 },
   { id: "indicators", label: "지표", shortLabel: "지표", stepNum: 2 },
   { id: "entry", label: "진입 조건", shortLabel: "진입", stepNum: 3 },
-  { id: "trading", label: "트레이딩 스테이지", shortLabel: "트레이딩", stepNum: 4 },
+  { id: "trading", label: "보유 중 조건", shortLabel: "보유 중", stepNum: 4 },
   { id: "exit", label: "청산 조건", shortLabel: "청산", stepNum: 5 },
   { id: "risk", label: "리스크 관리", shortLabel: "리스크", stepNum: 6 },
   { id: "metadata", label: "전략 정보", shortLabel: "정보", stepNum: 7 },
@@ -62,15 +69,6 @@ function firstStageTabForState(state: BuilderState): BuilderTab {
   if (state.exit.conditions.length > 0) return "exit";
   if (state.indicators.length > 0) return "indicators";
   return "metadata";
-}
-
-interface BackendPresetStrategy {
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  tags: string[];
-  state: BuilderState;
 }
 
 type WorkspaceStrategySource = "preset" | "local" | "imported" | "scratch";
@@ -86,6 +84,8 @@ export function BuilderWorkspacePage() {
   const [builderTab, setBuilderTab] = useState<BuilderTab>("indicators");
   const [showImport, setShowImport] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const yamlSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const stepNavRef = useRef<HTMLElement | null>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<ActiveWorkspaceStrategy>({
     id: null,
     source: "scratch",
@@ -93,6 +93,9 @@ export function BuilderWorkspacePage() {
   });
   const [presetStrategies, setPresetStrategies] = useState<BackendPresetStrategy[]>([]);
   const [isLoadingStrategies, setIsLoadingStrategies] = useState(true);
+  // 기본 전략 적재 실패(목록 실패·일부 상세 실패) — 「전략 없음」과 구분해 표시하고 재조회를 연다.
+  const [presetLoadIssue, setPresetLoadIssue] = useState<string | null>(null);
+  const presetLoadSeqRef = useRef(0);
 
   const toast = useToast();
   const localStrategies = useLocalStrategies();
@@ -109,38 +112,26 @@ export function BuilderWorkspacePage() {
     [],
   );
 
-  useEffect(() => {
-    async function loadStrategies() {
-      try {
-        const response = await listStrategyTemplates();
-        const templates = response.templates || response.data || [];
-        const loaded = await Promise.allSettled(
-          templates.map(async (template) => {
-            const detail = await getStrategyTemplate(template.id);
-            const parsed = parseYamlToBuilderState(detail.data.yaml);
-            return {
-              id: template.id,
-              name: template.name,
-              description: template.description,
-              category: template.category,
-              tags: template.tags || [],
-              state: parsed.state,
-            } satisfies BackendPresetStrategy;
-          }),
-        );
-        setPresetStrategies(
-          loaded.flatMap((item) =>
-            item.status === "fulfilled" ? [item.value] : [],
-          ),
-        );
-      } catch {
-        // 기본 전략 로딩 실패는 편집 화면 자체를 막지 않습니다.
-      } finally {
-        setIsLoadingStrategies(false);
-      }
-    }
-    loadStrategies();
+  const loadStrategies = useCallback(async () => {
+    // 늦게 끝난 이전 회차가 재조회 결과를 덮지 않게 한다.
+    const seq = ++presetLoadSeqRef.current;
+    setIsLoadingStrategies(true);
+    const result = await loadPresetTemplates(
+      listStrategyTemplates,
+      getStrategyTemplate,
+      (yaml) => parseYamlToBuilderState(yaml),
+    );
+    if (seq !== presetLoadSeqRef.current) return;
+    // 목록 자체 실패면 이전에 받은 기본 전략을 지우지 않는다. 편집 화면은 막지 않는다.
+    if (!result.listFailed) setPresetStrategies(result.presets);
+    setPresetLoadIssue(presetLoadIssueText(result));
+    setIsLoadingStrategies(false);
   }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 마운트 1회 적재(로딩 표시 전이 포함)
+    void loadStrategies();
+  }, [loadStrategies]);
 
   const handleImport = useCallback((_: File, content: string) => {
     try {
@@ -237,10 +228,17 @@ export function BuilderWorkspacePage() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    // BD-16: 내려받기는 화면 변화가 없어 결과를 알린다.
+    toast.success(`${filename} 파일로 내보냈습니다.`);
   }, [builder.toYamlString, builder.state.metadata.name, builder.riskErrors, toast]);
 
   const builderYamlContent = useMemo(() => builder.toYamlString, [builder.toYamlString]);
   const tradingGroup = builder.state.trading ?? { logic: "AND" as const, conditions: [] };
+  // 조건 편집의 지표 이름에는 `$period` 대신 전략 매개변수 기본값을 보인다(표시 전용).
+  const conditionIndicators = useMemo(
+    () => indicatorsForDisplay(builder.state.indicators, builder.state.algorithm.runtimeParams),
+    [builder.state.indicators, builder.state.algorithm.runtimeParams],
+  );
 
   const handleApplyYaml = useCallback(
     (nextYaml: string): string | null => {
@@ -335,19 +333,37 @@ export function BuilderWorkspacePage() {
       definition.value === "order_fill" || definition.value === "position_closed",
   );
 
+  // BD-19: 이전/다음은 긴 원문 아래에 있어 바뀐 단계가 화면 밖일 수 있다 — 단계 표시줄이 안 보이면 그쪽으로 옮긴다.
+  const revealStepNav = useCallback(() => {
+    const nav = stepNavRef.current;
+    if (nav && nav.getBoundingClientRect().top < 0) nav.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+
+  // 고른 단계 버튼을 단계 표시줄 가운데로(가로만 — 페이지 세로 위치는 건드리지 않는다).
+  useEffect(() => {
+    const nav = stepNavRef.current;
+    const active = nav?.querySelector<HTMLElement>('[data-step-active="true"]');
+    if (!nav || !active) return;
+    const navRect = nav.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    nav.scrollLeft += activeRect.left - navRect.left - (navRect.width - activeRect.width) / 2;
+  }, [builderTab]);
+
   const goToNextStep = useCallback(() => {
     const nextIndex = currentStepIndex + 1;
     if (nextIndex < STEPS.length) {
       setBuilderTab(STEPS[nextIndex].id);
+      revealStepNav();
     }
-  }, [currentStepIndex]);
+  }, [currentStepIndex, revealStepNav]);
 
   const goToPrevStep = useCallback(() => {
     const prevIndex = currentStepIndex - 1;
     if (prevIndex >= 0) {
       setBuilderTab(STEPS[prevIndex].id);
+      revealStepNav();
     }
-  }, [currentStepIndex]);
+  }, [currentStepIndex, revealStepNav]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -379,8 +395,12 @@ export function BuilderWorkspacePage() {
       onToggleTheme={toggleTheme}
       status={
         <span className="ds-badge">
-          <span className={`ds-dot ${isLoadingStrategies ? "ds-dot--idle" : "ds-dot--live"}`} />
-          {isLoadingStrategies ? "전략 동기화 중" : `기본 전략 ${presetStrategies.length}개`}
+          <span className={`ds-dot ${isLoadingStrategies ? "ds-dot--idle" : presetLoadIssue ? "ds-dot--warn" : "ds-dot--live"}`} />
+          {isLoadingStrategies
+            ? "전략 동기화 중"
+            : presetLoadIssue && presetStrategies.length === 0
+              ? "기본 전략 조회 실패"
+              : `기본 전략 ${presetStrategies.length}개${presetLoadIssue ? " · 조회 실패 있음" : ""}`}
         </span>
       }
     >
@@ -394,17 +414,23 @@ export function BuilderWorkspacePage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setShowPreview((prev) => !prev)}
+            onClick={() => {
+              const next = !showPreview;
+              setShowPreview(next);
+              // 넓은 화면은 원문 칸이 늘 보이고, 좁은 화면은 아래에 열린다 — 어느 쪽이든 그 칸으로 옮긴다.
+              if (next) window.requestAnimationFrame(() => yamlSurfaceRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+            }}
             className={cn(
               "flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-ring",
               showPreview
                 ? "bg-primary text-white"
                 : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
             )}
-            aria-label="YAML 미리보기 토글"
+            aria-label="전략 파일(YAML) 보기"
+            aria-pressed={showPreview}
           >
             <Info className="h-4 w-4" aria-hidden="true" />
-            YAML
+            {showPreview ? "YAML 숨기기" : "YAML 보기"}
           </button>
           <button
             onClick={handleCreateNew}
@@ -439,7 +465,7 @@ export function BuilderWorkspacePage() {
             </div>
             <div className="mt-3 text-xl font-semibold text-slate-900 dark:text-white">{builder.state.metadata.name}</div>
             <div className="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
-              {builder.state.metadata.description || "스테이지 방식으로 조건과 리스크를 명료하게 조합하는 전략 작업공간입니다."}
+              {builder.state.metadata.description || "단계별로 조건과 위험 관리를 조합하는 전략 작업공간입니다."}
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
               <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-950">
@@ -451,7 +477,7 @@ export function BuilderWorkspacePage() {
                 <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{builder.state.entry.conditions.length}</div>
               </div>
               <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-950">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">트레이딩</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">보유 중</div>
                 <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{tradingGroup.conditions.length}</div>
               </div>
               <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-950">
@@ -468,13 +494,24 @@ export function BuilderWorkspacePage() {
               <span className="text-caption font-normal text-slate-400">({presetStrategies.length})</span>
             </h2>
             <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1 scrollbar-thin">
-              {isLoadingStrategies ? (
+              {presetLoadIssue && !isLoadingStrategies ? (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                  <span>{presetLoadIssue}</span>
+                  <button
+                    onClick={() => void loadStrategies()}
+                    className="rounded-md border border-amber-300 px-2 py-1 font-semibold focus-ring dark:border-amber-800"
+                  >
+                    다시 조회
+                  </button>
+                </div>
+              ) : null}
+              {isLoadingStrategies && presetStrategies.length === 0 ? (
                 <div className="flex items-center justify-center py-8 text-slate-400">
                   <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
                   <span className="text-sm">전략 로딩 중...</span>
                 </div>
               ) : presetStrategies.length === 0 ? (
-                <div className="py-8 text-center text-sm text-slate-400">전략이 없습니다</div>
+                presetLoadIssue ? null : <div className="py-8 text-center text-sm text-slate-400">전략이 없습니다</div>
               ) : (
                 presetStrategies.map((preset) => {
                   const isSelected = activeWorkspace.source === "preset" && activeWorkspace.id === preset.id;
@@ -497,15 +534,16 @@ export function BuilderWorkspacePage() {
                           <BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">{preset.name}</div>
-                            <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                          <div className="flex items-start gap-2">
+                            {/* BD-17: 좁은 화면에서는 이름을 줄바꿈해 다 보이고, 배지는 한 덩어리로 둔다. */}
+                            <div className="min-w-0 break-keep text-sm font-semibold text-slate-900 dark:text-white sm:truncate">{preset.name}</div>
+                            <span className="inline-flex flex-shrink-0 items-center whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-300">
                               읽기 전용
                             </span>
                           </div>
-                          <div className="mt-1 text-xs text-slate-500">{preset.category}</div>
+                          <div className="mt-1 text-xs text-slate-500">{strategyCategoryLabel(preset.category)}</div>
                           {preset.description ? (
-                            <div className="mt-1 line-clamp-2 text-[11px] text-slate-400">{preset.description}</div>
+                            <div className="mt-1 text-[11px] text-slate-400 sm:line-clamp-2">{preset.description}</div>
                           ) : null}
                           <div className="mt-2 flex flex-wrap gap-1">
                             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
@@ -515,7 +553,7 @@ export function BuilderWorkspacePage() {
                               진입 {preset.state.entry.conditions.length}
                             </span>
                             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
-                              트레이딩 {preset.state.trading?.conditions.length || 0}
+                              보유 중 {preset.state.trading?.conditions.length || 0}
                             </span>
                             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
                               청산 {preset.state.exit.conditions.length}
@@ -555,7 +593,7 @@ export function BuilderWorkspacePage() {
                 aria-label="YAML 파일 가져오기"
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                Import
+                가져오기
               </button>
             </div>
             {showImport ? (
@@ -589,7 +627,7 @@ export function BuilderWorkspacePage() {
                     {activeWorkspaceLabel}
                   </span>
                   <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-300">
-                    category {builder.state.metadata.category || "custom"}
+                    분류 {strategyCategoryLabel(builder.state.metadata.category || "custom")}
                   </span>
                   {builder.state.metadata.tags.slice(0, 3).map((tag) => (
                     <span
@@ -616,7 +654,7 @@ export function BuilderWorkspacePage() {
 
               <div className="grid grid-cols-3 gap-2 xl:min-w-[300px]">
                 <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center dark:border-slate-700 dark:bg-slate-900">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">스테이지</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">단계</div>
                   <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{STEPS.length}</div>
                 </div>
                 <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center dark:border-slate-700 dark:bg-slate-900">
@@ -637,7 +675,14 @@ export function BuilderWorkspacePage() {
                 {builder.validationErrors.map((message) => <p key={message}>{message}</p>)}
               </div>
             )}
-            <nav className="mb-5 flex items-center overflow-x-auto pb-1 scrollbar-thin" role="tablist" aria-label="전략 빌더 단계">
+            {/* BD-18: 좁은 화면에서 가로로 밀 수 있다는 표시(양끝 흐림)와 고른 단계를 화면 안으로. */}
+            <nav
+              ref={stepNavRef}
+              className="mb-5 flex items-center overflow-x-auto pb-1 scrollbar-thin"
+              style={{ maskImage: "linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)", WebkitMaskImage: "linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)", scrollPaddingInline: 16 }}
+              role="tablist"
+              aria-label="전략 빌더 단계"
+            >
               {STEPS.map((step, index) => {
                 const status = getStepStatus(step.id);
                 const isActive = builderTab === step.id;
@@ -647,6 +692,8 @@ export function BuilderWorkspacePage() {
                   <div key={step.id} className="flex flex-shrink-0 items-center">
                     <button
                       onClick={() => setBuilderTab(step.id)}
+                      data-step-active={isActive ? "true" : undefined}
+                      title={status === "empty" ? "아직 설정이 없습니다(선택 사항)" : undefined}
                       role="tab"
                       aria-selected={isActive}
                       aria-controls={`panel-${step.id}`}
@@ -656,7 +703,7 @@ export function BuilderWorkspacePage() {
                         isActive && "bg-primary text-white shadow-sm",
                         !isActive && status === "complete" && "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-900/20",
                         !isActive && status === "warning" && "text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-900/20",
-                        !isActive && status === "empty" && "text-slate-400 hover:bg-slate-50 dark:text-slate-500 dark:hover:bg-slate-800",
+                        !isActive && status === "empty" && "text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800",
                       )}
                     >
                       {!isActive && status === "complete" ? (
@@ -707,6 +754,7 @@ export function BuilderWorkspacePage() {
                     trading={builder.state.trading}
                     exit={builder.state.exit}
                     graph={builder.state.algorithm.graph}
+                    runtimeParams={builder.state.algorithm.runtimeParams}
                     onOpenStage={(stage) => setBuilderTab(stage)}
                   />
                 ) : null}
@@ -716,7 +764,7 @@ export function BuilderWorkspacePage() {
                     title="진입 조건"
                     stage="entry"
                     conditionGroup={builder.state.entry}
-                    indicators={builder.state.indicators}
+                    indicators={conditionIndicators}
                     onAddCondition={builder.addEntryCondition}
                     onAddIndicator={builder.addIndicator}
                     createIndicator={builder.createIndicator}
@@ -725,15 +773,16 @@ export function BuilderWorkspacePage() {
                     onReorderConditions={builder.reorderEntryConditions}
                     onSetLogic={builder.setEntryLogic}
                     eventFieldsEnabled={eventFieldsEnabled}
+                    runtimeParams={builder.state.algorithm.runtimeParams}
                   />
                 ) : null}
 
                 {builderTab === "trading" ? (
                   <ConditionBuilder
-                    title="트레이딩 스테이지"
+                    title="보유 중 조건"
                     stage="trading"
                     conditionGroup={tradingGroup}
-                    indicators={builder.state.indicators}
+                    indicators={conditionIndicators}
                     onAddCondition={builder.addTradingCondition}
                     onAddIndicator={builder.addIndicator}
                     createIndicator={builder.createIndicator}
@@ -742,6 +791,7 @@ export function BuilderWorkspacePage() {
                     onReorderConditions={builder.reorderTradingConditions}
                     onSetLogic={builder.setTradingLogic}
                     eventFieldsEnabled={eventFieldsEnabled}
+                    runtimeParams={builder.state.algorithm.runtimeParams}
                   />
                 ) : null}
 
@@ -750,7 +800,7 @@ export function BuilderWorkspacePage() {
                     title="청산 조건"
                     stage="exit"
                     conditionGroup={builder.state.exit}
-                    indicators={builder.state.indicators}
+                    indicators={conditionIndicators}
                     onAddCondition={builder.addExitCondition}
                     onAddIndicator={builder.addIndicator}
                     createIndicator={builder.createIndicator}
@@ -759,6 +809,7 @@ export function BuilderWorkspacePage() {
                     onReorderConditions={builder.reorderExitConditions}
                     onSetLogic={builder.setExitLogic}
                     eventFieldsEnabled={eventFieldsEnabled}
+                    runtimeParams={builder.state.algorithm.runtimeParams}
                   />
                 ) : null}
 
@@ -779,6 +830,7 @@ export function BuilderWorkspacePage() {
 
               <div className={cn("min-w-0", !showPreview && "hidden xl:block")}>
                 <div
+                  ref={yamlSurfaceRef}
                   className="rounded-[28px] border border-[var(--ds-hairline)] bg-[var(--ds-surface-sunken)] p-4"
                   data-testid="builder-yaml-surface"
                 >

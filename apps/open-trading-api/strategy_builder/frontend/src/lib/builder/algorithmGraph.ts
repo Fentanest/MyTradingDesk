@@ -1,3 +1,4 @@
+import { resolveParamRef } from "./resolveParamRef";
 import {
   OPERATOR_LABELS,
   type BuilderAlgorithmCanvasState,
@@ -263,8 +264,7 @@ function buildConditionNode(
             series_target: condition.candleScope.seriesTarget,
             series_timeframe: condition.candleScope.timeframe,
             candle_reference: condition.candleScope.reference,
-            candle_offset_bars: condition.candleScope.reference === "closed_offset"
-              || condition.candleScope.reference.startsWith("$") ? condition.candleScope.offsetBars : undefined,
+            candle_offset_bars: resolveParamRef("strategy.entry.conditions[].candle_offset_bars", condition.candleScope.offsetBars, [], { candleReference: condition.candleScope.reference }).preserveOffset ? condition.candleScope.offsetBars : undefined,
           } : {}),
         }
       : {

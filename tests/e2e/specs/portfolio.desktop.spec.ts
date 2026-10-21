@@ -113,7 +113,7 @@ test.describe("U2 보유종목·TWR", () => {
     await expect(page.getByTestId("portfolio-automatic-capture")).toContainText("일별 자동 기록");
     await expect(page.getByTestId("portfolio-public-return-chart")).toBeVisible();
     await expect(page.getByLabel("Operator token")).toHaveCount(0);
-    await expect(page.getByText("LIVE", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("실전", { exact: true }).first()).toBeVisible();
     await expect(page.getByTestId("portfolio-holding-row")).toHaveCount(2);
     await expect(page.getByTestId("portfolio-twr-chart")).toBeVisible();
 

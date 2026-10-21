@@ -41,7 +41,8 @@ import {
   syncOverseasTrendWatchlist,
 } from "@/lib/api/trend-recorder";
 import { searchSymbols } from "@/lib/api/symbols";
-import { searchOverseasWatchlistEntries } from "@/lib/api/overseas-market";
+import { ApiError } from "@/lib/api/client";
+import { searchOverseasWatchlistEntries, type OverseasWatchlistSearchResult } from "@/lib/api/overseas-market";
 import {
   displayDomesticStockCode,
   normalizeDomesticStockCodeWithPrefix,
@@ -113,19 +114,30 @@ const SEARCH_DEBOUNCE_MS = 220;
 /** 국장 검색 건수 — 실서비스 SymbolSearch 와 같은 10건. */
 const DOMESTIC_SEARCH_LIMIT = 10;
 
-function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+/**
+ * 화면용 오류 문구 — 브라우저(「Failed to fetch」)·게이트웨이 원문(영문 내부 사유)은
+ * 그대로 내지 않고 연결 실패/서버 처리 실패/요청 거부만 구분한다.
+ */
+export function watchlistErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    return error.statusCode >= 500 ? "서버가 처리하지 못했습니다" : "요청이 거부되었습니다";
+  }
+  if (error instanceof TypeError) {
+    return "서버에 연결하지 못했습니다";
+  }
+  return "서버가 처리하지 못했습니다";
 }
 
-async function loadWatchlists(): Promise<WatchlistBundle> {
+export async function loadWatchlists(): Promise<WatchlistBundle> {
+  // 실패 사유는 화면에 그대로 나가므로(구독 목록 조회 실패 — …) 사용자 문구로 바꿔 던진다.
   const [domestic, overseas] = await Promise.all([
     getDomesticTrendWatchlist(),
     getOverseasTrendWatchlist(),
-  ]);
+  ]).catch((error: unknown) => {
+    throw new Error(watchlistErrorText(error));
+  });
   if (domestic.status !== "success" || overseas.status !== "success") {
-    throw new Error(
-      domestic.message || overseas.message || "구독 목록 조회에 실패했습니다.",
-    );
+    throw new Error(watchlistErrorText(null));
   }
   return {
     domestic: normalizeDomesticEntries(domestic.data?.entries ?? []),
@@ -135,12 +147,71 @@ async function loadWatchlists(): Promise<WatchlistBundle> {
   };
 }
 
+const EXCHANGE_LABELS: Record<string, string> = {
+  NAS: "나스닥", NASDAQ: "나스닥", NYS: "뉴욕", NYSE: "뉴욕", AMS: "아멕스", AMEX: "아멕스",
+  KOSPI: "코스피", KOSDAQ: "코스닥", KONEX: "코넥스",
+};
+
+/** 거래소 표시 이름 — 내부 약어(NAS·NYS·KOSPI)를 화면에 그대로 내지 않는다(WL-04). */
+export function exchangeDisplayName(raw: string | null | undefined): string {
+  const code = (raw ?? "").trim();
+  return EXCHANGE_LABELS[code.toUpperCase()] ?? code;
+}
+
+/** 섹터 표시 — 게이트웨이 내부 표식(「LS VERIFIED TICKER」 등)은 섹터가 아니다(WL-02). 저장값은 건드리지 않는다. */
+export function watchlistSectorText(raw: string | null | undefined): string | null {
+  const sector = (raw ?? "").trim();
+  if (!sector || /^LS (VERIFIED TICKER|FEED)$/i.test(sector)) return null;
+  return sector;
+}
+
+/** 미장 검색 상태 문구 — 서버 영문 warning 원문은 내지 않는다. 기준 시각은 아직 전달되지 않아 생략한다. */
+export function overseasSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string } | null): string | null {
+  if (!result) return null;
+  if (result.partial) return "종목 목록을 불러오는 중 — 일부 결과만 표시";
+  if (result.stale) return "이전 목록";
+  if (result.warning) return "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시";
+  return null;
+}
+
+/** partial 응답 뒤 같은 검색어를 다시 조회하기까지의 지연 — 게이트웨이가 늦은 확인 결과를 다음 조회에 싣는다. */
+const PARTIAL_RETRY_MS = 1_500;
+
+/**
+ * 미장 검색 — 응답이 partial(시간 초과로 일부만)이면 받은 결과를 먼저 보이고, 짧은 지연 뒤
+ * 같은 검색어로 **한 번만** 다시 조회해 교체한다. 다시 받은 것도 partial 이면 그대로 둔다(무한 반복 금지).
+ * 검색어가 바뀌어 취소된 뒤 도착한 응답은 버린다. 재조회 실패는 먼저 받은 결과를 유지한다.
+ */
+export async function searchOverseasWithPartialRetry(
+  search: () => Promise<OverseasWatchlistSearchResult>,
+  onResult: (result: OverseasWatchlistSearchResult) => void,
+  isCancelled: () => boolean,
+  /** 재조회 예약 — 호출자가 handle 을 보관해 검색어가 바뀌면 지운다. */
+  schedule: (run: () => void, ms: number) => void,
+): Promise<void> {
+  const first = await search();
+  if (isCancelled()) return;
+  onResult(first);
+  if (!first.partial) return;
+  schedule(() => {
+    void (async () => {
+      if (isCancelled()) return;
+      try {
+        const second = await search();
+        if (!isCancelled()) onResult(second);
+      } catch {
+        // 재조회 실패 — 먼저 받은 결과와 「일부 결과만 표시」를 그대로 둔다.
+      }
+    })();
+  }, PARTIAL_RETRY_MS);
+}
+
 export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
   return {
     key: entry.code,
     code: displayDomesticStockCode(entry.code),
     name: entry.name,
-    exchange: entry.exchange_name,
+    exchange: exchangeDisplayName(entry.exchange_name),
     sector: null,
   };
 }
@@ -150,8 +221,8 @@ export function overseasRow(entry: OverseasWatchlistEntry): WatchRow {
     key: entry.symbol,
     code: entry.symbol,
     name: entry.name,
-    exchange: entry.exchange,
-    sector: entry.sector,
+    exchange: exchangeDisplayName(entry.exchange),
+    sector: watchlistSectorText(entry.sector),
   };
 }
 
@@ -244,16 +315,35 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     }
 
     let cancelled = false;
+    let retryHandle: number | undefined;
     setSearching(true);
     const subscribed = new Set(subscribedSignature.split(","));
     const handle = window.setTimeout(async () => {
       try {
-        const overseas = tab === "overseas"
-          ? await searchOverseasWatchlistEntries(keyword)
-          : null;
-        const next: WatchCandidate[] =
-          tab === "domestic"
-            ? (
+        if (tab === "overseas") {
+          await searchOverseasWithPartialRetry(
+            () => searchOverseasWatchlistEntries(keyword),
+            (overseas) => {
+              setCandidates(overseas.entries.map((entry) => ({
+                market: "overseas",
+                entry,
+                key: entry.symbol,
+                code: entry.symbol,
+                name: entry.name,
+                exchange: exchangeDisplayName(entry.exchange),
+                sector: watchlistSectorText(entry.sector),
+                already: subscribed.has(entry.symbol),
+              })));
+              setSearchNotice(overseasSearchNotice(overseas));
+              setSearchError(null);
+              setSearching(false);
+            },
+            () => cancelled,
+            (run, ms) => { retryHandle = window.setTimeout(run, ms); },
+          );
+          return;
+        }
+        const next: WatchCandidate[] = (
                 await searchSymbols(keyword, DOMESTIC_SEARCH_LIMIT)
               ).items.map((symbol) => {
                 const key = normalizeDomesticStockCodeWithPrefix(symbol.code);
@@ -263,37 +353,23 @@ export function useWatchlistPreview(): WatchlistPreviewState {
                   key,
                   code: displayDomesticStockCode(symbol.code),
                   name: symbol.name,
-                  exchange: symbol.exchange_name,
+                  exchange: exchangeDisplayName(symbol.exchange_name),
                   sector: null,
                   already: subscribed.has(key),
                 };
-              })
-            : overseas!.entries.map((entry) => ({
-                market: "overseas",
-                entry,
-                key: entry.symbol,
-                code: entry.symbol,
-                name: entry.name,
-                exchange: entry.exchange,
-                sector: entry.sector,
-                already: subscribed.has(entry.symbol),
-              }));
+              });
         if (cancelled) {
           return;
         }
         setCandidates(next);
-        setSearchNotice(overseas?.partial
-          ? "종목 목록을 불러오는 중 — 일부 결과만 표시"
-          : overseas?.stale
-            ? "종목 목록 갱신 지연 — 이전 결과 표시"
-            : overseas?.warning ?? null);
+        setSearchNotice(null);
         setSearchError(null);
       } catch (error) {
         if (cancelled) {
           return;
         }
         setCandidates([]);
-        setSearchError(errorText(error));
+        setSearchError(watchlistErrorText(error));
       } finally {
         if (!cancelled) {
           setSearching(false);
@@ -304,6 +380,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     return () => {
       cancelled = true;
       window.clearTimeout(handle);
+      if (retryHandle !== undefined) window.clearTimeout(retryHandle);
     };
   }, [query, tab, subscribedSignature]);
 
@@ -329,7 +406,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           ? await syncDomesticTrendWatchlist(next as WatchlistEntrySeed[])
           : await syncOverseasTrendWatchlist(next as OverseasWatchlistEntry[]);
       if (response.status !== "success") {
-        throw new Error(response.message || "게이트웨이가 저장 실패를 응답했습니다.");
+        throw new Error("저장 응답 실패");
       }
       setNotice({ tone: "ok", text: successText });
       // 저장 후 목록 재조회 — 서버가 정규화·정렬한 결과로 화면을 맞춘다.
@@ -347,7 +424,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
         );
       }
     } catch (error) {
-      setNotice({ tone: "error", text: `저장 실패 — ${errorText(error)}` });
+      setNotice({ tone: "error", text: `저장 실패 — ${watchlistErrorText(error)}` });
     } finally {
       setSaving(false);
     }
@@ -359,7 +436,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     }
     setNotice({
       tone: "error",
-      text: "게이트웨이 응답이 없어 저장할 수 없습니다. 지금 목록은 샘플입니다.",
+      text: "서버 응답이 없어 저장할 수 없습니다. 지금 목록은 샘플입니다.",
     });
     return true;
   };
