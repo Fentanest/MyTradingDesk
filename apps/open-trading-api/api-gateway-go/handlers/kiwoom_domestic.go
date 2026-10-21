@@ -1,14 +1,17 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 )
 
 func kiwoomAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
@@ -35,18 +38,37 @@ func kiwoomAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile), "balance")
 	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
 	if err != nil {
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		logBrokerReadFailure("kiwoom", "kt00018", err)
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
+			stale["stale"] = true
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	_, summary := kiwoomNormalizeBalance(raw)
-	return c.JSON(successEnvelope("kt00018", summary))
+	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	summary["cached_at"] = observedAt
+	result := successEnvelope("kt00018", summary)
+	if depositErr != nil {
+		return c.JSON(result)
+	}
+	// Preserve the last success for failures; normal balance requests still fetch.
+	storeMarketCache(cacheKey, "kt00018", result, 0, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
 }
 
 func kiwoomHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
 	if err != nil {
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		logBrokerReadFailure("kiwoom", "kt00018", err)
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	holdings, _ := kiwoomNormalizeBalance(raw)
 	return c.JSON(successEnvelope("kt00018", holdings))
@@ -72,23 +94,11 @@ func kiwoomBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPr
 		},
 	)
 	if err != nil {
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		logBrokerReadFailure("kiwoom", "kt00010", err)
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	amount := kiwoomLooseInt(raw["ord_alowa"])
-	if amount == 0 {
-		amount = kiwoomLooseInt(raw["wthd_alowa"])
-	}
-	quantity := int64(0)
-	if price > 0 && amount > 0 {
-		quantity = amount / int64(price)
-	}
-	return c.JSON(successEnvelope("kt00010", fiber.Map{
-		"stock_code":       normalizeStockCode(code),
-		"price":            price,
-		"amount":           amount,
-		"quantity":         quantity,
-		"amount_formatted": fmt.Sprintf("%d원", amount),
-	}))
+	amount, valid := portfolioRequiredNumber(raw, "ord_alowa", "wthd_alowa")
+	return c.JSON(successEnvelope("kt00010", domesticCashBuyable(code, price, amount, valid)))
 }
 
 func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
@@ -97,26 +107,16 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
 		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload)))
 	}
-	_, raw, err := d.Kiwoom.Call(
-		c.Context(),
-		profile,
-		"/api/dostk/acnt",
-		"ka10075",
-		map[string]any{
-			"all_stk_tp": "0",
-			"trde_tp":    "0",
-			"stex_tp":    "1",
-			"stk_cd":     "",
-		},
-	)
+	raw, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
 	if err != nil {
+		logBrokerReadFailure("kiwoom", "ka10075", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	orders := kiwoomNormalizePendingOrders(raw)
 	out := successEnvelope("ka10075", fiber.Map{
@@ -152,13 +152,14 @@ func kiwoomOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		_, raw, err = d.Kiwoom.Call(c.Context(), profile, "/api/dostk/acnt", apiID, body)
 	}
 	if err != nil {
+		logBrokerReadFailure("kiwoom", apiID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	orders := kiwoomNormalizeOrderHistory(raw)
 	if apiID == "kt00015" {
@@ -179,16 +180,21 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	_, raw, err := kiwoomEvaluationBalance(c, d, profile)
 	if err != nil {
+		logBrokerReadFailure("kiwoom", "kt00018", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	holdings, summary := kiwoomNormalizeBalance(raw)
+	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	result := successEnvelope("kt00018", fiber.Map{
+		"cached_at":        observedAt,
 		"deposit":          summary,
 		"holdings":         holdings,
 		"holdings_count":   len(holdings),
@@ -196,6 +202,9 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		"provider_display": executionProviderDisplay("kiwoom"),
 		"account_profile":  normalizeExecutionProfile(profile),
 	})
+	if depositErr != nil {
+		return c.JSON(result)
+	}
 	storeMarketCache(cacheKey, "kt00018", result, orderAccountCacheTTL, orderAccountCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(result))
 }
@@ -354,9 +363,19 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
 		return nil, fmt.Errorf("kiwoom credentials not configured")
 	}
+	// Read the original order afresh; neither the current session nor client
+	// input is evidence of the exchange where this order was submitted.
+	rawPending, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
+	if err != nil {
+		return nil, err
+	}
+	venue, err := kiwoomOriginalVenue(rawPending, req.OrderNo, req.StockCode)
+	if err != nil {
+		return nil, err
+	}
 	apiID := "kt10003"
 	body := map[string]any{
-		"dmst_stex_tp": "KRX",
+		"dmst_stex_tp": venue,
 		"orig_ord_no":  req.OrderNo,
 		"stk_cd":       normalizeStockCode(req.StockCode),
 		"cncl_qty":     strconv.Itoa(req.Qty),
@@ -365,7 +384,7 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	if req.IsModify {
 		apiID = "kt10002"
 		body = map[string]any{
-			"dmst_stex_tp": "KRX",
+			"dmst_stex_tp": venue,
 			"orig_ord_no":  req.OrderNo,
 			"stk_cd":       normalizeStockCode(req.StockCode),
 			"mdfy_qty":     strconv.Itoa(req.Qty),
@@ -390,16 +409,45 @@ func kiwoomEvaluationBalance(c *fiber.Ctx, d *Deps, profile string) ([]byte, map
 	if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
 		return nil, nil, fmt.Errorf("kiwoom credentials not configured")
 	}
-	return d.Kiwoom.Call(
-		c.Context(),
-		profile,
-		"/api/dostk/acnt",
-		"kt00018",
-		map[string]any{
-			"qry_tp":       "2",
-			"dmst_stex_tp": "KRX",
-		},
-	)
+	raw, err := kiwoomDomesticPages(c.UserContext(), d.Kiwoom, profile, "kt00018",
+		map[string]any{"qry_tp": "2", "dmst_stex_tp": "KRX"}, "acnt_evlt_remn_indv_tot")
+	return nil, raw, err
+}
+
+// kt00001.entr is current KRW deposit (workbook B28:G28), not D+2
+// estimated cash or buying power. kt00018.tot_evlt_amt is securities value.
+// Total valuation adds d2_entra (B89:G89), so unsettled buys are counted once.
+// Keep a failed/missing leg unknown and out of the complete account cache.
+func kiwoomAddDeposit(c *fiber.Ctx, d *Deps, profile string, raw map[string]any, summary fiber.Map) error {
+	summary["settlement_deposit"], summary["settlement_deposit_state"] = nil, "unavailable"
+	summary["deposit"], summary["total_eval"] = nil, nil
+	summary["cash_state"], summary["valuation_status"] = "unavailable", "partial"
+	_, cash, err := d.Kiwoom.Call(c.UserContext(), profile, "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
+	if err != nil {
+		logBrokerReadFailure("kiwoom", "kt00001", err)
+		return err
+	}
+	addSettlementDeposit(summary, cash, "d2_entra")
+	deposit, valid := portfolioRequiredNumber(cash, "entr")
+	if !valid {
+		return fmt.Errorf("kiwoom deposit unavailable")
+	}
+	summary["deposit"], summary["cash_state"] = deposit, "actual"
+	settlementDeposit, valid := portfolioRequiredNumber(cash, "d2_entra")
+	if !valid {
+		return fmt.Errorf("kiwoom D+2 deposit unavailable")
+	}
+	summarySource := firstObjectByKeys(raw, "acnt_evlt_remn_tot", "output", "data")
+	if summarySource == nil {
+		summarySource = raw
+	}
+	evaluation, valid := portfolioRequiredNumber(summarySource, "tot_evlt_amt")
+	if !valid {
+		return fmt.Errorf("kiwoom evaluation unavailable")
+	}
+	summary["total_eval"] = evaluation + settlementDeposit
+	summary["valuation_status"] = "complete"
+	return nil
 }
 
 func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
@@ -416,18 +464,20 @@ func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 			"quantity":      mapFirstInt(item, "rmnd_qty", "qty", "quantity"),
 			"avg_price":     mapFirstInt(item, "pur_pric", "avg_price"),
 			"current_price": mapFirstInt(item, "cur_prc", "current_price"),
-			"eval_amount":   mapFirstInt(item, "evlt_amt", "eval_amount"),
+			"eval_amount":   mapFirstInt(item, "evlt_amt"),
 			"profit_loss":   mapFirstInt(item, "evltv_prft", "profit_loss"),
 			"profit_rate":   mapFirstFloat(item, "prft_rt", "profit_rate"),
 		})
 	}
 	purchaseAmount := mapFirstInt(summarySource, "tot_pur_amt", "purchase_amount")
-	evalAmount := mapFirstInt(summarySource, "tot_evlt_amt", "eval_amount")
+	evalAmount := mapFirstInt(summarySource, "tot_evlt_amt")
 	profitLoss := mapFirstInt(summarySource, "tot_evlt_pl", "profit_loss")
 	return holdings, fiber.Map{
-		"purchase_amount": purchaseAmount,
-		"eval_amount":     evalAmount,
-		"profit_loss":     profitLoss,
+		"settlement_deposit":       nil,
+		"settlement_deposit_state": "unavailable",
+		"purchase_amount":          purchaseAmount,
+		"eval_amount":              evalAmount,
+		"profit_loss":              profitLoss,
 	}
 }
 
@@ -436,13 +486,14 @@ func kiwoomNormalizePendingOrders(raw map[string]any) []fiber.Map {
 	orders := make([]fiber.Map, 0, len(items))
 	for _, item := range items {
 		orders = append(orders, fiber.Map{
+			"venue":        kiwoomOrderVenue(item),
 			"order_no":     mapFirstString(item, "ord_no", "order_no"),
 			"stock_code":   normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":   mapFirstString(item, "stk_nm", "stock_name"),
 			"order_type":   firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),
 			"order_qty":    mapFirstInt(item, "ord_qty", "order_qty"),
 			"order_price":  mapFirstInt(item, "ord_pric", "order_price"),
-			"filled_qty":   mapFirstInt(item, "ccld_qty", "filled_qty"),
+			"filled_qty":   mapFirstInt(item, "cntr_qty", "ccld_qty", "filled_qty"),
 			"unfilled_qty": mapFirstInt(item, "oso_qty", "unfilled_qty"),
 			"order_time":   mapFirstString(item, "tm", "order_time"),
 		})
@@ -637,4 +688,96 @@ func (b kiwoomBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduc
 		return unsupportedProduct(c, b.Name(), product, operation)
 	}
 	return handleOverseasBrokerAccount(c, d, b, operation)
+}
+
+func kiwoomPendingPages(ctx context.Context, client *kiwoom.Client, profile string) (map[string]any, error) {
+	return kiwoomDomesticPages(ctx, client, profile, "ka10075",
+		map[string]any{"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "0", "stk_cd": ""}, "oso")
+}
+
+// A partial result is returned only alongside an error, for portfolio coverage.
+// Desktop callers must not cache it as a complete account or pending list.
+func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, onPage ...func()) (map[string]any, error) {
+	if client == nil {
+		return nil, fmt.Errorf("조회 실패")
+	}
+	var merged map[string]any
+	rows := []any{}
+	key := ""
+	seen, seenRows := map[string]bool{"": true}, map[string]bool{}
+	for page := 0; page < 20; page++ {
+		_, raw, cont, err := client.CallWithContinuation(ctx, profile, "/api/dostk/acnt", tr, body, key)
+		if err != nil {
+			return merged, err
+		}
+		values, ok := raw[rowsKey].([]any)
+		// ka10075 oso is optional (Required N); an absent list on success is empty.
+		if _, exists := raw[rowsKey]; tr == "ka10075" && rowsKey == "oso" && !exists {
+			values, ok = []any{}, true
+		}
+		if !ok {
+			return merged, fmt.Errorf("조회 실패")
+		}
+		for _, value := range values {
+			if _, ok := value.(map[string]any); !ok {
+				return merged, fmt.Errorf("조회 실패")
+			}
+		}
+		signature, _ := json.Marshal(values)
+		if len(values) > 0 && seenRows[string(signature)] {
+			return merged, fmt.Errorf("조회 미완료")
+		}
+		seenRows[string(signature)] = true
+		for _, observe := range onPage {
+			observe()
+		}
+		if merged == nil {
+			merged = raw
+		}
+		rows = append(rows, values...)
+		merged[rowsKey] = rows
+		if !cont.More {
+			return merged, nil
+		}
+		if seen[cont.NextKey] {
+			return merged, fmt.Errorf("조회 미완료")
+		}
+		seen[cont.NextKey], key = true, cont.NextKey
+	}
+	return merged, fmt.Errorf("조회 미완료")
+}
+
+func kiwoomOrderVenue(row map[string]any) string {
+	if strings.EqualFold(mapFirstString(row, "sor_yn"), "Y") {
+		return "SOR"
+	}
+	switch mapFirstString(row, "stex_tp") {
+	case "1":
+		return "KRX"
+	case "2":
+		return "NXT"
+	}
+	switch venue := strings.TrimSpace(mapFirstString(row, "stex_tp_txt")); venue {
+	case "KRX", "NXT":
+		return venue
+	}
+	return ""
+}
+
+func kiwoomOriginalVenue(raw map[string]any, orderNo, stockCode string) (string, error) {
+	venue := ""
+	for _, row := range firstArrayObjectsByKeys(raw, "oso") {
+		if strings.TrimLeft(mapFirstString(row, "ord_no"), "0") != strings.TrimLeft(orderNo, "0") || normalizeStockCode(mapFirstString(row, "stk_cd")) != normalizeStockCode(stockCode) {
+			continue
+		}
+		candidate := kiwoomOrderVenue(row)
+		if venue != "" || candidate == "" || mapFirstInt(row, "oso_qty") <= 0 {
+			return "", fmt.Errorf("원주문 확인 실패")
+		}
+		venue = candidate
+	}
+	if venue == "" {
+		return "", fmt.Errorf("원주문 확인 실패")
+	}
+	return venue, nil
 }

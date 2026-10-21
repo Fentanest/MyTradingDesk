@@ -1,11 +1,15 @@
 package handlers
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
 )
 
 func lsAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
@@ -28,18 +32,33 @@ func lsAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
+	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "ls", normalizeExecutionProfile(profile), "balance")
 	_, raw, err := lsEvaluationBalance(c, d, profile)
 	if err != nil {
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		logBrokerReadFailure("ls", "t0424", err)
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
+			stale["stale"] = true
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	_, summary := lsNormalizeBalance(raw)
-	return c.JSON(successEnvelope("t0424", summary))
+	summary["cached_at"] = observedAt
+	result := successEnvelope("t0424", summary)
+	// Preserve the last success for failures; normal balance requests still fetch.
+	storeMarketCache(cacheKey, "t0424", result, 0, orderAccountCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(result))
 }
 
 func lsHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	_, raw, err := lsEvaluationBalance(c, d, profile)
 	if err != nil {
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		logBrokerReadFailure("ls", "t0424", err)
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	holdings, _ := lsNormalizeBalance(raw)
 	return c.JSON(successEnvelope("t0424", holdings))
@@ -52,6 +71,7 @@ func lsBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice 
 	}
 	account, password, err := lsAccount(d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "CSPAQ12200", err)
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
 	_, raw, err := d.LS.Call(
@@ -69,31 +89,21 @@ func lsBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice 
 		},
 	)
 	if err != nil {
+		logBrokerReadFailure("ls", "CSPAQ12200", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
 	source := firstObjectByKeys(raw, "CSPAQ12200OutBlock2", "output", "data")
 	if source == nil {
 		source = raw
 	}
-	amount := int(mapFirstInt(source, "MnyOrdAbleAmt", "OrdAbleAmt", "Dps", "D2Dps", "cashBuyingPower", "amount"))
-	price := requestPrice
-	quantity := 0
-	if price > 0 && amount > 0 {
-		quantity = amount / price
-	}
-	out := successEnvelope("CSPAQ12200", fiber.Map{
-		"stock_code":       normalizeStockCode(code),
-		"price":            price,
-		"amount":           amount,
-		"quantity":         quantity,
-		"amount_formatted": formatWon(amount),
-	})
+	amount, valid := portfolioRequiredNumber(source, "MnyOrdAbleAmt", "OrdAbleAmt", "Dps", "D2Dps", "cashBuyingPower", "amount")
+	out := successEnvelope("CSPAQ12200", domesticCashBuyable(code, requestPrice, amount, valid))
 	storeMarketCache(cacheKey, "CSPAQ12200", out, buyableCacheTTL, buyableCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))
 }
@@ -106,12 +116,13 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	account, password, err := lsAccount(d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0425", err)
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
-	_, raw, err := d.LS.Call(
-		c.Context(),
-		profile,
-		"/stock/accno",
+	// t0425 queries the current book; it has no date input. Capture before I/O.
+	bookDate := kstDate()
+	raw, err := lsDomesticPages(
+		c.UserContext(), d.LS, profile,
 		"t0425",
 		map[string]any{
 			"t0425InBlock": map[string]any{
@@ -126,15 +137,16 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 		},
 	)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0425", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	orders := lsNormalizeOrders(raw, true)
+	orders := lsNormalizeOrders(raw, true, bookDate)
 	out := successEnvelope("t0425", fiber.Map{
 		"orders":      orders,
 		"total_count": len(orders),
@@ -151,12 +163,13 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	account, password, err := lsAccount(d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0425", err)
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
-	_, raw, err := d.LS.Call(
-		c.Context(),
-		profile,
-		"/stock/accno",
+	// t0425 queries the current book; it has no date input. Capture before I/O.
+	bookDate := kstDate()
+	raw, err := lsDomesticPages(
+		c.UserContext(), d.LS, profile,
 		"t0425",
 		map[string]any{
 			"t0425InBlock": map[string]any{
@@ -171,15 +184,16 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		},
 	)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0425", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	orders := lsNormalizeOrders(raw, false)
+	orders := lsNormalizeOrders(raw, false, bookDate)
 	out := successEnvelope("t0425", fiber.Map{
 		"orders":      orders,
 		"total_count": len(orders),
@@ -195,16 +209,20 @@ func lsOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	}
 	_, raw, err := lsEvaluationBalance(c, d, profile)
 	if err != nil {
+		logBrokerReadFailure("ls", "t0424", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"] = err.Error()
-			return c.JSON(stale)
+			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	holdings, summary := lsNormalizeBalance(raw)
 	result := successEnvelope("t0424", fiber.Map{
+		"cached_at":        observedAt,
 		"deposit":          summary,
 		"holdings":         holdings,
 		"holdings_count":   len(holdings),
@@ -373,10 +391,8 @@ func lsEvaluationBalance(c *fiber.Ctx, d *Deps, profile string) ([]byte, map[str
 	if err != nil {
 		return nil, nil, err
 	}
-	return d.LS.Call(
-		c.Context(),
-		profile,
-		"/stock/accno",
+	raw, err := lsDomesticPages(
+		c.UserContext(), d.LS, profile,
 		"t0424",
 		map[string]any{
 			"t0424InBlock": map[string]any{
@@ -390,6 +406,7 @@ func lsEvaluationBalance(c *fiber.Ctx, d *Deps, profile string) ([]byte, map[str
 			},
 		},
 	)
+	return nil, raw, err
 }
 
 func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
@@ -424,6 +441,7 @@ func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 		"profit_loss":           profitLoss,
 		"profit_loss_formatted": formatSignedWon(profitLoss),
 	}
+	addSettlementDeposit(summary, summarySource, "sunamt1", "Sunamt1")
 	if deposit, state := portfolioCashValue(summarySource, "sunamt1", "Sunamt1"); state == portfolioCashActual {
 		depositInt := int64(deposit)
 		summary["deposit"] = depositInt
@@ -436,7 +454,7 @@ func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 	return holdings, summary
 }
 
-func lsNormalizeOrders(raw map[string]any, pendingOnly bool) []fiber.Map {
+func lsNormalizeOrders(raw map[string]any, pendingOnly bool, requestDate ...string) []fiber.Map {
 	items := firstArrayObjectsByKeys(raw, "t0425OutBlock1", "T0425OutBlock1", "output1", "orders")
 	orders := make([]fiber.Map, 0, len(items))
 	for _, item := range items {
@@ -457,6 +475,10 @@ func lsNormalizeOrders(raw map[string]any, pendingOnly bool) []fiber.Map {
 		if avgPrice == 0 {
 			avgPrice = mapFirstInt(item, "price", "Price", "order_price")
 		}
+		orderDate := mapFirstString(item, "orddt", "OrdDt", "ord_dt", "order_date")
+		if orderDate == "" && len(requestDate) > 0 {
+			orderDate = requestDate[0]
+		}
 		orders = append(orders, fiber.Map{
 			"order_no":                  orderNo,
 			"orgordno":                  asString(item["orgordno"]),
@@ -474,7 +496,7 @@ func lsNormalizeOrders(raw map[string]any, pendingOnly bool) []fiber.Map {
 			"total_filled_amount":       avgPrice * filledQty,
 			"filled_qty":                filledQty,
 			"unfilled_qty":              unfilledQty,
-			"order_date":                kstDate(),
+			"order_date":                orderDate,
 			"order_time":                mapFirstString(item, "ordtime", "OrdTime", "order_time"),
 			"cancelled":                 strings.Contains(mapFirstString(item, "status", "Status"), "취소"),
 			"status":                    firstNonEmptyString(mapFirstString(item, "status", "Status"), "open"),
@@ -577,4 +599,106 @@ func (lsBroker) ValidateResolution(req OrderResolutionRequest, revision string, 
 		return fiber.NewError(400, "LS broker stop unsupported")
 	}
 	return nil
+}
+
+// Both the body CTS and transport continuation key belong to the same page.
+// Preserve the first summary (account-wide totals), append only detail rows.
+func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string, body map[string]any, onPage ...func()) (map[string]any, error) {
+	inputKey, outputKey, rowsKey := tr+"InBlock", tr+"OutBlock", tr+"OutBlock1"
+	cursorField := "cts_expcode"
+	if tr == "t0425" {
+		cursorField = "cts_ordno"
+	}
+	input := map[string]any{}
+	for k, v := range asMap(body[inputKey]) {
+		input[k] = v
+	}
+	request := map[string]any{inputKey: input}
+	var merged map[string]any
+	rows := []any{}
+	key := ""
+	seen, seenRows := map[string]bool{}, map[string]bool{}
+	for page := 0; page < 20; page++ {
+		_, raw, err := client.CallWithContinuation(ctx, profile, "/stock/accno", tr, request, key)
+		if err != nil && lsReadNoData(raw, tr) {
+			err = nil
+		}
+		if err != nil {
+			return merged, err
+		}
+		if len(asMap(raw[outputKey])) == 0 {
+			return merged, fmt.Errorf("조회 실패")
+		}
+		values, ok := raw[rowsKey].([]any)
+		if !ok {
+			return merged, fmt.Errorf("조회 실패")
+		}
+		for _, value := range values {
+			if _, ok := value.(map[string]any); !ok {
+				return merged, fmt.Errorf("조회 실패")
+			}
+		}
+		signature, _ := json.Marshal(values)
+		if len(values) > 0 && seenRows[string(signature)] {
+			return merged, fmt.Errorf("조회 미완료")
+		}
+		seenRows[string(signature)] = true
+		for _, observe := range onPage {
+			observe()
+		}
+		if merged == nil {
+			merged = raw
+		}
+		rows = append(rows, values...)
+		merged[rowsKey] = rows
+		transport := asMap(raw["_ls_transport"])
+		cursor := strings.TrimSpace(mapString(asMap(raw[outputKey]), cursorField))
+		// t0424 also returns "0" in production. Only an empty body CTS
+		// proves completion when the header does not request another page.
+		if strings.TrimSpace(mapString(transport, "tr_cont")) != "Y" {
+			if cursor == "" {
+				return merged, nil
+			}
+			return merged, fmt.Errorf("조회 미완료")
+		}
+		key = strings.TrimSpace(mapString(transport, "tr_cont_key"))
+		if key == "" || cursor == "" || (seen["key:"+key] || seen["cursor:"+cursor]) {
+			return merged, fmt.Errorf("조회 미완료")
+		}
+		seen["key:"+key], seen["cursor:"+cursor] = true, true
+		input[cursorField] = cursor
+	}
+	return merged, fmt.Errorf("조회 미완료")
+}
+
+// A documented no-history business response is not a generic success code.
+// Require the exact code/message, an explicitly empty detail list, and the
+// final-page signal. Domestic summaries must exist; cash values still need
+// their own validation. Overseas no-data keeps its observed N-only boundary.
+func lsReadNoData(raw map[string]any, tr string) bool {
+	rowsKey := ""
+	transport := asMap(raw["_ls_transport"])
+	final := asString(transport["tr_cont"]) == "N"
+	switch tr {
+	case "t0424", "t0425":
+		rowsKey = tr + "OutBlock1"
+		summary := asMap(raw[tr+"OutBlock"])
+		if len(summary) == 0 {
+			return false
+		}
+		cursorField := "cts_expcode"
+		if tr == "t0425" {
+			cursorField = "cts_ordno"
+		}
+		final = strings.TrimSpace(mapString(transport, "tr_cont")) != "Y" && strings.TrimSpace(mapString(summary, cursorField)) == ""
+	case "COSOQ00201":
+		rowsKey = tr + "OutBlock4"
+	default:
+		return false
+	}
+	rows, ok := raw[rowsKey].([]any)
+	return ok && len(rows) == 0 &&
+		asString(raw["rsp_cd"]) == "02679" &&
+		strings.TrimSpace(asString(raw["rsp_msg"])) == "조회내역이 없습니다." &&
+		asInt(transport["http_status"]) == 200 && final
 }

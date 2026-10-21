@@ -47,7 +47,7 @@ type kisUSDCase struct {
 
 func kisDomesticPage(next, code string) string {
 	return `{"rt_cd":"0","ctx_area_fk100":"F^01","ctx_area_nk100":"` + next + `","output1":[{"pdno":"` + code +
-		`","prdt_name":"x","hldg_qty":"1","pchs_avg_pric":"100","prpr":"110","evlu_amt":"110"}],"output2":[{"dnca_tot_amt":"1000","tot_loan_amt":"0"}]}`
+		`","prdt_name":"x","hldg_qty":"1","pchs_avg_pric":"100","prpr":"110","evlu_amt":"110"}],"output2":[{"dnca_tot_amt":"1000","prvs_rcdl_excc_amt":"1000","tot_loan_amt":"0"}]}`
 }
 
 func kisOverseasPage(next, symbol string) string {
@@ -107,7 +107,7 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 	source := gatewayPortfolioSource{provider: "kis", deps: &Deps{Auth: manager, KIS: kis.NewClient(manager), DataRoot: t.TempDir()}}
 
 	base := kisUSDCase{
-		domestic:       `{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"1000","tot_loan_amt":"0"}]}`,
+		domestic:       `{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"1000","prvs_rcdl_excc_amt":"1000","tot_loan_amt":"0"}]}`,
 		overseas:       `{"rt_cd":"0","msg_cd":"KIOK0560","output1":[],"output2":{"frcr_pchs_amt1":"0.00","tot_evlu_pfls_amt":"0.00"}}`,
 		present:        `{"rt_cd":"0","output1":[],"output2":[],"output3":{"tot_dncl_amt":"0"}}`,
 		margin:         kisMarginUSDZero,
@@ -205,7 +205,7 @@ func TestPortfolioKISUSDCashExplicitOnly(t *testing.T) {
 		c.wantStatus = "partial"
 	})
 	add("domestic loan stays partial", func(c *kisUSDCase) {
-		c.domestic = `{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"1000","tot_loan_amt":"1"}]}`
+		c.domestic = `{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"1000","prvs_rcdl_excc_amt":"1000","tot_loan_amt":"1"}]}`
 		c.wantStatus = "partial"
 	})
 	// USD cash zero says nothing about USD holdings.

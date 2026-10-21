@@ -1,16 +1,59 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
 )
+
+var brokerReadCodePatterns = map[string]*regexp.Regexp{
+	"kis":    regexp.MustCompile(`^kis api error: [0-9]+ ([A-Z]{3}[0-9]{5}|[A-Z]{4}[0-9]{4})(?: |$)`),
+	"kiwoom": regexp.MustCompile(`^kiwoom api error: return_code=([0-9]{1,6})(?: |$)`),
+	"ls":     regexp.MustCompile(`^ls api error: ([0-9]{5}|[A-Z]{3}[0-9]{5})(?: |$)`),
+	"toss":   regexp.MustCompile(`^toss api error: ([A-Z][A-Z0-9_]{0,63})(?: |$)`),
+}
+
+// Never log the upstream error itself: it may contain credentials, account
+// identifiers or an entire response. Only known code syntax and fixed reasons
+// cross this diagnostic boundary. broker/TR are constants from read call sites.
+func logBrokerReadFailure(broker, tr string, cause error) {
+	code, reason := "unknown", "read_failed"
+	if cause != nil {
+		message := cause.Error()
+		if pattern := brokerReadCodePatterns[broker]; pattern != nil {
+			if match := pattern.FindStringSubmatch(message); len(match) == 2 {
+				code, reason = match[1], "broker_rejected"
+			}
+		}
+		if code == "unknown" {
+			switch {
+			case errors.Is(cause, context.DeadlineExceeded):
+				reason = "timeout"
+			case errors.Is(cause, context.Canceled):
+				reason = "cancelled"
+			case strings.Contains(message, "조회 미완료"), strings.Contains(message, "continuation"), strings.Contains(message, "cursor"):
+				reason = "pagination_incomplete"
+			case strings.Contains(message, "schema"), strings.Contains(message, "decode"), message == "조회 실패":
+				reason = "invalid_response"
+			case strings.Contains(message, "credentials"), strings.Contains(message, "config"):
+				reason = "configuration_unavailable"
+			case strings.Contains(message, "request"), strings.Contains(message, "transport"), strings.Contains(message, "status"):
+				reason = "transport_failed"
+			}
+		}
+	}
+	log.Printf("broker_read_failed broker=%s tr=%s code=%s reason=%s", broker, tr, code, reason)
+}
 
 func successEnvelope(trID string, data any) fiber.Map {
 	return fiber.Map{
@@ -391,6 +434,7 @@ func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 				"total_eval_formatted":  strconv.Itoa(asInt(row["tot_evlu_amt"])),
 				"profit_loss_formatted": strconv.Itoa(asInt(row["evlu_pfls_smtl_amt"])),
 			}
+			addSettlementDeposit(summary, row, "prvs_rcdl_excc_amt")
 			summary["deposit_formatted"] = formatWon(summary["deposit"])
 			summary["total_eval_formatted"] = formatWon(summary["total_eval"])
 			summary["profit_loss_formatted"] = formatSignedWon(summary["profit_loss"])
@@ -401,15 +445,57 @@ func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 
 func defaultBalanceSummary() fiber.Map {
 	return fiber.Map{
-		"deposit":               0,
-		"total_eval":            0,
-		"purchase_amount":       0,
-		"eval_amount":           0,
-		"profit_loss":           0,
-		"deposit_formatted":     formatWon(0),
-		"total_eval_formatted":  formatWon(0),
-		"profit_loss_formatted": formatSignedWon(0),
+		"settlement_deposit":       nil,
+		"settlement_deposit_state": "missing",
+		"deposit":                  0,
+		"total_eval":               0,
+		"purchase_amount":          0,
+		"eval_amount":              0,
+		"profit_loss":              0,
+		"deposit_formatted":        formatWon(0),
+		"total_eval_formatted":     formatWon(0),
+		"profit_loss_formatted":    formatSignedWon(0),
 	}
+}
+
+// addSettlementDeposit exposes only whole, non-negative KRW as a JSON integer.
+// It deliberately does not change display deposit or total valuation semantics.
+func addSettlementDeposit(summary fiber.Map, row map[string]any, keys ...string) {
+	summary["settlement_deposit"], summary["settlement_deposit_state"] = nil, "missing"
+	value := firstMapValue(row, keys...)
+	if value == nil {
+		return
+	}
+	raw := strings.ReplaceAll(strings.TrimSpace(fmt.Sprint(value)), ",", "")
+	if number, ok := value.(float64); ok {
+		raw = strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	if raw == "" {
+		return
+	}
+	if strings.HasPrefix(raw, "-") {
+		summary["settlement_deposit_state"] = "negative"
+		return
+	}
+	amount, err := strconv.ParseUint(strings.TrimPrefix(raw, "+"), 10, 64)
+	if err != nil {
+		summary["settlement_deposit_state"] = "invalid"
+		return
+	}
+	summary["settlement_deposit"], summary["settlement_deposit_state"] = amount, "actual"
+}
+
+// The cache is shallow-cloned by callers. Copy both nested maps before clearing
+// executable cash on a failed refresh, retaining the last display observation.
+func clearStaleSettlementDeposit(payload fiber.Map) {
+	data := cloneMarketPayload(fiber.Map(asMap(payload["data"])))
+	summary := data
+	if nested := asMap(data["deposit"]); nested != nil {
+		summary = cloneMarketPayload(fiber.Map(nested))
+		data["deposit"] = summary
+	}
+	summary["settlement_deposit"], summary["settlement_deposit_state"] = nil, "unavailable"
+	payload["data"] = data
 }
 
 func normalizedBuyable(trID string, raw []byte, code string, price int) (fiber.Map, error) {
@@ -460,6 +546,7 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 		orders = append(orders, fiber.Map{
 			"order_no":     orderNo,
 			"org_no":       asString(row["ord_orgno"]),
+			"venue":        mapString(row, "excg_id_dvsn_Cd", "excg_id_dvsn_cd", "EXCG_ID_DVSN_CD"),
 			"stock_code":   asString(row["pdno"]),
 			"stock_name":   asString(row["prdt_name"]),
 			"order_type":   asString(row["sll_buy_dvsn_cd_name"]),
@@ -617,4 +704,48 @@ func formatGrouped(n int64) string {
 		out = append(out, s[i:i+3]...)
 	}
 	return sign + string(out)
+}
+
+// A cash ceiling without an order price cannot establish a market-order quantity.
+// A positive price yields an estimate, never a broker-confirmed hard limit.
+func domesticCashBuyable(code string, price int, amount float64, valid bool) fiber.Map {
+	out := fiber.Map{"stock_code": normalizeStockCode(code), "price": price,
+		"amount": nil, "quantity": nil, "amount_state": "unavailable", "quantity_state": "unavailable"}
+	if !valid || amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return out
+	}
+	out["amount"], out["amount_state"] = amount, "actual"
+	out["amount_formatted"] = formatWon(int(amount))
+	if price > 0 {
+		out["quantity"], out["quantity_state"] = math.Floor(amount/float64(price)), "estimated"
+	}
+	return out
+}
+
+// Desktop lists must reach the provider's final page before entering the cache.
+func kisDomesticRead(d *Deps, ctx context.Context, userID, mode, path, trID string, params map[string]string, _ any) ([]byte, error) {
+	pages, end, err := kisAccountPages(ctx, d, userID, mode, path, trID, params,
+		"CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100")
+	if err != nil {
+		return nil, err
+	}
+	if end != "final" {
+		return nil, fmt.Errorf("조회 미완료")
+	}
+	merged := pages[0].doc
+	rows := []any{}
+	for _, page := range pages {
+		values, ok := page.doc["output1"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("조회 실패")
+		}
+		for _, value := range values {
+			if _, ok := value.(map[string]any); !ok {
+				return nil, fmt.Errorf("조회 실패")
+			}
+		}
+		rows = append(rows, values...)
+	}
+	merged["output1"] = rows
+	return json.Marshal(merged)
 }

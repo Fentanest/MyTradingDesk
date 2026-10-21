@@ -106,6 +106,21 @@ func basePortfolioAccount(provider string, at time.Time) portfoliomodel.Account 
 	}
 }
 
+// observePortfolio records a successful response, never a request or failure.
+// A currency's AsOf is its last received leg; coverage status still determines
+// whether the combined holdings/cash result is complete.
+func (source gatewayPortfolioSource) observePortfolio(account *portfoliomodel.Account, currency string) func() {
+	return func() {
+		at := source.observedNow()
+		account.AsOf = at
+		for i := range account.NativeCoverage {
+			if account.NativeCoverage[i].Currency == currency {
+				account.NativeCoverage[i].AsOf = at
+			}
+		}
+	}
+}
+
 func brokerPortfolioLabel(provider string) string {
 	switch provider {
 	case "kis":
@@ -134,10 +149,9 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 	if strings.TrimSpace(userID) == "" {
 		userID = "default"
 	}
-	at := source.observedNow()
-	account := basePortfolioAccount("kis", at)
+	account := basePortfolioAccount("kis", time.Time{})
 	domesticPages, domesticEnd, err := source.kisPortfolioPages(ctx, userID, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R",
-		kisBalanceParams(accountNo, productCode), "CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100")
+		kisBalanceParams(accountNo, productCode), "CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100", source.observePortfolio(&account, "KRW"))
 	if err != nil {
 		return portfoliomodel.SourceAccount{}, fmt.Errorf("KIS domestic balance: %w", err)
 	}
@@ -147,7 +161,7 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 		if err != nil {
 			return portfoliomodel.SourceAccount{}, err
 		}
-		account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
+		account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
 		domesticRowsValid = domesticRowsValid && portfolioHoldingRowsValid(page.doc, "output1", "hldg_qty")
 	}
 	if domesticEnd != "final" {
@@ -168,7 +182,7 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 
 	overseasPages, overseasEnd, overseasErr := source.kisPortfolioPages(ctx, userID, "/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R",
 		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""},
-		"CTX_AREA_FK200", "CTX_AREA_NK200", "ctx_area_fk200", "ctx_area_nk200")
+		"CTX_AREA_FK200", "CTX_AREA_NK200", "ctx_area_fk200", "ctx_area_nk200", source.observePortfolio(&account, "USD"))
 	if overseasErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "US holdings unavailable")
@@ -193,6 +207,9 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			"CANO": accountNo, "ACNT_PRDT_CD": productCode, "WCRC_FRCR_DVSN_CD": "02",
 			"NATN_CD": "000", "TR_MKET_CD": "00", "INQR_DVSN_CD": "00",
 		}, nil, nil)
+	if presentErr == nil {
+		source.observePortfolio(&account, "USD")()
+	}
 	usdGate := ""
 	if presentErr != nil {
 		account.ValuationStatus = "partial"
@@ -210,7 +227,7 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 			account.ValuationStatus = "partial"
 			account.Warnings = append(account.Warnings, "USD cash field unavailable")
 			usdGate = gate
-		} else if amount, gate := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode); gate == "" {
+		} else if amount, gate := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode, source.observePortfolio(&account, "USD")); gate == "" {
 			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
 			setPortfolioCashBasis(&account, "USD", "kis_frcr_dncl_amt1")
 		} else {
@@ -245,17 +262,19 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 	if err != nil {
 		return portfoliomodel.SourceAccount{}, err
 	}
-	at := source.observedNow()
-	account := basePortfolioAccount("kiwoom", at)
+	account := basePortfolioAccount("kiwoom", time.Time{})
 	account.FlowCoverage = &portfoliomodel.FlowCoverage{Status: "not_requested"}
-	_, domestic, err := deps.Kiwoom.Call(ctx, "prod", "/api/dostk/acnt", "kt00018", map[string]any{"qry_tp": "2", "dmst_stex_tp": "KRX"})
-	if err != nil {
+	domestic, err := kiwoomDomesticPages(ctx, deps.Kiwoom, "prod", "kt00018", map[string]any{"qry_tp": "2", "dmst_stex_tp": "KRX"}, "acnt_evlt_remn_indv_tot", source.observePortfolio(&account, "KRW"))
+	if err != nil && domestic == nil {
 		return portfoliomodel.SourceAccount{}, fmt.Errorf("kiwoom domestic balance: %w", err)
 	}
 	holdings, _ := kiwoomNormalizeBalance(domestic)
-	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty"))
-	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
+	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty"))
+	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
 	_, deposit, depositErr := deps.Kiwoom.Call(ctx, "prod", "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
+	if depositErr == nil {
+		source.observePortfolio(&account, "KRW")()
+	}
 	if depositErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "KRW cash unavailable")
@@ -270,6 +289,9 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 		account.Warnings = append(account.Warnings, "liability_present:"+strings.Join(liabilities, ","))
 	}
 	_, overseas, overseasErr := deps.Kiwoom.Call(ctx, "prod", "/api/us/acnt", "ust21070", map[string]any{"stex_tp": "", "stk_cd": ""})
+	if overseasErr == nil {
+		source.observePortfolio(&account, "USD")()
+	}
 	if overseasErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "US holdings unavailable")
@@ -278,6 +300,9 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 		setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(overseas, "result_list", "poss_qty"))
 	}
 	_, overseasCash, cashErr := deps.Kiwoom.Call(ctx, "prod", "/api/us/acnt", "ust21160", map[string]any{})
+	if cashErr == nil {
+		source.observePortfolio(&account, "USD")()
+	}
 	if cashErr != nil {
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "USD cash unavailable")
@@ -334,16 +359,19 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	if err != nil {
 		return portfoliomodel.SourceAccount{}, err
 	}
-	at := source.observedNow()
-	account := basePortfolioAccount("ls", at)
-	_, domestic, err := deps.LS.Call(ctx, "prod", "/stock/accno", "t0424", lsPortfolioBalanceRequest(accountNo, password, "0"))
-	if err != nil {
+	requestDate := source.observedNow().In(mustPortfolioET()).Format("20060102")
+	account := basePortfolioAccount("ls", time.Time{})
+	domestic, err := lsDomesticPages(ctx, deps.LS, "prod", "t0424", lsPortfolioBalanceRequest(accountNo, password, "0"), source.observePortfolio(&account, "KRW"))
+	if err != nil && domestic == nil {
 		return portfoliomodel.SourceAccount{}, portfolioLSError{portfolioLSDiagnostic("t0424", domestic, err)}
 	}
-	_, projected, projectionErr := deps.LS.Call(ctx, "prod", "/stock/accno", "t0424", lsPortfolioBalanceRequest(accountNo, password, "1"))
+	projected, projectionErr := lsDomesticPages(ctx, deps.LS, "prod", "t0424", lsPortfolioBalanceRequest(accountNo, password, "1"), source.observePortfolio(&account, "KRW"))
+	if projectionErr != nil {
+		projected = nil
+	}
 	holdings, _ := lsNormalizePortfolioBalance(domestic, projected)
-	setPortfolioHoldingsCoverage(&account, "KRW", portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty"))
-	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, at)...)
+	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty"))
+	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
 	if amount, state := portfolioCashValue(asMap(domestic["t0424OutBlock"]), "sunamt1"); state == portfolioCashActual {
 		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
 	} else {
@@ -358,16 +386,17 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "liability_present:"+strings.Join(liabilities, ","))
 	}
-	_, overseas, overseasErr := deps.LS.Call(ctx, "prod", "/overseas-stock/accno", "COSOQ00201", map[string]any{"COSOQ00201InBlock1": map[string]any{
-		"RecCnt": 1, "BaseDt": at.In(mustPortfolioET()).Format("20060102"), "CrcyCode": "ALL", "AstkBalTpCode": "00",
-	}})
+	overseas, overseasErr := source.lsPortfolioOverseasPages(ctx, requestDate, source.observePortfolio(&account, "USD"))
+	if overseas != nil {
+		account.Holdings = append(account.Holdings, portfolioLSOverseasHoldings(overseas)...)
+		setPortfolioHoldingsCoverage(&account, "USD", overseasErr == nil && portfolioHoldingRowsValid(overseas, "COSOQ00201OutBlock4", "AstkBalQty"))
+	}
 	if overseasErr != nil {
+		logBrokerReadFailure("ls", "COSOQ00201", overseasErr)
 		account.ValuationStatus = "partial"
 		account.Warnings = append(account.Warnings, "US holdings unavailable")
 		account.Diagnostics = append(account.Diagnostics, portfolioLSDiagnostic("COSOQ00201", overseas, overseasErr))
 	} else {
-		account.Holdings = append(account.Holdings, portfolioLSOverseasHoldings(overseas)...)
-		setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(overseas, "COSOQ00201OutBlock4", "AstkBalQty"))
 		if amount, ok := portfolioLSUSDCash(overseas); ok {
 			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
 		} else {
@@ -379,6 +408,57 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	finalizePortfolioNativeCoverage(&account)
 	enrichPortfolioHoldings(deps.DataRoot, account.Holdings)
 	return portfoliomodel.SourceAccount{Identity: accountNo, Account: account}, nil
+}
+
+// COSOQ00201 has header-only continuation. Keep both currency and holding
+// rows across pages; repeated currency summaries are validated by the cash reader.
+func (source gatewayPortfolioSource) lsPortfolioOverseasPages(ctx context.Context, requestDate string, onPage func()) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	body := map[string]any{"COSOQ00201InBlock1": map[string]any{
+		"RecCnt": 1, "BaseDt": requestDate, "CrcyCode": "ALL", "AstkBalTpCode": "00",
+	}}
+	var merged map[string]any
+	key := ""
+	seen := map[string]bool{"": true}
+	for page := 0; page < 10; page++ {
+		if err := ctx.Err(); err != nil {
+			return merged, err
+		}
+		_, raw, err := source.deps.LS.CallWithContinuation(ctx, "prod", "/overseas-stock/accno", "COSOQ00201", body, key)
+		if err != nil && lsReadNoData(raw, "COSOQ00201") {
+			err = nil
+		}
+		if err != nil {
+			return merged, err
+		}
+		rows, ok := raw["COSOQ00201OutBlock4"].([]any)
+		if !ok {
+			return merged, fmt.Errorf("조회 실패")
+		}
+		for _, row := range rows {
+			if _, ok := row.(map[string]any); !ok {
+				return merged, fmt.Errorf("조회 실패")
+			}
+		}
+		onPage()
+		if merged == nil {
+			merged = raw
+		} else {
+			merged["COSOQ00201OutBlock4"] = append(asArray(merged["COSOQ00201OutBlock4"]), rows...)
+			merged["COSOQ00201OutBlock3"] = append(asArray(merged["COSOQ00201OutBlock3"]), asArray(raw["COSOQ00201OutBlock3"])...)
+		}
+		transport := asMap(raw["_ls_transport"])
+		if strings.TrimSpace(mapString(transport, "tr_cont")) != "Y" {
+			return merged, nil
+		}
+		key = strings.TrimSpace(mapString(transport, "tr_cont_key"))
+		if seen[key] {
+			return merged, fmt.Errorf("조회 미완료")
+		}
+		seen[key] = true
+	}
+	return merged, fmt.Errorf("조회 미완료")
 }
 
 func (source gatewayPortfolioSource) fetchToss(ctx context.Context) (portfoliomodel.SourceAccount, error) {
@@ -412,14 +492,20 @@ func (source gatewayPortfolioSource) fetchToss(ctx context.Context) (portfoliomo
 	if commissionsErr != nil {
 		account.Warnings = append(account.Warnings, "broker commission schedule unavailable")
 	} else {
-		account.BrokerCommissionRates = tossPortfolioCommissionRates(commissionsRaw, account.AsOf)
+		account.BrokerCommissionRates = tossPortfolioCommissionRates(commissionsRaw, source.observedNow())
 		if len(account.BrokerCommissionRates) == 0 {
 			account.Warnings = append(account.Warnings, "broker commission schedule invalid")
 		}
 	}
 	buyingPower, cashErr := tossKRWBuyingPower(ctx, deps.Toss, "prod")
+	if cashErr == nil {
+		source.observePortfolio(&account, "KRW")()
+	}
 	applyTossPortfolioCashPolicy(&account, "KRW", float64(buyingPower), cashErr)
 	usdBuyingPower, usdCashErr := tossBuyingPower(ctx, deps.Toss, "prod", "USD")
+	if usdCashErr == nil {
+		source.observePortfolio(&account, "USD")()
+	}
 	applyTossPortfolioCashPolicy(&account, "USD", usdBuyingPower, usdCashErr)
 	finalizePortfolioNativeCoverage(&account)
 	enrichPortfolioHoldings(deps.DataRoot, account.Holdings)
@@ -655,12 +741,15 @@ func portfolioKISUSDCashGate(raw map[string]any) (float64, string) {
 // an absent USD row, or a pending/unobserved continuation leaves USD cash
 // unconfirmed. The returned gate is "" on success, otherwise the failing check.
 // The caller invokes it only when CTRP6504R had no USD row.
-func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string) (float64, string) {
+func (source gatewayPortfolioSource) kisForeignMarginUSDCash(ctx context.Context, userID, accountNo, productCode string, onPage ...func()) (float64, string) {
 	raw, headers, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
 		"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R",
 		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode}, nil, nil)
 	if err != nil {
 		return 0, "margin_" + kisCallGate(raw, headers, err)
+	}
+	for _, observe := range onPage {
+		observe()
 	}
 	// TWR-T2-BLANK: TTTC2101R has no cursor parameter (workbook 해외증거금
 	// 통화별조회 B30:B31: CANO, ACNT_PRDT_CD only), and production logged
@@ -810,7 +899,12 @@ type kisPortfolioPage struct {
 // "cursor_stalled", "page_repeated" and "page_limit" mean the received pages
 // are not a complete listing. Only a first-page failure is returned as error.
 func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, userID, path, trID string, params map[string]string,
-	fkParam, nkParam, fkField, nkField string) ([]kisPortfolioPage, string, error) {
+	fkParam, nkParam, fkField, nkField string, onPage ...func()) ([]kisPortfolioPage, string, error) {
+	return kisAccountPages(portfolioReadKISContext(ctx), source.deps, userID, "prod", path, trID, params, fkParam, nkParam, fkField, nkField, onPage...)
+}
+
+func kisAccountPages(ctx context.Context, deps *Deps, userID, mode, path, trID string, params map[string]string,
+	fkParam, nkParam, fkField, nkField string, onPage ...func()) ([]kisPortfolioPage, string, error) {
 	query := make(map[string]string, len(params))
 	for key, value := range params {
 		query[key] = value
@@ -818,9 +912,9 @@ func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, user
 	seen := map[string]bool{strings.TrimSpace(query[fkParam]) + "\x00" + strings.TrimSpace(query[nkParam]): true}
 	var pages []kisPortfolioPage
 	var headers map[string]string
-	var previousRows []byte
+	seenRows := map[string]bool{}
 	for len(pages) < kisPortfolioMaxPages {
-		raw, responseHeaders, err := source.deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet, path, trID, query, nil, headers)
+		raw, responseHeaders, err := deps.KIS.CallWithHeaders(ctx, userID, mode, http.MethodGet, path, trID, query, nil, headers)
 		var doc map[string]any
 		if err == nil {
 			if decodeErr := json.Unmarshal(raw, &doc); decodeErr != nil || doc == nil {
@@ -831,13 +925,19 @@ func (source gatewayPortfolioSource) kisPortfolioPages(ctx context.Context, user
 			if len(pages) == 0 {
 				return nil, "", err
 			}
+			// Later-page errors otherwise become only "page_error"; retain the
+			// bounded broker cause before returning partial coverage.
+			logBrokerReadFailure("kis", trID, err)
 			return pages, "page_error", nil
 		}
 		rows, _ := json.Marshal(doc["output1"])
-		if len(pages) > 0 && len(firstArrayObjectsByKeys(doc, "output1")) > 0 && string(rows) == string(previousRows) {
+		if len(pages) > 0 && len(firstArrayObjectsByKeys(doc, "output1")) > 0 && seenRows[string(rows)] {
 			return pages, "page_repeated", nil
 		}
-		previousRows = rows
+		seenRows[string(rows)] = true
+		for _, observe := range onPage {
+			observe()
+		}
 		pages = append(pages, kisPortfolioPage{raw: raw, doc: doc})
 		switch kisContinuationClass(responseHeaders) {
 		case "final":
@@ -1271,7 +1371,7 @@ func portfolioNativeCashBasis(broker, currency string) string {
 	switch broker {
 	case "kis":
 		if currency == "KRW" {
-			return "kis_dnca_tot_amt"
+			return "kis_prvs_rcdl_excc_amt"
 		}
 		return "kis_frcr_dncl_amt_2"
 	case "kiwoom":
@@ -1351,7 +1451,9 @@ func portfolioKISKRWCash(raw map[string]any) (float64, portfolioCashState) {
 	if !ok {
 		return 0, portfolioCashInvalid
 	}
-	return portfolioCashValue(row, "dnca_tot_amt")
+	// KIS 주식잔고조회 B80/G80: D+2 예수금. G92 defines total valuation
+	// as securities valuation + D+2 cash; D+0 dnca_tot_amt is display-only.
+	return portfolioCashValue(row, "prvs_rcdl_excc_amt")
 }
 
 // The existing normalizer is intentionally permissive for historical display.
