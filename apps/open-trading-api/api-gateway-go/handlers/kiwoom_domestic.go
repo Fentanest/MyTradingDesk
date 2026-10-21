@@ -56,8 +56,7 @@ func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 	summary["cached_at"] = observedAt
 	result := successEnvelope("kt00018", summary)
 	if depositErr != nil {
-		result["success"], result["status"], result["message"] = false, "error", "예수금 미확인"
-		return c.Status(fiber.StatusBadGateway).JSON(result)
+		return c.JSON(result)
 	}
 	// Preserve the last success for failures; normal balance requests still fetch.
 	storeMarketCache(cacheKey, "kt00018", result, 0, orderAccountCacheStaleTTL)
@@ -202,8 +201,7 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		"account_profile":  normalizeExecutionProfile(profile),
 	})
 	if depositErr != nil {
-		result["success"], result["status"], result["message"] = false, "error", "예수금 미확인"
-		return c.Status(fiber.StatusBadGateway).JSON(result)
+		return c.JSON(result)
 	}
 	storeMarketCache(cacheKey, "kt00018", result, orderAccountCacheTTL, orderAccountCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(result))
@@ -416,6 +414,7 @@ func kiwoomEvaluationBalance(c *fiber.Ctx, d *Deps, profile string) ([]byte, map
 
 // kt00001.entr is current KRW deposit (workbook B28:G28), not D+2
 // estimated cash or buying power. kt00018.tot_evlt_amt is securities value.
+// Total valuation adds d2_entra (B89:G89), so unsettled buys are counted once.
 // Keep a failed/missing leg unknown and out of the complete account cache.
 func kiwoomAddDeposit(c *fiber.Ctx, d *Deps, profile string, raw map[string]any, summary fiber.Map) error {
 	summary["deposit"], summary["total_eval"] = nil, nil
@@ -430,15 +429,19 @@ func kiwoomAddDeposit(c *fiber.Ctx, d *Deps, profile string, raw map[string]any,
 		return fmt.Errorf("kiwoom deposit unavailable")
 	}
 	summary["deposit"], summary["cash_state"] = deposit, "actual"
+	settlementDeposit, valid := portfolioRequiredNumber(cash, "d2_entra")
+	if !valid {
+		return fmt.Errorf("kiwoom D+2 deposit unavailable")
+	}
 	summarySource := firstObjectByKeys(raw, "acnt_evlt_remn_tot", "output", "data")
 	if summarySource == nil {
 		summarySource = raw
 	}
-	evaluation, valid := portfolioRequiredNumber(summarySource, "tot_evlt_amt", "eval_amount")
+	evaluation, valid := portfolioRequiredNumber(summarySource, "tot_evlt_amt")
 	if !valid {
 		return fmt.Errorf("kiwoom evaluation unavailable")
 	}
-	summary["total_eval"] = evaluation + deposit
+	summary["total_eval"] = evaluation + settlementDeposit
 	summary["valuation_status"] = "complete"
 	return nil
 }
@@ -457,13 +460,13 @@ func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 			"quantity":      mapFirstInt(item, "rmnd_qty", "qty", "quantity"),
 			"avg_price":     mapFirstInt(item, "pur_pric", "avg_price"),
 			"current_price": mapFirstInt(item, "cur_prc", "current_price"),
-			"eval_amount":   mapFirstInt(item, "evlt_amt", "eval_amount"),
+			"eval_amount":   mapFirstInt(item, "evlt_amt"),
 			"profit_loss":   mapFirstInt(item, "evltv_prft", "profit_loss"),
 			"profit_rate":   mapFirstFloat(item, "prft_rt", "profit_rate"),
 		})
 	}
 	purchaseAmount := mapFirstInt(summarySource, "tot_pur_amt", "purchase_amount")
-	evalAmount := mapFirstInt(summarySource, "tot_evlt_amt", "eval_amount")
+	evalAmount := mapFirstInt(summarySource, "tot_evlt_amt")
 	profitLoss := mapFirstInt(summarySource, "tot_evlt_pl", "profit_loss")
 	return holdings, fiber.Map{
 		"purchase_amount": purchaseAmount,

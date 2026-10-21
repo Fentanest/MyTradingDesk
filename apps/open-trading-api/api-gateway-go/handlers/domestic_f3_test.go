@@ -58,7 +58,7 @@ func TestSWP2F3AccountObservationTime(t *testing.T) {
 						w.Header().Set("tr_cont", "D")
 						fmt.Fprint(w, `{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"17"}]}`)
 					case "/api/dostk/acnt":
-						fmt.Fprint(w, `{"return_code":0,"entr":"17","tot_evlt_amt":"0","acnt_evlt_remn_indv_tot":[]}`)
+						fmt.Fprint(w, `{"return_code":0,"entr":"17","d2_entra":"17","tot_evlt_amt":"0","acnt_evlt_remn_indv_tot":[]}`)
 					case "/api/v1/holdings":
 						fmt.Fprint(w, `{"result":{"items":[],"marketValue":{"amount":"0"}}}`)
 					case "/api/v1/buying-power":
