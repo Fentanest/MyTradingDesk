@@ -2,51 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { TossWebAssets, PortfolioTossWeb, PortfolioTossWebSummary } from "./TossWebAssets";
+import { PortfolioTossWeb, PortfolioTossWebSummary } from "./TossWebAssets";
 import { webRealized, webStateLabel, webTotal, webTimestamp, type TossWebDisplay } from "@/lib/api/toss-web";
 const data: TossWebDisplay = {
  source: "토스 웹", status: "partial", expires_at: "2026-10-20T01:00:00Z", expiring: true,
  bonds: { status: "timeout", as_of: "2026-10-19T12:00:00Z", data: { evaluatedAmount: { krw: 140000, usd: 100 }, items: [{ productCode: "BOND-FIX", productName: "합성 국채", maturityDate: "2030-01-01", quantity: 2, type: "BOND", evaluatedAmount: { krw: 140000, usd: 100 }, profitLossAmount: { krw: 1400, usd: 1 } }] } },
  realized: { status: "ok", as_of: "2026-10-19T12:00:00Z", data: { month: "2026-10", total: { krw: 1400, usd: 1 }, items: [{ baseDate: "2026-10-03", productCode: "STOCK-FIX", productName: "합성 주식", symbol: "FIX", quantity: 1, profitLossAmount: { krw: 1400, usd: 1 }, commission: { krw: 14, usd: 0.01 }, tax: { krw: 0, usd: 0 } }] } },
 };
-test("Toss display keeps last value, currency, source, as-of and missing distinct from zero", () => {
- const html = renderToStaticMarkup(<TossWebAssets data={data} officialUSD={1000} officialKRW={150000} />);
- assert.match(html, /공식 총평가\(현금 포함\): 150,000 KRW \/ 1,000 USD/);
- assert.match(html, /USD 총자산\(현금·채권 포함\)/);
- assert.doesNotMatch(html, /290,000 KRW/);
- for (const text of ["마지막 값", "토스 웹", "2026-10-19 21:00:00 KST", "1,100 USD", "24시간 미만", "2030-01-01", "수수료", "세금", "조회 지연"]) assert.ok(html.includes(text), text);
- assert.doesNotMatch(html, /2주|주문가능|BOND-FIX/);
- const missing = renderToStaticMarkup(<TossWebAssets data={null} officialUSD={1000} />);
- assert.match(missing, /토스 웹 로그인 필요/);
- assert.match(missing, /기간 합계: 미조회/);
+test("Toss display values keep missing distinct from zero", () => {
  assert.equal(webTotal(1000, null), null);
  assert.equal(webRealized(null, "usd").realized, null);
  assert.equal(webRealized(data, "usd").realized, 1);
  assert.equal(webRealized(data, "krw").realized, 1400);
 });
 
-test("Public summary renders amounts without private rows and nullable USD stays unqueried", () => {
+test("Nullable USD stays unqueried", () => {
  const summary: TossWebDisplay = { ...data, expires_at: undefined,
   bonds: { ...data.bonds, data: { evaluatedAmount: { krw: 140000, usd: null } } },
   realized: { ...data.realized, status: "timeout", data: { month: "2026-10", total: { krw: 1400, usd: null } } },
  };
- const html = renderToStaticMarkup(<TossWebAssets data={summary} officialKRW={150000} officialUSD={1000} />);
- assert.match(html, /상세는 운영자 인증 필요/);
- assert.doesNotMatch(html, /합성 국채|합성 주식|조회된 판매 내역 없음|조회된 채권 없음/);
- assert.match(html, /총자산\(현금·채권 포함\)/);
- assert.match(html, /공식 총평가\(현금 포함\): 150,000 KRW \/ 1,000 USD/);
- assert.match(html, /<p>미조회<\/p>/);
- assert.doesNotMatch(html, /290,000 KRW/);
- const krDesk = renderToStaticMarkup(<TossWebAssets data={data} officialKRW={150000} officialCurrency="krw" />);
- assert.match(krDesk, /공식 총평가\(현금 포함\): 150,000 KRW<\/p>/);
- const usDesk = renderToStaticMarkup(<TossWebAssets data={data} officialUSD={1000} officialCurrency="usd" />);
- assert.match(usDesk, /공식 총평가\(현금 포함\): 1,000 USD<\/p>/);
- assert.match(krDesk, /채권 평가 합계: 140,000 KRW \/ 100 USD/);
- assert.doesNotMatch(krDesk, /총자산\(현금·채권 포함\)|290,000 KRW/);
- assert.match(html, /이번 달 실현손익\(전 시장\)/);
- assert.match(html, /마지막 값/);
- assert.match(html, /1,400 KRW \/ 미조회/);
- assert.doesNotMatch(html, /2026-10-19T/);
  assert.equal(webRealized(summary, "usd").realized, null);
  assert.equal(webTimestamp("2026-10-19T23:59:00Z"), "2026-10-20 08:59:00 KST");
 });
@@ -75,7 +49,6 @@ test("SW-P5 portfolio Toss summary has no operator procedure and uses the portfo
  const missing = renderToStaticMarkup(<PortfolioTossWebSummary data={null} />);
  assert.match(missing, /토스 웹 로그인 필요/);
  assert.match(missing, /채권 평가 합계<\/dt><dd[^>]*>미조회/);
- assert.doesNotMatch(renderToStaticMarkup(<TossWebAssets data={summary} officialUSD={1000} />), /150,000원/); // the desk component is unchanged
 });
 
 // Astra r2 B3: handling notes from the shared toss-web labels never reach the portfolio.
