@@ -207,11 +207,11 @@ test("W-N2 생성·수정·시작은 세션 미선택/미상 값을 차단한다
   const legacyRow = page
     .getByRole("link", { name: "세션 수정 필요 잡", exact: true })
     .locator("xpath=ancestor::tr");
-  await expect(legacyRow.getByText(/수정 필요 · 저장된 market_session/)).toBeVisible();
+  await expect(legacyRow.getByText(/수정 필요 · 저장된 대상 세션/)).toBeVisible();
   await expect(legacyRow.getByRole("button", { name: "세션 수정 필요 잡 시작" })).toBeDisabled();
 
-  await page.getByRole("button", { name: "새 잡", exact: true }).click();
-  const createDialog = page.getByRole("dialog", { name: "새 워치 잡 · 6단 설정" });
+  await page.getByRole("button", { name: "새 작업", exact: true }).click();
+  const createDialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 6단계 설정" });
   await createDialog.getByLabel("작업 이름").fill("세션 필수 생성 검증");
   await createDialog.locator("select").first().selectOption("bar-close");
   await createDialog.getByRole("button", { name: "2. 감시 종목", exact: true }).click();
@@ -220,7 +220,7 @@ test("W-N2 생성·수정·시작은 세션 미선택/미상 값을 차단한다
   await expect(createDialog.getByText("대상 세션 (필수)", { exact: true })).toBeVisible();
   await createDialog.getByRole("button", { name: "6. 검토·확인", exact: true }).click();
   await createDialog.getByRole("button", { name: "저장", exact: true }).click();
-  await expect(createDialog.getByText(/market_session이 없어 실행할 수 없습니다/).first()).toBeVisible();
+  await expect(createDialog.getByText(/대상 세션이 없어 실행할 수 없습니다/).first()).toBeVisible();
   expect(fixture.mutationRequests()).toBe(0);
   await createDialog.getByRole("button", { name: "취소", exact: true }).click();
 
@@ -230,7 +230,7 @@ test("W-N2 생성·수정·시작은 세션 미선택/미상 값을 차단한다
   await page.getByRole("tab", { name: "설정", exact: true }).click();
   await page.getByRole("button", { name: "6. 검토·확인", exact: true }).click();
   await page.getByRole("button", { name: "저장", exact: true }).click();
-  await expect(page.getByText(/선택한 market_session이 감시 종목 시장과 일치하지 않습니다/).first()).toBeVisible();
+  await expect(page.getByText(/선택한 대상 세션이 감시 종목 시장과 맞지 않습니다/).first()).toBeVisible();
   expect(fixture.mutationRequests()).toBe(0);
 
   const screenshotDir = path.join(artifactDir, "screenshots");

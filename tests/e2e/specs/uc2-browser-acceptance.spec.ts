@@ -287,7 +287,7 @@ test("R3-6b regular/after provider and seed keep source style; legacy and non-D 
   await open(page, Boolean(isMobile));
   await expect(chart).toHaveAttribute("data-desk-session-forming-identity", current.key);
   await expect(badge).toHaveAttribute("data-desk-session-forming-session", "after");
-  await expect(badge).toContainText("정규 기준 보정 시드");
+  await expect(badge).toContainText("오늘 · 정규장 잠정값");
   await shot(page, info, "after-quote-seed");
   current = scene("legacy", "regular", "2026-09-10", base + 37 * 3600, base + 38 * 3600, "legacy", 0);
   await open(page, Boolean(isMobile));

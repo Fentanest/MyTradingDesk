@@ -87,7 +87,7 @@ test("열린 확인창에서 scope가 바뀌면 전송 0건", async ({ page, isM
 });
 for (const provider of ["ls", "kis", "kiwoom", "toss"]) test(`${provider} capability 기반 거래소 선택 렌더`, async ({ page, isMobile }) => {
   const f = await fixture(page, provider); try {
-    await openTicket(page, isMobile); const text = page.getByText("주문 거래소 · 조회 세션 탭과 다를 수 있습니다", { exact: true }); if (provider === "ls") { await expect(text).toBeVisible(); expect(f.capBrokers.every((broker) => broker === "ls"), "hydration 전 KIS capability 0").toBe(true); } else await expect(text).toHaveCount(0); expect(f.sends).toHaveLength(0);
+    await openTicket(page, isMobile); const text = page.getByText("주문 거래소", { exact: true }); if (provider === "ls") { await expect(text).toBeVisible(); expect(f.capBrokers.every((broker) => broker === "ls"), "hydration 전 KIS capability 0").toBe(true); } else await expect(text).toHaveCount(0); expect(f.sends).toHaveLength(0);
   } finally { zeroSends(f); }
 });
 

@@ -446,7 +446,7 @@ test("U5 빌더의 hero·YAML·조건 패널과 열린 menu·toast가 저장 테
     await probe.getByRole("button", { name: /단순 이동평균/ }).first().click();
     await probe.getByRole("tab", { name: /진입 조건/ }).click();
     await probe.getByRole("button", { name: "빠른 추가 패널 토글" }).click();
-    await probe.getByRole("button", { name: "YAML 미리보기 토글" }).click();
+    await probe.getByRole("button", { name: /^YAML (펼치기|접기)$/ }).click();
 
     const hero = probe.getByTestId("builder-theme-hero");
     const yaml = probe.getByTestId("builder-yaml-surface");

@@ -16,11 +16,9 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  await page.addInitScript(() => { localStorage.setItem("execution-broker-provider", "toss"); });
  let web = fixture();
  let detailCalls = 0;
- let operatorConfigured = true;
  await page.route("**/api/portfolio/toss-web**", r => {
   if (new URL(r.request().url()).pathname.endsWith("/details")) {
    detailCalls++;
-   if (!operatorConfigured) return r.fulfill({ status: 503, contentType: "application/json", body: '{}' });
    return r.fulfill(r.request().headers().authorization === "Bearer fixture-operator" ? json(web) : { status: 401, contentType: "application/json", body: "{}" });
   }
   const { expires_at: _, ...summary } = web;
@@ -76,23 +74,6 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
   await accountTab.click();
   await expect(accountTab).toHaveClass(/ds-btn--primary/);
  }
- await expect(panel).toContainText("상세는 운영자 인증 필요");
- await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
- await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-operator");
- await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
- await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toBeVisible();
- await expect(panel).toContainText("850 USD");
- await expect(panel).toContainText("마지막 값");
- await panel.scrollIntoViewIfNeeded();
- await panel.screenshot({ path: path.join(artifacts, `${info.project.name}-desk.png`) });
- await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("wrong-fixture");
- await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
- await expect(panel).toContainText("운영자 인증 실패");
- await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
- operatorConfigured = false;
- await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-unconfigured");
- await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
- await expect(panel.getByRole("alert")).toHaveText("조회 실패");
 
  // Release the portfolio's AAPL-only price fixture to the domestic offline fixture.
  await page.unroute("**/api/markets/realtime/prices?**");

@@ -34,7 +34,7 @@ test("N13 U11 full epoch window and discontinuities",async({page,isMobile})=>{
  for(const theme of ["light","dark"]){
   await page.evaluate((theme)=>{localStorage.setItem("ds-theme",theme);window.dispatchEvent(new StorageEvent("storage",{key:"ds-theme",newValue:theme}));},theme);
   await expect(page.locator("html")).toHaveAttribute("data-theme",theme);
-  await expect(page.getByText("3분 종가 가중평균",{exact:false}).first()).toBeVisible();
+  await expect(page.getByText("거래량 가중평균(3분 종가)",{exact:false}).first()).toBeVisible();
   await expect(page.getByTestId("today-coverage-info")).toContainText("부분 기준");
   await expect.poll(()=>page.getByTestId("today-line").count()).toBeGreaterThan(1);
   await expect(page.getByTestId("today-single").first()).toBeVisible();

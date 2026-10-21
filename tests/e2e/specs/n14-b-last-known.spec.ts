@@ -98,7 +98,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
     await page.locator('[data-desk-symbol="005930"]').click();
   }
   await expect(page.locator("[data-desk-current-price]")).toContainText("71,300");
-  await expect(page.locator("[data-desk-price-source]")).toHaveText("종가 (2026-09-18) · 공식 일봉");
+  await expect(page.locator("[data-desk-price-source]")).toHaveText("일봉 종가 · 2026-09-18");
 
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __n14QuoteSourceCount: () => number }
@@ -287,7 +287,7 @@ test("N14 B 미장 휴장 권위도 정규장 종가를 한 번 bootstrap", asyn
   if (isMobile) await page.locator('[data-desk-symbol="AAPL"]').click();
   await expect(page.locator("[data-desk-us-authority-state]")).toHaveAttribute("data-desk-us-authority-state", "closed");
   await expect(page.locator("[data-desk-current-price]")).toContainText("249.75");
-  await expect(page.locator("[data-desk-price-source]")).toHaveText("종가 (2026-09-18) · 공식 일봉");
+  await expect(page.locator("[data-desk-price-source]")).toHaveText("정규장 종가 · 2026-09-18");
 
   const screenshotDir = path.join(artifactDir, "screenshots", testInfo.project.name);
   mkdirSync(screenshotDir, { recursive: true });

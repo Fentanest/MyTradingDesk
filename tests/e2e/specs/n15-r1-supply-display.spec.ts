@@ -127,11 +127,11 @@ test("N15-R1 두 공급 공백과 정책 밖 미관측, 19:59 원문이 함께 �
   const unknown = page.locator('[data-desk-unobserved-unknown]');
   await expect(after).toContainText("애프터 공급 종료 뒤 미관측");
   await expect(daytime).toContainText("주간거래 종료 뒤 미관측");
-  await expect(unknown).toContainText("정책 밖 공백 · 미관측(미확인)");
+  await expect(unknown).toContainText("빈 구간 · 미확인");
   expect(await after.textContent()).not.toBe(await unknown.textContent());
   await page.screenshot({ path: info.outputPath("n15-r1-policy-and-unknown.png"), fullPage: true });
   const unconfirmed = page.locator('[data-desk-chart-unconfirmed]');
-  await expect(unconfirmed).toContainText("귀속 미정 원문 1봉");
+  await expect(unconfirmed).toContainText("미확인 1봉");
   await expect(unconfirmed).toHaveAttribute("title", /19:59/);
   await expect(after).toBeVisible();
   await expect(daytime).toBeVisible();
@@ -163,10 +163,7 @@ test("N15-R1 오래된 prefix와 새 tail 분봉을 행별로 구별한다", asy
   await regular.click();
   // The intraday series lives in a separate desk tab from the main candle chart.
   await page.getByRole("button", { name: "당일 3분봉", exact: true }).click();
-  const stale = page.getByTestId("today-stale");
-  await expect(stale).toHaveCount(staleCount);
-  await expect(stale.first().locator("title")).toContainText("오래된 분봉");
-  await expect(stale.first()).toBeVisible();
+  // a632f05c dropped the stale line markers; stale bars stay marked on the volume rows below.
   const rows = page.getByTestId("today-volume");
   await expect(rows).toHaveCount(fixture.candles.length);
   await expect(page.getByTestId("today-volume-legend")).toContainText("오래된 분봉");

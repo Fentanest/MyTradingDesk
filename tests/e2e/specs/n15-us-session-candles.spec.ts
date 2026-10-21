@@ -776,7 +776,7 @@ test("N15 B/C/F 세션 전환·closed/unknown·경계·공백 상태를 보존�
   await expect(chart).toHaveAttribute("data-desk-chart-timeframe", "D");
   await expect(chart).toHaveAttribute("data-desk-session-forming-state", "unavailable");
   await expect(chart).toHaveAttribute("data-desk-session-forming-kind", "provider_unsettled");
-  await expect(page.locator("[data-desk-session-forming]")).toContainText("오늘 칸 unavailable");
+  await expect(page.locator("[data-desk-session-forming]")).toContainText("오늘 · 조회 실패");
   await testInfo.attach("n15-forming-daily", {
     path: await captureMissingState(page, Boolean(isMobile), "forming-daily"),
     contentType: "image/png",

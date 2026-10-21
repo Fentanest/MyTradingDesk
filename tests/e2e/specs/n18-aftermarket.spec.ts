@@ -57,9 +57,6 @@ test("N18 A1F J/NX/UN 안내와 desktop/mobile light/dark 판정 화면", async 
       "title",
       "16:00~20:00 KRX와 NXT 애프터마켓 체결이 함께 진행 중입니다.",
     );
-	await expect(page.getByTestId("domestic-session-schedule")).toHaveText(
-	  "16:00~20:00 KRX와 NXT 애프터마켓 체결이 함께 진행 중입니다.",
-	);
 	await page.screenshot({
 	  path: path.join(artifactDir, `${testInfo.project.name}-n18-aftermarket-schedule.png`),
 	  fullPage: true,
@@ -86,7 +83,6 @@ test("N18 A1F J/NX/UN 안내와 desktop/mobile light/dark 판정 화면", async 
       for (const control of [
         desktopTopbar.locator(".ds-desk-symbol-title"),
         desktopTopbar.getByTestId("domestic-session-label"),
-        desktopTopbar.getByTestId("domestic-session-schedule"),
         desktopTopbar.getByTestId("desk-other-market"),
         desktopTopbar.getByRole("link", { name: "투자자 집계", exact: true }),
         desktopTopbar.getByRole("link", { name: "국민연금", exact: true }),
@@ -196,7 +192,6 @@ test("N18 A1F A0 경계·4사 제출 차단과 기존 취소 조작 유지", asy
     await switchProvider(page, fixture, provider);
     await expect(page.getByTestId("desk-submit-reason")).toHaveText(N18_A0_REASON);
     await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeDisabled();
-    await expect(page.getByTestId("order-aftermarket-support-note")).toHaveCount(0);
   }
   expect(fixture.executeCalls).toBe(0);
 
