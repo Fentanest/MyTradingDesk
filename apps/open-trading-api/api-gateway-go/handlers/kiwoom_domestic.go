@@ -50,10 +50,15 @@ func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	_, summary := kiwoomNormalizeBalance(raw)
+	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	summary["cached_at"] = observedAt
 	result := successEnvelope("kt00018", summary)
+	if depositErr != nil {
+		result["success"], result["status"], result["message"] = false, "error", "예수금 미확인"
+		return c.Status(fiber.StatusBadGateway).JSON(result)
+	}
 	// Preserve the last success for failures; normal balance requests still fetch.
 	storeMarketCache(cacheKey, "kt00018", result, 0, orderAccountCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(result))
@@ -184,8 +189,9 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
 	}
-	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	holdings, summary := kiwoomNormalizeBalance(raw)
+	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	result := successEnvelope("kt00018", fiber.Map{
 		"cached_at":        observedAt,
 		"deposit":          summary,
@@ -195,6 +201,10 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		"provider_display": executionProviderDisplay("kiwoom"),
 		"account_profile":  normalizeExecutionProfile(profile),
 	})
+	if depositErr != nil {
+		result["success"], result["status"], result["message"] = false, "error", "예수금 미확인"
+		return c.Status(fiber.StatusBadGateway).JSON(result)
+	}
 	storeMarketCache(cacheKey, "kt00018", result, orderAccountCacheTTL, orderAccountCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(result))
 }
@@ -402,6 +412,35 @@ func kiwoomEvaluationBalance(c *fiber.Ctx, d *Deps, profile string) ([]byte, map
 	raw, err := kiwoomDomesticPages(c.UserContext(), d.Kiwoom, profile, "kt00018",
 		map[string]any{"qry_tp": "2", "dmst_stex_tp": "KRX"}, "acnt_evlt_remn_indv_tot")
 	return nil, raw, err
+}
+
+// kt00001.entr is current KRW deposit (workbook B28:G28), not D+2
+// estimated cash or buying power. kt00018.tot_evlt_amt is securities value.
+// Keep a failed/missing leg unknown and out of the complete account cache.
+func kiwoomAddDeposit(c *fiber.Ctx, d *Deps, profile string, raw map[string]any, summary fiber.Map) error {
+	summary["deposit"], summary["total_eval"] = nil, nil
+	summary["cash_state"], summary["valuation_status"] = "unavailable", "partial"
+	_, cash, err := d.Kiwoom.Call(c.UserContext(), profile, "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
+	if err != nil {
+		logBrokerReadFailure("kiwoom", "kt00001", err)
+		return err
+	}
+	deposit, valid := portfolioRequiredNumber(cash, "entr")
+	if !valid {
+		return fmt.Errorf("kiwoom deposit unavailable")
+	}
+	summary["deposit"], summary["cash_state"] = deposit, "actual"
+	summarySource := firstObjectByKeys(raw, "acnt_evlt_remn_tot", "output", "data")
+	if summarySource == nil {
+		summarySource = raw
+	}
+	evaluation, valid := portfolioRequiredNumber(summarySource, "tot_evlt_amt", "eval_amount")
+	if !valid {
+		return fmt.Errorf("kiwoom evaluation unavailable")
+	}
+	summary["total_eval"] = evaluation + deposit
+	summary["valuation_status"] = "complete"
+	return nil
 }
 
 func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {

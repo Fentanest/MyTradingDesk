@@ -100,7 +100,7 @@ func TestSWP2KiwoomPagesFailureRetryAndNXT(t *testing.T) {
 				}
 				switch r.Header.Get("api-id") {
 				case "kt00001":
-					fmt.Fprint(w, `{"return_code":0,"d2_entra":"0"}`)
+					fmt.Fprint(w, `{"return_code":0,"entr":"0","d2_entra":"0"}`)
 					return
 				case "ust21070":
 					fmt.Fprint(w, `{"return_code":0,"result_list":[]}`)
@@ -129,7 +129,7 @@ func TestSWP2KiwoomPagesFailureRetryAndNXT(t *testing.T) {
 				if kind == "pending" {
 					fmt.Fprintf(w, `{"return_code":0,"oso":[{"ord_no":%q,"stk_cd":"005930","oso_qty":"2","stex_tp":"2","stex_tp_txt":"NXT"}]}`, page)
 				} else {
-					fmt.Fprintf(w, `{"return_code":0,"acnt_evlt_remn_indv_tot":[{"stk_cd":%q,"rmnd_qty":"2"}]}`, "00000"+page)
+					fmt.Fprintf(w, `{"return_code":0,"tot_evlt_amt":"0","acnt_evlt_remn_indv_tot":[{"stk_cd":%q,"rmnd_qty":"2"}]}`, "00000"+page)
 				}
 			}))
 			defer upstream.Close()
