@@ -441,6 +441,8 @@ func TestOverseasChartForwardsNormalizedParamsToTheEngine(t *testing.T) {
 }
 
 func TestN15DeskChartRequiresActualExchangeAndForwardsOptIn(t *testing.T) {
+	// DTO 전달은 캐시 권위가 유효한 공급 중 시각에서 검사한다.
+	pinOverseasChartClock(t, etTime(t, "2026-08-07", 9, 35))
 	server, seen := engineStub(t, http.StatusOK, strings.Replace(
 		overseasChartOKBody,
 		`"candles":`,
@@ -715,6 +717,8 @@ func TestOverseasChartPassesThroughGenuineEmptyReason(t *testing.T) {
 
 // 같은 질의는 캐시에서 나가고 코어엔진을 다시 때리지 않는다(HTTP 홉 절감, 규칙 7).
 func TestOverseasChartCachesRepeatedQueries(t *testing.T) {
+	// 공급 재개 직전에는 캐시 기한이 즉시 만료되므로 공급 중으로 고정한다.
+	pinOverseasChartClock(t, etTime(t, "2026-08-07", 9, 35))
 	var hits int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
