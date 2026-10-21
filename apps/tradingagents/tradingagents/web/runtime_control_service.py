@@ -1,18 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, MutableMapping, MutableSequence, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import (
     Any,
-    Callable,
-    Dict,
-    Mapping,
-    MutableMapping,
-    MutableSequence,
     Optional,
-    Sequence,
-    Type,
 )
 
 from ._runtime_clock import iso_timestamp, utc_now
@@ -25,13 +19,13 @@ class ClientRequestConflict(ValueError):
 
 
 def submit_runtime_run(
-    payload: Dict[str, Any],
+    payload: dict[str, Any],
     condition: Any,
     runs: MutableMapping[str, Any],
     queue: MutableSequence[str],
     *,
-    analysis_run_cls: Type[Any],
-    analyst_options: Sequence[Dict[str, Any]],
+    analysis_run_cls: type[Any],
+    analyst_options: Sequence[dict[str, Any]],
     analyst_order: Sequence[str],
     provider_metadata: Mapping[str, Any],
     default_config: Mapping[str, Any],
@@ -98,7 +92,7 @@ def cancel_runtime_run(
     *,
     persist_run_snapshot_fn: Callable[[Any], None],
     now_fn: Callable[[], datetime] = utc_now,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """분석 강제 중지. queued면 큐에서 빼 즉시 취소, running이면 다음 chunk 경계에서
     중단하도록 플래그를 세운다(graph 루프가 RunCancelledError를 던진다)."""
     with condition:
@@ -138,7 +132,7 @@ def requeue_runtime_run(
     *,
     persist_run_snapshot_fn: Callable[[Any], None],
     now_fn: Callable[[], datetime] = utc_now,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """멈춘/실패/취소된 분석을 다시 큐에 넣어 재시작한다(체크포인트가 있으면 이어서)."""
     with condition:
         run = runs.get(run_id)
@@ -184,8 +178,8 @@ def clear_runtime_saved_reports(
     queue: MutableSequence[str],
     *,
     results_root: Path,
-    clear_saved_reports_state_fn: Callable[..., Dict[str, int]] = clear_saved_reports_state,
-) -> Dict[str, int]:
+    clear_saved_reports_state_fn: Callable[..., dict[str, int]] = clear_saved_reports_state,
+) -> dict[str, int]:
     with condition:
         result = clear_saved_reports_state_fn(
             results_root=results_root,

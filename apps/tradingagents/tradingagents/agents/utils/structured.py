@@ -30,13 +30,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Any
 
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
-
-T = TypeVar("T", bound=BaseModel)
 
 # Schema-only structured output binds exactly one tool (the schema itself), so a
 # model that reaches for a search tool emits an unknown tool call and the whole
@@ -49,7 +47,7 @@ NO_EXTERNAL_TOOLS = (
 )
 
 
-def bind_structured(llm: Any, schema: type[T], agent_name: str) -> Any | None:
+def bind_structured[T: BaseModel](llm: Any, schema: type[T], agent_name: str) -> Any | None:
     """Return ``llm.with_structured_output(schema)`` or ``None`` if unsupported.
 
     Logs a warning when the binding fails so the user understands the agent
@@ -86,7 +84,7 @@ def _append_contract(prompt: Any, contract: str) -> Any:
     return prompt
 
 
-def invoke_structured_or_freetext(
+def invoke_structured_or_freetext[T: BaseModel](
     structured_llm: Any | None,
     plain_llm: Any,
     prompt: Any,

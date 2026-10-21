@@ -16,13 +16,13 @@ recorder; URL/query/body/raw-error capture remains structurally unavailable.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
-from pathlib import Path
 import threading
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 from zoneinfo import ZoneInfo
 
@@ -57,13 +57,13 @@ ALLOWED_NON_PRICE_FUNCTIONS = frozenset(
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         raise ValueError("Alpha Vantage ledger timestamps must be timezone-aware")
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def _iso_utc(value: datetime) -> str:
@@ -215,7 +215,7 @@ def _parse_timestamp(value: object) -> datetime | None:
         return None
     if parsed.tzinfo is None:
         return None
-    return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(UTC)
 
 
 def _read_events() -> list[dict[str, Any]]:

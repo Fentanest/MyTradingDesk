@@ -15,13 +15,14 @@ runtime as a separate application brand was rejected.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from markdown import markdown
 from pydantic import BaseModel, ConfigDict, Field
 
+from tradingagents.credential_observability import credential_status
 from tradingagents.dataflows.alpha_vantage_transport import (
     alpha_vantage_quota_status,
     validate_alpha_vantage_credential,
@@ -29,11 +30,10 @@ from tradingagents.dataflows.alpha_vantage_transport import (
 from tradingagents.dataflows.opendart import validate_opendart_credential
 from tradingagents.dataflows.stocktwits import fetch_stocktwits_payload
 from tradingagents.default_config import DEFAULT_CONFIG
-from tradingagents.credential_observability import credential_status
 
+from .http_errors import install_error_handlers
 from .runtime import TradingAgentsWebManager
 from .runtime_control_service import ClientRequestConflict
-from .http_errors import install_error_handlers
 from .watch_bot_bridge import (
     TradePlanInputError,
     WatchBotBridgeError,
@@ -45,22 +45,22 @@ class RunCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ticker: str
-    client_request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
     analysis_date: str
-    analysts: List[str] = Field(default_factory=lambda: ["market", "social", "news", "fundamentals"])
+    analysts: list[str] = Field(default_factory=lambda: ["market", "social", "news", "fundamentals"])
     research_depth: int = 3
     llm_provider: str
-    backend_url: Optional[str] = None
+    backend_url: str | None = None
     quick_model: str
     deep_model: str
     market_profile: str = "auto"
     output_language: str = DEFAULT_CONFIG["output_language"]
     checkpoint_enabled: bool = bool(DEFAULT_CONFIG["checkpoint_enabled"])
     clear_checkpoints: bool = False
-    ollama_base_url: Optional[str] = None
-    google_thinking_level: Optional[str] = None
-    openai_reasoning_effort: Optional[str] = None
-    anthropic_effort: Optional[str] = None
+    ollama_base_url: str | None = None
+    google_thinking_level: str | None = None
+    openai_reasoning_effort: str | None = None
+    anthropic_effort: str | None = None
 
 
 class WatchJobCreateRequest(BaseModel):
@@ -69,7 +69,7 @@ class WatchJobCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # "dry"(검증, 자동 시작) / "live"(실주문, 비활성 생성) — 하나 이상.
-    targets: List[str] = Field(default_factory=lambda: ["dry"])
+    targets: list[str] = Field(default_factory=lambda: ["dry"])
     execution_provider: str = "kis"
     quantity_per_trade: int = Field(default=1, ge=1)
 
@@ -84,7 +84,7 @@ manager = TradingAgentsWebManager()
 
 
 @app.get("/")
-def service_root() -> Dict[str, str]:
+def service_root() -> dict[str, str]:
     """2999는 실행 API 전용이다. 사용자 UI는 React 보드로 승격됐다."""
     return {
         "service": "tradingagents-runtime",
@@ -97,39 +97,39 @@ def service_root() -> Dict[str, str]:
 # Provider API availability is request-specific and was rejected as a global
 # readiness dependency; API Gateway owns the hard service aggregation.
 @app.get("/health/live")
-def health_live() -> Dict[str, str]:
+def health_live() -> dict[str, str]:
     return {"status": "live", "service": "tradingagents-runtime"}
 
 
 @app.get("/health/ready")
-def health_ready() -> Dict[str, str]:
+def health_ready() -> dict[str, str]:
     return {"status": "ready", "service": "tradingagents-runtime"}
 
 
 @app.get("/health")
-def health() -> Dict[str, str]:
+def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
 @app.get("/api/meta")
-def api_meta() -> Dict[str, Any]:
+def api_meta() -> dict[str, Any]:
     return manager.get_meta()
 
 
 @app.get("/api/alpha-vantage/quota")
-def api_alpha_vantage_quota() -> Dict[str, Any]:
+def api_alpha_vantage_quota() -> dict[str, Any]:
     """Return local observations only; Alpha Vantage exposes no remaining field."""
     return alpha_vantage_quota_status()
 
 
 @app.get("/api/credentials/status")
-def api_credential_status() -> Dict[str, Any]:
+def api_credential_status() -> dict[str, Any]:
     """Owner-sanitized status only; performs no provider calls."""
     return credential_status()
 
 
 @app.post("/api/credentials/{credential_id}/validate")
-def api_validate_credential(credential_id: str) -> Dict[str, str]:
+def api_validate_credential(credential_id: str) -> dict[str, str]:
     """Run one fixed read-only probe after gateway operator authorization."""
     credential_id = credential_id.strip().lower()
     probes = {
@@ -147,12 +147,12 @@ def api_validate_credential(credential_id: str) -> Dict[str, str]:
 
 
 @app.get("/api/runs")
-def api_runs() -> List[Dict[str, Any]]:
+def api_runs() -> list[dict[str, Any]]:
     return manager.list_runs()
 
 
 @app.post("/api/runs", status_code=202)
-def api_create_run(payload: RunCreateRequest) -> Dict[str, str]:
+def api_create_run(payload: RunCreateRequest) -> dict[str, str]:
     try:
         run_id = manager.submit_run(payload.model_dump())
     except ClientRequestConflict as exc:
@@ -165,7 +165,7 @@ def api_create_run(payload: RunCreateRequest) -> Dict[str, str]:
 
 
 @app.get("/api/runs/{run_id}")
-def api_run_detail(run_id: str) -> Dict[str, Any]:
+def api_run_detail(run_id: str) -> dict[str, Any]:
     try:
         return manager.get_run(run_id)
     except KeyError as exc:
@@ -173,7 +173,7 @@ def api_run_detail(run_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/runs/{run_id}/cancel")
-def api_cancel_run(run_id: str) -> Dict[str, Any]:
+def api_cancel_run(run_id: str) -> dict[str, Any]:
     result = manager.cancel_run(run_id)
     if not result.get("ok"):
         reason = result.get("reason", "")
@@ -184,7 +184,7 @@ def api_cancel_run(run_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/runs/{run_id}/requeue")
-def api_requeue_run(run_id: str) -> Dict[str, Any]:
+def api_requeue_run(run_id: str) -> dict[str, Any]:
     result = manager.requeue_run(run_id)
     if not result.get("ok"):
         reason = result.get("reason", "")
@@ -240,7 +240,7 @@ def api_run_report_docx(run_id: str):
 
 
 @app.get("/api/runs/{run_id}/report/structured")
-def api_run_report_structured(run_id: str) -> Dict[str, Any]:
+def api_run_report_structured(run_id: str) -> dict[str, Any]:
     payload = manager.get_structured_report(run_id)
     if payload is None:
         raise HTTPException(status_code=404, detail="Structured report not available")
@@ -248,7 +248,7 @@ def api_run_report_structured(run_id: str) -> Dict[str, Any]:
 
 
 @app.post("/api/runs/{run_id}/watch-job")
-def api_run_create_watch_job(run_id: str, payload: WatchJobCreateRequest) -> Dict[str, Any]:
+def api_run_create_watch_job(run_id: str, payload: WatchJobCreateRequest) -> dict[str, Any]:
     """테마 D2 Unit3 — 리포트 트레이드플랜으로 감시봇(watch-bot) 잡 생성.
 
     리포트의 진입가/손절/목표가를 읽어 "진입가 지정가 진입 + 보호 스톱/익절" 잡을
@@ -299,7 +299,7 @@ def api_run_agent_report_docx(run_id: str, agent_key: str):
 
 
 @app.post("/api/checkpoints/clear")
-def api_clear_checkpoints() -> Dict[str, Any]:
+def api_clear_checkpoints() -> dict[str, Any]:
     try:
         count = manager.clear_checkpoints()
     except RuntimeError as exc:
@@ -308,7 +308,7 @@ def api_clear_checkpoints() -> Dict[str, Any]:
 
 
 @app.post("/api/reports/clear")
-def api_clear_saved_reports() -> Dict[str, Any]:
+def api_clear_saved_reports() -> dict[str, Any]:
     try:
         return manager.clear_saved_reports()
     except RuntimeError as exc:
@@ -318,9 +318,9 @@ def api_clear_saved_reports() -> Dict[str, Any]:
 @app.get("/api/reports/lookup")
 def api_report_lookup(
     ticker: str,
-    analysis_date: Optional[str] = None,
+    analysis_date: str | None = None,
     limit: int = 5,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     try:
         return manager.lookup_reports(ticker, analysis_date=analysis_date, limit=limit)
     except ValueError as exc:
@@ -328,7 +328,7 @@ def api_report_lookup(
 
 
 @app.get("/api/social/stocktwits/{ticker}")
-def api_stocktwits_stream(ticker: str) -> Dict[str, Any]:
+def api_stocktwits_stream(ticker: str) -> dict[str, Any]:
     symbol = ticker.upper().strip()
     if not symbol:
         raise HTTPException(status_code=400, detail="ticker required")

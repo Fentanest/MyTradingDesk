@@ -1,7 +1,8 @@
 """US default dates follow ET, including the UTC/KST date boundary."""
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
+
 from service.providers.adapters import _clock, us_finnhub
 from service.providers.adapters import statement_history_us_sec as sec
 
@@ -11,7 +12,7 @@ def fixed_clock(monkeypatch, request):
     class FixedDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
-            instant = datetime(2026, 10, *request.param, 30, tzinfo=timezone.utc)
+            instant = datetime(2026, 10, *request.param, 30, tzinfo=UTC)
             return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
     monkeypatch.setattr(_clock, "datetime", FixedDatetime)
 

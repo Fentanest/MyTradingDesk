@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
 
@@ -96,7 +96,7 @@ def test_cache_expiry_tracks_next_friday_release_after_current_report():
         "NQ": {"as_of_date": "2026-08-18"},
         "ES": {"as_of_date": "2026-08-18"},
     }
-    now = datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
 
     expiry = us_cftc._cache_expiry(rows, now)
 
@@ -135,7 +135,7 @@ def test_expired_cache_is_cache_only_without_explicit_refresh(monkeypatch, tmp_p
 
     result = us_cftc.get_cftc_weekly_positioning(
         "NQ",
-        now_utc=datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc),
+        now_utc=datetime(2026, 8, 22, 12, 0, tzinfo=UTC),
     )
 
     assert result is not None
@@ -154,7 +154,7 @@ def test_explicit_refresh_admission_updates_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(us_cftc, "_cache_path", lambda: cache_path)
     monkeypatch.setattr(us_cftc, "_audit_path", lambda: audit_path)
     monkeypatch.setattr(us_cftc, "_refresh_state_path", lambda: state_path)
-    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=UTC)
     calls: list[str] = []
 
     def fake_fetch(now_utc, *, origin):
@@ -203,7 +203,7 @@ def test_publication_delayed_is_structured_capped_and_shared_by_products(
     state_path = tmp_path / "cftc-state.json"
     monkeypatch.setattr(us_cftc, "_cache_path", lambda: cache_path)
     monkeypatch.setattr(us_cftc, "_refresh_state_path", lambda: state_path)
-    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=UTC)
     calls: list[str] = []
 
     def delayed_fetch(now_utc, *, origin):
@@ -300,7 +300,7 @@ def test_cftc_transport_attempt_is_recorded_as_sent(monkeypatch, tmp_path):
 
     monkeypatch.setattr(us_cftc.requests, "get", lambda *args, **kwargs: Response(text))
     payload = us_cftc._fetch_current(
-        datetime(2026, 8, 26, 10, 0, tzinfo=timezone.utc),
+        datetime(2026, 8, 26, 10, 0, tzinfo=UTC),
         origin="isolated_probe:test",
     )
 
@@ -314,7 +314,7 @@ def test_cftc_transport_attempt_is_recorded_as_sent(monkeypatch, tmp_path):
 def test_cftc_403_closes_persistent_source_gate_without_fixed_cooldown(
     monkeypatch, tmp_path
 ):
-    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=UTC)
     cache_path = tmp_path / "tff-current.json"
     state_path = tmp_path / "cftc-state.json"
     audit_path = tmp_path / "cftc-audit.jsonl"
@@ -357,7 +357,7 @@ def test_cftc_403_closes_persistent_source_gate_without_fixed_cooldown(
 
 
 def test_cftc_429_honors_retry_after_before_another_send(monkeypatch, tmp_path):
-    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=UTC)
     cache_path = tmp_path / "tff-current.json"
     state_path = tmp_path / "cftc-state.json"
     audit_path = tmp_path / "cftc-audit.jsonl"
@@ -404,7 +404,7 @@ def test_cftc_429_honors_retry_after_before_another_send(monkeypatch, tmp_path):
 def test_cftc_transport_failures_exhaust_after_three_actual_attempts(
     monkeypatch, tmp_path
 ):
-    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=timezone.utc)
+    observed_at = datetime(2026, 8, 28, 20, 0, tzinfo=UTC)
     cache_path = tmp_path / "tff-current.json"
     state_path = tmp_path / "cftc-state.json"
     audit_path = tmp_path / "cftc-audit.jsonl"

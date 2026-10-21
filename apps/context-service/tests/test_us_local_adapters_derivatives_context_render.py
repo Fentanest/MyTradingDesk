@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from service.providers.adapters import us_microstructure
@@ -114,7 +114,7 @@ def test_in_house_etf_stale_warning_uses_et_deadzone_weekend_and_holiday(monkeyp
         datetime(2026, 9, 7, 12, 0, tzinfo=et)
     ) == warning
     assert us_microstructure._in_house_etf_snapshot_warning(
-        datetime(2026, 9, 2, 0, 0, tzinfo=timezone.utc)
+        datetime(2026, 9, 2, 0, 0, tzinfo=UTC)
     ) == warning
 
     monkeypatch.setattr(

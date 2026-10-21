@@ -15,7 +15,7 @@
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Union, Optional
+from typing import Optional, Union
 
 
 class ConditionType(Enum):
@@ -232,9 +232,9 @@ class Value:
 @dataclass
 class ArithmeticExpr:
     """산술 표현식 노드"""
-    left: Union[Indicator, Value, "ArithmeticExpr"]
+    left: Indicator | Value | ArithmeticExpr
     operator: ArithmeticOperator
-    right: Union[Indicator, Value, "ArithmeticExpr"]
+    right: Indicator | Value | ArithmeticExpr
 
     def __str__(self) -> str:
         return f"{self.left} {self.operator.value} {self.right}"
@@ -248,9 +248,9 @@ class ArithmeticExpr:
 @dataclass
 class Condition:
     """단일 조건 노드"""
-    left: Union[Indicator, Value, ArithmeticExpr]
+    left: Indicator | Value | ArithmeticExpr
     operator: Operator
-    right: Union[Indicator, Value, ArithmeticExpr]
+    right: Indicator | Value | ArithmeticExpr
     condition_type: ConditionType = ConditionType.THRESHOLD
 
     def __str__(self) -> str:
@@ -281,9 +281,9 @@ class Condition:
 @dataclass
 class CompositeCondition:
     """복합 조건 노드 (AND/OR)"""
-    left: Union[Condition, "CompositeCondition"]
+    left: Condition | CompositeCondition
     operator: LogicalOperator
-    right: Union[Condition, "CompositeCondition"]
+    right: Condition | CompositeCondition
 
     def __str__(self) -> str:
         return f"({self.left} {self.operator.value} {self.right})"

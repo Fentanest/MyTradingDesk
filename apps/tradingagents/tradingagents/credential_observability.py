@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import fcntl
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import threading
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from tradingagents.runtime_state import tradingagents_state_dir
-
 
 _LOCK = threading.Lock()
 logger = logging.getLogger(__name__)
@@ -41,7 +40,7 @@ def record_credential_observation(
     success_failure_class: str,
 ) -> None:
     event = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "owner": "tradingagents",
         "logical_credential": _normalize(logical_credential),
         "operation_class": _normalize(operation_class),
