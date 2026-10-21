@@ -217,11 +217,11 @@ export interface OverseasHolding {
   symbol: string;
   quantity: number;
   orderableQty: number;
-  avgPrice: number;
-  currentPrice: number;
-  evalAmount: number;
-  profitLoss: number;
-  profitRate: number;
+  avgPrice: number | null;
+  currentPrice: number | null;
+  evalAmount: number | null;
+  profitLoss: number | null;
+  profitRate: number | null;
   exchange: string;
   currency: string;
 }
@@ -234,9 +234,9 @@ export interface OverseasBalanceSummary {
   staleReason?: string;
   totalEvaluationStatus?: "complete" | "partial";
   holdings: OverseasHolding[];
-  totalProfitLoss: number;
+  totalProfitLoss: number | null;
   totalProfitRate: number | null;
-  realizedProfitLoss: number;
+  realizedProfitLoss: number | null;
   /** Only present when the adapter's legacy field differs from the requested currency/meaning. */
   realizedProfitLossCurrency?: string;
   realizedProfitLossLabel?: string;
@@ -2141,6 +2141,13 @@ export async function getOverseasOrderbookSnapshot(
   }
 }
 
+// Missing amounts remain unknown; numeric zero is an actual supplied value.
+function optionalAmount(value: unknown): number | null {
+  if (value == null || String(value).trim() === "") return null;
+  const amount = Number(String(value).replaceAll(",", ""));
+  return Number.isFinite(amount) ? amount : null;
+}
+
 export async function getOverseasBalanceSummary(
   orderExchange: string,
   currency = "USD",
@@ -2180,11 +2187,11 @@ export async function getOverseasBalanceSummary(
       symbol: String(item.ovrs_pdno ?? ""),
       quantity: toNumber(item.ovrs_cblc_qty),
       orderableQty: toNumber(item.ord_psbl_qty),
-      avgPrice: toNumber(item.pchs_avg_pric),
-      currentPrice: toNumber(item.now_pric2),
-      evalAmount: toNumber(item.ovrs_stck_evlu_amt),
-      profitLoss: toNumber(item.frcr_evlu_pfls_amt),
-      profitRate: toNumber(item.evlu_pfls_rt),
+      avgPrice: optionalAmount(item.pchs_avg_pric),
+      currentPrice: optionalAmount(item.now_pric2),
+      evalAmount: optionalAmount(item.ovrs_stck_evlu_amt),
+      profitLoss: optionalAmount(item.frcr_evlu_pfls_amt),
+      profitRate: optionalAmount(item.evlu_pfls_rt),
       exchange: String(item.ovrs_excg_cd ?? orderExchange),
       currency: String(item.tr_crcy_cd ?? currency),
     })),
@@ -2193,15 +2200,15 @@ export async function getOverseasBalanceSummary(
       totalEvaluation: output2.valuation_status === "complete" && typeof output2.cash_amount === "number" && Number.isFinite(output2.cash_amount) && typeof output2.total_eval === "number" && Number.isFinite(output2.total_eval) ? output2.total_eval : null,
       totalEvaluationStatus: output2.valuation_status === "complete" && typeof output2.total_eval === "number" && Number.isFinite(output2.total_eval) && typeof output2.cash_amount === "number" && Number.isFinite(output2.cash_amount) ? "complete" as const : "partial" as const,
     } : {}),
-    totalProfitLoss: toNumber(output2.tot_evlu_pfls_amt),
-    totalProfitRate: isToss && output2.tot_pftrt === null ? null : toNumber(output2.tot_pftrt),
-    realizedProfitLoss: toNumber(
-      output2.ovrs_rlzt_pfls_amt2 || output2.ovrs_rlzt_pfls_amt,
+    totalProfitLoss: optionalAmount(output2.tot_evlu_pfls_amt),
+    totalProfitRate: optionalAmount(output2.tot_pftrt),
+    realizedProfitLoss: optionalAmount(
+      output2.ovrs_rlzt_pfls_amt2 ?? output2.ovrs_rlzt_pfls_amt,
     ),
     ...(output2.ovrs_rlzt_pfls_crcy_cd ? { realizedProfitLossCurrency: String(output2.ovrs_rlzt_pfls_crcy_cd) } : {}),
     ...(output2.ovrs_rlzt_pfls_label ? { realizedProfitLossLabel: String(output2.ovrs_rlzt_pfls_label) } : {}),
-    totalBuyAmount: isToss && output2.frcr_buy_amt_smtl2 === null ? null : toNumber(
-      output2.frcr_buy_amt_smtl2 || output2.frcr_buy_amt_smtl1,
+    totalBuyAmount: optionalAmount(
+      output2.frcr_buy_amt_smtl2 ?? output2.frcr_buy_amt_smtl1,
     ),
   };
 }

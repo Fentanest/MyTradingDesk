@@ -46,7 +46,7 @@ for (const broker of ["kiwoom", "ls", "kis", "toss"] as const) {
       assert.equal(stat(broker === "toss" ? "평가금액" : "보유 평가액 · 일부 미조회"), "1,246.90 USD");
       assert.equal(stat(broker === "toss" ? "총 평가" : "총 평가 · 일부 미조회"), broker === "toss" ? "1,497.40 USD" : "— · 일부 미조회");
       assert.equal(stat("평가손익"), "+12.34 USD");
-      assert.equal(stat(broker === "ls" ? "원화 환산 평가손익" : broker === "toss" ? "이번 달 실현손익[(]전 시장[)]" : "실현손익"), broker === "ls" ? "+1,364,304원" : broker === "toss" ? "미조회" : "+2.75 USD");
+      assert.equal(stat(broker === "ls" ? "원화 환산 평가손익" : broker === "toss" ? "이번 달 실현손익[(]전 시장[)]" : "실현손익"), broker === "ls" ? "+1,364,304원" : broker === "toss" ? "—" : "+2.75 USD");
       for (const value of ["617.28 USD", "623.45 USD", "1,246.90 USD", "+12.34 USD"]) assert.ok(html.includes(value));
       assert.doesNotMatch(html, /1,364,304.00 USD/);
       if (broker === "ls") {

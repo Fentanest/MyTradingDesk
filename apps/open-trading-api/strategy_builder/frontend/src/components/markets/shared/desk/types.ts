@@ -650,9 +650,9 @@ export type DeskAccount = {
   cashReason?: string;
   totalEvalStatus?: "complete" | "partial";
   buyAmount: number | null;
-  evalAmount: number;
+  evalAmount: number | null;
   totalEval: number | null;
-  unrealized: number;
+  unrealized: number | null;
   unrealizedRate: number | null;
   realized: number | null;
   realizedStatus?: string;
@@ -669,12 +669,12 @@ export type DeskHolding = {
   code: string;
   name: string;
   qty: number;
-  avgPrice: number;
-  lastPrice: number;
-  evalAmount: number;
-  pnl: number;
-  pnlRate: number;
-  weight: number;
+  avgPrice: number | null;
+  lastPrice: number | null;
+  evalAmount: number | null;
+  pnl: number | null;
+  pnlRate: number | null;
+  weight: number | null;
 };
 
 /** 보유 중일 때 종목 상단에 함께 띄우는 내 포지션 요약. */
@@ -683,10 +683,10 @@ export type DeskMyPosition = {
   qty: number;
   /** 주문 가능 수량이 별도로 제공될 때 실제 매도 상한으로 사용한다. */
   orderableQty?: number;
-  avgPrice: number;
-  lastPrice: number;
-  pnl: number;
-  pnlRate: number;
+  avgPrice: number | null;
+  lastPrice: number | null;
+  pnl: number | null;
+  pnlRate: number | null;
 };
 
 /** 데스크 메인 영역 탭에 계좌 추가. */

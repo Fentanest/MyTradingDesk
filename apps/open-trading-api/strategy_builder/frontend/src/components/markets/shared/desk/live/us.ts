@@ -934,7 +934,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         };
     const inferred = display.filter(row => row.estimate === "no_trade_display").length;
     const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
-    if (inferred || mixed) notes.push(`표시 추정 ${inferred}봉 · 추정 분 포함 ${mixed}봉 · 추정값`);
+    if (inferred || mixed) notes.push(`표시용 ${inferred}봉 · 표시용 분봉 포함 ${mixed}봉 · 계산값`);
     return {
       overlay: {
         candles: display,
@@ -1381,9 +1381,9 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     // 부분 실패는 성공분만 싣고 그 사실을 남긴다. 전부 성공이어도 이력의 종목
     // 필터 범위는 고지한다 — 반쪽을 전체인 척하지 않는다.
     partialNote: pendingOutcome.error
-      ? `미체결 조회 실패 — 선택 종목 당일 이력만 표시 (${errorMessage(pendingOutcome.error, "원인 미상")})`
+      ? `미체결 조회 실패 — 선택 종목 당일 이력만 표시 (${errorMessage(pendingOutcome.error, "조회 실패")})`
       : historyOutcome.error
-        ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyOutcome.error, "원인 미상")})`
+        ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyOutcome.error, "조회 실패")})`
         : "이력은 선택 종목 · 미체결은 계좌 전체",
   });
 }

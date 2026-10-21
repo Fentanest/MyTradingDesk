@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { DeskAccountPanel, DeskTossWebSummary } from "./DeskAccountPanel";
-import { unavailableTossWeb } from "@/lib/api/toss-web";
+import { unavailableTossWeb, webStateLabel } from "@/lib/api/toss-web";
 import type { DeskAccount, MarketPresentation } from "./types";
 
 const presentation = { price: (amount: number) => `${amount.toLocaleString("ko-KR")}원` } as MarketPresentation;
@@ -57,6 +57,6 @@ test("F3 P5: summary retains zero, last values and KST time without operator con
   assert.match(html, /100 USD/); assert.match(html, /2026-10-21 00:30:00 KST/);
   assert.doesNotMatch(html, /운영자|토큰|scripts\/|NAV\/TWR|<input|<form/);
   const empty = renderToStaticMarkup(createElement(DeskTossWebSummary, { data: unavailableTossWeb("operator_auth_required") }));
-  assert.match(empty, /토스 웹 연결 확인 필요/); assert.match(empty, /채권 평가 합계: 미조회/);
-  assert.doesNotMatch(empty, /0 USD|운영자|토큰/);
+  assert.ok(empty.includes(webStateLabel("operator_auth_required"))); assert.match(empty, /채권 평가 합계: 미조회/);
+  assert.doesNotMatch(empty, /0 USD|<input|<form/);
 });

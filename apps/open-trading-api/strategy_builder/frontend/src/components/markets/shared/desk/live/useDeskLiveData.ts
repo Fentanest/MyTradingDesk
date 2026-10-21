@@ -37,6 +37,8 @@
  * postponed server midnight when a response crossed the date boundary.
  */
 
+import { clearSharedExecutionReads } from "@/lib/api/client";
+
 import {
   useCallback,
   useEffect,
@@ -404,6 +406,7 @@ export function useDeskLiveData({
   overlay: DeskLiveOverlay;
   status: DeskLiveStatus;
   live: DeskLiveSnapshot;
+  checkOrders: () => Promise<boolean>;
   selectIntradayHistoryDate: (date: string) => void;
   reportCandleAuthorityBlocked: (expectedBucket: number) => void;
 } {
@@ -1735,6 +1738,25 @@ export function useDeskLiveData({
     return runDomain("orders", adapter.fetchOrders);
   }, [executionReady, executionIdentity, adapter, runDomain]);
 
+  const checkOrders = useCallback(async (): Promise<boolean> => {
+    if (!executionReady || !adapter.fetchOrders) return false;
+    const scope = requestScope.current;
+    try {
+      clearSharedExecutionReads();
+      const patch = await adapter.fetchOrders(makeCtx());
+      const current = requestScope.current;
+      if (scope.identity !== current.identity || scope.executionIdentity !== current.executionIdentity) return false;
+      apply("orders", patch);
+      return !patch.retainOrders && Array.isArray(patch.overlay.orders) &&
+        !patch.overlay.orderMeta?.authRequired &&
+        patch.overlay.orderMeta?.pendingStatus?.phase !== "failed" &&
+        patch.overlay.orderHistory?.phase === "live";
+    } catch (error) {
+      if (scope.identity === requestScope.current.identity && scope.executionIdentity === requestScope.current.executionIdentity) fail("orders", error);
+      return false;
+    }
+  }, [executionReady, adapter, makeCtx, apply, fail]);
+
   // ── 체결통보 스트림(WS) — **계좌/모드 단위 1연결** ────────────────────
   // 종목·세션과 무관한 스트림이라 deps 에 code/session 이 없다(구
   // DomesticOrderActivityCard 와 동일 — 종목 필터링은 렌더 쪽 소관이고, 여기
@@ -1822,5 +1844,6 @@ export function useDeskLiveData({
     live,
     selectIntradayHistoryDate,
     reportCandleAuthorityBlocked,
+    checkOrders,
   };
 }

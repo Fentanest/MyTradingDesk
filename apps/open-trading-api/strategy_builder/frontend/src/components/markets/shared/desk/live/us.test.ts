@@ -854,7 +854,7 @@ test("fetchOrderbook: receipt-derived date cannot prove a current premarket book
   assert.equal(patch.overlay.orderbookMeta?.priceDate, "2026-08-07");
   assert.equal(patch.overlay.orderbookMeta?.quotedAt, null);
   assert.equal(patch.overlay.orderbookMeta?.source, "feed_snapshot");
-  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 미상 ET");
+  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 없음 ET");
   assert.equal(calls.filter((call) => call.url.includes("realtime/orderbook") && call.url.includes("include_stale=true")).length, 1);
 });
 
@@ -868,7 +868,7 @@ test("fetchOrderbook: quote time is not attached as regular book proof", async (
   assert.equal(patch.overlay.orderbookMeta?.priceDate, "2026-08-07");
   assert.equal(patch.overlay.orderbookMeta?.quotedAt, null);
   assert.equal(patch.overlay.orderbookMeta?.source, "feed_snapshot");
-  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 미상 ET");
+  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 없음 ET");
   assert.equal(calls.filter((call) => call.url.includes("realtime/orderbook") && call.url.includes("include_stale=true")).length, 1);
 });
 
@@ -884,7 +884,7 @@ test("fetchOrderbook: missing local time remains explicitly unavailable", async 
   assert.equal(patch.overlay.orderbookMeta?.priceDate, "2026-08-07");
   assert.equal(patch.overlay.orderbookMeta?.quotedAt, null);
   assert.equal(patch.overlay.orderbookMeta?.source, "feed_snapshot");
-  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 미상 ET");
+  assert.equal(patch.overlay.orderbookMeta?.syncedAt, "2026-08-07 · 시각 없음 ET");
 });
 
 /* ── 계산 지표 ─────────────────────────────────────────────────────────── */

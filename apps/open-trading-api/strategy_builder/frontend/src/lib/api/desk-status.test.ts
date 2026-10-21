@@ -3,7 +3,7 @@ import test from "node:test";
 import { ApiError, clearSharedExecutionReads } from "./client";
 import { getOrdersAccount } from "./orders";
 import { getLastKnownPrices } from "./market";
-import { getOverseasPendingOrders, searchOverseasWatchlistEntries } from "./overseas-market";
+import { getOverseasBalanceSummary, getOverseasPendingOrders, searchOverseasWatchlistEntries } from "./overseas-market";
 import { DEFAULT_OVERSEAS_WATCHLIST_ENTRIES, orderExchangeForOverseasMarket } from "../overseas-stocks";
 
 async function fixture(body: unknown, status: number, run: () => Promise<void>) {
@@ -69,4 +69,15 @@ test("SW-P1 P12: saved price/date survives 502 at close and next date; mismatch 
   });
   await fixture({ source: "fixture", market: "kr", quote_axis: "nxt", quotes: [quote] }, 502, async () => assert.rejects(getLastKnownPrices(["005930"], "kr", "krx")));
   await fixture({ source: "fixture", market: "kr", quote_axis: "krx", quotes: [{ ...quote, price: null }] }, 502, async () => assert.rejects(getLastKnownPrices(["005930"], "kr", "krx"), ApiError));
+});
+
+
+test("F4 N4: missing overseas summary amounts stay null; supplied zero stays zero", async () => {
+  for (const supplied of [false, true]) {
+    await fixture({ rt_cd: "0", output1: [{ ovrs_pdno: "AAPL", ovrs_cblc_qty: 1, ...(supplied ? { pchs_avg_pric: 0, now_pric2: "0", ovrs_stck_evlu_amt: 0, frcr_evlu_pfls_amt: 0, evlu_pfls_rt: 0 } : {}) }], output2: supplied ? { tot_evlu_pfls_amt: "0", tot_pftrt: "0", ovrs_rlzt_pfls_amt2: 0, ovrs_rlzt_pfls_amt: 99, frcr_buy_amt_smtl2: "0" } : {} }, 200, async () => {
+      const result = await getOverseasBalanceSummary("NASD");
+      for (const field of ["avgPrice", "currentPrice", "evalAmount", "profitLoss", "profitRate"] as const) assert.equal(result?.holdings[0][field], supplied ? 0 : null, field);
+      for (const field of ["realizedProfitLoss", "totalProfitLoss", "totalBuyAmount", "totalProfitRate"] as const) assert.equal(result?.[field], supplied ? 0 : null, field);
+    });
+  }
 });

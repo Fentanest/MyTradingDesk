@@ -224,7 +224,7 @@ export function DeskMobileSymbol({
             <VIBadge vi={activeVIs.get(controller.selected)} />
           </div>
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
-            {positionPending ? <span className="ds-mobile-position-chip">보유 확인 중</span> : position ? <span className="ds-mobile-position-chip">보유 {P.qty(position.qty)}주 · <strong className={deskDirClass(position.pnl)}>{position.pnlRate > 0 ? "+" : ""}{position.pnlRate.toFixed(2)}%</strong></span> : <span className="ds-mobile-position-chip">미보유</span>}
+            {positionPending ? <span className="ds-mobile-position-chip">보유 확인 중</span> : position ? <span className="ds-mobile-position-chip">보유 {P.qty(position.qty)}주 · <strong className={deskDirClass(position.pnl)}>{position.pnlRate === null ? "—" : `${position.pnlRate > 0 ? "+" : ""}${position.pnlRate.toFixed(2)}%`}</strong></span> : <span className="ds-mobile-position-chip">미보유</span>}
             {P.id === "kr" ? <MarketStatusBanner alerts={marketAlerts} /> : null}
           </div>
         </header>

@@ -90,8 +90,8 @@ export function revalueDeskPortfolio({
     if (!usableQuote(quote, axis, streamAlive)) return holding;
     liveCount += 1;
     const evalAmount = holding.qty * quote.price;
-    const pnl = holding.qty * (quote.price - holding.avgPrice);
-    const pnlRate = holding.avgPrice > 0 ? ((quote.price / holding.avgPrice) - 1) * 100 : 0;
+    const pnl = holding.avgPrice === null ? null : holding.qty * (quote.price - holding.avgPrice);
+    const pnlRate = holding.avgPrice === null ? null : holding.avgPrice > 0 ? ((quote.price / holding.avgPrice) - 1) * 100 : 0;
     return {
       ...holding,
       lastPrice: quote.price,
@@ -103,24 +103,28 @@ export function revalueDeskPortfolio({
 
   if (liveCount === 0) return { account, holdings, myPosition };
 
-  const snapshotEval = holdings.reduce((sum, holding) => sum + holding.evalAmount, 0);
-  const snapshotPnl = holdings.reduce((sum, holding) => sum + holding.pnl, 0);
-  const liveEval = revalued.reduce((sum, holding) => sum + holding.evalAmount, 0);
-  const livePnl = revalued.reduce((sum, holding) => sum + holding.pnl, 0);
+  const sumKnown = (rows: DeskHolding[], field: "evalAmount" | "pnl") => rows.reduce<number | null>(
+    (sum, row) => sum === null || row[field] === null ? null : sum + row[field], 0,
+  );
+  const snapshotEval = sumKnown(holdings, "evalAmount");
+  const snapshotPnl = sumKnown(holdings, "pnl");
+  const liveEval = sumKnown(revalued, "evalAmount");
+  const livePnl = sumKnown(revalued, "pnl");
+  const evalDelta = liveEval === null || snapshotEval === null ? null : liveEval - snapshotEval;
   const weighted = revalued.map((holding) => ({
     ...holding,
-    weight: liveEval > 0 ? (holding.evalAmount / liveEval) * 100 : 0,
+    weight: liveEval === null || holding.evalAmount === null ? null : liveEval > 0 ? (holding.evalAmount / liveEval) * 100 : 0,
   }));
   const selected = weighted.find((holding) => holding.code === selectedCode);
-  const nextUnrealized = account.unrealized + (livePnl - snapshotPnl);
+  const nextUnrealized = account.unrealized === null || livePnl === null || snapshotPnl === null ? null : account.unrealized + (livePnl - snapshotPnl);
 
   return {
     account: {
       ...account,
-      evalAmount: account.evalAmount + (liveEval - snapshotEval),
-      totalEval: account.totalEval == null ? null : account.totalEval + (liveEval - snapshotEval),
+      evalAmount: account.evalAmount === null || evalDelta === null ? null : account.evalAmount + evalDelta,
+      totalEval: account.totalEval == null || evalDelta === null ? null : account.totalEval + evalDelta,
       unrealized: nextUnrealized,
-      unrealizedRate: account.buyAmount === null || account.unrealizedRate === null
+      unrealizedRate: nextUnrealized === null || account.buyAmount === null || account.unrealizedRate === null
         ? null : account.buyAmount > 0 ? (nextUnrealized / account.buyAmount) * 100 : 0,
       valuationLive: true,
     },

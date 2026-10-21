@@ -1340,7 +1340,7 @@ function DeskChartPanelImpl({
           ) : null}
           {unavailableRows.length > 0 ? (
             <span className="ds-badge ds-badge--muted" data-desk-chart-evidence-unavailable="" title="일부 봉의 집계 상태를 확인하지 못했습니다.">
-              증거 unavailable {unavailableRows.length}봉 · 지표 제외
+              {unavailableRows.length}봉 자료 없음 · 지표에서 제외
             </span>
           ) : null}
           {hasKrDailyView ? (

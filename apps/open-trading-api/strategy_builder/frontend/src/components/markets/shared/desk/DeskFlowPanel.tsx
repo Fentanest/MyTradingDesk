@@ -5,7 +5,7 @@
  *
  *   ① 투자자 12구분 **꺾은선**(가로축 = 날짜, 최근 일수 필터) + 0 기준선
  *   ② 외국계 시간흐름(HTS 0433 대응)
- *   ③ 장중 기관 추정 **표** + 오늘 장중 추정 수량 흐름 **꺾은선**
+ *   ③ 장중 기관 잠정 집계 **표** + 오늘 장중 잠정 수량 흐름 **꺾은선**
  *      (당일 시간별(차수별) 외국인·기관계 수급 — 실 카드 대응)
  *   ④ 회원사 합산 현재치 / ⑤ 매수·매도 상위 **회원사** / ⑥ 전체 데이터 **표**
  *
@@ -360,26 +360,26 @@ export function DeskFlowPanel({
 
       {/* ② 외국계 시간흐름 — HTS [0433] 대응 장중 순매수 수량 흐름 */}
       {!data.foreignIntraday || data.foreignIntraday.length === 0 ? (
-        <DeskEmptyCard title="외국계 시간대별 순매수 추이 (추정)" subject="외국계 순매수 추이" status={foreignIntradayGap} rows={3} />
+        <DeskEmptyCard title="외국계 시간대별 순매수 추이 (잠정)" subject="외국계 순매수 추이" status={foreignIntradayGap} rows={3} />
       ) : (
       <div className="ds-card ds-stack">
         <div className="ds-row" style={{ flexWrap: "wrap" }}>
-          <span className="ds-prose-title">외국계 시간대별 순매수 추이 (추정)</span>
+          <span className="ds-prose-title">외국계 시간대별 순매수 추이 (잠정)</span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
-            장중 순매수 수량 · 추정치
+            장중 순매수 수량 · 잠정치
           </span>
         </div>
         <ForeignIntradayChart points={data.foreignIntraday} presentation={presentation} />
       </div>
       )}
 
-      {/* ③ 장중 기관 추정 */}
+      {/* ③ 장중 기관 잠정 집계 */}
       {!data.institutionEstimate ? (
-        <DeskEmptyCard title="장중 기관 추정" subject="장중 기관 추정" status={gap} rows={3} />
+        <DeskEmptyCard title="장중 기관 잠정 집계" subject="장중 기관 잠정 집계" status={gap} rows={3} />
       ) : (
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
-          <span className="ds-data-lg" style={{ fontWeight: 600 }}>장중 기관 추정</span>
+          <span className="ds-data-lg" style={{ fontWeight: 600 }}>장중 기관 잠정 집계</span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
             {data.institutionEstimate.asOf.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3")} 기준 · 장중 가집계이며 기관계에 투자신탁·사모펀드·기금이 합산된다
           </span>
@@ -389,7 +389,7 @@ export function DeskFlowPanel({
             <thead>
               <tr>
                 <th>시각</th>
-                {/* 공식 종목별 외인기관 추정가집계 시트 B14: 추정(주). 수치는 환산하지 않는다. */}
+                {/* 공식 종목별 외인기관 잠정 집계가집계 시트 B14: 추정(주). 수치는 환산하지 않는다. */}
                 {data.institutionEstimate.columns.map((c) => <th key={c} className="ds-t-right">{c}(주)</th>)}
               </tr>
             </thead>
@@ -410,14 +410,14 @@ export function DeskFlowPanel({
       </div>
       )}
 
-      {/* ③-1 오늘 장중 추정 수량 흐름 — 실제 카드의 "당일 시간별(차수별)
+      {/* ③-1 오늘 장중 잠정 수량 흐름 — 실제 카드의 "당일 시간별(차수별)
           기관·외국인 수급" 꺾은선. 위 0442 표와 같은 소스(intraday_estimate
           slots)지만, 표는 최신이 위·차트는 시간순이라 계약을 나눠 받는다.
           실 카드와 동일하게 슬롯 2개 이상일 때만 그린다(1점은 선이 아니다). */}
       {data.institutionIntraday && data.institutionIntraday.slots.length > 1 && (
         <div className="ds-card ds-stack">
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
-            <span className="ds-prose-title">오늘 장중 추정 수량 흐름</span>
+            <span className="ds-prose-title">오늘 장중 잠정 수량 흐름</span>
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
               장중 차수별 가집계 · 외국인·기관 집계 시각은 장 운영 사정에 따라 달라질 수 있습니다. · 확정 아님
             </span>
@@ -642,8 +642,8 @@ export function DeskFlowPanel({
 }
 
 
-/* ── 오늘 장중 추정 수량 흐름 차트 ─────────────────────────────────────────
- * 실제 DomesticInvestorFlowCard 의 "오늘 장중 추정 수량 흐름" 대응 — x축은
+/* ── 오늘 장중 잠정 수량 흐름 차트 ─────────────────────────────────────────
+ * 실제 DomesticInvestorFlowCard 의 "오늘 장중 잠정 수량 흐름" 대응 — x축은
  * HTS 0442 추정 차수(시간순), 계열은 외국인/기관계 두 선. 실 카드처럼 스케일도
  * 두 계열 절대값으로만 잡는다(합산은 선이 아니라 툴팁에서만 보인다). 색은 위
  * 일별 추이 차트의 같은 주체 인덱스를 재사용한다 — 섹션이 달라져도 "외국인
@@ -761,12 +761,12 @@ function InstitutionIntradayChart({
             )}
           </ChartTooltip>
 
-          {/* 차수 라벨 — 실 카드처럼 "N차 추정"을 "N차"로 줄여 겹침을 막는다 */}
+          {/* 차수 라벨 — 실 카드처럼 "N차 집계"을 "N차"로 줄여 겹침을 막는다 */}
           <div className="ds-flow-axis">
             {slots.map((slot, i) => (
               <span key={slot.t} className="ds-data-sm"
                     style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-faint)" }}>
-                {slot.t.replace("차 추정 ", "차 ").replace("차 추정", "차")}
+                {slot.t.replace("차 집계 ", "차 ").replace("차 집계", "차")}
               </span>
             ))}
           </div>

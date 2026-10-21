@@ -155,3 +155,15 @@ test("P8 UI-044: 보유목록이 비거나 선택 종목이 바뀌면 이전 포
     assert.deepEqual(result.holdings, rows);
   }
 });
+
+
+test("F4 N4: absent holding amounts and aggregate deltas remain unknown after live quote", () => {
+  const missing = { ...holdings[0], avgPrice: null, lastPrice: null, evalAmount: null, pnl: null, pnlRate: null, weight: null };
+  const result = revalueDeskPortfolio({ market: "kr", session: "UN", account: { ...account, evalAmount: null, unrealized: null }, holdings: [missing], myPosition: null, selectedCode: "005930", quotes: { "005930": quote("UN", 1_200) }, streamAlive: true });
+  assert.equal(result.holdings?.[0].lastPrice, 1_200);
+  assert.equal(result.holdings?.[0].pnl, null);
+  assert.equal(result.holdings?.[0].pnlRate, null);
+  assert.equal(result.account?.evalAmount, null);
+  assert.equal(result.account?.unrealized, null);
+  assert.equal(result.account?.totalEval, null);
+});

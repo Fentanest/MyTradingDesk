@@ -76,6 +76,7 @@ function controller(market: "kr" | "us" = "kr"): DeskOrderController {
       submitting: false, actionBusy: null, message: null, error: null, buyable: null,
       buyableLoading: false, buyableError: null, buyableRetry: 0, referenceRetry: 0, quantityTouched: false, clockMs: 0, usReference: null, usCapability: null,
     },
+    resultLocked: false, checkingOrders: false, checkOrders: async () => {},
     retryBuyable: noop, retryReference: noop, setSide: noop, setPriceType: noop, setQuantity: noop, setPrice: noop, setDryRun: noop,
     setConfirmLive: noop, setLsVenue: noop, applyRatio: noop, confirmOrder: noop, setSkipConfirmation: noop,
     submit: async () => { throw new Error("Order submission is forbidden in this test"); },

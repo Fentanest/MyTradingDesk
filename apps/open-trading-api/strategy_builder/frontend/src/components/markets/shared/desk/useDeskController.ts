@@ -199,6 +199,7 @@ export function useDeskController(
     live,
     selectIntradayHistoryDate,
     reportCandleAuthorityBlocked,
+    checkOrders,
   } = useDeskLiveData({
     market: presentation.id,
     code: selected,
@@ -381,6 +382,7 @@ export function useDeskController(
     enabled: feedEnabled,
     keyboardShortcuts,
     onRefresh: handleBrokerChange,
+    onCheckOrders: checkOrders,
   });
 
   const quoteSlot = useMemo(() => {

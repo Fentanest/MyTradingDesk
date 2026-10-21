@@ -926,7 +926,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         candles: stock.candles,
         indicators: buildDeskIndicators(stock.candles),
         rsSeries: [],
-        rsNote: empty ? undefined : "소속 시장 미상",
+        rsNote: empty ? undefined : "소속 시장 확인 필요",
         candleAxis: stock.usedMarket,
         candleAuthority: stock.authority,
         candleEvidence: stock.evidence ?? null,
@@ -937,7 +937,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       partialNote:
         (empty
           ? stock.note
-          : [stock.note, "RS 소속 시장 미상"].filter(Boolean).join(" · ")) || undefined,
+          : [stock.note, "RS 소속 시장 확인 필요"].filter(Boolean).join(" · ")) || undefined,
     };
   }
 
@@ -1265,7 +1265,7 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
     notes.push(
       flow.foreignIntradayStatus === "unsupported"
         ? "외국계 시간별 추이 미지원"
-        : "외국계 시간흐름 일시 unavailable",
+        : "외국계 시간별 자료 없음",
     );
   }
 
@@ -1295,7 +1295,7 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
       ...(estimate.note ? { note: estimate.note } : {}),
     };
   } else {
-    notes.push("장중 기관 추정 없음");
+    notes.push("장중 기관 잠정 집계 없음");
   }
 
   // 우측 레일 투자자별 수급 미니 패널 — 당일 flows 에서 주요 주체만.
@@ -1480,15 +1480,15 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const tossCashUnavailable = accountRes.provider === "toss" &&
     (balance.cash_state !== "actual" || balance.deposit == null);
   const rawHoldings = accountRes.holdings;
-  const { holdings } = mapAccountHoldings(rawHoldings, (h) => h.eval_amount, (h) => ({
+  const { holdings } = mapAccountHoldings(rawHoldings, (h) => h.eval_amount ?? null, (h) => ({
     code: normalizeDomesticStockCode(h.stock_code),
     name: h.stock_name,
     qty: h.quantity,
-    avgPrice: h.avg_price,
-    lastPrice: h.current_price,
-    evalAmount: h.eval_amount,
-    pnl: h.profit_loss,
-    pnlRate: h.profit_rate,
+    avgPrice: h.avg_price ?? null,
+    lastPrice: h.current_price ?? null,
+    evalAmount: h.eval_amount ?? null,
+    pnl: h.profit_loss ?? null,
+    pnlRate: h.profit_rate ?? null,
   }));
   const selected = normalizeDomesticStockCode(ctx.code);
   return buildAccountPatch({
@@ -1512,23 +1512,23 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         cashReason: balance.cash_reason ?? (tossCashUnavailable ? "주문가능 현금 조회 실패" : undefined),
         totalEvalStatus: tossCashUnavailable ? "partial" : balance.valuation_status ?? "complete",
       } : {}),
-      buyAmount: balance.purchase_amount,
-      evalAmount: balance.eval_amount,
+      buyAmount: balance.purchase_amount ?? null,
+      evalAmount: balance.eval_amount ?? null,
       totalEval: balance.total_eval,
-      unrealized: balance.profit_loss,
+      unrealized: balance.profit_loss ?? null,
       unrealizedRate:
-        balance.purchase_amount > 0
+        balance.purchase_amount == null || balance.profit_loss == null ? null : balance.purchase_amount > 0
           ? Math.round((balance.profit_loss / balance.purchase_amount) * 10000) / 100
           : 0,
-      // 토스 미제공은 null. 타 브로커의 기존 표시 계약은 유지한다.
-      realized: accountRes.provider === "toss" ? null : 0,
+      // 국내 계좌 API는 실현손익을 제공하지 않는다.
+      realized: null,
       ...(accountRes.provider === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
     },
     holdings,
     selected,
     partialNote: [
       accountRes.stale ? `계좌 조회 지연 · 확인 중 — ${accountRes.stale_reason ?? "이전 조회 자료"}` : undefined,
-      accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익은 API 미제공(0 표시)",
+      accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익 자료 없음",
       accountRes.provider === "toss"
         ? tossCashUnavailable
           ? `주문가능 현금 확인 불가 — ${balance.cash_reason ?? "조회 실패"}`
@@ -1680,9 +1680,9 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
     timeLabel: nowTimeLabel(),
     // 부분 실패는 성공분만 싣고 그 사실을 남긴다 — 조용히 반쪽을 전체인 척하지 않는다.
     partialNote: pendingError
-      ? `미체결 조회 실패 — 당일 이력만 표시 (${errorMessage(pendingError, "원인 미상")})`
+      ? `미체결 조회 실패 — 당일 이력만 표시 (${errorMessage(pendingError, "조회 실패")})`
       : historyError
-        ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyError, "원인 미상")})`
+        ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyError, "조회 실패")})`
         : undefined,
   });
 }
@@ -1883,7 +1883,7 @@ function openKrOrderbookStream(
   let strength: number | null = null;
   const buffer = createFlushBuffer<DeskLiveBookFrame>((batch) => {
     const latest = batch[batch.length - 1];
-    if (latest) onBook(latest, strength, latest.quotedLabel ?? "호가 시각 미상");
+    if (latest) onBook(latest, strength, latest.quotedLabel ?? "호가 시각 없음");
   });
   const close = openDeskSse(
     realtimeOrderbookStreamUrl([code], ctx.session as SessionQuoteMarket),

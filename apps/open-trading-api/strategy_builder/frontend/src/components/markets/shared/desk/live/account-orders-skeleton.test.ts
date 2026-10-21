@@ -126,10 +126,10 @@ for (const market of ["kr", "us"] as const) {
       label: market === "kr" ? "키움증권" : "합성 브로커 해외", mode: "실전",
       accountNo: "fixture-account", productCode: "fixture-product", cash: market === "kr" ? 100 : null,
       buyAmount: 300, evalAmount: market === "kr" ? 450 : 300, totalEval: market === "kr" ? 550 : null,
-      unrealized: 150, unrealizedRate: 50, realized: market === "kr" ? 0 : 12,
+      unrealized: 150, unrealizedRate: 50, realized: market === "kr" ? null : 12,
       ...(market === "us" ? { cashState: "unavailable", totalEvalStatus: "partial", cachedAt: undefined, stale: undefined, staleReason: undefined } : {}),
     });
-    assert.equal(result.partialNote, market === "kr" ? "실현손익은 API 미제공(0 표시)" : "현금 미조회 · 일부 평가");
+    assert.equal(result.partialNote, market === "kr" ? "실현손익 자료 없음" : "현금 미조회 · 일부 평가");
   });
 
   test(`${market}: account fallback, empty holdings and source failure remain unchanged`, async () => {

@@ -1,3 +1,4 @@
+import { lockOrderResult, clearOrderResultLock, readOrderResultLock, orderResultLockKey } from "./order-result-lock";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -667,8 +668,8 @@ test("SW-P1-F1 B1: order result and Korean actions survive; diagnostics and raw 
   // Both domestic and overseas formatters feed this same ticket for submit/amend/cancel.
   for (const error of [formatMutationErrorMessage(envelope, "주문 실패"), formatMutationErrorMessage(new ApiError(502, envelope.message, envelope), "주문 실패")]) {
     const html = render(error);
-    assert.match(html, /결과가 미확정/); assert.match(html, /같은 주문을 다시 보내지 말고 LS증권 주문·체결 내역을 먼저 확인/);
-    assert.match(html, /재시도 가능: 아니오/);
+    assert.match(html, /결과 미확정 주문이 있습니다/); assert.match(html, /주문 내역을 확인한 뒤 다시 주문/);
+    assert.doesNotMatch(html, /재시도 가능:/);
     assert.doesNotMatch(html, /result_indeterminate|fixture-trace|Upstream|잠시 후 다시 시도/);
   }
   const sor = formatMutationErrorMessage({ error_code: "investor-exchange-not-integrated" }, "주문 실패");
@@ -678,7 +679,7 @@ test("SW-P1-F1 B1: order result and Korean actions survive; diagnostics and raw 
   }
   for (const raw of ["Failed to fetch", "upstream rejected order"]) {
     const html = render(formatMutationErrorMessage(new Error(raw), "주문 실패")); assert.ok(!html.includes(raw));
-    assert.match(html, /같은 주문을 다시 보내지 말고 주문·체결 내역을 먼저 확인/);
+    assert.match(html, /주문을 처리하지 못했습니다/);
     assert.doesNotMatch(html, /잠시 후 다시 시도/);
   }
   assert.match(render("주문 수량을 확인해 주세요"), /주문 수량을 확인해 주세요/);
@@ -719,7 +720,7 @@ test("SW-P1-F1 N4: estimated quantity warns without a cap; actual quantity still
   h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 100, quantity: 1, quantity_state: "estimated" } });
   let c = await h.r.settle(); assert.equal(c.submitDisabledReason, null); assert.equal(c.maxQuantity, 1);
   let html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
-  assert.match(html, /추정 1주/); assert.match(html, /최종 주문 가능 여부는 증권사에서 확인/);
+  assert.match(html, /계산값 1주/); assert.match(html, /주문 가능 여부는 증권사에서 확인/);
   c.retryBuyable(); await h.r.settle();
   h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 100, quantity: 1, quantity_state: "actual" } });
   c = await h.r.settle(); assert.equal(c.submitDisabledReason, "매수 가능 수량을 초과했습니다");
@@ -731,13 +732,13 @@ test("SW-P1-F1 N4: estimated quantity warns without a cap; actual quantity still
 test("SW-P1-F1 N8: suggested KIS switch renders its existing action only when offered", async () => {
   const h = await readyOrder(); const c = h.r.render(); let selected = 0;
   const props = { presentation: KR_PRESENTATION, controller: { ...c, market: "us", selectSuggestedProvider: () => { selected++; } } };
-  assert.match(renderToStaticMarkup(createElement(h.Panel, props)), /KIS로 전환/);
+  assert.match(renderToStaticMarkup(createElement(h.Panel, props)), /한국투자증권으로 전환/);
   const find = (node: Value): Value => {
-    if (node?.type === "button" && node.props.children === "KIS로 전환") return node;
+    if (node?.type === "button" && node.props.children === "한국투자증권으로 전환") return node;
     for (const child of [node?.props?.children].flat(Infinity).filter(Boolean)) { const match = find(child); if (match) return match; }
   };
   find(h.Panel(props)).props.onClick(); assert.equal(selected, 1);
-  assert.doesNotMatch(renderToStaticMarkup(createElement(h.Panel, { ...props, controller: { ...props.controller, selectSuggestedProvider: null } })), /KIS로 전환/);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(h.Panel, { ...props, controller: { ...props.controller, selectSuggestedProvider: null } })), /한국투자증권으로 전환/);
 });
 
 test("SW-P1-F1 N9: mock-unsupported order reads differ from delay and successful empty", () => {
@@ -788,16 +789,20 @@ test("F3 N2/N3: rejection, retryable timeout and indeterminate result keep disti
   assert.doesNotMatch(blocked, /미확정|다시 보내지|venue_unavailable/);
   assert.match(render(null, "주문 수량을 확인해 주세요"), /주문 수량을 확인해 주세요/);
   const timeout = render(formatMutationErrorMessage({ message: "context deadline exceeded", error_code: "upstream_unreachable", retryable: true, hint: "KIS upstream 또는 core-engine 연결 상태를 확인한 뒤 다시 시도해 주세요." }, "주문 실패"));
-  assert.match(timeout, /다시 시도/);
+  assert.equal((timeout.match(/다시 시도/g) ?? []).length, 1);
+  const rejected = render(formatMutationErrorMessage({ message: "upstream denied", error_code: "upstream_rejected", retryable: false }, "주문 실패"));
+  assert.match(rejected, /주문이 거절되었습니다/); assert.doesNotMatch(rejected, /미확정|재시도 가능/);
   assert.doesNotMatch(timeout, /다시 보내지|미확정|upstream|core-engine|deadline/);
   const unknown = formatMutationErrorMessage({ message: "result unknown", error_code: "result_indeterminate", retryable: false }, "주문 실패");
-  assert.match(render(unknown), /다시 보내지 말고/);
-  // Inject only the prior error into the actual reducer state; APIs remain forbidden.
-  h.r.seedOrderError(unknown);
+  assert.match(render(unknown), /주문 내역을 확인한 뒤 다시 주문/);
+  // Restore a stored lock independently of transient reducer error.
+  lockOrderResult(orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code));
   const locked = h.r.render();
   assert.match(locked.submitDisabledReason, /결과 미확정/);
   await locked.submit();
   assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
+  const key = orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code);
+  clearOrderResultLock(key, readOrderResultLock(key));
 });
 
 test("F3 N4: unresolved exchange has no transmission venue", async () => {
@@ -808,4 +813,63 @@ test("F3 N4: unresolved exchange has no transmission venue", async () => {
   assert.equal(c.transmissionVenue, "");
   assert.match(c.disabledReason, /거래소 확인 필요/);
   assert.doesNotMatch(html, /전송 거래소/);
+});
+
+test("F4 N1: account/symbol lock survives switching; explicit successful read only; cancellation remains callable", async () => {
+  const h = await readyOrder();
+  const key = orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code);
+  lockOrderResult(key);
+  try {
+    h.r.render().setConfirmLive(true);
+    assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
+    h.props.code = "000660";
+    assert.doesNotMatch(h.r.render().submitDisabledReason ?? "", /결과 미확정/);
+    // An order row for the locked symbol must stay locked even from another symbol.
+    await h.r.render().modify({ orderNo: "fixture", code: "005930" }, 1, 100);
+    assert.match(h.r.render().state.error, /결과 미확정/);
+    h.props.code = "005930";
+    assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
+    h.broker.profile = "paper";
+    assert.doesNotMatch(h.r.render().submitDisabledReason ?? "", /결과 미확정/);
+    h.broker.profile = "prod";
+    // Return to the original settled policy before checking the cancel guard.
+    await h.r.settle();
+    h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+    h.r.render().setConfirmLive(true);
+    await h.r.render().cancel({ orderNo: "fixture", code: "005930", openQty: 1 });
+    assert.match(h.r.render().state.error, /order API must not be called/); // reached the synthetic API stub
+    assert.ok(readOrderResultLock(key));
+    h.props.onCheckOrders = async () => false;
+    await h.r.render().checkOrders(); assert.ok(readOrderResultLock(key));
+    const response = deferred(); h.props.onCheckOrders = () => response.promise;
+    const checking = h.r.render().checkOrders();
+    assert.ok(readOrderResultLock(key)); response.resolve(true); await checking;
+    assert.equal(readOrderResultLock(key), 0);
+    assert.doesNotMatch(h.r.render().submitDisabledReason ?? "", /결과 미확정/);
+  } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+});
+
+test("F4 N1: sessionStorage restores a fresh module; denied storage retains memory; older read cannot clear new result", () => {
+  const original = path.resolve("src/components/markets/shared/desk/order-result-lock.ts");
+  const js = ts.transpileModule(readFileSync(original, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const data = new Map<string, string>();
+  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value), removeItem: (key: string) => data.delete(key) };
+  const fresh = (sessionStorage: Value) => { const exports: Value = {}; new Function("exports", "window", js)(exports, { sessionStorage }); return exports; };
+  const first = fresh(storage); first.lockOrderResult("fixture");
+  const reloaded = fresh(storage); const version = reloaded.readOrderResultLock("fixture"); assert.ok(version);
+  reloaded.lockOrderResult("fixture"); reloaded.clearOrderResultLock("fixture", version); assert.ok(reloaded.readOrderResultLock("fixture"));
+  reloaded.clearOrderResultLock("fixture", reloaded.readOrderResultLock("fixture")); assert.equal(fresh(storage).readOrderResultLock("fixture"), 0);
+  const denied = fresh(new Proxy({}, { get() { throw new Error("storage denied"); } }));
+  denied.lockOrderResult("fixture"); assert.ok(denied.readOrderResultLock("fixture"));
+  denied.clearOrderResultLock("fixture", denied.readOrderResultLock("fixture")); assert.equal(denied.readOrderResultLock("fixture"), 0);
+});
+
+test("F4 N1: explicit list query accepts complete success and rejects partial failure", async () => {
+  const h = liveHarness(); await h.r.settle();
+  const checking = h.r.render().checkOrders();
+  h.calls.Orders.at(-1).resolve({ retainOrders: true, overlay: { orders: [], orderMeta: {}, orderHistory: { phase: "failed" } } });
+  assert.equal(await checking, false);
+  const next = h.r.render().checkOrders();
+  h.calls.Orders.at(-1).resolve({ overlay: { orders: [], orderMeta: {}, orderHistory: { phase: "live" } } });
+  assert.equal(await next, true);
 });

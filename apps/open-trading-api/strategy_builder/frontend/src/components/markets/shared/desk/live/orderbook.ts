@@ -178,7 +178,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
   const zone = market === "us" ? "America/New_York" : "Asia/Seoul";
   const when = book.quoted_at && Number.isFinite(Date.parse(book.quoted_at))
     ? new Intl.DateTimeFormat("ko-KR", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(book.quoted_at))
-    : `${book.price_date} · 시각 미상`;
+    : `${book.price_date} · 시각 없음`;
   return {
     overlay: { asks, bids, orderbookMeta: {
       tradeStrength: null, tradeStrengthStatus: "idle", orderbookStrength: deriveOrderbookStrength(book.total_bid_volume, book.total_ask_volume),
@@ -197,6 +197,6 @@ export function bookObservationLabel(book: { date?: string; hotime?: string; tz?
   const date = (book.date ?? "").replaceAll("-", "");
   const time = (book.hotime ?? "").replaceAll(":", "");
   const zone = book.tz === "Asia/Seoul" ? "KST" : book.tz === "America/New_York" ? "ET" : "";
-  if (!/^\d{8}$/.test(date) || !/^\d{6}$/.test(time) || !zone) return "호가 시각 미상";
+  if (!/^\d{8}$/.test(date) || !/^\d{6}$/.test(time) || !zone) return "호가 시각 없음";
   return `${date.slice(0,4)}-${date.slice(4,6)}-${date.slice(6)} ${time.slice(0,2)}:${time.slice(2,4)}:${time.slice(4)} ${zone}`;
 }

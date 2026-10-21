@@ -391,7 +391,7 @@ function orderStatusDot(status: DeskOrder["status"]) {
 
 function OrderPrice({ o, presentation }: { o: DeskOrder; presentation: MarketPresentation }) {
   if (o.priceType === "시장가") return <span className="ds-badge ds-badge--muted">시장가</span>;
-  return <>{presentation.price(o.price ?? 0)}</>;
+  return <>{presentation.price(o.price)}</>;
 }
 
 export type DeskOrderMutationConfirmation = {
@@ -1430,12 +1430,12 @@ export function DeskHeroStatsBar({
         { label: "현재가", value: presentation.price(position.lastPrice), tone: "" },
         {
           label: "평가손익",
-          value: `${position.pnl > 0 ? "+" : ""}${presentation.price(Math.round(position.pnl))}`,
+          value: position.pnl === null ? "—" : `${position.pnl > 0 ? "+" : ""}${presentation.price(Math.round(position.pnl))}`,
           tone: deskDirClass(position.pnl),
         },
         {
           label: "수익률",
-          value: `${position.pnlRate > 0 ? "+" : ""}${position.pnlRate.toFixed(2)}%`,
+          value: position.pnlRate === null ? "—" : `${position.pnlRate > 0 ? "+" : ""}${position.pnlRate.toFixed(2)}%`,
           tone: deskDirClass(position.pnlRate),
         },
       ]

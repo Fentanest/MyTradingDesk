@@ -32,8 +32,10 @@ test("미장 신규·정정·취소 주문은 세션과 무관하게 KIS 주문 
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { DeskOrderActivityPanel } from "./DeskFeaturePanels";
 import { DeskAccountPanel } from "./DeskAccountPanel";
 import { KR_PRESENTATION } from "./presentation";
+import { mapAccountHoldings } from "./live/domain-factories";
 import type { DeskAccount } from "./types";
 
 test("SW-P1 DESK-42/P2: masked account and unknown cash/total with holding subtotal; complete zero and empty state", () => {
@@ -43,6 +45,23 @@ test("SW-P1 DESK-42/P2: masked account and unknown cash/total with holding subto
   assert.doesNotMatch(html, /1234567890|스냅샷|주문 액션|>0원</);
   assert.match(html, /\*{6}7890/); assert.match(html, /— · 일부 미조회/); assert.match(html, /1,200원/);
   assert.match(html, /계좌 조회 지연 · 이전 조회 자료/); assert.match(html, /10.*20/); assert.match(html, /보유종목 조회 지연/);
-  const complete = render({ ...base, stale: false, cash: 0, cashState: "actual", totalEval: 0, totalEvalStatus: "complete", evalAmount: 0 });
-  assert.match(complete, /0원/); assert.match(complete, /보유종목이 없습니다/); assert.doesNotMatch(complete, /일부 미조회/);
+  assert.match(html, /실현손익<\/span><span[^>]*>—<\/span>/);
+  const complete = render({ ...base, stale: false, cash: 0, cashState: "actual", totalEval: 0, totalEvalStatus: "complete", evalAmount: 0, realized: 0 });
+  assert.match(complete, /실현손익<\/span><span[^>]*>0원<\/span>/); assert.match(complete, /보유종목이 없습니다/); assert.doesNotMatch(complete, /일부 미조회/);
+});
+
+
+test("F4 N4: missing holding amounts render dashes, and cannot become an aggregate zero", () => {
+  const row = { code: "005930", name: "합성", qty: 1, avgPrice: null, lastPrice: null, evalAmount: null, pnl: null, pnlRate: null };
+  const mapped = mapAccountHoldings([row], row => row.evalAmount, row => row);
+  assert.equal(mapped.totalEval, null); assert.equal(mapped.holdings[0].weight, null);
+  const account: DeskAccount = { id: "fixture", broker: "합성", label: "합성", mode: "실전", accountNo: "fixture", cash: null, buyAmount: null, evalAmount: null, totalEval: null, unrealized: null, unrealizedRate: null, realized: null };
+  const html = renderToStaticMarkup(createElement(DeskAccountPanel, { presentation: KR_PRESENTATION, account, holdings: mapped.holdings }));
+  assert.doesNotMatch(html, />0원</); assert.match(html, /실현손익<\/span><span[^>]*>—<\/span>/);
+});
+
+
+test("F4 N4: absent limit-order price is a dash; an actual zero remains zero", () => {
+  const render = (price: number | null) => renderToStaticMarkup(createElement(DeskOrderActivityPanel, { presentation: KR_PRESENTATION, meta: { syncedAt: "09:00", authRequired: false, syncing: false }, status: { phase: "live" }, historyStatus: { phase: "live" }, orders: [{ time: "09:00", side: "매수", priceType: "지정가", price, qty: 1, openQty: 1, status: "접수" }] }));
+  assert.doesNotMatch(render(null), /0원/); assert.match(render(null), /[—―]/); assert.match(render(0), /0원/);
 });

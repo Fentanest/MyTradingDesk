@@ -16,13 +16,16 @@ import { errorMessage } from "./types";
 /** Read-only account mapping. Source requests and broker fields stay in the adapters. */
 export function mapAccountHoldings<T>(
   rows: T[],
-  evalAmount: (row: T) => number,
+  evalAmount: (row: T) => number | null,
   map: (row: T) => Omit<DeskHolding, "weight">,
-): { totalEval: number; holdings: DeskHolding[] } {
-  const totalEval = rows.reduce((sum, row) => sum + evalAmount(row), 0);
+): { totalEval: number | null; holdings: DeskHolding[] } {
+  const totalEval = rows.reduce<number | null>((sum, row) => {
+    const amount = evalAmount(row);
+    return sum === null || amount === null ? null : sum + amount;
+  }, 0);
   const holdings = rows.map((row) => ({
     ...map(row),
-    weight: totalEval > 0 ? Math.round((evalAmount(row) / totalEval) * 1000) / 10 : 0,
+    weight: totalEval === null ? null : totalEval > 0 ? Math.round((evalAmount(row)! / totalEval) * 1000) / 10 : 0,
   }));
   return { totalEval, holdings };
 }
@@ -95,7 +98,7 @@ export function buildOrdersPatch(config: {
       orderHistory: config.historyError
         ? {
             phase: "failed",
-            reason: `당일 이력 조회 실패 — ${errorMessage(config.historyError, "원인 미상")}`,
+            reason: `당일 이력 조회 실패 — ${errorMessage(config.historyError, "조회 실패")}`,
           }
         : { phase: "live" },
     },
