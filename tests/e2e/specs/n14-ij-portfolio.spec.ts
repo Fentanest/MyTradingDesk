@@ -222,7 +222,11 @@ test("N14 I J 폐장 추정 만료 스케줄과 전일 종가 방향", async ({ 
   await expect(feeRow).toBeVisible();
   await settingsPage.getByLabel("관리자 인증 토큰").fill("memory-only-token");
   await expect(settingsPage.getByLabel("관리자 인증 토큰")).toHaveValue("memory-only-token");
-  await feeRow.getByLabel(/내 계좌 적용 요율 \(%\)$/).fill("0.0002");
+  // The rate input sits in a closed <details>; open it first (as pricing-settings.spec does). Input is percent.
+  const feeInput = feeRow.getByLabel(/내 계좌 적용 요율 \(%\)$/);
+  const openEditor = async () => { if (!(await feeInput.isVisible())) await feeRow.getByText("내 계좌 적용 요율").click(); };
+  await openEditor();
+  await feeInput.fill("0.02");
   await feeRow.getByRole("button", { name: "저장" }).click();
   await expect.poll(() => settingsMutations).toBe(1);
   await expect.poll(() => projectionRequests).toBe(requestsAfterExpiry + 1);
@@ -232,7 +236,8 @@ test("N14 I J 폐장 추정 만료 스케줄과 전일 종가 방향", async ({ 
   await page.waitForTimeout(1_200);
   expect(projectionRequests, "설정 저장 revision 1회는 만료 전 재계산을 정확히 1회만 만든다").toBe(requestsAfterSettingsSave);
 
-  await feeRow.getByLabel(/내 계좌 적용 요율 \(%\)$/).fill("0.0003");
+  await openEditor();
+  await feeInput.fill("0.03");
   await feeRow.getByRole("button", { name: "저장" }).click();
   await expect.poll(() => settingsMutations).toBe(2);
   await expect.poll(() => projectionRequests).toBeLessThanOrEqual(requestsAfterSettingsSave + 1);
