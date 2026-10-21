@@ -319,7 +319,6 @@ fn loose_f64(value: Option<&Value>) -> f64 {
         .unwrap_or_default()
 }
 
-/// A missing, blank or non-numeric broker amount stays None (SW-INT2-F2).
 /// Overseas sellable quantity. A blank or unreadable value is unknown (None):
 /// the sell ceiling then uses the held quantity and the broker has the final
 /// word. It is never confirmed as 0, which would stop SELL and stops.
@@ -329,6 +328,12 @@ pub(super) fn overseas_available_quantity(row: &Value) -> Option<u64> {
         .map(|quantity| quantity.trunc() as u64)
 }
 
+/// An overseas order quantity; blank or unreadable is unknown (None), never 0.
+fn optional_quantity(value: Option<&Value>) -> Option<u64> {
+    optional_f64(value).filter(|quantity| *quantity >= 0.0).map(|quantity| quantity.trunc() as u64)
+}
+
+/// A missing, blank or non-numeric broker amount stays None (SW-INT2-F2).
 fn optional_f64(value: Option<&Value>) -> Option<f64> {
     value
         .and_then(|value| match value {
@@ -434,6 +439,13 @@ pub(super) async fn fetch_gateway_overseas_order_history(
                 continue;
             }
             let status = loose_string(row.get("prcs_stat_name"));
+            let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
+                optional_quantity(row.get("ft_ord_qty")),
+                optional_quantity(row.get("ft_ccld_qty")),
+                optional_quantity(row.get("nccs_qty")),
+            ) else {
+                return Err("해외 주문 내역 수량 미확인".to_string());
+            };
             let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
             history_by_order.insert(
                 key,
@@ -442,12 +454,12 @@ pub(super) async fn fetch_gateway_overseas_order_history(
                     stock_code: code,
                     stock_name: loose_string(row.get("prdt_name")),
                     order_type: loose_string(row.get("sll_buy_dvsn_cd")),
-                    order_qty: loose_u64(row.get("ft_ord_qty")),
+                    order_qty,
                     order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
                     avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
                     total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
-                    filled_qty: loose_u64(row.get("ft_ccld_qty")),
-                    unfilled_qty: loose_u64(row.get("nccs_qty")),
+                    filled_qty,
+                    unfilled_qty,
                     order_date: loose_string(row.get("ord_dt")),
                     cancelled: status.contains("취소")
                         || status.to_ascii_lowercase().contains("cancel"),
@@ -489,6 +501,7 @@ pub(super) async fn fetch_gateway_overseas_account(
     let mut holdings_by_code = HashMap::<String, GatewayHolding>::new();
     let mut pending_by_order = HashMap::<(String, String, String), GatewayPendingOrder>::new();
     let mut history_by_order = HashMap::<(String, String, String), GatewayOrderHistoryOrder>::new();
+    let mut quantities_unknown = false;
 
     for exchange in &exchanges {
         let common = format!(
@@ -548,11 +561,17 @@ pub(super) async fn fetch_gateway_overseas_account(
             if code.is_empty() || order_no.is_empty() {
                 continue;
             }
+            // An unknown remaining quantity leaves the account unconfirmed
+            // (BUY only); SELL and protection keep running on holdings.
+            let Some(unfilled_qty) = optional_quantity(row.get("nccs_qty")) else {
+                quantities_unknown = true;
+                continue;
+            };
             pending_by_order.insert(
                 (loose_string(row.get("ord_dt")), order_no, code.clone()),
                 GatewayPendingOrder {
                     stock_code: code,
-                    unfilled_qty: loose_u64(row.get("nccs_qty")),
+                    unfilled_qty,
                     ..GatewayPendingOrder::default()
                 },
             );
@@ -571,9 +590,14 @@ pub(super) async fn fetch_gateway_overseas_account(
             if order_no.is_empty() || code.is_empty() {
                 continue;
             }
-            let order_qty = loose_u64(row.get("ft_ord_qty"));
-            let filled_qty = loose_u64(row.get("ft_ccld_qty"));
-            let unfilled_qty = loose_u64(row.get("nccs_qty"));
+            let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
+                optional_quantity(row.get("ft_ord_qty")),
+                optional_quantity(row.get("ft_ccld_qty")),
+                optional_quantity(row.get("nccs_qty")),
+            ) else {
+                quantities_unknown = true;
+                continue;
+            };
             let status = loose_string(row.get("prcs_stat_name"));
             let cancelled =
                 status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
@@ -635,6 +659,10 @@ pub(super) async fn fetch_gateway_overseas_account(
         Some(total.saturating_add(holding.eval_amount?))
     });
     let amounts = purchase_amount.zip(eval_amount);
+    if quantities_unknown {
+        tracing::warn!("overseas pending or order-history quantity unknown; account unconfirmed (BUY only)");
+    }
+    let deposit = deposit.filter(|_| !quantities_unknown);
     Ok((
         holdings,
         deposit.zip(amounts).map(|(deposit, (purchase_amount, eval_amount))| GatewayBalanceSummary {
@@ -1410,6 +1438,48 @@ mod n6_tests {
         let stop = protection_order_decision(&WatchBotStockRuntime::default(),&[],OrderDecision::None,"",
             &Default::default(),None,10,true,false,Some("stop"),None);
         assert!(matches!(stop,OrderDecision::Ready { side:Side::Sell,quantity:10,.. }));
+    }
+
+    /// SW-INT2-F4 A N-F3-1: a blank overseas pending quantity is unknown, not
+    /// 0. The account is unconfirmed (BUY of that symbol blocked), holdings
+    /// stay, so SELL keeps its quantity.
+    #[tokio::test]
+    async fn swint2_f4_blank_overseas_pending_quantity_blocks_buy_keeps_sell() {
+        use axum::{Json, Router};
+        use super::super::{decision::desired_order_for_signal, WatchBotJobConfig, OrderDecision, Side};
+        use crate::{strategy::Action, graph_runtime::interpreter::GraphOrderSize};
+        let app = Router::new().fallback(|request: axum::extract::Request| async move {
+            let value = match request.uri().path() {
+                "/api/overseas-stock/account/inquire-balance" => serde_json::json!({"rt_cd":"0","output1":[
+                    {"ovrs_pdno":"AAPL","ovrs_cblc_qty":"10","ord_psbl_qty":"10",
+                     "pchs_avg_pric":"10","now_pric2":"10","ovrs_stck_evlu_amt":"100"}]}),
+                "/api/overseas-stock/account/inquire-nccs" =>
+                    serde_json::json!({"rt_cd":"0","output":[{"pdno":"AAPL","odno":"1","ord_dt":"20261021","nccs_qty":""}]}),
+                "/api/overseas-stock/account/inquire-ccnl" => serde_json::json!({"rt_cd":"0","output":[]}),
+                "/api/overseas-stock/account/inquire-psamount" =>
+                    serde_json::json!({"rt_cd":"0","output":{"ovrs_ord_psbl_amt":"125"}}),
+                path => panic!("unexpected mock path: {path}"),
+            };
+            Json(value)
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let stocks = vec![WatchBotStock { code:"AAPL".into(),exchange:"NAS".into(),..Default::default() }];
+        let (holdings, summary, pending, _) = fetch_gateway_overseas_account(&reqwest::Client::new(), &base,
+            "fixture","prod","kiwoom","prod",&stocks,&HashMap::new(),"20261020","20261021",WatchBotMoney::USD).await.unwrap();
+        server.abort();
+        assert!(summary.is_none(), "unknown pending quantity leaves the account unconfirmed");
+        assert!(pending.is_empty(), "an unknown quantity is never stored as 0");
+        assert_eq!(holdings[0].quantity, 10);
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f4","name":"fixture","strategy_name":"fixture","dry_run":false,
+            "execution_provider":"kiwoom","auto_sell":true,"quantity_per_trade":1
+        })).unwrap();
+        assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,10,0,None,GraphOrderSize::Full,None,true,0,WatchBotMoney::USD),
+            OrderDecision::Blocked { .. }));
+        assert!(matches!(desired_order_for_signal(&config,None,&Action::Sell,10,0,None,GraphOrderSize::Full,None,true,0,WatchBotMoney::USD),
+            OrderDecision::Ready { side:Side::Sell,quantity:10,.. }));
     }
 
     #[tokio::test]

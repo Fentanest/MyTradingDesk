@@ -915,6 +915,15 @@ func overseasBuyable(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 	return fiber.Map{"rt_cd": "0", "msg1": "해외 매수가능 조회", "output": fiber.Map{"tr_crcy_cd": "USD", "ovrs_ord_psbl_amt": amount, "max_ord_psbl_qty": quantity, "ord_psbl_qty": quantity, "echm_af_ord_psbl_amt": amount, "echm_af_ord_psbl_qty": quantity, "exrt": exchangeRate}}, nil
 }
 
+// overseasQuantityOrNil keeps a readable quantity as sent and turns a blank
+// or unreadable one into null: an unknown quantity is never read as 0.
+func overseasQuantityOrNil(value string) any {
+	if _, ok := tossBalanceNumber(value); !ok {
+		return nil
+	}
+	return value
+}
+
 func kisOrderRow(orderDate, orderNo, original, symbol, name, side, qty, filled, remaining, price, filledPrice, orderTime, status, exchange, currency, reject string) fiber.Map {
 	sideCode := "02"
 	sideLabel := side
@@ -927,7 +936,7 @@ func kisOrderRow(orderDate, orderNo, original, symbol, name, side, qty, filled, 
 	} else if sideLabel == "2" || strings.EqualFold(sideLabel, "BUY") {
 		sideLabel = "매수"
 	}
-	return fiber.Map{"ord_dt": orderDate, "odno": orderNo, "orgn_odno": original, "pdno": symbol, "prdt_name": name, "sll_buy_dvsn_cd": sideCode, "sll_buy_dvsn_cd_name": sideLabel, "ft_ord_qty": qty, "ft_ccld_qty": filled, "nccs_qty": remaining, "ft_ord_unpr3": price, "ft_ccld_unpr3": filledPrice, "ord_tmd": orderTime, "prcs_stat_name": status, "tr_mket_name": exchange, "tr_crcy_cd": firstNonEmptyString(currency, "USD"), "rjct_rson": reject}
+	return fiber.Map{"ord_dt": orderDate, "odno": orderNo, "orgn_odno": original, "pdno": symbol, "prdt_name": name, "sll_buy_dvsn_cd": sideCode, "sll_buy_dvsn_cd_name": sideLabel, "ft_ord_qty": overseasQuantityOrNil(qty), "ft_ccld_qty": overseasQuantityOrNil(filled), "nccs_qty": overseasQuantityOrNil(remaining), "ft_ord_unpr3": price, "ft_ccld_unpr3": filledPrice, "ord_tmd": orderTime, "prcs_stat_name": status, "tr_mket_name": exchange, "tr_crcy_cd": firstNonEmptyString(currency, "USD"), "rjct_rson": reject}
 }
 
 func mapString(raw map[string]any, keys ...string) string {
