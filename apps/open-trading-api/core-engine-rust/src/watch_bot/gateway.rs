@@ -70,6 +70,11 @@ async fn gateway_get_json<T: serde::de::DeserializeOwned>(
     mode: &str,
     error_label: &str,
 ) -> Result<T, String> {
+    let account_read = reqwest::Url::parse(&url)
+        .map(|url| url.path().starts_with("/api/domestic-stock/account/")
+            || url.path().starts_with("/api/overseas-stock/account/")
+            || matches!(url.path(), "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history"))
+        .unwrap_or(false);
     let response = client
         .get(url)
         .header("X-User-Id", sanitize_user_id(user_id))
@@ -83,7 +88,9 @@ async fn gateway_get_json<T: serde::de::DeserializeOwned>(
         return Err(format!("{} failed: {}", error_label, payload));
     }
     let value: Value = serde_json::from_str(&payload).map_err(|err| err.to_string())?;
-    ensure_current_gateway_response(&value)?;
+    if account_read {
+        ensure_current_gateway_response(&value)?;
+    }
     serde_json::from_value(value).map_err(|err| err.to_string())
 }
 
@@ -245,7 +252,10 @@ pub(super) async fn fetch_gateway_balance_summary(
         execution_profile,
     );
     let parsed: GatewayBalanceSummaryResponse =
-        gateway_get_json(client, url, user_id, mode, "gateway balance").await?;
+        match gateway_get_json(client, url, user_id, mode, "gateway balance").await {
+            Ok(parsed) => parsed,
+            Err(_) => return Ok(None),
+        };
     Ok(parsed.data.confirmed())
 }
 
@@ -582,15 +592,16 @@ pub(super) async fn fetch_gateway_overseas_account(
         gateway_base.trim_end_matches('/'), normalize_mode_str(mode), execution_provider,
         execution_profile, session, sample.code.trim(), exchange, sample_price
     );
-    let buying: Value =
-        gateway_get_json(client, buying_url, user_id, mode, "overseas buying power").await?;
-    ensure_overseas_success(&buying, "overseas buying power")?;
-    let deposit = buying.get("output").and_then(|output| output.get("ovrs_ord_psbl_amt"))
-        .and_then(|value| match value {
+    let buying: Result<Value, String> =
+        gateway_get_json(client, buying_url, user_id, mode, "overseas buying power").await;
+    let deposit = buying.ok()
+        .filter(|value| ensure_overseas_success(value, "overseas buying power").is_ok())
+        .and_then(|value| value.get("output")?.get("ovrs_ord_psbl_amt").and_then(|amount| match amount {
             Value::Number(n) => n.as_f64(),
             Value::String(s) => s.replace(',', "").trim().parse::<f64>().ok(),
             _ => None,
-        }).filter(|amount| amount.is_finite() && *amount >= 0.0)
+        }))
+        .filter(|amount| amount.is_finite() && *amount >= 0.0)
         .map(|amount| money.to_ledger(amount));
 
     let holdings = holdings_by_code.into_values().collect::<Vec<_>>();
@@ -1291,6 +1302,26 @@ mod n6_tests {
     use super::*;
 
     #[tokio::test]
+    async fn swp4f2_freshness_rejection_is_account_scoped() {
+        use axum::{routing::get, Json, Router};
+        let payload = serde_json::json!({"stale":true,"partial":true,"data":[]});
+        let app = Router::new().fallback(get(move || {
+            let payload = payload.clone();
+            async move { Json(payload) }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let client = reqwest::Client::new();
+        for path in ["/api/domestic-stock/account/holdings", "/api/overseas-stock/account/inquire-balance", "/api/domestic-stock/order/pending", "/api/domestic-stock/order/history"] {
+            assert!(gateway_get_json::<Value>(&client, format!("{base}{path}"), "fixture", "prod", "fixture").await.is_err());
+        }
+        let quote: Value = gateway_get_json(&client, format!("{base}/api/markets/realtime/status"), "fixture", "prod", "fixture").await.unwrap();
+        assert_eq!(quote["stale"], true, "non-account metadata stays available to its own consumer");
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn swp4_partial_cash_is_unknown_then_complete_zero_recovers() {
         use axum::{routing::get, Json, Router};
         let payload = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({"data":{
@@ -1324,6 +1355,9 @@ mod n6_tests {
                 .unwrap()
                 .is_none()
         );
+        payload.lock().unwrap()["stale"] = serde_json::json!(true);
+        assert!(fetch_gateway_balance_summary(&client, &base, "fixture", "prod", "toss", "prod")
+            .await.unwrap().is_none(), "cash-read rejection must not stop holdings-based exits");
         *payload.lock().unwrap() = serde_json::json!({"data":{"deposit":0,"total_eval":0,"purchase_amount":0,"eval_amount":0,"cash_state":"actual","valuation_status":"complete"}});
         assert_eq!(
             fetch_gateway_balance_summary(&client, &base, "fixture", "prod", "toss", "prod")

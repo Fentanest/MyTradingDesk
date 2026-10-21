@@ -141,14 +141,14 @@ fn merge_holding_demand(document: &mut serde_json::Value, holdings: &[HoldingDem
             .iter_mut()
             .find(|r| r["market"] == market && r[key] == symbol)
         {
-            row["live"] = json!(true);
+            // A holding adds trade demand; keep a live job's orderbook demand unchanged.
             if market == "us" {
                 row["exchange"] = json!(exchange);
             }
         } else if market == "kr" {
-            rows.push(json!({"market":"kr", "code":symbol, "live":true}));
+            rows.push(json!({"market":"kr", "code":symbol, "live":false}));
         } else {
-            rows.push(json!({"market":"us", "symbol":symbol, "exchange":exchange, "live":true}));
+            rows.push(json!({"market":"us", "symbol":symbol, "exchange":exchange, "live":false}));
         }
     }
     rows.sort_by_key(|row| {
@@ -170,7 +170,7 @@ async fn refresh_holding_demand(
 ) -> Result<(), String> {
     let response = client
         .get(format!(
-            "{}/api/portfolio/snapshots",
+            "{}/api/portfolio/performance",
             gateway.trim_end_matches('/')
         ))
         .timeout(Duration::from_secs(10))
@@ -276,7 +276,7 @@ mod tests {
         )));
         let shared = payload.clone();
         let app = Router::new().route(
-            "/api/portfolio/snapshots",
+            "/api/portfolio/performance",
             get(move || {
                 let shared = shared.clone();
                 async move {
@@ -300,10 +300,13 @@ mod tests {
         assert_eq!(
             document["symbols"],
             json!([
-                {"market":"kr","code":"005930","live":true},
-                {"market":"us","symbol":"KO","exchange":"NYS","live":true}
+                {"market":"kr","code":"005930","live":false},
+                {"market":"us","symbol":"KO","exchange":"NYS","live":false}
             ])
         );
+        let mut live_job = json!({"symbols":[{"market":"kr","code":"005930","live":true}]});
+        merge_holding_demand(&mut live_job, &holdings);
+        assert_eq!(live_job["symbols"][0]["live"], true);
         payload.lock().unwrap().0 = StatusCode::BAD_GATEWAY;
         assert!(refresh_holding_demand(&client, &base, &mut holdings)
             .await

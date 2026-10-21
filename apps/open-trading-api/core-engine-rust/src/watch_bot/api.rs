@@ -171,9 +171,12 @@ pub(super) fn build_dashboard_response(
             snapshot: job.account.clone(),
         };
         let replace_account = accounts_by_key.get(&account_scope).is_some_and(|existing| {
-            if existing.snapshot.source == "unavailable" { return false; }
-            portfolio_account.snapshot.source == "unavailable"
-                || existing.snapshot.updated_at < portfolio_account.snapshot.updated_at
+            let observed_at = |snapshot: &WatchBotAccountSnapshot| snapshot.updated_at.as_deref()
+                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok());
+            let previous = observed_at(&existing.snapshot);
+            let incoming = observed_at(&portfolio_account.snapshot);
+            incoming > previous || (incoming == previous
+                && portfolio_account.snapshot.source == "unavailable")
         });
         if !accounts_by_key.contains_key(&account_scope) || replace_account {
             accounts_by_key.insert(account_scope.clone(), portfolio_account);
@@ -1184,6 +1187,30 @@ fn original_kis_cancel_venue(
 #[cfg(test)]
 mod swp4f1_tests {
     use super::*;
+    #[test]
+    fn swp4f2_latest_account_observation_wins_in_either_job_order() {
+        let job = |id: &str, source: &str, at: &str| -> WatchBotPersistedJob {
+            serde_json::from_value(serde_json::json!({
+                "config":{"id":id,"name":id,"strategy_name":"fixture", "dry_run":false,
+                    "execution_provider":"kiwoom","execution_profile":"prod"},
+                "account":{"source":source,"updated_at":at,"deposit":100,
+                    "available_cash":100,"total_equity":200}
+            })).unwrap()
+        };
+        let known = job("active", "gateway", "2026-10-21T02:00:00Z");
+        // Same absolute-time ordering, with a different offset representation.
+        let old = job("stopped", "unavailable", "2026-10-21T10:00:00+09:00");
+        let fresh = job("fresh-failure", "unavailable", "2026-10-21T03:00:00Z");
+        for (other, expected) in [(old, "gateway"), (fresh, "unavailable")] {
+            for jobs in [vec![known.clone(), other.clone()], vec![other.clone(), known.clone()]] {
+                let workspace = WatchBotWorkspaceFile { jobs, ..Default::default() };
+                let response = build_dashboard_response("fixture", "prod", "live-order", &workspace);
+                assert_eq!(response.account_sources.len(), 1);
+                assert_eq!(response.account_sources[0].snapshot.source, expected);
+            }
+        }
+    }
+
     #[test]
     fn swp4f1_original_venue_priority_and_unknown_pending() {
         let wire: super::super::GatewayPendingResponse = serde_json::from_value(serde_json::json!({

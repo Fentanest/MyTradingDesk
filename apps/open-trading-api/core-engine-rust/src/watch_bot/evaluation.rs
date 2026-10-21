@@ -18,7 +18,7 @@ use super::helpers::{should_skip_duplicate_signal, signal_dedup_key};
 use super::*;
 use crate::graph_runtime::{
     interpreter::{
-        evaluate_graph_plan_for_event_with_session_context,
+        GraphOrderSize, evaluate_graph_plan_for_event_with_session_context,
         evaluate_graph_plan_with_session_context,
     },
     state::{apply_graph_state_updates, seed_graph_state_defaults},
@@ -642,22 +642,9 @@ impl WatchBotManager {
             (holdings_map, balance_summary, pending_map, order_history)
         };
 
-        let Some(balance_summary) = balance_summary else {
-            // Preserve ledger values and leave pending events
-            // unconsumed. A later complete response retries this same cycle.
+        if balance_summary.is_none() {
             mark_account_unconfirmed(&mut snapshot);
-            let retry_interval = snapshot.config.interval_seconds.max(MIN_INTERVAL_SECONDS);
-            self.persist_job_update(
-                &state.data_root, user_id, mode, workspace_kind,
-                expected_revision, &execution_account, snapshot,
-            ).await?;
-            if runtime_event.is_some() {
-                // The event loop immediately revisits accepted events on Ok.
-                // Wait here without consuming its finite failure retry budget.
-                tokio::time::sleep(std::time::Duration::from_secs(retry_interval)).await;
-            }
-            return Ok(());
-        };
+        }
 
         // A0 only proposes facts. The manager owner lock rechecks the complete
         // job revision and fsyncs accepted anchors before this cycle can consume
@@ -721,11 +708,13 @@ impl WatchBotManager {
         execution_settings.paper_starting_cash = money
             .config_amount_to_ledger(execution_settings.paper_starting_cash)
             .max(1);
-        seed_job_performance(
-            execution_settings.paper_starting_cash,
-            &mut updated.performance,
-            actual_account_total_equity(&balance_summary),
-        );
+        if let Some(summary) = balance_summary.as_ref() {
+            seed_job_performance(
+                execution_settings.paper_starting_cash,
+                &mut updated.performance,
+                actual_account_total_equity(summary),
+            );
+        }
         let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
         let fills_before = updated.fills.clone();
         if !updated.config.dry_run {
@@ -1026,9 +1015,9 @@ impl WatchBotManager {
             }
         );
         let risk_equity = if updated.config.dry_run {
-            updated.performance.current_equity
+            Some(updated.performance.current_equity)
         } else {
-            actual_account_total_equity(&balance_summary)
+            balance_summary.as_ref().map(actual_account_total_equity)
         };
         let risk_holdings = if updated.config.dry_run {
             next_rows
@@ -1046,13 +1035,17 @@ impl WatchBotManager {
                 .map(|(symbol, holding)| (symbol.clone(), holding.eval_amount))
                 .collect::<Vec<_>>()
         };
-        let mut risk_usage = super::portfolio_risk::build_risk_usage(
-            &updated.config.risk_policy,
-            &risk_scope,
-            money.currency,
-            risk_equity,
-            risk_holdings,
-        );
+        let mut risk_usage = if let Some(equity) = risk_equity {
+            super::portfolio_risk::build_risk_usage(
+                &updated.config.risk_policy, &risk_scope, money.currency, equity, risk_holdings,
+            )
+        } else {
+            // Preserve the last numeric observation; it cannot size a new BUY.
+            let mut usage = updated.runtime.risk_usage.clone();
+            usage.status = "unavailable".into();
+            usage.blocked_reason = Some("계좌 미확인".into());
+            usage
+        };
         let (daily_entries, rejection_samples, rejection_rate_pct) =
             super::portfolio_risk::activity_usage(
                 &updated.runtime.order_attempts,
@@ -1593,7 +1586,7 @@ impl WatchBotManager {
                 let owned_pending = super::protect_ledger::pending(&updated.fills, &stock_code);
                 let pending_qty = owned_pending.buy.saturating_add(owned_pending.sell);
                 let sizing = if updated.config.dry_run {
-                    build_virtual_position_sizing_snapshot(
+                    Some(build_virtual_position_sizing_snapshot(
                         &updated.config,
                         row,
                         &execution_settings.costs,
@@ -1608,16 +1601,16 @@ impl WatchBotManager {
                             .saturating_add(strategy_market_total),
                         market_price,
                         money,
-                    )
+                    ))
                 } else {
-                    build_position_sizing_snapshot(
+                    balance_summary.as_ref().map(|summary| build_position_sizing_snapshot(
                         &updated.config,
                         &execution_settings.costs,
                         holdings_map.get(&normalized_code),
-                        &balance_summary,
+                        summary,
                         market_price,
                         money,
-                    )
+                    ))
                 };
                 row.last_price = if market_price.is_finite() && market_price > 0.0 {
                     Some(market_price)
@@ -1672,10 +1665,13 @@ impl WatchBotManager {
                     }
                 }
                 row.pending_qty = Some(pending_qty);
-                row.holding_eval_amount = Some(sizing.holding_eval_amount);
-                row.holding_purchase_amount = Some(sizing.holding_purchase_amount);
-                row.holding_ratio_pct = sizing.holding_ratio_pct;
-                row.holding_ratio_basis = Some(sizing.basis.clone());
+                let holding = holdings_map.get(&normalized_code);
+                row.holding_eval_amount = sizing.as_ref().map(|s| s.holding_eval_amount)
+                    .or_else(|| holding.map(|h| h.eval_amount));
+                row.holding_purchase_amount = sizing.as_ref().map(|s| s.holding_purchase_amount)
+                    .or_else(|| holding.map(|h| h.avg_price.saturating_mul(h.quantity)));
+                row.holding_ratio_pct = sizing.as_ref().and_then(|s| s.holding_ratio_pct);
+                row.holding_ratio_basis = Some(normalize_position_limit_basis(&updated.config.position_limit_basis));
                 let before_state = capture_runtime_state(row);
                 if !protection_only {
                     refresh_runtime_context(row, &updated.config, signal_candles, market_price);
@@ -1955,35 +1951,32 @@ impl WatchBotManager {
                     .and_then(|value| value.as_f64())
                     .filter(|value| value.is_finite() && *value >= 1.0)
                     .map(|value| value as u64);
-                let strategy_base_total = if sizing.basis == "purchase" {
+                let strategy_base_total = if normalize_position_limit_basis(&updated.config.position_limit_basis) == "purchase" {
                     strategy_purchase_total
                 } else {
                     strategy_market_total
                 };
                 let strategy_committed_amount =
                     strategy_base_total.saturating_add(cycle_committed_buys);
-                let mut policy_sizing = sizing.clone();
-                policy_sizing.total_basis_amount = if updated.config.dry_run {
-                    updated.performance.cash_balance.saturating_add(strategy_market_total)
-                } else if balance_summary.total_eval > 0 {
-                    balance_summary.total_eval
+                let policy_sizing = sizing.clone().map(|mut sizing| {
+                    if updated.config.dry_run {
+                        sizing.total_basis_amount = updated.performance.cash_balance.saturating_add(strategy_market_total);
+                    } else if let Some(equity) = risk_equity { sizing.total_basis_amount = equity; }
+                    sizing
+                });
+                let order_config = policy_sizing.as_ref().map(|sizing|
+                    super::effective_policy::order_config(&updated.config, &strategy_runtime, sizing, money)
+                ).unwrap_or_else(|| updated.config.clone());
+                let base_order_decision = if let Some(sizing) = sizing.as_ref() {
+                    desired_order_for_signal(
+                        &order_config, config_stock, &signal.action, decision_holding_qty,
+                        pending_qty, sizing, graph_order_size, episode_base_qty,
+                        graph_position_adjustment, strategy_committed_amount, money,
+                    )
                 } else {
-                    balance_summary.eval_amount.saturating_add(balance_summary.deposit)
+                    unconfirmed_account_order(&order_config, &signal.action, decision_holding_qty,
+                        pending_qty, graph_order_size, episode_base_qty)
                 };
-                let order_config = super::effective_policy::order_config(&updated.config, &strategy_runtime, &policy_sizing, money);
-                let base_order_decision = desired_order_for_signal(
-                    &order_config,
-                    config_stock,
-                    &signal.action,
-                    decision_holding_qty,
-                    pending_qty,
-                    &sizing,
-                    graph_order_size,
-                    episode_base_qty,
-                    graph_position_adjustment,
-                    strategy_committed_amount,
-                    money,
-                );
                 let mut signal_key = signal_dedup_key(
                     action_label(&signal.action),
                     candle_ts,
@@ -2120,7 +2113,9 @@ impl WatchBotManager {
                     other => other,
                 };
                 // SPL-S8-F1: cap after the last quantity-increasing transform.
-                let order_decision = super::effective_policy::cap_order(order_decision, &strategy_runtime, &policy_sizing);
+                let order_decision = if let Some(sizing) = policy_sizing.as_ref() {
+                    super::effective_policy::cap_order(order_decision, &strategy_runtime, sizing)
+                } else { order_decision };
                 let order_decision = protection_order_gate(order_decision, &updated, row, daily_buy_limit, &today);
                 // ROAD-LOOP-1: research confidence is a final, reduction-only
                 // transform after ordinary and realised-volatility sizing.  It
@@ -2258,7 +2253,7 @@ impl WatchBotManager {
                         note,
                     } => {
                         let candidate_amount =
-                            quantity.saturating_mul(sizing.estimated_unit_amount);
+                            quantity.saturating_mul(sizing.as_ref().expect("BUY requires confirmed sizing").estimated_unit_amount);
                         match super::portfolio_risk::exposure_block_reason(
                             &updated.config.risk_policy,
                             &risk_usage,
@@ -2572,11 +2567,11 @@ impl WatchBotManager {
                                 &updated.config.risk_policy,
                                 &mut risk_usage,
                                 &normalized_code,
-                                quantity.saturating_mul(sizing.estimated_unit_amount),
+                                quantity.saturating_mul(sizing.as_ref().expect("BUY requires confirmed sizing").estimated_unit_amount),
                             );
                             updated.runtime.risk_usage = risk_usage.clone();
                             cycle_committed_buys = cycle_committed_buys.saturating_add(
-                                quantity.saturating_mul(sizing.estimated_unit_amount),
+                                quantity.saturating_mul(sizing.as_ref().expect("BUY requires confirmed sizing").estimated_unit_amount),
                             );
                             // A3: a buy into a flat symbol opens a new concurrent
                             // position — tally it so later candidates respect the cap.
@@ -2594,7 +2589,7 @@ impl WatchBotManager {
                             quantity,
                             signal_label,
                             note,
-                            holding_ratio_pct: sizing.holding_ratio_pct,
+                            holding_ratio_pct: sizing.as_ref().and_then(|s| s.holding_ratio_pct),
                             graph_state_updates: graph_post_fill_state_updates.clone(),
                             price_is_live,
                         });
@@ -2644,9 +2639,9 @@ impl WatchBotManager {
             });
 
             let mut planned_cash_balance = if updated.config.dry_run {
-                updated.performance.cash_balance
+                Some(updated.performance.cash_balance)
             } else {
-                balance_summary.deposit
+                balance_summary.as_ref().map(|summary| summary.deposit)
             };
             let mut remaining_buy_candidates = pending_orders
                 .iter()
@@ -2680,10 +2675,14 @@ impl WatchBotManager {
                 let mut quantity = candidate.quantity;
                 let mut note = candidate.note.clone();
                 if matches!(candidate.side, Side::Buy) {
+                    let Some(cash) = planned_cash_balance else {
+                        record_blocked_attempt(row, candidate.signal_label, "account_unconfirmed", "계좌 미확인");
+                        continue;
+                    };
                     let distributable_cash = if remaining_buy_candidates <= 1 {
-                        planned_cash_balance
+                        cash
                     } else {
-                        planned_cash_balance / remaining_buy_candidates
+                        cash / remaining_buy_candidates
                     };
                     let affordable_quantity = affordable_quantity_for_cash(
                         distributable_cash,
@@ -2799,7 +2798,7 @@ impl WatchBotManager {
                     strategy_market_total = strategy_market_total
                         .saturating_sub(before_market)
                         .saturating_add(row.strategy_market_value.unwrap_or_default());
-                    planned_cash_balance = updated.performance.cash_balance;
+                    planned_cash_balance = Some(updated.performance.cash_balance);
                     push_event(
                         &mut updated.events,
                         new_event(
@@ -3535,13 +3534,13 @@ impl WatchBotManager {
                         );
                         updated.runtime.last_order_at = row.last_order_at.clone();
                         if matches!(candidate.side, Side::Buy) {
-                            planned_cash_balance = planned_cash_balance.saturating_sub(
+                            planned_cash_balance = planned_cash_balance.map(|cash| cash.saturating_sub(
                                 effective_buy_unit_amount(
                                     money.to_ledger(candidate.market_price),
                                     &execution_settings.costs,
                                 )
                                 .saturating_mul(quantity),
-                            );
+                            ));
                         }
                         // B2 브래킷: 진입(BUY) 체결 후 브로커 잔류 보호 스톱 발주(opt-in·KIS).
                         // 엔진/피드가 죽어도 브로커가 stop_price에서 자동 손절. 실패 시 D2
@@ -3771,7 +3770,9 @@ impl WatchBotManager {
                 })
                 .collect();
         } else {
-            updated.account = build_gateway_account_snapshot(&updated.config, &balance_summary);
+            if let Some(summary) = balance_summary.as_ref() {
+                updated.account = build_gateway_account_snapshot(&updated.config, summary);
+            }
             updated.account_positions = holdings_map
                 .values()
                 .map(|holding| super::WatchBotAccountPosition {
@@ -3853,6 +3854,43 @@ impl WatchBotManager {
     }
 }
 
+// No monetary snapshot is fabricated for an unconfirmed account. Only the
+// quantity-based SELL rules are applicable; BUY never enters cash sizing.
+fn unconfirmed_account_order(
+    config: &WatchBotJobConfig, action: &Action, holding_qty: u64, pending_qty: u64,
+    size: GraphOrderSize, episode_base_qty: Option<u64>,
+) -> OrderDecision {
+    if pending_qty > 0 { return OrderDecision::None; }
+    match action {
+        Action::Buy => OrderDecision::Blocked { signal_label: "BUY", message: "계좌 미확인".into() },
+        Action::Sell if config.auto_sell && holding_qty > 0 => {
+            let size = if matches!(size, GraphOrderSize::Full) {
+                if config.sell_sizing_basis.eq_ignore_ascii_case("fixed_quantity")
+                    && config.sell_sizing_value.is_finite() && config.sell_sizing_value >= 1.0 {
+                    GraphOrderSize::Quantity(config.sell_sizing_value.round() as u64)
+                } else if config.sell_sizing_basis.eq_ignore_ascii_case("holding_pct")
+                    && config.sell_sizing_value.clamp(0.0, 100.0) > 0.0 {
+                    GraphOrderSize::Fraction(config.sell_sizing_value.clamp(0.0, 100.0) / 100.0)
+                } else { GraphOrderSize::Full }
+            } else { size };
+            let quantity = match size {
+                GraphOrderSize::Full => holding_qty,
+                GraphOrderSize::Quantity(qty) => qty.min(holding_qty),
+                GraphOrderSize::Fraction(fraction) | GraphOrderSize::HoldingFraction(fraction) => {
+                    let base = if matches!(size, GraphOrderSize::HoldingFraction(_)) {
+                        holding_qty
+                    } else { episode_base_qty.unwrap_or(holding_qty) };
+                    let want = (base as f64 * fraction).round();
+                    if !want.is_finite() || want < 1.0 { 1 } else { (want as u64).clamp(1, holding_qty) }
+                }
+            };
+            if quantity == 0 { OrderDecision::None }
+            else { OrderDecision::Ready { side: Side::Sell, quantity, signal_label: "SELL", note: None } }
+        }
+        _ => OrderDecision::None,
+    }
+}
+
 fn mark_account_unconfirmed(job: &mut WatchBotPersistedJob) {
     job.account.deposit = None;
     job.account.purchase_amount = None;
@@ -3862,11 +3900,7 @@ fn mark_account_unconfirmed(job: &mut WatchBotPersistedJob) {
     job.account.total_equity = None;
     job.account.source = "unavailable".into();
     job.account.note = Some("계좌 미확인".into());
-    job.runtime.total_cycles += 1;
-    job.runtime.last_run_at = Some(now_rfc3339());
-    job.runtime.last_error = None;
-    job.runtime.status = "running".into();
-    set_runtime_checkpoint(&mut job.runtime, "account_unconfirmed", "계좌 미확인");
+    job.account.updated_at = Some(now_rfc3339());
 }
 
 fn extract_broker_order_id(payload: &serde_json::Value) -> Option<String> {
@@ -4191,6 +4225,119 @@ async fn cancel_broker_stop_any(
 mod tests {
     use super::*;
 
+    async fn swp4f2_cycle(confirmed: bool, fill_event: bool) -> WatchBotPersistedJob {
+        use axum::{Json, Router};
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("swp4f2-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+        std::fs::create_dir_all(&root).unwrap();
+        let app = Router::new().fallback(move |request: axum::extract::Request| async move {
+            assert_eq!(request.method(), axum::http::Method::GET, "no order calls");
+            let value = match request.uri().path() {
+                "/api/markets/realtime/prices" => json!({"quotes":[{"code":"005930","price":90.0,"recv_ts":Utc::now().timestamp_millis()}]}),
+                "/api/domestic-stock/account/holdings" => json!({"data":[{"stock_code":"005930","quantity":2,"avg_price":100,"current_price":90,"eval_amount":180}]}),
+                "/api/domestic-stock/account/balance" if confirmed => json!({"data":{"deposit":1000,"total_eval":1180,"purchase_amount":200,"eval_amount":180}}),
+                "/api/domestic-stock/account/balance" => json!({"data":{"purchase_amount":200,"eval_amount":180,"profit_loss":-20}}),
+                "/api/domestic-stock/order/pending" => json!({"data":{"orders":[]}}),
+                "/api/domestic-stock/order/history" => json!({"data":{"orders":[]}}),
+                _ => json!({}),
+            };
+            Json(value)
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+        let manager = &state.watch_bot;
+        let now = now_rfc3339();
+        let mut job: WatchBotPersistedJob = serde_json::from_value(json!({
+            "config":{"id":"f2","name":"fixture","strategy_name":"fixture","strategy_kind":"graph",
+                "enabled":true,"dry_run":false,"execution_provider":"kiwoom","execution_profile":"prod",
+                "market_session":"J","signal_timeframe":"1d","allow_overnight":true,
+                "protective_stop_price":95.0,"auto_sell":true,"stocks":[{"code":"005930"}],
+                "builder_state":{"algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+                    {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                    {"id":"buy","kind":"action","data":{"action":"buy"}}],
+                    "edges":[{"source":"trigger","target":"buy"}]}}}},
+            "fills":[{"id":"owned","timestamp":now,"stock_code":"005930","side":"BUY","provider":"kiwoom",
+                "profile":"prod","client_intent_id":"owned","order_id":"1001","submitted_quantity":2,
+                "quantity":if fill_event {0} else {2},"price":100,"gross_amount":200,"net_amount":200,
+                "remaining_quantity":if fill_event {2} else {0},"reconciliation_status":if fill_event {"submitted"} else {"filled"}}]
+        })).unwrap();
+        let record = if fill_event {
+            let event = WatchBotRuntimeEventEnvelope {
+                kind:"order_fill".into(),provider:"kiwoom".into(),profile:"prod".into(),market:"kr".into(),
+                symbol:"005930".into(),order_id:Some("1001".into()),fill_id:Some("fill-1".into()),
+                side:Some("BUY".into()),fill_qty:Some(2),fill_price:Some(100.0),
+                event_at:now.clone(),received_at:now,source:"fixture".into(),..Default::default()
+            };
+            super::super::event_runtime::accept_runtime_event(&mut job, event).unwrap();
+            Some(job.runtime_events[0].clone())
+        } else { None };
+        let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+        workspace.kill_switch = true;
+        workspace.jobs.push(job);
+        manager.inner.lock().await.workspaces.insert(workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER), workspace);
+        tokio::time::timeout(std::time::Duration::from_secs(5), manager.evaluate_job_once_measured(
+            state.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "f2", record.as_ref(),
+        )).await.expect("cash unknown must not sleep/retry the head event").unwrap();
+        let job = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await.jobs.remove(0);
+        server.abort();
+        std::fs::remove_dir_all(root).unwrap();
+        job
+    }
+
+    #[tokio::test]
+    async fn swp4f2_kiwoom_missing_cash_still_evaluates_protection() {
+        let job = swp4f2_cycle(false, false).await;
+        assert_eq!(job.account.available_cash, None);
+        assert_eq!(job.account_positions[0].quantity, 2);
+        assert_eq!(job.runtime.total_cycles, 1);
+        assert!(job.events.iter().any(|e| e.message.contains("kill switch active")), "protection decision not reached: {:?}", job.events);
+        assert_eq!(job.runtime.total_orders, 0);
+    }
+
+    #[tokio::test]
+    async fn swp4f2_missing_cash_consumes_fill_event_without_loop() {
+        let job = swp4f2_cycle(false, true).await;
+        assert_eq!(job.account.available_cash, None);
+        assert_eq!(job.fills[0].quantity, 2);
+        assert_eq!(job.runtime_events[0].status, "processed");
+        assert!(super::super::event_runtime::next_pending_runtime_event(&job).is_none());
+    }
+
+    #[tokio::test]
+    async fn swp4f2_confirmed_cash_control() {
+        let job = swp4f2_cycle(true, false).await;
+        assert_eq!(job.account.available_cash, Some(1000));
+        assert_eq!(job.account_positions[0].quantity, 2);
+        assert_eq!(job.runtime.total_cycles, 1);
+    }
+
+    #[test]
+    fn swp4f2_unknown_cash_blocks_buy_but_keeps_sell_and_stop() {
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f2", "name":"fixture", "strategy_name":"fixture", "auto_sell":true,
+            "quantity_per_trade":1,"sell_sizing_basis":"holding_pct","sell_sizing_value":50.0
+        })).unwrap();
+        let wire: super::super::gateway_types::GatewayBalanceSummaryInput = serde_json::from_value(
+            serde_json::json!({"purchase_amount":200,"eval_amount":180,"profit_loss":-20})
+        ).unwrap();
+        assert!(wire.confirmed().is_none());
+        assert!(matches!(unconfirmed_account_order(&config, &Action::Buy, 2, 0, GraphOrderSize::Full, None),
+            OrderDecision::Blocked { signal_label:"BUY", .. }));
+        let summary = GatewayBalanceSummary { deposit:1000,total_eval:1180,purchase_amount:200,eval_amount:180 };
+        let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
+        let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, 90.0, WatchBotMoney::KRW);
+        let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,&sizing,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
+        let unknown_sell = unconfirmed_account_order(&config,&Action::Sell,2,0,GraphOrderSize::Full,None);
+        assert_eq!(ready_quantity(unknown_sell), ready_quantity(known_sell));
+        assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,0,0,&sizing,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
+            OrderDecision::Ready {side:Side::Buy,..}));
+        let row = WatchBotStockRuntime::default();
+        let stop = protection_order_decision(&row,&[],OrderDecision::None,"",&Default::default(),None,2,true,false,Some("stop"),None);
+        assert_eq!(ready_quantity(apply_sell_quantity_ceiling(stop,false,2,Some(&holding(2,Some(1))))),1);
+    }
+
     #[test]
     fn swp4f1_legacy_protective_stop_cancel_is_confirmed_krx() {
         let req = broker_stop_cancel_request("fixture", "01", "123", "org");
@@ -4213,15 +4360,12 @@ mod tests {
         mark_account_unconfirmed(&mut job);
         let after = serde_json::to_value(&job).unwrap();
         assert_eq!(job.account.deposit, None);
-        assert_eq!(
-            job.account.updated_at.as_deref(),
-            Some("2026-10-20T10:00:00Z")
-        );
+        assert_ne!(job.account.updated_at.as_deref(), Some("2026-10-20T10:00:00Z"));
         assert_eq!(job.account.source, "unavailable");
         assert_eq!(job.account.note.as_deref(), Some("계좌 미확인"));
         assert_eq!(after["fills"], before["fills"]);
         assert_eq!(after["account_positions"], before["account_positions"]);
-        assert_eq!(job.runtime.total_cycles, 1);
+        assert_eq!(job.runtime.total_cycles, 0);
         assert!(job.runtime.last_error.is_none());
     }
 
