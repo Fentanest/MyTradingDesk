@@ -457,7 +457,7 @@ export default function AgentsBoardPage() {
           busy: null,
           message: null,
           error: kind === "watch-job" && isUncertainFailure(error)
-            ? "워치봇 작업 생성 결과 미확인 · 같은 입력으로 다시 누르면 결과만 확인합니다."
+            ? "생성 여부 확인 중 — 워치봇 화면에서 확인"
             : requestErrorText(error),
         }));
       }
