@@ -1371,7 +1371,7 @@ func portfolioNativeCashBasis(broker, currency string) string {
 	switch broker {
 	case "kis":
 		if currency == "KRW" {
-			return "kis_dnca_tot_amt"
+			return "kis_prvs_rcdl_excc_amt"
 		}
 		return "kis_frcr_dncl_amt_2"
 	case "kiwoom":
@@ -1451,7 +1451,9 @@ func portfolioKISKRWCash(raw map[string]any) (float64, portfolioCashState) {
 	if !ok {
 		return 0, portfolioCashInvalid
 	}
-	return portfolioCashValue(row, "dnca_tot_amt")
+	// KIS 주식잔고조회 B80/G80: D+2 예수금. G92 defines total valuation
+	// as securities valuation + D+2 cash; D+0 dnca_tot_amt is display-only.
+	return portfolioCashValue(row, "prvs_rcdl_excc_amt")
 }
 
 // The existing normalizer is intentionally permissive for historical display.
