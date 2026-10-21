@@ -112,7 +112,7 @@
   "venue_axis": "UN",
   "schema_version": 2,
   "holding_generation": "9b467001d5afbeb550dc05b47747c202c203242d92173b9c5016ca139d6e5836",
-  "valuation_generation": "eabdf755adf453611c0449cb98e3a18788c1b65144944d423880356e0196f1ce",
+  "valuation_generation": "7bfc42b59d178a661cb86af9535bd303cf8e9147d25d3805fc45de13d99c12ac",
   "native_currency_totals": [
     {
       "projected_liquidation_cost": {
@@ -219,10 +219,10 @@
   ],
   "calculated_at": "2026-09-02T20:11:00Z",
   "projection_as_of": "2026-09-02T20:11:00Z",
-  "pricing_revision": "c31bed0dbd3fa734b1bc445e8bd3cf1dd9f02df470050231123e8991df65f40f",
+  "pricing_revision": "2ee956aafd584183c35eb966fd161aa82e26999085d8eec220cca7c53b80451d",
   "valuation_basis": "strict",
   "next_revaluation_at": "2026-09-02T20:11:30.000000001Z",
-  "recalc_identity": "eecd62d1acb56826fdeb196a5f094d80229074154657040d2db108cf5c1e3f1a",
+  "recalc_identity": "f4e62f351bc3c4133f8c57d8171eb2853b7ed59ef73a34e9c65e3cb72462fa85",
   "projections": [
     {
       "liquidation_cost": {
