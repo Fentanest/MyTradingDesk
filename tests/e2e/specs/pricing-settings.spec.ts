@@ -69,28 +69,37 @@ test("비용 행 수정·행 복원·전체 복원은 sparse patch와 canonical 
   await page.goto(`${gateway}/trading/settings`, { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("pricing-settings-panel")).toBeVisible();
   const taxRow = page.getByTestId("pricing-row-kr.kospi.transaction_tax");
-  await expect(taxRow).toContainText("세금 행 읽기 전용");
+  await expect(taxRow).toContainText("세금·제도 비용 · 변경 불가");
   await expect(taxRow.locator("input")).toHaveCount(0);
 
-  await page.getByLabel("Operator token").fill("memory-only-token");
+  await page.getByText("관리자 설정").click();
+  await page.getByLabel("관리자 인증 토큰").fill("memory-only-token");
   const feeRow = page.getByTestId("pricing-row-kiwoom.kr.stock.krx");
-  await feeRow.getByLabel("kiwoom.kr.stock.krx 수정 값").fill("0.0002");
+  const feeInput = feeRow.getByLabel("키움 국내 주식 KRX 매매 수수료 내 계좌 적용 요율");
+  const openEditor = async () => { if (!(await feeInput.isVisible())) await feeRow.getByText("내 계좌 적용 요율").click(); };
+  const feeCurrent = feeRow.getByTestId("pricing-current");
+  await openEditor();
+  await feeInput.fill("0.02"); // percent
   await feeRow.getByRole("button", { name: "저장" }).click();
-  await expect(feeRow).toContainText("0.0002");
-  await expect(page.getByTestId("pricing-return-impact")).toContainText("Overview/브로커 조회 없이");
+  await expect(feeCurrent).toHaveText("0.02%");
+  await expect(page.getByTestId("pricing-return-impact")).toContainText("보유종목의 비용 평가에 반영");
 
   page.once("dialog", (dialog) => dialog.accept());
-  await feeRow.getByRole("button", { name: "행 복원" }).click();
-  await expect(feeRow).toContainText("unavailable");
+  await feeRow.getByRole("button", { name: "기본값으로" }).click();
+  await expect(feeCurrent).toHaveText("미적용");
+  await expect(feeRow).toContainText("수수료 미확인 — 계산에서 제외");
 
-  await feeRow.getByLabel("kiwoom.kr.stock.krx 수정 값").fill("0.00025");
+  await openEditor();
+  await feeInput.fill("0.025"); // percent
   await feeRow.getByRole("button", { name: "저장" }).click();
-  await expect(feeRow).toContainText("0.00025");
+  await expect(feeCurrent).toHaveText("0.025%");
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "전체 기본값 복원" }).click();
-  await expect(feeRow).toContainText("unavailable");
+  await expect(feeCurrent).toHaveText("미적용");
+  await expect(feeRow).toContainText("수수료 미확인 — 계산에서 제외");
 
   expect(mutations.map((item) => item.method)).toEqual(["PATCH", "DELETE", "PATCH", "DELETE"]);
+  expect([mutations[0].body.patch, mutations[2].body.patch]).toEqual([{ "/notional_rate": "0.0002" }, { "/notional_rate": "0.00025" }]); // percent typed, ratio stored
   expect(overviewCalls).toBe(0);
   expect(mutations.every((item) => !JSON.stringify(item.body).includes("account_no"))).toBe(true);
 });

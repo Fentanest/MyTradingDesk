@@ -7,7 +7,7 @@ const labels: Record<string, string> = {
   KR: "국내", US: "미국", stock: "주식", ETF: "ETF", ETN: "ETN",
   KRX: "KRX", NXT: "NXT", KOSPI: "코스피", KOSDAQ: "코스닥",
   K_OTC: "장외시장(K-OTC)", KONEX: "코넥스",
-  bankis_direct: "BanKIS 비대면", unknown: "계좌 유형 미확인",
+  bankis_direct: "뱅키스 계좌", branch_managed: "영업점 관리 계좌", unknown: "뱅키스 계좌(기본)",
   buy: "매수", sell: "매도", "USD/KRW": "달러/원", any: "공통",
 };
 const components: Record<string, string> = {
@@ -43,9 +43,31 @@ export function pricingValue(fields: PricingChargeFields | null): string {
       : rule.charge.fixed != null ? amount(rule.charge.fixed, fields.currency) : "미확인";
     return `${rule.otherwise ? "그 외" : `${amount(rule.when?.notional_lte ?? "", fields.currency)} 이하`} ${charge}`;
   }).join(" / ");
-  return "미확보";
+  return "공시 요율 없음";
 }
 export function pricingRounding(fields: PricingChargeFields): string {
   const mode = ({ half_up: "반올림", down: "절사", up: "올림" } as Record<string, string>)[fields.rounding_mode] ?? "처리 기준 미확인";
   return `${fields.currency === "KRW" && fields.rounding_increment === "1" ? "원" : amount(fields.rounding_increment, fields.currency)} 단위 ${mode}`;
 }
+
+// Exact decimal-point shift on decimal strings (no floating point): rates are typed
+// and shown in percent, and carried to the gateway as ratios.
+function shiftDecimal(value: string, places: number): string | null {
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(value.trim());
+  if (!match || (match[1] === "" && (match[2] ?? "") === "")) return null;
+  const whole = match[1] || "0";
+  let digits = whole + (match[2] ?? "");
+  let point = whole.length + places;
+  if (point < 0) { digits = "0".repeat(-point) + digits; point = 0; }
+  if (point > digits.length) digits += "0".repeat(point - digits.length);
+  const integer = digits.slice(0, point).replace(/^0+(?=\d)/, "") || "0";
+  const fraction = digits.slice(point).replace(/0+$/, "");
+  return fraction ? `${integer}.${fraction}` : integer;
+}
+/** "0.0036396" (%) → "0.000036396"; null unless 0 ≤ value < 100. */
+export function percentToRatio(percent: string): string | null {
+  const ratio = shiftDecimal(percent, -2);
+  return ratio != null && /^0(\.|$)/.test(ratio) ? ratio : null; // integer part 0 ⇔ below 100%, compared as text
+}
+/** "0.00015" → "0.015" (%). */
+export const ratioToPercent = (ratio: string): string | null => shiftDecimal(ratio, 2);

@@ -25,7 +25,7 @@ test("UI-082/083 conditional percent, fixed money and unavailable values remain 
   assert.equal(toss.rounding_increment, "0.01");
   assert.equal(toss.rules, undefined);
   assert.equal(pricingValue(null), "미적용");
-  assert.equal(pricingValue({...etf, notional_rate: null}), "미확보");
+  assert.equal(pricingValue({...etf, notional_rate: null}), "공시 요율 없음");
   assert.equal(pricingValue({...etf, notional_rate: "0"}), "0%");
   assert.equal(pricingValue({...etf, applicability_status: "not_applicable"}), "비과세");
   assert.equal(pricingValue({...etf, notional_rate: "0.0025"}), "0.25%");
