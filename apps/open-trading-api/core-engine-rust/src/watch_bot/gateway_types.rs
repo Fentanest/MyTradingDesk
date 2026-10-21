@@ -86,6 +86,17 @@ pub(super) struct GatewayBalanceSummaryInput {
 }
 
 impl GatewayBalanceSummaryInput {
+    pub(super) fn confirmed_domestic(self, provider: &str) -> Option<GatewayBalanceSummary> {
+        let mut summary = self.confirmed()?;
+        // SW-P2 eca254e7: only LS exposes D+2 cash in this account DTO
+        // (deposit = t0424.sunamt1). KIS/ Kiwoom deposit is D0; their D+2
+        // source fields are not forwarded. Never infer cash from total_eval.
+        if provider == "ls" {
+            summary.settlement_deposit = Some(summary.deposit);
+        }
+        Some(summary)
+    }
+
     pub(super) fn confirmed(self) -> Option<GatewayBalanceSummary> {
         if !matches!(self.cash_state.as_str(), "" | "actual" | "available" | "confirmed")
             || !matches!(self.valuation_status.as_str(), "" | "complete") {
@@ -94,12 +105,17 @@ impl GatewayBalanceSummaryInput {
         Some(GatewayBalanceSummary {
             deposit: self.deposit?, total_eval: self.total_eval?,
             purchase_amount: self.purchase_amount?, eval_amount: self.eval_amount?,
+            settlement_deposit: None,
         })
     }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayBalanceSummary {
+    /// Confirmed cash on the holdings settlement basis, for purchase sizing.
+    /// Internal provenance only: missing/unknown must block BUY, not become 0.
+    #[serde(skip)]
+    pub(super) settlement_deposit: Option<u64>,
     #[serde(default)]
     pub(super) deposit: u64,
     #[serde(default)]

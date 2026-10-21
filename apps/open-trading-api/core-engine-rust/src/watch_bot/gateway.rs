@@ -256,7 +256,7 @@ pub(super) async fn fetch_gateway_balance_summary(
             Ok(parsed) => parsed,
             Err(_) => return Ok(None),
         };
-    Ok(parsed.data.confirmed())
+    Ok(parsed.data.confirmed_domestic(execution_provider))
 }
 
 pub(super) async fn fetch_gateway_pending(
@@ -614,6 +614,9 @@ pub(super) async fn fetch_gateway_overseas_account(
     Ok((
         holdings,
         deposit.map(|deposit| GatewayBalanceSummary {
+            // ovrs_ord_psbl_amt is buying power; its settlement relationship
+            // to holdings is unverified. Do not use it as purchase-basis cash.
+            settlement_deposit: None,
             deposit,
             total_eval: deposit.saturating_add(eval_amount),
             purchase_amount,

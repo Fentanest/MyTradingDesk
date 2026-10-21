@@ -274,7 +274,7 @@ mod tests {
         let settings = JobExecutionCostSettings { commission_rate_pct: 0.0, tax_rate_pct: 0.0, slippage_rate_pct: 0.0 };
         let size = |wire| {
             serde_json::from_value::<super::super::gateway_types::GatewayBalanceSummaryInput>(wire)
-                .unwrap().confirmed().map(|summary| build_position_sizing_snapshot(
+                .unwrap().confirmed().and_then(|summary| build_position_sizing_snapshot(
                     &config, &settings, None, &summary, 10.0, WatchBotMoney::KRW))
         };
         assert!(size(serde_json::json!({"deposit":null,"total_eval":null,
@@ -283,6 +283,70 @@ mod tests {
             "purchase_amount":0,"eval_amount":0,"cash_state":"actual","valuation_status":"complete"})).unwrap();
         assert_eq!(zero.available_cash, 0);
         assert_eq!(zero.total_basis_amount, 0);
+    }
+
+    #[test]
+    fn swp4f4_settlement_cash_prevents_understated_purchase_weight() {
+        use super::*;
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f4", "name":"fixture", "strategy_name":"fixture",
+            "position_limit_basis":"purchase", "position_limit_ratio_pct":80.0,
+            "quantity_per_trade":1
+        })).unwrap();
+        let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        // Unsettled BUY, settled control, unsettled SELL, explicit zero D+2.
+        for (purchase, d0, d2, expected_total, expected_quantity) in [
+            (100, 125, 25, 125, None),
+            (50, 75, 75, 125, Some(1)),
+            (100, 25, 125, 225, Some(1)),
+            (100, 125, 0, 100, None),
+        ] {
+            let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
+                quantity:purchase / 10, available_quantity:None, avg_price:10, current_price:10, eval_amount:purchase };
+            let summary = GatewayBalanceSummary { deposit:d0, settlement_deposit:Some(d2),
+                total_eval:expected_total, purchase_amount:purchase, eval_amount:purchase };
+            let sizing = build_position_sizing_snapshot(&config, &settings, Some(&holding), &summary, 10.0, WatchBotMoney::KRW).unwrap();
+            assert_eq!(sizing.total_basis_amount, expected_total);
+            assert_eq!(sizing.holding_ratio_pct, Some(purchase as f64 / expected_total as f64 * 100.0));
+            assert_eq!(resolve_buy_quantity(&config, None, &sizing, holding.quantity, true, purchase, WatchBotMoney::KRW).quantity,
+                expected_quantity);
+        }
+    }
+
+    #[test]
+    fn swp4f4_unknown_settlement_blocks_only_buys() {
+        use super::*;
+        use super::super::{gateway_types::GatewayBalanceSummaryInput, decision::desired_order_for_signal,
+            OrderDecision, Side};
+        use crate::{strategy::Action, graph_runtime::interpreter::GraphOrderSize};
+        let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f4", "name":"fixture", "strategy_name":"fixture",
+            "position_limit_basis":"purchase", "auto_sell":true
+        })).unwrap();
+        let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        let wire = serde_json::json!({"deposit":125,"total_eval":125,"purchase_amount":100,"eval_amount":100});
+        for provider in ["kis", "kiwoom", "toss"] {
+            let summary = serde_json::from_value::<GatewayBalanceSummaryInput>(wire.clone()).unwrap()
+                .confirmed_domestic(provider).unwrap();
+            let sizing = build_position_sizing_snapshot(&config, &settings, None, &summary, 10.0, WatchBotMoney::KRW);
+            assert!(sizing.is_none(), "{provider}: D0/unknown is not D+2");
+            assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,10,0,sizing.as_ref(),GraphOrderSize::Full,None,true,100,WatchBotMoney::KRW),
+                OrderDecision::Blocked { signal_label:"BUY", .. }));
+            assert!(matches!(desired_order_for_signal(&config,None,&Action::Sell,10,0,sizing.as_ref(),GraphOrderSize::Full,None,true,100,WatchBotMoney::KRW),
+                OrderDecision::Ready { side:Side::Sell, .. }));
+        }
+        let ls = serde_json::from_value::<GatewayBalanceSummaryInput>(wire).unwrap().confirmed_domestic("ls").unwrap();
+        assert_eq!(ls.settlement_deposit, Some(125));
+        let missing: GatewayBalanceSummaryInput = serde_json::from_value(serde_json::json!({
+            "deposit":null,"total_eval":null,"purchase_amount":100,"eval_amount":100
+        })).unwrap();
+        assert!(missing.confirmed_domestic("ls").is_none());
+        // Overseas buying power is not proof of cash on the holdings basis.
+        let overseas = GatewayBalanceSummary { deposit:12500,total_eval:22500,purchase_amount:10000,eval_amount:10000,settlement_deposit:None };
+        assert!(build_position_sizing_snapshot(&config,&settings,None,&overseas,10.0,WatchBotMoney::USD).is_none());
+        // Evaluation basis retains its separately supplied total valuation.
+        config.position_limit_basis = "evaluation".into();
+        assert_eq!(build_position_sizing_snapshot(&config,&settings,None,&ls,10.0,WatchBotMoney::KRW).unwrap().total_basis_amount,125);
     }
 
     #[test]
@@ -387,7 +451,7 @@ pub(super) fn build_position_sizing_snapshot(
     balance_summary: &GatewayBalanceSummary,
     fallback_price: f64,
     money: WatchBotMoney,
-) -> PositionSizingSnapshot {
+) -> Option<PositionSizingSnapshot> {
     let basis = normalize_position_limit_basis(&config.position_limit_basis);
     let holding_qty = holding.map(|item| item.quantity).unwrap_or_default();
     let holding_purchase_amount = holding
@@ -418,7 +482,7 @@ pub(super) fn build_position_sizing_snapshot(
             holding_purchase_amount,
             balance_summary
                 .purchase_amount
-                .saturating_add(balance_summary.deposit),
+                .checked_add(balance_summary.settlement_deposit?)?,
         )
     } else {
         (
@@ -439,7 +503,7 @@ pub(super) fn build_position_sizing_snapshot(
         None
     };
 
-    PositionSizingSnapshot {
+    Some(PositionSizingSnapshot {
         basis,
         holding_eval_amount,
         holding_purchase_amount,
@@ -448,7 +512,7 @@ pub(super) fn build_position_sizing_snapshot(
         available_cash: balance_summary.deposit,
         holding_ratio_pct,
         estimated_unit_amount: estimated_unit_amount.max(1),
-    }
+    })
 }
 
 pub(super) fn build_virtual_position_sizing_snapshot(

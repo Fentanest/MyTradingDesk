@@ -1603,7 +1603,7 @@ impl WatchBotManager {
                         money,
                     ))
                 } else {
-                    balance_summary.as_ref().map(|summary| build_position_sizing_snapshot(
+                    balance_summary.as_ref().and_then(|summary| build_position_sizing_snapshot(
                         &updated.config,
                         &execution_settings.costs,
                         holdings_map.get(&normalized_code),
@@ -4284,9 +4284,9 @@ mod tests {
         assert!(wire.confirmed().is_none());
         assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
             OrderDecision::Blocked { signal_label:"BUY", .. }));
-        let summary = GatewayBalanceSummary { deposit:1000,total_eval:1180,purchase_amount:200,eval_amount:180 };
+        let summary = GatewayBalanceSummary { deposit:1000,total_eval:1180,purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
         let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
-        let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, 90.0, WatchBotMoney::KRW);
+        let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, 90.0, WatchBotMoney::KRW).unwrap();
         let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,Some(&sizing),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
         let unknown_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
         assert_eq!(ready_quantity(known_sell), 1);
