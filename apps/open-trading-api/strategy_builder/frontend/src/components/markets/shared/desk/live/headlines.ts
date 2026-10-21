@@ -107,7 +107,7 @@ export async function fetchContextHeadlines(
   }
 
   if (dropped > 0) notes.push(`기사가 아닌 섹션 머리글 ${dropped}건 제외`);
-  if (unlinked > 0) notes.push(`원문 링크 미제공 ${unlinked}건`);
+  if (unlinked > 0) notes.push(`링크 없음 ${unlinked}건`);
   if (undated > 0) notes.push(`발행시각 미제공 ${undated}건(목록 하단)`);
   const usable = entries.length - dropped;
   if (usable > rows.length) notes.push(`최근 ${rows.length}건만 표시(전체 ${usable}건)`);

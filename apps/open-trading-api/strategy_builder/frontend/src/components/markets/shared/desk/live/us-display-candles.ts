@@ -9,9 +9,9 @@ export type UsMinuteArrays = {
 };
 
 export function usEstimateTooltip(row: DeskCandle | undefined): string | null {
-  if (row?.estimate === "no_trade_display") return "무거래 분 표시 추정 · 공식 입력/지표 제외";
+  if (row?.estimate === "no_trade_display") return "표시용 분봉 · 지표에서 제외";
   if (row?.estimate === "contains_estimated_minutes") {
-    return `추정 분 포함 ${row.estimatedMinuteCount ?? 0}분 · OHLCV는 실거래만`;
+    return `표시용 분봉 포함 ${row.estimatedMinuteCount ?? 0}분 · 실거래 기준`;
   }
   return null;
 }

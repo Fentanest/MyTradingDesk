@@ -88,6 +88,9 @@ export function DeskIntradayPanel({
   const recordedDates = data?.recordedDates;
   const historySlot: DeskSlotStatus = historyStatus ?? status;
   const points = tab === "live" ? data?.points : data?.recorded?.[pickedDate];
+  const clock = (ts: number) => new Intl.DateTimeFormat("ko-KR", {
+    timeZone: presentation.id === "us" ? "America/New_York" : "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(new Date(ts * 1000)) + (presentation.id === "us" ? " ET" : " KST");
   const prevClose = data?.prevClose;
   const vwap = data?.vwap;
   const unconfirmedCount = tab === "live"
@@ -99,13 +102,13 @@ export function DeskIntradayPanel({
       <div className="ds-row" style={{ flexWrap: "wrap" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>당일 3분봉</span>
         <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
-          {data?.today ? "3분 종가 가중평균" : "VWAP"} {vwap != null ? presentation.price(vwap) : "―"} · 전일종가{" "}
+          {data?.today ? "거래량 가중평균(3분 종가)" : "거래량 가중평균"} {vwap != null ? presentation.price(vwap) : "―"} · 전일종가{" "}
           {prevClose != null ? presentation.price(prevClose) : "―"}
         </span>
       </div>
       {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm">{data.today.tradingDate} · {presentation.id === "us"
         ? points?.length
-          ? unconfirmedCount > 0 ? "거래 시간 확인 전 · 수신된 자료만 표시합니다." : "전 세션 관측 자료 · 전체 구간 수집 여부는 확인 중입니다."
+          ? unconfirmedCount > 0 ? "일부 봉의 거래 시간 미확인" : "전 세션 · 수신된 구간 표시"
           : "아직 수신된 3분봉이 없습니다."
         : data.today.coverage === "complete" ? "현재까지 확인" : data.today.coverage === "partial" ? "부분 기준" : "확인 불가"}{status.reason && (presentation.id !== "us" || status.phase === "failed") ? ` · ${deskUserReason(status.reason)}` : ""}</span>}
       <div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -122,8 +125,8 @@ export function DeskIntradayPanel({
           <button onClick={() => setTab("live")} className="ds-btn ds-btn--sm ds-btn--ghost">기록 종료</button>
         )}
         {unconfirmedCount > 0 ? (
-          <span className="ds-badge ds-badge--warning" data-desk-intraday-unconfirmed="" title="시장 시간창 귀속이 확인되지 않은 원문 관측입니다. VWAP 계산에서 제외됩니다.">
-            귀속 미정 {unconfirmedCount}점
+          <span className="ds-badge ds-badge--warning" data-desk-intraday-unconfirmed="" title="거래 시간 미확인 봉은 가중평균 계산에서 제외됩니다.">
+            거래 시간 미확인 {unconfirmedCount}점
           </span>
         ) : null}
         {/* 등락 배지는 전일종가와 마지막 값이 **둘 다** 있을 때만 — 하나라도
@@ -175,7 +178,7 @@ export function DeskIntradayPanel({
         {head}
         {historyChips}
         <div style={{ flex: 1, minHeight: 0, padding: "var(--ds-space-md)" }}>
-          {tab === "live" && data?.today?.startTs != null && data.today.endTs != null && <div data-testid="today-empty-window" className="ds-row" style={{justifyContent:"space-between"}}>{[data.today.startTs,data.today.endTs].map((ts,i)=><span key={i}>{new Date(ts*1000+9*3600000).toISOString().slice(11,16)}</span>)}</div>}
+          {tab === "live" && data?.today?.startTs != null && data.today.endTs != null && <div data-testid="today-empty-window" className="ds-row" style={{justifyContent:"space-between"}}>{[data.today.startTs,data.today.endTs].map((ts,i)=><span key={i}>{clock(ts)}</span>)}</div>}
           {points == null ? (
             <>
               {slot.phase === "pending" && <DeskSkeletonRows rows={5} height={18} />}
@@ -232,7 +235,10 @@ export function DeskIntradayPanel({
       {historyChips}
 
       <div style={{ flex: 1, minHeight: 0, padding: "var(--ds-space-md)", display: "flex", flexDirection: "column", gap: 8 }}>
-        <div style={{ flex: 1, minHeight: 120, position: "relative" }}>
+        <div style={{ flex: 1, minHeight: 120, position: "relative", marginLeft: 70 }}>
+          <div data-testid="today-price-axis" style={{ position: "absolute", right: "calc(100% + 8px)", top: 0, bottom: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", whiteSpace: "nowrap" }}>
+            {[max, (min + max) / 2, min].map((value, i) => <span key={i} className="ds-data-sm">{presentation.price(value)}</span>)}
+          </div>
           <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ width: "100%", height: "100%" }}>
             <defs>
               <linearGradient id="ds-intraday-fill" x1="0" y1="0" x2="0" y2="1">
@@ -252,18 +258,12 @@ export function DeskIntradayPanel({
             )}
             {plot.areas.map((area,i)=><path key={`area-${i}`} data-testid="today-area" d={area} fill="url(#ds-intraday-fill)" />)}
             {plot.paths.map((path,i)=><path key={`line-${i}`} data-testid="today-line" d={path} fill="none" stroke={stroke} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />)}
-            {epochWindow && plot.singles.map((i)=><circle key={i} data-testid="today-single" cx={x(i)} cy={y(points[i].value)} r="0.8" fill={stroke} />)}
-            {epochWindow && points.map((point, i) => point.stale ? (
-              <circle key={`stale-${point.ts ?? i}`} data-testid="today-stale" cx={x(i)} cy={y(point.value)} r="1.2" fill="var(--ds-ink-muted)" stroke="var(--ds-surface)" strokeWidth="0.3">
-                <title>{`${point.t} · 오래된 분봉${point.sourceAcquiredAt ? ` · 취득 ${point.sourceAcquiredAt}` : ""}`}</title>
-              </circle>
-            ) : null)}
-            {epochWindow && points.map((point, i) => point.attribution === "unconfirmed" ? (
-              <circle key={`unconfirmed-${point.ts ?? i}`} data-testid="today-unconfirmed" cx={x(i)} cy={y(point.value)} r="1.1" fill="var(--ds-warning)" stroke="var(--ds-surface)" strokeWidth="0.3">
-                <title>{`${point.t} · 귀속 미정 · ${point.attributionReason ?? "원문 경계 관측"}`}</title>
-              </circle>
-            ) : null)}
           </svg>
+          {epochWindow && points.map((point, i) => point.attribution === "unconfirmed" || plot.singles.includes(i) ? (
+            <span key={i} data-testid={point.attribution === "unconfirmed" ? "today-unconfirmed" : "today-single"}
+              title={`${point.t} · ${presentation.price(point.value)}${point.attribution === "unconfirmed" ? " · 거래 시간 미확인" : ""}`}
+              style={{ position: "absolute", left: `${x(i)}%`, top: `${y(point.value)}%`, width: 4, height: 4, borderRadius: "50%", transform: "translate(-50%, -50%)", background: point.attribution === "unconfirmed" ? "var(--ds-warning)" : stroke }} />
+          ) : null)}
         </div>
         {epochWindow && hasVolume && (
           <div className="ds-row ds-data-sm" data-testid="today-volume-legend" style={{ gap: "var(--ds-space-md)", color: "var(--ds-ink-muted)" }}>
@@ -275,7 +275,7 @@ export function DeskIntradayPanel({
           /* 오늘 3분봉에는 거래량이 있으므로 실제 값만 막대로 그린다. */
           <div style={{ display: epochWindow ? "block" : "flex", position: "relative", alignItems: "flex-end", gap: 1, height: 40 }}>
             {points.map((p, i) => (
-              p.volume == null ? null : <div key={i} className={epochWindow ? p.stale ? "ds-today-volume--stale" : "ds-today-volume--fresh" : undefined} data-testid="today-volume" data-today-bar-stale={epochWindow ? p.stale ? "true" : "false" : undefined} data-ts={p.ts} title={`${p.t} · ${presentation.qty(p.volume)}주${p.attribution === "unconfirmed" ? ` · 귀속 미정 · ${p.attributionReason ?? "원문 경계 관측"}` : ""}${p.stale ? ` · 오래된 분봉${p.sourceAcquiredAt ? ` · 취득 ${p.sourceAcquiredAt}` : ""}` : ""}`}
+              p.volume == null ? null : <div key={i} className={epochWindow ? p.stale ? "ds-today-volume--stale" : "ds-today-volume--fresh" : undefined} data-testid="today-volume" data-today-bar-stale={epochWindow ? p.stale ? "true" : "false" : undefined} data-ts={p.ts} title={`${p.t} · ${presentation.qty(p.volume)}주${p.attribution === "unconfirmed" ? " · 거래 시간 미확인" : ""}${p.stale ? ` · 오래된 분봉${p.sourceAcquiredAt ? ` · 취득 ${p.sourceAcquiredAt}` : ""}` : ""}`}
                    style={{
                      ...(epochWindow ? { position: "absolute", left: `${x(i)}%`, bottom: 0, ...intradayVolumeBarWidth(p, epochWindow.startTs!, epochWindow.endTs!) } : { flex: 1 }),
                      height: `${epochWindow ? (p.volume / maxVol) * 100 : Math.max(4, (p.volume / maxVol) * 100)}%`,
@@ -291,7 +291,7 @@ export function DeskIntradayPanel({
         <div className="ds-row" style={{ justifyContent: "space-between" }}>
           {/* 봉이 1~2개뿐이면 세 인덱스가 겹쳐 React 중복 key 가 난다 — 중복 제거. */}
           {epochWindow?.startTs != null && epochWindow.endTs != null ? [epochWindow.startTs, (epochWindow.startTs+epochWindow.endTs)/2, epochWindow.endTs].map((ts,i)=>(
-            <span key={i} className="ds-data-sm">{new Date(ts*1000+9*3600000).toISOString().slice(11,16)}</span>
+            <span key={i} className="ds-data-sm">{clock(ts)}</span>
           )) : [...new Set([0, Math.floor(points.length / 2), points.length - 1])].map((i) => (
             <span key={i} className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{points[i]?.t}</span>
           ))}
@@ -391,7 +391,7 @@ function orderStatusDot(status: DeskOrder["status"]) {
 
 function OrderPrice({ o, presentation }: { o: DeskOrder; presentation: MarketPresentation }) {
   if (o.priceType === "시장가") return <span className="ds-badge ds-badge--muted">시장가</span>;
-  return <>{presentation.price(o.price ?? 0)}</>;
+  return <>{presentation.price(o.price)}</>;
 }
 
 export type DeskOrderMutationConfirmation = {
@@ -420,6 +420,10 @@ export function DeskAmendNumberInput({ value, decimals = false, label, width, on
       />
     </label>
   );
+}
+
+function orderReadUnsupported(reason?: string): boolean {
+  return !!reason && /모의.*(미지원|지원하지|TR 이 아닙니다)/.test(reason);
 }
 
 // memo — 우측 레일 상시 표시 패널이다. 페이지가 라이브 스냅샷(5Hz)을 소비하는
@@ -474,7 +478,7 @@ function DeskOrderActivityPanelImpl({
         </div>
         <div style={{ padding: "var(--ds-space-md)" }}>
           {status.phase === "pending" && <DeskSkeletonRows rows={4} height={14} />}
-          <DeskEmptyNote subject="주문 내역" status={status} />
+          {orderReadUnsupported(status.reason) ? <div className="ds-ob-note">모의 계좌 미지원</div> : <DeskEmptyNote subject="주문 내역" status={status} />}
         </div>
       </div>
     );
@@ -486,6 +490,8 @@ function DeskOrderActivityPanelImpl({
   const historyState = status.phase === "failed" ? status : historyStatus;
   const pendingUncertain = pendingState && pendingState.phase !== "live";
   const historyUncertain = historyState && historyState.phase !== "live";
+  const pendingNote = orderReadUnsupported(pendingState?.reason) ? "모의 계좌 미지원" : "미체결 조회 지연 · 확인 중";
+  const historyNote = orderReadUnsupported(historyState?.reason) ? "모의 계좌 미지원" : "주문 이력 조회 지연 · 확인 중";
 
   const startModify = (order: DeskOrder) => {
     if (!order.orderNo) return;
@@ -533,15 +539,15 @@ function DeskOrderActivityPanelImpl({
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
           <div className="ds-row">
             <span className="ds-data-lg" style={{ fontWeight: 600 }}>미체결내역</span>
-            <span className={`ds-badge ${open.length ? "ds-badge--solid" : "ds-badge--muted"}`}>{pendingUncertain ? "확인 중" : `${open.length}건`}</span>
+            <span className={`ds-badge ${open.length ? "ds-badge--solid" : "ds-badge--muted"}`}>{pendingUncertain ? (orderReadUnsupported(pendingState?.reason) ? "모의 계좌 미지원" : "확인 중") : `${open.length}건`}</span>
             <span className={`ds-badge ${meta.noticeConnected ? "ds-badge--up" : "ds-badge--muted"}`}>
               {meta.noticeConnected ? "체결통보 연결됨" : "체결통보 대기"}
             </span>
             {meta.syncing && <span className="ds-badge ds-badge--muted">동기화 중</span>}
           </div>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{pendingUncertain || historyUncertain ? "조회 지연·확인 중" : meta.syncedAt}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{pendingUncertain || historyUncertain ? `이전 조회 자료 · ${meta.syncedAt?.replace(/ 동기화$/, "") ?? "시각 미확인"}` : meta.syncedAt}</span>
         </div>
-        {pendingUncertain && <div className="ds-ob-note">{pendingState.reason ?? "미체결 조회 확인 중"}</div>}
+        {pendingUncertain && <div className="ds-ob-note">{pendingNote}</div>}
         {open.length === 0 ? (
           pendingUncertain ? null : <div className="ds-ob-note">미체결 주문이 없습니다.</div>
         ) : (
@@ -549,7 +555,7 @@ function DeskOrderActivityPanelImpl({
             <table className="ds-table">
               <thead>
                 <tr>
-                  <th>시각</th><th>구분</th>
+                  <th>시각 ({presentation.id === "us" ? "ET" : "KST"})</th><th>구분</th>
                   <th className="ds-t-right">주문가</th>
                   <th className="ds-t-right">주문량</th>
                   <th className="ds-t-right">미체결</th>
@@ -562,7 +568,7 @@ function DeskOrderActivityPanelImpl({
                 const orderKey = o.orderNo ?? `open-${i}`;
                 const editing = Boolean(o.orderNo && editingOrderNo === o.orderNo);
                 const busy = Boolean(o.orderNo && mutationBusy === o.orderNo);
-                const actionsDisabled = busy || Boolean(mutationDisabledReason);
+                const actionsDisabled = busy || Boolean(mutationDisabledReason) || Boolean(pendingUncertain || historyUncertain) || Boolean(o.fromNotice && !o.orderDate);
                 return (
                 <tr key={orderKey}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.time}</td>
@@ -651,12 +657,12 @@ function DeskOrderActivityPanelImpl({
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>최근 주문/체결 내역</span>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{historyUncertain ? "확인 중" : `${orders.length}건`}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{historyUncertain ? (orderReadUnsupported(historyState?.reason) ? "모의 계좌 미지원" : "확인 중") : `${orders.length}건`}</span>
           {/* 체결 이력 소스가 없는 구성이면 그 사실을 카드 안에 남긴다 —
               미체결만 보이면서 "최근 체결 내역"이라고 적으면 거짓말이 된다. */}
           {historyUncertain && (
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
-              {historyState.reason ?? "체결 이력 소스 미제공"}
+              {historyNote}
             </span>
           )}
         </div>
@@ -664,7 +670,7 @@ function DeskOrderActivityPanelImpl({
           <table className="ds-table">
             <thead>
               <tr>
-                <th>시각</th><th>구분</th><th>유형</th>
+                <th>시각 ({presentation.id === "us" ? "ET" : "KST"})</th><th>구분</th><th>유형</th>
                 <th className="ds-t-right">주문가</th>
                 <th className="ds-t-right">주문량</th>
                 <th className="ds-t-right">체결량</th>
@@ -743,7 +749,7 @@ function DeskOpenSource({ href, hub = false }: { href?: string; hub?: boolean })
       >
         <span
           style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}
-          title="소스가 글 단위 원문 URL 을 주지 않아 목록(커버리지·종목) 페이지로 연결됩니다."
+          title="목록 페이지 열기"
         >
           목록 페이지<ExternalLink className="ds-icon ds-icon--sm" />
         </span>
@@ -894,7 +900,7 @@ export function DeskStockInfoPanel({
     <div className="ds-stack">
       {/* ① 종목 개요 — context `company-overview` 의 key_facts */}
       <div className="ds-card">
-        <span className="ds-prose-title">종목 개요</span>
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>종목 개요</span>
         {facts ? (
           facts.length > 0 ? (
             <div className="ds-grid-4" style={{ marginTop: "var(--ds-space-md)" }}>
@@ -944,7 +950,7 @@ export function DeskStockInfoPanel({
                 <th style={{ width: 116 }}>발행</th>
                 <th style={{ width: 120 }}>매체</th>
                 <th>제목</th>
-                <th className="ds-t-right" style={{ width: 108 }}>원문</th>
+                <th className="ds-t-right" style={{ width: 108 }}>기사·자료 보기</th>
               </tr>
             </thead>
             <tbody>
@@ -971,7 +977,7 @@ export function DeskStockInfoPanel({
                     )}
                     {!n.href && (
                       <p className="ds-data-sm" style={{ margin: "2px 0 0", color: "var(--ds-ink-faint)" }}>
-                        피드에 원문 URL이 없어 헤드라인과 요약만 제공합니다.
+                        기사 링크 없음
                       </p>
                     )}
                   </td>
@@ -996,7 +1002,7 @@ export function DeskStockInfoPanel({
                   <th style={{ width: 76 }}>일자</th>
                   <th>제목</th>
                   <th style={{ width: 84 }}>출처</th>
-                  <th className="ds-t-right" style={{ width: 108 }}>원문</th>
+                  <th className="ds-t-right" style={{ width: 108 }}>기사·자료 보기</th>
                 </tr>
               </thead>
               <tbody>
@@ -1040,7 +1046,7 @@ export function DeskStockInfoPanel({
                   {/* 목표가·괴리는 소스가 실을 때만 열을 만든다 */}
                   {hasTarget && <th className="ds-t-right" style={{ width: 92 }}>목표가</th>}
                   {hasRate && <th className="ds-t-right" style={{ width: 72 }}>괴리</th>}
-                  <th className="ds-t-right" style={{ width: 108 }}>원문</th>
+                  <th className="ds-t-right" style={{ width: 108 }}>기사·자료 보기</th>
                 </tr>
               </thead>
               <tbody>
@@ -1107,7 +1113,7 @@ export function DeskStockInfoPanel({
         {/* 최근 5개년 재무 추이 — 표만으로는 성장 곡선이 안 보인다 */}
         <div className="ds-card ds-stack">
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
-            <span className="ds-prose-title">최근 5개년 재무</span>
+            <span className="ds-data-lg" style={{ fontWeight: 600 }}>최근 5개년 재무</span>
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
               {financials?.series[0]?.unit ?? "―"}
             </span>
@@ -1136,7 +1142,7 @@ export function DeskStockInfoPanel({
       {/* ⑤ TradingAgents 실행 API의 분석 보고서 연결 */}
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
-          <span className="ds-data-lg" style={{ fontWeight: 600 }}>TradingAgents 분석 보고서</span>
+          <span className="ds-data-lg" style={{ fontWeight: 600 }}>AI 분석 보고서</span>
           <span className="ds-badge ds-badge--muted">2999</span>
         </div>
         <div className="ds-table-scroll">
@@ -1262,7 +1268,7 @@ function DeskCommunityColumn({
       {src.posts.length === 0 ? (
         <div className="ds-ob-note">
           {src.status === "unavailable"
-            ? "현재 이 소스는 공개 응답이나 페이지 구조 문제로 읽지 못하고 있습니다."
+            ? "게시글을 불러오지 못했습니다."
             : "표시할 게시글이 아직 없습니다."}
         </div>
       ) : (
@@ -1294,7 +1300,7 @@ function DeskCommunityColumn({
                 className="ds-data-lg"
                 style={{ color: "var(--ds-ink-secondary)", margin: 0, lineHeight: 1.5, overflowWrap: "anywhere" }}
               >
-                {p.excerpt || "본문 요약이 아직 없습니다."}
+                {p.excerpt}
               </p>
               {p.tradeContext && p.tradeContext.length > 0 && (
                 <div className="ds-row" style={{ flexWrap: "wrap", gap: 4 }}>
@@ -1358,23 +1364,23 @@ export function DeskCommunityPanel({ data }: { data: DeskCommunity }) {
     <div className="ds-stack ds-desk-community" style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
       {/* 동기화 메타 — sample/live, 갱신 시각, stale 사유, 오류 */}
       <div className="ds-card ds-row" style={{ flexWrap: "wrap" }}>
-        <span className="ds-prose-title">커뮤니티</span>
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>커뮤니티</span>
         <span className={`ds-badge ${data.origin === "live" ? "ds-badge--solid" : "ds-badge--muted"}`}>
           {data.origin === "live" ? "공개 커뮤니티 연동" : "샘플"}
         </span>
         <span className="ds-data-md" style={{ color: "var(--ds-ink-muted)" }}>
           {sourceNames
             ? `${sourceNames} 글을 주기적으로 갱신합니다.`
-            : "연동된 커뮤니티 소스가 없습니다."}
+            : "연동된 커뮤니티가 없습니다."}
         </span>
         <div className="ds-topbar-spacer" />
         <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>갱신 {data.refreshedAt}</span>
-        {data.stale && <span className="ds-badge ds-badge--muted">캐시 표시 · {data.staleReason}</span>}
+        {data.stale && <span className="ds-badge ds-badge--muted">마지막 조회 · {data.refreshedAt}</span>}
         {data.error && <span className="ds-badge ds-badge--down">{data.error}</span>}
       </div>
 
       {sources.length === 0 ? (
-        <div className="ds-ob-note">표시할 커뮤니티 소스가 아직 없습니다.</div>
+        <div className="ds-ob-note">표시할 커뮤니티가 아직 없습니다.</div>
       ) : (
         <div className={`${deskGridClass(sourceCols)} ds-desk-community-sources`} style={{ alignItems: "start" }}>
           {sources.map((src) => (
@@ -1424,12 +1430,12 @@ export function DeskHeroStatsBar({
         { label: "현재가", value: presentation.price(position.lastPrice), tone: "" },
         {
           label: "평가손익",
-          value: `${position.pnl > 0 ? "+" : ""}${presentation.price(Math.round(position.pnl))}`,
+          value: position.pnl === null ? "—" : `${position.pnl > 0 ? "+" : ""}${presentation.price(Math.round(position.pnl))}`,
           tone: deskDirClass(position.pnl),
         },
         {
           label: "수익률",
-          value: `${position.pnlRate > 0 ? "+" : ""}${position.pnlRate.toFixed(2)}%`,
+          value: position.pnlRate === null ? "—" : `${position.pnlRate > 0 ? "+" : ""}${position.pnlRate.toFixed(2)}%`,
           tone: deskDirClass(position.pnlRate),
         },
       ]
@@ -1530,31 +1536,30 @@ export function DeskHeroStatsBar({
 
 
 /* ── 5개년 재무 막대 ───────────────────────────────────────────────────── */
-function DeskFinancialBars({
+export function DeskFinancialBars({
   financials, theme,
 }: {
   financials: DeskFinancialSeries;
   theme: ThemeName;
 }) {
-  const peak = Math.max(...financials.series.flatMap((s) => s.values.map(Math.abs)), 1);
+  const peak = Math.max(...financials.series.flatMap((s) => s.values.flatMap((value, i) => value == null || s.failedPeriods?.includes(financials.years[i]) ? [] : [Math.abs(value)])), 1);
   return (
     <div className="ds-stack" style={{ gap: 6 }}>
       <div className="ds-fin-grid">
         {financials.years.map((yr, yi) => (
           <div key={yr} className="ds-stack" style={{ gap: 4, alignItems: "center" }}>
             <div className="ds-row" style={{ gap: 3, alignItems: "flex-end", height: 120 }}>
-              {financials.series.map((sr, si) => (
-                <div
-                  key={sr.label}
-                  title={`${yr} ${sr.label} ${sr.values[yi].toLocaleString("ko-KR")} ${sr.unit}`}
-                  style={{
-                    width: 14,
-                    height: `${Math.max(2, (Math.abs(sr.values[yi]) / peak) * 100)}%`,
-                    background: categoricalColor(theme, si),
-                    borderRadius: "2px 2px 0 0",
-                  }}
-                />
-              ))}
+              {financials.series.map((sr, si) => {
+                const value = sr.failedPeriods?.includes(yr) ? null : sr.values[yi];
+                const missing = sr.failedPeriods?.includes(yr) || value === undefined ? "조회 실패" : "자료 없음";
+                return value == null ? (
+                  <span key={sr.label} className="ds-data-sm" title={`${yr} ${sr.label} · ${missing}`}>{missing}</span>
+                ) : (
+                  <div key={sr.label} title={`${yr} ${sr.label} ${value.toLocaleString("ko-KR")} ${sr.unit}`}
+                    style={{ width: 14, height: `${Math.max(2, (Math.abs(value) / peak) * 100)}%`,
+                      background: categoricalColor(theme, si), borderRadius: "2px 2px 0 0" }} />
+                );
+              })}
             </div>
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{yr}</span>
           </div>

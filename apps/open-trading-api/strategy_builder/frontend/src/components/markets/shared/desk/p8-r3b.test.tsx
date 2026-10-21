@@ -21,7 +21,7 @@ test("R3-B: observed US intraday data does not turn a normal session note into a
     today: { tradingDate: "2026-10-13", startTs: 1791878400, endTs: 1791892800, asOf: "2026-10-13T12:00:00Z", coverage: "unavailable" as const, status: "raw_source_observation" } };
   const props = { presentation: US_PRESENTATION, data, status: { phase: "live" as const, reason: "전 세션 · ET 04:00~09:30" } };
   const html = renderToStaticMarkup(<DeskIntradayPanel {...props} />);
-  assert.match(html, /전 세션 관측 자료/); assert.match(html, /전체 구간 수집 여부는 확인 중/);
+  assert.match(html, /전 세션 · 수신된 구간 표시/);
   assert.doesNotMatch(html, /자료를 불러오지 못했습니다|현재까지 확인/);
   assert.match(renderToStaticMarkup(<DeskIntradayPanel {...props} status={{ phase: "failed", reason: "timeout" }} />), /응답이 늦어지고 있습니다/);
 });
@@ -30,6 +30,7 @@ test("R3-B: account broker maps the server provider even when its display says �
   const original = globalThis.fetch;
   globalThis.fetch = async input => {
     const url = String(input);
+    if (url.includes("symbols/overseas/search")) return Response.json({ items: [{ symbol: "AAPL", exchange: "NAS" }, { symbol: "IBM", exchange: "NYS" }] });
     if (url.includes("watchlists/overseas")) return Response.json({ status: "success", data: { entries: [{ symbol: "AAPL", exchange: "NAS", name: "Apple" }] } });
     if (url.includes("realtime/prices")) return Response.json({ quotes: [] });
     if (url.includes("account/info")) return Response.json({ status: "success", data: { provider: "kis", provider_display: "미지정", account_no: "***" } });

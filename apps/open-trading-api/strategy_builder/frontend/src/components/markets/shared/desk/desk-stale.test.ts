@@ -1,3 +1,5 @@
+import { lockOrderResult, clearOrderResultLock, readOrderResultLock, orderResultLockKey } from "./order-result-lock";
+import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -93,6 +95,7 @@ function runtime() {
   };
   return {
     react, surface, render, flush, timers,
+    seedOrderError: (error: string) => { const order = slots.find(value => value?.side && value?.priceType); assert.ok(order); order.error = error; },
     mount: (fn: () => Value) => { component = fn; return render(); },
     defer: (value: boolean) => { defer = value; },
     key: (key: string) => events.get("keydown")?.forEach(fn => fn({ key })),
@@ -114,36 +117,36 @@ function load(file: string, r: ReturnType<typeof runtime>, mocks: Record<string,
   );
   return exports as Value;
 }
-function orderHarness(market = "kr") {
+function orderHarness(market = "kr", preview = false, mutation?: () => Promise<Value>) {
   const r = runtime();
   const broker = { provider: "ls", profile: "prod", selectionRevision: 0, hydrated: true, providerLabel: "합성", setProvider() {} };
   const auth = { authenticated: true, mode: "prod" };
-  const calls: Record<string, Value[]> = { capability: [], buyable: [], reference: [], calendar: [] };
+  const calls: Record<string, Value[]> = { capability: [], buyable: [], reference: [], calendar: [], preview: [] };
   const read = (kind: string) => (...args: Value[]) => {
     const response = deferred(); calls[kind].push({ args, ...response }); return response.promise;
   };
   const forbidden = () => { throw new Error("order API must not be called"); };
   const props: Value = { market, code: market === "kr" ? "005930" : "AAPL", name: "합성 종목", session: market === "kr" ? "UN" : "regular", exchange: "NAS", lastPrice: 100, enabled: true, onRefresh() {}, account: { accountNo: "fixture-account-a", productCode: "fixture" } };
-  const module = load("DeskTradePanel.tsx", r, {
+  const loaded = load("DeskTradePanel.tsx", r, {
     "@/hooks": { useAuth: () => auth, useExecutionBroker: () => broker },
-    "@/lib/api/order-resolution": { getOrderCapability: read("capability"), previewOrder: forbidden },
-    "@/lib/api/orders": { cancelOrder: forbidden, executeOrder: forbidden, modifyOrder: forbidden, clearAccountCache: forbidden },
+    "@/lib/api/order-resolution": { getOrderCapability: read("capability"), previewOrder: preview ? read("preview") : forbidden },
+    "@/lib/api/orders": { cancelOrder: mutation ?? forbidden, executeOrder: mutation ?? forbidden, modifyOrder: mutation ?? forbidden, clearAccountCache: forbidden },
     "@/lib/api/generated/overseasStockOrder": new Proxy({}, { get: () => forbidden }),
     "@/lib/api/account": { getBuyableAmount: read("buyable") },
     "@/lib/api/overseas-market": {
       getOverseasBuyableInfo: read("buyable"), getOverseasSearchInfo: read("reference"), getOverseasHolidayCalendar: read("calendar"),
       getOverseasBrokerCapabilities: async () => ({ overseas: true, reservation: true, policy: { enabled: true } }),
     },
-    "@/lib/order-confirmation": { resetOrderConfirmation() {}, orderConfirmationRevision: () => 0 },
+    "@/lib/order-confirmation": { resetOrderConfirmation() {}, orderConfirmationRevision: () => 0, canSkipOrderConfirmation: () => false },
   });
-  const hook = module.useDeskOrderController;
+  const hook = loaded.useDeskOrderController;
   const capability = (call: Value, extra = {}) => ({
     broker: call.args[3].headers["X-Execution-Broker"], profile: call.args[3].headers["X-Execution-Profile"],
     stock_code: call.args[1], action: call.args[2], routing_mode: "explicit_exchange", allowed_venues: ["KRX", "NXT"], default_venue: "KRX",
     broker_capabilities: { routing_mode: "explicit_exchange", requires_account_auth: true, overseas_reference: true }, ...extra,
   });
   r.mount(() => hook(props));
-  return { r, broker, auth, calls, props, capability, Panel: module.DeskTradePanel };
+  return { r, broker, auth, calls, props, capability, Panel: loaded.DeskTradePanel };
 }
 async function readyOrder(market = "kr") {
   const h = orderHarness(market);
@@ -318,7 +321,7 @@ function controllerHarness() {
   }).useDeskController;
   r.mount(() => hook("us"));
   const result = (exchange: string) => ({ state: "available", expiresMono: 999, authority: { exchange, state: "open", active_session: "regular", as_of: 1, authority_generation: exchange } });
-  return { r, requests, result };
+  return { r, requests, result, data };
 }
 
 test("8: exchange transition immediately withdraws authority from consumers, discards old reply, accepts new exchange", async () => {
@@ -359,6 +362,8 @@ test("additional: amendment uses latest open quantity, including delayed rows; a
   assert.equal(button("확인").props.disabled, true);
   await button("확인").props.onClick(); assert.equal(modifications.length, 0);
   quantity().props.onValueChange("3");
+  assert.equal(button("확인").props.disabled, true);
+  props.meta = { pendingStatus: { phase: "live" } }; props.historyStatus = { phase: "live" };
   assert.equal(button("확인").props.disabled, false);
   await button("확인").props.onClick(); assert.equal(modifications[0][1], 3);
   button("정정").props.onClick();
@@ -470,7 +475,7 @@ test("F2 A / F1-2: stale first account preserves 10-share sell; missing account 
   const AccountPanel = load("DeskAccountPanel.tsx", runtime(), {}).DeskAccountPanel;
   assert.match(renderToStaticMarkup(createElement(AccountPanel, {
     presentation: KR_PRESENTATION, account: patch.overlay.account, holdings: patch.overlay.holdings,
-  })), /계좌 조회 지연 · 확인 중/);
+  })), /계좌 조회 지연 · 이전 조회 자료/);
   const h = await readyOrder();
   h.props.account = patch.overlay.account; h.props.position = patch.overlay.myPosition;
   h.r.render().setDryRun(true);
@@ -485,7 +490,7 @@ test("F2 A / F1-2: stale first account preserves 10-share sell; missing account 
   const ticket = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: current, availableCash: 0 }));
   assert.match(ticket, /보유 수량 확인 중/);
   assert.match(ticket, /계좌 현금<\/span><span[^>]*>확인 중/);
-  assert.doesNotMatch(ticket.match(/<button[^>]*>dry-run 주문 점검<\/button>/)?.[0] ?? "disabled", /disabled/);
+  assert.doesNotMatch(ticket.match(/<button[^>]*>주문 점검<\/button>/)?.[0] ?? "disabled", /disabled/);
   // Recovery restores the real bounds and shortcuts.
   reads.responses.account.stale = false;
   const fresh = await reads.account();
@@ -528,7 +533,7 @@ test("F2 buy bounds: missing blocks, stale keeps last limit and pending label, f
   let current = await h.r.settle();
   assert.equal(current.maxQuantity, 3);
   assert.equal(current.quantityPending, true);
-  assert.match(current.state.buyableError, /조회 지연 · 확인 중/);
+  assert.match(current.state.buyableError, /매수 가능 조회 지연/);
   assert.equal(current.submitDisabledReason, "매수 가능 수량을 초과했습니다");
   current.applyRatio(0.5); assert.equal(h.r.render().state.quantity, "1");
   h.r.key("3"); assert.equal(h.r.render().state.quantity, "3");
@@ -593,4 +598,428 @@ test("F2 C: KR market quote ticks reuse price-zero buyable and shortcuts; limit 
   assert.equal(current.maxQuantity, 0); assert.equal(current.submitDisabledReason, "매수 가능 수량 확인 중");
   await h.r.settle();
   assert.equal(h.calls.buyable.length, count + 1); assert.equal(h.calls.buyable.at(-1).args[1], 120);
+});
+
+test("SW-P1 D01: same-input retry recovers, late previous-input success is ignored", async () => {
+  const h = await readyOrder();
+  h.r.render().setPrice("200"); await h.r.settle();
+  const old = h.calls.buyable.at(-1);
+  h.r.render().setPrice("300"); await h.r.settle();
+  h.calls.buyable.at(-1).reject(new Error("fixture failure"));
+  let c = await h.r.settle();
+  assert.equal(c.state.buyableLoading, false); assert.ok(c.state.buyableError);
+  const previous = h.calls.buyable.at(-1).args;
+  c.retryBuyable(); await h.r.settle();
+  assert.deepEqual(h.calls.buyable.at(-1).args, previous);
+  old.resolve({ status: "success", data: { amount: 9000, quantity: 90 } });
+  await h.r.settle(); assert.equal(h.r.render().maxQuantity, 0);
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 600, quantity: 2 } });
+  c = await h.r.settle(); assert.equal(c.maxQuantity, 2); assert.equal(c.state.buyableError, null);
+});
+
+test("SW-P1 D02: market uncalculable is not zero; explicit zero still blocks", async () => {
+  const h = await readyOrder(); h.r.render().setPriceType("market"); await h.r.settle();
+  assert.equal(h.calls.buyable.at(-1).args[1], 0);
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: null, quantity_state: "unavailable" } });
+  let c = await h.r.settle(); c.setConfirmLive(true); c = await h.r.settle();
+  assert.equal(c.submitDisabledReason, null);
+  assert.match(renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c })), /계산 불가/);
+  c.retryBuyable(); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 0, quantity: 0, quantity_state: "actual" } });
+  c = await h.r.settle(); assert.equal(c.submitDisabledReason, "매수 가능 수량을 초과했습니다");
+});
+
+test("SW-P1 D03: market tick preserves pending preview and confirmation; input change cancels", async () => {
+  const h = orderHarness("kr", true); await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  h.r.render().setPriceType("market"); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
+  await h.r.settle(); h.r.render().setConfirmLive(true); await h.r.settle();
+  const submission = h.r.render().submit();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  assert.equal(h.calls.preview.at(-1).args[0].price, 0);
+  h.props.lastPrice = 101; await h.r.settle();
+  h.calls.preview.at(-1).resolve({ capability_revision: "fixture", normalized_price: 0, resolved_venue: "KRX", capability: {} });
+  let c = await h.r.settle(); assert.ok(c.state.confirmation);
+  h.props.lastPrice = 102; c = await h.r.settle(); assert.ok(c.state.confirmation);
+  c.setQuantity("2"); await h.r.settle(); await submission;
+  assert.equal(h.r.render().state.confirmation, null);
+});
+
+test("SW-P1 DESK-31/34: untouched price follows quote; edited price and safety defaults persist", async () => {
+  const h = await readyOrder();
+  assert.equal(h.r.render().state.dryRun, false); assert.equal(h.r.render().state.confirmLive, false);
+  h.props.lastPrice = 103; await h.r.settle(); assert.equal(h.r.render().state.price, "103");
+  h.r.render().setPrice("99"); h.props.lastPrice = 104; await h.r.settle(); assert.equal(h.r.render().state.price, "99");
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 0, quantity: 0 } });
+  let c = await h.r.settle();
+  const html = () => renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+  assert.doesNotMatch(html(), /수량을 초과|dry-run|broker write|실전 보호 헤더/);
+  c.setQuantity("2"); c = await h.r.settle(); assert.match(html(), /수량을 초과/);
+});
+
+test("SW-P1-F1 B1: order result and Korean actions survive; diagnostics and raw English do not", async () => {
+  const h = await readyOrder();
+  const c = h.r.render();
+  const render = (error: string | null, reason: string | null = null) => renderToStaticMarkup(createElement(h.Panel, {
+    presentation: KR_PRESENTATION, controller: { ...c, submitDisabledReason: reason, state: { ...c.state, error } },
+  }));
+  const envelope = { message: "LS 주문 전송 후 브로커 응답을 확인하지 못해 결과가 미확정입니다.", hint: "같은 주문을 다시 보내지 말고 LS 주문·체결 내역을 먼저 확인해 주세요.", retryable: false, error_code: "result_indeterminate", trace_id: "fixture-trace", upstream_status: "502" };
+  // Both domestic and overseas formatters feed this same ticket for submit/amend/cancel.
+  for (const error of [formatMutationErrorMessage(envelope, "주문 실패"), formatMutationErrorMessage(new ApiError(502, envelope.message, envelope), "주문 실패")]) {
+    const html = render(error);
+    assert.match(html, /결과 미확정 주문이 있습니다/); assert.match(html, /주문 내역을 확인한 뒤 다시 주문/);
+    assert.doesNotMatch(html, /재시도 가능:/);
+    assert.doesNotMatch(html, /result_indeterminate|fixture-trace|Upstream|잠시 후 다시 시도/);
+  }
+  const sor = formatMutationErrorMessage({ error_code: "investor-exchange-not-integrated" }, "주문 실패");
+  assert.match(render(sor), /토스 계좌의 투자자지시 거래소를 통합\(SOR\)으로 설정/);
+  for (const reason of ["한국투자증권 인증 후 주문할 수 있습니다", "거래일·거래소 또는 주문 정책이 변경되었습니다. 다시 확인해 주세요"]) {
+    assert.ok(render(null, reason).includes(reason));
+  }
+  for (const raw of ["Failed to fetch", "upstream rejected order"]) {
+    const html = render(formatMutationErrorMessage(new Error(raw), "주문 실패")); assert.ok(!html.includes(raw));
+    assert.match(html, /주문을 처리하지 못했습니다/);
+    assert.doesNotMatch(html, /잠시 후 다시 시도/);
+  }
+  assert.match(render("주문 수량을 확인해 주세요"), /주문 수량을 확인해 주세요/);
+  assert.match(render("LS증권 주문 내역을 확인해 주세요"), /LS증권 주문 내역/);
+  assert.doesNotMatch(render("LS증권 주문 내역을 확인해 주세요"), /증권증권/);
+  assert.doesNotMatch(render(null), /결과를 확인하지 못했습니다/);
+});
+
+test("SW-P1-F1 N3: failed or unsupported calendar blocks; same-input retry recovers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-20T15:00:00Z") });
+  const h = orderHarness("us"); await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1), {
+    broker_capabilities: { overseas_reference: true, requires_account_auth: false },
+  }));
+  await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ orderableAmount: 1000, maxOrderQty: 10 });
+  h.r.render().setConfirmLive(true);
+  h.calls.reference.at(-1).resolve({ info: {} });
+  h.calls.calendar.at(-1).reject(new Error("fixture calendar failure"));
+  let c = await h.r.settle();
+  assert.equal(c.route, null); assert.equal(c.submitDisabledReason, "장 달력 확인 실패");
+  assert.match(renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c })), /장 달력 다시 조회/);
+  const previous = h.calls.calendar.at(-1).args;
+  c.retryReference(); assert.equal(h.r.render().route, null); await h.r.settle();
+  assert.deepEqual(h.calls.calendar.at(-1).args, previous);
+  h.calls.reference.at(-1).resolve({ info: {} });
+  h.calls.calendar.at(-1).resolve({ supported: false, markets: [] });
+  c = await h.r.settle(); assert.equal(c.submitDisabledReason, "장 달력 확인 실패");
+  c.retryReference(); await h.r.settle();
+  h.calls.reference.at(-1).resolve({ info: {} });
+  h.calls.calendar.at(-1).resolve({ supported: true, markets: [{ productTypeCode: "512" }] });
+  c = await h.r.settle(); assert.equal(c.route, "order"); assert.equal(c.submitDisabledReason, null);
+});
+
+test("SW-P1-F1 N4: estimated quantity warns without a cap; actual quantity still caps", async () => {
+  const h = await readyOrder();
+  h.r.render().setConfirmLive(true); h.r.render().setQuantity("5"); h.r.render().retryBuyable(); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 100, quantity: 1, quantity_state: "estimated" } });
+  let c = await h.r.settle(); assert.equal(c.submitDisabledReason, null); assert.equal(c.maxQuantity, 1);
+  let html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+  assert.match(html, /계산값 1주/); assert.match(html, /주문 가능 여부는 증권사에서 확인/);
+  c.retryBuyable(); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 100, quantity: 1, quantity_state: "actual" } });
+  c = await h.r.settle(); assert.equal(c.submitDisabledReason, "매수 가능 수량을 초과했습니다");
+  html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+  assert.doesNotMatch(html, /추정치|추정 1주/);
+  c.setQuantity("1"); assert.equal(h.r.render().submitDisabledReason, null);
+});
+
+test("SW-P1-F1 N8: suggested KIS switch renders its existing action only when offered", async () => {
+  const h = await readyOrder(); const c = h.r.render(); let selected = 0;
+  const props = { presentation: KR_PRESENTATION, controller: { ...c, market: "us", selectSuggestedProvider: () => { selected++; } } };
+  assert.match(renderToStaticMarkup(createElement(h.Panel, props)), /한국투자증권으로 전환/);
+  const find = (node: Value): Value => {
+    if (node?.type === "button" && node.props.children === "한국투자증권으로 전환") return node;
+    for (const child of [node?.props?.children].flat(Infinity).filter(Boolean)) { const match = find(child); if (match) return match; }
+  };
+  find(h.Panel(props)).props.onClick(); assert.equal(selected, 1);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(h.Panel, { ...props, controller: { ...props.controller, selectSuggestedProvider: null } })), /한국투자증권으로 전환/);
+});
+
+test("SW-P1-F1 N9: mock-unsupported order reads differ from delay and successful empty", () => {
+  const Panel = load("DeskFeaturePanels.tsx", runtime(), {}).DeskOrderActivityPanel;
+  const render = (phase: string, reason?: string) => renderToStaticMarkup(createElement(Panel, {
+    presentation: KR_PRESENTATION, orders: [], status: { phase: "live" },
+    meta: { pendingStatus: { phase, reason }, syncedAt: "10:00" }, historyStatus: { phase, reason },
+  }));
+  const unsupported = render("failed", "모의투자 TR 이 아닙니다");
+  assert.match(unsupported, /모의 계좌 미지원/); assert.doesNotMatch(unsupported, /지연|0건|미체결 주문이 없습니다/);
+  assert.match(render("failed", "응답 지연"), /조회 지연/);
+  assert.match(render("live"), /0건/); assert.doesNotMatch(render("live"), /모의 계좌 미지원|조회 지연/);
+});
+
+
+test("F1 original KIS venue missing blocks cancel/modify before any order API; normal venue survives request DTO", async () => {
+  const h = await readyOrder(); h.broker.provider = "kis";
+  await h.r.settle(); h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1)));
+  await h.r.settle(); h.r.render().setDryRun(true); await h.r.settle();
+  const order = { orderNo: "7", code: "005930", openQty: 2, side: "매수", orderVenue: "" };
+  await h.r.render().cancel(order); assert.equal(h.r.render().state.error, "원주문 거래소 확인 실패");
+  await h.r.render().modify(order, 1, 10); assert.equal(h.r.render().state.error, "원주문 거래소 확인 실패");
+  // Normal venue reaches the deliberately forbidden mock, proving the guard is conditional.
+  await h.r.render().cancel({ ...order, orderVenue: "NXT" });
+  assert.notEqual(h.r.render().state.error, "원주문 거래소 확인 실패");
+});
+
+test("F1 financial bars render failed/missing separately from numeric zero without NaN", () => {
+  const r = runtime();
+  const { DeskFinancialBars } = load("DeskFeaturePanels.tsx", r, {});
+  const html = renderToStaticMarkup(createElement(DeskFinancialBars, { theme: "light", financials: {
+    years: ["2023", "2024", "2025", "2026"], series: [{ label: "매출", values: [0, null, 0], unit: "억원", failedPeriods: ["2025"] }],
+  } }));
+  assert.match(html, /2023 매출 0 억원/); assert.match(html, /2024 매출 · 자료 없음/);
+  assert.match(html, /2025 매출 · 조회 실패/); assert.match(html, /2026 매출 · 조회 실패/);
+  assert.doesNotMatch(html, /NaN/);
+});
+
+
+test("F6 supersedes F3 N3: rejection, pre-send refusal and indeterminate result keep distinct actions", async () => {
+  const h = await readyOrder();
+  const c = h.r.render();
+  const render = (error: string | null, reason: string | null = null) => renderToStaticMarkup(createElement(h.Panel, {
+    presentation: KR_PRESENTATION, controller: { ...c, submitDisabledReason: reason, state: { ...c.state, error } },
+  }));
+  const blocked = render(null, "venue_unavailable_for_symbol");
+  assert.match(blocked, /이 종목은 선택한 거래소에서 주문할 수 없습니다/);
+  assert.doesNotMatch(blocked, /미확정|다시 보내지|venue_unavailable/);
+  assert.match(render(null, "주문 수량을 확인해 주세요"), /주문 수량을 확인해 주세요/);
+  const timeout = render(formatMutationErrorMessage({ message: "dial tcp: connection refused", error_code: "upstream_unreachable", retryable: true, hint: "KIS upstream 또는 core-engine 연결 상태를 확인한 뒤 다시 시도해 주세요." }, "주문 실패"));
+  assert.equal((timeout.match(/다시 시도/g) ?? []).length, 1);
+  const rejected = render(formatMutationErrorMessage({ message: "upstream denied", error_code: "upstream_rejected", retryable: false }, "주문 실패"));
+  assert.match(rejected, /주문이 거절되었습니다/); assert.doesNotMatch(rejected, /미확정|재시도 가능/);
+  assert.doesNotMatch(timeout, /다시 보내지|미확정|upstream|core-engine|deadline/);
+  const unknown = formatMutationErrorMessage({ message: "result unknown", error_code: "result_indeterminate", retryable: false }, "주문 실패");
+  assert.match(render(unknown), /주문 내역을 확인한 뒤 다시 주문/);
+  // Restore a stored lock independently of transient reducer error.
+  lockOrderResult(orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code));
+  const locked = h.r.render();
+  assert.match(locked.submitDisabledReason, /결과 미확정/);
+  await locked.submit();
+  assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
+  const key = orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code);
+  clearOrderResultLock(key, readOrderResultLock(key));
+});
+
+test("F3 N4: unresolved exchange has no transmission venue", async () => {
+  const h = await readyOrder("us");
+  h.props.exchange = undefined;
+  const c = await h.r.settle();
+  const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+  assert.equal(c.transmissionVenue, "");
+  assert.match(c.disabledReason, /거래소 확인 필요/);
+  assert.doesNotMatch(html, /전송 거래소/);
+});
+
+test("F4 N1: account/symbol lock survives switching; explicit successful read only; cancellation remains callable", async () => {
+  const h = await readyOrder();
+  const key = orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code);
+  lockOrderResult(key);
+  try {
+    h.r.render().setConfirmLive(true);
+    assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
+    h.props.code = "000660";
+    assert.doesNotMatch(h.r.render().submitDisabledReason ?? "", /결과 미확정/);
+    // An order row for the locked symbol must stay locked even from another symbol.
+    await h.r.render().modify({ orderNo: "fixture", code: "005930" }, 1, 100);
+    assert.match(h.r.render().state.error, /결과 미확정/);
+    h.props.code = "005930";
+    assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
+    h.broker.profile = "paper";
+    assert.doesNotMatch(h.r.render().submitDisabledReason ?? "", /결과 미확정/);
+    h.broker.profile = "prod";
+    // Return to the original settled policy before checking the cancel guard.
+    await h.r.settle();
+    h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+    h.r.render().setConfirmLive(true);
+    await h.r.render().cancel({ orderNo: "fixture", code: "005930", openQty: 1 });
+    assert.match(h.r.render().state.error, /order API must not be called/); // reached the synthetic API stub
+    assert.ok(readOrderResultLock(key));
+    h.props.onCheckOrders = async () => false;
+    await h.r.render().checkOrders(); assert.ok(readOrderResultLock(key));
+    const response = deferred(); h.props.onCheckOrders = () => response.promise;
+    const checking = h.r.render().checkOrders();
+    assert.ok(readOrderResultLock(key)); response.resolve(true); await checking;
+    assert.equal(readOrderResultLock(key), 0);
+    assert.doesNotMatch(h.r.render().submitDisabledReason ?? "", /결과 미확정/);
+  } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+});
+
+test("F4 N1: sessionStorage restores a fresh module; denied storage retains memory; older read cannot clear new result", () => {
+  const original = path.resolve("src/components/markets/shared/desk/order-result-lock.ts");
+  const js = ts.transpileModule(readFileSync(original, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const data = new Map<string, string>();
+  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value), removeItem: (key: string) => data.delete(key) };
+  const fresh = (sessionStorage: Value) => { const exports: Value = {}; new Function("exports", "window", js)(exports, { sessionStorage }); return exports; };
+  const first = fresh(storage); first.lockOrderResult("fixture");
+  const reloaded = fresh(storage); const version = reloaded.readOrderResultLock("fixture"); assert.ok(version);
+  reloaded.lockOrderResult("fixture"); reloaded.clearOrderResultLock("fixture", version); assert.ok(reloaded.readOrderResultLock("fixture"));
+  reloaded.clearOrderResultLock("fixture", reloaded.readOrderResultLock("fixture")); assert.equal(fresh(storage).readOrderResultLock("fixture"), 0);
+  const denied = fresh(new Proxy({}, { get() { throw new Error("storage denied"); } }));
+  denied.lockOrderResult("fixture"); assert.ok(denied.readOrderResultLock("fixture"));
+  denied.clearOrderResultLock("fixture", denied.readOrderResultLock("fixture")); assert.equal(denied.readOrderResultLock("fixture"), 0);
+});
+
+test("F4 N1: explicit list query accepts complete success and rejects partial failure", async () => {
+  const h = liveHarness(); await h.r.settle();
+  const checking = h.r.render().checkOrders();
+  h.calls.Orders.at(-1).resolve({ retainOrders: true, overlay: { orders: [], orderMeta: {}, orderHistory: { phase: "failed" } } });
+  assert.equal(await checking, false);
+  const next = h.r.render().checkOrders();
+  h.calls.Orders.at(-1).resolve({ overlay: { orders: [], orderMeta: {}, orderHistory: { phase: "live" } } });
+  assert.equal(await next, true);
+});
+
+
+for (const [operation, failure] of [
+  ["submit", new TypeError("Failed to fetch")],
+  ["modify", new ApiError(504, "Gateway Timeout")],
+] as const) test(`F5 B1: ${operation} without server classification locks uncertain result`, async () => {
+  const { h, run, key } = await failedMutation(operation, failure);
+  try {
+    await run;
+    const c = h.r.render();
+    assert.ok(readOrderResultLock(key));
+    const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+    assert.match(html, /결과 미확정 주문이 있습니다/);
+    assert.doesNotMatch(html, /처리하지 못했습니다|Gateway Timeout|Failed to fetch/);
+    assert.match(c.submitDisabledReason, /결과 미확정/);
+  } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+});
+
+async function failedMutation(operation: "submit" | "modify", failure: Error) {
+  const h = orderHarness("kr", true, async () => { throw failure; });
+  await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
+  await h.r.settle(); h.r.render().setConfirmLive(true); await h.r.settle();
+  const run = operation === "submit" ? h.r.render().submit() : h.r.render().modify({ orderNo: "F5", code: "005930", side: "매수", openQty: 1, orderVenue: "KRX" }, 1, 100);
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  const resolution = { capability_revision: "fixture", normalized_price: 100, resolved_venue: "KRX", capability: {} };
+  h.calls.preview.at(-1).resolve(resolution); await h.r.settle();
+  assert.ok(h.r.render().state.confirmation);
+  h.r.render().confirmOrder(true); await h.r.settle();
+  h.calls.preview.at(-1).resolve(resolution); await h.r.settle();
+  return { h, run, key: orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code) };
+}
+
+test("F5 B1/N3: classified rejection stays unlocked and preserves Korean server message", async () => {
+  for (const message of ["upstream denied", "주문가능금액을 초과했습니다", "주문가능금액 500원을 초과했습니다"]) {
+    const { h, run, key } = await failedMutation("submit", new ApiError(422, message, { message, error_code: "upstream_rejected", retryable: false }));
+    try {
+      await run;
+      assert.equal(readOrderResultLock(key), 0);
+      const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: h.r.render() }));
+      assert.match(html, message === "upstream denied" ? /주문이 거절되었습니다/ : new RegExp(message));
+      assert.doesNotMatch(html, /미확정|upstream denied|오류 코드/);
+    } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+  }
+});
+
+test("F5 N1: unsupported history needs fresh pending success and explicit confirmation", async () => {
+  const live = liveHarness(); await live.r.settle();
+  const patch = buildOrdersPatch({ orders: [], historyUnsupported: true, historyError: new Error("미지원"), timeLabel: "10:00", partialNote: undefined });
+  const query = live.r.render().checkOrders(); live.calls.Orders.at(-1).resolve(patch);
+  assert.equal(await query, "history_unsupported");
+  const failed = live.r.render().checkOrders();
+  live.calls.Orders.at(-1).resolve({ ...patch, overlay: { ...patch.overlay, orderMeta: { pendingStatus: { phase: "failed" } } } });
+  assert.equal(await failed, false);
+  const h = await readyOrder(); const key = orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code);
+  lockOrderResult(key);
+  try {
+    h.props.onCheckOrders = async () => "history_unsupported";
+    await h.r.render().checkOrders(); assert.ok(readOrderResultLock(key));
+    let c = h.r.render();
+    assert.equal(c.resultUnlockPending, true);
+    const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+    assert.match(html, /이 계좌는 주문 이력 조회를 지원하지 않습니다/);
+    assert.match(html, /증권사에서 주문 결과를 확인했습니다/);
+    c.confirmResultUnlock(false); assert.ok(readOrderResultLock(key));
+    await h.r.render().checkOrders(); h.r.render().confirmResultUnlock(true);
+    assert.equal(readOrderResultLock(key), 0);
+    // A later unknown result invalidates an already open confirmation.
+    lockOrderResult(key); await h.r.render().checkOrders(); lockOrderResult(key);
+    c = h.r.render(); c.confirmResultUnlock(true); assert.ok(readOrderResultLock(key));
+  } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+});
+
+
+test("F5 N2: short unsupported reason retains the controller slot classification", () => {
+  const h = controllerHarness();
+  h.data.status.flow = { origin: "empty", error: "이 시장은 지원하지 않습니다", loading: false } as Value;
+  assert.equal(h.r.render().slot("flow").phase, "unsupported");
+  assert.equal(h.r.render().slot("flow").reason, "이 시장은 지원하지 않습니다");
+});
+
+// F6: accepted-but-unreadable, core deadline and broker 504 must all lock.
+// Include the old gateway envelope for each cause: error_code alone is not proof.
+for (const [index, message] of ["parse order response", "context deadline exceeded", "order failed: status=504 body=Gateway Timeout"].entries()) {
+  for (const legacy of [false, true]) test(`F6 B1: ${index} ${legacy ? "legacy" : "current"} unknown result locks`, async () => {
+    const error_code = legacy ? index === 0 ? "mutation_failed" : "upstream_unreachable" : "result_indeterminate";
+    const { h, run, key } = await failedMutation(index === 1 ? "modify" : "submit", new ApiError(502, message, { message, error_code, retryable: legacy && index !== 0 }));
+    try {
+      await run;
+      assert.ok(readOrderResultLock(key));
+      const c = h.r.render();
+      assert.match(c.submitDisabledReason, /결과 미확정/);
+      const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+      assert.match(html, /결과 미확정 주문/);
+      assert.doesNotMatch(html, /처리하지 못했습니다|다시 시도|Gateway Timeout|deadline|parse order/);
+    } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+  });
+}
+
+test("F6 controls: pre-send refusal can retry; Korean rejection strips only diagnostic suffix; invalid request has no prefix", async () => {
+  for (const [error_code, message, hint, expected] of [
+    ["upstream_unreachable", "dial tcp: connection refused", "", /주문 연결에 실패했습니다/],
+    ["mutation_failed", "주문가능금액 500원을 초과했습니다(APBK0952)", "", /주문가능금액 500원을 초과했습니다/],
+    ["invalid_request", "invalid json body", "주문 요청을 확인해 주세요.", /주문 요청을 확인해 주세요/],
+  ] as const) {
+    const { h, run, key } = await failedMutation("submit", new ApiError(400, message, { message, hint, error_code, retryable: error_code === "upstream_unreachable" }));
+    try {
+      await run;
+      assert.equal(readOrderResultLock(key), 0);
+      const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: h.r.render() }));
+      assert.match(html, expected);
+      assert.doesNotMatch(html, /APBK0952|안내:|미확정/);
+      assert.match(formatMutationErrorMessage({ message, error_code }, ""), new RegExp(error_code));
+    } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
+  }
+});
+
+test("F6: indeterminate cancel reports uncertainty without creating a submit/amend lock", async () => {
+  const message = "주문 결과 미확정";
+  const h = orderHarness("kr", true, async () => { throw new ApiError(502, message, { message, error_code: "result_indeterminate", retryable: false }); });
+  await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  h.r.render().setConfirmLive(true); await h.r.settle();
+  const key = orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code);
+  await h.r.render().cancel({ orderNo: "fixture", code: "005930", openQty: 1, orderVenue: "KRX" });
+  assert.match(h.r.render().state.error, /미확정/);
+  assert.equal(readOrderResultLock(key), 0);
+});
+
+for (const [name, status, payload, locked, expected] of [
+  ["KIS aftermarket", 200, {message:"현재 세션에서 지원하지 않는 가격조건 (세션: KRX 애프터마켓)",error_code:"invalid_request"}, false, "현재 세션에서 지원하지 않는 가격조건 · KRX 애프터마켓"],
+  ["plain Korean amount",400,{message:"주문가능금액 500원을 초과했습니다"},false,"주문가능금액 500원을 초과했습니다"],
+  ["LS venue",400,{code:"invalid_request",message:"주문 거래소를 선택해 주세요"},false,"주문 거래소를 선택해 주세요"],
+  ["Toss stop",400,{code:"invalid_request",message:"토스증권 스톱 주문 미지원"},false,"토스증권 스톱 주문 미지원"],
+  ["Kiwoom rejection",422,{error_code:"upstream_rejected",message:"주문가능금액을 초과했습니다(20)"},false,"주문가능금액을 초과했습니다"],
+  ["LS timeout",502,{code:"upstream_error",message:"LS 응답 시간 초과"},true,"결과 미확정"],
+  ["Kiwoom timeout",408,{code:"http_error",message:"키움 응답 시간 초과"},true,"결과 미확정"],
+  ["Toss timeout",504,{code:"upstream_timeout",message:"토스 응답 시간 초과"},true,"결과 미확정"],
+  ["KIS parse",200,undefined,true,"결과 미확정"],
+  ["no envelope",400,undefined,true,"결과 미확정"],
+] as const) test(`F7 outcome: ${name}`, async()=>{
+  const {h,run,key}=await failedMutation(name==="Kiwoom rejection"?"modify":"submit",new ApiError(status,payload?.message??"parse order response",payload));
+  try {
+    await run;assert.equal(readOrderResultLock(key)>0,locked);
+    const html=renderToStaticMarkup(createElement(h.Panel,{presentation:KR_PRESENTATION,controller:h.r.render()}));
+    assert.ok(html.includes(expected),html);
+    if(!locked)assert.doesNotMatch(html,/미확정|세션:|\(20\)/);
+  } finally {clearOrderResultLock(key,readOrderResultLock(key));}
 });

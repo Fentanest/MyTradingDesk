@@ -18,7 +18,7 @@ const (
 	mutationTraceIDLocalKey = "mutation-trace-id"
 )
 
-var mutationUpstreamStatusPattern = regexp.MustCompile(`status=(\d{3})`)
+var mutationUpstreamStatusPattern = regexp.MustCompile(`^(?:order failed|generic order failed): status=(\d{3})\b`)
 
 type mutationDiagnostic struct {
 	ErrorCode      string
@@ -54,66 +54,61 @@ func generateMutationTraceID() string {
 	return fmt.Sprintf("mut-%d", time.Now().UnixNano())
 }
 
+// Unknown failures are not proof of rejection. In particular, the HTTP status
+// here can be the gateway's status, not the broker's response status.
 func classifyMutation(status int, message string) mutationDiagnostic {
 	lower := strings.ToLower(strings.TrimSpace(message))
 	diag := mutationDiagnostic{
-		ErrorCode: "mutation_failed",
-		Retryable: false,
+		ErrorCode: "result_indeterminate",
+		Hint:      "주문 결과를 확인하지 못했습니다 · 주문 내역을 확인해 주세요.",
+	}
+	if match := mutationUpstreamStatusPattern.FindStringSubmatch(lower); len(match) == 2 {
+		diag.UpstreamStatus = match[1]
+		// A received 5xx (or an unexpected success/redirect in an error) does
+		// not establish whether the write was applied. Never retry it.
+		if match[1][0] != '4' || match[1] == "408" {
+			return diag
+		}
+		if match[1] == "429" {
+			diag.ErrorCode = "upstream_rate_limited"
+			diag.Hint = "주문 요청 한도를 초과했습니다."
+		} else {
+			diag.ErrorCode = "upstream_rejected"
+			diag.Hint = "주문이 거절되었습니다 · 주문 조건과 계좌 상태를 확인해 주세요."
+		}
+		return diag
 	}
 
 	switch {
-	case status == fiber.StatusBadRequest || strings.Contains(lower, "invalid json body"):
+	case status == fiber.StatusBadRequest || lower == "invalid json body":
 		diag.ErrorCode = "invalid_request"
-		diag.Hint = "주문 요청 필드와 값 형식을 다시 확인해 주세요."
+		diag.Hint = "주문 요청을 확인해 주세요."
 	case status == fiber.StatusForbidden:
 		diag.ErrorCode = "confirmation_required"
-		diag.Hint = "실전 주문/취소는 확인 헤더 또는 UI 확인 절차를 다시 확인해 주세요."
-	case strings.Contains(lower, "upstream not configured") || strings.Contains(lower, "kis environment not loaded"):
+		diag.Hint = "실전 주문 동의를 확인해 주세요."
+	case lower == "upstream not configured" || lower == "kis environment not loaded":
 		diag.ErrorCode = "upstream_not_configured"
-		diag.Hint = "Rust core-engine 또는 KIS 환경설정이 정상 로딩됐는지 확인해 주세요."
-	case strings.Contains(lower, "msg_cd=egw00201") || strings.Contains(lower, "초당 거래건수를 초과") || strings.Contains(lower, "failed after retries"):
-		diag.ErrorCode = "upstream_rate_limited"
-		diag.Retryable = true
-		diag.Hint = "KIS 주문 호출 한도에 걸렸을 수 있습니다. 잠시 후 다시 시도해 주세요."
-	case strings.Contains(lower, "generic order request") ||
-		strings.Contains(lower, "client.timeout exceeded") ||
-		strings.Contains(lower, "context deadline exceeded") ||
-		strings.Contains(lower, "connection refused") ||
-		strings.Contains(lower, "dial tcp") ||
-		strings.Contains(lower, "eof"):
-		diag.ErrorCode = "upstream_unreachable"
-		diag.Retryable = true
-		diag.Hint = "KIS upstream 또는 core-engine 연결 상태를 확인한 뒤 다시 시도해 주세요."
-	case status == fiber.StatusBadGateway:
-		diag.ErrorCode = "upstream_unreachable"
-		diag.Retryable = true
-		diag.Hint = "주문 upstream(core-engine / broker bridge) 상태를 확인한 뒤 다시 시도해 주세요."
-	}
-
-	if match := mutationUpstreamStatusPattern.FindStringSubmatch(message); len(match) == 2 {
-		diag.UpstreamStatus = match[1]
-		switch match[1] {
-		case "429":
+		diag.Hint = "주문 연결을 사용할 수 없습니다."
+	case strings.HasPrefix(lower, "order:") && strings.Contains(lower, "rt_cd="):
+		// kis_rest::ensure_kis_success emits this only for rt_cd != 0.
+		diag.ErrorCode = "upstream_rejected"
+		diag.Hint = "주문이 거절되었습니다."
+		if strings.Contains(lower, "msg_cd=egw00201") {
 			diag.ErrorCode = "upstream_rate_limited"
-			diag.Retryable = true
-			if diag.Hint == "" {
-				diag.Hint = "KIS 주문 호출 한도 또는 일시적인 제한일 수 있습니다. 잠시 후 다시 시도해 주세요."
-			}
-		case "500", "502", "503", "504":
-			diag.ErrorCode = "upstream_unreachable"
-			diag.Retryable = true
-			if diag.Hint == "" {
-				diag.Hint = fmt.Sprintf("KIS upstream returned HTTP %s. 잠시 후 다시 시도해 주세요.", match[1])
-			}
-		default:
-			diag.ErrorCode = "upstream_rejected"
-			diag.Retryable = false
-			if diag.Hint == "" {
-				diag.Hint = "브로커 upstream이 요청을 거절했습니다. 주문 파라미터, 장상태, 계좌 권한을 확인해 주세요."
-			}
+			diag.Hint = "주문 요청 한도를 초과했습니다."
 		}
+	case strings.HasPrefix(message, "휴장일 — 주문 불가 (세션:") || strings.HasPrefix(message, "장 마감 — 주문 불가 (세션:"):
+		// order_api's session guard returns before submit_order.
+		diag.ErrorCode = "invalid_request"
+		diag.Hint = "현재는 주문할 수 없습니다."
+	case (strings.Contains(lower, "connection refused") || strings.Contains(lower, "dial tcp")) &&
+		!strings.Contains(lower, "response") && !strings.Contains(lower, "body="):
+		// Dial failures precede sending. A generic timeout/EOF/request error
+		// supplies no such evidence, including gateway-to-core failures.
+		diag.ErrorCode = "upstream_unreachable"
+		diag.Retryable = true
+		diag.Hint = "주문 연결에 실패했습니다 · 잠시 후 다시 시도해 주세요."
 	}
-
 	return diag
 }
 
@@ -149,6 +144,15 @@ func normalizeMutationPayloadBytes(body []byte, status int, traceID string) []by
 		message = "unknown mutation error"
 	}
 	diag := classifyMutation(status, message)
+	// All core preflight returns carry explicit proof that submit_* was not reached.
+	if sent, ok := payload["sent"].(bool); ok && !sent {
+		diag = mutationDiagnostic{ErrorCode: "invalid_request", Hint: "주문 조건을 확인해 주세요."}
+		if strings.HasPrefix(message, "token ") || strings.HasPrefix(message, "appkey/appsecret") {
+			diag = mutationDiagnostic{ErrorCode: "auth_failed", Hint: "증권사 인증을 확인해 주세요."}
+		} else if message == "KIS environment not loaded" {
+			diag = mutationDiagnostic{ErrorCode: "upstream_not_configured", Hint: "주문 연결을 사용할 수 없습니다."}
+		}
+	}
 	payload["status"] = "error"
 	payload["message"] = message
 	payload["error_code"] = diag.ErrorCode

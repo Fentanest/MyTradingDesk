@@ -205,10 +205,10 @@ test("표시도 KST 로 고정된다 — 접속 타임존이 달라도 같은 �
   const { parsePanelTime, formatShortClock, formatShortDate } = await freshModule();
 
   const ms = parsePanelTime("2026.08.04 00:39")!;
-  assert.equal(formatShortClock(ms), "08-04 00:39", "KST 로 넣은 값이 KST 로 돌아온다");
+  assert.equal(formatShortClock(ms), "08-04 00:39 KST", "KST 로 넣은 값이 KST 로 돌아온다");
   assert.equal(formatShortDate(parsePanelTime("2026-08-03")!), "08-03");
   // UTC 표기 기사는 KST 로 변환돼 보인다: 13:39 UTC → 22:39 KST
-  assert.equal(formatShortClock(parsePanelTime("2026-08-03 13:39 UTC")!), "08-03 22:39");
+  assert.equal(formatShortClock(parsePanelTime("2026-08-03 13:39 UTC")!), "08-03 22:39 KST");
 });
 
 /* ── HTML 엔티티 ────────────────────────────────────────────────────────── */

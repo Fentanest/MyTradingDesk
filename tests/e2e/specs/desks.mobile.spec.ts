@@ -261,7 +261,7 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
     await expectTargetAtLeast(ticket.getByRole("button", { name: "수량 줄이기" }), 44);
     await expectTargetAtLeast(ticket.getByRole("button", { name: "수량 늘리기" }), 44);
     await expect(ticket.getByText(/단축키 B\/S/)).toHaveCount(0);
-    await expect(ticket.getByText(/dry-run은 broker write/)).toBeVisible();
+    await expect(ticket.getByLabel("주문 점검 (전송 안 함)")).toBeVisible();
     const quantityInput = ticket.getByRole("textbox", { name: "수량", exact: true });
     await quantityInput.fill("");
     await expect(ticket.getByLabel("주문 수량 조절").getByText("0주", { exact: true })).toBeVisible();
@@ -317,7 +317,7 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
     await openFirstSymbol(page);
     await page.getByTestId("desk-mobile-cta").getByRole("button", { name: "매수", exact: true }).click();
     const ticket = page.getByTestId("desk-mobile-ticket");
-    await ticket.getByLabel("실전 보호 헤더").check();
+    await ticket.getByLabel("실전 주문 동의").check();
     await ticket.getByRole("dialog", { name: "주문 티켓" }).getByRole("button", { name: "주문 티켓 닫기" }).click();
     await page.getByRole("button", { name: "주문", exact: true }).click();
 
@@ -377,11 +377,11 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
     await openFirstSymbol(page);
     await page.getByTestId("desk-mobile-cta").getByRole("button", { name: "매수", exact: true }).click();
     const ticket = page.getByTestId("desk-mobile-ticket");
-    await ticket.getByLabel("dry-run only").check();
-    const submit = ticket.getByRole("button", { name: "dry-run 주문 점검", exact: true });
+    await ticket.getByLabel("주문 점검 (전송 안 함)").check();
+    const submit = ticket.getByRole("button", { name: "주문 점검", exact: true });
     await expect(submit).toBeEnabled();
     await submit.click();
-    await expect(ticket.getByText(/dry-run 점검 완료/)).toBeVisible();
+    await expect(ticket.getByText(/주문 점검 완료/)).toBeVisible();
     expect(confirmLiveHeader).toBeUndefined();
   });
 
@@ -475,11 +475,11 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
     await page.getByTestId("desk-mobile-cta").getByRole("button", { name: "매수", exact: true }).click();
     const ticket = page.getByTestId("desk-mobile-ticket");
     await expect(ticket.getByText(/미국 주간주문/).first()).toBeVisible();
-    await ticket.getByLabel("dry-run only").check();
-    const submit = ticket.getByRole("button", { name: "dry-run 주문 점검", exact: true });
+    await ticket.getByLabel("주문 점검 (전송 안 함)").check();
+    const submit = ticket.getByRole("button", { name: "주문 점검", exact: true });
     await expect(submit).toBeEnabled();
     await submit.click();
-    await expect(ticket.getByText(/dry-run 점검 완료/)).toBeVisible();
+    await expect(ticket.getByText(/주문 점검 완료/)).toBeVisible();
     expect(orderBody).toMatchObject({ OVRS_EXCG_CD: "NASD", PDNO: "AAPL", dry_run: true });
     expect(confirmLiveHeader).toBeUndefined();
   });

@@ -217,7 +217,7 @@ export function buildDeskTechnical(
   return {
     gauges: [
       { label: "RSI(14)", value: Number(rsi.toFixed(2)), min: 0, max: 100, zones: [30, 70], zoneLabels: ["과매도권", "중립 구간", "과열권"] },
-      { label: "Stoch %K", value: Number(stoch.toFixed(2)), min: 0, max: 100, zones: [20, 80], zoneLabels: ["과매도권", "중립 구간", "과열권"] },
+      { label: "스토캐스틱 %K", value: Number(stoch.toFixed(2)), min: 0, max: 100, zones: [20, 80], zoneLabels: ["과매도권", "중립 구간", "과열권"] },
     ],
     groups: [
       { title: "추세", caption: "이동평균과 추세 기준선", rows: [
@@ -225,8 +225,8 @@ export function buildDeskTechnical(
         maRow("MA20", movingAverage(close, 20), "중기 평균선"),
         maRow("MA60", movingAverage(close, 60), "추세 평균선"),
         maRow("MA120", movingAverage(close, 120), "장기 기준선"),
-        maRow("EMA12", ema12, "단기 지수선"),
-        maRow("EMA26", ema26, "중장기 지수선"),
+        maRow("12일 지수이동평균", ema12, "단기 지수선"),
+        maRow("26일 지수이동평균", ema26, "중장기 지수선"),
       ]},
       { title: "모멘텀", caption: "과열/침체와 방향성", rows: [
         {
@@ -242,20 +242,20 @@ export function buildDeskTechnical(
           role: rsi >= 70 ? "과열권" : rsi <= 30 ? "과매도권" : rsi < 40 ? "과매도권 근접" : "중립 구간",
         },
         {
-          label: "Stoch %K",
+          label: "스토캐스틱 %K",
           value: stoch.toFixed(2),
           tone: stoch >= 80 ? "ds-up" : stoch <= 20 ? "ds-down" : undefined,
           role: stoch >= 80 ? "과열권" : stoch <= 20 ? "과매도권" : "중립 구간",
         },
       ]},
       { title: "변동성", caption: "진폭과 밴드 폭", rows: [
-        { label: "ATR(14)", value: presentation.price(Math.round(atr * 100) / 100), role: "평균 진폭" },
-        { label: "BB Width", value: fmtPct(bbWidth), role: `밴드 폭 (상단 ${presentation.price(Math.round(bbUpper))} / 하단 ${presentation.price(Math.round(bbLower))})` },
-        { label: "20D 변동성", value: fmtPct(vol20), role: "연율화" },
+        { label: "평균 진폭(14)", value: presentation.price(Math.round(atr * 100) / 100), role: "평균 진폭" },
+        { label: "볼린저 밴드 폭", value: fmtPct(bbWidth), role: `밴드 폭 (상단 ${presentation.price(bbUpper)} / 하단 ${presentation.price(bbLower)})` },
+        { label: "20일 변동성", value: fmtPct(vol20), role: "연율화" },
       ]},
       { title: "거래량", caption: "수급 체력 확인", rows: [
         { label: "거래량", value: `${presentation.qty(lastVolume)}주`, role: "최근 봉 기준" },
-        { label: "20D 평균 거래량", value: `${presentation.qty(Math.round(avgVolume20))}주`, role: `평균 대비 ${Math.round(volumeRatio)}%` },
+        { label: "20일 평균 거래량", value: `${presentation.qty(Math.round(avgVolume20))}주`, role: daily.at(-1)?.unsettled ? "하루 전체 기준" : `평균 대비 ${Math.round(volumeRatio)}%` },
       ]},
     ],
   };

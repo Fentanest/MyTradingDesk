@@ -1,5 +1,7 @@
 "use client";
 
+import type { DeskOrderCheckResult } from "./types";
+
 /**
  * 데스크 라이브 데이터 훅 — 스트림 우선, 폴링은 안전망.
  *
@@ -36,6 +38,8 @@
  * U11 captures monotonic request start before awaiting: reception time alone
  * postponed server midnight when a response crossed the date boundary.
  */
+
+import { clearSharedExecutionReads } from "@/lib/api/client";
 
 import {
   useCallback,
@@ -104,7 +108,7 @@ import {
   type DeskTickSource,
 } from "./types";
 
-const MISSING_DOMAIN_NOTE = "이 시장에는 해당 도메인의 실데이터 소스가 없습니다";
+const MISSING_DOMAIN_NOTE = "이 시장은 지원하지 않습니다";
 const MOBILE_MINUTE_CANDLE_LIMIT = 3_000;
 
 /**
@@ -304,11 +308,11 @@ function describeFeedStatus(res: RealtimeFeedStatus): string {
   const shards = Number(res.status?.shards);
   const connected = Number(res.status?.connected_shards);
   if (!Number.isFinite(shards) || !Number.isFinite(connected) || shards <= 0) {
-    return "피드 상태를 읽지 못했습니다";
+    return "실시간 연결 상태 확인 필요";
   }
   return connected >= shards
-    ? `피드 정상(${connected}/${shards}) — 이 브라우저 스트림만 끊겼습니다`
-    : `LS 피드 세션 일부 끊김 (${connected}/${shards})`;
+    ? "실시간 연결이 끊겼습니다"
+    : "실시간 연결 일부 끊김";
 }
 
 type StreamAlive = { quote: boolean; book: boolean; bookPipe: boolean };
@@ -323,9 +327,16 @@ const DEAD_STREAMS: StreamAlive = { quote: false, book: false, bookPipe: false }
  *    통보에는 주문가 구분이 없어 체결가 유무로만 표기하고, 다음 폴이 원주문
  *    기준으로 교정한다(지어내지 않고 아는 값만 싣는다).
  */
-function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): DeskOrder[] {
-  const idx = notice.orderNo
-    ? rows.findIndex((row) => row.orderNo === notice.orderNo)
+export function mergeRetainedOrders(previous: DeskOrder[], incoming: DeskOrder[]): DeskOrder[] {
+  return [...incoming, ...previous.filter(row => !incoming.some(next =>
+    (row.orderDate && row.orderNo && row.orderDate === next.orderDate && row.orderNo === next.orderNo && row.code === next.code) ||
+    JSON.stringify(row) === JSON.stringify(next),
+  ))];
+}
+
+export function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): DeskOrder[] {
+  const idx = notice.orderNo && notice.orderDate
+    ? rows.findIndex((row) => row.orderNo === notice.orderNo && row.orderDate === notice.orderDate && row.code === notice.code)
     : -1;
   if (idx >= 0) {
     const row = rows[idx];
@@ -370,6 +381,7 @@ function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): DeskOrder
           : "접수",
       fromNotice: true,
       orderNo: notice.orderNo || undefined,
+      orderDate: notice.orderDate,
       code: notice.code,
     },
     ...rows,
@@ -396,6 +408,7 @@ export function useDeskLiveData({
   overlay: DeskLiveOverlay;
   status: DeskLiveStatus;
   live: DeskLiveSnapshot;
+  checkOrders: () => Promise<DeskOrderCheckResult>;
   selectIntradayHistoryDate: (date: string) => void;
   reportCandleAuthorityBlocked: (expectedBucket: number) => void;
 } {
@@ -630,7 +643,7 @@ export function useDeskLiveData({
       ...prev,
       candles: {
         ...prev.candles,
-        error: `현재 분봉 ${expectedBucket} 권위 봉 재시도 대기`,
+        error: `현재 분봉 ${expectedBucket} 차트 다시 조회 중`,
       },
     }));
   }, [code]);
@@ -671,7 +684,7 @@ export function useDeskLiveData({
         timeframeRef.current,
         received,
       );
-      if (pending != null) authorityBlockedNote = `현재 분봉 ${pending} 권위 봉 재시도 대기`;
+      if (pending != null) authorityBlockedNote = `현재 분봉 ${pending} 차트 다시 조회 중`;
     }
     // N15-R3-2: the D forming object is replaced wholesale (never merged),
     // late snapshots are rejected by server as_of, other symbols/periods drop.
@@ -680,6 +693,10 @@ export function useDeskLiveData({
     setOverlay((prev) => ({
       ...prev,
       ...overlayPatch,
+      ...(domain === "orders" && patch.retainOrders ? {
+        orders: mergeRetainedOrders(prev.orders ?? [], overlayPatch.orders ?? []),
+        orderMeta: overlayPatch.orderMeta ? { ...overlayPatch.orderMeta, syncedAt: prev.orderMeta?.syncedAt ?? overlayPatch.orderMeta.syncedAt } : prev.orderMeta,
+      } : {}),
       ...(domain === "candles" && !("officialCandles" in overlayPatch)
         ? { officialCandles: undefined } : {}),
       ...domainEvidencePatch(domain, overlayPatch),
@@ -871,9 +888,7 @@ export function useDeskLiveData({
           }).catch(() => { /* The adapter returns an empty indication on lookup failure. */ });
         }
         try {
-          const patch = await (adapter.market === "us"
-            ? withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }))
-            : fetcher({ ...context, signal: controller.signal }));
+          const patch = await withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }));
           const current = makeCtx();
           if (!scopeCurrent() || !responseStillCurrent(
             { code: context.code, session: responseSession(context), generation },
@@ -983,7 +998,7 @@ export function useDeskLiveData({
   // a list failure, or an unauthenticated account). Successful replies recover
   // normally; a poll or authority refresh does not reset this display deadline.
   useEffect(() => {
-    if (market !== "us" || !enabled) return;
+    if (!enabled) return;
     const timer = window.setTimeout(() => setStatus(prev => {
       const next = { ...prev };
       for (const domain of Object.keys(next) as DeskLiveDomain[]) {
@@ -1628,7 +1643,7 @@ export function useDeskLiveData({
         ...prev,
         intradayHistory: {
           phase: "unsupported",
-          reason: "이 시장에는 저장 기록 소스가 없습니다",
+          reason: "이 시장은 저장 기록 조회를 지원하지 않습니다",
         },
       }));
       return;
@@ -1725,6 +1740,28 @@ export function useDeskLiveData({
     return runDomain("orders", adapter.fetchOrders);
   }, [executionReady, executionIdentity, adapter, runDomain]);
 
+  const checkOrders = useCallback(async (): Promise<DeskOrderCheckResult> => {
+    if (!executionReady || !adapter.fetchOrders) return false;
+    const scope = requestScope.current;
+    try {
+      clearSharedExecutionReads();
+      const patch = await adapter.fetchOrders(makeCtx());
+      const current = requestScope.current;
+      if (scope.identity !== current.identity || scope.executionIdentity !== current.executionIdentity) return false;
+      apply("orders", patch);
+      if (Array.isArray(patch.overlay.orders) && !patch.overlay.orderMeta?.authRequired &&
+          patch.overlay.orderMeta?.pendingStatus?.phase !== "failed" &&
+          patch.overlay.orderHistory?.phase === "unsupported") return "history_unsupported";
+      return !patch.retainOrders && Array.isArray(patch.overlay.orders) &&
+        !patch.overlay.orderMeta?.authRequired &&
+        patch.overlay.orderMeta?.pendingStatus?.phase !== "failed" &&
+        patch.overlay.orderHistory?.phase === "live";
+    } catch (error) {
+      if (scope.identity === requestScope.current.identity && scope.executionIdentity === requestScope.current.executionIdentity) fail("orders", error);
+      return false;
+    }
+  }, [executionReady, adapter, makeCtx, apply, fail]);
+
   // ── 체결통보 스트림(WS) — **계좌/모드 단위 1연결** ────────────────────
   // 종목·세션과 무관한 스트림이라 deps 에 code/session 이 없다(구
   // DomesticOrderActivityCard 와 동일 — 종목 필터링은 렌더 쪽 소관이고, 여기
@@ -1812,5 +1849,6 @@ export function useDeskLiveData({
     live,
     selectIntradayHistoryDate,
     reportCandleAuthorityBlocked,
+    checkOrders,
   };
 }

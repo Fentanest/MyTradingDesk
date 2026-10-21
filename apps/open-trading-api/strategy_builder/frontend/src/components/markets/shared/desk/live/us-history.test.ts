@@ -15,6 +15,8 @@ test("미장 기록 보기는 목록·세션·거래소를 확인한 뒤 ET 가�
       payload = listReady
         ? { status: "success", data: { entries: [{ symbol: "AAPL", name: "Apple", exchange: "NAS" }] } }
         : { status: "error", message: "구독 목록 실패" };
+    } else if (url.includes("/symbols/overseas/search")) {
+      payload = { items: [{ symbol: "AAPL", exchange: "NAS" }] };
     } else if (url.includes("/trends/history")) {
       payload = historyMode === "error"
         ? { status: "error", message: "기록 조회 실패" }

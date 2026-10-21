@@ -40,7 +40,9 @@ export interface Balance {
 export interface BuyableInfo {
   stock_code: string;
   price: number;
-  amount: number;
-  quantity: number;
+  amount: number | null;
+  quantity: number | null;
+  amount_state?: "actual" | "unavailable";
+  quantity_state?: "actual" | "estimated" | "unavailable";
   amount_formatted?: string;
 }

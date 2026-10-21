@@ -47,7 +47,7 @@ import { deskLiveAdapterFor } from "./live/registry";
 import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
 
 /** `useDeskLiveData`의 미구현 도메인 사유 식별 조각. */
-const MISSING_DOMAIN_MARK = "실데이터 소스가 없습니다";
+const MISSING_DOMAIN_MARK = "이 시장은 지원하지 않습니다";
 
 function toSlotStatus(s: DeskLiveDomainStatus | undefined): DeskSlotStatus {
   if (!s) return { phase: "pending" };
@@ -80,12 +80,14 @@ export function useDeskController(
   {
     keyboardShortcuts = true,
     viewportMode = "desktop",
-  }: { keyboardShortcuts?: boolean; viewportMode?: ViewportMode } = {},
+    initialCode = "",
+  }: { keyboardShortcuts?: boolean; viewportMode?: ViewportMode; initialCode?: string } = {},
 ) {
   const presentation = presentationForMarket(market);
   const rules = deskLiveAdapterFor(presentation.id).rules;
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(initialCode);
   const [selectedExchange, setSelectedExchange] = useState<AuthorityExchange | null>(null);
+  useEffect(() => { if (initialCode) setSelected(initialCode); }, [initialCode]);
   const [tab, setTab] = useState<DeskTabId>("chart");
   const [timeframe, setTimeframe] = useState("D");
   const [session, setSession] = useState(() => rules.initialSession(presentation.defaultSession));
@@ -197,6 +199,7 @@ export function useDeskController(
     live,
     selectIntradayHistoryDate,
     reportCandleAuthorityBlocked,
+    checkOrders,
   } = useDeskLiveData({
     market: presentation.id,
     code: selected,
@@ -237,7 +240,6 @@ export function useDeskController(
       const times = live.sparkTimesByCode[item.code];
       const sample = live.byCode[item.code];
       const quote = sample &&
-        (sample.ts === 0 || quoteStreamFresh) &&
         (!rules.requiresSessionAuthority || sample.ts === 0 || usQuoteSampleCurrent(sample, session, authority))
         ? sample
         : undefined;
@@ -248,7 +250,7 @@ export function useDeskController(
           : values;
       return {
         ...item,
-        ...(quote ? { price: quote.price, rate: presentation.id === "kr" ? krSnapshotDisplayRate(quote, item) : quote.changeRate } : {}),
+        ...(quote ? { quoteLabel: quoteSourceLabel(quote, presentation.id) ?? undefined, price: quote.price, rate: presentation.id === "kr" ? krSnapshotDisplayRate(quote, item) : quote.changeRate } : {}),
         ...(spark ? { spark } : {}),
       };
     });
@@ -318,7 +320,9 @@ export function useDeskController(
           { label: "등락률", value: live.selected?.source === "daily_close" && live.selected.changeRate != null ? formatPercent(live.selected.changeRate) : "―" },
           { label: "미장 휴장", value: live.selected?.source === "daily_close" ? live.selected.priceDate : "종가 미수신" },
         ] : overlay.tiles,
-      hero: overlay.hero,
+      hero: presentation.id === "us" && overlay.stockInfo?.facts.length
+        ? { rows: overlay.stockInfo.facts.filter(fact => ["시가총액", "PER(TTM)", "EPS(TTM)", "52주 최고", "52주 최저"].includes(fact.label)) }
+        : overlay.hero,
       intraday: overlay.intraday,
       technical: overlay.technical,
       flow: overlay.flow,
@@ -339,12 +343,15 @@ export function useDeskController(
   );
 
   const matched = watchlist?.find((item) => item.code === selected);
+  useEffect(() => {
+    const exchange = matched?.exchange;
+    if (exchange === "NAS" || exchange === "NYS" || exchange === "AMS") setSelectedExchange(exchange);
+  }, [matched?.exchange]);
   const polledMatched = polledWatchlist?.find((item) => item.code === selected);
   const [selectionMeta, setSelectionMeta] = useState<typeof matched>(undefined);
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
-  const active = matched ?? (selectionMeta?.code === selected ? { ...selectionMeta, price: null, rate: null } : undefined);
+  const active = matched ?? (selectionMeta?.code === selected ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: selected, price: null, rate: null } : undefined);
   const selectedQuote = live.selected &&
-    (live.selected.ts === 0 || quoteStreamFresh) &&
     (!rules.requiresSessionAuthority || live.selected.ts === 0 || usQuoteSampleCurrent(live.selected, session, authority))
     ? live.selected
     : null;
@@ -367,7 +374,7 @@ export function useDeskController(
     code: selected,
     name: active?.name ?? selected,
     session,
-    exchange: active?.exchange,
+    exchange: presentation.id === "us" ? active?.orderExchange : active?.exchange,
     lastPrice: eventPrice,
     prefilledPrice,
     account: merged.account,
@@ -375,6 +382,7 @@ export function useDeskController(
     enabled: feedEnabled,
     keyboardShortcuts,
     onRefresh: handleBrokerChange,
+    onCheckOrders: checkOrders,
   });
 
   const quoteSlot = useMemo(() => {
@@ -388,22 +396,20 @@ export function useDeskController(
 
   const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
   const freshBook = usCurrent && bookStreamFresh ? live.book : null;
-  const { asks: askLevels, bids: bidLevels, meta: baseOrderbookMeta } = usCurrent
-    ? mergeDeskOrderbook(live.book, overlay, {
+  const { asks: askLevels, bids: bidLevels, meta: baseOrderbookMeta } = mergeDeskOrderbook(live.book, overlay, {
         connected: bookPipeAlive,
         disconnectNote: live.bookPipeNote,
         // 국장 호가 연결은 market=으로 선택 축의 잔량만 받는다(시세 축과 별개).
         axis: presentation.id === "kr" && (session === "J" || session === "NX" || session === "UN")
           ? session : undefined,
-      })
-    : {};
+      });
 
   const auctionMeta = presentation.id === "kr" ? auctionPresentation(overlay.auction, selected, session) : null;
   // 예상체결은 호가와 독립적으로 도착한다. 호가 원천이 없을 때 메타를
   // 합성하면 실패한 REST 폴이 성공 배지로 보이므로 실제 호가 메타에만 덧씌운다.
   const orderbookMeta: DeskOrderbookMeta | undefined = baseOrderbookMeta && auctionMeta
     ? { ...baseOrderbookMeta, ...auctionMeta } : baseOrderbookMeta;
-  const retainedBookAfterFailure = Boolean(overlay.auction && baseOrderbookMeta &&
+  const retainedBookAfterFailure = Boolean(baseOrderbookMeta &&
     !freshBook && slot("orderbook").phase === "failed");
 
   const tape = usCurrent ? live.tape ?? overlay.tape : undefined;

@@ -305,7 +305,7 @@ export function panelSource(panel: ContextPanelResponse, match: RegExp) {
  */
 export function panelNotes(panel: ContextPanelResponse, label: string): string[] {
   const notes: string[] = [];
-  if (panel.status && panel.status !== "ok") notes.push(`${label} 소스 상태: ${panel.status}`);
+  if (panel.status && panel.status !== "ok") notes.push(`${label} 조회 확인 필요`);
   if (panel.stale_reason) notes.push(`${label}: ${panel.stale_reason}`);
   const age = refreshAgeHours(panel.last_refresh_at);
   if (age != null && age >= 6) {
@@ -417,7 +417,7 @@ const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 export function formatShortClock(ms: number): string {
   const d = new Date(ms + KST_OFFSET_MS);
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} KST`;
 }
 
 /** epoch ms → `MM-DD`(KST 고정). 공시·리포트 발행일 칸 전용. */

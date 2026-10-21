@@ -60,8 +60,8 @@ test("5m mixed buckets use real OHLCV; an all-estimated bucket is display only",
   assert.equal(onlyEstimate.estimate, "no_trade_display");
   assert.deepEqual([onlyEstimate.open, onlyEstimate.high, onlyEstimate.low, onlyEstimate.close, onlyEstimate.volume], [103, 103, 103, 103, 0]);
   assert.equal(indicators.ma5[display.indexOf(onlyEstimate)], null);
-  assert.match(usEstimateTooltip(mixed)!, /추정 분 포함 3분/);
-  assert.match(usEstimateTooltip(onlyEstimate)!, /공식 입력\/지표 제외/);
+  assert.match(usEstimateTooltip(mixed)!, /표시용 분봉 포함 3분/);
+  assert.match(usEstimateTooltip(onlyEstimate)!, /표시용 분봉 · 지표에서 제외/);
 });
 
 test("display count drives N bars and zoom while inferred slots remain outside indicator input", () => {

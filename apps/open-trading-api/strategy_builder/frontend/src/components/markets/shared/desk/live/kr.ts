@@ -1,3 +1,4 @@
+import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
 import type { IntradayDelivery } from "@/lib/api/intraday-http";
 /**
@@ -167,7 +168,7 @@ function fallbackNote(
 ): string | undefined {
   return used === requested
     ? undefined
-    : `${requested} 세션 데이터 부재 → ${used} 문맥 폴백`;
+    : `선택: ${requested === "J" ? "정규장" : requested === "NX" ? "NXT" : "통합"} · 표시: ${used === "J" ? "정규장" : used === "NX" ? "NXT" : "통합"}`;
 }
 
 /* ── 구독 종목 캐시(5분) — 시세 폴링마다 워치리스트를 다시 읽지 않는다 ── */
@@ -267,11 +268,7 @@ function investorRealtimeVenue(
 }
 
 /** venue → LS 실시간 TR 코드. note 에 실제 스트림 이름을 그대로 적기 위한 표. */
-const INVESTOR_REALTIME_TR: Record<LsRealtimeInvestorVenue, string> = {
-  krx: "BMT",
-  nxt: "NBT",
-  unified: "UBT",
-};
+
 
 /**
  * 카드 note — 시장 라벨·소스·단위를 한 줄로. 패널은 이 문자열만 표시한다.
@@ -288,14 +285,9 @@ function investorSeriesNote(
   live: boolean,
   baselineSource: string,
 ): string {
-  const baseline =
-    baselineSource === "kis" ? "KIS 0403 영속 이력(KRX)" : `LS t1602(${exchange})`;
-  const head = `${INVESTOR_MARKET_LABEL[market]} 시장 전체 · ${baseline}`;
-  if (venue && live) return `${head} + ${INVESTOR_REALTIME_TR[venue]} 실시간 · 억원 환산`;
-  const reason = venue
-    ? `${INVESTOR_REALTIME_TR[venue]} 실시간 대기`
-    : `${exchange} 축 실시간 타깃 미등재`;
-  return `${head} · 60초 폴링(${reason}) · 억원 환산`;
+  const axis = baselineSource === "kis" || exchange === "K" ? "KRX" : exchange === "N" ? "NXT" : "통합";
+  return `${INVESTOR_MARKET_LABEL[market]} 시장 전체 · ${axis} · ${venue && live ? "실시간" : "60초마다 조회"} · 억원`;
+
 }
 
 /* ── 선택 종목 소속 시장 판정(캐시) ──────────────────────────────────────
@@ -367,7 +359,7 @@ async function resolveInvestorMarket(
         code,
         fromWatchlist,
         "watchlist",
-        `${code} 소속 시장: 워치리스트 기준 판정(LS 스냅샷 미가동) — 게이트웨이가 미상값을 코스피로 접으므로 오판정 가능`,
+        `${code} 소속 시장 확인 필요`,
       );
     }
   } catch {
@@ -440,31 +432,22 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     if (ctx.signal?.aborted) throw error;
     // LS 버스 미가동(장 마감 등) — 다른 원천이나 세션으로 자동 폴백하지 않는다.
   }
-  if (quotes.size === 0) throw new Error("시세 응답이 비어 있습니다");
+
 
   const overlay: DeskDomainPatch["overlay"] = {};
   const notes: string[] = [];
   if (watchlistError) notes.push(watchlistError);
 
-  if (entries.length > 0) {
-    const instruments = entries
-      .map((entry) => {
-        const quote = quotes.get(entry.code);
-        if (!quote) return null;
-        return {
-          code: entry.code,
-          name: entry.name,
-          price: quote.price,
-          rate: quote.change_rate,
-        };
-      })
-      .filter((v): v is NonNullable<typeof v> => v !== null);
-    if (instruments.length > 0) {
-      overlay.watchlist = instruments;
-      if (instruments.length < entries.length) {
-        notes.push(`시세 미수신 ${entries.length - instruments.length}종목 제외`);
-      }
-    }
+  // Membership is independent of quote availability, including a cold closed-market visit.
+  if (!watchlistError) {
+    overlay.watchlist = entries.map((entry) => ({
+      code: entry.code, name: entry.name, exchange: entry.exchange,
+      price: quotes.get(entry.code)?.price ?? null,
+      rate: quotes.get(entry.code)?.change_rate ?? null,
+    }));
+    overlay.watchlistStatus = { state: entries.length ? "ready" : "empty" };
+  } else {
+    overlay.watchlistStatus = { state: "error", reason: "종목 목록 조회 실패" };
   }
 
   const picked = quotes.get(selected);
@@ -476,10 +459,10 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       { label: "거래량", value: formatShareCount(picked.volume) },
     ];
   } else {
-    notes.push("선택 종목 시세 미수신 — 타일 실데이터 없음");
+    notes.push("선택 종목 시세를 받지 못했습니다");
   }
 
-  return { overlay, partialNote: notes.join(" · ") || undefined };
+  return { overlay, quoteError: quotes.size === 0 ? "시세 조회 실패" : undefined, partialNote: notes.join(" · ") || undefined };
 }
 
 /* ── 종목 상단 요약 ─────────────────────────────────────────────────────── */
@@ -943,7 +926,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         candles: stock.candles,
         indicators: buildDeskIndicators(stock.candles),
         rsSeries: [],
-        rsNote: empty ? undefined : "소속 시장 미상",
+        rsNote: empty ? undefined : "소속 시장 확인 필요",
         candleAxis: stock.usedMarket,
         candleAuthority: stock.authority,
         candleEvidence: stock.evidence ?? null,
@@ -954,7 +937,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       partialNote:
         (empty
           ? stock.note
-          : [stock.note, "RS 소속 시장 미상"].filter(Boolean).join(" · ")) || undefined,
+          : [stock.note, "RS 소속 시장 확인 필요"].filter(Boolean).join(" · ")) || undefined,
     };
   }
 
@@ -1044,7 +1027,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       ).then((response) => ({ response, receivedAt: performance.now() })),
       withDeskRequestTimeout(ctx.signal, (signal) =>
         getLsRealtimePrices([code], session, { signal }),
-      ),
+      ).catch(() => null),
     ]);
     // 보조 시세 응답이 늦어도 호가 응답 자체를 받은 시각을 보존한다.
     const { response: obResponse, receivedAt } = bookResponse;
@@ -1078,7 +1061,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
             // 실제 연결 여부는 소비자가 **마지막 스트림 프레임 적용 시각**으로
             // 판정해 덮어쓴다(DeskPage 의 bookStreamFresh).
             connected: false,
-            syncedAt: nowTimeLabel(),
+            syncedAt: bookObservationLabel(ob),
             ts: ob.recv_ts,
             receivedAt,
             error: null,
@@ -1096,7 +1079,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     if (ctx.signal?.aborted) throw error;
     // LS 미가동 — 다른 원천으로 자동 폴백하지 않는다.
   }
-  throw new Error(`선택 세션(${ctx.session}) LS 호가 데이터가 없습니다`);
+  return fetchLastDeskOrderbook(ctx, "kr");
 }
 
 // Expected values have their own patch: a missing book must still fail and
@@ -1265,7 +1248,7 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
       { label: "외국계 총매도", value: member.foreign_total_sell_qty },
     ];
   } else {
-    notes.push("회원사 스냅샷 없음");
+    notes.push("회원사 수급 자료 없음");
   }
 
   // 외국계 시간흐름 (HTS 0433 대응).
@@ -1281,8 +1264,8 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
       data.foreign_time_trend_status === "unsupported" ? "unsupported" : "unavailable";
     notes.push(
       flow.foreignIntradayStatus === "unsupported"
-        ? "외국계 시간흐름은 LS 등가 자료가 없어 지원하지 않음"
-        : "외국계 시간흐름 일시 unavailable",
+        ? "외국계 시간별 추이 미지원"
+        : "외국계 시간별 자료 없음",
     );
   }
 
@@ -1312,7 +1295,7 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
       ...(estimate.note ? { note: estimate.note } : {}),
     };
   } else {
-    notes.push("장중 기관 추정 없음");
+    notes.push("장중 기관 잠정 집계 없음");
   }
 
   // 우측 레일 투자자별 수급 미니 패널 — 당일 flows 에서 주요 주체만.
@@ -1368,13 +1351,12 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const venue = investorRealtimeVenue(exchange, pick.market);
 
     let filled = false;
-    let baselineSource = exchange === "K" ? "kis" : "ls";
+    // KIS 0403 영속 이력(KRX): Gateway recorder를 조회한다. 화면에는 시장·축·시각만 표시한다.
     try {
       const trend = await getInvestorTimeTrend(pick.market, exchange);
       if (trend.status !== "success" || !trend.data || trend.data.available === false) {
         throw new Error(trend.data?.unavailable_reason || trend.message || "빈 응답");
       }
-      baselineSource = trend.data.source ?? baselineSource;
       // summary와 rows는 같은 시장·거래소·소스 축의 당일 누적이다. 백만원을 화면
       // 계약 억원으로 한 번만 변환한다.
       const summarySpec = [
@@ -1398,7 +1380,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
           group,
           netAmtEok: Math.round(trend.data!.summary[field] / 100),
         })),
-        note: `현재 누적: ${baselineSource === "kis" ? "KIS 0403(KRX)" : `LS t1602(${exchange})`} · ${pick.market.toUpperCase()} · 억원`,
+        note: `현재 누적 · ${INVESTOR_MARKET_LABEL[pick.market]} · ${exchange === "K" ? "KRX" : exchange === "N" ? "NXT" : "통합"} · 억원`,
       };
       const rows = trend.data?.rows ?? [];
       if (rows.length === 0) {
@@ -1411,7 +1393,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       filled = true;
     } catch (error) {
       const reason = error instanceof Error ? error.message : "빈 응답";
-      flow.marketInvestorUnavailableReason = `KIS 0403: ${reason}`;
+      flow.marketInvestorUnavailableReason = `투자자 수급 조회 실패: ${reason}`;
       notes.push(flow.marketInvestorUnavailableReason);
     }
     if (!filled) throw new Error("기준선 없음");
@@ -1419,7 +1401,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     // 있으면 "60초 폴링"이라고 정직하게 적는다.
     const patch = buildInvestorSeriesPatch(
       key,
-      `${INVESTOR_MARKET_LABEL[pick.market]} 시장 전체 · KIS 0403 정정 축 · 60초 주기 기록 · 실제 관측 시점부터 · 억원 환산`,
+      `${INVESTOR_MARKET_LABEL[pick.market]} 시장 전체 · KRX · 60초마다 조회 · 억원`,
     );
     if (!patch) throw new Error("시계열이 비어 있음");
     flow.marketInvestorIntradaySeries = patch;
@@ -1498,20 +1480,21 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const tossCashUnavailable = accountRes.provider === "toss" &&
     (balance.cash_state !== "actual" || balance.deposit == null);
   const rawHoldings = accountRes.holdings;
-  const { holdings } = mapAccountHoldings(rawHoldings, (h) => h.eval_amount, (h) => ({
+  const { holdings } = mapAccountHoldings(rawHoldings, (h) => h.eval_amount ?? null, (h) => ({
     code: normalizeDomesticStockCode(h.stock_code),
     name: h.stock_name,
     qty: h.quantity,
-    avgPrice: h.avg_price,
-    lastPrice: h.current_price,
-    evalAmount: h.eval_amount,
-    pnl: h.profit_loss,
-    pnlRate: h.profit_rate,
+    avgPrice: h.avg_price ?? null,
+    lastPrice: h.current_price ?? null,
+    evalAmount: h.eval_amount ?? null,
+    pnl: h.profit_loss ?? null,
+    pnlRate: h.profit_rate ?? null,
   }));
   const selected = normalizeDomesticStockCode(ctx.code);
   return buildAccountPatch({
     account: {
       id: "kis-real",
+      ...(accountRes.cached_at ? { cachedAt: accountRes.cached_at } : {}),
       ...(accountRes.stale ? { stale: true, staleReason: accountRes.stale_reason } : {}),
       // 계좌 API 는 4사 brokerFor 디스패치라 "한국투자증권" 하드코딩은 키움/LS/
       // 토스 선택 시 실계좌를 남의 명의로 표시한다 — 응답 provider_display 를
@@ -1522,30 +1505,30 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       mode: "실전",
       accountNo: infoRes?.data?.account_no_full ?? infoRes?.data?.account_no ?? "—",
       productCode: infoRes?.data?.prod_code,
-      cash: tossCashUnavailable ? null : balance.deposit ?? 0,
+      cash: tossCashUnavailable ? null : balance.deposit ?? null,
       ...(accountRes.provider === "toss" ? {
         cashLabel: "주문가능 현금",
         cashState: tossCashUnavailable ? "unavailable" : "actual",
         cashReason: balance.cash_reason ?? (tossCashUnavailable ? "주문가능 현금 조회 실패" : undefined),
         totalEvalStatus: tossCashUnavailable ? "partial" : balance.valuation_status ?? "complete",
       } : {}),
-      buyAmount: balance.purchase_amount,
-      evalAmount: balance.eval_amount,
+      buyAmount: balance.purchase_amount ?? null,
+      evalAmount: balance.eval_amount ?? null,
       totalEval: balance.total_eval,
-      unrealized: balance.profit_loss,
+      unrealized: balance.profit_loss ?? null,
       unrealizedRate:
-        balance.purchase_amount > 0
+        balance.purchase_amount == null || balance.profit_loss == null ? null : balance.purchase_amount > 0
           ? Math.round((balance.profit_loss / balance.purchase_amount) * 10000) / 100
           : 0,
-      // 토스 미제공은 null. 타 브로커의 기존 표시 계약은 유지한다.
-      realized: accountRes.provider === "toss" ? null : 0,
+      // 국내 계좌 API는 실현손익을 제공하지 않는다.
+      realized: null,
       ...(accountRes.provider === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
     },
     holdings,
     selected,
     partialNote: [
       accountRes.stale ? `계좌 조회 지연 · 확인 중 — ${accountRes.stale_reason ?? "이전 조회 자료"}` : undefined,
-      accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익은 API 미제공(0 표시)",
+      accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익 자료 없음",
       accountRes.provider === "toss"
         ? tossCashUnavailable
           ? `주문가능 현금 확인 불가 — ${balance.cash_reason ?? "조회 실패"}`
@@ -1655,6 +1638,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       openQty: row.unfilled_qty,
       status: historyDeskStatus(row),
       orderNo: row.order_no,
+      orderDate: row.order_date || today,
       orderVenue: row.order_venue || row.exchname,
       requestedVenue: row.requested_venue,
       originalOrderNo: row.orgordno,
@@ -1677,7 +1661,9 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
             ? "체결"
             : "접수",
       orderNo: order.order_no,
-      orderVenue: order.order_venue || order.exchname,
+      // Domestic pending and history endpoints both query this KST date.
+      orderDate: today,
+      orderVenue: order.venue ?? (order.order_venue || order.exchname),
       requestedVenue: order.requested_venue,
       originalOrderNo: order.orgordno,
       brokerPriceType: order.hogagb,
@@ -1694,9 +1680,9 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
     timeLabel: nowTimeLabel(),
     // 부분 실패는 성공분만 싣고 그 사실을 남긴다 — 조용히 반쪽을 전체인 척하지 않는다.
     partialNote: pendingError
-      ? `미체결 조회 실패 — 당일 이력만 표시 (${errorMessage(pendingError, "원인 미상")})`
+      ? `미체결 조회 실패 — 당일 이력만 표시 (${errorMessage(pendingError, "조회 실패")})`
       : historyError
-        ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyError, "원인 미상")})`
+        ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyError, "조회 실패")})`
         : undefined,
   });
 }
@@ -1737,6 +1723,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
  */
 
 type KrBookFrame = {
+  date?: string; hotime?: string; tz?: string;
   stock_code?: string;
   ask_prices?: number[];
   ask_volumes?: number[];
@@ -1896,7 +1883,7 @@ function openKrOrderbookStream(
   let strength: number | null = null;
   const buffer = createFlushBuffer<DeskLiveBookFrame>((batch) => {
     const latest = batch[batch.length - 1];
-    if (latest) onBook(latest, strength, nowTimeLabel());
+    if (latest) onBook(latest, strength, latest.quotedLabel ?? "호가 시각 없음");
   });
   const close = openDeskSse(
     realtimeOrderbookStreamUrl([code], ctx.session as SessionQuoteMarket),
@@ -1921,6 +1908,7 @@ function openKrOrderbookStream(
             code,
             asks,
             bids,
+            quotedLabel: bookObservationLabel(raw),
             totalAsk: raw.total_ask_volume ?? 0,
             totalBid: raw.total_bid_volume ?? 0,
             ts: Number.isFinite(raw.recv_ts) ? Number(raw.recv_ts) : undefined,
@@ -2031,7 +2019,7 @@ export const krDeskLiveAdapter: DeskLiveAdapter = {
   // U20: the displayed investor curve is exclusively KIS observations.
   // Legacy LS feed producers/routes stay owned by P4; do not mix LS frames here.
   openFlowStream: (_ctx, _onPatch, onDown) => {
-    onDown("KIS 투자자 곡선은 60초 주기 기록 · NXT/통합 0403 축 미지원");
+    onDown("투자자 추이는 60초마다 조회 · NXT/통합 미지원");
     return () => {};
   },
   fetchNews,

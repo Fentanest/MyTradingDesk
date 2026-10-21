@@ -49,8 +49,8 @@ async function openTicket(page: Page, mobile: boolean, market = "kr") {
   // The SSR checkbox can be clicked before desk hydration, then reset unchecked.
   if (!mobile) await expect(page.locator(`[data-desk-selected-code="${market === "us" ? "AAPL" : "005930"}"]`)).toBeVisible();
   await expect(page.getByTestId("order-venue")).toBeVisible();
-  await page.getByLabel("실전 보호 헤더", { exact: false }).check();
-  await expect(page.getByLabel("실전 보호 헤더", { exact: false })).toBeChecked();
+  await page.getByLabel("실전 주문 동의", { exact: false }).check();
+  await expect(page.getByLabel("실전 주문 동의", { exact: false })).toBeChecked();
   await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeEnabled();
 }
 async function submit(page: Page) { await page.getByRole("button", { name: "주문 전송", exact: true }).click(); }
@@ -75,7 +75,7 @@ test("시장가·Unknown·dry-run은 확인 생략을 사용하지 않는다", a
     await openTicket(page, isMobile); await page.getByRole("button", { name: "시장가", exact: true }).click(); await submit(page);
     const dialog = page.getByRole("dialog", { name: "신규 주문 확인", exact: true }); await expect(dialog.getByLabel("오늘 다시 묻지 않음")).toBeDisabled(); await dialog.getByRole("button", { name: "돌아가기", exact: true }).click();
     f.calendar = "Unknown"; await page.getByRole("button", { name: "지정가", exact: true }).click(); await submit(page); await expect(dialog.getByLabel("오늘 다시 묻지 않음")).toBeDisabled(); await dialog.getByRole("button", { name: "돌아가기", exact: true }).click();
-    await page.getByLabel("dry-run only", { exact: false }).check(); await page.getByRole("button", { name: "dry-run 주문 점검" }).click(); await expect.poll(() => f.sends.length).toBe(1); expect(f.sends[0].dry_run).toBe(true); await expect(dialog).toBeHidden();
+    await page.getByLabel("주문 점검 (전송 안 함)", { exact: false }).check(); await page.getByRole("button", { name: "주문 점검" }).click(); await expect.poll(() => f.sends.length).toBe(1); expect(f.sends[0].dry_run).toBe(true); await expect(dialog).toBeHidden();
     expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("desk-order-confirm:")))).toEqual([]);
   } finally { zeroSends(f); }
 });
@@ -180,7 +180,7 @@ for (const snapshotSource of ["daily_close", "feed_snapshot"] as const) test(`${
     const proofDir = path.join(artifactDir, "snapshot-order", snapshotSource);
     mkdirSync(proofDir, { recursive: true });
     await page.screenshot({ path: path.join(proofDir, "display-and-order-input.png") });
-    await page.getByLabel("실전 보호 헤더", { exact: false }).check();
+    await page.getByLabel("실전 주문 동의", { exact: false }).check();
     await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeEnabled();
     await submit(page);
     const dialog = page.getByRole("dialog", { name: "신규 주문 확인", exact: true });

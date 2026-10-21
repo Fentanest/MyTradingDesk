@@ -454,7 +454,12 @@ def test_k2_ls_meaning_preservation_and_cftc_admission_are_wired() -> None:
     assert normalize_source('getOverseasQuoteDetail(symbol, exchange, { signal }).catch(() => null)', language="ts") in normalize_source(us_live, language="ts")
     assert normalize_source('if (!d && !detail) throw new Error("종목 정보를 불러올 수 없습니다.")', language="ts") in normalize_source(us_live, language="ts")
     assert '"일부 종목 정보를 불러올 수 없습니다."' in us_live
-    assert 'label: "Market Cap"' in us_live
+    # LS g3101 does not claim market cap; Finnhub issuer data supplies the display.
+    stock_info = _read("apps/open-trading-api/strategy_builder/frontend/src/components/markets/shared/desk/live/stock-info.ts")
+    assert 'label: "시가총액"' in stock_info
+    assert 'spec.label === "시가총액" && finnhub' in stock_info
+    assert 'formatUsdFromMillion(toNumber(raw)!)' in stock_info
+    assert 'market_cap' not in us_live.split("async function fetchHero", 1)[1].split("async function", 1)[0]
 
 
 def test_coordinator_is_fail_closed_durable_and_uses_progress_not_daily_quota() -> None:

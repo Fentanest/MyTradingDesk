@@ -16,7 +16,7 @@ test("Toss mobile keeps official total when web session is absent", () => {
    authorityResult: { state: "unavailable" }, activeSession: null, watchlist: [], listSlot: { state: "ready" }, live: {}, filter: "", slot: () => ({}),
   } as unknown as DeskController;
   const html = renderToStaticMarkup(<DeskMobileHome controller={controller} otherMarketHref="/markets" activeVIs={new Map()} onOpenSettings={()=>{}} onOpenSymbol={()=>{}} onOpenAccount={()=>{}} />);
-  assert.match(html, /총 평가<\/small><strong>750<\/strong>/);
+  assert.match(html, new RegExp(`총 평가 \\(${id === "us" ? "USD" : "원"}\\)<\\/small><strong>750<\\/strong>`));
   assert.doesNotMatch(html, /총자산\(현금·채권 포함\)|주식\+채권/);
   assert.match(html, /이번 달 실현손익\(전 시장\)/);
   controller.merged.account!.stale = true;
@@ -42,7 +42,7 @@ test("국장 모바일 채권은 USD가 없어도 원화 환산 참고값을 표
  const render = () => renderToStaticMarkup(<Component controller={controller} otherMarketHref="/markets" activeVIs={new Map()} onOpenSettings={()=>{}} onOpenSymbol={()=>{}} onOpenAccount={()=>{}} />);
  const krwOnly = render();
  assert.match(krwOnly, /채권 평가 합계<\/small><strong>140,000 KRW \(환산 참고값\)<\/strong>/);
- assert.match(krwOnly, /총 평가<\/small><strong>150000<\/strong>/);
+ assert.match(krwOnly, /총 평가 \(원\)<\/small><strong>150000<\/strong>/);
  web = { ...web, bonds: { ...web.bonds, data: { evaluatedAmount: { krw: 140000, usd: 100 } } } };
  assert.match(render(), /채권 평가 합계<\/small><strong>140,000 KRW \(환산 참고값\) \/ 100 USD<\/strong>/);
 });

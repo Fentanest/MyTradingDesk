@@ -145,7 +145,7 @@ test("U20 investor curve never opens LS SSE or mixes its frames", () => {
     close();
     assert.equal(NamedEventSource.instances.length, 0);
     assert.deepEqual(patches, []);
-    assert.match(downs[0], /KIS.*NXT\/통합.*미지원/);
+    assert.match(downs[0], /60초마다 조회.*NXT\/통합.*미지원/);
     assert.equal(env.timers.size, 0);
   } finally { env.restore(); }
 });

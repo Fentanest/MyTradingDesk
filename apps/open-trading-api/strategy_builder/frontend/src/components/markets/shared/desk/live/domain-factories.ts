@@ -16,13 +16,16 @@ import { errorMessage } from "./types";
 /** Read-only account mapping. Source requests and broker fields stay in the adapters. */
 export function mapAccountHoldings<T>(
   rows: T[],
-  evalAmount: (row: T) => number,
+  evalAmount: (row: T) => number | null,
   map: (row: T) => Omit<DeskHolding, "weight">,
-): { totalEval: number; holdings: DeskHolding[] } {
-  const totalEval = rows.reduce((sum, row) => sum + evalAmount(row), 0);
+): { totalEval: number | null; holdings: DeskHolding[] } {
+  const totalEval = rows.reduce<number | null>((sum, row) => {
+    const amount = evalAmount(row);
+    return sum === null || amount === null ? null : sum + amount;
+  }, 0);
   const holdings = rows.map((row) => ({
     ...map(row),
-    weight: totalEval > 0 ? Math.round((evalAmount(row) / totalEval) * 1000) / 10 : 0,
+    weight: totalEval === null ? null : totalEval > 0 ? Math.round((evalAmount(row)! / totalEval) * 1000) / 10 : 0,
   }));
   return { totalEval, holdings };
 }
@@ -64,11 +67,11 @@ export function mergeOrderRows<H, P>(
 ): DeskOrder[] {
   const byNo = new Map<string, DeskOrder>();
   const noId: DeskOrder[] = [];
-  const put = (order: DeskOrder) => (order.orderNo ? byNo.set(order.orderNo, order) : noId.push(order));
+  const put = (order: DeskOrder) => (order.orderNo && order.orderDate ? byNo.set(`${order.orderDate}:${order.code ?? ""}:${order.orderNo}`, order) : noId.push(order));
   for (const row of historyRows ?? []) put(mapHistory(row));
   for (const row of pendingRows ?? []) put(mapPending(row));
   // Both adapters request today's rows and use HH:MM:SS labels.
-  return [...byNo.values(), ...noId].sort((a, b) => b.time.localeCompare(a.time));
+  return [...byNo.values(), ...noId].sort((a, b) => `${b.orderDate ?? ""} ${b.time}`.localeCompare(`${a.orderDate ?? ""} ${a.time}`));
 }
 
 /** Authentication and failure policy run in the adapter before this result assembly. */
@@ -76,10 +79,12 @@ export function buildOrdersPatch(config: {
   orders: DeskOrder[];
   pendingError?: unknown;
   historyError: unknown;
+  historyUnsupported?: boolean;
   timeLabel: string;
   partialNote: string | undefined;
 }): DeskDomainPatch {
   return {
+    retainOrders: Boolean(config.pendingError || config.historyError),
     overlay: {
       orders: config.orders,
       orderMeta: {
@@ -91,10 +96,12 @@ export function buildOrdersPatch(config: {
         // The live hook owns noticeConnected; polling must not overwrite it.
         syncedAt: `${config.timeLabel} ${config.pendingError || config.historyError ? "일부 조회 확인 중" : "동기화"}`,
       },
-      orderHistory: config.historyError
+      orderHistory: config.historyUnsupported
+        ? { phase: "unsupported", reason: "이 계좌는 주문 이력 조회를 지원하지 않습니다" }
+        : config.historyError
         ? {
             phase: "failed",
-            reason: `당일 이력 조회 실패 — ${errorMessage(config.historyError, "원인 미상")}`,
+            reason: `당일 이력 조회 실패 — ${errorMessage(config.historyError, "조회 실패")}`,
           }
         : { phase: "live" },
     },

@@ -1,0 +1,114 @@
+package handlers
+
+import (
+	"encoding/json"
+	"errors"
+	"github.com/gofiber/fiber/v2"
+	lspkg "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestMutationOutcomeClassification(t *testing.T) {
+	// Real producer strings: kis_rest::OrderTransport/ensure_kis_success,
+	// proxy.go's Do/ReadAll. No broker calls.
+	for _, tc := range []struct {
+		name, message, code string
+		status              int
+		retry               bool
+	}{
+		{"accepted_body_unreadable", "parse order response", "result_indeterminate", 200, false},
+		{"core_deadline", "Post core: context deadline exceeded", "result_indeterminate", 502, false},
+		{"broker_504", "order failed: status=504 Gateway Timeout body=token request failed", "result_indeterminate", 200, false},
+		{"send_timeout", "order send: operation timed out", "result_indeterminate", 200, false},
+		{"response_eof", "unexpected EOF", "result_indeterminate", 502, false},
+		{"unclassified", "unknown mutation error", "result_indeterminate", 502, false},
+		{"not_sent", "Post core: dial tcp 127.0.0.1:1: connect: connection refused", "upstream_unreachable", 502, true},
+		{"rejected", "order failed: status=422 body=invalid quantity", "upstream_rejected", 200, false},
+		{"kis_rejected", "order: 주문가능금액을 초과했습니다 (msg_cd=APBK0952, rt_cd=1)", "upstream_rejected", 200, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{"status": "error", "message": tc.message})
+			var got map[string]any
+			if err := json.Unmarshal(normalizeMutationPayloadBytes(body, tc.status, "fixture"), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got["error_code"] != tc.code || got["retryable"] != tc.retry {
+				t.Fatalf("code/retryable = %v/%v; want %s/%v", got["error_code"], got["retryable"], tc.code, tc.retry)
+			}
+			if direct := buildMutationPayload(tc.status, tc.message, "fixture"); direct["error_code"] != got["error_code"] || direct["retryable"] != got["retryable"] {
+				t.Fatal("local and proxied mutation classifications differ")
+			}
+		})
+	}
+	if got := classifyMutation(http.StatusBadRequest, "invalid json body"); got.ErrorCode != "invalid_request" || got.Retryable {
+		t.Fatalf("preflight: %+v", got)
+	}
+}
+
+func TestMutationPreservesCorePreflightDenial(t *testing.T) {
+	body := normalizeMutationPayloadBytes([]byte(`{"status":"error","code":"n18_invalid_order_command","message":"주문 요청을 확인할 수 없어 전송하지 않았습니다","sent":false}`), 200, "fixture")
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["error_code"] != "invalid_request" || payload["retryable"] != false {
+		t.Fatalf("preflight denial lost: %s", body)
+	}
+}
+
+// F7: real producer strings and explicit preflight evidence, without broker IO.
+func TestF7CorePreflight(t *testing.T) {
+	for _, message := range []string{"현재 세션에서 지원하지 않는 가격조건 (세션: KRX 애프터마켓)", "지원하지 않는 NXT GTP 가격조건", "NXT GTP는 프리마켓에서만 허용", "broker_stop_price_conflicts_with_explicit_price_intent", "invalid order side", "token request failed: timeout"} {
+		t.Run(message, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{"status": "error", "message": message, "sent": false})
+			var got map[string]any
+			json.Unmarshal(normalizeMutationPayloadBytes(body, 200, "fixture"), &got)
+			if got["error_code"] == "result_indeterminate" || got["retryable"] != false || got["message"] != message {
+				t.Fatalf("preflight: %v", got)
+			}
+		})
+	}
+}
+
+func TestF7BrokerOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		err           error
+		status        int
+		code, message string
+	}{
+		{"LS venue", fiber.NewError(400, "주문 거래소를 선택해 주세요"), 400, "invalid_request", "주문 거래소를 선택해 주세요"},
+		{"Toss stop", errBrokerStopUnsupported("toss"), 400, "invalid_request", "토스증권 스톱 주문 미지원"},
+		{"LS rejection", errors.New("ls api error: 03181 주문가격이 하한가 미달입니다."), 422, "upstream_rejected", "주문가격이 하한가 미달입니다."},
+		{"Kiwoom rejection", errors.New("kiwoom api error: return_code=20 주문가능금액을 초과했습니다(20)"), 422, "upstream_rejected", "주문가능금액을 초과했습니다(20)"},
+		{"Toss rejection", errors.New("toss api error: order-not-found 주문을 찾을 수 없습니다"), 422, "upstream_rejected", "주문을 찾을 수 없습니다"},
+		{"Toss HTTP rejection", errors.New(`toss request failed: status=422 body={
+"error":{"code":"invalid-request","message":"주문 조건을 확인해 주세요"}}`), 422, "upstream_rejected", "주문 조건을 확인해 주세요"},
+		{"LS timeout", &lspkg.ResultIndeterminateError{Result: "coordinator_transport_error", Cause: errors.New("context deadline exceeded")}, 502, "result_indeterminate", ""},
+		{"Kiwoom timeout", errors.New("Post kiwoom: context deadline exceeded"), 502, "result_indeterminate", ""},
+		{"Toss timeout", errors.New("Post toss: context deadline exceeded"), 502, "result_indeterminate", ""},
+		{"Toss empty code", errors.New("toss api error:  오류"), 502, "result_indeterminate", ""},
+		{"LS unknown code", errors.New("ls api error: 99999 확인되지 않은 코드"), 502, "result_indeterminate", ""},
+		{"broker 5xx", errors.New(`toss request failed: status=504 body={"error":{"code":"invalid-request","message":"오류"}}`), 502, "result_indeterminate", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := fiber.New()
+			app.Post("/order", func(c *fiber.Ctx) error { return formatBrokerErr(c, tc.err) })
+			res, err := app.Test(httptest.NewRequest("POST", "/order", nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			var got map[string]any
+			json.NewDecoder(res.Body).Decode(&got)
+			if res.StatusCode != tc.status || got["error_code"] != tc.code || got["retryable"] != false {
+				t.Fatalf("status=%d payload=%v", res.StatusCode, got)
+			}
+			if tc.message != "" && got["message"] != tc.message {
+				t.Fatalf("lost reason: %v", got)
+			}
+		})
+	}
+}

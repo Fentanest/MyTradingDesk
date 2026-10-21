@@ -18,7 +18,7 @@ import {
  * 전달한다. 클라이언트가 호출을 늘려 공백을 메우거나 다른 공급자로 자동 폴백하는
  * 안은 기각했고, 불완전 여부와 서버가 증명한 사유를 그대로 보존한다.
  */
-import { apiGet, apiGetSharedExecution, getStoredExecutionBroker, type ApiRequestOptions } from "./client";
+import { ApiError, apiGet, apiGetSharedExecution, getStoredExecutionBroker, type ApiRequestOptions } from "./client";
 import {
   getLsRealtimeOrderbook,
   getLsRealtimePrices,
@@ -38,6 +38,13 @@ import {
 } from "./session-authority";
 
 type OverseasKisEnvelope = {
+  status?: string;
+  stale?: boolean;
+  stale_reason?: string;
+  partial?: boolean;
+  query_failed?: boolean;
+  cached_at?: string;
+  data?: { cached_at?: string };
   rt_cd?: string;
   msg1?: string;
   output?: unknown;
@@ -210,23 +217,26 @@ export interface OverseasHolding {
   symbol: string;
   quantity: number;
   orderableQty: number;
-  avgPrice: number;
-  currentPrice: number;
-  evalAmount: number;
-  profitLoss: number;
-  profitRate: number;
+  avgPrice: number | null;
+  currentPrice: number | null;
+  evalAmount: number | null;
+  profitLoss: number | null;
+  profitRate: number | null;
   exchange: string;
   currency: string;
 }
 
 export interface OverseasBalanceSummary {
   cashAmount?: number | null;
-  totalEvaluation?: number;
+  totalEvaluation?: number | null;
+  cachedAt?: string;
+  stale?: boolean;
+  staleReason?: string;
   totalEvaluationStatus?: "complete" | "partial";
   holdings: OverseasHolding[];
-  totalProfitLoss: number;
+  totalProfitLoss: number | null;
   totalProfitRate: number | null;
-  realizedProfitLoss: number;
+  realizedProfitLoss: number | null;
   /** Only present when the adapter's legacy field differs from the requested currency/meaning. */
   realizedProfitLossCurrency?: string;
   realizedProfitLossLabel?: string;
@@ -234,6 +244,7 @@ export interface OverseasBalanceSummary {
 }
 
 export interface OverseasPendingOrder {
+  orderDate: string;
   orderNo: string;
   originalOrderNo: string;
   symbol: string;
@@ -272,7 +283,14 @@ export interface OverseasReservedOrder {
   pendingReason: string;
 }
 
-export interface OverseasOrderQueryResult<T> {
+export interface OverseasListState {
+  queryFailed?: boolean;
+  partial?: boolean;
+  stale?: boolean;
+  cachedAt?: string;
+}
+
+export interface OverseasOrderQueryResult<T> extends OverseasListState {
   supported: boolean;
   orders: T[];
   message?: string;
@@ -358,7 +376,7 @@ export interface OverseasHeadlineItem {
   category: string;
 }
 
-export interface OverseasOrderHistoryResult {
+export interface OverseasOrderHistoryResult extends OverseasListState {
   supported: boolean;
   orders: OverseasOrderHistoryRow[];
   message?: string;
@@ -1928,14 +1946,14 @@ export async function getOverseasChartSeries(args: {
   }
 
   const notes: string[] = [];
-  if (series.stale) notes.push("스테일 캐시 응답");
+  if (series.stale) notes.push("마지막 조회");
   if (series.error) notes.push(series.error);
   // 일봉은 **오늘 봉만 실패**한 경우다. 분봉은 과거 provider가 요청 범위를 확보하지
   // 못한 경우도 같은 호환 필드로 오므로 "오늘"이라고 좁혀 말하지 않는다.
   if (series.liveError) {
     notes.push(
       series.minute
-        ? `분봉 LS 조회 실패: ${series.liveError}`
+        ? `분봉 조회 실패: ${series.liveError}`
         : `오늘 봉 조회 실패: ${series.liveError}`,
     );
   }
@@ -2123,6 +2141,13 @@ export async function getOverseasOrderbookSnapshot(
   }
 }
 
+// Missing amounts remain unknown; numeric zero is an actual supplied value.
+function optionalAmount(value: unknown): number | null {
+  if (value == null || String(value).trim() === "") return null;
+  const amount = Number(String(value).replaceAll(",", ""));
+  return Number.isFinite(amount) ? amount : null;
+}
+
 export async function getOverseasBalanceSummary(
   orderExchange: string,
   currency = "USD",
@@ -2140,42 +2165,50 @@ export async function getOverseasBalanceSummary(
   if (session) {
     params.set("session", session);
   }
-  const response = await apiGetSharedExecution<OverseasKisEnvelope>(
-    `/api/overseas-stock/account/inquire-balance?${params.toString()}`,
-    8_000,
-  );
-  if (response?.rt_cd !== "0") {
-    return null;
+  let response: OverseasKisEnvelope;
+  try {
+    response = await apiGetSharedExecution<OverseasKisEnvelope>(
+      `/api/overseas-stock/account/inquire-balance?${params.toString()}`, 8_000,
+    );
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.statusCode !== 502 || error.payload?.stale !== true ||
+        !Array.isArray(error.payload.output1) || !error.payload.output2) throw error;
+    response = error.payload as OverseasKisEnvelope;
   }
+  if (response.rt_cd !== "0" && !response.stale) throw new Error("해외 잔고 조회 실패");
+  if (!Array.isArray(response.output1) || !response.output2) throw new Error("해외 잔고 조회 실패");
   const output1 = Array.isArray(response?.output1) ? response.output1 : [];
   const output2 = (response?.output2 ?? {}) as Record<string, unknown>;
   return {
+    cachedAt: response.data?.cached_at ?? response.cached_at,
+    stale: response.stale || response.status === "error",
+    staleReason: response.stale_reason,
     holdings: output1.map((item: Record<string, unknown>) => ({
       symbol: String(item.ovrs_pdno ?? ""),
       quantity: toNumber(item.ovrs_cblc_qty),
       orderableQty: toNumber(item.ord_psbl_qty),
-      avgPrice: toNumber(item.pchs_avg_pric),
-      currentPrice: toNumber(item.now_pric2),
-      evalAmount: toNumber(item.ovrs_stck_evlu_amt),
-      profitLoss: toNumber(item.frcr_evlu_pfls_amt),
-      profitRate: toNumber(item.evlu_pfls_rt),
+      avgPrice: optionalAmount(item.pchs_avg_pric),
+      currentPrice: optionalAmount(item.now_pric2),
+      evalAmount: optionalAmount(item.ovrs_stck_evlu_amt),
+      profitLoss: optionalAmount(item.frcr_evlu_pfls_amt),
+      profitRate: optionalAmount(item.evlu_pfls_rt),
       exchange: String(item.ovrs_excg_cd ?? orderExchange),
       currency: String(item.tr_crcy_cd ?? currency),
     })),
     ...(isToss || "cash_amount" in output2 ? {
       cashAmount: typeof output2.cash_amount === "number" && Number.isFinite(output2.cash_amount) ? output2.cash_amount : null,
-      totalEvaluation: typeof output2.total_eval === "number" && Number.isFinite(output2.total_eval) ? output2.total_eval : undefined,
+      totalEvaluation: output2.valuation_status === "complete" && typeof output2.cash_amount === "number" && Number.isFinite(output2.cash_amount) && typeof output2.total_eval === "number" && Number.isFinite(output2.total_eval) ? output2.total_eval : null,
       totalEvaluationStatus: output2.valuation_status === "complete" && typeof output2.total_eval === "number" && Number.isFinite(output2.total_eval) && typeof output2.cash_amount === "number" && Number.isFinite(output2.cash_amount) ? "complete" as const : "partial" as const,
     } : {}),
-    totalProfitLoss: toNumber(output2.tot_evlu_pfls_amt),
-    totalProfitRate: isToss && output2.tot_pftrt === null ? null : toNumber(output2.tot_pftrt),
-    realizedProfitLoss: toNumber(
-      output2.ovrs_rlzt_pfls_amt2 || output2.ovrs_rlzt_pfls_amt,
+    totalProfitLoss: optionalAmount(output2.tot_evlu_pfls_amt),
+    totalProfitRate: optionalAmount(output2.tot_pftrt),
+    realizedProfitLoss: optionalAmount(
+      output2.ovrs_rlzt_pfls_amt2 ?? output2.ovrs_rlzt_pfls_amt,
     ),
     ...(output2.ovrs_rlzt_pfls_crcy_cd ? { realizedProfitLossCurrency: String(output2.ovrs_rlzt_pfls_crcy_cd) } : {}),
     ...(output2.ovrs_rlzt_pfls_label ? { realizedProfitLossLabel: String(output2.ovrs_rlzt_pfls_label) } : {}),
-    totalBuyAmount: isToss && output2.frcr_buy_amt_smtl2 === null ? null : toNumber(
-      output2.frcr_buy_amt_smtl2 || output2.frcr_buy_amt_smtl1,
+    totalBuyAmount: optionalAmount(
+      output2.frcr_buy_amt_smtl2 ?? output2.frcr_buy_amt_smtl1,
     ),
   };
 }
@@ -2198,22 +2231,35 @@ async function fetchKisListEnvelope<Row>(
   errorFallback: string,
   mapRow: (item: Record<string, unknown>) => Row,
   sharedExecutionRead = false,
-): Promise<{ supported: boolean; rows: Row[]; message: string }> {
+): Promise<OverseasListState & { supported: boolean; rows: Row[]; message: string }> {
   try {
     const requestPath = `${path}?${params.toString()}`;
-    const response = sharedExecutionRead
-      ? await apiGetSharedExecution<OverseasKisEnvelope>(requestPath, 8_000)
-      : await apiGet<OverseasKisEnvelope>(requestPath);
-    const output = Array.isArray(response?.output) ? response.output : [];
+    let response: OverseasKisEnvelope;
+    try {
+      response = sharedExecutionRead
+        ? await apiGetSharedExecution<OverseasKisEnvelope>(requestPath, 8_000)
+        : await apiGet<OverseasKisEnvelope>(requestPath);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.payload?.stale !== true || !Array.isArray(error.payload.output)) throw error;
+      response = { ...error.payload, status: "error" } as OverseasKisEnvelope;
+    }
+    if (response?.rt_cd !== "0" && !response.stale) throw new Error(String(response?.msg1 || errorFallback));
+    if (!Array.isArray(response.output)) throw new Error(errorFallback);
+    const output = response.output;
     return {
       supported: true,
       rows: output.map((item: Record<string, unknown>) => mapRow(item)),
+      queryFailed: response.status === "error" || response.query_failed === true || response.stale === true,
+      partial: response.partial === true,
+      stale: response.stale === true,
+      cachedAt: response.data?.cached_at ?? response.cached_at,
       message: String(response?.msg1 ?? ""),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : errorFallback;
+    if (!isModeUnsupportedMessage(message)) throw error;
     return {
-      supported: !isModeUnsupportedMessage(message),
+      supported: false,
       rows: [],
       message,
     };
@@ -2300,6 +2346,7 @@ interface LsOverseasSymbolSearchResponse {
   partial?: boolean;
   warning?: string;
   stale?: boolean;
+  master_fetched_at?: string;
 }
 
 export interface OverseasWatchlistSearchResult {
@@ -2307,6 +2354,7 @@ export interface OverseasWatchlistSearchResult {
   partial: boolean;
   warning?: string;
   stale?: boolean;
+  master_fetched_at?: string;
 }
 
 function rankOverseasSearchCandidate(
@@ -2347,6 +2395,7 @@ export async function searchOverseasWatchlistEntries(
   let partial = false;
   let warning: string | undefined;
   let stale = false;
+  let master_fetched_at: string | undefined;
 
   const addEntry = (entry: OverseasWatchlistEntry | null | undefined) => {
     if (!entry) {
@@ -2371,6 +2420,7 @@ export async function searchOverseasWatchlistEntries(
       partial = response.partial === true;
       warning = response.warning;
       stale = response.stale === true;
+      master_fetched_at = response.master_fetched_at;
       for (const item of response.items ?? []) {
         const symbol = item.symbol ?? item.code ?? "";
         if (!symbol.trim()) {
@@ -2386,7 +2436,8 @@ export async function searchOverseasWatchlistEntries(
         );
       }
     } catch {
-      // Keep the local seed universe usable when LS is temporarily unavailable.
+      // Local results are partial when the server search failed.
+      partial = true;
       warning = "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시";
     }
   }
@@ -2402,7 +2453,7 @@ export async function searchOverseasWatchlistEntries(
     );
   });
   for (const entry of curatedMatches) {
-    addEntry(entry);
+    if (!deduped.has(entry.symbol)) addEntry(entry);
   }
 
   const entries = [...deduped.values()].sort((left, right) => {
@@ -2414,7 +2465,7 @@ export async function searchOverseasWatchlistEntries(
     }
     return left.symbol.localeCompare(right.symbol, "en");
   });
-  return { entries, partial, warning, stale };
+  return { entries, partial, warning, stale, master_fetched_at };
 }
 
 export async function getOverseasHolidayCalendar(
@@ -2427,7 +2478,7 @@ export async function getOverseasHolidayCalendar(
   if (mode) {
     params.set("mode", mode);
   }
-  const { supported, rows, message } = await fetchKisListEnvelope(
+  const { supported, rows, message, ...state } = await fetchKisListEnvelope(
     "/api/overseas-stock/quote/countries-holiday",
     params,
     "해외 결제일자 조회 오류",
@@ -2441,7 +2492,7 @@ export async function getOverseasHolidayCalendar(
       domesticSettlementDate: String(item.dmst_sttl_dt ?? ""),
     }),
   );
-  return { supported, markets: rows, message };
+  return { supported, markets: rows, message, ...state };
 }
 
 export async function getOverseasBreakingNews(
@@ -2488,11 +2539,12 @@ export async function getOverseasPendingOrders(
   if (session) {
     params.set("session", session);
   }
-  const { supported, rows, message } = await fetchKisListEnvelope(
+  const { supported, rows, message, ...state } = await fetchKisListEnvelope(
     "/api/overseas-stock/account/inquire-nccs",
     params,
     "해외 미체결내역 조회 오류",
     (item): OverseasPendingOrder => ({
+      orderDate: String(item.ord_dt ?? ""),
       orderNo: String(item.odno ?? ""),
       originalOrderNo: String(item.orgn_odno ?? ""),
       symbol: String(item.pdno ?? ""),
@@ -2512,7 +2564,7 @@ export async function getOverseasPendingOrders(
     }),
     true,
   );
-  return { supported, orders: rows, message };
+  return { supported, orders: rows, message, ...state };
 }
 
 export async function getOverseasReservedOrders(
@@ -2529,7 +2581,7 @@ export async function getOverseasReservedOrders(
   if (mode) {
     params.set("mode", mode);
   }
-  const { supported, rows, message } = await fetchKisListEnvelope(
+  const { supported, rows, message, ...state } = await fetchKisListEnvelope(
     "/api/overseas-stock/account/order-resv-list",
     params,
     "해외 예약주문 조회 오류",
@@ -2554,7 +2606,7 @@ export async function getOverseasReservedOrders(
       pendingReason: String(item.nprc_rson_text ?? ""),
     }),
   );
-  return { supported, orders: rows, message };
+  return { supported, orders: rows, message, ...state };
 }
 
 export async function getOverseasOrderHistory(
@@ -2586,7 +2638,7 @@ export async function getOverseasOrderHistory(
   if (session) {
     params.set("session", session);
   }
-  const { supported, rows, message } = await fetchKisListEnvelope(
+  const { supported, rows, message, ...state } = await fetchKisListEnvelope(
     "/api/overseas-stock/account/inquire-ccnl",
     params,
     "해외 주문체결내역 조회 오류",
@@ -2625,5 +2677,5 @@ export async function getOverseasOrderHistory(
     }),
     true,
   );
-  return { supported, orders: rows, message };
+  return { supported, orders: rows, message, ...state };
 }

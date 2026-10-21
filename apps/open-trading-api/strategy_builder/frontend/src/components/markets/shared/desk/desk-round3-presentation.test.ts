@@ -15,7 +15,7 @@ test("P8 R3 NEW-01·02: 국장·미장 차트 머리말은 한국어 보존 상�
     }));
     const header = html.match(/<span data-desk-persistence-coverage=""[^>]*>([\s\S]*?)<\/span>/)?.[1];
     assert.ok(header, presentation.id);
-    assert.match(header, /과거 시세 보존 · 확인 불가/);
+    assert.match(header, /과거 시세 · 조회 상태 미확인/);
     assert.doesNotMatch(header, /unavailable|old_server_or_not_supported/);
     assert.doesNotMatch(html, /<details data-desk-persistence-coverage/);
   }

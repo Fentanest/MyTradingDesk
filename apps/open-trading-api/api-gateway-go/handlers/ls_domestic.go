@@ -239,14 +239,14 @@ func executeLSOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecut
 		return nil, err
 	}
 	if d.LS == nil || !d.LS.Available(profile) {
-		return nil, fmt.Errorf("ls credentials not configured")
+		return nil, fiber.NewError(400, "ls credentials not configured")
 	}
 	if req.Quantity <= 0 {
-		return nil, fmt.Errorf("quantity must be positive")
+		return nil, fiber.NewError(400, "quantity must be positive")
 	}
 	account, password, err := lsAccount(d, profile)
 	if err != nil {
-		return nil, err
+		return nil, brokerPreflightError(err)
 	}
 	if req.Resolution == nil || req.Resolution.CapabilityRevision == "" {
 		return nil, fiber.NewError(400, "order_resolution_required")
@@ -311,20 +311,20 @@ func cancelLSOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelR
 		}
 	}
 	if d.LS == nil || !d.LS.Available(profile) {
-		return nil, fmt.Errorf("ls credentials not configured")
+		return nil, fiber.NewError(400, "ls credentials not configured")
 	}
 	if strings.TrimSpace(req.OrderNo) == "" {
-		return nil, fmt.Errorf("order_no is required")
+		return nil, fiber.NewError(400, "order_no is required")
 	}
 	if strings.TrimSpace(req.StockCode) == "" {
-		return nil, fmt.Errorf("stock_code is required for ls cancel/modify")
+		return nil, fiber.NewError(400, "stock_code is required for ls cancel/modify")
 	}
 	if req.Qty <= 0 {
-		return nil, fmt.Errorf("qty is required for ls cancel/modify")
+		return nil, fiber.NewError(400, "qty is required for ls cancel/modify")
 	}
 	account, password, err := lsAccount(d, profile)
 	if err != nil {
-		return nil, err
+		return nil, brokerPreflightError(err)
 	}
 	trID := "CSPAT00801"
 	block := "CSPAT00801InBlock1"

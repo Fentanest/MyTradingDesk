@@ -145,9 +145,9 @@ export function quoteSnapshotAfter(
   if (
     axisState === "closed" && candidate.priceDate !== "" &&
     candidate.priceDate === current.priceDate &&
-    (candidate.source === "daily_close" || current.source === "daily_close")
+    (["daily_close", "daily_close_full"].includes(candidate.source) || ["daily_close", "daily_close_full"].includes(current.source))
   ) {
-    return candidate.source === "daily_close" && current.source !== "daily_close";
+    return ["daily_close", "daily_close_full"].includes(candidate.source) && !["daily_close", "daily_close_full"].includes(current.source);
   }
   if (candidate.quotedAt != null && current.quotedAt != null) {
     if (candidate.quotedAt !== current.quotedAt) return candidate.quotedAt > current.quotedAt;
@@ -168,21 +168,22 @@ export function quoteSourceLabel(
   market: MarketId,
 ): string | null {
   if (!quote) return null;
-  if (quote.source === "daily_close") {
-    return `종가 (${quote.priceDate || "거래일 미상"}) · 공식 일봉`;
+  if ((quote.source === "daily_close" || quote.source === "daily_close_full")) {
+    return `${quote.source === "daily_close_full" ? "애프터 포함 일봉" : market === "kr" && quote.axis !== "J" ? "일봉 종가" : "정규장 종가"} · ${quote.priceDate || "거래일 없음"}`;
   }
-  let when = quote.priceDate || "시각 미상";
+  let when = quote.priceDate || "시각 없음";
   if (quote.quotedAt != null) {
     when = new Intl.DateTimeFormat("ko-KR", {
       timeZone: marketRulesFor(market).timeZone,
+      year: "numeric", month: "2-digit", day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
       hourCycle: "h23",
     }).format(new Date(quote.quotedAt));
   }
-  const source = quote.source === "ls_sse" ? "LS 실시간" : "피드";
-  return `마지막 체결 (${when}) · ${source}`;
+  const source = quote.source === "ls_sse" ? "실시간" : "피드";
+  return `마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"} · ${source}`;
 }
 
 export function createQuoteOnlyStore(): QuoteOnlyStore {
@@ -199,7 +200,11 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
     },
     getSnapshot: () => snapshot,
     reset(connectionKey) {
-      snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey };
+      const sameScope = snapshot.connectionKey.split(":").slice(0, 4).join(":") === connectionKey.split(":").slice(0, 4).join(":");
+      const codes = new Set(connectionKey.split(":").slice(4).join(":").split(","));
+      snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
+        byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code))) : {},
+      };
       emit();
     },
     apply(frames, axis, axisState, now) {
@@ -230,7 +235,9 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         ) continue;
         const current = latest[candidate.code];
         if (current && !quoteSnapshotAfter(candidate, current, axisState)) continue;
-        latest[candidate.code] = candidate;
+        latest[candidate.code] = current && current.priceDate === candidate.priceDate && current.price === candidate.price
+          ? { ...candidate, changeRate: candidate.changeRate ?? current.changeRate, change: candidate.change ?? current.change }
+          : candidate;
         accepted += 1;
       }
       if (accepted > 0) {
@@ -318,7 +325,7 @@ export function useQuoteOnlyStream({
   );
 
   useEffect(() => {
-    store.reset(connectionKey);
+    if (store.getSnapshot().connectionKey !== connectionKey) store.reset(connectionKey);
     if (!enabled || !pageVisible || !openStream || !codesKey) return;
     const streamCodes = codesKey.split(",");
     const primary =
@@ -343,14 +350,15 @@ export function useQuoteOnlyStream({
         });
         if (stopped) return;
         const quotes = response.quotes
-          .filter(quote => market !== "us" || quoteContext.state !== "closed" || quote.source === "daily_close")
+          .filter(quote => market !== "us" || quoteContext.state !== "closed" || (quote.source === "daily_close" || quote.source === "daily_close_full"))
           .map((quote) => toLastKnownQuoteSnapshot(quote, market))
           .filter((quote): quote is DeskLiveQuoteSnapshot => quote != null);
         inferredAxisState = quoteContext.state ?? (
-          quotes.some((quote) => quote.source === "daily_close") ? "closed" : "open"
+          quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
         );
         store.applySnapshots(quotes, axis, inferredAxisState, connectionKey);
-        store.settleBootstrap(connectionKey);
+        if (response.query_failed || response.status === "error") store.fail("시세 조회 지연");
+        else store.settleBootstrap(connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {
           store.fail(error instanceof Error ? error.message : "마지막 체결 조회 실패");
@@ -393,7 +401,11 @@ export function useQuoteOnlyStream({
         void bootstrap();
       },
     );
+    const refresh = window.setInterval(() => {
+      if (Date.now() - store.getSnapshot().lastFrameAt > 30_000) void bootstrap();
+    }, 30_000);
     return () => {
+      window.clearInterval(refresh);
       stopped = true;
       abort.abort();
       close();

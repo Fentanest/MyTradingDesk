@@ -10,9 +10,8 @@
  * 스타일은 전부 `.ds-*` 프리미티브라 앱이 `tokens.css` 를 로드하는 시점
  * (계획서 Phase 1)에 그대로 실 화면에 적용된다.
  *
- * N9-9: 호가 머리는 좁은 레일에서도 한 줄이다. 축 폴백 사유(`axisNote`)는
- * 세션 무결성 고지라 삭제하지 않고 말줄임한다. 머리를 감추거나 두 줄로 두는
- * 안은 각각 근거 소실과 20호가 영역의 세로 스크롤을 만들므로 기각했다.
+ * SW-P11-F3: 좁은 호가 머리는 배지를 줄바꿈해 전체 상태를 읽을 수 있게 한다.
+ * 축과 시각은 유지하고 카드의 자연 높이 측정을 따른다.
  * U7: 종목 코드·가격은 전폭 행을 쓴다. 고정 sparkline/등락률과 한 행에서
  * 남는 폭을 나누면 절대가격이 ellipsis 뒤로 사라지므로 그 배치는 기각했다.
  * 국장·미장 및 시세 없음 모두 같은 읽기 가능한 행을 보존한다.
@@ -40,6 +39,7 @@ import type {
 import {
   DESK_SLOT_PENDING,
   DeskEmptyNote,
+  deskUserReason,
   DeskSkeleton,
   DeskSkeletonRows,
   type DeskSlotStatus,
@@ -283,12 +283,12 @@ function DeskWatchlistSidebarImpl({
              줄바꿈 대신 말줄임(title 로 전문 노출)으로 처리한다. */
           style={{
             background: "none", border: "none", width: "100%", textAlign: "left",
-            flexDirection: "column", alignItems: "stretch", gap: 2,
+            flexDirection: "column", alignItems: "stretch", gap: 4, flexShrink: 0, minHeight: 84,
           }}
         >
           <span
             style={{
-              display: "block", fontWeight: 600,
+              display: "block", fontWeight: 600, flexShrink: 0,
               whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
             }}
             title={w.name}
@@ -317,6 +317,7 @@ function DeskWatchlistSidebarImpl({
               {w.rate == null ? "―" : `${w.rate > 0 ? "+" : ""}${w.rate.toFixed(2)}%`}
             </span>
           </span>
+          {w.quoteLabel && <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>{w.quoteLabel}</span>}
         </button>
       ))}
     </aside>
@@ -349,7 +350,7 @@ export function DeskQuoteTiles({
                 </>
               ) : (
                 <>
-                  <span className="ds-stat-label">―</span>
+                  <span className="ds-stat-label">{["시가", "고가", "저가", "거래량"][i]}</span>
                   <span className="ds-data-lg" style={{ fontWeight: 700, color: "var(--ds-ink-faint)" }}>―</span>
                 </>
               )}
@@ -385,9 +386,9 @@ const strengthText = (v: number | null): string | null =>
 
 /** 호가 사다리의 거래소 축 라벨(J/NX/UN). */
 const ORDERBOOK_AXIS_LABEL: Record<"J" | "NX" | "UN", string> = {
-  J: "KRX 정규장 호가",
+  J: "KRX 호가",
   NX: "NXT 호가",
-  UN: "통합 호가(KRX+NXT)",
+  UN: "통합 호가",
 };
 
 /**
@@ -423,7 +424,7 @@ export function DeskOrderbookMetaStrip({
           </span>
         ))}
         <span className="ds-data-sm" style={{ color: status.phase === "failed" ? "var(--ds-down)" : "var(--ds-ink-faint)" }}>
-          {status.phase === "pending" ? "호가 불러오는 중…" : status.reason ?? "호가 없음"}
+          {status.phase === "pending" ? "호가 불러오는 중…" : deskUserReason(status.reason) || "호가 없음"}
         </span>
       </div>
     );
@@ -477,7 +478,7 @@ function DeskOrderBookImpl({
   const ladderMissing = !asks || !bids;
   return (
     <div className="ds-card ds-card--flush">
-      <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "nowrap" }}>
+      <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
         <div className="ds-row" style={{ flex: "0 0 auto" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>호가</span>
           {/* 배지 3상태 — `WS 실시간` / `REST 폴백` / `샘플`.
@@ -497,41 +498,36 @@ function DeskOrderBookImpl({
           ) : retainedBookAfterFailure ? (
             <span className="ds-badge ds-badge--down" data-desk-orderbook-source="stale">조회 실패 · 이전 호가</span>
           ) : meta.origin === "sample" ? (
-            <span className="ds-badge ds-badge--muted" title="실데이터가 아닌 목업 호가입니다">샘플</span>
+            <span className="ds-badge ds-badge--muted" title="예시 호가입니다">샘플</span>
           ) : (
             <span
               className={`ds-badge ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}
+              style={{ flexShrink: 0, whiteSpace: "nowrap" }}
               data-desk-orderbook-source={meta.connected ? "stream" : "rest-fallback"}
-              title={
-                meta.connected
-                  ? "호가 스트림(SSE)이 연결돼 있습니다(하트비트 수신 중)"
-                  : meta.disconnectNote
-                    ? `스트림이 끊겨 REST 폴 응답을 그리는 중입니다 — ${meta.disconnectNote}`
-                    : "스트림이 끊겨 REST 폴 응답을 그리는 중입니다"
-              }
+              title={meta.error ? deskUserReason(meta.error) : `${meta.sessionLabel ?? ""} · ${meta.source === "feed_snapshot" ? "마지막 관측" : "호가 조회"} · ${meta.syncedAt}`}
             >
-              {meta.connected ? "WS 실시간" : "REST 폴백"}
+              {meta.connected && !meta.displayOnly ? "실시간" : "마지막 호가"}
             </span>
           )}
         </div>
-        <div className="ds-row" style={{ flex: "1 1 auto", minWidth: 0, justifyContent: "flex-end", flexWrap: "nowrap", gap: "var(--ds-space-xs)" }}>
+        <div className="ds-row" style={{ flex: "0 0 auto", maxWidth: "100%", justifyContent: "flex-end", flexWrap: "wrap", gap: "var(--ds-space-xs)" }}>
           {/* **지금 어느 축 사다리인지**를 카드에 드러낸다. 통합 호가는 KRX 마감 후
               NXT 잔량만 남는 것이 정상인데(unt_ = krx_ + nxt_), 표기가 없으면
               사용자에게는 "통합인데 NXT 호가가 보인다"로만 읽힌다 — 실제 제보가
               그것이었다. axisNote 는 축별 폴백이 일어났을 때 그 사유다(규칙 11). */}
-          {meta?.axis && (
+          {(meta?.axis || meta?.sessionLabel) && (
             <span
               className="ds-badge ds-badge--muted"
-              title={meta.axisNote ?? `이 사다리는 ${ORDERBOOK_AXIS_LABEL[meta.axis]} 잔량입니다`}
+              title={meta.axisNote ? deskUserReason(meta.axisNote) : `이 사다리는 ${(meta.axis ? ORDERBOOK_AXIS_LABEL[meta.axis] : meta.sessionLabel)} 잔량입니다`}
             >
-              {ORDERBOOK_AXIS_LABEL[meta.axis]}
+              {(meta.axis ? ORDERBOOK_AXIS_LABEL[meta.axis] : meta.sessionLabel)}
             </span>
           )}
           {meta?.axisNote && (
             <span
               className="ds-data-sm"
               data-desk-orderbook-axis-note=""
-              title={meta.axisNote}
+              title={deskUserReason(meta.axisNote)}
               style={{
                 flex: "1 1 auto",
                 minWidth: 0,
@@ -541,7 +537,7 @@ function DeskOrderBookImpl({
                 whiteSpace: "nowrap",
               }}
             >
-              {meta.axisNote}
+              {deskUserReason(meta.axisNote)}
             </span>
           )}
           <span className="ds-data-sm" style={{ flex: "0 0 auto", color: "var(--ds-ink-faint)", whiteSpace: "nowrap" }}>{meta?.syncedAt ?? "―"}</span>
@@ -563,7 +559,7 @@ function DeskOrderBookImpl({
       {meta?.orderEntryOnly && !(auction?.auctionNote ?? meta.auctionNote) && (
         <div className="ds-ob-note">주문 접수 제한 구간 — 현재 세션의 체결 상태를 확인하세요</div>
       )}
-      {meta?.error && <div className="ds-ob-note ds-down">{meta.error}</div>}
+      {meta?.error && <div className="ds-ob-note ds-down">{deskUserReason(meta.error)}</div>}
       {/* 10호가 20행을 스크롤 없이 한 눈에 — 컴팩트 밀도.
 
           열은 `매도잔량 | 호가 | 매수잔량` 3열을 **유지한다.** 잔량 막대를
@@ -583,7 +579,7 @@ function DeskOrderBookImpl({
                 <span className="ds-ob-qty-num">{presentation.qty(a.qty)}주</span>
               </td>
               <td className="ds-ob-price-cell ds-down" style={{ fontWeight: 600 }}>
-                <button className="ds-ob-price" onClick={() => onSelectPrice?.(a.px)}>{presentation.price(a.px)}</button>
+                <button className="ds-ob-price" onClick={() => !meta?.displayOnly && onSelectPrice?.(a.px)}>{presentation.price(a.px)}</button>
               </td>
               <td className="ds-ob-void" />
             </tr>
@@ -599,7 +595,7 @@ function DeskOrderBookImpl({
             <tr key={b.px}>
               <td className="ds-ob-void" />
               <td className="ds-ob-price-cell ds-up" style={{ fontWeight: 600 }}>
-                <button className="ds-ob-price" onClick={() => onSelectPrice?.(b.px)}>{presentation.price(b.px)}</button>
+                <button className="ds-ob-price" onClick={() => !meta?.displayOnly && onSelectPrice?.(b.px)}>{presentation.price(b.px)}</button>
               </td>
               <td
                 className="ds-data-sm ds-ob-qty ds-ob-qty--bid"
@@ -645,12 +641,12 @@ function DeskTapeImpl({
       {/* 표 헤더는 남긴다(P2) — 행만 비운다 */}
       <table className="ds-table">
         <thead>
-          <tr><th>시각</th><th className="ds-t-right">체결가</th><th className="ds-t-right">수량</th></tr>
+          <tr><th>시각 ({presentation.id === "us" ? "ET" : "KST"})</th><th className="ds-t-right">체결가</th><th className="ds-t-right">수량</th></tr>
         </thead>
         <tbody>
           {(trades ?? []).map((t, i) => (
             <tr key={i}>
-              <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{t.t}</td>
+              <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{t.t} {presentation.id === "us" ? "ET" : "KST"}</td>
               <td className={`ds-t-right ${t.side === "매수" ? "ds-up" : "ds-down"}`} style={{ fontWeight: 600 }}>
                 {presentation.price(t.px)}
               </td>

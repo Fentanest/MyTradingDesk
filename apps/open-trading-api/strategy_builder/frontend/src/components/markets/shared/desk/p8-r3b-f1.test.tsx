@@ -21,7 +21,8 @@ for (const broker of ["kiwoom", "ls", "kis", "toss"] as const) {
     };
     globalThis.fetch = async input => {
       const url = String(input);
-      if (url.includes("watchlists/overseas")) return Response.json({ status: "success", data: { entries: [{ symbol: "AAPL", exchange: "NAS", name: "Apple" }] } });
+      if (url.includes("symbols/overseas/search")) return Response.json({ items: [{ symbol: "AAPL", exchange: "NAS" }, { symbol: "IBM", exchange: "NYS" }] });
+    if (url.includes("watchlists/overseas")) return Response.json({ status: "success", data: { entries: [{ symbol: "AAPL", exchange: "NAS", name: "Apple" }] } });
       if (url.includes("realtime/prices")) return Response.json({ quotes: [] });
       if (url.includes("account/info")) return Response.json({ status: "success", data: { provider: broker, provider_display: broker, account_no: "***" } });
       if (url.includes("inquire-balance")) {
@@ -37,15 +38,15 @@ for (const broker of ["kiwoom", "ls", "kis", "toss"] as const) {
       const account = overlay.account!;
       const holdings = overlay.holdings!;
       assert.deepEqual([account.cash, account.buyAmount, account.evalAmount, account.totalEval, account.unrealized, account.realized],
-        [broker === "toss" ? 250.5 : 0, broker === "toss" ? 0 : 1234.56, 1246.9, broker === "toss" ? 1497.4 : 1246.9, 12.34, broker === "ls" ? 1364304 : broker === "toss" ? null : 2.75]);
+        [broker === "toss" ? 250.5 : null, broker === "toss" ? 0 : 1234.56, 1246.9, broker === "toss" ? 1497.4 : null, 12.34, broker === "ls" ? 1364304 : broker === "toss" ? null : 2.75]);
       const html = renderToStaticMarkup(<DeskAccountPanel presentation={US_PRESENTATION} account={account} holdings={holdings} />);
       const stat = (label: string) => html.match(new RegExp(`<span class="ds-stat-label">${label}</span><span[^>]*>([^<]+)</span>`))?.[1];
-      assert.equal(stat(broker === "toss" ? "주문가능 현금" : "예수금"), broker === "toss" ? "250.50 USD" : "0.00 USD");
+      assert.equal(stat(broker === "toss" ? "주문가능 현금" : "예수금"), broker === "toss" ? "250.50 USD" : "— · 일부 미조회");
       assert.equal(stat("매입금액"), broker === "toss" ? "0.00 USD" : "1,234.56 USD");
-      assert.equal(stat("평가금액"), "1,246.90 USD");
-      assert.equal(stat("총 평가"), broker === "toss" ? "1,497.40 USD" : "1,246.90 USD");
+      assert.equal(stat(broker === "toss" ? "평가금액" : "보유 평가액 · 일부 미조회"), "1,246.90 USD");
+      assert.equal(stat(broker === "toss" ? "총 평가" : "총 평가 · 일부 미조회"), broker === "toss" ? "1,497.40 USD" : "— · 일부 미조회");
       assert.equal(stat("평가손익"), "+12.34 USD");
-      assert.equal(stat(broker === "ls" ? "원화 환산 평가손익" : broker === "toss" ? "이번 달 실현손익[(]전 시장[)]" : "실현손익"), broker === "ls" ? "+1,364,304원" : broker === "toss" ? "미조회" : "+2.75 USD");
+      assert.equal(stat(broker === "ls" ? "원화 환산 평가손익" : broker === "toss" ? "이번 달 실현손익[(]전 시장[)]" : "실현손익"), broker === "ls" ? "+1,364,304원" : broker === "toss" ? "—" : "+2.75 USD");
       for (const value of ["617.28 USD", "623.45 USD", "1,246.90 USD", "+12.34 USD"]) assert.ok(html.includes(value));
       assert.doesNotMatch(html, /1,364,304.00 USD/);
       if (broker === "ls") {

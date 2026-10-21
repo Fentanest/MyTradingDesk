@@ -262,7 +262,7 @@ function buildKrSources(
           excerpt: decodeEntities((e.excerpt ?? "").trim()) || undefined,
         }))
         .filter((p) => p.title.length > 0);
-      parsed.set(spec.slug, { posts, note: posts.length > 0 ? "요약 항목만 표시(원문 블록 파싱 실패)" : undefined });
+      parsed.set(spec.slug, { posts, note: posts.length > 0 ? "일부 내용" : undefined });
     }
   }
 
@@ -336,7 +336,7 @@ function buildUsSources(
           title: text,
           author: (e.author ?? "").trim() || undefined,
           // 감성 라벨은 미장 엔트리에만 있는 실데이터다(`no-label` 은 라벨 없음).
-          topic: sentiment && sentiment !== "no-label" ? sentiment : undefined,
+          topic: sentiment === "Bearish" ? "하락 전망" : sentiment === "Bullish" ? "상승 전망" : sentiment && sentiment !== "no-label" ? sentiment : undefined,
           writtenAt: ms == null ? (e.published_at ?? "") : formatShortClock(ms),
           url: streamUrl,
         };

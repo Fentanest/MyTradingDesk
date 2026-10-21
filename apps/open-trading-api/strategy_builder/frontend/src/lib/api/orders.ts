@@ -8,7 +8,7 @@
  * - POST /account/clear-cache: 캐시 삭제
  */
 
-import { apiGetSharedExecution, apiPost, type LogEntry } from "./client";
+import { ApiError, apiGetSharedExecution, apiPost, type LogEntry } from "./client";
 import type { ApiRequestOptions } from "./client";
 import type { OrderRequest } from "@/types/order";
 
@@ -35,8 +35,8 @@ export interface OrderResponse {
 
 export interface AccountInfo {
   deposit: {
-    deposit?: number;
-    total_eval: number;
+    deposit?: number | null;
+    total_eval: number | null;
     purchase_amount: number;
     eval_amount: number;
     profit_loss: number;
@@ -66,6 +66,8 @@ export interface HoldingItem {
 }
 
 export interface PendingOrder {
+  /** Original KIS venue; an empty value must never default to KRX. */
+  venue?: string;
   echoed_mbr_no?: string;
   resolved_order_type_label?: string;
   requested_venue?: string;
@@ -99,6 +101,7 @@ export interface PendingOrdersResponse {
 }
 
 export interface CancelOrderRequest {
+  venue?: string;
   order_no: string;
   org_no: string;
   stock_code: string;
@@ -159,13 +162,19 @@ export async function executeOrder(
  * account.ts의 getAccountInfo와 다른 API를 사용합니다.
  */
 export async function getOrdersAccount(): Promise<AccountInfo> {
-  const response = await apiGetSharedExecution<{
-    status: string;
-    stale?: boolean;
-    stale_reason?: string;
-    data?: AccountInfo;
-  }>("/api/domestic-stock/order/account", 10_000);
+  type Envelope = { status: string; stale?: boolean; stale_reason?: string; data?: AccountInfo };
+  let response: Envelope;
+  try {
+    response = await apiGetSharedExecution<Envelope>("/api/domestic-stock/order/account", 10_000);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.statusCode !== 502 ||
+        error.payload?.status !== "error" || error.payload.stale !== true || !error.payload.data) throw error;
+    response = error.payload as Envelope;
+  }
   if (!response.data) throw new Error("계좌 조회 응답이 비어 있습니다");
+  if (response.status !== "success" && !response.stale) {
+    throw new Error("계좌 조회 실패");
+  }
   return {
     ...response.data,
     stale: response.stale || response.data.stale,

@@ -32,3 +32,8 @@ test("실패는 실패라고 말하며 필요한 지표 부족 사유를 유지�
   assert.match(text, /조회 실패.*일봉이 부족/);
   assert.ok(!text.includes("불러오는 중"));
 });
+
+test("F4 B1: internal diagnostic is translated; short factual flow status survives", () => {
+  assert.doesNotMatch(deskSlotText("수급", { phase: "failed", reason: "근거 unavailable · HTTP 502" }), /근거|unavailable|HTTP|502/);
+  assert.match(deskSlotText("수급", { phase: "live", reason: "외국계 시간별 자료 없음" }), /외국계 시간별 자료 없음/);
+});

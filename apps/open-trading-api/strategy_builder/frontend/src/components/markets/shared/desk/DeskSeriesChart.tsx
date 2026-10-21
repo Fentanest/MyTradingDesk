@@ -14,7 +14,7 @@ import { categoricalColor, type ThemeName } from "@/generated/frontend-shared/de
 import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
 import { formatNumber } from "@/lib/markets/shared/desk-format";
 
-export type DeskSeries = { label: string; values: (number | null)[]; unit: string };
+export type DeskSeries = { label: string; values: (number | null)[]; unit: string; failedPeriods?: string[] };
 
 export function DeskSeriesChart({
   periods, series, theme, height = 200, zeroLine = false,
@@ -133,7 +133,7 @@ export function DeskSeriesChart({
                         <span style={{ width: 10, height: 2, background: categoricalColor(theme, i) }} />
                         {s.label}
                       </span>
-                      <strong>{v == null ? "-" : `${zeroLine && v > 0 ? "+" : ""}${formatNumber(v, 2, s.unit === "%" ? 2 : 0)}${s.unit}`}</strong>
+                      <strong>{v == null ? s.failedPeriods?.includes(periods[tip.index]) ? "조회 실패" : "자료 없음" : `${zeroLine && v > 0 ? "+" : ""}${formatNumber(v, 2, s.unit === "%" ? 2 : 0)}${s.unit}`}</strong>
                     </div>
                   );
                 })}

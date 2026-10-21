@@ -218,10 +218,10 @@ func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExec
 		return nil, err
 	}
 	if d.Toss == nil || !d.Toss.Available(profile) {
-		return nil, fmt.Errorf("toss credentials not configured")
+		return nil, fiber.NewError(400, "toss credentials not configured")
 	}
 	if req.Quantity <= 0 {
-		return nil, fmt.Errorf("quantity must be positive")
+		return nil, fiber.NewError(400, "quantity must be positive")
 	}
 	side := "BUY"
 	if strings.EqualFold(req.Action, "SELL") {
@@ -268,17 +268,17 @@ func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCance
 		}
 	}
 	if d.Toss == nil || !d.Toss.Available(profile) {
-		return nil, fmt.Errorf("toss credentials not configured")
+		return nil, fiber.NewError(400, "toss credentials not configured")
 	}
 	if strings.TrimSpace(req.OrderNo) == "" {
-		return nil, fmt.Errorf("order_no is required")
+		return nil, fiber.NewError(400, "order_no is required")
 	}
 	path := "/api/v1/orders/" + url.PathEscape(strings.TrimSpace(req.OrderNo)) + "/cancel"
 	body := map[string]any{}
 	message := "주문이 취소되었습니다"
 	if req.IsModify {
 		if req.Qty <= 0 {
-			return nil, fmt.Errorf("qty is required for toss modify")
+			return nil, fiber.NewError(400, "qty is required for toss modify")
 		}
 		body = map[string]any{
 			"orderType":             "MARKET",

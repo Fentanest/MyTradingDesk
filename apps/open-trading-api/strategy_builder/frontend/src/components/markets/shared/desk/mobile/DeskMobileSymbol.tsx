@@ -212,10 +212,10 @@ export function DeskMobileSymbol({
             <button type="button" className="ds-icon-btn" onClick={onBack} aria-label="관심 종목으로 돌아가기"><ArrowLeft className="ds-icon ds-icon--md" /></button>
             <div className="ds-stack" style={{ gap: 0, minWidth: 0 }}>
               <strong className="ds-prose-title">{active?.name ?? controller.selected ?? "종목 선택"}</strong>
-              <span className="ds-data-sm" data-desk-selected-code={controller.selected}>{controller.selected || "―"} · {P.id === "us" ? `${active?.exchange || "거래소 미상"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
+              <span className="ds-data-sm" data-desk-selected-code={controller.selected}>{controller.selected || "―"} · {P.id === "us" ? `${active?.exchange || "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
             </div>
             <div className="ds-topbar-spacer" />
-            <button type="button" className={`ds-badge ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>실데이터 {controller.liveDomains.length}/{controller.domains.length}</button>
+            <button type="button" className={`ds-badge ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>조회 {controller.liveDomains.length}/{controller.domains.length}</button>
           </div>
           <div className="ds-desk-mobile-price-row">
             <strong className={`ds-desk-mobile-price ${deskDirClass(controller.liveRate ?? 0)}`} data-desk-current-price="">{controller.livePrice == null ? "―" : P.price(controller.livePrice)}</strong>
@@ -224,7 +224,7 @@ export function DeskMobileSymbol({
             <VIBadge vi={activeVIs.get(controller.selected)} />
           </div>
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
-            {positionPending ? <span className="ds-mobile-position-chip">보유 확인 중</span> : position ? <span className="ds-mobile-position-chip">보유 {P.qty(position.qty)}주 · <strong className={deskDirClass(position.pnl)}>{position.pnlRate > 0 ? "+" : ""}{position.pnlRate.toFixed(2)}%</strong></span> : <span className="ds-mobile-position-chip">미보유</span>}
+            {positionPending ? <span className="ds-mobile-position-chip">보유 확인 중</span> : position ? <span className="ds-mobile-position-chip">보유 {P.qty(position.qty)}주 · <strong className={deskDirClass(position.pnl)}>{position.pnlRate === null ? "—" : `${position.pnlRate > 0 ? "+" : ""}${position.pnlRate.toFixed(2)}%`}</strong></span> : <span className="ds-mobile-position-chip">미보유</span>}
             {P.id === "kr" ? <MarketStatusBanner alerts={marketAlerts} /> : null}
           </div>
         </header>
@@ -253,7 +253,7 @@ export function DeskMobileSymbol({
             {fullscreen.open ? <Minimize2 className="ds-icon ds-icon--sm" /> : <Expand className="ds-icon ds-icon--sm" />}{fullscreen.open ? "축소" : "확대"}
           </button>
           <DeskPanelBoundary label="차트" resetKey={`${controller.selected}|${controller.timeframe}|${controller.session}`}>
-            <DeskChartPanel presentation={P} instrument={{ code: controller.selected, name: active?.name ?? controller.selected, exchange: active?.exchange }} theme={theme} candles={controller.candles} officialCandles={controller.officialCandles} indicators={controller.indicators} rsSeries={controller.rsSeries} rsNote={controller.overlay.rsNote} livePrice={controller.eventPrice} liveTs={controller.quoteStreamFresh ? controller.live.selected?.ts ?? null : null} ticks={controller.feedEnabled ? controller.live.ticks : undefined} candleAxis={controller.feedEnabled ? controller.overlay.candleAxis : undefined} candleAuthority={controller.feedEnabled ? controller.overlay.candleAuthority : undefined} persistenceCoverage={controller.feedEnabled ? controller.overlay.persistenceCoverage : undefined} deskChart={controller.feedEnabled ? controller.overlay.deskChart : undefined} sessionFormingBar={controller.feedEnabled ? controller.overlay.sessionFormingBar : undefined} liveBarPolicy={controller.feedEnabled ? controller.overlay.liveBarPolicy : undefined} onAuthorityBlocked={controller.reportCandleAuthorityBlocked} liveAxis={controller.feedEnabled && controller.quoteStreamFresh ? controller.live.selected?.axis ?? null : null} status={controller.slot("candles")} timeframe={controller.timeframe} onTimeframeChange={controller.setTimeframe} />
+            <DeskChartPanel selectedSession={controller.session} presentation={P} instrument={{ code: controller.selected, name: active?.name ?? controller.selected, exchange: active?.exchange }} theme={theme} candles={controller.candles} officialCandles={controller.officialCandles} indicators={controller.indicators} rsSeries={controller.rsSeries} rsNote={controller.overlay.rsNote} livePrice={controller.eventPrice} liveTs={controller.quoteStreamFresh ? controller.live.selected?.ts ?? null : null} ticks={controller.feedEnabled ? controller.live.ticks : undefined} candleAxis={controller.feedEnabled ? controller.overlay.candleAxis : undefined} candleAuthority={controller.feedEnabled ? controller.overlay.candleAuthority : undefined} persistenceCoverage={controller.feedEnabled ? controller.overlay.persistenceCoverage : undefined} deskChart={controller.feedEnabled ? controller.overlay.deskChart : undefined} sessionFormingBar={controller.feedEnabled ? controller.overlay.sessionFormingBar : undefined} liveBarPolicy={controller.feedEnabled ? controller.overlay.liveBarPolicy : undefined} onAuthorityBlocked={controller.reportCandleAuthorityBlocked} liveAxis={controller.feedEnabled && controller.quoteStreamFresh ? controller.live.selected?.axis ?? null : null} status={controller.slot("candles")} timeframe={controller.timeframe} onTimeframeChange={controller.setTimeframe} />
           </DeskPanelBoundary>
         </div>
 
@@ -270,7 +270,7 @@ export function DeskMobileSymbol({
       </div>
 
       <DeskMobileTicketSheet controller={controller} open={ticket.open} onClose={ticket.closeSheet} />
-      <DsConfirmSheet open={dataStatus.open} title="실데이터 상태" variant="info" cancelLabel="닫기" onClose={dataStatus.closeSheet}>
+      <DsConfirmSheet open={dataStatus.open} title="조회 상태" variant="info" cancelLabel="닫기" onClose={dataStatus.closeSheet}>
         <pre className="ds-mobile-data-status">{controller.statusTitle}</pre>
       </DsConfirmSheet>
     </main>

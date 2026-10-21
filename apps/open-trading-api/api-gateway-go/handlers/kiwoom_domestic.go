@@ -217,7 +217,7 @@ func executeKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderEx
 		return nil, err
 	}
 	if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
-		return nil, fmt.Errorf("kiwoom credentials not configured")
+		return nil, fiber.NewError(400, "kiwoom credentials not configured")
 	}
 	apiID := "kt10000"
 	if strings.EqualFold(req.Action, "SELL") {
@@ -229,7 +229,7 @@ func executeKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderEx
 	route := resolveKiwoomRouting(c, d, wantMarket)
 	route = applyKiwoomRequestedVenue(route, req.Venue)
 	if route.Block {
-		return fiber.Map{"status": "error", "message": route.Reason, "blocked": true}, nil
+		return nil, fiber.NewError(400, route.Reason)
 	}
 	return executeKiwoomRoutedOrder(c, d, profile, req, route, apiID)
 }
@@ -361,7 +361,7 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 		}
 	}
 	if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
-		return nil, fmt.Errorf("kiwoom credentials not configured")
+		return nil, fiber.NewError(400, "kiwoom credentials not configured")
 	}
 	// Read the original order afresh; neither the current session nor client
 	// input is evidence of the exchange where this order was submitted.

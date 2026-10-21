@@ -21,12 +21,15 @@ export type DeskInstrument = {
   name: string;
   /** 주문·상세 조회에 쓰는 원 거래소 코드(NAS/NYS/AMS 등). */
   exchange?: string;
+  /** Selected-symbol master lookup, independent of saved watchlist metadata. */
+  orderExchange?: string;
   /** Missing quote never removes list membership or invents zero. */
   price: number | null;
   rate: number | null;
   /** U7 retained source proof and local validation instant, never source acquisition. */
   quoteFrame?: import("./live/stream").LsTickFrame;
   quoteValidatedAt?: number;
+  quoteLabel?: string;
   /**
    * 사이드바 스파크라인이 그릴 **실측 체결가 꼬리**(오래된 값이 앞).
    * 없거나 2개 미만이면 곡선을 그리지 않는다 — 등락률을 시드로 난수 곡선을
@@ -47,6 +50,12 @@ export type DeskLevel = { px: number; qty: number };
  * 가격/잔량만 그리면 체결강도·호가강도·예상체결가·연결상태가 통째로 빠진다.
  */
 export type DeskOrderbookMeta = {
+  /** Display-only restored book; never a live trading input. */
+  displayOnly?: boolean;
+  priceDate?: string;
+  quotedAt?: string | null;
+  source?: string;
+  sessionLabel?: string;
   /** 체결강도(%) */
   tradeStrength: number | null;
   tradeStrengthStatus: "live" | "idle";
@@ -298,6 +307,7 @@ export type DeskOrder = {
    * 행을 세우면 병합 후 재정렬 때 React 가 행을 엉뚱하게 재사용한다.
    */
   orderNo?: string;
+  orderDate?: string;
   /** 주문 조직번호(ord_orgno) — KIS 취소/정정 요청의 필수 파라미터. */
   orgNo?: string;
   /** 종목 코드 — 주문 조회는 계좌 단위라 선택 종목과 다를 수 있다. */
@@ -534,7 +544,7 @@ export type DeskNewsItem = {
 /** 재무 5개년 시계열 — 매출/영업이익/순이익. */
 export type DeskFinancialSeries = {
   years: string[];
-  series: { label: string; values: number[]; unit: string }[];
+  series: { label: string; values: (number | null)[]; unit: string; failedPeriods?: string[] }[];
 };
 
 /**
@@ -577,7 +587,7 @@ export type DeskRatioSeriesGroup = {
    * 초기 구간처럼 값이 진짜 없는 기간이 있고, 0 으로 메꾸면 없는 값을
    * 지어내는 것이라 null 을 계약에 포함한다. 차트는 결측을 선 끊김으로 그린다.
    */
-  series: { label: string; values: (number | null)[]; unit: string }[];
+  series: { label: string; values: (number | null)[]; unit: string; failedPeriods?: string[] }[];
 };
 
 export type DeskRatioSeries = Record<
@@ -621,6 +631,8 @@ export type DeskAgentReport = {
 
 /** 증권사 계좌 — 4사(KIS/키움/LS/토스) 실전·모의. */
 export type DeskAccount = {
+  /** 마지막 성공 계좌 응답 시각. 실패 때 현재 시각으로 바꾸지 않는다. */
+  cachedAt?: string;
   /** 서버 지연 캐시 또는 마지막 계좌 조회 실패. 현재 수량 한도로 쓰지 않는다. */
   stale?: boolean;
   staleReason?: string;
@@ -638,9 +650,9 @@ export type DeskAccount = {
   cashReason?: string;
   totalEvalStatus?: "complete" | "partial";
   buyAmount: number | null;
-  evalAmount: number;
-  totalEval: number;
-  unrealized: number;
+  evalAmount: number | null;
+  totalEval: number | null;
+  unrealized: number | null;
   unrealizedRate: number | null;
   realized: number | null;
   realizedStatus?: string;
@@ -657,12 +669,12 @@ export type DeskHolding = {
   code: string;
   name: string;
   qty: number;
-  avgPrice: number;
-  lastPrice: number;
-  evalAmount: number;
-  pnl: number;
-  pnlRate: number;
-  weight: number;
+  avgPrice: number | null;
+  lastPrice: number | null;
+  evalAmount: number | null;
+  pnl: number | null;
+  pnlRate: number | null;
+  weight: number | null;
 };
 
 /** 보유 중일 때 종목 상단에 함께 띄우는 내 포지션 요약. */
@@ -671,10 +683,10 @@ export type DeskMyPosition = {
   qty: number;
   /** 주문 가능 수량이 별도로 제공될 때 실제 매도 상한으로 사용한다. */
   orderableQty?: number;
-  avgPrice: number;
-  lastPrice: number;
-  pnl: number;
-  pnlRate: number;
+  avgPrice: number | null;
+  lastPrice: number | null;
+  pnl: number | null;
+  pnlRate: number | null;
 };
 
 /** 데스크 메인 영역 탭에 계좌 추가. */

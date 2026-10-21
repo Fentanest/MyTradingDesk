@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -70,7 +69,7 @@ func TestLSTossRejectBrokerStop(t *testing.T) {
 	for _, b := range []AccountBroker{lsBroker{}, tossBroker{}} {
 		if _, err := b.PlaceOrder(nil, nil, "", stopReq); err == nil {
 			t.Errorf("%s.PlaceOrder with broker stop: expected error, got nil", b.Name())
-		} else if !strings.Contains(err.Error(), "잔류 스톱") {
+		} else if err.Error() != executionProviderDisplay(b.Name())+" 스톱 주문 미지원" {
 			t.Errorf("%s.PlaceOrder error = %q, want broker-stop-unsupported message", b.Name(), err.Error())
 		}
 	}

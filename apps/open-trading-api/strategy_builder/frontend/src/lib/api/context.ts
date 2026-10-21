@@ -79,7 +79,9 @@ export interface ContextPanelMeta {
     title: string;
     category?: string;
     group_kind?: "statement" | "ratio" | string;
-    granularity?: string;
+    granularity?: string | null;
+    status?: string;
+    failed_periods?: string[];
     unit_label?: string;
     periods: string[];
     note?: string;

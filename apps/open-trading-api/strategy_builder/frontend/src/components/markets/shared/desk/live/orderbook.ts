@@ -1,3 +1,6 @@
+import { apiGet, ApiError } from "@/lib/api/client";
+import type { LsRealtimeOrderbook } from "@/lib/api/market";
+import type { DeskLiveContext, DeskDomainPatch } from "./types";
 /**
  * 호가 사다리 매핑 — REST 스냅샷과 SSE 프레임이 **같은 함수**를 쓰기 위한 공용.
  *
@@ -48,7 +51,7 @@ export function mergeDeskOrderbook(
   return {
     asks: polled.asks,
     bids: polled.bids,
-    meta: meta?.origin === "live"
+    meta: meta?.origin === "live" && !meta.displayOnly
       ? { ...meta, connected: connection.connected, disconnectNote: connection.disconnectNote }
       : meta,
   };
@@ -145,4 +148,55 @@ export function ladderPeakQty(asks: DeskLevel[], bids: DeskLevel[]): number {
 export function ladderBarWidth(qty: number, peak: number): string {
   if (!(qty > 0) || !(peak > 0)) return "0%";
   return `${Math.min(100, (qty / peak) * 100)}%`;
+}
+
+/** P12 display endpoint: identity, original date and time come from the response. */
+export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" | "us"): Promise<DeskDomainPatch> {
+  const axis = market === "kr" ? ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[ctx.session]
+    : ctx.session === "pre" ? "premarket" : ctx.session || "regular";
+  if (!axis) throw new Error("호가 조회 실패");
+  const params = new URLSearchParams({ codes: ctx.code, market, include_stale: "true", [market === "kr" ? "venue" : "session"]: axis });
+  type Book = LsRealtimeOrderbook & {
+    quote_axis: string; price_date: string; quoted_at: string | null; source: string;
+    kind: string; display_only: boolean; query_failed: boolean;
+  };
+  type Response = { market: string; quote_axis: string; orderbooks: Book[]; query_failed?: boolean };
+  let response: Response;
+  try {
+    response = await apiGet<Response>(`/api/markets/realtime/orderbook?${params}`, { signal: ctx.signal });
+  } catch (error) {
+    // Failure remains visible even when the response carries a valid last observation.
+    if (!(error instanceof ApiError) || !error.payload || !("orderbooks" in error.payload)) throw error;
+    response = error.payload as unknown as Response;
+    response = { ...response, query_failed: true };
+  }
+  const book = response.market === market && response.quote_axis === axis
+    ? response.orderbooks?.find(row => row.stock_code === ctx.code && row.quote_axis === axis && row.present) : undefined;
+  if (!book || !book.price_date || !book.source) throw new Error("호가 자료 없음");
+  const { asks, bids } = buildLsLadder(book);
+  if (!asks.length && !bids.length) throw new Error("호가 자료 없음");
+  const zone = market === "us" ? "America/New_York" : "Asia/Seoul";
+  const when = book.quoted_at && Number.isFinite(Date.parse(book.quoted_at))
+    ? new Intl.DateTimeFormat("ko-KR", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(book.quoted_at))
+    : `${book.price_date} · 시각 없음`;
+  return {
+    overlay: { asks, bids, orderbookMeta: {
+      tradeStrength: null, tradeStrengthStatus: "idle", orderbookStrength: deriveOrderbookStrength(book.total_bid_volume, book.total_ask_volume),
+      expectedPrice: null, expectedVolume: null, spread: ladderSpread(asks, bids), origin: "live", connected: false,
+      syncedAt: `${when} ${market === "us" ? "ET" : "KST"}`, ts: book.recv_ts, receivedAt: performance.now(),
+      orderEntryOnly: false, displayOnly: true, priceDate: book.price_date, quotedAt: book.quoted_at, source: book.source,
+      sessionLabel: ({ krx: "KRX", nxt: "NXT", unified: "통합", regular: "정규장", premarket: "프리마켓", after: "애프터", daytime: "주간거래" } as Record<string, string>)[axis],
+      ...(market === "kr" ? { axis: ctx.session as "J" | "NX" | "UN" } : {}),
+      error: response.query_failed || book.query_failed ? "호가 조회 실패 · 마지막 호가" : null,
+    } },
+    partialNote: response.query_failed || book.query_failed ? "호가 조회 실패 · 마지막 호가" : undefined,
+  };
+}
+
+export function bookObservationLabel(book: { date?: string; hotime?: string; tz?: string }): string {
+  const date = (book.date ?? "").replaceAll("-", "");
+  const time = (book.hotime ?? "").replaceAll(":", "");
+  const zone = book.tz === "Asia/Seoul" ? "KST" : book.tz === "America/New_York" ? "ET" : "";
+  if (!/^\d{8}$/.test(date) || !/^\d{6}$/.test(time) || !zone) return "호가 시각 없음";
+  return `${date.slice(0,4)}-${date.slice(4,6)}-${date.slice(6)} ${time.slice(0,2)}:${time.slice(2,4)}:${time.slice(4)} ${zone}`;
 }

@@ -2,7 +2,7 @@
  * Account API
  */
 
-import { apiGet, apiGetSharedExecution, type ApiResponse } from "./client";
+import { ApiError, apiGet, apiGetSharedExecution, type ApiResponse } from "./client";
 import type { AccountInfo, Holding, Balance, BuyableInfo } from "@/types/account";
 
 export async function getAccountInfo(): Promise<ApiResponse<AccountInfo>> {
@@ -16,8 +16,19 @@ export async function getHoldings(): Promise<ApiResponse<Holding[]>> {
   return apiGet<ApiResponse<Holding[]>>("/api/domestic-stock/account/holdings");
 }
 
-export async function getBalance(): Promise<ApiResponse<Balance>> {
-  return apiGet<ApiResponse<Balance>>("/api/domestic-stock/account/balance");
+export type BalanceResult = ApiResponse<Omit<Balance, "deposit" | "total_eval"> & {
+  deposit: number | null; total_eval: number | null; cached_at?: string;
+  cash_state?: "actual" | "unavailable"; valuation_status?: "complete" | "partial";
+}> & { stale?: boolean; stale_reason?: string };
+
+export async function getBalance(): Promise<BalanceResult> {
+  try {
+    return await apiGet<BalanceResult>("/api/domestic-stock/account/balance");
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.statusCode !== 502 ||
+        error.payload?.stale !== true || !error.payload.data) throw error;
+    return error.payload as BalanceResult;
+  }
 }
 
 export async function getBuyableAmount(

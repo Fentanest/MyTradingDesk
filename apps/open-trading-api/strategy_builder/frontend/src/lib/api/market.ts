@@ -3,7 +3,7 @@ import { apiGetIntraday, type IntradayCarrier } from "./intraday-http";
  * Market API
  */
 
-import { apiGet, buildApiUrl, type ApiRequestOptions } from "./client";
+import { ApiError, apiGet, buildApiUrl, type ApiRequestOptions } from "./client";
 import { decodeTodayMinute, type TodayMinuteResponse } from "./today-minute";
 import { decodeAftermarketSupport, type AftermarketSupport } from "./aftermarket-support";
 import { decodePersistenceCoverage, type PersistenceCoverage } from "./n7s9-lrh";
@@ -575,6 +575,8 @@ export type LastKnownPriceQuote = {
 };
 
 export type LastKnownPricesResponse = {
+  query_failed?: boolean;
+  status?: "success" | "error";
   source: string;
   market: "kr" | "us";
   quote_axis: LastKnownPriceAxis;
@@ -635,6 +637,8 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
     market: raw.market,
     quote_axis: raw.quote_axis,
     quotes,
+    ...(raw.query_failed === true ? { query_failed: true } : {}),
+    ...(raw.status === "error" ? { status: "error" as const } : {}),
   };
 }
 
@@ -651,10 +655,20 @@ export async function getLastKnownPrices(
   });
   if (market === "kr") params.set("venue", axis);
   else params.set("session", axis);
-  return decodeLastKnownPrices(await apiGet<unknown>(
-    `/api/markets/realtime/prices?${params.toString()}`,
-    options,
-  ));
+  try {
+    return decodeLastKnownPrices(await apiGet<unknown>(
+      `/api/markets/realtime/prices?${params.toString()}`, options,
+    ));
+  } catch (error) {
+    if (options?.signal?.aborted || !(error instanceof ApiError) || error.statusCode !== 502) throw error;
+    const last = decodeLastKnownPrices(error.payload);
+    if (!last.quotes.some(quote => quote.price !== null) ||
+        last.market !== market || last.quote_axis !== axis || last.quotes.some(
+      (quote) => quote.market !== market || quote.quote_axis !== axis || !stockCodes.includes(quote.symbol),
+    )) throw error;
+    // This endpoint is display-only. Keep the failed lookup explicit with the saved timestamps.
+    return { ...last, status: "error", query_failed: true };
+  }
 }
 
 /**

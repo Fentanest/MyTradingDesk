@@ -412,6 +412,7 @@ export type DeskLiveQuoteFrame = {
 
 /** 호가 스트림 한 프레임 — 사다리 순서는 `fetchOrderbook` 과 동일 규약. */
 export type DeskLiveBookFrame = {
+  quotedLabel?: string;
   code: string;
   /** 먼 매도호가가 배열 앞(사다리 상단). */
   asks: DeskLevel[];
@@ -624,6 +625,7 @@ export type DeskNoticeContext = {
  */
 export type DeskOrderNotice = {
   orderNo: string;
+  orderDate?: string;
   /** 어댑터 정규화 코드(국장 6자리 / 미장 심볼). */
   code: string;
   name: string;
@@ -644,6 +646,7 @@ export type DeskOrderNotice = {
  */
 export type DeskDomainPatch = {
   quoteError?: string;
+  retainOrders?: boolean;
   overlay: DeskLiveOverlay;
   /** 일부 섹션의 실데이터가 비었을 때 그 사유(상태 칩 title 노출). */
   partialNote?: string;
@@ -657,6 +660,8 @@ export type DeskDomainPatch = {
 export type DeskDomainFetcher = (ctx: DeskLiveContext) => Promise<DeskDomainPatch>;
 
 /** 도메인 내부의 별도 lazy 소스 상태(기록 보기·주문 이력). */
+export type DeskOrderCheckResult = boolean | "history_unsupported";
+
 export type DeskAuxiliaryStatus = {
   phase: "pending" | "live" | "failed" | "unsupported";
   reason?: string;
@@ -858,11 +863,12 @@ export type DeskMarketRules = {
 /** 동기화 시각 라벨(HH:MM:SS, 로컬). */
 export function nowTimeLabel(): string {
   return new Date().toLocaleTimeString("ko-KR", {
+    timeZone: "Asia/Seoul",
     hour12: false,
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-  });
+  }) + " KST";
 }
 
 export function errorMessage(error: unknown, fallback: string): string {

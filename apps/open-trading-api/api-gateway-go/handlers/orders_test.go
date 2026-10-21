@@ -243,8 +243,8 @@ func TestNormalizeMutationPayloadBytesAddsStructuredFields(t *testing.T) {
 	if got := asString(payload["trace_id"]); got != "mut-test" {
 		t.Fatalf("expected trace_id mut-test, got %q", got)
 	}
-	if retryable, ok := payload["retryable"].(bool); !ok || !retryable {
-		t.Fatalf("expected retryable=true, got %#v", payload["retryable"])
+	if retryable, ok := payload["retryable"].(bool); !ok || retryable {
+		t.Fatalf("a broker 429 is a received rejection, not a pre-send retry: %#v", payload["retryable"])
 	}
 	if got := asString(payload["upstream_status"]); got != "429" {
 		t.Fatalf("expected upstream_status=429, got %q", got)

@@ -196,7 +196,7 @@ test("N18 A1F A0 경계·4사 제출 차단과 기존 취소 조작 유지", asy
     await switchProvider(page, fixture, provider);
     await expect(page.getByTestId("desk-submit-reason")).toHaveText(N18_A0_REASON);
     await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeDisabled();
-    await expect(page.getByTestId("order-aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+    await expect(page.getByTestId("order-aftermarket-support-note")).toHaveCount(0);
   }
   expect(fixture.executeCalls).toBe(0);
 

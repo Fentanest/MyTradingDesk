@@ -162,11 +162,11 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 	}
 	response, err := executeOverseasCall(c, d, executionProfile(c, d), prepared)
 	if err != nil {
-		recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "error", StatusCode: fiber.StatusBadGateway, Message: err.Error(), Request: requestSnapshot})
+		recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "error", StatusCode: brokerErrorStatus(err), Message: err.Error(), Request: requestSnapshot})
 		if result, ok := maybeLSResultIndeterminateJSON(c, err); ok {
 			return result
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return formatBrokerErr(c, err)
 	}
 	response["broker"] = broker.Name()
 	response["session_policy"] = policy
@@ -294,17 +294,17 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 	switch call.Provider {
 	case "kiwoom":
 		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
-			return nil, fmt.Errorf("kiwoom credentials not configured")
+			return nil, fiber.NewError(400, "kiwoom credentials not configured")
 		}
 		_, raw, err = d.Kiwoom.Call(c.Context(), profile, call.Resource, call.Selector, call.Body)
 	case "ls":
 		if d.LS == nil || !d.LS.Available(profile) {
-			return nil, fmt.Errorf("ls credentials not configured")
+			return nil, fiber.NewError(400, "ls credentials not configured")
 		}
 		_, raw, err = d.LS.Call(c.Context(), profile, call.Resource, call.Selector, call.Body)
 	case "toss":
 		if d.Toss == nil || !d.Toss.Available(profile) {
-			return nil, fmt.Errorf("toss credentials not configured")
+			return nil, fiber.NewError(400, "toss credentials not configured")
 		}
 		_, raw, err = d.Toss.Call(c.Context(), profile, call.HTTPMethod, call.Resource, call.Body, true)
 	}
