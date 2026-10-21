@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional
 
+from ._runtime_clock import iso_timestamp, utc_now
 from .docx_export import DocxSectionSpec
 
 
@@ -228,7 +229,7 @@ def finalize_completed_run(
     final_state_log_file: Any,
     rebuild_grouped_sections_fn: Any,
     refresh_report_views_fn: Any,
-    now_fn: Any = datetime.now,
+    now_fn: Any = utc_now,
 ) -> None:
     with run.lock:
         run.signal = signal
@@ -240,12 +241,12 @@ def finalize_completed_run(
         run.final_state_log_file = str(final_state_log_file)
         run.final_decision_markdown = final_state.get("final_trade_decision")
         run.status = "completed"
-        run.completed_at = now_fn().isoformat(timespec="seconds")
+        run.completed_at = iso_timestamp(now_fn())
         for agent in run.agent_status:
             run.agent_status[agent] = "completed"
         rebuild_grouped_sections_fn(run)
         refresh_report_views_fn(run)
-        timestamp = now_fn().strftime("%H:%M:%S")
+        timestamp = iso_timestamp(now_fn())
         run.messages.append(
             {
                 "timestamp": timestamp,

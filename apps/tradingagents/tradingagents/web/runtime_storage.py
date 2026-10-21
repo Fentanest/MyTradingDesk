@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from .docx_export import DocxSectionSpec, _build_single_section_docx
+from .runtime_serialization import sanitize_request_payload
 from tradingagents.report_artifacts import build_indexed_report_artifact_filename
 
 
@@ -41,6 +42,8 @@ def persist_run_snapshot(
         return
     snapshot_path.parent.mkdir(parents=True, exist_ok=True)
     payload = serialize_run(run)
+    if getattr(run, "submitted_request", None) is not None:
+        payload["submitted_request"] = sanitize_request_payload(run.submitted_request)
     snapshot_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",

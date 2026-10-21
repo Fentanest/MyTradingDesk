@@ -53,7 +53,7 @@ _NEXT_FIELD_RE = re.compile(
 )
 
 
-def _coerce_timestamp(value: datetime | str | None) -> str:
+def _coerce_timestamp(value: datetime | str | None) -> str | None:
     if isinstance(value, datetime):
         return value.isoformat(timespec="seconds")
     if isinstance(value, str):
@@ -70,7 +70,7 @@ def _coerce_timestamp(value: datetime | str | None) -> str:
                 except ValueError:
                     continue
             return text
-    return datetime.now().isoformat(timespec="seconds")
+    return None
 
 
 def _extract_markdown_field(

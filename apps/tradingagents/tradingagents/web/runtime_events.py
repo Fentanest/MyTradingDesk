@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from typing import Any, Callable
 
 from tradingagents.message_utils import classify_message_type
+
+from ._runtime_clock import iso_timestamp, utc_now
 
 
 def append_message_event(
@@ -17,7 +18,7 @@ def append_message_event(
     if not content or not content.strip():
         return
     event = {
-        "timestamp": datetime.now().strftime("%H:%M:%S"),
+        "timestamp": iso_timestamp(utc_now()),
         "type": message_type,
         "content": content,
     }
@@ -44,7 +45,7 @@ def append_tool_call_event(
         except TypeError:
             payload = str(args)
     event = {
-        "timestamp": datetime.now().strftime("%H:%M:%S"),
+        "timestamp": iso_timestamp(utc_now()),
         "name": tool_name,
         "args": payload,
     }

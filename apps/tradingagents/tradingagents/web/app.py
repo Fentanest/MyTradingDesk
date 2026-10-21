@@ -32,6 +32,7 @@ from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.credential_observability import credential_status
 
 from .runtime import TradingAgentsWebManager
+from .runtime_control_service import ClientRequestConflict
 from .http_errors import install_error_handlers
 from .watch_bot_bridge import (
     TradePlanInputError,
@@ -44,6 +45,7 @@ class RunCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ticker: str
+    client_request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     analysis_date: str
     analysts: List[str] = Field(default_factory=lambda: ["market", "social", "news", "fundamentals"])
     research_depth: int = 3
@@ -153,8 +155,12 @@ def api_runs() -> List[Dict[str, Any]]:
 def api_create_run(payload: RunCreateRequest) -> Dict[str, str]:
     try:
         run_id = manager.submit_run(payload.model_dump())
+    except ClientRequestConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.client_request_id is not None:
+        return {"run_id": run_id, "status": manager.get_run(run_id)["status"]}
     return {"run_id": run_id}
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable
 
+from ._runtime_clock import iso_timestamp, utc_now
 from .runtime_model import RunCancelledError
 
 
@@ -10,10 +11,10 @@ def start_queued_run(
     run: Any,
     *,
     persist_run_snapshot: Callable[[Any], None],
-    now_fn: Callable[[], datetime] = datetime.now,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> None:
     run.status = "running"
-    run.started_at = now_fn().isoformat(timespec="seconds")
+    run.started_at = iso_timestamp(now_fn())
     persist_run_snapshot(run)
 
 
@@ -21,14 +22,14 @@ def cancel_run_status(
     run: Any,
     *,
     persist_run_snapshot: Callable[[Any], None],
-    now_fn: Callable[[], datetime] = datetime.now,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> None:
     with run.lock:
         run.status = "cancelled"
-        run.completed_at = now_fn().isoformat(timespec="seconds")
+        run.completed_at = iso_timestamp(now_fn())
         run.messages.append(
             {
-                "timestamp": now_fn().strftime("%H:%M:%S"),
+                "timestamp": iso_timestamp(now_fn()),
                 "type": "시스템",
                 "content": "사용자 요청으로 분석을 강제 중지했습니다.",
             }
@@ -41,15 +42,15 @@ def fail_run(
     exc: Exception,
     *,
     persist_run_snapshot: Callable[[Any], None],
-    now_fn: Callable[[], datetime] = datetime.now,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> None:
     with run.lock:
         run.status = "failed"
         run.error = f"{type(exc).__name__}: {exc}"
-        run.completed_at = now_fn().isoformat(timespec="seconds")
+        run.completed_at = iso_timestamp(now_fn())
         run.messages.append(
             {
-                "timestamp": now_fn().strftime("%H:%M:%S"),
+                "timestamp": iso_timestamp(now_fn()),
                 "type": "시스템",
                 "content": f"실행 실패: {type(exc).__name__}: {exc}",
             }

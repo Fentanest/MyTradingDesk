@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime
 import threading
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from tradingagents.tickers import is_crypto_ticker
+
+from ._runtime_clock import iso_timestamp, utc_now
 
 
 @dataclass
@@ -13,7 +14,7 @@ class AnalysisRun:
     run_id: str
     request: Dict[str, Any]
     status: str = "queued"
-    created_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    created_at: Optional[str] = field(default_factory=lambda: iso_timestamp(utc_now()))
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
     ticker: str = ""
@@ -24,8 +25,8 @@ class AnalysisRun:
     report_sections: Dict[str, Optional[str]] = field(default_factory=dict)
     current_report_section: Optional[str] = None
     current_report_markdown: Optional[str] = None
-    messages: List[Dict[str, str]] = field(default_factory=list)
-    tool_calls: List[Dict[str, str]] = field(default_factory=list)
+    messages: List[Dict[str, Any]] = field(default_factory=list)
+    tool_calls: List[Dict[str, Any]] = field(default_factory=list)
     stats: Dict[str, int] = field(default_factory=lambda: {"llm_calls": 0, "tool_calls": 0, "tokens_in": 0, "tokens_out": 0})
     signal: Optional[str] = None
     wall_time_summary: Optional[str] = None
@@ -54,6 +55,8 @@ class AnalysisRun:
     # 이 값을 확인해 RunCancelledError를 던지고 status를 cancelled로 정리한다.
     cancel_requested: bool = field(default=False, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Submission identity stays unchanged when restart adjusts execution options.
+    submitted_request: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
 
 class RunCancelledError(Exception):

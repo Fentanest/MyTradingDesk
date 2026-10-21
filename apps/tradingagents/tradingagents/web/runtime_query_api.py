@@ -16,7 +16,7 @@ def build_run_list_payloads(
     *,
     serialize_run_summary_fn: Callable[..., Dict[str, Any]],
 ) -> list[Dict[str, Any]]:
-    ordered_runs = sorted(runs, key=lambda item: item.created_at, reverse=True)
+    ordered_runs = sorted(runs, key=lambda item: item.created_at or "", reverse=True)
     return [serialize_run_summary_fn(run, queue_snapshot) for run in ordered_runs]
 
 

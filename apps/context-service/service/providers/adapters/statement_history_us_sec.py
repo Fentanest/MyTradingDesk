@@ -6,15 +6,15 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
 import re
+from datetime import date
 from typing import Any
 
 import pandas as pd
 
-from .us_sec import _request_companyfacts, _resolve_company_meta
+from ._clock import et_now
 from .us_finnhub import _get as _finnhub_get
-
+from .us_sec import _request_companyfacts, _resolve_company_meta
 
 _ACCOUNT_TAGS: dict[str, dict[str, tuple[str, ...]]] = {
     "income": {
@@ -362,7 +362,7 @@ def get_us_sec_dataframes(
     if not company:
         return {}, {}
     payload = _request_companyfacts(company["cik"])
-    cutoff = curr_date or datetime.now().strftime("%Y-%m-%d")
+    cutoff = curr_date or et_now().strftime("%Y-%m-%d")
     annual = _build_frames(payload, "annual", cutoff)
     quarterly = _build_frames(payload, "quarterly", cutoff)
     aux = {
