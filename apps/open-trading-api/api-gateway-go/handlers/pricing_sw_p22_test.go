@@ -141,12 +141,8 @@ func TestSWP22F3SettingsSavedOverrideIndependentOfCurrent(t *testing.T) {
 				if err := json.Unmarshal(row.UserOverride, &saved); err != nil || !reflect.DeepEqual(saved, patch) {
 					t.Fatalf("saved patch lost: override=%s error=%v", row.UserOverride, err)
 				}
-				if tc.observed {
-					if row.Current["resolution_status"] != "user_asserted" || row.Current["notional_rate"] != "0.0002" {
-						t.Fatalf("saved rate must take precedence: %+v", row.Current)
-					}
-				} else if row.Current != nil {
-					t.Fatalf("fund tax eligibility changed: %+v", row.Current)
+				if row.Current["resolution_status"] != "user_asserted" || row.Current["notional_rate"] != "0.0002" {
+					t.Fatalf("saved rate must take precedence: %+v", row.Current)
 				}
 			}
 			if !found || source.calls.Load() != 0 {
@@ -340,6 +336,104 @@ func TestSWP22F4UserRatePrecedesObservedRate(t *testing.T) {
 			after, _ := deps.PortfolioRefresh.Latest()
 			if !reflect.DeepEqual(after.Overview.Accounts[0].BrokerCommissionRates, cache.Overview.Accounts[0].BrokerCommissionRates) || source.calls.Load() != 0 {
 				t.Fatal("observed rate changed or broker fetch triggered")
+			}
+		})
+	}
+}
+
+func TestSWP22F6FundUserCommission(t *testing.T) {
+	for _, tc := range []struct {
+		name, broker string
+		override     bool
+	}{
+		{"ls_override", "ls", true},
+		{"ls_without_override", "ls", false},
+		{"toss_override", "toss", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 10, 21, 1, 0, 0, 0, time.UTC)
+			deps, source, ref := pricingFixtureDepsWithHoldings(t, []portfoliomodel.Holding{{
+				Market: "kr", Symbol: "069500", ListingBoard: "KOSPI", InstrumentType: "ETF", Currency: "KRW",
+				Quantity: 10, AveragePrice: 90000, PurchaseAmount: 900000, EvaluationAmount: 1000000,
+			}})
+			cache, _ := deps.PortfolioRefresh.Latest()
+			cache.Overview.Accounts[0].Broker = tc.broker
+			if tc.broker == "toss" {
+				cache.Overview.Accounts[0].BrokerCommissionRates = []portfoliomodel.BrokerCommissionRate{{Market: "KR", Rate: "0.0001", ObservedAt: now}}
+			}
+			deps.PortfolioRefresh.SeedCachePinned(cache)
+			deps.PricingSettings.SetKnownAccounts(map[string]string{ref: tc.broker})
+			rowID := tc.broker + ".kr.etf.krx"
+			if tc.override {
+				if _, err := deps.PricingSettings.SavePatch(ref, tc.broker, rowID, map[string]string{"/notional_rate": "0.00015"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source.calls.Store(0)
+			app := fiber.New()
+			RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+			app.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCostsAt(c, deps, now) })
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var settings struct {
+				Data pricingSettingsDTO `json:"data"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&settings); err != nil || response.StatusCode != 200 {
+				t.Fatalf("settings status=%d err=%v", response.StatusCode, err)
+			}
+			found := false
+			for _, row := range settings.Data.Rows {
+				if row.RowID != rowID {
+					continue
+				}
+				found = true
+				if tc.override {
+					if row.Current == nil || row.Current.NotionalRate == nil || *row.Current.NotionalRate != "0.00015" || row.Current.Resolution != "user_asserted" ||
+						row.UserOverride["/notional_rate"] != "0.00015" || row.CalculationBadgeCode != "commission_only_tax_unavailable" || row.CalculationBadge != "수수료 계산 · 과세 유형 미확인" {
+						t.Errorf("user commission settings: %+v", row)
+					}
+				} else if row.Current != nil || row.UserOverride != nil || row.CalculationBadgeCode != "fund_tax_type_unavailable" || row.CalculationBadge != "과세 유형 확인 전 계산 보류" {
+					t.Errorf("unverified commission settings: %+v", row)
+				}
+			}
+			if !found {
+				t.Fatal("fund settings row missing")
+			}
+			body := `{"account_ref":"` + ref + `","venue_axis":"J","prices":[{"market":"kr","symbol":"069500","price":"100000","quoted_at":"` + now.Format(time.RFC3339Nano) + `"}]}`
+			response, err = app.Test(httptest.NewRequest(http.MethodPost, "/projection", strings.NewReader(body)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var projection struct {
+				Data struct {
+					Projections []projectionHoldingDTO `json:"projections"`
+				} `json:"data"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&projection); err != nil || response.StatusCode != 200 || len(projection.Data.Projections) != 1 {
+				t.Fatalf("projection status=%d body=%+v err=%v", response.StatusCode, projection, err)
+			}
+			row := projection.Data.Projections[0]
+			if row.LiquidationCost.Amount != nil || row.ProjectedAfterCostReturnPct != nil {
+				t.Errorf("unknown tax must prevent complete totals: %+v", row)
+			}
+			if tc.override {
+				if row.Status != "partial" || row.LiquidationCost.Status != "partial" || row.Reason != "fund_tax_type_unavailable" || len(row.Components) != 2 {
+					t.Fatalf("user commission must remain partially resolved: %+v", row)
+				}
+				commission, tax := row.Components[0], row.Components[1]
+				if commission.ComponentID != "broker_commission" || commission.Amount == nil || *commission.Amount != "150" || commission.Source == nil || *commission.Source != "overlay" || commission.Status != "resolved" ||
+					tax.ComponentID != "kr_fund_tax" || tax.Status != "unavailable" || tax.Amount != nil {
+					t.Errorf("commission or unknown tax: %+v", row.Components)
+				}
+			} else if row.Status != "unavailable" || row.LiquidationCost.Status != "unavailable" || row.Reason != "fund_tax_type_and_commission_unavailable" || len(row.Components) != 0 {
+				t.Errorf("no override must preserve unavailable result: %+v", row)
+			}
+			if source.calls.Load() != 0 {
+				t.Fatal("broker fetch triggered")
 			}
 		})
 	}

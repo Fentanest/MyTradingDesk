@@ -45,6 +45,17 @@ func TestN4ETFComponentGate(t *testing.T) {
 					input.Observed = &ObservedCost{Mode: "covered_components", CoveredComponents: map[string]string{"broker_commission": "33"}, Currency: "KRW", Price: input.Price, Quantity: input.Quantity, ObservedAt: input.CalculatedAt}
 				}
 				// Neither tax classification nor acquisition basis is an accepted input.
+				// F6: user-entered commission is retained; tax still prevents a complete total.
+				if mode == "static_eligible" {
+					result, err := contract.Resolve(input)
+					if err != nil || result.Status != "partial" || result.Reason != "fund_tax_type_unavailable" ||
+						result.TotalCost != nil || result.ProjectedAfterCostReturnPct != nil || len(result.Components) != 2 ||
+						amountFor(result.Components, "broker_commission") != "33" || result.Components[0].Source == nil || *result.Components[0].Source != "overlay" ||
+						result.Components[1].ComponentID != "kr_fund_tax" || result.Components[1].Amount != nil || result.Components[1].Status != "unavailable" {
+						t.Fatalf("user commission or unknown tax: %+v err=%v", result, err)
+					}
+					return
+				}
 				assertN4ETFBlocked(t, contract, input)
 			})
 		}

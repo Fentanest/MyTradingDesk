@@ -141,9 +141,10 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	// Holding/catalog inputs have no domestic-equity tax classification. See
 	// portfolio/model.go Holding and handlers/portfolio_source.go catalog mapping.
 	fundTaxUnknown := RequiresFundTaxType(input.Market, input.InstrumentType)
-	if fundTaxUnknown && input.Broker != "kis" && input.Broker != "kiwoom" {
+	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
+	// User-entered fund commission is usable even without an official broker rate.
+	if fundTaxUnknown && input.Broker != "kis" && input.Broker != "kiwoom" && commission.source != "overlay" {
 		reason := "fund_tax_type_unavailable"
-		commission, _, _ := contract.resolveCommission(input, notional, quantity)
 		_, observedRate := contract.resolveObservedCommission(input, notional, quantity)
 		observed, validObserved := contract.applicableObserved(input, price, quantity)
 		coveredCommission := validObserved && observed.Mode == "covered_components" && observed.CoveredComponents["broker_commission"] != ""
@@ -153,7 +154,6 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		return ResolveResult{Status: "unavailable", Reason: reason, Components: []ComponentResult{}}, nil
 	}
 
-	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
 	// Explicit commission input replaces the opaque total with commission and official taxes.
 	if observed, ok := contract.applicableObserved(input, price, quantity); !fundTaxUnknown && commission.source != "overlay" && ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
 		amount, _ := parseNonNegativeDecimal(*observed.OpaqueAmount)

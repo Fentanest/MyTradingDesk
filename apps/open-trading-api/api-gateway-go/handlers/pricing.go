@@ -321,7 +321,7 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			current = observedSettingsCharge(current, row.Market, selectedAccount.BrokerCommissionRates)
 		}
 		var currentValue *pricingmodel.ChargeFields
-		fundCommission := row.Broker == "kis" || row.Broker == "kiwoom"
+		fundCommission := row.Broker == "kis" || row.Broker == "kiwoom" || current.Resolution == "user_asserted"
 		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, false, fundCommission)
 		if current.ResolverEligible && current.Resolution != "unverified" && (!pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) || fundCommission) {
 			currentValue = &current
