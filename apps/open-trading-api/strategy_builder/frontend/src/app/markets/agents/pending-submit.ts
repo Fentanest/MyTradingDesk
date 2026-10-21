@@ -18,17 +18,35 @@ export interface PendingSubmit {
   payload: TradingAgentsCreateRunRequest;
   /** 이 번호로 보낸 횟수 — 최초 전송(1)의 400/422 만 확정 실패다. */
   attempts: number;
+  /** 최초 전송 시각(ms) — 서버 중복 방지 기간 안인지 판단한다. */
+  firstSentAt?: number;
 }
 
-type KeyValueStore = Pick<Storage, "getItem" | "setItem">;
+type KeyValueStore = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/**
+ * 서버 중복 방지 기간: 같은 client_request_id 는 기존 실행 생성 뒤 24시간 동안만 새 실행을 만들지 않는다
+ * (apps/tradingagents/tradingagents/web/runtime_control_service.py 의 `timedelta(hours=24)`, SW-P23-F2 5a23feb5:77).
+ * 서버가 이 값을 내려 주는 API 는 없다. 화면은 브라우저·서버 시계 차이를 감안해 1시간 일찍 기간 밖으로 본다.
+ */
+export const SERVER_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const CLOCK_MARGIN_MS = 60 * 60 * 1000;
+
+/** 재전송해도 서버가 기존 실행을 돌려주는 기간 안인가. 최초 전송 시각을 모르면 기간 밖으로 본다. */
+export function resendWithinWindow(pending: PendingSubmit, now: number): boolean {
+  return typeof pending.firstSentAt === "number" && now - pending.firstSentAt < SERVER_DEDUPE_WINDOW_MS - CLOCK_MARGIN_MS;
+}
 
 const STORAGE_KEY = "agents-pending-submits";
 
-/** 같은 분석인지 — 요청 번호를 뺀 입력 전체. */
+/**
+ * 같은 분석인지 — 요청 번호를 뺀 입력 전체. 분석가는 서버(runtime_submit.py:38-39)처럼 선택 집합으로 본다
+ * (순서·중복 무시). 서버가 기본 순서로 다시 정렬하므로 순서만 다른 선택은 같은 분석이다.
+ */
 export function submitKey(payload: TradingAgentsCreateRunRequest): string {
   const { client_request_id: _ignored, ...rest } = payload;
   void _ignored;
-  return JSON.stringify(rest);
+  return JSON.stringify({ ...rest, analysts: [...new Set(rest.analysts)].sort() });
 }
 
 export function newRequestId(): string {
@@ -44,8 +62,14 @@ export function settlesOnError(error: unknown, attempt: number): boolean {
   return attempt === 1 && (status === 400 || status === 422);
 }
 
-export function createPendingStore(getStore: () => KeyValueStore | null, makeId: () => string = newRequestId) {
+export function createPendingStore(
+  getStore: () => KeyValueStore | null,
+  makeId: () => string = newRequestId,
+  now: () => number = Date.now,
+) {
   const memory = new Map<string, PendingSubmit>();
+  // 마지막 저장소 쓰기가 실패했으면 저장소 사본은 낡았다 — 메모리만 믿는다(확정·삭제가 되살아나지 않게).
+  let storageInSync = true;
 
   const readStored = (): Record<string, PendingSubmit> => {
     try {
@@ -60,7 +84,7 @@ export function createPendingStore(getStore: () => KeyValueStore | null, makeId:
   /** 메모리와 저장소 기록을 합친다. 같은 입력이면 보낸 횟수가 많은 쪽(더 최근)을 쓴다. */
   const all = (): Map<string, PendingSubmit> => {
     const merged = new Map<string, PendingSubmit>();
-    for (const record of Object.values(readStored())) {
+    for (const record of storageInSync ? Object.values(readStored()) : []) {
       if (typeof record?.id === "string" && typeof record.key === "string" && record.payload) merged.set(record.key, record);
     }
     for (const record of memory.values()) {
@@ -75,14 +99,25 @@ export function createPendingStore(getStore: () => KeyValueStore | null, makeId:
     for (const [key, record] of records) memory.set(key, record);
     try {
       getStore()?.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(records)));
+      storageInSync = true;
     } catch {
-      // 저장소를 쓸 수 없으면 메모리 기록만 쓴다.
+      // 저장소를 쓸 수 없으면 메모리 기록만 쓴다. 낡은 사본은 지워 새로 고침 뒤에도 되살아나지 않게 한다.
+      storageInSync = false;
+      try {
+        getStore()?.removeItem(STORAGE_KEY);
+      } catch {
+        // 지우기도 안 되면 이 화면 수명 동안 메모리만 쓴다(storageInSync=false).
+      }
     }
   };
 
   return {
     list(): PendingSubmit[] {
       return [...all().values()];
+    },
+    /** 같은 입력의 미확정 기록(기록하지 않고 조회만). */
+    find(payload: TradingAgentsCreateRunRequest): PendingSubmit | null {
+      return all().get(submitKey(payload)) ?? null;
     },
     /** 같은 입력의 미확정 기록이 있으면 그 번호, 없으면 새 번호를 기록해 돌려준다. */
     pendingFor(payload: TradingAgentsCreateRunRequest, display: string): PendingSubmit {
@@ -99,8 +134,9 @@ export function createPendingStore(getStore: () => KeyValueStore | null, makeId:
     markAttempt(pending: PendingSubmit): number {
       const records = all();
       const current = records.get(pending.key);
-      const attempts = (current?.id === pending.id ? current.attempts : pending.attempts) + 1;
-      records.set(pending.key, { ...pending, attempts });
+      const base = current?.id === pending.id ? current : pending;
+      const attempts = base.attempts + 1;
+      records.set(pending.key, { ...pending, attempts, firstSentAt: base.firstSentAt ?? now() });
       save(records);
       return attempts;
     },
@@ -123,3 +159,12 @@ function sessionStore(): KeyValueStore | null {
 
 /** 화면이 쓰는 기본 기록(모듈 수준 — 화면 재마운트에도 유지). */
 export const pendingSubmits = createPendingStore(sessionStore);
+
+/** 같은 요청 번호로 다시 보내기 전 확인 문구 — 서버 중복 방지 기간 안·밖을 숫자로 구분한다. */
+export function resendConfirmText(pending: PendingSubmit, now: number): string {
+  if (resendWithinWindow(pending, now)) {
+    const hours = Math.floor((now - (pending.firstSentAt ?? now)) / (60 * 60 * 1000));
+    return `${pending.display} 분석 요청을 같은 요청 번호로 다시 보낼까요? 처음 보낸 지 ${hours}시간으로 서버 중복 방지 기간(24시간) 안이라, 이미 접수됐다면 새로 만들지 않습니다.`;
+  }
+  return `${pending.display} 분석 요청은 처음 보낸 지 23시간이 넘었거나 보낸 시각을 알 수 없어 서버 중복 방지 기간(24시간) 밖일 수 있습니다. 다시 보내면 새 분석으로 실행되어 AI 사용량(요금)이 발생할 수 있습니다. 보낼까요?`;
+}

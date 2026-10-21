@@ -73,7 +73,7 @@ import {
   type StatusTone,
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
-import { pendingSubmits, settlesOnError, type PendingSubmit } from "./pending-submit";
+import { pendingSubmits, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
 import styles from "./agents.module.css";
 import { formatNumber, formatKstTimestamp } from "@/generated/frontend-shared/utils/desk-format";
@@ -447,11 +447,15 @@ export default function AgentsBoardPage() {
         setMutation((previous) => ({ ...previous, busy: null, message, error: null }));
         await refreshBoard();
       } catch (error) {
+        const answered = typeof (error as { statusCode?: unknown } | null)?.statusCode === "number";
         setMutation((previous) => ({
           ...previous,
           busy: null,
           message: null,
-          error: requestErrorText(error),
+          // 워치봇 작업 생성은 서버 중복 방지가 없다 — 응답을 못 받았으면 다시 만들기 전에 워치봇 화면에서 확인하게 한다.
+          error: kind === "watch-job" && !answered
+            ? "워치봇 작업 생성 여부 확인 중 — 다시 만들기 전에 워치봇 화면에서 확인하세요."
+            : requestErrorText(error),
         }));
       }
     },
@@ -507,16 +511,14 @@ export default function AgentsBoardPage() {
       failForm(check?.status === "not_found" ? "국내 종목코드를 찾지 못했습니다. 코드를 확인하세요." : "종목을 확인하지 못했습니다. 잠시 후 다시 시도하세요.");
       return;
     }
-    if (!window.confirm(`${display} 분석을 ${providerLabel(formProvider)} 모델로 대기열에 등록할까요? AI 사용량(요금)이 발생합니다.`)) {
-      return;
-    }
     const payload: TradingAgentsCreateRunRequest = {
       ticker,
       analysis_date: form.analysisDate,
       analysts: form.analysts,
       research_depth: form.depth,
       llm_provider: form.provider,
-      backend_url: form.backendUrl.trim() || null,
+      // 비운 주소는 서버 기본값(runtime_config.default_backend_url = meta backend_url)과 같다 — 같은 분석으로 묶는다.
+      backend_url: form.backendUrl.trim() || formProvider.backend_url || null,
       quick_model: quickModel,
       deep_model: deepModel,
       market_profile: form.marketProfile,
@@ -527,7 +529,12 @@ export default function AgentsBoardPage() {
       openai_reasoning_effort: form.provider === "openai" ? form.openaiReasoningEffort : null,
       anthropic_effort: form.provider === "anthropic" ? form.anthropicEffort : null,
     };
-    // 같은 입력이 확인되지 않은 채 남아 있으면(응답 유실·화면 재진입) 그 요청 번호를 다시 쓴다.
+    // 같은 입력이 확인되지 않은 채 남아 있으면(응답 유실·화면 재진입) 그 요청 번호를 다시 쓴다 — 확인 문구도 재전송 기준.
+    const unsettled = pendingSubmits.find(payload);
+    const confirmText = unsettled && unsettled.attempts > 0
+      ? resendConfirmText(unsettled, Date.now())
+      : `${display} 분석을 ${providerLabel(formProvider)} 모델로 대기열에 등록할까요? AI 사용량(요금)이 발생합니다.`;
+    if (!window.confirm(confirmText)) return;
     await sendCreate(pendingSubmits.pendingFor(payload, display), token);
   };
 
@@ -572,7 +579,7 @@ export default function AgentsBoardPage() {
         failForm("다시 보내려면 관리자 인증이 필요합니다.");
         return;
       }
-      if (!current() || !window.confirm(`${pending.display} 분석 요청을 같은 요청 번호로 다시 보낼까요? 이미 접수됐다면 새로 만들지 않습니다.`)) return;
+      if (!current() || !window.confirm(resendConfirmText(pending, Date.now()))) return;
       setMutation((previous) => ({ ...previous, busy: "create", message: null, error: null }));
       try {
         await sendCreate(pending, token);

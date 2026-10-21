@@ -21,7 +21,7 @@ import {
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
-import { createPendingStore, settlesOnError, type PendingSubmit } from "./pending-submit";
+import { createPendingStore, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
 import type { TradingAgentsCreateRunRequest } from "@/lib/api/trading-agents";
 
 test("UI-069 잔여 배지는 데이터 조회 추정 횟수와 한도 감지를 구분한다", () => {
@@ -185,10 +185,13 @@ test("F2-3 실행 기록 시각은 UTC ISO 를 KST 로, 존 없는 값·null 은
 
 function memoryStorage(failWrites = false) {
   const map = new Map<string, string>();
-  return {
+  const storage = {
+    failWrites,
     getItem: (k: string) => map.get(k) ?? null,
-    setItem: (k: string, v: string) => { if (failWrites) throw new Error("QuotaExceededError"); map.set(k, v); },
+    setItem: (k: string, v: string) => { if (storage.failWrites) throw new Error("QuotaExceededError"); map.set(k, v); },
+    removeItem: (k: string) => void map.delete(k),
   };
+  return storage;
 }
 const runInput: TradingAgentsCreateRunRequest = {
   ticker: "005930.KS", analysis_date: "2026-10-21", analysts: ["market"], research_depth: 3, llm_provider: "deepseek",
@@ -265,4 +268,51 @@ test("F4-5 (정상 대조) 최초 전송 422 → 새 번호로 재시도해 생�
   assert.equal(h.createdFor([a1, a2]), 1);
   assert.equal(settlesOnError(Object.assign(new Error("x"), { statusCode: 422 }), 2), false, "재전송의 422 는 확정 아님");
   assert.equal(settlesOnError(Object.assign(new Error("x"), { statusCode: 401 }), 1), false);
+});
+
+test("F5-1 분석가 순서·중복만 다른 같은 선택은 같은 요청 번호, 다른 선택은 새 번호", () => {
+  const h = harness();
+  const a1 = h.send({ ...runInput, analysts: ["market", "news"] }, "lost");
+  const a2 = h.send({ ...runInput, analysts: ["news", "market", "news"] }, "ok");
+  assert.equal(a2, a1);
+  assert.equal(h.createdFor([a1, a2]), 1);
+  const b1 = h.send({ ...runInput, analysts: ["market"] }, "ok");
+  assert.notEqual(b1, a1, "(정상 대조) 다른 선택은 다른 분석");
+});
+
+test("F5-2 A 저장 → B 저장 실패 → A 성공 확정: A 기록은 되살아나지 않고, 다음 A 는 새 번호", () => {
+  const storage = memoryStorage();
+  const h = harness(storage);
+  const a1 = h.send(runInput, "lost");
+  storage.failWrites = true;
+  h.send(otherInput, "lost");
+  h.send(runInput, "ok");
+  assert.deepEqual(h.store.list().map((record) => record.key.includes("000660")), [true], "미확정 B 만 남는다");
+  const a2 = h.store.pendingFor(runInput, "A").id;
+  assert.notEqual(a2, a1);
+  const reloaded = createPendingStore(() => storage, () => "after-reload");
+  assert.equal(reloaded.find(runInput), null, "새로 고침 뒤에도 확정된 A 가 되살아나지 않는다");
+  // 저장소 지우기까지 실패해도 같은 화면에서는 메모리의 확정 결과가 우선한다.
+  const stuck = memoryStorage();
+  const s2 = harness(stuck);
+  s2.send(runInput, "lost");
+  stuck.failWrites = true;
+  stuck.removeItem = () => { throw new Error("SecurityError"); };
+  s2.send(runInput, "ok");
+  assert.equal(s2.store.find(runInput), null);
+});
+
+test("F5-3 재전송 확인 문구 — 서버 중복 방지 기간(24시간) 안·밖을 구분", () => {
+  let clock = Date.UTC(2026, 9, 21, 0, 0, 0);
+  const store = createPendingStore(() => memoryStorage(), () => "id-1", () => clock);
+  const pending = store.pendingFor(runInput, "삼성전자 (005930)");
+  store.markAttempt(pending);
+  clock += 2 * 60 * 60 * 1000;
+  store.markAttempt(pending);
+  const record = store.find(runInput)!;
+  assert.equal(record.firstSentAt, Date.UTC(2026, 9, 21, 0, 0, 0), "최초 전송 시각은 재전송에도 유지");
+  assert.match(resendConfirmText(record, clock), /처음 보낸 지 2시간.*새로 만들지 않습니다/);
+  assert.match(resendConfirmText(record, record.firstSentAt! + 25 * 60 * 60 * 1000), /새 분석으로 실행되어/);
+  assert.doesNotMatch(resendConfirmText(record, record.firstSentAt! + 25 * 60 * 60 * 1000), /새로 만들지 않습니다/);
+  assert.match(resendConfirmText({ ...record, firstSentAt: undefined }, clock), /새 분석으로 실행되어/);
 });
