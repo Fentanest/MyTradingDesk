@@ -123,7 +123,7 @@ func TestG3190PagesCompletePastOldLimitAndStopAtN(t *testing.T) {
 }
 
 func TestG3190IncompletePagesNeverCache(t *testing.T) {
-	for _, scenario := range []string{"limit", "cursor-repeat", "second-group-failure", "empty-continuing"} {
+	for _, scenario := range []string{"limit", "cursor-repeat", "second-group-failure", "empty-continuing", "igw40011-final"} {
 		t.Run(scenario, func(t *testing.T) {
 			pages := g3190Pages(t)
 			wantError, wantNAS, wantNYS := "incomplete", 1, 0
@@ -145,6 +145,11 @@ func TestG3190IncompletePagesNeverCache(t *testing.T) {
 				wantError, wantNAS, wantNYS = "IGW99999", 11, 1
 			case "empty-continuing":
 				pages["2"][0].Payload["g3190OutBlock1"] = []any{}
+			case "igw40011-final":
+				// The client passes IGW40011 without an OutBlock check; without a
+				// continuation header it read as a complete empty group.
+				pages["2"][0] = g3190Page{Headers: map[string]string{}, Payload: map[string]any{"rsp_cd": "IGW40011", "rsp_msg": "조회할 자료가 없습니다."}}
+				wantError = "IGW40011"
 			}
 			store, calls := g3190PagesStore(t, pages)
 			preloadLSOverseasMaster(t, store, "0")

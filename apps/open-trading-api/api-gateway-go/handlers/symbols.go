@@ -480,23 +480,22 @@ func (s *lsOverseasSymbolStore) probeTicker(ctx context.Context, profile string,
 		},
 	}
 	_, raw, err := s.client.Call(ctx, profile, "/overseas-stock/market-data", "g3104", body)
-	// LS answers an unknown symbol with a success or no-data code and no
-	// OutBlock (live 2026-10-21: g3101 ZZZQX -> "missing expected g3101OutBlock"
-	// after the rsp_cd check), which the client reports as a schema error.
-	// That is "no such symbol"; every other failure stays a failed lookup.
-	if raw != nil && lsOverseasNoSuchSymbol(raw) {
+	// Order: transport/code/schema errors (the client's err), then LS's one
+	// documented no-data reply, which the client reports as a missing-OutBlock
+	// schema error. Anything else that is not a listing is a failed lookup:
+	// the search turns partial and store.probe does not keep it.
+	if lsDocumentedNoData(raw) {
 		return lsOverseasSymbol{}, errLSOverseasNoSuchSymbol
-	}
-	if _, hasBlock := raw["g3104OutBlock"]; raw != nil && !hasBlock {
-		switch strings.TrimSpace(asString(raw["rsp_cd"])) {
-		case "00000", "00001", "00136", "IGW40011":
-			return lsOverseasSymbol{}, errLSOverseasNoSuchSymbol
-		}
 	}
 	if err != nil {
 		return lsOverseasSymbol{}, err
 	}
 	block := asMap(raw["g3104OutBlock"])
+	// The client passes IGW40011 without an OutBlock check; it is not a
+	// documented g3104 reply, and an empty or null block names no listing.
+	if code := strings.TrimSpace(asString(raw["rsp_cd"])); code == "IGW40011" || strings.TrimSpace(asString(block["symbol"])) == "" {
+		return lsOverseasSymbol{}, fmt.Errorf("ls g3104 reply without listing data (rsp_cd %s)", code)
+	}
 	hasExchangeHint := firstNonEmptyString(
 		asString(block["exchcd"]),
 		asString(block["exchange"]),
@@ -643,6 +642,11 @@ func (s *lsOverseasSymbolStore) fetch(ctx context.Context, profile string, natco
 		if err != nil {
 			return nil, err
 		}
+		// The client passes IGW40011 without an OutBlock check; it is not a
+		// documented g3190 reply, so it must not end the master as complete.
+		if code := strings.TrimSpace(asString(raw["rsp_cd"])); code == "IGW40011" {
+			return nil, fmt.Errorf("ls g3190 incomplete group %s: rsp_cd %s at page %d", exgubun, code, page+1)
+		}
 		rows := asArray(raw["g3190OutBlock1"])
 		for _, value := range rows {
 			row := parseLSOverseasSymbol(asMap(value))
@@ -758,9 +762,20 @@ func parseLSOverseasSymbol(row map[string]any) lsOverseasSymbol {
 	}
 }
 
-func lsOverseasNoSuchSymbol(raw map[string]any) bool {
-	msg := strings.ToLower(firstNonEmptyString(asString(raw["rsp_msg"]), asString(raw["message"])))
-	return strings.Contains(msg, "해당종목") || strings.Contains(msg, "no such") || strings.Contains(msg, "not found")
+// lsDocumentedNoData matches LS's documented no-data reply: rsp_cd 00000,
+// rsp_msg "해당자료가 없습니다." and no OutBlock (t8411, t1664, t2545 examples in
+// docs/broker-apis/attachments/ls/apis-public-20261003.json).
+func lsDocumentedNoData(raw map[string]any) bool {
+	if raw == nil || strings.TrimSpace(asString(raw["rsp_cd"])) != "00000" ||
+		strings.TrimSuffix(strings.TrimSpace(asString(raw["rsp_msg"])), ".") != "해당자료가 없습니다" {
+		return false
+	}
+	for key := range raw {
+		if strings.Contains(strings.ToLower(key), "outblock") {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeLSOverseasSymbol(row lsOverseasSymbol) fiber.Map {

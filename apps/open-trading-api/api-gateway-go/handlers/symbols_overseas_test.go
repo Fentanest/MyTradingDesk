@@ -144,7 +144,7 @@ type fakeLSOverseasArcaProbeClient struct {
 func (f *fakeLSOverseasArcaProbeClient) Call(ctx context.Context, profile, resourceURL, trCD string, body map[string]any) ([]byte, map[string]any, error) {
 	f.probes.Add(1)
 	block, _ := body["g3104InBlock"].(map[string]any)
-	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "[g3104] 해당종목이 없습니다."}
+	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}
 	if block["keysymbol"] == "81SPY" {
 		payload = map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료", "g3104OutBlock": map[string]any{
 			"keysymbol": "81SPY", "exchcd": "81", "exchange_name": "아멕스", "symbol": "SPY", "engname": "STATE STREET SPDR S&P 500 ETF",
@@ -224,6 +224,9 @@ func TestLSOverseasSearchSupplementalRowsObeyExchangeFilter(t *testing.T) {
 	}
 }
 
+// IBM/SPCX answer with a blank reply, which F6 treats as a failed lookup (no
+// listing data); those searches are served by the assist table. Others get
+// LS's documented no-data reply.
 type fakeLSOverseasBlankVerifiedTickerClient struct{}
 
 func (f *fakeLSOverseasBlankVerifiedTickerClient) Call(
@@ -245,7 +248,7 @@ func (f *fakeLSOverseasBlankVerifiedTickerClient) Call(
 	case "IBM", "SPCX":
 	default:
 		payload["rsp_cd"] = "00000"
-		payload["rsp_msg"] = "[g3104] 해당종목이 없습니다."
+		payload["rsp_msg"] = "해당자료가 없습니다."
 	}
 	raw, _ := json.Marshal(payload)
 	return raw, payload, nil

@@ -283,7 +283,7 @@ func (f *slowLSOverseasProbeClient) Call(ctx context.Context, profile, resourceU
 	}
 	time.Sleep(f.delay)
 	block, _ := body["g3104InBlock"].(map[string]any)
-	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "[g3104] 해당종목이 없습니다."}
+	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}
 	if block["keysymbol"] == "81VOO" {
 		payload = map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료", "g3104OutBlock": map[string]any{
 			"keysymbol": "81VOO", "exchcd": "81", "exchange_name": "NYSE", "symbol": "VOO", "engname": "VANGUARD S&P 500 ETF",

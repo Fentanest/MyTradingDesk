@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -38,9 +39,9 @@ func g3190FixtureStore(t *testing.T, failureCode string) (*lsOverseasSymbolStore
 			w.WriteHeader(400)
 			return
 		}
-		// g3104 for these names (not tickers LS knows): the no-data shape LS
-		// gave for g3101 ZZZQX on 2026-10-21 — success code, no OutBlock.
-		payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료"}
+		// g3104 for these names (not tickers LS knows): LS's documented
+		// no-data reply (see TestG3104ReplyClassification).
+		payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}
 		if req.TR == "g3190" {
 			group, _ := req.Body["g3190InBlock"]["exgubun"].(string)
 			calls[group]++
@@ -131,5 +132,59 @@ func TestG3190FailureCodeStillRejectsPopulatedOutBlock(t *testing.T) {
 	}
 	if len(store.cache) != 0 {
 		t.Fatalf("failed master cached: %+v", store.cache)
+	}
+}
+
+// F6: g3104 replies through the real LS client. Only LS's documented no-data
+// reply (rsp_cd 00000, rsp_msg "해당자료가 없습니다.", no OutBlock — t8411,
+// t1664, t2545 in docs/broker-apis/attachments/ls/apis-public-20261003.json)
+// is "no such symbol"; failures, schema mismatches and empty or null blocks
+// make no row and are not kept as no-such.
+func TestG3104ReplyClassification(t *testing.T) {
+	found := map[string]any{"rsp_cd": "00000", "rsp_msg": "조회완료", "g3104OutBlock": map[string]any{
+		"keysymbol": "82TSLA", "exchcd": "82", "symbol": "TSLA", "exchange_name": "나스닥", "korname": "테슬라"}}
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    string // found | nosuch | failed
+	}{
+		{"other TR block", map[string]any{"rsp_cd": "00000", "g3101OutBlock": map[string]any{}}, "failed"},
+		{"failure code with matching text", map[string]any{"rsp_cd": "IGW99999", "rsp_msg": "해당종목 조회 처리 실패"}, "failed"},
+		{"IGW40011 empty block", map[string]any{"rsp_cd": "IGW40011", "rsp_msg": "조회할 자료가 없습니다.", "g3104OutBlock": map[string]any{}}, "failed"},
+		{"IGW40011 null block", map[string]any{"rsp_cd": "IGW40011", "rsp_msg": "조회할 자료가 없습니다.", "g3104OutBlock": nil}, "failed"},
+		{"documented no-data", map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}, "nosuch"},
+		{"found", found, "found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					RequestID string `json:"request_id"`
+					TR        string `json:"tr"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				_ = json.NewEncoder(w).Encode(map[string]any{"request_id": req.RequestID, "tr": req.TR, "status": 200, "result": "success", "payload": tc.payload})
+			}))
+			t.Cleanup(server.Close)
+			secret := filepath.Join(t.TempDir(), "caller-secret")
+			if err := os.WriteFile(secret, []byte(strings.Repeat("s", 32)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("LS_COORDINATOR_URL", server.URL)
+			t.Setenv("LS_COORDINATOR_AUTH_SECRET_FILE", secret)
+			store := &lsOverseasSymbolStore{root: t.TempDir(), client: ls.NewClient(&config.Config{})}
+			row, err := store.probeTicker(context.Background(), "prod", "82", "TSLA")
+			got := "failed"
+			switch {
+			case err == nil && row.Symbol == "TSLA":
+				got = "found"
+			case err == errLSOverseasNoSuchSymbol:
+				got = "nosuch"
+			case err == nil:
+				got = "row without error"
+			}
+			if got != tc.want || (got != "found" && row.Symbol != "") {
+				t.Fatalf("got %s row=%+v err=%v want %s", got, row, err, tc.want)
+			}
+		})
 	}
 }
