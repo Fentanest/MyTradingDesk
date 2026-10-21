@@ -484,7 +484,10 @@ function DeskOrderActivityPanelImpl({
     );
   }
 
-  const open = orders.filter((o) => o.openQty > 0 && o.status !== "취소" && o.status !== "거부");
+  // 미체결 수량 미확인(null) 행은 접수·부분체결 상태면 미체결로 둔다(취소 가능).
+  const open = orders.filter((o) => (o.openQty == null ? o.status === "접수" || o.status === "부분체결" : o.openQty > 0)
+    && o.status !== "취소" && o.status !== "거부");
+  const qtyText = (value: number | null) => value == null ? "—" : `${presentation.qty(value)}주`;
   // 폴 전체 실패는 남아 있는 목록의 이전 성공 상태보다 우선한다.
   const pendingState = status.phase === "failed" ? status : meta.pendingStatus;
   const historyState = status.phase === "failed" ? status : historyStatus;
@@ -494,7 +497,8 @@ function DeskOrderActivityPanelImpl({
   const historyNote = orderReadUnsupported(historyState?.reason) ? "모의 계좌 미지원" : "주문 이력 조회 지연 · 확인 중";
 
   const startModify = (order: DeskOrder) => {
-    if (!order.orderNo) return;
+    // 수량을 모르면 수량을 전제로 한 정정을 시작하지 않는다(취소는 가능).
+    if (!order.orderNo || order.openQty == null) return;
     setEditingOrderNo(order.orderNo);
     setEditQuantity(String(Math.max(1, order.openQty)));
     setEditPrice(order.price != null ? String(order.price) : "");
@@ -502,7 +506,7 @@ function DeskOrderActivityPanelImpl({
 
   const confirmCancel = async (order: DeskOrder) => {
     if (!onCancel || !order.orderNo) return;
-    const description = `${order.code ?? "선택 종목"} 주문 ${order.orderNo}의 미체결 ${presentation.qty(order.openQty)}주를 취소할까요? 원주문 거래소: ${order.orderVenue ?? "확인 불가"}`;
+    const description = `${order.code ?? "선택 종목"} 주문 ${order.orderNo}의 미체결 ${order.openQty == null ? "수량 미확인 주문" : `${presentation.qty(order.openQty)}주`}를 취소할까요? 원주문 거래소: ${order.orderVenue ?? "확인 불가"}`;
     const accepted = requestConfirmation
       ? await requestConfirmation({ title: "주문 취소 확인", description, confirmLabel: "취소 실행", tone: "danger" })
       : window.confirm(description);
@@ -513,7 +517,7 @@ function DeskOrderActivityPanelImpl({
     if (!onModify || !order.orderNo) return;
     const quantity = Number.parseInt(editQuantity, 10);
     const price = Number(editPrice.replaceAll(",", ""));
-    if (!(quantity > 0 && quantity <= order.openQty) || !(price > 0)) return;
+    if (order.openQty == null || !(quantity > 0 && quantity <= order.openQty) || !(price > 0)) return;
     // N6: controller snapshots and previews before opening structured confirmation.
     await onModify(order, quantity, price);
     setEditingOrderNo(null);
@@ -574,9 +578,9 @@ function DeskOrderActivityPanelImpl({
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.time}</td>
                   <td><span className={`ds-badge ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
-                  <td className="ds-t-right">{presentation.qty(o.qty)}주</td>
+                  <td className="ds-t-right">{qtyText(o.qty)}</td>
                   <td className="ds-t-right" style={{ fontWeight: 700, color: "var(--ds-warning)" }}>
-                    {presentation.qty(o.openQty)}주
+                    {qtyText(o.openQty)}
                   </td>
                   <td className="ds-data-sm">
                     <span className="ds-row" style={{ gap: 6 }}>
@@ -603,12 +607,12 @@ function DeskOrderActivityPanelImpl({
                             width={82}
                           />
                         </div>
-                        {Number.parseInt(editQuantity, 10) > o.openQty && <span className="ds-ob-note">마지막 확인 미체결 수량을 초과했습니다.</span>}
+                        {o.openQty != null && Number.parseInt(editQuantity, 10) > o.openQty && <span className="ds-ob-note">마지막 확인 미체결 수량을 초과했습니다.</span>}
                         <div className="ds-row" style={{ gap: 4 }}>
                           <button
                             type="button"
                             className="ds-btn ds-btn--sm ds-btn--primary"
-                            disabled={actionsDisabled || !(Number.parseInt(editQuantity, 10) > 0 && Number.parseInt(editQuantity, 10) <= o.openQty) || !(Number(editPrice) > 0)}
+                            disabled={actionsDisabled || !(Number.parseInt(editQuantity, 10) > 0 && Number.parseInt(editQuantity, 10) <= (o.openQty ?? 0)) || !(Number(editPrice) > 0)}
                             onClick={() => void confirmModify(o)}
                           >
                             {busy ? "처리 중" : "확인"}
@@ -628,7 +632,8 @@ function DeskOrderActivityPanelImpl({
                         <button
                           type="button"
                           className="ds-btn ds-btn--sm ds-btn--utility"
-                          disabled={!onModify || actionsDisabled}
+                          disabled={!onModify || actionsDisabled || o.openQty == null}
+                          title={o.openQty == null ? "미체결 수량 미확인" : undefined}
                           onClick={() => startModify(o)}
                         >
                           정정
@@ -688,8 +693,8 @@ function DeskOrderActivityPanelImpl({
                   <td><span className={`ds-badge ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.priceTypeLabel || o.priceType}</td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
-                  <td className="ds-t-right">{presentation.qty(o.qty)}주</td>
-                  <td className="ds-t-right">{presentation.qty(o.qty - o.openQty)}주</td>
+                  <td className="ds-t-right">{qtyText(o.qty)}</td>
+                  <td className="ds-t-right">{qtyText(o.qty != null && o.openQty != null ? o.qty - o.openQty : null)}</td>
                   <td className="ds-data-sm">
                     <span className="ds-row" style={{ gap: 6 }}>
                       <span className={`ds-dot ${orderStatusDot(o.status)}`} />{o.status}

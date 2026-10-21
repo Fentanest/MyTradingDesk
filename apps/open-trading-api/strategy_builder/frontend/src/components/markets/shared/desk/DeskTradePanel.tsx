@@ -1005,7 +1005,7 @@ export function useDeskOrderController({
       let dryRun = state.dryRun;
       if (market === "kr") {
         const response = await cancelOrder(
-          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: order.code ?? code, venue: order.orderVenue, qty: order.openQty },
+          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: order.code ?? code, venue: order.orderVenue, qty: order.openQty ?? 0 },
           mutationOptions,
         );
         if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 취소에 실패했습니다"));
@@ -1021,7 +1021,8 @@ export function useDeskOrderController({
           PDNO: order.code ?? code,
           ORGN_ODNO: order.orderNo,
           RVSE_CNCL_DVSN_CD: "02",
-          ORD_QTY: String(Math.max(1, order.openQty)),
+          // An unknown remaining quantity still allows the cancel; the broker validates it.
+          ORD_QTY: String(order.openQty != null ? Math.max(1, order.openQty) : order.qty ?? 0),
           OVRS_ORD_UNPR: "0",
           MGCO_APTM_ODNO: "",
           ORD_SVR_DVSN_CD: "0",

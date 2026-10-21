@@ -252,9 +252,9 @@ export interface OverseasPendingOrder {
   sideLabel: string;
   exchange: string;
   currency: string;
-  orderedQty: number;
-  filledQty: number;
-  remainingQty: number;
+  orderedQty: number | null;
+  filledQty: number | null;
+  remainingQty: number | null;
   orderPrice: number;
   filledPrice: number;
   orderTime: string;
@@ -274,8 +274,8 @@ export interface OverseasReservedOrder {
   sideLabel: string;
   statusCode: string;
   statusLabel: string;
-  orderedQty: number;
-  filledQty: number;
+  orderedQty: number | null;
+  filledQty: number | null;
   orderPrice: number;
   receiptTime: string;
   forwardTime: string;
@@ -307,12 +307,12 @@ export interface OverseasOrderHistoryRow {
   reviseCancelLabel: string;
   symbol: string;
   name: string;
-  orderedQty: number;
+  orderedQty: number | null;
   orderedPrice: number;
-  filledQty: number;
+  filledQty: number | null;
   filledPrice: number;
   filledAmount: number;
-  remainingQty: number;
+  remainingQty: number | null;
   statusLabel: string;
   rejectReason: string;
   rejectReasonLabel: string;
@@ -2541,9 +2541,9 @@ export async function getOverseasPendingOrders(
       sideLabel: String(item.sll_buy_dvsn_cd_name ?? item.sll_buy_dvsn_cd ?? ""),
       exchange: String(item.ovrs_excg_cd ?? orderExchange),
       currency: String(item.tr_crcy_cd ?? "USD"),
-      orderedQty: toNumber(item.ft_ord_qty),
-      filledQty: toNumber(item.ft_ccld_qty),
-      remainingQty: toNumber(item.nccs_qty),
+      orderedQty: optionalAmount(item.ft_ord_qty),
+      filledQty: optionalAmount(item.ft_ccld_qty),
+      remainingQty: optionalAmount(item.nccs_qty),
       orderPrice: toNumber(item.ft_ord_unpr3),
       filledPrice: toNumber(item.ft_ccld_unpr3),
       orderTime: String(item.ord_tmd ?? ""),
@@ -2586,8 +2586,8 @@ export async function getOverseasReservedOrders(
       sideLabel: String(item.sll_buy_dvsn_cd_name ?? item.sll_buy_dvsn_cd ?? ""),
       statusCode: String(item.ovrs_rsvn_ord_stat_cd ?? ""),
       statusLabel: String(item.ovrs_rsvn_ord_stat_cd_name ?? ""),
-      orderedQty: toNumber(item.ft_ord_qty),
-      filledQty: toNumber(item.ft_ccld_qty),
+      orderedQty: optionalAmount(item.ft_ord_qty),
+      filledQty: optionalAmount(item.ft_ccld_qty),
       orderPrice: toNumber(item.ft_ord_unpr3),
       receiptTime: String(item.ord_rcit_tmd ?? ""),
       forwardTime: String(item.ord_fwdg_tmd ?? ""),
@@ -2644,12 +2644,12 @@ export async function getOverseasOrderHistory(
       ),
       symbol: String(item.pdno ?? ""),
       name: String(item.prdt_name ?? ""),
-      orderedQty: toNumber(item.ft_ord_qty),
+      orderedQty: optionalAmount(item.ft_ord_qty),
       orderedPrice: toNumber(item.ft_ord_unpr3),
-      filledQty: toNumber(item.ft_ccld_qty),
+      filledQty: optionalAmount(item.ft_ccld_qty),
       filledPrice: toNumber(item.ft_ccld_unpr3),
       filledAmount: toNumber(item.ft_ccld_amt3),
-      remainingQty: toNumber(item.nccs_qty),
+      remainingQty: optionalAmount(item.nccs_qty),
       statusLabel: String(item.prcs_stat_name ?? ""),
       rejectReason: String(item.rjct_rson ?? ""),
       rejectReasonLabel: String(item.rjct_rson_name ?? ""),

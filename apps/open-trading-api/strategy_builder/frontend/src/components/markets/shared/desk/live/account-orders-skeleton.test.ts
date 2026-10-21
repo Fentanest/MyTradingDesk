@@ -268,7 +268,7 @@ test("F3 B1: domestic pending with no date replaces same-day history and keeps o
   h.responses[h.pending] = h.envelope([{ ...orderFixture("kr", "7", "090000", true), venue: "NXT", unfilled_qty: 3 }]);
   const rows = (await h.fetchOrders(h.ctx)).overlay.orders!;
   assert.equal(rows.length, 1);
-  assert.equal(rows.filter(row => row.openQty > 0).length, 1);
+  assert.equal(rows.filter(row => (row.openQty ?? 0) > 0).length, 1);
   assert.equal(rows[0].orderVenue, "NXT");
   assert.equal(rows[0].orderDate, "20260925");
   const us = harness("us");

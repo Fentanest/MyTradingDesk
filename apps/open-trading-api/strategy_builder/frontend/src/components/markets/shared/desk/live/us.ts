@@ -1284,8 +1284,10 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 function usHistoryDeskStatus(row: OverseasOrderHistoryRow): DeskOrder["status"] {
   if (row.rejectReason || row.rejectReasonLabel) return "거부";
   if (row.reviseCancelCode === "02" || row.reviseCancelLabel.includes("취소")) return "취소";
-  if (row.filledQty > 0 && row.remainingQty > 0) return "부분체결";
-  if (row.orderedQty > 0 && row.remainingQty === 0 && row.filledQty >= row.orderedQty) {
+  // An unknown quantity (null) is never confirmed as 0 (G1): it stays 「접수」.
+  const { orderedQty, filledQty, remainingQty } = row;
+  if (filledQty != null && remainingQty != null && filledQty > 0 && remainingQty > 0) return "부분체결";
+  if (orderedQty != null && filledQty != null && remainingQty === 0 && orderedQty > 0 && filledQty >= orderedQty) {
     return "체결";
   }
   return "접수";
@@ -1360,9 +1362,9 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       openQty: order.remainingQty,
       status: order.rejectReason
         ? "거부"
-        : order.filledQty > 0 && order.remainingQty > 0
+        : order.filledQty != null && order.remainingQty != null && order.filledQty > 0 && order.remainingQty > 0
           ? "부분체결"
-          : order.remainingQty === 0 && order.orderedQty > 0
+          : order.remainingQty === 0 && order.orderedQty != null && order.orderedQty > 0
             ? "체결"
             : "접수",
       orderNo: order.orderNo,

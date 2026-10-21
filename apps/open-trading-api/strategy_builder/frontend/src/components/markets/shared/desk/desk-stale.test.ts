@@ -1023,3 +1023,28 @@ for (const [name, status, payload, locked, expected] of [
     if(!locked)assert.doesNotMatch(html,/미확정|세션:|\(20\)/);
   } finally {clearOrderResultLock(key,readOrderResultLock(key));}
 });
+
+test("SW-INT2-F5: unknown order quantity shows 「—」, never 0; cancel stays, amend needs a known quantity", () => {
+  const r = runtime();
+  const exported = load("DeskFeaturePanels.tsx", r, {}).DeskOrderActivityPanel;
+  const component = exported.type ?? exported;
+  const nodes = (node: Value): Value[] => !node || typeof node !== "object" ? []
+    : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  const texts = (node: Value): string[] => node == null || typeof node === "boolean" ? []
+    : typeof node !== "object" ? [String(node)] : Array.isArray(node) ? node.flatMap(texts) : texts(node.props?.children);
+  const props: Value = { presentation: KR_PRESENTATION, meta: {}, onCancel: async () => {}, onModify: async () => {},
+    orders: [{ orderNo: "u1", qty: null, openQty: null, price: 100, status: "접수", side: "매수", time: "09:00" }] };
+  r.mount(() => component(props));
+  const unknownRow = nodes(r.render()).find(node => node.type === "tr" && nodes(node).some(child => child.type === "button"));
+  const unknownText = texts(unknownRow).join("");
+  assert.match(unknownText, /—/);
+  assert.doesNotMatch(unknownText, /0주/);
+  const buttons = nodes(unknownRow).filter(node => node.type === "button");
+  assert.equal(buttons.find(node => node.props.children === "취소").props.disabled, false);
+  assert.equal(buttons.find(node => node.props.children === "정정").props.disabled, true);
+  // 정상 대조: 수량을 알면 그대로 보이고 정정도 된다.
+  props.orders = [{ ...props.orders[0], qty: 5, openQty: 3 }];
+  const knownRow = nodes(r.render()).find(node => node.type === "tr" && nodes(node).some(child => child.type === "button"));
+  assert.match(texts(knownRow).join(""), /5주.*3주/);
+  assert.equal(nodes(knownRow).find(node => node.type === "button" && node.props.children === "정정").props.disabled, false);
+});

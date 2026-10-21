@@ -340,7 +340,7 @@ export function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): De
     : -1;
   if (idx >= 0) {
     const row = rows[idx];
-    const openQty = notice.isFill
+    const openQty = notice.isFill && row.openQty != null
       ? Math.max(0, row.openQty - Math.max(0, notice.fillQty))
       : row.openQty;
     const status: DeskOrder["status"] = notice.isRejected

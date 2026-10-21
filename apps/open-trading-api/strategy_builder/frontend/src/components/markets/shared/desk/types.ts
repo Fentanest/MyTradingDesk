@@ -294,9 +294,10 @@ export type DeskOrder = {
   /** 시장가 주문은 가격이 없다 */
   priceType: "지정가" | "시장가";
   price: number | null;
-  qty: number;
-  /** 미체결 수량 — 0 이면 전량 체결 */
-  openQty: number;
+  /** 주문 수량 — null 은 증권사 응답에 없어 미확인(0 으로 확정하지 않는다) */
+  qty: number | null;
+  /** 미체결 수량 — 0 이면 전량 체결, null 은 미확인 */
+  openQty: number | null;
   /** 실제 카드가 쓰는 상태 — 예약주문·거부 포함 */
   status: "접수" | "부분체결" | "체결" | "거부" | "취소" | "예약";
   /** 실시간 체결통보(H0STCNI0/H0STCNI9)로 들어온 건인지 */
