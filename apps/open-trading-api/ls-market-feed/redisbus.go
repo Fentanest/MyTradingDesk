@@ -424,6 +424,10 @@ func axisLevels(body map[string]any, prefix string) (ask, bid []int64, totAsk, t
 // 기본 필드(`ask_prices`/`ask_volumes`/…)는 기존 소비자 호환을 위해 남기고 그 내용은
 // `axis` 필드가 자기서술한다.
 func normalizeQuote(shcode, market string, body map[string]any, feedMode string) map[string]string {
+	return normalizeQuoteAt(shcode, market, body, feedMode, time.Now())
+}
+
+func normalizeQuoteAt(shcode, market string, body map[string]any, feedMode string, recvAt time.Time) map[string]string {
 	askP := make([]float64, 0, 10)
 	bidP := make([]float64, 0, 10)
 	for i := 1; i <= 10; i++ {
@@ -441,7 +445,6 @@ func normalizeQuote(shcode, market string, body map[string]any, feedMode string)
 	// 다른 시계에서 오면 경계에서 존재하지 않는 순간이 만들어진다). 그래서 변수로
 	// 뽑아 date 파생에 그대로 넘긴다.
 	hotime := firstStr(body, "hotime", "loctime")
-	recvAt := time.Now()
 	snap := map[string]string{
 		"shcode":     shcode,
 		"market":     market,
@@ -462,6 +465,7 @@ func normalizeQuote(shcode, market string, body map[string]any, feedMode string)
 		// **프레임 시각 기준**으로 다시 파생한다.
 		"date":    investorTradeDate(recvAt),
 		"recv_ts": strconv.FormatInt(recvAt.UnixMilli(), 10),
+		"tz":      "Asia/Seoul",
 	}
 	if overseas {
 		snap["tz"] = tzNewYork
@@ -478,6 +482,12 @@ func normalizeQuote(shcode, market string, body map[string]any, feedMode string)
 			delete(snap, "date")
 		}
 		putField(snap, "kor_time", body, "kortime")
+		// GSH carries a local clock, not a date. Use the same derived date
+		// and calendar projection as the quote timestamp, never the KR axis.
+		if session, ok := usSessionFromLocal(snap["date"], hotime); ok {
+			snap["session_code"] = session.Code
+			snap["session"] = session.Label
+		}
 	}
 
 	// 축별 잔량 — 프레임에 실제로 실린 계열만 쓴다.
@@ -800,6 +810,13 @@ func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]st
 		b.authority.ready.Store(false)
 		b.authority.RecordTickFailure(receipt, bucketTS, WriterCommitUnknown)
 		return WriterCommitUnknown, writerCommitError(WriterCommitUnknown, "token readback mismatch")
+	}
+	// Persist only the accepted owner. Retired/unknown commits above must
+	// never replace the last durable observation.
+	if b.lastKnown != nil {
+		if persistErr := b.lastKnown.Observe(snap); persistErr != nil {
+			b.lastKnown.reportAdmissionError()
+		}
 	}
 	if b.observations != nil {
 		b.observations.MarkPipeline(true)

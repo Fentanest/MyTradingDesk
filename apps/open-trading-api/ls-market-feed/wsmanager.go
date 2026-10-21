@@ -192,6 +192,9 @@ type Shard struct {
 	// beforeRegistrationWrite is a test hook (nil in production) after the
 	// pacer wait and immediately before the write.
 	beforeRegistrationWrite func(Sub)
+	// afterRegistrationRelease is a test barrier (nil in production) before
+	// the writer selects additions from its registration snapshot.
+	afterRegistrationRelease func()
 	// afterAuctionCleanup is a test hook (nil in production) run right after
 	// endAuctions on the serveConn exit path.
 	afterAuctionCleanup func()
@@ -398,6 +401,10 @@ func (s *Shard) planningRegistrationCount() int {
 func (s *Shard) registrationSet(includeReserved bool) []Sub {
 	s.symbolsMu.RLock()
 	defer s.symbolsMu.RUnlock()
+	// Read all live/desk books under one lock: a replacement must not appear
+	// as the old book on one symbol and the new book on a later symbol.
+	s.quotes.mu.RLock()
+	defer s.quotes.mu.RUnlock()
 	var subs []Sub
 	if s.system && !s.isKIS() {
 		// Account notices use the order key and must be registered before every
@@ -417,10 +424,29 @@ func (s *Shard) registrationSet(includeReserved bool) []Sub {
 		subs = append(subs, s.kisSafetySubscriptions()...)
 	}
 	for _, sym := range s.symbols {
+		id := symbolIdentityKey(sym)
+		quote := s.quotes.live[id]
 		if includeReserved {
-			subs = append(subs, s.subscriptionsFor(sym)...)
-		} else {
-			subs = append(subs, SubscriptionsFor(sym, lsKinds(s.kinds, s.quotes.isLive(symbolIdentityKey(sym))), s.mode)...)
+			quote = quote || s.quotes.desk[id]
+		}
+		subs = append(subs, s.subscriptionsForQuote(sym, quote)...)
+	}
+	if includeReserved && !s.isKIS() {
+		for id, symbol := range s.quotes.overflow {
+			carried := false
+			for _, own := range s.symbols {
+				if symbolIdentityKey(own) == id {
+					carried = true
+					break
+				}
+			}
+			if !carried {
+				for _, sub := range s.subscriptionsForQuote(symbol, true) {
+					if quoteTRs[sub.TrCd] {
+						subs = append(subs, sub)
+					}
+				}
+			}
 		}
 	}
 	// NVI/UVI are market-wide. The same system-shard ownership used by JIF keeps
@@ -441,6 +467,9 @@ func (s *Shard) registrationSet(includeReserved bool) []Sub {
 	if s.system && s.indexObservations != nil {
 		subs = append(subs, indexObservationSubscriptions()...)
 	}
+	if s.system && !s.isKIS() && !lsAccountBreaker.isExcluded(usIndexTR) {
+		subs = append(subs, usIndexSubscriptions()...)
+	}
 	if includeReserved {
 		subs = append(subs, s.auctionSubscriptions()...)
 	}
@@ -453,6 +482,13 @@ func (s *Shard) registrationSet(includeReserved bool) []Sub {
 // ambiguous and are intentionally excluded from successful receive attribution.
 func (s *Shard) symbolsForRegistration(sub Sub) []Symbol {
 	symbols := s.symbolSnapshot()
+	if quoteTRs[sub.TrCd] {
+		s.quotes.mu.RLock()
+		for _, symbol := range s.quotes.overflow {
+			symbols = append(symbols, symbol)
+		}
+		s.quotes.mu.RUnlock()
+	}
 	matched := make([]Symbol, 0, 1)
 	seen := make(map[string]struct{})
 	for _, symbol := range symbols {
@@ -597,8 +633,12 @@ func (s *Shard) waitRegistrationTurn(ctx context.Context) error {
 // on them — frames that still arrive for a released symbol are dropped by
 // carriesCode.
 func (s *Shard) releaseRegistrations(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}, writers *writerGeneration) error {
+	return s.releaseRegistrationSet(ctx, conn, sent, writers, s.registrations())
+}
+
+func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}, writers *writerGeneration, desired []Sub) error {
 	current := map[Sub]bool{}
-	for _, sub := range s.registrations() {
+	for _, sub := range desired {
 		current[sub] = true
 	}
 	var gone []Sub
@@ -1062,8 +1102,14 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 	sent := map[Sub]struct{}{}
 	for {
 		var auctionRetryWake time.Time
-		if err := s.releaseRegistrations(ctx, conn, sent, writers); err != nil {
+		// Releases and additions must use the same snapshot. Demand may change
+		// while we write; its wake is consumed by the next complete diff.
+		desired := s.registrations()
+		if err := s.releaseRegistrationSet(ctx, conn, sent, writers, desired); err != nil {
 			return &registrationWriteError{Kind: "authority_unavailable", Stage: "websocket_write", Err: err}
+		}
+		if s.afterRegistrationRelease != nil {
+			s.afterRegistrationRelease()
 		}
 		s.sweepNoticeDeadlines(ctx, s.noticeNow())
 		// LS account ACKs carry tr_cd null, so account registrations are
@@ -1071,7 +1117,7 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 		// Market-data registrations (tr_type "3", ACK names its tr_cd) keep
 		// flowing on the shared pacer while an account ACK is awaited.
 		var accounts, others []Sub
-		for _, sub := range s.registrations() {
+		for _, sub := range desired {
 			account := accountTRs[sub.TrCd] && s.hasLSAccountNotices()
 			if _, exists := sent[sub]; exists {
 				if account && s.noticeRetryDue(sub.TrCd, s.noticeNow()) {
@@ -1194,12 +1240,25 @@ func (s *Shard) sendRegistration(ctx context.Context, conn *websocket.Conn, gene
 		s.beforeRegistrationWrite(sub) // test hook: e.g. a long pacer wait on a virtual clock
 	}
 	raw, _ := json.Marshal(msg)
+	if sub.TrCd == usIndexTR && s.hasLSAccountNotices() {
+		s.notice.mu.Lock()
+		s.notice.futuresSends[usIndexTR] = futuresSend{claimedAt: s.noticeNow(), inFlight: true}
+		s.notice.mu.Unlock()
+	}
 	send := func() error { return s.writeText(conn, raw) }
 	var writeErr error
 	if auctionIndicationTRs[sub.TrCd] {
 		writeErr = s.sendAuctionRegistration(ctx, sub, generation, send)
 	} else {
 		writeErr = send()
+	}
+	if sub.TrCd == usIndexTR && s.hasLSAccountNotices() {
+		s.notice.mu.Lock()
+		if marker, ok := s.notice.futuresSends[usIndexTR]; ok {
+			marker.inFlight, marker.sentAt = false, s.noticeNow()
+			s.notice.futuresSends[usIndexTR] = marker
+		}
+		s.notice.mu.Unlock()
 	}
 	if err := writeErr; err != nil {
 		if s.indexObservations != nil && sub.TrCd == indexObservationTR {
@@ -1267,6 +1326,15 @@ func (s *Shard) registrationMessage(sub Sub) map[string]any {
 // here already translated (kis_ws.go), so ACK activation, writer authority,
 // observation and publishing are shared by both providers.
 func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *writerGeneration, trCd string, header, body map[string]any, now time.Time) error {
+	if trCd == usIndexTR && s.hasLSAccountNotices() {
+		// An explicit rejection is handled below. A named ACK or data frame
+		// removes this registration from the existing socket-close breaker.
+		if len(body) > 0 || strings.TrimSpace(toStr(header["rsp_cd"])) != "" {
+			s.notice.mu.Lock()
+			delete(s.notice.futuresSends, usIndexTR)
+			s.notice.mu.Unlock()
+		}
+	}
 	if s.hasLSAccountNotices() {
 		// Header fields only; the body is never read here (F2-18 diagnostics).
 		s.observeNoticeFrame(trCd, header, len(body) > 0, now)
@@ -1289,6 +1357,13 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 	}
 	// registration ack (no body)
 	if len(body) == 0 {
+		if trCd == usIndexTR && !s.isKIS() {
+			rsp := strings.TrimSpace(toStr(header["rsp_cd"]))
+			if rsp != "" && rsp != registerOK && lsAccountBreaker.exclude(usIndexTR, now) {
+				log.Printf("LS MK2 registration rejected; excluded for this process (rsp_cd=%s)", rsp)
+				s.wakeRegistrations()
+			}
+		}
 		if trCd == indexObservationTR && s.indexObservations != nil {
 			s.indexObservations.MarkSubscriptionResult(
 				generation,
@@ -1354,6 +1429,18 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		}
 		return nil
 	}
+	if trCd == usIndexTR {
+		if s.system && !s.isKIS() {
+			if snap, ok := normalizeUSIndex(header, body, now); ok {
+				if err := s.bus.publishUSIndex(ctx, snap); err == nil {
+					s.indexticks.Add(1)
+				} else {
+					s.publishErrs.Add(1)
+				}
+			}
+		}
+		return nil
+	}
 
 	// 장운영정보(JIF) is market-wide (no per-symbol code) — handle before the
 	// code-based trade/quote/VI branches.
@@ -1389,7 +1476,8 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 	// tick frame. The registered tr_key is prefixed/padded for NXT/통합
 	// ("U005930   "), but frames carry the plain 6-digit code in body.shcode.
 	code := codeFromFrame(trCd, header, body)
-	if code != "" && (tradeTRs[trCd] || quoteTRs[trCd]) && !s.carriesCode(code) {
+	_, overflowBook := s.quotes.overflowSymbol(code)
+	if code != "" && (tradeTRs[trCd] || quoteTRs[trCd]) && !s.carriesCode(code) && !(quoteTRs[trCd] && overflowBook) {
 		// A released symbol (removed, moved, or its desk orderbook closed) can
 		// still send a few frames; they must not touch its retired receipt.
 		s.releasedFrames.Add(1)
@@ -1442,6 +1530,9 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		}
 	} else if quoteTRs[trCd] && code != "" {
 		market := s.marketForCode(code)
+		if symbol, ok := s.quotes.overflowSymbol(code); ok {
+			market = symbol.Market
+		}
 		if market == "" {
 			market = fallbackMarket(trCd)
 		}

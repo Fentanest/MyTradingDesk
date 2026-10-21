@@ -696,7 +696,7 @@ func TestInvestorShardRegistrationsAreIsolated(t *testing.T) {
 	sym := NewShard(0, cfg, "tok", []Symbol{{Shcode: "005930", Market: "kospi"}}, nil, func() string { return "정규장" }, true)
 	sym.quotes.setLive("kr:005930", true) // LS 호가 방식 B: the orderbook comes with a live bot
 	symSubs := sym.registrations()
-	if len(symSubs) != len(lsAccountTROrder)+4 || symSubs[0] != (Sub{"SC1", ""}) || symSubs[1] != (Sub{"AS1", ""}) { // 16 account notices + trade + quote + vi + JIF
+	if len(symSubs) != len(lsAccountTROrder)+5 || symSubs[0] != (Sub{"SC1", ""}) || symSubs[1] != (Sub{"AS1", ""}) { // 16 account notices + trade + quote + vi + JIF + MK2
 		t.Fatalf("symbol shard registrations changed: %+v", symSubs)
 	}
 	sawJIF := false

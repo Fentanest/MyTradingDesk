@@ -435,8 +435,9 @@ func (f *Feed) buildShards(ctx context.Context) error {
 			specs = append(specs, sessionSpec{Key: status.ID, Budget: auctionPlanningBudget(f.cfg.AuctionIndication)})
 		}
 	}
-	// KIS realtime keys (F1 B) come after every LS key, so they carry what LS
-	// cannot, plus symbols the user pinned to them.
+	// Keep LS system session at index 0 for its market/account registrations.
+	// planSessions assigns domestic demand to KIS first (U5/U19), regardless
+	// of this physical session order; LS carries overflow and US symbols.
 	kisKeys := map[string]kisKey{}
 	kisCandidates := kisMarketCandidates(symbols)
 	orderKeyWanted := f.cfg.FillBudgetMode != "f2" && LoadKISOrderKeyWanted(f.cfg.BotDemandPath)
@@ -515,6 +516,7 @@ func (f *Feed) buildShards(ctx context.Context) error {
 	}
 	f.recordDemandPlan(lookup, inputs, plan, systemRegistrations, keys, specs)
 	f.shards.Store(&shards)
+	f.applyDeskOrderbookDemand(inputs.desk)
 	return nil
 }
 
@@ -809,11 +811,36 @@ func (f *Feed) healthPayloadForQuery(query url.Values) (map[string]any, bool) {
 		"recent_errors":             0,
 	}
 	if f.bus != nil && f.bus.lastKnown != nil {
-		payload["last_known_quotes"] = f.bus.lastKnown.Status()
+		now := time.Now()
+		var lastTrade time.Time
+		kr := f.sessionState()
+		krOpen := kr.ExecutionOpen || kr.Offhours || kr.InAuction
+		usOpen := false
+		if nyLoc != nil {
+			et := now.In(nyLoc)
+			us, _ := usSessionFromLocal(et.Format("20060102"), et.Format("150405"))
+			usOpen = us.Code == UsSessionDaytime || us.Code == UsSessionPremarket || us.Code == UsSessionRegular || us.Code == UsSessionAfter
+		}
+		for _, shard := range shards {
+			if shard == nil {
+				continue
+			}
+			market := shard.statusMarket()
+			if (krOpen && market != "us" && market != "investor") || (usOpen && (market == "us" || market == "mixed")) {
+				at := time.UnixMilli(shard.lastTickAt.Load())
+				if at.After(lastTrade) {
+					lastTrade = at
+				}
+			}
+		}
+		payload["last_known_quotes"] = f.bus.lastKnown.statusWithInput(now, lastTrade)
 	} else if f.bus != nil && f.bus.lastKnownError != "" {
 		payload["last_known_quotes"] = map[string]any{"status": "degraded", "last_error_class": f.bus.lastKnownError}
 	} else {
 		payload["last_known_quotes"] = map[string]any{"status": "disabled"}
+	}
+	if payload["last_known_quotes"].(map[string]any)["status"] == "degraded" {
+		payload["status"], payload["ready"], ready = "degraded", false, false
 	}
 	if query != nil && query.Get("observations") == "1" && strings.EqualFold(strings.TrimSpace(query.Get("market")), "index") {
 		codes, valid := indexObservationCodes(query.Get("codes"))

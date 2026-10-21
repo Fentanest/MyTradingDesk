@@ -60,8 +60,10 @@ var krSessionCodes = map[string]string{
 	"프리장":   "nxt_pre",
 	"장후시간외": "krx_post_offhours",
 	"애프터장":  "nxt_after",
-	"장마감":   "closed",
-	"휴장":    "holiday",
+	// Unified after-hours keeps the existing KR consumer code; it is not a venue assertion.
+	"KRX + NXT 애프터마켓": "nxt_after",
+	"장마감":             "closed",
+	"휴장":              "holiday",
 }
 
 // sessionStamp 는 한 틱에 찍을 세션 정보다.

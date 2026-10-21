@@ -65,6 +65,11 @@ func TestUC1LiveDemandEvictsOldKISUSAndReportsOverflow(t *testing.T) {
 			feed.demand.lookup = newDemandLookup(domestic, []Symbol{us})
 			in := demandInputs{watchDomestic: codes, watchOverseas: []string{"NAS:AAPL"},
 				pins: map[string]string{"us:AAPL": kisOrderKeyID}, botLive: map[string]bool{"us:AAPL": true}}
+			// Keep LS full explicitly: unpinned domestic overflow now returns
+			// to available KIS capacity under U5/U19.
+			for _, code := range codes {
+				in.pins["kr:"+code] = orderKeyID
+			}
 			added, pending, removed := feed.applyDemandChange(in)
 			if removed != 1 || kis.hasSymbol(us) || (full && (added != 0 || pending != 1 || ls.hasSymbol(us))) ||
 				(!full && (added != 1 || pending != 0 || !ls.hasSymbol(us))) {

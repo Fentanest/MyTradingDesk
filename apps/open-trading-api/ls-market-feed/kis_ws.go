@@ -336,7 +336,10 @@ func (s *Shard) isKIS() bool { return s.provider == providerKIS && s.kis != nil 
 // subscriptionsFor is the one place a session turns a symbol into
 // registrations, so registration, authority and reports agree per provider.
 func (s *Shard) subscriptionsFor(symbol Symbol) []Sub {
-	quote := s.quotes.wants(symbolIdentityKey(symbol))
+	return s.subscriptionsForQuote(symbol, s.quotes.wants(symbolIdentityKey(symbol)))
+}
+
+func (s *Shard) subscriptionsForQuote(symbol Symbol, quote bool) []Sub {
 	if s.isKIS() {
 		return kisSubscriptionsFor(symbol, quote, s.kis.isDaytime())
 	}

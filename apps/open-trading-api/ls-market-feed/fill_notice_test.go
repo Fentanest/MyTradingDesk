@@ -512,7 +512,7 @@ func TestLSAccountACKProductionSequenceRegistersEveryTR(t *testing.T) {
 	if quoteAt < 0 || quoteAt > secondAccountAt {
 		t.Fatalf("market-data registration waited behind account ACKs: %v", broker.sent())
 	}
-	for deadline := time.Now().Add(3 * time.Second); shard.subscribed.Load() != int64(len(lsAccountTROrder)+1); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(3 * time.Second); shard.subscribed.Load() != int64(len(lsAccountTROrder)+2); time.Sleep(2 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("registration slot count=%d", shard.subscribed.Load())
 		}
@@ -1249,7 +1249,7 @@ func TestFuturesAccountTRBreakerExcludesOnSocketClose(t *testing.T) {
 	fresh := NewShard(0, Config{}, "fixture-token", nil, nil, nil, true)
 	fresh.beginNotices(ctx, at.Add(time.Minute))
 	subs := fresh.registrations()
-	if len(subs) != len(lsAccountTROrder)-1 || subs[0] != (Sub{"SC1", ""}) || subs[1] != (Sub{"AS1", ""}) {
+	if len(subs) != len(lsAccountTROrder)-1+1 || subs[0] != (Sub{"SC1", ""}) || subs[1] != (Sub{"AS1", ""}) {
 		t.Fatalf("registrations after exclusion: %v", subs)
 	}
 	if fresh.noticeStatus()["o01_excluded"] != "1" {

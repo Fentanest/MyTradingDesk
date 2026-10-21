@@ -155,7 +155,7 @@ func TestKeyReportsIncludeOnlySafeNoticeSummary(t *testing.T) {
 		reports[1].FillNotice == nil || len(reports[1].FillNotice.TRCds) != kisOrderNoticeSlots ||
 		reports[1].SessionSubscriptionBudget != 38 || reports[1].Sessions[0].MarketSlots != 0 ||
 		reports[1].Sessions[0].Registrations != kisOrderNoticeSlots ||
-		reports[0].Sessions[0].Registrations != len(lsAccountTROrder) || reports[0].Sessions[0].MarketSlots != 0 ||
+		reports[0].Sessions[0].Registrations != len(lsAccountTROrder)+1 || reports[0].Sessions[0].MarketSlots != 1 ||
 		len(reports[0].FillNotice.TRCds) != len(lsAccountTROrder) {
 		t.Fatalf("notice summary or budget: %+v", reports)
 	}

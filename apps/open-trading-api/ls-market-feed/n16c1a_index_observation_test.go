@@ -318,7 +318,7 @@ func TestN16C1A_CollectorFailureDoesNotStopExistingFeedPaths(t *testing.T) {
 	shard.indexObservations = c
 	registrations := shard.registrations()
 	accounts := len(lsAccountTROrder)
-	if len(registrations) != accounts+4 || registrations[0] != (Sub{TrCd: "SC1"}) ||
+	if len(registrations) != accounts+5 || registrations[0] != (Sub{TrCd: "SC1"}) ||
 		registrations[1] != (Sub{TrCd: "AS1"}) || registrations[accounts] != (Sub{TrCd: "S3_", TrKey: "005930"}) {
 		t.Fatalf("existing registration path was replaced: %#v", registrations)
 	}

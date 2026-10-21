@@ -20,9 +20,10 @@ const (
 )
 
 type quoteSlots struct {
-	mu   sync.RWMutex
-	live map[string]bool // symbolIdentityKey -> live bot orderbook
-	desk map[string]bool // symbolIdentityKey -> desk orderbook (reserved slots)
+	mu       sync.RWMutex
+	live     map[string]bool   // symbolIdentityKey -> live bot orderbook
+	desk     map[string]bool   // symbolIdentityKey -> desk orderbook (reserved slots)
+	overflow map[string]Symbol // LS book only; its trade remains on KIS
 }
 
 func (q *quoteSlots) wants(id string) bool {
@@ -56,17 +57,21 @@ func (q *quoteSlots) setLive(id string, live bool) bool {
 }
 
 // setDesk replaces the desk orderbook set and reports a change.
-func (q *quoteSlots) setDesk(ids []string) bool {
+func (q *quoteSlots) setDesk(ids []string, overflow ...Symbol) bool {
 	next := make(map[string]bool, len(ids))
+	extra := make(map[string]Symbol, len(overflow))
+	for _, symbol := range overflow {
+		extra[symbolIdentityKey(symbol)] = symbol
+	}
 	for _, id := range ids {
 		next[id] = true
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(next) == len(q.desk) {
+	if len(next) == len(q.desk) && len(extra) == len(q.overflow) {
 		same := true
 		for id := range next {
-			if !q.desk[id] {
+			if !q.desk[id] || extra[id] != q.overflow[id] {
 				same = false
 				break
 			}
@@ -76,6 +81,7 @@ func (q *quoteSlots) setDesk(ids []string) bool {
 		}
 	}
 	q.desk = next
+	q.overflow = extra
 	return true
 }
 
@@ -100,13 +106,13 @@ func (s *Shard) deskSlots() int {
 
 // pickDeskOrderbooks chooses, for one session, the most recently opened desk
 // symbols it carries that have no live-bot orderbook, up to its desk slots.
-func (s *Shard) pickDeskOrderbooks(demand map[string]time.Time) []string {
+func (s *Shard) pickDeskOrderbooks(demand map[string]time.Time, extra ...Symbol) []string {
 	type candidate struct {
 		id    string
 		until time.Time
 	}
 	var candidates []candidate
-	for _, symbol := range s.symbolSnapshot() {
+	for _, symbol := range append(s.symbolSnapshot(), extra...) {
 		if !s.accepts(symbol) {
 			continue
 		}
@@ -132,6 +138,27 @@ func (s *Shard) pickDeskOrderbooks(demand map[string]time.Time) []string {
 		out = append(out, c.id)
 	}
 	return out
+}
+
+func sortedDeskIDs(demand map[string]time.Time) []string {
+	ids := make([]string, 0, len(demand))
+	for id := range demand {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if !demand[ids[i]].Equal(demand[ids[j]]) {
+			return demand[ids[i]].After(demand[ids[j]])
+		}
+		return ids[i] < ids[j]
+	})
+	return ids
+}
+
+func (q *quoteSlots) overflowSymbol(code string) (Symbol, bool) {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	symbol, ok := q.overflow["kr:"+code]
+	return symbol, ok
 }
 
 // registrationPacer spaces every LS realtime registration and release this
