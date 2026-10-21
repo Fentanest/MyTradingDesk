@@ -96,3 +96,38 @@ test("워크스페이스 노출·집중도와 신규 트립 dedupe 키가 대시
   assert.equal(risk.warned, 1);
   assert.deepEqual([...trippedMetricKeys(risk)], ["trip-job:daily"]);
 });
+
+test("P4-F1: 미확인 금액은 이전 성과·0으로 대체하지 않고 확인된 0을 유지한다", () => {
+  const dashboard = {
+    currency: "KRW",
+    account: { total_equity: null, eval_amount: null, available_cash: null },
+    performance: { current_equity: 100, position_value: 80, cash_balance: 20 },
+    jobs: [],
+    stocks: [],
+  } as unknown as WatchBotDashboardData;
+  const unknown = computeWorkspaceRisk(dashboard).exposure;
+  assert.equal(unknown.equity, null);
+  assert.equal(unknown.position, null);
+  assert.equal(unknown.cash, null);
+  assert.equal(unknown.exposurePct, null);
+  assert.equal(unknown.concentrationPct, null);
+
+  dashboard.account = { ...dashboard.account, total_equity: 0, eval_amount: 0, available_cash: 0 };
+  const empty = computeWorkspaceRisk(dashboard).exposure;
+  assert.equal(empty.equity, 0);
+  assert.equal(empty.position, 0);
+  assert.equal(empty.cash, 0);
+  assert.equal(empty.exposurePct, null); // A confirmed zero denominator has no percentage.
+  assert.equal(empty.concentrationPct, null);
+
+  dashboard.account = { ...dashboard.account, total_equity: 100, eval_amount: 0, available_cash: 0 };
+  const zero = computeWorkspaceRisk(dashboard).exposure;
+  assert.equal(zero.equity, 100);
+  assert.equal(zero.position, 0);
+  assert.equal(zero.cash, 0);
+  assert.equal(zero.exposurePct, 0);
+  assert.equal(zero.concentrationPct, 0);
+
+  dashboard.account.eval_amount = null;
+  assert.equal(computeWorkspaceRisk(dashboard).exposure.exposurePct, null);
+});
