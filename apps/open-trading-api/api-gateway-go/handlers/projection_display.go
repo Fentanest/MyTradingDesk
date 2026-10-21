@@ -316,12 +316,16 @@ func projectionDTOPrice(dto lastKnownPriceDTO, market, axis string) (validatedPr
 		return validatedProjectionPrice{}, false
 	}
 	price := validatedProjectionPrice{
-		Price:     strconv.FormatFloat(*dto.Price, 'f', -1, 64),
-		PriceDate: strings.TrimSpace(dto.PriceDate),
-		Source:    dto.Source,
-		Axis:      projectionPriceAxis(market, axis, axis),
+		Price:            strconv.FormatFloat(*dto.Price, 'f', -1, 64),
+		PriceDate:        strings.TrimSpace(dto.PriceDate),
+		Source:           dto.Source,
+		Axis:             projectionPriceAxis(market, axis, axis),
+		DailyCloseReason: dto.DailyCloseReason,
 	}
-	if price.Source != "daily_close" {
+	// Preserve the last-known price sources defined by P12, for display only.
+	switch price.Source {
+	case "daily_close", "daily_close_full", "feed_snapshot", "ls-redis", "unavailable":
+	default:
 		price.Source = "feed_snapshot"
 	}
 	if dto.QuotedAt != nil {
