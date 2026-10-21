@@ -10,6 +10,21 @@
 #
 # param_overrides preserves the gateway's pre-Track-9 optional-query contract
 # in the registry input without hiding parameters added by later source syncs.
+domestic_stock.inquire_daily_ccld:
+  # Generated static consumers use the recent-period pair, matching P2's
+  # handwritten handler. Keep the other period in existing routing metadata;
+  # this matrix does not add a runtime pd_dv selector to generated handlers.
+  tr_id:
+    real: TTTC0081R
+    paper: VTTC0081R
+    paper_inferred: false
+  routing:
+    dynamic_tr_id: false
+    selector_fields: ["pd_dv"]
+    description: "원 예제의 기간별 TR. 생성 핸들러의 기본 TR은 inner(3개월 이내)이며 pd_dv 동적 선택은 지원하지 않습니다."
+    tr_id_matrix:
+      inner: {real: "TTTC0081R", paper: "VTTC0081R"}
+      before: {real: "CTSC9215R", paper: "VTSC9215R"}
 domestic_stock.investor_trade_by_stock_daily:
   param_overrides:
     FID_ORG_ADJ_PRC: {required: false}
@@ -91,6 +106,20 @@ overseas_stock.order_resv_ccnl:
     dynamic_tr_id: true
     selector_fields: ["mode"]
     description: "해외주식 예약취소는 실전/모의 mode 에 따라 TR_ID가 동적으로 선택됩니다."
+overseas_stock.order_resv_list:
+  # The example's second TR is Asia, not paper. This API is real-only.
+  tr_id:
+    real: TTTT3039R
+    paper: ""
+    paper_inferred: false
+  tr_id_resolver: overseasResvListTRID
+  routing:
+    dynamic_tr_id: true
+    selector_fields: ["nat_dv"]
+    description: "예약주문조회는 nat_dv(us/asia)로 TR을 선택하며 모의투자는 지원하지 않습니다."
+    tr_id_matrix:
+      us: {real: "TTTT3039R", paper: ""}
+      asia: {real: "TTTS3014R", paper: ""}
 overseas_futureoption.order_rvsecncl:
   routing:
     dynamic_tr_id: true

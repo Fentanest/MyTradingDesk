@@ -3616,7 +3616,7 @@
       "api_url": "/uapi/domestic-futureoption/v1/trading/order",
       "tr_id": {
         "real": "TTTO1101U",
-        "paper": "STTN1101U",
+        "paper": "VTTO1101U",
         "paper_inferred": false
       },
       "params": [
@@ -3716,7 +3716,7 @@
       "api_url": "/uapi/domestic-futureoption/v1/trading/order-rvsecncl",
       "tr_id": {
         "real": "TTTO1103U",
-        "paper": "TTTN1103U",
+        "paper": "VTTO1103U",
         "paper_inferred": false
       },
       "params": [
@@ -7737,8 +7737,8 @@
       "kis_doc_id": "v1_국내주식-005",
       "api_url": "/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
       "tr_id": {
-        "real": "CTSC9215R",
-        "paper": "TTTC0081R",
+        "real": "TTTC0081R",
+        "paper": "VTTC0081R",
         "paper_inferred": false
       },
       "params": [
@@ -7829,6 +7829,23 @@
       "source": {
         "file": "examples_llm/domestic_stock/inquire_daily_ccld/inquire_daily_ccld.py",
         "function": "inquire_daily_ccld"
+      },
+      "routing": {
+        "dynamic_tr_id": false,
+        "selector_fields": [
+          "pd_dv"
+        ],
+        "description": "원 예제의 기간별 TR. 생성 핸들러의 기본 TR은 inner(3개월 이내)이며 pd_dv 동적 선택은 지원하지 않습니다.",
+        "tr_id_matrix": {
+          "inner": {
+            "real": "TTTC0081R",
+            "paper": "VTTC0081R"
+          },
+          "before": {
+            "real": "CTSC9215R",
+            "paper": "VTSC9215R"
+          }
+        }
       }
     },
     "domestic_stock.inquire_daily_indexchartprice": {
@@ -11807,7 +11824,7 @@
       "api_url": "/uapi/domestic-stock/v1/trading/order-cash",
       "tr_id": {
         "real": "TTTC0011U",
-        "paper": "TTTC0012U",
+        "paper": "VTTC0011U",
         "paper_inferred": false
       },
       "params": [
@@ -21181,7 +21198,7 @@
       "api_url": "/uapi/overseas-stock/v1/trading/order-resv",
       "tr_id": {
         "real": "TTTT3014U",
-        "paper": "TTTT3016U",
+        "paper": "VTTT3014U",
         "paper_inferred": false
       },
       "params": [
@@ -21348,7 +21365,7 @@
       "api_url": "/uapi/overseas-stock/v1/trading/order-resv-list",
       "tr_id": {
         "real": "TTTT3039R",
-        "paper": "TTTS3014R",
+        "paper": "",
         "paper_inferred": false
       },
       "params": [
@@ -21408,6 +21425,24 @@
       "source": {
         "file": "examples_llm/overseas_stock/order_resv_list/order_resv_list.py",
         "function": "order_resv_list"
+      },
+      "tr_id_resolver": "overseasResvListTRID",
+      "routing": {
+        "dynamic_tr_id": true,
+        "selector_fields": [
+          "nat_dv"
+        ],
+        "description": "예약주문조회는 nat_dv(us/asia)로 TR을 선택하며 모의투자는 지원하지 않습니다.",
+        "tr_id_matrix": {
+          "us": {
+            "real": "TTTT3039R",
+            "paper": ""
+          },
+          "asia": {
+            "real": "TTTS3014R",
+            "paper": ""
+          }
+        }
       }
     },
     "overseas_stock.order_rvsecncl": {

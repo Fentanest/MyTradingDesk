@@ -75,7 +75,7 @@ func RegisterDomesticStockAccountGenerated(g fiber.Router, d *Deps) {
 	// 주식일별주문체결조회 [v1_국내주식-005]
 	g.Get("/inquire-daily-ccld", proxyGetTR(d, &TRSpec{
 		APIURL: "/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
-		TRID:   TRID{Real: "CTSC9215R", Paper: "TTTC0081R"},
+		TRID:   TRID{Real: "TTTC0081R", Paper: "VTTC0081R"},
 		Params: map[string]ParamResolver{
 			"CANO":            ConfiguredAccountParam("CANO", "cano"),
 			"ACNT_PRDT_CD":    ConfiguredProductParam("ACNT_PRDT_CD", "acnt_prdt_cd"),

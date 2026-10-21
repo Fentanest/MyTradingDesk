@@ -112,11 +112,12 @@ func firstQueryValue(c *fiber.Ctx, names ...string) (string, bool) {
 }
 
 type TRSpec struct {
-	APIURL    string
-	TRID      TRID
-	Params    map[string]ParamResolver
-	Preflight func(*fiber.Ctx, *Deps) error
-	Normalize func(*fiber.Ctx, string, []byte) (fiber.Map, error)
+	APIURL      string
+	TRID        TRID
+	Params      map[string]ParamResolver
+	Preflight   func(*fiber.Ctx, *Deps) error
+	ResolveTRID ParamResolver
+	Normalize   func(*fiber.Ctx, string, []byte) (fiber.Map, error)
 }
 
 func proxyGetTR(d *Deps, spec *TRSpec) fiber.Handler {
@@ -127,6 +128,13 @@ func proxyGetTR(d *Deps, spec *TRSpec) fiber.Handler {
 			}
 		}
 		trID := spec.TRID.ForMode(mode(c))
+		if spec.ResolveTRID != nil {
+			var err error
+			trID, err = spec.ResolveTRID(c, d)
+			if err != nil {
+				return errJSON(c, fiber.StatusBadRequest, err.Error())
+			}
+		}
 		params := make(map[string]string, len(spec.Params))
 		for key, resolver := range spec.Params {
 			value, err := resolver(c, d)

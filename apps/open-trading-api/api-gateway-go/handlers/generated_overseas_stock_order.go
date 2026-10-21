@@ -15,7 +15,7 @@ func RegisterOverseasStockOrderGenerated(g fiber.Router, d *Deps) {
 	g.Post("/order", brokerProductOrder(d, OverseasStock, "order", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/order", TRID{Real: "TTTT1002U", Paper: "TTTS1002U"})))
 
 	// 해외주식 예약주문접수 [v1_해외주식-002]
-	g.Post("/order-resv", brokerProductOrder(d, OverseasStock, "order-resv", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/order-resv", TRID{Real: "TTTT3014U", Paper: "TTTT3016U"})))
+	g.Post("/order-resv", brokerProductOrder(d, OverseasStock, "order-resv", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/order-resv", TRID{Real: "TTTT3014U", Paper: "VTTT3014U"})))
 
 	// 해외주식 예약주문접수취소 [v1_해외주식-004]
 	g.Post("/order-resv-ccnl", brokerProductOrder(d, OverseasStock, "order-resv-ccnl", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/order-resv-ccnl", TRID{Real: "TTTT3017U", Paper: "VTTT3017U"})))
