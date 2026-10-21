@@ -2250,7 +2250,7 @@ async function fetchKisListEnvelope<Row>(
     return {
       supported: false,
       rows: [],
-      message,
+      message: screenText(message, errorFallback),
     };
   }
 }
@@ -2314,7 +2314,7 @@ export async function getOverseasSearchInfo(
     return {
       supported: !isModeUnsupportedMessage(message),
       info: null,
-      message,
+      message: screenText(message, "해외 상품 기본정보 조회 실패"),
     };
   }
 }

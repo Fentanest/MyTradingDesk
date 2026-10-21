@@ -46,7 +46,7 @@ export function watchBotStatusLabel(value?: string | null): string {
     reserved: "예약됨", released: "예약 해제",
     hold: "보유 유지", exit: "청산", evidence_unavailable: "확인 불가",
     estimated_fill: "체결 확인 전", uninitialized: "초기화 전", protection_not_required: "보호 주문 불필요",
-    quote_not_observed: "시세 미수신", protective_price_unavailable: "보호 가격 확인 불가",
+    quote_not_observed: "시세 미수신",
     PROTECTIVE_SELL: "보호 매도", FORCE_SELL: "강제 청산", PROTECT_TRAIL: "추적 손절", PROTECT_PROFIT: "이익 보호 매도",
     CANCELED: "취소", CANCEL_REJECTED: "취소 거부",
     "kis-h0stcni0": "한국투자증권 체결 알림",

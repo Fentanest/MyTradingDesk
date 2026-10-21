@@ -43,6 +43,7 @@
  *    헤드라인을 걷어낸 이유와 똑같은 결함이 된다.
  */
 
+import { koreanOnlyText } from "@/lib/api/client";
 import type { ContextPanelMeta, ContextPanelResponse } from "@/lib/api/context";
 import { formatKrw } from "@/lib/markets/shared/desk-format";
 import type { DeskStockInfo } from "../types";
@@ -480,8 +481,8 @@ function settledPanel(
     notes.push(...panelNotes(result.value, label));
     return result.value;
   }
-  const reason = result.reason instanceof Error ? result.reason.message : "조회 실패";
-  notes.push(`${label} 조회 실패: ${reason}`);
+  const reason = koreanOnlyText(result.reason instanceof Error ? result.reason.message : "");
+  notes.push(reason ? `${label} 조회 실패: ${reason}` : `${label} 조회 실패`);
   return null;
 }
 

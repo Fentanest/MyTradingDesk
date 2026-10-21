@@ -503,10 +503,7 @@ export function useDeskOrderController({
               usCapability: {
                 key: capabilityKey,
                 value: null,
-                error:
-                  error instanceof Error
-                    ? error.message
-                    : "미장 브로커 지원 정책 조회 실패",
+                error: screenText(error instanceof Error ? error.message : "", "미장 브로커 지원 정책 조회 실패"),
               },
             },
           });
