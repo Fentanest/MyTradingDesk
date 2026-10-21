@@ -945,7 +945,7 @@ fn dashboard_dedupes_jobs_sharing_one_broker_account() {
             }
         }))
         .unwrap();
-        job.account = super::analytics::build_gateway_account_snapshot(&job.config, &GatewayBalanceSummary::default());
+        job.account = super::analytics::build_gateway_account_snapshot(&job.config, &GatewayBalanceSummary::default(), false);
         job.account.available_cash = Some(cash);
         job.account.total_equity = Some(cash);
         job.account.updated_at = Some(observed.to_string());

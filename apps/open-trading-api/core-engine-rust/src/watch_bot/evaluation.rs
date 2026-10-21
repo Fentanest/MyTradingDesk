@@ -645,6 +645,7 @@ impl WatchBotManager {
         if balance_summary.is_none() {
             mark_account_unconfirmed(&mut snapshot);
         }
+        let account_has_holdings = holdings_map.values().any(|holding| holding.quantity > 0);
 
         // A0 only proposes facts. The manager owner lock rechecks the complete
         // job revision and fsyncs accepted anchors before this cycle can consume
@@ -708,11 +709,12 @@ impl WatchBotManager {
         execution_settings.paper_starting_cash = money
             .config_amount_to_ledger(execution_settings.paper_starting_cash)
             .max(1);
-        if let Some(summary) = balance_summary.as_ref() {
+        if let Some(equity) = balance_summary.as_ref()
+            .and_then(|summary| actual_account_total_equity(summary, account_has_holdings)) {
             seed_job_performance(
                 execution_settings.paper_starting_cash,
                 &mut updated.performance,
-                actual_account_total_equity(summary),
+                equity,
             );
         }
         let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
@@ -1017,7 +1019,8 @@ impl WatchBotManager {
         let risk_equity = if updated.config.dry_run {
             Some(updated.performance.current_equity)
         } else {
-            balance_summary.as_ref().map(actual_account_total_equity)
+            balance_summary.as_ref()
+                .and_then(|summary| actual_account_total_equity(summary, account_has_holdings))
         };
         let risk_holdings = if updated.config.dry_run {
             next_rows
@@ -1608,6 +1611,7 @@ impl WatchBotManager {
                         &execution_settings.costs,
                         holdings_map.get(&normalized_code),
                         summary,
+                        account_has_holdings,
                         market_price,
                         money,
                     ))
@@ -3766,7 +3770,7 @@ impl WatchBotManager {
                 .collect();
         } else {
             if let Some(summary) = balance_summary.as_ref() {
-                updated.account = build_gateway_account_snapshot(&updated.config, summary);
+                updated.account = build_gateway_account_snapshot(&updated.config, summary, account_has_holdings);
             }
             updated.account_positions = holdings_map
                 .values()
@@ -4286,7 +4290,7 @@ mod tests {
             OrderDecision::Blocked { signal_label:"BUY", .. }));
         let summary = GatewayBalanceSummary { deposit:1000,total_eval:1180,purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
         let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
-        let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, 90.0, WatchBotMoney::KRW).unwrap();
+        let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, true, 90.0, WatchBotMoney::KRW).unwrap();
         let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,Some(&sizing),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
         let unknown_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
         assert_eq!(ready_quantity(known_sell), 1);

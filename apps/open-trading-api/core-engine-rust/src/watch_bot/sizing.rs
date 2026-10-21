@@ -275,12 +275,12 @@ mod tests {
         let size = |wire| {
             serde_json::from_value::<super::super::gateway_types::GatewayBalanceSummaryInput>(wire)
                 .unwrap().confirmed().and_then(|summary| build_position_sizing_snapshot(
-                    &config, &settings, None, &summary, 10.0, WatchBotMoney::KRW))
+                    &config, &settings, None, &summary, false, 10.0, WatchBotMoney::KRW))
         };
         assert!(size(serde_json::json!({"deposit":null,"total_eval":null,
             "purchase_amount":0,"eval_amount":0,"cash_state":"unavailable","valuation_status":"partial"})).is_none());
         let zero = size(serde_json::json!({"deposit":0,"total_eval":0,
-            "purchase_amount":0,"eval_amount":0,"cash_state":"actual","valuation_status":"complete"})).unwrap();
+            "purchase_amount":0,"eval_amount":0,"settlement_deposit":0,"cash_state":"actual","valuation_status":"complete"})).unwrap();
         assert_eq!(zero.available_cash, 0);
         assert_eq!(zero.total_basis_amount, 0);
     }
@@ -305,7 +305,7 @@ mod tests {
                 quantity:purchase / 10, available_quantity:None, avg_price:10, current_price:10, eval_amount:purchase };
             let summary = GatewayBalanceSummary { deposit:d0, settlement_deposit:Some(d2),
                 total_eval:expected_total, purchase_amount:purchase, eval_amount:purchase };
-            let sizing = build_position_sizing_snapshot(&config, &settings, Some(&holding), &summary, 10.0, WatchBotMoney::KRW).unwrap();
+            let sizing = build_position_sizing_snapshot(&config, &settings, Some(&holding), &summary, true, 10.0, WatchBotMoney::KRW).unwrap();
             assert_eq!(sizing.total_basis_amount, expected_total);
             assert_eq!(sizing.holding_ratio_pct, Some(purchase as f64 / expected_total as f64 * 100.0));
             assert_eq!(resolve_buy_quantity(&config, None, &sizing, holding.quantity, true, purchase, WatchBotMoney::KRW).quantity,
@@ -328,7 +328,7 @@ mod tests {
         for provider in ["kis", "kiwoom", "toss"] {
             let summary = serde_json::from_value::<GatewayBalanceSummaryInput>(wire.clone()).unwrap()
                 .confirmed_domestic(provider).unwrap();
-            let sizing = build_position_sizing_snapshot(&config, &settings, None, &summary, 10.0, WatchBotMoney::KRW);
+            let sizing = build_position_sizing_snapshot(&config, &settings, None, &summary, false, 10.0, WatchBotMoney::KRW);
             assert!(sizing.is_none(), "{provider}: D0/unknown is not D+2");
             assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,10,0,sizing.as_ref(),GraphOrderSize::Full,None,true,100,WatchBotMoney::KRW),
                 OrderDecision::Blocked { signal_label:"BUY", .. }));
@@ -343,10 +343,93 @@ mod tests {
         assert!(missing.confirmed_domestic("ls").is_none());
         // Overseas buying power is not proof of cash on the holdings basis.
         let overseas = GatewayBalanceSummary { deposit:12500,total_eval:22500,purchase_amount:10000,eval_amount:10000,settlement_deposit:None };
-        assert!(build_position_sizing_snapshot(&config,&settings,None,&overseas,10.0,WatchBotMoney::USD).is_none());
+        assert!(build_position_sizing_snapshot(&config,&settings,None,&overseas,true,10.0,WatchBotMoney::USD).is_none());
         // Evaluation basis retains its separately supplied total valuation.
         config.position_limit_basis = "evaluation".into();
-        assert_eq!(build_position_sizing_snapshot(&config,&settings,None,&ls,10.0,WatchBotMoney::KRW).unwrap().total_basis_amount,125);
+        assert_eq!(build_position_sizing_snapshot(&config,&settings,None,&ls,true,10.0,WatchBotMoney::KRW).unwrap().total_basis_amount,125);
+    }
+
+    #[test]
+    fn swp4f5_wire_settlement_controls_unsettled_buy() {
+        use super::*;
+        use super::super::{gateway_types::GatewayBalanceSummaryInput, decision::desired_order_for_signal,
+            OrderDecision, Side};
+        use crate::{strategy::Action, graph_runtime::interpreter::GraphOrderSize};
+        let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f5", "name":"fixture", "strategy_name":"fixture",
+            "position_limit_basis":"purchase", "quantity_per_trade":1
+        })).unwrap();
+        let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
+            quantity:10, available_quantity:None, avg_price:10, current_price:10, eval_amount:100 };
+        let old = serde_json::json!({"deposit":125,"total_eval":125,"purchase_amount":100,"eval_amount":100});
+        // Same unsettled purchase: old/unknown gateway blocks; new D2 permits
+        // one share at 90%, but blocks at 80% (the holding already uses 80%).
+        for (cash, cap, expected_buy) in [(None,90.0,false),(Some(25),90.0,true),(Some(25),80.0,false)] {
+            let mut wire = old.clone();
+            if let Some(cash) = cash { wire["settlement_deposit"] = serde_json::json!(cash); }
+            let summary = serde_json::from_value::<GatewayBalanceSummaryInput>(wire.clone()).unwrap()
+                .confirmed_domestic("kis").unwrap();
+            assert_eq!(summary.settlement_deposit, cash);
+            // The numeric DTO must also consume the field, not serde(skip) it.
+            assert_eq!(serde_json::from_value::<GatewayBalanceSummary>(wire).unwrap().settlement_deposit, cash);
+            config.position_limit_ratio_pct = Some(cap);
+            let sizing = build_position_sizing_snapshot(&config,&settings,Some(&holding),&summary,true,10.0,WatchBotMoney::KRW);
+            assert_eq!(sizing.as_ref().map(|s| s.total_basis_amount), cash.map(|c| 100 + c));
+            let decision = desired_order_for_signal(&config,None,&Action::Buy,10,0,sizing.as_ref(),GraphOrderSize::Full,None,true,100,WatchBotMoney::KRW);
+            if expected_buy {
+                assert!(matches!(decision, OrderDecision::Ready { side:Side::Buy, quantity:1, .. }));
+            } else {
+                assert!(matches!(decision, OrderDecision::Blocked { signal_label:"BUY", .. }));
+            }
+        }
+        // Old LS fallback, explicit new LS zero/value, and null semantics.
+        for (provider, field, expected) in [("ls",None,Some(125)),("ls",Some(serde_json::json!(0)),Some(0)),
+            ("ls",Some(serde_json::json!(25)),Some(25)),("ls",Some(serde_json::Value::Null),Some(125)),
+            ("kis",Some(serde_json::Value::Null),None)] {
+            let mut wire = old.clone();
+            if let Some(field) = field { wire["settlement_deposit"] = field; }
+            let input = serde_json::from_value::<GatewayBalanceSummaryInput>(wire).unwrap();
+            assert_eq!(input.confirmed_domestic(provider).unwrap().settlement_deposit, expected);
+        }
+    }
+
+    #[test]
+    fn swp4f5_zero_valuation_uses_only_confirmed_cash_without_holdings() {
+        use super::*;
+        use super::super::{analytics::{actual_account_total_equity, build_gateway_account_snapshot},
+            decision::desired_order_for_signal, OrderDecision, Side};
+        use crate::{strategy::Action, graph_runtime::interpreter::GraphOrderSize};
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f5", "name":"fixture", "strategy_name":"fixture",
+            "position_limit_basis":"evaluation", "auto_sell":true, "quantity_per_trade":1
+        })).unwrap();
+        let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        for (held, total_eval, cash, expected) in [
+            (true,0,Some(25),None), (false,0,Some(25),Some(25)),
+            (false,0,None,None), (false,0,Some(0),Some(0)), (true,125,Some(25),Some(125)),
+        ] {
+            let summary = GatewayBalanceSummary { deposit:125, total_eval,
+                purchase_amount:if held {100} else {0}, eval_amount:0, settlement_deposit:cash };
+            // A zero-priced holding still counts. None for this symbol must
+            // also respect other account holdings via the account-wide flag.
+            let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
+                quantity:if held {10} else {0}, available_quantity:None, avg_price:10, current_price:0, eval_amount:0 };
+            let sizing = build_position_sizing_snapshot(&config,&settings,Some(&holding),&summary,held,10.0,WatchBotMoney::KRW);
+            assert_eq!(sizing.as_ref().map(|s| s.total_basis_amount), expected);
+            assert_eq!(build_position_sizing_snapshot(&config,&settings,None,&summary,held,10.0,WatchBotMoney::KRW)
+                .map(|s| s.total_basis_amount), expected);
+            assert_eq!(actual_account_total_equity(&summary,held), expected);
+            assert_eq!(build_gateway_account_snapshot(&config,&summary,held).total_equity, expected);
+            if expected.is_none() {
+                assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,holding.quantity,0,sizing.as_ref(),GraphOrderSize::Full,None,true,100,WatchBotMoney::KRW),
+                    OrderDecision::Blocked { signal_label:"BUY", .. }));
+            }
+            if held {
+                assert!(matches!(desired_order_for_signal(&config,None,&Action::Sell,holding.quantity,0,sizing.as_ref(),GraphOrderSize::Full,None,true,100,WatchBotMoney::KRW),
+                    OrderDecision::Ready { side:Side::Sell, quantity:10, .. }));
+            }
+        }
     }
 
     #[test]
@@ -449,6 +532,7 @@ pub(super) fn build_position_sizing_snapshot(
     settings: &JobExecutionCostSettings,
     holding: Option<&GatewayHolding>,
     balance_summary: &GatewayBalanceSummary,
+    account_has_holdings: bool,
     fallback_price: f64,
     money: WatchBotMoney,
 ) -> Option<PositionSizingSnapshot> {
@@ -487,13 +571,7 @@ pub(super) fn build_position_sizing_snapshot(
     } else {
         (
             holding_eval_amount,
-            if balance_summary.total_eval > 0 {
-                balance_summary.total_eval
-            } else {
-                balance_summary
-                    .eval_amount
-                    .saturating_add(balance_summary.deposit)
-            },
+            super::analytics::actual_account_total_equity(balance_summary, account_has_holdings)?,
         )
     };
 

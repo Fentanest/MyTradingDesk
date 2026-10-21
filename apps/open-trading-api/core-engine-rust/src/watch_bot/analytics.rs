@@ -256,11 +256,16 @@ pub(super) fn rebase_dry_run_job_for_starting_cash(
     true
 }
 
-pub(super) fn actual_account_total_equity(summary: &GatewayBalanceSummary) -> u64 {
+pub(super) fn actual_account_total_equity(
+    summary: &GatewayBalanceSummary,
+    account_has_holdings: bool,
+) -> Option<u64> {
     if summary.total_eval > 0 {
-        summary.total_eval
+        Some(summary.total_eval)
+    } else if account_has_holdings {
+        None
     } else {
-        summary.eval_amount.saturating_add(summary.deposit)
+        summary.settlement_deposit
     }
 }
 
@@ -294,6 +299,7 @@ fn build_virtual_account_snapshot(
 pub(super) fn build_gateway_account_snapshot(
     config: &WatchBotJobConfig,
     summary: &GatewayBalanceSummary,
+    account_has_holdings: bool,
 ) -> WatchBotAccountSnapshot {
     WatchBotAccountSnapshot {
         source: "gateway".to_string(),
@@ -303,7 +309,7 @@ pub(super) fn build_gateway_account_snapshot(
         eval_amount: Some(summary.eval_amount),
         total_eval: Some(summary.total_eval),
         available_cash: Some(summary.deposit),
-        total_equity: Some(actual_account_total_equity(summary)),
+        total_equity: actual_account_total_equity(summary, account_has_holdings),
         updated_at: Some(now_rfc3339()),
         note: Some("3004 live-order 실제 계좌 스냅샷".to_string()),
     }
