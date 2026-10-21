@@ -100,8 +100,8 @@ export function refDisplay(raw: ParamValue | undefined, params: DisplayParams, l
 
 export function unresolvedRefLabel(ref: string): string { return `참조: ${ref}(해석 불가)`; }
 
-export function refOptionLabel(raw: ParamValue | undefined, params: DisplayParams, known: readonly string[], location = "strategy.indicators[].id"): string | null {
-  const result = resolveParamRef(location, raw, params);
+export function refOptionLabel(raw: ParamValue | undefined, params: DisplayParams, known: readonly string[], location = "strategy.indicators[].id", context: Parameters<typeof resolveParamRef>[3] = {}): string | null {
+  const result = resolveParamRef(location, raw, params, context);
   if (result.label) return result.label;
   if (raw === undefined || known.includes(String(result.value))) return null;
   return `${result.ref ? `참조: ${result.ref} = ` : ""}${String(result.value)}(목록에 없음)`;

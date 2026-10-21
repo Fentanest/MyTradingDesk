@@ -358,6 +358,8 @@ export function IndicatorSelector({
               }
 
               const isExpanded = expandedIndicator === ind.id;
+              const output = resolveParamRef("strategy.indicators[].output", ind.output, runtimeParams, { outputs: def.outputs.map(o => o.id) });
+              const outputNote = output.label ?? (def.outputs.some(o => o.id === ind.output) ? null : `${ind.output}(목록에 없음)`);
               const periodMax = movingAveragePeriodMax({ ...ind, indicatorId: def.id }, { entry, trading, exit, algorithm: { graph } }, signalTimeframe);
               // 일봉 이동평균 판별은 고정 상수(240) 없이 — 상한이 지표 목록의 기본 상한과 다르거나(확보 봉 수 N) 모를 때(undefined).
               // P17 계약(movingAveragePeriodMax: 확보 봉 수 N 또는 미상 undefined)과 그 이전 계약 모두에서 같은 판별이 된다.
@@ -415,6 +417,7 @@ export function IndicatorSelector({
                   </div>
 
                   {/* Expanded Content */}
+                  {output.label && <p className="text-xs text-amber-700">{output.label}</p>}
                   {isExpanded && (
                     <div className="px-3 py-3 space-y-3 border-t border-slate-100 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/50">
                       {/* Display Name + internal alias badge */}
@@ -526,7 +529,8 @@ export function IndicatorSelector({
                                   ) : (
                                     <input
                                       type="text"
-                                      value={refDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams, `strategy.indicators[].params.${param.name}`).label ?? refDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams, `strategy.indicators[].params.${param.name}`).value}
+                                      value={refDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams, `strategy.indicators[].params.${param.name}`).label ? "" : refDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams, `strategy.indicators[].params.${param.name}`).value}
+                                      placeholder={refDisplay(ind.params[param.name] ?? param.default ?? "", runtimeParams, `strategy.indicators[].params.${param.name}`).label}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
@@ -594,17 +598,19 @@ export function IndicatorSelector({
                         </div>
                       )}
 
-                      {/* Output Selection (for multi-output indicators) */}
-                      {def.outputs.length > 1 && (
+                      {/* Output Selection (including retained unsupported outputs) */}
+                      {(def.outputs.length > 1 || outputNote) && (
                         <div>
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                             출력값
                           </label>
                           <select
                             value={ind.output}
+                            aria-label="지표 출력값"
                             onChange={(e) => handleOutputChange(ind.id, e.target.value)}
                             className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                           >
+                            {outputNote ? <option value={ind.output}>{outputNote}</option> : null}
                             {def.outputs.map((out) => (
                               <option key={out.id} value={out.id}>
                                 {out.name}

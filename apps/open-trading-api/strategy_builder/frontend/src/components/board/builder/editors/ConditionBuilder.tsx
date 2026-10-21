@@ -885,6 +885,7 @@ function ConditionCard({
       {stage === "trading" ? (
         <TradingStageActionEditor
           action={condition.stageAction}
+          runtimeParams={runtimeParams}
           onChange={onUpdateStageAction}
         />
       ) : null}
@@ -904,7 +905,7 @@ function normalizeStageAction(action?: BuilderStageAction): BuilderStageAction {
   return {
     ...DEFAULT_STAGE_ACTION,
     ...action,
-    value: Math.max(0, Number(action?.value ?? DEFAULT_STAGE_ACTION.value) || 0),
+    value: action?.value ?? DEFAULT_STAGE_ACTION.value,
   };
 }
 
@@ -959,7 +960,7 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
               : "bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-900/30 dark:text-sky-200 dark:ring-sky-800"
           }`}
         >
-          {target.label ?? refOptionLabel(current.seriesTarget, runtimeParams, SERIES_TARGET_OPTIONS.map(o => o.value), "strategy.entry.conditions[].series_target") ?? seriesTargetLabel(target.value)} · {timeframe.label ?? seriesTimeframeLabel(timeframe.value)} · {reference.label ?? (reference.value === "closed_offset" && offset.label ? offset.label : candleReferenceLabel(reference.value, String(offset.value)))}
+          {target.label ?? refOptionLabel(current.seriesTarget, runtimeParams, SERIES_TARGET_OPTIONS.map(o => o.value), "strategy.entry.conditions[].series_target") ?? seriesTargetLabel(target.value)} · {timeframe.label ?? seriesTimeframeLabel(timeframe.value)} · {reference.label ?? (offset.label ?? candleReferenceLabel(reference.value, String(offset.value)))}
         </span>
       </summary>
 
@@ -1044,15 +1045,17 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
 }
 
 interface TradingStageActionEditorProps {
+  runtimeParams?: BuilderRuntimeParam[];
   action?: BuilderStageAction;
   onChange: (action: BuilderStageAction) => void;
 }
 
-function TradingStageActionEditor({ action, onChange }: TradingStageActionEditorProps) {
+function TradingStageActionEditor({ action, onChange, runtimeParams = [] }: TradingStageActionEditorProps) {
   const current = normalizeStageAction(action);
   const update = (updates: Partial<BuilderStageAction>) => {
     onChange(normalizeStageAction({ ...current, ...updates }));
   };
+  const sizing = numericInputDisplay(current.value, undefined, runtimeParams, "strategy.trading.conditions[].sizing_value");
   const needsValue = current.type !== "none" && current.sizingBasis !== "strategy_default";
 
   return (
@@ -1105,8 +1108,8 @@ function TradingStageActionEditor({ action, onChange }: TradingStageActionEditor
             min={0}
             step="any"
             disabled={!needsValue}
-            value={needsValue ? current.value : ""}
-            placeholder={current.sizingBasis === "strategy_default" ? "watch-bot 설정" : "0"}
+            value={needsValue ? sizing.value : ""}
+            placeholder={sizing.placeholder ?? (current.sizingBasis === "strategy_default" ? "watch-bot 설정" : "0")}
             onChange={(e) => update({ value: Number(e.target.value) || 0 })}
             className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-700 focus-ring disabled:opacity-50 dark:border-emerald-900 dark:bg-slate-800 dark:text-slate-200"
             aria-label="트레이딩 스테이지 수량 값"
@@ -1152,7 +1155,9 @@ function OperandEditor({
   const valueNumber = numericInputDisplay(displayOperand.value, undefined, runtimeParams, location);
   // A failed resolution has no concrete operand to select. Keep the original binding
   // until an explicit edit, including when no indicator exists.
-  if (shown.result.label) return <input type="text" value="" placeholder={shown.result.label}
+  const metadata = resolveParamRef(location.replace(/[^.]+$/, location.endsWith(".indicator") ? "output" : "compare_output"), operand.indicatorOutput, runtimeParams);
+  const operandNote = shown.result.label ?? (displayOperand.type !== "indicator" ? metadata.label : undefined);
+  if (operandNote) return <input type="text" value="" placeholder={operandNote}
     aria-label={`${label} 값`} className="w-full rounded-lg border px-3 py-2 text-sm"
     onChange={event => onChange({ type: "value", value: event.target.value })} />;
 
@@ -1183,13 +1188,13 @@ function OperandEditor({
       {displayOperand.type === "value" ? (
         textEventField === "side" ? (
           <select
-            value={typeof displayOperand.value === "string" ? displayOperand.value : "SELL"}
+            value={String(displayOperand.value)}
             onChange={(event) => onChange({ type: "value", value: event.target.value })}
             className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-sm font-medium text-emerald-700 focus-ring dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-400"
             aria-label={`${label} 체결 방향`}
           >
             {(() => {
-              const note = refOptionLabel(displayOperand.value as ParamValue | undefined, runtimeParams, ["BUY", "SELL"]);
+              const note = refOptionLabel(operand.value as ParamValue | undefined, runtimeParams, ["BUY", "SELL"], location, { textEventField });
               return note ? <option value={String(displayOperand.value)}>{note}</option> : null;
             })()}
             <option value="BUY">BUY · 매수</option>
@@ -1233,6 +1238,7 @@ function OperandEditor({
               ? { ...operand, indicatorOutput: next.indicatorOutput } : next)}
           label={label}
           runtimeParams={runtimeParams}
+          location={location}
         />
       )}
     </div>
@@ -1240,6 +1246,7 @@ function OperandEditor({
 }
 
 interface OperandSelectProps {
+  location: string;
   operand: ConditionOperand;
   indicators: BuilderIndicator[];
   onChange: (operand: ConditionOperand) => void;
@@ -1247,14 +1254,16 @@ interface OperandSelectProps {
   runtimeParams?: BuilderRuntimeParam[];
 }
 
-function OperandSelect({ operand, indicators, onChange, label, runtimeParams = [] }: OperandSelectProps) {
+function OperandSelect({ operand, indicators, onChange, label, location, runtimeParams = [] }: OperandSelectProps) {
   // F7: 지표 별칭이 참조(`$이름`)면 표시용으로 풀고, 못 풀면 「참조: …(해석 불가)」로 보인다.
   const aliasShown = resolveParamRef("strategy.entry.conditions[].indicator", operand.indicatorAlias, runtimeParams, { indicatorAliases: indicators });
   const shownAlias = String(aliasShown.value ?? "");
   const aliasNote = operand.type === "indicator" ? aliasShown.label : null;
   const selectedIndicator = indicators.find(i => i.alias === shownAlias);
   const indicatorDef = selectedIndicator ? getIndicatorById(selectedIndicator.indicatorId) : null;
-  const hasMultiOutput = indicatorDef && indicatorDef.outputs.length > 1;
+  const output = resolveParamRef(location.replace(/[^.]+$/, location.endsWith(".indicator") ? "output" : "compare_output"), operand.indicatorOutput ?? "value", runtimeParams, { outputs: indicatorDef?.outputs.map(o => o.id) });
+  const outputNote = output.label ?? (indicatorDef && !indicatorDef.outputs.some(o => o.id === (operand.indicatorOutput ?? "value")) ? `${operand.indicatorOutput ?? "value"}(목록에 없음)` : null);
+  const hasMultiOutput = indicatorDef && (indicatorDef.outputs.length > 1 || outputNote);
   const indicatorNameCounts = useMemo(() => buildIndicatorNameCounts(indicators), [indicators]);
 
   if (operand.type === "price") {
@@ -1288,6 +1297,7 @@ function OperandSelect({ operand, indicators, onChange, label, runtimeParams = [
         className="w-full px-3 py-2 text-sm border border-violet-200 dark:border-violet-800 rounded-lg bg-violet-50 dark:bg-violet-900/20 text-violet-700 dark:text-violet-300 focus-ring"
         aria-label={`${label} 펀더멘털 지표`}
       >
+        {!FUNDAMENTAL_FIELD_OPTIONS.some(f => f.value === operand.fundamentalField) ? <option value={operand.fundamentalField}>{operand.fundamentalField}(목록에 없음)</option> : null}
         {FUNDAMENTAL_FIELD_OPTIONS.map((f) => (
           <option key={f.value} value={f.value}>{f.label}</option>
         ))}
@@ -1308,6 +1318,7 @@ function OperandSelect({ operand, indicators, onChange, label, runtimeParams = [
         className="w-full px-3 py-2 text-sm border border-amber-200 dark:border-amber-800 rounded-lg bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 focus-ring"
         aria-label={`${label} 당일 세션 항목`}
       >
+        {!SESSION_FIELD_OPTIONS.some(f => f.value === operand.sessionField) ? <option value={operand.sessionField}>{operand.sessionField}(목록에 없음)</option> : null}
         {SESSION_FIELD_OPTIONS.map((f) => (
           <option key={f.value} value={f.value}>{f.label}</option>
         ))}
@@ -1357,7 +1368,7 @@ function OperandSelect({ operand, indicators, onChange, label, runtimeParams = [
         className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
         aria-label={`${label} 지표 및 출력값`}
       >
-        {aliasNote ? <option value={currentKey}>{aliasNote}</option> : null}
+        {aliasNote || outputNote ? <option value={currentKey}>{aliasNote ?? outputNote}</option> : null}
         {indicators.map((ind) => {
           const def = getIndicatorById(ind.indicatorId);
           if (def && def.outputs.length > 1) {

@@ -1,3 +1,5 @@
+import { resolveParamRef } from "./resolveParamRef";
+import type { ParamValue } from "@/types/file";
 import type { BuilderIndicator, BuilderState } from "@/types/builder";
 import {
   DAILY_MOVING_AVERAGE_MAX_PERIOD,
@@ -66,19 +68,21 @@ export function movingAveragePeriodMax(
 export function movingAverageValidationErrors(state: BuilderState, baseTimeframe = state.signalTimeframe ?? "1d", runtimeParams: Record<string, number | string> = {}, source: ValidationSource = "builder_state"): string[] {
   const errors: string[] = [];
   const defaults = { ...Object.fromEntries(state.algorithm.runtimeParams.map((param) => [param.name, param.defaultValue])), ...runtimeParams };
+  const params = state.algorithm.runtimeParams.map(p => ({ ...p, defaultValue: defaults[p.name] }));
   // For server stage/legacy YAML, Rust derives the indicator's
   // timeframe from its conditions. Imported builder_state sends the UI graph.
   if (source === "server_yaml" && state.algorithm.builderMode === "stage_builder") {
     for (const declared of state.indicators) {
       // P6 keeps references in the editable document; resolve only for validation.
-      const indicator = { ...declared, indicatorId: declared.indicatorId.startsWith("$")
-        ? String(defaults[declared.indicatorId.replace(/^\$(?:params\.)?/, "")]) : declared.indicatorId };
+      const id = resolveParamRef("strategy.indicators[].id", declared.indicatorId, params);
+      if (id.status !== "resolved") continue;
+      const indicator = { ...declared, indicatorId: String(id.value) };
       if (getIndicatorById(indicator.indicatorId)?.category !== "moving_average") continue;
       if (movingAveragePeriodMax(indicator, state, baseTimeframe, source) !== DAILY_MOVING_AVERAGE_MAX_PERIOD) continue;
       const raw = indicator.params.period;
-      const period = Number(typeof raw === "string" && raw.startsWith("$")
-        ? defaults[raw.replace(/^\$(?:params\.)?/, "")] : raw);
-      if (period > DAILY_MOVING_AVERAGE_MAX_PERIOD) {
+      const resolved = resolveParamRef("strategy.indicators[].params.period", raw, params);
+      const period = resolved.status === "resolved" && typeof resolved.value === "number" ? resolved.value : undefined;
+      if (period !== undefined && period > DAILY_MOVING_AVERAGE_MAX_PERIOD) {
         errors.push(`${indicator.displayName || indicator.alias}: period ${period} > ${DAILY_MOVING_AVERAGE_MAX_PERIOD}. ${DAILY_MOVING_AVERAGE_LIMIT_REASON}`);
       }
     }
@@ -86,15 +90,15 @@ export function movingAverageValidationErrors(state: BuilderState, baseTimeframe
     // All builder_state modes execute the indicator graph.
     for (const node of state.algorithm.graph.nodes) {
       const data = node.data;
-      const indicatorId = typeof data?.indicator_id === "string" && data.indicator_id.startsWith("$")
-        ? String(defaults[data.indicator_id.replace(/^\$(?:params\.)?/, "")]) : data?.indicator_id;
+      const id = resolveParamRef("strategy.graph.nodes[].data.indicator_id", data?.indicator_id as ParamValue | undefined, params);
+      const indicatorId = id.status === "resolved" ? id.value : undefined;
       if (node.kind !== "indicator" || !data || typeof indicatorId !== "string" ||
           getIndicatorById(indicatorId)?.category !== "moving_average" ||
           !isDaily(data.series_timeframe, baseTimeframe)) continue;
       const raw = (data.params as Record<string, unknown> | undefined)?.period;
-      const period = Number(typeof raw === "string" && raw.startsWith("$")
-        ? defaults[raw.replace(/^\$(?:params\.)?/, "")] : raw);
-      if (period > DAILY_MOVING_AVERAGE_MAX_PERIOD) {
+      const resolved = resolveParamRef("strategy.graph.nodes[].data.params.period", raw as ParamValue | undefined, params);
+      const period = resolved.status === "resolved" && typeof resolved.value === "number" ? resolved.value : undefined;
+      if (period !== undefined && period > DAILY_MOVING_AVERAGE_MAX_PERIOD) {
         errors.push(`${node.title || node.id}: period ${period} > ${DAILY_MOVING_AVERAGE_MAX_PERIOD}. ${DAILY_MOVING_AVERAGE_LIMIT_REASON}`);
       }
     }

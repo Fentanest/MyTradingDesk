@@ -1,3 +1,4 @@
+import { resolveParamRef } from "./resolveParamRef";
 import yaml from "js-yaml";
 import { normalizeDocument, operator_normalization } from "./yamlNormalization";
 import type { KisStrategyFile, ParamValue } from "@/types/file";
@@ -60,8 +61,8 @@ function convertConditionToYaml(
 
   let indicatorName = "";
   let compareTo: string | number | boolean = 0;
-  let output: string | undefined = left.indicatorOutput;
-  let compareOutput: string | undefined = right.indicatorOutput;
+  let output: string | undefined = left.indicatorOutput !== "value" ? left.indicatorOutput : undefined;
+  let compareOutput: string | undefined = right.indicatorOutput !== "value" ? right.indicatorOutput : undefined;
 
   if (left.type === "value") {
     indicatorName = String(left.value ?? "");
@@ -374,7 +375,7 @@ function serializeConditionScope(condition: BuilderCondition): Partial<YamlCondi
           series_target: scope.seriesTarget,
           series_timeframe: scope.timeframe,
           candle_reference: scope.reference,
-          candle_offset_bars: scope.offsetBars,
+          candle_offset_bars: resolveParamRef("strategy.entry.conditions[].candle_offset_bars", scope.offsetBars, [], { candleReference: scope.reference }).preserveOffset ? scope.offsetBars : undefined,
         }
       : {}),
     ...(action && action.type !== "none"

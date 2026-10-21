@@ -9,6 +9,7 @@ export type ParamResolution = {
   ref?: string;
   reason?: string;
   label?: string;
+  preserveOffset?: boolean;
 };
 export type DisplayParams = readonly Pick<BuilderRuntimeParam, "name" | "defaultValue" | "type">[];
 const NUMERIC_PARAMS = new Set("af_max af_start af_step allow_entry_after_hhmm allow_entry_before_hhmm anchor_percent atr_long_period atr_period base_trail_pct baseline_window_bars bear_ceiling breakout_pct bull_floor bull_trail_pct d_period down_period fast fast_period force_exit_at_hhmm group_bars k_period kijun left_bars lookback_bars min_atr_ratio min_score min_volume_ratio multiplier offset_bars opening_bars other_side_percent other_side_ratio overheat_rsi period pivot_span pullback_pct rebound_pct regime_lookback right_bars rsi_period scale senkou_b signal slope_lookback slow slow_period std tenkan threshold_ratio trend_period up_period volume_period width window_bars".split(" "));
@@ -23,14 +24,15 @@ export function resolveParamRef(
   location: ParamLocation,
   raw: ParamValue | undefined,
   params: DisplayParams,
-  context: { indicatorAliases?: readonly { alias: string }[]; textEventField?: "side" | "order_id" } = {},
+  context: { indicatorAliases?: readonly { alias: string }[]; textEventField?: "side" | "order_id"; outputs?: readonly string[]; candleReference?: ParamValue } = {},
 ): ParamResolution {
   const ref = typeof raw === "string" && raw.includes("$") ? raw : undefined;
   const name = ref && /^\$(?:params\.)?([A-Za-z_][A-Za-z0-9_]*)$/.exec(ref)?.[1];
   const param = name ? params.find((p) => p.name === name) : undefined;
   const value = ref ? param?.defaultValue : raw;
   const kind = value === undefined ? "undefined" : value === null ? "null" : Array.isArray(value) ? "array" : typeof value as "number" | "boolean" | "string" | "object";
-  const result: ParamResolution = { status: "resolved", kind, value, ...(ref ? { ref } : {}) };
+  const result: ParamResolution = { status: "resolved", kind, value, ...(ref ? { ref } : {}),
+    ...(location.endsWith(".candle_offset_bars") ? { preserveOffset: context.candleReference === "closed_offset" || (typeof context.candleReference === "string" && context.candleReference.startsWith("$")) || !!ref } : {}) };
   const fail = (status: "unresolved" | "rejected", reason: string): ParamResolution => ({ ...result, status, reason,
     label: status === "unresolved" ? `참조: ${ref}(해석 불가)` : `${ref ? `참조: ${ref} = ` : ""}${typeof value === "object" ? JSON.stringify(value) : String(value)}(실행 시 거부)` });
   const key = location.split(".").at(-1) ?? "";
@@ -44,7 +46,7 @@ export function resolveParamRef(
   // Non-reference write expressions keep their existing expression language.
   if (key === "write_expression" && typeof raw === "string" && !name) return { status: "resolved", kind: "string", value: raw };
   if (ref) {
-    if (!name || !allowed) return fail("unresolved", "PARAM_REFERENCE_INVALID");
+    if (!name || !allowed) return fail("rejected", "PARAM_REFERENCE_INVALID");
     if (!param || value === undefined) return fail("unresolved", "PARAM_UNDEFINED");
     const declared: string | undefined = param.type;
     const expected = declared === "bool" ? "boolean" : declared === "int" || declared === "float" ? "number" : declared === "select" || !declared ? kind : declared;
@@ -57,9 +59,20 @@ export function resolveParamRef(
     if (!finite(value) || (numeric && kind !== "number") || (string && kind !== "string") || (rhs && !["number", "string"].includes(kind))
       || (rhs && typeof value === "string" && RUST_NUMBER.test(value))) return fail("rejected", "PARAM_TYPE_MISMATCH: location");
   }
-  if (key === "series_timeframe" && (typeof value !== "string" || !/^(?:[1-9]\d*m|context|1d|1w|1mo|1y)$/.test(value))) return fail("rejected", "PARAM_TYPE_MISMATCH: timeframe");
-  if (key === "candle_reference" && !["last_closed", "closed_offset", "forming"].includes(String(value))) return fail("rejected", "PARAM_TYPE_MISMATCH: candle reference");
-  if (key === "candle_offset_bars" && (typeof value !== "number" || !Number.isInteger(value) || value < 0)) return fail("rejected", "PARAM_TYPE_MISMATCH: offset");
+  // parser_normalization validates literal timeframes too; unlike reference/offset,
+  // an unsupported literal timeframe never reaches the executor.
+  if (key === "series_timeframe" && (typeof value !== "string" || !/^(?:[1-9]\d*m|context|1d|1w|1mo|1y)$/.test(value))) return fail("rejected", ref ? "PARAM_TYPE_MISMATCH: timeframe" : "TIMEFRAME_UNSUPPORTED");
+  if (ref && key === "candle_reference" && !["last_closed", "closed_offset", "forming"].includes(String(value))) return fail("rejected", "PARAM_TYPE_MISMATCH: candle reference");
+  if (ref && key === "candle_offset_bars" && (typeof value !== "number" || !Number.isInteger(value) || value < 0)) return fail("rejected", "PARAM_TYPE_MISMATCH: offset");
+  if (!ref && ["series_target", "candle_reference"].includes(key) && value != null && typeof value !== "string") return fail("rejected", "EXECUTION_TYPE_MISMATCH");
+  if (key === "sizing_value" && value != null && typeof value !== "number") return fail("rejected", "EXECUTION_TYPE_MISMATCH");
+  if (context.outputs && key.endsWith("output") && value !== "value" && !context.outputs.includes(String(value))) return fail("rejected", "OUTPUT_UNSUPPORTED");
+  if (key === "candle_reference" && !ref) return { ...result, kind: "string", value: ["last_closed", "closed_offset", "forming"].includes(String(value)) ? value : "last_closed" };
+  if (key === "candle_offset_bars") {
+    // model.rs + interpreter::condition_cursor_index: display the effective graph cursor.
+    const number = typeof value === "number" ? value : typeof value === "string" && RUST_NUMBER.test(value) ? Number(value) : NaN;
+    return { ...result, kind: "number", value: Number.isFinite(number) && number >= 1 ? Math.trunc(number) : 1 };
+  }
   if (key === "write_expression") {
     if (!["number", "string", "boolean"].includes(kind)) return fail("rejected", "PARAM_TYPE_MISMATCH: expression scalar");
     return { ...result, kind: "string", value: ref ? JSON.stringify(value) : value };
@@ -72,6 +85,14 @@ export function resolveParamRef(
     if (typeof value === "string") {
       if (key !== "indicator" && context.textEventField) return result;
       const token = value.trim();
+      // The planner performs one extra parameter lookup for non-text operands.
+      // Its result is a value operand; it is not recursively reclassified.
+      if (token.startsWith("$")) {
+        const nested = params.find(p => p.name === token.replace(/^\$(?:params\.)?/, ""));
+        if (!nested) return fail("unresolved", "unknown runtime param reference");
+        const v = nested.defaultValue;
+        return { ...result, value: v, kind: v === null ? "null" : Array.isArray(v) ? "array" : typeof v as ParamResolution["kind"] };
+      }
       if (["close", "open", "high", "low", "price", "volume"].includes(token)) return { ...result, kind: "price", value: token };
       for (const [prefix, operandKind] of [["fund.", "fundamental"], ["session.", "session"], ["event.", "event"]] as const) {
         const field = token.startsWith(prefix) ? token.slice(prefix.length).trim() : "";

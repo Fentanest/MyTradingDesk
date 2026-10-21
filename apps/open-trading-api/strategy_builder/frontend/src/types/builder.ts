@@ -139,7 +139,7 @@ export interface BuilderCandleScope {
   seriesTarget: string;
   timeframe: BuilderCandleTimeframe;
   reference: BuilderCandleReference;
-  offsetBars: number | string;
+  offsetBars?: number | string | null;
 }
 
 export type BuilderStageActionType = "none" | "scale_in" | "scale_out";
@@ -153,7 +153,7 @@ export type BuilderStageSizingBasis =
 export interface BuilderStageAction {
   type: BuilderStageActionType;
   sizingBasis: BuilderStageSizingBasis;
-  value: number;
+  value: number | string;
 }
 
 export interface ConditionOperand {
@@ -464,10 +464,10 @@ export interface YamlCondition {
   series_target?: string;
   series_timeframe?: BuilderCandleTimeframe;
   candle_reference?: BuilderCandleReference;
-  candle_offset_bars?: number | string;
+  candle_offset_bars?: number | string | null;
   action?: BuilderStageActionType;
   sizing_basis?: BuilderStageSizingBasis;
-  sizing_value?: number;
+  sizing_value?: number | string;
   // 캔들스틱 조건
   candlestick?: string;
   signal?: "bullish" | "bearish" | "detected";

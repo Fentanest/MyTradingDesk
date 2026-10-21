@@ -42,7 +42,8 @@ fn condition(c: &Value, candles: &[Value]) -> Value {
     if let Some(scope) = c.get("candleScope").filter(|v| v.is_object()) {
         let mapped = fields(scope, "series_target:seriesTarget series_timeframe:timeframe candle_reference:reference");
         out.as_object_mut().unwrap().extend(mapped.as_object().unwrap().clone());
-        if scope["reference"].as_str().is_some_and(|s| s == "closed_offset" || s.starts_with('$')) {
+        if scope["reference"].as_str().is_some_and(|s| s == "closed_offset" || s.starts_with('$'))
+            || scope["offsetBars"].as_str().is_some_and(|s| s.contains('$')) {
             if let Some(offset) = scope.get("offsetBars") { out["candle_offset_bars"] = offset.clone(); }
         }
     }
@@ -123,4 +124,34 @@ pub(super) fn document(s: &Value) -> Result<Value, String> {
         risk[name] = mapped;
     }
     Ok(json!({"version": "1.2", "strategy": strategy, "risk": risk, "watch_bot": s["watchBot"]}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn builder_f10_frontend_save_matches_watch_bot_fingerprint() {
+        let frontend = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../strategy_builder/frontend");
+        let output = std::process::Command::new("node").current_dir(frontend)
+            .args(["--conditions=import", "--import", "tsx", "src/lib/builder/param-ref-fixture.ts", "--fingerprints"])
+            .output().expect("run the frontend importer and serializer (npm ci required)");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!rows.is_empty());
+        for row in rows {
+            let builder = document(&row["state"]).unwrap();
+            let digest = |doc| super::super::fingerprint::document_digest(doc, &Default::default(), "1d", "regular");
+            match (digest(builder), digest(row["saved"].clone())) {
+                (Ok(left), Ok(right)) => {
+                    assert_eq!(left, right, "{}: frontend/Rust fingerprint", row["id"]);
+                    println!("{}: frontend/Rust fingerprint match", row["id"]);
+                }
+                (Err(left), Err(right)) => {
+                    assert_eq!(left, right, "{}: rejection preserved", row["id"]);
+                    println!("{}: both fingerprint paths reject: {left}", row["id"]);
+                }
+                (left, right) => panic!("{}: {left:?} != {right:?}", row["id"]),
+            }
+        }
+    }
 }

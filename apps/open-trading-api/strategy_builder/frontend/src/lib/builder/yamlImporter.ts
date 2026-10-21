@@ -1,4 +1,4 @@
-import { operandForDisplay } from "./resolveParamRef";
+import { operandForDisplay, resolveParamRef } from "./resolveParamRef";
 /**
  * YAML Import → BuilderState Converter
  *
@@ -174,30 +174,32 @@ export function movingAverageRuntimeParamLimits(yamlString: string, runtimeParam
   const parsed = yaml.load(yamlString) as KisStrategyFile;
   const { state } = parseYamlToBuilderState(yamlString, runtimeParams);
   const defaults = { ...extractStrategyParamDefaults(parsed), ...runtimeParams };
+  const params = state.algorithm.runtimeParams.map(p => ({ ...p, defaultValue: defaults[p.name] }));
   const limits: Record<string, number> = {};
-  const add = (raw: unknown, limited: boolean) => {
-    if (limited && typeof raw === "string" && raw.startsWith("$")) {
-      limits[raw.replace(/^\$(?:params\.)?/, "")] = DAILY_MOVING_AVERAGE_MAX_PERIOD;
+  const add = (raw: unknown, limited: boolean, location: string) => {
+    const resolved = resolveParamRef(location, raw as ParamValue | undefined, params);
+    if (limited && resolved.status === "resolved" && resolved.ref) {
+      limits[resolved.ref.replace(/^\$(?:params\.)?/, "")] = DAILY_MOVING_AVERAGE_MAX_PERIOD;
     }
   };
   if (state.algorithm.builderMode === "stage_builder") {
     (parsed.strategy.indicators ?? []).forEach((indicator, index) => {
       const declared = state.indicators[index];
-      const resolved = declared && { ...declared, indicatorId: declared.indicatorId.startsWith("$")
-        ? String(defaults[declared.indicatorId.replace(/^\$(?:params\.)?/, "")]) : declared.indicatorId };
+      const id = declared && resolveParamRef("strategy.indicators[].id", declared.indicatorId, params);
+      const resolved = id?.status === "resolved" ? { ...declared, indicatorId: String(id.value) } : undefined;
       add(indicator.params?.period, Boolean(resolved &&
         getIndicatorById(resolved.indicatorId)?.category === "moving_average" &&
-        movingAveragePeriodMax(resolved, state, baseTimeframe, "server_yaml") === DAILY_MOVING_AVERAGE_MAX_PERIOD));
+        movingAveragePeriodMax(resolved, state, baseTimeframe, "server_yaml") === DAILY_MOVING_AVERAGE_MAX_PERIOD), "strategy.indicators[].params.period");
     });
   } else {
     for (const node of state.algorithm.graph.nodes) {
       const data = node.data;
       const rawId = data?.indicator_id;
-      const id = typeof rawId === "string" && rawId.startsWith("$")
-        ? String(defaults[rawId.replace(/^\$(?:params\.)?/, "")]) : rawId;
+      const resolved = resolveParamRef("strategy.graph.nodes[].data.indicator_id", rawId as ParamValue | undefined, params);
+      const id = resolved.status === "resolved" ? resolved.value : undefined;
       add((data?.params as Record<string, unknown> | undefined)?.period,
         node.kind === "indicator" && typeof id === "string" &&
-        getIndicatorById(id)?.category === "moving_average" && isDaily(data?.series_timeframe, baseTimeframe));
+        getIndicatorById(id)?.category === "moving_average" && isDaily(data?.series_timeframe, baseTimeframe), "strategy.graph.nodes[].data.params.period");
     }
   }
   return limits;
@@ -512,10 +514,10 @@ function extractConditionMetadata(cond: YamlConditionDef): Pick<BuilderCondition
     candleScope:
       cond.series_target !== undefined || cond.series_timeframe !== undefined || cond.candle_reference !== undefined || cond.candle_offset_bars !== undefined
         ? {
-            seriesTarget: cond.series_target || "self",
+            seriesTarget: cond.series_target ?? "self",
             timeframe: normalizeCandleTimeframe(cond.series_timeframe),
             reference,
-            offsetBars: cond.candle_offset_bars ?? 1,
+            offsetBars: cond.candle_offset_bars,
           }
         : undefined,
     stageAction:
@@ -523,7 +525,7 @@ function extractConditionMetadata(cond: YamlConditionDef): Pick<BuilderCondition
         ? {
             type: normalizeStageActionType(cond.action),
             sizingBasis: normalizeStageSizingBasis(cond.sizing_basis),
-            value: typeof cond.sizing_value === "number" ? cond.sizing_value : 1,
+            value: cond.sizing_value ?? 1,
           }
         : undefined,
   };
