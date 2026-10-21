@@ -1,6 +1,7 @@
 # Dockerfile
-# Use a Python image with uv pre-installed (Debian-based for better compatibility)
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+# Python 3.14 runtime; uv is required by the locked install below.
+FROM python:3.14-slim
+RUN pip install --no-cache-dir uv
 
 # Install the project into `/app`
 WORKDIR /app

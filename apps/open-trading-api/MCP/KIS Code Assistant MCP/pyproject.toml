@@ -3,9 +3,9 @@ name = "kis-code-assistant-mcp"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
     "fastmcp>=2.11.3",
-    "pandas>=2.3.1",
+    "pandas>=2.3.3",
     "requests>=2.32.4",
 ]

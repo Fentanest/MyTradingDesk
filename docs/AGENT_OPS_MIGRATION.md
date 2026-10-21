@@ -33,7 +33,7 @@ python3 scripts/codex_direct.py doctor
 
 첫 명령은 과금 없는 모의·로컬 검사다. 두 번째는 실제 TypeSafe 계정으로 합성 입력을 보내는 소규모 API 호출이며 저장소 코드는 보내지 않는다. 세 번째는 설치된 companion의 계약·상태 경로 확인이며 Codex 모델 잡을 발주하지 않는다. 출력에 키 값이 나오지 않는다.
 
-발주용 Node와 기존 공식 Codex 플러그인, 기존 agy, Python 3.10+와 git이 필요하다. Python 패키지 추가 설치는 없다. 플러그인 경로가 여러 개이면 확인된 설치 경로를 `--plugin-root`로 지정한다. 실제 worktree의 신뢰/캐시/임시 쓰기 준비는 호스트 담당이 확인한다.
+발주용 Node와 기존 공식 Codex 플러그인, 기존 agy, Python 3.14와 git이 필요하다. Python 패키지 추가 설치는 없다. 플러그인 경로가 여러 개이면 확인된 설치 경로를 `--plugin-root`로 지정한다. 실제 worktree의 신뢰/캐시/임시 쓰기 준비는 호스트 담당이 확인한다.
 
 ## 동작 범위와 확인되지 않은 것
 

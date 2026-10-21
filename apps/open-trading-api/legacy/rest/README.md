@@ -20,7 +20,7 @@
 
 ② prompt 창에서 아래 명령어를 순서대로 입력
 
-**- (가상환경 생성 명령어) conda create –n koreainvest python=3.8**
+**- (가상환경 생성 명령어) conda create –n koreainvest python=3.14**
 
 **- (가상환경 실행 명령어) conda activate koreainvest**
 

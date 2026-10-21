@@ -36,7 +36,7 @@
 
 - Bash 4+와 Git 체크아웃(유효한 HEAD 필요), `git`, `jq`
 - Docker Engine과 Compose v2 플러그인(`docker compose`), 실행자의 Docker 접근 권한. 스크립트가 사용하는 `config --format json`, `up --wait` 지원 필요
-- Python 3.11+와 venv/pip 지원: 초기화·키 파일 이관·검사 준비에 사용
+- Python 3.14와 venv/pip 지원: 초기화·키 파일 이관·검사 준비에 사용
 - 기본 셸 도구(`cp`, `install`, `mktemp` 등). `deploy-compose.sh`의 선행 명령 검사는 `git docker jq`, 실제 배포 분기는 `python3`도 검사합니다.
 - 이미지·패키지 다운로드 및 브로커 접속이 가능한 네트워크, 사용 가능한 KIS·LS 실전 Open API 키
 - **TradingAgents 실행 UID/GID**: 초기화·배포 실행자와 TradingAgents 실행 UID/GID를 맞춥니다. owner 키 파일은 실행자 소유의 0600이므로 UID가 다르면 분석 키를 읽을 수 없습니다. 기본은 `1000:1000`입니다. 다른 계정이면 `id -u`·`id -g`의 결과를 `.env`의 `TRADINGAGENTS_UID`·`TRADINGAGENTS_GID`에 넣으세요. 웹에는 이 override가 전달되지만 CLI에는 전달되지 않으므로 아래 CLI 명령의 `-e`도 필요합니다.
@@ -164,10 +164,10 @@ docker compose -p mytradingdesk --profile cli run --rm -e TRADINGAGENTS_UID="$(i
 
 사전 요구사항의 Bash·Git·jq·Docker Engine/Compose와 기본 셸 도구에 더해 **ripgrep(`rg`)**을 먼저 설치하고 PATH에서 실행 가능하게 준비하세요. `tests/architecture`는 `rg`·`git`·`node`·`bash`·Python을 호출하고 Compose 설정 검사에는 `docker compose`도 호출합니다. 증권사 직접 호출 경계는 `tests/architecture/broker_direct_call_contracts.py`가 검사합니다.
 
-아래는 저장소 루트에서 호스트 검사 환경을 만드는 최소 절차입니다. Python 3.11+가 필요합니다(`tomllib` 사용). pytest는 TradingAgents의 dev 의존성, PyYAML은 KIS 의존성, httpx는 잔존 전략 계약 검사에서 직접 import하며 Ruff 버전 범위는 TradingAgents dev 정의를 따릅니다. LLM 애플리케이션 전체 의존성은 호스트 구조 검사에 설치하지 않습니다.
+아래는 저장소 루트에서 호스트 검사 환경을 만드는 최소 절차입니다. Python 3.14가 필요합니다(`tomllib` 사용). pytest는 TradingAgents의 dev 의존성, PyYAML은 KIS 의존성, httpx는 잔존 전략 계약 검사에서 직접 import하며 Ruff 버전 범위는 TradingAgents dev 정의를 따릅니다. LLM 애플리케이션 전체 의존성은 호스트 구조 검사에 설치하지 않습니다.
 
 ```bash
-python3 -m venv .venv-tests
+python3.14 -m venv .venv-tests
 .venv-tests/bin/python -m pip install 'pytest>=8.0' 'PyYAML>=6.0.2' httpx 'ruff>=0.16,<0.17'
 export PYTHONPATH="$PWD/apps/tradingagents${PYTHONPATH:+:$PYTHONPATH}"
 npm --prefix apps/open-trading-api/frontend-shared ci

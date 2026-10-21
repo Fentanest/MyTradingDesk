@@ -1,5 +1,5 @@
-# Python 3.13 slim 이미지 사용
-FROM python:3.13-slim
+# Python 3.14 slim 이미지 사용
+FROM python:3.14-slim
 
 # 작업 디렉토리 설정
 WORKDIR /app

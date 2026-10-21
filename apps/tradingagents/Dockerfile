@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS builder
+FROM python:3.14-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -15,7 +15,7 @@ COPY . .
 # survive slow pypi; this is not a real version conflict.
 RUN pip install --no-cache-dir --timeout 120 --retries 10 .
 
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 ARG VCS_REF="unversioned"
 LABEL org.opencontainers.image.revision="${VCS_REF}"
