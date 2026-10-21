@@ -15,7 +15,7 @@ import importlib
 import os
 import time as _time
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from service.providers.adapters import _clock
 
@@ -58,7 +58,7 @@ class KstClockContractTest(unittest.TestCase):
 
     def test_kst_today_compact_matches_utc_plus_9(self) -> None:
         """값이 실제로 KST 인지 — 같기만 하고 틀린 값일 수 있으므로 절대 기준과 댄다."""
-        expected = (datetime.now(timezone.utc) + timedelta(hours=9)).strftime("%Y%m%d")
+        expected = (datetime.now(UTC) + timedelta(hours=9)).strftime("%Y%m%d")
         with _TZ("Pacific/Kiritimati"):
             importlib.reload(_clock)
             self.assertEqual(_clock.kst_today_compact(), expected)
@@ -69,7 +69,7 @@ class KstClockContractTest(unittest.TestCase):
             importlib.reload(_clock)
             got = _clock.kst_naive_now()
         self.assertIsNone(got.tzinfo, "naive 여야 한다")
-        expected = (datetime.now(timezone.utc) + timedelta(hours=9)).replace(tzinfo=None)
+        expected = (datetime.now(UTC) + timedelta(hours=9)).replace(tzinfo=None)
         self.assertLess(
             abs((got - expected).total_seconds()), 5, "KST 벽시계와 5초 이상 어긋난다"
         )

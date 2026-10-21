@@ -18,7 +18,7 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic, perf_counter, sleep, time
 from typing import Any
@@ -237,7 +237,7 @@ def _consume_sec_recovery_nonce(nonce: str) -> None:
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail="SEC recovery nonce already consumed") from exc
     try:
-        os.write(descriptor, datetime.now(timezone.utc).isoformat().encode())
+        os.write(descriptor, datetime.now(UTC).isoformat().encode())
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
@@ -253,10 +253,10 @@ def _sec_diagnostic_override_matches(expected_last_sent_at_utc: str) -> bool:
     if not configured:
         return False
     try:
-        configured_at = datetime.fromisoformat(configured.replace("Z", "+00:00")).astimezone(timezone.utc)
+        configured_at = datetime.fromisoformat(configured.replace("Z", "+00:00")).astimezone(UTC)
         expected_at = datetime.fromisoformat(
             expected_last_sent_at_utc.replace("Z", "+00:00")
-        ).astimezone(timezone.utc)
+        ).astimezone(UTC)
     except ValueError:
         return False
     return configured_at == expected_at
@@ -297,7 +297,7 @@ class PrefetchResult:
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _source_entry(

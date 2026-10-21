@@ -8,7 +8,7 @@
 
 한국투자증권 계좌와 한국투자증권 OpenAPI 홈페이지에서 인증정보(App Key, App Secret)를 준비해 주세요.
 
-개발 환경 : Python 3.11 이상 권장
+개발 환경 : Python 3.14 권장
 
 Claude Desktop 또는 Cursor와 같은 한국투자증권 MCP를 연결할 AI 도구를 설치해 주세요.
 

@@ -5,7 +5,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -137,7 +137,7 @@ def test_sec_diagnostics_records_curl_http2_version():
     evidence = us_sec._sec_response_diagnostics(
         response,
         request_headers={"User-Agent": "mytradingdesk test-contact@example.com"},
-        started_at=datetime.now(timezone.utc),
+        started_at=datetime.now(UTC),
     )
 
     assert evidence["http_version"] == "HTTP/2"
@@ -172,7 +172,7 @@ def test_sec_requests_are_process_serialized(monkeypatch):
 def test_sec_requests_enforce_conservative_minimum_interval(monkeypatch):
     class _Clock:
         def __init__(self):
-            self.now = datetime(2026, 8, 28, 0, 0, tzinfo=timezone.utc)
+            self.now = datetime(2026, 8, 28, 0, 0, tzinfo=UTC)
             self.sleeps: list[float] = []
 
         def utc_now(self):
@@ -223,7 +223,7 @@ def test_sec_rate_slot_is_durable_and_host_auditable(monkeypatch, tmp_path):
 def test_sec_rate_state_survives_a_new_request_context(monkeypatch):
     class _Clock:
         def __init__(self):
-            self.now = datetime(2026, 8, 28, 0, 0, tzinfo=timezone.utc)
+            self.now = datetime(2026, 8, 28, 0, 0, tzinfo=UTC)
             self.sleeps: list[float] = []
 
         def utc_now(self):
@@ -440,7 +440,7 @@ def test_sec_diagnostics_preserves_small_error_page_and_prefers_specific_reason(
     evidence = us_sec._sec_response_diagnostics(
         response,
         request_headers={"User-Agent": "mytradingdesk test-contact@example.com"},
-        started_at=datetime.now(timezone.utc),
+        started_at=datetime.now(UTC),
     )
 
     assert evidence["classification"] == "undeclared_automated_tool"
@@ -453,7 +453,7 @@ def test_exact_anchor_recovery_override_bypasses_prior_backoff_once(
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr(us_sec, "_SEC_REQUEST_MIN_INTERVAL_SECONDS", 0.0)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     state_path, _ = us_sec._sec_rate_paths()
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(
@@ -532,7 +532,7 @@ def _write_recovery_state(
     payload = {
         "record_type": "sec_outbound_anchor",
         "eligible_for_cooldown": True,
-        "last_sent_at_utc": started_at.astimezone(timezone.utc).isoformat(),
+        "last_sent_at_utc": started_at.astimezone(UTC).isoformat(),
         "origin": "route:bundle:bundle:consumer=tradingagents",
         "host": "www.sec.gov",
         "endpoint_class": "ticker_map",
@@ -554,7 +554,7 @@ def _write_recovery_state(
 def test_legacy_real_anchor_blocks_normal_consumer_until_probe(monkeypatch, tmp_path):
     _write_recovery_state(
         tmp_path,
-        started_at=datetime.now(timezone.utc) - timedelta(days=2),
+        started_at=datetime.now(UTC) - timedelta(days=2),
         explicit_fields=False,
     )
     monkeypatch.setattr(
@@ -582,7 +582,7 @@ def test_legacy_real_anchor_blocks_normal_consumer_until_probe(monkeypatch, tmp_
 def test_one_hundred_normal_consumers_cannot_steal_eligible_probe(monkeypatch, tmp_path):
     _write_recovery_state(
         tmp_path,
-        started_at=datetime.now(timezone.utc) - timedelta(days=2),
+        started_at=datetime.now(UTC) - timedelta(days=2),
         explicit_fields=True,
     )
     monkeypatch.setattr(
@@ -606,7 +606,7 @@ def test_one_hundred_normal_consumers_cannot_steal_eligible_probe(monkeypatch, t
 
 
 def test_tagged_probe_is_blocked_before_persisted_24_hour_gate(monkeypatch, tmp_path):
-    _write_recovery_state(tmp_path, started_at=datetime.now(timezone.utc))
+    _write_recovery_state(tmp_path, started_at=datetime.now(UTC))
     manager = SourceMaintenanceManager()
     token = str(manager.begin("sec", "test", 0)["lease_token"])
     monkeypatch.setattr(us_sec, "source_maintenance", manager)
@@ -630,7 +630,7 @@ def test_tagged_probe_is_blocked_before_persisted_24_hour_gate(monkeypatch, tmp_
 def test_anchor_bound_diagnostic_override_allows_exactly_tagged_transport(
     monkeypatch, tmp_path
 ):
-    started_at = datetime.now(timezone.utc)
+    started_at = datetime.now(UTC)
     _write_recovery_state(tmp_path, started_at=started_at)
     manager = SourceMaintenanceManager()
     token = str(manager.begin("sec", "diagnostic", 0)["lease_token"])
@@ -663,7 +663,7 @@ def test_anchor_bound_diagnostic_override_allows_exactly_tagged_transport(
 
 
 def test_diagnostic_override_never_admits_untagged_consumer(monkeypatch, tmp_path):
-    started_at = datetime.now(timezone.utc)
+    started_at = datetime.now(UTC)
     _write_recovery_state(tmp_path, started_at=started_at)
     monkeypatch.setenv("SEC_RECOVERY_DIAGNOSTIC_ANCHOR", started_at.isoformat())
     monkeypatch.setattr(
@@ -686,7 +686,7 @@ def test_one_eligible_probe_build_can_finish_all_legs_then_open_gate(
 ):
     _write_recovery_state(
         tmp_path,
-        started_at=datetime.now(timezone.utc) - timedelta(days=2),
+        started_at=datetime.now(UTC) - timedelta(days=2),
     )
     manager = SourceMaintenanceManager()
     token = str(manager.begin("sec", "test", 0)["lease_token"])
@@ -837,8 +837,8 @@ def test_real_sent_state_is_the_only_cooldown_anchor(tmp_path: Path):
 
 def test_sec_audit_rotation_preserves_latest_actual_anchor(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(us_sec, "_SEC_AUDIT_MAX_BYTES", 1)
-    first = datetime(2026, 8, 26, 1, 0, tzinfo=timezone.utc)
-    second = datetime(2026, 8, 27, 1, 11, 11, 689708, tzinfo=timezone.utc)
+    first = datetime(2026, 8, 26, 1, 0, tzinfo=UTC)
+    second = datetime(2026, 8, 27, 1, 11, 11, 689708, tzinfo=UTC)
     us_sec._record_sec_outbound(
         "https://www.sec.gov/files/company_tickers.json",
         outcome="sent",

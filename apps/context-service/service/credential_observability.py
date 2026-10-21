@@ -13,7 +13,7 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +49,7 @@ def record_credential_observation(
 ) -> None:
     """Durably append the exact common DTO after one transport boundary."""
     event = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "owner": "context-service",
         "logical_credential": _validate(logical_credential, "credential"),
         "operation_class": _validate(operation_class, "operation class"),

@@ -1,16 +1,16 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
-import re
-from typing import Any, Callable, Literal, Mapping, TypeAlias
+from typing import Any, Literal
 
 from .market_cards import build_market_summary_cards
 from .panel_meta import build_panel_meta, extract_filing_entries
-
 
 PLACEHOLDER_PREFIXES = (
     "<",
@@ -18,7 +18,7 @@ PLACEHOLDER_PREFIXES = (
     "Error ",
 )
 
-TopicStatus: TypeAlias = Literal[
+type TopicStatus = Literal[
     "ok",
     "empty",
     "incomplete",
@@ -27,7 +27,7 @@ TopicStatus: TypeAlias = Literal[
     "historical_unavailable",
     "future_unavailable",
 ]
-BlockStatus: TypeAlias = TopicStatus | Literal["partial"]
+type BlockStatus = TopicStatus | Literal["partial"]
 
 _TOPIC_STATUSES = frozenset(
     {
@@ -65,8 +65,8 @@ class SourceBlockResult:
                     raise ValueError(f"unsupported topic status for {topic}: {status}")
 
 
-TaskValue: TypeAlias = str | SourceBlockResult
-TaskReturn: TypeAlias = TaskValue | None
+type TaskValue = str | SourceBlockResult
+type TaskReturn = TaskValue | None
 
 NON_BLOCKING_AUX_TASKS = frozenset({"prediction_markets", "rate_expectations"})
 

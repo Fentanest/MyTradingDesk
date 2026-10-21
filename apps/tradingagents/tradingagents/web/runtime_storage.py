@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional
 
+from tradingagents.report_artifacts import build_indexed_report_artifact_filename
+
 from .docx_export import DocxSectionSpec, _build_single_section_docx
 from .runtime_serialization import sanitize_request_payload
-from tradingagents.report_artifacts import build_indexed_report_artifact_filename
 
 
 def report_generated_at(run: Any) -> str:

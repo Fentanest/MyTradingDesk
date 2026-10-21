@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+from us_bundle_contract_test_support import install_us_bundle_contract_fakes
 
 from service.app import create_app
 from service.providers import us as us_provider
 from service.providers.adapters import us_sec
-from us_bundle_contract_test_support import install_us_bundle_contract_fakes
 
 
 def _write_blocked_anchor(root: Path) -> None:
@@ -24,7 +24,7 @@ def _write_blocked_anchor(root: Path) -> None:
                 "record_type": "sec_outbound_anchor",
                 "eligible_for_cooldown": True,
                 "last_sent_at_utc": (
-                    datetime.now(timezone.utc) - timedelta(days=2)
+                    datetime.now(UTC) - timedelta(days=2)
                 ).isoformat(),
                 "origin": "route:bundle:bundle:consumer=tradingagents",
                 "host": "www.sec.gov",

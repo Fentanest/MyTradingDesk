@@ -1,10 +1,12 @@
-from typing import Any, Dict, List, Optional, Type, Union
-from sqlalchemy import create_engine, Engine
-from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.exc import SQLAlchemyError
+import builtins
 import logging
 import os
 from datetime import datetime
+from typing import Any
+
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +14,7 @@ logger = logging.getLogger(__name__)
 class DatabaseEngine:
     """1 SQLite 파일 : 1 엔진을 관리하는 클래스"""
     
-    def __init__(self, db_path: str, models: List[Type]):
+    def __init__(self, db_path: str, models: builtins.list[type]):
         """
         Args:
             db_path: SQLite 파일 경로
@@ -20,8 +22,8 @@ class DatabaseEngine:
         """
         self.db_path = db_path
         self.models = models
-        self.engine: Optional[Engine] = None
-        self.SessionLocal: Optional[sessionmaker] = None
+        self.engine: Engine | None = None
+        self.SessionLocal: sessionmaker | None = None
         self._initialize_engine()
     
     def _initialize_engine(self):
@@ -94,7 +96,7 @@ class DatabaseEngine:
         finally:
             session.close()
     
-    def update(self, model_class: Type, record_id: int, update_data: Dict[str, Any]) -> Optional[Any]:
+    def update(self, model_class: type, record_id: int, update_data: dict[str, Any]) -> Any | None:
         """
         ID로 레코드 업데이트
         
@@ -133,7 +135,7 @@ class DatabaseEngine:
         finally:
             session.close()
     
-    def delete(self, model_class: Type, record_id: int) -> bool:
+    def delete(self, model_class: type, record_id: int) -> bool:
         """
         ID로 레코드 삭제
         
@@ -164,8 +166,8 @@ class DatabaseEngine:
         finally:
             session.close()
     
-    def list(self, model_class: Type, filters: Optional[Dict[str, Any]] = None, 
-             limit: Optional[int] = None, offset: Optional[int] = None) -> List[Any]:
+    def list(self, model_class: type, filters: dict[str, Any] | None = None,
+             limit: int | None = None, offset: int | None = None) -> builtins.list[Any]:
         """
         조건에 맞는 레코드 목록 조회
         
@@ -206,7 +208,7 @@ class DatabaseEngine:
         finally:
             session.close()
     
-    def get(self, model_class: Type, filters: Dict[str, Any]) -> Optional[Any]:
+    def get(self, model_class: type, filters: dict[str, Any]) -> Any | None:
         """
         조건에 맞는 첫 번째 레코드 조회
         
@@ -241,7 +243,7 @@ class DatabaseEngine:
         finally:
             session.close()
     
-    def count(self, model_class: Type, filters: Optional[Dict[str, Any]] = None) -> int:
+    def count(self, model_class: type, filters: dict[str, Any] | None = None) -> int:
         """
         조건에 맞는 레코드 개수 조회
         
@@ -274,7 +276,7 @@ class DatabaseEngine:
         finally:
             session.close()
     
-    def bulk_replace_master_data(self, model_class: Type, data_list: List[Dict], master_name: str) -> int:
+    def bulk_replace_master_data(self, model_class: type, data_list: builtins.list[dict], master_name: str) -> int:
         """
         마스터 데이터 추가 (INSERT만) - 카테고리 레벨에서 이미 삭제됨
         
@@ -371,7 +373,7 @@ class DatabaseEngine:
         finally:
             session.close()
     
-    def get_master_update_time(self, tool_name: str) -> Optional[datetime]:
+    def get_master_update_time(self, tool_name: str) -> datetime | None:
         """
         마스터파일 마지막 업데이트 시간 조회
         
@@ -399,7 +401,7 @@ class DatabaseEngine:
         finally:
             session.close()
     
-    def is_master_data_available(self, model_class: Type) -> bool:
+    def is_master_data_available(self, model_class: type) -> bool:
         """
         마스터 데이터 존재 여부 확인
         
@@ -434,10 +436,10 @@ class DatabaseEngine:
 class Database:
     """데이터베이스 엔진들을 관리하는 Singleton 클래스"""
     
-    _instance: Optional['Database'] = None
+    _instance: Database | None = None
     _initialized: bool = False
     
-    def __new__(cls) -> 'Database':
+    def __new__(cls) -> Database:
         """Singleton 패턴 구현"""
         if cls._instance is None:
             cls._instance = super(Database, cls).__new__(cls)
@@ -446,7 +448,7 @@ class Database:
     def __init__(self):
         """초기화 (한 번만 실행)"""
         if not self._initialized:
-            self.dbs: Dict[str, DatabaseEngine] = {}
+            self.dbs: dict[str, DatabaseEngine] = {}
             self._initialized = True
             logger.info("Database singleton instance created")
     
@@ -499,7 +501,7 @@ class Database:
         
         return self.dbs[name]
     
-    def get_available_databases(self) -> List[str]:
+    def get_available_databases(self) -> list[str]:
         """사용 가능한 데이터베이스 이름 목록 반환"""
         return list(self.dbs.keys())
     

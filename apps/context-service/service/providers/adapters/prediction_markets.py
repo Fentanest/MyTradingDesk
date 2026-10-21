@@ -17,7 +17,7 @@ import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import requests
@@ -56,7 +56,7 @@ _GAMMA_CIRCUIT_CONDITION = threading.Condition()
 _GAMMA_BLOCKED_UNTIL = 0.0
 _GAMMA_RECOVERY_INFLIGHT = False
 
-_SelectionStatus: TypeAlias = Literal["ok", "empty", "search_truncated", "refresh_required"]
+type _SelectionStatus = Literal["ok", "empty", "search_truncated", "refresh_required"]
 
 
 class PolymarketError(RuntimeError):

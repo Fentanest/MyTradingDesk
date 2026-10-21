@@ -15,7 +15,7 @@ import hashlib
 import json
 import logging
 import threading
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from .config import get_settings
@@ -152,7 +152,7 @@ def _parse_ts(value: Any, *, end_boundary: bool = False) -> datetime:
     if isinstance(value, datetime):
         dt = value
     elif isinstance(value, (int, float)):
-        dt = datetime.fromtimestamp(float(value), timezone.utc)
+        dt = datetime.fromtimestamp(float(value), UTC)
     else:
         text = str(value or "").strip()
         if not text:
@@ -161,13 +161,13 @@ def _parse_ts(value: Any, *, end_boundary: bool = False) -> datetime:
         if parsed_date is not None:
             if end_boundary:
                 parsed_date = parsed_date + timedelta(days=1)
-            return datetime.combine(parsed_date, time.min, tzinfo=timezone.utc)
+            return datetime.combine(parsed_date, time.min, tzinfo=UTC)
         if text.endswith("Z"):
             text = f"{text[:-1]}+00:00"
         dt = datetime.fromisoformat(text)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _as_float(value: Any) -> float:

@@ -12,7 +12,7 @@ import json
 import os
 import threading
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from io import StringIO
 from pathlib import Path
@@ -25,6 +25,7 @@ from pandas.tseries.holiday import USFederalHolidayCalendar
 from pandas.tseries.offsets import CustomBusinessDay
 
 from service.config import get_settings
+
 from ._clock import KST
 
 _CFTC_TFF_FUTURES_ONLY_URL = "https://www.cftc.gov/dea/newcot/FinFutWk.txt"
@@ -99,7 +100,7 @@ def _record_cftc_outbound(
         "origin": str(origin or "unspecified"),
         "result": result,
         "actual_external_contact": outcome == "sent",
-        "observed_at_utc": observed_at.astimezone(timezone.utc).isoformat(),
+        "observed_at_utc": observed_at.astimezone(UTC).isoformat(),
         "observed_at_kst": observed_at.astimezone(KST).isoformat(),
     }
     if status_code is not None:
@@ -173,7 +174,7 @@ def _parse_date(value: Any) -> str:
         try:
             return (
                 datetime.strptime(text, pattern)
-                .replace(tzinfo=timezone.utc)
+                .replace(tzinfo=UTC)
                 .date()
                 .isoformat()
             )
@@ -262,7 +263,7 @@ def _release_context(now_utc: datetime) -> dict[str, str]:
         datetime.min.time(),
         tzinfo=ZoneInfo("America/New_York"),
     ).replace(hour=_CFTC_RELEASE_HOUR_ET, minute=_CFTC_RELEASE_MINUTE_ET)
-    release_at_utc = release_at_et.astimezone(timezone.utc)
+    release_at_utc = release_at_et.astimezone(UTC)
     return {
         "release_id": f"tff-futures-only:{expected.isoformat()}",
         "expected_as_of": expected.isoformat(),
@@ -355,7 +356,7 @@ def _admit_delayed_refresh(
             try:
                 source_next_eligible = datetime.fromisoformat(
                     str(state.get("next_eligible_at_utc") or "")
-                ).astimezone(timezone.utc)
+                ).astimezone(UTC)
             except ValueError:
                 source_next_eligible = now_utc
             if now_utc < source_next_eligible:
@@ -370,7 +371,7 @@ def _admit_delayed_refresh(
     try:
         next_eligible = datetime.fromisoformat(
             str(state.get("next_eligible_at_utc") or "")
-        ).astimezone(timezone.utc)
+        ).astimezone(UTC)
     except ValueError:
         next_eligible = now_utc
     if now_utc < next_eligible:
@@ -389,9 +390,9 @@ def _retry_after_seconds(response: requests.Response, now_utc: datetime) -> int 
     try:
         retry_at = parsedate_to_datetime(value)
         if retry_at.tzinfo is None:
-            retry_at = retry_at.replace(tzinfo=timezone.utc)
+            retry_at = retry_at.replace(tzinfo=UTC)
         return max(
-            0, int((retry_at.astimezone(timezone.utc) - now_utc).total_seconds())
+            0, int((retry_at.astimezone(UTC) - now_utc).total_seconds())
         )
     except (TypeError, ValueError, OverflowError):
         return None
@@ -497,7 +498,7 @@ def _cache_expiry(rows: dict[str, dict[str, Any]], now_utc: datetime) -> datetim
         if row.get("as_of_date")
     }
     if row_dates and min(row_dates) >= expected_as_of:
-        return _next_release_expiry(now_et).astimezone(timezone.utc)
+        return _next_release_expiry(now_et).astimezone(UTC)
     return now_utc + timedelta(minutes=_CFTC_DELAYED_RETRY_MINUTES)
 
 
@@ -521,13 +522,13 @@ def _cache_is_fresh(payload: dict[str, Any], now_utc: datetime) -> bool:
         expiry = datetime.fromisoformat(str(payload["expires_at_utc"]))
     except (KeyError, TypeError, ValueError):
         return False
-    return expiry.astimezone(timezone.utc) > now_utc
+    return expiry.astimezone(UTC) > now_utc
 
 
 def _cache_is_usable_stale(payload: dict[str, Any], now_utc: datetime) -> bool:
     try:
         fetched = datetime.fromisoformat(str(payload["fetched_at_utc"])).astimezone(
-            timezone.utc
+            UTC
         )
     except (KeyError, TypeError, ValueError):
         return False
@@ -672,7 +673,7 @@ def get_cftc_weekly_positioning(
     product = str(product_code or "").strip().upper()
     if product not in _CFTC_CONTRACTS:
         return None
-    observed_at = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    observed_at = (now_utc or datetime.now(UTC)).astimezone(UTC)
     path = _cache_path()
 
     with _CFTC_CACHE_LOCK:

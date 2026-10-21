@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
 import html
 import logging
 import re
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Iterable
 from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
@@ -48,7 +48,7 @@ def fetch_google_news_rss(
     if not query_list:
         return "<no Google News queries provided>"
 
-    cutoff = datetime.now(timezone.utc) - timedelta(days=look_back_days)
+    cutoff = datetime.now(UTC) - timedelta(days=look_back_days)
     items: list[dict] = []
     seen: set[tuple[str, str]] = set()
 
@@ -112,15 +112,15 @@ def fetch_google_news_rss(
         )
 
     if section_title is None:
-        end_date = datetime.now(timezone.utc).date().isoformat()
-        start_date = (datetime.now(timezone.utc) - timedelta(days=look_back_days)).date().isoformat()
+        end_date = datetime.now(UTC).date().isoformat()
+        start_date = (datetime.now(UTC) - timedelta(days=look_back_days)).date().isoformat()
         section_title = f"## Google News, from {start_date} to {end_date}:"
 
     lines = [section_title, ""]
     for item in items[:limit]:
         pub_str = ""
         if item["pub_date"] is not None:
-            pub_str = item["pub_date"].astimezone(timezone.utc).date().isoformat()
+            pub_str = item["pub_date"].astimezone(UTC).date().isoformat()
         title_line = f"### {item['title']} (source: {item['source']}"
         if pub_str:
             title_line += f", published: {pub_str}"

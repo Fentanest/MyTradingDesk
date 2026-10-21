@@ -18,7 +18,7 @@ import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from threading import Lock
@@ -260,9 +260,9 @@ def sec_cooldown_anchor(data_root: str | Path | None = None) -> Dict[str, Any]:
             "ready": False,
             "state_path": str(path),
         }
-    started_at = started_at.astimezone(timezone.utc)
+    started_at = started_at.astimezone(UTC)
     next_eligible_at = started_at.timestamp() + 24 * 60 * 60
-    now_timestamp = datetime.now(timezone.utc).timestamp()
+    now_timestamp = datetime.now(UTC).timestamp()
     # States written before the recovery gate did not include the result.  They
     # are real contacts, and the current operational legacy state is the
     # unisolated ticker-map 403, so migration must fail closed rather than erase
@@ -273,7 +273,7 @@ def sec_cooldown_anchor(data_root: str | Path | None = None) -> Dict[str, Any]:
         "reason": "actual_sent",
         "last_sent_at_utc": started_at.isoformat(),
         "next_eligible_at_utc": datetime.fromtimestamp(
-            next_eligible_at, tz=timezone.utc
+            next_eligible_at, tz=UTC
         ).isoformat(),
         "ready": now_timestamp >= next_eligible_at,
         "retry_after_seconds": max(next_eligible_at - now_timestamp, 0.0),
@@ -318,7 +318,7 @@ def mark_sec_recovery_probe_succeeded(data_root: str | Path | None = None) -> bo
         return False
     state["recovery_probe_required"] = False
     state["active_probe_origin"] = None
-    state["recovery_completed_at_utc"] = datetime.now(timezone.utc).isoformat()
+    state["recovery_completed_at_utc"] = datetime.now(UTC).isoformat()
     _write_json_atomic(path, state)
     return True
 
@@ -346,7 +346,7 @@ def _record_sec_outbound(
     status_code: int | None = None,
     response_diagnostics: Dict[str, Any] | None = None,
 ) -> None:
-    completed_utc = datetime.now(timezone.utc)
+    completed_utc = datetime.now(UTC)
     started_utc = started_at or completed_utc
     event = {
         "outcome": outcome,
@@ -500,7 +500,7 @@ def _sec_response_diagnostics(
         30: "HTTP/3",
     }.get(version, str(version) if version is not None else None)
     user_agent = request_headers.get("User-Agent", "")
-    completed_at = datetime.now(timezone.utc)
+    completed_at = datetime.now(UTC)
     diagnostics: Dict[str, Any] = {
         "classification": _sec_response_body_class(status_code, body),
         "elapsed_ms": max(int((completed_at - started_at).total_seconds() * 1000), 0),
@@ -529,8 +529,8 @@ def _sec_diagnostic_override_allowed(origin: str, recovery: Dict[str, Any]) -> b
     if not configured or not actual:
         return False
     try:
-        configured_at = datetime.fromisoformat(configured.replace("Z", "+00:00")).astimezone(timezone.utc)
-        actual_at = datetime.fromisoformat(actual.replace("Z", "+00:00")).astimezone(timezone.utc)
+        configured_at = datetime.fromisoformat(configured.replace("Z", "+00:00")).astimezone(UTC)
+        actual_at = datetime.fromisoformat(actual.replace("Z", "+00:00")).astimezone(UTC)
     except ValueError:
         return False
     return configured_at == actual_at and bool(recovery.get("recovery_probe_required"))
@@ -631,7 +631,7 @@ def _configured_sec_interval_seconds() -> float:
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _parse_rate_timestamp(value: Any) -> datetime | None:
@@ -644,7 +644,7 @@ def _parse_rate_timestamp(value: Any) -> datetime | None:
         return None
     if parsed.tzinfo is None:
         return None
-    return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(UTC)
 
 
 def _load_sec_rate_state(path: Path) -> Dict[str, Any]:
@@ -740,11 +740,11 @@ def _reserve_sec_rate_slot(
         "last_reserved_at_utc": now.isoformat(),
         "next_allowed_at_utc": datetime.fromtimestamp(
             now.timestamp() + interval,
-            tz=timezone.utc,
+            tz=UTC,
         ).isoformat(),
         "inflight_until_utc": datetime.fromtimestamp(
             now.timestamp() + inflight_seconds,
-            tz=timezone.utc,
+            tz=UTC,
         ).isoformat(),
         "configured_min_interval_seconds": interval,
     }
@@ -764,8 +764,8 @@ def _retry_after_header_seconds(response: Any, now: datetime) -> float:
         except (TypeError, ValueError, OverflowError):
             return 0.0
         if target.tzinfo is None:
-            target = target.replace(tzinfo=timezone.utc)
-        return max((target.astimezone(timezone.utc) - now).total_seconds(), 0.0)
+            target = target.replace(tzinfo=UTC)
+        return max((target.astimezone(UTC) - now).total_seconds(), 0.0)
     return max(seconds, 0.0) if math.isfinite(seconds) else 0.0
 
 
@@ -819,7 +819,7 @@ def _complete_sec_rate_slot(
         "last_failure_class": failure_class,
         "inflight_until_utc": None,
         "backoff_until_utc": (
-            datetime.fromtimestamp(now.timestamp() + backoff_seconds, tz=timezone.utc).isoformat()
+            datetime.fromtimestamp(now.timestamp() + backoff_seconds, tz=UTC).isoformat()
             if backoff_seconds > 0
             else None
         ),
@@ -1294,7 +1294,7 @@ def mark_sec_recovery_diagnostic_completed(
         return False
     state["recovery_probe_required"] = True
     state["active_probe_origin"] = None
-    state["diagnostic_completed_at_utc"] = datetime.now(timezone.utc).isoformat()
+    state["diagnostic_completed_at_utc"] = datetime.now(UTC).isoformat()
     _write_json_atomic(path, state)
     return True
 
@@ -1801,9 +1801,9 @@ def sec_recovery_preflight(
     try:
         normalized_expected = datetime.fromisoformat(
             expected_last_sent_at_utc.replace("Z", "+00:00")
-        ).astimezone(timezone.utc)
-        normalized_state = datetime.fromisoformat(state_at.replace("Z", "+00:00")).astimezone(timezone.utc)
-        normalized_audit = datetime.fromisoformat(audit_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+        ).astimezone(UTC)
+        normalized_state = datetime.fromisoformat(state_at.replace("Z", "+00:00")).astimezone(UTC)
+        normalized_audit = datetime.fromisoformat(audit_at.replace("Z", "+00:00")).astimezone(UTC)
     except ValueError:
         return {"ok": False, "reason": "anchor_timestamp_invalid"}
     if normalized_state != normalized_audit or normalized_state != normalized_expected:

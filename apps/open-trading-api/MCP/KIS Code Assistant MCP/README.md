@@ -31,7 +31,7 @@
 ## 📦 설치 및 설정
 
 ### 📋 요구사항
-- Python 3.12 이상
+- Python 3.14
 - [uv](https://docs.astral.sh/uv/) 패키지 매니저
 - Docker (HTTP 서버 방식 사용 시)
 

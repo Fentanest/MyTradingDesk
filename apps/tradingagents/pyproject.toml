@@ -8,7 +8,7 @@ version = "0.5.0+kr"
 description = "TradingAgents: Multi-Agents LLM Financial Trading Framework"
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.10"
+requires-python = ">=3.14"
 dependencies = [
     "langchain-core>=0.3.81",
     "curl_cffi>=0.15.0",
@@ -19,7 +19,7 @@ dependencies = [
     "langgraph>=0.4.8",
     "langgraph-checkpoint-sqlite>=2.0.0",
     "markdown>=3.7",
-    "pandas>=2.3.0",
+    "pandas>=2.3.3",
     "pypdf>=5.5.0",
     "python-dotenv>=1.0.1",
     "python-docx>=1.1.2",
@@ -76,6 +76,7 @@ filterwarnings = [
 ]
 
 [tool.ruff]
+target-version = "py314"
 extend-exclude = ["cli", "samples", "tests"]
 
 [tool.ruff.lint]

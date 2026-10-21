@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS builder
+FROM python:3.14-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -11,7 +11,7 @@ COPY apps/tradingagents /build/apps/tradingagents
 COPY apps/context-service /build/apps/context-service
 RUN pip install --no-cache-dir /build/apps/tradingagents /build/apps/context-service
 
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 ARG VCS_REF="unversioned"
 LABEL org.opencontainers.image.revision="${VCS_REF}"

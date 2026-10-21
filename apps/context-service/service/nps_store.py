@@ -15,7 +15,7 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -59,7 +59,7 @@ _BUILDING = threading.Event()
 # 시간/파일 유틸
 # ---------------------------------------------------------------------------
 def kst_now() -> datetime:
-    return datetime.now(timezone.utc).astimezone(_KST)
+    return datetime.now(UTC).astimezone(_KST)
 
 
 def _nps_dir() -> Path:
