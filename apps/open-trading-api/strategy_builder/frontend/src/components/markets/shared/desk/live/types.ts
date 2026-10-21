@@ -4,6 +4,7 @@ import type { AftermarketSupport } from "@/lib/api/aftermarket-support";
 import type { OverseasDeskChart } from "@/lib/api/overseas-market";
 import type { AuthorityExchange, SessionAuthority } from "@/lib/api/session-authority";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
+import { screenText } from "@/lib/api/client";
 /**
  * 데스크 라이브 어댑터 계약 — **국장/미장 공용화의 핵심.**
  *
@@ -873,5 +874,5 @@ export function nowTimeLabel(): string {
 
 /** 화면 문구 — 영문 원문(브라우저·서버 예외)은 옮기지 않고 fallback 을 쓴다. */
 export function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && /[가-힣]/.test(error.message) ? error.message : fallback;
+  return error instanceof Error ? screenText(error.message, fallback) : fallback;
 }

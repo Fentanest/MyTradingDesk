@@ -6,7 +6,7 @@
  * rejected; the page owns an in-memory React state for the current mount only.
  */
 
-import { ApiError, apiGet, apiPost, type ApiRequestOptions } from "./client";
+import { ApiError, apiGet, apiPost, koreanOnlyText, type ApiRequestOptions } from "./client";
 
 export type SystemProbe = {
   name: string;
@@ -190,7 +190,7 @@ function operatorErrorDTO(value: unknown): OperatorErrorDTO | null {
  */
 function koreanMessage(value: string | undefined): string | null {
   const text = value?.trim();
-  return text && /[가-힣]/.test(text) ? text : null;
+  return koreanOnlyText(text);
 }
 
 function operatorStatusMessage(statusCode: number): string {

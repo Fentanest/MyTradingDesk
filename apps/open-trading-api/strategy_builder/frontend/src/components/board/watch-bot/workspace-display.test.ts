@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage } from "./workspace-display";
+import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage, watchBotMessage } from "./workspace-display";
 import { formatKstTimestamp } from "../../../lib/markets/shared/desk-format";
 import { systemStateLabel } from "../../system/status-display";
 
@@ -117,9 +117,12 @@ test("B1: 지표·티커가 섞인 사용자 문장은 보존하고 알려진 �
 });
 
 test("B2: 한국어 서버·검증 사유는 유지하고 망·HTTP·영문 오류는 사용자 문구로 표시한다", () => {
-  const reason = "평균: period 241 > 240. 일봉은 최근 400일만 받아 이 기간은 계산할 수 없습니다";
+  const reason = "평균: 기간 241 > 240. 일봉은 최근 400일만 받아 이 기간은 계산할 수 없습니다";
   assert.equal(watchBotErrorMessage(new Error(reason), "작업 처리 실패"), reason);
   assert.equal(watchBotErrorMessage("신규 진입 허용 시작 시각은 마감 시각보다 늦을 수 없습니다", "작업 저장 실패"), "신규 진입 허용 시작 시각은 마감 시각보다 늦을 수 없습니다");
+  // SW-INT2-F2: 한글이 섞여도 영문 단어가 남으면 그대로 내지 않는다. 「한글: 영문」은 한글 앞부분만.
+  assert.equal(watchBotErrorMessage(new Error("코어엔진 조회 실패: connection refused"), "작업 처리 실패"), "코어엔진 조회 실패");
+  assert.equal(watchBotMessage("graph entry matched: 골든크로스"), "세부 내용 생략");
   for (const message of ["Failed to fetch", "HTTP 503 Service Unavailable", "Invalid period: 241 > 240"]) {
     assert.equal(watchBotErrorMessage(new Error(message), "작업 처리 실패"), "작업 처리 실패");
   }

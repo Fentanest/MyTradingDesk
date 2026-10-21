@@ -69,14 +69,14 @@ test("E-CTL error renderer exposes only the typed error coordinates", () => {
     error: {
       code: "invalid_transition",
       category: "state_conflict",
-      message: "paused 상태에서만 재개할 수 있습니다.",
+      message: "일시 정지 상태에서만 재개할 수 있습니다.",
       resumable: true,
       raw_body: "credential=must-not-render",
     },
   }));
 
   // SW-P16-F1: 내부 코드 좌표([code / category])는 화면에 내지 않는다. 한국어 안내 문장만 남긴다.
-  assert.equal(rendered, "paused 상태에서만 재개할 수 있습니다. · 재개 가능");
+  assert.equal(rendered, "일시 정지 상태에서만 재개할 수 있습니다. · 재개 가능");
   assert.ok(!rendered.includes("raw response"));
   assert.ok(!rendered.includes("credential"));
   assert.ok(!rendered.includes("invalid_transition"));

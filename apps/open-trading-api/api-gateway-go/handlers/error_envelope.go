@@ -135,12 +135,43 @@ var publicErrorLabels = map[int]string{
 	fiber.StatusGatewayTimeout:      "응답 지연",
 }
 
+var (
+	englishWordText = regexp.MustCompile(`[A-Za-z]+`)
+	koreanLeadSplit = regexp.MustCompile(`\s*(?:[:：(]|\s[—-]\s)`)
+)
+
+// hasEnglishWords reports an English word; capital acronyms (KRX, LS) and units are allowed.
+func hasEnglishWords(text string) bool {
+	for _, word := range englishWordText.FindAllString(text, -1) {
+		if len(word) >= 2 && strings.ToUpper(word) != word && word != "ms" && word != "bp" && word != "bps" {
+			return true
+		}
+	}
+	return false
+}
+
+// koreanOnlyText returns Korean text without English words; a mixed
+// 「한글: 영문 오류」 keeps only its Korean lead. Empty means nothing showable.
+func koreanOnlyText(text string) string {
+	if !hangulText.MatchString(text) {
+		return ""
+	}
+	if !hasEnglishWords(text) {
+		return text
+	}
+	lead := strings.TrimSpace(koreanLeadSplit.Split(text, 2)[0])
+	if hangulText.MatchString(lead) && !hasEnglishWords(lead) {
+		return lead
+	}
+	return ""
+}
+
 // publicErrorMessage keeps a Korean message without HTTP status fragments and
 // replaces English/internal text with the status label.
 func publicErrorMessage(status int, message string) string {
 	cleaned := strings.TrimSpace(httpStatusText.ReplaceAllString(message, ""))
-	if hangulText.MatchString(cleaned) {
-		return cleaned
+	if korean := koreanOnlyText(cleaned); korean != "" {
+		return korean
 	}
 	if label, ok := publicErrorLabels[status]; ok {
 		return label

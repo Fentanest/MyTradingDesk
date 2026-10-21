@@ -54,9 +54,27 @@ export type ApiRequestOptions = SharedApiRequestOptions;
  * 화면에 옮겨도 되는 서버·예외 문구인지 — 한국어 문구만 쓰고 HTTP 상태 조각은 뗀다.
  * 영문 원문(브라우저 예외, 서버 내부 사유)은 fallback 으로 바꾼다.
  */
-export function screenText(message: string | null | undefined, fallback: string): string {
+const ALLOWED_LOWER_WORDS = new Set(["ms", "bp", "bps"]);
+
+/** True when the text carries an English word (capital acronyms such as KRX and units excepted). */
+export function hasEnglishWords(text: string): boolean {
+  for (const [word] of text.matchAll(/[A-Za-z]+/g)) {
+    if (word.length >= 2 && /[a-z]/.test(word) && !ALLOWED_LOWER_WORDS.has(word)) return true;
+  }
+  return false;
+}
+
+/** Korean text with no English words; a mixed 「한글: 영문 오류」 keeps only its Korean lead. */
+export function koreanOnlyText(message: string | null | undefined): string | null {
   const text = (message ?? "").replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim();
-  return /[가-힣]/.test(text) ? text : fallback;
+  if (!/[가-힣]/.test(text)) return null;
+  if (!hasEnglishWords(text)) return text;
+  const lead = text.split(/\s*(?:[:：(]|\s[—-]\s)/)[0].trim();
+  return /[가-힣]/.test(lead) && !hasEnglishWords(lead) ? lead : null;
+}
+
+export function screenText(message: string | null | undefined, fallback: string): string {
+  return koreanOnlyText(message) ?? fallback;
 }
 
 class ApiError extends Error {

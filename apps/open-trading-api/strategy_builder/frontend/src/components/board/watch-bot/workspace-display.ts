@@ -1,5 +1,6 @@
 import { formatKstTimestamp, formatNumber, formatPercent } from "../../../lib/markets/shared/desk-format";
 import { formatMoney, formatSignedMoney } from "../../../lib/watch-bot/format";
+import { koreanOnlyText } from "../../../lib/api/client";
 
 export function totalProfitLabel(pnl: number | null | undefined, percent: number | null | undefined, currency: string): string {
   if (currency === "MIXED") return "통화별 합산 불가";
@@ -29,7 +30,8 @@ export function watchBotErrorMessage(error: unknown, fallback: string): string {
   const message = typeof error === "string" ? error
     : error instanceof Error ? error.message : "";
   const reason = message.replace(/^(?:HTTP\s+\d{3}(?:\s+[A-Za-z ]+)?|Error)\s*[:：-]\s*/i, "").trim();
-  return /[가-힣]/.test(reason) ? watchBotMessage(reason) : fallback;
+  const shown = watchBotMessage(reason);
+  return shown === WATCH_BOT_MESSAGE_OMITTED || shown === "—" ? fallback : shown;
 }
 
 export function profitColor(value: number | null | undefined): string {
@@ -44,6 +46,7 @@ export function watchBotStatusLabel(value?: string | null): string {
     reserved: "예약됨", released: "예약 해제",
     hold: "보유 유지", exit: "청산", evidence_unavailable: "확인 불가",
     estimated_fill: "체결 확인 전", uninitialized: "초기화 전", protection_not_required: "보호 주문 불필요",
+    quote_not_observed: "시세 미수신", protective_price_unavailable: "보호 가격 확인 불가",
     PROTECTIVE_SELL: "보호 매도", FORCE_SELL: "강제 청산", PROTECT_TRAIL: "추적 손절", PROTECT_PROFIT: "이익 보호 매도",
     CANCELED: "취소", CANCEL_REJECTED: "취소 거부",
     "kis-h0stcni0": "한국투자증권 체결 알림",
@@ -171,15 +174,18 @@ export function watchBotStrategyName(name: string): string {
   return name.replace(/\s*\([^)]*[a-zA-Z][^)]*\)/g, "").replace(/\bSMA\b/g, "단순이동평균");
 }
 
+/** Shown when a stored message has no displayable Korean text (English or internal only). */
+export const WATCH_BOT_MESSAGE_OMITTED = "세부 내용 생략";
+
 export function watchBotMessage(message?: string | null): string {
   if (!message) return "—";
-  // 영문 원문(연결·내부 오류)은 화면에 옮기지 않는다.
-  if (!/[가-힣]/.test(message)) return "처리 기록";
-  return message.replace(/\b(?:BUY|SELL|HOLD|market_session|dry-run|live-order|roe|operating_margin)\b/g,
+  const replaced = message.replace(/\b(?:BUY|SELL|HOLD|market_session|dry-run|live-order|roe|operating_margin)\b/g,
     (term) => term === "market_session" ? "거래 시간" : watchBotStatusLabel(term))
     .replace(/주문이력 대사/g, "주문 내역 확인")
     .replace(/원장/g, "거래 기록").replace(/캐시/g, "임시 저장 자료")
     .replace(/폴백/g, "대체 처리").replace(/가드/g, "보호 조건");
+  // 영문 원문(연결·내부 오류)은 화면에 옮기지 않는다. 「한글: 영문」은 한글 앞부분만 남긴다.
+  return koreanOnlyText(replaced) ?? WATCH_BOT_MESSAGE_OMITTED;
 }
 
 export function watchBotSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string | null; master_fetched_at?: string | null }): string | null {

@@ -79,6 +79,9 @@ func TestSWINT2PublicErrorMessageKeepsKoreanAndDropsHTTPFragments(t *testing.T) 
 		{502, "시세 조회 실패 (HTTP 503)", "시세 조회 실패"},
 		{502, "community media upstream returned HTTP 500", "조회 실패"},
 		{418, "teapot", "요청 실패"},
+		{502, "코어엔진 차트 조회 실패: connection refused", "코어엔진 차트 조회 실패"},
+		{503, "graph entry matched: 골든크로스", "사용 불가"},
+		{502, "KRX 시세 조회 실패", "KRX 시세 조회 실패"},
 	} {
 		if got := publicErrorMessage(tc.status, tc.message); got != tc.want {
 			t.Errorf("publicErrorMessage(%d, %q)=%q want %q", tc.status, tc.message, got, tc.want)
