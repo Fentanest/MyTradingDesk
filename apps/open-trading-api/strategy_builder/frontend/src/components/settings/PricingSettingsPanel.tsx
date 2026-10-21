@@ -85,7 +85,11 @@ export function pricingOverrideText(row: PricingSettingsRow): string {
   const path = editablePath(row);
   const saved = path ? (row.user_override ? row.user_override[path] ?? "" : chargeAt(row.current, path)) : "";
   const value = !saved || !path ? "" : path.endsWith("notional_rate") ? ` ${ratioToPercent(saved) ?? saved}%` : ` ${saved} ${row.default.currency}`;
-  return `직접 입력${value}${row.current?.resolution_status === "observed" ? " · 현재 실측 요율 적용" : ""}`;
+  // The saved value is what applies when the current source is the user's input (gateway SW-P22-F4:
+  // override > observed > official). Only a different current source is named.
+  const source = row.current?.resolution_status;
+  const suffix = !row.current || source === "user_asserted" ? "" : source === "observed" ? " · 현재 실측 요율 적용" : " · 현재 기본 요율 적용";
+  return `직접 입력${value}${suffix}`;
 }
 // Account overlay warnings from the gateway are internal codes; show counts in user terms.
 export function pricingWarningTexts(warnings: string[]): string[] {

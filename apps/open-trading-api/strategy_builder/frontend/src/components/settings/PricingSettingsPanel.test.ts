@@ -369,3 +369,16 @@ test("SW-P6-F11 control: no saved override shows nothing; an older gateway witho
   assert.equal(pricingOverridden(overrideRow(asserted)), true); // field absent → resolution_status
   assert.equal(pricingOverrideText(overrideRow(asserted)), "직접 입력 0.01%");
 });
+
+// SW-P6-F12: with the override applied (gateway SW-P22-F4: override > observed > official) no source suffix.
+test("SW-P6-F12 an applied override with an observed rate on the account shows only 직접 입력", async () => {
+  const { pricingOverrideText } = await import("./PricingSettingsPanel");
+  const applied = overrideRow({ notional_rate: "0.0001", resolution_status: "user_asserted" } as PricingChargeFields, { "/notional_rate": "0.0001" });
+  assert.equal(pricingOverrideText(applied), "직접 입력 0.01%");
+});
+
+test("SW-P6-F12 control: an override not applied names the source that is", async () => {
+  const { pricingOverrideText } = await import("./PricingSettingsPanel");
+  const notApplied = overrideRow({ notional_rate: "0.00015", resolution_status: "verified" } as PricingChargeFields, { "/notional_rate": "0.0001" });
+  assert.equal(pricingOverrideText(notApplied), "직접 입력 0.01% · 현재 기본 요율 적용");
+});
