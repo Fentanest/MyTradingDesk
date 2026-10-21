@@ -5,6 +5,7 @@
  */
 import type { PortfolioPageData } from "./portfolio";
 import type { PortfolioProjection } from "./pricing";
+/** available = value required; partial = sum of the confirmed accounts only (value) or nothing confirmed (null); unavailable = null. */
 export type DecimalMetric = { amount: string | null; status: "available" | "partial" | "unavailable"; as_of: string | null; basis: string };
 export type PercentMetric = { value_pct: string | null; status: DecimalMetric["status"]; as_of: string | null; basis: string };
 export type NativeHolding = { display_purchase_amount: DecimalMetric; purchase_amount: DecimalMetric; evaluation_amount: DecimalMetric; gross_profit_loss: DecimalMetric; gross_return_pct: PercentMetric };
@@ -19,7 +20,7 @@ function number(v: unknown, nullable = false) { if (nullable && v === null) retu
 function strings(v: Record<string, unknown>, names: string[]) { names.forEach(k => text(v[k])); }
 function dec(v: unknown, nullable = true) { if (nullable && v === null) return; if (typeof v !== "string" || !decimal.test(v)) fail(); }
 function array(v: unknown): unknown[] { if (!Array.isArray(v)) return fail(); return v; }
-function metric(value: unknown, percentage = false) { const v = record(value), key = percentage ? "value_pct" : "amount"; keys(v, [key, "status", "as_of", "basis"]); dec(v[key]); if (!["available", "partial", "unavailable"].includes(String(v.status))) fail(); if ((v.status === "available") !== (v[key] !== null)) fail(); text(v.basis); if (v.as_of !== null && (typeof v.as_of !== "string" || !/(Z|\+00:00)$/.test(v.as_of) || !Number.isFinite(Date.parse(v.as_of)))) fail(); }
+function metric(value: unknown, percentage = false) { const v = record(value), key = percentage ? "value_pct" : "amount"; keys(v, [key, "status", "as_of", "basis"]); dec(v[key]); if (!["available", "partial", "unavailable"].includes(String(v.status))) fail(); if (v.status === "available" && v[key] === null || v.status === "unavailable" && v[key] !== null) fail(); text(v.basis); if (v.as_of !== null && (typeof v.as_of !== "string" || !/(Z|\+00:00)$/.test(v.as_of) || !Number.isFinite(Date.parse(v.as_of)))) fail(); }
 function native(value: unknown, total = false) { const v = record(value); keys(v, ["purchase_amount", "display_purchase_amount", "evaluation_amount", "gross_profit_loss", "gross_return_pct", ...(total ? ["currency", "cash_amount", "projected_after_cost_return_pct", "projected_liquidation_cost"] : [])]); ["purchase_amount", "display_purchase_amount", "evaluation_amount", "gross_profit_loss"].forEach(k => metric(v[k])); metric(v.gross_return_pct, true); if (total) { if (v.currency !== "KRW" && v.currency !== "USD") fail(); metric(v.display_purchase_amount); metric(v.cash_amount);metric(v.projected_liquidation_cost); metric(v.projected_after_cost_return_pct, true); } }
 function totals(value: unknown) { const rows = array(value); if (rows.length !== 2 || record(rows[0]).currency !== "KRW" || record(rows[1]).currency !== "USD") fail(); rows.forEach(v => native(v, true)); }
 export function unavailableAmount(basis = "legacy_response_unverified"): DecimalMetric { return { amount: null, status: "unavailable", as_of: null, basis }; }
@@ -28,7 +29,8 @@ export function unavailableNative(): NativeHolding { return { display_purchase_a
 export function unavailableTotals(): NativeTotal[] { return (["KRW", "USD"] as const).map(currency => ({ currency, projected_liquidation_cost:unavailableAmount(),...unavailableNative(), display_purchase_amount: unavailableAmount(), cash_amount: unavailableAmount(), projected_after_cost_return_pct: unavailablePercent() })); }
 export function decodePortfolioPage(value: unknown): PortfolioPageData {
  const v = record(value), current = v.schema_version === 3; if (!current && v.schema_version !== 2) fail();
- keys(v, ["schema_version", "as_of", "next_refresh_at", "stale", "holdings", "valuations", "twr", "period_returns_pct", "broker_errors", ...(current ? ["holding_generation", "valuation_generation", "native_currency_totals", "performance_state"] : [])], current ? ["aggregate_performance"] : []);
+ keys(v, ["schema_version", "as_of", "next_refresh_at", "stale", "holdings", "valuations", "twr", "period_returns_pct", "broker_errors", ...(current ? ["holding_generation", "valuation_generation", "native_currency_totals", "performance_state"] : [])], current ? ["aggregate_performance", "twr_status"] : []);
+ if (v.twr_status !== undefined && v.twr_status !== "ready" && v.twr_status !== "read_failed") fail();
  if (v.aggregate_performance !== undefined) {
   const a = record(v.aggregate_performance); keys(a, ["performance", "included_accounts", "expected_accounts"]);
   number(a.expected_accounts); if (!Number.isInteger(a.expected_accounts) || Number(a.expected_accounts) < 0) fail();

@@ -38,9 +38,9 @@ test("OPS-5 통화별 현금 성공·미조회 조합은 확인된 0과 실패�
   const actual = (amount: string, basis: string) => ({ amount, status: "available" as const, basis });
   const missing = (basis: string) => ({ amount: null, status: "partial" as const, basis });
   const cases = [
-    { krw: actual("0", "toss_krw_buying_power"), usd: missing("toss_usd_buying_power"), expected: ["0 KRW", "미조회"] },
+    { krw: actual("0", "toss_krw_buying_power"), usd: missing("toss_usd_buying_power"), expected: ["0원", "미조회"] },
     { krw: missing("toss_krw_buying_power"), usd: missing("toss_usd_buying_power"), expected: ["미조회", "미조회"] },
-    { krw: actual("250", "toss_krw_buying_power"), usd: actual("12.5", "toss_usd_buying_power"), expected: ["250 KRW", "12.5 USD"] },
+    { krw: actual("250", "toss_krw_buying_power"), usd: actual("12.5", "toss_usd_buying_power"), expected: ["250원", "12.50 USD"] },
   ];
   for (const { krw, usd, expected } of cases) {
     const gatewayPayload = JSON.parse(readFileSync(new URL("../../../../../../../tests/fixtures/n13-stage3/page-v3.json", import.meta.url), "utf8"));
@@ -54,16 +54,16 @@ test("OPS-5 통화별 현금 성공·미조회 조합은 확인된 0과 실패�
     const displays = cash.map((total) => nativeCashDisplay(total.cash_amount, total.currency));
     assert.deepEqual(displays.map((display) => display.value), expected);
     assert.deepEqual(displays.map((display) => display.partial), expected.map((value) => value === "미조회"));
-    for (const display of displays.filter((item) => item.partial)) assert.match(display.reason, /조회 실패/);
+    for (const display of displays.filter((item) => item.partial)) assert.match(display.reason, /현금 미조회/);
     const markup = cash.map((total) => renderToStaticMarkup(createElement(NativeCashValue, {
       cash: total.cash_amount, currency: total.currency,
     })));
     assert.deepEqual(markup.map((row) => row.replace(/<[^>]+>/g, "")), expected);
-    for (const row of markup.filter((_, index) => expected[index] === "미조회")) assert.match(row, /title="[^"]*조회 실패/);
+    for (const row of markup.filter((_, index) => expected[index] === "미조회")) assert.match(row, /title="[^"]*현금 미조회/);
   }
 });
 
-test("PORTFOLIO-TABLE SSR keeps broker rows, snapshot NAV and projected native values", () => {
+test("PORTFOLIO-TABLE SSR keeps broker rows and shows NAV with the same snapshot's native values", () => {
   const page = decodePortfolioPage(JSON.parse(readFileSync(new URL("../../../../../../../tests/fixtures/n13-stage3/page-v3.json", import.meta.url), "utf8")));
   const valuations = ["kis", "kiwoom", "ls", "toss"].map((broker, index) => ({
     ...page.valuations[0], broker, broker_label: broker, account_ref: `fixture_${broker}`,
@@ -79,30 +79,35 @@ test("PORTFOLIO-TABLE SSR keeps broker rows, snapshot NAV and projected native v
       },
     })),
   }));
-  const projectedValuations = [{ account_ref: valuations[0].account_ref, broker: "kis",
-    native_currency_totals: valuations[0].native_currency_totals.map(total => ({
-      ...total, evaluation_amount: { ...total.evaluation_amount, amount: "987654.32" },
-    })),
-  }];
-  const html = renderToStaticMarkup(createElement(PortfolioAccountTable, { valuations, projectedValuations, accountLabels: stableAccountLabels(valuations) }));
+  const html = renderToStaticMarkup(createElement(PortfolioAccountTable, { valuations, accountLabels: stableAccountLabels(valuations), asOf: "2026-10-20T15:32:00Z" }));
   const text = (value: string) => value.replace(/<[^>]+>/g, "");
   const rows = [...html.matchAll(/<tr>(.*?)<\/tr>/g)].map(match => [...match[1].matchAll(/<(?:th|td)\b[^>]*>(.*?)<\/(?:th|td)>/g)].map(cell => text(cell[1])));
   assert.equal((html.match(/<table\b/g) ?? []).length, 1);
-  assert.deepEqual(rows[0], ["증권사", "총자산원화 환산 · 현금 포함", "국내 매입가액 (KRW)", "국내 평가금액 (KRW)", "국내 예수금 (KRW)", "해외 매입가액 (USD)", "해외 평가금액 (USD)", "해외 예수금 (USD)", "상태"]);
+  assert.deepEqual(rows[0], ["증권사", "총자산(원화 환산)", "국내 매입가액", "국내 평가금액", "국내 예수금", "해외 매입가액", "해외 평가금액", "해외 예수금", "상태"]);
   assert.equal(rows.length, 5);
   assert.ok(rows.every(row => row.length === 9));
   assert.deepEqual(rows.slice(1).map(row => row[1]), ["1,234,567원", "1,234,568원", "1,234,569원", "1,234,570원 · 일부 미조회"]);
-  assert.deepEqual(rows[1].slice(2, 8), ["234,567 KRW", "987,654.32 KRW", "0 KRW", "1,234.56 USD", "987,654.32 USD", "0 USD"]);
-  assert.deepEqual(rows[2].slice(2, 8), ["234,567 KRW", "345,678 KRW", "0 KRW", "1,234.56 USD", "2,345.67 USD", "0 USD"]);
-  assert.deepEqual(rows.slice(1).map(row => row[7]), ["0 USD", "0 USD", "0 USD", "미조회"]);
-  assert.match(rows[1][8], /1종목 · 재평가 확인/);
-  assert.match(rows[4][8], /1종목 · 일부 미반영/);
+  assert.deepEqual(rows[1].slice(2, 8), ["234,567원", "345,678원", "0원", "1,234.56 USD", "2,345.67 USD", "0.00 USD"]);
+  assert.deepEqual(rows.slice(1).map(row => row[7]), ["0.00 USD", "0.00 USD", "0.00 USD", "미조회"]);
+  assert.equal(rows[1][8], "1종목 · 조회 완료");
+  assert.equal(rows[4][8], "1종목 · 해외 잔고 미조회");
   assert.match(html, /title="D\+2 예수금"/);
-  assert.match(html, /title="USD 현금 미조회[^"]*조회 실패"/);
-  assert.equal((html.match(/총자산 =/g) ?? []).length, 1);
-  assert.equal((html.match(/토스 예수금 =/g) ?? []).length, 1);
-  assert.match(html, /class="ds-table-scroll"[^>]*tabindex="0"[^>]*max-width:100%/);
-  assert.equal((html.match(/position:sticky;left:0/g) ?? []).length, 5);
+  assert.match(html, /title="USD 현금 미조회"/);
+  assert.match(html, /잔고 기준 2026-10-21 00:32 KST/);
+  assert.match(html, /class="ds-table-scroll"[^>]*tabindex="0"/);
+  assert.doesNotMatch(html, /재평가|KRW\)/);
+});
+
+// PF-01: the row total and its detail columns come from one snapshot, so total = evaluation + cash.
+test("SW-P5 PF-01 account total equals the same row's evaluation plus cash", () => {
+  const metric = (amount: string) => ({ amount, status: "available" as const, as_of: "2026-10-20T06:30:00Z", basis: "fixture" });
+  const totals = [{ currency: "KRW" as const, purchase_amount: metric("900"), display_purchase_amount: metric("900"), evaluation_amount: metric("700"), gross_profit_loss: metric("-200"), gross_return_pct: { value_pct: "-22.2", status: "available" as const, as_of: null, basis: "fixture" }, cash_amount: metric("300"), projected_liquidation_cost: { amount: null, status: "unavailable" as const, as_of: null, basis: "fixture" }, projected_after_cost_return_pct: { value_pct: null, status: "unavailable" as const, as_of: null, basis: "fixture" } },
+    { currency: "USD" as const, purchase_amount: metric("0"), display_purchase_amount: metric("0"), evaluation_amount: metric("0"), gross_profit_loss: metric("0"), gross_return_pct: { value_pct: null, status: "unavailable" as const, as_of: null, basis: "fixture" }, cash_amount: metric("0"), projected_liquidation_cost: { amount: null, status: "unavailable" as const, as_of: null, basis: "fixture" }, projected_after_cost_return_pct: { value_pct: null, status: "unavailable" as const, as_of: null, basis: "fixture" } }];
+  const valuations = [{ broker: "kiwoom", broker_label: "키움", account_ref: "fixture_k", nav_krw: 1000, status: "complete", holding_count: 1, return_adjustment: "unavailable", native_currency_totals: totals }];
+  const html = renderToStaticMarkup(createElement(PortfolioAccountTable, { valuations, accountLabels: new Map() }));
+  const row = [...html.matchAll(/<tr>(.*?)<\/tr>/g)][1][1];
+  const cells = [...row.matchAll(/<(?:th|td)\b[^>]*>(.*?)<\/(?:th|td)>/g)].map(cell => Number(cell[1].replace(/<[^>]+>/g, "").replace(/[^0-9.-]/g, "")));
+  assert.equal(cells[1], cells[3] + cells[4]);
 });
 
 test("PORTFOLIO-TABLE SSR retains separate same-broker accounts and missing values", () => {
@@ -114,15 +119,13 @@ test("PORTFOLIO-TABLE SSR retains separate same-broker accounts and missing valu
   const rows = [...html.matchAll(/<tr>(.*?)<\/tr>/g)].map(row => row[1].replace(/<[^>]+>/g, ""));
   assert.equal(rows.length, 6); // header + two KIS accounts + three unqueried brokers
   assert.match(rows[1], /^한국투자 · 계좌 11,000원/);
-  assert.match(rows[2], /^한국투자 · 계좌 2— · 일부 미조회/);
-  assert.match(rows[2], /2종목 · 일부 미반영$/);
-  assert.match(rows[3], /^키움—.*미조회$/);
-  assert.match(html, /<td class="ds-t-right">—<\/td>/);
-  assert.match(html, />미조회<\/span>/);
-  assert.doesNotMatch(html, /fixture_/);
+  assert.match(rows[2], /^한국투자 · 계좌 2미조회/);
+  assert.match(rows[2], /2종목 · 일부 미조회$/);
+  assert.match(rows[3], /^키움미조회.*미조회$/);
+  assert.doesNotMatch(html, /fixture_|>—</);
 });
 
 
 test("PROJECTION-FIX-F1 budget exhaustion uses the existing unconfirmed reason", () => {
-  assert.equal(projectionCostReason("time_budget_exhausted"), "계산 시간 초과로 미확정");
+  assert.equal(projectionCostReason("time_budget_exhausted"), "계산 시간 초과");
 });

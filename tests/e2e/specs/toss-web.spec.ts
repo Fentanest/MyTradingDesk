@@ -35,27 +35,23 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  await page.route("**/api/portfolio/projection", r => r.fulfill({ status: 503, contentType: "application/json", body: '{"error":"synthetic_projection_unavailable"}' }));
  await page.goto(`${gateway}/portfolio`, { waitUntil: "domcontentloaded" });
  const panel = page.getByRole("region", { name: "토스 웹 채권 및 실현손익" });
- await expect(panel).toContainText("상세는 운영자 인증 필요");
+ // SW-P5: the portfolio shows amounts, states and times only — no operator token, login script or detail lookup.
+ await expect(panel).not.toContainText(/운영자|토큰|scripts\/|게이트웨이|상세 조회/);
+ await expect(panel.getByRole("button")).toHaveCount(0);
  await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toHaveCount(0);
- await expect(panel).toContainText("공식 총평가(현금 포함): 100 KRW / 125 USD");
+ await expect(panel).toContainText("공식 총평가(현금 포함)100원 / 125.00 USD");
  await expect(panel).toContainText("USD 총자산(현금·채권 포함)");
- await expect(panel).toContainText("225 USD");
- await expect(panel).not.toContainText("140,100 KRW");
- await panel.getByLabel("운영자 토큰 (메모리 전용)").pressSequentially("fixture-operator", { delay: 30 });
- // A public refresh after typing also gives pending effects time to run.
- await page.waitForResponse(r => new URL(r.url()).pathname === "/api/portfolio/toss-web");
- expect(detailCalls).toBe(0);
- await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
- await expect(panel.getByText("미국 국채 (합성)", { exact: true })).toBeVisible();
- expect(detailCalls).toBe(1);
- await expect(panel).toContainText("2,800 KRW / 2 USD");
+ await expect(panel).toContainText("225.00 USD");
+ await expect(panel).not.toContainText("140,100");
+ await expect(panel).toContainText("2,800원 / 2.00 USD");
  await expect(panel).toContainText("24시간 미만");
  await expect(panel).toContainText("2026-10-19 23:00:00 KST");
+ expect(detailCalls).toBe(0);
  await panel.scrollIntoViewIfNeeded();
  await page.screenshot({ path: path.join(artifacts, `${info.project.name}-portfolio.png`), fullPage: true });
  web = { ...web, status: "partial", bonds: { ...web.bonds, status: "timeout" }, realized: { ...web.realized, status: "rate_limited" } };
  await expect(panel).toContainText("마지막 값", { timeout: 10000 });
- await expect(panel).toContainText("응답 시간 초과");
+ await expect(panel).toContainText("조회 지연");
  await page.screenshot({ path: path.join(artifacts, `${info.project.name}-last-value.png`), fullPage: true });
 
  await page.route("**/api/auth/status", r => r.fulfill(json({ authenticated: true, mode: "prod", hts_id: "fixture", cooldown_remaining: 0 })));
@@ -96,7 +92,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  operatorConfigured = false;
  await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-unconfigured");
  await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
- await expect(panel.getByRole("alert")).toHaveText("운영자 토큰이 설정되지 않음");
+ await expect(panel.getByRole("alert")).toHaveText("조회 실패");
 
  // Release the portfolio's AAPL-only price fixture to the domestic offline fixture.
  await page.unroute("**/api/markets/realtime/prices?**");

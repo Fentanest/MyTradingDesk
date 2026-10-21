@@ -4,21 +4,42 @@
 .tableWrap { margin-top:12px; width:100%; min-width:0; }
 .table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:14px; }
 .table th,.table td { padding:4px; line-height:20px; vertical-align:top; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-.table th:nth-child(1) { width:10%; }.table th:nth-child(2) { width:16%; }.table th:nth-child(3) { width:6%; }
-.table th:nth-child(9) { width:16%; }
+/* Korean headers wrap between words only, never inside one (no 「대 / 비」). */
+.table th { word-break:keep-all; overflow-wrap:normal; }
+.table th:nth-child(1) { width:9%; }.table th:nth-child(2) { width:14%; }.table th:nth-child(3) { width:6%; }
 .table small { display:block; font-size:11px; line-height:16px; }
 .table td { border-top:1px solid var(--ds-hairline); }
-.mobileLabel { display:none; }
+.mobileLabel, .accountLabel { display:none; }
 .nativeCards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:14px; }
 .nativeCard { padding:14px; min-width:0; overflow-wrap:anywhere; }
 .metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; margin:10px 0 0; }
 .metrics dt { font-size:12px; color:var(--ds-ink-muted); }.metrics dd { margin:2px 0 0; font-variant-numeric:tabular-nums; }
+.metrics small { font-size:11px; color:var(--ds-ink-muted); }
+.controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+.control { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; font-size:13px; color:var(--ds-ink-secondary); }
+.control select { width:auto; padding:5px 8px; }
+.toggle { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid var(--ds-hairline-strong); border-radius:var(--ds-radius-xs); font-size:13px; cursor:pointer; white-space:nowrap; }
+.toggle input { accent-color:var(--ds-primary); width:16px; height:16px; margin:0; }
+.accountSelect { width:auto; max-width:100%; }
+.accountScroll { max-width:100%; }
+.accountTable th:first-child { position:sticky; left:0; z-index:1; background:var(--ds-surface-sunken); }
 @media(max-width:900px) {
  .table { display:block; }.table thead { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
  .table tbody { display:grid; gap:10px; }.table tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 8px; border:1px solid var(--ds-hairline); border-radius:8px; padding:6px; }
  .table td { display:block; border:0; min-width:0; padding:4px; }.table td:last-child { grid-column:1/-1; }
- .mobileLabel { display:block; font-size:11px; line-height:16px; color:var(--ds-ink-muted); }
+ .table .mobileLabel { display:block; font-size:11px; line-height:16px; color:var(--ds-ink-muted); }
 }
-@media(max-width:600px) { .nativeCards { grid-template-columns:1fr; }.table tr { gap:0 4px; padding:4px; }.table td { font-size:13px; padding:3px; }.metrics { gap:6px 10px; } }
+/* The account summary becomes one card per account on phones: every amount stays visible without sideways scrolling. */
+@media(max-width:600px) {
+ .nativeCards { grid-template-columns:1fr; }.table tr { gap:0 4px; padding:4px; }.table td { font-size:13px; padding:3px; }.metrics { gap:6px 10px; }
+ .accountScroll .accountTable, .accountScroll .accountTable tbody { display:block; width:100%; min-width:0; }
+ .accountScroll .accountTable thead { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
+ .accountScroll .accountTable tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px 8px; border:1px solid var(--ds-hairline); border-radius:8px; padding:8px; margin-bottom:8px; }
+ .accountScroll .accountTable th:first-child { position:static; grid-column:1/-1; background:none; padding:0 0 4px; font-size:14px; color:var(--ds-ink); }
+ .accountScroll .accountTable td, .accountScroll .accountTable td.ds-t-right { white-space:normal; text-align:left; border:0; padding:2px 0; min-width:0; overflow-wrap:anywhere; }
+ .accountScroll .accountTable td:last-child { grid-column:1/-1; }
+ .accountScroll .accountTable tbody tr:hover td { background:none; }
+ .accountScroll .accountTable .accountLabel { display:block; font-size:11px; line-height:16px; color:var(--ds-ink-muted); }
+}
 
 .table th { text-align:left; background:var(--ds-surface-sunken); color:var(--ds-ink-muted); font-weight:600; }

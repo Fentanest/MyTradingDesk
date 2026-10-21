@@ -185,7 +185,7 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
         "operatorOptions", "setToken", "setChallenge", "challengeID",
     ):
         assert forbidden not in panel
-    assert normalize_source('void getPortfolioPublicPerformance(controller.signal)', language="ts") in normalize_source(panel, language="ts")
+    assert normalize_source('getPortfolioPublicPerformance(controller.signal)', language="ts") in normalize_source(panel, language="ts")
     assert normalize_source('const cached = await getPortfolioSnapshots(controller.signal)', language="ts") in normalize_source(panel, language="ts")
     assert normalize_source('const fresh = await getPortfolioOverview(controller.signal)', language="ts") in normalize_source(panel, language="ts")
     assert panel.index("getPortfolioSnapshots(controller.signal)") < panel.index(
@@ -196,9 +196,10 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
     assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/snapshots", { signal })', language="ts") in normalize_source(client, language="ts")
     assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/overview", { signal })', language="ts") in normalize_source(client, language="ts")
     assert normalize_source('apiGet<ApiResponse<unknown>>("/api/portfolio/performance", { signal })', language="ts") in normalize_source(client, language="ts")
-    assert "TWR 그래프는 계산 가능한 스냅샷 2일치부터 그려집니다." in panel
+    # SW-P5 (D30): no blanket "2일치" text; each performance state is shown as itself.
+    assert "2일치" not in panel and "스냅샷" not in panel
     # D2 wording; signal-only automatic GETs above still enforce the boundary.
-    assert "전 계좌 자동 조회 · 일별 TWR" in panel
+    assert "전 계좌 자동 조회" in panel
     assert "전체 계좌 잔고·수익률" in panel
     assert "전 계좌 조회 (실계좌 fan-out)" not in panel
     # Exact automatic GETs above remain signal-only and decode the raw DTO.

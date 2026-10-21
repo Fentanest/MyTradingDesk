@@ -40,8 +40,12 @@ test("FIRST-LOAD-PF first projection waits for overview and binds the refreshed 
     getPortfolioSnapshots: async () => page("G0"),
     getPortfolioOverview: () => new Promise<PortfolioPageData>(resolve => { deliverFresh = resolve; }),
     setPageBusy: (value: boolean) => { pageBusy = value; }, setError: (message: string) => assert.equal(message, ""),
-    setData: (value: PortfolioPageData) => { data = value; }, setSelectedAccount() {},
+    setData: (value: PortfolioPageData | ((previous: PortfolioPageData | null) => PortfolioPageData)) => { data = typeof value === "function" ? value(data) : value; }, setSelectedAccount() {},
+    keepLastPerformance: (_: unknown, fresh: PortfolioPageData) => fresh, shownPage: { current: null }, pageOrder: { current: { issued: 0, applied: 0 } },
+    applyPortfolioPage: (_: unknown, fresh: PortfolioPageData, set: (value: PortfolioPageData) => void) => set(fresh),
     userSelectedAccount: { current: false }, defaultTwrAccount: () => "", portfolioErrorMessage: String,
+    getPortfolioPublicPerformance: () => new Promise(() => {}), setPublicPerformance() {}, setPublicFailed() {}, setPublicBusy() {},
+    setTimeout: () => 0, clearTimeout() {}, RETRY_MS: 30_000, REFRESH_MIN_MS: 60_000, REFRESH_MAX_MS: 600_000, reloadSequence: 0,
   });
   const input = () => execute<{ request: { holding_generation: string } } | null>(`return ${inputMemo};`, {
     useMemo: (factory: () => unknown) => factory(), data, pageBusy,
@@ -84,7 +88,9 @@ function runStale(kind: "holding_generation" | "pricing_revision", overviewFails
     getPortfolioProjection: async () => { throw new PortfolioProjectionStale(kind, "G1"); },
     getPortfolioOverview: async () => { calls.push("overview"); if (overviewFails) throw new Error("overview failed"); return page("G1"); },
     getPortfolioSnapshots: async () => { calls.push("snapshots"); return page("G1"); },
-    setData: (value: PortfolioPageData) => { data = value; },
+    setData: (value: PortfolioPageData | ((previous: PortfolioPageData | null) => PortfolioPageData)) => { data = typeof value === "function" ? value(data) : value; },
+    keepLastPerformance: (_: unknown, fresh: PortfolioPageData) => fresh, shownPage: { current: null }, pageOrder: { current: { issued: 0, applied: 0 } }, setSelectedAccount() {}, userSelectedAccount: { current: false },
+    applyPortfolioPage: (_: unknown, fresh: PortfolioPageData, set: (value: PortfolioPageData) => void) => set(fresh),
     setPricingChangeSequence: (update: (current: number) => number) => { sequence = update(sequence); },
     setProjectionBatch: (value: unknown) => { batch = value; },
   });

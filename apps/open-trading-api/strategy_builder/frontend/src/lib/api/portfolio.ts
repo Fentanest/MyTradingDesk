@@ -12,7 +12,7 @@ import { apiGet, apiPost, type ApiResponse } from "./client";
 export type PortfolioPublicPerformance = {
   schema_version: number;
   as_of_date: string;
-  status: "available" | "available_unadjusted" | "insufficient_data" | "unavailable" | string;
+  status: "available" | "available_unadjusted" | "insufficient_data" | "no_data" | "unavailable" | string;
   curve: Array<{ date: string; cumulative_return_pct: number }>;
   period_returns_pct: PortfolioPeriodReturns;
 };
@@ -91,6 +91,8 @@ export type PortfolioPageData = {
   holdings: PortfolioPageHolding[];
   valuations: PortfolioPageValuation[];
   twr: PortfolioTWR[];
+  /** Absent from older gateways. ready = account records were read (may be empty); read_failed = they could not be read. */
+  twr_status?: "ready" | "read_failed";
   period_returns_pct: PortfolioPeriodReturns;
   broker_errors: Array<{ broker: string; error_class: string }>;
 };
