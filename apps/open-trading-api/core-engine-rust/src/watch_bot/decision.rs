@@ -229,7 +229,7 @@ pub(super) fn resolve_job_runtime(
         let doc = crate::load_strategy_doc(state, &config.strategy_id).map_err(|err| err.to_string())?;
         return runtime_from_strategy(&doc, config);
     }
-    Err("strategy_id or builder_state is required".to_string())
+    Err("전략을 고르세요".to_string())
 }
 
 pub(super) fn runtime_from_strategy(doc: &crate::parser::KisStrategy, config: &WatchBotJobConfig) -> Result<ResolvedJobRuntime, String> {
@@ -324,7 +324,8 @@ pub(super) fn validate_session_activation(
             continue;
         }
         let Some(node) = plan.nodes.get(&entrypoint.id) else {
-            return Err(format!("session trigger node {}가 없습니다", entrypoint.id));
+            tracing::warn!(entrypoint = %entrypoint.id, "session trigger node missing");
+            return Err("전략 구성 오류: 장 시작·장 마감 평가 시점의 시작 단계가 없습니다".to_string());
         };
         let field = if entrypoint.trigger == "session_open" {
             "open"
@@ -365,7 +366,7 @@ pub(super) fn benchmark_capability_snapshot(
     for stock in &config.stocks {
         if stock.code.trim_start().starts_with('@') {
             return Err(format!(
-                "beta/alpha 활성화 전에 유니버스 티커 {}를 구체 종목으로 해석할 수 없습니다 — 고정 종목 잡으로 저장하거나 유니버스 확장 뒤 실행하세요",
+                "베타·알파 지표는 유니버스 티커 {}에 쓸 수 없습니다 — 종목을 직접 지정하세요",
                 stock.code
             ));
         }

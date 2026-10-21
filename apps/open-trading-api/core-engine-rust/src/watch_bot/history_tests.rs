@@ -82,7 +82,7 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
         healthy_candles(&state, "005930", "kospi", "1y", "J", now, 3, None)
             .await
             .unwrap_err()
-            .contains("연봉 benchmark")
+            .contains("연봉 벤치마크")
     );
     let baseline = bars.clone();
     let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
@@ -656,7 +656,7 @@ async fn split_p3b_f2_b1_recursive_warmup_matches_store() {
         healthy_candles(&state, "005930", "kospi", "1y", "J", now, 3, None)
             .await
             .unwrap_err()
-            .contains("연봉 benchmark")
+            .contains("연봉 벤치마크")
     );
     let baseline = bars.clone();
     let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
@@ -932,7 +932,7 @@ async fn split_p3b_f3_strategy_above_capacity_blocks_entry_only() {
         .await
         .unwrap_err();
     assert!(
-        error.starts_with("캐시 상한으로 예열 불가: 전략 요구 봉 수가 캐시 상한 초과"),
+        error.starts_with("과거 봉 한도로 준비 불가: 전략 요구 봉 수가 한도 초과"),
         "{error}"
     );
     let buy = strategy::SignalResult {
@@ -1133,9 +1133,9 @@ async fn split_p3b_f4_b3_convergence_table() {
         };
         assert!(
             error.contains(if expression == "obv()" {
-                "캐시 상한으로 재현 불가"
+                "과거 봉 한도로 재현 불가"
             } else {
-                "캐시 상한으로 예열 불가"
+                "과거 봉 한도로 준비 불가"
             }),
             "{error}"
         );
@@ -1174,7 +1174,7 @@ fn split_p3b2_sar_obv_stay_blocked_and_daily_periods_unchanged() {
         };
         config.signal_timeframe = "1m".into();
         let error = runtime_minimum(&runtime, &config).unwrap_err();
-        assert!(error.contains("캐시 상한으로 재현 불가") && error.contains(name));
+        assert!(error.contains("과거 봉 한도로 재현 불가") && error.contains(name));
         let signal = strategy::SignalResult {
             code: "005930".into(),
             name: "fixture".into(),
@@ -1255,7 +1255,7 @@ fn p3b2_checkpoint_case(pivot: bool, checkpoint_inside: bool) {
         assert!(health
             .as_ref()
             .unwrap_err()
-            .contains("캐시 상한으로 재현 불가"));
+            .contains("과거 봉 한도로 재현 불가"));
         assert!(cached_value.is_nan() || full_value != cached_value);
         assert!(matches!(
             super::super::freshness::entry_signal(full_signal, &health, true).action,

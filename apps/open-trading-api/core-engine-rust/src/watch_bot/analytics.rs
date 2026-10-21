@@ -293,7 +293,7 @@ fn build_virtual_account_snapshot(
         available_cash: Some(performance.cash_balance),
         total_equity: Some(performance.cash_balance.saturating_add(eval_amount)),
         updated_at: Some(now_rfc3339()),
-        note: Some("3003 dry-run 가상 원장 기준".to_string()),
+        note: Some("가상 매매 기준".to_string()),
     }
 }
 
@@ -316,7 +316,7 @@ pub(super) fn build_gateway_account_snapshot(
         note: Some(if summary.total_eval.is_none() {
             "해외 계좌 평가 기준 미확인 · 매수 보류"
         } else {
-            "3004 live-order 실제 계좌 스냅샷"
+            "실제 계좌 기준"
         }.to_string()),
     }
 }

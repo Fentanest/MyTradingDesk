@@ -23,12 +23,12 @@ pub(super) fn delete_job_from_workspace(
         .jobs
         .iter()
         .find(|job| job.config.id == job_id)
-        .ok_or_else(|| format!("job not found: {job_id}"))?;
+        .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
     super::ownership::validate_job_deletion(job)?;
     let before = workspace.jobs.len();
     workspace.jobs.retain(|job| job.config.id != job_id);
     if workspace.jobs.len() == before {
-        return Err(format!("job not found: {job_id}"));
+        return Err("작업을 찾을 수 없습니다".to_string());
     }
     advance_workspace_job_revision_clock(workspace);
     workspace.updated_at = now_rfc3339();
@@ -45,12 +45,12 @@ pub(super) fn start_job_in_workspace(
         .jobs
         .iter()
         .position(|job| job.config.id == job_id)
-        .ok_or_else(|| format!("job not found: {job_id}"))?;
+        .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
     if normalize_mode_str(mode) == "prod"
         && !workspace.jobs[job_index].config.dry_run
         && !live_confirmed
     {
-        return Err("실전 자동매매 시작에는 live_confirmed=true 확인이 필요합니다".to_string());
+        return Err("실전 자동매매 시작 확인이 필요합니다".to_string());
     }
     {
         let job = &mut workspace.jobs[job_index];
@@ -114,7 +114,7 @@ pub(super) fn apply_job_execution_selection(
             .iter_mut()
             .find(|job| job.config.id == job_id)
         else {
-            return Err(format!("job not found: {job_id}"));
+            return Err("작업을 찾을 수 없습니다".to_string());
         };
         let normalized_provider = normalize_execution_provider(execution_provider);
         let normalized_profile = if execution_profile.trim().is_empty() {
@@ -172,7 +172,7 @@ pub(super) fn stop_job_in_workspace(
         .jobs
         .iter()
         .position(|job| job.config.id == job_id)
-        .ok_or_else(|| format!("job not found: {job_id}"))?;
+        .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
     {
         let job = &mut workspace.jobs[job_index];
         job.config.enabled = false;
@@ -217,7 +217,7 @@ pub(super) fn prepare_job_run_now(workspace: &mut WatchBotWorkspaceFile, job_id:
                     "info",
                     None,
                     None,
-                    "사용자 즉시 실행 요청으로 blocked 상태를 다시 평가합니다.".to_string(),
+                    "즉시 실행 요청으로 차단된 종목을 다시 평가합니다.".to_string(),
                     job.config.dry_run,
                     None,
                 ),
@@ -341,7 +341,7 @@ pub(super) fn apply_workspace_settings_request(
     for job in &mut workspace.jobs {
         if clear_retryable_block_state(job) {
             job.runtime.recovery_note = Some(
-                "공통 설정 변경으로 cash/limit block 상태를 초기화하고 재평가 대기 상태로 되돌렸습니다."
+                "공통 설정 변경으로 현금·한도 차단을 풀고 다시 평가를 기다립니다."
                     .to_string(),
             );
             push_event(
@@ -351,7 +351,7 @@ pub(super) fn apply_workspace_settings_request(
                     "info",
                     None,
                     None,
-                    "공통 설정 변경으로 blocked 상태를 초기화했습니다.".to_string(),
+                    "공통 설정 변경으로 차단 상태를 풀었습니다.".to_string(),
                     job.config.dry_run,
                     None,
                 ),

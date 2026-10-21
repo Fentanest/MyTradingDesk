@@ -137,7 +137,7 @@ pub(super) fn effective_policy_view(
     } else if !config.strategy_id.trim().is_empty() {
         crate::load_strategy_doc(state, &config.strategy_id).map_err(|err| err.to_string())
     } else {
-        Err("strategy_id or builder_state is required".to_string())
+        Err("전략을 선택해야 합니다".to_string())
     };
     let resolved = doc.and_then(|doc| super::effective_policy::resolve(&doc, config));
     let (doc, policy) = match resolved {
@@ -375,7 +375,7 @@ pub(super) fn upsert_workspace_job(
     revision
 }
 
-pub(super) const STALE_JOB_COMMIT_PREFIX: &str = "stale watch-job commit";
+pub(super) const STALE_JOB_COMMIT_PREFIX: &str = "작업 상태가 그사이 바뀌어 저장하지 못했습니다";
 
 fn next_job_state_revision(workspace: &mut WatchBotWorkspaceFile) -> u64 {
     let observed = workspace
@@ -396,7 +396,7 @@ pub(super) fn touch_workspace_job(
         .jobs
         .iter()
         .position(|job| job.config.id == job_id)
-        .ok_or_else(|| format!("job not found: {job_id}"))?;
+        .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
     let revision = next_job_state_revision(workspace);
     workspace.jobs[index].runtime.state_revision = revision;
     Ok(revision)
@@ -424,15 +424,13 @@ pub(super) fn replace_workspace_job_if_revision_matches(
         .iter()
         .position(|job| job.config.id == job_id)
         .ok_or_else(|| {
-            format!(
-                "{STALE_JOB_COMMIT_PREFIX}: job={job_id} expected={expected_revision} current=deleted"
-            )
+            tracing::debug!(%job_id, expected_revision, "stale watch-job commit: job deleted");
+            STALE_JOB_COMMIT_PREFIX.to_string()
         })?;
     let current_revision = workspace.jobs[index].runtime.state_revision;
     if current_revision != expected_revision {
-        return Err(format!(
-            "{STALE_JOB_COMMIT_PREFIX}: job={job_id} expected={expected_revision} current={current_revision}"
-        ));
+        tracing::debug!(%job_id, expected_revision, current_revision, "stale watch-job commit");
+        return Err(STALE_JOB_COMMIT_PREFIX.to_string());
     }
     preserve_independently_owned_fields(&workspace.jobs[index], &mut updated);
     let revision = next_job_state_revision(workspace);
@@ -572,7 +570,8 @@ pub(super) fn available_workspace_mut<'a>(
     workspace_kind: &str,
 ) -> Result<&'a mut WatchBotWorkspaceFile, String> {
     if let Some(reason) = workspace_unavailable_reason(state, key, workspace_kind) {
-        return Err(format!("workspace unavailable: {reason}"));
+        tracing::warn!(%reason, "watch-bot workspace unavailable");
+        return Err("작업 저장소를 사용할 수 없습니다".to_string());
     }
     Ok(state
         .workspaces
@@ -630,7 +629,7 @@ pub(super) fn migrate_legacy_job_execution_settings(workspace: &mut WatchBotWork
             job.config.enabled = false;
             job.runtime.status = "blocked".to_string();
             job.runtime.last_error = Some(
-                "persisted dry_run과 workspace kind가 달라 자동 변환하지 않았습니다.".to_string(),
+                "저장된 가상·실전 구분이 작업 공간과 달라 작업을 멈췄습니다.".to_string(),
             );
             job.runtime.recovery_note = Some(
                 "원래 작업 공간 확인 후 새 작업으로 복구".to_string(),
@@ -647,11 +646,11 @@ pub(super) fn migrate_legacy_job_execution_settings(workspace: &mut WatchBotWork
             } else if job.config.enabled {
                 job.config.enabled = false;
                 job.runtime.status = "blocked".to_string();
-                job.runtime.last_error = Some(format!(
-                    "이전 작업 거래 시간 설정({raw}) 변환 불가 · 비활성화"
-                ));
+                tracing::warn!(%raw, job = %job.config.id, "legacy market session not convertible");
+                job.runtime.last_error =
+                    Some("이전 작업 거래 시간 설정 변환 불가 · 비활성화".to_string());
                 job.runtime.recovery_note = Some(
-                    "국장 J/NX/UN 또는 미장 daytime/premarket/regular/after를 명시한 뒤 다시 시작해 주세요."
+                    "대상 세션을 다시 선택한 뒤 시작해 주세요."
                         .to_string(),
                 );
                 changed = true;

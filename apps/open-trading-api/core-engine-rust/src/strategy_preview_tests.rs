@@ -253,7 +253,7 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
         let blocked = preview_without_store(state.clone(), graph_request(), now).await;
         assert_eq!(blocked["results"][0]["action"], "HOLD", "{blocked}");
         assert!(
-            blocked["warnings"].to_string().contains("QueryFailed"),
+            blocked["warnings"].to_string().contains("과거 봉 확인 안 됨"),
             "{blocked}"
         );
     }
@@ -324,7 +324,7 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     let count = calls.lock().unwrap().len();
     let capped = preview_without_store(state, indicator_request("ema", 1000, "1m"), now).await;
     assert!(
-        capped["warnings"].to_string().contains("캐시 상한"),
+        capped["warnings"].to_string().contains("과거 봉"),
         "{capped}"
     );
     assert_eq!(calls.lock().unwrap().len(), count);

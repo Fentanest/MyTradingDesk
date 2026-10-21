@@ -54,14 +54,14 @@ pub(super) async fn fetch_gateway_observations(
         url.to_string(),
         user_id,
         mode,
-        "gateway observation metadata",
+        "관측 정보",
     )
     .await
 }
 
 /// Shared GET scaffold for gateway JSON reads. Every read-path call sends the same
 /// header pair (`X-User-Id` sanitized, `X-Trade-Mode` normalized), reports errors as
-/// `"{error_label} failed: {body}"`, and parses the success payload with
+/// `"{error_label} 조회 실패"` (raw cause logged), and parses the success payload with
 /// `serde_json` — only the URL and the error label differ per call site.
 async fn gateway_get_json<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client,
@@ -75,23 +75,27 @@ async fn gateway_get_json<T: serde::de::DeserializeOwned>(
             || url.path().starts_with("/api/overseas-stock/account/")
             || matches!(url.path(), "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history"))
         .unwrap_or(false);
+    let failed = |detail: String| {
+        tracing::warn!(label = error_label, %detail, "watch-bot gateway read failed");
+        format!("{error_label} 조회 실패")
+    };
     let response = client
         .get(url)
         .header("X-User-Id", sanitize_user_id(user_id))
         .header("X-Trade-Mode", normalize_mode_str(mode))
         .send()
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| failed(err.to_string()))?;
     let status = response.status();
-    let payload = response.text().await.map_err(|err| err.to_string())?;
+    let payload = response.text().await.map_err(|err| failed(err.to_string()))?;
     if !status.is_success() {
-        return Err(format!("{} failed: {}", error_label, payload));
+        return Err(failed(format!("{status}: {payload}")));
     }
-    let value: Value = serde_json::from_str(&payload).map_err(|err| err.to_string())?;
+    let value: Value = serde_json::from_str(&payload).map_err(|err| failed(err.to_string()))?;
     if account_read {
         ensure_current_gateway_response(&value)?;
     }
-    serde_json::from_value(value).map_err(|err| err.to_string())
+    serde_json::from_value(value).map_err(|err| failed(err.to_string()))
 }
 
 
@@ -166,7 +170,7 @@ pub(super) async fn fetch_gateway_entry_halts(
         format!("{base}/api/markets/realtime/status"),
         user_id,
         mode,
-        "gateway realtime status",
+        "실시간 시세 상태",
     )
     .await?;
     if !feed.configured
@@ -182,7 +186,7 @@ pub(super) async fn fetch_gateway_entry_halts(
         format!("{base}/api/markets/realtime/vi"),
         user_id,
         mode,
-        "gateway active VI",
+        "VI 발동 현황",
     )
     .await?;
     let market: GatewayMarketStatusResponse = gateway_get_json(
@@ -190,7 +194,7 @@ pub(super) async fn fetch_gateway_entry_halts(
         format!("{base}/api/markets/realtime/market-status"),
         user_id,
         mode,
-        "gateway market status",
+        "시장 운영 상태",
     )
     .await?;
 
@@ -232,7 +236,7 @@ pub(super) async fn fetch_gateway_holdings(
         execution_profile,
     );
     let parsed: GatewayHoldingsResponse =
-        gateway_get_json(client, url, user_id, mode, "gateway holdings").await?;
+        gateway_get_json(client, url, user_id, mode, "보유 종목").await?;
     Ok(parsed.data)
 }
 
@@ -252,7 +256,7 @@ pub(super) async fn fetch_gateway_balance_summary(
         execution_profile,
     );
     let parsed: GatewayBalanceSummaryResponse =
-        match gateway_get_json(client, url, user_id, mode, "gateway balance").await {
+        match gateway_get_json(client, url, user_id, mode, "계좌 잔고").await {
             Ok(parsed) => parsed,
             Err(_) => return Ok(None),
         };
@@ -275,7 +279,7 @@ pub(super) async fn fetch_gateway_pending(
         execution_profile,
     );
     let parsed: GatewayPendingResponse =
-        gateway_get_json(client, url, user_id, mode, "gateway pending").await?;
+        gateway_get_json(client, url, user_id, mode, "미체결 주문").await?;
     Ok(parsed.data.orders)
 }
 
@@ -299,8 +303,8 @@ pub(super) async fn fetch_gateway_order_history(
         end_date,
     );
     let parsed: GatewayOrderHistoryResponse =
-        gateway_get_json(client, url, user_id, mode, "gateway order history").await?;
-    if parsed.stale || parsed.data.stale { return Err("order history stale: reservation retained".into()); }
+        gateway_get_json(client, url, user_id, mode, "주문 내역").await?;
+    if parsed.stale || parsed.data.stale { return Err("주문 내역 미확인".into()); }
     Ok(parsed.data.orders)
 }
 
@@ -350,10 +354,8 @@ fn ensure_overseas_success(doc: &Value, label: &str) -> Result<(), String> {
     if code.is_empty() || code == "0" {
         return Ok(());
     }
-    Err(format!(
-        "{label} failed: {}",
-        loose_string(doc.get("msg1")).trim()
-    ))
+    tracing::warn!(label, rt_cd = %code, msg1 = %loose_string(doc.get("msg1")), "watch-bot overseas read rejected");
+    Err(format!("{label} 조회 실패"))
 }
 
 fn overseas_session_now(require_open: bool) -> Result<&'static str, String> {
@@ -414,8 +416,8 @@ pub(super) async fn fetch_gateway_overseas_order_history(
             exchange,
         );
         let history: Value =
-            gateway_get_json(client, url, user_id, mode, "overseas order history").await?;
-        ensure_overseas_success(&history, "overseas order history")?;
+            gateway_get_json(client, url, user_id, mode, "해외 주문 내역").await?;
+        ensure_overseas_success(&history, "해외 주문 내역")?;
         for row in overseas_rows(&history, "output")? {
             let order_no = loose_string(row.get("odno"));
             let code = loose_string(row.get("pdno")).to_ascii_uppercase();
@@ -494,8 +496,8 @@ pub(super) async fn fetch_gateway_overseas_account(
             exchange
         );
         let balance: Value =
-            gateway_get_json(client, balance_url, user_id, mode, "overseas holdings").await?;
-        ensure_overseas_success(&balance, "overseas holdings")?;
+            gateway_get_json(client, balance_url, user_id, mode, "해외 보유 종목").await?;
+        ensure_overseas_success(&balance, "해외 보유 종목")?;
         for row in overseas_rows(&balance, "output1")? {
             let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
             if code.is_empty() {
@@ -529,8 +531,8 @@ pub(super) async fn fetch_gateway_overseas_account(
             exchange
         );
         let pending: Value =
-            gateway_get_json(client, pending_url, user_id, mode, "overseas pending").await?;
-        ensure_overseas_success(&pending, "overseas pending")?;
+            gateway_get_json(client, pending_url, user_id, mode, "해외 미체결 주문").await?;
+        ensure_overseas_success(&pending, "해외 미체결 주문")?;
         for row in overseas_rows(&pending, "output")? {
             let code = loose_string(row.get("pdno")).to_ascii_uppercase();
             let order_no = loose_string(row.get("odno"));
@@ -552,8 +554,8 @@ pub(super) async fn fetch_gateway_overseas_account(
             gateway_base.trim_end_matches('/'), common, start_date, end_date, exchange
         );
         let history: Value =
-            gateway_get_json(client, history_url, user_id, mode, "overseas order history").await?;
-        ensure_overseas_success(&history, "overseas order history")?;
+            gateway_get_json(client, history_url, user_id, mode, "해외 주문 내역").await?;
+        ensure_overseas_success(&history, "해외 주문 내역")?;
         for row in overseas_rows(&history, "output")? {
             let order_no = loose_string(row.get("odno"));
             let code = loose_string(row.get("pdno")).to_ascii_uppercase();
@@ -591,7 +593,7 @@ pub(super) async fn fetch_gateway_overseas_account(
     let sample = stocks
         .iter()
         .find(|stock| !stock.code.trim().is_empty())
-        .ok_or_else(|| "overseas buying-power sample symbol missing".to_string())?;
+        .ok_or_else(|| "감시 종목 없음".to_string())?;
     let exchange = overseas_order_exchange(sample)?;
     let sample_price = prices
         .get(&sample.code.trim().to_ascii_uppercase())
@@ -604,9 +606,9 @@ pub(super) async fn fetch_gateway_overseas_account(
         execution_profile, session, sample.code.trim(), exchange, sample_price
     );
     let buying: Result<Value, String> =
-        gateway_get_json(client, buying_url, user_id, mode, "overseas buying power").await;
+        gateway_get_json(client, buying_url, user_id, mode, "해외 주문 가능 금액").await;
     let deposit = buying.ok()
-        .filter(|value| ensure_overseas_success(value, "overseas buying power").is_ok())
+        .filter(|value| ensure_overseas_success(value, "해외 주문 가능 금액").is_ok())
         .and_then(|value| value.get("output")?.get("ovrs_ord_psbl_amt").and_then(|amount| match amount {
             Value::Number(n) => n.as_f64(),
             Value::String(s) => s.replace(',', "").trim().parse::<f64>().ok(),
@@ -672,8 +674,8 @@ pub(super) async fn fetch_gateway_overseas_holdings(
             exchange
         );
         let balance: Value =
-            gateway_get_json(client, url, user_id, mode, "overseas ownership holdings").await?;
-        ensure_overseas_success(&balance, "overseas ownership holdings")?;
+            gateway_get_json(client, url, user_id, mode, "해외 보유 종목").await?;
+        ensure_overseas_success(&balance, "해외 보유 종목")?;
         for row in overseas_rows(&balance, "output1")? {
             let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
             if code.is_empty() {
@@ -810,7 +812,7 @@ pub(super) async fn fetch_gateway_orderbook(
         market,
     );
     let parsed: GatewayOrderbooksResponse =
-        gateway_get_json(client, url, user_id, mode, "gateway live orderbook").await?;
+        gateway_get_json(client, url, user_id, mode, "실시간 호가").await?;
     parsed
         .orderbooks
         .into_iter()
@@ -841,7 +843,7 @@ pub(super) fn validate_ls_venue_policy(
                     .into(),
             ),
         },
-        _ => Err("LS 주문 market_session이 필요합니다".into()),
+        _ => Err("LS증권 주문은 대상 세션 선택 필요".into()),
     }
 }
 
@@ -862,13 +864,11 @@ pub(super) fn choose_allowed_ls_venue(
         return if allowed.iter().any(|v| v == venue) {
             Ok((venue.into(), format!("fixed {venue}; allowed={allowed:?}")))
         } else {
-            Err(format!(
-                "venue_unavailable_for_symbol: fixed={venue} allowed={allowed:?}"
-            ))
+            Err(format!("이 종목은 {venue}에서 주문할 수 없음"))
         };
     }
     match allowed {
-        [] => Err("venue_unavailable_for_symbol: allowed=0".into()),
+        [] => Err("이 종목을 주문할 수 있는 거래소 없음".into()),
         [only] if matches!(only.as_str(), "KRX" | "NXT") => {
             Ok((only.clone(), format!("single allowed venue={only}")))
         }
@@ -882,11 +882,16 @@ pub(super) fn choose_allowed_ls_venue(
                         format!("fallback={fallback}; comparison={result:?}"),
                     ))
                 } else {
-                    Err("LS allowed fallback unavailable".into())
+                    Err("대체 거래소에서 이 종목을 주문할 수 없음".into())
                 }
             }
         },
     }
+}
+
+fn capability_failed(detail: String) -> String {
+    tracing::warn!(%detail, "watch-bot LS venue capability read failed");
+    "LS증권 주문 가능 거래소 조회 실패".to_string()
 }
 
 pub(super) async fn select_gateway_ls_venue(
@@ -910,15 +915,15 @@ pub(super) async fn select_gateway_ls_venue(
         .query(&[("market", "kr"), ("stock_code", code), ("action", action)])
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| capability_failed(e.to_string()))?;
     let status = response.status();
-    let cap: Value = response.json().await.map_err(|e| e.to_string())?;
+    let cap: Value = response.json().await.map_err(|e| capability_failed(e.to_string()))?;
     if !status.is_success() {
-        return Err(format!("LS capability failed: {cap}"));
+        return Err(capability_failed(format!("{status}: {cap}")));
     }
     let allowed: Vec<String> =
         serde_json::from_value(cap.get("allowed_venues").cloned().unwrap_or(Value::Null))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| capability_failed(e.to_string()))?;
     let mut comparison = Err("comparison not required".into());
     if allowed.len() == 2
         && config.market_session.as_deref() == Some("UN")
@@ -1006,9 +1011,9 @@ pub(super) async fn submit_gateway_live_order(
     let mut routing_evidence = None;
     if execution_provider == "ls" {
         if !matches!(venue, Some("KRX" | "NXT")) {
-            return Err("LS final explicit venue required before transport".into());
+            return Err("LS증권 주문 거래소 미확정".into());
         }
-        let config = ls_config.ok_or("LS routing configuration required")?;
+        let config = ls_config.ok_or("LS증권 거래소 선택 설정 없음")?;
         let choice = select_gateway_ls_venue(
             client,
             gateway_base,
@@ -1020,7 +1025,7 @@ pub(super) async fn submit_gateway_live_order(
         )
         .await?;
         if venue.is_none_or(|v| v.is_empty() || v != choice.0) {
-            return Err("LS final venue missing or changed; reevaluation required".into());
+            return Err("LS증권 주문 거래소가 바뀌어 다시 평가 필요".into());
         }
         // The gateway's prepared execution endpoint now owns the exact
         // snapshot preview and revision recheck for the selected adapter.
@@ -1112,9 +1117,12 @@ pub(super) async fn cancel_gateway_broker_stop(
     if !status.is_success() {
         return Err(format!("gateway cancel failed: {}", payload));
     }
-    let result: Value = serde_json::from_str(&payload).map_err(|err| format!("cancel response unknown: {err}"))?;
+    let result: Value = serde_json::from_str(&payload).map_err(|err| {
+        tracing::warn!(%err, "watch-bot cancel response unreadable");
+        "취소 응답 확인 불가".to_string()
+    })?;
     if result.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err("cancel response has no positive confirmation".into());
+        return Err("취소 확인 응답 없음".into());
     }
     Ok(())
 }
@@ -1188,7 +1196,7 @@ async fn fetch_ls_feed_prices(
             chunk.join(","),
         );
         let parsed: LsFeedPricesResponse =
-            gateway_get_json(client, url, user_id, mode, "ls feed prices").await?;
+            gateway_get_json(client, url, user_id, mode, "실시간 현재가").await?;
         for quote in parsed.quotes {
             if quote.code.trim().is_empty()
                 || quote.price <= 0.0
@@ -1247,7 +1255,7 @@ async fn fetch_gateway_index_price(
         normalize_mode_str(mode),
         index_code,
     );
-    let parsed: Value = gateway_get_json(client, url, user_id, mode, "gateway index price").await?;
+    let parsed: Value = gateway_get_json(client, url, user_id, mode, "지수 현재가").await?;
     extract_gateway_index_price(&parsed).ok_or_else(|| {
         format!(
             "gateway index price missing current value for {}",

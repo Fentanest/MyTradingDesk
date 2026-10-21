@@ -269,7 +269,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 index += 1;
             }
             if index >= chars.len() {
-                return Err("unterminated string literal".to_string());
+                return Err("수식 오류: 닫는 따옴표 없음".to_string());
             }
             out.push(Token::String(chars[start..index].iter().collect()));
             index += 1;
@@ -289,7 +289,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             let raw = chars[start..index].iter().collect::<String>();
             let number = raw
                 .parse::<f64>()
-                .map_err(|_| format!("invalid number: {raw}"))?;
+                .map_err(|_| format!("수식 오류: 잘못된 숫자 {raw}"))?;
             out.push(Token::Number(number));
             continue;
         }
@@ -348,7 +348,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             continue;
         }
 
-        return Err(format!("unexpected token: {current}"));
+        return Err(format!("수식 오류: 쓸 수 없는 문자 {current}"));
     }
     Ok(out)
 }
@@ -805,7 +805,7 @@ impl Parser {
                     }
                     match self.next() {
                         Some(Token::RParen) => Ok(Expr::Call { name, args }),
-                        other => Err(format!("expected ')', got {:?}", other)),
+                        _ => Err("수식 오류: 닫는 괄호 없음".to_string()),
                     }
                 } else if matches!(self.peek(), Some(Token::LBracket)) {
                     self.next();
@@ -815,7 +815,7 @@ impl Parser {
                             base: name,
                             index: Box::new(index),
                         }),
-                        other => Err(format!("expected ']', got {:?}", other)),
+                        _ => Err("수식 오류: 닫는 대괄호 없음".to_string()),
                     }
                 } else {
                     Ok(Expr::Symbol(name))
@@ -825,10 +825,10 @@ impl Parser {
                 let expr = self.parse()?;
                 match self.next() {
                     Some(Token::RParen) => Ok(expr),
-                    other => Err(format!("expected ')', got {:?}", other)),
+                    _ => Err("수식 오류: 닫는 괄호 없음".to_string()),
                 }
             }
-            other => Err(format!("unexpected token: {:?}", other)),
+            _ => Err("수식 오류: 값이 빠졌거나 기호 위치가 잘못됨".to_string()),
         }
     }
 }
@@ -1149,7 +1149,7 @@ fn eval_expr(expr: &Expr, ctx: &ExpressionContext<'_>) -> Result<Value, String> 
             match *op {
                 "!" => Ok(Value::Bool(!truthy(&value))),
                 "-" => Ok(Value::from(-number(&value).unwrap_or_default())),
-                _ => Err(format!("unsupported unary operator: {op}")),
+                _ => Err(format!("수식 오류: 지원하지 않는 연산자 {op}")),
             }
         }
         Expr::Binary { left, op, right } => {
@@ -1224,40 +1224,40 @@ fn eval_expr(expr: &Expr, ctx: &ExpressionContext<'_>) -> Result<Value, String> 
                     }
                     Ok(Value::from(number(&left_value).unwrap_or_default() / divisor))
                 }
-                _ => Err(format!("unsupported binary operator: {op}")),
+                _ => Err(format!("수식 오류: 지원하지 않는 연산자 {op}")),
             }
         }
         Expr::Call { name, args } => {
             match name.as_str() {
                 "highest" => match args.as_slice() {
                     [expr, window] => window_extreme(ctx, expr, window, true),
-                    _ => Err("highest(expr, window) expects 2 arguments".to_string()),
+                    _ => Err("수식 오류: highest(식, 기간)에는 값 2개가 필요함".to_string()),
                 },
                 "lowest" => match args.as_slice() {
                     [expr, window] => window_extreme(ctx, expr, window, false),
-                    _ => Err("lowest(expr, window) expects 2 arguments".to_string()),
+                    _ => Err("수식 오류: lowest(식, 기간)에는 값 2개가 필요함".to_string()),
                 },
                 "slope" => match args.as_slice() {
                     [expr, window] => trend_slope(ctx, expr, window),
-                    _ => Err("slope(expr, window) expects 2 arguments".to_string()),
+                    _ => Err("수식 오류: slope(식, 기간)에는 값 2개가 필요함".to_string()),
                 },
                 "rising" => match args.as_slice() {
                     [expr, window] => monotonic_trend(ctx, expr, window, true),
-                    _ => Err("rising(expr, window) expects 2 arguments".to_string()),
+                    _ => Err("수식 오류: rising(식, 기간)에는 값 2개가 필요함".to_string()),
                 },
                 "falling" => match args.as_slice() {
                     [expr, window] => monotonic_trend(ctx, expr, window, false),
-                    _ => Err("falling(expr, window) expects 2 arguments".to_string()),
+                    _ => Err("수식 오류: falling(식, 기간)에는 값 2개가 필요함".to_string()),
                 },
                 "bars_since" => match args.as_slice() {
                     [expr] => bars_since(ctx, expr),
-                    _ => Err("bars_since(expr) expects 1 argument".to_string()),
+                    _ => Err("수식 오류: bars_since(식)에는 값 1개가 필요함".to_string()),
                 },
                 "pivot_high" => match args.as_slice() {
                     [expr, span] => pivot_value(ctx, expr, span, span, true),
                     [expr, left, right] => pivot_value(ctx, expr, left, right, true),
                     _ => Err(
-                        "pivot_high(expr, span) or pivot_high(expr, left, right) expects 2 or 3 arguments"
+                        "수식 오류: pivot_high에는 값 2개(식, 범위) 또는 3개(식, 왼쪽, 오른쪽)가 필요함"
                             .to_string(),
                     ),
                 },
@@ -1265,7 +1265,7 @@ fn eval_expr(expr: &Expr, ctx: &ExpressionContext<'_>) -> Result<Value, String> 
                     [expr, span] => pivot_value(ctx, expr, span, span, false),
                     [expr, left, right] => pivot_value(ctx, expr, left, right, false),
                     _ => Err(
-                        "pivot_low(expr, span) or pivot_low(expr, left, right) expects 2 or 3 arguments"
+                        "수식 오류: pivot_low에는 값 2개(식, 범위) 또는 3개(식, 왼쪽, 오른쪽)가 필요함"
                             .to_string(),
                     ),
                 },
@@ -1311,7 +1311,7 @@ fn eval_expr(expr: &Expr, ctx: &ExpressionContext<'_>) -> Result<Value, String> 
                         false,
                     ))
                 }
-                _ => Err(format!("unsupported function: {name}")),
+                _ => Err(format!("수식 오류: 지원하지 않는 함수 {name}")),
             }
         }
     }

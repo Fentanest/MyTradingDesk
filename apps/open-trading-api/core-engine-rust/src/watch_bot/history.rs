@@ -22,11 +22,8 @@ pub(crate) fn entry_health(response: &Response) -> Result<(), String> {
         || response.block_additional_entry
         || !response.protection_requires_fresh_realtime_quote
     {
-        return Err(format!(
-            "history_cache {:?}: {}",
-            response.health,
-            response.reason.as_deref().unwrap_or("entry blocked")
-        ));
+        tracing::warn!(health = ?response.health, reason = ?response.reason, "history_cache entry blocked");
+        return Err("과거 봉 확인 안 됨".to_string());
     }
     Ok(())
 }
@@ -77,11 +74,14 @@ pub(super) fn coordinate(
                             .find(|e| e.eligible && e.symbol.as_deref() == Some(&code))
                     })
                     .map(|e| e.record.exchange)
-                    .ok_or_else(|| format!("history_cache: {code} exchange unavailable"))?;
+                    .ok_or_else(|| format!("{code} 거래소 확인 안 됨"))?;
                 ("us", exchange, code, session)
             }
         }
-        _ => return Err(format!("history_cache: unsupported series target {target}")),
+        _ => {
+            tracing::warn!(requested = %target, "history_cache: unsupported series target");
+            return Err("지원하지 않는 비교 대상입니다".to_string());
+        }
     };
     let normalized = normalize_signal_timeframe(timeframe);
     let timeframe = match normalized.as_str() {
@@ -228,7 +228,7 @@ fn minute_requirement(name: &str, params: &[f64], minimum: usize) -> Result<usiz
         // OBV has no reset. The reset/confirmation indicators are checked on
         // the actual evaluation input below; their first-finite count is not proof.
         "consecutive_up" | "consecutive_down" | "pivot_high" | "pivot_low" => 0,
-        "obv" => return Err(format!("캐시 상한으로 재현 불가: {name}")),
+        "obv" => return Err(format!("과거 봉 한도로 재현 불가: {name}")),
         "ema" | "ema_distance_pct" => ema(p(0)),
         "rsi" | "atr" => wilder(p(0)),
         "adx" => 2 * wilder(p(0)), // two successive Wilder smoothers
@@ -243,7 +243,7 @@ fn minute_requirement(name: &str, params: &[f64], minimum: usize) -> Result<usiz
         // No exact-value guarantee: retain the refusal (including stochastic %D).
         name if name.contains("divergence") || name.starts_with("higher_tf_") => {
             return Err(format!(
-                "캐시 상한으로 재현 불가: {name} (동일 값 보장 미확인)"
+                "과거 봉 한도로 재현 불가: {name} (동일 값 보장 미확인)"
             ));
         }
         // ma_gap_* uses SMA, despite the general registry's recursive flag.
@@ -257,7 +257,7 @@ fn minute_requirement(name: &str, params: &[f64], minimum: usize) -> Result<usiz
         // Keep the explicit refusal instead of using first-finite only.
         _ if requirement.recursive => {
             return Err(format!(
-                "캐시 상한으로 재현 불가: {name} (수렴 범위 미확인)"
+                "과거 봉 한도로 재현 불가: {name} (수렴 범위 미확인)"
             ))
         }
         _ => 0,
@@ -318,7 +318,7 @@ fn checkpoint_health(
     if !needs_checkpoint(name) {
         return Ok(());
     }
-    let error = || format!("캐시 상한으로 재현 불가: {name} (평가 지점 이전 리셋/확정 피벗 없음)");
+    let error = || format!("과거 봉 한도로 재현 불가: {name} (평가 지점 이전 리셋/확정 피벗 없음)");
     let prefix = candles.get(..=index).ok_or_else(error)?;
     let known = match name {
         "consecutive_up" => prefix.windows(2).any(|w| w[1].close <= w[0].close),
@@ -494,8 +494,7 @@ fn graph_input_health(
                 &plan.params,
                 &aliases,
                 base_candles.len(),
-            )
-            .map_err(|e| format!("캐시 상한으로 재현 불가: 평가 offset 미확인: {e}"))?;
+            )?;
             offset = offset.max(
                 deps.indicator_offsets
                     .values()
@@ -650,7 +649,7 @@ pub(super) async fn fetch_from(
 ) -> Result<Response, String> {
     if minute_ncnt(timeframe).is_some() && minimum_bars > crate::history_cache::MAX_BARS {
         return Err(format!(
-            "캐시 상한으로 예열 불가: 전략 요구 봉 수가 캐시 상한 초과: {minimum_bars} > {}",
+            "과거 봉 한도로 준비 불가: 전략 요구 봉 수가 한도 초과: {minimum_bars} > {}",
             crate::history_cache::MAX_BARS
         ));
     }
@@ -675,7 +674,7 @@ pub(super) async fn fetch_from(
         // U35: the live window requests closed years only. The cache itself
         // rejects an explicit forming-year request with YEAR_NOT_CLOSED.
         let year = now.with_timezone(&chrono_tz::America::New_York).year();
-        to = chrono::NaiveDate::from_ymd_opt(year - 1, 12, 31).ok_or("invalid year")?;
+        to = chrono::NaiveDate::from_ymd_opt(year - 1, 12, 31).ok_or("연도 확인 안 됨")?;
     }
     crate::history_cache::fetch_for_watch_bot(
         state,
@@ -706,7 +705,7 @@ pub(super) async fn healthy_candles(
         && !matches!(model::normalize_series_target(target).as_str(), "spx" | "comp" | "dji")
         && normalize_signal_timeframe(timeframe) == "1y"
     {
-        return Err("연봉 benchmark는 제공하지 않습니다".into());
+        return Err("연봉 벤치마크는 제공하지 않습니다".into());
     }
     let response = fetch(
         state,
@@ -773,7 +772,7 @@ pub(crate) async fn context(
         now,
         ..
     } = request;
-    let session = market_session.ok_or("history_cache: missing market session")?;
+    let session = market_session.ok_or("시장 세션 확인 안 됨")?;
     let base = normalize_signal_timeframe(base_timeframe);
     let mut context = RuntimeSeriesContext {
         base_timeframe: base.clone(),
@@ -814,7 +813,7 @@ pub(crate) async fn context(
         entry_health(&response)?;
         let required = response
             .last_required_closed_ts
-            .ok_or("history_cache: required closed bar unavailable")?;
+            .ok_or("필요한 확정 봉이 아직 없습니다")?;
         // Only closed bars visible to this evaluation may authorize a period.
         let closed_count = response.bars.iter().filter(|b| b.state == PeriodState::Closed
             && base_candles.last().is_some_and(|base| b.candle.ts <= base.ts)).count();
@@ -830,7 +829,7 @@ pub(crate) async fn context(
             let feed = feed_batch
                 .and_then(|batch| batch.get(symbol))
                 .cloned()
-                .ok_or("forming_candle_source_error: batch_result_missing")??;
+                .ok_or("현재 봉 시세 확인 안 됨")??;
             let raw = feed.clone().into_checked_bars()?;
             let engine = crate::history_cache::expectation_engine(&state.data_root)
                 .map_err(|e| e.to_string())?;
@@ -866,10 +865,8 @@ pub(crate) async fn context(
             )
             .unwrap_or(false)
             {
-                return Err(
-                    "forming_candle_source_error: writer_receipt_store_failure_in_required_slots"
-                        .into(),
-                );
+                tracing::warn!("forming_candle_source_error: writer_receipt_store_failure_in_required_slots");
+                return Err("필요한 구간의 실시간 분봉 저장에 실패했습니다".into());
             }
         }
         series::freshness::check(&candles, &Ok(required))?;
@@ -888,11 +885,11 @@ pub(crate) async fn context(
             let source = context.series.get(&source_ref).map(Vec::as_slice).unwrap_or(base_candles);
             let required = model::retain_completed_bars(source.to_vec(), &request.timeframe, now.timestamp()).last().map(|c| c.ts);
             if required.is_some_and(|ts| !candles.iter().any(|c| c.ts == ts)) {
-                return Err("benchmark latest asset timestamp unavailable".into());
+                return Err("벤치마크의 최근 봉이 종목 봉 시각과 맞지 않습니다".into());
             }
             let intersections = model::valid_benchmark_intersection_count(source, &candles);
             if intersections < request.minimum_bars {
-                return Err(format!("{resolved}@{} 유효 timestamp 교집합 종가가 {intersections}/{}개라 준비되지 않았습니다", request.timeframe, request.minimum_bars));
+                return Err(format!("벤치마크 봉 부족(종목과 시각이 맞는 봉 {intersections}/{}개)", request.minimum_bars));
             }
             Ok(RuntimeBenchmarkSeries { requested_target: request.requested_target.clone(), resolved_target: resolved, timeframe: request.timeframe.clone(), candles })
         }.await;

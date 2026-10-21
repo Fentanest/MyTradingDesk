@@ -71,7 +71,8 @@ impl NativeFillKind {
         Ok(match fill_kind {
             FillDeliveryKind::None => {
                 return Err(format!(
-                    "{provider} 체결 알림 미지원"
+                    "{} 체결 알림 미지원",
+                    provider_display_name(provider)
                 ));
             }
             FillDeliveryKind::Reconciled => NativeFillKind::None,
@@ -83,21 +84,21 @@ impl NativeFillKind {
                         .map(|auth| auth.config().my_htsid.trim().to_string())
                         .filter(|value| !value.is_empty())
                         .ok_or_else(|| {
-                            "KIS_HTS_ID is required for native fill notices".to_string()
+                            "한국투자증권 HTS 아이디 미설정 · 체결 알림 불가".to_string()
                         })?;
                     if account.is_empty() {
-                        return Err("KIS account is required for fill ownership".to_string());
+                        return Err("한국투자증권 계좌 미설정 · 체결 확인 불가".to_string());
                     }
                     NativeFillKind::Kis { hts_id }
                 }
                 "ls" => {
                     if state.ls_auth.is_none() {
                         return Err(
-                            "LS credentials are required for native fill notices".to_string()
+                            "LS증권 인증 정보 미설정 · 체결 알림 불가".to_string()
                         );
                     }
                     if account.is_empty() {
-                        return Err("LS_PROD_ACCOUNT is required for fill ownership".to_string());
+                        return Err("LS증권 계좌 미설정 · 체결 확인 불가".to_string());
                     }
                     NativeFillKind::Ls {
                         ws_url: env_or_default(
@@ -109,7 +110,7 @@ impl NativeFillKind {
                 "kiwoom" => {
                     if account.is_empty() {
                         return Err(
-                            "KIWOOM_PROD_ACCOUNT is required for fill ownership".to_string()
+                            "키움증권 계좌 미설정 · 체결 확인 불가".to_string()
                         );
                     }
                     NativeFillKind::Kiwoom {
@@ -120,9 +121,7 @@ impl NativeFillKind {
                     }
                 }
                 other => {
-                    return Err(format!(
-                        "{other}의 fill_kind=native이지만 native transport 구현이 없습니다"
-                    ));
+                    return Err(format!("{other} 체결 알림 미지원"));
                 }
             },
         })
@@ -329,7 +328,18 @@ async fn fetch_fill_delivery_kind(
         .into_iter()
         .find(|item| item.provider.eq_ignore_ascii_case(provider))
         .map(|item| item.fill_kind)
-        .ok_or_else(|| format!("{provider} 체결 알림 미지원"))
+        .ok_or_else(|| format!("{} 체결 알림 미지원", provider_display_name(provider)))
+}
+
+/// Korean broker name for screen text; an unknown code is not shown raw.
+fn provider_display_name(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "kis" => "한국투자증권",
+        "kiwoom" => "키움증권",
+        "ls" => "LS증권",
+        "toss" => "토스증권",
+        _ => "이 증권사",
+    }
 }
 
 fn native_fingerprint(native: &NativeFillKind) -> u64 {
@@ -360,7 +370,10 @@ fn required_env(name: &str) -> Result<String, String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("{name} is required for native fill notices"))
+        .ok_or_else(|| {
+            tracing::warn!(name, "native fill credential missing");
+            "키움증권 인증 정보 미설정 · 체결 알림 불가".to_string()
+        })
 }
 
 fn env_or_default(name: &str, default: &str) -> String {
@@ -765,10 +778,7 @@ async fn run_ls_connection(
                             job_id,
                             &native_source_name("ls"),
                             "unconfirmed",
-                            &format!(
-                                "LS {tr_cd} 계좌등록 응답 없음(미확인) — 첫 체결통보가 오면 등록으로 확인, REST 대사 유지 ({})",
-                                hub.source_label()
-                            ),
+                            "LS증권 체결 알림 등록 응답 없음 · 주문 내역으로 체결 확인 중",
                             reconnects,
                         )
                         .await?;
@@ -1056,9 +1066,9 @@ async fn run_reconcile_supervisor(
         {
             Ok(emitted) => {
                 let message = if spec.provider == "toss" {
-                    format!("토스 주문이력 polling 감시 중(지연 가능), 신규 사건 {emitted}건")
+                    format!("토스증권 주문 내역으로 체결 확인 중 · 신규 사건 {emitted}건")
                 } else {
-                    format!("native 공백 보완 주문이력 감시 중, 신규 사건 {emitted}건")
+                    format!("주문 내역으로 누락 체결 확인 중 · 신규 사건 {emitted}건")
                 };
                 let _ = manager
                     .set_event_source_status(
@@ -1106,7 +1116,7 @@ async fn reconcile_once(
     let snapshot = manager
         .get_job(user_id, mode, workspace_kind, job_id)
         .await
-        .ok_or_else(|| format!("job not found: {job_id}"))?;
+        .ok_or_else(|| "작업 없음".to_string())?;
     if has_unresolved_live_order_intent(&snapshot.fills) {
         return Err("미결 주문 확인 전 · 체결 확인 대기".to_string());
     }
@@ -1182,7 +1192,7 @@ fn rest_gap_events(
         let submitted = fill.submitted_quantity.unwrap_or(order.order_qty);
         if submitted == 0 || order.filled_qty > submitted {
             return Err(format!(
-                "order history filled quantity exceeds owned submission: order={order_id} filled={} submitted={submitted}",
+                "주문 내역 체결 수량 초과 · 주문번호 {order_id} · 체결 {}주 · 주문 {submitted}주",
                 order.filled_qty
             ));
         }
@@ -1203,9 +1213,7 @@ fn rest_gap_events(
                 .to_display(order.avg_price.max(order.order_price))
         };
         if !delta_price.is_finite() || delta_price <= 0.0 {
-            return Err(format!(
-                "order history has no usable fill price: {order_id}"
-            ));
+            return Err(format!("주문 내역 체결가 없음 · 주문번호 {order_id}"));
         }
         let mut event = WatchBotRuntimeEventEnvelope {
             kind: "order_fill".to_string(),
@@ -1251,7 +1259,10 @@ fn normalize_kis_notice(
     received_at_millis: i64,
 ) -> Result<Option<WatchBotRuntimeEventEnvelope>, String> {
     let doc: Value = serde_json::from_str(message)
-        .map_err(|error| format!("KIS fill notice JSON is invalid: {error}"))?;
+        .map_err(|error| {
+            tracing::warn!(%error, "KIS fill notice JSON invalid");
+            "한국투자증권 체결 알림 형식 오류".to_string()
+        })?;
     if text_at(&doc, &["type"]) != "notice" {
         return Ok(None);
     }
@@ -1272,7 +1283,7 @@ fn normalize_kis_notice(
     }
     let account = normalize_account_scope(&text_at(&doc, &["data", "account_no"]));
     if account != spec.account {
-        return Err("KIS fill notice account does not match the job account".to_string());
+        return Err("한국투자증권 체결 알림 계좌가 작업 계좌와 다름".to_string());
     }
     let order_id = text_at(&doc, &["data", "order_no"]);
     let symbol = normalize_symbol(&text_at(&doc, &["data", "symbol"]), &spec.market);
@@ -1281,7 +1292,7 @@ fn normalize_kis_notice(
     let price = f64_at(&doc, &["data", "fill_price"]);
     let fill_time = text_at(&doc, &["data", "fill_time"]);
     if order_id.is_empty() || symbol.is_empty() || quantity == 0 || price <= 0.0 {
-        return Err("KIS actual fill notice is missing order/symbol/quantity/price".to_string());
+        return Err("한국투자증권 체결 알림에 주문번호·종목·수량·가격 없음".to_string());
     }
     let fill_id = format!("{order_id}:{fill_time}:{quantity}:{price:.8}");
     build_owned_native_event(
@@ -1308,7 +1319,7 @@ fn normalize_ls_notice(
     let tr_cd = text_at(doc, &["header", "tr_cd"]);
     let body = doc
         .get("body")
-        .ok_or_else(|| "LS fill notice body is missing".to_string())?;
+        .ok_or_else(|| "LS증권 체결 알림 내용 없음".to_string())?;
     let (pattern, account, order_id, fill_id, symbol, side, quantity, price, fill_time) =
         if spec.market == "us" {
             if tr_cd != "AS1" {
@@ -1345,7 +1356,7 @@ fn normalize_ls_notice(
         return Ok(None);
     }
     if normalize_account_scope(&account) != spec.account {
-        return Err("LS fill notice account does not match the job account".to_string());
+        return Err("LS증권 체결 알림 계좌가 작업 계좌와 다름".to_string());
     }
     if order_id.is_empty()
         || fill_id.is_empty()
@@ -1353,7 +1364,7 @@ fn normalize_ls_notice(
         || !price.is_finite()
         || price <= 0.0
     {
-        return Err("LS actual fill notice is missing order/fill/quantity/price".to_string());
+        return Err("LS증권 체결 알림에 주문번호·체결번호·수량·가격 없음".to_string());
     }
     build_owned_native_event(
         snapshot,
@@ -1399,7 +1410,7 @@ fn normalize_kiwoom_notice(
         }
         let account = normalize_account_scope(&text_at(values, &["9201"]));
         if account != spec.account {
-            return Err("Kiwoom fill notice account does not match the job account".to_string());
+            return Err("키움증권 체결 알림 계좌가 작업 계좌와 다름".to_string());
         }
         let order_id = text_at(values, &["9203"]);
         let symbol = normalize_symbol(&text_at(values, &["9001"]), &spec.market);
@@ -1407,7 +1418,7 @@ fn normalize_kiwoom_notice(
         let price = f64_at(values, &["910"]);
         let fill_time = text_at(values, &["908"]);
         if order_id.is_empty() || symbol.is_empty() || !price.is_finite() || price <= 0.0 {
-            return Err("Kiwoom actual fill notice is missing order/symbol/price".to_string());
+            return Err("키움증권 체결 알림에 주문번호·종목·가격 없음".to_string());
         }
         if let Some(event) = build_owned_native_event(
             snapshot,
@@ -1497,7 +1508,8 @@ fn normalize_side(value: &str) -> Result<String, String> {
     {
         Ok("BUY".to_string())
     } else {
-        Err(format!("unknown broker fill side: {value}"))
+        tracing::warn!(side = %value, "unknown broker fill side");
+        Err("체결 알림 매수·매도 구분 오류".to_string())
     }
 }
 
@@ -1539,7 +1551,7 @@ fn event_time_from_local_clock(
 fn rfc3339_from_millis(value: i64) -> Result<String, String> {
     DateTime::<Utc>::from_timestamp_millis(value)
         .map(|value| value.to_rfc3339())
-        .ok_or_else(|| format!("fill receive timestamp is out of range: {value}"))
+        .ok_or_else(|| "체결 수신 시각 오류".to_string())
 }
 
 fn text_at(value: &Value, path: &[&str]) -> String {

@@ -105,11 +105,17 @@ pub(super) fn explicit_start(
             &policy_revision(),
             &requirements,
         )
-        .map_err(|error| format!("observation start transition failed: {error:?}"))?;
+        .map_err(|error| {
+            tracing::warn!(?error, "observation start transition failed");
+            "감시 시작 상태를 기록하지 못했습니다".to_string()
+        })?;
     if !changed {
         changed = state
             .transition(Event::RequirementsChanged, "", now_ms, "", &requirements)
-            .map_err(|error| format!("observation revision transition failed: {error:?}"))?;
+            .map_err(|error| {
+            tracing::warn!(?error, "observation revision transition failed");
+            "감시 조건 변경을 기록하지 못했습니다".to_string()
+        })?;
     }
     if changed {
         publish(job, state);
@@ -137,11 +143,17 @@ pub(super) fn bootstrap_legacy(
             &policy_revision(),
             &requirements,
         )
-        .map_err(|error| format!("observation bootstrap transition failed: {error:?}"))?;
+        .map_err(|error| {
+            tracing::warn!(?error, "observation bootstrap transition failed");
+            "감시 재개 상태를 기록하지 못했습니다".to_string()
+        })?;
     if !changed {
         changed = state
             .transition(Event::RequirementsChanged, "", now_ms, "", &requirements)
-            .map_err(|error| format!("observation revision transition failed: {error:?}"))?;
+            .map_err(|error| {
+            tracing::warn!(?error, "observation revision transition failed");
+            "감시 조건 변경을 기록하지 못했습니다".to_string()
+        })?;
     }
     if changed {
         publish(job, state);
@@ -157,7 +169,10 @@ pub(super) fn refresh_requirements(job: &mut WatchBotPersistedJob) -> Result<boo
     let mut state = candidate(job);
     let changed = state
         .transition(Event::RequirementsChanged, "", 0, "", &requirements)
-        .map_err(|error| format!("observation revision transition failed: {error:?}"))?;
+        .map_err(|error| {
+            tracing::warn!(?error, "observation revision transition failed");
+            "감시 조건 변경을 기록하지 못했습니다".to_string()
+        })?;
     if changed {
         publish(job, state);
     }

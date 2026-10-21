@@ -50,10 +50,8 @@ pub(crate) fn check(
     {
         Ok(())
     } else {
-        Err(format!(
-            "candle_stale: required_end_ts={required}, newest_ts={:?}",
-            candles.last().map(|c| c.ts)
-        ))
+        tracing::debug!(required, newest = ?candles.last().map(|c| c.ts), "required closed candle missing");
+        Err("필요한 최근 완성봉 없음".to_string())
     }
 }
 

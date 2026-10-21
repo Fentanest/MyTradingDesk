@@ -790,10 +790,9 @@ async fn execute_strategy_at(
             ).await?;
             logs.push(json!({
                 "type": "info",
-                "message": format!("{code}: history_cache {:?} · 연속성 검증 시작 {} · {}",
-                    response.health,
-                    response.continuity_from.map(|d| d.to_string()).unwrap_or_else(|| "미확인".into()),
-                    response.reason.as_deref().unwrap_or("정상")),
+                "message": format!("{code}: 과거 봉 {} · 연속성 검증 시작 {}",
+                    if matches!(response.health, history_cache::Health::Healthy) { "정상" } else { "확인 안 됨" },
+                    response.continuity_from.map(|d| d.to_string()).unwrap_or_else(|| "미확인".into())),
             }));
             history::entry_health(&response)?;
             let candles: Vec<_> = response.bars.into_iter()
@@ -950,13 +949,13 @@ async fn execute_strategy_at(
                         }
                     }
                     Err(err) => {
-                        warnings.push(format!("{code}: graph series context error: {err}"));
+                        warnings.push(format!("{code}: 보조 계열 준비 실패: {err}"));
                         strategy::SignalResult {
                             code: code.clone(),
                             name: code.clone(),
                             action: strategy::Action::Hold,
                             strength: 0.0,
-                            reason: format!("graph series context error: {err}"),
+                            reason: format!("보조 계열 준비 실패: {err}"),
                         }
                     }
                 }
@@ -1147,7 +1146,7 @@ pub(crate) fn load_strategy_doc(
             return parser::parse_yaml_str(&raw).map_err(|e| anyhow::anyhow!(e.to_string()));
         }
     }
-    anyhow::bail!("strategy not found: {}", id)
+    anyhow::bail!("전략을 찾을 수 없습니다: {}", id)
 }
 
 pub(crate) fn load_symbol_name_map(data_root: &str) -> HashMap<String, String> {

@@ -6,13 +6,13 @@ use super::model::{ProtectRebaseRecord, ProtectRebaseRequest};
 pub(super) fn apply(job: &mut WatchBotPersistedJob, code: &str, bars: &[crate::history_cache::Bar], expected: &[(i64, i64)], reason: &str, operator: &str, now: chrono::DateTime<Utc>) -> Result<(), String> {
     if reason.trim().is_empty() { return Err("보호 추적 재기준 사유가 필요합니다".into()); }
     let row = job.stocks.iter_mut().find(|r| r.code.eq_ignore_ascii_case(code)).ok_or("종목을 찾을 수 없습니다")?;
-    let gap = row.protect.gap.as_ref().ok_or("protect_gap 보류 중인 종목만 재기준할 수 있습니다")?;
+    let gap = row.protect.gap.as_ref().ok_or("보호 기준 확인 대기 중인 종목만 재기준할 수 있습니다")?;
     let first = bars.iter().filter(|b| b.state == crate::candle_expectations::PeriodState::Closed
         && b.settlement_at <= now.timestamp() && b.candle.ts >= gap.from_ts
         && row.protect.cursor_ts.is_none_or(|ts| b.candle.ts > ts)
         && expected.iter().any(|&(ts, end)| ts == b.candle.ts && end <= now.timestamp()))
         .min_by_key(|b| b.candle.ts).ok_or("재기준할 확보된 완성봉이 없습니다")?;
-    let cursor = first.candle.ts.checked_sub(1).ok_or("invalid rebase cursor")?;
+    let cursor = first.candle.ts.checked_sub(1).ok_or("재기준 시점을 계산하지 못했습니다")?;
     row.protect_rebases.push(ProtectRebaseRecord { from_cursor_ts: row.protect.cursor_ts, to_cursor_ts: cursor, reason: reason.trim().into(), operator: operator.into(), at: now.to_rfc3339() });
     row.protect.cursor_ts = Some(cursor);
     row.protect.gap = None;
@@ -52,7 +52,7 @@ impl WatchBotManager {
 
 
 async fn input(state: &EngineState, config: &WatchBotJobConfig, row: &WatchBotStockRuntime, now: chrono::DateTime<Utc>) -> Result<(Vec<crate::history_cache::Bar>, Vec<(i64, i64)>), String> {
-    let gap = row.protect.gap.as_ref().ok_or("protect_gap 보류 중인 종목만 재기준할 수 있습니다")?;
+    let gap = row.protect.gap.as_ref().ok_or("보호 기준 확인 대기 중인 종목만 재기준할 수 있습니다")?;
     #[cfg(test)]
     if let Ok(input) = super::protect_ledger::TEST_HISTORY.try_with(|(bars, expected, _)| (bars.clone(), expected.clone())) {
         return Ok(input);

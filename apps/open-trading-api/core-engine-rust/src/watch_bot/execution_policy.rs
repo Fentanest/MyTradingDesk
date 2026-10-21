@@ -78,7 +78,7 @@ pub(super) fn commit_timeout_cancellation(
     let fill = fills
         .iter_mut()
         .find(|fill| fill.id == cancellation.fill_id)
-        .ok_or_else(|| format!("timeout fill not found: {}", cancellation.fill_id))?;
+        .ok_or_else(|| "시간 초과로 취소할 주문 기록을 찾을 수 없습니다".to_string())?;
     fill.reconciliation_status = Some(if fill.quantity > 0 {
         "partial_cancelled".to_string()
     } else {
@@ -109,10 +109,7 @@ pub(super) fn commit_timeout_cancellation(
                 root_client_intent_id: Some(cancellation.root_client_intent_id.clone()),
                 last_submitted_at: None,
                 selected_venue: fill.venue.clone(),
-                venue_evidence: Some(format!(
-                    "timeout cancel-replace root_intent={}",
-                    cancellation.root_client_intent_id
-                )),
+                venue_evidence: Some("시간 초과 취소 뒤 남은 수량 재주문".to_string()),
             });
         }
     }
@@ -227,8 +224,8 @@ pub(super) fn choose_domestic_venue(
     krx_fee_bps: f64,
     nxt_fee_bps: f64,
 ) -> Result<(String, String), String> {
-    let krx_price = best_price(krx, buy).ok_or_else(|| "KRX 호가 축이 불완전합니다".to_string())?;
-    let nxt_price = best_price(nxt, buy).ok_or_else(|| "NXT 호가 축이 불완전합니다".to_string())?;
+    let krx_price = best_price(krx, buy).ok_or_else(|| "KRX 호가를 확인하지 못했습니다".to_string())?;
+    let nxt_price = best_price(nxt, buy).ok_or_else(|| "NXT 호가를 확인하지 못했습니다".to_string())?;
     let adjusted = |price: f64, fee_bps: f64| {
         if buy {
             price * (1.0 + fee_bps / 10_000.0)
@@ -245,7 +242,7 @@ pub(super) fn choose_domestic_venue(
     };
     Ok((
         venue.to_string(),
-        format!("KRX price={krx_price:.4} fee_bps={krx_fee_bps:.3}; NXT price={nxt_price:.4} fee_bps={nxt_fee_bps:.3}; side={}", if buy { "BUY" } else { "SELL" }),
+        format!("KRX 가격 {krx_price:.4} 수수료 {krx_fee_bps:.3}bp · NXT 가격 {nxt_price:.4} 수수료 {nxt_fee_bps:.3}bp · {}", if buy { "매수" } else { "매도" }),
     ))
 }
 
@@ -291,7 +288,7 @@ mod tests {
         };
         let (venue, evidence) = choose_domestic_venue(&krx, &nxt, true, 0.0, 0.0).unwrap();
         assert_eq!(venue, "NXT");
-        assert!(evidence.contains("KRX price=100.0000"));
+        assert!(evidence.contains("KRX 가격 100.0000"));
         assert!(choose_domestic_venue(&krx, &GatewayOrderbook::default(), true, 0.0, 0.0).is_err());
     }
 

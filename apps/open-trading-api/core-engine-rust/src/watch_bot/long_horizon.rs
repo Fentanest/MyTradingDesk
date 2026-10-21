@@ -30,30 +30,35 @@ pub(super) fn evaluate(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or("명시된 장기 thesis 없음");
+        .unwrap_or("장기 투자 근거 없음");
     if let Some(target) = policy.long_term_target_price {
         if market_price.is_finite() && market_price >= target {
             return LongHorizonDecision::Exit(format!(
-                "장기 목표가 도달: 현재 {market_price:.4} >= 목표 {target:.4}; thesis={thesis}"
+                "장기 목표가 도달: 현재가 {market_price:.4}, 목표가 {target:.4} · 투자 근거: {thesis}"
             ));
         }
     }
     if let Some(raw) = policy.long_term_horizon_date.as_deref() {
         let Ok(horizon) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") else {
             return LongHorizonDecision::EvidenceUnavailable(
-                "장기 horizon 날짜 계약이 유효하지 않습니다.".to_string(),
+                "보유 기한 날짜가 올바르지 않습니다.".to_string(),
             );
         };
         if today >= horizon {
             return LongHorizonDecision::Exit(format!(
-                "장기 보유 horizon 도달: {today} >= {horizon}; thesis={thesis}"
+                "보유 기한 도달: {today} (기한 {horizon}) · 투자 근거: {thesis}"
             ));
         }
     }
     if let Some(metric) = policy.long_term_fundamental_metric.as_deref() {
+        let label = match metric {
+            "roe" => "자기자본이익률",
+            "operating_margin" => "영업이익률",
+            other => other,
+        };
         let Some(baseline) = policy.long_term_fundamental_baseline else {
             return LongHorizonDecision::EvidenceUnavailable(format!(
-                "{metric} baseline이 없어 펀더멘털 훼손을 판정할 수 없습니다."
+                "{label} 기준값이 없어 재무 악화를 판정할 수 없습니다."
             ));
         };
         let Some(current) = fundamentals
@@ -62,14 +67,14 @@ pub(super) fn evaluate(
             .filter(|value| value.is_finite())
         else {
             return LongHorizonDecision::EvidenceUnavailable(format!(
-                "{metric}의 현재 관측값이 없어 펀더멘털 훼손을 판정할 수 없습니다."
+                "{label}의 현재 값이 없어 재무 악화를 판정할 수 없습니다."
             ));
         };
         let deterioration = ((baseline - current) / baseline.abs().max(f64::EPSILON)) * 100.0;
         let limit = policy.long_term_max_deterioration_pct.unwrap_or(20.0);
         if deterioration >= limit {
             return LongHorizonDecision::Exit(format!(
-                "펀더멘털 훼손: {metric} {baseline:.4}->{current:.4} ({deterioration:.2}% >= {limit:.2}%); thesis={thesis}"
+                "재무 악화: {label} {baseline:.4} → {current:.4} (악화 {deterioration:.2}%, 허용 {limit:.2}%) · 투자 근거: {thesis}"
             ));
         }
     }
@@ -77,7 +82,7 @@ pub(super) fn evaluate(
         yield_pct * (1.0 - policy.dividend_tax_rate_pct.unwrap_or_default() / 100.0)
     });
     LongHorizonDecision::Hold(format!(
-        "장기 thesis 유지: {thesis}; 세후 예상 배당수익률={}",
+        "장기 보유 유지 · 투자 근거: {thesis} · 세후 예상 배당수익률 {}",
         after_tax_yield
             .map(|value| format!("{value:.3}%"))
             .unwrap_or_else(|| "미설정".to_string())

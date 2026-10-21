@@ -59,7 +59,7 @@ impl RuntimeEventQueue {
         }
         if self.events.len() >= self.max_events {
             return Err(format!(
-                "runtime event queue reached its bounded capacity ({})",
+                "실시간 사건 대기열이 가득 찼습니다 ({}건)",
                 self.max_events
             ));
         }
@@ -146,46 +146,44 @@ fn nonnegative_number(value: Option<&Value>) -> Option<f64> {
 pub(super) fn validate_runtime_event(event: &WatchBotRuntimeEventEnvelope) -> Result<(), String> {
     let kind = event.kind.trim().to_ascii_lowercase();
     if !WATCH_BOT_GRAPH_TRIGGERS.contains(&kind.as_str()) {
-        return Err(format!("지원하지 않는 워치봇 사건입니다: {}", event.kind));
+        tracing::warn!(kind = %event.kind, "unsupported watch-bot runtime event");
+        return Err("지원하지 않는 워치봇 사건입니다".to_string());
     }
     if event.symbol.trim().is_empty() {
-        return Err("워치봇 사건의 symbol이 비어 있습니다".to_string());
+        return Err("워치봇 사건의 종목 코드가 비어 있습니다".to_string());
     }
     if event.market != "kr" && event.market != "us" {
-        return Err(format!(
-            "워치봇 사건 market은 kr/us 중 하나여야 합니다: {}",
-            event.market
-        ));
+        return Err("워치봇 사건의 시장이 국장·미장 중 하나가 아닙니다".to_string());
     }
     parse_explicit_event_time("event_at", &event.event_at)?;
     parse_explicit_event_time("received_at", &event.received_at)?;
     if event.source.trim().is_empty() {
-        return Err("워치봇 사건의 source가 비어 있습니다".to_string());
+        return Err("워치봇 사건의 출처가 비어 있습니다".to_string());
     }
 
     if matches!(kind.as_str(), "order_fill" | "position_closed") {
         if event.provider.trim().is_empty() {
-            return Err("fill 사건의 provider가 비어 있습니다".to_string());
+            return Err("체결 사건의 증권사가 비어 있습니다".to_string());
         }
         if event.profile.trim().is_empty() && event.account.trim().is_empty() {
-            return Err("fill 사건에는 profile 또는 account가 필요합니다".to_string());
+            return Err("체결 사건에 계좌 정보가 없습니다".to_string());
         }
-        required_text("order_id", event.order_id.as_deref())?;
-        required_text("fill_id", event.fill_id.as_deref())?;
+        required_text("주문번호", event.order_id.as_deref())?;
+        required_text("체결번호", event.fill_id.as_deref())?;
         match event.side.as_deref().map(str::trim) {
             Some(side) if side.eq_ignore_ascii_case("BUY") || side.eq_ignore_ascii_case("SELL") => {
             }
-            _ => return Err("fill 사건의 side는 BUY/SELL이어야 합니다".to_string()),
+            _ => return Err("체결 사건의 매수·매도 구분이 올바르지 않습니다".to_string()),
         }
         if event.fill_qty.unwrap_or_default() == 0 {
-            return Err("fill 사건의 증분 fill_qty는 0보다 커야 합니다".to_string());
+            return Err("체결 사건의 체결 수량은 0보다 커야 합니다".to_string());
         }
         if !event
             .fill_price
             .filter(|price| price.is_finite() && *price > 0.0)
             .is_some()
         {
-            return Err("fill 사건의 fill_price는 유효한 양수여야 합니다".to_string());
+            return Err("체결 사건의 체결가는 0보다 커야 합니다".to_string());
         }
     } else if event.order_id.is_some()
         || event.fill_id.is_some()
@@ -193,10 +191,7 @@ pub(super) fn validate_runtime_event(event: &WatchBotRuntimeEventEnvelope) -> Re
         || event.fill_qty.is_some()
         || event.fill_price.is_some()
     {
-        return Err(format!(
-            "{} 사건에는 fill 전용 필드를 실을 수 없습니다",
-            event.kind
-        ));
+        return Err("체결 사건이 아닌 사건에 체결 정보가 들어 있습니다".to_string());
     }
 
     if kind == "quote_tick"
@@ -207,7 +202,7 @@ pub(super) fn validate_runtime_event(event: &WatchBotRuntimeEventEnvelope) -> Re
             .filter(|session| !session.is_empty())
             .is_none()
     {
-        return Err("quote_tick 사건에는 명시적 시장 세션이 필요합니다".to_string());
+        return Err("시세 사건에는 시장 세션이 필요합니다".to_string());
     }
     Ok(())
 }
@@ -227,7 +222,7 @@ fn required_text(field: &str, value: Option<&str>) -> Result<(), String> {
         .filter(|value| !value.is_empty())
         .is_none()
     {
-        return Err(format!("fill 사건의 {field}가 비어 있습니다"));
+        return Err(format!("체결 사건의 {field}가 비어 있습니다"));
     }
     Ok(())
 }
@@ -377,7 +372,7 @@ pub(super) fn mark_runtime_event_processed(
         .runtime_events
         .iter_mut()
         .find(|record| record.dedupe_key == dedupe_key)
-        .ok_or_else(|| format!("runtime event not found: {dedupe_key}"))?;
+        .ok_or_else(|| "사건 기록을 찾을 수 없습니다".to_string())?;
     record.status = "processed".to_string();
     record.processed_at = Some(now_rfc3339());
     record.last_error = None;
@@ -394,7 +389,7 @@ pub(super) fn mark_runtime_event_failed(
         .runtime_events
         .iter_mut()
         .find(|record| record.dedupe_key == dedupe_key)
-        .ok_or_else(|| format!("runtime event not found: {dedupe_key}"))?;
+        .ok_or_else(|| "사건 기록을 찾을 수 없습니다".to_string())?;
     record.attempts = record.attempts.saturating_add(1);
     record.status = "failed".to_string();
     record.last_error = Some(error.to_string());

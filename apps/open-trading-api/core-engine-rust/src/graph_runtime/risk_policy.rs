@@ -63,7 +63,7 @@ fn minutes(raw: Option<&str>) -> Result<Option<u32>, String> {
             }
         }
     }
-    Err(format!("invalid HHMM: {raw}"))
+    Err(format!("시각 형식이 잘못됐습니다: {raw} — 09:05처럼 입력하세요"))
 }
 
 impl JobRiskPolicy {
@@ -149,8 +149,15 @@ impl EffectiveRiskPolicy {
             {
                 (risk_value, "request")
             } else if risk_value.is_some() && watch_value.is_some() && risk_value != watch_value {
-                out.unresolved
-                    .push(format!("{name}: risk/watch_bot defaults conflict"));
+                let label = match name {
+                    "force_exit_at_hhmm" => "강제 청산 시각",
+                    "entry_allowed_after_hhmm" => "진입 허용 시작",
+                    "entry_allowed_before_hhmm" => "진입 허용 마감",
+                    _ => "오버나잇 보유",
+                };
+                out.unresolved.push(format!(
+                    "{name}: 전략의 리스크 관리 값과 워치봇 기본값이 다릅니다 — 작업에서 {label}을(를) 정하세요"
+                ));
                 (None, "unresolved")
             } else if risk_value.is_some() {
                 (risk_value, "risk")
@@ -214,7 +221,7 @@ impl EffectiveRiskPolicy {
             .is_some_and(|x| !x.is_finite() || !(0.0..=1.0).contains(&x))
         {
             out.unresolved
-                .push("risk.max_position_size must be within 0..=1".into());
+                .push("risk.max_position_size: 최대 포지션 비중은 0에서 1 사이여야 합니다".into());
         }
         if let Some(request) = &job.risk {
             for (key, value) in request {
@@ -242,7 +249,7 @@ impl EffectiveRiskPolicy {
         }
         if !intraday && self.needs_clock() {
             return Err(
-                "RISK_POLICY_UNRESOLVED: time policy requires intraday market wall-clock bars"
+                "RISK_POLICY_UNRESOLVED: 진입 허용 시각·강제 청산 시각은 분봉 실행에서만 쓸 수 있습니다 — 시각 설정을 비우세요"
                     .into(),
             );
         }

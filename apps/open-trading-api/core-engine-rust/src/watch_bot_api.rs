@@ -136,7 +136,7 @@ pub(crate) async fn auto_trading_job_detail(
         .await
     {
         Ok(Some(job)) => Json(json!({"status": "success", "data": job})),
-        Ok(None) => Json(json!({"status": "error", "message": format!("job not found: {job_id}")})),
+        Ok(None) => Json(json!({"status": "error", "message": "작업을 찾을 수 없습니다"})),
         Err(message) => Json(json!({"status": "error", "message": message})),
     }
 }
@@ -271,7 +271,7 @@ pub(crate) async fn auto_trading_stock_detail(
         Ok(Some(detail)) => Json(json!({"status": "success", "data": detail})),
         Ok(None) => Json(json!({
             "status": "error",
-            "message": format!("stock not found: {job_id}/{stock_code}"),
+            "message": "종목을 찾을 수 없습니다",
         })),
         Err(message) => Json(json!({"status": "error", "message": message})),
     }

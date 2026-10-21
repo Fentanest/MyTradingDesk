@@ -34,7 +34,7 @@ fn u7_legacy_candlestick_decoration_preserves_wts_plan_and_trace() {
     }
     let mut invalid = builder.clone();
     invalid["algorithm"]["graph"]["nodes"][3]["data"]["typo"] = json!(true);
-    assert_eq!(super::model::build_plan_from_builder_state(&invalid, &BTreeMap::new()).unwrap_err(), "UNKNOWN_EXECUTION_KEY: builder_state.algorithm.graph.nodes[3].data.typo");
+    assert!(super::model::build_plan_from_builder_state(&invalid, &BTreeMap::new()).unwrap_err().starts_with("UNKNOWN_EXECUTION_KEY: builder_state.algorithm.graph.nodes[3].data.typo"));
 }
 
 #[test]

@@ -31,7 +31,7 @@ pub(super) fn clear_retryable_block_state(job: &mut WatchBotPersistedJob) -> boo
         {
             clear_retryable_block_state_for_row(
                 row,
-                "수동 재실행 전에 retry 가능 block 상태를 해제했습니다.",
+                "수동 재실행 전에 다시 시도할 수 있는 차단 상태를 풀었습니다.",
             );
             cleared = true;
         }
@@ -90,9 +90,9 @@ pub(super) fn maybe_clear_retryable_block_state(
     }
 
     let message = match status {
-        "cash_blocked" => "가용 현금이 회복되어 이번 틱에서 BUY 재시도를 진행합니다.",
-        "limit_blocked" => "한도/비중 제약이 해제되어 이번 틱에서 진입 재시도를 진행합니다.",
-        _ => "재시도 가능한 block 상태가 해제되었습니다.",
+        "cash_blocked" => "가용 현금이 회복되어 이번 시세에서 매수를 다시 시도합니다.",
+        "limit_blocked" => "한도·비중 제약이 풀려 이번 시세에서 진입을 다시 시도합니다.",
+        _ => "다시 시도할 수 있는 차단 상태가 풀렸습니다.",
     };
     clear_retryable_block_state_for_row(row, message);
     true

@@ -42,13 +42,13 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 10,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 1,
           "direction": "Sell",
           "quantity": 10,
-          "reason": "graph exit matched: Sell"
+          "reason": "청산 조건 충족: Sell"
         }
       ]
     },
@@ -72,13 +72,13 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 10,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 1,
           "direction": "Sell",
           "quantity": 10,
-          "reason": "graph exit matched: Sell"
+          "reason": "청산 조건 충족: Sell"
         }
       ]
     },
@@ -103,13 +103,13 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 10,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 2,
           "direction": "Sell",
           "quantity": 10,
-          "reason": "graph exit matched: Sell"
+          "reason": "청산 조건 충족: Sell"
         }
       ]
     },
@@ -134,13 +134,13 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 10,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 2,
           "direction": "Sell",
           "quantity": 10,
-          "reason": "graph exit matched: Sell"
+          "reason": "청산 조건 충족: Sell"
         }
       ]
     },
@@ -168,13 +168,13 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 2,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 1,
           "direction": "Sell",
           "quantity": 2,
-          "reason": "graph exit matched: Sell"
+          "reason": "청산 조건 충족: Sell"
         }
       ]
     },
@@ -199,7 +199,7 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 3,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         }
       ]
     },
@@ -235,13 +235,13 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 10,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 1,
           "direction": "Sell",
           "quantity": 10,
-          "reason": "graph exit matched: Sell"
+          "reason": "청산 조건 충족: Sell"
         }
       ]
     },
@@ -280,13 +280,13 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 10,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 1,
           "direction": "Sell",
           "quantity": 10,
-          "reason": "graph exit matched: Sell"
+          "reason": "청산 조건 충족: Sell"
         }
       ]
     },
@@ -324,13 +324,13 @@
           "index": 1,
           "direction": "Buy",
           "quantity": 10,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 2,
           "direction": "Sell",
           "quantity": 10,
-          "reason": "graph exit matched: Sell"
+          "reason": "청산 조건 충족: Sell"
         }
       ]
     },
@@ -362,7 +362,7 @@
           "index": 0,
           "direction": "Buy",
           "quantity": 10,
-          "reason": "graph entry matched: Buy"
+          "reason": "진입 조건 충족: Buy"
         },
         {
           "index": 1,

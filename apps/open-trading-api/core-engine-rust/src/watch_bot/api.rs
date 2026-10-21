@@ -77,7 +77,7 @@ fn normalize_market_session(
 ) -> Result<Option<String>, String> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Err(
-            "market_session을 명시해야 합니다 (국장 J/NX/UN, 미장 daytime/premarket/regular/after)"
+            "대상 세션을 선택해야 합니다"
                 .to_string(),
         );
     };
@@ -88,9 +88,7 @@ fn normalize_market_session(
             "regular" => "regular",
             "after" => "after",
             _ => {
-                return Err(format!(
-                "미장 market_session은 daytime/premarket/regular/after 중 하나여야 합니다: {value}"
-            ))
+                return Err("미장 대상 세션을 다시 선택해야 합니다".to_string())
             }
         }
     } else {
@@ -99,9 +97,7 @@ fn normalize_market_session(
             "NX" => "NX",
             "UN" => "UN",
             _ => {
-                return Err(format!(
-                    "국장 market_session은 J/NX/UN 중 하나여야 합니다: {value}"
-                ))
+                return Err("국장 대상 세션을 다시 선택해야 합니다".to_string())
             }
         }
     };
@@ -533,7 +529,7 @@ fn normalize_risk_policy(policy: &mut WatchBotRiskPolicy) -> Result<(), String> 
     if research_fields.iter().any(|present| *present)
         && !research_fields.iter().all(|present| *present)
     {
-        return Err("research sizing requires run_id, confidence, confidence_source, and a multiplier in (0, 1]".to_string());
+        return Err("리서치 수량 조정에는 실행 번호·신뢰도·신뢰도 출처·0 초과 1 이하 배수가 모두 필요합니다".to_string());
     }
 
     policy.regime_source = policy
@@ -553,7 +549,7 @@ fn normalize_risk_policy(policy: &mut WatchBotRiskPolicy) -> Result<(), String> 
             .filter(|v| v.is_finite())
             .unwrap_or(0.0);
         if off > on {
-            return Err("regime_bull_off_score must be <= regime_bull_on_score".to_string());
+            return Err("강세 해제 점수는 강세 진입 점수보다 클 수 없습니다".to_string());
         }
         policy.regime_bull_on_score = Some(on);
         policy.regime_bull_off_score = Some(off);
@@ -591,7 +587,7 @@ fn normalize_risk_policy(policy: &mut WatchBotRiskPolicy) -> Result<(), String> 
         .filter(|value| !value.is_empty());
     if let Some(date) = policy.long_term_horizon_date.as_deref() {
         chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-            .map_err(|_| "long_term_horizon_date must be YYYY-MM-DD".to_string())?;
+            .map_err(|_| "보유 기한 날짜가 올바르지 않습니다".to_string())?;
     }
     policy.long_term_fundamental_metric = policy
         .long_term_fundamental_metric
@@ -611,13 +607,13 @@ fn normalize_risk_policy(policy: &mut WatchBotRiskPolicy) -> Result<(), String> 
         || policy.long_term_horizon_date.is_some()
         || policy.long_term_fundamental_metric.is_some();
     if long_term_enabled && policy.long_term_thesis.is_none() {
-        return Err("long-term management requires an explicit thesis".to_string());
+        return Err("장기 보유 관리에는 장기 투자 근거를 입력해야 합니다".to_string());
     }
     if policy.long_term_fundamental_metric.is_some()
         != policy.long_term_fundamental_baseline.is_some()
     {
         return Err(
-            "long-term fundamental metric and baseline must be configured together".to_string(),
+            "악화 감시 재무지표와 기준값은 함께 입력해야 합니다".to_string(),
         );
     }
 
@@ -700,7 +696,7 @@ fn normalize_risk_policy(policy: &mut WatchBotRiskPolicy) -> Result<(), String> 
         policy.max_sector_exposure_pct.is_some() || policy.max_factor_exposure_pct.is_some();
     if classifications_required && policy.classifications.is_empty() {
         return Err(
-            "sector/factor 노출 한도에는 symbol별 risk_policy.classifications와 출처가 필요합니다"
+            "업종·요인별 보유 비중 상한에는 종목별 업종·요인 분류와 출처가 필요합니다"
                 .to_string(),
         );
     }
@@ -713,13 +709,13 @@ pub(super) fn normalize_upsert_request(
     workspace_kind: &str,
 ) -> Result<(), String> {
     if request.name.trim().is_empty() {
-        return Err("name is required".to_string());
+        return Err("작업 이름을 입력해야 합니다".to_string());
     }
     if request.strategy_name.trim().is_empty() {
-        return Err("strategy_name is required".to_string());
+        return Err("전략을 선택해야 합니다".to_string());
     }
     if request.strategy_id.trim().is_empty() && request.builder_state.is_none() {
-        return Err("strategy_id or builder_state is required".to_string());
+        return Err("전략을 선택해야 합니다".to_string());
     }
     request.position_limit_amount = request.position_limit_amount.filter(|value| *value > 0);
     request.position_limit_ratio_pct = request
@@ -732,13 +728,13 @@ pub(super) fn normalize_upsert_request(
         request.position_limit_ratio_pct,
     );
     if request.stocks.is_empty() {
-        return Err("at least one stock is required".to_string());
+        return Err("종목을 하나 이상 넣어야 합니다".to_string());
     }
     let money = super::resolve_job_money(&request.stocks)?;
     request.market_session = normalize_market_session(request.market_session.as_deref(), money)?;
     if money.is_us() && request.use_broker_stop {
         return Err(
-            "미장 watch-bot은 브로커 잔류 스톱을 아직 지원하지 않습니다. 소프트 보호가만 사용해 주세요."
+            "미장 작업은 브로커 잔류 보호스톱을 지원하지 않습니다. 보호 손절가·보호 익절가만 사용해 주세요."
                 .to_string(),
         );
     }
@@ -755,7 +751,7 @@ pub(super) fn normalize_upsert_request(
         // Missing distance can inherit the effective YAML stop at activation.
         if let Some(stop_pct) = request.risk_stop_loss_pct {
             if !(stop_pct.is_finite() && stop_pct > 0.0) {
-                return Err("리스크 기반 사이징(risk_per_trade_pct)에는 손절 거리(risk_stop_loss_pct, %)가 필요합니다".into());
+                return Err("손절까지 떨어질 비율(%)은 0보다 커야 합니다".into());
             }
             request.risk_stop_loss_pct = Some(stop_pct.clamp(0.01, 100.0));
         }
@@ -884,13 +880,13 @@ pub(super) fn normalize_upsert_request(
     }
     if request.execution_provider.is_empty() {
         return Err(
-            "execution_provider는 kis/kiwoom/ls/toss 중 하나를 명시해야 합니다".to_string(),
+            "주문 증권사를 선택해야 합니다".to_string(),
         );
     }
     request.execution_profile = workspace_execution_profile(workspace_kind);
     request.dry_run = workspace_kind == WATCH_BOT_WORKSPACE_KIND_DRY_RUN;
     if mode == "prod" && request.enabled && !request.dry_run && !request.live_confirmed {
-        return Err("실전 자동매매 시작에는 live_confirmed=true 확인이 필요합니다".to_string());
+        return Err("실전 자동매매 시작 확인이 필요합니다".to_string());
     }
     Ok(())
 }

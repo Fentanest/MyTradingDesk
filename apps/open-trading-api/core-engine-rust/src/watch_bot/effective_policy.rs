@@ -26,8 +26,8 @@ pub(crate) fn sizing_request_state(
     match (&config.buy_sizing_basis, config.buy_sizing_value) {
         (None, None) => Ok(SizingRequestState::Omitted),
         (Some(_), Some(_)) => Ok(SizingRequestState::Committed),
-        (Some(_), None) => Err("RISK_POLICY_UNRESOLVED: buy_sizing_basis 요청에는 buy_sizing_value가 필요합니다"),
-        (None, Some(_)) => Err("RISK_POLICY_UNRESOLVED: buy_sizing_value 요청에는 buy_sizing_basis가 필요합니다"),
+        (Some(_), None) => Err("RISK_POLICY_UNRESOLVED: buy_sizing_value: 한 번에 얼마나 살지 고른 뒤 값도 입력해야 합니다"),
+        (None, Some(_)) => Err("RISK_POLICY_UNRESOLVED: buy_sizing_basis: 한 번에 얼마나 살지 방식을 골라야 합니다"),
     }
 }
 
@@ -49,7 +49,7 @@ pub(super) fn resolve(
     // WTS has a selected-session live wall clock even for daily signal bars.
     policy.validate(true)?;
     if config.allow_overnight == Some(false) && policy.force_exit.is_none() {
-        return Err("RISK_POLICY_UNRESOLVED: allow_overnight=false 요청에는 유효한 force_exit_at_hhmm이 필요합니다".into());
+        return Err("RISK_POLICY_UNRESOLVED: force_exit_at_hhmm: 오버나잇 보유를 허용하지 않으면 강제 청산 시각을 입력해야 합니다".into());
     }
     let doc = job.apply(doc)?;
     sizing_request_state(config)?;
@@ -63,7 +63,7 @@ pub(super) fn resolve(
                 .map(|s| s.percent)
         });
         if !stop.is_some_and(|s| s.is_finite() && s > 0.0) {
-            return Err("리스크 기반 사이징(risk_per_trade_pct)에는 손절 거리(risk_stop_loss_pct, %)가 필요합니다".into());
+            return Err("한 번에 잃어도 되는 금액에 맞춰 사려면 손절까지 몇 % 떨어질지 입력해야 합니다".into());
         }
     }
     Ok((doc, policy))
@@ -151,7 +151,7 @@ pub(super) fn cap_order(
             if quantity == 0 {
                 super::OrderDecision::Blocked {
                     signal_label,
-                    message: "risk.max_position_size 상한으로 신규 진입이 제한됩니다.".into(),
+                    message: "전략의 최대 보유 비중 상한으로 신규 진입을 막았습니다.".into(),
                 }
             } else {
                 super::OrderDecision::Ready {

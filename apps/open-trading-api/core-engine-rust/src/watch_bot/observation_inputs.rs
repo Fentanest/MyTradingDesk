@@ -212,15 +212,27 @@ pub(super) fn observed_rows<'a>(
 
 pub(super) fn source_failure(reason: &str) -> Unavailable {
     let reason = reason.to_ascii_lowercase();
-    if reason.contains("gap") {
+    if reason.contains("gap") || reason.contains("빈 구간") {
         Unavailable::ExplicitGap
-    } else if reason.contains("generation") || reason.contains("changed") {
+    } else if reason.contains("generation") || reason.contains("changed") || reason.contains("바뀌었") {
         Unavailable::Generation
-    } else if reason.contains("invalid") || reason.contains("duplicate") {
+    } else if reason.contains("invalid") || reason.contains("duplicate") || reason.contains("올바르지 않") {
         Unavailable::InvalidInput
     } else {
         Unavailable::Insufficient
     }
+}
+
+/// Screen text for a realtime minute-feed failure. It keeps the
+/// `source_failure` class of the raw error, which is logged by the caller.
+pub(super) fn forming_failure_text(error: &str) -> String {
+    match source_failure(error) {
+        Unavailable::ExplicitGap => "실시간 분봉에 빈 구간이 있습니다",
+        Unavailable::Generation => "실시간 분봉 자료가 바뀌었습니다",
+        Unavailable::InvalidInput => "실시간 분봉 자료가 올바르지 않습니다",
+        _ => "실시간 분봉을 받지 못했습니다",
+    }
+    .to_string()
 }
 
 #[cfg(test)]

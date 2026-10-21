@@ -31,7 +31,7 @@ pub(super) fn regime_quantity(
         .filter(|value| value.is_finite())
         .ok_or_else(|| "레짐 점수 없음 · 매수 차단".to_string())?;
     let interval = timeframe_seconds(timeframe)
-        .ok_or_else(|| "레짐 갱신주기를 해석할 수 없는 timeframe입니다.".to_string())?;
+        .ok_or_else(|| "이 전략 캔들 기준으로는 레짐 갱신 주기를 계산할 수 없습니다.".to_string())?;
     let cadence = interval.saturating_mul(policy.regime_update_every_bars.unwrap_or(1) as i64);
     let due = row
         .regime_policy_observed_ts
@@ -54,7 +54,7 @@ pub(super) fn regime_quantity(
         policy.regime_bear_weight.unwrap_or(1.0)
     };
     if !(weight.is_finite() && (0.0..=1.0).contains(&weight)) {
-        return Err("레짐 비중 계약이 유효하지 않아 BUY를 차단합니다.".to_string());
+        return Err("레짐 비중 설정이 올바르지 않아 매수를 막았습니다.".to_string());
     }
     let adjusted = ((quantity as f64) * weight).floor() as u64;
     if adjusted == 0 {

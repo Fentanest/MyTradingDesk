@@ -100,7 +100,7 @@ pub(super) async fn resolve_quote_source_spec(
     let session = validate_selected_session(snapshot.config.market_session.as_deref(), money)?;
     let codes = resolve_event_stock_codes(snapshot);
     if codes.is_empty() {
-        return Err("quote_tick subscription has no resolved stock codes".to_string());
+        return Err("시세 받을 감시 종목 없음".to_string());
     }
     let market = if money.is_us() { "us" } else { "kr" }.to_string();
     let gateway_market = if money.is_us() {
@@ -136,8 +136,7 @@ pub(super) async fn resolve_quote_source_spec(
 
 fn validate_selected_session(value: Option<&str>, money: WatchBotMoney) -> Result<String, String> {
     let session = value.map(str::trim).filter(|value| !value.is_empty()).ok_or_else(|| {
-        "quote_tick 전략에는 market_session을 명시해야 합니다 (국장 J/NX/UN, 미장 daytime/premarket/regular/after)"
-            .to_string()
+        "시세 사건 전략은 대상 세션 선택 필요".to_string()
     })?;
     let valid = if money.is_us() {
         matches!(session, "daytime" | "premarket" | "regular" | "after")
@@ -145,9 +144,7 @@ fn validate_selected_session(value: Option<&str>, money: WatchBotMoney) -> Resul
         matches!(session, "J" | "NX" | "UN")
     };
     if !valid {
-        return Err(format!(
-            "잡 시장과 맞지 않는 market_session입니다: {session}"
-        ));
+        return Err("대상 세션이 감시 종목 시장과 맞지 않음".to_string());
     }
     Ok(session.to_string())
 }
@@ -326,7 +323,7 @@ async fn run_quote_source_connection(
     if pending_rejections > 0 {
         let reason = last_rejection_reason
             .as_deref()
-            .unwrap_or("stream closed after rejected quote frame");
+            .unwrap_or("시세 거부 뒤 연결 종료");
         let _ = manager
             .record_event_source_rejection(
                 &state.data_root,
@@ -466,80 +463,64 @@ fn normalize_tick(
 ) -> Result<WatchBotRuntimeEventEnvelope, String> {
     let code = tick.code.trim().to_ascii_uppercase();
     if !allowed_codes.contains(&code) {
-        return Err(format!("gateway sent unsubscribed quote symbol: {code}"));
+        return Err(format!("구독하지 않은 종목 시세 수신: {code}"));
     }
     if !tick.present || !tick.price.is_finite() || tick.price <= 0.0 {
-        return Err(format!("invalid quote payload for {code}"));
+        return Err(format!("{code} 시세 값 오류"));
     }
     let recv_age = now_millis.saturating_sub(tick.recv_ts);
     if !(-QUOTE_RECV_FUTURE_TOLERANCE_MILLIS..=WATCH_BOT_PRICE_MAX_AGE_MILLIS).contains(&recv_age) {
-        return Err(format!(
-            "stale/future quote receive time for {code}: age={recv_age}ms"
-        ));
+        return Err(format!("{code} 시세 수신 시각 범위 밖"));
     }
     if spec.market == "us" {
         if tick.tz != "America/New_York" {
-            return Err(format!(
-                "US quote timezone is not America/New_York: {}",
-                tick.tz
-            ));
+            return Err("미장 시세 시간대 오류".to_string());
         }
         if tick.session_code != spec.session {
-            return Err(format!(
-                "US quote session mismatch for {code}: selected={}, frame={}",
-                spec.session, tick.session_code
-            ));
+            return Err(format!("{code} 시세 세션이 대상 세션과 다름"));
         }
     } else {
         if tick.tz != "Asia/Seoul" {
-            return Err(format!("KR quote timezone is not Asia/Seoul: {}", tick.tz));
+            return Err("국장 시세 시간대 오류".to_string());
         }
         let expected = spec
             .gateway_market
             .as_deref()
-            .ok_or_else(|| "domestic quote source is missing gateway market".to_string())?;
+            .ok_or_else(|| "국장 시세 거래소 미지정".to_string())?;
         if !tick.feed_mode.eq_ignore_ascii_case(expected) {
-            return Err(format!(
-                "KR quote feed mode mismatch for {code}: selected={expected}, frame={}",
-                tick.feed_mode
-            ));
+            return Err(format!("{code} 시세 거래소가 대상 세션과 다름"));
         }
     }
     let frame_is_us = tick.market.trim().to_ascii_lowercase().starts_with("us-");
     if tick.market.trim().is_empty() {
-        return Err(format!("quote market is empty for {code}"));
+        return Err(format!("{code} 시세 시장 정보 없음"));
     }
     if frame_is_us != (spec.market == "us") {
-        return Err(format!(
-            "quote market mismatch for {code}: job={}, frame={}",
-            spec.market, tick.market
-        ));
+        return Err(format!("{code} 시세 시장이 작업 시장과 다름"));
     }
 
     let event_epoch = quote_event_epoch(&tick, &spec.market)?;
     if event_epoch <= 0 {
-        return Err(format!("quote event time is invalid for {code}"));
+        return Err(format!("{code} 시세 체결 시각 오류"));
     }
     if event_epoch
         .saturating_mul(1_000)
         .saturating_sub(tick.recv_ts)
         > QUOTE_EVENT_FUTURE_TOLERANCE_MILLIS
     {
-        return Err(format!("quote event time is after receive time for {code}"));
+        return Err(format!("{code} 시세 체결 시각이 수신 시각보다 늦음"));
     }
     let event_age = tick
         .recv_ts
         .saturating_sub(event_epoch.saturating_mul(1_000));
     if event_age > WATCH_BOT_PRICE_MAX_AGE_MILLIS {
-        return Err(format!(
-            "quote event time is stale for {code}: age={event_age}ms"
-        ));
+        return Err(format!("{code} 시세 체결 시각 지연"));
     }
     let event_at = DateTime::<Utc>::from_timestamp(event_epoch, 0)
-        .ok_or_else(|| format!("quote event epoch is out of range for {code}"))?
+        .ok_or_else(|| format!("{code} 시세 체결 시각 범위 밖"))?
         .to_rfc3339();
     let received_at = DateTime::<Utc>::from_timestamp_millis(tick.recv_ts)
-        .ok_or_else(|| format!("quote receive epoch is out of range for {code}"))?
+        .ok_or_else(|| format!("{code} 시세 수신 시각 범위 밖"))?
         .to_rfc3339();
     let bucket_ts = quote_bucket_ts(event_epoch, &tick.date, &spec.signal_timeframe)?;
     let mut data = Map::new();
@@ -584,7 +565,7 @@ fn quote_event_epoch(tick: &GatewayRealtimeTick, market: &str) -> Result<i64, St
         let epoch = crate::us_session::local_yyyymmdd_hhmmss_to_epoch(&tick.date, &tick.trade_time);
         return (epoch > 0)
             .then_some(epoch)
-            .ok_or_else(|| "US quote requires valid ET date/trade_time".to_string());
+            .ok_or_else(|| "미장 시세 체결 시각 오류".to_string());
     }
     parse_kst_event_epoch(&tick.date, &tick.trade_time)
 }
@@ -592,7 +573,7 @@ fn quote_event_epoch(tick: &GatewayRealtimeTick, market: &str) -> Result<i64, St
 fn parse_kst_event_epoch(date: &str, time: &str) -> Result<i64, String> {
     let naive =
         NaiveDateTime::parse_from_str(&format!("{}{}", date.trim(), time.trim()), "%Y%m%d%H%M%S")
-            .map_err(|_| "KR quote requires valid KST date/trade_time".to_string())?;
+            .map_err(|_| "국장 시세 체결 시각 오류".to_string())?;
     Ok(crate::candle::kst_naive_to_epoch(naive))
 }
 
@@ -603,16 +584,16 @@ fn quote_bucket_ts(event_epoch: i64, local_date: &str, timeframe: &str) -> Resul
     }
     let daily_ts = daily_timestamp(local_date)?;
     let (year, first, second) = crate::candle_time::calendar_bucket_key(daily_ts, timeframe)
-        .ok_or_else(|| "quote calendar bucket is invalid".to_string())?;
+        .ok_or_else(|| "시세 봉 구간 계산 실패".to_string())?;
     Ok(i64::from(year) * 10_000 + i64::from(first) * 100 + i64::from(second))
 }
 
 fn daily_timestamp(local_date: &str) -> Result<i64, String> {
     let date = NaiveDate::parse_from_str(local_date.trim(), "%Y%m%d")
-        .map_err(|_| "quote daily candle requires local date YYYYMMDD".to_string())?;
+        .map_err(|_| "시세 일자 오류".to_string())?;
     Ok(date
         .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| "quote local date cannot form midnight".to_string())?
+        .ok_or_else(|| "시세 일자 오류".to_string())?
         .and_utc()
         .timestamp())
 }
@@ -635,7 +616,7 @@ pub(super) fn quote_tick_from_event(
     event: &WatchBotRuntimeEventEnvelope,
 ) -> Result<QuoteTickEvent, String> {
     if event.kind != "quote_tick" {
-        return Err(format!("not a quote_tick event: {}", event.kind));
+        return Err("시세 사건 아님".to_string());
     }
     let positive = |key: &str| {
         event
@@ -643,7 +624,7 @@ pub(super) fn quote_tick_from_event(
             .get(key)
             .and_then(Value::as_f64)
             .filter(|value| value.is_finite() && *value > 0.0)
-            .ok_or_else(|| format!("quote_tick {key} must be a positive number"))
+            .ok_or_else(|| "시세 사건 가격 오류".to_string())
     };
     let number = |key: &str| {
         event
@@ -661,7 +642,7 @@ pub(super) fn quote_tick_from_event(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
-            .ok_or_else(|| format!("quote_tick {key} is required"))
+            .ok_or_else(|| "시세 사건 정보 누락".to_string())
     };
     Ok(QuoteTickEvent {
         price: positive("price")?,
@@ -675,13 +656,13 @@ pub(super) fn quote_tick_from_event(
             .get("event_epoch")
             .and_then(Value::as_i64)
             .filter(|value| *value > 0)
-            .ok_or_else(|| "quote_tick event_epoch is required".to_string())?,
+            .ok_or_else(|| "시세 사건 체결 시각 누락".to_string())?,
         received_at_millis: event
             .data
             .get("recv_ts")
             .and_then(Value::as_i64)
             .filter(|value| *value > 0)
-            .ok_or_else(|| "quote_tick recv_ts is required".to_string())?,
+            .ok_or_else(|| "시세 사건 수신 시각 누락".to_string())?,
         local_date: text("local_date")?,
         timezone: text("timezone")?,
     })
@@ -712,10 +693,7 @@ pub(super) fn apply_quote_to_forming_bar(
         tick.event_epoch.div_euclid(width) * width
     } else {
         if !matches!(tick.timezone.as_str(), "Asia/Seoul" | "America/New_York") {
-            return Err(format!(
-                "quote_tick daily candle requires an explicit supported timezone: {}",
-                tick.timezone
-            ));
+            return Err("시세 사건 시간대 오류".to_string());
         }
         daily_timestamp(&tick.local_date)?
     };
@@ -996,7 +974,7 @@ mod tests {
         wrong.feed_mode = "krx".to_string();
         let err =
             normalize_tick(wrong, &spec("kr", "UN", "1m"), &allowed, event_millis).unwrap_err();
-        assert!(err.contains("feed mode mismatch"), "{err}");
+        assert!(err.contains("거래소가 대상 세션과 다름"), "{err}");
     }
 
     #[test]

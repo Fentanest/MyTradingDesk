@@ -146,9 +146,9 @@ fn apply_sell_quantity_ceiling(
                 OrderDecision::Blocked {
                     signal_label,
                     message: if dry_run {
-                        "작업 소유 수량이 0이어서 dry-run SELL을 차단했습니다.".to_string()
+                        "작업 보유 수량이 0이어서 모의 매도를 막았습니다.".to_string()
                     } else {
-                        "작업 소유 수량 또는 브로커 매도가능 수량이 0이어서 SELL을 차단했습니다."
+                        "작업 보유 수량 또는 증권사 매도 가능 수량이 0이어서 매도를 막았습니다."
                             .to_string()
                     },
                 }
@@ -258,7 +258,7 @@ impl WatchBotManager {
             .jobs
             .into_iter()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         super::cycle_metrics::context(&snapshot.config);
         let mut expected_revision = snapshot.runtime.state_revision;
         let authored_money = resolve_job_money(&snapshot.config.stocks)?;
@@ -335,10 +335,7 @@ impl WatchBotManager {
         if let Some(record) = runtime_event {
             super::event_runtime::validate_runtime_event(&record.event)?;
             if snapshot.config.dry_run {
-                return Err(format!(
-                    "dry-run은 실제 {} 사건을 평가하지 않습니다",
-                    record.event.kind
-                ));
+                return Err("모의 실행 작업은 실시간 사건을 평가하지 않습니다".to_string());
             }
             if matches!(record.event.kind.as_str(), "order_fill" | "position_closed") {
                 if !record
@@ -346,10 +343,7 @@ impl WatchBotManager {
                     .provider
                     .eq_ignore_ascii_case(&snapshot.config.execution_provider)
                 {
-                    return Err(format!(
-                        "사건 provider({})가 잡 execution_provider({})와 다릅니다",
-                        record.event.provider, snapshot.config.execution_provider
-                    ));
+                    return Err("체결 사건의 증권사가 작업의 증권사와 다릅니다".to_string());
                 }
                 if !record.event.profile.trim().is_empty()
                     && !record
@@ -357,30 +351,21 @@ impl WatchBotManager {
                         .profile
                         .eq_ignore_ascii_case(&snapshot.config.execution_profile)
                 {
-                    return Err(format!(
-                        "사건 profile({})이 잡 execution_profile({})과 다릅니다",
-                        record.event.profile, snapshot.config.execution_profile
-                    ));
+                    return Err("체결 사건의 계좌 구분이 작업과 다릅니다".to_string());
                 }
             }
             let expected_market = if money.is_us() { "us" } else { "kr" };
             if record.event.market != expected_market {
-                return Err(format!(
-                    "사건 market({})이 잡 시장({expected_market})과 다릅니다",
-                    record.event.market
-                ));
+                return Err("사건의 시장이 작업 시장과 다릅니다".to_string());
             }
             if record.event.kind == "quote_tick" {
                 let selected = snapshot
                     .config
                     .market_session
                     .as_deref()
-                    .ok_or_else(|| "quote_tick 잡에 market_session이 없습니다".to_string())?;
+                    .ok_or_else(|| "시세 사건을 받으려면 거래 시간을 지정해야 합니다".to_string())?;
                 if record.event.session.as_deref() != Some(selected) {
-                    return Err(format!(
-                        "quote_tick session({})이 잡 market_session({selected})과 다릅니다",
-                        record.event.session.as_deref().unwrap_or_default()
-                    ));
+                    return Err("시세 사건의 거래 시간이 작업 설정과 다릅니다".to_string());
                 }
             }
             if !snapshot
@@ -390,7 +375,7 @@ impl WatchBotManager {
                 .any(|stock| stock.code.eq_ignore_ascii_case(&record.event.symbol))
             {
                 return Err(format!(
-                    "사건 symbol({})이 잡 대상 종목에 없습니다",
+                    "사건 종목 {}이 작업 대상 종목에 없습니다",
                     record.event.symbol
                 ));
             }
@@ -777,14 +762,14 @@ impl WatchBotManager {
                     if execution_provider == "kis" {
                         n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds).await?;
                         let creds = kis_creds.as_ref().ok_or_else(|| {
-                            "KIS timeout cancel credentials are unavailable".to_string()
+                            "한국투자증권 인증 정보가 없어 시간 초과 주문을 취소하지 못했습니다".to_string()
                         })?;
                         let (account, product_code) = kis_account.as_ref().ok_or_else(|| {
-                            "KIS timeout cancel account is unavailable".to_string()
+                            "한국투자증권 계좌 정보가 없어 시간 초과 주문을 취소하지 못했습니다".to_string()
                         })?;
                         if cancellation.broker_org_no.trim().is_empty() {
                             return Err(format!(
-                                "KIS timeout cancel requires broker org number: order={}",
+                                "주문 {}의 주문 조직번호가 없어 시간 초과 주문을 취소하지 못했습니다",
                                 cancellation.order_id
                             ));
                         }
@@ -825,11 +810,11 @@ impl WatchBotManager {
                             Some(&cancellation.stock_code),
                             None,
                             format!(
-                                "지정가 timeout 주문 {}의 잔량 {}주를 취소했습니다{}.",
+                                "지정가 주문 {}이 시간 초과되어 남은 {}주를 취소했습니다{}.",
                                 cancellation.order_id,
                                 cancellation.remaining_quantity,
                                 if cancellation.replace_remaining {
-                                    " · 다음 평가에서 재주문"
+                                    " · 다음 평가에서 다시 주문"
                                 } else {
                                     ""
                                 }
@@ -842,7 +827,7 @@ impl WatchBotManager {
                 set_runtime_checkpoint(
                     &mut updated.runtime,
                     "limit_timeout_cancelled",
-                    "미체결 timeout 잔량 취소를 영속화했습니다. 재주문이 있으면 다음 주기에 모든 가드를 다시 통과합니다.",
+                    "시간 초과된 미체결 잔량 취소를 저장했습니다. 다시 주문하면 다음 주기에 모든 확인을 다시 거칩니다.",
                 );
                 self.persist_job_update(
                     &state.data_root,
@@ -1327,7 +1312,7 @@ impl WatchBotManager {
                         Ok(response) => {
                             let health = super::history::entry_health(&response);
                             let required = response.last_required_closed_ts.ok_or_else(|| {
-                                "history_cache: required closed bar unavailable".to_string()
+                                "필요한 확정 봉이 아직 없습니다".to_string()
                             });
                             // Preserve the former confirmed-history input. Today's feed or
                             // the exact quote event adds the forming leg below.
@@ -1360,16 +1345,18 @@ impl WatchBotManager {
                                 Ok(bars) => bars,
                                 Err(error) => {
                                     if intraday_signal {
+                                        tracing::warn!(code = %stock_code, %error, "forming candle source error");
                                         candle_source_error =
-                                            Some(format!("forming_candle_source_error: {error}"));
+                                            Some(super::observation_inputs::forming_failure_text(&error.to_string()));
                                     }
                                     Vec::new()
                                 }
                             },
                             Err(error) => {
                                 if intraday_signal {
+                                    tracing::warn!(code = %stock_code, %error, "forming candle source error");
                                     candle_source_error =
-                                        Some(format!("forming_candle_source_error: {error}"));
+                                        Some(super::observation_inputs::forming_failure_text(&error.to_string()));
                                 }
                                 Vec::new()
                             }
@@ -1381,7 +1368,7 @@ impl WatchBotManager {
                         let validated = primary_minute_grid
                             .as_ref()
                             .ok_or_else(|| {
-                                "auxiliary_minute_integrity: minute grid unavailable".to_string()
+                                "분봉 시간표를 확인하지 못했습니다".to_string()
                             })
                             .and_then(|prepared| prepared.as_ref().map_err(Clone::clone))
                             .and_then(|(trading_date, grid)| {
@@ -1416,7 +1403,8 @@ impl WatchBotManager {
                                 if let Err(error) =
                                     state.candles.put(&candle_cache_key, candles.clone())
                                 {
-                                    candle_source_error = Some(error.to_string());
+                                    tracing::warn!(code = %stock_code, %error, "candle cache put failed");
+                                    candle_source_error = Some("분봉 임시 저장 실패".to_string());
                                 }
                             }
                         }
@@ -1478,7 +1466,8 @@ impl WatchBotManager {
                             if let Err(error) =
                                 state.candles.put(&candle_cache_key, candles.clone())
                             {
-                                candle_source_error = Some(error.to_string());
+                                tracing::warn!(code = %stock_code, %error, "candle cache put failed");
+                                candle_source_error = Some("분봉 임시 저장 실패".to_string());
                             }
                         }
                     }
@@ -1534,8 +1523,7 @@ impl WatchBotManager {
                         });
                 if receipt_store_failure {
                     candle_source_error = Some(
-                    "forming_candle_source_error: writer_receipt_store_failure_in_required_slots"
-                        .into(),
+                    "필요한 구간의 실시간 분봉 저장에 실패했습니다".into(),
                 );
                 }
                 let candle_health = candle_source_error.map_or_else(
@@ -1714,7 +1702,7 @@ impl WatchBotManager {
                         code: stock_code.clone(),
                         name: row.name.clone(),
                         strength: 0.0,
-                        reason: "quote-only protection".into(),
+                        reason: "보유 종목 보호 조건만 확인합니다".into(),
                         action: Action::Hold,
                     }
                 } else {
@@ -1786,10 +1774,9 @@ impl WatchBotManager {
                                         .collect::<Vec<_>>();
                                     benchmark_errors.sort();
                                     if !benchmark_errors.is_empty() {
-                                        let reason = format!(
-                                            "beta/alpha benchmark unavailable: {}",
-                                            benchmark_errors.join("; ")
-                                        );
+                                        tracing::warn!(code = %stock_code, errors = %benchmark_errors.join("; "), "beta/alpha benchmark unavailable");
+                                        let reason =
+                                            "베타·알파 비교 지수 자료를 받지 못했습니다".to_string();
                                         push_event(
                                             &mut updated.events,
                                             new_event(
@@ -1881,6 +1868,7 @@ impl WatchBotManager {
                                     }
                                 }
                                 Err(err) => {
+                                    tracing::warn!(code = %stock_code, %err, "graph series context error");
                                     push_event(
                                         &mut updated.events,
                                         new_event(
@@ -1888,7 +1876,7 @@ impl WatchBotManager {
                                             "warning",
                                             Some(&row.code),
                                             Some(&row.name),
-                                            format!("graph series context error: {err}"),
+                                            "전략 계산에 필요한 시세 자료를 받지 못했습니다".to_string(),
                                             updated.config.dry_run,
                                             None,
                                         ),
@@ -1897,7 +1885,7 @@ impl WatchBotManager {
                                         code: stock_code.clone(),
                                         name: row.name.clone(),
                                         strength: 0.0,
-                                        reason: format!("graph series context error: {err}"),
+                                        reason: "전략 계산에 필요한 시세 자료를 받지 못했습니다".to_string(),
                                         action: Action::Hold,
                                     }
                                 }
@@ -2143,13 +2131,18 @@ impl WatchBotManager {
                             },
                             Ok(adjusted) => {
                                 let research_note = format!(
-                                    "리서치 run={} confidence={}({}) 배수 {:.2}",
-                                    policy.research_run_id.as_deref().unwrap_or("unknown"),
-                                    policy.research_confidence.as_deref().unwrap_or("unknown"),
-                                    policy
-                                        .research_confidence_source
-                                        .as_deref()
-                                        .unwrap_or("unknown"),
+                                    "리서치 신뢰도 {}({}) · 수량 배수 {:.2}",
+                                    match policy.research_confidence.as_deref() {
+                                        Some("high") => "높음",
+                                        Some("medium") => "보통",
+                                        Some("low") => "낮음",
+                                        _ => "미확인",
+                                    },
+                                    match policy.research_confidence_source.as_deref() {
+                                        Some("model") => "모델 판정",
+                                        Some("derived_from_rating") => "평가 등급 환산",
+                                        _ => "출처 미확인",
+                                    },
                                     multiplier
                                 );
                                 OrderDecision::Ready {
@@ -2190,9 +2183,15 @@ impl WatchBotManager {
                                     signal_label,
                                     note: Some(match note {
                                         Some(existing) => {
-                                            format!("{existing} / 레짐 active={active} 비중 {weight:.2}")
+                                            format!(
+                                                "{existing} / 시장 국면 {} · 비중 {weight:.2}",
+                                                if active { "상승" } else { "하락" }
+                                            )
                                         }
-                                        None => format!("레짐 active={active} 비중 {weight:.2}"),
+                                        None => format!(
+                                            "시장 국면 {} · 비중 {weight:.2}",
+                                            if active { "상승" } else { "하락" }
+                                        ),
                                     }),
                                 }
                             }
@@ -2947,7 +2946,7 @@ impl WatchBotManager {
                         .flatten()
                         .next(),
                         _ => Some(
-                            "KRX/NXT 두 호가 축을 모두 확인할 수 없어 명시 venue 라우팅을 차단합니다."
+                            "KRX·NXT 호가를 모두 확인하지 못해 거래소 지정 주문을 막았습니다."
                                 .to_string(),
                         ),
                     };
@@ -3311,7 +3310,7 @@ impl WatchBotManager {
                         super::approval::ApprovalGate::Awaiting => {
                             row.last_order_status = Some("approval_pending".to_string());
                             row.last_order_message = Some(
-                                "모든 자동 가드를 통과했고 사용자 주문 승인을 기다립니다."
+                                "모든 자동 점검을 통과했고 주문 승인을 기다립니다."
                                     .to_string(),
                             );
                             push_event(
@@ -3393,7 +3392,7 @@ impl WatchBotManager {
                     .fill
                     .client_intent_id
                     .clone()
-                    .ok_or_else(|| "live order intent id is missing".to_string())?;
+                    .ok_or_else(|| "주문 식별번호가 없어 주문을 보내지 않았습니다".to_string())?;
                 expected_revision = self
                     .persist_live_order_intent(
                         &state.data_root,
@@ -3458,13 +3457,13 @@ impl WatchBotManager {
                     let auth = state
                         .auth
                         .as_ref()
-                        .ok_or_else(|| "KIS environment not loaded".to_string())?;
+                        .ok_or_else(|| "한국투자증권 연결 설정이 없습니다".to_string())?;
                     let creds = kis_creds
                         .as_ref()
-                        .ok_or_else(|| "KIS credentials not loaded".to_string())?;
+                        .ok_or_else(|| "한국투자증권 인증 정보가 없습니다".to_string())?;
                     let (ord_dvsn, zero_price, excg_id) = kis_domestic_route
                         .as_ref()
-                        .ok_or_else(|| "KIS 국내 주문 사전검증 결과가 없습니다".to_string())?;
+                        .ok_or_else(|| "한국투자증권 국내 주문 사전 확인 결과가 없습니다".to_string())?;
                     // 시간외 종가(05/06)·시장가(01)는 가격 0, 그 외 지정가는 limit_price.
                     let price = if *zero_price || ord_dvsn == "01" {
                         0
@@ -3497,7 +3496,7 @@ impl WatchBotManager {
                 };
                 let live_order_id = live_order.and_then(|payload| {
                     let order_id = extract_broker_order_id(&payload).ok_or_else(|| {
-                        "broker accepted response without an order id".to_string()
+                        "증권사가 주문을 받았지만 주문번호를 돌려주지 않았습니다".to_string()
                     })?;
                     Ok((order_id, extract_broker_org_no(&payload)))
                 });
@@ -3706,9 +3705,10 @@ impl WatchBotManager {
                             .await?;
                         row.last_order_action = Some(candidate.signal_label.to_string());
                         row.last_order_status = Some("submission_unknown".to_string());
-                        row.last_order_message = Some(format!(
-                            "주문 결과 불명확 — 주문이력 대사 전 재전송 금지: {err}"
-                        ));
+                        row.last_order_message = Some(
+                            "주문 전송 결과를 확인하지 못해 주문 내역을 확인할 때까지 다시 보내지 않습니다"
+                                .to_string(),
+                        );
                         updated.runtime.total_failures += 1;
                         super::portfolio_risk::push_order_attempt(
                             &mut updated.runtime.order_attempts,
@@ -3723,7 +3723,7 @@ impl WatchBotManager {
                                 "error",
                                 Some(&row.code),
                                 Some(&row.name),
-                                format!("{} 주문 실패: {}", candidate.signal_label, err),
+                                "주문 결과 미확인 — 주문 내역 확인 전 재전송 안 함".to_string(),
                                 false,
                                 None,
                             ),
@@ -3835,7 +3835,7 @@ impl WatchBotManager {
                 "cycle_complete"
             },
             if runtime_event.is_some() {
-                "실시간 사건 평가와 원장 저장을 마쳤습니다."
+                "실시간 사건 평가와 저장을 마쳤습니다."
             } else {
                 "이번 감시 사이클 저장을 마치고 다음 실행을 기다립니다."
             },
@@ -4074,7 +4074,7 @@ async fn n18_kis_credentials(
         let auth = state
             .auth
             .as_ref()
-            .ok_or_else(|| "KIS environment not loaded".to_string())?;
+            .ok_or_else(|| "한국투자증권 연결 설정이 없습니다".to_string())?;
         *cached = Some(
             auth.credentials(mode, "execution")
                 .await
@@ -4125,7 +4125,7 @@ async fn place_broker_stop(
     let odno = pick(out, "ODNO", "odno");
     let org = pick(out, "KRX_FWDG_ORD_ORGNO", "krx_fwdg_ord_orgno");
     if odno.is_empty() {
-        return Err("broker stop accepted but no order number returned".to_string());
+        return Err("증권사가 보호 주문을 받았지만 주문번호를 돌려주지 않았습니다".to_string());
     }
     Ok((odno, org))
 }
@@ -4165,7 +4165,7 @@ async fn cancel_broker_stop(
         .await
         .and_then(|payload| {
             if payload.get("rt_cd").and_then(serde_json::Value::as_str) == Some("0") { Ok(()) }
-            else { Err(anyhow::anyhow!("KIS cancel response has no positive confirmation")) }
+            else { Err(anyhow::anyhow!("한국투자증권 취소 응답에서 취소 성공을 확인하지 못했습니다")) }
         })
         .map_err(|e| e.to_string())
 }

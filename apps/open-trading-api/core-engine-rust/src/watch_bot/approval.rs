@@ -18,15 +18,15 @@ pub(super) fn admit_legacy_policy(
     approval_mode: &str,
 ) -> Result<(), String> {
     if job.config.dry_run {
-        return Err("dry-run job does not require approval-policy admission".to_string());
+        return Err("가상 매매 작업은 실주문 승인 설정이 필요 없습니다".to_string());
     }
     if job.config.approval_policy_version >= CURRENT_APPROVAL_POLICY_VERSION {
-        return Err("approval policy was already admitted".to_string());
+        return Err("실주문 승인 방식은 이미 확정되었습니다".to_string());
     }
     job.config.approval_mode = match approval_mode.trim().to_ascii_lowercase().as_str() {
         "automatic" => "automatic".to_string(),
         "manual" => "manual".to_string(),
-        _ => return Err("approval_mode must be manual or automatic".to_string()),
+        _ => return Err("실주문 승인은 수동 또는 자동 중 하나를 선택해야 합니다".to_string()),
     };
     job.config.approval_policy_version = CURRENT_APPROVAL_POLICY_VERSION;
     job.config.updated_at = now_rfc3339();
@@ -93,15 +93,18 @@ pub(super) fn decide_candidate(
     let row = rows
         .iter_mut()
         .find(|row| row.id == candidate_id)
-        .ok_or_else(|| format!("approval candidate not found: {candidate_id}"))?;
+        .ok_or_else(|| "승인 후보를 찾을 수 없습니다".to_string())?;
     if row.status != "pending" {
-        return Err(format!("approval candidate is already {}", row.status));
+        return Err("이미 처리된 승인 후보입니다".to_string());
     }
     match decision.trim().to_ascii_lowercase().as_str() {
         "approve" => {
             let quantity = quantity.unwrap_or(row.proposed_quantity);
             if quantity == 0 || quantity > row.proposed_quantity {
-                return Err("approved quantity must be within 1..=proposed_quantity".to_string());
+                return Err(format!(
+                    "승인 수량은 1주부터 {}주까지 입력할 수 있습니다",
+                    row.proposed_quantity
+                ));
             }
             row.status = "approved".to_string();
             row.approved_quantity = Some(quantity);
@@ -110,7 +113,7 @@ pub(super) fn decide_candidate(
             row.status = "rejected".to_string();
             row.approved_quantity = None;
         }
-        _ => return Err("decision must be approve or reject".to_string()),
+        _ => return Err("승인 또는 거절 중 하나를 선택해야 합니다".to_string()),
     }
     row.decided_at = Some(now_rfc3339());
     row.decision_note = note

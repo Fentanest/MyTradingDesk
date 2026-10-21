@@ -193,7 +193,7 @@ pub(super) fn volatility_target_quantity(
     max_scale: f64,
 ) -> Result<VolatilitySizingDecision, String> {
     let annual_bars = bars_per_year(timeframe)
-        .ok_or_else(|| format!("변동성 연율화 미지원 timeframe: {timeframe}"))?;
+        .ok_or_else(|| "이 전략 캔들 기준은 변동성 계산을 지원하지 않습니다".to_string())?;
     if !(target_annual_pct.is_finite() && target_annual_pct > 0.0) {
         return Err("변동성 목표가 유한한 양수여야 합니다".to_string());
     }
@@ -408,7 +408,7 @@ pub(super) fn activity_block_reason(
                 .unwrap_or(false)
         {
             return Some(format!(
-                "최근 주문 거부/불명확 비율 {:.1}%가 한도 {:.1}%를 넘어 신규 BUY를 중단합니다.",
+                "최근 주문 거부/불명확 비율 {:.1}%가 한도 {:.1}%를 넘어 신규 매수를 멈춥니다.",
                 rejection_rate_pct.unwrap_or_default(),
                 limit
             ));
@@ -440,7 +440,7 @@ pub(super) fn exposure_block_reason(
     if let Some(limit) = policy.max_account_gross_exposure_pct {
         if pct(next_gross) > limit {
             return Some(format!(
-                "계좌 gross 노출 {:.2}%가 한도 {:.2}%를 넘습니다.",
+                "계좌 총보유 비중 {:.2}%가 상한 {:.2}%를 넘습니다.",
                 pct(next_gross),
                 limit
             ));
@@ -453,7 +453,7 @@ pub(super) fn exposure_block_reason(
     if let Some(limit) = policy.max_account_net_exposure_pct {
         if pct(next_net) > limit {
             return Some(format!(
-                "계좌 net 노출 {:.2}%가 한도 {:.2}%를 넘습니다.",
+                "계좌 순보유 비중 {:.2}%가 상한 {:.2}%를 넘습니다.",
                 pct(next_net),
                 limit
             ));
@@ -487,7 +487,7 @@ pub(super) fn exposure_block_reason(
             .is_none()
     {
         return Some(format!(
-            "{symbol}의 sector 분류가 없어 신규 BUY를 차단합니다."
+            "{symbol}의 업종 분류가 없어 신규 매수를 막았습니다."
         ));
     }
     if classification_limits
@@ -498,12 +498,12 @@ pub(super) fn exposure_block_reason(
             .is_none()
     {
         return Some(format!(
-            "{symbol}의 sector 분류 출처가 없어 신규 BUY를 차단합니다."
+            "{symbol}의 업종 분류 출처가 없어 신규 매수를 막았습니다."
         ));
     }
     if policy.max_sector_exposure_pct.is_some() && !usage.unclassified_symbols.is_empty() {
         return Some(format!(
-            "계좌 보유 종목의 sector 분류가 불완전합니다: {}",
+            "업종 분류가 없는 계좌 보유 종목: {}",
             usage.unclassified_symbols.join(",")
         ));
     }
@@ -517,7 +517,7 @@ pub(super) fn exposure_block_reason(
             .saturating_add(candidate_amount);
         if pct(next) > limit {
             return Some(format!(
-                "sector {sector} 노출 {:.2}%가 한도 {:.2}%를 넘습니다.",
+                "업종 {sector} 보유 비중 {:.2}%가 상한 {:.2}%를 넘습니다.",
                 pct(next),
                 limit
             ));
@@ -526,7 +526,7 @@ pub(super) fn exposure_block_reason(
     if let (Some(limit), Some(classification)) = (policy.max_factor_exposure_pct, classification) {
         if classification.factors.is_empty() {
             return Some(format!(
-                "{symbol}의 factor 분류가 없어 신규 BUY를 차단합니다."
+                "{symbol}의 요인 분류가 없어 신규 매수를 막았습니다."
             ));
         }
         for factor in &classification.factors {
@@ -538,7 +538,7 @@ pub(super) fn exposure_block_reason(
                 .saturating_add(candidate_amount);
             if pct(next) > limit {
                 return Some(format!(
-                    "factor {factor} 노출 {:.2}%가 한도 {:.2}%를 넘습니다.",
+                    "요인 {factor} 보유 비중 {:.2}%가 상한 {:.2}%를 넘습니다.",
                     pct(next),
                     limit
                 ));
@@ -623,7 +623,7 @@ pub(super) fn aligned_return_correlation(
         .collect::<Vec<_>>();
     paired.sort_by_key(|row| row.0);
     if paired.len() < 3 {
-        return Err("상관 산출의 공통 timestamp 수가 부족합니다".to_string());
+        return Err("상관 계산에 쓸 공통 봉이 부족합니다".to_string());
     }
     let left_mean = paired.iter().map(|row| row.1).sum::<f64>() / paired.len() as f64;
     let right_mean = paired.iter().map(|row| row.2).sum::<f64>() / paired.len() as f64;
@@ -1006,7 +1006,7 @@ mod tests {
         assert_eq!(usage.gross_exposure, 350);
         assert_eq!(usage.sector_exposure.get("tech"), Some(&350));
         let reason = exposure_block_reason(&policy, &usage, "BBB", 100).unwrap();
-        assert!(reason.contains("sector tech"));
+        assert!(reason.contains("업종 tech"));
         // SELL has no call site into this BUY-only gate; the pure exposure gate
         // itself remains deterministic for candidate additions.
         assert!(

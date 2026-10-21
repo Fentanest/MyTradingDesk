@@ -1186,7 +1186,7 @@ fn evaluate_condition_node_with_alignment(
     let mode = read_string(&node.data, "mode").unwrap_or_else(|| "condition".to_string());
     if mode == "expression" {
         let expression = read_string(&node.data, "expression")
-            .ok_or_else(|| format!("expression node {} is missing expression", node.id))?;
+            .ok_or_else(|| format!("수식 조건 {}이(가) 비어 있습니다", node.title))?;
         return eval_to_bool(
             &expression,
             &ExpressionContext {
@@ -1414,10 +1414,8 @@ fn exact_event_entrypoints(
             | "order_fill"
             | "position_closed"
     ) {
-        return Err(format!(
-            "unsupported graph evaluation event `{}`",
-            event.kind
-        ));
+        tracing::warn!(event = %event.kind, "unsupported graph evaluation event");
+        return Err("지원하지 않는 평가 시점입니다".to_string());
     }
     let matching = plan
         .entrypoints
@@ -1433,10 +1431,8 @@ fn exact_event_entrypoints(
         .collect::<HashSet<_>>();
     if let Some(entrypoint_id) = event.entrypoint_id.as_deref() {
         if matching.is_empty() {
-            return Err(format!(
-                "graph event `{}` does not match entrypoint `{entrypoint_id}`",
-                event.kind
-            ));
+            tracing::warn!(event = %event.kind, entrypoint_id, "graph event does not match entrypoint");
+            return Err("평가 시점이 전략의 시작 단계와 맞지 않습니다".to_string());
         }
     }
     Ok(matching)
@@ -2237,7 +2233,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             action: Action::Hold,
             size: GraphOrderSize::Full,
             position_adjustment: false,
-            reason: "graph runtime: no entrypoint for event".to_string(),
+            reason: "이 평가 시점에 해당하는 조건 없음".to_string(),
             immediate_state_updates: BTreeMap::new(),
             post_fill_state_updates: BTreeMap::new(),
         });
@@ -2376,7 +2372,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             action: Action::Hold,
             size: GraphOrderSize::Full,
             position_adjustment: false,
-            reason: "graph runtime conflict: buy and sell matched on the same bar".to_string(),
+            reason: "매수·매도 조건 동시 충족 — 주문 안 함".to_string(),
             immediate_state_updates,
             post_fill_state_updates: BTreeMap::new(),
         });
@@ -2408,7 +2404,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             action: Action::Sell,
             size,
             position_adjustment,
-            reason: risk_reasons.get(&action.id).map_or_else(|| format!("graph exit matched: {}", action.title), |reason| (*reason).to_string()),
+            reason: risk_reasons.get(&action.id).map_or_else(|| format!("청산 조건 충족: {}", action.title), |reason| (*reason).to_string()),
             immediate_state_updates,
             post_fill_state_updates,
         });
@@ -2441,7 +2437,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             action: Action::Buy,
             size,
             position_adjustment,
-            reason: format!("graph entry matched: {}", action.title),
+            reason: format!("진입 조건 충족: {}", action.title),
             immediate_state_updates,
             post_fill_state_updates,
         });
@@ -2450,9 +2446,9 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     let reason = if let Some(reason) = entry_block_reason {
         reason
     } else if immediate_state_updates.is_empty() {
-        "graph runtime: no signal".to_string()
+        "신호 없음".to_string()
     } else {
-        "graph runtime: state updated without order".to_string()
+        "상태만 갱신 — 주문 없음".to_string()
     };
     Ok(RuntimeGraphSignal {
         action: Action::Hold,

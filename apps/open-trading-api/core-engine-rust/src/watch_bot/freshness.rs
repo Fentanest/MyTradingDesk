@@ -82,7 +82,7 @@ pub(super) fn observe_protection(
     if required && live.is_none() && alerted_this_cycle.insert(row.code.to_ascii_uppercase()) {
         push_event(events, new_event("protective_price_unavailable", "critical",
             Some(&row.code), Some(&row.name),
-            "신선한 시세가 없어 보호가격 판단을 보류합니다. 기존 브로커 보호 주문은 유지합니다.".into(),
+            "최근 시세가 없어 보호 가격 판단을 보류합니다. 증권사에 걸어 둔 보호 주문은 유지합니다.".into(),
             config.dry_run, None));
     }
     live.and_then(|q| {

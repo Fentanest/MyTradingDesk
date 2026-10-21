@@ -68,7 +68,7 @@ pub(super) fn digest(state: &EngineState, config: &WatchBotJobConfig) -> Result<
         // some preserved document keys and must not be used as the hash source.
         let raw = crate::strategy_candidates(&state.data_root, &config.strategy_id).into_iter()
             .find_map(|p| std::fs::read_to_string(p).ok())
-            .ok_or_else(|| format!("strategy not found: {}", config.strategy_id))?;
+            .ok_or_else(|| format!("전략을 찾을 수 없습니다: {}", config.strategy_id))?;
         serde_yaml::from_str::<Value>(&raw).map_err(|e| e.to_string())?
     };
     document_digest(document, &config.params, &config.signal_timeframe, config.market_session.as_deref().unwrap_or_default())
@@ -86,7 +86,7 @@ pub(super) fn validate_combination(state: &EngineState, config: &WatchBotJobConf
                 .risk.and_then(|r| r.regime_guard).is_some_and(|r| r.bull_sell_fraction.is_some())
         };
         if present || settings.regime.is_some_and(|r| r.bull_sell_fraction.is_some()) {
-            return Err("RISK_BROKER_STOP_FRACTION_UNSUPPORTED: regime_guard.bull_sell_fraction + use_broker_stop".into());
+            return Err("RISK_BROKER_STOP_FRACTION_UNSUPPORTED: regime_guard.bull_sell_fraction + use_broker_stop: '브로커 잔류 보호스톱'과 '강세장 일반 매도 비율'은 함께 쓸 수 없습니다 — 둘 중 하나를 빼세요".into());
         }
     }
     Ok(())

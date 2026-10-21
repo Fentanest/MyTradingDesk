@@ -89,12 +89,12 @@ pub(super) fn bind_live_order_intent(
 ) -> Result<(), String> {
     let broker_order_id = broker_order_id.trim();
     if broker_order_id.is_empty() {
-        return Err("broker order id is empty".to_string());
+        return Err("증권사 주문번호가 비어 있습니다".to_string());
     }
     let target = fills
         .iter()
         .find(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
-        .ok_or_else(|| format!("live order intent not found: {intent_id}"))?;
+        .ok_or_else(|| "저장된 주문 기록을 찾을 수 없습니다".to_string())?;
     let target_key = order_identity(
         &fill_order_date(target),
         broker_order_id,
@@ -118,7 +118,7 @@ pub(super) fn bind_live_order_intent(
     let fill = fills
         .iter_mut()
         .find(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
-        .ok_or_else(|| format!("live order intent not found: {intent_id}"))?;
+        .ok_or_else(|| "저장된 주문 기록을 찾을 수 없습니다".to_string())?;
     fill.order_id = Some(broker_order_id.to_string());
     fill.broker_order_bound_at = Some(now_rfc3339());
     fill.reconciliation_status = Some("submitted".to_string());
@@ -134,7 +134,7 @@ pub(super) fn mark_live_order_intent_unknown(
     let fill = fills
         .iter_mut()
         .find(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
-        .ok_or_else(|| format!("live order intent not found: {intent_id}"))?;
+        .ok_or_else(|| "저장된 주문 기록을 찾을 수 없습니다".to_string())?;
     let rejected = error.contains("(rt_cd=") || error.contains(", rt_cd=") || error.starts_with("submission_rejected:") || error.starts_with("submission_not_sent:");
     fill.reconciliation_status = Some(if rejected { "rejected" } else { "submission_unknown" }.to_string());
     if rejected {
@@ -144,7 +144,15 @@ pub(super) fn mark_live_order_intent_unknown(
         }
     }
     fill.reconciled_at = Some(now_rfc3339());
-    let message = format!("주문 전송 결과 불명확 — 주문이력 대사 전 재전송 금지: {error}");
+    tracing::warn!(%intent_id, %error, rejected, "live order submission failed");
+    let message = if error.starts_with("submission_not_sent:") {
+        "주문을 보내지 못했습니다"
+    } else if rejected {
+        "증권사가 주문을 거부했습니다"
+    } else {
+        "주문 전송 결과를 알 수 없어 주문 내역을 확인할 때까지 다시 보내지 않습니다"
+    }
+    .to_string();
     fill.note = Some(match fill.note.take() {
         Some(note) if !note.trim().is_empty() => format!("{note}; {message}"),
         _ => message,
@@ -226,7 +234,7 @@ pub(super) fn apply_runtime_fill_event(
     money: WatchBotMoney,
 ) -> Result<bool, String> {
     if event.kind != "order_fill" {
-        return Err(format!("not an order_fill event: {}", event.kind));
+        return Err("체결 사건이 아닙니다".to_string());
     }
     let order_id = event.order_id.as_deref().unwrap_or_default().trim();
     let event_side = event.side.as_deref().unwrap_or_default().trim();
@@ -251,8 +259,8 @@ pub(super) fn apply_runtime_fill_event(
         })
         .ok_or_else(|| {
             format!(
-                "fill event is not owned by this job: provider={} order_id={} symbol={}",
-                event.provider, order_id, event.symbol
+                "이 작업이 낸 주문의 체결이 아닙니다 (주문 {}, 종목 {})",
+                order_id, event.symbol
             )
         })?;
     let submitted = fill.submitted_quantity.unwrap_or(fill.quantity);
@@ -262,7 +270,7 @@ pub(super) fn apply_runtime_fill_event(
         .and_then(serde_json::Value::as_u64);
     if cumulative_qty.is_some_and(|quantity| quantity > submitted) {
         return Err(format!(
-            "cumulative fill exceeds owned submission: cumulative={}, submitted={submitted}",
+            "누적 체결 수량 {}주가 주문 수량 {submitted}주보다 많습니다",
             cumulative_qty.unwrap_or_default()
         ));
     }
@@ -278,7 +286,7 @@ pub(super) fn apply_runtime_fill_event(
     let remaining = submitted.saturating_sub(fill.quantity);
     if delta_qty == 0 || delta_qty > remaining {
         return Err(format!(
-            "fill delta exceeds owned remaining quantity: delta={delta_qty}, remaining={remaining}"
+            "체결 수량 {delta_qty}주가 남은 주문 수량 {remaining}주와 맞지 않습니다"
         ));
     }
     let previous_gross = fill
@@ -294,7 +302,7 @@ pub(super) fn apply_runtime_fill_event(
         .filter(|price| *price > 0)
         .unwrap_or_else(|| money.to_ledger(event.fill_price.unwrap_or_default()));
     if event_price == 0 {
-        return Err("fill event price cannot be represented in the job ledger".to_string());
+        return Err("체결 가격을 기록할 수 없습니다".to_string());
     }
     let previous_quantity = fill.quantity;
     let next_quantity = previous_quantity.saturating_add(delta_qty);
@@ -888,7 +896,7 @@ mod tests {
             let mut job: super::super::WatchBotPersistedJob = serde_json::from_value(
                 serde_json::json!({"config":{"id":"us-fill","name":"US fill","strategy_name":"fixture"}}),
             ).unwrap();
-            assert!(super::super::event_runtime::accept_runtime_event(&mut job, event).unwrap_err().contains("market"));
+            assert!(super::super::event_runtime::accept_runtime_event(&mut job, event).unwrap_err().contains("시장"));
             assert!(job.runtime_events.is_empty());
         }
     }

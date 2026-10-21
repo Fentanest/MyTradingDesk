@@ -69,13 +69,13 @@ fn evaluation_contention_telemetry(
     if contention_exhausted {
         (
             "degraded",
-            "평가 CAS 경합 재시도 예산을 소진해 설정된 poll 주기로 물러났습니다.",
+            "동시 저장이 겹쳐 이번 평가를 다음 주기로 미뤘습니다.",
             u64::from(contention_attempt),
         )
     } else {
         (
             "running",
-            "평가 CAS 경합 예산이 정상 범위입니다.",
+            "평가 정상",
             u64::from(contention_attempt),
         )
     }
@@ -122,7 +122,7 @@ impl WatchBotManager {
                 "runtime-event-queue",
                 "running",
                 &format!(
-                    "bounded ingress/serial queue 각 {}건 · quote OHLCV 병합 · 비-quote 무손실 backpressure",
+                    "실시간 사건 대기열 가동 (최대 {}건)",
                     super::event_runtime::MAX_RUNTIME_EVENT_QUEUE
                 ),
                 0,
@@ -271,7 +271,7 @@ impl WatchBotManager {
                                         &job_id,
                                         "runtime-event-contention",
                                         "degraded",
-                                        "선두 durable 사건의 CAS 경합이 계속되어 원문·순서를 보존한 채 다음 주기까지 대기합니다.",
+                                        "동시 저장이 계속 겹쳐 실시간 사건을 순서대로 보존하고 다음 주기에 다시 처리합니다.",
                                         event_contention_attempt as u64,
                                     )
                                     .await;
@@ -396,7 +396,7 @@ impl WatchBotManager {
                             "runtime-event-queue",
                             "running",
                             &format!(
-                                "queue={}/{} · quote 병합={} · ingress 포화={} · 애플리케이션 드롭=0",
+                                "실시간 사건 대기 {}/{}건 · 시세 병합 {}건 · 대기열 포화 {}회",
                                 event_queue.len(),
                                 super::event_runtime::MAX_RUNTIME_EVENT_QUEUE,
                                 coalesced,
@@ -535,7 +535,7 @@ impl WatchBotManager {
             .await
             .get(&key)
             .cloned()
-            .ok_or_else(|| format!("runtime event queue is not running: {job_id}"))?;
+            .ok_or_else(|| "작업이 실행 중이 아니어서 실시간 사건을 받을 수 없습니다".to_string())?;
         if ingress.sender.capacity() == 0 {
             ingress.saturations.fetch_add(1, Ordering::Relaxed);
         }
@@ -543,7 +543,7 @@ impl WatchBotManager {
             .sender
             .send(event)
             .await
-            .map_err(|_| format!("runtime event queue is closed: {job_id}"))
+            .map_err(|_| "작업이 멈춰 실시간 사건을 받을 수 없습니다".to_string())
     }
 
     async fn accept_job_runtime_event(
@@ -560,7 +560,7 @@ impl WatchBotManager {
             {
                 let guard = self.inner.lock().await;
                 guard.workspaces.get(&key).cloned().ok_or_else(|| {
-                    format!("workspace not found: {user_id}/{mode}/{workspace_kind}")
+                    "작업 저장소를 찾을 수 없습니다".to_string()
                 })?
             };
         let _commit = acquire_workspace_commit(data_root, &snapshot).await;
@@ -574,7 +574,7 @@ impl WatchBotManager {
                 .jobs
                 .iter_mut()
                 .find(|job| job.config.id == job_id)
-                .ok_or_else(|| format!("job not found: {job_id}"))?;
+                .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
             let accepted = super::event_runtime::accept_runtime_event(job, event)?;
             if accepted != super::event_runtime::RuntimeEventAccept::Accepted {
                 return Ok(());
@@ -582,7 +582,7 @@ impl WatchBotManager {
             set_runtime_checkpoint(
                 &mut job.runtime,
                 "event_accepted",
-                "실시간 사건을 지속 큐에 기록했습니다.",
+                "실시간 사건을 저장했습니다.",
             );
             touch_workspace_job(&mut candidate, job_id)?;
             candidate.updated_at = now_rfc3339();
@@ -615,7 +615,10 @@ impl WatchBotManager {
                 Ok::<_, String>(candidate)
             })
             .await
-            .map_err(|error| format!("workspace durable commit task failed: {error}"))??;
+            .map_err(|error| {
+                tracing::warn!(%error, "workspace durable commit task failed");
+                "작업 저장 실패".to_string()
+            })??;
             let candidate = saved;
 
             #[cfg(test)]
@@ -686,11 +689,13 @@ impl WatchBotManager {
                 let mut guard = manager.inner.lock().await;
                 match replay {
                     Ok(Ok(recovered)) => {
+                        tracing::warn!(%publication_error, "workspace publication reconciled from durable head");
                         guard.workspaces.insert(key.clone(), recovered);
-                        Err(format!("workspace publication reconciled from durable head: {publication_error}"))
+                        Err("작업 상태 저장이 겹쳐 저장된 상태로 되돌렸습니다".to_string())
                     }
                     failure => {
-                        let reason = format!("workspace publication recovery failed: {failure:?}; publication={publication_error}");
+                        tracing::warn!(?failure, %publication_error, "workspace publication recovery failed");
+                        let reason = "작업 상태 복구 실패".to_string();
                         guard
                             .unavailable_workspaces
                             .insert(key.clone(), reason.clone());
@@ -708,7 +713,10 @@ impl WatchBotManager {
         });
         publication
             .await
-            .map_err(|error| format!("workspace publication task failed: {error}"))?
+            .map_err(|error| {
+                tracing::warn!(%error, "workspace publication task failed");
+                "작업 저장 실패".to_string()
+            })?
     }
 
     async fn record_runtime_event_failure(
@@ -729,7 +737,7 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         super::event_runtime::mark_runtime_event_failed(job, dedupe_key, error)?;
         job.runtime.last_error = Some(error.to_string());
         set_runtime_checkpoint(
@@ -821,16 +829,11 @@ impl WatchBotManager {
             .jobs
             .iter()
             .position(|job| job.config.id == scope.job_id)
-            .ok_or_else(|| format!("job not found: {}", scope.job_id))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         let current_revision = workspace.jobs[index].runtime.state_revision;
         if current_revision != expected_revision {
-            return Err(format!(
-                "{}: job={} expected={} current={}",
-                super::workspace::STALE_JOB_COMMIT_PREFIX,
-                scope.job_id,
-                expected_revision,
-                current_revision
-            ));
+            tracing::debug!(job_id = %scope.job_id, expected_revision, current_revision, "stale watch-job commit");
+            return Err(super::workspace::STALE_JOB_COMMIT_PREFIX.to_string());
         }
         let durable_snapshot = workspace.clone();
         if !super::observation::accept_first_trades(&mut workspace.jobs[index], facts) {
@@ -844,7 +847,7 @@ impl WatchBotManager {
             .iter()
             .find(|job| job.config.id == scope.job_id)
             .cloned()
-            .ok_or_else(|| format!("job not found after observation commit: {}", scope.job_id))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         Ok(Some((revision, published)))
     }
 
@@ -870,26 +873,21 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         if job.runtime.state_revision != expected_revision {
-            return Err(format!(
-                "{}: job={} expected={} current={}",
-                super::workspace::STALE_JOB_COMMIT_PREFIX,
-                job_id,
-                expected_revision,
-                job.runtime.state_revision
-            ));
+            tracing::debug!(%job_id, expected_revision, current_revision = job.runtime.state_revision, "stale watch-job commit");
+            return Err(super::workspace::STALE_JOB_COMMIT_PREFIX.to_string());
         }
         let intent_id = intent
             .client_intent_id
             .as_deref()
-            .ok_or_else(|| "live order intent id is missing".to_string())?;
+            .ok_or_else(|| "주문 식별번호가 없어 주문을 보내지 않았습니다".to_string())?;
         if job
             .fills
             .iter()
             .any(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
         {
-            return Err(format!("live order intent already exists: {intent_id}"));
+            return Err("같은 주문이 이미 저장되어 있어 다시 보내지 않았습니다".to_string());
         }
         let money = resolve_job_money(&job.config.stocks)?;
         super::ownership::ensure_job_ownership(job, data_root, money);
@@ -902,7 +900,7 @@ impl WatchBotManager {
         set_runtime_checkpoint(
             &mut job.runtime,
             "order_intent_persisted",
-            format!("주문 intent {intent_id}를 외부 제출 전에 저장했습니다."),
+            "주문을 증권사 전송 전에 저장했습니다.",
         );
         let revision = touch_workspace_job(workspace, job_id)?;
         workspace.updated_at = now_rfc3339();
@@ -931,7 +929,7 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         let current_revision = job.runtime.state_revision;
         bind_live_order_intent(&mut job.fills, intent_id, broker_order_id)?;
         if let Some(fill) = job
@@ -947,19 +945,14 @@ impl WatchBotManager {
         set_runtime_checkpoint(
             &mut job.runtime,
             "broker_order_bound",
-            format!("주문 intent {intent_id}에 broker order id를 결합했습니다."),
+            format!("증권사 주문번호 {broker_order_id}를 기록했습니다."),
         );
         let revision = touch_workspace_job(workspace, job_id)?;
         workspace.updated_at = now_rfc3339();
         save_workspace_file_or_restore(data_root, workspace, durable_snapshot)?;
         if current_revision != expected_revision {
-            return Err(format!(
-                "{} after durable broker binding: job={} expected={} current={}",
-                super::workspace::STALE_JOB_COMMIT_PREFIX,
-                job_id,
-                expected_revision,
-                current_revision
-            ));
+            tracing::debug!(%job_id, expected_revision, current_revision, "stale watch-job commit after durable broker binding");
+            return Err(super::workspace::STALE_JOB_COMMIT_PREFIX.to_string());
         }
         Ok(revision)
     }
@@ -984,26 +977,21 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         let current_revision = job.runtime.state_revision;
         mark_live_order_intent_unknown(&mut job.fills, intent_id, error)?;
         job.runtime.last_error = Some(error.to_string());
         set_runtime_checkpoint(
             &mut job.runtime,
             "order_submission_unknown",
-            "주문 전송 결과가 불명확해 주문이력 대사 전 재전송을 차단합니다.",
+            "주문 전송 결과를 알 수 없어 주문 내역을 확인할 때까지 다시 보내지 않습니다.",
         );
         let revision = touch_workspace_job(workspace, job_id)?;
         workspace.updated_at = now_rfc3339();
         save_workspace_file_or_restore(data_root, workspace, durable_snapshot)?;
         if current_revision != expected_revision {
-            return Err(format!(
-                "{} after durable unknown-outcome mark: job={} expected={} current={}",
-                super::workspace::STALE_JOB_COMMIT_PREFIX,
-                job_id,
-                expected_revision,
-                current_revision
-            ));
+            tracing::debug!(%job_id, expected_revision, current_revision, "stale watch-job commit after durable unknown-outcome mark");
+            return Err(super::workspace::STALE_JOB_COMMIT_PREFIX.to_string());
         }
         Ok(revision)
     }
@@ -1025,13 +1013,13 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         job.runtime.status = "error".to_string();
         job.runtime.last_error = Some(error.to_string());
         set_runtime_checkpoint(
             &mut job.runtime,
             "loop_error",
-            format!("워치 루프 오류: {error}"),
+            format!("감시 실행 오류: {error}"),
         );
         push_event(
             &mut job.events,
@@ -1040,7 +1028,7 @@ impl WatchBotManager {
                 "error",
                 None,
                 None,
-                format!("watch loop error: {error}"),
+                format!("감시 실행 오류: {error}"),
                 job.config.dry_run,
                 None,
             ),
@@ -1069,7 +1057,7 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         if let Some(status) = status {
             job.runtime.status = status.to_string();
         }
@@ -1096,7 +1084,7 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         if let Some(metrics) =
             self.last_cycle_metrics(&runtime_key(user_id, mode, workspace_kind, job_id))
         {
@@ -1459,7 +1447,7 @@ mod tests {
                     .set_next_run_at(&root_text, user, mode, kind, job_id, "2026-09-21T00:01:00Z")
                     .await
                     .unwrap_err();
-                assert!(error.contains("busy"));
+                assert!(error.contains("다른 저장이 진행 중"));
                 assert!(!manager
                     .inner
                     .lock()
@@ -1524,7 +1512,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                error.contains("busy"),
+                error.contains("다른 저장이 진행 중"),
                 "save must be fenced during replay: {error}"
             );
             let guard = manager.inner.lock().await;
@@ -1556,21 +1544,21 @@ mod tests {
             if case == "ordinary" {
                 result.unwrap();
             } else if case == "corrupt" {
-                assert!(result.unwrap_err().contains("recovery failed"));
+                assert!(result.unwrap_err().contains("작업 상태 복구 실패"));
             } else {
-                assert!(result.unwrap_err().contains("reconciled from durable head"));
+                assert!(result.unwrap_err().contains("저장된 상태로 되돌렸습니다"));
             }
         }
         let memory = manager.inner.lock().await.workspaces[&key].clone();
         if case == "corrupt" {
             assert!(
-                manager.inner.lock().await.unavailable_workspaces[&key].contains("recovery failed")
+                manager.inner.lock().await.unavailable_workspaces[&key].contains("작업 상태 복구 실패")
             );
             assert!(manager
                 .set_next_run_at(&root_text, user, mode, kind, job_id, "2026-09-21T00:02:00Z")
                 .await
                 .unwrap_err()
-                .contains("unavailable"));
+                .contains("작업 저장소를 사용할 수 없습니다"));
         } else {
             let recovered = super::super::persistence::replay_workspace_after_publication_failure(
                 &root_text, &memory,
@@ -2137,7 +2125,7 @@ mod tests {
         );
         let (status, message, retries) = evaluation_contention_telemetry(true, 4);
         assert_eq!(status, "degraded");
-        assert!(message.contains("poll 주기"));
+        assert!(message.contains("다음 주기"));
         assert_eq!(retries, 4);
         assert_ne!(status, "error");
     }

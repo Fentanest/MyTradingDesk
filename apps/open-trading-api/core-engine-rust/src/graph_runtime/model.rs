@@ -13,7 +13,7 @@ use crate::indicator_map::resolve_indicator;
 use crate::parser::{Condition, Indicator, KisStrategy, LogicNode, StateVariable};
 
 const EMPTY_INDICATOR_SERIES_RISK: &str =
-    "그대로 두면 지표 계열이 통째로 비어(NaN) 조건이 항상 거짓이 됩니다.";
+    "이대로는 이 지표를 쓰는 조건이 항상 거짓이 됩니다.";
 
 pub const WATCH_BOT_GRAPH_TRIGGERS: [&str; 6] = [
     "bar_close",
@@ -369,24 +369,30 @@ pub fn resolve_runtime_benchmark_target(
         (RuntimeBenchmarkMarket::Us, "dji") => "dji",
         (_, "ndx") => {
             return Err(
-                "SERIES_TARGET_UNSUPPORTED: indicators.benchmark_target: NASDAQ 100(ndx)은 LS t3518 지원 목록에 없어 benchmark로 사용할 수 없습니다"
+                "SERIES_TARGET_UNSUPPORTED: indicators.benchmark_target: NASDAQ 100은 벤치마크로 쓸 수 없습니다 — 다른 벤치마크를 고르세요"
                     .to_string(),
             )
         }
         (RuntimeBenchmarkMarket::Kospi, other) => {
-            return Err(format!(
-                "SERIES_TARGET_UNSUPPORTED: indicators.benchmark_target: KOSPI 종목 benchmark는 auto/kospi/kospi200만 허용됩니다: {other}"
-            ))
+            tracing::warn!(requested = other, "unsupported KOSPI benchmark target");
+            return Err(
+                "SERIES_TARGET_UNSUPPORTED: indicators.benchmark_target: KOSPI 종목의 벤치마크는 자동·KOSPI·KOSPI200 중에서 고르세요"
+                    .to_string(),
+            )
         }
         (RuntimeBenchmarkMarket::Kosdaq, other) => {
-            return Err(format!(
-                "SERIES_TARGET_UNSUPPORTED: indicators.benchmark_target: KOSDAQ 종목 benchmark는 auto/kosdaq만 허용됩니다: {other}"
-            ))
+            tracing::warn!(requested = other, "unsupported KOSDAQ benchmark target");
+            return Err(
+                "SERIES_TARGET_UNSUPPORTED: indicators.benchmark_target: KOSDAQ 종목의 벤치마크는 자동·KOSDAQ 중에서 고르세요"
+                    .to_string(),
+            )
         }
         (RuntimeBenchmarkMarket::Us, other) => {
-            return Err(format!(
-                "SERIES_TARGET_UNSUPPORTED: indicators.benchmark_target: 미국 종목 benchmark는 auto/spx/comp/dji만 허용됩니다: {other}"
-            ))
+            tracing::warn!(requested = other, "unsupported US benchmark target");
+            return Err(
+                "SERIES_TARGET_UNSUPPORTED: indicators.benchmark_target: 미국 종목의 벤치마크는 자동·S&P 500·NASDAQ Composite·Dow Jones 중에서 고르세요"
+                    .to_string(),
+            )
         }
     };
     Ok(resolved.to_string())
@@ -479,10 +485,10 @@ pub fn collect_series_visibility(
                 out.insert(series_ref, visibility);
             }
             Some(existing) if *existing != visibility => {
-                return Err(format!(
-                    "보조 계열 {} {} 을(를) `forming` 과 완성 봉으로 섞어 참조할 수 없습니다 —                      조건들의 `candle_reference` 를 한쪽으로 통일하세요.",
-                    series_ref.target, series_ref.timeframe
-                ));
+                return Err(
+                    "같은 대상·봉 주기를 쓰는 조건들의 캔들 기준이 '현재 그려지고 있는 봉'과 완성 봉으로 섞여 있습니다 — 한쪽으로 맞추세요"
+                        .to_string(),
+                );
             }
             Some(_) => {}
         }
@@ -771,8 +777,9 @@ fn merge_optional_metadata(
     };
     if let Some(existing) = current.as_ref() {
         if existing != &next {
+            tracing::warn!(alias, field, existing = %existing, next = %next, "conflicting legacy indicator metadata");
             return Err(format!(
-                "legacy indicator alias `{alias}` is used with conflicting {field}: `{existing}` vs `{next}`"
+                "지표 {alias}이(가) 서로 다른 설정으로 두 번 쓰였습니다 — 한 가지 설정으로 맞추세요"
             ));
         }
         return Ok(());
@@ -847,7 +854,7 @@ fn insert_operand_from_string(
 ) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(format!("{prefix} operand is empty"));
+        return Err("조건에 비어 있는 비교 값이 있습니다".to_string());
     }
     if let Some(name) = trimmed
         .strip_prefix("$params.")
@@ -856,7 +863,7 @@ fn insert_operand_from_string(
         let value = params
             .get(name)
             .cloned()
-            .ok_or_else(|| format!("unknown runtime param reference: {trimmed}"))?;
+            .ok_or_else(|| format!("조건이 없는 파라미터 {trimmed}을(를) 참조합니다"))?;
         data.insert(format!("{prefix}_type"), Value::String("value".to_string()));
         data.insert(format!("{prefix}_value"), value);
         return Ok(());
@@ -930,7 +937,7 @@ fn insert_operand_from_string(
         data.insert(format!("{prefix}_value"), Value::from(number));
         return Ok(());
     }
-    Err(format!("unsupported {prefix} operand reference: {trimmed}"))
+    Err(format!("조건 값 {trimmed}을(를) 알 수 없습니다 — 지표 별칭·가격·숫자 중 하나로 고치세요"))
 }
 
 fn insert_operand_from_yaml(
@@ -949,8 +956,8 @@ fn insert_operand_from_yaml(
             data.insert(format!("{prefix}_value"), yaml_to_json(raw));
             Ok(())
         }
-        YamlValue::Null => Err(format!("{prefix} operand cannot be null")),
-        _ => Err(format!("{prefix} operand uses unsupported YAML shape")),
+        YamlValue::Null => Err("조건에 비어 있는 비교 값이 있습니다".to_string()),
+        _ => Err("조건의 비교 값 형식을 읽을 수 없습니다".to_string()),
     }
 }
 
@@ -1178,8 +1185,13 @@ fn append_strategy_logic_stage(
         if let Some(compare_to) = condition.compare_to.as_ref().or(condition.value.as_ref()) {
             insert_condition_right_operand(&mut node.data, compare_to, indicator_aliases, params)?;
         } else {
+            let stage_label = match stage {
+                "entry" => "진입",
+                "trading" => "보유 중",
+                _ => "청산",
+            };
             return Err(format!(
-                "legacy {stage} condition {} is missing compare_to/value",
+                "{stage_label} 조건 {}번에 비교 대상이 없습니다",
                 index + 1
             ));
         }
@@ -1320,14 +1332,14 @@ fn build_plan_from_legacy_strategy(
             .collect::<BTreeMap<_, _>>();
         if resolve_indicator(&indicator_id, output, &resolved_params).is_none() {
             if resolve_indicator(&indicator_id, "value", &resolved_params).is_some() {
-                return Err(format!("OUTPUT_UNSUPPORTED: indicators.{alias}.output={output}"));
+                return Err(format!("OUTPUT_UNSUPPORTED: indicators.{alias}.output={output}: 지표 {alias}에서 고른 출력은 계산할 수 없습니다 — 다른 출력을 고르세요"));
             }
             // 오래된 전략은 `id: ma_short`, `alias: ma(20)`처럼 실행 가능한 DSL
             // 식을 alias에 직접 넣기도 한다. 그 경우에는 기존 DSL 폴백으로 보내되,
             // alias까지 실행 불가능한 지표는 조립 단계에서 반드시 막는다.
             if legacy_alias_expression_is_executable(&alias) {
                 return Err(format!(
-                    "legacy indicator alias fallback required for `{alias}` (`{indicator_id}`)"
+                    "지표 {alias}은(는) 이 전략 구성에서 계산할 수 없습니다 — 지표를 다시 고르세요"
                 ));
             }
             return Err(format!(
@@ -1657,10 +1669,8 @@ pub(crate) fn build_plan_with_entrypoints(
 fn validate_graph_trigger(trigger: &str) -> Result<(), String> {
     let normalized = trigger.trim().to_ascii_lowercase();
     if !WATCH_BOT_GRAPH_TRIGGERS.contains(&normalized.as_str()) {
-        return Err(format!(
-            "watch-bot graph runtime does not support trigger `{trigger}`; supported triggers: {}",
-            WATCH_BOT_GRAPH_TRIGGERS.join(", ")
-        ));
+        tracing::warn!(trigger, "unsupported watch-bot graph trigger");
+        return Err("지원하지 않는 평가 시점이 있습니다 — 평가 시점을 다시 고르세요".to_string());
     }
     Ok(())
 }
@@ -1678,7 +1688,7 @@ fn prepare_condition_outputs(nodes: &mut Vec<RuntimeGraphNode>) -> Result<(), St
             if source.data.get("output").and_then(Value::as_str).unwrap_or("value") == output { continue; }
             let id = data_string(&source.data, "indicator_id").unwrap_or_default();
             let params = source.data.get("params").and_then(Value::as_object).map(|p| p.iter().map(|(k,v)| (k.clone(),v.clone())).collect()).unwrap_or_default();
-            if resolve_indicator(&id, &output, &params).is_none() { return Err(format!("OUTPUT_UNSUPPORTED: {}.{prefix}_output={output}", node.id)); }
+            if resolve_indicator(&id, &output, &params).is_none() { return Err(format!("OUTPUT_UNSUPPORTED: {}.{prefix}_output={output}: 지표 {alias}에서 고른 출력은 계산할 수 없습니다 — 다른 출력을 고르세요", node.id)); }
             let mut variant = source.clone();
             // Do not overwrite a user alias with a selected-output cache entry.
             let cache_alias = format!("{alias}:{output}");
@@ -1709,28 +1719,20 @@ fn validate_watch_bot_nodes(
     let mut seen_entrypoints = HashSet::new();
     for entrypoint in entrypoints {
         if entrypoint.id.trim().is_empty() {
-            return Err("watch-bot graph entrypoint id is required".to_string());
+            return Err("전략 구성 오류: 평가 시점 항목에 식별자가 없습니다".to_string());
         }
         if !seen_entrypoints.insert(entrypoint.id.as_str()) {
-            return Err(format!(
-                "watch-bot graph entrypoint id `{}` is duplicated",
-                entrypoint.id
-            ));
+            return Err("전략 구성 오류: 같은 평가 시점 항목이 두 번 있습니다".to_string());
         }
         validate_graph_trigger(&entrypoint.trigger)?;
         let Some(node) = trigger_nodes.get(entrypoint.id.as_str()) else {
-            return Err(format!(
-                "watch-bot graph entrypoint `{}` does not match a trigger node id",
-                entrypoint.id
-            ));
+            return Err("전략 구성 오류: 평가 시점 항목에 맞는 시작 단계가 없습니다".to_string());
         };
         let node_trigger = read_json_string(node.data.get("trigger"))
             .unwrap_or_else(|| entrypoint.trigger.clone());
         if !node_trigger.eq_ignore_ascii_case(&entrypoint.trigger) {
-            return Err(format!(
-                "watch-bot graph entrypoint `{}` declares `{}` but its trigger node declares `{}`",
-                entrypoint.id, entrypoint.trigger, node_trigger
-            ));
+            tracing::warn!(entrypoint = %entrypoint.id, declared = %entrypoint.trigger, node_trigger = %node_trigger, "graph entrypoint trigger mismatch");
+            return Err("전략 구성 오류: 평가 시점 항목과 시작 단계의 평가 시점이 다릅니다".to_string());
         }
     }
     for node in nodes {
@@ -1756,7 +1758,7 @@ fn validate_watch_bot_nodes(
                     read_json_string(node.data.get("indicator_id")).unwrap_or_default();
                 if indicator_id.is_empty() {
                     return Err(format!(
-                        "지표 노드 `{alias}` 에 indicator_id 가 없습니다. \
+                        "지표 {alias}의 지표 종류가 비어 있습니다 — 지표를 고르세요. \
                          {EMPTY_INDICATOR_SERIES_RISK}"
                     ));
                 }
@@ -1793,17 +1795,14 @@ fn validate_watch_bot_nodes(
                         &format!("graph.nodes.{}.operator", node.id))?;
                     if node.data.get("compare_scalar").is_some_and(|v| !v.is_number())
                         || node.data.get("compare_operation").is_some_and(|v| !v.is_string()) {
-                        return Err(format!("COMPARE_OPERATION_INVALID: graph.nodes.{}", node.id));
+                        return Err(format!("COMPARE_OPERATION_INVALID: graph.nodes.{}: 비교값 계산 방식과 숫자를 다시 입력하세요", node.id));
                     }
                     crate::parser::normalization::validate_scalar(
                         node.data.get("compare_scalar").and_then(Value::as_f64),
                         node.data.get("compare_operation").and_then(Value::as_str), &node.id)?;
                 }
                 if !matches!(mode.as_str(), "condition" | "expression" | "logic_group") {
-                    return Err(format!(
-                        "watch-bot graph runtime does not support condition mode `{mode}` on node {}",
-                        node.id
-                    ));
+                    return Err(format!("전략 구성 오류: {} 조건의 방식을 지원하지 않습니다", node.title));
                 }
             }
             "flow" => {
@@ -1813,10 +1812,7 @@ fn validate_watch_bot_nodes(
                     flow.as_str(),
                     "if" | "gate" | "parallel" | "merge" | "trading_window" | "cooldown" | "loop"
                 ) {
-                    return Err(format!(
-                        "watch-bot graph runtime does not support flow `{flow}` on node {}",
-                        node.id
-                    ));
+                    return Err(format!("전략 구성 오류: {} 흐름 단계를 지원하지 않습니다", node.title));
                 }
             }
             "action" => {
@@ -1825,10 +1821,7 @@ fn validate_watch_bot_nodes(
                     action.as_str(),
                     "buy" | "sell" | "set_state" | "scale_in" | "scale_out"
                 ) {
-                    return Err(format!(
-                        "watch-bot graph runtime does not support action `{action}` on node {}",
-                        node.id
-                    ));
+                    return Err(format!("전략 구성 오류: {} 주문 동작을 지원하지 않습니다", node.title));
                 }
             }
             "state" => {
@@ -1840,16 +1833,11 @@ fn validate_watch_bot_nodes(
                 {
                     continue;
                 }
-                return Err(format!(
-                    "watch-bot graph runtime expects state node {} to declare state_action or legacy state value",
-                    node.id
-                ));
+                return Err(format!("전략 구성 오류: {} 상태 단계에 읽기·쓰기 지정이 없습니다", node.title));
             }
             other => {
-                return Err(format!(
-                    "watch-bot graph runtime does not support node kind `{other}` on node {}",
-                    node.id
-                ));
+                tracing::warn!(kind = other, node = %node.id, "unsupported watch-bot graph node kind");
+                return Err(format!("전략 구성 오류: {} 단계의 종류를 지원하지 않습니다", node.title));
             }
         }
     }
@@ -1860,7 +1848,7 @@ fn validate_node_data_keys<'a>(kind: &str, keys: impl Iterator<Item = &'a String
     let allowed = crate::parser::normalization::node_data_keys(kind, path)?;
     for key in keys {
         if !allowed.split_whitespace().any(|known| known == key) {
-            return Err(format!("UNKNOWN_EXECUTION_KEY: {path}.data.{key}"));
+            return Err(format!("UNKNOWN_EXECUTION_KEY: {path}.data.{key}: 알 수 없는 설정 항목입니다 — 이 항목을 지우세요"));
         }
     }
     Ok(())
@@ -1873,12 +1861,12 @@ pub fn build_plan_from_builder_state(
     // BuilderState keeps YAML strategy.state.scope at top-level `stateScope`
     // (frontend types/builder.ts); there is no algorithm.scope field.
     if state.get("stateScope").filter(|s| !s.is_null()).is_some_and(|s| s.as_str() != Some("per_symbol")) {
-        return Err("STATE_SEMANTICS_UNRESOLVED: builder_state.stateScope".into());
+        return Err("STATE_SEMANTICS_UNRESOLVED: builder_state.stateScope: 상태 범위는 종목별만 지원합니다".into());
     }
     if let Some(variables) = state["algorithm"]["stateVariables"].as_array() {
         for (i,var) in variables.iter().enumerate() {
             if var.get("scope").is_some_and(|s| s.as_str() != Some("per_symbol")) {
-                return Err(format!("STATE_SEMANTICS_UNRESOLVED: builder_state.algorithm.stateVariables[{i}].scope"));
+                return Err(format!("STATE_SEMANTICS_UNRESOLVED: builder_state.algorithm.stateVariables[{i}].scope: 상태 변수 범위는 종목별만 지원합니다"));
             }
         }
     }
@@ -1886,7 +1874,7 @@ pub fn build_plan_from_builder_state(
         .get("algorithm")
         .and_then(|value| value.get("graph"))
         .and_then(Value::as_object)
-        .ok_or_else(|| "builder_state.algorithm.graph is missing".to_string())?;
+        .ok_or_else(|| "전략 구성 오류: 조건 그래프가 없습니다".to_string())?;
     let mut nodes = graph
         .get("nodes")
         .and_then(Value::as_array)
@@ -1917,7 +1905,7 @@ pub fn build_plan_from_builder_state(
         }
         validate_node_data_keys(&node.kind, node.data.keys(), &format!("builder_state.algorithm.graph.nodes[{i}]"))?;
         if node.kind == "state" && node.data.get("write_mode").is_some_and(|m| !matches!(m.as_str(), Some("overwrite" | "stamp_once"))) {
-            return Err(format!("STATE_SEMANTICS_UNRESOLVED: builder_state.algorithm.graph.nodes[{i}].data.write_mode"));
+            return Err(format!("STATE_SEMANTICS_UNRESOLVED: builder_state.algorithm.graph.nodes[{i}].data.write_mode: 상태 저장 방식은 덮어쓰기·처음 한 번만 기록 중 하나여야 합니다"));
         }
     }
     let mut edges = graph
@@ -2082,7 +2070,7 @@ fn apply_stage_entrypoints(
         nodes,
         edges,
     )
-    .ok_or_else(|| "stage-builder graph has no runtime nodes".to_string())?;
+    .ok_or_else(|| "실행할 조건이 없습니다".to_string())?;
     Ok(RuntimeGraphPlan {
         position_sizing,
         ..rebuilt
@@ -2678,8 +2666,8 @@ strategy:
         let error = build_plan_from_strategy(&strategy, &BTreeMap::new())
             .expect_err("unsupported trigger must be rejected");
         assert!(
-            error.contains("position_opened") && error.contains("trigger"),
-            "error should name the unsupported trigger, got: {error}"
+            error.contains("지원하지 않는 평가 시점"),
+            "error should report the unsupported trigger, got: {error}"
         );
     }
 
@@ -2803,7 +2791,7 @@ strategy:
         let error = build_plan_from_strategy(&strategy, &BTreeMap::new())
             .expect_err("mismatched trigger declaration must fail closed");
         assert!(
-            error.contains("on_fill") && error.contains("quote_tick"),
+            error.contains("평가 시점이 다릅니다"),
             "{error}"
         );
     }

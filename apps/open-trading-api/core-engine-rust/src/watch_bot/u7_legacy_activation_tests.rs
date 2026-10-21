@@ -34,7 +34,7 @@ fn u7_legacy_builder_activation() {
         super::decision::validate_moving_average_periods(&state, &config).unwrap();
         // Saved BuilderState carries the strategy scope at top-level stateScope (S3 B1).
         config.builder_state.as_mut().unwrap()["stateScope"] = json!("strategy");
-        assert_eq!(super::decision::validate_session_activation(&state, &config).unwrap_err(), "STATE_SEMANTICS_UNRESOLVED: builder_state.stateScope");
+        assert!(super::decision::validate_session_activation(&state, &config).unwrap_err().starts_with("STATE_SEMANTICS_UNRESOLVED: builder_state.stateScope"));
         config.builder_state.as_mut().unwrap()["stateScope"] = json!("per_symbol");
         super::decision::validate_session_activation(&state, &config).unwrap();
         println!("U7_F2_ACTIVATION={} yaml=accepted builder_state=accepted", case["id"]);

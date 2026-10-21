@@ -319,7 +319,7 @@ pub(super) fn consume_bars(
                 reason: "range_unavailable".into(),
                 since: through,
             });
-            row.last_order_message = Some(format!("protect_gap: range_unavailable ({ts})"));
+            row.last_order_message = Some("보호 기준 확인 대기 — 시세 구간 없음".into());
             break;
         };
         on_bar(
@@ -356,9 +356,9 @@ fn calendar_slots(root: &str, key: &crate::history_cache::Key, from: i64, throug
     } else {
         chrono_tz::Asia::Seoul
     };
-    let end = chrono::DateTime::from_timestamp(through, 0).ok_or("invalid protection time")?;
+    let end = chrono::DateTime::from_timestamp(through, 0).ok_or("보호 기준 시각을 해석하지 못했습니다")?;
     let start = chrono::DateTime::from_timestamp(from, 0)
-        .ok_or("invalid protection cursor")?
+        .ok_or("보호 기준 시각을 해석하지 못했습니다")?
         .with_timezone(&zone)
         .date_naive();
     let last = end.with_timezone(&zone).date_naive();
@@ -378,7 +378,7 @@ fn calendar_slots(root: &str, key: &crate::history_cache::Key, from: i64, throug
                 SlotOutcome::KnownClosed { .. } => (),
                 SlotOutcome::Unavailable { reason, .. } => return Err(reason),
             }
-            date = date.succ_opt().ok_or("protection date overflow")?;
+            date = date.succ_opt().ok_or("보호 기준 날짜 범위를 넘었습니다")?;
         }
     } else {
         let venue = if key.market == "us" {
@@ -527,7 +527,8 @@ pub(super) async fn advance(
                         .as_ref()
                         .map_or(now.timestamp(), |g| g.since),
                 });
-                row.last_order_message = Some(format!("protect_gap: fetch_failed ({reason})"));
+                tracing::warn!(code = %row.code, %reason, "protection history fetch failed");
+                row.last_order_message = Some("보호 기준 조회 실패".into());
             }
             (None, None)
         }
@@ -541,7 +542,7 @@ fn apply_history(row: &mut WatchBotStockRuntime, config: &ProtectConfig, money: 
 ) -> (Option<bool>, Option<i64>) {
     if let Some(at) = initialization_at {
         if !initialize_owned_tracking(row, bars, expected, continuity, at) {
-            row.last_order_message = Some("protect_gap: 소유 조정 시점의 완성봉 종가 확인 대기".into());
+            row.last_order_message = Some("보호 기준 확인 대기 — 소유 조정 시점 종가 확인 중".into());
             return (None, None);
         }
     }
@@ -561,7 +562,7 @@ fn apply_history(row: &mut WatchBotStockRuntime, config: &ProtectConfig, money: 
             None
         } else {
             let ts = last.unwrap_or(through);
-            row.last_order_message = Some(format!("protect_gap: range_unavailable ({ts})"));
+            row.last_order_message = Some("보호 기준 확인 대기 — 시세 구간 없음".into());
             Some(protection::ProtectGap { from_ts: ts, to_ts: None, reason: "range_unavailable".into(), since: through })
         };
     }
@@ -699,9 +700,10 @@ pub(super) fn accept_stop_cancel(row: &mut WatchBotStockRuntime, result: StopCan
         }
         StopCancelResult::Failed(reason) | StopCancelResult::Unknown(reason) => {
             row.last_order_status = Some("broker_stop_cancel_unconfirmed".into());
-            row.last_order_message = Some(format!(
-                "B2 취소 미확인 — SELL 보류, 스톱 참조 유지: {reason}"
-            ));
+            tracing::warn!(%reason, code = %row.code, "broker stop cancel unconfirmed");
+            row.last_order_message = Some(
+                "보호 주문 취소 미확인 — 매도 보류, 보호 주문 유지".to_string(),
+            );
             false
         }
     }

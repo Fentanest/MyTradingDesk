@@ -108,11 +108,11 @@ impl WatchBotManager {
                                 job.config.enabled = false;
                                 job.runtime.status = "stopped".to_string();
                                 job.runtime.last_error = Some(
-                                    "재시작 전 durable emergency stop-intent를 적용했습니다."
+                                    "재시작 전 긴급 중지 기록이 있어 작업을 멈췄습니다."
                                         .to_string(),
                                 );
                                 job.runtime.recovery_note = Some(
-                                    "workspace 비활성 상태를 저장한 뒤 stop-intent를 회수합니다."
+                                    "중지 상태를 저장한 뒤 긴급 중지 기록을 지웁니다."
                                         .to_string(),
                                 );
                                 workspace_dirty = true;
@@ -145,10 +145,9 @@ impl WatchBotManager {
                             Err(error) => {
                                 job.config.enabled = false;
                                 job.runtime.status = "error".to_string();
-                                job.runtime.last_error =
-                                    Some(format!("ownership migration market gate: {error}"));
+                                job.runtime.last_error = Some(error);
                                 job.runtime.recovery_note = Some(
-                                    "잡 시장을 명확히 고친 뒤 소유권 migration을 다시 실행해야 합니다."
+                                    "작업 종목의 시장을 고친 뒤 다시 시작해 주세요."
                                         .to_string(),
                                 );
                                 workspace_dirty = true;
@@ -188,8 +187,7 @@ impl WatchBotManager {
                         {
                             job.config.enabled = false;
                             job.runtime.status = "error".to_string();
-                            job.runtime.last_error =
-                                Some(format!("market session activation gate: {error}"));
+                            job.runtime.last_error = Some(error);
                             job.runtime.recovery_note = Some(
                                 "시장 세션과 세션 트리거 경계를 명시적으로 고친 뒤 다시 시작해야 합니다."
                                     .to_string(),
@@ -215,7 +213,7 @@ impl WatchBotManager {
                             job.config.enabled = false;
                             job.runtime.status = "error".to_string();
                             job.runtime.last_error = Some(
-                                "execution_provider가 없어 자동 복구를 거부했습니다".to_string(),
+                                "주문 증권사가 지정되지 않아 자동 복구하지 않았습니다".to_string(),
                             );
                             job.runtime.recovery_note = Some(
                                 "실행 브로커를 명시 선택한 뒤 다시 시작해야 합니다.".to_string(),
@@ -229,8 +227,7 @@ impl WatchBotManager {
                             }
                             Err(error) => {
                                 job.runtime.status = "error".to_string();
-                                job.runtime.last_error =
-                                    Some(format!("beta/alpha capability gate: {error}"));
+                                job.runtime.last_error = Some(error);
                                 job.runtime.recovery_note = Some(
                                     "비교 지수 조건 미충족 · 재시작 필요"
                                         .to_string(),
@@ -436,7 +433,7 @@ impl WatchBotManager {
             let result = if !super::ownership::scope_is_accessible(&target.scope, &resolved_account)
             {
                 super::ownership::OwnershipObservationResult::ScopeUnavailable(
-                    "저장된 소유권 계좌 범위에 현재 자격증명으로 접근할 수 없습니다. 빈 보유로 간주하지 않으며 자동 보호 밖일 수 있습니다."
+                    "저장된 소유 계좌에 현재 인증 정보로 접근할 수 없어 보유 수량을 확인하지 못했습니다."
                         .to_string(),
                 )
             } else {
@@ -586,7 +583,7 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         let decided = super::approval::decide_candidate(
             &mut job.approval_candidates,
             candidate_id,
@@ -617,7 +614,7 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         super::approval::admit_legacy_policy(job, approval_mode)?;
         push_event(
             &mut job.events,
@@ -628,7 +625,7 @@ impl WatchBotManager {
                 None,
                 format!(
                     "기존 실전 작업 승인 방식 확정: {}",
-                    job.config.approval_mode
+                    if job.config.approval_mode == "automatic" { "자동 승인" } else { "수동 승인" }
                 ),
                 false,
                 None,
@@ -664,7 +661,7 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         let money = resolve_job_money(&job.config.stocks)?;
         let not_owned = matches!(
             decision.trim().to_ascii_lowercase().as_str(),
@@ -674,7 +671,7 @@ impl WatchBotManager {
         let requested_provider = requested_provider.map(normalize_execution_provider);
         if requested_provider.as_ref().is_some_and(String::is_empty) {
             return Err(
-                "execution_provider는 kis/kiwoom/ls/toss 중 하나를 명시해야 합니다".to_string(),
+                "주문 증권사를 선택해야 합니다".to_string(),
             );
         }
         if !configured_provider.is_empty()
@@ -694,7 +691,7 @@ impl WatchBotManager {
         };
         if provider.is_empty() && !not_owned {
             return Err(
-                "owned 확인에는 서버가 접근할 execution_provider를 명시해야 합니다.".to_string(),
+                "작업 소유를 확인하려면 주문 증권사를 선택해야 합니다.".to_string(),
             );
         }
         let profile = normalize_execution_profile(&job.config.execution_profile);
@@ -733,10 +730,12 @@ impl WatchBotManager {
                     Some(stock_code),
                     None,
                     format!(
-                        "작업 소유권 확정: {} ({} / {}) · 남은 승인 {}개",
-                        decision,
-                        provider,
-                        profile,
+                        "작업 소유권 확정: {} · 남은 확인 {}개",
+                        match decision.trim().to_ascii_lowercase().as_str() {
+                            "not_owned" | "not-owned" => "작업 소유 아님",
+                            "reassign_owned" | "reassign-owned" => "소유 작업 변경",
+                            _ => "작업 소유",
+                        },
                         job.ownership.ambiguous_symbols.len()
                     ),
                     false,
@@ -765,7 +764,7 @@ impl WatchBotManager {
         fn bounded(value: String, label: &str, maximum: usize) -> Result<String, String> {
             let value = value.trim().to_string();
             if value.len() > maximum {
-                return Err(format!("{label} is longer than {maximum} bytes"));
+                return Err(format!("{label}: 최대 {maximum}바이트까지 입력할 수 있습니다"));
             }
             Ok(value)
         }
@@ -776,7 +775,7 @@ impl WatchBotManager {
             maximum_bytes: usize,
         ) -> Result<Vec<String>, String> {
             if values.len() > maximum_items {
-                return Err(format!("{label} has more than {maximum_items} items"));
+                return Err(format!("{label}: 최대 {maximum_items}개까지 입력할 수 있습니다"));
             }
             values
                 .into_iter()
@@ -785,26 +784,26 @@ impl WatchBotManager {
                 .collect()
         }
 
-        let stock_code = bounded(request.stock_code, "stock_code", 32)?;
+        let stock_code = bounded(request.stock_code, "종목 코드", 32)?;
         if stock_code.is_empty() {
-            return Err("stock_code is required".to_string());
+            return Err("종목 코드를 입력해야 합니다".to_string());
         }
-        let thesis = bounded(request.thesis, "thesis", 10_000)?;
-        let postmortem = bounded(request.postmortem, "postmortem", 10_000)?;
-        let evidence = bounded_list(request.evidence, "evidence", 32, 2_048)?;
+        let thesis = bounded(request.thesis, "투자 논지", 10_000)?;
+        let postmortem = bounded(request.postmortem, "사후 평가", 10_000)?;
+        let evidence = bounded_list(request.evidence, "근거", 32, 2_048)?;
         let compared_strategy_ids = bounded_list(
             request.compared_strategy_ids,
-            "compared_strategy_ids",
+            "비교 전략 번호",
             16,
             128,
         )?;
-        let screenshot_refs = bounded_list(request.screenshot_refs, "screenshot_refs", 16, 2_048)?;
+        let screenshot_refs = bounded_list(request.screenshot_refs, "스크린샷 주소", 16, 2_048)?;
         if screenshot_refs
             .iter()
             .any(|reference| !screenshot_reference_allowed(reference))
         {
             return Err(
-                "screenshot_refs accepts only repository-relative paths or http(s) URLs"
+                "스크린샷 주소는 웹 주소나 저장소 안 상대 경로만 쓸 수 있습니다"
                     .to_string(),
             );
         }
@@ -814,7 +813,7 @@ impl WatchBotManager {
             && screenshot_refs.is_empty()
         {
             return Err(
-                "journal entry requires thesis, evidence, screenshot reference, or postmortem"
+                "투자 논지·근거·스크린샷 주소·사후 평가 중 하나 이상을 입력해야 합니다"
                     .to_string(),
             );
         }
@@ -827,19 +826,19 @@ impl WatchBotManager {
             .jobs
             .iter_mut()
             .find(|job| job.config.id == job_id)
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         if !job
             .stocks
             .iter()
             .any(|stock| stock.code.eq_ignore_ascii_case(&stock_code))
         {
-            return Err(format!("stock not found: {job_id}/{stock_code}"));
+            return Err("종목을 찾을 수 없습니다".to_string());
         }
         let requested_strategy = request.strategy_id.trim();
         if !requested_strategy.is_empty()
             && !requested_strategy.eq_ignore_ascii_case(&job.config.strategy_id)
         {
-            return Err("journal strategy_id does not match the owning job".to_string());
+            return Err("기록의 전략이 작업의 전략과 다릅니다".to_string());
         }
         let now = now_rfc3339();
         let requested_id = request.id.trim();
@@ -865,9 +864,9 @@ impl WatchBotManager {
                 .journal_entries
                 .iter()
                 .find(|entry| entry.id == requested_id)
-                .ok_or_else(|| format!("journal entry not found: {requested_id}"))?;
+                .ok_or_else(|| "기록을 찾을 수 없습니다".to_string())?;
             if !existing.stock_code.eq_ignore_ascii_case(&stock_code) {
-                return Err("journal entry belongs to a different stock".to_string());
+                return Err("다른 종목의 기록입니다".to_string());
             }
             WatchBotJournalEntry {
                 id: existing.id.clone(),
@@ -906,7 +905,7 @@ impl WatchBotManager {
         let mode = normalize_mode_str(&request.mode);
         let workspace_kind = normalize_workspace_kind(&request.workspace_kind);
         if user_id.is_empty() {
-            return Err("user_id is required".to_string());
+            return Err("사용자 식별자가 필요합니다".to_string());
         }
         normalize_upsert_request(&mut request, &mode, &workspace_kind)?;
 
@@ -1026,17 +1025,18 @@ impl WatchBotManager {
         let should_restart_on_failure = {
             let guard = self.inner.lock().await;
             if let Some(reason) = workspace_unavailable_reason(&guard, &key, workspace_kind) {
-                return Err(format!("workspace unavailable: {reason}"));
+                tracing::warn!(%reason, "watch-bot workspace unavailable");
+                return Err("작업 저장소를 사용할 수 없습니다".to_string());
             }
             let workspace = guard
                 .workspaces
                 .get(&key)
-                .ok_or_else(|| format!("job not found: {job_id}"))?;
+                .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
             let job = workspace
                 .jobs
                 .iter()
                 .find(|job| job.config.id == job_id)
-                .ok_or_else(|| format!("job not found: {job_id}"))?;
+                .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
             // Phase 1 is side-effect free. A rejected delete leaves both the
             // durable runtime state and its task untouched.
             super::ownership::validate_job_deletion(job)?;
@@ -1084,7 +1084,7 @@ impl WatchBotManager {
     ) -> Result<WatchBotPersistedJob, String> {
         if normalize_execution_provider(execution_provider).is_empty() {
             return Err(
-                "execution_provider는 kis/kiwoom/ls/toss 중 하나를 명시해야 합니다".to_string(),
+                "주문 증권사를 선택해야 합니다".to_string(),
             );
         }
         let key = workspace_key(user_id, mode, workspace_kind);
@@ -1097,7 +1097,7 @@ impl WatchBotManager {
             let durable_snapshot = workspace.clone();
             let mut staged = workspace.clone();
             let current = staged.jobs.iter().find(|job| job.config.id == job_id)
-                .ok_or_else(|| format!("job not found: {job_id}"))?;
+                .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
             let account = super::fill_runtime::live_execution_account_scope(&state, execution_provider);
             let money = resolve_job_money(&current.config.stocks)?;
             apply_job_execution_selection(&mut staged, job_id, execution_provider, execution_profile, &account, money.currency)?;
@@ -1120,15 +1120,17 @@ impl WatchBotManager {
         };
         let task_key = runtime_key(user_id, mode, workspace_kind, job_id);
         if let Err(error) = clear_emergency_stop_intent(&state.data_root, &task_key) {
+            tracing::warn!(%error, "watch-bot emergency stop-intent clear failed after start save");
             self.inner.lock().await.unavailable_workspaces.insert(
                 key,
                 format!(
                     "잡 시작 상태는 저장했지만 emergency stop-intent를 회수하지 못해 기동을 차단했습니다: {error}"
                 ),
             );
-            return Err(format!(
-                "잡 시작 상태는 저장했지만 durable stop gate 회수에 실패해 task를 기동하지 않았습니다: {error}"
-            ));
+            return Err(
+                "작업 시작 상태는 저장했지만 긴급 중지 기록을 지우지 못해 작업을 시작하지 않았습니다"
+                    .to_string(),
+            );
         }
         self.spawn_job_loop(state, user_id, mode, workspace_kind, job_id)
             .await?;
@@ -1162,13 +1164,14 @@ impl WatchBotManager {
             let guard = self.inner.lock().await;
             match guard.workspaces.get(&key) {
                 Some(workspace) if workspace.jobs.iter().any(|job| job.config.id == job_id) => None,
-                Some(_) => Some(format!("job not found before task stop: {job_id}")),
+                Some(_) => Some("작업을 찾을 수 없습니다".to_string()),
                 None => Some(
                     if let Some(reason) = workspace_unavailable_reason(&guard, &key, workspace_kind)
                     {
-                        format!("workspace가 불가용해 잡 존재를 확인하지 못했습니다: {reason}")
+                        tracing::warn!(%reason, "watch-bot workspace unavailable before stop");
+                        "작업 저장소를 사용할 수 없어 작업을 확인하지 못했습니다".to_string()
                     } else {
-                        format!("job not found before task stop: {job_id}")
+                        "작업을 찾을 수 없습니다".to_string()
                     },
                 ),
             }
@@ -1225,15 +1228,17 @@ impl WatchBotManager {
                 let clear_result = clear_emergency_stop_intent(data_root, &task_key);
                 if stop_intent_result.is_ok() {
                     if let Err(error) = clear_result {
+                        tracing::warn!(%error, "watch-bot emergency stop-intent clear failed after stop save");
                         self.inner.lock().await.unavailable_workspaces.insert(
                             key,
                             format!(
                                 "durable 비활성 저장 뒤 emergency stop-intent 회수에 실패했습니다: {error}"
                             ),
                         );
-                        return Err(format!(
-                            "실행 task 중지와 비활성 저장은 완료했지만 durable stop gate 회수에 실패했습니다: {error}"
-                        ));
+                        return Err(
+                            "작업 중지와 중지 상태 저장은 마쳤지만 긴급 중지 기록을 지우지 못했습니다"
+                                .to_string(),
+                        );
                     }
                 }
                 Ok(snapshot)
@@ -1247,18 +1252,21 @@ impl WatchBotManager {
                         "치명적 stop durability failure (unready): workspace={workspace_error}; stop-intent={stop_intent_error}"
                     ),
                 };
+                tracing::warn!(%reason, "watch-bot stop durability failure");
                 self.inner
                     .lock()
                     .await
                     .unavailable_workspaces
                     .insert(key, reason.clone());
                 match stop_intent_result {
-                    Ok(()) => Err(format!(
-                        "실행 task 중지는 완료했고 재시작 차단 stop-intent를 저장했지만 workspace 비활성 저장은 실패했습니다: {workspace_error}"
-                    )),
-                    Err(stop_intent_error) => Err(format!(
-                        "실행 task 중지는 유지하지만 workspace와 stop-intent durable 쓰기가 모두 실패해 watch-bot workspace를 unready로 차단했습니다: workspace={workspace_error}; stop-intent={stop_intent_error}"
-                    )),
+                    Ok(()) => Err(
+                        "작업은 멈췄고 재시작 차단 기록도 남겼지만 중지 상태 저장은 실패했습니다"
+                            .to_string(),
+                    ),
+                    Err(_) => Err(
+                        "작업은 멈췄지만 중지 상태와 재시작 차단 기록을 모두 저장하지 못해 작업 저장소 사용을 막았습니다"
+                            .to_string(),
+                    ),
                 }
             }
         }
@@ -1277,13 +1285,13 @@ impl WatchBotManager {
     ) -> Result<WatchBotPersistedJob, String> {
         if normalize_execution_provider(execution_provider).is_empty() {
             return Err(
-                "execution_provider는 kis/kiwoom/ls/toss 중 하나를 명시해야 합니다".to_string(),
+                "주문 증권사를 선택해야 합니다".to_string(),
             );
         }
         let snapshot = self
             .get_job(user_id, mode, workspace_kind, job_id)
             .await
-            .ok_or_else(|| format!("job not found: {job_id}"))?;
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
         super::decision::validate_moving_average_periods(&state, &snapshot.config)?;
         super::decision::validate_session_activation(&state, &snapshot.config)?;
         super::decision::validate_dry_run_live_only_activation(&state, &snapshot.config)?;
@@ -1291,7 +1299,7 @@ impl WatchBotManager {
         let benchmark_resolutions = benchmark_capability_snapshot(&state, &snapshot.config)?;
         if normalize_mode_str(mode) == "prod" && !snapshot.config.dry_run && !live_confirmed {
             return Err(
-                "실전 자동매매 즉시 실행에는 live_confirmed=true 확인이 필요합니다".to_string(),
+                "실전 자동매매 즉시 실행 확인이 필요합니다".to_string(),
             );
         }
         let key = workspace_key(user_id, mode, workspace_kind);
@@ -1327,7 +1335,7 @@ impl WatchBotManager {
             .await?;
         self.get_job(user_id, mode, workspace_kind, job_id)
             .await
-            .ok_or_else(|| format!("job not found: {job_id}"))
+            .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())
     }
 
     pub async fn set_kill_switch(
@@ -1394,7 +1402,8 @@ impl WatchBotManager {
         let key = workspace_key(user_id, mode, workspace_kind);
         let guard = self.inner.lock().await;
         if let Some(reason) = workspace_unavailable_reason(&guard, &key, workspace_kind) {
-            return Err(format!("workspace unavailable: {reason}"));
+            tracing::warn!(%reason, "watch-bot workspace unavailable");
+            return Err("작업 저장소를 사용할 수 없습니다".to_string());
         }
         Ok(guard
             .workspaces
@@ -1624,7 +1633,7 @@ mod runtime_safety_tests {
             .stop_job_task_first(root.to_str().unwrap(), user_id, mode, kind, job_id)
             .await
             .unwrap_err();
-        assert!(error.contains("job not found before task stop"));
+        assert!(error.contains("작업을 찾을 수 없습니다"));
         assert!(manager.tasks.lock().await.contains_key(&task_key));
         assert!(!has_emergency_stop_intent(root.to_str().unwrap(), &task_key).unwrap());
 
@@ -1707,9 +1716,9 @@ mod runtime_safety_tests {
             .stop_job_task_first(root_file.to_str().unwrap(), user_id, mode, kind, job_id)
             .await
             .unwrap_err();
-        assert!(error.contains("실행 task 중지는 유지"));
-        assert!(error.contains("모두 실패"));
-        assert!(error.contains("unready"));
+        assert!(error.contains("작업은 멈췄지만"));
+        assert!(error.contains("모두 저장하지 못해"));
+        assert!(error.contains("사용을 막았습니다"));
         assert!(!manager.tasks.lock().await.contains_key(&task_key));
         let guard = manager.inner.lock().await;
         assert!(
@@ -1760,7 +1769,7 @@ mod runtime_safety_tests {
             .stop_job_task_first(&root_text, user_id, mode, kind, job_id)
             .await
             .unwrap_err();
-        assert!(error.contains("재시작 차단 stop-intent를 저장"));
+        assert!(error.contains("재시작 차단 기록도 남겼지만"));
         assert!(has_emergency_stop_intent(&root_text, &task_key).unwrap());
         assert!(!manager.tasks.lock().await.contains_key(&task_key));
 

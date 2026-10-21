@@ -58,7 +58,7 @@ pub(super) fn document(s: &Value) -> Result<Value, String> {
     let algorithm = &s["algorithm"];
     let mut strategy = json!({"builder_mode": algorithm["builderMode"], "params": {}, "indicators": [], "candlesticks": []});
     for param in items(&algorithm["runtimeParams"]) {
-        let name = param["name"].as_str().ok_or("runtime param name missing")?;
+        let name = param["name"].as_str().ok_or("전략 파라미터 이름이 비어 있습니다")?;
         strategy["params"][name] = fields(param, "default:defaultValue type options min max step");
     }
     if !items(&algorithm["stateVariables"]).is_empty() || s.get("stateScope").is_some() {

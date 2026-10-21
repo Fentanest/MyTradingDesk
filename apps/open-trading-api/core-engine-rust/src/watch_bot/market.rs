@@ -85,7 +85,7 @@ pub(super) fn resolve_job_money(stocks: &[WatchBotStock]) -> Result<WatchBotMone
     }
     match (domestic, us) {
         (true, true) => Err(
-            "한 watch-bot 잡에 국장(KRW)과 미장(USD) 종목을 함께 넣을 수 없습니다. 시장별 잡으로 분리해 주세요."
+            "한 작업에 국장과 미장 종목을 함께 넣을 수 없습니다. 시장별 작업으로 나눠 주세요."
                 .to_string(),
         ),
         (false, true) => Ok(WatchBotMoney::USD),
@@ -105,18 +105,18 @@ pub(super) fn validate_config_market_session(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            "market_session이 없어 실행할 수 없습니다. 저장된 시장 세션을 명시적으로 선택해 주세요."
+            "대상 세션이 없어 실행할 수 없습니다. 대상 세션을 선택해 주세요."
                 .to_string()
         })?;
     let contracts = crate::session_evaluation::SessionContracts::load()
-        .map_err(|error| format!("evaluation_sessions 계약을 읽을 수 없습니다: {error}"))?;
+        .map_err(|error| {
+            tracing::warn!(%error, "evaluation_sessions contract load failed");
+            "세션 설정을 읽지 못했습니다".to_string()
+        })?;
     let definition = contracts.session(raw)?.clone();
     let money = resolve_job_money(&config.stocks)?;
     if money.is_us() != definition.is_us() {
-        return Err(format!(
-            "market_session {}이 잡 종목 시장과 일치하지 않습니다",
-            definition.code
-        ));
+        return Err("대상 세션이 작업 종목의 시장과 일치하지 않습니다".to_string());
     }
     Ok(definition)
 }
@@ -223,7 +223,7 @@ mod tests {
         assert!(
             validate_config_market_session(&config(stock("005930", "kospi"), None))
                 .unwrap_err()
-                .contains("market_session")
+                .contains("대상 세션")
         );
         assert!(
             validate_config_market_session(&config(stock("005930", "kospi"), Some("regular")))

@@ -236,11 +236,11 @@ pub fn evaluate(
         ),
         (false, false) => {
             let reason = if buy.is_none() && sell.is_none() {
-                "no conditions defined".to_string()
+                "조건 없음".to_string()
             } else if candles.is_empty() {
-                "no candle data".to_string()
+                "봉 자료 없음".to_string()
             } else {
-                "no signal".to_string()
+                "신호 없음".to_string()
             };
             (Action::Hold, reason)
         }
@@ -303,7 +303,7 @@ pub fn evaluate_staged(
         let reason = if entry.is_none() && trading.is_none() && exit.is_none() {
             "no stage conditions defined".to_string()
         } else if candles.is_empty() {
-            "no candle data".to_string()
+            "봉 자료 없음".to_string()
         } else if has_position {
             "position open; no trading/exit signal".to_string()
         } else {

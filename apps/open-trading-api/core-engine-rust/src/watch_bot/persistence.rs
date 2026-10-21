@@ -557,7 +557,7 @@ pub(super) fn load_all_workspaces(data_root: &str) -> WorkspaceLoadReport {
             unique.remove(&key);
             report.unavailable_workspaces.insert(
                 key,
-                "중복 workspace key를 발견해 자동 선택과 덮어쓰기를 거부했습니다.".to_string(),
+                "같은 작업 저장소가 두 개 있어 열지 않았습니다.".to_string(),
             );
         } else {
             unique.insert(key, workspace);
@@ -1549,7 +1549,7 @@ pub(super) fn save_workspace_file_or_restore(
     );
     let _commit = workspace_commit_lock(&path).try_lock_owned().map_err(|_| {
         *workspace = durable_snapshot.clone();
-        "workspace durable commit is busy; in-memory state restored for retry".to_string()
+        "다른 저장이 진행 중이어서 이번 변경을 저장하지 못했습니다".to_string()
     })?;
     save_workspace_file_or_restore_locked(data_root, workspace, durable_snapshot)
 }
@@ -1562,9 +1562,8 @@ pub(super) fn save_workspace_file_or_restore_locked(
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::Persistence);
     if let Err(error) = save_workspace_delta(data_root, &durable_snapshot, workspace) {
         *workspace = durable_snapshot;
-        return Err(format!(
-            "workspace durable commit failed; in-memory state restored: {error}"
-        ));
+        tracing::warn!(%error, "workspace durable commit failed; in-memory state restored");
+        return Err("작업 저장 실패".to_string());
     }
     Ok(())
 }
@@ -1581,12 +1580,10 @@ fn mark_kind_unavailable(
     path: &Path,
     error: &dyn std::fmt::Display,
 ) {
+    tracing::warn!(path = %path.display(), %error, "workspace kind directory unavailable");
     report.unavailable_workspace_kinds.insert(
         normalize_workspace_kind(workspace_kind),
-        format!(
-            "workspace 저장소를 열거할 수 없습니다 ({}): {error}",
-            path.display()
-        ),
+        "작업 저장소 사용 불가".to_string(),
     );
 }
 
@@ -1605,10 +1602,8 @@ fn mark_encoded_user_unavailable(
         mark_kind_unavailable(report, workspace_kind, path, error);
         return;
     };
-    let cause = format!(
-        "workspace 사용자 저장소를 열거할 수 없습니다 ({}): {error}",
-        path.display()
-    );
+    tracing::warn!(path = %path.display(), %error, "workspace user directory unavailable");
+    let cause = "작업 저장소 사용 불가".to_string();
     for mode in ["prod", "vps"] {
         report.unavailable_workspaces.insert(
             super::workspace_key(&user_id, mode, workspace_kind),
@@ -1801,26 +1796,16 @@ fn load_encoded_workspace_user_dir(
         let mut value = match load_workspace_value(&file.path()) {
             Ok(value) => value,
             Err(error) => {
-                report.unavailable_workspaces.insert(
-                    path_key,
-                    format!(
-                        "workspace 파일을 읽을 수 없습니다 ({}): {error}",
-                        file.path().display()
-                    ),
-                );
+                tracing::warn!(path = %file.path().display(), %error, "workspace file unreadable");
+                report.unavailable_workspaces.insert(path_key, "작업 상태 복구 실패".to_string());
                 continue;
             }
         };
         let mut workspace = match serde_json::from_value::<WatchBotWorkspaceFile>(value.clone()) {
             Ok(workspace) => workspace,
             Err(error) => {
-                report.unavailable_workspaces.insert(
-                    path_key,
-                    format!(
-                        "workspace JSON이 손상되었습니다 ({}): {error}",
-                        file.path().display()
-                    ),
-                );
+                tracing::warn!(path = %file.path().display(), %error, "workspace JSON corrupt");
+                report.unavailable_workspaces.insert(path_key, "작업 상태 복구 실패".to_string());
                 continue;
             }
         };
@@ -1833,10 +1818,8 @@ fn load_encoded_workspace_user_dir(
             &workspace.workspace_kind,
         );
         if content_key != path_key {
-            let cause = format!(
-                "workspace 경로 identity와 본문 identity가 다릅니다 ({})",
-                file.path().display()
-            );
+            tracing::warn!(path = %file.path().display(), "workspace path identity and body identity differ");
+            let cause = "작업 상태 복구 실패".to_string();
             report
                 .unavailable_workspaces
                 .insert(path_key, cause.clone());
@@ -1848,10 +1831,8 @@ fn load_encoded_workspace_user_dir(
         let protection_upgraded = match hydrate_legacy_protection_fields(&mut value, &workspace) {
             Ok(changed) => changed,
             Err(error) => {
-                report.unavailable_workspaces.insert(
-                    path_key,
-                    format!("workspace protection upgrade failed: {error}"),
-                );
+                tracing::warn!(path = %file.path().display(), %error, "workspace protection upgrade failed");
+                report.unavailable_workspaces.insert(path_key, "작업 상태 복구 실패".to_string());
                 continue;
             }
         };
@@ -1859,20 +1840,16 @@ fn load_encoded_workspace_user_dir(
             match hydrate_legacy_observation_fields(&mut value, &mut workspace) {
                 Ok(changed) => changed,
                 Err(error) => {
-                    report.unavailable_workspaces.insert(
-                        path_key,
-                        format!("workspace observation upgrade failed: {error}"),
-                    );
+                    tracing::warn!(path = %file.path().display(), %error, "workspace observation upgrade failed");
+                    report.unavailable_workspaces.insert(path_key, "작업 상태 복구 실패".to_string());
                     continue;
                 }
             };
         if protection_upgraded || observation_upgraded || workspace_delta_dir(&file.path()).exists()
         {
             if let Err(error) = publish_workspace_checkpoint(&file.path(), &value) {
-                report.unavailable_workspaces.insert(
-                    path_key,
-                    format!("workspace startup checkpoint failed: {error}"),
-                );
+                tracing::warn!(path = %file.path().display(), %error, "workspace startup checkpoint failed");
+                report.unavailable_workspaces.insert(path_key, "작업 상태 복구 실패".to_string());
                 continue;
             }
             cleanup_workspace_deltas(&file.path());
@@ -1943,13 +1920,8 @@ fn load_and_migrate_legacy_workspace_user_dir(
                 &workspace.mode,
                 &workspace.workspace_kind,
             );
-            report.unavailable_workspaces.insert(
-                key,
-                format!(
-                    "legacy workspace 경로 identity와 본문 identity가 다릅니다 ({})",
-                    file.path().display()
-                ),
-            );
+            tracing::warn!(path = %file.path().display(), "legacy workspace path identity and body identity differ");
+            report.unavailable_workspaces.insert(key, "이전 형식 작업 저장소 변환 실패".to_string());
             mark_kind_unavailable(
                 report,
                 workspace_kind,
@@ -1982,10 +1954,8 @@ fn load_and_migrate_legacy_workspace_user_dir(
     let target_dir = base.join(encode_user_path_segment(&raw_user_id));
     if target_dir.exists() {
         for workspace in &workspaces {
-            let cause = format!(
-                "legacy workspace 이행 대상이 이미 존재해 덮어쓰기를 거부했습니다 ({})",
-                target_dir.display()
-            );
+            tracing::warn!(target = %target_dir.display(), "legacy workspace migration target already exists");
+            let cause = "이전 형식 작업 저장소 변환 실패".to_string();
             for alias in [&workspace.user_id, directory_name] {
                 report.unavailable_workspaces.insert(
                     super::workspace_key(alias, &workspace.mode, &workspace.workspace_kind),
@@ -1997,11 +1967,8 @@ fn load_and_migrate_legacy_workspace_user_dir(
     }
     if let Err(error) = std::fs::rename(user_dir, &target_dir) {
         for workspace in &workspaces {
-            let cause = format!(
-                "legacy workspace 디렉터리 원자 이행에 실패했습니다 ({} -> {}): {error}",
-                user_dir.display(),
-                target_dir.display()
-            );
+            tracing::warn!(from = %user_dir.display(), to = %target_dir.display(), %error, "legacy workspace directory migration failed");
+            let cause = "이전 형식 작업 저장소 변환 실패".to_string();
             for alias in [&workspace.user_id, directory_name] {
                 report.unavailable_workspaces.insert(
                     super::workspace_key(alias, &workspace.mode, &workspace.workspace_kind),
@@ -2142,12 +2109,10 @@ fn read_monolithic_user_workspaces(
                 WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
                 WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
             ] {
+                tracing::warn!(path = %file.path().display(), "legacy workspace path identity and body identity differ");
                 report.unavailable_workspaces.insert(
                     super::workspace_key(&legacy_workspace.user_id, &path_mode, kind),
-                    format!(
-                        "legacy workspace 경로 identity와 본문 identity가 다릅니다 ({})",
-                        file.path().display()
-                    ),
+                    "이전 형식 작업 저장소 변환 실패".to_string(),
                 );
             }
             mark_legacy_kind_unavailable(report, user_dir, &"ambiguous monolithic legacy identity");
@@ -2204,6 +2169,8 @@ fn mark_monolithic_migration_unavailable(
     workspaces: &[WatchBotWorkspaceFile],
     cause: String,
 ) {
+    tracing::warn!(%cause, "monolithic legacy workspace migration failed");
+    let cause = "이전 형식 작업 저장소 변환 실패".to_string();
     for workspace in workspaces {
         report.unavailable_workspaces.insert(
             super::workspace_key(

@@ -251,7 +251,7 @@ pub(super) fn validate_stock_removal(
         return Ok(());
     }
     Err(format!(
-        "브로커 포지션은 남고 자동 보호가 사라질 수 있어 보유/미결 종목을 감시 목록에서 제거할 수 없습니다: {}",
+        "보유·미결 종목 감시 목록 제거 불가: {}",
         removed.join(", ")
     ))
 }
@@ -1654,7 +1654,7 @@ pub(super) fn admit_ownership_symbol(
         fill_is_active_owned_intent(fill) && fill.stock_code.eq_ignore_ascii_case(&code)
     }) {
         return Err(
-            "미결·부분체결·결과 미확정 주문이 있어 terminal 대사 전에는 소유권을 바꿀 수 없습니다."
+            "미체결·부분체결·결과 미확정 주문이 끝나기 전에는 소유권을 바꿀 수 없습니다."
                 .to_string(),
         );
     }
@@ -1755,11 +1755,11 @@ pub(super) fn admit_ownership_symbol(
                 .or((current_quantity > 0).then_some(current_quantity))
                 .filter(|value| *value > 0)
                 .ok_or_else(|| {
-                    "owned 승인에는 1주 이상의 작업 소유 수량이 필요합니다.".to_string()
+                    "작업 소유 승인에는 1주 이상의 작업 소유 수량이 필요합니다.".to_string()
                 })?;
             if ready_adjustment && quantity > current_quantity {
                 return Err(
-                    "READY 소유권 조정은 기존 작업 소유 수량을 늘릴 수 없습니다.".to_string(),
+                    "확정된 작업 소유 수량은 늘릴 수 없습니다.".to_string(),
                 );
             }
             let existing_average = existing
@@ -1769,13 +1769,13 @@ pub(super) fn admit_ownership_symbol(
                 let existing_average = existing_average
                     .filter(|value| value.is_finite() && *value > 0.0)
                     .ok_or_else(|| {
-                        "READY 포지션의 서버 평균원가가 없어 조정을 거부했습니다.".to_string()
+                        "저장된 평균 진입가가 없어 소유 수량을 조정할 수 없습니다.".to_string()
                     })?;
                 if avg_entry_price.is_some_and(|requested| {
                     !requested.is_finite() || (requested - existing_average).abs() > 1e-9
                 }) {
                     return Err(
-                        "READY 소유권 조정은 서버에 저장된 평균원가를 바꿀 수 없습니다. avg_entry_price를 생략하거나 기존 값과 동일하게 보내 주세요."
+                        "확정된 소유 종목의 평균 진입가는 바꿀 수 없습니다. 평균 진입가를 비우거나 기존 값을 그대로 보내 주세요."
                             .to_string(),
                     );
                 }
@@ -1784,7 +1784,7 @@ pub(super) fn admit_ownership_symbol(
                 avg_entry_price
                     .filter(|value| value.is_finite() && *value > 0.0)
                     .ok_or_else(|| {
-                        "최초 owned 승인에는 0보다 큰 평균 진입가가 필요합니다.".to_string()
+                        "처음 작업 소유를 승인할 때는 0보다 큰 평균 진입가가 필요합니다.".to_string()
                     })?
             };
             if ready_adjustment
@@ -1925,7 +1925,7 @@ pub(super) fn admit_ownership_symbol(
             job.ownership.positions.insert(code.clone(), replacement);
             changed = true;
         }
-        _ => return Err("decision은 owned, not_owned 또는 reassign_owned여야 합니다.".to_string()),
+        _ => return Err("작업 소유 여부를 선택해야 합니다.".to_string()),
     }
     if changed {
         if let Some(position) = job.ownership.positions.get_mut(&code) {
