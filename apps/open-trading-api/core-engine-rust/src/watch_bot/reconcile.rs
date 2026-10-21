@@ -868,6 +868,43 @@ mod tests {
     }
 
     #[test]
+    fn swp4f3_us_late_fill_uses_et_date_and_empty_market_is_rejected_at_ingress() {
+        for at in ["2026-10-20T20:05:00-04:00", "2026-10-20T23:59:00-04:00"] {
+            let mut fill = intent("12345");
+            fill.stock_code = "AAPL".into();
+            fill.timestamp = "2026-10-20T20:00:00-04:00".into();
+            let mut event = fill_event("12345", "late-fill", 1, 10.0);
+            event.symbol = "AAPL".into();
+            event.market = "us".into();
+            event.event_at = at.into();
+            event.received_at = at.into();
+            assert_eq!(fill_order_date(&fill), "20261020");
+            assert_eq!(intent_order_date(at, "kr", "kis"), "20261021");
+            super::super::event_runtime::validate_runtime_event(&event).unwrap();
+            assert!(apply_runtime_fill_event(std::slice::from_mut(&mut fill), &event, &costs(), WatchBotMoney::USD).unwrap());
+            assert_eq!(fill.quantity, 1);
+
+            event.market.clear();
+            let mut job: super::super::WatchBotPersistedJob = serde_json::from_value(
+                serde_json::json!({"config":{"id":"us-fill","name":"US fill","strategy_name":"fixture"}}),
+            ).unwrap();
+            assert!(super::super::event_runtime::accept_runtime_event(&mut job, event).unwrap_err().contains("market"));
+            assert!(job.runtime_events.is_empty());
+        }
+    }
+
+    #[test]
+    fn swp4f3_domestic_fill_keeps_kst_order_date() {
+        let mut fill = intent("12345");
+        let event = fill_event("12345", "kr-fill", 1, 70_000.0);
+        super::super::event_runtime::validate_runtime_event(&event).unwrap();
+        assert_eq!(fill_order_date(&fill), "20260825");
+        assert!(apply_runtime_fill_event(std::slice::from_mut(&mut fill), &event, &costs(), WatchBotMoney::KRW).unwrap());
+        assert_eq!(fill.quantity, 1);
+        assert_eq!(fill.price, 70_000);
+    }
+
+    #[test]
     fn runtime_fill_requires_exact_account_and_applies_incremental_partials() {
         let mut fills = vec![intent("123-45")];
         let wrong = fill_event("99999", "f0", 1, 70_000.0);
