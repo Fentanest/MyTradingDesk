@@ -484,8 +484,11 @@ function DeskOrderActivityPanelImpl({
     );
   }
 
-  // 미체결 수량 미확인(null) 행은 접수·부분체결 상태면 미체결로 둔다(취소 가능).
-  const open = orders.filter((o) => (o.openQty == null ? o.status === "접수" || o.status === "부분체결" : o.openQty > 0)
+  // 미체결 수량 미확인(null) 행은 미체결 조회가 확인한 접수·부분체결 행만 미체결로 둔다(취소 가능).
+  // 이력에만 있는 미확인 행은 체결됐을 수도 있으므로 미체결 표에 올리지 않는다.
+  const open = orders.filter((o) => (o.openQty == null
+    ? o.fromPending === true && (o.status === "접수" || o.status === "부분체결")
+    : o.openQty > 0)
     && o.status !== "취소" && o.status !== "거부");
   const qtyText = (value: number | null) => value == null ? "—" : `${presentation.qty(value)}주`;
   // 폴 전체 실패는 남아 있는 목록의 이전 성공 상태보다 우선한다.

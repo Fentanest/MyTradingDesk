@@ -1360,6 +1360,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       price: order.orderPrice > 0 ? order.orderPrice : null,
       qty: order.orderedQty,
       openQty: order.remainingQty,
+      fromPending: true,
       status: order.rejectReason
         ? "거부"
         : order.filledQty != null && order.remainingQty != null && order.filledQty > 0 && order.remainingQty > 0

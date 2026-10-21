@@ -340,20 +340,24 @@ export function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): De
     : -1;
   if (idx >= 0) {
     const row = rows[idx];
-    const openQty = notice.isFill && row.openQty != null
-      ? Math.max(0, row.openQty - Math.max(0, notice.fillQty))
+    // 미체결 수량을 모르는 행: 통보의 주문 수량을 이 통보 체결이 다 채울 때만 「체결」로
+    // 확정한다. 앞선 체결을 모르므로 그 밖에는 「부분체결」로 단정하지 않고 기존 상태를 둔다.
+    const noticeCompletes = row.openQty == null && notice.orderQty > 0 && notice.fillQty >= notice.orderQty;
+    const openQty = notice.isFill
+      ? row.openQty != null ? Math.max(0, row.openQty - Math.max(0, notice.fillQty)) : noticeCompletes ? 0 : null
       : row.openQty;
     const status: DeskOrder["status"] = notice.isRejected
       ? "거부"
       : notice.isFill
         ? openQty === 0
           ? "체결"
-          : "부분체결"
+          : openQty == null ? row.status : "부분체결"
         : row.status;
     const next = [...rows];
     next[idx] = {
       ...row,
       time: notice.fillTime || row.time,
+      qty: row.qty ?? (notice.orderQty > 0 ? notice.orderQty : null),
       openQty,
       status,
       fromNotice: true,

@@ -1033,7 +1033,7 @@ test("SW-INT2-F5: unknown order quantity shows 「—」, never 0; cancel stays,
   const texts = (node: Value): string[] => node == null || typeof node === "boolean" ? []
     : typeof node !== "object" ? [String(node)] : Array.isArray(node) ? node.flatMap(texts) : texts(node.props?.children);
   const props: Value = { presentation: KR_PRESENTATION, meta: {}, onCancel: async () => {}, onModify: async () => {},
-    orders: [{ orderNo: "u1", qty: null, openQty: null, price: 100, status: "접수", side: "매수", time: "09:00" }] };
+    orders: [{ orderNo: "u1", qty: null, openQty: null, price: 100, status: "접수", side: "매수", time: "09:00", fromPending: true }] };
   r.mount(() => component(props));
   const unknownRow = nodes(r.render()).find(node => node.type === "tr" && nodes(node).some(child => child.type === "button"));
   const unknownText = texts(unknownRow).join("");
@@ -1042,9 +1042,24 @@ test("SW-INT2-F5: unknown order quantity shows 「—」, never 0; cancel stays,
   const buttons = nodes(unknownRow).filter(node => node.type === "button");
   assert.equal(buttons.find(node => node.props.children === "취소").props.disabled, false);
   assert.equal(buttons.find(node => node.props.children === "정정").props.disabled, true);
+  // SW-INT2-F6 N-F5-1: 이력에만 있는 미확인 행은 미체결 표(취소 버튼)에 오르지 않는다.
+  props.orders = [{ ...props.orders[0], fromPending: undefined }];
+  assert.equal(nodes(r.render()).filter(node => node.type === "button" && node.props.children === "취소").length, 0);
   // 정상 대조: 수량을 알면 그대로 보이고 정정도 된다.
   props.orders = [{ ...props.orders[0], qty: 5, openQty: 3 }];
   const knownRow = nodes(r.render()).find(node => node.type === "tr" && nodes(node).some(child => child.type === "button"));
   assert.match(texts(knownRow).join(""), /5주.*3주/);
   assert.equal(nodes(knownRow).find(node => node.type === "button" && node.props.children === "정정").props.disabled, false);
+});
+
+test("SW-INT2-F6 N-F5-2: a fill notice on an unknown-quantity row never asserts 부분체결", async () => {
+  const { mergeOrderNotice } = await import("./live/useDeskLiveData");
+  const row = { orderNo: "9", orderDate: "20261021", code: "AAPL", qty: null, openQty: null, status: "접수", side: "매수", time: "09:00", priceType: "지정가", price: 10 } as Value;
+  const notice = { orderNo: "9", orderDate: "20261021", code: "AAPL", name: "애플", side: "매수", fillQty: 1, fillPrice: 10, fillTime: "10:00:00", orderQty: 3, isFill: true, isRejected: false, isAccepted: false } as Value;
+  const partial = mergeOrderNotice([row], notice)[0];
+  assert.equal(partial.status, "접수"); assert.equal(partial.openQty, null); assert.equal(partial.qty, 3);
+  const complete = mergeOrderNotice([row], { ...notice, fillQty: 3 })[0];
+  assert.equal(complete.status, "체결"); assert.equal(complete.openQty, 0);
+  const noOrderQty = mergeOrderNotice([row], { ...notice, orderQty: 0 })[0];
+  assert.equal(noOrderQty.status, "접수"); assert.equal(noOrderQty.qty, null);
 });

@@ -298,6 +298,8 @@ export type DeskOrder = {
   qty: number | null;
   /** 미체결 수량 — 0 이면 전량 체결, null 은 미확인 */
   openQty: number | null;
+  /** 증권사 미체결 조회가 확인한 행. 수량을 모르는 행은 이 값이 있어야 미체결 표에 둔다. */
+  fromPending?: boolean;
   /** 실제 카드가 쓰는 상태 — 예약주문·거부 포함 */
   status: "접수" | "부분체결" | "체결" | "거부" | "취소" | "예약";
   /** 실시간 체결통보(H0STCNI0/H0STCNI9)로 들어온 건인지 */

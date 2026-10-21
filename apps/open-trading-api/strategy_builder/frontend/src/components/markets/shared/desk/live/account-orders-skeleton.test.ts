@@ -177,7 +177,7 @@ for (const market of ["kr", "us"] as const) {
     assert.deepEqual(orders[1], {
       time: "11:00:00", side: "매도", priceType: "지정가", price: 50, qty: 3, openQty: 2,
       status: "부분체결", orderNo: "same", orderDate: market === "kr" ? "20260925" : "20260924", code: market === "kr" ? "005930" : "AAPL",
-      ...(market === "kr" ? { orderVenue: "KRX", requestedVenue: "fixture-requested", originalOrderNo: "fixture-original", brokerPriceType: "fixture-price", priceTypeLabel: "합성 유형", orgNo: "fixture-org" } : { orderVenue: "NASD" }),
+      ...(market === "kr" ? { orderVenue: "KRX", requestedVenue: "fixture-requested", originalOrderNo: "fixture-original", brokerPriceType: "fixture-price", priceTypeLabel: "합성 유형", orgNo: "fixture-org" } : { orderVenue: "NASD", fromPending: true }),
     });
     assert.deepEqual(result.overlay.orderMeta, { authRequired: false, syncing: false, syncedAt: "10:11:12 동기화" });
     assert.deepEqual(result.overlay.orderHistory, { phase: "live" });
