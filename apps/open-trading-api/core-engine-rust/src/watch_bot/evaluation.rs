@@ -18,7 +18,7 @@ use super::helpers::{should_skip_duplicate_signal, signal_dedup_key};
 use super::*;
 use crate::graph_runtime::{
     interpreter::{
-        GraphOrderSize, evaluate_graph_plan_for_event_with_session_context,
+        evaluate_graph_plan_for_event_with_session_context,
         evaluate_graph_plan_with_session_context,
     },
     state::{apply_graph_state_updates, seed_graph_state_defaults},
@@ -1967,16 +1967,11 @@ impl WatchBotManager {
                 let order_config = policy_sizing.as_ref().map(|sizing|
                     super::effective_policy::order_config(&updated.config, &strategy_runtime, sizing, money)
                 ).unwrap_or_else(|| updated.config.clone());
-                let base_order_decision = if let Some(sizing) = sizing.as_ref() {
-                    desired_order_for_signal(
-                        &order_config, config_stock, &signal.action, decision_holding_qty,
-                        pending_qty, sizing, graph_order_size, episode_base_qty,
-                        graph_position_adjustment, strategy_committed_amount, money,
-                    )
-                } else {
-                    unconfirmed_account_order(&order_config, &signal.action, decision_holding_qty,
-                        pending_qty, graph_order_size, episode_base_qty)
-                };
+                let base_order_decision = desired_order_for_signal(
+                    &order_config, config_stock, &signal.action, decision_holding_qty,
+                    pending_qty, sizing.as_ref(), graph_order_size, episode_base_qty,
+                    graph_position_adjustment, strategy_committed_amount, money,
+                );
                 let mut signal_key = signal_dedup_key(
                     action_label(&signal.action),
                     candle_ts,
@@ -3854,43 +3849,6 @@ impl WatchBotManager {
     }
 }
 
-// No monetary snapshot is fabricated for an unconfirmed account. Only the
-// quantity-based SELL rules are applicable; BUY never enters cash sizing.
-fn unconfirmed_account_order(
-    config: &WatchBotJobConfig, action: &Action, holding_qty: u64, pending_qty: u64,
-    size: GraphOrderSize, episode_base_qty: Option<u64>,
-) -> OrderDecision {
-    if pending_qty > 0 { return OrderDecision::None; }
-    match action {
-        Action::Buy => OrderDecision::Blocked { signal_label: "BUY", message: "계좌 미확인".into() },
-        Action::Sell if config.auto_sell && holding_qty > 0 => {
-            let size = if matches!(size, GraphOrderSize::Full) {
-                if config.sell_sizing_basis.eq_ignore_ascii_case("fixed_quantity")
-                    && config.sell_sizing_value.is_finite() && config.sell_sizing_value >= 1.0 {
-                    GraphOrderSize::Quantity(config.sell_sizing_value.round() as u64)
-                } else if config.sell_sizing_basis.eq_ignore_ascii_case("holding_pct")
-                    && config.sell_sizing_value.clamp(0.0, 100.0) > 0.0 {
-                    GraphOrderSize::Fraction(config.sell_sizing_value.clamp(0.0, 100.0) / 100.0)
-                } else { GraphOrderSize::Full }
-            } else { size };
-            let quantity = match size {
-                GraphOrderSize::Full => holding_qty,
-                GraphOrderSize::Quantity(qty) => qty.min(holding_qty),
-                GraphOrderSize::Fraction(fraction) | GraphOrderSize::HoldingFraction(fraction) => {
-                    let base = if matches!(size, GraphOrderSize::HoldingFraction(_)) {
-                        holding_qty
-                    } else { episode_base_qty.unwrap_or(holding_qty) };
-                    let want = (base as f64 * fraction).round();
-                    if !want.is_finite() || want < 1.0 { 1 } else { (want as u64).clamp(1, holding_qty) }
-                }
-            };
-            if quantity == 0 { OrderDecision::None }
-            else { OrderDecision::Ready { side: Side::Sell, quantity, signal_label: "SELL", note: None } }
-        }
-        _ => OrderDecision::None,
-    }
-}
-
 fn mark_account_unconfirmed(job: &mut WatchBotPersistedJob) {
     job.account.deposit = None;
     job.account.purchase_amount = None;
@@ -4224,6 +4182,7 @@ async fn cancel_broker_stop_any(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph_runtime::interpreter::GraphOrderSize;
 
     async fn swp4f2_cycle(confirmed: bool, fill_event: bool) -> WatchBotPersistedJob {
         use axum::{Json, Router};
@@ -4323,15 +4282,16 @@ mod tests {
             serde_json::json!({"purchase_amount":200,"eval_amount":180,"profit_loss":-20})
         ).unwrap();
         assert!(wire.confirmed().is_none());
-        assert!(matches!(unconfirmed_account_order(&config, &Action::Buy, 2, 0, GraphOrderSize::Full, None),
+        assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
             OrderDecision::Blocked { signal_label:"BUY", .. }));
         let summary = GatewayBalanceSummary { deposit:1000,total_eval:1180,purchase_amount:200,eval_amount:180 };
         let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
         let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, 90.0, WatchBotMoney::KRW);
-        let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,&sizing,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
-        let unknown_sell = unconfirmed_account_order(&config,&Action::Sell,2,0,GraphOrderSize::Full,None);
-        assert_eq!(ready_quantity(unknown_sell), ready_quantity(known_sell));
-        assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,0,0,&sizing,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
+        let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,Some(&sizing),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
+        let unknown_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
+        assert_eq!(ready_quantity(known_sell), 1);
+        assert_eq!(ready_quantity(unknown_sell), 1);
+        assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,0,0,Some(&sizing),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
             OrderDecision::Ready {side:Side::Buy,..}));
         let row = WatchBotStockRuntime::default();
         let stop = protection_order_decision(&row,&[],OrderDecision::None,"",&Default::default(),None,2,true,false,Some("stop"),None);

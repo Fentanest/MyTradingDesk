@@ -176,7 +176,7 @@ async fn harness_a_f15_f17_actual_wts_path() {
                         &signal.action,
                         holding,
                         0,
-                        &sizing,
+                        Some(&sizing),
                         signal.size,
                         row.graph_state
                             .get("first_entry_qty")
