@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { movingAverageValidationErrors, movingAverageRuntimeParamLimits, watchBotDailyBarHint } from "./daily-ma-compat";
-import { parseYamlToBuilderState } from "../../../lib/builder/yamlImporter";
+import { watchBotDailyBarHint } from "./daily-bar-context";
+import { movingAverageValidationErrors } from "../../../lib/builder/movingAverageValidation";
+import { movingAverageRuntimeParamLimits, parseYamlToBuilderState } from "../../../lib/builder/yamlImporter";
 import { watchBotErrorMessage } from "./workspace-display";
 
 const yaml = `version: '1.0'

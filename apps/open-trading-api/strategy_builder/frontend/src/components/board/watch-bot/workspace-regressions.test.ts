@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
-import { watchBotDailyBarContext } from "./daily-ma-compat";
+import { watchBotDailyBarContext } from "./daily-bar-context";
 import { watchBotErrorMessage, watchBotSearchNotice } from "./workspace-display";
 
 // Execute real request closures with deferred reads; no DOM, network or order calls.
