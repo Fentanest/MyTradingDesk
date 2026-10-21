@@ -896,7 +896,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     if (!series.deskChart || series.deskChart.state !== "available") {
       notes.push("분봉 확인 필요");
     }
-    if (series.truncated) notes.push(series.truncatedReason || "요청 범위 일부만 관측됨 — 공백을 연결하지 않음");
+    if (series.truncated) notes.push("앞 구간 일부");
     if (!series.deskChart?.generations.policy) {
       notes.push("갱신 상태 확인 필요");
     }
@@ -904,7 +904,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     if (daytimeNote) notes.push(daytimeNote);
     const crossings = usSessionBoundaryCrossings(minutes);
     if (crossings.length > 0) {
-      notes.push(`${minutes}분봉은 ${crossings.join("·")} ET 세션 경계를 한 봉이 걸친다`);
+      notes.push(`세션 경계 걸침 ${crossings.join("·")} ET`);
     }
     if (series.bars.length === 0) {
       return emptyCandlePatch(

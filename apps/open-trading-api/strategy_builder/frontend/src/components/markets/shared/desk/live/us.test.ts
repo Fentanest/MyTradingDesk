@@ -685,7 +685,7 @@ test("fetchCandles: error 가 실린 빈 응답은 도메인 실패로 올린다
   );
 });
 
-test("fetchCandles: 절단된 분봉은 원문을 보존하고 공백 연결 지표에서 제외한다", async () => {
+test("fetchCandles: 절단된 분봉은 짧은 사실로 표시하고 공백 연결 지표에서 제외한다", async () => {
   installFetch(
     chartRoute({
       minute: chartPayload(AAPL_3M_BARS, {
@@ -697,7 +697,9 @@ test("fetchCandles: 절단된 분봉은 원문을 보존하고 공백 연결 지
   );
   const patch = await usDeskLiveAdapter.fetchCandles(ctx("TRUNCATED1", "regular"));
   assert.equal(patch.overlay.candles?.length, AAPL_3M_BARS.length);
-  assert.ok(patch.partialNote?.includes("20260828"), patch.partialNote);
+  // SW-INT2-F2 N1: 잘림 사유 원문 대신 짧은 사실만 보인다.
+  assert.ok(patch.partialNote?.includes("앞 구간 일부"), patch.partialNote);
+  assert.ok(!patch.partialNote?.includes("g3203"), patch.partialNote);
   assert.ok(patch.overlay.indicators?.ma5.every((value) => value === null));
 });
 
