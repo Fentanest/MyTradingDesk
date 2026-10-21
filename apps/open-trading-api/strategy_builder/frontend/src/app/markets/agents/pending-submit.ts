@@ -1,15 +1,16 @@
 import type { TradingAgentsCreateRunRequest } from "@/lib/api/trading-agents";
 
 /**
- * 분석 생성 요청의 중복 방지(SW-P21-F3·F4, 서버 SW-P23-F2 와 짝).
+ * 분석 생성 요청의 접수 미확인 기록(SW-P21-F3~F6, 서버 SW-P23-F2 client_request_id 와 짝).
  *
- * 기록 수명 규칙: 한 번 발급한 client_request_id 는 그 번호의 결과가 서버 응답으로 확정될 때까지
- * 지우지 않는다. 확정 = 성공 응답, 또는 그 번호의 최초 전송에 대한 검증 거절(400/422)뿐이다.
- * 재전송에 대한 거절·망 오류·알림 닫기·다른 입력 제출은 확정이 아니다.
- *
- * 기록은 입력별(요청 번호를 뺀 payload)로 여러 건을 담는다. 모듈 메모리에 먼저 쓰고(화면 재마운트에도
- * 유지) 세션 저장소에 사본을 둔다(새로 고침 뒤에도 유지). 저장소를 쓸 수 없으면 메모리 기록만 쓴다.
- * 메모리 기록은 Map 대입이라 이 페이지가 살아 있는 동안 실패하지 않는다. 인증 값은 넣지 않는다.
+ * - 한 번 발급한 번호는 그 번호의 결과가 서버 응답으로 확정될 때까지 지우지 않는다.
+ *   확정 = 성공 응답, 또는 그 번호의 최초 전송에 대한 검증 거절(400/422)뿐이다.
+ * - 안전 장치는 「입력이 같은가」가 아니라 「미확인 기록이 있는가」에 건다. 화면은 미확인 기록이 하나라도
+ *   있으면 새 분석을 시작하기 전에 확인을 받는다. 입력 비교는 어떤 기록을 기본으로 보일지에만 쓴다
+ *   (서버의 종목 별칭·가상자산 정규화를 화면에서 흉내 내지 않는다).
+ * - 저장소(sessionStorage)는 이 기록 묶음을 처음 쓸 때 한 번만 읽는다. 그 뒤로는 메모리가 정본이고
+ *   저장소 쓰기는 최선 노력이다. 새로 고침 뒤 남은 옛 기록은 자동으로 다시 보내지 않고 확인으로만 이어진다.
+ * - 인증 값은 넣지 않는다.
  */
 export interface PendingSubmit {
   id: string;
@@ -18,31 +19,15 @@ export interface PendingSubmit {
   payload: TradingAgentsCreateRunRequest;
   /** 이 번호로 보낸 횟수 — 최초 전송(1)의 400/422 만 확정 실패다. */
   attempts: number;
-  /** 최초 전송 시각(ms) — 서버 중복 방지 기간 안인지 판단한다. */
+  /** 최초 전송 시각(ms) — 경과 시간 표시용. */
   firstSentAt?: number;
 }
 
-type KeyValueStore = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-
-/**
- * 서버 중복 방지 기간: 같은 client_request_id 는 기존 실행 생성 뒤 24시간 동안만 새 실행을 만들지 않는다
- * (apps/tradingagents/tradingagents/web/runtime_control_service.py 의 `timedelta(hours=24)`, SW-P23-F2 5a23feb5:77).
- * 서버가 이 값을 내려 주는 API 는 없다. 화면은 브라우저·서버 시계 차이를 감안해 1시간 일찍 기간 밖으로 본다.
- */
-export const SERVER_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
-const CLOCK_MARGIN_MS = 60 * 60 * 1000;
-
-/** 재전송해도 서버가 기존 실행을 돌려주는 기간 안인가. 최초 전송 시각을 모르면 기간 밖으로 본다. */
-export function resendWithinWindow(pending: PendingSubmit, now: number): boolean {
-  return typeof pending.firstSentAt === "number" && now - pending.firstSentAt < SERVER_DEDUPE_WINDOW_MS - CLOCK_MARGIN_MS;
-}
+type KeyValueStore = Pick<Storage, "getItem" | "setItem">;
 
 const STORAGE_KEY = "agents-pending-submits";
 
-/**
- * 같은 분석인지 — 요청 번호를 뺀 입력 전체. 분석가는 서버(runtime_submit.py:38-39)처럼 선택 집합으로 본다
- * (순서·중복 무시). 서버가 기본 순서로 다시 정렬하므로 순서만 다른 선택은 같은 분석이다.
- */
+/** 같은 입력인지(기본 선택용) — 요청 번호를 뺀 입력, 분석가는 선택 집합으로. */
 export function submitKey(payload: TradingAgentsCreateRunRequest): string {
   const { client_request_id: _ignored, ...rest } = payload;
   void _ignored;
@@ -62,89 +47,92 @@ export function settlesOnError(error: unknown, attempt: number): boolean {
   return attempt === 1 && (status === 400 || status === 422);
 }
 
+/** 응답으로 결과를 알 수 없는 실패 — 망 오류·시간 초과(상태 코드 없음)와 게이트웨이 502·504. */
+export function isUncertainFailure(error: unknown): boolean {
+  const status = typeof error === "object" && error !== null ? (error as { statusCode?: unknown }).statusCode : undefined;
+  return typeof status !== "number" || status === 502 || status === 504;
+}
+
+function elapsedText(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "1분 미만";
+  if (minutes < 60) return `${minutes}분`;
+  return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`;
+}
+
+/** 미확인 요청의 사실 — 종목, 처음 보낸 뒤 경과 시간, 접수 여부 미확인, 추가 과금 가능성. 보장 문장은 쓰지 않는다. */
+export function resendConfirmText(pending: PendingSubmit, now: number): string {
+  const sent = typeof pending.firstSentAt === "number" ? `처음 보낸 지 ${elapsedText(Math.max(0, now - pending.firstSentAt))}` : "보낸 시각 미상";
+  return `${pending.display} · ${sent} · 접수 여부 미확인. 새로 보내면 새 분석으로 실행되어 AI 사용량(요금)이 발생할 수 있습니다.`;
+}
+
 export function createPendingStore(
   getStore: () => KeyValueStore | null,
   makeId: () => string = newRequestId,
   now: () => number = Date.now,
 ) {
   const memory = new Map<string, PendingSubmit>();
-  // 마지막 저장소 쓰기가 실패했으면 저장소 사본은 낡았다 — 메모리만 믿는다(확정·삭제가 되살아나지 않게).
-  let storageInSync = true;
+  let loaded = false;
 
-  const readStored = (): Record<string, PendingSubmit> => {
-    try {
-      const raw = getStore()?.getItem(STORAGE_KEY);
-      const parsed = raw ? (JSON.parse(raw) as Record<string, PendingSubmit>) : {};
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-      return {};
-    }
-  };
-
-  /** 메모리와 저장소 기록을 합친다. 같은 입력이면 보낸 횟수가 많은 쪽(더 최근)을 쓴다. */
-  const all = (): Map<string, PendingSubmit> => {
-    const merged = new Map<string, PendingSubmit>();
-    for (const record of storageInSync ? Object.values(readStored()) : []) {
-      if (typeof record?.id === "string" && typeof record.key === "string" && record.payload) merged.set(record.key, record);
-    }
-    for (const record of memory.values()) {
-      const stored = merged.get(record.key);
-      if (!stored || stored.id !== record.id || record.attempts >= stored.attempts) merged.set(record.key, record);
-    }
-    return merged;
-  };
-
-  const save = (records: Map<string, PendingSubmit>) => {
-    memory.clear();
-    for (const [key, record] of records) memory.set(key, record);
-    try {
-      getStore()?.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(records)));
-      storageInSync = true;
-    } catch {
-      // 저장소를 쓸 수 없으면 메모리 기록만 쓴다. 낡은 사본은 지워 새로 고침 뒤에도 되살아나지 않게 한다.
-      storageInSync = false;
+  /** 저장소는 처음 한 번만 읽는다(접근할 수 없으면 「저장 안 됨」으로 두고 다시 읽지 않는다). */
+  const records = (): Map<string, PendingSubmit> => {
+    if (!loaded) {
+      loaded = true;
       try {
-        getStore()?.removeItem(STORAGE_KEY);
+        const raw = getStore()?.getItem(STORAGE_KEY);
+        const parsed = raw ? (JSON.parse(raw) as Record<string, PendingSubmit>) : {};
+        for (const record of Object.values(parsed ?? {})) {
+          if (typeof record?.id === "string" && typeof record.key === "string" && record.payload) memory.set(record.id, record);
+        }
       } catch {
-        // 지우기도 안 되면 이 화면 수명 동안 메모리만 쓴다(storageInSync=false).
+        // 읽지 못하면 빈 기록으로 시작한다.
       }
     }
+    return memory;
+  };
+
+  const persist = () => {
+    try {
+      getStore()?.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(memory)));
+    } catch {
+      // 최선 노력 — 메모리가 정본이다.
+    }
+  };
+
+  const add = (payload: TradingAgentsCreateRunRequest, display: string): PendingSubmit => {
+    const pending: PendingSubmit = { id: makeId(), key: submitKey(payload), display, payload, attempts: 0 };
+    records().set(pending.id, pending);
+    persist();
+    return pending;
   };
 
   return {
     list(): PendingSubmit[] {
-      return [...all().values()];
+      return [...records().values()];
     },
-    /** 같은 입력의 미확정 기록(기록하지 않고 조회만). */
-    find(payload: TradingAgentsCreateRunRequest): PendingSubmit | null {
-      return all().get(submitKey(payload)) ?? null;
-    },
-    /** 같은 입력의 미확정 기록이 있으면 그 번호, 없으면 새 번호를 기록해 돌려준다. */
-    pendingFor(payload: TradingAgentsCreateRunRequest, display: string): PendingSubmit {
-      const records = all();
+    /** 확인창에 기본으로 보일 미확인 요청 — 같은 입력이 있으면 그것, 없으면 가장 최근 것. 미확인이 없으면 null. */
+    defaultFor(payload: TradingAgentsCreateRunRequest): PendingSubmit | null {
+      const all = [...records().values()];
+      if (!all.length) return null;
       const key = submitKey(payload);
-      const existing = records.get(key);
-      if (existing) return existing;
-      const pending: PendingSubmit = { id: makeId(), key, display, payload, attempts: 0 };
-      records.set(key, pending);
-      save(records);
-      return pending;
+      const recent = (items: PendingSubmit[]) => items.reduce((a, b) => ((b.firstSentAt ?? 0) >= (a.firstSentAt ?? 0) ? b : a));
+      const same = all.filter((record) => record.key === key);
+      return recent(same.length ? same : all);
     },
-    /** 전송 직전 — 보낸 횟수를 올려 기록하고 이번이 몇 번째인지 돌려준다. */
+    /** 새 분석 — 새 번호를 발급해 기록한다(이전 미확인 기록은 그대로 둔다). */
+    newPending: add,
+    /** 전송 직전 — 보낸 횟수·최초 전송 시각을 기록하고 이번이 몇 번째인지 돌려준다. */
     markAttempt(pending: PendingSubmit): number {
-      const records = all();
-      const current = records.get(pending.key);
-      const base = current?.id === pending.id ? current : pending;
-      const attempts = base.attempts + 1;
-      records.set(pending.key, { ...pending, attempts, firstSentAt: base.firstSentAt ?? now() });
-      save(records);
+      const current = records().get(pending.id) ?? pending;
+      const attempts = current.attempts + 1;
+      records().set(pending.id, { ...current, attempts, firstSentAt: current.firstSentAt ?? now() });
+      persist();
       return attempts;
     },
     /** 결과가 확정된 번호만 지운다. */
     resolve(id: string): void {
-      const records = all();
-      for (const [key, record] of records) if (record.id === id) records.delete(key);
-      save(records);
+      records().delete(id);
+      persist();
     },
   };
 }
@@ -157,14 +145,5 @@ function sessionStore(): KeyValueStore | null {
   }
 }
 
-/** 화면이 쓰는 기본 기록(모듈 수준 — 화면 재마운트에도 유지). */
+/** 화면이 쓰는 기본 기록(모듈 수준 — 화면 재마운트에도 유지, 새로 고침 때 저장소에서 한 번 읽음). */
 export const pendingSubmits = createPendingStore(sessionStore);
-
-/** 같은 요청 번호로 다시 보내기 전 확인 문구 — 서버 중복 방지 기간 안·밖을 숫자로 구분한다. */
-export function resendConfirmText(pending: PendingSubmit, now: number): string {
-  if (resendWithinWindow(pending, now)) {
-    const hours = Math.floor((now - (pending.firstSentAt ?? now)) / (60 * 60 * 1000));
-    return `${pending.display} 분석 요청을 같은 요청 번호로 다시 보낼까요? 처음 보낸 지 ${hours}시간으로 서버 중복 방지 기간(24시간) 안이라, 이미 접수됐다면 새로 만들지 않습니다.`;
-  }
-  return `${pending.display} 분석 요청은 처음 보낸 지 23시간이 넘었거나 보낸 시각을 알 수 없어 서버 중복 방지 기간(24시간) 밖일 수 있습니다. 다시 보내면 새 분석으로 실행되어 AI 사용량(요금)이 발생할 수 있습니다. 보낼까요?`;
-}

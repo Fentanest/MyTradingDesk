@@ -79,7 +79,7 @@ def test_agents_board_uses_live_meta_and_all_execution_mutations():
     assert "localStorage" not in pending_code
     for secret_marker in ("token", "Token", "Authorization", "operator"):
         assert secret_marker not in pending_code
-    assert normalize_source("pendingSubmits.pendingFor(payload, display)", language="ts") in normalize_source(page, language="ts")
+    assert normalize_source("pendingSubmits.newPending(payload, display)", language="ts") in normalize_source(page, language="ts")
     assert normalize_source('!operatorToken.trim()', language="ts") in normalize_source(page, language="ts")
     assert "tradingAgentsSectionReportDocxPath" in page
     assert "tradingAgentsAgentReportDocxPath" in page

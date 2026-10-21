@@ -73,7 +73,8 @@ import {
   type StatusTone,
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
-import { pendingSubmits, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
+import { isUncertainFailure, pendingSubmits, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
+import { PendingChoiceDialog, type PendingChoice } from "./PendingChoiceDialog";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
 import styles from "./agents.module.css";
 import { formatNumber, formatKstTimestamp } from "@/generated/frontend-shared/utils/desk-format";
@@ -223,6 +224,8 @@ export default function AgentsBoardPage() {
   const [pendingList, setPendingList] = useState<PendingSubmit[]>([]);
   // 「알림 닫기」는 알림만 숨긴다 — 요청 기록(번호)은 결과가 확정될 때까지 남는다.
   const [hiddenPending, setHiddenPending] = useState<ReadonlySet<string>>(() => new Set());
+  // 미확인 요청이 있을 때 새 분석 시작 전 선택(이전 요청 다시 보내기 / 새 분석 / 취소).
+  const [pendingChoice, setPendingChoice] = useState<{ facts: string; count: number; resolve: (choice: PendingChoice) => void } | null>(null);
   const [operatorToken, setOperatorToken] = useState("");
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [mutation, setMutation] = useState<MutationState>({
@@ -447,13 +450,12 @@ export default function AgentsBoardPage() {
         setMutation((previous) => ({ ...previous, busy: null, message, error: null }));
         await refreshBoard();
       } catch (error) {
-        const answered = typeof (error as { statusCode?: unknown } | null)?.statusCode === "number";
         setMutation((previous) => ({
           ...previous,
           busy: null,
           message: null,
           // 워치봇 작업 생성은 서버 중복 방지가 없다 — 응답을 못 받았으면 다시 만들기 전에 워치봇 화면에서 확인하게 한다.
-          error: kind === "watch-job" && !answered
+          error: kind === "watch-job" && isUncertainFailure(error)
             ? "워치봇 작업 생성 여부 확인 중 — 다시 만들기 전에 워치봇 화면에서 확인하세요."
             : requestErrorText(error),
         }));
@@ -529,18 +531,23 @@ export default function AgentsBoardPage() {
       openai_reasoning_effort: form.provider === "openai" ? form.openaiReasoningEffort : null,
       anthropic_effort: form.provider === "anthropic" ? form.anthropicEffort : null,
     };
-    // 같은 입력이 확인되지 않은 채 남아 있으면(응답 유실·화면 재진입) 그 요청 번호를 다시 쓴다 — 확인 문구도 재전송 기준.
-    const unsettled = pendingSubmits.find(payload);
-    const confirmText = unsettled && unsettled.attempts > 0
-      ? resendConfirmText(unsettled, Date.now())
-      : `${display} 분석을 ${providerLabel(formProvider)} 모델로 대기열에 등록할까요? AI 사용량(요금)이 발생합니다.`;
-    if (!window.confirm(confirmText)) return;
-    await sendCreate(pendingSubmits.pendingFor(payload, display), token);
+    // 접수 여부 미확인 요청이 하나라도 있으면(입력이 같든 다르든) 새로 보내기 전에 선택을 받는다.
+    const unsettled = pendingSubmits.defaultFor(payload);
+    if (!unsettled) {
+      if (!window.confirm(`${display} 분석을 ${providerLabel(formProvider)} 모델로 대기열에 등록할까요? AI 사용량(요금)이 발생합니다.`)) return;
+      await sendCreate(pendingSubmits.newPending(payload, display), token);
+      return;
+    }
+    const choice = await new Promise<PendingChoice>((resolve) =>
+      setPendingChoice({ facts: resendConfirmText(unsettled, Date.now()), count: pendingSubmits.list().length, resolve }),
+    );
+    if (!current() || choice === "cancel") return;
+    await sendCreate(choice === "resend" ? unsettled : pendingSubmits.newPending(payload, display), token);
   };
 
   /**
    * 생성 요청 전송. 기록은 성공 응답 또는 최초 전송의 검증 거절(400/422)에서만 지운다.
-   * 그 밖의 거절·망 오류는 같은 번호를 남겨, 같은 입력으로 다시 시작하면 같은 번호로 보낸다.
+   * 그 밖의 거절·망 오류는 미확인 기록으로 남아, 다음 시작 때 확인을 받는다.
    */
   const sendCreate = async (pending: PendingSubmit, token: string) => {
     const attempt = pendingSubmits.markAttempt(pending);
@@ -553,7 +560,6 @@ export default function AgentsBoardPage() {
       setMutation((previous) => ({ ...previous, message: `${pending.display} 분석을 대기열에 등록했습니다.`, error: null }));
       await refreshBoard();
     } catch (error) {
-      const answered = typeof (error as { statusCode?: unknown } | null)?.statusCode === "number";
       if (settlesOnError(error, attempt)) {
         pendingSubmits.resolve(pending.id);
         setMutation((previous) => ({ ...previous, message: null, error: requestErrorText(error) }));
@@ -561,9 +567,9 @@ export default function AgentsBoardPage() {
         setMutation((previous) => ({
           ...previous,
           message: null,
-          error: answered
-            ? `${requestErrorText(error)} 같은 입력으로 다시 시작하면 같은 요청으로 보냅니다.`
-            : `${pending.display} 분석 요청의 접수 여부 확인 중 — 실행 내역에서 확인하세요.`,
+          error: isUncertainFailure(error)
+            ? `${pending.display} 분석 요청의 접수 여부 확인 중 — 실행 내역에서 확인하세요.`
+            : `${requestErrorText(error)} 이 요청은 접수 여부 미확인으로 남습니다.`,
         }));
         await refreshBoard();
       }
@@ -579,7 +585,7 @@ export default function AgentsBoardPage() {
         failForm("다시 보내려면 관리자 인증이 필요합니다.");
         return;
       }
-      if (!current() || !window.confirm(resendConfirmText(pending, Date.now()))) return;
+      if (!current() || !window.confirm(`${resendConfirmText(pending, Date.now())} 같은 번호로 다시 보낼까요?`)) return;
       setMutation((previous) => ({ ...previous, busy: "create", message: null, error: null }));
       try {
         await sendCreate(pending, token);
@@ -742,6 +748,15 @@ export default function AgentsBoardPage() {
         <div className="ds-row" style={{ flexWrap: "wrap", gap: 5, marginTop: 7 }} aria-label="분석 자료 출처">
           {(meta?.source_catalog ?? []).map((item) => <span key={item.key} className="ds-badge ds-badge--muted" title={`빠지면 영향: ${item.impact}`}>{item.label}</span>)}
         </div>
+        <PendingChoiceDialog
+          facts={pendingChoice?.facts ?? null}
+          count={pendingChoice?.count ?? 0}
+          className={styles.authDialog}
+          onChoose={(choice) => {
+            pendingChoice?.resolve(choice);
+            setPendingChoice(null);
+          }}
+        />
         <OperatorAuthDialog open={authDialogOpen} token={operatorToken} onTokenChange={setOperatorToken} onClose={() => setAuthDialogOpen(false)} className={styles.authDialog} />
         {mutation.message ? (
           <p className="ds-hint" role="status" style={{ color: "var(--ds-success)", marginBottom: 0 }}>

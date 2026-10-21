@@ -21,7 +21,7 @@ import {
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
-import { createPendingStore, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
+import { createPendingStore, isUncertainFailure, resendConfirmText, settlesOnError } from "./pending-submit";
 import type { TradingAgentsCreateRunRequest } from "@/lib/api/trading-agents";
 
 test("UI-069 잔여 배지는 데이터 조회 추정 횟수와 한도 감지를 구분한다", () => {
@@ -183,13 +183,13 @@ test("F2-3 실행 기록 시각은 UTC ISO 를 KST 로, 존 없는 값·null 은
   assert.equal(formatMessageTime(null), "—");
 });
 
-function memoryStorage(failWrites = false) {
+function memoryStorage() {
   const map = new Map<string, string>();
   const storage = {
-    failWrites,
+    available: true,
+    failWrites: false,
     getItem: (k: string) => map.get(k) ?? null,
     setItem: (k: string, v: string) => { if (storage.failWrites) throw new Error("QuotaExceededError"); map.set(k, v); },
-    removeItem: (k: string) => void map.delete(k),
   };
   return storage;
 }
@@ -200,119 +200,105 @@ const runInput: TradingAgentsCreateRunRequest = {
 };
 const otherInput: TradingAgentsCreateRunRequest = { ...runInput, ticker: "000660.KS" };
 
-/** 번호로 중복을 거르는 서버 + 화면 sendCreate 와 같은 기록 처리. 응답: "ok" | "lost"(접수 후 유실) | 상태 코드. */
+/**
+ * 화면 sendCreate·시작 흐름과 같은 기록 처리 + 번호로 중복을 거르는 서버.
+ * 미확인 기록이 있으면 시작 때 선택(choice)을 받는다 — prompts 에 기록.
+ */
 function harness(storage = memoryStorage()) {
   let seq = 0;
   const created = new Set<string>();
-  const store = createPendingStore(() => storage, () => `id-${++seq}`);
-  const send = (payload: TradingAgentsCreateRunRequest, reply: "ok" | "lost" | number, pending?: PendingSubmit) => {
-    const target = pending ?? store.pendingFor(payload, payload.ticker);
-    const attempt = store.markAttempt(target);
-    if (reply === "ok" || reply === "lost") created.add(target.id);
-    if (reply === "ok") { store.resolve(target.id); return target.id; }
-    const error = reply === "lost" ? new TypeError("Failed to fetch") : Object.assign(new Error("rejected"), { statusCode: reply });
-    if (settlesOnError(error, attempt)) store.resolve(target.id);
-    return target.id;
+  const prompts: string[] = [];
+  const store = createPendingStore(() => (storage.available ? storage : null), () => `id-${++seq}`);
+  const start = (payload: TradingAgentsCreateRunRequest, reply: "ok" | "lost" | number, choice: "resend" | "new" = "resend") => {
+    const unsettled = store.defaultFor(payload);
+    if (unsettled) prompts.push(unsettled.id);
+    const target = unsettled && choice === "resend" ? unsettled : store.newPending(payload, payload.ticker);
+    return deliver(target.id, reply);
   };
-  const createdFor = (ids: string[]) => [...new Set(ids)].filter((id) => created.has(id)).length;
-  return { store, send, created, createdFor, storage };
+  const deliver = (id: string, reply: "ok" | "lost" | number) => {
+    const target = store.list().find((record) => record.id === id)!;
+    const attempt = store.markAttempt(target);
+    if (reply === "ok" || reply === "lost") created.add(id);
+    if (reply === "ok") store.resolve(id);
+    else if (settlesOnError(Object.assign(new Error("x"), { statusCode: reply === "lost" ? undefined : reply }), attempt)) store.resolve(id);
+    return id;
+  };
+  return { store, start, deliver, created, prompts, storage };
 }
 
-test("F4-1 A 유실 → B 제출 → A 재시도: A 는 같은 번호, 생성 1건", () => {
+test("F4-1 A 유실 → B 제출(새 분석 선택) → A 재시도(이전 요청 선택): A 는 같은 번호, 생성 1건", () => {
   const h = harness();
-  const a1 = h.send(runInput, "lost");
-  h.send(otherInput, "ok");
-  const a2 = h.send(runInput, "ok");
+  const a1 = h.start(runInput, "lost");
+  h.start(otherInput, "ok", "new");
+  const a2 = h.start(runInput, "ok");
   assert.equal(a2, a1);
-  assert.equal(h.createdFor([a1, a2]), 1);
+  assert.deepEqual(h.prompts, [a1, a1], "미확인 A 가 있는 동안 시작마다 확인을 받는다");
 });
 
 test("F4-2 재전송 401 → 인증 수정 후 재시도: 기록 유지, 같은 번호, 생성 1건", () => {
   const h = harness();
-  const a1 = h.send(runInput, "lost");
-  const a2 = h.send(runInput, 401);
+  const a1 = h.start(runInput, "lost");
+  h.start(runInput, 401);
   assert.equal(h.store.list().length, 1, "재전송 거절은 확정이 아니다");
-  const a3 = h.send(runInput, "ok");
-  assert.deepEqual([a2, a3], [a1, a1]);
-  assert.equal(h.createdFor([a1]), 1);
-});
-
-test("F4-3 알림 닫기(기록 그대로) → 같은 입력 시작: 같은 번호, 생성 1건", () => {
-  const h = harness();
-  const a1 = h.send(runInput, "lost");
-  // 알림 닫기는 화면 상태만 바꾸고 기록을 건드리지 않는다.
-  const a2 = h.send(runInput, "ok");
-  assert.equal(a2, a1);
+  assert.equal(h.start(runInput, "ok"), a1);
   assert.equal(h.store.list().length, 0);
 });
 
-test("F4-4 세션 저장 실패 → 같은 화면 재시도: 메모리 기록으로 같은 번호, 생성 1건 / 재마운트는 저장소 사본으로 같은 번호", () => {
-  const failing = harness(memoryStorage(true));
-  const a1 = failing.send(runInput, "lost");
-  const a2 = failing.send(runInput, "ok");
-  assert.equal(a2, a1);
-  assert.equal(failing.createdFor([a1]), 1);
+test("F4-4 세션 저장 실패 → 같은 화면 재시도: 메모리 기록으로 같은 번호", () => {
   const storage = memoryStorage();
-  const first = harness(storage);
-  const b1 = first.send(runInput, "lost");
-  const remounted = createPendingStore(() => storage, () => "new-id");
-  assert.equal(remounted.pendingFor(runInput, "x").id, b1);
+  storage.failWrites = true;
+  const h = harness(storage);
+  const a1 = h.start(runInput, "lost");
+  assert.equal(h.start(runInput, "ok"), a1);
 });
 
-test("F4-5 (정상 대조) 최초 전송 422 → 새 번호로 재시도해 생성 1건", () => {
+test("F4-5 (정상 대조) 미확인 없음 → 확인 없이 새 번호 / 최초 전송 422 는 확정", () => {
   const h = harness();
-  const a1 = h.send(runInput, 422);
-  assert.equal(h.store.list().length, 0, "최초 전송의 검증 거절은 확정");
-  const a2 = h.send(runInput, "ok");
+  const a1 = h.start(runInput, 422);
+  assert.equal(h.store.list().length, 0);
+  const a2 = h.start(runInput, "ok");
   assert.notEqual(a2, a1);
-  assert.equal(h.createdFor([a1, a2]), 1);
-  assert.equal(settlesOnError(Object.assign(new Error("x"), { statusCode: 422 }), 2), false, "재전송의 422 는 확정 아님");
-  assert.equal(settlesOnError(Object.assign(new Error("x"), { statusCode: 401 }), 1), false);
+  assert.deepEqual(h.prompts, [], "미확인 기록이 없으면 확인창 없음");
+  assert.equal(settlesOnError(Object.assign(new Error("x"), { statusCode: 422 }), 2), false);
 });
 
-test("F5-1 분석가 순서·중복만 다른 같은 선택은 같은 요청 번호, 다른 선택은 새 번호", () => {
+test("F6-1 별칭(BTCUSD → BTC-USD)처럼 입력이 달라도 미확인 요청이 있으면 확인을 받는다", () => {
   const h = harness();
-  const a1 = h.send({ ...runInput, analysts: ["market", "news"] }, "lost");
-  const a2 = h.send({ ...runInput, analysts: ["news", "market", "news"] }, "ok");
-  assert.equal(a2, a1);
-  assert.equal(h.createdFor([a1, a2]), 1);
-  const b1 = h.send({ ...runInput, analysts: ["market"] }, "ok");
-  assert.notEqual(b1, a1, "(정상 대조) 다른 선택은 다른 분석");
+  const a1 = h.start({ ...runInput, ticker: "BTCUSD", analysts: ["market", "fundamentals"] }, "lost");
+  assert.equal(h.store.defaultFor({ ...runInput, ticker: "BTC-USD", analysts: ["market"] })?.id, a1);
+  h.start({ ...runInput, ticker: "BTC-USD", analysts: ["market"] }, "ok");
+  assert.deepEqual(h.prompts, [a1]);
+  assert.equal(h.created.size, 1, "이전 요청 다시 보내기를 고르면 같은 번호 — 생성 1건");
 });
 
-test("F5-2 A 저장 → B 저장 실패 → A 성공 확정: A 기록은 되살아나지 않고, 다음 A 는 새 번호", () => {
+test("F6-2 A 저장 → 저장소 접근 불가 → A 확정 → 접근 회복: A 는 되살아나지 않는다 / 쓰기 실패 뒤 새로 고침의 옛 기록은 확인으로만", () => {
   const storage = memoryStorage();
   const h = harness(storage);
-  const a1 = h.send(runInput, "lost");
+  const a1 = h.start(runInput, "lost");
+  storage.available = false;
+  h.start(runInput, "ok");
+  storage.available = true;
+  assert.equal(h.store.list().length, 0);
+  assert.equal(h.store.defaultFor(runInput), null, "확정된 A 로 확인창이 뜨지 않는다");
+  // 확정 삭제를 저장하지 못한 채 새로 고침 → 옛 A 기록이 남아도 자동 재전송 없이 확인으로만, 새 분석은 새 번호.
   storage.failWrites = true;
-  h.send(otherInput, "lost");
-  h.send(runInput, "ok");
-  assert.deepEqual(h.store.list().map((record) => record.key.includes("000660")), [true], "미확정 B 만 남는다");
-  const a2 = h.store.pendingFor(runInput, "A").id;
-  assert.notEqual(a2, a1);
-  const reloaded = createPendingStore(() => storage, () => "after-reload");
-  assert.equal(reloaded.find(runInput), null, "새로 고침 뒤에도 확정된 A 가 되살아나지 않는다");
-  // 저장소 지우기까지 실패해도 같은 화면에서는 메모리의 확정 결과가 우선한다.
-  const stuck = memoryStorage();
-  const s2 = harness(stuck);
-  s2.send(runInput, "lost");
-  stuck.failWrites = true;
-  stuck.removeItem = () => { throw new Error("SecurityError"); };
-  s2.send(runInput, "ok");
-  assert.equal(s2.store.find(runInput), null);
+  const reloaded = createPendingStore(() => storage, () => "fresh-id");
+  assert.equal(reloaded.defaultFor(runInput)?.id, a1, "저장소의 옛 기록은 확인창의 기본 선택으로만 보인다");
+  assert.equal(reloaded.newPending(runInput, "x").id, "fresh-id");
 });
 
-test("F5-3 재전송 확인 문구 — 서버 중복 방지 기간(24시간) 안·밖을 구분", () => {
+test("F6-3 재전송 확인 문구 — 경과 시간·접수 미확인·과금 가능성만, 보장 문장 없음 / 502·504·망 오류는 불확실", () => {
   let clock = Date.UTC(2026, 9, 21, 0, 0, 0);
   const store = createPendingStore(() => memoryStorage(), () => "id-1", () => clock);
-  const pending = store.pendingFor(runInput, "삼성전자 (005930)");
+  const pending = store.newPending(runInput, "삼성전자 (005930)");
   store.markAttempt(pending);
   clock += 2 * 60 * 60 * 1000;
   store.markAttempt(pending);
-  const record = store.find(runInput)!;
-  assert.equal(record.firstSentAt, Date.UTC(2026, 9, 21, 0, 0, 0), "최초 전송 시각은 재전송에도 유지");
-  assert.match(resendConfirmText(record, clock), /처음 보낸 지 2시간.*새로 만들지 않습니다/);
-  assert.match(resendConfirmText(record, record.firstSentAt! + 25 * 60 * 60 * 1000), /새 분석으로 실행되어/);
-  assert.doesNotMatch(resendConfirmText(record, record.firstSentAt! + 25 * 60 * 60 * 1000), /새로 만들지 않습니다/);
-  assert.match(resendConfirmText({ ...record, firstSentAt: undefined }, clock), /새 분석으로 실행되어/);
+  const record = store.list()[0];
+  const text = resendConfirmText(record, clock);
+  assert.equal(text, "삼성전자 (005930) · 처음 보낸 지 2시간 0분 · 접수 여부 미확인. 새로 보내면 새 분석으로 실행되어 AI 사용량(요금)이 발생할 수 있습니다.");
+  assert.doesNotMatch(text, /새로 만들지 않|24시간/);
+  assert.match(resendConfirmText({ ...record, firstSentAt: undefined }, clock), /보낸 시각 미상/);
+  for (const status of [502, 504, undefined]) assert.equal(isUncertainFailure(Object.assign(new Error("x"), { statusCode: status })), true);
+  assert.equal(isUncertainFailure(Object.assign(new Error("x"), { statusCode: 500 })), false);
 });
