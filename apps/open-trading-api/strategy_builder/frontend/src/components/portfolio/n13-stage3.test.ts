@@ -6,7 +6,7 @@ test("OPS-5 Toss cash basis names orderable cash and its limit",()=>{
  assert.equal(cashBasisLabel("toss_usd_buying_power"),"주문가능 현금(출금가능·예수금과 다를 수 있음)");
 });
 test("N13 U12 decimal display never loses large integer precision or invents null zero",()=>{
- assert.equal(decimalMoney("12345678901234567890.995","USD"),"12,345,678,901,234,567,891 USD");assert.equal(decimalText("99.999"),"100");assert.equal(decimalText("-0.004"),"0");assert.equal(decimalText("-0.005"),"-0.01");assert.equal(decimalPercent(null),"—");assert.equal(decimalText("NaN"),"—");assert.equal(decimalText("0"),"0");
+ assert.equal(decimalMoney("12345678901234567890.995","USD"),"12,345,678,901,234,567,891.00 USD");assert.equal(decimalText("99.999"),"100");assert.equal(decimalText("-0.004"),"0");assert.equal(decimalText("-0.005"),"-0.01");assert.equal(decimalPercent(null),"—");assert.equal(decimalText("NaN"),"—");assert.equal(decimalText("0"),"0");
 });
 test("N13 U12 gross directions remain red/blue while after-cost sign can reverse",()=>{
  assert.equal(decimalDirection("0.009"),"ds-up");assert.equal(decimalDirection("-0.011"),"ds-down");assert.equal(decimalDirection("0.00"),"ds-flat");assert.equal(decimalDirection(null),"");
@@ -26,6 +26,16 @@ test("UI-072 record verification reason survives independently of completed acco
 
 test("UI-073 public return badge distinguishes failed requests from pending aggregation", () => {
  assert.equal(publicPerformanceLabel(false, true), "수익률 조회 실패");
- assert.equal(publicPerformanceLabel(false, false, "insufficient_data"), "구간 부족");
+ assert.equal(publicPerformanceLabel(false, false, "insufficient_data"), "첫 기록일");
+ assert.equal(publicPerformanceLabel(false, false, "no_data"), "기록 없음");
  assert.equal(publicPerformanceLabel(false, false, "available"), "수익률 집계 완료");
+});
+
+test("SW-P5 one money format per currency and tiny nonzero returns are not shown as 0.00%",()=>{
+ assert.deepEqual(["5713.1","1648.35","-68.2","0"].map(v=>decimalMoney(v,"USD")),["5,713.10 USD","1,648.35 USD","-68.20 USD","0.00 USD"]);
+ assert.equal(decimalMoney("38560805","KRW"),"38,560,805원");
+ assert.equal(decimalPercent("0.004839000000"),"0.0048%");
+ assert.equal(decimalPercent("-0.004"),"-0.004%");
+ assert.equal(decimalPercent("0.000000000000"),"0.00%");
+ assert.equal(decimalPercent("-41.93"),"-41.93%");
 });

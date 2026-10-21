@@ -24,7 +24,7 @@ test("N13 U8 actual Go page and HTTP projection preserve exact decimal/cash/weig
 });
 test("N13 U8 old page2 and versionless projection keep new metrics unavailable",()=>{
  const page=fixture("page-v3.json");page.schema_version=2;
- for(const k of ["native_currency_totals","holding_generation","valuation_generation","performance_state","aggregate_performance"])delete page[k];
+ for(const k of ["native_currency_totals","holding_generation","valuation_generation","performance_state","aggregate_performance","twr_status"])delete page[k];
  for(const row of page.holdings)for(const k of ["native","quantity_decimal","average_price_decimal","broker_purchase_amount"])delete row[k];
  for(const row of page.valuations)delete row.native_currency_totals;
  const result=decodePortfolioPage(page);assert.equal(result.holdings[0].native?.purchase_amount.amount,null);assert.equal(result.native_currency_totals?.[1].cash_amount.amount,null);
@@ -35,5 +35,17 @@ test("N13 U8 old page2 and versionless projection keep new metrics unavailable",
 test("N13 U8 new mandatory fields, malformed metric and unexpected private fields fail closed",()=>{
  for(const k of ["native_currency_totals","holding_generation","valuation_generation","performance_state"]){const value=fixture("page-v3.json");delete value[k];assert.throws(()=>decodePortfolioPage(value));}
  for(const k of ["native_currency_totals","account_valuations","venue_axis","valuation_generation","valuation_basis","next_revaluation_at","recalc_identity"]){const value=fixture("projection-v2.json");delete value[k];assert.throws(()=>decodePortfolioProjection(value));}
- for(const mutation of [(v:ReturnType<typeof fixture>)=>{v.holdings[0].native.purchase_amount.amount="NaN";},(v:ReturnType<typeof fixture>)=>{v.holdings[0].native.purchase_amount.status="partial";},(v:ReturnType<typeof fixture>)=>{v.raw_account="secret-sentinel";},(v:ReturnType<typeof fixture>)=>{v.native_currency_totals[1].currency="EUR";}]){const value=fixture("page-v3.json");mutation(value);assert.throws(()=>decodePortfolioPage(value));}
+ for(const mutation of [(v:ReturnType<typeof fixture>)=>{v.holdings[0].native.purchase_amount.amount="NaN";},(v:ReturnType<typeof fixture>)=>{v.holdings[0].native.purchase_amount.status="unavailable";},(v:ReturnType<typeof fixture>)=>{v.holdings[0].native.purchase_amount.amount=null;},(v:ReturnType<typeof fixture>)=>{v.twr_status="unknown";},(v:ReturnType<typeof fixture>)=>{v.raw_account="secret-sentinel";},(v:ReturnType<typeof fixture>)=>{v.native_currency_totals[1].currency="EUR";}]){const value=fixture("page-v3.json");mutation(value);assert.throws(()=>decodePortfolioPage(value));}
+});
+
+test("SW-P5 partial totals keep the confirmed-account number and twr_status is accepted",()=>{
+ const value=fixture("page-v3.json");
+ value.native_currency_totals[1].evaluation_amount={...value.native_currency_totals[1].evaluation_amount,amount:"5088.94",status:"partial"};
+ value.native_currency_totals[1].cash_amount={...value.native_currency_totals[1].cash_amount,amount:null,status:"partial"};
+ value.twr_status="read_failed";
+ const page=decodePortfolioPage(value);
+ assert.equal(page.native_currency_totals![1].evaluation_amount.amount,"5088.94");
+ assert.equal(page.native_currency_totals![1].cash_amount.amount,null);
+ assert.equal(page.twr_status,"read_failed");
+ const old=fixture("page-v3.json");delete old.twr_status;assert.equal(decodePortfolioPage(old).twr_status,undefined);
 });

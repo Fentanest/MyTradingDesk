@@ -175,11 +175,12 @@ test("N14 I J 폐장 추정 만료 스케줄과 전일 종가 방향", async ({ 
   await expect(row).toHaveCount(1);
   const cells = row.getByRole("cell");
   await expect(cells.nth(4)).toContainText("33.33 USD");
-  await expect(cells.nth(4)).toContainText("추정 · 종가 (2026-09-18) · 공식 일봉");
+  await expect(cells.nth(4)).toContainText("종가 · 9/18");
+  await expect(cells.nth(4)).not.toContainText(/추정|공식 일봉|피드|캐시/);
   await expect(cells.nth(4)).toHaveClass(/ds-down/);
   await expect(cells.nth(6)).toHaveClass(/ds-up/);
   await expect(cells.nth(7)).toHaveClass(/ds-up/);
-  await expect(page.getByRole("columnheader", { name: "현재가 · 전일 종가 대비" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "현재가", exact: true })).toBeVisible();
   await expect.poll(() => bootstrapRequests).toBe(1);
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __n14IJQuoteSourceCount: () => number }

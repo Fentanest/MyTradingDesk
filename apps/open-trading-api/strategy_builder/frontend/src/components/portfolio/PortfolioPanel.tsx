@@ -5,7 +5,8 @@
  * browser arithmetic cannot invent weighted sums. Manual operator APIs remain
  * outside this page. Selection does not change the all-account denominator. */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import { BoardShell } from "@/components/board/BoardShell";
@@ -24,7 +25,6 @@ import {
   portfolioErrorMessage,
   type PortfolioPageData,
   type PortfolioPageHolding,
-  type PortfolioPageValuation,
   type PortfolioPublicPerformance,
   type PortfolioTWRPoint,
 } from "@/lib/api/portfolio";
@@ -34,7 +34,7 @@ import {
   type PortfolioProjection,
 } from "@/lib/api/pricing";
 import { loadAfterCostPreference, saveAfterCostPreference } from "@/lib/portfolio-preferences";
-import { decimalDirection, decimalMoney, decimalPercent, decimalText, stableAccountLabels, portfolioStateLabel, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
+import { captureSummaryLabel, decimalDirection, decimalMoney, decimalPercent, decimalSubtract, decimalText, nativeMetricDisplay, stableAccountLabels, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
 import { NativeCashValue } from "./NativeCashValue";
 import { PortfolioTossWeb } from "./TossWebAssets";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
@@ -42,17 +42,26 @@ import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contra
 import styles from "./portfolio.module.css";
 import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity, portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
 import { subscribePricingRevision } from "./pricing-revision-sync";
-import { portfolioHoldingColorClasses, projectionCostReason, projectionEstimateLabel, projectionKey } from "./projection-state";
+import { portfolioHoldingColorClasses, projectionCostDisplay, projectionCostReason, projectionKey, projectionNeedsAccountType, projectionPriceLabel } from "./projection-state";
 
-function relativePercentage(value: number | null | undefined, status?: string): string {
-  return value == null || !Number.isFinite(value) ? (status === "available" || status === "available_unadjusted" || status === "insufficient_data" ? "구간 부족" : "—") : `${value.toFixed(2)}%`;
+/** A failed read retries after this delay; a successful page waits for the server's next refresh time within the bounds. */
+const RETRY_MS = 30_000;
+const REFRESH_MIN_MS = 60_000;
+const REFRESH_MAX_MS = 10 * 60_000;
+
+function relativePercentage(value: number | null | undefined): string {
+  return value == null || !Number.isFinite(value) ? "—" : `${value.toFixed(2)}%`;
+}
+
+function finitePoints<T extends { cumulative_return_pct: number | null }>(points: readonly T[]) {
+  return points.filter(
+    (point): point is T & { cumulative_return_pct: number } =>
+      point.cumulative_return_pct != null && Number.isFinite(point.cumulative_return_pct),
+  );
 }
 
 function twrChartPoints(points: readonly PortfolioTWRPoint[]) {
-  return points.filter(
-    (point): point is PortfolioTWRPoint & { cumulative_return_pct: number } =>
-      point.cumulative_return_pct != null && Number.isFinite(point.cumulative_return_pct),
-  );
+  return finitePoints(points);
 }
 
 function defaultTwrAccount(data: PortfolioPageData): string {
@@ -60,20 +69,9 @@ function defaultTwrAccount(data: PortfolioPageData): string {
     || data.valuations[0]?.account_ref || data.twr[0]?.account_ref || "";
 }
 
-function TwrChart({ points, valuation }: { points: readonly PortfolioTWRPoint[]; valuation?: PortfolioPageValuation }) {
-  const chart = twrChartPoints(points);
-  if (chart.length < 2) {
-    return (
-      <div className="ds-muted" data-testid="portfolio-twr-empty" style={{ padding: "42px 8px", textAlign: "center" }}>
-        TWR 그래프는 계산 가능한 스냅샷 2일치부터 그려집니다.
-        <p data-testid="portfolio-twr-empty-reason">
-          {valuation ? `${portfolioStateLabel(valuation.status)} · ${valuation.native_currency_totals?.map(total =>
-            `${total.currency} 평가 ${portfolioStateLabel(total.evaluation_amount.status)} · 현금 ${total.cash_amount.status === "available" ? "확인" : "미조회"}`,
-          ).join(" / ") || "통화별 평가·현금 상태 미확인"}` : "선택 계좌 평가 자료 없음"}
-        </p>
-      </div>
-    );
-  }
+/** Draws only finite points; a missing point or a basis change starts a new segment. */
+function ReturnCurve({ points, testId, label }: { points: readonly { date: string; cumulative_return_pct: number | null; reason?: string }[]; testId: string; label: string }) {
+  const chart = finitePoints(points);
   const width = 760;
   const height = 220;
   const pad = 24;
@@ -82,22 +80,16 @@ function TwrChart({ points, valuation }: { points: readonly PortfolioTWRPoint[];
   const span = Math.max(high - low, 0.01);
   const path = points.map((point, index) => {
     if (point.cumulative_return_pct == null || !Number.isFinite(point.cumulative_return_pct)) { return ""; }
-    const x=pad+(index/Math.max(points.length-1,1))*(width-pad*2);
-    const y=height-pad-((point.cumulative_return_pct-low)/span)*(height-pad*2);
-    const previous=points[index-1];
-    const command=previous?.cumulative_return_pct!=null&&Number.isFinite(previous.cumulative_return_pct)&&point.reason!=="nav_basis_changed"?"L":"M";
+    const x = pad + (index / Math.max(points.length - 1, 1)) * (width - pad * 2);
+    const y = height - pad - ((point.cumulative_return_pct - low) / span) * (height - pad * 2);
+    const previous = points[index - 1];
+    const command = previous?.cumulative_return_pct != null && Number.isFinite(previous.cumulative_return_pct) && point.reason !== "nav_basis_changed" ? "L" : "M";
     return `${command}${x.toFixed(1)},${y.toFixed(1)}`;
   }).join(" ");
   const latest = chart.at(-1)!;
   return (
     <div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label={`계좌 TWR 누적 그래프, 최신 ${latest.cumulative_return_pct.toFixed(2)}퍼센트`}
-        data-testid="portfolio-twr-chart"
-        style={{ width: "100%", minHeight: 180 }}
-      >
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${label}, 최신 ${latest.cumulative_return_pct.toFixed(2)}퍼센트`} data-testid={testId} style={{ width: "100%", minHeight: 180 }}>
         <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="var(--ds-line)" />
         <path d={path} fill="none" stroke="var(--ds-primary)" strokeWidth="3" vectorEffect="non-scaling-stroke" />
       </svg>
@@ -109,40 +101,29 @@ function TwrChart({ points, valuation }: { points: readonly PortfolioTWRPoint[];
   );
 }
 
-function PublicReturnChart({ data }: { data: PortfolioPublicPerformance | null }) {
-  const chart = (data?.curve ?? []).filter(
-    (point) => Number.isFinite(point.cumulative_return_pct) && Boolean(point.date),
-  );
-  if (chart.length < 2) {
-    return <div className="ds-muted" data-testid="portfolio-public-return-empty" style={{ padding: "42px 8px", textAlign: "center" }}>같은 포함 계좌의 연속 스냅샷 2일치부터 표시됩니다.</div>;
-  }
-  const width = 760;
-  const height = 220;
-  const pad = 24;
-  const low = Math.min(...chart.map((point) => point.cumulative_return_pct));
-  const high = Math.max(...chart.map((point) => point.cumulative_return_pct));
-  const span = Math.max(high - low, 0.01);
-  const path = chart.map((point, index) => {
-    const x = pad + (index / (chart.length - 1)) * (width - pad * 2);
-    const y = height - pad - ((point.cumulative_return_pct - low) / span) * (height - pad * 2);
-    return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  const latest = chart.at(-1)!;
-  return (
-    <div>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`조회된 계좌의 최신 연속 구간 상대성과, 최신 ${latest.cumulative_return_pct.toFixed(2)}퍼센트`} data-testid="portfolio-public-return-chart" style={{ width: "100%", minHeight: 180 }}>
-        <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="var(--ds-line)" />
-        <path d={path} fill="none" stroke="var(--ds-primary)" strokeWidth="3" vectorEffect="non-scaling-stroke" />
-      </svg>
-      <div className="ds-row" style={{ justifyContent: "space-between", gap: 12 }}>
-        <span className="ds-muted">{chart[0].date}</span>
-        <strong>{latest.date} · {latest.cumulative_return_pct.toFixed(2)}%</strong>
-      </div>
-    </div>
-  );
+/** One finite point is a fact (its date and value), not a missing chart. */
+function ReturnFact({ testId, children }: { testId: string; children: ReactNode }) {
+  return <div className="ds-muted" data-testid={testId} style={{ padding: "42px 8px", textAlign: "center" }}>{children}</div>;
 }
 
-type HoldingRow = { holding: PortfolioPageHolding; price: string | null; native: NonNullable<PortfolioPageHolding["native"]>; projectedReturnPct: string | null; reason: string; live: boolean; assumption: string; quoteChange: number | null; dayChangeDirection: string; estimateLabel: string };
+function TwrChart({ points, readFailed }: { points: readonly PortfolioTWRPoint[]; readFailed?: boolean }) {
+  if (readFailed) return <ReturnFact testId="portfolio-twr-empty">계좌 수익률 조회 실패</ReturnFact>;
+  const chart = twrChartPoints(points);
+  if (chart.length === 0) return <ReturnFact testId="portfolio-twr-empty">기록 없음</ReturnFact>;
+  if (chart.length === 1) return <ReturnFact testId="portfolio-twr-empty"><strong>{chart[0].date} · {chart[0].cumulative_return_pct.toFixed(2)}%</strong> (첫 기록일)</ReturnFact>;
+  return <ReturnCurve points={points} testId="portfolio-twr-chart" label="계좌 누적 수익률 그래프" />;
+}
+
+function PublicReturnChart({ data, busy, failed }: { data: PortfolioPublicPerformance | null; busy: boolean; failed: boolean }) {
+  if (busy) return <ReturnFact testId="portfolio-public-return-empty">불러오는 중</ReturnFact>;
+  if (failed) return <ReturnFact testId="portfolio-public-return-empty">수익률 조회 실패</ReturnFact>;
+  const chart = finitePoints((data?.curve ?? []).filter(point => Boolean(point.date)));
+  if (chart.length === 1) return <ReturnFact testId="portfolio-public-return-empty"><strong>{chart[0].date} · {chart[0].cumulative_return_pct.toFixed(2)}%</strong> (첫 기록일)</ReturnFact>;
+  if (chart.length === 0) return <ReturnFact testId="portfolio-public-return-empty">{data?.status === "unavailable" ? "기록 확인 불가" : "기록 없음"}</ReturnFact>;
+  return <ReturnCurve points={chart} testId="portfolio-public-return-chart" label="조회된 계좌의 누적 수익률 그래프" />;
+}
+
+type HoldingRow = { holding: PortfolioPageHolding; price: string | null; native: NonNullable<PortfolioPageHolding["native"]>; projectedReturnPct: string | null; netProfitLoss: string | null; cost: ReturnType<typeof projectionCostDisplay>; reason: string; needsAccountType: boolean; quoteChange: number | null; dayChangeDirection: string; priceLabel: string };
 
 export function PortfolioPanel() {
   const [theme, toggleTheme] = useDsTheme();
@@ -152,6 +133,7 @@ export function PortfolioPanel() {
   const [publicBusy, setPublicBusy] = useState(true);
   const [publicFailed, setPublicFailed] = useState(false);
   const [error, setError] = useState("");
+  const [reloadSequence, setReloadSequence] = useState(0);
   const [selectedAccount, setSelectedAccount] = useState("");
   const userSelectedAccount = useRef(false);
   const [krSession, setKrSession] = useState("UN");
@@ -177,18 +159,22 @@ export function PortfolioPanel() {
 
   useEffect(() => {
     let cancelled = false;
-    let timer: number | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = (delay: number) => {
+      if (timer != null) clearTimeout(timer);
+      timer = setTimeout(() => { void refresh(); }, delay);
+    };
     const refresh = async () => {
       const result = await authorityLifetime.refresh("NAS");
-      if (cancelled) return;
+      // A newer refresh (visibility) owns the next schedule.
+      if (cancelled || (result.state === "unavailable" && result.reason === "superseded_response")) return;
       if (result.state !== "available") {
         setUsAuthority(undefined);
+        schedule(RETRY_MS);
         return;
       }
       setUsAuthority(result.authority);
-      const delay = Math.max(1, result.expiresMono - performance.now());
-      if (timer != null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => { void refresh(); }, delay);
+      schedule(Math.max(1, result.expiresMono - performance.now()));
     };
     void refresh();
     const onVisibility = () => { if (document.visibilityState !== "hidden") void refresh(); };
@@ -196,7 +182,7 @@ export function PortfolioPanel() {
     return () => {
       cancelled = true;
       authorityLifetime.reset();
-      if (timer != null) window.clearTimeout(timer);
+      if (timer != null) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [authorityLifetime]);
@@ -205,44 +191,62 @@ export function PortfolioPanel() {
     ? usAuthority.active_session
     : "regular";
 
+  // Page and relative performance are read independently: a failure of one keeps
+  // the other and the last successful values, and both retry. A later response of
+  // an aborted round is dropped.
   useEffect(() => {
-    const controller = new AbortController();
-    setPublicBusy(true);
-    setPublicFailed(false);
-    void getPortfolioPublicPerformance(controller.signal)
-      .then((result) => { if (!controller.signal.aborted) setPublicPerformance(result); })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setPublicPerformance(null);
-          setPublicFailed(true);
-        }
-      })
-      .finally(() => { if (!controller.signal.aborted) setPublicBusy(false); });
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setPageBusy(true);
-    setError("");
-    void (async () => {
+    let disposed = false;
+    let loaded = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let active: AbortController | null = null;
+    const run = async () => {
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      let publicOk = false;
+      const publicRead = getPortfolioPublicPerformance(controller.signal).then(
+        (result) => { if (!controller.signal.aborted) { setPublicPerformance(result); setPublicFailed(false); publicOk = true; } },
+        () => { if (!controller.signal.aborted) setPublicFailed(true); },
+      ).finally(() => { if (!controller.signal.aborted) setPublicBusy(false); });
+      let next: string | null = null;
       try {
-        const cached = await getPortfolioSnapshots(controller.signal);
-        if (controller.signal.aborted) return;
-        setData(cached);
-        setSelectedAccount((current) => userSelectedAccount.current ? current : defaultTwrAccount(cached));
+        if (!loaded) {
+          try {
+            const cached = await getPortfolioSnapshots(controller.signal);
+            if (controller.signal.aborted) return;
+            loaded = true;
+            setData(cached);
+            setSelectedAccount((current) => userSelectedAccount.current ? current : defaultTwrAccount(cached));
+          } catch {
+            if (controller.signal.aborted) return;
+            // The cached read failing must not block the fresh read.
+          }
+        }
         const fresh = await getPortfolioOverview(controller.signal);
         if (controller.signal.aborted) return;
+        loaded = true;
         setData(fresh);
+        setError("");
         setSelectedAccount((current) => userSelectedAccount.current ? current : defaultTwrAccount(fresh));
+        next = fresh.next_refresh_at;
       } catch (cause) {
         if (!controller.signal.aborted) setError(portfolioErrorMessage(cause));
       } finally {
         if (!controller.signal.aborted) setPageBusy(false);
       }
-    })();
-    return () => controller.abort();
-  }, []);
+      await publicRead;
+      if (disposed || controller.signal.aborted) return;
+      const due = next ? Date.parse(next) - Date.now() : Number.NaN;
+      const delay = next && publicOk ? Math.min(REFRESH_MAX_MS, Math.max(REFRESH_MIN_MS, Number.isFinite(due) ? due : REFRESH_MIN_MS)) : RETRY_MS;
+      timer = setTimeout(() => { void run(); }, delay);
+    };
+    void run();
+    return () => {
+      disposed = true;
+      active?.abort();
+      if (timer != null) clearTimeout(timer);
+    };
+  }, [reloadSequence]);
 
   const krCodes = useMemo(() => deskPortfolioQuoteCodes([], (data?.holdings ?? []).filter((holding) => holding.market === "kr").map((holding) => ({ code: holding.symbol })), ""), [data]);
   const usCodes = useMemo(() => deskPortfolioQuoteCodes([], (data?.holdings ?? []).filter((holding) => holding.market === "us").map((holding) => ({ code: holding.symbol })), ""), [data]);
@@ -347,10 +351,15 @@ export function PortfolioPanel() {
     return (data?.holdings??[]).map(holding=>{
       const p=projections.get(projectionKey(holding.account_ref,holding.market,holding.symbol));
       const native=p?.native??holding.native??unavailableNative();
-      const reason=projectionError ? `계산 실패 · ${projectionError}` : projectionCostReason(p?.reason ?? (p ? undefined : "projection_pending"));
-      const assumption=p?.assumption_kind==="single_venue"?`${p.applied_venue} 단일 근거 · ${p.missing_venue} 미확인`:p?.assumption_kind==="conservative_max"?"보수적 가정 · 실제 체결 거래소 미상":"가정 청산 후";
+      const reason=!p && projectionError ? "계산 실패" : projectionCostReason(p?.reason ?? (p ? undefined : "projection_pending"));
       const quote = (holding.market === "kr" ? krQuotes.byCode : usQuotes.byCode)[holding.symbol];
-      return {holding,native,price:p ? (p.native?.evaluation_amount.status==="available"?p.projection_price:null) : holding.current_price!=null&&Number.isFinite(holding.current_price)&&holding.current_price>0?String(holding.current_price):null,projectedReturnPct:p?.status==="available"?p.projected_after_cost_return_pct:null,reason,assumption,live:Boolean(p?.native?.evaluation_amount.status==="available"),quoteChange:quote?.change??null,dayChangeDirection:p?.day_change_direction??"unknown",estimateLabel:projectionEstimateLabel(p,holding.market==="kr"?"kr":"us")};
+      const costAvailable = p?.status === "available" && p.liquidation_cost?.status === "available";
+      return {holding,native,
+        price:p ? (p.native?.evaluation_amount.status==="available"?p.projection_price:null) : holding.current_price!=null&&Number.isFinite(holding.current_price)&&holding.current_price>0?String(holding.current_price):null,
+        projectedReturnPct:p?.status==="available"?p.projected_after_cost_return_pct:null,
+        netProfitLoss:costAvailable?decimalSubtract(native.gross_profit_loss.amount,p.liquidation_cost?.amount):null,
+        cost:projectionCostDisplay(p),reason,needsAccountType:projectionNeedsAccountType(p?.reason),
+        quoteChange:quote?.change??null,dayChangeDirection:p?.day_change_direction??"unknown",priceLabel:projectionPriceLabel(p)};
     });
   },[data,acceptedBatch,krQuotes.byCode,usQuotes.byCode,projectionError]);
   const unresolvedRows = acceptedBatch ? rows.filter(row => row.projectedReturnPct == null) : [];
@@ -360,137 +369,138 @@ export function PortfolioPanel() {
   const nativeTotals = nativeValuation.totals;
   const nativeValuations = nativeValuation.accounts.map(account => ({
     ...account,
-    broker_label: data?.valuations.find(value => value.account_ref === account.account_ref)?.broker_label || account.broker.toUpperCase(),
+    broker_label: data?.valuations.find(value => value.account_ref === account.account_ref)?.broker_label || "",
   }));
   const accountOptions=useMemo(()=>{
     const accounts=[...(data?.valuations??[])];
-    for(const a of data?.twr??[]){if(!accounts.some(v=>v.account_ref===a.account_ref))accounts.push({...a,broker_label:a.broker.toUpperCase(),nav_krw:null,status:"history_only",holding_count:0,return_adjustment:"unavailable"});}
+    for(const a of data?.twr??[]){if(!accounts.some(v=>v.account_ref===a.account_ref))accounts.push({...a,broker_label:"",nav_krw:null,status:"history_only",holding_count:0,return_adjustment:"unavailable"});}
     labelsRef.current=stableAccountLabels(accounts,labelsRef.current);return accounts;
   },[data]);
   const aggregate = data?.aggregate_performance;
-  const displayedPerformance = aggregate?.performance ?? publicPerformance;
-  const performanceBusy = !aggregate && publicBusy;
-  const performanceFailed = !aggregate && publicFailed;
+  const pageReadFailed = data?.performance_state?.reason === "read_failed";
+  const pagePerformance = aggregate && !pageReadFailed ? aggregate.performance : null;
+  const displayedPerformance = pagePerformance ?? publicPerformance;
+  const performanceBusy = !displayedPerformance && !pageReadFailed && (pageBusy || publicBusy);
+  const performanceFailed = !displayedPerformance && (pageReadFailed || publicFailed);
+  const performanceStale = !pagePerformance && Boolean(publicPerformance) && publicFailed;
   const activeTWR = data?.twr.find((item) => item.account_ref === selectedAccount);
   const twrValuation = data?.valuations.find((item) => item.account_ref === selectedAccount);
+  const calculatedAt = acceptedBatch ? `${formatKstTimestamp(acceptedBatch.calculated_at)} KST` : "";
+  const reload = () => { setPageBusy(data == null); setReloadSequence(current => current + 1); };
 
   return (
     <BoardShell
       title="보유종목·수익률"
-      subtitle="전 계좌 자동 조회 · 일별 TWR"
+      subtitle="전 계좌 자동 조회"
       active="/portfolio"
       theme={theme}
       onToggleTheme={toggleTheme}
-      status={<span className="ds-badge ds-badge--muted">{pageBusy ? "잔고 갱신 중" : data?.stale ? "이전 조회 · 갱신 대기" : `자동 갱신 · ${data?.as_of ? formatKstTimestamp(data.as_of, { date: true }) : "대기"}`}</span>}
+      status={<span className="ds-badge ds-badge--muted">{pageBusy ? "잔고 조회 중" : data?.stale ? "이전 조회 · 갱신 대기" : `자동 갱신 · ${data?.as_of ? formatKstTimestamp(data.as_of, { date: true }) : "대기"}`}</span>}
     >
       <div className={styles.root}>
         <section className="ds-card" style={{ padding: 16 }}>
-          <div className="ds-row" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
-            <div style={{ flex: "1 1 440px" }}>
-              <h1 style={{ margin: "4px 0 6px" }}>전체 계좌 잔고·수익률</h1>
-              <p className="ds-caption" data-testid="portfolio-freshness" style={{ marginBottom: 0 }}>
-                기준: {data?.as_of ? formatKstTimestamp(data.as_of, { date: true }) : "조회 대기"} · 다음 갱신: {data?.next_refresh_at ? formatKstTimestamp(data.next_refresh_at, { date: true }) : "미정"}
-              </p>
-            </div>
-          </div>
-          <p className="ds-caption" data-testid="portfolio-automatic-capture">조회 완료 {data?.valuations.filter(account => account.status === "complete").length ?? 0}계좌 · 미조회 {data?.valuations.filter(account => account.status !== "complete").length ?? 0}개 · 조회 실패 {data?.broker_errors.length ?? 0}개 · {performanceSummaryLabel(data)}</p>
-          {error ? <p role="alert" className="ds-negative" style={{ marginBottom: 0 }}>{error}</p> : null}
+          <h1 style={{ margin: "4px 0 6px" }}>전체 계좌 잔고·수익률</h1>
+          <p className="ds-caption" data-testid="portfolio-freshness" style={{ marginBottom: 0 }}>
+            잔고 기준 {data?.as_of ? formatKstTimestamp(data.as_of, { date: true }) : "조회 대기"} · 다음 갱신 {data?.next_refresh_at ? formatKstTimestamp(data.next_refresh_at, { date: true }) : "미정"}
+          </p>
+          <p className="ds-caption" data-testid="portfolio-automatic-capture">{captureSummaryLabel(data)} · {performanceSummaryLabel(data)}</p>
+          {error ? <p role="alert" className="ds-negative" style={{ marginBottom: 0 }}>{data ? "잔고 갱신 실패 · 이전 조회 표시 중" : "잔고 조회 실패"} <button type="button" className="ds-btn ds-btn--utility ds-btn--sm" onClick={reload}>다시 조회</button></p> : null}
         </section>
 
-        <section className="ds-card" aria-label="공개 상대성과" style={{ marginTop: 14, padding: 16 }}>
+        <section className="ds-card" aria-label="포트폴리오 수익률" style={{ marginTop: 14, padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div><h2 style={{ margin: 0 }}>포트폴리오 상대성과 · 조회된 계좌만</h2></div>
-            <span className={`ds-badge ${performanceFailed ? "ds-negative" : "ds-badge--muted"}`} data-testid="portfolio-public-return-status">{publicPerformanceLabel(performanceBusy, performanceFailed, displayedPerformance?.status)}</span>
+            <h2 style={{ margin: 0 }}>포트폴리오 수익률</h2>
+            <span className={`ds-badge ${performanceFailed ? "ds-negative" : "ds-badge--muted"}`} data-testid="portfolio-public-return-status">{publicPerformanceLabel(performanceBusy, performanceFailed, displayedPerformance?.status)}{performanceStale ? " · 갱신 실패" : ""}</span>
           </div>
           <p className="ds-caption" data-testid="portfolio-performance-composition">
-            포함 계좌: {aggregate ? `${aggregate.included_accounts.map(a => labelsRef.current.get(a.account_ref) || a.broker.toUpperCase()).join(", ") || "없음"} (${aggregate.included_accounts.length}/${aggregate.expected_accounts})` : "확인 중"}
-            {" · "}구간 시작일: {displayedPerformance?.curve[0]?.date || "—"}
-            {aggregate?.performance.as_of_date ? ` · 분모: ${aggregate.performance.as_of_date} 동결 등록 계좌` : ""}
+            {pagePerformance && aggregate ? `포함 계좌 ${aggregate.included_accounts.map(a => labelsRef.current.get(a.account_ref) || a.broker.toUpperCase()).join(", ") || "없음"} (${aggregate.included_accounts.length}/${aggregate.expected_accounts}) · ` : ""}
+            시작일 {displayedPerformance?.curve[0]?.date || "—"}
           </p>
-          <p className="ds-caption">계좌 구성 변경·기록 누락 이후의 최신 연속 구간만 표시합니다. 미조정 성과는 입출금으로 왜곡될 수 있습니다.</p>
-          {performanceFailed ? <p role="alert">수익률 조회 실패 · 새로고침 필요</p> : <PublicReturnChart data={displayedPerformance} />}
+          <PublicReturnChart data={displayedPerformance} busy={performanceBusy} failed={performanceFailed} />
+          {performanceFailed || performanceStale ? <p><button type="button" className="ds-btn ds-btn--utility ds-btn--sm" onClick={reload}>다시 조회</button></p> : null}
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginTop: 10 }}>
-            <span>1일 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.one_day, displayedPerformance?.status)}</strong></span>
-            <span>1개월 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.one_month, displayedPerformance?.status)}</strong></span>
-            <span>연초 이후 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.ytd, displayedPerformance?.status)}</strong></span>
-            <span>구간 전체 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.all, displayedPerformance?.status)}</strong></span>
+            <span>1일 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.one_day)}</strong></span>
+            <span>1개월 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.one_month)}</strong></span>
+            <span>연초 이후 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.ytd)}</strong></span>
+            <span>전체 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.all)}</strong></span>
           </div>
         </section>
 
         <PortfolioAccountTable
           valuations={data?.valuations ?? []}
-          projectedValuations={acceptedBatch?.account_valuations}
+          asOf={data?.as_of}
           accountLabels={labelsRef.current}
+          classes={{ scroll: styles.accountScroll, table: styles.accountTable, label: styles.accountLabel }}
         />
 
         <PortfolioTossWeb valuations={data?.valuations ?? []} />
 
-        {(data?.broker_errors.length ?? 0) > 0 ? (
-          <section className="ds-card" role="alert" style={{ marginTop: 14, padding: 14 }}>
-            <strong>일부 계좌 조회 실패</strong>
-            <ul>{data?.broker_errors.map((item) => <li key={`${item.broker}:${item.error_class}`}>{item.broker || "unknown"} · {item.error_class}</li>)}</ul>
-          </section>
-        ) : null}
-
         <section className="ds-card" style={{ marginTop: 14, padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div><h2 style={{ margin: 0 }}>보유종목 실시간 평가</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>조회 수량·평균매입가 기준, 선택 시장 시세 반영</p></div>
-            <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
-              <label><input type="checkbox" checked={afterCostEnabled} onChange={(event) => {
+            <div><h2 style={{ margin: 0 }}>보유종목 평가</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>매입가액 = 수량 × 평균매입가</p></div>
+            <div className={styles.controls}>
+              <label className={styles.toggle}><input type="checkbox" checked={afterCostEnabled} onChange={(event) => {
                 const checked = event.target.checked;
                 setAfterCostEnabled(checked);
                 saveAfterCostPreference(checked);
               }} /> 제세금 반영</label>
-              <label>국장 축 <select value={krSession} onChange={(event) => setKrSession(event.target.value)}><option value="UN">통합</option><option value="J">KRX</option><option value="NX">NXT</option></select></label>
-              <span>미장 축 {usAuthority?.state === "open" || usAuthority?.state === "closed" ? ({daytime:"주간",premarket:"프리",regular:"정규",after:"애프터"} as Record<string,string>)[effectiveUsSession] : "서버 확인 중"}</span>
+              <label className={styles.control}>국내 시세 <select className="ds-select" aria-label="국내 시세 기준" value={krSession} onChange={(event) => setKrSession(event.target.value)}><option value="UN">통합</option><option value="J">KRX</option><option value="NX">NXT</option></select></label>
+              <span className={styles.control}>미국 세션 <strong>{usAuthority?.state === "open" || usAuthority?.state === "closed" ? ({daytime:"주간",premarket:"프리마켓",regular:"정규장",after:"애프터마켓"} as Record<string,string>)[effectiveUsSession] ?? "확인 중" : "확인 중"}</strong></span>
             </div>
           </div>
-          <p className="ds-caption" data-testid="portfolio-return-basis">표시 기준: {afterCostEnabled ? "가정 청산 후 순수익률" : "세전 가격수익률(기본)"} · 매입가액은 수량×평균매입가 기준 · 비용 반영 {!afterCostEnabled ? "끔" : acceptedBatch ? `${unresolvedRows.length ? "일부 미확정" : "반영됨"} (${formatKstTimestamp(acceptedBatch.calculated_at)})` : projectionBusy ? "갱신 중" : projectionError ? "실패" : "대기"}{acceptedBatch && projectionBusy ? <small role="status"> · 갱신 중</small> : null}</p>
-          {projectionError ? <p role="alert" data-testid="portfolio-cost-error">평가 갱신 실패: {projectionError} <button type="button" className="ds-btn ds-btn--utility" disabled={projectionBusy} onClick={() => setPricingChangeSequence(current => current + 1)}>평가 갱신 재시도</button></p> : null}
+          <p className="ds-caption" data-testid="portfolio-return-basis">수익률 {afterCostEnabled ? `제세금 반영 · ${acceptedBatch ? `${unresolvedRows.length ? "일부 미확정 · " : ""}계산 ${calculatedAt}` : projectionBusy ? "계산 중" : projectionError ? "계산 실패" : "계산 대기"}` : "세전"}{acceptedBatch && projectionBusy ? <small role="status"> · 다시 계산 중</small> : null}</p>
+          {projectionError ? <p role="alert" data-testid="portfolio-cost-error">평가 갱신 실패 <button type="button" className="ds-btn ds-btn--utility ds-btn--sm" disabled={projectionBusy} onClick={() => setPricingChangeSequence(current => current + 1)}>다시 계산</button></p> : null}
           {afterCostEnabled && unresolvedRows.length > 0 ? <div data-testid="portfolio-cost-unresolved" role="status">
-            <strong>{unresolvedRows.length}종목 비용 미확정 · 해당 통화 합계 미확정</strong>
-            <ul>{unresolvedRows.map(row => <li key={projectionKey(row.holding.account_ref, row.holding.market, row.holding.symbol)}>{row.holding.name || row.holding.symbol} ({row.holding.symbol}) · {labelsRef.current.get(row.holding.account_ref) || row.holding.broker_label}: {row.reason}</li>)}</ul>
+            <strong>{unresolvedRows.length}종목 비용 미확정</strong>
+            <ul>{unresolvedRows.map(row => <li key={projectionKey(row.holding.account_ref, row.holding.market, row.holding.symbol)}>{row.holding.name || row.holding.symbol} ({row.holding.symbol}) · {labelsRef.current.get(row.holding.account_ref) || row.holding.broker_label}: {row.reason}{row.needsAccountType ? <> · <Link className="ds-link" href="/settings">설정에서 지정</Link></> : null}</li>)}</ul>
           </div> : null}
-          {afterCostEnabled ? <p className="ds-caption" data-testid="portfolio-cost-help">예상 비용: 일 합산 반올림 차이·유관기관 제비용 포함 여부 미공시·토스 SEC 반올림에 따른 1센트 차이가 있을 수 있습니다.</p> : null}
-        <section className={styles.nativeCards} aria-label="통화별 전체 보유 합계">{nativeTotals.map(total=><article key={total.currency} className={`ds-card ${styles.nativeCard}`} data-testid={`portfolio-native-${total.currency}`}>
-          <h3 style={{margin:0}}>{total.currency} 전체 보유</h3>
+        <section className={styles.nativeCards} aria-label="통화별 전체 보유 합계">{nativeTotals.map(total=>{
+          const purchase=nativeMetricDisplay(total.purchase_amount,total.currency), evaluation=nativeMetricDisplay(total.evaluation_amount,total.currency);
+          const afterCostReturn=acceptedBatch ? total.projected_after_cost_return_pct.value_pct : null;
+          const net=afterCostReturn!=null?decimalSubtract(total.gross_profit_loss.amount,total.projected_liquidation_cost.amount):null;
+          const cost=total.projected_liquidation_cost;
+          return <article key={total.currency} className={`ds-card ${styles.nativeCard}`} data-testid={`portfolio-native-${total.currency}`}>
+          <h3 style={{margin:0}}>{total.currency === "USD" ? "달러(USD)" : "원화(KRW)"} 전체 보유</h3>
           <dl className={styles.metrics}>
-            <div><dt>매입가액</dt><dd>{decimalMoney(total.purchase_amount.amount,total.currency)}</dd></div>
-            <div><dt>평가액</dt><dd className={decimalDirection(total.gross_profit_loss.amount)}>{decimalMoney(total.evaluation_amount.amount,total.currency)}</dd></div>
-            <div><dt>평가손익</dt><dd className={decimalDirection(total.gross_profit_loss.amount)}>{decimalMoney(total.gross_profit_loss.amount,total.currency)}</dd></div>
+            <div><dt>매입가액</dt><dd>{purchase.value}{purchase.partial&&total.purchase_amount.amount!==null?<small> · 일부 미조회</small>:null}</dd></div>
+            <div><dt>평가액</dt><dd className={decimalDirection(total.gross_profit_loss.amount)}>{evaluation.value}{evaluation.partial&&total.evaluation_amount.amount!==null?<small> · 일부 미조회</small>:null}</dd></div>
+            {afterCostEnabled?<div><dt>제세금</dt><dd>{acceptedBatch&&cost.amount!==null?decimalMoney(cost.amount,total.currency):acceptedBatch?"미확정":"계산 중"}{acceptedBatch&&cost.status!=="available"?<small> · 일부 미확정</small>:null}</dd></div>:null}
+            <div><dt>{afterCostEnabled?"제세금 반영 손익":"평가손익"}</dt><dd className={decimalDirection(afterCostEnabled?net:total.gross_profit_loss.amount)}>{decimalMoney(afterCostEnabled?net:total.gross_profit_loss.amount,total.currency)}</dd></div>
             <div><dt>현금</dt><NativeCashValue cash={total.cash_amount} currency={total.currency} /></div>
-            <div><dt>{afterCostEnabled?"가정 청산 후 수익률":"가중 가격수익률"}</dt><dd className={decimalDirection(afterCostEnabled?(acceptedBatch ? total.projected_after_cost_return_pct.value_pct : null):total.gross_return_pct.value_pct)}>{decimalPercent(afterCostEnabled?(acceptedBatch ? total.projected_after_cost_return_pct.value_pct : null):total.gross_return_pct.value_pct)}</dd></div>
+            <div><dt>{afterCostEnabled?"제세금 반영 수익률":"수익률(세전)"}</dt><dd className={decimalDirection(afterCostEnabled?afterCostReturn:total.gross_return_pct.value_pct)}>{decimalPercent(afterCostEnabled?afterCostReturn:total.gross_return_pct.value_pct)}</dd></div>
           </dl><p className="ds-caption">{nativeTotalCoverageLabel(total, nativeValuations)} · {total.evaluation_amount.as_of ? formatKstTimestamp(total.evaluation_amount.as_of, { date: true }) : "기준시각 미확인"}</p>
-        </article>)}</section>
+        </article>;})}</section>
 
           <div className={styles.tableWrap}>
             <table className={styles.table} role="table" data-testid="portfolio-holdings-table">
-              <thead><tr role="row">{["증권사","시장·종목","수량","평균매입가","현재가 · 전일 종가 대비","매입가액","평가액","평가손익","미실현 수익률"].map(label=><th role="columnheader" key={label}>{label}</th>)}</tr></thead>
+              <thead><tr role="row">{["증권사","종목","수량","평균매입가","현재가","매입가액","평가액",...(afterCostEnabled?["제세금","제세금 반영 손익","제세금 반영 수익률"]:["평가손익","수익률"])].map(label=><th role="columnheader" key={label}>{label}</th>)}</tr></thead>
               <tbody>{rows.map(row=>{
                 const displayed=afterCostEnabled?row.projectedReturnPct:row.native.gross_return_pct.value_pct;
+                const profitLoss=afterCostEnabled?row.netProfitLoss:row.native.gross_profit_loss.amount;
                 const colors=portfolioHoldingColorClasses({quoteChange:row.quoteChange,serverDirection:row.dayChangeDirection,grossProfitLoss:row.native.gross_profit_loss.amount,displayedReturnPct:displayed});
                 const fields=[
                   {label:"증권사",value:labelsRef.current.get(row.holding.account_ref)||row.holding.broker_label},
-                  {label:"시장·종목",value:<><strong>{row.holding.symbol}</strong><small>{row.holding.market.toUpperCase()} · {row.holding.name||"이름 없음"}</small></>},
+                  {label:"종목",value:<><strong>{row.holding.symbol}</strong><small>{row.holding.market === "us" ? "미국" : "국내"} · {row.holding.name||"이름 없음"}</small></>},
                   {label:"수량",value:decimalText(row.holding.quantity_decimal,6)},
                   {label:"평균매입가",value:decimalMoney(row.holding.average_price_decimal,row.holding.currency)},
-                  {label:"현재가",value:<>{decimalMoney(row.price,row.holding.currency)}{row.estimateLabel?<small>{row.estimateLabel}</small>:null}</>,color:colors.currentPrice},
+                  {label:"현재가",value:<>{decimalMoney(row.price,row.holding.currency)}{row.priceLabel?<small>{row.priceLabel}</small>:null}</>,color:colors.currentPrice},
                   {label:"매입가액",value:decimalMoney(row.native.purchase_amount.amount,row.holding.currency)},
                   {label:"평가액",value:decimalMoney(row.native.evaluation_amount.amount,row.holding.currency),color:colors.evaluation},
-                  {label:"평가손익",value:decimalMoney(row.native.gross_profit_loss.amount,row.holding.currency),color:colors.grossProfitLoss},
-                  {label:"미실현 수익률",value:<>{decimalPercent(displayed)}<small>{afterCostEnabled?(displayed==null?row.reason:row.assumption):displayed==null?"계산 근거 미확인":"세전 가격 기준"}</small></>,color:colors.displayedReturn},
+                  ...(afterCostEnabled?[{label:"제세금",value:<>{row.cost.amount??(row.cost.state==="pending"?"계산 중":row.cost.state==="partial"?"일부 미확정":"미확정")}{row.cost.amount&&row.cost.state==="partial"?<small>일부 미확정</small>:null}{row.cost.parts.length?<small>{row.cost.parts.join(" · ")}</small>:null}</>}]:[]),
+                  {label:afterCostEnabled?"제세금 반영 손익":"평가손익",value:decimalMoney(profitLoss,row.holding.currency),color:afterCostEnabled?decimalDirection(profitLoss):colors.grossProfitLoss},
+                  {label:afterCostEnabled?"제세금 반영 수익률":"수익률",value:<>{decimalPercent(displayed)}{afterCostEnabled&&displayed==null?<small>{row.reason}{row.needsAccountType?<> · <Link className="ds-link" href="/settings">설정에서 지정</Link></>:null}</small>:null}</>,color:colors.displayedReturn},
                 ];
                 return <tr role="row" key={`${row.holding.account_ref}:${row.holding.market}:${row.holding.symbol}`} data-testid="portfolio-holding-row">{fields.map(field=><td role="cell" key={field.label} className={field.color}><span aria-hidden="true" className={styles.mobileLabel}>{field.label}</span>{field.value}</td>)}</tr>;
               })}</tbody>
             </table>
           </div>
-          {!pageBusy && rows.length === 0 ? <p className="ds-muted" data-testid="portfolio-empty">표시할 보유종목이 없습니다.</p> : null}
+          {!pageBusy && data && rows.length === 0 ? <p className="ds-muted" data-testid="portfolio-empty">보유종목 없음</p> : null}
         </section>
 
         <section className="ds-card" style={{ marginTop: 14, padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div><h2 style={{ margin: 0 }}>계좌 TWR 누적 그래프</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>일별 계좌 기록 기준 수익률</p></div>
-            <select aria-label="TWR 계좌" value={selectedAccount} onChange={(event) => {
+            <h2 style={{ margin: 0 }}>계좌별 누적 수익률</h2>
+            <select className={`ds-select ${styles.accountSelect}`} aria-label="수익률 계좌" value={selectedAccount} onChange={(event) => {
               userSelectedAccount.current = true;
               setSelectedAccount(event.target.value);
             }}>
@@ -498,8 +508,8 @@ export function PortfolioPanel() {
  {selectedAccount&&!accountOptions.some(a=>a.account_ref===selectedAccount)?<option value={selectedAccount}>선택한 계좌 · 현재 수신 없음</option>:null}
             </select>
           </div>
-          <div className="ds-row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }}><span className={`ds-badge ${twrValuation?.return_adjustment === "adjusted" ? "ds-badge--solid" : "ds-badge--muted"}`}>{!twrValuation ? "데이터 없음" : twrValuation.return_adjustment === "adjusted" ? "입출금 반영" : "입출금 반영 전"}</span></div>
-          <TwrChart points={activeTWR?.points ?? []} valuation={twrValuation} />
+          {twrValuation ? <div className="ds-row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }}><span className={`ds-badge ${twrValuation.return_adjustment === "adjusted" ? "ds-badge--solid" : "ds-badge--muted"}`}>{twrValuation.return_adjustment === "adjusted" ? "입출금 반영" : "입출금 미반영"}</span></div> : null}
+          <TwrChart points={activeTWR?.points ?? []} readFailed={data?.twr_status === "read_failed"} />
         </section>
       </div>
     </BoardShell>

@@ -4,7 +4,9 @@
  * rejected. Raw tax fields are not calculation inputs or page display metadata.
  */
 import type { PortfolioProjection } from "../../lib/api/pricing";
-import { decimalDirection } from "./native-display";
+import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
+import { pricingComponentLabel } from "../settings/pricing-display";
+import { decimalDirection, decimalMoney } from "./native-display";
 
 type Projection = PortfolioProjection["projections"][number];
 
@@ -36,29 +38,49 @@ export function portfolioProjectionDisplay(projection: Projection | undefined) {
 export function projectionCostReason(reason?: string): string {
   switch (reason) {
     case "etf_tax_evidence_unavailable": // Older responses during rollout.
-    case "fund_tax_type_unavailable": return "과세 유형 확인 필요";
-    case "fund_tax_type_and_commission_unavailable": return "과세 유형 확인 필요 · 수수료 공식 요율 미게시";
-    case "kis_account_type_required": return "설정에서 한투 계좌 유형(뱅키스 등) 지정 시 계산";
-    case "component_unavailable": return "비용 미확정 · 공식 요율 또는 적용 근거 미확인";
-    case "incomplete_venue_pair": return "거래소별 수수료 근거 미확인";
-    case "fx_unavailable": return "환전 비용 미확정 · 적용 요율 미확인";
-    case "instrument_master_missing": return "종목 마스터에 없음";
-    case "instrument_master_unavailable": return "종목 마스터 조회 불가";
-    case "instrument_master_ambiguous": return "종목 마스터 분류 불명확";
+    case "fund_tax_type_unavailable":
+    case "commission_only_tax_unavailable": return "과세 미확인";
+    case "fund_tax_type_and_commission_unavailable": return "과세 미확인 · 수수료 미확인";
+    case "kis_account_type_required": return "계좌 요율 유형 미지정";
+    case "component_unavailable": return "비용 일부 미확인";
+    case "incomplete_venue_pair": return "거래소별 수수료 미확인";
+    case "fx_unavailable": return "환전 비용 미확인";
+    case "instrument_master_missing": return "종목 정보 없음";
+    case "instrument_master_unavailable": return "종목 정보 조회 실패";
+    case "instrument_master_ambiguous": return "종목 분류 불명확";
     case "instrument_unclassified":
-    case "classification_unavailable": return "종목 분류 확인 필요";
-    case "time_budget_exhausted": return "계산 시간 초과로 미확정";
-    case "projection_pending": return "비용 계산 대기";
-    case "price_missing": return "현재가 정보 없음";
-    case "price_time_unknown": return "가격 기준시각 확인 필요";
-    case "quote_future": return "가격 기준시각이 미래로 표시되어 확인 필요";
-    case "quote_stale": return "시세 유효시간 경과 · 최신 시세 확인 필요";
-    case "purchase_unavailable": return "매입가액 확인 필요";
-    case "calculation_unavailable": return "계산 입력 확인 필요";
-    case "axis_state_missing": return "선택 시장의 거래 상태 정보 없음";
-    case "axis_state_unknown": return "선택 시장의 거래 상태 확인 필요";
-    default: return "계산 근거 미확인";
+    case "classification_unavailable": return "종목 분류 미확인";
+    case "time_budget_exhausted": return "계산 시간 초과";
+    case "projection_pending": return "계산 중";
+    case "price_missing": return "현재가 없음";
+    case "price_time_unknown": return "가격 시각 미확인";
+    case "quote_future": return "가격 시각 오류";
+    case "quote_stale": return "시세 오래됨";
+    case "purchase_unavailable": return "매입가액 미확인";
+    case "calculation_unavailable": return "계산 불가";
+    case "axis_state_missing":
+    case "axis_state_unknown": return "거래 상태 미확인";
+    default: return "계산 불가";
   }
+}
+
+/** Settings fixes this reason; the panel links to it. */
+export function projectionNeedsAccountType(reason?: string): boolean {
+  return reason === "kis_account_type_required";
+}
+
+const componentLabel = (id: string) => id === "kr_fund_tax" ? "과세" : id === "opaque_total" ? "증권사 산정 비용" : pricingComponentLabel(id);
+
+/** Fee and tax amounts of one holding from the server components; never summed in the browser. */
+export function projectionCostDisplay(projection: Projection | undefined): { amount: string | null; state: "available" | "partial" | "unavailable" | "pending"; parts: string[] } {
+  if (!projection) return { amount: null, state: "pending", parts: [] };
+  const parts = projection.components.map(component => component.amount != null
+    ? `${componentLabel(component.component_id)} ${decimalMoney(component.amount, component.currency)}`
+    : component.component_id === "kr_fund_tax" ? "과세 미확인" : `${componentLabel(component.component_id)} 미확인`);
+  const cost = projection.liquidation_cost;
+  if (cost?.status === "available" && cost.amount !== null) return { amount: decimalMoney(cost.amount, projection.currency), state: "available", parts };
+  const partial = projection.status === "partial" || cost?.status === "partial";
+  return { amount: cost?.amount != null ? decimalMoney(cost.amount, projection.currency) : null, state: partial ? "partial" : "unavailable", parts };
 }
 
 export type DayChangeDirection = "up" | "down" | "flat" | "unknown";
@@ -94,19 +116,13 @@ export function portfolioHoldingColorClasses(input: {
   };
 }
 
-export function projectionEstimateLabel(projection: Projection | undefined, locale: "kr" | "us"): string {
-  if (!projection || projection.source === "unavailable") return "";
-  const source = projection.source === "daily_close" ? "공식 일봉"
-    : projection.source === "holding_snapshot" ? "잔고 캐시" : "피드";
-  if (projection.source === "daily_close") {
-    return `추정 · 종가 (${projection.price_date || "거래일 미상"}) · ${source}`;
-  }
-  let when = projection.price_date || "시각 미상";
-  if (projection.quoted_at) {
-    when = new Intl.DateTimeFormat("ko-KR", {
-      timeZone: locale === "kr" ? "Asia/Seoul" : "America/New_York",
-      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-    }).format(new Date(projection.quoted_at));
-  }
-  return `추정 · 마지막 체결 (${when}) · ${source}`;
+/** Price kind and its time in KST. No feed/cache/internal source names. */
+export function projectionPriceLabel(projection: Projection | undefined): string {
+  if (!projection || projection.source === "unavailable" || !projection.source) return "";
+  const day = (date?: string) => date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "날짜 미확인";
+  const at = (value?: string | null) => value ? formatKstTimestamp(value, { date: true }).replace(/^\d{4}-(\d{2})-(\d{2})/, (_, m: string, d: string) => `${Number(m)}/${Number(d)}`) : "";
+  if (projection.source === "daily_close") return `종가 · ${day(projection.price_date)}`;
+  if (projection.source === "daily_close_full") return `애프터 포함 종가 · ${day(projection.price_date)}`;
+  if (projection.source === "holding_snapshot") return `잔고 조회 가격 · ${at(projection.observed_at) || day(projection.price_date)}`;
+  return `마지막 체결 · ${at(projection.quoted_at) || day(projection.price_date)}`;
 }

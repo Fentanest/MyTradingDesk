@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { TossWebAssets, PortfolioTossWeb } from "./TossWebAssets";
+import { TossWebAssets, PortfolioTossWeb, PortfolioTossWebSummary } from "./TossWebAssets";
 import { webRealized, webTotal, webTimestamp, type TossWebDisplay } from "@/lib/api/toss-web";
 const data: TossWebDisplay = {
  source: "토스 웹", status: "partial", expires_at: "2026-10-20T01:00:00Z", expiring: true,
@@ -58,6 +58,22 @@ test("Portfolio official totals include existing native cash before bond enrichm
   { currency: "KRW", evaluation_amount: metric("10000"), cash_amount: metric("5000") },
  ] }] as unknown as React.ComponentProps<typeof PortfolioTossWeb>["valuations"];
  const html = renderToStaticMarkup(<PortfolioTossWeb valuations={valuations} />);
- assert.match(html, /15,000 KRW \/ 1,250 USD/);
+ assert.match(html, /15,000원 \/ 1,250.00 USD/);
  assert.doesNotMatch(html, /총자산\(현금·채권 포함\)/);
+});
+
+// PF-04/PF-13/PF-14: the portfolio shows amounts, states and times only — no operator login, token or script path.
+test("SW-P5 portfolio Toss summary has no operator procedure and uses the portfolio units", () => {
+ const summary: TossWebDisplay = { ...data, bonds: { ...data.bonds, data: { evaluatedAmount: { krw: 140000, usd: 100 } } }, realized: { ...data.realized, data: { month: "2026-10", total: { krw: 1400, usd: null } } } };
+ const html = renderToStaticMarkup(<PortfolioTossWebSummary data={summary} officialKRW={150000} officialUSD={1000} officialAsOf="2026-10-19T12:00:00Z" />);
+ assert.doesNotMatch(html, /운영자|토큰|scripts\/|게이트웨이|재생성|상세 조회|좁은 화면|NAV|TWR|<form|<input|<button/);
+ assert.match(html, /공식 총평가\(현금 포함\)<\/dt><dd[^>]*>150,000원 \/ 1,000.00 USD/);
+ assert.match(html, /USD 총자산\(현금·채권 포함\) · 마지막 채권 값<\/dt><dd[^>]*>1,100.00 USD/);
+ assert.match(html, /이번 달 실현손익\(전 시장\) 2026-10<\/dt><dd[^>]*>1,400원 \/ 미조회/);
+ assert.match(html, /2026-10-19 21:00:00 KST · 응답 시간 초과/);
+ assert.match(html, /24시간 미만/);
+ const missing = renderToStaticMarkup(<PortfolioTossWebSummary data={null} />);
+ assert.match(missing, /채권·실현손익: 토스 웹 로그인 필요/);
+ assert.match(missing, /채권 평가 합계<\/dt><dd[^>]*>미조회/);
+ assert.doesNotMatch(renderToStaticMarkup(<TossWebAssets data={summary} officialUSD={1000} />), /150,000원/); // the desk component is unchanged
 });

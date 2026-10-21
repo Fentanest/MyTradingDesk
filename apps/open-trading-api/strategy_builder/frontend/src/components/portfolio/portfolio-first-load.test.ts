@@ -42,6 +42,8 @@ test("FIRST-LOAD-PF first projection waits for overview and binds the refreshed 
     setPageBusy: (value: boolean) => { pageBusy = value; }, setError: (message: string) => assert.equal(message, ""),
     setData: (value: PortfolioPageData) => { data = value; }, setSelectedAccount() {},
     userSelectedAccount: { current: false }, defaultTwrAccount: () => "", portfolioErrorMessage: String,
+    getPortfolioPublicPerformance: () => new Promise(() => {}), setPublicPerformance() {}, setPublicFailed() {}, setPublicBusy() {},
+    setTimeout: () => 0, clearTimeout() {}, RETRY_MS: 30_000, REFRESH_MIN_MS: 60_000, REFRESH_MAX_MS: 600_000, reloadSequence: 0,
   });
   const input = () => execute<{ request: { holding_generation: string } } | null>(`return ${inputMemo};`, {
     useMemo: (factory: () => unknown) => factory(), data, pageBusy,
