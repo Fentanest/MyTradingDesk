@@ -728,7 +728,7 @@ export function validateWatchBotJobForm(
       input.rejectionMinSamples > input.rejectionWindowOrders
     ) {
       errors.rejectionWindowOrders =
-        "거부율 최소 표본은 1 이상이고 rolling 표본 수 이하여야 합니다.";
+        "거부율 최소 표본은 1 이상이고 최근 표본 수 이하여야 합니다.";
     }
   }
   if ((input.maxSectorExposurePct ?? 0) > 0 || (input.maxFactorExposurePct ?? 0) > 0) {

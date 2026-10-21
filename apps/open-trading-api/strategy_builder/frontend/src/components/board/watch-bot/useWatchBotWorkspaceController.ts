@@ -393,7 +393,7 @@ export function useWatchBotWorkspaceController(
   const promote = useCallback(
     async (dryJobId: string) => {
       if (kind !== "live-order")
-        throw new Error("live-order 워크스페이스에서만 승격할 수 있습니다");
+        throw new Error("실전 작업 화면에서만 실전 전환할 수 있습니다");
       dispatch({ type: "busy", kind, busy: `promote:${dryJobId}` });
       try {
         const created = await promoteDryJobToLive(

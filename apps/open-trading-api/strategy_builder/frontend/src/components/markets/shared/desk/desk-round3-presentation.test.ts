@@ -45,7 +45,7 @@ test("P8 R3 NEW-F01·02·03: 추정 수급 안내·날짜·표 머리·외국계
   assert.match(html, /-390,000/);
   assert.match(html, /\+46,000/);
   assert.match(html, /-344,000/);
-  assert.match(html, /집계 시각은 장 운영 사정에 따라 달라질 수 있습니다/);
+  assert.match(html, /집계 시각은 장 운영에 따라 다름/);
   assert.match(html, /확정 아님/);
   assert.match(html, /최대 ±1,193,337 주/);
   assert.match(html, /현재 -1,193,337주/);

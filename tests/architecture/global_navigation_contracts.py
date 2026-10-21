@@ -137,7 +137,7 @@ def test_system_status_is_admitted_and_operator_token_is_memory_only():
     assert normalize_source('document.visibilityState === "visible"', language="ts") in normalize_source(panel, language="ts")
     assert 'type="password"' in panel
     assert "실계좌 안전 경계 — 수동 검증 제외" in panel
-    assert "키움 실계좌에는 자동·수동 live ping을 실행하지 않습니다." in panel
+    assert "키움 실계좌에는 자동·수동 연결 확인을 실행하지 않습니다." in panel
     assert "캔들 백필 제어" not in panel
     assert "mutateCandleIngestion" not in client
     assert "validateCredentialNow" in panel

@@ -71,7 +71,7 @@ function buildRiskSummary(risk: RiskManagement): string {
   if (risk.takeProfit.enabled) enabled.push(`익절 ${risk.takeProfit.percent}%`);
   if (risk.trailingStop.enabled) enabled.push(`트레일 ${risk.trailingStop.percent}%`);
   if (risk.breakEven.enabled) enabled.push(`본전이동 ${risk.breakEven.percent}%`);
-  if (risk.entryWindow.enabled) enabled.push("진입 시간 가드");
+  if (risk.entryWindow.enabled) enabled.push("진입 시간 제한");
   if (risk.timeStop.enabled) enabled.push(`강제 청산 ${risk.timeStop.forceExitAtHhmm}`);
   if (risk.profitProtect.enabled) enabled.push(`수익 보호 ${risk.profitProtect.activationProfitPct}%→${risk.profitProtect.protectProfitPct}%`);
   if (risk.regimeGuard.enabled) enabled.push("강세장 판정");
@@ -519,7 +519,7 @@ export function deriveAlgorithmGraphFromLegacy(seed: AlgorithmLegacySeed): Build
       "state",
       "Position State",
       { x: 1360, y: 220 },
-      "보유 중 상태와 trading 구간 추적",
+      "보유 중 상태와 매매 구간 추적",
       { state: "in_position", variable: "position_state" },
     ),
     makeNode(

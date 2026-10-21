@@ -101,7 +101,7 @@ const STAGE_ACTION_LABELS: Record<BuilderStageActionType, string> = {
 };
 
 const STAGE_SIZING_LABELS: Record<BuilderStageSizingBasis, string> = {
-  strategy_default: "watch-bot 실행 수량 설정 사용",
+  strategy_default: "워치봇 실행 수량 설정 사용",
   fixed_quantity: "고정 주수",
   available_cash_pct: "사용가능 예수금 대비 %",
   entry_quantity_pct: "최초 진입 수량 대비 %",
@@ -128,7 +128,7 @@ const EVENT_FIELD_OPTIONS: Array<{
   { value: "side", label: "매수·매도 방향", description: "event.side · BUY 또는 SELL" },
   { value: "fill_qty", label: "이번 체결 수량", description: "event.fill_qty · 누적이 아닌 증분 수량" },
   { value: "fill_price", label: "이번 체결 가격", description: "event.fill_price · 실제 체결 단가" },
-  { value: "order_id", label: "브로커 주문번호", description: "event.order_id · 이 잡 소유 주문 식별자" },
+  { value: "order_id", label: "브로커 주문번호", description: "event.order_id · 이 작업 소유 주문 번호" },
 ];
 
 // 급등주 탐색: 당일(세션) 집계 소스. 예) 현재가 ≥ 당일고가, 당일 거래대금 > 5억.
@@ -1112,7 +1112,7 @@ function TradingStageActionEditor({ action, onChange, runtimeParams = [] }: Trad
             step="any"
             disabled={!needsValue}
             value={needsValue ? sizing.value : ""}
-            placeholder={sizing.placeholder ?? (current.sizingBasis === "strategy_default" ? "watch-bot 설정" : "0")}
+            placeholder={sizing.placeholder ?? (current.sizingBasis === "strategy_default" ? "워치봇 설정" : "0")}
             onChange={(e) => update({ value: Number(e.target.value) || 0 })}
             className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-700 focus-ring disabled:opacity-50 dark:border-emerald-900 dark:bg-slate-800 dark:text-slate-200"
             aria-label="트레이딩 스테이지 수량 값"

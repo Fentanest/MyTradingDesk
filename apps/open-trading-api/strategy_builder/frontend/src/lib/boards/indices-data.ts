@@ -366,7 +366,7 @@ export async function fetchDomesticTile(
     if (chartDataAsOf) points = points.filter(point => marketDate(point.timestamp, "Asia/Seoul") === chartDataAsOf);
     if (metadata?.chart_data_as_of !== undefined) {
       dateEpoch(metadata.chart_data_as_of);
-      if (chartDataAsOf && chartDataAsOf !== metadata.chart_data_as_of) throw dataError("chart_data_as_of 충돌");
+      if (chartDataAsOf && chartDataAsOf !== metadata.chart_data_as_of) throw dataError("기준 시각 충돌");
     }
   } catch (error) {
     points = [];
@@ -595,7 +595,7 @@ export async function fetchSectorSeries(
   const latest = points.length ? marketDate(points.at(-1)!.timestamp, "Asia/Seoul") : undefined;
   if (metadata?.chart_data_as_of !== undefined) {
     dateEpoch(metadata.chart_data_as_of);
-    if (latest && metadata.chart_data_as_of !== latest) throw dataError("업종 chart_data_as_of 충돌");
+    if (latest && metadata.chart_data_as_of !== latest) throw dataError("업종 기준 시각 충돌");
   }
   return points.filter(point => marketDate(point.timestamp, "Asia/Seoul") === latest);
 }

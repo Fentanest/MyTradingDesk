@@ -2607,7 +2607,7 @@ export async function getOverseasOrderHistory(
   session?: string,
 ): Promise<OverseasOrderHistoryResult> {
   if (mode && mode.trim().toLowerCase() !== "prod") {
-    throw new Error("브로커 모의계좌 모드는 제거되었습니다. mode=prod만 허용됩니다.");
+    throw new Error("모의 계좌는 지원하지 않습니다.");
   }
   const params = new URLSearchParams({
     PDNO: symbol,

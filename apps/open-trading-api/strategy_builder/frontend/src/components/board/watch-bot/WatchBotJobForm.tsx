@@ -1630,7 +1630,7 @@ export function WatchBotJobForm({
               usesUsMarket
                 ? "미장에는 적용하지 않습니다."
                 : provider === "toss"
-                  ? "토스는 주문 단위 venue 선택을 지원하지 않습니다."
+                  ? "토스증권은 주문별 거래소 선택을 지원하지 않습니다."
                   : "KRX/NXT 두 축이 모두 신선할 때만 수수료 보정 최선가를 선택합니다."
             }
           >

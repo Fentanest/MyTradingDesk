@@ -262,7 +262,7 @@ function StockDetail({
             작업 {issue.job_owned_quantity}주 · 같은 계좌 작업 합계 {issue.account_owned_total ?? "미확인"}주 · 브로커 {issue.broker_quantity ?? "미확인"}주
             {issue.allocation_ambiguous ? " · 잡별 부족분 배분 불명확" : ""}
           </p>
-          <p className="ds-caption">현재 자동 보호 밖일 수 있습니다. 워치봇 작업 목록의 소유권 입장에서 해소하거나 수동 청산을 검토하세요.</p>
+          <p className="ds-caption">보유 귀속 확인 필요. 워치봇 작업 목록에서 귀속을 정하거나 직접 청산하세요.</p>
         </div>
       ))}
       {!detail || !stock ? (
@@ -511,7 +511,7 @@ function StockDetail({
           <div className="ds-card ds-card--flush">
             <div className="ds-card-head">
               <strong>체결 / 주문 이력 · {detail.fills.length}</strong>
-              <span className="ds-caption">브로커 대사 상태 포함</span>
+              <span className="ds-caption">증권사 내역 확인 상태 포함</span>
             </div>
             <div className="ds-table-scroll">
               <table className="ds-table">
@@ -522,7 +522,7 @@ function StockDetail({
                     <th className="ds-t-right">수량</th>
                     <th className="ds-t-right">체결가</th>
                     <th className="ds-t-right">실현손익</th>
-                    <th>주문 / 대사</th>
+                    <th>주문 / 내역 확인</th>
                   </tr>
                 </thead>
                 <tbody>

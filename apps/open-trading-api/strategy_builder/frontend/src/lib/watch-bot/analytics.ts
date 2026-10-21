@@ -503,7 +503,7 @@ export function buildWatchBotAnalyticsReport(
       benchmark: {
         sourceLabel: benchmarkEntries.length
           ? benchmarkEntries.map((series) => series.label).join(" + ")
-          : "감시 종목 basket",
+          : "감시 종목 묶음",
         benchmarkReturnPct,
         alpha,
         beta,

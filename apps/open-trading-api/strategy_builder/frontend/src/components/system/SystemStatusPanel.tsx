@@ -240,7 +240,7 @@ export function SystemStatusPanel() {
             <tbody>{(status?.credentials ?? []).map((item) => {
               const target = manualCredentialTarget(item.id);
               const excluded = item.id.startsWith("kiwoom");
-              return <tr key={`${item.owner}:${item.id}`}><td>{credentialLabel(item)}</td><td>{systemServiceLabel(item.owner)}</td><td>{item.configured ? item.masked_value || "••••" : "미설정"}</td><td>{kstOrDash(item.last_observed_at)}</td><td>{credentialResultText(item)}</td><td><button className="ds-btn" title={excluded ? "키움 실계좌에는 자동·수동 live ping을 실행하지 않습니다." : undefined} disabled={!operatorToken || !target || excluded || validating !== ""} onClick={() => void validateCredential(item)}>{excluded ? "실계좌 안전 경계 — 수동 검증 제외" : validating === item.id ? "검증 중" : "지금 검증"}</button></td></tr>;
+              return <tr key={`${item.owner}:${item.id}`}><td>{credentialLabel(item)}</td><td>{systemServiceLabel(item.owner)}</td><td>{item.configured ? item.masked_value || "••••" : "미설정"}</td><td>{kstOrDash(item.last_observed_at)}</td><td>{credentialResultText(item)}</td><td><button className="ds-btn" title={excluded ? "키움 실계좌에는 자동·수동 연결 확인을 실행하지 않습니다." : undefined} disabled={!operatorToken || !target || excluded || validating !== ""} onClick={() => void validateCredential(item)}>{excluded ? "실계좌 안전 경계 — 수동 검증 제외" : validating === item.id ? "검증 중" : "지금 검증"}</button></td></tr>;
             })}</tbody>
           </table>
         </section>

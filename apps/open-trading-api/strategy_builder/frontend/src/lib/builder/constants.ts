@@ -1322,7 +1322,7 @@ const INDICATOR_CATALOG: IndicatorDefinition[] = [
   {
     id: "time_window_guard",
     name: "Time Window Guard",
-    nameKo: "시간 규칙 가드",
+    nameKo: "시간 규칙",
     category: "misc",
     description: "HHMM 신규 진입 창, 강제 청산 시각, 오버나잇 허용 여부를 함께 계산해 intraday 전략의 시간 규칙을 공통 지표처럼 연결",
     params: [

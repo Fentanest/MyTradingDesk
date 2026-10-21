@@ -15,7 +15,7 @@ function parseRiskClassifications(
   if (!trimmed) return {};
   const parsed: unknown = JSON.parse(trimmed);
   if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
-    throw new Error("리스크 분류는 symbol을 키로 갖는 JSON 객체여야 합니다.");
+    throw new Error("리스크 분류는 종목 코드를 키로 갖는 JSON 객체여야 합니다.");
   }
   return parsed as Record<string, WatchBotRiskClassification>;
 }

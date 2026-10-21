@@ -303,7 +303,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head">
           <div>
-            <strong>체결 · 비용 · 브로커 대사</strong>
+            <strong>체결 · 비용 · 증권사 내역 확인</strong>
             <p className="ds-caption">
               수수료 {formatMoney(report.metrics.other.totalFees, job.currency)} · 세금{" "}
               {formatMoney(report.metrics.other.totalTaxes, job.currency)} · 슬리피지{" "}
@@ -327,7 +327,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
                 <th className="ds-t-right">수량</th>
                 <th className="ds-t-right">체결가</th>
                 <th className="ds-t-right">실현손익</th>
-                <th>주문 / 대사</th>
+                <th>주문 / 내역 확인</th>
               </tr>
             </thead>
             <tbody>

@@ -855,7 +855,7 @@ export function useDeskOrderController({
       throw new Error("선택 거래소가 무효입니다. 다시 선택하고 주문을 확인해 주세요");
     }
     const resolution = await previewOrder(snapshot, requestOptions);
-    if (!resolution.capability_revision) throw new Error("주문 정책 revision을 확인할 수 없습니다");
+    if (!resolution.capability_revision) throw new Error("주문 정책 버전을 확인할 수 없습니다");
     if (resolution.blocked) throw new Error(resolution.block_reason || "주문을 접수할 수 없습니다");
     if (latestFingerprint.current !== captured) throw new Error("주문 정보가 변경되었습니다. 다시 확인해 주세요");
     if (state.dryRun) return resolution;

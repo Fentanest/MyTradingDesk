@@ -109,7 +109,7 @@ export type DeskSseHandlers = {
  */
 export function openDeskSse(url: string, handlers: DeskSseHandlers): () => void {
   if (typeof window === "undefined" || typeof EventSource === "undefined") {
-    handlers.onDown("이 환경에서는 SSE 를 사용할 수 없습니다");
+    handlers.onDown("이 브라우저에서는 실시간 연결을 사용할 수 없습니다");
     return () => {};
   }
 

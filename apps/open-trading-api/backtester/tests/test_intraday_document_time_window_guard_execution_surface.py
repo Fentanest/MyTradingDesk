@@ -205,7 +205,7 @@ def test_document_time_window_guard_execution_surface() -> None:
     assert "`test_intraday_document_time_window_guard_execution_surface.py`" in doc_text
 
     assert 'id: "time_window_guard"' in constants_text
-    assert 'nameKo: "시간 규칙 가드"' in constants_text
+    assert 'nameKo: "시간 규칙"' in constants_text
 
     assert "pub fn time_window_guard_allow_entry(" in indicators_text
     assert "pub fn time_window_guard_force_exit(" in indicators_text

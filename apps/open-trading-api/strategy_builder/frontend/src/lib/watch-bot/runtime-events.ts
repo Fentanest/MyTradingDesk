@@ -54,13 +54,13 @@ export function watchBotSessionOptions(market: WatchBotMarket) {
 }
 
 export const WATCH_BOT_SESSION_REQUIRED_MESSAGE =
-  "market_session이 없어 실행할 수 없습니다. 저장된 시장 세션을 명시적으로 선택해 주세요.";
+  "대상 세션이 없어 실행할 수 없습니다. 설정에서 대상 세션을 선택해 주세요.";
 
 export const WATCH_BOT_SESSION_MISMATCH_MESSAGE =
-  "선택한 market_session이 감시 종목 시장과 일치하지 않습니다. 국장과 미장 세션 어휘를 확인한 뒤 수정해 주세요.";
+  "선택한 대상 세션이 감시 종목 시장과 맞지 않습니다. 설정에서 대상 세션을 다시 선택해 주세요.";
 
 export const WATCH_BOT_LEGACY_SESSION_MESSAGE =
-  "저장된 market_session이 비어 있거나 지원하지 않는 값입니다. 설정에서 시장 세션을 명시적으로 다시 선택해 주세요.";
+  "저장된 대상 세션이 비어 있거나 지원하지 않는 값입니다. 설정에서 대상 세션을 다시 선택해 주세요.";
 
 export function watchBotSessionBlockReason(
   market: WatchBotMarket,
@@ -183,12 +183,12 @@ export function watchBotRuntimeBlockReasons({
         (triggers.includes("order_fill") || triggers.includes("position_closed")) &&
         fillKind === "none"
       ) {
-        reasons.push(`${executionBrokerLabel(provider)}는 현재 fill 사건을 지원하지 않습니다.`);
+        reasons.push(`${executionBrokerLabel(provider)}는 체결 알림을 지원하지 않습니다.`);
       } else if (
         (triggers.includes("order_fill") || triggers.includes("position_closed")) &&
         fillKind == null
       ) {
-        reasons.push(`${executionBrokerLabel(provider)}의 fill capability를 확인하지 못했습니다.`);
+        reasons.push(`${executionBrokerLabel(provider)}의 체결 알림 지원 여부 확인 실패`);
       }
     }
   }
@@ -199,6 +199,6 @@ export function eventSourceDisplayName(source: string): string {
   if (source === "ls-redis-sse") return "시세 스트림";
   if (source === "runtime-event-queue") return "사건 처리 큐";
   if (source.endsWith("-native")) return "체결통보";
-  if (source.endsWith("-reconcile")) return "체결이력 대사";
+  if (source.endsWith("-reconcile")) return "체결 내역 확인";
   return source;
 }

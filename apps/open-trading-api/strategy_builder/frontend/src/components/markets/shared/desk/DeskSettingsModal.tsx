@@ -267,7 +267,7 @@ export function DeskSettingsModal({
                   title={
                     isConfigured
                       ? undefined
-                      : "env에 계좌 자격증명이 없어 선택할 수 없습니다"
+                      : "계좌 설정이 없어 선택할 수 없습니다"
                   }
                   className={`ds-btn ${isActive ? "ds-btn--primary" : "ds-btn--secondary"}`}
                   onClick={() => {
@@ -277,7 +277,7 @@ export function DeskSettingsModal({
                   }}
                 >
                   {executionBrokerLabel(candidate)}
-                  {isConfigured ? "" : " · env 미설정"}
+                  {isConfigured ? "" : " · 설정 없음"}
                 </button>
               );
             })}
@@ -318,15 +318,13 @@ export function DeskSettingsModal({
             <span className="ds-badge ds-badge--solid">{profileLabel}</span>
             <span
               className="ds-badge ds-badge--muted"
-              title="프런트가 실전(prod)으로 고정되어 모의 전환은 차단되어 있습니다"
+              title="실전 계좌만 지원합니다"
             >
               모의투자계좌 — 차단됨
             </span>
           </div>
           <p className="ds-caption">
-            구 설정과 동일하게 계좌 프로필은 실전으로 고정됩니다
-            (X-Execution-Profile: prod). 모의(paper) 전환은 프런트에서 차단되어
-            있습니다.
+            계좌는 실전으로 고정됩니다. 모의 계좌는 지원하지 않습니다.
           </p>
         </SettingsSection>
 

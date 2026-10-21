@@ -259,8 +259,7 @@ export function WatchBotStockChart({
         ) : null}
       </div>
       <p className="ds-caption">
-        겹치는 KRX/NXT 시간대는 체결 시각만으로 거래소를 구분할 수 없어 선택한
-        세션 창으로 자르며, 원천 가격은 통합 체결 기준일 수 있습니다.
+        겹치는 KRX/NXT 시간대는 거래소 구분 없이 선택한 세션 창으로 자릅니다.
       </p>
     </div>
   );

@@ -419,7 +419,7 @@ export function DeskFlowPanel({
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
             <span className="ds-prose-title">오늘 장중 잠정 수량 흐름</span>
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
-              장중 차수별 가집계 · 외국인·기관 집계 시각은 장 운영 사정에 따라 달라질 수 있습니다. · 확정 아님
+              장중 차수별 가집계 · 외국인·기관 집계 시각은 장 운영에 따라 다름. · 확정 아님
             </span>
           </div>
           <InstitutionIntradayChart

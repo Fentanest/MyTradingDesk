@@ -181,7 +181,7 @@ export function computeJobRiskMetrics(
         makeMetric(
           jobId,
           "account-gross",
-          "계좌 gross",
+          "계좌 총노출",
           pct(usage.gross_exposure),
           policy.max_account_gross_exposure_pct,
           "%",
@@ -193,7 +193,7 @@ export function computeJobRiskMetrics(
         makeMetric(
           jobId,
           "account-net",
-          "계좌 net",
+          "계좌 순노출",
           pct(Math.abs(usage.net_exposure)),
           policy.max_account_net_exposure_pct,
           "%",
@@ -217,7 +217,7 @@ export function computeJobRiskMetrics(
         makeMetric(
           jobId,
           "sector-max",
-          "최대 sector 노출",
+          "최대 업종 노출",
           pct(Math.max(0, ...Object.values(usage.sector_exposure))),
           policy.max_sector_exposure_pct,
           "%",
@@ -229,7 +229,7 @@ export function computeJobRiskMetrics(
         makeMetric(
           jobId,
           "factor-max",
-          "최대 factor 노출",
+          "최대 요인 노출",
           pct(Math.max(0, ...Object.values(usage.factor_exposure))),
           policy.max_factor_exposure_pct,
           "%",

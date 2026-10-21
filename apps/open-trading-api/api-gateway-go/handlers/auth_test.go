@@ -34,7 +34,7 @@ func TestRegisterAuthLoginReturnsStructuredConfigMissingError(t *testing.T) {
 	}
 	assertBodyContains(t, body, `"error_code":"config_missing"`)
 	assertBodyContains(t, body, `"retryable":false`)
-	assertBodyContains(t, body, `"hint":"api-gateway KIS 설정과 .env 로딩 상태를 확인해 주세요."`)
+	assertBodyContains(t, body, `"hint":"한국투자증권 연결 설정을 확인해 주세요."`)
 }
 
 func TestRegisterAuthLoginReturnsStructuredMissingCredentialsError(t *testing.T) {
@@ -60,7 +60,7 @@ func TestRegisterAuthLoginReturnsStructuredMissingCredentialsError(t *testing.T)
 		t.Fatalf("expected 401, got %d body=%s", resp.StatusCode, body)
 	}
 	assertBodyContains(t, body, `"error_code":"missing_credentials"`)
-	assertBodyContains(t, body, `"hint":"KIS_PROD_APP, KIS_PROD_SEC 환경변수를 확인해 주세요."`)
+	assertBodyContains(t, body, `"hint":"한국투자증권 앱키·시크릿 설정을 확인해 주세요."`)
 }
 
 func TestRegisterAuthLoginWritesAuditEvent(t *testing.T) {

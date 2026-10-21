@@ -353,7 +353,7 @@ function specificGuide(indicator: IndicatorDefinition): IndicatorGuide | undefin
       ],
     },
     time_window_guard: {
-      meaning: "시간 규칙 가드는 intraday 전략에서 '언제 신규 진입하고 언제 강제 청산할지'를 지표처럼 연결하게 해주는 운영 프리미티브입니다.",
+      meaning: "시간 규칙은 장중 전략에서 '언제 신규 진입하고 언제 강제 청산할지'를 지표처럼 연결하는 기본 요소입니다.",
       judgment: [
         "신호가 좋아 보여도 전략이 허용한 시간 밖이면 진입하지 않게 만드는 운영 안전장치입니다.",
         "장마감 강제 정리 여부와 오버나잇 허용 여부를 전략 안에서 명시적으로 보이게 해줍니다.",

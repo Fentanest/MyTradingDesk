@@ -57,7 +57,7 @@ test("시장과 세션 어휘를 섞거나 세션을 비우면 모든 트리거 
     configuredProviders: ["kis", "ls"],
     fillKind: "native",
   });
-  assert.ok(reasons.some((reason) => reason.includes("시장과 일치하지")));
+  assert.ok(reasons.some((reason) => reason.includes("시장과 맞지 않습니다")));
 
   for (const trigger of ["bar_close", "session_open", "session_close"] as const) {
     const missingSessionReasons = watchBotRuntimeBlockReasons({
@@ -70,7 +70,7 @@ test("시장과 세션 어휘를 섞거나 세션을 비우면 모든 트리거 
       fillKind: "native",
     });
     assert.ok(
-      missingSessionReasons.some((reason) => reason.includes("market_session이 없어")),
+      missingSessionReasons.some((reason) => reason.includes("대상 세션이 없어")),
       trigger,
     );
   }
@@ -84,7 +84,7 @@ test("시장과 세션 어휘를 섞거나 세션을 비우면 모든 트리거 
       marketSession: "",
       configuredProviders: ["kis", "ls"],
       fillKind: "native",
-    }).some((reason) => reason.includes("market_session이 없어")),
+    }).some((reason) => reason.includes("대상 세션이 없어")),
   );
 
   assert.equal(

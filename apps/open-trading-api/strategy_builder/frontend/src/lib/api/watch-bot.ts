@@ -328,7 +328,7 @@ export async function getPromotableDryJobs(
   sourceKind: WatchBotWorkspaceKind,
 ): Promise<WatchBotJobSummary[]> {
   if (sourceKind !== "dry-run") {
-    throw new Error("승격 후보 조회 sourceKind는 dry-run이어야 합니다");
+    throw new Error("실전 전환 후보는 모의 작업에서만 고릅니다");
   }
   const source = watchBotWorkspaceEndpoint(sourceKind);
   const response = await apiGet<WatchBotEnvelope<WatchBotDashboardData>>(
@@ -345,13 +345,13 @@ export async function promoteDryJobToLive(
   dryJobId: string,
 ): Promise<WatchBotPersistedJob> {
   if (sourceKind !== "dry-run" || targetKind !== "live-order") {
-    throw new Error("승격은 dry-run에서 live-order로만 허용됩니다");
+    throw new Error("실전 전환은 모의 작업에서 실전 작업으로만 할 수 있습니다");
   }
   const source = watchBotWorkspaceEndpoint(sourceKind);
   const detail = await apiGet<WatchBotEnvelope<WatchBotPersistedJob>>(
     `${source.prefix}/jobs/${encodeURIComponent(dryJobId)}${watchBotQuery(sourceKind)}`,
   );
-  const c = unwrapEnvelope(detail, "dry 작업 조회 실패").config;
+  const c = unwrapEnvelope(detail, "모의 작업 조회 실패").config;
   // Clone the dry config into a fresh, *disabled* live job. Spread the whole
   // config (no hand-maintained field list) so any config field added later is
   // carried over automatically; only fields that must differ dry→live are

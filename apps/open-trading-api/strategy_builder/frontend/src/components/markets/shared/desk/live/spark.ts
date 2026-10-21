@@ -279,7 +279,7 @@ export async function fetchRecordedSparkSeeds(args: {
   // 뒤부터 30초 간격으로 쓰므로 (a) 개장 전이거나 (b) 방금 구독에 넣은 종목이다.
   const missing_note =
     Object.keys(seeds).length === 0
-      ? "스파크라인 백필 없음 — 당일 기록 시작 전(레코더는 장 개장 후부터 기록)"
-      : `스파크라인 백필 없음 ${missing.length}종목 — 레코더 30초 간격(구독 직후 최대 1분)`;
+      ? "추세선 없음 — 장 시작 후부터 기록"
+      : `추세선 없음 ${missing.length}종목 — 30초 간격 기록(구독 직후 최대 1분)`;
   return { seeds, note: args.axisNote ? `${args.axisNote} · ${missing_note}` : missing_note };
 }

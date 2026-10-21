@@ -209,7 +209,7 @@ test("dry→live 승격은 양쪽 kind를 명시하고 비활성 live payload만
   const beforeInvalid = captured.length;
   await assert.rejects(
     () => promoteDryJobToLive("live-order", "dry-run", "job-1"),
-    /dry-run에서 live-order/,
+    /모의 작업에서 실전 작업으로만/,
   );
   assert.equal(captured.length, beforeInvalid);
 });

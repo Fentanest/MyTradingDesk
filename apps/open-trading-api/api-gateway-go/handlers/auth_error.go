@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -27,12 +26,12 @@ func authErrJSON(c *fiber.Ctx, status int, err error) error {
 	case strings.Contains(lower, "config not loaded"):
 		payload["error_code"] = "config_missing"
 		payload["retryable"] = false
-		payload["hint"] = "api-gateway KIS 설정과 .env 로딩 상태를 확인해 주세요."
+		payload["hint"] = "한국투자증권 연결 설정을 확인해 주세요."
 	case strings.Contains(lower, "appkey/appsecret missing"):
 		payload["error_code"] = "missing_credentials"
 		payload["retryable"] = false
 		// 모의를 쓰지 않으므로 안내할 자격증명은 실전 하나뿐이다.
-		payload["hint"] = "KIS_PROD_APP, KIS_PROD_SEC 환경변수를 확인해 주세요."
+		payload["hint"] = "한국투자증권 앱키·시크릿 설정을 확인해 주세요."
 	case strings.Contains(lower, "token request failed: status="):
 		payload["error_code"] = "upstream_rejected"
 		payload["retryable"] = false
@@ -41,11 +40,11 @@ func authErrJSON(c *fiber.Ctx, status int, err error) error {
 			switch match[1] {
 			case "429":
 				payload["retryable"] = true
-				payload["hint"] = "KIS 토큰 발급 한도 또는 일시적인 제한일 수 있습니다. 잠시 후 다시 시도해 주세요."
+				payload["hint"] = "한국투자증권 토큰 발급 요청 한도 초과. 잠시 후 다시 시도해 주세요."
 			case "401", "403":
-				payload["hint"] = "실전/모의 앱키, 시크릿, 권한 상태를 확인해 주세요."
+				payload["hint"] = "한국투자증권 앱키·시크릿·권한을 확인해 주세요."
 			default:
-				payload["hint"] = fmt.Sprintf("KIS upstream token endpoint returned HTTP %s", match[1])
+				payload["hint"] = "한국투자증권 토큰 발급 거부. 앱키 설정을 확인해 주세요."
 			}
 		}
 	case strings.Contains(lower, "token request:"):

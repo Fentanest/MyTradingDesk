@@ -225,7 +225,7 @@ test("fetchRecordedSparkSeeds: 미장은 세션 파라미터를 넘기지 않는
   assert.equal(calls.length, 1);
   assert.ok(!calls[0].url.includes("session="));
   assert.deepEqual(result.seeds, {});
-  assert.ok(result.note?.includes("당일 기록 시작 전"));
+  assert.ok(result.note?.includes("장 시작 후부터 기록"));
 });
 
 test("fetchRecordedSparkSeeds: 조회할 코드가 없으면 호출하지 않는다", async () => {

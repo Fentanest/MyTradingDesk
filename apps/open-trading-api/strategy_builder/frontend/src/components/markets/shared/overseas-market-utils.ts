@@ -307,7 +307,7 @@ export function describeUsOrderCapabilities(
   if (reservationBlocked) {
     note = "16:30~16:45 KST 전후는 시스템 정산으로 예약주문이 제한됩니다.";
   } else if (daytime) {
-    note = "미국 주간거래 시간에는 daytime-order를 우선 사용합니다.";
+    note = "미국 주간거래 시간에는 주간 주문을 우선 사용합니다.";
   } else if (general) {
     note =
       "프리마켓·정규장·애프터 구간은 일반 해외주식 주문 경로를 사용합니다.";

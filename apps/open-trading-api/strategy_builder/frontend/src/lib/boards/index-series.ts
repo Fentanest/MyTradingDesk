@@ -59,7 +59,7 @@ export function normalizeTimeline<T extends Values>(points: readonly T[], time: 
   return ordered.filter((p, i) => {
     const prior = ordered[i - 1];
     if (!prior || time(prior) !== time(p)) return true;
-    if (keys.some(k => prior[k] !== p[k])) throw dataError("같은 timestamp의 OHLCV 충돌");
+    if (keys.some(k => prior[k] !== p[k])) throw dataError("같은 시각 봉 값 충돌");
     return false;
   });
 }

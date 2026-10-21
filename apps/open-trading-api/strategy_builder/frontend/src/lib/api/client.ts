@@ -125,7 +125,7 @@ function withTradeMode(headers: Record<string, string> = {}): Record<string, str
 function withExecutionHeaders(
   headers: Record<string, string> = {},
 ): Record<string, string> {
-  if (headers["X-Execution-Profile"] && headers["X-Execution-Profile"] !== "prod") throw new Error("실행 프로필은 prod만 지원합니다");
+  if (headers["X-Execution-Profile"] && headers["X-Execution-Profile"] !== "prod") throw new Error("실전 계좌만 지원합니다");
   return {
     ...headers,
     "X-Execution-Broker": headers["X-Execution-Broker"] ? normalizeExecutionBrokerProvider(headers["X-Execution-Broker"]) : getStoredExecutionBroker(),
