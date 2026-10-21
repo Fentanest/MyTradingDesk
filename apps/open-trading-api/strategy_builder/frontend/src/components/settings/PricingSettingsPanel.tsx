@@ -10,7 +10,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { pricingValue, pricingRowLabel, pricingRowAxis, pricingComponentLabel, pricingRounding } from "./pricing-display";
+import { pricingValue, pricingRowLabel, pricingRowAxis, pricingComponentLabel, pricingRounding, percentToRatio, ratioToPercent, pricingRate } from "./pricing-display";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import {
@@ -25,7 +25,7 @@ import {
   type PricingSettingsRow,
 } from "@/lib/api/pricing";
 import { ApiError } from "@/lib/api/client";
-import { formatOperatorError, issueOperatorChallenge } from "@/lib/api/system-status";
+import { issueOperatorChallenge } from "@/lib/api/system-status";
 import { publishPricingRevision } from "@/components/portfolio/pricing-revision-sync";
 import { stableAccountLabels } from "@/components/portfolio/native-display";
 import { ChevronDown } from "@/generated/frontend-shared/ui/icons";
@@ -60,24 +60,36 @@ const calculationCodeText: Record<string, string> = {
   not_applicable: "증권사 고객 부과 표기 없음 — 계산에서 제외",
   fund_tax_type_unavailable: "ETF·ETN 과세 구분 미확인 — 계산에서 제외",
   commission_only_tax_unavailable: "수수료 계산 · 과세 유형 미확인",
-  kis_account_type_required: "계좌 요율 유형 미지정 — 계산에서 제외",
+  // Older gateways only: an unspecified KIS rate type was excluded there (now the 뱅키스 default rate applies).
+  kis_account_type_required: "계산에서 제외",
 };
 const legacyCalculationCode: Record<string, string> = {
   "계산 사용": "applied", "계좌 실측 · 계산 사용": "observed", "미검증 · 계산 미사용": "unverified",
   "시장 일정 · 지원 증권사 고객 비용 미적용": "not_applicable", "과세 유형 확인 전 계산 보류": "fund_tax_type_unavailable",
   "계좌 유형 확인 전 계산 보류": "kis_account_type_required",
 };
-const evidenceCodeText: Record<string, string> = { official: "공식 공시", corroborated: "교차 확인", user_provided: "사용자 입력", secondary: "비공식 출처" };
-const legacyEvidenceCode: Record<string, string> = { 공식: "official", 교차확인: "corroborated", 사용자제공: "user_provided", "2차출처": "secondary" };
 export const pricingCalculationCode = (row: Pick<PricingSettingsRow, "calculation_badge" | "calculation_badge_code">) =>
   row.calculation_badge_code || legacyCalculationCode[row.calculation_badge] || "";
 export const pricingCalculationText = (row: Pick<PricingSettingsRow, "calculation_badge" | "calculation_badge_code">) =>
   calculationCodeText[pricingCalculationCode(row)] ?? row.calculation_badge;
-export const pricingEvidenceText = (row: Pick<PricingSettingsRow, "evidence_badge" | "evidence_badge_code">) =>
-  evidenceCodeText[row.evidence_badge_code || legacyEvidenceCode[row.evidence_badge] || ""] ?? row.evidence_badge;
+// A row the user overrode for this account: the gateway marks it user_asserted and its value differs from the default.
+const chargeValue = (fields: PricingChargeFields) => JSON.stringify([fields.notional_rate ?? null, fields.per_share ?? null, fields.fixed ?? null, fields.rules ?? null]);
+export const pricingOverridden = (row: Pick<PricingSettingsRow, "current" | "default">) =>
+  !!row.current && row.current.resolution_status === "user_asserted" && chargeValue(row.current) !== chargeValue(row.default);
+// Account overlay warnings from the gateway are internal codes; show counts in user terms.
+export function pricingWarningTexts(warnings: string[]): string[] {
+  const orphan = warnings.filter((warning) => warning.startsWith("orphan_override:")).length;
+  const duplicate = warnings.filter((warning) => warning.startsWith("duplicate_override:")).length;
+  const other = warnings.length - orphan - duplicate;
+  return [
+    orphan ? `적용 대상이 없는 직접 입력 ${orphan}건` : "",
+    duplicate ? `중복된 직접 입력 ${duplicate}건` : "",
+    other ? `계좌 설정 확인 필요 ${other}건` : "",
+  ].filter(Boolean);
+}
 function defaultText(fields: PricingChargeFields): string {
   const hasValue = fields.applicability_status === "not_applicable" || fields.notional_rate != null || fields.per_share != null || fields.fixed != null || !!fields.rules?.length;
-  return hasValue ? pricingValue(fields) : "공시 값 없음";
+  return hasValue ? pricingValue(fields) : "공시 요율 없음";
 }
 // Why a row has no edit control, in user terms.
 export function pricingEditNote(row: PricingSettingsRow, hasAccount: boolean, accountConfirmed = true): string {
@@ -96,6 +108,14 @@ export function pricingAccountListNote(settings: Pick<PricingSettings, "accounts
 }
 
 type AccountMessage = { account: string; text: string };
+
+// Write failures show a status and the HTTP number, never the gateway's internal message or code.
+export function writeFailureText(cause: unknown): string {
+  if (!(cause instanceof ApiError)) return "저장 실패";
+  if (cause.statusCode === 401 || cause.statusCode === 403) return "관리자 인증 실패";
+  if (cause.statusCode === 409) return `저장 실패 · 다시 조회 후 시도 (HTTP ${cause.statusCode})`;
+  return `저장 실패 (HTTP ${cause.statusCode})`;
+}
 
 // Load failures show only a status and the HTTP number, never the raw server/browser text.
 function loadFailureText(cause: unknown): string {
@@ -184,17 +204,9 @@ export function PricingSettingsPanel() {
   const rows = useMemo(() => selectedSettings?.rows ?? [], [selectedSettings]);
   const locked = busy || loading;
   const accountNote = settings ? pricingAccountListNote(settings) : "";
-  const adminRef = useRef<HTMLDetailsElement>(null);
-  const profileRef = useRef<HTMLDivElement>(null);
-  // Shortcut from a "요율 유형 미지정" row to the account rate-type control in the admin area.
-  function openKISProfile() {
-    if (adminRef.current) adminRef.current.open = true;
-    profileRef.current?.scrollIntoView({ block: "center" });
-    profileRef.current?.querySelector("button")?.focus();
-  }
+  const kisAccountType = settings && accountConfirmed && settings.pricing_profile?.account_type === "branch_managed" ? "branch_managed" : "bankis_direct";
 
   async function challengeFor(account: string, target: string) {
-    if (!operatorToken || !account) throw new Error("계좌를 선택하고 관리자 인증을 완료하세요.");
     const idempotencyKey = `pricing-${Date.now()}-${crypto.randomUUID()}`;
     const challenge = await issueOperatorChallenge(operatorToken, {
       operation_class: "pricing_settings_update",
@@ -209,6 +221,7 @@ export function PricingSettingsPanel() {
   // screen is not reloaded back to it.
   async function write(target: string, rowID: string | null, send: (account: string, auth: Awaited<ReturnType<typeof challengeFor>>) => Promise<PricingMutationResult>, done: string) {
     const account = selectedAccount;
+    if (!operatorToken || !account) { setError({ account, text: "계좌를 선택하고 관리자 인증 토큰을 입력하세요." }); return; }
     setBusy(true); setError(null); setNotice(null);
     try {
       const auth = await challengeFor(account, target);
@@ -222,7 +235,7 @@ export function PricingSettingsPanel() {
       });
       if (selectedRef.current === account) await load(account);
     } catch (cause) {
-      setError({ account, text: formatOperatorError(cause) });
+      setError({ account, text: writeFailureText(cause) });
     } finally {
       setBusy(false);
     }
@@ -232,21 +245,24 @@ export function PricingSettingsPanel() {
     const path = editablePath(row);
     const value = drafts[row.row_id];
     if (!path || value == null || value.trim() === "") return;
-    await write(row.row_id, row.row_id, (account, auth) => patchPricingRow(operatorToken, account, row.row_id, { [path]: value.trim() }, auth), "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+    // Rates are typed in percent and stored as ratios; amounts are stored as typed.
+    const stored = path.endsWith("notional_rate") ? percentToRatio(value) : value.trim();
+    if (stored == null) { setError({ account: selectedAccount, text: "요율은 0 이상 100 미만의 퍼센트 숫자로 입력하세요." }); return; }
+    await write(row.row_id, row.row_id, (account, auth) => patchPricingRow(operatorToken, account, row.row_id, { [path]: stored }, auth), "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
   }
 
   async function restoreRow(row: PricingSettingsRow) {
-    if (!window.confirm(`${pricingRowLabel(row)}의 계좌 설정을 삭제하고 기본값을 다시 따를까요?`)) return;
+    if (!window.confirm(`${pricingRowLabel(row)}에 직접 입력한 요율을 지우고 기본값으로 되돌릴까요?`)) return;
     await write(row.row_id, row.row_id, (account, auth) => restorePricingRow(operatorToken, account, row.row_id, auth), "기본값으로 복원했습니다.");
   }
 
   async function restoreAll() {
-    if (!window.confirm("이 계좌의 수수료·환전 개별 설정을 모두 삭제하고 기본값을 따를까요?")) return;
+    if (!window.confirm("이 계좌에 직접 입력한 요율을 모두 지우고 기본값으로 되돌릴까요?")) return;
     await write("__all__", null, (account, auth) => restoreAllPricing(operatorToken, account, auth), "전체 기본값으로 복원했습니다.");
   }
 
   async function saveKISProfile(accountType: string) {
-    await write("__profile__", null, (account, auth) => patchPricingProfile(operatorToken, account, accountType, auth), "계좌 요율 유형을 저장했습니다.");
+    await write("__profile__", null, (account, auth) => patchPricingProfile(operatorToken, account, accountType, auth), "한투 계좌 요율 유형을 저장했습니다.");
   }
 
   function rowCells(row: PricingSettingsRow) {
@@ -254,23 +270,32 @@ export function PricingSettingsPanel() {
     const sourceURL = row.default.source_url;
     const pending = unconfirmed[selectedAccount];
     const rowUnconfirmed = pending === "all" || !!pending?.includes(row.row_id);
+    const isRate = !!path?.endsWith("notional_rate");
+    const defaultInput = path ? editableDefaultValue(row, path) : "";
+    const defaultShown = isRate ? (defaultInput ? pricingRate(defaultInput) : "공시 요율 없음") : defaultInput ? `${defaultInput} ${row.default.currency}` : "공시 금액 없음";
+    const overridden = accountConfirmed && pricingOverridden(row);
+    const inputName = isRate ? "내 계좌 적용 요율" : "내 계좌 적용 금액";
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
-      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "계좌 미확인"}</span>{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
+      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "계좌 미확인"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted">직접 입력</span></div> : null}{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
       defaultValue: defaultText(row.default),
-      evidence: <span className="ds-row" style={{ gap: 6, alignItems: "center", flexWrap: "wrap" }}><span className="ds-badge ds-badge--muted">{pricingEvidenceText(row)}</span>{sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : null}</span>,
-      calculation: <><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>{pricingCalculationCode(row) === "kis_account_type_required" && selectedBroker === "kis" ? <div><button type="button" className="ds-link" style={{ background: "none", border: 0, padding: 0, cursor: "pointer" }} onClick={openKISProfile}>요율 유형 지정</button></div> : null}</>,
+      evidence: sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : <span className="ds-muted">—</span>,
+      calculation: <span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>,
       period: <>{row.default.effective_from} ~ {row.default.effective_to ?? "현재"}<div className="ds-muted">{pricingRounding(row.default)}</div></>,
-      edit: accountConfirmed && row.editable && path ? <details><summary className="ds-btn ds-btn--utility ds-btn--sm" style={{ listStyle: "none" }}>값 변경 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary><div className="ds-row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
-        <input className="ds-input" aria-label={`${pricingRowLabel(row)} 수정 값 (${path.includes("notional_rate") ? "소수 비율" : row.default.currency})`} title={path.includes("notional_rate") ? "소수 비율로 입력 (예: 0.001 = 0.1%)" : undefined} inputMode="decimal" value={drafts[row.row_id] ?? ""} placeholder={editableDefaultValue(row, path) || "값 입력"} onChange={(event) => setDrafts((current) => ({ ...current, [row.row_id]: event.target.value }))} />
-        <button className="ds-btn ds-btn--primary" disabled={locked || !operatorToken || !drafts[row.row_id]?.trim()} onClick={() => void saveRow(row)}>저장</button>
-        <button className="ds-btn ds-btn--utility" disabled={locked || !operatorToken} onClick={() => void restoreRow(row)}>행 복원</button>
-      </div></details> : <span className="ds-muted">{pricingEditNote(row, !!selectedAccount, accountConfirmed)}</span>,
+      edit: accountConfirmed && row.editable && path ? <div className="ds-field" style={{ gap: 6 }}>
+        <details><summary className="ds-btn ds-btn--utility ds-btn--sm" style={{ listStyle: "none" }}>{inputName} <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary><div className="ds-row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <input className="ds-input" style={{ width: 120 }} aria-label={`${pricingRowLabel(row)} ${inputName} (${isRate ? "%" : row.default.currency})`} inputMode="decimal" value={drafts[row.row_id] ?? ""} placeholder={(isRate ? ratioToPercent(defaultInput) : defaultInput) || ""} onChange={(event) => setDrafts((current) => ({ ...current, [row.row_id]: event.target.value }))} />
+          <span>{isRate ? "%" : row.default.currency}</span>
+          <span className="ds-muted">기본 {defaultShown}</span>
+          <button className="ds-btn ds-btn--primary" disabled={locked || !operatorToken || !drafts[row.row_id]?.trim()} onClick={() => void saveRow(row)}>저장</button>
+        </div></details>
+        {overridden ? <button className="ds-btn ds-btn--utility ds-btn--sm" disabled={locked || !operatorToken} onClick={() => void restoreRow(row)}>기본값으로</button> : null}
+      </div> : <span className="ds-muted">{pricingEditNote(row, !!selectedAccount, accountConfirmed)}</span>,
     };
   }
 
-  const statusText = locked ? "처리 중" : settings?.writes_locked ? "키 변경 감지 · 설정 잠김" : "";
+  const statusText = locked ? "처리 중" : settings?.writes_locked ? "설정 잠김" : "";
 
   return (
     <BoardShell title="수수료 및 세금 설정" subtitle="계좌별 수수료와 적용 세금 확인" active="/settings" theme={theme} onToggleTheme={toggleTheme}
@@ -280,7 +305,7 @@ export function PricingSettingsPanel() {
           <div className="ds-row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
             <div>
               <h1 style={{ margin: "0 0 6px" }}>비용 기본값과 현재 적용 값</h1>
-              <p className="ds-muted" style={{ margin: 0 }}>보유종목 비용 계산에 쓰는 수수료와 세금입니다. 공시로 확인되지 않은 값은 계산에서 제외됩니다.</p>
+              <p className="ds-muted" style={{ margin: 0 }}>보유종목 비용 계산에 쓰는 기본 수수료와 세금입니다. 우대 요율을 받는 계좌는 내 계좌 적용 요율을 직접 입력하세요.</p>
             </div>
             <div className="ds-row" style={{ flexWrap: "wrap", gap: 8, alignItems: "center" }}>
               <label className="ds-row" style={{ gap: 6, alignItems: "center", whiteSpace: "nowrap" }}>계좌 <select className="ds-select" aria-label="비용 설정 계좌" value={selectedAccount} onChange={(event) => selectAccount(event.target.value)}>
@@ -290,16 +315,17 @@ export function PricingSettingsPanel() {
               </select></label>
               {accountNote ? <span className={settings?.accounts_status === "unavailable" ? "ds-negative" : "ds-caption"} data-testid="pricing-account-note">{accountNote}</span> : null}
               <button className="ds-btn ds-btn--utility" disabled={loading} onClick={() => void load(selectedRef.current)}>다시 조회</button>
-              <details ref={adminRef}>
+              <details>
                 <summary className="ds-btn ds-btn--utility" style={{ listStyle: "none" }}>관리자 설정 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary>
                 <div className="ds-field" style={{ marginTop: 8, gap: 8 }}>
                   <label className="ds-field">관리자 인증 토큰<input className="ds-input" aria-label="관리자 인증 토큰" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
                   <button className="ds-btn ds-btn--utility" disabled={locked || !selectedAccount || !accountConfirmed || !operatorToken || settings?.writes_locked} onClick={() => void restoreAll()}>전체 기본값 복원</button>
-                  {selectedBroker === "kis" ? <div ref={profileRef} className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    <span>한투 계좌 요율 유형</span>
-                    <button className="ds-btn ds-btn--utility" disabled={locked || !operatorToken} onClick={() => void saveKISProfile("bankis_direct")}>BanKIS 비대면으로 확인</button>
-                    <button className="ds-btn ds-btn--utility" disabled={locked || !operatorToken} onClick={() => void saveKISProfile("unknown")}>미확인으로 되돌림</button>
-                  </div> : null}
+                  {selectedBroker === "kis" ? <label className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>한투 계좌 요율 유형
+                    <select className="ds-select" aria-label="한투 계좌 요율 유형" value={kisAccountType} disabled={locked || !operatorToken} onChange={(event) => void saveKISProfile(event.target.value)}>
+                      <option value="bankis_direct">뱅키스 계좌(기본)</option>
+                      <option value="branch_managed">영업점 관리 계좌</option>
+                    </select>
+                  </label> : null}
                 </div>
               </details>
             </div>
@@ -308,14 +334,14 @@ export function PricingSettingsPanel() {
           {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{scopedMessage(notice)}</p> : null}
           {loadError ? <p role="alert" className="ds-negative">{loadError}</p> : null}
           {error ? <p role="alert" className="ds-negative">{scopedMessage(error)}</p> : null}
-          {(settings && accountConfirmed ? settings.warnings : []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
+          {pricingWarningTexts(settings && accountConfirmed ? settings.warnings : []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
         </section>
 
         {viewportMode === "mobile" ? (
           <section className="ds-card" style={{ marginTop: 14, padding: "4px 12px" }} data-testid="pricing-mobile-cards">
             {rows.map((row) => {
               const cells = rowCells(row);
-              const fields: [string, ReactNode][] = [["비용 구분", cells.component], ["현재 적용 값", cells.current], ["기본값", cells.defaultValue], ["근거", cells.evidence], ["계산", cells.calculation], ["시행기간", cells.period], ["계좌별 설정", cells.edit]];
+              const fields: [string, ReactNode][] = [["비용 구분", cells.component], ["현재 적용 값", cells.current], ["기본값", cells.defaultValue], ["출처", cells.evidence], ["계산", cells.calculation], ["시행기간", cells.period], ["계좌별 설정", cells.edit]];
               return <div key={row.row_id} data-testid={`pricing-row-${row.row_id}`} style={{ padding: "12px 0", borderBottom: "1px solid var(--ds-hairline)" }}>
                 <div>{cells.target}</div>
                 <dl style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", gap: "6px 12px", margin: "8px 0 0" }}>
@@ -327,7 +353,7 @@ export function PricingSettingsPanel() {
         ) : (
           <section className="ds-card" style={{ marginTop: 14, padding: 16, overflowX: "auto" }}>
             <table className="ds-table" style={{ width: "100%", minWidth: 1120 }}>
-              <thead><tr><th>적용 대상</th><th>비용 구분</th><th>현재 적용 값</th><th>기본값</th><th>근거</th><th>계산</th><th>시행기간</th><th>계좌별 설정</th></tr></thead>
+              <thead><tr><th>적용 대상</th><th>비용 구분</th><th>현재 적용 값</th><th>기본값</th><th>출처</th><th>계산</th><th>시행기간</th><th>계좌별 설정</th></tr></thead>
               <tbody>{rows.map((row) => {
                 const cells = rowCells(row);
                 return <tr key={row.row_id} data-testid={`pricing-row-${row.row_id}`}>

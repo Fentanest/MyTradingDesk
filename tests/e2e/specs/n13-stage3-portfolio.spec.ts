@@ -147,7 +147,7 @@ test("COST-FIX-F1 settings resolver badges", async ({page}, info) => {
   for (const id of ["kis.kr.etf.krx", "kiwoom.kr.etn.krx", "kr.etf.transaction_tax", "kr.etn.transaction_tax"]) {
     await expect(page.getByTestId(`pricing-row-${id}`)).toContainText("ETF·ETN 과세 구분 미확인 — 계산에서 제외");
   }
-  await expect(page.getByTestId("pricing-row-kis.kr.stock.krx")).toContainText("계좌 요율 유형 미지정 — 계산에서 제외");
+  await expect(page.getByTestId("pricing-row-kis.kr.stock.krx")).toContainText("계산에 사용"); // SW-P22-F2: unspecified KIS type applies the BanKIS default
   await expect(page.getByTestId("pricing-row-kis.us.stock")).toContainText("계산에 사용");
   await page.getByTestId("pricing-settings-panel").screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-settings.png`)});
 });

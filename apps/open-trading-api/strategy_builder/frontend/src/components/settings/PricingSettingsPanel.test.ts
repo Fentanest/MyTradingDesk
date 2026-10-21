@@ -4,6 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 import { ApiError } from "@/lib/api/client";
 import { stableAccountLabels } from "@/components/portfolio/native-display";
+import { percentToRatio, ratioToPercent } from "./pricing-display";
 
 // SW-P6 D08·D37: execute the actual Panel load/select/write code with
 // controllable responses. Late answers for an earlier account must not move the
@@ -36,7 +37,7 @@ const settingsFor = (account: string) => ({ selected_account_ref: account || und
 function panel(selectedAccount = "") {
   const state = { settings: null as null | { selected_account_ref?: string }, selectedAccount, loading: false, busy: false, loadError: "", error: null as unknown, notice: null as null | { account: string; text: string }, unconfirmed: {} as Record<string, unknown> };
   const requests: Array<{ account: string; reply: Deferred<unknown> }> = [];
-  const patches: Array<{ account: string; reply: Deferred<unknown> }> = [];
+  const patches: Array<{ account: string; patch?: Record<string, string>; reply: Deferred<unknown> }> = [];
   const deps = {
     useCallback: (fn: unknown) => fn, ApiError,
     selectedRef: { current: selectedAccount }, loadSeq: { current: 0 }, clock: { current: 0 }, savedAt: { current: {} },
@@ -53,9 +54,10 @@ function panel(selectedAccount = "") {
     setNotice: (value: typeof state.notice) => { state.notice = value; },
     operatorToken: "memory-only", crypto: { randomUUID: () => "uuid" },
     issueOperatorChallenge: async () => ({ challenge_id: "challenge" }),
-    patchPricingRow: (_token: string, account: string) => { const reply = deferred<unknown>(); patches.push({ account, reply }); return reply.promise; },
-    publishPricingRevision: () => undefined, formatOperatorError: () => "write failed",
-    editablePath: () => "/notional_rate", drafts: { "row-acct_A": "0.001", "row-2": "0.002" }, selectedAccount,
+    patchPricingRow: (_token: string, account: string, _row: string, patch: Record<string, string>) => { const reply = deferred<unknown>(); patches.push({ account, patch, reply }); return reply.promise; },
+    percentToRatio,
+    publishPricingRevision: () => undefined, writeFailureText: () => "write failed",
+    editablePath: () => "/notional_rate", drafts: { "row-acct_A": "0.001", "row-2": "0.002", "row-pct": "0.0036396", "row-bad": "100" } as Record<string, string>, selectedAccount,
   };
   const api = new Function(...Object.keys(deps), js)(...Object.values(deps)) as {
     load: (account: string) => Promise<void>; selectAccount: (account: string) => void;
@@ -169,17 +171,14 @@ test("SW-P6 D37 a network failure shows no raw browser text", async () => {
 
 // SW-P6-F2 ST-02·ST-03·ST-05: rows say what an exclusion means for the user, not the gateway's internal state.
 test("SW-P6-F2 excluded rows show user wording instead of internal badges", async () => {
-  const { pricingCalculationText, pricingEvidenceText, pricingEditNote } = await import("./PricingSettingsPanel");
-  const internal = ["과세 유형 확인 전 계산 보류", "시장 일정 · 지원 증권사 고객 비용 미적용", "계좌 유형 확인 전 계산 보류", "미검증 · 계산 미사용"];
+  const { pricingCalculationText, pricingEditNote } = await import("./PricingSettingsPanel");
+  const internal = ["과세 유형 확인 전 계산 보류", "시장 일정 · 지원 증권사 고객 비용 미적용", "미검증 · 계산 미사용"];
   const legacy = (calculation_badge: string) => ({ calculation_badge });
   for (const badge of internal) assert.match(pricingCalculationText(legacy(badge)), /— 계산에서 제외$/, badge); // older gateway without codes
   assert.equal(pricingCalculationText(legacy("계산 사용")), "계산에 사용"); // control: applied rows stay applied
   assert.equal(pricingCalculationText(legacy("새 서버 상태")), "새 서버 상태"); // unknown badges are shown as received
-  assert.equal(pricingEvidenceText({ evidence_badge: "2차출처" }), "비공식 출처");
   // SW-P6-F6: codes decide the meaning even when the badge string differs.
-  assert.equal(pricingCalculationText({ calculation_badge: "다른 문구", calculation_badge_code: "kis_account_type_required" }), "계좌 요율 유형 미지정 — 계산에서 제외");
   assert.equal(pricingCalculationText({ calculation_badge: "다른 문구", calculation_badge_code: "commission_only_tax_unavailable" }), "수수료 계산 · 과세 유형 미확인");
-  assert.equal(pricingEvidenceText({ evidence_badge: "다른 문구", evidence_badge_code: "official" }), "공식 공시");
   const row = (owner: string, editable = false) => ({ owner_array: owner, editable, default: {} }) as unknown as Parameters<typeof pricingEditNote>[0];
   assert.equal(pricingEditNote(row("market_charges"), true), "세금·제도 비용 · 변경 불가"); // US TAF is a fee, not a tax row
   assert.equal(pricingEditNote(row("broker_pricing"), false), "계좌 선택 후 변경");
@@ -313,4 +312,22 @@ test("SW-P6-F8 control: an available answer for A shows A's rows and allows edit
   const shown = shownTable("acct_A", { ...settingsFor("acct_A"), accounts_status: "available" });
   assert.deepEqual(shown.rows, [{ row_id: "row-acct_A" }]);
   assert.equal(shown.accountConfirmed, true);
+});
+
+// SW-P6-F9: the user's own rate is typed in percent and stored as a ratio.
+test("SW-P6-F9 a rate typed as 0.0036396 (%) is saved as the ratio 0.000036396", async () => {
+  const { patches, api } = panel("acct_A");
+  void api.saveRow({ row_id: "row-pct" });
+  await tick();
+  assert.deepEqual(patches[0].patch, { "/notional_rate": "0.000036396" });
+});
+
+test("SW-P6-F9 control: defaults show in percent and an out-of-range percent is not sent", async () => {
+  assert.equal(ratioToPercent("0.00015"), "0.015");
+  const { state, patches, api } = panel("acct_A");
+  await api.saveRow({ row_id: "row-bad" });
+  assert.equal(patches.length, 0);
+  assert.deepEqual(state.error, { account: "acct_A", text: "요율은 0 이상 100 미만의 퍼센트 숫자로 입력하세요." });
+  const panelText = source.getFullText() + readFileSync(new URL("./pricing-display.ts", import.meta.url), "utf8");
+  for (const banned of ["보수적", "가정", "미상", "BanKIS", "소수 비율", "비공식 출처", "요율 유형 미지정"]) assert.ok(!panelText.includes(banned), banned);
 });
