@@ -55,6 +55,15 @@ GROUPS = {
         "api-gateway-go/handlers/overseas_broker_test.go", "api-gateway-go/handlers/broker_products_test.go",
         "api-gateway-go/toss/n18_test.go",
         "api-gateway-go/toss/n18_supervised_test.go",
+        # SW-INT2 F2 review A §5: httptest fake Toss server answering the order-list GET only
+        # (tossPending/tossOrderHistory reads); no order create/modify, production code unchanged.
+        "api-gateway-go/handlers/domestic_f1_test.go",
+        # SW-INT2 F2 review A §5: loopback fake Kiwoom /api/dostk/ordr records cancel/modify bodies;
+        # cancelKiwoomOrder runs through the real orderguard.Gate (DefaultPolicy, fixed clock).
+        "api-gateway-go/handlers/kiwoom_domestic_sweep_test.go",
+        # SW-INT2 F2 review A §5: fake Toss server fails the test on any non-GET ("read-only fixture");
+        # overseas order-history paging read only.
+        "api-gateway-go/handlers/overseas_broker_orders_test.go",
     ]),
     "excluded_library": ("Codx: strategy-builder/backtester", "N18 §3-5 explicitly excludes direct library execution; operational attachment requires new gate intake", [
         "strategy_builder/core/order_executor.py", "strategy_builder/core/data_fetcher.py",
