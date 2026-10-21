@@ -6,7 +6,6 @@
  * 덮는 방식과 광역 class-substring 보정은 background-image가 남으므로 기각했다.
  */
 
-import { screenText } from "@/lib/api/client";
 import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import {
   Upload,
@@ -41,7 +40,7 @@ import {
   getStrategyTemplate,
   listStrategyTemplates,
 } from "@/lib/api";
-import { parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
+import { builderYamlErrorText, parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
 import { graphTriggerDefinitions } from "@/lib/builder/runtimeSupport";
 import type { BuilderState, StoredStrategy } from "@/types/builder";
 import {
@@ -146,7 +145,7 @@ export function BuilderWorkspacePage() {
       validationErrors.forEach((msg) => toast.error(msg));
     } catch (error) {
       toast.error(
-        screenText(error instanceof Error ? error.message : "", "YAML 형식 오류"),
+        builderYamlErrorText(error, "YAML 형식 오류"),
       );
     }
   }, [activateWorkspace, builder, toast]);
@@ -251,7 +250,7 @@ export function BuilderWorkspacePage() {
         toast.success("YAML을 전략 빌더 상태에 반영했습니다.");
         return null;
       } catch (error) {
-        return screenText(error instanceof Error ? error.message : "", "YAML 적용 실패");
+        return builderYamlErrorText(error, "YAML 적용 실패");
       }
     },
     [builder, toast],

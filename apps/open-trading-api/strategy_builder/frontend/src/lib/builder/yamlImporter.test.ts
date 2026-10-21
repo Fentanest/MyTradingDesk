@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import yaml from "js-yaml";
 
-import { parseYamlToBuilderState } from "./yamlImporter";
+import { builderYamlErrorText, parseYamlToBuilderState } from "./yamlImporter";
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const BACKTESTER_TEMPLATES_DIR = path.resolve(CURRENT_DIR, "../../../../../backtester/templates");
@@ -422,4 +422,12 @@ test("all curated preset YAML files import into BuilderState without warnings", 
       assert.ok(state.indicators.some((item) => item.indicatorId === "adaptive_exit"), `${templateName}: adaptive indicator declaration survives`);
     }
   }
+});
+
+test("SW-INT2-F2 N3: YAML 문법 오류는 줄 번호를 남기고 한국어 검사 문구는 그대로 쓴다", () => {
+  let thrown: unknown;
+  try { parseYamlToBuilderState("metadata:\n  name: a\n strategy: [\n"); } catch (error) { thrown = error; }
+  assert.match(builderYamlErrorText(thrown, "YAML 형식 오류"), /^YAML 형식 오류 \(\d+행\)$/);
+  assert.equal(builderYamlErrorText(new Error("strategy 섹션이 필요합니다"), "YAML 형식 오류"), "strategy 섹션이 필요합니다");
+  assert.equal(builderYamlErrorText(new Error("bad indentation"), "YAML 형식 오류"), "YAML 형식 오류");
 });

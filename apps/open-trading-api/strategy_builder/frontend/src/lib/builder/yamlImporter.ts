@@ -57,6 +57,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Throws on invalid YAML or missing required fields.
  * Returns { state, warnings } — warnings contains messages about auto-corrections.
  */
+/**
+ * 가져오기·적용 오류의 화면 문구. YAML 문법 오류는 줄 번호를 남기고(js-yaml 오류는 영문이라 문구는
+ * 대체), 한국어 검사 문구는 YAML 키 이름과 함께 그대로 쓴다.
+ */
+export function builderYamlErrorText(error: unknown, fallback: string): string {
+  const line = (error as { mark?: { line?: unknown } } | null)?.mark?.line;
+  if (typeof line === "number" && Number.isInteger(line) && line >= 0) return `${fallback} (${line + 1}행)`;
+  const message = error instanceof Error ? error.message.trim() : "";
+  return /[가-힣]/.test(message) ? message : fallback;
+}
+
 export function parseYamlToBuilderState(yamlString: string, runtimeParams: Record<string, number | string> = {}): {
   state: BuilderState;
   warnings: string[];
@@ -76,7 +87,7 @@ export function parseYamlToBuilderState(yamlString: string, runtimeParams: Recor
   }
 
   if (typeof parsed.metadata?.name !== "string" || typeof parsed.strategy.id !== "string") {
-    throw new Error("metadata.name and strategy.id are required");
+    throw new Error("metadata.name 과 strategy.id 를 입력해야 합니다");
   }
   normalizeDocument(parsed);
   validateDocumentSemantics(parsed);
