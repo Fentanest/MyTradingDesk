@@ -51,7 +51,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  await page.screenshot({ path: path.join(artifacts, `${info.project.name}-portfolio.png`), fullPage: true });
  web = { ...web, status: "partial", bonds: { ...web.bonds, status: "timeout" }, realized: { ...web.realized, status: "rate_limited" } };
  await expect(panel).toContainText("마지막 값", { timeout: 10000 });
- await expect(panel).toContainText("응답 시간 초과");
+ await expect(panel).toContainText("조회 지연");
  await page.screenshot({ path: path.join(artifacts, `${info.project.name}-last-value.png`), fullPage: true });
 
  await page.route("**/api/auth/status", r => r.fulfill(json({ authenticated: true, mode: "prod", hts_id: "fixture", cooldown_remaining: 0 })));
@@ -92,7 +92,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  operatorConfigured = false;
  await panel.getByLabel("운영자 토큰 (메모리 전용)").fill("fixture-unconfigured");
  await panel.getByRole("button", { name: "상세 조회", exact: true }).click();
- await expect(panel.getByRole("alert")).toHaveText("운영자 토큰이 설정되지 않음");
+ await expect(panel.getByRole("alert")).toHaveText("조회 실패");
 
  // Release the portfolio's AAPL-only price fixture to the domestic offline fixture.
  await page.unroute("**/api/markets/realtime/prices?**");

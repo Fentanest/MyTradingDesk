@@ -8,15 +8,17 @@ export type TossWebDisplay = {
  bonds: WebPart<{ items?: WebBond[]; evaluatedAmount: WebMoney }>;
  realized: WebPart<{ month: string; total: WebMoney; items?: WebSale[] }>;
 };
+/** The single source of user-facing Toss web states (owned by SW-P5): short facts only,
+ * never HTTP codes, session files, operator setup or handling notes. Keys are server codes. */
 export const webStateLabel = (status: string): string => ({
- ok: "조회 완료", not_queried: "조회 중", web_session_missing: "채권·실현손익: 토스 웹 로그인 필요",
- web_session_expired: "토스 웹 세션 만료 · 로그인 필요", invalid_session: "세션 파일 오류", session_file_error: "세션 파일 오류", operator_auth_required: "상세는 운영자 인증 필요",
- operator_token_unconfigured: "운영자 토큰이 설정되지 않음",
- blocked: "접근 차단(403)", rate_limited: "조회 제한(429)", timeout: "응답 시간 초과", server_error: "토스 서버 오류",
- network_error: "연결 실패", format_error: "응답 형식 변경", account_mismatch: "계좌 불일치 · 웹 보강 거부",
- account_unverified: "계좌 확인 불가 · 웹 보강 거부", inconsistent_data: "합계 불일치 · 재확인 필요",
- pagination_error: "목록 조회 미완료", partial: "일부 조회 실패", previous_month: "이전 달 마지막 값",
- request_blocked: "허용되지 않은 조회", redirect_blocked: "주소 변경 차단", http_error: "조회 실패",
+ ok: "조회 완료", not_queried: "조회 중", web_session_missing: "토스 웹 로그인 필요",
+ web_session_expired: "토스 웹 로그인 필요", invalid_session: "조회 실패", session_file_error: "조회 실패", operator_auth_required: "조회 실패",
+ operator_token_unconfigured: "조회 실패",
+ blocked: "조회 실패", rate_limited: "조회 지연", timeout: "조회 지연", server_error: "조회 실패",
+ network_error: "연결 확인 필요", format_error: "조회 실패", account_mismatch: "계좌 확인 불가",
+ account_unverified: "계좌 확인 불가", inconsistent_data: "합계 불일치",
+ pagination_error: "일부 조회 실패", partial: "일부 조회 실패", previous_month: "이전 달 값",
+ request_blocked: "조회 실패", redirect_blocked: "조회 실패", http_error: "조회 실패",
 }[status] ?? "미조회");
 export function webMoney(value: number | null | undefined, currency: "krw" | "usd") {
  return value == null || !Number.isFinite(value) ? "미조회" : `${value.toLocaleString("ko-KR", { maximumFractionDigits: currency === "krw" ? 0 : 2 })} ${currency.toUpperCase()}`;

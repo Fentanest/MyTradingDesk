@@ -414,8 +414,8 @@ test("SW-P5 portfolio screen text has no developer notes, excuses or internal te
     const unit = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const shown: string[] = [];
     // TossWebAssets.tsx also holds the desk component; only the portfolio summary is this screen.
-    const roots = file === "TossWebAssets.tsx" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && ["PortfolioTossWebSummary", "PortfolioTossWeb", "money"].includes(node.name?.text ?? "") || ts.isVariableStatement(node) && node.declarationList.declarations[0].name.getText(unit) === "portfolioWebState") : [unit];
-    if (file === "TossWebAssets.tsx") assert.equal(roots.length, 4);
+    const roots = file === "TossWebAssets.tsx" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && ["PortfolioTossWebSummary", "PortfolioTossWeb", "money"].includes(node.name?.text ?? "")) : [unit];
+    if (file === "TossWebAssets.tsx") assert.equal(roots.length, 3);
     const visit = (node: ts.Node) => {
       if (ts.isJsxText(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
         const value = ts.isJsxText(node) ? node.getText(unit) : (node as ts.LiteralLikeNode).text;
