@@ -161,7 +161,7 @@ impl Request {
     fn validate(&self) -> Result<()> {
         self.key.validate()?;
         if self.from > self.to
-            || (self.to - self.from).num_days() > 7300
+            || self.from.checked_add_months(chrono::Months::new(240)).is_none_or(|end| self.to > end)
             || self.min_bars == 0
             || self.min_bars > MAX_BARS
         {
@@ -198,6 +198,9 @@ pub struct Response {
     pub source: String,
     pub as_of: DateTime<Utc>,
     pub bars: Vec<Bar>,
+    /// Last provider observations for charts only. Never strategy input and
+    /// never evidence that an overlap or missing interval has been verified.
+    pub display_bars: Vec<Bar>,
     pub continuity: Vec<Continuity>,
     /// Older provider bars are returned unchanged, outside calendar continuity.
     pub continuity_from: Option<NaiveDate>,
@@ -449,6 +452,7 @@ impl Response {
             source: if r.key.market == "kr" { "KIS" } else { "LS" }.into(),
             as_of: r.as_of,
             bars: vec![],
+            display_bars: vec![],
             continuity: vec![],
             continuity_from: None,
             health: Health::Unverified,
@@ -583,8 +587,21 @@ async fn read_for_consumer<P: provider::Provider>(
     };
     let anchors = saved
         .as_ref()
-        .map(|s| s.bars.iter().rev().take(2).copied().collect::<Vec<_>>())
+        .map(|s| s.bars.iter().rev()
+            .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
+            .take(2).copied().collect::<Vec<_>>())
         .unwrap_or_default();
+    if request.key.index() {
+        // Saved rows have already passed schema and settlement validation.
+        // Recheck this request's calendar before exposing their original dates.
+        if let Some(s) = &saved {
+            response.display_bars = calendar.iter()
+                .filter(|e| e.state == PeriodState::Closed)
+                .filter_map(|e| s.bars.iter().find(|c| c.ts == e.ts).map(|c| Bar {
+                    candle: *c, state: e.state, settlement_at: e.settled_at,
+                })).collect();
+        }
+    }
     let pending_before = saved.as_ref().and_then(|s| s.pending_before);
     let mut query = request.clone();
     if let Some(first) = anchors.last() {
@@ -624,6 +641,16 @@ async fn read_for_consumer<P: provider::Provider>(
         }
     };
     response.provider_calls = calls;
+    // KIS index minutes have no historical cursor. Once the entire saved
+    // segment precedes the supplied window, overlap is impossible. Compare
+    // BEFORE normalization: filtering/aggregation must not hide an overlap.
+    let starts_new_segment = request.key.market == "kr"
+        && request.key.index()
+        && request.key.timeframe.ends_with('m')
+        && batch.pending_before.is_none()
+        && saved.as_ref().and_then(|s| s.bars.last()).is_some_and(|last| {
+            batch.bars.first_key_value().is_some_and(|(first, _)| last.ts < *first)
+        });
     if provider::normalize(root, &query, &mut batch).is_err() {
         return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
     }
@@ -633,6 +660,7 @@ async fn read_for_consumer<P: provider::Provider>(
             .any(|old| batch.bars.get(&old.ts).is_some_and(|new| old != new));
         let absent = anchors.iter().any(|old| !batch.bars.contains_key(&old.ts));
         if mismatch || batch.rights_changed {
+            response.display_bars.clear();
             discard(&path)?;
             response.discarded = true;
             saved = None;
@@ -647,7 +675,16 @@ async fn read_for_consumer<P: provider::Provider>(
                 return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
             }
         } else if absent {
-            return Ok(response.fail(Health::Unverified, "overlap_verification_unavailable"));
+            if starts_new_segment && !batch.bars.is_empty() {
+                // No old row is verified or merged. Atomically replace only
+                // after calendar/finality checks below; missing dates retain
+                // provider_not_provided continuity, never fabricated candles.
+                saved = None;
+                response.display_bars.clear();
+                response.discarded = true;
+            } else {
+                return Ok(response.fail(Health::Unverified, "overlap_verification_unavailable"));
+            }
         }
     }
     response.provider_calls = calls;
@@ -727,9 +764,10 @@ async fn read_for_consumer<P: provider::Provider>(
     }
     let first_supplied = merged.keys().next().copied();
     for e in &calendar {
-        if watch_bot && pending_before.is_none() && first_supplied.is_some_and(|first| e.ts < first)
+        if watch_bot && !request.key.index() && pending_before.is_none()
+            && first_supplied.is_some_and(|first| e.ts < first)
         {
-            continue; // pre-listing is not a missing bar
+            continue; // stock pre-listing; an index's expired supply window is missing history
         }
         if e.state == PeriodState::Forming {
             if let Some(c) = batch.bars.get(&e.ts) {
@@ -799,9 +837,13 @@ async fn read_for_consumer<P: provider::Provider>(
         .as_ref()
         .is_none_or(|s| !s.is_current().unwrap_or(false))
     {
+        response.display_bars.clear();
         return Ok(response.fail(Health::Unverified, "calendar_changed_during_fetch"));
     }
     response.verified = pending_before.is_none();
+    if request.key.index() {
+        response.display_bars = response.bars.clone();
+    }
     response.block_new_buy = response.health != Health::Healthy;
     response.block_additional_entry = response.block_new_buy;
     let mut bars = merged.into_values().collect::<Vec<_>>();

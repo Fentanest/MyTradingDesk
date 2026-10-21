@@ -4,11 +4,8 @@
  * U9: chart points are numeric epoch seconds; no current-day prefix is
  * asserted by legacy store DTOs. Domestic current-prefix authority is explicit.
  * 국내 대표지수 카드·목록 현재값은 KIS root quote, 당일 점과 기간
- * 차트는 core history-cache를 쓴다. 업종은 LS catalog와 명시적으로 선택한
- * 업종 한 건의 조회만 사용한다. 시장 root를 업종 가격 행으로 복제하지 않으며,
- * paced materialized store 전에는 상세 시세 미구현 상태를 전달한다. 라이브
- * quote 실패 시에만 마지막 같은-source 성공값을 stale로 남긴다. store 종가를
- * 현재값처럼 승격하는 안은 F-1 실시간성 회귀를 되살리므로 기각한다.
+ * 차트는 core history-cache를 쓴다. 업종 가격은 한투 FHPUP02140000의
+ * 시장·소속 구분 응답을 사용한다. 표시 전용 봉은 자동 계산용 배열과 분리한다.
  */
 
 import {
@@ -16,7 +13,7 @@ import {
   type GeneratedApiEnvelope,
 } from "@/lib/api/generated";
 import { apiGet } from "@/lib/api/client";
-import { IndexDataError, dataError, dateEpoch, domesticDateRange, domesticMinuteEpoch, epochSeconds, marketDate, normalizeTimeline, type IndexChartPoint } from "./index-series";
+import { IndexSeriesUnavailable, IndexDataError, dataError, dateEpoch, domesticDateRange, domesticMinuteEpoch, epochSeconds, marketDate, normalizeTimeline, type IndexChartPoint } from "./index-series";
 export type { IndexChartPoint } from "./index-series";
 
 import { usSessionAt } from "@/components/markets/shared/us-session";
@@ -159,7 +156,7 @@ export type TileSnapshot = {
   spark: number[];
   points: IndexChartPoint[];
   dataAsOf?: string;
-  quoteSource?: "live" | "stored";
+  quoteSource?: "live" | "observed";
   chartDataAsOf?: string;
   chartIntradayVerified?: boolean;
   chartError?: string;
@@ -221,9 +218,10 @@ function hasEnvelopeError(response: GeneratedApiEnvelope): boolean {
   return asRecord(response)?.status === "error";
 }
 
-function envelopeRows(response: GeneratedApiEnvelope): Row[] {
+function envelopeRows(response: GeneratedApiEnvelope, display = false): Row[] {
   const data = unwrapEnvelopeData(response);
-  const raw = data?.output2 ?? data?.output;
+  const raw = display && Array.isArray(data?.display_bars) && data.display_bars.length
+    ? data.display_bars : data?.output2 ?? data?.output;
   if (!Array.isArray(raw)) throw dataError("차트 배열 없음");
   return raw.map(value => {
     const row = asRecord(value);
@@ -270,6 +268,8 @@ type StoreIndexCandle = {
 type StoreIndexSeriesResponse = {
   source?: string;
   candles?: StoreIndexCandle[];
+  display_bars?: StoreIndexCandle[];
+  series_status?: string;
   stale?: boolean;
   stale_reason?: string;
   unavailable?: boolean;
@@ -284,17 +284,22 @@ async function fetchStoreOverseasIndexSeries(
   const params = new URLSearchParams({ timeframe, count: String(count) });
   const response = await apiGet<StoreIndexSeriesResponse>(
     `/api/overseas-stock/quote/index-series/${encodeURIComponent(code)}?${params.toString()}`,
-  );
-  if (response.unavailable || !Array.isArray(response.candles)) {
+  ).catch((error: unknown) => {
+    if (asRecord(asRecord(error)?.payload)?.series_status === "no_data") throw new Error("데이터 없음");
+    throw error;
+  });
+  const display = response.stale === true && Array.isArray(response.display_bars) && response.display_bars.length > 0;
+  const candles = display ? response.display_bars : response.candles;
+  if ((response.unavailable && !display) || !Array.isArray(candles)) {
     throw new Error(
-      response.unavailable_reason || "캔들스토어 해외 지수가 unavailable 입니다.",
+      response.series_status === "no_data" ? "데이터 없음" : response.unavailable_reason || "지수 조회 실패",
     );
   }
-  const points = response.candles.map((raw) => {
+  const points = candles.map((raw) => {
     const row = asRecord(raw);
     if (!row) throw dataError("해외 지수 행");
     const ts = epochSeconds(row.ts);
-    if (["1d", "1w", "1mo"].includes(timeframe) && ts % 86400 !== 0) throw dataError("기간봉 UTC 자정");
+    if (["1d", "1w", "1mo", "1y"].includes(timeframe) && ts % 86400 !== 0) throw dataError("기간봉 UTC 자정");
     const field = (key: string) => { const n = row[key]; if (typeof n !== "number" || !Number.isFinite(n)) throw dataError(key); return n; };
     return { ts, value: field("close"), open: field("open"), high: field("high"), low: field("low"), close: field("close"), volume: field("volume") };
   });
@@ -351,7 +356,7 @@ export async function fetchDomesticTile(
   let chartError: string | undefined;
   let chartDataAsOf: string | undefined;
   try {
-    points = normalizeTimeline(envelopeRows(response).map(row => {
+    points = normalizeTimeline(envelopeRows(response, true).map(row => {
       const clock = row.bsop_hour ?? row.stck_cntg_hour;
       const time = domesticMinuteEpoch(row.stck_bsop_date, clock);
       return domesticPoint(row, time, `${String(clock).slice(0, 2)}:${String(clock).slice(2, 4)}`);
@@ -369,7 +374,7 @@ export async function fetchDomesticTile(
   }
   const price = toNumber(liveQuote?.bstp_nmix_prpr);
   if (price === null || price === 0)
-    throw new Error("국내 대표지수 LS 실시간 quote가 비어 있습니다.");
+    throw new Error("국내 대표지수 한투 현재가가 비어 있습니다.");
   return {
     price,
     change: toNumber(liveQuote?.bstp_nmix_prdy_vrss),
@@ -439,6 +444,7 @@ export async function fetchOverseasTile(
   const price = toNumber(quote?.close);
   const date = String(quote?.date ?? "");
   if (price == null || price <= 0 || !/^\d{8}$/.test(date)) throw dataError("해외 지수 시세");
+  dateEpoch(date);
   const sign = String(quote?.sign ?? "");
   const signed = (value: unknown) => {
     const n = toNumber(value);
@@ -449,20 +455,26 @@ export async function fetchOverseasTile(
   const chartDate = candles.length ? usSessionAt(new Date(candles.at(-1)!.ts * 1000)).etDate : undefined;
   const points = candles.filter(candle => usSessionAt(new Date(candle.ts * 1000)).etDate === chartDate).map(storeIntradayIndexPoint);
   const hasChart = points.length > 0;
+  // A newer provider minute is a last observation, never a live quote. Its
+  // price/date move together; yesterday's change cannot describe today's price.
+  const chartDateLabel = chartDate?.replaceAll("-", "");
+  const newerChart = hasChart && !stored?.stale && chartDateLabel! > date;
   return {
-    price,
-    // Date-only provider quote is a reference value, not a live timestamp.
-    quoteSource: "stored",
-    freshness: "fresh",
-    dataAsOf: date,
-    change: signed(quote?.change),
-    changePct: signed(quote?.diff),
+    price: newerChart ? points.at(-1)!.close : price,
+    // t3521 is a polling observation, not a stored close: NASDAQ changes
+    // intraday while SPX/DJI can still report the preceding date. No provider
+    // time is present, so a successful HTTP fetch cannot prove live freshness.
+    quoteSource: "observed",
+    dataAsOf: newerChart ? chartDateLabel : date,
+    change: newerChart ? null : signed(quote?.change),
+    changePct: newerChart ? null : signed(quote?.diff),
     spark: points.map(point => point.value),
     points,
-    chartDataAsOf: chartDate?.replaceAll("-", ""),
+    chartDataAsOf: chartDateLabel,
     chartFreshness: hasChart ? stored?.stale ? "stale" : "fresh" : "unavailable",
     chartStaleReason: stored?.reason,
-    chartError: hasChart ? undefined : "지수 시계열을 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    chartError: hasChart ? undefined : seriesResult.status === "rejected" && seriesResult.reason?.message === "데이터 없음"
+      ? "데이터 없음" : "지수 시계열을 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
   };
 }
 
@@ -506,10 +518,9 @@ export async function fetchOverseasDailySeries(
   _mode?: string,
   period: Exclude<IndexTimeframe, "intraday"> = "D",
 ): Promise<DailyPoint[]> {
-  if (period === "Y") throw new Error("해외 지수 원본 연봉 미지원");
-  const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : "1mo";
+  const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : period === "Y" ? "1y" : "1mo";
   const stored = await fetchStoreOverseasIndexSeries(code, timeframe, 500);
-  if (stored.stale) throw new Error(stored.reason || "해외 지수 기간봉이 stale 입니다.");
+  if (stored.stale) throw new IndexSeriesUnavailable(stored.reason || "해외 지수 기간봉 조회 실패", stored.candles.map(storeDailyIndexPoint));
   return stored.candles.map(storeDailyIndexPoint);
 }
 
@@ -590,22 +601,14 @@ export async function fetchSectorSeries(
 
 /* ── 업종: 구분별전체시세 — 실서비스 :655 파라미터 그대로 ──────────────── */
 
-/**
- * LS t8424 업종코드 범위 필터.
- *
- * 2026-09-03 catalog 252행 실측으로 KOSPI=002..030,
- * KOSPI200=111..122, KOSDAQ=303..346이다. 001/101/301은 대표지수 root라
- * 여기서 제외한다. 예전 KIS 4자리 범위는 LS의 3자리 upcode와 맞지 않는다.
+/** KIS FHPUP02140000: four-digit codes, server-assigned market root.
+ * Official workbook 국내업종 구분별전체시세 rows 31/33/34/64. The API
+ * already selects the group; do not apply unrelated LS catalog ranges.
  */
-function sectorCodeMatchesGroup(code: string, group: SectorGroupDef): boolean {
-  const normalized = code.trim();
-  if (!/^\d{3}$/.test(normalized)) return false;
-  const numeric = Number.parseInt(normalized, 10);
-  if (!Number.isFinite(numeric)) return false;
-  if (group.marketClassCode === "K") return numeric >= 2 && numeric <= 30;
-  if (group.marketClassCode === "Q") return numeric >= 303 && numeric <= 346;
-  if (group.marketClassCode === "K2") return numeric >= 111 && numeric <= 122;
-  return false;
+function sectorCodeMatchesGroup(code: string, group: SectorGroupDef, root: unknown): boolean {
+  const expectedRoot = { K: "001", Q: "301", K2: "101" }[group.marketClassCode];
+  return /^\d{4}$/.test(code) && !["0001", "1001", "2001"].includes(code)
+    && expectedRoot !== undefined && root === expectedRoot;
 }
 
 export async function fetchSectorRows(
@@ -641,7 +644,7 @@ export async function fetchSectorRows(
       !name ||
       !code ||
       price === null ||
-      !sectorCodeMatchesGroup(code, group)
+      !sectorCodeMatchesGroup(code, group, row.root)
     )
       return;
     rows.push({

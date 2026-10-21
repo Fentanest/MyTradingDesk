@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -64,7 +65,7 @@ func TestMarketOverseasIndexSeriesUsesLS(t *testing.T) {
 	}
 }
 
-func TestMarketOverseasIndexSeriesLSFailureIsUnavailable(t *testing.T) {
+func TestMarketOverseasIndexSeriesLSFailureRetainsDisplayOnly(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -78,6 +79,7 @@ func TestMarketOverseasIndexSeriesLSFailureIsUnavailable(t *testing.T) {
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, cacheKey)
 	marketDataCache.mu.Unlock()
+	storeMarketCache(cacheKey, "LS-t3518", fiber.Map{"candles": []any{fiber.Map{"ts": 1, "close": 100}}}, -time.Second, time.Hour)
 
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
@@ -86,14 +88,14 @@ func TestMarketOverseasIndexSeriesLSFailureIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != fiber.StatusServiceUnavailable {
-		t.Fatalf("status=%d, want %d", response.StatusCode, fiber.StatusServiceUnavailable)
+	if response.StatusCode != fiber.StatusOK {
+		t.Fatalf("status=%d, want display response", response.StatusCode)
 	}
 	var body map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body["source"] != "ls-t3518" || body["unavailable"] != true {
+	if body["source"] != "ls-t3518" || body["unavailable"] != true || body["stale"] != true || len(asArray(body["candles"])) != 0 || len(asArray(body["display_bars"])) != 1 {
 		t.Fatalf("unexpected miss response: %#v", body)
 	}
 	if body["diagnostic"] != "ls upstream HTTP 503: coverage unavailable" {
@@ -151,5 +153,31 @@ func TestMarketOverseasIndexQuoteUsesLSForSupportedCodes(t *testing.T) {
 	}
 	if calls.Load() != 4 {
 		t.Fatalf("quote calls=%d", calls.Load())
+	}
+}
+
+func TestSWP14OverseasNoDataRemains503(t *testing.T) {
+	for _, diagnostic := range []string{"ls t3518 no_data: rsp_cd=00000, rsp_msg=자료가 존재하지 않습니다.", "ls t3518 response missing expected block"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(503)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": diagnostic})
+		}))
+		app := fiber.New()
+		app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
+		resp, err := app.Test(httptest.NewRequest("GET", "/index/DJI?timeframe=3m&count=2", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		server.Close()
+		want := "query_failed"
+		if strings.Contains(diagnostic, "no_data:") {
+			want = "no_data"
+		}
+		if resp.StatusCode != 503 || body["series_status"] != want || len(asArray(body["candles"])) != 0 {
+			t.Fatalf("%#v status=%d", body, resp.StatusCode)
+		}
 	}
 }

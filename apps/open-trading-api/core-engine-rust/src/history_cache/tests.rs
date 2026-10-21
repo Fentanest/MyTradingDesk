@@ -5,6 +5,174 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+// Independent KIS-shaped timestamps: 79 rows on 10/20, latest 23 on 10/19.
+// Calendar normalization removes the two closing-auction interior slots/day.
+fn sw_p14_index_minutes(day: &str, first_slot: i64) -> Batch {
+    use chrono::TimeZone;
+    let start = chrono_tz::Asia::Seoul
+        .with_ymd_and_hms(2026, 10, day.parse().unwrap(), 9, 0, 0)
+        .unwrap().timestamp();
+    Batch {
+        bars: (first_slot..79).map(|i| {
+            let ts = start + i * 300;
+            (ts, candle(ts, 100.0))
+        }).collect(),
+        ..Batch::default()
+    }
+}
+
+#[tokio::test]
+async fn sw_p14_expired_index_window_starts_fresh_and_keeps_missing_days_blocked() {
+    let root = FixtureRoot::new();
+    let mut r = request("5m");
+    r.key.symbol = "0001".into();
+    r.key.adjusted = true;
+    r.from = "2026-10-14".parse().unwrap();
+    r.to = "2026-10-20".parse().unwrap();
+    r.as_of = "2026-10-20T14:00:00Z".parse().unwrap();
+    r.min_bars = 1;
+    let mut old = sw_p14_index_minutes("13", 0);
+    old.bars.retain(|ts, _| {
+        let clock = DateTime::from_timestamp(*ts, 0).unwrap()
+            .with_timezone(&chrono_tz::Asia::Seoul).format("%H%M").to_string();
+        clock != "1520" && clock != "1525"
+    });
+    assert_eq!(old.bars.len(), 77);
+    save(&root.root.join("history-cache"), &root.path(&r.key), &Saved {
+        key: r.key.clone(), bars: old.bars.into_values().collect(), pending_before: None,
+    }).unwrap();
+    let supply = || {
+        let mut batch = sw_p14_index_minutes("20", 0);
+        batch.bars.extend(sw_p14_index_minutes("19", 56).bars);
+        assert_eq!(batch.bars.len(), 102);
+        batch
+    };
+    let mut p = Fixture::new(vec![Ok(supply())]);
+    let fresh = read(root.root(), &r, &mut p).await.unwrap();
+    assert!(fresh.discarded && fresh.verified);
+    assert_eq!(fresh.provider_calls, 1);
+    assert_eq!(fresh.health, Health::ProviderNotProvided);
+    assert!(fresh.block_new_buy && fresh.block_additional_entry);
+    assert_eq!(fresh.display_bars.len(), 98);
+    let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
+    assert_eq!(saved.bars.len(), 98);
+    assert!(saved.bars.iter().all(|c| provider::bar_date(&r.key, c.ts).unwrap() >= "2026-10-19".parse().unwrap()));
+    for day in [14, 15, 16] {
+        let missing: Vec<_> = fresh.continuity.iter().filter(|s|
+            provider::bar_date(&r.key, s.ts).unwrap().day() == day).collect();
+        assert_eq!(missing.len(), 77);
+        assert!(missing.iter().all(|s| s.state == Health::ProviderNotProvided));
+    }
+    // 10/17 is Saturday: no invented expected slot or candle on a closed day.
+    assert!(fresh.continuity.iter().all(|s| provider::bar_date(&r.key, s.ts).unwrap().day() != 17));
+    // Subsequent automated consumption must not treat these gaps as pre-listing.
+    let mut p = Fixture::new(vec![Ok(supply())]);
+    let automated = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
+    assert_eq!(automated.health, Health::ProviderNotProvided);
+    assert!(automated.block_new_buy && automated.block_additional_entry);
+    // Normal control: the current day now validates against newly saved anchors.
+    r.from = r.to;
+    let mut p = Fixture::new(vec![Ok(supply())]);
+    let same_day = read(root.root(), &r, &mut p).await.unwrap();
+    assert!(!same_day.discarded && same_day.verified);
+    assert_eq!(same_day.health, Health::Healthy);
+    assert_eq!(same_day.bars.len(), 77);
+    assert_eq!(same_day.display_bars.len(), 77);
+    assert_eq!(same_day.provider_calls, 1);
+    assert!(!same_day.block_new_buy);
+}
+
+#[tokio::test]
+async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
+    let root = FixtureRoot::new();
+    let mut r = request("5m");
+    r.key.symbol = "0001".into();
+    r.key.adjusted = true;
+    r.from = "2026-10-20".parse().unwrap();
+    r.to = r.from;
+    r.as_of = "2026-10-20T14:00:00Z".parse().unwrap();
+    r.min_bars = 1;
+    let mut p = Fixture::new(vec![Ok(sw_p14_index_minutes("20", 0))]);
+    assert_eq!(read(root.root(), &r, &mut p).await.unwrap().health, Health::Healthy);
+    let raw = std::fs::read(root.path(&r.key)).unwrap();
+    let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
+    let last = saved.bars.last().unwrap().ts;
+    let mut missing = sw_p14_index_minutes("20", 0);
+    missing.bars.remove(&last);
+    let mut p = Fixture::new(vec![Ok(missing)]);
+    let rejected = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(rejected.reason.as_deref(), Some("overlap_verification_unavailable"));
+    assert!(!rejected.verified && rejected.block_new_buy && rejected.bars.is_empty());
+    assert_eq!(std::fs::read(root.path(&r.key)).unwrap(), raw);
+    let mut changed = sw_p14_index_minutes("20", 0);
+    changed.bars.insert(last, candle(last, 200.0));
+    // Preserve mismatch discard + fresh refetch, including its failure semantics.
+    let mut p = Fixture::new(vec![Ok(changed), Err(Failure {
+        health: Health::QueryFailed, reason: "fixture_failure",
+    })]);
+    let rejected = read(root.root(), &r, &mut p).await.unwrap();
+    assert!(rejected.discarded && !rejected.verified && rejected.block_new_buy);
+    assert!(rejected.bars.is_empty() && rejected.display_bars.is_empty());
+    assert_eq!(rejected.provider_calls, 2);
+    assert!(!root.path(&r.key).exists());
+}
+
+#[test]
+fn sw_p14_twenty_calendar_years_include_leap_days() {
+    let mut r = request("Y");
+    r.from = "2006-10-21".parse().unwrap();
+    r.to = "2026-10-21".parse().unwrap();
+    assert!((r.to - r.from).num_days() > 7300);
+    assert!(r.validate().is_ok());
+    r.to = "2026-10-22".parse().unwrap();
+    assert!(r.validate().is_err());
+}
+
+#[tokio::test]
+async fn sw_p14_closed_index_display_survives_overlap_failure_without_entry_eligibility() {
+    let root = FixtureRoot::new();
+    let mut r = request("5m");
+    r.key.symbol = "0001".into();
+    r.key.adjusted = true;
+    r.from = r.to;
+    r.min_bars = 1;
+    r.as_of = "2026-10-02T14:00:00Z".parse().unwrap(); // 23:00 KST
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
+    let healthy = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(healthy.health, Health::Healthy);
+    assert!(!healthy.block_new_buy);
+    let expected = healthy.bars.last().unwrap().candle.ts;
+    for at in ["2026-10-02T14:00:00Z", "2026-10-02T15:01:00Z"] {
+        r.as_of = at.parse().unwrap();
+        let mut p = Fixture::new(vec![Ok(Batch::default())]);
+        let last = read(root.root(), &r, &mut p).await.unwrap();
+        assert_eq!(last.reason.as_deref(), Some("overlap_verification_unavailable"));
+        assert!(last.bars.is_empty() && !last.verified && last.block_new_buy && last.block_additional_entry);
+        assert_eq!(last.display_bars.len(), healthy.bars.len());
+        assert_eq!(last.display_bars.last().unwrap().candle.ts, expected);
+    }
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
+    assert_eq!(read(root.root(), &r, &mut p).await.unwrap().health, Health::Healthy);
+}
+
+#[tokio::test]
+async fn sw_p14_older_window_does_not_expand_to_newer_saved_anchor() {
+    let root = FixtureRoot::new();
+    let r = request("D");
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
+    assert_eq!(read(root.root(), &r, &mut p).await.unwrap().health, Health::Healthy);
+    let mut older = r.clone();
+    older.from = "2026-09-21".parse().unwrap();
+    older.to = "2026-09-25".parse().unwrap();
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &older))]);
+    let response = read(root.root(), &older, &mut p).await.unwrap();
+    assert_eq!(p.requests[0].to, older.to);
+    assert_eq!(response.bars.len(), 5);
+    assert!(response.verified);
+    assert!(response.block_new_buy); // older display is not today's strategy input
+    assert!(response.bars.iter().all(|b| provider::bar_date(&r.key, b.candle.ts).unwrap() <= older.to));
+}
+
 // SPLIT-P3F-F1: the complete pre-split TA/context index universe.
 #[test]
 fn analysis_index_keys_use_exact_provider_coordinates() {

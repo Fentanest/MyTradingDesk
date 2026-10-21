@@ -339,7 +339,24 @@ def test_custom_live_root_and_cache_chart_route_precedes_generated_kis_route() -
     generated = "RegisterDomesticStockQuoteGenerated(g, d)"
     assert 0 <= market.index(custom) < market.index(generated)
     assert '"/api/ls/index-quote/"' in index_handler
-    assert normalize_source('fetchChartCache(d, params["FID_INPUT_ISCD"]') in normalize_source(index_handler)
+    assert normalize_source('fetchIndexChartCache(d, params["FID_INPUT_ISCD"]') in normalize_source(index_handler)
+    # Display observations are intentionally decoded separately from trading
+    # bars. Preserve the core-only boundary and validate both arrays.
+    display = _read("apps/open-trading-api/api-gateway-go/handlers/market_index_cache.go")
+    assert 'd.RustEngine' in display and '"/api/history-cache"' in display
+    for forbidden in ("fetchChartCache(", "fetchCoreCandlePayload(", "/api/candles",
+                      "d.KIS", "d.LS", "CallKIS", "inquire-", "openapi.koreainvestment"):
+        assert forbidden not in display
+    for guard in ("out.Key != key", "out.Source != source", "out.AsOf != asOf",
+                  "out.Bars == nil", 'out.Health == ""',
+                  "[][]chartCacheBar{out.Bars, out.DisplayBars}",
+                  "math.IsNaN(n)", "math.IsInf(n, 0)", "c.Ts <= previous",
+                  'at.Format("20060102") < from', 'at.Format("20060102") > to',
+                  "future", "c.Low <= 0", "c.High < c.Open", "c.High < c.Close",
+                  "c.Low > c.Open", "c.Low > c.Close", "c.Volume < 0",
+                  'bar.State != "Closed"', 'bar.State != "Forming"',
+                  "bar.Settlement > now.Unix()"):
+        assert normalize_source(guard) in normalize_source(display), guard
     assert "fetchCoreCandlePayload(" not in index_handler
     assert "/api/candles" not in index_handler
     # SPLIT §9 / P3-e retains the compatibility URL, but its live owner now

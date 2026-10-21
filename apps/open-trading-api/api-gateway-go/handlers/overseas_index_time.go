@@ -115,7 +115,7 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 		}
 		timeframe := strings.ToLower(strings.TrimSpace(c.Query("timeframe", "1m")))
 		switch timeframe {
-		case "1m", "3m", "5m", "10m", "15m", "30m", "60m", "1d", "1w", "1mo":
+		case "1m", "3m", "5m", "10m", "15m", "30m", "60m", "1d", "1w", "1mo", "1y":
 		default:
 			return errJSON(c, fiber.StatusBadRequest, "unsupported LS index timeframe")
 		}
@@ -124,6 +124,11 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			return errJSON(c, fiber.StatusBadRequest, "count must be an integer")
 		}
 		count = clampInt(count, 2, 500)
+		// Explicit older windows and U35 annual consumption use the existing
+		// core history API. The ordinary bounded t3518 path remains unchanged.
+		if timeframe == "1y" || c.Query("from") != "" || c.Query("to") != "" {
+			return overseasIndexHistory(c, d, code, timeframe, count)
+		}
 		cacheKey := marketCacheKey("overseas-index-ls", code, timeframe, strconv.Itoa(count))
 		if entry, ok := loadFreshMarketCache(cacheKey); ok {
 			return c.JSON(cloneMarketPayload(entry.payload))
@@ -136,18 +141,24 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			if err != nil {
 				diagnostic = err.Error()
 			}
-			if entry, ok := loadStaleMarketCache(cacheKey); ok {
-				stale := cloneMarketPayload(entry.payload)
-				stale["stale"] = true
-				stale["stale_reason"] = "LS index series is unavailable"
-				stale["diagnostic"] = diagnostic
-				return c.JSON(stale)
+			status := "query_failed"
+			if strings.Contains(diagnostic, "t3518 no_data:") {
+				status = "no_data"
 			}
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+			result := fiber.Map{
 				"source": "ls-t3518", "candles": []any{}, "unavailable": true,
 				"unavailable_reason": "LS index series is unavailable",
-				"diagnostic":         diagnostic,
-			})
+				"diagnostic":         diagnostic, "series_status": status,
+			}
+			if entry, ok := loadStaleMarketCache(cacheKey); ok {
+				result["display_bars"] = entry.payload["candles"]
+				result["stale"] = true
+				result["stale_reason"] = diagnostic
+				// Display clients receive the last observation, while automatic
+				// readers still see unavailable + an empty candles input.
+				return c.JSON(result)
+			}
+			return c.Status(fiber.StatusServiceUnavailable).JSON(result)
 		}
 		result := fiber.Map{
 			"source": "ls-t3518", "code": code, "timeframe": timeframe,
@@ -157,6 +168,49 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 		storeMarketCache(cacheKey, "LS-t3518", result, overseasIndexSeriesCacheTTL, overseasIndexSeriesCacheStaleTTL)
 		return c.JSON(cloneMarketPayload(result))
 	}
+}
+
+func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count int) error {
+	symbol := map[string]string{"SPX": "SPI@SPX", "COMP": "NAS@IXIC", "IXIC": "NAS@IXIC", "DJI": "DJI@DJI", "SOXX": "USI@SOXX"}[code]
+	now := time.Now()
+	from, to := c.Query("from"), c.Query("to")
+	period := map[string]string{"1d": "D", "1w": "W", "1mo": "M", "1y": "Y"}[timeframe]
+	if period == "" {
+		period = timeframe
+	}
+	if timeframe == "1y" && from == "" && to == "" {
+		zone, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			return errJSON(c, fiber.StatusServiceUnavailable, "index timezone unavailable")
+		}
+		year := now.In(zone).Year()
+		from, to = strconv.Itoa(year-20)+"0101", strconv.Itoa(year-1)+"1231"
+	}
+	if !validYYYYMMDD(from) || !validYYYYMMDD(to) || from > to {
+		return errJSON(c, fiber.StatusBadRequest, "from/to must be YYYYMMDD")
+	}
+	cached, note := fetchIndexChartCache(d, symbol, period, from, to, now)
+	if note != "" || !cached.Verified || cached.Health == "query_failed" || cached.Health == "unverified" || len(cached.Bars) == 0 {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+			"source": "history-cache:LS", "unavailable": true, "candles": []any{},
+			"cache_health": cached.Health, "diagnostic": note, "cache_reason": cached.Reason,
+		})
+	}
+	bars := cached.Bars
+	truncated := len(bars) > count
+	if truncated {
+		bars = bars[len(bars)-count:]
+	}
+	candles := make([]any, 0, len(bars))
+	for _, bar := range bars {
+		candles = append(candles, bar.Candle)
+	}
+	return c.JSON(fiber.Map{
+		"source": "history-cache:LS", "code": code, "timeframe": timeframe,
+		"from": from, "to": to, "candles": candles, "count": len(candles),
+		"truncated": truncated, "cache_health": cached.Health, "cache_verified": cached.Verified,
+		"display_only": true,
+	})
 }
 
 func marketOverseasIndexQuote(d *Deps) fiber.Handler {

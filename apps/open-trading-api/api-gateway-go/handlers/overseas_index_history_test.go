@@ -1,0 +1,76 @@
+package handlers
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
+	var seen map[string]any
+	healthy := true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/history-cache" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&seen); err != nil {
+			t.Error(err)
+		}
+		key := asMap(seen["key"])
+		if key["symbol"] != "SPI@SPX" || key["session"] != "regular" || key["adjusted"] != true {
+			t.Errorf("key=%v", key)
+		}
+		ts := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+		health := "healthy"
+		if !healthy {
+			health = "unverified"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"key": key, "as_of": seen["as_of"], "source": "LS", "health": health, "verified": healthy,
+			"bars": []any{map[string]any{"candle": map[string]any{"ts": ts, "open": 100, "high": 110, "low": 90, "close": 105, "volume": 0}, "state": "Closed", "settlement_at": ts}},
+		})
+	}))
+	defer server.Close()
+	app := fiber.New()
+	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
+	for _, query := range []string{"timeframe=1y", "timeframe=1d&from=20250101&to=20250131"} {
+		response, err := app.Test(httptest.NewRequest("GET", "/index/SPX?"+query, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(response.Body).Decode(&body)
+		response.Body.Close()
+		if response.StatusCode != 200 || len(asArray(body["candles"])) != 1 || body["display_only"] != true {
+			t.Fatalf("%s: %v", query, body)
+		}
+		if query == "timeframe=1y" {
+			if asMap(seen["key"])["timeframe"] != "Y" {
+				t.Fatalf("annual route bypassed U35: %v", seen)
+			}
+		} else if seen["from"] != "2025-01-01" || seen["to"] != "2025-01-31" {
+			t.Fatalf("lost range: %v", seen)
+		}
+	}
+	healthy = false
+	response, err := app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1y", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 503 {
+		t.Fatal("unverified year must remain HTTP 503")
+	}
+	response, err = app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&from=bad&to=20250101", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 400 {
+		t.Fatal("invalid history range must be rejected")
+	}
+}

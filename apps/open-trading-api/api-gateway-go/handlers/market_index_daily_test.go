@@ -31,10 +31,12 @@ func TestP3K2IndexPeriodsUseKISCacheWithoutStoreOrSynthesis(t *testing.T) {
 		if r.Method != "POST" || input.Key.Market != "kr" || input.Key.Axis != "J" || input.Key.Symbol != "0001" || !input.Key.Adjusted || input.Key.Session != "J" {
 			t.Errorf("wrong KIS key: %+v", input.Key)
 		}
+		label := map[string]string{"D": "20260826", "W": "20260824", "M": "20260801", "Y": "20260101"}[input.Key.Timeframe]
+		day, _ := time.Parse("20060102", label)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"key": input.Key, "source": "KIS", "as_of": input.AsOf, "health": "healthy", "verified": true,
 			"bars": []any{
-				map[string]any{"candle": map[string]any{"ts": time.Date(2026, 8, 26, 0, 0, 0, 0, time.UTC).Unix(), "open": 3200, "high": 3230, "low": 3190, "close": 3225.5, "volume": 20}, "state": "Closed"},
+				map[string]any{"candle": map[string]any{"ts": day.Unix(), "open": 3200, "high": 3230, "low": 3190, "close": 3225.5, "volume": 20}, "state": "Closed"},
 				map[string]any{"candle": map[string]any{"ts": time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC).Unix(), "open": 3900, "high": 4000, "low": 3800, "close": 3999.9, "volume": 5}, "state": "Forming"},
 			},
 		})
@@ -45,7 +47,7 @@ func TestP3K2IndexPeriodsUseKISCacheWithoutStoreOrSynthesis(t *testing.T) {
 	app := fiber.New()
 	app.Get("/index", marketIndexDailyChart(deps))
 	for _, period := range []string{"D", "W", "M", "Y", "Q"} {
-		response, err := app.Test(httptest.NewRequest("GET", "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20260801&FID_INPUT_DATE_2=20260827&FID_PERIOD_DIV_CODE="+period, nil))
+		response, err := app.Test(httptest.NewRequest("GET", "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20260101&FID_INPUT_DATE_2=20260827&FID_PERIOD_DIV_CODE="+period, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,7 +63,8 @@ func TestP3K2IndexPeriodsUseKISCacheWithoutStoreOrSynthesis(t *testing.T) {
 			continue
 		}
 		rows := asArray(body["output2"])
-		if body["source"] != "history-cache:KIS" || len(rows) != 1 || asString(asMap(rows[0])["stck_bsop_date"]) != "20260826" || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 3225.5 {
+		label := map[string]string{"D": "20260826", "W": "20260824", "M": "20260801", "Y": "20260101"}[period]
+		if body["source"] != "history-cache:KIS" || body["freshness"] != "fresh" || len(rows) != 1 || asString(asMap(rows[0])["stck_bsop_date"]) != label || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 3225.5 {
 			t.Fatalf("%s provider output: %#v", period, body)
 		}
 	}
