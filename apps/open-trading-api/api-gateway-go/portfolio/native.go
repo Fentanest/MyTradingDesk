@@ -106,7 +106,8 @@ func metricAt(at time.Time) *string {
 }
 func AmountMetric(v *big.Rat, status, basis string, at time.Time) DecimalMetric {
 	m := DecimalMetric{Status: status, Basis: basis, AsOf: metricAt(at)}
-	if status == "available" && v != nil {
+	// A non-nil partial value is a verified subtotal, never an unknown zero.
+	if (status == "available" || status == "partial") && v != nil {
 		s := ExactDecimal(v)
 		if s == "" {
 			m.Status = "unavailable"
@@ -118,7 +119,8 @@ func AmountMetric(v *big.Rat, status, basis string, at time.Time) DecimalMetric 
 }
 func ReturnMetric(profit, purchase *big.Rat, status, basis string, at time.Time) PercentMetric {
 	m := PercentMetric{Status: status, Basis: basis, AsOf: metricAt(at)}
-	if status == "available" && profit != nil && purchase != nil && purchase.Sign() > 0 {
+	// Callers must establish identical contributor scopes for profit and purchase.
+	if (status == "available" || status == "partial") && profit != nil && purchase != nil && purchase.Sign() > 0 {
 		s := new(big.Rat).Mul(new(big.Rat).Quo(profit, purchase), big.NewRat(100, 1)).FloatString(12)
 		m.ValuePct = &s
 	} else if status == "available" {
@@ -153,10 +155,13 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 		purchase, evaluation, cash := new(big.Rat), new(big.Rat), new(big.Rat)
 		ps, vs, cs := "available", "available", "available"
 		cashBasis := ""
+		hasPurchase, hasEvaluation, hasCash := !unknownAccounts && len(accounts) == 0, !unknownAccounts && len(accounts) == 0, false
+		sameScope := true
 		if unknownAccounts {
 			ps, vs, cs = "partial", "partial", "partial"
 		}
 		for _, a := range accounts {
+			accountPurchase, accountEvaluation, accountCash := new(big.Rat), new(big.Rat), new(big.Rat)
 			holdingsComplete, cashComplete := false, false
 			for _, c := range a.NativeCoverage {
 				if c.Currency == currency {
@@ -169,6 +174,7 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 					}
 				}
 			}
+			purchaseComplete, evaluationComplete := holdingsComplete, holdingsComplete
 			if !holdingsComplete {
 				ps, vs = "partial", "partial"
 			}
@@ -181,23 +187,27 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 					v, ok := DecimalFromFloat(c.Amount)
 					if !ok || seenCash {
 						cs = "partial"
+						cashComplete = false
 					} else {
-						cash.Add(cash, v)
+						accountCash.Add(accountCash, v)
 					}
 					seenCash = true
 				}
 			}
 			if cashComplete && !seenCash {
 				cs = "partial"
+				cashComplete = false
 			}
 			seenHoldings := map[string]bool{}
 			for _, h := range a.Holdings {
 				if (h.Market != "kr" || h.Currency != "KRW") && (h.Market != "us" || h.Currency != "USD") {
 					ps, vs = "partial", "partial"
+					purchaseComplete, evaluationComplete = false, false
 					continue
 				}
 				if h.Currency != "KRW" && h.Currency != "USD" {
 					ps, vs = "partial", "partial"
+					purchaseComplete, evaluationComplete = false, false
 					continue
 				}
 				if h.Currency != currency {
@@ -208,11 +218,13 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 				key := h.Market + "\x00" + h.Symbol
 				if seenHoldings[key] {
 					ps, vs = "partial", "partial"
+					purchaseComplete, evaluationComplete = false, false
 				}
 				seenHoldings[key] = true
 				qty, ok := DecimalFromFloat(h.Quantity)
 				if !ok || qty.Sign() < 0 {
 					ps, vs = "partial", "partial"
+					purchaseComplete, evaluationComplete = false, false
 					continue
 				}
 				if qty.Sign() == 0 {
@@ -221,15 +233,34 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 				q, ok := CanonicalPurchase(h)
 				if !ok {
 					ps = "partial"
+					purchaseComplete = false
 				} else {
-					purchase.Add(purchase, q)
+					accountPurchase.Add(accountPurchase, q)
 				}
 				price, ok := DecimalFromFloat(h.CurrentPrice)
 				if !ok || price.Sign() <= 0 {
 					vs = "partial"
+					evaluationComplete = false
 				} else {
-					evaluation.Add(evaluation, new(big.Rat).Mul(qty, price))
+					accountEvaluation.Add(accountEvaluation, new(big.Rat).Mul(qty, price))
 				}
+			}
+			// Include each metric only for an account whose currency scope and
+			// inputs are verified. Other accounts' missing data cannot erase it.
+			if purchaseComplete {
+				purchase.Add(purchase, accountPurchase)
+				hasPurchase = true
+			}
+			if evaluationComplete {
+				evaluation.Add(evaluation, accountEvaluation)
+				hasEvaluation = true
+			}
+			if cashComplete {
+				cash.Add(cash, accountCash)
+				hasCash = true
+			}
+			if purchaseComplete != evaluationComplete {
+				sameScope = false
 			}
 		}
 		if len(accounts) == 0 {
@@ -242,7 +273,19 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 		if ps != "available" || vs != "available" {
 			gs = "partial"
 		}
-		g := new(big.Rat).Sub(evaluation, purchase)
+		var g *big.Rat
+		if hasPurchase && hasEvaluation && sameScope {
+			g = new(big.Rat).Sub(evaluation, purchase)
+		}
+		if !hasPurchase {
+			purchase = nil
+		}
+		if !hasEvaluation {
+			evaluation = nil
+		}
+		if !hasCash {
+			cash = nil
+		}
 		q := AmountMetric(purchase, ps, "quantity_average", at)
 		out = append(out, NativeTotal{AmountMetric(nil, "unavailable", "projection_required", at), currency, q, q, AmountMetric(evaluation, vs, "balance_price_vector", at), AmountMetric(cash, cs, cashBasis, at), AmountMetric(g, gs, "quantity_average;balance_price_vector", at), ReturnMetric(g, purchase, gs, "quantity_average;balance_price_vector", at), ReturnMetric(nil, nil, "unavailable", "projection_required", at)})
 	}

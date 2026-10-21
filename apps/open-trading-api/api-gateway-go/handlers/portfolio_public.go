@@ -44,15 +44,14 @@ func RegisterPortfolioPublic(group fiber.Router, deps *Deps) {
 	registerTossWeb(group, deps, false)
 	group.Get("/public-performance", func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderCacheControl, "no-store")
-		result := emptyPublicPortfolioPerformance("unavailable")
 		bundle, release, err := acquirePortfolioGeneration(c.UserContext(), deps)
 		if err != nil || bundle.Snapshots == nil {
-			return c.JSON(result)
+			return errJSON(c, fiber.StatusServiceUnavailable, "성과 조회 실패")
 		}
 		defer release()
 		days, err := bundle.Snapshots.PerformanceDays()
 		if err != nil {
-			return c.JSON(result)
+			return errJSON(c, fiber.StatusServiceUnavailable, "성과 조회 실패")
 		}
 		return c.JSON(projectPublicPortfolioPerformance(nil, days))
 	})
@@ -92,6 +91,9 @@ func projectPublicPortfolioPerformance(histories []portfoliomodel.SnapshotHistor
 	}
 	if len(combined) == 0 {
 		result.Status = "unavailable"
+		if len(coverage) > 0 && len(coverage[0]) == 0 {
+			result.Status = "no_data"
+		}
 		return result
 	}
 

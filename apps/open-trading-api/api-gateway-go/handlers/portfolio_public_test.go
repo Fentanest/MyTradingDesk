@@ -110,7 +110,7 @@ func TestPortfolioPublicPerformanceIsNoTokenStoreOnlyProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertExactJSONKeys(t, body, "schema_version", "as_of_date", "status", "curve", "period_returns_pct")
-	if body["status"] != "unavailable" || body["as_of_date"] != "" {
+	if body["status"] != "no_data" || body["as_of_date"] != "" {
 		t.Fatalf("unexpected public status: %#v", body)
 	}
 	curve := asArray(body["curve"])
@@ -155,7 +155,7 @@ func TestPortfolioPublicPerformanceIsNoTokenStoreOnlyProjection(t *testing.T) {
 		}
 		assertExactJSONKeys(t, envelope, "status", "tr_id", "data", "warnings")
 		page := asMap(envelope["data"])
-		assertExactJSONKeys(t, page, "schema_version", "as_of", "next_refresh_at", "stale", "holdings", "valuations", "twr", "period_returns_pct", "broker_errors", "holding_generation", "valuation_generation", "native_currency_totals", "performance_state", "aggregate_performance")
+		assertExactJSONKeys(t, page, "schema_version", "as_of", "next_refresh_at", "stale", "holdings", "valuations", "twr", "twr_status", "period_returns_pct", "broker_errors", "holding_generation", "valuation_generation", "native_currency_totals", "performance_state", "aggregate_performance")
 		for _, item := range asArray(page["holdings"]) {
 			assertExactJSONKeys(t, asMap(item), "broker", "broker_label", "account_ref", "market", "symbol", "name", "exchange", "currency", "quantity", "average_price", "current_price", "evaluation_amount", "profit_loss", "unrealized_price_return_pct", "return_unavailable", "native", "broker_purchase_amount", "quantity_decimal", "average_price_decimal")
 		}
@@ -188,11 +188,10 @@ func TestPortfolioPublicPerformanceWithoutStoreFailsClosedInsideAllowlist(t *tes
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	assertExactJSONKeys(t, body, "schema_version", "as_of_date", "status", "curve", "period_returns_pct")
-	if body["status"] != "unavailable" || len(asArray(body["curve"])) != 0 {
+	assertExactJSONKeys(t, body, "code", "message", "details")
+	if response.StatusCode != http.StatusServiceUnavailable || body["code"] != "service_unavailable" || body["details"] != nil || body["message"] != "성과 조회 실패" {
 		t.Fatalf("unexpected unavailable projection: %#v", body)
 	}
-	assertExactJSONKeys(t, asMap(body["period_returns_pct"]), "one_day", "one_month", "ytd", "all")
 }
 
 func TestCommonPortfolioSnapshotsPropagatesAnyAccountNAVBasisBreak(t *testing.T) {

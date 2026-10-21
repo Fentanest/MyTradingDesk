@@ -3,7 +3,7 @@
     "performance": {
       "schema_version": 2,
       "as_of_date": "",
-      "status": "unavailable",
+      "status": "no_data",
       "curve": [],
       "period_returns_pct": {
         "one_day": null,
@@ -122,8 +122,8 @@
     }
   ],
   "performance_state": {
-    "status": "unavailable",
-    "reason": "coverage_unverified",
+    "status": "no_data",
+    "reason": "no_records",
     "logical_date": "",
     "expected_accounts": 0,
     "complete_accounts": 0,
@@ -304,6 +304,7 @@
     }
   ],
   "twr": [],
+  "twr_status": "ready",
   "period_returns_pct": {
     "one_day": null,
     "one_month": null,

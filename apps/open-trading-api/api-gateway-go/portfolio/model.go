@@ -23,7 +23,13 @@ import (
 
 const SchemaVersion = 2
 
-const NAVBasisCorrectedGross = "corrected_gross_v2"
+// v3 includes the KIS and Kiwoom domestic D+2 cash cutover. The physical
+// schema stays v2; stored v2 NAVs remain readable without being recalculated.
+const NAVBasisCorrectedGross = "corrected_gross_v3"
+
+func supportedNAVBasis(basis string) bool {
+	return basis == "corrected_gross_v2" || basis == NAVBasisCorrectedGross
+}
 
 type RefreshMode string
 

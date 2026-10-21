@@ -91,11 +91,11 @@ func validTriplet(input []Snapshot) ([]Snapshot, error) {
 		if e := validateSnapshotKey(v.Broker, v.AccountRef, v.Scope, v.LogicalDate); e != nil {
 			return nil, e
 		}
-		if seen[v.Scope] || v.SchemaVersion != SchemaVersion || v.NAVBasis != NAVBasisCorrectedGross || !finite(v.NAVKRW) || v.NAVKRW < 0 {
+		if seen[v.Scope] || v.SchemaVersion != SchemaVersion || !supportedNAVBasis(v.NAVBasis) || !finite(v.NAVKRW) || v.NAVKRW < 0 {
 			return nil, fmt.Errorf("triplet_ineligible")
 		}
 		seen[v.Scope] = true
-		if v.Broker != rows[0].Broker || v.AccountRef != rows[0].AccountRef || v.LogicalDate != rows[0].LogicalDate || !v.AsOf.Equal(rows[0].AsOf) || !reflect.DeepEqual(v.Components, rows[0].Components) || !reflect.DeepEqual(v.ExchangeRate, rows[0].ExchangeRate) {
+		if v.Broker != rows[0].Broker || v.AccountRef != rows[0].AccountRef || v.NAVBasis != rows[0].NAVBasis || v.LogicalDate != rows[0].LogicalDate || !v.AsOf.Equal(rows[0].AsOf) || !reflect.DeepEqual(v.Components, rows[0].Components) || !reflect.DeepEqual(v.ExchangeRate, rows[0].ExchangeRate) {
 			return nil, fmt.Errorf("triplet_input_mismatch")
 		}
 	}
@@ -132,17 +132,11 @@ func (s *Store) CaptureTriplet(input []Snapshot) (CaptureResult, error) {
 					return CaptureResult{}, x
 				}
 			}
-			has, e := s.hasV2History(v.Broker, v.AccountRef, v.Scope)
+			changed, e := s.navBasisChanged(v)
 			if e != nil {
 				return CaptureResult{}, e
 			}
-			if !has {
-				legacy, e := s.hasLegacyV1History(v.Broker, v.AccountRef, v.Scope)
-				if e != nil {
-					return CaptureResult{}, e
-				}
-				rows[i].BreakBefore = legacy
-			}
+			rows[i].BreakBefore = rows[i].BreakBefore || changed
 		}
 		generation, e := captureGeneration(rows)
 		if e != nil {
