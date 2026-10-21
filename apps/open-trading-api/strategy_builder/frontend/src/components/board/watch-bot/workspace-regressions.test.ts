@@ -106,7 +106,7 @@ test("N8: partial은 한 번 재조회하고 재조회 partial 표시를 유지�
   const normal = searchHarness([{ ...partial, partial: false }]); normal.run(); await flush();
   assert.deepEqual(normal.calls, ["AAPL"]); assert.equal(normal.notice(), null);
   const retry = searchHarness([partial, partial]); retry.run(); await flush();
-  assert.deepEqual(retry.calls, ["AAPL", "AAPL"]); assert.equal(retry.notice(), "종목 목록을 불러오는 중 — 일부 결과만 표시");
+  assert.deepEqual(retry.calls, ["AAPL", "AAPL"]); assert.equal(retry.notice(), "일부 결과만 표시");
   const pending = deferred();
   const late = searchHarness([partial, pending.promise]); const cleanup = late.run(); await flush();
   assert.equal(late.results()[0].code, "AAPL"); cleanup();

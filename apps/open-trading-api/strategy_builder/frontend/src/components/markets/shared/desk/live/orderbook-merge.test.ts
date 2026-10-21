@@ -33,10 +33,10 @@ function receiver(t: TestContext) {
   let restTs = 100;
   const timers = new Map<number, () => void>();
   let timerId = 0;
-  let source: SyntheticSource;
   class SyntheticSource {
+    static latest: SyntheticSource;
     handlers = new Map<string, (event: MessageEvent) => void>();
-    constructor() { source = this; }
+    constructor() { SyntheticSource.latest = this; }
     addEventListener(name: string, handler: (event: MessageEvent) => void) { this.handlers.set(name, handler); }
     close() {}
   }
@@ -75,7 +75,7 @@ function receiver(t: TestContext) {
     at(value: number) { now = value; },
     sse(recvTs?: number) {
       const receivedAt = now;
-      source!.handlers.get("orderbook")!({ data: JSON.stringify({
+      SyntheticSource.latest.handlers.get("orderbook")!({ data: JSON.stringify({
         stock_code: stream.code, ask_prices: [72500], ask_volumes: [5],
         bid_prices: [72400], bid_volumes: [4], recv_ts: recvTs,
       }) } as MessageEvent);

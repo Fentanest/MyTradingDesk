@@ -267,9 +267,9 @@ pub(super) fn apply_kill_switch(
                 None,
                 None,
                 if enabled {
-                    "global kill switch enabled".to_string()
+                    "전체 주문 중지".to_string()
                 } else {
-                    "global kill switch released".to_string()
+                    "전체 주문 중지 해제".to_string()
                 },
                 job.config.dry_run,
                 None,

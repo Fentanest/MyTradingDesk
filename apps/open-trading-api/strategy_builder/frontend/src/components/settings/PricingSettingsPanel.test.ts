@@ -16,14 +16,14 @@ function declaration(name: string): string {
   const visit = (node: ts.Node) => {
     if (found) return;
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) found = `const ${node.getText(source)};`;
-    else if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node.getText(source);
+    else if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node.getText(source).replace(/^export\s+/, "");
     else ts.forEachChild(node, visit);
   };
   visit(source);
   assert.ok(found, name);
   return found;
 }
-const code = ["loadFailureText", "load", "scopedMessage", "selectAccount", "challengeFor", "write", "saveRow"].map(declaration).join("\n")
+const code = ["writeFailureText", "loadFailureText", "load", "scopedMessage", "selectAccount", "challengeFor", "write", "saveRow"].map(declaration).join("\n")
   + "\nreturn { load, selectAccount, saveRow, selectedRef, scopedMessage };";
 const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 
@@ -57,7 +57,7 @@ function panel(selectedAccount = "") {
     issueOperatorChallenge: async () => ({ challenge_id: "challenge" }),
     patchPricingRow: (_token: string, account: string, _row: string, patch: Record<string, string>) => { const reply = deferred<unknown>(); patches.push({ account, patch, reply }); return reply.promise; },
     percentToRatio,
-    publishPricingRevision: () => undefined, writeFailureText: () => "write failed",
+    publishPricingRevision: () => undefined,
     editablePath: () => "/notional_rate", drafts: { "row-acct_A": "0.001", "row-2": "0.002", "row-pct": "0.0036396", "row-bad": "100" } as Record<string, string>, selectedAccount,
   };
   const api = new Function(...Object.keys(deps), js)(...Object.values(deps)) as {
@@ -135,7 +135,7 @@ test("SW-P6-F1 a save whose reload fails marks that row saved but not reconfirme
   requests[0].reply.reject(new ApiError(503, "unavailable"));
   await saving;
   assert.deepEqual(state.unconfirmed, { acct_A: ["row-acct_A"] });
-  assert.equal(state.loadError, "비용 설정 조회 실패 (HTTP 503)");
+  assert.equal(state.loadError, "비용 설정 조회 실패");
   assert.match(source.getFullText(), /저장됨 · 최신 값 미확인/);
 });
 
@@ -150,7 +150,7 @@ test("SW-P6 D37 a failed first load shows a status and the retry loads again", a
   void api.load("");
   requests[0].reply.reject(new ApiError(503, "pricing settings runtime unavailable"));
   await tick();
-  assert.equal(state.loadError, "비용 설정 조회 실패 (HTTP 503)");
+  assert.equal(state.loadError, "비용 설정 조회 실패");
   assert.equal(state.loading, false);
   void api.load(api.selectedRef.current); // 다시 조회
   assert.equal(state.loadError, "");
@@ -381,4 +381,22 @@ test("SW-P6-F12 control: an override not applied names the source that is", asyn
   const { pricingOverrideText } = await import("./PricingSettingsPanel");
   const notApplied = overrideRow({ notional_rate: "0.00015", resolution_status: "verified" } as PricingChargeFields, { "/notional_rate": "0.0001" });
   assert.equal(pricingOverrideText(notApplied), "직접 입력 0.01% · 현재 기본 요율 적용");
+});
+
+
+test("SW-INT2: a lost save response stays unconfirmed while a conflict is a rejection", async () => {
+  for (const [cause, expected] of [
+    [new TypeError("network response lost"), "저장 결과 미확인"],
+    [new ApiError(503, "upstream error"), "저장 결과 미확인"],
+    [new ApiError(409, "conflict"), "저장 실패 · 다시 조회 후 시도"],
+  ] as const) {
+    const { state, requests, patches, api } = panel("acct_A");
+    const saving = api.saveRow({ row_id: "row-acct_A" });
+    await tick();
+    patches[0].reply.reject(cause);
+    await saving;
+    assert.deepEqual(state.error, { account: "acct_A", text: expected });
+    assert.equal(requests.length, 0);
+    assert.equal(state.busy, false);
+  }
 });

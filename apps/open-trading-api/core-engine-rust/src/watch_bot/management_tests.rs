@@ -52,8 +52,35 @@ fn f19_fingerprints_and_jcs() {
     assert_eq!(serde_jcs::to_string(&json!({"z":5.0,"a":1e-7,"n":-0.0})).unwrap(), r#"{"a":1e-7,"n":0,"z":5}"#);
 }
 #[tokio::test]
+async fn swint2_event_source_status_keeps_transport_details_out_of_snapshot() {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("swint2-event-{}-{nonce}", std::process::id()));
+    let manager = WatchBotManager::default();
+    let f = fixture();
+    let mut workspace = empty_workspace("status-test", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+    workspace.jobs.push(job("J1", &f["fingerprint_inputs"]["D0@5m"]));
+    let key = workspace_key("status-test", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+    manager.inner.lock().await.workspaces.insert(key, workspace);
+    for (status, detail, expected) in [
+        ("connecting", "KIS H0STCNI0 native fill notice", "연결 중"),
+        ("reconnecting", "fill stream HTTP 403 Forbidden", "재연결 중"),
+        ("connected", "native fill notice connected (gateway SSE)", "연결됨"),
+    ] {
+        manager.set_event_source_status(root.to_str().unwrap(), "status-test", "prod",
+            WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "J1", "broker-fill-kis", status, detail, 2).await.unwrap();
+        let snapshot = manager.get_job("status-test", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "J1").await.unwrap();
+        let source = &snapshot.runtime.event_sources["broker-fill-kis"];
+        assert_eq!(source.message, expected);
+        assert_eq!(source.status, status);
+        assert_eq!(source.reconnects, 2);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn f19_save_start_restart_and_halt_lifecycle() {
-    let root = std::env::temp_dir().join(format!("spl-s4b-{}-f19", std::process::id()));
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("spl-s4b-{}-f19-{nonce}", std::process::id()));
     let f = fixture();
     let state = Arc::new(state(&root, &f));
     let first = job("J1", &f["fingerprint_inputs"]["D0@5m"]);
@@ -124,6 +151,7 @@ async fn f19_save_start_restart_and_halt_lifecycle() {
     assert!(super::fingerprint::finish_halted(later));
     assert!(!later.config.enabled);
     assert_eq!(later.runtime.last_error.as_deref(), Some("DUPLICATE_STRATEGY_FINGERPRINT"));
+    std::fs::remove_dir_all(root).unwrap();
 }
 #[tokio::test]
 async fn f1_n2_duplicate_cleanup_does_not_block_original_job() {

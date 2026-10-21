@@ -3,6 +3,7 @@ package pricing
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"os"
 	"sort"
@@ -251,6 +252,37 @@ func TestResolverObservedCoverageAndOpaqueTotalPreventReaddition(t *testing.T) {
 	result, err = contract.Resolve(base)
 	if err != nil || result.Status != "available" || stringValue(result.TotalCost) != "1.03" {
 		t.Fatalf("stale broker projection kept priority: result=%#v err=%v", result, err)
+	}
+}
+
+func TestSWINT2CoveredCommissionPreservesUserOverride(t *testing.T) {
+	for _, override := range []bool{false, true} {
+		t.Run(fmt.Sprint(override), func(t *testing.T) {
+			store := newFixtureStore(t, loadFixtureContract(t), bytesOf('f'))
+			store.SetKnownAccounts(map[string]string{fixtureAccountRef: "toss"})
+			if override {
+				if _, err := store.SavePatch(fixtureAccountRef, "toss", "toss.us.stock", map[string]string{"/notional_rate": "0.0005"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			contract, _, err := store.ResolvedContract(fixtureAccountRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := time.Date(2026, 9, 5, 15, 0, 0, 0, time.UTC)
+			input := ResolveInput{Broker: "toss", Market: "US", ListingBoard: "any", InstrumentType: "stock", AccountType: "any", VenueAxis: "any", Side: "sell", Currency: "USD", Price: "100", Quantity: "10", PurchaseAmount: "900", CalculatedAt: at, ProjectionAsOf: at,
+				Observed: &ObservedCost{Mode: "covered_components", Currency: "USD", Price: "100", Quantity: "10", ObservedAt: at,
+					CoveredComponents: map[string]string{"broker_commission": "1", "us_sec_section31": "0.50", "us_finra_taf": "0.25"}},
+			}
+			result, err := contract.Resolve(input)
+			commission, total := "1.00", "1.75"
+			if override {
+				commission, total = "0.50", "1.25"
+			}
+			if err != nil || amountFor(result.Components, "broker_commission") != commission || stringValue(result.TotalCost) != total || amountFor(result.Components, "us_sec_section31") != "0.50" {
+				t.Fatalf("override=%v result=%+v err=%v", override, result, err)
+			}
+		})
 	}
 }
 

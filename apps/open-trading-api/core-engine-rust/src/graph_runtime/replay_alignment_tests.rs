@@ -99,6 +99,20 @@ fn run(
 }
 
 #[test]
+fn swint2_auxiliary_index_year_uses_closed_years_only() {
+    let root = fixture("swint2-year");
+    let rows = vec![bar(day("2024-01-01"), 100.), bar(day("2025-01-01"), 200.), bar(day("2026-01-01"), 300.)];
+    for (threshold, expected) in [(150., 1), (250., 0)] {
+        let mut plan = plan("spx", "1y", false, 0);
+        plan.nodes.get_mut("legacy_entry_condition_1").unwrap().data.insert("right_value".into(), serde_json::json!(threshold));
+        assert_eq!(run(&root, "J", "15m", ts("2026-10-02T14:00:00+09:00"),
+            RuntimeSeriesRef::new("spx", "1y"), rows.clone(), &plan).unwrap(), expected,
+            "annual visibility threshold={threshold}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn daily_base_cannot_see_same_date_us_daily_s1() {
     let root = fixture("s1");
     for direct in [false, true] {

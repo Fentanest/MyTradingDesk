@@ -179,6 +179,32 @@ fn u11_wts_f13_series_closed_offset() {
 }
 
 #[test]
+fn swint2_closed_offset_zero_matches_graph_and_staged_paths() {
+    let candles: Vec<_> = [100., 300., 100.].into_iter().enumerate()
+        .map(|(i, close)| Candle::new(i as i64 * 60, close, close, close, close, 1.)).collect();
+    for (offset, expected) in [(0, true), (1, true), (2, false)] {
+        let yaml = format!("metadata:\n  name: offset parity\nstrategy:\n  id: offset_parity\n  entry:\n    conditions:\n      - indicator: price\n        operator: greater_than\n        value: 200\n        candle_reference: closed_offset\n        candle_offset_bars: {offset}\n");
+        let strategy = parser::parse_yaml_str(&yaml).unwrap();
+        let plan = build_plan_from_strategy(&strategy, &BTreeMap::new()).unwrap().unwrap();
+        let row = WatchBotStockRuntime {
+            graph_state: BTreeMap::from([("position_state".into(), json!("flat"))]),
+            ..Default::default()
+        };
+        let graph = evaluate_graph_plan(&plan, &row, &candles).unwrap();
+        assert_eq!(matches!(graph.action, Action::Buy), expected, "graph offset={offset}");
+        let (entry, _) = crate::strategy::conditions_from_strategy(&strategy).unwrap();
+        assert_eq!(crate::dsl::eval_condition(&entry.unwrap(), &candles), Some(expected), "YAML staged offset={offset}");
+        let builder = json!({"entry":{"logic":"AND","conditions":[{
+            "left":{"type":"price","priceField":"close"},"operator":"greater_than",
+            "right":{"type":"value","value":200},
+            "candleScope":{"reference":"closed_offset","offsetBars":offset}
+        }]}});
+        let (entry, _) = crate::strategy::conditions_from_builder_state(&builder).unwrap();
+        assert_eq!(crate::dsl::eval_condition(&entry.unwrap(), &candles), Some(expected), "builder staged offset={offset}");
+    }
+}
+
+#[test]
 fn u11_wts_auxiliary_offset_boundaries() {
     let yaml = "metadata:\n  name: auxiliary offset boundary\nstrategy:\n  id: aux_offset\n  indicators:\n    - id: sma\n      alias: average\n      params: {period: 2}\n  entry:\n    conditions:\n      - indicator: average\n        operator: crosses_above\n        value: 225\n        series_target: kospi\n        series_timeframe: 1d\n        candle_reference: closed_offset\n        candle_offset_bars: 1\n";
     let plan = build_plan_from_strategy(&parser::parse_yaml_str(yaml).unwrap(), &BTreeMap::new()).unwrap().unwrap();

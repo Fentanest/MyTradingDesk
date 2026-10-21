@@ -51,8 +51,8 @@ test("D43/D57: 오류 원문은 사용자 문구로, 기본 전략 이름은 한
 });
 
 test("P8 검색: 부분·이전 목록은 보존하고 영문 경고를 노출하지 않는다", () => {
-  assert.equal(watchBotSearchNotice({ partial: true, stale: true, warning: "upstream timeout" }), "종목 목록을 불러오는 중 — 일부 결과만 표시 · 이전 목록");
-  assert.equal(watchBotSearchNotice({ warning: "Failed to fetch" }), "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
+  assert.equal(watchBotSearchNotice({ partial: true, stale: true, warning: "upstream timeout" }), "일부 결과만 표시 · 이전 목록");
+  assert.equal(watchBotSearchNotice({ warning: "Failed to fetch" }), "조회 실패 · 일부 결과만 표시");
   assert.equal(watchBotSearchNotice({ partial: false, stale: false }), null);
   assert.equal(watchBotSearchNotice({ stale: true, master_fetched_at: "2026-10-20T15:02:00Z" }), "이전 목록 · 기준 2026-10-21 00:02");
   assert.equal(watchBotSearchNotice({ stale: true }), "이전 목록");

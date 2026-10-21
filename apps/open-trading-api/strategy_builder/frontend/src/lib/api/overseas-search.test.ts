@@ -69,7 +69,7 @@ test("cold 시게이트 partial survives API -> watchlist hook -> rendered statu
       await settle();
       state = render(useWatchlistPreview);
       const panel = () => renderToStaticMarkup(createElement(WatchlistAddPanel, { ...state, onQueryChange: state.setQuery, disabled: false, onAdd: state.addCandidate }));
-      assert.match(panel(), /종목 목록을 불러오는 중 — 일부 결과만 표시/);
+      assert.match(panel(), /일부 결과만 표시/);
       assert.doesNotMatch(panel(), /종목이 없습니다/);
       partial = false;
       await settle();

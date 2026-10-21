@@ -2527,7 +2527,7 @@ impl WatchBotManager {
                             "warning",
                             Some(&row.code),
                             Some(&row.name),
-                            "kill switch active: signal observed but order skipped".to_string(),
+                            "전체 주문 중지 · 신호만 확인".to_string(),
                             updated.config.dry_run,
                             None,
                         ),
@@ -4269,7 +4269,7 @@ mod tests {
         assert_eq!(job.account.available_cash, None);
         assert_eq!(job.account_positions[0].quantity, 2);
         assert_eq!(job.runtime.total_cycles, 1);
-        assert!(job.events.iter().any(|e| e.message.contains("kill switch active")), "protection decision not reached: {:?}", job.events);
+        assert!(job.events.iter().any(|e| e.message == "전체 주문 중지 · 신호만 확인"), "protection decision not reached: {:?}", job.events);
         assert_eq!(job.runtime.total_orders, 0);
     }
 

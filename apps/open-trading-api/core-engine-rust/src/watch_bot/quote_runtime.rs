@@ -807,6 +807,17 @@ impl WatchBotManager {
         message: &str,
         reconnects: u64,
     ) -> Result<(), String> {
+        // Transport diagnostics stay in logs; event_sources is a public DTO.
+        let display_message = match status {
+            "connecting" => "연결 중",
+            "connected" => "연결됨",
+            "reconnecting" => "재연결 중",
+            _ => message,
+        };
+        if display_message != message {
+            tracing::debug!(source_name, status, detail = message, "event source status");
+        }
+        let message = display_message;
         let key = workspace_key(user_id, mode, workspace_kind);
         let mut guard = self.inner.lock().await;
         let workspace = available_workspace_mut(&mut guard, &key, user_id, mode, workspace_kind)?;

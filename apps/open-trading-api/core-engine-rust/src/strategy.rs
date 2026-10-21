@@ -187,7 +187,7 @@ pub fn conditions_from_builder_state_staged(state: &Value) -> Result<StageCondit
                 expr.compare_scalar = raw.get("compareScalar").and_then(Value::as_f64);
                 expr.compare_operation = raw.get("compareOperation").and_then(Value::as_str).map(str::to_string);
                 if raw["candleScope"]["reference"].as_str() == Some("closed_offset") {
-                    expr.candle_offset_bars = raw["candleScope"]["offsetBars"].as_u64().unwrap_or(1) as usize;
+                    expr.candle_offset_bars = raw["candleScope"]["offsetBars"].as_u64().unwrap_or(1).max(1) as usize;
                 }
             }
         }
@@ -346,7 +346,7 @@ pub fn conditions_from_strategy_staged_with_params(s: &KisStrategy, overrides: &
                 // Candlestick lowering already shifts the native source series.
                 // Only other conditions still need the expression cursor offset.
                 if raw.candlestick.is_none() && raw.candle_reference.as_deref() == Some("closed_offset") {
-                    expr.candle_offset_bars = raw.candle_offset_bars.as_ref().and_then(YamlValue::as_u64).unwrap_or(1) as usize;
+                    expr.candle_offset_bars = raw.candle_offset_bars.as_ref().and_then(YamlValue::as_u64).unwrap_or(1).max(1) as usize;
                 }
             }
         }

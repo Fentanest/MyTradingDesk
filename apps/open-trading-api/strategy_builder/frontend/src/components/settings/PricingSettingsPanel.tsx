@@ -124,18 +124,18 @@ export function pricingAccountListNote(settings: Pick<PricingSettings, "accounts
 
 type AccountMessage = { account: string; text: string };
 
-// Write failures show a status and the HTTP number, never the gateway's internal message or code.
+// A lost response does not establish whether the write reached the server.
 export function writeFailureText(cause: unknown): string {
-  if (!(cause instanceof ApiError)) return "저장 실패";
+  if (!(cause instanceof ApiError)) return "저장 결과 미확인";
   if (cause.statusCode === 401 || cause.statusCode === 403) return "관리자 인증 실패";
-  if (cause.statusCode === 409) return `저장 실패 · 다시 조회 후 시도 (HTTP ${cause.statusCode})`;
-  return `저장 실패 (HTTP ${cause.statusCode})`;
+  if (cause.statusCode === 409) return "저장 실패 · 다시 조회 후 시도";
+  if (cause.statusCode >= 400 && cause.statusCode < 500) return "저장 실패";
+  return "저장 결과 미확인";
 }
 
-// Load failures show only a status and the HTTP number, never the raw server/browser text.
 function loadFailureText(cause: unknown): string {
   if (cause instanceof ApiError && cause.payload?.code === "accounts_unavailable") return "계좌 목록 미확인";
-  return cause instanceof ApiError ? `비용 설정 조회 실패 (HTTP ${cause.statusCode})` : "비용 설정 조회 실패";
+  return "비용 설정 조회 실패";
 }
 
 export function PricingSettingsPanel() {

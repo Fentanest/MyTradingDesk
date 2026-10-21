@@ -56,7 +56,7 @@ test("B3: saved job start/run-now preserve the backend period rejection without 
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   const methods: string[] = [];
-  const reason = "평균: period 241 > 240. 일봉은 최근 400일만 받아 이 기간은 계산할 수 없습니다";
+  const reason = "평균: 봉 부족(확보 240봉)";
   globalThis.fetch = async (_url, init) => {
     methods.push(init?.method ?? "GET");
     return new Response(JSON.stringify({ status: "error", message: reason }), { status: 200 });

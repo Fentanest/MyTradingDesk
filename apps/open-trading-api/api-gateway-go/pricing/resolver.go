@@ -192,7 +192,7 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		conservative = false
 		commissionReason = ""
 	}
-	if observed, ok := covered["broker_commission"]; ok {
+	if observed, ok := covered["broker_commission"]; ok && commission.source != "overlay" {
 		commission = resolvedAmount{amount: observed, currency: input.Currency, status: "observed", source: "broker"}
 		conservative = false
 		commissionReason = ""

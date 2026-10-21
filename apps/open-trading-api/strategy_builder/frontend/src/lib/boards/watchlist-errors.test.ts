@@ -45,9 +45,11 @@ test("watchlist display hides internal sector markers, exchange codes and Englis
   assert.equal(watchlistSectorText("빅테크"), "빅테크");
   assert.equal(exchangeDisplayName("NAS"), "나스닥");
   assert.equal(exchangeDisplayName("KOSDAQ"), "코스닥");
-  assert.equal(overseasSearchNotice({ partial: true, warning: "master load failed: timeout" }), "종목 목록을 불러오는 중 — 일부 결과만 표시");
+  assert.equal(overseasSearchNotice({ partial: true, warning: "master load failed: timeout" }), "일부 결과만 표시");
   assert.equal(overseasSearchNotice({ stale: true }), "이전 목록");
-  assert.equal(overseasSearchNotice({ warning: "ls master unavailable" }), "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
+  assert.equal(overseasSearchNotice({ partial: true, stale: true, master_fetched_at: "2026-10-20T15:02:00Z" }), "일부 결과만 표시 · 이전 목록 · 기준 2026-10-21 00:02");
+  assert.equal(overseasSearchNotice({ stale: true, master_fetched_at: "invalid" }), "이전 목록");
+  assert.equal(overseasSearchNotice({ warning: "ls master unavailable" }), "조회 실패 · 일부 결과만 표시");
   assert.equal(overseasSearchNotice({ partial: false, stale: false }), null);
 });
 

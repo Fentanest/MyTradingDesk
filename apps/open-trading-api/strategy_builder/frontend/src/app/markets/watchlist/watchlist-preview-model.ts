@@ -33,6 +33,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { formatKstTimestamp } from "../../../lib/markets/shared/desk-format";
 import { useLiveBoard, type LiveBoardState } from "@/lib/boards/live-boards";
 import {
   getDomesticTrendWatchlist,
@@ -165,13 +166,16 @@ export function watchlistSectorText(raw: string | null | undefined): string | nu
   return sector;
 }
 
-/** 미장 검색 상태 문구 — 서버 영문 warning 원문은 내지 않는다. 기준 시각은 아직 전달되지 않아 생략한다. */
-export function overseasSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string } | null): string | null {
+/** 요청이 끝난 부분 결과와 이전 목록의 실제 기준시각을 표시한다. */
+export function overseasSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string; master_fetched_at?: string } | null): string | null {
   if (!result) return null;
-  if (result.partial) return "종목 목록을 불러오는 중 — 일부 결과만 표시";
-  if (result.stale) return "이전 목록";
-  if (result.warning) return "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시";
-  return null;
+  const asOf = result.master_fetched_at && Number.isFinite(Date.parse(result.master_fetched_at))
+    ? formatKstTimestamp(result.master_fetched_at, { date: true }).replace(/ KST$/, "") : null;
+  return [
+    result.partial ? "일부 결과만 표시" : null,
+    result.stale ? `이전 목록${asOf ? ` · 기준 ${asOf}` : ""}` : null,
+    !result.partial && result.warning ? "조회 실패 · 일부 결과만 표시" : null,
+  ].filter(Boolean).join(" · ") || null;
 }
 
 /** partial 응답 뒤 같은 검색어를 다시 조회하기까지의 지연 — 게이트웨이가 늦은 확인 결과를 다음 조회에 싣는다. */

@@ -183,9 +183,9 @@ export function watchBotSearchNotice(result: { partial?: boolean; stale?: boolea
   const asOf = result.master_fetched_at && Number.isFinite(Date.parse(result.master_fetched_at))
     ? formatKstTimestamp(result.master_fetched_at, { date: true }).replace(/ KST$/, "") : null;
   return [
-    result.partial ? "종목 목록을 불러오는 중 — 일부 결과만 표시" : null,
+    result.partial ? "일부 결과만 표시" : null,
     result.stale ? `이전 목록${asOf ? ` · 기준 ${asOf}` : ""}` : null,
-    !result.partial && result.warning ? "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시" : null,
+    !result.partial && result.warning ? "조회 실패 · 일부 결과만 표시" : null,
   ].filter(Boolean).join(" · ") || null;
 }
 

@@ -6,10 +6,18 @@ import yaml from "js-yaml";
 import { parseYamlToBuilderState } from "./yamlImporter";
 import { buildYamlString } from "./yamlSerializer";
 
+type FixtureDocument = {
+  metadata?: Record<string, string | Date>;
+  strategy: { entry: { conditions: Array<Record<string, unknown> & { operator: string }> } };
+  version?: string;
+  risk?: unknown;
+};
+
 function semanticTree(text: string) {
-  const doc = yaml.load(text) as any;
+  const doc = yaml.load(text) as FixtureDocument;
   for (const key of ["created_at", "updated_at"]) {
-    if (doc.metadata?.[key] != null) doc.metadata[key] = new Date(doc.metadata[key]).toISOString();
+    const value = doc.metadata?.[key];
+    if (value != null) doc.metadata![key] = new Date(value instanceof Date ? value.getTime() : value).toISOString();
   }
   return doc;
 }
@@ -45,7 +53,7 @@ for (const [extra, code] of [
   [{typo: true}, "UNKNOWN_EXECUTION_KEY"],
   [{operator: "greater_than_or_equal"}, "OPERATOR_UNSUPPORTED"],
 ] as const) test(`document rejects ${code}`, () => {
-  const doc = yaml.load(fs.readFileSync(path.join(fixtures, "F01-basic-roundtrip.kis.yaml"), "utf8")) as any;
+  const doc = yaml.load(fs.readFileSync(path.join(fixtures, "F01-basic-roundtrip.kis.yaml"), "utf8")) as FixtureDocument;
   Object.assign(doc.strategy.entry.conditions[0], extra);
   assert.throws(() => parseYamlToBuilderState(yaml.dump(doc)), new RegExp(code));
 });
@@ -66,7 +74,7 @@ for (const name of ["F02-rhs-operator", "F05-first-cross"]) test(`U2 condition f
 
 // SPL 계약 1.2: F18 builder_import 기대(코드·경로 정확히), F15~F17 risk 왕복.
 const readJson = (name: string) => JSON.parse(fs.readFileSync(path.join(fixtures, name), "utf8"));
-const f18Documents = new Map<string, unknown>(readJson("F18-scope-write-reject.json").cases.map((c: any) => [c.id, c.document]));
+const f18Documents = new Map<string, unknown>(readJson("F18-scope-write-reject.json").cases.map((c: { id: string; document: unknown }) => [c.id, c.document]));
 for (const c of readJson("F18-scope-write-reject.expected.json").cases) test(`F18 builder_import ${c.id}`, () => {
   const source = yaml.dump(f18Documents.get(c.id));
   const expected = c.expected.builder_import;
@@ -81,7 +89,7 @@ for (const c of readJson("F18-scope-write-reject.expected.json").cases) test(`F1
 test("F15~F17 1.2 risk survives builder import/export", () => {
   for (const name of ["F15-protect-exit", "F16-daily-buys", "F17-bull-partial-sell"]) {
     for (const c of readJson(`${name}.json`).cases) {
-      const saved = yaml.load(buildYamlString(parseYamlToBuilderState(yaml.dump(c.document)).state)) as any;
+      const saved = yaml.load(buildYamlString(parseYamlToBuilderState(yaml.dump(c.document)).state)) as FixtureDocument;
       assert.equal(saved.version, "1.2");
       assert.deepEqual(saved.risk, c.document.risk, c.id);
     }
