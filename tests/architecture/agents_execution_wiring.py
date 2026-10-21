@@ -73,6 +73,13 @@ def test_agents_board_uses_live_meta_and_all_execution_mutations():
     for source in (page, auth):
         assert "localStorage" not in source
         assert "sessionStorage" not in source
+    # SW-P21-F4: the only browser-storage user is the pending-submit record; it keeps request input, never the operator token.
+    pending = (frontend / "app" / "markets" / "agents" / "pending-submit.ts").read_text(encoding="utf-8")
+    pending_code = code_without_comments(pending)
+    assert "localStorage" not in pending_code
+    for secret_marker in ("token", "Token", "Authorization", "operator"):
+        assert secret_marker not in pending_code
+    assert normalize_source("pendingSubmits.pendingFor(payload, display)", language="ts") in normalize_source(page, language="ts")
     assert normalize_source('!operatorToken.trim()', language="ts") in normalize_source(page, language="ts")
     assert "tradingAgentsSectionReportDocxPath" in page
     assert "tradingAgentsAgentReportDocxPath" in page

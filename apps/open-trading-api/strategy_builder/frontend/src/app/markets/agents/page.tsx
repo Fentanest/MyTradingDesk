@@ -73,7 +73,7 @@ import {
   type StatusTone,
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
-import { clearPendingSubmit, createOutcome, pendingFor, readPendingSubmit, type PendingSubmit } from "./pending-submit";
+import { pendingSubmits, settlesOnError, type PendingSubmit } from "./pending-submit";
 import { OperatorAuthDialog } from "./OperatorAuthDialog";
 import styles from "./agents.module.css";
 import { formatNumber, formatKstTimestamp } from "@/generated/frontend-shared/utils/desk-format";
@@ -220,7 +220,9 @@ export default function AgentsBoardPage() {
   const nameLookups = useRef(createNameLookups());
   const submitGate = useRef(createFlightGate());
   // 결과가 확정되지 않은 생성 요청(세션 저장소). 목록이 갱신될 때마다 다시 읽는다 — 이전 화면의 응답이 늦게 확정했을 수 있다.
-  const [pendingSubmit, setPendingSubmit] = useState<PendingSubmit | null>(null);
+  const [pendingList, setPendingList] = useState<PendingSubmit[]>([]);
+  // 「알림 닫기」는 알림만 숨긴다 — 요청 기록(번호)은 결과가 확정될 때까지 남는다.
+  const [hiddenPending, setHiddenPending] = useState<ReadonlySet<string>>(() => new Set());
   const [operatorToken, setOperatorToken] = useState("");
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [mutation, setMutation] = useState<MutationState>({
@@ -279,7 +281,7 @@ export default function AgentsBoardPage() {
   );
   const syncedAtMs = board.syncedAt?.getTime() ?? 0;
   useEffect(() => {
-    setPendingSubmit(readPendingSubmit());
+    setPendingList(pendingSubmits.list());
   }, [syncedAtMs]);
   useEffect(() => {
     if (!nameTickers) return;
@@ -526,29 +528,40 @@ export default function AgentsBoardPage() {
       anthropic_effort: form.provider === "anthropic" ? form.anthropicEffort : null,
     };
     // 같은 입력이 확인되지 않은 채 남아 있으면(응답 유실·화면 재진입) 그 요청 번호를 다시 쓴다.
-    await sendCreate(pendingFor(payload, display), token);
+    await sendCreate(pendingSubmits.pendingFor(payload, display), token);
   };
 
-  /** 생성 요청 전송. 확정 실패(서버 응답)만 기록을 지우고, 불확실하면 같은 번호를 남겨 목록부터 다시 본다. */
+  /**
+   * 생성 요청 전송. 기록은 성공 응답 또는 최초 전송의 검증 거절(400/422)에서만 지운다.
+   * 그 밖의 거절·망 오류는 같은 번호를 남겨, 같은 입력으로 다시 시작하면 같은 번호로 보낸다.
+   */
   const sendCreate = async (pending: PendingSubmit, token: string) => {
+    const attempt = pendingSubmits.markAttempt(pending);
     const payload: TradingAgentsCreateRunRequest = { ...pending.payload, client_request_id: pending.id };
-    setPendingSubmit(pending);
+    setPendingList(pendingSubmits.list());
     try {
       const response = await createTradingAgentsRun(payload, token);
-      clearPendingSubmit(pending.id);
-      setPendingSubmit(null);
+      pendingSubmits.resolve(pending.id);
       setSelectedId(response.run_id);
       setMutation((previous) => ({ ...previous, message: `${pending.display} 분석을 대기열에 등록했습니다.`, error: null }));
       await refreshBoard();
     } catch (error) {
-      if (createOutcome(error) === "failed") {
-        clearPendingSubmit(pending.id);
-        setPendingSubmit(null);
+      const answered = typeof (error as { statusCode?: unknown } | null)?.statusCode === "number";
+      if (settlesOnError(error, attempt)) {
+        pendingSubmits.resolve(pending.id);
         setMutation((previous) => ({ ...previous, message: null, error: requestErrorText(error) }));
-        return;
+      } else {
+        setMutation((previous) => ({
+          ...previous,
+          message: null,
+          error: answered
+            ? `${requestErrorText(error)} 같은 입력으로 다시 시작하면 같은 요청으로 보냅니다.`
+            : `${pending.display} 분석 요청의 접수 여부 확인 중 — 실행 내역에서 확인하세요.`,
+        }));
+        await refreshBoard();
       }
-      setMutation((previous) => ({ ...previous, message: null, error: `${pending.display} 분석 요청의 접수 여부 확인 중 — 실행 내역에서 확인하세요.` }));
-      await refreshBoard();
+    } finally {
+      setPendingList(pendingSubmits.list());
     }
   };
 
@@ -569,10 +582,9 @@ export default function AgentsBoardPage() {
     });
 
   const dismissPending = (pending: PendingSubmit) => {
-    clearPendingSubmit(pending.id);
-    setPendingSubmit(null);
-    setMutation((previous) => ({ ...previous, error: null }));
+    setHiddenPending((previous) => new Set(previous).add(pending.id));
   };
+  const visiblePending = pendingList.filter((pending) => !hiddenPending.has(pending.id));
 
   const cancelSelected = async () => {
     if (!selected || source !== "live") return;
@@ -919,13 +931,13 @@ export default function AgentsBoardPage() {
               {form.provider === "anthropic" ? <div className="ds-field"><span className="ds-label">Anthropic 추론 강도</span><select className="ds-select" value={form.anthropicEffort} onChange={(event) => setForm({ ...form, anthropicEffort: event.target.value })}><option value="low">낮음</option><option value="medium">보통</option><option value="high">높음</option></select></div> : null}
             </div>
             <div className="ds-row" style={{ flexWrap: "wrap" }}><label className="ds-row ds-data-sm"><input type="checkbox" checked={form.checkpointEnabled} onChange={(event) => setForm({ ...form, checkpointEnabled: event.target.checked })} /> 중단된 분석 이어서 실행</label><label className="ds-row ds-data-sm"><input type="checkbox" checked={form.clearCheckpoints} onChange={(event) => setForm({ ...form, clearCheckpoints: event.target.checked })} /> 이전 진행 기록을 지우고 처음부터</label></div>
-            {pendingSubmit && mutation.busy !== "create" ? (
-              <div className="ds-row" role="status" style={{ flexWrap: "wrap", color: "var(--ds-warning)" }} data-testid="agents-pending-submit">
-                <span className="ds-data-sm">접수 확인되지 않은 요청: {pendingSubmit.display} — 실행 내역에서 확인하세요. 같은 입력으로 다시 시작하면 같은 요청으로 보냅니다.</span>
-                <button className="ds-btn ds-btn--sm ds-btn--utility" type="button" disabled={!operatorToken.trim()} onClick={() => void resendPending(pendingSubmit)}>같은 요청 다시 보내기</button>
-                <button className="ds-btn ds-btn--sm ds-btn--utility" type="button" onClick={() => dismissPending(pendingSubmit)}>확인함 · 알림 닫기</button>
+            {mutation.busy !== "create" ? visiblePending.map((pending) => (
+              <div key={pending.id} className="ds-row" role="status" style={{ flexWrap: "wrap", color: "var(--ds-warning)" }} data-testid="agents-pending-submit">
+                <span className="ds-data-sm">접수 확인되지 않은 요청: {pending.display} — 실행 내역에서 확인하세요. 같은 입력으로 다시 시작하면 같은 요청으로 보냅니다.</span>
+                <button className="ds-btn ds-btn--sm ds-btn--utility" type="button" disabled={!operatorToken.trim()} onClick={() => void resendPending(pending)}>같은 요청 다시 보내기</button>
+                <button className="ds-btn ds-btn--sm ds-btn--utility" type="button" onClick={() => dismissPending(pending)}>알림 닫기</button>
               </div>
-            ) : null}
+            )) : null}
             <div className="ds-row" style={{ flexWrap: "wrap" }}><button className="ds-btn ds-btn--primary" type="submit" disabled={source !== "live" || mutation.busy !== null || !operatorToken.trim() || !providerReady}>{mutation.busy === "create" ? "등록 중…" : "분석 시작"}</button><span className="ds-hint" style={!providerReady ? { color: "var(--ds-danger)" } : undefined}>{!providerReady ? "키가 설정된 AI 서비스를 선택해야 실행할 수 있습니다." : !operatorToken.trim() ? "분석을 시작하려면 관리자 인증이 필요합니다." : "확인 창에서 한 번 더 확인한 뒤 대기열에 등록합니다."}</span></div>
           </form>
         )}
