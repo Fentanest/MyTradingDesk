@@ -33,8 +33,9 @@
 #     scripts/tz-matrix-test.sh all          # rust/python 포함(느림)
 #     scripts/tz-matrix-test.sh all --strict # 미실행·균일 실패·flaky도 실패
 #
-# 기본 판정은 기존 계약대로 TZ별 차이만 nonzero다. `--strict`는 최종 게이트용으로,
-# 시간대 결함뿐 아니라 flaky·균일 실패·미실행도 검증 미완료로 보고 nonzero를 반환한다.
+# 기본 판정은 기존 계약대로 TZ별 차이만 nonzero다(진단용). `--strict`는 검증용으로,
+# 시간대 결함뿐 아니라 flaky·균일 실패·미실행·0건 실행도 검증 미완료로 보고 nonzero를
+# 반환한다. validate-all.sh 는 baseline·full 모두 `--strict` 로 부른다.
 # 실패하면 그 스위트를 그 `TZ` 로 직접 돌려 어느 테스트인지 본다.
 
 set -uo pipefail
@@ -72,7 +73,7 @@ mkdir -p "$TZ_MATRIX_GO_CACHE"
 run_python_suite() (
 	app="$1"
 	shift
-	source_dir=$(mktemp -d /tmp/mytradingdesk-tz-source.XXXXXX) || return
+	source_dir=$(mktemp -d "${TMPDIR:-/tmp}/mytradingdesk-tz-source.XXXXXX") || return
 	trap 'rm -rf "$source_dir"' EXIT
 	tar -C "$ROOT/apps/$app" --exclude='.env*' --exclude='data' -cf - . |
 	    tar -C "$source_dir" -xf - || return
@@ -84,8 +85,10 @@ run_python_suite() (
 run_suite() {
 	case "$1" in
 	n13-u9) (cd "$ROOT/apps/open-trading-api/strategy_builder/frontend" && node --import tsx --test src/components/board/indices/*.test.ts src/components/markets/shared/desk/live/relative-strength*.test.ts) ;;
-	feed)      (cd "$ROOT/apps/open-trading-api/ls-market-feed"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 ./... ) ;;
-	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 ./... ) ;;
+	# Go 는 `-v` 로 돌린다 — 기본 출력은 전부 t.Skip 인 패키지도 `ok` 한 줄이라
+	# (예: REDIS_TEST_URL 없이 Redis 시험만 있는 패키지) 실행 여부를 셀 수 없다.
+	feed)      (cd "$ROOT/apps/open-trading-api/ls-market-feed"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
+	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
 	engine)    (cd "$ROOT/apps/open-trading-api/core-engine-rust" && cargo test --locked -j 4 -q -- --test-threads=4 ) ;;
 	# 국장 시계 계약만 의존 없이 고정한 것. 전체 pytest 스위트는 외부 의존이 무거워
 	# 이 환경에서 수집되지 않으므로(requests 등), 계약 자체를 unittest 로 분리했다.
@@ -119,6 +122,96 @@ run_suite() {
 	    -c 'pip install --quiet pytest >/dev/null 2>&1; python -m pytest -q --ignore-glob="tests/test_doc_sync_*"' ;;
 	*) echo "unknown suite: $1" >&2; return 2 ;;
 	esac
+}
+
+# 존별 결과 비교용 서명: **실패한 시험 이름 집합**만 남긴다.
+#
+# 실행 시간(`--- FAIL: TestX (0.01s)`, `FAIL<TAB>pkg<TAB>18.5s`)은 존마다 달라지므로
+# 지운다 — 남기면 같은 실패가 "존마다 다르다" 로 읽힌다. 러너별 실패 행:
+#   go       `--- FAIL: 이름 (시간)`(하위 시험은 들여쓰기), `FAIL<TAB>패키지 ...`
+#   rust     `---- 모듈::이름 stdout ----`(-q 에서도 출력된다)
+#   pytest   `FAILED 경로::이름[파라미터] - 메시지`, `ERROR ...`(파라미터는 공백이 있어도
+#            첫 `]` 까지 보존, 메시지는 버린다)
+#   unittest `FAIL: 이름 (모듈.클래스.이름)`, `ERROR: ...`
+#   node     `not ok N - 이름`(비TTY TAP)
+failure_signature() {
+	sed -nE \
+		-e 's/^[[:space:]]*--- FAIL: ([^[:space:]]+).*/go:\1/p' \
+		-e 's/^FAIL[[:space:]]+([^[:space:]]+).*/go-pkg:\1/p' \
+		-e 's/^---- (.+) std(out|err) ----$/rust:\1/p' \
+		-e 's/^(FAILED|ERROR) ([^[:space:]]+::[^[:space:][]+(\[[^]]*\])?).*/pytest:\2/p' \
+		-e 's/^(FAIL|ERROR): (.+)$/unittest:\2/p' \
+		-e 's/^[[:space:]]*not ok [0-9]+ - (.+)$/node:\1/p' |
+		sort -u | tr '\n' ';'
+}
+
+# Go `-v` 출력의 패키지별 집계. `go test` 는 패키지 출력을 묶어서 찍고 각 묶음은
+# `ok|FAIL<TAB>패키지` 로 끝난다. 하위 시험이 있는 상위 시험은 하위가 전부 건너뛰어도
+# `--- PASS` 이므로 **말단 시험의 PASS** 만 센다. 출력: `pass <말단 통과 수>` 한 줄과
+# 시험은 있었으나 말단 통과·실패가 모두 0 인(전부 건너뛴) 패키지마다 `skip-only <패키지>`.
+go_census() {
+	awk '
+	function flush(pkg,   i, k, passes, fails) {
+		passes = 0; fails = 0
+		for (i = 1; i <= cnt; i++) {
+			if (st[i] == "PASS" && !(nm[i] in parent)) passes++
+			if (st[i] == "FAIL") fails++
+		}
+		total += passes
+		if (cnt > 0 && passes == 0 && fails == 0) print "skip-only " pkg
+		for (k in parent) delete parent[k]
+		cnt = 0
+	}
+	/^[[:space:]]*--- (PASS|SKIP|FAIL): / {
+		line = $0
+		sub(/^[[:space:]]*--- /, "", line)
+		cnt++
+		st[cnt] = substr(line, 1, 4)
+		sub(/^[A-Z]+: /, "", line)
+		sub(/ .*/, "", line)
+		nm[cnt] = line
+		while (sub(/\/[^\/]*$/, "", line)) parent[line] = 1
+		next
+	}
+	/^(ok|FAIL)[[:space:]]+[^[:space:]]+/ { flush($2); next }
+	END { print "pass " total + 0 }
+	' <<<"$1"
+}
+
+# 실제로 시험이 1건 이상 **통과까지** 돌았다는 흔적. 통과(exit 0)인데 이것이 없으면
+# 0건 실행이다. 건너뜀(skip)·todo 는 실행 증거가 아니다:
+#   go       go_census 의 말단 PASS 수(N≥1). 패키지 하나라도 전부 건너뛰면 classify_run 이 0건
+#   rust·pytest `N passed`(N≥1; `0 passed; 3 ignored`, `3 skipped` 는 제외)
+#   node TAP `# pass N`(N≥1; `ok 1 - x # SKIP` 행은 셈하지 않는다)
+#   unittest `Ran N tests` 이고 `OK (skipped=N)` 로 전부 건너뛴 경우가 아닐 때
+# 출력은 파이프가 아니라 here-string 으로 넘긴다 — `pipefail` 아래에서 `grep -q` 가 일찍
+# 끝나면 앞쪽 쓰기가 SIGPIPE(141)로 끝나 일치를 불일치로 읽을 수 있다.
+ran_any_test() {
+	local hits ran_n skipped_n go_pass
+	hits=$(grep -cE '(^|[^0-9])[1-9][0-9]* passed|^# pass [1-9]' <<<"$1")
+	go_pass=$(go_census "$1" | sed -n 's/^pass //p')
+	[ "${go_pass:-0}" -gt 0 ] && hits=$((hits + 1))
+	ran_n=$(sed -nE 's/^Ran ([0-9]+) tests? in .*/\1/p' <<<"$1" | tail -1)
+	skipped_n=$(sed -nE 's/^OK \(skipped=([0-9]+)\)$/\1/p' <<<"$1" | tail -1)
+	[ "${ran_n:-0}" -gt "${skipped_n:-0}" ] && hits=$((hits + 1))
+	[ "${hits:-0}" -gt 0 ]
+}
+
+# 실행 불가(러너·의존 없음, 수집 실패)인지.
+is_not_run() {
+	grep -qE "No module named (pytest|cargo)|command not found|errors during collection" <<<"$1"
+}
+
+# 한 번 실행한 결과를 `skip` / `zero` / `<exit>:<서명>` 하나로 요약한다.
+classify_run() {
+	local out="$1" rc="$2"
+	if is_not_run "$out"; then
+		echo "skip"
+	elif [ "$rc" -eq 0 ] && { ! ran_any_test "$out" || grep -q '^skip-only ' <<<"$(go_census "$out")"; }; then
+		echo "zero"
+	else
+		echo "${rc}:$(failure_signature <<<"$out")"
+	fi
 }
 
 FAST=(feed gateway context agents)
@@ -160,74 +253,97 @@ echo
 # 스크립트가 시간대 결함이라고 말했다. 그 오판은 없는 버그를 쫓게 만든다.
 fail=0        # 존마다 결과가 갈린 스위트 (= 진짜 시간대 결함)
 uniform=0     # 네 존에서 똑같이 실패한 스위트 (= 시간대 무관, 별개 문제)
-flaky=0       # 대조군도 흔들린 스위트 (= 비결정적, 시간대 판정 불가)
-skip=0
+flaky=0       # 대조군(같은 존 재실행)이 첫 실행과 다른 스위트 (= 비결정적, 시간대 판정 불가)
+skip=0        # 미실행·0건 실행이 있는 스위트 (= 검사 안 됨)
 for suite in "${SUITES[@]}"; do
 	echo "════ $suite"
-	suite_results=""
+	# 존별 요약. **배열로 비교한다** — 서명에는 공백이 들어간다(`--- FAIL: X`). 종전에는
+	# 문자열을 따옴표 없이 단어 분할해 비교해서, 네 존에서 똑같은 실패도 조각끼리
+	# 달라 "시간대 결함" 이 됐다(2026-10-20 시험 Redis 6417 F2 fixture 실측).
+	# strict 에서 feed·gateway 는 Redis 시험 환경이 필수다. 없으면 Redis 시험이 패키지
+	# 안에서 t.Skip 되고(일반 시험과 섞여 있어 패키지는 통과) 검사되지 않은 채 남는다.
+	no_redis=0
+	case "$suite" in
+	feed|gateway) [ $STRICT -ne 0 ] && [ -z "${REDIS_TEST_URL:-}" ] && no_redis=1 ;;
+	esac
+	zone_results=()
 	for tz in "${ZONES[@]}"; do
+		if [ $no_redis -eq 1 ]; then
+			zone_results+=("skip")
+			printf "   %-20s ⏭  미실행 — Redis 시험 환경 없음(REDIS_TEST_URL 미설정, 검사 안 됨)\n" "TZ=$tz"
+			continue
+		fi
 		# TZ 는 호스트 프로세스와 컨테이너 양쪽에 걸어야 한다(docker 스위트용).
 		out=$(TZ="$tz" TZ_MATRIX_ZONE="$tz" run_suite "$suite" 2>&1)
 		rc=$?
-		# **실행 불가를 통과로 읽지 않는다.** 러너가 없거나 수집이 깨지면 아무 검사도
-		# 하지 않은 것인데, 침묵을 성공으로 표시하면 "덮었다" 는 착각만 남는다.
-		if echo "$out" | grep -qE "No module named (pytest|cargo)|command not found|errors during collection"; then
-			skip=1
-			printf "   %-20s ⏭  미실행 — 러너/의존 없음(검사 안 됨)\n" "TZ=$tz"
-			continue
-		fi
-		# 존별 결과를 모은다 — 실패한 테스트 이름 집합으로 비교해야 "같은 실패" 를
-		# 판별할 수 있다(개수만 보면 불안정 테스트에 흔들린다).
-		signature=$(echo "$out" | grep -E "^FAILED|^--- FAIL" | sort | tr '\n' ';')
-		suite_results="${suite_results}[${rc}:${signature}]"
-		if [ $rc -eq 0 ]; then
-			printf "   %-20s ✅ 통과\n" "TZ=$tz"
-		else
-			printf "   %-20s ❌ 실패 (exit %d)\n" "TZ=$tz" "$rc"
+		result=$(classify_run "$out" "$rc")
+		zone_results+=("$result")
+		# Go 의 건너뛴 시험 수(-v 의 `--- SKIP`). 통과·실패 줄 옆에 그대로 보인다.
+		skipped=$(grep -cE '^[[:space:]]*--- SKIP: ' <<<"$out")
+		skipped_note=""
+		[ "${skipped:-0}" -gt 0 ] && skipped_note=" · 건너뜀 ${skipped}"
+		# **실행 불가·0건을 통과로 읽지 않는다.** 아무 검사도 하지 않은 것인데, 침묵을
+		# 성공으로 표시하면 "덮었다" 는 착각만 남는다.
+		case "$result" in
+		skip) printf "   %-20s ⏭  미실행 — 러너/의존 없음(검사 안 됨)\n" "TZ=$tz" ;;
+		zero)
+			printf "   %-20s ⏭  0건 실행 — 돌아간 시험이 없다(검사 안 됨)%s\n" "TZ=$tz" "$skipped_note"
+			go_census "$out" | sed -n 's/^skip-only /        전부 건너뜀: /p' | head -5
+			;;
+		0:*)  printf "   %-20s ✅ 통과%s\n" "TZ=$tz" "$skipped_note" ;;
+		*)
+			printf "   %-20s ❌ 실패 (exit %d)%s\n" "TZ=$tz" "$rc" "$skipped_note"
 			# 실패한 테스트 이름만 추려 보여준다 — 전문은 직접 돌려서 본다.
-			echo "$out" | grep -E "^(---|\s+---) FAIL|^FAIL|panicked at|^E   |assert" | head -8 | sed 's/^/        /'
-		fi
+			echo "$out" | grep -E "^(---|\s+---) FAIL|^FAIL|^---- .* stdout ----|panicked at|^E   |assert" | head -8 | sed 's/^/        /'
+			;;
+		esac
 	done
-	# **대조군: 같은 존을 한 번 더 돌린다.**
+	# **대조군: 첫 존을 한 번 더 돌린다.**
 	#
 	# 존마다 결과가 다르다고 바로 "시간대 결함" 이라 판정하면 안 된다 — 스위트 자체가
 	# 비결정적이면 존과 무관하게 매 실행이 달라진다. 실측으로 밟았다: context-full 이
-	# **같은 UTC 에서** 5 failed → 2 failed 로 갈렸고(망 지연에 흔들리는 budget/timeout
-	# 테스트), 그런데도 스크립트는 "시간대 결함" 이라고 말했다. 없는 버그를 쫓게 만든다.
-	#
-	# 그래서 첫 존을 한 번 더 돌려 **같은 결과가 나오는지** 먼저 본다. 대조군이 흔들리면
-	# 그 스위트로는 시간대를 판정할 수 없다.
+	# **같은 UTC 에서** 5 failed → 2 failed 로 갈렸다(망 지연에 흔들리는 budget/timeout
+	# 테스트). 네 존이 같아도 대조군만 다르면(예: 네 존 통과 뒤 재실행 실패) 역시
+	# 비결정적이다 — 통과로 읽지 않는다.
 	control_tz="${ZONES[0]}"
-	control_out=$(TZ="$control_tz" TZ_MATRIX_ZONE="$control_tz" run_suite "$suite" 2>&1)
-	control_rc=$?
-	control_sig="[${control_rc}:$(echo "$control_out" | grep -E "^FAILED|^--- FAIL" | sort | tr '\n' ';')]"
-	first_sig=$(echo "$suite_results" | grep -o '^\[[^]]*\]')
-	nondeterministic=0
-	if [ -n "$first_sig" ] && [ "$control_sig" != "$first_sig" ]; then
-		nondeterministic=1
+	if [ $no_redis -eq 1 ]; then
+		control_result="skip"
+	else
+		control_out=$(TZ="$control_tz" TZ_MATRIX_ZONE="$control_tz" run_suite "$suite" 2>&1)
+		control_rc=$?
+		control_result=$(classify_run "$control_out" "$control_rc")
 	fi
+	nondeterministic=0
+	[ "$control_result" != "${zone_results[0]}" ] && nondeterministic=1
 
-	# 존별 결과가 전부 같은가?
-	first=""; differs=0
-	for r in $(echo "$suite_results" | grep -o '\[[^]]*\]'); do
+	# 실제로 돈 존끼리만 비교한다(미실행·0건은 비교 대상이 아니라 별도 미확인).
+	first=""; differs=0; ran=0; not_run=0; not_run_zones=""
+	for i in "${!zone_results[@]}"; do
+		r="${zone_results[$i]}"
+		case "$r" in
+		skip|zero) not_run=1; not_run_zones="${not_run_zones:+$not_run_zones }${ZONES[$i]}"; continue ;;
+		esac
+		ran=$((ran + 1))
 		[ -z "$first" ] && first="$r"
 		[ "$r" != "$first" ] && differs=1
 	done
-	case "$suite_results" in
-	*"[0:"*) : ;;
-	esac
-	if [ $differs -eq 1 ] && [ $nondeterministic -eq 1 ]; then
+	[ $not_run -eq 1 ] && skip=1
+
+	if [ $nondeterministic -eq 1 ]; then
 		flaky=1
-		echo "   ⟹ 존마다 다르지만 **대조군(같은 존 재실행)도 달랐다** — 스위트가"
-		echo "      비결정적이라 시간대를 판정할 수 없다. 시간대 결함으로 읽지 말 것."
+		echo "   ⟹ **대조군(같은 존 재실행)이 첫 실행과 달랐다** — 스위트가 비결정적이라"
+		echo "      시간대를 판정할 수 없다. 시간대 결함으로 읽지 말 것."
 	elif [ $differs -eq 1 ]; then
 		fail=1
 		echo "   ⟹ **존마다 결과가 다르고 대조군은 동일하다 — 시간대 결함이다.**"
-	elif echo "$suite_results" | grep -q "\[0:"; then
-		: # 전부 통과
+	elif [ $ran -eq 0 ]; then
+		echo "   ⟹ 어느 존에서도 시험이 돌지 않았다 — 검사 안 됨."
+	elif [ "${first%%:*}" = "0" ]; then
+		[ $not_run -eq 1 ] && echo "   ⟹ 실행된 ${ran}개 존은 통과, 미실행·0건 존(${not_run_zones})은 검사 안 됨."
 	else
 		uniform=1
-		echo "   ⟹ 네 존에서 **똑같이** 실패 — 시간대 무관(환경·불안정 등 별개 문제)."
+		echo "   ⟹ 실행된 ${ran}개 존(${#ZONES[@]}개 중)에서 **똑같이** 실패 — 시간대 무관(환경·불안정 등 별개 문제)."
+		[ $not_run -eq 1 ] && echo "      미실행·0건 존(${not_run_zones})은 검사 안 됨."
 	fi
 	echo
 done
@@ -235,15 +351,19 @@ done
 if [ $fail -ne 0 ]; then
 	echo "❌ **시간대 결함**: 존마다 결과가 달라지는 스위트가 있다 — 존을 코드에 명시하지 않았다"
 	echo "   재현: cd <서비스> && TZ=<존> <테스트 명령>"
-elif [ $flaky -ne 0 ]; then
-	echo "⚠️  **판정 불가**: 대조군(같은 존 재실행)도 흔들리는 스위트가 있다 — 그 스위트는"
+fi
+if [ $flaky -ne 0 ]; then
+	echo "⚠️  **판정 불가**: 대조군(같은 존 재실행)이 흔들리는 스위트가 있다 — 그 스위트는"
 	echo "   비결정적이라 시간대 결함 여부를 말할 수 없다. 먼저 그 비결정성을 없애야 한다."
-elif [ $uniform -ne 0 ]; then
-	echo "⚠️  시간대 계약은 유지된다(존마다 결과 동일). 다만 **네 존에서 똑같이 실패하는**"
-	echo "   스위트가 있다 — 시간대와 무관한 별개 문제이므로 따로 본다."
-elif [ $skip -ne 0 ]; then
-	echo "⚠️  돌아간 스위트는 전부 통과했으나 **미실행이 있다** — 그 범위는 검사되지 않았다"
-else
+fi
+if [ $uniform -ne 0 ]; then
+	echo "⚠️  **실행된 존 전부에서 똑같이 실패하는** 스위트가 있다 — 시간대 결함은 아니지만 실패다."
+	echo "   시간대와 무관한 별개 문제이므로 따로 본다."
+fi
+if [ $skip -ne 0 ]; then
+	echo "⚠️  **미실행·0건 실행이 있다** — 그 범위는 검사되지 않았다"
+fi
+if [ $fail -eq 0 ] && [ $flaky -eq 0 ] && [ $uniform -eq 0 ] && [ $skip -eq 0 ]; then
 	echo "✅ 전 스위트가 모든 TZ 에서 동일하게 통과 — 계약 유지"
 fi
 

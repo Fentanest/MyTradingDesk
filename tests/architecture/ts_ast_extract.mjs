@@ -32,6 +32,10 @@ if (source.parseDiagnostics.length > 0) {
   ).join("\n"));
 }
 
+// One write at the end and a natural exit: process.exit() right after writing to
+// a pipe drops whatever Node has not flushed yet (seen as 8 KiB/16 KiB truncated
+// JSON when the output exceeds the pipe buffer).
+let output;
 if (templates) {
   const values = [];
   function visit(node) {
@@ -47,11 +51,8 @@ if (templates) {
     ts.forEachChild(node, visit);
   }
   visit(source);
-  process.stdout.write(JSON.stringify(values) + "\n");
-  process.exit(0);
-}
-
-if (jsx) {
+  output = values;
+} else if (jsx) {
   const elements = [];
   function visit(node) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -76,23 +77,23 @@ if (jsx) {
     ts.forEachChild(node, visit);
   }
   visit(source);
-  process.stdout.write(JSON.stringify(elements) + "\n");
-  process.exit(0);
-}
-
-const functions = {};
-for (const statement of source.statements) {
-  if (!ts.isFunctionDeclaration(statement) || !statement.name || !statement.body) continue;
-  const name = statement.name.text;
-  if (Object.hasOwn(functions, name)) throw new Error(`duplicate function body: ${name}`);
-  const calls = [];
-  const deletes = [];
-  function visit(node) {
-    if (ts.isCallExpression(node)) calls.push(node.expression.getText(source));
-    if (ts.isDeleteExpression(node)) deletes.push(node.expression.getText(source));
-    ts.forEachChild(node, visit);
+  output = elements;
+} else {
+  const functions = {};
+  for (const statement of source.statements) {
+    if (!ts.isFunctionDeclaration(statement) || !statement.name || !statement.body) continue;
+    const name = statement.name.text;
+    if (Object.hasOwn(functions, name)) throw new Error(`duplicate function body: ${name}`);
+    const calls = [];
+    const deletes = [];
+    function visit(node) {
+      if (ts.isCallExpression(node)) calls.push(node.expression.getText(source));
+      if (ts.isDeleteExpression(node)) deletes.push(node.expression.getText(source));
+      ts.forEachChild(node, visit);
+    }
+    visit(statement.body);
+    functions[name] = { calls, deletes };
   }
-  visit(statement.body);
-  functions[name] = { calls, deletes };
+  output = { functions };
 }
-process.stdout.write(JSON.stringify({ functions }) + "\n");
+process.stdout.write(JSON.stringify(output) + "\n");

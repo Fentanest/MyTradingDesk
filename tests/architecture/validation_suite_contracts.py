@@ -400,8 +400,13 @@ def test_validate_all_keeps_explicit_language_boundaries() -> None:
     assert "scripts/verify-api-spec-index.py" in source
     assert "scripts/verify-context-api-index.py" in source
     assert "scripts/check-generated-drift.py" in source
-    assert any(shlex.split(line.rstrip("\\"), comments=True)[-2:] == ["all", "--strict"]
-               for line in source.splitlines() if "scripts/tz-matrix-test.sh" in line)
+    matrix_calls = [shlex.split(line.rstrip("\\"), comments=True)
+                    for line in source.splitlines() if "scripts/tz-matrix-test.sh" in line]
+    assert any(call[-2:] == ["all", "--strict"] for call in matrix_calls)
+    # D22: baseline is a validation mode too; the diagnostic default exits 0 on
+    # uniform/flaky/skip results and must not reach "모든 검증 통과".
+    assert len(matrix_calls) == 2
+    assert all(call[-1] == "--strict" for call in matrix_calls)
     assert 'scripts/tests/upstream-merge-scaffold.test.sh' in source
     assert 'scripts/test-wts-startup.py' in source
     assert 'scripts/test-core-startup-recovery.py' not in source
@@ -509,6 +514,7 @@ def test_tz_matrix_strict_rejects_uniform_failure_without_changing_default(
     env = os.environ.copy()
     env["TZ_MATRIX_ROOT"] = os.fspath(fake_root)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["REDIS_TEST_URL"] = "redis://127.0.0.1:6416/15"  # fake go never connects
     script = ROOT / "scripts/tz-matrix-test.sh"
 
     default = subprocess.run(
@@ -531,6 +537,209 @@ def test_tz_matrix_strict_rejects_uniform_failure_without_changing_default(
     assert "똑같이 실패" in default.stdout
     assert strict.returncode == 1
     assert "strict 판정" in strict.stdout
+
+
+def _run_tz_matrix(
+    tmp_path: Path, tool: str, body: str, suite: str, *args: str,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run the real matrix judge over a synthetic runner (no real suites)."""
+    fake_root = tmp_path / "repo"
+    for app in ("open-trading-api/ls-market-feed", "open-trading-api/core-engine-rust",
+                "open-trading-api/strategy_builder/frontend", "context-service"):
+        (fake_root / "apps" / app).mkdir(parents=True, exist_ok=True)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    runner = fake_bin / tool
+    runner.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+    runner.chmod(0o755)
+    env = os.environ.copy()
+    env["TZ_MATRIX_ROOT"] = os.fspath(fake_root)
+    env["TZ_MATRIX_GO_CACHE"] = os.fspath(tmp_path / "gocache")
+    env["COUNTER"] = os.fspath(tmp_path / "count")
+    env["REDIS_TEST_URL"] = "redis://127.0.0.1:6416/15"  # fake runners never connect
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env.update(extra_env or {})
+    return subprocess.run(
+        ["bash", os.fspath(ROOT / "scripts/tz-matrix-test.sh"), suite, *args],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+    )
+
+
+def test_tz_matrix_same_go_failure_with_different_timings_is_uniform(
+    tmp_path: Path,
+) -> None:
+    # 2026-10-20 실측 형태: 같은 F2 fixture 실패가 네 존에서 반복되고 소요 시간만 다르다.
+    body = (
+        'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
+        "printf -- '--- FAIL: TestF2Fixture (0.0%ds)\\n    --- FAIL: TestF2Fixture/redis (0.0%ds)\\n"
+        "FAIL\\nFAIL\\tgithub.com/x/feed\\t18.%ds\\nFAIL\\n' $n $n $n\nexit 1\n"
+    )
+    result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "실행된 4개 존(4개 중)에서 **똑같이** 실패" in result.stdout
+    assert "시간대 결함" not in result.stdout.replace("시간대 결함은 아니지만", "")
+    assert "대조군(같은 존 재실행)이 첫 실행과 달랐다" not in result.stdout
+
+    # unittest 실패 이름에는 공백이 있다 — 서명을 단어 단위로 쪼개 비교하면 같은 실패도 갈린다.
+    unittest_body = (
+        "printf 'FAIL: test_kst_day (tests.test_kst_clock_contract.T.test_kst_day)\\n"
+        "Ran 3 tests in 0.0%ds\\n\\nFAILED (failures=1)\\n' $RANDOM >&2\nexit 1\n"
+    )
+    unittest_result = _run_tz_matrix(tmp_path / "unittest", "python3", unittest_body, "context")
+    assert "똑같이** 실패" in unittest_result.stdout, unittest_result.stdout
+    assert "시간대 결함이다" not in unittest_result.stdout
+
+
+def test_tz_matrix_partial_not_run_reports_actual_zone_count(tmp_path: Path) -> None:
+    body = (
+        'if [ "$TZ" = Pacific/Kiritimati ]; then echo "go: command not found"; exit 127; fi\n'
+        "printf -- '--- FAIL: TestF2Fixture (0.00s)\\nFAIL\\n'; exit 1\n"
+    )
+    result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "실행된 3개 존(4개 중)에서 **똑같이** 실패" in result.stdout
+    assert "미실행·0건 존(Pacific/Kiritimati)은 검사 안 됨" in result.stdout
+    assert "네 존" not in result.stdout  # 존별·마지막 요약 모두 실행 존 기준
+
+
+def test_tz_matrix_container_source_snapshot_follows_tmpdir(tmp_path: Path) -> None:
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    body = 'printf "%s\\n" "$@" >> "$COUNTER.args"; echo "3 passed in 0.1s"\n'
+    result = _run_tz_matrix(
+        tmp_path, "docker", body, "context-full", extra_env={"TMPDIR": os.fspath(tmpdir)}
+    )
+    assert result.returncode == 0, result.stdout
+    args = (tmp_path / "count.args").read_text(encoding="utf-8").splitlines()
+    mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "-v"]
+    assert len(mounts) == 5
+    assert all(m.startswith(f"{tmpdir}/mytradingdesk-tz-source.") for m in mounts), mounts
+
+
+def test_tz_matrix_keeps_full_pytest_parameter_ids(tmp_path: Path) -> None:
+    # 실제 pytest -q 요약 형식. 파라미터에 공백이 있다.
+    differ = (
+        'case "$TZ" in UTC|Asia/Seoul) p="same first" ;; *) p="same second" ;; esac\n'
+        'echo "FAILED tests/test_p.py::test_case[$p] - AssertionError: assert \'$p\'..."\n'
+        'echo "1 failed, 3 passed in 0.0${RANDOM}s"; exit 1\n'
+    )
+    env = {"TMPDIR": os.fspath(tmp_path)}
+    result = _run_tz_matrix(tmp_path / "differ", "docker", differ, "context-full", extra_env=env)
+    assert result.returncode == 1, result.stdout
+    assert "시간대 결함이다" in result.stdout
+
+    same = differ.replace('p="same second"', 'p="same first"')
+    control = _run_tz_matrix(tmp_path / "same", "docker", same, "context-full", extra_env=env)
+    assert control.returncode == 0, control.stdout
+    assert "똑같이** 실패" in control.stdout
+
+
+def test_tz_matrix_node_tap_skip_only_is_not_a_pass(tmp_path: Path) -> None:
+    # 실제 node --test(비TTY TAP) 출력: skip 1건·todo 1건, 통과 0건, exit 0.
+    skipped = (
+        "printf 'TAP version 13\\nok 1 - sample skip # SKIP\\nnot ok 2 - sample todo # TODO\\n"
+        "1..2\\n# tests 2\\n# pass 0\\n# fail 0\\n# skipped 1\\n# todo 1\\n'\n"
+    )
+    result = _run_tz_matrix(tmp_path / "skip", "node", skipped, "n13-u9", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "0건 실행" in result.stdout
+    assert "계약 유지" not in result.stdout
+
+    passing = "printf 'TAP version 13\\nok 1 - sample\\n1..1\\n# tests 1\\n# pass 1\\n# fail 0\\n'\n"
+    control = _run_tz_matrix(tmp_path / "pass", "node", passing, "n13-u9", "--strict")
+    assert control.returncode == 0, control.stdout
+
+    # 같은 유형: unittest 가 전부 건너뛰면 `Ran 2 tests` 가 있어도 실행 0건이다.
+    unittest_skip = "printf 'Ran 2 tests in 0.000s\\n\\nOK (skipped=2)\\n' >&2\n"
+    ut = _run_tz_matrix(tmp_path / "ut", "python3", unittest_skip, "context", "--strict")
+    assert ut.returncode == 1, ut.stdout
+    assert "0건 실행" in ut.stdout
+
+
+def test_tz_matrix_strict_go_suite_without_redis_test_env_is_not_run(tmp_path: Path) -> None:
+    body = (
+        "printf -- '--- PASS: TestUnit (0.00s)\\n--- SKIP: TestRedisReplay (0.00s)\\n"
+        "PASS\\nok  \\tgithub.com/x/feed\\t0.02s\\n'\n"
+    )
+    missing = _run_tz_matrix(
+        tmp_path / "missing", "go", body, "feed", "--strict", extra_env={"REDIS_TEST_URL": ""}
+    )
+    assert missing.returncode == 1, missing.stdout
+    assert "미실행 — Redis 시험 환경 없음" in missing.stdout
+    assert "계약 유지" not in missing.stdout
+
+    present = _run_tz_matrix(tmp_path / "present", "go", body, "feed", "--strict")
+    assert present.returncode == 0, present.stdout
+    assert "✅ 통과 · 건너뜀 1" in present.stdout
+
+
+def test_tz_matrix_distinguishes_different_rust_failures_by_zone(tmp_path: Path) -> None:
+    body = (
+        'case "$TZ" in UTC|Asia/Seoul) name=ledger::a ;; *) name=ledger::b ;; esac\n'
+        "printf -- 'running 2 tests\\n%s --- FAILED\\n\\nfailures:\\n\\n---- %s stdout ----\\n"
+        "panicked\\n\\ntest result: FAILED. 1 passed; 1 failed; finished in 0.0%ds\\n' "
+        '"$name" "$name" $RANDOM\nexit 101\n'
+    )
+    result = _run_tz_matrix(tmp_path, "cargo", body, "engine")
+    assert result.returncode == 1, result.stdout
+    assert "존마다 결과가 다르고 대조군은 동일하다 — 시간대 결함이다" in result.stdout
+
+
+def test_tz_matrix_control_only_failure_is_unstable_not_pass(tmp_path: Path) -> None:
+    # 네 존은 통과, 다섯 번째 실행(대조군)만 실패.
+    body = (
+        'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
+        'if [ $n -le 4 ]; then printf -- "--- PASS: TestBudget (0.10s)\\nok  \\tgithub.com/x/feed\\t0.1s\\n"; exit 0; fi\n'
+        "printf -- '--- FAIL: TestBudget (0.30s)\\nFAIL\\n'; exit 1\n"
+    )
+    result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "대조군(같은 존 재실행)이 첫 실행과 달랐다" in result.stdout
+    assert "계약 유지" not in result.stdout
+
+
+def test_tz_matrix_zero_tests_is_not_run_and_real_pass_is_pass(tmp_path: Path) -> None:
+    zero = _run_tz_matrix(
+        tmp_path / "zero", "go", 'printf "?   \\tgithub.com/x/feed\\t[no test files]\\n"\n',
+        "feed", "--strict",
+    )
+    assert zero.returncode == 1, zero.stdout
+    assert "0건 실행" in zero.stdout
+    assert "계약 유지" not in zero.stdout
+
+    passing = _run_tz_matrix(
+        tmp_path / "pass", "go",
+        'printf -- "--- PASS: TestUnit (0.00s)\\nok  \\tgithub.com/x/feed\\t0.%ds\\n" $RANDOM\n',
+        "feed", "--strict",
+    )
+    assert passing.returncode == 0, passing.stdout
+    assert "모든 TZ 에서 동일하게 통과 — 계약 유지" in passing.stdout
+
+
+def test_tz_matrix_go_package_with_only_skipped_tests_is_not_run(tmp_path: Path) -> None:
+    # 실제 `go test -v` 형식: Redis 전용 패키지는 전부 t.Skip(상위 시험은 하위가 전부
+    # 건너뛰어도 PASS 로 찍힌다), 다른 패키지는 실제 통과.
+    template = (
+        "printf -- '=== RUN   TestRedisReplay\\n    x_test.go:9: REDIS_TEST_URL unset\\n"
+        "--- {redis} TestRedisReplay (0.00s)\\n=== RUN   TestParent\\n=== RUN   TestParent/sub\\n"
+        "--- PASS: TestParent (0.00s)\\n    --- SKIP: TestParent/sub (0.00s)\\nPASS\\n"
+        "ok  \\tgithub.com/x/feed/redisonly\\t0.01s\\n=== RUN   TestUnit\\n"
+        "--- PASS: TestUnit (0.00s)\\nPASS\\nok  \\tgithub.com/x/feed\\t0.02s\\n'\n"
+    )
+    skipped = _run_tz_matrix(
+        tmp_path / "skip", "go", template.format(redis="SKIP:"), "feed", "--strict"
+    )
+    assert skipped.returncode == 1, skipped.stdout
+    assert "0건 실행" in skipped.stdout
+    assert "전부 건너뜀: github.com/x/feed/redisonly" in skipped.stdout
+    assert "계약 유지" not in skipped.stdout
+
+    ran = _run_tz_matrix(
+        tmp_path / "ran", "go", template.format(redis="PASS:"), "feed", "--strict"
+    )
+    assert ran.returncode == 0, ran.stdout
+    assert "계약 유지" in ran.stdout
 
 
 def _run_ruff_upi_checker(
@@ -788,3 +997,24 @@ def test_validate_all_runs_ruff_upi_baseline_for_three_packages() -> None:
     assert script.index("TradingAgents Ruff warning baseline") < script.index(
         "ruff_upi_packages=("
     )
+
+
+def test_ts_ast_extractor_output_larger_than_pipe_buffer_is_not_truncated() -> None:
+    # process.exit() right after stdout.write dropped the unflushed rest (8/16 KiB JSON).
+    import time
+
+    source = "export function P(){return (<div>" + "".join(
+        f'<span className="c{i}" data-x={{v{i}}} />' for i in range(3000)
+    ) + "</div>);}"
+    proc = subprocess.Popen(
+        ["node", os.fspath(ROOT / "tests/architecture/ts_ast_extract.mjs"), "--jsx"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    assert proc.stdin is not None
+    proc.stdin.write(source.encode())
+    proc.stdin.close()
+    time.sleep(1)  # a slow reader: the >64 KiB output cannot fit in the pipe meanwhile
+    stdout, stderr = proc.communicate(timeout=60)
+    assert proc.returncode == 0, stderr.decode()
+    assert len(stdout) > 64 * 1024
+    assert len(json.loads(stdout)) == 3001
