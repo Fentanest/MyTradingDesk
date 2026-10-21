@@ -5,7 +5,6 @@
  * browser arithmetic cannot invent weighted sums. Manual operator APIs remain
  * outside this page. Selection does not change the all-account denominator. */
 
-import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
@@ -34,7 +33,7 @@ import {
   type PortfolioProjection,
 } from "@/lib/api/pricing";
 import { loadAfterCostPreference, saveAfterCostPreference } from "@/lib/portfolio-preferences";
-import { captureSummaryLabel, decimalDirection, decimalMoney, decimalPercent, decimalSubtract, decimalText, nativeMetricDisplay, stableAccountLabels, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
+import { captureSummaryLabel, decimalDirection, decimalMoney, decimalPercent, decimalSubtract, decimalText, excludedAccounts, metricScopeLabel, nativeMetricDisplay, stableAccountLabels, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
 import { NativeCashValue } from "./NativeCashValue";
 import { PortfolioTossWeb } from "./TossWebAssets";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
@@ -42,7 +41,7 @@ import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contra
 import styles from "./portfolio.module.css";
 import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity, portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
 import { subscribePricingRevision } from "./pricing-revision-sync";
-import { portfolioHoldingColorClasses, projectionCostDisplay, projectionCostReason, projectionKey, projectionNeedsAccountType, projectionPriceLabel } from "./projection-state";
+import { portfolioHoldingColorClasses, projectionCostDisplay, projectionCostReason, projectionKey, projectionPriceLabel } from "./projection-state";
 
 /** A failed read retries after this delay; a successful page waits for the server's next refresh time within the bounds. */
 const RETRY_MS = 30_000;
@@ -67,6 +66,20 @@ function twrChartPoints(points: readonly PortfolioTWRPoint[]) {
 function defaultTwrAccount(data: PortfolioPageData): string {
   return data.twr.find(account => twrChartPoints(account.points).length >= 2)?.account_ref
     || data.valuations[0]?.account_ref || data.twr[0]?.account_ref || "";
+}
+
+/** A performance read failure keeps the last successful curves on screen: the
+ * failed page still carries holdings, while account curves and the aggregate
+ * come from the previous page, marked by the failed status of the new one. */
+function keepLastPerformance(previous: PortfolioPageData | null, fresh: PortfolioPageData): PortfolioPageData {
+  if (!previous) return fresh;
+  let kept = fresh;
+  if (fresh.twr_status === "read_failed" && fresh.twr.length === 0 && previous.twr.length > 0) kept = { ...kept, twr: previous.twr };
+  const lastAggregate = previous.aggregate_performance;
+  if (fresh.performance_state?.reason === "read_failed" && !fresh.aggregate_performance?.performance.curve.length && lastAggregate?.performance.curve.length) {
+    kept = { ...kept, aggregate_performance: lastAggregate };
+  }
+  return kept;
 }
 
 /** Draws only finite points; a missing point or a basis change starts a new segment. */
@@ -107,8 +120,9 @@ function ReturnFact({ testId, children }: { testId: string; children: ReactNode 
 }
 
 function TwrChart({ points, readFailed }: { points: readonly PortfolioTWRPoint[]; readFailed?: boolean }) {
-  if (readFailed) return <ReturnFact testId="portfolio-twr-empty">계좌 수익률 조회 실패</ReturnFact>;
   const chart = twrChartPoints(points);
+  if (readFailed && chart.length === 0) return <ReturnFact testId="portfolio-twr-empty">계좌 수익률 조회 실패</ReturnFact>;
+  if (readFailed) return <div><p role="status" className="ds-caption" data-testid="portfolio-twr-stale">계좌 수익률 조회 실패 · {chart.at(-1)!.date} 기준 마지막 기록</p><TwrChart points={points} /></div>;
   if (chart.length === 0) return <ReturnFact testId="portfolio-twr-empty">기록 없음</ReturnFact>;
   if (chart.length === 1) return <ReturnFact testId="portfolio-twr-empty"><strong>{chart[0].date} · {chart[0].cumulative_return_pct.toFixed(2)}%</strong> (첫 기록일)</ReturnFact>;
   return <ReturnCurve points={points} testId="portfolio-twr-chart" label="계좌 누적 수익률 그래프" />;
@@ -123,7 +137,7 @@ function PublicReturnChart({ data, busy, failed }: { data: PortfolioPublicPerfor
   return <ReturnCurve points={chart} testId="portfolio-public-return-chart" label="조회된 계좌의 누적 수익률 그래프" />;
 }
 
-type HoldingRow = { holding: PortfolioPageHolding; price: string | null; native: NonNullable<PortfolioPageHolding["native"]>; projectedReturnPct: string | null; netProfitLoss: string | null; cost: ReturnType<typeof projectionCostDisplay>; reason: string; needsAccountType: boolean; quoteChange: number | null; dayChangeDirection: string; priceLabel: string };
+type HoldingRow = { holding: PortfolioPageHolding; price: string | null; native: NonNullable<PortfolioPageHolding["native"]>; projectedReturnPct: string | null; netProfitLoss: string | null; cost: ReturnType<typeof projectionCostDisplay>; reason: string; quoteChange: number | null; dayChangeDirection: string; priceLabel: string };
 
 export function PortfolioPanel() {
   const [theme, toggleTheme] = useDsTheme();
@@ -191,23 +205,40 @@ export function PortfolioPanel() {
     ? usAuthority.active_session
     : "regular";
 
-  // Page and relative performance are read independently: a failure of one keeps
-  // the other and the last successful values, and both retry. A later response of
-  // an aborted round is dropped.
+  // Page and relative performance are read and retried independently: one read
+  // pending or failing never blocks the other's schedule, a failure keeps the last
+  // successful values, and a later response of an aborted read is dropped.
   useEffect(() => {
     let disposed = false;
     let loaded = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let publicTimer: ReturnType<typeof setTimeout> | null = null;
     let active: AbortController | null = null;
-    const run = async () => {
+    let publicActive: AbortController | null = null;
+    const runPublic = async () => {
+      if (publicTimer != null) clearTimeout(publicTimer);
+      publicTimer = null;
+      publicActive?.abort();
+      const controller = new AbortController();
+      publicActive = controller;
+      try {
+        const result = await getPortfolioPublicPerformance(controller.signal);
+        if (controller.signal.aborted) return;
+        setPublicPerformance(result);
+        setPublicFailed(false);
+      } catch {
+        if (controller.signal.aborted || disposed) return;
+        setPublicFailed(true);
+        publicTimer = setTimeout(() => { void runPublic(); }, RETRY_MS);
+      } finally {
+        if (!controller.signal.aborted) setPublicBusy(false);
+      }
+    };
+    const run = async (refreshPublic: boolean) => {
       active?.abort();
       const controller = new AbortController();
       active = controller;
-      let publicOk = false;
-      const publicRead = getPortfolioPublicPerformance(controller.signal).then(
-        (result) => { if (!controller.signal.aborted) { setPublicPerformance(result); setPublicFailed(false); publicOk = true; } },
-        () => { if (!controller.signal.aborted) setPublicFailed(true); },
-      ).finally(() => { if (!controller.signal.aborted) setPublicBusy(false); });
+      if (refreshPublic) void runPublic();
       let next: string | null = null;
       try {
         if (!loaded) {
@@ -215,7 +246,7 @@ export function PortfolioPanel() {
             const cached = await getPortfolioSnapshots(controller.signal);
             if (controller.signal.aborted) return;
             loaded = true;
-            setData(cached);
+            setData((previous) => keepLastPerformance(previous, cached));
             setSelectedAccount((current) => userSelectedAccount.current ? current : defaultTwrAccount(cached));
           } catch {
             if (controller.signal.aborted) return;
@@ -225,7 +256,7 @@ export function PortfolioPanel() {
         const fresh = await getPortfolioOverview(controller.signal);
         if (controller.signal.aborted) return;
         loaded = true;
-        setData(fresh);
+        setData((previous) => keepLastPerformance(previous, fresh));
         setError("");
         setSelectedAccount((current) => userSelectedAccount.current ? current : defaultTwrAccount(fresh));
         next = fresh.next_refresh_at;
@@ -234,17 +265,20 @@ export function PortfolioPanel() {
       } finally {
         if (!controller.signal.aborted) setPageBusy(false);
       }
-      await publicRead;
       if (disposed || controller.signal.aborted) return;
       const due = next ? Date.parse(next) - Date.now() : Number.NaN;
-      const delay = next && publicOk ? Math.min(REFRESH_MAX_MS, Math.max(REFRESH_MIN_MS, Number.isFinite(due) ? due : REFRESH_MIN_MS)) : RETRY_MS;
-      timer = setTimeout(() => { void run(); }, delay);
+      const delay = next ? Math.min(REFRESH_MAX_MS, Math.max(REFRESH_MIN_MS, Number.isFinite(due) ? due : REFRESH_MIN_MS)) : RETRY_MS;
+      // A scheduled refresh after success also refreshes the relative performance; a retry does not restart it.
+      timer = setTimeout(() => { void run(Boolean(next)); }, delay);
     };
-    void run();
+    void runPublic();
+    void run(false);
     return () => {
       disposed = true;
       active?.abort();
+      publicActive?.abort();
       if (timer != null) clearTimeout(timer);
+      if (publicTimer != null) clearTimeout(publicTimer);
     };
   }, [reloadSequence]);
 
@@ -316,7 +350,7 @@ export function PortfolioPanel() {
             if (cause.stale === "pricing_revision") setPricingChangeSequence((current) => current + 1);
             else {
               const fresh = await getPortfolioOverview(signal);
-              if (!signal.aborted) setData(fresh);
+              if (!signal.aborted) setData((previous) => keepLastPerformance(previous, fresh));
             }
           }
           throw cause;
@@ -358,7 +392,7 @@ export function PortfolioPanel() {
         price:p ? (p.native?.evaluation_amount.status==="available"?p.projection_price:null) : holding.current_price!=null&&Number.isFinite(holding.current_price)&&holding.current_price>0?String(holding.current_price):null,
         projectedReturnPct:p?.status==="available"?p.projected_after_cost_return_pct:null,
         netProfitLoss:costAvailable?decimalSubtract(native.gross_profit_loss.amount,p.liquidation_cost?.amount):null,
-        cost:projectionCostDisplay(p),reason,needsAccountType:projectionNeedsAccountType(p?.reason),
+        cost:projectionCostDisplay(p),reason,
         quoteChange:quote?.change??null,dayChangeDirection:p?.day_change_direction??"unknown",priceLabel:projectionPriceLabel(p)};
     });
   },[data,acceptedBatch,krQuotes.byCode,usQuotes.byCode,projectionError]);
@@ -378,11 +412,11 @@ export function PortfolioPanel() {
   },[data]);
   const aggregate = data?.aggregate_performance;
   const pageReadFailed = data?.performance_state?.reason === "read_failed";
-  const pagePerformance = aggregate && !pageReadFailed ? aggregate.performance : null;
+  const pagePerformance = aggregate && (!pageReadFailed || aggregate.performance.curve.length > 0) ? aggregate.performance : null;
   const displayedPerformance = pagePerformance ?? publicPerformance;
   const performanceBusy = !displayedPerformance && !pageReadFailed && (pageBusy || publicBusy);
   const performanceFailed = !displayedPerformance && (pageReadFailed || publicFailed);
-  const performanceStale = !pagePerformance && Boolean(publicPerformance) && publicFailed;
+  const performanceStale = (pageReadFailed && Boolean(pagePerformance)) || (!pagePerformance && Boolean(publicPerformance) && publicFailed);
   const activeTWR = data?.twr.find((item) => item.account_ref === selectedAccount);
   const twrValuation = data?.valuations.find((item) => item.account_ref === selectedAccount);
   const calculatedAt = acceptedBatch ? `${formatKstTimestamp(acceptedBatch.calculated_at)} KST` : "";
@@ -437,7 +471,7 @@ export function PortfolioPanel() {
 
         <section className="ds-card" style={{ marginTop: 14, padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div><h2 style={{ margin: 0 }}>보유종목 평가</h2><p className="ds-muted" style={{ margin: "5px 0 0" }}>매입가액 = 수량 × 평균매입가</p></div>
+            <h2 style={{ margin: 0 }}>보유종목 평가</h2>
             <div className={styles.controls}>
               <label className={styles.toggle}><input type="checkbox" checked={afterCostEnabled} onChange={(event) => {
                 const checked = event.target.checked;
@@ -452,22 +486,24 @@ export function PortfolioPanel() {
           {projectionError ? <p role="alert" data-testid="portfolio-cost-error">평가 갱신 실패 <button type="button" className="ds-btn ds-btn--utility ds-btn--sm" disabled={projectionBusy} onClick={() => setPricingChangeSequence(current => current + 1)}>다시 계산</button></p> : null}
           {afterCostEnabled && unresolvedRows.length > 0 ? <div data-testid="portfolio-cost-unresolved" role="status">
             <strong>{unresolvedRows.length}종목 비용 미확정</strong>
-            <ul>{unresolvedRows.map(row => <li key={projectionKey(row.holding.account_ref, row.holding.market, row.holding.symbol)}>{row.holding.name || row.holding.symbol} ({row.holding.symbol}) · {labelsRef.current.get(row.holding.account_ref) || row.holding.broker_label}: {row.reason}{row.needsAccountType ? <> · <Link className="ds-link" href="/settings">설정에서 지정</Link></> : null}</li>)}</ul>
+            <ul>{unresolvedRows.map(row => <li key={projectionKey(row.holding.account_ref, row.holding.market, row.holding.symbol)}>{row.holding.name || row.holding.symbol} ({row.holding.symbol}) · {labelsRef.current.get(row.holding.account_ref) || row.holding.broker_label}: {row.reason}</li>)}</ul>
           </div> : null}
         <section className={styles.nativeCards} aria-label="통화별 전체 보유 합계">{nativeTotals.map(total=>{
-          const purchase=nativeMetricDisplay(total.purchase_amount,total.currency), evaluation=nativeMetricDisplay(total.evaluation_amount,total.currency);
+          const scope=(field:Parameters<typeof metricScopeLabel>[1])=>metricScopeLabel(total,field,nativeValuations);
+          const note=(text:string)=>text?<small> · {text}</small>:null;
           const afterCostReturn=acceptedBatch ? total.projected_after_cost_return_pct.value_pct : null;
           const net=afterCostReturn!=null?decimalSubtract(total.gross_profit_loss.amount,total.projected_liquidation_cost.amount):null;
           const cost=total.projected_liquidation_cost;
+          const costExcluded=excludedAccounts(total,"projected_liquidation_cost",nativeValuations);
           return <article key={total.currency} className={`ds-card ${styles.nativeCard}`} data-testid={`portfolio-native-${total.currency}`}>
           <h3 style={{margin:0}}>{total.currency === "USD" ? "달러(USD)" : "원화(KRW)"} 전체 보유</h3>
           <dl className={styles.metrics}>
-            <div><dt>매입가액</dt><dd>{purchase.value}{purchase.partial&&total.purchase_amount.amount!==null?<small> · 일부 미조회</small>:null}</dd></div>
-            <div><dt>평가액</dt><dd className={decimalDirection(total.gross_profit_loss.amount)}>{evaluation.value}{evaluation.partial&&total.evaluation_amount.amount!==null?<small> · 일부 미조회</small>:null}</dd></div>
-            {afterCostEnabled?<div><dt>제세금</dt><dd>{acceptedBatch&&cost.amount!==null?decimalMoney(cost.amount,total.currency):acceptedBatch?"미확정":"계산 중"}{acceptedBatch&&cost.status!=="available"?<small> · 일부 미확정</small>:null}</dd></div>:null}
-            <div><dt>{afterCostEnabled?"제세금 반영 손익":"평가손익"}</dt><dd className={decimalDirection(afterCostEnabled?net:total.gross_profit_loss.amount)}>{decimalMoney(afterCostEnabled?net:total.gross_profit_loss.amount,total.currency)}</dd></div>
-            <div><dt>현금</dt><NativeCashValue cash={total.cash_amount} currency={total.currency} /></div>
-            <div><dt>{afterCostEnabled?"제세금 반영 수익률":"수익률(세전)"}</dt><dd className={decimalDirection(afterCostEnabled?afterCostReturn:total.gross_return_pct.value_pct)}>{decimalPercent(afterCostEnabled?afterCostReturn:total.gross_return_pct.value_pct)}</dd></div>
+            <div><dt>매입가액</dt><dd>{nativeMetricDisplay(total.purchase_amount,total.currency).value}{note(scope("purchase_amount"))}</dd></div>
+            <div><dt>평가액</dt><dd className={decimalDirection(total.gross_profit_loss.amount)}>{nativeMetricDisplay(total.evaluation_amount,total.currency).value}{note(scope("evaluation_amount"))}</dd></div>
+            {afterCostEnabled?<div><dt>제세금</dt><dd>{acceptedBatch&&cost.amount!==null?decimalMoney(cost.amount,total.currency):acceptedBatch?"미확정":"계산 중"}{acceptedBatch&&cost.status!=="available"?note(`일부 미확정${cost.amount!==null&&costExcluded.length?` · ${costExcluded.join("·")} 제외`:""}`):null}</dd></div>:null}
+            <div><dt>{afterCostEnabled?"제세금 반영 손익":"평가손익"}</dt><dd className={decimalDirection(afterCostEnabled?net:total.gross_profit_loss.amount)}>{decimalMoney(afterCostEnabled?net:total.gross_profit_loss.amount,total.currency)}{afterCostEnabled?(net!=null?note(scope("projected_liquidation_cost")):null):note(scope("gross_profit_loss"))}</dd></div>
+            <div><dt>현금</dt><NativeCashValue cash={total.cash_amount} currency={total.currency} note={scope("cash_amount")} /></div>
+            <div><dt>{afterCostEnabled?"제세금 반영 수익률":"수익률(세전)"}</dt><dd className={decimalDirection(afterCostEnabled?afterCostReturn:total.gross_return_pct.value_pct)}>{decimalPercent(afterCostEnabled?afterCostReturn:total.gross_return_pct.value_pct)}{afterCostEnabled?(afterCostReturn!=null?note(scope("projected_liquidation_cost")):null):(total.gross_return_pct.value_pct!=null?note(scope("gross_profit_loss")):null)}</dd></div>
           </dl><p className="ds-caption">{nativeTotalCoverageLabel(total, nativeValuations)} · {total.evaluation_amount.as_of ? formatKstTimestamp(total.evaluation_amount.as_of, { date: true }) : "기준시각 미확인"}</p>
         </article>;})}</section>
 
@@ -488,7 +524,7 @@ export function PortfolioPanel() {
                   {label:"평가액",value:decimalMoney(row.native.evaluation_amount.amount,row.holding.currency),color:colors.evaluation},
                   ...(afterCostEnabled?[{label:"제세금",value:<>{row.cost.amount??(row.cost.state==="pending"?"계산 중":row.cost.state==="partial"?"일부 미확정":"미확정")}{row.cost.amount&&row.cost.state==="partial"?<small>일부 미확정</small>:null}{row.cost.parts.length?<small>{row.cost.parts.join(" · ")}</small>:null}</>}]:[]),
                   {label:afterCostEnabled?"제세금 반영 손익":"평가손익",value:decimalMoney(profitLoss,row.holding.currency),color:afterCostEnabled?decimalDirection(profitLoss):colors.grossProfitLoss},
-                  {label:afterCostEnabled?"제세금 반영 수익률":"수익률",value:<>{decimalPercent(displayed)}{afterCostEnabled&&displayed==null?<small>{row.reason}{row.needsAccountType?<> · <Link className="ds-link" href="/settings">설정에서 지정</Link></>:null}</small>:null}</>,color:colors.displayedReturn},
+                  {label:afterCostEnabled?"제세금 반영 수익률":"수익률",value:<>{decimalPercent(displayed)}{afterCostEnabled&&displayed==null?<small>{row.reason}</small>:null}</>,color:colors.displayedReturn},
                 ];
                 return <tr role="row" key={`${row.holding.account_ref}:${row.holding.market}:${row.holding.symbol}`} data-testid="portfolio-holding-row">{fields.map(field=><td role="cell" key={field.label} className={field.color}><span aria-hidden="true" className={styles.mobileLabel}>{field.label}</span>{field.value}</td>)}</tr>;
               })}</tbody>

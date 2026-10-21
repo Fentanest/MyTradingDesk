@@ -69,7 +69,7 @@ export function PortfolioAccountTable({ valuations, accountLabels, asOf, classes
           </tbody>
         </table>
       </div>
-      <p className="ds-caption" style={{ marginBottom: 0 }}>총자산 = 평가금액 + 예수금 · 잔고 기준 {asOf ? formatKstTimestamp(asOf, { date: true }) : "조회 대기"} · 토스 예수금은 주문가능 현금</p>
+      <p className="ds-caption" style={{ marginBottom: 0 }}>잔고 기준 {asOf ? formatKstTimestamp(asOf, { date: true }) : "조회 대기"}</p>
     </section>
   );
 }

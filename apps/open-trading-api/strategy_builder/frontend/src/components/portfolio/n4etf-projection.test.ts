@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { PortfolioProjection } from "../../lib/api/pricing";
-import { portfolioProjectionDisplay, projectionCostDisplay, projectionCostReason, projectionKey, projectionNeedsAccountType, projectionPriceLabel, replacePortfolioProjections } from "./projection-state";
+import { portfolioProjectionDisplay, projectionCostDisplay, projectionCostReason, projectionKey, projectionPriceLabel, replacePortfolioProjections } from "./projection-state";
 
 const block: PortfolioProjection["projections"][number] = {
   market: "kr", symbol: "069500", projection_price: "11000", currency: "KRW",
@@ -57,7 +57,7 @@ test("projection reasons are Korean, including KIS profile guidance and unknown 
     calculation_unavailable: "계산 불가",
     axis_state_missing: "거래 상태 미확인",
     axis_state_unknown: "거래 상태 미확인",
-    kis_account_type_required: "계좌 요율 유형 미지정",
+    kis_account_type_required: "수수료 미확인",
     commission_only_tax_unavailable: "과세 미확인",
     new_server_reason: "계산 불가",
   };
@@ -75,8 +75,6 @@ test("SW-P5 cost cell shows the commission amount, 과세 미확인 and never a 
     components: [{ component_id: "broker_commission", amount: "450", currency: "KRW", status: "available", source: "default" as const }, { component_id: "kr_securities_transaction_tax", amount: "21000", currency: "KRW", status: "available", source: "default" as const }] };
   assert.deepEqual(projectionCostDisplay(stock), { amount: "21,450원", state: "available", parts: ["매매 수수료 450원", "증권거래세 21,000원"] });
   assert.equal(projectionCostDisplay(undefined).state, "pending");
-  assert.equal(projectionNeedsAccountType("kis_account_type_required"), true);
-  assert.equal(projectionNeedsAccountType("fund_tax_type_unavailable"), false);
 });
 
 test("SW-P5 price label names the price kind with KST time, never feed/cache words or exchange-local time", () => {

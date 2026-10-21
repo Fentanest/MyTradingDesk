@@ -41,7 +41,7 @@ export function projectionCostReason(reason?: string): string {
     case "fund_tax_type_unavailable":
     case "commission_only_tax_unavailable": return "과세 미확인";
     case "fund_tax_type_and_commission_unavailable": return "과세 미확인 · 수수료 미확인";
-    case "kis_account_type_required": return "계좌 요율 유형 미지정";
+    case "kis_account_type_required": return "수수료 미확인";
     case "component_unavailable": return "비용 일부 미확인";
     case "incomplete_venue_pair": return "거래소별 수수료 미확인";
     case "fx_unavailable": return "환전 비용 미확인";
@@ -62,11 +62,6 @@ export function projectionCostReason(reason?: string): string {
     case "axis_state_unknown": return "거래 상태 미확인";
     default: return "계산 불가";
   }
-}
-
-/** Settings fixes this reason; the panel links to it. */
-export function projectionNeedsAccountType(reason?: string): boolean {
-  return reason === "kis_account_type_required";
 }
 
 const componentLabel = (id: string) => id === "kr_fund_tax" ? "과세" : id === "opaque_total" ? "증권사 산정 비용" : pricingComponentLabel(id);

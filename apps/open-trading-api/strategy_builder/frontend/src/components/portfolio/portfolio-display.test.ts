@@ -54,12 +54,12 @@ test("OPS-5 통화별 현금 성공·미조회 조합은 확인된 0과 실패�
     const displays = cash.map((total) => nativeCashDisplay(total.cash_amount, total.currency));
     assert.deepEqual(displays.map((display) => display.value), expected);
     assert.deepEqual(displays.map((display) => display.partial), expected.map((value) => value === "미조회"));
-    for (const display of displays.filter((item) => item.partial)) assert.match(display.reason, /조회 실패/);
+    for (const display of displays.filter((item) => item.partial)) assert.match(display.reason, /현금 미조회/);
     const markup = cash.map((total) => renderToStaticMarkup(createElement(NativeCashValue, {
       cash: total.cash_amount, currency: total.currency,
     })));
     assert.deepEqual(markup.map((row) => row.replace(/<[^>]+>/g, "")), expected);
-    for (const row of markup.filter((_, index) => expected[index] === "미조회")) assert.match(row, /title="[^"]*조회 실패/);
+    for (const row of markup.filter((_, index) => expected[index] === "미조회")) assert.match(row, /title="[^"]*현금 미조회/);
   }
 });
 
@@ -92,7 +92,7 @@ test("PORTFOLIO-TABLE SSR keeps broker rows and shows NAV with the same snapshot
   assert.equal(rows[1][8], "1종목 · 조회 완료");
   assert.equal(rows[4][8], "1종목 · 해외 잔고 미조회");
   assert.match(html, /title="D\+2 예수금"/);
-  assert.match(html, /title="USD 현금 미조회[^"]*조회 실패"/);
+  assert.match(html, /title="USD 현금 미조회"/);
   assert.match(html, /잔고 기준 2026-10-21 00:32 KST/);
   assert.match(html, /class="ds-table-scroll"[^>]*tabindex="0"/);
   assert.doesNotMatch(html, /재평가|KRW\)/);

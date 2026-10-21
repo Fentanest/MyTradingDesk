@@ -10,8 +10,9 @@ import type { PortfolioPageData, PortfolioPublicPerformance, PortfolioTWRPoint }
 import type { PortfolioProjection } from "@/lib/api/pricing";
 import { decodePortfolioPage, unavailableNative } from "@/lib/api/portfolio-contract";
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
+import * as nativeDisplay from "./native-display";
 import { captureSummaryLabel, performanceRecordLabel, performanceSummaryLabel, nativeTotalCoverageLabel, decimalMoney, decimalPercent, decimalDirection, decimalSubtract, nativeMetricDisplay, portfolioStateLabel, publicPerformanceLabel } from "./native-display";
-import { projectionCostDisplay, projectionCostReason, projectionKey, projectionNeedsAccountType, projectionPriceLabel } from "./projection-state";
+import { projectionCostDisplay, projectionCostReason, projectionKey, projectionPriceLabel } from "./projection-state";
 
 // Execute actual Panel functions/effect/JSX with synthetic responses, following
 // p8-f1-status.test.tsx. No browser, network or additional React renderer.
@@ -38,6 +39,7 @@ const declaration = (name: string) => `const ${find(node => ts.isVariableDeclara
 const effect = (text: string) => find(node => ts.isCallExpression(node) && node.expression.getText(source) === "useEffect" && node.getText(source).includes(text)).getText(source);
 const constants = { RETRY_MS: 30_000, REFRESH_MIN_MS: 60_000, REFRESH_MAX_MS: 600_000 };
 const functions = ["finitePoints", "twrChartPoints", "defaultTwrAccount", "ReturnCurve", "ReturnFact", "TwrChart", "relativePercentage", "PublicReturnChart"].map(fn).join("\n");
+const keepLast = source.text.includes("function keepLastPerformance") ? execute<(previous: PortfolioPageData | null, fresh: PortfolioPageData) => PortfolioPageData>(`${fn("keepLastPerformance")}; return keepLastPerformance;`) : (_: unknown, fresh: PortfolioPageData) => fresh;
 const defaultAccount = execute<(data: PortfolioPageData) => string>(`${functions}; return defaultTwrAccount;`);
 const Chart = execute<React.ComponentType<{ points: PortfolioTWRPoint[]; readFailed?: boolean }>>(`${functions}; return TwrChart;`);
 function fixture(): PortfolioPageData {
@@ -62,13 +64,15 @@ function load(reads: { snapshots: () => Promise<PortfolioPageData>; overview: ()
     getPortfolioSnapshots: reads.snapshots, getPortfolioOverview: reads.overview,
     getPortfolioPublicPerformance: reads.performance ?? (async () => ({ schema_version: 2, as_of_date: "", status: "no_data", curve: [], period_returns_pct: { one_day: null, one_month: null, ytd: null, all: null } })),
     setPageBusy: (value: boolean) => { state.busy = value; }, setError: (message: string) => { state.error = message; },
-    setData: (value: PortfolioPageData) => { state.data = value; },
+    setData: (value: PortfolioPageData | ((previous: PortfolioPageData | null) => PortfolioPageData)) => { state.data = typeof value === "function" ? value(state.data) : value; },
+    keepLastPerformance: keepLast,
     setPublicPerformance: (value: PortfolioPublicPerformance) => { state.publicPerformance = value; },
     setPublicFailed: (value: boolean) => { state.publicFailed = value; }, setPublicBusy: (value: boolean) => { state.publicBusy = value; },
     setTimeout: (callback: () => void, delay: number) => { state.timers.push({ delay, callback }); return state.timers.length; }, clearTimeout() {},
     setSelectedAccount, userSelectedAccount, defaultTwrAccount: defaultAccount, portfolioErrorMessage: (cause: unknown) => cause instanceof Error ? cause.message : "failed",
   });
-  return { state, userSelectedAccount, setSelectedAccount, fire: () => state.timers.shift()!.callback() };
+  const fireDelay = (delay: number) => { const index = state.timers.findIndex(timer => timer.delay === delay); assert.ok(index >= 0, `timer ${delay}`); state.timers.splice(index, 1)[0].callback(); };
+  return { state, userSelectedAccount, setSelectedAccount, fire: () => state.timers.shift()!.callback(), fireDelay };
 }
 
 test("PORTFOLIO-T1 raw two points with only one finite point cannot win default or draw a chart", () => {
@@ -129,16 +133,16 @@ test("SW-P5 D07 snapshot failure still loads overview; total failure retries and
 test("SW-P5 D30 performance read retries, keeps the last success and ignores an aborted round", async () => {
   const two: PortfolioPublicPerformance = { schema_version: 2, as_of_date: "2026-10-20", status: "available", curve: [{ date: "2026-10-19", cumulative_return_pct: 0 }, { date: "2026-10-20", cumulative_return_pct: 1 }], period_returns_pct: { one_day: 1, one_month: null, ytd: null, all: 1 } };
   let reads = 0;
-  const run = load({ snapshots: async () => fixture(), overview: async () => fixture(), performance: async () => { reads += 1; if (reads === 2) throw new Error("503"); if (reads === 1) throw new Error("503"); return two; } });
+  const run = load({ snapshots: async () => fixture(), overview: async () => fixture(), performance: async () => { reads += 1; if (reads <= 2) throw new Error("503"); return two; } });
   await tick(); await tick();
   assert.equal(run.state.publicFailed, true);
   assert.equal(run.state.publicPerformance, null);
-  assert.equal(run.state.timers.at(-1)!.delay, 30_000);
-  run.fire(); await tick(); await tick(); // second failure
+  run.fireDelay(30_000); await tick(); await tick(); // second failure
   assert.equal(run.state.publicFailed, true);
-  run.fire(); await tick(); await tick(); // success
+  run.fireDelay(30_000); await tick(); await tick(); // success
   assert.equal(run.state.publicPerformance, two);
   assert.equal(run.state.publicFailed, false);
+  assert.equal(run.state.timers.some(timer => timer.delay === 30_000), false);
 
   let late!: (value: PortfolioPublicPerformance) => void;
   let lateOverview!: (value: PortfolioPageData) => void;
@@ -177,7 +181,9 @@ test("SW-P5 D06 US session lookup failure schedules a retry", async () => {
 
 test("SW-P5 account chart separates read failure, no record and one record", () => {
   const html = (points: PortfolioTWRPoint[], readFailed = false) => renderToStaticMarkup(React.createElement(Chart, { points, readFailed }));
-  assert.match(html([point(1), point(2)], true), /계좌 수익률 조회 실패/);
+  assert.match(html([], true), /계좌 수익률 조회 실패/);
+  assert.doesNotMatch(html([], true), /기록 없음/);
+  assert.match(html([point(1), point(2)], true), /계좌 수익률 조회 실패 · 2026-10-18 기준 마지막 기록/);
   assert.match(html([]), /기록 없음/);
   assert.match(html([point(-13.84, "2026-10-19")]), /2026-10-19 · -13.84%/);
   assert.match(html([point(0), point(1, "2026-10-19")]), /portfolio-twr-chart/);
@@ -311,6 +317,7 @@ function renderNativeCards(data: PortfolioPageData, response: PortfolioProjectio
     data, projectionBatch: response ? { response, scope } : null,
     projectionInput: { scope }, styles: {}, afterCostEnabled,
     decimalMoney, decimalPercent, decimalDirection, decimalSubtract, nativeMetricDisplay, NativeCashValue, nativeTotalCoverageLabel, formatKstTimestamp,
+    metricScopeLabel: (nativeDisplay as Record<string, unknown>).metricScopeLabel, excludedAccounts: (nativeDisplay as Record<string, unknown>).excludedAccounts,
   }));
 }
 
@@ -328,10 +335,10 @@ test("SW-P5 PF-02 currency card keeps the confirmed-account partial total and na
   partial.gross_return_pct = { ...partial.gross_return_pct, status: "partial" };
   data.native_currency_totals = [partial];
   let html = renderNativeCards(data);
-  assert.match(html, /<dt>평가액<\/dt><dd[^>]*>100.00 USD<small> · 일부 미조회<\/small>/);
-  assert.match(html, /<dt>현금<\/dt><dd[^>]*>25.00 USD<\/dd>/);
-  assert.match(html, /일부 미조회 — LS증권 해외 잔고 제외/);
-  assert.doesNotMatch(html, /미조회:.*토스|private_|합계 미확정/);
+  assert.match(html, /<dt>평가액<\/dt><dd[^>]*>100.00 USD<small> · LS증권 제외<\/small>/);
+  assert.match(html, /<dt>현금<\/dt><dd[^>]*>25.00 USD<small> · LS증권 제외<\/small>/);
+  assert.match(html, /일부 계좌 제외/);
+  assert.doesNotMatch(html, /토스 제외|전 계좌 반영|private_|합계 미확정/);
   // Nothing confirmed: no number, and the excluded account is named.
   data.native_currency_totals = [missing];
   html = renderNativeCards(data);
@@ -381,9 +388,9 @@ test("SW-P5 D61 holding row keeps fee components and computes after-cost profit 
     projection_price: "10", projected_after_cost_return_pct: status === "available" ? "-1.24" : null, status, reason, conservative_venue_assumption: false,
     components, native: { ...unavailableNative(), gross_profit_loss: metric("0.009", "available") }, liquidation_cost: cost, source: "daily_close", price_date: "2026-10-20", day_change_direction: "unknown",
   });
-  const rows = (p: ReturnType<typeof projection>) => execute<{ netProfitLoss: string | null; cost: ReturnType<typeof projectionCostDisplay>; reason: string; needsAccountType: boolean; priceLabel: string }[]>(`${declaration("rows")}\nreturn rows;`, {
+  const rows = (p: ReturnType<typeof projection>) => execute<{ netProfitLoss: string | null; cost: ReturnType<typeof projectionCostDisplay>; reason: string; priceLabel: string }[]>(`${declaration("rows")}\nreturn rows;`, {
     useMemo: (factory: () => unknown) => factory(), data, acceptedBatch: { projections: [p] }, krQuotes: { byCode: {} }, usQuotes: { byCode: {} }, projectionError: "",
-    projectionKey, unavailableNative, projectionCostReason, projectionCostDisplay, projectionNeedsAccountType, projectionPriceLabel, decimalSubtract,
+    projectionKey, unavailableNative, projectionCostReason, projectionCostDisplay, projectionPriceLabel, decimalSubtract,
   })[0];
   const complete = rows(projection("available", metric("1.25", "available"), [{ component_id: "broker_commission", amount: "1.25", currency: "USD", status: "available", source: "default" }]));
   assert.equal(complete.netProfitLoss, "-1.241");
@@ -394,21 +401,20 @@ test("SW-P5 D61 holding row keeps fee components and computes after-cost profit 
   assert.deepEqual(partial.cost, { amount: null, state: "partial", parts: ["매매 수수료 1,500원", "과세 미확인"] });
   assert.equal(partial.reason, "과세 미확인");
   const account = rows(projection("unavailable", metric(null, "unavailable"), [], "kis_account_type_required"));
-  assert.equal(account.reason, "계좌 요율 유형 미지정");
-  assert.equal(account.needsAccountType, true);
+  assert.equal(account.reason, "수수료 미확인");
 });
 
 // §6: no developer notes, excuses, internal terms or raw English on the portfolio screen.
 test("SW-P5 portfolio screen text has no developer notes, excuses or internal terms", () => {
   const files = ["PortfolioPanel.tsx", "PortfolioAccountTable.tsx", "TossWebAssets.tsx", "native-display.ts", "projection-state.ts"];
-  const forbidden = /보수적|가정|스냅샷|2일치|TWR|NAV|운영자|토큰|scripts\/|게이트웨이|피드|캐시|축 |분모|동결|반올림|유관기관|1센트|미게시|왜곡|공식 일봉|재평가|구간 부족|추정 ·|좁은 화면/;
+  const forbidden = /근거|미상|단일|요율 유형|다를 수|계산에서 제외|설정에서 지정|보수적|가정|스냅샷|2일치|TWR|NAV|운영자|토큰|scripts\/|게이트웨이|피드|캐시|축 |분모|동결|반올림|유관기관|1센트|미게시|왜곡|공식 일봉|재평가|구간 부족|추정 ·|좁은 화면/;
   for (const file of files) {
     const text = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
     const unit = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const shown: string[] = [];
     // TossWebAssets.tsx also holds the desk component; only the portfolio summary is this screen.
-    const roots = file === "TossWebAssets.tsx" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && ["PortfolioTossWebSummary", "PortfolioTossWeb", "money"].includes(node.name?.text ?? "")) : [unit];
-    if (file === "TossWebAssets.tsx") assert.equal(roots.length, 3);
+    const roots = file === "TossWebAssets.tsx" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && ["PortfolioTossWebSummary", "PortfolioTossWeb", "money"].includes(node.name?.text ?? "") || ts.isVariableStatement(node) && node.declarationList.declarations[0].name.getText(unit) === "portfolioWebState") : [unit];
+    if (file === "TossWebAssets.tsx") assert.equal(roots.length, 4);
     const visit = (node: ts.Node) => {
       if (ts.isJsxText(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
         const value = ts.isJsxText(node) ? node.getText(unit) : (node as ts.LiteralLikeNode).text;
@@ -419,4 +425,72 @@ test("SW-P5 portfolio screen text has no developer notes, excuses or internal te
     roots.forEach(visit);
     for (const value of shown) assert.doesNotMatch(value, forbidden, `${file}: ${value}`);
   }
+});
+
+// Astra r1 B1: each metric names what its partial number leaves out; the caption never says every account.
+test("SW-P5-F2 B1 partial scope is shown per metric, not for the whole card", () => {
+  const data = fixture();
+  const usd = structuredClone(data.native_currency_totals![1]);
+  const account = (broker: string, broker_label: string, total: typeof usd) => ({ ...data.valuations[0], broker, broker_label, account_ref: `private_${broker}`, native_currency_totals: [total] });
+  // Toss cash unread; purchase and evaluation complete.
+  const tossCash = structuredClone(usd); tossCash.cash_amount = { ...tossCash.cash_amount, amount: null, status: "partial" };
+  data.valuations = [account("kis", "한국투자", usd), account("toss", "토스", tossCash)];
+  const cashPartial = structuredClone(usd); cashPartial.cash_amount = { ...cashPartial.cash_amount, status: "partial" };
+  data.native_currency_totals = [cashPartial];
+  let html = renderNativeCards(data);
+  assert.match(html, /<dt>현금<\/dt><dd[^>]*>25.00 USD<small> · 토스 제외<\/small>/);
+  assert.match(html, /<dt>평가액<\/dt><dd[^>]*>100.00 USD<\/dd>/);
+  assert.doesNotMatch(html, /전 계좌 반영/);
+  assert.match(html, /일부 계좌 제외/);
+  // Toss purchase unread, its evaluation included: only purchase (and the derived profit) leave Toss out.
+  const tossPurchase = structuredClone(usd); tossPurchase.purchase_amount = { ...tossPurchase.purchase_amount, amount: null, status: "partial" };
+  data.valuations = [account("kis", "한국투자", usd), account("toss", "토스", tossPurchase)];
+  const purchasePartial = structuredClone(usd); purchasePartial.purchase_amount = { ...purchasePartial.purchase_amount, status: "partial" };
+  purchasePartial.gross_profit_loss = { ...purchasePartial.gross_profit_loss, amount: null, status: "partial" };
+  purchasePartial.gross_return_pct = { ...purchasePartial.gross_return_pct, value_pct: null, status: "partial" };
+  data.native_currency_totals = [purchasePartial];
+  html = renderNativeCards(data);
+  assert.match(html, /<dt>매입가액<\/dt><dd>99.99 USD<small> · 토스 제외<\/small>/);
+  assert.match(html, /<dt>평가액<\/dt><dd[^>]*>100.00 USD<\/dd>/);
+  assert.doesNotMatch(html, /해외 잔고 제외/);
+  // Normal control: every account confirmed.
+  data.valuations = [account("kis", "한국투자", usd), account("toss", "토스", usd)];
+  data.native_currency_totals = [usd];
+  html = renderNativeCards(data);
+  assert.match(html, /전 계좌 반영/);
+  assert.doesNotMatch(html, /<small>/);
+});
+
+// Astra r1 B2: a performance read failure keeps the last successful curves with the failure and their date.
+test("SW-P5-F2 B2 read_failed keeps the last account curve and aggregate", async () => {
+  const good = page([[0, 1.5]]);
+  good.twr[0].points[1].date = "2026-10-19";
+  good.aggregate_performance = { performance: { schema_version: 2, as_of_date: "2026-10-19", status: "available", curve: [{ date: "2026-10-18", cumulative_return_pct: 0 }, { date: "2026-10-19", cumulative_return_pct: 2 }], period_returns_pct: { one_day: 2, one_month: null, ytd: null, all: 2 } }, included_accounts: [], expected_accounts: 1 };
+  const failed = page([]);
+  failed.twr = []; failed.twr_status = "read_failed";
+  failed.performance_state = { ...failed.performance_state!, status: "unavailable", reason: "read_failed" };
+  failed.aggregate_performance = { performance: { ...good.aggregate_performance.performance, status: "unavailable", curve: [], as_of_date: "" }, included_accounts: [], expected_accounts: 0 };
+  const answers = [good, failed];
+  const run = load({ snapshots: async () => { throw new Error("cached 503"); }, overview: async () => answers.shift() ?? good });
+  await tick(); await tick();
+  run.fireDelay(60_000); await tick(); await tick(); await tick();
+  assert.equal(run.state.data!.twr_status, "read_failed");
+  assert.equal(run.state.data!.twr[0].points.length, 2);
+  const chart = renderToStaticMarkup(React.createElement(Chart, { points: run.state.data!.twr[0].points, readFailed: true }));
+  assert.match(chart, /portfolio-twr-chart/);
+  assert.match(chart, /조회 실패 · 2026-10-19 기준 마지막 기록/);
+  const performance = renderPerformance({ data: run.state.data });
+  assert.match(performance, /portfolio-public-return-chart/);
+  assert.match(performance, /갱신 실패/);
+  // Normal control: the next successful page replaces the kept curve.
+  run.fireDelay(60_000); await tick(); await tick(); await tick();
+  assert.notEqual(run.state.data!.twr_status, "read_failed");
+  assert.equal(run.state.data!.twr, good.twr);
+});
+
+// Astra r1 B3: a pending performance read must not stop the holdings retry.
+test("SW-P5-F2 B3 a pending performance read does not block the page retry", async () => {
+  const run = load({ snapshots: async () => { throw new Error("503"); }, overview: async () => { throw new Error("503"); }, performance: () => new Promise(() => {}) });
+  await tick(); await tick(); await tick();
+  assert.deepEqual(run.state.timers.map(timer => timer.delay), [30_000]);
 });

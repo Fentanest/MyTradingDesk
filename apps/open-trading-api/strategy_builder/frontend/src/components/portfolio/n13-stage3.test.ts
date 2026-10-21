@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { cashBasisLabel,decimalDirection,decimalMoney,decimalPercent,decimalText,stableAccountLabels,performanceRecordLabel,publicPerformanceLabel } from "./native-display";
 test("OPS-5 Toss cash basis names orderable cash and its limit",()=>{
- assert.equal(cashBasisLabel("toss_krw_buying_power"),"주문가능 현금(출금가능·예수금과 다를 수 있음)");
- assert.equal(cashBasisLabel("toss_usd_buying_power"),"주문가능 현금(출금가능·예수금과 다를 수 있음)");
+ assert.equal(cashBasisLabel("toss_krw_buying_power"),"주문가능 현금");
+ assert.equal(cashBasisLabel("toss_usd_buying_power"),"주문가능 현금");
 });
 test("N13 U12 decimal display never loses large integer precision or invents null zero",()=>{
  assert.equal(decimalMoney("12345678901234567890.995","USD"),"12,345,678,901,234,567,891.00 USD");assert.equal(decimalText("99.999"),"100");assert.equal(decimalText("-0.004"),"0");assert.equal(decimalText("-0.005"),"-0.01");assert.equal(decimalPercent(null),"—");assert.equal(decimalText("NaN"),"—");assert.equal(decimalText("0"),"0");

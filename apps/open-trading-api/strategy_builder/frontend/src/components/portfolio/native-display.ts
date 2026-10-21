@@ -44,7 +44,7 @@ export function nativeCashDisplay(cash: { amount: string | null; status: "availa
  const confirmedPart = cash.status === "partial" && cash.amount !== null;
  return {
   value: verified || confirmedPart ? decimalMoney(cash.amount, currency) : "미조회",
-  reason: verified ? cashBasisLabel(cash.basis) : confirmedPart ? `${currency} 현금 일부 계좌 미조회` : `${currency} 현금 미조회 · ${cashBasisLabel(cash.basis)} · 일부 계좌 또는 현금 조회 실패`,
+  reason: verified ? cashBasisLabel(cash.basis) : confirmedPart ? `${currency} 현금 일부 계좌 미조회` : `${currency} 현금 미조회`,
   partial: !verified,
  };
 }
@@ -62,7 +62,7 @@ export function stableAccountLabels(accounts: readonly { broker: string; broker_
  return labels;
 }
 
-export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kis_frcr_dncl_amt1:"외화 예수금(통화별 증거금 조회)",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금(출금가능·예수금과 다를 수 있음)",toss_usd_buying_power:"주문가능 현금(출금가능·예수금과 다를 수 있음)",cash_unavailable:"확인 불가",cash_unverified:"근거 미확인",legacy_response_unverified:"구 응답 · 근거 미확인"} as Record<string,string>)[basis] ?? "예수금"; }
+export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kis_frcr_dncl_amt1:"외화 예수금(통화별 증거금 조회)",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금",toss_usd_buying_power:"주문가능 현금",cash_unavailable:"미조회",cash_unverified:"미확인",legacy_response_unverified:"미확인"} as Record<string,string>)[basis] ?? "예수금"; }
 export function portfolioStateLabel(state: string) { return ({available:"확인",complete:"조회 완료",partial:"일부 미조회",exchange_rate_unavailable:"환율 확인 대기",unavailable:"확인 불가",coverage_unverified:"기록 확인 불가",legacy_coverage_unverified:"이전 기록 확인 불가",market_closed:"기준일 휴장 · 기록 없음",pending:"확인 대기",source_unavailable:"미조회",write_error:"저장 실패",read_failed:"조회 실패",no_records:"기록 없음",no_data:"기록 없음"} as Record<string,string>)[state] ?? "확인 중"; }
 
 /** Completed account counts do not prove the stored daily record is verified. */
@@ -122,7 +122,7 @@ export function captureSummaryLabel(data: Pick<PortfolioPageData, "valuations" |
  if (!data) return "잔고 조회 중";
  const complete = data.valuations.filter(account => account.status === "complete").length;
  const unread = data.valuations.filter(account => account.status !== "complete").map(account => `${accountName(account)} ${accountUnreadDetail(account)}`.trim());
- const failed = [...new Set(data.broker_errors.map(item => brokerNames[item.broker] || "증권사 미상"))];
+ const failed = [...new Set(data.broker_errors.map(item => brokerNames[item.broker] || "기타 증권사"))];
  return [
   `조회 완료 ${complete}계좌`,
   unread.length ? `일부 미조회 ${unread.length}계좌(${unread.join(", ")})` : "",
@@ -130,17 +130,31 @@ export function captureSummaryLabel(data: Pick<PortfolioPageData, "valuations" |
  ].filter(Boolean).join(" · ");
 }
 
-/** Which accounts a currency total includes. A partial total is the sum of the
- * accounts whose own metric for that currency is a number (confirmed 0 included). */
-export function nativeTotalCoverageLabel(total: NativeTotal, valuations: readonly Pick<PortfolioPageValuation, "broker" | "broker_label" | "native_currency_totals">[]): string {
- const fields = ["purchase_amount", "evaluation_amount"] as const;
- if (fields.every(field => total[field].status === "available")) return "전 계좌 반영";
- const excluded = [...new Set(valuations.filter(account => {
+type ScopeField = "purchase_amount" | "evaluation_amount" | "cash_amount" | "gross_profit_loss" | "projected_liquidation_cost";
+/** Accounts a partial currency total leaves out for one metric, from the same per-account
+ * metrics the server summed (a number, confirmed 0 included, means the account is in). */
+export function excludedAccounts(total: NativeTotal, field: ScopeField, valuations: readonly Pick<PortfolioPageValuation, "broker" | "broker_label" | "native_currency_totals">[]): string[] {
+ if (total[field].status === "available") return [];
+ const fields = field === "gross_profit_loss" ? ["purchase_amount", "evaluation_amount"] as const : [field];
+ return [...new Set(valuations.filter(account => {
   const currency = account.native_currency_totals?.find(value => value.currency === total.currency);
-  return !currency || fields.some(field => currency[field].amount === null);
+  return !currency || fields.some(name => currency[name].amount === null);
  }).map(accountName))];
- const numbers = fields.some(field => total[field].amount !== null);
- const region = total.currency === "USD" ? "해외" : "국내";
- if (!numbers) return excluded.length ? `미조회 — ${region} 잔고: ${excluded.join("·")}` : "미조회";
- return `일부 미조회 — ${excluded.length ? `${excluded.join("·")} ${region} 잔고 제외` : "일부 계좌 제외"}`;
+}
+/** Short visible scope for a metric that shows a partial number: 「토스 제외」. "" for a complete or empty metric. */
+export function metricScopeLabel(total: NativeTotal, field: ScopeField, valuations: Parameters<typeof excludedAccounts>[2]): string {
+ if (total[field].status === "available" || total[field].amount === null) return "";
+ const names = excludedAccounts(total, field, valuations);
+ return names.length ? `${names.join("·")} 제외` : "일부 계좌 제외";
+}
+
+/** Card caption: whether every base amount covers every account. Per-metric scope is shown beside each number. */
+export function nativeTotalCoverageLabel(total: NativeTotal, valuations: Parameters<typeof excludedAccounts>[2]): string {
+ const fields = ["purchase_amount", "evaluation_amount", "cash_amount"] as const;
+ if (fields.every(field => total[field].status === "available")) return "전 계좌 반영";
+ if (fields.every(field => total[field].amount === null)) {
+  const names = excludedAccounts(total, "evaluation_amount", valuations);
+  return names.length ? `미조회 — ${total.currency === "USD" ? "해외" : "국내"} 잔고: ${names.join("·")}` : "미조회";
+ }
+ return "일부 계좌 제외";
 }

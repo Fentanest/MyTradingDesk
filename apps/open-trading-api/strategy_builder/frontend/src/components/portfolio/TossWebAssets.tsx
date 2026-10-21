@@ -92,6 +92,11 @@ function money(value: number | null | undefined, currency: "krw" | "usd") {
 }
 const portfolioDual = (amount: WebMoney) => `${money(amount.krw, "krw")} / ${money(amount.usd, "usd")}`;
 
+/** Portfolio state words: short facts, no HTTP codes or internal handling notes. */
+const portfolioWebState = (status: string) => ({
+ blocked: "조회 실패", rate_limited: "조회 지연", format_error: "조회 실패", request_blocked: "조회 실패", redirect_blocked: "조회 실패",
+ account_mismatch: "계좌 확인 불가", account_unverified: "계좌 확인 불가", inconsistent_data: "합계 불일치", operator_auth_required: "미조회", operator_token_unconfigured: "미조회",
+} as Record<string, string>)[status] ?? webStateLabel(status);
 /** Portfolio Toss web supplement shown to the account holder: amounts, states and
  * times only. Operator authentication and login procedures are not part of this
  * screen (the desk keeps TossWebAssets). */
@@ -103,7 +108,7 @@ export function PortfolioTossWebSummary({ data, officialUSD, officialKRW, offici
  return <section className="ds-card" aria-label="토스 웹 채권 및 실현손익" style={{ padding: 16, marginTop: 14, minWidth: 0 }}>
   <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
    <h3 style={{ margin: 0 }}>토스 채권·실현손익</h3>
-   <span className="ds-badge ds-badge--muted" role="status">{webStateLabel(data?.status ?? "web_session_missing")}</span>
+   <span className="ds-badge ds-badge--muted" role="status">{portfolioWebState(data?.status ?? "web_session_missing")}</span>
   </div>
   {data?.expiring ? <p className="ds-caption">토스 웹 로그인 만료{data.expires_at ? ` ${stamp(data.expires_at)}` : ""} · 24시간 미만</p> : null}
   <dl style={metricsGrid}>
@@ -112,7 +117,7 @@ export function PortfolioTossWebSummary({ data, officialUSD, officialKRW, offici
    <div><dt style={term}>채권 평가 합계{stale ? " · 마지막 값" : ""}</dt><dd style={value}>{bonds?.data ? portfolioDual(bonds.data.evaluatedAmount) : "미조회"}</dd></div>
    <div><dt style={term}>이번 달 실현손익(전 시장){realized?.data?.month ? ` ${realized.data.month}` : ""}{realized?.data && realized.status !== "ok" ? " · 마지막 값" : ""}</dt><dd style={value}>{realized?.data ? portfolioDual(realized.data.total) : "미조회"}</dd></div>
   </dl>
-  <p className="ds-caption" style={{ marginBottom: 0 }}>공식 총평가 {officialAsOf ? stamp(officialAsOf) : "기준시각 미확인"}{bonds?.as_of ? ` · 채권 ${stamp(bonds.as_of)}${bonds.status === "ok" ? "" : ` · ${webStateLabel(bonds.status)}`}` : ""}{realized?.as_of ? ` · 실현손익 ${stamp(realized.as_of)}${realized.status === "ok" ? "" : ` · ${webStateLabel(realized.status)}`}` : ""}</p>
+  <p className="ds-caption" style={{ marginBottom: 0 }}>공식 총평가 {officialAsOf ? stamp(officialAsOf) : "기준시각 미확인"}{bonds?.as_of ? ` · 채권 ${stamp(bonds.as_of)}${bonds.status === "ok" ? "" : ` · ${portfolioWebState(bonds.status)}`}` : ""}{realized?.as_of ? ` · 실현손익 ${stamp(realized.as_of)}${realized.status === "ok" ? "" : ` · ${portfolioWebState(realized.status)}`}` : ""}</p>
  </section>;
 }
 export function PortfolioTossWeb({ valuations }: { valuations: PortfolioPageValuation[] }) {
