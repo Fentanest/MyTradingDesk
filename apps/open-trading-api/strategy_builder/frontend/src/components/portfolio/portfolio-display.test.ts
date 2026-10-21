@@ -5,7 +5,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { portfolioDirectionClass, portfolioPurchaseAmount } from "./portfolio-display";
+import { periodPercentage, portfolioDirectionClass, portfolioPurchaseAmount } from "./portfolio-display";
 import { NativeCashValue } from "./NativeCashValue";
 import { nativeCashDisplay } from "./native-display";
 import { decodePortfolioPage } from "@/lib/api/portfolio-contract";
@@ -128,4 +128,18 @@ test("PORTFOLIO-TABLE SSR retains separate same-broker accounts and missing valu
 
 test("PROJECTION-FIX-F1 budget exhaustion uses the existing unconfirmed reason", () => {
   assert.equal(projectionCostReason("time_budget_exhausted"), "계산 시간 초과");
+});
+
+test("SW-INT2 N8: a period short of history reads 기간 미달, not —", () => {
+  assert.equal(periodPercentage(null, 1.25), "기간 미달");
+  assert.equal(periodPercentage(null, null), "—");
+  assert.equal(periodPercentage(0, 1.25), "0.00%");
+});
+
+test("SW-INT2 원장 38: unknown account counts are not shown as 0/0", async () => {
+  const { performanceSummaryLabel } = await import("./native-display");
+  const label = performanceSummaryLabel({ performance_state: { reason: "pending" } } as unknown as Parameters<typeof performanceSummaryLabel>[0]);
+  assert.equal(label, "수익률 기록 · 기록 대기");
+  const counted = performanceSummaryLabel({ performance_state: { reason: "partial", complete_accounts: 1, expected_accounts: 2 } } as unknown as Parameters<typeof performanceSummaryLabel>[0]);
+  assert.equal(counted, "수익률 기록 1/2계좌 · 일부 계좌 기록 미완료");
 });

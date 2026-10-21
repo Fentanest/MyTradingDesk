@@ -15,6 +15,7 @@ import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import * as nativeDisplay from "./native-display";
 import { captureSummaryLabel, performanceRecordLabel, performanceSummaryLabel, nativeTotalCoverageLabel, decimalMoney, decimalPercent, decimalDirection, decimalSubtract, nativeMetricDisplay, portfolioStateLabel, publicPerformanceLabel } from "./native-display";
 import { projectionCostDisplay, projectionCostReason, projectionKey, projectionPriceLabel } from "./projection-state";
+import { periodPercentage } from "./portfolio-display";
 
 // Execute actual Panel functions/effect/JSX with synthetic responses, following
 // p8-f1-status.test.tsx. No browser, network or additional React renderer.
@@ -103,6 +104,28 @@ test("PORTFOLIO-T1 automatically selects the fresh curve missing from the zero-p
   await tick();
   assert.equal(run.state.data, fresh);
   assert.equal(run.state.selected, "fixture_1");
+});
+
+// SW-INT2 원장 119 (SW-P5 F6 N-7, probe zz-f6-c): an automatically chosen
+// balance-only account stays when its curve disappears and no other curve exists,
+// and it is not labelled as the user's choice.
+test("SW-P5-F6 N-7 auto balance-only account is kept and not called the user's choice", async () => {
+  const first = page([[0], [0, 2]]);
+  const later = page([[0], []]); later.twr = [later.twr[0]];
+  const answers = [first, later];
+  const run = load({ snapshots: async () => first, overview: async () => answers.shift() ?? later, performance: () => new Promise(() => {}) });
+  await tick(); await tick();
+  assert.equal(run.state.selected, "fixture_1");
+  run.fireDelay(60_000); await tick(); await tick();
+  assert.equal(run.state.selected, "fixture_1");
+  const select = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "select" && node.getText(source).includes("수익률 계좌"));
+  const html = renderToStaticMarkup(execute<React.ReactElement>(`return ${select.getText(source)};`, {
+    ...run.deps, selectedAccount: run.state.selected, accountOptions: later.valuations.filter((item) => item.account_ref !== "fixture_1"),
+    labelsRef: { current: new Map() }, styles: {},
+  }));
+  assert.match(html, /보유 계좌 · 수익률 기록 없음/);
+  assert.doesNotMatch(html, /선택한 계좌/);
+  run.state.cleanup!();
 });
 
 test("SW-P5-F6 N-5 keeps a vanished manual choice with a no-reception option", async () => {
@@ -214,7 +237,7 @@ function renderPerformance(input: { data: PortfolioPageData | null; publicPerfor
   const section = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "section" && node.openingElement.attributes.getText(source).includes('aria-label="포트폴리오 수익률"'));
   return renderToStaticMarkup(execute<React.ReactElement>(`${functions}\n${declarations}\nreturn ${section.getText(source)};`, {
     data: input.data, publicPerformance: input.publicPerformance ?? null, pageBusy: input.pageBusy ?? false, publicBusy: input.publicBusy ?? false, publicFailed: input.publicFailed ?? false,
-    labelsRef: { current: new Map([["safe_fixture", "한투 · 계좌 1"]]) }, publicPerformanceLabel, reload() {},
+    labelsRef: { current: new Map([["safe_fixture", "한투 · 계좌 1"]]) }, publicPerformanceLabel, periodPercentage, reload() {},
   }));
 }
 const performance = (status: string, curve: { date: string; cumulative_return_pct: number }[], periods: Partial<PortfolioPublicPerformance["period_returns_pct"]> = {}): PortfolioPublicPerformance =>
@@ -232,7 +255,7 @@ test("SW-P5 D30 relative performance shows two points as a curve, one point as i
   assert.match(html, /portfolio-public-return-chart/);
   assert.match(html, /포함 계좌 한투 · 계좌 1 \(1\/4\)/);
   assert.match(html, /1일 <strong>-1.20%/);
-  assert.match(html, /1개월 <strong>—/);
+  assert.match(html, /1개월 <strong>기간 미달/); // SW-INT2 N8: short history is not a blank
   assert.match(html, /전체 <strong>-1.20%/);
   assert.match(html, /입출금 미반영 수익률/);
 

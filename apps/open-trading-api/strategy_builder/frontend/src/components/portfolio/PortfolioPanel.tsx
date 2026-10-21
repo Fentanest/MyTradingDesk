@@ -36,6 +36,7 @@ import { loadAfterCostPreference, saveAfterCostPreference } from "@/lib/portfoli
 import { brokerName, captureSummaryLabel, decimalDirection, decimalMoney, decimalPercent, decimalSubtract, decimalText, excludedAccounts, metricScopeLabel, nativeMetricDisplay, stableAccountLabels, performanceSummaryLabel, nativeTotalCoverageLabel, publicPerformanceLabel } from "./native-display";
 import { NativeCashValue } from "./NativeCashValue";
 import { PortfolioTossWeb } from "./TossWebAssets";
+import { periodPercentage } from "./portfolio-display";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
 import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contract";
 import styles from "./portfolio.module.css";
@@ -511,9 +512,9 @@ export function PortfolioPanel() {
           <PublicReturnChart data={displayedPerformance} busy={performanceBusy} failed={performanceFailed} />
           {performanceFailed || performanceStale ? <p><button type="button" className="ds-btn ds-btn--utility ds-btn--sm" onClick={reload}>다시 조회</button></p> : null}
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginTop: 10 }}>
-            <span>1일 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.one_day)}</strong></span>
-            <span>1개월 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.one_month)}</strong></span>
-            <span>연초 이후 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.ytd)}</strong></span>
+            <span>1일 <strong>{periodPercentage(displayedPerformance?.period_returns_pct.one_day, displayedPerformance?.period_returns_pct.all)}</strong></span>
+            <span>1개월 <strong>{periodPercentage(displayedPerformance?.period_returns_pct.one_month, displayedPerformance?.period_returns_pct.all)}</strong></span>
+            <span>연초 이후 <strong>{periodPercentage(displayedPerformance?.period_returns_pct.ytd, displayedPerformance?.period_returns_pct.all)}</strong></span>
             <span>전체 <strong>{relativePercentage(displayedPerformance?.period_returns_pct.all)}</strong></span>
           </div>
         </section>
@@ -598,7 +599,7 @@ export function PortfolioPanel() {
               userSelectedAccount.current = event.target.value;
               setSelectedAccount(event.target.value);
             }}>
-              {selectedAccount && !accountOptions.some(item => item.account_ref === selectedAccount) ? <option value={selectedAccount}>선택한 계좌 · 현재 수신 없음</option> : null}
+              {selectedAccount && !accountOptions.some(item => item.account_ref === selectedAccount) ? <option value={selectedAccount}>{selectedAccount === userSelectedAccount.current ? "선택한 계좌 · 현재 수신 없음" : "보유 계좌 · 수익률 기록 없음"}</option> : null}
               {accountOptions.map(item=><option key={item.account_ref} value={item.account_ref}>{labelsRef.current.get(item.account_ref)||item.broker_label}</option>)}
             </select>
           </div>

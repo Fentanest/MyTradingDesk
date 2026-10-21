@@ -175,7 +175,7 @@ test("SW-P6-F2 excluded rows show user wording instead of internal badges", asyn
   const { pricingCalculationText, pricingEditNote } = await import("./PricingSettingsPanel");
   const internal = ["과세 유형 확인 전 계산 보류", "시장 일정 · 지원 증권사 고객 비용 미적용", "미검증 · 계산 미사용"];
   const legacy = (calculation_badge: string) => ({ calculation_badge });
-  for (const badge of internal) assert.match(pricingCalculationText(legacy(badge)), /— 계산에서 제외$/, badge); // older gateway without codes
+  for (const badge of internal) assert.doesNotMatch(pricingCalculationText(legacy(badge)), /계산에서 제외|보류|미적용|미사용/, badge); // older gateway without codes: short user wording
   assert.equal(pricingCalculationText(legacy("계산 사용")), "계산에 사용"); // control: applied rows stay applied
   assert.equal(pricingCalculationText(legacy("새 서버 상태")), "새 서버 상태"); // unknown badges are shown as received
   // SW-P6-F6: codes decide the meaning even when the badge string differs.
@@ -399,4 +399,20 @@ test("SW-INT2: a lost save response stays unconfirmed while a conflict is a reje
     assert.equal(requests.length, 0);
     assert.equal(state.busy, false);
   }
+});
+
+test("SW-INT2 원장 115: a KIS row for the other account type says it is not applied", async () => {
+  const { pricingAccountTypeNote } = await import("./PricingSettingsPanel");
+  assert.equal(pricingAccountTypeNote({ broker: "kis", account_type: "bankis_direct" }, "branch_managed"), "이 계좌 유형 미적용");
+  assert.equal(pricingAccountTypeNote({ broker: "kis", account_type: "branch_managed" }, "branch_managed"), "");
+  assert.equal(pricingAccountTypeNote({ broker: "kis", account_type: "any" }, "branch_managed"), "");
+  assert.equal(pricingAccountTypeNote({ broker: "toss", account_type: "bankis_direct" }, "branch_managed"), "");
+});
+
+test("SW-INT2 원장 120: a Toss ETF row without a rate asks for direct input", async () => {
+  const { pricingInputNeededNote } = await import("./PricingSettingsPanel");
+  const row = (over: Record<string, unknown> = {}) => ({ broker: "toss", instrument_type: "ETF", editable: true, calculation_badge: "", calculation_badge_code: "unverified", current: null, user_override: null, ...over }) as unknown as Parameters<typeof pricingInputNeededNote>[0];
+  assert.equal(pricingInputNeededNote(row()), "직접 입력 필요");
+  assert.equal(pricingInputNeededNote(row({ user_override: { "/notional_rate": "0.001" } })), "");
+  assert.equal(pricingInputNeededNote(row({ instrument_type: "stock" })), "");
 });

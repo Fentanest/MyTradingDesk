@@ -62,7 +62,7 @@ export function stableAccountLabels(accounts: readonly { broker: string; broker_
  return labels;
 }
 
-export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_prvs_rcdl_excc_amt:"D+2 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kis_frcr_dncl_amt1:"외화 예수금",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금",toss_usd_buying_power:"주문가능 현금",cash_unavailable:"미조회",cash_unverified:"미확인",legacy_response_unverified:"미확인"} as Record<string,string>)[basis] ?? "예수금"; }
+export function cashBasisLabel(basis: string) { return ({kis_dnca_tot_amt:"국내 예수금",kis_prvs_rcdl_excc_amt:"D+2 예수금",kis_frcr_dncl_amt_2:"외화 예수금",kis_frcr_dncl_amt1:"외화 예수금",kiwoom_krw_d2:"D+2 예수금",kiwoom_usd_d0:"D0 외화 예수금",ls_krw_d2:"D+2 예수금",ls_fcurr_dps:"외화 예수금",toss_krw_buying_power:"주문가능 현금",toss_usd_buying_power:"주문가능 현금",cash_unavailable:"미조회",cash_unverified:"미확인",legacy_response_unverified:"미확인",mixed_native_cash_basis:"계좌별 예수금"} as Record<string,string>)[basis] ?? "예수금"; }
 export function portfolioStateLabel(state: string) { return ({available:"확인",complete:"조회 완료",partial:"일부 미조회",exchange_rate_unavailable:"환율 확인 대기",unavailable:"확인 불가",coverage_unverified:"기록 확인 불가",legacy_coverage_unverified:"이전 기록 확인 불가",market_closed:"기준일 휴장 · 기록 없음",pending:"확인 대기",source_unavailable:"미조회",write_error:"저장 실패",read_failed:"조회 실패",no_records:"기록 없음",no_data:"기록 없음"} as Record<string,string>)[state] ?? "확인 중"; }
 
 /** Completed account counts do not prove the stored daily record is verified. */
@@ -102,7 +102,10 @@ export function performanceSummaryLabel(data?: PortfolioPageData | null): string
   const closedDate = /^\d{4}-\d{2}-\d{2}$/.test(logicalDate) ? `${Number(logicalDate.slice(5, 7))}/${Number(logicalDate.slice(8, 10))}` : "기준일";
   return `최근 수익률 기록 ${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} · ${aggregate.included_accounts.length}/${aggregate.expected_accounts}계좌${closed ? ` (${closedDate}은 기록 없는 날)` : ""}`;
  }
- return `수익률 기록 ${state?.complete_accounts ?? 0}/${state?.expected_accounts ?? 0}계좌 · ${performanceRecordLabel(state?.reason, state?.logical_date)}`;
+ // Unknown counts are not 0/0 (원장 38).
+ const counts = typeof state?.complete_accounts === "number" && typeof state?.expected_accounts === "number" && state.expected_accounts > 0
+  ? ` ${state.complete_accounts}/${state.expected_accounts}계좌` : "";
+ return `수익률 기록${counts} · ${performanceRecordLabel(state?.reason, state?.logical_date)}`;
 }
 
 /** Korean broker name; an unknown code never reaches the screen as raw text. */

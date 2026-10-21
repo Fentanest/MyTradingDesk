@@ -41,6 +41,9 @@ export interface AccountInfo {
     purchase_amount: number | null;
     eval_amount: number | null;
     profit_loss: number | null;
+    /** D+2 settlement cash (gateway addSettlementDeposit); null = unknown, never 0. */
+    settlement_deposit?: number | null;
+    settlement_deposit_state?: "actual" | "missing" | "negative" | "invalid" | "unavailable";
     /** Toss KRW deposit is official orderable cash; unavailable means no amount was verified. */
     cash_state?: "actual" | "unavailable";
     cash_reason?: string;

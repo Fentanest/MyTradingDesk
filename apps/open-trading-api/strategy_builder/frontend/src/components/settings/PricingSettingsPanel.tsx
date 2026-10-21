@@ -58,12 +58,12 @@ const editableDefaultValue = (row: PricingSettingsRow, path: string) => chargeAt
 const calculationCodeText: Record<string, string> = {
   applied: "계산에 사용",
   observed: "계좌 실측 값 · 계산에 사용",
-  unverified: "수수료 미확인 — 계산에서 제외",
-  not_applicable: "증권사 고객 부과 표기 없음 — 계산에서 제외",
-  fund_tax_type_unavailable: "ETF·ETN 과세 구분 미확인 — 계산에서 제외",
+  unverified: "수수료 미확인",
+  not_applicable: "부과 없음",
+  fund_tax_type_unavailable: "ETF·ETN 과세 미확인",
   commission_only_tax_unavailable: "수수료 계산 · 과세 유형 미확인",
   // Older gateways only: an unspecified KIS rate type was excluded there (now the 뱅키스 default rate applies).
-  kis_account_type_required: "계산에서 제외",
+  kis_account_type_required: "계좌 유형 미지정",
 };
 const legacyCalculationCode: Record<string, string> = {
   "계산 사용": "applied", "계좌 실측 · 계산 사용": "observed", "미검증 · 계산 미사용": "unverified",
@@ -90,6 +90,16 @@ export function pricingOverrideText(row: PricingSettingsRow): string {
   const source = row.current?.resolution_status;
   const suffix = !row.current || source === "user_asserted" ? "" : source === "observed" ? " · 현재 실측 요율 적용" : " · 현재 기본 요율 적용";
   return `직접 입력${value}${suffix}`;
+}
+// Toss ETF/ETN rows have no published rate: without a saved override they need user input (원장 120).
+export function pricingInputNeededNote(row: Pick<PricingSettingsRow, "broker" | "instrument_type" | "editable" | "calculation_badge" | "calculation_badge_code" | "current" | "user_override">): string {
+  const fund = row.instrument_type === "ETF" || row.instrument_type === "ETN";
+  return row.broker === "toss" && fund && row.editable && pricingCalculationCode(row) === "unverified" && !pricingOverridden(row) ? "직접 입력 필요" : "";
+}
+// A KIS rate row for the other account type is not used for this account (원장 115).
+export function pricingAccountTypeNote(row: Pick<PricingSettingsRow, "broker" | "account_type">, accountType: string | null): string {
+  if (!accountType || row.broker !== "kis" || !row.account_type || row.account_type === "any") return "";
+  return row.account_type === accountType ? "" : "이 계좌 유형 미적용";
 }
 // Account overlay warnings from the gateway are internal codes; show counts in user terms.
 export function pricingWarningTexts(warnings: string[]): string[] {
@@ -290,13 +300,14 @@ export function PricingSettingsPanel() {
     const defaultShown = isRate ? (defaultInput ? pricingRate(defaultInput) : "공시 요율 없음") : defaultInput ? `${defaultInput} ${row.default.currency}` : "공시 금액 없음";
     const overridden = accountConfirmed && pricingOverridden(row);
     const inputName = isRate ? "내 계좌 적용 요율" : "내 계좌 적용 금액";
+    const accountTypeNote = accountConfirmed ? pricingAccountTypeNote(row, kisAccountType) : "";
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
-      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "계좌 미확인"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}</>,
+      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "계좌 미확인"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}{accountTypeNote ? <div className="ds-muted">{accountTypeNote}</div> : null}</>,
       defaultValue: defaultText(row.default),
       evidence: sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : <span className="ds-muted">—</span>,
-      calculation: <span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>,
+      calculation: <><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>{accountConfirmed && pricingInputNeededNote(row) ? <div className="ds-muted">{pricingInputNeededNote(row)}</div> : null}</>,
       period: <>{row.default.effective_from} ~ {row.default.effective_to ?? "현재"}<div className="ds-muted">{pricingRounding(row.default)}</div></>,
       edit: accountConfirmed && row.editable && path ? <div className="ds-field" style={{ gap: 6 }}>
         <details><summary className="ds-btn ds-btn--utility ds-btn--sm" style={{ listStyle: "none" }}>{inputName} <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary><div className="ds-row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>

@@ -146,14 +146,14 @@ test("COST-FIX-F1 settings resolver badges", async ({page}, info) => {
   await expect(page.getByTestId("pricing-settings-panel")).toBeVisible();
   for (const id of ["us.finra.taf", "us.finra.taf.pause-2026", "us.finra.taf.resume-2027"]) {
     const row = page.getByTestId(`pricing-row-${id}`);
-    await expect(row).toContainText("증권사 고객 부과 표기 없음 — 계산에서 제외");
+    await expect(row).toContainText("부과 없음");
     await expect(row.locator("td").nth(2)).toHaveText("미적용");
   }
   for (const id of ["kis.kr.etf.krx", "kiwoom.kr.etn.krx"]) { // SW-P22: KIS/Kiwoom ETF/ETN commission counted, tax type unknown
     await expect(page.getByTestId(`pricing-row-${id}`)).toContainText("수수료 계산 · 과세 유형 미확인");
   }
   for (const id of ["kr.etf.transaction_tax", "kr.etn.transaction_tax"]) {
-    await expect(page.getByTestId(`pricing-row-${id}`)).toContainText("ETF·ETN 과세 구분 미확인 — 계산에서 제외");
+    await expect(page.getByTestId(`pricing-row-${id}`)).toContainText("ETF·ETN 과세 미확인");
   }
   await expect(page.getByTestId("pricing-row-kis.kr.stock.krx")).toContainText("계산에 사용"); // SW-P22-F2: unspecified KIS type applies the BanKIS default
   await expect(page.getByTestId("pricing-row-kis.us.stock")).toContainText("계산에 사용");

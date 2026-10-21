@@ -24,3 +24,9 @@ export function portfolioPurchaseAmount(
   const amount = quantity * averagePrice;
   return Number.isFinite(amount) ? amount : null;
 }
+
+/** A period without a value while the whole-history return exists has too short a record (N8). */
+export function periodPercentage(value: number | null | undefined, all: number | null | undefined): string {
+  if (value != null && Number.isFinite(value)) return `${value.toFixed(2)}%`;
+  return all != null && Number.isFinite(all) ? "기간 미달" : "—";
+}
