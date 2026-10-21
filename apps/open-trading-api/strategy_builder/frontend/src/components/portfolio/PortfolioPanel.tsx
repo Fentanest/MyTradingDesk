@@ -68,19 +68,20 @@ function defaultTwrAccount(data: PortfolioPageData): string {
     || data.valuations[0]?.account_ref || data.twr[0]?.account_ref || "";
 }
 
-/** Keep a manual choice while it has anything to display. An automatic choice
- * without a curve can move to a newly drawable account, including kept history. */
+/** Keep a manual choice even while absent. An automatic choice without a curve
+ * can move to a drawable account; a vanished one falls back to the default. */
 function autoTwrAccount(data: PortfolioPageData, current: string, userSelected: string): string {
   const shown = data.twr.find(account => account.account_ref === current);
   const pointCount = shown ? twrChartPoints(shown.points).length : 0;
+  if (current && current === userSelected) return current;
   const hasDisplay = data.valuations.some(account => account.account_ref === current)
     || data.holdings.some(holding => holding.account_ref === current)
     || pointCount > 0;
-  if (current !== userSelected && pointCount < 2) {
+  if (pointCount < 2) {
     const candidate = data.twr.find(account => twrChartPoints(account.points).length >= 2);
     if (candidate) return candidate.account_ref;
   }
-  return current && (current !== userSelected || hasDisplay) ? current : defaultTwrAccount(data);
+  return current && hasDisplay ? current : defaultTwrAccount(data);
 }
 
 /** Every page read gets an issue number before awaiting. Only this exit applies
@@ -597,6 +598,7 @@ export function PortfolioPanel() {
               userSelectedAccount.current = event.target.value;
               setSelectedAccount(event.target.value);
             }}>
+              {selectedAccount && !accountOptions.some(item => item.account_ref === selectedAccount) ? <option value={selectedAccount}>선택한 계좌 · 현재 수신 없음</option> : null}
               {accountOptions.map(item=><option key={item.account_ref} value={item.account_ref}>{labelsRef.current.get(item.account_ref)||item.broker_label}</option>)}
             </select>
           </div>

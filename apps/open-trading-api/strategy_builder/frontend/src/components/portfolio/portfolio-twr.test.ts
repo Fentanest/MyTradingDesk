@@ -105,14 +105,24 @@ test("PORTFOLIO-T1 automatically selects the fresh curve missing from the zero-p
   assert.equal(run.state.selected, "fixture_1");
 });
 
-test("PORTFOLIO-T1 rule 2 replaces a user selection only when it has no remaining display", async () => {
+test("SW-P5-F6 N-5 keeps a vanished manual choice with a no-reception option", async () => {
   let deliverFresh!: (value: PortfolioPageData) => void;
   const run = load({ snapshots: async () => page([[0, 1], [], []]), overview: () => new Promise(resolve => { deliverFresh = resolve; }) });
   await tick();
   run.selectAccount("fixture_2");
-  deliverFresh(page([[0, 1], [0, 3]]));
+  const fresh = page([[0, 1], [0, 3]]);
+  deliverFresh(fresh);
   await tick();
-  assert.equal(run.state.selected, "fixture_0"); // no balance, holding or history remains for fixture_2
+  assert.equal(run.state.selected, "fixture_2");
+  const select = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "select" && node.getText(source).includes("수익률 계좌"));
+  const html = renderToStaticMarkup(execute<React.ReactElement>(`return ${select.getText(source)};`, {
+    ...run.deps, selectedAccount: run.state.selected, accountOptions: fresh.valuations,
+    labelsRef: { current: new Map() }, styles: {},
+  }));
+  assert.match(html, /<option value="fixture_2" selected="">선택한 계좌 · 현재 수신 없음<\/option>/);
+  run.selectAccount("fixture_0");
+  assert.equal(run.state.selected, "fixture_0");
+  run.state.cleanup!();
 });
 
 // D07: a failed cached read no longer blocks the fresh read, and a failed load retries.
@@ -530,11 +540,13 @@ regression("SW-P5-F3 B1 read_failed keeps the automatically selected account and
   const fallback = load({ snapshots: async () => page([[0], []]), overview: async () => page([[0], [0, 2]]) });
   await tick(); await tick(); await tick();
   assert.equal(fallback.state.selected, "fixture_1");
-  // Without a two-point candidate, an automatic choice stays even if this read has no display for it.
+  // N-5: without a two-point candidate, a vanished automatic choice uses the default account.
   const noCurve = page([[]]); noCurve.valuations[0].account_ref = "other"; noCurve.twr = [];
+  noCurve.holdings = noCurve.holdings.map(holding => ({ ...holding, account_ref: "other" }));
   const unchanged = load({ snapshots: async () => page([[]]), overview: async () => noCurve });
   await tick();
-  assert.equal(unchanged.state.selected, "fixture_0");
+  assert.equal(unchanged.state.selected, "other");
+  unchanged.state.cleanup!();
 });
 
 // Astra r2 B2: a refresh joins the performance read in flight; its late answer is used.
@@ -614,6 +626,26 @@ regression("r3 B2 rule 2: read_failed retains a single point even without a valu
   run.state.cleanup!();
 });
 
+regression("SW-P5-F6 N-6: manual single-point choice survives read_failed with no balance and another curve", async () => {
+  const good = page([[0], [0, 1]]);
+  good.holdings = [];
+  const failed = page([[], []]);
+  failed.valuations = [failed.valuations[1]];
+  failed.holdings = [];
+  failed.twr = []; failed.twr_status = "read_failed";
+  const answers = [good, failed];
+  const run = load({ snapshots: async () => good, overview: async () => answers.shift() ?? failed, performance: () => new Promise(() => {}) });
+  await tick();
+  assert.equal(run.state.selected, "fixture_1");
+  run.selectAccount("fixture_0");
+  run.fireDelay(60_000); await tick();
+  assert.equal(run.state.data?.twr_status, "read_failed");
+  assert.deepEqual(run.state.data?.valuations.map(account => account.account_ref), ["fixture_1"]);
+  assert.deepEqual(run.state.data?.twr.map(account => account.points.length), [1, 2]);
+  assert.equal(run.state.selected, "fixture_0");
+  run.state.cleanup!();
+});
+
 test("SW-P5-F5 N-1 rejected overview cannot schedule its next refresh after a newer recovery", async () => {
   const initial = page([[0]]);
   const latest = page([[0, 2]]); latest.holding_generation = "G2";
@@ -663,7 +695,7 @@ regression("r2 B3 / r3 B4 rule 4: rendered status and cash titles use only short
   }
 });
 
-regression("normal rule 2: manual balance-only choice is kept until all its display disappears", async () => {
+regression("normal rule 2: manual balance-only choice is kept when another account has a curve", async () => {
   const good = page([[0, 1], []]);
   let deliver!: (value: PortfolioPageData) => void;
   const run = load({ snapshots: async () => good, overview: () => new Promise(resolve => { deliver = resolve; }) });
