@@ -10,6 +10,8 @@ import (
 func TestCostFixOfficialRowsAndUnknowns(t *testing.T) {
 	c := loadFixtureContract(t)
 	want := map[string]string{
+		"kis.kr.etf.branch_managed.krx": "14700", "kis.kr.etn.branch_managed.krx": "14700",
+		"kis.kr.stock.branch_managed.krx": "14700", "kis.kr.stock.branch_managed.nxt": "14600",
 		"kis.kr.stock.krx": "1405", "kis.kr.stock.nxt": "1305", "kis.kr.etf.krx": "1465", "kis.kr.etn.krx": "1465", "kis.us.stock": "2.50",
 		"kiwoom.kr.stock.krx": "1500", "kiwoom.kr.stock.nxt": "1450", "kiwoom.kr.etf.krx": "1500", "kiwoom.kr.etn.krx": "1500", "kiwoom.us.stock": "2.50",
 		"ls.kr.stock.krx": "1500", "ls.kr.stock.nxt": "1400", "ls.us.stock": "2.50",
@@ -24,7 +26,11 @@ func TestCostFixOfficialRowsAndUnknowns(t *testing.T) {
 			t.Logf("%s: 미확정 — 공식 ETF/ETN 요율 미게시", row.RowID)
 			continue
 		}
-		if !row.ResolverEligible || row.Resolution != "verified" || row.EvidenceKind != "official" || stringValue(row.SourceURL) == "" || stringValue(row.VerifiedAt) != "2026-10-19" {
+		verifiedAt := "2026-10-19"
+		if row.AccountType == "branch_managed" {
+			verifiedAt = "2026-10-21"
+		}
+		if !row.ResolverEligible || row.Resolution != "verified" || row.EvidenceKind != "official" || stringValue(row.SourceURL) == "" || stringValue(row.VerifiedAt) != verifiedAt {
 			t.Fatal(row)
 		}
 		notional := "10000000"
@@ -160,7 +166,7 @@ func TestCostFixKISProfile(t *testing.T) {
 	}
 	input.Market, input.ListingBoard, input.VenueAxis, input.Currency = "KR", "KOSPI", "KRX", "KRW"
 	r, err = c.Resolve(input)
-	if err != nil || r.Status != "unavailable" || r.Reason != "kis_account_type_required" {
+	if err != nil || r.Status != "available" || amountFor(r.Components, "broker_commission") != "0" {
 		t.Fatal(r, err)
 	}
 	input.AccountType = "bankis_direct"

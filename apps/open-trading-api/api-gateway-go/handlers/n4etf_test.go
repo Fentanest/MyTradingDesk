@@ -110,8 +110,16 @@ func TestN4ETFProjectionGatePriorityAndRawIndependence(t *testing.T) {
 						t.Fatalf("rows=%s", body)
 					}
 					row := envelope.Data.Projections[0]
-					if row.Status != "unavailable" || row.Reason != want || row.ProjectedAfterCostReturnPct != nil || row.Components == nil || len(row.Components) != 0 || envelope.Data.PricingRevision != revision {
+					wantStatus, wantComponents := "unavailable", 0
+					if want == "fund_tax_type_unavailable" {
+						wantStatus, wantComponents = "partial", 2
+					}
+					if row.Status != wantStatus || row.Reason != want || row.ProjectedAfterCostReturnPct != nil || row.Components == nil || len(row.Components) != wantComponents || envelope.Data.PricingRevision != revision {
 						t.Fatalf("BLOCK/priority/revision=%s", body)
+					}
+					if wantComponents == 2 && (row.Components[0].ComponentID != "broker_commission" || row.Components[0].Amount == nil || *row.Components[0].Amount != "33" ||
+						row.Components[1].ComponentID != "kr_fund_tax" || row.Components[1].Amount != nil || row.Components[1].Status != "unavailable") {
+						t.Fatalf("commission must survive without promoting raw tax evidence: %s", body)
 					}
 					// A different raw value/time cannot alter policy revision or establish tax eligibility.
 					cache.Overview.Accounts[0].Transactions[0].TaxBasisEvidence = portfoliomodel.PreserveRawTaxEvidence("kiwoom", "kt00015", "txon_base_pric", map[string]any{"txon_base_pric": "0"}, time.Now().UTC().Add(time.Second))

@@ -220,8 +220,8 @@ func TestStorePricingProfileIsServerConstrained(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := brokerRow(t, resolved, "kis.kr.stock.krx")
-	if row.Resolution != "user_asserted" || !row.ResolverEligible {
-		t.Fatalf("confirmed BanKIS profile did not activate its user-provided defaults: %#v", row)
+	if row.Resolution != "verified" || !row.ResolverEligible {
+		t.Fatalf("profile selection must preserve official rate evidence: %#v", row)
 	}
 	for _, profile := range []PricingProfile{{AccountType: "branch", Source: "user_asserted"}, {AccountType: "bankis_direct", Source: "client_claimed"}} {
 		if _, err := store.SaveProfile(fixtureAccountRef, "kis", profile); err == nil {

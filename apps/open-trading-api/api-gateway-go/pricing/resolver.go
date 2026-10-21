@@ -6,7 +6,7 @@ package pricing
 // zone; ProjectionAsOf is freshness metadata only. N14-I display estimates may
 // carry a civil PriceDateBasis instead of inventing a quote timestamp; strict
 // callers still require ProjectionAsOf.
-// COST-FIX rejects KR ETF/ETN component totals until tax type is verified.
+// SW-P22 retains KIS/Kiwoom fund commissions while tax and totals remain unknown.
 // Commission or raw classification strings cannot establish that evidence;
 // A broker total cannot establish a missing domestic-equity classification.
 // N13 U3 admits one eligible UN commission venue symmetrically; it does not
@@ -95,10 +95,6 @@ func DefaultChargeNotApplicable(broker, componentID string) bool {
 	return componentID == "us_finra_taf" && (broker == "kis" || broker == "kiwoom" || broker == "ls" || broker == "toss")
 }
 
-func RequiresKISAccountType(input ResolveInput) bool {
-	return input.Broker == "kis" && input.Market == "KR" && (input.AccountType == "any" || input.AccountType == "unknown" || input.AccountType == "")
-}
-
 func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	price, err := positiveDecimal("price", input.Price)
 	if err != nil {
@@ -131,6 +127,10 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	input.VenueAxis = strings.ToUpper(strings.TrimSpace(input.VenueAxis))
 	input.Side = strings.ToLower(strings.TrimSpace(input.Side))
 	input.Broker = strings.ToLower(strings.TrimSpace(input.Broker))
+	// Unspecified and legacy unknown profiles use the standard BanKIS schedule.
+	if input.Broker == "kis" && input.Market == "KR" && (input.AccountType == "" || input.AccountType == "any" || input.AccountType == "unknown") {
+		input.AccountType = "bankis_direct"
+	}
 	if input.Side == "" {
 		input.Side = "sell"
 	}
@@ -140,9 +140,11 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	notional := new(big.Rat).Mul(price, quantity)
 	// Holding/catalog inputs have no domestic-equity tax classification. See
 	// portfolio/model.go Holding and handlers/portfolio_source.go catalog mapping.
-	if RequiresFundTaxType(input.Market, input.InstrumentType) {
+	fundTaxUnknown := RequiresFundTaxType(input.Market, input.InstrumentType)
+	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
+	// User-entered fund commission is usable even without an official broker rate.
+	if fundTaxUnknown && input.Broker != "kis" && input.Broker != "kiwoom" && commission.source != "overlay" {
 		reason := "fund_tax_type_unavailable"
-		commission, _, _ := contract.resolveCommission(input, notional, quantity)
 		_, observedRate := contract.resolveObservedCommission(input, notional, quantity)
 		observed, validObserved := contract.applicableObserved(input, price, quantity)
 		coveredCommission := validObserved && observed.Mode == "covered_components" && observed.CoveredComponents["broker_commission"] != ""
@@ -152,7 +154,8 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		return ResolveResult{Status: "unavailable", Reason: reason, Components: []ComponentResult{}}, nil
 	}
 
-	if observed, ok := contract.applicableObserved(input, price, quantity); ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
+	// Explicit commission input replaces the opaque total with commission and official taxes.
+	if observed, ok := contract.applicableObserved(input, price, quantity); !fundTaxUnknown && commission.source != "overlay" && ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
 		amount, _ := parseNonNegativeDecimal(*observed.OpaqueAmount)
 		source := "broker"
 		formatted := formatCurrency(amount, input.Currency)
@@ -183,8 +186,8 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	total := new(big.Rat)
 	unavailable := false
 	reason := ""
-	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
-	if observedCommission, ok := contract.resolveObservedCommission(input, notional, quantity); ok {
+	// Explicit account input > observed rate > official default.
+	if observedCommission, ok := contract.resolveObservedCommission(input, notional, quantity); ok && commission.source != "overlay" {
 		commission = observedCommission
 		conservative = false
 		commissionReason = ""
@@ -198,11 +201,19 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	if commission.amount == nil {
 		unavailable = true
 		reason = commissionReason
-		if RequiresKISAccountType(input) {
-			reason = "kis_account_type_required"
-		}
 	} else {
 		total.Add(total, commission.amount)
+	}
+
+	if fundTaxUnknown {
+		// A transaction-tax exemption cannot establish fund income-tax treatment.
+		// Keep the commission, but never publish it as a complete cost or return.
+		components = append(components, ComponentResult{ComponentID: "kr_fund_tax", Currency: input.Currency, Status: "unavailable"})
+		status, fundReason := "partial", "fund_tax_type_unavailable"
+		if commission.amount == nil {
+			status, fundReason = "unavailable", "fund_tax_type_and_commission_unavailable"
+		}
+		return applyCommissionEvidence(ResolveResult{Status: status, Reason: fundReason, Components: components}, commission), nil
 	}
 
 	marketRows := contract.matchMarketRows(input, true)
@@ -302,6 +313,9 @@ func (contract *Contract) NextRevaluationAt(input ResolveInput) *time.Time {
 		}
 	}
 	market := strings.ToUpper(strings.TrimSpace(input.Market))
+	if strings.EqualFold(input.Broker, "kis") && market == "KR" && (input.AccountType == "" || input.AccountType == "any" || input.AccountType == "unknown") {
+		input.AccountType = "bankis_direct"
+	}
 	venue := strings.ToUpper(strings.TrimSpace(input.VenueAxis))
 	for _, row := range contract.MarketCharges {
 		if axisMatches(row.Market, market) && axisMatches(row.ListingBoard, input.ListingBoard) &&
