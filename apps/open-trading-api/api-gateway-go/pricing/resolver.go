@@ -153,7 +153,9 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		return ResolveResult{Status: "unavailable", Reason: reason, Components: []ComponentResult{}}, nil
 	}
 
-	if observed, ok := contract.applicableObserved(input, price, quantity); !fundTaxUnknown && ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
+	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
+	// Explicit commission input replaces the opaque total with commission and official taxes.
+	if observed, ok := contract.applicableObserved(input, price, quantity); !fundTaxUnknown && commission.source != "overlay" && ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
 		amount, _ := parseNonNegativeDecimal(*observed.OpaqueAmount)
 		source := "broker"
 		formatted := formatCurrency(amount, input.Currency)
@@ -184,7 +186,6 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	total := new(big.Rat)
 	unavailable := false
 	reason := ""
-	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
 	// Explicit account input > observed rate > official default.
 	if observedCommission, ok := contract.resolveObservedCommission(input, notional, quantity); ok && commission.source != "overlay" {
 		commission = observedCommission

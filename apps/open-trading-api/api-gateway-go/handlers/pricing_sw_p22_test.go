@@ -198,6 +198,74 @@ func TestSWP22ProjectionRetainsCommissionAndPartialTotals(t *testing.T) {
 	}
 }
 
+func TestSWP22F5UserRatePrecedesOpaqueTotal(t *testing.T) {
+	for _, override := range []bool{true, false} {
+		name := "opaque_without_override"
+		if override {
+			name = "override"
+		}
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 10, 21, 1, 0, 0, 0, time.UTC)
+			deps, source, ref := pricingFixtureDepsWithHoldings(t, []portfoliomodel.Holding{{
+				Market: "kr", Symbol: "005930", ListingBoard: "KOSPI", InstrumentType: "stock", Currency: "KRW",
+				Quantity: 10, AveragePrice: 90000, PurchaseAmount: 900000, EvaluationAmount: 1000000,
+				BrokerProjectedCost: "1234", BrokerProjectionMode: "opaque_total", BrokerProjectionPrice: "100000",
+				BrokerProjectionQuantity: "10", BrokerProjectionObservedAt: now.Add(-time.Second),
+			}})
+			cache, _ := deps.PortfolioRefresh.Latest()
+			cache.Overview.Accounts[0].Broker = "ls"
+			deps.PortfolioRefresh.SeedCachePinned(cache)
+			deps.PricingSettings.SetKnownAccounts(map[string]string{ref: "ls"})
+			if override {
+				if _, err := deps.PricingSettings.SavePatch(ref, "ls", "ls.kr.stock.krx", map[string]string{"/notional_rate": "0.0002"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source.calls.Store(0)
+			app := fiber.New()
+			app.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCostsAt(c, deps, now) })
+			body := `{"account_ref":"` + ref + `","venue_axis":"J","prices":[{"market":"kr","symbol":"005930","price":"100000","quoted_at":"` + now.Format(time.RFC3339Nano) + `"}]}`
+			response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", strings.NewReader(body)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var projection struct {
+				Data struct {
+					Projections []projectionHoldingDTO `json:"projections"`
+				} `json:"data"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&projection); err != nil || response.StatusCode != 200 || len(projection.Data.Projections) != 1 {
+				t.Fatalf("projection status=%d body=%+v err=%v", response.StatusCode, projection, err)
+			}
+			row := projection.Data.Projections[0]
+			wantTotal := "1234"
+			want := map[string][2]string{"opaque_total": {"1234", "broker"}}
+			if override {
+				wantTotal = "2200"
+				want = map[string][2]string{
+					"broker_commission":             {"200", "overlay"},
+					"kr_securities_transaction_tax": {"500", "default"},
+					"kr_rural_special_tax":          {"1500", "default"},
+				}
+			}
+			if row.Status != "available" || row.LiquidationCost.Amount == nil || *row.LiquidationCost.Amount != wantTotal || len(row.Components) != len(want) {
+				t.Errorf("projection=%+v; want components=%v", row, want)
+			}
+			for _, component := range row.Components {
+				expected, ok := want[component.ComponentID]
+				if !ok || component.Amount == nil || *component.Amount != expected[0] || component.Source == nil || *component.Source != expected[1] {
+					t.Errorf("component=%+v; want=%v", component, want)
+				}
+			}
+			after, _ := deps.PortfolioRefresh.Latest()
+			if !reflect.DeepEqual(after.Overview.Accounts[0].Holdings, cache.Overview.Accounts[0].Holdings) || source.calls.Load() != 0 {
+				t.Fatal("observed total changed or broker fetch triggered")
+			}
+		})
+	}
+}
+
 func TestSWP22F4UserRatePrecedesObservedRate(t *testing.T) {
 	for _, tc := range []struct {
 		name, rate, resolution, source, amount string
