@@ -1,3 +1,5 @@
+- (SW-INT2 A N2·N-F2-3) 워치봇 작업 생성 중복 방지 번호(client_request_id)가 프로세스 메모리에만 있음 — 서버 재시작 뒤 같은 번호 재생성 가능·보관 목록 무한 증가·화면 새로 고침 시 새 번호. P23 실행 번호처럼 저장(24h) 필요.
+- (C-T0425) LS t0425 빈 목록 가정 — 운영 관측 필요(출고 뒤).
 ## 2026-10-21 — SWEEP 통합 후보 이월 (Claude, SW-P19)
 
 출처: `docs/jobs/todo/sweep-20261020/int/cross-status-v2.md` 「(c) 진짜 이월」 18줄과 `orders/cross-requests.md` 의 backlog 표시 항목. 줄 번호는 요청 원장 기준이다. 이미 코드로 해결된 항목, v3 되돌림 금지 문구(L102)와 NAV 기준 버전 증분 규칙(L103)은 `docs/deployment-runbook.md` 「SWEEP 통합 후보 출고 조건」에 옮겼으므로 여기에 넣지 않는다. 출고 뒤 관측 항목(t9945·g3104·LS 거절/성공 코드·t0425 자정 경계·writer readiness)의 확인 절차도 그 절이 정본이며, 아래에는 결과 확정 뒤 남는 후속만 둔다.
