@@ -794,7 +794,7 @@ impl WatchBotManager {
             // A raw (non-Korean) cause never reaches the screen as is, but the
             // status still says what happened instead of an omitted detail.
             "blocked" if !has_korean => "연결 불가 — 설정 확인 필요",
-            "degraded" if !has_korean => "연결 불안정 — 주문 내역으로 확인 중",
+            "degraded" if !has_korean => "확인 실패 · 다음 주기 재시도",
             _ if !has_korean && !message.is_empty() => "상태 확인 필요",
             _ => message,
         };

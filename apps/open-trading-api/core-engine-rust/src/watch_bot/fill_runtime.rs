@@ -1085,6 +1085,7 @@ async fn run_reconcile_supervisor(
                     .await;
             }
             Err(error) => {
+                tracing::warn!(%job_id, %error, "order-history fill reconcile failed");
                 let _ = manager
                     .set_event_source_status(
                         &state.data_root,
@@ -1094,7 +1095,7 @@ async fn run_reconcile_supervisor(
                         &job_id,
                         &source_name,
                         "degraded",
-                        &error,
+                        "주문 내역 확인 실패 · 다음 주기 재시도",
                         0,
                     )
                     .await;

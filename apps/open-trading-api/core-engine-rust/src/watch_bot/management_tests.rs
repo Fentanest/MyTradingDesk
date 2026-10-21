@@ -66,8 +66,9 @@ async fn swint2_event_source_status_keeps_transport_details_out_of_snapshot() {
         ("reconnecting", "fill stream HTTP 403 Forbidden", "재연결 중"),
         ("connected", "native fill notice connected (gateway SSE)", "연결됨"),
         // SW-INT2-F3: a raw cause on blocked/degraded becomes a short Korean reason, a Korean one stays.
-        ("blocked", "gateway tick stream failed (503): upstream", "연결 불가 — 설정 확인 필요"),
-        ("degraded", "LS fill hub stopped", "연결 불안정 — 주문 내역으로 확인 중"),
+        // Real blocked causes are source-setting resolution errors.
+        ("blocked", "FILL_NOTICE_SOURCE must be socket or gateway", "연결 불가 — 설정 확인 필요"),
+        ("degraded", "order history read failed", "확인 실패 · 다음 주기 재시도"),
         ("blocked", "LS증권 계좌 미설정 · 체결 확인 불가", "LS증권 계좌 미설정 · 체결 확인 불가"),
     ] {
         manager.set_event_source_status(root.to_str().unwrap(), "status-test", "prod",
