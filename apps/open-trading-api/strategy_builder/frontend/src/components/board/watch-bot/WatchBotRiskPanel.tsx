@@ -1,7 +1,7 @@
 "use client";
 
 import { Activity, AlertTriangle, ShieldCheck } from "@/generated/frontend-shared/ui/icons";
-import { formatMoney } from "@/lib/watch-bot/format";
+import { watchBotAccountMoney } from "./workspace-display";
 import type {
   RiskMetric,
   RiskSeverity,
@@ -93,15 +93,15 @@ export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
   const severity: RiskSeverity = tripped > 0 ? "trip" : warned > 0 ? "warn" : "ok";
   const color = SEVERITY_COLOR[severity];
   const exposureSeverity: RiskSeverity =
-    exposure.exposurePct >= 95
+    exposure.exposurePct != null && exposure.exposurePct >= 95
       ? "trip"
-      : exposure.exposurePct >= 80
+      : exposure.exposurePct != null && exposure.exposurePct >= 80
         ? "warn"
         : "ok";
   const concentrationSeverity: RiskSeverity =
-    exposure.concentrationPct >= 40
+    exposure.concentrationPct != null && exposure.concentrationPct >= 40
       ? "trip"
-      : exposure.concentrationPct >= 25
+      : exposure.concentrationPct != null && exposure.concentrationPct >= 25
         ? "warn"
         : "ok";
 
@@ -130,13 +130,13 @@ export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
       <div className="ds-grid-2" style={{ marginTop: 12 }}>
         <RiskStat
           label="보유 비중"
-          value={currency === "MIXED" ? "통화별 분리" : `${formatNumber(exposure.exposurePct)}%`}
-          detail={formatMoney(exposure.position, currency)}
+          value={currency === "MIXED" ? "통화별 분리" : exposure.exposurePct == null ? "— · 미확인" : `${formatNumber(exposure.exposurePct)}%`}
+          detail={watchBotAccountMoney(exposure.position, currency)}
           severity={exposureSeverity}
         />
         <RiskStat
           label="최대 집중도"
-          value={currency === "MIXED" ? "통화별 분리" : `${formatNumber(exposure.concentrationPct)}%`}
+          value={currency === "MIXED" ? "통화별 분리" : exposure.concentrationPct == null ? "— · 미확인" : `${formatNumber(exposure.concentrationPct)}%`}
           detail={`보유 ${exposure.holdings}종목`}
           severity={concentrationSeverity}
         />

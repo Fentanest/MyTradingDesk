@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage } from "./workspace-display";
+import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage } from "./workspace-display";
 import { formatKstTimestamp } from "../../../lib/markets/shared/desk-format";
 import { systemStateLabel } from "../../system/status-display";
 
@@ -52,8 +52,10 @@ test("D43/D57: 오류 원문은 사용자 문구로, 기본 전략 이름은 한
 
 test("P8 검색: 부분·이전 목록은 보존하고 영문 경고를 노출하지 않는다", () => {
   assert.equal(watchBotSearchNotice({ partial: true, stale: true, warning: "upstream timeout" }), "종목 목록을 불러오는 중 — 일부 결과만 표시 · 이전 목록");
-  assert.equal(watchBotSearchNotice({ warning: "Failed to fetch" }), "종목 목록 조회 실패");
+  assert.equal(watchBotSearchNotice({ warning: "Failed to fetch" }), "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
   assert.equal(watchBotSearchNotice({ partial: false, stale: false }), null);
+  assert.equal(watchBotSearchNotice({ stale: true, master_fetched_at: "2026-10-20T15:02:00Z" }), "이전 목록 · 기준 2026-10-21 00:02");
+  assert.equal(watchBotSearchNotice({ stale: true }), "이전 목록");
 });
 
 test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국어로 표시한다", async () => {
@@ -63,12 +65,19 @@ test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국
   const root = resolve("../../core-engine-rust/src/watch_bot");
   const values = new Set<string>();
   // 문자열 DTO의 생산 지점을 직접 읽는다. 테스트 fixture의 임의 상태는 제외한다.
-  for (const file of readdirSync(root).filter((name) => name.endsWith(".rs") && !name.includes("test"))) {
-    const source = readFileSync(resolve(root, file), "utf8").split(/#\[cfg\(test\)\]\s*mod \w+/)[0];
+  for (const file of readdirSync(root).filter((name) => name.endsWith(".rs"))) {
+    const raw = readFileSync(resolve(root, file), "utf8");
+    // Runtime event source ids also occur in Rust replay fixtures and assignments.
+    for (const match of raw.matchAll(/\bsource\s*(?::|=)\s*"((?:kis|toss|broker-fill)-[\w-]+)"/g)) values.add(match[1]);
+    for (const match of raw.matchAll(/"(CANCELED|CANCEL_REJECTED)"/g)) values.add(match[1]);
+    if (file.includes("test")) continue;
+    const source = raw.split(/#\[cfg\(test\)\]\s*mod \w+/)[0];
     const patterns = [
       /(?:last_order_status|runtime\.status|reconciliation_status|current_regime|protection_status)\s*=\s*[^;]+/g,
       /\b(?:phase|status|source|kind|reconciliation_status):\s*(?:Some\()?"[\w-]+"/g,
       /new_event\(\s*"[\w-]+"/g,
+      /(?:event_sources\.entry|event_sources\.insert)\(\s*"[\w-]+"/g,
+      /"(?:CANCELED|CANCEL_REJECTED)"/g,
       /new_event\(\s*if[^,]+,/g,
       /let kind = if status[^;]+/g,
       /\.set_event_source_status\((?:[^,]+,){6}\s*"[\w-]+"/g,
@@ -88,6 +97,7 @@ test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국
     assert.match(label, /[가-힣]/, value);
     if (value !== "unknown") assert.notEqual(label, "미확인", value);
   }
+  for (const id of ["kis-h0stcni0", "toss-order-history", "broker-fill-kis-reconcile", "CANCELED", "CANCEL_REJECTED"]) assert.ok(values.has(id), id);
   assert.equal(watchBotStatusLabel("simulated_fill"), "모의 체결");
   assert.equal(watchBotStatusLabel("submitted"), "접수");
   assert.equal(watchBotStatusLabel("future_status_v2"), "future_status_v2");
@@ -109,4 +119,10 @@ test("B2: 한국어 서버·검증 사유는 유지하고 망·HTTP·영문 오�
     assert.equal(watchBotErrorMessage(new Error(message), "작업 처리 실패"), "작업 처리 실패");
   }
   assert.equal(watchBotErrorMessage(new Error(`HTTP 400: ${reason}`), "작업 처리 실패"), reason);
+});
+
+test("P4: 계좌 미확인과 확인된 0을 구분한다", () => {
+  assert.equal(watchBotAccountMoney(null, "KRW"), "— · 미확인");
+  assert.equal(watchBotAccountMoney(0, "KRW"), "0원");
+  assert.equal(watchBotAccountMoney(123, "KRW"), "123원");
 });

@@ -7,9 +7,8 @@ import { Loader2, Play, Search, Trash2 } from "@/generated/frontend-shared/ui/ic
 import { useExecutionBroker } from "@/hooks";
 import { useStrategyExecutor } from "@/hooks/useStrategyExecutor";
 import { executeStrategy, getStrategyTemplate, searchSymbols } from "@/lib/api";
-import { movingAverageRuntimeParamLimits, parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
-import { DAILY_MOVING_AVERAGE_LIMIT_REASON } from "@/lib/builder/constants";
-import { movingAverageValidationErrors } from "@/lib/builder/movingAverageValidation";
+import { parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
+import { movingAverageValidationErrors, movingAverageRuntimeParamLimits, watchBotDailyBarContext, watchBotDailyBarHint, type WatchBotDailyBarObservation } from "./daily-ma-compat";
 import { getExecutionProviders } from "@/lib/api/execution";
 import { searchOverseasWatchlistEntries } from "@/lib/api/overseas-market";
 import type { ExecutionFillKind } from "@/lib/api/execution";
@@ -170,7 +169,7 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
       setLoading(true);
       void Promise.all([
         searchSymbols(trimmed, 8).then((response) => ({ items: response.items, warning: null as string | null }))
-          .catch(() => ({ items: [] as Symbol[], warning: "국장 종목 목록을 불러오지 못했습니다" })),
+          .catch(() => ({ items: [] as Symbol[], warning: "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시" })),
         searchOverseasWatchlistEntries(trimmed),
       ])
         .then(async ([domestic, overseas]) => {
@@ -203,16 +202,16 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
                 });
               });
               setResults([...refreshed.values()].slice(0, 12));
-              setSearchNotice([domestic.warning, watchBotSearchNotice(retried, true)].filter(Boolean).join(" · ") || null);
+              setSearchNotice([domestic.warning, watchBotSearchNotice(retried)].filter(Boolean).join(" · ") || null);
             } catch {
-              if (searchVersion.current === version) setSearchNotice("종목 목록 재조회 실패 · 일부 결과만 표시");
+              if (searchVersion.current === version) setSearchNotice("종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
             }
           }
         })
         .catch(() => {
           if (searchVersion.current === version) {
             setResults([]);
-            setSearchNotice("종목 목록을 불러오지 못했습니다");
+            setSearchNotice("종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
           }
         })
         .finally(() => {
@@ -403,6 +402,8 @@ export interface WatchBotJobFormProps {
   hasPersistedPendingOrder?: boolean;
   /** SPL-S8-UI: 저장된 작업의 서버 유효 정책(요약 응답). 새 작업은 없음. */
   effectivePolicy?: WatchBotEffectivePolicy | null;
+  /** 실행 원천에서 확인한 지표별 봉 수. 현재 응답에 없으면 전달하지 않는다. */
+  dailyBarObservation?: WatchBotDailyBarObservation;
 }
 
 /** 서버가 해석한 현재 적용값·출처 한 줄. 화면은 규칙을 계산하지 않는다. */
@@ -445,6 +446,7 @@ export function WatchBotJobForm({
   onSave,
   hasPersistedPendingOrder = false,
   effectivePolicy = null,
+  dailyBarObservation,
 }: WatchBotJobFormProps) {
   const [step, setStep] = useState(0);
   const [strategyId, setStrategyId] = useState(config?.strategy_id ?? "");
@@ -530,6 +532,14 @@ export function WatchBotJobForm({
   }, [executor.strategies, fallback]);
   const strategy =
     strategies.find((item) => item.id === strategyId) ?? fallback;
+  const dailyBarContext = watchBotDailyBarContext(strategy, form.stocks, form.marketSession, form.signalTimeframe, params);
+  const [barContext, setBarContext] = useState<{ key: string; invalidated?: WatchBotDailyBarObservation }>({ key: dailyBarContext });
+  // 선택 변경 직후와 A→B→A 복귀 모두 이전 관측을 재사용하지 않는다.
+  if (barContext.key !== dailyBarContext) {
+    setBarContext({ key: dailyBarContext, invalidated: dailyBarObservation });
+  }
+  const availableDailyBars = barContext.key === dailyBarContext && dailyBarObservation !== barContext.invalidated
+    && dailyBarObservation?.contextKey === dailyBarContext ? dailyBarObservation.counts : undefined;
   const [periodValidationYaml, setPeriodValidationYaml] = useState<{ id: string; yaml: string } | null>(null);
   const [periodValidationLoadError, setPeriodValidationLoadError] = useState("");
   useEffect(() => {
@@ -553,20 +563,20 @@ export function WatchBotJobForm({
   }, [strategy, periodValidationYaml]);
   const periodErrors = useMemo(() => {
     if (!strategy) return [];
-    if (strategy.builder_state) return movingAverageValidationErrors(strategy.builder_state, form.signalTimeframe, params);
+    if (strategy.builder_state) return movingAverageValidationErrors(strategy.builder_state, form.signalTimeframe, params, "builder_state", availableDailyBars);
     if (periodValidationLoadError) return [periodValidationLoadError];
     if (periodValidationYaml?.id !== strategy.id) return ["전략 기간을 확인하고 있습니다"];
     try {
-      return movingAverageValidationErrors(parseYamlToBuilderState(periodValidationYaml.yaml, params).state, form.signalTimeframe, params, "server_yaml");
+      return movingAverageValidationErrors(parseYamlToBuilderState(periodValidationYaml.yaml, params).state, form.signalTimeframe, params, "server_yaml", availableDailyBars);
     } catch {
       return ["전략 YAML의 기간을 검증할 수 없습니다"];
     }
-  }, [strategy, form.signalTimeframe, params, periodValidationYaml, periodValidationLoadError]);
+  }, [strategy, form.signalTimeframe, params, periodValidationYaml, periodValidationLoadError, availableDailyBars]);
   const periodParamLimits = useMemo(() => {
     if (strategy?.builder_state || periodValidationYaml?.id !== strategy?.id || !periodValidationYaml) return {};
-    try { return movingAverageRuntimeParamLimits(periodValidationYaml.yaml, params, form.signalTimeframe); }
+    try { return movingAverageRuntimeParamLimits(periodValidationYaml.yaml, params, form.signalTimeframe, availableDailyBars); }
     catch { return {}; }
-  }, [strategy, periodValidationYaml, params, form.signalTimeframe]);
+  }, [strategy, periodValidationYaml, params, form.signalTimeframe, availableDailyBars]);
   const triggerDefinitions = watchBotStrategyTriggers(strategy);
   const triggers = triggerDefinitions.map((definition) => definition.value);
   const hasLiveOnlyTrigger = triggerDefinitions.some(
@@ -807,7 +817,7 @@ export function WatchBotJobForm({
             <Field
               key={param.name}
               label={param.label || param.name}
-              hint={periodParamLimits[param.name] ? `상한 ${periodParamLimits[param.name]} · ${DAILY_MOVING_AVERAGE_LIMIT_REASON}` : param.description}
+              hint={periodParamLimits[param.name] !== undefined ? watchBotDailyBarHint(periodParamLimits[param.name]) : param.description}
             >
               <input
                 className="ds-input"
@@ -1785,6 +1795,9 @@ export function WatchBotJobForm({
         </div>
       ) : null}
 
+      <p className="ds-caption">{availableDailyBars === undefined
+        ? watchBotDailyBarHint()
+        : Object.values(availableDailyBars).filter((count) => count !== undefined).map((count) => watchBotDailyBarHint(count)).join(" · ") || watchBotDailyBarHint()}</p>
       {periodErrors.length > 0 && (
         <div role="alert" className="ds-card ds-data-sm" style={{ color: "var(--ds-danger)" }}>
           {periodErrors.map((message) => <p key={message}>{message}</p>)}

@@ -1,5 +1,5 @@
 import { formatKstTimestamp, formatNumber, formatPercent } from "../../../lib/markets/shared/desk-format";
-import { formatSignedMoney } from "../../../lib/watch-bot/format";
+import { formatMoney, formatSignedMoney } from "../../../lib/watch-bot/format";
 
 export function totalProfitLabel(pnl: number | null | undefined, percent: number | null | undefined, currency: string): string {
   if (currency === "MIXED") return "통화별 합산 불가";
@@ -45,6 +45,10 @@ export function watchBotStatusLabel(value?: string | null): string {
     hold: "보유 유지", exit: "청산", evidence_unavailable: "근거 확인 불가",
     estimated_fill: "추정 체결", uninitialized: "초기화 전", protection_not_required: "보호 주문 불필요",
     PROTECTIVE_SELL: "보호 매도", FORCE_SELL: "강제 청산", PROTECT_TRAIL: "추적 손절", PROTECT_PROFIT: "이익 보호 매도",
+    CANCELED: "취소", CANCEL_REJECTED: "취소 거부",
+    "kis-h0stcni0": "한국투자증권 체결 알림",
+    "toss-order-history": "토스증권 주문 내역",
+    "broker-fill-kis-reconcile": "한국투자증권 체결 내역 확인",
     "blocked": "차단됨",
     "simulated_fill": "모의 체결",
     "approval_pending": "승인 대기",
@@ -170,15 +174,22 @@ export function watchBotMessage(message?: string | null): string {
     .replace(/폴백/g, "대체 처리").replace(/가드/g, "보호 조건");
 }
 
-export function watchBotSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string | null }, retryComplete = false): string | null {
+export function watchBotSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string | null; master_fetched_at?: string | null }): string | null {
+  const asOf = result.master_fetched_at && Number.isFinite(Date.parse(result.master_fetched_at))
+    ? formatKstTimestamp(result.master_fetched_at, { date: true }).replace(/ KST$/, "") : null;
   return [
-    result.partial ? (retryComplete ? "일부 결과만 표시" : "종목 목록을 불러오는 중 — 일부 결과만 표시") : null,
-    result.stale ? "이전 목록" : null,
-    !result.partial && !result.stale && result.warning ? "종목 목록 조회 실패" : null,
+    result.partial ? "종목 목록을 불러오는 중 — 일부 결과만 표시" : null,
+    result.stale ? `이전 목록${asOf ? ` · 기준 ${asOf}` : ""}` : null,
+    !result.partial && result.warning ? "종목 목록을 불러오지 못했습니다 — 일부 결과만 표시" : null,
   ].filter(Boolean).join(" · ") || null;
 }
 
 export function watchBotFormMessage(message: string): string {
   return message.replace(/\bmarket_session\b/g, "거래 시간")
     .replace(/\bdry-run\b/g, "모의").replace(/\blive-order\b/g, "실전");
+}
+
+// 계좌 금액은 null=미확인, 0=확인된 0. 관측 시각은 금액과 별도로 표시한다.
+export function watchBotAccountMoney(value: number | null | undefined, currency: string): string {
+  return value == null ? "— · 미확인" : formatMoney(value, currency);
 }

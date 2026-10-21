@@ -1,6 +1,6 @@
 "use client";
 
-import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+import { watchBotAccountMoney, formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 
 // N7-F renders persisted quote protection in the existing status area.
 // A candle-backed last_price is not evidence that software protection is active.
@@ -162,21 +162,21 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
           <div className="ds-card-head">
             <strong>계좌 현황</strong>
             <span className="ds-caption">
-              {job.config.dry_run ? "모의 계좌" : "실계좌"} · {formatDateTime(job.account.updated_at)}
+              {job.config.dry_run ? "모의 계좌" : "실계좌"} · 마지막 계좌 관측 {formatDateTime(job.account.updated_at)}
             </span>
           </div>
           <div className="ds-grid-2">
             <Metric
               label="총 평가"
-              value={formatMoney(job.account.total_equity, job.currency)}
+              value={watchBotAccountMoney(job.account.total_equity, job.currency)}
             />
             <Metric
               label="가용 현금"
-              value={formatMoney(job.account.available_cash, job.currency)}
+              value={watchBotAccountMoney(job.account.available_cash, job.currency)}
             />
             <Metric
               label="보유 평가"
-              value={formatMoney(job.account.eval_amount, job.currency)}
+              value={watchBotAccountMoney(job.account.eval_amount, job.currency)}
             />
             <Metric label="보유 종목" value={`${holdings}개`} />
           </div>

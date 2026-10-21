@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { watchBotDailyBarContext } from "./daily-ma-compat";
 import { watchBotErrorMessage, watchBotSearchNotice } from "./workspace-display";
 
 // Execute real request closures with deferred reads; no DOM, network or order calls.
@@ -105,7 +106,7 @@ test("N8: partial은 한 번 재조회하고 재조회 partial 표시를 유지�
   const normal = searchHarness([{ ...partial, partial: false }]); normal.run(); await flush();
   assert.deepEqual(normal.calls, ["AAPL"]); assert.equal(normal.notice(), null);
   const retry = searchHarness([partial, partial]); retry.run(); await flush();
-  assert.deepEqual(retry.calls, ["AAPL", "AAPL"]); assert.equal(retry.notice(), "일부 결과만 표시");
+  assert.deepEqual(retry.calls, ["AAPL", "AAPL"]); assert.equal(retry.notice(), "종목 목록을 불러오는 중 — 일부 결과만 표시");
   const pending = deferred();
   const late = searchHarness([partial, pending.promise]); const cleanup = late.run(); await flush();
   assert.equal(late.results()[0].code, "AAPL"); cleanup();
@@ -124,4 +125,31 @@ test("N6: 확인 전·취소 때 무호출이며 확인 때만 한 번 호출한
   request({ action: () => calls++ });
   compile(`return ${variable("WatchBotJobPage.tsx", "acceptConfirmation")};`, { ...context, confirmation })();
   assert.equal(calls, 1); assert.equal(opened, false); assert.equal(confirmation, null);
+});
+
+test("P17: 전략·종목·세션 변경과 원래 선택 복귀 뒤에도 이전 봉 수를 버린다", () => {
+  const tree = source("WatchBotJobForm.tsx");
+  const component = tree.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "WatchBotJobForm") as ts.FunctionDeclaration;
+  const statements = component.body!.statements;
+  const start = statements.findIndex((node) => node.getText(tree).startsWith("const dailyBarContext ="));
+  const end = statements.findIndex((node) => node.getText(tree).startsWith("const availableDailyBars ="));
+  const code = statements.slice(start, end + 1).map((node) => node.getText(tree)).join("\n") + "\nreturn availableDailyBars;";
+  let saved: Value;
+  const strategy = { id: "first" }, params = {};
+  const form = { stocks: [{ code: "AAPL" }], marketSession: "regular", signalTimeframe: "1d" };
+  const observation = { contextKey: watchBotDailyBarContext(strategy, form.stocks, form.marketSession, form.signalTimeframe, params), counts: { average: 0 } };
+  const render = (nextStrategy = strategy, nextForm: { stocks: ReadonlyArray<{ code: string }>; marketSession: string; signalTimeframe: string } = form, nextObservation = observation) => compile(code, {
+    strategy: nextStrategy, form: nextForm, params, dailyBarObservation: nextObservation, watchBotDailyBarContext,
+    useState: (initial: Value) => [saved ??= initial, (next: Value) => { saved = next; }],
+  });
+  assert.deepEqual(render(), { average: 0 });
+  for (const [changedStrategy, changedForm] of [
+    [{ id: "second" }, form], [strategy, { ...form, stocks: [{ code: "MSFT" }] }], [strategy, { ...form, marketSession: "after" }],
+  ] as const) {
+    assert.equal(render(changedStrategy, changedForm), undefined);
+    assert.equal(render(), undefined);
+    assert.equal(render(), undefined);
+    // A newly delivered observation can be used; the invalidated object cannot.
+    assert.deepEqual(render(strategy, form, { ...observation }), { average: 0 });
+  }
 });

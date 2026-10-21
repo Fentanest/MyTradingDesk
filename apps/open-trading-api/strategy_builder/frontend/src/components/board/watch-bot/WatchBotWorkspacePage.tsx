@@ -42,7 +42,7 @@ import type {
 } from "@/types/watch-bot";
 import { WatchBotJobForm } from "./WatchBotJobForm";
 import { WatchBotRiskAlerts } from "./WatchBotRiskAlerts";
-import { totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 import { WatchBotRiskPanel } from "./WatchBotRiskPanel";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
 
@@ -110,10 +110,12 @@ function Metric({
   label,
   value,
   toneColor,
+  hint,
 }: {
   label: string;
   value: string;
   toneColor?: string;
+  hint?: string;
 }) {
   return (
     <div className="ds-stat">
@@ -121,6 +123,7 @@ function Metric({
       <strong className="ds-data-lg" style={{ color: toneColor }}>
         {value}
       </strong>
+      {hint ? <span className="ds-caption">{hint}</span> : null}
     </div>
   );
 }
@@ -617,14 +620,15 @@ export function WatchBotWorkspacePage({
               />
               <Metric
                 label="가용 현금"
-                value={formatMoney(dashboard.account.available_cash, dashboard.currency)}
+                value={watchBotAccountMoney(dashboard.account.available_cash, dashboard.currency)}
+                hint={`마지막 계좌 관측 ${formatDateTime(dashboard.account.updated_at)}`}
               />
               <Metric
                 label="노출 / 집중"
                 value={
                   dashboard.currency === "MIXED"
                     ? "통화별 분리"
-                    : `${risk?.exposure.exposurePct.toFixed(1) ?? "0"}% / ${risk?.exposure.concentrationPct.toFixed(1) ?? "0"}%`
+                    : `${risk?.exposure.exposurePct == null ? "— · 미확인" : `${risk.exposure.exposurePct.toFixed(1)}%`} / ${risk?.exposure.concentrationPct == null ? "— · 미확인" : `${risk.exposure.concentrationPct.toFixed(1)}%`}`
                 }
               />
             </div>

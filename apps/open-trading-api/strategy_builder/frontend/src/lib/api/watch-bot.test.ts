@@ -324,3 +324,29 @@ test("보호 재기준은 작업·종목 경로와 사유만 전송하고 거부
   };
   await assert.rejects(rebaseWatchBotProtection("live-order", "job-1", "005930", "공급원 복원 불가"), /재기준할 확보된 완성봉이 없습니다/);
 });
+
+test("P4-F1: nullable 계좌 6필드는 상세·목록·집계·출처별 snapshot에서 보존된다", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const { getWatchBotJob, listWatchBotJobs, getWatchBotDashboard } = await import("./watch-bot");
+  const fields = ["deposit", "purchase_amount", "eval_amount", "total_eval", "available_cash", "total_equity"] as const;
+  for (const value of [null, 0, 1230000]) {
+    const account = { ...Object.fromEntries(fields.map((key) => [key, value])), source: value === null ? "unavailable" : "gateway", note: value === null ? "계좌 미확인" : null, updated_at: "2026-10-20T10:00:00Z" };
+    const job = { id: "fixture", money_scale: 10000, currency: "USD", account, stocks: [], fills: [] };
+    globalThis.fetch = async (input) => {
+      const path = new URL(String(input)).pathname;
+      const data = path.endsWith("/jobs/fixture") ? job : path.endsWith("/jobs") ? { jobs: [job] }
+        : { money_scale: 10000, account, account_sources: [{ money_scale: 10000, snapshot: account }], jobs: [job], stocks: [] };
+      return new Response(JSON.stringify({ status: "success", data }));
+    };
+    const detail = await getWatchBotJob("dry-run", "fixture");
+    const jobs = await listWatchBotJobs("dry-run");
+    const dashboard = await getWatchBotDashboard("dry-run");
+    for (const actual of [detail.account, jobs[0].account, dashboard.account, dashboard.account_sources![0].snapshot]) {
+      for (const key of fields) assert.equal(actual[key], value === null ? null : value / 10000, key);
+      assert.equal(actual.updated_at, account.updated_at);
+      assert.equal(actual.source, account.source);
+      assert.equal(actual.note, account.note);
+    }
+  }
+});
