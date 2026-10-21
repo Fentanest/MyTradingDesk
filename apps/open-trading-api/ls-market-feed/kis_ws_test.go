@@ -405,7 +405,7 @@ func TestPlanSessionsPutsDomesticOnKISFirstButUSOnlyOnLS(t *testing.T) {
 		{Key: "ls:0", Budget: 101},
 		{Key: "kis:1", Budget: kisSessionSubscriptionBudget, Provider: providerKIS},
 	}
-	plan := planSessions(newDemandLookup(master, nil),
+	plan := planSessions(newDemandLookup(master, ParseOverseasSymbols(us)),
 		demandInputs{watchDomestic: codes[:110], watchOverseas: us, botDomestic: codes[110:111], botLive: live},
 		[]string{"trade", "quote"}, "unified", 0, specs, nil)
 	kis := plan.Sessions[1]

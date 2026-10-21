@@ -6,11 +6,10 @@
  *
  * 실데이터: GET/POST `/api/markets/watchlists/domestic`·`/overseas`.
  * 이 화면의 추가/삭제는 **실제로 저장된다** — 주문이 아니라 사용자 구독 설정이고,
- * 실시간 보드의 useWatchlist/useOverseasWatchlist 가 쓰는 것과 같은 엔드포인트다.
+ * 구독 설정 화면이 쓰는 엔드포인트다.
  * 주문·계좌 변경 API 는 호출하지 않는다.
  *
- * 게이트웨이가 죽어 있으면 기본 목록을 샘플('샘플' 뱃지)로 보여주고 저장을 막는다
- * (위성 보드 공통 목업 폴백 정책).
+ * 게이트웨이가 죽어 있으면 목록을 비우고 '서버 응답 없음'을 보여주며 저장을 막는다.
  */
 
 import { RefreshCw } from "@/generated/frontend-shared/ui/icons";
@@ -53,7 +52,7 @@ export default function MarketsWatchlistPage() {
       ) : (
         <span className="ds-badge ds-badge--muted">
           <span className="ds-dot ds-dot--idle" />
-          {board.loading ? "불러오는 중" : "샘플 목록 — 서버 응답 없음"}
+          {board.loading ? "불러오는 중" : "서버 응답 없음"}
         </span>
       )}
       {saving && (

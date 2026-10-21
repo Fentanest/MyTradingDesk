@@ -22,11 +22,7 @@
  * 응답 도착 → GET 완료 전 row2 삭제 → row1 부활). 그래서 `commit` 은
  * `await board.refresh()` 까지 끝난 뒤에야 `saving` 을 푼다.
  *
- * 저장 성공 후에는 실시간 보드와 **같은 localStorage 캐시**도 갱신한다
- * (`lib/watchlist-cache`). 구독목록은 서버 config 단독이 아니라 캐시와의
- * 2원 저장이고, useWatchlist/useOverseasWatchlist 는 remote 가 비면 캐시를
- * 복원해 서버로 되올리기 때문이다 — 캐시를 두고 서버만 비우면 다음 마운트에서
- * 삭제가 통째로 되돌아간다.
+ * 구독목록의 정본은 서버 config 이며 브라우저 캐시는 두지 않는다.
  *
  * 훅은 `useWatchlistPreview` 하나로 묶는다 — 조회/검색/저장 상태가 서로를
  * 물고 있어서 쪼개면 화면이 어긋난다(AGENTS 규약 14).
@@ -48,21 +44,13 @@ import {
   displayDomesticStockCode,
   normalizeDomesticStockCodeWithPrefix,
 } from "@/lib/domestic-stock-code";
-import {
-  DEFAULT_WATCHLIST_ENTRIES,
-  type WatchlistEntrySeed,
-} from "@/lib/subscribed-stocks";
-import {
-  DEFAULT_OVERSEAS_WATCHLIST_ENTRIES,
-  type OverseasWatchlistEntry,
-} from "@/lib/overseas-stocks";
-// 정규화·캐시는 실시간 보드 훅과 **같은 모듈**을 쓴다(키·이벤트·중복제거 규칙 공유).
+import type { WatchlistEntrySeed } from "@/lib/subscribed-stocks";
+import type { OverseasWatchlistEntry } from "@/lib/overseas-stocks";
+// 정규화(중복제거 규칙)는 공통 모듈을 쓴다.
 import {
   normalizeOverseasWatchlistEntries as normalizeOverseasEntries,
   normalizeWatchlistEntries as normalizeDomesticEntries,
-  persistCachedOverseasWatchlistEntries,
-  persistCachedWatchlistEntries,
-} from "@/lib/watchlist-cache";
+} from "@/lib/watchlist-normalize";
 import type { Symbol } from "@/types/symbols";
 
 /** 국장/미장 탭 — 실서비스 WatchlistSettingsMarketTab 과 같은 값. */
@@ -105,6 +93,8 @@ export type WatchCandidate =
 export interface WatchlistBundle {
   domestic: WatchlistEntrySeed[];
   overseas: OverseasWatchlistEntry[];
+  /** 거래소를 인식할 수 없어 화면에서 숨긴 저장 항목의 원값. 저장할 때 그대로 되돌려 보존한다. */
+  overseasHidden: unknown[];
   /** 게이트웨이가 이 (user, mode) 조합의 config 파일을 갖고 있는지. */
   domesticConfigured: boolean;
   overseasConfigured: boolean;
@@ -143,6 +133,9 @@ export async function loadWatchlists(): Promise<WatchlistBundle> {
   return {
     domestic: normalizeDomesticEntries(domestic.data?.entries ?? []),
     overseas: normalizeOverseasEntries(overseas.data?.entries ?? []),
+    overseasHidden: (overseas.data?.entries ?? []).filter(
+      (entry: unknown) => normalizeOverseasEntries([entry]).length === 0,
+    ),
     domesticConfigured: domestic.data?.configured === true,
     overseasConfigured: overseas.data?.configured === true,
   };
@@ -220,6 +213,14 @@ export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
   };
 }
 
+/** 거래소를 인식할 수 없어 숨겨 두었던 저장 항목 — 「거래소 미확인」 줄로 보여 사용자가 지울 수 있다. */
+export function hiddenOverseasRow(raw: unknown, index: number): WatchRow {
+  const row = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const symbol = typeof row.symbol === "string" && row.symbol.trim() ? row.symbol.trim().toUpperCase() : "?";
+  const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : symbol;
+  return { key: `hidden:${index}`, code: symbol, name, exchange: "거래소 미확인", sector: null };
+}
+
 export function overseasRow(entry: OverseasWatchlistEntry): WatchRow {
   return {
     key: entry.symbol,
@@ -249,7 +250,7 @@ export function filterRows(rows: WatchRow[], filter: string) {
 
 export interface WatchlistPreviewState {
   board: LiveBoardState<WatchlistBundle>;
-  /** GET 이 한 번이라도 성공했는지. false 면 샘플 목록을 보여주고 저장을 막는다. */
+  /** GET 이 한 번이라도 성공했는지. false 면 목록을 비워 두고 저장을 막는다. */
   live: boolean;
   tab: WatchlistMarketTab;
   setTab: (next: WatchlistMarketTab) => void;
@@ -287,15 +288,17 @@ export function useWatchlistPreview(): WatchlistPreviewState {
   const [notice, setNotice] = useState<WatchlistNotice | null>(null);
 
   const live = board.data !== null;
-  // 게이트웨이가 죽어 있으면 실서비스 기본 목록을 샘플로 보여준다(저장은 막는다).
-  const domesticEntries = board.data?.domestic ?? DEFAULT_WATCHLIST_ENTRIES;
-  const overseasEntries =
-    board.data?.overseas ?? DEFAULT_OVERSEAS_WATCHLIST_ENTRIES;
+  // 게이트웨이가 죽어 있으면 목록은 비어 있고(고정 샘플을 만들어 보여주지 않는다) 저장은 막는다.
+  const domesticEntries: WatchlistEntrySeed[] = board.data?.domestic ?? [];
+  const overseasEntries: OverseasWatchlistEntry[] = board.data?.overseas ?? [];
 
   const rows =
     tab === "domestic"
       ? domesticEntries.map(domesticRow)
-      : overseasEntries.map(overseasRow);
+      : [
+          ...overseasEntries.map(overseasRow),
+          ...(board.data?.overseasHidden ?? []).map(hiddenOverseasRow),
+        ];
   const configured =
     tab === "domestic"
       ? board.data?.domesticConfigured === true
@@ -400,6 +403,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     market: WatchlistMarketTab,
     next: WatchlistEntrySeed[] | OverseasWatchlistEntry[],
     successText: string,
+    hiddenOverseas: unknown[] = board.data?.overseasHidden ?? [],
   ) => {
     setSaving(true);
     setNotice(null);
@@ -407,25 +411,16 @@ export function useWatchlistPreview(): WatchlistPreviewState {
       const response =
         market === "domestic"
           ? await syncDomesticTrendWatchlist(next as WatchlistEntrySeed[])
-          : await syncOverseasTrendWatchlist(next as OverseasWatchlistEntry[]);
+          : await syncOverseasTrendWatchlist([
+              ...(next as OverseasWatchlistEntry[]),
+              ...(hiddenOverseas as OverseasWatchlistEntry[]),
+            ]);
       if (response.status !== "success") {
         throw new Error("저장 응답 실패");
       }
       setNotice({ tone: "ok", text: successText });
       // 저장 후 목록 재조회 — 서버가 정규화·정렬한 결과로 화면을 맞춘다.
-      const fresh = await board.refresh();
-      // 실서비스와 같은 규약으로 캐시 기록 + 통지. 이걸 빼면 다음 마운트에서
-      // stale 캐시가 remote 를 덮어써 삭제가 되돌아간다(useWatchlist 의
-      // `!hasRemoteEntries` 복원 분기).
-      if (market === "domestic") {
-        persistCachedWatchlistEntries(
-          fresh?.domestic ?? (next as WatchlistEntrySeed[]),
-        );
-      } else {
-        persistCachedOverseasWatchlistEntries(
-          fresh?.overseas ?? (next as OverseasWatchlistEntry[]),
-        );
-      }
+      await board.refresh();
     } catch (error) {
       setNotice({ tone: "error", text: `저장 실패 — ${watchlistErrorText(error)}` });
     } finally {
@@ -439,7 +434,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     }
     setNotice({
       tone: "error",
-      text: "서버 응답이 없어 저장할 수 없습니다. 지금 목록은 샘플입니다.",
+      text: "서버 응답이 없어 저장할 수 없습니다.",
     });
     return true;
   };
@@ -506,6 +501,16 @@ export function useWatchlistPreview(): WatchlistPreviewState {
         "domestic",
         domesticEntries.filter((entry) => entry.code !== row.key),
         `${row.name}을 구독 목록에서 제거했습니다.`,
+      );
+      return;
+    }
+    if (row.key.startsWith("hidden:")) {
+      const hidden = board.data?.overseasHidden ?? [];
+      void commit(
+        "overseas",
+        overseasEntries,
+        `${row.name}을 미장 구독 목록에서 제거했습니다.`,
+        hidden.filter((_, index) => `hidden:${index}` !== row.key),
       );
       return;
     }

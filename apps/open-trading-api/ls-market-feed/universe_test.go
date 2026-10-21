@@ -113,8 +113,8 @@ func TestSubscriptionsForNXTAndUnified(t *testing.T) {
 }
 
 func TestParseOverseasSymbols(t *testing.T) {
-	got := ParseOverseasSymbols([]string{"NAS:TSLA", "NYS:KO", "82NVDA", "nas:tsla", "SNDK"})
-	if len(got) != 4 {
+	got := ParseOverseasSymbols([]string{"NAS:TSLA", "NYS:KO", "82NVDA", "nas:tsla", "SNDK", "XYZ:FOO"})
+	if len(got) != 3 {
 		t.Fatalf("dedupe/parse failed: %+v", got)
 	}
 	if got[0].Shcode != "TSLA" || got[0].Market != "us-nasdaq" || got[0].RealtimeKey != "82TSLA            " {
@@ -125,9 +125,6 @@ func TestParseOverseasSymbols(t *testing.T) {
 	}
 	if got[2].Shcode != "NVDA" || got[2].RealtimeKey != "82NVDA            " {
 		t.Fatalf("numeric exchange symbol: %+v", got[2])
-	}
-	if got[3].Shcode != "SNDK" || got[3].Market != "us-nasdaq" {
-		t.Fatalf("default overseas exchange: %+v", got[3])
 	}
 }
 

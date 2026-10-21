@@ -579,7 +579,7 @@ function DeskOrderActivityPanelImpl({
                 return (
                 <tr key={orderKey}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.time}</td>
-                  <td><span className={`ds-badge ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
+                  <td><span className={`ds-badge ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : presentation.id === "us" ? "· 거래소 미확인" : ""}</span></td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
                   <td className="ds-t-right">{qtyText(o.qty)}</td>
                   <td className="ds-t-right" style={{ fontWeight: 700, color: "var(--ds-warning)" }}>
@@ -693,7 +693,7 @@ function DeskOrderActivityPanelImpl({
                     {o.time}
                     {o.fromNotice && <span className="ds-badge ds-badge--muted" style={{ marginLeft: 4 }}>실시간</span>}
                   </td>
-                  <td><span className={`ds-badge ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
+                  <td><span className={`ds-badge ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : presentation.id === "us" ? "· 거래소 미확인" : ""}</span></td>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.priceTypeLabel || o.priceType}</td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
                   <td className="ds-t-right">{qtyText(o.qty)}</td>

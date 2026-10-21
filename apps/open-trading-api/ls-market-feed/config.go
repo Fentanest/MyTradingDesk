@@ -12,7 +12,6 @@ type Config struct {
 	RedisURL         string
 	Markets          []string
 	Subscribe        []string
-	OverseasSymbols  []string
 	WatchlistRoot    string
 	WatchlistPollSec int
 	// 미장 전종목 유니버스. 자세한 근거는 universe_us.go 모듈 주석.
@@ -76,8 +75,6 @@ type Config struct {
 	FillBudgetMode string // legacy (default) | f2; controls order-key capacity and yield
 }
 
-const defaultOverseasSymbols = "NAS:AAPL,NAS:NVDA,NAS:MSFT,NAS:AMZN,NAS:META,NAS:GOOGL,NAS:AVGO,NAS:AMD,NAS:MU,NAS:SPCX,NAS:SNDK,NAS:TSLA,NAS:PLTR,NAS:QQQ,NAS:SOXX,NYS:KO,NYS:JPM,NYS:XOM,NAS:WMT,NYS:LLY,AMS:SPY,AMS:DIA,AMS:IWM"
-
 func csv(v string) []string {
 	out := []string{}
 	for _, p := range strings.Split(v, ",") {
@@ -135,7 +132,6 @@ func LoadConfig() Config {
 		RedisURL:              env("REDIS_URL", "redis://redis:6379/0"),
 		Markets:               csv(env("LS_FEED_MARKETS", "kospi,kosdaq")),
 		Subscribe:             csv(env("LS_FEED_SUBSCRIBE", "trade,quote,vi")),
-		OverseasSymbols:       csvUpper(env("LS_FEED_OVERSEAS_SYMBOLS", defaultOverseasSymbols)),
 		WatchlistRoot:         env("LS_FEED_WATCHLIST_ROOT", "/app/data/shared/market-trends/watchlists"),
 		WatchlistPollSec:      envInt("LS_FEED_WATCHLIST_POLL_SECONDS", 15),
 		BotDemandPath:         env("LS_FEED_BOT_DEMAND_PATH", defaultBotDemandPath),

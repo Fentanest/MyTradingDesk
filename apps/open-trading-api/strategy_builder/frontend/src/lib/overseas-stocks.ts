@@ -16,25 +16,11 @@ function normalizeTickerSymbol(value: string) {
   return value.trim().toUpperCase();
 }
 
+/** 거래소 표기를 해석한다. 빈 값·모르는 값은 NAS 로 추측하지 않고 null("거래소 확인 필요"). */
 export function normalizeOverseasExchangeCode(
   value?: string | null,
-): OverseasWatchlistExchange {
-  switch ((value ?? "").trim().toUpperCase()) {
-    case "NAS":
-    case "NASD":
-    case "BAQ":
-      return "NAS";
-    case "NYS":
-    case "NYSE":
-    case "BAY":
-      return "NYS";
-    case "AMS":
-    case "AMEX":
-    case "BAA":
-      return "AMS";
-    default:
-      return "NAS";
-  }
+): OverseasWatchlistExchange | null {
+  return recognizeOverseasExchange(value);
 }
 
 export function daytimeExchangeForOverseasMarket(
@@ -84,14 +70,40 @@ function inferOverseasSector(symbol: string, name: string) {
   return "기타";
 }
 
+/** 알려진 거래소 표기만 돌려준다. 빈 값·모르는 값은 NAS 로 추측하지 않고 null. */
+export function recognizeOverseasExchange(
+  value?: string | null,
+): OverseasWatchlistExchange | null {
+  switch ((value ?? "").trim().toUpperCase()) {
+    case "NAS":
+    case "NASD":
+    case "BAQ":
+      return "NAS";
+    case "NYS":
+    case "NYSE":
+    case "BAY":
+      return "NYS";
+    case "AMS":
+    case "AMEX":
+    case "BAA":
+      return "AMS";
+    default:
+      return null;
+  }
+}
+
+/** 거래소를 알 수 없으면 null — 구독 목록에는 추측한 거래소를 넣지 않는다. */
 export function createOverseasWatchlistEntry(input: {
   symbol: string;
   name?: string | null;
   exchange?: string | null;
   sector?: string | null;
-}): OverseasWatchlistEntry {
+}): OverseasWatchlistEntry | null {
   const symbol = normalizeTickerSymbol(input.symbol);
-  const exchange = normalizeOverseasExchangeCode(input.exchange);
+  const exchange = recognizeOverseasExchange(input.exchange);
+  if (!exchange) {
+    return null;
+  }
   const name = (input.name ?? "").trim() || symbol;
   const sector =
     (input.sector ?? "").trim() || inferOverseasSector(symbol, name);
@@ -112,9 +124,6 @@ export function createOverseasWatchlistEntry(input: {
 export function coerceOverseasWatchlistEntry(
   value: unknown,
 ): OverseasWatchlistEntry | null {
-  if (typeof value === "string") {
-    return findOverseasWatchlistEntry(value) ?? null;
-  }
   if (!value || typeof value !== "object") {
     return null;
   }
@@ -130,10 +139,7 @@ export function coerceOverseasWatchlistEntry(
       typeof row.name === "string" && row.name.trim()
         ? row.name
         : fallback?.name,
-    exchange:
-      typeof row.exchange === "string" && row.exchange.trim()
-        ? row.exchange
-        : fallback?.exchange,
+    exchange: typeof row.exchange === "string" ? row.exchange : null,
     sector:
       typeof row.sector === "string" && row.sector.trim()
         ? row.sector
@@ -215,7 +221,8 @@ function amexEntry(
   };
 }
 
-export const DEFAULT_OVERSEAS_WATCHLIST_ENTRIES: OverseasWatchlistEntry[] = [
+// 데스크 이름·거래소 보정용 이름표다. 구독 목록·검색 결과·기본 관심종목으로 쓰지 않는다.
+const OVERSEAS_NAME_TABLE: OverseasWatchlistEntry[] = [
   nasdaqEntry("AAPL", "Apple", "빅테크"),
   nasdaqEntry("NVDA", "NVIDIA", "반도체"),
   nasdaqEntry("MSFT", "Microsoft", "빅테크"),
@@ -237,8 +244,6 @@ export const DEFAULT_OVERSEAS_WATCHLIST_ENTRIES: OverseasWatchlistEntry[] = [
   amexEntry("DIA", "SPDR Dow Jones ETF", "ETF"),
   amexEntry("IWM", "iShares Russell 2000 ETF", "ETF"),
 ];
-
-export const OVERSEAS_WATCHLIST = DEFAULT_OVERSEAS_WATCHLIST_ENTRIES;
 
 export function getSessionAwareOverseasExchange(
   entry: OverseasWatchlistEntry,
@@ -311,7 +316,7 @@ export function getOverseasIndustryGroup(
 
 export function findOverseasWatchlistEntry(
   symbol: string,
-  entries: OverseasWatchlistEntry[] = DEFAULT_OVERSEAS_WATCHLIST_ENTRIES,
+  entries: OverseasWatchlistEntry[] = OVERSEAS_NAME_TABLE,
 ) {
   const normalizedSymbol = normalizeTickerSymbol(symbol);
   return entries.find((entry) => entry.symbol === normalizedSymbol);

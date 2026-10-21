@@ -19,7 +19,19 @@ const krShares = nullableDeskNumber((n) => formatNumber(Math.round(n)));
 const usd = nullableDeskNumber((n) =>
   n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
-const US_EXCHANGE = "NASDAQ";
+// 미장 세션 축·차트 대체 문구의 중립 이름. 종목의 실제 거래소를 모를 때 특정 거래소명을
+// 쓰지 않는다(뉴욕·아멕스 종목이 NASDAQ 으로 보이던 문제).
+const US_EXCHANGE = "미국";
+
+/** 종목 거래소 코드 -> 화면 이름. 모르는 값은 null(거래소명을 지어내지 않는다). */
+export function usExchangeLabel(code: string | null | undefined): string | null {
+  switch ((code ?? "").trim().toUpperCase()) {
+    case "NAS": return "나스닥";
+    case "NYS": return "뉴욕증권거래소";
+    case "AMS": return "아멕스";
+    default: return null;
+  }
+}
 
 /** ET 자정 기준 분 → "HH:MM". 1440(자정)은 00:00으로 접힌다. */
 function etClock(minuteOfDay: number) {

@@ -75,3 +75,13 @@ test("P3J shows each market slot and masks notice keys", async () => {
   for (const text of ["H0STVIC0", "20261005", "H0STMKO0", "005930", "US3", "등록 4/40칸", "한도 41칸 중 1칸 예약", "등록 키 비공개"]) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /fixture-private-id/);
 });
+
+test("US unknown counts: absent, empty and null are unknown, never 0", async () => {
+  const { parseKnownCount } = await import("./RealtimeKeyPanel");
+  assert.equal(parseKnownCount(undefined), null);
+  assert.equal(parseKnownCount(""), null);
+  assert.equal(parseKnownCount(null), null);
+  assert.equal(parseKnownCount("x"), null);
+  assert.equal(parseKnownCount("0"), 0);
+  assert.equal(parseKnownCount("3"), 3);
+});

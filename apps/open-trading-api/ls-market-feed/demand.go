@@ -20,7 +20,7 @@ package main
 // separate rule.
 //
 // Demand, highest priority first: live-bot symbols, watchlist symbols, dry-run
-// bot symbols, then the operator list (LS_FEED_OVERSEAS_SYMBOLS). Symbols that
+// bot symbols. Symbols that
 // do not fit are reported as overflow instead of being sent. The KRX master
 // (t8436) and the US manifest remain lookup tables only — market routing and
 // exchange correction — never subscription sources.
@@ -78,7 +78,6 @@ type demandInputs struct {
 	botDomestic   []string
 	botOverseas   []string
 	botLive       map[string]bool      // subscription identity -> live
-	operator      []string             // EXCH:SYMBOL from LS_FEED_OVERSEAS_SYMBOLS
 	pins          map[string]string    // user moves: identity -> ls:<n> (F1 A1)
 	desk          map[string]time.Time // lowest-priority, expiring desk demand
 }
@@ -89,7 +88,6 @@ func (in demandInputs) signature() string {
 		"wo=" + overseasSymbolSignature(in.watchOverseas),
 		"bd=" + strings.Join(sortedCopy(in.botDomestic), ","),
 		"bo=" + overseasSymbolSignature(in.botOverseas),
-		"op=" + overseasSymbolSignature(in.operator),
 	}
 	live := make([]string, 0, len(in.botLive))
 	for key, on := range in.botLive {
@@ -234,11 +232,11 @@ func LoadBotDemand(path string) (domestic, overseas []string, live map[string]bo
 			if symbol == "" || strings.HasPrefix(symbol, "@") {
 				continue
 			}
-			exchange := strings.ToUpper(strings.TrimSpace(item.Exchange))
-			if exchange == "" {
-				exchange = "NAS"
+			// An empty exchange stays empty: the master decides, never a guess.
+			entry := symbol
+			if exchange := strings.ToUpper(strings.TrimSpace(item.Exchange)); exchange != "" {
+				entry = exchange + ":" + symbol
 			}
-			entry := exchange + ":" + symbol
 			key := "us:" + symbol
 			if !seen[key] {
 				seen[key] = true
@@ -253,11 +251,14 @@ func LoadBotDemand(path string) (domestic, overseas []string, live map[string]bo
 // demandLookup holds the lookup tables built at connect time.
 type demandLookup struct {
 	domestic map[string]Symbol // KRX master (routing + market), by code
-	manifest map[string]Symbol // US manifest, by ticker (exchange correction)
+	manifest map[string]Symbol // US manifest, by ticker (decides the exchange)
+	// manifestLoaded is false when the manifest could not be read or is off; a
+	// loaded but empty manifest is still loaded (non-nil slice).
+	manifestLoaded bool
 }
 
 func newDemandLookup(domestic, manifest []Symbol) demandLookup {
-	lookup := demandLookup{domestic: map[string]Symbol{}, manifest: map[string]Symbol{}}
+	lookup := demandLookup{domestic: map[string]Symbol{}, manifest: map[string]Symbol{}, manifestLoaded: manifest != nil}
 	for _, symbol := range domestic {
 		lookup.domestic[symbol.Shcode] = symbol
 	}
@@ -267,21 +268,47 @@ func newDemandLookup(domestic, manifest []Symbol) demandLookup {
 	return lookup
 }
 
-// resolveOverseas parses EXCH:SYMBOL and lets the manifest win on the exchange,
-// without adding manifest rows. 실측 사례: 설정값 `NYS:WMT`(81) 인데 KIS 마스터는
-// `NAS`(82)다. 81 로 등록하면 ack 만 오고 틱이 0 이다(§12 — ack 는 tr_key 를 검증하지
-// 않는다). `us_master.rs` 의 "exchcd 충돌은 마스터가 이긴다" 계약과 같은 근거다.
-func (l demandLookup) resolveOverseas(entries []string) []Symbol {
-	out := ParseOverseasSymbols(entries)
-	for i := range out {
-		if m, ok := l.manifest[out[i].Shcode]; ok && m.RealtimeKey != out[i].RealtimeKey {
-			log.Printf("us manifest: %s 조회 축 %q -> %q (마스터 우선)", m.Shcode,
-				strings.TrimSpace(out[i].RealtimeKey), strings.TrimSpace(m.RealtimeKey))
-			out[i].RealtimeKey = m.RealtimeKey
-			out[i].Market = m.Market
+// resolveOverseas resolves EXCH:SYMBOL entries from user data (watchlist, bots).
+// The loaded US manifest decides the exchange and wins over the stored one. A
+// ticker the loaded manifest does not list is never guessed: it is returned in
+// unknown ("us:TICKER") and not subscribed. Only when no manifest is loaded
+// (read failure or LS_FEED_OVERSEAS_UNIVERSE=off) an entry whose stored exchange
+// is a recognized one is subscribed as stored; an entry with an empty or
+// unrecognized exchange is unknown.
+func (l demandLookup) resolveOverseas(entries []string) (out []Symbol, unknown []string) {
+	seen := map[string]bool{}
+	missing := map[string]bool{}
+	for _, entry := range entries {
+		exchange, ticker := splitOverseasEntry(entry)
+		if ticker == "" {
+			continue
+		}
+		if m, ok := l.manifest[ticker]; ok {
+			if code, _, known := overseasExchange(exchange); known && code != strings.TrimSpace(m.RealtimeKey)[:2] {
+				log.Printf("us manifest: %s 조회 축 %q -> %q (마스터 우선)", m.Shcode,
+					code, strings.TrimSpace(m.RealtimeKey))
+			}
+			if !seen[m.RealtimeKey] {
+				seen[m.RealtimeKey] = true
+				out = append(out, m)
+			}
+			continue
+		}
+		if !l.manifestLoaded {
+			if parsed := ParseOverseasSymbols([]string{entry}); len(parsed) == 1 {
+				if !seen[parsed[0].RealtimeKey] {
+					seen[parsed[0].RealtimeKey] = true
+					out = append(out, parsed[0])
+				}
+				continue
+			}
+		}
+		if !missing[ticker] {
+			missing[ticker] = true
+			unknown = append(unknown, "us:"+ticker)
 		}
 	}
-	return out
+	return out, unknown
 }
 
 // sessionSpec is one websocket session the plan may fill. Key is "ls:<n>"
@@ -330,7 +357,7 @@ type demandPlan struct {
 	Symbols       []Symbol // every subscribed symbol, session order
 	Sessions      []sessionPlan
 	Overflow      []string // identities that did not fit
-	Unknown       []string // domestic codes absent from the KRX master
+	Unknown       []string // kr:/us: demand absent from the KRX master or the loaded US manifest
 	Registrations int      // symbol session 0's registrations, system rows included
 	Wanted        int      // distinct symbols demanded
 	PinnedMissed  []string // pinned to a key that has no session with room
@@ -385,7 +412,14 @@ func planSessions(lookup demandLookup, in demandInputs, kinds []string, mode str
 	}
 	overseas := func(entries []string, wantLive *bool) []demandCandidate {
 		out := []demandCandidate{}
-		for _, symbol := range lookup.resolveOverseas(entries) {
+		resolved, missing := lookup.resolveOverseas(entries)
+		for _, id := range missing {
+			if !unknown[id] {
+				unknown[id] = true
+				plan.Unknown = append(plan.Unknown, id)
+			}
+		}
+		for _, symbol := range resolved {
 			key := "us:" + symbol.Shcode
 			if wantLive != nil && in.botLive[key] != *wantLive {
 				continue
@@ -408,9 +442,23 @@ func planSessions(lookup demandLookup, in demandInputs, kinds []string, mode str
 		append(domestic(in.botDomestic, &yes), overseas(in.botOverseas, &yes)...),
 		append(domestic(in.watchDomestic, nil), overseas(in.watchOverseas, nil)...),
 		append(domestic(in.botDomestic, &no), overseas(in.botOverseas, &no)...),
-		overseas(in.operator, nil),
 		deskCandidates,
 	}
+	// A ticker another demand source (e.g. a bot with a stored exchange) makes
+	// subscribable is not unknown just because one source lacked an exchange.
+	wanted := map[string]bool{}
+	for _, tier := range tiers {
+		for _, candidate := range tier {
+			wanted[candidate.key] = true
+		}
+	}
+	kept := plan.Unknown[:0]
+	for _, id := range plan.Unknown {
+		if !strings.HasPrefix(id, "us:") || !wanted[id] {
+			kept = append(kept, id)
+		}
+	}
+	plan.Unknown = kept
 	fits := func(index int, candidate demandCandidate) (int, bool) {
 		cost := plan.Sessions[index].Spec.cost(candidate.symbol, in.botLive[candidate.key], kinds, mode)
 		return cost, cost > 0 && plan.Sessions[index].Registrations+cost <= plan.Sessions[index].Spec.Budget

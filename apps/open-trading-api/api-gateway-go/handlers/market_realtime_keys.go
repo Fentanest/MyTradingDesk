@@ -319,6 +319,13 @@ func marketRealtimeKeys(d *Deps) fiber.Handler {
 			"demand_unknown_codes", "demand_pending_removals", "demand_pending_moves"} {
 			demand[field] = status[field]
 		}
+		// Unknown (field absent, empty before the feed's first plan) is omitted,
+		// never sent as "" which a reader could mistake for 0 / false.
+		for _, field := range []string{"demand_unknown_overseas", "us_manifest_loaded"} {
+			if value := strings.TrimSpace(status[field]); value != "" {
+				demand[field] = value
+			}
+		}
 		overflow := []string{}
 		if raw := strings.TrimSpace(status["demand_overflow_list"]); raw != "" {
 			_ = json.Unmarshal([]byte(raw), &overflow)

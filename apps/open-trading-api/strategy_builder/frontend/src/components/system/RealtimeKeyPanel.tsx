@@ -110,6 +110,13 @@ export function RealtimeRegistrationSlots({ session }: { session: RealtimeKeySes
   );
 }
 
+/** 값이 없거나 비었거나 숫자가 아니면 null(모름). 0 으로 바꾸지 않는다. */
+export function parseKnownCount(raw: unknown): number | null {
+  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
 export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: string; recentErrors?: number }) {
   const [data, setData] = useState<RealtimeKeysResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -147,9 +154,13 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
   const assignments = data?.assignments;
   const lsCount = keys.filter((key) => key.active && realtimeKeyProvider(key) === "ls").length;
   const kisCount = keys.filter((key) => key.active && realtimeKeyProvider(key) === "kis").length;
-  const pendingMoves = Number(data?.demand?.demand_pending_moves ?? 0);
-  const pendingRemovals = Number(data?.demand?.demand_pending_removals ?? 0);
-  const overflow = Number(data?.demand?.demand_overflow_symbols ?? 0);
+  // 값이 없으면 모름(null) — 0 으로 보이지 않게 「―」 로 보인다.
+  const pendingMoves = parseKnownCount(data?.demand?.demand_pending_moves);
+  const pendingRemovals = parseKnownCount(data?.demand?.demand_pending_removals);
+  const overflow = parseKnownCount(data?.demand?.demand_overflow_symbols);
+  // 없음·빈 문자열·null 은 모르는 것이다 — 0 이나 「마스터 없음」으로 보이지 않게 한다.
+  const unknownUs = parseKnownCount(data?.demand?.demand_unknown_overseas);
+  const usManifestMissing = data?.demand?.us_manifest_loaded === "false";
   const displayedSymbols = new Set([
     ...(data?.overflow ?? []),
     ...keys.flatMap((key) => (key.sessions ?? []).flatMap((session) => (session.symbols ?? []).map((symbol) => symbol.id))),
@@ -208,13 +219,17 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
         <span className={`ds-badge ${feedStatus === "healthy" ? "ds-badge--up" : feedStatus ? "ds-badge--down" : "ds-badge--muted"}`}>{feedStatus ? systemStateLabel(feedStatus) : "확인 중"}</span>
         <span className="ds-data-sm">LS 키 {lsCount}개</span>
         <span className="ds-data-sm">한투 키 {kisCount}개</span>
-        <span className={`ds-data-sm ${overflow > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow}</span>
+        <span className={`ds-data-sm ${(overflow ?? 0) > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow ?? "―"}</span>
+        {usManifestMissing && <span className="ds-data-sm ds-down">미장 종목 마스터 없음</span>}
+        {unknownUs !== null && (
+          <span className={`ds-data-sm ${unknownUs > 0 ? "ds-down" : ""}`}>미확인 미장 {unknownUs}종목</span>
+        )}
         <span className={`ds-data-sm ${(recentErrors ?? 0) > 0 ? "ds-down" : ""}`}>최근 오류 {recentErrors ?? 0}</span>
       </div>
       <p className="ds-caption" style={{ marginTop: 6 }}>
         {/* SY-02: 개발 실측 메모·내부 동작 설명 대신 사용자가 칸 수를 읽는 데 필요한 규칙만 둔다. */}
         종목마다 체결 1칸을 쓰고, 실전 봇 종목은 호가 1칸을 더 씁니다. 일부 칸은 데스크 호가·체결통보·장운영 정보용으로 먼저 잡힙니다. 미장 시세·호가는 LS 키만 씁니다.
-        {pendingMoves + pendingRemovals > 0 ? ` 반영 대기: 이동 ${pendingMoves} · 해제 ${pendingRemovals}.` : ""}
+        {(pendingMoves ?? 0) + (pendingRemovals ?? 0) > 0 ? ` 반영 대기: 이동 ${pendingMoves ?? "―"} · 해제 ${pendingRemovals ?? "―"}.` : ""}
       </p>
       <div className="ds-row" style={{ gap: 8, flexWrap: "wrap" }}>
         <button type="button" className={`ds-btn ds-btn--sm${confirmReconnect ? " ds-btn--danger" : ""}`} disabled={busy} onClick={() => void applyNow()}>

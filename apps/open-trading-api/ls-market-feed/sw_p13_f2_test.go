@@ -3,57 +3,45 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 )
 
-func TestSWP13F2WMTDefaultsWithoutMaster(t *testing.T) {
-	defaults := map[string]string{"config.go": defaultOverseasSymbols}
-	for _, path := range []string{"docker-compose.yml", ".env.example"} {
-		raw, err := os.ReadFile(filepath.Join("..", "..", "..", path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "LS_FEED_OVERSEAS_SYMBOLS") {
-				defaults[path] = line
-				break
-			}
-		}
-		if defaults[path] == "" {
-			t.Fatalf("missing default in %s", path)
-		}
+// A loaded manifest never lets an unlisted ticker be guessed as NAS: it is
+// skipped and reported as unknown. Without a loaded manifest only an entry that
+// carries a stored exchange is subscribed (as stored); a bare ticker is unknown.
+func TestUnlistedOverseasTickerIsNotSubscribed(t *testing.T) {
+	loaded := newDemandLookup(nil, []Symbol{usSymbol("NAS", "AAPL")})
+	got, unknown := loaded.resolveOverseas([]string{"WMT", "NYS:WMT"})
+	if len(got) != 0 || !reflect.DeepEqual(unknown, []string{"us:WMT"}) {
+		t.Fatalf("loaded manifest: got=%+v unknown=%v", got, unknown)
 	}
-	for path, value := range defaults {
-		if !strings.Contains(value, "NAS:WMT") || strings.Contains(value, "NYS:WMT") {
-			t.Errorf("%s: WMT must default to NAS", path)
-		}
+	none := newDemandLookup(nil, nil)
+	got, unknown = none.resolveOverseas([]string{"NYS:KO", "WMT"})
+	if !reflect.DeepEqual(got, []Symbol{usSymbol("NYS", "KO")}) || !reflect.DeepEqual(unknown, []string{"us:WMT"}) {
+		t.Fatalf("no manifest: got=%+v unknown=%v", got, unknown)
 	}
-	// An absent manifest, or one containing only another ticker, cannot repair WMT.
-	for _, manifest := range [][]Symbol{nil, {usSymbol("NAS", "AAPL")}} {
-		lookup := newDemandLookup(nil, manifest)
-		found := false
-		for _, symbol := range lookup.resolveOverseas(csvUpper(defaultOverseasSymbols)) {
-			if symbol.Shcode == "WMT" {
-				found = true
-				if symbol.RealtimeKey != pad18("82WMT") || symbol.Market != "us-nasdaq" {
-					t.Fatalf("WMT without a master row: %+v", symbol)
-				}
-			}
-		}
-		if !found {
-			t.Fatal("WMT missing from defaults")
-		}
+	plan := planSubscriptions(none, demandInputs{watchOverseas: []string{"NYS:KO", "WMT"}},
+		[]string{"trade"}, "unified", 0)
+	if len(plan.Symbols) != 1 || !reflect.DeepEqual(plan.Unknown, []string{"us:WMT"}) {
+		t.Fatalf("plan: symbols=%+v unknown=%v", plan.Symbols, plan.Unknown)
+	}
+	// An unrecognized stored exchange is unknown, not NAS.
+	if got, unknown = none.resolveOverseas([]string{"XYZ:FOO"}); len(got) != 0 || !reflect.DeepEqual(unknown, []string{"us:FOO"}) {
+		t.Fatalf("unrecognized exchange: got=%+v unknown=%v", got, unknown)
+	}
+	// Same ticker: empty exchange in the watchlist, stored exchange in a bot.
+	plan = planSubscriptions(none, demandInputs{watchOverseas: []string{"WMT"}, botOverseas: []string{"NYS:WMT"}},
+		[]string{"trade"}, "unified", 0)
+	if len(plan.Symbols) != 1 || len(plan.Unknown) != 0 {
+		t.Fatalf("watchlist+bot: symbols=%+v unknown=%v", plan.Symbols, plan.Unknown)
 	}
 }
 
 func TestSWP13F2WMTMasterControl(t *testing.T) {
-	lookup := newDemandLookup(nil, []Symbol{usSymbol("NAS", "WMT")})
-	got := lookup.resolveOverseas([]string{"NYS:WMT", "NYS:KO"})
+	lookup := newDemandLookup(nil, []Symbol{usSymbol("NAS", "WMT"), usSymbol("NYS", "KO")})
+	got, _ := lookup.resolveOverseas([]string{"NYS:WMT", "NYS:KO"})
 	want := []Symbol{usSymbol("NAS", "WMT"), usSymbol("NYS", "KO")}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("master correction / NYS control: got=%+v want=%+v", got, want)
@@ -72,7 +60,7 @@ func swP13F2FullFeed(t *testing.T) (*Feed, *Shard, *Shard, []Symbol, []string, d
 	shards := []*Shard{ls, kis}
 	feed.shards.Store(&shards)
 	master, codes := krCodes(1, 37)
-	feed.demand.lookup = newDemandLookup(master, nil)
+	feed.demand.lookup = newDemandLookup(master, []Symbol{usSymbol("NAS", "WMT")})
 	in := demandInputs{watchDomestic: codes[:35], watchOverseas: []string{"NAS:WMT"},
 		pins: map[string]string{"us:WMT": kisOrderKeyID}}
 	feed.applyDemandChange(in)
@@ -189,5 +177,20 @@ func TestSWP13F2FullKISWriterReleasesBeforeAdding(t *testing.T) {
 	if len(active) != 41 || !active[Sub{kisDomesticQuoteTR, codes[0]}] ||
 		!active[Sub{kisDomesticQuoteTR, codes[36]}] || len(kis.registrations()) != 41 {
 		t.Fatal("reserved desk / live book missing from full session")
+	}
+}
+
+// Before the first plan (startup retry) the US manifest state is unknown, not
+// false/0; after a plan it is published as a fact.
+func TestDemandStatusUSFieldsUnknownBeforeFirstPlan(t *testing.T) {
+	feed := newFeed(Config{Subscribe: []string{"trade"}, FeedMode: "unified"}, nil, kstZone)
+	status := feed.demandStatus()
+	if status["us_manifest_loaded"] != "" || status["demand_unknown_overseas"] != "" {
+		t.Fatalf("before first plan: %q %q", status["us_manifest_loaded"], status["demand_unknown_overseas"])
+	}
+	feed.recordDemandPlan(newDemandLookup(nil, nil), demandInputs{}, demandPlan{}, 0, nil, nil)
+	status = feed.demandStatus()
+	if status["us_manifest_loaded"] != "false" || status["demand_unknown_overseas"] != "0" {
+		t.Fatalf("after plan: %q %q", status["us_manifest_loaded"], status["demand_unknown_overseas"])
 	}
 }

@@ -46,3 +46,13 @@ test("원화 반올림 함수와 기본 locale 함수의 소수·음수·null �
   assert.equal(US_PRESENTATION.price(null), "―");
   assert.equal(nullableDeskNumber(formatRoundedKrwNumber)(null), "―");
 });
+
+test("미장 표시 문구는 거래소를 지어내지 않는다", async () => {
+  const { usExchangeLabel } = await import("./presentation");
+  assert.equal(usExchangeLabel("NYS"), "뉴욕증권거래소");
+  assert.equal(usExchangeLabel("AMS"), "아멕스");
+  assert.equal(usExchangeLabel(""), null);
+  assert.equal(usExchangeLabel("XYZ"), null);
+  assert.doesNotMatch(US_PRESENTATION.exchange, /NASDAQ/);
+  assert.doesNotMatch(US_PRESENTATION.sessions[0].axisLabel, /NASDAQ/);
+});

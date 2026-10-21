@@ -986,26 +986,6 @@ def test_domestic_code_normalization_stays_canonical_across_watchlist_and_orderb
 
 
 def test_watchlists_and_symbol_search_stay_volume_backed_and_bootstrap_catalog():
-    domestic_watchlist_hook = (
-        ROOT
-        / "apps"
-        / "open-trading-api"
-        / "strategy_builder"
-        / "frontend"
-        / "src"
-        / "hooks"
-        / "useWatchlist.ts"
-    ).read_text(encoding="utf-8")
-    overseas_watchlist_hook = (
-        ROOT
-        / "apps"
-        / "open-trading-api"
-        / "strategy_builder"
-        / "frontend"
-        / "src"
-        / "hooks"
-        / "useOverseasWatchlist.ts"
-    ).read_text(encoding="utf-8")
     symbols_api = (
         ROOT
         / "apps"
@@ -1018,15 +998,6 @@ def test_watchlists_and_symbol_search_stay_volume_backed_and_bootstrap_catalog()
         / "symbols.ts"
     ).read_text(encoding="utf-8")
 
-    assert "getDomesticTrendWatchlist" in domestic_watchlist_hook
-    assert normalize_source('syncDomesticTrendWatchlist(nextEntries)', language="ts") in normalize_source(domestic_watchlist_hook, language="ts")
-    assert "readCachedWatchlistEntries" in domestic_watchlist_hook
-    assert "persistCachedWatchlistEntries" in domestic_watchlist_hook
-    assert normalize_source('isDefaultWatchlistEntries(remoteEntries)', language="ts") in normalize_source(domestic_watchlist_hook, language="ts")
-    assert "getOverseasTrendWatchlist" in overseas_watchlist_hook
-    assert normalize_source('syncOverseasTrendWatchlist(nextEntries)', language="ts") in normalize_source(overseas_watchlist_hook, language="ts")
-    assert "readCachedWatchlistEntries" in overseas_watchlist_hook
-    assert "persistCachedWatchlistEntries" in overseas_watchlist_hook
     assert "ensureSymbolCatalogReady" in symbols_api
     assert normalize_source('collectMasterFiles()', language="ts") in normalize_source(symbols_api, language="ts")
     assert normalize_source('return fetchSymbolSearch(query, limit, exchange);', language="ts") in normalize_source(symbols_api, language="ts")

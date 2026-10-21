@@ -46,8 +46,9 @@ package main
 //
 // # 실패해도 유니버스를 비우지 않는다
 //
-// 파일이 없거나 깨졌으면 **에러를 반환하고 호출자는 명시 목록만으로 계속 간다.**
-// 매니페스트 하나 때문에 지금 되던 25종까지 죽는 것이 최악이다.
+// 파일이 없거나 깨졌으면 **에러를 반환하고 호출자는 마스터 없이 계속 간다.** 이때
+// 사용자가 저장한 거래소가 있는 관심종목·봇 항목만 저장값으로 구독하고, 거래소가 빈
+// 항목은 구독하지 않고 미확인(`demand_unknown_overseas`)으로 센다. 국장은 영향이 없다.
 
 import (
 	"bufio"
@@ -141,7 +142,11 @@ func LoadUSManifestSymbols(path string, types map[string]bool) ([]Symbol, error)
 			continue
 		}
 		seen[symbol] = true
-		_, market := overseasExchange(row.Exchange)
+		// exchcd (81/82) is authoritative; the text only names the market.
+		_, market, ok := overseasExchange(row.Exchange)
+		if !ok {
+			_, market, _ = overseasExchange(exchcd)
+		}
 		name := strings.TrimSpace(row.NameEn)
 		if name == "" {
 			name = symbol

@@ -51,6 +51,9 @@ type demandState struct {
 	// offer to move them to a key with room (guarded by mu).
 	overflowIDs     []string
 	unknown         atomic.Int64
+	unknownUS       atomic.Int64 // "us:" entries of unknown
+	usManifest      atomic.Bool  // US manifest loaded (false = read failed or off)
+	planned         atomic.Bool  // a plan was recorded; before that the two US fields are unknown
 	pendingRemovals atomic.Int64
 	pendingMoves    atomic.Int64
 	registrations   atomic.Int64
@@ -64,7 +67,6 @@ func (f *Feed) loadDemandInputs() demandInputs {
 		botDomestic:   botDomestic,
 		botOverseas:   botOverseas,
 		botLive:       live,
-		operator:      f.cfg.OverseasSymbols,
 		pins:          LoadAssignments(f.cfg.AssignmentPath),
 		desk:          LoadDeskOrderbookDemand(f.cfg.DeskDemandPath, time.Now()),
 	}
@@ -83,7 +85,7 @@ func (f *Feed) recordDemandPlan(lookup demandLookup, in demandInputs, plan deman
 	f.demand.mu.Lock()
 	f.demand.overflowIDs = append([]string(nil), plan.Overflow...)
 	f.demand.mu.Unlock()
-	f.demand.unknown.Store(int64(len(plan.Unknown)))
+	f.storeUnknown(plan, lookup)
 	f.demand.pendingRemovals.Store(0)
 	f.demand.pendingMoves.Store(0)
 	f.demand.registrations.Store(int64(plan.Registrations))
@@ -111,7 +113,8 @@ func (f *Feed) recordDemandPlan(lookup demandLookup, in demandInputs, plan deman
 			len(plan.Overflow), plan.Overflow)
 	}
 	if len(plan.Unknown) > 0 {
-		log.Printf("demand: domestic code(s) absent from the KRX master are skipped: %v", plan.Unknown)
+		log.Printf("demand: code(s) absent from the KRX master or the US manifest (loaded=%v) are skipped: %v",
+			lookup.manifestLoaded, plan.Unknown)
 	}
 	if len(plan.PinnedMissed) > 0 {
 		log.Printf("demand: pinned symbol(s) placed on another key because the pinned key has no room, no session, or does not carry that market: %v", plan.PinnedMissed)
@@ -127,6 +130,21 @@ func (f *Feed) symbolShards() []*Shard {
 		}
 	}
 	return out
+}
+
+// storeUnknown publishes the unknown counts; US unknown is counted apart so a
+// missing manifest shows as unknown demand, never as zero.
+func (f *Feed) storeUnknown(plan demandPlan, lookup demandLookup) {
+	us := int64(0)
+	for _, id := range plan.Unknown {
+		if strings.HasPrefix(id, "us:") {
+			us++
+		}
+	}
+	f.demand.unknown.Store(int64(len(plan.Unknown)))
+	f.demand.unknownUS.Store(us)
+	f.demand.usManifest.Store(lookup.manifestLoaded)
+	f.demand.planned.Store(true)
 }
 
 func (f *Feed) symbolShard() *Shard {
@@ -281,7 +299,7 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 	f.demand.mu.Lock()
 	f.demand.overflowIDs = pendingIDs
 	f.demand.mu.Unlock()
-	f.demand.unknown.Store(int64(len(plan.Unknown)))
+	f.storeUnknown(plan, lookup)
 	f.demand.pendingRemovals.Store(0)
 	f.demand.pendingMoves.Store(int64(moves))
 	f.demand.registrations.Store(int64(registrations[shards[0]]))
@@ -611,6 +629,14 @@ func (f *Feed) demandStatus() map[string]string {
 	}
 	overflow, _ := json.Marshal(append([]string{}, listed...))
 	f.demand.mu.Unlock()
+	// Before the first plan (startup retry, LS token/list failure) the manifest has
+	// not been read: publish "" (unknown, also overwrites a previous run's value in
+	// the merged status hash), never false/0.
+	unknownUS, manifestLoaded := "", ""
+	if f.demand.planned.Load() {
+		unknownUS = strconv.FormatInt(f.demand.unknownUS.Load(), 10)
+		manifestLoaded = strconv.FormatBool(f.demand.usManifest.Load())
+	}
 	return map[string]string{
 		"session_budget":              strconv.Itoa(fillSessionBudget(f.cfg.FillBudgetMode)),
 		"fill_budget_mode":            fillBudgetModeLabel(f.cfg.FillBudgetMode),
@@ -619,6 +645,8 @@ func (f *Feed) demandStatus() map[string]string {
 		"demand_symbols":              strconv.FormatInt(f.demand.wanted.Load(), 10),
 		"demand_overflow_symbols":     strconv.FormatInt(f.demand.overflow.Load(), 10),
 		"demand_unknown_codes":        strconv.FormatInt(f.demand.unknown.Load(), 10),
+		"demand_unknown_overseas":     unknownUS,
+		"us_manifest_loaded":          manifestLoaded,
 		"demand_pending_removals":     strconv.FormatInt(f.demand.pendingRemovals.Load(), 10),
 		"demand_pending_moves":        strconv.FormatInt(f.demand.pendingMoves.Load(), 10),
 		"keys":                        string(keys),

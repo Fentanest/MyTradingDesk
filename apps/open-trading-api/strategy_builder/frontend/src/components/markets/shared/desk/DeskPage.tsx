@@ -48,6 +48,7 @@
  * 상태 문자열을 재사용해 두 설명이 갈리지 않게 한다.
  */
 
+import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Bot, Globe2, Moon, Search, Settings, Sun } from "@/generated/frontend-shared/ui/icons";
@@ -289,7 +290,7 @@ export default function DeskPage({
             style={{ color: "var(--ds-ink-muted)" }}
           >
             {selected} · {P.id === "us"
-              ? `${({ NAS: "나스닥", NYS: "뉴욕증권거래소", AMS: "아멕스" } as Record<string, string>)[active?.exchange ?? ""] || active?.exchange || "거래소 확인 필요"}${activeSession ? ` · ${activeSession.label}` : ""}`
+              ? `${usExchangeLabel(active?.exchange) ?? "거래소 확인 필요"}${activeSession ? ` · ${activeSession.label}` : ""}`
               : activeSession?.axisLabel ?? P.exchange}
           </span>
           {/* 현재가·등락은 시세 SSE 가 1순위다. 선택 종목이 구독 목록에 없어도

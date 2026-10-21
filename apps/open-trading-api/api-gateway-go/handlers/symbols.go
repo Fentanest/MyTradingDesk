@@ -281,7 +281,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 				row.Exchange = lsOverseasExchangeFromCodes(row.ExchCD, "", "")
 			}
 			row = enrichLSOverseasSymbol(row)
-			// Every source (master, probe, feed list, assist table) obeys the
+			// Every source (master, probe, assist table) obeys the
 			// requested exchange group, the same NAS / NYS+AMS split as g3190.
 			if exgubun != "0" && lsOverseasExchangeGroup(row.Exchange) != exgubun {
 				return
@@ -301,7 +301,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		upperQuery := strings.ToUpper(q)
 		items, fetchedAt, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
 		// A master (fresh or expired) is a complete listing; without one only
-		// the probe, feed list and assist table were searched.
+		// the probe and assist table were searched.
 		hasMaster := loadErr == nil || stale
 		// g3104 only verifies the exact ticker. When the loaded master (fresh or
 		// expired) already has it there is no probe. Otherwise the probe is for
@@ -355,12 +355,6 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			}
 		}
 		for _, row := range items {
-			if !lsOverseasContains(row, q) {
-				continue
-			}
-			add(row, lsOverseasScore(row, q, upperQuery))
-		}
-		for _, row := range lsConfiguredOverseasSymbols() {
 			if !lsOverseasContains(row, q) {
 				continue
 			}
@@ -817,14 +811,9 @@ func lsOverseasProbeExchanges(exgubun string) []string {
 	}
 }
 
-const defaultLSOverseasFeedSymbols = "NAS:AAPL,NAS:NVDA,NAS:MSFT,NAS:AMZN,NAS:META,NAS:GOOGL,NAS:AVGO,NAS:AMD,NAS:MU,NAS:SPCX,NAS:SNDK,NAS:TSLA,NAS:PLTR,NAS:QQQ,NAS:SOXX,NYS:KO,NYS:JPM,NYS:XOM,NAS:WMT,NYS:LLY,AMS:SPY,AMS:DIA,AMS:IWM"
-
 func lsAssistSymbol(symbol string, exchange string, englishName string, koreanName string, industry string, aliases ...string) lsOverseasSymbol {
 	symbol = strings.ToUpper(strings.TrimSpace(symbol))
 	exchange = strings.ToUpper(strings.TrimSpace(exchange))
-	if exchange == "" {
-		exchange = "NAS"
-	}
 	normalizedExchange := lsOverseasExchangeFromCodes(lsOverseasExchCDForInput(exchange), exchange, "")
 	exchcd := lsOverseasExchCDForInput(normalizedExchange)
 	cleanAliases := []string{}
@@ -934,51 +923,6 @@ func enrichLSOverseasSymbol(row lsOverseasSymbol) lsOverseasSymbol {
 	return row
 }
 
-func lsConfiguredOverseasSymbols() []lsOverseasSymbol {
-	raw := strings.TrimSpace(os.Getenv("LS_FEED_OVERSEAS_SYMBOLS"))
-	if raw == "" {
-		raw = defaultLSOverseasFeedSymbols
-	}
-	out := []lsOverseasSymbol{}
-	seen := map[string]bool{}
-	for _, item := range strings.Split(raw, ",") {
-		item = strings.ToUpper(strings.TrimSpace(item))
-		if item == "" {
-			continue
-		}
-		exchange := "NAS"
-		symbol := item
-		if parts := strings.SplitN(item, ":", 2); len(parts) == 2 {
-			exchange = strings.TrimSpace(parts[0])
-			symbol = strings.TrimSpace(parts[1])
-		} else if len(item) > 2 && (strings.HasPrefix(item, "81") || strings.HasPrefix(item, "82")) {
-			exchange = item[:2]
-			symbol = strings.TrimSpace(item[2:])
-		}
-		if symbol == "" {
-			continue
-		}
-		normalizedExchange := lsOverseasExchangeFromCodes(lsOverseasExchCDForInput(exchange), exchange, "")
-		exchcd := lsOverseasExchCDForInput(normalizedExchange)
-		key := exchcd + symbol
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, enrichLSOverseasSymbol(lsOverseasSymbol{
-			KeySymbol:    key,
-			Symbol:       symbol,
-			Exchange:     normalizedExchange,
-			ExchangeName: lsOverseasExchangeName(normalizedExchange),
-			ExchCD:       exchcd,
-			EnglishName:  symbol,
-			Currency:     "USD",
-			Industry:     "LS FEED",
-		}))
-	}
-	return out
-}
-
 func lsOverseasExchCDForInput(exchange string) string {
 	switch strings.ToUpper(strings.TrimSpace(exchange)) {
 	case "82", "NAS", "NASD", "NASDAQ":
@@ -1008,7 +952,7 @@ func lsOverseasExchangeFromCodes(exchcd string, rawExchange string, exchangeName
 	case "81":
 		return "NYS"
 	default:
-		return "NAS"
+		return "" // unknown exchange: not guessed
 	}
 }
 
@@ -1018,8 +962,10 @@ func lsOverseasExchangeName(exchange string) string {
 		return "NASDAQ"
 	case "AMS":
 		return "AMEX"
-	default:
+	case "NYS":
 		return "NYSE"
+	default:
+		return ""
 	}
 }
 

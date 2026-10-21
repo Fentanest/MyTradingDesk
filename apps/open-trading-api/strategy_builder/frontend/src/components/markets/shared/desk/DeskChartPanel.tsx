@@ -1,5 +1,6 @@
 "use client";
 
+import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
 import { getDeskHistory } from "@/lib/api/desk-history";
 import { normalizeCandleSeries } from "./live/candles";
 
@@ -1055,8 +1056,10 @@ function DeskChartPanelImpl({
 
   // 축 표기. 거래소 축(국장)은 축 라벨이 곧 거래소라 그것만 찍고, 시각 창 축
   // (미장)은 거래소가 그대로 유효하므로 **거래소 · 세션** 둘 다 적는다
-  // ("NASDAQ · 프리마켓"). 축이 없으면 종전대로 시장 상수.
-  const baseExchange = instrument.exchange || presentation.exchange;
+  // ("나스닥 · 프리마켓"). 거래소를 모르면 중립 문구("미국")를 쓴다.
+  const baseExchange = presentation.id === "us"
+    ? usExchangeLabel(instrument.exchange) ?? presentation.exchange
+    : instrument.exchange || presentation.exchange;
   const axisText = !candleAxis
     ? presentation.id === "kr" ? AXIS_LABEL[selectedSession as DeskLiveAxis] ?? "거래소 미확인" : baseExchange
     : isTimeWindowAxis(candleAxis)

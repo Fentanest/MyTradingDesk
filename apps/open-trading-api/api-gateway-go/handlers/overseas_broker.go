@@ -732,7 +732,10 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 						}
 						// These day-scoped TRs omit a row date. Keep the queried ledger
 						// date; an implicit current-day query remains unknown (empty).
-						mapped = append(mapped, kisOrderRow(date, mapString(row, "ord_no"), mapString(row, "orig_ord_no"), mapString(row, "stk_cd"), mapString(row, "frgn_stk_nm"), mapString(row, "slby_tp", "slby_tp_nm"), mapString(row, "ord_qty"), mapString(row, "cntr_qty"), mapString(row, "ord_remnq"), mapString(row, "ord_uv"), mapString(row, "cntr_uv"), mapString(row, "ord_time"), mapString(row, "ord_stat", "ord_stat_nm"), mapString(row, "stex_nm"), mapString(row, "crnc_code"), mapString(row, "text1")))
+						kiwoomRow := kisOrderRow(date, mapString(row, "ord_no"), mapString(row, "orig_ord_no"), mapString(row, "stk_cd"), mapString(row, "frgn_stk_nm"), mapString(row, "slby_tp", "slby_tp_nm"), mapString(row, "ord_qty"), mapString(row, "cntr_qty"), mapString(row, "ord_remnq"), mapString(row, "ord_uv"), mapString(row, "cntr_uv"), mapString(row, "ord_time"), mapString(row, "ord_stat", "ord_stat_nm"), kiwoomExchangeNameCode(mapString(row, "stex_nm")), mapString(row, "crnc_code"), mapString(row, "text1"))
+						// Same interpretation as holdings/open orders: unknown stays "" (거래소 미확인), never the queried exchange.
+						kiwoomRow["ovrs_excg_cd"] = kiwoomRow["tr_mket_name"]
+						mapped = append(mapped, kiwoomRow)
 					} else {
 						if symbol != "" && !strings.EqualFold(symbol, mapString(row, "ShtnIsuNo", "IsuNo")) {
 							continue
@@ -1006,21 +1009,37 @@ func lsOverseasMarket(value string) (string, error) {
 	}
 }
 
+// kiwoomExchangeNameCode maps the Kiwoom balance/unfilled `stex_nm` (거래소명) to
+// NAS/NYS/AMS. The official spec (docs/broker-apis/kiwoom-rest-api-structure-and-
+// functional-spec-ko.md:484 and :589) spells the exchanges only as
+// "`NA`: AMEX, `ND`: NASDAQ, `NY`: NYSE" and lists no `stex_nm` value set
+// (:599 "`stex_nm` | 거래소명 | String | N | 30 |"). So only the exact spec names
+// NASDAQ / NYSE / AMEX are recognized; anything else is unknown ("") and the
+// screens show 거래소 미확인. Nothing is guessed (real accounts).
 func kiwoomExchangeNameCode(value string) string {
-	upper := strings.ToUpper(value)
-	if strings.Contains(upper, "NYSE") || strings.Contains(upper, "뉴욕") {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "NASDAQ":
+		return "NAS"
+	case "NYSE":
 		return "NYS"
-	}
-	if strings.Contains(upper, "AMEX") {
+	case "AMEX":
 		return "AMS"
 	}
-	return "NAS"
+	return ""
 }
+
+// lsMarketExchange maps the LS COSOQ00201 `FcurrMktCode` (외화시장코드). The field
+// itself carries no legend (ls-sec-openapi-tr-field-spec-ko.md:22035), but the
+// LS order-market legend is "81 : 뉴욕거래소 / 82 : NASDAQ" (same file :16279) and
+// the TR's response example pairs `"FcurrMktCode": "82"` with
+// `"MktTpNm": "NASDAQ"`. The exchange lists use "81 : 뉴욕/아멕스, 82 : 나스닥"
+// (:7556), so 81 cannot separate NYSE from AMEX: only 82 is recognized (NAS);
+// 81 and anything else is unknown ("").
 func lsMarketExchange(value string) string {
-	if value == "81" {
-		return "NYS"
+	if strings.TrimSpace(value) == "82" {
+		return "NAS"
 	}
-	return "NAS"
+	return ""
 }
 
 // overseasAmount reads the first present amount; ok=false means unknown, not 0.

@@ -35,7 +35,11 @@ func marketOverseasQuoteDetailLS(d *Deps) fiber.Handler {
 		if symbol == "" || len(symbol) > 16 {
 			return errJSON(c, fiber.StatusBadRequest, "overseas symbol required")
 		}
-		exchange := strings.ToUpper(strings.TrimSpace(c.Query("exchange", "NAS")))
+		// The exchange is never defaulted: an unknown venue would quote the wrong market.
+		exchange := strings.ToUpper(strings.TrimSpace(c.Query("exchange")))
+		if exchange == "" {
+			return errJSON(c, fiber.StatusBadRequest, "exchange required")
+		}
 		cacheKey := marketCacheKey("overseas-quote-detail-ls", symbol, exchange)
 		if entry, ok := loadFreshMarketCache(cacheKey); ok {
 			return c.JSON(cloneMarketPayload(entry.payload))
