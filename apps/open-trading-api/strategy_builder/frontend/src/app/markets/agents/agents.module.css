@@ -1,0 +1,14 @@
+/* 관리자 인증 창 — 데스크톱에서도 뒤 화면을 어둡게 가린다. */
+.authDialog::backdrop {
+  background: rgba(15, 15, 15, 0.45);
+}
+
+/* 모바일 실행 내역 카드 — 상태·분석일은 내용 폭만큼, 종목 이름이 나머지 폭을 쓴다(날짜 잘림 방지). */
+.runCards :global(.ds-mobile-data-card > summary) {
+  grid-template-columns: minmax(0, 1fr) auto auto 18px;
+}
+
+/* 모바일 카드 머리 — 제목·배지가 글자 단위로 끊기지 않게 한다. */
+.nowrap {
+  white-space: nowrap;
+}

@@ -73,6 +73,13 @@ def test_agents_board_uses_live_meta_and_all_execution_mutations():
     for source in (page, auth):
         assert "localStorage" not in source
         assert "sessionStorage" not in source
+    # SW-P21-F4: the only browser-storage user is the pending-submit record; it keeps request input, never the operator token.
+    pending = (frontend / "app" / "markets" / "agents" / "pending-submit.ts").read_text(encoding="utf-8")
+    pending_code = code_without_comments(pending)
+    assert "localStorage" not in pending_code
+    for secret_marker in ("token", "Token", "Authorization", "operator"):
+        assert secret_marker not in pending_code
+    assert normalize_source("pendingSubmits.newPending(payload, display)", language="ts") in normalize_source(page, language="ts")
     assert normalize_source('!operatorToken.trim()', language="ts") in normalize_source(page, language="ts")
     assert "tradingAgentsSectionReportDocxPath" in page
     assert "tradingAgentsAgentReportDocxPath" in page
@@ -98,8 +105,8 @@ def test_agents_board_keeps_live_write_safety_boundaries():
     ).read_text(encoding="utf-8")
 
     assert 'source !== "live"' in source
-    assert "LLM 사용량이 발생합니다" in source
-    assert "실주문 워크스페이스에도 비활성 잡을 생성합니다" in source
+    assert "AI 사용량(요금)이 발생합니다" in source
+    assert "실전 워치봇에도 꺼진 상태의 작업을 만듭니다" in source
     mutation_state = re.search(r"\buseState\s*<\s*MutationState\s*>\s*\(\s*\{([\s\S]*?)\}\s*\)", code_without_comments(source))
     assert mutation_state is not None
     watch_defaults = re.search(r"\bwatch\s*:\s*\{([^{}]*)\}", mutation_state[1])
@@ -108,4 +115,4 @@ def test_agents_board_keeps_live_write_safety_boundaries():
     flags = dict(entries)
     assert len(entries) == len(flags), "duplicate watch default"
     assert {"dry": "true", "live": "false"}.items() <= flags.items()
-    assert "실주문 잡은 비활성 상태로만 생성된다" in source
+    assert "실전 작업은 꺼진 상태로만 만들어집니다" in source

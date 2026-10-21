@@ -246,6 +246,8 @@ export interface TradingAgentsCreateRunRequest {
   google_thinking_level?: string | null;
   openai_reasoning_effort?: string | null;
   anthropic_effort?: string | null;
+  /** 제출 1회마다 하나 — 같은 번호의 재전송은 서버가 새 실행을 만들지 않는다(SW-P23-F2). */
+  client_request_id?: string | null;
 }
 
 export interface TradingAgentsReportSection {
@@ -258,7 +260,8 @@ export interface TradingAgentsReportSection {
 
 export interface TradingAgentsRunMessage {
   type?: string;
-  timestamp?: string;
+  /** 서버(SW-P23) 기준 UTC ISO 문자열. 존 없는 옛 값·null 은 화면에서 「—」. */
+  timestamp?: string | null;
   content?: string;
   [key: string]: unknown;
 }
