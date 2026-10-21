@@ -32,6 +32,7 @@ test("U7 actual list success with zero/partial quotes, stale/error/empty and sel
   const fetch0 = globalThis.fetch, now0 = Date.now;let now=at, listError=false, empty=false, quoteError=false;let quotes: unknown[]=[];const calls:string[]=[];
   Date.now=()=>now;
   globalThis.fetch=async(input)=>{const url=String(input);calls.push(url);
+    if(url.includes("/api/symbols/overseas/search"))return Response.json({items:entries});
     if(url.includes("/api/markets/watchlists/overseas"))return new Response(JSON.stringify(listError ? {message:"list unauthorized"}:{status:"success",data:{entries:empty?[]:entries}}),{status:listError?401:200});
     if(url.includes("/api/markets/realtime/prices?"))return new Response(JSON.stringify(quoteError?{message:"quote unauthorized"}:{quotes}),{status:quoteError?401:200});
     throw new Error(`Unexpected request ${url}`);

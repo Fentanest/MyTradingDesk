@@ -45,7 +45,8 @@ test("P3E B3: missing quantity and reason survive the API, desk mapping and shar
     const html = renderToStaticMarkup(createElement(DeskFlowPanel, {
       data: flow, theme: "light", presentation: {} as MarketPresentation, resizable: false,
     }));
-    assert.match(html, new RegExp(`title="${reason}">미제공</td>`));
+    assert.match(html, /title="자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.">미제공<\/td>/);
+    assert.ok(!html.includes(reason));
     assert.match(html, />0<\/td>/);
     assert.doesNotMatch(html, /-1,250,000|NaN/);
     // Missing values have neither a line segment nor a last-value point at zero.

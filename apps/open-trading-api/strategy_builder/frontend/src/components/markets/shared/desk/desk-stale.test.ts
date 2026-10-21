@@ -94,6 +94,7 @@ function runtime() {
   };
   return {
     react, surface, render, flush, timers,
+    seedOrderError: (error: string) => { const order = slots.find(value => value?.side && value?.priceType); assert.ok(order); order.error = error; },
     mount: (fn: () => Value) => { component = fn; return render(); },
     defer: (value: boolean) => { defer = value; },
     key: (key: string) => events.get("keydown")?.forEach(fn => fn({ key })),
@@ -666,13 +667,13 @@ test("SW-P1-F1 B1: order result and Korean actions survive; diagnostics and raw 
   // Both domestic and overseas formatters feed this same ticket for submit/amend/cancel.
   for (const error of [formatMutationErrorMessage(envelope, "주문 실패"), formatMutationErrorMessage(new ApiError(502, envelope.message, envelope), "주문 실패")]) {
     const html = render(error);
-    assert.match(html, /결과가 미확정/); assert.match(html, /같은 주문을 다시 보내지 말고 LS 주문·체결 내역을 먼저 확인/);
+    assert.match(html, /결과가 미확정/); assert.match(html, /같은 주문을 다시 보내지 말고 LS증권 주문·체결 내역을 먼저 확인/);
     assert.match(html, /재시도 가능: 아니오/);
     assert.doesNotMatch(html, /result_indeterminate|fixture-trace|Upstream|잠시 후 다시 시도/);
   }
   const sor = formatMutationErrorMessage({ error_code: "investor-exchange-not-integrated" }, "주문 실패");
   assert.match(render(sor), /토스 계좌의 투자자지시 거래소를 통합\(SOR\)으로 설정/);
-  for (const reason of ["KIS 시세 인증 후 주문할 수 있습니다", "거래일·거래소 또는 주문 정책이 변경되었습니다. 다시 확인해 주세요"]) {
+  for (const reason of ["한국투자증권 인증 후 주문할 수 있습니다", "거래일·거래소 또는 주문 정책이 변경되었습니다. 다시 확인해 주세요"]) {
     assert.ok(render(null, reason).includes(reason));
   }
   for (const raw of ["Failed to fetch", "upstream rejected order"]) {
@@ -681,6 +682,8 @@ test("SW-P1-F1 B1: order result and Korean actions survive; diagnostics and raw 
     assert.doesNotMatch(html, /잠시 후 다시 시도/);
   }
   assert.match(render("주문 수량을 확인해 주세요"), /주문 수량을 확인해 주세요/);
+  assert.match(render("LS증권 주문 내역을 확인해 주세요"), /LS증권 주문 내역/);
+  assert.doesNotMatch(render("LS증권 주문 내역을 확인해 주세요"), /증권증권/);
   assert.doesNotMatch(render(null), /결과를 확인하지 못했습니다/);
 });
 
@@ -771,4 +774,38 @@ test("F1 financial bars render failed/missing separately from numeric zero witho
   assert.match(html, /2023 매출 0 억원/); assert.match(html, /2024 매출 · 자료 없음/);
   assert.match(html, /2025 매출 · 조회 실패/); assert.match(html, /2026 매출 · 조회 실패/);
   assert.doesNotMatch(html, /NaN/);
+});
+
+
+test("F3 N2/N3: rejection, retryable timeout and indeterminate result keep distinct actions", async () => {
+  const h = await readyOrder();
+  const c = h.r.render();
+  const render = (error: string | null, reason: string | null = null) => renderToStaticMarkup(createElement(h.Panel, {
+    presentation: KR_PRESENTATION, controller: { ...c, submitDisabledReason: reason, state: { ...c.state, error } },
+  }));
+  const blocked = render(null, "venue_unavailable_for_symbol");
+  assert.match(blocked, /이 종목은 선택한 거래소에서 주문할 수 없습니다/);
+  assert.doesNotMatch(blocked, /미확정|다시 보내지|venue_unavailable/);
+  assert.match(render(null, "주문 수량을 확인해 주세요"), /주문 수량을 확인해 주세요/);
+  const timeout = render(formatMutationErrorMessage({ message: "context deadline exceeded", error_code: "upstream_unreachable", retryable: true, hint: "KIS upstream 또는 core-engine 연결 상태를 확인한 뒤 다시 시도해 주세요." }, "주문 실패"));
+  assert.match(timeout, /다시 시도/);
+  assert.doesNotMatch(timeout, /다시 보내지|미확정|upstream|core-engine|deadline/);
+  const unknown = formatMutationErrorMessage({ message: "result unknown", error_code: "result_indeterminate", retryable: false }, "주문 실패");
+  assert.match(render(unknown), /다시 보내지 말고/);
+  // Inject only the prior error into the actual reducer state; APIs remain forbidden.
+  h.r.seedOrderError(unknown);
+  const locked = h.r.render();
+  assert.match(locked.submitDisabledReason, /결과 미확정/);
+  await locked.submit();
+  assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
+});
+
+test("F3 N4: unresolved exchange has no transmission venue", async () => {
+  const h = await readyOrder("us");
+  h.props.exchange = undefined;
+  const c = await h.r.settle();
+  const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c }));
+  assert.equal(c.transmissionVenue, "");
+  assert.match(c.disabledReason, /거래소 확인 필요/);
+  assert.doesNotMatch(html, /전송 거래소/);
 });

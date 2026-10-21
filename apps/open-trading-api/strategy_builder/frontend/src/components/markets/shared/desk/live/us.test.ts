@@ -23,6 +23,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { clearSharedExecutionReads } from "@/lib/api/client";
 
 import {
   usDeskLiveAdapter,
@@ -140,7 +141,9 @@ function installFetch(route: (url: string) => unknown): FetchCall[] {
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const url = String(input);
     calls.push({ url });
-    const payload = route(url);
+    const payload = url.includes("/api/symbols/overseas/search")
+      ? { items: WATCHLIST_PAYLOAD.data.entries.filter(entry => entry.symbol === new URL(url, "http://fixture").searchParams.get("q")) }
+      : route(url);
     return Promise.resolve(new Response(JSON.stringify(payload), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -720,10 +723,10 @@ test("fetchCandles: legacy LS header note is not promoted to scoped supply polic
   );
   const after = await usDeskLiveAdapter.fetchCandles(ctx("HOURS1", "after"));
   assert.ok(!after.partialNote?.includes("공급은 18:00 에 끝난다"), after.partialNote);
-  assert.ok(after.partialNote?.includes("공급 정책 증거 없음"), after.partialNote);
+  assert.ok(after.partialNote?.includes("갱신 상태 확인 필요"), after.partialNote);
   const regular = await usDeskLiveAdapter.fetchCandles(ctx("HOURS1", "regular"));
   assert.ok(!regular.partialNote?.includes("공급은 18:00"), regular.partialNote);
-  assert.ok(regular.partialNote?.includes("공급 정책 증거 없음"), regular.partialNote);
+  assert.ok(regular.partialNote?.includes("갱신 상태 확인 필요"), regular.partialNote);
 });
 
 test("fetchCandles: 주간거래 탭에 창 출처(LS 헤더 확인 여부)를 싣는다", async () => {
@@ -740,7 +743,7 @@ test("fetchCandles: 주간거래 탭에 창 출처(LS 헤더 확인 여부)를 �
     }),
   );
   const patch = await usDeskLiveAdapter.fetchCandles(ctx("DAYSRC1", "daytime"));
-  assert.ok(patch.partialNote?.includes("LS 헤더 s_time 이 확인"), patch.partialNote);
+  assert.ok(patch.partialNote?.includes("주간거래 개시 ET 20:00"), patch.partialNote);
 });
 
 /* ── 경계 걸침 고지 ────────────────────────────────────────────────────── */
@@ -993,7 +996,7 @@ test("fetchSparkSeed: 세션 권위가 없으면 조회 없이 unavailable", asy
   const trendCalls = calls.filter((call) => call.url.includes("/api/markets/trends/today"));
   assert.equal(trendCalls.length, 0);
   assert.deepEqual(result.seeds, {});
-  assert.ok(result.note?.includes("현재 세션 권위"), result.note);
+  assert.ok(result.note?.includes("현재 거래 시간 확인 필요"), result.note);
 });
 
 /* ── N15-R3-2 D forming envelope ──────────────────────────────────────── */
@@ -1199,4 +1202,34 @@ test("N15-R3-5: an own-feed F reaches the display only; candles and indicators s
   assert.equal(render.slot.status, "appended");
   assert.equal(render.candles.at(-1)?.close, 329);
   assert.equal(render.indicatorRows, candles);
+});
+
+
+test("F3 N4: unlisted WMT uses master for chart and order; unknown exchange stays unresolved", async () => {
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  let resolved = true;
+  clearSharedExecutionReads();
+  globalThis.fetch = (async input => {
+    const url = String(input); calls.push(url);
+    const body = url.includes("/symbols/overseas/search") ? { items: resolved ? [{ symbol: "WMT", exchange: "NAS" }] : [] }
+      : url.includes("/watchlists/overseas") ? WATCHLIST_PAYLOAD
+      : url.includes("/candles/") ? chartPayload(AAPL_3M_BARS, { symbol: "WMT" }) : {};
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const context = ctx("WMT", "regular", "3m");
+    const quote = await usDeskLiveAdapter.fetchQuote(context);
+    const wmt = quote.overlay.watchlist?.find(row => row.code === "WMT");
+    assert.equal(wmt?.exchange, "NAS"); assert.equal(wmt?.orderExchange, "NAS");
+    const chart = await usDeskLiveAdapter.fetchCandles(context);
+    assert.ok(chart.overlay.candles?.length);
+    assert.ok(calls.some(url => url.includes("/candles/WMT") && url.includes("exchange=NAS")));
+    clearSharedExecutionReads(); resolved = false;
+    const missing = await usDeskLiveAdapter.fetchQuote(context);
+    assert.equal(missing.overlay.watchlist?.find(row => row.code === "WMT")?.orderExchange, "");
+    const before = calls.filter(url => url.includes("/candles/")).length;
+    await assert.rejects(usDeskLiveAdapter.fetchCandles(context), /거래소 확인 필요/);
+    assert.equal(calls.filter(url => url.includes("/candles/")).length, before);
+  } finally { globalThis.fetch = original; clearSharedExecutionReads(); }
 });

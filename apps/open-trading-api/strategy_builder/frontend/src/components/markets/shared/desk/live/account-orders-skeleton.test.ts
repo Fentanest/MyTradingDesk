@@ -76,6 +76,7 @@ function accountFixture(market: Market, orderableQty?: number) {
 }
 function orderFixture(market: Market, id: string, time: string, pending = false) {
   return market === "kr" ? {
+    ...(pending ? { venue: "KRX" } : { order_date: "20260925" }),
     order_no: id, order_time: time, order_type: "01", order_price: 50, order_qty: 3,
     unfilled_qty: pending ? 2 : 0, filled_qty: pending ? 1 : 3, stock_code: "A005930", status: "filled",
     order_venue: "fixture-venue", exchname: "fixture-fallback", requested_venue: "fixture-requested",
@@ -158,13 +159,13 @@ for (const market of ["kr", "us"] as const) {
       ? [[h.pending, []], [h.history, [{ dateFrom: "20260925", dateTo: "20260925" }]]]
       : [[h.pending, ["NASD", undefined, "pre"]], [h.history, ["AAPL", "NASD", "20260924", "20260924", undefined, "pre"]]]);
     const orders = result.overlay.orders!;
-    // KR pending rows have no server date: never bind a reused number alone.
-    // US fixture has an explicit same-day identity, so pending still takes precedence.
-    assert.deepEqual(orders.map((row) => [row.orderNo, row.time, row.status, row.openQty]), [["", "12:00:00", "부분체결", 2], ["same", "11:00:00", "부분체결", 2], ["", "10:00:00", "체결", 0], ...(market === "kr" ? [["same", "09:00:00", "체결", 0]] : [])]);
+    // Domestic date-less pending rows belong to the requested KST day.
+    // Both markets merge the same dated identity, keeping pending venue/quantity.
+    assert.deepEqual(orders.map((row) => [row.orderNo, row.time, row.status, row.openQty]), [["", "12:00:00", "부분체결", 2], ["same", "11:00:00", "부분체결", 2], ["", "10:00:00", "체결", 0]]);
     assert.deepEqual(orders[1], {
       time: "11:00:00", side: "매도", priceType: "지정가", price: 50, qty: 3, openQty: 2,
-      status: "부분체결", orderNo: "same", ...(market === "us" ? { orderDate: "20260924" } : {}), code: market === "kr" ? "005930" : "AAPL",
-      ...(market === "kr" ? { orderVenue: "fixture-venue", requestedVenue: "fixture-requested", originalOrderNo: "fixture-original", brokerPriceType: "fixture-price", priceTypeLabel: "합성 유형", orgNo: "fixture-org" } : { orderVenue: "NASD" }),
+      status: "부분체결", orderNo: "same", orderDate: market === "kr" ? "20260925" : "20260924", code: market === "kr" ? "005930" : "AAPL",
+      ...(market === "kr" ? { orderVenue: "KRX", requestedVenue: "fixture-requested", originalOrderNo: "fixture-original", brokerPriceType: "fixture-price", priceTypeLabel: "합성 유형", orgNo: "fixture-org" } : { orderVenue: "NASD" }),
     });
     assert.deepEqual(result.overlay.orderMeta, { authRequired: false, syncing: false, syncedAt: "10:11:12 동기화" });
     assert.deepEqual(result.overlay.orderHistory, { phase: "live" });
@@ -214,7 +215,7 @@ for (const market of ["kr", "us"] as const) {
 test("US: missing exchange prevents every request and missing summary remains a failure", async () => {
   const h = harness("us");
   for (const reader of [h.fetchOrders, h.fetchAccount]) {
-    await assert.rejects(reader({ ...h.ctx, code: "UNKNOWN" }), /선택 종목의 실제 거래소를 확인할 수 없습니다/);
+    await assert.rejects(reader({ ...h.ctx, code: "UNKNOWN" }), /거래소 확인 필요/);
   }
   assert.deepEqual(h.calls, []);
   h.responses[h.account] = null;
@@ -246,4 +247,20 @@ test("us: Toss includes verified cash and keeps stock total when cash is unavail
  assert.equal(result.overlay.account?.cash, null);
  assert.equal(result.overlay.account?.totalEval, 300);
  assert.equal(result.overlay.account?.totalEvalStatus, "partial");
+});
+
+
+test("F3 B1: domestic pending with no date replaces same-day history and keeps original venue", async () => {
+  const h = harness("kr");
+  h.responses[h.history] = h.envelope([{ ...orderFixture("kr", "7", "090000"), unfilled_qty: 3 }]);
+  h.responses[h.pending] = h.envelope([{ ...orderFixture("kr", "7", "090000", true), venue: "NXT", unfilled_qty: 3 }]);
+  const rows = (await h.fetchOrders(h.ctx)).overlay.orders!;
+  assert.equal(rows.length, 1);
+  assert.equal(rows.filter(row => row.openQty > 0).length, 1);
+  assert.equal(rows[0].orderVenue, "NXT");
+  assert.equal(rows[0].orderDate, "20260925");
+  const us = harness("us");
+  us.responses[us.history] = us.envelope([{ ...orderFixture("us", "7", "090000"), orderDate: "20260923" }]);
+  us.responses[us.pending] = us.envelope([orderFixture("us", "7", "090000", true)]);
+  assert.equal((await us.fetchOrders(us.ctx)).overlay.orders!.length, 2);
 });

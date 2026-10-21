@@ -82,7 +82,6 @@ import {
 } from "@/lib/api/trend-recorder";
 import {
   US_SESSION_WINDOWS,
-  US_SESSION_WINDOW_NOTICE,
   parseUsSessionCode,
   usSessionAt,
   usSessionFromLocal,
@@ -186,11 +185,9 @@ async function loadWatchlistEntries() {
   return result.entries;
 }
 
-function actualExchangeOf(symbol: string): "NAS" | "NYS" | "AMS" | null {
-  const exchange = listLoader.peek()?.entries.find(
-    (entry) => entry.symbol === normalizeSymbol(symbol),
-  )?.exchange;
-  return exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null;
+async function actualExchangeOf(symbol: string): Promise<"NAS" | "NYS" | "AMS" | null> {
+  const exchange = await orderExchangeOf(symbol).catch(() => null);
+  return exchange === "NASD" ? "NAS" : exchange === "NYSE" ? "NYS" : exchange === "AMEX" ? "AMS" : null;
 }
 
 export async function orderExchangeOf(symbol: string): Promise<string | null> {
@@ -317,9 +314,9 @@ async function loadUsChart(
   // ET grid can differ from the server's UTC minute aggregation grid.
   const exactGrid = minute && usMinuteGridExact(Number.parseInt(requestedPeriod, 10));
   const period = exactGrid ? "1m" : requestedPeriod;
-  const actualExchange = actualExchangeOf(symbol);
+  const actualExchange = await actualExchangeOf(symbol);
   if (!actualExchange) {
-    throw new Error("선택 종목의 실제 거래소(NAS/NYS/AMS)를 확인할 수 없습니다");
+    throw new Error("거래소 확인 필요");
   }
   const view = minute ? "desk_all_sessions_v1" : "legacy";
   // N15-R3-2: only D opts into the server forming envelope; the contract
@@ -425,8 +422,8 @@ function daytimeWindowNoteFor(
   if (!source?.start_local) return "";
   const start = `${source.start_local}`.slice(0, 2);
   return source.confirmed_by_ls_header
-    ? `주간거래 개시 ET ${start}:00 — LS 헤더 s_time 이 확인`
-    : `주간거래 개시 ET ${start}:00 — 계약본 표 단독(LS 헤더 미확인)`;
+    ? `주간거래 개시 ET ${start}:00`
+    : `주간거래 개시 예정 ET ${start}:00 · 확인 필요`;
 }
 
 /* ── 시세 (LS 배치 1회, 미수신 심볼은 unavailable) ────────────────────── */
@@ -435,14 +432,19 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const selected = normalizeSymbol(ctx.code);
   const masterExchange = await orderExchangeOf(selected).catch(() => null);
   const selectedExchange = masterExchange === "NASD" ? "NAS" : masterExchange === "NYSE" ? "NYS" : masterExchange === "AMEX" ? "AMS" : "";
-  const entries = (list.entries ?? []).map(entry => entry.symbol === selected ? { ...entry, orderExchange: selectedExchange } : entry);
+  const entries = (list.entries ?? []).map(entry => entry.symbol === selected ? { ...entry, exchange: selectedExchange } : entry);
+  // A query-string symbol may be outside the saved list. Display it without saving membership.
+  if (selected && !entries.some(entry => entry.symbol === selected)) {
+    entries.push({ symbol: selected, name: usDisplayName(selected, selected), exchange: selectedExchange });
+  }
+  ctx.signal?.throwIfAborted();
   const symbols = Array.from(new Set([...entries.map(e => e.symbol), selected].filter(Boolean)));
   let authority = currentUsAuthority(ctx);
   if (!authority) {
     return {
       overlay: {
         watchlistStatus: list.status,
-        watchlist: list.entries?.map(entry => ({
+        watchlist: entries.map(entry => ({
           code: entry.symbol,
           name: entry.name,
           exchange: entry.exchange,
@@ -452,7 +454,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         })),
         tiles: [],
       },
-      partialNote: "서버 현재 세션 권위를 확인할 수 없어 현재 시세를 표시하지 않습니다",
+      partialNote: "현재 거래 시간 확인 필요",
     };
   }
   let quotes: Record<string, OverseasQuote> = {};
@@ -493,9 +495,9 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   };
   const rows = new Map(symbols.flatMap(symbol => { const q=valid(symbol); return q ? [[symbol,q] as const] : []; }));
   const missing = symbols.filter(s => !rows.has(s));
-  const notes = [quoteError, missing.length ? `LS 시세 미수신 ${missing.length}종목 — 자동 폴백 없음` : undefined].filter(Boolean);
+  const notes = [quoteError, missing.length ? `시세 미수신 ${missing.length}종목` : undefined].filter(Boolean);
   const overlay: DeskDomainPatch["overlay"] = { watchlistStatus: list.status, tiles: [] };
-  if (list.entries) overlay.watchlist = entries.map(entry => {
+  overlay.watchlist = entries.map(entry => {
     const q = rows.get(entry.symbol);
     return { code: entry.symbol, name: entry.name, exchange: entry.exchange, orderExchange: entry.symbol === selected ? selectedExchange : undefined, price: q?.price ?? null,
       quoteFrame: q?.quoteFrame, quoteValidatedAt: q ? Date.now() : undefined,
@@ -515,8 +517,8 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
   const authority = currentUsAuthority(ctx);
-  const exchange = actualExchangeOf(symbol);
-  if (!exchange) throw new Error("선택 종목의 실제 거래소를 확인할 수 없습니다");
+  const exchange = await actualExchangeOf(symbol);
+  if (!exchange) throw new Error("거래소 확인 필요");
   const [quotes, detail] = await withDeskRequestTimeout(ctx.signal, (signal) =>
     Promise.all([
       getOverseasRealtimePrices([symbol], { signal }),
@@ -755,7 +757,7 @@ async function loadUsPeriodCandles(
         unitLabel: period === "D" ? "일봉" : period === "W" ? "주봉" : period === "M" ? "월봉" : "연봉",
         detail: series.emptyReason,
       }),
-      series.currentBarState === "not_expected" ? undefined : "공식 기간봉 권위 응답 재시도 대기",
+      series.currentBarState === "not_expected" ? undefined : "차트 다시 조회 중",
       dailyNote,
     ].filter(Boolean).join(" · "),
     authority: candleAuthority(series),
@@ -768,7 +770,7 @@ async function loadUsPeriodCandles(
 
 async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
-  const entries = await loadWatchlistEntries().catch(() => []);
+  await loadWatchlistEntries().catch(() => []);
   const period = (["D", "W", "M", "Y"].includes(ctx.timeframe)
     ? ctx.timeframe
     : null) as RelativeStrengthPeriod | null;
@@ -779,7 +781,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     // NAS/NYS/AMS를 쓴다. 기존 exchangeOf의 NAS 기본 폴백은 시장을 지어내므로
     // 이 경로에서는 쓰지 않는다.
     const benchmark = usBenchmarkForExchange(
-      entries.find((entry) => entry.symbol === symbol)?.exchange,
+      await actualExchangeOf(symbol) ?? undefined,
     );
     if (!benchmark) {
       const stock = await stockPromise;
@@ -791,7 +793,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
           candles: stock.candles,
           indicators: buildDeskIndicators(stock.candles),
           rsSeries: [],
-          rsNote: "거래소 미상",
+          rsNote: "거래소 확인 필요",
           candleAxis: null,
           candleAuthority: stock.authority,
           candleEvidence: stock.evidence ?? null,
@@ -799,7 +801,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
           sessionFormingBar: forming,
           liveBarPolicy: period === "D" ? "official_regular_daily" : "off",
         },
-        partialNote: [periodic.note, stock.note, "RS 거래소 미상"].filter(Boolean).join(" · "),
+        partialNote: [periodic.note, stock.note, "RS 거래소 확인 필요"].filter(Boolean).join(" · "),
       };
     }
 
@@ -890,14 +892,14 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const notes: string[] = [];
     if (sourceNote) notes.push(sourceNote);
     if (periodic.note) notes.push(periodic.note);
-    notes.push(`전 세션 ${series.bars.length}봉 · 확정 귀속 ${Object.values(series.deskChart?.confirmedSessionCounts ?? {}).reduce((sum, value) => sum + value, 0)}봉 · 귀속 미정 ${series.deskChart?.unconfirmedCount ?? series.bars.length}봉`);
-    notes.push(US_SESSION_WINDOW_NOTICE);
+    notes.push(`전 세션 ${series.bars.length}봉 · 시간 확인 ${Object.values(series.deskChart?.confirmedSessionCounts ?? {}).reduce((sum, value) => sum + value, 0)}봉 · 시간 미확인 ${series.deskChart?.unconfirmedCount ?? series.bars.length}봉`);
+    notes.push("시각 기준: ET");
     if (!series.deskChart || series.deskChart.state !== "available") {
-      notes.push(`분봉 증거 상태: ${series.deskChart?.reason ?? series.deskChartReason}`);
+      notes.push("분봉 확인 필요");
     }
     if (series.truncated) notes.push(series.truncatedReason || "요청 범위 일부만 관측됨 — 공백을 연결하지 않음");
     if (!series.deskChart?.generations.policy) {
-      notes.push("공급 상태 확인 불가 · 적용 범위가 검증된 공급 정책 증거 없음");
+      notes.push("갱신 상태 확인 필요");
     }
     const daytimeNote = daytimeWindowNoteFor(series, "daytime");
     if (daytimeNote) notes.push(daytimeNote);
@@ -932,7 +934,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         };
     const inferred = display.filter(row => row.estimate === "no_trade_display").length;
     const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
-    if (inferred || mixed) notes.push(`표시 추정 ${inferred}봉 · 추정 분 포함 ${mixed}봉 · 공식 입력/지표 제외`);
+    if (inferred || mixed) notes.push(`표시 추정 ${inferred}봉 · 추정 분 포함 ${mixed}봉 · 추정값`);
     return {
       overlay: {
         candles: display,
@@ -976,7 +978,9 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
   // Existing snapshot read also registers the selected desk's book demand.
   // The display response, not a receipt-derived local clock, proves date/session.
-  await getOverseasOrderbookSnapshot(symbol, undefined, actualExchangeOf(symbol) ?? undefined, { signal: ctx.signal });
+  const exchange = await actualExchangeOf(symbol);
+  if (!exchange) throw new Error("거래소 확인 필요");
+  await getOverseasOrderbookSnapshot(symbol, undefined, exchange, { signal: ctx.signal });
   return fetchLastDeskOrderbook({ ...ctx, code: symbol }, "us");
 }
 
@@ -1028,9 +1032,9 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   ]);
   if (minuteSeries.bars.length === 0 && (minuteSeries.error || minuteSeries.liveError || minuteSeries.liveLegOutcome === "error")) throw new Error("분봉 조회 실패");
   const notes: string[] = [];
-  notes.push(`전 세션 · ${US_SESSION_WINDOW_NOTICE}`);
+  notes.push("전 세션 · 시각 기준: ET");
   if (!minuteSeries.deskChart || minuteSeries.deskChart.state !== "available") {
-    notes.push(`분봉 증거 상태: ${minuteSeries.deskChart?.reason ?? minuteSeries.deskChartReason}`);
+    notes.push("분봉 확인 필요");
   }
   if (minuteSeries.bars.length === 0) {
     // **실패가 아니라 사실이다** — "이 세션엔 체결이 없었다". 예외로 올리면
@@ -1120,8 +1124,8 @@ async function fetchIntradayHistory(
   await loadWatchlistEntries();
   const session = activeUsSession(ctx.session);
   if (!session) throw new Error("미장 저장 기록 세션을 확인할 수 없습니다");
-  const exchange = actualExchangeOf(symbol);
-  if (!exchange) throw new Error("선택 종목의 실제 거래소를 확인할 수 없습니다");
+  const exchange = await actualExchangeOf(symbol);
+  if (!exchange) throw new Error("거래소 확인 필요");
   const response = await getRecordedTrendHistory({
     market: "overseas",
     symbol,
@@ -1211,7 +1215,7 @@ const fetchAgents = createAgentFetcher({
 /* ── 계좌 / 보유 ───────────────────────────────────────────────────────── */
 async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const orderExchange = await orderExchangeOf(ctx.code);
-  if (!orderExchange) throw new Error("선택 종목의 실제 거래소를 확인할 수 없습니다");
+  if (!orderExchange) throw new Error("거래소 확인 필요");
   const [summary, infoRes] = await Promise.all([
     getOverseasBalanceSummary(orderExchange, "USD", undefined, ctx.session),
     // 브로커 표시명 근거 — account/info 는 4사 brokerFor 디스패치라
@@ -1292,7 +1296,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // 미체결 + 당일 이력을 **같은 폴 주기에** 병렬 조회한다 — 추가 폴 금지(규칙 7,
   // 주기는 어댑터 intervals.orders 하나뿐이다).
   const exchange = await orderExchangeOf(ctx.code);
-  if (!exchange) throw new Error("선택 종목의 실제 거래소를 확인할 수 없습니다");
+  if (!exchange) throw new Error("거래소 확인 필요");
   const symbol = normalizeSymbol(ctx.code);
   // "오늘"은 ET 거래일 기준 — KST 고정 오프셋 계산 금지(규칙 12).
   const range = recentNewYorkDateRange(1);
@@ -1539,7 +1543,7 @@ async function fetchSparkSeed(ctx: DeskLiveStreamContext): Promise<SparkSeedResu
   const session = activeUsSession(ctx.session);
   const authority = currentUsAuthority(ctx);
   if (!session || !authority || session !== authority.active_session || codes.length === 0) {
-    return { seeds: {}, note: "현재 세션 권위를 확인할 수 없어 스파크라인을 표시하지 않습니다" };
+    return { seeds: {}, note: "현재 거래 시간 확인 필요" };
   }
 
   const scoped = await fetchUsSessionSparkSeeds(codes, session, authority.trading_date as string);

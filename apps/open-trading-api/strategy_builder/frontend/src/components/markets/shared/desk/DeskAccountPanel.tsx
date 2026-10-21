@@ -13,8 +13,8 @@
  */
 
 import type { DeskAccount, DeskHolding, MarketPresentation } from "./types";
-import { TossWebAssets, useTossWeb } from "@/components/portfolio/TossWebAssets";
-import { webRealized, webStateLabel, webTimestamp } from "@/lib/api/toss-web";
+import { useTossWeb } from "@/components/portfolio/TossWebAssets";
+import { type TossWebDisplay, webMoney, webRealized, webStateLabel, webTimestamp, webTotal } from "@/lib/api/toss-web";
 import { deskDirClass } from "./DeskPanels";
 
 
@@ -65,7 +65,7 @@ export function DeskAccountPanel({
             { label: account.totalEvalStatus === "partial" ? "총 평가 · 일부 미조회" : "총 평가", value: account.totalEvalStatus === "partial" ? "— · 일부 미조회" : money(account.totalEval) },
             { label: "평가손익", value: `${account.unrealized > 0 ? "+" : ""}${money(account.unrealized)}`, tone: deskDirClass(account.unrealized) },
             { label: "평가손익률", value: account.unrealizedRate === null ? "미조회" : `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`, tone: account.unrealizedRate === null ? undefined : deskDirClass(account.unrealizedRate) },
-            { label: isToss || presentation.id === "us" ? account.realizedLabel ?? "실현손익" : "실현손익", value: account.realized === null ? "미조회" : `${account.realized > 0 ? "+" : ""}${money(account.realized, account.realizedCurrency)}`, tone: account.realized === null ? undefined : deskDirClass(account.realized), title: account.realizedStatus ? `${webStateLabel(account.realizedStatus)} · ${account.realizedSource ?? ""} · ${webTimestamp(account.realizedAsOf ?? "")}` : undefined },
+            { label: isToss || presentation.id === "us" ? account.realizedLabel ?? "실현손익" : "실현손익", value: account.realized === null ? "미조회" : `${account.realized > 0 ? "+" : ""}${money(account.realized, account.realizedCurrency)}`, tone: account.realized === null ? undefined : deskDirClass(account.realized), title: account.realizedStatus ? `${deskWebStatus(account.realizedStatus)} · ${account.realizedSource ?? ""} · ${webTimestamp(account.realizedAsOf ?? "")}` : undefined },
           ].map((r) => (
             <div key={r.label} className="ds-stat" style={{ gap: 2 }} title={r.title}>
               <span className="ds-stat-label">{r.label}</span>
@@ -76,10 +76,8 @@ export function DeskAccountPanel({
 
       </div>
 
-      {isToss && <>
-        <p className="ds-caption">{webStateLabel(account.realizedStatus ?? "web_session_missing")} · 토스 웹 · {webTimestamp(account.realizedAsOf ?? "")}</p>
-        <TossWebAssets key={account.id + account.accountNo} data={web} identity={account.id + account.accountNo} officialCurrency={presentation.id === "us" ? "usd" : "krw"} officialUSD={presentation.id === "us" && account.totalEvalStatus === "complete" ? account.totalEval ?? undefined : undefined} officialKRW={presentation.id === "kr" && account.totalEvalStatus === "complete" ? account.totalEval ?? undefined : undefined} />
-      </>}
+      {isToss && <DeskTossWebSummary data={web} officialUSD={presentation.id === "us" && account.totalEvalStatus === "complete" ? account.totalEval : undefined} />}
+
 
       {/* 보유종목 */}
       <div className="ds-card ds-card--flush">
@@ -133,4 +131,28 @@ export function DeskAccountPanel({
       </div>
     </div>
   );
+}
+
+function deskWebStatus(status: string): string {
+  if (/operator_|session_file_error|invalid_session/.test(status)) return "토스 웹 연결 확인 필요";
+  if (/account_mismatch|account_unverified/.test(status)) return "토스 웹 계좌 확인 필요";
+  return webStateLabel(status);
+}
+
+/** Read-only desk summary. Web amounts remain separate from order/account inputs. */
+export function DeskTossWebSummary({ data, officialUSD }: { data: TossWebDisplay; officialUSD?: number | null }) {
+  const { bonds, realized } = data;
+  const dual = (amount: { krw: number | null; usd: number | null } | undefined) => amount
+    ? `${webMoney(amount.krw, "krw")} / ${webMoney(amount.usd, "usd")}` : "미조회";
+  return <section className="ds-card" aria-label="토스 채권 및 실현손익">
+    <div className="ds-row" style={{ flexWrap: "wrap" }}>
+      <h3>토스 채권·실현손익</h3><span role="status">{deskWebStatus(data.status)}</span>
+    </div>
+    {data.expiring && <p>로그인 만료 예정 · {webTimestamp(data.expires_at ?? "")}</p>}
+    {bonds.data && officialUSD !== undefined && <p>총자산 (USD·채권 포함){bonds.status !== "ok" ? " · 마지막 채권 값" : ""}: {webMoney(webTotal(officialUSD, bonds.data.evaluatedAmount.usd), "usd")}</p>}
+    <p>채권 평가 합계{bonds.data && bonds.status !== "ok" ? " · 마지막 값" : ""}: {dual(bonds.data?.evaluatedAmount)}</p>
+    <p className="ds-caption">{deskWebStatus(bonds.status)} · {webTimestamp(bonds.as_of)}</p>
+    <p>이번 달 실현손익(전 시장){realized.data?.month ? ` · ${realized.data.month}` : ""}{realized.data && realized.status !== "ok" ? " · 마지막 값" : ""}: {dual(realized.data?.total)}</p>
+    <p className="ds-caption">{deskWebStatus(realized.status)} · {webTimestamp(realized.as_of)}</p>
+  </section>;
 }

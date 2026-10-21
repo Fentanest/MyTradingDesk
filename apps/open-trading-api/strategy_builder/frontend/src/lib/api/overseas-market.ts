@@ -1946,14 +1946,14 @@ export async function getOverseasChartSeries(args: {
   }
 
   const notes: string[] = [];
-  if (series.stale) notes.push("스테일 캐시 응답");
+  if (series.stale) notes.push("마지막 조회");
   if (series.error) notes.push(series.error);
   // 일봉은 **오늘 봉만 실패**한 경우다. 분봉은 과거 provider가 요청 범위를 확보하지
   // 못한 경우도 같은 호환 필드로 오므로 "오늘"이라고 좁혀 말하지 않는다.
   if (series.liveError) {
     notes.push(
       series.minute
-        ? `분봉 LS 조회 실패: ${series.liveError}`
+        ? `분봉 조회 실패: ${series.liveError}`
         : `오늘 봉 조회 실패: ${series.liveError}`,
     );
   }

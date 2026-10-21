@@ -289,7 +289,7 @@ export default function DeskPage({
             style={{ color: "var(--ds-ink-muted)" }}
           >
             {selected} · {P.id === "us"
-              ? `${({ NAS: "나스닥", NYS: "뉴욕증권거래소", AMS: "아멕스" } as Record<string, string>)[active?.exchange ?? ""] || active?.exchange || "거래소 미상"}${activeSession ? ` · ${activeSession.label}` : ""}`
+              ? `${({ NAS: "나스닥", NYS: "뉴욕증권거래소", AMS: "아멕스" } as Record<string, string>)[active?.exchange ?? ""] || active?.exchange || "거래소 확인 필요"}${activeSession ? ` · ${activeSession.label}` : ""}`
               : activeSession?.axisLabel ?? P.exchange}
           </span>
           {/* 현재가·등락은 시세 SSE 가 1순위다. 선택 종목이 구독 목록에 없어도
@@ -415,7 +415,7 @@ export default function DeskPage({
               style={{ flex: "none", whiteSpace: "nowrap" }}
               title={
                 P.id === "us"
-                  ? "이 차트 계열에는 세션 축이 없습니다 — 미장 일봉 이상은 세션 구분이 없어(LS g3204 가 시각을 주지 않는다) 네 탭이 같은 봉을 봅니다. 분봉으로 바꾸면 탭마다 그 세션 봉만 그려집니다. 호가·당일 3분봉·스파크라인은 일봉에서도 세션 문맥을 따릅니다."
+                  ? "일봉 이상은 거래일별로, 분봉은 거래 시간순으로 표시합니다."
                   : "차트 응답이 세션 축을 싣지 않습니다 — 지금 이 계열이 어느 거래소 축인지 확인되지 않았습니다."
               }
             >

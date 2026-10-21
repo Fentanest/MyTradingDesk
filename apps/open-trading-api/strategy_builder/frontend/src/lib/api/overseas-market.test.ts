@@ -511,7 +511,7 @@ test("stale/error/라벨 보정 사유가 sourceNote 로 나온다", async () =>
     timeframe: "3m",
   });
   assert.equal(series!.source, "LS");
-  assert.ok(series!.sourceNote?.includes("스테일 캐시 응답"));
+  assert.ok(series!.sourceNote?.includes("마지막 조회"));
   assert.ok(series!.sourceNote?.includes("코어엔진 지연"));
   assert.ok(series!.sourceNote?.includes("ET 18:00"));
 });

@@ -212,7 +212,7 @@ export function DeskMobileSymbol({
             <button type="button" className="ds-icon-btn" onClick={onBack} aria-label="관심 종목으로 돌아가기"><ArrowLeft className="ds-icon ds-icon--md" /></button>
             <div className="ds-stack" style={{ gap: 0, minWidth: 0 }}>
               <strong className="ds-prose-title">{active?.name ?? controller.selected ?? "종목 선택"}</strong>
-              <span className="ds-data-sm" data-desk-selected-code={controller.selected}>{controller.selected || "―"} · {P.id === "us" ? `${active?.exchange || "거래소 미상"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
+              <span className="ds-data-sm" data-desk-selected-code={controller.selected}>{controller.selected || "―"} · {P.id === "us" ? `${active?.exchange || "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
             </div>
             <div className="ds-topbar-spacer" />
             <button type="button" className={`ds-badge ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>실데이터 {controller.liveDomains.length}/{controller.domains.length}</button>

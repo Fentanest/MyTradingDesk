@@ -110,7 +110,7 @@ export function deskUserReason(reason?: string): string | undefined {
   if (/일봉.*부족/.test(reason)) return "지표 계산에 필요한 일봉이 부족합니다.";
   if (/timeout|타임아웃|HTTP 요청/i.test(reason)) return "응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.";
   if (/현재 연동 미지원|공식 축 미확인|소스 미제공|LS 등가/.test(reason)) return "선택한 시장의 자료를 아직 제공하지 않습니다.";
-  if (/[a-z_]{3,}|HTS|\b0\d{3}\b|캔들스토어|시세 캐시|원문|공식 시트|파싱/i.test(reason)) return "자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
+  if (/폴백|스냅샷|권위|캐시|귀속|공급 정책|API 관측|공식 입력|[a-z_]{3,}|HTS|\b0\d{3}\b|캔들스토어|시세 캐시|원문|공식 시트|파싱/i.test(reason)) return "자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
   return reason;
 }
 export function deskSlotText(subject: string, status: DeskSlotStatus): string {

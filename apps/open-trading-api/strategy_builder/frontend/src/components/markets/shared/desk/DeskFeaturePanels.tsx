@@ -275,7 +275,7 @@ export function DeskIntradayPanel({
           /* 오늘 3분봉에는 거래량이 있으므로 실제 값만 막대로 그린다. */
           <div style={{ display: epochWindow ? "block" : "flex", position: "relative", alignItems: "flex-end", gap: 1, height: 40 }}>
             {points.map((p, i) => (
-              p.volume == null ? null : <div key={i} className={epochWindow ? p.stale ? "ds-today-volume--stale" : "ds-today-volume--fresh" : undefined} data-testid="today-volume" data-today-bar-stale={epochWindow ? p.stale ? "true" : "false" : undefined} data-ts={p.ts} title={`${p.t} · ${presentation.qty(p.volume)}주${p.attribution === "unconfirmed" ? ` · 거래 시간 미확인 · ${p.attributionReason ?? "원문 경계 관측"}` : ""}${p.stale ? ` · 오래된 분봉${p.sourceAcquiredAt ? ` · 취득 ${p.sourceAcquiredAt}` : ""}` : ""}`}
+              p.volume == null ? null : <div key={i} className={epochWindow ? p.stale ? "ds-today-volume--stale" : "ds-today-volume--fresh" : undefined} data-testid="today-volume" data-today-bar-stale={epochWindow ? p.stale ? "true" : "false" : undefined} data-ts={p.ts} title={`${p.t} · ${presentation.qty(p.volume)}주${p.attribution === "unconfirmed" ? " · 거래 시간 미확인" : ""}${p.stale ? ` · 오래된 분봉${p.sourceAcquiredAt ? ` · 취득 ${p.sourceAcquiredAt}` : ""}` : ""}`}
                    style={{
                      ...(epochWindow ? { position: "absolute", left: `${x(i)}%`, bottom: 0, ...intradayVolumeBarWidth(p, epochWindow.startTs!, epochWindow.endTs!) } : { flex: 1 }),
                      height: `${epochWindow ? (p.volume / maxVol) * 100 : Math.max(4, (p.volume / maxVol) * 100)}%`,
@@ -749,7 +749,7 @@ function DeskOpenSource({ href, hub = false }: { href?: string; hub?: boolean })
       >
         <span
           style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}
-          title="소스가 글 단위 원문 URL 을 주지 않아 목록(커버리지·종목) 페이지로 연결됩니다."
+          title="목록 페이지 열기"
         >
           목록 페이지<ExternalLink className="ds-icon ds-icon--sm" />
         </span>
@@ -977,7 +977,7 @@ export function DeskStockInfoPanel({
                     )}
                     {!n.href && (
                       <p className="ds-data-sm" style={{ margin: "2px 0 0", color: "var(--ds-ink-faint)" }}>
-                        피드에 원문 URL이 없어 헤드라인과 요약만 제공합니다.
+                        기사 링크 없음
                       </p>
                     )}
                   </td>
@@ -1375,7 +1375,7 @@ export function DeskCommunityPanel({ data }: { data: DeskCommunity }) {
         </span>
         <div className="ds-topbar-spacer" />
         <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>갱신 {data.refreshedAt}</span>
-        {data.stale && <span className="ds-badge ds-badge--muted">캐시 표시 · {data.staleReason}</span>}
+        {data.stale && <span className="ds-badge ds-badge--muted">마지막 조회 · {data.refreshedAt}</span>}
         {data.error && <span className="ds-badge ds-badge--down">{data.error}</span>}
       </div>
 

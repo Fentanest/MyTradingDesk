@@ -26,7 +26,7 @@ import { deskDirClass } from "./DeskPanels";
 import { DeskResizable } from "./DeskResizable";
 import { DeskSeriesChart } from "./DeskSeriesChart";
 import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
-import { DESK_SLOT_PENDING, DeskEmptyCard, type DeskSlotStatus } from "./DeskEmptyState";
+import { DESK_SLOT_PENDING, DeskEmptyCard, deskUserReason, type DeskSlotStatus } from "./DeskEmptyState";
 
 /**
  * 섹션 하나가 비었을 때의 상태. 도메인 자체는 라이브(live)인데 그 섹션만
@@ -77,7 +77,7 @@ export function DeskFlowPanel({
   const chronological = useMemo(() => [...rows].reverse(), [rows]);
   const foreignIntradayGap: DeskSlotStatus =
     data.foreignIntradayStatus === "unsupported"
-      ? { phase: "unsupported", reason: "LS 등가 자료가 없습니다" }
+      ? { phase: "unsupported", reason: "자료를 제공하지 않습니다" }
       : data.foreignIntradayStatus === "unavailable"
         ? { phase: "failed", reason: "자료를 일시적으로 사용할 수 없습니다" }
         : missingSection(status);
@@ -308,7 +308,7 @@ export function DeskFlowPanel({
                       )}
                     </span>
                     <strong className={shownRows[tip.index].values[ci] == null ? "" : deskDirClass(shownRows[tip.index].values[ci]!)}
-                            title={shownRows[tip.index].unavailableReasons?.[ci] ?? undefined}>
+                            title={deskUserReason(shownRows[tip.index].unavailableReasons?.[ci] ?? undefined) || undefined}>
                       {shownRows[tip.index].values[ci] == null ? "미제공" :
                         `${shownRows[tip.index].values[ci]! > 0 ? "+" : ""}${shownRows[tip.index].values[ci]!.toLocaleString("ko-KR")}`}
                     </strong>
@@ -548,7 +548,7 @@ export function DeskFlowPanel({
 
       {/* ④ 회원사 합산 현재치 */}
       {!data.memberTotals ? (
-        <DeskEmptyCard title="회원사 합산 현재치" subject="회원사 스냅샷" status={gap} rows={2} />
+        <DeskEmptyCard title="회원사 합산 현재치" subject="회원사 수급" status={gap} rows={2} />
       ) : (
       <div className="ds-card">
         <div className="ds-row" style={{ marginBottom: "var(--ds-space-sm)" }}>
@@ -625,7 +625,7 @@ export function DeskFlowPanel({
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{r.date}</td>
                   {r.values.map((v, i) => (
                     <td key={i} className={`ds-t-right ${v == null ? "" : deskDirClass(v)}`} style={{ fontWeight: 600 }}
-                        title={r.unavailableReasons?.[i] ?? undefined}>
+                        title={deskUserReason(r.unavailableReasons?.[i] ?? undefined) || undefined}>
                       {v == null ? "미제공" : `${v > 0 ? "+" : ""}${v.toLocaleString("ko-KR")}`}
                     </td>
                   ))}

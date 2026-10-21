@@ -304,11 +304,11 @@ function describeFeedStatus(res: RealtimeFeedStatus): string {
   const shards = Number(res.status?.shards);
   const connected = Number(res.status?.connected_shards);
   if (!Number.isFinite(shards) || !Number.isFinite(connected) || shards <= 0) {
-    return "피드 상태를 읽지 못했습니다";
+    return "실시간 연결 상태 확인 필요";
   }
   return connected >= shards
-    ? `피드 정상(${connected}/${shards}) — 이 브라우저 스트림만 끊겼습니다`
-    : `LS 피드 세션 일부 끊김 (${connected}/${shards})`;
+    ? "실시간 연결이 끊겼습니다"
+    : "실시간 연결 일부 끊김";
 }
 
 type StreamAlive = { quote: boolean; book: boolean; bookPipe: boolean };
@@ -638,7 +638,7 @@ export function useDeskLiveData({
       ...prev,
       candles: {
         ...prev.candles,
-        error: `현재 분봉 ${expectedBucket} 권위 봉 재시도 대기`,
+        error: `현재 분봉 ${expectedBucket} 차트 다시 조회 중`,
       },
     }));
   }, [code]);
@@ -679,7 +679,7 @@ export function useDeskLiveData({
         timeframeRef.current,
         received,
       );
-      if (pending != null) authorityBlockedNote = `현재 분봉 ${pending} 권위 봉 재시도 대기`;
+      if (pending != null) authorityBlockedNote = `현재 분봉 ${pending} 차트 다시 조회 중`;
     }
     // N15-R3-2: the D forming object is replaced wholesale (never merged),
     // late snapshots are rejected by server as_of, other symbols/periods drop.

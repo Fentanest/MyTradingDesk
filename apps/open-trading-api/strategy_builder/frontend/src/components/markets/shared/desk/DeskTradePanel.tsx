@@ -159,11 +159,29 @@ function reducer(state: OrderState, action: OrderAction): OrderState {
 }
 
 // 주문 결과·조치 안내는 조회 오류 문구로 치환하지 않는다.
-function orderUserReason(reason: string): string {
+export function orderResultIndeterminate(reason: string | null): boolean {
+  return !!reason && /(?:오류 코드:\s*result_indeterminate(?:\s|$)|^주문 결과 미확정)/.test(reason);
+}
+
+export function orderUserReason(reason: string, beforeSubmission = false): string {
   const unknown = "주문 처리 결과를 확인하지 못했습니다. 같은 주문을 다시 보내지 말고 주문·체결 내역을 먼저 확인해 주세요.";
-  const lines = reason.split("\n").map((line) => line.trim())
-    .filter((line) => line && !/^(오류 코드|추적 ID|Upstream HTTP)\s*:/i.test(line));
-  return lines.map((line) => /[가-힣]/.test(line) ? line : unknown).join("\n") || unknown;
+  const retryable = !orderResultIndeterminate(reason) && /재시도 가능: 예/.test(reason);
+  const blocked: Record<string, string> = {
+    venue_unavailable_for_symbol: "이 종목은 선택한 거래소에서 주문할 수 없습니다.",
+    session_unavailable: "현재 거래 시간에는 주문할 수 없습니다.",
+  };
+  const code = reason.match(/오류 코드:\s*(\S+)/)?.[1] ?? reason.trim();
+  const fallback = beforeSubmission || blocked[code]
+    ? blocked[code] ?? "주문 조건을 확인해 주세요."
+    : retryable ? "주문 연결이 지연되었습니다. 잠시 후 다시 시도해 주세요." : unknown;
+  const lines = reason.split("\n").map(line => line.trim())
+    .filter(line => line && !/^(오류 코드|추적 ID|Upstream HTTP)\s*:/i.test(line));
+  return [...new Set(lines.map(line => {
+    if (!/[가-힣]/.test(line)) return fallback;
+    if (/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더/i.test(line)) return retryable
+      ? "잠시 후 다시 시도해 주세요." : "주문 조건과 계좌 연결 상태를 확인해 주세요.";
+    return line.replace(/\bLS\b(?!증권)/g, "LS증권").replace(/\bKIS\b/g, "한국투자증권");
+  }))].join("\n") || fallback;
 }
 
 function roundKrPrice(value: number) {
@@ -221,12 +239,12 @@ function usRouteAt(
     return { route: null, label: reference ? "장 달력 확인 실패" : "장 달력 확인 중" };
   }
   if (reference?.holiday) {
-    return { route: null, label: "KIS 휴장 캘린더 기준 미국 휴장" };
+    return { route: null, label: "미국 시장 휴장" };
   }
   const capabilities = describeUsOrderCapabilities(now, "prod");
   if (capabilities.daytime) {
     if (reference?.daytimeSupported === false) {
-      return { route: null, label: "이 종목은 KIS 주간거래 미지원" };
+      return { route: null, label: "이 종목은 한국투자증권 주간거래 미지원" };
     }
     return { route: "daytime-order", label: "미국 주간주문" };
   }
@@ -676,10 +694,12 @@ export function useDeskOrderController({
   const productCode = (account?.productCode ?? accountDigits.slice(8, 10))
     .replace(/\D/g, "")
     .slice(0, 2);
-  const disabledReason = !enabled
+  const disabledReason = orderResultIndeterminate(state.error)
+    ? "주문 결과 미확정 · 같은 주문을 다시 보내지 말고 주문·체결 내역을 먼저 확인해 주세요."
+    : !enabled
     ? "주문을 사용할 수 없습니다"
     : market === "us" && !exchange
-      ? "종목 거래소 확인 실패"
+      ? "거래소 확인 필요"
     : market === "us" && capabilitySession && (!currentCapability || (!currentCapability.value && !currentCapability.error))
         ? "해외 주문 가능 여부 확인 중"
         : market === "us" && currentCapability?.error
@@ -692,7 +712,7 @@ export function useDeskOrderController({
               ? "현재 세션 주문 불가"
       : !brokerReady
         ? brokerCapabilities?.requires_account_auth
-          ? "KIS 시세 인증 후 주문할 수 있습니다"
+          ? "한국투자증권 인증 후 주문할 수 있습니다"
           : `${providerLabel} 실행 계좌를 확인해 주세요`
         : market === "us" && brokerCapabilities?.requires_account_auth && (!cano || !productCode)
           ? "해외 주문 계좌번호 또는 상품코드를 확인하지 못했습니다"
@@ -1038,7 +1058,7 @@ export function useDeskOrderController({
     effectivePrice,
     estimatedAmount: effectivePrice > 0 && quantity > 0 ? effectivePrice * quantity : 0,
     keyboardShortcutsEnabled: keyboardShortcuts !== false,
-    transmissionVenue: market === "us" ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : state.orderCapability?.routing_mode === "sor_supported" ? (state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue : "서버 확인 중") : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
+    transmissionVenue: market === "us" ? (exchange ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : "") : state.orderCapability?.routing_mode === "sor_supported" ? (state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue : "서버 확인 중") : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
     setSide: (side) => dispatch({ type: "patch", patch: { side } }),
     retryReference: () => dispatch({ type: "patch", patch: { referenceRetry: state.referenceRetry + 1 } }),
     retryBuyable: () => dispatch({ type: "patch", patch: { buyableRetry: state.buyableRetry + 1 } }),
@@ -1077,17 +1097,17 @@ export function DeskTradePanel({
   const { state } = controller;
   const sideTone = state.side === "BUY" ? "var(--ds-up)" : "var(--ds-down)";
   const money = (value: number) => `${presentation.price(value)}${controller.market === "us" ? " USD" : ""}`;
-  const shownReason = !state.quantityTouched && controller.submitDisabledReason?.includes("수량을 초과") ? null : (controller.submitDisabledReason ? orderUserReason(controller.submitDisabledReason) : null);
+  const shownReason = !state.quantityTouched && controller.submitDisabledReason?.includes("수량을 초과") ? null : (controller.submitDisabledReason ? orderUserReason(controller.submitDisabledReason, true) : null);
   return (
     <div className="ds-card ds-card--flush" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
-        <span className="ds-data-lg" style={{ fontWeight: 600 }}>주문</span>
+        <span className="ds-data-lg" style={{ fontWeight: 600, flexShrink: 0, whiteSpace: "nowrap" }}>주문</span>
         <span className={`ds-badge ${controller.disabledReason ? "ds-badge--muted" : "ds-badge--up"}`}>
           {controller.providerLabel} · {controller.routeLabel}
         </span>
       </div>
       <div className="ds-stack" style={{ padding: "6px var(--ds-space-md)", gap: 6, minHeight: 0, overflow: "auto" }}>
-        <div className="ds-row" data-testid="order-venue"><span>전송 거래소</span><strong>{({ NAS: "나스닥", NASD: "나스닥", NYS: "뉴욕증권거래소", NYSE: "뉴욕증권거래소", AMS: "아멕스", AMEX: "아멕스" } as Record<string, string>)[controller.transmissionVenue] ?? controller.transmissionVenue}</strong></div>
+        {controller.transmissionVenue ? <div className="ds-row" data-testid="order-venue"><span>전송 거래소</span><strong>{({ NAS: "나스닥", NASD: "나스닥", NYS: "뉴욕증권거래소", NYSE: "뉴욕증권거래소", AMS: "아멕스", AMEX: "아멕스" } as Record<string, string>)[controller.transmissionVenue] ?? controller.transmissionVenue}</strong></div> : <div className="ds-row" data-testid="order-exchange-unresolved">거래소 확인 필요</div>}
         {state.orderCapability?.basis === "rule_projected" ? <small data-testid="order-calendar-basis">거래일·세션: 규정 기준</small> : null}
         <div className="ds-row" style={{ gap: 6 }}>
           {(["BUY", "SELL"] as const).map((side) => (

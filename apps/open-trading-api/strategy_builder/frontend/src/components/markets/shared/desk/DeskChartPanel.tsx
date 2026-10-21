@@ -112,6 +112,7 @@ import {
   DESK_SLOT_PENDING,
   DeskSkeleton,
   deskSlotText,
+  deskUserReason,
   type DeskSlotStatus,
 } from "./DeskEmptyState";
 import {
@@ -1322,7 +1323,7 @@ function DeskChartPanelImpl({
                 key={window.id}
                 data-desk-supply-window={window.id}
                 className="ds-badge ds-badge--warning"
-                title={`${window.tradingDate} · ${chartTimeFormatter.formatLabel(window.startTs)}~${chartTimeFormatter.formatLabel(window.endTsExclusive)} · ${window.expectedSlots}개 기대 슬롯 유지 · ${window.policyRevision} · 무체결/휴장 증명 아님`}
+                title={`${window.tradingDate} · ${chartTimeFormatter.formatLabel(window.startTs)}~${chartTimeFormatter.formatLabel(window.endTsExclusive)} · ${window.expectedSlots}개 구간 · 자료 미확인`}
               >
                 공급 없음 · {label}
               </span>
@@ -1332,20 +1333,20 @@ function DeskChartPanelImpl({
             <span
               data-desk-unobserved-unknown=""
               className="ds-badge ds-badge--muted"
-              title="정책이 결속하지 않은 빈 슬롯은 공급 부재·무체결·휴장 중 어느 쪽인지 증명되지 않았습니다."
+              title="일부 구간의 거래 자료를 확인하지 못했습니다."
             >
-              정책 밖 공백 · 미관측(미확인)
+              빈 구간 · 미확인
             </span>
           ) : null}
           {unavailableRows.length > 0 ? (
-            <span className="ds-badge ds-badge--muted" data-desk-chart-evidence-unavailable="" title="원문 관측은 보존하지만 완전 집계·무체결·가격 기준 증거가 없어 지표와 현재 봉 권위에 쓰지 않습니다.">
+            <span className="ds-badge ds-badge--muted" data-desk-chart-evidence-unavailable="" title="일부 봉의 집계 상태를 확인하지 못했습니다.">
               증거 unavailable {unavailableRows.length}봉 · 지표 제외
             </span>
           ) : null}
           {hasKrDailyView ? (
             <span data-desk-kr-daily-view="" style={{display:"flex",gap:6}}>
               {(["regular","after"] as const).map((view) => <button key={view} type="button" className="ds-badge" aria-pressed={krDailyView===view} onClick={() => setKrDailyView(view)}>{view==="regular"?"정규장 보기":"애프터 보기"}</button>)}
-              {rows.some((row) => row.dailyDisplay?.reason) ? <span className="ds-badge ds-badge--warning" title={Array.from(new Set(rows.map(row=>row.dailyDisplay?.reason).filter(Boolean))).join(" · ")}>애프터 분봉 미확보{krDailyView==="regular"?" · 정규장 거래량 미확보":" · 애프터 가격 반영 안 됨"}</span> : null}
+              {rows.some((row) => row.dailyDisplay?.reason) ? <span className="ds-badge ds-badge--warning" title={deskUserReason(Array.from(new Set(rows.map(row=>row.dailyDisplay?.reason).filter(Boolean))).join(" · "))}>애프터 분봉 미확보{krDailyView==="regular"?" · 정규장 거래량 미확보":" · 애프터 가격 반영 안 됨"}</span> : null}
               {krDailyView==="regular" && last?.volumeUnavailable ? <span>총거래량(애프터 포함) {num(last.totalVolumeReference)}</span> : null}
             </span>
           ) : null}
