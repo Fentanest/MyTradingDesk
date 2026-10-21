@@ -1167,9 +1167,7 @@ fn rest_gap_events(
             && fill.order_id.is_some()
     }) {
         let order_id = fill.order_id.as_deref().unwrap_or_default();
-        let Some(order) = history
-            .iter()
-            .find(|order| order.order_no.eq_ignore_ascii_case(order_id))
+        let Some(order) = super::reconcile::matching_order_history(fill, history)
         else {
             continue;
         };
@@ -1212,7 +1210,7 @@ fn rest_gap_events(
             market: spec.market.clone(),
             symbol: fill.stock_code.trim().to_ascii_uppercase(),
             order_id: Some(order_id.to_string()),
-            fill_id: Some(format!("rest:{order_id}:{}", order.filled_qty)),
+            fill_id: Some(format!("rest:{}:{order_id}:{}:{}", super::reconcile::fill_order_date(fill), fill.stock_code, order.filled_qty)),
             side: Some(fill.side.clone()),
             fill_qty: Some(delta_qty),
             fill_price: Some(delta_price),
@@ -1221,6 +1219,10 @@ fn rest_gap_events(
             source: reconcile_source_name(&spec.provider),
             ..WatchBotRuntimeEventEnvelope::default()
         };
+        event.data.insert("order_date".into(), Value::from(order.order_date.clone()));
+        if let Some(id) = &fill.client_intent_id {
+            event.data.insert("client_intent_id".into(), Value::from(id.clone()));
+        }
         event.data.insert(
             "cumulative_filled_qty".to_string(),
             Value::from(order.filled_qty),
@@ -2233,6 +2235,7 @@ mod tests {
             order_no: "1001".to_string(),
             stock_code: "005930".to_string(),
             order_type: "매수".to_string(),
+            order_date: "20260825".to_string(),
             order_qty: 10,
             avg_price: 71_000,
             total_filled_amount: 355_000,
@@ -2240,10 +2243,16 @@ mod tests {
             unfilled_qty: 5,
             ..GatewayOrderHistoryOrder::default()
         }];
+        let mut unrelated = history[0].clone();
+        unrelated.order_date = "20260826".into();
+        assert!(rest_gap_events(&job, &spec, &[unrelated.clone()], 1_777_000_000_000).unwrap().is_empty());
+        unrelated.order_date = "20260825".into();
+        unrelated.stock_code = "000660".into();
+        assert!(rest_gap_events(&job, &spec, &[unrelated], 1_777_000_000_000).unwrap().is_empty());
         let events = rest_gap_events(&job, &spec, &history, 1_777_000_000_000).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].fill_qty, Some(3));
-        assert_eq!(events[0].fill_id.as_deref(), Some("rest:1001:5"));
+        assert_eq!(events[0].fill_id.as_deref(), Some("rest:20260825:1001:005930:5"));
         assert_eq!(events[0].fill_price, Some(71_666.0));
         assert_eq!(
             events[0].data["cumulative_filled_amount"],
@@ -2264,7 +2273,7 @@ mod tests {
             assert!(text.starts_with("GET /api/domestic-stock/order/history?"));
             assert!(text.contains("execution_provider=ls"));
             let body = json!({"data":{"orders":[{
-                "order_no":"1001", "stock_code":"005930", "order_qty":10,
+                "order_no":"1001", "stock_code":"005930", "order_qty":10, "order_date":"20260825",
                 "avg_price":71000, "total_filled_amount":355000,
                 "filled_qty":5, "unfilled_qty":5
             }]}})
@@ -2292,7 +2301,7 @@ mod tests {
         job.fills[0].gross_amount = Some(140_000);
         let events = rest_gap_events(&job, &spec, &history, 1_777_000_000_000).unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].fill_id.as_deref(), Some("rest:1001:5"));
+        assert_eq!(events[0].fill_id.as_deref(), Some("rest:20260825:1001:005930:5"));
         assert_eq!(events[0].fill_qty, Some(3));
         assert_eq!(events[0].data["detection"], "order_history_cursor");
     }
@@ -2340,7 +2349,7 @@ mod tests {
                     .unwrap()
                     .starts_with("GET /api/domestic-stock/order/history?"));
                 let body = json!({"data":{"orders":[{
-                    "order_no":"1001", "stock_code":"005930", "order_qty":10,
+                    "order_no":"1001", "stock_code":"005930", "order_qty":10, "order_date":"20260825",
                     "avg_price":71000, "total_filled_amount":total,
                     "filled_qty":filled_qty, "unfilled_qty":10-filled_qty
                 }]}})
@@ -2501,7 +2510,7 @@ mod tests {
         let message = drive_until("second reconciliation round", &round_complete).await;
         assert!(message.ends_with("신규 사건 1건"), "{message}");
         let event = event_rx.try_recv().expect("missed fill restored from REST");
-        assert_eq!(event.fill_id.as_deref(), Some("rest:1001:5"));
+        assert_eq!(event.fill_id.as_deref(), Some("rest:20260825:1001:005930:5"));
         assert_eq!(event.fill_qty, Some(3));
         assert_eq!(event.data["cumulative_filled_qty"], Value::from(5));
         assert!(
@@ -2698,7 +2707,7 @@ mod tests {
                     calls_for_server.fetch_add(1, Ordering::SeqCst);
                     if is_ls_us {
                         let output = if us_gap_for_server.swap(false, Ordering::SeqCst) {
-                            json!([{"odno":"1001", "pdno":"AAPL", "sll_buy_dvsn_cd":"01",
+                            json!([{"odno":"1001", "pdno":"AAPL", "ord_dt":"20260824", "sll_buy_dvsn_cd":"01",
                                 "ft_ord_qty":"10", "ft_ord_unpr3":"211.25", "ft_ccld_unpr3":"211.25",
                                 "ft_ccld_amt3":"845.0", "ft_ccld_qty":"4", "nccs_qty":"6"}])
                         } else {
@@ -2711,7 +2720,7 @@ mod tests {
                         continue;
                     }
                     let orders = if gap_for_server.load(Ordering::SeqCst) && is_ls_kr {
-                        json!([{"order_no":"1001","stock_code":"005930","order_qty":10,
+                        json!([{"order_no":"1001","stock_code":"005930","order_qty":10,"order_date":"20260825",
                             "avg_price":71000,"total_filled_amount":355000,"filled_qty":5,"unfilled_qty":5}])
                     } else {
                         json!([])
@@ -2962,7 +2971,7 @@ mod tests {
                     tokio::time::advance(Duration::from_secs(15)).await;
                     let recovered =
                         drive_until("US REST gap recovery", || receivers[1].try_recv().ok()).await;
-                    assert_eq!(recovered.fill_id.as_deref(), Some("rest:1001:4"));
+                    assert_eq!(recovered.fill_id.as_deref(), Some("rest:20260824:1001:AAPL:4"));
                     assert_eq!(recovered.fill_qty, Some(2));
                     assert_eq!(
                         super::super::event_runtime::accept_runtime_event(
@@ -3040,7 +3049,7 @@ mod tests {
             let restored = loop {
                 let event =
                     drive_until("KR REST gap recovery", || receivers[0].try_recv().ok()).await;
-                if event.fill_id.as_deref() == Some("rest:1001:5") {
+                if event.fill_id.as_deref() == Some("rest:20260825:1001:005930:5") {
                     break event;
                 }
                 assert_eq!(
@@ -3049,7 +3058,7 @@ mod tests {
                     super::super::event_runtime::RuntimeEventAccept::Duplicate
                 );
             };
-            assert_eq!(restored.fill_id.as_deref(), Some("rest:1001:5"));
+            assert_eq!(restored.fill_id.as_deref(), Some("rest:20260825:1001:005930:5"));
             assert_eq!(restored.fill_qty, Some(3));
             assert!(rest_calls.load(Ordering::SeqCst) > calls_before);
             assert_eq!(

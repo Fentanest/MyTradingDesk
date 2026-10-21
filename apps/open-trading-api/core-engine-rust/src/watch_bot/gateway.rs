@@ -70,6 +70,11 @@ async fn gateway_get_json<T: serde::de::DeserializeOwned>(
     mode: &str,
     error_label: &str,
 ) -> Result<T, String> {
+    let account_read = reqwest::Url::parse(&url)
+        .map(|url| url.path().starts_with("/api/domestic-stock/account/")
+            || url.path().starts_with("/api/overseas-stock/account/")
+            || matches!(url.path(), "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history"))
+        .unwrap_or(false);
     let response = client
         .get(url)
         .header("X-User-Id", sanitize_user_id(user_id))
@@ -82,7 +87,27 @@ async fn gateway_get_json<T: serde::de::DeserializeOwned>(
     if !status.is_success() {
         return Err(format!("{} failed: {}", error_label, payload));
     }
-    serde_json::from_str(&payload).map_err(|err| err.to_string())
+    let value: Value = serde_json::from_str(&payload).map_err(|err| err.to_string())?;
+    if account_read {
+        ensure_current_gateway_response(&value)?;
+    }
+    serde_json::from_value(value).map_err(|err| err.to_string())
+}
+
+
+fn ensure_current_gateway_response(value: &Value) -> Result<(), String> {
+    for scope in [Some(value), value.get("data")].into_iter().flatten() {
+        if scope.get("stale").and_then(Value::as_bool) == Some(true)
+            || scope.get("partial").and_then(Value::as_bool) == Some(true)
+            || scope
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| matches!(status, "error" | "partial" | "unavailable"))
+        {
+            return Err("조회 미확인".into());
+        }
+    }
+    Ok(())
 }
 
 /// Open the Redis-backed LS tick stream. Domestic callers pass the exact
@@ -218,7 +243,7 @@ pub(super) async fn fetch_gateway_balance_summary(
     mode: &str,
     execution_provider: &str,
     execution_profile: &str,
-) -> Result<GatewayBalanceSummary, String> {
+) -> Result<Option<GatewayBalanceSummary>, String> {
     let url = format!(
         "{}/api/domestic-stock/account/balance?mode={}&execution_provider={}&execution_profile={}",
         gateway_base.trim_end_matches('/'),
@@ -227,8 +252,11 @@ pub(super) async fn fetch_gateway_balance_summary(
         execution_profile,
     );
     let parsed: GatewayBalanceSummaryResponse =
-        gateway_get_json(client, url, user_id, mode, "gateway balance").await?;
-    Ok(parsed.data)
+        match gateway_get_json(client, url, user_id, mode, "gateway balance").await {
+            Ok(parsed) => parsed,
+            Err(_) => return Ok(None),
+        };
+    Ok(parsed.data.confirmed_domestic(execution_provider))
 }
 
 pub(super) async fn fetch_gateway_pending(
@@ -301,11 +329,9 @@ fn loose_string(value: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
-fn overseas_rows<'a>(doc: &'a Value, key: &str) -> &'a [Value] {
-    doc.get(key)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+fn overseas_rows<'a>(doc: &'a Value, key: &str) -> Result<&'a [Value], String> {
+    doc.get(key).and_then(Value::as_array).map(Vec::as_slice)
+        .ok_or_else(|| "조회 미확인".into())
 }
 
 fn ensure_overseas_success(doc: &Value, label: &str) -> Result<(), String> {
@@ -335,7 +361,7 @@ fn overseas_session_now(require_open: bool) -> Result<&'static str, String> {
     })
 }
 
-fn unique_overseas_exchanges(stocks: &[WatchBotStock]) -> Result<Vec<String>, String> {
+fn unique_overseas_exchanges(stocks: &[WatchBotStock], provider: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for stock in stocks {
         let exchange = overseas_order_exchange(stock)?.to_string();
@@ -343,6 +369,8 @@ fn unique_overseas_exchanges(stocks: &[WatchBotStock]) -> Result<Vec<String>, St
             out.push(exchange);
         }
     }
+    // Kiwoom uses stex_tp="" for account queries and returns all venues.
+    if provider.eq_ignore_ascii_case("kiwoom") { out.truncate(1); }
     Ok(out)
 }
 
@@ -360,8 +388,8 @@ pub(super) async fn fetch_gateway_overseas_order_history(
     money: WatchBotMoney,
 ) -> Result<Vec<GatewayOrderHistoryOrder>, String> {
     let session = overseas_session_now(false)?;
-    let exchanges = unique_overseas_exchanges(stocks)?;
-    let mut history_by_order = HashMap::<String, GatewayOrderHistoryOrder>::new();
+    let exchanges = unique_overseas_exchanges(stocks, execution_provider)?;
+    let mut history_by_order = HashMap::<(String, String, String), GatewayOrderHistoryOrder>::new();
     for exchange in exchanges {
         let url = format!(
             "{}/api/overseas-stock/account/inquire-ccnl?mode={}&execution_provider={}&execution_profile={}&session={}&PDNO=&ORD_STRT_DT={}&ORD_END_DT={}&SLL_BUY_DVSN=00&CCLD_NCCS_DVSN=00&OVRS_EXCG_CD={}&SORT_SQN=DS&ORD_DT=&ORD_GNO_BRNO=&ODNO=",
@@ -377,15 +405,16 @@ pub(super) async fn fetch_gateway_overseas_order_history(
         let history: Value =
             gateway_get_json(client, url, user_id, mode, "overseas order history").await?;
         ensure_overseas_success(&history, "overseas order history")?;
-        for row in overseas_rows(&history, "output") {
+        for row in overseas_rows(&history, "output")? {
             let order_no = loose_string(row.get("odno"));
             let code = loose_string(row.get("pdno")).to_ascii_uppercase();
             if order_no.is_empty() || code.is_empty() {
                 continue;
             }
             let status = loose_string(row.get("prcs_stat_name"));
+            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
             history_by_order.insert(
-                order_no.clone(),
+                key,
                 GatewayOrderHistoryOrder {
                     order_no,
                     stock_code: code,
@@ -427,17 +456,17 @@ pub(super) async fn fetch_gateway_overseas_account(
 ) -> Result<
     (
         Vec<GatewayHolding>,
-        GatewayBalanceSummary,
+        Option<GatewayBalanceSummary>,
         Vec<GatewayPendingOrder>,
         Vec<GatewayOrderHistoryOrder>,
     ),
     String,
 > {
     let session = overseas_session_now(false)?;
-    let exchanges = unique_overseas_exchanges(stocks)?;
+    let exchanges = unique_overseas_exchanges(stocks, execution_provider)?;
     let mut holdings_by_code = HashMap::<String, GatewayHolding>::new();
-    let mut pending_by_order = HashMap::<String, GatewayPendingOrder>::new();
-    let mut history_by_order = HashMap::<String, GatewayOrderHistoryOrder>::new();
+    let mut pending_by_order = HashMap::<(String, String, String), GatewayPendingOrder>::new();
+    let mut history_by_order = HashMap::<(String, String, String), GatewayOrderHistoryOrder>::new();
 
     for exchange in &exchanges {
         let common = format!(
@@ -456,12 +485,14 @@ pub(super) async fn fetch_gateway_overseas_account(
         let balance: Value =
             gateway_get_json(client, balance_url, user_id, mode, "overseas holdings").await?;
         ensure_overseas_success(&balance, "overseas holdings")?;
-        for row in overseas_rows(&balance, "output1") {
+        for row in overseas_rows(&balance, "output1")? {
             let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
             if code.is_empty() {
                 continue;
             }
-            let quantity = loose_u64(row.get("ovrs_cblc_qty"));
+            let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
+                .ok_or("보유 수량 미확인")?;
+            let quantity = loose_u64(Some(quantity));
             let available_quantity = row.get("ord_psbl_qty").map(|value| loose_u64(Some(value)));
             let avg = loose_f64(row.get("pchs_avg_pric"));
             let current = loose_f64(row.get("now_pric2"));
@@ -489,17 +520,18 @@ pub(super) async fn fetch_gateway_overseas_account(
         let pending: Value =
             gateway_get_json(client, pending_url, user_id, mode, "overseas pending").await?;
         ensure_overseas_success(&pending, "overseas pending")?;
-        for row in overseas_rows(&pending, "output") {
+        for row in overseas_rows(&pending, "output")? {
             let code = loose_string(row.get("pdno")).to_ascii_uppercase();
             let order_no = loose_string(row.get("odno"));
             if code.is_empty() || order_no.is_empty() {
                 continue;
             }
             pending_by_order.insert(
-                order_no,
+                (loose_string(row.get("ord_dt")), order_no, code.clone()),
                 GatewayPendingOrder {
                     stock_code: code,
                     unfilled_qty: loose_u64(row.get("nccs_qty")),
+                    ..GatewayPendingOrder::default()
                 },
             );
         }
@@ -511,7 +543,7 @@ pub(super) async fn fetch_gateway_overseas_account(
         let history: Value =
             gateway_get_json(client, history_url, user_id, mode, "overseas order history").await?;
         ensure_overseas_success(&history, "overseas order history")?;
-        for row in overseas_rows(&history, "output") {
+        for row in overseas_rows(&history, "output")? {
             let order_no = loose_string(row.get("odno"));
             let code = loose_string(row.get("pdno")).to_ascii_uppercase();
             if order_no.is_empty() || code.is_empty() {
@@ -523,8 +555,9 @@ pub(super) async fn fetch_gateway_overseas_account(
             let status = loose_string(row.get("prcs_stat_name"));
             let cancelled =
                 status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
+            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
             history_by_order.insert(
-                order_no.clone(),
+                key,
                 GatewayOrderHistoryOrder {
                     order_no,
                     stock_code: code,
@@ -559,16 +592,17 @@ pub(super) async fn fetch_gateway_overseas_account(
         gateway_base.trim_end_matches('/'), normalize_mode_str(mode), execution_provider,
         execution_profile, session, sample.code.trim(), exchange, sample_price
     );
-    let buying: Value =
-        gateway_get_json(client, buying_url, user_id, mode, "overseas buying power").await?;
-    ensure_overseas_success(&buying, "overseas buying power")?;
-    let deposit = money.to_ledger(
-        buying
-            .get("output")
-            .and_then(|output| output.get("ovrs_ord_psbl_amt"))
-            .map(|value| loose_f64(Some(value)))
-            .unwrap_or_default(),
-    );
+    let buying: Result<Value, String> =
+        gateway_get_json(client, buying_url, user_id, mode, "overseas buying power").await;
+    let deposit = buying.ok()
+        .filter(|value| ensure_overseas_success(value, "overseas buying power").is_ok())
+        .and_then(|value| value.get("output")?.get("ovrs_ord_psbl_amt").and_then(|amount| match amount {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.replace(',', "").trim().parse::<f64>().ok(),
+            _ => None,
+        }))
+        .filter(|amount| amount.is_finite() && *amount >= 0.0)
+        .map(|amount| money.to_ledger(amount));
 
     let holdings = holdings_by_code.into_values().collect::<Vec<_>>();
     let purchase_amount = holdings.iter().fold(0_u64, |total, holding| {
@@ -579,12 +613,15 @@ pub(super) async fn fetch_gateway_overseas_account(
     });
     Ok((
         holdings,
-        GatewayBalanceSummary {
+        deposit.map(|deposit| GatewayBalanceSummary {
+            // Buying power is retained as cash, but neither purchase nor
+            // evaluation equity is confirmed. Both sizing bases block BUY only.
+            settlement_deposit: None,
             deposit,
-            total_eval: deposit.saturating_add(eval_amount),
+            total_eval: None,
             purchase_amount,
             eval_amount,
-        },
+        }),
         pending_by_order.into_values().collect(),
         history_by_order.into_values().collect(),
     ))
@@ -605,7 +642,7 @@ pub(super) async fn fetch_gateway_overseas_holdings(
     money: WatchBotMoney,
 ) -> Result<Vec<GatewayHolding>, String> {
     let session = overseas_session_now(false)?;
-    let exchanges = unique_overseas_exchanges(stocks)?;
+    let exchanges = unique_overseas_exchanges(stocks, execution_provider)?;
     let mut holdings_by_code = HashMap::<String, GatewayHolding>::new();
     for exchange in &exchanges {
         let common = format!(
@@ -624,12 +661,14 @@ pub(super) async fn fetch_gateway_overseas_holdings(
         let balance: Value =
             gateway_get_json(client, url, user_id, mode, "overseas ownership holdings").await?;
         ensure_overseas_success(&balance, "overseas ownership holdings")?;
-        for row in overseas_rows(&balance, "output1") {
+        for row in overseas_rows(&balance, "output1")? {
             let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
             if code.is_empty() {
                 continue;
             }
-            let quantity = loose_u64(row.get("ovrs_cblc_qty"));
+            let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
+                .ok_or("보유 수량 미확인")?;
+            let quantity = loose_u64(Some(quantity));
             let available_quantity = row.get("ord_psbl_qty").map(|value| loose_u64(Some(value)));
             let avg = loose_f64(row.get("pchs_avg_pric"));
             let current = loose_f64(row.get("now_pric2"));
@@ -1264,6 +1303,212 @@ mod tests {
 #[cfg(test)]
 mod n6_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn swp4f2_freshness_rejection_is_account_scoped() {
+        use axum::{routing::get, Json, Router};
+        let payload = serde_json::json!({"stale":true,"partial":true,"data":[]});
+        let app = Router::new().fallback(get(move || {
+            let payload = payload.clone();
+            async move { Json(payload) }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let client = reqwest::Client::new();
+        for path in ["/api/domestic-stock/account/holdings", "/api/overseas-stock/account/inquire-balance", "/api/domestic-stock/order/pending", "/api/domestic-stock/order/history"] {
+            assert!(gateway_get_json::<Value>(&client, format!("{base}{path}"), "fixture", "prod", "fixture").await.is_err());
+        }
+        let quote: Value = gateway_get_json(&client, format!("{base}/api/markets/realtime/status"), "fixture", "prod", "fixture").await.unwrap();
+        assert_eq!(quote["stale"], true, "non-account metadata stays available to its own consumer");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn swp4f6_overseas_equity_unknown_blocks_buys_keeps_protection() {
+        use axum::{Json, Router};
+        use super::super::{sizing::build_position_sizing_snapshot, analytics::build_gateway_account_snapshot,
+            decision::desired_order_for_signal, evaluation::protection_order_decision,
+            JobExecutionCostSettings, WatchBotJobConfig, WatchBotStockRuntime, OrderDecision, Side};
+        use crate::{strategy::Action, graph_runtime::interpreter::GraphOrderSize};
+        // Local synthetic gateway only. No order submission endpoint exists.
+        let app = Router::new().fallback(|request: axum::extract::Request| async move {
+            assert_eq!(request.method(), axum::http::Method::GET);
+            let value = match request.uri().path() {
+                "/api/overseas-stock/account/inquire-balance" => serde_json::json!({"rt_cd":"0","output1":[
+                    {"ovrs_pdno":"AAPL","ovrs_cblc_qty":"10","ord_psbl_qty":"10",
+                     "pchs_avg_pric":"10","now_pric2":"10","ovrs_stck_evlu_amt":"100"}]}),
+                "/api/overseas-stock/account/inquire-nccs" | "/api/overseas-stock/account/inquire-ccnl" =>
+                    serde_json::json!({"rt_cd":"0","output":[]}),
+                "/api/overseas-stock/account/inquire-psamount" =>
+                    serde_json::json!({"rt_cd":"0","output":{"ovrs_ord_psbl_amt":"125"}}),
+                path => panic!("unexpected mock path: {path}"),
+            };
+            Json(value)
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let stocks = vec![WatchBotStock { code:"AAPL".into(),exchange:"NAS".into(),..Default::default() }];
+        let (holdings, summary, _, _) = fetch_gateway_overseas_account(&reqwest::Client::new(), &base,
+            "fixture","prod","kiwoom","prod",&stocks,&HashMap::new(),"20261020","20261021",WatchBotMoney::USD).await.unwrap();
+        server.abort();
+        let summary = summary.unwrap();
+        assert_eq!(summary.deposit, WatchBotMoney::USD.to_ledger(125.0));
+        assert_eq!(summary.total_eval, None);
+        let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
+        let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"f6","name":"fixture","strategy_name":"fixture","dry_run":false,
+            "execution_provider":"kiwoom","auto_sell":true,"quantity_per_trade":1
+        })).unwrap();
+        config.stocks = stocks;
+        for basis in ["purchase", "evaluation"] {
+            config.position_limit_basis = basis.into();
+            let sizing = build_position_sizing_snapshot(&config,&costs,holdings.first(),&summary,true,10.0,WatchBotMoney::USD);
+            assert!(sizing.is_none());
+            for held in [0,10] {
+                assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,held,0,sizing.as_ref(),GraphOrderSize::Full,None,true,0,WatchBotMoney::USD),
+                    OrderDecision::Blocked { message, .. } if message == "해외 계좌 평가 기준 미확인 · 매수 보류"));
+            }
+            assert!(matches!(desired_order_for_signal(&config,None,&Action::Sell,10,0,sizing.as_ref(),GraphOrderSize::Full,None,true,0,WatchBotMoney::USD),
+                OrderDecision::Ready { side:Side::Sell,quantity:10,.. }));
+        }
+        let account = build_gateway_account_snapshot(&config,&summary,true);
+        assert_eq!(account.total_equity,None);
+        assert_eq!(account.total_eval,None);
+        assert_eq!(account.available_cash,Some(summary.deposit));
+        let stop = protection_order_decision(&WatchBotStockRuntime::default(),&[],OrderDecision::None,"",
+            &Default::default(),None,10,true,false,Some("stop"),None);
+        assert!(matches!(stop,OrderDecision::Ready { side:Side::Sell,quantity:10,.. }));
+    }
+
+    #[tokio::test]
+    async fn swp4_partial_cash_is_unknown_then_complete_zero_recovers() {
+        use axum::{routing::get, Json, Router};
+        let payload = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({"data":{
+            "deposit":null,"total_eval":null,"purchase_amount":100,"eval_amount":120,
+            "cash_state":"unavailable","valuation_status":"partial"}})));
+        let shared = payload.clone();
+        let app = Router::new().route(
+            "/api/domestic-stock/account/balance",
+            get(move || {
+                let shared = shared.clone();
+                async move { Json(shared.lock().unwrap().clone()) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        assert!(
+            fetch_gateway_balance_summary(&client, &base, "fixture", "prod", "toss", "prod")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Old gateways can still send numeric zero with unavailable/partial flags.
+        payload.lock().unwrap()["data"]["deposit"] = serde_json::json!(0);
+        assert!(
+            fetch_gateway_balance_summary(&client, &base, "fixture", "prod", "toss", "prod")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        payload.lock().unwrap()["stale"] = serde_json::json!(true);
+        assert!(fetch_gateway_balance_summary(&client, &base, "fixture", "prod", "toss", "prod")
+            .await.unwrap().is_none(), "cash-read rejection must not stop holdings-based exits");
+        *payload.lock().unwrap() = serde_json::json!({"data":{"deposit":0,"total_eval":0,"purchase_amount":0,"eval_amount":0,"cash_state":"actual","valuation_status":"complete"}});
+        assert_eq!(
+            fetch_gateway_balance_summary(&client, &base, "fixture", "prod", "toss", "prod")
+                .await
+                .unwrap()
+                .unwrap()
+                .deposit,
+            0
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn swp4_missing_or_stale_holdings_are_not_confirmed_empty() {
+        assert!(serde_json::from_value::<GatewayHoldingsResponse>(serde_json::json!({})).is_err());
+        assert!(ensure_current_gateway_response(&serde_json::json!({"stale":true,"data":[]})).is_err());
+        assert!(ensure_current_gateway_response(
+            &serde_json::json!({"data":{"partial":true,"orders":[]}})
+        )
+        .is_err());
+        let empty: GatewayHoldingsResponse =
+            serde_json::from_value(serde_json::json!({"data":[]})).unwrap();
+        assert!(empty.data.is_empty());
+        assert!(overseas_rows(&serde_json::json!({}), "output1").is_err());
+        assert!(overseas_rows(&serde_json::json!({"output1":[]}), "output1")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn swp4_history_keeps_reused_numbers_and_kiwoom_queries_once() {
+        use axum::{routing::get, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let app = Router::new().route(
+            "/api/overseas-stock/account/inquire-ccnl",
+            get(move || {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({"rt_cd":"0","output":[
+                        {"ord_dt":"20261020","odno":"141","pdno":"AAPL"},
+                        {"ord_dt":"20261021","odno":"141","pdno":"AAPL"},
+                        {"ord_dt":"20261021","odno":"141","pdno":"KO"},
+                        {"ord_dt":"","odno":"142","pdno":"AAPL"}
+                    ]}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let stocks = vec![
+            WatchBotStock {
+                code: "AAPL".into(),
+                exchange: "NAS".into(),
+                ..Default::default()
+            },
+            WatchBotStock {
+                code: "KO".into(),
+                exchange: "NYS".into(),
+                ..Default::default()
+            },
+        ];
+        let history = fetch_gateway_overseas_order_history(
+            &reqwest::Client::new(),
+            &base,
+            "fixture",
+            "prod",
+            "kiwoom",
+            "prod",
+            &stocks,
+            "20261014",
+            "20261021",
+            WatchBotMoney::USD,
+        )
+        .await
+        .unwrap();
+        assert_eq!(history.len(), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(unique_overseas_exchanges(&stocks, "ls").unwrap().len(), 2);
+        server.abort();
+    }
+
     use axum::{
         routing::{get, post},
         Json, Router,

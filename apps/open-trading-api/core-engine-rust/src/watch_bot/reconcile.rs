@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 
@@ -91,16 +91,29 @@ pub(super) fn bind_live_order_intent(
     if broker_order_id.is_empty() {
         return Err("broker order id is empty".to_string());
     }
+    let target = fills
+        .iter()
+        .find(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
+        .ok_or_else(|| format!("live order intent not found: {intent_id}"))?;
+    let target_key = order_identity(
+        &fill_order_date(target),
+        broker_order_id,
+        &target.stock_code,
+    )
+    .ok_or_else(|| "주문 날짜 미확인".to_string())?;
     if fills.iter().any(|fill| {
         fill.client_intent_id.as_deref() != Some(intent_id)
+            && fill.provider == target.provider
+            && fill.profile == target.profile
+            && normalize_account_scope(&fill.account) == normalize_account_scope(&target.account)
             && fill
                 .order_id
                 .as_deref()
-                .is_some_and(|order_id| order_id.eq_ignore_ascii_case(broker_order_id))
+                .and_then(|id| order_identity(&fill_order_date(fill), id, &fill.stock_code))
+                .as_ref()
+                == Some(&target_key)
     }) {
-        return Err(format!(
-            "broker order id is already owned by another intent: {broker_order_id}"
-        ));
+        return Err("같은 주문이 이미 연결되어 있습니다".to_string());
     }
     let fill = fills
         .iter_mut()
@@ -161,8 +174,8 @@ pub(super) fn reconcile_unbound_live_order_intents(
 ) -> usize {
     let claimed = fills
         .iter()
-        .filter_map(|fill| fill.order_id.as_deref())
-        .map(|value| value.trim().to_ascii_uppercase())
+        .filter_map(|fill| fill.order_id.as_deref().and_then(|id|
+            order_identity(&fill_order_date(fill), id, &fill.stock_code)))
         .collect::<std::collections::HashSet<_>>();
     let mut bindings = Vec::<(String, String)>::new();
     for intent in fills
@@ -170,20 +183,20 @@ pub(super) fn reconcile_unbound_live_order_intents(
         .filter(|fill| !fill.dry_run && fill.client_intent_id.is_some() && fill.order_id.is_none()
             && matches!(fill.reconciliation_status.as_deref(), Some("intent_persisted" | "submission_unknown")))
     {
-        let intent_date = intent_local_date(&intent.timestamp, market);
+        let intent_date = intent_order_date(&intent.timestamp, market, &intent.provider);
         let candidates = order_history
             .iter()
             .filter(|order| {
                 let order_id = order.order_no.trim().to_ascii_uppercase();
                 !order_id.is_empty()
-                    && !claimed.contains(&order_id)
+                    && order_identity(&order.order_date, &order_id, &order.stock_code)
+                        .is_some_and(|key| !claimed.contains(&key))
                     && order.stock_code.eq_ignore_ascii_case(&intent.stock_code)
                     && order.order_qty == intent.submitted_quantity.unwrap_or_default()
                     && order_side(&order.order_type)
                         .is_some_and(|side| side.eq_ignore_ascii_case(&intent.side))
-                    && (intent_date.is_empty()
-                        || order.order_date.trim().is_empty()
-                        || compact_date(&order.order_date) == intent_date)
+                    && !intent_date.is_empty()
+                    && compact_date(&order.order_date) == intent_date
             })
             .collect::<Vec<_>>();
         if candidates.len() == 1 {
@@ -229,6 +242,12 @@ pub(super) fn apply_runtime_fill_event(
                 && fill.stock_code.eq_ignore_ascii_case(&event.symbol)
                 && fill.side.eq_ignore_ascii_case(event_side)
                 && fill_scope_matches_event(fill, event)
+                && event.data.get("client_intent_id").and_then(serde_json::Value::as_str)
+                    .is_none_or(|id| fill.client_intent_id.as_deref() == Some(id))
+                && !fill_order_date(fill).is_empty()
+                && fill_order_date(fill) == event.data.get("order_date")
+                    .and_then(serde_json::Value::as_str).map(compact_date)
+                    .unwrap_or_else(|| intent_order_date(&event.event_at, &event.market, &event.provider))
         })
         .ok_or_else(|| {
             format!(
@@ -331,21 +350,16 @@ pub(super) fn reconcile_live_fill_records(
     order_history: &[GatewayOrderHistoryOrder],
     settings: &JobExecutionCostSettings,
 ) {
-    let history_by_order: HashMap<String, &GatewayOrderHistoryOrder> = order_history
-        .iter()
-        .filter(|order| !order.order_no.trim().is_empty())
-        .map(|order| (order.order_no.to_uppercase(), order))
-        .collect();
     let reconciled_at = now_rfc3339();
     for fill in fills.iter_mut().filter(|fill| !fill.dry_run) {
         let submitted_quantity = fill.submitted_quantity.unwrap_or(fill.quantity);
         if fill.submitted_quantity.is_none() {
             fill.submitted_quantity = Some(submitted_quantity);
         }
-        let Some(order_id) = fill.order_id.clone() else {
+        let Some(_order_id) = fill.order_id.clone() else {
             continue;
         };
-        let Some(history) = history_by_order.get(&order_id.to_uppercase()) else {
+        let Some(history) = matching_order_history(fill, order_history) else {
             fill.remaining_quantity = Some(submitted_quantity.saturating_sub(fill.quantity));
             fill.reconciliation_status = Some(
                 fill.reconciliation_status
@@ -356,6 +370,11 @@ pub(super) fn reconcile_live_fill_records(
             continue;
         };
 
+        if history.filled_qty < fill.quantity {
+            // A late REST response must not roll price/status/remaining back
+            // after a newer native fill has already been committed.
+            continue;
+        }
         let status = match history.status.trim().to_ascii_uppercase().as_str() {
             "CANCELED" | "CANCELLED" => if history.filled_qty > 0 { "partial_cancelled" } else { "cancelled" }.to_string(),
             "REJECTED" => "rejected".to_string(),
@@ -595,16 +614,76 @@ fn order_side(value: &str) -> Option<&'static str> {
 }
 
 fn compact_date(value: &str) -> String {
-    value.chars().filter(char::is_ascii_digit).take(8).collect()
+    let value = value.trim();
+    let format = match value.len() {
+        8 => "%Y%m%d",
+        10 => "%Y-%m-%d",
+        _ => return String::new(),
+    };
+    chrono::NaiveDate::parse_from_str(value, format)
+        .map(|date| date.format("%Y%m%d").to_string())
+        .unwrap_or_default()
 }
 
-fn intent_local_date(timestamp: &str, market: &str) -> String {
+pub(super) fn order_identity(
+    date: &str,
+    number: &str,
+    symbol: &str,
+) -> Option<(String, String, String)> {
+    let date = compact_date(date);
+    let number = number.trim().to_ascii_uppercase();
+    let symbol = symbol.trim().to_ascii_uppercase();
+    if date.is_empty() || number.is_empty() || symbol.is_empty() {
+        return None;
+    }
+    Some((date, number, symbol))
+}
+
+pub(super) fn fill_order_date(fill: &WatchBotFill) -> String {
+    let market =
+        if super::execution_quality::domestic_watch_stock_supported(&fill.stock_code, "", "") {
+            "kr"
+        } else {
+            "us"
+        };
+    intent_order_date(&fill.timestamp, market, &fill.provider)
+}
+
+pub(super) fn matching_order_history<'a>(
+    fill: &WatchBotFill,
+    history: &'a [GatewayOrderHistoryOrder],
+) -> Option<&'a GatewayOrderHistoryOrder> {
+    let key = order_identity(
+        &fill_order_date(fill),
+        fill.order_id.as_deref()?,
+        &fill.stock_code,
+    )?;
+    let mut matches = history.iter().filter(|order| {
+        order_identity(&order.order_date, &order.order_no, &order.stock_code).as_ref() == Some(&key)
+    });
+    let found = matches.next()?;
+    // Conflicting duplicate rows cannot establish a cumulative fill cursor.
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(found)
+}
+
+fn intent_order_date(timestamp: &str, market: &str, provider: &str) -> String {
     let Ok(parsed) = DateTime::parse_from_rfc3339(timestamp) else {
         return String::new();
     };
     let epoch = parsed.timestamp();
     if market == "us" {
-        return crate::us_session::at(epoch).et_date.replace('-', "");
+        let session = crate::us_session::at(epoch);
+        // Kiwoom ust21150 rolls ord_dt after the after-market, not at midnight.
+        // Compare both sides in the broker's ledger date; keep the intent timestamp.
+        return if provider.eq_ignore_ascii_case("kiwoom") {
+            session.trading_date
+        } else {
+            session.et_date
+        }
+        .replace('-', "");
     }
     DateTime::<Utc>::from_timestamp(epoch.saturating_add(9 * 3600), 0)
         .map(|value| value.format("%Y%m%d").to_string())
@@ -621,6 +700,121 @@ fn fill_sort_timestamp_key(value: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swp4_undated_orders_do_not_bind_but_exact_dated_order_does() {
+        let mut fill = intent("12345");
+        fill.order_id = None;
+        fill.reconciliation_status = Some("submission_unknown".into());
+        let mut order = GatewayOrderHistoryOrder {
+            order_no: "141".into(),
+            stock_code: "005930".into(),
+            order_type: "BUY".into(),
+            order_qty: 5,
+            ..Default::default()
+        };
+        assert_eq!(
+            reconcile_unbound_live_order_intents(
+                std::slice::from_mut(&mut fill),
+                &[order.clone()],
+                "kr"
+            ),
+            0
+        );
+        order.order_date = "20260825".into();
+        assert_eq!(
+            reconcile_unbound_live_order_intents(std::slice::from_mut(&mut fill), &[order], "kr"),
+            1
+        );
+        assert_eq!(fill.order_id.as_deref(), Some("141"));
+    }
+
+    #[test]
+    fn swp4_reused_number_is_scoped_by_date_and_symbol() {
+        let mut older = intent("12345");
+        let mut newer = older.clone();
+        newer.id = "intent-2".into();
+        newer.client_intent_id = Some("intent-2".into());
+        newer.timestamp = "2026-08-26T09:00:00+09:00".into();
+        newer.order_id = None;
+        let mut fills = vec![older.clone(), newer];
+        bind_live_order_intent(&mut fills, "intent-2", "1001").unwrap();
+        let order = GatewayOrderHistoryOrder {
+            order_no: "1001".into(),
+            stock_code: "005930".into(),
+            order_date: "20260826".into(),
+            order_qty: 5,
+            filled_qty: 5,
+            avg_price: 70000,
+            ..Default::default()
+        };
+        let mut wrong_symbol = order.clone();
+        wrong_symbol.stock_code = "000660".into();
+        wrong_symbol.order_date = "20260825".into();
+        reconcile_live_fill_records(&mut fills, &[order.clone(), wrong_symbol], &costs());
+        assert_eq!((fills[0].quantity, fills[1].quantity), (0, 5));
+        let mut delayed = order.clone();
+        delayed.filled_qty = 2; delayed.unfilled_qty = 3; delayed.avg_price = 1;
+        reconcile_live_fill_records(&mut fills, &[delayed], &costs());
+        assert_eq!((fills[1].quantity, fills[1].price, fills[1].remaining_quantity), (5, 70000, Some(0)));
+
+        older.order_id = None;
+        older.client_intent_id = Some("intent-3".into());
+        fills.push(older);
+        assert!(bind_live_order_intent(&mut fills, "intent-3", "1001").is_err());
+        // A delayed REST cursor must not update the earlier order with the same number.
+        let mut event = fill_event("12345", "cursor", 5, 70000.0);
+        event
+            .data
+            .insert("order_date".into(), serde_json::json!("20260826"));
+        event
+            .data
+            .insert("client_intent_id".into(), serde_json::json!("intent-2"));
+        event
+            .data
+            .insert("cumulative_filled_qty".into(), serde_json::json!(5));
+        assert!(!apply_runtime_fill_event(&mut fills, &event, &costs(), WatchBotMoney::KRW).unwrap());
+        assert_eq!(fills[0].quantity, 0);
+    }
+
+    #[test]
+    fn swp4_kiwoom_daytime_matches_broker_date_before_and_after_midnight() {
+        for (stamp, date) in [
+            ("2026-10-20T19:59:00-04:00", "20261020"),
+            ("2026-10-20T20:01:00-04:00", "20261021"),
+            ("2026-10-21T00:01:00-04:00", "20261021"),
+        ] {
+            let mut fill = intent("12345");
+            fill.provider = "kiwoom".into();
+            fill.stock_code = "AAPL".into();
+            fill.timestamp = stamp.into();
+            fill.order_id = None;
+            fill.reconciliation_status = Some("submission_unknown".into());
+            let order = GatewayOrderHistoryOrder {
+                order_no: "141".into(),
+                stock_code: "AAPL".into(),
+                order_type: "BUY".into(),
+                order_date: date.into(),
+                order_qty: 5,
+                ..Default::default()
+            };
+            assert_eq!(
+                reconcile_unbound_live_order_intents(
+                    std::slice::from_mut(&mut fill),
+                    &[order.clone()],
+                    "us"
+                ),
+                1
+            );
+            assert!(matching_order_history(&fill, &[order]).is_some());
+        }
+        assert_eq!(
+            intent_order_date("2026-10-20T20:01:00-04:00", "us", "ls"),
+            "20261020"
+        );
+        assert!(order_identity("", "141", "AAPL").is_none());
+    }
+
 
     fn intent(account: &str) -> WatchBotFill {
         WatchBotFill {
@@ -671,6 +865,43 @@ mod tests {
             tax_rate_pct: 0.0,
             slippage_rate_pct: 0.0,
         }
+    }
+
+    #[test]
+    fn swp4f3_us_late_fill_uses_et_date_and_empty_market_is_rejected_at_ingress() {
+        for at in ["2026-10-20T20:05:00-04:00", "2026-10-20T23:59:00-04:00"] {
+            let mut fill = intent("12345");
+            fill.stock_code = "AAPL".into();
+            fill.timestamp = "2026-10-20T20:00:00-04:00".into();
+            let mut event = fill_event("12345", "late-fill", 1, 10.0);
+            event.symbol = "AAPL".into();
+            event.market = "us".into();
+            event.event_at = at.into();
+            event.received_at = at.into();
+            assert_eq!(fill_order_date(&fill), "20261020");
+            assert_eq!(intent_order_date(at, "kr", "kis"), "20261021");
+            super::super::event_runtime::validate_runtime_event(&event).unwrap();
+            assert!(apply_runtime_fill_event(std::slice::from_mut(&mut fill), &event, &costs(), WatchBotMoney::USD).unwrap());
+            assert_eq!(fill.quantity, 1);
+
+            event.market.clear();
+            let mut job: super::super::WatchBotPersistedJob = serde_json::from_value(
+                serde_json::json!({"config":{"id":"us-fill","name":"US fill","strategy_name":"fixture"}}),
+            ).unwrap();
+            assert!(super::super::event_runtime::accept_runtime_event(&mut job, event).unwrap_err().contains("market"));
+            assert!(job.runtime_events.is_empty());
+        }
+    }
+
+    #[test]
+    fn swp4f3_domestic_fill_keeps_kst_order_date() {
+        let mut fill = intent("12345");
+        let event = fill_event("12345", "kr-fill", 1, 70_000.0);
+        super::super::event_runtime::validate_runtime_event(&event).unwrap();
+        assert_eq!(fill_order_date(&fill), "20260825");
+        assert!(apply_runtime_fill_event(std::slice::from_mut(&mut fill), &event, &costs(), WatchBotMoney::KRW).unwrap());
+        assert_eq!(fill.quantity, 1);
+        assert_eq!(fill.price, 70_000);
     }
 
     #[test]

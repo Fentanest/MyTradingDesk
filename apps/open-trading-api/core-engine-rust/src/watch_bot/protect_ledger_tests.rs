@@ -83,7 +83,12 @@ async fn harness_a_f15_f17_actual_wts_path() {
                 .unwrap();
             let config = &plan.risk.protection;
             let symbols = case["symbols"].as_object().unwrap();
-            let codes = symbols.keys().cloned().collect::<Vec<_>>();
+            let fixture_codes = symbols.keys().cloned().collect::<Vec<_>>();
+            // F15/F16/F17 use abstract S1/S2 labels. This harness executes a
+            // KRW job, so give its production ledger domestic stock codes.
+            let codes = (1..=fixture_codes.len())
+                .map(|index| format!("{index:06}"))
+                .collect::<Vec<_>>();
             let quantity = case["document"]["strategy"]["position_sizing"]["value"]
                 .as_u64()
                 .unwrap();
@@ -107,8 +112,8 @@ async fn harness_a_f15_f17_actual_wts_path() {
             };
             let mut trace = serde_json::Map::new();
             // Each symbol is independent; the same persisted job owns all slots.
-            for code in &codes {
-                let rows = symbols[code].as_array().unwrap();
+            for (fixture_code, code) in fixture_codes.iter().zip(&codes) {
+                let rows = symbols[fixture_code].as_array().unwrap();
                 let candles = rows
                     .iter()
                     .map(|bar| {
@@ -176,7 +181,7 @@ async fn harness_a_f15_f17_actual_wts_path() {
                         &signal.action,
                         holding,
                         0,
-                        &sizing,
+                        Some(&sizing),
                         signal.size,
                         row.graph_state
                             .get("first_entry_qty")
@@ -292,14 +297,20 @@ async fn harness_a_f15_f17_actual_wts_path() {
                                 provider: "kis".into(),
                                 profile: "prod".into(),
                                 account: "fixture".into(),
+                                market: "kr".into(),
                                 symbol: code.clone(),
                                 order_id: Some(broker_id),
+                                fill_id: Some(format!("fake-fill-{}", intent.id)),
                                 side: Some(if buy { "BUY" } else { "SELL" }.into()),
                                 fill_qty: Some(quantity),
                                 fill_price: Some(candle.close),
                                 event_at: at.to_rfc3339(),
+                                received_at: at.to_rfc3339(),
+                                source: "fixture-native-fill".into(),
                                 ..Default::default()
                             };
+                            super::super::event_runtime::validate_runtime_event(&event).unwrap();
+                            assert_eq!(super::super::reconcile::fill_order_date(&intent), date.replace('-', ""));
                             super::super::reconcile::apply_runtime_fill_event(
                                 &mut job.fills,
                                 &event,
@@ -349,13 +360,13 @@ async fn harness_a_f15_f17_actual_wts_path() {
                             json!({"rsi":r.rsi,"rsi_min_lookback":r.rsi_min_lookback,"ema":r.ema});
                     }
                     equal(
-                        &expected["trace"][code][i],
+                        &expected["trace"][fixture_code][i],
                         &entry,
                         &format!("{id}.{code}.bar[{i}]"),
                     );
                     emitted.push(entry);
                 }
-                trace.insert(code.clone(), Value::Array(emitted));
+                trace.insert(fixture_code.clone(), Value::Array(emitted));
             }
             println!("SPL_A {id}: MATCH; first_divergence=none");
             results.push(json!({"id":id,"trace":trace}));

@@ -170,10 +170,14 @@ pub(super) fn build_dashboard_response(
             stale,
             snapshot: job.account.clone(),
         };
-        let replace_account = accounts_by_key
-            .get(&account_scope)
-            .and_then(|existing| existing.snapshot.updated_at.as_deref())
-            < portfolio_account.snapshot.updated_at.as_deref();
+        let replace_account = accounts_by_key.get(&account_scope).is_some_and(|existing| {
+            let observed_at = |snapshot: &WatchBotAccountSnapshot| snapshot.updated_at.as_deref()
+                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok());
+            let previous = observed_at(&existing.snapshot);
+            let incoming = observed_at(&portfolio_account.snapshot);
+            incoming > previous || (incoming == previous
+                && portfolio_account.snapshot.source == "unavailable")
+        });
         if !accounts_by_key.contains_key(&account_scope) || replace_account {
             accounts_by_key.insert(account_scope.clone(), portfolio_account);
         }
@@ -1118,4 +1122,109 @@ pub(super) fn build_upserted_job(
         ),
     );
     existing
+}
+
+// The KIS pending endpoint is scoped to the configured account and today's
+// domestic orders. Never search all dates by order number or accept a UI venue
+// as evidence of the original order.
+impl super::WatchBotManager {
+    pub(crate) async fn kis_cancel_venue(
+        &self, state: &crate::state::EngineState, user_id: &str,
+        account: &str, order_no: &str, org_no: &str, stock_code: &str,
+    ) -> Result<String, String> {
+        let today = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Seoul).date_naive();
+        let guard = self.inner.lock().await;
+        let intents = guard.workspaces.iter()
+            .filter(|(key, _)| key.user_id == user_id && key.mode == "prod")
+            .flat_map(|(_, workspace)| &workspace.jobs)
+            .flat_map(|job| &job.fills)
+            .filter(|fill| !fill.dry_run && fill.provider == "kis" && fill.profile == "prod"
+                && fill.client_intent_id.is_some()
+                && super::normalize_account_scope(&fill.account) == super::normalize_account_scope(account)
+                && fill.order_id.as_deref() == Some(order_no)
+                && (stock_code.is_empty() || fill.stock_code == stock_code)
+                && (org_no.is_empty() || fill.broker_org_no.as_deref() == Some(org_no))
+                && chrono::DateTime::parse_from_rfc3339(&fill.timestamp).ok()
+                    .is_some_and(|at| at.with_timezone(&chrono_tz::Asia::Seoul).date_naive() == today))
+            .map(|fill| fill.venue.clone()).collect::<Vec<_>>();
+        drop(guard);
+        if let Some(venue) = original_kis_cancel_venue(&intents, &[], order_no, org_no, stock_code)? {
+            return Ok(venue);
+        }
+        let orders = super::fetch_gateway_pending(&state.http, &state.gateway_internal_url,
+            user_id, "prod", "kis", "prod").await
+            .map_err(|_| "원주문 거래소 확인 실패".to_string())?;
+        original_kis_cancel_venue(&[], &orders, order_no, org_no, stock_code)?
+            .ok_or_else(|| "원주문 거래소 확인 실패".into())
+    }
+}
+
+fn original_kis_cancel_venue(
+    intents: &[Option<String>], orders: &[super::GatewayPendingOrder],
+    order_no: &str, org_no: &str, stock_code: &str,
+) -> Result<Option<String>, String> {
+    let error = || "원주문 거래소 확인 실패".to_string();
+    // Conflicting or duplicated intent identities are not evidence.
+    if intents.len() > 1 { return Err(error()); }
+    if let Some(Some(venue)) = intents.first() {
+        if !venue.trim().is_empty() {
+            return crate::kis_rest::verified_cancel_venue(venue)
+                .map(|v| Some(v.to_string())).map_err(|_| error());
+        }
+    }
+    let matches = orders.iter().filter(|row| !order_no.is_empty()
+        && row.order_no == order_no && row.unfilled_qty > 0
+        && (org_no.is_empty() || row.org_no == org_no)
+        && (stock_code.is_empty() || row.stock_code == stock_code)).collect::<Vec<_>>();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [row] => crate::kis_rest::verified_cancel_venue(&row.venue)
+            .map(|v| Some(v.to_string())).map_err(|_| error()),
+        _ => Err(error()),
+    }
+}
+
+#[cfg(test)]
+mod swp4f1_tests {
+    use super::*;
+    #[test]
+    fn swp4f2_latest_account_observation_wins_in_either_job_order() {
+        let job = |id: &str, source: &str, at: &str| -> WatchBotPersistedJob {
+            serde_json::from_value(serde_json::json!({
+                "config":{"id":id,"name":id,"strategy_name":"fixture", "dry_run":false,
+                    "execution_provider":"kiwoom","execution_profile":"prod"},
+                "account":{"source":source,"updated_at":at,"deposit":100,
+                    "available_cash":100,"total_equity":200}
+            })).unwrap()
+        };
+        let known = job("active", "gateway", "2026-10-21T02:00:00Z");
+        // Same absolute-time ordering, with a different offset representation.
+        let old = job("stopped", "unavailable", "2026-10-21T10:00:00+09:00");
+        let fresh = job("fresh-failure", "unavailable", "2026-10-21T03:00:00Z");
+        for (other, expected) in [(old, "gateway"), (fresh, "unavailable")] {
+            for jobs in [vec![known.clone(), other.clone()], vec![other.clone(), known.clone()]] {
+                let workspace = WatchBotWorkspaceFile { jobs, ..Default::default() };
+                let response = build_dashboard_response("fixture", "prod", "live-order", &workspace);
+                assert_eq!(response.account_sources.len(), 1);
+                assert_eq!(response.account_sources[0].snapshot.source, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn swp4f1_original_venue_priority_and_unknown_pending() {
+        let wire: super::super::GatewayPendingResponse = serde_json::from_value(serde_json::json!({
+            "data":{"orders":[{"order_no":"123", "org_no":"org", "stock_code":"005930",
+                "unfilled_qty":1, "venue":"NXT"}]}
+        })).unwrap();
+        let mut rows = wire.data.orders;
+        let pick = |intents: &[Option<String>], rows: &[super::super::GatewayPendingOrder]| {
+            original_kis_cancel_venue(intents, rows, "123", "org", "005930")
+        };
+        assert_eq!(pick(&[Some("SOR".into())], &rows).unwrap().as_deref(), Some("SOR"));
+        assert_eq!(pick(&[], &rows).unwrap().as_deref(), Some("NXT"));
+        rows[0].venue.clear();
+        assert_eq!(pick(&[], &rows).unwrap_err(), "원주문 거래소 확인 실패");
+        assert_eq!(pick(&[Some("KRX".into())], &rows).unwrap().as_deref(), Some("KRX"));
+    }
 }

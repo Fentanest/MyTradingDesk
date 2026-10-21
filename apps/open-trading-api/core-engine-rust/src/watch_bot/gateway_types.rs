@@ -44,17 +44,14 @@ pub(super) struct GatewayMarketStatus {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct GatewayHoldingsResponse {
-    #[serde(default)]
     pub(super) data: Vec<GatewayHolding>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct GatewayHolding {
-    #[serde(default)]
     pub(super) stock_code: String,
     #[serde(default)]
     pub(super) stock_name: String,
-    #[serde(default)]
     pub(super) quantity: u64,
     /// Broker-reported immediately sellable quantity when that account API
     /// exposes it. A missing value falls back to total account quantity only
@@ -71,16 +68,68 @@ pub(super) struct GatewayHolding {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayBalanceSummaryResponse {
+    pub(super) data: GatewayBalanceSummaryInput,
+}
+
+/// Wire values may be absent/null. Only a complete snapshot is admitted to the
+/// existing numeric sizing/accounting consumers; unknown is never converted to 0.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct GatewayBalanceSummaryInput {
+    // None = old gateway omitted the key; Some(None) = explicit unknown.
+    #[serde(default, deserialize_with = "present_settlement_deposit")]
+    pub(super) settlement_deposit: Option<Option<u64>>,
+    pub(super) deposit: Option<u64>,
+    pub(super) total_eval: Option<u64>,
+    pub(super) purchase_amount: Option<u64>,
+    pub(super) eval_amount: Option<u64>,
     #[serde(default)]
-    pub(super) data: GatewayBalanceSummary,
+    pub(super) cash_state: String,
+    #[serde(default)]
+    pub(super) valuation_status: String,
+}
+
+fn present_settlement_deposit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<u64>>, D::Error> {
+    Option::<u64>::deserialize(deserializer).map(Some)
+}
+
+impl GatewayBalanceSummaryInput {
+    pub(super) fn confirmed_domestic(self, provider: &str) -> Option<GatewayBalanceSummary> {
+        let settlement_key_absent = self.settlement_deposit.is_none();
+        let mut summary = self.confirmed()?;
+        // Older LS gateways expose D+2 cash as deposit = t0424.sunamt1.
+        // Prefer the explicit wire value, including zero. Never infer cash.
+        if provider == "ls" && settlement_key_absent {
+            summary.settlement_deposit = Some(summary.deposit);
+        }
+        Some(summary)
+    }
+
+    pub(super) fn confirmed(self) -> Option<GatewayBalanceSummary> {
+        if !matches!(self.cash_state.as_str(), "" | "actual" | "available" | "confirmed")
+            || !matches!(self.valuation_status.as_str(), "" | "complete") {
+            return None;
+        }
+        Some(GatewayBalanceSummary {
+            deposit: self.deposit?, total_eval: Some(self.total_eval?),
+            purchase_amount: self.purchase_amount?, eval_amount: self.eval_amount?,
+            settlement_deposit: self.settlement_deposit.flatten(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayBalanceSummary {
+    /// Cash on the holdings settlement basis, supplied by the gateway.
+    /// Missing/null stays unknown; it must not become zero.
+    #[serde(default)]
+    pub(super) settlement_deposit: Option<u64>,
     #[serde(default)]
     pub(super) deposit: u64,
     #[serde(default)]
-    pub(super) total_eval: u64,
+    // Overseas buying power + holdings is not confirmed account equity.
+    pub(super) total_eval: Option<u64>,
     #[serde(default)]
     pub(super) purchase_amount: u64,
     #[serde(default)]
@@ -89,18 +138,24 @@ pub(super) struct GatewayBalanceSummary {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct GatewayPendingResponse {
-    #[serde(default)]
     pub(super) data: GatewayPendingData,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayPendingData {
-    #[serde(default)]
     pub(super) orders: Vec<GatewayPendingOrder>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayPendingOrder {
+    #[serde(default)]
+    pub(super) order_no: String,
+    #[serde(default)]
+    pub(super) org_no: String,
+    /// P2-F2: original response venue, empty when the broker did not provide it.
+    #[serde(default)]
+    pub(super) venue: String,
+
     #[serde(default)]
     pub(super) stock_code: String,
     #[serde(default)]
@@ -111,7 +166,6 @@ pub(super) struct GatewayPendingOrder {
 pub(super) struct GatewayOrderHistoryResponse {
     #[serde(default)]
     pub(super) stale: bool,
-    #[serde(default)]
     pub(super) data: GatewayOrderHistoryData,
 }
 
@@ -119,7 +173,6 @@ pub(super) struct GatewayOrderHistoryResponse {
 pub(super) struct GatewayOrderHistoryData {
     #[serde(default)]
     pub(super) stale: bool,
-    #[serde(default)]
     pub(super) orders: Vec<GatewayOrderHistoryOrder>,
 }
 

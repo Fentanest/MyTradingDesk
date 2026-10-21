@@ -101,7 +101,7 @@ pub(super) fn desired_order_for_signal(
     action: &Action,
     holding_qty: u64,
     pending_qty: u64,
-    sizing: &PositionSizingSnapshot,
+    sizing: Option<&PositionSizingSnapshot>,
     size: GraphOrderSize,
     episode_base_qty: Option<u64>,
     position_adjustment: bool,
@@ -113,6 +113,16 @@ pub(super) fn desired_order_for_signal(
     }
     match action {
         Action::Buy => {
+            let Some(sizing) = sizing else {
+                return OrderDecision::Blocked {
+                    signal_label: "BUY",
+                    message: if money.is_us() {
+                        "해외 계좌 평가 기준 미확인 · 매수 보류"
+                    } else {
+                        "계좌 미확인"
+                    }.into(),
+                };
+            };
             let decision = resolve_buy_quantity(
                 config,
                 stock,
@@ -450,7 +460,7 @@ mod tests {
                 &Action::Sell,
                 0,
                 0,
-                &sizing,
+                Some(&sizing),
                 GraphOrderSize::Full,
                 None,
                 false,

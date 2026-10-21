@@ -14,43 +14,11 @@ pub(super) fn merge_workspace_account_snapshot(
     aggregate: &mut WatchBotAccountSnapshot,
     snapshot: &WatchBotAccountSnapshot,
 ) {
-    if snapshot.total_equity == 0
-        && snapshot.deposit == 0
-        && snapshot.available_cash == 0
-        && snapshot.purchase_amount == 0
-        && snapshot.eval_amount == 0
-        && snapshot.total_eval == 0
-    {
-        return;
-    }
-    if aggregate.source.trim().is_empty() {
-        aggregate.source = snapshot.source.clone();
-    }
-    if aggregate.basis.trim().is_empty() {
-        aggregate.basis = snapshot.basis.clone();
-    }
-    // Legacy callers can pass the same gateway snapshot once per strategy job.
-    // Preserve the historical de-duplication contract here; the dashboard first
-    // de-duplicates exact broker account identities and uses the additive helper
-    // below for distinct accounts.
     if snapshot.source == "gateway" {
         *aggregate = snapshot.clone();
         return;
     }
-    aggregate.deposit = aggregate.deposit.saturating_add(snapshot.deposit);
-    aggregate.purchase_amount = aggregate
-        .purchase_amount
-        .saturating_add(snapshot.purchase_amount);
-    aggregate.eval_amount = aggregate.eval_amount.saturating_add(snapshot.eval_amount);
-    aggregate.total_eval = aggregate.total_eval.saturating_add(snapshot.total_eval);
-    aggregate.available_cash = aggregate
-        .available_cash
-        .saturating_add(snapshot.available_cash);
-    aggregate.total_equity = aggregate.total_equity.saturating_add(snapshot.total_equity);
-    aggregate.updated_at = snapshot
-        .updated_at
-        .clone()
-        .or_else(|| aggregate.updated_at.clone());
+    merge_distinct_account_snapshot(aggregate, snapshot);
 }
 
 pub(super) fn merge_distinct_account_snapshot(
@@ -58,20 +26,32 @@ pub(super) fn merge_distinct_account_snapshot(
     snapshot: &WatchBotAccountSnapshot,
 ) {
     if aggregate.source.trim().is_empty() {
-        aggregate.source = "distinct_account_sum".to_string();
-        aggregate.basis = snapshot.basis.clone();
+        *aggregate = snapshot.clone();
+        aggregate.source = "distinct_account_sum".into();
+    } else {
+        aggregate.deposit = aggregate.deposit.zip(snapshot.deposit).map(|(a, b)| a.saturating_add(b));
+        aggregate.purchase_amount = aggregate.purchase_amount.zip(snapshot.purchase_amount).map(|(a, b)| a.saturating_add(b));
+        aggregate.eval_amount = aggregate.eval_amount.zip(snapshot.eval_amount).map(|(a, b)| a.saturating_add(b));
+        aggregate.total_eval = aggregate.total_eval.zip(snapshot.total_eval).map(|(a, b)| a.saturating_add(b));
+        aggregate.available_cash = aggregate.available_cash.zip(snapshot.available_cash).map(|(a, b)| a.saturating_add(b));
+        aggregate.total_equity = aggregate.total_equity.zip(snapshot.total_equity).map(|(a, b)| a.saturating_add(b));
+        aggregate.updated_at = snapshot.updated_at.clone().or(aggregate.updated_at.clone());
     }
-    aggregate.deposit = aggregate.deposit.saturating_add(snapshot.deposit);
-    aggregate.purchase_amount = aggregate
-        .purchase_amount
-        .saturating_add(snapshot.purchase_amount);
-    aggregate.eval_amount = aggregate.eval_amount.saturating_add(snapshot.eval_amount);
-    aggregate.total_eval = aggregate.total_eval.saturating_add(snapshot.total_eval);
-    aggregate.available_cash = aggregate
-        .available_cash
-        .saturating_add(snapshot.available_cash);
-    aggregate.total_equity = aggregate.total_equity.saturating_add(snapshot.total_equity);
-    aggregate.updated_at = snapshot.updated_at.clone().or(aggregate.updated_at.clone());
+    // An unknown contributor cannot become a confirmed partial sum, in either order.
+    if snapshot.source == "unavailable" || aggregate.source == "unavailable"
+        || [aggregate.deposit, aggregate.purchase_amount, aggregate.eval_amount,
+            aggregate.total_eval, aggregate.available_cash, aggregate.total_equity]
+            .iter().any(Option::is_none)
+    {
+        aggregate.source = "unavailable".into();
+        aggregate.note = Some("계좌 미확인".into());
+        aggregate.deposit = None;
+        aggregate.purchase_amount = None;
+        aggregate.eval_amount = None;
+        aggregate.total_eval = None;
+        aggregate.available_cash = None;
+        aggregate.total_equity = None;
+    }
 }
 
 pub(super) fn merge_workspace_performance(
@@ -276,11 +256,17 @@ pub(super) fn rebase_dry_run_job_for_starting_cash(
     true
 }
 
-pub(super) fn actual_account_total_equity(summary: &GatewayBalanceSummary) -> u64 {
-    if summary.total_eval > 0 {
-        summary.total_eval
+pub(super) fn actual_account_total_equity(
+    summary: &GatewayBalanceSummary,
+    account_has_holdings: bool,
+) -> Option<u64> {
+    let total_eval = summary.total_eval?;
+    if total_eval > 0 {
+        Some(total_eval)
+    } else if account_has_holdings {
+        None
     } else {
-        summary.eval_amount.saturating_add(summary.deposit)
+        summary.settlement_deposit
     }
 }
 
@@ -300,12 +286,12 @@ fn build_virtual_account_snapshot(
     WatchBotAccountSnapshot {
         source: "virtual".to_string(),
         basis: normalize_position_limit_basis(&config.position_limit_basis),
-        deposit: performance.cash_balance,
-        purchase_amount,
-        eval_amount,
-        total_eval: performance.cash_balance.saturating_add(eval_amount),
-        available_cash: performance.cash_balance,
-        total_equity: performance.cash_balance.saturating_add(eval_amount),
+        deposit: Some(performance.cash_balance),
+        purchase_amount: Some(purchase_amount),
+        eval_amount: Some(eval_amount),
+        total_eval: Some(performance.cash_balance.saturating_add(eval_amount)),
+        available_cash: Some(performance.cash_balance),
+        total_equity: Some(performance.cash_balance.saturating_add(eval_amount)),
         updated_at: Some(now_rfc3339()),
         note: Some("3003 dry-run 가상 원장 기준".to_string()),
     }
@@ -314,18 +300,24 @@ fn build_virtual_account_snapshot(
 pub(super) fn build_gateway_account_snapshot(
     config: &WatchBotJobConfig,
     summary: &GatewayBalanceSummary,
+    account_has_holdings: bool,
 ) -> WatchBotAccountSnapshot {
     WatchBotAccountSnapshot {
         source: "gateway".to_string(),
         basis: normalize_position_limit_basis(&config.position_limit_basis),
-        deposit: summary.deposit,
-        purchase_amount: summary.purchase_amount,
-        eval_amount: summary.eval_amount,
+        deposit: Some(summary.deposit),
+        purchase_amount: Some(summary.purchase_amount),
+        eval_amount: Some(summary.eval_amount),
         total_eval: summary.total_eval,
-        available_cash: summary.deposit,
-        total_equity: actual_account_total_equity(summary),
+        available_cash: resolve_job_money(&config.stocks).ok()
+            .and_then(|money| super::sizing::available_buy_cash(config, summary, money)),
+        total_equity: actual_account_total_equity(summary, account_has_holdings),
         updated_at: Some(now_rfc3339()),
-        note: Some("3004 live-order 실제 계좌 스냅샷".to_string()),
+        note: Some(if summary.total_eval.is_none() {
+            "해외 계좌 평가 기준 미확인 · 매수 보류"
+        } else {
+            "3004 live-order 실제 계좌 스냅샷"
+        }.to_string()),
     }
 }
 
