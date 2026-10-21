@@ -22,10 +22,7 @@
  * 응답 도착 → GET 완료 전 row2 삭제 → row1 부활). 그래서 `commit` 은
  * `await board.refresh()` 까지 끝난 뒤에야 `saving` 을 푼다.
  *
- * 저장 성공 후에는 실시간 보드와 **같은 localStorage 캐시**도 갱신한다
- * (`lib/watchlist-cache`). 구독목록은 서버 config 단독이 아니라 캐시와의
- * 2원 저장이고, 실시간 보드 쪽 코드가 같은 캐시를 읽기 때문이다 —
- * 서버만 갱신하면 캐시와 어긋난다.
+ * 구독목록의 정본은 서버 config 이며 브라우저 캐시는 두지 않는다.
  *
  * 훅은 `useWatchlistPreview` 하나로 묶는다 — 조회/검색/저장 상태가 서로를
  * 물고 있어서 쪼개면 화면이 어긋난다(AGENTS 규약 14).
@@ -49,13 +46,11 @@ import {
 } from "@/lib/domestic-stock-code";
 import type { WatchlistEntrySeed } from "@/lib/subscribed-stocks";
 import type { OverseasWatchlistEntry } from "@/lib/overseas-stocks";
-// 정규화·캐시는 실시간 보드 훅과 **같은 모듈**을 쓴다(키·이벤트·중복제거 규칙 공유).
+// 정규화(중복제거 규칙)는 공통 모듈을 쓴다.
 import {
   normalizeOverseasWatchlistEntries as normalizeOverseasEntries,
   normalizeWatchlistEntries as normalizeDomesticEntries,
-  persistCachedOverseasWatchlistEntries,
-  persistCachedWatchlistEntries,
-} from "@/lib/watchlist-cache";
+} from "@/lib/watchlist-normalize";
 import type { Symbol } from "@/types/symbols";
 
 /** 국장/미장 탭 — 실서비스 WatchlistSettingsMarketTab 과 같은 값. */
@@ -405,17 +400,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
       }
       setNotice({ tone: "ok", text: successText });
       // 저장 후 목록 재조회 — 서버가 정규화·정렬한 결과로 화면을 맞춘다.
-      const fresh = await board.refresh();
-      // 같은 규약으로 캐시 기록 + 통지(캐시와 서버 목록이 어긋나지 않게).
-      if (market === "domestic") {
-        persistCachedWatchlistEntries(
-          fresh?.domestic ?? (next as WatchlistEntrySeed[]),
-        );
-      } else {
-        persistCachedOverseasWatchlistEntries(
-          fresh?.overseas ?? (next as OverseasWatchlistEntry[]),
-        );
-      }
+      await board.refresh();
     } catch (error) {
       setNotice({ tone: "error", text: `저장 실패 — ${watchlistErrorText(error)}` });
     } finally {

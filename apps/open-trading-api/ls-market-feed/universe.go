@@ -316,41 +316,47 @@ func pad18(s string) string {
 	return s
 }
 
-func overseasExchange(input string) (code string, market string) {
+// overseasExchange maps a known exchange spelling to its LS exchcd and market.
+// An empty or unrecognized value is not guessed: ok is false.
+func overseasExchange(input string) (code string, market string, ok bool) {
 	switch strings.ToUpper(strings.TrimSpace(input)) {
 	case "82", "NAS", "NASD", "NASDAQ":
-		return "82", "us-nasdaq"
+		return "82", "us-nasdaq", true
 	case "81", "NYS", "NYSE":
-		return "81", "us-nyse"
+		return "81", "us-nyse", true
 	case "AMS", "AMEX":
-		return "81", "us-amex"
-	default:
-		return "82", "us-nasdaq"
+		return "81", "us-amex", true
 	}
+	return "", "", false
 }
 
+// splitOverseasEntry splits "EXCH:SYMBOL" or "82SYMBOL" into the stored exchange
+// text (empty when the entry carries none) and the upper-cased ticker.
+func splitOverseasEntry(item string) (exchange, symbol string) {
+	item = strings.ToUpper(strings.TrimSpace(item))
+	if parts := strings.SplitN(item, ":", 2); len(parts) == 2 {
+		return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	}
+	if len(item) > 2 && (strings.HasPrefix(item, "81") || strings.HasPrefix(item, "82")) {
+		return item[:2], strings.TrimSpace(item[2:])
+	}
+	return "", item
+}
+
+// ParseOverseasSymbols parses entries that carry a recognized exchange. An entry
+// without one (bare ticker, unknown exchange text) is skipped, never guessed.
 func ParseOverseasSymbols(raw []string) []Symbol {
 	out := make([]Symbol, 0, len(raw))
 	seen := map[string]bool{}
 	for _, item := range raw {
-		item = strings.ToUpper(strings.TrimSpace(item))
-		if item == "" {
-			continue
-		}
-		exchange := "NAS"
-		symbol := item
-		if parts := strings.SplitN(item, ":", 2); len(parts) == 2 {
-			exchange = parts[0]
-			symbol = parts[1]
-		} else if len(item) > 2 && (strings.HasPrefix(item, "81") || strings.HasPrefix(item, "82")) {
-			exchange = item[:2]
-			symbol = item[2:]
-		}
-		symbol = strings.TrimSpace(symbol)
+		exchange, symbol := splitOverseasEntry(item)
 		if symbol == "" {
 			continue
 		}
-		code, market := overseasExchange(exchange)
+		code, market, ok := overseasExchange(exchange)
+		if !ok {
+			continue
+		}
 		key := code + symbol
 		if seen[key] {
 			continue

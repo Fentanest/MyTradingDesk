@@ -27,6 +27,16 @@ func TestUnlistedOverseasTickerIsNotSubscribed(t *testing.T) {
 	if len(plan.Symbols) != 1 || !reflect.DeepEqual(plan.Unknown, []string{"us:WMT"}) {
 		t.Fatalf("plan: symbols=%+v unknown=%v", plan.Symbols, plan.Unknown)
 	}
+	// An unrecognized stored exchange is unknown, not NAS.
+	if got, unknown = none.resolveOverseas([]string{"XYZ:FOO"}); len(got) != 0 || !reflect.DeepEqual(unknown, []string{"us:FOO"}) {
+		t.Fatalf("unrecognized exchange: got=%+v unknown=%v", got, unknown)
+	}
+	// Same ticker: empty exchange in the watchlist, stored exchange in a bot.
+	plan = planSubscriptions(none, demandInputs{watchOverseas: []string{"WMT"}, botOverseas: []string{"NYS:WMT"}},
+		[]string{"trade"}, "unified", 0)
+	if len(plan.Symbols) != 1 || len(plan.Unknown) != 0 {
+		t.Fatalf("watchlist+bot: symbols=%+v unknown=%v", plan.Symbols, plan.Unknown)
+	}
 }
 
 func TestSWP13F2WMTMasterControl(t *testing.T) {

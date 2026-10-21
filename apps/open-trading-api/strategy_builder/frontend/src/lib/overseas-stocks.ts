@@ -16,25 +16,11 @@ function normalizeTickerSymbol(value: string) {
   return value.trim().toUpperCase();
 }
 
+/** 주문·표시 경로 전용(모르는 값은 NAS). 구독 목록에는 `recognizeOverseasExchange` 를 쓴다. */
 export function normalizeOverseasExchangeCode(
   value?: string | null,
 ): OverseasWatchlistExchange {
-  switch ((value ?? "").trim().toUpperCase()) {
-    case "NAS":
-    case "NASD":
-    case "BAQ":
-      return "NAS";
-    case "NYS":
-    case "NYSE":
-    case "BAY":
-      return "NYS";
-    case "AMS":
-    case "AMEX":
-    case "BAA":
-      return "AMS";
-    default:
-      return "NAS";
-  }
+  return recognizeOverseasExchange(value) ?? "NAS";
 }
 
 export function daytimeExchangeForOverseasMarket(
@@ -84,14 +70,40 @@ function inferOverseasSector(symbol: string, name: string) {
   return "기타";
 }
 
+/** 알려진 거래소 표기만 돌려준다. 빈 값·모르는 값은 NAS 로 추측하지 않고 null. */
+export function recognizeOverseasExchange(
+  value?: string | null,
+): OverseasWatchlistExchange | null {
+  switch ((value ?? "").trim().toUpperCase()) {
+    case "NAS":
+    case "NASD":
+    case "BAQ":
+      return "NAS";
+    case "NYS":
+    case "NYSE":
+    case "BAY":
+      return "NYS";
+    case "AMS":
+    case "AMEX":
+    case "BAA":
+      return "AMS";
+    default:
+      return null;
+  }
+}
+
+/** 거래소를 알 수 없으면 null — 구독 목록에는 추측한 거래소를 넣지 않는다. */
 export function createOverseasWatchlistEntry(input: {
   symbol: string;
   name?: string | null;
   exchange?: string | null;
   sector?: string | null;
-}): OverseasWatchlistEntry {
+}): OverseasWatchlistEntry | null {
   const symbol = normalizeTickerSymbol(input.symbol);
-  const exchange = normalizeOverseasExchangeCode(input.exchange);
+  const exchange = recognizeOverseasExchange(input.exchange);
+  if (!exchange) {
+    return null;
+  }
   const name = (input.name ?? "").trim() || symbol;
   const sector =
     (input.sector ?? "").trim() || inferOverseasSector(symbol, name);
@@ -112,9 +124,6 @@ export function createOverseasWatchlistEntry(input: {
 export function coerceOverseasWatchlistEntry(
   value: unknown,
 ): OverseasWatchlistEntry | null {
-  if (typeof value === "string") {
-    return findOverseasWatchlistEntry(value) ?? null;
-  }
   if (!value || typeof value !== "object") {
     return null;
   }
@@ -130,10 +139,7 @@ export function coerceOverseasWatchlistEntry(
       typeof row.name === "string" && row.name.trim()
         ? row.name
         : fallback?.name,
-    exchange:
-      typeof row.exchange === "string" && row.exchange.trim()
-        ? row.exchange
-        : fallback?.exchange,
+    exchange: typeof row.exchange === "string" ? row.exchange : null,
     sector:
       typeof row.sector === "string" && row.sector.trim()
         ? row.sector

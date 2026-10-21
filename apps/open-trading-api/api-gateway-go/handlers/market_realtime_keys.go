@@ -316,7 +316,7 @@ func marketRealtimeKeys(d *Deps) fiber.Handler {
 		}
 		demand := fiber.Map{}
 		for _, field := range []string{"session_subscription_budget", "demand_symbols", "demand_overflow_symbols",
-			"demand_unknown_codes", "demand_pending_removals", "demand_pending_moves"} {
+			"demand_unknown_codes", "demand_unknown_overseas", "us_manifest_loaded", "demand_pending_removals", "demand_pending_moves"} {
 			demand[field] = status[field]
 		}
 		overflow := []string{}

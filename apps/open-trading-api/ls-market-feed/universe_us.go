@@ -142,7 +142,11 @@ func LoadUSManifestSymbols(path string, types map[string]bool) ([]Symbol, error)
 			continue
 		}
 		seen[symbol] = true
-		_, market := overseasExchange(row.Exchange)
+		// exchcd (81/82) is authoritative; the text only names the market.
+		_, market, ok := overseasExchange(row.Exchange)
+		if !ok {
+			_, market, _ = overseasExchange(exchcd)
+		}
 		name := strings.TrimSpace(row.NameEn)
 		if name == "" {
 			name = symbol

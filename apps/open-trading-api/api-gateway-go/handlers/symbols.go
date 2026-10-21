@@ -814,9 +814,6 @@ func lsOverseasProbeExchanges(exgubun string) []string {
 func lsAssistSymbol(symbol string, exchange string, englishName string, koreanName string, industry string, aliases ...string) lsOverseasSymbol {
 	symbol = strings.ToUpper(strings.TrimSpace(symbol))
 	exchange = strings.ToUpper(strings.TrimSpace(exchange))
-	if exchange == "" {
-		exchange = "NAS"
-	}
 	normalizedExchange := lsOverseasExchangeFromCodes(lsOverseasExchCDForInput(exchange), exchange, "")
 	exchcd := lsOverseasExchCDForInput(normalizedExchange)
 	cleanAliases := []string{}
@@ -955,7 +952,7 @@ func lsOverseasExchangeFromCodes(exchcd string, rawExchange string, exchangeName
 	case "81":
 		return "NYS"
 	default:
-		return "NAS"
+		return "" // unknown exchange: not guessed
 	}
 }
 
@@ -965,8 +962,10 @@ func lsOverseasExchangeName(exchange string) string {
 		return "NASDAQ"
 	case "AMS":
 		return "AMEX"
-	default:
+	case "NYS":
 		return "NYSE"
+	default:
+		return ""
 	}
 }
 

@@ -268,38 +268,44 @@ func newDemandLookup(domestic, manifest []Symbol) demandLookup {
 	return lookup
 }
 
-// resolveOverseas parses EXCH:SYMBOL entries from user data (watchlist, bots).
+// resolveOverseas resolves EXCH:SYMBOL entries from user data (watchlist, bots).
 // The loaded US manifest decides the exchange and wins over the stored one. A
 // ticker the loaded manifest does not list is never guessed: it is returned in
 // unknown ("us:TICKER") and not subscribed. Only when no manifest is loaded
-// (read failure or LS_FEED_OVERSEAS_UNIVERSE=off) an entry whose exchange was
-// stored with the user's selection is subscribed as stored; an entry without an
-// exchange is unknown.
+// (read failure or LS_FEED_OVERSEAS_UNIVERSE=off) an entry whose stored exchange
+// is a recognized one is subscribed as stored; an entry with an empty or
+// unrecognized exchange is unknown.
 func (l demandLookup) resolveOverseas(entries []string) (out []Symbol, unknown []string) {
 	seen := map[string]bool{}
+	missing := map[string]bool{}
 	for _, entry := range entries {
-		parsed := ParseOverseasSymbols([]string{entry})
-		if len(parsed) == 0 {
+		exchange, ticker := splitOverseasEntry(entry)
+		if ticker == "" {
 			continue
 		}
-		symbol := parsed[0]
-		if m, ok := l.manifest[symbol.Shcode]; ok {
-			if m.RealtimeKey != symbol.RealtimeKey {
+		if m, ok := l.manifest[ticker]; ok {
+			if code, _, known := overseasExchange(exchange); known && code != strings.TrimSpace(m.RealtimeKey)[:2] {
 				log.Printf("us manifest: %s 조회 축 %q -> %q (마스터 우선)", m.Shcode,
-					strings.TrimSpace(symbol.RealtimeKey), strings.TrimSpace(m.RealtimeKey))
-				symbol.RealtimeKey = m.RealtimeKey
-				symbol.Market = m.Market
+					code, strings.TrimSpace(m.RealtimeKey))
 			}
-		} else if l.manifestLoaded || !strings.Contains(entry, ":") {
-			if id := "us:" + symbol.Shcode; !seen[id] {
-				seen[id] = true
-				unknown = append(unknown, id)
+			if !seen[m.RealtimeKey] {
+				seen[m.RealtimeKey] = true
+				out = append(out, m)
 			}
 			continue
 		}
-		if !seen[symbol.RealtimeKey] {
-			seen[symbol.RealtimeKey] = true
-			out = append(out, symbol)
+		if !l.manifestLoaded {
+			if parsed := ParseOverseasSymbols([]string{entry}); len(parsed) == 1 {
+				if !seen[parsed[0].RealtimeKey] {
+					seen[parsed[0].RealtimeKey] = true
+					out = append(out, parsed[0])
+				}
+				continue
+			}
+		}
+		if !missing[ticker] {
+			missing[ticker] = true
+			unknown = append(unknown, "us:"+ticker)
 		}
 	}
 	return out, unknown
@@ -438,6 +444,21 @@ func planSessions(lookup demandLookup, in demandInputs, kinds []string, mode str
 		append(domestic(in.botDomestic, &no), overseas(in.botOverseas, &no)...),
 		deskCandidates,
 	}
+	// A ticker another demand source (e.g. a bot with a stored exchange) makes
+	// subscribable is not unknown just because one source lacked an exchange.
+	wanted := map[string]bool{}
+	for _, tier := range tiers {
+		for _, candidate := range tier {
+			wanted[candidate.key] = true
+		}
+	}
+	kept := plan.Unknown[:0]
+	for _, id := range plan.Unknown {
+		if !strings.HasPrefix(id, "us:") || !wanted[id] {
+			kept = append(kept, id)
+		}
+	}
+	plan.Unknown = kept
 	fits := func(index int, candidate demandCandidate) (int, bool) {
 		cost := plan.Sessions[index].Spec.cost(candidate.symbol, in.botLive[candidate.key], kinds, mode)
 		return cost, cost > 0 && plan.Sessions[index].Registrations+cost <= plan.Sessions[index].Spec.Budget

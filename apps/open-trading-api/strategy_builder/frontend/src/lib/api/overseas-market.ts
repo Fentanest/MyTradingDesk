@@ -2413,14 +2413,14 @@ export async function searchOverseasWatchlistEntries(
         if (!symbol.trim()) {
           continue;
         }
-        addEntry(
-          createOverseasWatchlistEntry({
-            symbol,
-            name: item.name || item.korean_name || item.english_name || symbol,
-            exchange: item.exchange,
-            sector: item.sector || item.industry,
-          }),
-        );
+        // 서버 결과에 인식 가능한 거래소가 없으면 추측하지 않고 후보에서 뺀다.
+        const entry = createOverseasWatchlistEntry({
+          symbol,
+          name: item.name || item.korean_name || item.english_name || symbol,
+          exchange: item.exchange,
+          sector: item.sector || item.industry,
+        });
+        if (entry) addEntry(entry);
       }
     } catch {
       // Local results are partial when the server search failed.

@@ -150,6 +150,10 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
   const pendingMoves = Number(data?.demand?.demand_pending_moves ?? 0);
   const pendingRemovals = Number(data?.demand?.demand_pending_removals ?? 0);
   const overflow = Number(data?.demand?.demand_overflow_symbols ?? 0);
+  // 값이 없으면 모르는 것이다 — 0 으로 보이지 않게 필드가 있을 때만 숫자를 보인다.
+  const unknownUsRaw = data?.demand?.demand_unknown_overseas;
+  const unknownUs = unknownUsRaw === undefined ? null : Number(unknownUsRaw);
+  const usManifestMissing = data?.demand?.us_manifest_loaded === "false";
   const displayedSymbols = new Set([
     ...(data?.overflow ?? []),
     ...keys.flatMap((key) => (key.sessions ?? []).flatMap((session) => (session.symbols ?? []).map((symbol) => symbol.id))),
@@ -209,6 +213,10 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
         <span className="ds-data-sm">LS 키 {lsCount}개</span>
         <span className="ds-data-sm">한투 키 {kisCount}개</span>
         <span className={`ds-data-sm ${overflow > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow}</span>
+        {usManifestMissing && <span className="ds-data-sm ds-down">미장 종목 마스터 없음</span>}
+        {unknownUs !== null && Number.isFinite(unknownUs) && (
+          <span className={`ds-data-sm ${unknownUs > 0 ? "ds-down" : ""}`}>미확인 미장 {unknownUs}종목</span>
+        )}
         <span className={`ds-data-sm ${(recentErrors ?? 0) > 0 ? "ds-down" : ""}`}>최근 오류 {recentErrors ?? 0}</span>
       </div>
       <p className="ds-caption" style={{ marginTop: 6 }}>
