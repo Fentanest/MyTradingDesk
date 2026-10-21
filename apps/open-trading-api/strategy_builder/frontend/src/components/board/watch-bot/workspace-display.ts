@@ -181,6 +181,8 @@ export function watchBotMessage(message?: string | null): string {
   if (!message) return "—";
   const replaced = message.replace(/\b(?:BUY|SELL|HOLD|market_session|dry-run|live-order|roe|operating_margin)\b/g,
     (term) => term === "market_session" ? "거래 시간" : watchBotStatusLabel(term))
+    // 이미 저장된 옛 사건·점검 문구도 현재 문구로 보인다(SW-INT2-F2 N7).
+    .replace(/레거시 실주문 잡의 기존 자동 의미와 새 수동 기본을 운영자가 확정해야 합니다\./g, "기존 실전 작업의 승인 방식을 확인하세요. 자동 승인 유지 또는 수동 승인을 선택해야 주문할 수 있습니다.")
     .replace(/주문이력 대사/g, "주문 내역 확인")
     .replace(/원장/g, "거래 기록").replace(/캐시/g, "임시 저장 자료")
     .replace(/폴백/g, "대체 처리").replace(/가드/g, "보호 조건");

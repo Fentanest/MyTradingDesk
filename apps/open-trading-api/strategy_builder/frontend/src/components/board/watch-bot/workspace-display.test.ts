@@ -134,3 +134,10 @@ test("P4: 계좌 미확인과 확인된 0을 구분한다", () => {
   assert.equal(watchBotAccountMoney(0, "KRW"), "0원");
   assert.equal(watchBotAccountMoney(123, "KRW"), "123원");
 });
+
+test("SW-INT2-F2 N7: 저장된 옛 승인 방식 문구는 현재 문구로 보인다", () => {
+  assert.equal(
+    watchBotMessage("레거시 실주문 잡의 기존 자동 의미와 새 수동 기본을 운영자가 확정해야 합니다."),
+    "기존 실전 작업의 승인 방식을 확인하세요. 자동 승인 유지 또는 수동 승인을 선택해야 주문할 수 있습니다.",
+  );
+});
