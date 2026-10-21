@@ -220,6 +220,7 @@ func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"] = "조회 실패"
 			stale["status"] = "error"
@@ -233,6 +234,7 @@ func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"] = "조회 실패"
 			stale["status"] = "error"
@@ -298,6 +300,7 @@ func (kisBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "조회 실패", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -310,6 +313,7 @@ func (kisBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "조회 실패", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)

@@ -434,6 +434,7 @@ func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 				"total_eval_formatted":  strconv.Itoa(asInt(row["tot_evlu_amt"])),
 				"profit_loss_formatted": strconv.Itoa(asInt(row["evlu_pfls_smtl_amt"])),
 			}
+			addSettlementDeposit(summary, row, "prvs_rcdl_excc_amt")
 			summary["deposit_formatted"] = formatWon(summary["deposit"])
 			summary["total_eval_formatted"] = formatWon(summary["total_eval"])
 			summary["profit_loss_formatted"] = formatSignedWon(summary["profit_loss"])
@@ -444,15 +445,57 @@ func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 
 func defaultBalanceSummary() fiber.Map {
 	return fiber.Map{
-		"deposit":               0,
-		"total_eval":            0,
-		"purchase_amount":       0,
-		"eval_amount":           0,
-		"profit_loss":           0,
-		"deposit_formatted":     formatWon(0),
-		"total_eval_formatted":  formatWon(0),
-		"profit_loss_formatted": formatSignedWon(0),
+		"settlement_deposit":       nil,
+		"settlement_deposit_state": "missing",
+		"deposit":                  0,
+		"total_eval":               0,
+		"purchase_amount":          0,
+		"eval_amount":              0,
+		"profit_loss":              0,
+		"deposit_formatted":        formatWon(0),
+		"total_eval_formatted":     formatWon(0),
+		"profit_loss_formatted":    formatSignedWon(0),
 	}
+}
+
+// addSettlementDeposit exposes only whole, non-negative KRW as a JSON integer.
+// It deliberately does not change display deposit or total valuation semantics.
+func addSettlementDeposit(summary fiber.Map, row map[string]any, keys ...string) {
+	summary["settlement_deposit"], summary["settlement_deposit_state"] = nil, "missing"
+	value := firstMapValue(row, keys...)
+	if value == nil {
+		return
+	}
+	raw := strings.ReplaceAll(strings.TrimSpace(fmt.Sprint(value)), ",", "")
+	if number, ok := value.(float64); ok {
+		raw = strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	if raw == "" {
+		return
+	}
+	if strings.HasPrefix(raw, "-") {
+		summary["settlement_deposit_state"] = "negative"
+		return
+	}
+	amount, err := strconv.ParseUint(strings.TrimPrefix(raw, "+"), 10, 64)
+	if err != nil {
+		summary["settlement_deposit_state"] = "invalid"
+		return
+	}
+	summary["settlement_deposit"], summary["settlement_deposit_state"] = amount, "actual"
+}
+
+// The cache is shallow-cloned by callers. Copy both nested maps before clearing
+// executable cash on a failed refresh, retaining the last display observation.
+func clearStaleSettlementDeposit(payload fiber.Map) {
+	data := cloneMarketPayload(fiber.Map(asMap(payload["data"])))
+	summary := data
+	if nested := asMap(data["deposit"]); nested != nil {
+		summary = cloneMarketPayload(fiber.Map(nested))
+		data["deposit"] = summary
+	}
+	summary["settlement_deposit"], summary["settlement_deposit_state"] = nil, "unavailable"
+	payload["data"] = data
 }
 
 func normalizedBuyable(trID string, raw []byte, code string, price int) (fiber.Map, error) {

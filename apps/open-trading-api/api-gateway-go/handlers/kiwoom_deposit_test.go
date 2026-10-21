@@ -56,18 +56,22 @@ func TestSWP2F6KiwoomDeposit(t *testing.T) {
 				return kiwoomOrderAccount(c, d, "prod")
 			})
 			for _, tc := range []struct {
-				name        string
-				body        string
-				wantDeposit any
-				wantTotal   any
+				name           string
+				body           string
+				wantDeposit    any
+				wantTotal      any
+				wantSettlement any
 			}{
-				{"cash_failure", cashBody, nil, nil},
-				{"empty_deposit", `{"return_code":0,"entr":"","d2_entra":"77"}`, nil, nil},
-				{"invalid_deposit", `{"return_code":0,"entr":"bad"}`, nil, nil},
-				{"missing_d2", `{"return_code":0,"entr":"25"}`, float64(25), nil},
+				{"cash_failure", cashBody, nil, nil, nil},
+				{"empty_deposit", `{"return_code":0,"entr":"","d2_entra":"77"}`, nil, nil, float64(77)},
+				{"invalid_deposit", `{"return_code":0,"entr":"bad"}`, nil, nil, nil},
+				{"missing_d2", `{"return_code":0,"entr":"25"}`, float64(25), nil, nil},
+				{"zero_d2", `{"return_code":0,"entr":"25","d2_entra":"0"}`, float64(25), float64(100), float64(0)},
+				{"invalid_d2", `{"return_code":0,"entr":"25","d2_entra":"bad"}`, float64(25), nil, nil},
+				{"negative_d2", `{"return_code":0,"entr":"25","d2_entra":"-1"}`, float64(25), float64(99), nil},
 				// Today's 100 purchase is already held, but not deducted from D+0 cash.
-				{"unsettled_buy", `{"return_code":0,"entr":"000000000000125","d2_entra":"25"}`, float64(125), float64(125)},
-				{"settled_control", `{"return_code":0,"entr":"25","d2_entra":"25"}`, float64(25), float64(125)},
+				{"unsettled_buy", `{"return_code":0,"entr":"000000000000125","d2_entra":"25"}`, float64(125), float64(125), float64(25)},
+				{"settled_control", `{"return_code":0,"entr":"25","d2_entra":"25"}`, float64(25), float64(125), float64(25)},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					cashBody = tc.body
@@ -90,6 +94,12 @@ func TestSWP2F6KiwoomDeposit(t *testing.T) {
 					}()
 					if cashCalls != before+1 || status != 200 || body["status"] != "success" || summary["eval_amount"] != float64(100) || summary["deposit"] != tc.wantDeposit || summary["total_eval"] != tc.wantTotal {
 						t.Fatalf("cash request/summary mismatch: calls=%d status=%d body=%v", cashCalls, status, body)
+					}
+					if value, exists := summary["settlement_deposit"]; !exists || value != tc.wantSettlement {
+						t.Fatalf("settlement=%v exists=%v, want %v", value, exists, tc.wantSettlement)
+					}
+					if tc.name == "negative_d2" && summary["settlement_deposit_state"] != "negative" {
+						t.Fatal("negative settlement must carry a state")
 					}
 					wantState := "actual"
 					if tc.wantDeposit == nil {

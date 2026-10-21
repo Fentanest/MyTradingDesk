@@ -44,6 +44,7 @@ func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("kiwoom", "kt00018", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "조회 실패", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -182,6 +183,7 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("kiwoom", "kt00018", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "조회 실패", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -417,6 +419,7 @@ func kiwoomEvaluationBalance(c *fiber.Ctx, d *Deps, profile string) ([]byte, map
 // Total valuation adds d2_entra (B89:G89), so unsettled buys are counted once.
 // Keep a failed/missing leg unknown and out of the complete account cache.
 func kiwoomAddDeposit(c *fiber.Ctx, d *Deps, profile string, raw map[string]any, summary fiber.Map) error {
+	summary["settlement_deposit"], summary["settlement_deposit_state"] = nil, "unavailable"
 	summary["deposit"], summary["total_eval"] = nil, nil
 	summary["cash_state"], summary["valuation_status"] = "unavailable", "partial"
 	_, cash, err := d.Kiwoom.Call(c.UserContext(), profile, "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
@@ -424,6 +427,7 @@ func kiwoomAddDeposit(c *fiber.Ctx, d *Deps, profile string, raw map[string]any,
 		logBrokerReadFailure("kiwoom", "kt00001", err)
 		return err
 	}
+	addSettlementDeposit(summary, cash, "d2_entra")
 	deposit, valid := portfolioRequiredNumber(cash, "entr")
 	if !valid {
 		return fmt.Errorf("kiwoom deposit unavailable")
@@ -469,9 +473,11 @@ func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 	evalAmount := mapFirstInt(summarySource, "tot_evlt_amt")
 	profitLoss := mapFirstInt(summarySource, "tot_evlt_pl", "profit_loss")
 	return holdings, fiber.Map{
-		"purchase_amount": purchaseAmount,
-		"eval_amount":     evalAmount,
-		"profit_loss":     profitLoss,
+		"settlement_deposit":       nil,
+		"settlement_deposit_state": "unavailable",
+		"purchase_amount":          purchaseAmount,
+		"eval_amount":              evalAmount,
+		"profit_loss":              profitLoss,
 	}
 }
 

@@ -38,6 +38,7 @@ func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("ls", "t0424", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "조회 실패", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -211,6 +212,7 @@ func lsOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("ls", "t0424", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "조회 실패", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -439,6 +441,7 @@ func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map) {
 		"profit_loss":           profitLoss,
 		"profit_loss_formatted": formatSignedWon(profitLoss),
 	}
+	addSettlementDeposit(summary, summarySource, "sunamt1", "Sunamt1")
 	if deposit, state := portfolioCashValue(summarySource, "sunamt1", "Sunamt1"); state == portfolioCashActual {
 		depositInt := int64(deposit)
 		summary["deposit"] = depositInt

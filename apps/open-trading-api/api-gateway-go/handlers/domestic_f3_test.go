@@ -56,7 +56,7 @@ func TestSWP2F3AccountObservationTime(t *testing.T) {
 					switch r.URL.Path {
 					case "/uapi/domestic-stock/v1/trading/inquire-balance":
 						w.Header().Set("tr_cont", "D")
-						fmt.Fprint(w, `{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"17"}]}`)
+						fmt.Fprint(w, `{"rt_cd":"0","output1":[],"output2":[{"dnca_tot_amt":"17","prvs_rcdl_excc_amt":"17"}]}`)
 					case "/api/dostk/acnt":
 						fmt.Fprint(w, `{"return_code":0,"entr":"17","d2_entra":"17","tot_evlt_amt":"0","acnt_evlt_remn_indv_tot":[]}`)
 					case "/api/v1/holdings":
@@ -125,7 +125,13 @@ func TestSWP2F3AccountObservationTime(t *testing.T) {
 			if status != 502 || body["stale"] != true || body["status"] != "error" || asMap(body["data"])["cached_at"] != stamp || calls.Load() <= reads {
 				t.Fatal("failed refresh lost or replaced the last successful observation")
 			}
+			if summary := asMap(asMap(body["data"])["deposit"]); summary["settlement_deposit"] != nil || summary["settlement_deposit_state"] != "unavailable" {
+				t.Fatal("failed account refresh retained executable settlement cash")
+			}
 			status, body = sweepResponse(t, app, "/balance?execution_provider="+provider)
+			if summary := asMap(body["data"]); summary["settlement_deposit"] != nil || summary["settlement_deposit_state"] != "unavailable" {
+				t.Fatal("failed balance refresh retained executable settlement cash")
+			}
 			if status != 502 || body["stale"] != true || body["status"] != "error" || asMap(body["data"])["cached_at"] != balanceStamp {
 				t.Fatal("failed balance refresh lost or replaced the last successful observation")
 			}

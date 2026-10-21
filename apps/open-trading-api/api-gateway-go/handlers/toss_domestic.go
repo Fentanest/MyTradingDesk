@@ -47,6 +47,7 @@ func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "조회 실패", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -191,6 +192,7 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
+			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "조회 실패", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -434,11 +436,13 @@ func tossNormalizeHoldings(raw map[string]any, cash *int, cashErr error) ([]fibe
 		profitAmount = tossKRWAmount(profitLoss["amount"])
 	}
 	summary := fiber.Map{
-		"purchase_amount":       purchaseAmount,
-		"eval_amount":           evalAmount,
-		"profit_loss":           profitAmount,
-		"profit_loss_formatted": formatSignedWon(profitAmount),
-		"cash_basis":            "toss_krw_buying_power",
+		"settlement_deposit":       nil,
+		"settlement_deposit_state": "unavailable",
+		"purchase_amount":          purchaseAmount,
+		"eval_amount":              evalAmount,
+		"profit_loss":              profitAmount,
+		"profit_loss_formatted":    formatSignedWon(profitAmount),
+		"cash_basis":               "toss_krw_buying_power",
 	}
 	// eval_amount is the confirmed holdings subtotal, including when cash is unknown.
 	if cash == nil {
