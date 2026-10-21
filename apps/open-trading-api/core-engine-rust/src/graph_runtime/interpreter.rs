@@ -739,6 +739,8 @@ impl ReplayIndicatorCache {
     }
 }
 
+// Preserve the existing isolated operand test entrypoint without a preview axis.
+#[cfg(test)]
 fn operand_series<'cache>(
     data: &Map<String, Value>,
     prefix: &str,
@@ -747,6 +749,20 @@ fn operand_series<'cache>(
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
     state: &BTreeMap<String, Value>,
+) -> Cow<'cache, [f64]> {
+    operand_series_with_alignment(data, prefix, candles, indicator_cache, series_context,
+        fundamentals, state, None)
+}
+
+fn operand_series_with_alignment<'cache>(
+    data: &Map<String, Value>,
+    prefix: &str,
+    candles: &[Candle],
+    indicator_cache: &'cache HashMap<String, Vec<f64>>,
+    series_context: Option<&RuntimeSeriesContext>,
+    fundamentals: &BTreeMap<String, f64>,
+    state: &BTreeMap<String, Value>,
+    alignment: Option<&[Candle]>,
 ) -> Cow<'cache, [f64]> {
     let operand_type = read_string(data, &format!("{prefix}_type")).unwrap_or_default();
     match operand_type.as_str() {
@@ -805,7 +821,7 @@ fn operand_series<'cache>(
             Cow::Owned(if std::ptr::eq(source_candles, candles) {
                 source_series
             } else {
-                align_series_to_base(source_candles, &source_series, candles, false)
+                align_series_to_base(source_candles, &source_series, alignment.unwrap_or(candles), false)
             })
         }
         "value" => {
@@ -1104,39 +1120,46 @@ fn evaluate_scoped_condition_node(
     state: &BTreeMap<String, Value>,
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
-    replay_original: Option<(&[Candle], &RuntimeSeriesContext)>,
+    replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
 ) -> Result<bool, String> {
+    let base_decisions = replay_alignment.map(|(axis, _)| axis).unwrap_or(candles);
+    let original_base = candles;
     let base_timeframe = series_context.map(|c| c.base_timeframe.as_str()).unwrap_or("1d");
     let Some(series_ref) = auxiliary_closed_offset_ref(node, base_timeframe) else {
-        return evaluate_condition_node(
+        return evaluate_condition_node_with_alignment(
             node, candles, indicator_cache, state, &plan.params, series_context, fundamentals,
+            replay_alignment.map(|(axis, _)| axis),
         );
     };
     let Some(source) = series_context.and_then(|context| context.series.get(&series_ref)) else {
         return Ok(false);
     };
-    let end = candles.last().map(|c| c.ts).unwrap_or(i64::MIN);
-    let base_decisions = candles;
+    let end = base_decisions.last().map(|c| c.ts).unwrap_or(i64::MIN);
     let candles = &source[..source.partition_point(|c| c.ts <= end)];
     let aliases: Vec<_> = ["left_indicator_alias", "right_indicator_alias"].iter()
         .filter_map(|key| read_string(&node.data, key)).collect();
     let scoped_cache = plan.nodes.values()
         .filter(|n| n.kind == "indicator")
         .filter(|n| read_string(&n.data, "alias").is_some_and(|a| aliases.contains(&a)))
-        .filter_map(|n| match (replay_original, series_context) {
-            (Some((base, original)), Some(visible)) => indicator_node_series_for_mode(
-                n, &plan.params, base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }),
+        .filter_map(|n| match (replay_alignment, series_context) {
+            (Some((_, original)), Some(visible)) => indicator_node_series_for_mode(
+                n, &plan.params, original_base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }),
             ),
             _ => indicator_node_series_for_mode(
                 n, &plan.params, candles, series_context, false, Some(end), None,
             ),
         })
         .collect();
-    evaluate_condition_node(
-        node, candles, &scoped_cache, state, &plan.params, series_context, fundamentals,
+    let original_source = replay_alignment
+        .and_then(|(_, original)| original.series.get(&series_ref))
+        .map(|rows| &rows[..candles.len()]).unwrap_or(candles);
+    evaluate_condition_node_with_alignment(
+        node, original_source, &scoped_cache, state, &plan.params, series_context, fundamentals,
+        Some(candles),
     )
 }
 
+#[cfg(test)]
 fn evaluate_condition_node(
     node: &RuntimeGraphNode,
     candles: &[Candle],
@@ -1145,6 +1168,20 @@ fn evaluate_condition_node(
     params: &BTreeMap<String, Value>,
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
+) -> Result<bool, String> {
+    evaluate_condition_node_with_alignment(node, candles, indicator_cache, state, params,
+        series_context, fundamentals, None)
+}
+
+fn evaluate_condition_node_with_alignment(
+    node: &RuntimeGraphNode,
+    candles: &[Candle],
+    indicator_cache: &HashMap<String, Vec<f64>>,
+    state: &BTreeMap<String, Value>,
+    params: &BTreeMap<String, Value>,
+    series_context: Option<&RuntimeSeriesContext>,
+    fundamentals: &BTreeMap<String, f64>,
+    alignment: Option<&[Candle]>,
 ) -> Result<bool, String> {
     let mode = read_string(&node.data, "mode").unwrap_or_else(|| "condition".to_string());
     if mode == "expression" {
@@ -1195,7 +1232,7 @@ fn evaluate_condition_node(
                 _ => left == right,
             });
     }
-    let left = operand_series(
+    let left = operand_series_with_alignment(
         &node.data,
         "left",
         candles,
@@ -1203,8 +1240,9 @@ fn evaluate_condition_node(
         series_context,
         fundamentals,
         state,
+        alignment,
     );
-    let right = operand_series(
+    let right = operand_series_with_alignment(
         &node.data,
         "right",
         candles,
@@ -1212,6 +1250,7 @@ fn evaluate_condition_node(
         series_context,
         fundamentals,
         state,
+        alignment,
     );
     let Some(index) = condition_cursor_index(&node.data, candles) else {
         return Ok(false);
@@ -1698,7 +1737,8 @@ struct EvalSession<'a> {
     plan: &'a RuntimeGraphPlan,
     candles: &'a [Candle],
     series_context: Option<&'a RuntimeSeriesContext>,
-    replay_original: Option<(&'a [Candle], &'a RuntimeSeriesContext)>,
+    /// Preview settlement axis plus original source labels for scoped calculations.
+    replay_alignment: Option<(&'a [Candle], &'a RuntimeSeriesContext)>,
     /// Shared, read-only indicator cache. The cache is a pure function of
     /// (plan, candles, series_context) — never of `state` — so every session of
     /// one evaluation cycle shares a single borrowed instance instead of
@@ -1724,7 +1764,7 @@ impl<'a> EvalSession<'a> {
             plan,
             candles,
             series_context,
-            replay_original: None,
+            replay_alignment: None,
             indicator_cache,
             state,
             fundamentals,
@@ -1817,7 +1857,7 @@ impl<'a> EvalSession<'a> {
                             self.state,
                             self.series_context,
                             self.fundamentals,
-                            self.replay_original,
+                            self.replay_alignment,
                         )
                         .unwrap_or(false)
                     } else {
@@ -2162,6 +2202,8 @@ pub(crate) fn evaluate_graph_plan_with_prepared_cache(
 }
 
 /// Calendar-aligned preview entrypoint; live evaluation remains unchanged.
+/// Original bar labels drive all evaluation/state time semantics. Settlement
+/// timestamps are only the cutoff/alignment axis for auxiliary reads.
 pub(crate) fn evaluate_graph_plan_with_visibility(
     plan: &RuntimeGraphPlan,
     row: &WatchBotStockRuntime,
@@ -2171,8 +2213,9 @@ pub(crate) fn evaluate_graph_plan_with_visibility(
     cache: &HashMap<String, Vec<f64>>,
 ) -> Result<RuntimeGraphSignal, String> {
     evaluate_graph_plan_with_prepared_cache_internal(
-        plan, row, decisions, Some(visible), &BTreeMap::new(), cache,
-        &legacy_bar_cycle_entrypoints(plan), &BTreeMap::new(), true, None, Some(original),
+        plan, row, original.0, Some(visible), &BTreeMap::new(), cache,
+        &legacy_bar_cycle_entrypoints(plan), &BTreeMap::new(), true, None,
+        Some((decisions, original.1)),
     )
 }
 
@@ -2187,7 +2230,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     event_values: &BTreeMap<String, Value>,
     legacy_bar_cycle: bool,
     session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
-    replay_original: Option<(&[Candle], &RuntimeSeriesContext)>,
+    replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
 ) -> Result<RuntimeGraphSignal, String> {
     if active_entrypoints.is_empty() {
         return Ok(RuntimeGraphSignal {
@@ -2234,7 +2277,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             fundamentals,
             active_entrypoints,
         );
-        state_session.replay_original = replay_original;
+        state_session.replay_alignment = replay_alignment;
         let mut pass_updates = BTreeMap::new();
 
         for action in &actions {
@@ -2272,7 +2315,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         active_entrypoints,
     );
 
-    session.replay_original = replay_original;
+    session.replay_alignment = replay_alignment;
     for action in &actions {
         let kind = read_string(&action.data, "action").unwrap_or_default();
         if kind == "set_state" || !session.evaluate_node(&action.id).reached {

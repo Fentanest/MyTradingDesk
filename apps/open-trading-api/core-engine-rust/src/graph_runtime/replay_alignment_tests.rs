@@ -181,7 +181,7 @@ fn longer_auxiliary_minutes_wait_for_end_s2() {
                         &plan
                     )
                     .unwrap(),
-                    1
+                    0
                 );
             }
         }
@@ -270,5 +270,191 @@ fn period_and_divergence_visibility_table_s3_s4() {
             assert_eq!(orders, expected, "{tf} {at}");
         }
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn forming_daily_cannot_see_final_close_at_1000_b1() {
+    let root = fixture("b1");
+    for direct in [false, true] {
+        let mut plan = plan("kospi", "1d", direct, 0);
+        plan.nodes
+            .get_mut("legacy_entry_condition_1")
+            .unwrap()
+            .data
+            .insert("candle_reference".into(), serde_json::json!("forming"));
+        let orders = run(
+            &root,
+            "J",
+            "15m",
+            ts("2026-10-02T10:00:00+09:00"),
+            RuntimeSeriesRef::new("kospi", "1d"),
+            vec![bar(day("2026-10-01"), 100.), bar(day("2026-10-02"), 200.)],
+            &plan,
+        )
+        .unwrap();
+        println!("B1 forming 10:00 direct={direct} orders={orders}");
+        assert_eq!(
+            orders, 0,
+            "a historical forming reference cannot observe the final close"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn preview_keeps_original_evaluation_time_b2() {
+    use crate::graph_runtime::interpreter::{
+        evaluate_graph_plan_with_prepared_cache, evaluate_graph_plan_with_visibility,
+    };
+    use crate::graph_runtime::model::{build_plan, RuntimeGraphEdge, RuntimeGraphNode};
+    use serde_json::Value;
+    let node = |id: &str, kind: &str, data: Value| RuntimeGraphNode {
+        id: id.into(),
+        kind: kind.into(),
+        title: id.into(),
+        data: data.as_object().unwrap().clone(),
+    };
+    let plan = build_plan(
+        "bar_close".into(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        Default::default(),
+        vec![
+            node(
+                "trigger",
+                "trigger",
+                serde_json::json!({"trigger":"bar_close"}),
+            ),
+            node(
+                "risk",
+                "risk",
+                serde_json::json!({"rule":"time_window_guard","after":"09:00","before":"14:50"}),
+            ),
+            node("sell", "action", serde_json::json!({"action":"sell"})),
+        ],
+        vec![
+            RuntimeGraphEdge {
+                source: "trigger".into(),
+                target: "risk".into(),
+                branch: None,
+            },
+            RuntimeGraphEdge {
+                source: "risk".into(),
+                target: "sell".into(),
+                branch: Some("true".into()),
+            },
+        ],
+    )
+    .unwrap();
+    let row = WatchBotStockRuntime {
+        graph_state: BTreeMap::from([("position_state".into(), Value::from("in_position"))]),
+        ..Default::default()
+    };
+    let root = fixture("b2");
+    let original = RuntimeSeriesContext {
+        base_timeframe: "15m".into(),
+        series: HashMap::from([(
+            RuntimeSeriesRef::new("kospi", "1d"),
+            vec![bar(day("2026-10-02"), 100.)],
+        )]),
+        ..Default::default()
+    };
+    let cache = HashMap::new();
+    // Reviewer counterexample, then a normal control outside the window.
+    for (at, expected) in [
+        ("2026-10-02T14:45:00+09:00", Action::Hold),
+        ("2026-10-02T15:00:00+09:00", Action::Sell),
+    ] {
+        let candles = vec![bar(ts(at), 100.)];
+        let (decisions, visible) = crate::watch_bot::history::preview_visibility(
+            root.to_str().unwrap(),
+            "005930",
+            "J",
+            "2026-10-03T12:00:00Z".parse().unwrap(),
+            &plan,
+            &candles,
+            &original,
+        )
+        .unwrap();
+        assert_eq!(decisions[0].ts - candles[0].ts, 900);
+        let plain = evaluate_graph_plan_with_prepared_cache(
+            &plan,
+            &row,
+            &candles,
+            None,
+            &BTreeMap::new(),
+            &cache,
+        )
+        .unwrap();
+        let preview = evaluate_graph_plan_with_visibility(
+            &plan,
+            &row,
+            &decisions,
+            (&candles, &original),
+            &visible,
+            &cache,
+        )
+        .unwrap();
+        println!(
+            "B2 {at} plain={:?} auxiliary={:?}",
+            plain.action, preview.action
+        );
+        assert_eq!(
+            std::mem::discriminant(&plain.action),
+            std::mem::discriminant(&expected)
+        );
+        assert_eq!(
+            std::mem::discriminant(&preview.action),
+            std::mem::discriminant(&expected),
+            "auxiliary data must not move evaluation time"
+        );
+    }
+    // Entry timestamps feed later holding-time rules and must retain the bar label too.
+    let buy = build_plan(
+        "bar_close".into(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        Default::default(),
+        vec![
+            node(
+                "trigger",
+                "trigger",
+                serde_json::json!({"trigger":"bar_close"}),
+            ),
+            node("buy", "action", serde_json::json!({"action":"buy"})),
+        ],
+        vec![RuntimeGraphEdge {
+            source: "trigger".into(),
+            target: "buy".into(),
+            branch: None,
+        }],
+    )
+    .unwrap();
+    let candles = vec![bar(ts("2026-10-02T14:45:00+09:00"), 100.)];
+    let (decisions, visible) = crate::watch_bot::history::preview_visibility(
+        root.to_str().unwrap(),
+        "005930",
+        "J",
+        "2026-10-03T12:00:00Z".parse().unwrap(),
+        &buy,
+        &candles,
+        &original,
+    )
+    .unwrap();
+    let signal = evaluate_graph_plan_with_visibility(
+        &buy,
+        &WatchBotStockRuntime::default(),
+        &decisions,
+        (&candles, &original),
+        &visible,
+        &cache,
+    )
+    .unwrap();
+    assert!(matches!(signal.action, Action::Buy));
+    assert_eq!(
+        signal.post_fill_state_updates.get("entry_time"),
+        Some(&Value::from(candles[0].ts))
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
