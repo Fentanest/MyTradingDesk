@@ -37,7 +37,8 @@ import {
   CANDLESTICK_SIGNAL_OPTIONS,
 } from "@/types/builder";
 import { CANDLESTICK_PATTERNS } from "@/lib/builder/constants";
-import { paramInputNumber, refDisplay, unresolvedRefLabel } from "../builder-workspace-model";
+import { numericInputDisplay, operandForDisplay, refDisplay, refOptionLabel, unresolvedRefLabel } from "../builder-workspace-model";
+import type { ParamValue } from "@/types/file";
 import {
   CANDLE_REFERENCE_OPTIONS,
   PRICE_FIELDS,
@@ -516,6 +517,7 @@ export function ConditionBuilder({
                 onMoveDown={() => handleMoveCondition(index, 1)}
                 canMoveUp={index > 0}
                 canMoveDown={index < conditionGroup.conditions.length - 1}
+                runtimeParams={runtimeParams}
               />
             ) : (
               <ConditionCard
@@ -915,10 +917,14 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
   const target = refDisplay(current.seriesTarget, runtimeParams);
   const timeframe = refDisplay(current.timeframe, runtimeParams);
   const reference = refDisplay(current.reference, runtimeParams);
-  const offsetRef = refDisplay(current.offsetBars, runtimeParams);
-  const offsetBars = paramInputNumber(current.offsetBars, 1, runtimeParams) ?? 1;
-  const refOption = (shown: { value: string; unresolved: string | null }) =>
-    shown.unresolved ? <option value={shown.value}>{unresolvedRefLabel(shown.unresolved)}</option> : null;
+  // F8: 이전 봉 수는 참조를 1 로 덮지 않는다(못 풀거나 숫자가 아니면 빈칸에 사실 문구).
+  const offsetInput = numericInputDisplay(current.offsetBars, 1, runtimeParams);
+  const offsetBars = offsetInput.value === "" ? 1 : offsetInput.value;
+  // F8: 참조가 선택지 밖 값이면(못 풀었거나 목록에 없음) 그 사실을 선택지로 보인다.
+  const refOption = (raw: string | undefined, known: readonly { value: string }[], shownValue: string) => {
+    const note = refOptionLabel(raw, runtimeParams, known.map((option) => option.value));
+    return note ? <option value={shownValue}>{note}</option> : null;
+  };
   const update = (updates: Partial<BuilderCandleScope>) => {
     onChange(normalizeCandleScope({ ...current, ...updates }));
   };
@@ -963,7 +969,7 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="조건 대상 시장 또는 종목"
           >
-            {refOption(target)}
+            {refOption(current.seriesTarget, SERIES_TARGET_OPTIONS, target.value)}
             {SERIES_TARGET_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
@@ -980,7 +986,7 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="조건 봉 종류"
           >
-            {refOption(timeframe)}
+            {refOption(current.timeframe, SERIES_TIMEFRAME_OPTIONS, timeframe.value)}
             {SERIES_TIMEFRAME_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
@@ -997,7 +1003,7 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="조건에서 사용할 캔들 시점"
           >
-            {refOption(reference)}
+            {refOption(current.reference, CANDLE_REFERENCE_OPTIONS, reference.value)}
             {CANDLE_REFERENCE_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
@@ -1022,8 +1028,8 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
           <input
             type="number"
             min={1}
-            value={offsetRef.unresolved ? "" : offsetBars}
-            placeholder={offsetRef.unresolved ? unresolvedRefLabel(offsetRef.unresolved) : undefined}
+            value={offsetInput.value}
+            placeholder={offsetInput.placeholder}
             onChange={(e) => update({ offsetBars: Math.max(1, Number(e.target.value) || 1) })}
             className="mt-1 w-full max-w-[180px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             aria-label="최근 완성봉 기준 이전 봉 수"
@@ -1134,13 +1140,18 @@ function OperandEditor({
   runtimeParams = [],
 }: OperandEditorProps) {
   const canSelectIndicator = indicators.length > 0;
+  // F8: 참조 피연산자(`compare_to: $rhs` 등)는 그 기본값이 가리키는 종류(지표·가격·숫자·문자)로 보인다. 저장 값은 그대로.
+  const shown = operandForDisplay(operand, indicators, runtimeParams);
+  const shownOperand = shown.operand as ConditionOperand;
   const fallbackType = allowedTypes.find((type) => type !== "indicator" || canSelectIndicator) || allowedTypes[0];
   const effectiveType =
-    allowedTypes.includes(operand.type) && (operand.type !== "indicator" || canSelectIndicator)
-      ? operand.type
+    allowedTypes.includes(shownOperand.type) && (shownOperand.type !== "indicator" || canSelectIndicator)
+      ? shownOperand.type
       : fallbackType;
   const displayOperand =
-    operand.type === effectiveType ? operand : createDefaultOperand(effectiveType, indicators, avoidAlias);
+    shownOperand.type === effectiveType ? shownOperand : createDefaultOperand(effectiveType, indicators, avoidAlias);
+  const valueNumber = numericInputDisplay(displayOperand.value as ParamValue | undefined, 0, runtimeParams);
+  const unresolvedLabel = shown.unresolvedRef ? refOptionLabel(shown.unresolvedRef, runtimeParams, []) : null;
 
   const handleTypeChange = (type: ConditionOperandType) => {
     onChange(createDefaultOperand(type, indicators, avoidAlias));
@@ -1174,20 +1185,29 @@ function OperandEditor({
             className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-sm font-medium text-emerald-700 focus-ring dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-400"
             aria-label={`${label} 체결 방향`}
           >
+            {(() => {
+              const note = refOptionLabel(displayOperand.value as ParamValue | undefined, runtimeParams, ["BUY", "SELL"]);
+              return note ? <option value={String(displayOperand.value)}>{note}</option> : null;
+            })()}
             <option value="BUY">BUY · 매수</option>
             <option value="SELL">SELL · 매도</option>
           </select>
+        ) : textEventField !== "order_id" && !unresolvedLabel &&
+          (typeof displayOperand.value === "boolean" || (typeof displayOperand.value === "string" && valueNumber.value === "" && !valueNumber.placeholder)) ? (
+          // F8: 숫자가 아닌 값(문자·불리언, 또는 그런 값으로 풀린 참조)은 0 으로 바꾸지 않고 그대로 보인다.
+          <input
+            type="text"
+            value={String(displayOperand.value)}
+            onChange={(event) => onChange({ type: "value", value: event.target.value })}
+            className="w-full rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-sm font-medium text-emerald-700 focus-ring dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-400"
+            aria-label={`${label} 값`}
+          />
         ) : (
           <input
             type={textEventField === "order_id" ? "text" : "number"}
-            // F6: `$buy_level` 같은 참조는 숫자 칸에 그 전략 매개변수 기본값으로 보인다(저장 값은 참조 그대로).
-            value={textEventField === "order_id"
-              ? String(displayOperand.value ?? "")
-              : refDisplay(displayOperand.value, runtimeParams).unresolved
-                ? ""
-                : String(paramInputNumber(displayOperand.value, 0, runtimeParams) ?? 0)}
-            // F7: 못 푸는 참조는 0 으로 바꿔 보이지 않고 그 사실을 칸에 적는다.
-            placeholder={(() => { const ref = refDisplay(displayOperand.value, runtimeParams).unresolved; return ref ? unresolvedRefLabel(ref) : undefined; })()}
+            // F6~F8: 참조는 그 전략 기본값으로 보이고, 못 풀면 0 대신 「참조: $이름(해석 불가)」를 칸에 적는다.
+            value={textEventField === "order_id" ? String(displayOperand.value ?? "") : valueNumber.value}
+            placeholder={textEventField === "order_id" ? undefined : unresolvedLabel ?? valueNumber.placeholder}
             onChange={(event) =>
               onChange({
                 type: "value",
@@ -1226,7 +1246,7 @@ function OperandSelect({ operand, indicators, onChange, label, runtimeParams = [
   // F7: 지표 별칭이 참조(`$이름`)면 표시용으로 풀고, 못 풀면 「참조: …(해석 불가)」로 보인다.
   const aliasShown = refDisplay(operand.indicatorAlias, runtimeParams);
   const shownAlias = aliasShown.value;
-  const aliasMissing = operand.type === "indicator" && !indicators.some((i) => i.alias === shownAlias);
+  const aliasNote = operand.type === "indicator" ? refOptionLabel(operand.indicatorAlias, runtimeParams, indicators.map((i) => i.alias)) : null;
   const selectedIndicator = indicators.find(i => i.alias === shownAlias);
   const indicatorDef = selectedIndicator ? getIndicatorById(selectedIndicator.indicatorId) : null;
   const hasMultiOutput = indicatorDef && indicatorDef.outputs.length > 1;
@@ -1349,7 +1369,7 @@ function OperandSelect({ operand, indicators, onChange, label, runtimeParams = [
         className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
         aria-label={`${label} 지표 및 출력값`}
       >
-        {aliasMissing && aliasShown.unresolved ? <option value={currentKey}>{unresolvedRefLabel(aliasShown.unresolved)}</option> : null}
+        {aliasNote ? <option value={currentKey}>{aliasNote}</option> : null}
         {indicators.map((ind) => {
           const def = getIndicatorById(ind.indicatorId);
           if (def && def.outputs.length > 1) {
@@ -1384,7 +1404,7 @@ function OperandSelect({ operand, indicators, onChange, label, runtimeParams = [
       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
       aria-label={`${label} 지표`}
     >
-      {aliasMissing && aliasShown.unresolved ? <option value={shownAlias}>{unresolvedRefLabel(aliasShown.unresolved)}</option> : null}
+      {aliasNote ? <option value={shownAlias}>{aliasNote}</option> : null}
       {indicators.map((ind) => (
         <option key={ind.alias} value={ind.alias}>
           {getIndicatorOptionLabel(ind, indicatorNameCounts)}
@@ -1415,6 +1435,8 @@ interface CandlestickConditionCardProps {
   onMoveDown: () => void;
   canMoveUp: boolean;
   canMoveDown: boolean;
+  /** F8: 캔들 기준의 참조를 일반 조건 카드와 같이 풀어 보이기 위한 전략 매개변수. */
+  runtimeParams: BuilderRuntimeParam[];
 }
 
 function CandlestickConditionCard({
@@ -1434,6 +1456,7 @@ function CandlestickConditionCard({
   onMoveDown,
   canMoveUp,
   canMoveDown,
+  runtimeParams,
 }: CandlestickConditionCardProps) {
   const candlestickIndicators = indicators.filter(ind =>
     CANDLESTICK_PATTERNS.some(p => p.id === ind.indicatorId)
@@ -1544,6 +1567,7 @@ function CandlestickConditionCard({
       <ConditionScopeEditor
         scope={condition.candleScope}
         onChange={onUpdateCandleScope}
+        runtimeParams={runtimeParams}
       />
     </div>
   );

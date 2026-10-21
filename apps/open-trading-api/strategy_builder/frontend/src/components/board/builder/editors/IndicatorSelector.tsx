@@ -25,13 +25,13 @@ import {
 import { movingAveragePeriodMax } from "@/lib/builder/movingAverageValidation";
 import { analyzePrimitiveStructure } from "@/lib/builder/primitiveRecommendations";
 import { paramLabelKo } from "@/lib/builder/paramLabels";
-import { paramInputNumber, refDisplay, resolveParamForDisplay, unresolvedRefLabel } from "../builder-workspace-model";
+import { numericInputDisplay, refDisplay, refOptionLabel, resolveParamForDisplay, unresolvedRefLabel } from "../builder-workspace-model";
 import type { ParamValue } from "@/types/file";
 
-/** F7: 선택 칸 값이 풀 수 없는 참조면 그 사실을 선택지로 보인다(첫 선택지로 바뀌어 보이지 않게). */
-function UnresolvedRefOption({ value, runtimeParams }: { value: ParamValue | undefined; runtimeParams: BuilderRuntimeParam[] }) {
-  const shown = refDisplay(value, runtimeParams);
-  return shown.unresolved ? <option value={shown.value}>{unresolvedRefLabel(shown.unresolved)}</option> : null;
+/** F7·F8: 선택 칸 값이 참조인데 선택지 밖이면(못 풀었거나 목록에 없음) 그 사실을 선택지로 보인다(첫 선택지로 바뀌어 보이지 않게). */
+function RefNoteOption({ value, known, runtimeParams }: { value: ParamValue | undefined; known: readonly string[]; runtimeParams: BuilderRuntimeParam[] }) {
+  const note = refOptionLabel(value, runtimeParams, known);
+  return note ? <option value={refDisplay(value, runtimeParams).value}>{note}</option> : null;
 }
 
 interface IndicatorSelectorProps {
@@ -480,7 +480,7 @@ export function IndicatorSelector({
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
-                                      <UnresolvedRefOption value={ind.params[param.name] ?? param.default} runtimeParams={runtimeParams} />
+                                      <RefNoteOption value={ind.params[param.name] ?? param.default} known={param.options.map((opt) => String(opt.value))} runtimeParams={runtimeParams} />
                                       {param.options.map((opt) => (
                                         <option key={opt.value} value={opt.value}>
                                           {opt.label}
@@ -495,7 +495,7 @@ export function IndicatorSelector({
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
-                                      <UnresolvedRefOption value={ind.params[param.name] ?? param.default} runtimeParams={runtimeParams} />
+                                      <RefNoteOption value={ind.params[param.name] ?? param.default} known={["up", "down"]} runtimeParams={runtimeParams} />
                                       <option value="up">up (상승)</option>
                                       <option value="down">down (하락)</option>
                                     </select>
@@ -507,7 +507,7 @@ export function IndicatorSelector({
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
-                                      <UnresolvedRefOption value={ind.params[param.name] ?? param.default} runtimeParams={runtimeParams} />
+                                      <RefNoteOption value={ind.params[param.name] ?? param.default} known={["high", "low"]} runtimeParams={runtimeParams} />
                                       <option value="high">high (최근 최고가 기준)</option>
                                       <option value="low">low (최근 최저가 기준)</option>
                                     </select>
@@ -519,7 +519,7 @@ export function IndicatorSelector({
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
-                                      <UnresolvedRefOption value={ind.params[param.name] ?? param.default} runtimeParams={runtimeParams} />
+                                      <RefNoteOption value={ind.params[param.name] ?? param.default} known={["ratio", "absolute"]} runtimeParams={runtimeParams} />
                                       <option value="ratio">ratio (기준값 비례)</option>
                                       <option value="absolute">absolute (절대 퍼센트)</option>
                                     </select>
@@ -538,8 +538,9 @@ export function IndicatorSelector({
                                   <input
                                     type="number"
                                     // F6: `$atr_period` 같은 참조는 지표 기본값(14)이 아니라 그 전략 매개변수 기본값(10)으로 보인다.
-                                    value={refDisplay(ind.params[param.name], runtimeParams).unresolved ? "" : paramInputNumber(ind.params[param.name], param.default as number, runtimeParams) ?? ""}
-                                    placeholder={(() => { const ref = refDisplay(ind.params[param.name], runtimeParams).unresolved; return ref ? unresolvedRefLabel(ref) : undefined; })()}
+                                    // F8: 참조가 숫자로 풀리면 그 값, 못 풀거나 숫자가 아니면 지표 기본값으로 덮지 않고 사실 문구.
+                                    value={numericInputDisplay(ind.params[param.name], param.default as number, runtimeParams).value}
+                                    placeholder={numericInputDisplay(ind.params[param.name], param.default as number, runtimeParams).placeholder}
                                     onChange={(e) => {
                                       const v = parseFloat(e.target.value);
                                       if (!isNaN(v)) handleParamChange(ind.id, param.name, v);

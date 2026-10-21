@@ -66,3 +66,78 @@ test("indicator cards with $type references are shown, resolved or stated as unr
   assert.equal(unresolved.match(/지표 삭제"/g)?.length, 8);
   assert.match(unresolved, /참조: \$kospi_ma_type\(해석 불가\)/);
 });
+
+function renderEntry(yaml: string) {
+  const { state } = parseYamlToBuilderState(yaml);
+  return renderToStaticMarkup(createElement(ConditionBuilder, {
+    title: "진입 조건", stage: "entry", conditionGroup: state.entry, indicators: state.indicators,
+    onAddCondition: () => {}, onAddIndicator: () => {}, createIndicator: () => null,
+    onUpdateCondition: () => {}, onRemoveCondition: () => {}, onReorderConditions: () => {}, onSetLogic: () => {},
+    runtimeParams: state.algorithm.runtimeParams,
+  }));
+}
+
+const crossDoc = (params: string, compareTo: string) => `version: "1.2"
+metadata: { name: 참조 비교 }
+strategy:
+  id: ref_compare
+  category: custom
+  builder_mode: stage_builder
+${params}  indicators:
+    - { id: sma, alias: fast, params: { period: 5 } }
+    - { id: sma, alias: slow, params: { period: 20 } }
+  entry:
+    logic: AND
+    conditions:
+      - { indicator: fast, operator: greater_than, compare_to: ${compareTo} }
+  exit:
+    logic: AND
+    conditions:
+      - { indicator: fast, operator: less_than, compare_to: slow }
+`;
+
+// SW-P16-F8(Astra r4 반례 1): compare_to: $rhs, rhs 기본값 slow(지표 별칭) — 화면은 숫자 0, 저장은 $rhs 였다.
+test("a compare_to reference that defaults to an indicator alias is shown as that indicator, never as 0", () => {
+  const html = renderEntry(crossDoc(`  params:\n    rhs: { default: slow, type: string }\n`, "$rhs"));
+  const entry = html.slice(0, html.indexOf("조건 2") > 0 ? html.indexOf("조건 2") : html.length);
+  assert.match(entry, /<option value="slow" selected="">/, "right operand shows the slow indicator");
+  assert.doesNotMatch(entry, /aria-label="오른쪽 숫자 값"/, "no number box for an indicator reference");
+  // 대조: 정의가 없는 참조는 0 이 아니라 사실 문구.
+  const unresolved = renderEntry(crossDoc("", "$rhs"));
+  assert.match(unresolved, /placeholder="참조: \$rhs\(해석 불가\)"/);
+  assert.doesNotMatch(unresolved, /aria-label="오른쪽 숫자 값"[^>]*value="0"|value="0"[^>]*aria-label="오른쪽 숫자 값"/);
+  // 정상 대조: 참조가 아닌 지표 비교는 그대로.
+  assert.match(renderEntry(crossDoc("", "slow")), /<option value="slow" selected="">/);
+});
+
+const hammerDoc = (params: string, scope: string) => `version: "1.2"
+metadata: { name: 망치형 }
+strategy:
+  id: hammer_ref
+  category: custom
+  builder_mode: stage_builder
+${params}  candlesticks:
+    - { id: hammer, alias: hammer_1 }
+  entry:
+    logic: AND
+    conditions:
+      - { candlestick: hammer_1, signal: bullish, ${scope} }
+  exit:
+    logic: AND
+    conditions:
+      - { indicator: close, operator: less_than, value: 0 }
+`;
+
+// SW-P16-F8(Astra r4 반례 2): 캔들 패턴 카드가 매개변수 목록을 받지 못해 풀 수 있는 참조를 「해석 불가」로 보였다.
+test("candlestick cards resolve candle-scope references like ordinary condition cards", () => {
+  const html = renderEntry(hammerDoc(
+    `  params:\n    tf: { default: 1d, type: string }\n    ref: { default: closed_offset, type: string }\n    offset: { default: 3, type: int }\n`,
+    "series_timeframe: $tf, candle_reference: $ref, candle_offset_bars: $offset",
+  ));
+  assert.doesNotMatch(html, /해석 불가/);
+  assert.match(html, /완성 봉 기준 3봉 전/);
+  assert.match(html, /aria-label="최근 완성봉 기준 이전 봉 수"[^>]*value="3"|value="3"[^>]*aria-label="최근 완성봉 기준 이전 봉 수"/);
+  // 정상 대조: 같은 값을 직접 적은 조건과 같은 표시.
+  const literal = renderEntry(hammerDoc("", "series_timeframe: 1d, candle_reference: closed_offset, candle_offset_bars: 3"));
+  assert.match(literal, /완성 봉 기준 3봉 전/);
+});

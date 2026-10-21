@@ -135,3 +135,65 @@ export function refDisplay(
 export function unresolvedRefLabel(ref: string): string {
   return `참조: ${ref}(해석 불가)`;
 }
+
+function isRef(value: unknown): boolean {
+  return typeof value === "string" && /^\$(?:params\.)?[A-Za-z_][A-Za-z0-9_]*$/.test(value);
+}
+
+/**
+ * SW-P16-F8: 선택 칸에서 참조가 목록 밖 값이면(못 풀었거나, 풀었지만 선택지에 없음) 그 사실을 보이는 선택지 문구.
+ * 참조가 아니거나 목록 안 값이면 null — 선택 칸이 첫 선택지로 바뀌어 보이는 일을 막는다.
+ */
+export function refOptionLabel(
+  raw: ParamValue | undefined,
+  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
+  known: readonly string[],
+): string | null {
+  if (!isRef(raw)) return null;
+  const shown = refDisplay(raw, runtimeParams);
+  if (shown.unresolved) return unresolvedRefLabel(shown.unresolved);
+  return known.includes(shown.value) ? null : `참조: ${String(raw)} = ${shown.value}(목록에 없음)`;
+}
+
+/**
+ * SW-P16-F8: 숫자 칸 표시 — 참조가 숫자로 풀리면 그 값, 못 풀거나 숫자가 아니면 빈칸과 사실 문구(placeholder).
+ * 참조를 fallback(0·지표 기본값)으로 덮지 않는다. 참조가 아닌 값은 기존대로(숫자 아니면 fallback).
+ */
+export function numericInputDisplay(
+  raw: ParamValue | undefined,
+  fallback: number | undefined,
+  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
+): { value: number | ""; placeholder?: string } {
+  if (isRef(raw)) {
+    const shown = refDisplay(raw, runtimeParams);
+    if (shown.unresolved) return { value: "", placeholder: unresolvedRefLabel(shown.unresolved) };
+    const parsed = paramInputNumber(raw, undefined, runtimeParams);
+    return parsed === undefined ? { value: "", placeholder: `참조: ${String(raw)} = ${shown.value}(숫자 아님)` } : { value: parsed };
+  }
+  return { value: paramInputNumber(raw, fallback, runtimeParams) ?? "" };
+}
+
+const PRICE_OPERAND_FIELDS = new Set(["close", "open", "high", "low", "price", "volume"]);
+
+/**
+ * SW-P16-F8: 조건 피연산자 표시 — 비교 대상이 참조(`compare_to: $rhs`, `indicator: $lhs`)면 가져오기는 값/별칭으로
+ * 담아 둔다. 표시할 때는 그 기본값이 가리키는 실제 종류로 보인다: 지표 별칭이면 지표, 가격 필드면 가격,
+ * 숫자면 숫자, 그 밖의 문자·불리언은 그 값. 못 풀면 unresolvedRef 로 알린다. 저장 피연산자는 바꾸지 않는다.
+ */
+export function operandForDisplay<T extends { type: string; value?: unknown; indicatorAlias?: string; indicatorOutput?: string }>(
+  operand: T,
+  indicatorAliases: readonly { alias: string; output?: string }[],
+  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
+): { operand: T | { type: "value"; value: ParamValue } | { type: "price"; priceField: string } | { type: "indicator"; indicatorAlias: string; indicatorOutput: string }; unresolvedRef: string | null } {
+  const raw = operand.type === "value" ? operand.value : operand.type === "indicator" ? operand.indicatorAlias : undefined;
+  if (!isRef(raw)) return { operand, unresolvedRef: null };
+  const resolved = resolveParamForDisplay(raw as string, runtimeParams);
+  if (isRef(resolved)) return { operand, unresolvedRef: String(resolved) };
+  if (typeof resolved === "string") {
+    const indicator = indicatorAliases.find((row) => row.alias === resolved);
+    if (indicator) return { operand: { type: "indicator", indicatorAlias: resolved, indicatorOutput: operand.indicatorOutput ?? indicator.output ?? "value" }, unresolvedRef: null };
+    if (PRICE_OPERAND_FIELDS.has(resolved)) return { operand: { type: "price", priceField: resolved }, unresolvedRef: null };
+    if (resolved.trim() !== "" && Number.isFinite(Number(resolved))) return { operand: { type: "value", value: Number(resolved) }, unresolvedRef: null };
+  }
+  return { operand: { type: "value", value: resolved }, unresolvedRef: null };
+}
