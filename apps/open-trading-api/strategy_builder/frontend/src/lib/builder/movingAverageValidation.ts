@@ -1,14 +1,22 @@
 import type { BuilderIndicator, BuilderState } from "@/types/builder";
-import {
-  DAILY_MOVING_AVERAGE_MAX_PERIOD,
-  DAILY_MOVING_AVERAGE_LIMIT_REASON,
-  getIndicatorById,
-} from "./constants";
+import { getIndicatorById } from "./constants";
 
 type SeriesContext = Pick<BuilderState, "entry" | "trading" | "exit"> & {
   algorithm?: Pick<BuilderState["algorithm"], "graph">;
 };
 type ValidationSource = "builder_state" | "server_yaml";
+
+// Counts for the current execution's eligible daily series only: graph node id,
+// or indicator alias for server legacy YAML. Missing is unknown, never zero.
+// The caller must discard counts when symbol/session/strategy/request changes.
+export type DailyMovingAverageBarCounts = Readonly<Record<string, number | undefined>>;
+
+export function dailyMovingAveragePeriodError(period: number, availableBars?: number): string | undefined {
+  if (!Number.isSafeInteger(period) || period < 1) return "기간은 1 이상의 정수여야 합니다";
+  if (availableBars === undefined) return undefined; // Save-time validation; execution is final.
+  if (!Number.isSafeInteger(availableBars) || availableBars < 0) return "확보 봉 수 미확인";
+  return period > availableBars ? `봉 부족(확보 ${availableBars}봉)` : undefined;
+}
 
 // graph_runtime/model.rs::normalize_series_timeframe (context uses the base).
 export function normalizeSeriesTimeframe(timeframe: unknown, baseTimeframe: string): string {
@@ -30,6 +38,7 @@ export function movingAveragePeriodMax(
   state: SeriesContext,
   baseTimeframe = "1d",
   source: ValidationSource = "builder_state",
+  availableBars?: DailyMovingAverageBarCounts,
 ): number | undefined {
   const def = getIndicatorById(indicator.indicatorId);
   const max = def?.params.find((param) => param.name === "period")?.max;
@@ -39,9 +48,17 @@ export function movingAveragePeriodMax(
   if (state.algorithm && source === "builder_state") {
     const nodes = state.algorithm.graph.nodes.filter((node) =>
       node.kind === "indicator" && node.data?.alias === indicator.alias);
-    return (nodes.length ? nodes.some((node) => isDaily(node.data?.series_timeframe, baseTimeframe))
-      : isDaily("context", baseTimeframe)) ? DAILY_MOVING_AVERAGE_MAX_PERIOD : max;
+    const dailyNodes = nodes.filter((node) => isDaily(node.data?.series_timeframe, baseTimeframe));
+    if (!nodes.length) return isDaily("context", baseTimeframe) ? availableBars?.[indicator.alias] : max;
+    if (!dailyNodes.length) return max;
+    const counts = dailyNodes.map((node) => availableBars?.[node.id]);
+    return counts.every((count) => count !== undefined && Number.isSafeInteger(count) && count >= 0)
+      ? Math.min(...counts as number[]) : undefined;
   }
+  return isDaily(legacyIndicatorTimeframe(indicator, state), baseTimeframe) ? availableBars?.[indicator.alias] : max;
+}
+
+export function legacyIndicatorTimeframe(indicator: BuilderIndicator, state: SeriesContext): string | undefined {
   // Rust collect_legacy_indicator_metadata merges only non-empty explicit
   // values, rejects conflicts before normalization, then resolves the node once.
   let timeframe: string | undefined;
@@ -60,10 +77,10 @@ export function movingAveragePeriodMax(
       }
     }
   }
-  return isDaily(timeframe, baseTimeframe) ? DAILY_MOVING_AVERAGE_MAX_PERIOD : max;
+  return timeframe;
 }
 
-export function movingAverageValidationErrors(state: BuilderState, baseTimeframe = state.signalTimeframe ?? "1d", runtimeParams: Record<string, number | string> = {}, source: ValidationSource = "builder_state"): string[] {
+export function movingAverageValidationErrors(state: BuilderState, baseTimeframe = state.signalTimeframe ?? "1d", runtimeParams: Record<string, number | string> = {}, source: ValidationSource = "builder_state", availableBars?: DailyMovingAverageBarCounts): string[] {
   const errors: string[] = [];
   const defaults = { ...Object.fromEntries(state.algorithm.runtimeParams.map((param) => [param.name, param.defaultValue])), ...runtimeParams };
   // For server stage/legacy YAML, Rust derives the indicator's
@@ -74,13 +91,14 @@ export function movingAverageValidationErrors(state: BuilderState, baseTimeframe
       const indicator = { ...declared, indicatorId: declared.indicatorId.startsWith("$")
         ? String(defaults[declared.indicatorId.replace(/^\$(?:params\.)?/, "")]) : declared.indicatorId };
       if (getIndicatorById(indicator.indicatorId)?.category !== "moving_average") continue;
-      if (movingAveragePeriodMax(indicator, state, baseTimeframe, source) !== DAILY_MOVING_AVERAGE_MAX_PERIOD) continue;
-      const raw = indicator.params.period;
+      if (!isDaily(legacyIndicatorTimeframe(indicator, state), baseTimeframe)) continue;
+      const raw = indicator.params.period ?? getIndicatorById(indicator.indicatorId)?.params.find((param) => param.name === "period")?.default;
       const period = Number(typeof raw === "string" && raw.startsWith("$")
         ? defaults[raw.replace(/^\$(?:params\.)?/, "")] : raw);
-      if (period > DAILY_MOVING_AVERAGE_MAX_PERIOD) {
-        errors.push(`${indicator.displayName || indicator.alias}: period ${period} > ${DAILY_MOVING_AVERAGE_MAX_PERIOD}. ${DAILY_MOVING_AVERAGE_LIMIT_REASON}`);
-      }
+      const count = availableBars?.[indicator.alias];
+      const error = availableBars && count === undefined ? "확보 봉 수 미확인"
+        : dailyMovingAveragePeriodError(period, count);
+      if (error) errors.push(`${indicator.displayName || indicator.alias}: ${error}`);
     }
   } else {
     // All builder_state modes execute the indicator graph.
@@ -91,12 +109,13 @@ export function movingAverageValidationErrors(state: BuilderState, baseTimeframe
       if (node.kind !== "indicator" || !data || typeof indicatorId !== "string" ||
           getIndicatorById(indicatorId)?.category !== "moving_average" ||
           !isDaily(data.series_timeframe, baseTimeframe)) continue;
-      const raw = (data.params as Record<string, unknown> | undefined)?.period;
+      const raw = (data.params as Record<string, unknown> | undefined)?.period ?? getIndicatorById(indicatorId)?.params.find((param) => param.name === "period")?.default;
       const period = Number(typeof raw === "string" && raw.startsWith("$")
         ? defaults[raw.replace(/^\$(?:params\.)?/, "")] : raw);
-      if (period > DAILY_MOVING_AVERAGE_MAX_PERIOD) {
-        errors.push(`${node.title || node.id}: period ${period} > ${DAILY_MOVING_AVERAGE_MAX_PERIOD}. ${DAILY_MOVING_AVERAGE_LIMIT_REASON}`);
-      }
+      const count = availableBars?.[node.id];
+      const error = availableBars && count === undefined ? "확보 봉 수 미확인"
+        : dailyMovingAveragePeriodError(period, count);
+      if (error) errors.push(`${node.title || node.id}: ${error}`);
     }
   }
   return errors;

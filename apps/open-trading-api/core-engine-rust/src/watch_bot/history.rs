@@ -298,6 +298,21 @@ fn graph_input_health(
     base_candles: &[Candle],
     candles: &[Candle],
 ) -> Result<(), String> {
+    if wanted.timeframe == "1d" {
+        // Keep this new gate scoped to daily MA inputs. Quote-only/event graphs
+        // without an MA retain their existing history requirements.
+        if !plan.nodes.values().any(|node| model::is_daily_moving_average_node(node, base)
+            && model::node_series_ref(node, base) == *wanted) {
+            return Ok(());
+        }
+        // Daily bars use their actual returned count, including each indicator's
+        // existing warmup requirement; minute convergence rules stay separate.
+        let minimum = graph_minimum(plan, base, &wanted.target, &wanted.timeframe)?;
+        if candles.len() < minimum {
+            return Err(format!("봉 부족(확보 {}봉)", candles.len()));
+        }
+        return Ok(());
+    }
     if minute_ncnt(&wanted.timeframe).is_none() {
         return Ok(());
     }
@@ -617,6 +632,36 @@ pub(super) async fn healthy_candles(
         .collect())
 }
 
+/// The base input was admitted by fetch, but a quote event may append today's
+/// forming bar. Reuse the calendar authority for its last date, not a wall-clock
+/// or 16-hour approximation. Earlier bars retain their admitted closed status.
+fn closed_daily_prefix_len(
+    state: &EngineState,
+    session: &str,
+    now: chrono::DateTime<Utc>,
+    candles: &[Candle],
+) -> Result<usize, String> {
+    use crate::candle_expectations::{DateRange, PeriodOutcome};
+    let Some(last) = candles.last() else { return Ok(0) };
+    let date = chrono::DateTime::from_timestamp(last.ts, 0)
+        .ok_or("확보 봉 수 미확인")?.date_naive();
+    let engine = crate::history_cache::expectation_engine(&state.data_root)
+        .map_err(|e| e.to_string())?;
+    let venue = match series::freshness::session_venue(session)? {
+        "us" => "regular",
+        venue => venue,
+    };
+    match engine.expected_periods(session, venue, "D",
+        DateRange { start: date, end: date, as_of: now }).map_err(|e| e.to_string())? {
+        PeriodOutcome::Available { periods, .. } => {
+            let period = periods.iter().find(|p| p.physical_ts == last.ts)
+                .ok_or("확보 봉 수 미확인")?;
+            Ok(if period.state == PeriodState::Closed { candles.len() } else { candles.len() - 1 })
+        }
+        _ => Err("확보 봉 수 미확인".into()),
+    }
+}
+
 pub(crate) async fn context(
     state: &EngineState,
     request: series::RuntimeSeriesContextRequest<'_>,
@@ -640,12 +685,19 @@ pub(crate) async fn context(
         benchmarks: HashMap::new(),
         benchmark_errors: HashMap::new(),
     };
+    let base_count = if plan.nodes.values().any(|node| model::is_daily_moving_average_node(node, &base)
+        && model::node_series_ref(node, &base) == model::RuntimeSeriesRef::new("self", &base)) {
+        closed_daily_prefix_len(state, session, now, base_candles)?
+    } else { base_candles.len() };
+    let mut available_bars = HashMap::from([
+        (model::RuntimeSeriesRef::new("self", &base), base_count),
+    ]);
     graph_input_health(
         plan,
         &base,
         &model::RuntimeSeriesRef::new("self", &base),
         base_candles,
-        base_candles,
+        &base_candles[..base_count],
     )?;
     let visibility = model::collect_series_visibility(plan, &base)?;
     for series_ref in model::collect_indicator_series_refs(plan, &base) {
@@ -667,6 +719,10 @@ pub(crate) async fn context(
         let required = response
             .last_required_closed_ts
             .ok_or("history_cache: required closed bar unavailable")?;
+        // Only closed bars visible to this evaluation may authorize a period.
+        let closed_count = response.bars.iter().filter(|b| b.state == PeriodState::Closed
+            && base_candles.last().is_some_and(|base| b.candle.ts <= base.ts)).count();
+        available_bars.insert(series_ref.clone(), closed_count);
         let forming = visibility.get(&series_ref) == Some(&model::SeriesVisibility::Forming);
         let mut candles: Vec<_> = response
             .bars
@@ -721,9 +777,11 @@ pub(crate) async fn context(
             }
         }
         series::freshness::check(&candles, &Ok(required))?;
-        graph_input_health(plan, &base, &series_ref, base_candles, &candles)?;
+        let eligible = if series_ref.timeframe == "1d" { &candles[..closed_count] } else { &candles };
+        graph_input_health(plan, &base, &series_ref, base_candles, eligible)?;
         context.series.insert(series_ref, candles);
     }
+    model::validate_daily_moving_average_periods_with_bars(plan, &base, &available_bars)?;
     for request in model::collect_runtime_benchmark_requests(plan, &base) {
         let result = async {
             let market = series::benchmark_market_for_symbol(&state.data_root, symbol)?;

@@ -77,7 +77,7 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    let state = crate::series_fetch::tests::n7f_test_state(&root, &url);
+    let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &url));
     assert!(
         healthy_candles(&state, "005930", "kospi", "1y", "J", now, 3, None)
             .await
@@ -191,6 +191,25 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
         incoming: Default::default(),
         outgoing: Default::default(),
     };
+    // D38: the actual preview handler passes 241 with this admitted history,
+    // and reports the actual count when the requested period exceeds it.
+    assert!(cached.len() >= 241);
+    for period in [241, cached.len() + 1] {
+        let request = serde_json::from_value(serde_json::json!({
+            "stocks":["005930"], "signal_timeframe":"1d", "market_session":"J",
+            "builder_state":{"algorithm":{"graph":{"nodes":[{
+                "id":"average", "kind":"indicator", "title":"평균",
+                "data":{"indicator_id":"sma", "params":{"period":period}}
+            }]}}}
+        })).unwrap();
+        let preview = crate::execute_strategy_at(state.clone(), request, now).await.0;
+        if period == 241 {
+            assert_eq!(preview["fetched"], serde_json::json!(["005930"]));
+            assert_eq!(preview["warnings"], serde_json::json!([]), "{preview}");
+        } else {
+            assert_eq!(preview["results"][0]["reason"], format!("봉 부족(확보 {}봉)", cached.len()));
+        }
+    }
     let context = context(
         &state,
         crate::series_fetch::RuntimeSeriesContextRequest {
@@ -1364,4 +1383,47 @@ fn spl_s7c_f1_auxiliary_closed_offset_requires_earlier_checkpoint() {
         &plan, "5m", &model::RuntimeSeriesRef::new("self", "15m"), &base, &aux,
     );
     assert!(health.is_err(), "later reset must not certify index 2: {health:?}");
+}
+
+#[tokio::test]
+async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
+    let root = std::env::temp_dir().join(format!("sw-p17-daily-context-{}", std::process::id()));
+    let date = NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
+    crate::wts_calendar::write_fixture(&root, vec![
+        crate::candle_expectations::tests::ordinary("kr", "krx", date),
+        crate::candle_expectations::tests::ordinary("us", "regular", date),
+    ]);
+    let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
+    let plan = model::build_plan_from_builder_state(&serde_json::json!({
+        "algorithm":{"graph":{"nodes":[{"id":"average", "kind":"indicator", "title":"평균",
+        "data":{"indicator_id":"sma","params":{"period":241}}}]}}
+    }), &std::collections::BTreeMap::new()).unwrap().unwrap();
+    let last = date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    let bars: Vec<_> = (0..265).map(|i| Candle::new(last - (264-i)*86400, 10.0, 10.0, 10.0, 10.0, 1.0)).collect();
+    let run = |plan, candles, now| context(&state, series::RuntimeSeriesContextRequest {
+        plan, symbol: "005930", base_timeframe: "1d", base_candles: candles,
+        market_session: Some("J"), feed_batch: None, now,
+    }, None);
+    let closed = "2026-10-02T14:30:00Z".parse().unwrap(); // 23:30 KST, before midnight
+    run(&plan, &bars, closed).await.unwrap();
+    let error = run(&plan, &bars[25..], closed).await.unwrap_err();
+    assert_eq!(error, "봉 부족(확보 240봉)");
+    assert_eq!(run(&plan, &[], closed).await.unwrap_err(), "봉 부족(확보 0봉)");
+    // Same request is rechecked on retry; no previous success authorizes a short input.
+    run(&plan, &bars[24..], closed).await.unwrap();
+    let forming = "2026-10-02T01:00:00Z".parse().unwrap();
+    assert_eq!(run(&plan, &bars[24..], forming).await.unwrap_err(), "봉 부족(확보 240봉)");
+    run(&plan, &bars[24..], "2026-10-02T15:30:00Z".parse().unwrap()).await.unwrap();
+    // US D uses the official regular venue even when the selected session is after.
+    assert_eq!(closed_daily_prefix_len(&state, "after", "2026-10-03T01:00:00Z".parse().unwrap(), &bars).unwrap(), 265);
+    assert_eq!(closed_daily_prefix_len(&state, "regular", "2026-10-02T15:00:00Z".parse().unwrap(), &bars).unwrap(), 264);
+    let mut no_ma = plan.clone();
+    no_ma.nodes.clear();
+    run(&no_ma, &[], closed).await.unwrap(); // D38 must not add an MA gate to event-only graphs.
+    let mut warmup = plan.clone();
+    warmup.nodes.get_mut("average").unwrap().data.insert("indicator_id".into(), "dema".into());
+    assert!(graph_minimum(&warmup, "1d", "self", "1d").unwrap() > 265);
+    assert_eq!(run(&warmup, &bars, closed).await.unwrap_err(), "봉 부족(확보 265봉)");
+    drop(state);
+    std::fs::remove_dir_all(root).unwrap();
 }

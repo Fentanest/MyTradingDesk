@@ -3,7 +3,7 @@ use chrono::TimeZone;
 use std::collections::BTreeMap;
 
 #[tokio::test]
-async fn split_p3k5_saved_daily_241_rejects_preview_start_and_run_now() {
+async fn sw_p17_saved_daily_invalid_period_rejects_preview_start_and_run_now() {
     let root = std::env::temp_dir().join(format!(
         "split-p3k5-f1-{}",
         std::time::SystemTime::now()
@@ -17,7 +17,7 @@ async fn split_p3k5_saved_daily_241_rejects_preview_start_and_run_now() {
     ));
     let builder = serde_json::json!({"algorithm":{"graph":{"nodes":[{
         "id":"average", "kind":"indicator", "title":"평균",
-        "data":{"indicator_id":"sma", "params":{"period":241}}
+        "data":{"indicator_id":"sma", "params":{"period":0}}
     }]}}});
     let request = serde_json::from_value(serde_json::json!({
         "stocks":["SYNTHETIC"], "signal_timeframe":"1d", "builder_state":builder
@@ -28,12 +28,16 @@ async fn split_p3k5_saved_daily_241_rejects_preview_start_and_run_now() {
         .0;
     assert_eq!(response["status"], "error");
     let reason = response["message"].as_str().unwrap();
-    assert!(reason.contains("period 241 > 240"));
+    assert!(reason.contains("기간은 1 이상의 정수여야 합니다"));
     let job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({"config":{
         "id":"saved-daily-241", "name":"saved", "strategy_name":"saved",
         "signal_timeframe":"1d", "builder_state":builder, "dry_run":true
     }}))
     .unwrap();
+    let mut valid_config = job.config.clone();
+    valid_config.builder_state.as_mut().unwrap()["algorithm"]["graph"]["nodes"][0]["data"]["params"]["period"] = 241.into();
+    // Activation has no history; the execution gate below owns availability.
+    super::decision::validate_moving_average_periods(&state, &valid_config).unwrap();
     let manager = &state.watch_bot;
     manager.inner.lock().await.workspaces.insert(
         workspace_key("synthetic", "prod", "dry-run"),

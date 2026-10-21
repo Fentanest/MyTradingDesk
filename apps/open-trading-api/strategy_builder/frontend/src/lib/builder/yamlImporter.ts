@@ -33,9 +33,9 @@ import type {
 } from "@/types/builder";
 import type { KisStrategyFile, KisStrategyParamDef, YamlConditionDef, ParamValue } from "@/types/file";
 import { ensureAlgorithmState } from "./algorithmGraph";
-import { getIndicatorById, CANDLESTICK_PATTERNS, DAILY_MOVING_AVERAGE_MAX_PERIOD } from "./constants";
+import { getIndicatorById, CANDLESTICK_PATTERNS } from "./constants";
 import { isBuilderGraphTrigger } from "./runtimeSupport";
-import { isDaily, movingAveragePeriodMax, movingAverageValidationErrors } from "./movingAverageValidation";
+import { type DailyMovingAverageBarCounts, isDaily, legacyIndicatorTimeframe, movingAverageValidationErrors } from "./movingAverageValidation";
 
 // Candlestick pattern IDs for fast lookup
 const CANDLESTICK_IDS = new Set(CANDLESTICK_PATTERNS.map((p) => p.id));
@@ -170,14 +170,15 @@ function extractStrategyParamDefaults(parsed: KisStrategyFile): Record<string, n
 }
 
 /** Limits only runtime parameters actually bound to an MA's period. */
-export function movingAverageRuntimeParamLimits(yamlString: string, runtimeParams: Record<string, number | string>, baseTimeframe: string): Record<string, number> {
+export function movingAverageRuntimeParamLimits(yamlString: string, runtimeParams: Record<string, number | string>, baseTimeframe: string, availableBars?: DailyMovingAverageBarCounts): Record<string, number> {
   const parsed = yaml.load(yamlString) as KisStrategyFile;
   const { state } = parseYamlToBuilderState(yamlString, runtimeParams);
   const defaults = { ...extractStrategyParamDefaults(parsed), ...runtimeParams };
   const limits: Record<string, number> = {};
-  const add = (raw: unknown, limited: boolean) => {
-    if (limited && typeof raw === "string" && raw.startsWith("$")) {
-      limits[raw.replace(/^\$(?:params\.)?/, "")] = DAILY_MOVING_AVERAGE_MAX_PERIOD;
+  const add = (raw: unknown, count: number | undefined) => {
+    if (count !== undefined && Number.isSafeInteger(count) && count >= 0 && typeof raw === "string" && raw.startsWith("$")) {
+      const name = raw.replace(/^\$(?:params\.)?/, "");
+      limits[name] = Math.min(limits[name] ?? count, count);
     }
   };
   if (state.algorithm.builderMode === "stage_builder") {
@@ -185,9 +186,10 @@ export function movingAverageRuntimeParamLimits(yamlString: string, runtimeParam
       const declared = state.indicators[index];
       const resolved = declared && { ...declared, indicatorId: declared.indicatorId.startsWith("$")
         ? String(defaults[declared.indicatorId.replace(/^\$(?:params\.)?/, "")]) : declared.indicatorId };
-      add(indicator.params?.period, Boolean(resolved &&
+      add(indicator.params?.period, resolved &&
         getIndicatorById(resolved.indicatorId)?.category === "moving_average" &&
-        movingAveragePeriodMax(resolved, state, baseTimeframe, "server_yaml") === DAILY_MOVING_AVERAGE_MAX_PERIOD));
+        isDaily(legacyIndicatorTimeframe(resolved, state), baseTimeframe)
+          ? availableBars?.[resolved.alias] : undefined);
     });
   } else {
     for (const node of state.algorithm.graph.nodes) {
@@ -197,7 +199,8 @@ export function movingAverageRuntimeParamLimits(yamlString: string, runtimeParam
         ? String(defaults[rawId.replace(/^\$(?:params\.)?/, "")]) : rawId;
       add((data?.params as Record<string, unknown> | undefined)?.period,
         node.kind === "indicator" && typeof id === "string" &&
-        getIndicatorById(id)?.category === "moving_average" && isDaily(data?.series_timeframe, baseTimeframe));
+        getIndicatorById(id)?.category === "moving_average" && isDaily(data?.series_timeframe, baseTimeframe)
+          ? availableBars?.[node.id] : undefined);
     }
   }
   return limits;

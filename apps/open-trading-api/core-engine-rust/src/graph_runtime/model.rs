@@ -242,49 +242,56 @@ pub fn node_series_ref(node: &RuntimeGraphNode, base_timeframe: &str) -> Runtime
     }
 }
 
-// Same value as frontend constants.ts::DAILY_MOVING_AVERAGE_MAX_PERIOD.
-// watch_bot/history.rs:489-494 requests only a 400-calendar-day daily window.
-const DAILY_MOVING_AVERAGE_MAX_PERIOD: f64 = 240.0;
-
-/// Reject before market-data/cache reads, using the interpreter's series and params.
+/// Save/activation checks validate the period, not history availability.
+/// Execution must additionally call `_with_bars` after history admission.
 pub fn validate_daily_moving_average_periods(
     plan: &RuntimeGraphPlan,
     base_timeframe: &str,
 ) -> Result<(), String> {
-    for node in plan.nodes.values().filter(|node| node.kind == "indicator") {
+    validate_daily_moving_average_periods_impl(plan, base_timeframe, None)
+}
+
+/// Counts must come from this execution's eligible series in the 400-day window,
+/// after session/continuity checks. Do not include display-only or forming bars.
+/// A missing coordinate is unverified; an explicit zero is an empty series.
+pub fn validate_daily_moving_average_periods_with_bars(
+    plan: &RuntimeGraphPlan,
+    base_timeframe: &str,
+    available_bars: &HashMap<RuntimeSeriesRef, usize>,
+) -> Result<(), String> {
+    validate_daily_moving_average_periods_impl(plan, base_timeframe, Some(available_bars))
+}
+
+pub(crate) fn is_daily_moving_average_node(node: &RuntimeGraphNode, base_timeframe: &str) -> bool {
+    let id = read_json_string(node.data.get("indicator_id")).unwrap_or_default();
+    node.kind == "indicator" && node_series_ref(node, base_timeframe).timeframe == "1d"
+        && matches!(id.as_str(), "sma" | "ema" | "dema" | "tema" | "hma" | "kama"
+            | "alma" | "lwma" | "trima" | "t3" | "zlema" | "wma" | "frama" | "vidya")
+}
+
+fn validate_daily_moving_average_periods_impl(
+    plan: &RuntimeGraphPlan,
+    base_timeframe: &str,
+    available_bars: Option<&HashMap<RuntimeSeriesRef, usize>>,
+) -> Result<(), String> {
+    for node in plan.nodes.values().filter(|node| is_daily_moving_average_node(node, base_timeframe)) {
         let id = read_json_string(node.data.get("indicator_id")).unwrap_or_default();
-        if !matches!(
-            id.as_str(),
-            "sma"
-                | "ema"
-                | "dema"
-                | "tema"
-                | "hma"
-                | "kama"
-                | "alma"
-                | "lwma"
-                | "trima"
-                | "t3"
-                | "zlema"
-                | "wma"
-                | "frama"
-                | "vidya"
-        ) || node_series_ref(node, base_timeframe).timeframe != "1d"
-        {
-            continue;
+        let params = node.data.get("params").and_then(Value::as_object)
+            .map(|params| params.iter().map(|(key, value)| (
+                key.clone(), super::interpreter::resolve_param_value(value, &plan.params),
+            )).collect::<BTreeMap<_, _>>()).unwrap_or_default();
+        // Resolve omitted defaults with the same registry as the calculator.
+        let period = resolve_indicator(&id, "value", &params)
+            .and_then(|resolved| resolved.params.first().copied())
+            .ok_or_else(|| format!("{}: 기간 미확인", node.title))?;
+        if !period.is_finite() || period < 1.0 || period.fract() != 0.0 {
+            return Err(format!("{}: 기간은 1 이상의 정수여야 합니다", node.title));
         }
-        let period = node
-            .data
-            .get("params")
-            .and_then(Value::as_object)
-            .and_then(|params| params.get("period"))
-            .map(|value| super::interpreter::resolve_param_value(value, &plan.params))
-            .and_then(|value| value_as_f64(Some(&value)));
-        if let Some(period) = period.filter(|period| *period > DAILY_MOVING_AVERAGE_MAX_PERIOD) {
-            return Err(format!(
-                "{}: period {period} > {DAILY_MOVING_AVERAGE_MAX_PERIOD}. 일봉은 최근 400일만 받아 이동평균 기간을 최대 {DAILY_MOVING_AVERAGE_MAX_PERIOD}봉으로 제한합니다. 이 기간은 계산할 수 없습니다.",
-                node.title
-            ));
+        let Some(available_bars) = available_bars else { continue };
+        let count = available_bars.get(&node_series_ref(node, base_timeframe))
+            .ok_or_else(|| format!("{}: 확보 봉 수 미확인", node.title))?;
+        if period > *count as f64 {
+            return Err(format!("{}: 봉 부족(확보 {count}봉)", node.title));
         }
     }
     Ok(())
@@ -2280,7 +2287,7 @@ mod tests {
             &serde_json::json!({
                 "algorithm": {"graph": {"nodes": [{
                     "id": "average", "kind": "indicator", "title": "평균",
-                    "data": {"indicator_id": "sma", "series_timeframe": timeframe,
+                    "data": {"indicator_id": "sma", "alias": "average", "series_timeframe": timeframe,
                         "params": {"period": "$params.period"}}
                 }]}}
             }),
@@ -2291,25 +2298,42 @@ mod tests {
     }
 
     #[test]
-    fn split_p3k5_daily_241_rejected() {
-        let error =
-            validate_daily_moving_average_periods(&period_limit_plan("context"), "1d").unwrap_err();
-        assert!(error.contains("period 241 > 240"));
-        assert!(error.contains("일봉은 최근 400일"));
-        // B2 still checks the actual indicator scope; P6 requires canonical YAML 1d.
-        let strategy = parse_yaml_str("version: '1.0'\nmetadata:\n  name: alias\nstrategy:\n  id: alias\n  indicators:\n    - id: sma\n      alias: avg\n      params: {period: 241}\n  entry:\n    logic: AND\n    conditions:\n      - indicator: close\n        operator: greater_than\n        compare_to: avg\n        series_timeframe: 1d\n").unwrap();
-        let plan = build_plan_from_strategy(&strategy, &BTreeMap::new())
-            .unwrap()
-            .unwrap();
-        assert!(validate_daily_moving_average_periods(&plan, "15m").is_err());
+    fn sw_p17_daily_actual_bars_and_unknown() {
+        let plan = period_limit_plan("context");
+        // Activation defers availability; execution requires observed counts.
+        validate_daily_moving_average_periods(&plan, "1d").unwrap();
+        let key = RuntimeSeriesRef::new("self", "1d");
+        let mut counts = HashMap::from([(key.clone(), 265)]);
+        validate_daily_moving_average_periods_with_bars(&plan, "1d", &counts).unwrap();
+        counts.insert(key.clone(), 240);
+        assert_eq!(validate_daily_moving_average_periods_with_bars(&plan, "1d", &counts).unwrap_err(), "평균: 봉 부족(확보 240봉)");
+        counts.insert(key.clone(), 0);
+        assert!(validate_daily_moving_average_periods_with_bars(&plan, "1d", &counts).unwrap_err().contains("봉 부족(확보 0봉)"));
+        counts.clear();
+        assert!(validate_daily_moving_average_periods_with_bars(&plan, "1d", &counts).unwrap_err().contains("확보 봉 수 미확인"));
+        counts.insert(key, 241);
+        validate_daily_moving_average_periods_with_bars(&plan, "1d", &counts).unwrap();
+        let candles: Vec<_> = (0..241).map(|i| Candle::new(i * 86400, 10.0, 10.0, 10.0, 10.0, 1.0)).collect();
+        let mut cache = crate::graph_runtime::interpreter::build_replay_indicator_cache(&plan, &candles, None);
+        assert_eq!(cache.for_prefix(&plan, &candles, None)["average"].last().copied(), Some(10.0));
+        let mut default_plan = plan.clone();
+        default_plan.nodes.get_mut("average").unwrap().data.remove("params");
+        counts.insert(RuntimeSeriesRef::new("self", "1d"), 19);
+        assert!(validate_daily_moving_average_periods_with_bars(&default_plan, "1d", &counts).unwrap_err().contains("확보 19봉"));
     }
 
     #[test]
-    fn split_p3k5_minute_241_allowed() {
-        assert!(
-            validate_daily_moving_average_periods(&period_limit_plan("context"), "15m").is_ok()
-        );
-        assert!(validate_daily_moving_average_periods(&period_limit_plan("15m"), "1d").is_ok());
+    fn sw_p17_auxiliary_daily_scope_is_not_base_count() {
+        let mut plan = period_limit_plan("1d");
+        plan.nodes.get_mut("average").unwrap().data.insert("series_target".into(), Value::from("kospi"));
+        let mut counts = HashMap::from([(RuntimeSeriesRef::new("self", "1d"), 265)]);
+        assert!(validate_daily_moving_average_periods_with_bars(&plan, "15m", &counts).unwrap_err().contains("미확인"));
+        counts.insert(RuntimeSeriesRef::new("kospi", "1d"), 240);
+        assert!(validate_daily_moving_average_periods_with_bars(&plan, "15m", &counts).unwrap_err().contains("확보 240봉"));
+        counts.insert(RuntimeSeriesRef::new("kospi", "1d"), 241);
+        validate_daily_moving_average_periods_with_bars(&plan, "15m", &counts).unwrap();
+        // Non-daily indicators keep their existing rules.
+        validate_daily_moving_average_periods_with_bars(&period_limit_plan("15m"), "1d", &HashMap::new()).unwrap();
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! SPL-S7b U11 gaps on the WTS side: contract fixtures F06 (daily MA 240), F12 (risk exits)
+//! SPL-S7b U11 gaps on the WTS side: contract fixtures F06 (daily MA actual bars), F12 (risk exits)
 //! and F13 (auxiliary series cursor) through the watch-bot plan builder and graph evaluator.
 use super::*;
-use crate::graph_runtime::model::{build_plan_from_strategy, validate_daily_moving_average_periods};
+use crate::graph_runtime::model::{build_plan_from_strategy, validate_daily_moving_average_periods_with_bars};
 use crate::parser;
 use serde_json::json;
 
@@ -14,20 +14,30 @@ fn fixture(name: &str) -> String {
     .unwrap()
 }
 
-/// F06: 1d moving average period > 240 is rejected only when the effective timeframe is 1d,
-/// with the period and timeframe both coming from params (`$params.p`, `$tf`) and overrides.
+/// F06: params/overrides and auxiliary daily scope use the actual eligible bars.
 #[test]
 fn u11_wts_f06_daily_ma_limit() {
-    let strategy = parser::parse_yaml_str(&fixture("F06-daily-ma-limit.kis.yaml")).unwrap();
-    let check = |p: i64, tf: &str, base: &str| {
+    let yaml = fixture("F06-daily-ma-limit.kis.yaml");
+    let strategy = parser::parse_yaml_str(&yaml).unwrap();
+    let document: Value = serde_yaml::from_str(&yaml).unwrap();
+    let defaults = build_plan_from_strategy(&strategy, &BTreeMap::new()).unwrap().unwrap();
+    let counts = std::collections::HashMap::from([(RuntimeSeriesRef::new("self", "1d"), 265)]);
+    assert_eq!(defaults.params["p"], json!(265));
+    validate_daily_moving_average_periods_with_bars(&defaults, "1d", &counts).unwrap();
+    let overrides = serde_json::from_value(document["metadata"]["u4"]["overrides"].clone()).unwrap();
+    let overridden = build_plan_from_strategy(&strategy, &overrides).unwrap().unwrap();
+    assert_eq!(overridden.params["p"], json!(266));
+    assert!(validate_daily_moving_average_periods_with_bars(&overridden, "1d", &counts)
+        .unwrap_err().contains("봉 부족(확보 265봉)"));
+    let check = |p: i64, tf: &str, base: &str, count: usize| {
         let overrides = BTreeMap::from([("p".into(), json!(p)), ("tf".into(), json!(tf))]);
         let plan = build_plan_from_strategy(&strategy, &overrides).unwrap().unwrap();
-        validate_daily_moving_average_periods(&plan, base)
+        let counts = std::collections::HashMap::from([(crate::graph_runtime::model::RuntimeSeriesRef::new("self", "1d"), count)]);
+        validate_daily_moving_average_periods_with_bars(&plan, base, &counts)
     };
-    check(240, "context", "1d").unwrap();
-    assert!(check(241, "context", "1d").unwrap_err().contains("period 241 > 240"));
-    assert!(check(241, "1d", "15m").unwrap_err().contains("period 241 > 240"));
-    check(241, "context", "15m").unwrap();
+    assert!(check(0, "context", "1d", 265).unwrap_err().contains("기간은 1 이상의 정수여야 합니다"));
+    assert!(check(241, "1d", "15m", 240).unwrap_err().contains("봉 부족(확보 240봉)"));
+    check(241, "context", "15m", 0).unwrap();
 }
 
 /// F12: risk exits synthesized into the watch-bot graph sell on the fixture bar; removed 1.1

@@ -257,6 +257,8 @@ impl ResolvedJobRuntime {
     }
 }
 
+// Activation has no per-symbol history yet. Keep parameter validation here;
+// history::context enforces actual closed-bar counts on every evaluation.
 pub(super) fn validate_moving_average_periods(
     state: &EngineState,
     config: &WatchBotJobConfig,

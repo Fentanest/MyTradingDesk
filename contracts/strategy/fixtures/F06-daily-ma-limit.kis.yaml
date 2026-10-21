@@ -1,12 +1,12 @@
 version: '1.1'
 metadata:
-  name: F06 daily moving average limit
+  name: F06 WTS daily moving average actual bars
   u4:
-    overrides: {p: 240}
+    overrides: {p: 266}
 strategy:
   id: f06_daily_ma_limit
   params:
-    p: {type: number, default: 240}
+    p: {type: number, default: 265}
     tf: {type: string, default: context}
   indicators:
     - id: sma

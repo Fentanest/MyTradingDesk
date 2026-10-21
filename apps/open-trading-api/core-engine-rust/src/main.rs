@@ -800,7 +800,7 @@ async fn execute_strategy_at(
                 .filter(|b| b.state == candle_expectations::PeriodState::Closed)
                 .map(|b| b.candle).collect();
             if candles.len() < minimum {
-                return Err(format!("history_cache: 봉 부족 {}/{}", candles.len(), minimum));
+                return Err(format!("봉 부족(확보 {}봉)", candles.len()));
             }
             if let ResolvedExecuteRuntime::Legacy { buy, sell } = &runtime {
                 history::legacy_conditions_health([buy.as_ref(), sell.as_ref()], &signal_timeframe, &candles)?;
