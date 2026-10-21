@@ -11,10 +11,13 @@
 # 캔들 적재·수리 계약은 분리했으며, 현역 shell 계약은 upstream 병합 1종이다.
 # N17 writer authority 실제 Redis 경계는 baseline/full 공통 필수다. 두 모드
 # 모두 운영과 분리된 REDIS_TEST_URL이 없으면 미확인으로 종료한다.
+# 검증용 Python 기본값은 scripts/container-python.sh — 제품 Dockerfile 과 같은
+# Python 이미지에서 돈다(호스트 venv 비의존). 실제 Rust 프로세스를 빌드·기동하는
+# WTS startup 시험만 표준 라이브러리 전용이라 호스트 python3 로 돈다.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TEST_PYTHON="${MTD_TEST_PYTHON:-${ROOT}/.venv-tests/bin/python}"
+TEST_PYTHON="${MTD_TEST_PYTHON:-${ROOT}/scripts/container-python.sh}"
 BASELINE_MANIFEST="${ROOT}/scripts/validation-warning-baseline.json"
 
 usage() {
@@ -39,16 +42,23 @@ if [[ ! -x "${TEST_PYTHON}" ]]; then
   echo "검증용 Python을 찾을 수 없습니다: ${TEST_PYTHON}" >&2
   exit 2
 fi
-for required_tool in cargo go npm; do
+for required_tool in cargo go npm python3; do
   if ! command -v "${required_tool}" >/dev/null 2>&1; then
     echo "필수 도구를 찾을 수 없습니다: ${required_tool}" >&2
     exit 2
   fi
 done
-if [[ "${validation_mode}" == "full" ]] && ! command -v docker >/dev/null 2>&1; then
-  echo "--full에 필요한 docker를 찾을 수 없습니다" >&2
+if [[ -z "${MTD_TEST_PYTHON:-}" || "${validation_mode}" == "full" ]] && ! command -v docker >/dev/null 2>&1; then
+  echo "검증용 Python 컨테이너(또는 --full)에 필요한 docker를 찾을 수 없습니다" >&2
   exit 2
 fi
+# Rust 지문 대조 시험(P16)이 프런트 node_modules 를 직접 실행한다 — Rust 단계 전에 확인한다.
+for node_package in apps/open-trading-api/frontend-shared apps/open-trading-api/strategy_builder/frontend tests/e2e; do
+  if [[ ! -d "${ROOT}/${node_package}/node_modules" ]]; then
+    echo "node_modules가 없습니다: ${node_package} (해당 패키지에서 npm ci 필요)" >&2
+    exit 2
+  fi
+done
 
 validation_tmp="$(mktemp -d "${TMPDIR:-/tmp}/validate-all.XXXXXX")"
 trap 'rm -rf "${validation_tmp}"' EXIT
@@ -109,7 +119,7 @@ done
 
 run_in_dir "Rust tests" apps/open-trading-api/core-engine-rust cargo test --locked -j 4 -- --test-threads=4
 run_step "WTS startup policy and state ownership (actual processes)" \
-  "${TEST_PYTHON}" "${ROOT}/scripts/test-wts-startup.py"
+  python3 "${ROOT}/scripts/test-wts-startup.py"
 echo
 echo "════ Rust clippy warning baseline"
 if ! (cd "${ROOT}/apps/open-trading-api/core-engine-rust" && \

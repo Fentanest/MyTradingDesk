@@ -8,12 +8,12 @@
 | Rust engine·봉·원장 | `apps/open-trading-api/core-engine-rust/Cargo.toml`·모듈 헤더·관련 테스트, 실제 필터의 cargo test; 0건 확인 |
 | 시간대·거래일 | `scripts/tz-matrix-test.sh`의 run_suite·FAST/SLOW, 예 `gateway --strict`; 실제 관련 스위트 |
 | Python context-service·TradingAgents | 해당 tests/conftest, tz-matrix의 context/agents/context-full/agents-full. 전체 Python은 기존 컨테이너 격리 경로를 유지 |
-| 백테스터 | `apps/open-trading-api/backtester/tests`, 기존 `.venv-tests/bin/python -m pytest`와 선정 파일 |
+| 백테스터 | `apps/open-trading-api/backtester/tests`, `scripts/container-python.sh -m pytest`(제품과 같은 Python 이미지)와 선정 파일 |
 | 프론트 상태·API·지표 | 현재 package.json·인접 .test.ts·frontend-shared·두 frontend tsconfig 및 동기화 소비자 |
 | 브라우저·UI | `tests/e2e/package.json`, playwright.config.ts·playwright.n13.config.ts·관련 spec/support, mtd-browser-verification의 격리 절차 |
 | 증권사 직접 호출 | `tests/architecture/broker_direct_call_contracts.py`, `ls_coordinator_contracts.py`, `ls_runtime_credential_contracts.py`; 호스트 nft 실행 없이 검사 |
 | 저장소 금지·언어 간 계약 | `scripts/verify-repository-contracts.sh`, `tests/architecture`, repo-wide 최소 허용목록 |
-| Python 경고 기준선(clippy·Ruff F/B·Ruff UP/I) | `scripts/check-validation-warning-baseline.py`와 `scripts/validation-warning-baseline.json`. Ruff UP/I 는 `apps/context-service`·`apps/open-trading-api`·`apps/tradingagents` 세 영역을 (파일·규칙·코드 문맥 해시) 단위로 동결해 baseline 에 없는 새 위반만 실패(exit 1), 사라진 항목은 stale 보고(실패 아님). 검사는 `validate-all.sh --baseline/--full` 의 「Ruff UP/I violation baseline」 단계, 재생성은 같은 영역에서 `.venv-tests/bin/python -m ruff check . --select UP,I --output-format=json` 결과를 `--tool ruff-upi --package <영역> --write-baseline` 으로. 기준선 재생성은 새 위반을 지우는 것이므로 승인된 정리 작업에서만. 검사기 단위 테스트는 `tests/architecture/validation_suite_contracts.py` |
+| Python 경고 기준선(clippy·Ruff F/B·Ruff UP/I) | `scripts/check-validation-warning-baseline.py`와 `scripts/validation-warning-baseline.json`. Ruff UP/I 는 `apps/context-service`·`apps/open-trading-api`·`apps/tradingagents` 세 영역을 (파일·규칙·코드 문맥 해시) 단위로 동결해 baseline 에 없는 새 위반만 실패(exit 1), 사라진 항목은 stale 보고(실패 아님). 검사는 `validate-all.sh --baseline/--full` 의 「Ruff UP/I violation baseline」 단계, 재생성은 같은 영역에서 `scripts/container-python.sh -m ruff check . --select UP,I --output-format=json` 결과를 `--tool ruff-upi --package <영역> --write-baseline` 으로. 기준선 재생성은 새 위반을 지우는 것이므로 승인된 정리 작업에서만. 검사기 단위 테스트는 `tests/architecture/validation_suite_contracts.py` |
 | 생성기·공용 미러 | `docs/generated-code-policy.md`, `scripts/check-generated-drift.py`, `apps/open-trading-api/scripts/sync-frontend-shared.mjs` |
 | 주문 전송 경계 | 후보에 있는 `scripts/check-n18-order-boundaries.py` 헤더·선택 범위, 브로커별 mock 전송/거부/실패. 실주문 금지 |
 | 캔들 형식·결손·원장 | `tests/architecture/candle_integrity_scanner.py`, Rust/Go 계약, `scripts/scan-candle-integrity.py`; 작업 중 합성·관련 좌표, 최종 전수는 정본 전체 검사 |

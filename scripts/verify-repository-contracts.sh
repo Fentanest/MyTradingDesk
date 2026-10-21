@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MTD_TEST_PYTHON="${MTD_TEST_PYTHON:-${REPO_ROOT}/.venv-tests/bin/python}"
+MTD_TEST_PYTHON="${MTD_TEST_PYTHON:-${REPO_ROOT}/scripts/container-python.sh}"
 
 if [[ ! -x "${MTD_TEST_PYTHON}" ]]; then
   echo "검증용 Python을 찾을 수 없습니다: ${MTD_TEST_PYTHON}" >&2

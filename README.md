@@ -160,23 +160,20 @@ docker compose -p mytradingdesk --profile cli run --rm -e TRADINGAGENTS_UID="$(i
 
 ## 검사 환경 준비 (개발자)
 
-스택 실행과 별도입니다. [scripts/verify-repository-contracts.sh](scripts/verify-repository-contracts.sh)와 [scripts/validate-all.sh](scripts/validate-all.sh)는 기본적으로 `.venv-tests/bin/python`을 사용합니다. 다른 환경을 쓰려면 `MTD_TEST_PYTHON`에 그 Python 경로를 지정하세요.
+스택 실행과 별도입니다. [scripts/verify-repository-contracts.sh](scripts/verify-repository-contracts.sh)와 [scripts/validate-all.sh](scripts/validate-all.sh)는 기본적으로 [scripts/container-python.sh](scripts/container-python.sh)로 Python 검사를 **제품 Dockerfile과 같은 Python 이미지**(현재 `python:3.14-slim`)에서 돌립니다. 이 스크립트가 그 이미지 위에 검사 의존(pytest·PyYAML·httpx·requests·Ruff 0.16.0·git·jq)을 얹은 검사용 이미지를 처음 한 번 만들고, 저장소와 호스트의 node·gofmt·rustfmt·rg·docker CLI를 읽기 전용으로 붙입니다. 호스트 Python 가상환경은 필요 없습니다. 다른 Python을 쓰려면 `MTD_TEST_PYTHON`에 그 경로를 지정하세요.
 
 사전 요구사항의 Bash·Git·jq·Docker Engine/Compose와 기본 셸 도구에 더해 **ripgrep(`rg`)**을 먼저 설치하고 PATH에서 실행 가능하게 준비하세요. `tests/architecture`는 `rg`·`git`·`node`·`bash`·Python을 호출하고 Compose 설정 검사에는 `docker compose`도 호출합니다. 증권사 직접 호출 경계는 `tests/architecture/broker_direct_call_contracts.py`가 검사합니다.
 
-아래는 저장소 루트에서 호스트 검사 환경을 만드는 최소 절차입니다. Python 3.14가 필요합니다(`tomllib` 사용). pytest는 TradingAgents의 dev 의존성, PyYAML은 KIS 의존성, httpx는 잔존 전략 계약 검사에서 직접 import하며 Ruff 버전 범위는 TradingAgents dev 정의를 따릅니다. LLM 애플리케이션 전체 의존성은 호스트 구조 검사에 설치하지 않습니다.
+아래는 저장소 루트에서 검사 환경을 준비하는 최소 절차입니다. 검사용 Python 이미지는 첫 실행 때 자동으로 만들어집니다(네트워크 필요).
 
 ```bash
-python3.14 -m venv .venv-tests
-.venv-tests/bin/python -m pip install 'pytest>=8.0' 'PyYAML>=6.0.2' httpx 'ruff>=0.16,<0.17'
-export PYTHONPATH="$PWD/apps/tradingagents${PYTHONPATH:+:$PYTHONPATH}"
 npm --prefix apps/open-trading-api/frontend-shared ci
 npm --prefix apps/open-trading-api/strategy_builder/frontend ci
 npm --prefix tests/e2e ci
 ./scripts/verify-repository-contracts.sh
 ```
 
-Node.js 20과 npm도 필요합니다. 구조 검사 중 TypeScript AST 도구가 프런트 패키지를 참조하므로 위 npm 설치를 먼저 수행합니다. PYTHONPATH는 구조 검사가 TradingAgents의 문서 레지스트리 소스를 import하도록 연결합니다. 패키지 근거는 [TradingAgents pyproject](apps/tradingagents/pyproject.toml), [KIS pyproject](apps/open-trading-api/pyproject.toml), [KIS requirements](apps/open-trading-api/requirements.txt)입니다.
+Node.js 20과 npm도 필요합니다. 구조 검사 중 TypeScript AST 도구가 프런트 패키지를 참조하므로 위 npm 설치를 먼저 수행합니다. 검사용 컨테이너는 구조 검사가 TradingAgents의 문서 레지스트리 소스를 import하도록 PYTHONPATH를 연결합니다. 패키지 근거는 [TradingAgents pyproject](apps/tradingagents/pyproject.toml), [KIS pyproject](apps/open-trading-api/pyproject.toml), [KIS requirements](apps/open-trading-api/requirements.txt)입니다.
 
 전체 검사에는 Rust/Cargo(이미지 빌드 기준 Rust 1.95), Go(모듈별 go.mod 이상), Node/npm, 기존 서비스 이미지와 Docker, 운영과 분리된 실제 Redis의 `REDIS_TEST_URL`도 필요합니다. 전체 Python 스위트는 기존 컨테이너 검사 경로를 사용합니다. [검증 안내](docs/verification-guide.md)와 [scripts/tz-matrix-test.sh](scripts/tz-matrix-test.sh)를 따라 환경을 준비한 뒤 필요한 범위만 실행하세요. 위 준비 절차 자체가 검사 통과를 보장하지는 않습니다.
 

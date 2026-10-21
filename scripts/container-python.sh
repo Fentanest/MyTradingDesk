@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Python 실행 파일 대용(MTD_TEST_PYTHON 기본값). 검증용 Python 을 호스트 venv 가
+# 아니라 제품과 같은 Python 이미지에서 돌린다 — 기반 이미지는 제품 Dockerfile
+# (apps/tradingagents/Dockerfile)의 마지막 FROM 을 그대로 읽는다. 그 위에 검증 의존
+# (pytest·PyYAML·httpx·requests·Ruff 0.16·git·jq)만 얹고, 저장소·git 공통 디렉터리는
+# 같은 절대 경로로 마운트한다. 검사가 부르는 생성·형식 도구(node·gofmt·rustfmt·rg·
+# docker CLI)는 커밋된 생성물과 같은 판을 쓰도록 호스트 설치본을 읽기 전용으로 붙인다.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+dockerfile="${ROOT}/apps/tradingagents/Dockerfile"
+base="$(awk 'toupper($1) == "FROM" { image = $2 } END { print image }' "${dockerfile}")"
+if [[ -z "${base}" ]]; then
+  echo "제품 Dockerfile 에서 Python 기반 이미지를 읽지 못했습니다: ${dockerfile}" >&2
+  exit 2
+fi
+recipe="FROM ${base}
+RUN apt-get update && apt-get install -y --no-install-recommends git jq && rm -rf /var/lib/apt/lists/* \\
+ && pip install --no-cache-dir 'pytest>=8.0' 'PyYAML>=6.0.2' httpx requests 'ruff==0.16.0'"
+tag="mytradingdesk-test-python:$(printf '%s' "${recipe}" | sha256sum | cut -c1-12)"
+if ! docker image inspect "${tag}" >/dev/null 2>&1; then
+  printf '%s\n' "${recipe}" | docker build --quiet -t "${tag}" - >&2
+fi
+
+mounts=(-v "${ROOT}:${ROOT}")
+git_common="$(git -C "${ROOT}" rev-parse --path-format=absolute --git-common-dir)"
+case "${git_common}/" in
+  "${ROOT}/"*) ;;
+  *) mounts+=(-v "${git_common}:${git_common}") ;;
+esac
+tool_path=""
+for tool in node gofmt rustfmt; do
+  found="$(command -v "${tool}" || true)"
+  [[ -n "${found}" ]] || continue
+  case "${tool}" in
+    node|gofmt) dir="$(dirname "$(dirname "$(readlink -f "${found}")")")" ;;  # nvm 판 전체·GOROOT
+    rustfmt)
+      dir="${CARGO_HOME:-${HOME}/.cargo}"
+      mounts+=(-v "${RUSTUP_HOME:-${HOME}/.rustup}:${RUSTUP_HOME:-${HOME}/.rustup}:ro") ;;
+  esac
+  mounts+=(-v "${dir}:${dir}:ro")
+  tool_path="${tool_path}:${dir}/bin"
+done
+# 단일 실행 파일 도구는 파일만 붙인다(호스트 /usr/bin 을 덮지 않는다).
+for tool in rg docker; do
+  found="$(command -v "${tool}" || true)"
+  [[ -n "${found}" && -x "${found}" ]] || continue
+  mounts+=(-v "$(readlink -f "${found}"):/opt/host-tools/${tool}:ro")
+done
+tool_path="${tool_path}:/opt/host-tools"
+[[ -d /usr/libexec/docker/cli-plugins ]] && mounts+=(-v /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro)
+
+exec docker run --rm -i --network none -u "$(id -u):$(id -g)" \
+  "${mounts[@]}" -w "${PWD}" \
+  -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH="${ROOT}/apps/tradingagents" \
+  -e RUSTUP_HOME="${RUSTUP_HOME:-${HOME}/.rustup}" -e CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}" \
+  -e TZ -e GOCACHE=/tmp/go-build \
+  -e PATH="/usr/local/bin:/usr/bin:/bin${tool_path}" \
+  --entrypoint python "${tag}" "$@"

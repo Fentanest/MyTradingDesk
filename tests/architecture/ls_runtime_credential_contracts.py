@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class WTSRuntimeCredentialTests(unittest.TestCase):
     def runtime_gate(self, wts_nonowner):
         # Adapt the reviewer's coexistence counterexample; every Docker call is synthetic.
-        mock = '''#!/usr/bin/python3
+        mock = '''#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["MOCK_CALL_LOG"], "a") as log:
