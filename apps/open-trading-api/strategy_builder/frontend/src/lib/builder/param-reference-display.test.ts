@@ -45,3 +45,24 @@ test("condition number inputs show the strategy parameter default for $reference
     assert.doesNotMatch(html, /value="\$/, `${id}: a $reference leaked into an input`);
   }
 });
+
+// SW-P16-F7(Astra r3 반례): 지표 종류가 참조($kospi_ma_type 등)인 지표 카드가 사라졌다 — 8개 중 7개.
+test("indicator cards with $type references are shown, resolved or stated as unresolved", async () => {
+  const { IndicatorSelector } = await import("../../components/board/builder/editors/IndicatorSelector");
+  const state = template("kospi_daily_breakout_15m_scale_in");
+  assert.equal(state.indicators.length, 8);
+  assert.equal(state.indicators.filter((row) => row.indicatorId.startsWith("$")).length, 7, "fixture: 7 type references");
+  const render = (runtimeParams: typeof state.algorithm.runtimeParams) => renderToStaticMarkup(createElement(IndicatorSelector, {
+    signalTimeframe: state.signalTimeframe, selectedIndicators: state.indicators,
+    onAddIndicator: () => {}, onUpdateIndicator: () => {}, onRemoveIndicator: () => {}, createIndicator: () => null,
+    strategyGoal: "", entry: state.entry, trading: state.trading, exit: state.exit, graph: state.algorithm.graph,
+    onOpenStage: () => {}, runtimeParams,
+  }));
+  const resolved = render(state.algorithm.runtimeParams);
+  assert.equal(resolved.match(/지표 삭제"/g)?.length, 8, "every indicator card is rendered");
+  assert.doesNotMatch(resolved, /해석 불가/);
+  // 대조: 매개변수 정의가 없으면 숨기지 않고 「참조: $이름(해석 불가)」로 보인다.
+  const unresolved = render([]);
+  assert.equal(unresolved.match(/지표 삭제"/g)?.length, 8);
+  assert.match(unresolved, /참조: \$kospi_ma_type\(해석 불가\)/);
+});

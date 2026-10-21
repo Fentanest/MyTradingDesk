@@ -96,6 +96,8 @@ export function indicatorsForDisplay(
 ): BuilderIndicator[] {
   return indicators.map((indicator) => ({
     ...indicator,
+    // F7: 지표 종류 참조(`$kospi_ma_type`)도 표시용으로 푼다 — 못 풀면 원 참조 그대로(이름은 별칭으로 보인다).
+    indicatorId: String(resolveParamForDisplay(indicator.indicatorId, runtimeParams)),
     params: Object.fromEntries(
       Object.entries(indicator.params).map(([key, value]) => [key, resolveParamForDisplay(value, runtimeParams)]),
     ),
@@ -115,4 +117,21 @@ export function paramInputNumber(
   if (typeof resolved === "number" && Number.isFinite(resolved)) return resolved;
   if (typeof resolved === "string" && resolved.trim() !== "" && Number.isFinite(Number(resolved))) return Number(resolved);
   return fallback;
+}
+
+/**
+ * SW-P16-F7: 선택 칸·지표 종류처럼 문자열 자리에 들어간 참조의 표시값. 풀리면 기본값,
+ * 못 풀면 원 참조를 unresolved 로 돌려 화면이 「참조: $이름(해석 불가)」로 사실대로 보이게 한다
+ * (숨기거나 첫 선택지·기본값으로 바꿔 보이지 않는다). 저장 값은 바꾸지 않는다.
+ */
+export function refDisplay(
+  value: ParamValue | undefined,
+  runtimeParams: readonly Pick<BuilderRuntimeParam, "id" | "name" | "defaultValue">[],
+): { value: string; unresolved: string | null } {
+  const shown = value === undefined ? "" : String(resolveParamForDisplay(value, runtimeParams) ?? "");
+  return { value: shown, unresolved: /^\$/.test(shown) ? shown : null };
+}
+
+export function unresolvedRefLabel(ref: string): string {
+  return `참조: ${ref}(해석 불가)`;
 }

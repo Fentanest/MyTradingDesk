@@ -25,7 +25,14 @@ import {
 import { movingAveragePeriodMax } from "@/lib/builder/movingAverageValidation";
 import { analyzePrimitiveStructure } from "@/lib/builder/primitiveRecommendations";
 import { paramLabelKo } from "@/lib/builder/paramLabels";
-import { paramInputNumber, resolveParamForDisplay } from "../builder-workspace-model";
+import { paramInputNumber, refDisplay, resolveParamForDisplay, unresolvedRefLabel } from "../builder-workspace-model";
+import type { ParamValue } from "@/types/file";
+
+/** F7: 선택 칸 값이 풀 수 없는 참조면 그 사실을 선택지로 보인다(첫 선택지로 바뀌어 보이지 않게). */
+function UnresolvedRefOption({ value, runtimeParams }: { value: ParamValue | undefined; runtimeParams: BuilderRuntimeParam[] }) {
+  const shown = refDisplay(value, runtimeParams);
+  return shown.unresolved ? <option value={shown.value}>{unresolvedRefLabel(shown.unresolved)}</option> : null;
+}
 
 interface IndicatorSelectorProps {
   signalTimeframe?: string;
@@ -81,8 +88,8 @@ export function IndicatorSelector({
 
   // 이미 추가된 지표 ID 목록
   const addedIndicatorIds = useMemo(() => {
-    return new Set(selectedIndicators.map(ind => ind.indicatorId));
-  }, [selectedIndicators]);
+    return new Set(selectedIndicators.map(ind => String(resolveParamForDisplay(ind.indicatorId, runtimeParams))));
+  }, [selectedIndicators, runtimeParams]);
 
   // 인기 지표 정의들
   const popularIndicatorDefs = useMemo(() => {
@@ -103,7 +110,7 @@ export function IndicatorSelector({
     const normalizedGoal = strategyGoal.toLocaleLowerCase("ko-KR");
     const categories = new Set(
       selectedIndicators
-        .map((indicator) => getIndicatorById(indicator.indicatorId)?.category)
+        .map((indicator) => getIndicatorById(String(resolveParamForDisplay(indicator.indicatorId, runtimeParams)))?.category)
         .filter((category): category is IndicatorCategory => Boolean(category)),
     );
     const goalIds = [
@@ -125,7 +132,7 @@ export function IndicatorSelector({
       .filter((id, index, rows) => rows.indexOf(id) === index)
       .map((id) => getIndicatorById(id))
       .filter((indicator): indicator is IndicatorDefinition => Boolean(indicator));
-  }, [addedIndicatorIds, selectedIndicators, strategyGoal]);
+  }, [addedIndicatorIds, selectedIndicators, strategyGoal, runtimeParams]);
 
   const primitiveAnalysis = useMemo(
     () => analyzePrimitiveStructure({ goal: strategyGoal, entry, trading, exit, graph }),
@@ -154,7 +161,9 @@ export function IndicatorSelector({
   // Handle param change
   const handleParamChange = useCallback(
     (indicatorId: string, paramName: string, value: number | string) => {
-      const indicator = selectedIndicators.find((item) => item.id === indicatorId);
+      const stored = selectedIndicators.find((item) => item.id === indicatorId);
+      // 종류가 참조(`$kospi_ma_type`)여도 판정은 표시용으로 푼 종류로 한다(저장 값은 그대로).
+      const indicator = stored && { ...stored, indicatorId: String(resolveParamForDisplay(stored.indicatorId, runtimeParams)) };
       if (indicator && paramName === "period" &&
           getIndicatorById(indicator.indicatorId)?.category === "moving_average" &&
           // 상한을 모르면(일봉: 실행 시 확보 봉 수로 판정) 여기서 막지 않는다 — 임의 값(500)을 확보량처럼 쓰지 않는다.
@@ -166,7 +175,7 @@ export function IndicatorSelector({
         },
       });
     },
-    [onUpdateIndicator, selectedIndicators, entry, trading, exit, graph, signalTimeframe]
+    [onUpdateIndicator, selectedIndicators, entry, trading, exit, graph, signalTimeframe, runtimeParams]
   );
 
   // Handle output change
@@ -325,11 +334,31 @@ export function IndicatorSelector({
         {selectedIndicators.length > 0 ? (
           <div className="space-y-2">
             {selectedIndicators.map((ind) => {
-              const def = getIndicatorById(ind.indicatorId);
-              if (!def) return null;
+              // F7: 지표 종류가 매개변수 참조면 그 전략 기본값으로 풀어 카드를 그린다. 못 풀면 숨기지 않고 사실대로 보인다.
+              const shownType = refDisplay(ind.indicatorId, runtimeParams);
+              const def = getIndicatorById(shownType.value);
+              if (!def) {
+                return (
+                  <div key={ind.id} className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm dark:border-amber-900/60 dark:bg-amber-950/30" data-testid="indicator-unresolved">
+                    <div className="min-w-0">
+                      <div className="font-medium text-amber-800 dark:text-amber-200">
+                        {shownType.unresolved ? unresolvedRefLabel(shownType.unresolved) : `지표 종류 확인 불가: ${shownType.value}`}
+                      </div>
+                      <div className="font-mono text-xs text-amber-700 dark:text-amber-300">{ind.displayName || ind.alias}</div>
+                    </div>
+                    <button
+                      onClick={() => onRemoveIndicator(ind.id)}
+                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors focus-ring"
+                      aria-label={`${ind.displayName || ind.alias} 지표 삭제`}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                );
+              }
 
               const isExpanded = expandedIndicator === ind.id;
-              const periodMax = movingAveragePeriodMax(ind, { entry, trading, exit, algorithm: { graph } }, signalTimeframe);
+              const periodMax = movingAveragePeriodMax({ ...ind, indicatorId: def.id }, { entry, trading, exit, algorithm: { graph } }, signalTimeframe);
               // 일봉 이동평균 판별은 고정 상수(240) 없이 — 상한이 지표 목록의 기본 상한과 다르거나(확보 봉 수 N) 모를 때(undefined).
               // P17 계약(movingAveragePeriodMax: 확보 봉 수 N 또는 미상 undefined)과 그 이전 계약 모두에서 같은 판별이 된다.
               const catalogPeriodMax = def.params.find((param) => param.name === "period")?.max;
@@ -413,7 +442,7 @@ export function IndicatorSelector({
                             사용할 이평선 (종류)
                           </label>
                           <select
-                            value={ind.indicatorId}
+                            value={def.id}
                             onChange={(e) => handleMaTypeChange(ind.id, e.target.value)}
                             className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                           >
@@ -445,12 +474,13 @@ export function IndicatorSelector({
                                   // String 타입: select 또는 text input
                                   param.options ? (
                                     <select
-                                      value={String(ind.params[param.name] ?? param.default)}
+                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
+                                      <UnresolvedRefOption value={ind.params[param.name] ?? param.default} runtimeParams={runtimeParams} />
                                       {param.options.map((opt) => (
                                         <option key={opt.value} value={opt.value}>
                                           {opt.label}
@@ -459,34 +489,37 @@ export function IndicatorSelector({
                                     </select>
                                   ) : param.name === "direction" ? (
                                     <select
-                                      value={String(ind.params[param.name] ?? param.default)}
+                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
+                                      <UnresolvedRefOption value={ind.params[param.name] ?? param.default} runtimeParams={runtimeParams} />
                                       <option value="up">up (상승)</option>
                                       <option value="down">down (하락)</option>
                                     </select>
                                   ) : param.name === "anchor_side" ? (
                                     <select
-                                      value={String(ind.params[param.name] ?? param.default)}
+                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
+                                      <UnresolvedRefOption value={ind.params[param.name] ?? param.default} runtimeParams={runtimeParams} />
                                       <option value="high">high (최근 최고가 기준)</option>
                                       <option value="low">low (최근 최저가 기준)</option>
                                     </select>
                                   ) : param.name === "other_side_mode" ? (
                                     <select
-                                      value={String(ind.params[param.name] ?? param.default)}
+                                      value={refDisplay(ind.params[param.name] ?? param.default, runtimeParams).value}
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
                                       className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
                                     >
+                                      <UnresolvedRefOption value={ind.params[param.name] ?? param.default} runtimeParams={runtimeParams} />
                                       <option value="ratio">ratio (기준값 비례)</option>
                                       <option value="absolute">absolute (절대 퍼센트)</option>
                                     </select>
@@ -505,7 +538,8 @@ export function IndicatorSelector({
                                   <input
                                     type="number"
                                     // F6: `$atr_period` 같은 참조는 지표 기본값(14)이 아니라 그 전략 매개변수 기본값(10)으로 보인다.
-                                    value={paramInputNumber(ind.params[param.name], param.default as number, runtimeParams) ?? ""}
+                                    value={refDisplay(ind.params[param.name], runtimeParams).unresolved ? "" : paramInputNumber(ind.params[param.name], param.default as number, runtimeParams) ?? ""}
+                                    placeholder={(() => { const ref = refDisplay(ind.params[param.name], runtimeParams).unresolved; return ref ? unresolvedRefLabel(ref) : undefined; })()}
                                     onChange={(e) => {
                                       const v = parseFloat(e.target.value);
                                       if (!isNaN(v)) handleParamChange(ind.id, param.name, v);
@@ -526,7 +560,7 @@ export function IndicatorSelector({
                         </div>
                       )}
 
-                      {(["beta", "alpha"].includes(ind.indicatorId)) && (
+                      {(["beta", "alpha"].includes(def.id)) && (
                         <div>
                           <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                             벤치마크
@@ -551,7 +585,7 @@ export function IndicatorSelector({
                             자동은 KOSPI→KOSPI, KOSDAQ→KOSDAQ, 미국→S&amp;P 500으로 해석하며
                             실제 선택값은 실행 스냅샷에 저장합니다. 다른 시장군 조합은 활성화 전에 거절됩니다.
                           </p>
-                          {ind.indicatorId === "alpha" ? (
+                          {def.id === "alpha" ? (
                             <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
                               무위험수익률 0, 연율화하지 않은 봉당 %입니다.
                             </p>
