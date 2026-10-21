@@ -64,7 +64,6 @@ func (f *Feed) loadDemandInputs() demandInputs {
 		botDomestic:   botDomestic,
 		botOverseas:   botOverseas,
 		botLive:       live,
-		operator:      f.cfg.OverseasSymbols,
 		pins:          LoadAssignments(f.cfg.AssignmentPath),
 		desk:          LoadDeskOrderbookDemand(f.cfg.DeskDemandPath, time.Now()),
 	}

@@ -386,8 +386,7 @@ var lsG3104Live20261021 = map[string][2]string{
 // F3: every assist and default feed row names the venue LS g3104 reports, and
 // the probe parser reads LS's Korean venue names the same way.
 func TestLSOverseasAssistAndFeedRowsMatchLSVenue(t *testing.T) {
-	t.Setenv("LS_FEED_OVERSEAS_SYMBOLS", "")
-	rows := append(append([]lsOverseasSymbol(nil), lsSearchAssistOverseasSymbols()...), lsConfiguredOverseasSymbols()...)
+	rows := lsSearchAssistOverseasSymbols()
 	for _, row := range rows {
 		live, ok := lsG3104Live20261021[row.Symbol]
 		if !ok {

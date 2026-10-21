@@ -12,7 +12,6 @@ import (
 func TestSWP13F5DeskOnlyDemand(t *testing.T) {
 	feed, kis, ls, master, codes, _ := swP13F2FullFeed(t)
 	feed.cfg.WatchlistRoot = ""
-	feed.cfg.OverseasSymbols = nil
 	feed.cfg.DeskDemandPath = filepath.Join(t.TempDir(), "desk.json")
 	write := func(ids []string) {
 		t.Helper()
@@ -66,7 +65,7 @@ func TestSWP13F5SixDeskBooksAndPersistence(t *testing.T) {
 	feed, kis, ls, _, codes, in := swP13F2FullFeed(t)
 	// Fill both base budgets: KIS 35 trades + 5 safety/notices; LS 195 trades.
 	master, allCodes := krCodes(1, 229)
-	feed.demand.lookup = newDemandLookup(master, nil)
+	feed.demand.lookup = newDemandLookup(master, []Symbol{usSymbol("NAS", "WMT")})
 	in.watchDomestic = allCodes
 	bus, _ := observationTestBus(t, nil)
 	writer, err := OpenLastKnownWriter(t.TempDir())

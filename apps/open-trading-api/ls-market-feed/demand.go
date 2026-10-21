@@ -20,7 +20,7 @@ package main
 // separate rule.
 //
 // Demand, highest priority first: live-bot symbols, watchlist symbols, dry-run
-// bot symbols, then the operator list (LS_FEED_OVERSEAS_SYMBOLS). Symbols that
+// bot symbols. Symbols that
 // do not fit are reported as overflow instead of being sent. The KRX master
 // (t8436) and the US manifest remain lookup tables only — market routing and
 // exchange correction — never subscription sources.
@@ -78,7 +78,6 @@ type demandInputs struct {
 	botDomestic   []string
 	botOverseas   []string
 	botLive       map[string]bool      // subscription identity -> live
-	operator      []string             // EXCH:SYMBOL from LS_FEED_OVERSEAS_SYMBOLS
 	pins          map[string]string    // user moves: identity -> ls:<n> (F1 A1)
 	desk          map[string]time.Time // lowest-priority, expiring desk demand
 }
@@ -89,7 +88,6 @@ func (in demandInputs) signature() string {
 		"wo=" + overseasSymbolSignature(in.watchOverseas),
 		"bd=" + strings.Join(sortedCopy(in.botDomestic), ","),
 		"bo=" + overseasSymbolSignature(in.botOverseas),
-		"op=" + overseasSymbolSignature(in.operator),
 	}
 	live := make([]string, 0, len(in.botLive))
 	for key, on := range in.botLive {
@@ -267,19 +265,28 @@ func newDemandLookup(domestic, manifest []Symbol) demandLookup {
 	return lookup
 }
 
-// resolveOverseas parses EXCH:SYMBOL and lets the manifest win on the exchange,
-// without adding manifest rows. 실측 사례: 설정값 `NYS:WMT`(81) 인데 KIS 마스터는
+// resolveOverseas parses EXCH:SYMBOL and lets the manifest (LS US master) decide
+// the exchange. A ticker absent from the manifest is never guessed (no NAS
+// default): it is skipped with a log line and re-enters the plan once the
+// master lists it. 실측 사례: 설정값 `NYS:WMT`(81) 인데 KIS 마스터는
 // `NAS`(82)다. 81 로 등록하면 ack 만 오고 틱이 0 이다(§12 — ack 는 tr_key 를 검증하지
 // 않는다). `us_master.rs` 의 "exchcd 충돌은 마스터가 이긴다" 계약과 같은 근거다.
 func (l demandLookup) resolveOverseas(entries []string) []Symbol {
-	out := ParseOverseasSymbols(entries)
-	for i := range out {
-		if m, ok := l.manifest[out[i].Shcode]; ok && m.RealtimeKey != out[i].RealtimeKey {
-			log.Printf("us manifest: %s 조회 축 %q -> %q (마스터 우선)", m.Shcode,
-				strings.TrimSpace(out[i].RealtimeKey), strings.TrimSpace(m.RealtimeKey))
-			out[i].RealtimeKey = m.RealtimeKey
-			out[i].Market = m.Market
+	parsed := ParseOverseasSymbols(entries)
+	out := make([]Symbol, 0, len(parsed))
+	for _, symbol := range parsed {
+		m, ok := l.manifest[symbol.Shcode]
+		if !ok {
+			log.Printf("us manifest: %s 마스터에 없음 — 구독하지 않음", symbol.Shcode)
+			continue
 		}
+		if m.RealtimeKey != symbol.RealtimeKey {
+			log.Printf("us manifest: %s 조회 축 %q -> %q (마스터 우선)", m.Shcode,
+				strings.TrimSpace(symbol.RealtimeKey), strings.TrimSpace(m.RealtimeKey))
+			symbol.RealtimeKey = m.RealtimeKey
+			symbol.Market = m.Market
+		}
+		out = append(out, symbol)
 	}
 	return out
 }
@@ -408,7 +415,6 @@ func planSessions(lookup demandLookup, in demandInputs, kinds []string, mode str
 		append(domestic(in.botDomestic, &yes), overseas(in.botOverseas, &yes)...),
 		append(domestic(in.watchDomestic, nil), overseas(in.watchOverseas, nil)...),
 		append(domestic(in.botDomestic, &no), overseas(in.botOverseas, &no)...),
-		overseas(in.operator, nil),
 		deskCandidates,
 	}
 	fits := func(index int, candidate demandCandidate) (int, bool) {

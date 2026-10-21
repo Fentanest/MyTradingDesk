@@ -3,56 +3,23 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 )
 
-func TestSWP13F2WMTDefaultsWithoutMaster(t *testing.T) {
-	defaults := map[string]string{"config.go": defaultOverseasSymbols}
-	for _, path := range []string{"docker-compose.yml", ".env.example"} {
-		raw, err := os.ReadFile(filepath.Join("..", "..", "..", path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "LS_FEED_OVERSEAS_SYMBOLS") {
-				defaults[path] = line
-				break
-			}
-		}
-		if defaults[path] == "" {
-			t.Fatalf("missing default in %s", path)
-		}
-	}
-	for path, value := range defaults {
-		if !strings.Contains(value, "NAS:WMT") || strings.Contains(value, "NYS:WMT") {
-			t.Errorf("%s: WMT must default to NAS", path)
-		}
-	}
-	// An absent manifest, or one containing only another ticker, cannot repair WMT.
+// A ticker the LS master does not list is never guessed as NAS: it is skipped.
+func TestUnlistedOverseasTickerIsNotSubscribed(t *testing.T) {
 	for _, manifest := range [][]Symbol{nil, {usSymbol("NAS", "AAPL")}} {
 		lookup := newDemandLookup(nil, manifest)
-		found := false
-		for _, symbol := range lookup.resolveOverseas(csvUpper(defaultOverseasSymbols)) {
-			if symbol.Shcode == "WMT" {
-				found = true
-				if symbol.RealtimeKey != pad18("82WMT") || symbol.Market != "us-nasdaq" {
-					t.Fatalf("WMT without a master row: %+v", symbol)
-				}
-			}
-		}
-		if !found {
-			t.Fatal("WMT missing from defaults")
+		if got := lookup.resolveOverseas([]string{"WMT", "NYS:WMT"}); len(got) != 0 {
+			t.Fatalf("unlisted ticker must not be subscribed: %+v", got)
 		}
 	}
 }
 
 func TestSWP13F2WMTMasterControl(t *testing.T) {
-	lookup := newDemandLookup(nil, []Symbol{usSymbol("NAS", "WMT")})
+	lookup := newDemandLookup(nil, []Symbol{usSymbol("NAS", "WMT"), usSymbol("NYS", "KO")})
 	got := lookup.resolveOverseas([]string{"NYS:WMT", "NYS:KO"})
 	want := []Symbol{usSymbol("NAS", "WMT"), usSymbol("NYS", "KO")}
 	if !reflect.DeepEqual(got, want) {
@@ -72,7 +39,7 @@ func swP13F2FullFeed(t *testing.T) (*Feed, *Shard, *Shard, []Symbol, []string, d
 	shards := []*Shard{ls, kis}
 	feed.shards.Store(&shards)
 	master, codes := krCodes(1, 37)
-	feed.demand.lookup = newDemandLookup(master, nil)
+	feed.demand.lookup = newDemandLookup(master, []Symbol{usSymbol("NAS", "WMT")})
 	in := demandInputs{watchDomestic: codes[:35], watchOverseas: []string{"NAS:WMT"},
 		pins: map[string]string{"us:WMT": kisOrderKeyID}}
 	feed.applyDemandChange(in)

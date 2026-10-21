@@ -3,7 +3,7 @@ package handlers
 // 미장 전종목 마스터 로더.
 //
 // `@US`/`@ALL` 유니버스는 종전에 `lsConfiguredOverseasSymbols()` 즉 **LS 실시간
-// 피드 구독 목록(env `LS_FEED_OVERSEAS_SYMBOLS`, 23종)**을 반환했다. 그 목록은
+// 피드 구독 목록(env `LS_FEED_OVERSEAS_SYMBOLS`, 23종 — 2026-10-21 제거)**을 반환했다. 그 목록은
 // "실시간 시세를 흘리는 종목"이지 "미장 전종목"이 아니다. 그래서 `@US`가 23종,
 // `@ALL`이 4,391종(국내 4,368 + 23)으로 나왔다 — 우리가 KIS 마스터로 이미 갖고
 // 있는 미장 12,228종과 전혀 맞지 않았다.
@@ -52,8 +52,7 @@ func (s *usSymbolStore) path() string {
 }
 
 // load returns the cached US master, reloading when the file mtime changed.
-// A missing/unreadable master is not an error: callers fall back to the LS
-// subscribed list so the universe never becomes empty.
+// A missing/unreadable master is not an error: the universe is simply empty.
 func (s *usSymbolStore) load() []usSymbol {
 	path := s.path()
 	info, statErr := os.Stat(path)
@@ -96,9 +95,7 @@ func (s *usSymbolStore) load() []usSymbol {
 }
 
 // overseasUniverseMembers returns the US universe in the order the watch-bot
-// should scan it: realtime-subscribed symbols first (they have a live quote
-// path), then the rest of the master. Truncation to `cap` therefore keeps the
-// symbols we can actually follow tick-by-tick.
+// should scan it: the master's order, truncated to `cap`.
 //
 // Returns the ordered members and the pre-cap total so the caller can report
 // how much was cut.
@@ -121,11 +118,10 @@ func (s *usSymbolStore) overseasSymbolByCode(code string) (fiber_MapLike, bool) 
 }
 
 func (s *usSymbolStore) overseasUniverseMembersPage(capN, offset int) ([]fiber_MapLike, int) {
-	subscribed := lsConfiguredOverseasSymbols()
 	master := s.load()
 
-	seen := make(map[string]bool, len(master)+len(subscribed))
-	out := make([]fiber_MapLike, 0, len(subscribed)+len(master))
+	seen := make(map[string]bool, len(master))
+	out := make([]fiber_MapLike, 0, len(master))
 
 	push := func(symbol, exchange, name string) {
 		key := strings.ToUpper(strings.TrimSpace(symbol))
@@ -144,13 +140,6 @@ func (s *usSymbolStore) overseasUniverseMembersPage(capN, offset int) ([]fiber_M
 		})
 	}
 
-	for _, row := range subscribed {
-		name := row.EnglishName
-		if name == "" {
-			name = row.Symbol
-		}
-		push(row.Symbol, row.Exchange, name)
-	}
 	for _, row := range master {
 		name := row.NameKo
 		if name == "" {

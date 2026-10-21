@@ -650,10 +650,9 @@ services:
       # 원문이 이미 백만원임을 확정했다. 100은 100배 오적용이므로 기본 1이다.
       LS_FEED_INVESTOR_VALUE_SCALE: ${LS_FEED_INVESTOR_VALUE_SCALE:-1}
       LS_FEED_INVESTOR_VOLUME_SCALE: ${LS_FEED_INVESTOR_VOLUME_SCALE:-1}
-      LS_FEED_OVERSEAS_SYMBOLS: ${LS_FEED_OVERSEAS_SYMBOLS:-NAS:AAPL,NAS:NVDA,NAS:MSFT,NAS:AMZN,NAS:META,NAS:GOOGL,NAS:AVGO,NAS:AMD,NAS:MU,NAS:SPCX,NAS:SNDK,NAS:TSLA,NAS:PLTR,NAS:QQQ,NAS:SOXX,NYS:KO,NYS:JPM,NYS:XOM,NAS:WMT,NYS:LLY,AMS:SPY,AMS:DIA,AMS:IWM}
       # 미장 종목 마스터(/app/data/shared/catalog/us/symbols.json). F1 부터 전종목 구독이
-      # 아니라 관심종목·봇·운영 목록 종목의 조회 축(exchcd) 확인에만 쓴다(마스터 우선).
-      #   manifest = 마스터로 축 확인(기본) / off = 설정 축 그대로
+      # 아니라 관심종목·봇·보유·데스크 종목의 거래소(exchcd) 결정에 쓴다. 마스터에 없는 티커는 구독하지 않는다.
+      #   manifest = 마스터로 거래소 결정(기본) / off = 마스터 없음(미장 구독 0)
       LS_FEED_OVERSEAS_UNIVERSE: ${LS_FEED_OVERSEAS_UNIVERSE:-manifest}
       LS_FEED_DATA_ROOT: /app/data/shared/catalog/us
       # 세션 **연결** 개시 간격(ms). LS 는 공인 IP 단위로 신규 연결을 제한한다 — 실측

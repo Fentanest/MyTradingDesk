@@ -18,7 +18,7 @@ func TestSWP13KISReservationsAndPartialCapacity(t *testing.T) {
 		{Key: orderKeyID, Budget: lsSessionSubscriptionBudget},
 		{Key: kisOrderKeyID, Provider: providerKIS, Budget: kisSessionSubscriptionBudget, Reserved: kisSafetySlots + kisOrderNoticeSlots},
 	}
-	plan := planSessions(newDemandLookup(master, nil), in, []string{"trade", "quote"}, "unified", 27, specs, nil)
+	plan := planSessions(newDemandLookup(master, []Symbol{usSymbol("NAS", "AAPL")}), in, []string{"trade", "quote"}, "unified", 27, specs, nil)
 	kis := plan.Sessions[1]
 	if kis.Registrations != 40 || len(kis.Symbols) != 33 || len(plan.Sessions[0].Symbols) != 4 ||
 		plan.Sessions[0].Registrations != 31 || len(plan.Overflow) != 0 {
@@ -31,7 +31,7 @@ func TestSWP13KISReservationsAndPartialCapacity(t *testing.T) {
 	}
 	// KIS unavailable/notice-only: all demand must still fit on LS.
 	specs[1].NoticeOnly = true
-	control := planSessions(newDemandLookup(master, nil), in, []string{"trade", "quote"}, "unified", 27, specs, nil)
+	control := planSessions(newDemandLookup(master, []Symbol{usSymbol("NAS", "AAPL")}), in, []string{"trade", "quote"}, "unified", 27, specs, nil)
 	if len(control.Sessions[1].Symbols) != 0 || len(control.Sessions[0].Symbols) != 37 ||
 		control.Sessions[1].Registrations != 5 || len(control.Overflow) != 0 {
 		t.Fatalf("unavailable KIS control: %+v", control)
@@ -49,7 +49,7 @@ func TestSWP13LiveDemandPrefersKISAndReclaimsOverflow(t *testing.T) {
 	shards := []*Shard{ls, kis}
 	feed.shards.Store(&shards)
 	master, codes := krCodes(1, 37)
-	feed.demand.lookup = newDemandLookup(master, nil)
+	feed.demand.lookup = newDemandLookup(master, []Symbol{usSymbol("NAS", "AAPL")})
 	in := demandInputs{watchDomestic: codes, watchOverseas: []string{"NAS:AAPL"},
 		pins: map[string]string{"kr:" + codes[0]: orderKeyID}}
 	added, pending, _ := feed.applyDemandChange(in)

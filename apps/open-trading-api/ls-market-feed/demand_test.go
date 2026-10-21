@@ -81,7 +81,6 @@ func TestPlanOrdersLiveBotsFirstAndStopsAtSessionBudget(t *testing.T) {
 		watchDomestic: append([]string(nil), codes[:110]...),
 		botDomestic:   []string{codes[115], codes[116]},
 		botLive:       map[string]bool{"kr:" + codes[116]: true},
-		operator:      []string{"NAS:AAPL"},
 	}
 	for i := 0; i < 90; i++ { // enough demand to overflow one-slot symbols
 		code := fmt.Sprintf("%06d", 200+i)
@@ -102,12 +101,8 @@ func TestPlanOrdersLiveBotsFirstAndStopsAtSessionBudget(t *testing.T) {
 	if plan.Symbols[0].Shcode != codes[116] {
 		t.Fatalf("live bot symbol must come first, got %s", plan.Symbols[0].Shcode)
 	}
-	if plan.Wanted != 110+90+2+1 || len(plan.Overflow) != plan.Wanted-fit {
+	if plan.Wanted != 110+90+2 || len(plan.Overflow) != plan.Wanted-fit {
 		t.Fatalf("wanted=%d overflow=%d", plan.Wanted, len(plan.Overflow))
-	}
-	last := plan.Overflow[len(plan.Overflow)-1]
-	if last != "us:AAPL" {
-		t.Fatalf("operator list is the lowest tier, last overflow=%s", last)
 	}
 }
 
@@ -124,7 +119,7 @@ func TestPlanKrxModeCountsPerSymbolVI(t *testing.T) {
 func TestPlanReportsUnknownCodesAndCorrectsExchangeFromManifest(t *testing.T) {
 	manifest := ParseOverseasSymbols([]string{"NAS:WMT"})
 	lookup := newDemandLookup(nil, manifest)
-	plan := planSubscriptions(lookup, demandInputs{watchDomestic: []string{"999999"}, operator: []string{"NYS:WMT"}},
+	plan := planSubscriptions(lookup, demandInputs{watchDomestic: []string{"999999"}, watchOverseas: []string{"NYS:WMT"}},
 		[]string{"trade"}, "unified", 0)
 	if len(plan.Unknown) != 1 || plan.Unknown[0] != "999999" {
 		t.Fatalf("unknown=%v", plan.Unknown)

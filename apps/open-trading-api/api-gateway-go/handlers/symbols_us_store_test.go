@@ -27,7 +27,7 @@ func writeUSMaster(t *testing.T, rows []map[string]any) string {
 
 // **회귀 고정: `@US`/`@ALL` 는 실시간 구독 목록이 아니라 미장 마스터 전종목이다.**
 //
-// 종전에는 `lsConfiguredOverseasSymbols()`(env 23종)만 반환해 `@US`=23,
+// 종전에는 환경 변수 고정 23종(제거됨)만 반환해 `@US`=23,
 // `@ALL`=4,391 이 나왔다. 마스터에 12,228종을 갖고 있는데도 그랬다.
 func TestOverseasUniverseComesFromTheMasterNotTheFeedSubscription(t *testing.T) {
 	root := writeUSMaster(t, []map[string]any{
@@ -47,43 +47,31 @@ func TestOverseasUniverseComesFromTheMasterNotTheFeedSubscription(t *testing.T) 
 	if !codes["F"] || !codes["T"] {
 		t.Fatalf("구독하지 않는 마스터 종목도 포함해야 한다: %v", codes)
 	}
-	// 구독 목록(기본 23종)과 마스터의 합집합이므로 3보다 크다.
-	if total <= 3 {
-		t.Fatalf("구독 목록과 마스터의 합집합이어야 한다, total=%d", total)
+	if total != 3 {
+		t.Fatalf("마스터 3종만 나와야 한다(고정 종목 없음), total=%d", total)
 	}
 	if len(members) != total {
 		t.Fatalf("cap 0 이면 자르지 않는다: %d vs %d", len(members), total)
 	}
 }
 
-// 실시간 구독 종목이 앞에 온다 — cap 으로 잘릴 때 따라갈 수 있는 종목이 남아야 한다.
-func TestOverseasUniversePutsSubscribedSymbolsFirst(t *testing.T) {
+// cap 으로 자르면 마스터 순서대로 잘리고 자르기 전 총계를 알려준다.
+func TestOverseasUniverseCapKeepsMasterOrderAndTotal(t *testing.T) {
 	root := writeUSMaster(t, []map[string]any{
-		{"symbol": "ZZZZ", "exchange": "NAS", "name_en": "ZZZ CORP", "active": false},
+		{"symbol": "AAA", "exchange": "NAS", "name_en": "A", "active": false},
+		{"symbol": "BBB", "exchange": "NAS", "name_en": "B", "active": false},
+		{"symbol": "CCC", "exchange": "NAS", "name_en": "C", "active": false},
 	})
-	store := newUSSymbolStore(root)
-
-	members, total := store.overseasUniverseMembers(3)
-	if len(members) != 3 {
-		t.Fatalf("cap 3 이면 3개만: %d", len(members))
-	}
-	if total <= 3 {
-		t.Fatalf("자르기 전 총계를 알려줘야 한다: %d", total)
-	}
-	// 기본 구독 목록의 첫 종목이 AAPL 이다.
-	if members[0].Code != "AAPL" {
-		t.Fatalf("구독 종목이 먼저 와야 한다, got %s", members[0].Code)
-	}
-	for _, m := range members {
-		if m.Code == "ZZZZ" {
-			t.Fatalf("cap 안에서는 구독 종목이 마스터 꼬리보다 우선이다")
-		}
+	members, total := newUSSymbolStore(root).overseasUniverseMembers(2)
+	if len(members) != 2 || total != 3 || members[0].Code == "" {
+		t.Fatalf("cap 2: members=%d total=%d", len(members), total)
 	}
 }
 
-// 중복 제거 — 구독 목록과 마스터에 같은 종목이 있어도 한 번만.
+// 중복 제거 — 마스터에 같은 티커가 둘이어도 한 번만.
 func TestOverseasUniverseDedupesSubscribedAndMaster(t *testing.T) {
 	root := writeUSMaster(t, []map[string]any{
+		{"symbol": "AAPL", "exchange": "NAS", "name_en": "APPLE INC", "active": true},
 		{"symbol": "AAPL", "exchange": "NAS", "name_en": "APPLE INC", "active": true},
 	})
 	members, _ := newUSSymbolStore(root).overseasUniverseMembers(0)
@@ -98,10 +86,10 @@ func TestOverseasUniverseDedupesSubscribedAndMaster(t *testing.T) {
 	}
 }
 
-// 마스터 파일이 없으면 구독 목록으로 폴백한다(유니버스가 비지 않는다).
-func TestOverseasUniverseFallsBackWhenMasterMissing(t *testing.T) {
+// 마스터 파일이 없으면 유니버스는 빈 목록이다(고정 종목으로 채우지 않는다).
+func TestOverseasUniverseEmptyWhenMasterMissing(t *testing.T) {
 	members, total := newUSSymbolStore(t.TempDir()).overseasUniverseMembers(0)
-	if len(members) == 0 || total == 0 {
-		t.Fatalf("마스터가 없어도 구독 목록은 나와야 한다")
+	if len(members) != 0 || total != 0 {
+		t.Fatalf("마스터가 없으면 비어야 한다: %d/%d", len(members), total)
 	}
 }
