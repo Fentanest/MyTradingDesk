@@ -50,7 +50,7 @@ func authErrJSON(c *fiber.Ctx, status int, err error) error {
 	case strings.Contains(lower, "token request:"):
 		payload["error_code"] = "upstream_unreachable"
 		payload["retryable"] = true
-		payload["hint"] = "KIS 토큰 발급 endpoint 연결 상태를 확인해 주세요."
+		payload["hint"] = "한국투자증권 토큰 발급 연결을 확인해 주세요."
 	default:
 		payload["error_code"] = "auth_failed"
 		payload["retryable"] = false

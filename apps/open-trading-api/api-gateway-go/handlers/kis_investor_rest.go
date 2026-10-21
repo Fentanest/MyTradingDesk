@@ -47,7 +47,7 @@ func kisRestQuery(name, code, exchange, market, member, from, to string) (map[st
 		return nil, fmt.Errorf("거래소는 J/NX/UN만 지원합니다")
 	}
 	if market != "kospi" && market != "kosdaq" {
-		return nil, fmt.Errorf("시장은 kospi/kosdaq만 지원합니다")
+		return nil, fmt.Errorf("시장은 코스피·코스닥만 지원합니다")
 	}
 	sector, foreignSector, marketLetter, marketNumber := "0001", "1001", "K", "1"
 	if market == "kosdaq" {

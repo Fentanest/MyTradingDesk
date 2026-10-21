@@ -70,7 +70,7 @@ func overseasPolicy(provider, session string) overseasSessionPolicy {
 		return overseasSessionPolicy{Enabled: true, Verification: "unverified", Note: "키움 미국주식 주문 API에 프리·애프터 세션 선택 필드가 없고 공식 지원 범위가 문서화되지 않았습니다. 현재 시각 그대로 패스스루하며 접수 여부는 브로커 응답이 결정합니다.", SuggestedProvider: "kis"}
 	case "ls":
 		if session == "daytime" {
-			return overseasSessionPolicy{Enabled: false, Verification: "blocked", Note: "LS 공식 OpenAPI 전수 명세에 주간거래 TR·ATS 시장코드가 없어 주간거래 주문을 차단합니다.", SuggestedProvider: "kis"}
+			return overseasSessionPolicy{Enabled: false, Verification: "blocked", Note: "LS증권은 미국 주간거래 주문을 지원하지 않습니다.", SuggestedProvider: "kis"}
 		}
 		if session == "regular" {
 			return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "LS COSAT00301 정규 미국시장 주문 경로입니다. 거래소는 NYSE(81)·NASDAQ(82)만 문서화되어 있습니다."}

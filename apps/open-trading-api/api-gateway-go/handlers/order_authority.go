@@ -375,7 +375,7 @@ func RegisterOrderAuthority(g fiber.Router, d *Deps) {
 
 func checkResolutionRevision(expected string, r OrderResolution) error {
 	if expected == "" || expected != r.CapabilityRevision {
-		return fiber.NewError(400, "capability_revision_changed — 주문 정보를 다시 확인해 주세요")
+		return fiber.NewError(400, "주문 정보가 바뀌었습니다. 다시 확인해 주세요")
 	}
 	return nil
 }

@@ -47,7 +47,7 @@ func RegisterHealth(app *fiber.App, d *Deps, configLoaded bool) {
 				p, ok := u.Payload["temporary_order_policy"].(map[string]any)
 				if !ok || p["supported"] != true || p["policy_revision"] != orderguard.DefaultPolicy().Revision {
 					u.Status = "unhealthy"
-					u.Message = "주문 차단 정책 revision이 일치하지 않습니다"
+					u.Message = "주문 차단 정책 버전이 일치하지 않습니다"
 				}
 			}
 		}

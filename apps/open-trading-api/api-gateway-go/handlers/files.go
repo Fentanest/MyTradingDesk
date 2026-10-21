@@ -219,7 +219,7 @@ func importStrategyHandler(d *Deps, dir string) fiber.Handler {
 				"yaml":        parsed.YAML,
 				"definition":  parsed.Raw,
 			},
-			"message": "전략 Import 성공",
+			"message": "전략 가져오기 성공",
 		})
 	}
 }
