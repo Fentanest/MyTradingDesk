@@ -179,3 +179,18 @@ func TestSWP13F2FullKISWriterReleasesBeforeAdding(t *testing.T) {
 		t.Fatal("reserved desk / live book missing from full session")
 	}
 }
+
+// Before the first plan (startup retry) the US manifest state is unknown, not
+// false/0; after a plan it is published as a fact.
+func TestDemandStatusUSFieldsUnknownBeforeFirstPlan(t *testing.T) {
+	feed := newFeed(Config{Subscribe: []string{"trade"}, FeedMode: "unified"}, nil, kstZone)
+	status := feed.demandStatus()
+	if status["us_manifest_loaded"] != "" || status["demand_unknown_overseas"] != "" {
+		t.Fatalf("before first plan: %q %q", status["us_manifest_loaded"], status["demand_unknown_overseas"])
+	}
+	feed.recordDemandPlan(newDemandLookup(nil, nil), demandInputs{}, demandPlan{}, 0, nil, nil)
+	status = feed.demandStatus()
+	if status["us_manifest_loaded"] != "false" || status["demand_unknown_overseas"] != "0" {
+		t.Fatalf("after plan: %q %q", status["us_manifest_loaded"], status["demand_unknown_overseas"])
+	}
+}

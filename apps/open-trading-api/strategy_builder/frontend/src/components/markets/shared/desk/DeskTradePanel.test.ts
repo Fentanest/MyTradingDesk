@@ -65,3 +65,9 @@ test("F4 N4: absent limit-order price is a dash; an actual zero remains zero", (
   const render = (price: number | null) => renderToStaticMarkup(createElement(DeskOrderActivityPanel, { presentation: KR_PRESENTATION, meta: { syncedAt: "09:00", authRequired: false, syncing: false }, status: { phase: "live" }, historyStatus: { phase: "live" }, orders: [{ time: "09:00", side: "매수", priceType: "지정가", price, qty: 1, openQty: 1, status: "접수" }] }));
   assert.doesNotMatch(render(null), /0원/); assert.match(render(null), /[—―]/); assert.match(render(0), /0원/);
 });
+
+test("unknown or empty exchange is never turned into NASD", () => {
+  for (const value of [undefined, "", "XYZ"]) {
+    assert.equal(overseasOrderExchangeForRoute(value, "order"), "");
+  }
+});

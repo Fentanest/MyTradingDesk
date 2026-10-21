@@ -239,7 +239,9 @@ export function overseasOrderExchangeForRoute(
   void route;
   // BAQ/BAY/BAA는 주간 시세·조회용이다. KIS 공식 daytime-order와
   // daytime-order-rvsecncl 본문은 일반 주문과 같은 NASD/NYSE/AMEX를 받는다.
-  return orderExchangeForOverseasMarket(normalizeOverseasExchangeCode(exchange));
+  // 거래소를 알 수 없으면 빈 값 — 주문은 "거래소 확인 필요"로 이미 막혀 있고, 빈 값은 서버가 거절한다.
+  const known = normalizeOverseasExchangeCode(exchange);
+  return known ? orderExchangeForOverseasMarket(known) : "";
 }
 
 function isDryRunEnvelope(value: unknown): boolean {
@@ -462,7 +464,7 @@ export function useDeskOrderController({
 
   const usSession = state.clockMs > 0 ? usSessionAt(new Date(state.clockMs)) : null;
   const usReferenceKey =
-    market === "us" && usSession
+    market === "us" && usSession && normalizeOverseasExchangeCode(exchange)
       ? `${executionKey}:${code}:${normalizeOverseasExchangeCode(exchange)}:${usSession.etDate}:${state.referenceRetry}`
       : "";
   const usEtDate = usSession?.etDate ?? "";
@@ -528,6 +530,7 @@ export function useDeskOrderController({
     }
     let cancelled = false;
     const regular = normalizeOverseasExchangeCode(exchange);
+    if (!regular) return;
     dispatch({ type: "patch", patch: { usReference: null } });
     const productType = productTypeForOverseasMarket(regular);
     void Promise.all([
@@ -592,6 +595,7 @@ export function useDeskOrderController({
     state.priceType, buyablePrice, state.lsVenue, account?.accountNo, account?.productCode,
   ]);
   const buyableEligible = brokerReady && state.side === "BUY" && !!code &&
+    (market !== "us" || !!normalizeOverseasExchangeCode(exchange)) &&
     ((market === "kr" && state.priceType === "market") || buyablePrice > 0);
   const buyableCurrent = buyableEligible && state.buyableKey === buyableKey;
   const currentBuyable = buyableCurrent && !state.buyableLoading ? state.buyable : null;
@@ -626,7 +630,7 @@ export function useDeskOrderController({
             })
         : getOverseasBuyableInfo(
             code,
-            orderExchangeForOverseasMarket(normalizeOverseasExchangeCode(exchange)),
+            overseasOrderExchangeForRoute(exchange, "order"),
             deferredPrice,
             mode,
             capabilitySession ?? undefined,
@@ -733,7 +737,7 @@ export function useDeskOrderController({
     .slice(0, 2);
   const disabledReason = !enabled
     ? "주문을 사용할 수 없습니다"
-    : market === "us" && !exchange
+    : market === "us" && !normalizeOverseasExchangeCode(exchange)
       ? "거래소 확인 필요"
     : market === "us" && capabilitySession && (!currentCapability || (!currentCapability.value && !currentCapability.error))
         ? "해외 주문 가능 여부 확인 중"

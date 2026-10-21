@@ -53,6 +53,7 @@ type demandState struct {
 	unknown         atomic.Int64
 	unknownUS       atomic.Int64 // "us:" entries of unknown
 	usManifest      atomic.Bool  // US manifest loaded (false = read failed or off)
+	planned         atomic.Bool  // a plan was recorded; before that the two US fields are unknown
 	pendingRemovals atomic.Int64
 	pendingMoves    atomic.Int64
 	registrations   atomic.Int64
@@ -143,6 +144,7 @@ func (f *Feed) storeUnknown(plan demandPlan, lookup demandLookup) {
 	f.demand.unknown.Store(int64(len(plan.Unknown)))
 	f.demand.unknownUS.Store(us)
 	f.demand.usManifest.Store(lookup.manifestLoaded)
+	f.demand.planned.Store(true)
 }
 
 func (f *Feed) symbolShard() *Shard {
@@ -627,6 +629,14 @@ func (f *Feed) demandStatus() map[string]string {
 	}
 	overflow, _ := json.Marshal(append([]string{}, listed...))
 	f.demand.mu.Unlock()
+	// Before the first plan (startup retry, LS token/list failure) the manifest has
+	// not been read: publish "" (unknown, also overwrites a previous run's value in
+	// the merged status hash), never false/0.
+	unknownUS, manifestLoaded := "", ""
+	if f.demand.planned.Load() {
+		unknownUS = strconv.FormatInt(f.demand.unknownUS.Load(), 10)
+		manifestLoaded = strconv.FormatBool(f.demand.usManifest.Load())
+	}
 	return map[string]string{
 		"session_budget":              strconv.Itoa(fillSessionBudget(f.cfg.FillBudgetMode)),
 		"fill_budget_mode":            fillBudgetModeLabel(f.cfg.FillBudgetMode),
@@ -635,8 +645,8 @@ func (f *Feed) demandStatus() map[string]string {
 		"demand_symbols":              strconv.FormatInt(f.demand.wanted.Load(), 10),
 		"demand_overflow_symbols":     strconv.FormatInt(f.demand.overflow.Load(), 10),
 		"demand_unknown_codes":        strconv.FormatInt(f.demand.unknown.Load(), 10),
-		"demand_unknown_overseas":     strconv.FormatInt(f.demand.unknownUS.Load(), 10),
-		"us_manifest_loaded":          strconv.FormatBool(f.demand.usManifest.Load()),
+		"demand_unknown_overseas":     unknownUS,
+		"us_manifest_loaded":          manifestLoaded,
 		"demand_pending_removals":     strconv.FormatInt(f.demand.pendingRemovals.Load(), 10),
 		"demand_pending_moves":        strconv.FormatInt(f.demand.pendingMoves.Load(), 10),
 		"keys":                        string(keys),

@@ -110,6 +110,13 @@ export function RealtimeRegistrationSlots({ session }: { session: RealtimeKeySes
   );
 }
 
+/** 값이 없거나 비었거나 숫자가 아니면 null(모름). 0 으로 바꾸지 않는다. */
+export function parseKnownCount(raw: unknown): number | null {
+  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
 export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: string; recentErrors?: number }) {
   const [data, setData] = useState<RealtimeKeysResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -150,9 +157,8 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
   const pendingMoves = Number(data?.demand?.demand_pending_moves ?? 0);
   const pendingRemovals = Number(data?.demand?.demand_pending_removals ?? 0);
   const overflow = Number(data?.demand?.demand_overflow_symbols ?? 0);
-  // 값이 없으면 모르는 것이다 — 0 으로 보이지 않게 필드가 있을 때만 숫자를 보인다.
-  const unknownUsRaw = data?.demand?.demand_unknown_overseas;
-  const unknownUs = unknownUsRaw === undefined ? null : Number(unknownUsRaw);
+  // 없음·빈 문자열·null 은 모르는 것이다 — 0 이나 「마스터 없음」으로 보이지 않게 한다.
+  const unknownUs = parseKnownCount(data?.demand?.demand_unknown_overseas);
   const usManifestMissing = data?.demand?.us_manifest_loaded === "false";
   const displayedSymbols = new Set([
     ...(data?.overflow ?? []),
@@ -214,7 +220,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
         <span className="ds-data-sm">한투 키 {kisCount}개</span>
         <span className={`ds-data-sm ${overflow > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow}</span>
         {usManifestMissing && <span className="ds-data-sm ds-down">미장 종목 마스터 없음</span>}
-        {unknownUs !== null && Number.isFinite(unknownUs) && (
+        {unknownUs !== null && (
           <span className={`ds-data-sm ${unknownUs > 0 ? "ds-down" : ""}`}>미확인 미장 {unknownUs}종목</span>
         )}
         <span className={`ds-data-sm ${(recentErrors ?? 0) > 0 ? "ds-down" : ""}`}>최근 오류 {recentErrors ?? 0}</span>

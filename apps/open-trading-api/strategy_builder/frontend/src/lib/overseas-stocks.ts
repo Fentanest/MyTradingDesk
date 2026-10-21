@@ -16,11 +16,11 @@ function normalizeTickerSymbol(value: string) {
   return value.trim().toUpperCase();
 }
 
-/** 주문·표시 경로 전용(모르는 값은 NAS). 구독 목록에는 `recognizeOverseasExchange` 를 쓴다. */
+/** 거래소 표기를 해석한다. 빈 값·모르는 값은 NAS 로 추측하지 않고 null("거래소 확인 필요"). */
 export function normalizeOverseasExchangeCode(
   value?: string | null,
-): OverseasWatchlistExchange {
-  return recognizeOverseasExchange(value) ?? "NAS";
+): OverseasWatchlistExchange | null {
+  return recognizeOverseasExchange(value);
 }
 
 export function daytimeExchangeForOverseasMarket(

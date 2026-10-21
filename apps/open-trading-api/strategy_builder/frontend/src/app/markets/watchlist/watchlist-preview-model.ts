@@ -93,6 +93,8 @@ export type WatchCandidate =
 export interface WatchlistBundle {
   domestic: WatchlistEntrySeed[];
   overseas: OverseasWatchlistEntry[];
+  /** 거래소를 인식할 수 없어 화면에서 숨긴 저장 항목의 원값. 저장할 때 그대로 되돌려 보존한다. */
+  overseasHidden: unknown[];
   /** 게이트웨이가 이 (user, mode) 조합의 config 파일을 갖고 있는지. */
   domesticConfigured: boolean;
   overseasConfigured: boolean;
@@ -131,6 +133,9 @@ export async function loadWatchlists(): Promise<WatchlistBundle> {
   return {
     domestic: normalizeDomesticEntries(domestic.data?.entries ?? []),
     overseas: normalizeOverseasEntries(overseas.data?.entries ?? []),
+    overseasHidden: (overseas.data?.entries ?? []).filter(
+      (entry: unknown) => normalizeOverseasEntries([entry]).length === 0,
+    ),
     domesticConfigured: domestic.data?.configured === true,
     overseasConfigured: overseas.data?.configured === true,
   };
@@ -394,7 +399,10 @@ export function useWatchlistPreview(): WatchlistPreviewState {
       const response =
         market === "domestic"
           ? await syncDomesticTrendWatchlist(next as WatchlistEntrySeed[])
-          : await syncOverseasTrendWatchlist(next as OverseasWatchlistEntry[]);
+          : await syncOverseasTrendWatchlist([
+              ...(next as OverseasWatchlistEntry[]),
+              ...((board.data?.overseasHidden ?? []) as OverseasWatchlistEntry[]),
+            ]);
       if (response.status !== "success") {
         throw new Error("저장 응답 실패");
       }
