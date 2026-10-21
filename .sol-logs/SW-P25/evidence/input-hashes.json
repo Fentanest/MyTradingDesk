@@ -1,0 +1,17 @@
+{
+  "recorded_at": "2026-10-21T00:02:04.983081+00:00",
+  "base": "4ae3a296fb73fe500c5ab173ba1645243eef0461",
+  "external_backtest_head": "3cafdb694979df69bdd9d148c2a385edf928c89f",
+  "hashes": {
+    "apps/open-trading-api/core-engine-rust/src/history_cache/mod.rs": "e69252cbba7acd65496d2f8e51075f73533b53512572fb04b7eb65ce84e076c7",
+    "apps/open-trading-api/core-engine-rust/src/watch_bot/history.rs": "68c7b2aa1bc9a3ed899a5b6e47e7fb99bc8e852ad4783dc3c8303bc3860e5da7",
+    "apps/open-trading-api/core-engine-rust/src/watch_bot/evaluation.rs": "a2d63385e245657c9131fedc75bf45e7ba2c3f895113bca51d883f01fced5ae0",
+    "apps/open-trading-api/core-engine-rust/src/watch_bot/quote_runtime.rs": "f4903099f68a44c994ff892c506b3387a2b72c348274225ed865380706f4782a",
+    "apps/open-trading-api/core-engine-rust/src/graph_runtime/model.rs": "96e65e98ecd62092975e6af368226628ba7e7bcfec40a59581ed1a110869a7a1",
+    "apps/open-trading-api/core-engine-rust/src/graph_runtime/interpreter.rs": "6c3d045863e1e897f08619fb943ce43e35fab4dde11c59dab0ed470d87924523",
+    "apps/open-trading-api/core-engine-rust/src/main.rs": "6be33bf0132b6766ceb8b3b63a8c94ca3690384c29d8eb7c66c6d20e5f3dfd02",
+    "apps/open-trading-api/core-engine-rust/src/candle_expectations/periods.rs": "80fdcf6564942f3b3ccda793de824859cda982ec6626aaf532cd99bf973f4a65",
+    "/home/better0101/projects/mytradingdesk-backtest/apps/open-trading-api/core-engine-rust/src/backtest_api.rs": "e7ff838d5d6832fa316d31f55e29f9d464f5c1edd8422f8adbe6494ed3726480",
+    "/home/better0101/projects/mytradingdesk-backtest/apps/open-trading-api/core-engine-rust/src/backtester/series_loader.rs": "5e3fccb718e8f5ba23f03bef9bae9370819ead8e576875ea6c9269b8cb7c0a63"
+  }
+}

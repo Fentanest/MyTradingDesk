@@ -316,7 +316,7 @@ fn indicator_node_series(
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
 ) -> Option<(String, Vec<f64>)> {
-    indicator_node_series_for_mode(node, plan_params, candles, series_context, false, None)
+    indicator_node_series_for_mode(node, plan_params, candles, series_context, false, None, None)
 }
 
 fn consumed_index_year(target: &str, timeframe: &str) -> bool {
@@ -330,6 +330,7 @@ fn indicator_node_series_for_mode(
     series_context: Option<&RuntimeSeriesContext>,
     replay: bool,
     through: Option<i64>,
+    daily_visibility: Option<&RuntimeSeriesContext>,
 ) -> Option<(String, Vec<f64>)> {
     let base_timeframe = series_context
         .map(|context| context.base_timeframe.as_str())
@@ -425,6 +426,11 @@ fn indicator_node_series_for_mode(
             source_candles,
         )
     };
+    // Calculate on original date labels (including exact benchmark intersections),
+    // then align the resulting values at calendar settlement for intraday preview.
+    let visible_source = daily_visibility
+        .and_then(|context| context.series.get(&series_ref));
+    let source_candles = visible_source.map(Vec::as_slice).unwrap_or(source_candles);
     let year_visibility = year_source || year_benchmark;
     let series = if std::ptr::eq(source_candles, candles) && !year_visibility {
         source_series
@@ -691,6 +697,34 @@ pub(crate) fn build_replay_indicator_cache(
 }
 
 impl ReplayIndicatorCache {
+    pub(crate) fn align_daily_visibility(
+        &mut self,
+        plan: &RuntimeGraphPlan,
+        candles: &[Candle],
+        original: &RuntimeSeriesContext,
+        visible: &RuntimeSeriesContext,
+    ) {
+        if crate::candle_time::minute_ncnt(&original.base_timeframe).is_none() { return; }
+        // Match the ordinary cache's duplicate-alias winner before replacement.
+        let mut winners = HashMap::new();
+        for node in plan.nodes.values().filter(|n| n.kind == "indicator") {
+            if let Some(alias) = read_string(&node.data, "alias") {
+                winners.insert(alias, node);
+            }
+        }
+        for node in winners.into_values() {
+            let source = node_series_ref(node, &original.base_timeframe);
+            if source.timeframe == "1d" && original.series.contains_key(&source) {
+                if let Some((alias, values)) = indicator_node_series_for_mode(
+                    node, &plan.params, candles, Some(original), false, None, Some(visible),
+                ) {
+                    self.cache.insert(alias, values);
+                    self.prefix_dependent.retain(|id| id != &node.id);
+                }
+            }
+        }
+    }
+
     /// Refresh the prefix-dependent aliases for the prefix ending at the current
     /// bar and return the cache to evaluate against. Precomputed aliases are
     /// shared untouched across bars (O(1) per bar); prefix-dependent aliases run
@@ -706,7 +740,7 @@ impl ReplayIndicatorCache {
                 continue;
             };
             if let Some((alias, series)) =
-                indicator_node_series_for_mode(node, &plan.params, prefix, series_context, true, None)
+                indicator_node_series_for_mode(node, &plan.params, prefix, series_context, true, None, None)
             {
                 self.cache.insert(alias, series);
             }
@@ -1098,7 +1132,7 @@ fn evaluate_scoped_condition_node(
         .filter(|n| n.kind == "indicator")
         .filter(|n| read_string(&n.data, "alias").is_some_and(|a| aliases.contains(&a)))
         .filter_map(|n| indicator_node_series_for_mode(
-            n, &plan.params, candles, series_context, false, Some(end),
+            n, &plan.params, candles, series_context, false, Some(end), None,
         ))
         .collect();
     evaluate_condition_node(

@@ -66,11 +66,22 @@ fn apply_execute_fill(
     }
 }
 
+#[cfg(test)]
 pub fn replay_execute_preview_with_context(
     plan: &RuntimeGraphPlan,
     symbol: &str,
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
+) -> Result<ExecutePreviewOutcome, String> {
+    replay_execute_preview_with_daily_visibility(plan, symbol, candles, series_context, series_context)
+}
+
+pub(crate) fn replay_execute_preview_with_daily_visibility(
+    plan: &RuntimeGraphPlan,
+    symbol: &str,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    daily_visibility: Option<&RuntimeSeriesContext>,
 ) -> Result<ExecutePreviewOutcome, String> {
     let mut row = WatchBotStockRuntime {
         code: symbol.to_string(),
@@ -94,6 +105,10 @@ pub fn replay_execute_preview_with_context(
     // family) are recomputed per bar. See `build_replay_indicator_cache` for the
     // per-indicator identity proof (bar i still only observes data <= i).
     let mut indicator_cache = build_replay_indicator_cache(plan, candles, series_context);
+
+    if let (Some(original), Some(visible)) = (series_context, daily_visibility) {
+        indicator_cache.align_daily_visibility(plan, candles, original, visible);
+    }
 
     for index in 0..candles.len() {
         let candle = candles[index];
@@ -119,7 +134,7 @@ pub fn replay_execute_preview_with_context(
             plan,
             &row,
             history,
-            series_context,
+            daily_visibility,
             &std::collections::BTreeMap::new(),
             indicator_cache.for_prefix(plan, history, series_context),
         )?;
@@ -576,3 +591,7 @@ mod tests {
         assert_eq!(&preview.reason, last_reason);
     }
 }
+
+#[cfg(test)]
+#[path = "replay_daily_tests.rs"]
+mod daily_tests;

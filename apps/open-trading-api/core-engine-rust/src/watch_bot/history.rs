@@ -102,6 +102,57 @@ pub(super) fn coordinate(
     })
 }
 
+/// Preview-only alignment copy. Keep the live context and indicator input dates
+/// intact; expose auxiliary daily values on the same calendar settlement axis
+/// that history_cache uses. Missing calendar authority fails the preview closed.
+pub(crate) fn preview_daily_visibility(
+    root: &str,
+    symbol: &str,
+    session: &str,
+    now: chrono::DateTime<Utc>,
+    context: &RuntimeSeriesContext,
+) -> Result<RuntimeSeriesContext, String> {
+    use crate::candle_expectations::{DateRange, PeriodOutcome};
+    let mut visible = context.clone();
+    if minute_ncnt(&context.base_timeframe).is_none()
+        || !context.series.keys().any(|r| r.timeframe == "1d")
+    {
+        return Ok(visible);
+    }
+    let engine = crate::history_cache::expectation_engine(root).map_err(|e| e.to_string())?;
+    let shift = |target: &str, rows: &mut Vec<Candle>| -> Result<(), String> {
+        if rows.is_empty() { return Ok(()); }
+        let key = coordinate(root, symbol, target, "1d", session)?;
+        let venue = match key.axis.as_str() {
+            "J" => "krx", "NX" => "nxt", "UN" => "unified", _ => "regular",
+        };
+        let date = |ts| chrono::DateTime::from_timestamp(ts, 0)
+            .map(|d| d.date_naive()).ok_or("preview daily date invalid");
+        let outcome = engine.expected_periods(&key.session, venue, "D", DateRange {
+            start: date(rows[0].ts)?, end: date(rows.last().unwrap().ts)?, as_of: now,
+        }).map_err(|e| e.to_string())?;
+        let PeriodOutcome::Available { periods, .. } = outcome else {
+            return Err("preview daily settlement calendar unavailable".into());
+        };
+        let settlements: std::collections::BTreeMap<_, _> = periods.into_iter()
+            .map(|p| (p.physical_ts, p.settlement_at)).collect();
+        for row in rows {
+            row.ts = *settlements.get(&row.ts)
+                .ok_or("preview daily settlement missing")?;
+        }
+        Ok(())
+    };
+    for (series_ref, rows) in &mut visible.series {
+        if series_ref.timeframe == "1d" { shift(&series_ref.target, rows)?; }
+    }
+    for benchmark in visible.benchmarks.values_mut() {
+        if benchmark.timeframe == "1d" {
+            shift(&benchmark.resolved_target, &mut benchmark.candles)?;
+        }
+    }
+    Ok(visible)
+}
+
 // F4: only capped minute inputs need convergence guards. Source: indicators.rs
 // ema: q=1-2/(n+1), Wilder (rsi/atr/adx): q=1-1/n. After k updates the
 // seed residual is q^k, so k=ceil(ln(1e-6)/ln(q)), PLUS the seed window.

@@ -1,0 +1,25 @@
+{
+  "id": "SW-P25-mutation",
+  "command": [
+    "cargo",
+    "test",
+    "--offline",
+    "--manifest-path",
+    "apps/open-trading-api/core-engine-rust/Cargo.toml",
+    "graph_runtime::interpreter::sw_p25_probe",
+    "--",
+    "--nocapture"
+  ],
+  "exit_code": 101,
+  "selected_count": 1,
+  "test_passed": false,
+  "mutation_detected": true,
+  "expected_failure": "last_closed self 15:00:00: actual 200.0, expected 100.0",
+  "log_sha256": "d02e6a7e9938c6b6d1031779a911a0a5be99bb06075a65d32fdf700c2ae210ed",
+  "source_inputs": "mutation-input-hashes.json",
+  "environment": "Same as probe-receipt.json; LS_COORDINATOR_URL explicitly empty",
+  "restored_source_hashes": {
+    "apps/open-trading-api/core-engine-rust/src/graph_runtime/interpreter.rs": "45f569ca08ad7604b7a62ac7d9cbf8bd5763a42512fe82e9664eb0b5bb515957",
+    "apps/open-trading-api/core-engine-rust/src/watch_bot/history.rs": "68c7b2aa1bc9a3ed899a5b6e47e7fb99bc8e852ad4783dc3c8303bc3860e5da7"
+  }
+}

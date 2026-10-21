@@ -1,0 +1,64 @@
+.F.                                                                      [100%]
+=================================== FAILURES ===================================
+_________ test_agents_board_uses_live_meta_and_all_execution_mutations _________
+
+    def test_agents_board_uses_live_meta_and_all_execution_mutations():
+        frontend = ROOT / "apps" / "open-trading-api" / "strategy_builder" / "frontend" / "src"
+        page = (frontend / "app" / "markets" / "agents" / "page.tsx").read_text(encoding="utf-8")
+        mocks = (frontend / "app" / "markets" / "agents" / "mocks.ts").read_text(encoding="utf-8")
+        api = (frontend / "lib" / "api" / "trading-agents.ts").read_text(encoding="utf-8")
+        auth = (frontend / "app" / "markets" / "agents" / "OperatorAuthDialog.tsx").read_text(encoding="utf-8")
+    
+        assert normalize_source('getTradingAgentsMeta()', language="ts") in normalize_source(page, language="ts")
+        assert "meta.providers.map" in page
+        assert normalize_source('createTradingAgentsRun(payload, token)', language="ts") in normalize_source(page, language="ts")
+        assert normalize_source('cancelTradingAgentsRun(selected.run_id, operatorToken.trim())', language="ts") in normalize_source(page, language="ts")
+        assert normalize_source('requeueTradingAgentsRun(selected.run_id, operatorToken.trim())', language="ts") in normalize_source(page, language="ts")
+        assert normalize_source('createTradingAgentsWatchJob(selected.run_id', language="ts") in normalize_source(page, language="ts")
+        assert normalize_source('}, operatorToken.trim())', language="ts") in normalize_source(page, language="ts")
+        # P8 UI-067: the same memory-only input now lives in the admin dialog.
+        assert normalize_source('import { OperatorAuthDialog } from "./OperatorAuthDialog"', language="ts") in normalize_source(page, language="ts")
+        assert any(
+            element["tag"] == "OperatorAuthDialog" and not element["spreads"]
+            and all(element["attributes"].get(name) == {"kind": "expression", "text": value}
+                    for name, value in {"open": "authDialogOpen", "token": "operatorToken",
+                                        "onTokenChange": "setOperatorToken"}.items())
+>           for element in extract_ts_functions(page, jsx=True)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        )
+
+tests/architecture/agents_execution_wiring.py:60: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/architecture/ui_components_contracts.py:45: in extract_ts_functions
+    parsed = json.loads(result.stdout)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/json/__init__.py:352: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/json/decoder.py:345: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <json.decoder.JSONDecoder object at 0x7280c29c2900>
+s = '[{"tag":"span","attributes":{"className":{"kind":"expression","text":"`ds-badge ${meta.tone}`"}},"spreads":false},{"t...run.run_id);\\n                    }"},"style":{"kind":"expression","text":"{ cursor: \\"pointer\\", background: selec'
+idx = 0
+
+    def raw_decode(self, s, idx=0):
+        """Decode a JSON document from ``s`` (a ``str`` beginning with
+        a JSON document) and return a 2-tuple of the Python
+        representation and the index in ``s`` where the document ended.
+    
+        This can be used to decode a JSON document from a string that may
+        have extraneous data at the end.
+    
+        """
+        try:
+>           obj, end = self.scan_once(s, idx)
+                       ^^^^^^^^^^^^^^^^^^^^^^
+E           json.decoder.JSONDecodeError: Unterminated string starting at: line 1 column 8074 (char 8073)
+
+/usr/lib/python3.14/json/decoder.py:361: JSONDecodeError
+=========================== short test summary info ============================
+FAILED tests/architecture/agents_execution_wiring.py::test_agents_board_uses_live_meta_and_all_execution_mutations
+1 failed, 2 passed in 1.23s

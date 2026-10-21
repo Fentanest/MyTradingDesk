@@ -1,0 +1,27 @@
+{
+  "apps/open-trading-api/core-engine-rust/src/watch_bot/history.rs": {
+    "slice": "// F4:",
+    "unchanged": true,
+    "sha256": "8d4bbe5c1762fb88639a77072c640a8fb469839457061015eecca749a194da6e"
+  },
+  "apps/open-trading-api/core-engine-rust/src/watch_bot/evaluation.rs": {
+    "slice": "entire file",
+    "unchanged": true,
+    "sha256": "a2d63385e245657c9131fedc75bf45e7ba2c3f895113bca51d883f01fced5ae0"
+  },
+  "apps/open-trading-api/core-engine-rust/src/watch_bot/quote_runtime.rs": {
+    "slice": "entire file",
+    "unchanged": true,
+    "sha256": "f4903099f68a44c994ff892c506b3387a2b72c348274225ed865380706f4782a"
+  },
+  "apps/open-trading-api/core-engine-rust/src/history_cache/mod.rs": {
+    "slice": "entire file",
+    "unchanged": true,
+    "sha256": "e69252cbba7acd65496d2f8e51075f73533b53512572fb04b7eb65ce84e076c7"
+  },
+  "apps/open-trading-api/core-engine-rust/src/candle_expectations/periods.rs": {
+    "slice": "entire file",
+    "unchanged": true,
+    "sha256": "80fdcf6564942f3b3ccda793de824859cda982ec6626aaf532cd99bf973f4a65"
+  }
+}

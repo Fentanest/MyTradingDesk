@@ -1,0 +1,418 @@
+   Compiling proc-macro2 v1.0.106
+   Compiling quote v1.0.45
+   Compiling unicode-ident v1.0.24
+   Compiling cfg-if v1.0.4
+   Compiling libc v0.2.186
+   Compiling syn v2.0.117
+   Compiling version_check v0.9.5
+   Compiling bytes v1.11.1
+   Compiling autocfg v1.5.0
+   Compiling libm v0.2.16
+   Compiling num-traits v0.2.19
+   Compiling pin-project-lite v0.2.17
+   Compiling smallvec v1.15.1
+   Compiling synstructure v0.13.2
+   Compiling once_cell v1.21.4
+   Compiling itoa v1.0.18
+   Compiling zerocopy v0.8.48
+   Compiling zerofrom-derive v0.1.7
+   Compiling zerocopy-derive v0.8.48
+   Compiling generic-array v0.14.7
+   Compiling futures-core v0.3.32
+   Compiling memchr v2.8.0
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.2
+   Compiling getrandom v0.2.17
+   Compiling stable_deref_trait v1.2.1
+   Compiling typenum v1.20.0
+   Compiling serde_core v1.0.228
+   Compiling log v0.4.29
+   Compiling yoke v0.8.2
+   Compiling parking_lot_core v0.9.12
+   Compiling find-msvc-tools v0.1.9
+   Compiling shlex v1.3.0
+   Compiling cc v1.2.62
+   Compiling zerovec-derive v0.11.3
+   Compiling subtle v2.6.1
+   Compiling futures-sink v0.3.32
+   Compiling scopeguard v1.2.0
+   Compiling lock_api v0.4.14
+   Compiling ring v0.17.14
+   Compiling zerovec v0.11.6
+   Compiling http v1.4.0
+   Compiling displaydoc v0.2.5
+   Compiling errno v0.3.14
+   Compiling serde v1.0.228
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling futures-channel v0.3.32
+   Compiling tokio-macros v2.7.0
+   Compiling serde_derive v1.0.228
+   Compiling socket2 v0.6.3
+   Compiling mio v1.2.0
+   Compiling zeroize v1.8.2
+   Compiling rustls-pki-types v1.14.1
+   Compiling tokio v1.52.3
+   Compiling crypto-common v0.1.7
+   Compiling futures-macro v0.3.32
+   Compiling slab v0.4.12
+   Compiling futures-io v0.3.32
+   Compiling futures-task v0.3.32
+   Compiling futures-util v0.3.32
+   Compiling tinystr v0.8.3
+   Compiling tracing-core v0.1.36
+   Compiling num-integer v0.1.46
+   Compiling writeable v0.6.3
+   Compiling untrusted v0.9.0
+   Compiling litemap v0.8.2
+   Compiling httparse v1.10.1
+   Compiling icu_locale_core v2.2.0
+   Compiling zerotrie v0.2.4
+   Compiling potential_utf v0.1.5
+   Compiling tracing-attributes v0.1.31
+   Compiling percent-encoding v2.3.2
+   Compiling icu_properties_data v2.2.0
+   Compiling utf8_iter v1.0.4
+   Compiling icu_normalizer_data v2.2.0
+   Compiling tracing v0.1.44
+   Compiling icu_collections v2.2.0
+   Compiling icu_provider v2.2.0
+   Compiling num-bigint v0.4.6
+   Compiling http-body v1.0.1
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling num-iter v0.1.45
+   Compiling num-complex v0.4.6
+   Compiling cpufeatures v0.2.17
+   Compiling getrandom v0.3.4
+   Compiling num-rational v0.4.2
+   Compiling tower-service v0.3.3
+   Compiling lexical-util v1.0.7
+   Compiling num v0.4.3
+   Compiling icu_normalizer v2.2.0
+   Compiling icu_properties v2.2.0
+   Compiling form_urlencoded v1.2.2
+   Compiling half v2.7.1
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_core v0.6.4
+   Compiling ahash v0.8.12
+   Compiling iana-time-zone v0.1.65
+   Compiling ryu v1.0.23
+   Compiling thiserror v1.0.69
+   Compiling byteorder v1.5.0
+   Compiling base64 v0.22.1
+   Compiling chrono v0.4.39
+   Compiling rand_chacha v0.3.1
+   Compiling arrow-buffer v53.4.1
+   Compiling idna_adapter v1.2.2
+   Compiling thiserror-impl v1.0.69
+   Compiling arrow-schema v53.4.1
+   Compiling tower-layer v0.3.3
+   Compiling zmij v1.0.21
+   Compiling try-lock v0.2.5
+   Compiling semver v1.0.28
+   Compiling want v0.3.1
+   Compiling rustc_version v0.4.1
+   Compiling arrow-data v53.4.1
+   Compiling idna v1.1.0
+   Compiling rand v0.8.6
+   Compiling lexical-parse-integer v1.0.6
+   Compiling lexical-write-integer v1.0.6
+   Compiling sha1 v0.10.6
+   Compiling sync_wrapper v1.0.2
+   Compiling serde_json v1.0.149
+   Compiling rustls v0.23.40
+   Compiling httpdate v1.0.3
+   Compiling data-encoding v2.11.0
+   Compiling rustls v0.22.4
+   Compiling atomic-waker v1.1.2
+   Compiling utf-8 v0.7.6
+   Compiling hashbrown v0.15.5
+   Compiling hyper v1.9.0
+   Compiling arrow-array v53.4.1
+   Compiling lexical-write-float v1.0.6
+   Compiling lexical-parse-float v1.0.6
+   Compiling url v2.5.8
+   Compiling flatbuffers v24.12.23
+   Compiling http-body-util v0.1.3
+   Compiling rustls-webpki v0.102.8
+   Compiling rustls-webpki v0.103.13
+   Compiling webpki-roots v1.0.7
+   Compiling block-padding v0.3.3
+   Compiling ipnet v2.12.0
+   Compiling rustversion v1.0.22
+   Compiling hyper-util v0.1.20
+   Compiling inout v0.1.4
+   Compiling arrow-select v53.4.1
+   Compiling lexical-core v1.0.6
+   Compiling tower v0.5.3
+   Compiling aho-corasick v1.1.4
+   Compiling atoi v2.0.0
+   Compiling bitflags v2.11.1
+   Compiling siphasher v1.0.3
+   Compiling paste v1.0.15
+   Compiling crc32fast v1.5.0
+   Compiling bitflags v1.3.2
+   Compiling regex-syntax v0.8.10
+   Compiling phf_shared v0.12.1
+   Compiling arrow-cast v53.4.1
+   Compiling regex-automata v0.4.14
+   Compiling tokio-rustls v0.26.4
+   Compiling cipher v0.4.4
+   Compiling tungstenite v0.24.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling async-trait v0.1.89
+   Compiling ordered-float v2.10.1
+   Compiling mime v0.3.17
+   Compiling lazy_static v1.5.0
+   Compiling integer-encoding v3.0.4
+   Compiling simd-adler32 v0.3.9
+   Compiling adler2 v2.0.1
+   Compiling chrono-tz v0.10.4
+   Compiling rust_decimal v1.43.0
+   Compiling equivalent v1.0.2
+   Compiling hashbrown v0.17.1
+   Compiling anyhow v1.0.102
+   Compiling static_assertions v1.1.0
+   Compiling twox-hash v1.6.3
+   Compiling indexmap v2.14.0
+   Compiling miniz_oxide v0.8.9
+   Compiling axum-core v0.4.5
+   Compiling thrift v0.17.0
+   Compiling sharded-slab v0.1.7
+   Compiling tokio-tungstenite v0.24.0
+   Compiling hyper-rustls v0.27.9
+   Compiling matchers v0.2.0
+   Compiling arrow-ipc v53.4.1
+   Compiling phf v0.12.1
+   Compiling tower-http v0.6.10
+   Compiling tokio-rustls v0.25.0
+   Compiling tungstenite v0.21.0
+   Compiling webpki-roots v0.26.11
+   Compiling tracing-log v0.2.0
+   Compiling futures-executor v0.3.32
+   Compiling tokio-util v0.7.19
+   Compiling serde_path_to_error v0.1.20
+   Compiling thread_local v1.1.9
+   Compiling seq-macro v0.3.6
+   Compiling unsafe-libyaml v0.2.11
+   Compiling nu-ansi-term v0.50.3
+   Compiling arrayvec v0.7.8
+   Compiling matchit v0.7.3
+   Compiling ryu-js v0.2.2
+   Compiling serde_jcs v0.2.0
+   Compiling axum v0.7.9
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling tracing-subscriber v0.3.23
+   Compiling parquet v53.4.1
+   Compiling reqwest v0.12.28
+   Compiling futures v0.3.32
+   Compiling tokio-tungstenite v0.21.0
+   Compiling flate2 v1.1.9
+   Compiling cbc v0.1.2
+   Compiling aes v0.8.4
+   Compiling tower-http v0.5.2
+   Compiling sha2 v0.10.9
+   Compiling hmac v0.12.1
+   Compiling encoding_rs v0.8.35
+   Compiling hex v0.4.3
+   Compiling dotenvy v0.15.7
+   Compiling core-engine-rust v0.1.0 (/home/better0101/projects/mytradingdesk/.worktrees/w-sw-p25/apps/open-trading-api/core-engine-rust)
+warning: function `test_record_worker_start` is never used
+   --> src/backfill_util.rs:150:15
+    |
+150 | pub(crate) fn test_record_worker_start(root: &str, kind: &'static str) {
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `record` is never used
+   --> src/backfill_util.rs:134:19
+    |
+134 |     pub(crate) fn record(root: &str, kind: &'static str) {
+    |                   ^^^^^^
+
+warning: function `day_ts` is never used
+    --> src/ls_overseas_chart.rs:6354:8
+     |
+6354 |     fn day_ts(y: i32, m: u32, d: u32) -> i64 {
+     |        ^^^^^^
+
+warning: function `fixture_daily_bars` is never used
+    --> src/ls_overseas_chart.rs:6365:8
+     |
+6365 |     fn fixture_daily_bars() -> Vec<i64> {
+     |        ^^^^^^^^^^^^^^^^^^
+
+warning: function `fixture_weekly_bars` is never used
+    --> src/ls_overseas_chart.rs:6380:8
+     |
+6380 |     fn fixture_weekly_bars() -> Vec<i64> {
+     |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `fixture_monthly_bars` is never used
+    --> src/ls_overseas_chart.rs:6392:8
+     |
+6392 |     fn fixture_monthly_bars() -> Vec<i64> {
+     |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `fixture_yearly_bars` is never used
+    --> src/ls_overseas_chart.rs:6413:8
+     |
+6413 |     fn fixture_yearly_bars() -> Vec<i64> {
+     |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `fixture_batch_policy` is never used
+    --> src/series_fetch.rs:1978:8
+     |
+1978 |     fn fixture_batch_policy() -> CandleBatchPolicy {
+     |        ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `n7f_fixed_now` is never used
+    --> src/series_fetch.rs:2008:8
+     |
+2008 |     fn n7f_fixed_now() -> chrono::DateTime<chrono::Utc> {
+     |        ^^^^^^^^^^^^^
+
+warning: function `write_n7f_krx_calendar` is never used
+    --> src/series_fetch.rs:2014:8
+     |
+2014 |     fn write_n7f_krx_calendar(root: &std::path::Path) -> (chrono::NaiveDate, chrono::NaiveDate) {
+     |        ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `day_bar` is never used
+    --> src/series_fetch.rs:2359:8
+     |
+2359 |     fn day_bar(y: i32, m: u32, d: u32, close: f64) -> candle::Candle {
+     |        ^^^^^^^
+
+warning: function `day_bucket` is never used
+    --> src/series_fetch.rs:2367:8
+     |
+2367 |     fn day_bucket(y: i32, m: u32, d: u32) -> (i32, u32, u32) {
+     |        ^^^^^^^^^^
+
+warning: struct `TempRoot` is never constructed
+  --> src/us_ticker_identity/tests.rs:50:19
+   |
+50 | pub(crate) struct TempRoot(pub std::path::PathBuf);
+   |                   ^^^^^^^^
+
+warning: associated function `new` is never used
+  --> src/us_ticker_identity/tests.rs:52:19
+   |
+51 | impl TempRoot {
+   | ------------- associated function in this implementation
+52 |     pub(crate) fn new() -> Self {
+   |                   ^^^
+
+warning: unused `axum::Json` that must be used
+    --> src/ls_api.rs:1993:9
+     |
+1993 | /         ls_investor_ranking(
+1994 | |             State(state.clone()),
+1995 | |             Query(LsInvestorRankingQuery {
+1996 | |                 market: Some("kospi".into()),
+...    |
+2004 | |         .await
+2005 | |         .unwrap();
+     | |_________________^
+     |
+     = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+     |
+1993 |         let _ = ls_investor_ranking(
+     |         +++++++
+
+warning: unused `axum::Json` that must be used
+    --> src/ls_api.rs:2006:9
+     |
+2006 | /         ls_investor_trend(
+2007 | |             State(state.clone()),
+2008 | |             Query(LsInvestorTrendQuery {
+2009 | |                 market: None,
+...    |
+2017 | |         .await
+2018 | |         .unwrap();
+     | |_________________^
+     |
+help: use `let _ = ...` to ignore the resulting value
+     |
+2006 |         let _ = ls_investor_trend(
+     |         +++++++
+
+warning: unused `axum::Json` that must be used
+    --> src/ls_api.rs:2019:9
+     |
+2019 | /         ls_index_trend(
+2020 | |             State(state.clone()),
+2021 | |             Query(LsIndexTrendQuery {
+2022 | |                 upcode: None,
+...    |
+2028 | |         .await
+2029 | |         .unwrap();
+     | |_________________^
+     |
+help: use `let _ = ...` to ignore the resulting value
+     |
+2019 |         let _ = ls_index_trend(
+     |         +++++++
+
+warning: unused `axum::Json` that must be used
+    --> src/ls_api.rs:2030:9
+     |
+2030 | /         ls_members(
+2031 | |             State(state.clone()),
+2032 | |             Path("005930".into()),
+2033 | |             Query(LsMembersQuery {
+...    |
+2040 | |         .await
+2041 | |         .unwrap();
+     | |_________________^
+     |
+help: use `let _ = ...` to ignore the resulting value
+     |
+2030 |         let _ = ls_members(
+     |         +++++++
+
+warning: unused `axum::Json` that must be used
+    --> src/ls_api.rs:2053:9
+     |
+2053 | /         ls_short_loan(
+2054 | |             State(state.clone()),
+2055 | |             Path("005930".into()),
+2056 | |             Query(LsShortLoanQuery {
+...    |
+2061 | |         .await
+2062 | |         .unwrap();
+     | |_________________^
+     |
+help: use `let _ = ...` to ignore the resulting value
+     |
+2053 |         let _ = ls_short_loan(
+     |         +++++++
+
+warning: `core-engine-rust` (bin "core-engine-rust" test) generated 19 warnings
+    Finished `test` profile [unoptimized] target(s) in 5m 28s
+     Running unittests src/main.rs (.sol-logs/SW-P25/target/debug/deps/core_engine_rust-b6362ffd1993a941)
+
+running 4 tests
+test graph_runtime::replay::tests::replay_preview_tracks_stateful_entry_and_exit ... ok
+test graph_runtime::replay::tests::replay_preview_matches_legacy_per_prefix_evaluation ... ok
+SW-P25 self 2026-10-02 07:10:00 UTC direct_price=false orders=1
+SW-P25 self 2026-10-02 07:10:00 UTC direct_price=true orders=1
+SW-P25 self 2026-10-02 06:00:00 UTC direct_price=false orders=0
+SW-P25 self 2026-10-02 06:00:00 UTC direct_price=true orders=0
+SW-P25 kospi 2026-10-02 07:10:00 UTC direct_price=false orders=1
+SW-P25 kospi 2026-10-02 07:10:00 UTC direct_price=true orders=1
+SW-P25 kospi 2026-10-02 07:09:59 UTC direct_price=false orders=0
+SW-P25 kospi 2026-10-02 07:09:59 UTC direct_price=true orders=0
+SW-P25 spx 2026-10-03 00:00:00 UTC direct_price=false orders=1
+SW-P25 spx 2026-10-03 00:00:00 UTC direct_price=true orders=1
+test graph_runtime::replay::daily_tests::daily_visible_after_settlement ... ok
+SW-P25 spx 2026-10-02 20:10:00 UTC direct_price=false orders=0
+SW-P25 spx 2026-10-02 20:10:00 UTC direct_price=true orders=0
+test graph_runtime::replay::daily_tests::daily_hidden_before_settlement ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 978 filtered out; finished in 0.14s
+

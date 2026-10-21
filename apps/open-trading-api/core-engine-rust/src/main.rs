@@ -908,12 +908,11 @@ async fn execute_strategy_at(
                                     "timestamp": crate::util::now_kst_naive().format("%H:%M:%S").to_string(),
                                 }));
                         }
-                        match graph_runtime::replay::replay_execute_preview_with_context(
-                            plan,
-                            code,
-                            &candles,
-                            Some(&series_context),
-                        ) {
+                        match history::preview_daily_visibility(
+                            &state.data_root, code, selected_session, now, &series_context,
+                        ).and_then(|visible| graph_runtime::replay::replay_execute_preview_with_daily_visibility(
+                            plan, code, &candles, Some(&series_context), Some(&visible),
+                        )) {
                             Ok(preview) => {
                                 logs.push(json!({
                                 "type": "info",

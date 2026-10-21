@@ -1,0 +1,49 @@
+{
+  "base": "4ae3a296fb73fe500c5ab173ba1645243eef0461",
+  "claude": "astra",
+  "code_lines": 81,
+  "code_specs": [
+    "apps/open-trading-api/core-engine-rust/src/graph_runtime/interpreter.rs:820-870"
+  ],
+  "criteria_version": "routing-v1",
+  "implementer": "astra",
+  "input": "계획 문구:\n# 작업: SW-P25 — 보조 시계열의 형성 중 봉 판별 (Astra, gpt-6-astra)\n\n- 작업 공간: /home/better0101/projects/mytradingdesk/.worktrees/w-sw-p25 (branch w-sw-p25, base 4ae3a296). 이 작업 공간 밖은 수정하지 않는다.\n- 요청 모드: plan-and-implement (사용자 !계획! — PLAN-FINAL-20261021 원칙 §5 G6: 표시·형성 중 값을 거래 입력으로 승격하지 않는다)\n- 출처: SW-P16-F6 의 관찰. 보조 시계열을 맞물리는 aligned_source_index(apps/open-trading-api/core-engine-rust/src/graph_runtime/interpreter.rs:844 부근)는 「시작 시각 ≤ 현재 봉」 기준이다. 그래서 워치봇 실행 중 오늘 형성 중인 일봉이 보조 시계열에 들어오면, last_closed(마감 봉) 조건이 마감 전 값을 쓸 수 있다. 아직 확인되지 않았다.\n\n## 할 일\n1. 원문 판별\n   - 워치봇 실시간 실행에서 보조 시계열(예: 15분봉 전략의 코스피·종목 일봉)에 형성 중인 당일 일봉이 실제로 들어오는지 확인한다. 공급 경로는 history_cache·watch_bot history·quote_runtime 이다.\n   - 들어온다면 last_closed 의미의 조건이 그 값을 쓰는지 확인한다.\n   - 백테스트(재생) 경로와 실시간 경로의 의미가 서로 다른지 확인한다.\n2. 결함이 확인되면 가장 단순한 수정을 한다.\n\n손댈 코드(착수 시점 원문):\n# apps/open-trading-api/core-engine-rust/src/graph_runtime/interpreter.rs (수정 전)\n805:             let offset = data\n806:                 .get(\"candle_offset_bars\")\n807:                 .and_then(value_as_f64)\n808:                 .filter(|value| value.is_finite() && *value >= 1.0)\n809:                 .map(|value| value as usize)\n810:                 .unwrap_or(1);\n811:             latest.checked_sub(offset)\n812:         }\n813:         Some(\"forming\") | Some(\"last_closed\") | None => Some(latest),\n814:         _ => Some(latest),\n815:     }\n816: }\n817: \n818: fn entry_dependency_node_ids(plan: &RuntimeGraphPlan) -> HashSet<String> {\n819:     let mut included = HashSet::new();\n820:     let mut queue = plan\n821:         .nodes\n822:         .values()\n823:         .filter(|node| {\n824:             node.kind == \"action\"\n825:                 && node\n826:                     .data\n827:                     .get(\"action\")\n828:                     .and_then(Value::as_str)\n829:                     .is_some_and(|action| matches!(action, \"buy\" | \"scale_in\"))\n830:         })\n831:         .map(|node| node.id.clone())\n832:         .collect::<VecDeque<_>>();\n833:     while let Some(node_id) = queue.pop_front() {\n834:         if !included.insert(node_id.clone()) {\n835:             continue;\n836:         }\n837:         for edge in plan.incoming.get(&node_id).into_iter().flatten() {\n838:             queue.push_back(edge.source.clone());\n839:         }\n840:     }\n841:     included\n842: }\n843: \n844: fn aligned_source_index(source_candles: &[Candle], base_ts: i64) -> Option<usize> {\n845:     let index = source_candles.partition_point(|candle| candle.ts <= base_ts);\n846:     index.checked_sub(1)\n847: }\n848: \n849: pub(crate) fn resolved_indicator_requirement_bars(\n850:     node: &RuntimeGraphNode,\n851:     plan: &RuntimeGraphPlan,\n852: ) -> Result<usize, String> {\n853:     let indicator_id = read_string(&node.data, \"indicator_id\").unwrap_or_default();\n854:     let output = read_string(&node.data, \"output\").unwrap_or_else(|| \"value\".to_string());\n855:     let params = node\n856:         .data\n857:         .get(\"params\")\n858:         .and_then(Value::as_object)\n859:         .map(|params| {\n860:             params\n861:                 .iter()\n862:                 .map(|(name, value)| (name.clone(), resolve_param_value(value, &plan.params)))\n863:                 .collect::<BTreeMap<_, _>>()\n864:         })\n865:         .unwrap_or_default();\n866:     let requirement =\n867:         crate::c1_preparation::requirements::builder(&indicator_id, &output, &params, 0)\n868:             .map_err(|error| format!(\"writer_receipt_requirement_unavailable:{error:?}\"))?;\n869:     usize::try_from(requirement.bars).map_err(|_| \"writer_receipt_requirement_limit\".to_string())\n870: }\n871: \n872: fn insert_price_slot(\n873:     base_index: usize,\n874:     base_candles: &[Candle],\n875:     source_candles: &[Candle],\n876:     slots: &mut BTreeSet<i64>,\n877: ) {\n878:     let Some(base) = base_candles.get(base_index) else {\n879:         return;\n880:     };\n881:     if let Some(source_index) = aligned_source_index(source_candles, base.ts) {\n882:         slots.insert(source_candles[source_index].ts);\n883:     }\n884: }\n885: ",
+  "jev": {
+    "choice": "astra",
+    "model": "jev-1.13.0",
+    "probabilities": {
+      "astra": 0.67,
+      "opus": 0.32,
+      "sol": 0.01,
+      "unclear": 0.0
+    },
+    "raw": {
+      "answers": {
+        "tier": {
+          "choice": "astra",
+          "confidence": 0.56,
+          "probabilities": {
+            "astra": 0.67,
+            "opus": 0.32,
+            "sol": 0.01,
+            "unclear": 0.0
+          },
+          "type": "choice"
+        }
+      },
+      "model": "jev-1.13.0",
+      "usage": {
+        "input_tokens": 2020,
+        "output_tokens": 46
+      }
+    }
+  },
+  "note": "",
+  "plan_lines_dropped_post_hoc": 0,
+  "plan_ref": "SW-P25.md:1-12",
+  "reason": "워치봇 실행 의미·선견 판별(고난도)",
+  "recorded_at": "2026-10-21T08:54:45+0900",
+  "recorder": "agent_ops.py route-record",
+  "summary": "보조 시계열 형성 중 봉 판별",
+  "task_id": "SW-P25"
+}
