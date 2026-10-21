@@ -68,25 +68,32 @@ function defaultTwrAccount(data: PortfolioPageData): string {
     || data.valuations[0]?.account_ref || data.twr[0]?.account_ref || "";
 }
 
-/** Automatic choice keeps the account already on screen while its curve (fresh or
- * kept after a read failure) can still be drawn; otherwise it takes the default. */
+/** Keep the shown account while it has a balance, holding or finite history point.
+ * Automatic and manual choices obey the same rule, including kept history. */
 function autoTwrAccount(data: PortfolioPageData, current: string): string {
   const shown = data.twr.find(account => account.account_ref === current);
-  return current && shown && twrChartPoints(shown.points).length >= 2 ? current : defaultTwrAccount(data);
+  const hasDisplay = data.valuations.some(account => account.account_ref === current)
+    || data.holdings.some(holding => holding.account_ref === current)
+    || (shown && twrChartPoints(shown.points).length > 0);
+  return current && hasDisplay ? current : defaultTwrAccount(data);
 }
 
-/** One place applies a page response: keep the last successful curves, then the automatic account choice from that same result. */
+/** Every page read gets an issue number before awaiting. Only this exit applies
+ * balances, kept history and selection, so a late recovery cannot roll them back. */
 function applyPortfolioPage(
   shown: { current: PortfolioPageData | null },
   fresh: PortfolioPageData,
   setData: (value: PortfolioPageData) => void,
   setSelectedAccount: (update: (current: string) => string) => void,
-  userSelectedAccount: { current: boolean },
+  pageOrder: { current: { issued: number; applied: number } },
+  request: number,
 ) {
+  if (request < pageOrder.current.applied) return;
+  pageOrder.current.applied = request;
   const kept = keepLastPerformance(shown.current, fresh);
   shown.current = kept;
   setData(kept);
-  setSelectedAccount((current) => userSelectedAccount.current ? current : autoTwrAccount(kept, current));
+  setSelectedAccount((current) => autoTwrAccount(kept, current));
 }
 
 /** A performance read failure keeps the last successful curves on screen: the
@@ -170,7 +177,7 @@ export function PortfolioPanel() {
   const [error, setError] = useState("");
   const [reloadSequence, setReloadSequence] = useState(0);
   const [selectedAccount, setSelectedAccount] = useState("");
-  const userSelectedAccount = useRef(false);
+  const pageOrder = useRef({ issued: 0, applied: 0 });
   // The page last applied, so a failed read can keep its curves (shared by the load and projection-stale reloads).
   const shownPage = useRef<PortfolioPageData | null>(null);
   const [krSession, setKrSession] = useState("UN");
@@ -251,57 +258,64 @@ export function PortfolioPanel() {
       publicTimer = null;
       const controller = new AbortController();
       publicActive = controller;
+      let delay = RETRY_MS;
       try {
         const result = await getPortfolioPublicPerformance(controller.signal);
         if (controller.signal.aborted) return;
         setPublicPerformance(result);
         setPublicFailed(false);
+        delay = REFRESH_MIN_MS;
       } catch {
         if (controller.signal.aborted || disposed) return;
         setPublicFailed(true);
-        publicTimer = setTimeout(() => { void runPublic(); }, RETRY_MS);
       } finally {
         if (publicActive === controller) publicActive = null;
-        if (!controller.signal.aborted) setPublicBusy(false);
+        if (!controller.signal.aborted && !disposed) {
+          setPublicBusy(false);
+          publicTimer = setTimeout(() => { void runPublic(); }, delay);
+        }
       }
     };
-    const run = async (refreshPublic: boolean) => {
-      active?.abort();
+    const run = async () => {
+      if (active) return;
+      if (timer != null) clearTimeout(timer);
+      timer = null;
       const controller = new AbortController();
       active = controller;
-      if (refreshPublic) void runPublic();
       let next: string | null = null;
       try {
         if (!loaded) {
           try {
+            const request = ++pageOrder.current.issued;
             const cached = await getPortfolioSnapshots(controller.signal);
             if (controller.signal.aborted) return;
             loaded = true;
-            applyPortfolioPage(shownPage, cached, setData, setSelectedAccount, userSelectedAccount);
+            applyPortfolioPage(shownPage, cached, setData, setSelectedAccount, pageOrder, request);
           } catch {
             if (controller.signal.aborted) return;
             // The cached read failing must not block the fresh read.
           }
         }
+        const request = ++pageOrder.current.issued;
         const fresh = await getPortfolioOverview(controller.signal);
         if (controller.signal.aborted) return;
         loaded = true;
-        applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, userSelectedAccount);
+        applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, pageOrder, request);
         setError("");
         next = fresh.next_refresh_at;
       } catch (cause) {
         if (!controller.signal.aborted) setError(portfolioErrorMessage(cause));
       } finally {
+        if (active === controller) active = null;
         if (!controller.signal.aborted) setPageBusy(false);
       }
       if (disposed || controller.signal.aborted) return;
       const due = next ? Date.parse(next) - Date.now() : Number.NaN;
       const delay = next ? Math.min(REFRESH_MAX_MS, Math.max(REFRESH_MIN_MS, Number.isFinite(due) ? due : REFRESH_MIN_MS)) : RETRY_MS;
-      // A scheduled refresh after success also refreshes the relative performance; a retry does not restart it.
-      timer = setTimeout(() => { void run(Boolean(next)); }, delay);
+      timer = setTimeout(() => { void run(); }, delay);
     };
     void runPublic();
-    void run(false);
+    void run();
     return () => {
       disposed = true;
       active?.abort();
@@ -378,8 +392,9 @@ export function PortfolioPanel() {
             setProjectionBatch(null);
             if (cause.stale === "pricing_revision") setPricingChangeSequence((current) => current + 1);
             else {
+              const request = ++pageOrder.current.issued;
               const fresh = await getPortfolioOverview(signal);
-              if (!signal.aborted) applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, userSelectedAccount);
+              if (!signal.aborted) applyPortfolioPage(shownPage, fresh, setData, setSelectedAccount, pageOrder, request);
             }
           }
           throw cause;
@@ -449,7 +464,13 @@ export function PortfolioPanel() {
   const activeTWR = data?.twr.find((item) => item.account_ref === selectedAccount);
   const twrValuation = data?.valuations.find((item) => item.account_ref === selectedAccount);
   const calculatedAt = acceptedBatch ? `${formatKstTimestamp(acceptedBatch.calculated_at)} KST` : "";
-  const reload = () => { setPageBusy(data == null); setReloadSequence(current => current + 1); };
+  const reload = () => {
+    revaluationScheduler.dispose();
+    setProjectionBatch(null);
+    setPricingChangeSequence(current => current + 1);
+    setPageBusy(data == null);
+    setReloadSequence(current => current + 1);
+  };
 
   return (
     <BoardShell
@@ -566,11 +587,9 @@ export function PortfolioPanel() {
           <div className="ds-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
             <h2 style={{ margin: 0 }}>계좌별 누적 수익률</h2>
             <select className={`ds-select ${styles.accountSelect}`} aria-label="수익률 계좌" value={selectedAccount} onChange={(event) => {
-              userSelectedAccount.current = true;
               setSelectedAccount(event.target.value);
             }}>
               {accountOptions.map(item=><option key={item.account_ref} value={item.account_ref}>{labelsRef.current.get(item.account_ref)||item.broker_label}</option>)}
- {selectedAccount&&!accountOptions.some(a=>a.account_ref===selectedAccount)?<option value={selectedAccount}>선택한 계좌 · 현재 수신 없음</option>:null}
             </select>
           </div>
           {twrValuation ? <div className="ds-row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }}><span className={`ds-badge ${twrValuation.return_adjustment === "adjusted" ? "ds-badge--solid" : "ds-badge--muted"}`}>{twrValuation.return_adjustment === "adjusted" ? "입출금 반영" : "입출금 미반영"}</span></div> : null}

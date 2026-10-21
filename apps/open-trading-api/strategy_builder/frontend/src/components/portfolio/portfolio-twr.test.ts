@@ -5,9 +5,11 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { NativeCashValue } from "./NativeCashValue";
-import { portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
+import { PortfolioRevaluationScheduler, portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
 import type { PortfolioPageData, PortfolioPublicPerformance, PortfolioTWRPoint } from "@/lib/api/portfolio";
-import type { PortfolioProjection } from "@/lib/api/pricing";
+import { PortfolioProjectionStale, type PortfolioProjection } from "@/lib/api/pricing";
+import { PortfolioTossWebSummary } from "./TossWebAssets";
+import { unavailableTossWeb } from "@/lib/api/toss-web";
 import { decodePortfolioPage, unavailableNative } from "@/lib/api/portfolio-contract";
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import * as nativeDisplay from "./native-display";
@@ -53,27 +55,31 @@ function page(values: (number | null)[][]): PortfolioPageData {
   data.twr = values.map((points, index) => ({ broker: "kis", account_ref: `fixture_${index}`, points: points.map(value => point(value)) }));
   return data;
 }
+const regressionCases: { name: string; run: () => void | Promise<void> }[] = [];
+const regression = (name: string, run: () => void | Promise<void>) => { regressionCases.push({ name, run }); };
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
 /** Runs the actual page/performance load effect with fake reads and a manual timer. */
 function load(reads: { snapshots: () => Promise<PortfolioPageData>; overview: () => Promise<PortfolioPageData>; performance?: () => Promise<PortfolioPublicPerformance> }) {
   const state = { data: null as PortfolioPageData | null, error: "", busy: true, selected: "", publicPerformance: null as PortfolioPublicPerformance | null, publicFailed: false, publicBusy: true, timers: [] as { delay: number; callback: () => void }[], cleanup: undefined as (() => void) | undefined };
-  const userSelectedAccount = { current: false };
   const setSelectedAccount = (update: string | ((current: string) => string)) => { state.selected = typeof update === "function" ? update(state.selected) : update; };
-  execute(effect("const cached = await getPortfolioSnapshots"), {
-    useEffect: (callback: () => () => void) => { state.cleanup = callback(); }, AbortController, ...constants, reloadSequence: 0,
+  const pageOrder = { current: { issued: 0, applied: 0 } };
+  const shownPage = { current: null };
+  const deps = {
+    useEffect: (callback: () => () => void) => { state.cleanup = callback(); }, AbortController, ...constants, reloadSequence: 0, pageOrder,
     getPortfolioSnapshots: reads.snapshots, getPortfolioOverview: reads.overview,
     getPortfolioPublicPerformance: reads.performance ?? (async () => ({ schema_version: 2, as_of_date: "", status: "no_data", curve: [], period_returns_pct: { one_day: null, one_month: null, ytd: null, all: null } })),
     setPageBusy: (value: boolean) => { state.busy = value; }, setError: (message: string) => { state.error = message; },
     setData: (value: PortfolioPageData | ((previous: PortfolioPageData | null) => PortfolioPageData)) => { state.data = typeof value === "function" ? value(state.data) : value; },
-    keepLastPerformance: keepLast, applyPortfolioPage: applyPage, shownPage: { current: null },
+    keepLastPerformance: keepLast, applyPortfolioPage: applyPage, shownPage,
     setPublicPerformance: (value: PortfolioPublicPerformance) => { state.publicPerformance = value; },
     setPublicFailed: (value: boolean) => { state.publicFailed = value; }, setPublicBusy: (value: boolean) => { state.publicBusy = value; },
     setTimeout: (callback: () => void, delay: number) => { state.timers.push({ delay, callback }); return state.timers.length; }, clearTimeout() {},
-    setSelectedAccount, userSelectedAccount, defaultTwrAccount: defaultAccount, portfolioErrorMessage: (cause: unknown) => cause instanceof Error ? cause.message : "failed",
-  });
-  const fireDelay = (delay: number) => { const index = state.timers.findIndex(timer => timer.delay === delay); assert.ok(index >= 0, `timer ${delay}`); state.timers.splice(index, 1)[0].callback(); };
-  return { state, userSelectedAccount, setSelectedAccount, fire: () => state.timers.shift()!.callback(), fireDelay };
+    setSelectedAccount, defaultTwrAccount: defaultAccount, portfolioErrorMessage: (cause: unknown) => cause instanceof Error ? cause.message : "failed",
+  };
+  execute(effect("const cached = await getPortfolioSnapshots"), deps);
+  const fireDelay = (delay: number) => { const due = state.timers.filter(timer => timer.delay === delay); assert.ok(due.length, `timer ${delay}`); state.timers = state.timers.filter(timer => timer.delay !== delay); due.forEach(timer => timer.callback()); };
+  return { state, deps, setSelectedAccount, fire: () => state.timers.shift()!.callback(), fireDelay };
 }
 
 test("PORTFOLIO-T1 raw two points with only one finite point cannot win default or draw a chart", () => {
@@ -84,7 +90,7 @@ test("PORTFOLIO-T1 raw two points with only one finite point cannot win default 
   assert.match(renderToStaticMarkup(React.createElement(Chart, { points: data.twr[1].points })), /portfolio-twr-chart/);
 });
 
-test("PORTFOLIO-T1 fresh eligible account replaces automatic cached fallback", async () => {
+test("PORTFOLIO-T1 rule 2 keeps the shown account when a different account gains a curve", async () => {
   let deliverFresh!: (value: PortfolioPageData) => void;
   const run = load({ snapshots: async () => page([[0, null], []]), overview: () => new Promise(resolve => { deliverFresh = resolve; }) });
   await tick();
@@ -93,18 +99,17 @@ test("PORTFOLIO-T1 fresh eligible account replaces automatic cached fallback", a
   deliverFresh(fresh);
   await tick();
   assert.equal(run.state.data, fresh);
-  assert.equal(run.state.selected, "fixture_1");
+  assert.equal(run.state.selected, "fixture_0");
 });
 
-test("PORTFOLIO-T1 user selection between cached and fresh responses is preserved", async () => {
+test("PORTFOLIO-T1 rule 2 replaces a user selection only when it has no remaining display", async () => {
   let deliverFresh!: (value: PortfolioPageData) => void;
   const run = load({ snapshots: async () => page([[0, 1], [], []]), overview: () => new Promise(resolve => { deliverFresh = resolve; }) });
   await tick();
-  run.userSelectedAccount.current = true;
   run.setSelectedAccount("fixture_2");
   deliverFresh(page([[0, 1], [0, 3]]));
   await tick();
-  assert.equal(run.state.selected, "fixture_2"); // includes currently absent user choice
+  assert.equal(run.state.selected, "fixture_0"); // no balance, holding or history remains for fixture_2
 });
 
 // D07: a failed cached read no longer blocks the fresh read, and a failed load retries.
@@ -123,8 +128,8 @@ test("SW-P5 D07 snapshot failure still loads overview; total failure retries and
   assert.equal(failing.state.data, null);
   assert.notEqual(failing.state.error, "");
   assert.equal(failing.state.busy, false);
-  assert.deepEqual(failing.state.timers.map(timer => timer.delay), [30_000]);
-  failing.fire();
+  assert.deepEqual(failing.state.timers.map(timer => timer.delay).sort(), [30_000, 60_000]);
+  failing.fireDelay(30_000);
   await tick(); await tick(); await tick();
   assert.equal(failing.state.data, fresh);
   assert.equal(failing.state.error, "");
@@ -407,14 +412,14 @@ test("SW-P5 D61 holding row keeps fee components and computes after-cost profit 
 
 // §6: no developer notes, excuses, internal terms or raw English on the portfolio screen.
 test("SW-P5 portfolio screen text has no developer notes, excuses or internal terms", () => {
-  const files = ["PortfolioPanel.tsx", "PortfolioAccountTable.tsx", "TossWebAssets.tsx", "native-display.ts", "projection-state.ts"];
-  const forbidden = /근거|미상|단일|요율 유형|다를 수|계산에서 제외|설정에서 지정|보수적|가정|스냅샷|2일치|TWR|NAV|운영자|토큰|scripts\/|게이트웨이|피드|캐시|축 |분모|동결|반올림|유관기관|1센트|미게시|왜곡|공식 일봉|재평가|구간 부족|추정 ·|좁은 화면/;
+  const files = ["PortfolioPanel.tsx", "PortfolioAccountTable.tsx", "NativeCashValue.tsx", "TossWebAssets.tsx", "native-display.ts", "projection-state.ts", "../settings/pricing-display.ts", "../../lib/api/toss-web.ts", "../../lib/api/portfolio.ts", "../../lib/markets/shared/desk-format.ts"];
+  const forbidden = /통화별 증거금 조회|세션 파일|웹 보강|HTTP|근거|미상|단일|요율 유형|다를 수|계산에서 제외|설정에서 지정|보수적|가정|스냅샷|2일치|TWR|NAV|운영자|토큰|scripts\/|게이트웨이|피드|캐시|축 |분모|동결|반올림|유관기관|1센트|미게시|왜곡|공식 일봉|재평가|구간 부족|추정 ·|좁은 화면/;
   for (const file of files) {
     const text = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
     const unit = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     const shown: string[] = [];
     // TossWebAssets.tsx also holds the desk component; only the portfolio summary is this screen.
-    const roots = file === "TossWebAssets.tsx" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && ["PortfolioTossWebSummary", "PortfolioTossWeb", "money"].includes(node.name?.text ?? "")) : [unit];
+    const roots = file === "TossWebAssets.tsx" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && ["PortfolioTossWebSummary", "PortfolioTossWeb", "money"].includes(node.name?.text ?? "")) : file === "../settings/pricing-display.ts" ? unit.statements.filter(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(d => ["components", "pricingComponentLabel"].includes(d.name.getText(unit)))) : file === "../../lib/api/portfolio.ts" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && node.name?.text === "portfolioErrorMessage") : [unit];
     if (file === "TossWebAssets.tsx") assert.equal(roots.length, 3);
     const visit = (node: ts.Node) => {
       if (ts.isJsxText(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
@@ -429,7 +434,7 @@ test("SW-P5 portfolio screen text has no developer notes, excuses or internal te
 });
 
 // Astra r1 B1: each metric names what its partial number leaves out; the caption never says every account.
-test("SW-P5-F2 B1 partial scope is shown per metric, not for the whole card", () => {
+regression("SW-P5-F2 B1 partial scope is shown per metric, not for the whole card", () => {
   const data = fixture();
   const usd = structuredClone(data.native_currency_totals![1]);
   const account = (broker: string, broker_label: string, total: typeof usd) => ({ ...data.valuations[0], broker, broker_label, account_ref: `private_${broker}`, native_currency_totals: [total] });
@@ -463,7 +468,7 @@ test("SW-P5-F2 B1 partial scope is shown per metric, not for the whole card", ()
 });
 
 // Astra r1 B2: a performance read failure keeps the last successful curves with the failure and their date.
-test("SW-P5-F2 B2 read_failed keeps the last account curve and aggregate", async () => {
+regression("SW-P5-F2 B2 read_failed keeps the last account curve and aggregate", async () => {
   const good = page([[0, 1.5]]);
   good.twr[0].points[1].date = "2026-10-19";
   good.aggregate_performance = { performance: { schema_version: 2, as_of_date: "2026-10-19", status: "available", curve: [{ date: "2026-10-18", cumulative_return_pct: 0 }, { date: "2026-10-19", cumulative_return_pct: 2 }], period_returns_pct: { one_day: 2, one_month: null, ytd: null, all: 2 } }, included_accounts: [], expected_accounts: 1 };
@@ -490,14 +495,14 @@ test("SW-P5-F2 B2 read_failed keeps the last account curve and aggregate", async
 });
 
 // Astra r1 B3: a pending performance read must not stop the holdings retry.
-test("SW-P5-F2 B3 a pending performance read does not block the page retry", async () => {
+regression("SW-P5-F2 B3 a pending performance read does not block the page retry", async () => {
   const run = load({ snapshots: async () => { throw new Error("503"); }, overview: async () => { throw new Error("503"); }, performance: () => new Promise(() => {}) });
   await tick(); await tick(); await tick();
   assert.deepEqual(run.state.timers.map(timer => timer.delay), [30_000]);
 });
 
 // Astra r2 B1: the chart the user sees goes through the real selection path; a read failure keeps the account and its curve.
-test("SW-P5-F3 B1 read_failed keeps the automatically selected account and its curve", async () => {
+regression("SW-P5-F3 B1 read_failed keeps the automatically selected account and its curve", async () => {
   const good = page([[0], [0, 1.5]]); // fixture_0 one point, fixture_1 two points
   good.twr[1].points[1].date = "2026-10-19";
   const failed = page([[], []]);
@@ -518,14 +523,14 @@ test("SW-P5-F3 B1 read_failed keeps the automatically selected account and its c
   const both = load({ snapshots: async () => page([[0], [0, 1]]), overview: async () => page([[0, 3], [0, 1]]) });
   await tick(); await tick(); await tick();
   assert.equal(both.state.selected, "fixture_1");
-  // Normal control: an automatic fallback still moves to an account that gains a drawable curve.
+  // Rule 2 normal control: a shown single point remains even when another account gains a curve.
   const fallback = load({ snapshots: async () => page([[0], []]), overview: async () => page([[0], [0, 2]]) });
   await tick(); await tick(); await tick();
-  assert.equal(fallback.state.selected, "fixture_1");
+  assert.equal(fallback.state.selected, "fixture_0");
 });
 
 // Astra r2 B2: a refresh joins the performance read in flight; its late answer is used.
-test("SW-P5-F3 B2 a page refresh joins a slow performance read instead of cancelling it", async () => {
+regression("SW-P5-F3 B2 a page refresh joins a slow performance read instead of cancelling it", async () => {
   const two: PortfolioPublicPerformance = { schema_version: 2, as_of_date: "2026-10-20", status: "available", curve: [{ date: "2026-10-19", cumulative_return_pct: 0 }, { date: "2026-10-20", cumulative_return_pct: 1 }], period_returns_pct: { one_day: 1, one_month: null, ytd: null, all: 1 } };
   let reads = 0; let answer!: (value: PortfolioPublicPerformance) => void;
   const run = load({ snapshots: async () => fixture(), overview: async () => fixture(), performance: () => { reads += 1; return new Promise(resolve => { answer = resolve; }); } });
@@ -552,4 +557,105 @@ test("SW-P5-F3 US session lookup joins a lookup in flight when the tab returns",
   release({ state: "unavailable", reason: "authority_request_failed" }); await tick();
   onVisibility();
   assert.equal(calls, 2);
+});
+
+// r3 B1 uses the actual recovery callback and scheduler, alongside the normal load effect.
+regression("r3 B1 rule 1: a late projection recovery cannot roll G2 back to G1", async () => {
+  const initial = page([[0, 1]]); initial.holding_generation = "G0";
+  const latest = page([[0, 2]]); latest.holding_generation = "G2";
+  const old = page([[0, 1]]); old.holding_generation = "G1";
+  let release!: (value: PortfolioPageData) => void;
+  let reads = 0;
+  const run = load({ snapshots: async () => initial, overview: () => {
+    reads++;
+    return reads === 2 ? new Promise(resolve => { release = resolve; }) : Promise.resolve(reads === 1 ? initial : latest);
+  } });
+  await tick();
+  const callback = find(node => ts.isArrowFunction(node) && node.parameters[0]?.name.getText(source) === "signal" && node.getText(source).includes("response = await getPortfolioProjection(projectionInput.request, signal)"));
+  const recover = execute<(signal: AbortSignal) => Promise<never>>(`return (${callback.getText(source)});`, {
+    ...run.deps, projectionInput: { request: {} }, data: initial, PortfolioProjectionStale,
+    getPortfolioProjection: async () => { throw new PortfolioProjectionStale("holding_generation", "G1"); },
+    setProjectionBatch() {}, setPricingChangeSequence() {},
+  });
+  const timers: (() => void)[] = [];
+  const scheduler = new PortfolioRevaluationScheduler(() => 0, callback => { timers.push(callback); return 0 as unknown as ReturnType<typeof setTimeout>; }, () => {});
+  scheduler.configure("G0", recover, () => {}, () => {});
+  timers.shift()!(); await tick();
+  run.fireDelay(60_000); await tick(); // public or page timer: run both due timers
+  if (reads < 3) { run.fireDelay(60_000); await tick(); }
+  assert.equal(run.state.data?.holding_generation, "G2");
+  scheduler.configure("G2", recover, () => {}, () => {});
+  release(old); await tick();
+  assert.equal(run.state.data?.holding_generation, "G2");
+  assert.equal(run.state.data?.twr[0].points[1].cumulative_return_pct, 2);
+  scheduler.dispose(); run.state.cleanup!();
+});
+
+regression("r3 B2 rule 2: read_failed retains a single point even without a valuation", async () => {
+  const good = page([[0]]);
+  const failed = page([[]]); failed.valuations[0].account_ref = "other";
+  failed.twr = []; failed.twr_status = "read_failed";
+  const answers = [good, failed];
+  const run = load({ snapshots: async () => good, overview: async () => answers.shift() ?? failed, performance: () => new Promise(() => {}) });
+  await tick(); run.fireDelay(60_000); await tick();
+  assert.equal(run.state.selected, "fixture_0");
+  const selected = run.state.data!.twr.find(a => a.account_ref === run.state.selected);
+  const html = renderToStaticMarkup(React.createElement(Chart, { points: selected?.points ?? [], readFailed: true }));
+  assert.match(html, /2026-10-18 · 0.00%/);
+  assert.match(html, /마지막 기록/);
+  run.state.cleanup!();
+});
+
+regression("r3 B3 rule 3: public success keeps refreshing while every balance read fails", async () => {
+  let publicReads = 0;
+  const run = load({ snapshots: async () => { throw Error("503"); }, overview: async () => { throw Error("503"); }, performance: async () => {
+    publicReads++; return { schema_version: 2, as_of_date: "", status: "no_data", curve: [], period_returns_pct: { one_day: null, one_month: null, ytd: null, all: null } };
+  } });
+  await tick();
+  run.fireDelay(30_000); await tick();
+  run.fireDelay(30_000); await tick();
+  run.fireDelay(60_000); await tick();
+  assert.equal(publicReads, 2);
+  assert.ok(run.state.timers.some(timer => timer.delay === 60_000));
+  run.state.cleanup!();
+});
+
+regression("r2 B3 / r3 B4 rule 4: rendered status and cash titles use only short facts", () => {
+  const cash = { amount: "25", status: "available" as const, as_of: null, basis: "kis_frcr_dncl_amt1" };
+  const html = renderToStaticMarkup(React.createElement(NativeCashValue, { cash, currency: "USD" }));
+  assert.match(html, /title="외화 예수금"/);
+  assert.doesNotMatch(html, /통화별 증거금 조회/);
+  for (const status of ["session_file_error", "invalid_session", "ok"]) {
+    const summary = renderToStaticMarkup(React.createElement(PortfolioTossWebSummary, { data: unavailableTossWeb(status) }));
+    assert.match(summary, status === "ok" ? /조회 완료/ : /조회 실패/);
+    assert.doesNotMatch(summary, /세션 파일|session|형식|차단/);
+  }
+});
+
+regression("normal rule 2: manual balance-only choice is kept until all its display disappears", async () => {
+  const good = page([[0, 1], []]);
+  let deliver!: (value: PortfolioPageData) => void;
+  const run = load({ snapshots: async () => good, overview: () => new Promise(resolve => { deliver = resolve; }) });
+  await tick();
+  run.setSelectedAccount("fixture_1");
+  deliver(good); await tick();
+  assert.equal(run.state.selected, "fixture_1");
+  run.state.cleanup!();
+});
+
+regression("normal rules 1/3: manual reload disposes the old projection before restarting reads", () => {
+  const calls: string[] = [];
+  const reload = execute<() => void>(`${declaration("reload")} return reload;`, {
+    revaluationScheduler: {dispose() { calls.push("dispose"); }},
+    setProjectionBatch(value: unknown) { assert.equal(value, null); calls.push("clear"); },
+    setPricingChangeSequence(update: (n: number) => number) { assert.equal(update(1), 2); calls.push("projection"); },
+    setPageBusy(value: boolean) { assert.equal(value, false); }, data: page([[0]]),
+    setReloadSequence(update: (n: number) => number) { assert.equal(update(1), 2); calls.push("reads"); },
+  });
+  reload();
+  assert.deepEqual(calls, ["dispose", "clear", "projection", "reads"]);
+});
+
+test("SW-P5-F4 r1–r3 regression table", async t => {
+  for (const row of regressionCases) await t.test(row.name, row.run);
 });

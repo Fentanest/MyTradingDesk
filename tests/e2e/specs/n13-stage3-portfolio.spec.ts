@@ -161,3 +161,62 @@ test("COST-FIX-F1 settings resolver badges", async ({page}, info) => {
   await expect(page.getByTestId("pricing-row-kis.us.stock")).toContainText("계산에 사용");
   await page.getByTestId("pricing-settings-panel").screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-cost-settings.png`)});
 });
+
+// SW-P5-F4: real page/effects, synthetic data only. Projection is supplied in
+// browser memory before fetch dispatch, so this read-only capture sends zero
+// non-GET requests (the projection race is exercised by the Node regression).
+test("SW-P5-F4 retained single record independent reads and short titles", async ({page, isMobile}, info) => {
+  await page.setViewportSize({width: isMobile ? 390 : 1440, height: 900});
+  await page.clock.install({time: stage3At});
+  const data = stage3Page();
+  const chosen = data.valuations[0].account_ref;
+  data.twr = [{...data.twr[0], broker: data.valuations[0].broker, account_ref: chosen, points: [data.twr[0].points[0]]}];
+  for (const total of data.native_currency_totals) total.cash_amount.basis = "kis_frcr_dncl_amt1";
+  for (const account of data.valuations) for (const total of account.native_currency_totals) total.cash_amount.basis = "kis_frcr_dncl_amt1";
+  const projection = stage3Projection(data);
+  await page.addInitScript(response => {
+    const original = window.fetch;
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (new URL(url, location.href).pathname === "/api/portfolio/projection") {
+        return Promise.resolve(new Response(JSON.stringify({status:"success",data:response}), {status:200,headers:{"content-type":"application/json"}}));
+      }
+      return original(input, init);
+    };
+  }, projection);
+  await stage3ReadRoutes(page, data);
+  let failing = false, publicReads = 0;
+  const failed = structuredClone(data);
+  failed.valuations = failed.valuations.slice(1); failed.holdings = []; failed.twr = []; failed.twr_status = "read_failed";
+  await page.route("**/api/portfolio/overview", route => route.fulfill({status:200,contentType:"application/json",body:envelope(failing ? failed : data)}));
+  await page.route("**/api/portfolio/public-performance", route => {
+    publicReads++;
+    return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({schema_version:2,status:"insufficient_data",as_of_date:"2026-09-01",curve:[{date:"2026-09-01",cumulative_return_pct:0}],period_returns_pct:{one_day:null,one_month:null,ytd:null,all:0}})});
+  });
+  const nonGet: string[] = [];
+  page.on("request", request => { if (request.method() !== "GET") nonGet.push(`${request.method()} ${new URL(request.url()).pathname}`); });
+  await page.goto(`${gateway}/trading/portfolio`, {waitUntil:"domcontentloaded"});
+  const selector = page.getByLabel("수익률 계좌");
+  await expect(selector).toHaveValue(chosen);
+  await expect(page.getByTestId("portfolio-twr-empty")).toContainText("2026-09-01 · 0.00%");
+  await expect(page.locator('[title="외화 예수금"]').first()).toBeAttached();
+  await expect(page.getByTestId("portfolio-holding-row")).toHaveCount(1);
+  const capture = async (state: string) => {
+    const text = await page.locator("body").innerText();
+    const titles = await page.locator("[title],[aria-label]").evaluateAll(nodes => nodes.map(node => `${node.getAttribute("title") ?? ""} ${node.getAttribute("aria-label") ?? ""}`).join("\n"));
+    expect(text + titles).not.toMatch(/통화별 증거금 조회|세션 파일|보수적|스냅샷|2일치|운영자|토큰|scripts\//);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await page.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-f4-${state}.png`),fullPage:true});
+    await page.getByTestId("portfolio-accounts-table").screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-f4-${state}-accounts.png`)});
+  };
+  await capture("normal");
+  failing = true;
+  await page.clock.fastForward(60_000);
+  await expect(page.getByTestId("portfolio-twr-stale")).toContainText("2026-09-01 기준 마지막 기록");
+  await expect(selector).toHaveValue(chosen);
+  await expect(page.getByTestId("portfolio-twr-empty")).toContainText("2026-09-01 · 0.00%");
+  await expect.poll(() => publicReads).toBeGreaterThanOrEqual(2);
+  await capture("kept");
+  expect(nonGet).toEqual([]);
+  writeFileSync(path.join(process.env.N13_ARTIFACT_DIR!, `${info.project.name}-f4-network.json`), JSON.stringify({nonGet,publicReads,viewport:page.viewportSize(),projection:"in-memory synthetic response; no network dispatch"},null,2));
+});
