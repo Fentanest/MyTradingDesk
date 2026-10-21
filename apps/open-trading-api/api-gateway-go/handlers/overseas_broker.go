@@ -185,6 +185,19 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 	operationCode := mapString(raw, "RVSE_CNCL_DVSN_CD")
 	isModify := operation == "revise-cancel" && operationCode == "01"
 	isCancel := operation == "revise-cancel" && !isModify
+	// A price key holding null, bool, object or array is unreadable, not "no price":
+	// it must never fall through to a market order.
+	if !isCancel {
+		for _, key := range []string{"OVRS_ORD_UNPR", "FT_ORD_UNPR3", "price"} {
+			if value, present := raw[key]; present {
+				switch value.(type) {
+				case string, float64:
+				default:
+					return overseasPreparedCall{}, fmt.Errorf("OVRS_ORD_UNPR must be a non-negative number")
+				}
+			}
+		}
+	}
 	if !isModify && !isCancel {
 		if parsed, ok := tossBalanceNumber(qty); !ok || parsed <= 0 || parsed != math.Trunc(parsed) {
 			return overseasPreparedCall{}, fmt.Errorf("ORD_QTY must be a positive whole number")

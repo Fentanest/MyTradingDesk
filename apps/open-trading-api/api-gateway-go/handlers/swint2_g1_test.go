@@ -78,6 +78,12 @@ func TestSWINT2OverseasOrderPriceNeverBecomesMarketByParseFailure(t *testing.T) 
 					t.Errorf("%s price=%q err=%v", provider, price, err)
 				}
 			}
+			for _, price := range []any{nil, true, map[string]any{}, []any{"1"}} {
+				base["OVRS_ORD_UNPR"] = price
+				if _, err := prepareOverseasCall(c, provider, "order", base); err == nil {
+					t.Errorf("%s non-string price %#v accepted", provider, price)
+				}
+			}
 			base["OVRS_ORD_UNPR"], base["ORD_QTY"] = "10", "1.5"
 			if _, err := prepareOverseasCall(c, provider, "order", base); err == nil {
 				t.Errorf("%s fractional quantity accepted", provider)
