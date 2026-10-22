@@ -248,7 +248,7 @@ export function DeskMobileSymbol({
             </span>
           ) : null}
         </div>
-        {controller.sessionSplitPending ? <div className="ds-ob-note">이 차트 계열은 세션 축이 확인되지 않았습니다. 분봉은 선택 세션 문맥을 유지합니다.</div> : null}
+        {controller.sessionSplitPending ? <div className="ds-ob-note">이 차트 계열의 거래소 구분이 확인되지 않았습니다.</div> : null}
         {aftermarketNote ? <div className="ds-ob-note" data-testid="aftermarket-support-note">{aftermarketNote}</div> : null}
 
         <div className={`ds-desk-mobile-chart ${fullscreen.open ? "is-fullscreen" : ""}`}>

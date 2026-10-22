@@ -3,7 +3,7 @@ import path from "node:path";
 import { brokerCapabilities } from "./broker-capabilities.generated";
 import type { Page, Route } from "@playwright/test";
 
-export const N18_AFTERMARKET_WARNING = "KRX 애프터마켓 데이터 지원 미확인";
+export const N18_AFTERMARKET_WARNING = "KRX 애프터 자료 상태 미확인";
 export const N18_A0_REASON = "국내 저녁 주문 지원을 확인 중이므로 16시부터 20시까지 신규·정정·보호·예약 주문을 전송하지 않습니다";
 
 type Axis = "J" | "NX" | "UN";

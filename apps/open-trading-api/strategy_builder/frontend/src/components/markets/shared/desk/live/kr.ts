@@ -37,6 +37,7 @@ import {
   quoteStreamCodes,
 } from "./domain-factories";
 import { getAccountInfo } from "@/lib/api/account";
+import { getSymbolByCode } from "@/lib/api/symbols";
 import { ApiError, getStoredExecutionBroker, screenText } from "@/lib/api/client";
 import type { AftermarketSupport } from "@/lib/api/aftermarket-support";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
@@ -166,7 +167,7 @@ function fallbackNote(
 }
 
 /* ── 구독 종목 캐시(5분) — 시세 폴링마다 워치리스트를 다시 읽지 않는다 ── */
-// exchange 는 게이트웨이가 kospi|kosdaq 로 정규화해 내려주는 값이다
+// exchange 는 게이트웨이가 kospi|kosdaq 로 내려주며 모르면 빈 값이다
 // (market_trends.go normalizeDomesticTrendExchange). 수급(투자자 추이)의
 // 시장 축 판정에 그대로 쓰므로 시세용 code/name 과 함께 보존한다.
 type WatchlistEntryLite = { code: string; name: string; exchange: string };
@@ -200,56 +201,44 @@ const INVESTOR_MARKET_LABEL: Record<InvestorMarket, string> = {
 
 /* ── 선택 종목 소속 시장 판정(캐시) ──────────────────────────────────────
  * 코스피/코스닥은 t1602 market 파라미터이자 실시간 타깃 id 의 일부다.
- * 근거 순서:
+ * 근거 순서(모르면 짐작하지 않고 미확인 null):
  *   (1) 모듈 캐시,
- *   (2) LS 스냅샷(md:last)의 market — **유일한 확정 근거 소스**,
- *   (3) 워치리스트 응답의 exchange — LS 버스 미가동 시의 폴백,
- *   (4) 둘 다 없으면 코스피 폴백 + 사유를 partialNote 로 남긴다.
+ *   (2) LS 스냅샷(md:last)의 market,
+ *   (3) 국내 종목 마스터(/api/symbols/:code) — KIS 코스피·코스닥 마스터가 시장을 명시,
+ *   (4) 워치리스트 응답의 exchange — 게이트웨이도 마스터로 채우며 모르면 빈 값.
+ * 전부 없으면 null(시장 미확인). 코스피로 접지 않는다.
  *
- * (3)을 1순위로 올리면 안 된다: 워치리스트 exchange 는 게이트웨이
- * normalizeDomesticTrendExchange(market_trends.go)가 정규화한 값이고, 그 함수는
- * "kosdaq" 이 아닌 모든 입력(빈 값·미상값·오타)을 **kospi 로 접는다**. 그러면
- * exchange 가 비어 있는 코스닥 종목이 확정값처럼 코스피로 판정돼 캐시에 박히고,
- * 진짜 근거인 LS 스냅샷은 조회조차 되지 않는다.
- *
- * 캐시 TTL 을 근거별로 나눈다 — 확정 근거(LS)는 10분, 폴백은 30초. 폴백을 길게
- * 잡으면 장이 열려 LS 가 살아난 뒤에도 오판정이 유지되고, 아예 캐시하지 않으면
- * 폴링(fetchFlow)과 스트림(openFlowStream)이 서로 다른 시장으로 갈려 한 카드에
- * 두 시장 값이 교대로 들어온다(규칙 12).
+ * 캐시 TTL 은 확정 근거(LS·마스터)는 10분, 미확인은 30초. 미확인을 길게 잡으면
+ * 장이 열려 LS 가 살아난 뒤에도 유지되고, 캐시하지 않으면 폴링(fetchFlow)과
+ * 스트림(openFlowStream)이 서로 다른 판정으로 갈린다(규칙 12).
  */
-type InvestorMarketSource = "ls" | "watchlist" | "fallback";
+type InvestorMarketSource = "ls" | "master" | "watchlist" | "unknown";
 const investorMarketCache = new Map<
   string,
-  { at: number; market: InvestorMarket; source: InvestorMarketSource; note?: string }
+  { at: number; market: InvestorMarket | null; source: InvestorMarketSource }
 >();
 const INVESTOR_MARKET_TTL_MS = 10 * 60_000;
-const INVESTOR_MARKET_FALLBACK_TTL_MS = 30_000;
+const INVESTOR_MARKET_UNKNOWN_TTL_MS = 30_000;
 
-function toInvestorMarket(value: string | undefined): InvestorMarket | null {
+function toInvestorMarket(value: string | null | undefined): InvestorMarket | null {
   const normalized = (value ?? "").trim().toLowerCase();
   return normalized === "kospi" || normalized === "kosdaq" ? normalized : null;
 }
 
 function cacheInvestorMarket(
   code: string,
-  market: InvestorMarket,
+  market: InvestorMarket | null,
   source: InvestorMarketSource,
-  note?: string,
-): { market: InvestorMarket; note?: string } {
-  investorMarketCache.set(code, { at: Date.now(), market, source, note });
-  return note ? { market, note } : { market };
+): { market: InvestorMarket | null } {
+  investorMarketCache.set(code, { at: Date.now(), market, source });
+  return { market };
 }
 
-async function resolveInvestorMarket(
-  code: string,
-): Promise<{ market: InvestorMarket; note?: string }> {
+async function resolveInvestorMarket(code: string): Promise<{ market: InvestorMarket | null }> {
   const cached = investorMarketCache.get(code);
   if (cached) {
-    const ttl =
-      cached.source === "ls" ? INVESTOR_MARKET_TTL_MS : INVESTOR_MARKET_FALLBACK_TTL_MS;
-    if (Date.now() - cached.at < ttl) {
-      return cached.note ? { market: cached.market, note: cached.note } : { market: cached.market };
-    }
+    const ttl = cached.market ? INVESTOR_MARKET_TTL_MS : INVESTOR_MARKET_UNKNOWN_TTL_MS;
+    if (Date.now() - cached.at < ttl) return { market: cached.market };
   }
   try {
     // 게이트웨이 Redis 읽기 1콜 — 증권사 호출량에는 영향이 없다(규칙 7).
@@ -257,30 +246,23 @@ async function resolveInvestorMarket(
     const fromQuote = toInvestorMarket(ls.quotes?.[0]?.market);
     if (fromQuote) return cacheInvestorMarket(code, fromQuote, "ls");
   } catch {
-    // LS 버스 미가동(장 마감 등) — 아래 워치리스트 폴백이 이어받는다.
+    // LS 버스 미가동(장 마감 등) — 아래 마스터 조회가 이어받는다.
+  }
+  try {
+    const fromMaster = toInvestorMarket((await getSymbolByCode(code))?.exchange);
+    if (fromMaster) return cacheInvestorMarket(code, fromMaster, "master");
+  } catch {
+    // 마스터 조회 실패 — 워치리스트로 넘어간다.
   }
   try {
     const entry = (await loadWatchlistEntries()).find((e) => e.code === code);
     const fromWatchlist = toInvestorMarket(entry?.exchange);
-    if (fromWatchlist) {
-      return cacheInvestorMarket(
-        code,
-        fromWatchlist,
-        "watchlist",
-        `${code} 소속 시장 확인 필요`,
-      );
-    }
+    if (fromWatchlist) return cacheInvestorMarket(code, fromWatchlist, "watchlist");
   } catch {
-    // 워치리스트 조회 실패 — 폴백으로 떨어진다.
+    // 워치리스트 조회 실패 — 미확인.
   }
-  // 판정 불가. KP200 같은 지수/파생 코드가 여기로 온다. 짧은 TTL 로만 캐시해
-  // 폴링/스트림이 같은 판정을 쓰되, 장이 열리면 LS 스냅샷으로 다시 판정된다.
-  return cacheInvestorMarket(
-    code,
-    "kospi",
-    "fallback",
-    `${code} 소속 시장 판정 불가 — 코스피 기준 수급 표시`,
-  );
+  // KP200 같은 지수/파생 코드나 마스터에 없는 코드가 여기로 온다.
+  return cacheInvestorMarket(code, null, "unknown");
 }
 
 /**
@@ -804,8 +786,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 
   const period = (["D", "W", "M", "Y"].includes(ctx.timeframe) ? ctx.timeframe : "D") as
     RelativeStrengthPeriod;
-  const exchange = (await loadWatchlistEntries().catch(() => []))
-    .find((entry) => entry.code === code)?.exchange;
+  const exchange = (await resolveInvestorMarket(code)).market;
   const benchmark = domesticBenchmarkForExchange(exchange);
 
   const stockPromise = fetchDailyCandles(code, ctx.session, period, ctx.signal).then((result) => ({
@@ -823,7 +804,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         candles: stock.candles,
         indicators: buildDeskIndicators(stock.candles),
         rsSeries: [],
-        rsNote: empty ? undefined : "소속 시장 확인 필요",
+        rsNote: empty ? undefined : "시장 미확인",
         candleAxis: stock.usedMarket,
         candleAuthority: stock.authority,
         candleEvidence: stock.evidence ?? null,
@@ -834,7 +815,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       partialNote:
         (empty
           ? stock.note
-          : [stock.note, "RS 소속 시장 확인 필요"].filter(Boolean).join(" · ")) || undefined,
+          : [stock.note, "시장 미확인"].filter(Boolean).join(" · ")) || undefined,
     };
   }
 
@@ -1228,10 +1209,16 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // 시장 전체 시간대별 투자자 곡선과 현재 누적 스냅샷 — 원천은 한투 0403 KRX 축
   // 하나다(U20). 한투 공식에 NXT·통합 축이 없어(사용자 10/22 결정 4) 그 탭에서는
   // 이 칸을 만들지 않는다. 게이트웨이 60초 캐시로 호출량 규약(≥60s)을 지킨다.
+  // 시장 축: 선택 종목의 소속 시장(LS 스냅샷 → 종목 마스터 → 워치리스트). 모르면
+  // 「시장 미확인」 — 코스피로 짐작하지 않는다.
   if (ctx.session === "J") {
     try {
       const pick = await resolveInvestorMarket(code);
-      if (pick.note) notes.push(pick.note);
+      if (!pick.market) {
+        flow.marketInvestorUnavailableReason = "시장 미확인";
+        notes.push("시장 미확인");
+        throw new Error(flow.marketInvestorUnavailableReason);
+      }
       const key: InvestorSeriesKey = `K:${pick.market}`;
       switchInvestorSeriesKey(key);
 

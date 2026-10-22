@@ -26,7 +26,11 @@ export async function lookupAgentTicker(input: string, get: GetJson = apiGet): P
       );
       const data = response?.data;
       if (!data?.name) return { status: "not_found" };
-      const exchange = String(data.exchange ?? "").toLowerCase() === "kosdaq" ? "kosdaq" : "kospi";
+      const exchange = String(data.exchange ?? "").toLowerCase();
+      // 시장을 모르면 접미사를 짐작하지 않는다 — 입력한 티커 그대로 둔다.
+      if (exchange !== "kospi" && exchange !== "kosdaq") {
+        return { status: "found", ticker: parsed.suffix ? `${parsed.code}.${parsed.suffix}` : parsed.code, name: data.name, market: null };
+      }
       return {
         status: "found",
         ticker: krAgentTicker(parsed.code, exchange),

@@ -233,7 +233,7 @@ function DeskWatchlistSidebarImpl({
           }}
           title="시세 기록이 쌓이면 추이가 표시됩니다"
         >
-          시세 추이 준비 중
+          시세 추이 없음
         </div>
       )}
       <div

@@ -7,7 +7,8 @@
 export interface Symbol {
   code: string;
   name: string;
-  exchange: "kospi" | "kosdaq";
+  /** 마스터가 시장을 알려 주지 않으면 null(시장 미확인). */
+  exchange: "kospi" | "kosdaq" | null;
   exchange_name: string;
 }
 

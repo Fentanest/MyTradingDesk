@@ -92,13 +92,13 @@ context-service 라우트 목록에서 찾으며, `docs/open-trading-api/`와 �
 | 서비스 | 명세가 사는 곳 | 범위 |
 | --- | --- | --- |
 | Core-Engine | [`core-engine-rust/src/main.rs`](../../apps/open-trading-api/core-engine-rust/src/main.rs) | Axum 전체 라우트 등록 정본 |
-| Context-Service | [`context-service/service/app.py`](../../apps/context-service/service/app.py) · 아래 현행 목록 | FastAPI 전체 라우트 31개 |
+| Context-Service | [`context-service/service/app.py`](../../apps/context-service/service/app.py) · 아래 현행 목록 | FastAPI 전체 라우트 28개 |
 | Gateway | [`api-gateway-go/main.go`](../../apps/open-trading-api/api-gateway-go/main.go) · [생성 OpenAPI](../open-trading-api/openapi.yaml) | Fiber 전체 등록 정본 + registry-backed KIS 표면 생성 명세 |
 
 Gateway OpenAPI는 전체 수기 명세가 아니라 `tr_registry.json` 기반 생성 표면입니다. 생성물은 이동하거나
 직접 수정하지 않습니다.
 
-### Context-Service 현행 라우트 (31개)
+### Context-Service 현행 라우트 (28개)
 
 `service/app.py`의 FastAPI decorator를 2026-09-01 HEAD 기준으로 재측정했습니다. 아래 목록은
 `scripts/verify-context-api-index.py --check`가 소스와 별도로 대조합니다.
@@ -134,7 +134,4 @@ Gateway OpenAPI는 전체 수기 명세가 아니라 `tr_registry.json` 기반 �
 | 컨텍스트 조회 | `GET /sources/{market}/{ticker}/{source_scope}` | panel source 호환 alias |
 | 컨텍스트 제어 | `POST /api/context/{market}/{ticker}/refresh` | bundle 강제 갱신 |
 | 컨텍스트 제어 | `POST /api/context/{market}/{ticker}/prefetch` | 선택 scope 사전 적재 |
-| NPS | `GET /api/nps/holdings` | 국민연금 보유 현황 |
-| NPS | `GET /api/nps/briefing` | 국민연금 변동 briefing |
-| NPS | `POST /api/nps/refresh` | 국민연금 자료 갱신 |
 <!-- context-service-routes:end -->

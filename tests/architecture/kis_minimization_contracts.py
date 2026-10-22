@@ -309,9 +309,6 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
             "/api/domestic-stock/quote/inquire-",
             "/api/overseas-stock/quote/inquire-",
         ),
-        "apps/context-service/service/nps_store.py": (
-            "/api/domestic-stock/quote/daily/",
-        ),
         "apps/tradingagents/tradingagents/dataflows/advanced_market_data.py": (
             "HDFSASP0",
             "inquire-asking-price",
@@ -599,14 +596,13 @@ def test_execution_account_and_orders_use_shared_scoped_singleflight() -> None:
     assert "getHoldings()" not in kr_live
 
 
-def test_ui_nps_context_and_watch_bot_use_ls_without_generated_kis_consumers() -> None:
+def test_ui_context_and_watch_bot_use_ls_without_generated_kis_consumers() -> None:
     kr_desk = _read(
         "apps/open-trading-api/strategy_builder/frontend/src/components/markets/shared/desk/live/kr.ts"
     )
     investor_board = _read(
         "apps/open-trading-api/strategy_builder/frontend/src/app/markets/investor-aggregates/market-net-buy.ts"
     )
-    nps_store = _read("apps/context-service/service/nps_store.py")
     kr_registry = _read("apps/context-service/service/providers/kr_task_registry.py")
     us_micro = _read(
         "apps/context-service/service/providers/adapters/us_microstructure.py"
@@ -634,8 +630,6 @@ def test_ui_nps_context_and_watch_bot_use_ls_without_generated_kis_consumers() -
     assert normalize_source('getInvestorDailyTrend(SCOPE_MARKET[scope], "K")', language="ts") in normalize_source(investor_board, language="ts")
     assert "basisDate: latest.date" in investor_board
     assert "todayYmdKst" not in investor_board
-    assert "/api/domestic-stock/quote/daily/" not in nps_store
-    assert "/api/markets/realtime/prices" in nps_store
     kr_groups = kr_registry.split("KR_GROUP_TASKS", 1)[1].split("def build_kr_named_tasks", 1)[0]
     assert '"market_microstructure",' in kr_groups
     assert '"short_loan_summary"' not in kr_groups

@@ -729,7 +729,7 @@ export function IndicatorSelector({
                       <div className="text-xs text-slate-500">{def.name}</div>
                     </div>
                     {isUnimplemented ? (
-                      <span className="text-xs text-slate-400">지원 예정</span>
+                      <span className="text-xs text-slate-400">사용 불가</span>
                     ) : def.leanUnsupported ? (
                       <span className="flex items-center gap-1 text-xs text-amber-500" title="현재 백테스터 미지원 (p1 실행만 가능)">
                         <AlertTriangle className="w-3 h-3" />
@@ -863,7 +863,7 @@ export function IndicatorSelector({
                                   {def.nameKo}
                                 </span>
                                 {isUnimplemented ? (
-                                  <span className="text-[10px] text-slate-400 ml-auto">지원 예정</span>
+                                  <span className="text-[10px] text-slate-400 ml-auto">사용 불가</span>
                                 ) : def.leanUnsupported ? (
                                   <span className="flex items-center gap-0.5 text-[10px] text-amber-500 ml-auto" title="현재 백테스터 미지원">
                                     <AlertTriangle className="w-3 h-3" />

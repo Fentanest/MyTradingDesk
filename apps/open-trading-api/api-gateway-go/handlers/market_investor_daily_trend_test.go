@@ -9,7 +9,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-func TestMarketInvestorDailyTrendUsesT1665AndPreservesBasisDate(t *testing.T) {
+func TestMarketInvestorDailyTrendUsesKISAndPreservesBasisDate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/ls/investor-trend" ||
 			r.URL.Query().Get("market") != "kospi" ||
@@ -20,8 +20,8 @@ func TestMarketInvestorDailyTrendUsesT1665AndPreservesBasisDate(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"source": "ls",
-			"tr":     "t1665",
+			"source": "kis",
+			"tr":     "FHPTJ04040000",
 			"rows": []any{
 				map[string]any{"date": "20260821", "amount": map[string]any{"individual": -100}},
 				map[string]any{"date": "20260824", "amount": map[string]any{"individual": 200}},
@@ -52,8 +52,8 @@ func TestMarketInvestorDailyTrendUsesT1665AndPreservesBasisDate(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := asMap(body["data"])
-	if data == nil || asString(data["tr"]) != "t1665" {
-		t.Fatalf("expected t1665 payload, got %#v", body)
+	if data == nil || asString(data["tr"]) != "FHPTJ04040000" {
+		t.Fatalf("expected FHPTJ04040000 payload, got %#v", body)
 	}
 	rows := asArray(data["rows"])
 	if len(rows) != 2 || asString(asMap(rows[1])["date"]) != "20260824" {

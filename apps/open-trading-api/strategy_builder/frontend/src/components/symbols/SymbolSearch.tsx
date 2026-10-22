@@ -169,9 +169,11 @@ export function SymbolSearch({
               <span className={`text-xs px-1.5 py-0.5 rounded ${
                 symbol.exchange === "kospi"
                   ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
-                  : "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400"
+                  : symbol.exchange === "kosdaq"
+                    ? "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400"
+                    : "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300"
               }`}>
-                {symbol.exchange_name}
+                {symbol.exchange_name || "시장 미확인"}
               </span>
             </button>
           ))}

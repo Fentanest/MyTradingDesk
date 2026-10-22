@@ -1,9 +1,9 @@
 package handlers
 
 // 시장 전체 일별 투자자 매매추이 — core-engine `/api/ls/investor-trend`
-// (LS t1665 기간별투자자매매추이) 프록시.
+// (한투 FHPTJ04040000 시장별 투자자매매동향 일별) 프록시.
 //
-// t1602는 장중 시간대별 누적 곡선이고 t1665는 실제 거래일이 포함된 일별 자료다.
+// 장중 시간대별 누적 곡선과 달리 이 경로는 실제 거래일이 포함된 일별 자료다.
 // 일별 0404 의미를 보존하는 화면은 이 경로의 최신 row.date를 기준일로 사용하며,
 // 브라우저의 KST 오늘을 거래일로 꾸며 붙이지 않는다.
 
@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	investorDailyTrendTRID     = "INVESTOR-DAILY-TREND-LS"
+	investorDailyTrendTRID     = "FHPTJ04040000"
 	investorDailyTrendCacheTTL = 5 * time.Minute
 	investorDailyTrendStaleTTL = 24 * time.Hour
 )

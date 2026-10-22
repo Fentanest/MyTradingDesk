@@ -44,7 +44,7 @@ func (r *MarketTrendRecorder) loadConfigs() error {
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			return nil
 		}
-		cfg.Domestic = normalizeDomesticTrendEntries(cfg.Domestic)
+		cfg.Domestic = r.normalizeDomestic(cfg.Domestic)
 		cfg.Overseas = normalizeOverseasTrendEntries(cfg.Overseas)
 		if cfg.User == "" || cfg.Mode == "" {
 			return nil

@@ -156,12 +156,16 @@ def fetch_kr_index_context(
 ) -> str:
     resolved_ticker = resolve_korean_ticker_symbol(ticker, curr_date)
     upper = (resolved_ticker or "").upper()
-    market = "KOSDAQ" if upper.endswith(".KQ") else "KOSPI"
-    benchmark_api, benchmark_name = _BENCHMARK_BY_MARKET[market]
-
-    benchmark_rows, benchmark_date, benchmark_error = fetch_krx_index_rows(
-        benchmark_api, curr_date, request_timeout_seconds=request_timeout_seconds
-    )
+    # 소속 시장은 접미사(.KS/.KQ)로만 안다. 모르면 코스피로 짐작하지 않고 벤치마크를 비운다.
+    market = "KOSDAQ" if upper.endswith(".KQ") else "KOSPI" if upper.endswith(".KS") else None
+    if market is not None:
+        benchmark_api, benchmark_name = _BENCHMARK_BY_MARKET[market]
+        benchmark_rows, benchmark_date, benchmark_error = fetch_krx_index_rows(
+            benchmark_api, curr_date, request_timeout_seconds=request_timeout_seconds
+        )
+    else:
+        benchmark_name = ""
+        benchmark_rows, benchmark_date, benchmark_error = [], None, "market not confirmed"
     krx_rows, krx_date, krx_error = fetch_krx_index_rows(
         "krx_dd_trd", curr_date, request_timeout_seconds=request_timeout_seconds
     )
@@ -185,8 +189,10 @@ def fetch_kr_index_context(
     lines.append("")
 
     lines.append("### Benchmark")
-    benchmark_row = _row_by_index_name(benchmark_rows, benchmark_name)
-    if benchmark_row:
+    benchmark_row = _row_by_index_name(benchmark_rows, benchmark_name) if market else None
+    if market is None:
+        lines.append("- Benchmark: listing market not confirmed for this instrument.")
+    elif benchmark_row:
         lines.append(_render_index_row(f"{benchmark_name} ({market})", benchmark_row))
     else:
         lines.append(f"- {benchmark_name}: not published for this date.")

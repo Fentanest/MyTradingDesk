@@ -1460,7 +1460,7 @@ export function DeskHeroStatsBar({
           <span className="ds-data-md" style={{ color: status.phase === "failed" ? "var(--ds-down)" : "var(--ds-ink-muted)" }}>
             {status.phase === "failed"
               ? `종목 정보를 불러올 수 없습니다.${status.reason ? ` ${deskUserReason(status.reason)}` : ""}`
-              : "종목 정보 제공 준비 중입니다."}
+              : "종목 정보가 없습니다."}
           </span>
         )}
     </div>

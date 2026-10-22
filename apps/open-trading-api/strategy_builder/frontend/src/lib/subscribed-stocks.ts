@@ -2,6 +2,6 @@
 export interface WatchlistEntrySeed {
   code: string;
   name: string;
-  exchange: "kospi" | "kosdaq";
+  exchange: "kospi" | "kosdaq" | null;
   exchange_name: string;
 }

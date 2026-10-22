@@ -382,8 +382,8 @@ export interface InvestorDailyTrendRow {
 }
 
 export interface InvestorDailyTrendData {
-  source: "ls" | string;
-  tr: "t1665" | string;
+  source: "kis" | string;
+  tr: "FHPTJ04040000" | string;
   market: string;
   exchange: string | null;
   period: "D" | string;
