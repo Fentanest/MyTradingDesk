@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Bounded, restart-safe observers for the remaining LS live-session gates.
 
-The investor and Nasdaq modes only consume Redis pub/sub emitted by the already
-running feed.  They do not register an extra LS subscription or make REST
-requests.  The old scheduled ``nqes`` mode is retired and always exits before
-network access. The preserved LS observer is available only through the
-explicit ``nqes-diagnostic`` mode; its proxy remains behind the coordinator.
+The Nasdaq mode only consumes Redis pub/sub emitted by the already running
+feed.  It does not register an extra LS subscription or make REST requests.
+The old scheduled ``nqes`` and ``investor`` modes are retired and always exit
+before network access (the feed no longer registers LS BMT/UBT/NBT — U20).
+The preserved LS observer is available only through the explicit
+``nqes-diagnostic`` mode; its proxy remains behind the coordinator.
 
 P1 Track B conclusions: Nasdaq events follow the checked-in ``kind="trade"``
 contract and the five-symbol manifest intersection; the old ``trade_tick`` plus
@@ -25,7 +26,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -168,67 +168,11 @@ def subscribe(channels: list[str], duration_seconds: int):
                     yield str(value[1]), str(value[2])
 
 
-def observe_investor(args: argparse.Namespace) -> int:
-    output = DIAGNOSTICS / "ls-investor-u3-observation.json"
-    now = datetime.now(KST)
-    if not args.force and (now.weekday() >= 5 or not 8 <= now.hour < 20):
-        print("investor observer skipped outside a normal KST market window")
-        return 75
-    started = datetime.now(UTC)
-    rows: list[dict[str, Any]] = []
-    for _, payload in subscribe(["md:investor:raw-stream"], args.duration):
-        try:
-            event = json.loads(payload)
-            body = event.get("raw") or {}
-            raw_time = str(body.get("tjjtime", "")).strip()
-            if len(raw_time) < 8 or not raw_time[:8].isdigit():
-                continue
-            rows.append(
-                {
-                    "target": str(event.get("target", "")),
-                    "tr_cd": str(event.get("tr_cd", "")),
-                    "tjjtime": raw_time,
-                    "received_at": str(event.get("received_at", "")),
-                }
-            )
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-    suffixes: Counter[str] = Counter()
-    second_groups: dict[str, list[str]] = defaultdict(list)
-    target_counts: Counter[str] = Counter()
-    for row in rows:
-        raw_time = row["tjjtime"]
-        suffixes[raw_time[6:8]] += 1
-        second_groups[f"{row['target']}:{raw_time[:6]}"].append(raw_time[6:8])
-        target_counts[row["target"]] += 1
-    repeated = {key: values for key, values in second_groups.items() if len(values) > 1}
-    conclusion = "undetermined_use_first_six_digits"
-    if repeated and any(len(set(values)) > 1 for values in repeated.values()):
-        conclusion = "varying_suffix_observed_but_unit_still_unproven"
-    result = {
-        "schema_version": 1,
-        "gate": "OPS-LSINV-1/U3",
-        "started_at": started.isoformat(),
-        "finished_at": datetime.now(UTC).isoformat(),
-        "external_requests": 0,
-        "extra_ls_subscriptions": 0,
-        "frame_count": len(rows),
-        "target_counts": dict(sorted(target_counts.items())),
-        "suffix_counts": dict(sorted(suffixes.items())),
-        "same_target_second_groups": repeated,
-        "conclusion": conclusion,
-        "contract": "Only HHMMSS is semantically consumed unless an independent LS specification proves the final two digits.",
-        "samples": rows[:200],
-        "status": "observed" if rows else "no_frames_retry_next_session",
-    }
-    atomic_json(output, result)
-    print(
-        json.dumps(
-            {key: result[key] for key in ("status", "frame_count", "conclusion")},
-            ensure_ascii=False,
-        )
-    )
-    return 0 if rows else 75
+def retired_investor_timer(_args: argparse.Namespace) -> int:
+    """Fail closed for stale host timer units that still invoke ``investor``."""
+
+    print("LS investor U3 observer retired (LS BMT/UBT/NBT removed); no request sent")
+    return 75
 
 
 def fetch_json(url: str, timeout: int = 90) -> tuple[int, Any]:
@@ -618,7 +562,7 @@ def main() -> int:
     if not 1 <= args.duration <= 1800:
         parser.error("--duration must be between 1 and 1800 seconds")
     return {
-        "investor": observe_investor,
+        "investor": retired_investor_timer,
         "nqes": retired_nqes_timer,
         "nqes-diagnostic": observe_nqes,
         "nasdaq": observe_nasdaq,

@@ -90,9 +90,6 @@ test("P8-T4-F1: success available:false 오류는 유효한 회원사 입력에�
   assert.match(error, /다시 시도/);
   assert.doesNotMatch(error, /입력해 주세요|아직 제공|KIS/);
   assert.match(render(data, "member=&from=&to="), /입력해 주세요/);
-  const unsupported = render({ ...data, unavailable_reason: "현재 연동 미지원·공식 축 미확인" }, validQuery);
-  assert.match(unsupported, /제공되지 않는 자료/);
-  assert.doesNotMatch(unsupported, /조회 실패/);
 });
 
 test("P8-T4-F1: 실제 주문 가능 수량과 보유 포지션은 2주 단일 접미사", () => {

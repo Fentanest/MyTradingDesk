@@ -16,7 +16,6 @@ func TestFeedHealthStatusReflectsCoreShardConnectivity(t *testing.T) {
 		{"redis unavailable", false, feedCounters{shards: 3, connected: 3}, "degraded"},
 		{"no core shards", true, feedCounters{}, "degraded"},
 		{"partial core connection", true, feedCounters{shards: 3, connected: 2}, "degraded"},
-		{"investor side channel disconnected", true, feedCounters{shards: 3, connected: 3, investorShards: 1}, "ok"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

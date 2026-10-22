@@ -2,21 +2,13 @@ package handlers
 
 // 시장 전체 시간대별 투자자 매매추이.
 //
-// 사용자 2026-09-01 결정으로 데스크가 실제 소비하는 KRX(K) 코스피/코스닥
-// 당일·금액 축은 KIS 0403(FHPTJ04030000) 스냅샷을 1분마다 영속 기록한 계열을
-// 공급한다. 공식 샘플이 확인하지 않은 NXT/통합 및 KOSPI200·전일·수량 축은 기존
-// LS t1602 의미를 유지한다. 다른 축에 KRX 값을 붙이는 downgrade는 하지 않는다.
-//
-// 단위(실측 근거): t1602 금액(gubun1=2)은 백만원 — 같은 날 t1602 summary가
-// t1665 sa_xx(백만원, market_ls_source.go에서 KIS ntby_tr_pbmn 규약과 대조
-// 완료)와 완전 일치함을 2026-07-31 데이터로 확인했다. 수량(gubun1=1) 스케일은
-// 미검증이라 프론트 기본 경로는 금액만 쓴다.
-//
-// 호출량: t1602는 연속조회로 요청당 LS 3~4콜(글로벌 ≤1req/s 공유)이라 반드시
-// 이 캐시(60s) 뒤에서만 호출한다 — 프론트 폴링도 60s 이상(CLAUDE.md 규칙 7).
+// 원천은 한투 0403(FHPTJ04030000) 현재 스냅샷을 1분마다 영속 기록한 계열 하나다
+// (KISInvestorRecorder, U20). 0403 은 KRX 축의 코스피·코스닥 당일 금액만 있다 —
+// 한투 공식 명세에 NXT·통합 축이 없고(사용자 10/22 결정 4: 칸 숨김), LS t1602
+// 경로는 U20 으로 제거했다. 그 밖의 축(NXT·통합·코스피200·전일·수량)은 요청을
+// 받지 않는다(400).
 
 import (
-	"net/url"
 	"strings"
 	"time"
 
@@ -24,90 +16,39 @@ import (
 )
 
 const (
-	investorTimeTrendTRID     = "INVESTOR-TIME-TREND-LS"
 	investorTimeTrendCacheTTL = 60 * time.Second
 	investorTimeTrendStaleTTL = 20 * time.Minute
 )
 
 // marketInvestorTimeTrend GET /api/markets/investor-time-trend
 //
-//	?market=kospi(기본)|kosdaq|kospi200
-//	&unit=value(금액, 기본)|volume(수량)
-//	&day=today(기본)|prev
-//	&exchange=K(기본)|N|U — t1602 exchgubun 스펙 그대로(그외 입력은 KRX 처리)
-//
-// 응답 data는 core-engine 페이로드 그대로(rows[].investors 는 InvestorBreakdown
-// 필드명) — 주체 라벨 매핑은 프론트 몫. LS는 사용자/모드와 무관한 시장 데이터라
-// 캐시 키에 user/mode를 넣지 않는다(전 사용자 공유가 호출량에 유리).
+//	?market=kospi(기본)|kosdaq
+//	&unit=value(기본), &day=today(기본), &exchange=K(기본) — 이 값만 받는다.
 func marketInvestorTimeTrend(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		market := strings.ToLower(strings.TrimSpace(c.Query("market", "kospi")))
-		switch market {
-		case "kospi", "kosdaq", "kospi200":
-		default:
-			return errJSON(c, fiber.StatusBadRequest, "market must be kospi | kosdaq | kospi200")
+		if market != "kospi" && market != "kosdaq" {
+			return errJSON(c, fiber.StatusBadRequest, "market must be kospi | kosdaq")
 		}
-		unit := strings.ToLower(strings.TrimSpace(c.Query("unit", "value")))
-		if unit != "value" && unit != "volume" {
-			return errJSON(c, fiber.StatusBadRequest, "unit must be value | volume")
+		if unit := strings.ToLower(strings.TrimSpace(c.Query("unit", "value"))); unit != "value" {
+			return errJSON(c, fiber.StatusBadRequest, "unit must be value")
 		}
-		day := strings.ToLower(strings.TrimSpace(c.Query("day", "today")))
-		if day != "today" && day != "prev" {
-			return errJSON(c, fiber.StatusBadRequest, "day must be today | prev")
+		if day := strings.ToLower(strings.TrimSpace(c.Query("day", "today"))); day != "today" {
+			return errJSON(c, fiber.StatusBadRequest, "day must be today")
 		}
-		exchange := strings.ToUpper(strings.TrimSpace(c.Query("exchange", "K")))
-		switch exchange {
-		case "K", "N", "U":
-		default:
-			return errJSON(c, fiber.StatusBadRequest, "exchange must be K | N | U")
+		if exchange := strings.ToUpper(strings.TrimSpace(c.Query("exchange", "K"))); exchange != "K" {
+			return errJSON(c, fiber.StatusBadRequest, "exchange must be K")
 		}
 
-		// U20: preserve the legacy LS implementation for P4, but never display
-		// its NXT/unified series as a supported KIS investor axis.
-		if exchange != "K" {
-			result := unavailableKISInvestorSnapshot(market, "현재 연동 미지원·공식 축 미확인")
-			result["exchange"] = exchange
-			return c.JSON(successEnvelope(kisInvestorMarketTRID, result))
-		}
-
-		cacheKey := marketCacheKey("investor-time-trend", market, unit, day, exchange)
+		cacheKey := marketCacheKey("investor-time-trend", market)
 		if entry, ok := loadFreshMarketCache(cacheKey); ok {
 			return c.JSON(successEnvelope(entry.trID, cloneMarketPayload(entry.payload)))
 		}
-
-		if exchange == "K" && day == "today" && unit == "value" && (market == "kospi" || market == "kosdaq") {
-			if d.InvestorKIS == nil {
-				return c.JSON(successEnvelope(kisInvestorMarketTRID, unavailableKISInvestorSnapshot(market, "KIS investor recorder is unavailable")))
-			}
-			result := d.InvestorKIS.Snapshot(c.Context(), market)
-			storeMarketCache(cacheKey, kisInvestorMarketTRID, result, investorTimeTrendCacheTTL, investorTimeTrendStaleTTL)
-			return c.JSON(successEnvelope(kisInvestorMarketTRID, cloneMarketPayload(result)))
+		if d.InvestorKIS == nil {
+			return c.JSON(successEnvelope(kisInvestorMarketTRID, unavailableKISInvestorSnapshot(market, "KIS investor recorder is unavailable")))
 		}
-
-		query := url.Values{}
-		query.Set("market", market)
-		query.Set("unit", unit)
-		query.Set("day", day)
-		query.Set("exchange", exchange)
-		payload, err := fetchCoreLSPayload(d, c, "/api/ls/investor-time-trend?"+query.Encode())
-		if err != nil {
-			if entry, ok := loadStaleMarketCache(cacheKey); ok {
-				stale := cloneMarketPayload(entry.payload)
-				stale["stale"] = true
-				stale["stale_reason"] = err.Error()
-				return c.JSON(successEnvelope(entry.trID, stale))
-			}
-			return errJSON(c, fiber.StatusBadGateway, err.Error())
-		}
-
-		result := fiber.Map(payload)
-		storeMarketCache(
-			cacheKey,
-			investorTimeTrendTRID,
-			result,
-			investorTimeTrendCacheTTL,
-			investorTimeTrendStaleTTL,
-		)
-		return c.JSON(successEnvelope(investorTimeTrendTRID, cloneMarketPayload(result)))
+		result := d.InvestorKIS.Snapshot(c.Context(), market)
+		storeMarketCache(cacheKey, kisInvestorMarketTRID, result, investorTimeTrendCacheTTL, investorTimeTrendStaleTTL)
+		return c.JSON(successEnvelope(kisInvestorMarketTRID, cloneMarketPayload(result)))
 	}
 }

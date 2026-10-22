@@ -225,7 +225,11 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 			"active": strconv.FormatBool(active), "vi_gubun": gubun, "vi_kind": "", "vi_time": eventTime,
 			"kis_vi_cls_code": cls, "kis_vi_kind_code": toStr(body["VI_KIND_CODE"]), "interpretation": "unconfirmed",
 			"trg_price": toStr(body["VI_PRC"]), "static_ref": toStr(body["VI_STND_PRC"]), "dynamic_ref": toStr(body["VI_DMC_STND_PRC"]), "recv_ts": strconv.FormatInt(now.UnixMilli(), 10)}
-		return s.bus.PublishVI(ctx, snap, body)
+		err := s.bus.PublishVI(ctx, snap, body)
+		if err == nil {
+			s.vicks.Add(1)
+		}
+		return err
 	}
 	market := ""
 	for m, codes := range e.candidates {

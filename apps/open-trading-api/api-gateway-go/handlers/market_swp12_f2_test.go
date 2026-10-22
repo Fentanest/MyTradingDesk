@@ -321,7 +321,7 @@ func TestSWP12F2SafetyFailureKeepsPrimaryRows(t *testing.T) {
 		if failed {
 			fields = nil
 		}
-		bus := f2Bus(t, map[string][]string{"md:feed:status": fields, "md:vi:active": {"009150", `{"active":"1"}`}, "md:market-status": {"kospi", `{"jstatus":"1"}`}})
+		bus := f2Bus(t, map[string][]string{"md:feed:status": fields, "md:vi:active": {"009150", `{"active":"1","source":"kis"}`}, "md:market-status": {"kospi", `{"jstatus":"1","source":"kis"}`}})
 		app := fiber.New()
 		deps := &Deps{MarketData: bus}
 		app.Get("/vi", marketRedisVI(deps))

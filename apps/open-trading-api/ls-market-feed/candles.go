@@ -140,6 +140,12 @@ const (
 
 var kstZone = time.FixedZone("KST", 9*3600)
 
+// kstTradeDate 는 수신 시각의 KST 달력일("YYYYMMDD")이다. 국장 체결·예상체결
+// 페이로드의 date 축으로 쓴다.
+func kstTradeDate(t time.Time) string {
+	return t.In(kstZone).Format("20060102")
+}
+
 func candleKey(shcode string) string { return "md:candle:" + shcode + ":1m" }
 
 // captureSource labels a bar with the provider whose receipt wrote it, so a
@@ -250,9 +256,8 @@ const (
 //   - Go 에서 시간 트림을 하려면 리스트를 읽어와야 한다(LRANGE 1,500봉 × 종목수 ×
 //     분당). 읽고 쓰는 사이에 다른 flush 가 끼면 잘못 자른다.
 //   - 꼬리 ts 로 append/update 를 **서버가 스스로 판정**하므로 Go 쪽에 "직전에 무엇을
-//     썼는지" 상태를 둘 필요가 없다. 투자자 시계열은 그 상태를 들고 있다가 키가 TTL 로
-//     사라졌을 때 LSet 이 "no such key" 로 실패해 복구 경로를 따로 붙여야 했다
-//     (redisbus.go PublishInvestor 말미). 여기엔 그 함정이 구조적으로 없다.
+//     썼는지" 상태를 둘 필요가 없다(키가 TTL 로 사라져도 LSet 실패 복구 경로가
+//     필요 없다).
 //
 // 이분탐색이 성립하는 근거: 이 리스트는 append-only 이고 ts 가 단조 증가한다
 // (Observe 는 분이 넘어갈 때만 직전 봉을 flush 하므로 뒤로 가는 ts 가 없다).

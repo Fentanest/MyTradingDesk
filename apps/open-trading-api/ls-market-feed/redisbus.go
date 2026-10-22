@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -27,14 +26,10 @@ import (
 //   md:vi:{shcode}       HASH       latest VI(변동성완화장치) snapshot per symbol (TTL)
 //   md:vi:active         HASH       code -> JSON for currently-active VIs (발동 set / 해제 del)
 //   md:vi                Pub/Sub    every VI 발동/해제 event as JSON
-//   md:market-status     HASH       market(kospi|kosdaq|...) -> normalized 장운영정보 JSON
-//   md:market-status:raw STRING     latest raw JIF frame JSON (legend confirmation)
-//   md:market-status     Pub/Sub    every 장운영정보(사이드카/서킷/장상태) event as JSON
-//   md:investor:{venue}:{market}                   HASH       최신 투자자 매매추이 스냅샷(당일 누적, 프레임마다 통째 교체, TTL 26h)
-//   md:investor:{venue}:{market}                   Pub/Sub    프레임마다 정규화 스냅샷 JSON (HASH 와 같은 이름 — md:market-status 선례)
-//   md:investor:{venue}:{market}:series:{YYYYMMDD} LIST       거래일별 분당 1건 스냅샷(오래된→최신, LTRIM 720, TTL 26h)
-//   md:investor:raw                                STRING     최신 원본 BMT/UBT 프레임 JSON (필드/단위 실측 확인용, TTL 24h)
-//   md:investor:raw-stream                         Pub/Sub    U3 bounded 진단용 원문 프레임(추가 LS 구독 없음)
+//   md:market-status     HASH       market(kospi|kosdaq) -> normalized 장운영정보 JSON
+//   md:market-status:raw STRING     latest raw KIS H0STMKO0 frame JSON
+//   md:market-status     Pub/Sub    every 장운영정보(사이드카/서킷/임시정지) event as JSON
+//   (md:vi*·md:market-status* 의 유일한 기록자는 한투 H0STVIC0·H0STMKO0 — kis_entry_gate.go)
 //   md:subscription:status:{tr_cd}:{symbol}        STRING     마지막 해외 체결 구독 ACK/reject JSON (TTL 7d)
 //   md:subscription:status                         Pub/Sub    해외 체결 구독 ACK/reject 진단 이벤트
 //   md:candle:{shcode}:1m                          LIST       완료+형성 중 서버 권위 1분봉(finality/capture_coverage 독립)
@@ -51,36 +46,12 @@ func subscriptionStatusKey(trCd, symbol string) string {
 	return "md:subscription:status:" + trCd + ":" + symbol
 }
 
-// 투자자 매매추이 키. id 는 target id({venue}:{market}, 예 "krx:kospi")다. Pub/Sub
-// 채널명은 HASH 키와 같은 문자열을 쓴다 — Redis 는 키 공간과 채널 공간이 분리돼 있고
-// md:market-status 가 이미 같은 패턴이다.
-func investorKey(id string) string { return "md:investor:" + id }
-
-// investorSeriesKey 는 **거래일 스코프**다(date = KST YYYYMMDD). 프레임 페이로드에는
-// 절대시각이 없고 label("HH:MM")·time("HHMMSS"+2)뿐이라, 날짜가 키에 없으면 전일
-// 09:00~15:30 엔트리가 오늘 곡선으로 그대로 읽힌다(LTRIM 720 은 하루치 ~460건을
-// 밀어내지 못한다). 분봉(md:candle)은 엔트리마다 절대 ts 를 들고 있어 이 문제가
-// 없었다 — 그 선례를 그대로 옮기면 안 되는 지점이다.
-func investorSeriesKey(id, date string) string {
-	return "md:investor:" + id + ":series:" + date
-}
-
 const (
-	viActiveKey        = "md:vi:active"
-	viChannel          = "md:vi"
-	marketStatusKey    = "md:market-status"
-	marketStatusRaw    = "md:market-status:raw"
-	marketStatusTopic  = "md:market-status"
-	investorRawKey     = "md:investor:raw"
-	investorRawChannel = "md:investor:raw-stream"
-	// 장 마감 후에도 당일 누적을 계속 읽을 수 있게 하는 보관 기간일 뿐, **거래일
-	// 경계의 방어선이 아니다**. 프레임마다 Expire 를 다시 걸기 때문에 마지막 프레임이
-	// 15:40 이면 만료는 익일 17:40 이고, 다음 거래일 개장(09:00) 시점에 전일 키가
-	// 그대로 살아 있다. 경계는 (1) 시계열 키의 거래일 스코프, (2) 페이로드 date 필드
-	// + 게이트웨이 당일 필터, (3) 스냅샷 HASH 통째 교체가 담당한다.
-	investorKeyTTL = 26 * time.Hour
-	// 분당 1건 × 12시간. 정규장 외 프레임(스펙 예시에 16:46 프레임 존재)까지 여유.
-	investorKeepPoints = 720
+	viActiveKey       = "md:vi:active"
+	viChannel         = "md:vi"
+	marketStatusKey   = "md:market-status"
+	marketStatusRaw   = "md:market-status:raw"
+	marketStatusTopic = "md:market-status"
 	// md:last / md:orderbook 보관 기간. 종전에는 이름 없는 `time.Hour` 리터럴이라
 	// **마지막 체결 +1시간**이면 스냅샷이 사라졌고, 그 뒤 데스크가 켜져 있으면
 	// 게이트웨이가 종목마다 KIS(FHKST01010100/FHKST01010200)로 폴백해 장 마감 후
@@ -89,8 +60,8 @@ const (
 	// 맞춰 마감 후에도 당일 마지막 스냅샷을 그대로 읽는다.
 	//
 	// **TTL 은 거래일 경계가 아니다.** 26h 로 늘리면 다음 거래일 개장 시점에 전일
-	// 스냅샷이 살아 있으므로, 위 investorKeyTTL 주석과 같은 규약을 그대로 쓴다 —
-	// 페이로드 `date`(KST YYYYMMDD) + 게이트웨이 당일 필터가 경계를 담당한다.
+	// 스냅샷이 살아 있으므로 페이로드 `date`(KST YYYYMMDD) + 게이트웨이 당일
+	// 필터가 경계를 담당한다.
 	snapshotKeyTTL = 26 * time.Hour
 
 	// md:session/md:feed:status are liveness signals, not durable market facts.
@@ -200,7 +171,7 @@ func putField(snap map[string]string, out string, body map[string]any, aliases .
 // **버스 규약: `date`/`trade_time` 은 항상 그 시장의 현지 벽시계이고, `tz` 가 그 존을
 // 자기서술한다.** 국장은 현지=KST 라 한 글자도 안 바뀌고, 미장만 의미가 교정된다.
 //
-// 종전에는 미장 틱에도 `date = investorTradeDate(time.Now())`(KST)를 박아 놓고
+// 종전에는 미장 틱에도 `date = kstTradeDate(time.Now())`(KST)를 박아 놓고
 // `trade_time` 에는 trdtm(ET)을 실었다. 이 둘을 붙이면 실제로 존재하지 않는 순간이
 // 만들어진다 — 실측 `date=20260808` + `trade_time=175952` 는 진짜 체결(2026-08-07
 // 17:59:52 EDT)보다 하루 앞선다. 프론트 toKstTimestamp 가 KIS 쪽에서 저지르는 것과
@@ -221,7 +192,7 @@ func tradeDate(body map[string]any, overseas bool) string {
 	}
 	// 국장: 프레임의 chetime 은 "HHMMSS" 라 날짜가 없어 수신 시각(KST)에서 파생한다.
 	// 이것 없이는 소비층이 전일 스냅샷을 오늘 실시간과 구분할 수 없다.
-	return investorTradeDate(time.Now())
+	return kstTradeDate(time.Now())
 }
 
 // normalizeTrade turns an LS trade(체결) frame body into the bus snapshot fields.
@@ -463,7 +434,7 @@ func normalizeQuoteAt(shcode, market string, body map[string]any, feedMode strin
 		//
 		// 미장은 그 전제가 깨진다(주간거래가 ET 자정을 넘어 이어진다). 아래에서
 		// **프레임 시각 기준**으로 다시 파생한다.
-		"date":    investorTradeDate(recvAt),
+		"date":    kstTradeDate(recvAt),
 		"recv_ts": strconv.FormatInt(recvAt.UnixMilli(), 10),
 		"tz":      "Asia/Seoul",
 	}
@@ -573,14 +544,6 @@ type RedisBus struct {
 	lastKnown      *LastKnownWriter
 	lastKnownError string
 	authority      *WriterAuthority
-	// investorLastLabel 은 **시계열 키별** 직전 label("HH:MM")이다. 같은 분이면 마지막
-	// LIST 엔트리를 덮어써서 분당 1건을 유지한다(MinuteRoller 선례). 키가 거래일
-	// 스코프라 날짜가 바뀌면 새 엔트리가 생기므로, 타깃별 직전 키(investorLastSeries)를
-	// 들고 있다가 전일 엔트리를 지운다(무한 증가 방지). 전용 샤드 1개가 쓰지만
-	// 재연결로 goroutine 이 바뀔 수 있어 잠금을 둔다.
-	mu                 sync.Mutex
-	investorLastLabel  map[string]string // seriesKey -> label
-	investorLastSeries map[string]string // target id -> seriesKey
 }
 
 func (b *RedisBus) AttachWriterAuthority(authority *WriterAuthority) {
@@ -602,11 +565,9 @@ func NewRedisBus(url string) (*RedisBus, error) {
 	rdb := redis.NewClient(opt)
 	observations := newObservationStore()
 	return &RedisBus{
-		rdb:                rdb,
-		roller:             newMinuteRollerWithObservations(rdb, observations),
-		observations:       observations,
-		investorLastLabel:  map[string]string{},
-		investorLastSeries: map[string]string{},
+		rdb:          rdb,
+		roller:       newMinuteRollerWithObservations(rdb, observations),
+		observations: observations,
 	}, nil
 }
 
@@ -878,75 +839,9 @@ func (b *RedisBus) PublishOrderbook(ctx context.Context, snap map[string]string)
 	return err
 }
 
-// viKindLabel maps the VI발동구분 code to a label. 0=해제, 1=정적VI, 2=동적VI,
-// 3=정적&동적VI. Anything non-zero is an active VI.
-func viKindLabel(viGubun string) string {
-	switch strings.TrimSpace(viGubun) {
-	case "1":
-		return "정적"
-	case "2":
-		return "동적"
-	case "3":
-		return "정적&동적"
-	default:
-		return ""
-	}
-}
-
-// viVenueFields lists the body field names per venue. 통합(UVI) frames carry
-// per-exchange fields (krx_*/nxt_* — confirmed from a live UVI frame:
-// krx_vi_gubun/krx_vi_trgprice/krx_svi_recprice/krx_dvi_recprice/krx_time), while
-// KRX VI_ uses the plain names. Order = preference: KRX, NXT, plain.
-var viVenueFields = [][5]string{
-	{"krx_vi_gubun", "krx_vi_trgprice", "krx_svi_recprice", "krx_dvi_recprice", "krx_time"},
-	{"nxt_vi_gubun", "nxt_vi_trgprice", "nxt_svi_recprice", "nxt_dvi_recprice", "nxt_time"},
-	{"vi_gubun", "vi_trgprice", "svi_recprice", "dvi_recprice", "time"},
-}
-
-// normalizeVI turns an LS VI_/UVI/NVI frame body into a VI snapshot. It selects the
-// venue that is actually in VI (vi_gubun 1=정적/2=동적/3=정적&동적); vi_gubun "0"/empty
-// is a release/no-VI(해제). The other venue's fields are empty/zero on a single-venue
-// halt, so picking the active venue gives the real trigger/reference prices.
-func normalizeVI(shcode, market string, body map[string]any, feedMode string) map[string]string {
-	chosen := viVenueFields[len(viVenueFields)-1]
-	gubun := ""
-	// prefer a venue with an active gubun (1/2/3)
-	for _, v := range viVenueFields {
-		g := strings.TrimSpace(toStr(body[v[0]]))
-		if g != "" && g != "0" {
-			chosen, gubun = v, g
-			break
-		}
-	}
-	// none active → surface any non-empty gubun (e.g. release "0") for completeness
-	if gubun == "" {
-		for _, v := range viVenueFields {
-			if g := strings.TrimSpace(toStr(body[v[0]])); g != "" {
-				chosen, gubun = v, g
-				break
-			}
-		}
-	}
-	active := gubun != "" && gubun != "0"
-	return map[string]string{
-		"shcode":      shcode,
-		"market":      market,
-		"feed_mode":   feedMode,
-		"kind":        "vi",
-		"vi_gubun":    gubun,
-		"vi_kind":     viKindLabel(gubun),
-		"active":      strconv.FormatBool(active),
-		"trg_price":   strings.TrimSpace(toStr(body[chosen[1]])),
-		"static_ref":  strings.TrimSpace(toStr(body[chosen[2]])),
-		"dynamic_ref": strings.TrimSpace(toStr(body[chosen[3]])),
-		"vi_time":     strings.TrimSpace(toStr(body[chosen[4]])),
-		"recv_ts":     strconv.FormatInt(time.Now().UnixMilli(), 10),
-	}
-}
-
 // PublishVI stores the latest VI snapshot, maintains the active-VI set (so the
 // gateway can list currently-halted symbols cheaply), and fans the event out. The
-// raw LS frame is also kept at md:vi:raw to confirm field names against live data.
+// raw KIS H0STVIC0 frame is also kept at md:vi:raw.
 func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw map[string]any) error {
 	shcode := snap["shcode"]
 	payload := snapshotJSON(snap)
@@ -984,113 +879,6 @@ func (b *RedisBus) PublishMarketStatus(ctx context.Context, snap map[string]stri
 	pipe.Set(ctx, marketStatusRaw, rawJSON, 24*time.Hour)
 	pipe.Publish(ctx, marketStatusTopic, payload)
 	_, err := pipe.Exec(ctx)
-	return err
-}
-
-// PublishInvestor 는 최신 투자자 매매추이 스냅샷 HASH + 거래일별 분당 시계열 LIST +
-// 원본 프레임을 한 파이프라인으로 쓰고 같은 이름 채널로 fan-out 한다(PublishMarketStatus
-// 와 같은 형태).
-//
-// 시계열 엔트리 JSON 은 pub/sub 페이로드와 완전히 동일한 flat JSON 이라 게이트웨이 파서
-// 하나가 HASH·채널·LIST 세 경로를 모두 처리한다. 프로세스 재시작 직후 첫 프레임은 직전
-// label 을 모르므로 항상 RPush 다 — 같은 분이 2건 생겨도 소비자는 time 기준 last-wins 로
-// 처리하면 되니 무해하다(소비자는 label 중복을 허용해야 한다). 반대로 label 을 만들 수
-// 없는 프레임은 시계열에서 **빠진다**(아래 appendSeries 주석) — 스냅샷만 갱신된다.
-//
-// 스냅샷 HASH 는 **매 프레임 통째로 교체**한다(Del → HSet). 계약 §3.2 의 "미등장 주체는
-// 필드 자체가 없다"가 '정보 없음'과 0 을 구분하는 단서인데, HSET 은 새 map 에 없는 기존
-// 필드를 지우지 않아 T1 에만 등장한 주체(예 0009/0010/0099 — 계약 §10 U7)의 값이 T2
-// 스냅샷에 잔류한다. 그러면 같은 파서가 pub/sub·LIST(프레임 단위)와 HASH(누적)에서 서로
-// 다른 값을 내놓는다. Del 과 HSet 은 같은 파이프라인이라 한 커넥션에서 순서대로 나가고,
-// 그 사이를 읽은 소비자는 빈 HASH(=present false → 조회형 폴백)를 볼 뿐 틀린 값을 보지는
-// 않는다.
-func (b *RedisBus) PublishInvestor(ctx context.Context, snap map[string]string, raw map[string]any) error {
-	id := snap["target"]
-	if id == "" {
-		return nil
-	}
-	payload := snapshotJSON(snap)
-	rawJSON, _ := json.Marshal(raw)
-	rawEventJSON, _ := json.Marshal(map[string]any{
-		"target":      id,
-		"tr_cd":       snap["tr_cd"],
-		"received_at": snap["recv_ts"],
-		"raw":         raw,
-	})
-	key := investorKey(id)
-	// 거래일은 정규화 단계(normalizeInvestor)가 KST 기준으로 산출해 페이로드에 싣는다.
-	// 빠진 프레임은 여기서 현재 KST 거래일로 보정한다 — 날짜 없는 키(":series:")가
-	// 생기면 거래일 스코프 자체가 무력화되기 때문이다.
-	date := strings.TrimSpace(snap["date"])
-	if date == "" {
-		date = investorTradeDate(time.Now())
-	}
-	seriesKey := investorSeriesKey(id, date)
-	label := snap["label"]
-
-	// 시계열은 label("HH:MM")이 x축이라, 라벨을 만들 수 없는 프레임(tjjtime 이 비었거나
-	// 형식이 어긋남 — investorLabel 이 ""를 돌려준다)은 **append 자체를 건너뛴다**.
-	// 그대로 밀어 넣으면 (a) LIST 에 x축 없는 엔트리가 쌓여 "분당 1건" 규약이 깨지고
-	// (b) 같은 분 중복 억제(investorLastLabel)가 라벨 부재로 무력화돼 매 프레임 RPush 가
-	// 되면서 보존 한도 investorKeepPoints 를 정상 데이터가 밀려나 유실된다.
-	//
-	// 반면 스냅샷 HASH·pub/sub·원본 저장은 그대로 간다: 프레임 값은 **당일 누적**이라
-	// 수신시각을 몰라도 유효하고, 게이트웨이 InvestorSnapshot 은 label 이 아니라 필드
-	// 유무와 date 로 present 를 판정한다(api-gateway-go/marketdata/investor.go). 즉
-	// 못 쓰는 건 시각축뿐이라 "지금 시장 누적" 카드까지 끊을 이유가 없다.
-	appendSeries := investorLabelValid(label)
-
-	replace := false
-	if appendSeries {
-		b.mu.Lock()
-		if prev := b.investorLastSeries[id]; prev != "" && prev != seriesKey {
-			delete(b.investorLastLabel, prev) // 거래일이 바뀌었다 — 전일 엔트리 정리
-		}
-		b.investorLastSeries[id] = seriesKey
-		replace = b.investorLastLabel[seriesKey] == label
-		b.investorLastLabel[seriesKey] = label
-		b.mu.Unlock()
-	}
-	// 무효 프레임에서는 investorLastLabel 을 건드리지 않는다 — 직전 정상 라벨을 지우면
-	// 뒤이어 온 같은 분 정상 프레임이 LSet 대신 RPush 로 떨어져 중복 엔트리가 생긴다.
-
-	pipe := b.rdb.Pipeline()
-	fields := make(map[string]any, len(snap))
-	for k, v := range snap {
-		fields[k] = v
-	}
-	pipe.Del(ctx, key)
-	pipe.HSet(ctx, key, fields)
-	pipe.Expire(ctx, key, investorKeyTTL)
-	var lset *redis.StatusCmd
-	if appendSeries {
-		if replace {
-			lset = pipe.LSet(ctx, seriesKey, -1, payload)
-		} else {
-			pipe.RPush(ctx, seriesKey, payload)
-			pipe.LTrim(ctx, seriesKey, -investorKeepPoints, -1)
-		}
-		pipe.Expire(ctx, seriesKey, investorKeyTTL)
-	}
-	pipe.Set(ctx, investorRawKey, rawJSON, 24*time.Hour)
-	// U3 단위 계약 검증용 bounded observer가 같은 초의 원 프레임을 놓치지 않도록
-	// latest STRING과 별도로 진단 채널에도 fan-out한다. 소비자 시세 경로가 아니며
-	// 외부 REST/WS 등록을 하나도 늘리지 않는다.
-	pipe.Publish(ctx, investorRawChannel, rawEventJSON)
-	pipe.Publish(ctx, key, payload)
-	_, err := pipe.Exec(ctx)
-
-	// 같은 분인데 시계열 LIST 가 없는 경우(TTL 만료/삭제) LSet 은 "no such key" 로
-	// 실패한다. 그 분 1건을 통째로 잃지 않도록 RPush 로 복구한다.
-	if lset != nil && lset.Err() != nil {
-		fix := b.rdb.Pipeline()
-		fix.RPush(ctx, seriesKey, payload)
-		fix.LTrim(ctx, seriesKey, -investorKeepPoints, -1)
-		fix.Expire(ctx, seriesKey, investorKeyTTL)
-		if _, fixErr := fix.Exec(ctx); fixErr == nil && err == lset.Err() {
-			err = nil
-		}
-	}
 	return err
 }
 

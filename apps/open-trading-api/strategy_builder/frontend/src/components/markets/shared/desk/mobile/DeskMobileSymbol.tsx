@@ -157,6 +157,7 @@ export function DeskMobileSymbol({
   controller,
   theme,
   activeVIs,
+  viUnverified = false,
   marketAlerts,
   tabs,
   activeTab,
@@ -166,6 +167,7 @@ export function DeskMobileSymbol({
   controller: DeskController;
   theme: ThemeName;
   activeVIs: Map<string, LsRealtimeVI>;
+  viUnverified?: boolean;
   marketAlerts: LsMarketStatus[];
   tabs: DeskMobileTab[];
   activeTab: DeskMobileTabId;
@@ -222,7 +224,7 @@ export function DeskMobileSymbol({
             <strong className={`ds-desk-mobile-price ${deskDirClass(controller.liveRate ?? 0)}`} data-desk-current-price="">{controller.livePrice == null ? "―" : P.price(controller.livePrice)}</strong>
             {controller.liveRate == null && controller.livePriceLabel ? <span className="ds-badge ds-badge--muted" data-desk-price-source="">{controller.livePriceLabel}</span> : <span className={`ds-badge ${controller.liveRate == null ? "ds-badge--muted" : controller.liveRate > 0 ? "ds-badge--up" : controller.liveRate < 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{controller.liveRate == null ? (controller.livePrice != null ? "등락률 없음" : controller.quoteSlot.phase === "pending" ? "시세 대기" : controller.quoteSlot.phase === "failed" ? "시세 조회 실패" : "시세 없음") : `${controller.liveRate > 0 ? "▲" : controller.liveRate < 0 ? "▼" : "―"} ${Math.abs(controller.liveRate).toFixed(2)}%`}</span>}
             {controller.liveRate != null && controller.livePriceLabel ? <span className="ds-data-sm" data-desk-price-source="">{controller.livePriceLabel}</span> : null}
-            <VIBadge vi={activeVIs.get(controller.selected)} />
+            <VIBadge vi={activeVIs.get(controller.selected)} unverified={viUnverified} />
           </div>
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
             {positionPending ? <span className="ds-mobile-position-chip">보유 확인 중</span> : position ? <span className="ds-mobile-position-chip">보유 {P.qty(position.qty)}주 · <strong className={deskDirClass(position.pnl)}>{position.pnlRate === null ? "—" : `${position.pnlRate > 0 ? "+" : ""}${position.pnlRate.toFixed(2)}%`}</strong></span> : <span className="ds-mobile-position-chip">미보유</span>}

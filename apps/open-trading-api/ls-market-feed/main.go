@@ -133,17 +133,13 @@ func (f *Feed) sessionTicker(ctx context.Context) {
 	}
 }
 
-// feedCounters 는 심볼 샤드(체결/호가/VI)와 투자자 전용 샤드를 **분리해서** 센다.
-// `shards`/`connected_shards` 는 투자자 샤드 도입 전과 같은 의미(핵심 시세 소켓)를
-// 유지해야 한다 — 진단 성격의 투자자 소켓 하나가 끊겼다고 "시세 피드 이상"과 같은
-// 신호가 나가면 실제 체결/호가 장애와 구분할 수 없다.
+// feedCounters 는 시세 소켓 연결·등록·수신 건수를 센다.
 type feedCounters struct {
-	shards, connected                           int
-	investorShards, investorConnected           int
-	subscribed                                  int64
-	ticks, obticks, vicks, invticks, indexticks int64
-	publishErrs, reconnects                     int64
-	unknownFrames                               int64
+	shards, connected                 int
+	subscribed                        int64
+	ticks, obticks, vicks, indexticks int64
+	publishErrs, reconnects           int64
+	unknownFrames                     int64
 }
 
 type feedSocketStatus struct {
@@ -193,23 +189,15 @@ func socketStatuses(shards []*Shard) []feedSocketStatus {
 func countShards(shards []*Shard) feedCounters {
 	var c feedCounters
 	for _, s := range shards {
-		if s.isInvestor() {
-			c.investorShards++
-			if s.connected.Load() {
-				c.investorConnected++
-			}
-		} else {
-			c.shards++
-			if s.connected.Load() {
-				c.connected++
-			}
+		c.shards++
+		if s.connected.Load() {
+			c.connected++
 		}
-		// 등록 건수/틱 카운터는 총량 지표라 종전대로 합산한다(알람 신호가 아니다).
+		// 등록 건수/틱 카운터는 총량 지표라 합산한다(알람 신호가 아니다).
 		c.subscribed += s.subscribed.Load()
 		c.ticks += s.ticks.Load()
 		c.obticks += s.obticks.Load()
 		c.vicks += s.vicks.Load()
-		c.invticks += s.invticks.Load()
 		c.indexticks += s.indexticks.Load()
 		// 유실 관측(전부 0 이어야 정상).
 		c.publishErrs += s.publishErrs.Load()
@@ -264,21 +252,17 @@ func (f *Feed) statusTicker(ctx context.Context) {
 			"entry_safety":               f.entrySafetyStatus(now),
 			"shards":                     strconv.Itoa(c.shards),
 			"connected_shards":           strconv.Itoa(c.connected),
-			"investor_shards":            strconv.Itoa(c.investorShards),
-			"connected_investor_shards":  strconv.Itoa(c.investorConnected),
 			"subscribed":                 strconv.FormatInt(c.subscribed, 10),
 			"domestic_symbols":           strconv.FormatInt(f.domesticCount.Load(), 10),
 			"overseas_symbols":           strconv.FormatInt(f.overseasCount.Load(), 10),
 			"ticks":                      strconv.FormatInt(c.ticks, 10),
 			"obticks":                    strconv.FormatInt(c.obticks, 10),
 			"vicks":                      strconv.FormatInt(c.vicks, 10),
-			"invticks":                   strconv.FormatInt(c.invticks, 10),
 			"indexticks":                 strconv.FormatInt(c.indexticks, 10),
 			"unclassified_frames":        strconv.FormatInt(c.unknownFrames, 10),
 			"measurement_window_seconds": strconv.FormatFloat(windowSeconds, 'f', 3, 64),
 			"tick_rate_per_second":       rate(c.ticks, previous.ticks),
 			"orderbook_rate_per_second":  rate(c.obticks, previous.obticks),
-			"investor_rate_per_second":   rate(c.invticks, previous.invticks),
 			"index_rate_per_second":      rate(c.indexticks, previous.indexticks),
 			"observed_at_unix_ms":        strconv.FormatInt(now.UnixMilli(), 10),
 			// 유실 관측 — 부하 시험은 이 넷이 0 인지로 판정한다.
@@ -371,31 +355,14 @@ func (f *Feed) buildShards(ctx context.Context) error {
 	lookup := newDemandLookup(selected, manifest)
 	inputs := f.loadDemandInputs()
 
-	// One symbol/system session. Shard 0 keeps the system role (JIF, UVI/NVI,
-	// IJ_) even with no symbols, so market-wide rows never depend on a
-	// watchlist being non-empty.
+	// One symbol/system session. Shard 0 keeps the system role (IJ_, US index,
+	// LS account notices) even with no symbols, so market-wide rows never depend
+	// on a watchlist being non-empty.
 	shard := NewShard(0, f.cfg, token.AccessToken, nil, f.bus, f.sessionLabel, true)
 	shard.domesticSession = f.sessionState
 	if f.indexObservations != nil {
 		shard.indexObservations = f.indexObservations
 		shard.domesticSession = f.sessionState
-	}
-	if isMarketWideVI(f.cfg.FeedMode) {
-		// A market-wide VI frame can name any domestic symbol. Keep the full
-		// master routing map here.
-		for _, symbol := range selected {
-			shard.marketByCode[symbol.Shcode] = symbol.Market
-		}
-	}
-	// 투자자 매매추이(BMT/UBT)는 시장 단위 TR 이라 종목 칸과 별개로 등록 수(기본 6)만
-	// 차지한다. F1 A1 부터 전용 소켓 대신 시스템 세션에 싣는다 — 주문 키의 피드 몫
-	// 종목 세션에 남는 칸을 늘린다. 체결통보도 주문 키의 시스템 세션에 등록한다.
-	if f.cfg.Investor {
-		if targets := SelectInvestorTargets(f.cfg.InvestorTargets); len(targets) > 0 {
-			shard.attachInvestors(f.cfg, targets)
-			log.Printf("investor trend on system session: %d target(s) [%s] (value x%d -> 백만원, volume x%d -> 천주)",
-				len(targets), investorTargetIDs(targets), f.cfg.InvestorValueScale, f.cfg.InvestorVolumeScale)
-		}
 	}
 	systemRegistrations := len(shard.registrations())
 	if systemRegistrations > auctionPlanningBudget(f.cfg.AuctionIndication) {
@@ -786,31 +753,28 @@ func (f *Feed) healthPayloadForQuery(query url.Values) (map[string]any, bool) {
 	initState, lastErrClass, nextRetryAt, lastSuccessAt := f.currentInitState()
 	ready := initState == "streaming" && status == "ok" && authorityReady
 	payload := map[string]any{
-		"status":                    status,
-		"ready":                     ready,
-		"startup_state":             initState,
-		"last_error_class":          lastErrClass,
-		"retry_attempt":             f.initRetries.Load(),
-		"next_retry_at":             nextRetryAt,
-		"last_success_at":           lastSuccessAt,
-		"redis":                     redisOK,
-		"writer_authority":          authorityReady,
-		"shards":                    c.shards,
-		"connected_shards":          c.connected,
-		"investor_shards":           c.investorShards,
-		"connected_investor_shards": c.investorConnected,
-		"subscribed":                c.subscribed,
-		"ticks":                     c.ticks,
-		"obticks":                   c.obticks,
-		"vicks":                     c.vicks,
-		"invticks":                  c.invticks,
-		"indexticks":                c.indexticks,
-		"session":                   f.sessionLabel(),
-		"feed_mode":                 f.cfg.FeedMode,
-		"watchlist_root":            f.cfg.WatchlistRoot,
-		"watchlist_poll_s":          f.cfg.WatchlistPollSec,
-		"sockets":                   socketStatuses(shards),
-		"recent_errors":             0,
+		"status":           status,
+		"ready":            ready,
+		"startup_state":    initState,
+		"last_error_class": lastErrClass,
+		"retry_attempt":    f.initRetries.Load(),
+		"next_retry_at":    nextRetryAt,
+		"last_success_at":  lastSuccessAt,
+		"redis":            redisOK,
+		"writer_authority": authorityReady,
+		"shards":           c.shards,
+		"connected_shards": c.connected,
+		"subscribed":       c.subscribed,
+		"ticks":            c.ticks,
+		"obticks":          c.obticks,
+		"vicks":            c.vicks,
+		"indexticks":       c.indexticks,
+		"session":          f.sessionLabel(),
+		"feed_mode":        f.cfg.FeedMode,
+		"watchlist_root":   f.cfg.WatchlistRoot,
+		"watchlist_poll_s": f.cfg.WatchlistPollSec,
+		"sockets":          socketStatuses(shards),
+		"recent_errors":    0,
 	}
 	if f.bus != nil && f.bus.lastKnown != nil {
 		now := time.Now()
@@ -828,7 +792,7 @@ func (f *Feed) healthPayloadForQuery(query url.Values) (map[string]any, bool) {
 				continue
 			}
 			market := shard.statusMarket()
-			if (krOpen && market != "us" && market != "investor") || (usOpen && (market == "us" || market == "mixed")) {
+			if (krOpen && market != "us") || (usOpen && (market == "us" || market == "mixed")) {
 				at := time.UnixMilli(shard.lastTickAt.Load())
 				if at.After(lastTrade) {
 					lastTrade = at
@@ -883,9 +847,7 @@ func (f *Feed) readyHealthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // feedHealthStatus keeps the HTTP status body honest without making the
-// endpoint itself unavailable during a staggered reconnect. Investor data is a
-// diagnostic side channel, so only the quote/orderbook/VI symbol shards decide
-// core feed health.
+// endpoint itself unavailable during a staggered reconnect.
 func feedHealthStatus(redisOK bool, c feedCounters) string {
 	if !redisOK || c.shards == 0 || c.connected < c.shards {
 		return "degraded"

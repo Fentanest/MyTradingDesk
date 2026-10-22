@@ -837,3 +837,16 @@ func kisConfigFromEnv() (restURL, wsURL string, keys []kisKey) {
 	keys = loadKISWSKeys(os.Getenv("KIS_ORDER_APP"), os.Getenv("KIS_ORDER_SEC"))
 	return restURL, wsURL, keys
 }
+
+// warnOnce logs a warning at most once per key for this shard. receive() 는 샤드당
+// 단일 goroutine 이라 잠금 없이 안전하다.
+func (s *Shard) warnOnce(key, format string, args ...any) {
+	if s.warned == nil {
+		s.warned = map[string]bool{}
+	}
+	if s.warned[key] {
+		return
+	}
+	s.warned[key] = true
+	log.Printf(format, args...)
+}

@@ -6,6 +6,7 @@ import {
   getLsRealtimeVI,
   type LsMarketStatus,
   type LsRealtimeVI,
+  type LsRealtimeVIResponse,
 } from "@/lib/api/market";
 
 // 공용 폴링 스캐폴딩: setTimeout 체인으로 load를 반복 호출하고, 실패 시 마지막
@@ -66,7 +67,20 @@ async function loadActiveMarketStatusAlerts(): Promise<LsMarketStatus[]> {
   );
 }
 
-async function loadActiveVIsByCode(): Promise<Map<string, LsRealtimeVI>> {
+export type ActiveVIs = {
+  byCode: Map<string, LsRealtimeVI>;
+  /** KRX VI 수신이 실측 확인 전이면 true — 활성 VI 가 비어 있어도 「VI 없음」이 아니다. */
+  unverified: boolean;
+};
+
+// md:vi 의 유일한 기록자(한투 H0STVIC0)는 키 방식·해석이 실측 전이다(U21·U25).
+// 응답의 entry_safety.vi.krx 가 confirmed·measured 가 아니면 미검증으로 본다.
+export function viFeedUnverified(res: LsRealtimeVIResponse): boolean {
+  const krx = res.entry_safety?.vi?.krx;
+  return res.entry_safety_query_failed === true || krx?.state !== "confirmed" || krx?.measured !== true;
+}
+
+async function loadActiveVIsByCode(): Promise<ActiveVIs> {
   const res = await getLsRealtimeVI();
   const next = new Map<string, LsRealtimeVI>();
   for (const vi of res.active ?? []) {
@@ -74,11 +88,12 @@ async function loadActiveVIsByCode(): Promise<Map<string, LsRealtimeVI>> {
       next.set(vi.code, vi);
     }
   }
-  return next;
+  return { byCode: next, unverified: viFeedUnverified(res) };
 }
 
 const NO_MARKET_STATUS_ALERTS: LsMarketStatus[] = [];
-const NO_ACTIVE_VIS = new Map<string, LsRealtimeVI>();
+// 첫 응답 전·조회 실패는 모름 — 미검증으로 시작한다.
+const NO_ACTIVE_VIS: ActiveVIs = { byCode: new Map<string, LsRealtimeVI>(), unverified: true };
 
 // Polls the LS feed for market-wide 장운영정보 (사이드카/서킷브레이커). Returns the
 // markets that currently have an active sidecar or circuit breaker. Self-quiet: an
@@ -91,6 +106,6 @@ export function useMarketStatusAlerts(pollMs = 10_000, enabled = true): LsMarket
 // Polls the LS feed for currently-active VIs and returns them keyed by 6-digit code,
 // so any stock view can badge a halt with one lookup.
 // enabled=false 면 폴을 끈다(국장 전용 버스 — 미장 화면용 스위치).
-export function useActiveVIs(pollMs = 8_000, enabled = true): Map<string, LsRealtimeVI> {
+export function useActiveVIs(pollMs = 8_000, enabled = true): ActiveVIs {
   return usePolledValue(loadActiveVIsByCode, NO_ACTIVE_VIS, pollMs, enabled);
 }

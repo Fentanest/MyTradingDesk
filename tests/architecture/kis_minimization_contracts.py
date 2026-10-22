@@ -666,23 +666,17 @@ def test_ui_context_and_watch_bot_use_ls_without_generated_kis_consumers() -> No
     assert 'aggregateSource == "ls-store"' not in investor_desk
 
 
-def test_u3_observer_is_not_an_investor_series_producer() -> None:
-    """U3 timer 비활성과 장중 이력 결손을 다시 인과로 묶지 못하게 한다."""
+def test_retired_u3_investor_observer_is_network_free() -> None:
+    """LS BMT/UBT/NBT 제거(U20) 뒤 남은 호스트 타이머는 네트워크 없이 75로 끝난다."""
 
     observer = _read("scripts/observe-ls-live-gates.py")
     feed_bus = _read("apps/open-trading-api/ls-market-feed/redisbus.go")
-    frontend_store = _read(
-        "apps/open-trading-api/strategy_builder/frontend/src/components/markets/shared/desk/live/investor.ts"
-    )
-    investor_observer = observer.split("def observe_investor", 1)[1].split(
-        "def observe_", 1
-    )[0]
+    retired = observer.split("def retired_investor_timer", 1)[1].split("\ndef ", 1)[0]
 
-    assert normalize_source('subscribe(["md:investor:raw-stream"]', language="python") in normalize_source(investor_observer, language="python")
-    assert "publish" not in investor_observer.lower()
-    assert normalize_source('pipe.Publish(ctx, investorRawChannel, rawEventJSON)') in normalize_source(feed_bus)
-    assert normalize_source('const seriesStore = new Map<InvestorSeriesKey, InvestorBucket>()', language="ts") in normalize_source(frontend_store, language="ts")
-    assert "investorBaselineReady" in frontend_store
+    assert '"investor": retired_investor_timer' in observer
+    assert "subscribe(" not in retired and "urlopen" not in retired
+    assert "return 75" in retired
+    assert "md:investor" not in feed_bus
 
 
 def test_engine_series_fetch_has_no_automatic_kis_data_fallback() -> None:

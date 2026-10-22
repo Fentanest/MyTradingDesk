@@ -115,7 +115,7 @@ mod ws_generated;
 
 use ls_api::{
     ls_domestic_fundamentals, ls_domestic_future_summary, ls_index_category, ls_index_quote,
-    ls_index_trend, ls_investor_flow, ls_investor_ranking, ls_investor_time_trend,
+    ls_index_trend, ls_investor_flow, ls_investor_ranking,
     ls_investor_trend, ls_members, ls_overseas_future_proxy, ls_overseas_quote_detail,
     ls_short_loan,
 };
@@ -295,7 +295,6 @@ async fn engine_main() -> i32 {
         .route("/api/ls/investor-flow/:code", get(ls_investor_flow))
         .route("/api/ls/investor-ranking", get(ls_investor_ranking))
         .route("/api/ls/investor-trend", get(ls_investor_trend))
-        .route("/api/ls/investor-time-trend", get(ls_investor_time_trend))
         .route(
             "/api/ls/domestic-fundamentals/:code",
             get(ls_domestic_fundamentals),

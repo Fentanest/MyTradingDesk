@@ -156,31 +156,18 @@ type Shard struct {
 	regInterval  time.Duration
 	sessionLabel func() string
 	marketByCode map[string]string
-	// system shards additionally register market-wide TRs (JIF 장운영정보) that are
-	// not per-symbol. Only one shard carries them to avoid duplicate processing.
+	// system shards additionally register market-wide TRs (IJ_, US index, LS
+	// account notices). Only one shard carries them to avoid duplicate processing.
 	system         bool
-	marketStatus   bool
-	interp         MarketStatusInterp
 	reconnectStorm *reconnectStormDetector
-	// 투자자 매매추이(BMT/UBT) 전용 샤드의 상태. 시장 단위 TR 이라 심볼이 없고,
-	// investorByKey 로 프레임의 tr_key 에코를 등록 타깃에 되돌려 매핑한다
-	// (키: trCd+"|"+trKey). 심볼 샤드에서는 전부 nil/0 이다.
-	investors     []InvestorTarget
-	investorByKey map[string]InvestorTarget
-	// dedicatedInvestor marks the legacy investor-only socket. Since F1 A1 the
-	// system session carries the investor TRs instead (attachInvestors).
-	dedicatedInvestor   bool
-	investorValueScale  int64
-	investorVolumeScale int64
-	// warned 는 1회성 경고 로그 중복을 막는다(미상 투자자코드/미등록 tr_key).
-	// receive() 는 샤드당 단일 goroutine 이라 잠금이 필요 없다.
+	// warned 는 1회성 경고 로그 중복을 막는다. receive() 는 샤드당 단일
+	// goroutine 이라 잠금이 필요 없다.
 	warned map[string]bool
 
 	subscribed        atomic.Int64
 	ticks             atomic.Int64
 	obticks           atomic.Int64
 	vicks             atomic.Int64
-	invticks          atomic.Int64
 	connected         atomic.Bool
 	lastTickAt        atomic.Int64
 	registerWake      chan struct{}
@@ -323,7 +310,7 @@ func registerInterval(cfg Config) time.Duration {
 }
 
 // NewShard builds a shard for a symbol group. The shard flagged system also
-// registers market-wide TRs (JIF) so they are processed exactly once.
+// registers market-wide TRs so they are processed exactly once.
 func NewShard(id int, cfg Config, token string, symbols []Symbol, bus *RedisBus, sessionLabel func() string, system bool) *Shard {
 	mbc := make(map[string]string, len(symbols))
 	for _, s := range symbols {
@@ -334,59 +321,12 @@ func NewShard(id int, cfg Config, token string, symbols []Symbol, bus *RedisBus,
 		id:      id, wsURL: cfg.WSURL, token: token, symbols: symbols,
 		kinds: cfg.Subscribe, mode: cfg.FeedMode, bus: bus,
 		regInterval: registerInterval(cfg), sessionLabel: sessionLabel, marketByCode: mbc,
-		system: system, marketStatus: cfg.MarketStatus, interp: cfg.JIFInterp,
+		system:       system,
 		registerWake: make(chan struct{}, 1),
 	}
 	if system {
 		shard.notice = newNoticeSession(providerLS)
 	}
-	return shard
-}
-
-// NewInvestorShard builds the dedicated 투자자 매매추이 shard: one extra socket that
-// registers **only** the market-wide BMT/UBT TRs (no per-symbol subscriptions, no JIF).
-// 심볼 샤드와 분리해 두는 이유는 기존 체결/호가/VI 등록 목록을 한 줄도 건드리지 않기
-// 위해서다 — 이 소켓이 죽어도 기존 샤드의 재연결/페이싱에는 영향이 없다.
-// isInvestor 는 시장 단위 투자자매매추이 전용 샤드인지 알린다. 심볼 샤드는
-// investors 가 비어 있고, 전용 샤드는 symbols 가 비어 있어 서로 배타적이다.
-// 헬스 집계가 둘을 섞지 않게 하는 데 쓴다(main.go countShards).
-func (s *Shard) isInvestor() bool { return s.dedicatedInvestor }
-
-// attachInvestors adds the market-wide investor TRs to this session. F1 A1
-// puts them on the system session so the order key keeps a session for
-// symbols (LS: 3 sessions per key − 1 core execution notice = 2 for the feed).
-func (s *Shard) attachInvestors(cfg Config, targets []InvestorTarget) {
-	byKey := make(map[string]InvestorTarget, len(targets))
-	for _, t := range targets {
-		byKey[t.TrCd+"|"+t.TrKey] = t
-	}
-	valueScale := int64(cfg.InvestorValueScale)
-	if valueScale <= 0 {
-		valueScale = 1
-	}
-	volumeScale := int64(cfg.InvestorVolumeScale)
-	if volumeScale <= 0 {
-		volumeScale = 1
-	}
-	s.investors, s.investorByKey = targets, byKey
-	s.investorValueScale, s.investorVolumeScale = valueScale, volumeScale
-	if s.warned == nil {
-		s.warned = map[string]bool{}
-	}
-}
-
-func NewInvestorShard(id int, cfg Config, token string, targets []InvestorTarget, bus *RedisBus, sessionLabel func() string) *Shard {
-	shard := &Shard{
-		auction: auctionLifecycle{enabled: cfg.AuctionIndication},
-		id:      id, wsURL: cfg.WSURL, token: token, symbols: nil,
-		kinds: nil, mode: cfg.FeedMode, bus: bus,
-		regInterval: registerInterval(cfg), sessionLabel: sessionLabel,
-		marketByCode: map[string]string{},
-		system:       false, marketStatus: false,
-		dedicatedInvestor: true,
-		registerWake:      make(chan struct{}, 1),
-	}
-	shard.attachInvestors(cfg, targets)
 	return shard
 }
 
@@ -448,21 +388,6 @@ func (s *Shard) registrationSet(includeReserved bool) []Sub {
 				}
 			}
 		}
-	}
-	// NVI/UVI are market-wide. The same system-shard ownership used by JIF keeps
-	// them off every per-symbol shard and prevents duplicate event delivery.
-	if s.system {
-		if viSub, ok := marketWideVISubscription(s.kinds, s.mode); ok {
-			subs = append(subs, viSub)
-		}
-	}
-	// 장운영정보(JIF) is a single market-wide registration carried by the system shard.
-	if s.system && s.marketStatus {
-		subs = append(subs, Sub{marketStatusTR, "0"})
-	}
-	// 투자자 매매추이(BMT/UBT)도 시장 단위 등록이다. 전용 샤드에만 실린다.
-	for _, t := range s.investors {
-		subs = append(subs, Sub{t.TrCd, t.TrKey})
 	}
 	if s.system && s.indexObservations != nil {
 		subs = append(subs, indexObservationSubscriptions()...)
@@ -542,7 +467,7 @@ func (s *Shard) hasSymbol(symbol Symbol) bool {
 // releases their registrations one by one (releaseRegistrations) and retires
 // the trade receipts, so the session keeps running (user decision 9/24).
 func (s *Shard) RemoveSymbols(symbols []Symbol) int {
-	if s == nil || len(symbols) == 0 || s.isInvestor() {
+	if s == nil || len(symbols) == 0 {
 		return 0
 	}
 	drop := make(map[string]bool, len(symbols))
@@ -692,7 +617,7 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 }
 
 func (s *Shard) AddSymbols(symbols []Symbol) int {
-	if s == nil || len(symbols) == 0 || s.isInvestor() {
+	if s == nil || len(symbols) == 0 {
 		return 0
 	}
 	s.symbolsMu.Lock()
@@ -729,9 +654,6 @@ func (s *Shard) marketForCode(code string) string {
 }
 
 func (s *Shard) statusMarket() string {
-	if s.isInvestor() {
-		return "investor"
-	}
 	domestic, overseas := false, false
 	for _, symbol := range s.symbolSnapshot() {
 		if isOverseasSymbol(symbol) {
@@ -771,11 +693,6 @@ func (s *Shard) tickSession(trCd string, body map[string]any) sessionStamp {
 }
 
 func codeFromFrame(trCd string, header map[string]any, body map[string]any) string {
-	// NVI/UVI are registered with a market-wide zero key. Their shcode/header key
-	// identifies the subscription, while ref_shcode identifies the instrument.
-	if trCd == nxtViTR || trCd == unifiedViTR {
-		return strings.TrimSpace(toStr(body["ref_shcode"]))
-	}
 	code := strings.TrimSpace(toStr(body["shcode"]))
 	if code == "" && isOverseasTR(trCd) {
 		code = strings.TrimSpace(toStr(body["symbol"]))
@@ -1158,11 +1075,6 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 						continue // Never hold unrelated registrations behind auction backoff.
 					}
 				}
-				if !validVIRegistration(sub) {
-					log.Printf("TERMINAL WARNING: refusing invalid VI registration tr_cd=%s tr_key=%q", sub.TrCd, sub.TrKey)
-					sent[sub] = struct{}{}
-					continue
-				}
 			} else {
 				break // the next account TR waits for the outstanding ACK or its deadline
 			}
@@ -1445,13 +1357,6 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		return nil
 	}
 
-	// 장운영정보(JIF) is market-wide (no per-symbol code) — handle before the
-	// code-based trade/quote/VI branches.
-	if trCd == marketStatusTR {
-		snap := normalizeMarketStatus(body, s.interp)
-		_ = s.bus.PublishMarketStatus(ctx, snap, body)
-		return nil
-	}
 	// LS account TRs never reach the market-data branches below. Only stock
 	// fill TRs (SC1/AS1) are published; every other account TR — accepted,
 	// modified, cancelled, rejected, futures response and futures fills —
@@ -1466,13 +1371,6 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		if s.hasNotices() {
 			s.publishNotice(ctx, trCd, body, now)
 		}
-		return nil
-	}
-
-	// 투자자 매매추이(BMT/UBT)도 시장 단위라 body.shcode 가 없다 — codeFromFrame
-	// 을 타기 전에 처리한다(안 그러면 tr_key 가 종목코드로 오인된다).
-	if investorTRs[trCd] {
-		s.handleInvestorFrame(ctx, trCd, header, body)
 		return nil
 	}
 
@@ -1548,15 +1446,6 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		}
 		if err := s.bus.PublishOrderbook(ctx, ob); err == nil {
 			s.obticks.Add(1)
-		}
-	} else if viTRs[trCd] && code != "" {
-		market := s.marketForCode(code)
-		if market == "" {
-			market = fallbackMarket(trCd)
-		}
-		snap := normalizeVI(code, market, body, s.mode)
-		if err := s.bus.PublishVI(ctx, snap, body); err == nil {
-			s.vicks.Add(1)
 		}
 	} else {
 		s.unknownFrames.Add(1)

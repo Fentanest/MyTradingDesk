@@ -19,7 +19,7 @@ test("realtimeKeySlotTotals sums every session of one key", () => {
     sessions: [
       { shard_id: 0, role: "system", connected: true, registrations: 67, budget: 199, trade_slots: 31, orderbook_slots: 31, market_slots: 5,
         symbols: [{ id: "kr:005930", code: "005930", market: "kospi", orderbook: true, bot: true, live: false }] },
-      { shard_id: 1, role: "investor", connected: true, registrations: 6, budget: 199, trade_slots: 0, orderbook_slots: 0, market_slots: 6, symbols: null },
+      { shard_id: 1, role: "symbols", connected: true, registrations: 6, budget: 199, trade_slots: 0, orderbook_slots: 0, market_slots: 6, symbols: null },
     ],
   };
   assert.deepEqual(realtimeKeySlotTotals(key), { registrations: 73, budget: 398, trade: 31, orderbook: 31, market: 11, symbols: 1 });

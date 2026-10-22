@@ -19,7 +19,7 @@ func TestN13U10OfficialSubscriptionKeysAndDefaultOff(t *testing.T) {
 		if !ok || sub.TrCd != tc.tr || sub.TrKey != tc.key {
 			t.Fatalf("%s: got %#v/%v", tc.mode, sub, ok)
 		}
-		for _, active := range SubscriptionsFor(tc.s, []string{"trade", "quote", "vi"}, tc.mode) {
+		for _, active := range SubscriptionsFor(tc.s, []string{"trade", "quote"}, tc.mode) {
 			if auctionIndicationTRs[active.TrCd] {
 				t.Fatalf("auction TR activated without lifecycle policy: %#v", active)
 			}

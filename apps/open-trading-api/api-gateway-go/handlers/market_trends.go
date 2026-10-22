@@ -121,7 +121,7 @@ func NewMarketTrendRecorder(d *Deps) *MarketTrendRecorder {
 func RegisterMarketTrends(g fiber.Router, d *Deps) {
 	// 시장 전체 일별 투자자 매매추이(한투 FHPTJ04040000) — 0404 의미와 실제 거래일 보존.
 	g.Get("/investor-daily-trend", marketInvestorDailyTrend(d))
-	// 시장 전체 시간대별 투자자 매매추이(LS t1602) — market_investor_time_trend.go
+	// 시장 전체 시간대별 투자자 매매추이(한투 0403 기록, KRX 축) — market_investor_time_trend.go
 	g.Get("/investor-time-trend", marketInvestorTimeTrend(d))
 
 	g.Get("/watchlists/domestic", func(c *fiber.Ctx) error {

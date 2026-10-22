@@ -6,10 +6,15 @@ import { DeskInvestorRest, INVESTOR_REST_CARDS, programInvestorCurves, InvestorR
 import { DeskFlowPanel } from "./DeskFlowPanel";
 import { KR_PRESENTATION } from "./presentation";
 
-test("P3H1: all ten REST cards keep selected exchange and empty-state skeletons", () => {
-  const html = renderToStaticMarkup(createElement(DeskInvestorRest, { code: "005930", session: "UN", theme: "light" }));
+test("P3H1: REST cards keep selected exchange; KRX-only surfaces are hidden on NXT/통합", () => {
+  const krx = renderToStaticMarkup(createElement(DeskInvestorRest, { code: "005930", session: "J", theme: "light" }));
   assert.equal(INVESTOR_REST_CARDS.length, 10);
-  for (const [, title] of INVESTOR_REST_CARDS) assert.ok(html.includes(title), title);
+  for (const [, title] of INVESTOR_REST_CARDS) assert.ok(krx.includes(title), title);
+  const html = renderToStaticMarkup(createElement(DeskInvestorRest, { code: "005930", session: "UN", theme: "light" }));
+  for (const [surface, title] of INVESTOR_REST_CARDS) {
+    const krxOnly = surface === "foreign-estimate" || surface === "member-ticks" || surface === "short-top";
+    assert.equal(html.includes(title), !krxOnly, title);
+  }
   assert.match(html, /통합/);
   assert.match(html, /회원사 코드와 시작일·종료일/);
   assert.doesNotMatch(html, /0454|0466|공식 축|원문/);

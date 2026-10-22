@@ -43,7 +43,7 @@ func TestLoadUSManifestSymbols(t *testing.T) {
 		t.Fatalf("markets = %q/%q/%q", got[0].Market, got[1].Market, got[2].Market)
 	}
 	// 미장 종목에는 VI 가 없다 — kinds 에 vi 가 있어도 등록에서 빠져야 한다.
-	subs := SubscriptionsFor(got[0], []string{"trade", "quote", "vi"}, "unified")
+	subs := SubscriptionsFor(got[0], []string{"trade", "quote"}, "unified")
 	if len(subs) != 2 {
 		t.Fatalf("want trade+quote only, got %+v", subs)
 	}

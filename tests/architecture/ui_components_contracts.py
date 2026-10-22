@@ -158,12 +158,12 @@ def test_investor_trade_by_stock_daily_proxy_keeps_documented_blank_params_optio
     assert normalize_source('AnyQueryParam("", "FID_ETC_CLS_CODE", "fid_etc_cls_code")') in normalize_source(generated_quote)
 
 
-def test_investor_time_trend_t1602_is_wired_end_to_end():
-    """LS t1602(시간대별투자자매매추이) 종단 배선 계약 — 코어엔진 연속조회
-    fetch → /api/ls/investor-time-trend → 게이트웨이 /api/markets/
-    investor-time-trend(60s 캐시) → 데스크 수급 탭 시간대별 곡선(DeskSeriesChart
-    재사용, 0403 스냅샷 바 유지). 단위 근거: t1602 금액 == t1665 sa_xx(백만원)
-    실측 일치(2026-07-31) → 프론트는 억원 환산."""
+def test_investor_time_trend_is_kis_0403_only_without_ls_paths():
+    """시장 전체 시간대별 투자자 추이 계약(U20, 사용자 10/22 결정 4) — 원천은
+    게이트웨이 한투 0403 기록기(60s 캐시) 하나다. LS t1602 조회 경로(코어
+    /api/ls/investor-time-trend)와 LS BMT/UBT/NBT 실시간 경로(피드 investor.go,
+    게이트웨이 /realtime/investor·investor-stream)는 제거됐다. 데스크는 KRX 축만
+    곡선(DeskSeriesChart)과 누적 스냅샷 바로 그린다."""
     ls_rest = (
         ROOT
         / "apps"
@@ -232,14 +232,24 @@ def test_investor_time_trend_t1602_is_wired_end_to_end():
         / "DeskFlowPanel.tsx"
     ).read_text(encoding="utf-8")
 
-    # 코어엔진: t1602 연속조회 fetch + 핸들러 + 라우트.
-    assert "fetch_investor_time_trend" in ls_rest
-    assert '"t1602InBlock"' in ls_rest
-    assert normalize_source('pub(crate) async fn ls_investor_time_trend', language="rust") in normalize_source(ls_api, language="rust")
-    assert normalize_source('.route("/api/ls/investor-time-trend", get(ls_investor_time_trend))', language="rust") in normalize_source(core_main, language="rust")
-    # 게이트웨이: 60s 캐시(프론트 폴링 ≥60s 규약) 뒤에서만 LS 를 태운다.
+    feed = ROOT / "apps" / "open-trading-api" / "ls-market-feed"
+    market_redis = (
+        ROOT / "apps" / "open-trading-api" / "api-gateway-go" / "handlers" / "market_redis.go"
+    ).read_text(encoding="utf-8")
+
+    # 코어엔진: LS t1602 조회 경로 없음.
+    assert '"t1602InBlock"' not in ls_rest
+    assert "fetch_investor_time_trend" not in ls_rest
+    assert "ls_investor_time_trend" not in ls_api
+    assert "/api/ls/investor-time-trend" not in core_main
+    # 피드·게이트웨이: LS 실시간 투자자·장운영 경로 없음.
+    assert not (feed / "investor.go").exists()
+    assert not (feed / "marketstatus.go").exists()
+    assert "/investor-stream" not in market_redis
+    # 게이트웨이: 60s 캐시 뒤 한투 0403 기록기만, LS 폴백 없음.
     assert normalize_source('investorTimeTrendCacheTTL = 60 * time.Second') in normalize_source(gateway_handler)
-    assert '"/api/ls/investor-time-trend?"' in gateway_handler
+    assert "/api/ls/" not in gateway_handler
+    assert "d.InvestorKIS.Snapshot" in gateway_handler
     assert normalize_source('g.Get("/investor-time-trend", marketInvestorTimeTrend(d))') in normalize_source(gateway_trends)
     # 프론트: 곡선 매핑(억원 환산) + DeskSeriesChart 재사용, 스냅샷 바 공존.
     assert "getInvestorTimeTrend" in kr_live

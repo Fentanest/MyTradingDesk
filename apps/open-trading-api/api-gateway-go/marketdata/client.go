@@ -61,6 +61,9 @@ type Quote struct {
 	Strength *float64 `json:"strength,omitempty"`
 }
 
+// kstZone 은 거래일 판정 기준(Asia/Seoul, 서머타임 없음)이다.
+var kstZone = time.FixedZone("KST", 9*3600)
+
 // TodayKST 는 오늘의 KST 거래일 키(YYYYMMDD)다.
 func TodayKST(now time.Time) string { return now.In(kstZone).Format("20060102") }
 
@@ -434,6 +437,12 @@ func (c *Client) FeedStatus(ctx context.Context) (map[string]string, error) {
 	return c.rdb.HGetAll(ctx, "md:feed:status").Result()
 }
 
+// entrySafetySource is the only writer of md:vi* and md:market-status (KIS
+// H0STVIC0/H0STMKO0, ls-market-feed kis_entry_gate.go — U21). Rows without that
+// source (e.g. left by the removed LS VI/JIF writers) are not facts and are
+// skipped, so they can neither show a stale halt nor hide a KIS one.
+const entrySafetySource = "kis"
+
 // VI is a normalized 변동성완화장치(VI) snapshot for one symbol (md:vi:active /
 // md:vi:{code}). Active=false means the VI was released(해제).
 type VI struct {
@@ -474,7 +483,7 @@ func (c *Client) ActiveVIs(ctx context.Context) ([]VI, error) {
 	out := make([]VI, 0, len(h))
 	for code, payload := range h {
 		var fields map[string]string
-		if json.Unmarshal([]byte(payload), &fields) != nil {
+		if json.Unmarshal([]byte(payload), &fields) != nil || fields["source"] != entrySafetySource {
 			continue
 		}
 		out = append(out, parseVI(code, fields))
@@ -483,7 +492,7 @@ func (c *Client) ActiveVIs(ctx context.Context) ([]VI, error) {
 }
 
 // VIFor returns the latest VI snapshot per requested code (md:vi:{code}). Codes
-// with no VI record map to a VI with Active=false and empty fields.
+// with no KIS VI record map to a VI with Active=false and empty fields.
 func (c *Client) VIFor(ctx context.Context, codes []string) (map[string]VI, error) {
 	pipe := c.rdb.Pipeline()
 	cmds := make(map[string]*redis.MapStringStringCmd, len(codes))
@@ -496,20 +505,22 @@ func (c *Client) VIFor(ctx context.Context, codes []string) (map[string]VI, erro
 	out := make(map[string]VI, len(codes))
 	for code, cmd := range cmds {
 		h, _ := cmd.Result()
+		if h["source"] != entrySafetySource {
+			h = nil
+		}
 		out[code] = parseVI(code, h)
 	}
 	return out, nil
 }
 
 // MarketStatus is a normalized 장운영정보 entry per market (md:market-status hash:
-// market -> JSON). Sidecar/Circuit are "on"/"off"/"" (unknown — see ls-market-feed
-// marketstatus.go for the env-driven jstatus legend).
+// market -> JSON). Sidecar/Circuit are "on"/"off"/"" (not yet received). Jstatus
+// is the raw KIS MKOP_CLS_CODE (ls-market-feed applyKISMarketCode).
 type MarketStatus struct {
 	Source        string `json:"source"`
 	Axis          string `json:"axis"`
 	TemporaryHalt string `json:"temporary_halt"`
 	Market        string `json:"market"`
-	Jangubun      string `json:"jangubun"`
 	Jstatus       string `json:"jstatus"`
 	Sidecar       string `json:"sidecar"`
 	Circuit       string `json:"circuit"`
@@ -525,17 +536,16 @@ func (c *Client) MarketStatuses(ctx context.Context) ([]MarketStatus, error) {
 	out := make([]MarketStatus, 0, len(h))
 	for market, payload := range h {
 		var f map[string]string
-		if json.Unmarshal([]byte(payload), &f) != nil {
+		if json.Unmarshal([]byte(payload), &f) != nil || f["source"] != entrySafetySource {
 			continue
 		}
 		out = append(out, MarketStatus{
 			Market: market,
 			Source: f["source"], Axis: f["axis"], TemporaryHalt: f["temporary_halt"],
-			Jangubun: f["jangubun"],
-			Jstatus:  f["jstatus"],
-			Sidecar:  f["sidecar"],
-			Circuit:  f["circuit"],
-			RecvTs:   atoiSafe(f["recv_ts"]),
+			Jstatus: f["jstatus"],
+			Sidecar: f["sidecar"],
+			Circuit: f["circuit"],
+			RecvTs:  atoiSafe(f["recv_ts"]),
 		})
 	}
 	return out, nil

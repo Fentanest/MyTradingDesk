@@ -49,13 +49,11 @@ import {
   getDailyLiveCandles,
   getInvestorFlow,
   getInvestorTimeTrend,
-  getLsRealtimeInvestor,
   getLsRealtimeOrderbook,
   getLsRealtimePrices,
   getMinuteCandles,
   getTodayHistoryCacheMinutes,
   realtimeOrderbookStreamUrl,
-  type LsRealtimeInvestorVenue,
   type PriceData,
   type SessionQuoteMarket,
 } from "@/lib/api/market";
@@ -106,11 +104,7 @@ import {
 } from "./indicators";
 import {
   buildInvestorSeriesPatch,
-	investorBaselineReady,
-  investorRealtimeFresh,
   mergeInvestorBaseline,
-  mergeInvestorFrame,
-  openDeskInvestorStream,
   resetInvestorSeries,
   type InvestorSeriesKey,
 } from "./investor";
@@ -205,92 +199,6 @@ const INVESTOR_MARKET_LABEL: Record<InvestorMarket, string> = {
   kosdaq: "코스닥",
 };
 
-/** 세션 → t1602 exchgubun. 규칙 11: 통합/NXT 를 K 로 강제 다운그레이드하지 않는다. */
-function investorExchange(session: DeskLiveSession): "K" | "N" | "U" {
-  if (session === "J") return "K";
-  if (session === "NX") return "N";
-  return "U";
-}
-
-function investorSessionLabel(session: DeskLiveSession): string {
-  if (session === "J") return "정규장";
-  if (session === "NX") return "NXT";
-  return "통합";
-}
-
-/**
- * 실시간(SSE/스냅샷) 타깃 venue. 조회형 exchange 와 **같은 문맥일 때만** 스트림을
- * 연다 — 다른 거래소 값을 한 시계열에 섞지 않기 위함(규칙 12).
- *
- * ── 세션 탭 × 시장 → 실시간 타깃 (규칙 11·12: 세션 문맥 그대로, 대체 금지) ──
- * ┌────────────┬────────┬──────────┬─────────────────┬───────────┬──────────┐
- * │ 세션 탭    │ 시장   │ exchange │ target id       │ LS tr_cd  │ tr_key   │
- * │ (DeskLive) │        │ (t1602)  │ ({venue}:{mkt}) │           │          │
- * ├────────────┼────────┼──────────┼─────────────────┼───────────┼──────────┤
- * │ 정규장 J   │ 코스피 │ K        │ krx:kospi       │ BMT       │ 001      │
- * │ 정규장 J   │ 코스닥 │ K        │ krx:kosdaq      │ BMT       │ 301      │
- * │ NXT    NX  │ 코스피 │ N        │ nxt:kospi       │ NBT       │ N001     │
- * │ NXT    NX  │ 코스닥 │ N        │ nxt:kosdaq      │ NBT       │ N301     │
- * │ 통합   UN  │ 코스피 │ U        │ unified:kospi   │ UBT       │ U001     │
- * │ 통합   UN  │ 코스닥 │ U        │ unified:kosdaq  │ UBT       │ U301     │
- * └────────────┴────────┴──────────┴─────────────────┴───────────┴──────────┘
- *
- * 근거: BMT/UBT U001 은 LS 스펙 열거(확정). 나머지 3종은 2026-08-03 09:03~09:11
- * 장중 실측으로 승격됐다 — 대조군 BMT 001 이 살아 있는 정규장에서 타깃당 16프레임,
- * ex_upcode 에코 일치, 주체 12종 제로섬 잔차 0~1. 특히 같은 tjjtime 프레임 대조에서
- * **U301 == BMT 301 + N301** 이 12개 주체 전부 정확히 성립해(U301 == N301 은 거짓)
- * 통합이 NXT 사본이 아니라 진짜 합산 스트림임이 확인됐다. 프리마켓 관측에서
- * U301 == N301 이었던 건 그 시간대 KRX 기여분이 0 이었기 때문이다.
- *
- * 이 표는 피드 investorCatalog(ls-market-feed/investor.go) 와 게이트웨이
- * 허용목록(handlers/market_redis_investor.go)과 **함께** 갱신해야 하는 커플링
- * 지점이다. 매핑이 없는 조합(null)은 스트림을 열지 않고 조회형 60초 폴링만
- * 유지한다 — 임의로 다른 거래소 값으로 대체하지 않는다(규칙 11).
- *
- * 주의: 게이트웨이 허용목록에 있다는 것은 **요청이 통과한다**는 뜻일 뿐, 그 순간
- * 프레임이 흐른다는 보장이 아니다(장 마감·피드 정지 구간에는 스트림이 열린 채
- * 하트비트만 온다). 그래서 note 문구는 매핑이나 응답코드가 아니라 **실제 프레임
- * 수신 여부**를 근거로 쓴다(investorSeriesNote ← investorRealtimeFresh).
- */
-const INVESTOR_REALTIME_VENUE: Record<
-  "K" | "N" | "U",
-  Record<InvestorMarket, LsRealtimeInvestorVenue | null>
-> = {
-  K: { kospi: "krx", kosdaq: "krx" },
-  N: { kospi: "nxt", kosdaq: "nxt" },
-  U: { kospi: "unified", kosdaq: "unified" },
-};
-
-function investorRealtimeVenue(
-  exchange: "K" | "N" | "U",
-  market: InvestorMarket,
-): LsRealtimeInvestorVenue | null {
-  return INVESTOR_REALTIME_VENUE[exchange][market];
-}
-
-/** venue → LS 실시간 TR 코드. note 에 실제 스트림 이름을 그대로 적기 위한 표. */
-
-
-/**
- * 카드 note — 시장 라벨·소스·단위를 한 줄로. 패널은 이 문자열만 표시한다.
- *
- * `live` 는 "이 문맥의 곡선에 실시간 프레임이 실제로 반영되고 있는가"다
- * (investorRealtimeFresh). venue 매핑 유무로 쓰지 않는 이유: 게이트웨이가 아직
- * 그 타깃을 열지 않았거나 장 마감이라 프레임이 없는 구간에서 "+ NBT 실시간" 이라고
- * 적으면 화면이 거짓 경로를 광고하게 된다.
- */
-function investorSeriesNote(
-  market: InvestorMarket,
-  exchange: "K" | "N" | "U",
-  venue: LsRealtimeInvestorVenue | null,
-  live: boolean,
-  baselineSource: string,
-): string {
-  const axis = baselineSource === "kis" || exchange === "K" ? "KRX" : exchange === "N" ? "NXT" : "통합";
-  return `${INVESTOR_MARKET_LABEL[market]} 시장 전체 · ${axis} · ${venue && live ? "실시간" : "60초마다 조회"} · 억원`;
-
-}
-
 /* ── 선택 종목 소속 시장 판정(캐시) ──────────────────────────────────────
  * 코스피/코스닥은 t1602 market 파라미터이자 실시간 타깃 id 의 일부다.
  * 근거 순서(모르면 짐작하지 않고 미확인 null):
@@ -358,10 +266,8 @@ async function resolveInvestorMarket(code: string): Promise<{ market: InvestorMa
 }
 
 /**
- * 수급 시계열 문맥 전환. 폴링(fetchFlow)과 스트림(openFlowStream)이 같은
- * 판정을 공유하므로 어느 쪽이 먼저 불려도 결과가 같다(멱등).
- * 문맥이 바뀌면 직전 키의 시계열을 통째로 버린다 — 다른 거래소/시장 값이
- * 한 곡선에 섞이지 않게(규칙 12).
+ * 수급 시계열 문맥 전환(멱등). 문맥이 바뀌면 직전 키의 시계열을 통째로 버린다
+ * — 다른 시장 값이 한 곡선에 섞이지 않게(규칙 12).
  */
 let lastInvestorSeriesKey: InvestorSeriesKey | null = null;
 function switchInvestorSeriesKey(next: InvestorSeriesKey): void {
@@ -369,15 +275,6 @@ function switchInvestorSeriesKey(next: InvestorSeriesKey): void {
     resetInvestorSeries(lastInvestorSeriesKey);
   }
   lastInvestorSeriesKey = next;
-}
-
-/**
- * 지금 카드가 그리고 있는 시계열 키. 스트림 콜백이 자기 키가 아직 유효한지
- * 확인하는 데 쓴다 — 구독 시점에 고정된 키로 계속 쓰면 폴링이 재판정한 뒤
- * 죽은 버킷(고아)에 append 하게 된다.
- */
-function currentInvestorSeriesKey(): InvestorSeriesKey | null {
-  return lastInvestorSeriesKey;
 }
 
 /* ── 시세 (선택 세션 LS 배치 1회) ─────────────────────────────────────── */
@@ -1156,9 +1053,8 @@ async function fetchTechnical(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
  * 세션 무관 종목 수급(getInvestorFlow) 재사용 캐시.
  *
  * 수급 도메인 effect 는 세션 탭(정규장/NXT/통합)이 deps 라 탭을 누를 때마다 즉시
- * 재조회한다. 그런데 세션 축이 실제로 필요한 건 시간대별 곡선(t1602 exchgubun)
- * 뿐이다. 이 구간만 폴링 주기 직전까지 재사용한다. 시장 전체 스냅샷·곡선은
- * 선택 세션의 LS t1602/BMT·NBT·UBT 경로에서 별도로 만든다.
+ * 재조회한다. 세션과 무관한 이 구간만 폴링 주기 직전까지 재사용한다. 시장 전체
+ * 스냅샷·곡선은 정규장 탭에서만 한투 0403 기록으로 별도로 만든다.
  *
  * TTL 은 flow 폴링 주기(60초)보다 짧게 잡아 **정규 폴링은 항상 새로 받는다** —
  * 재사용은 "세션 탭 전환 때만" 걸린다.
@@ -1310,89 +1206,78 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const flow: Partial<DeskFlow> = { ...base.sections, marketInvestorUnavailableReason: "" };
   const notes = [...base.notes];
 
-  // 시장 전체 시간대별 투자자 곡선과 현재 누적 스냅샷을 한 응답에서 함께 만든다.
-  // U20: KRX는 정정된 KIS 0403 관측 이력만 표시한다. NXT/통합은
-  // 공식 대응 축이 없어 사유를 표시한다. LS 실시간 프레임을 섞지 않는다.
-  //  - 시장 축: 선택 종목의 소속 시장(LS 스냅샷 → 종목 마스터 → 워치리스트).
-  //    모르면 「시장 미확인」 — 코스피로 짐작하지 않는다.
-  //  - 거래소 축: 세션 탭 그대로(J→K / NX→N / UN→U). 통합·NXT 를 K 로 강제
-  //    다운그레이드하지 않는다(규칙 11).
-  //  - 게이트웨이가 60초 캐시(키에 exchange 포함)를 가지므로 데스크 폴링과
-  //    호출량 규약(≥60s) 충족. 세션 탭을 되돌리면 그 캐시에 그대로 맞는다.
-  try {
-    const pick = await resolveInvestorMarket(code);
-    if (!pick.market) {
-      flow.marketInvestorUnavailableReason = "시장 미확인";
-      notes.push("시장 미확인");
-      throw new Error(flow.marketInvestorUnavailableReason);
-    }
-    const exchange = investorExchange(ctx.session);
-    if (exchange !== "K") {
-      flow.marketInvestorUnavailableReason = "현재 연동 미지원·공식 축 미확인";
-      throw new Error(flow.marketInvestorUnavailableReason);
-    }
-
-    const key: InvestorSeriesKey = `${exchange}:${pick.market}`;
-    switchInvestorSeriesKey(key);
-    const venue = investorRealtimeVenue(exchange, pick.market);
-
-    let filled = false;
-    // KIS 0403 영속 이력(KRX): Gateway recorder를 조회한다. 화면에는 시장·축·시각만 표시한다.
+  // 시장 전체 시간대별 투자자 곡선과 현재 누적 스냅샷 — 원천은 한투 0403 KRX 축
+  // 하나다(U20). 한투 공식에 NXT·통합 축이 없어(사용자 10/22 결정 4) 그 탭에서는
+  // 이 칸을 만들지 않는다. 게이트웨이 60초 캐시로 호출량 규약(≥60s)을 지킨다.
+  // 시장 축: 선택 종목의 소속 시장(LS 스냅샷 → 종목 마스터 → 워치리스트). 모르면
+  // 「시장 미확인」 — 코스피로 짐작하지 않는다.
+  if (ctx.session === "J") {
     try {
-      const trend = await getInvestorTimeTrend(pick.market, exchange);
-      if (trend.status !== "success" || !trend.data || trend.data.available === false) {
-        throw new Error(trend.data?.unavailable_reason || trend.message || "빈 응답");
+      const pick = await resolveInvestorMarket(code);
+      if (!pick.market) {
+        flow.marketInvestorUnavailableReason = "시장 미확인";
+        notes.push("시장 미확인");
+        throw new Error(flow.marketInvestorUnavailableReason);
       }
-      // summary와 rows는 같은 시장·거래소·소스 축의 당일 누적이다. 백만원을 화면
-      // 계약 억원으로 한 번만 변환한다.
-      const summarySpec = [
-        ["individual", "개인", "주체"],
-        ["foreign_total", "외국인", "주체"],
-        ["institution_total", "기관계", "주체"],
-        ["securities", "금융투자", "기관 세부"],
-        ["invest_trust", "투신", "기관 세부"],
-        ["private_fund", "사모펀드", "기관 세부"],
-        ["bank", "은행", "기관 세부"],
-        ["insurance", "보험", "기관 세부"],
-        ["merchant_bank", "종금", "기관 세부"],
-        ["pension_fund", "기금", "기관 세부"],
-        ["other_corp", "기타법인", "기타"],
-        ["state_org", "기타단체", "기타"],
-      ] as const;
-      flow.marketInvestorToday = {
-        asOf: nowTimeLabel(),
-        rows: summarySpec.map(([field, label, group]) => ({
-          label,
-          group,
-          netAmtEok: trend.data!.summary[field] == null ? null : Math.round(trend.data!.summary[field]! / 100),
-        })),
-        note: `현재 누적 · ${INVESTOR_MARKET_LABEL[pick.market]} · ${exchange === "K" ? "KRX" : exchange === "N" ? "NXT" : "통합"} · 억원`,
-      };
-      const rows = trend.data?.rows ?? [];
-      if (rows.length === 0) {
-        throw new Error(trend.message || "빈 응답");
+      const key: InvestorSeriesKey = `K:${pick.market}`;
+      switchInvestorSeriesKey(key);
+
+      let filled = false;
+      // KIS 0403 영속 이력(KRX): Gateway recorder를 조회한다. 화면에는 시장·축·시각만 표시한다.
+      try {
+        const trend = await getInvestorTimeTrend(pick.market);
+        if (trend.status !== "success" || !trend.data || trend.data.available === false) {
+          throw new Error(trend.data?.unavailable_reason || trend.message || "빈 응답");
+        }
+        // summary와 rows는 같은 시장·거래소·소스 축의 당일 누적이다. 백만원을 화면
+        // 계약 억원으로 한 번만 변환한다.
+        const summarySpec = [
+          ["individual", "개인", "주체"],
+          ["foreign_total", "외국인", "주체"],
+          ["institution_total", "기관계", "주체"],
+          ["securities", "금융투자", "기관 세부"],
+          ["invest_trust", "투신", "기관 세부"],
+          ["private_fund", "사모펀드", "기관 세부"],
+          ["bank", "은행", "기관 세부"],
+          ["insurance", "보험", "기관 세부"],
+          ["merchant_bank", "종금", "기관 세부"],
+          ["pension_fund", "기금", "기관 세부"],
+          ["other_corp", "기타법인", "기타"],
+          ["state_org", "기타단체", "기타"],
+        ] as const;
+        flow.marketInvestorToday = {
+          asOf: nowTimeLabel(),
+          rows: summarySpec.map(([field, label, group]) => ({
+            label,
+            group,
+            netAmtEok: trend.data!.summary[field] == null ? null : Math.round(trend.data!.summary[field]! / 100),
+          })),
+          note: `현재 누적 · ${INVESTOR_MARKET_LABEL[pick.market]} · KRX · 억원`,
+        };
+        const rows = trend.data?.rows ?? [];
+        if (rows.length === 0) {
+          throw new Error(trend.message || "빈 응답");
+        }
+        // 30초 행(같은 HH:MM 2행)의 분 단위 다운샘플은 스토어가 라벨 키로 처리한다
+        // — 누적 계열이라 그 분의 마지막 행이 그 분의 값이다(rows 는 시간 오름차순
+        // 보장, core-engine 정렬). 금액은 백만원 그대로 넣고 카드에서만 억원 환산.
+        mergeInvestorBaseline(key, rows);
+        filled = true;
+      } catch (error) {
+        const reason = screenText(error instanceof Error ? error.message : "", "조회 실패");
+        flow.marketInvestorUnavailableReason = `투자자 수급 조회 실패: ${reason}`;
+        notes.push(flow.marketInvestorUnavailableReason);
       }
-      // 30초 행(같은 HH:MM 2행)의 분 단위 다운샘플은 스토어가 라벨 키로 처리한다
-      // — 누적 계열이라 그 분의 마지막 행이 그 분의 값이다(rows 는 시간 오름차순
-      // 보장, core-engine 정렬). 금액은 백만원 그대로 넣고 카드에서만 억원 환산.
-      mergeInvestorBaseline(key, rows);
-      filled = true;
-    } catch (error) {
-      const reason = screenText(error instanceof Error ? error.message : "", "조회 실패");
-      flow.marketInvestorUnavailableReason = `투자자 수급 조회 실패: ${reason}`;
-      notes.push(flow.marketInvestorUnavailableReason);
+      if (!filled) throw new Error("기준선 없음");
+      const patch = buildInvestorSeriesPatch(
+        key,
+        `${INVESTOR_MARKET_LABEL[pick.market]} 시장 전체 · KRX · 60초마다 조회 · 억원`,
+      );
+      if (!patch) throw new Error("시계열이 비어 있음");
+      flow.marketInvestorIntradaySeries = patch;
+    } catch {
+      notes.push("시간대별 투자자 추이 없음");
     }
-    if (!filled) throw new Error("기준선 없음");
-    // note 는 매핑이 아니라 실제 수신 상태 기준 — 스트림이 아직(또는 이미) 죽어
-    // 있으면 "60초 폴링"이라고 정직하게 적는다.
-    const patch = buildInvestorSeriesPatch(
-      key,
-      `${INVESTOR_MARKET_LABEL[pick.market]} 시장 전체 · KRX · 60초마다 조회 · 억원`,
-    );
-    if (!patch) throw new Error("시계열이 비어 있음");
-    flow.marketInvestorIntradaySeries = patch;
-  } catch {
-    notes.push("시간대별 투자자 추이 없음");
   }
 
   const overlay: DeskDomainPatch["overlay"] = {};
@@ -2005,14 +1890,6 @@ export const krDeskLiveAdapter: DeskLiveAdapter = {
   fetchIntradayHistory,
   fetchTechnical,
   fetchFlow,
-  // 수급 SSE — fetchFlow 60초 폴링(기준선)과 **공존**한다. 시장 판정이 비동기라
-  // 구독 개시가 한 틱 늦고, 그 사이 정리(cleanup)가 오면 열지 않는다.
-  // U20: the displayed investor curve is exclusively KIS observations.
-  // Legacy LS feed producers/routes stay owned by P4; do not mix LS frames here.
-  openFlowStream: (_ctx, _onPatch, onDown) => {
-    onDown("투자자 추이는 60초마다 조회 · NXT/통합 미지원");
-    return () => {};
-  },
   fetchNews,
   fetchCommunity,
   fetchStockInfo,

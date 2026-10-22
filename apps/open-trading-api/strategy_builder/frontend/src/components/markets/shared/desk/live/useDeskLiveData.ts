@@ -1676,9 +1676,8 @@ export function useDeskLiveData({
   //
   // 호출량(규칙 7): 이 effect 는 탭 클릭마다 fetchFlow 를 즉시 1회 돌린다. 그
   // 안에서 **세션과 무관한** 종목 수급은 kr.ts의 flowBaseCache가 55초간
-  // 재사용하므로 탭 연타가 원호출로 번지지 않는다. 실제로 다시 나가는 건
-  // 세션 축이 바뀐 t1602 summary/곡선뿐이고, 그쪽은 게이트웨이
-  // 캐시(60초, 키에 exchange 포함)가 받는다.
+  // 재사용하므로 탭 연타가 원호출로 번지지 않는다. 시장 전체 summary/곡선은
+  // 정규장 탭에서만 다시 나가고 게이트웨이 캐시(60초)가 받는다.
   useEffect(() => {
     if (!ready) return;
     return runDomain("flow", adapter.fetchFlow);

@@ -241,7 +241,8 @@ export default function DeskPage({
           controller={controller}
           theme={theme}
           otherMarketHref={otherMarketHref}
-          activeVIs={activeVIs}
+          activeVIs={activeVIs.byCode}
+          viUnverified={isKrDesk && activeVIs.unverified}
           marketAlerts={marketAlerts}
           tabs={tabsFor(P.hasFlow, "mobile")}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -265,7 +266,7 @@ export default function DeskPage({
           /* 활성 VI Map — 8초 폴 산물을 **Map 참조 그대로** 내려 행에서 조회한다.
              identity 는 폴 tick(8초)마다만 바뀌므로 memo 경계 재조정은 tick 당
              1회다(5Hz 경로와 무관). 미장은 폴이 꺼져 모듈 상수 빈 Map 고정. */
-          viByCode={activeVIs}
+          viByCode={activeVIs.byCode}
         />
       }
       topbar={
@@ -275,7 +276,7 @@ export default function DeskPage({
           {/* 선택 종목 VI 발동 배지 — 활성 VI 가 없으면 자기침묵(null)이라 항상
               놓아 둔다. 미장은 폴이 꺼져 있어 Map 이 항상 비므로 저절로 침묵.
               표시 전용 — 주문 차단 같은 동작은 없다(전송은 계속 disabled). */}
-          <VIBadge vi={activeVIs.get(selected)} className="flex-none" />
+          <VIBadge vi={activeVIs.byCode.get(selected)} unverified={isKrDesk && activeVIs.unverified} className="flex-none" />
           {/* 거래소 표기는 **활성 세션 축**이다. 종전에는 시장 상수(`P.exchange`
               = "KRX")를 세션과 무관하게 찍어서, 바로 옆 현재가가 통합/NXT 값인데
               라벨만 "KRX"인 상태가 됐다(제보의 한 갈래). 국장은 세션 탭이 곧 축이다.

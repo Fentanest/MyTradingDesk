@@ -125,7 +125,7 @@ func (f *Feed) recordDemandPlan(lookup demandLookup, in demandInputs, plan deman
 func (f *Feed) symbolShards() []*Shard {
 	out := []*Shard{}
 	for _, shard := range f.getShards() {
-		if shard != nil && !shard.isInvestor() {
+		if shard != nil {
 			out = append(out, shard)
 		}
 	}
@@ -496,9 +496,9 @@ func publicRegistration(sub Sub) feedKeyRegistration {
 		row.Purpose = "시세"
 	case quoteTRs[sub.TrCd]:
 		row.Purpose = "호가"
-	case viTRs[sub.TrCd] || sub.TrCd == kisVITR:
+	case sub.TrCd == kisVITR:
 		row.Purpose = "VI"
-	case sub.TrCd == marketStatusTR || sub.TrCd == kisMarketTR:
+	case sub.TrCd == kisMarketTR:
 		row.Purpose = "장운영"
 	case strings.Contains(sub.TrCd, "PGM"):
 		row.Purpose = "프로그램"
@@ -512,7 +512,7 @@ type feedKeySession struct {
 	Slots          []feedKeyRegistration `json:"slots"`
 	Capacity       int                   `json:"capacity"`
 	ShardID        int                   `json:"shard_id"`
-	Role           string                `json:"role"` // system | symbols | investor
+	Role           string                `json:"role"` // system | symbols
 	Connected      bool                  `json:"connected"`
 	Registrations  int                   `json:"registrations"`
 	Budget         int                   `json:"budget"`
@@ -571,8 +571,6 @@ func (f *Feed) keyReports() []feedKeyReport {
 			session.Capacity = 200
 		}
 		switch {
-		case shard.isInvestor():
-			session.Role = "investor"
 		case shard.system:
 			session.Role = "system"
 		default:

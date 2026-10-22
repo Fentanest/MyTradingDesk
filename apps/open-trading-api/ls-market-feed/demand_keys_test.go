@@ -24,7 +24,7 @@ func krCodes(from, count int) ([]Symbol, []string) {
 func TestPlanSessionsFillInOrderAndHonourPins(t *testing.T) {
 	master, codes := krCodes(1, 300)
 	lookup := newDemandLookup(master, nil)
-	kinds := []string{"trade", "quote", "vi"}
+	kinds := []string{"trade", "quote"}
 	specs := []sessionSpec{
 		{Key: "ls:0", Budget: lsSessionSubscriptionBudget},
 		{Key: "ls:1", Budget: lsSessionSubscriptionBudget},
@@ -78,7 +78,7 @@ func TestAssignmentsFileAcceptsOnlyKnownShapes(t *testing.T) {
 }
 
 func TestKeyReportsGroupSessionsAndCountSlots(t *testing.T) {
-	cfg := Config{Subscribe: []string{"trade", "quote"}, FeedMode: "unified", MarketStatus: true}
+	cfg := Config{Subscribe: []string{"trade", "quote"}, FeedMode: "unified"}
 	system := NewShard(0, cfg, "t0", []Symbol{krSymbol("005930")}, nil, func() string { return "본장" }, true)
 	system.keyID = orderKeyID
 	system.quotes.setDesk([]string{"kr:005930"}) // a desk has it open
@@ -194,32 +194,6 @@ func TestDemandChangeUsesThePinnedKeySessionAndCountsMoves(t *testing.T) {
 	feed.applyDemandChange(in)
 	if feed.demand.pendingMoves.Load() != 1 || !extra.hasSymbol(krSymbol("000002")) {
 		t.Fatalf("pin to a closed key must stay pending: %d", feed.demand.pendingMoves.Load())
-	}
-}
-
-// F1 A1: the investor TRs ride on the system session, so the order key keeps
-// its second feed session for symbols.
-func TestSystemSessionCarriesInvestorTargets(t *testing.T) {
-	targets := SelectInvestorTargets(csv(defaultInvestorTargets))
-	if len(targets) == 0 {
-		t.Fatal("default investor targets")
-	}
-	system := NewShard(0, Config{Subscribe: []string{"trade", "quote"}, FeedMode: "unified", MarketStatus: true}, "fixture", nil, nil, func() string { return "본장" }, true)
-	system.attachInvestors(Config{InvestorValueScale: 1, InvestorVolumeScale: 1}, targets)
-	investorRows := 0
-	for _, sub := range system.registrations() {
-		if investorTRs[sub.TrCd] {
-			investorRows++
-		}
-	}
-	if investorRows != len(targets) {
-		t.Fatalf("system session carries %d investor rows, want %d", investorRows, len(targets))
-	}
-	if system.isInvestor() {
-		t.Fatal("a system session with investor rows must still count as a symbol session")
-	}
-	if len(system.registrations()) > lsSessionSubscriptionBudget {
-		t.Fatal("market-wide rows must fit the session budget")
 	}
 }
 

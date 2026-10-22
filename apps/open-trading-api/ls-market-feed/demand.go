@@ -16,8 +16,7 @@ package main
 // A session carries at most lsSessionSubscriptionBudget
 // registrations — one below the official 200 so a desk orderbook can still be
 // attached (user decision D3). The budget is counted from the registrations the
-// shard will actually send, so KRX mode (per-symbol VI_) is covered without a
-// separate rule.
+// shard will actually send.
 //
 // Demand, highest priority first: live-bot symbols, watchlist symbols, dry-run
 // bot symbols. Symbols that
