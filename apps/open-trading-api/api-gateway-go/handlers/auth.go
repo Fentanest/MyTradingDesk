@@ -158,58 +158,12 @@ func RegisterAuth(g fiber.Router, d *Deps) {
 		})
 		return c.JSON(authResponse(d, u, targetMode, ok, exp, "모드가 전환되었습니다", "success"))
 	})
-
-	// Convenience: raw token endpoint kept for compatibility with existing scripts.
-	g.Get("/token", func(c *fiber.Ctx) error {
-		traceID := ensureMutationTraceID(c)
-		token, err := d.Auth.Token(manualKISContext(c), user(c), mode(c))
-		if err != nil {
-			recordWriteAudit(d, writeAuditEvent{
-				TraceID:    traceID,
-				Category:   "auth",
-				Operation:  "token",
-				UserID:     user(c),
-				Mode:       mode(c),
-				Route:      c.Path(),
-				Outcome:    "error",
-				StatusCode: fiber.StatusUnauthorized,
-				Message:    err.Error(),
-				Request: mutationAuditRequestSnapshot(map[string]any{
-					"mode": mode(c),
-				}),
-			})
-			return authErrJSON(c, fiber.StatusUnauthorized, err)
-		}
-		recordWriteAudit(d, writeAuditEvent{
-			TraceID:    traceID,
-			Category:   "auth",
-			Operation:  "token",
-			UserID:     user(c),
-			Mode:       mode(c),
-			Route:      c.Path(),
-			Outcome:    "success",
-			StatusCode: fiber.StatusOK,
-			Request: mutationAuditRequestSnapshot(map[string]any{
-				"mode": mode(c),
-			}),
-			Response: map[string]any{
-				"trace_id": traceID,
-			},
-		})
-		return c.JSON(fiber.Map{
-			"status":       "success",
-			"mode":         mode(c),
-			"access_token": token,
-		})
-	})
 }
 
 func authResponse(d *Deps, userID, mode string, authenticated bool, expiresAt, message, status string) fiber.Map {
 	mode = normalizeAuthMode(mode)
-	account := ""
 	htsID := ""
 	if cfg := d.Auth.Config(); cfg != nil {
-		account, _ = acctNumbers(cfg, mode)
 		htsID = cfg.MyHtsId
 	}
 	return fiber.Map{
@@ -219,7 +173,6 @@ func authResponse(d *Deps, userID, mode string, authenticated bool, expiresAt, m
 		"mode_display":       modeDisplay(mode),
 		"user_id":            userID,
 		"hts_id":             htsID,
-		"account":            account,
 		"can_switch_mode":    d.Auth.CanSwitchMode(userID),
 		"cooldown_remaining": d.Auth.CooldownRemaining(userID),
 		"expires_at":         expiresAt,

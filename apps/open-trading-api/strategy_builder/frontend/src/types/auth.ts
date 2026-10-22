@@ -9,7 +9,6 @@ export interface AuthStatus {
   mode: AuthMode;
   mode_display?: string;
   hts_id?: string;
-  account?: string;
   can_switch_mode?: boolean;
   cooldown_remaining?: number;
 }
