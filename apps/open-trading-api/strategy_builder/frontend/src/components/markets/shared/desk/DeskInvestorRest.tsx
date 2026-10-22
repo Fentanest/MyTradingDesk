@@ -140,7 +140,7 @@ function InvestorRestCard({ surface, title, query, theme }: { surface: string; t
       phase: inputRequired ? "unsupported" : queryFailed ? "failed" : !data ? "pending" : noResults ? "live" : "unsupported",
       reason: inputRequired ? "회원사 코드와 조회 기간을 입력해 주세요."
         : queryFailed ? "잠시 후 다시 시도해 주세요."
-        : noResults ? "조회된 자료가 없습니다." : "선택한 시장의 자료를 아직 제공하지 않습니다.",
+        : noResults ? "조회된 자료가 없습니다." : "선택한 시장은 제공되지 않는 자료입니다.",
     }} />;
   }
   return <InvestorRestResult surface={surface} title={title} data={data!} theme={theme} />;

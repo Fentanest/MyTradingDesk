@@ -289,9 +289,7 @@ impl LsFillHub {
         // Only the socket holds an LS session and needs a websocket token.
         let socket_auth = if matches!(&self.source, FillSource::SocketSource) {
             let permit = self.sessions.clone().try_acquire_owned().map_err(|_| {
-                format!(
-                    "LS 체결통보 세션 예산({LS_FILL_SESSION_BUDGET})이 아직 닫히는 중인 연결에 있어 잠시 뒤 다시 연결합니다(LS 앱키당 세션 3 — 피드 2 + 체결통보 1)"
-                )
+                "체결통보 재연결 대기".to_string()
             })?;
             Some((token.await?, permit))
         } else {

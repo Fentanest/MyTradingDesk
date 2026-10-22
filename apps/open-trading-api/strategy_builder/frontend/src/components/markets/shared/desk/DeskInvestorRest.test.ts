@@ -19,7 +19,7 @@ test("P3H1: all ten REST cards keep selected exchange and empty-state skeletons"
     theme: "light", presentation: KR_PRESENTATION, resizable: false,
   }));
   assert.match(unavailable, /오늘 시장 전체 투자자별 누적/);
-  assert.match(unavailable, /준비 중/);
+  assert.match(unavailable, /제공되지 않는 자료/);
   assert.doesNotMatch(unavailable, /공식 축 미확인/);
 });
 test("P3H1 F1: 0466 official -47 stays unscaled with missing-value gaps", () => {

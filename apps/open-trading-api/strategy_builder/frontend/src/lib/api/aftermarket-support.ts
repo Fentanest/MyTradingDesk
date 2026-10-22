@@ -4,12 +4,13 @@ export type AftermarketSupport = {
   fact_revision: "n18-broker-facts-20260919";
   effective_from: "20260914";
   trading_date: string | null;
-  state: "not_effective" | "unavailable";
-  reason: "before_effective_date" | "contracts_pending" | "calendar_unverified";
+  state: "not_effective" | "unavailable" | "available";
+  reason: "before_effective_date" | "contracts_pending" | "calendar_unverified" | "data_unavailable" | "applied";
 };
 
 const EFFECTIVE_FROM = "20260914";
-const MESSAGE = "KRX 애프터마켓 데이터 지원 미확인";
+const MESSAGE_UNAVAILABLE = "KRX 애프터 자료 없음";
+const MESSAGE_UNKNOWN = "KRX 애프터 자료 상태 미확인";
 
 function validDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{8}$/.test(value)) return false;
@@ -35,7 +36,10 @@ export function decodeAftermarketSupport(value: unknown): AftermarketSupport | n
     if (support.trading_date === null || support.trading_date >= EFFECTIVE_FROM) return null;
     return support as AftermarketSupport;
   }
-  if (support.state === "unavailable" && support.reason === "contracts_pending") {
+  if (
+    (support.state === "available" && support.reason === "applied") ||
+    (support.state === "unavailable" && (support.reason === "contracts_pending" || support.reason === "data_unavailable"))
+  ) {
     if (support.trading_date === null || support.trading_date < EFFECTIVE_FROM) return null;
     return support as AftermarketSupport;
   }
@@ -50,6 +54,6 @@ export function aftermarketSupportMessage(
   support: AftermarketSupport | null | undefined,
 ): string | null {
   if (market === "NX" || (market !== "J" && market !== "UN")) return null;
-  if (support?.state === "not_effective") return null;
-  return MESSAGE;
+  if (support?.state === "not_effective" || support?.state === "available") return null;
+  return support ? MESSAGE_UNAVAILABLE : MESSAGE_UNKNOWN;
 }

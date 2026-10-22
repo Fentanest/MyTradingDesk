@@ -4,6 +4,7 @@ import { test, expect } from "../support/n13-offline";
 import {
   installN18AftermarketFixture,
   N18_A0_REASON,
+  N18_AFTERMARKET_UNKNOWN,
   N18_AFTERMARKET_WARNING,
   type N18AftermarketFixture,
 } from "../support/n18-aftermarket-fixture";
@@ -128,11 +129,11 @@ test("N18 A1F 시행 전·missing·invalid 및 늦은 이전 축 응답은 선�
   fixture.supportMode = "missing";
   fixture.tradingDate = "20260914";
   await selectAxis(page, Boolean(isMobile), "정규장");
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_UNKNOWN);
 
   fixture.supportMode = "invalid";
   await selectAxis(page, Boolean(isMobile), "통합");
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_UNKNOWN);
 
   fixture.supportMode = "unavailable";
   await selectAxis(page, Boolean(isMobile), "NXT");
