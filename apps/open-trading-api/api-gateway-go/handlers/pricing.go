@@ -304,6 +304,9 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 	for _, row := range defaults.MarketCharges {
 		current := row.ChargeFields
 		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, marketChargeNotApplicable(defaults, row.ComponentID), false)
+		if !current.ResolverEligible && current.Resolution == "unverified" && current.Applicability == "charge" && current.NotionalRate != nil {
+			badge, code = "예상 비용 · 증권사 청구 미확인", "estimated"
+		}
 		var currentValue *pricingmodel.ChargeFields
 		if current.ResolverEligible && current.Resolution != "unverified" && !pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) && !marketChargeNotApplicable(defaults, row.ComponentID) {
 			currentValue = &current
@@ -322,7 +325,8 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			current = observedSettingsCharge(current, row.Market, selectedAccount.BrokerCommissionRates)
 		}
 		var currentValue *pricingmodel.ChargeFields
-		fundCommission := row.Broker == "kis" || row.Broker == "kiwoom" || current.Resolution == "user_asserted"
+		// Decision 12: every broker's ETF/ETN commission is its stock rate.
+		fundCommission := true
 		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, false, fundCommission)
 		if current.ResolverEligible && current.Resolution != "unverified" && (!pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) || fundCommission) {
 			currentValue = &current

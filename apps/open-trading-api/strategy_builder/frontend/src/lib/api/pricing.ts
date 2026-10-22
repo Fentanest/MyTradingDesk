@@ -77,7 +77,8 @@ export type PricingSettingsRow = {
 
 export type PricingCalculationBadgeCode =
   | "applied" | "observed" | "unverified" | "not_applicable"
-  | "fund_tax_type_unavailable" | "commission_only_tax_unavailable" | "kis_account_type_required";
+  | "fund_tax_type_unavailable" | "commission_only_tax_unavailable" | "kis_account_type_required"
+  | "estimated";
 
 export type PricingSettings = {
   schema_version: number;

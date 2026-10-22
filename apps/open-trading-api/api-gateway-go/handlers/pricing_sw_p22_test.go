@@ -395,8 +395,9 @@ func TestSWP22F6FundUserCommission(t *testing.T) {
 						row.UserOverride["/notional_rate"] != "0.00015" || row.CalculationBadgeCode != "commission_only_tax_unavailable" || row.CalculationBadge != "수수료 계산 · 과세 유형 미확인" {
 						t.Errorf("user commission settings: %+v", row)
 					}
-				} else if row.Current != nil || row.UserOverride != nil || row.CalculationBadgeCode != "fund_tax_type_unavailable" || row.CalculationBadge != "과세 유형 확인 전 계산 보류" {
-					t.Errorf("unverified commission settings: %+v", row)
+				} else if row.Current == nil || row.UserOverride != nil || row.CalculationBadgeCode != "commission_only_tax_unavailable" {
+					// Decision 12: the default is the broker's stock rate.
+					t.Errorf("default fund commission settings: %+v", row)
 				}
 			}
 			if !found {
@@ -420,17 +421,17 @@ func TestSWP22F6FundUserCommission(t *testing.T) {
 			if row.LiquidationCost.Amount != nil || row.ProjectedAfterCostReturnPct != nil {
 				t.Errorf("unknown tax must prevent complete totals: %+v", row)
 			}
+			if row.Status != "partial" || row.LiquidationCost.Status != "partial" || row.Reason != "fund_tax_type_unavailable" || len(row.Components) != 2 {
+				t.Fatalf("commission must remain partially resolved: %+v", row)
+			}
+			wantSource := "default"
 			if tc.override {
-				if row.Status != "partial" || row.LiquidationCost.Status != "partial" || row.Reason != "fund_tax_type_unavailable" || len(row.Components) != 2 {
-					t.Fatalf("user commission must remain partially resolved: %+v", row)
-				}
-				commission, tax := row.Components[0], row.Components[1]
-				if commission.ComponentID != "broker_commission" || commission.Amount == nil || *commission.Amount != "150" || commission.Source == nil || *commission.Source != "overlay" || commission.Status != "resolved" ||
-					tax.ComponentID != "kr_fund_tax" || tax.Status != "unavailable" || tax.Amount != nil {
-					t.Errorf("commission or unknown tax: %+v", row.Components)
-				}
-			} else if row.Status != "unavailable" || row.LiquidationCost.Status != "unavailable" || row.Reason != "fund_tax_type_and_commission_unavailable" || len(row.Components) != 0 {
-				t.Errorf("no override must preserve unavailable result: %+v", row)
+				wantSource = "overlay"
+			}
+			commission, tax := row.Components[0], row.Components[1]
+			if commission.ComponentID != "broker_commission" || commission.Amount == nil || *commission.Amount != "150" || commission.Source == nil || *commission.Source != wantSource || commission.Status != "resolved" ||
+				tax.ComponentID != "kr_fund_tax" || tax.Status != "unavailable" || tax.Amount != nil {
+				t.Errorf("commission or unknown tax: %+v", row.Components)
 			}
 			if source.calls.Load() != 0 {
 				t.Fatal("broker fetch triggered")

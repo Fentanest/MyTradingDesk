@@ -142,17 +142,9 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	// portfolio/model.go Holding and handlers/portfolio_source.go catalog mapping.
 	fundTaxUnknown := RequiresFundTaxType(input.Market, input.InstrumentType)
 	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
-	// User-entered fund commission is usable even without an official broker rate.
-	if fundTaxUnknown && input.Broker != "kis" && input.Broker != "kiwoom" && commission.source != "overlay" {
-		reason := "fund_tax_type_unavailable"
-		_, observedRate := contract.resolveObservedCommission(input, notional, quantity)
-		observed, validObserved := contract.applicableObserved(input, price, quantity)
-		coveredCommission := validObserved && observed.Mode == "covered_components" && observed.CoveredComponents["broker_commission"] != ""
-		if commission.amount == nil && !observedRate && !coveredCommission {
-			reason = "fund_tax_type_and_commission_unavailable"
-		}
-		return ResolveResult{Status: "unavailable", Reason: reason, Components: []ComponentResult{}}, nil
-	}
+	// Decision 12 (2026-10-22): every broker's ETF/ETN commission is its stock
+	// rate, so a fund's commission no longer needs an account override; the
+	// fund income tax below still keeps the result partial.
 
 	// Explicit commission input replaces the opaque total with commission and official taxes.
 	if observed, ok := contract.applicableObserved(input, price, quantity); !fundTaxUnknown && commission.source != "overlay" && ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
@@ -249,6 +241,18 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		}
 		row, ok := matchedByComponent[componentID]
 		if !ok || !row.ResolverEligible {
+			// Decision 12: an applicable charge whose customer billing is not
+			// yet confirmed is an estimate at the published rate, never exempt.
+			if estimate, found := contract.estimatedMarketRow(input, componentID); found {
+				amount, err := calculateCharge(estimate.ChargeFields, notional, quantity)
+				if err != nil {
+					return ResolveResult{}, fmt.Errorf("row %s: %w", estimate.RowID, err)
+				}
+				source := "default"
+				components = append(components, componentResult(componentID, resolvedAmount{amount: amount, currency: estimate.Currency, status: "estimated", source: source}))
+				total.Add(total, amount)
+				continue
+			}
 			components = append(components, ComponentResult{ComponentID: componentID, Currency: input.Currency, Status: "unavailable"})
 			unavailable = true
 			if reason == "" {
@@ -281,11 +285,20 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		}
 	}
 	sort.Slice(components, func(i, j int) bool { return components[i].ComponentID < components[j].ComponentID })
+	estimated := false
+	for _, component := range components {
+		estimated = estimated || component.Status == "estimated"
+	}
 	if unavailable {
 		result := ResolveResult{Status: "unavailable", Reason: reason, ConservativeVenueAssumption: conservative, Components: components}
 		return applyCommissionEvidence(result, commission), nil
 	}
-	return applyCommissionEvidence(completeResult(notional, purchase, total, components, conservative, input.Currency), commission), nil
+	result := completeResult(notional, purchase, total, components, conservative, input.Currency)
+	if estimated {
+		// Decision 12: the total includes an unconfirmed customer charge.
+		result.Reason = "estimated_component"
+	}
+	return applyCommissionEvidence(result, commission), nil
 }
 
 // NextRevaluationAt returns the first future instant at which the same price
@@ -593,6 +606,24 @@ func (contract *Contract) matchMarketRows(input ResolveInput, eligibleOnly bool)
 		}
 	}
 	return rows
+}
+
+// estimatedMarketRow is an active, unverified market row that states a charge
+// with a rate: the charge applies at the market level but the customer billing
+// is unconfirmed (decision 12 "예상 비용").
+func (contract *Contract) estimatedMarketRow(input ResolveInput, componentID string) (MarketChargeRow, bool) {
+	date, err := marketDate(input.CalculatedAt, input.Market)
+	if err != nil {
+		return MarketChargeRow{}, false
+	}
+	for _, row := range contract.MarketCharges {
+		if row.ComponentID == componentID && axisMatches(row.Market, input.Market) && axisMatches(row.ListingBoard, input.ListingBoard) &&
+			axisMatches(row.InstrumentType, input.InstrumentType) && axisMatches(row.Side, input.Side) && activeOn(row.ChargeFields, date) &&
+			!row.ResolverEligible && row.Resolution == "unverified" && row.Applicability == "charge" && row.NotionalRate != nil {
+			return row, true
+		}
+	}
+	return MarketChargeRow{}, false
 }
 
 func (contract *Contract) expectedMarketComponents(input ResolveInput) []string {

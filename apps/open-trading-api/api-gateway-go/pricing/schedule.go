@@ -73,10 +73,6 @@ func (contract *Contract) scheduledCommission(input ScheduleInput, venue string)
 			return unavailable
 		}
 		source := sourceFor(row.Resolution)
-		// Same as Resolve: other brokers' fund rows need the user's own input.
-		if RequiresFundTaxType(input.Market, input.InstrumentType) && input.Broker != "kis" && input.Broker != "kiwoom" && source != "overlay" {
-			return unavailable
-		}
 		fields := row.ChargeFields
 		if source != "overlay" && observedCommissionApplies(input.ObservedCommission, input.Market, input.CalculatedAt) {
 			fields = withObservedRate(fields, input.ObservedCommission.Rate)
@@ -106,6 +102,11 @@ func (contract *Contract) scheduleSellCharges(input ScheduleInput, schedule *Ord
 		}
 		row, ok := matched[componentID]
 		if !ok {
+			if estimate, found := contract.estimatedMarketRow(resolveInput, componentID); found {
+				fields := estimate.ChargeFields
+				schedule.SellCharges = append(schedule.SellCharges, ScheduledCharge{ComponentID: componentID, Status: "estimated", Source: "default", Charge: &fields})
+				continue
+			}
 			schedule.SellCharges = append(schedule.SellCharges, ScheduledCharge{ComponentID: componentID, Status: "unavailable"})
 			schedule.SellStatus, schedule.SellReason = "unavailable", "component_unavailable"
 			continue

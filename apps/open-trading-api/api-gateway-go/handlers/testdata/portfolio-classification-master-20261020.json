@@ -106,7 +106,8 @@
       "exchange": "AMS",
       "name_en": "STATE STREET SPDR S&P 500 ETF",
       "name_ko": "SPDR S&P 500",
-      "security_type": "3"
+      "security_type": "3",
+      "classification": "001"
     },
     {
       "symbol": "STX",
@@ -114,6 +115,30 @@
       "name_en": "SEAGATE TECHNOLOGY HOLDINGS PLC",
       "name_ko": "시게이트 테크놀로지 홀딩스",
       "security_type": "2"
+    },
+    {
+      "symbol": "AGG",
+      "exchange": "AMS",
+      "name_en": "ISHARES TRUST CORE US AGGREGATE BD ETF",
+      "name_ko": "ISHARES CORE US AGGREGATE BOND",
+      "security_type": "3",
+      "classification": "001"
+    },
+    {
+      "symbol": "FNGU",
+      "exchange": "AMS",
+      "name_en": "MICROSECTORS FANG+ 3X LEVERAGED ETNS DUE FEBRUARY 17  2045",
+      "name_ko": "MICROSECTORS FANG+ 3X ETN",
+      "security_type": "3",
+      "classification": "002"
+    },
+    {
+      "symbol": "ACP",
+      "exchange": "NYS",
+      "name_en": "ABRDN INCOME CREDIT STRATEGIES FUND",
+      "name_ko": "ABERDEEN INCOME CREDIT STRATEGIES",
+      "security_type": "3",
+      "classification": "004"
     }
   ]
 }

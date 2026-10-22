@@ -19,11 +19,13 @@ import (
 // usSymbol is one row of data/us-symbols.json (core-engine us_master collector).
 type usSymbol struct {
 	SecurityType string `json:"security_type"`
-	Symbol       string `json:"symbol"`
-	Exchange     string `json:"exchange"`
-	NameEn       string `json:"name_en"`
-	NameKo       string `json:"name_ko"`
-	Active       bool   `json:"active"`
+	// KIS US master [22]: 001 ETF, 002 ETN, 003 ETC, 004 Others, 005 VIX ETF, 006 VIX ETN.
+	Classification string `json:"classification"`
+	Symbol         string `json:"symbol"`
+	Exchange       string `json:"exchange"`
+	NameEn         string `json:"name_en"`
+	NameKo         string `json:"name_ko"`
+	Active         bool   `json:"active"`
 }
 
 type usSymbolStore struct {

@@ -62,6 +62,7 @@ const calculationCodeText: Record<string, string> = {
   not_applicable: "부과 없음",
   fund_tax_type_unavailable: "ETF·ETN 과세 미확인",
   commission_only_tax_unavailable: "수수료 계산 · 과세 유형 미확인",
+  estimated: "예상 비용 · 증권사 청구 미확인",
   // Older gateways only: an unspecified KIS rate type was excluded there (now the 뱅키스 default rate applies).
   kis_account_type_required: "계좌 유형 미지정",
 };

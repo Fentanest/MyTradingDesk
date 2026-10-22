@@ -263,17 +263,24 @@ pub(super) fn user_pct_charge(pct: f64, us: bool, sell_charge: bool) -> ChargeFi
 // ---------------------------------------------------------------------------
 
 /// Every sell component with its fields; a field-less `not_applicable` entry
-/// (FINRA TAF for the four brokers) charges nothing; anything else is unknown.
-fn scheduled_sell_charges(schedule: &OrderSchedule) -> Option<Vec<ChargeFields>> {
+/// (FINRA TAF for the four brokers) charges nothing; an `estimated` component
+/// (decision 12: billing unconfirmed, e.g. US ETN SEC) is charged at its
+/// published rate and flagged; anything else is unknown.
+fn scheduled_sell_charges(schedule: &OrderSchedule) -> Option<(Vec<ChargeFields>, bool)> {
     let mut charges = Vec::new();
+    let mut estimated = false;
     for component in &schedule.sell_charges {
         match (&component.charge, component.status.as_str()) {
             (Some(fields), "resolved" | "observed" | "not_applicable") => charges.push(fields.clone()),
+            (Some(fields), "estimated") => {
+                estimated = true;
+                charges.push(fields.clone());
+            }
             (None, "not_applicable") => {}
             _ => return None,
         }
     }
-    Some(charges)
+    Some((charges, estimated))
 }
 
 fn venue_axis(value: &str) -> Option<&'static str> {
@@ -370,19 +377,20 @@ impl JobCostPolicy {
             Some(_) => None,
             None => item.and_then(|(item, schedule)| self.scheduled_commission(item, schedule, venue)),
         };
-        let (sell_charges, fund_tax_unknown) = match self.tax_override {
+        // A `partial` schedule (KR ETF/ETN fund income tax unknown) leaves the
+        // sell charges unknown; that never blocks a buy (decision 12).
+        let (sell_charges, sell_estimated) = match self.tax_override {
             Some(pct) if self.us.is_some() => (Some(vec![user_pct_charge(pct, us, true)]), false),
             Some(_) => (None, false),
-            None => match item {
-                Some((_, schedule)) if schedule.sell_status == "available" => (scheduled_sell_charges(schedule), false),
-                Some((_, schedule)) => (None, schedule.sell_status == "partial"),
+            None => match item.filter(|(_, schedule)| schedule.sell_status == "available").and_then(|(_, schedule)| scheduled_sell_charges(schedule)) {
+                Some((charges, estimated)) => (Some(charges), estimated),
                 None => (None, false),
             },
         };
         JobExecutionCostSettings {
             commission,
             sell_charges,
-            sell_fund_tax_unknown: fund_tax_unknown,
+            sell_estimated,
             // 10/22 decision 2: slippage applies only when the user enters it.
             slippage_rate_pct: self.slippage_override.unwrap_or(0.0),
             scale: if us { super::WatchBotMoney::USD.scale } else { super::WatchBotMoney::KRW.scale },
@@ -477,7 +485,7 @@ mod tests {
         assert_eq!(policy.for_stock("005930", None).fee_amount(1_000_000, 1), Some(145));
         let (krx_bps, nxt_bps) = policy.venue_fee_bps("005930").unwrap();
         assert!((krx_bps - 1.0).abs() < 1e-9 && (nxt_bps - 1.45).abs() < 1e-9);
-        // KR ETF: commission known, fund income tax unknown -> buy allowed, sell tax unknown.
+        // KR ETF: commission known, fund income tax unknown -> buy allowed (decision 12), sell tax unknown.
         let etf = policy.for_stock("069500", None);
         assert_eq!(etf.fee_amount(1_000_000, 1), Some(150));
         assert_eq!(etf.sell_tax_amount(1_000_000, 1), None);
@@ -488,6 +496,26 @@ mod tests {
             assert!(!costs.buy_allowed());
         }
         assert_eq!(kr_policy().for_stock("005930", None).slippage_rate_pct, 0.0);
+    }
+
+    // Decision 12: US ETN SEC billing unconfirmed -> estimated at the published
+    // rate (never exempt, never 0), the buy is not held, the sell is flagged.
+    #[test]
+    fn us_etn_sec_is_an_estimate_and_does_not_hold_buys() {
+        let response: OrderScheduleResponse = serde_json::from_value(serde_json::json!({"data":{"items":[
+            {"symbol":"FNGU","status":"classified","instrument_type":"ETN","schedule":{
+                "commission":{"any":{"status":"resolved","charge":{"notional_rate":"0.001","rounding_mode":"down","rounding_increment":"0.01","calculation_order":["rate","round"]}}},
+                "sell_status":"available","sell_charges":[{"status":"estimated","charge":{"notional_rate":"0.0000206","rounding_mode":"up","rounding_increment":"0.01","calculation_order":["rate","round"]}}]}}
+        ]}})).unwrap();
+        let policy = JobCostPolicy { broker: "toss".into(), us: Some(true), ..JobCostPolicy::default() }.with_schedule(response);
+        let etn = policy.for_stock("FNGU", None);
+        assert!(etn.buy_allowed() && etn.sell_estimated);
+        // $1,000 sell: SEC 0.0206 rounds up to $0.03 (ledger 1e-4 USD).
+        assert_eq!(etn.sell_tax_amount(10_000_000, 10), Some(300));
+        let mut row = super::super::WatchBotStockRuntime { code: "FNGU".into(), strategy_qty: Some(10), strategy_cost_amount: Some(9_000_000), ..Default::default() };
+        let outcome = super::super::ledger::apply_strategy_fill_to_row(&mut row, super::super::Side::Sell, 10, 100.0, super::super::WatchBotMoney::USD, &etn, true, None, None, Default::default());
+        assert_eq!((outcome.fill.fee_amount, outcome.fill.tax_amount), (Some(10_000), Some(300)));
+        assert_eq!(outcome.fill.note.as_deref(), Some("예상 비용 포함"));
     }
 
     #[test]

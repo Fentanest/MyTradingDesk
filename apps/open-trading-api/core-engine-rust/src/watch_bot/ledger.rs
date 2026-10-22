@@ -143,7 +143,7 @@ pub(super) fn apply_strategy_fill_to_row(
     } else {
         Some(0)
     };
-    let note = super::execution_types::cost_unknown_note(note, fee_amount, tax_amount);
+    let note = super::execution_types::cost_unknown_note(note, fee_amount, tax_amount, matches!(side, Side::Sell) && settings.sell_estimated);
     let slippage_amount = ledger_price
         .abs_diff(effective_price)
         .saturating_mul(filled_quantity);

@@ -33,10 +33,30 @@ func TestOrderScheduleAccountTypeObservedAndUnpublishedSell(t *testing.T) {
 	if err != nil || result.Status != "unavailable" || result.TotalCost != nil {
 		t.Fatalf("sell without a published sell row must be unknown: %#v err=%v", result, err)
 	}
-	if ls := contract.OrderSchedule(ScheduleInput{Broker: "ls", Market: "KR", ListingBoard: "KOSPI", InstrumentType: "ETF", CalculatedAt: at}); ls.Commission["KRX"].Status != "unavailable" || ls.SellStatus != "partial" {
+	if ls := contract.OrderSchedule(ScheduleInput{Broker: "ls", Market: "KR", ListingBoard: "KOSPI", InstrumentType: "ETF", CalculatedAt: at}); rate(ls.Commission["KRX"]) != "0.00015" || ls.SellStatus != "partial" {
 		t.Fatalf("LS KR ETF schedule=%#v", ls)
 	}
-	if spy := contract.OrderSchedule(ScheduleInput{Broker: "kiwoom", Market: "US", InstrumentType: "ETF", CalculatedAt: at}); spy.SellStatus != "unavailable" || spy.Commission["any"].Status != "unavailable" {
+	// Decision 12: US ETF = stock commission + verified SEC; ETN SEC is an
+	// estimate (customer billing unconfirmed), never exempt, never a block.
+	spy := contract.OrderSchedule(ScheduleInput{Broker: "kiwoom", Market: "US", InstrumentType: "ETF", CalculatedAt: at})
+	if rate(spy.Commission["any"]) != "0.0025" || spy.SellStatus != "available" || len(spy.SellCharges) != 1 || spy.SellCharges[0].Status != "resolved" {
 		t.Fatalf("US ETF schedule=%#v", spy)
 	}
+	etn := contract.OrderSchedule(ScheduleInput{Broker: "toss", Market: "US", InstrumentType: "ETN", CalculatedAt: at})
+	if rate(etn.Commission["any"]) != "0.001" || etn.SellStatus != "available" || len(etn.SellCharges) != 1 || etn.SellCharges[0].Status != "estimated" || rate(etn.SellCharges[0]) != "0.0000206" {
+		t.Fatalf("US ETN schedule=%#v", etn)
+	}
+	sold, err := contract.Resolve(ResolveInput{Broker: "toss", Market: "US", InstrumentType: "ETN", Side: "sell", Currency: "USD", Price: "100", Quantity: "10", PurchaseAmount: "900", CalculatedAt: at, ProjectionAsOf: at})
+	if err != nil || sold.Status != "available" || amountForStatus(sold.Components, "us_sec_section31") != "0.03/estimated" {
+		t.Fatalf("US ETN resolve=%#v err=%v", sold, err)
+	}
+}
+
+func amountForStatus(components []ComponentResult, id string) string {
+	for _, c := range components {
+		if c.ComponentID == id && c.Amount != nil {
+			return *c.Amount + "/" + c.Status
+		}
+	}
+	return ""
 }

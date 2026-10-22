@@ -1257,13 +1257,17 @@ func enrichPortfolioHoldings(dataRoot string, holdings []portfoliomodel.Holding)
 				h.ClassificationReason = "instrument_master_missing"
 				continue
 			}
-			// KIS US master security_type: 2=stock, 3=ETP. Other values
-			// (including an absent field) stay unknown, never default to stock.
-			switch row.SecurityType {
-			case "2":
+			// KIS US master security_type: 2=stock, 3=ETP; an ETP's [22]
+			// classification 001/005 = ETF, 002/006 = ETN (KIS
+			// stocks_info/overseas_stock_code.py). ETC, Others, and any other
+			// value stay unknown, never default to stock or ETF.
+			switch {
+			case row.SecurityType == "2":
 				h.InstrumentType = "stock"
-			case "3":
+			case row.SecurityType == "3" && (row.Classification == "001" || row.Classification == "005"):
 				h.InstrumentType = "ETF"
+			case row.SecurityType == "3" && (row.Classification == "002" || row.Classification == "006"):
+				h.InstrumentType = "ETN"
 			}
 		}
 		h.ClassificationReason = "instrument_master_ambiguous"

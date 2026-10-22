@@ -21,8 +21,9 @@ pub(super) struct JobExecutionCostSettings {
     pub(super) commission: Option<Vec<super::cost_schedule::ChargeFields>>,
     /// Sell-side charges (KR transaction/rural tax, US SEC fee).
     pub(super) sell_charges: Option<Vec<super::cost_schedule::ChargeFields>>,
-    /// Only the KR ETF/ETN fund income tax is unknown (gateway `partial`).
-    pub(super) sell_fund_tax_unknown: bool,
+    /// The sell charges include a published charge whose customer billing is
+    /// unconfirmed (decision 12 「예상 비용」, e.g. US ETN SEC).
+    pub(super) sell_estimated: bool,
     pub(super) slippage_rate_pct: f64,
     /// Ledger units per displayed currency unit.
     pub(super) scale: u64,
@@ -36,16 +37,18 @@ impl JobExecutionCostSettings {
         Self {
             commission: commission_pct.map(|pct| vec![user_pct_charge(pct, false, false)]),
             sell_charges: tax_pct.map(|pct| vec![user_pct_charge(pct, false, true)]),
-            sell_fund_tax_unknown: false,
+            sell_estimated: false,
             slippage_rate_pct,
             scale: 1,
         }
     }
 
-    /// A new buy needs its commission and a sell schedule that is known except,
-    /// at most, the fund income tax.
+    /// A new buy needs only its own commission (the schedule was read and the
+    /// symbol classified). Unknown or estimated sell-side charges (fund income
+    /// tax, unconfirmed SEC billing) are cost states, not trading conditions
+    /// (decision 12); the sell records them as unknown or estimated.
     pub(super) fn buy_allowed(&self) -> bool {
-        self.commission.is_some() && (self.sell_charges.is_some() || self.sell_fund_tax_unknown)
+        self.commission.is_some()
     }
 
     pub(super) fn fee_amount(&self, gross: u64, quantity: u64) -> Option<u64> {
@@ -63,15 +66,20 @@ impl JobExecutionCostSettings {
     }
 }
 
-/// Fill note suffix when a sell cost component could not be resolved.
-pub(super) fn cost_unknown_note(note: Option<String>, fee: Option<u64>, tax: Option<u64>) -> Option<String> {
-    if fee.is_some() && tax.is_some() {
+/// Fill note suffix: an unresolved cost component is 「비용 미확인」, a charge at
+/// the published rate whose billing is unconfirmed is 「예상 비용 포함」.
+pub(super) fn cost_unknown_note(note: Option<String>, fee: Option<u64>, tax: Option<u64>, estimated: bool) -> Option<String> {
+    let label = if fee.is_none() || tax.is_none() {
+        "비용 미확인"
+    } else if estimated {
+        "예상 비용 포함"
+    } else {
         return note;
-    }
+    };
     Some(match note.filter(|text| !text.trim().is_empty()) {
-        Some(text) if text.ends_with("비용 미확인") => text,
-        Some(text) => format!("{text} · 비용 미확인"),
-        None => "비용 미확인".to_string(),
+        Some(text) if text.ends_with(label) => text,
+        Some(text) => format!("{text} · {label}"),
+        None => label.to_string(),
     })
 }
 

@@ -73,16 +73,24 @@ func TestOrderScheduleAppliesAccountOverlayAndLeavesUnpublishedProductsUnknown(t
 		t.Fatalf("unclassified=%#v", unknown)
 	}
 
-	status, us := get("broker=toss&market=us&symbols=AMZN,SPY")
+	status, us := get("broker=toss&market=us&symbols=AMZN,SPY,FNGU,ACP")
 	if status != http.StatusOK || us.AccountStatus != "none" {
 		t.Fatalf("us status=%d dto=%#v", status, us)
 	}
-	amzn, spy := us.Items[0], us.Items[1]
+	amzn, spy, fngu, acp := us.Items[0], us.Items[1], us.Items[2], us.Items[3]
 	if amzn.Schedule == nil || rate(amzn.Schedule.Commission["any"]) != "0.001" || amzn.Schedule.SellStatus != "available" {
 		t.Fatalf("US stock schedule=%#v", amzn.Schedule)
 	}
-	if spy.Schedule == nil || spy.Schedule.Commission["any"].Status != "unavailable" || spy.Schedule.SellStatus != "unavailable" {
-		t.Fatalf("US ETF without published rows must stay unknown: %#v", spy.Schedule)
+	// Decision 12: master [22] 001 = ETF (SEC applied), 002 = ETN (SEC estimated),
+	// 004 Others stays unclassified.
+	if spy.InstrumentType != "ETF" || spy.Schedule == nil || rate(spy.Schedule.Commission["any"]) != "0.001" || spy.Schedule.SellCharges[0].Status != "resolved" {
+		t.Fatalf("US ETF schedule=%#v", spy)
+	}
+	if fngu.InstrumentType != "ETN" || fngu.Schedule == nil || fngu.Schedule.SellCharges[0].Status != "estimated" {
+		t.Fatalf("US ETN schedule=%#v", fngu)
+	}
+	if acp.Status != "unclassified" || acp.Schedule != nil {
+		t.Fatalf("US Others must stay unclassified: %#v", acp)
 	}
 	if status, _ := get("broker=other&market=kr&symbols=005930"); status != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid broker status=%d", status)

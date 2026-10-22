@@ -311,20 +311,16 @@ pub(super) fn apply_runtime_fill_event(
         .filter(|gross| *gross > previous_gross)
         .unwrap_or_else(|| previous_gross.saturating_add(event_price.saturating_mul(delta_qty)));
     let weighted_price = ((next_gross as u128) / (next_quantity as u128)) as u64;
-    let breakdown = actual_fill_breakdown(
-        event_side.eq_ignore_ascii_case("SELL"),
-        next_quantity,
-        weighted_price,
-        next_gross,
-        &costs.for_stock(&fill.stock_code, fill.venue.as_deref()),
-    );
+    let fill_costs = costs.for_stock(&fill.stock_code, fill.venue.as_deref());
+    let is_sell = event_side.eq_ignore_ascii_case("SELL");
+    let breakdown = actual_fill_breakdown(is_sell, next_quantity, weighted_price, next_gross, &fill_costs);
     fill.quantity = next_quantity;
     fill.price = weighted_price.max(1);
     fill.amount = breakdown.total_amount;
     fill.gross_amount = Some(breakdown.gross_amount);
     fill.fee_amount = breakdown.fee_amount;
     fill.tax_amount = breakdown.tax_amount;
-    fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount);
+    fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount, is_sell && fill_costs.sell_estimated);
     fill.remaining_quantity = Some(submitted.saturating_sub(next_quantity));
     fill.reconciliation_status = Some(if next_quantity == submitted {
         "filled".to_string()
@@ -399,12 +395,14 @@ pub(super) fn reconcile_live_fill_records(
             .min(submitted_quantity.max(history.filled_qty));
         let previous_reference_price = fill.price;
         let actual_price = derive_order_history_price(history, previous_reference_price);
+        let fill_costs = costs.for_stock(&fill.stock_code, fill.venue.as_deref());
+        let is_sell = fill.side.eq_ignore_ascii_case("SELL");
         let breakdown = actual_fill_breakdown(
-            fill.side.eq_ignore_ascii_case("SELL"),
+            is_sell,
             actual_quantity,
             actual_price,
             history.total_filled_amount.max(fill.gross_amount.unwrap_or_default()),
-            &costs.for_stock(&fill.stock_code, fill.venue.as_deref()),
+            &fill_costs,
         );
 
         if fill.stock_name.trim().is_empty() && !history.stock_name.trim().is_empty() {
@@ -417,7 +415,7 @@ pub(super) fn reconcile_live_fill_records(
         fill.gross_amount = Some(breakdown.gross_amount);
         fill.fee_amount = breakdown.fee_amount;
         fill.tax_amount = breakdown.tax_amount;
-        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount);
+        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount, is_sell && fill_costs.sell_estimated);
         fill.slippage_amount = Some(
             previous_reference_price
                 .abs_diff(actual_price)
