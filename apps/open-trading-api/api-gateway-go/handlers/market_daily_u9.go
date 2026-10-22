@@ -7,18 +7,19 @@ import (
 )
 
 type dailyU9 struct {
-	RegularClose  *float64 `json:"regular_close"`
-	RegularVolume *float64 `json:"regular_volume"`
-	AfterHigh     *float64 `json:"after_high"`
-	AfterLow      *float64 `json:"after_low"`
-	AfterClose    *float64 `json:"after_close"`
-	Reason        string   `json:"reason"`
-	QuotedAt      *string  `json:"quoted_at"`
-	DisplayOnly   bool     `json:"display_only"`
+	RegularClose *float64 `json:"regular_close"`
+	AfterHigh    *float64 `json:"after_high"`
+	AfterLow     *float64 `json:"after_low"`
+	AfterClose   *float64 `json:"after_close"`
+	Reason       string   `json:"reason"`
+	QuotedAt     *string  `json:"quoted_at"`
+	DisplayOnly  bool     `json:"display_only"`
 }
 
 // 30m cache bars are complete aggregates of KIS 1m, and 16:00/20:00
-// are exact grid boundaries. Only the after window contributes; never add V.
+// are exact grid boundaries. Only after-window prices contribute. The daily V
+// is already the whole trading day (2026-10-22) and the official KIS spec has
+// no regular-only volume, so no volume is derived here.
 func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError string) *dailyU9 {
 	out := &dailyU9{Reason: fetchError, DisplayOnly: true}
 	if out.Reason == "" {
@@ -41,7 +42,7 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 		out.Reason = "애프터 조회 시각 확인 실패"
 		return out
 	}
-	h, l, c, v := b.H, b.L, b.C, 0.0
+	h, l, c := b.H, b.L, b.C
 	count := 0
 	var quoted *string
 	for _, bar := range r.Bars {
@@ -52,22 +53,15 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 		h = math.Max(h, m.High)
 		l = math.Min(l, m.Low)
 		c = m.Close
-		v += m.Volume
 		count++
 		quoted = bar.QuotedAt
 	}
 	// A healthy cache proves its selected window; missing after rows during
-	// elapsed trading time must still not be interpreted as zero volume.
+	// elapsed trading time are not evidence of an after-market price.
 	if count == 0 {
 		out.Reason = "데이터 없음"
 		return out
 	}
-	if v > b.V {
-		out.Reason = "조회 실패"
-		return out
-	}
-	regular := b.V - v
-	out.RegularVolume = &regular
 	out.AfterHigh = &h
 	out.AfterLow = &l
 	out.AfterClose = &c

@@ -63,7 +63,9 @@ func normalizeAuthoritativeTradingDate(raw string) (string, bool) {
 
 // Availability is evidence about this display response, never order authority.
 // Keep the capability producer separate: calendar eligibility alone cannot
-// certify an aftermarket close.
+// certify an aftermarket close. The only signal is observed J minute rows inside
+// the official KRX after-market window (16:00~20:00 from 2026-09-14); without
+// them the state stays unavailable/data_unavailable (not applied).
 func domesticAftermarketDisplaySupport(bars []dailyLiveCandle) *DomesticAftermarketSupport {
 	if len(bars) == 0 {
 		return domesticAftermarketSupport("", false)
@@ -75,7 +77,7 @@ func domesticAftermarketDisplaySupport(bars []dailyLiveCandle) *DomesticAftermar
 	}
 	out.Reason = "data_unavailable"
 	if last.DailyDisplay != nil && last.DailyDisplay.Reason == "" &&
-		last.DailyDisplay.AfterClose != nil && last.DailyDisplay.RegularVolume != nil {
+		last.DailyDisplay.AfterClose != nil {
 		out.State, out.Reason = "available", "applied"
 	}
 	return out

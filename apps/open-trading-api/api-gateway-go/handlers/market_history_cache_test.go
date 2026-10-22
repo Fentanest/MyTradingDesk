@@ -122,8 +122,6 @@ func TestP3CU9MeasuredFixture(t *testing.T) {
 		Symbol  string    `json:"symbol"`
 		Date    string    `json:"date"`
 		Total   float64   `json:"total_volume"`
-		After   float64   `json:"after_volume"`
-		Regular float64   `json:"regular_volume"`
 		Volumes []float64 `json:"after_half_hours"`
 	}
 	if json.Unmarshal(raw, &f) != nil {
@@ -145,13 +143,13 @@ func TestP3CU9MeasuredFixture(t *testing.T) {
 	}
 	r.Bars = append(r.Bars, p3cBar(day.Add(20*time.Hour).Unix(), 999999, "Closed"))
 	got := dailyU9FromMinutes(official, r, "")
-	if got.RegularVolume == nil || *got.RegularVolume != 11236638 || *got.RegularVolume != f.Regular || f.Total-*got.RegularVolume != f.After || *got.AfterHigh != 72000 || *got.AfterLow != 68000 || *got.AfterClose != 71500 || official.V != 11501250 {
+	if got.AfterHigh == nil || *got.AfterHigh != 72000 || *got.AfterLow != 68000 || *got.AfterClose != 71500 || official.V != 11501250 {
 		t.Fatalf("U9 %#v", got)
 	}
 	r.Health = "query_failed"
 	got = dailyU9FromMinutes(official, r, "")
-	if got.RegularVolume != nil || got.AfterClose != nil || got.Reason == "" || official.V != f.Total {
-		t.Fatal("unavailable volume fabricated", got)
+	if got.AfterClose != nil || got.Reason == "" || official.V != f.Total {
+		t.Fatal("unavailable after price fabricated", got)
 	}
 }
 
@@ -200,7 +198,8 @@ func TestP3CU9PublicRouteAndOfficialWeekly(t *testing.T) {
 			t.Fatal("official volume changed", row)
 		}
 		if period == "D" {
-			if calls != 2 || row["daily_display"].(map[string]any)["regular_volume"] != float64(11236638) {
+			display := row["daily_display"].(map[string]any)
+			if _, derived := display["regular_volume"]; calls != 2 || derived || display["after_close"] != float64(70500) {
 				t.Fatal(calls, row)
 			}
 		} else if calls != 1 || row["daily_display"] != nil {
@@ -262,11 +261,10 @@ func TestReviewP3CU9KeepsKRXAxis(t *testing.T) {
 		}
 		json.NewDecoder(r.Body).Decode(&input)
 		seen = input.Key.Axis
-		volume := 264612.0
+		b := p3cBar(day.Add(16*time.Hour).Unix(), 264612, "Closed")
 		if input.Key.Axis == "NX" {
-			volume = 800000
+			b.Candle.Close = 99999 // an NX after price must never reach KRX
 		}
-		b := p3cBar(day.Add(16*time.Hour).Unix(), volume, "Closed")
 		if missingAfter {
 			b.Candle.Ts = day.Add(9 * time.Hour).Unix()
 		}
@@ -276,18 +274,18 @@ func TestReviewP3CU9KeepsKRXAxis(t *testing.T) {
 	rows := []dailyLiveCandle{{Date: "20261002", O: 70000, H: 71000, L: 69000, C: 70500, V: 11501250}}
 	applyDailyU9(&Deps{RustEngine: server.URL}, "005930", rows, day.Add(21*time.Hour))
 	d := rows[0].DailyDisplay
-	if d.RegularVolume == nil {
+	if d.AfterClose == nil {
 		t.Fatalf("unexpected unavailable: %+v", d)
 	}
-	t.Logf("actual requested_axis=%s regular_volume=%.0f expected_J_regular=11236638", seen, *d.RegularVolume)
-	if seen != "J" || *d.RegularVolume != 11236638 {
+	t.Logf("actual requested_axis=%s after_close=%.0f expected_J_after_close=70500", seen, *d.AfterClose)
+	if seen != "J" || *d.AfterClose != 70500 {
 		t.Error("KRX J daily is mixed with NX after minutes")
 	}
 	// The current J slot contract can omit aftermarket. Even a healthy
-	// regular-only J response must leave U9 volume unavailable, with V intact.
+	// regular-only J response must leave the U9 after price unavailable, with V intact.
 	missingAfter = true
 	applyDailyU9(&Deps{RustEngine: server.URL}, "005930", rows, day.Add(21*time.Hour))
-	if seen != "J" || rows[0].DailyDisplay.RegularVolume != nil || rows[0].DailyDisplay.Reason == "" || rows[0].V != 11501250 {
+	if seen != "J" || rows[0].DailyDisplay.AfterClose != nil || rows[0].DailyDisplay.Reason == "" || rows[0].V != 11501250 {
 		t.Fatal("missing J after minutes replaced or treated as zero", seen, rows[0])
 	}
 }

@@ -200,7 +200,7 @@ func TestSWP12U9NoAfterIsNotRegularCloseAndRecovery(t *testing.T) {
 		official.DailyDisplay = dailyU9FromMinutes(official, r, "")
 		support := domesticAftermarketDisplaySupport([]dailyLiveCandle{official})
 		if health == "healthy" {
-			if support.State != "available" || *official.DailyDisplay.AfterClose != 1125000 || official.DailyDisplay.RegularClose != nil || *official.DailyDisplay.RegularVolume != 719916 || official.DailyDisplay.QuotedAt != nil {
+			if support.State != "available" || *official.DailyDisplay.AfterClose != 1125000 || official.DailyDisplay.RegularClose != nil || official.DailyDisplay.QuotedAt != nil {
 				t.Fatal(support, official.DailyDisplay)
 			}
 		} else if support.State == "available" || official.DailyDisplay.AfterClose != nil {
