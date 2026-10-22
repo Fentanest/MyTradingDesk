@@ -131,7 +131,7 @@ pub use self::model::{
     WatchBotDashboardResponse, WatchBotDashboardStockRow, WatchBotEquityPoint,
     WatchBotEffectivePolicyView, WatchBotEquityTailPoint, WatchBotEvent, WatchBotExecutionPlan,
     WatchBotExecutionPolicy,
-    WatchBotFill, WatchBotJobConfig, WatchBotJobRuntime, WatchBotJobSummary, WatchBotJournalEntry,
+    WatchBotFill, WatchBotFillFundTax, WatchBotJobConfig, WatchBotJobRuntime, WatchBotJobSummary, WatchBotJournalEntry,
     WatchBotOrderAttempt, WatchBotOrderTimelineEntry, WatchBotOwnedPosition,
     WatchBotOwnershipAdjustment, WatchBotOwnershipDiagnostic, WatchBotOwnershipIssue,
     WatchBotOwnershipLedger, WatchBotPerformanceSummary, WatchBotPersistedJob,

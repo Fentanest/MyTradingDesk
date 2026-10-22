@@ -41,6 +41,9 @@ type ResolveInput struct {
 	FXCurrencyPair     string
 	FXDirection        string
 	FXNotional         string
+	// AU-W-COST-F4: the listed ETF's tax type is confirmed exempt (KIS
+	// etf_txtn_type_cd mapped by contracts/kr-etf-tax-type-codes.json).
+	FundTaxExempt bool
 }
 
 type ObservedCommissionRate struct {
@@ -140,7 +143,7 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	notional := new(big.Rat).Mul(price, quantity)
 	// Holding/catalog inputs have no domestic-equity tax classification. See
 	// portfolio/model.go Holding and handlers/portfolio_source.go catalog mapping.
-	fundTaxUnknown := RequiresFundTaxType(input.Market, input.InstrumentType)
+	fundTaxUnknown := RequiresFundTaxType(input.Market, input.InstrumentType) && !input.FundTaxExempt
 	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
 	// Decision 12 (2026-10-22): every broker's ETF/ETN commission is its stock
 	// rate, so a fund's commission no longer needs an account override; the

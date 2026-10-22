@@ -24,6 +24,9 @@ pub(super) struct JobExecutionCostSettings {
     /// The sell charges include a published charge whose customer billing is
     /// unconfirmed (decision 12 「예상 비용」, e.g. US ETN SEC).
     pub(super) sell_estimated: bool,
+    /// AU-W-COST-F4: KR ETF/ETN fund income tax treatment (outside
+    /// `sell_charges`, which hold the confirmed components).
+    pub(super) fund_tax: super::cost_schedule::FundTax,
     pub(super) slippage_rate_pct: f64,
     /// Ledger units per displayed currency unit.
     pub(super) scale: u64,
@@ -38,6 +41,7 @@ impl JobExecutionCostSettings {
             commission: commission_pct.map(|pct| vec![user_pct_charge(pct, false, false)]),
             sell_charges: tax_pct.map(|pct| vec![user_pct_charge(pct, false, true)]),
             sell_estimated: false,
+            fund_tax: Default::default(),
             slippage_rate_pct,
             scale: 1,
         }
@@ -59,6 +63,28 @@ impl JobExecutionCostSettings {
         super::cost_schedule::charges_ledger_amount(self.sell_charges.as_deref()?, gross, quantity, self.scale)
     }
 
+    /// AU-W-COST-F4: the fill's fund-tax record for this cycle's facts. An
+    /// unread schedule keeps what the fill already recorded; the KOFIA
+    /// 과표기준가 of the fill's KST date is filled in once it is known.
+    pub(super) fn fund_tax_record(&self, recorded: Option<super::WatchBotFillFundTax>, timestamp: &str) -> Option<super::WatchBotFillFundTax> {
+        use super::cost_schedule::FundTax;
+        if self.sell_charges.is_none() {
+            return recorded;
+        }
+        let kind = match &self.fund_tax {
+            FundTax::None => return None,
+            FundTax::Unknown => "unknown",
+            FundTax::HoldingPeriod(_) => "holding_period",
+        };
+        let mut record = recorded
+            .filter(|record| record.kind == kind)
+            .unwrap_or_else(|| super::WatchBotFillFundTax { kind: kind.to_string(), ..Default::default() });
+        if let (None, FundTax::HoldingPeriod(basis)) = (&record.basis_price, &self.fund_tax) {
+            record.basis_price = super::cost_schedule::kst_date_key(timestamp).and_then(|date| basis.get(&date).cloned());
+        }
+        Some(record)
+    }
+
     /// Commission percent for estimates only; an unknown commission never
     /// reaches an order (the buy is held first).
     pub(super) fn commission_pct_estimate(&self) -> f64 {
@@ -67,20 +93,28 @@ impl JobExecutionCostSettings {
 }
 
 /// Fill note suffix: an unresolved cost component is 「비용 미확인」, a charge at
-/// the published rate whose billing is unconfirmed is 「예상 비용 포함」.
+/// the published rate whose billing is unconfirmed or an estimated tax is
+/// 「예상 비용 포함」. A label from an earlier cycle is replaced, not stacked.
 pub(super) fn cost_unknown_note(note: Option<String>, fee: Option<u64>, tax: Option<u64>, estimated: bool) -> Option<String> {
     let label = if fee.is_none() || tax.is_none() {
-        "비용 미확인"
+        Some("비용 미확인")
     } else if estimated {
-        "예상 비용 포함"
+        Some("예상 비용 포함")
     } else {
-        return note;
+        None
     };
-    Some(match note.filter(|text| !text.trim().is_empty()) {
-        Some(text) if text.ends_with(label) => text,
-        Some(text) => format!("{text} · {label}"),
-        None => label.to_string(),
-    })
+    cost_note(note, label)
+}
+
+fn cost_note(note: Option<String>, label: Option<&str>) -> Option<String> {
+    let mut parts = note
+        .unwrap_or_default()
+        .split(" · ")
+        .filter(|part| !part.trim().is_empty() && !matches!(*part, "비용 미확인" | "예상 비용 포함" | "증권사 정산 비용"))
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    parts.extend(label.map(str::to_string));
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[derive(Debug, Clone)]
@@ -127,11 +161,5 @@ pub(super) struct PendingOrderCandidate {
 /// AU-W-COST-F3: the broker's settled cost replaced the estimate; earlier
 /// estimate/unknown labels no longer describe the recorded amounts.
 pub(super) fn settled_cost_note(note: Option<String>) -> Option<String> {
-    let kept = note
-        .unwrap_or_default()
-        .split(" · ")
-        .filter(|part| !part.trim().is_empty() && *part != "비용 미확인" && *part != "예상 비용 포함" && *part != "증권사 정산 비용")
-        .collect::<Vec<_>>()
-        .join(" · ");
-    Some(if kept.is_empty() { "증권사 정산 비용".to_string() } else { format!("{kept} · 증권사 정산 비용") })
+    cost_note(note, Some("증권사 정산 비용"))
 }

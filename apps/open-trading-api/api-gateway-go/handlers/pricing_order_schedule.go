@@ -11,6 +11,7 @@ package handlers
 // Symbols are classified from the same core-owned masters (shared cache).
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ type orderScheduleItemDTO struct {
 	ListingBoard   string                      `json:"listing_board,omitempty"`
 	InstrumentType string                      `json:"instrument_type,omitempty"`
 	Schedule       *pricingmodel.OrderSchedule `json:"schedule,omitempty"`
+	// AU-W-COST-F4: domestic ETF sell-tax facts (tax type, 과표기준가 by date).
+	FundTax *etfTaxFacts `json:"fund_tax,omitempty"`
 }
 
 type orderScheduleDTO struct {
@@ -67,6 +70,16 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 	}
 	if len(symbols) == 0 || len(symbols) > maxOrderScheduleSymbols {
 		return errJSON(c, fiber.StatusUnprocessableEntity, "symbols are invalid")
+	}
+	// Civil trade dates (YYYYMMDD) whose 과표기준가 the caller needs.
+	basisDates := []string{}
+	for _, raw := range strings.Split(c.Query("basis_dates"), ",") {
+		if date := strings.TrimSpace(raw); len(date) == 8 && strings.Trim(date, "0123456789") == "" {
+			basisDates = append(basisDates, date)
+		}
+	}
+	if len(basisDates) > 31 {
+		return errJSON(c, fiber.StatusUnprocessableEntity, "basis_dates are invalid")
 	}
 	bundle, release, acquireErr := acquirePortfolioGeneration(c.UserContext(), deps)
 	if acquireErr != nil || bundle.PricingContract == nil || bundle.PricingSettings == nil || bundle.Refresh == nil {
@@ -109,6 +122,11 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 		holdings[index] = portfoliomodel.Holding{Market: market, Symbol: symbol}
 	}
 	enrichPortfolioHoldings(deps.DataRoot, holdings)
+	// KIS/KOFIA reads for ETF tax facts share one bound so the schedule answers
+	// within the core's client timeout; what is not read stays unknown.
+	factsCtx, cancelFacts := context.WithTimeout(c.UserContext(), 8*time.Second)
+	defer cancelFacts()
+	generalAccount := orderScheduleGeneralAccount(deps, broker)
 	for _, h := range holdings {
 		item := orderScheduleItemDTO{Symbol: h.Symbol, Status: "unclassified", ListingBoard: h.ListingBoard, InstrumentType: h.InstrumentType}
 		if h.InstrumentType == "" || (market == "kr" && h.ListingBoard == "") {
@@ -116,7 +134,16 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 			result.Items = append(result.Items, item)
 			continue
 		}
-		schedule := contract.OrderSchedule(pricingmodel.ScheduleInput{Broker: broker, Market: market, ListingBoard: h.ListingBoard, InstrumentType: h.InstrumentType, AccountType: accountType, CalculatedAt: calculatedAt, ObservedCommission: observed})
+		input := pricingmodel.ScheduleInput{Broker: broker, Market: market, ListingBoard: h.ListingBoard, InstrumentType: h.InstrumentType, AccountType: accountType, CalculatedAt: calculatedAt, ObservedCommission: observed}
+		if market == "kr" && h.InstrumentType == "ETF" {
+			facts := sharedETFTaxSource(deps).Facts(factsCtx, h.Symbol, basisDates, true)
+			if facts.TaxType == "holding_period" && !generalAccount {
+				// Decision 13: only an ordinary brokerage account is computed.
+				facts = etfTaxFacts{TaxType: "unknown", Code: facts.Code, Reason: "account_tax_type_unconfirmed"}
+			}
+			item.FundTax, input.FundTaxExempt = &facts, facts.TaxType == "exempt"
+		}
+		schedule := contract.OrderSchedule(input)
 		item.Status, item.Schedule = "classified", &schedule
 		result.Items = append(result.Items, item)
 	}
@@ -165,4 +192,15 @@ func orderScheduleAccount(refresh *portfoliomodel.RefreshCoordinator, settings *
 		return orderScheduleChoice{basis: "saved_settings", ref: refs[0]}, 0
 	}
 	return orderScheduleChoice{basis: "official_default"}, 0
+}
+
+// orderScheduleGeneralAccount: the executing account is an ordinary brokerage
+// (종합위탁) account. Only KIS names it (ACNT_PRDT_CD 01; pension accounts are
+// 22/29 with their own TRs); the other brokers' account tax type is unknown.
+func orderScheduleGeneralAccount(deps *Deps, broker string) bool {
+	if broker != "kis" || deps == nil || deps.Auth == nil || deps.Auth.Config() == nil {
+		return false
+	}
+	_, product := acctNumbers(deps.Auth.Config(), "prod")
+	return product == "01"
 }

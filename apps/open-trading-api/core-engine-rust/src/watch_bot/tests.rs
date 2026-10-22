@@ -771,6 +771,8 @@ fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
             "position_state".to_string(),
             serde_json::Value::String("long".to_string()),
         )]),
+        fund_tax: None,
+        cost_settled: false,
     }];
     let history = vec![GatewayOrderHistoryOrder {
         order_date: crate::util::today_kst_date().format("%Y%m%d").to_string(),

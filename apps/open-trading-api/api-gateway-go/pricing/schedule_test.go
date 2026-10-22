@@ -36,6 +36,13 @@ func TestOrderScheduleAccountTypeObservedAndUnpublishedSell(t *testing.T) {
 	if ls := contract.OrderSchedule(ScheduleInput{Broker: "ls", Market: "KR", ListingBoard: "KOSPI", InstrumentType: "ETF", CalculatedAt: at}); rate(ls.Commission["KRX"]) != "0.00015" || ls.SellStatus != "partial" {
 		t.Fatalf("LS KR ETF schedule=%#v", ls)
 	}
+	// AU-W-COST-F4: a confirmed exempt ETF has no pending fund tax: complete.
+	if exempt := contract.OrderSchedule(ScheduleInput{Broker: "ls", Market: "KR", ListingBoard: "KOSPI", InstrumentType: "ETF", CalculatedAt: at, FundTaxExempt: true}); exempt.SellStatus != "available" || len(exempt.SellCharges) == 0 || exempt.SellCharges[len(exempt.SellCharges)-1].ComponentID == "kr_fund_tax" {
+		t.Fatalf("exempt KR ETF schedule=%#v", exempt)
+	}
+	if exempt, err := contract.Resolve(ResolveInput{Broker: "ls", Market: "KR", ListingBoard: "KOSPI", InstrumentType: "ETF", VenueAxis: "KRX", Side: "sell", Currency: "KRW", Price: "10000", Quantity: "1", PurchaseAmount: "9000", CalculatedAt: at, ProjectionAsOf: at, FundTaxExempt: true}); err != nil || exempt.Status != "available" || exempt.TotalCost == nil {
+		t.Fatalf("exempt KR ETF sell=%#v err=%v", exempt, err)
+	}
 	// Decision 12: US ETF = stock commission + verified SEC; ETN SEC is an
 	// estimate (customer billing unconfirmed), never exempt, never a block.
 	spy := contract.OrderSchedule(ScheduleInput{Broker: "kiwoom", Market: "US", InstrumentType: "ETF", CalculatedAt: at})

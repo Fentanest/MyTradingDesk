@@ -79,6 +79,8 @@ pub(super) fn new_live_order_intent(
             realized_pnl: None,
             position_qty_after: row.strategy_qty,
             graph_state_updates,
+            fund_tax: None,
+            cost_settled: false,
         },
     }
 }
@@ -314,6 +316,9 @@ pub(super) fn apply_runtime_fill_event(
     let fill_costs = costs.for_stock(&fill.stock_code, fill.venue.as_deref());
     let is_sell = event_side.eq_ignore_ascii_case("SELL");
     let breakdown = actual_fill_breakdown(is_sell, next_quantity, weighted_price, next_gross, &fill_costs);
+    // A newer quantity has no settlement yet: the estimate applies again.
+    fill.cost_settled = false;
+    fill.fund_tax = fill_costs.fund_tax_record(fill.fund_tax.take(), &fill.timestamp);
     fill.quantity = next_quantity;
     fill.price = weighted_price.max(1);
     fill.amount = breakdown.total_amount;
@@ -408,9 +413,17 @@ pub(super) fn reconcile_live_fill_records(
         // AU-W-COST-F3: a broker-settled per-order cost replaces the estimate
         // (never added to it). Only KRW history rows carry it (scale 1).
         let settled = fill_costs.scale == 1 && history.fee_amount.is_some() && (!is_sell || history.tax_amount.is_some());
+        // AU-W-COST-F4: settled amounts stand until the quantity changes; an
+        // estimate (incl. the fund tax) is never put back over them.
+        let keep_settled = !settled && fill.cost_settled && actual_quantity == fill.quantity;
         if settled {
             breakdown.fee_amount = history.fee_amount;
             breakdown.tax_amount = if is_sell { history.tax_amount } else { Some(history.tax_amount.unwrap_or_default()) };
+            estimated = false;
+            fill.fund_tax = None;
+        } else if keep_settled {
+            breakdown.fee_amount = fill.fee_amount;
+            breakdown.tax_amount = fill.tax_amount;
             estimated = false;
         } else if actual_quantity == fill.quantity {
             // A cost unresolved this cycle (e.g. the schedule read failed) does
@@ -422,6 +435,10 @@ pub(super) fn reconcile_live_fill_records(
             .gross_amount
             .saturating_add(breakdown.fee_amount.unwrap_or_default())
             .saturating_add(breakdown.tax_amount.unwrap_or_default());
+        if !settled && !keep_settled {
+            fill.fund_tax = fill_costs.fund_tax_record(fill.fund_tax.take(), &fill.timestamp);
+        }
+        fill.cost_settled = settled || keep_settled;
 
         if fill.stock_name.trim().is_empty() && !history.stock_name.trim().is_empty() {
             fill.stock_name = history.stock_name.clone();
@@ -433,8 +450,11 @@ pub(super) fn reconcile_live_fill_records(
         fill.gross_amount = Some(breakdown.gross_amount);
         fill.fee_amount = breakdown.fee_amount;
         fill.tax_amount = breakdown.tax_amount;
-        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount, estimated);
-        if settled {
+        // The fund tax state is the one the last row rebuild recorded.
+        let fund_tax_unknown = is_sell && fill.fund_tax.as_ref().is_some_and(|record| record.estimate.is_none());
+        let fund_tax_estimated = is_sell && fill.fund_tax.as_ref().is_some_and(|record| record.estimate.is_some());
+        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount.filter(|_| !fund_tax_unknown), estimated || fund_tax_estimated);
+        if fill.cost_settled {
             fill.note = settled_cost_note(fill.note.take());
         }
         fill.slippage_amount = Some(
@@ -473,7 +493,8 @@ pub(super) fn apply_reconciled_fill_to_row(
 
     match side {
         Side::Buy => {
-            super::ledger::add_cost_reserve(row, super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, 0, fill.fee_amount.is_none(), false));
+            super::ledger::add_cost_reserve(row, super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, 0, fill.fee_amount.is_none(), false, false));
+            super::ledger::fund_tax_on_buy(row, previous_qty, quantity, fill.fund_tax.as_ref());
             let total_cost = gross_amount
                 .saturating_add(fee_amount)
                 .saturating_add(tax_amount);
@@ -500,12 +521,17 @@ pub(super) fn apply_reconciled_fill_to_row(
             let gross = proportional_amount(gross_amount, closable_qty, quantity);
             let fee = proportional_amount(fee_amount, closable_qty, quantity);
             let tax = proportional_amount(tax_amount, closable_qty, quantity);
-            let net_amount = gross.saturating_sub(fee.saturating_add(tax));
+            let (fund_tax, fund_tax_unknown) = super::ledger::fund_tax_on_sell(row, previous_qty, closable_qty, fill.fund_tax.as_mut(), gross as i64 - closed_cost as i64);
+            let net_amount = gross.saturating_sub(fee.saturating_add(tax).saturating_add(fund_tax));
             let remaining_qty = previous_qty.saturating_sub(closable_qty);
             let remaining_cost = previous_cost.saturating_sub(closed_cost);
             let pnl = net_amount as i64 - closed_cost as i64;
-            // Confirmed amounts only; unknown components become a reserve.
-            let reserve = super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross, pnl, fill.fee_amount.is_none(), fill.tax_amount.is_none());
+            // Confirmed and estimated amounts; unknown components become a reserve.
+            let reserve = super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross, pnl, fill.fee_amount.is_none(), fill.tax_amount.is_none(), fund_tax_unknown);
+            if fill.fund_tax.is_some() {
+                let estimated = fill.fund_tax.as_ref().is_some_and(|record| record.estimate.is_some());
+                fill.note = cost_unknown_note(fill.note.take(), fill.fee_amount, fill.tax_amount.filter(|_| !fund_tax_unknown), estimated);
+            }
             super::ledger::add_cost_reserve(row, reserve);
 
             row.strategy_qty = Some(remaining_qty);
@@ -878,6 +904,11 @@ mod tests {
         let unread = super::super::cost_schedule::JobCostPolicy::default();
         reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &unread);
         assert_eq!((fill.fee_amount, fill.tax_amount), (Some(50), Some(700)));
+        // F4: a later cycle with a readable schedule (no settlement in the
+        // history row) keeps the settled amounts; no estimate is put back.
+        reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &estimate);
+        assert_eq!((fill.fee_amount, fill.tax_amount, fill.cost_settled), (Some(50), Some(700), true));
+        assert_eq!(fill.note.as_deref(), Some("증권사 정산 비용"));
     }
 
     fn intent(account: &str) -> WatchBotFill {

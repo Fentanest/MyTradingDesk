@@ -544,6 +544,8 @@ fn fold_terminal_fills(job: &mut WatchBotPersistedJob, money: WatchBotMoney) {
         // not leave its close quantity and realized result behind on a clone.
         job.fills[fill_index].position_qty_after = fill.position_qty_after;
         job.fills[fill_index].realized_pnl = fill.realized_pnl;
+        job.fills[fill_index].fund_tax = fill.fund_tax.clone();
+        job.fills[fill_index].note = fill.note.clone();
         job.ownership.performance.cash_balance =
             apply_cash_delta(job.ownership.performance.cash_balance, cash_delta);
         job.ownership.compacted_fill_ids.push(key);
@@ -652,6 +654,7 @@ fn overwrite_accounting_fields(row: &mut WatchBotStockRuntime, accounting: &Watc
     row.strategy_market_value = accounting.strategy_market_value;
     row.strategy_realized_pnl = accounting.strategy_realized_pnl;
     row.strategy_cost_reserve = accounting.strategy_cost_reserve;
+    row.strategy_tax_basis = accounting.strategy_tax_basis;
     row.strategy_unrealized_pnl = accounting.strategy_unrealized_pnl;
     row.strategy_closed_trades = accounting.strategy_closed_trades;
     row.strategy_winning_trades = accounting.strategy_winning_trades;
@@ -665,6 +668,7 @@ fn reset_accounting_fields(row: &mut WatchBotStockRuntime) {
     row.strategy_market_value = Some(0);
     row.strategy_realized_pnl = Some(0);
     row.strategy_cost_reserve = None;
+    row.strategy_tax_basis = None;
     row.strategy_unrealized_pnl = Some(0);
     row.strategy_closed_trades = 0;
     row.strategy_winning_trades = 0;
@@ -1832,6 +1836,8 @@ pub(super) fn admit_ownership_symbol(
             }
             let average_ledger = money.to_ledger(avg_entry_price);
             accounting.strategy_qty = Some(quantity);
+            // An admitted quantity has no known acquisition 과표 (AU-W-COST-F4).
+            accounting.strategy_tax_basis = None;
             accounting.strategy_avg_entry_price = Some(avg_entry_price);
             accounting.strategy_cost_amount = Some(average_ledger.saturating_mul(quantity));
             if let Some(price) = accounting

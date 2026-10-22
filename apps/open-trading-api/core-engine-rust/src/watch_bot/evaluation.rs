@@ -715,6 +715,7 @@ impl WatchBotManager {
                     execution_settings.costs.broker(),
                     market,
                     &symbols,
+                    &super::cost_schedule::fund_tax_basis_dates(&updated.fills),
                 )
                 .await
                 {

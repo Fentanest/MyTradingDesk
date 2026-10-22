@@ -13,9 +13,11 @@
 //!
 //! Unknown is never 0: an unread schedule, an unclassified symbol or an
 //! unpublished row leaves the component `None`. New buys are held; sells and
-//! exits continue and record that component as unknown. KR ETF/ETN fund income
-//! tax is unknown as in the gateway (`partial`): the buy is allowed on a known
-//! commission and the sell records its tax as unknown.
+//! exits continue and record that component as unknown. A `partial` schedule
+//! (KR ETF/ETN fund income tax pending) keeps its confirmed components; the
+//! fund tax alone is estimated (AU-W-COST-F4: a 보유기간 과세 ETF with KOFIA
+//! 과표기준가 at buy and sell) or recorded as unknown. The buy is allowed on a
+//! known commission (decision 12).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -74,6 +76,8 @@ struct RuleCharge {
 #[derive(Debug, Clone, Deserialize)]
 struct ScheduledCharge {
     #[serde(default)]
+    component_id: String,
+    #[serde(default)]
     status: String,
     #[serde(default)]
     charge: Option<ChargeFields>,
@@ -96,6 +100,37 @@ struct ScheduleItem {
     instrument_type: String,
     #[serde(default)]
     schedule: Option<OrderSchedule>,
+    /// AU-W-COST-F4: KR ETF tax facts (handlers/etf_tax_source.go).
+    #[serde(default)]
+    fund_tax: Option<FundTaxFacts>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct FundTaxFacts {
+    /// exempt | holding_period | unknown
+    #[serde(default)]
+    tax_type: String,
+    /// KOFIA 과표기준가 by KST date (YYYYMMDD) as decimal text.
+    #[serde(default, rename = "basis_by_date")]
+    basis_by_date: HashMap<String, String>,
+    #[serde(default)]
+    rate: String,
+}
+
+/// Withholding on a 보유기간 과세 ETF gain: 배당소득세 14% + 지방소득세 1.4%
+/// (contracts/kr-etf-tax-type-codes.json `withholding_rate`).
+pub(super) const FUND_TAX_RATE: &str = "0.154";
+
+/// How one order's KR ETF/ETN fund income tax is known.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) enum FundTax {
+    /// Not applicable (stock, exempt ETF, user-entered tax) or not read.
+    #[default]
+    None,
+    /// Applies, treatment unknown (unmapped code, ETN, KIS/KOFIA unavailable).
+    Unknown,
+    /// 보유기간 과세 with KOFIA 과표기준가 by KST date.
+    HoldingPeriod(Arc<HashMap<String, String>>),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -269,11 +304,14 @@ pub(super) fn user_pct_charge(pct: f64, us: bool, sell_charge: bool) -> ChargeFi
 /// (FINRA TAF for the four brokers) charges nothing; an `estimated` component
 /// (decision 12: billing unconfirmed, e.g. US ETN SEC) is charged at its
 /// published rate and flagged; anything else is unknown.
-fn scheduled_sell_charges(schedule: &OrderSchedule) -> Option<(Vec<ChargeFields>, bool)> {
+/// The third value: the fund income tax component is pending (`partial`).
+fn scheduled_sell_charges(schedule: &OrderSchedule) -> Option<(Vec<ChargeFields>, bool, bool)> {
     let mut charges = Vec::new();
     let mut estimated = false;
+    let mut fund_tax_pending = false;
     for component in &schedule.sell_charges {
         match (&component.charge, component.status.as_str()) {
+            (None, "unavailable") if component.component_id == "kr_fund_tax" && schedule.sell_status == "partial" => fund_tax_pending = true,
             (Some(fields), "resolved" | "observed" | "not_applicable") => charges.push(fields.clone()),
             (Some(fields), "estimated") => {
                 estimated = true;
@@ -283,7 +321,50 @@ fn scheduled_sell_charges(schedule: &OrderSchedule) -> Option<(Vec<ChargeFields>
             _ => return None,
         }
     }
-    Some((charges, estimated))
+    Some((charges, estimated, fund_tax_pending))
+}
+
+/// AU-W-COST-F4: estimated withholding on a 보유기간 과세 ETF sell, in KRW:
+/// floor(15.4% x max(0, min(gain, 과표 증분))), 과표 증분 = sell-date 과표기준가 x
+/// quantity - the closed quantity's acquisition 과표 (1/100 KRW). The gain is
+/// the realized gain before this sell's fund tax. None if a basis is missing.
+pub(super) fn fund_tax_estimate(sell_basis_price: &str, quantity: u64, closed_basis_centi: u64, gain: i64) -> Option<u64> {
+    let sell_centi = Q::parse(sell_basis_price)?.mul(Q::new(i128::from(quantity) * 100, 1));
+    let increase_centi = sell_centi.n.div_euclid(sell_centi.d) - i128::from(closed_basis_centi);
+    let taxable_centi = increase_centi.min(i128::from(gain) * 100).max(0);
+    let tax = Q::new(taxable_centi, 100).mul(Q::parse(FUND_TAX_RATE)?);
+    u64::try_from(tax.n.div_euclid(tax.d)).ok()
+}
+
+/// KST calendar date (YYYYMMDD) of an RFC3339 fill timestamp.
+pub(super) fn kst_date_key(timestamp: &str) -> Option<String> {
+    let kst = chrono::FixedOffset::east_opt(9 * 3600)?;
+    Some(chrono::DateTime::parse_from_rfc3339(timestamp.trim()).ok()?.with_timezone(&kst).format("%Y%m%d").to_string())
+}
+
+/// Every KST date the fills still need a 과표기준가 for, plus today (the
+/// gateway reads the KOFIA list once per day and the fund history for
+/// earlier dates).
+pub(super) fn fund_tax_basis_dates(fills: &[super::WatchBotFill]) -> Vec<String> {
+    let today = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).expect("KST offset")).format("%Y%m%d").to_string();
+    let mut dates = fills
+        .iter()
+        .filter(|fill| fill.fund_tax.as_ref().is_some_and(|record| record.kind == "holding_period" && record.basis_price.is_none()))
+        .filter_map(|fill| kst_date_key(&fill.timestamp))
+        .filter(|date| *date != today)
+        .collect::<Vec<_>>();
+    // The gateway takes at most 31 dates: today and the 30 latest missing.
+    dates.sort_unstable_by(|left, right| right.cmp(left));
+    dates.dedup();
+    dates.truncate(30);
+    dates.push(today);
+    dates
+}
+
+/// 과표기준가 x quantity in 1/100 KRW (floor).
+pub(super) fn tax_basis_centi(basis_price: &str, quantity: u64) -> Option<u64> {
+    let amount = Q::parse(basis_price)?.mul(Q::new(i128::from(quantity) * 100, 1));
+    u64::try_from(amount.n.div_euclid(amount.d)).ok()
 }
 
 /// AU-W-COST-F3: conservative upper bound (ledger units) of cost components a
@@ -297,7 +378,9 @@ fn scheduled_sell_charges(schedule: &OrderSchedule) -> Option<(Vec<ChargeFields>
 ///   most the gain of a taxable ETF/ETN).
 /// - US sell charges: SEC 0.00206% of gross rounded up to a cent (the four
 ///   brokers do not pass FINRA TAF through).
-pub(super) fn unconfirmed_cost_bound(us: bool, scale: u64, gross: u64, gain: i64, fee_unknown: bool, tax_unknown: bool) -> u64 {
+/// - fund tax only (KR ETF/ETN `partial`, confirmed components known): 15.4% of
+///   a positive gain.
+pub(super) fn unconfirmed_cost_bound(us: bool, scale: u64, gross: u64, gain: i64, fee_unknown: bool, tax_unknown: bool, fund_tax_unknown: bool) -> u64 {
     let ceil = |numerator: u128, denominator: u128| numerator.div_ceil(denominator);
     let gross = u128::from(gross);
     let mut bound: u128 = 0;
@@ -311,8 +394,20 @@ pub(super) fn unconfirmed_cost_bound(us: bool, scale: u64, gross: u64, gain: i64
         } else {
             bound += ceil(gross * 2, 1_000) + ceil(u128::from(gain.max(0) as u64) * 154, 1_000);
         }
+    } else if fund_tax_unknown {
+        bound += ceil(u128::from(gain.max(0) as u64) * 154, 1_000);
     }
     u64::try_from(bound).unwrap_or(u64::MAX)
+}
+
+fn fund_tax_of(item: &ScheduleItem) -> FundTax {
+    match item.fund_tax.as_ref() {
+        // A rate other than the one this ledger computes stays unknown.
+        Some(facts) if facts.tax_type == "holding_period" && facts.rate == FUND_TAX_RATE => {
+            FundTax::HoldingPeriod(Arc::new(facts.basis_by_date.clone()))
+        }
+        _ => FundTax::Unknown,
+    }
 }
 
 fn venue_axis(value: &str) -> Option<&'static str> {
@@ -420,20 +515,25 @@ impl JobCostPolicy {
             Some(_) => None,
             None => item.and_then(|(item, schedule)| self.scheduled_commission(item, schedule, venue)),
         };
-        // A `partial` schedule (KR ETF/ETN fund income tax unknown) leaves the
-        // sell charges unknown; that never blocks a buy (decision 12).
-        let (sell_charges, sell_estimated) = match self.tax_override {
-            Some(pct) if self.us.is_some() => (Some(vec![user_pct_charge(pct, us, true)]), false),
-            Some(_) => (None, false),
-            None => match item.filter(|(_, schedule)| schedule.sell_status == "available").and_then(|(_, schedule)| scheduled_sell_charges(schedule)) {
-                Some((charges, estimated)) => (Some(charges), estimated),
-                None => (None, false),
+        // A `partial` schedule keeps its confirmed components; only the fund
+        // income tax is pending, estimated or unknown. Never blocks a buy
+        // (decision 12).
+        let (sell_charges, sell_estimated, fund_tax) = match self.tax_override {
+            Some(pct) if self.us.is_some() => (Some(vec![user_pct_charge(pct, us, true)]), false, FundTax::None),
+            Some(_) => (None, false, FundTax::None),
+            None => match item
+                .filter(|(_, schedule)| matches!(schedule.sell_status.as_str(), "available" | "partial"))
+                .and_then(|(item, schedule)| scheduled_sell_charges(schedule).map(|charges| (item, charges)))
+            {
+                Some((item, (charges, estimated, pending))) => (Some(charges), estimated, if pending { fund_tax_of(item) } else { FundTax::None }),
+                None => (None, false, FundTax::None),
             },
         };
         JobExecutionCostSettings {
             commission,
             sell_charges,
             sell_estimated,
+            fund_tax,
             // 10/22 decision 2: slippage applies only when the user enters it.
             slippage_rate_pct: self.slippage_override.unwrap_or(0.0),
             scale: if us { super::WatchBotMoney::USD.scale } else { super::WatchBotMoney::KRW.scale },
@@ -504,7 +604,7 @@ mod tests {
                     {"status":"resolved","charge":{"notional_rate":"0.0005","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}}]}},
             {"symbol":"069500","status":"classified","listing_board":"KOSPI","instrument_type":"ETF","schedule":{
                 "commission":{"KRX":{"status":"resolved","charge":{"notional_rate":"0.00015","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}}},
-                "sell_status":"partial","sell_charges":[{"status":"not_applicable","charge":{"notional_rate":"0","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}},{"status":"unavailable"}]}},
+                "sell_status":"partial","sell_charges":[{"component_id":"kr_transaction_tax","status":"not_applicable","charge":{"notional_rate":"0","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}},{"component_id":"kr_fund_tax","status":"unavailable"}]}},
             {"symbol":"999999","status":"unclassified","reason":"instrument_master_missing"}
         ]}})).unwrap()
     }
@@ -528,10 +628,12 @@ mod tests {
         assert_eq!(policy.for_stock("005930", None).fee_amount(1_000_000, 1), Some(145));
         let (krx_bps, nxt_bps) = policy.venue_fee_bps("005930").unwrap();
         assert!((krx_bps - 1.0).abs() < 1e-9 && (nxt_bps - 1.45).abs() < 1e-9);
-        // KR ETF: commission known, fund income tax unknown -> buy allowed (decision 12), sell tax unknown.
+        // KR ETF `partial`: commission known, the transaction-tax exemption (0)
+        // is kept, only the fund income tax is unknown; the buy is allowed (decision 12).
         let etf = policy.for_stock("069500", None);
         assert_eq!(etf.fee_amount(1_000_000, 1), Some(150));
-        assert_eq!(etf.sell_tax_amount(1_000_000, 1), None);
+        assert_eq!(etf.sell_tax_amount(1_000_000, 1), Some(0));
+        assert_eq!(etf.fund_tax, FundTax::Unknown);
         assert!(etf.buy_allowed());
         // Unclassified symbol and an unread schedule stay unknown.
         for costs in [policy.for_stock("999999", None), JobCostPolicy { us: Some(false), ..JobCostPolicy::default() }.for_stock("005930", None)] {
@@ -576,13 +678,16 @@ mod tests {
     #[test]
     fn unconfirmed_cost_bound_is_conservative() {
         // KR: 0.20% of 1,000,000 + 15.4% of a 100,000 gain.
-        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, 100_000, false, true), 2_000 + 15_400);
+        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, 100_000, false, true, false), 2_000 + 15_400);
+        // KR ETF fund tax only (confirmed components known): 15.4% of the gain, nothing on a loss.
+        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, 100_000, false, false, true), 15_400);
+        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, -1, false, false, true), 0);
         // KR commission unknown only: 0.5%.
-        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, -5, true, false), 5_000);
+        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, -5, true, false, false), 5_000);
         // US $1,000 (ledger 1e-4): SEC 0.0206 rounds up to $0.03; a $1 sell still owes a cent.
-        assert_eq!(unconfirmed_cost_bound(true, 10_000, 10_000_000, 0, false, true), 300);
-        assert_eq!(unconfirmed_cost_bound(true, 10_000, 10_000, 0, false, true), 100);
-        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, 0, false, false), 0);
+        assert_eq!(unconfirmed_cost_bound(true, 10_000, 10_000_000, 0, false, true, false), 300);
+        assert_eq!(unconfirmed_cost_bound(true, 10_000, 10_000, 0, false, true, false), 100);
+        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, 0, false, false, false), 0);
     }
 
     #[test]
@@ -631,5 +736,46 @@ mod tests {
         assert_eq!(outcome.fill.realized_pnl, Some(0));
         assert_eq!(row.strategy_cost_reserve, Some(3_500 + 1_400));
         assert_eq!((row.strategy_winning_trades, row.strategy_losing_trades), (0, 1));
+    }
+
+    // AU-W-COST-F4: a 보유기간 과세 ETF bought at 과표 10,000.00 and sold at
+    // 과표 10,500.00 (KOFIA, by fill date). Price gain 100,000 > 과표 증분
+    // 50,000 -> 15.4% x 50,000 = 7,700 estimated; an exempt ETF owes nothing
+    // and a missing basis keeps the tax unknown (bound 15.4% of the gain only,
+    // so a winning trade stays a win).
+    #[test]
+    fn holding_period_etf_sell_tax_is_estimated_from_kofia_basis() {
+        let today = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap()).format("%Y%m%d").to_string();
+        let response = |basis: Option<&str>| -> OrderScheduleResponse {
+            let basis_by_date = basis.map(|value| serde_json::json!({ today.clone(): value })).unwrap_or(serde_json::json!({}));
+            serde_json::from_value(serde_json::json!({"data":{"items":[
+                {"symbol":"379800","status":"classified","listing_board":"KOSPI","instrument_type":"ETF",
+                 "fund_tax":{"tax_type":"holding_period","code":"02","basis_by_date":basis_by_date,"rate":"0.154"},
+                 "schedule":{"commission":{"KRX":{"status":"resolved","charge":{"notional_rate":"0","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}}},
+                    "sell_status":"partial","sell_charges":[
+                        {"component_id":"kr_transaction_tax","status":"not_applicable","charge":{"notional_rate":"0","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}},
+                        {"component_id":"kr_fund_tax","status":"unavailable"}]}}
+            ]}})).unwrap()
+        };
+        let policy = |basis: Option<&str>| JobCostPolicy { broker: "kis".into(), us: Some(false), ..JobCostPolicy::default() }.with_schedule(response(basis));
+        let fill = |row: &mut super::super::WatchBotStockRuntime, side, price: f64, basis: Option<&str>| {
+            super::super::ledger::apply_strategy_fill_to_row(row, side, 100, price, super::super::WatchBotMoney::KRW, &policy(basis).for_stock("379800", None), true, None, None, Default::default())
+        };
+        let mut row = super::super::WatchBotStockRuntime { code: "379800".into(), ..Default::default() };
+        fill(&mut row, super::super::Side::Buy, 20_000.0, Some("10000.00"));
+        assert_eq!(row.strategy_tax_basis, Some(100_000_000));
+        let sell = fill(&mut row, super::super::Side::Sell, 21_000.0, Some("10500.00")).fill;
+        assert_eq!(sell.fund_tax.as_ref().and_then(|record| record.estimate), Some(7_700));
+        assert_eq!((sell.tax_amount, sell.realized_pnl), (Some(0), Some(100_000 - 7_700)));
+        assert_eq!(sell.note.as_deref(), Some("예상 비용 포함"));
+        assert_eq!((row.strategy_cost_reserve, row.strategy_tax_basis), (None, None));
+
+        // Sell-date 과표 missing: unknown, bound = 15.4% of the 100,000 gain; still a win.
+        let mut row = super::super::WatchBotStockRuntime { code: "379800".into(), ..Default::default() };
+        fill(&mut row, super::super::Side::Buy, 20_000.0, Some("10000.00"));
+        let sell = fill(&mut row, super::super::Side::Sell, 21_000.0, None).fill;
+        assert_eq!((sell.tax_amount, sell.realized_pnl, sell.note.as_deref()), (Some(0), Some(100_000), Some("비용 미확인")));
+        assert_eq!(row.strategy_cost_reserve, Some(15_400));
+        assert_eq!((row.strategy_winning_trades, row.strategy_losing_trades), (1, 0));
     }
 }

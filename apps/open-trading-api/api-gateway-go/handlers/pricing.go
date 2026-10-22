@@ -665,6 +665,12 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				continue
 			}
 			resolveInput := pricingmodel.ResolveInput{Broker: account.Broker, Market: strings.ToUpper(h.Market), ListingBoard: h.ListingBoard, InstrumentType: h.InstrumentType, AccountType: accountType, VenueAxis: venue, Side: "sell", Currency: h.Currency, Price: price.Price, Quantity: strconv.FormatFloat(h.Quantity, 'f', -1, 64), PurchaseAmount: portfoliomodel.ExactDecimal(purchase), CalculatedAt: calculatedAt, ProjectionAsOf: price.QuotedAt, PriceDateBasis: price.DateBasis, ValuationBasis: basis, Observed: observedHoldingCost(h), ObservedCommission: observedAccountCommission(account, h.Market)}
+			if h.Market == "kr" && h.InstrumentType == "ETF" {
+				// AU-W-COST-F4: cached facts only (projections never call out). A
+				// holding-period ETF stays partial: the holding's 과표 at
+				// acquisition is not in the portfolio read model.
+				resolveInput.FundTaxExempt = sharedETFTaxSource(deps).Facts(ctx, h.Symbol, nil, false).TaxType == "exempt"
+			}
 			resolved, e := contract.Resolve(resolveInput)
 			if e != nil {
 				row.Reason = "calculation_unavailable"

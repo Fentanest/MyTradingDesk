@@ -1,5 +1,6 @@
 import type {
   WatchBotEquityPoint,
+  WatchBotFill,
   WatchBotPersistedJob,
 } from "@/types/watch-bot";
 import { PNL_DOWN_HEX, PNL_UP_HEX } from "./pnl";
@@ -74,6 +75,8 @@ export interface WatchBotAnalyticsReport {
     other: {
       totalFees: number;
       totalTaxes: number;
+      /** totalTaxes 중 예상 세액(국내 ETF 보유기간 과세, 정산 전). */
+      totalTaxEstimate: number;
       /** 체결은 있는데 수수료·매도 세금을 확인하지 못한 건수(합계에서 빠져 있음). */
       costUnconfirmedFills: number;
       /** 그 미확인 비용의 보수적 상한 합(코어 장부 strategy_cost_reserve). */
@@ -435,15 +438,21 @@ export function buildWatchBotAnalyticsReport(
     (sum, fill) => sum + (fill.fee_amount || 0),
     0,
   );
-  const totalTaxes = job.fills.reduce(
-    (sum, fill) => sum + (fill.tax_amount || 0),
+  const isSell = (fill: WatchBotFill) => fill.side.toUpperCase() === "SELL";
+  const totalTaxEstimate = job.fills.reduce(
+    (sum, fill) => sum + (isSell(fill) ? fill.fund_tax?.estimate || 0 : 0),
     0,
   );
+  const totalTaxes =
+    job.fills.reduce((sum, fill) => sum + (fill.tax_amount || 0), 0) +
+    totalTaxEstimate;
   const costUnconfirmedFills = job.fills.filter(
     (fill) =>
       (fill.quantity || 0) > 0 &&
       (fill.fee_amount == null ||
-        (fill.side.toUpperCase() === "SELL" && fill.tax_amount == null)),
+        (isSell(fill) &&
+          (fill.tax_amount == null ||
+            (fill.fund_tax != null && fill.fund_tax.estimate == null)))),
   ).length;
   const totalSlippage = job.fills.reduce(
     (sum, fill) => sum + (fill.slippage_amount || 0),
@@ -543,6 +552,7 @@ export function buildWatchBotAnalyticsReport(
       other: {
         totalFees,
         totalTaxes,
+        totalTaxEstimate,
         costUnconfirmedFills,
         costUnconfirmedReserve: (job.stocks || []).reduce((sum, stock) => sum + (stock.strategy_cost_reserve || 0), 0),
         totalSlippage,

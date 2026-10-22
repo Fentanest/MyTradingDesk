@@ -1040,6 +1040,27 @@ pub struct WatchBotFill {
     pub position_qty_after: Option<u64>,
     #[serde(default)]
     pub graph_state_updates: BTreeMap<String, Value>,
+    /// AU-W-COST-F4: KR ETF/ETN fund income tax on this fill (None = not
+    /// applicable: stock, exempt ETF, user-entered tax, or settled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fund_tax: Option<WatchBotFillFundTax>,
+    /// AU-W-COST-F4: fee/tax are the broker's settled amounts; later cycles
+    /// never put an estimate back over them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_settled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WatchBotFillFundTax {
+    /// "holding_period" (보유기간 과세, estimated) | "unknown".
+    pub kind: String,
+    /// KOFIA 과표기준가 per share on the fill's KST date (decimal text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis_price: Option<String>,
+    /// Sell only: estimated withholding (KRW). None = not computable (the
+    /// fill records it as unknown and the breakers hold a bound).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1364,6 +1385,10 @@ pub struct WatchBotStockRuntime {
     /// and subtracted from equity by the loss breakers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy_cost_reserve: Option<u64>,
+    /// AU-W-COST-F4: KOFIA 과표기준가 at acquisition of the held quantity, in
+    /// 1/100 KRW (None = some held share has no known basis).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_tax_basis: Option<u64>,
     #[serde(default)]
     pub strategy_unrealized_pnl: Option<i64>,
     #[serde(default)]

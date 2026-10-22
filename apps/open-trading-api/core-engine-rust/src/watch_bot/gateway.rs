@@ -265,6 +265,7 @@ pub(super) async fn fetch_gateway_balance_summary(
 
 /// AU-W-COST-F1: the executing broker's order cost schedule for these symbols
 /// (account settings > observed rate > official default, applied by the gateway).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn fetch_gateway_order_schedule(
     client: &reqwest::Client,
     gateway_base: &str,
@@ -273,15 +274,17 @@ pub(super) async fn fetch_gateway_order_schedule(
     broker: &str,
     market: &str,
     symbols: &[String],
+    basis_dates: &[String],
 ) -> Result<super::cost_schedule::OrderScheduleResponse, String> {
     let mut merged: Option<super::cost_schedule::OrderScheduleResponse> = None;
     for chunk in symbols.chunks(200) {
         let url = format!(
-            "{}/api/portfolio/pricing/order-schedule?broker={}&market={}&symbols={}",
+            "{}/api/portfolio/pricing/order-schedule?broker={}&market={}&symbols={}&basis_dates={}",
             gateway_base.trim_end_matches('/'),
             broker,
             market,
             chunk.join(","),
+            basis_dates.join(","),
         );
         let parsed: super::cost_schedule::OrderScheduleResponse =
             gateway_get_json(client, url, user_id, mode, "체결 비용표").await?;

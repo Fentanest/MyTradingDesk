@@ -7,7 +7,7 @@ use crate::graph_runtime::state::{
 };
 
 use super::lifecycle::now_rfc3339;
-use super::{JobExecutionCostSettings, Side, WatchBotFill, WatchBotMoney, WatchBotStockRuntime};
+use super::{JobExecutionCostSettings, Side, WatchBotFill, WatchBotFillFundTax, WatchBotMoney, WatchBotStockRuntime};
 
 pub(super) struct StrategyFillOutcome {
     pub cash_delta: i64,
@@ -60,6 +60,9 @@ pub(super) fn apply_strategy_fill_to_row(
     let previous_cost = row.strategy_cost_amount.unwrap_or_default();
     let mut realized_pnl = None;
     let cash_delta;
+    let timestamp = now_rfc3339();
+    let mut fund_tax = settings.fund_tax_record(None, &timestamp);
+    let mut fund_tax_unknown = false;
     let mut filled_quantity = quantity;
     let slippage_rate = (settings.slippage_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0);
     let ledger_price = money.to_ledger(price);
@@ -76,7 +79,8 @@ pub(super) fn apply_strategy_fill_to_row(
             let gross_amount = quantity.saturating_mul(effective_price);
             let known_fee = settings.fee_amount(gross_amount, quantity);
             let fee_amount = known_fee.unwrap_or_default();
-            add_cost_reserve(row, super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, 0, known_fee.is_none(), false));
+            add_cost_reserve(row, super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, 0, known_fee.is_none(), false, false));
+            fund_tax_on_buy(row, previous_qty, quantity, fund_tax.as_ref());
             let amount = gross_amount.saturating_add(fee_amount);
             let next_qty = previous_qty.saturating_add(quantity);
             let next_cost = previous_cost.saturating_add(amount);
@@ -107,11 +111,14 @@ pub(super) fn apply_strategy_fill_to_row(
                 let known_tax = settings.sell_tax_amount(gross_amount, closable_qty);
                 let fee_amount = known_fee.unwrap_or_default();
                 let tax_amount = known_tax.unwrap_or_default();
-                let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount));
-                // Realized PnL holds confirmed amounts only; the unknown part is
-                // a separate reserve that the win/loss count and breakers honor.
+                let (fund_tax_amount, unknown) = fund_tax_on_sell(row, previous_qty, closable_qty, fund_tax.as_mut(), gross_amount as i64 - closed_cost as i64);
+                fund_tax_unknown = unknown;
+                let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount).saturating_add(fund_tax_amount));
+                // Realized PnL holds confirmed and estimated amounts only; the
+                // unknown part is a separate reserve that the win/loss count and
+                // breakers honor.
                 let pnl = net_amount as i64 - closed_cost as i64;
-                let reserve = super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, pnl, known_fee.is_none(), known_tax.is_none());
+                let reserve = super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, pnl, known_fee.is_none(), known_tax.is_none(), fund_tax_unknown);
                 add_cost_reserve(row, reserve);
                 let remaining_qty = previous_qty.saturating_sub(closable_qty);
                 let remaining_cost = previous_cost.saturating_sub(closed_cost);
@@ -134,7 +141,8 @@ pub(super) fn apply_strategy_fill_to_row(
             }
             let fee_amount = settings.fee_amount(gross_amount, closable_qty).unwrap_or_default();
             let tax_amount = settings.sell_tax_amount(gross_amount, closable_qty).unwrap_or_default();
-            let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount));
+            let fund_tax_amount = fund_tax.as_ref().and_then(|record| record.estimate).unwrap_or_default();
+            let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount).saturating_add(fund_tax_amount));
             cash_delta = net_amount as i64;
         }
     }
@@ -151,7 +159,13 @@ pub(super) fn apply_strategy_fill_to_row(
     } else {
         Some(0)
     };
-    let note = super::execution_types::cost_unknown_note(note, fee_amount, tax_amount, matches!(side, Side::Sell) && settings.sell_estimated);
+    let fund_tax_estimated = fund_tax.as_ref().is_some_and(|record| record.estimate.is_some());
+    let note = super::execution_types::cost_unknown_note(
+        note,
+        fee_amount,
+        tax_amount.filter(|_| !fund_tax_unknown),
+        matches!(side, Side::Sell) && (settings.sell_estimated || fund_tax_estimated),
+    );
     let slippage_amount = ledger_price
         .abs_diff(effective_price)
         .saturating_mul(filled_quantity);
@@ -160,7 +174,7 @@ pub(super) fn apply_strategy_fill_to_row(
         fill: WatchBotFill {
             buy_slot: None,
             id: format!("fill_{}", Utc::now().timestamp_millis()),
-            timestamp: now_rfc3339(),
+            timestamp,
             stock_code: row.code.clone(),
             stock_name: row.name.clone(),
             side: match side {
@@ -201,6 +215,8 @@ pub(super) fn apply_strategy_fill_to_row(
             realized_pnl,
             position_qty_after: row.strategy_qty,
             graph_state_updates,
+            fund_tax: if matches!(side, Side::Sell) && filled_quantity == 0 { None } else { fund_tax },
+            cost_settled: false,
         },
     }
 }
@@ -209,6 +225,39 @@ pub(super) fn apply_strategy_fill_to_row(
 pub(super) fn sold_cost(cost: u64, qty: u64, owned: u64) -> u64 {
     if owned == 0 { return 0; }
     ((u128::from(cost) * u128::from(qty) + u128::from(owned) / 2) / u128::from(owned)) as u64
+}
+
+/// AU-W-COST-F4: carry the KOFIA 과표 at acquisition of the held quantity
+/// (None once any held share has no known basis).
+pub(super) fn fund_tax_on_buy(row: &mut WatchBotStockRuntime, previous_qty: u64, quantity: u64, fund_tax: Option<&WatchBotFillFundTax>) {
+    let added = fund_tax
+        .and_then(|record| record.basis_price.as_deref())
+        .and_then(|price| super::cost_schedule::tax_basis_centi(price, quantity));
+    row.strategy_tax_basis = match (previous_qty, row.strategy_tax_basis, added) {
+        (0, _, added) => added,
+        (_, Some(held), Some(added)) => Some(held.saturating_add(added)),
+        _ => None,
+    };
+}
+
+/// AU-W-COST-F4: a sell's fund income tax. Returns (estimate in KRW, unknown);
+/// the estimate is recorded on the fill and recomputed from the fill's facts
+/// whenever the row is rebuilt.
+pub(super) fn fund_tax_on_sell(row: &mut WatchBotStockRuntime, previous_qty: u64, closable_qty: u64, fund_tax: Option<&mut WatchBotFillFundTax>, gain: i64) -> (u64, bool) {
+    let closed = row.strategy_tax_basis.map(|held| sold_cost(held, closable_qty, previous_qty));
+    row.strategy_tax_basis = if closable_qty >= previous_qty {
+        None
+    } else {
+        row.strategy_tax_basis.zip(closed).map(|(held, closed)| held.saturating_sub(closed))
+    };
+    let Some(record) = fund_tax else {
+        return (0, false);
+    };
+    record.estimate = match (record.kind.as_str(), record.basis_price.as_deref(), closed) {
+        ("holding_period", Some(price), Some(closed)) => super::cost_schedule::fund_tax_estimate(price, closable_qty, closed, gain),
+        _ => None,
+    };
+    (record.estimate.unwrap_or_default(), record.estimate.is_none())
 }
 
 /// AU-W-COST-F3: accumulate the conservative bound of unresolved fill costs.

@@ -338,6 +338,13 @@ export interface WatchBotFill {
   note?: string | null;
   realized_pnl?: number | null;
   position_qty_after?: number | null;
+  /** AU-W-COST-F4: 국내 ETF/ETN 배당소득세(KRW). estimate 는 예상 세액, 없으면 미확인. */
+  fund_tax?: {
+    kind: string;
+    basis_price?: string | null;
+    estimate?: number | null;
+  } | null;
+  cost_settled?: boolean;
 }
 
 export interface WatchBotStockRuntime extends WatchBotProtection {

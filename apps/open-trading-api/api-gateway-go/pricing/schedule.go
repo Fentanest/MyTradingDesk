@@ -19,6 +19,8 @@ type ScheduleInput struct {
 	AccountType        string
 	CalculatedAt       time.Time
 	ObservedCommission *ObservedCommissionRate
+	// AU-W-COST-F4: confirmed exempt ETF -> no pending fund tax.
+	FundTaxExempt bool
 }
 
 type ScheduledCharge struct {
@@ -119,7 +121,7 @@ func (contract *Contract) scheduleSellCharges(input ScheduleInput, schedule *Ord
 		schedule.SellCharges = append(schedule.SellCharges, ScheduledCharge{ComponentID: componentID, Status: status, Source: sourceFor(row.Resolution), Charge: &fields})
 	}
 	// A transaction-tax exemption cannot establish fund income-tax treatment.
-	if schedule.SellStatus == "available" && RequiresFundTaxType(input.Market, input.InstrumentType) {
+	if schedule.SellStatus == "available" && RequiresFundTaxType(input.Market, input.InstrumentType) && !input.FundTaxExempt {
 		schedule.SellCharges = append(schedule.SellCharges, ScheduledCharge{ComponentID: "kr_fund_tax", Status: "unavailable"})
 		schedule.SellStatus, schedule.SellReason = "partial", "fund_tax_type_unavailable"
 	}
