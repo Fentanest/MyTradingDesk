@@ -26,13 +26,15 @@ export function SymbolBar({
 
   const exchangeColor = symbol.exchange === "kospi"
     ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
-    : "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400";
+    : symbol.exchange === "kosdaq"
+      ? "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400"
+      : "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300";
 
   return (
     <div className={`flex items-center justify-between px-3 py-2 bg-slate-100 dark:bg-slate-800 rounded-lg ${className}`}>
       <div className="flex items-center gap-2">
         <span className={`text-xs px-1.5 py-0.5 rounded ${exchangeColor}`}>
-          {symbol.exchange_name}
+          {symbol.exchange_name || "시장 미확인"}
         </span>
         <span className="font-mono text-sm font-medium text-slate-700 dark:text-slate-300">
           {symbol.code}

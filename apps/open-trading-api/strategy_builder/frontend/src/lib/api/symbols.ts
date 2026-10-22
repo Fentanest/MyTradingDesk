@@ -20,8 +20,9 @@ interface SymbolDetailResponse {
 
 let symbolCatalogBootstrapPromise: Promise<boolean> | null = null;
 
-function normalizeExchange(value?: string): "kospi" | "kosdaq" {
-  return value?.toLowerCase() === "kosdaq" ? "kosdaq" : "kospi";
+function normalizeExchange(value?: string): "kospi" | "kosdaq" | null {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "kospi" || normalized === "kosdaq" ? normalized : null;
 }
 
 function normalizeSymbol(raw: Record<string, unknown>): Symbol {
@@ -37,12 +38,7 @@ function normalizeSymbol(raw: Record<string, unknown>): Symbol {
     code: String(raw.code ?? ""),
     name: String(raw.name ?? ""),
     exchange,
-    exchange_name:
-      typeof raw.exchange_name === "string"
-        ? raw.exchange_name
-        : exchange === "kosdaq"
-          ? "KOSDAQ"
-          : "KOSPI",
+    exchange_name: exchange === "kosdaq" ? "KOSDAQ" : exchange === "kospi" ? "KOSPI" : "",
   };
 }
 

@@ -143,7 +143,7 @@ interface WatchBotStockFieldProps {
 type WatchBotSearchResult = {
   code: string;
   name: string;
-  exchange: string;
+  exchange: string | null;
   exchange_name: string;
 };
 
@@ -286,7 +286,7 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
             ) : null}
             {results.map((result) => (
               <button
-                key={`${result.exchange}:${result.code}`}
+                key={`${result.exchange ?? ""}:${result.code}`}
                 type="button"
                 className="ds-btn ds-btn--utility"
                 disabled={selected.has(result.code.toUpperCase())}
@@ -294,7 +294,7 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
                   add({
                     code: result.code,
                     name: result.name,
-                    exchange: result.exchange,
+                    exchange: result.exchange ?? "",
                     exchange_name: result.exchange_name,
                   })
                 }

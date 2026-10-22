@@ -1049,16 +1049,21 @@ func normalizeExchange(market string) string {
 	switch strings.ToLower(strings.TrimSpace(market)) {
 	case "kosdaq":
 		return "kosdaq"
-	default:
+	case "kospi":
 		return "kospi"
+	default:
+		return ""
 	}
 }
 
 func exchangeName(exchange string) string {
-	if exchange == "kosdaq" {
+	switch exchange {
+	case "kosdaq":
 		return "KOSDAQ"
+	case "kospi":
+		return "KOSPI"
 	}
-	return "KOSPI"
+	return ""
 }
 
 func normalizeSymbol(s Symbol) fiber.Map {
@@ -1083,11 +1088,12 @@ func countExchanges(list []Symbol) (int, int) {
 	kospiCount := 0
 	kosdaqCount := 0
 	for _, s := range list {
-		if normalizeExchange(s.Market) == "kosdaq" {
+		switch normalizeExchange(s.Market) {
+		case "kosdaq":
 			kosdaqCount++
-			continue
+		case "kospi":
+			kospiCount++
 		}
-		kospiCount++
 	}
 	return kospiCount, kosdaqCount
 }

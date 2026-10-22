@@ -356,3 +356,11 @@ func TestP3EKISCatalogHasNoLSRESTCalls(t *testing.T) {
 		t.Fatalf("rows=%#v", rows)
 	}
 }
+
+func TestFallbackMarketNeverGuessesKospiForAmbiguousTR(t *testing.T) {
+	for tr, want := range map[string]string{"S3_": "kospi", "H1_": "kospi", "K3_": "kosdaq", "HA_": "kosdaq", nxtTradeTR: "", unifiedQuoteTR: ""} {
+		if got := fallbackMarket(tr); got != want {
+			t.Fatalf("fallbackMarket(%q)=%q want %q", tr, got, want)
+		}
+	}
+}

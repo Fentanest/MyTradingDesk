@@ -75,3 +75,21 @@ def test_attribution_intent_is_stated(monkeypatch):
     rendered = render_index_context(monkeypatch)
 
     assert "separate systematic moves from stock-specific ones" in rendered
+
+
+def test_unresolved_market_never_falls_back_to_kospi_benchmark(monkeypatch):
+    patch_index_sources(monkeypatch)
+    monkeypatch.setattr(kr_index, "resolve_korean_ticker_symbol", lambda t, d=None: "247540")
+    asked = []
+    original = kr_index.fetch_krx_index_rows
+
+    def spy(api_id, *args, **kwargs):
+        asked.append(api_id)
+        return original(api_id, *args, **kwargs)
+
+    monkeypatch.setattr(kr_index, "fetch_krx_index_rows", spy)
+    rendered = kr_index.fetch_kr_index_context("247540", "2026-07-29", industry_code="2612")
+
+    assert "kospi_dd_trd" not in asked and "kosdaq_dd_trd" not in asked
+    assert "코스피 (KOSPI)" not in rendered
+    assert "listing market not confirmed" in rendered
