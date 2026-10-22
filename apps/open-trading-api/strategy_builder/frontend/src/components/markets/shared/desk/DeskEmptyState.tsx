@@ -109,14 +109,14 @@ export function deskUserReason(reason?: string): string | undefined {
   if (/권위 봉|missing_retryable/.test(reason)) return "차트 데이터를 다시 확인하고 있습니다.";
   if (/일봉.*부족/.test(reason)) return "지표 계산에 필요한 일봉이 부족합니다.";
   if (/timeout|타임아웃|HTTP 요청/i.test(reason)) return "응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.";
-  if (/현재 연동 미지원|공식 축 미확인|소스 미제공|LS 등가/.test(reason)) return "선택한 시장의 자료를 아직 제공하지 않습니다.";
+  if (/현재 연동 미지원|공식 축 미확인|소스 미제공|LS 등가/.test(reason)) return "선택한 시장은 제공되지 않는 자료입니다.";
   if (/증거|근거|미상|추정|가정|보수적|운영자|세션 파일|\b[45]\d\d\b|폴백|스냅샷|권위|캐시|귀속|공급 정책|API 관측|공식 입력|[a-z_]{3,}|HTS|\b0\d{3}\b|캔들스토어|시세 캐시|원문|공식 시트|파싱/i.test(reason)) return "자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
   return reason;
 }
 export function deskSlotText(subject: string, status: DeskSlotStatus): string {
   if (status.phase === "pending") return `${subject} 불러오는 중…`;
   const reason = deskUserReason(status.reason);
-  if (status.phase === "unsupported") return `${subject} · ${reason ?? "자료 제공 준비 중입니다."}`;
+  if (status.phase === "unsupported") return `${subject} · ${reason ?? "제공되지 않는 자료입니다."}`;
   if (status.phase === "failed") return `${subject} 조회 실패${reason ? ` — ${reason}` : ". 잠시 후 다시 시도해 주세요."}`;
   return reason ? `${subject} — ${reason}` : `${subject} 데이터가 없습니다.`;
 }
@@ -151,7 +151,7 @@ export function DeskEmptyNote({
  * 헤더(제목)를 남겨 탭·레일의 자리와 높이가 유지된다(P2).
  */
 export function DeskEmptyCard({
-  title, subject, status, rows = 4, fill = false, extra,
+  title, subject, status, rows = 4, fill = false, extra, badge,
 }: {
   title: string;
   subject?: string;
@@ -161,6 +161,8 @@ export function DeskEmptyCard({
   /** 메인 영역처럼 남는 세로를 다 먹어야 하는 자리. */
   fill?: boolean;
   extra?: ReactNode;
+  /** 입력 대기처럼 phase 배지가 맞지 않는 경우의 헤더 배지. */
+  badge?: string;
 }) {
   const pending = status.phase === "pending";
   return (
@@ -174,13 +176,13 @@ export function DeskEmptyCard({
           {/* `live` 는 "응답은 왔는데 자료가 없다"이지 "배선이 없다"가 아니다.
               else 로 떨어뜨리면 두 상태가 같은 배지("소스 미제공")로 보이고,
               사용자는 전자를 후자로 읽어 다시 시도하지 않는다. */}
-          {pending
+          {badge ? badge : pending
             ? "불러오는 중"
             : status.phase === "failed"
               ? "조회 실패"
               : status.phase === "live"
                 ? "자료 없음"
-                : "준비 중"}
+                : "미제공"}
         </span>
       </div>
       <div style={{ padding: "var(--ds-space-md)", flex: fill ? 1 : undefined, minHeight: 0 }}>

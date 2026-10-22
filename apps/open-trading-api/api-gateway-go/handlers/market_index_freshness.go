@@ -133,14 +133,14 @@ func addIndexFreshness(payload fiber.Map, rows []any, boundary indexCalendarBoun
 	}
 	payload["freshness"] = "stale"
 	payload["stale"] = true
-	payload["stale_reason"] = fmt.Sprintf("candle-store data_as_of=%s is behind confirmed KRX trading day %s", dataAsOf, boundary.Date)
+	payload["stale_reason"] = fmt.Sprintf("data_as_of=%s is behind confirmed KRX trading day %s", dataAsOf, boundary.Date)
 	return payload
 }
 
 func indexUnavailable(c *fiber.Ctx, outputKey, reason string, boundary *indexCalendarBoundary) error {
 	payload := fiber.Map{
 		"rt_cd": "1", "msg_cd": "STORE_UNAVAILABLE", "msg1": reason,
-		"source": "candle-store", outputKey: []any{}, "unavailable": true,
+		"source": "history-cache:KIS", outputKey: []any{}, "unavailable": true,
 		"unavailable_reason": reason, "data_as_of": "", "freshness": "unavailable",
 		"stale_reason": reason,
 	}

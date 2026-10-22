@@ -417,7 +417,7 @@ export default function DeskPage({
               title={
                 P.id === "us"
                   ? "일봉 이상은 거래일별로, 분봉은 거래 시간순으로 표시합니다."
-                  : "차트 응답이 세션 축을 싣지 않습니다 — 지금 이 계열이 어느 거래소 축인지 확인되지 않았습니다."
+                  : "이 차트 계열의 거래소 구분이 확인되지 않았습니다."
               }
             >
               차트 세션 미분리
@@ -429,7 +429,7 @@ export default function DeskPage({
               data-testid="aftermarket-support-note"
               style={{ flex: "none", whiteSpace: "nowrap" }}
             >
-              KRX 애프터 시세를 아직 제공하지 않습니다
+              {aftermarketNote}
             </span>
           ) : null}
           {/* 시장 경보 배너(사이드카/서킷) — 국장 전용, 경보 없으면 자기침묵
