@@ -87,10 +87,10 @@ func TestN160aKRCacheRoutesDoNotInventStoreGenerationAuthority(t *testing.T) {
 		calls := 0
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
-			p3cCacheWire(t, w, r, []chartCacheBar{p3cBar(time.Now().Add(-time.Minute).Unix(), 10, "Forming")}, "healthy")
+			p3cCacheWire(t, w, r, []chartCacheBar{p3cBar(p3cPinnedNow.Add(-time.Minute).Unix(), 10, "Forming")}, "healthy")
 		}))
 		app := fiber.New()
-		RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{RustEngine: server.URL})
+		RegisterMarketRedis(app.Group("/api/markets/realtime"), p3cPinnedDeps(server.URL))
 		got := n160aRequest(t, app, target)
 		server.Close()
 		var out map[string]any

@@ -105,7 +105,7 @@ func TestP3CTodayRejectsStaleCacheCoordinatesAndBars(t *testing.T) {
 				AsOf string        `json:"as_of"`
 			}
 			json.NewDecoder(r.Body).Decode(&in)
-			b := p3cBar(time.Now().Add(-time.Minute).Unix(), 10, "Forming")
+			b := p3cBar(p3cPinnedNow.Add(-time.Minute).Unix(), 10, "Forming")
 			if kind == "old_store" {
 				io.WriteString(w, `{"candles":[]}`)
 				return
@@ -119,7 +119,7 @@ func TestP3CTodayRejectsStaleCacheCoordinatesAndBars(t *testing.T) {
 			json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{b}})
 		}))
 		app := fiber.New()
-		app.Get("/minute/:code", marketMinuteCandles(&Deps{RustEngine: server.URL}))
+		app.Get("/minute/:code", marketMinuteCandles(p3cPinnedDeps(server.URL)))
 		response, err := app.Test(httptest.NewRequest("GET", "/minute/005930?market=J&period=3m&window=today", nil))
 		if err != nil {
 			t.Fatal(err)

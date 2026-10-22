@@ -287,6 +287,12 @@ func (c *Client) MarketIndicatorCandles(
 
 	c.marketIndicatorMu.Lock()
 	defer c.marketIndicatorMu.Unlock()
+	// Issue (or reuse) the token before the pace stamp: Call fetches it inside
+	// the stamped interval, so a cold token's round trip shortened the real
+	// spacing between two candle requests below marketIndicatorSafetyInterval.
+	if _, err := c.token(ctx, profile); err != nil {
+		return nil, nil, err
+	}
 	if wait := time.Until(c.marketIndicatorNext); wait > 0 {
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
