@@ -207,6 +207,8 @@ fn longer_auxiliary_minutes_wait_for_end_s2() {
 fn period_and_divergence_visibility_table_s3_s4() {
     let root = fixture("table");
     // One table covers weekly/monthly completion and a pivot confirmed by a future bar.
+    // KRX index periods settle on the index clock (16:10 KST, 2026-10-22): the
+    // 15:45 NX bar (settled 16:00) cannot see them, the 16:15 bar can.
     for (tf, target, previous, current, before, after) in [
         (
             "1w",

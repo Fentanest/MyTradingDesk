@@ -34,11 +34,12 @@ pub(crate) fn domestic_daily_period(market: &str, venue: &str, period: &str) -> 
 }
 
 /// CAL-0i: US equity aliases used by canonical storage, updater and N1 readers.
+/// US index (t3518) periods follow the same rule since 2026-10-22.
 pub(crate) fn us_daily_period(market: &str, venue: &str, period: &str) -> bool {
     market == "us"
         && matches!(
             venue,
-            "regular" | "us" | "NAS" | "NYS" | "AMS" | "81" | "82"
+            "regular" | "us" | "NAS" | "NYS" | "AMS" | "81" | "82" | "index"
         )
         && matches!(period, "W" | "M" | "Y")
 }
@@ -184,16 +185,18 @@ mod tests {
             inside - 1
         )
         .is_err());
-        assert!(admit_query_period_at(
-            "us",
-            "regular",
-            "AAPL",
-            "W",
-            "2026-W36",
-            capability,
-            inside - 1
-        )
-        .unwrap()
-        .is_none());
+        for (venue, symbol) in [("regular", "AAPL"), ("index", "SPX")] {
+            assert!(admit_query_period_at(
+                "us",
+                venue,
+                symbol,
+                "W",
+                "2026-W36",
+                capability,
+                inside - 1
+            )
+            .unwrap()
+            .is_none());
+        }
     }
 }

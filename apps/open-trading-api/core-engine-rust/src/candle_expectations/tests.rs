@@ -676,8 +676,13 @@ fn periods_daily_settlement_is_date_specific_and_un_uses_only_open_components() 
     c.put(override_windows(krx, windows));
     let e = engine(c);
     let (h, m) = crate::candle_time::venue_settle_hhmm("krx");
-    let lag = (i64::from(h) * 3600 + i64::from(m) * 60 - (15 * 3600 + 30 * 60)).max(0);
-    let expected = epoch("2026-09-04T13:00:00+09:00") + lag;
+    let settle = i64::from(h) * 3600 + i64::from(m) * 60;
+    let lag = (settle - (15 * 3600 + 30 * 60)).max(0);
+    // KRX D volume includes the after-market: an early regular close shifts
+    // the lag but never settles before that date's KRX settle time.
+    let expected =
+        (epoch("2026-09-04T13:00:00+09:00") + lag).max(epoch("2026-09-04T00:00:00+09:00") + settle);
+    assert_eq!(expected, epoch("2026-09-04T20:10:00+09:00"));
     let mut r = range("20260904", "20260904", "2026-09-04T12:00:00+09:00");
     r.as_of = DateTime::from_timestamp(expected - 1, 0).unwrap();
     assert_eq!(
@@ -701,6 +706,77 @@ fn periods_daily_settlement_is_date_specific_and_un_uses_only_open_components() 
     } else {
         panic!("expected available");
     }
+}
+
+#[test]
+fn krx_daily_includes_after_market_and_settles_after_20_10() {
+    // 2026-10-22: KRX D price is regular, volume includes the 16:00~20:00 after-market.
+    let d = date("20260903");
+    let e = engine(normal_calendar(d));
+    let at = |venue: &str, session: &str, now: &str| {
+        periods(
+            e.expected_periods(session, venue, "D", range("20260903", "20260903", now))
+                .unwrap(),
+        )
+        .remove(0)
+    };
+    for now in ["16:09", "16:11", "20:09"] {
+        let p = at("krx", "J", &format!("2026-09-03T{now}:00+09:00"));
+        assert_eq!(p.state, PeriodState::Forming, "{now}");
+        assert_eq!(p.forming_reason, Some(FormingReason::SettlementPending));
+    }
+    let p = at("krx", "J", "2026-09-03T20:11:00+09:00");
+    assert_eq!(p.state, PeriodState::Closed);
+    assert_eq!(p.settlement_at, epoch("2026-09-03T20:10:00+09:00"));
+    // NXT and the unified axis keep the later NXT settle time.
+    for (venue, session) in [("nxt", "NX"), ("unified", "UN")] {
+        let p = at(venue, session, "2026-09-03T20:11:00+09:00");
+        assert_eq!(p.state, PeriodState::Forming, "{venue}");
+        assert_eq!(
+            p.settlement_at,
+            epoch("2026-09-03T20:30:00+09:00"),
+            "{venue}"
+        );
+    }
+    // A holiday has no KRX D to settle.
+    let mut c = normal_calendar(d);
+    c.put(entry("kr", "krx", d, CalendarState::ConfirmedClosed));
+    assert!(matches!(
+        engine(c)
+            .expected_periods(
+                "J",
+                "krx",
+                "D",
+                range("20260903", "20260903", "2026-09-03T20:11:00+09:00")
+            )
+            .unwrap(),
+        PeriodOutcome::KnownClosed { .. }
+    ));
+}
+
+#[test]
+fn kr_index_settles_on_its_own_clock_and_equity_floor_holds() {
+    let d = date("20260903");
+    let e = engine(normal_calendar(d));
+    let r = |now: &str| range("20260903", "20260903", now);
+    let index = |now: &str| periods(e.expected_kr_index_periods("D", r(now)).unwrap()).remove(0);
+    assert_eq!(
+        index("2026-09-03T16:09:00+09:00").state,
+        PeriodState::Forming
+    );
+    let p = index("2026-09-03T16:10:00+09:00");
+    assert_eq!(p.state, PeriodState::Closed);
+    assert_eq!(p.settlement_at, epoch("2026-09-03T16:10:00+09:00"));
+    let equity = periods(
+        e.expected_periods("J", "krx", "D", r("2026-09-03T16:10:00+09:00"))
+            .unwrap(),
+    );
+    assert_eq!(equity[0].state, PeriodState::Forming);
+    // An old 16:10 setting cannot pull the equity settlement before 20:10.
+    std::env::set_var("CANDLE_UPDATE_AT_KRX", "16:10");
+    let floored = crate::candle_time::venue_settle_hhmm("krx");
+    std::env::remove_var("CANDLE_UPDATE_AT_KRX");
+    assert_eq!(floored, (20, 10));
 }
 
 #[test]

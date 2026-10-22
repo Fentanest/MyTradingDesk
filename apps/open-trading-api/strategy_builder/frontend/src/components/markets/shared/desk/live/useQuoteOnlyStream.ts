@@ -170,7 +170,7 @@ export function quoteSourceLabel(
 ): string | null {
   if (!quote) return null;
   if ((quote.source === "daily_close" || quote.source === "daily_close_full")) {
-    return `${quote.source === "daily_close_full" ? "애프터 포함 일봉" : market === "kr" && quote.axis !== "J" ? "일봉 종가" : "정규장 종가"} · ${quote.priceDate || "거래일 없음"}`;
+    return `${quote.source === "daily_close_full" ? "일봉 종가" : market === "kr" && quote.axis !== "J" ? "일봉 종가" : "정규장 종가"} · ${quote.priceDate || "거래일 없음"}`;
   }
   let when = quote.priceDate || "시각 없음";
   if (quote.quotedAt != null) {

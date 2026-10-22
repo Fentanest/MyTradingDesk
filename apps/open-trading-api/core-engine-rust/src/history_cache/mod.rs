@@ -59,7 +59,7 @@ impl Key {
             && self.timeframe == "Y"
             && matches!(self.symbol.as_str(), "SPI@SPX" | "NAS@IXIC" | "DJI@DJI")
     }
-    fn index(&self) -> bool {
+    pub(crate) fn index(&self) -> bool {
         matches!(
             self.symbol.as_str(),
             "0001" | "1001" | "2001" | "SPI@SPX" | "NAS@IXIC" | "DJI@DJI" | "USI@SOXX"
@@ -339,16 +339,22 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
             date = date.succ_opt().context("date overflow")?;
         }
     } else {
-        match engine.expected_periods(
-            &request.key.session,
-            request.key.venue(),
-            &request.key.timeframe,
-            DateRange {
-                start: request.from,
-                end: request.to,
-                as_of: request.as_of,
-            },
-        )? {
+        let range = DateRange {
+            start: request.from,
+            end: request.to,
+            as_of: request.as_of,
+        };
+        let outcome = if request.key.market == "kr" && request.key.index() {
+            engine.expected_kr_index_periods(&request.key.timeframe, range)?
+        } else {
+            engine.expected_periods(
+                &request.key.session,
+                request.key.venue(),
+                &request.key.timeframe,
+                range,
+            )?
+        };
+        match outcome {
             PeriodOutcome::Available { periods, .. } => {
                 for p in periods {
                     out.push(Expected {

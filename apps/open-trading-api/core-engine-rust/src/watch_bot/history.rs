@@ -157,11 +157,14 @@ pub(crate) fn preview_visibility(
         } else {
             let venue = series::freshness::session_venue(&key.session)
                 .map_err(|error| unavailable("봉 시장 미확인", &error))?;
-            let outcome = engine.expected_periods(
-                &key.session, if venue == "us" { "regular" } else { venue }, &key.timeframe,
-                DateRange { start: date(rows[0].ts)?.date_naive(),
-                    end: date(rows.last().unwrap().ts)?.date_naive(), as_of: now },
-            ).map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
+            let range = DateRange { start: date(rows[0].ts)?.date_naive(),
+                end: date(rows.last().unwrap().ts)?.date_naive(), as_of: now };
+            let outcome = if key.market == "kr" && key.index() {
+                engine.expected_kr_index_periods(&key.timeframe, range)
+            } else {
+                engine.expected_periods(
+                    &key.session, if venue == "us" { "regular" } else { venue }, &key.timeframe, range)
+            }.map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
             let periods = match outcome {
                 PeriodOutcome::Available { periods, .. } => periods,
                 PeriodOutcome::Unavailable { reason, .. } => return Err(unavailable("봉 확정 달력 미확인", &reason)),

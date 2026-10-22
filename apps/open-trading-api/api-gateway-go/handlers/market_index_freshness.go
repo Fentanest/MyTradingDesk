@@ -17,7 +17,10 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-const indexCalendarFinalityWait = 10 * time.Minute
+// KRX index D settles on its own clock: regular close + 40 min (16:10 on an
+// ordinary day). Same rule as core candle_time::KR_INDEX_SETTLE_HHMM, so the
+// expected trading day advances exactly when core closes that day's index bar.
+const indexCalendarFinalityWait = 40 * time.Minute
 
 type indexCalendarBoundary struct {
 	Date      string

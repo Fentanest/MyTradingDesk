@@ -988,7 +988,7 @@ export interface DailyLiveBar extends TsOhlcBar {
   date: string;
   /** 진행 중(미확정) 봉 — 오늘 일봉이거나 아직 끝나지 않은 주/월/연 버킷. */
   unsettled: boolean;
-  daily_display?: { regular_volume: number | null; after_high: number | null; after_low: number | null; after_close: number | null; reason: string };
+  daily_display?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string };
 }
 
 export interface DailyLiveCandlesResponse extends SeriesEmptyFacts {

@@ -222,8 +222,8 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 		if failure == "" {
 			price, quoted = *regular, at
 		} else {
-			// U-KH5: the verified full-session daily close remains a valid
-			// display value. Missing regular evidence must not erase it.
+			// The verified KRX daily close (regular-session price, 2026-10-22)
+			// remains a valid display value when the 15:30 minute label is missing.
 			source, staleReason, dailyReason = "daily_close_full", "regular_close_unavailable", failure
 			for _, bar := range bars {
 				if time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02") == date && bar.QuotedAt != nil {

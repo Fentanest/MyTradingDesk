@@ -107,6 +107,27 @@ impl<C: Calendar> ExpectationEngine<C> {
         timeframe: &str,
         range: DateRange,
     ) -> Result<PeriodOutcome> {
+        self.periods(market_session, venue, timeframe, range, false)
+    }
+
+    /// KRX index (J) periods settle on the index clock
+    /// ([`crate::candle_time::KR_INDEX_SETTLE_HHMM`]), not the equity 20:10.
+    pub fn expected_kr_index_periods(
+        &self,
+        timeframe: &str,
+        range: DateRange,
+    ) -> Result<PeriodOutcome> {
+        self.periods("J", "krx", timeframe, range, true)
+    }
+
+    fn periods(
+        &self,
+        market_session: &str,
+        venue: &str,
+        timeframe: &str,
+        range: DateRange,
+        kr_index: bool,
+    ) -> Result<PeriodOutcome> {
         let session = MarketSession::parse(market_session)?;
         let timeframe = Timeframe::parse(timeframe)?;
         let expected_venue = match session {
@@ -184,7 +205,8 @@ impl<C: Calendar> ExpectationEngine<C> {
                     return Ok(unavailable("period_not_started".into(), proofs));
                 };
                 let (last, last_day) = opens.last().expect("nonempty open dates");
-                let settlement_at = self.settlement(last_day, *last, session, timeframe)?;
+                let settlement_at =
+                    self.settlement(last_day, *last, session, timeframe, kr_index)?;
                 let state = if future_unsettled || range.as_of.timestamp() < settlement_at {
                     PeriodState::Forming
                 } else {
@@ -239,6 +261,7 @@ impl<C: Calendar> ExpectationEngine<C> {
         date: NaiveDate,
         session: MarketSession,
         timeframe: Timeframe,
+        kr_index: bool,
     ) -> Result<i64> {
         day.settlement_entries
             .iter()
@@ -273,13 +296,28 @@ impl<C: Calendar> ExpectationEngine<C> {
                 // with the date override; never take a closed UN component's time.
                 // US official OHLCV is regular-only, but existing finality waits for
                 // full-session closure (the after boundary in the one contract).
-                let lag = if e.market == "kr" {
-                    let (h, m) = crate::candle_time::venue_settle_hhmm(&e.venue);
-                    (i64::from(h) * 3600 + i64::from(m) * 60 - ordinary_close).max(0)
-                } else {
-                    0
-                };
-                Ok(local_epoch(date, effective_close, session.zone())? + lag)
+                // KRX indices are regular-session values: their own clock shifts
+                // with the regular close and has no after-market floor.
+                let settle = (e.market == "kr").then(|| {
+                    let (h, m) = if kr_index {
+                        crate::candle_time::KR_INDEX_SETTLE_HHMM
+                    } else {
+                        crate::candle_time::venue_settle_hhmm(&e.venue)
+                    };
+                    i64::from(h) * 3600 + i64::from(m) * 60
+                });
+                let lag = settle.map_or(0, |s| (s - ordinary_close).max(0));
+                let shifted = local_epoch(date, effective_close, session.zone())? + lag;
+                // KRX D volume is the whole trading day incl. the after-market
+                // (price stays regular; 2026-10-22). The after window emits no
+                // slots, so an early regular close cannot reveal when trading
+                // ends: never settle a KRX equity date before its own settle time.
+                match settle {
+                    Some(s) if e.venue == "krx" && !kr_index => {
+                        Ok(shifted.max(local_epoch(date, s, session.zone())?))
+                    }
+                    _ => Ok(shifted),
+                }
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()

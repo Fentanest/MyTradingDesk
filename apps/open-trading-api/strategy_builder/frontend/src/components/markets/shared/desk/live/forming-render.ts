@@ -158,7 +158,7 @@ function officialRowRender(row: DeskCandle, muted: string): DeskRenderCandle {
 function officialVolume(row: DeskCandle, muted: string): DeskRenderVolume {
   return {
     time: row.time,
-    ...(row.volumeUnavailable ? {} : {value: row.volume}),
+    value: row.volume,
     ...(row.attribution === "unconfirmed" || row.estimate ? { color: withAlpha(muted, 0.45) } : {}),
   };
 }

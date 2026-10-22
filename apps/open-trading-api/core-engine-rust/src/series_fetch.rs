@@ -1981,7 +1981,7 @@ pub(super) mod tests {
     #[test]
     fn n18_r1_aftermarket_daily_ttl_and_existing_settlement_boundaries() {
         // Retain WTS settlement inputs; the removed storage TTL is out of scope.
-        assert_eq!(crate::candle_time::venue_settle_hhmm("krx"), (16, 10));
+        assert_eq!(crate::candle_time::venue_settle_hhmm("krx"), (20, 10));
         assert_eq!(crate::candle_time::venue_settle_hhmm("nxt"), (20, 30));
         assert_eq!(crate::candle_time::venue_settle_hhmm("unified"), (20, 30));
     }

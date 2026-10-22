@@ -44,7 +44,11 @@ func TestLatestConfirmedKRXTradingDayCoversHolidayAndSessionBoundaries(t *testin
 			days: []calendarDayEvidence{{Date: "20260902", OpenYN: "Y"}, {Date: "20260903", OpenYN: "Y"}}, want: "20260902",
 		},
 		{
-			name: "after_finality", now: time.Date(2026, 9, 3, 15, 40, 0, 0, kstZone),
+			name: "before_index_settle", now: time.Date(2026, 9, 3, 16, 9, 0, 0, kstZone),
+			days: []calendarDayEvidence{{Date: "20260902", OpenYN: "Y"}, {Date: "20260903", OpenYN: "Y"}}, want: "20260902",
+		},
+		{
+			name: "after_finality", now: time.Date(2026, 9, 3, 16, 10, 0, 0, kstZone),
 			days: []calendarDayEvidence{{Date: "20260902", OpenYN: "Y"}, {Date: "20260903", OpenYN: "Y"}}, want: "20260903",
 		},
 	}

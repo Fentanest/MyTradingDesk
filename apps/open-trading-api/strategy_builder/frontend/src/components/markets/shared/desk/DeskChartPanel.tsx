@@ -673,10 +673,7 @@ function DeskChartPanelImpl({
       const vol = volumeRef.current
         ? (param.seriesData.get(volumeRef.current) as { value?: number } | undefined)
         : undefined;
-      if (attributed?.volumeUnavailable) {
-        parts.push(seg("거래량 미확보"));
-        parts.push(seg(`총거래량(애프터 포함) ${presentation.qty(attributed.totalVolumeReference ?? 0)}주`));
-      } else if (typeof vol?.value === "number") parts.push(seg(`량 ${presentation.qty(Math.round(vol.value))}주`));
+      if (typeof vol?.value === "number") parts.push(seg(`량 ${presentation.qty(Math.round(vol.value))}주`));
       if (L) {
         (["ma5", "ma20", "ma60", "ma120", "wma30"] as const).forEach((key) => {
           if (h[key]) return;
@@ -1349,8 +1346,7 @@ function DeskChartPanelImpl({
           {hasKrDailyView ? (
             <span data-desk-kr-daily-view="" style={{display:"flex",gap:6}}>
               {(["regular","after"] as const).map((view) => <button key={view} type="button" className="ds-badge" aria-pressed={krDailyView===view} onClick={() => setKrDailyView(view)}>{view==="regular"?"정규장 보기":"애프터 보기"}</button>)}
-              {rows.some((row) => row.dailyDisplay?.reason) ? <span className="ds-badge ds-badge--warning" title={deskUserReason(Array.from(new Set(rows.map(row=>row.dailyDisplay?.reason).filter(Boolean))).join(" · "))}>애프터 분봉 미확보{krDailyView==="regular"?" · 정규장 거래량 미확보":" · 애프터 가격 반영 안 됨"}</span> : null}
-              {krDailyView==="regular" && last?.volumeUnavailable ? <span>총거래량(애프터 포함) {num(last.totalVolumeReference)}</span> : null}
+              {krDailyView==="after" && rows.some((row) => row.dailyDisplay?.reason) ? <span className="ds-badge ds-badge--warning" title={deskUserReason(Array.from(new Set(rows.map(row=>row.dailyDisplay?.reason).filter(Boolean))).join(" · "))}>애프터 분봉 미확보 · 애프터 가격 반영 안 됨</span> : null}
             </span>
           ) : null}
           {timeframe === "D" && sessionFormingBar ? (() => {
