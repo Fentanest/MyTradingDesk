@@ -74,6 +74,8 @@ export interface WatchBotAnalyticsReport {
     other: {
       totalFees: number;
       totalTaxes: number;
+      /** 체결은 있는데 수수료·매도 세금을 확인하지 못한 건수(합계에서 빠져 있음). */
+      costUnconfirmedFills: number;
       totalSlippage: number;
       portfolioTurnoverPct: number | null;
       drawdownRecoveryPoints: number | null;
@@ -435,6 +437,12 @@ export function buildWatchBotAnalyticsReport(
     (sum, fill) => sum + (fill.tax_amount || 0),
     0,
   );
+  const costUnconfirmedFills = job.fills.filter(
+    (fill) =>
+      (fill.quantity || 0) > 0 &&
+      (fill.fee_amount == null ||
+        (fill.side.toUpperCase() === "SELL" && fill.tax_amount == null)),
+  ).length;
   const totalSlippage = job.fills.reduce(
     (sum, fill) => sum + (fill.slippage_amount || 0),
     0,
@@ -533,6 +541,7 @@ export function buildWatchBotAnalyticsReport(
       other: {
         totalFees,
         totalTaxes,
+        costUnconfirmedFills,
         totalSlippage,
         portfolioTurnoverPct:
           averageEquity != null && averageEquity > 0

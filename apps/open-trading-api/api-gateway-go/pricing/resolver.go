@@ -218,6 +218,15 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 
 	marketRows := contract.matchMarketRows(input, true)
 	expectedComponents := contract.expectedMarketComponents(input)
+	// AU-W-COST-F1: every sellable product with a published schedule has at
+	// least one sell-side row (an exemption is a 0 row). No row means the
+	// schedule does not cover the product, which is unknown, not zero.
+	if input.Side == "sell" && len(expectedComponents) == 0 {
+		unavailable = true
+		if reason == "" {
+			reason = "component_unavailable"
+		}
+	}
 	matchedByComponent := make(map[string]MarketChargeRow, len(marketRows))
 	for _, row := range marketRows {
 		matchedByComponent[row.ComponentID] = row
@@ -396,30 +405,8 @@ func (contract *Contract) resolveFX(input ResolveInput, notional, quantity *big.
 
 func (contract *Contract) resolveObservedCommission(input ResolveInput, notional, quantity *big.Rat) (resolvedAmount, bool) {
 	observed := input.ObservedCommission
-	if observed == nil || !strings.EqualFold(observed.Market, input.Market) || observed.ObservedAt.IsZero() {
+	if !observedCommissionApplies(observed, input.Market, input.CalculatedAt) {
 		return resolvedAmount{}, false
-	}
-	_, err := parseNonNegativeDecimal(observed.Rate)
-	if err != nil {
-		return resolvedAmount{}, false
-	}
-	date, err := marketDate(input.CalculatedAt, input.Market)
-	if err != nil {
-		return resolvedAmount{}, false
-	}
-	if observed.EffectiveFrom != nil {
-		from, parseErr := time.ParseInLocation("2006-01-02", *observed.EffectiveFrom, date.Location())
-		if parseErr != nil || date.Before(from) {
-			return resolvedAmount{}, false
-		}
-	}
-	if observed.EffectiveTo != nil {
-		// Broker commission endDate is an inclusive civil date, unlike the
-		// committed contract's exclusive effective_to.
-		to, parseErr := time.ParseInLocation("2006-01-02", *observed.EffectiveTo, date.Location())
-		if parseErr != nil || date.After(to) {
-			return resolvedAmount{}, false
-		}
 	}
 	venue := input.VenueAxis
 	if input.Market == "US" {
@@ -433,28 +420,62 @@ func (contract *Contract) resolveObservedCommission(input ResolveInput, notional
 			!axisMatches(row.AccountType, input.AccountType) || !axisMatches(row.Side, input.Side) {
 			continue
 		}
-		fields := row.ChargeFields
-		if fields.Rules != nil {
-			fields.Rules = append([]ConditionalRule(nil), fields.Rules...)
-			for index := range fields.Rules {
-				if fields.Rules[index].Otherwise && fields.Rules[index].Charge.NotionalRate != nil {
-					text := observed.Rate
-					fields.Rules[index].Charge.NotionalRate = &text
-				}
-			}
-		} else {
-			text := observed.Rate
-			fields.NotionalRate = &text
-			fields.PerShare = nil
-			fields.Fixed = nil
-		}
-		amount, calculateErr := calculateCharge(fields, notional, quantity)
+		amount, calculateErr := calculateCharge(withObservedRate(row.ChargeFields, observed.Rate), notional, quantity)
 		if calculateErr != nil {
 			return resolvedAmount{}, false
 		}
 		return resolvedAmount{amount: amount, currency: row.Currency, status: "observed", source: "broker"}, true
 	}
 	return resolvedAmount{}, false
+}
+
+// observedCommissionApplies checks the broker-observed rate's market, rate and
+// inclusive civil effective dates on the market date of calculatedAt.
+func observedCommissionApplies(observed *ObservedCommissionRate, market string, calculatedAt time.Time) bool {
+	if observed == nil || !strings.EqualFold(observed.Market, market) || observed.ObservedAt.IsZero() {
+		return false
+	}
+	if _, err := parseNonNegativeDecimal(observed.Rate); err != nil {
+		return false
+	}
+	date, err := marketDate(calculatedAt, market)
+	if err != nil {
+		return false
+	}
+	if observed.EffectiveFrom != nil {
+		from, parseErr := time.ParseInLocation("2006-01-02", *observed.EffectiveFrom, date.Location())
+		if parseErr != nil || date.Before(from) {
+			return false
+		}
+	}
+	if observed.EffectiveTo != nil {
+		// Broker commission endDate is an inclusive civil date, unlike the
+		// committed contract's exclusive effective_to.
+		to, parseErr := time.ParseInLocation("2006-01-02", *observed.EffectiveTo, date.Location())
+		if parseErr != nil || date.After(to) {
+			return false
+		}
+	}
+	return true
+}
+
+// withObservedRate keeps the row's rounding but charges the observed rate.
+func withObservedRate(fields ChargeFields, rate string) ChargeFields {
+	if fields.Rules != nil {
+		fields.Rules = append([]ConditionalRule(nil), fields.Rules...)
+		for index := range fields.Rules {
+			if fields.Rules[index].Otherwise && fields.Rules[index].Charge.NotionalRate != nil {
+				text := rate
+				fields.Rules[index].Charge.NotionalRate = &text
+			}
+		}
+		return fields
+	}
+	text := rate
+	fields.NotionalRate = &text
+	fields.PerShare = nil
+	fields.Fixed = nil
+	return fields
 }
 
 type resolvedAmount struct {

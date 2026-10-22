@@ -176,6 +176,7 @@ func registerPricingPublic(group fiber.Router, deps *Deps) {
 		deps.projectionCloses = &projectionCloseCache{}
 	}
 	group.Get("/pricing/settings", func(c *fiber.Ctx) error { return getPricingSettings(c, deps) })
+	group.Get("/pricing/order-schedule", func(c *fiber.Ctx) error { return getOrderSchedule(c, deps) })
 	group.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCosts(c, deps) })
 }
 

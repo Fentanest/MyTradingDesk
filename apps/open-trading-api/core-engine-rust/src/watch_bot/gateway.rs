@@ -263,6 +263,36 @@ pub(super) async fn fetch_gateway_balance_summary(
     Ok(parsed.data.confirmed_domestic(execution_provider))
 }
 
+/// AU-W-COST-F1: the executing broker's order cost schedule for these symbols
+/// (account settings > observed rate > official default, applied by the gateway).
+pub(super) async fn fetch_gateway_order_schedule(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    broker: &str,
+    market: &str,
+    symbols: &[String],
+) -> Result<super::cost_schedule::OrderScheduleResponse, String> {
+    let mut merged: Option<super::cost_schedule::OrderScheduleResponse> = None;
+    for chunk in symbols.chunks(200) {
+        let url = format!(
+            "{}/api/portfolio/pricing/order-schedule?broker={}&market={}&symbols={}",
+            gateway_base.trim_end_matches('/'),
+            broker,
+            market,
+            chunk.join(","),
+        );
+        let parsed: super::cost_schedule::OrderScheduleResponse =
+            gateway_get_json(client, url, user_id, mode, "체결 비용표").await?;
+        match merged.as_mut() {
+            Some(all) => all.extend(parsed),
+            None => merged = Some(parsed),
+        }
+    }
+    merged.ok_or_else(|| "체결 비용표 조회 대상 없음".to_string())
+}
+
 pub(super) async fn fetch_gateway_pending(
     client: &reqwest::Client,
     gateway_base: &str,
@@ -1420,7 +1450,7 @@ mod n6_tests {
         let summary = summary.unwrap();
         assert_eq!(summary.deposit, WatchBotMoney::USD.to_ledger(125.0));
         assert_eq!(summary.total_eval, None);
-        let costs = JobExecutionCostSettings { commission_rate_pct:Some(0.0),tax_rate_pct:Some(0.0),slippage_rate_pct:0.0 };
+        let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
             "id":"f6","name":"fixture","strategy_name":"fixture","dry_run":false,
             "execution_provider":"kiwoom","auto_sell":true,"quantity_per_trade":1

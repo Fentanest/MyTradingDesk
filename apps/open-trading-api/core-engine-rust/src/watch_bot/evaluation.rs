@@ -688,8 +688,41 @@ impl WatchBotManager {
             },
         );
 
-        let mut execution_settings =
-            resolved_job_execution_settings(&updated.config, &state.data_root);
+        let mut execution_settings = resolved_job_execution_settings(&updated.config);
+        // AU-W-COST-F1: read once per cycle; a failed read leaves costs unknown
+        // (new buys held, sells continue).
+        if let (true, Some(market), false) = (
+            execution_settings.costs.needs_schedule(),
+            execution_settings.costs.market(),
+            execution_settings.costs.broker().is_empty(),
+        ) {
+            let mut symbols = updated
+                .config
+                .stocks
+                .iter()
+                .map(|stock| stock.code.trim().to_ascii_uppercase())
+                .chain(updated.fills.iter().map(|fill| fill.stock_code.trim().to_ascii_uppercase()))
+                .filter(|code| !code.is_empty())
+                .collect::<Vec<_>>();
+            symbols.sort();
+            symbols.dedup();
+            if !symbols.is_empty() {
+                match super::gateway::fetch_gateway_order_schedule(
+                    &state.http,
+                    &state.gateway_internal_url,
+                    user_id,
+                    mode,
+                    execution_settings.costs.broker(),
+                    market,
+                    &symbols,
+                )
+                .await
+                {
+                    Ok(schedule) => execution_settings.costs = execution_settings.costs.with_schedule(schedule),
+                    Err(reason) => tracing::warn!(job = %updated.config.id, %reason, "watch-bot cost schedule unavailable"),
+                }
+            }
+        }
         execution_settings.paper_starting_cash = money
             .config_amount_to_ledger(execution_settings.paper_starting_cash)
             .max(1);
@@ -2686,7 +2719,7 @@ impl WatchBotManager {
                 if matches!(candidate.side, Side::Buy) {
                     // AU-W-COST: an unknown commission or sell charge is never
                     // assumed 0. New buys wait; sells and exits continue.
-                    if !candidate_costs.is_known() {
+                    if !candidate_costs.buy_allowed() {
                         record_blocked_attempt(row, candidate.signal_label, "cost_unconfirmed", "비용 미확인 · 매수 보류");
                         remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
                         continue;
@@ -4325,7 +4358,7 @@ mod tests {
         assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
             OrderDecision::Blocked { signal_label:"BUY", .. }));
         let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
-        let costs = JobExecutionCostSettings { commission_rate_pct:Some(0.0),tax_rate_pct:Some(0.0),slippage_rate_pct:0.0 };
+        let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, true, 90.0, WatchBotMoney::KRW).unwrap();
         let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,Some(&sizing),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
         let unknown_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
@@ -4353,7 +4386,7 @@ mod tests {
             "quantity_per_trade":1,"sell_sizing_basis":"holding_pct","sell_sizing_value":50.0
         })).unwrap();
         let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
-        let costs = JobExecutionCostSettings { commission_rate_pct:Some(0.0),tax_rate_pct:Some(0.0),slippage_rate_pct:0.0 };
+        let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let sizing = build_position_sizing_snapshot(&config, &costs, Some(holding), &summary, true, 90.0, WatchBotMoney::KRW);
         assert!(sizing.is_none(), "unknown holding amount must leave the weight unknown");
         assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,sizing.as_ref(),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),

@@ -1,0 +1,90 @@
+package handlers
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/gofiber/fiber/v2"
+	pricingmodel "github.com/koreainvestment/open-trading-api/api-gateway-go/pricing"
+)
+
+// AU-W-COST-F1: the watch-bot schedule carries the account's user input and
+// the official defaults, and leaves products without published rows unknown.
+func TestOrderScheduleAppliesAccountOverlayAndLeavesUnpublishedProductsUnknown(t *testing.T) {
+	deps, _, accountRef := pricingFixtureDeps(t)
+	raw, err := os.ReadFile("testdata/portfolio-classification-master-20261020.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for market, rows := range fixture {
+		path := filepath.Join(deps.DataRoot, "shared", "catalog", market, "symbols.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, rows, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := deps.PricingSettings.SavePatch(accountRef, "kiwoom", "kiwoom.kr.stock.krx", map[string]string{"/notional_rate": "0.0001"}); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+	get := func(query string) (int, orderScheduleDTO) {
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/order-schedule?"+query, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var envelope struct {
+			Data orderScheduleDTO `json:"data"`
+		}
+		_ = json.NewDecoder(response.Body).Decode(&envelope)
+		return response.StatusCode, envelope.Data
+	}
+	rate := func(charge pricingmodel.ScheduledCharge) string {
+		if charge.Charge == nil || charge.Charge.NotionalRate == nil {
+			return ""
+		}
+		return *charge.Charge.NotionalRate
+	}
+
+	status, kr := get("broker=kiwoom&market=kr&symbols=005930,069500,999999")
+	if status != http.StatusOK || kr.AccountStatus != "selected" || len(kr.Items) != 3 {
+		t.Fatalf("kr status=%d dto=%#v", status, kr)
+	}
+	stock, etf, unknown := kr.Items[0], kr.Items[1], kr.Items[2]
+	if stock.Schedule == nil || rate(stock.Schedule.Commission["KRX"]) != "0.0001" || stock.Schedule.Commission["KRX"].Source != "overlay" ||
+		rate(stock.Schedule.Commission["NXT"]) != "0.000145" || stock.Schedule.SellStatus != "available" || len(stock.Schedule.SellCharges) != 2 {
+		t.Fatalf("KOSPI stock schedule=%#v", stock.Schedule)
+	}
+	if etf.Schedule == nil || etf.Schedule.SellStatus != "partial" || etf.Schedule.SellReason != "fund_tax_type_unavailable" || len(etf.Schedule.Commission) != 1 {
+		t.Fatalf("KR ETF schedule=%#v", etf.Schedule)
+	}
+	if unknown.Status != "unclassified" || unknown.Schedule != nil {
+		t.Fatalf("unclassified=%#v", unknown)
+	}
+
+	status, us := get("broker=toss&market=us&symbols=AMZN,SPY")
+	if status != http.StatusOK || us.AccountStatus != "none" {
+		t.Fatalf("us status=%d dto=%#v", status, us)
+	}
+	amzn, spy := us.Items[0], us.Items[1]
+	if amzn.Schedule == nil || rate(amzn.Schedule.Commission["any"]) != "0.001" || amzn.Schedule.SellStatus != "available" {
+		t.Fatalf("US stock schedule=%#v", amzn.Schedule)
+	}
+	if spy.Schedule == nil || spy.Schedule.Commission["any"].Status != "unavailable" || spy.Schedule.SellStatus != "unavailable" {
+		t.Fatalf("US ETF without published rows must stay unknown: %#v", spy.Schedule)
+	}
+	if status, _ := get("broker=other&market=kr&symbols=005930"); status != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid broker status=%d", status)
+	}
+}

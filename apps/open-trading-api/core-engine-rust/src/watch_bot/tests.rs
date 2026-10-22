@@ -96,11 +96,7 @@ fn strategy_fill_tracks_buy_and_sell_pnl() {
         name: "삼성전자".to_string(),
         ..WatchBotStockRuntime::default()
     };
-    let settings = JobExecutionCostSettings {
-        commission_rate_pct: Some(0.0),
-        tax_rate_pct: Some(0.0),
-        slippage_rate_pct: 0.0,
-    };
+    let settings = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
     let buy = apply_strategy_fill_to_row(
         &mut row,
         Side::Buy,
@@ -168,11 +164,7 @@ fn strategy_fill_applies_workspace_costs() {
         name: "SK하이닉스".to_string(),
         ..WatchBotStockRuntime::default()
     };
-    let settings = JobExecutionCostSettings {
-        commission_rate_pct: Some(1.0),
-        tax_rate_pct: Some(0.2),
-        slippage_rate_pct: 1.0,
-    };
+    let settings = JobExecutionCostSettings::flat(Some(1.0), Some(0.2), 1.0);
 
     let buy = apply_strategy_fill_to_row(
         &mut row,
@@ -221,11 +213,7 @@ fn us_strategy_fill_preserves_fractional_dollars_in_the_integer_ledger() {
         name: "Apple".to_string(),
         ..WatchBotStockRuntime::default()
     };
-    let settings = JobExecutionCostSettings {
-        commission_rate_pct: Some(0.0),
-        tax_rate_pct: Some(0.0),
-        slippage_rate_pct: 0.0,
-    };
+    let settings = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
     let fill = apply_strategy_fill_to_row(
         &mut row,
         Side::Buy,
@@ -333,7 +321,6 @@ fn dry_run_starting_cash_rebase_updates_virtual_ledger_and_curves() {
             created_at: String::new(),
             updated_at: String::new(),
         },
-        "",
     );
     let mut symbol_curve = BTreeMap::new();
     symbol_curve.insert("2026-05-28T09:00:00+09:00".to_string(), 10_000_000);
@@ -727,11 +714,7 @@ fn virtual_sizing_uses_virtual_totals() {
         strategy_market_value: Some(400_000),
         ..WatchBotStockRuntime::default()
     };
-    let settings = JobExecutionCostSettings {
-        commission_rate_pct: Some(0.0),
-        tax_rate_pct: Some(0.0),
-        slippage_rate_pct: 0.0,
-    };
+    let settings = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
     let sizing = build_virtual_position_sizing_snapshot(
         &config,
         &row,

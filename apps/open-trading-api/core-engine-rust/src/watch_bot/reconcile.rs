@@ -535,9 +535,9 @@ fn actual_fill_breakdown(
     } else {
         quantity.saturating_mul(actual_price)
     };
-    let fee_amount = settings.fee_amount(gross_amount);
+    let fee_amount = settings.fee_amount(gross_amount, quantity);
     let tax_amount = if is_sell {
-        settings.sell_tax_amount(gross_amount)
+        settings.sell_tax_amount(gross_amount, quantity)
     } else {
         Some(0)
     };

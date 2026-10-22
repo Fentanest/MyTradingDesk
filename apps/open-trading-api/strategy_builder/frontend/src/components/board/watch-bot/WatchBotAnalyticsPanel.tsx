@@ -306,7 +306,11 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
             <strong>체결 · 비용 · 증권사 내역 확인</strong>
             <p className="ds-caption">
               수수료 {formatMoney(report.metrics.other.totalFees, job.currency)} · 세금{" "}
-              {formatMoney(report.metrics.other.totalTaxes, job.currency)} · 슬리피지{" "}
+              {formatMoney(report.metrics.other.totalTaxes, job.currency)}
+              {report.metrics.other.costUnconfirmedFills > 0
+                ? ` (비용 미확인 ${report.metrics.other.costUnconfirmedFills}건 제외)`
+                : ""}{" "}
+              · 슬리피지{" "}
               {formatMoney(report.metrics.other.totalSlippage, job.currency)} · 회전율{" "}
               {formatPercent(report.metrics.other.portfolioTurnoverPct, {
                 emptyLabel: "—",

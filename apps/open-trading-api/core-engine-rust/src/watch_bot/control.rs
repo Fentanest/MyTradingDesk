@@ -283,7 +283,6 @@ pub(super) fn apply_kill_switch(
 pub(super) fn apply_workspace_settings_request(
     workspace: &mut WatchBotWorkspaceFile,
     request: &WorkspaceSettingsRequest,
-    data_root: &str,
 ) {
     let previous_paper_starting_cash = workspace.settings.paper_starting_cash.max(1);
     let mut paper_starting_cash_changed = None;
@@ -297,7 +296,7 @@ pub(super) fn apply_workspace_settings_request(
     if workspace.workspace_kind == WATCH_BOT_WORKSPACE_KIND_DRY_RUN {
         for job in &mut workspace.jobs {
             let money = resolve_job_money(&job.config.stocks).unwrap_or(WatchBotMoney::KRW);
-            let execution_settings = resolved_job_execution_settings(&job.config, data_root);
+            let execution_settings = resolved_job_execution_settings(&job.config);
             if let Some((old_cash, new_cash)) = paper_starting_cash_changed {
                 if rebase_dry_run_job_for_starting_cash(job, &execution_settings, old_cash, new_cash)
                 {

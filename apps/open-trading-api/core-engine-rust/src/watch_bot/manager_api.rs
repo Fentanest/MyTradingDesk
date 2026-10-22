@@ -1370,7 +1370,7 @@ impl WatchBotManager {
         let workspace =
             available_workspace_mut(&mut guard, &key, &user_id, &mode, &workspace_kind)?;
         let durable_snapshot = workspace.clone();
-        apply_workspace_settings_request(workspace, &request, &state.data_root);
+        apply_workspace_settings_request(workspace, &request);
         save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;
         Ok(build_settings_response(
             &user_id,

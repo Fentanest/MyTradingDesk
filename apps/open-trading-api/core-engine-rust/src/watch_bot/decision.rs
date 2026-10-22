@@ -32,18 +32,16 @@ pub(super) enum ResolvedJobRuntime {
     Graph(Box<RuntimeGraphPlan>),
 }
 
-pub(super) fn resolved_job_execution_settings(
-    config: &WatchBotJobConfig,
-    data_root: &str,
-) -> JobExecutionSettings {
+pub(super) fn resolved_job_execution_settings(config: &WatchBotJobConfig) -> JobExecutionSettings {
     JobExecutionSettings {
         paper_starting_cash: if config.dry_run {
             config.paper_starting_cash.max(1)
         } else {
             0
         },
-        // AU-W-COST: user-entered job values, else the official schedule.
-        costs: super::cost_schedule::JobCostPolicy::from_job(config, data_root),
+        // AU-W-COST: user-entered job values; the gateway schedule is attached
+        // by the evaluation cycle (unknown until read).
+        costs: super::cost_schedule::JobCostPolicy::from_job(config),
     }
 }
 

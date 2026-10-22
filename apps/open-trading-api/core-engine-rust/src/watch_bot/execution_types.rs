@@ -14,32 +14,53 @@ pub(super) struct PositionSizingSnapshot {
     pub(super) estimated_unit_amount: u64,
 }
 
-/// Per-order rates in percent. `None` = unknown (never 0): new buys are held,
-/// sells continue and record the unknown component as `None`.
-#[derive(Debug, Clone, Copy)]
+/// One order's charges (`cost_schedule`). `None` = unknown (never 0): new
+/// buys are held, sells continue and record the unknown component as `None`.
+#[derive(Debug, Clone, Default)]
 pub(super) struct JobExecutionCostSettings {
-    pub(super) commission_rate_pct: Option<f64>,
+    pub(super) commission: Option<Vec<super::cost_schedule::ChargeFields>>,
     /// Sell-side charges (KR transaction/rural tax, US SEC fee).
-    pub(super) tax_rate_pct: Option<f64>,
+    pub(super) sell_charges: Option<Vec<super::cost_schedule::ChargeFields>>,
+    /// Only the KR ETF/ETN fund income tax is unknown (gateway `partial`).
+    pub(super) sell_fund_tax_unknown: bool,
     pub(super) slippage_rate_pct: f64,
+    /// Ledger units per displayed currency unit.
+    pub(super) scale: u64,
 }
 
 impl JobExecutionCostSettings {
-    pub(super) fn is_known(&self) -> bool {
-        self.commission_rate_pct.is_some() && self.tax_rate_pct.is_some()
+    /// User-entered flat percents in KRW (tests and fixtures).
+    #[cfg(test)]
+    pub(super) fn flat(commission_pct: Option<f64>, tax_pct: Option<f64>, slippage_rate_pct: f64) -> Self {
+        use super::cost_schedule::user_pct_charge;
+        Self {
+            commission: commission_pct.map(|pct| vec![user_pct_charge(pct, false, false)]),
+            sell_charges: tax_pct.map(|pct| vec![user_pct_charge(pct, false, true)]),
+            sell_fund_tax_unknown: false,
+            slippage_rate_pct,
+            scale: 1,
+        }
     }
 
-    pub(super) fn fee_amount(&self, gross: u64) -> Option<u64> {
-        rate_amount(gross, self.commission_rate_pct)
+    /// A new buy needs its commission and a sell schedule that is known except,
+    /// at most, the fund income tax.
+    pub(super) fn buy_allowed(&self) -> bool {
+        self.commission.is_some() && (self.sell_charges.is_some() || self.sell_fund_tax_unknown)
     }
 
-    pub(super) fn sell_tax_amount(&self, gross: u64) -> Option<u64> {
-        rate_amount(gross, self.tax_rate_pct)
+    pub(super) fn fee_amount(&self, gross: u64, quantity: u64) -> Option<u64> {
+        super::cost_schedule::charges_ledger_amount(self.commission.as_deref()?, gross, quantity, self.scale)
     }
-}
 
-fn rate_amount(gross: u64, rate_pct: Option<f64>) -> Option<u64> {
-    rate_pct.map(|pct| ((gross as f64) * (pct.max(0.0) / 100.0).clamp(0.0, 1.0)).floor() as u64)
+    pub(super) fn sell_tax_amount(&self, gross: u64, quantity: u64) -> Option<u64> {
+        super::cost_schedule::charges_ledger_amount(self.sell_charges.as_deref()?, gross, quantity, self.scale)
+    }
+
+    /// Commission percent for estimates only; an unknown commission never
+    /// reaches an order (the buy is held first).
+    pub(super) fn commission_pct_estimate(&self) -> f64 {
+        self.commission.as_deref().map(super::cost_schedule::charges_rate_pct).unwrap_or_default()
+    }
 }
 
 /// Fill note suffix when a sell cost component could not be resolved.
@@ -48,6 +69,7 @@ pub(super) fn cost_unknown_note(note: Option<String>, fee: Option<u64>, tax: Opt
         return note;
     }
     Some(match note.filter(|text| !text.trim().is_empty()) {
+        Some(text) if text.ends_with("비용 미확인") => text,
         Some(text) => format!("{text} · 비용 미확인"),
         None => "비용 미확인".to_string(),
     })

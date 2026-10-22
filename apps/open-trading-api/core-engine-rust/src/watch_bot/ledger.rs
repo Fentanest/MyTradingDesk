@@ -74,7 +74,7 @@ pub(super) fn apply_strategy_fill_to_row(
     match side {
         Side::Buy => {
             let gross_amount = quantity.saturating_mul(effective_price);
-            let fee_amount = settings.fee_amount(gross_amount).unwrap_or_default();
+            let fee_amount = settings.fee_amount(gross_amount, quantity).unwrap_or_default();
             let amount = gross_amount.saturating_add(fee_amount);
             let next_qty = previous_qty.saturating_add(quantity);
             let next_cost = previous_cost.saturating_add(amount);
@@ -101,8 +101,8 @@ pub(super) fn apply_strategy_fill_to_row(
             filled_quantity = closable_qty;
             if closable_qty > 0 {
                 let closed_cost = sold_cost(previous_cost, closable_qty, previous_qty);
-                let fee_amount = settings.fee_amount(gross_amount).unwrap_or_default();
-                let tax_amount = settings.sell_tax_amount(gross_amount).unwrap_or_default();
+                let fee_amount = settings.fee_amount(gross_amount, closable_qty).unwrap_or_default();
+                let tax_amount = settings.sell_tax_amount(gross_amount, closable_qty).unwrap_or_default();
                 let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount));
                 let pnl = net_amount as i64 - closed_cost as i64;
                 let remaining_qty = previous_qty.saturating_sub(closable_qty);
@@ -124,8 +124,8 @@ pub(super) fn apply_strategy_fill_to_row(
                 }
                 realized_pnl = Some(pnl);
             }
-            let fee_amount = settings.fee_amount(gross_amount).unwrap_or_default();
-            let tax_amount = settings.sell_tax_amount(gross_amount).unwrap_or_default();
+            let fee_amount = settings.fee_amount(gross_amount, closable_qty).unwrap_or_default();
+            let tax_amount = settings.sell_tax_amount(gross_amount, closable_qty).unwrap_or_default();
             let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount));
             cash_delta = net_amount as i64;
         }
@@ -137,9 +137,9 @@ pub(super) fn apply_strategy_fill_to_row(
     let gross_amount = filled_quantity.saturating_mul(effective_price);
     // Unknown components stay None on the fill; the cash arithmetic above
     // can only use the known part.
-    let fee_amount = settings.fee_amount(gross_amount);
+    let fee_amount = settings.fee_amount(gross_amount, filled_quantity);
     let tax_amount = if matches!(side, Side::Sell) {
-        settings.sell_tax_amount(gross_amount)
+        settings.sell_tax_amount(gross_amount, filled_quantity)
     } else {
         Some(0)
     };
