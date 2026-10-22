@@ -15,3 +15,11 @@ def test_resolve_benchmark_us_ticker_defaults_to_spy():
 
     assert TradingAgentsGraph._resolve_benchmark(mock_graph, "NVDA") == "SPY"
     assert TradingAgentsGraph._resolve_benchmark(mock_graph, "AAPL") == "SPY"
+
+
+def test_resolve_benchmark_bare_korean_code_is_unconfirmed_not_spy():
+    mock_graph = MagicMock(spec=TradingAgentsGraph)
+    mock_graph.config = {"benchmark_ticker": None, "benchmark_map": {"": "SPY", ".KS": "^KS11"}}
+
+    assert TradingAgentsGraph._resolve_benchmark(mock_graph, "247540") is None
+    assert TradingAgentsGraph._resolve_benchmark(mock_graph, "247540.KS") == "^KS11"

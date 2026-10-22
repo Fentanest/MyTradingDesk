@@ -208,7 +208,7 @@ export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
     key: entry.code,
     code: displayDomesticStockCode(entry.code),
     name: entry.name,
-    exchange: exchangeDisplayName(entry.exchange_name),
+    exchange: exchangeDisplayName(entry.exchange_name) || "시장 미확인",
     sector: null,
   };
 }
@@ -359,7 +359,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
                   key,
                   code: displayDomesticStockCode(symbol.code),
                   name: symbol.name,
-                  exchange: exchangeDisplayName(symbol.exchange_name),
+                  exchange: exchangeDisplayName(symbol.exchange_name) || "시장 미확인",
                   sector: null,
                   already: subscribed.has(key),
                 };

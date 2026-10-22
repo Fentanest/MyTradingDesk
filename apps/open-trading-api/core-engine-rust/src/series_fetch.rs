@@ -1887,7 +1887,11 @@ pub(crate) fn benchmark_market_for_symbol(
     symbol: &str,
 ) -> Result<RuntimeBenchmarkMarket, String> {
     let normalized = symbol.trim().trim_start_matches('A');
-    if normalized.len() == 6 && normalized.bytes().all(|byte| byte.is_ascii_digit()) {
+    // 국장 단축코드: 숫자로 시작하는 6자리 영숫자(예: 0030R0). 마스터에 없으면 미확인 오류.
+    if normalized.len() == 6
+        && normalized.as_bytes()[0].is_ascii_digit()
+        && normalized.bytes().all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+    {
         let market = crate::master::load_symbols(data_root)
             .into_iter()
             .find(|entry| entry.code.trim_start_matches('A') == normalized)
@@ -1963,6 +1967,16 @@ pub(crate) struct RuntimeSeriesContextRequest<'a> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn alphanumeric_korean_code_is_not_classified_as_us() {
+        let err = benchmark_market_for_symbol("/nonexistent-data-root", "0030R0").unwrap_err();
+        assert!(err.contains("symbols.json"), "{err}");
+        assert!(matches!(
+            benchmark_market_for_symbol("/nonexistent-data-root", "AAPL"),
+            Ok(RuntimeBenchmarkMarket::Us)
+        ));
+    }
 
     #[test]
     fn n18_r1_aftermarket_daily_ttl_and_existing_settlement_boundaries() {

@@ -93,3 +93,12 @@ def test_unresolved_market_never_falls_back_to_kospi_benchmark(monkeypatch):
     assert "kospi_dd_trd" not in asked and "kosdaq_dd_trd" not in asked
     assert "코스피 (KOSPI)" not in rendered
     assert "listing market not confirmed" in rendered
+
+
+def test_unresolved_krx_code_keeps_no_suffix():
+    from service.providers import kr_support
+
+    out = kr_support._normalize_kr_context_ticker(
+        "247540", "2026-07-29", ticker_resolver=lambda t, d: t
+    )
+    assert out == "247540"

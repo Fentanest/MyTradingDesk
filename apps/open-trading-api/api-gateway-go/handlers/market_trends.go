@@ -721,8 +721,11 @@ func normalizeDomesticTrendEntries(entries []DomesticTrendWatchlistEntry, market
 		}
 		seen[code] = struct{}{}
 		exchange := normalizeDomesticTrendExchange(entry.Exchange)
-		if exchange == "" && marketOf != nil {
-			exchange = marketOf(code)
+		// 마스터가 아는 시장이 저장값(옛 짐작 포함)보다 우선한다.
+		if marketOf != nil {
+			if m := marketOf(code); m != "" {
+				exchange = m
+			}
 		}
 		normalized = append(normalized, DomesticTrendWatchlistEntry{
 			Code:         code,
