@@ -58,4 +58,6 @@ test("AU-W-TEXT F1: 흐름이 준 사유(시장 미확인)는 고정 문장으�
   }));
   assert.match(html, /시장 미확인/);
   assert.doesNotMatch(html, /제공되지 않는 자료/);
+  assert.match(html, />미확인</);
+  assert.doesNotMatch(html, />미제공</);
 });
