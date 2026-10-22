@@ -401,9 +401,6 @@ export interface WatchBotStockRuntime extends WatchBotProtection {
 
 export interface WatchBotWorkspaceSettings {
   paper_starting_cash: number;
-  commission_rate_pct: number;
-  tax_rate_pct: number;
-  slippage_rate_pct: number;
   updated_at?: string | null;
 }
 
@@ -735,9 +732,6 @@ export interface WatchBotWorkspaceSettingsData {
 
 export interface UpdateWatchBotWorkspaceSettingsRequest {
   paper_starting_cash?: number | null;
-  commission_rate_pct?: number | null;
-  tax_rate_pct?: number | null;
-  slippage_rate_pct?: number | null;
 }
 
 export interface UpsertWatchBotJobRequest {

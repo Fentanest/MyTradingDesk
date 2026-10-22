@@ -839,12 +839,9 @@ pub(super) fn normalize_upsert_request(
         Some("fixed") => Some("fixed".to_string()),
         _ => Some("selected_session".to_string()),
     };
+    // AU-W-COST: an empty venue fee stays None (job/official rate), not 0.
     for fee in [&mut policy.krx_fee_bps, &mut policy.nxt_fee_bps] {
-        *fee = Some(
-            (*fee)
-                .filter(|value| value.is_finite() && *value >= 0.0)
-                .unwrap_or(0.0),
-        );
+        *fee = (*fee).filter(|value| value.is_finite() && *value >= 0.0);
     }
     if money.is_us()
         && (policy.slicing_mode.is_some()
@@ -854,9 +851,10 @@ pub(super) fn normalize_upsert_request(
         return Err("미장 고급 주문 방식 미지원".to_string());
     }
     request.paper_starting_cash = request.paper_starting_cash.max(1);
-    request.commission_rate_pct = Some(request.commission_rate_pct.unwrap_or_default().max(0.0));
-    request.tax_rate_pct = Some(request.tax_rate_pct.unwrap_or_default().max(0.0));
-    request.slippage_rate_pct = Some(request.slippage_rate_pct.unwrap_or_default().max(0.0));
+    // AU-W-COST: only user-entered rates are stored; None = official schedule.
+    for rate in [&mut request.commission_rate_pct, &mut request.tax_rate_pct, &mut request.slippage_rate_pct] {
+        *rate = (*rate).filter(|value| value.is_finite()).map(|value| value.max(0.0));
+    }
     request.cooldown_seconds = request.cooldown_seconds.max(30);
     request.entry_allowed_after_hhmm =
         normalize_hhmm_value(request.entry_allowed_after_hhmm.as_deref());

@@ -14,17 +14,49 @@ pub(super) struct PositionSizingSnapshot {
     pub(super) estimated_unit_amount: u64,
 }
 
+/// Per-order rates in percent. `None` = unknown (never 0): new buys are held,
+/// sells continue and record the unknown component as `None`.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct JobExecutionCostSettings {
-    pub(super) commission_rate_pct: f64,
-    pub(super) tax_rate_pct: f64,
+    pub(super) commission_rate_pct: Option<f64>,
+    /// Sell-side charges (KR transaction/rural tax, US SEC fee).
+    pub(super) tax_rate_pct: Option<f64>,
     pub(super) slippage_rate_pct: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
+impl JobExecutionCostSettings {
+    pub(super) fn is_known(&self) -> bool {
+        self.commission_rate_pct.is_some() && self.tax_rate_pct.is_some()
+    }
+
+    pub(super) fn fee_amount(&self, gross: u64) -> Option<u64> {
+        rate_amount(gross, self.commission_rate_pct)
+    }
+
+    pub(super) fn sell_tax_amount(&self, gross: u64) -> Option<u64> {
+        rate_amount(gross, self.tax_rate_pct)
+    }
+}
+
+fn rate_amount(gross: u64, rate_pct: Option<f64>) -> Option<u64> {
+    rate_pct.map(|pct| ((gross as f64) * (pct.max(0.0) / 100.0).clamp(0.0, 1.0)).floor() as u64)
+}
+
+/// Fill note suffix when a sell cost component could not be resolved.
+pub(super) fn cost_unknown_note(note: Option<String>, fee: Option<u64>, tax: Option<u64>) -> Option<String> {
+    if fee.is_some() && tax.is_some() {
+        return note;
+    }
+    Some(match note.filter(|text| !text.trim().is_empty()) {
+        Some(text) => format!("{text} · 비용 미확인"),
+        None => "비용 미확인".to_string(),
+    })
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct JobExecutionSettings {
     pub(super) paper_starting_cash: u64,
-    pub(super) costs: JobExecutionCostSettings,
+    pub(super) costs: super::cost_schedule::JobCostPolicy,
 }
 
 #[derive(Debug, Clone)]

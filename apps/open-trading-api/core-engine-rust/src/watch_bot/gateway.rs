@@ -939,6 +939,9 @@ pub(super) async fn select_gateway_ls_venue(
     code: &str,
     action: &str,
     config: &WatchBotJobConfig,
+    // AU-W-COST: user-entered or official KRX/NXT commission in bp; None =
+    // unknown, so the comparison is skipped and the fallback venue applies.
+    fee_bps: Option<(f64, f64)>,
 ) -> Result<(String, String), String> {
     validate_ls_venue_policy(config.market_session.as_deref(), &config.execution_policy)?;
     let response = client
@@ -968,8 +971,9 @@ pub(super) async fn select_gateway_ls_venue(
     {
         let krx = fetch_gateway_orderbook(client, base, user, "prod", code, "J").await;
         let nxt = fetch_gateway_orderbook(client, base, user, "prod", code, "NX").await;
-        comparison = match (krx, nxt) {
-            (Ok(krx), Ok(nxt)) => {
+        comparison = match (krx, nxt, fee_bps) {
+            (_, _, None) => Err("KRX·NXT 수수료 미확인".into()),
+            (Ok(krx), Ok(nxt), Some((krx_fee_bps, nxt_fee_bps))) => {
                 let now = Utc::now().timestamp_millis();
                 let fresh = |b: &GatewayOrderbook, axis: &str| {
                     b.present
@@ -982,8 +986,8 @@ pub(super) async fn select_gateway_ls_venue(
                         &krx,
                         &nxt,
                         action == "BUY",
-                        config.execution_policy.krx_fee_bps.unwrap_or(0.0),
-                        config.execution_policy.nxt_fee_bps.unwrap_or(0.0),
+                        krx_fee_bps,
+                        nxt_fee_bps,
                     )
                 } else {
                     Err("orderbook not fresh".into())
@@ -1026,6 +1030,7 @@ pub(super) async fn submit_gateway_live_order(
     // trde_tp=28+cond_uv 로 발주. 0이면 일반 주문.
     stop_price: u64,
     ls_config: Option<&WatchBotJobConfig>,
+    ls_fee_bps: Option<(f64, f64)>,
 ) -> Result<Value, String> {
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
     let url = format!(
@@ -1059,6 +1064,7 @@ pub(super) async fn submit_gateway_live_order(
             stock_code,
             action,
             config,
+            ls_fee_bps,
         )
         .await?;
         if venue.is_none_or(|v| v.is_empty() || v != choice.0) {
@@ -1414,7 +1420,7 @@ mod n6_tests {
         let summary = summary.unwrap();
         assert_eq!(summary.deposit, WatchBotMoney::USD.to_ledger(125.0));
         assert_eq!(summary.total_eval, None);
-        let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
+        let costs = JobExecutionCostSettings { commission_rate_pct:Some(0.0),tax_rate_pct:Some(0.0),slippage_rate_pct:0.0 };
         let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
             "id":"f6","name":"fixture","strategy_name":"fixture","dry_run":false,
             "execution_provider":"kiwoom","auto_sell":true,"quantity_per_trade":1
@@ -1726,6 +1732,7 @@ mod n6_tests {
                     Some("KRX"),
                     0,
                     Some(&config),
+                    None,
                 )
                 .await;
                 assert_eq!(result.is_err(), blocked);

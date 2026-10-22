@@ -16,6 +16,7 @@ mod analytics;
 mod api;
 mod approval;
 mod control;
+mod cost_schedule;
 mod cycle;
 pub(crate) mod cycle_metrics;
 mod decision;

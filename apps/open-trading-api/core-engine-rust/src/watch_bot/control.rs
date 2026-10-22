@@ -283,6 +283,7 @@ pub(super) fn apply_kill_switch(
 pub(super) fn apply_workspace_settings_request(
     workspace: &mut WatchBotWorkspaceFile,
     request: &WorkspaceSettingsRequest,
+    data_root: &str,
 ) {
     let previous_paper_starting_cash = workspace.settings.paper_starting_cash.max(1);
     let mut paper_starting_cash_changed = None;
@@ -293,23 +294,12 @@ pub(super) fn apply_workspace_settings_request(
             paper_starting_cash_changed = Some((previous_paper_starting_cash, normalized_cash));
         }
     }
-    if let Some(commission_rate_pct) = request.commission_rate_pct {
-        workspace.settings.commission_rate_pct = commission_rate_pct.max(0.0);
-    }
-    if let Some(tax_rate_pct) = request.tax_rate_pct {
-        workspace.settings.tax_rate_pct = tax_rate_pct.max(0.0);
-    }
-    if let Some(slippage_rate_pct) = request.slippage_rate_pct {
-        workspace.settings.slippage_rate_pct = slippage_rate_pct.max(0.0);
-    }
     if workspace.workspace_kind == WATCH_BOT_WORKSPACE_KIND_DRY_RUN {
-        let settings_snapshot = workspace.settings.clone();
         for job in &mut workspace.jobs {
             let money = resolve_job_money(&job.config.stocks).unwrap_or(WatchBotMoney::KRW);
-            let execution_settings =
-                resolved_job_execution_settings(&job.config, &settings_snapshot);
+            let execution_settings = resolved_job_execution_settings(&job.config, data_root);
             if let Some((old_cash, new_cash)) = paper_starting_cash_changed {
-                if rebase_dry_run_job_for_starting_cash(job, execution_settings, old_cash, new_cash)
+                if rebase_dry_run_job_for_starting_cash(job, &execution_settings, old_cash, new_cash)
                 {
                     job.runtime.recovery_note = Some(format!(
                         "가상 시작 자금을 {}에서 {}으로 다시 기준화했습니다.",
@@ -334,7 +324,7 @@ pub(super) fn apply_workspace_settings_request(
                     );
                 }
             } else if job.config.dry_run {
-                refresh_dry_run_job_snapshots(job, execution_settings);
+                refresh_dry_run_job_snapshots(job, &execution_settings);
             }
         }
     }

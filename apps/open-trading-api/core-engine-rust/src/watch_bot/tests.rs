@@ -97,8 +97,8 @@ fn strategy_fill_tracks_buy_and_sell_pnl() {
         ..WatchBotStockRuntime::default()
     };
     let settings = JobExecutionCostSettings {
-        commission_rate_pct: 0.0,
-        tax_rate_pct: 0.0,
+        commission_rate_pct: Some(0.0),
+        tax_rate_pct: Some(0.0),
         slippage_rate_pct: 0.0,
     };
     let buy = apply_strategy_fill_to_row(
@@ -169,8 +169,8 @@ fn strategy_fill_applies_workspace_costs() {
         ..WatchBotStockRuntime::default()
     };
     let settings = JobExecutionCostSettings {
-        commission_rate_pct: 1.0,
-        tax_rate_pct: 0.2,
+        commission_rate_pct: Some(1.0),
+        tax_rate_pct: Some(0.2),
         slippage_rate_pct: 1.0,
     };
 
@@ -222,8 +222,8 @@ fn us_strategy_fill_preserves_fractional_dollars_in_the_integer_ledger() {
         ..WatchBotStockRuntime::default()
     };
     let settings = JobExecutionCostSettings {
-        commission_rate_pct: 0.0,
-        tax_rate_pct: 0.0,
+        commission_rate_pct: Some(0.0),
+        tax_rate_pct: Some(0.0),
         slippage_rate_pct: 0.0,
     };
     let fill = apply_strategy_fill_to_row(
@@ -278,10 +278,6 @@ fn default_workspace_paper_cash_is_one_hundred_million() {
 fn dry_run_starting_cash_rebase_updates_virtual_ledger_and_curves() {
     let old_initial_capital = 10_000_000;
     let new_initial_capital = 100_000_000;
-    let settings = WatchBotWorkspaceSettings {
-        paper_starting_cash: new_initial_capital,
-        ..WatchBotWorkspaceSettings::default()
-    };
     let execution_settings = resolved_job_execution_settings(
         &WatchBotJobConfig {
             id: "settings".to_string(),
@@ -337,7 +333,7 @@ fn dry_run_starting_cash_rebase_updates_virtual_ledger_and_curves() {
             created_at: String::new(),
             updated_at: String::new(),
         },
-        &settings,
+        "",
     );
     let mut symbol_curve = BTreeMap::new();
     symbol_curve.insert("2026-05-28T09:00:00+09:00".to_string(), 10_000_000);
@@ -498,7 +494,7 @@ fn dry_run_starting_cash_rebase_updates_virtual_ledger_and_curves() {
 
     assert!(rebase_dry_run_job_for_starting_cash(
         &mut job,
-        execution_settings,
+        &execution_settings,
         old_initial_capital,
         new_initial_capital,
     ));
@@ -553,7 +549,7 @@ fn dry_run_starting_cash_rebase_updates_virtual_ledger_and_curves() {
     }];
     assert!(rebase_dry_run_job_for_starting_cash(
         &mut us_job,
-        execution_settings,
+        &execution_settings,
         100,
         200,
     ));
@@ -732,8 +728,8 @@ fn virtual_sizing_uses_virtual_totals() {
         ..WatchBotStockRuntime::default()
     };
     let settings = JobExecutionCostSettings {
-        commission_rate_pct: 0.0,
-        tax_rate_pct: 0.0,
+        commission_rate_pct: Some(0.0),
+        tax_rate_pct: Some(0.0),
         slippage_rate_pct: 0.0,
     };
     let sizing = build_virtual_position_sizing_snapshot(
@@ -753,11 +749,7 @@ fn virtual_sizing_uses_virtual_totals() {
 
 #[test]
 fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
-    let settings = JobExecutionCostSettings {
-        commission_rate_pct: 0.1,
-        tax_rate_pct: 0.2,
-        slippage_rate_pct: 0.0,
-    };
+    let settings = super::cost_schedule::JobCostPolicy::explicit(0.1, 0.2, 0.0);
     let mut fills = vec![WatchBotFill {
         buy_slot: None,
         id: "fill-live".to_string(),

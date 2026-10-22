@@ -62,8 +62,6 @@ pub(super) fn apply_strategy_fill_to_row(
     let cash_delta;
     let mut filled_quantity = quantity;
     let slippage_rate = (settings.slippage_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0);
-    let commission_rate = (settings.commission_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0);
-    let tax_rate = (settings.tax_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0);
     let ledger_price = money.to_ledger(price);
     let effective_price = match side {
         Side::Buy => ((ledger_price as f64) * (1.0 + slippage_rate))
@@ -76,7 +74,7 @@ pub(super) fn apply_strategy_fill_to_row(
     match side {
         Side::Buy => {
             let gross_amount = quantity.saturating_mul(effective_price);
-            let fee_amount = ((gross_amount as f64) * commission_rate).floor() as u64;
+            let fee_amount = settings.fee_amount(gross_amount).unwrap_or_default();
             let amount = gross_amount.saturating_add(fee_amount);
             let next_qty = previous_qty.saturating_add(quantity);
             let next_cost = previous_cost.saturating_add(amount);
@@ -103,8 +101,8 @@ pub(super) fn apply_strategy_fill_to_row(
             filled_quantity = closable_qty;
             if closable_qty > 0 {
                 let closed_cost = sold_cost(previous_cost, closable_qty, previous_qty);
-                let fee_amount = ((gross_amount as f64) * commission_rate).floor() as u64;
-                let tax_amount = ((gross_amount as f64) * tax_rate).floor() as u64;
+                let fee_amount = settings.fee_amount(gross_amount).unwrap_or_default();
+                let tax_amount = settings.sell_tax_amount(gross_amount).unwrap_or_default();
                 let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount));
                 let pnl = net_amount as i64 - closed_cost as i64;
                 let remaining_qty = previous_qty.saturating_sub(closable_qty);
@@ -126,8 +124,8 @@ pub(super) fn apply_strategy_fill_to_row(
                 }
                 realized_pnl = Some(pnl);
             }
-            let fee_amount = ((gross_amount as f64) * commission_rate).floor() as u64;
-            let tax_amount = ((gross_amount as f64) * tax_rate).floor() as u64;
+            let fee_amount = settings.fee_amount(gross_amount).unwrap_or_default();
+            let tax_amount = settings.sell_tax_amount(gross_amount).unwrap_or_default();
             let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount));
             cash_delta = net_amount as i64;
         }
@@ -137,12 +135,15 @@ pub(super) fn apply_strategy_fill_to_row(
     sync_builtin_state_from_fill(row, side, previous_qty, effective_display_price);
     apply_graph_state_updates(row, &graph_state_updates);
     let gross_amount = filled_quantity.saturating_mul(effective_price);
-    let fee_amount = ((gross_amount as f64) * commission_rate).floor() as u64;
+    // Unknown components stay None on the fill; the cash arithmetic above
+    // can only use the known part.
+    let fee_amount = settings.fee_amount(gross_amount);
     let tax_amount = if matches!(side, Side::Sell) {
-        ((gross_amount as f64) * tax_rate).floor() as u64
+        settings.sell_tax_amount(gross_amount)
     } else {
-        0
+        Some(0)
     };
+    let note = super::execution_types::cost_unknown_note(note, fee_amount, tax_amount);
     let slippage_amount = ledger_price
         .abs_diff(effective_price)
         .saturating_mul(filled_quantity);
@@ -161,11 +162,11 @@ pub(super) fn apply_strategy_fill_to_row(
             quantity: filled_quantity,
             price: effective_price,
             amount: gross_amount
-                .saturating_add(fee_amount)
-                .saturating_add(tax_amount),
+                .saturating_add(fee_amount.unwrap_or_default())
+                .saturating_add(tax_amount.unwrap_or_default()),
             gross_amount: Some(gross_amount),
-            fee_amount: Some(fee_amount),
-            tax_amount: Some(tax_amount),
+            fee_amount,
+            tax_amount,
             slippage_amount: Some(slippage_amount),
             dry_run,
             provider: String::new(),

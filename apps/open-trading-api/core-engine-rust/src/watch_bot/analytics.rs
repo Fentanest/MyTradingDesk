@@ -190,7 +190,7 @@ fn infer_virtual_market_price(row: &WatchBotStockRuntime, money: super::WatchBot
 
 pub(super) fn refresh_dry_run_job_snapshots(
     job: &mut WatchBotPersistedJob,
-    execution_settings: JobExecutionSettings,
+    execution_settings: &JobExecutionSettings,
 ) {
     let money = resolve_job_money(&job.config.stocks).unwrap_or(super::WatchBotMoney::KRW);
     let total_purchase = job
@@ -207,7 +207,7 @@ pub(super) fn refresh_dry_run_job_snapshots(
         let sizing = build_virtual_position_sizing_snapshot(
             &job.config,
             row,
-            &execution_settings.costs,
+            &execution_settings.costs.for_stock(&row.code, None),
             job.performance.cash_balance,
             job.performance.cash_balance.saturating_add(total_purchase),
             job.performance.cash_balance.saturating_add(total_market),
@@ -228,7 +228,7 @@ pub(super) fn refresh_dry_run_job_snapshots(
 
 pub(super) fn rebase_dry_run_job_for_starting_cash(
     job: &mut WatchBotPersistedJob,
-    execution_settings: JobExecutionSettings,
+    execution_settings: &JobExecutionSettings,
     old_initial_capital: u64,
     new_initial_capital: u64,
 ) -> bool {

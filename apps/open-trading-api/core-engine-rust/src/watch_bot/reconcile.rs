@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::graph_runtime::state::{apply_graph_state_updates, sync_builtin_state_from_fill};
 
+use super::execution_types::cost_unknown_note;
 use super::ledger::StrategyFillOutcome;
 use super::lifecycle::now_rfc3339;
 use super::{
@@ -230,7 +231,7 @@ pub(super) fn reconcile_unbound_live_order_intents(
 pub(super) fn apply_runtime_fill_event(
     fills: &mut [WatchBotFill],
     event: &super::WatchBotRuntimeEventEnvelope,
-    settings: &JobExecutionCostSettings,
+    costs: &super::cost_schedule::JobCostPolicy,
     money: WatchBotMoney,
 ) -> Result<bool, String> {
     if event.kind != "order_fill" {
@@ -315,14 +316,15 @@ pub(super) fn apply_runtime_fill_event(
         next_quantity,
         weighted_price,
         next_gross,
-        settings,
+        &costs.for_stock(&fill.stock_code, fill.venue.as_deref()),
     );
     fill.quantity = next_quantity;
     fill.price = weighted_price.max(1);
     fill.amount = breakdown.total_amount;
     fill.gross_amount = Some(breakdown.gross_amount);
-    fill.fee_amount = Some(breakdown.fee_amount);
-    fill.tax_amount = Some(breakdown.tax_amount);
+    fill.fee_amount = breakdown.fee_amount;
+    fill.tax_amount = breakdown.tax_amount;
+    fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount);
     fill.remaining_quantity = Some(submitted.saturating_sub(next_quantity));
     fill.reconciliation_status = Some(if next_quantity == submitted {
         "filled".to_string()
@@ -356,7 +358,7 @@ pub(super) fn live_strategy_quantity_for_symbol(fills: &[WatchBotFill], symbol: 
 pub(super) fn reconcile_live_fill_records(
     fills: &mut [WatchBotFill],
     order_history: &[GatewayOrderHistoryOrder],
-    settings: &JobExecutionCostSettings,
+    costs: &super::cost_schedule::JobCostPolicy,
 ) {
     let reconciled_at = now_rfc3339();
     for fill in fills.iter_mut().filter(|fill| !fill.dry_run) {
@@ -402,7 +404,7 @@ pub(super) fn reconcile_live_fill_records(
             actual_quantity,
             actual_price,
             history.total_filled_amount.max(fill.gross_amount.unwrap_or_default()),
-            settings,
+            &costs.for_stock(&fill.stock_code, fill.venue.as_deref()),
         );
 
         if fill.stock_name.trim().is_empty() && !history.stock_name.trim().is_empty() {
@@ -413,8 +415,9 @@ pub(super) fn reconcile_live_fill_records(
         fill.price = actual_price;
         fill.amount = breakdown.total_amount;
         fill.gross_amount = Some(breakdown.gross_amount);
-        fill.fee_amount = Some(breakdown.fee_amount);
-        fill.tax_amount = Some(breakdown.tax_amount);
+        fill.fee_amount = breakdown.fee_amount;
+        fill.tax_amount = breakdown.tax_amount;
+        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount);
         fill.slippage_amount = Some(
             previous_reference_price
                 .abs_diff(actual_price)
@@ -514,8 +517,9 @@ fn proportional_amount(amount: u64, numerator: u64, denominator: u64) -> u64 {
 
 struct ActualFillBreakdown {
     gross_amount: u64,
-    fee_amount: u64,
-    tax_amount: u64,
+    /// None = rate unknown (never recorded as 0).
+    fee_amount: Option<u64>,
+    tax_amount: Option<u64>,
     total_amount: u64,
 }
 
@@ -531,21 +535,19 @@ fn actual_fill_breakdown(
     } else {
         quantity.saturating_mul(actual_price)
     };
-    let commission_rate = (settings.commission_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0);
-    let tax_rate = if is_sell {
-        (settings.tax_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0)
+    let fee_amount = settings.fee_amount(gross_amount);
+    let tax_amount = if is_sell {
+        settings.sell_tax_amount(gross_amount)
     } else {
-        0.0
+        Some(0)
     };
-    let fee_amount = ((gross_amount as f64) * commission_rate).floor() as u64;
-    let tax_amount = ((gross_amount as f64) * tax_rate).floor() as u64;
     ActualFillBreakdown {
         gross_amount,
         fee_amount,
         tax_amount,
         total_amount: gross_amount
-            .saturating_add(fee_amount)
-            .saturating_add(tax_amount),
+            .saturating_add(fee_amount.unwrap_or_default())
+            .saturating_add(tax_amount.unwrap_or_default()),
     }
 }
 
@@ -867,12 +869,8 @@ mod tests {
         }
     }
 
-    fn costs() -> JobExecutionCostSettings {
-        JobExecutionCostSettings {
-            commission_rate_pct: 0.0,
-            tax_rate_pct: 0.0,
-            slippage_rate_pct: 0.0,
-        }
+    fn costs() -> super::super::cost_schedule::JobCostPolicy {
+        super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0)
     }
 
     #[test]

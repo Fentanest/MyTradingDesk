@@ -241,17 +241,20 @@ test("buildInitialFormState: 워크스페이스 기본값 옵션이 초기값에
   );
 });
 
-test("buildInitialFormState: 안전 기본값 — 서킷 4종·체결 비용 3종이 켜져 있다", () => {
+test("buildInitialFormState: 안전 기본값 — 서킷 4종, 체결 비용은 미입력(공식 기본 요율)", () => {
   const state = buildInitialFormState();
   // 서킷브레이커 (0=비활성 의미는 유지 — 사용자가 언제든 0으로 끌 수 있다)
   assert.equal(state.dailyLossLimitPct, 3);
   assert.equal(state.maxDrawdownLimitPct, 10);
   assert.equal(state.consecutiveLossLimit, 5);
   assert.equal(state.maxConcurrentPositions, 10);
-  // 체결 비용 (0%면 dry-run 수익률 낙관 왜곡)
-  assert.equal(state.commissionRatePct, 0.015);
-  assert.equal(state.taxRatePct, 0.15);
-  assert.equal(state.slippageRatePct, 0.1);
+  // 체결 비용: 고정값 대신 미입력(null) → 서버가 증권사·시장·종목별 공식 기본 요율 적용,
+  // 슬리피지는 사용자 입력 때만(10/22 결정 2).
+  assert.equal(state.commissionRatePct, null);
+  assert.equal(state.taxRatePct, null);
+  assert.equal(state.slippageRatePct, null);
+  assert.equal(state.krxFeeBps, null);
+  assert.equal(state.nxtFeeBps, null);
   // 전략 의존 항목(오버나잇·진입 크기)은 「전략 기본값 따름」으로 시작한다
   assert.equal(state.allowOvernight, null);
   assert.equal(state.buySizingFollowsStrategy, true);
@@ -608,4 +611,20 @@ test("SPL-S8-UI-F1 same_basis_partial: 부분 지정 저장본은 채우지 않�
     ),
     {},
   );
+});
+
+test("AU-W-COST: 미입력 비용은 null 로 보내고, 사용자가 넣은 0 은 편집·전송에서 0 으로 남는다", () => {
+  const fresh = s8uiRequest(buildInitialFormState()) as Record<string, unknown> & {
+    execution_policy: Record<string, unknown>;
+  };
+  assert.deepEqual(
+    [fresh.commission_rate_pct, fresh.tax_rate_pct, fresh.slippage_rate_pct, fresh.execution_policy.krx_fee_bps, fresh.execution_policy.nxt_fee_bps],
+    [null, null, null, null, null],
+  );
+  const hydrated = watchBotJobConfigToFormValues(
+    makeConfig({ commission_rate_pct: 0, tax_rate_pct: 0, slippage_rate_pct: null }),
+  );
+  assert.deepEqual([hydrated.commissionRatePct, hydrated.taxRatePct, hydrated.slippageRatePct], [0, 0, null]);
+  const request = s8uiRequest(hydrated);
+  assert.deepEqual([request.commission_rate_pct, request.tax_rate_pct, request.slippage_rate_pct], [0, 0, null]);
 });

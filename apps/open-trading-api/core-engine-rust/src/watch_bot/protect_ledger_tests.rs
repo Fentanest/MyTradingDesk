@@ -105,11 +105,11 @@ async fn harness_a_f15_f17_actual_wts_path() {
                 .await
                 .workspaces
                 .insert(workspace_key("fixture", "prod", kind), workspace);
-            let costs = JobExecutionCostSettings {
-                commission_rate_pct: case["execution"]["commission_rate_pct"].as_f64().unwrap(),
-                tax_rate_pct: case["execution"]["tax_rate_pct"].as_f64().unwrap(),
-                slippage_rate_pct: 0.0,
-            };
+            let costs = super::super::cost_schedule::JobCostPolicy::explicit(
+                case["execution"]["commission_rate_pct"].as_f64().unwrap(),
+                case["execution"]["tax_rate_pct"].as_f64().unwrap(),
+                0.0,
+            );
             let mut trace = serde_json::Map::new();
             // Each symbol is independent; the same persisted job owns all slots.
             for (fixture_code, code) in fixture_codes.iter().zip(&codes) {

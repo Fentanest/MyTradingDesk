@@ -263,12 +263,9 @@ pub struct WatchBotRuntimeEventRecord {
 pub struct WatchBotWorkspaceSettings {
     #[serde(default = "default_paper_starting_cash")]
     pub paper_starting_cash: u64,
-    #[serde(default)]
-    pub commission_rate_pct: f64,
-    #[serde(default)]
-    pub tax_rate_pct: f64,
-    #[serde(default)]
-    pub slippage_rate_pct: f64,
+    // AU-W-COST: no workspace-wide commission/tax/slippage. Their 0.0 default
+    // turned "not entered" into an explicit zero for every job; costs now come
+    // from the job's user-entered values or the official schedule.
     #[serde(default)]
     pub updated_at: Option<String>,
 }
@@ -277,9 +274,6 @@ impl Default for WatchBotWorkspaceSettings {
     fn default() -> Self {
         Self {
             paper_starting_cash: default_paper_starting_cash(),
-            commission_rate_pct: 0.0,
-            tax_rate_pct: 0.0,
-            slippage_rate_pct: 0.0,
             updated_at: None,
         }
     }
@@ -398,6 +392,8 @@ pub struct WatchBotJobConfig {
     pub execution_policy: WatchBotExecutionPolicy,
     #[serde(default = "default_paper_starting_cash")]
     pub paper_starting_cash: u64,
+    /// User-entered rates (0 allowed). `None` = official schedule
+    /// (`cost_schedule`); slippage `None` = 0.
     #[serde(default)]
     pub commission_rate_pct: Option<f64>,
     #[serde(default)]
@@ -735,6 +731,8 @@ pub struct WatchBotExecutionPolicy {
     pub fixed_venue: Option<String>,
     #[serde(default)]
     pub fallback_venue: Option<String>,
+    /// User-entered venue commission in bp; `None` = the job's commission or
+    /// the official venue rate.
     #[serde(default)]
     pub krx_fee_bps: Option<f64>,
     #[serde(default)]
@@ -1699,12 +1697,6 @@ pub struct WorkspaceSettingsRequest {
     pub workspace_kind: String,
     #[serde(default)]
     pub paper_starting_cash: Option<u64>,
-    #[serde(default)]
-    pub commission_rate_pct: Option<f64>,
-    #[serde(default)]
-    pub tax_rate_pct: Option<f64>,
-    #[serde(default)]
-    pub slippage_rate_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

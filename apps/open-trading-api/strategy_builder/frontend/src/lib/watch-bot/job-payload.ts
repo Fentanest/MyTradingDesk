@@ -8,6 +8,11 @@ import type {
   WatchBotWorkspaceKind,
 } from "@/types/watch-bot";
 
+/** 사용자가 입력한 비용만 보낸다. null = 서버 공식 기본 요율(슬리피지는 0). */
+function userRate(value: number | null): number | null {
+  return value === null || !Number.isFinite(value) ? null : Math.max(0, value);
+}
+
 function parseRiskClassifications(
   raw: string,
 ): Record<string, WatchBotRiskClassification> {
@@ -182,13 +187,13 @@ export function buildWatchBotJobRequest({
       venue_routing: values.venueRouting,
       fixed_venue: values.fixedVenue || null,
       fallback_venue: values.fallbackVenue || null,
-      krx_fee_bps: values.krxFeeBps,
-      nxt_fee_bps: values.nxtFeeBps,
+      krx_fee_bps: userRate(values.krxFeeBps),
+      nxt_fee_bps: userRate(values.nxtFeeBps),
     },
     paper_starting_cash: Math.max(1, Math.round(values.paperStartingCash)),
-    commission_rate_pct: Math.max(0, values.commissionRatePct),
-    tax_rate_pct: Math.max(0, values.taxRatePct),
-    slippage_rate_pct: Math.max(0, values.slippageRatePct),
+    commission_rate_pct: userRate(values.commissionRatePct),
+    tax_rate_pct: userRate(values.taxRatePct),
+    slippage_rate_pct: userRate(values.slippageRatePct),
     dry_run: kind === "dry-run",
     auto_sell: values.autoSell,
     enabled,
