@@ -26,10 +26,8 @@ Track 12 1단계는 HTTP 비-2xx 응답만 `{"code","message","details"}`로 맞
 | core-engine | `{status,message}`, `{success:false,message}`, `{error}` | 표준 envelope; `/api/ls/*` 502만 broker 전달로 보존 |
 | context-service | FastAPI `detail` 문자열/객체/목록, maintenance 409 | exception adapter로 표준화 |
 | tradingagents-web | FastAPI `detail`, unhandled 500 | exception adapter로 표준화 |
-| lean-backtester | FastAPI `detail`, `{success:false,message}` | exception adapter로 표준화 |
 | ls-coordinator | `{error}` 400/403/422, readiness 503 | net/http 경계에서 표준화 |
 | ls-market-feed | reconnect `{status,error}`, readiness 503 | net/http 경계에서 표준화 |
-| market-screener | readiness `{status,redis}` 503 | net/http 경계에서 표준화 |
 
 제외 표면은 watch-bot HTTP 200 in-band `{status,message}`, 명시적인 브로커 원응답 pass-through,
 core-engine `/api/ls/*`의 HTTP 502 broker 전달, R4.2 unreadable workspace와 R4.3 write failure다.

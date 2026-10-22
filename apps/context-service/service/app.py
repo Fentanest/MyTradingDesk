@@ -1314,15 +1314,6 @@ def create_app() -> FastAPI:
         set_refresher(refresher)
         refresher.start()
 
-    # 국민연금 지분공시 일별 스케줄러: 매 영업일 KRX 마감 후 / NXT 마감 후 각 1회
-    # 당일 접수 지분공시 변동 브리핑 + 5%+ 보유 스냅샷 갱신.
-    try:
-        from .nps_scheduler import start_nps_scheduler
-
-        start_nps_scheduler()
-    except Exception as exc:  # noqa: BLE001 - 스케줄러 실패가 서비스 기동을 막지 않도록
-        logger.warning("NPS scheduler start failed: %s", exc)
-
     # 종목 요청과 무관한 Fed 예측시장 일별 불변 스냅샷(ET 16:30, 주말 포함).
     try:
         from .prediction_market_snapshot_scheduler import (
@@ -1697,49 +1688,6 @@ def create_app() -> FastAPI:
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    # ------------------------------------------------------------------
-    # 국민연금(NPS) 지분공시 — 5%+ 보유 현황 + 일별 변동 브리핑
-    # ------------------------------------------------------------------
-    @app.get("/api/nps/holdings")
-    def nps_holdings() -> dict[str, Any]:
-        from . import nps_store
-
-        try:
-            data = nps_store.get_holdings()
-            return {"status": "success", "data": data}
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    @app.get("/api/nps/briefing")
-    def nps_briefing() -> dict[str, Any]:
-        from . import nps_store
-
-        try:
-            latest = nps_store.get_briefing()
-            return {
-                "status": "success",
-                "data": {
-                    "latest": latest,
-                    "last_change": nps_store.get_last_change_briefing(),
-                    "recent": nps_store.list_recent_briefings(),
-                },
-            }
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    @app.post("/api/nps/refresh")
-    def nps_refresh(session: str = Query("", description="'KRX'|'NXT' 지정 시 해당 세션 브리핑까지 재계산")) -> dict[str, Any]:
-        from . import nps_store
-
-        try:
-            if session.upper() in {"KRX", "NXT"}:
-                briefing = nps_store.run_daily_briefing(session.upper())
-                return {"status": "success", "data": {"briefing": briefing}}
-            holdings = nps_store.refresh_holdings()
-            return {"status": "success", "data": {"holdings": holdings}}
-        except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return app

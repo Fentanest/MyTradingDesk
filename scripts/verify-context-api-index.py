@@ -55,9 +55,6 @@ EXPECTED_ROUTES = (
     ("GET", "/sources/{market}/{ticker}/{source_scope}", "컨텍스트 조회"),
     ("POST", "/api/context/{market}/{ticker}/refresh", "컨텍스트 제어"),
     ("POST", "/api/context/{market}/{ticker}/prefetch", "컨텍스트 제어"),
-    ("GET", "/api/nps/holdings", "NPS"),
-    ("GET", "/api/nps/briefing", "NPS"),
-    ("POST", "/api/nps/refresh", "NPS"),
 )
 
 
@@ -116,8 +113,8 @@ def documented_route_block() -> str:
     end = index.index(end_marker, start)
     heading_prefix = index[:start]
     require(
-        "### Context-Service 현행 라우트 (31개)" in heading_prefix,
-        "context-service 31개 제목 누락",
+        "### Context-Service 현행 라우트 (28개)" in heading_prefix,
+        "context-service 28개 제목 누락",
     )
     return index[start:end]
 
@@ -125,7 +122,7 @@ def documented_route_block() -> str:
 def check() -> None:
     expected = tuple((method, path) for method, path, _category in EXPECTED_ROUTES)
     require(
-        len(expected) == 31, f"명시 라우트 허용목록은 31개여야 합니다: {len(expected)}"
+        len(expected) == 28, f"명시 라우트 허용목록은 28개여야 합니다: {len(expected)}"
     )
     require(
         len(expected) == len(set(expected)), "명시 라우트 허용목록에 중복이 있습니다"

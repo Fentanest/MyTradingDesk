@@ -86,18 +86,17 @@ def _scrub_host_env() -> list[str]:
 _SCRUBBED_AT_IMPORT = _scrub_host_env()
 
 # Compose test runs inherit the production `/app/data` volume.  SEC outbound
-# audit, bundle history, NPS state and raw caches must never be written there by
+# audit, bundle history and raw caches must never be written there by
 # mocks or network-blocked requests.  This must also happen before importing
 # `service.config`, whose `Settings.data_root` default is frozen at import time.
 _TEST_DATA_ROOT = tempfile.mkdtemp(prefix="mytradingdesk-context-tests-")
 os.environ["CONTEXT_SERVICE_DATA_ROOT"] = _TEST_DATA_ROOT
 atexit.register(shutil.rmtree, _TEST_DATA_ROOT, ignore_errors=True)
 
-# 배경 스케줄러 둘은 **임포트 시점 기본값**으로 켜짐이 결정된다
-# (`Settings.auto_refresh_enabled` · `NPS_SCHEDULER_ENABLED`). 위와 같은 이유로
+# 배경 스케줄러는 **임포트 시점 기본값**으로 켜짐이 결정된다
+# (`Settings.auto_refresh_enabled`). 위와 같은 이유로
 # 여기서 꺼야 한다. 테스트가 이 스케줄러를 검증하려면 자기 안에서 다시 켜면 된다.
 os.environ["CONTEXT_SERVICE_AUTO_REFRESH"] = "false"
-os.environ["NPS_SCHEDULER_ENABLED"] = "false"
 os.environ["PREDICTION_MARKET_SNAPSHOT_SCHEDULER_ENABLED"] = "false"
 os.environ["FOMC_DISSENT_OBSERVATION_SCHEDULER_ENABLED"] = "false"
 os.environ.setdefault("SEC_OPS_AUTH_REQUIRED", "false")
@@ -166,10 +165,9 @@ def block_outbound_network(monkeypatch: pytest.MonkeyPatch, request) -> None:
 # 이분 탐색으로는 안 잡힌다 — 특정 파일이 아니라 **앞선 어느 테스트든** 워커를
 # 남기면 재현되고, 절반으로 자르면 타이밍이 달라져 사라진다. 패널 요청의 detached
 # full-bundle warm은 2026-08-26에 소스 범위 격리 위반으로 프로덕션에서 제거했다.
-# 아래 백스톱은 아직 존재하는 refresher/NPS/snapshot 워커만 감시한다.
+# 아래 백스톱은 아직 존재하는 refresher/snapshot 워커만 감시한다.
 _BACKGROUND_THREAD_PREFIXES = (
     "context-bundle-refresher",   # scheduler.py `BundleRefresher.start`
-    "nps-",                       # nps_scheduler.py / nps_store.py
     "prediction-market-snapshot-",
 )
 
