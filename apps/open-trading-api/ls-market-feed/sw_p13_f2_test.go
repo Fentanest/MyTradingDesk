@@ -59,9 +59,9 @@ func swP13F2FullFeed(t *testing.T) (*Feed, *Shard, *Shard, []Symbol, []string, d
 	feed := newFeed(cfg, nil, kstZone)
 	shards := []*Shard{ls, kis}
 	feed.shards.Store(&shards)
-	master, codes := krCodes(1, 37)
+	master, codes := krCodes(1, testKISSymbolCap+2)
 	feed.demand.lookup = newDemandLookup(master, []Symbol{usSymbol("NAS", "WMT")})
-	in := demandInputs{watchDomestic: codes[:35], watchOverseas: []string{"NAS:WMT"},
+	in := demandInputs{watchDomestic: codes[:testKISSymbolCap], watchOverseas: []string{"NAS:WMT"},
 		pins: map[string]string{"us:WMT": kisOrderKeyID}}
 	feed.applyDemandChange(in)
 	return feed, kis, ls, master, codes, in
@@ -69,15 +69,15 @@ func swP13F2FullFeed(t *testing.T) (*Feed, *Shard, *Shard, []Symbol, []string, d
 
 func TestSWP13F2DeskReservationDoesNotMoveAssignments(t *testing.T) {
 	feed, kis, ls, master, codes, in := swP13F2FullFeed(t)
-	// Closed desk is the normal control; opening it must still leave 35 trades
-	// plus five safety/notice registrations on KIS, with one real reserved book.
+	// Closed desk is the normal control; opening it must still leave the KIS cap
+	// of trades plus the safety/notice registrations, with one real reserved book.
 	for _, open := range []bool{false, true} {
 		var desk map[string]time.Time
 		if open {
 			desk = map[string]time.Time{"kr:" + codes[0]: time.Now().Add(time.Minute)}
 		}
 		feed.applyDeskOrderbookDemand(desk)
-		for _, count := range []int{36, 35} { // add then remove the LS overflow
+		for _, count := range []int{testKISSymbolCap + 1, testKISSymbolCap} { // add then remove the LS overflow
 			in.watchDomestic = codes[:count]
 			for repeat := 0; repeat < 2; repeat++ { // exposes the reported return on next change
 				feed.applyDemandChange(in)
@@ -85,9 +85,9 @@ func TestSWP13F2DeskReservationDoesNotMoveAssignments(t *testing.T) {
 				if open {
 					wantRegs++
 				}
-				if len(kis.symbolSnapshot()) != 35 || len(kis.registrations()) != wantRegs ||
-					!kis.hasSymbol(master[34]) || ls.hasSymbol(master[34]) ||
-					ls.hasSymbol(master[35]) != (count == 36) ||
+				if len(kis.symbolSnapshot()) != testKISSymbolCap || len(kis.registrations()) != wantRegs ||
+					!kis.hasSymbol(master[testKISSymbolCap-1]) || ls.hasSymbol(master[testKISSymbolCap-1]) ||
+					ls.hasSymbol(master[testKISSymbolCap]) != (count == testKISSymbolCap+1) ||
 					!ls.hasSymbol(usSymbol("NAS", "WMT")) || feed.demand.overflow.Load() != 0 {
 					t.Fatalf("open=%v demand=%d repeat=%d: KIS=%d regs=%d LS=%v",
 						open, count, repeat, len(kis.symbolSnapshot()), len(kis.registrations()), ls.symbolSnapshot())
@@ -162,8 +162,9 @@ func TestSWP13F2FullKISWriterReleasesBeforeAdding(t *testing.T) {
 	}
 	// A new live bot displaces two low-priority trades. Even at the cap, its
 	// trade+book must be sent only after both releases; desk reservation stays.
-	in.botDomestic = codes[36:]
-	in.botLive = map[string]bool{"kr:" + codes[36]: true}
+	last := codes[len(codes)-1]
+	in.botDomestic = []string{last}
+	in.botLive = map[string]bool{"kr:" + last: true}
 	feed.applyDemandChange(in)
 	for i := 0; i < 4; i++ {
 		want := "2"
@@ -175,7 +176,7 @@ func TestSWP13F2FullKISWriterReleasesBeforeAdding(t *testing.T) {
 		}
 	}
 	if len(active) != 41 || !active[Sub{kisDomesticQuoteTR, codes[0]}] ||
-		!active[Sub{kisDomesticQuoteTR, codes[36]}] || len(kis.registrations()) != 41 {
+		!active[Sub{kisDomesticQuoteTR, last}] || len(kis.registrations()) != 41 {
 		t.Fatal("reserved desk / live book missing from full session")
 	}
 }

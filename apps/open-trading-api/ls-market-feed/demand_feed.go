@@ -496,10 +496,8 @@ func publicRegistration(sub Sub) feedKeyRegistration {
 		row.Purpose = "시세"
 	case quoteTRs[sub.TrCd]:
 		row.Purpose = "호가"
-	case sub.TrCd == kisVITR:
-		row.Purpose = "VI"
-	case sub.TrCd == kisMarketTR:
-		row.Purpose = "장운영"
+	case kisSafetyPurpose(sub.TrCd) != "":
+		row.Purpose = kisSafetyPurpose(sub.TrCd)
 	case strings.Contains(sub.TrCd, "PGM"):
 		row.Purpose = "프로그램"
 	case strings.Contains(sub.TrCd, "MBC"):

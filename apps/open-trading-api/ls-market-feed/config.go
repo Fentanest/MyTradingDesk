@@ -34,7 +34,7 @@ type Config struct {
 	HealthPort            int
 	// LS 장운영정보(JIF)·VI(VI_/NVI/UVI)·투자자 매매추이(BMT/UBT/NBT)는 등록하지
 	// 않는다(U20·U21, 2026-10-04 사용자 결정). 시장 단위 장운영·VI 는 한투
-	// H0STMKO0·H0STVIC0(kis_entry_gate.go)만 md:market-status·md:vi 에 쓴다.
+	// H0ST/NX/UNMKO0·H0ST/NX/UNVIC0(kis_entry_gate.go)만 md:market-status·md:vi 에 쓴다.
 	// ReconnectEnabled / ReconnectAt drive a daily disconnect+reconnect (re-issue
 	// the LS token, which expires ~07:00 KST, and rebuild every shard) shortly
 	// before the open. ReconnectAt is "HH:MM" in KST. KIS is unaffected — this

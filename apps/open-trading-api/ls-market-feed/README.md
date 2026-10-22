@@ -74,8 +74,8 @@ main.go        # 오케스트레이터 + /health + 세션/상태 ticker
 | `md:orderbook:{shcode}` | HASH | 10단계 통합 호가 스냅샷. 필드: `ask_prices/ask_volumes/bid_prices/bid_volumes`(JSON 배열), `total_ask_volume/total_bid_volume`, `hotime`. 해외 호가 가격은 달러 소수점을 보존한다. |
 | `md:obtick:{shcode}` | Pub/Sub | 종목별 호가 갱신 스트림(JSON) |
 | `md:session` | STRING(JSON) + Pub/Sub | 현재 세션 상태(`detect_session` 결과: krx_phase/nxt_phase/label/flags) |
-| `md:vi:{shcode}` / `md:vi:active` / `md:vi` | HASH / HASH / Pub/Sub | VI 발동·해제. **기록자는 한투 `H0STVIC0` 하나**(`kis_entry_gate.go`, `source=kis`). LS VI(VI_/NVI/UVI)는 등록하지 않는다(U21). |
-| `md:market-status` | HASH + Pub/Sub | 시장별 장운영(사이드카·서킷·임시정지). **기록자는 한투 `H0STMKO0` 하나**(`source=kis`). LS JIF 는 등록하지 않는다(U21). 게이트웨이는 `source=kis` 가 아닌 행을 읽지 않는다. |
+| `md:vi:active` / `md:vi` | HASH / Pub/Sub | VI 발동·해제. **기록자는 한투 VI 실시간 `H0STVIC0`(KRX)·`H0NXVIC0`(NXT)·`H0UNVIC0`(통합)**(`kis_entry_gate.go`, `source=kis`). KRX 행 필드는 종목코드, NXT·통합은 `{axis}:{종목코드}`. 행에 `axis`·`business_date` 가 있고 게이트웨이는 오늘 행만 읽는다. LS VI(VI_/NVI/UVI)는 등록하지 않는다(U21). |
+| `md:market-status` | HASH + Pub/Sub | 축·시장별 장운영(사이드카·서킷·임시정지). **기록자는 한투 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0`**(`source=kis`, 시장별 대표 종목 등록). KRX 행 필드는 시장, NXT·통합은 `{axis}:{market}`. 164 임시정지는 해제 코드가 없어 그 영업일 끝까지 유지된다. LS JIF 는 등록하지 않는다(U21). 게이트웨이는 `source=kis` 이고 오늘 `business_date` 인 행만 읽는다. |
 | `md:feed:status` | HASH | 피드 헬스(shards, connected_shards, subscribed, ticks, obticks, vicks, session, unclassified_frames) + 키별 현황 `keys`(JSON)·`demand_*` |
 | `md:fill:ls` | Pub/Sub | LS SC1/AS1 통보 JSON(다른 계좌 TR 은 게시하지 않음): `provider,tr_cd,recv_ts,seq,session_id,body`. `body`는 원본 LS 맵이며 계좌 정보가 있으므로 로그에 쓰지 않는다. |
 | `md:fill:ls:recent` | LIST | 같은 JSON을 오래된 순서로 최대 1,000건 보관한다. Redis LRU로 유실될 수 있다. |
@@ -121,8 +121,10 @@ trade_volume, acc_volume, turnover, open, high, low, trade_time`.
 ### LS 시장 단위 TR 제거(U20·U21, 2026-10-04 사용자 결정)
 
 LS 장운영(JIF)·VI(VI_/NVI/UVI)·투자자 매매추이(BMT/UBT/NBT)는 등록하지 않는다. 운영 `.env` 의
-`LS_FEED_SUBSCRIBE` 에 `vi` 가 남아 있어도 무시된다. 시장 단위 VI·장운영은 한투 `H0STVIC0`·`H0STMKO0`
-(`kis_entry_gate.go`)만 `md:vi*`·`md:market-status` 에 쓴다. 국장 시장 전체 투자자 추이는 게이트웨이의
+`LS_FEED_SUBSCRIBE` 에 `vi` 가 남아 있어도 무시된다. 시장 단위 VI·장운영은 한투 `H0ST/NX/UNVIC0`·`H0ST/NX/UNMKO0`
+(`kis_entry_gate.go`, 세션당 9칸)만 `md:vi*`·`md:market-status` 에 쓴다. 워치봇 매수 관문(`entry_safety`)은 VI 축을
+등록 ACK(실측된 KRX 축만, NXT·통합은 키 미실측이라 `vi_key_unmeasured`)로, 장운영 축을 현 소켓의 MKO 프레임으로 확인하며
+연결이 끊기면 즉시 미확인이다. 국장 시장 전체 투자자 추이는 게이트웨이의
 한투 0403 기록기(KRX 축)만 쓴다.
 
 ### KIS → Redis 전환 가이드 (소비자 측)
@@ -180,4 +182,4 @@ tr_key 접두(N/U)가 필요하며 `realtimeKey`가 처리(§11.4).
 
 - 토큰은 익일 07시 만료 → 컨테이너가 기동 시 재발급(장전 재기동/리프레시 권장).
 - 매 영업일 장전 t8430 재로딩으로 기준가/상하한가/신규상장 반영.
-- 세션 타이밍은 시간 기반 모델이다. 시장 조치(사이드카·서킷·임시정지)는 한투 `H0STMKO0` 로 받는다.
+- 세션 타이밍은 시간 기반 모델이다. 시장 조치(사이드카·서킷·임시정지)는 한투 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0` 로 받는다.

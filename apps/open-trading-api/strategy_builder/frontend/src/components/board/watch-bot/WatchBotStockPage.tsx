@@ -6,7 +6,7 @@ import { ArrowLeft, RefreshCw } from "@/generated/frontend-shared/ui/icons";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
-import { useActiveVIs } from "@/components/markets/shared/useMarketRealtimeAlerts";
+import { useActiveVIs, viUnverifiedFor } from "@/components/markets/shared/useMarketRealtimeAlerts";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import { getWatchBotStockDetail, upsertWatchBotJournal } from "@/lib/api/watch-bot";
 import {
@@ -218,7 +218,7 @@ function StockDetail({
             <div className="ds-row" style={{ marginTop: 6 }}>
               <strong className="ds-data-lg">{stock?.name ?? stockCode}</strong>
               <span className="ds-badge ds-badge--muted">{stockCode}</span>
-              <VIBadge vi={stockVI} unverified={detail?.currency === "KRW" && activeVIs.unverified} />
+              <VIBadge vi={stockVI} unverified={detail?.currency === "KRW" && viUnverifiedFor(activeVIs, detail?.market_session)} />
               {stock?.last_price != null ? (
                 <span className="ds-data-md">
                   {formatMoney(stock.last_price, detail?.currency)}

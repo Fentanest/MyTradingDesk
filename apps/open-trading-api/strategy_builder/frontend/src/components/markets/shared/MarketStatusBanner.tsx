@@ -34,16 +34,17 @@ export function MarketStatusBanner({
 
   const chips: Array<{ key: string; label: string; tone: "circuit" | "sidecar" }> =
     [];
+  // 한투 장운영은 축(KRX·NXT·통합)마다 한 행이다 — 같은 시장·경보는 칩 하나.
   for (const alert of alerts) {
     const label = marketLabel(alert.market);
-    if (alert.circuit === "on") {
+    if (alert.circuit === "on" && !chips.some((chip) => chip.key === `${alert.market}-circuit`)) {
       chips.push({
         key: `${alert.market}-circuit`,
         label: `${label} 써킷브레이커`,
         tone: "circuit",
       });
     }
-    if (alert.sidecar === "on") {
+    if (alert.sidecar === "on" && !chips.some((chip) => chip.key === `${alert.market}-sidecar`)) {
       chips.push({
         key: `${alert.market}-sidecar`,
         label: `${label} 사이드카`,

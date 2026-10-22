@@ -537,26 +537,13 @@ func realtimeFeedReachable(status map[string]string) bool {
 	return len(status) > 0 && shardsErr == nil && connectedErr == nil && shards > 0 && connected == shards
 }
 
-// marketRedisVI serves 변동성완화장치(VI) state written by the feed's KIS H0STVIC0
-// gate (the only md:vi writer, U21). With ?codes=… it
-// returns the latest VI per requested symbol (for badging specific stocks);
-// otherwise it returns every currently-active VI.
+// marketRedisVI serves every currently-active VI of today on every axis, written
+// by the feed's KIS H0ST/NX/UNVIC0 gate (the only md:vi writer, U21), with the
+// per-axis entry_safety that says whether an empty list is a fact.
 func marketRedisVI(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if d.MarketData == nil {
 			return redisUnavailable(c)
-		}
-		codes := parseRealtimeCodes(c.Query("codes"))
-		if len(codes) > 0 {
-			byCode, err := d.MarketData.VIFor(c.Context(), codes)
-			if err != nil {
-				return marketLookupFailure(c, fiber.StatusBadGateway, "redis vi error: "+err.Error())
-			}
-			out := make([]any, 0, len(codes))
-			for _, code := range codes {
-				out = append(out, byCode[code])
-			}
-			return c.JSON(fiber.Map{"source": "redis", "vi": out})
 		}
 		active, err := d.MarketData.ActiveVIs(c.Context())
 		if err != nil {
@@ -572,7 +559,7 @@ func marketRedisVI(d *Deps) fiber.Handler {
 }
 
 // marketRedisMarketStatus serves 장운영정보 (사이드카/서킷브레이커/임시정지) per market
-// written by the feed's KIS H0STMKO0 gate (the only md:market-status writer, U21).
+// written by the feed's KIS H0ST/NX/UNMKO0 gate (the only md:market-status writer, U21).
 func marketRedisMarketStatus(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if d.MarketData == nil {

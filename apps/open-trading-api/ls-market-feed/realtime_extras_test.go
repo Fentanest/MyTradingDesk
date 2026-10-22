@@ -45,7 +45,7 @@ func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
 	}
 	defer bus.rdb.Close()
 	ctx := context.Background()
-	owned := []string{marketStatusKey, marketStatusRaw, viActiveKey, "md:vi:raw", viKey("005930"), viKey("035720")}
+	owned := []string{marketStatusKey, marketStatusRaw, viActiveKey, "md:vi:raw"}
 	// This database is the isolated test Redis. Remove only the keys this test owns.
 	bus.rdb.Del(ctx, owned...)
 	defer bus.rdb.Del(ctx, owned...)
@@ -54,10 +54,17 @@ func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
 	legacyVI, _ := json.Marshal(map[string]string{"shcode": "035720", "active": "true", "vi_gubun": "1"})
 	bus.rdb.HSet(ctx, marketStatusKey, "kosdaq", legacy)
 	bus.rdb.HSet(ctx, viActiveKey, "035720", legacyVI)
+	// AU-W-GATE: a KIS halt and VI of the previous business date (no TTL) must
+	// not survive into today.
+	yesterday, _ := json.Marshal(map[string]string{"source": "kis", "market": "kosdaq", "axis": "krx", "business_date": "20000101", "temporary_halt": "on"})
+	yesterdayVI, _ := json.Marshal(map[string]string{"source": "kis", "shcode": "035720", "axis": "krx", "business_date": "20000101", "active": "true"})
+	bus.rdb.HSet(ctx, marketStatusKey, "nxt:kosdaq", yesterday)
+	bus.rdb.HSet(ctx, viActiveKey, "nxt:035720", yesterdayVI)
+	today := marketdata.TodayKST(time.Now())
 
 	kis := NewKISShard(1, Config{FeedMode: "unified"}, kisKey{ID: kisOrderKeyID, Active: true}, nil, nil, nil, bus, nil)
 	kis.domesticSession = func() SessionState {
-		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: "20261005"}
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: today}
 	}
 	kis.kis.entry = newKISEntryState(map[string][]string{"kospi": {"005930"}, "kosdaq": {"035900"}})
 	kis.resetKISEntry(kis.kisBusinessDate())
@@ -89,6 +96,21 @@ func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
 	}
 	active, err := client.ActiveVIs(ctx)
 	if err != nil || len(active) != 0 {
-		t.Fatalf("legacy LS VI row surfaced as active: %+v err=%v", active, err)
+		t.Fatalf("legacy LS or previous-day VI row surfaced as active: %+v err=%v", active, err)
+	}
+	// NXT-only VI on 005930, then a KRX release of 005930: the NXT row stays.
+	for _, frame := range []string{"0|H0NXVIC0|001|" + today + "^005930^fixture^1^Y^000000^170500^1^1^1^1^1^1^1^N",
+		"0|H0STVIC0|001|" + today + "^005930^fixture^1^N^090800^000000^1^1^1^1^1^1^1^N"} {
+		frames, _, err := kis.decodeKIS([]byte(frame))
+		if err != nil || len(frames) != 1 {
+			t.Fatalf("decode: %v", err)
+		}
+		if err := kis.handleFrame(ctx, 0, nil, frames[0].trCd, frames[0].header, frames[0].body, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active, err = client.ActiveVIs(ctx)
+	if err != nil || len(active) != 1 || active[0].Code != "005930" || active[0].Axis != "nxt" {
+		t.Fatalf("NXT VI must survive a KRX release of the same code: %+v err=%v", active, err)
 	}
 }

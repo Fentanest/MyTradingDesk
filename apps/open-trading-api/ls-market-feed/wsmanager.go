@@ -1304,6 +1304,9 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 				}
 			}
 		}
+		if _, _, safety := kisSafetyTR(trCd); safety && s.isKIS() {
+			s.handleKISEntryACK(trCd, strings.TrimSpace(toStr(header["tr_key"])), strings.TrimSpace(toStr(header["rsp_cd"])), now)
+		}
 		if event, ok := subscriptionStatusEvent(header, now); ok {
 			_ = s.bus.PublishSubscriptionStatus(ctx, event)
 		}
@@ -1329,7 +1332,7 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		return nil
 	}
 
-	if s.isKIS() && (trCd == kisVITR || trCd == kisMarketTR) {
+	if _, _, safety := kisSafetyTR(trCd); safety && s.isKIS() {
 		return s.handleKISEntryFrame(ctx, trCd, body, now)
 	}
 	if trCd == indexObservationTR {

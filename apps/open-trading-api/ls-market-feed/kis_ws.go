@@ -92,10 +92,11 @@ var kisOverseasQuoteColumns = []string{"SYMB", "ZDIV", "XYMD", "XHMS", "KYMD", "
 func isKISTR(trCd string) bool {
 	switch trCd {
 	case kisDomesticTradeTR, kisDomesticQuoteTR, kisOverseasTradeTR, kisOverseasQuoteTR,
-		"H0STCNI0", "H0GSCNI0", kisVITR, kisMarketTR:
+		"H0STCNI0", "H0GSCNI0":
 		return true
 	}
-	return false
+	_, _, safety := kisSafetyTR(trCd)
+	return safety
 }
 
 func isKISOverseasTR(trCd string) bool {
@@ -639,7 +640,7 @@ func decodeKISNotice(trID, countText, payload string) ([]kisFrame, error) {
 }
 
 func (s *Shard) decodeKISData(trID, countText, payload string) ([]kisFrame, error) {
-	if trID == kisVITR || trID == kisMarketTR {
+	if _, _, safety := kisSafetyTR(trID); safety {
 		return decodeKISEntryData(trID, countText, payload)
 	}
 	var columns []string
