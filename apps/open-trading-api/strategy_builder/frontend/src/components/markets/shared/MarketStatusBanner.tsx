@@ -14,7 +14,7 @@ function marketLabel(market: string): string {
 }
 
 // MarketStatusBanner surfaces market-wide 사이드카(sidecar)/서킷브레이커(circuit
-// breaker) events from the LS JIF feed, next to the top-right gear. It is self-quiet:
+// breaker) events (md:market-status, KIS H0STMKO0), next to the top-right gear. It is self-quiet:
 // when no market control is active it renders nothing, so it never clutters the bar.
 export function MarketStatusBanner({
   alerts: alertsProp,

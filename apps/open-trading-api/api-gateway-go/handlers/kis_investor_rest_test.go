@@ -167,12 +167,13 @@ func TestP3H1Legacy0403IsPreservedAndAxesAreExact(t *testing.T) {
 	}
 	app := fiber.New()
 	app.Get("/trend", marketInvestorTimeTrend(d))
-	resp, _ := app.Test(httptest.NewRequest("GET", "/trend?exchange=N", nil))
-	defer resp.Body.Close()
-	var payload map[string]any
-	json.NewDecoder(resp.Body).Decode(&payload)
-	if asMap(payload["data"])["unavailable_reason"] != "현재 연동 미지원·공식 축 미확인" {
-		t.Fatal(payload)
+	// U20: no LS t1602 fallback — axes outside KIS 0403 (KRX kospi/kosdaq today value) are rejected.
+	for _, query := range []string{"exchange=N", "exchange=U", "day=prev", "unit=volume", "market=kospi200"} {
+		resp, _ := app.Test(httptest.NewRequest("GET", "/trend?"+query, nil))
+		resp.Body.Close()
+		if resp.StatusCode != fiber.StatusBadRequest {
+			t.Fatalf("%s status=%d, want 400", query, resp.StatusCode)
+		}
 	}
 }
 func TestP3H1ProgramRecorderRetainsDayExchangeMarketAndBlankReason(t *testing.T) {

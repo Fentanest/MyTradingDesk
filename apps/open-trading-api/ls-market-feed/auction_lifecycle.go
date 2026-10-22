@@ -302,7 +302,7 @@ func (s *Shard) beginAuctionLocked(sub Sub, generation uint64, sentAt time.Time)
 		}
 	}
 	a.seen[sub] = generation
-	v.Fields = map[string]string{"schema_version": "1", "symbol": auctionCode(sub), "venue": auctionVenue(sub.TrCd), "activation_id": v.ID, "state": "pending", "trading_date": investorTradeDate(sentAt)}
+	v.Fields = map[string]string{"schema_version": "1", "symbol": auctionCode(sub), "venue": auctionVenue(sub.TrCd), "activation_id": v.ID, "state": "pending", "trading_date": kstTradeDate(sentAt)}
 	if w, ok := auctionCurrentWindow(s.auctionSession(), auctionVenue(sub.TrCd), sentAt); ok {
 		v.Window = w
 	}
@@ -534,7 +534,7 @@ func (s *Shard) maintainAuctions(ctx context.Context, now time.Time) {
 			v.Window = current
 		}
 		_, known := session.AuctionWindows[auctionVenue(v.Sub.TrCd)]
-		if !known || session.CalendarState == "Unknown" || session.MarketTradingDate != investorTradeDate(now) {
+		if !known || session.CalendarState == "Unknown" || session.MarketTradingDate != kstTradeDate(now) {
 			state, reason = "unavailable", "session_unknown"
 		} else if session.CalendarState == "KnownClosed" {
 			state, reason = "ended", "session_closed"

@@ -23,7 +23,7 @@ LS증권(이베스트) OpenAPI WebSocket으로 **봇·관심종목이 쓰는 국
   실전 봇 종목은 체결+호가로 2칸, 나머지는 체결 1칸이다 — LS·한투 같음(LS 호가 방식 B, 9/24, `orderbook_slots.go`).
 - LS 세션당 **195건**을 계획하고 5칸은 데스크에서 연 종목의 호가용으로 남긴다. 한투는 #1 종목 38건(+통보 2·데스크 1), 추가 키 종목 40건(+데스크 1)이다. 넘치는 종목은 보내지 않고 `md:feed:status` 에 넘침으로 보고한다.
 - 등록·해제는 모든 LS 세션이 합쳐 초당 80회 이하(LS 공인 IP 단위 초당 100회 제한, 2025-03-17 공지).
-- 주문 키(`ls:0`)는 피드 3세션을 쓴다. 시스템 세션에 LS 계좌 TR 16종(SC1·AS1 먼저, 이어 SC0·SC2~SC4·AS0·AS2~AS4·O01·C01·H01·TC1~TC3; `tr_type "1"`·`tr_key ""`)과 투자자 TR을 먼저 등록한다(F2-18). `md:fill:ls`에는 주식 체결 SC1/AS1만 게시하고, 코어는 게이트웨이 SSE로 체결통보를 소비한다. 나머지 계좌 TR(접수·정정·취소·거부·선물 응답·코어 원장이 없는 선물 체결 C01/TC3)은 등록 확인·헤더 진단에만 쓰고 피드에서 버린다.
+- 주문 키(`ls:0`)는 피드 3세션을 쓴다. 시스템 세션에 LS 계좌 TR 16종(SC1·AS1 먼저, 이어 SC0·SC2~SC4·AS0·AS2~AS4·O01·C01·H01·TC1~TC3; `tr_type "1"`·`tr_key ""`)을 먼저 등록한다(F2-18). `md:fill:ls`에는 주식 체결 SC1/AS1만 게시하고, 코어는 게이트웨이 SSE로 체결통보를 소비한다. 나머지 계좌 TR(접수·정정·취소·거부·선물 응답·코어 원장이 없는 선물 체결 C01/TC3)은 등록 확인·헤더 진단에만 쓰고 피드에서 버린다.
 - LS 계좌등록 ACK 는 `tr_type "1"`·`tr_cd null`(2026-09-26 운영 실측)이라 TR 을 지명하지 않는다. 그래서 계좌등록은 한 번에 하나만 미결로 보내고, `tr_type "1"` ACK 를 그 미결 TR 에 귀속한다. 시세 등록(`tr_type "3"`, ACK 가 tr_cd 를 지명)은 기다리는 동안에도 같은 페이서로 계속 나간다. 미결이 없을 때 온 ACK 는 기록만 하고 귀속하지 않는다. 한 연결에서 계좌 ACK 기한(5초)이 한 번이라도 지나면 늦은 무명 ACK 와 다음 TR 의 ACK 를 구분할 수 없으므로, 재연결 전까지 `tr_type "1"` ACK(성공·거절 모두)를 귀속하지 않고 남은 계좌 TR 은 기다리지 않고 보내 `unconfirmed`(`ack_ambiguous`)로 두며 각자의 첫 데이터 프레임으로만 확인한다. 같은 연결에서 재송신·재시도는 없다. 선물 계좌 TR(O01·C01·H01·TC1~TC3)을 보낸 뒤 10초 안에 확인 전 시스템 소켓이 끊기면 그 TR 은 프로세스 수명 동안 등록에서 뺀다(`unavailable`·`socket_closed`, `breaker_excluded`); 주식 TR 은 제외되지 않는다.
 - 한투 주문 키(`kis:0`)는 `KIS_HTS_ID`가 있으면 H0STCNI0/H0GSCNI0을 먼저 등록하며 종목 0개여도 연다. 두 통보가 40칸 계획 예산에 포함되어 이 세션의 종목 배치는 최대 38칸이다.
   WTS는 증권사당 PROD 키 1개를 쓴다. LS 키의 세션 3개는 코디네이터가 발급한 토큰을 공유한다.
@@ -56,12 +56,10 @@ writer_journal.go # 쓰기 권한 원장 저널(변경 한 줄 추가+fsync, 8 M
 kis_ws.go      # 한투 실시간 공급자: 키·approval_key·프레임 해독과 LS 본문 이름 변환(F1 B) — 테스트됨
 auth.go        # LS OAuth 토큰 발급
 redisbus.go    # Redis 발행 계약 + 틱 정규화(normalizeTrade) — 테스트됨
-marketstatus.go# JIF(장운영정보) 시장 단위 TR 정규화 — 사이드카/서킷 코드셋은 env 오버라이드
-investor.go    # 투자자 매매추이(BMT/UBT) 시장 단위 TR 카탈로그·정규화·라우팅 — 테스트됨
 index_observation.go # IJ_ 001/101/301 측정 전용 틱·결손 기록(전략 입력 아님)
 wsmanager.go   # 샤드별 WebSocket(페이싱 등록 + 재연결, goroutine) + 프레임 라우팅
 main.go        # 오케스트레이터 + /health + 세션/상태 ticker
-*_test.go      # go test (sessions/universe/normalize/investor)
+*_test.go      # go test (sessions/universe/normalize)
 ```
 > 급등 스크리너(`market-screener`)는 2026-09-23 삭제했다(F1 D1).
 
@@ -76,10 +74,9 @@ main.go        # 오케스트레이터 + /health + 세션/상태 ticker
 | `md:orderbook:{shcode}` | HASH | 10단계 통합 호가 스냅샷. 필드: `ask_prices/ask_volumes/bid_prices/bid_volumes`(JSON 배열), `total_ask_volume/total_bid_volume`, `hotime`. 해외 호가 가격은 달러 소수점을 보존한다. |
 | `md:obtick:{shcode}` | Pub/Sub | 종목별 호가 갱신 스트림(JSON) |
 | `md:session` | STRING(JSON) + Pub/Sub | 현재 세션 상태(`detect_session` 결과: krx_phase/nxt_phase/label/flags) |
-| `md:investor:{venue}:{market}` | HASH + Pub/Sub | 시장 단위 투자자 매매추이 최신 스냅샷(당일 누적, TTL 26h). 프레임마다 `DEL`→`HSET`으로 **통째 교체**한다(미등장 주체의 잔류 필드 방지). 키와 채널 이름이 같다(`md:market-status` 선례). `venue`=`krx`\|`unified`, `market`=`kospi`\|`kosdaq` |
-| `md:investor:{venue}:{market}:series:{YYYYMMDD}` | LIST | 같은 스냅샷의 **거래일별** 분당 1건 시계열(오래된→최신, LTRIM 720, TTL 26h). 엔트리 JSON은 Pub/Sub 페이로드와 동일. `label`("HH:MM")을 만들 수 없는 프레임(빈/비정상 `tjjtime`)은 이 LIST에 넣지 않는다 — 스냅샷 HASH와 Pub/Sub만 갱신 |
-| `md:investor:raw` | STRING | 최신 원본 BMT/UBT 프레임 JSON(필드·단위 실측 대조용, TTL 24h) |
-| `md:feed:status` | HASH | 피드 헬스(shards, connected_shards, subscribed, ticks, obticks, vicks, invticks, session, unclassified_frames) + 키별 현황 `keys`(JSON)·`demand_*` |
+| `md:vi:{shcode}` / `md:vi:active` / `md:vi` | HASH / HASH / Pub/Sub | VI 발동·해제. **기록자는 한투 `H0STVIC0` 하나**(`kis_entry_gate.go`, `source=kis`). LS VI(VI_/NVI/UVI)는 등록하지 않는다(U21). |
+| `md:market-status` | HASH + Pub/Sub | 시장별 장운영(사이드카·서킷·임시정지). **기록자는 한투 `H0STMKO0` 하나**(`source=kis`). LS JIF 는 등록하지 않는다(U21). 게이트웨이는 `source=kis` 가 아닌 행을 읽지 않는다. |
+| `md:feed:status` | HASH | 피드 헬스(shards, connected_shards, subscribed, ticks, obticks, vicks, session, unclassified_frames) + 키별 현황 `keys`(JSON)·`demand_*` |
 | `md:fill:ls` | Pub/Sub | LS SC1/AS1 통보 JSON(다른 계좌 TR 은 게시하지 않음): `provider,tr_cd,recv_ts,seq,session_id,body`. `body`는 원본 LS 맵이며 계좌 정보가 있으므로 로그에 쓰지 않는다. |
 | `md:fill:ls:recent` | LIST | 같은 JSON을 오래된 순서로 최대 1,000건 보관한다. Redis LRU로 유실될 수 있다. |
 | `md:fill:status:{provider}` | HASH | `session_state,registered_at,last_notice_at,gap_since,session_id,registrations,last_rsp_cd,last_rsp_msg,last_ack_at,tr_states,account_ack_mode,outstanding_tr,unattributed_acks,non_fill_frames,frame_diag_summary` 및 TR별 `{tr}_state,{tr}_rsp_cd,{tr}_rsp_msg,{tr}_ack_at,{tr}_sent_at,{tr}_frame_confirmed,{tr}_last_frame_at,{tr}_last_ack_header`(헤더 안전 필드만); 20초 TTL, 5초 갱신. 시각은 Unix 밀리초 문자열, `registrations`는 ACK 또는 첫 데이터 프레임으로 확인된 TR의 JSON 배열. 모든 계좌 TR 이 확인되면 `registered`, 일부면 `registered_partial`, 하나도 없이 무응답 TR 이 있으면 `unconfirmed`. 명시 거절된 TR은 `unavailable`(해당 TR 만 백오프 재등록), LS 계좌 ACK 가 5초 동안 없으면 해당 TR은 `unconfirmed`(`ack_timeout`)이고 이후 그 연결의 ACK 귀속은 중단된다(`ack_attribution=ambiguous_after_timeout`, 재시도 예약 취소), 같은 연결에서 재송신하지 않는다(재연결 때만 재등록, 첫 데이터 프레임이 오면 `registered`·`frame_confirmed=1`). TR별 ACK의 응답 코드·비밀값을 가린 메시지·시각과 호환용 최근 ACK 필드를 보존하며 새 소켓에서 초기화한다. |
@@ -121,63 +118,12 @@ trade_volume, acc_volume, turnover, open, high, low, trade_time`.
 (체결 본문 필드명 = `redisbus.go` `tradeFieldAliases`. 2026-06-11 09:04/09:19 **장중 라이브 검증
 완료** — 삼성전자 등 실틱이 이 필드맵으로 정상 정규화됨.)
 
-### 투자자 매매추이(BMT/UBT/NBT) — 시스템 세션에 실림(F1 A1, 종전 전용 샤드)
+### LS 시장 단위 TR 제거(U20·U21, 2026-10-04 사용자 결정)
 
-시장 단위 TR 이라 종목 칸과 별개로 **시스템 세션**(JIF·UVI 와 같은 세션)에 등록 6건만 더한다.
-종전에는 전용 소켓 1개를 따로 띄웠지만, LS 앱키당 세션 3 에서 코어 체결통보 1개를 빼면 피드 몫이 2라
-그 한 세션을 종목에 돌린다(F1 A1). 프레임 처리(`handleInvestorFrame`)는 그대로다.
-
-- 기본 등록 TR/키(**확정 6종**): `BMT 001`(krx:kospi) · `BMT 301`(krx:kosdaq) ·
-  `UBT U001`(unified:kospi) · `UBT U301`(unified:kosdaq) · `NBT N001`(nxt:kospi) ·
-  `NBT N301`(nxt:kosdaq). 등록 6건은 전용 소켓 1개의 등록 6회라 LS 등록 예산(200건/5초)과
-  무관하다. 카탈로그에는 `BMT 101`(krx:kospi200)도 확정으로 들어있지만 데스크 소비층 밖이라
-  기본 타깃에서는 뺀다(확정 == 기본 활성이 아니다).
-- **2026-08-03 정규장 실측 승격**: `UBT U301` · `NBT N001` · `NBT N301` 은 tr_key 가 스펙 열거가
-  아니라 접두 규약(`U/N + 업종코드`)과 업종코드 열거(`001` 코스피 / `301` 코스닥)의 **합성값**이라
-  미검증 후보였고, 아래 관측으로 확정됐다(도구 `scripts/ls-investor-trkey-verify.py`,
-  등록/해제만·주문 없음).
-  - **프레임 관측(09:03:25~09:11 KST, 8분)**: `BMT 001` 16프레임 / `UBT U301` 16 / `NBT N001` 16 /
-    `NBT N301` 16 / `NBT N003` 16. **대조군 `BMT 001` 이 같은 시각 살아 있어 대조가 성립한다**
-    (프리마켓 관측의 한계였던 "대조군 침묵" 해소). 전 키가 `ex_upcode` 로 등록 키를 그대로
-    에코했고 제로섬 잔차 0~1(반올림), 주체코드 12종 정상.
-    **`NBT N003` 은 프레임이 정상인데도 카탈로그 미등재다** — 업종코드 `003` 이 업종코드 열거표
-    (`001` 코스피 / `101` KP200 / `301` 코스닥)에 없어 **대상 업종 자체가 불명**이기 때문이다
-    (대조 문서 §12.5 "남은 미확정").
-  - **통합 합산 검증**: 코스닥 3축(`U301`/`BMT 301`/`N301`)을 동시 등록해 같은
-    `tjjtime=09133001` 프레임을 대조하면 **12개 주체 전부에서 `U301 == BMT 301 + N301`** 이
-    정확히 일치하고 `U301 == N301` 은 거짓이다(개인 820+646=1466 / 외인계 -311+-600=-911 /
-    기관계 -516+-37=-553). 즉 통합 키는 NXT 값만 싣는 가짜 통합이 아니라 **진짜 합산
-    스트림**이다. 프리마켓에서 `U301 == N301` 이었던 것은 그 시간대 KRX 기여분이 0 이었기
-    때문으로 해석이 확정됐다(규칙 12 저촉 없음).
-- **다음 후보 검증 절차(메커니즘 유지)**: 새 업종코드/새 거래소 접두를 올릴 때는 카탈로그에
-  `Unverified: true` 로 등재하고 `defaultInvestorTargets` 는 건드리지 않은 채
-  `LS_FEED_INVESTOR_TARGETS` 로만 켠다(빌드 불필요). 선택되면 기동 로그에
-  `investor target 미검증 — 장중 프레임 확인 필요 […]` 가 1회 찍힌다.
-  **등록 ack 로는 검증할 수 없다** — 2026-08-03 실계정 실측에서 없는 업종코드·접두 오류·빈 키까지
-  전부 `rsp_cd=00000` 이었다. 검증은 **장중 프레임 관측**뿐이고, 정규장 10분 안에 프레임이 없으면
-  "조용한 빈 스트림"으로 보고 되돌린다. 통과 시 카탈로그 `Unverified` 제거 + 기본값 편입 +
-  게이트웨이 허용목록 이동을 함께 한다.
-- 프레임은 **당일 누적 스냅샷**(구간 델타 아님)이라 재연결 갭에 데이터 손실이 없다.
-- **2026-08-31 U3 원프레임 관측 종결**: 운영 피드의 `md:investor:raw-stream`만 09:05~09:20 KST에
-  읽어 BMT/NBT/UBT 코스피·코스닥 여섯 target에서 각 30건, 총 180프레임을 확인했다. 외부 REST와
-  추가 LS 구독은 0건이었다. `tjjtime` 뒤 2자리는 전건 `01`이었으나 같은 target·같은 HHMMSS의
-  복수 프레임이 없어 단위는 여전히 증명되지 않았다. 따라서 앞 6자리 HHMMSS만 소비하고 뒤 2자리는
-  원문에만 보존한다. artifact는 `data/diagnostics/operations/ls-investor-u3-observation.json`이다.
-- 거래일 경계: 프레임에는 날짜가 없다(`tjjtime`=HHMMSS+2). 그래서 정규화 페이로드에
-  `date`(KST `YYYYMMDD`)를 싣고 시계열 키를 거래일로 끊는다. TTL 26h 는 경계가 아니다 —
-  프레임마다 `Expire` 를 다시 걸어서 마지막 쓰기가 15:40 이면 만료는 익일 17:40 이고,
-  09:00 개장 시점에 전일 키가 그대로 살아 있다(`LTRIM 720`도 하루치 ~460건을 못 밀어낸다).
-  게이트웨이는 당일 키만 읽고 스냅샷 `date` 가 오늘이 아니면 `present:false` 로 내린다.
-- 주체 매핑은 슬롯 인덱스가 아니라 `tjjcodeN` **값**으로 한다(props 슬롯 라벨에 오기가 있다).
-- 단위: 2026-09-02 장중 3-leg 실측에서 BMT/NBT/UBT 원문 금액이 조회형 t1602의 **백만원**과
-  허용오차 1 이내로 일치했다. 따라서 `LS_FEED_INVESTOR_VALUE_SCALE` 기본은 1이고 수량도
-  `LS_FEED_INVESTOR_VOLUME_SCALE` 기본 1로 보존한다. 배율·단위는 페이로드에 계속 실어 legacy
-  entry 복원과 오적용 진단이 가능하며, `md:investor:raw` 및
-  `testdata/investor_value_scale_3leg_20260902.json`으로 대조한다.
-- 환경변수: `LS_FEED_INVESTOR`(기본 true) / `LS_FEED_INVESTOR_TARGETS` /
-  `LS_FEED_INVESTOR_VALUE_SCALE` / `LS_FEED_INVESTOR_VOLUME_SCALE`.
-  심볼 단위 kinds 축(`LS_FEED_SUBSCRIBE`)과는 **별개 축**이다 — 섞으면 `.env` 명시가
-  compose 기본값을 무력화하는 기존 함정이 재발한다.
+LS 장운영(JIF)·VI(VI_/NVI/UVI)·투자자 매매추이(BMT/UBT/NBT)는 등록하지 않는다. 운영 `.env` 의
+`LS_FEED_SUBSCRIBE` 에 `vi` 가 남아 있어도 무시된다. 시장 단위 VI·장운영은 한투 `H0STVIC0`·`H0STMKO0`
+(`kis_entry_gate.go`)만 `md:vi*`·`md:market-status` 에 쓴다. 국장 시장 전체 투자자 추이는 게이트웨이의
+한투 0403 기록기(KRX 축)만 쓴다.
 
 ### KIS → Redis 전환 가이드 (소비자 측)
 
@@ -234,4 +180,4 @@ tr_key 접두(N/U)가 필요하며 `realtimeKey`가 처리(§11.4).
 
 - 토큰은 익일 07시 만료 → 컨테이너가 기동 시 재발급(장전 재기동/리프레시 권장).
 - 매 영업일 장전 t8430 재로딩으로 기준가/상하한가/신규상장 반영.
-- 세션 타이밍은 시간 기반 모델 + (향후) LS `JIF`(장운영정보) 실시간 TR로 권위 보강.
+- 세션 타이밍은 시간 기반 모델이다. 시장 조치(사이드카·서킷·임시정지)는 한투 `H0STMKO0` 로 받는다.

@@ -17,7 +17,7 @@ export type RealtimeKeySession = {
   capacity?: number;
   slots?: { tr_id: string; tr_key?: string; purpose: string }[];
   shard_id: number;
-  role: "system" | "symbols" | "investor" | string;
+  role: "system" | "symbols" | string;
   connected: boolean;
   registrations: number;
   budget: number;

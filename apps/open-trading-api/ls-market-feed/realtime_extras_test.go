@@ -1,152 +1,94 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
 
-func TestViTRByMode(t *testing.T) {
-	cases := map[string]string{"krx": krxViTR, "nxt": nxtViTR, "unified": unifiedViTR, "": krxViTR}
-	for mode, want := range cases {
-		if got := viTR(mode); got != want {
-			t.Errorf("viTR(%q)=%q want %q", mode, got, want)
-		}
-	}
-}
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
+)
 
-func TestSubscriptionsForKeepsOnlyKRXVIPerSymbol(t *testing.T) {
-	dom := Symbol{Shcode: "005930", Market: "kospi"}
-	for _, mode := range []string{"nxt", "unified"} {
-		for _, sub := range SubscriptionsFor(dom, []string{"trade", "quote", "vi"}, mode) {
-			if viTRs[sub.TrCd] {
-				t.Fatalf("%s per-symbol registrations include market-wide VI: %+v", mode, sub)
-			}
-		}
-	}
-
-	krx := SubscriptionsFor(dom, []string{"trade", "quote", "vi"}, "krx")
-	if got := krx[len(krx)-1]; got != (Sub{TrCd: krxViTR, TrKey: "005930"}) {
-		t.Fatalf("KRX VI registration=%+v want per-symbol VI_", got)
-	}
-
-	// Overseas symbols have no VI.
-	us := ParseOverseasSymbols([]string{"NAS:AAPL"})[0]
-	for _, s := range SubscriptionsFor(us, []string{"trade", "quote", "vi"}, "unified") {
-		if viTRs[s.TrCd] {
-			t.Errorf("overseas symbol got VI subscription %+v", s)
-		}
-	}
-}
-
-func TestMarketWideVIRegistrationLivesOnSystemShardOnce(t *testing.T) {
-	cfg := Config{Subscribe: []string{"trade", "quote", "vi"}, FeedMode: "unified"}
-	symbols := []Symbol{{Shcode: "005930", Market: "kospi"}, {Shcode: "000660", Market: "kospi"}}
-	system := NewShard(0, cfg, "token", symbols, nil, func() string { return "정규장" }, true)
-	normal := NewShard(1, cfg, "token", symbols, nil, func() string { return "정규장" }, false)
-
-	count := func(subs []Sub) int {
-		n := 0
-		for _, sub := range subs {
-			if sub.TrCd == unifiedViTR {
-				n++
-				if sub.TrKey != marketWideVIKey {
-					t.Fatalf("UVI tr_key=%q want %q", sub.TrKey, marketWideVIKey)
+// U20·U21: LS 장운영(JIF)·VI(VI_/NVI/UVI/DVI)·투자자(BMT/UBT/NBT)는 어떤 피드
+// 모드에서도, 운영 .env 에 옛 "vi" kind 가 남아 있어도 등록하지 않는다.
+func TestLSMarketWideJIFVIAndInvestorTRsAreNeverRegistered(t *testing.T) {
+	removed := map[string]bool{"JIF": true, "VI_": true, "NVI": true, "UVI": true, "DVI": true, "BMT": true, "UBT": true, "NBT": true}
+	symbols := []Symbol{{Shcode: "005930", Market: "kospi"}, {Shcode: "035720", Market: "kosdaq"}}
+	for _, mode := range []string{"krx", "nxt", "unified"} {
+		cfg := Config{Subscribe: []string{"trade", "quote", "vi"}, FeedMode: mode}
+		system := NewShard(0, cfg, "token", symbols, nil, func() string { return "정규장" }, true)
+		symbol := NewShard(1, cfg, "token", symbols, nil, func() string { return "정규장" }, false)
+		for _, shard := range []*Shard{system, symbol} {
+			for _, sub := range shard.registrations() {
+				if removed[sub.TrCd] {
+					t.Fatalf("mode %s shard %d registers removed LS TR %+v", mode, shard.id, sub)
 				}
 			}
 		}
-		return n
-	}
-	if got := count(system.registrations()); got != 1 {
-		t.Fatalf("system shard UVI registrations=%d want 1", got)
-	}
-	if got := count(normal.registrations()); got != 0 {
-		t.Fatalf("normal shard UVI registrations=%d want 0", got)
 	}
 }
 
-func TestVIRegistrationKeyContract(t *testing.T) {
-	cases := []struct {
-		sub  Sub
-		want bool
-	}{
-		{Sub{TrCd: unifiedViTR, TrKey: marketWideVIKey}, true},
-		{Sub{TrCd: nxtViTR, TrKey: marketWideVIKey}, true},
-		{Sub{TrCd: unifiedViTR, TrKey: "U005930   "}, false},
-		{Sub{TrCd: nxtViTR, TrKey: "N005930   "}, false},
-		{Sub{TrCd: krxViTR, TrKey: "005930"}, true},
-		{Sub{TrCd: krxViTR, TrKey: marketWideVIKey}, false},
-		{Sub{TrCd: afterHourVi, TrKey: "000000"}, true},
-		{Sub{TrCd: afterHourVi, TrKey: "U005930   "}, false},
+// 반례(검증 보고 D1): 한투 397(매수 사이드카 발동) 뒤 같은 사건의 LS JIF 프레임이
+// 도착해도 md:market-status 의 kospi 칸은 한투 「on」을 유지한다. 옛 LS 기록자가 남긴
+// 출처 없는 행은 게이트웨이 판독기가 사실로 쓰지 않는다.
+//
+//	REDIS_TEST_URL=redis://127.0.0.1:6416/1 go test -run TestKISSidecarSurvivesLSJIFFrameAndLegacyRows ./...
+func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
+	url := os.Getenv("REDIS_TEST_URL")
+	if url == "" {
+		t.Skip("REDIS_TEST_URL unset")
 	}
-	for _, tc := range cases {
-		if got := validVIRegistration(tc.sub); got != tc.want {
-			t.Errorf("validVIRegistration(%+v)=%v want %v", tc.sub, got, tc.want)
-		}
+	bus, err := NewRedisBus(url)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
+	defer bus.rdb.Close()
+	ctx := context.Background()
+	owned := []string{marketStatusKey, marketStatusRaw, viActiveKey, "md:vi:raw", viKey("005930"), viKey("035720")}
+	// This database is the isolated test Redis. Remove only the keys this test owns.
+	bus.rdb.Del(ctx, owned...)
+	defer bus.rdb.Del(ctx, owned...)
+	// Rows the removed LS writers left behind (no source field).
+	legacy, _ := json.Marshal(map[string]string{"market": "kosdaq", "jangubun": "2", "jstatus": "21", "sidecar": "on"})
+	legacyVI, _ := json.Marshal(map[string]string{"shcode": "035720", "active": "true", "vi_gubun": "1"})
+	bus.rdb.HSet(ctx, marketStatusKey, "kosdaq", legacy)
+	bus.rdb.HSet(ctx, viActiveKey, "035720", legacyVI)
 
-func TestMarketWideVIFrameRoutesByReferenceCode(t *testing.T) {
-	body := map[string]any{"shcode": "000000000", "ref_shcode": "258610"}
-	header := map[string]any{"tr_key": marketWideVIKey}
-	for _, trCd := range []string{nxtViTR, unifiedViTR} {
-		if got := codeFromFrame(trCd, header, body); got != "258610" {
-			t.Errorf("codeFromFrame(%s)=%q want ref_shcode", trCd, got)
-		}
-		if got := codeFromFrame(trCd, header, map[string]any{"shcode": "000000000"}); got != "" {
-			t.Errorf("codeFromFrame(%s)=%q without ref_shcode; market key must not route", trCd, got)
-		}
+	kis := NewKISShard(1, Config{FeedMode: "unified"}, kisKey{ID: kisOrderKeyID, Active: true}, nil, nil, nil, bus, nil)
+	kis.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: "20261005"}
 	}
-}
-
-func TestNormalizeVI(t *testing.T) {
-	active := normalizeVI("005930", "kospi", map[string]any{
-		"vi_gubun": "1", "vi_trgprice": "70000", "svi_recprice": "63636", "time": "091530",
-	}, "unified")
-	if active["active"] != "true" || active["vi_kind"] != "정적" {
-		t.Errorf("static VI activation wrong: %+v", active)
+	kis.kis.entry = newKISEntryState(map[string][]string{"kospi": {"005930"}, "kosdaq": {"035900"}})
+	kis.resetKISEntry(kis.kisBusinessDate())
+	frames, _, err := kis.decodeKIS([]byte("0|" + kisMarketTR + "|001|005930^N^^397^^^^^N^N^"))
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("decode: %v", err)
 	}
-	if active["trg_price"] != "70000" || active["static_ref"] != "63636" {
-		t.Errorf("VI prices not mapped: %+v", active)
+	now := time.Now()
+	if err := kis.handleFrame(ctx, 0, nil, kisMarketTR, frames[0].header, frames[0].body, now); err != nil {
+		t.Fatal(err)
 	}
-	release := normalizeVI("005930", "kospi", map[string]any{"vi_gubun": "0"}, "unified")
-	if release["active"] != "false" {
-		t.Errorf("VI release should be inactive: %+v", release)
+	ls := NewShard(0, Config{Subscribe: []string{"trade", "quote", "vi"}, FeedMode: "unified"}, "token", nil, bus, func() string { return "정규장" }, true)
+	// Same event as an LS JIF frame (sidecar code unmapped → it used to write sidecar "").
+	if err := ls.handleFrame(ctx, 0, nil, "JIF", map[string]any{"tr_cd": "JIF"}, map[string]any{"jangubun": "1", "jstatus": "61"}, now); err != nil {
+		t.Fatal(err)
 	}
 
-	// 통합(UVI) frame: per-exchange fields, KRX side active, NXT side empty/zero.
-	unified := normalizeVI("262260", "kosdaq", map[string]any{
-		"krx_vi_gubun": "1", "krx_vi_trgprice": "3480", "krx_svi_recprice": "3160",
-		"krx_dvi_recprice": "0", "krx_time": "112842",
-		"nxt_vi_gubun": "", "nxt_vi_trgprice": "0", "nxt_svi_recprice": "0",
-		"nxt_dvi_recprice": "0", "nxt_time": "",
-	}, "unified")
-	if unified["active"] != "true" || unified["vi_kind"] != "정적" {
-		t.Errorf("unified KRX VI activation wrong: %+v", unified)
+	client, err := marketdata.New(url)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if unified["trg_price"] != "3480" || unified["static_ref"] != "3160" {
-		t.Errorf("unified VI should pick KRX venue prices: %+v", unified)
+	defer client.Close()
+	statuses, err := client.MarketStatuses(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestNormalizeMarketStatus(t *testing.T) {
-	interp := MarketStatusInterp{
-		sidecar:        map[string]bool{"S1": true},
-		circuitRelease: map[string]bool{"C9": true},
+	if len(statuses) != 1 || statuses[0].Market != "kospi" || statuses[0].Source != "kis" || statuses[0].Sidecar != "on" {
+		t.Fatalf("market status rows = %+v, want only KIS kospi sidecar on", statuses)
 	}
-	sc := normalizeMarketStatus(map[string]any{"jangubun": "1", "jstatus": "S1"}, interp)
-	if sc["market"] != "kospi" || sc["sidecar"] != "on" {
-		t.Errorf("sidecar activation wrong: %+v", sc)
-	}
-	if _, ok := sc["circuit"]; ok {
-		t.Errorf("circuit should be unset for sidecar frame: %+v", sc)
-	}
-	cb := normalizeMarketStatus(map[string]any{"jangubun": "2", "jstatus": "C9"}, interp)
-	if cb["market"] != "kosdaq" || cb["circuit"] != "off" {
-		t.Errorf("circuit release wrong: %+v", cb)
-	}
-	// Unknown jstatus → raw preserved, no false alarm.
-	none := normalizeMarketStatus(map[string]any{"jangubun": "X", "jstatus": "21"}, interp)
-	if none["jstatus"] != "21" {
-		t.Errorf("raw jstatus not preserved: %+v", none)
-	}
-	if _, ok := none["sidecar"]; ok {
-		t.Errorf("unknown code should not set sidecar: %+v", none)
+	active, err := client.ActiveVIs(ctx)
+	if err != nil || len(active) != 0 {
+		t.Fatalf("legacy LS VI row surfaced as active: %+v err=%v", active, err)
 	}
 }

@@ -78,7 +78,7 @@ export type SystemStatus = {
     session?: string;
     sockets: Array<{
       id: number;
-      market: "kr" | "us" | "mixed" | "investor" | string;
+      market: "kr" | "us" | "mixed" | string;
       status: string;
       connected: boolean;
       subscribed: number;

@@ -44,10 +44,6 @@ func RegisterMarketRedis(g fiber.Router, d *Deps) {
 	g.Post("/reconnect", marketRealtimeReconnect(d))
 	g.Get("/vi", marketRedisVI(d))
 	g.Get("/market-status", marketRedisMarketStatus(d))
-	// 시장 전체 투자자 매매추이(LS BMT/UBT) — 조회형 t1602 경로는 그대로 두고
-	// 추가되는 실시간 경로다(market_redis_investor.go).
-	g.Get("/investor", marketRedisInvestor(d))
-	g.Get("/investor-stream", marketRedisInvestorStream(d))
 }
 
 // marketRedisCandles serves the realtime 1m bars the feed rolls from live ticks
@@ -541,7 +537,8 @@ func realtimeFeedReachable(status map[string]string) bool {
 	return len(status) > 0 && shardsErr == nil && connectedErr == nil && shards > 0 && connected == shards
 }
 
-// marketRedisVI serves 변동성완화장치(VI) state from the LS feed. With ?codes=… it
+// marketRedisVI serves 변동성완화장치(VI) state written by the feed's KIS H0STVIC0
+// gate (the only md:vi writer, U21). With ?codes=… it
 // returns the latest VI per requested symbol (for badging specific stocks);
 // otherwise it returns every currently-active VI.
 func marketRedisVI(d *Deps) fiber.Handler {
@@ -559,7 +556,7 @@ func marketRedisVI(d *Deps) fiber.Handler {
 			for _, code := range codes {
 				out = append(out, byCode[code])
 			}
-			return c.JSON(fiber.Map{"source": "ls-redis", "vi": out})
+			return c.JSON(fiber.Map{"source": "redis", "vi": out})
 		}
 		active, err := d.MarketData.ActiveVIs(c.Context())
 		if err != nil {
@@ -574,8 +571,8 @@ func marketRedisVI(d *Deps) fiber.Handler {
 	}
 }
 
-// marketRedisMarketStatus serves 장운영정보 (사이드카/서킷브레이커/장상태) per market
-// from the LS JIF feed.
+// marketRedisMarketStatus serves 장운영정보 (사이드카/서킷브레이커/임시정지) per market
+// written by the feed's KIS H0STMKO0 gate (the only md:market-status writer, U21).
 func marketRedisMarketStatus(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if d.MarketData == nil {

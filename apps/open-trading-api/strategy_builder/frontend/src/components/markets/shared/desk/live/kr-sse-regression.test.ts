@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { krDeskLiveAdapter } from "./kr";
-import { openDeskInvestorStream } from "./investor";
 
 class NamedEventSource {
   static readonly CLOSED = 2;
@@ -69,34 +68,6 @@ function installSseEnvironment() {
   };
 }
 
-test("investor named event is delivered and CLOSED reconnects until cleanup", () => {
-  const env = installSseEnvironment();
-  try {
-    const snapshots: unknown[] = [];
-    const down: string[] = [];
-    const close = openDeskInvestorStream("kospi", "krx", (snapshot) => snapshots.push(snapshot), (error) => down.push(error));
-    const first = NamedEventSource.instances[0];
-    assert.match(first.url, /investor-stream\?market=kospi&venue=krx/);
-    assert.equal(first.events.has("investor"), true);
-    first.emit("investor", { present: true, market: "kospi", value: 5 });
-    first.emit("investor", { present: false, market: "kospi" });
-    assert.deepEqual(snapshots, [{ present: true, market: "kospi", value: 5 }]);
-    first.failClosed();
-    assert.equal(first.closed, true);
-    assert.match(down[0], /거절됨/);
-    assert.equal([...env.timers.values()].some((timer) => timer.delay === 2000), true);
-    env.run(2000);
-    assert.equal(NamedEventSource.instances.length, 2);
-    NamedEventSource.instances[1].emit("investor", { present: true, value: 6 });
-    assert.equal(snapshots.length, 2);
-    NamedEventSource.instances[1].failClosed();
-    close();
-    env.run(2000);
-    assert.equal(NamedEventSource.instances.length, 2);
-    assert.equal(env.timers.size, 0);
-  } finally { env.restore(); }
-});
-
 test("KR orderbook named hb/axis/orderbook/tick events, flush and cleanup", () => {
   const env = installSseEnvironment();
   try {
@@ -133,21 +104,8 @@ test("KR orderbook named hb/axis/orderbook/tick events, flush and cleanup", () =
   } finally { env.restore(); }
 });
 
-test("U20 investor curve never opens LS SSE or mixes its frames", () => {
-  const env = installSseEnvironment();
-  try {
-    const patches: unknown[] = [];
-    const downs: string[] = [];
-    const close = krDeskLiveAdapter.openFlowStream!(
-      { code: "005930", session: "NX", timeframe: "1m" },
-      (patch) => patches.push(patch), (error) => downs.push(error),
-    );
-    close();
-    assert.equal(NamedEventSource.instances.length, 0);
-    assert.deepEqual(patches, []);
-    assert.match(downs[0], /60초마다 조회.*NXT\/통합.*미지원/);
-    assert.equal(env.timers.size, 0);
-  } finally { env.restore(); }
+test("U20 investor curve has no realtime stream", () => {
+  assert.equal(krDeskLiveAdapter.openFlowStream, undefined);
 });
 
 test("U10 actual KR stream keeps auction independent and clears on first reconnect error", () => {

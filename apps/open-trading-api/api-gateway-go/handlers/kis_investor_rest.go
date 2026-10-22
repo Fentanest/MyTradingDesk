@@ -57,12 +57,12 @@ func kisRestQuery(name, code, exchange, market, member, from, to string) (map[st
 	switch name {
 	case "foreign-estimate":
 		if exchange != "J" {
-			return nil, fmt.Errorf("현재 연동 미지원·공식 축 미확인 (0430은 J만 명시)")
+			return nil, fmt.Errorf("외국계 매매종목 가집계는 KRX(J)만 제공")
 		}
 		q["FID_COND_SCR_DIV_CODE"], q["FID_INPUT_ISCD"], q["FID_RANK_SORT_CLS_CODE"], q["FID_RANK_SORT_CLS_CODE_2"] = "16441", foreignSector, "0", "0"
 	case "member-ticks":
 		if exchange != "J" {
-			return nil, fmt.Errorf("현재 연동 미지원·공식 축 미확인 (0432는 J 고정)")
+			return nil, fmt.Errorf("회원사 실시간 매매동향은 KRX(J)만 제공")
 		}
 		q["FID_COND_SCR_DIV_CODE"], q["FID_INPUT_ISCD"], q["FID_INPUT_ISCD_2"], q["FID_MRKT_CLS_CODE"], q["FID_VOL_CNT"] = "20432", code, "99999", "", ""
 	case "member-daily":
@@ -90,7 +90,7 @@ func kisRestQuery(name, code, exchange, market, member, from, to string) (map[st
 		q["FID_INPUT_ISCD"], q["FID_INPUT_DATE_1"] = code, from
 	case "short-top":
 		if exchange != "J" {
-			return nil, fmt.Errorf("현재 연동 미지원·공식 축 미확인 (공매도 상위는 J만 명시)")
+			return nil, fmt.Errorf("공매도 상위는 KRX(J)만 제공")
 		}
 		q["FID_APLY_RANG_VOL"], q["FID_COND_SCR_DIV_CODE"], q["FID_INPUT_ISCD"], q["FID_PERIOD_DIV_CODE"], q["FID_INPUT_CNT_1"], q["FID_TRGT_EXLS_CLS_CODE"], q["FID_TRGT_CLS_CODE"], q["FID_APLY_RANG_PRC_1"], q["FID_APLY_RANG_PRC_2"] = "", "20482", sector, "D", "0", "", "", "", ""
 	case "trade-partition":

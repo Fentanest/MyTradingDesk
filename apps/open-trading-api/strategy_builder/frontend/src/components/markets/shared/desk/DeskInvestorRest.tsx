@@ -21,6 +21,12 @@ export const INVESTOR_REST_CARDS = [
   ["short-top", "공매도 상위"],
   ["trade-partition", "체결금액별 매매비중"],
 ] as const;
+// 한투 공식 명세가 KRX(J) 축만 정의한 표면(0430·0432·공매도 상위). NXT·통합 탭에서는
+// 칸을 만들지 않는다(사용자 10/22 결정 4).
+const KRX_ONLY_INVESTOR_REST = new Set<string>(["foreign-estimate", "member-ticks", "short-top"]);
+export function investorRestCardsFor(exchange: string) {
+  return INVESTOR_REST_CARDS.filter(([surface]) => exchange === "J" || !KRX_ONLY_INVESTOR_REST.has(surface));
+}
 export interface InvestorRestData {
   available: boolean;
   unavailable_reason?: string;
@@ -130,9 +136,9 @@ function InvestorRestCard({ surface, title, query, theme }: { surface: string; t
     filters.get("from")! > filters.get("to")!
   );
   const unavailableReason = data?.unavailable_reason;
-  // The gateway also reports unsupported axes and successful empty results here.
+  // The gateway also reports successful empty results here.
   const queryFailed = reason || (!data?.available && unavailableReason &&
-    !/현재 연동 미지원|공식 축 미확인|공식 응답에 조회 결과가 없습니다/.test(unavailableReason));
+    !/공식 응답에 조회 결과가 없습니다/.test(unavailableReason));
   if ((!data?.available || data.rows.length === 0) && !hasSeries) {
     const noResults = unavailableReason === "공식 응답에 조회 결과가 없습니다";
     const inputRequired = memberInputMissing && data;
@@ -163,6 +169,6 @@ export function DeskInvestorRest({ code, session, theme }: { code: string; sessi
       <button type="submit" className="ds-button">조건 적용</button>
       <p className="ds-caption">회원사별 조회는 회원사 코드와 시작일·종료일이 필요합니다. 일별 조회의 기준일은 시작일이며, 비워 두면 오늘부터 조회합니다.</p>
     </form>
-    {INVESTOR_REST_CARDS.map(([surface, title]) => <InvestorRestCard key={`${surface}|${query}`} surface={surface} title={title} query={query} theme={theme} />)}
+    {investorRestCardsFor(exchange).map(([surface, title]) => <InvestorRestCard key={`${surface}|${query}`} surface={surface} title={title} query={query} theme={theme} />)}
   </div>;
 }

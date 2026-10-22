@@ -304,9 +304,8 @@ export interface InvestorAggregateDeskResponse {
 }
 
 // ── 시장 전체 시간대별 투자자 매매추이 ──────────────────────────────────
-// KRX 코스피/코스닥 당일 금액은 KIS 0403의 분별 영속 스냅샷, NXT/통합과
-// 미확인 축은 LS t1602다. 두 소스 모두 아래 InvestorBreakdown 이름과 백만원
-// 단위를 지켜 프론트 시계열 스토어가 같은 계약으로 병합한다.
+// KRX 코스피/코스닥 당일 금액 — 한투 0403 의 1분 영속 스냅샷(백만원) 하나다.
+// NXT·통합 축은 한투 공식에 없어 제공하지 않는다.
 /** 한투 응답의 빈 값은 null(0 으로 확정하지 않음). */
 export interface InvestorTimeTrendInvestors {
   individual: number | null;
@@ -333,7 +332,7 @@ export interface InvestorTimeTrendRow {
 
 export interface InvestorTimeTrendData {
   available?: boolean;
-  source?: "kis" | "ls" | string;
+  source?: "kis" | string;
   tr?: string;
   market: string;
   exchange: string;
@@ -358,19 +357,14 @@ export interface InvestorTimeTrendResponse {
 }
 
 /**
- * 시장 전체 시간대별 투자자 순매수(당일 누적·금액). 게이트웨이가 60초 캐시를
- * 두므로 KIS 기록/LS 조회 어느 축도 호출측 폴링은 60초 이상으로 유지한다.
- *
- * `exchange` 는 t1602 `exchgubun` 축(K=KRX / N=NXT / U=통합)을 그대로 전달한다.
- * 세션 탭이 통합·NXT 일 때 K 로 강제 다운그레이드하지 않기 위한 파라미터다
- * (CLAUDE.md 규칙 11). 기본값 K 로 기존 호출자는 동작이 바뀌지 않는다.
+ * 시장 전체 시간대별 투자자 순매수(KRX 당일 누적·금액). 게이트웨이가 60초 캐시를
+ * 두므로 호출측 폴링은 60초 이상으로 유지한다.
  */
 export async function getInvestorTimeTrend(
-  market: "kospi" | "kosdaq" | "kospi200" = "kospi",
-  exchange: "K" | "N" | "U" = "K",
+  market: "kospi" | "kosdaq" = "kospi",
 ): Promise<InvestorTimeTrendResponse> {
   return apiGet<InvestorTimeTrendResponse>(
-    `/api/markets/investor-time-trend?market=${market}&exchange=${exchange}`,
+    `/api/markets/investor-time-trend?market=${market}`,
   );
 }
 
@@ -821,7 +815,7 @@ export function realtimeOrderbookStreamUrl(
   return buildApiUrl(`/api/markets/realtime/orderbook-stream?${params.toString()}`);
 }
 
-// LS realtime VI(변동성완화장치) state from the LS feed (md:vi:*).
+// 실시간 VI(변동성완화장치) state (md:vi:*, 한투 H0STVIC0 기록 하나).
 export interface LsRealtimeVI {
   code: string;
   market: string;
@@ -856,10 +850,10 @@ export async function getLsRealtimeVI(
   );
 }
 
-// LS realtime 장운영정보 (사이드카/서킷브레이커/장상태) per market (md:market-status).
+// 실시간 장운영정보 (사이드카/서킷브레이커/임시정지) per market (md:market-status,
+// 한투 H0STMKO0 기록 하나).
 export interface LsMarketStatus {
-  market: string; // kospi | kosdaq | unknown
-  jangubun: string;
+  market: string; // kospi | kosdaq
   jstatus: string;
   sidecar: string; // "on" | "off" | "" (unknown)
   circuit: string; // "on" | "off" | "" (unknown)
@@ -873,109 +867,6 @@ export interface LsMarketStatusResponse {
 
 export async function getLsMarketStatus(): Promise<LsMarketStatusResponse> {
   return apiGet<LsMarketStatusResponse>(`/api/markets/realtime/market-status`);
-}
-
-// ── LS realtime 시장 전체 투자자 매매추이 (md:investor:{venue}:{market}) ──
-// LS BMT(KRX)/NBT(NXT)/UBT(통합) 실시간 프레임을 피드가 정규화해 Redis 에 싣고,
-// 게이트웨이가 스냅샷/시계열/SSE 로 흘린다. 조회형 t1602(위 getInvestorTimeTrend)
-// 와 **같은 단위(금액 백만원)·같은 주체 필드명**이라 한 차트에 섞어 쓸 수 있다.
-// venue 어휘는 피드 어휘(krx|nxt|unified), 조회형 exchange(K|N|U)와는 축이 다르다.
-
-/**
- * 피드/게이트웨이 venue 어휘 — `md:investor:{venue}:{market}` 의 앞 축.
- * 피드 investorCatalog(ls-market-feed/investor.go)의 `Venue` 값과 1:1 이다.
- */
-export type LsRealtimeInvestorVenue = "krx" | "nxt" | "unified";
-
-export interface LsRealtimeInvestorBreakdown {
-  private_fund: number;
-  securities: number;
-  insurance: number;
-  invest_trust: number;
-  bank: number;
-  merchant_bank: number;
-  pension_fund: number;
-  other_corp: number;
-  individual: number;
-  foreign_registered: number;
-  foreign_unregistered: number;
-  state_org: number;
-  foreign_total: number;
-  institution_total: number;
-  other_total: number;
-}
-
-export interface LsRealtimeInvestorSnapshot {
-  target: string; // "krx:kospi"
-  venue: LsRealtimeInvestorVenue | string;
-  exchange: "K" | "N" | "U" | string; // 조회형 t1602 exchgubun 축(조인 키)
-  market: string; // kospi | kosdaq
-  tr_cd: string; // BMT(KRX) | NBT(NXT) | UBT(통합)
-  upcode: string;
-  ex_upcode: string;
-  /** 거래일(KST YYYYMMDD) — label/time 에 날짜가 없어 전일 누적을 가르는 유일한 축 */
-  date: string;
-  /** LS 원문 8자리(HHMMSS+2) — 정렬/중복제거 키 */
-  time: string;
-  /** HH:MM — 조회형 rows 의 label 과 같은 규약 */
-  label: string;
-  session: string;
-  recv_ts: number;
-  value_unit: string; // "백만원"
-  volume_unit: string; // "천주"(단위 미확정 — 프론트는 금액만 사용)
-  /** feed가 raw frame에 적용한 배율. W2 이후 정상값은 1, legacy 당일 entry는 100. */
-  value_scale?: number;
-  volume_scale?: number;
-  net_value: LsRealtimeInvestorBreakdown;
-  net_volume: LsRealtimeInvestorBreakdown;
-  total_buy_value: number;
-  total_sell_value: number;
-  total_buy_volume: number;
-  total_sell_volume: number;
-  /** 주체 제로섬 자가진단값 — 0 근방이 정상 */
-  net_check_value: number;
-  slot_codes: string[];
-  /** Redis HASH 가 비어 있으면 false(=아직 데이터 없음). 호출자는 조회형으로 폴백. */
-  present: boolean;
-}
-
-export interface LsRealtimeInvestorResponse {
-  source: string;
-  target: string;
-  snapshot: LsRealtimeInvestorSnapshot;
-  /** series=1 일 때만 실린다(분당 1건, 오래된→최신). */
-  series?: LsRealtimeInvestorSnapshot[];
-}
-
-/**
- * 실시간 투자자 매매추이 스냅샷(+옵션 시계열). 조회형이 실패했을 때의 백필용
- * 이며, 상시 갱신은 SSE(`/api/markets/realtime/investor-stream`)가 담당한다.
- *
- * 게이트웨이 허용목록은 현재 6조합 전부다 — 스펙 확정 3종
- * (krx:kospi/krx:kosdaq/unified:kospi)에 더해 2026-08-03 장중 실측으로 승격된
- * unified:kosdaq(UBT U301)·nxt:kospi(NBT N001)·nxt:kosdaq(NBT N301)이 **조건 없이**
- * 통과한다. 즉 400 은 어휘 밖 조합일 때만 나온다.
- *
- * 통과했다고 값이 있는 건 아니다: 프레임이 아직 없거나 거래일이 오늘이 아니면
- * 게이트웨이가 에러가 아니라 `present:false` 를 준다. 그때 호출자는 조회형 t1602
- * (`getInvestorTimeTrend`) 폴링을 유지한 채 재시도하면 된다(규칙 11 — 임의로 다른
- * 거래소 값으로 대체하지 않는다).
- */
-export async function getLsRealtimeInvestor(
-  market: "kospi" | "kosdaq",
-  venue: LsRealtimeInvestorVenue,
-  opts?: { series?: boolean; limit?: number },
-): Promise<LsRealtimeInvestorResponse> {
-  const params = new URLSearchParams({ market, venue });
-  if (opts?.series) {
-    params.set("series", "1");
-    if (opts.limit != null) {
-      params.set("limit", `${Math.max(1, Math.min(720, Math.floor(opts.limit)))}`);
-    }
-  }
-  return apiGet<LsRealtimeInvestorResponse>(
-    `/api/markets/realtime/investor?${params.toString()}`,
-  );
 }
 
 // 분봉 상세차트 데이터 소스: 과거=DB 캔들스토어(LS 적재) + 오늘=LS 실시간 피드 병합.

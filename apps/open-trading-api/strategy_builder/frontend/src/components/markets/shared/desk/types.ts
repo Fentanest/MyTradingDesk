@@ -407,7 +407,7 @@ export type DeskFlow = {
     note?: string;
   };
   /**
-   * 오늘 시장 전체 투자자별 누적 순매수(LS t1602 summary).
+   * 오늘 시장 전체 투자자별 누적 순매수(한투 0403 기록 summary, KRX 축).
    * **종목 단위** 장중 세부 기관 분류는 거래소가 발표하지 않으므로(위
    * institutionIntraday 가 외국인/기관계뿐인 이유), 기관별 세분화는 이
    * **시장 전체 축**으로 제공한다. 대금(백만원 응답 → 억원 환산)만 싣는다 —
@@ -421,12 +421,12 @@ export type DeskFlow = {
     note?: string;
   };
   /**
-   * 오늘 시장 전체 시간대별 투자자 순매수 **곡선**(LS t1602 시간대별투자자
-   * 매매추이). 위 marketInvestorToday(t1602 summary 스냅샷 바)와 같은
+   * 오늘 시장 전체 시간대별 투자자 순매수 **곡선**(한투 0403 1분 기록, KRX 축).
+   * 위 marketInvestorToday(summary 스냅샷 바)와 같은
    * 카드에 시간축 곡선을 추가한다 — 스냅샷은 "지금 얼마", 곡선은 "언제부터
    * 쌓였나"를 답한다. `groups` 는 DeskSeriesChart(periods+series) 계약에
    * 바로 꽂히는 모양: 주체(개인/외국인/기관계) 1차트 + 기관 세부 7계열 1차트.
-   * 값 단위는 `unit`(실측: t1602 금액 응답 백만원 → 억원 환산해 싣는다 —
+   * 값 단위는 `unit`(금액 응답 백만원 → 억원 환산해 싣는다 —
    * 아래 스냅샷 바와 같은 단위로 맞춰 카드 안에서 눈금이 호환되게).
    */
   marketInvestorIntradaySeries?: {

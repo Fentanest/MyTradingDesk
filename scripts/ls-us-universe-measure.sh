@@ -42,9 +42,8 @@ field() { snapshot | awk -v k="$1" '$1==k {print $2}'; }
 report() {
 	local label="$1"
 	echo "── $label ($(date '+%H:%M:%S %Z'))"
-	printf '   세션 %s · 샤드 %s/%s · 투자자 %s/%s\n' \
-		"$(field session)" "$(field connected_shards)" "$(field shards)" \
-		"$(field connected_investor_shards)" "$(field investor_shards)"
+	printf '   세션 %s · 샤드 %s/%s\n' \
+		"$(field session)" "$(field connected_shards)" "$(field shards)"
 	printf '   유니버스 국장 %s + 미장 %s · 등록 %s\n' \
 		"$(field domestic_symbols)" "$(field overseas_symbols)" "$(field subscribed)"
 	printf '   틱 %s · 호가 %s · VI %s\n' "$(field ticks)" "$(field obticks)" "$(field vicks)"

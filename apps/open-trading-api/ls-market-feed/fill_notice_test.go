@@ -61,7 +61,7 @@ func TestLSNoticeRegistrationAndReceiptIsolation(t *testing.T) {
 		t.Fatalf("account TR table changed: %v", lsAccountTROrder)
 	}
 	for _, trCd := range lsAccountTROrder {
-		if tradeTRs[trCd] || quoteTRs[trCd] || viTRs[trCd] || investorTRs[trCd] || shard.carriesCode(trCd) {
+		if tradeTRs[trCd] || quoteTRs[trCd] || shard.carriesCode(trCd) {
 			t.Fatalf("%s entered symbol/N17 path", trCd)
 		}
 		msg := shard.registrationMessage(Sub{trCd, ""})
@@ -1062,9 +1062,8 @@ func TestAccountFrameHeaderDiagnosticsAreHeaderOnlyAndBounded(t *testing.T) {
 // Account TRs count against the order-key system session. The plan must never
 // place symbols beyond the 195 budget on session 0 with all 16 account TRs.
 func TestAccountNoticeTRsCountAgainstSystemSessionBudget(t *testing.T) {
-	cfg := Config{Subscribe: []string{"trade", "quote", "vi"}, FeedMode: "unified", MarketStatus: true, InvestorValueScale: 1, InvestorVolumeScale: 1}
+	cfg := Config{Subscribe: []string{"trade", "quote"}, FeedMode: "unified"}
 	shard := NewShard(0, cfg, "token", nil, nil, nil, true)
-	shard.attachInvestors(cfg, SelectInvestorTargets(csv(defaultInvestorTargets)))
 	shard.indexObservations = &indexObservationCollector{}
 	system := shard.registrations()
 	accounts := 0
@@ -1092,7 +1091,6 @@ func TestAccountNoticeTRsCountAgainstSystemSessionBudget(t *testing.T) {
 		t.Fatalf("session 0 registrations=%d budget=%d", session.Registrations, lsSessionSubscriptionBudget)
 	}
 	placed := NewShard(0, cfg, "token", session.Symbols, nil, nil, true)
-	placed.attachInvestors(cfg, SelectInvestorTargets(csv(defaultInvestorTargets)))
 	placed.indexObservations = &indexObservationCollector{}
 	if got := len(placed.registrations()); got != session.Registrations || got > lsSessionSubscriptionCap-lsDeskOrderbookSlots {
 		t.Fatalf("actual registrations %d vs plan %d (cap %d)", got, session.Registrations, lsSessionSubscriptionCap)

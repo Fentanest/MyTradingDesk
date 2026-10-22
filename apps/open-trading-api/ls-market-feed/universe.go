@@ -9,13 +9,6 @@ import (
 	"strings"
 )
 
-// VI 구독 계약(2026-09-03 장애 결론): KRX VI_는 6자리 종목 키지만 NXT NVI와
-// 통합 UVI는 종목별 키가 아니라 시장 전체 키 "0000000000"을 소켓 하나에 한 번만
-// 등록한다. NVI/UVI 원본 명세의 요청·응답 예시가 이 키를 쓰고 실제 종목은
-// body.ref_shcode로 운반한다. 필드 표의 "N/U + 단축코드" 설명은 이 정확한 예시와
-// 실서버 재등록 동작에 모순되어 기각한다. 이 구분을 realtimeKey에 다시 합치면
-// 모든 심볼 샤드가 잘못된 VI 등록으로 함께 끊어질 수 있다.
-
 // Realtime TR codes by feed mode (confirmed from the LS apiservice realtime list):
 //
 //	KRX 정규장: split by listing exchange — S3_(KOSPI체결)/K3_(KOSDAQ체결),
@@ -34,29 +27,17 @@ const (
 	unifiedQuoteTR  = "UH1"
 	overseasTradeTR = "GSC"
 	overseasQuoteTR = "GSH"
-	// VI발동/해제(변동성완화장치) realtime. KRX VI_만 종목별 등록이고,
-	// NXT NVI/통합 UVI는 marketWideVIKey로 시장 전체를 한 번 등록한다. OutBlock: shcode,
-	// vi_gubun(0=해제/1=정적/2=동적/3=정적&동적), vi_trgprice, svi_recprice,
-	// dvi_recprice, time, ref_shcode. (LS apiservice 주식 실시간시세)
-	krxViTR         = "VI_"
-	nxtViTR         = "NVI"
-	unifiedViTR     = "UVI"
-	afterHourVi     = "DVI"
-	marketWideVIKey = "0000000000"
-	// 장운영정보(JIF) realtime, single market-wide registration (tr_key="0").
-	// OutBlock: jangubun(장구분), jstatus(장상태 코드 — 사이드카/서킷브레이커/장상태).
-	// (LS apiservice 기타 실시간시세)
-	marketStatusTR = "JIF"
 )
 
-// tradeTRs / quoteTRs / viTRs classify inbound realtime frames.
+// tradeTRs / quoteTRs classify inbound realtime frames. LS VI(VI_/NVI/UVI)와
+// 장운영(JIF)은 등록하지 않는다(U21) — 시장 단위 VI·장운영은 한투
+// H0STVIC0·H0STMKO0 하나만 기록한다(kis_entry_gate.go).
 // KIS realtime TRs (F1 B, kis_ws.go) share the classes: their frames are
 // translated to LS body names before classification.
 var tradeTRs = map[string]bool{"S3_": true, "K3_": true, nxtTradeTR: true, unifiedTradeTR: true, overseasTradeTR: true,
 	kisDomesticTradeTR: true, kisOverseasTradeTR: true}
 var quoteTRs = map[string]bool{"H1_": true, "HA_": true, nxtQuoteTR: true, unifiedQuoteTR: true, overseasQuoteTR: true,
 	kisDomesticQuoteTR: true, kisOverseasQuoteTR: true}
-var viTRs = map[string]bool{krxViTR: true, nxtViTR: true, unifiedViTR: true, afterHourVi: true}
 
 // gubunMarket maps the t8436 row-level gubun field to a market name.
 var gubunMarket = map[string]string{"1": "kospi", "2": "kosdaq"}
@@ -83,64 +64,7 @@ func quoteTR(mode, market string) string {
 	}
 }
 
-// viTR returns the VI발동/해제 realtime TR for the feed mode. KRX VI_ is split by
-// neither exchange nor market (one code), so market is unused here.
-func viTR(mode string) string {
-	switch mode {
-	case "nxt":
-		return nxtViTR
-	case "unified":
-		return unifiedViTR
-	default:
-		return krxViTR
-	}
-}
-
-func isMarketWideVI(mode string) bool {
-	return mode == "nxt" || mode == "unified"
-}
-
-func hasSubscriptionKind(kinds []string, want string) bool {
-	for _, kind := range kinds {
-		if strings.EqualFold(strings.TrimSpace(kind), want) {
-			return true
-		}
-	}
-	return false
-}
-
-// marketWideVISubscription returns the one registration carried by the system
-// shard. KRX keeps its documented six-digit per-symbol VI_ registrations.
-func marketWideVISubscription(kinds []string, mode string) (Sub, bool) {
-	if !hasSubscriptionKind(kinds, "vi") || !isMarketWideVI(mode) {
-		return Sub{}, false
-	}
-	return Sub{TrCd: viTR(mode), TrKey: marketWideVIKey}, true
-}
-
-// validVIRegistration is the runtime boundary for the exact key shapes in the
-// checked-in LS specification. It deliberately rejects N/U-prefixed symbol keys
-// for NVI/UVI even though a conflicting prose row in the source catalog says so.
-func validVIRegistration(sub Sub) bool {
-	switch sub.TrCd {
-	case nxtViTR, unifiedViTR:
-		return sub.TrKey == marketWideVIKey
-	case krxViTR, afterHourVi:
-		if len(sub.TrKey) != 6 {
-			return false
-		}
-		for _, ch := range sub.TrKey {
-			if ch < '0' || ch > '9' {
-				return false
-			}
-		}
-		return true
-	default:
-		return true
-	}
-}
-
-// isOverseasMarket reports whether a market name is a US/overseas board (no VI).
+// isOverseasMarket reports whether a market name is a US/overseas board.
 func isOverseasMarket(market string) bool {
 	return strings.HasPrefix(strings.ToLower(market), "us")
 }
@@ -294,16 +218,6 @@ func SubscriptionsFor(s Symbol, kinds []string, mode string) []Sub {
 				tr = quoteTR(mode, s.Market)
 			}
 			out = append(out, Sub{tr, key})
-		case "vi":
-			// VI발동/해제 is domestic-only (KRX/NXT/통합); US boards have no VI.
-			if isOverseasMarket(s.Market) {
-				continue
-			}
-			// NVI/UVI are market-wide and belong to the single system shard.
-			if isMarketWideVI(mode) {
-				continue
-			}
-			out = append(out, Sub{viTR(mode), key})
 		}
 	}
 	return out

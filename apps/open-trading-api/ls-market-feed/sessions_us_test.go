@@ -192,7 +192,7 @@ func TestNormalizeTradeDomesticUnchanged(t *testing.T) {
 	if snap["trade_time"] != "093017" {
 		t.Fatalf("국장 체결시각이 바뀌었다: %q", snap["trade_time"])
 	}
-	if snap["date"] != investorTradeDate(time.Now()) {
+	if snap["date"] != kstTradeDate(time.Now()) {
 		t.Fatalf("국장 date 는 KST now 여야 한다: %q", snap["date"])
 	}
 	if snap["tz"] != tzSeoul {

@@ -75,8 +75,8 @@ func TestPlanOrdersLiveBotsFirstAndStopsAtSessionBudget(t *testing.T) {
 		codes = append(codes, code)
 	}
 	lookup := newDemandLookup(domestic, nil)
-	kinds := []string{"trade", "quote", "vi"}
-	system := 5 // UVI + JIF + IJ_×3
+	kinds := []string{"trade", "quote"}
+	system := 5 // fixture: market-wide rows already on the system session
 	in := demandInputs{
 		watchDomestic: append([]string(nil), codes[:110]...),
 		botDomestic:   []string{codes[115], codes[116]},
@@ -103,16 +103,6 @@ func TestPlanOrdersLiveBotsFirstAndStopsAtSessionBudget(t *testing.T) {
 	}
 	if plan.Wanted != 110+90+2 || len(plan.Overflow) != plan.Wanted-fit {
 		t.Fatalf("wanted=%d overflow=%d", plan.Wanted, len(plan.Overflow))
-	}
-}
-
-func TestPlanKrxModeCountsPerSymbolVI(t *testing.T) {
-	lookup := newDemandLookup([]Symbol{krSymbol("005930")}, nil)
-	kinds := []string{"trade", "quote", "vi"}
-	plan := planSubscriptions(lookup, demandInputs{watchDomestic: []string{"005930"}}, kinds, "krx", 0)
-	// KRX mode keeps a per-symbol VI registration; the orderbook waits for a live bot or desk.
-	if want := len(SubscriptionsFor(krSymbol("005930"), lsKinds(kinds, false), "krx")); plan.Registrations != want || want < 2 {
-		t.Fatalf("krx registrations=%d, want per-symbol VI counted (%d)", plan.Registrations, want)
 	}
 }
 

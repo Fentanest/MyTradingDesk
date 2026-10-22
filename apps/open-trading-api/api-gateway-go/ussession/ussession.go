@@ -300,7 +300,7 @@ func pad2(n int) string {
 // 넣지 않는다. 넣게 되면 우선순위는 전부 **선택적 보강**이며 없거나 실패해도
 // 위 판정은 그대로 동작해야 한다:
 //
-//	1) LS JIF jangubun=9 (jstatus 55/56/57/58) — 이미 구독 중인 소켓, 추가 호출 0
+//	1) LS JIF jangubun=9 (jstatus 55/56/57/58) — 국장 JIF 등록은 U21 로 제거됨, 쓰려면 새 등록 필요
 //	2) LS g3103 chedate(영업일자) — 일봉 행이 곧 거래일 목록, 하루 1회 1종목
 //	3) LS g3202/g3203/g3204 의 s_time/e_time — 조기폐장 탐지, 차트 호출에 딸려온다
 //	4) 토스 GET /api/v1/market-calendar/US — 1~3 이 되면 남는 값어치 없음

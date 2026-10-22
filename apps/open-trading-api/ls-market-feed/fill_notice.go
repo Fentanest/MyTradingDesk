@@ -593,8 +593,8 @@ func (s *Shard) safeFrameHeader(header map[string]any, hasBody bool, at time.Tim
 // lsKnownFrameTR is a TR this feed registers on LS sockets. A body-less frame
 // with an empty or unknown tr_cd is "unattributed" for diagnostics.
 func lsKnownFrameTR(trCd string) bool {
-	return accountTRs[trCd] || tradeTRs[trCd] || quoteTRs[trCd] || viTRs[trCd] || investorTRs[trCd] ||
-		trCd == marketStatusTR || trCd == indexObservationTR || auctionIndicationTRs[trCd]
+	return accountTRs[trCd] || tradeTRs[trCd] || quoteTRs[trCd] ||
+		trCd == indexObservationTR || auctionIndicationTRs[trCd]
 }
 
 // observeNoticeFrame writes header-only diagnostics for the LS order-key
