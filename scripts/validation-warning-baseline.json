@@ -43,7 +43,7 @@
         "I"
       ],
       "captured_at_head": "3a6df0c446b0d9ddff07506a6a3a4b1c70cc6932",
-      "violation_count": 369,
+      "violation_count": 367,
       "violations": {
         "service/config.py|I001|4067c35df407268e": 1,
         "service/fomc_dissent_observation.py|I001|fb3f81e28e0c58cc": 1,
@@ -118,8 +118,6 @@
         "service/providers/adapters/kr_microstructure.py|UP045|f28ebdc11fe438a2": 1,
         "service/providers/adapters/kr_microstructure.py|UP045|f6157f96ec435a82": 1,
         "service/providers/adapters/kr_naver.py|I001|3cb42b466ba40702": 1,
-        "service/providers/adapters/kr_nps.py|UP035|e67964863f6e84bd": 1,
-        "service/providers/adapters/kr_nps_report.py|UP035|7840d49140263966": 1,
         "service/providers/adapters/kr_policy.py|I001|4dd367dc4ce74820": 1,
         "service/providers/adapters/kr_research.py|I001|bee63c75e56dce62": 1,
         "service/providers/adapters/kr_sources.py|I001|892d92b01ec362cd": 1,
