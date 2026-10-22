@@ -16,6 +16,7 @@ export function DeskMobileShell({
   theme,
   otherMarketHref,
   activeVIs,
+  viUnverified = false,
   marketAlerts,
   tabs,
   onOpenSettings,
@@ -24,6 +25,7 @@ export function DeskMobileShell({
   theme: ThemeName;
   otherMarketHref: string;
   activeVIs: Map<string, LsRealtimeVI>;
+  viUnverified?: boolean;
   marketAlerts: LsMarketStatus[];
   tabs: DeskMobileTab[];
   onOpenSettings: () => void;
@@ -50,7 +52,7 @@ export function DeskMobileShell({
     >
       <div className="ds-desk-mobile-root" data-testid="market-desk" data-market={controller.presentation.id} data-mobile-screen={symbolScreen.open ? "symbol" : "home"}>
         {symbolScreen.open ? (
-          <DeskMobileSymbol controller={controller} theme={theme} activeVIs={activeVIs} marketAlerts={marketAlerts} tabs={tabs} activeTab={activeTab} onSelectTab={setActiveTab} onBack={symbolScreen.closeSheet} />
+          <DeskMobileSymbol controller={controller} theme={theme} activeVIs={activeVIs} viUnverified={viUnverified} marketAlerts={marketAlerts} tabs={tabs} activeTab={activeTab} onSelectTab={setActiveTab} onBack={symbolScreen.closeSheet} />
         ) : (
           <DeskMobileHome controller={controller} otherMarketHref={otherMarketHref} activeVIs={activeVIs} onOpenSettings={onOpenSettings} onOpenSymbol={openSymbol} onOpenAccount={openAccount} />
         )}

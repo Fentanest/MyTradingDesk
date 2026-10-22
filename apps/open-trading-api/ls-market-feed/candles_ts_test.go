@@ -40,3 +40,17 @@ func TestMinuteTsKSTFloorsToMinute(t *testing.T) {
 		t.Fatalf("같은 분인데 ts 가 다르다: %d vs %d", a, b)
 	}
 }
+
+// 거래일은 KST 달력일이다(국장 체결·호가 date, 예상체결 trading_date). UTC 로 읽으면
+// 09:00 KST 개장 프레임이 전일로 찍힌다. 장 마감 후(16:46)도 같은 거래일이다.
+func TestKSTTradeDateIsKST(t *testing.T) {
+	if got := kstTradeDate(time.Date(2026, 8, 3, 0, 30, 0, 0, time.UTC)); got != "20260803" { // 09:30 KST
+		t.Errorf("kstTradeDate(09:30 KST)=%q want 20260803", got)
+	}
+	if got := kstTradeDate(time.Date(2026, 8, 3, 7, 46, 0, 0, time.UTC)); got != "20260803" { // 16:46 KST
+		t.Errorf("장 마감 후 거래일=%q want 20260803", got)
+	}
+	if got := kstTradeDate(time.Date(2026, 8, 3, 23, 30, 0, 0, time.UTC)); got != "20260804" { // 08:30 KST 다음 날
+		t.Errorf("KST 자정 이후 거래일=%q want 20260804", got)
+	}
+}

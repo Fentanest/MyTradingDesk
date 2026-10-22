@@ -95,7 +95,7 @@ function StockDetail({
   const inFlight = useRef<Promise<void> | null>(null);
   const activeVIs = useActiveVIs();
   const viDigits = stockCode.replace(/[^0-9]/g, "").slice(-6);
-  const stockVI = activeVIs.get(stockCode) ?? activeVIs.get(viDigits) ?? null;
+  const stockVI = activeVIs.byCode.get(stockCode) ?? activeVIs.byCode.get(viDigits) ?? null;
 
   const refresh = useCallback(
     (background: boolean): Promise<void> => {
@@ -218,7 +218,7 @@ function StockDetail({
             <div className="ds-row" style={{ marginTop: 6 }}>
               <strong className="ds-data-lg">{stock?.name ?? stockCode}</strong>
               <span className="ds-badge ds-badge--muted">{stockCode}</span>
-              <VIBadge vi={stockVI} />
+              <VIBadge vi={stockVI} unverified={detail?.currency === "KRW" && activeVIs.unverified} />
               {stock?.last_price != null ? (
                 <span className="ds-data-md">
                   {formatMoney(stock.last_price, detail?.currency)}

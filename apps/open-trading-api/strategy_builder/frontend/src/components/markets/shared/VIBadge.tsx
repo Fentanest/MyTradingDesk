@@ -3,17 +3,24 @@
 import { cn } from "@/lib/utils";
 import type { LsRealtimeVI } from "@/lib/api/market";
 
-// VIBadge shows a 변동성완화장치(VI) halt pill on a stock when one is active. Renders
-// nothing when there is no active VI, so it can be dropped next to any symbol header.
+// VIBadge shows a 변동성완화장치(VI) halt pill on a stock when one is active. With no
+// active VI it renders nothing, unless `unverified` — then the absence is not a fact
+// (VI 수신 실측 전) and a short muted note says so.
 export function VIBadge({
   vi,
+  unverified = false,
   className,
 }: {
   vi?: LsRealtimeVI | null;
+  unverified?: boolean;
   className?: string;
 }) {
   if (!vi || !vi.active) {
-    return null;
+    return unverified ? (
+      <span className={cn("ds-badge ds-badge--muted", className)} data-vi-unverified="">
+        VI 실시간 미검증
+      </span>
+    ) : null;
   }
   const kind = vi.kind ? `VI ${vi.kind}` : "VI 발동";
   const title = [

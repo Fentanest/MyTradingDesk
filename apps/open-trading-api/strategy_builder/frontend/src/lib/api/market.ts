@@ -833,6 +833,9 @@ export interface LsRealtimeVIResponse {
   source: string;
   vi?: LsRealtimeVI[]; // present when ?codes= is queried (per requested code)
   active?: LsRealtimeVI[]; // present when no codes (all currently-active VIs)
+  /** 피드 관문 상태(no-codes 응답). VI 축별 확인 여부 — 미확인이면 「VI 없음」이 아니다. */
+  entry_safety?: { vi?: Record<string, { state?: string; measured?: boolean }> };
+  entry_safety_query_failed?: boolean;
 }
 
 // getLsRealtimeVI returns VI for specific codes (badging) or, with no codes, every
