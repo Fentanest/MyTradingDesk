@@ -438,16 +438,23 @@ func (c *Client) FeedStatus(ctx context.Context) (map[string]string, error) {
 }
 
 // entrySafetySource is the only writer of md:vi* and md:market-status (KIS
-// H0STVIC0/H0STMKO0, ls-market-feed kis_entry_gate.go — U21). Rows without that
-// source (e.g. left by the removed LS VI/JIF writers) are not facts and are
-// skipped, so they can neither show a stale halt nor hide a KIS one.
+// H0ST/NX/UNVIC0 and H0ST/NX/UNMKO0, ls-market-feed kis_entry_gate.go — U21).
+// Rows without that source (e.g. left by the removed LS VI/JIF writers) are not
+// facts and are skipped, so they can neither show a stale halt nor hide a KIS
+// one. Rows of another business date (the hash has no TTL) are skipped too: a
+// halt or VI of a previous day never survives into a new one.
 const entrySafetySource = "kis"
+
+func currentEntryRow(fields map[string]string, today string) bool {
+	return fields["source"] == entrySafetySource && fields["business_date"] == today
+}
 
 // VI is a normalized 변동성완화장치(VI) snapshot for one symbol (md:vi:active /
 // md:vi:{code}). Active=false means the VI was released(해제).
 type VI struct {
 	Code       string `json:"code"`
 	Market     string `json:"market"`
+	Axis       string `json:"axis"` // krx | nxt | unified (KIS TR axis)
 	Active     bool   `json:"active"`
 	Kind       string `json:"kind"`        // 정적 | 동적 | 정적&동적
 	ViGubun    string `json:"vi_gubun"`    // raw 0/1/2/3
@@ -462,6 +469,7 @@ func parseVI(code string, m map[string]string) VI {
 	v := VI{
 		Code:       code,
 		Market:     m["market"],
+		Axis:       m["axis"],
 		Active:     strings.TrimSpace(m["active"]) == "true",
 		Kind:       m["vi_kind"],
 		ViGubun:    m["vi_gubun"],
@@ -474,17 +482,23 @@ func parseVI(code string, m map[string]string) VI {
 	return v
 }
 
-// ActiveVIs returns every currently-active VI (md:vi:active hash: code -> JSON).
+// ActiveVIs returns every currently-active VI of today's business date on every
+// axis (md:vi:active hash: code or axis:code -> JSON carrying shcode and axis).
 func (c *Client) ActiveVIs(ctx context.Context) ([]VI, error) {
 	h, err := c.rdb.HGetAll(ctx, "md:vi:active").Result()
 	if err != nil && err != redis.Nil {
 		return nil, err
 	}
+	today := TodayKST(time.Now())
 	out := make([]VI, 0, len(h))
-	for code, payload := range h {
+	for field, payload := range h {
 		var fields map[string]string
-		if json.Unmarshal([]byte(payload), &fields) != nil || fields["source"] != entrySafetySource {
+		if json.Unmarshal([]byte(payload), &fields) != nil || !currentEntryRow(fields, today) {
 			continue
+		}
+		code := fields["shcode"]
+		if code == "" {
+			code = field
 		}
 		out = append(out, parseVI(code, fields))
 	}
@@ -527,17 +541,23 @@ type MarketStatus struct {
 	RecvTs        int64  `json:"recv_ts"`
 }
 
-// MarketStatuses returns the latest 장운영정보 per market (md:market-status hash).
+// MarketStatuses returns today's latest 장운영정보 per axis and market
+// (md:market-status hash: market or axis:market -> JSON carrying market and axis).
 func (c *Client) MarketStatuses(ctx context.Context) ([]MarketStatus, error) {
 	h, err := c.rdb.HGetAll(ctx, "md:market-status").Result()
 	if err != nil && err != redis.Nil {
 		return nil, err
 	}
+	today := TodayKST(time.Now())
 	out := make([]MarketStatus, 0, len(h))
-	for market, payload := range h {
+	for field, payload := range h {
 		var f map[string]string
-		if json.Unmarshal([]byte(payload), &f) != nil || f["source"] != entrySafetySource {
+		if json.Unmarshal([]byte(payload), &f) != nil || !currentEntryRow(f, today) {
 			continue
+		}
+		market := f["market"]
+		if market == "" {
+			market = field
 		}
 		out = append(out, MarketStatus{
 			Market: market,

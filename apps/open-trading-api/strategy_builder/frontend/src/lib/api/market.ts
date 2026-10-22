@@ -819,6 +819,7 @@ export function realtimeOrderbookStreamUrl(
 export interface LsRealtimeVI {
   code: string;
   market: string;
+  axis?: string; // krx | nxt | unified
   active: boolean;
   kind: string; // 정적 | 동적 | 정적&동적
   vi_gubun: string; // raw 0/1/2/3
@@ -833,7 +834,7 @@ export interface LsRealtimeVIResponse {
   source: string;
   vi?: LsRealtimeVI[]; // present when ?codes= is queried (per requested code)
   active?: LsRealtimeVI[]; // present when no codes (all currently-active VIs)
-  /** 피드 관문 상태(no-codes 응답). VI 축별 확인 여부 — 미확인이면 「VI 없음」이 아니다. */
+  /** 피드 관문 상태(no-codes 응답). VI 축(krx·nxt·unified)별 확인 여부 — 미확인이면 「VI 없음」이 아니다. */
   entry_safety?: { vi?: Record<string, { state?: string; measured?: boolean }> };
   entry_safety_query_failed?: boolean;
 }
@@ -853,10 +854,11 @@ export async function getLsRealtimeVI(
   );
 }
 
-// 실시간 장운영정보 (사이드카/서킷브레이커/임시정지) per market (md:market-status,
-// 한투 H0STMKO0 기록 하나).
+// 실시간 장운영정보 (사이드카/서킷브레이커/임시정지) per axis·market (md:market-status,
+// 한투 H0ST/NX/UNMKO0 기록 하나, 오늘 영업일 행만).
 export interface LsMarketStatus {
   market: string; // kospi | kosdaq
+  axis?: string; // krx | nxt | unified
   jstatus: string;
   sidecar: string; // "on" | "off" | "" (unknown)
   circuit: string; // "on" | "off" | "" (unknown)

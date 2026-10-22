@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// testKISSymbolCap is the order-key session's symbol capacity: 40 slots minus
+// the three-axis safety registrations and two account notices (29).
+var testKISSymbolCap = kisSessionSubscriptionBudget - kisSafetySlots - kisOrderNoticeSlots
+
 func TestSWP13KISReservationsAndPartialCapacity(t *testing.T) {
 	master, codes := krCodes(1, 36)
 	in := demandInputs{watchDomestic: codes, watchOverseas: []string{"NAS:AAPL"},
@@ -20,9 +24,9 @@ func TestSWP13KISReservationsAndPartialCapacity(t *testing.T) {
 	}
 	plan := planSessions(newDemandLookup(master, []Symbol{usSymbol("NAS", "AAPL")}), in, []string{"trade", "quote"}, "unified", 27, specs, nil)
 	kis := plan.Sessions[1]
-	if kis.Registrations != 40 || len(kis.Symbols) != 33 || len(plan.Sessions[0].Symbols) != 4 ||
-		plan.Sessions[0].Registrations != 31 || len(plan.Overflow) != 0 {
-		t.Fatalf("reserved 5 + live 4 + watch 31; remainder on LS: %+v", plan)
+	if kis.Registrations != 40 || len(kis.Symbols) != 27 || len(plan.Sessions[0].Symbols) != 10 ||
+		plan.Sessions[0].Registrations != 37 || len(plan.Overflow) != 0 {
+		t.Fatalf("reserved 11 + live 4 + watch 25; remainder on LS: %+v", plan)
 	}
 	for _, symbol := range kis.Symbols {
 		if isOverseasSymbol(symbol) {
@@ -33,7 +37,7 @@ func TestSWP13KISReservationsAndPartialCapacity(t *testing.T) {
 	specs[1].NoticeOnly = true
 	control := planSessions(newDemandLookup(master, []Symbol{usSymbol("NAS", "AAPL")}), in, []string{"trade", "quote"}, "unified", 27, specs, nil)
 	if len(control.Sessions[1].Symbols) != 0 || len(control.Sessions[0].Symbols) != 37 ||
-		control.Sessions[1].Registrations != 5 || len(control.Overflow) != 0 {
+		control.Sessions[1].Registrations != kisSafetySlots+kisOrderNoticeSlots || len(control.Overflow) != 0 {
 		t.Fatalf("unavailable KIS control: %+v", control)
 	}
 }
@@ -48,20 +52,21 @@ func TestSWP13LiveDemandPrefersKISAndReclaimsOverflow(t *testing.T) {
 	feed := newFeed(cfg, nil, kstZone)
 	shards := []*Shard{ls, kis}
 	feed.shards.Store(&shards)
-	master, codes := krCodes(1, 37)
+	n := testKISSymbolCap + 2
+	master, codes := krCodes(1, n)
 	feed.demand.lookup = newDemandLookup(master, []Symbol{usSymbol("NAS", "AAPL")})
 	in := demandInputs{watchDomestic: codes, watchOverseas: []string{"NAS:AAPL"},
 		pins: map[string]string{"kr:" + codes[0]: orderKeyID}}
 	added, pending, _ := feed.applyDemandChange(in)
-	if added != 38 || pending != 0 || len(kis.symbolSnapshot()) != 35 ||
-		len(kis.registrations()) != 40 || !ls.hasSymbol(master[0]) || !ls.hasSymbol(master[36]) ||
+	if added != n+1 || pending != 0 || len(kis.symbolSnapshot()) != testKISSymbolCap ||
+		len(kis.registrations()) != 40 || !ls.hasSymbol(master[0]) || !ls.hasSymbol(master[n-1]) ||
 		!ls.hasSymbol(usSymbol("NAS", "AAPL")) {
 		t.Fatalf("live assignment: added=%d pending=%d KIS=%d LS=%v", added, pending, len(kis.registrations()), ls.symbolSnapshot())
 	}
 	// Remove one KIS symbol: the unpinned overflow returns, the LS pin stays.
 	in.watchDomestic = append([]string{codes[0]}, codes[2:]...)
 	feed.applyDemandChange(in)
-	if !kis.hasSymbol(master[36]) || ls.hasSymbol(master[36]) || !ls.hasSymbol(master[0]) ||
+	if !kis.hasSymbol(master[n-1]) || ls.hasSymbol(master[n-1]) || !ls.hasSymbol(master[0]) ||
 		len(kis.registrations()) != 40 || feed.demand.pendingMoves.Load() != 0 {
 		t.Fatalf("free capacity was not reclaimed: KIS=%v LS=%v", kis.symbolSnapshot(), ls.symbolSnapshot())
 	}
@@ -85,15 +90,16 @@ func TestSWP13RunningWatchbotDisplacesLowerPriorityWatchlist(t *testing.T) {
 	feed := newFeed(cfg, nil, kstZone)
 	shards := []*Shard{ls, kis}
 	feed.shards.Store(&shards)
-	master, codes := krCodes(1, 37)
+	n := testKISSymbolCap + 2
+	master, codes := krCodes(1, n)
 	feed.demand.lookup = newDemandLookup(master, nil)
-	in := demandInputs{watchDomestic: codes[:36]}
+	in := demandInputs{watchDomestic: codes[:n-1]}
 	feed.applyDemandChange(in)
-	if len(kis.symbolSnapshot()) != 35 || !ls.hasSymbol(master[35]) {
-		t.Fatal("control: 36 watchlist symbols must use KIS 35 + LS 1")
+	if len(kis.symbolSnapshot()) != testKISSymbolCap || !ls.hasSymbol(master[n-2]) {
+		t.Fatal("control: cap+1 watchlist symbols must use the KIS cap + LS 1")
 	}
-	bot := master[36]
-	in.botDomestic = codes[36:]
+	bot := master[n-1]
+	in.botDomestic = codes[n-1:]
 	in.botLive = map[string]bool{"kr:" + bot.Shcode: true}
 	check := func(t *testing.T, wantLS int) {
 		t.Helper()
@@ -106,7 +112,7 @@ func TestSWP13RunningWatchbotDisplacesLowerPriorityWatchlist(t *testing.T) {
 	feed.applyDemandChange(in)
 	t.Run("new_live_bot", func(t *testing.T) { check(t, 3) })
 	// Opening two slots must not let earlier LS watchlist overflow beat the bot.
-	in.watchDomestic = codes[2:36]
+	in.watchDomestic = codes[2 : n-1]
 	feed.applyDemandChange(in)
 	t.Run("after_two_removals", func(t *testing.T) { check(t, 1) })
 	// An unchanged demand does not release/re-add either provider's symbols.

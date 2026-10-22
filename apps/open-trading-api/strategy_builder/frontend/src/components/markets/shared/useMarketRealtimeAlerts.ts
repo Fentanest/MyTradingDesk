@@ -22,6 +22,7 @@ function usePolledValue<T>(
   initial: T,
   pollMs: number,
   enabled = true,
+  onFailure?: T,
 ): T {
   const [value, setValue] = useState<T>(initial);
 
@@ -40,7 +41,12 @@ function usePolledValue<T>(
         }
         setValue(next);
       } catch {
-        // bus unavailable / not configured — keep last state, stay quiet.
+        // bus unavailable / not configured — keep last state, stay quiet,
+        // unless the caller gave a failure value (a confirmation must not
+        // outlive a failed read).
+        if (!cancelled && onFailure !== undefined) {
+          setValue(onFailure);
+        }
       } finally {
         if (!cancelled) {
           timer = setTimeout(tick, pollMs);
@@ -55,7 +61,7 @@ function usePolledValue<T>(
         clearTimeout(timer);
       }
     };
-  }, [load, pollMs, enabled]);
+  }, [load, pollMs, enabled, onFailure]);
 
   return value;
 }
@@ -68,32 +74,42 @@ async function loadActiveMarketStatusAlerts(): Promise<LsMarketStatus[]> {
 }
 
 export type ActiveVIs = {
+  /** 모든 축(KRX·NXT·통합)의 활성 VI — 한 축이라도 발동이면 표시한다. */
   byCode: Map<string, LsRealtimeVI>;
-  /** KRX VI 수신이 실측 확인 전이면 true — 활성 VI 가 비어 있어도 「VI 없음」이 아니다. */
-  unverified: boolean;
+  /** VI 「없음」이 사실인 축(krx·nxt·unified). 없는 축은 미검증이다. */
+  verifiedAxes: ReadonlySet<string>;
 };
 
-// md:vi 의 유일한 기록자(한투 H0STVIC0)는 키 방식·해석이 실측 전이다(U21·U25).
-// 응답의 entry_safety.vi.krx 가 confirmed·measured 가 아니면 미검증으로 본다.
-export function viFeedUnverified(res: LsRealtimeVIResponse): boolean {
-  const krx = res.entry_safety?.vi?.krx;
-  return res.entry_safety_query_failed === true || krx?.state !== "confirmed" || krx?.measured !== true;
+const VI_AXES = ["krx", "nxt", "unified"] as const;
+const SESSION_VI_AXIS: Record<string, string> = { J: "krx", NX: "nxt", UN: "unified" };
+
+// md:vi 기록자는 한투 H0ST/NX/UNVIC0 이다(축별). 그 축의 entry_safety.vi 가
+// confirmed·measured 가 아니거나 조회가 실패했으면 그 축은 미검증이다.
+export function viFeedUnverified(res: LsRealtimeVIResponse, axis: string): boolean {
+  const signal = res.entry_safety?.vi?.[axis];
+  return res.entry_safety_query_failed === true || signal?.state !== "confirmed" || signal?.measured !== true;
+}
+
+/** 선택 세션(J·NX·UN)의 VI 축이 미검증이면 true. 세션을 모르면 미검증. */
+export function viUnverifiedFor(vis: ActiveVIs, session: string | null | undefined): boolean {
+  const axis = SESSION_VI_AXIS[session ?? ""];
+  return axis === undefined || !vis.verifiedAxes.has(axis);
 }
 
 async function loadActiveVIsByCode(): Promise<ActiveVIs> {
   const res = await getLsRealtimeVI();
   const next = new Map<string, LsRealtimeVI>();
   for (const vi of res.active ?? []) {
-    if (vi.active) {
+    if (vi.active && !next.has(vi.code)) {
       next.set(vi.code, vi);
     }
   }
-  return { byCode: next, unverified: viFeedUnverified(res) };
+  return { byCode: next, verifiedAxes: new Set(VI_AXES.filter((axis) => !viFeedUnverified(res, axis))) };
 }
 
 const NO_MARKET_STATUS_ALERTS: LsMarketStatus[] = [];
-// 첫 응답 전·조회 실패는 모름 — 미검증으로 시작한다.
-const NO_ACTIVE_VIS: ActiveVIs = { byCode: new Map<string, LsRealtimeVI>(), unverified: true };
+// 첫 응답 전·조회 실패는 모름 — 모든 축 미검증으로 둔다.
+const NO_ACTIVE_VIS: ActiveVIs = { byCode: new Map<string, LsRealtimeVI>(), verifiedAxes: new Set<string>() };
 
 // Polls the LS feed for market-wide 장운영정보 (사이드카/서킷브레이커). Returns the
 // markets that currently have an active sidecar or circuit breaker. Self-quiet: an
@@ -107,5 +123,5 @@ export function useMarketStatusAlerts(pollMs = 10_000, enabled = true): LsMarket
 // so any stock view can badge a halt with one lookup.
 // enabled=false 면 폴을 끈다(국장 전용 버스 — 미장 화면용 스위치).
 export function useActiveVIs(pollMs = 8_000, enabled = true): ActiveVIs {
-  return usePolledValue(loadActiveVIsByCode, NO_ACTIVE_VIS, pollMs, enabled);
+  return usePolledValue(loadActiveVIsByCode, NO_ACTIVE_VIS, pollMs, enabled, NO_ACTIVE_VIS);
 }

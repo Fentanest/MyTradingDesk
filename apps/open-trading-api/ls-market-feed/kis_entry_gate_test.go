@@ -30,7 +30,11 @@ func p3jShard(t *testing.T) (*Shard, *RedisBus) {
 func TestP3JRegistrationDateBudgetAndPublicSlots(t *testing.T) {
 	s, _ := p3jShard(t)
 	subs := s.registrations()
-	if len(subs) != 5 || subs[2] != (Sub{kisVITR, "20261005"}) || subs[3] != (Sub{kisMarketTR, "005930"}) {
+	want := []Sub{{"H0STCNI0", "fixture-private-id"}, {"H0GSCNI0", "fixture-private-id"},
+		{"H0STVIC0", "20261005"}, {"H0STMKO0", "005930"}, {"H0STMKO0", "035900"},
+		{"H0NXVIC0", "20261005"}, {"H0NXMKO0", "005930"}, {"H0NXMKO0", "035900"},
+		{"H0UNVIC0", "20261005"}, {"H0UNMKO0", "005930"}, {"H0UNMKO0", "035900"}}
+	if !reflect.DeepEqual(subs, want) {
 		t.Fatalf("safety registration order: %v", subs)
 	}
 	f := newFeed(Config{}, s.bus, kstZone)
@@ -38,11 +42,11 @@ func TestP3JRegistrationDateBudgetAndPublicSlots(t *testing.T) {
 	f.shards.Store(&shards)
 	f.demand.keys = []feedKeyStatus{{ID: kisOrderKeyID, Provider: providerKIS}}
 	raw, _ := json.Marshal(f.keyReports())
-	if strings.Contains(string(raw), "fixture-private-id") || !strings.Contains(string(raw), kisVITR) || !strings.Contains(string(raw), "H0STCNI0") {
+	if strings.Contains(string(raw), "fixture-private-id") || !strings.Contains(string(raw), "H0UNVIC0") || !strings.Contains(string(raw), "H0STCNI0") {
 		t.Fatalf("public slots: %s", raw)
 	}
-	if len(subs)+35 != s.subscriptionBudget() {
-		t.Fatal("VI and market slots did not reduce symbol capacity to 35")
+	if len(subs)+29 != s.subscriptionBudget() {
+		t.Fatal("three-axis VI and market slots did not reduce symbol capacity to 29")
 	}
 	dropped := false
 	s.kis.dropConn = func() { dropped = true }
@@ -81,13 +85,18 @@ func TestP3JSafetyFramesLatchHaltAndReplaceRepresentative(t *testing.T) {
 		}
 	}
 	deliver(kisVITR, "20261005^005930^fixture^1^Y^000000^093000^1^70000^69000^1^69000^1^1^N")
-	if s.kis.entry.vi.LastReceivedAt == 0 || s.kis.entry.vi.Measured || s.kis.entry.vi.State != "unconfirmed" {
-		t.Fatal("receipt was confused with live verification")
+	if vi := s.kis.entry.vi["krx"]; vi.LastReceivedAt == 0 || vi.Measured || vi.State != "unconfirmed" {
+		t.Fatal("a VI frame without the registration ACK confirmed the axis")
 	}
 	deliver(kisVITR, "20261005^005930^fixture^1^N^093200^093000^1^70000^69000^1^69000^1^1^N")
-	for _, code := range []string{"387", "397", "388", "398", "174", "175", "182", "184", "185", "164", "112"} {
+	halted := false
+	for _, code := range []string{"387", "397", "388", "398", "174", "175", "182", "184", "185", "164", "F06", "387", "112"} {
 		deliver(kisMarketTR, "005930^N^^"+code+"^^^^^N^N^")
-		snap := s.kis.entry.snapshots["kospi"]
+		snap := s.kis.entry.snapshots["krx:kospi"]
+		halted = halted || code == "164"
+		if halted && code != "112" && snap["temporary_halt"] != "on" {
+			t.Fatalf("temporary halt released by %s", code)
+		}
 		if code == "388" && snap["sidecar"] != "on" {
 			t.Fatal("sell release cleared buy sidecar")
 		}
@@ -101,15 +110,15 @@ func TestP3JSafetyFramesLatchHaltAndReplaceRepresentative(t *testing.T) {
 			t.Fatal("circuit release")
 		}
 	}
-	if s.kis.entry.snapshots["kospi"]["temporary_halt"] != "on" {
-		t.Fatal("invented temporary halt release")
+	if s.kis.entry.snapshots["krx:kospi"]["temporary_halt"] != "off" {
+		t.Fatal("session-progress code 112 did not supersede 164")
 	}
 	deliver(kisMarketTR, "005930^Y^^^^^^58^N^N^")
 	if s.kisSafetySubscriptions()[1].TrKey != "000660" {
 		t.Fatal("halted representative not replaced")
 	}
 	s.resetKISEntry("20261005")
-	if s.kis.entry.vi.LastReceivedAt != 0 || s.kis.entry.markets["kospi"].State != "unconfirmed" {
+	if s.kis.entry.vi["krx"].LastReceivedAt != 0 || s.kis.entry.markets["krx:kospi"].State != "unconfirmed" {
 		t.Fatal("reconnect retained receive confirmation")
 	}
 	if _, _, err := s.decodeKIS([]byte("0|H0STVIC0|001|bad")); err == nil {
@@ -168,9 +177,19 @@ func TestP8U25ObservedCatalogRegistersAndReplacesRepresentatives(t *testing.T) {
 	s, _ := p3jShard(t)
 	s.kis.entry = newKISEntryState(candidates)
 	s.resetKISEntry("20261014")
-	want := []Sub{{"H0STCNI0", "fixture-private-id"}, {"H0GSCNI0", "fixture-private-id"},
-		{kisVITR, "20261014"}, {kisMarketTR, "000660"}, {kisMarketTR, "086520"}}
-	if got := s.registrations(); !reflect.DeepEqual(got, want) {
+	wantFor := func(kospi, kosdaq string) []Sub {
+		want := []Sub{{"H0STCNI0", "fixture-private-id"}, {"H0GSCNI0", "fixture-private-id"}}
+		for _, a := range kisSafetyAxes {
+			want = append(want, Sub{a.viTR, "20261014"})
+			for _, code := range []string{kospi, kosdaq} {
+				if code != "" {
+					want = append(want, Sub{a.marketTR, code})
+				}
+			}
+		}
+		return want
+	}
+	if got := s.registrations(); !reflect.DeepEqual(got, wantFor("000660", "086520")) {
 		t.Fatalf("observed catalog registrations: %v", got)
 	}
 	// Both halt signals rotate/exhaust the raw KIS candidates without promotion.
@@ -181,17 +200,16 @@ func TestP8U25ObservedCatalogRegistersAndReplacesRepresentatives(t *testing.T) {
 		if err := s.handleKISEntryFrame(context.Background(), kisMarketTR, body, time.Now()); err != nil {
 			t.Fatal(err)
 		}
+		want := wantFor("", "086520")
 		if body["MKSC_SHRN_ISCD"] == "000660" {
-			want[3].TrKey = "005930"
-		} else {
-			want = append(want[:3], want[4:]...)
+			want = wantFor("005930", "086520")
 		}
 		if got := s.registrations(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("halt replacement registrations: %v", got)
 		}
 		for market, state := range s.kis.entry.markets {
-			if state.State != "unconfirmed" || state.Measured {
-				t.Fatalf("unmeasured market promoted: %s %+v", market, state)
+			if strings.HasSuffix(market, ":kospi") && (state.State != "unconfirmed" || state.Measured) {
+				t.Fatalf("halted representative confirmed its market: %s %+v", market, state)
 			}
 		}
 	}
@@ -218,8 +236,8 @@ func TestP3JF1UnknownCalendarKeepsConnection(t *testing.T) {
 	s.kis.dropConn = func() { drops++ }
 	s.connected.Store(true)
 	s.kis.lastReceivedAt.Store(123)
-	s.kis.entry.vi = marketdata.EntryConfirmation{State: "confirmed", Measured: true}
-	s.kis.entry.markets["kospi"] = s.kis.entry.vi
+	s.kis.entry.vi["krx"] = marketdata.EntryConfirmation{State: "confirmed", Measured: true}
+	s.kis.entry.markets["krx:kospi"] = s.kis.entry.vi["krx"]
 	s.domesticSession = func() SessionState { return SessionState{CalendarState: "Unknown"} }
 	f.refreshKISEntryDate()
 	var safety marketdata.EntrySafety
@@ -246,11 +264,11 @@ func TestP3JF1HaltsResetOnlyOnNewBusinessDate(t *testing.T) {
 	for _, code := range []string{"164", "174", "397"} {
 		applyKISMarketCode(snap, code)
 	}
-	s.kis.entry.snapshots["kospi"] = snap
+	s.kis.entry.snapshots["krx:kospi"] = snap
 	s.resetKISEntry("20261005")
 	s.resetKISEntry("")
 	s.resetKISEntry("20261005")
-	snap = s.kis.entry.snapshots["kospi"]
+	snap = s.kis.entry.snapshots["krx:kospi"]
 	if snap["temporary_halt"] != "on" || snap["circuit"] != "on" || snap["sidecar"] != "on" {
 		t.Fatalf("same-day reconnect or unknown calendar cleared halts: %v", snap)
 	}
@@ -303,8 +321,109 @@ func TestP3JF1ConcurrentShardRepresentatives(t *testing.T) {
 		t.Fatal("shard mutated shared catalog candidates")
 	}
 	for _, s := range shards {
-		if subs := s.kisSafetySubscriptions(); len(subs) != 2 || subs[1].TrKey != codes[len(codes)-1] {
+		subs := s.kisSafetySubscriptions()
+		if len(subs) != 2*len(kisSafetyAxes) {
 			t.Fatalf("session failed to rotate independently: %v", subs)
 		}
+		for i := 1; i < len(subs); i += 2 {
+			if subs[i].TrKey != codes[len(codes)-1] {
+				t.Fatalf("session failed to rotate independently: %v", subs)
+			}
+		}
+	}
+}
+
+// AU-W-GATE (decision 8): VI axis = registration ACK on the live socket, market
+// operation axis = an MKO frame on the live socket, per axis and merged across
+// sessions. Counterexamples: before ACK, wrong-date ACK, refusal, before MKO,
+// disconnect, reconnect, one session of two, NXT-only VI, 통합 MKO without code.
+func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
+	s, _ := p3jShard(t)
+	f := newFeed(Config{}, s.bus, kstZone)
+	shards := []*Shard{s}
+	f.shards.Store(&shards)
+	now := time.Now()
+	status := func() marketdata.EntrySafety {
+		t.Helper()
+		var out marketdata.EntrySafety
+		if err := json.Unmarshal([]byte(f.entrySafetyStatus(now)), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	deliver := func(sh *Shard, raw string) {
+		t.Helper()
+		frames, _, err := sh.decodeKIS([]byte(raw))
+		if err != nil || len(frames) != 1 {
+			t.Fatalf("decode %q: %v", raw, err)
+		}
+		if err := sh.handleFrame(context.Background(), 0, nil, frames[0].trCd, frames[0].header, frames[0].body, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ack := func(sh *Shard, tr, key, rt, msgCd string) {
+		deliver(sh, `{"header":{"tr_id":"`+tr+`","tr_key":"`+key+`","encrypt":"N"},"body":{"rt_cd":"`+rt+`","msg_cd":"`+msgCd+`","msg1":"SUBSCRIBE SUCCESS","output":{}}}`)
+	}
+	confirmed := func(c marketdata.EntryConfirmation) bool {
+		return c.State == "confirmed" && c.Measured && c.LastConfirmedAt > 0
+	}
+	s.connected.Store(true)
+	if got := status(); confirmed(got.VI["krx"]) || confirmed(got.Markets["krx:kospi"]) {
+		t.Fatalf("confirmed before ACK/MKO: %+v", got)
+	}
+	ack(s, "H0STVIC0", "20261004", "0", "OPSP0000") // previous business date key
+	if confirmed(status().VI["krx"]) {
+		t.Fatal("ACK for another business date confirmed VI")
+	}
+	ack(s, "H0STVIC0", "20261005", "0", "OPSP0000")
+	ack(s, "H0STMKO0", "005930", "0", "OPSP0000")
+	got := status()
+	if !confirmed(got.VI["krx"]) || confirmed(got.VI["nxt"]) || confirmed(got.Markets["krx:kospi"]) {
+		t.Fatalf("VI ACK must confirm only its axis; MKO ACK confirms nothing: %+v", got)
+	}
+	deliver(s, "0|H0STMKO0|001|005930^N^^112^^^^00^N^N^1")
+	if got = status(); !confirmed(got.Markets["krx:kospi"]) || confirmed(got.Markets["krx:kosdaq"]) || confirmed(got.Markets["nxt:kospi"]) {
+		t.Fatalf("MKO frame must confirm only its axis and market: %+v", got)
+	}
+	// NX session: NXT-only VI on its own axis and Redis field.
+	ack(s, "H0NXVIC0", "20261005", "0", "OPSP0000")
+	deliver(s, "0|H0NXVIC0|001|20261005^005930^fixture^1^Y^000000^170500^1^70000^69000^1^69000^1^1^N")
+	if !confirmed(status().VI["nxt"]) || axisField("nxt", "005930") != "nxt:005930" || axisField("krx", "005930") != "005930" {
+		t.Fatal("NXT VI axis or field")
+	}
+	if _, _, err := s.decodeKIS([]byte("0|H0UNVIC0|001|20261005^005930^fixture^1^Y^000000^170500^1^70000^69000^1^69000^1^1^2^N")); err != nil {
+		t.Fatalf("통합 VI 16-field layout: %v", err)
+	}
+	if _, _, err := s.decodeKIS([]byte("0|H0UNMKO0|001|N^^112^^^^00^N^N^1")); err == nil {
+		t.Fatal("통합 MKO record without a code was attributed to a market")
+	}
+	ack(s, "H0UNVIC0", "20261005", "1", "OPSP0008")
+	if c := status().VI["unified"]; confirmed(c) || c.Reason != "registration_refused:OPSP0008" {
+		t.Fatalf("refused registration: %+v", c)
+	}
+	// Disconnect: immediately unconfirmed, then a reconnect starts over.
+	s.connected.Store(false)
+	if got = status(); got.Connected || confirmed(got.VI["krx"]) || confirmed(got.Markets["krx:kospi"]) || got.VI["krx"].Reason != "socket_disconnected" {
+		t.Fatalf("disconnected socket kept confirmation: %+v", got)
+	}
+	s.resetKISEntry(s.kisBusinessDate()) // serveConn on reconnect
+	s.connected.Store(true)
+	if got = status(); confirmed(got.VI["krx"]) || confirmed(got.Markets["krx:kospi"]) {
+		t.Fatalf("reconnect before ACK/MKO kept confirmation: %+v", got)
+	}
+	// Two sessions: one confirmed, one not, in either order.
+	other, _ := p3jShard(t)
+	other.connected.Store(true)
+	ack(other, "H0STVIC0", "20261005", "0", "OPSP0000")
+	for _, order := range [][]*Shard{{s, other}, {other, s}} {
+		shards = order
+		f.shards.Store(&shards)
+		if !confirmed(status().VI["krx"]) {
+			t.Fatal("unconfirmed session overwrote another session's confirmation")
+		}
+	}
+	other.connected.Store(false)
+	if confirmed(status().VI["krx"]) {
+		t.Fatal("disconnected session's confirmation survived")
 	}
 }

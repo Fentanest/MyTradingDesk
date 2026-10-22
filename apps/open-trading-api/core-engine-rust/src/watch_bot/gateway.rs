@@ -1778,7 +1778,8 @@ mod p3j_tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = reqwest::Client::new();
         // LS connectivity is not the KIS safety gate. This is a synthetic
-        // confirmed fixture; production measurement flags remain false.
+        // confirmed fixture; the feed confirms each axis on its own (KIS VI
+        // registration ACK / MKO frame on the live socket, AU-W-GATE).
         assert!(
             fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
                 .await

@@ -47,24 +47,24 @@ func TestSWP13F5DeskOnlyDemand(t *testing.T) {
 func TestSWP13F5DeskPriorityOverlapAndUSControl(t *testing.T) {
 	feed, kis, ls, master, codes, in := swP13F2FullFeed(t)
 	// Higher priority watchlist fills KIS. A desk-only symbol must overflow to LS.
-	in.desk = map[string]time.Time{"kr:" + codes[0]: time.Now().Add(time.Minute), "kr:" + codes[35]: time.Now().Add(time.Minute), "us:WMT": time.Now().Add(time.Minute)}
+	in.desk = map[string]time.Time{"kr:" + codes[0]: time.Now().Add(time.Minute), "kr:" + codes[testKISSymbolCap]: time.Now().Add(time.Minute), "us:WMT": time.Now().Add(time.Minute)}
 	feed.applyDemandChange(in)
 	feed.applyDeskOrderbookDemand(in.desk)
-	if len(kis.symbolSnapshot()) != 35 || !kis.hasSymbol(master[0]) || !ls.hasSymbol(master[35]) || !ls.quotes.wants("us:WMT") {
+	if len(kis.symbolSnapshot()) != testKISSymbolCap || !kis.hasSymbol(master[0]) || !ls.hasSymbol(master[testKISSymbolCap]) || !ls.quotes.wants("us:WMT") {
 		t.Fatal("desk displaced watchlist, duplicated overlap or moved US book off LS")
 	}
 	in.desk = nil
 	feed.applyDemandChange(in)
 	feed.applyDeskOrderbookDemand(nil)
-	if !kis.hasSymbol(master[0]) || ls.hasSymbol(master[35]) || !ls.hasSymbol(usSymbol("NAS", "WMT")) {
+	if !kis.hasSymbol(master[0]) || ls.hasSymbol(master[testKISSymbolCap]) || !ls.hasSymbol(usSymbol("NAS", "WMT")) {
 		t.Fatal("closing desk removed independent watch demand or retained desk-only trade")
 	}
 }
 
 func TestSWP13F5SixDeskBooksAndPersistence(t *testing.T) {
 	feed, kis, ls, _, codes, in := swP13F2FullFeed(t)
-	// Fill both base budgets: KIS 35 trades + 5 safety/notices; LS 195 trades.
-	master, allCodes := krCodes(1, 229)
+	// Fill both base budgets: KIS cap trades + safety/notices; LS 195 trades.
+	master, allCodes := krCodes(1, testKISSymbolCap+194)
 	feed.demand.lookup = newDemandLookup(master, []Symbol{usSymbol("NAS", "WMT")})
 	in.watchDomestic = allCodes
 	bus, _ := observationTestBus(t, nil)

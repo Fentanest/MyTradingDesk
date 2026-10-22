@@ -2,8 +2,10 @@ package marketdata
 
 import "encoding/json"
 
-// EntryConfirmation distinguishes received data from the separately reviewed live
-// measurement gate. A subscription ACK never confirms a market safety signal.
+// EntryConfirmation is one axis signal of the feed's KIS entry-safety gate
+// (decision 8, 2026-10-22): VI is confirmed by its registration ACK on the live
+// socket, market operation by an MKO frame on the live socket; a disconnect or
+// reconnect unconfirms both at once.
 type EntryConfirmation struct {
 	State           string `json:"state"`
 	LastConfirmedAt int64  `json:"last_confirmed_at"`

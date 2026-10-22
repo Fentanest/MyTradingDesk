@@ -23,13 +23,16 @@ import (
 //   md:fill:{ls|kis}     Pub/Sub    account notice JSON (lossy; REST reconciles gaps)
 //   md:fill:{ls|kis}:recent LIST    newest 1000 notices, oldest first
 //   md:fill:status:{ls|kis} HASH    notice session liveness (TTL 20s)
-//   md:vi:{shcode}       HASH       latest VI(변동성완화장치) snapshot per symbol (TTL)
-//   md:vi:active         HASH       code -> JSON for currently-active VIs (발동 set / 해제 del)
+//   md:vi:{shcode}       HASH       latest KRX VI(변동성완화장치) snapshot per symbol (TTL);
+//                                   NXT/통합 axes use md:vi:{axis}:{shcode}
+//   md:vi:active         HASH       code (KRX) or {axis}:code -> JSON for currently-active VIs
+//                                   (발동 set / 해제 del; JSON carries shcode·axis·business_date)
 //   md:vi                Pub/Sub    every VI 발동/해제 event as JSON
-//   md:market-status     HASH       market(kospi|kosdaq) -> normalized 장운영정보 JSON
+//   md:market-status     HASH       market (KRX) or {axis}:market -> normalized 장운영정보 JSON
+//                                   (carries market·axis·business_date)
 //   md:market-status:raw STRING     latest raw KIS H0STMKO0 frame JSON
 //   md:market-status     Pub/Sub    every 장운영정보(사이드카/서킷/임시정지) event as JSON
-//   (md:vi*·md:market-status* 의 유일한 기록자는 한투 H0STVIC0·H0STMKO0 — kis_entry_gate.go)
+//   (md:vi*·md:market-status* 의 유일한 기록자는 한투 H0ST/NX/UNVIC0·H0ST/NX/UNMKO0 — kis_entry_gate.go)
 //   md:subscription:status:{tr_cd}:{symbol}        STRING     마지막 해외 체결 구독 ACK/reject JSON (TTL 7d)
 //   md:subscription:status                         Pub/Sub    해외 체결 구독 ACK/reject 진단 이벤트
 //   md:candle:{shcode}:1m                          LIST       완료+형성 중 서버 권위 1분봉(finality/capture_coverage 독립)
@@ -41,6 +44,15 @@ func tickChannel(shcode string) string  { return "md:tick:" + shcode }
 func orderbookKey(shcode string) string { return "md:orderbook:" + shcode }
 func obChannel(shcode string) string    { return "md:obtick:" + shcode }
 func viKey(shcode string) string        { return "md:vi:" + shcode }
+
+// axisField keeps the KRX field names consumers already read and gives the
+// NXT/통합 axes their own field, so one axis never releases another's VI or halt.
+func axisField(axis, name string) string {
+	if axis == "" || axis == "krx" {
+		return name
+	}
+	return axis + ":" + name
+}
 
 func subscriptionStatusKey(trCd, symbol string) string {
 	return "md:subscription:status:" + trCd + ":" + symbol
@@ -851,13 +863,14 @@ func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw ma
 	for k, v := range snap {
 		fields[k] = v
 	}
-	key := viKey(shcode)
+	key := viKey(axisField(snap["axis"], shcode))
 	pipe.HSet(ctx, key, fields)
 	pipe.Expire(ctx, key, time.Hour)
+	field := axisField(snap["axis"], shcode)
 	if snap["active"] == "true" {
-		pipe.HSet(ctx, viActiveKey, shcode, payload)
+		pipe.HSet(ctx, viActiveKey, field, payload)
 	} else {
-		pipe.HDel(ctx, viActiveKey, shcode)
+		pipe.HDel(ctx, viActiveKey, field)
 	}
 	pipe.Set(ctx, "md:vi:raw", rawJSON, 24*time.Hour)
 	pipe.Publish(ctx, viChannel, payload)
@@ -875,7 +888,7 @@ func (b *RedisBus) PublishMarketStatus(ctx context.Context, snap map[string]stri
 		market = "unknown"
 	}
 	pipe := b.rdb.Pipeline()
-	pipe.HSet(ctx, marketStatusKey, market, payload)
+	pipe.HSet(ctx, marketStatusKey, axisField(snap["axis"], market), payload)
 	pipe.Set(ctx, marketStatusRaw, rawJSON, 24*time.Hour)
 	pipe.Publish(ctx, marketStatusTopic, payload)
 	_, err := pipe.Exec(ctx)

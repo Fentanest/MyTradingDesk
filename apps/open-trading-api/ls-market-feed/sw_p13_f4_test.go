@@ -12,13 +12,13 @@ import (
 func swP13F4Writer(t *testing.T) (*Feed, []string, demandInputs, func(func()), func() (Sub, string), map[Sub]bool) {
 	t.Helper()
 	feed, kis, _, _, codes, in := swP13F2FullFeed(t)
-	in.watchDomestic = codes[:34]
+	in.watchDomestic = codes[:testKISSymbolCap-1]
 	in.botDomestic = codes[:1]
 	in.botLive = map[string]bool{"kr:" + codes[0]: true}
 	feed.applyDemandChange(in)
 	feed.applyDeskOrderbookDemand(map[string]time.Time{"kr:" + codes[2]: time.Now().Add(time.Minute)})
 	if got := len(kis.registrations()); got != 41 {
-		t.Fatalf("fixture: 34 trades + 5 market/notices + live A + desk = %d, want 41", got)
+		t.Fatalf("fixture: cap-1 trades + market/notices + live A + desk = %d, want 41", got)
 	}
 	changes := make(chan func(), 1)
 	kis.afterRegistrationRelease = func() {
