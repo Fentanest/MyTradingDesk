@@ -117,29 +117,31 @@ pub fn normalize_venue(venue: &str) -> &'static str {
 
 /// venue의 일봉 **정산 시각**(KST `(hh, mm)`). 그 시각이 지나야 그날 봉이 굳는다.
 ///
-/// `unified`는 KRX/NXT 중 **늦은 쪽**이다 — 통합봉은 NXT 애프터마켓(~20:00)까지 끝나야
-/// 그날 값이 더 이상 변하지 않는다. `venue_update_time("unified")`는 `_` 분기로 떨어져
-/// KRX 16:10을 주므로 그대로 쓰면 16:10~20:30 사이 통합봉을 확정으로 오판한다.
+/// KRX 일봉은 애프터마켓(16:00~20:00) 거래를 포함한다(U-KH5, 2026-10-22 사용자
+/// 결정) — 그래서 KRX 도 애프터 종료 뒤 20:10 에 굳고, 16:10~20:10 의 그날 봉은
+/// 형성 중이다. `unified`는 KRX/NXT 중 **늦은 쪽**이다 — 통합봉은 NXT
+/// 애프터마켓(~20:00)까지 끝나야 그날 값이 더 이상 변하지 않는다.
 pub fn venue_settle_hhmm(venue: &str) -> (u32, u32) {
     let v = normalize_venue(venue);
     if v == "unified" {
-        return std::cmp::max(
-            parse_hhmm(&venue_update_time("krx")),
-            parse_hhmm(&venue_update_time("nxt")),
-        );
+        return std::cmp::max(venue_settle_hhmm("krx"), venue_settle_hhmm("nxt"));
     }
-    parse_hhmm(&venue_update_time(v))
+    crate::backfill_util::parse_hhmm_or(&venue_update_time(v), default_settle_hhmm(v))
 }
 
-/// Parse "HH:MM" (KST) → (hour, minute), defaulting to 16:10 on any malformed input.
-fn parse_hhmm(s: &str) -> (u32, u32) {
-    crate::backfill_util::parse_hhmm_or(s, (16, 10))
+/// 설정이 없을 때의 venue 별 일봉 정산 시각(KST). KRX·NXT 모두 애프터 종료
+/// (20:00) 뒤다 — 형식이 잘못된 설정값도 이 시각으로 떨어진다.
+fn default_settle_hhmm(venue: &str) -> (u32, u32) {
+    match venue {
+        "nxt" => (20, 30),
+        _ => (20, 10),
+    }
 }
 
 /// Per-venue daily update time (KST "HH:MM"). `CANDLE_UPDATE_AT_{VENUE}` wins;
-/// otherwise krx falls back to `CANDLE_UPDATE_AT` (default 16:10, after the KRX
-/// 15:30 close) and nxt defaults to 20:30 (after the NXT 애프터마켓 ~20:00 close —
-/// NXT bars settle later than KRX, so each venue is filled at its own time).
+/// otherwise krx falls back to `CANDLE_UPDATE_AT`, then the built-in default
+/// (krx 20:10 after the KRX 애프터마켓 16:00~20:00, nxt 20:30 after the NXT
+/// 애프터마켓 ~20:00).
 pub fn venue_update_time(venue: &str) -> String {
     let v = normalize_venue(venue);
     let key = format!("CANDLE_UPDATE_AT_{}", v.to_uppercase());
@@ -149,13 +151,15 @@ pub fn venue_update_time(venue: &str) -> String {
             return t.to_string();
         }
     }
+    let (h, m) = default_settle_hhmm(v);
+    let default = format!("{h:02}:{m:02}");
     match v {
-        "nxt" => "20:30".to_string(),
+        "nxt" => default,
         _ => std::env::var("CANDLE_UPDATE_AT")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "16:10".to_string()),
+            .unwrap_or(default),
     }
 }
 

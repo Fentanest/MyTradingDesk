@@ -20,8 +20,9 @@ func TestCAL0iOnlyExactUSEquityPeriodsLeaveWeekendAdmission(t *testing.T) {
 			}
 		}
 	}
+	// 2026-10-22: US index (t3518) weeks are queried on weekdays too.
 	req := executeFixture("t3518", "background", map[string]any{"t3518InBlock": map[string]any{"jgbn": "1"}})
-	if !requiresWeekendWindow(req, LaneBackground) {
-		t.Fatal("index gate removed")
+	if requiresWeekendWindow(req, LaneBackground) {
+		t.Fatal("index week still gated")
 	}
 }

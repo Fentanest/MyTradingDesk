@@ -207,22 +207,24 @@ fn longer_auxiliary_minutes_wait_for_end_s2() {
 fn period_and_divergence_visibility_table_s3_s4() {
     let root = fixture("table");
     // One table covers weekly/monthly completion and a pivot confirmed by a future bar.
+    // KRX periods settle at 20:10 KST after the after-market (U-KH5, 2026-10-22):
+    // the last NX 15m bar (19:45, settled 20:00) still cannot see them.
     for (tf, target, previous, current, before, after) in [
         (
             "1w",
             "kospi",
             "2026-09-25",
             "2026-10-02",
-            "2026-10-02T15:45:00+09:00",
-            "2026-10-02T16:15:00+09:00",
+            "2026-10-02T19:45:00+09:00",
+            "2026-10-05T08:00:00+09:00",
         ),
         (
             "1mo",
             "kospi",
             "2026-08-31",
             "2026-09-30",
-            "2026-09-30T15:45:00+09:00",
-            "2026-09-30T16:15:00+09:00",
+            "2026-09-30T19:45:00+09:00",
+            "2026-10-01T08:00:00+09:00",
         ),
         (
             "15m",

@@ -464,10 +464,8 @@ func requiresWeekendWindow(req ExecuteRequest, lane Lane) bool {
 			equity = equity && ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-')
 		}
 		return (field == "3" || field == "4" || field == "5") && !equity
-	case "t3518":
-		field, _ = object["t3518InBlock"]["jgbn"].(string)
-		return field == "1"
 	default:
+		// t3518 US index weeks left N14-D on 2026-10-22, like the 9/29 equities.
 		return false
 	}
 }

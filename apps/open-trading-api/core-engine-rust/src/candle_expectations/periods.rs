@@ -273,13 +273,21 @@ impl<C: Calendar> ExpectationEngine<C> {
                 // with the date override; never take a closed UN component's time.
                 // US official OHLCV is regular-only, but existing finality waits for
                 // full-session closure (the after boundary in the one contract).
-                let lag = if e.market == "kr" {
+                let settle = (e.market == "kr").then(|| {
                     let (h, m) = crate::candle_time::venue_settle_hhmm(&e.venue);
-                    (i64::from(h) * 3600 + i64::from(m) * 60 - ordinary_close).max(0)
-                } else {
-                    0
-                };
-                Ok(local_epoch(date, effective_close, session.zone())? + lag)
+                    i64::from(h) * 3600 + i64::from(m) * 60
+                });
+                let lag = settle.map_or(0, |s| (s - ordinary_close).max(0));
+                let shifted = local_epoch(date, effective_close, session.zone())? + lag;
+                // KRX D includes the after-market (U-KH5, 2026-10-22). Its window
+                // emits no slots, so an early regular close cannot reveal when it
+                // ends: never settle a KRX date before its own settle time.
+                match settle {
+                    Some(s) if e.venue == "krx" => {
+                        Ok(shifted.max(local_epoch(date, s, session.zone())?))
+                    }
+                    _ => Ok(shifted),
+                }
             })
             .collect::<Result<Vec<_>>>()?
             .into_iter()
