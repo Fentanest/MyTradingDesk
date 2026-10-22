@@ -778,4 +778,51 @@ mod tests {
         assert_eq!(row.strategy_cost_reserve, Some(15_400));
         assert_eq!((row.strategy_winning_trades, row.strategy_losing_trades), (1, 0));
     }
+
+    // AU-W-COST-F6 (r4 B1-r4): a Toss/Kiwoom settlement replaces commission and
+    // transaction tax only. A KR ETF sell whose fund tax is unknown keeps it
+    // unknown, and its bound (15.4% of the gain) stays on the row.
+    #[test]
+    fn settlement_keeps_unknown_fund_tax_and_its_bound() {
+        let charge = serde_json::json!({"notional_rate":"0.00015","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]});
+        let zero = serde_json::json!({"notional_rate":"0","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]});
+        let response: OrderScheduleResponse = serde_json::from_value(serde_json::json!({"data":{"items":[
+            {"symbol":"379800","status":"classified","listing_board":"KOSPI","instrument_type":"ETF",
+             "fund_tax":{"tax_type":"unknown","reason":"account_tax_type_unconfirmed"},
+             "schedule":{"commission":{"KRX":{"status":"resolved","charge":charge}},"sell_status":"partial","sell_charges":[
+                {"component_id":"kr_transaction_tax","status":"not_applicable","charge":zero},
+                {"component_id":"kr_fund_tax","status":"unavailable"}]}}
+        ]}})).unwrap();
+        let costs = JobCostPolicy { broker: "toss".into(), us: Some(false), ..JobCostPolicy::default() }.with_schedule(response);
+        let mut fill = super::super::WatchBotFill {
+            timestamp: "2026-10-22T10:00:00+09:00".into(),
+            stock_code: "379800".into(),
+            side: "SELL".into(),
+            provider: "toss".into(),
+            order_id: Some("1001".into()),
+            submitted_quantity: Some(10),
+            ..Default::default()
+        };
+        let order = super::super::GatewayOrderHistoryOrder {
+            order_date: "20261022".into(),
+            order_no: "1001".into(),
+            stock_code: "379800".into(),
+            order_qty: 10,
+            filled_qty: 10,
+            avg_price: 21_000,
+            total_filled_amount: 210_000,
+            fee_amount: Some(31),
+            tax_amount: Some(0),
+            ..Default::default()
+        };
+        super::super::reconcile::reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &costs);
+        assert!(fill.cost_settled);
+        assert_eq!((fill.fee_amount, fill.tax_amount), (Some(31), Some(0)));
+        assert_eq!(fill.fund_tax.as_ref().map(|record| record.kind.as_str()), Some("unknown"));
+        let mut row = super::super::WatchBotStockRuntime { code: "379800".into(), strategy_qty: Some(10), strategy_cost_amount: Some(200_000), ..Default::default() };
+        super::super::reconcile::apply_reconciled_fill_to_row(&mut row, &mut fill, super::super::WatchBotMoney::KRW);
+        // Gain 210,000 - 31 - 200,000 = 9,969 -> bound ceil(15.4%) = 1,536.
+        assert_eq!((fill.realized_pnl, row.strategy_cost_reserve), (Some(9_969), Some(1_536)));
+        assert_eq!(fill.note.as_deref(), Some("증권사 정산 비용 · 비용 미확인"));
+    }
 }

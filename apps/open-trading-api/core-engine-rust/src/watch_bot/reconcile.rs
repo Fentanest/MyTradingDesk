@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::graph_runtime::state::{apply_graph_state_updates, sync_builtin_state_from_fill};
 
-use super::execution_types::{cost_unknown_note, settled_cost_note};
+use super::execution_types::cost_unknown_note;
 use super::ledger::StrategyFillOutcome;
 use super::lifecycle::now_rfc3339;
 use super::{
@@ -325,7 +325,7 @@ pub(super) fn apply_runtime_fill_event(
     fill.gross_amount = Some(breakdown.gross_amount);
     fill.fee_amount = breakdown.fee_amount;
     fill.tax_amount = breakdown.tax_amount;
-    fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount, is_sell && fill_costs.sell_estimated);
+    fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount, is_sell && fill_costs.sell_estimated, false);
     fill.remaining_quantity = Some(submitted.saturating_sub(next_quantity));
     fill.reconciliation_status = Some(if next_quantity == submitted {
         "filled".to_string()
@@ -414,13 +414,15 @@ pub(super) fn reconcile_live_fill_records(
         // (never added to it). Only KRW history rows carry it (scale 1).
         let settled = fill_costs.scale == 1 && history.fee_amount.is_some() && (!is_sell || history.tax_amount.is_some());
         // AU-W-COST-F4: settled amounts stand until the quantity changes; an
-        // estimate (incl. the fund tax) is never put back over them.
+        // estimate is never put back over them. F6: the settlement replaces the
+        // commission and transaction taxes only — no broker source says its tax
+        // includes the KR ETF/ETN 배당소득세, so the fund tax (unknown or
+        // estimated) stays on the fill.
         let keep_settled = !settled && fill.cost_settled && actual_quantity == fill.quantity;
         if settled {
             breakdown.fee_amount = history.fee_amount;
             breakdown.tax_amount = if is_sell { history.tax_amount } else { Some(history.tax_amount.unwrap_or_default()) };
             estimated = false;
-            fill.fund_tax = None;
         } else if keep_settled {
             breakdown.fee_amount = fill.fee_amount;
             breakdown.tax_amount = fill.tax_amount;
@@ -435,9 +437,7 @@ pub(super) fn reconcile_live_fill_records(
             .gross_amount
             .saturating_add(breakdown.fee_amount.unwrap_or_default())
             .saturating_add(breakdown.tax_amount.unwrap_or_default());
-        if !settled && !keep_settled {
-            fill.fund_tax = fill_costs.fund_tax_record(fill.fund_tax.take(), &fill.timestamp);
-        }
+        fill.fund_tax = fill_costs.fund_tax_record(fill.fund_tax.take(), &fill.timestamp);
         fill.cost_settled = settled || keep_settled;
 
         if fill.stock_name.trim().is_empty() && !history.stock_name.trim().is_empty() {
@@ -453,10 +453,7 @@ pub(super) fn reconcile_live_fill_records(
         // The fund tax state is the one the last row rebuild recorded.
         let fund_tax_unknown = is_sell && fill.fund_tax.as_ref().is_some_and(|record| record.estimate.is_none());
         let fund_tax_estimated = is_sell && fill.fund_tax.as_ref().is_some_and(|record| record.estimate.is_some());
-        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount.filter(|_| !fund_tax_unknown), estimated || fund_tax_estimated);
-        if fill.cost_settled {
-            fill.note = settled_cost_note(fill.note.take());
-        }
+        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount.filter(|_| !fund_tax_unknown), estimated || fund_tax_estimated, fill.cost_settled);
         fill.slippage_amount = Some(
             previous_reference_price
                 .abs_diff(actual_price)
@@ -530,7 +527,7 @@ pub(super) fn apply_reconciled_fill_to_row(
             let reserve = super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross, pnl, fill.fee_amount.is_none(), fill.tax_amount.is_none(), fund_tax_unknown);
             if fill.fund_tax.is_some() {
                 let estimated = fill.fund_tax.as_ref().is_some_and(|record| record.estimate.is_some());
-                fill.note = cost_unknown_note(fill.note.take(), fill.fee_amount, fill.tax_amount.filter(|_| !fund_tax_unknown), estimated);
+                fill.note = cost_unknown_note(fill.note.take(), fill.fee_amount, fill.tax_amount.filter(|_| !fund_tax_unknown), estimated, fill.cost_settled);
             }
             super::ledger::add_cost_reserve(row, reserve);
 

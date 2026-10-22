@@ -1046,11 +1046,13 @@ pub struct WatchBotFill {
     #[serde(default)]
     pub graph_state_updates: BTreeMap<String, Value>,
     /// AU-W-COST-F4: KR ETF/ETN fund income tax on this fill (None = not
-    /// applicable: stock, exempt ETF, user-entered tax, or settled).
+    /// applicable: stock, exempt ETF, user-entered tax). F6: a broker
+    /// settlement does not clear it (its tax is not known to include it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fund_tax: Option<WatchBotFillFundTax>,
-    /// AU-W-COST-F4: fee/tax are the broker's settled amounts; later cycles
-    /// never put an estimate back over them.
+    /// AU-W-COST-F4: fee/tax (commission and transaction taxes) are the
+    /// broker's settled amounts; later cycles never put an estimate back over
+    /// them. The fund tax stays separate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cost_settled: bool,
 }

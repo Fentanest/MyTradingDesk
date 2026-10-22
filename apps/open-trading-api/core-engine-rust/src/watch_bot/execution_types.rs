@@ -95,7 +95,9 @@ impl JobExecutionCostSettings {
 /// Fill note suffix: an unresolved cost component is 「비용 미확인」, a charge at
 /// the published rate whose billing is unconfirmed or an estimated tax is
 /// 「예상 비용 포함」. A label from an earlier cycle is replaced, not stacked.
-pub(super) fn cost_unknown_note(note: Option<String>, fee: Option<u64>, tax: Option<u64>, estimated: bool) -> Option<String> {
+/// `settled` keeps 「증권사 정산 비용」 for the broker-settled fee/tax; a fund
+/// tax the settlement does not cover still shows its own label (AU-W-COST-F6).
+pub(super) fn cost_unknown_note(note: Option<String>, fee: Option<u64>, tax: Option<u64>, estimated: bool, settled: bool) -> Option<String> {
     let label = if fee.is_none() || tax.is_none() {
         Some("비용 미확인")
     } else if estimated {
@@ -103,17 +105,17 @@ pub(super) fn cost_unknown_note(note: Option<String>, fee: Option<u64>, tax: Opt
     } else {
         None
     };
-    cost_note(note, label)
+    cost_note(note, settled.then_some("증권사 정산 비용"), label)
 }
 
-fn cost_note(note: Option<String>, label: Option<&str>) -> Option<String> {
+fn cost_note(note: Option<String>, settled: Option<&str>, label: Option<&str>) -> Option<String> {
     let mut parts = note
         .unwrap_or_default()
         .split(" · ")
         .filter(|part| !part.trim().is_empty() && !matches!(*part, "비용 미확인" | "예상 비용 포함" | "증권사 정산 비용"))
         .map(str::to_string)
         .collect::<Vec<_>>();
-    parts.extend(label.map(str::to_string));
+    parts.extend(settled.into_iter().chain(label).map(str::to_string));
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
@@ -158,8 +160,3 @@ pub(super) struct PendingOrderCandidate {
     pub(super) price_is_live: bool,
 }
 
-/// AU-W-COST-F3: the broker's settled cost replaced the estimate; earlier
-/// estimate/unknown labels no longer describe the recorded amounts.
-pub(super) fn settled_cost_note(note: Option<String>) -> Option<String> {
-    cost_note(note, Some("증권사 정산 비용"))
-}

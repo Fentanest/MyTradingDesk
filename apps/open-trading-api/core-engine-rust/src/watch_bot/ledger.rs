@@ -165,6 +165,7 @@ pub(super) fn apply_strategy_fill_to_row(
         fee_amount,
         tax_amount.filter(|_| !fund_tax_unknown),
         matches!(side, Side::Sell) && (settings.sell_estimated || fund_tax_estimated),
+        false,
     );
     let slippage_amount = ledger_price
         .abs_diff(effective_price)
