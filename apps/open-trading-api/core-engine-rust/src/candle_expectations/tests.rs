@@ -678,8 +678,8 @@ fn periods_daily_settlement_is_date_specific_and_un_uses_only_open_components() 
     let (h, m) = crate::candle_time::venue_settle_hhmm("krx");
     let settle = i64::from(h) * 3600 + i64::from(m) * 60;
     let lag = (settle - (15 * 3600 + 30 * 60)).max(0);
-    // KRX D includes the after-market: an early regular close shifts the lag
-    // but never settles before that date's KRX settle time.
+    // KRX D volume includes the after-market: an early regular close shifts
+    // the lag but never settles before that date's KRX settle time.
     let expected =
         (epoch("2026-09-04T13:00:00+09:00") + lag).max(epoch("2026-09-04T00:00:00+09:00") + settle);
     assert_eq!(expected, epoch("2026-09-04T20:10:00+09:00"));
@@ -710,7 +710,7 @@ fn periods_daily_settlement_is_date_specific_and_un_uses_only_open_components() 
 
 #[test]
 fn krx_daily_includes_after_market_and_settles_after_20_10() {
-    // U-KH5 (2026-10-22): KRX D includes the 16:00~20:00 after-market.
+    // 2026-10-22: KRX D price is regular, volume includes the 16:00~20:00 after-market.
     let d = date("20260903");
     let e = engine(normal_calendar(d));
     let at = |venue: &str, session: &str, now: &str| {

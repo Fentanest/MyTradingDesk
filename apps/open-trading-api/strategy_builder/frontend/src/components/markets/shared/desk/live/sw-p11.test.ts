@@ -106,7 +106,7 @@ test("DESK21 Finnhub million USD and Yahoo USD produce the same capitalization",
 
 test("last full-day close is labelled with its date, failed refresh and older response retain it", () => {
   const s=toLastKnownQuoteSnapshot({kind:"snapshot",market:"kr",symbol:"009150",quote_axis:"krx",price:1125000,source:"daily_close_full",price_date:"2026-10-20",quoted_at:null,observed_at:null,durable_at:null,stale_reason:"regular_close_unavailable"},"kr")!;
-  assert.equal(quoteSourceLabel(s,"kr"),"애프터 포함 일봉 · 2026-10-20");
+  assert.equal(quoteSourceLabel(s,"kr"),"일봉 종가 · 2026-10-20");
   const store=createQuoteOnlyStore();store.reset("kr:J");store.applySnapshots([s],"J","closed","kr:J");store.fail("조회 실패");
   store.applySnapshots([{...s,priceDate:"2026-10-19",price:1190000}],"J","closed","kr:J");
   assert.equal(store.getSnapshot().byCode["009150"].price,1125000);

@@ -450,8 +450,9 @@ services:
       DATA_ROOT: /app/data
       API_GATEWAY_INTERNAL_URL: http://api-gateway:2997
       CONTEXT_SERVICE_URL: http://context-service:8003
-      # WTS live/daily merge settlement boundaries (KST HH:MM). KRX D includes
-      # the 16:00~20:00 after-market, so it settles at 20:10 (U-KH5, 2026-10-22).
+      # WTS live/daily merge settlement boundaries (KST HH:MM). KRX D price is the
+      # regular session and its volume the whole day incl. the 16:00~20:00
+      # after-market, so it settles at 20:10 (2026-10-22).
       CANDLE_UPDATE_AT: ${CANDLE_UPDATE_AT:-20:10}
       CANDLE_UPDATE_AT_KRX: ${CANDLE_UPDATE_AT_KRX:-20:10}
       CANDLE_UPDATE_AT_NXT: ${CANDLE_UPDATE_AT_NXT:-20:30}

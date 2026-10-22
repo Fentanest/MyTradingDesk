@@ -13,7 +13,7 @@ fn probe(after_settlement: bool) {
     }).collect());
     let now: DateTime<Utc> = "2026-10-03T01:00:00Z".parse().unwrap();
     for (target, session, before, after) in [
-        // KRX D includes the after-market and settles at 20:10 KST (U-KH5).
+        // KRX D volume includes the after-market, so it settles at 20:10 KST.
         ("self", "J", "2026-10-02T16:11:00+09:00", "2026-10-02T20:10:00+09:00"),
         ("kospi", "J", "2026-10-02T20:09:59+09:00", "2026-10-02T20:10:00+09:00"),
         // Existing WTS US daily finality waits through after-hours, not 16:00 ET.

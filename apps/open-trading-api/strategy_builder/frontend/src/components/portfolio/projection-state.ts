@@ -117,7 +117,7 @@ export function projectionPriceLabel(projection: Projection | undefined): string
   const day = (date?: string) => date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "날짜 미확인";
   const at = (value?: string | null) => value ? formatKstTimestamp(value, { date: true }).replace(/^\d{4}-(\d{2})-(\d{2})/, (_, m: string, d: string) => `${Number(m)}/${Number(d)}`) : "";
   if (projection.source === "daily_close") return `종가 · ${day(projection.price_date)}`;
-  if (projection.source === "daily_close_full") return `애프터 포함 종가 · ${day(projection.price_date)}`;
+  if (projection.source === "daily_close_full") return `일봉 종가 · ${day(projection.price_date)}`;
   if (projection.source === "holding_snapshot") return `잔고 조회 가격 · ${at(projection.observed_at) || day(projection.price_date)}`;
   return `마지막 체결 · ${at(projection.quoted_at) || day(projection.price_date)}`;
 }

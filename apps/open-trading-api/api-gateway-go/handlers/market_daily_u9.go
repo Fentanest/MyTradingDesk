@@ -97,7 +97,7 @@ func applyDailyU9(d *Deps, code string, bars []dailyLiveCandle, now time.Time) {
 }
 
 // The cache preserves the 15:30 closing-auction label. A 15:00 aggregate,
-// a daily close including aftermarket, or an incomplete auction is no substitute.
+// a 15:00 aggregate or an incomplete auction is no substitute.
 func regularCloseFromMinutes(date string, r chartCacheResponse) (*float64, *string) {
 	day, err := time.ParseInLocation("20060102", date, kstZone)
 	asof, asofErr := time.Parse(time.RFC3339, r.AsOf)
