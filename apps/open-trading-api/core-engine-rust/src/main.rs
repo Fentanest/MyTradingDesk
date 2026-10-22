@@ -173,6 +173,7 @@ async fn engine_main() -> i32 {
     }
 
     let started = std::time::Instant::now();
+    candle_time::warn_if_settle_configured_early();
     let (engine, wts_owner) = match EngineState::new_with_state_owner() {
         Ok(value) => value,
         Err(error) => {

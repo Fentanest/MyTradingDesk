@@ -115,18 +115,49 @@ pub fn normalize_venue(venue: &str) -> &'static str {
     }
 }
 
+/// 국장 종목 일봉 정산 시각의 하한(KST). 국장 거래는 20:00 에 끝나므로 어느 venue 도
+/// 이보다 이르게 그날 봉을 굳히지 않는다 — 옛 설정 `CANDLE_UPDATE_AT(_KRX)=16:10` 이
+/// 남아 있어도 이 시각으로 올려 쓴다(기동 때 [`warn_if_settle_configured_early`]).
+pub const KR_DAILY_SETTLE_FLOOR: (u32, u32) = (20, 10);
+
+/// 국장 지수(KOSPI·KOSDAQ·KOSPI200) D/W/M/Y 정산 시각(KST). 지수는 정규장(15:30)
+/// 값이라 종목의 20:10 이 아니라 정규장 종료 + 40분인 이 시계로 굳는다. 게이트웨이
+/// `market_index_freshness.go` 의 지수 기대 거래일도 같은 「정규장 종료 + 40분」이다.
+pub const KR_INDEX_SETTLE_HHMM: (u32, u32) = (16, 10);
+
 /// venue의 일봉 **정산 시각**(KST `(hh, mm)`). 그 시각이 지나야 그날 봉이 굳는다.
 ///
 /// KRX 일봉(2026-10-22 사용자 결정): 가격은 정규장(15:30), 거래량은 그날 전체
 /// 거래(시간외·애프터마켓 16:00~20:00 포함)다 — 그래서 KRX 도 그날 거래가 끝난 뒤
 /// 20:10 에 굳고, 16:10~20:10 의 그날 봉은 형성 중이다. `unified`는 KRX/NXT 중 **늦은 쪽**이다 — 통합봉은 NXT
-/// 애프터마켓(~20:00)까지 끝나야 그날 값이 더 이상 변하지 않는다.
+/// 애프터마켓(~20:00)까지 끝나야 그날 값이 더 이상 변하지 않는다. 설정값은
+/// [`KR_DAILY_SETTLE_FLOOR`] 보다 이를 수 없다.
 pub fn venue_settle_hhmm(venue: &str) -> (u32, u32) {
     let v = normalize_venue(venue);
     if v == "unified" {
         return std::cmp::max(venue_settle_hhmm("krx"), venue_settle_hhmm("nxt"));
     }
-    crate::backfill_util::parse_hhmm_or(&venue_update_time(v), default_settle_hhmm(v))
+    configured_settle_hhmm(v).max(KR_DAILY_SETTLE_FLOOR)
+}
+
+fn configured_settle_hhmm(venue: &str) -> (u32, u32) {
+    crate::backfill_util::parse_hhmm_or(&venue_update_time(venue), default_settle_hhmm(venue))
+}
+
+/// 기동 때 한 번: 하한보다 이른 설정값은 무시되고 하한을 쓴다는 것을 남긴다.
+pub fn warn_if_settle_configured_early() {
+    for venue in ["krx", "nxt"] {
+        let configured = configured_settle_hhmm(venue);
+        if configured < KR_DAILY_SETTLE_FLOOR {
+            let (h, m) = KR_DAILY_SETTLE_FLOOR;
+            tracing::warn!(
+                "candle settle time for {venue} is configured as {:02}:{:02}, before the Korean \
+                 trading day ends; using {h:02}:{m:02} instead",
+                configured.0,
+                configured.1
+            );
+        }
+    }
 }
 
 /// 설정이 없을 때의 venue 별 일봉 정산 시각(KST). KRX·NXT 모두 애프터 종료

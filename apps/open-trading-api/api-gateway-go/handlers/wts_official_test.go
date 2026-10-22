@@ -66,11 +66,11 @@ func TestW1PublisherConsumers(t *testing.T) {
 	if special.Venues["nxt"].Phase != "main" || special.Venues["krx"].State != "Unknown" {
 		t.Fatalf("special projection: %+v", special)
 	}
-	boundary, e := latestConfirmedKRXTradingDay(context.Background(), &Deps{DataRoot: root}, time.Date(2026, 10, 15, 15, 41, 0, 0, kstZone))
+	boundary, e := latestConfirmedKRXTradingDay(context.Background(), &Deps{DataRoot: root}, time.Date(2026, 10, 15, 16, 11, 0, 0, kstZone))
 	if e != nil || boundary.Date != "20261015" {
 		t.Fatal("index", boundary, e)
 	}
-	if _, e := latestConfirmedKRXTradingDay(context.Background(), &Deps{DataRoot: root}, time.Date(2028, 1, 4, 15, 41, 0, 0, kstZone)); e == nil {
+	if _, e := latestConfirmedKRXTradingDay(context.Background(), &Deps{DataRoot: root}, time.Date(2028, 1, 4, 16, 11, 0, 0, kstZone)); e == nil {
 		t.Fatal("index freshness crossed official coverage")
 	}
 	// US remains byte-equivalent to the original builder.

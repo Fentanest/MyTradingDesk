@@ -365,6 +365,8 @@ impl BrokerProvider {
             (String::new(), String::new(), String::new());
         let mut index_months = Vec::new();
         let mut index_month_keys = std::collections::BTreeSet::new();
+        // US index weeks left the weekend window (2026-10-22); admission returns
+        // None before consulting the transport capability, so none is probed.
         let window = if r.key.index() && r.key.timeframe == "W" {
             crate::history_cache::query_window::admit_query_period_at(
                 "us",
@@ -372,12 +374,7 @@ impl BrokerProvider {
                 &r.key.symbol,
                 "W",
                 &r.to.to_string(),
-                crate::history_cache::query_window::WeekendTransportCapability {
-                    signed_start_end_window: self
-                        .within_budget(coordinator.supports_signed_execution_window())
-                        .await
-                        .map_err(|_| Failure::query())?,
-                },
+                crate::history_cache::query_window::WeekendTransportCapability::default(),
                 Utc::now().timestamp(),
             )
             .map_err(|_| Failure::query())?

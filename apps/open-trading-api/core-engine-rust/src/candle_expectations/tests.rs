@@ -755,6 +755,31 @@ fn krx_daily_includes_after_market_and_settles_after_20_10() {
 }
 
 #[test]
+fn kr_index_settles_on_its_own_clock_and_equity_floor_holds() {
+    let d = date("20260903");
+    let e = engine(normal_calendar(d));
+    let r = |now: &str| range("20260903", "20260903", now);
+    let index = |now: &str| periods(e.expected_kr_index_periods("D", r(now)).unwrap()).remove(0);
+    assert_eq!(
+        index("2026-09-03T16:09:00+09:00").state,
+        PeriodState::Forming
+    );
+    let p = index("2026-09-03T16:10:00+09:00");
+    assert_eq!(p.state, PeriodState::Closed);
+    assert_eq!(p.settlement_at, epoch("2026-09-03T16:10:00+09:00"));
+    let equity = periods(
+        e.expected_periods("J", "krx", "D", r("2026-09-03T16:10:00+09:00"))
+            .unwrap(),
+    );
+    assert_eq!(equity[0].state, PeriodState::Forming);
+    // An old 16:10 setting cannot pull the equity settlement before 20:10.
+    std::env::set_var("CANDLE_UPDATE_AT_KRX", "16:10");
+    let floored = crate::candle_time::venue_settle_hhmm("krx");
+    std::env::remove_var("CANDLE_UPDATE_AT_KRX");
+    assert_eq!(floored, (20, 10));
+}
+
+#[test]
 fn periods_venue_isolation_us_regular_equivalence_and_prelaunch_un() {
     let d = date("20260904");
     let mut c = normal_calendar(d);
