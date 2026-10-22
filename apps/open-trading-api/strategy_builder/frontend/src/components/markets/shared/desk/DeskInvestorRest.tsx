@@ -136,7 +136,7 @@ function InvestorRestCard({ surface, title, query, theme }: { surface: string; t
   if ((!data?.available || data.rows.length === 0) && !hasSeries) {
     const noResults = unavailableReason === "공식 응답에 조회 결과가 없습니다";
     const inputRequired = memberInputMissing && data;
-    return <DeskEmptyCard title={title} subject={title} rows={3} status={{
+    return <DeskEmptyCard title={title} subject={title} rows={3} badge={inputRequired ? "입력 필요" : undefined} status={{
       phase: inputRequired ? "unsupported" : queryFailed ? "failed" : !data ? "pending" : noResults ? "live" : "unsupported",
       reason: inputRequired ? "회원사 코드와 조회 기간을 입력해 주세요."
         : queryFailed ? "잠시 후 다시 시도해 주세요."

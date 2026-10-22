@@ -151,7 +151,7 @@ export function DeskEmptyNote({
  * 헤더(제목)를 남겨 탭·레일의 자리와 높이가 유지된다(P2).
  */
 export function DeskEmptyCard({
-  title, subject, status, rows = 4, fill = false, extra,
+  title, subject, status, rows = 4, fill = false, extra, badge,
 }: {
   title: string;
   subject?: string;
@@ -161,6 +161,8 @@ export function DeskEmptyCard({
   /** 메인 영역처럼 남는 세로를 다 먹어야 하는 자리. */
   fill?: boolean;
   extra?: ReactNode;
+  /** 입력 대기처럼 phase 배지가 맞지 않는 경우의 헤더 배지. */
+  badge?: string;
 }) {
   const pending = status.phase === "pending";
   return (
@@ -174,7 +176,7 @@ export function DeskEmptyCard({
           {/* `live` 는 "응답은 왔는데 자료가 없다"이지 "배선이 없다"가 아니다.
               else 로 떨어뜨리면 두 상태가 같은 배지("소스 미제공")로 보이고,
               사용자는 전자를 후자로 읽어 다시 시도하지 않는다. */}
-          {pending
+          {badge ? badge : pending
             ? "불러오는 중"
             : status.phase === "failed"
               ? "조회 실패"

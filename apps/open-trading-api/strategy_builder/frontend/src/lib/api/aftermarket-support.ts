@@ -55,5 +55,5 @@ export function aftermarketSupportMessage(
 ): string | null {
   if (market === "NX" || (market !== "J" && market !== "UN")) return null;
   if (support?.state === "not_effective" || support?.state === "available") return null;
-  return support ? MESSAGE_UNAVAILABLE : MESSAGE_UNKNOWN;
+  return support?.reason === "data_unavailable" ? MESSAGE_UNAVAILABLE : MESSAGE_UNKNOWN;
 }

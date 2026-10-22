@@ -54,7 +54,8 @@ test("n18-a1f exposes the exact warning only on KRX-bearing axes", () => {
     state: "unavailable",
     reason: "contracts_pending",
   });
-  assert.equal(aftermarketSupportMessage("J", unsupported), "KRX 애프터 자료 없음");
+  assert.equal(aftermarketSupportMessage("J", unsupported), "KRX 애프터 자료 상태 미확인");
+  assert.equal(aftermarketSupportMessage("J", decodeAftermarketSupport({ ...base, trading_date: "20260914", state: "unavailable", reason: "calendar_unverified" })), "KRX 애프터 자료 상태 미확인");
   assert.equal(aftermarketSupportMessage("UN", null), "KRX 애프터 자료 상태 미확인");
   assert.equal(aftermarketSupportMessage("NX", unsupported), null);
   assert.equal(aftermarketSupportMessage("J", decodeAftermarketSupport({

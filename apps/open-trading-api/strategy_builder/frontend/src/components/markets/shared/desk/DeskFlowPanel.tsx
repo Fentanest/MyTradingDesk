@@ -431,7 +431,7 @@ export function DeskFlowPanel({
         </div>
       )}
 
-      {data.marketInvestorUnavailableReason && <DeskEmptyCard title="오늘 시장 전체 투자자별 누적" subject="시장 투자자" status={/조회 실패/.test(data.marketInvestorUnavailableReason) ? { phase: "failed", reason: "잠시 후 다시 시도해 주세요." } : { phase: "unsupported", reason: "제공되지 않는 자료입니다." }} rows={3} />}
+      {data.marketInvestorUnavailableReason && <DeskEmptyCard title="오늘 시장 전체 투자자별 누적" subject="시장 투자자" status={/조회 실패/.test(data.marketInvestorUnavailableReason) ? { phase: "failed", reason: "잠시 후 다시 시도해 주세요." } : { phase: "unsupported", reason: deskUserReason(data.marketInvestorUnavailableReason) ?? "제공되지 않는 자료입니다." }} rows={3} />}
       {presentation.id === "kr" && code && session && <DeskInvestorRest code={code} session={session} theme={theme} />}
 
       {/* ③-2 오늘 시장 전체 투자자별 누적 — 종목 단위 장중 세부 기관 분류는
