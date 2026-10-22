@@ -449,8 +449,8 @@ func currentEntryRow(fields map[string]string, today string) bool {
 	return fields["source"] == entrySafetySource && fields["business_date"] == today
 }
 
-// VI is a normalized 변동성완화장치(VI) snapshot for one symbol (md:vi:active /
-// md:vi:{code}). Active=false means the VI was released(해제).
+// VI is a normalized 변동성완화장치(VI) snapshot for one symbol and axis
+// (md:vi:active).
 type VI struct {
 	Code       string `json:"code"`
 	Market     string `json:"market"`
@@ -501,28 +501,6 @@ func (c *Client) ActiveVIs(ctx context.Context) ([]VI, error) {
 			code = field
 		}
 		out = append(out, parseVI(code, fields))
-	}
-	return out, nil
-}
-
-// VIFor returns the latest VI snapshot per requested code (md:vi:{code}). Codes
-// with no KIS VI record map to a VI with Active=false and empty fields.
-func (c *Client) VIFor(ctx context.Context, codes []string) (map[string]VI, error) {
-	pipe := c.rdb.Pipeline()
-	cmds := make(map[string]*redis.MapStringStringCmd, len(codes))
-	for _, code := range codes {
-		cmds[code] = pipe.HGetAll(ctx, "md:vi:"+code)
-	}
-	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
-		return nil, err
-	}
-	out := make(map[string]VI, len(codes))
-	for code, cmd := range cmds {
-		h, _ := cmd.Result()
-		if h["source"] != entrySafetySource {
-			h = nil
-		}
-		out[code] = parseVI(code, h)
 	}
 	return out, nil
 }

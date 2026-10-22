@@ -815,7 +815,7 @@ export function realtimeOrderbookStreamUrl(
   return buildApiUrl(`/api/markets/realtime/orderbook-stream?${params.toString()}`);
 }
 
-// 실시간 VI(변동성완화장치) state (md:vi:*, 한투 H0STVIC0 기록 하나).
+// 실시간 VI(변동성완화장치) state (md:vi:active, 한투 H0ST/NX/UNVIC0 기록 하나).
 export interface LsRealtimeVI {
   code: string;
   market: string;
@@ -832,26 +832,15 @@ export interface LsRealtimeVI {
 
 export interface LsRealtimeVIResponse {
   source: string;
-  vi?: LsRealtimeVI[]; // present when ?codes= is queried (per requested code)
-  active?: LsRealtimeVI[]; // present when no codes (all currently-active VIs)
-  /** 피드 관문 상태(no-codes 응답). VI 축(krx·nxt·unified)별 확인 여부 — 미확인이면 「VI 없음」이 아니다. */
+  active?: LsRealtimeVI[]; // all currently-active VIs of today, every axis
+  /** 피드 관문 상태. VI 축(krx·nxt·unified)별 확인 여부 — 미확인이면 「VI 없음」이 아니다. */
   entry_safety?: { vi?: Record<string, { state?: string; measured?: boolean }> };
   entry_safety_query_failed?: boolean;
 }
 
-// getLsRealtimeVI returns VI for specific codes (badging) or, with no codes, every
-// currently-active VI across the market.
-export async function getLsRealtimeVI(
-  stockCodes?: string[],
-): Promise<LsRealtimeVIResponse> {
-  const params = new URLSearchParams();
-  if (stockCodes && stockCodes.length > 0) {
-    params.set("codes", stockCodes.join(","));
-  }
-  const query = params.toString();
-  return apiGet<LsRealtimeVIResponse>(
-    `/api/markets/realtime/vi${query ? `?${query}` : ""}`,
-  );
+// getLsRealtimeVI returns every currently-active VI across the market (all axes).
+export async function getLsRealtimeVI(): Promise<LsRealtimeVIResponse> {
+  return apiGet<LsRealtimeVIResponse>(`/api/markets/realtime/vi`);
 }
 
 // 실시간 장운영정보 (사이드카/서킷브레이커/임시정지) per axis·market (md:market-status,

@@ -11,12 +11,15 @@ package main
 // VI tr_key: H0STVIC0 G22 says business date while C22/F22 and B40/B41 say
 // stock code; the date key was measured live on 2026-10-14 (intraday-measure-
 // 20261014.md: multi-symbol frames). The NXT/통합 sheets (G31) say stock code;
-// they are unmeasured and use the same business-date key as the measured KRX TR.
-// MKO tr_key is a stock code on all three sheets (one representative per market).
+// they are registered with the same business-date key only to observe it live.
+// KIS ACKs both key forms, so an ACK does not prove the key: those axes stay
+// unconfirmed (vi_key_unmeasured) until a reviewed change adds them to
+// kisMeasuredVIAxes. MKO tr_key is a stock code on all three sheets (one
+// representative per market).
 //
-// Confirmation (decision 8): a VI axis is confirmed by its registration ACK on
-// the live socket; a market-operation axis by an MKO frame on the live socket.
-// A disconnect, reconnect or new business date clears both immediately.
+// Confirmation (decision 8): a measured VI axis is confirmed by its registration
+// ACK on the live socket; a market-operation axis by an MKO frame on the live
+// socket. A disconnect, reconnect or new business date clears both immediately.
 import (
 	"context"
 	"encoding/json"
@@ -42,6 +45,10 @@ const kisVITR = "H0STVIC0"
 const kisMarketTR = "H0STMKO0"
 
 var kisSafetyMarkets = []string{"kospi", "kosdaq"}
+
+// kisMeasuredVIAxes lists the VI axes whose registration key was measured live
+// (KRX date key, 2026-10-14). Only these axes may be confirmed by an ACK.
+var kisMeasuredVIAxes = map[string]bool{"krx": true}
 
 // Per axis: VI 1 + KOSPI/KOSDAQ market operations 2, before symbols.
 var kisSafetySlots = len(kisSafetyAxes) * (1 + len(kisSafetyMarkets))
@@ -278,9 +285,12 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 		if e.date == "" || key != e.date {
 			return
 		}
-		if rsp == registerOK {
+		switch {
+		case rsp == registerOK && kisMeasuredVIAxes[axis]:
 			e.vi[axis] = confirmedAt(now, "registration_ack_on_live_socket")
-		} else {
+		case rsp == registerOK:
+			e.vi[axis] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "vi_key_unmeasured", LastReceivedAt: now.UnixMilli()}
+		default:
 			e.vi[axis] = unconfirmed("registration_refused:" + rsp)
 		}
 		return
@@ -390,17 +400,11 @@ func validKRCode(v string) bool {
 	return true
 }
 
-// kisSessionPhaseCodes are the G27 session-progress codes (장전 동시호가 ~
-// 시간외 단일가 종료). G27 lists no release for 164 시장임시정지. MKOP_CLS_CODE
-// is one current-operation code, so a later session-progress code supersedes
-// 164; countdown (F/P), circuit and sidecar codes do not.
-var kisSessionPhaseCodes = map[string]bool{"110": true, "112": true, "121": true, "129": true, "130": true, "139": true,
-	"140": true, "146": true, "149": true, "150": true, "156": true, "159": true}
-
 func applyKISMarketCode(snap map[string]string, code string) {
 	snap["jstatus"] = code
 	switch code {
 	case "164":
+		// G27 lists no release for 164: latch until the business day ends.
 		snap["temporary_halt"] = "on"
 	case "174", "182", "184":
 		snap["circuit"] = "on"
@@ -414,9 +418,6 @@ func applyKISMarketCode(snap map[string]string, code string) {
 		snap["sidecar_buy"] = "on"
 	case "398":
 		snap["sidecar_buy"] = "off"
-	}
-	if kisSessionPhaseCodes[code] && snap["temporary_halt"] == "on" {
-		snap["temporary_halt"] = "off"
 	}
 	if snap["sidecar_sell"] == "on" || snap["sidecar_buy"] == "on" {
 		snap["sidecar"] = "on"

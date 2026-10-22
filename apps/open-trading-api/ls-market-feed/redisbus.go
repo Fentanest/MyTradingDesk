@@ -23,8 +23,6 @@ import (
 //   md:fill:{ls|kis}     Pub/Sub    account notice JSON (lossy; REST reconciles gaps)
 //   md:fill:{ls|kis}:recent LIST    newest 1000 notices, oldest first
 //   md:fill:status:{ls|kis} HASH    notice session liveness (TTL 20s)
-//   md:vi:{shcode}       HASH       latest KRX VI(변동성완화장치) snapshot per symbol (TTL);
-//                                   NXT/통합 axes use md:vi:{axis}:{shcode}
 //   md:vi:active         HASH       code (KRX) or {axis}:code -> JSON for currently-active VIs
 //                                   (발동 set / 해제 del; JSON carries shcode·axis·business_date)
 //   md:vi                Pub/Sub    every VI 발동/해제 event as JSON
@@ -43,7 +41,6 @@ func lastKey(shcode string) string      { return "md:last:" + shcode }
 func tickChannel(shcode string) string  { return "md:tick:" + shcode }
 func orderbookKey(shcode string) string { return "md:orderbook:" + shcode }
 func obChannel(shcode string) string    { return "md:obtick:" + shcode }
-func viKey(shcode string) string        { return "md:vi:" + shcode }
 
 // axisField keeps the KRX field names consumers already read and gives the
 // NXT/통합 axes their own field, so one axis never releases another's VI or halt.
@@ -851,21 +848,14 @@ func (b *RedisBus) PublishOrderbook(ctx context.Context, snap map[string]string)
 	return err
 }
 
-// PublishVI stores the latest VI snapshot, maintains the active-VI set (so the
-// gateway can list currently-halted symbols cheaply), and fans the event out. The
-// raw KIS H0STVIC0 frame is also kept at md:vi:raw.
+// PublishVI maintains the per-axis active-VI set (so the gateway can list
+// currently-halted symbols cheaply) and fans the event out. The raw KIS VI
+// frame is also kept at md:vi:raw.
 func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw map[string]any) error {
 	shcode := snap["shcode"]
 	payload := snapshotJSON(snap)
 	rawJSON, _ := json.Marshal(raw)
 	pipe := b.rdb.Pipeline()
-	fields := make(map[string]any, len(snap))
-	for k, v := range snap {
-		fields[k] = v
-	}
-	key := viKey(axisField(snap["axis"], shcode))
-	pipe.HSet(ctx, key, fields)
-	pipe.Expire(ctx, key, time.Hour)
 	field := axisField(snap["axis"], shcode)
 	if snap["active"] == "true" {
 		pipe.HSet(ctx, viActiveKey, field, payload)

@@ -45,7 +45,7 @@ func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
 	}
 	defer bus.rdb.Close()
 	ctx := context.Background()
-	owned := []string{marketStatusKey, marketStatusRaw, viActiveKey, "md:vi:raw", viKey("005930"), viKey("035720"), viKey("nxt:005930")}
+	owned := []string{marketStatusKey, marketStatusRaw, viActiveKey, "md:vi:raw"}
 	// This database is the isolated test Redis. Remove only the keys this test owns.
 	bus.rdb.Del(ctx, owned...)
 	defer bus.rdb.Del(ctx, owned...)

@@ -90,11 +90,11 @@ func TestP3JSafetyFramesLatchHaltAndReplaceRepresentative(t *testing.T) {
 	}
 	deliver(kisVITR, "20261005^005930^fixture^1^N^093200^093000^1^70000^69000^1^69000^1^1^N")
 	halted := false
-	for _, code := range []string{"387", "397", "388", "398", "174", "175", "182", "184", "185", "164", "F06", "387", "112"} {
+	for _, code := range []string{"387", "397", "388", "398", "174", "175", "182", "184", "185", "164", "F06", "387", "112", "121"} {
 		deliver(kisMarketTR, "005930^N^^"+code+"^^^^^N^N^")
 		snap := s.kis.entry.snapshots["krx:kospi"]
 		halted = halted || code == "164"
-		if halted && code != "112" && snap["temporary_halt"] != "on" {
+		if halted && snap["temporary_halt"] != "on" {
 			t.Fatalf("temporary halt released by %s", code)
 		}
 		if code == "388" && snap["sidecar"] != "on" {
@@ -109,9 +109,6 @@ func TestP3JSafetyFramesLatchHaltAndReplaceRepresentative(t *testing.T) {
 		if (code == "175" || code == "185") && snap["circuit"] != "off" {
 			t.Fatal("circuit release")
 		}
-	}
-	if s.kis.entry.snapshots["krx:kospi"]["temporary_halt"] != "off" {
-		t.Fatal("session-progress code 112 did not supersede 164")
 	}
 	deliver(kisMarketTR, "005930^Y^^^^^^58^N^N^")
 	if s.kisSafetySubscriptions()[1].TrKey != "000660" {
@@ -385,11 +382,13 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 	if got = status(); !confirmed(got.Markets["krx:kospi"]) || confirmed(got.Markets["krx:kosdaq"]) || confirmed(got.Markets["nxt:kospi"]) {
 		t.Fatalf("MKO frame must confirm only its axis and market: %+v", got)
 	}
-	// NX session: NXT-only VI on its own axis and Redis field.
+	// NX session: the NXT VI key is unmeasured, so its ACK confirms nothing
+	// (F1 B1); its frames still go to the NXT axis's own Redis field.
 	ack(s, "H0NXVIC0", "20261005", "0", "OPSP0000")
 	deliver(s, "0|H0NXVIC0|001|20261005^005930^fixture^1^Y^000000^170500^1^70000^69000^1^69000^1^1^N")
-	if !confirmed(status().VI["nxt"]) || axisField("nxt", "005930") != "nxt:005930" || axisField("krx", "005930") != "005930" {
-		t.Fatal("NXT VI axis or field")
+	if c := status().VI["nxt"]; confirmed(c) || c.Reason != "vi_key_unmeasured" || c.LastReceivedAt == 0 ||
+		axisField("nxt", "005930") != "nxt:005930" || axisField("krx", "005930") != "005930" {
+		t.Fatalf("NXT VI axis or field: %+v", c)
 	}
 	if _, _, err := s.decodeKIS([]byte("0|H0UNVIC0|001|20261005^005930^fixture^1^Y^000000^170500^1^70000^69000^1^69000^1^1^2^N")); err != nil {
 		t.Fatalf("통합 VI 16-field layout: %v", err)
