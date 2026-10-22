@@ -175,6 +175,9 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
         # 무토큰 exact DTO다. snapshot mutation만 operator 원장을 재사용한다.
         "apps/open-trading-api/api-gateway-go/handlers/portfolio_source.go",
         "apps/open-trading-api/api-gateway-go/handlers/tr_proxy.go",
+        # AU-W-COST-F4 (사용자 결정 13): 국내 ETF 과세 유형은 한투 주식기본조회
+        # CTPF1002R 한 tuple 만 market_data origin 으로 종목·KST 일자별 1회 읽는다.
+        "apps/open-trading-api/api-gateway-go/handlers/etf_tax_source.go",
     }
     unexpected_gateway_kis = []
     go_runtime_root = ROOT / "apps/open-trading-api"

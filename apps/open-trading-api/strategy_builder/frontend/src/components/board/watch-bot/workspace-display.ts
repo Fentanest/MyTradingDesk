@@ -83,6 +83,7 @@ export function watchBotStatusLabel(value?: string | null): string {
     "kis_session_blocked": "한국투자증권 거래 시간 제한",
     "limit_blocked": "한도 초과",
     "account_unconfirmed": "계좌 미확인",
+    "cost_unconfirmed": "비용 미확인 · 매수 보류",
     "overseas_equity_unconfirmed": "해외 계좌 자산 미확인",
     "n18_policy_unavailable": "주문 정책 미확인 · 전송 차단",
     "n18_domestic_evening_blocked": "국내 저녁 주문 차단",

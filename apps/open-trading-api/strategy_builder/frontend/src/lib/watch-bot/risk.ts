@@ -97,6 +97,7 @@ export interface JobCircuitLimits {
 /** 잡 단위 서킷 추적값 입력 — WatchBotPerformanceSummary 부분집합. */
 export interface JobCircuitPerformance {
   current_equity: number;
+  cost_reserve?: number | null;
   day_start_equity?: number | null;
   peak_equity?: number | null;
   consecutive_losses?: number | null;
@@ -115,10 +116,12 @@ export function computeJobRiskMetrics(
   usage?: WatchBotRiskUsage,
 ): RiskMetric[] {
   const metrics: RiskMetric[] = [];
+  // 코어 서킷과 같은 기준: 미확인 비용 상한을 뺀 평가금액(시작·고점도 같은 기준).
+  const equity = perf.current_equity - (perf.cost_reserve ?? 0);
 
   if (limits.daily_loss_limit_pct && perf.day_start_equity) {
     const dayPnlPct =
-      ((perf.current_equity - perf.day_start_equity) / perf.day_start_equity) *
+      ((equity - perf.day_start_equity) / perf.day_start_equity) *
       100;
     metrics.push(
       makeMetric(
@@ -137,7 +140,7 @@ export function computeJobRiskMetrics(
     perf.peak_equity > 0
   ) {
     const ddPct =
-      ((perf.peak_equity - perf.current_equity) / perf.peak_equity) * 100;
+      ((perf.peak_equity - equity) / perf.peak_equity) * 100;
     metrics.push(
       makeMetric(
         jobId,

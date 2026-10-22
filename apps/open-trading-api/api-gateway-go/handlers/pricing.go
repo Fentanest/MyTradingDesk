@@ -176,6 +176,7 @@ func registerPricingPublic(group fiber.Router, deps *Deps) {
 		deps.projectionCloses = &projectionCloseCache{}
 	}
 	group.Get("/pricing/settings", func(c *fiber.Ctx) error { return getPricingSettings(c, deps) })
+	group.Get("/pricing/order-schedule", func(c *fiber.Ctx) error { return getOrderSchedule(c, deps) })
 	group.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCosts(c, deps) })
 }
 
@@ -303,6 +304,9 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 	for _, row := range defaults.MarketCharges {
 		current := row.ChargeFields
 		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, marketChargeNotApplicable(defaults, row.ComponentID), false)
+		if !current.ResolverEligible && current.Resolution == "unverified" && current.Applicability == "charge" && current.NotionalRate != nil {
+			badge, code = "예상 비용 · 증권사 청구 미확인", "estimated"
+		}
 		var currentValue *pricingmodel.ChargeFields
 		if current.ResolverEligible && current.Resolution != "unverified" && !pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) && !marketChargeNotApplicable(defaults, row.ComponentID) {
 			currentValue = &current
@@ -321,7 +325,8 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 			current = observedSettingsCharge(current, row.Market, selectedAccount.BrokerCommissionRates)
 		}
 		var currentValue *pricingmodel.ChargeFields
-		fundCommission := row.Broker == "kis" || row.Broker == "kiwoom" || current.Resolution == "user_asserted"
+		// Decision 12: every broker's ETF/ETN commission is its stock rate.
+		fundCommission := true
 		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, false, fundCommission)
 		if current.ResolverEligible && current.Resolution != "unverified" && (!pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) || fundCommission) {
 			currentValue = &current
@@ -660,6 +665,12 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				continue
 			}
 			resolveInput := pricingmodel.ResolveInput{Broker: account.Broker, Market: strings.ToUpper(h.Market), ListingBoard: h.ListingBoard, InstrumentType: h.InstrumentType, AccountType: accountType, VenueAxis: venue, Side: "sell", Currency: h.Currency, Price: price.Price, Quantity: strconv.FormatFloat(h.Quantity, 'f', -1, 64), PurchaseAmount: portfoliomodel.ExactDecimal(purchase), CalculatedAt: calculatedAt, ProjectionAsOf: price.QuotedAt, PriceDateBasis: price.DateBasis, ValuationBasis: basis, Observed: observedHoldingCost(h), ObservedCommission: observedAccountCommission(account, h.Market)}
+			if h.Market == "kr" && h.InstrumentType == "ETF" {
+				// AU-W-COST-F4: cached facts only (projections never call out). A
+				// holding-period ETF stays partial: the holding's 과표 at
+				// acquisition is not in the portfolio read model.
+				resolveInput.FundTaxExempt = sharedETFTaxSource(deps).Facts(ctx, h.Symbol, nil, false).TaxType == "exempt"
+			}
 			resolved, e := contract.Resolve(resolveInput)
 			if e != nil {
 				row.Reason = "calculation_unavailable"

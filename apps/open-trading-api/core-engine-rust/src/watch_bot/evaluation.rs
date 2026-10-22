@@ -253,7 +253,6 @@ impl WatchBotManager {
         let _workspace_stage = enter(Stage::WorkspaceUniverse);
         let workspace = self.workspace_snapshot(user_id, mode, workspace_kind).await;
         let kill_switch = workspace.kill_switch;
-        let workspace_settings = workspace.settings.clone();
         let mut snapshot = workspace
             .jobs
             .into_iter()
@@ -689,8 +688,47 @@ impl WatchBotManager {
             },
         );
 
-        let mut execution_settings =
-            resolved_job_execution_settings(&updated.config, &workspace_settings);
+        let mut execution_settings = resolved_job_execution_settings(&updated.config);
+        // AU-W-COST-F1: read once per cycle; a failed read leaves costs unknown
+        // (new buys held, sells continue).
+        if let (true, Some(market), false) = (
+            execution_settings.costs.needs_schedule(),
+            execution_settings.costs.market(),
+            execution_settings.costs.broker().is_empty(),
+        ) {
+            let mut symbols = updated
+                .config
+                .stocks
+                .iter()
+                .map(|stock| stock.code.trim().to_ascii_uppercase())
+                .chain(updated.fills.iter().map(|fill| fill.stock_code.trim().to_ascii_uppercase()))
+                .filter(|code| !code.is_empty())
+                .collect::<Vec<_>>();
+            symbols.sort();
+            symbols.dedup();
+            if !symbols.is_empty() {
+                match super::gateway::fetch_gateway_order_schedule(
+                    &state.http,
+                    &state.gateway_internal_url,
+                    user_id,
+                    mode,
+                    execution_settings.costs.broker(),
+                    market,
+                    &symbols,
+                    &super::cost_schedule::fund_tax_basis_dates(&updated.fills),
+                )
+                .await
+                {
+                    Ok(schedule) => {
+                        if schedule.data.basis != "latest" {
+                            tracing::info!(job = %updated.config.id, basis = %schedule.data.basis, "watch-bot cost schedule basis");
+                        }
+                        execution_settings.costs = execution_settings.costs.with_schedule(schedule)
+                    }
+                    Err(reason) => tracing::warn!(job = %updated.config.id, %reason, "watch-bot cost schedule unavailable"),
+                }
+            }
+        }
         execution_settings.paper_starting_cash = money
             .config_amount_to_ledger(execution_settings.paper_starting_cash)
             .max(1);
@@ -1056,8 +1094,15 @@ impl WatchBotManager {
         let portfolio_limits =
             super::portfolio_risk::PortfolioRiskLimits::from_config(&updated.config);
         let portfolio_gate = if portfolio_limits.any_enabled() {
+            // AU-W-COST-F3: unresolved fill costs are not 0 for the breakers —
+            // their conservative bound comes off the equity they compare. F5:
+            // day-start/peak are tracked on the same net basis (analytics.rs).
+            let cost_reserve = next_rows
+                .iter()
+                .map(|row| row.strategy_cost_reserve.unwrap_or_default())
+                .fold(0u64, u64::saturating_add);
             let risk_state = super::portfolio_risk::PortfolioRiskState {
-                equity: updated.performance.current_equity,
+                equity: updated.performance.current_equity.saturating_sub(cost_reserve),
                 day_start_equity: updated.performance.day_start_equity,
                 peak_equity: updated.performance.peak_equity,
                 consecutive_losses: updated.performance.consecutive_losses,
@@ -1577,7 +1622,7 @@ impl WatchBotManager {
                     Some(build_virtual_position_sizing_snapshot(
                         &updated.config,
                         row,
-                        &execution_settings.costs,
+                        &execution_settings.costs.for_stock(&stock_code, None),
                         updated.performance.cash_balance,
                         updated
                             .performance
@@ -1593,7 +1638,7 @@ impl WatchBotManager {
                 } else {
                     balance_summary.as_ref().and_then(|summary| build_position_sizing_snapshot(
                         &updated.config,
-                        &execution_settings.costs,
+                        &execution_settings.costs.for_stock(&stock_code, None),
                         holdings_map.get(&normalized_code),
                         summary,
                         account_has_holdings,
@@ -2497,7 +2542,7 @@ impl WatchBotManager {
                     &order_decision,
                     updated.performance.cash_balance,
                     money.to_ledger(market_price),
-                    &execution_settings.costs,
+                    &execution_settings.costs.for_stock(&stock_code, None),
                     updated.config.dry_run,
                 ) {
                     if let Some(message) = row.last_order_message.clone() {
@@ -2683,7 +2728,15 @@ impl WatchBotManager {
                 }
                 let mut quantity = candidate.quantity;
                 let mut note = candidate.note.clone();
+                let candidate_costs = execution_settings.costs.for_stock(&candidate.stock_code, None);
                 if matches!(candidate.side, Side::Buy) {
+                    // AU-W-COST: an unknown commission or sell charge is never
+                    // assumed 0. New buys wait; sells and exits continue.
+                    if !candidate_costs.buy_allowed() {
+                        record_blocked_attempt(row, candidate.signal_label, "cost_unconfirmed", execution_settings.costs.hold_reason(&candidate.stock_code));
+                        remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                        continue;
+                    }
                     let Some(cash) = planned_cash_balance else {
                         record_blocked_attempt(row, candidate.signal_label, "account_unconfirmed", "계좌 미확인");
                         continue;
@@ -2696,7 +2749,7 @@ impl WatchBotManager {
                     let affordable_quantity = affordable_quantity_for_cash(
                         distributable_cash,
                         money.to_ledger(candidate.market_price),
-                        &execution_settings.costs,
+                        &candidate_costs,
                     );
                     if affordable_quantity == 0 {
                         let message = if updated.config.dry_run {
@@ -2756,7 +2809,7 @@ impl WatchBotManager {
                         quantity,
                         candidate.market_price,
                         money,
-                        &execution_settings.costs,
+                        &candidate_costs,
                         true,
                         None,
                         note.clone(),
@@ -2866,6 +2919,7 @@ impl WatchBotManager {
                             "SELL"
                         },
                         &updated.config,
+                        execution_settings.costs.venue_fee_bps(&candidate.stock_code),
                     )
                     .await
                     {
@@ -2969,12 +3023,19 @@ impl WatchBotManager {
                             continue;
                         }
                         let (krx, nxt) = (krx.unwrap(), nxt.unwrap());
+                        let Some((krx_fee_bps, nxt_fee_bps)) =
+                            execution_settings.costs.venue_fee_bps(&candidate.stock_code)
+                        else {
+                            record_blocked_attempt(row, candidate.signal_label, "cost_unconfirmed", "KRX·NXT 수수료 미확인 · 매수 보류");
+                            remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                            continue;
+                        };
                         let choice = super::execution_policy::choose_domestic_venue(
                             &krx,
                             &nxt,
                             true,
-                            updated.config.execution_policy.krx_fee_bps.unwrap_or(0.0),
-                            updated.config.execution_policy.nxt_fee_bps.unwrap_or(0.0),
+                            krx_fee_bps,
+                            nxt_fee_bps,
                         )?;
                         let selected = if choice.0 == "KRX" { &krx } else { &nxt };
                         execution_visible_depth = selected
@@ -3447,6 +3508,7 @@ impl WatchBotManager {
                             .map(|choice| choice.0.as_str()),
                         0, // 일반 진입 주문(스톱 아님)
                         Some(&updated.config),
+                        execution_settings.costs.venue_fee_bps(&candidate.stock_code),
                     )
                     .await
                 } else {
@@ -3546,7 +3608,7 @@ impl WatchBotManager {
                             planned_cash_balance = planned_cash_balance.map(|cash| cash.saturating_sub(
                                 effective_buy_unit_amount(
                                     money.to_ledger(candidate.market_price),
-                                    &execution_settings.costs,
+                                    &candidate_costs,
                                 )
                                 .saturating_mul(quantity),
                             ));
@@ -3596,6 +3658,7 @@ impl WatchBotManager {
                                         stop.round().max(1.0) as u64,
                                         None,
                                         stop.round().max(1.0) as u64,
+                                        None,
                                         None,
                                     )
                                     .await
@@ -3762,7 +3825,7 @@ impl WatchBotManager {
         )
         .await;
         if updated.config.dry_run {
-            refresh_dry_run_job_snapshots(&mut updated, execution_settings);
+            refresh_dry_run_job_snapshots(&mut updated, &execution_settings);
             updated.account_positions = updated
                 .stocks
                 .iter()
@@ -4308,7 +4371,7 @@ mod tests {
         assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
             OrderDecision::Blocked { signal_label:"BUY", .. }));
         let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
-        let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
+        let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, true, 90.0, WatchBotMoney::KRW).unwrap();
         let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,Some(&sizing),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
         let unknown_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
@@ -4336,7 +4399,7 @@ mod tests {
             "quantity_per_trade":1,"sell_sizing_basis":"holding_pct","sell_sizing_value":50.0
         })).unwrap();
         let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
-        let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
+        let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let sizing = build_position_sizing_snapshot(&config, &costs, Some(holding), &summary, true, 90.0, WatchBotMoney::KRW);
         assert!(sizing.is_none(), "unknown holding amount must leave the weight unknown");
         assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,sizing.as_ref(),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),

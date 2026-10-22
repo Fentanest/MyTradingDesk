@@ -43,6 +43,7 @@ export function projectionCostReason(reason?: string): string {
     case "fund_tax_type_and_commission_unavailable": return "과세 미확인 · 수수료 미확인";
     case "kis_account_type_required": return "수수료 미확인";
     case "component_unavailable": return "비용 일부 미확인";
+    case "estimated_component": return "예상 비용 포함";
     case "incomplete_venue_pair": return "거래소별 수수료 미확인";
     case "fx_unavailable": return "환전 비용 미확인";
     case "instrument_master_missing": return "종목 정보 없음";

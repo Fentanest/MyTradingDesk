@@ -37,7 +37,9 @@ func TestPortfolioCatalogObservedMasters(t *testing.T) {
 	for _, code := range []string{"000660", "005930", "009150", "024110", "032830", "257720", "069500", "500067"} {
 		holdings = append(holdings, portfolioDomesticHoldings([]fiber.Map{{"stock_code": code, "quantity": 1, "avg_price": 100}}, time.Time{})...)
 	}
-	for _, code := range []string{"STX", "AMZN", "NET", "HPE", "HPQ", "IBM", "SPY"} {
+	// AU-W-COST-F2 adds the KIS master [22] classification values observed on
+	// 2026-10-03: AGG bond ETF 001, FNGU ETN 002, ACP closed-end fund 004.
+	for _, code := range []string{"STX", "AMZN", "NET", "HPE", "HPQ", "IBM", "SPY", "AGG", "FNGU", "ACP"} {
 		holdings = append(holdings, portfolioTossHolding(map[string]any{"symbol": code, "marketCountry": "US", "currency": "USD", "quantity": "1", "averagePurchasePrice": "100"}, time.Time{}))
 	}
 	enrichPortfolioHoldings(root, holdings)
@@ -50,13 +52,16 @@ func TestPortfolioCatalogObservedMasters(t *testing.T) {
 					board = "KOSDAQ"
 				}
 			}
+			reason := ""
 			switch h.Symbol {
-			case "069500", "SPY":
+			case "069500", "SPY", "AGG":
 				instrument = "ETF"
-			case "500067":
+			case "500067", "FNGU":
 				instrument = "ETN"
+			case "ACP":
+				instrument, reason = "", "instrument_master_ambiguous"
 			}
-			if h.InstrumentType != instrument || h.ListingBoard != board || h.ClassificationReason != "" {
+			if h.InstrumentType != instrument || h.ListingBoard != board || h.ClassificationReason != reason {
 				t.Fatalf("master classification: %s %s/%s reason=%s", h.Symbol, h.ListingBoard, h.InstrumentType, h.ClassificationReason)
 			}
 		})

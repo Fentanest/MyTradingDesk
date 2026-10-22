@@ -16,6 +16,10 @@ func TestCostFixOfficialRowsAndUnknowns(t *testing.T) {
 		"kiwoom.kr.stock.krx": "1500", "kiwoom.kr.stock.nxt": "1450", "kiwoom.kr.etf.krx": "1500", "kiwoom.kr.etn.krx": "1500", "kiwoom.us.stock": "2.50",
 		"ls.kr.stock.krx": "1500", "ls.kr.stock.nxt": "1400", "ls.us.stock": "2.50",
 		"toss.kr.stock.krx": "1500", "toss.kr.stock.nxt": "1400", "toss.us.stock": "1.00",
+		// Decision 12 (2026-10-22, user_provided): ETF/ETN = the broker's stock rate.
+		"ls.kr.etf.krx": "1500", "ls.kr.etn.krx": "1500", "toss.kr.etf.krx": "1500", "toss.kr.etn.krx": "1500",
+		"kis.us.etf": "2.50", "kis.us.etn": "2.50", "kiwoom.us.etf": "2.50", "kiwoom.us.etn": "2.50",
+		"ls.us.etf": "2.50", "ls.us.etn": "2.50", "toss.us.etf": "1.00", "toss.us.etn": "1.00",
 	}
 	for _, row := range c.BrokerPricing {
 		expected, known := want[row.RowID]
@@ -26,11 +30,14 @@ func TestCostFixOfficialRowsAndUnknowns(t *testing.T) {
 			t.Logf("%s: 미확정 — 공식 ETF/ETN 요율 미게시", row.RowID)
 			continue
 		}
-		verifiedAt := "2026-10-19"
+		verifiedAt, evidence := "2026-10-19", "official"
 		if row.AccountType == "branch_managed" {
 			verifiedAt = "2026-10-21"
 		}
-		if !row.ResolverEligible || row.Resolution != "verified" || row.EvidenceKind != "official" || stringValue(row.SourceURL) == "" || stringValue(row.VerifiedAt) != verifiedAt {
+		if (row.Broker == "ls" || row.Broker == "toss") && row.Market == "KR" && row.InstrumentType != "stock" || row.Market == "US" && row.InstrumentType != "stock" {
+			verifiedAt, evidence = "2026-10-22", "user_provided"
+		}
+		if !row.ResolverEligible || row.Resolution != "verified" || row.EvidenceKind != evidence || stringValue(row.SourceURL) == "" || stringValue(row.VerifiedAt) != verifiedAt {
 			t.Fatal(row)
 		}
 		notional := "10000000"
@@ -48,8 +55,16 @@ func TestCostFixOfficialRowsAndUnknowns(t *testing.T) {
 		"kr.kosdaq.transaction_tax": "20000", "kr.konex.transaction_tax": "10000", "kr.kotc.transaction_tax": "20000",
 		"kr.etf.transaction_tax": "0", "kr.etn.transaction_tax": "0",
 		"us.sec.section31": "0.03", "us.finra.taf": "0.02", "us.finra.taf.pause-2026": "0.00", "us.finra.taf.resume-2027": "0.02",
+		"us.sec.section31.etf": "0.03", "us.sec.section31.etn": "0.03",
 	}
 	for _, row := range c.MarketCharges {
+		if row.RowID == "us.sec.section31.etn" {
+			// Decision 12: customer billing unconfirmed -> an estimate, never verified.
+			if row.ResolverEligible || row.Resolution != "unverified" || row.Applicability != "charge" || row.NotionalRate == nil {
+				t.Fatal(row)
+			}
+			continue
+		}
 		notional := "10000000"
 		if row.Currency == "USD" {
 			notional = "1000"

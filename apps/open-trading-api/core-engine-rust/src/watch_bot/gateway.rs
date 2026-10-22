@@ -263,6 +263,39 @@ pub(super) async fn fetch_gateway_balance_summary(
     Ok(parsed.data.confirmed_domestic(execution_provider))
 }
 
+/// AU-W-COST-F1: the executing broker's order cost schedule for these symbols
+/// (account settings > observed rate > official default, applied by the gateway).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn fetch_gateway_order_schedule(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    mode: &str,
+    broker: &str,
+    market: &str,
+    symbols: &[String],
+    basis_dates: &[String],
+) -> Result<super::cost_schedule::OrderScheduleResponse, String> {
+    let mut merged: Option<super::cost_schedule::OrderScheduleResponse> = None;
+    for chunk in symbols.chunks(200) {
+        let url = format!(
+            "{}/api/portfolio/pricing/order-schedule?broker={}&market={}&symbols={}&basis_dates={}",
+            gateway_base.trim_end_matches('/'),
+            broker,
+            market,
+            chunk.join(","),
+            basis_dates.join(","),
+        );
+        let parsed: super::cost_schedule::OrderScheduleResponse =
+            gateway_get_json(client, url, user_id, mode, "체결 비용표").await?;
+        match merged.as_mut() {
+            Some(all) => all.extend(parsed),
+            None => merged = Some(parsed),
+        }
+    }
+    merged.ok_or_else(|| "체결 비용표 조회 대상 없음".to_string())
+}
+
 pub(super) async fn fetch_gateway_pending(
     client: &reqwest::Client,
     gateway_base: &str,
@@ -464,6 +497,9 @@ pub(super) async fn fetch_gateway_overseas_order_history(
                     cancelled: status.contains("취소")
                         || status.to_ascii_lowercase().contains("cancel"),
                     status,
+                    // Overseas history has no settled cost field: estimate kept.
+                    fee_amount: None,
+                    tax_amount: None,
                 },
             );
         }
@@ -618,6 +654,9 @@ pub(super) async fn fetch_gateway_overseas_account(
                     order_date: loose_string(row.get("ord_dt")),
                     cancelled,
                     status,
+                    // Overseas history has no settled cost field: estimate kept.
+                    fee_amount: None,
+                    tax_amount: None,
                 },
             );
         }
@@ -939,6 +978,9 @@ pub(super) async fn select_gateway_ls_venue(
     code: &str,
     action: &str,
     config: &WatchBotJobConfig,
+    // AU-W-COST: user-entered or official KRX/NXT commission in bp; None =
+    // unknown, so the comparison is skipped and the fallback venue applies.
+    fee_bps: Option<(f64, f64)>,
 ) -> Result<(String, String), String> {
     validate_ls_venue_policy(config.market_session.as_deref(), &config.execution_policy)?;
     let response = client
@@ -968,8 +1010,9 @@ pub(super) async fn select_gateway_ls_venue(
     {
         let krx = fetch_gateway_orderbook(client, base, user, "prod", code, "J").await;
         let nxt = fetch_gateway_orderbook(client, base, user, "prod", code, "NX").await;
-        comparison = match (krx, nxt) {
-            (Ok(krx), Ok(nxt)) => {
+        comparison = match (krx, nxt, fee_bps) {
+            (_, _, None) => Err("KRX·NXT 수수료 미확인".into()),
+            (Ok(krx), Ok(nxt), Some((krx_fee_bps, nxt_fee_bps))) => {
                 let now = Utc::now().timestamp_millis();
                 let fresh = |b: &GatewayOrderbook, axis: &str| {
                     b.present
@@ -982,8 +1025,8 @@ pub(super) async fn select_gateway_ls_venue(
                         &krx,
                         &nxt,
                         action == "BUY",
-                        config.execution_policy.krx_fee_bps.unwrap_or(0.0),
-                        config.execution_policy.nxt_fee_bps.unwrap_or(0.0),
+                        krx_fee_bps,
+                        nxt_fee_bps,
                     )
                 } else {
                     Err("orderbook not fresh".into())
@@ -1026,6 +1069,7 @@ pub(super) async fn submit_gateway_live_order(
     // trde_tp=28+cond_uv 로 발주. 0이면 일반 주문.
     stop_price: u64,
     ls_config: Option<&WatchBotJobConfig>,
+    ls_fee_bps: Option<(f64, f64)>,
 ) -> Result<Value, String> {
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
     let url = format!(
@@ -1059,6 +1103,7 @@ pub(super) async fn submit_gateway_live_order(
             stock_code,
             action,
             config,
+            ls_fee_bps,
         )
         .await?;
         if venue.is_none_or(|v| v.is_empty() || v != choice.0) {
@@ -1414,7 +1459,7 @@ mod n6_tests {
         let summary = summary.unwrap();
         assert_eq!(summary.deposit, WatchBotMoney::USD.to_ledger(125.0));
         assert_eq!(summary.total_eval, None);
-        let costs = JobExecutionCostSettings { commission_rate_pct:0.0,tax_rate_pct:0.0,slippage_rate_pct:0.0 };
+        let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
             "id":"f6","name":"fixture","strategy_name":"fixture","dry_run":false,
             "execution_provider":"kiwoom","auto_sell":true,"quantity_per_trade":1
@@ -1726,6 +1771,7 @@ mod n6_tests {
                     Some("KRX"),
                     0,
                     Some(&config),
+                    None,
                 )
                 .await;
                 assert_eq!(result.is_err(), blocked);

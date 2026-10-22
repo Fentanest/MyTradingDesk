@@ -271,7 +271,7 @@ mod tests {
         let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
             "id":"fixture", "name":"fixture", "strategy_name":"fixture"
         })).unwrap();
-        let settings = JobExecutionCostSettings { commission_rate_pct: 0.0, tax_rate_pct: 0.0, slippage_rate_pct: 0.0 };
+        let settings = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let size = |wire| {
             serde_json::from_value::<super::super::gateway_types::GatewayBalanceSummaryInput>(wire)
                 .unwrap().confirmed().and_then(|summary| build_position_sizing_snapshot(
@@ -293,7 +293,7 @@ mod tests {
             "position_limit_basis":"purchase", "position_limit_ratio_pct":80.0,
             "quantity_per_trade":1
         })).unwrap();
-        let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        let settings = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         // Unsettled BUY, settled control, unsettled SELL, explicit zero D+2.
         for (purchase, d0, d2, expected_total, expected_quantity) in [
             (100, 125, 25, 125, None),
@@ -323,7 +323,7 @@ mod tests {
             "id":"f4", "name":"fixture", "strategy_name":"fixture",
             "position_limit_basis":"purchase", "auto_sell":true
         })).unwrap();
-        let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        let settings = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let wire = serde_json::json!({"deposit":125,"total_eval":125,"purchase_amount":100,"eval_amount":100});
         for provider in ["kis", "kiwoom", "toss"] {
             let summary = serde_json::from_value::<GatewayBalanceSummaryInput>(wire.clone()).unwrap()
@@ -355,7 +355,7 @@ mod tests {
         use super::*;
         use super::super::{gateway_types::GatewayBalanceSummaryInput, effective_policy,
             decision::runtime_from_strategy};
-        let costs = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
             "id":"f6", "name":"fixture", "strategy_name":"fixture", "dry_run":false,
             "position_limit_basis":"evaluation", "buy_sizing_basis":"available_cash_pct", "buy_sizing_value":100.0
@@ -410,7 +410,7 @@ mod tests {
             "id":"f5", "name":"fixture", "strategy_name":"fixture",
             "position_limit_basis":"purchase", "quantity_per_trade":1
         })).unwrap();
-        let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        let settings = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
             quantity:10, available_quantity:None, avg_price:Some(10), current_price:Some(10), eval_amount:Some(100) };
         let old = serde_json::json!({"deposit":125,"total_eval":125,"purchase_amount":100,"eval_amount":100});
@@ -455,7 +455,7 @@ mod tests {
             "id":"f5", "name":"fixture", "strategy_name":"fixture",
             "position_limit_basis":"evaluation", "auto_sell":true, "quantity_per_trade":1
         })).unwrap();
-        let settings = JobExecutionCostSettings { commission_rate_pct:0.0, tax_rate_pct:0.0, slippage_rate_pct:0.0 };
+        let settings = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         for (held, total_eval, cash, expected) in [
             (true,0,Some(25),None), (false,0,Some(25),Some(25)),
             (false,0,None,None), (false,0,Some(0),Some(0)), (true,125,Some(25),Some(125)),
@@ -734,7 +734,9 @@ pub(super) fn effective_buy_unit_amount(
         return 0;
     }
     let slippage_rate = (settings.slippage_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0);
-    let fee_rate = (settings.commission_rate_pct.max(0.0) / 100.0).clamp(0.0, 1.0);
+    // An unknown commission never reaches an order: the BUY is held as
+    // `cost_unconfirmed` before submission. This is only the estimate.
+    let fee_rate = (settings.commission_pct_estimate().max(0.0) / 100.0).clamp(0.0, 1.0);
     let gross = market_price as f64 * (1.0 + slippage_rate);
     let fee = gross * fee_rate;
     (gross + fee).round().max(1.0) as u64

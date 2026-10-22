@@ -17,9 +17,8 @@ use crate::{
 };
 
 use super::{
-    sizing::resolve_buy_quantity, JobExecutionCostSettings, JobExecutionSettings, OrderDecision,
+    sizing::resolve_buy_quantity, JobExecutionSettings, OrderDecision,
     PositionSizingSnapshot, Side, WatchBotJobConfig, WatchBotMoney, WatchBotStock,
-    WatchBotWorkspaceSettings,
 };
 
 pub(super) enum ResolvedJobRuntime {
@@ -33,30 +32,16 @@ pub(super) enum ResolvedJobRuntime {
     Graph(Box<RuntimeGraphPlan>),
 }
 
-pub(super) fn resolved_job_execution_settings(
-    config: &WatchBotJobConfig,
-    settings: &WatchBotWorkspaceSettings,
-) -> JobExecutionSettings {
+pub(super) fn resolved_job_execution_settings(config: &WatchBotJobConfig) -> JobExecutionSettings {
     JobExecutionSettings {
         paper_starting_cash: if config.dry_run {
             config.paper_starting_cash.max(1)
         } else {
             0
         },
-        costs: JobExecutionCostSettings {
-            commission_rate_pct: config
-                .commission_rate_pct
-                .unwrap_or(settings.commission_rate_pct)
-                .max(0.0),
-            tax_rate_pct: config
-                .tax_rate_pct
-                .unwrap_or(settings.tax_rate_pct)
-                .max(0.0),
-            slippage_rate_pct: config
-                .slippage_rate_pct
-                .unwrap_or(settings.slippage_rate_pct)
-                .max(0.0),
-        },
+        // AU-W-COST: user-entered job values; the gateway schedule is attached
+        // by the evaluation cycle (unknown until read).
+        costs: super::cost_schedule::JobCostPolicy::from_job(config),
     }
 }
 

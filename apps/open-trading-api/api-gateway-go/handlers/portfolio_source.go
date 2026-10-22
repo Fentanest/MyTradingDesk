@@ -25,7 +25,6 @@ import (
 	"math"
 	"math/big"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1210,12 +1209,11 @@ func exactDecimalDifference(gross, net, currency string) (string, bool) {
 // Both masters are core-owned shared snapshots. Search seeds and feed subscription
 // membership are not classification evidence. Enrich only after both markets have
 // been collected, so every broker's overseas holdings reach the same adapter.
+// AU-W-COST-F3: both masters come from the shared mtime caches (catalog_stores.go);
+// only a list that matches the current file counts, as with a direct read.
 func enrichPortfolioHoldings(dataRoot string, holdings []portfoliomodel.Holding) {
-	var domestic []Symbol
-	raw, krErr := os.ReadFile((&symbolStore{root: dataRoot}).path())
-	if krErr == nil {
-		krErr = json.Unmarshal(raw, &domestic)
-	}
+	stores := sharedCatalogStores(dataRoot)
+	domestic, krErr := stores.kr.loadCurrent()
 	kr := make(map[string]Symbol, len(domestic))
 	for _, row := range domestic {
 		code := normalizeStockCode(row.Code)
@@ -1224,7 +1222,7 @@ func enrichPortfolioHoldings(dataRoot string, holdings []portfoliomodel.Holding)
 		}
 		kr[code] = row
 	}
-	usRows := newUSSymbolStore(dataRoot).load()
+	usRows := stores.us.loadCurrent()
 	us := make(map[string]usSymbol, len(usRows))
 	for _, row := range usRows {
 		code := row.Symbol
@@ -1257,13 +1255,17 @@ func enrichPortfolioHoldings(dataRoot string, holdings []portfoliomodel.Holding)
 				h.ClassificationReason = "instrument_master_missing"
 				continue
 			}
-			// KIS US master security_type: 2=stock, 3=ETP. Other values
-			// (including an absent field) stay unknown, never default to stock.
-			switch row.SecurityType {
-			case "2":
+			// KIS US master security_type: 2=stock, 3=ETP; an ETP's [22]
+			// classification 001/005 = ETF, 002/006 = ETN (KIS
+			// stocks_info/overseas_stock_code.py). ETC, Others, and any other
+			// value stay unknown, never default to stock or ETF.
+			switch {
+			case row.SecurityType == "2":
 				h.InstrumentType = "stock"
-			case "3":
+			case row.SecurityType == "3" && (row.Classification == "001" || row.Classification == "005"):
 				h.InstrumentType = "ETF"
+			case row.SecurityType == "3" && (row.Classification == "002" || row.Classification == "006"):
+				h.InstrumentType = "ETN"
 			}
 		}
 		h.ClassificationReason = "instrument_master_ambiguous"

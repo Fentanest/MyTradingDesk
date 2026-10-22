@@ -522,7 +522,7 @@ func tossNormalizeOrders(raw map[string]any) ([]fiber.Map, error) {
 			totalFilledAmount = avgPrice * filledQty
 		}
 		orderedAt := asString(row["orderedAt"])
-		orders = append(orders, fiber.Map{
+		order := fiber.Map{
 			"order_no":            asString(row["orderId"]),
 			"stock_code":          code,
 			"stock_name":          asString(row["symbol"]),
@@ -537,7 +537,10 @@ func tossNormalizeOrders(raw map[string]any) ([]fiber.Map, error) {
 			"order_time":          tossCompactTime(orderedAt),
 			"cancelled":           strings.Contains(status, "CANCELED"),
 			"status":              status,
-		})
+		}
+		// AU-W-COST-F3: OrderExecution.commission/tax = 총 체결 수수료/세금 (KRW).
+		addSettledOrderCost(order, parseIntOptional(execution["commission"]), parseIntOptional(execution["tax"]))
+		orders = append(orders, order)
 	}
 	return orders, nil
 }

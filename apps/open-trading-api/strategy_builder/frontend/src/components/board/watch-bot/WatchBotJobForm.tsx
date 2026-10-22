@@ -78,6 +78,13 @@ function numberValue(raw: string): number {
   return Number.isFinite(value) ? value : 0;
 }
 
+/** 빈 칸 = 미입력(null). 0 은 사용자가 넣은 값으로 유지한다. */
+function optionalNumberValue(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
 function Field({
   label,
   hint,
@@ -1453,9 +1460,10 @@ export function WatchBotJobForm({
               type="number"
               min={0}
               step="0.001"
-              value={form.commissionRatePct}
+              value={form.commissionRatePct ?? ""}
+              placeholder="기본 요율"
               onChange={(event) =>
-                form.setCommissionRatePct(numberValue(event.target.value))
+                form.setCommissionRatePct(optionalNumberValue(event.target.value))
               }
             />
           </Field>
@@ -1465,9 +1473,10 @@ export function WatchBotJobForm({
               type="number"
               min={0}
               step="0.001"
-              value={form.taxRatePct}
+              value={form.taxRatePct ?? ""}
+              placeholder="기본 요율"
               onChange={(event) =>
-                form.setTaxRatePct(numberValue(event.target.value))
+                form.setTaxRatePct(optionalNumberValue(event.target.value))
               }
             />
           </Field>
@@ -1477,9 +1486,10 @@ export function WatchBotJobForm({
               type="number"
               min={0}
               step="0.001"
-              value={form.slippageRatePct}
+              value={form.slippageRatePct ?? ""}
+              placeholder="0"
               onChange={(event) =>
-                form.setSlippageRatePct(numberValue(event.target.value))
+                form.setSlippageRatePct(optionalNumberValue(event.target.value))
               }
             />
           </Field>
@@ -1653,8 +1663,8 @@ export function WatchBotJobForm({
           {form.venueRouting === "best_explicit" && !usesUsMarket ? (
             <Field label="KRX / NXT 수수료(0.01% 단위)">
               <div className="ds-row">
-                <input className="ds-input" type="number" min={0} step={0.001} value={form.krxFeeBps} onChange={(event) => form.setKrxFeeBps(numberValue(event.target.value))} />
-                <input className="ds-input" type="number" min={0} step={0.001} value={form.nxtFeeBps} onChange={(event) => form.setNxtFeeBps(numberValue(event.target.value))} />
+                <input className="ds-input" type="number" min={0} step={0.001} value={form.krxFeeBps ?? ""} placeholder="기본 요율" onChange={(event) => form.setKrxFeeBps(optionalNumberValue(event.target.value))} />
+                <input className="ds-input" type="number" min={0} step={0.001} value={form.nxtFeeBps ?? ""} placeholder="기본 요율" onChange={(event) => form.setNxtFeeBps(optionalNumberValue(event.target.value))} />
               </div>
             </Field>
           ) : null}

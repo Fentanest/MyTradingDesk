@@ -143,8 +143,11 @@ func main() {
 
 	api := app.Group("/api")
 	handlers.RegisterMarketCalendarQuery(api, deps)
-	// Four no-token GETs expose only the exact page/public projections. The sole
-	// mutation remains behind operator auth and a one-shot challenge.
+	// No-token reads: the page/public projections (public-performance, snapshots,
+	// overview, performance), the Toss web status GET, pricing settings, the
+	// watch-bot order cost schedule (AU-W-COST) and the computation-only
+	// projection POST. Every mutation remains behind operator auth and a
+	// one-shot challenge.
 	handlers.RegisterPortfolioPublic(api.Group("/portfolio"), deps)
 	handlers.RegisterPortfolio(api.Group("/portfolio", deps.Operator.RequireOperator), deps)
 	handlers.RegisterAuth(api.Group("/auth"), deps)

@@ -207,6 +207,12 @@ pub(super) struct GatewayOrderHistoryOrder {
     pub(super) cancelled: bool,
     #[serde(default)]
     pub(super) status: String,
+    /// AU-W-COST-F3: broker-settled per-order commission/tax (KRW) when the
+    /// broker response carries them (Toss executions, Kiwoom ka10076).
+    #[serde(default)]
+    pub(super) fee_amount: Option<u64>,
+    #[serde(default)]
+    pub(super) tax_amount: Option<u64>,
 }
 
 /// Response of the LS realtime feed price route (`/api/markets/realtime/prices`),

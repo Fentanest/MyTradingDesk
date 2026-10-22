@@ -97,6 +97,7 @@ function normalizePerformance<T extends WatchBotPersistedJob["performance"]>(
     total_pnl: fromLedger(performance.total_pnl, scale),
     day_start_equity: fromLedger(performance.day_start_equity, scale),
     peak_equity: fromLedger(performance.peak_equity, scale),
+    cost_reserve: fromLedger(performance.cost_reserve, scale),
   };
 }
 
@@ -111,6 +112,7 @@ function normalizeStockRuntime<T extends WatchBotPersistedJob["stocks"][number]>
     strategy_cost_amount: fromLedger(stock.strategy_cost_amount, scale),
     strategy_market_value: fromLedger(stock.strategy_market_value, scale),
     strategy_realized_pnl: fromLedger(stock.strategy_realized_pnl, scale),
+    strategy_cost_reserve: fromLedger(stock.strategy_cost_reserve, scale),
     strategy_unrealized_pnl: fromLedger(stock.strategy_unrealized_pnl, scale),
     curve_base_price: fromLedger(stock.curve_base_price, scale),
   };

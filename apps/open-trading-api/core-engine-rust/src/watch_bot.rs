@@ -16,6 +16,7 @@ mod analytics;
 mod api;
 mod approval;
 mod control;
+mod cost_schedule;
 mod cycle;
 pub(crate) mod cycle_metrics;
 mod decision;
@@ -130,7 +131,7 @@ pub use self::model::{
     WatchBotDashboardResponse, WatchBotDashboardStockRow, WatchBotEquityPoint,
     WatchBotEffectivePolicyView, WatchBotEquityTailPoint, WatchBotEvent, WatchBotExecutionPlan,
     WatchBotExecutionPolicy,
-    WatchBotFill, WatchBotJobConfig, WatchBotJobRuntime, WatchBotJobSummary, WatchBotJournalEntry,
+    WatchBotFill, WatchBotFillFundTax, WatchBotJobConfig, WatchBotJobRuntime, WatchBotJobSummary, WatchBotJournalEntry,
     WatchBotOrderAttempt, WatchBotOrderTimelineEntry, WatchBotOwnedPosition,
     WatchBotOwnershipAdjustment, WatchBotOwnershipDiagnostic, WatchBotOwnershipIssue,
     WatchBotOwnershipLedger, WatchBotPerformanceSummary, WatchBotPersistedJob,

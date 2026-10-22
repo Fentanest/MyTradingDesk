@@ -612,9 +612,6 @@ pub(super) fn empty_workspace(
 pub(super) fn migrate_legacy_job_execution_settings(workspace: &mut WatchBotWorkspaceFile) -> bool {
     let mut changed = false;
     let fallback_paper_starting_cash = workspace.settings.paper_starting_cash.max(1);
-    let fallback_commission_rate = workspace.settings.commission_rate_pct.max(0.0);
-    let fallback_tax_rate = workspace.settings.tax_rate_pct.max(0.0);
-    let fallback_slippage_rate = workspace.settings.slippage_rate_pct.max(0.0);
     let workspace_execution_profile = if normalize_workspace_kind(&workspace.workspace_kind)
         == WATCH_BOT_WORKSPACE_KIND_DRY_RUN
     {
@@ -677,18 +674,8 @@ pub(super) fn migrate_legacy_job_execution_settings(workspace: &mut WatchBotWork
             job.config.paper_starting_cash = fallback_paper_starting_cash;
             changed = true;
         }
-        if job.config.commission_rate_pct.is_none() {
-            job.config.commission_rate_pct = Some(fallback_commission_rate);
-            changed = true;
-        }
-        if job.config.tax_rate_pct.is_none() {
-            job.config.tax_rate_pct = Some(fallback_tax_rate);
-            changed = true;
-        }
-        if job.config.slippage_rate_pct.is_none() {
-            job.config.slippage_rate_pct = Some(fallback_slippage_rate);
-            changed = true;
-        }
+        // AU-W-COST: missing cost rates stay None (official schedule); the
+        // old backfill wrote the workspace 0.0 as if the user had entered it.
         if job.config.execution_profile != workspace_execution_profile {
             let currency = if job.currency.trim().is_empty() {
                 super::resolve_job_money(&job.config.stocks)

@@ -263,12 +263,9 @@ pub struct WatchBotRuntimeEventRecord {
 pub struct WatchBotWorkspaceSettings {
     #[serde(default = "default_paper_starting_cash")]
     pub paper_starting_cash: u64,
-    #[serde(default)]
-    pub commission_rate_pct: f64,
-    #[serde(default)]
-    pub tax_rate_pct: f64,
-    #[serde(default)]
-    pub slippage_rate_pct: f64,
+    // AU-W-COST: no workspace-wide commission/tax/slippage. Their 0.0 default
+    // turned "not entered" into an explicit zero for every job; costs now come
+    // from the job's user-entered values or the official schedule.
     #[serde(default)]
     pub updated_at: Option<String>,
 }
@@ -277,9 +274,6 @@ impl Default for WatchBotWorkspaceSettings {
     fn default() -> Self {
         Self {
             paper_starting_cash: default_paper_starting_cash(),
-            commission_rate_pct: 0.0,
-            tax_rate_pct: 0.0,
-            slippage_rate_pct: 0.0,
             updated_at: None,
         }
     }
@@ -398,6 +392,8 @@ pub struct WatchBotJobConfig {
     pub execution_policy: WatchBotExecutionPolicy,
     #[serde(default = "default_paper_starting_cash")]
     pub paper_starting_cash: u64,
+    /// User-entered rates (0 allowed). `None` = official schedule
+    /// (`cost_schedule`); slippage `None` = 0.
     #[serde(default)]
     pub commission_rate_pct: Option<f64>,
     #[serde(default)]
@@ -735,6 +731,8 @@ pub struct WatchBotExecutionPolicy {
     pub fixed_venue: Option<String>,
     #[serde(default)]
     pub fallback_venue: Option<String>,
+    /// User-entered venue commission in bp; `None` = the job's commission or
+    /// the official venue rate.
     #[serde(default)]
     pub krx_fee_bps: Option<f64>,
     #[serde(default)]
@@ -929,6 +927,11 @@ pub struct WatchBotPerformanceSummary {
     /// All-time equity peak (basis for A6 drawdown circuit).
     #[serde(default)]
     pub peak_equity: u64,
+    /// AU-W-COST-F5: Σ strategy_cost_reserve at this rebuild. The breakers
+    /// compare `current_equity - cost_reserve` with `day_start_equity` and
+    /// `peak_equity`, which are tracked on that same net basis.
+    #[serde(default)]
+    pub cost_reserve: u64,
     /// Running count of consecutive losing closed trades (basis for A7).
     #[serde(default)]
     pub consecutive_losses: u64,
@@ -1042,6 +1045,29 @@ pub struct WatchBotFill {
     pub position_qty_after: Option<u64>,
     #[serde(default)]
     pub graph_state_updates: BTreeMap<String, Value>,
+    /// AU-W-COST-F4: KR ETF/ETN fund income tax on this fill (None = not
+    /// applicable: stock, exempt ETF, user-entered tax). F6: a broker
+    /// settlement does not clear it (its tax is not known to include it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fund_tax: Option<WatchBotFillFundTax>,
+    /// AU-W-COST-F4: fee/tax (commission and transaction taxes) are the
+    /// broker's settled amounts; later cycles never put an estimate back over
+    /// them. The fund tax stays separate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_settled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WatchBotFillFundTax {
+    /// "holding_period" (보유기간 과세, estimated) | "unknown".
+    pub kind: String,
+    /// KOFIA 과표기준가 per share on the fill's KST date (decimal text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis_price: Option<String>,
+    /// Sell only: estimated withholding (KRW). None = not computable (the
+    /// fill records it as unknown and the breakers hold a bound).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1361,6 +1387,15 @@ pub struct WatchBotStockRuntime {
     pub strategy_market_value: Option<u64>,
     #[serde(default)]
     pub strategy_realized_pnl: Option<i64>,
+    /// AU-W-COST-F3: conservative upper bound (ledger units) of fill costs that
+    /// could not be resolved. Kept apart from realized PnL (unknown is not 0)
+    /// and subtracted from equity by the loss breakers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_cost_reserve: Option<u64>,
+    /// AU-W-COST-F4: KOFIA 과표기준가 at acquisition of the held quantity, in
+    /// 1/100 KRW (None = some held share has no known basis).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_tax_basis: Option<u64>,
     #[serde(default)]
     pub strategy_unrealized_pnl: Option<i64>,
     #[serde(default)]
@@ -1699,12 +1734,6 @@ pub struct WorkspaceSettingsRequest {
     pub workspace_kind: String,
     #[serde(default)]
     pub paper_starting_cash: Option<u64>,
-    #[serde(default)]
-    pub commission_rate_pct: Option<f64>,
-    #[serde(default)]
-    pub tax_rate_pct: Option<f64>,
-    #[serde(default)]
-    pub slippage_rate_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

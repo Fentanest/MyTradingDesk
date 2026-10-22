@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "description": "KIS 주식기본조회(CTPF1002R) etf_txtn_type_cd 코드 → 국내 상장 ETF 매도 과세 유형. 공식 코드표가 아니라 공개 과세유형이 확인된 표본 ETF 실측 대응(사용자 결정 13). 표에 없는 코드, ETN, 표본 근거 없는 상품은 미확인.",
+  "measured_on": "2026-10-22",
+  "applies_to": "ETF",
+  "codes": [
+    {
+      "code": "01",
+      "tax_type": "exempt",
+      "meaning": "매매차익 비과세(분배금은 과세, 이 표 범위 밖)",
+      "evidence": [
+        {
+          "symbol": "069500",
+          "public_tax_type": "비과세",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF01.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "091160",
+          "public_tax_type": "비과세",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF07.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "229200",
+          "public_tax_type": "비과세",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF54.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "395160",
+          "public_tax_type": "비과세",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFE9.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "102780",
+          "public_tax_type": "비과세",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF14.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "487240",
+          "public_tax_type": "비과세",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFN7.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "305720",
+          "public_tax_type": "비과세",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFB1.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        }
+      ]
+    },
+    {
+      "code": "02",
+      "tax_type": "holding_period",
+      "meaning": "매매차익 배당소득세 보유기간과세: Min(매매차익, 과표기준가 증분) × 15.4%",
+      "formula_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFE4.do info.product.taxation (docs/jobs/todo/session-audit-20261022/etf-tax-source-r2/raw/kodex_product_2etfe4.json)",
+      "withholding_rate": "0.154",
+      "evidence": [
+        {
+          "symbol": "488770",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFO1.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "379800",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFE4.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "379810",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFE3.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "459580",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFJ8.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "278530",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF92.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "498400",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFP4.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "122630",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF25.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "423160",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFG6.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "273130",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF88.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "233740",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF56.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "481050",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETFM7.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "278540",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF93.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        },
+        {
+          "symbol": "214980",
+          "public_tax_type": "배당소득세(보유기간과세)",
+          "public_source": "https://www.samsungfund.com/api/v1/kodex/product/2ETF48.do info.product.taxTpCd",
+          "kis_source": "CTPF1002R etf_txtn_type_cd via api-gateway /api/domestic-stock/quote/search-stock-info",
+          "observed_on": "2026-10-22"
+        }
+      ]
+    }
+  ]
+}

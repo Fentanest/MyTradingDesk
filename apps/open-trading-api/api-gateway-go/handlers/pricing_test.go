@@ -286,10 +286,14 @@ func TestCostFixSettingsCalculationBadges(t *testing.T) {
 	for _, row := range rows {
 		want := "계산 사용"
 		switch {
-		case (row.Broker == "kiwoom" || row.Broker == "kis") && row.Market == "KR" && (row.InstrumentType == "ETF" || row.InstrumentType == "ETN"):
+		// Decision 12: every broker's KR ETF/ETN commission is its stock rate;
+		// the fund's own tax rows stay held while the tax type is unknown.
+		case row.OwnerArray == "broker_pricing" && row.Market == "KR" && (row.InstrumentType == "ETF" || row.InstrumentType == "ETN"):
 			want = "수수료 계산 · 과세 유형 미확인"
 		case row.Market == "KR" && (row.InstrumentType == "ETF" || row.InstrumentType == "ETN"):
 			want = "과세 유형 확인 전 계산 보류"
+		case row.RowID == "us.sec.section31.etn":
+			want = "예상 비용 · 증권사 청구 미확인"
 		case row.ComponentID == "us_finra_taf":
 			want = "시장 일정 · 지원 증권사 고객 비용 미적용"
 		case !row.Default.ResolverEligible:
@@ -309,7 +313,7 @@ func TestCostFixSettingsCalculationBadges(t *testing.T) {
 			t.Fatalf("fund commission code: %+v", row)
 		}
 	}
-	if len(rows) != 39 || counts["과세 유형 확인 전 계산 보류"] != 6 || counts["수수료 계산 · 과세 유형 미확인"] != 6 || counts["시장 일정 · 지원 증권사 고객 비용 미적용"] != 3 {
+	if len(rows) != 49 || counts["과세 유형 확인 전 계산 보류"] != 2 || counts["수수료 계산 · 과세 유형 미확인"] != 10 || counts["시장 일정 · 지원 증권사 고객 비용 미적용"] != 3 || counts["예상 비용 · 증권사 청구 미확인"] != 1 {
 		t.Fatal(len(rows), counts)
 	}
 	for _, row := range pricingSettingsRows(deps.PricingContract, deps.PricingContract, nil, &pricingmodel.PricingProfile{AccountType: "bankis_direct", Source: "user_asserted"}) {

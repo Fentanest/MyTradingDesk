@@ -285,6 +285,8 @@ export interface WatchBotPerformanceSummary {
   day_start_equity?: number | null;
   day_start_date?: string | null;
   peak_equity?: number | null;
+  /** 미확인 비용 상한 합. 서킷 기준 평가금액 = current_equity − cost_reserve(시작·고점도 같은 기준). */
+  cost_reserve?: number | null;
   consecutive_losses?: number | null;
   updated_at?: string | null;
 }
@@ -338,6 +340,13 @@ export interface WatchBotFill {
   note?: string | null;
   realized_pnl?: number | null;
   position_qty_after?: number | null;
+  /** AU-W-COST-F4: 국내 ETF/ETN 배당소득세(KRW). estimate 는 예상 세액, 없으면 미확인. */
+  fund_tax?: {
+    kind: string;
+    basis_price?: string | null;
+    estimate?: number | null;
+  } | null;
+  cost_settled?: boolean;
 }
 
 export interface WatchBotStockRuntime extends WatchBotProtection {
@@ -382,6 +391,8 @@ export interface WatchBotStockRuntime extends WatchBotProtection {
   strategy_cost_amount?: number | null;
   strategy_market_value?: number | null;
   strategy_realized_pnl?: number | null;
+  /** 해결 못 한 체결 비용의 보수적 상한(실현손익과 별도, 손실 서킷에 반영). */
+  strategy_cost_reserve?: number | null;
   strategy_unrealized_pnl?: number | null;
   strategy_closed_trades: number;
   strategy_winning_trades: number;
@@ -401,9 +412,6 @@ export interface WatchBotStockRuntime extends WatchBotProtection {
 
 export interface WatchBotWorkspaceSettings {
   paper_starting_cash: number;
-  commission_rate_pct: number;
-  tax_rate_pct: number;
-  slippage_rate_pct: number;
   updated_at?: string | null;
 }
 
@@ -735,9 +743,6 @@ export interface WatchBotWorkspaceSettingsData {
 
 export interface UpdateWatchBotWorkspaceSettingsRequest {
   paper_starting_cash?: number | null;
-  commission_rate_pct?: number | null;
-  tax_rate_pct?: number | null;
-  slippage_rate_pct?: number | null;
 }
 
 export interface UpsertWatchBotJobRequest {

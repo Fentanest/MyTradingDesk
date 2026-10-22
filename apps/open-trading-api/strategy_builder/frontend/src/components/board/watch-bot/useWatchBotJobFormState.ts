@@ -90,17 +90,20 @@ export interface WatchBotJobFormStateValues {
   venueRouting: "selected_session" | "fixed" | "best_explicit";
   fixedVenue: "" | "KRX" | "NXT";
   fallbackVenue: "" | "KRX" | "NXT";
-  krxFeeBps: number;
-  nxtFeeBps: number;
+  /** null = 미입력 → 서버가 실행 증권사·시장·종목별 공식 기본 요율 적용. */
+  krxFeeBps: number | null;
+  nxtFeeBps: number | null;
   entryAllowedAfterHhmm: string;
   entryAllowedBeforeHhmm: string;
   forceExitAtHhmm: string;
   /** SPL-S8-UI: null = 「전략 기본값 따름」(키 누락), true/false = 확정값. */
   allowOvernight: boolean | null;
   paperStartingCash: number;
-  commissionRatePct: number;
-  taxRatePct: number;
-  slippageRatePct: number;
+  /** null = 미입력 → 공식 기본 요율(서버). 사용자가 넣은 값(0 포함)만 저장한다. */
+  commissionRatePct: number | null;
+  taxRatePct: number | null;
+  /** null = 미입력 → 0(사용자 입력 때만 적용). */
+  slippageRatePct: number | null;
   cooldownSeconds: number;
   autoSell: boolean;
   marketSession: string;
@@ -220,23 +223,19 @@ export function buildInitialFormState({
     venueRouting: "selected_session",
     fixedVenue: "",
     fallbackVenue: "",
-    krxFeeBps: 0,
-    nxtFeeBps: 0,
+    krxFeeBps: null,
+    nxtFeeBps: null,
     entryAllowedAfterHhmm: "",
     entryAllowedBeforeHhmm: "",
     forceExitAtHhmm: "",
     allowOvernight: null,
     paperStartingCash: defaultPaperStartingCash,
-    // -----------------------------------------------------------------------
-    // 안전 기본값 — 체결 비용 (3종 전부 0%면 dry-run 수익률이 실제보다
-    // 낙관적으로 왜곡된다. 그 외 전략 의존적 항목(오버나잇/BUY 크기)은 전략
-    // 기본값을 따르고, 시장가 등은 기본값을 바꾸지 않는다.)
-    // -----------------------------------------------------------------------
-    commissionRatePct: 0.015, // 국내 온라인 위탁수수료 통상 수준
-    // 국내 상장주식 매도 거래세·농특세 포함 기준. 세율이 개정되면 이 값을
-    // 함께 조정할 것.
-    taxRatePct: 0.15,
-    slippageRatePct: 0.1, // 시장가 체결 슬리피지 보수적 가정
+    // 체결 비용은 미입력(null)으로 시작한다. 서버가 실행 증권사·시장·거래소·
+    // 종목(ETF/ETN 면제)별 공식 기본 요율(contracts/cost-pricing-defaults.json)을
+    // 적용하고, 사용자가 입력한 값만 덮어쓴다. 슬리피지는 입력 때만 적용.
+    commissionRatePct: null,
+    taxRatePct: null,
+    slippageRatePct: null,
     cooldownSeconds: 600,
     autoSell: true,
     marketSession: "",
@@ -408,8 +407,8 @@ export function useWatchBotJobFormState({
       ) => patchFormState({ venueRouting }),
       setFixedVenue: (fixedVenue: "" | "KRX" | "NXT") => patchFormState({ fixedVenue }),
       setFallbackVenue: (fallbackVenue: "" | "KRX" | "NXT") => patchFormState({ fallbackVenue }),
-      setKrxFeeBps: (krxFeeBps: number) => patchFormState({ krxFeeBps }),
-      setNxtFeeBps: (nxtFeeBps: number) => patchFormState({ nxtFeeBps }),
+      setKrxFeeBps: (krxFeeBps: number | null) => patchFormState({ krxFeeBps }),
+      setNxtFeeBps: (nxtFeeBps: number | null) => patchFormState({ nxtFeeBps }),
       setEntryAllowedAfterHhmm: (entryAllowedAfterHhmm: string) =>
         patchFormState({ entryAllowedAfterHhmm }),
       setEntryAllowedBeforeHhmm: (entryAllowedBeforeHhmm: string) =>
@@ -420,10 +419,10 @@ export function useWatchBotJobFormState({
         patchFormState({ allowOvernight }),
       setPaperStartingCash: (paperStartingCash: number) =>
         patchFormState({ paperStartingCash }),
-      setCommissionRatePct: (commissionRatePct: number) =>
+      setCommissionRatePct: (commissionRatePct: number | null) =>
         patchFormState({ commissionRatePct }),
-      setTaxRatePct: (taxRatePct: number) => patchFormState({ taxRatePct }),
-      setSlippageRatePct: (slippageRatePct: number) =>
+      setTaxRatePct: (taxRatePct: number | null) => patchFormState({ taxRatePct }),
+      setSlippageRatePct: (slippageRatePct: number | null) =>
         patchFormState({ slippageRatePct }),
       setCooldownSeconds: (cooldownSeconds: number) =>
         patchFormState({ cooldownSeconds }),
@@ -563,16 +562,16 @@ export function watchBotJobConfigToFormValues(
       config.execution_policy?.venue_routing ?? "selected_session",
     fixedVenue: config.execution_policy?.fixed_venue ?? "",
     fallbackVenue: config.execution_policy?.fallback_venue ?? "",
-    krxFeeBps: config.execution_policy?.krx_fee_bps ?? 0,
-    nxtFeeBps: config.execution_policy?.nxt_fee_bps ?? 0,
+    krxFeeBps: config.execution_policy?.krx_fee_bps ?? null,
+    nxtFeeBps: config.execution_policy?.nxt_fee_bps ?? null,
     entryAllowedAfterHhmm: config.entry_allowed_after_hhmm || "",
     entryAllowedBeforeHhmm: config.entry_allowed_before_hhmm || "",
     forceExitAtHhmm: config.force_exit_at_hhmm || "",
     allowOvernight: config.allow_overnight ?? null,
     paperStartingCash: config.paper_starting_cash || 100_000_000,
-    commissionRatePct: config.commission_rate_pct || 0,
-    taxRatePct: config.tax_rate_pct || 0,
-    slippageRatePct: config.slippage_rate_pct || 0,
+    commissionRatePct: config.commission_rate_pct ?? null,
+    taxRatePct: config.tax_rate_pct ?? null,
+    slippageRatePct: config.slippage_rate_pct ?? null,
     cooldownSeconds: config.cooldown_seconds,
     autoSell: config.auto_sell,
     marketSession: config.market_session || "",
@@ -783,9 +782,9 @@ export function collectWatchBotJobSafetyWarnings(
   }
   if (
     ctx.dryRun &&
-    !(values.commissionRatePct > 0) &&
-    !(values.taxRatePct > 0) &&
-    !(values.slippageRatePct > 0)
+    values.commissionRatePct === 0 &&
+    values.taxRatePct === 0 &&
+    !((values.slippageRatePct ?? 0) > 0)
   ) {
     warnings.push({
       key: "zeroExecutionCosts",
@@ -828,6 +827,9 @@ const zeroAs = (
 ) => (value > 0 ? format(value) : offLabel);
 
 const FOLLOW_STRATEGY_LABEL = "전략 기본값 따름";
+const OFFICIAL_RATE_LABEL = "기본 요율";
+const optionalPct = (value: number | null, emptyLabel: string) =>
+  value === null ? emptyLabel : formatPctValue(value);
 
 function formatBuySizingValue(v: WatchBotJobFormStateValues): string {
   if (v.buySizingFollowsStrategy) {
@@ -1025,17 +1027,17 @@ const WATCH_BOT_JOB_FORM_FIELD_DESCRIPTORS: WatchBotJobFormFieldDescriptor[] = [
   {
     key: "commissionRatePct",
     label: "수수료",
-    format: (v) => formatPctValue(v.commissionRatePct),
+    format: (v) => optionalPct(v.commissionRatePct, OFFICIAL_RATE_LABEL),
   },
   {
     key: "taxRatePct",
     label: "거래세",
-    format: (v) => formatPctValue(v.taxRatePct),
+    format: (v) => optionalPct(v.taxRatePct, OFFICIAL_RATE_LABEL),
   },
   {
     key: "slippageRatePct",
     label: "슬리피지",
-    format: (v) => formatPctValue(v.slippageRatePct),
+    format: (v) => optionalPct(v.slippageRatePct, "0%"),
   },
   {
     key: "autoSell",

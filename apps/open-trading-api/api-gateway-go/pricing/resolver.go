@@ -41,6 +41,9 @@ type ResolveInput struct {
 	FXCurrencyPair     string
 	FXDirection        string
 	FXNotional         string
+	// AU-W-COST-F4: the listed ETF's tax type is confirmed exempt (KIS
+	// etf_txtn_type_cd mapped by contracts/kr-etf-tax-type-codes.json).
+	FundTaxExempt bool
 }
 
 type ObservedCommissionRate struct {
@@ -140,19 +143,11 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 	notional := new(big.Rat).Mul(price, quantity)
 	// Holding/catalog inputs have no domestic-equity tax classification. See
 	// portfolio/model.go Holding and handlers/portfolio_source.go catalog mapping.
-	fundTaxUnknown := RequiresFundTaxType(input.Market, input.InstrumentType)
+	fundTaxUnknown := RequiresFundTaxType(input.Market, input.InstrumentType) && !input.FundTaxExempt
 	commission, conservative, commissionReason := contract.resolveCommission(input, notional, quantity)
-	// User-entered fund commission is usable even without an official broker rate.
-	if fundTaxUnknown && input.Broker != "kis" && input.Broker != "kiwoom" && commission.source != "overlay" {
-		reason := "fund_tax_type_unavailable"
-		_, observedRate := contract.resolveObservedCommission(input, notional, quantity)
-		observed, validObserved := contract.applicableObserved(input, price, quantity)
-		coveredCommission := validObserved && observed.Mode == "covered_components" && observed.CoveredComponents["broker_commission"] != ""
-		if commission.amount == nil && !observedRate && !coveredCommission {
-			reason = "fund_tax_type_and_commission_unavailable"
-		}
-		return ResolveResult{Status: "unavailable", Reason: reason, Components: []ComponentResult{}}, nil
-	}
+	// Decision 12 (2026-10-22): every broker's ETF/ETN commission is its stock
+	// rate, so a fund's commission no longer needs an account override; the
+	// fund income tax below still keeps the result partial.
 
 	// Explicit commission input replaces the opaque total with commission and official taxes.
 	if observed, ok := contract.applicableObserved(input, price, quantity); !fundTaxUnknown && commission.source != "overlay" && ok && observed.Mode == "opaque_total" && observed.OpaqueAmount != nil {
@@ -218,6 +213,15 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 
 	marketRows := contract.matchMarketRows(input, true)
 	expectedComponents := contract.expectedMarketComponents(input)
+	// AU-W-COST-F1: every sellable product with a published schedule has at
+	// least one sell-side row (an exemption is a 0 row). No row means the
+	// schedule does not cover the product, which is unknown, not zero.
+	if input.Side == "sell" && len(expectedComponents) == 0 {
+		unavailable = true
+		if reason == "" {
+			reason = "component_unavailable"
+		}
+	}
 	matchedByComponent := make(map[string]MarketChargeRow, len(marketRows))
 	for _, row := range marketRows {
 		matchedByComponent[row.ComponentID] = row
@@ -240,6 +244,18 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		}
 		row, ok := matchedByComponent[componentID]
 		if !ok || !row.ResolverEligible {
+			// Decision 12: an applicable charge whose customer billing is not
+			// yet confirmed is an estimate at the published rate, never exempt.
+			if estimate, found := contract.estimatedMarketRow(input, componentID); found {
+				amount, err := calculateCharge(estimate.ChargeFields, notional, quantity)
+				if err != nil {
+					return ResolveResult{}, fmt.Errorf("row %s: %w", estimate.RowID, err)
+				}
+				source := "default"
+				components = append(components, componentResult(componentID, resolvedAmount{amount: amount, currency: estimate.Currency, status: "estimated", source: source}))
+				total.Add(total, amount)
+				continue
+			}
 			components = append(components, ComponentResult{ComponentID: componentID, Currency: input.Currency, Status: "unavailable"})
 			unavailable = true
 			if reason == "" {
@@ -272,11 +288,20 @@ func (contract *Contract) Resolve(input ResolveInput) (ResolveResult, error) {
 		}
 	}
 	sort.Slice(components, func(i, j int) bool { return components[i].ComponentID < components[j].ComponentID })
+	estimated := false
+	for _, component := range components {
+		estimated = estimated || component.Status == "estimated"
+	}
 	if unavailable {
 		result := ResolveResult{Status: "unavailable", Reason: reason, ConservativeVenueAssumption: conservative, Components: components}
 		return applyCommissionEvidence(result, commission), nil
 	}
-	return applyCommissionEvidence(completeResult(notional, purchase, total, components, conservative, input.Currency), commission), nil
+	result := completeResult(notional, purchase, total, components, conservative, input.Currency)
+	if estimated {
+		// Decision 12: the total includes an unconfirmed customer charge.
+		result.Reason = "estimated_component"
+	}
+	return applyCommissionEvidence(result, commission), nil
 }
 
 // NextRevaluationAt returns the first future instant at which the same price
@@ -396,30 +421,8 @@ func (contract *Contract) resolveFX(input ResolveInput, notional, quantity *big.
 
 func (contract *Contract) resolveObservedCommission(input ResolveInput, notional, quantity *big.Rat) (resolvedAmount, bool) {
 	observed := input.ObservedCommission
-	if observed == nil || !strings.EqualFold(observed.Market, input.Market) || observed.ObservedAt.IsZero() {
+	if !observedCommissionApplies(observed, input.Market, input.CalculatedAt) {
 		return resolvedAmount{}, false
-	}
-	_, err := parseNonNegativeDecimal(observed.Rate)
-	if err != nil {
-		return resolvedAmount{}, false
-	}
-	date, err := marketDate(input.CalculatedAt, input.Market)
-	if err != nil {
-		return resolvedAmount{}, false
-	}
-	if observed.EffectiveFrom != nil {
-		from, parseErr := time.ParseInLocation("2006-01-02", *observed.EffectiveFrom, date.Location())
-		if parseErr != nil || date.Before(from) {
-			return resolvedAmount{}, false
-		}
-	}
-	if observed.EffectiveTo != nil {
-		// Broker commission endDate is an inclusive civil date, unlike the
-		// committed contract's exclusive effective_to.
-		to, parseErr := time.ParseInLocation("2006-01-02", *observed.EffectiveTo, date.Location())
-		if parseErr != nil || date.After(to) {
-			return resolvedAmount{}, false
-		}
 	}
 	venue := input.VenueAxis
 	if input.Market == "US" {
@@ -433,28 +436,62 @@ func (contract *Contract) resolveObservedCommission(input ResolveInput, notional
 			!axisMatches(row.AccountType, input.AccountType) || !axisMatches(row.Side, input.Side) {
 			continue
 		}
-		fields := row.ChargeFields
-		if fields.Rules != nil {
-			fields.Rules = append([]ConditionalRule(nil), fields.Rules...)
-			for index := range fields.Rules {
-				if fields.Rules[index].Otherwise && fields.Rules[index].Charge.NotionalRate != nil {
-					text := observed.Rate
-					fields.Rules[index].Charge.NotionalRate = &text
-				}
-			}
-		} else {
-			text := observed.Rate
-			fields.NotionalRate = &text
-			fields.PerShare = nil
-			fields.Fixed = nil
-		}
-		amount, calculateErr := calculateCharge(fields, notional, quantity)
+		amount, calculateErr := calculateCharge(withObservedRate(row.ChargeFields, observed.Rate), notional, quantity)
 		if calculateErr != nil {
 			return resolvedAmount{}, false
 		}
 		return resolvedAmount{amount: amount, currency: row.Currency, status: "observed", source: "broker"}, true
 	}
 	return resolvedAmount{}, false
+}
+
+// observedCommissionApplies checks the broker-observed rate's market, rate and
+// inclusive civil effective dates on the market date of calculatedAt.
+func observedCommissionApplies(observed *ObservedCommissionRate, market string, calculatedAt time.Time) bool {
+	if observed == nil || !strings.EqualFold(observed.Market, market) || observed.ObservedAt.IsZero() {
+		return false
+	}
+	if _, err := parseNonNegativeDecimal(observed.Rate); err != nil {
+		return false
+	}
+	date, err := marketDate(calculatedAt, market)
+	if err != nil {
+		return false
+	}
+	if observed.EffectiveFrom != nil {
+		from, parseErr := time.ParseInLocation("2006-01-02", *observed.EffectiveFrom, date.Location())
+		if parseErr != nil || date.Before(from) {
+			return false
+		}
+	}
+	if observed.EffectiveTo != nil {
+		// Broker commission endDate is an inclusive civil date, unlike the
+		// committed contract's exclusive effective_to.
+		to, parseErr := time.ParseInLocation("2006-01-02", *observed.EffectiveTo, date.Location())
+		if parseErr != nil || date.After(to) {
+			return false
+		}
+	}
+	return true
+}
+
+// withObservedRate keeps the row's rounding but charges the observed rate.
+func withObservedRate(fields ChargeFields, rate string) ChargeFields {
+	if fields.Rules != nil {
+		fields.Rules = append([]ConditionalRule(nil), fields.Rules...)
+		for index := range fields.Rules {
+			if fields.Rules[index].Otherwise && fields.Rules[index].Charge.NotionalRate != nil {
+				text := rate
+				fields.Rules[index].Charge.NotionalRate = &text
+			}
+		}
+		return fields
+	}
+	text := rate
+	fields.NotionalRate = &text
+	fields.PerShare = nil
+	fields.Fixed = nil
+	return fields
 }
 
 type resolvedAmount struct {
@@ -572,6 +609,24 @@ func (contract *Contract) matchMarketRows(input ResolveInput, eligibleOnly bool)
 		}
 	}
 	return rows
+}
+
+// estimatedMarketRow is an active, unverified market row that states a charge
+// with a rate: the charge applies at the market level but the customer billing
+// is unconfirmed (decision 12 "예상 비용").
+func (contract *Contract) estimatedMarketRow(input ResolveInput, componentID string) (MarketChargeRow, bool) {
+	date, err := marketDate(input.CalculatedAt, input.Market)
+	if err != nil {
+		return MarketChargeRow{}, false
+	}
+	for _, row := range contract.MarketCharges {
+		if row.ComponentID == componentID && axisMatches(row.Market, input.Market) && axisMatches(row.ListingBoard, input.ListingBoard) &&
+			axisMatches(row.InstrumentType, input.InstrumentType) && axisMatches(row.Side, input.Side) && activeOn(row.ChargeFields, date) &&
+			!row.ResolverEligible && row.Resolution == "unverified" && row.Applicability == "charge" && row.NotionalRate != nil {
+			return row, true
+		}
+	}
+	return MarketChargeRow{}, false
 }
 
 func (contract *Contract) expectedMarketComponents(input ResolveInput) []string {

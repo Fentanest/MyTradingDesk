@@ -16,7 +16,19 @@ func n4ETFInput() ResolveInput {
 func assertN4ETFBlocked(t *testing.T, contract *Contract, input ResolveInput) {
 	t.Helper()
 	result, err := contract.Resolve(input)
-	if err != nil || result.Status != "unavailable" || (result.Reason != "fund_tax_type_unavailable" && result.Reason != "fund_tax_type_and_commission_unavailable") || result.TotalCost != nil || result.ProjectedAfterCostReturnPct != nil || result.Components == nil || len(result.Components) != 0 {
+	// The gate is "no total and no after-tax return while the fund tax type is
+	// unknown". Since decision 12 the commission (stock rate) may be shown,
+	// with the fund tax component explicitly unavailable.
+	blocked := err == nil && result.TotalCost == nil && result.ProjectedAfterCostReturnPct == nil &&
+		(result.Reason == "fund_tax_type_unavailable" || result.Reason == "fund_tax_type_and_commission_unavailable")
+	switch result.Status {
+	case "unavailable":
+	case "partial":
+		blocked = blocked && len(result.Components) == 2 && result.Components[1].ComponentID == "kr_fund_tax" && result.Components[1].Amount == nil && result.Components[1].Status == "unavailable"
+	default:
+		blocked = false
+	}
+	if !blocked {
 		t.Fatalf("BLOCK violated: %#v err=%v", result, err)
 	}
 	raw, _ := json.Marshal(result)

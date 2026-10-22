@@ -124,6 +124,11 @@ def stock_entries(symbols: list[str]) -> list[dict[str, Any]]:
     ]
 
 
+def optional_rate(costs: dict[str, Any], key: str) -> float | None:
+    value = costs.get(key)
+    return None if value is None else float(value)
+
+
 def build_create_payload(
     run: dict[str, Any],
     *,
@@ -163,9 +168,10 @@ def build_create_payload(
         "entry_allowed_before_hhmm": time_window.get("allow_entry_before_hhmm"),
         "force_exit_at_hhmm": time_window.get("force_exit_at_hhmm"),
         "allow_overnight": bool(time_window.get("allow_overnight", True)),
-        "commission_rate_pct": float(execution_costs.get("commission_rate_pct", 0.0)),
-        "tax_rate_pct": float(execution_costs.get("tax_rate_pct", 0.0)),
-        "slippage_rate_pct": float(execution_costs.get("slippage_rate_pct", 0.0)),
+        # AU-W-COST: a missing rate stays null (official schedule), never 0.
+        "commission_rate_pct": optional_rate(execution_costs, "commission_rate_pct"),
+        "tax_rate_pct": optional_rate(execution_costs, "tax_rate_pct"),
+        "slippage_rate_pct": optional_rate(execution_costs, "slippage_rate_pct"),
         "execution_provider": execution_provider.strip().lower() or "kis",
         "execution_profile": "paper" if workspace_kind.strip().lower() != "live-order" else "prod",
         "live_confirmed": False,

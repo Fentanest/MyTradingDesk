@@ -598,16 +598,13 @@ pub(super) async fn apply_fill_changes(
                         f.gross_amount.unwrap_or(f.price.saturating_mul(f.quantity))
                     })),
             );
-            delta.fee_amount = Some(
-                fill.fee_amount
-                    .unwrap_or_default()
-                    .saturating_sub(old.and_then(|f| f.fee_amount).unwrap_or_default()),
-            );
-            delta.tax_amount = Some(
-                fill.tax_amount
-                    .unwrap_or_default()
-                    .saturating_sub(old.and_then(|f| f.tax_amount).unwrap_or_default()),
-            );
+            // AU-W-COST-F1: an unknown cost stays unknown in the increment.
+            delta.fee_amount = fill.fee_amount.map(|fee| {
+                fee.saturating_sub(old.and_then(|f| f.fee_amount).unwrap_or_default())
+            });
+            delta.tax_amount = fill.tax_amount.map(|tax| {
+                tax.saturating_sub(old.and_then(|f| f.tax_amount).unwrap_or_default())
+            });
             delta.price = delta.gross_amount.unwrap_or_default() / delta.quantity;
             Some(delta)
         })

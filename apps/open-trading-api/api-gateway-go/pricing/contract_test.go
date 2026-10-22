@@ -19,7 +19,7 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(contract.Components) != 6 || len(contract.MarketCharges) != 11 || len(contract.BrokerPricing) != 24 || len(contract.BrokerCostSource) != 2 || len(contract.FXPricing) != 4 {
+	if len(contract.Components) != 6 || len(contract.MarketCharges) != 13 || len(contract.BrokerPricing) != 32 || len(contract.BrokerCostSource) != 2 || len(contract.FXPricing) != 4 {
 		t.Fatalf("contract cardinality components=%d market=%d broker=%d sources=%d fx=%d", len(contract.Components), len(contract.MarketCharges), len(contract.BrokerPricing), len(contract.BrokerCostSource), len(contract.FXPricing))
 	}
 	want := map[string]*string{
@@ -31,8 +31,9 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 		"ls.kr.stock.nxt":     decimalPointer("0.00014"),
 		"toss.kr.stock.krx":   decimalPointer("0.00015"),
 		"toss.kr.stock.nxt":   decimalPointer("0.00014"),
-		"toss.kr.etf.krx":     nil,
-		"ls.kr.etf.krx":       nil,
+		// Decision 12 (2026-10-22): ETF/ETN commission = the broker's stock rate.
+		"toss.kr.etf.krx": decimalPointer("0.00015"),
+		"ls.kr.etf.krx":   decimalPointer("0.00015"),
 	}
 	for rowID, expected := range want {
 		row := brokerRow(t, contract, rowID)
@@ -49,7 +50,7 @@ func TestCommittedContractExactDefaultsAndRegistry(t *testing.T) {
 	if len(contract.Revision()) != 64 || len(contract.CanonicalJSON()) == 0 {
 		t.Fatalf("revision=%q canonical=%d", contract.Revision(), len(contract.CanonicalJSON()))
 	}
-	if contract.Revision() != "db7bb123b9499d88ee6b276a20566696eaf61629b95bcd52b706ddd5bc4bf252" {
+	if contract.Revision() != "292b69e6050667f4f15415b1a23052dafd20ea51f75ac032fba411837f487ecd" {
 		t.Fatalf("canonical pricing revision drifted: %s", contract.Revision())
 	}
 	t.Logf("canonical pricing revision=%s", contract.Revision())
