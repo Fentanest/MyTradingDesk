@@ -100,6 +100,9 @@ struct ScheduleItem {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct OrderScheduleData {
+    /// latest | previous | saved_settings | official_default (gateway basis).
+    #[serde(default)]
+    pub(super) basis: String,
     #[serde(default)]
     items: Vec<ScheduleItem>,
 }
@@ -283,6 +286,35 @@ fn scheduled_sell_charges(schedule: &OrderSchedule) -> Option<(Vec<ChargeFields>
     Some((charges, estimated))
 }
 
+/// AU-W-COST-F3: conservative upper bound (ledger units) of cost components a
+/// fill could not resolve, so realized PnL keeps only confirmed amounts while
+/// the loss breakers never treat "unknown" as 0.
+/// - commission: 0.5% of gross, the highest published per-order stock
+///   commission among the four brokers' official tables (LS 영업점 0.48%,
+///   LS·한투 미국 오프라인 0.50%).
+/// - KR sell charges: 0.20% of gross (statutory KOSPI/KOSDAQ sell tax) plus
+///   15.4% of a positive gain (배당소득세 14% + 지방소득세 1.4%, withheld on at
+///   most the gain of a taxable ETF/ETN).
+/// - US sell charges: SEC 0.00206% of gross rounded up to a cent (the four
+///   brokers do not pass FINRA TAF through).
+pub(super) fn unconfirmed_cost_bound(us: bool, scale: u64, gross: u64, gain: i64, fee_unknown: bool, tax_unknown: bool) -> u64 {
+    let ceil = |numerator: u128, denominator: u128| numerator.div_ceil(denominator);
+    let gross = u128::from(gross);
+    let mut bound: u128 = 0;
+    if fee_unknown {
+        bound += ceil(gross * 5, 1_000);
+    }
+    if tax_unknown {
+        if us {
+            let cent = u128::from(scale / 100).max(1);
+            bound += ceil(ceil(gross * 206, 10_000_000), cent).max(1) * cent;
+        } else {
+            bound += ceil(gross * 2, 1_000) + ceil(u128::from(gain.max(0) as u64) * 154, 1_000);
+        }
+    }
+    u64::try_from(bound).unwrap_or(u64::MAX)
+}
+
 fn venue_axis(value: &str) -> Option<&'static str> {
     match value.trim().to_ascii_uppercase().as_str() {
         "KRX" | "J" => Some("KRX"),
@@ -349,6 +381,17 @@ impl JobCostPolicy {
     /// Whether the gateway schedule is needed at all (some rate not user-entered).
     pub(super) fn needs_schedule(&self) -> bool {
         self.commission_override.is_none() || self.tax_override.is_none()
+    }
+
+    /// Short fact for a held buy (commission unknown).
+    pub(super) fn hold_reason(&self, code: &str) -> &'static str {
+        let Some(items) = self.schedule.as_ref() else {
+            return "비용표 조회 실패 · 매수 보류";
+        };
+        match items.get(&code.trim().to_ascii_uppercase()) {
+            Some(item) if item.schedule.is_some() => "수수료 요율 없음 · 매수 보류",
+            _ => "종목 분류 없음 · 매수 보류",
+        }
     }
 
     pub(super) fn with_schedule(mut self, response: OrderScheduleResponse) -> Self {
@@ -531,6 +574,18 @@ mod tests {
     }
 
     #[test]
+    fn unconfirmed_cost_bound_is_conservative() {
+        // KR: 0.20% of 1,000,000 + 15.4% of a 100,000 gain.
+        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, 100_000, false, true), 2_000 + 15_400);
+        // KR commission unknown only: 0.5%.
+        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, -5, true, false), 5_000);
+        // US $1,000 (ledger 1e-4): SEC 0.0206 rounds up to $0.03; a $1 sell still owes a cent.
+        assert_eq!(unconfirmed_cost_bound(true, 10_000, 10_000_000, 0, false, true), 300);
+        assert_eq!(unconfirmed_cost_bound(true, 10_000, 10_000, 0, false, true), 100);
+        assert_eq!(unconfirmed_cost_bound(false, 1, 1_000_000, 0, false, false), 0);
+    }
+
+    #[test]
     fn exact_decimal_rules_cap_and_rounding() {
         let notional = Q::new(123_456, 100); // 1,234.56
         assert_eq!(charge_amount(&charge("0.0025", "half_up", "0.01"), notional, Q::new(1, 1)).map(|q| (q.n, q.d)), Some((309, 100)));
@@ -570,5 +625,11 @@ mod tests {
         assert_eq!((outcome.fill.fee_amount, outcome.fill.tax_amount), (None, None));
         assert_eq!(outcome.fill.note.as_deref(), Some("비용 미확인"));
         assert_eq!(row.strategy_qty, Some(0), "the sell itself still applies");
+        // F3: PnL keeps confirmed amounts (gross 700,000 - cost 700,000 = 0); the
+        // unknown part is a reserve (0.5% + 0.2% of gross, no gain) that makes
+        // the trade a loss for the breakers instead of a 0-cost win.
+        assert_eq!(outcome.fill.realized_pnl, Some(0));
+        assert_eq!(row.strategy_cost_reserve, Some(3_500 + 1_400));
+        assert_eq!((row.strategy_winning_trades, row.strategy_losing_trades), (0, 1));
     }
 }

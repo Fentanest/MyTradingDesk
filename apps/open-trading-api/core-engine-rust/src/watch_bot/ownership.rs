@@ -651,6 +651,7 @@ fn overwrite_accounting_fields(row: &mut WatchBotStockRuntime, accounting: &Watc
     row.strategy_cost_amount = accounting.strategy_cost_amount;
     row.strategy_market_value = accounting.strategy_market_value;
     row.strategy_realized_pnl = accounting.strategy_realized_pnl;
+    row.strategy_cost_reserve = accounting.strategy_cost_reserve;
     row.strategy_unrealized_pnl = accounting.strategy_unrealized_pnl;
     row.strategy_closed_trades = accounting.strategy_closed_trades;
     row.strategy_winning_trades = accounting.strategy_winning_trades;
@@ -663,6 +664,7 @@ fn reset_accounting_fields(row: &mut WatchBotStockRuntime) {
     row.strategy_cost_amount = Some(0);
     row.strategy_market_value = Some(0);
     row.strategy_realized_pnl = Some(0);
+    row.strategy_cost_reserve = None;
     row.strategy_unrealized_pnl = Some(0);
     row.strategy_closed_trades = 0;
     row.strategy_winning_trades = 0;
@@ -1823,6 +1825,7 @@ pub(super) fn admit_ownership_symbol(
                 accounting.exchange = runtime.exchange.clone();
                 accounting.exchange_name = runtime.exchange_name.clone();
                 accounting.strategy_realized_pnl = runtime.strategy_realized_pnl;
+                accounting.strategy_cost_reserve = runtime.strategy_cost_reserve;
                 accounting.strategy_closed_trades = runtime.strategy_closed_trades;
                 accounting.strategy_winning_trades = runtime.strategy_winning_trades;
                 accounting.strategy_losing_trades = runtime.strategy_losing_trades;

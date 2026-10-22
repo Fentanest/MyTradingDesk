@@ -3,12 +3,15 @@ package handlers
 // AU-W-COST-F1: watch-bot order cost schedule. The core cannot form an
 // account_ref, so it names the executing broker and the gateway applies that
 // broker's portfolio account pricing (account-type profile, user overrides,
-// observed commission) exactly as the portfolio projection does. A broker with
-// no portfolio account has nothing to override and uses the official default.
-// Two accounts of one broker are ambiguous (409): the caller treats it as
-// unknown. Symbols are classified from the same core-owned masters.
+// observed commission) exactly as the portfolio projection does. AU-W-COST-F3
+// (coordinator decision b): when the latest overview lacks the broker, an older
+// cached overview, then the broker's saved overlay, then the official default
+// answer, and the response names that basis, so a fresh install or a failed
+// refresh never stops buying. Two accounts of one broker stay ambiguous (409).
+// Symbols are classified from the same core-owned masters (shared cache).
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -29,9 +32,12 @@ type orderScheduleItemDTO struct {
 }
 
 type orderScheduleDTO struct {
-	Broker          string                 `json:"broker"`
-	Market          string                 `json:"market"`
-	AccountStatus   string                 `json:"account_status"`
+	Broker        string `json:"broker"`
+	Market        string `json:"market"`
+	AccountStatus string `json:"account_status"`
+	// latest | previous (older cached overview) | saved_settings (the broker's
+	// saved overlay without an overview account) | official_default.
+	Basis           string                 `json:"basis"`
 	PricingRevision string                 `json:"pricing_revision"`
 	CalculatedAt    string                 `json:"calculated_at"`
 	Items           []orderScheduleItemDTO `json:"items"`
@@ -67,47 +73,37 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 		return errJSON(c, fiber.StatusServiceUnavailable, "pricing runtime unavailable")
 	}
 	defer release()
-	cache, found := bundle.Refresh.Latest()
-	if !found {
-		// Without the account list a saved override cannot be ruled out.
-		return errJSON(c, fiber.StatusServiceUnavailable, "latest portfolio overview is unavailable")
-	}
-	matches := []portfoliomodel.Account{}
-	for _, account := range cache.Overview.Accounts {
-		if strings.EqualFold(account.Broker, broker) {
-			matches = append(matches, account)
-		}
-	}
-	if len(matches) > 1 {
-		return errJSON(c, fiber.StatusConflict, "broker has more than one portfolio account")
-	}
-	for _, failure := range cache.Overview.Errors {
-		// This broker's account read failed: its saved settings are unknown.
-		if len(matches) == 0 && (failure.Broker == "" || strings.EqualFold(failure.Broker, broker)) {
-			return errJSON(c, fiber.StatusServiceUnavailable, "portfolio account list is incomplete")
-		}
-	}
 	contract := bundle.PricingContract
-	result := orderScheduleDTO{Broker: broker, Market: strings.ToUpper(market), AccountStatus: "none", PricingRevision: contract.Revision(), CalculatedAt: calculatedAt.Format(time.RFC3339Nano), Items: []orderScheduleItemDTO{}}
+	result := orderScheduleDTO{Broker: broker, Market: strings.ToUpper(market), AccountStatus: "none", Basis: "official_default", PricingRevision: contract.Revision(), CalculatedAt: calculatedAt.Format(time.RFC3339Nano), Items: []orderScheduleItemDTO{}}
+	choice, status := orderScheduleAccount(bundle.Refresh, bundle.PricingSettings, broker)
+	switch status {
+	case fiber.StatusConflict:
+		return errJSON(c, status, "broker has more than one pricing account")
+	case fiber.StatusServiceUnavailable:
+		// A saved overlay exists but cannot be read: user input is unknown.
+		return errJSON(c, status, "saved pricing settings are unreadable")
+	}
 	accountType := ""
 	var observed *pricingmodel.ObservedCommissionRate
-	if len(matches) == 1 {
-		account := matches[0]
-		bundle.PricingSettings.SetKnownAccountsPinned(knownAccountsFromRefresh(bundle.Refresh))
-		resolved, _, err := bundle.PricingSettings.ResolvedContract(account.AccountRef)
+	if choice.ref != "" {
+		resolved, _, err := bundle.PricingSettings.ResolvedContract(choice.ref)
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, "pricing settings are unavailable")
 		}
-		revision, err := bundle.PricingSettings.Revision(account.AccountRef)
+		revision, err := bundle.PricingSettings.Revision(choice.ref)
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, "pricing revision is unavailable")
 		}
-		if overlay, _, err := bundle.PricingSettings.Read(account.AccountRef); err == nil && overlay.PricingProfile != nil {
+		if overlay, _, err := bundle.PricingSettings.Read(choice.ref); err == nil && overlay.PricingProfile != nil {
 			accountType = overlay.PricingProfile.AccountType
 		}
-		contract, observed = resolved, observedAccountCommission(account, market)
+		if choice.account != nil {
+			observed = observedAccountCommission(*choice.account, market)
+		}
+		contract = resolved
 		result.AccountStatus, result.PricingRevision = "selected", revision
 	}
+	result.Basis = choice.basis
 	holdings := make([]portfoliomodel.Holding, len(symbols))
 	for index, symbol := range symbols {
 		holdings[index] = portfoliomodel.Holding{Market: market, Symbol: symbol}
@@ -125,4 +121,48 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 		result.Items = append(result.Items, item)
 	}
 	return c.JSON(successEnvelope("PRICING-ORDER-SCHEDULE", result))
+}
+
+type orderScheduleChoice struct {
+	basis   string
+	ref     string
+	account *portfoliomodel.Account
+}
+
+func orderScheduleAccount(refresh *portfoliomodel.RefreshCoordinator, settings *pricingmodel.Store, broker string) (orderScheduleChoice, int) {
+	caches := []portfoliomodel.OverviewCache{}
+	for _, mode := range []portfoliomodel.RefreshMode{portfoliomodel.RefreshFastBalance, portfoliomodel.RefreshDailyFull} {
+		if cache, ok := refresh.Cached(mode); ok {
+			caches = append(caches, cache)
+		}
+	}
+	sort.Slice(caches, func(i, j int) bool { return caches[i].CompletedAt.After(caches[j].CompletedAt) })
+	for index, cache := range caches {
+		matches := []portfoliomodel.Account{}
+		for _, account := range cache.Overview.Accounts {
+			if strings.EqualFold(account.Broker, broker) {
+				matches = append(matches, account)
+			}
+		}
+		if len(matches) > 1 {
+			return orderScheduleChoice{}, fiber.StatusConflict
+		}
+		if len(matches) == 1 {
+			basis := "latest"
+			if index > 0 {
+				basis = "previous"
+			}
+			return orderScheduleChoice{basis: basis, ref: matches[0].AccountRef, account: &matches[0]}, 0
+		}
+	}
+	refs, err := settings.OverlayRefsForBroker(broker)
+	switch {
+	case err != nil:
+		return orderScheduleChoice{}, fiber.StatusServiceUnavailable
+	case len(refs) > 1:
+		return orderScheduleChoice{}, fiber.StatusConflict
+	case len(refs) == 1:
+		return orderScheduleChoice{basis: "saved_settings", ref: refs[0]}, 0
+	}
+	return orderScheduleChoice{basis: "official_default"}, 0
 }

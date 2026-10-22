@@ -74,7 +74,9 @@ pub(super) fn apply_strategy_fill_to_row(
     match side {
         Side::Buy => {
             let gross_amount = quantity.saturating_mul(effective_price);
-            let fee_amount = settings.fee_amount(gross_amount, quantity).unwrap_or_default();
+            let known_fee = settings.fee_amount(gross_amount, quantity);
+            let fee_amount = known_fee.unwrap_or_default();
+            add_cost_reserve(row, super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, 0, known_fee.is_none(), false));
             let amount = gross_amount.saturating_add(fee_amount);
             let next_qty = previous_qty.saturating_add(quantity);
             let next_cost = previous_cost.saturating_add(amount);
@@ -101,10 +103,16 @@ pub(super) fn apply_strategy_fill_to_row(
             filled_quantity = closable_qty;
             if closable_qty > 0 {
                 let closed_cost = sold_cost(previous_cost, closable_qty, previous_qty);
-                let fee_amount = settings.fee_amount(gross_amount, closable_qty).unwrap_or_default();
-                let tax_amount = settings.sell_tax_amount(gross_amount, closable_qty).unwrap_or_default();
+                let known_fee = settings.fee_amount(gross_amount, closable_qty);
+                let known_tax = settings.sell_tax_amount(gross_amount, closable_qty);
+                let fee_amount = known_fee.unwrap_or_default();
+                let tax_amount = known_tax.unwrap_or_default();
                 let net_amount = gross_amount.saturating_sub(fee_amount.saturating_add(tax_amount));
+                // Realized PnL holds confirmed amounts only; the unknown part is
+                // a separate reserve that the win/loss count and breakers honor.
                 let pnl = net_amount as i64 - closed_cost as i64;
+                let reserve = super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, pnl, known_fee.is_none(), known_tax.is_none());
+                add_cost_reserve(row, reserve);
                 let remaining_qty = previous_qty.saturating_sub(closable_qty);
                 let remaining_cost = previous_cost.saturating_sub(closed_cost);
                 row.strategy_qty = Some(remaining_qty);
@@ -117,7 +125,7 @@ pub(super) fn apply_strategy_fill_to_row(
                 let total_realized = row.strategy_realized_pnl.unwrap_or_default() + pnl;
                 row.strategy_realized_pnl = Some(total_realized);
                 row.strategy_closed_trades = row.strategy_closed_trades.saturating_add(1);
-                if pnl >= 0 {
+                if pnl - reserve as i64 >= 0 {
                     row.strategy_winning_trades = row.strategy_winning_trades.saturating_add(1);
                 } else {
                     row.strategy_losing_trades = row.strategy_losing_trades.saturating_add(1);
@@ -201,4 +209,11 @@ pub(super) fn apply_strategy_fill_to_row(
 pub(super) fn sold_cost(cost: u64, qty: u64, owned: u64) -> u64 {
     if owned == 0 { return 0; }
     ((u128::from(cost) * u128::from(qty) + u128::from(owned) / 2) / u128::from(owned)) as u64
+}
+
+/// AU-W-COST-F3: accumulate the conservative bound of unresolved fill costs.
+pub(super) fn add_cost_reserve(row: &mut WatchBotStockRuntime, reserve: u64) {
+    if reserve > 0 {
+        row.strategy_cost_reserve = Some(row.strategy_cost_reserve.unwrap_or_default().saturating_add(reserve));
+    }
 }

@@ -25,7 +25,6 @@ import (
 	"math"
 	"math/big"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1210,12 +1209,11 @@ func exactDecimalDifference(gross, net, currency string) (string, bool) {
 // Both masters are core-owned shared snapshots. Search seeds and feed subscription
 // membership are not classification evidence. Enrich only after both markets have
 // been collected, so every broker's overseas holdings reach the same adapter.
+// AU-W-COST-F3: both masters come from the shared mtime caches (catalog_stores.go);
+// only a list that matches the current file counts, as with a direct read.
 func enrichPortfolioHoldings(dataRoot string, holdings []portfoliomodel.Holding) {
-	var domestic []Symbol
-	raw, krErr := os.ReadFile((&symbolStore{root: dataRoot}).path())
-	if krErr == nil {
-		krErr = json.Unmarshal(raw, &domestic)
-	}
+	stores := sharedCatalogStores(dataRoot)
+	domestic, krErr := stores.kr.loadCurrent()
 	kr := make(map[string]Symbol, len(domestic))
 	for _, row := range domestic {
 		code := normalizeStockCode(row.Code)
@@ -1224,7 +1222,7 @@ func enrichPortfolioHoldings(dataRoot string, holdings []portfoliomodel.Holding)
 		}
 		kr[code] = row
 	}
-	usRows := newUSSymbolStore(dataRoot).load()
+	usRows := stores.us.loadCurrent()
 	us := make(map[string]usSymbol, len(usRows))
 	for _, row := range usRows {
 		code := row.Symbol

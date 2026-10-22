@@ -76,6 +76,8 @@ export interface WatchBotAnalyticsReport {
       totalTaxes: number;
       /** 체결은 있는데 수수료·매도 세금을 확인하지 못한 건수(합계에서 빠져 있음). */
       costUnconfirmedFills: number;
+      /** 그 미확인 비용의 보수적 상한 합(코어 장부 strategy_cost_reserve). */
+      costUnconfirmedReserve: number;
       totalSlippage: number;
       portfolioTurnoverPct: number | null;
       drawdownRecoveryPoints: number | null;
@@ -542,6 +544,7 @@ export function buildWatchBotAnalyticsReport(
         totalFees,
         totalTaxes,
         costUnconfirmedFills,
+        costUnconfirmedReserve: (job.stocks || []).reduce((sum, stock) => sum + (stock.strategy_cost_reserve || 0), 0),
         totalSlippage,
         portfolioTurnoverPct:
           averageEquity != null && averageEquity > 0

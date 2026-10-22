@@ -21,7 +21,7 @@ import (
 // RegisterSymbols wires /api/symbols/* endpoints.
 // Symbols catalog is loaded from DataRoot/shared/catalog/kr/symbols.json.
 func RegisterSymbols(g fiber.Router, d *Deps) {
-	store := &symbolStore{root: d.DataRoot}
+	store := sharedCatalogStores(d.DataRoot).kr
 	overseasStore := &lsOverseasSymbolStore{root: d.DataRoot, client: d.LS}
 	// Warm the default master without making startup or a search wait for LS.
 	_, _, _, _ = overseasStore.load(context.Background(), "prod", "US", "0")

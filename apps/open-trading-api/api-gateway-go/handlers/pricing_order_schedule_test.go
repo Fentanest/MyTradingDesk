@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 
 	"github.com/gofiber/fiber/v2"
 	pricingmodel "github.com/koreainvestment/open-trading-api/api-gateway-go/pricing"
@@ -94,5 +97,51 @@ func TestOrderScheduleAppliesAccountOverlayAndLeavesUnpublishedProductsUnknown(t
 	}
 	if status, _ := get("broker=other&market=kr&symbols=005930"); status != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid broker status=%d", status)
+	}
+}
+
+// AU-W-COST-F3 (coordinator decision b): a missing or failed overview never
+// stops buying — older overview, then saved settings, then official default,
+// and the response names the basis used.
+func TestOrderScheduleFallsBackAndNamesItsBasis(t *testing.T) {
+	deps, _, accountRef := pricingFixtureDeps(t)
+	basis := func(d *Deps, broker string) (int, string, string) {
+		app := fiber.New()
+		RegisterPortfolioPublic(app.Group("/api/portfolio"), d)
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/order-schedule?broker="+broker+"&market=kr&symbols=005930", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var envelope struct {
+			Data orderScheduleDTO `json:"data"`
+		}
+		_ = json.NewDecoder(response.Body).Decode(&envelope)
+		return response.StatusCode, envelope.Data.Basis, envelope.Data.AccountStatus
+	}
+	if status, got, account := basis(deps, "kiwoom"); status != 200 || got != "latest" || account != "selected" {
+		t.Fatalf("latest: %d %s %s", status, got, account)
+	}
+	// A newer refresh that failed for the broker: the older overview's account answers.
+	latest, _ := deps.PortfolioRefresh.Latest()
+	failed := latest
+	failed.Mode, failed.CompletedAt = portfoliomodel.RefreshDailyFull, latest.CompletedAt.Add(time.Minute)
+	failed.Overview.Accounts = nil
+	failed.Overview.Errors = []portfoliomodel.AccountError{{Broker: "kiwoom", ErrorClass: "broker_rejected"}}
+	deps.PortfolioRefresh.SeedCachePinned(failed)
+	if status, got, account := basis(deps, "kiwoom"); status != 200 || got != "previous" || account != "selected" {
+		t.Fatalf("previous: %d %s %s", status, got, account)
+	}
+	// No overview at all: a saved overlay of the broker, else the official default.
+	if _, err := deps.PricingSettings.SavePatch(accountRef, "kiwoom", "kiwoom.kr.stock.krx", map[string]string{"/notional_rate": "0.0001"}); err != nil {
+		t.Fatal(err)
+	}
+	empty := *deps
+	empty.PortfolioRefresh = portfoliomodel.NewRefreshCoordinator(deps.Portfolio, portfoliomodel.NewOverviewStore(t.TempDir()), time.Now)
+	if status, got, account := basis(&empty, "kiwoom"); status != 200 || got != "saved_settings" || account != "selected" {
+		t.Fatalf("saved settings: %d %s %s", status, got, account)
+	}
+	if status, got, account := basis(&empty, "toss"); status != 200 || got != "official_default" || account != "none" {
+		t.Fatalf("official default: %d %s %s", status, got, account)
 	}
 }

@@ -541,7 +541,7 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) ([]fiber.Map, error) {
 				return nil, err
 			}
 		}
-		orders = append(orders, fiber.Map{
+		order := fiber.Map{
 			"order_no":            mapFirstString(item, "ord_no", "order_no"),
 			"stock_code":          normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":          mapFirstString(item, "stk_nm", "stock_name"),
@@ -556,9 +556,24 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) ([]fiber.Map, error) {
 			"order_time":          mapFirstString(item, "tm", "order_time"),
 			"cancelled":           strings.Contains(mapFirstString(item, "ord_stat", "status"), "취소"),
 			"status":              firstNonEmptyString(mapFirstString(item, "ord_stat", "status"), "filled"),
-		})
+		}
+		// AU-W-COST-F3: ka10076 체결요청 per-order 당일매매수수료/세금 (KRW). Absent
+		// fields stay absent; the watch-bot then keeps its estimate.
+		addSettledOrderCost(order, mapFirstOptionalInt(item, "tdy_trde_cmsn"), mapFirstOptionalInt(item, "tdy_trde_tax"))
+		orders = append(orders, order)
 	}
 	return orders, nil
+}
+
+// addSettledOrderCost adds the broker's per-order settled commission and tax
+// (whole KRW) when the response carries them.
+func addSettledOrderCost(order fiber.Map, fee, tax any) {
+	if value, ok := fee.(int); ok {
+		order["fee_amount"] = max(value, -value)
+	}
+	if value, ok := tax.(int); ok {
+		order["tax_amount"] = max(value, -value)
+	}
 }
 
 // Shared broker field-pick helpers: walk a raw map trying each candidate key in

@@ -718,7 +718,12 @@ impl WatchBotManager {
                 )
                 .await
                 {
-                    Ok(schedule) => execution_settings.costs = execution_settings.costs.with_schedule(schedule),
+                    Ok(schedule) => {
+                        if schedule.data.basis != "latest" {
+                            tracing::info!(job = %updated.config.id, basis = %schedule.data.basis, "watch-bot cost schedule basis");
+                        }
+                        execution_settings.costs = execution_settings.costs.with_schedule(schedule)
+                    }
                     Err(reason) => tracing::warn!(job = %updated.config.id, %reason, "watch-bot cost schedule unavailable"),
                 }
             }
@@ -1088,8 +1093,14 @@ impl WatchBotManager {
         let portfolio_limits =
             super::portfolio_risk::PortfolioRiskLimits::from_config(&updated.config);
         let portfolio_gate = if portfolio_limits.any_enabled() {
+            // AU-W-COST-F3: unresolved fill costs are not 0 for the breakers —
+            // their conservative bound comes off the equity they compare.
+            let cost_reserve = next_rows
+                .iter()
+                .map(|row| row.strategy_cost_reserve.unwrap_or_default())
+                .fold(0u64, u64::saturating_add);
             let risk_state = super::portfolio_risk::PortfolioRiskState {
-                equity: updated.performance.current_equity,
+                equity: updated.performance.current_equity.saturating_sub(cost_reserve),
                 day_start_equity: updated.performance.day_start_equity,
                 peak_equity: updated.performance.peak_equity,
                 consecutive_losses: updated.performance.consecutive_losses,
@@ -2720,7 +2731,7 @@ impl WatchBotManager {
                     // AU-W-COST: an unknown commission or sell charge is never
                     // assumed 0. New buys wait; sells and exits continue.
                     if !candidate_costs.buy_allowed() {
-                        record_blocked_attempt(row, candidate.signal_label, "cost_unconfirmed", "비용 미확인 · 매수 보류");
+                        record_blocked_attempt(row, candidate.signal_label, "cost_unconfirmed", execution_settings.costs.hold_reason(&candidate.stock_code));
                         remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
                         continue;
                     }

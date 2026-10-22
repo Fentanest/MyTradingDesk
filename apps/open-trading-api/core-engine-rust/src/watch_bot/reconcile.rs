@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::graph_runtime::state::{apply_graph_state_updates, sync_builtin_state_from_fill};
 
-use super::execution_types::cost_unknown_note;
+use super::execution_types::{cost_unknown_note, settled_cost_note};
 use super::ledger::StrategyFillOutcome;
 use super::lifecycle::now_rfc3339;
 use super::{
@@ -397,13 +397,31 @@ pub(super) fn reconcile_live_fill_records(
         let actual_price = derive_order_history_price(history, previous_reference_price);
         let fill_costs = costs.for_stock(&fill.stock_code, fill.venue.as_deref());
         let is_sell = fill.side.eq_ignore_ascii_case("SELL");
-        let breakdown = actual_fill_breakdown(
+        let mut breakdown = actual_fill_breakdown(
             is_sell,
             actual_quantity,
             actual_price,
             history.total_filled_amount.max(fill.gross_amount.unwrap_or_default()),
             &fill_costs,
         );
+        let mut estimated = is_sell && fill_costs.sell_estimated;
+        // AU-W-COST-F3: a broker-settled per-order cost replaces the estimate
+        // (never added to it). Only KRW history rows carry it (scale 1).
+        let settled = fill_costs.scale == 1 && history.fee_amount.is_some() && (!is_sell || history.tax_amount.is_some());
+        if settled {
+            breakdown.fee_amount = history.fee_amount;
+            breakdown.tax_amount = if is_sell { history.tax_amount } else { Some(history.tax_amount.unwrap_or_default()) };
+            estimated = false;
+        } else if actual_quantity == fill.quantity {
+            // A cost unresolved this cycle (e.g. the schedule read failed) does
+            // not erase the amount already recorded for the same quantity.
+            breakdown.fee_amount = breakdown.fee_amount.or(fill.fee_amount);
+            breakdown.tax_amount = breakdown.tax_amount.or(fill.tax_amount);
+        }
+        breakdown.total_amount = breakdown
+            .gross_amount
+            .saturating_add(breakdown.fee_amount.unwrap_or_default())
+            .saturating_add(breakdown.tax_amount.unwrap_or_default());
 
         if fill.stock_name.trim().is_empty() && !history.stock_name.trim().is_empty() {
             fill.stock_name = history.stock_name.clone();
@@ -415,7 +433,10 @@ pub(super) fn reconcile_live_fill_records(
         fill.gross_amount = Some(breakdown.gross_amount);
         fill.fee_amount = breakdown.fee_amount;
         fill.tax_amount = breakdown.tax_amount;
-        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount, is_sell && fill_costs.sell_estimated);
+        fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount, estimated);
+        if settled {
+            fill.note = settled_cost_note(fill.note.take());
+        }
         fill.slippage_amount = Some(
             previous_reference_price
                 .abs_diff(actual_price)
@@ -452,6 +473,7 @@ pub(super) fn apply_reconciled_fill_to_row(
 
     match side {
         Side::Buy => {
+            super::ledger::add_cost_reserve(row, super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross_amount, 0, fill.fee_amount.is_none(), false));
             let total_cost = gross_amount
                 .saturating_add(fee_amount)
                 .saturating_add(tax_amount);
@@ -482,6 +504,9 @@ pub(super) fn apply_reconciled_fill_to_row(
             let remaining_qty = previous_qty.saturating_sub(closable_qty);
             let remaining_cost = previous_cost.saturating_sub(closed_cost);
             let pnl = net_amount as i64 - closed_cost as i64;
+            // Confirmed amounts only; unknown components become a reserve.
+            let reserve = super::cost_schedule::unconfirmed_cost_bound(money.is_us(), money.scale, gross, pnl, fill.fee_amount.is_none(), fill.tax_amount.is_none());
+            super::ledger::add_cost_reserve(row, reserve);
 
             row.strategy_qty = Some(remaining_qty);
             row.strategy_cost_amount = Some(remaining_cost);
@@ -492,7 +517,7 @@ pub(super) fn apply_reconciled_fill_to_row(
             };
             row.strategy_realized_pnl = Some(row.strategy_realized_pnl.unwrap_or_default() + pnl);
             row.strategy_closed_trades = row.strategy_closed_trades.saturating_add(1);
-            if pnl >= 0 {
+            if pnl - reserve as i64 >= 0 {
                 row.strategy_winning_trades = row.strategy_winning_trades.saturating_add(1);
             } else {
                 row.strategy_losing_trades = row.strategy_losing_trades.saturating_add(1);
@@ -823,6 +848,37 @@ mod tests {
         assert!(order_identity("", "141", "AAPL").is_none());
     }
 
+
+    // AU-W-COST-F3: a settled per-order cost replaces the estimate (no double
+    // count); a cycle that cannot resolve costs keeps the recorded amount.
+    #[test]
+    fn settled_cost_replaces_estimate_and_unresolved_cycle_keeps_recorded() {
+        let mut fill = intent("12345");
+        fill.side = "SELL".into();
+        let mut order = GatewayOrderHistoryOrder {
+            order_no: "1001".into(),
+            stock_code: "005930".into(),
+            order_date: "20260825".into(),
+            order_qty: 5,
+            filled_qty: 5,
+            avg_price: 70000,
+            total_filled_amount: 350_000,
+            ..Default::default()
+        };
+        let estimate = super::super::cost_schedule::JobCostPolicy::explicit(0.015, 0.2, 0.0);
+        reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &estimate);
+        assert_eq!((fill.fee_amount, fill.tax_amount, fill.amount), (Some(52), Some(700), 350_752));
+        order.fee_amount = Some(50);
+        order.tax_amount = Some(700);
+        reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &estimate);
+        assert_eq!((fill.fee_amount, fill.tax_amount, fill.amount), (Some(50), Some(700), 350_750));
+        assert_eq!(fill.note.as_deref(), Some("증권사 정산 비용"));
+        order.fee_amount = None;
+        order.tax_amount = None;
+        let unread = super::super::cost_schedule::JobCostPolicy::default();
+        reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &unread);
+        assert_eq!((fill.fee_amount, fill.tax_amount), (Some(50), Some(700)));
+    }
 
     fn intent(account: &str) -> WatchBotFill {
         WatchBotFill {

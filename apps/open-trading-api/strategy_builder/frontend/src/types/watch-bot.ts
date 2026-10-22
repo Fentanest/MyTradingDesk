@@ -382,6 +382,8 @@ export interface WatchBotStockRuntime extends WatchBotProtection {
   strategy_cost_amount?: number | null;
   strategy_market_value?: number | null;
   strategy_realized_pnl?: number | null;
+  /** 해결 못 한 체결 비용의 보수적 상한(실현손익과 별도, 손실 서킷에 반영). */
+  strategy_cost_reserve?: number | null;
   strategy_unrealized_pnl?: number | null;
   strategy_closed_trades: number;
   strategy_winning_trades: number;

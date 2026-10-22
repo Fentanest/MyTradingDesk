@@ -123,3 +123,15 @@ pub(super) struct PendingOrderCandidate {
     /// missing. Used to gate limit live orders off a stale reference price.
     pub(super) price_is_live: bool,
 }
+
+/// AU-W-COST-F3: the broker's settled cost replaced the estimate; earlier
+/// estimate/unknown labels no longer describe the recorded amounts.
+pub(super) fn settled_cost_note(note: Option<String>) -> Option<String> {
+    let kept = note
+        .unwrap_or_default()
+        .split(" · ")
+        .filter(|part| !part.trim().is_empty() && *part != "비용 미확인" && *part != "예상 비용 포함" && *part != "증권사 정산 비용")
+        .collect::<Vec<_>>()
+        .join(" · ");
+    Some(if kept.is_empty() { "증권사 정산 비용".to_string() } else { format!("{kept} · 증권사 정산 비용") })
+}

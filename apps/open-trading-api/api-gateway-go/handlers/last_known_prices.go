@@ -197,7 +197,7 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 	} else if market == "us" && axis == string(ussession.Regular) {
 		end = ussession.TradingDateAt(now)
 		if exchange == "" && d != nil {
-			for _, symbol := range newUSSymbolStore(d.DataRoot).load() {
+			for _, symbol := range sharedCatalogStores(d.DataRoot).us.load() {
 				if strings.EqualFold(symbol.Symbol, code) {
 					exchange = symbol.Exchange
 					break

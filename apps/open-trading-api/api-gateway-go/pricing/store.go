@@ -626,6 +626,35 @@ func (store *Store) writeUnlocked(overlay Overlay) error {
 	return writeJSONAtomically(directory, filepath.Base(store.overlayPath(overlay.AccountRef)), overlay)
 }
 
+// OverlayRefsForBroker lists saved overlays of one broker that carry user input
+// (overrides or an account-type profile). Used when no overview names the account.
+func (store *Store) OverlayRefsForBroker(broker string) ([]string, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	entries, err := os.ReadDir(filepath.Join(store.root, "accounts"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	refs := []string{}
+	for _, entry := range entries {
+		if !entry.IsDir() || !accountRefPattern.MatchString(entry.Name()) {
+			continue
+		}
+		overlay, err := store.readUnlocked(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(overlay.Broker, broker) && (len(overlay.Overrides) > 0 || overlay.PricingProfile != nil) {
+			refs = append(refs, overlay.AccountRef)
+		}
+	}
+	sort.Strings(refs)
+	return refs, nil
+}
+
 func (store *Store) overlayPath(accountRef string) string {
 	return filepath.Join(store.root, "accounts", accountRef, "cost-pricing-overrides.json")
 }

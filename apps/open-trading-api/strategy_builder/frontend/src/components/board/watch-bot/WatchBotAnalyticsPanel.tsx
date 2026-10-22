@@ -308,7 +308,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
               수수료 {formatMoney(report.metrics.other.totalFees, job.currency)} · 세금{" "}
               {formatMoney(report.metrics.other.totalTaxes, job.currency)}
               {report.metrics.other.costUnconfirmedFills > 0
-                ? ` (비용 미확인 ${report.metrics.other.costUnconfirmedFills}건 제외)`
+                ? ` (비용 미확인 ${report.metrics.other.costUnconfirmedFills}건 제외 · 최대 ${formatMoney(report.metrics.other.costUnconfirmedReserve, job.currency)})`
                 : ""}{" "}
               · 슬리피지{" "}
               {formatMoney(report.metrics.other.totalSlippage, job.currency)} · 회전율{" "}

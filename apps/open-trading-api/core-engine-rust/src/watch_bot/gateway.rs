@@ -494,6 +494,9 @@ pub(super) async fn fetch_gateway_overseas_order_history(
                     cancelled: status.contains("취소")
                         || status.to_ascii_lowercase().contains("cancel"),
                     status,
+                    // Overseas history has no settled cost field: estimate kept.
+                    fee_amount: None,
+                    tax_amount: None,
                 },
             );
         }
@@ -648,6 +651,9 @@ pub(super) async fn fetch_gateway_overseas_account(
                     order_date: loose_string(row.get("ord_dt")),
                     cancelled,
                     status,
+                    // Overseas history has no settled cost field: estimate kept.
+                    fee_amount: None,
+                    tax_amount: None,
                 },
             );
         }

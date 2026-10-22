@@ -1359,6 +1359,11 @@ pub struct WatchBotStockRuntime {
     pub strategy_market_value: Option<u64>,
     #[serde(default)]
     pub strategy_realized_pnl: Option<i64>,
+    /// AU-W-COST-F3: conservative upper bound (ledger units) of fill costs that
+    /// could not be resolved. Kept apart from realized PnL (unknown is not 0)
+    /// and subtracted from equity by the loss breakers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_cost_reserve: Option<u64>,
     #[serde(default)]
     pub strategy_unrealized_pnl: Option<i64>,
     #[serde(default)]
