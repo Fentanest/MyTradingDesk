@@ -196,7 +196,7 @@ func rejectDomesticAftermarketETP(cap OrderCapability, dataRoot, stockCode strin
 	if cap.Venues["krx"].Phase != "krx_aftermarket" {
 		return nil
 	}
-	list, err := (&symbolStore{root: dataRoot}).load()
+	list, err := sharedCatalogStores(dataRoot).kr.loadCurrent()
 	if err != nil {
 		return fiber.NewError(422, "domestic_instrument_classification_unavailable")
 	}

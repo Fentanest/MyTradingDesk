@@ -12,6 +12,9 @@ package handlers
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -82,13 +85,28 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 		return errJSON(c, fiber.StatusUnprocessableEntity, "basis_dates are invalid")
 	}
 	bundle, release, acquireErr := acquirePortfolioGeneration(c.UserContext(), deps)
-	if acquireErr != nil || bundle.PricingContract == nil || bundle.PricingSettings == nil || bundle.Refresh == nil {
+	if acquireErr == nil {
+		defer release()
+	}
+	var contract *pricingmodel.Contract
+	choice, status := orderScheduleChoice{basis: "official_default"}, 0
+	switch {
+	case acquireErr == nil && bundle.PricingContract != nil && bundle.PricingSettings != nil && bundle.Refresh != nil:
+		contract = bundle.PricingContract
+		choice, status = orderScheduleAccount(bundle.Refresh, bundle.PricingSettings, broker)
+	case acquireErr == nil && bundle.PricingContract == nil && !pricingOverlaysOnDisk(deps.DataRoot):
+		// AU-W-COST-F5 (r3 N2): the portfolio runtime is not configured (no
+		// HMAC key), so no overview account and no saved settings exist:
+		// decision (b) answers with the official default.
+		official, err := pricingmodel.LoadFile(pricingContractPath())
+		if err != nil {
+			return errJSON(c, fiber.StatusServiceUnavailable, "pricing contract unavailable")
+		}
+		contract = official
+	default:
 		return errJSON(c, fiber.StatusServiceUnavailable, "pricing runtime unavailable")
 	}
-	defer release()
-	contract := bundle.PricingContract
 	result := orderScheduleDTO{Broker: broker, Market: strings.ToUpper(market), AccountStatus: "none", Basis: "official_default", PricingRevision: contract.Revision(), CalculatedAt: calculatedAt.Format(time.RFC3339Nano), Items: []orderScheduleItemDTO{}}
-	choice, status := orderScheduleAccount(bundle.Refresh, bundle.PricingSettings, broker)
 	switch status {
 	case fiber.StatusConflict:
 		return errJSON(c, status, "broker has more than one pricing account")
@@ -182,7 +200,14 @@ func orderScheduleAccount(refresh *portfoliomodel.RefreshCoordinator, settings *
 			return orderScheduleChoice{basis: basis, ref: matches[0].AccountRef, account: &matches[0]}, 0
 		}
 	}
-	refs, err := settings.OverlayRefsForBroker(broker)
+	refs, unreadable, err := settings.OverlayRefsForBroker(broker)
+	for _, ref := range unreadable {
+		// r3 N3: another broker's damaged file is skipped; one that may be
+		// this broker's leaves its user input unknown.
+		if owner := overviewBrokerOf(caches, ref); owner == "" || strings.EqualFold(owner, broker) {
+			err = fmt.Errorf("saved pricing settings are unreadable")
+		}
+	}
 	switch {
 	case err != nil:
 		return orderScheduleChoice{}, fiber.StatusServiceUnavailable
@@ -203,4 +228,25 @@ func orderScheduleGeneralAccount(deps *Deps, broker string) bool {
 	}
 	_, product := acctNumbers(deps.Auth.Config(), "prod")
 	return product == "01"
+}
+
+func overviewBrokerOf(caches []portfoliomodel.OverviewCache, ref string) string {
+	for _, cache := range caches {
+		for _, account := range cache.Overview.Accounts {
+			if account.AccountRef == ref {
+				return account.Broker
+			}
+		}
+	}
+	return ""
+}
+
+// pricingOverlaysOnDisk: some saved account pricing directory exists (or the
+// directory cannot be listed), so user input may exist.
+func pricingOverlaysOnDisk(dataRoot string) bool {
+	entries, err := os.ReadDir(filepath.Join(dataRoot, "settings", "accounts"))
+	if os.IsNotExist(err) {
+		return false
+	}
+	return err != nil || len(entries) > 0
 }

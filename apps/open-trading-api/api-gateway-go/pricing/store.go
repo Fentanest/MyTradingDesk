@@ -628,31 +628,36 @@ func (store *Store) writeUnlocked(overlay Overlay) error {
 
 // OverlayRefsForBroker lists saved overlays of one broker that carry user input
 // (overrides or an account-type profile). Used when no overview names the account.
-func (store *Store) OverlayRefsForBroker(broker string) ([]string, error) {
+//
+// AU-W-COST-F5: an overlay that cannot be read is returned in `unreadable`
+// (its broker is unknown from the file); the caller skips it only when it
+// knows the ref belongs to another broker.
+func (store *Store) OverlayRefsForBroker(broker string) (refs []string, unreadable []string, err error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	entries, err := os.ReadDir(filepath.Join(store.root, "accounts"))
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	refs := []string{}
+	refs = []string{}
 	for _, entry := range entries {
 		if !entry.IsDir() || !accountRefPattern.MatchString(entry.Name()) {
 			continue
 		}
-		overlay, err := store.readUnlocked(entry.Name())
-		if err != nil {
-			return nil, err
+		overlay, readErr := store.readUnlocked(entry.Name())
+		if readErr != nil {
+			unreadable = append(unreadable, entry.Name())
+			continue
 		}
 		if strings.EqualFold(overlay.Broker, broker) && (len(overlay.Overrides) > 0 || overlay.PricingProfile != nil) {
 			refs = append(refs, overlay.AccountRef)
 		}
 	}
 	sort.Strings(refs)
-	return refs, nil
+	return refs, unreadable, nil
 }
 
 func (store *Store) overlayPath(accountRef string) string {

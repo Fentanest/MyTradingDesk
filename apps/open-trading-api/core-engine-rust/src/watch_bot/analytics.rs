@@ -64,6 +64,7 @@ pub(super) fn merge_workspace_performance(
     aggregate.current_equity = aggregate.current_equity.saturating_add(next.current_equity);
     aggregate.cash_balance = aggregate.cash_balance.saturating_add(next.cash_balance);
     aggregate.position_value = aggregate.position_value.saturating_add(next.position_value);
+    aggregate.cost_reserve = aggregate.cost_reserve.saturating_add(next.cost_reserve);
     aggregate.realized_pnl += next.realized_pnl;
     aggregate.unrealized_pnl += next.unrealized_pnl;
     aggregate.total_pnl += next.total_pnl;
@@ -357,6 +358,12 @@ pub(super) fn rebuild_job_performance(
     let new_losses = losing_trades.saturating_sub(previous.losing_trades);
     previous.position_value = position_value;
     previous.current_equity = previous.cash_balance.saturating_add(position_value);
+    // AU-W-COST-F5: the breaker basis is net of the unresolved-cost bound, and
+    // so are its day-start and peak (an old bound is not a new day's loss).
+    previous.cost_reserve = rows
+        .iter()
+        .map(|row| row.strategy_cost_reserve.unwrap_or_default())
+        .fold(0u64, u64::saturating_add);
     // Advance circuit-breaker tracking (peak / day-start equity / loss streak).
     // These fields only feed the opt-in breakers in `portfolio_risk`; jobs with
     // no limits configured are unaffected.
@@ -365,7 +372,7 @@ pub(super) fn rebuild_job_performance(
         previous.day_start_date.as_deref(),
         previous.peak_equity,
         previous.consecutive_losses,
-        previous.current_equity,
+        previous.current_equity.saturating_sub(previous.cost_reserve),
         &super::portfolio_risk::market_date_key(chrono::Utc::now().timestamp(), money),
         new_wins,
         new_losses,

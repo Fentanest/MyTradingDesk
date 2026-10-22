@@ -97,6 +97,7 @@ function normalizePerformance<T extends WatchBotPersistedJob["performance"]>(
     total_pnl: fromLedger(performance.total_pnl, scale),
     day_start_equity: fromLedger(performance.day_start_equity, scale),
     peak_equity: fromLedger(performance.peak_equity, scale),
+    cost_reserve: fromLedger(performance.cost_reserve, scale),
   };
 }
 

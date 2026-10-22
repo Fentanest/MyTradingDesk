@@ -144,4 +144,21 @@ func TestOrderScheduleFallsBackAndNamesItsBasis(t *testing.T) {
 	if status, got, account := basis(&empty, "toss"); status != 200 || got != "official_default" || account != "none" {
 		t.Fatalf("official default: %d %s %s", status, got, account)
 	}
+	// F5 (r3 N3): a damaged overlay of an account the overview names as
+	// another broker is skipped; one of unknown owner keeps 503.
+	if err := os.WriteFile(filepath.Join(deps.DataRoot, "settings", "accounts", accountRef, "cost-pricing-overrides.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, got, _ := basis(deps, "toss"); status != 200 || got != "official_default" {
+		t.Fatalf("other broker's damaged overlay: %d %s", status, got)
+	}
+	if status, _, _ := basis(&empty, "toss"); status != fiber.StatusServiceUnavailable {
+		t.Fatalf("damaged overlay of unknown owner: %d", status)
+	}
+	// F5 (r3 N2): no portfolio runtime (HMAC key not prepared) and no saved
+	// settings on disk: the official default answers.
+	t.Setenv("PRICING_CONTRACT_FILE", "../../contracts/cost-pricing-defaults.json")
+	if status, got, account := basis(&Deps{DataRoot: t.TempDir()}, "kiwoom"); status != 200 || got != "official_default" || account != "none" {
+		t.Fatalf("no runtime: %d %s %s", status, got, account)
+	}
 }

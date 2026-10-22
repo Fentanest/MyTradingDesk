@@ -285,6 +285,8 @@ export interface WatchBotPerformanceSummary {
   day_start_equity?: number | null;
   day_start_date?: string | null;
   peak_equity?: number | null;
+  /** 미확인 비용 상한 합. 서킷 기준 평가금액 = current_equity − cost_reserve(시작·고점도 같은 기준). */
+  cost_reserve?: number | null;
   consecutive_losses?: number | null;
   updated_at?: string | null;
 }

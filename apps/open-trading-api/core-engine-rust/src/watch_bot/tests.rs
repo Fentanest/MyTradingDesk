@@ -414,6 +414,7 @@ fn dry_run_starting_cash_rebase_updates_virtual_ledger_and_curves() {
             day_start_equity: 0,
             day_start_date: None,
             peak_equity: 0,
+            cost_reserve: 0,
             consecutive_losses: 0,
             updated_at: Some(now_rfc3339()),
         },

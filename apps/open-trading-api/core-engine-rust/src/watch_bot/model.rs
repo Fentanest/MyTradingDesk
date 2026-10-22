@@ -927,6 +927,11 @@ pub struct WatchBotPerformanceSummary {
     /// All-time equity peak (basis for A6 drawdown circuit).
     #[serde(default)]
     pub peak_equity: u64,
+    /// AU-W-COST-F5: Σ strategy_cost_reserve at this rebuild. The breakers
+    /// compare `current_equity - cost_reserve` with `day_start_equity` and
+    /// `peak_equity`, which are tracked on that same net basis.
+    #[serde(default)]
+    pub cost_reserve: u64,
     /// Running count of consecutive losing closed trades (basis for A7).
     #[serde(default)]
     pub consecutive_losses: u64,

@@ -1095,7 +1095,8 @@ impl WatchBotManager {
             super::portfolio_risk::PortfolioRiskLimits::from_config(&updated.config);
         let portfolio_gate = if portfolio_limits.any_enabled() {
             // AU-W-COST-F3: unresolved fill costs are not 0 for the breakers —
-            // their conservative bound comes off the equity they compare.
+            // their conservative bound comes off the equity they compare. F5:
+            // day-start/peak are tracked on the same net basis (analytics.rs).
             let cost_reserve = next_rows
                 .iter()
                 .map(|row| row.strategy_cost_reserve.unwrap_or_default())

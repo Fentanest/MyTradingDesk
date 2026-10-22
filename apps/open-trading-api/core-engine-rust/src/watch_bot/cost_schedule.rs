@@ -370,9 +370,9 @@ pub(super) fn tax_basis_centi(basis_price: &str, quantity: u64) -> Option<u64> {
 /// AU-W-COST-F3: conservative upper bound (ledger units) of cost components a
 /// fill could not resolve, so realized PnL keeps only confirmed amounts while
 /// the loss breakers never treat "unknown" as 0.
-/// - commission: 0.5% of gross, the highest published per-order stock
-///   commission among the four brokers' official tables (LS 영업점 0.48%,
-///   LS·한투 미국 오프라인 0.50%).
+/// - commission: 0.5% of gross, above every base rate in the fee source of
+///   record (fee-schedule-20261021.md, sources H1~H3·K1~K3·L1~L3·T1~T5: KR
+///   highest 한투 영업점 관리 계좌 0.147%, US highest 0.25%).
 /// - KR sell charges: 0.20% of gross (statutory KOSPI/KOSDAQ sell tax) plus
 ///   15.4% of a positive gain (배당소득세 14% + 지방소득세 1.4%, withheld on at
 ///   most the gain of a taxable ETF/ETN).

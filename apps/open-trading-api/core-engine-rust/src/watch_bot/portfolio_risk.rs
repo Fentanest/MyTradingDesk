@@ -1060,4 +1060,34 @@ mod tests {
         assert!(correlation > 0.99);
         assert!(aligned_return_correlation(&left, &candles(&[5.0; 5]), 4).is_err());
     }
+
+    // AU-W-COST-F5 (r3 B1): an unresolved-cost bound carried from earlier days
+    // is not today's loss. Day-start/peak are tracked net of the bound like the
+    // equity the breakers compare, so a new day with no trades is 0% down.
+    #[test]
+    fn carried_cost_reserve_does_not_trip_daily_loss_or_drawdown() {
+        let rows = vec![super::super::WatchBotStockRuntime { code: "069500".into(), strategy_cost_reserve: Some(5_000_000), ..Default::default() }];
+        let yesterday = super::super::WatchBotPerformanceSummary {
+            cash_balance: 100_000_000,
+            day_start_equity: 100_000_000,
+            day_start_date: Some("2000-01-01".into()),
+            peak_equity: 100_000_000,
+            ..Default::default()
+        };
+        let today = super::super::rebuild_job_performance(yesterday, &rows, &Default::default(), WatchBotMoney::KRW);
+        // Same as evaluation.rs: equity - Σ strategy_cost_reserve.
+        let state = PortfolioRiskState {
+            equity: today.current_equity.saturating_sub(5_000_000),
+            day_start_equity: today.day_start_equity,
+            peak_equity: today.peak_equity,
+            consecutive_losses: today.consecutive_losses,
+        };
+        assert_eq!(daily_loss_pct(state.equity, state.day_start_equity), 0.0);
+        assert_eq!(evaluate_circuit_breakers(&limits(Some(3.0), None, None), &state), PortfolioRiskGate::Allow);
+        // The peak recorded before the bound existed still counts it once (5%),
+        // below a 10% drawdown limit; it does not grow day after day.
+        assert!(!evaluate_circuit_breakers(&limits(None, Some(10.0), None), &state).is_blocked());
+        let next_day = super::super::rebuild_job_performance(super::super::WatchBotPerformanceSummary { day_start_date: Some("2000-01-02".into()), ..today }, &rows, &Default::default(), WatchBotMoney::KRW);
+        assert_eq!((next_day.day_start_equity, next_day.cost_reserve), (95_000_000, 5_000_000));
+    }
 }
