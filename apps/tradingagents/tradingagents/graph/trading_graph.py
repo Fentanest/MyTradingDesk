@@ -310,9 +310,6 @@ class TradingAgentsGraph:
             return
 
         benchmark = self._resolve_benchmark(ticker)
-        if benchmark is None:
-            logger.warning("Benchmark market not confirmed for %s; pending entries kept", ticker)
-            return
         updates = []
         for entry in pending:
             run_id = entry.get("run_id")
@@ -338,6 +335,10 @@ class TradingAgentsGraph:
                         evidence=evidence,
                     ):
                         continue
+            if benchmark is None:
+                # 시장 미확인 — 알파 계산만 보류(체결 결과 기록은 위에서 이미 처리).
+                logger.warning("Benchmark market not confirmed for %s; alpha pending", ticker)
+                continue
             raw, alpha, days, resolution_date = self._fetch_returns(
                 ticker, entry["date"], self.config.get("holding_period_days", 5),
                 benchmark=benchmark,

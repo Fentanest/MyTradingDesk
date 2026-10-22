@@ -104,6 +104,9 @@ type MarketTrendRecorder struct {
 	mu     sync.RWMutex
 	config map[string]marketTrendWatchlistConfig
 	cache  map[string]marketTrendSeriesFile
+
+	symbolsOnce sync.Once
+	symbols     *symbolStore
 }
 
 func NewMarketTrendRecorder(d *Deps) *MarketTrendRecorder {
@@ -690,19 +693,19 @@ func parseTrendSymbolFilter(raw string) map[string]struct{} {
 func (r *MarketTrendRecorder) normalizeDomestic(entries []DomesticTrendWatchlistEntry) []DomesticTrendWatchlistEntry {
 	var marketOf func(code string) string
 	if r != nil && r.deps != nil {
-		var byCode map[string]string
-		loaded := false
+		r.symbolsOnce.Do(func() { r.symbols = &symbolStore{root: r.deps.DataRoot} })
 		marketOf = func(code string) string {
-			if !loaded {
-				loaded = true
-				if list, err := (&symbolStore{root: r.deps.DataRoot}).load(); err == nil {
-					byCode = make(map[string]string, len(list))
-					for _, sym := range list {
-						byCode[normalizeStockCode(sym.Code)] = normalizeExchange(sym.Market)
-					}
+			list, err := r.symbols.load() // mtime 캐시 — 매 호출 파일을 다시 읽지 않는다
+			if err != nil {
+				return ""
+			}
+			want := normalizeStockCode(code)
+			for _, sym := range list {
+				if normalizeStockCode(sym.Code) == want {
+					return normalizeExchange(sym.Market)
 				}
 			}
-			return byCode[normalizeStockCode(code)]
+			return ""
 		}
 	}
 	return normalizeDomesticTrendEntries(entries, marketOf)
