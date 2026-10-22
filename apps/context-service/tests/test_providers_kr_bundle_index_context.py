@@ -52,6 +52,8 @@ def test_industry_code_is_resolved_and_passed_through(monkeypatch):
         return INDEX_MARKER
 
     monkeypatch.setattr(kr_provider, "fetch_kr_index_context", fake_index)
+    # KRX 해석이 성공한 경우(접미사 확정)를 가정한다.
+    monkeypatch.setattr(kr_provider, "resolve_korean_ticker_symbol", lambda t, d=None: "000660.KS")
     kr_provider.build_kr_bundle("000660", "2026-07-29", scope="bundle")
 
     # 업종 코드를 못 넘기면 업종 지수를 못 붙인다.
@@ -63,3 +65,30 @@ def test_index_outage_does_not_kill_the_market_group(monkeypatch):
     bundle = _build(monkeypatch, index_block="")
 
     assert bundle["source_status"]["market"] != "missing"
+
+
+def test_unresolved_krx_code_reaches_index_context_without_kospi_suffix(monkeypatch):
+    """/api/context/kr/<6자리> -> build_kr_bundle: KRX 해석 실패여도 .KS 를 붙이지 않는다."""
+    from service.providers.adapters import kr_index
+
+    patch_kr_macro_linkage_scope_dependencies(
+        monkeypatch,
+        skip={"fetch_kr_index_context", "get_industry_code_dart"},
+    )
+    monkeypatch.setattr(kr_provider, "get_industry_code_dart", lambda *a, **k: "2612")
+    monkeypatch.setattr(kr_provider, "resolve_korean_ticker_symbol", lambda t, d=None: t)
+    monkeypatch.setattr(kr_index, "resolve_korean_ticker_symbol", lambda t, d=None: t)
+    asked: list[str] = []
+
+    def fake_rows(api_id, *args, **kwargs):
+        asked.append(api_id)
+        return [], "20260728", None
+
+    monkeypatch.setattr(kr_index, "fetch_krx_index_rows", fake_rows)
+    monkeypatch.setattr(kr_index, "_fetch_sox_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(kr_provider, "fetch_kr_index_context", kr_index.fetch_kr_index_context)
+
+    bundle = kr_provider.build_kr_bundle("247540", "2026-07-29", scope="bundle")
+
+    assert "kospi_dd_trd" not in asked and "kosdaq_dd_trd" not in asked
+    assert not str(bundle.get("ticker", "")).endswith(".KS")

@@ -502,7 +502,7 @@ export default function AgentsBoardPage() {
       return;
     }
     // 국장 종목은 마스터의 시장으로 접미사(.KS/.KQ)를 붙인다. 확인하지 못한 코드는 보내지 않는다.
-    let ticker = parsed.kind === "kr" ? `${parsed.code}.${parsed.suffix ?? "KS"}` : parsed.symbol;
+    let ticker = parsed.kind === "kr" ? (parsed.suffix ? `${parsed.code}.${parsed.suffix}` : parsed.code) : parsed.symbol;
     let display = parsed.kind === "kr" ? parsed.code : parsed.symbol;
     const check = await checkTicker(form.ticker);
     // 확인을 기다리는 사이 화면을 떠났으면(해제) 확인 창·등록으로 넘어가지 않는다.

@@ -6,6 +6,7 @@ the same confirmed bars as the original analysis and every other consumer.
 """
 
 import json
+import re
 import logging
 import os
 from contextlib import contextmanager
@@ -221,7 +222,7 @@ class TradingAgentsGraph:
 
         return kwargs
 
-    def _resolve_benchmark(self, ticker: str) -> str:
+    def _resolve_benchmark(self, ticker: str) -> str | None:
         """Pick the benchmark ticker for alpha calculation against ``ticker``.
 
         ``config["benchmark_ticker"]`` overrides everything when set; otherwise
@@ -241,6 +242,9 @@ class TradingAgentsGraph:
             return normalize_symbol(explicit)
         benchmark_map = self.config.get("benchmark_map", {})
         ticker_upper = normalize_symbol(ticker)
+        if re.fullmatch(r"\d[0-9A-Z]{5}", ticker_upper):
+            # 접미사 없는 국장 코드 — 시장을 모르면 SPY 로 짐작하지 않는다.
+            return None
         for suffix, benchmark in benchmark_map.items():
             if suffix and ticker_upper.endswith(suffix.upper()):
                 return benchmark
@@ -331,6 +335,10 @@ class TradingAgentsGraph:
                         evidence=evidence,
                     ):
                         continue
+            if benchmark is None:
+                # 시장 미확인 — 알파 계산만 보류(체결 결과 기록은 위에서 이미 처리).
+                logger.warning("Benchmark market not confirmed for %s; alpha pending", ticker)
+                continue
             raw, alpha, days, resolution_date = self._fetch_returns(
                 ticker, entry["date"], self.config.get("holding_period_days", 5),
                 benchmark=benchmark,

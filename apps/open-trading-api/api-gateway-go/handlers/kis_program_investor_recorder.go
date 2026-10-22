@@ -45,9 +45,14 @@ func loadKISProgramSeries(d *Deps, exchange, market string, at time.Time) ([]kis
 	return day.Samples, ""
 }
 func recordKISProgramSample(d *Deps, query map[string]string, rows []map[string]any, at time.Time) error {
-	exchange, market := query["EXCH_DIV_CLS_CODE"], "kospi"
-	if query["MRKT_DIV_CLS_CODE"] == "4" {
+	exchange, market := query["EXCH_DIV_CLS_CODE"], ""
+	switch query["MRKT_DIV_CLS_CODE"] {
+	case "1":
+		market = "kospi"
+	case "4":
 		market = "kosdaq"
+	default:
+		return nil // 시장 코드를 모르면 코스피로 짐작해 기록하지 않는다.
 	}
 	if !kisProgramRecordingWindow(exchange, at) {
 		return nil

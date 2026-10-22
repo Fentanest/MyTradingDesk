@@ -104,6 +104,9 @@ type MarketTrendRecorder struct {
 	mu     sync.RWMutex
 	config map[string]marketTrendWatchlistConfig
 	cache  map[string]marketTrendSeriesFile
+
+	symbolsOnce sync.Once
+	symbols     *symbolStore
 }
 
 func NewMarketTrendRecorder(d *Deps) *MarketTrendRecorder {
@@ -131,7 +134,7 @@ func RegisterMarketTrends(g fiber.Router, d *Deps) {
 			"market":     "domestic",
 			"configured": cfg.User != "" && cfg.Mode != "",
 			"count":      len(cfg.Domestic),
-			"entries":    normalizeDomesticTrendEntries(cfg.Domestic),
+			"entries":    d.Trends.normalizeDomestic(cfg.Domestic),
 		}))
 	})
 
@@ -287,7 +290,7 @@ func (r *MarketTrendRecorder) SyncDomestic(userID, tradeMode string, entries []D
 	cfg.User = userID
 	cfg.Mode = tradeMode
 	cfg.UpdatedAt = time.Now().Format(time.RFC3339)
-	cfg.Domestic = normalizeDomesticTrendEntries(entries)
+	cfg.Domestic = r.normalizeDomestic(entries)
 	r.config[trendConfigKey(userID, tradeMode)] = cfg
 	return r.saveConfigLocked(cfg)
 }
@@ -684,7 +687,31 @@ func parseTrendSymbolFilter(raw string) map[string]struct{} {
 	return filter
 }
 
-func normalizeDomesticTrendEntries(entries []DomesticTrendWatchlistEntry) []DomesticTrendWatchlistEntry {
+// normalizeDomestic fills a missing/unknown listing market from the domestic
+// symbol master. A code the master does not list keeps an empty market
+// (unconfirmed) instead of being assumed KOSPI.
+func (r *MarketTrendRecorder) normalizeDomestic(entries []DomesticTrendWatchlistEntry) []DomesticTrendWatchlistEntry {
+	var marketOf func(code string) string
+	if r != nil && r.deps != nil {
+		r.symbolsOnce.Do(func() { r.symbols = &symbolStore{root: r.deps.DataRoot} })
+		marketOf = func(code string) string {
+			list, err := r.symbols.load() // mtime 캐시 — 매 호출 파일을 다시 읽지 않는다
+			if err != nil {
+				return ""
+			}
+			want := normalizeStockCode(code)
+			for _, sym := range list {
+				if normalizeStockCode(sym.Code) == want {
+					return normalizeExchange(sym.Market)
+				}
+			}
+			return ""
+		}
+	}
+	return normalizeDomesticTrendEntries(entries, marketOf)
+}
+
+func normalizeDomesticTrendEntries(entries []DomesticTrendWatchlistEntry, marketOf func(code string) string) []DomesticTrendWatchlistEntry {
 	seen := map[string]struct{}{}
 	normalized := make([]DomesticTrendWatchlistEntry, 0, len(entries))
 	for _, entry := range entries {
@@ -696,11 +723,18 @@ func normalizeDomesticTrendEntries(entries []DomesticTrendWatchlistEntry) []Dome
 			continue
 		}
 		seen[code] = struct{}{}
+		exchange := normalizeDomesticTrendExchange(entry.Exchange)
+		// 마스터가 아는 시장이 저장값(옛 짐작 포함)보다 우선한다.
+		if marketOf != nil {
+			if m := marketOf(code); m != "" {
+				exchange = m
+			}
+		}
 		normalized = append(normalized, DomesticTrendWatchlistEntry{
 			Code:         code,
 			Name:         strings.TrimSpace(entry.Name),
-			Exchange:     normalizeDomesticTrendExchange(entry.Exchange),
-			ExchangeName: normalizeDomesticTrendExchangeName(entry.ExchangeName, entry.Exchange),
+			Exchange:     exchange,
+			ExchangeName: exchangeName(exchange),
 		})
 	}
 	sort.Slice(normalized, func(i, j int) bool {
@@ -739,21 +773,9 @@ func normalizeOverseasTrendEntries(entries []OverseasTrendWatchlistEntry) []Over
 	return normalized
 }
 
+// normalizeDomesticTrendExchange returns kospi/kosdaq, or "" when unknown.
 func normalizeDomesticTrendExchange(value string) string {
-	if strings.EqualFold(strings.TrimSpace(value), "kosdaq") {
-		return "kosdaq"
-	}
-	return "kospi"
-}
-
-func normalizeDomesticTrendExchangeName(value, exchange string) string {
-	if strings.TrimSpace(value) != "" {
-		return strings.TrimSpace(value)
-	}
-	if normalizeDomesticTrendExchange(exchange) == "kosdaq" {
-		return "KOSDAQ"
-	}
-	return "KOSPI"
+	return normalizeExchange(value)
 }
 
 func normalizeTrendTimestamp(recordedAt time.Time) int64 {

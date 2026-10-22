@@ -194,8 +194,7 @@ def _normalize_kr_context_ticker(
     resolved = ticker_resolver(normalized, analysis_date)
     if resolved.endswith((".KS", ".KQ")):
         return resolved
-    if _KR_NUMERIC_CODE_RE.fullmatch(normalized):
-        return f"{normalized}.KS"
+    # KRX 해석 실패 — 시장을 코스피로 짐작해 접미사를 붙이지 않는다(미확인).
     return normalized
 
 

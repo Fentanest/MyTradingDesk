@@ -80,6 +80,10 @@ test("AG-05 종목은 이름+코드, 이름이 없으면 코드만 — .KS 접�
 test("AG-05 종목 확인은 시장으로 접미사를 고르고, 없음과 조회 실패를 구분한다", async () => {
   const kosdaq = await lookupAgentTicker("247540", async <T>() => ({ data: { code: "247540", name: "에코프로비엠", exchange: "kosdaq" } }) as T);
   assert.deepEqual(kosdaq, { status: "found", ticker: "247540.KQ", name: "에코프로비엠", market: "코스닥" });
+  const unknownMarket = await lookupAgentTicker("247540", async <T>() => ({ data: { code: "247540", name: "에코프로비엠" } }) as T);
+  assert.deepEqual(unknownMarket, { status: "found", ticker: "247540", name: "에코프로비엠", market: null });
+  const prefixed = await lookupAgentTicker("A247540", async <T>() => ({ data: { code: "247540", name: "에코프로비엠" } }) as T);
+  assert.deepEqual(prefixed, { status: "found", ticker: "247540", name: "에코프로비엠", market: null });
   const missing = await lookupAgentTicker("999999", async () => { throw Object.assign(new Error("not found"), { statusCode: 404 }); });
   assert.deepEqual(missing, { status: "not_found" });
   const offline = await lookupAgentTicker("005930", async () => { throw new TypeError("Failed to fetch"); });

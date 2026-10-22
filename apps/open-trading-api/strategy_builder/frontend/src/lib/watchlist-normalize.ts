@@ -10,14 +10,14 @@ import {
   type OverseasWatchlistEntry,
 } from "@/lib/overseas-stocks";
 
-/** 국장 엔트리 정규화 — 코드는 `A`+6자리, 거래소는 kospi/kosdaq, 표시명은 KOSPI/KOSDAQ. */
+/** 국장 엔트리 정규화 — 코드는 `A`+6자리, 거래소는 kospi/kosdaq(모르면 null), 표시명은 KOSPI/KOSDAQ(모르면 빈 값). */
 export function normalizeWatchlistEntry(entry: WatchlistEntrySeed): WatchlistEntrySeed {
-  const kosdaq = entry.exchange === "kosdaq";
+  const exchange = entry.exchange === "kosdaq" || entry.exchange === "kospi" ? entry.exchange : null;
   return {
     code: normalizeDomesticStockCodeWithPrefix(entry.code),
     name: entry.name.trim(),
-    exchange: kosdaq ? "kosdaq" : "kospi",
-    exchange_name: kosdaq ? "KOSDAQ" : "KOSPI",
+    exchange,
+    exchange_name: exchange === "kosdaq" ? "KOSDAQ" : exchange === "kospi" ? "KOSPI" : "",
   };
 }
 

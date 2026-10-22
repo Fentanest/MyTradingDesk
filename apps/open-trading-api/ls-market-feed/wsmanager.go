@@ -835,8 +835,11 @@ func fallbackMarket(trCd string) string {
 		return "us"
 	case "K3_", "HA_":
 		return "kosdaq"
-	default:
+	case "S3_", "H1_":
 		return "kospi"
+	default:
+		// NXT/통합/한투 TR 은 TR 만으로 시장을 알 수 없다 — 코스피로 짐작하지 않는다.
+		return ""
 	}
 }
 
