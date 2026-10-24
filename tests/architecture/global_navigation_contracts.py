@@ -123,7 +123,7 @@ def test_formal_board_shell_has_no_duplicate_local_navigation():
     assert not (WORKSPACE / "components" / "board" / "MobileWorkspaceNav.tsx").exists()
 
 
-def test_system_status_is_admitted_and_operator_token_is_memory_only():
+def test_system_status_is_admitted_and_operator_writes_use_the_login_session():
     flavor = _read(WORKSPACE / "lib" / "app-flavor.ts")
     registry = _read(SHARED / "nav" / "services.ts")
     panel = _read(WORKSPACE / "components" / "system" / "SystemStatusPanel.tsx")
@@ -135,7 +135,9 @@ def test_system_status_is_admitted_and_operator_token_is_memory_only():
     assert 'active="/system/status"' in panel
     assert "15_000" in panel
     assert normalize_source('document.visibilityState === "visible"', language="ts") in normalize_source(panel, language="ts")
-    assert 'type="password"' in panel
+    # AUTH-04: no operator token input or bearer; the login session authorizes writes.
+    assert 'type="password"' not in panel
+    assert "Bearer" not in client and "Authorization" not in client
     assert "실계좌 안전 경계 — 수동 검증 제외" in panel
     assert "키움 실계좌에는 자동·수동 연결 확인을 실행하지 않습니다." in panel
     assert "캔들 백필 제어" not in panel
@@ -222,8 +224,9 @@ def test_portfolio_is_admitted_and_automatic_page_reads_stay_tokenless():
     assert "/api/markets/realtime/stream" not in quote_hook
     assert "new EventSource" not in quote_hook
     assert "frame.axis === axis" in quote_hook
-    assert "operatorOptions(token)" in client
-    assert client.count("operatorOptions(token)") == 1
+    # AUTH-04: the operator capture API stays (challenge-bound) but sends no bearer.
+    assert "capturePortfolioSnapshots" in client
+    assert "operatorOptions" not in client and "Bearer" not in client
     for source in (panel, client):
         assert "localStorage.setItem" not in source
         assert "sessionStorage.setItem" not in source

@@ -39,9 +39,9 @@ test("pricing reads are tokenless and mutations carry bearer plus exact sparse p
     venue_axis: "UN",
     prices: [{ market: "kr", symbol: "005930", price: "81234.567", quoted_at: "2026-09-05T00:00:00Z" }],
   });
-  await patchPricingRow("memory-token", accountRef, "kiwoom.kr.stock.krx", { "/notional_rate": "0.00015123456789" }, auth);
-  await restorePricingRow("memory-token", accountRef, "kiwoom.kr.stock.krx", auth);
-  await restoreAllPricing("memory-token", accountRef, auth);
+  await patchPricingRow(accountRef, "kiwoom.kr.stock.krx", { "/notional_rate": "0.00015123456789" }, auth);
+  await restorePricingRow(accountRef, "kiwoom.kr.stock.krx", auth);
+  await restoreAllPricing(accountRef, auth);
 
   assert.deepEqual(calls.map((call) => [call.method, call.url.pathname]), [
     ["GET", "/api/portfolio/pricing/settings"],
@@ -50,13 +50,14 @@ test("pricing reads are tokenless and mutations carry bearer plus exact sparse p
     ["DELETE", `/api/portfolio/pricing/settings/${accountRef}/rows/kiwoom.kr.stock.krx`],
     ["DELETE", `/api/portfolio/pricing/settings/${accountRef}/overrides`],
   ]);
-  assert.equal(calls[0]?.headers.get("authorization"), null);
-  assert.equal(calls[1]?.headers.get("authorization"), null);
-  assert.ok(calls.slice(2).every((call) => call.headers.get("authorization") === "Bearer memory-token"));
+  // AUTH-04: the login session cookie authorizes writes; no bearer header. Every
+  // non-GET carries the fixed CSRF marker the web gate requires.
+  assert.ok(calls.every((call) => call.headers.get("authorization") === null));
+  assert.equal(calls[0]?.headers.get("x-wts-request"), null);
+  assert.ok(calls.slice(1).every((call) => call.headers.get("x-wts-request") === "1"));
   assert.deepEqual(calls[2]?.body, { ...auth, patch: { "/notional_rate": "0.00015123456789" } });
   assert.equal((calls[1]?.body.prices as Array<{ price: string }>)[0]?.price, "81234.567");
   assert.ok(calls.every((call) => !call.url.pathname.endsWith("/overview")));
-  assert.ok(calls.every((call) => !call.url.toString().includes("memory-token")));
 });
 
 test("N4 ETF BLOCK response preserves reason, null, empty components and policy revision", async (t) => {

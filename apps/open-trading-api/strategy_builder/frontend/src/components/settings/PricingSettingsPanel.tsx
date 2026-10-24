@@ -5,7 +5,8 @@
  *
  * 기본 계약은 읽기 전용으로 그대로 보여 주고 계좌 파일에는 바뀐 숫자 leaf만
  * 저장한다. 세금 수정, 기본값 복사, operator 토큰 저장, 클라이언트의
- * verification 승격은 기각했다. 복원은 patch 삭제다.
+ * verification 승격은 기각했다. 복원은 patch 삭제다. 쓰기 권한은 WTS 로그인
+ * 세션(AUTH-04)이며 토큰 입력은 없다. 쓰기마다 서버 일회성 확인을 받는다.
  */
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -154,7 +155,6 @@ export function PricingSettingsPanel() {
   const viewportMode = useViewportMode();
   const [settings, setSettings] = useState<PricingSettings | null>(null);
   const [selectedAccount, setSelectedAccount] = useState("");
-  const [operatorToken, setOperatorToken] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -234,7 +234,7 @@ export function PricingSettingsPanel() {
 
   async function challengeFor(account: string, target: string) {
     const idempotencyKey = `pricing-${Date.now()}-${crypto.randomUUID()}`;
-    const challenge = await issueOperatorChallenge(operatorToken, {
+    const challenge = await issueOperatorChallenge({
       operation_class: "pricing_settings_update",
       scope: { request_id: `pricing:${account}:${target}` },
       idempotency_key: idempotencyKey,
@@ -247,7 +247,7 @@ export function PricingSettingsPanel() {
   // screen is not reloaded back to it.
   async function write(target: string, rowID: string | null, send: (account: string, auth: Awaited<ReturnType<typeof challengeFor>>) => Promise<PricingMutationResult>, done: string) {
     const account = selectedAccount;
-    if (!operatorToken || !account) { setError({ account, text: "계좌를 선택하고 관리자 인증 토큰을 입력하세요." }); return; }
+    if (!account) { setError({ account, text: "계좌를 선택하세요." }); return; }
     setBusy(true); setError(null); setNotice(null);
     try {
       const auth = await challengeFor(account, target);
@@ -274,21 +274,21 @@ export function PricingSettingsPanel() {
     // Rates are typed in percent and stored as ratios; amounts are stored as typed.
     const stored = path.endsWith("notional_rate") ? percentToRatio(value) : value.trim();
     if (stored == null) { setError({ account: selectedAccount, text: "요율은 0 이상 100 미만의 퍼센트 숫자로 입력하세요." }); return; }
-    await write(row.row_id, row.row_id, (account, auth) => patchPricingRow(operatorToken, account, row.row_id, { [path]: stored }, auth), "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
+    await write(row.row_id, row.row_id, (account, auth) => patchPricingRow(account, row.row_id, { [path]: stored }, auth), "저장했습니다. 보유종목 비용 평가에 반영됩니다.");
   }
 
   async function restoreRow(row: PricingSettingsRow) {
     if (!window.confirm(`${pricingRowLabel(row)}에 직접 입력한 요율을 지우고 기본값으로 되돌릴까요?`)) return;
-    await write(row.row_id, row.row_id, (account, auth) => restorePricingRow(operatorToken, account, row.row_id, auth), "기본값으로 복원했습니다.");
+    await write(row.row_id, row.row_id, (account, auth) => restorePricingRow(account, row.row_id, auth), "기본값으로 복원했습니다.");
   }
 
   async function restoreAll() {
     if (!window.confirm("이 계좌에 직접 입력한 요율을 모두 지우고 기본값으로 되돌릴까요?")) return;
-    await write("__all__", null, (account, auth) => restoreAllPricing(operatorToken, account, auth), "전체 기본값으로 복원했습니다.");
+    await write("__all__", null, (account, auth) => restoreAllPricing(account, auth), "전체 기본값으로 복원했습니다.");
   }
 
   async function saveKISProfile(accountType: string) {
-    await write("__profile__", null, (account, auth) => patchPricingProfile(operatorToken, account, accountType, auth), "한투 계좌 요율 유형을 저장했습니다.");
+    await write("__profile__", null, (account, auth) => patchPricingProfile(account, accountType, auth), "한투 계좌 요율 유형을 저장했습니다.");
   }
 
   function rowCells(row: PricingSettingsRow) {
@@ -315,9 +315,9 @@ export function PricingSettingsPanel() {
           <input className="ds-input" style={{ width: 120 }} aria-label={`${pricingRowLabel(row)} ${inputName} (${isRate ? "%" : row.default.currency})`} inputMode="decimal" value={drafts[row.row_id] ?? ""} placeholder={(isRate ? ratioToPercent(defaultInput) : defaultInput) || ""} onChange={(event) => setDrafts((current) => ({ ...current, [row.row_id]: event.target.value }))} />
           <span>{isRate ? "%" : row.default.currency}</span>
           <span className="ds-muted">기본 {defaultShown}</span>
-          <button className="ds-btn ds-btn--primary" disabled={locked || !operatorToken || !drafts[row.row_id]?.trim()} onClick={() => void saveRow(row)}>저장</button>
+          <button className="ds-btn ds-btn--primary" disabled={locked || !drafts[row.row_id]?.trim()} onClick={() => void saveRow(row)}>저장</button>
         </div></details>
-        {overridden ? <button className="ds-btn ds-btn--utility ds-btn--sm" disabled={locked || !operatorToken} onClick={() => void restoreRow(row)}>기본값으로</button> : null}
+        {overridden ? <button className="ds-btn ds-btn--utility ds-btn--sm" disabled={locked} onClick={() => void restoreRow(row)}>기본값으로</button> : null}
       </div> : <span className="ds-muted">{pricingEditNote(row, !!selectedAccount, accountConfirmed)}</span>,
     };
   }
@@ -345,10 +345,9 @@ export function PricingSettingsPanel() {
               <details>
                 <summary className="ds-btn ds-btn--utility" style={{ listStyle: "none" }}>관리자 설정 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary>
                 <div className="ds-field" style={{ marginTop: 8, gap: 8 }}>
-                  <label className="ds-field">관리자 인증 토큰<input className="ds-input" aria-label="관리자 인증 토큰" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
-                  <button className="ds-btn ds-btn--utility" disabled={locked || !selectedAccount || !accountConfirmed || !operatorToken || settings?.writes_locked} onClick={() => void restoreAll()}>전체 기본값 복원</button>
+                  <button className="ds-btn ds-btn--utility" disabled={locked || !selectedAccount || !accountConfirmed || settings?.writes_locked} onClick={() => void restoreAll()}>전체 기본값 복원</button>
                   {selectedBroker === "kis" ? <label className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>한투 계좌 요율 유형
-                    <select className="ds-select" aria-label="한투 계좌 요율 유형" value={kisAccountType} disabled={locked || !operatorToken} onChange={(event) => void saveKISProfile(event.target.value)}>
+                    <select className="ds-select" aria-label="한투 계좌 요율 유형" value={kisAccountType} disabled={locked} onChange={(event) => void saveKISProfile(event.target.value)}>
                       <option value="bankis_direct">뱅키스 계좌(기본)</option>
                       <option value="branch_managed">영업점 관리 계좌</option>
                     </select>

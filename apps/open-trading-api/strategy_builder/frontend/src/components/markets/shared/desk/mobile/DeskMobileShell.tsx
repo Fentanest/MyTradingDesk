@@ -3,12 +3,16 @@
 import { useState } from "react";
 import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
 import { GlobalNavFrame } from "@/generated/frontend-shared/nav/GlobalNavRail";
+import { SessionMenu } from "@/components/session/SessionMenu";
 import type { LsMarketStatus, LsRealtimeVI } from "@/lib/api/market";
 import { useSheetHistory } from "@/hooks/useSheetHistory";
 import type { DeskMobileTab, DeskMobileTabId } from "../types";
 import type { DeskController } from "../useDeskController";
 import { DeskMobileHome } from "./DeskMobileHome";
 import { DeskMobileSymbol } from "./DeskMobileSymbol";
+
+/** 모듈 상수 — 레일 memo 경계를 깨지 않는다. */
+const SESSION_MENU = <SessionMenu />;
 
 /** 모바일 표현 셸의 상태는 화면(home|symbol)과 활성 탭 두 개뿐이다. */
 export function DeskMobileShell({
@@ -49,6 +53,7 @@ export function DeskMobileShell({
       theme={theme}
       market={controller.presentation.id}
       onNavigate={symbolScreen.open ? symbolScreen.replaceSheetForNavigation : undefined}
+      footer={SESSION_MENU}
     >
       <div className="ds-desk-mobile-root" data-testid="market-desk" data-market={controller.presentation.id} data-mobile-screen={symbolScreen.open ? "symbol" : "home"}>
         {symbolScreen.open ? (

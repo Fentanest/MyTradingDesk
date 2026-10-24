@@ -399,44 +399,33 @@ export async function listTradingAgentsRuns(): Promise<TradingAgentsRunSummary[]
 
 export async function createTradingAgentsRun(
   request: TradingAgentsCreateRunRequest,
-  operatorToken: string,
 ): Promise<{ run_id: string }> {
-  return apiPost<{ run_id: string }>("/api/trading-agents/runs", request, {
-    headers: { Authorization: `Bearer ${operatorToken}` },
-  });
+  return apiPost<{ run_id: string }>("/api/trading-agents/runs", request);
 }
 
 export async function cancelTradingAgentsRun(
   runId: string,
-  operatorToken: string,
 ): Promise<TradingAgentsRunMutationResponse> {
   return apiPost<TradingAgentsRunMutationResponse>(
     `/api/trading-agents/runs/${encodeURIComponent(runId)}/cancel`,
-    undefined,
-    { headers: { Authorization: `Bearer ${operatorToken}` } },
   );
 }
 
 export async function requeueTradingAgentsRun(
   runId: string,
-  operatorToken: string,
 ): Promise<TradingAgentsRunMutationResponse> {
   return apiPost<TradingAgentsRunMutationResponse>(
     `/api/trading-agents/runs/${encodeURIComponent(runId)}/requeue`,
-    undefined,
-    { headers: { Authorization: `Bearer ${operatorToken}` } },
   );
 }
 
 export async function createTradingAgentsWatchJob(
   runId: string,
   request: TradingAgentsWatchJobRequest,
-  operatorToken: string,
 ): Promise<TradingAgentsWatchJobResponse> {
   return apiPost<TradingAgentsWatchJobResponse>(
     `/api/trading-agents/runs/${encodeURIComponent(runId)}/watch-job`,
     request,
-    { headers: { Authorization: `Bearer ${operatorToken}` } },
   );
 }
 

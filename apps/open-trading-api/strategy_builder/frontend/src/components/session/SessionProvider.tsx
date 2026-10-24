@@ -1,0 +1,71 @@
+"use client";
+
+/**
+ * 앱 셸의 WTS 로그인 세션 관문(AUTH-04).
+ *
+ * 서버 확인(`/auth/status`)이 인증이라고 답하기 전에는 데이터 화면을 그리지 않는다.
+ * 세션이 끝나면 하위 트리를 내려 화면 데이터·대기 중 확인 창·스트림·폴링을 함께
+ * 정리한다. 다시 들어가는 길은 로그인 화면(전체 문서 이동)뿐이라 끝난 세션의
+ * 메모리 캐시가 새 세션 화면에 섞이지 않는다. 보안 권위는 서버이며 이 관문은 표시용이다.
+ */
+
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useDsTheme } from "@/components/board/use-ds-theme";
+import {
+  checkWebSession,
+  getServerWebSessionView,
+  getWebSessionView,
+  loginPageHref,
+  startWebSession,
+  subscribeWebSession,
+  type WebSessionView,
+} from "@/lib/api/web-session";
+
+function noticeText(view: WebSessionView): string {
+  if (view.state === "checking") return "세션 확인 중";
+  if (view.state === "unavailable") return "세션을 확인하지 못했습니다";
+  if (view.state === "ended") {
+    if (view.reason === "unconfigured") return "운영자 비밀 설정이 필요합니다";
+    if (view.reason === "logout") return "로그아웃되었습니다";
+    return "세션이 만료되었습니다";
+  }
+  return "";
+}
+
+function SessionNotice({ view }: { view: WebSessionView }) {
+  const [theme] = useDsTheme();
+  return (
+    <div
+      className="ds-root"
+      data-theme={theme}
+      data-market="kr"
+      style={{ minHeight: "100dvh", display: "grid", placeItems: "center", padding: "var(--ds-space-lg)" }}
+    >
+      <section className="ds-card" role={view.state === "checking" ? "status" : "alert"} style={{ width: "min(360px, 100%)", textAlign: "center" }}>
+        <p className="ds-prose-title" style={{ margin: 0 }}>{noticeText(view)}</p>
+        {view.state === "unavailable" ? (
+          <button className="ds-btn ds-btn--primary" type="button" style={{ marginTop: "var(--ds-space-md)" }} onClick={() => void checkWebSession()}>
+            다시 시도
+          </button>
+        ) : null}
+        {view.state === "ended" ? (
+          <button
+            className="ds-btn ds-btn--primary"
+            type="button"
+            style={{ marginTop: "var(--ds-space-md)" }}
+            onClick={() => window.location.assign(loginPageHref())}
+          >
+            {view.reason === "unconfigured" ? "로그인 화면" : "다시 로그인"}
+          </button>
+        ) : null}
+      </section>
+    </div>
+  );
+}
+
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const view = useSyncExternalStore(subscribeWebSession, getWebSessionView, getServerWebSessionView);
+  useEffect(() => startWebSession(), []);
+  if (view.state === "authenticated") return <>{children}</>;
+  return <SessionNotice view={view} />;
+}

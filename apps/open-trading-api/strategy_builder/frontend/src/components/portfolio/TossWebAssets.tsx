@@ -5,8 +5,10 @@ import { apiGet } from "@/lib/api/client";
 import { type TossWebDisplay, type WebMoney, webStateLabel, webTotal, webTimestamp, unavailableTossWeb } from "@/lib/api/toss-web";
 import type { PortfolioPageValuation } from "@/lib/api/portfolio";
 
-export function useTossWeb(enabled: boolean, identity = "", expectedAccountRef = "", operatorToken = "") {
- const scope = `${identity}:${expectedAccountRef}:${operatorToken}`;
+/** Public summary only. The operator details route (`/details`) has no screen consumer;
+ * its former bearer argument was removed with the operator token inputs (AUTH-04). */
+export function useTossWeb(enabled: boolean, identity = "", expectedAccountRef = "") {
+ const scope = `${identity}:${expectedAccountRef}`;
  const [state, setState] = useState<{ identity: string; value: TossWebDisplay | null }>({ identity: scope, value: null });
  useEffect(() => {
   if (!enabled) return;
@@ -14,12 +16,12 @@ export function useTossWeb(enabled: boolean, identity = "", expectedAccountRef =
   let timer: ReturnType<typeof setTimeout>;
   const load = async () => {
    try {
-    const value = await apiGet<TossWebDisplay>(`/api/portfolio/toss-web${operatorToken ? "/details" : ""}${expectedAccountRef ? `?account_ref=${encodeURIComponent(expectedAccountRef)}` : ""}`, { signal: controller.signal, headers: operatorToken ? { Authorization: `Bearer ${operatorToken}` } : undefined });
+    const value = await apiGet<TossWebDisplay>(`/api/portfolio/toss-web${expectedAccountRef ? `?account_ref=${encodeURIComponent(expectedAccountRef)}` : ""}`, { signal: controller.signal });
     if (!value || typeof value.status !== "string" || !value.bonds || !value.realized) throw new Error("format");
     if (!controller.signal.aborted) setState({ identity: scope, value });
    } catch (error) {
     const status = (error as { statusCode?: number }).statusCode;
-    if (!controller.signal.aborted) setState(previous => ({ identity: scope, value: operatorToken && status === 503 ? unavailableTossWeb("operator_token_unconfigured") : status === 401 || status === 403 ? unavailableTossWeb("operator_auth_required") : previous.identity === scope && previous.value ? {
+    if (!controller.signal.aborted) setState(previous => ({ identity: scope, value: status === 401 || status === 403 ? unavailableTossWeb("operator_auth_required") : previous.identity === scope && previous.value ? {
      ...previous.value, status: "network_error", bonds: { ...previous.value.bonds, status: "network_error" }, realized: { ...previous.value.realized, status: "network_error" },
     } : unavailableTossWeb("network_error") }));
    } finally {
@@ -28,7 +30,7 @@ export function useTossWeb(enabled: boolean, identity = "", expectedAccountRef =
   };
   void load();
   return () => { controller.abort(); clearTimeout(timer); };
- }, [enabled, identity, expectedAccountRef, operatorToken, scope]);
+ }, [enabled, identity, expectedAccountRef, scope]);
  return enabled && state.identity === scope && state.value ? state.value : unavailableTossWeb("not_queried");
 }
 const stamp = webTimestamp;

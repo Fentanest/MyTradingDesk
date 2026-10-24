@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
+  <title>로그인 · MyTradingDesk</title>
+  <!--
+    AUTH-04 공개 로그인 화면. nginx 정확 허용 목록의 /login 이 이 파일이다.
+    /_gateway/design/* 는 세션 보호 경로라 쓰지 않는다 — login.css 에 같은 토큰·프리미티브가
+    빌드 때 붙는다(Dockerfile). 데이터·운영 상태·비밀은 이 화면에 없다.
+  -->
+  <link rel="stylesheet" href="/_gateway/login.css" />
+</head>
+<body>
+  <div class="ds-root lg-root" data-theme="light" data-market="kr">
+    <main class="ds-card lg-card">
+      <h1 class="ds-prose-title lg-title">MyTradingDesk 로그인</h1>
+      <p class="ds-hint lg-notice" id="notice" role="alert" hidden></p>
+      <form class="ds-stack lg-form" id="form" novalidate hidden>
+        <label class="ds-field">
+          <span class="ds-label">운영자 비밀</span>
+          <input class="ds-input" id="password" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <button class="ds-btn ds-btn--primary" id="submit" type="submit">로그인</button>
+      </form>
+      <p class="ds-caption lg-setup" id="setup" hidden>설정 방법: docs/open-trading-api/system-status-operator-runbook.md</p>
+    </main>
+  </div>
+  <script src="/_gateway/login.js"></script>
+</body>
+</html>

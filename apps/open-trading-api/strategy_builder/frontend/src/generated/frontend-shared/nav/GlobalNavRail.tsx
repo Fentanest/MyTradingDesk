@@ -12,7 +12,8 @@
  * callback ref에서 가로 viewport 안으로 당긴다.
  *
  * 데스크의 5Hz 데이터나 세션 store를 구독하지 않는다. `current`만 받는 memo
- * 경계라 시세 본문이 리렌더되어도 레일은 다시 그려지지 않는다.
+ * 경계라 시세 본문이 리렌더되어도 레일은 다시 그려지지 않는다. `footer`는 셸이
+ * 모듈 상수로 넘기는 고정 요소(로그아웃 메뉴)라 memo 경계를 깨지 않는다.
  */
 
 import { memo, type MouseEvent, type ReactNode } from "react";
@@ -59,10 +60,13 @@ const ICONS = {
 export const GlobalNavRail = memo(function GlobalNavRail({
   current,
   onNavigate,
+  footer,
 }: {
   current: GlobalNavigationId;
   /** 열린 상세 시트의 history 표식을 목적지로 교체한 뒤 이동한다. */
   onNavigate?: (navigate: () => void) => void;
+  /** 레일 끝 고정 영역. 셸이 모듈 상수로 넘긴다. */
+  footer?: ReactNode;
 }) {
   const handleNavigation = (
     event: MouseEvent<HTMLAnchorElement>,
@@ -129,6 +133,7 @@ export const GlobalNavRail = memo(function GlobalNavRail({
           );
         })}
       </div>
+      {footer ? <div className="ds-global-rail-footer">{footer}</div> : null}
     </nav>
   );
 });
@@ -139,12 +144,14 @@ export function GlobalNavFrame({
   market,
   children,
   onNavigate,
+  footer,
 }: {
   current: GlobalNavigationId;
   theme: ThemeName;
   market: MarketId;
   children: ReactNode;
   onNavigate?: (navigate: () => void) => void;
+  footer?: ReactNode;
 }) {
   return (
     <div
@@ -152,7 +159,7 @@ export function GlobalNavFrame({
       data-theme={theme}
       data-market={market}
     >
-      <GlobalNavRail current={current} onNavigate={onNavigate} />
+      <GlobalNavRail current={current} onNavigate={onNavigate} footer={footer} />
       <div className="ds-global-content" data-testid="global-nav-content">
         {children}
       </div>

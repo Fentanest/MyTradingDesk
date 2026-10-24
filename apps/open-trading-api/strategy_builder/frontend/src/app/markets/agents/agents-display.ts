@@ -219,7 +219,7 @@ export function messageContentText(message: TradingAgentsRunMessage): string {
 /** 쓰기 요청 실패. 서버 원문(영문) 대신 상태별 사용자 문구. */
 export function requestErrorText(error: unknown): string {
   const status = typeof error === "object" && error !== null ? (error as { statusCode?: unknown }).statusCode : undefined;
-  if (status === 401 || status === 403) return "관리자 인증이 맞지 않습니다. 관리자 인증을 다시 입력하세요.";
+  if (status === 401 || status === 403) return "권한 확인에 실패했습니다. 다시 로그인하세요.";
   if (status === 404) return "해당 분석을 찾지 못했습니다. 목록을 새로 고친 뒤 다시 시도하세요.";
   if (status === 409) return "현재 상태에서는 처리할 수 없습니다. 목록을 새로 고친 뒤 다시 확인하세요.";
   if (status === 400 || status === 422) return "입력값을 처리하지 못했습니다. 종목·분석일·모델을 확인하세요.";
