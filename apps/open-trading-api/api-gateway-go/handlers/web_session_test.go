@@ -159,8 +159,15 @@ func TestWebSessionRejections(t *testing.T) {
 			r.Header.Set("X-Forwarded-Host", "wts.example:8443")
 			r.Header.Set("X-Forwarded-Proto", "https")
 			resp := webDo(t, app, r, tc.want)
-			if len(s.sessions) != 0 || len(resp.Cookies()) != 0 || resp.Header.Get("Cache-Control") != "no-store" {
+			wantCookies := 0
+			if tc.cookie != "" {
+				wantCookies = 1
+			}
+			if len(s.sessions) != 0 || len(resp.Cookies()) != wantCookies || resp.Header.Get("Cache-Control") != "no-store" {
 				t.Fatal("rejection issued session or cached")
+			}
+			if wantCookies == 1 && (resp.Cookies()[0].Value != "" || !resp.Cookies()[0].Expires.Before(time.Now())) {
+				t.Fatal("invalid cookie rejection must only delete the cookie")
 			}
 		})
 	}
@@ -205,6 +212,47 @@ func TestWebSessionUnconfigured(t *testing.T) {
 	app, s, _ := webSessionFixture(t)
 	s.operator = NewOperatorControl(t.TempDir()+"/missing", t.TempDir())
 	webDo(t, app, webRequest("GET", "/internal/web-session/verify", "", ""), 503)
+}
+
+func TestWebSessionOriginSerialization(t *testing.T) {
+	// The two reported configurations both differ from browser Origin output.
+	for _, origin := range []string{"https://WTS.example", "https://wts.example:443"} {
+		app, s, _ := webSessionFixture(t)
+		s.origin = NewWebSessions(s.operator, origin).origin
+		resp := webDo(t, app, webRequest("GET", "/auth/status", "", ""), 200)
+		var status map[string]any
+		if json.NewDecoder(resp.Body).Decode(&status) != nil || status["configured"] != false || status["authenticated"] != false {
+			t.Fatal("nonserialized origin must require configuration")
+		}
+		webDo(t, app, webRequest("POST", "/auth/login", `{}`, ""), 503)
+	}
+}
+
+func TestWebSessionInvalidCookieRecovery(t *testing.T) {
+	for _, id := range []string{"malformed", strings.Repeat("f", 64)} {
+		app, s, now := webSessionFixture(t)
+		for _, path := range []string{"/auth/status", "/auth/login"} {
+			method, want := "GET", 401
+			if path == "/auth/login" {
+				method = "POST"
+			} else if len(id) == 64 {
+				want = 200
+			}
+			resp := webDo(t, app, webRequest(method, path, `{"password":"`+strings.Repeat("a", 64)+`"}`, WebSessionCookie+"="+id), want)
+			cookies := resp.Cookies()
+			if len(cookies) != 1 {
+				t.Fatal("invalid cookie must be cleared")
+			}
+			c := cookies[0]
+			if c.Name != WebSessionCookie || c.Value != "" || c.MaxAge > 0 || c.Expires.IsZero() || !c.Expires.Before(*now) || !c.Secure || !c.HttpOnly || c.Domain != "" || c.Path != "/" || c.SameSite != http.SameSiteStrictMode {
+				t.Fatal("recovery deletion cookie attributes")
+			}
+			if len(s.sessions) != 0 || resp.Header.Get("Cache-Control") != "no-store" {
+				t.Fatal("invalid cookie authenticated or cached")
+			}
+		}
+		webLogin(t, app, "") // browser applied the deletion; no automatic POST retry
+	}
 }
 
 func TestWebSessionLoginLimits(t *testing.T) {
@@ -374,18 +422,35 @@ func TestWebSessionProxyCookieIsolation(t *testing.T) {
 			w.WriteHeader(500)
 			return
 		}
+		if values := r.Header.Values("Cookie"); len(values) != 1 || values[0] != "fixture=keep; second=keep" {
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Add("Set-Cookie", WebSessionCookie+"=upstream; Path=/; Secure")
+		w.Header().Add("Set-Cookie", "fixture=returned; Path=/; Expires=Wed, 01 Jan 2031 00:00:00 GMT")
+		w.Header().Add("Set-Cookie", "second=returned; Path=/")
 		w.Header().Set("Cache-Control", "public, max-age=60")
 		w.WriteHeader(204)
 	}))
 	defer upstream.Close()
 	app, _, _ := webSessionFixture(t)
-	cookie := webLogin(t, app, "") + "; fixture=keep"
-	app.Get("/fixture-proxy", func(c *fiber.Ctx) error { return forward(c, upstream.URL, "GET", "/", "") })
+	cookie := webLogin(t, app, "") + "; fixture=keep; second=keep"
+	app.Get("/fixture-proxy", func(c *fiber.Ctx) error {
+		err := forward(c, upstream.URL, "GET", "/", "")
+		if len(c.Request().Header.Cookie(WebSessionCookie)) != 0 {
+			t.Error("forward restored the gateway credential")
+		}
+		return err
+	})
 	app.Get("/fixture-http", func(c *fiber.Ctx) error { return forwardWithTimeout(c, upstream.URL, "GET", "/", "", time.Second) })
 	for _, path := range []string{"/fixture-proxy", "/fixture-http"} {
 		resp := webDo(t, app, webRequest("GET", path, "", cookie), 204)
 		if resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatal("protected proxy response cache")
+		}
+		cookies := resp.Cookies()
+		if len(resp.Header.Values("Set-Cookie")) != 2 || len(cookies) != 2 || cookies[0].Name != "fixture" || cookies[0].Value != "returned" || cookies[0].Expires.IsZero() || cookies[1].Name != "second" || cookies[1].Value != "returned" {
+			t.Fatal("upstream response must preserve only non-session cookies as separate headers")
 		}
 	}
 }

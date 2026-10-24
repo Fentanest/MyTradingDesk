@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io"
 	"mime"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -52,12 +53,22 @@ func NewWebSessions(operator *OperatorControl, origin string) *WebSessions {
 	if err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
 		u.Path == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" &&
 		origin == "https://"+u.Host && !strings.HasSuffix(u.Host, ":") {
+		// Accept only an already serialized browser origin. In particular,
+		// Unicode/escaped hosts and noncanonical IP spellings need correction
+		// in configuration, not a different CSRF comparison at request time.
+		host := u.Hostname()
+		hostOK := strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-") == ""
+		lastLabel := host[strings.LastIndex(host, ".")+1:]
+		if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") || strings.Trim(lastLabel, "0123456789") == "" || strings.HasPrefix(lastLabel, "0x") {
+			ip, err := netip.ParseAddr(host)
+			hostOK = err == nil && ip.Zone() == "" && !ip.Is4In6() && ip.String() == host
+		}
 		portOK := true
 		if u.Port() != "" {
 			port, err := strconv.Atoi(u.Port())
-			portOK = err == nil && port > 0 && port <= 65535
+			portOK = err == nil && port > 0 && port <= 65535 && port != 443 && u.Port() == strconv.Itoa(port)
 		}
-		if portOK {
+		if hostOK && portOK {
 			s.origin = origin
 		}
 	}
@@ -208,6 +219,7 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 	result := fiber.Map{"configured": s.Configured(), "authenticated": false}
 	id, present, valid := webSessionID(c)
 	if !valid {
+		setWebSessionCookie(c, "", time.Time{})
 		return webSessionError(c, 401, "session_required")
 	}
 	if s.Configured() {
@@ -236,6 +248,13 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	s.prune(now)
+	oldID, present, valid := webSessionID(c)
+	oldKey := sha256.Sum256([]byte(oldID))
+	invalidCookie := present && (!valid || s.sessions[oldKey] == nil)
+	if invalidCookie {
+		setWebSessionCookie(c, "", time.Time{})
+	}
 	kept := s.attempts[:0]
 	minuteCount := 0
 	for _, at := range s.attempts {
@@ -262,8 +281,7 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	if !s.csrf(c, c.Method(), "") {
 		return webSessionError(c, 403, "csrf_rejected")
 	}
-	oldID, _, valid := webSessionID(c)
-	if !valid {
+	if invalidCookie {
 		return webSessionError(c, 401, "session_required")
 	}
 	if len(c.Body()) > 1024 {
@@ -293,8 +311,6 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	if subtle.ConstantTimeCompare(provided[:], expected[:]) != 1 {
 		return webSessionError(c, 401, "login_rejected")
 	}
-	s.prune(now)
-	oldKey := sha256.Sum256([]byte(oldID))
 	if len(s.sessions) >= webSessionLimit && s.sessions[oldKey] == nil {
 		return webSessionError(c, 409, "session_limit_reached")
 	}
