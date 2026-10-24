@@ -1,7 +1,7 @@
 /** N15-R1 browser acceptance with synthetic gateway DTOs and no backend. */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "../support/authenticated";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:13141";
 const hash = (c: string) => c.repeat(64);

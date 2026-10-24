@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page, type Route } from "../support/authenticated";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const agentsUrl = `${gateway}/trading/markets/agents`;
@@ -95,6 +95,10 @@ async function mockAgentsApi(
   );
   await page.route("**/api/trading-agents/**", async (route: Route) => {
     const request = route.request();
+    if (!["GET", "HEAD"].includes(request.method())) {
+      expect(request.headers()["x-wts-request"]).toBe("1");
+      expect(request.headers().authorization).toBeUndefined();
+    }
     const path = new URL(request.url()).pathname;
     if (path.endsWith("/health")) {
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "ok" }) });
@@ -149,9 +153,8 @@ test.describe("정식 TradingAgents 실행 보드", () => {
     await mockAgentsApi(page, bodies);
     await page.goto(agentsUrl, { waitUntil: "networkidle" });
     await page.getByRole("row", { name: /005930/ }).first().click();
-    await page.getByRole("button", { name: "관리자 인증" }).click();
-    await page.getByLabel("인증 키").fill("codex-test-token");
-    await page.getByRole("button", { name: "인증", exact: true }).click();
+    // 대상 소멸: AUTH-04 removed OperatorAuthDialog; page.tsx now uses the shell session.
+    await expect(page.getByRole("button", { name: "관리자 인증" })).toHaveCount(0);
     await page.getByPlaceholder(/종목코드 또는 미국 종목 기호/).first().fill("005930");
 
     page.once("dialog", (dialog) => dialog.accept());
@@ -165,6 +168,9 @@ test.describe("정식 TradingAgents 실행 보드", () => {
       deep_model: "deep-dynamic",
     });
 
+    // Creating a run selects its new ID. The fixture only has a completed report
+    // for codex-run-completed; reselect that report before creating its watch job.
+    await page.getByRole("row", { name: /005930/ }).first().click();
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "워치봇 작업 만들기" }).click();
     await expect.poll(() => bodies.watch).toBeTruthy();
@@ -172,6 +178,7 @@ test.describe("정식 TradingAgents 실행 보드", () => {
       targets: ["dry"],
       execution_provider: "kis",
       quantity_per_trade: 1,
+      client_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
   });
 });

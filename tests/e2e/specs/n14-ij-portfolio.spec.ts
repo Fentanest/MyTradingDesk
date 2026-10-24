@@ -210,6 +210,8 @@ test("N14 I J 폐장 추정 만료 스케줄과 전일 종가 방향", async ({ 
         rows: [{ row_id: "kiwoom.kr.stock.krx", owner_array: "broker_pricing", component_id: "broker_commission", broker: "kiwoom", market: "KR", execution_venue: "KRX", instrument_type: "stock", account_type: "any", side: "any", default: pricingFields("0.00015"), current, editable: true, evidence_badge: "사용자제공", calculation_badge: current ? "계산 사용" : "미검증 · 계산 미사용" }],
       }, warnings: [] }) });
     }
+    expect(request.headers()["x-wts-request"]).toBe("1");
+    expect(request.headers().authorization).toBeUndefined();
     settingsMutations += 1;
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "success", data: {
       account_ref: accountRef, overrides: [], pricing_revision: `account-revision-${settingsMutations}`, request_id: `op-${settingsMutations}`, deduplicated: false,
@@ -220,8 +222,8 @@ test("N14 I J 폐장 추정 만료 스케줄과 전일 종가 방향", async ({ 
   await settingsPage.goto(`${gateway}/trading/settings`, { waitUntil: "domcontentloaded" });
   const feeRow = settingsPage.getByTestId("pricing-row-kiwoom.kr.stock.krx");
   await expect(feeRow).toBeVisible();
-  await settingsPage.getByLabel("관리자 인증 토큰").fill("memory-only-token");
-  await expect(settingsPage.getByLabel("관리자 인증 토큰")).toHaveValue("memory-only-token");
+  // 대상 소멸: PricingSettingsPanel's token input was removed by AUTH-04.
+  await expect(settingsPage.getByLabel("관리자 인증 토큰")).toHaveCount(0);
   // The rate input sits in a closed <details>; open it first (as pricing-settings.spec does). Input is percent.
   const feeInput = feeRow.getByLabel(/내 계좌 적용 요율 \(%\)$/);
   const openEditor = async () => { if (!(await feeInput.isVisible())) await feeRow.getByText("내 계좌 적용 요율").click(); };

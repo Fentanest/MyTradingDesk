@@ -9,7 +9,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test as base } from "@playwright/test";
+import { expect, test as base } from "./authenticated";
 
 type NetworkCounters = {
   fixtureRequests: number;
@@ -172,7 +172,7 @@ export const test = base.extend<{ n13Network: NetworkCounters }>({
         counters.unexpectedRequests.push(`${request.method()} ${url.href}`);
         return route.abort("blockedbyclient");
       }
-      if (!url.pathname.includes("/api/") && url.pathname !== "/api") return route.continue();
+      if (!url.pathname.includes("/api/") && url.pathname !== "/api") return route.fallback();
       const pathname = url.pathname.replace(/^\/(trading|backtest|watch-live)(?=\/api\/)/, "");
       if (pathname === "/api/workspace/backtester/stocks" && request.method() === "GET") {
         counters.fixtureRequests += 1;

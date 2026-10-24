@@ -5,7 +5,7 @@
  * 레일의 기본 stacking level보다 높아야 한다. 폐기된 `모바일 주요 탐색`
  * 전용 하단 내비 선택자는 현재 셸에 존재하지 않으므로 기각한다.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "../support/authenticated";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const dryUrl = `${gateway}/trading/watch-bot`;

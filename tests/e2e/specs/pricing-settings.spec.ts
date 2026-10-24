@@ -1,4 +1,4 @@
-import { expect, test, type Route } from "@playwright/test";
+import { expect, test, type Route } from "../support/authenticated";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const accountRef = "acct_abcdefghijklmnopqrstuvwx";
@@ -24,6 +24,8 @@ test("비용 행 수정·행 복원·전체 복원은 sparse patch와 canonical 
     if (request.url().includes("/api/portfolio/overview")) overviewCalls += 1;
   });
   await page.route("**/api/system/ops/challenges", async (route) => {
+    expect(route.request().headers()["x-wts-request"]).toBe("1");
+    expect(route.request().headers().authorization).toBeUndefined();
     const body = route.request().postDataJSON() as { operation_class: string; scope: { request_id: string } };
     expect(body.operation_class).toBe("pricing_settings_update");
     challengeTarget = body.scope.request_id;
@@ -48,7 +50,12 @@ test("비용 행 수정·행 복원·전체 복원은 sparse patch와 canonical 
       }, warnings: [] }) });
       return;
     }
+    expect(request.headers()["x-wts-request"]).toBe("1");
+    expect(request.headers().authorization).toBeUndefined();
     const body = request.postDataJSON() as Record<string, unknown>;
+    expect(body.challenge_id).toBe("challenge-1");
+    expect(typeof body.idempotency_key).toBe("string");
+    expect(String(body.idempotency_key).length).toBeGreaterThan(0);
     mutations.push({ method: request.method(), path: url.pathname, body });
     const target = url.pathname.endsWith("/overrides") ? "__all__" : url.pathname.split("/").at(-1)!;
     expect(challengeTarget).toBe(`pricing:${accountRef}:${target}`);
@@ -72,8 +79,9 @@ test("비용 행 수정·행 복원·전체 복원은 sparse patch와 canonical 
   await expect(taxRow).toContainText("세금·제도 비용 · 변경 불가");
   await expect(taxRow.locator("input")).toHaveCount(0);
 
+  // 대상 소멸: PricingSettingsPanel removed only the token input; restore controls remain.
   await page.getByText("관리자 설정").click();
-  await page.getByLabel("관리자 인증 토큰").fill("memory-only-token");
+  await expect(page.getByLabel("관리자 인증 토큰")).toHaveCount(0);
   const feeRow = page.getByTestId("pricing-row-kiwoom.kr.stock.krx");
   const feeInput = feeRow.getByLabel("키움 국내 주식 KRX 매매 수수료 내 계좌 적용 요율");
   const openEditor = async () => { if (!(await feeInput.isVisible())) await feeRow.getByText("내 계좌 적용 요율").click(); };
