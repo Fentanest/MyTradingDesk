@@ -9,7 +9,7 @@
 - 현행 기본 host root는 `data/api-gateway`, `data/core-engine`, `data/shared`, `data/operations`, `data/diagnostics`, `data/strategy-builder`, `data/context-service`, `data/tradingagents`, `data/postgres`, `data/ls-feed-authority`다. API의 shared `last-known-quotes`는 ro, 피드의 shared root는 ro이고 `last-known-quotes`·`writer-authority`·`index-observations`만 별도 rw다. 코어의 `writer-authority`·`operations`는 ro다.
 - LS coordinator가 operations 전송·중복 방지 원장을 소유한다. 호스트 LS 방화벽 강제는 제거됐으며 직접 호출 경계는 허용 서비스·키 마운트·계약 시험으로 지킨다. 기존 호스트 unit/table 해제는 [출고 런북](../deployment-runbook.md#ls-호스트-방화벽-제거-이행-fw-remove)을 따른다.
 - KIS 런타임 토큰은 앱별 파일로 복구하며 Python 호스트 helper와 공유하지 않는다. `KIS_TOKEN_DIR`는 WTS Compose 설정 예제에서 제거됐다. 별도 호스트 helper는 자신의 설정/기본 `~/.kis`를 쓰며 WTS에 `data/backtester/kis-tokens` 마운트를 요구하지 않는다.
-- 전략 템플릿은 코어 이미지 내장 경로를 우선 사용한다. 사용자 전략·관심종목·공식 달력의 WTS shared 데이터는 유지한다. TradingAgents entrypoint는 앱 root와 `reports/cache/memory/state`만 소유권을 맞추며 `/app/data` 전체 재귀 chown을 하지 않는다. Redis는 비영속 캐시이며 PostgreSQL은 `data/postgres`를 쓴다.
+- 전략 템플릿은 shared 사용자 전략을 먼저 찾고, 없으면 이미지 내장 템플릿을 사용한다. 검색 순서는 `shared/strategies/{id}.kis.yaml` → `shared/strategies/{id}.yaml` → `/opt/mytradingdesk/default-templates/{id}.kis.yaml`이다. 사용자 전략·관심종목·공식 달력의 WTS shared 데이터는 유지한다. TradingAgents entrypoint는 앱 root와 `reports/cache/memory/state`만 소유권을 맞추며 `/app/data` 전체 재귀 chown을 하지 않는다. Redis는 비영속 캐시이며 PostgreSQL은 `data/postgres`를 쓴다.
 - NPS 백엔드·NXT archiver·Lean backtester·candle-store와 그 수집/재시도 설정은 현재 WTS 서비스가 아니다. 기존 데이터 폴더의 존재만으로 실행 서비스라고 판정하지 않는다.
 
 서명: Codx
