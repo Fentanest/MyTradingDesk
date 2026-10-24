@@ -267,7 +267,6 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
         [
             ("apps/open-trading-api/api-gateway-go/handlers/auth.go", "manualKISContext"),
             ("apps/open-trading-api/api-gateway-go/handlers/auth.go", "manualKISContext"),
-            ("apps/open-trading-api/api-gateway-go/handlers/auth.go", "manualKISContext"),
             ("apps/open-trading-api/api-gateway-go/handlers/mutation_dry_run.go", "executionKISContext"),
             ("apps/open-trading-api/api-gateway-go/handlers/proxy.go", "executionKISContext"),
         ]
