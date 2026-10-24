@@ -4,7 +4,7 @@
  * 결론: 공용 셸은 P5 전역 레일과 화면별 active 항목으로 판정한다. 제거된
  * `MyTradingDesk` 가시 문자열은 셸의 구조·탐색 계약을 보장하지 않아 기각한다.
  */
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../support/authenticated";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 

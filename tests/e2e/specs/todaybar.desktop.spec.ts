@@ -5,7 +5,7 @@
  * 미장 기간봉은 서버 세션 권위 아래 기간별 HTTP 배열을 본다.
  * 기각: 브라우저 local today 신설, W/M/Y→D 재조회, 세션별 기간봉 캐시.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "../support/authenticated";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const fixedNow = new Date("2026-09-03T21:30:00Z"); // 17:30 ET, provisional D

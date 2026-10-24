@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { brokerCapabilities } from "../support/broker-capabilities.generated";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "../support/authenticated";
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const artifactDir = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
