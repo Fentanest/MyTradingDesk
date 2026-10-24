@@ -396,6 +396,7 @@ services:
       # 선택 operator 기능: 파일 부재 시에도 Gateway는 기동하고 보호 mutation만
       # 503 fail-closed. 프로세스 시작 때 한 번 읽으므로 회전 뒤 recreate가 필요하다.
       OPERATOR_TOKEN_FILE: /run/secrets/api-gateway/operator-token
+      WTS_PUBLIC_ORIGIN: ${WTS_PUBLIC_ORIGIN:-}
       # 계좌번호는 snapshot 경로에 쓰지 않고 이 startup-loaded HMAC 키로 opaque ref화.
       # 회전 시 기존 경로와 별도 계보가 되므로 운영 문서 절차 없이 바꾸지 않는다.
       PORTFOLIO_ACCOUNT_HMAC_KEY_FILE: /run/secrets/api-gateway/portfolio-account-hmac-key
@@ -703,7 +704,7 @@ services:
       args:
         VCS_REF: ${IMAGE_REVISION:-unversioned}
     ports:
-      - "${WEB_GATEWAY_PORT:-8080}:8080"
+      - "127.0.0.1:${WEB_GATEWAY_PORT:-8080}:8080"
     depends_on:
       workspace-ui:
         condition: service_healthy
@@ -715,7 +716,7 @@ services:
         condition: service_healthy
     healthcheck:
       <<: *healthcheck-http
-      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/" ]
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/live" ]
       start_period: 10s
     restart: unless-stopped
 

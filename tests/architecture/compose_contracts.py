@@ -436,7 +436,7 @@ def test_compose_keeps_wts_go_rust_boundaries_without_backtest_services():
     assert services["core-engine"]["ports"] == ["127.0.0.1:2998:2998"]
     assert services["redis"]["ports"] == ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
     assert services["postgres"]["ports"] == ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
-    assert services["web-gateway"]["ports"] == ["${WEB_GATEWAY_PORT:-8080}:8080"]
+    assert services["web-gateway"]["ports"] == ["127.0.0.1:${WEB_GATEWAY_PORT:-8080}:8080"]
     web_deps = services["web-gateway"]["depends_on"]
     assert "workspace-ui" in web_deps
     assert "watch-bot-live-ui" in web_deps
