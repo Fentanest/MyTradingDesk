@@ -251,6 +251,15 @@ func TestFakeBoundaries(t *testing.T) {
 	if !nextCookie || !contextStripped || !upgrade {
 		t.Fatal("Next/context/WS forwarding contract")
 	}
+	if err := os.MkdirAll("/fixture/html/_gateway/design", 0755); err != nil {
+		t.Fatal(err)
+	}
+	resp := request(t, "GET", "/_gateway/design/", fakeCookie, "", nil, 403)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || bytes.Contains(body, []byte("csrf_rejected")) || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		t.Fatal("nginx directory denial must remain a native 403")
+	}
+	t.Log("valid session + directory listing denied -> native 403, not csrf_rejected")
 	// Never retry a verify failure or consume a business request after it.
 	f.mu.Lock()
 	f.verifyStatus = 503
@@ -261,6 +270,23 @@ func TestFakeBoundaries(t *testing.T) {
 		t.Fatal("verification failure retried or reached business")
 	}
 	t.Log("cookie/rewrite/forged method+upgrade headers, zero body, multiple Set-Cookie, fail-closed/no retry verified")
+}
+func TestBusinessUnavailable(t *testing.T) {
+	f := &fixture{}
+	serve(t, "2997", http.HandlerFunc(f.serve))
+	// No listener on the business upstream (3000); verify remains available.
+	nginx(t)
+	nav := map[string]string{"Accept": "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+	resp := request(t, "GET", "/trading", fakeCookie, "", nav, 502)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.Header.Get("Location") != "" || bytes.Contains(body, []byte("web_auth_unavailable")) {
+		t.Fatal("business outage must not become an authentication failure")
+	}
+	calls := f.snapshot()
+	if len(calls) != 1 || calls[0].Path != "/internal/web-session/verify" {
+		t.Fatal("expected exactly one session verification")
+	}
+	t.Log("valid session + business upstream down -> 502, no redirect, no web_auth_unavailable; verify calls=1")
 }
 func TestVerificationUnavailable(t *testing.T) {
 	f := &fixture{verifyStatus: 503}
