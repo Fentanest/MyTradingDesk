@@ -125,6 +125,8 @@ func main() {
 
 	app.Use(handlers.StandardizeHTTPErrors)
 	app.Use(recover.New())
+	deps.WebSessions = handlers.NewWebSessions(deps.Operator, os.Getenv("WTS_PUBLIC_ORIGIN"))
+	handlers.RegisterWebSessions(app, deps)
 	app.Use(logger.New())
 	registerObservedUnusedTRRoutes(app, deps)
 	app.Use(gatewayCORS())

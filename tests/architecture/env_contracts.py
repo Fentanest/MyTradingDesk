@@ -101,3 +101,10 @@ def test_wts_rejects_numbered_broker_key_without_echoing_value(verifier):
         verifier.verify_inventories(documents)
     assert "LS_WS_APP_1" in str(exc.value)
     assert "obsolete-fixture" not in str(exc.value)
+
+
+def test_web_public_origin_is_one_operator_setting(verifier):
+    documents = documents_with_f2_values(verifier, "socket", "legacy")
+    assert documents[verifier.ROOT_EXAMPLE][1]["WTS_PUBLIC_ORIGIN"] == ""
+    documents[verifier.ROOT_ENV][1]["WTS_PUBLIC_ORIGIN"] = "https://wts.example:8443"
+    verifier.verify_inventories(documents)

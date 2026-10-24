@@ -286,6 +286,11 @@ func forwardWithTimeoutAndRetries(
 	}
 
 	// Override method on the outgoing request.
+	// The gateway session is never a downstream service credential. Restore
+	// the inbound cookie after forwarding for any remaining local middleware.
+	cookies := string(c.Request().Header.Peek(fiber.HeaderCookie))
+	c.Request().Header.DelCookie(WebSessionCookie)
+	defer c.Request().Header.Set(fiber.HeaderCookie, cookies)
 	c.Request().Header.SetMethod(method)
 	var err error
 	err = proxy.Do(c, url)
@@ -364,6 +369,15 @@ func doForwardWithHTTPClient(
 		switch canonicalKey {
 		case fiber.HeaderHost, fiber.HeaderContentLength:
 			continue
+		case fiber.HeaderCookie:
+			for _, value := range values {
+				for _, part := range strings.Split(value, ";") {
+					name, _, _ := strings.Cut(strings.TrimSpace(part), "=")
+					if strings.TrimSpace(name) != WebSessionCookie && strings.TrimSpace(part) != "" {
+						req.Header.Add(fiber.HeaderCookie, strings.TrimSpace(part))
+					}
+				}
+			}
 		default:
 			for _, value := range values {
 				req.Header.Add(canonicalKey, value)

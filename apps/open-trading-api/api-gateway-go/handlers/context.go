@@ -50,6 +50,7 @@ type Deps struct {
 	// Operator is the optional, startup-loaded control-plane principal. Its
 	// absence must not affect gateway readiness; protected mutations fail closed.
 	Operator                    *OperatorControl
+	WebSessions                 *WebSessions
 	CredentialRecorder          *credentialstatus.Recorder
 	OperatorCredentialValidator OperatorCredentialValidator
 	// Portfolio is the Fiber-free all-account read model. PortfolioSnapshots

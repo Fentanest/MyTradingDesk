@@ -164,6 +164,13 @@ func authorizeOperatorOperation(
 		_ = operatorError(c, fiber.StatusServiceUnavailable, "operator_unavailable", "availability", "operator control is unavailable", true)
 		return "", nil, false
 	}
+	// Recheck immediately before consuming the challenge. Admission may have
+	// preceded logout/expiry; rejection here must leave challenge/ledger intact.
+	if _, present, _ := webSessionID(c); present {
+		if session, _ := d.Operator.webSessions.Validate(c, c.Method(), c.Get(fiber.HeaderUpgrade)); session == nil {
+			return "", nil, false
+		}
+	}
 	principal := operatorPrincipalFrom(c)
 	if err := d.Operator.ConsumeChallenge(principal, binding, challengeID); err != nil {
 		code := "challenge_invalid"

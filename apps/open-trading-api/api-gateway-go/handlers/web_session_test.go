@@ -1,0 +1,411 @@
+package handlers
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+const webTestOrigin = "https://wts.example:8443"
+
+func webSessionFixture(t *testing.T) (*fiber.App, *WebSessions, *time.Time) {
+	t.Helper()
+	o, _ := newTestOperatorControl(t)
+	s := NewWebSessions(o, webTestOrigin)
+	now := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	o.now = s.now
+	app := fiber.New()
+	app.Use(StandardizeHTTPErrors)
+	RegisterWebSessions(app, &Deps{Operator: o, WebSessions: s})
+	app.All("/fixture", o.RequireOperator, func(c *fiber.Ctx) error {
+		if operatorPrincipalFrom(c) != operatorPrincipal {
+			return c.SendStatus(500)
+		}
+		return c.SendStatus(204)
+	})
+	return app, s, &now
+}
+
+func webRequest(method, path, body, cookie string) *http.Request {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", webTestOrigin)
+	r.Header.Set("X-WTS-Request", "1")
+	if cookie != "" {
+		r.Header.Set("Cookie", cookie)
+	}
+	return r
+}
+
+func webDo(t *testing.T, app *fiber.App, r *http.Request, want int) *http.Response {
+	t.Helper()
+	resp, err := app.Test(r, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	if resp.StatusCode != want {
+		t.Fatalf("%s %s status=%d want=%d", r.Method, r.URL.Path, resp.StatusCode, want)
+	}
+	return resp
+}
+
+func webLogin(t *testing.T, app *fiber.App, old string) string {
+	t.Helper()
+	resp := webDo(t, app, webRequest("POST", "/auth/login", `{"password":"`+strings.Repeat("a", 64)+`"}`, old), 200)
+	cookies := resp.Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("expected one session cookie")
+	}
+	c := cookies[0]
+	if c.Name != WebSessionCookie || len(c.Value) != 64 || !c.Secure || !c.HttpOnly || c.Domain != "" || c.Path != "/" || c.SameSite != http.SameSiteStrictMode || c.MaxAge != 86400 {
+		t.Fatal("session cookie attributes")
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("login cache")
+	}
+	return c.Name + "=" + c.Value
+}
+
+func TestWebSessionLifecycle(t *testing.T) {
+	app, s, now := webSessionFixture(t)
+	status := func(want bool) {
+		resp := webDo(t, app, webRequest("GET", "/auth/status", "", ""), 200)
+		var body map[string]any
+		if json.NewDecoder(resp.Body).Decode(&body) != nil || body["configured"] != true || body["authenticated"] != want || len(body) != 2 {
+			t.Fatal("anonymous status contract")
+		}
+	}
+	status(false)
+	first := webLogin(t, app, "")
+	firstExpiry := now.Add(24 * time.Hour)
+	*now = now.Add(23 * time.Hour)
+	resp := webDo(t, app, webRequest("GET", "/auth/status", "", first), 200)
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["authenticated"] != true || body["expires_at"] != firstExpiry.Format(time.RFC3339) || len(body) != 3 {
+		t.Fatal("absolute expiry/status")
+	}
+	webDo(t, app, webRequest("POST", "/fixture", "", first), 204)
+	replacement := webLogin(t, app, first)
+	if replacement == first {
+		t.Fatal("session fixation")
+	}
+	webDo(t, app, webRequest("GET", "/fixture", "", first), 401)
+	r := webRequest("GET", "/internal/web-session/verify", "", replacement)
+	r.Header.Set("X-WTS-Method", "POST")
+	webDo(t, app, r, 204)
+	resp = webDo(t, app, webRequest("POST", "/auth/logout", "", replacement), 204)
+	c := resp.Cookies()[0]
+	// fasthttp serializes non-positive MaxAge as Expires, not Max-Age=0.
+	if c.Value != "" || c.MaxAge > 0 || c.Expires.IsZero() || !c.Expires.Before(*now) || !c.Secure || !c.HttpOnly || c.Domain != "" || c.Path != "/" || c.SameSite != http.SameSiteStrictMode {
+		t.Fatal("delete cookie attributes")
+	}
+	webDo(t, app, webRequest("GET", "/fixture", "", replacement), 401)
+	last := webLogin(t, app, "")
+	key := sha256.Sum256([]byte(strings.TrimPrefix(last, WebSessionCookie+"=")))
+	handle := s.sessions[key]
+	*now = now.Add(24 * time.Hour)
+	webDo(t, app, webRequest("GET", "/fixture", "", last), 401)
+	select {
+	case <-handle.Done:
+	default:
+		t.Fatal("expired session not closed")
+	}
+	resp = webDo(t, app, webRequest("GET", "/auth/status", "", last), 200)
+	if len(resp.Cookies()) != 1 || resp.Cookies()[0].Value != "" || resp.Cookies()[0].Expires.IsZero() || !resp.Cookies()[0].Expires.Before(*now) {
+		t.Fatal("dead cookie not cleared")
+	}
+	fresh := webLogin(t, app, "")
+	restarted := fiber.New()
+	newStore := NewWebSessions(s.operator, webTestOrigin)
+	RegisterWebSessions(restarted, &Deps{WebSessions: newStore})
+	r = webRequest("GET", "/internal/web-session/verify", "", fresh)
+	r.Header.Set("X-WTS-Method", "GET")
+	webDo(t, restarted, r, 401)
+}
+
+func TestWebSessionRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, cookie, origin string
+		want                       int
+	}{
+		{"missing origin", `{"password":"x"}`, "", "", 403},
+		{"null origin", `{"password":"x"}`, "", "null", 403},
+		{"other port", `{"password":"x"}`, "", "https://wts.example", 403},
+		{"malformed json", `{`, "", webTestOrigin, 400},
+		{"extra field", `{"password":"x","user":"x"}`, "", webTestOrigin, 400},
+		{"duplicate field", `{"password":"x","password":"y"}`, "", webTestOrigin, 400},
+		{"oversize", strings.Repeat("x", 1025), "", webTestOrigin, 413},
+		{"long cookie", `{}`, WebSessionCookie + "=" + strings.Repeat("a", 65), webTestOrigin, 401},
+		{"duplicate cookie", `{}`, WebSessionCookie + "=" + strings.Repeat("a", 64) + "; " + WebSessionCookie + "=" + strings.Repeat("b", 64), webTestOrigin, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, s, _ := webSessionFixture(t)
+			r := webRequest("POST", "/auth/login", tc.body, tc.cookie)
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("X-Forwarded-Host", "wts.example:8443")
+			r.Header.Set("X-Forwarded-Proto", "https")
+			resp := webDo(t, app, r, tc.want)
+			if len(s.sessions) != 0 || len(resp.Cookies()) != 0 || resp.Header.Get("Cache-Control") != "no-store" {
+				t.Fatal("rejection issued session or cached")
+			}
+		})
+	}
+	app, _, _ := webSessionFixture(t)
+	cookie := webLogin(t, app, "")
+	r := webRequest("POST", "/fixture", "", cookie)
+	r.Header.Del("X-WTS-Request")
+	webDo(t, app, r, 403)
+	r = webRequest("GET", "/internal/web-session/verify", "", cookie)
+	webDo(t, app, r, 403) // missing original method cannot become GET
+	r.Header.Set("X-WTS-Method", "GET")
+	r.Header.Set("X-WTS-Upgrade", "websocket")
+	r.Header.Set("Origin", "https://other.example")
+	webDo(t, app, r, 403)
+	r = webRequest("POST", "/fixture", "", WebSessionCookie+"="+strings.Repeat("f", 64))
+	r.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 64))
+	resp := webDo(t, app, r, 401) // invalid cookie never falls back to Bearer
+	var envelope httpErrorEnvelope
+	if json.NewDecoder(resp.Body).Decode(&envelope) != nil || envelope.Code != "session_required" {
+		t.Fatal("WTS error lost in standard envelope")
+	}
+	r.Header.Del("Cookie")
+	webDo(t, app, r, 204) // internal/manual Bearer unchanged
+	r.Header.Del("Authorization")
+	r.Header.Set("X-Web-Principal", "operator")
+	webDo(t, app, r, 401)
+}
+
+func TestWebSessionUnconfigured(t *testing.T) {
+	for _, origin := range []string{"", "http://wts.example", webTestOrigin + "/path"} {
+		app, s, _ := webSessionFixture(t)
+		s.origin = NewWebSessions(s.operator, origin).origin
+		webDo(t, app, webRequest("POST", "/auth/login", `{}`, ""), 503)
+		webDo(t, app, webRequest("GET", "/internal/web-session/verify", "", ""), 503)
+		resp := webDo(t, app, webRequest("GET", "/auth/status", "", ""), 200)
+		var body map[string]any
+		json.NewDecoder(resp.Body).Decode(&body)
+		if body["configured"] != false || body["authenticated"] != false || len(body) != 2 {
+			t.Fatal("unconfigured status")
+		}
+	}
+	app, s, _ := webSessionFixture(t)
+	s.operator = NewOperatorControl(t.TempDir()+"/missing", t.TempDir())
+	webDo(t, app, webRequest("GET", "/internal/web-session/verify", "", ""), 503)
+}
+
+func TestWebSessionLoginLimits(t *testing.T) {
+	app, _, now := webSessionFixture(t)
+	var wg sync.WaitGroup
+	results := make(chan int, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := app.Test(webRequest("POST", "/auth/login", `{"password":"wrong"}`, ""), -1)
+			if err != nil {
+				results <- 0
+				return
+			}
+			defer resp.Body.Close()
+			results <- resp.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(results)
+	counts := map[int]int{}
+	for code := range results {
+		counts[code]++
+	}
+	if counts[401] != 5 || counts[429] != 3 {
+		t.Fatal("concurrent minute budget")
+	}
+	for batch := 1; batch < 6; batch++ {
+		*now = now.Add(time.Minute)
+		for i := 0; i < 5; i++ {
+			webDo(t, app, webRequest("POST", "/auth/login", `{"password":"wrong"}`, ""), 401)
+		}
+	}
+	*now = now.Add(time.Minute)
+	resp := webDo(t, app, webRequest("POST", "/auth/login", `{}`, ""), 429)
+	if resp.Header.Get("Retry-After") == "" {
+		t.Fatal("missing retry delay")
+	}
+	*now = now.Add(time.Hour)
+	webLogin(t, app, "")
+}
+
+type webFailRandom struct{}
+
+func (webFailRandom) Read([]byte) (int, error) { return 0, errors.New("synthetic random failure") }
+
+func TestWebSessionCapacityAndRandomFailure(t *testing.T) {
+	app, s, now := webSessionFixture(t)
+	first := ""
+	for i := 0; i < 16; i++ {
+		if i%5 == 0 {
+			*now = now.Add(time.Minute)
+		}
+		cookie := webLogin(t, app, "")
+		if i == 0 {
+			first = cookie
+		}
+	}
+	body := `{"password":"` + strings.Repeat("a", 64) + `"}`
+	webDo(t, app, webRequest("POST", "/auth/login", body, ""), 409)
+	s.random = webFailRandom{}
+	resp := webDo(t, app, webRequest("POST", "/auth/login", body, first), 503)
+	if len(s.sessions) != 16 || len(resp.Cookies()) != 0 {
+		t.Fatal("random failure changed sessions")
+	}
+	webDo(t, app, webRequest("GET", "/fixture", "", first), 204)
+	s.random = rand.Reader
+	webLogin(t, app, first) // replacement at the cap does not evict another browser
+	webDo(t, app, webRequest("POST", "/auth/login", body, ""), 409)
+	webDo(t, app, webRequest("POST", "/auth/login", body, ""), 429) // successes count too
+	if len(s.sessions) != 16 {
+		t.Fatal("capacity drift")
+	}
+}
+
+type webBlockedRandom struct{ entered, release chan struct{} }
+
+func (r webBlockedRandom) Read(p []byte) (int, error) {
+	close(r.entered)
+	<-r.release
+	return rand.Read(p)
+}
+
+func TestWebSessionLogoutAllRacingLogin(t *testing.T) {
+	app, s, _ := webSessionFixture(t)
+	old := webLogin(t, app, "")
+	random := webBlockedRandom{make(chan struct{}), make(chan struct{})}
+	s.random = random
+	loginDone := make(chan *http.Response, 1)
+	go func() {
+		resp, _ := app.Test(webRequest("POST", "/auth/login", `{"password":"`+strings.Repeat("a", 64)+`"}`, ""), -1)
+		loginDone <- resp
+	}()
+	<-random.entered // login has verified the secret while holding the store lock
+	logoutDone := make(chan *http.Response, 1)
+	go func() { resp, _ := app.Test(webRequest("POST", "/auth/logout-all", "", old), -1); logoutDone <- resp }()
+	close(random.release)
+	login, logout := <-loginDone, <-logoutDone
+	if login == nil || logout == nil {
+		t.Fatal("request failed")
+	}
+	defer login.Body.Close()
+	defer logout.Body.Close()
+	if login.StatusCode != 200 || logout.StatusCode != 204 || len(s.sessions) != 0 {
+		t.Fatal("login resurrected logout-all")
+	}
+	for _, cookie := range []string{old, WebSessionCookie + "=" + login.Cookies()[0].Value} {
+		webDo(t, app, webRequest("GET", "/fixture", "", cookie), 401)
+	}
+}
+
+func TestWebSessionOperatorConsumptionBoundary(t *testing.T) {
+	app, s, _ := webSessionFixture(t)
+	cookie := webLogin(t, app, "")
+	binding := validOperatorBinding()
+	challenge, err := s.operator.IssueChallenge(operatorPrincipal, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Deps{Operator: s.operator, WebSessions: s}
+	revoke := false
+	app.Post("/fixture-action", s.operator.RequireOperator, func(c *fiber.Ctx) error {
+		if revoke {
+			s.mu.Lock()
+			for key := range s.sessions {
+				s.remove(key)
+			}
+			s.mu.Unlock()
+		}
+		_, _, ok := authorizeOperatorOperation(c, d, binding, challenge.ID)
+		if ok {
+			return c.SendStatus(204)
+		}
+		return nil
+	})
+	r := webRequest("POST", "/fixture-action", "", cookie)
+	r.Header.Del("Origin")
+	webDo(t, app, r, 403)
+	if s.operator.challenges[challenge.ID].Consumed || len(s.operator.idempotency) != 0 {
+		t.Fatal("CSRF consumed operator state")
+	}
+	revoke = true
+	webDo(t, app, webRequest("POST", "/fixture-action", "", cookie), 401)
+	if s.operator.challenges[challenge.ID].Consumed || len(s.operator.idempotency) != 0 {
+		t.Fatal("revocation consumed operator state")
+	}
+	revoke = false
+	cookie = webLogin(t, app, "")
+	for i := 0; i < operatorRateLimit(binding.OperationClass); i++ {
+		s.operator.AllowOperation(operatorPrincipal, binding.OperationClass)
+	}
+	webDo(t, app, webRequest("POST", "/fixture-action", "", cookie), 429)
+	webDo(t, app, webRequest("POST", "/fixture-action", "", cookie), 409)
+	if !s.operator.challenges[challenge.ID].Consumed || len(s.operator.idempotency) != 0 {
+		t.Fatal("partial consumption/retry contract")
+	}
+}
+
+func TestWebSessionProxyCookieIsolation(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := r.Cookie(WebSessionCookie); err == nil {
+			w.WriteHeader(500)
+			return
+		}
+		if c, err := r.Cookie("fixture"); err != nil || c.Value != "keep" {
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		w.WriteHeader(204)
+	}))
+	defer upstream.Close()
+	app, _, _ := webSessionFixture(t)
+	cookie := webLogin(t, app, "") + "; fixture=keep"
+	app.Get("/fixture-proxy", func(c *fiber.Ctx) error { return forward(c, upstream.URL, "GET", "/", "") })
+	app.Get("/fixture-http", func(c *fiber.Ctx) error { return forwardWithTimeout(c, upstream.URL, "GET", "/", "", time.Second) })
+	for _, path := range []string{"/fixture-proxy", "/fixture-http"} {
+		resp := webDo(t, app, webRequest("GET", path, "", cookie), 204)
+		if resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatal("protected proxy response cache")
+		}
+	}
+}
+
+func TestWebSessionInternalHMACWithoutCookie(t *testing.T) {
+	app, s, _ := webSessionFixture(t)
+	// Unconfigured web access must not change the internal fill HMAC boundary.
+	s.origin = ""
+	key := bytes.Repeat([]byte("k"), 32)
+	path := t.TempDir() + "/fill-key"
+	if err := os.WriteFile(path, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := &Deps{FillStream: NewFillStreamControl(path)}
+	d.FillStream.Now = func() time.Time { return time.Unix(1_800_000_000, 0) }
+	RegisterFillStreamInternal(app, d)
+	query := "provider=ls%26kis" // stop at provider validation, before any bus
+	r := webRequest("GET", fillStreamPath+"?"+query, "", "")
+	webDo(t, app, r, 403)
+	r.Header.Set(fillTimestampHeader, "1800000000")
+	r.Header.Set(fillSignatureHeader, FillStreamSign(key, "GET", fillStreamPath, query, "1800000000"))
+	webDo(t, app, r, 400)
+}
