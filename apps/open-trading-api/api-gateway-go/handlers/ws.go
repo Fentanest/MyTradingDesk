@@ -1,11 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	fhws "github.com/fasthttp/websocket"
 	"github.com/gofiber/contrib/websocket"
@@ -72,20 +75,50 @@ func realtimeUpstreamPath(trID, trKey, tradeMode, userID string) (string, error)
 
 // bridge proxies messages between the browser WebSocket and the upstream Rust engine.
 func bridge(client *websocket.Conn, d *Deps, upstreamPath string) {
+	transport := client.NetConn()
+	closeClient := func() {
+		// fasthttp's hijack wrapper defers Close until this handler returns.
+		// A transport deadline releases both blocked pumps so it can return.
+		_ = transport.SetDeadline(time.Now())
+		_ = transport.Close()
+	}
+	defer closeClient()
+	session, _ := client.Locals(webStreamSessionKey).(*webStreamSession)
+	ctx, stop := session.start(closeClient)
+	defer stop()
+	if !session.valid() {
+		return
+	}
 	if d.RustEngine == "" {
-		_ = client.Close()
 		return
 	}
 	wsURL := strings.Replace(strings.TrimRight(d.RustEngine, "/"), "http", "ws", 1) + upstreamPath
 
-	upstream, resp, err := fhws.DefaultDialer.Dial(wsURL, nil)
+	// DialContext alone only cancels TCP establishment in this websocket version.
+	// Tie the raw socket to our lifetime as well, including a stalled handshake.
+	dialer := *fhws.DefaultDialer
+	var stopDialClose func() bool
+	dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(dialCtx, network, addr)
+		if err == nil {
+			stopDialClose = context.AfterFunc(ctx, func() { _ = conn.Close() })
+		}
+		return conn, err
+	}
+	defer func() {
+		if stopDialClose != nil {
+			stopDialClose()
+		}
+	}()
+	upstream, resp, err := dialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
 		if resp != nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 		}
-		_ = client.WriteMessage(websocket.TextMessage, []byte(`{"error":"upstream connect failed: `+err.Error()+`"}`))
-		_ = client.Close()
+		if session.valid() {
+			_ = client.WriteMessage(websocket.TextMessage, []byte(`{"error":"upstream connect failed: `+err.Error()+`"}`))
+		}
 		return
 	}
 	defer upstream.Close()
@@ -96,10 +129,14 @@ func bridge(client *websocket.Conn, d *Deps, upstreamPath string) {
 	// client → upstream
 	go func() {
 		defer wg.Done()
+		defer closeClient()
+		defer upstream.Close()
 		for {
 			mt, msg, err := client.ReadMessage()
 			if err != nil {
-				_ = upstream.Close()
+				return
+			}
+			if !session.valid() {
 				return
 			}
 			if err := upstream.WriteMessage(mt, msg); err != nil {
@@ -111,10 +148,14 @@ func bridge(client *websocket.Conn, d *Deps, upstreamPath string) {
 	// upstream → client
 	go func() {
 		defer wg.Done()
+		defer closeClient()
+		defer upstream.Close()
 		for {
 			mt, msg, err := upstream.ReadMessage()
 			if err != nil {
-				_ = client.Close()
+				return
+			}
+			if !session.valid() {
 				return
 			}
 			if err := client.WriteMessage(mt, msg); err != nil {

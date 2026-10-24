@@ -41,10 +41,12 @@ type WebSessions struct {
 	operator *OperatorControl
 	origin   string
 	now      func() time.Time
-	random   io.Reader
-	mu       sync.Mutex
-	sessions map[[32]byte]*WebSession
-	attempts []time.Time // rolling hour, bounded by the 30-attempt limit
+	// Stream deadline scheduling uses the same clock as admission in tests.
+	streamAfterFunc func(time.Duration, func()) func()
+	random          io.Reader
+	mu              sync.Mutex
+	sessions        map[[32]byte]*WebSession
+	attempts        []time.Time // rolling hour, bounded by the 30-attempt limit
 }
 
 func NewWebSessions(operator *OperatorControl, origin string) *WebSessions {
@@ -195,11 +197,15 @@ func RegisterWebSessions(app *fiber.App, d *Deps) {
 			return c.Next()
 		}
 		c.Set(fiber.HeaderCacheControl, "no-store")
-		if session, err := s.Validate(c, c.Method(), c.Get(fiber.HeaderUpgrade)); session == nil {
+		session, err := s.Validate(c, c.Method(), c.Get(fiber.HeaderUpgrade))
+		if session == nil {
 			return err
 		}
-		err := c.Next()
-		c.Set(fiber.HeaderCacheControl, "no-store")
+		c.Locals(webStreamSessionKey, &webStreamSession{session: session, now: s.now, afterFunc: s.streamAfterFunc})
+		err = c.Next()
+		if c.GetRespHeader(fiber.HeaderCacheControl) != "no-store, no-transform" {
+			c.Set(fiber.HeaderCacheControl, "no-store")
+		}
 		return err
 	})
 }
