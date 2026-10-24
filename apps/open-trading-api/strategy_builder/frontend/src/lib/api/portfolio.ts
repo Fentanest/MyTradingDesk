@@ -126,10 +126,6 @@ function requireData<T>(response: ApiResponse<T>): T {
   return response.data;
 }
 
-function operatorOptions(token: string, signal?: AbortSignal) {
-  return { signal, headers: { Authorization: `Bearer ${token}` } };
-}
-
 export async function getPortfolioPublicPerformance(signal?: AbortSignal): Promise<PortfolioPublicPerformance> {
   return apiGet<PortfolioPublicPerformance>("/api/portfolio/public-performance", { signal });
 }
@@ -147,7 +143,6 @@ export async function getPortfolioPerformance(signal?: AbortSignal): Promise<Por
 }
 
 export async function capturePortfolioSnapshots(
-  token: string,
   idempotencyKey: string,
   challengeID: string,
 ): Promise<PortfolioCaptureResponse> {
@@ -155,7 +150,6 @@ export async function capturePortfolioSnapshots(
     await apiPost<ApiResponse<PortfolioCaptureResponse>>(
       "/api/portfolio/snapshots/capture",
       { idempotency_key: idempotencyKey, challenge_id: challengeID },
-      operatorOptions(token),
     ),
   );
 }

@@ -16,6 +16,7 @@
  * 함께 닫으므로 이전 문맥이 되살아나지 않는다.
  */
 
+import { reportWebSessionSuspect, webSessionEnded } from "@/lib/api/web-session";
 import type { DeskNoticeContext, DeskOrderNotice } from "./types";
 
 /**
@@ -54,11 +55,14 @@ export function openKisNoticeStream(opts: {
 
   const scheduleReconnect = () => {
     if (cancelled || reconnectTimer) return;
+    // 세션 폐기 시 WS 는 1006 으로 닫힌다. status 로 확인하고 끝났으면 재연결하지 않는다.
+    reportWebSessionSuspect();
     opts.onStatus(false);
     const delay = backoffMs;
     backoffMs = Math.min(backoffMs * 2, reconnectMaxMs);
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
+      if (webSessionEnded()) return;
       void setup();
     }, delay);
   };

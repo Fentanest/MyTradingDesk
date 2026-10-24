@@ -13,6 +13,7 @@ import {
   type GeneratedApiEnvelope,
 } from "@/lib/api/generated";
 import { apiGet, screenText } from "@/lib/api/client";
+import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { IndexSeriesUnavailable, IndexDataError, dataError, dateEpoch, domesticDateRange, domesticMinuteEpoch, epochSeconds, marketDate, normalizeTimeline, type IndexChartPoint } from "./index-series";
 export type { IndexChartPoint } from "./index-series";
 
@@ -36,6 +37,7 @@ type IndexSeriesCacheEntry = {
  * 장애 중 재렌더/종목 전환이 호출 폭주로 이어지지 않게 한다(규칙 7).
  */
 const indexSeriesCache = new Map<string, IndexSeriesCacheEntry>();
+registerWebSessionCache(() => indexSeriesCache.clear());
 
 const DOMESTIC_CHART_GRANULARITY = "300";
 const DOMESTIC_CATEGORY_SCREEN_CODE = "20214";
@@ -564,7 +566,8 @@ export function fetchCachedIndexSeries(
     return hit.promise;
   }
   const promise = fetchIndexSeries(def, timeframe, mode);
-  indexSeriesCache.set(key, { at: now, promise });
+  // 실패 promise 도 TTL 동안 보존하는 캐시라, 끝난 세션의 거절을 남기지 않는다(F3).
+  if (webSessionChain().live()) indexSeriesCache.set(key, { at: now, promise });
   return promise;
 }
 

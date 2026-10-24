@@ -1,6 +1,7 @@
 import { decodeChartObservation, type ChartObservation } from "./chart-observation";
 import { decodePeriodicCheck, type PeriodicCheck } from "./periodic-check";
 import { apiGetIntraday, type IntradayCarrier } from "./intraday-http";
+import { registerWebSessionCache } from "@/lib/api/web-session";
 import { decodePersistenceCoverage, type PersistenceCoverage } from "./n7s9-lrh";
 import {
   decodeSessionForming,
@@ -1487,6 +1488,7 @@ type OverseasLsChartCacheEntry = {
   forming?: SessionForming | null;
 };
 const overseasLsChartCache = new Map<string, OverseasLsChartCacheEntry>();
+registerWebSessionCache(() => overseasLsChartCache.clear());
 const OVERSEAS_LS_CHART_MINUTE_TTL_MS = 45_000;
 const OVERSEAS_LS_CHART_DAILY_TTL_MS = 300_000;
 /** 종목·주기 조합이 늘어도 맵이 무한히 자라지 않게 한다. */

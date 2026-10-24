@@ -34,6 +34,7 @@ import {
   type ContextPanelResponse,
 } from "@/lib/api/context";
 import { withDeskRequestTimeout } from "./request-timeout";
+import { registerWebSessionCache } from "@/lib/api/web-session";
 
 export type ContextMarket = "kr" | "us";
 
@@ -97,6 +98,7 @@ type CacheEntry = {
  */
 const PANEL_CACHE_MAX = 12;
 const panelCache = new Map<string, CacheEntry>();
+registerWebSessionCache(() => panelCache.clear());
 
 /* ── 동시 요청 상한 ────────────────────────────────────────────────────── */
 

@@ -6,6 +6,7 @@ import "./globals.css";
 import "@/generated/frontend-shared/design/tokens.css";
 import "@/generated/frontend-shared/design/primitives.css";
 import { Providers } from "@/components/providers/Providers";
+import { SessionProvider } from "@/components/session/SessionProvider";
 import { APP_DESCRIPTION, APP_FLAVOR, APP_TITLE } from "@/lib/app-flavor";
 import { VIEWPORT_THEME_COLORS } from "@/generated/frontend-shared/design/tokens";
 
@@ -63,9 +64,12 @@ export default function RootLayout({
   return (
     <html lang="ko">
       <body className="min-h-screen antialiased" style={fallbackFontVars}>
-        <Providers>
-          {children}
-        </Providers>
+        {/* WTS 로그인 세션 확인 전에는 데이터 화면·브로커 상태 폴링을 시작하지 않는다(AUTH-04). */}
+        <SessionProvider>
+          <Providers>
+            {children}
+          </Providers>
+        </SessionProvider>
       </body>
     </html>
   );

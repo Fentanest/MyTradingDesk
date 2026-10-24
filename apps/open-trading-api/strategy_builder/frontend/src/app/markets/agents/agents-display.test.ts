@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import {
   RUN_STATUS_META,
   alphaQuotaNotice,
@@ -20,7 +18,6 @@ import {
   toneBadge,
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
-import { OperatorAuthDialog } from "./OperatorAuthDialog";
 import { createPendingStore, isUncertainFailure, resendConfirmText, settlesOnError } from "./pending-submit";
 import type { TradingAgentsCreateRunRequest } from "@/lib/api/trading-agents";
 
@@ -29,25 +26,6 @@ test("UI-069 잔여 배지는 데이터 조회 추정 횟수와 한도 감지를
   assert.equal(alphaQuotaNotice(quota), "분석 데이터 조회 잔여 약 16/25회");
   assert.equal(alphaQuotaNotice({ ...quota, rate_limit_detected_at: "2026-10-13T02:00:00Z" }), "분석 데이터 조회 한도 도달");
   assert.equal(alphaQuotaNotice(null), "분석 데이터 조회 잔여 확인 중");
-});
-
-test("UI-067 인증 입력은 관리자 모달을 열 때만 렌더링한다", () => {
-  const props = { token: "", onTokenChange: () => {}, onClose: () => {} };
-  assert.equal(renderToStaticMarkup(createElement(OperatorAuthDialog, { ...props, open: false })), "");
-  const open = renderToStaticMarkup(createElement(OperatorAuthDialog, { ...props, open: true }));
-  assert.match(open, /<dialog[^>]*aria-labelledby="agents-auth-title"/);
-  assert.match(open, /type="password"/);
-  assert.match(open, /인증 해제/);
-});
-
-test("AG-07 인증 창은 확인 버튼이 있고 인증 전에는 인증 해제·인증이 잠긴다", () => {
-  const props = { onTokenChange: () => {}, onClose: () => {}, open: true };
-  const empty = renderToStaticMarkup(createElement(OperatorAuthDialog, { ...props, token: "" }));
-  assert.match(empty, /<button[^>]*type="button"[^>]*disabled=""[^>]*>인증 해제<\/button>/);
-  assert.match(empty, /<button class="ds-btn ds-btn--primary" type="submit" disabled="">인증<\/button>/);
-  const filled = renderToStaticMarkup(createElement(OperatorAuthDialog, { ...props, token: "abc" }));
-  assert.match(filled, /<button class="ds-btn ds-btn--primary" type="submit">인증<\/button>/);
-  assert.match(filled, /<button class="ds-btn ds-btn--utility" type="button">인증 해제<\/button>/);
 });
 
 test("AG-03 완료는 성공 색, 실패는 위험 색 — 가격 상승·하락 색을 쓰지 않는다", () => {
@@ -109,7 +87,7 @@ test("AG-06 기본 공급자는 키가 설정된 첫 공급자이고, 없으면 
 });
 
 test("화면 오류는 영문 원문·내부 주소 대신 상태별 문구", () => {
-  assert.equal(requestErrorText(Object.assign(new Error("Unauthorized"), { statusCode: 401 })), "관리자 인증이 맞지 않습니다. 관리자 인증을 다시 입력하세요.");
+  assert.equal(requestErrorText(Object.assign(new Error("Unauthorized"), { statusCode: 401 })), "권한 확인에 실패했습니다. 다시 로그인하세요.");
   assert.equal(requestErrorText(new TypeError("Failed to fetch")), "분석 서버에 요청하지 못했습니다. 잠시 후 다시 시도하세요.");
   const failed = messageContentText({ type: "오류", content: "context-service 번들 요청 실패 (http://context-service:8003/api/context/kr/000660.KS/bundle): HTTPError: 502" });
   assert.equal(failed, "분석 자료를 받지 못해 분석을 중단했습니다.");

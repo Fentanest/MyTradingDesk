@@ -1,12 +1,13 @@
 /**
  * Phase-3 system status and operator-control client.
  *
- * Operator bearer values are accepted only as call arguments. Keeping them in
- * module state, localStorage, sessionStorage, URLs, or error messages was
- * rejected; the page owns an in-memory React state for the current mount only.
+ * AUTH-04: operator calls are authorized by the WTS login session cookie
+ * (HttpOnly, browser-managed). No bearer value is accepted, stored, or sent;
+ * every mutation still binds a one-time server challenge.
  */
 
-import { ApiError, apiGet, apiPost, koreanOnlyText, type ApiRequestOptions } from "./client";
+import { ApiError, apiGet, apiPost, koreanOnlyText } from "./client";
+import { assertWebSessionGeneration, webSessionGeneration } from "./web-session";
 
 export type SystemProbe = {
   name: string;
@@ -153,16 +154,18 @@ export type OfficialCalendarResult = OperatorResult & {
   official_calendar: OfficialCalendarStatus;
 };
 
-export async function collectOfficialCalendarNow(token: string, key: string): Promise<OfficialCalendarResult> {
-  const issued = await issueOperatorChallenge(token, {
+export async function collectOfficialCalendarNow(key: string): Promise<OfficialCalendarResult> {
+  const generation = webSessionGeneration();
+  const issued = await issueOperatorChallenge({
     operation_class: "official_calendar_collect",
     scope: { request_id: "official-calendar" },
     idempotency_key: key,
   });
+  // 챌린지를 받는 동안 세션이 바뀌었으면 실행 단계를 보내지 않는다(재로그인 뒤 남은 챌린지 자동 제출 금지).
+  assertWebSessionGeneration(generation);
   return apiPost<OfficialCalendarResult>(
     "/api/system/ops/official-calendar/collect",
     { idempotency_key: key, challenge_id: issued.challenge_id },
-    operatorOptions(token),
   );
 }
 
@@ -215,27 +218,15 @@ export function formatOperatorError(cause: unknown): string {
   return `${message}${resumable}`;
 }
 
-function operatorOptions(token: string): ApiRequestOptions {
-  return { headers: { Authorization: `Bearer ${token}` } };
-}
-
 export function getSystemStatus(signal?: AbortSignal): Promise<SystemStatus> {
   return apiGet<SystemStatus>("/api/system/status", { signal });
 }
 
-export function issueOperatorChallenge(
-  token: string,
-  binding: OperatorBinding,
-): Promise<OperatorChallenge> {
-  return apiPost<OperatorChallenge>(
-    "/api/system/ops/challenges",
-    binding,
-    operatorOptions(token),
-  );
+export function issueOperatorChallenge(binding: OperatorBinding): Promise<OperatorChallenge> {
+  return apiPost<OperatorChallenge>("/api/system/ops/challenges", binding);
 }
 
 export function validateCredentialNow(
-  token: string,
   credentialID: string,
   idempotencyKey: string,
   challengeID: string,
@@ -243,7 +234,6 @@ export function validateCredentialNow(
   return apiPost<OperatorResult>(
     `/api/system/ops/credentials/${encodeURIComponent(credentialID)}/validate`,
     { idempotency_key: idempotencyKey, challenge_id: challengeID },
-    operatorOptions(token),
   );
 }
 

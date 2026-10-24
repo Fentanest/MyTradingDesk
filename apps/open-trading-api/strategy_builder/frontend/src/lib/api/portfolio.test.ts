@@ -65,7 +65,7 @@ test("three page GETs are credential-free and capture alone binds operator chall
   await getPortfolioSnapshots();
   await getPortfolioOverview();
   await getPortfolioPerformance();
-  await capturePortfolioSnapshots("memory-only-token", "portfolio-test-001", "challenge-1");
+  await capturePortfolioSnapshots("portfolio-test-001", "challenge-1");
 
   assert.deepEqual(captured.map((item) => item.url.pathname), [
     "/api/portfolio/snapshots",
@@ -73,11 +73,10 @@ test("three page GETs are credential-free and capture alone binds operator chall
     "/api/portfolio/performance",
     "/api/portfolio/snapshots/capture",
   ]);
-  assert.ok(captured.slice(0, 3).every((item) => item.headers.get("authorization") === null));
-  assert.equal(captured[3]?.headers.get("authorization"), "Bearer memory-only-token");
+  assert.ok(captured.every((item) => item.headers.get("authorization") === null));
+  assert.equal(captured[3]?.headers.get("x-wts-request"), "1");
   assert.deepEqual(captured[3]?.body, {
     idempotency_key: "portfolio-test-001",
     challenge_id: "challenge-1",
   });
-  assert.ok(captured.every((item) => !item.url.toString().includes("memory-only-token")));
 });

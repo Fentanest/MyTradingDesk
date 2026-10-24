@@ -11,6 +11,11 @@ LABEL org.opencontainers.image.revision="${VCS_REF}"
 COPY apps/web-gateway/nginx.conf /etc/nginx/conf.d/default.conf
 COPY apps/web-gateway/html/ /usr/share/nginx/html/
 COPY apps/open-trading-api/frontend-shared/src/design/ /usr/share/nginx/html/_gateway/design/
+# AUTH-04: /_gateway/design/* is session-protected, so the public login stylesheet
+# carries the same tokens and primitives, prepended at build time (no copied values).
+RUN cat /usr/share/nginx/html/_gateway/design/tokens.css /usr/share/nginx/html/_gateway/design/primitives.css \
+      /usr/share/nginx/html/login.css > /usr/share/nginx/html/login.built.css \
+ && mv /usr/share/nginx/html/login.built.css /usr/share/nginx/html/login.css
 
 EXPOSE 8080
 

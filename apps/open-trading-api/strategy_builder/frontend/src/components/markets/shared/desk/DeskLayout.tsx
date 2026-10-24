@@ -19,6 +19,10 @@
 import { type ReactNode } from "react";
 import type { MarketId, ThemeName } from "@/generated/frontend-shared/design/tokens";
 import { GlobalNavFrame } from "@/generated/frontend-shared/nav/GlobalNavRail";
+import { SessionMenu } from "@/components/session/SessionMenu";
+
+/** 모듈 상수 — 레일 memo 경계를 깨지 않는다. */
+const SESSION_MENU = <SessionMenu />;
 
 export function DeskLayout({
   theme, market, sidebar, topbar, tiles, tabs, chart, rail, footer,
@@ -40,7 +44,7 @@ export function DeskLayout({
   const globalNavigation = market === "kr" ? "market-kr" : "market-us";
 
   return (
-    <GlobalNavFrame current={globalNavigation} theme={theme} market={market}>
+    <GlobalNavFrame current={globalNavigation} theme={theme} market={market} footer={SESSION_MENU}>
       <div
         data-testid="market-desk"
         data-theme={theme}

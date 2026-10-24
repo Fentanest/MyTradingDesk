@@ -30,6 +30,7 @@ import {
   type LastKnownPriceQuote,
   type SessionQuoteMarket,
 } from "@/lib/api/market";
+import { reportWebSessionSuspect, webSessionEnded } from "@/lib/api/web-session";
 import type { DeskTrade } from "../types";
 import { marketRulesFor } from "./market-rules";
 import {
@@ -145,6 +146,9 @@ export function openDeskSse(url: string, handlers: DeskSseHandlers): () => void 
     }
     source.onerror = () => {
       handlers.onDisconnect?.();
+      // 로그인 세션이 끝나면 서버가 스트림을 종료 이벤트 없이 닫거나 401 로 거절한다.
+      // 본문을 읽을 수 없으므로 status 확인을 요청하고, 끝났으면 다시 붙지 않는다.
+      reportWebSessionSuspect();
       errorStreak += 1;
       // CLOSED = 브라우저가 재연결을 포기한 상태(비 2xx 등). 더 기다리지 않는다.
       const rejected = source?.readyState === EventSource.CLOSED;
@@ -155,6 +159,7 @@ export function openDeskSse(url: string, handlers: DeskSseHandlers): () => void 
       if (retryTimer != null) window.clearTimeout(retryTimer);
       retryTimer = window.setTimeout(() => {
         errorStreak = 0;
+        if (webSessionEnded()) return;
         connect();
       }, backoffMs);
       backoffMs = Math.min(backoffMs * 2, BACKOFF_MAX_MS);

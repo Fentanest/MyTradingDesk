@@ -355,6 +355,19 @@
   outline: 2px solid var(--ds-primary);
   outline-offset: -2px;
 }
+button.ds-global-rail-link {
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+.ds-global-rail-footer {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: var(--ds-space-xxs);
+  border-top: 1px solid var(--ds-hairline);
+}
 
 @media (max-width: 900px) {
   .ds-global-frame {
@@ -391,6 +404,11 @@
   .ds-global-rail-link {
     width: 56px;
     min-height: 48px;
+  }
+  .ds-global-rail-footer {
+    padding: 3px var(--ds-space-xxs);
+    border-top: 0;
+    border-left: 1px solid var(--ds-hairline);
   }
   .ds-global-rail-link.is-active::before {
     top: auto;

@@ -11,7 +11,7 @@ import {
 } from "./system-status";
 import { ApiError } from "./client";
 
-test("operator calls keep bearer in headers and bind credential validation challenge", async (t) => {
+test("operator calls send no bearer, carry the CSRF marker and bind credential validation challenge", async (t) => {
   const originalFetch = globalThis.fetch;
   const captured: Array<{ url: URL; headers: Headers; body: Record<string, unknown> }> = [];
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -31,20 +31,19 @@ test("operator calls keep bearer in headers and bind credential validation chall
   };
 
   const scope = { request_id: "kis" };
-  await issueOperatorChallenge("memory-only-token", {
+  await issueOperatorChallenge({
     operation_class: "credential_validation",
     scope,
     idempotency_key: "credential-test-001",
   });
-  await validateCredentialNow(
-    "memory-only-token", "kis", "credential-test-001", "challenge-1",
-  );
+  await validateCredentialNow("kis", "credential-test-001", "challenge-1");
 
   assert.deepEqual(captured.map((item) => item.url.pathname), [
     "/api/system/ops/challenges",
     "/api/system/ops/credentials/kis/validate",
   ]);
-  assert.ok(captured.every((item) => item.headers.get("authorization") === "Bearer memory-only-token"));
+  assert.ok(captured.every((item) => item.headers.get("authorization") === null));
+  assert.ok(captured.every((item) => item.headers.get("x-wts-request") === "1"));
   assert.deepEqual(captured[0]?.body, {
     operation_class: "credential_validation",
     scope,
@@ -54,7 +53,6 @@ test("operator calls keep bearer in headers and bind credential validation chall
     idempotency_key: "credential-test-001",
     challenge_id: "challenge-1",
   });
-  assert.ok(captured.every((item) => !item.url.toString().includes("memory-only-token")));
 });
 
 test("manual validation maps only reviewed read-only targets and excludes Kiwoom", () => {

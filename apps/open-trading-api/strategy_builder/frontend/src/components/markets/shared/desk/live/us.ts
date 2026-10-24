@@ -1,4 +1,5 @@
 import { fetchLastDeskOrderbook } from "./orderbook";
+import { registerWebSessionCache } from "@/lib/api/web-session";
 import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
 import { receiveSessionAuthority } from "@/lib/api/session-authority";
 import type { IntradayDelivery } from "@/lib/api/intraday-http";
@@ -294,6 +295,12 @@ type ChartCacheEntry = {
   forming?: SessionForming | null;
 };
 const chartCache = new Map<string, ChartCacheEntry>();
+// AUTH-04 N1: 로그인 세션이 끝나면 차트·구독 목록 캐시와 진행 중 목록 조회를 버린다.
+registerWebSessionCache(() => {
+  chartCache.clear();
+  listLoader.clear();
+  pendingList = undefined;
+});
 // 게이트웨이 캐시(분봉 30초 / 일봉 5분)보다 조금 길게 잡아 폴마다 최대 1홉.
 const CHART_MINUTE_TTL_MS = 45_000;
 const CHART_DAILY_TTL_MS = 300_000;

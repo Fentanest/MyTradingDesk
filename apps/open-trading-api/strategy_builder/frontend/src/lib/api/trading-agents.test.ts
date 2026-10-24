@@ -11,7 +11,7 @@ import {
   requeueTradingAgentsRun,
 } from "./trading-agents";
 
-test("TradingAgents mutation은 메모리 operator bearer를 헤더로만 보낸다", async (t) => {
+test("TradingAgents mutation은 bearer 없이 세션 쿠키와 CSRF 표시로 보낸다", async (t) => {
   const originalFetch = globalThis.fetch;
   const captured: Array<{ url: URL; headers: Headers }> = [];
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -23,21 +23,20 @@ test("TradingAgents mutation은 메모리 operator bearer를 헤더로만 보낸
     });
   };
 
-  const token = "memory-only-token";
   await createTradingAgentsRun({
     ticker: "NVDA", analysis_date: "2026-09-03", analysts: ["market"], research_depth: 1,
     llm_provider: "deepseek", backend_url: null, quick_model: "quick", deep_model: "deep",
     market_profile: "us", output_language: "Korean", checkpoint_enabled: true, clear_checkpoints: false,
-  }, token);
-  await cancelTradingAgentsRun("run-1", token);
-  await requeueTradingAgentsRun("run-1", token);
+  });
+  await cancelTradingAgentsRun("run-1");
+  await requeueTradingAgentsRun("run-1");
   await createTradingAgentsWatchJob("run-1", {
     targets: ["dry"], execution_provider: "ls", quantity_per_trade: 1,
-  }, token);
+  });
 
   assert.equal(captured.length, 4);
-  assert.ok(captured.every((item) => item.headers.get("authorization") === `Bearer ${token}`));
-  assert.ok(captured.every((item) => !item.url.toString().includes(token)));
+  assert.ok(captured.every((item) => item.headers.get("authorization") === null));
+  assert.ok(captured.every((item) => item.headers.get("x-wts-request") === "1"));
 });
 
 test("SEC recovery-required 구조 필드를 사용자 복구 대기 문구로 표시한다", () => {

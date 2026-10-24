@@ -21,6 +21,10 @@ import { ArrowLeft, Moon, Sun } from "@/generated/frontend-shared/ui/icons";
 import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
 import { GlobalNavFrame } from "@/generated/frontend-shared/nav/GlobalNavRail";
 import { currentGlobalNavigationId } from "@/generated/frontend-shared/nav/services";
+import { SessionMenu } from "@/components/session/SessionMenu";
+
+/** 모듈 상수 — 레일 memo 경계를 깨지 않는다. */
+const SESSION_MENU = <SessionMenu />;
 
 export function BoardShell({
   title,
@@ -46,7 +50,7 @@ export function BoardShell({
   const globalNavigation = currentGlobalNavigationId(active) ?? "market-kr";
 
   return (
-    <GlobalNavFrame current={globalNavigation} theme={theme} market="kr">
+    <GlobalNavFrame current={globalNavigation} theme={theme} market="kr" footer={SESSION_MENU}>
       {/* 이 두 보드는 국장 데이터라 방향색도 한국 관행을 따른다. */}
       <div
         data-theme={theme}

@@ -21,14 +21,14 @@ test("calendar button binds authenticated collection and shows busy/source resul
     });
   };
   const result: { value?: Awaited<ReturnType<typeof collectOfficialCalendarNow>> } = {};
-  const onCollect = async () => { result.value = await collectOfficialCalendarNow("memory-only-token", "calendar-test-001"); };
+  const onCollect = async () => { result.value = await collectOfficialCalendarNow("calendar-test-001"); };
   const props = { authorized: true, busy: false, notice: "", onCollect };
   const panel = OfficialCalendarPanel(props);
   const button = panel.props.children.find((child: { type?: string }) => child?.type === "button");
   assert.equal(button.props.disabled, undefined);
   await button.props.onClick();
   assert.deepEqual(captured.map((request) => request.path), ["/api/system/ops/challenges", "/api/system/ops/official-calendar/collect"]);
-  assert.ok(captured.every((request) => request.headers.get("authorization") === "Bearer memory-only-token"));
+  assert.ok(captured.every((request) => request.headers.get("authorization") === null && request.headers.get("x-wts-request") === "1"));
   assert.deepEqual(captured[0].body, { operation_class: "official_calendar_collect", scope: { request_id: "official-calendar" }, idempotency_key: "calendar-test-001" });
   assert.deepEqual(captured[1].body, { idempotency_key: "calendar-test-001", challenge_id: "calendar-challenge" });
   assert.deepEqual(result.value?.official_calendar, status);

@@ -13,7 +13,6 @@ import {
   apiPatch,
   apiPost,
   type ApiResponse,
-  type ApiRequestOptions,
 } from "./client";
 
 export type PricingAccount = {
@@ -167,10 +166,6 @@ function requireData<T>(response: ApiResponse<T>): T {
   return response.data;
 }
 
-function operatorOptions(token: string): ApiRequestOptions {
-  return { headers: { Authorization: `Bearer ${token}` } };
-}
-
 export async function getPricingSettings(accountRef = "", signal?: AbortSignal): Promise<PricingSettings> {
   const query = accountRef ? `?account_ref=${encodeURIComponent(accountRef)}` : "";
   return requireData(await apiGet<ApiResponse<PricingSettings>>(`/api/portfolio/pricing/settings${query}`, { signal }));
@@ -233,30 +228,30 @@ export function portfolioProjectionStale(value: unknown): PortfolioProjectionSta
 
 type MutationAuth = { idempotency_key: string; challenge_id: string };
 
-export async function patchPricingRow(token: string, accountRef: string, rowID: string, patch: Record<string, string>, auth: MutationAuth): Promise<PricingMutationResult> {
+export async function patchPricingRow(accountRef: string, rowID: string, patch: Record<string, string>, auth: MutationAuth): Promise<PricingMutationResult> {
   return requireData(await apiPatch<ApiResponse<PricingMutationResult>>(
     `/api/portfolio/pricing/settings/${encodeURIComponent(accountRef)}/rows/${encodeURIComponent(rowID)}`,
-    { ...auth, patch }, operatorOptions(token),
+    { ...auth, patch },
   ));
 }
 
-export async function restorePricingRow(token: string, accountRef: string, rowID: string, auth: MutationAuth): Promise<PricingMutationResult> {
+export async function restorePricingRow(accountRef: string, rowID: string, auth: MutationAuth): Promise<PricingMutationResult> {
   return requireData(await apiDeleteWithBody<ApiResponse<PricingMutationResult>>(
     `/api/portfolio/pricing/settings/${encodeURIComponent(accountRef)}/rows/${encodeURIComponent(rowID)}`,
-    auth, operatorOptions(token),
+    auth,
   ));
 }
 
-export async function restoreAllPricing(token: string, accountRef: string, auth: MutationAuth): Promise<PricingMutationResult> {
+export async function restoreAllPricing(accountRef: string, auth: MutationAuth): Promise<PricingMutationResult> {
   return requireData(await apiDeleteWithBody<ApiResponse<PricingMutationResult>>(
     `/api/portfolio/pricing/settings/${encodeURIComponent(accountRef)}/overrides`,
-    auth, operatorOptions(token),
+    auth,
   ));
 }
 
-export async function patchPricingProfile(token: string, accountRef: string, accountType: string, auth: MutationAuth): Promise<PricingMutationResult> {
+export async function patchPricingProfile(accountRef: string, accountType: string, auth: MutationAuth): Promise<PricingMutationResult> {
   return requireData(await apiPatch<ApiResponse<PricingMutationResult>>(
     `/api/portfolio/pricing/settings/${encodeURIComponent(accountRef)}/profile`,
-    { ...auth, pricing_profile: { account_type: accountType, source: "user_asserted" } }, operatorOptions(token),
+    { ...auth, pricing_profile: { account_type: accountType, source: "user_asserted" } },
   ));
 }

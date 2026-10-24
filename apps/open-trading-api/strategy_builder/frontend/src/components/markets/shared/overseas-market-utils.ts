@@ -4,6 +4,7 @@ import {
   writeSessionCacheEntry as writeSharedSessionCacheEntry,
 } from "@/generated/frontend-shared/cache/session-cache";
 import type { CommunitySource as MarketCommunitySource } from "@/lib/api/market";
+import { registerWebSessionCache } from "@/lib/api/web-session";
 import type {
   OverseasIntradayPoint,
   OverseasOrderbookLevel,
@@ -174,6 +175,14 @@ export function formatInteger(value: number) {
 export function communityCacheKey(symbol: string) {
   return buildSessionCacheKey("overseas-stocks", "community", symbol);
 }
+
+// AUTH-04-F1 N1: 세션이 끝나면 탭 저장소의 커뮤니티 화면 캐시도 지운다.
+registerWebSessionCache(() => {
+  const prefix = communityCacheKey("");
+  for (const key of Object.keys(window.sessionStorage)) {
+    if (key.startsWith(prefix)) window.sessionStorage.removeItem(key);
+  }
+});
 
 export function readCommunityCacheEntry(symbol: string, ttlMs: number) {
   return readSharedSessionCacheEntry<CommunityCachePayload>(

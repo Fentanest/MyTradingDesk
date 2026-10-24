@@ -6,8 +6,9 @@
  * or per-job polling flow was rejected.
  *
  * Status polling is visibility-aware and deliberately low-frequency. Operator
- * tokens live only in this mounted component's memory. Mutation controls use
- * the gateway challenge then credential-validation path.
+ * mutations are authorized by the WTS login session (AUTH-04); no token input
+ * exists. Mutation controls still use the gateway challenge then
+ * credential-validation path.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -35,6 +36,7 @@ import {
   type SystemCredential,
   type SystemStatus,
 } from "@/lib/api/system-status";
+import { assertWebSessionGeneration, webSessionGeneration } from "@/lib/api/web-session";
 
 import { RealtimeKeyPanel } from "./RealtimeKeyPanel";
 import { OfficialCalendarPanel } from "./OfficialCalendarPanel";
@@ -78,7 +80,6 @@ export function SystemStatusPanel() {
   const [theme, toggleTheme] = useDsTheme();
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [readError, setReadError] = useState("");
-  const [operatorToken, setOperatorToken] = useState("");
   const [operatorNotice, setOperatorNotice] = useState("");
   const [validating, setValidating] = useState("");
   const [collectingCalendar, setCollectingCalendar] = useState(false);
@@ -116,12 +117,15 @@ export function SystemStatusPanel() {
     setOperatorNotice("");
     const key = `credential-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     try {
-      const issued = await issueOperatorChallenge(operatorToken, {
+      const generation = webSessionGeneration();
+      const issued = await issueOperatorChallenge({
         operation_class: "credential_validation",
         scope: { request_id: target },
         idempotency_key: key,
       });
-      const result = await validateCredentialNow(operatorToken, target, key, issued.challenge_id);
+      // 챌린지를 받는 동안 세션이 바뀌었으면 실행 단계를 보내지 않는다.
+      assertWebSessionGeneration(generation);
+      const result = await validateCredentialNow(target, key, issued.challenge_id);
       setOperatorNotice(`${item.id} 검증 ${result.result_class ? credentialResultLabel(result.result_class) : "완료"} · 요청 ${result.request_id}`);
       await refresh();
     } catch (cause) {
@@ -132,12 +136,12 @@ export function SystemStatusPanel() {
   }
 
   async function collectCalendar() {
-    if (!operatorToken || collectingCalendar) return;
+    if (collectingCalendar) return;
     setCollectingCalendar(true);
     setCalendarNotice("");
     try {
       const key = `calendar-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      const result = await collectOfficialCalendarNow(operatorToken, key);
+      const result = await collectOfficialCalendarNow(key);
       setStatus((previous) => previous ? { ...previous, official_calendar: result.official_calendar } : previous);
       setCalendarNotice(result.result_class === "in_progress" ? "이미 수집 진행 중입니다." : result.result_class === "success" ? "공식 달력 수집을 완료했습니다." : "수집에 실패한 항목이 있습니다. 출처별 결과를 확인해 주세요.");
     } catch (cause) {
@@ -198,7 +202,7 @@ export function SystemStatusPanel() {
         <RealtimeKeyPanel feedStatus={feedState} recentErrors={feed?.recent_errors} />
         </details>
         <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 도구 · 수집 및 인증 상세</summary>
-        <OfficialCalendarPanel status={status?.official_calendar} busy={collectingCalendar} authorized={!!operatorToken} notice={calendarNotice} onCollect={() => void collectCalendar()} />
+        <OfficialCalendarPanel status={status?.official_calendar} busy={collectingCalendar} authorized notice={calendarNotice} onCollect={() => void collectCalendar()} />
         <section className="ds-card" style={{ padding: 16, marginTop: 14 }} aria-label="AI 분석 자료 출처">
           <h2 style={{ marginTop: 0 }}>AI 분석 자료 출처</h2>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 7 }}>
@@ -233,14 +237,13 @@ export function SystemStatusPanel() {
         <section className="ds-card" style={{ padding: 16, marginTop: 14, overflowX: "auto" }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "end", flexWrap: "wrap" }}>
             <div><h2 style={{ margin: 0 }}>자격증명 현황</h2><p className="ds-muted">값은 표시하지 않습니다. 자동 주기 검증은 없으며 키움은 실계좌 안전 경계로 수동 검증에서 제외됩니다.</p></div>
-            <label>관리자 토큰<input className="ds-input" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
           </div>
           <table className="ds-table" style={{ width: "100%", minWidth: 900 }}>
             <thead><tr><th>자격증명</th><th>소유자</th><th>설정</th><th>최근 관측</th><th>최근 결과</th><th>수동 검증</th></tr></thead>
             <tbody>{(status?.credentials ?? []).map((item) => {
               const target = manualCredentialTarget(item.id);
               const excluded = item.id.startsWith("kiwoom");
-              return <tr key={`${item.owner}:${item.id}`}><td>{credentialLabel(item)}</td><td>{systemServiceLabel(item.owner)}</td><td>{item.configured ? item.masked_value || "••••" : "미설정"}</td><td>{kstOrDash(item.last_observed_at)}</td><td>{credentialResultText(item)}</td><td><button className="ds-btn" title={excluded ? "키움 실계좌에는 자동·수동 연결 확인을 실행하지 않습니다." : undefined} disabled={!operatorToken || !target || excluded || validating !== ""} onClick={() => void validateCredential(item)}>{excluded ? "실계좌 안전 경계 — 수동 검증 제외" : validating === item.id ? "검증 중" : "지금 검증"}</button></td></tr>;
+              return <tr key={`${item.owner}:${item.id}`}><td>{credentialLabel(item)}</td><td>{systemServiceLabel(item.owner)}</td><td>{item.configured ? item.masked_value || "••••" : "미설정"}</td><td>{kstOrDash(item.last_observed_at)}</td><td>{credentialResultText(item)}</td><td><button className="ds-btn" title={excluded ? "키움 실계좌에는 자동·수동 연결 확인을 실행하지 않습니다." : undefined} disabled={!target || excluded || validating !== ""} onClick={() => void validateCredential(item)}>{excluded ? "실계좌 안전 경계 — 수동 검증 제외" : validating === item.id ? "검증 중" : "지금 검증"}</button></td></tr>;
             })}</tbody>
           </table>
         </section>

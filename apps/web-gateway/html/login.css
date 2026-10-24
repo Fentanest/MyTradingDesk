@@ -1,0 +1,20 @@
+/*
+ * AUTH-04 로그인 화면 전용 규칙. 이미지 빌드 때 frontend-shared 의 tokens.css·primitives.css 가
+ * 이 파일 앞에 붙는다(apps/web-gateway/Dockerfile). 색·간격은 토큰만 쓴다.
+ */
+html, body { margin: 0; }
+[hidden] { display: none !important; }
+.lg-root, .lg-root *, .lg-root *::before, .lg-root *::after { box-sizing: border-box; }
+.lg-root {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--ds-space-lg);
+}
+.lg-card { width: min(380px, 100%); }
+.lg-title { margin: 0 0 var(--ds-space-md); }
+.lg-notice { margin: 0 0 var(--ds-space-sm); color: var(--ds-danger); }
+.lg-form .ds-input { font-size: 16px; }
+.lg-form .ds-btn { width: 100%; justify-content: center; }
+.lg-setup { margin: var(--ds-space-sm) 0 0; overflow-wrap: anywhere; }
