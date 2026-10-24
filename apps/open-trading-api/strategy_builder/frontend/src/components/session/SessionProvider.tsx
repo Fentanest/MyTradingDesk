@@ -13,6 +13,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import {
   checkWebSession,
+  clearWebSessionCaches,
   getServerWebSessionView,
   getWebSessionView,
   loginPageHref,
@@ -75,6 +76,11 @@ function SessionNotice({ view }: { view: WebSessionView }) {
 export function SessionProvider({ children }: { children: ReactNode }) {
   const view = useSyncExternalStore(subscribeWebSession, getWebSessionView, getServerWebSessionView);
   useEffect(() => startWebSession(), []);
+  const hidden = view.state !== "authenticated";
+  // 데이터 화면이 내려가 스트림·타이머가 정리된 뒤 한 번 더 캐시를 지운다.
+  useEffect(() => {
+    if (hidden) clearWebSessionCaches();
+  }, [hidden]);
   if (view.state === "authenticated") return <>{children}</>;
   return <SessionNotice view={view} />;
 }

@@ -43,6 +43,7 @@ let started = 0;
 let expiryTimer: ReturnType<typeof setTimeout> | null = null;
 let channel: BroadcastChannel | null = null;
 let detach: (() => void) | null = null;
+let reloadScheduled = false;
 const listeners = new Set<() => void>();
 const mutations = new Set<Promise<unknown>>();
 const sessionCaches = new Set<() => void>();
@@ -120,18 +121,27 @@ export function registerWebSessionCache(clear: () => void): void {
   sessionCaches.add(clear);
 }
 
+/**
+ * 등록된 모듈 수준 캐시를 지운다. 세션 종료 즉시 한 번, 데이터 화면이 내려간 뒤
+ * (스트림·타이머 정리 뒤) SessionProvider 가 한 번 더 부른다 — 그 사이 도착한
+ * 프레임이 캐시를 되살린 경우를 지운다.
+ */
+export function clearWebSessionCaches(): void {
+  sessionCaches.forEach((clear) => {
+    try {
+      clear();
+    } catch {
+      // 한 캐시의 정리 실패가 나머지 정리를 막지 않는다.
+    }
+  });
+}
+
 /** 세대를 올려 진행 중 읽기·다단계 작업을 무효화하고 데이터 캐시를 지운다. */
 function invalidateWebSessionData(): void {
   generation += 1;
   reads.abort();
   reads = new AbortController();
-  sessionCaches.forEach((clear) => {
-    try {
-      clear();
-    } catch {
-      // 한 캐시의 정리 실패가 세션 종료를 막지 않는다.
-    }
-  });
+  clearWebSessionCaches();
 }
 
 function clearExpiryTimer(): void {
@@ -220,8 +230,12 @@ function runCheck(loggedOutElsewhere: boolean): Promise<void> {
     }
     if (next.state === "authenticated") {
       if (wasEnded && typeof window !== "undefined") {
-        // 다른 탭에서 다시 로그인했다. 끝난 세션의 메모리 캐시를 버리고 새로 연다.
-        window.location.reload();
+        // 다른 탭에서 다시 로그인했다. 끝난 세션의 메모리를 버리고 새로 열되, 진행 중인
+        // 변경 요청의 결과 처리(미확정 기록)가 끝난 뒤에만 문서를 떠난다(F2-R2).
+        if (!reloadScheduled) {
+          reloadScheduled = true;
+          void settleWebSessionMutations().then(() => window.location.reload());
+        }
         return;
       }
       publish(next);

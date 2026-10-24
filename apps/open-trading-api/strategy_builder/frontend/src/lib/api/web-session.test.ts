@@ -16,6 +16,7 @@ import {
 } from "./web-session";
 import { collectOfficialCalendarNow } from "./system-status";
 import { lockOrderResult, readOrderResultLock } from "../../components/markets/shared/desk/order-result-lock";
+import { loadUsWatchlist } from "../../components/markets/shared/desk/live/us";
 import { SessionProvider } from "../../components/session/SessionProvider";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -171,4 +172,24 @@ test("AUTH-04 초기 판정 전에는 데이터 화면을 그리지 않는다", 
   const html = renderToStaticMarkup(createElement(SessionProvider, null, createElement("p", null, "계좌 데이터")));
   assert.match(html, /세션 확인 중/);
   assert.doesNotMatch(html, /계좌 데이터/);
+});
+
+// Reviewer reproduction (AUTH-04-F1 N1 remainder) with the normal expectation.
+test("AUTH-04-F2 세션 종료 뒤 미장 구독 목록 캐시를 다시 쓰지 않는다", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let calls = 0;
+  globalThis.fetch = async (input) => {
+    if (String(input) === "/auth/status") return Response.json({ configured: true, authenticated: true });
+    assert.ok(String(input).endsWith("/api/markets/watchlists/overseas"));
+    calls += 1;
+    return Response.json({ status: "success", data: { entries: [{ symbol: calls === 1 ? "AAPL" : "MSFT", name: "synthetic", exchange: "NAS" }] } });
+  };
+  await checkWebSession();
+  const first = await loadUsWatchlist();
+  assert.equal(first.entries?.[0]?.symbol, "AAPL");
+  endWebSession("logout");
+  const second = await loadUsWatchlist();
+  assert.equal(second.entries?.[0]?.symbol, "MSFT");
+  assert.equal(calls, 2);
 });

@@ -15,6 +15,11 @@ export function createUsListLoader(fetcher: (signal?: AbortSignal) => Promise<Us
   let generation = 0;
   return {
     peek: () => cached,
+    /** 로그인 세션 종료 시: 목록을 버리고 진행 중 조회 결과도 캐시에 쓰지 못하게 한다. */
+    clear() {
+      cached = null;
+      generation += 1;
+    },
     async load(signal?: AbortSignal): Promise<{ entries?: UsListEntry[]; status: DeskListState }> {
       signal?.throwIfAborted();
       if (cached && Date.now() - cached.at < 300_000) return { entries: cached.entries, status: { state: cached.entries.length ? "ready" : "empty" } };
