@@ -1,5 +1,7 @@
 # P3 Track D0 데이터 볼륨 cutover 전수 매트릭스 (2026-09-01)
 
+> **과거 cutover 기록(현행 서비스 목록 아님).** 아래 파일·마운트·실측은 당시 근거로 보존한다. 현재 WTS 저장 경계는 [런타임 구조](open-trading-api/runtime-architecture-and-storage.md)의 현행 절을 따른다. `nps_store.py` 백엔드는 AU-W-REMNANT에서 제거됐으며 과거 이관 목록은 재생성 지시가 아니다. — Codx, 2026-10-25
+
 > **결론**: 현행 `data/open-trading-api` 32항목과 기타 영속 루트 11항목을
 > 앱 전용·공유 상태·교차 진단·보안·오프라인 아카이브로 분리한다. live candle store
 > 18,831,918,990B와 backup store 15,562,358,842B는 서로 다른 대상에 둔다.
@@ -272,7 +274,7 @@ Dockerfile`)에 대해 legacy host/container path, root env, 32개 child 이름�
 오프라인-아카이브+현역복사-존치	scripts/run-nightly-candle-repairs.sh # 설치 nightly cron이 직접 참조
 갱신	apps/context-service/service/app.py
 갱신	apps/context-service/service/config.py
-갱신	apps/context-service/service/nps_store.py
+당시-갱신(현재-제거됨)	apps/context-service/service/nps_store.py
 갱신	apps/context-service/service/prediction_market_snapshot_store.py
 갱신	apps/context-service/service/providers/adapters/finnhub_cache.py
 갱신	apps/context-service/service/providers/adapters/kr_official.py

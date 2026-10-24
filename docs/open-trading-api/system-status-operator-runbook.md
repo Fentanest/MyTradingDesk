@@ -111,20 +111,12 @@ mutation 한도는 operation class별 분당 6회, 자격증명 수동 검증은
 
 `GET /api/system/status`는 명시적 service API를 동시에 probe하고 5초 캐시한다. Docker socket은 사용하지 않으며 내부 URL과 원문 오류를 반환하지 않는다. `/health/ready`의 기존 하드 의존 5개 계약은 바뀌지 않는다.
 
-NXT archiver는 `/app/data/diagnostics/nxt-archiver/status.json`을 원자 교체한다. freshness는 경과 시간이 아니라 거래소가 준 휴장 반영 기대 최신 거래일과 실제 최신 archive 거래일을 비교한다. 캔들 통계는 파일을 재탐색하지 않고 E6 materialized inventory를 재사용하며, 등록 종목·1행 이상 시계열·목표 범위 완료를 구분한다. Alpha Vantage 잔여량은 공급자 권위 quota가 아니라 본 앱 관측 기반 보수적 추정이고, 나머지 공급자는 `unsupported`로 표시해 임의 잔여량을 만들지 않는다.
+시스템 현황은 현재 서비스 probe·데이터 원천 목록·관측 API 사용량을 표시한다. Alpha Vantage 잔여량은 공급자가 보장한 quota가 아닌 앱 관측값이고, 나머지 공급자는 `unsupported`로 남긴다. 분리된 NXT archiver·캔들 수집 원장·E6 inventory를 WTS 운영 인수 근거로 쓰지 않는다.
 
-## 국장 일봉 달력 확정 대기·재시도·경보 (2026-09-24 KR 복구 계획, KR-1~KR-6)
+## 국장 일봉 확정 — WTS history_cache
 
-국장 일봉 갱신기(16:10 KST)는 오늘 `krx` 달력 항목이 `ConfirmedOpen/Closed` 일 때만 D 를 due 로 본다. 확정 근거는 LS 지수 001·101·301 D 의 3중 교집합이며, 9/5~9/23 은 지수 요청이 없어 확정이 멈췄다(원인은 `docs/jobs/todo/kr-daily-recovery-plan-20260924.md` §0). 복구 뒤 동작:
+국장 과거 봉은 게이트웨이→코어 `POST /api/history-cache`의 공급자 API 캐시다. 캔들 저장소의 일일 수집기·CSV 원장·백필/재시도 스위치를 WTS에서 실행하지 않는다. 이전 KR-1~KR-6 복구 절차의 `CANDLE_INDEX_CALENDAR_EVIDENCE_AT`, `CANDLE_UPDATE_CALENDAR_RETRY_*`, `CANDLE_UPDATE_CALENDAR_WAIT_CRITICAL_DAYS`, `CANDLE_UPDATE_WINDOW_DAYS_D`는 현재 WTS 런타임 설정이 아니다.
 
-- **16:12 KST 달력 증거 등록**(KR-1): 코어가 지수 3종 D 를 소비자 없이 매일 등록하고 16:20 승격에서 t1511 로 확정한다. 로그 `calendar evidence index series registered: 3` → `candle ingestion index D finalized: symbol=001/101/301`. 마커 `index_kr_calendar_evidence_v1`(하루 1회). 시각은 `CANDLE_INDEX_CALENDAR_EVIDENCE_AT`(기본 16:12, 16:20 이상이면 16:12 로 되돌림).
-- **확정 가드**(KR-1b/1c/1d): 커밋된 CSV 에 요청 날짜 행이 있을 때만 t1511 을 호출한다(휴장일 스킵 로그 `represented row absent, finalization skipped`). 실행일 ≠ 요청 날짜면 `finalization_stale` 로 보류(상태 API 에 노출)하고 전일 행을 덮지 않는다. 16:20 이후 늦게 완료된 요청은 그 시점에 확정 재큐된다.
-- **같은 날 재시도**(KR-2): 갱신기가 `boundary_wait_calendar` 로 멈추면 `candle-store/_calendar-retry.json` 에 venue 별 `{date, waiting_since, attempts, last_stopped_because}` 를 남기고, `CANDLE_UPDATE_CALENDAR_RETRY_POLL_SECS`(300초)마다 달력을 다시 읽어 D 가 due 가 되면 자동 재실행한다(`CANDLE_UPDATE_CALENDAR_RETRY_UNTIL` 23:30 KST 까지, 일 `CANDLE_UPDATE_CALENDAR_RETRY_MAX` 12회, 대상 `CANDLE_UPDATE_CALENDAR_RETRY_VENUES`=krx). 수동 `POST /api/candles/update?venue=krx&periods=D` 가 D 를 실행해도 같은 경로에서 대기가 해제된다. 재시도 횟수는 재기동에도 보존된다.
-- **경보**(KR-4): `_update.json`·`GET /api/candles/update/status`·`/api/candles/ingestion/status` 요약·시스템 현황에 `calendar_wait: {krx: {since_target_date, open_days}}` 가 나온다. `open_days` 는 휴장(규칙 투영·확정)·주말을 세지 않는다. severity: 0일 warning → 1일 이상 error → `CANDLE_UPDATE_CALENDAR_WAIT_CRITICAL_DAYS`(기본 2)일 이상 critical(`calendar_wait_stalled`). UI 라벨 「달력 확정 대기 N일」. D 가 실제 실행되면 초기화.
-- **지수 CSV 변경 → N1 재조정**(KR-3): 001/101/301 D CSV mtime 이 바뀌면 30초 폴링에서 감지해 재조정한다(원장 기록 완료는 재조정 실행 시간 별도).
-- **비상 스위치 폐기**(KR-5 → CAL-0f, 2026-09-27): `N1_KR_CALENDAR_KIS_FIRST_ROW_EMERGENCY` 는 코드에서 제거돼 켜도 아무 효과가 없다(no-op). KIS CTCA0903R 첫 페이지의 요청 날짜 행은 이제 항상 원본·요청 해시 검증 뒤 확정 근거로 쓰이고(연속 페이지 표시와 무관), open/closed 충돌은 Unverified 로 남는다.
-- **D 창**(KR-6): `CANDLE_UPDATE_WINDOW_DAYS_D`(기본 30, 1..400). 10/5 이후로 복구가 밀리면 60 으로 1회 `POST /api/candles/update?venue=krx&periods=D&throttle_ms=250` 실행 뒤 env 제거.
+KRX 종목 D/W/M/Y는 가격 정규장·거래량 하루 전체이며 20:10(KST) 뒤 확정한다. `CANDLE_UPDATE_AT`·`CANDLE_UPDATE_AT_KRX`가 그보다 이르면 20:10으로 올려 쓰고 기동 때 경고한다. 국장 지수는 자체 정규장 종료+40분(평상일 16:10)으로 확정한다. 국장 공식 달력·선택 축을 확인할 수 없으면 캐시를 정상으로 승격하지 않는다. 옛 16:10 규칙으로 저장된 캐시와 출고 시 설정 확인은 [출고 런북](../deployment-runbook.md#이번-wts-묶음-출고-시-확인-2026-10-25)을 따른다.
 
-**복구 절차·인수 기준**(계획 §5): 배포는 9/28 16:10 이전 권장. 첫 거래일 16:12~16:26 로그·`market-ledger.json` 의 `20260928 confirmed_open`·`_update.json` `stopped_because` 빈 값을 확인한다. 인수 기준은 **9/4~9/23 확정 거래일별 기대 행과 실제 행의 차집합 = 0**(표본 종목 + 지수 3종). `axis_stale_days=0` 은 결손 증거가 아니다. D 창 산술: 9/28 실행은 8/29부터, 10/5 는 9/5부터. 롤백은 코어 이전 revision 재배포(새 필드는 `serde(default)`, 추가된 지수 요청·마커는 무해).
-
-**설계 한계**: 국장 휴장이 `ConfirmedClosed` 가 되는 경로는 없다(F22) — 휴장을 포함한 W/M/Y 버킷은 대기가 남는다(backlog). 9/4~9/23 지수 행은 첫 실행의 t8429 provisional 로 남는다.
+서명: Codx

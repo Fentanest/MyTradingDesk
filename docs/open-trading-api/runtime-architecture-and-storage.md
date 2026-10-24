@@ -1,6 +1,22 @@
 # Runtime Architecture And Storage
 
-통합 저장소의 Track D cutover 이후 영속 저장 계약을 정리한다.
+## 현행 WTS 저장 경계 (2026-10-25)
+
+현재 기준은 `25972166`의 Compose·런타임 코드다. WTS와 캔들/백테스트는 별도 프로젝트이며 공유 네트워크·볼륨·API를 두지 않는다. 완성 YAML을 사용자가 수동 import하는 경계만 유지한다.
+
+- 서비스별 host root를 컨테이너 `/app/data`로 받으며 필요한 shared 하위만 별도 rw/ro 마운트한다. `.env`·data·비밀 파일은 Git에 넣지 않는다. `/run/secrets/*`는 데이터 루트와 분리된 읽기 전용 마운트다.
+- API Gateway는 `data/api-gateway`와 shared catalog·전략·시장 추이를 조합하고, 코어는 `data/core-engine`에 워치봇·workspace·런타임 토큰과 `history-cache`를 둔다. 과거 봉은 게이트웨이→코어 `POST /api/history-cache`로 읽는 폐기 가능한 공급자 API 캐시이며 candle ledger/WAL·durable backfill queue가 아니다. 확정된 공급자 봉만 저장하고 읽을 때 마지막 두 확정 봉을 재확인한다.
+- 현행 기본 host root는 `data/api-gateway`, `data/core-engine`, `data/shared`, `data/operations`, `data/diagnostics`, `data/strategy-builder`, `data/context-service`, `data/tradingagents`, `data/postgres`, `data/ls-feed-authority`다. API의 shared `last-known-quotes`는 ro, 피드의 shared root는 ro이고 `last-known-quotes`·`writer-authority`·`index-observations`만 별도 rw다. 코어의 `writer-authority`·`operations`는 ro다.
+- LS coordinator가 operations 전송·중복 방지 원장을 소유한다. 호스트 LS 방화벽 강제는 제거됐으며 직접 호출 경계는 허용 서비스·키 마운트·계약 시험으로 지킨다. 기존 호스트 unit/table 해제는 [출고 런북](../deployment-runbook.md#ls-호스트-방화벽-제거-이행-fw-remove)을 따른다.
+- KIS 런타임 토큰은 앱별 파일로 복구하며 Python 호스트 helper와 공유하지 않는다. `KIS_TOKEN_DIR`는 WTS Compose 설정 예제에서 제거됐다. 별도 호스트 helper는 자신의 설정/기본 `~/.kis`를 쓰며 WTS에 `data/backtester/kis-tokens` 마운트를 요구하지 않는다.
+- 전략 템플릿은 코어 이미지 내장 경로를 우선 사용한다. 사용자 전략·관심종목·공식 달력의 WTS shared 데이터는 유지한다. TradingAgents entrypoint는 앱 root와 `reports/cache/memory/state`만 소유권을 맞추며 `/app/data` 전체 재귀 chown을 하지 않는다. Redis는 비영속 캐시이며 PostgreSQL은 `data/postgres`를 쓴다.
+- NPS 백엔드·NXT archiver·Lean backtester·candle-store와 그 수집/재시도 설정은 현재 WTS 서비스가 아니다. 기존 데이터 폴더의 존재만으로 실행 서비스라고 판정하지 않는다.
+
+서명: Codx
+
+## 분리 이전 Track D 기록 — 아래는 현행 운영 계약이 아님
+
+아래 표·env·수집 수치·도식은 당시 cutover 근거로 보존한다. 위 현행 절과 다른 backtester·candle-store·NXT archiver 경로와 수집 절차를 현재 WTS에 적용하지 않는다.
 
 ## 기준 원칙
 
@@ -51,7 +67,6 @@ INVESTOR_FLOW_DATA_DIR=./data/candle-store/investor-flow
 SHARED_DATA_DIR=./data/shared
 OPERATIONS_DATA_DIR=./data/operations
 DIAGNOSTICS_DATA_DIR=./data/diagnostics
-KIS_TOKEN_DIR=./data/backtester/kis-tokens
 KIS_MCP_DATA_DIR=./data/backtester/mcp
 ```
 
@@ -114,8 +129,7 @@ data/
 | `backtester/workspace/lean/` | Lean job 상태·프로젝트·결과 |
 
 KIS runtime token 파일은 앱별 0700 디렉터리 안의 0600 원자 파일이다. 앱 키 지문과 만료
-여유가 맞는 토큰만 복구하고 비밀 원문은 기록하지 않는다. Python helper의
-`KIS_TOKEN_DIR=data/backtester/kis-tokens` 형식과도 공유하지 않는다.
+여유가 맞는 토큰만 복구하고 비밀 원문은 기록하지 않는다. Python helper와 공유하지 않는다.
 
 ## 서비스 책임
 
