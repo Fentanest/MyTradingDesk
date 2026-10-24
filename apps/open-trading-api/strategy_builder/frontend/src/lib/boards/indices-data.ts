@@ -13,7 +13,7 @@ import {
   type GeneratedApiEnvelope,
 } from "@/lib/api/generated";
 import { apiGet, screenText } from "@/lib/api/client";
-import { registerWebSessionCache } from "@/lib/api/web-session";
+import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { IndexSeriesUnavailable, IndexDataError, dataError, dateEpoch, domesticDateRange, domesticMinuteEpoch, epochSeconds, marketDate, normalizeTimeline, type IndexChartPoint } from "./index-series";
 export type { IndexChartPoint } from "./index-series";
 
@@ -566,7 +566,8 @@ export function fetchCachedIndexSeries(
     return hit.promise;
   }
   const promise = fetchIndexSeries(def, timeframe, mode);
-  indexSeriesCache.set(key, { at: now, promise });
+  // 실패 promise 도 TTL 동안 보존하는 캐시라, 끝난 세션의 거절을 남기지 않는다(F3).
+  if (webSessionChain().live()) indexSeriesCache.set(key, { at: now, promise });
   return promise;
 }
 

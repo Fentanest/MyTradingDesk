@@ -214,8 +214,13 @@ function sendMutation<T>(method: string, path: string, options: ApiRequestOption
   })());
 }
 
-/** 읽기 응답은 시작할 때와 같은 세션 세대일 때만 호출자에게 넘긴다. */
+/**
+ * 읽기 응답은 시작할 때와 같은 세션 세대일 때만 호출자에게 넘긴다. 끝난 세션에서는
+ * 새 읽기를 보내지 않는다 — 오류를 삼키고 이어지는 후속 조회가 다른 탭의 새 쿠키로
+ * 캐시를 다시 채우지 못하게 한다(F3, 변경 요청의 F1-R3 규칙과 같은 기준).
+ */
 async function readWithinSession<T>(read: () => Promise<T>): Promise<T> {
+  if (webSessionEnded()) throw new DOMException("세션이 종료되어 요청을 보내지 않았습니다", "AbortError");
   const generation = webSessionGeneration();
   let result: T;
   try {

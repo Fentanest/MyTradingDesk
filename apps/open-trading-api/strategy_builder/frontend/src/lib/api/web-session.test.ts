@@ -189,7 +189,7 @@ test("AUTH-04-F2 세션 종료 뒤 미장 구독 목록 캐시를 다시 쓰지 
   const first = await loadUsWatchlist();
   assert.equal(first.entries?.[0]?.symbol, "AAPL");
   endWebSession("logout");
-  const second = await loadUsWatchlist();
-  assert.equal(second.entries?.[0]?.symbol, "MSFT");
-  assert.equal(calls, 2);
+  // The old list is gone; in the ended session no new read is sent either (F3).
+  await assert.rejects(loadUsWatchlist(), { name: "AbortError" });
+  assert.equal(calls, 1);
 });

@@ -1,5 +1,5 @@
 import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
-import { registerWebSessionCache } from "@/lib/api/web-session";
+import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
 import type { IntradayDelivery } from "@/lib/api/intraday-http";
 /**
@@ -179,6 +179,7 @@ async function loadWatchlistEntries(): Promise<WatchlistEntryLite[]> {
   if (watchlistCache && Date.now() - watchlistCache.at < WATCHLIST_TTL_MS) {
     return watchlistCache.entries;
   }
+  const chain = webSessionChain();
   const response = await getDomesticTrendWatchlist();
   const entries = (response.data?.entries ?? [])
     .map((entry) => ({
@@ -187,7 +188,7 @@ async function loadWatchlistEntries(): Promise<WatchlistEntryLite[]> {
       exchange: entry.exchange ?? "",
     }))
     .filter((entry) => entry.code.length === 6);
-  watchlistCache = { at: Date.now(), entries };
+  if (chain.live()) watchlistCache = { at: Date.now(), entries };
   return entries;
 }
 
@@ -227,11 +228,12 @@ function toInvestorMarket(value: string | null | undefined): InvestorMarket | nu
 }
 
 function cacheInvestorMarket(
+  chain: ReturnType<typeof webSessionChain>,
   code: string,
   market: InvestorMarket | null,
   source: InvestorMarketSource,
 ): { market: InvestorMarket | null } {
-  investorMarketCache.set(code, { at: Date.now(), market, source });
+  if (chain.live()) investorMarketCache.set(code, { at: Date.now(), market, source });
   return { market };
 }
 
@@ -241,29 +243,35 @@ async function resolveInvestorMarket(code: string): Promise<{ market: InvestorMa
     const ttl = cached.market ? INVESTOR_MARKET_TTL_MS : INVESTOR_MARKET_UNKNOWN_TTL_MS;
     if (Date.now() - cached.at < ttl) return { market: cached.market };
   }
+  // 아래 catch 는 다음 원천으로 넘어가지만, 세션이 끝났으면 넘어가지 않고 「미확인」으로
+  // 멈춘다(후속 조회·캐시 쓰기 없음, F3).
+  const chain = webSessionChain();
   try {
     // 게이트웨이 Redis 읽기 1콜 — 증권사 호출량에는 영향이 없다(규칙 7).
     const ls = await getLsRealtimePrices([code]);
     const fromQuote = toInvestorMarket(ls.quotes?.[0]?.market);
-    if (fromQuote) return cacheInvestorMarket(code, fromQuote, "ls");
+    if (fromQuote) return cacheInvestorMarket(chain, code, fromQuote, "ls");
   } catch {
     // LS 버스 미가동(장 마감 등) — 아래 마스터 조회가 이어받는다.
+    if (!chain.live()) return { market: null };
   }
   try {
     const fromMaster = toInvestorMarket((await getSymbolByCode(code))?.exchange);
-    if (fromMaster) return cacheInvestorMarket(code, fromMaster, "master");
+    if (fromMaster) return cacheInvestorMarket(chain, code, fromMaster, "master");
   } catch {
     // 마스터 조회 실패 — 워치리스트로 넘어간다.
+    if (!chain.live()) return { market: null };
   }
   try {
     const entry = (await loadWatchlistEntries()).find((e) => e.code === code);
     const fromWatchlist = toInvestorMarket(entry?.exchange);
-    if (fromWatchlist) return cacheInvestorMarket(code, fromWatchlist, "watchlist");
+    if (fromWatchlist) return cacheInvestorMarket(chain, code, fromWatchlist, "watchlist");
   } catch {
     // 워치리스트 조회 실패 — 미확인.
+    if (!chain.live()) return { market: null };
   }
   // KP200 같은 지수/파생 코드나 마스터에 없는 코드가 여기로 온다.
-  return cacheInvestorMarket(code, null, "unknown");
+  return cacheInvestorMarket(chain, code, null, "unknown");
 }
 
 /**
@@ -1081,6 +1089,7 @@ registerWebSessionCache(() => {
 
 /** 세션 무관 구간 1회 조회 — 결과를 그대로 캐시에 넣는다. */
 async function fetchFlowBase(code: string): Promise<FlowBase> {
+  const chain = webSessionChain();
   const response = await getInvestorFlow(code);
   const data = response.data;
   if (response.status !== "success" || !data) {
@@ -1201,11 +1210,13 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
     });
 
   const base: FlowBase = { at: Date.now(), code, sections: flow, peers, notes };
-  flowBaseCache = base;
+  if (chain.live()) flowBaseCache = base;
   return base;
 }
 
 async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
+  // 이 체인의 캐시 쓰기(수급 시장 축·시계열)와 후속 조회는 세션이 이어질 때만(F3).
+  const chain = webSessionChain();
   const code = normalizeDomesticStockCode(ctx.code);
   const cached =
     flowBaseCache && flowBaseCache.code === code && Date.now() - flowBaseCache.at < FLOW_BASE_TTL_MS
@@ -1230,6 +1241,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         throw new Error(flow.marketInvestorUnavailableReason);
       }
       const key: InvestorSeriesKey = `K:${pick.market}`;
+      chain.check();
       switchInvestorSeriesKey(key);
 
       let filled = false;
@@ -1271,9 +1283,12 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         // 30초 행(같은 HH:MM 2행)의 분 단위 다운샘플은 스토어가 라벨 키로 처리한다
         // — 누적 계열이라 그 분의 마지막 행이 그 분의 값이다(rows 는 시간 오름차순
         // 보장, core-engine 정렬). 금액은 백만원 그대로 넣고 카드에서만 억원 환산.
+        chain.check();
         mergeInvestorBaseline(key, rows);
         filled = true;
       } catch (error) {
+        // 세션이 끝났으면 아래 시계열 단계로 가지 않고 바깥 catch 에서 멈춘다.
+        if (!chain.live()) throw error;
         const reason = screenText(error instanceof Error ? error.message : "", "조회 실패");
         flow.marketInvestorUnavailableReason = `투자자 수급 조회 실패: ${reason}`;
         notes.push(flow.marketInvestorUnavailableReason);

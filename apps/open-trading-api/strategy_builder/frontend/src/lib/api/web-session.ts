@@ -77,6 +77,22 @@ export function webSessionEnded(): boolean {
   return view.state === "ended";
 }
 
+/**
+ * 비동기 조회 체인의 세션 표식(F3). 체인 시작에 잡고, await 뒤 세션 캐시에 쓰기 직전과
+ * 오류를 삼키고 다음 조회로 넘어가기 직전에 확인한다. 시작 뒤 세대가 바뀌었거나 지금
+ * 세션이 끝난 상태면 `live()`는 false 이고 `check()`는 AbortError 로 체인을 멈춘다.
+ */
+export function webSessionChain(): { live(): boolean; check(): void } {
+  const startedGeneration = generation;
+  const live = () => startedGeneration === generation && view.state !== "ended";
+  return {
+    live,
+    check() {
+      if (!live()) throw new DOMException("세션이 종료되었습니다", "AbortError");
+    },
+  };
+}
+
 /** 세션이 끝난 뒤 도착한 읽기 응답을 호출자가 쓰지 않게 AbortError 로 바꾼다. */
 export function assertWebSessionGeneration(requestGeneration: number): void {
   if (requestGeneration !== generation) {
