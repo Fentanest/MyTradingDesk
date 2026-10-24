@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,9 +81,14 @@ func TestWTSCalendarOpsDoesNotDuplicateScheduledCollection(t *testing.T) {
 	app, calendar, calls := calendarOpsFixture(t)
 	fetch := calendar.officialFetch
 	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	// Only the first fetch parks. A duplicate collection must not queue behind
+	// it (sync.Once would), so a broken guard fails on the fetch count below.
+	var first atomic.Bool
 	calendar.officialFetch = func(ctx context.Context, url string, form map[string]string) ([]byte, error) {
-		once.Do(func() { close(entered); <-release })
+		if first.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
 		return fetch(ctx, url, form)
 	}
 	done := make(chan error, 1)
@@ -95,10 +99,21 @@ func TestWTSCalendarOpsDoesNotDuplicateScheduledCollection(t *testing.T) {
 			t.Errorf("scheduled collection: %v", err)
 		}
 	}()
+	// collectOnce replays the packaged official archive before its first fetch
+	// (seconds of CPU, much longer under load or -race). Wait for the real entry
+	// signal; a run that ends without fetching fails at once, and a hang fails
+	// shortly before the test binary's own deadline instead of a fixed wall clock.
+	var expired <-chan time.Time
+	if deadline, ok := t.Deadline(); ok {
+		expired = time.After(time.Until(deadline) - 5*time.Second)
+	}
 	select {
 	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("fake collection did not start")
+	case err := <-done:
+		done <- err // keep the result for the deferred check
+		t.Fatalf("scheduled collection returned before its first official fetch: %v", err)
+	case <-expired:
+		t.Fatal("fake collection did not start before the test deadline")
 	}
 	binding := calendarOpsBinding("calendar-busy-001")
 	challenge := issueHTTPChallenge(t, app, binding, "")
