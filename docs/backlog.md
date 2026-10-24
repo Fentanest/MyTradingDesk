@@ -1,3 +1,26 @@
+## 2026-10-25 — WTS 감사·운영자 인증 묶음의 살아 있는 후속 (Codx)
+
+기준 `25972166`. 검수 정본은 `docs/jobs/todo/session-audit-20261022/reviews/`와 `docs/jobs/todo/plan-auth-20261023/reviews/`다. 아래는 현재 코드에 남은 비차단·이월이며 출고 실행 완료를 뜻하지 않는다. 운영 설정·캐시 정리·워치봇 초기화는 [출고 런북](deployment-runbook.md)의 확인 목록으로 관리한다.
+
+- [ ] **N1-F3-US-chain** — `live/us.ts`의 목록 조회 catch가 AbortError를 흡수해 옛 체인이 새 세션의 실제 응답으로 차트 캐시 새 항목을 만들 수 있다. `loadUsChart` 진입 전 시작 세대를 확인한다. 검수 재현에서 옛 데이터 혼입·옛 화면 표시는 없었고 Claude가 정비 이월을 확정했다(`review-AUTH-04-F3-astra.md` 총괄 판정).
+- [ ] **게이트웨이 -race 시험 2건** — `TestWTSCalendarOpsDoesNotDuplicateScheduledCollection`의 시간·부하 의존과 `TestF4LSOverseasContinuation`의 시험 하네스 데이터 경쟁을 분리 수리한다. AUTH 이전 `58ee0903`에서도 재현된 기존 부채이며 일반 Go 시험 통과를 race 해소로 보지 않는다(`review-AUTH-01-opus.md`, KRMKT r3).
+- [ ] **NX/UN 신규 매수 장중 실측 전 차단 유지** — `kis_entry_gate.go`는 세 축을 등록하되 실측 VI 축은 krx만 허용한다. 날짜 키로 당일 여러 종목의 VI 프레임이 실제 오는지 확인한 뒤 별도 변경·검수로 연다. 통합 MKO에는 종목코드가 없어 시장 귀속도 미해결이다. 주문 없는 장중 실측 계획은 `review-AU-W-GATE-opus.md` 「장중 실측 계획 보강」을 따른다(r2 N2).
+- [ ] **MKO 빈도·대표 종목·재기동 걸쇠** — 시장 전체 장운영 프레임의 수신 빈도·의미를 관측한다. 대표 종목 교체는 세 축을 미확인으로 돌린다. 재기동·늦게 붙은 새 세션은 빈 snapshot으로 기존 걸쇠를 덮을 수 있어, 오늘 Redis 행으로 복원하는 방안은 별도 제안으로 둔다(GATE N3·N4).
+- [ ] **국장 실시간 용량·축 간 차단 영향 관측** — 안전 등록 9칸으로 주문키 세션 `kis:0` 종목 용량은 29(40−9−통보 2), 다른 한투 세션은 31이다. LS 초과 구독과 봇 우선권을 함께 관측한다. Rust는 다른 축의 VI·시장정지도 합쳐 막으므로 선택 축보다 넓게 신규 매수가 보류될 수 있다(GATE N5·N8).
+- [ ] **비활성 LS 투자자 검증 도구·호스트 타이머 정리 결정** — `ls-investor-trkey-verify.py`는 제거된 BMT/UBT/NBT를 직접 호출하는 도구다. 직접 호출 허용 목록 변경은 사용자 결정 뒤 처리한다. `observe-ls-live-gates.py investor`는 네트워크 호출 없이 75로 끝나므로 설치된 옛 timer의 존치 여부도 출고 담당이 확인한다(LSREM 1차 N4·N8, 운영 상태 미조회).
+- [ ] **죽은 모의 상수·문구·출처 주석** — `mock-boards.ts`의 미사용 NPS_*·AGG_*와 `live-boards.ts`의 NPS 예시, `DeskFlowPanel`·`DeskEmptyState`의 생산자 없는 「현재 연동 미지원|공식 축 미확인」 분기, 도달 불가 「지원 예정」 분기와 옛 LS/t1602 출처 주석·fixture를 별도 정리한다. 화면 영향 없는 잔재이며 제품 코드는 이번 문서 작업에서 고치지 않았다(REMNANT N2, LSREM r2 N3, TEXT 1차 N3·N4).
+- [ ] **애프터 관측 행 완결성·비공식 지수 시계** — J 슬롯 계약은 애프터 창 완결을 증명하지 않아 마지막 관측값이 applied여도 16:00~20:00 전체 수신을 보장하지 않는다. 비공식 boundary override의 늦은 정규장 종료일에는 게이트웨이의 고정 15:30+40분과 코어의 실효 종료+40분이 다를 수 있다. 공식 달력의 시계는 일치한다(KRDAILY r2 N3·r3 R2).
+- [ ] **KRDAILY 시험 전역 env 위생** — `history_cache/tests.rs`가 병렬 시험 중 `CANDLE_UPDATE_AT_KRX`를 잠깐 바꾼다. 현행 하한 때문에 관측 차이는 없지만 향후 같은 변수를 하한 없이 소비하는 시험과 경쟁할 수 있다(KRDAILY r3 R1). 기존 `TestMK1SlowTokenPreparationDoesNotBurst` 부하 민감 이력은 아래 integ-13 기록을 유지한다.
+- [ ] **한투 ETF·ETN 과세 원문 확정·실제 세금 연결** — 한투 문의 항목(과세 코드표·ETN 02 의미·과표 기준일·수수료 차감/10원 절사·ISA 구분·주문 단위 제세금 TR)을 확정한다. 현재 예상은 확인된 ETF·한투 일반계좌 상품코드 01 범위이며 ETN·계좌 과세 유형 미확인은 유지한다. 한투 실제 세금 연결 시 배당소득세 포함 여부를 확인하고 `fund_tax.estimate`를 대체해야 한다(COST r4·r5 N1).
+- [ ] **비용 예상·표시의 남은 경계** — dry-run 매수 시 취득 과표가 없으면 나중 과표가 와도 해당 취득분은 미확인이다. 협회 일별 캐시는 저장 뒤 다시 받지 않아 늦은 공시는 종목별 3년 조회로 보완한다. 이미 압축된 체결 상한은 후발 정산으로 자동 환원되지 않는다. 화면의 미확인 건수는 표시 체결, 최대 비용은 누적 상한이어서 범위가 다를 수 있다. 비용표는 조회 당시 시각을 기준으로 고르므로 요율 개정일을 지난 늦은 체결 대사에서는 체결일 요율과 다를 수 있다(COST r1 N4·r3 N4·N5, r4 N-a·N-b). 협회 펀드명 대응의 ISIN 교차 확인과 tax_override의 펀드 과세 포함 안내는 제안이다(r4·r5 N2).
+- [ ] **로그아웃 뒤 변경 응답 무기한 대기·미전송 잠금 오탐** — 변경 요청이 settle되지 않으면 재로그인 문서 이동 대기가 끝나지 않을 수 있다(nginx 600초는 전체 완료 상한 아님). 종료 직전의 미전송 AbortError가 주문 미확정 잠금으로 분류되는 안전 측 오탐도 남는다. 자동 재전송 없이 기존 조회·명시 확인으로 해제한다(AUTH-04-F1 비차단).
+- [ ] **내부 오류 응답·보호 실행 상태** — 코어 `kis_auth.rs`·`kis_rest.rs`의 upstream 실패 본문 전달은 남지만 실제 비밀 포함 여부는 미확인이다(AU-W-AUTH-F1). `n18_supervised.go`의 n18 submit 재검증 거부 뒤 submitting 표시 잔존은 기존 안전 측 패턴으로 남는다(AUTH-01 이월 d). 확정 유출·실행 성공으로 단정하지 않는다.
+
+- [ ] **AUTH-06 bfcache 실제 복원 확인 — 비차단·확인 대기** — 현재 `tests/e2e/specs/operator-session.spec.ts:143-147`은 `pageshow(persisted: true)` 이벤트를 직접 발생시켜 정리 경로를 확인한다. 실제 뒤로/앞으로 이동으로 bfcache에서 복원되는지는 미실시이며 별도로 확인한다(`review-AUTH-06-F1-opus.md` 이월).
+- [ ] **AU-W-TEXT 빈 행의 조회 실패 분류 — 비차단·확인 대기** — `live/kr.ts:1286-1301`은 투자자 수급 rows가 비면 예외를 던지고 「투자자 수급 조회 실패」로 분류한다. 빈 응답과 조회 실패를 구분할 필요·처리 방향을 확인한다(TEXT 1차 비차단 7, `review-AU-W-TEXT-opus.md`).
+
+서명: Codx
+
 - (SW-INT2 A N2·N-F2-3) 워치봇 작업 생성 중복 방지 번호(client_request_id)가 프로세스 메모리에만 있음 — 서버 재시작 뒤 같은 번호 재생성 가능·보관 목록 무한 증가·화면 새로 고침 시 새 번호. P23 실행 번호처럼 저장(24h) 필요.
 - (C-T0425) LS t0425 빈 목록 가정 — 운영 관측 필요(출고 뒤).
 ## 2026-10-21 — SWEEP 통합 후보 이월 (Claude, SW-P19)
@@ -7,7 +30,7 @@
 - [ ] **LS 주문 응답 코드 분류 확정**(L128, 원장 SW-P11 r7 정비 이월 1순위) — 공식 응답코드표에 없는 거절 코드(`03181` 외 전부)·LS coordinator 4xx·토스 주문 직전 계좌 조회 실패는 현재 안전 방향으로 「결과 미확정」 잠금이다. 공식 응답코드표 확보 또는 실응답으로 확정 거절을 분류하고, `ls/client.go:244` 성공 코드 목록에 `00131`·`00132`(주식 정정) 추가 여부를 확인한다. 임의로 확정 거절로 바꾸지 않는다.
 - [ ] **g3104 「종목 없음」 응답 확정 + partial 문구**(L123·L124, 원장 SW-P8 f6·f7) — 실응답 관측 전까지 정확한 티커가 마스터에 없는 검색은 항상 partial(매 검색 g3104 재호출)이다. 관측으로 확정하면 해소. 그 전 화면 문구를 「마스터 기준 결과」 성격으로 구분할지는 통합 화면 정리에서 판단.
 - [ ] **FINRA TAF 2027 재개 전 고객 부담 확인**(L99, 원장 SW-P22 r3-N2) — `pricing/resolver.go` 가 지원 4사의 TAF 를 기간 무관 0 으로 둔다(고객 청구 항목 아님 판단). 2026-10-01~12-31 은 부과 일시 중단(정본 `fee-schedule-20261021.md`)이며 영구 면제가 아니다. 2027-01-01 재개 전 4사 고객 부담 여부를 공식 확인한다. 미래 요율은 코드만으로 확정하지 않는다.
-- [ ] **수수료 `covered_components` 우선순위**(원장 SW-P22 r6-N2) — `resolver.go:194~198` 에서 원천 수수료가 사용자 입력보다 앞선다. 공급 경로가 생기면 「사용자 입력이면 건너뜀」을 함께 추가한다.
+- [x] **수수료 `covered_components` 우선순위**(원장 SW-P22 r6-N2) — 현행 `commission.source != "overlay"` 조건으로 사용자 입력 우선이 보존됨을 확인했다. 관측 수수료·opaque total도 같은 경계를 따른다(2026-10-25 Codx).
 - [ ] **미구독 종목 최종 호가**(L55) — 미구독 종목은 REST 최종 호가 보충이 없다. 조회 시각을 호가 시각으로 쓰지 않도록 공식 응답의 장 종료 뒤 날짜·시각·축 보장을 확인한 뒤 구현한다. 미확인 사양은 구현하지 않는다.
 - [ ] **10/20 다른 종목 가격 혼입 원인**(L43) — URL 초기 코드·선택 변경 보존은 반영됐다. 당시 요청·응답 또는 재현 자료가 있어야 원인을 확정한다. 현재 선택 수정만으로 과거 원인까지 해결로 판정하지 않는다.
 - [ ] **뉴욕 16:10 저장과 브로커 조회 시각**(L24) — 간헐 미조회 원인은 운영 조회 로그로 판별한다.
@@ -69,7 +92,7 @@
 - **지수 수집 전반이 9/2~9/3 에서 멈춰 있다(2026-09-23 18:30 화면·저장소 실측, Claude, 소유 Sol):** 지수 워크벤치 카드가 국내 전부 「차트 마지막 저장일 2026-09-03」, 미국 전부 「마지막 저장일 2026-09-02」. 저장소 실측: `index/us/D/SPI@SPX.csv`·`DJI@DJI.csv` 마지막 봉 9/02(수정 9/03), `index/krx/1m/001.csv` 마지막 9/03 15:30, `index/krx/D/001.csv`·`301.csv` 만 9/22(소비자 조회로 갱신). 미국 D 는 오늘 13시 배포한 `w-idxus`(지수 거래일 전진)가 고치는 대상이라 **9/24 새벽 미장 마감 뒤 전진 여부를 관찰**한다. 국내는 위 🔴 교착과 같은 뿌리로 본다.
 - **N16-C1 지수 관측이 9/23 장중 0건(2026-09-23, Claude 실측, Gemini `n16c1-0923` 조사 중):** `data/shared/index-observations/ticks-v1.jsonl`·`gaps-v1.jsonl` 이 첫 배포(10:41) 이후 0바이트, 피드 health `indexticks 0`·`passive_transport.store.accepted 0`. 18:19 재배포 전 로그는 소실. 설정 문제인지 코드 결함인지 미확정.
 - **포트폴리오 자동 스냅샷 9/22분 4사 중 3사 부분 수집(2026-09-23 12:57 실행, Claude 실측):** 키움 complete, KIS `partial/source_unavailable`, LS `partial/partial_valuation`(`COSOQ00201` rsp_cd `02679` `broker_read_unavailable`), 토스 `partial/partial_valuation`. 원인 미조사. 소유 Sol.
-- **애프터마켓 거래량이 16:10 일봉에 빠질 수 있다(2026-09-23 Gemini `krx-am-fact-0923`, 미실측):** Toss OpenAPI 1.2.17 명세는 「당일 누적 거래량은 애프터마켓 포함」이라고 적는다. KRX 공식 원문(`rule.krx.co.kr`)은 503 으로 미확보, 종가는 15:30 정규장 종가 유지로 추정. 국장 갱신이 복구되면 같은 날짜 D 봉의 거래량을 16:10 적재분과 20:00 이후 재조회분으로 비교 실측한다. 소유 Claude(실측)·Sol(적재 시각 조정 시).
+- [x] **16:10 일봉 확정으로 애프터 거래량 누락 가능(2026-09-23 기록) — AU-W-KRDAILY로 코드 해소.** 현행은 한투 J 가격 정규장·거래량 하루 전체, 20:10 확정 하한이다. 옛 캐시의 부분 거래량 정리는 별도 출고 승인 대상이며 아직 실행했다고 판정하지 않는다(2026-10-25 Codx).
 - **`ingestion_observability::timeout_singleflight_and_warm_gets_do_not_start_new_reads` 부하 의존 불안정(2026-09-23, Claude):** `validate-all --full` 의 엔진 TZ 행렬 중 America/New_York 1회 실패(`:1787` workers_started≠1), 같은 커밋에서 단독 6회 모두 통과. 100ms 지연·10ms 마감·120ms sleep 에 기대는 시간 경쟁이며 이번 변경과 무관(파일 마지막 변경 `41ba8e01`). 소유 Sol, 비차단. → 2026-09-26 C-6: 워커 지연 경쟁은 `89885438` WorkerGate 로 해소, warm-cache 5초 TTL 벽시계 의존 잔존 → C6-4a(`ops-c6-plan-20260926.md`).
 - **TradingAgents 테스트가 저장소 경로에 관측 로그를 남긴다(2026-09-23, Claude, 소유 Sol, 비차단):** w-ta-sync3 에서 `pytest` 실행 뒤 `apps/tradingagents/data/tradingagents/state/credential-observations.{jsonl,lock}`(opendart `http_failure` 관측, 비밀 없음)이 생겨 커밋에 섞일 뻔했다(커밋에서 제거, 파일은 scratchpad `ta-test-leak/` 보관). `runtime_state.tradingagents_state_dir()` 기본값은 `~/.tradingagents/state` 라 상대 경로가 어디서 오는지 미확정. 테스트가 `TRADINGAGENTS_STATE_DIR` 를 tmp 로 고정하거나 경로를 gitignore 해야 한다. → 2026-09-26 C-6: 격리는 `19a28131` 에 구현됨, 잔여 누수 실측·`test_cli_prefs` 예외 → C6-3.
 - **KIS 공식 저장소 추가 반영 없음(2026-09-23, Claude):** 참조 레포 `open-trading-api` 신규 커밋 7건 중 보안 수정(`899ada7`·`2302615`·`b4e6249`)은 8/31 `a14c02ff` 선별 반영에 이미 들어 있고, 나머지(Windows stdio·모의 TR·NPM 패키지)는 우리 경로와 무관하다.

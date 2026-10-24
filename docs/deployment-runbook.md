@@ -257,12 +257,19 @@ reader revision이 불변이면 쓰기 없는 검증으로 확인한다. revisio
 컨테이너의 `.State.ExitCode`만으로 종료 원인을 확정하지 않는다. 현재 상태·restart count·OOMKilled·관련 로그를 대조한다. 광범위한 재시작/롤백 전에 승인된 복구 범위와 이미지·데이터 호환성을 확인한다. 운영 상태 변경이나 원장 수리를 검수 실험에 끼워 넣지 않는다.
 완료 보고에는 대상 제품 revision·서비스, 이미지/컨테이너 일치, 설정 확인, readiness, NXT 실제 명령 결과, 초기 실패와 재개 결과, 미완료 운영 관측을 구분한다. “아무도 실행하지 않는 경로는 아무도 검증하지 않는다.”
 
-## 국장 일봉 복구 배포 (2026-09-24 KR-A/B, 10/5 이전 필수)
+## 이번 WTS 묶음 출고 시 확인 (2026-10-25)
 
-- 대상: 코어 이미지(KR-1~6) + 게이트웨이(`calendar_wait` 통과) + 프런트(라벨). env 추가 없이 기본값으로 동작한다(`CANDLE_UPDATE_ENABLED=true` 유지, 새 env 7개는 `.env.example` 주석). `N1_KR_CALENDAR_KIS_FIRST_ROW_EMERGENCY` 는 CAL-0f(2026-09-27)로 코드에서 제거돼 no-op 이다(compose·`.env.example` 잔존 줄은 backlog 정리 대상).
-- 배포 전: `data/candle-store/index/krx/D/101.csv` 마지막 행(현재 9/3)·`market-ledger.json` 의 `kr/krx/20260904..` 가 `unverified` 인지 기록.
-- 첫 거래일(9/28 추정 — 9/25 휴장 여부는 운영 투영 파일·KRX 표로 확인) 관찰 항목과 인수 기준은 `docs/open-trading-api/system-status-operator-runbook.md` 「국장 일봉 달력 확정 대기·재시도·경보」.
-- 10/5 이후로 밀리면 `CANDLE_UPDATE_WINDOW_DAYS_D=60` 1회 수동 실행(런북 참조). 되돌리기는 코어 이전 revision.
+`25972166`까지의 코드에 대한 출고 확인 목록이다. 이번 문서 작업은 아래 운영 변경을 실행하지 않았다. 승인된 출고 담당이 실제 시각·결과를 기록한다.
+
+- **AUTH 준비:** 공개 HTTPS `WTS_PUBLIC_ORIGIN`·운영자 비밀 파일·외부 리버스 프록시·`127.0.0.1` 바인드 전환과 직접 LAN 접속 중단은 위 「AUTH 출고 — 첫 로그인 인수」를 따른다. 이미 있는 절차를 재실행 완료로 읽지 않는다.
+- **환경 이름 정합:** 승인된 운영 설정 정리 때 `LS_FEED_OVERSEAS_SYMBOLS`와 `KIS_TOKEN_DIR`의 남은 줄을 삭제하고 AUTH의 `WTS_PUBLIC_ORIGIN`을 포함한 현행 env 계약(루트 128키)과 대조한다. 값은 출력하지 않는다. core의 env_file 입력 변경에 따른 재생성은 같은 출고 창에서 계획한다.
+- **KRX 확정 시각:** `CANDLE_UPDATE_AT`·`CANDLE_UPDATE_AT_KRX`의 설정 여부·실효 시각을 값 없는 판정으로 확인한다. 코드 기본값과 하한은 20:10이며 옛 16:10 설정은 20:10으로 올려 쓰고 기동 때 경고한다. 불필요한 옛 override의 삭제·변경은 승인 범위에서만 한다. 국장 지수는 자체 정규장 종료+40분이다.
+- **옛 history-cache:** 과거 16:10 규칙으로 저장된 KRX D/W/M/Y에는 부분 거래량이 남을 수 있다. 코어 `history_cache`는 읽을 때 마지막 두 확정 봉만 재확인한다. 필요 시 국장 일봉 이상 캐시의 1회 비우기 범위·백업·재조회 영향을 제시해 승인받고 실행 결과를 남긴다. 다른 저장소의 candle-store 재수집 명령을 쓰지 않는다.
+- **워치봇 초기화:** 사용자 10/22 지시에 따라 출고 때 core를 정지한 상태에서 워치봇 작업·상태 데이터의 정확한 경로를 확인하고 백업한 뒤 비운다. core 데이터 전체나 다른 원장을 지우지 않는다. 기동 뒤 작업·상태가 빈 상태인지 확인한다. 옛 화면이 미리 채운 비용 값의 자동 이행은 만들지 않는다.
+- **매수 관문·관측:** NX/UN 실전 신규 매수는 장중 실측 전까지 차단을 유지한다. 주문 없이 `review-AU-W-GATE-opus.md`의 VI 키·MKO 프레임 실측 계획을 인수한다. MKO 수신 빈도·재기동 걸쇠 복원·kis:0 종목 용량 29와 초과 구독은 backlog의 살아 있는 후속이다. 오래된 LS 행은 현재 판독기가 출처·오늘 날짜로 거르며 이 문서 작업에서 Redis를 정리하지 않았다.
+- **비용 호환:** 비용 미입력을 null로 저장한 작업은 옛 바이너리에서 0으로 굳을 수 있으므로 되돌림 후보의 읽기·쓰기 호환을 먼저 확인한다. 위 초기화와 함께 실제 남길 작업·백업 범위를 확정한다.
+
+예전 「국장 일봉 복구 배포(KR-1~KR-6)」의 candle-store CSV·`CANDLE_UPDATE_WINDOW_DAYS_D=60` 수동 실행은 분리 이전 절차다. 현재 WTS 출고 명령으로 사용하지 않는다. 현행 캐시 계약은 [시스템 현황 운영자 runbook](open-trading-api/system-status-operator-runbook.md#국장-일봉-확정--wts-history_cache)에 있다.
 
 ## WF-2 원장 pending 인수
 

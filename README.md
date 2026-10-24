@@ -13,7 +13,7 @@
 
 | 서비스 | 역할 | 접속 위치 / 포트 |
 | --- | --- | --- |
-| `web-gateway` | 브라우저 단일 입구 | 호스트 `8080` → 내부 `8080` |
+| `web-gateway` | 브라우저 단일 입구 | 외부 HTTPS 프록시 → 호스트 루프백 `8080` → 내부 `8080` |
 | `workspace-ui` | 시세·전략 빌더·dry-run 워치봇 | 게이트웨이 경유, 내부 `3000` |
 | `watch-bot-live-ui` | 실주문 워치봇 UI | 게이트웨이 경유, 내부 `3000` |
 | `tradingagents-web` | 분석·보고서 API 런타임 | 내부 `2999` |
@@ -82,6 +82,8 @@ chmod 600 .env
 **현재 LLM 설정 불일치**: `.env.example`를 그대로 복사하면 공급자·모델은 OpenAI인데, 비어 있는 `TRADINGAGENTS_LLM_BACKEND_URL`은 Compose의 `:-` 보간으로 `https://api.deepseek.com`이 됩니다. OpenAI로 분석하려면 `.env`에 `TRADINGAGENTS_LLM_BACKEND_URL=https://api.openai.com/v1`을 명시하고 `OPENAI_API_KEY`를 채우세요. DeepSeek을 쓰려면 위 표의 공급자·두 모델·URL과 `DEEPSEEK_API_KEY`를 함께 맞추세요. LLM 키는 웹 런타임 ready의 필수 조건은 아니지만 분석 실행에는 필요합니다.
 
 전체 입력 이름과 기본값은 [.env.example](.env.example)을 참고하세요. 내부 서비스 인증용 파일은 다음 초기화 단계의 [scripts/provision-runtime-secrets.sh](scripts/provision-runtime-secrets.sh)가 생성하므로 직접 값을 만들 필요가 없습니다.
+
+웹 운영자 로그인 준비·첫 로그인·로그아웃·분실 복구는 [시스템 현황 운영자 runbook](docs/open-trading-api/system-status-operator-runbook.md#docker-첫-기동-전--운영자-비밀공개-주소프록시)을 따르세요. 아래 런타임 초기화 뒤 운영자 파일 권한을 마지막으로 맞추고, 외부 HTTPS 프록시와 공개 Origin을 준비한 뒤 접속합니다.
 
 ### 3. 로컬 디렉터리·런타임 인증 초기화
 
@@ -234,7 +236,7 @@ python3 -m venv .venv-toss-web
    게이트웨이는 로그인·연장·웹 주문을 수행하지 않습니다.
 
 공개 화면에는 채권 평가·이번 달 전 시장 실현손익 합계와 상태만 표시합니다.
-종목별 채권·판매 내역은 화면의 운영자 토큰 인증 후 조회합니다(토큰은 메모리 전용).
+종목별 채권·판매 내역은 웹 운영자 로그인 세션으로 조회합니다.
 세션 파일 권한·빈 파일·로그인 쓰기 잔여 임시 파일은 「세션 파일 오류」로 표시하며
 게이트웨이 기동은 유지합니다. 다른 필수 비밀 파일의 검증 규칙은 그대로입니다.
 로그인 실패는 Playwright/Chromium 미설치, QR 버튼 미발견, 시간 초과, 2차 승인 없음,
