@@ -52,16 +52,48 @@ test("N13 stage3 multiline provenance time and costs remain unclipped",async({pa
  await page.getByRole("checkbox",{name:"제세금 반영"}).check();await page.clock.fastForward(1100);
  await expect(row.locator("td").nth(9)).toContainText("-0.01%");await expect(row.locator("td").nth(9)).toHaveClass(/ds-down/);await expect(row.locator("td").nth(7)).toContainText("USD");await expect(row.locator("td").nth(6)).toHaveClass(/ds-up/);await expect(row.locator("td").nth(5)).not.toHaveClass(/ds-up|ds-down/);
  await expect(row.locator("td").nth(4)).toContainText("마지막 체결");await expect(row.locator("td").nth(4)).toContainText("KST");
+ // A td can fit while its nested provenance/cost note hides a whole line.
+ const measureRow=(el:HTMLElement)=>({height:el.getBoundingClientRect().height,cells:[...el.querySelectorAll("td")].map(td=>{
+  const containers=[td,...td.querySelectorAll<HTMLElement>("*")].filter(node=>node===td||node.clientHeight>0&&node.clientWidth>0);
+  return containers.map(node=>{
+   const bounds=node.getBoundingClientRect(),style=getComputedStyle(node);
+   const checkY=node===td||style.overflowY!=="visible",checkX=node===td||style.overflowX!=="visible";
+   const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);let textInside=true;
+   while(walker.nextNode()){
+    const range=document.createRange();range.selectNodeContents(walker.currentNode);
+    for(const r of range.getClientRects())if(r.width&&r.height){
+     textInside&&=(!checkY||r.top>=bounds.top-1&&r.bottom<=bounds.bottom+1)&&(!checkX||r.left>=bounds.left-1&&r.right<=bounds.right+1);
+    }
+   }
+   return {tag:node.tagName,textInside,clientHeight:node.clientHeight,scrollHeight:node.scrollHeight,clientWidth:node.clientWidth,scrollWidth:node.scrollWidth};
+  });
+ })});
+ const isUnclipped=(measure:ReturnType<typeof measureRow>)=>measure.cells.flat().every(c=>c.textInside&&c.scrollHeight<=c.clientHeight+1&&c.scrollWidth<=c.clientWidth+1);
  const measurements=[];
  for(const theme of ["light","dark"]){
   if(await page.locator("html").getAttribute("data-theme")!==theme)await page.getByRole("button",{name:/라이트|다크|테마/}).first().click();
   await expect(page.locator("html")).toHaveAttribute("data-theme",theme);
   await row.scrollIntoViewIfNeeded();await expect(row.locator("td")).toHaveCount(10);
-  const measure=await row.evaluate(el=>({height:el.getBoundingClientRect().height,cells:[...el.querySelectorAll("td")].map(td=>{const bounds=td.getBoundingClientRect();const walker=document.createTreeWalker(td,NodeFilter.SHOW_TEXT);let textInside=true;while(walker.nextNode()){const range=document.createRange();range.selectNodeContents(walker.currentNode);for(const r of range.getClientRects()){if(r.width&&r.height)textInside&&=r.top>=bounds.top-1&&r.bottom<=bounds.bottom+1&&r.left>=bounds.left-1&&r.right<=bounds.right+1;}}return {textInside,clientHeight:td.clientHeight,scrollHeight:td.scrollHeight,clientWidth:td.clientWidth,scrollWidth:td.scrollWidth};})}));
+  const measure=await row.evaluate(measureRow);
   measurements.push({theme,...measure});
   writeFileSync(path.join(process.env.N13_ARTIFACT_DIR!,`${info.project.name}-stage3-multiline-measurements.json`),JSON.stringify(measurements,null,2));
-  expect(measure.cells.every(c=>c.textInside&&c.scrollHeight<=c.clientHeight+1&&c.scrollWidth<=c.clientWidth+1)).toBe(true);
+  expect(isUnclipped(measure)).toBe(true);
   await row.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!,`${info.project.name}-stage3-multiline-${theme}.png`)});
+  // One discriminator: DOM text and td geometry still pass when KST is hidden.
+  if(!isMobile&&theme==="light"){
+   const note=row.locator("td").nth(4).locator("small"),originalStyle=await note.getAttribute("style");
+   try{
+    await note.evaluate(el=>{el.style.maxHeight="16px";el.style.overflow="hidden";});
+    const clipped=await row.evaluate(measureRow);
+    writeFileSync(path.join(process.env.N13_ARTIFACT_DIR!,"discrimination-probe.json"),JSON.stringify({normal:measure,clipped,normalUnclipped:isUnclipped(measure),clippedUnclipped:isUnclipped(clipped)},null,2));
+    await expect(note).toContainText("KST");
+    const clippedNote=clipped.cells[4].find(c=>c.tag==="SMALL")!;
+    expect(clippedNote.clientHeight).toBe(16);expect(clippedNote.scrollHeight).toBeGreaterThan(clippedNote.clientHeight);
+    expect(clippedNote.textInside).toBe(false);expect(isUnclipped(clipped)).toBe(false);
+   }finally{
+    await note.evaluate((el,style)=>{if(style===null)el.removeAttribute("style");else el.setAttribute("style",style);},originalStyle);
+   }
+  }
  }
 });
 test("N13 stage3 partial metrics long text and late projection success error",async({page,isMobile},info)=>{
