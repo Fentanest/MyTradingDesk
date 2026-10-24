@@ -288,18 +288,32 @@ func TestMK1RestoreLegacyFingerprintCircuitAndHealth(t *testing.T) {
 	}
 }
 func TestMK1SlowTokenPreparationDoesNotBurst(t *testing.T) {
+	// The spacing is measured on the egress's own durable send_started marks.
+	// Each is written after the request's grant and before its BeginSend, so
+	// every pair of marks spans one full rate interval. Server arrival times
+	// also carry client/server scheduling jitter, which flaked under CPU load.
 	var mu sync.Mutex
 	var sent []time.Time
-	e, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
+	var arrived atomic.Int32
+	e, _ := testEgressWithLedgerFailure(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/token" {
 			time.Sleep(80 * time.Millisecond)
 			mockToken(w, r)
 			return
 		}
-		mu.Lock()
-		sent = append(sent, time.Now())
-		mu.Unlock()
+		arrived.Add(1)
 		_, _ = w.Write([]byte(`{"rsp_cd":"00000"}`))
+	}, func(event map[string]any) error {
+		if event["kind"] == "send_started" && event["tr"] == "t8451" {
+			at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(event["timestamp"]))
+			if err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			sent = append(sent, at)
+			mu.Unlock()
+		}
+		return nil
 	})
 	e.coordinator.stateOp(func(_ map[string]*trState) { e.coordinator.rates["t8451"] = 40 * time.Millisecond })
 	var wg sync.WaitGroup
@@ -313,8 +327,8 @@ func TestMK1SlowTokenPreparationDoesNotBurst(t *testing.T) {
 		}(n)
 	}
 	wg.Wait()
-	if len(sent) != 3 {
-		t.Fatal(sent)
+	if len(sent) != 3 || arrived.Load() != 3 {
+		t.Fatal(sent, arrived.Load())
 	}
 	for n := 1; n < len(sent); n++ {
 		if sent[n].Sub(sent[n-1]) < 39*time.Millisecond {
