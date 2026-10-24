@@ -608,6 +608,27 @@ def test_workspace_routes_stay_synchronized_across_registry_gateway_and_entry():
                for status, path in redirects)
 
 
+def test_web_gateway_denies_core_direct_access():
+    # No current UI/WS/SSE consumer needs a direct core route: the read allowlist
+    # is empty. Both the bare path and all descendants must stop at nginx.
+    nginx = (ROOT / "apps/web-gateway/nginx.conf").read_text(encoding="utf-8")
+    lexer = shlex.shlex(nginx, posix=True, punctuation_chars="{};")
+    lexer.whitespace_split = True
+    tokens = list(lexer)
+    core_locations = []
+    for start, token in enumerate(tokens):
+        if token != "location":
+            continue
+        opening = tokens.index("{", start + 1)
+        selector = tokens[start + 1:opening]
+        if any("/core" in word for word in selector):
+            core_locations.append(selector)
+            assert tokens[opening + 1:opening + 5] == ["return", "404", ";", "}"]
+    # ^~ keeps regex locations from taking over; disallow exact child exceptions.
+    assert core_locations == [["=", "/core"], ["^~", "/core/"]]
+    assert not any("core-engine" in token or ":2998" in token for token in tokens)
+
+
 def test_web_gateway_compresses_large_payloads_without_gzipping_sse():
     nginx = (ROOT / "apps/web-gateway/nginx.conf").read_text(encoding="utf-8")
 

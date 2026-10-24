@@ -239,7 +239,7 @@ context-service의 Postgres DSN도 Compose 내부 상수입니다.
 | `/trading/watch-bot` | `workspace-ui`의 dry-run 워치봇 | `3003` |
 | `/watch-live` | `watch-bot-live-ui` | `3004` |
 | `/api`, `/health` | `api-gateway` (WebSocket `/api/realtime` 포함) | `2997` |
-| `/core` | `core-engine` | `2998` |
+| `/core`, `/core/*` | 웹 입구에서 404 차단. 직접 읽기 허용 목록 없음; 화면·WS·SSE는 `/api/*` 사용 | — |
 | `/context` | `context-service` | internal `8003` |
 
 TradingAgents 실행 보드는 `GET /api/trading-agents/runs`의 상태·메타·진행도·큐
@@ -282,7 +282,7 @@ TradingAgents 실행 보드는 `GET /api/trading-agents/runs`의 상태·메타�
 | `tradingagents-cli` | `tradingagents` 명령 실행용 profile 서비스(web와 이미지·데이터 공유) | `--profile cli`에서만 생성 |
 | `context-service` | KR/US context bundle, stock info panel, source snapshot API, 공용 DB 캐시 API | `:8080/context/` (internal `8003`) |
 | `api-gateway` | Go API gateway, 4사 셀 단위 상품시세·주문·계좌 bridge, TradingAgents/context/Lean 프록시 | `:8080/api/` (진단용 `127.0.0.1:2997`) |
-| `core-engine` | Rust 실시간 WebSocket, 전략 실행, 주문, watch-bot runtime, graph/미장 세션 연구 백테스트. Compose의 glibc 아레나 상한 2; `scripts/m1-memory-probe.py`는 격리 원장/증명 메모리 재현 | `:8080/core/` (진단용 `127.0.0.1:2998`) |
+| `core-engine` | Rust 실시간 WebSocket, 전략 실행, 주문, watch-bot runtime, graph/미장 세션 연구 백테스트. Compose의 glibc 아레나 상한 2; `scripts/m1-memory-probe.py`는 격리 원장/증명 메모리 재현 | API Gateway 경유; 웹 `/core/` 직결 차단 (진단용 `127.0.0.1:2998`) |
 | `lean-backtester` | `.kis.yaml`을 Lean Python/CSV로 변환하고 `quantconnect/lean` 실행 | internal `8002` |
 | `workspace-ui` | 시세 보드·전략 빌더·dry-run 워치봇 통합 flavor | `:8080/trading` (internal `3000`) |
 | `backtester-ui` | 백테스트 UI | `:8080/backtest` (internal `3000`) |
