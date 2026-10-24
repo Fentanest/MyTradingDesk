@@ -2,7 +2,7 @@
 # No production compose, network, credential mount, or order endpoint.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-work="${root}/.sol-logs/AUTH-03/nginx"
+work="${root}/.sol-logs/${1:-AUTH-03}/nginx"
 mkdir -p "${work}/html" "${work}/tmp" "${work}/cache" "${work}/data"
 export TMPDIR="${work}/tmp" GOTMPDIR="${work}/tmp" GOCACHE="${work}/cache"
 export CGO_ENABLED=0 GOPROXY=off GOSUMDB=off

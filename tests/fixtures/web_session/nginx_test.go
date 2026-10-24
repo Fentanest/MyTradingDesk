@@ -142,6 +142,20 @@ func request(t *testing.T, method, path, cookie, body string, headers map[string
 	}
 	return resp
 }
+func envelope(t *testing.T, resp *http.Response, code, message string) {
+	t.Helper()
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") || resp.Header.Get("Location") != "" {
+		t.Fatal("error must be JSON without redirect")
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal("invalid error JSON:", err)
+	}
+	details, present := payload["details"]
+	if len(payload) != 3 || payload["code"] != code || payload["message"] != message || !present || details != nil {
+		t.Fatalf("error envelope mismatch: %#v", payload)
+	}
+}
 func TestFakeBoundaries(t *testing.T) {
 	f := &fixture{}
 	for _, port := range []string{"2997", "8003", "3000", "3001"} {
@@ -242,11 +256,36 @@ func TestFakeBoundaries(t *testing.T) {
 	f.verifyStatus = 503
 	f.mu.Unlock()
 	before = len(f.snapshot())
-	request(t, "GET", "/api/fixture", fakeCookie, "", nil, 500)
+	envelope(t, request(t, "GET", "/api/fixture", fakeCookie, "", nil, 503), "web_auth_unavailable", "사용 불가")
 	if len(f.snapshot()) != before+1 {
 		t.Fatal("verification failure retried or reached business")
 	}
 	t.Log("cookie/rewrite/forged method+upgrade headers, zero body, multiple Set-Cookie, fail-closed/no retry verified")
+}
+func TestVerificationUnavailable(t *testing.T) {
+	f := &fixture{verifyStatus: 503}
+	serve(t, "2997", http.HandlerFunc(f.serve))
+	nginx(t)
+	nav := map[string]string{"Accept": "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+	resp := request(t, "GET", "/trading", "", "", nav, 302)
+	if resp.Header.Get("Location") != "/login" {
+		t.Fatal("unavailable verify must send document navigation to login")
+	}
+	// An unexpected non-auth status must also fail closed for data requests.
+	f.mu.Lock()
+	f.verifyStatus = 418
+	f.mu.Unlock()
+	envelope(t, request(t, "GET", "/trading/_next/data/build/page.json", "", "", nav, 503), "web_auth_unavailable", "사용 불가")
+	calls := f.snapshot()
+	if len(calls) != 2 {
+		t.Fatal("unavailable verify retried or reached business")
+	}
+	for _, call := range calls {
+		if call.Path != "/internal/web-session/verify" {
+			t.Fatal("unavailable verify reached business")
+		}
+	}
+	t.Log("verify 503 navigation -> /login; unexpected verify status Next data -> 503 envelope; business calls=0, retries=0")
 }
 func TestRealGoVerifyToStub(t *testing.T) {
 	// Synthetic secret, in the isolated fixture mount only; never read operator files.
@@ -263,7 +302,7 @@ func TestRealGoVerifyToStub(t *testing.T) {
 	serve(t, "2997", adaptor.FiberApp(app))
 	nginx(t)
 	headers := map[string]string{"Content-Type": "application/json", "Origin": origin, "X-WTS-Request": "1"}
-	request(t, "POST", "/api/fixture", "", "{}", headers, 401)
+	envelope(t, request(t, "POST", "/api/fixture", "", "{}", headers, 401), "session_required", "인증 필요")
 	login := request(t, "POST", "/auth/login", "", `{"password":"`+secret+`"}`, headers, 200)
 	cookies := login.Cookies()
 	if len(cookies) != 1 || cookies[0].Name != handlers.WebSessionCookie || !cookies[0].Secure || !cookies[0].HttpOnly {
@@ -272,7 +311,7 @@ func TestRealGoVerifyToStub(t *testing.T) {
 	cookie := cookies[0].Name + "=" + cookies[0].Value
 	request(t, "POST", "/api/fixture", cookie, "{}", headers, 204)
 	forged := map[string]string{"Content-Type": "application/json", "Origin": "https://other.example", "X-WTS-Request": "1", "X-WTS-Method": "GET", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "wts.example"}
-	request(t, "POST", "/api/fixture", cookie, "{}", forged, 403)
+	envelope(t, request(t, "POST", "/api/fixture", cookie, "{}", forged, 403), "csrf_rejected", "권한 없음")
 	request(t, "POST", "/auth/logout", cookie, "{}", headers, 204)
 	request(t, "POST", "/api/fixture", cookie, "{}", headers, 401)
 	if calls != 1 {
