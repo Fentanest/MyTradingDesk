@@ -257,8 +257,8 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	s.prune(now)
 	oldID, present, valid := webSessionID(c)
 	oldKey := sha256.Sum256([]byte(oldID))
-	invalidCookie := present && (!valid || s.sessions[oldKey] == nil)
-	if invalidCookie {
+	// Clear stale cookies on failure; successful login replaces this cookie.
+	if present && (!valid || s.sessions[oldKey] == nil) {
 		setWebSessionCookie(c, "", time.Time{})
 	}
 	kept := s.attempts[:0]
@@ -287,7 +287,7 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	if !s.csrf(c, c.Method(), "") {
 		return webSessionError(c, 403, "csrf_rejected")
 	}
-	if invalidCookie {
+	if !valid {
 		return webSessionError(c, 401, "session_required")
 	}
 	if len(c.Body()) > 1024 {
