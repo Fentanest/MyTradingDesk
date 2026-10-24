@@ -105,6 +105,7 @@ export function DeskSkeletonRows({
 /** API 진단을 거래 화면의 상태 안내로 바꾼다. 원문은 응답에 보존한다. */
 export function deskUserReason(reason?: string): string | undefined {
   if (!reason) return undefined;
+  if (/구간에 (?:일|주|월|연|년|\d+분)봉이 없습니다/.test(reason)) return "선택한 구간의 봉이 없습니다.";
   if (/calendar|장 달력|거래일.*확인|거래 창 확인/i.test(reason)) return "장 달력 확인 전이라 데이터를 불러오지 못했습니다.";
   if (/권위 봉|missing_retryable/.test(reason)) return "차트 데이터를 다시 확인하고 있습니다.";
   if (/일봉.*부족/.test(reason)) return "지표 계산에 필요한 일봉이 부족합니다.";

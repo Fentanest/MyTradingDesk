@@ -40,7 +40,7 @@ test.describe("정식 워치봇 보드", () => {
     await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 실전");
     await expect(page.getByText("실전", { exact: true })).toBeVisible();
     await expect(
-      page.getByText("실계좌 · 잔고 조회", { exact: true }),
+      page.getByText("실계좌 자동매매", { exact: true }),
     ).toBeVisible();
     await expect(page.getByText(/샘플 데이터|목업 데이터/)).toHaveCount(0);
 

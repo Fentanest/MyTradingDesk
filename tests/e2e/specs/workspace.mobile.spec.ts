@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "../support/authenticated";
+import { installIndicesFixture } from "../support/n13-u9-fixture";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 
@@ -46,8 +47,9 @@ test.describe("정식 보드 모바일 재설계", () => {
   });
 
   test("지수 워크벤치는 도구를 접고 확대 중 내비와 배경 스크롤을 잠근다", async ({ page }) => {
+    await installIndicesFixture(page);
     await page.goto(`${gateway}/trading/markets/indices`, { waitUntil: "domcontentloaded" });
-    await expect(page.locator(".ds-topbar-title")).toHaveText("지수");
+    await expect(page.locator(".ds-topbar-title")).toHaveText("시장 지수");
     await expect(page.locator(".ds-indices-workbench-grid.has-panel")).toHaveCSS("grid-template-columns", /.+/);
     const chartBox = await page.locator(".ds-indices-chart").boundingBox();
     expect(chartBox?.height).toBe(360);
@@ -130,10 +132,10 @@ test.describe("정식 보드 모바일 재설계", () => {
 
   for (const [path, title] of [
     ["/trading/builder", "전략 빌더"],
-    ["/trading/watch-bot", "워치봇 DRY"],
+    ["/trading/watch-bot", "워치봇 모의"],
     ["/trading/markets/agents", "AI 분석"],
     ["/trading/markets/watchlist", "구독 설정"],
-    ["/trading/markets/investor-aggregates", "투자자 집계"],
+    ["/trading/markets/investor-aggregates", "투자자 매매동향"],
   ] as const) {
     test(`${title} 보드가 registry 레일과 독립 스크롤을 유지한다`, async ({ page }) => {
       await page.goto(`${gateway}${path}`, { waitUntil: "domcontentloaded" });

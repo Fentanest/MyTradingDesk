@@ -31,7 +31,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  data.holdings[0].broker = "toss"; data.holdings[0].broker_label = "토스증권";
  await stage3ReadRoutes(page, data);
  await page.route("**/api/portfolio/projection", r => r.fulfill({ status: 503, contentType: "application/json", body: '{"error":"synthetic_projection_unavailable"}' }));
- await page.goto(`${gateway}/portfolio`, { waitUntil: "domcontentloaded" });
+ await page.goto(`${gateway}/trading/portfolio`, { waitUntil: "domcontentloaded" });
  const panel = page.getByRole("region", { name: "토스 웹 채권 및 실현손익" });
  // SW-P5: the portfolio shows amounts, states and times only — no operator token, login script or detail lookup.
  await expect(panel).not.toContainText(/운영자|토큰|scripts\/|게이트웨이|상세 조회/);
@@ -61,7 +61,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
   return r.fulfill(json({ schema_version: 1, market: "us", exchange: "NAS", state: "open", reason: "fixture_regular", as_of: now, valid_until: now + 30, active_session: "regular", trading_date: "2026-10-19", session_start_ts: now - 60, calendar_state: "confirmed_open", basis: "confirmed", slot_generation: "a".repeat(64), calendar_generation: "b".repeat(64), authority_generation: "c".repeat(64) }));
  });
  const balanceReady = page.waitForResponse(r => r.url().includes("/api/overseas-stock/account/inquire-balance?"));
- await page.goto(`${gateway}/markets/overseas-stock`, { waitUntil: "domcontentloaded" });
+ await page.goto(`${gateway}/trading/markets/overseas-stock`, { waitUntil: "domcontentloaded" });
  await balanceReady;
  if (isMobile) {
   await expect(page.locator(".ds-mobile-account-strip")).toContainText("총 평가");
@@ -79,7 +79,7 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  await page.unroute("**/api/markets/realtime/prices?**");
  await page.route("**/api/domestic-stock/order/account", r => r.fulfill(json({ status: "success", data: { provider: "toss", deposit: { deposit: 50000, cash_state: "actual", purchase_amount: 90000, eval_amount: 100000, total_eval: 150000, profit_loss: 10000, valuation_status: "complete" }, holdings: [] } })));
  const krBalanceReady = page.waitForResponse(r => new URL(r.url()).pathname === "/api/domestic-stock/order/account");
- await page.goto(`${gateway}/markets`, { waitUntil: "domcontentloaded" });
+ await page.goto(`${gateway}/trading/markets`, { waitUntil: "domcontentloaded" });
  await krBalanceReady;
  if (isMobile) {
   const strip = page.locator(".ds-mobile-account-strip");
@@ -92,9 +92,10 @@ test("TOSSWEB portfolio and desk show bonds, realized and last values", async ({
  } else {
   await page.getByRole("button", { name: "계좌", exact: true }).click();
  }
- await expect(panel.getByText("공식 총평가(현금 포함): 150,000 KRW", { exact: true })).toBeVisible();
- await expect(panel).toContainText("채권 평가 합계: 140,000 KRW / 100 USD");
- await expect(panel).not.toContainText("총자산(현금·채권 포함)");
- await expect(panel).not.toContainText("290,000 KRW");
+ const deskPanel = page.getByRole("region", { name: "토스 채권 및 실현손익" });
+ await expect(page.getByText("총 평가", { exact: true }).locator("..")).toContainText("150,000원");
+ await expect(deskPanel).toContainText("채권 평가 합계 · 마지막 값: 140,000 KRW / 100 USD");
+ await expect(deskPanel).not.toContainText("총자산(현금·채권 포함)");
+ await expect(deskPanel).not.toContainText("290,000 KRW");
  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });

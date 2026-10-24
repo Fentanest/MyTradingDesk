@@ -24,6 +24,8 @@ async function installFixedMarketResponses(page: Page, chartPeriods: string[]) {
   await page.route("**/api/**", async (route) => {
     await route.fulfill(json({ status: "success", data: {} }));
   });
+  // Current desk resolves the actual exchange from the symbol catalog.
+  await page.route("**/api/symbols/overseas/search?*", route => route.fulfill(json({ items: [{ symbol: "AAPL", name: "Apple", exchange: "NAS" }] })));
   await page.route("**/api/markets/watchlists/overseas", async (route) => {
     await route.fulfill(json({
       status: "success",
@@ -155,7 +157,7 @@ test.describe("당일 봉 N0", () => {
     await expect(chart).toHaveAttribute("data-desk-current-bar-finality", "provisional");
     await expect(chart).toHaveAttribute("data-desk-live-leg-outcome", "no_row");
     await expect(chart).toHaveAttribute("data-desk-expected-source-axis", "official_regular");
-    await expect(page.locator("[data-desk-chart-seeded]")).toContainText("source=quote_seed");
+    await expect(page.locator("[data-desk-chart-seeded]")).toContainText("잠정 시세");
     await expect(page.locator("[data-desk-chart-provisional]")).toContainText("ET 20:00 확정");
 
     await expect(page.locator("[data-desk-us-authority-state]")).toBeVisible();

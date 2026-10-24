@@ -14,7 +14,7 @@ async function installUsAuthority(page:Page,state:{mode:"regular"|"premarket",el
   const exchange=new URL(route.request().url()).searchParams.get("exchange")??"NAS";
   return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({
    schema_version:1,market:"us",exchange,state:"open",reason:"fixture_open",as_of:asOf,valid_until:asOf+30,
-   active_session:state.mode,trading_date:"2026-09-04",session_start_ts:asOf-60,
+   active_session:state.mode,trading_date:"2026-09-04",session_start_ts:at.getTime()/1000-(state.mode==="regular"?1800:21600),
    calendar_state:"confirmed_open",basis:"confirmed",slot_generation:"a".repeat(64),
    calendar_generation:"b".repeat(64),authority_generation:"c".repeat(64),
   })});
@@ -33,8 +33,8 @@ test("N13 U7 zero partial stale empty preserve list and selection",async({page,i
  await expect(page.getByText("구독 종목 조회 실패",{exact:true})).toHaveCount(0);await shot(page,"u7-zero",info.project.name);
  mode="partial";authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator('[data-desk-symbol="AAPL"]')).toContainText("123.00");await expect(page.locator('[data-desk-symbol="IBM"]')).toContainText("시세 없음");
  await page.locator('[data-desk-symbol="IBM"]').click();await expect(page.locator("[data-desk-selected-code]")).toHaveAttribute("data-desk-selected-code","IBM");await expect(page.locator("[data-desk-current-price]")).toHaveText("―");await shot(page,"u7-partial-selected",info.project.name);await back(page,Boolean(isMobile));
- stale=true;authority.elapsed+=300001;await page.clock.fastForward(300001);authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator(".ds-sidebar")).toContainText("마지막 성공 목록");await expect(page.locator("[data-desk-symbol]")).toHaveCount(2);await shot(page,"u7-stale",info.project.name);
- stale=false;empty=true;authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator("[data-desk-symbol]")).toHaveCount(0);await expect(page.getByText("구독 중인 종목이 없습니다")).toBeVisible();
+ stale=true;authority.elapsed+=300001;await page.clock.fastForward(300001);authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator(".ds-sidebar")).toContainText("목록 조회 실패 · 이전 목록");await expect(page.locator("[data-desk-symbol]")).toHaveCount(2);await shot(page,"u7-stale",info.project.name);
+ stale=false;empty=true;authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator("[data-desk-symbol]")).toHaveCount(1);await expect(page.locator('[data-desk-symbol="IBM"]')).toBeVisible();await expect(page.locator('[data-desk-symbol="AAPL"]')).toHaveCount(0);
  if(!isMobile){await expect(page.locator("[data-desk-selected-code]")).toHaveAttribute("data-desk-selected-code","IBM");await expect(page.locator("[data-desk-current-price]")).toHaveText("―");}
 });
 
@@ -43,8 +43,8 @@ test("N13 U7 initial list error and quote authentication failure are distinct",a
  const authority={mode:"regular" as const,elapsed:0};await installUsAuthority(page,authority);
  await page.route("**/api/markets/watchlists/overseas",r=>r.fulfill({status:listError?401:200,contentType:"application/json",body:JSON.stringify(listError?{message:"fixture list unauthorized"}:{status:"success",data:{entries}})}));
  await page.route("**/api/markets/realtime/prices?**",r=>r.fulfill({status:401,contentType:"application/json",body:JSON.stringify({message:"fixture quote unauthorized"})}));
- await page.goto(`${gateway}/trading/markets/overseas-stock`,{waitUntil:"domcontentloaded"});await expect(page.locator(".ds-sidebar")).toContainText("구독 종목 목록 조회 실패");await expect(page.locator("[data-desk-symbol]")).toHaveCount(0);await shot(page,"u7-list-error",info.project.name);
- listError=false;authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator("[data-desk-symbol]")).toHaveCount(2);await expect(page.locator(".ds-sidebar")).not.toContainText("구독 종목 목록 조회 실패");
+ await page.goto(`${gateway}/trading/markets/overseas-stock`,{waitUntil:"domcontentloaded"});await expect(page.locator(".ds-sidebar")).toContainText("목록 조회 실패");await expect(page.locator("[data-desk-symbol]")).toHaveCount(0);await shot(page,"u7-list-error",info.project.name);
+ listError=false;authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator("[data-desk-symbol]")).toHaveCount(2);await expect(page.locator(".ds-sidebar")).not.toContainText("목록 조회 실패");
  await page.locator('[data-desk-symbol="IBM"]').click();await expect(page.locator("[data-desk-current-price]")).toHaveText("―");await expect(page.getByText("시세 조회 실패",{exact:true}).first()).toBeVisible();await shot(page,"u7-quote-error",info.project.name);
 });
 
@@ -81,9 +81,9 @@ test("N13 U7 narrow row readability partial and stale",async({page},info)=>{
  await page.goto(`${gateway}/trading/markets/overseas-stock`,{waitUntil:"domcontentloaded"});
  await readable("AAPL","AAPL · 123.00");await readable("IBM","IBM · 시세 없음");
  await expect(page.locator('[data-desk-symbol="AAPL"]')).toContainText("+2.00%");await shot(page,"u7-readable-partial",info.project.name);
- stale=true;authority.elapsed+=306001;await page.clock.fastForward(306001);authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator(".ds-sidebar")).toContainText("마지막 성공 목록");
+ stale=true;authority.elapsed+=306001;await page.clock.fastForward(306001);authority.elapsed+=6000;await page.clock.fastForward(6000);await expect(page.locator(".ds-sidebar")).toContainText("목록 조회 실패 · 이전 목록");
  await readable("AAPL","AAPL · 123.00");await readable("IBM","IBM · 시세 없음");await shot(page,"u7-readable-stale",info.project.name);
  // Same actual shared component and finite KR formatter, fixture-owned route.
  await page.unroute("**/api/markets/realtime/prices?**");await page.clock.setSystemTime(new Date("2026-09-04T01:00:00Z"));
- await page.goto(`${gateway}/trading/markets`,{waitUntil:"domcontentloaded"});await readable("005930","005930 · 80,000");
+ await page.goto(`${gateway}/trading/markets`,{waitUntil:"domcontentloaded"});await readable("005930","005930 · 80,000원");
 });

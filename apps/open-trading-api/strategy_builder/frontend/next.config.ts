@@ -15,6 +15,12 @@ const basePath = process.env.NEXT_PUBLIC_BASE_PATH || "";
 const nextConfig: NextConfig = {
   output: "standalone",
   ...(basePath ? { basePath, assetPrefix: basePath } : {}),
+  // S5 retired entry points keep their temporary redirect to the formal desk.
+  async redirects() {
+    return ["/design-preview", "/execute", "/realtime", "/markets/ops"].map(source => ({
+      source, destination: "/markets", permanent: false,
+    }));
+  },
   async rewrites() {
     return [
       {

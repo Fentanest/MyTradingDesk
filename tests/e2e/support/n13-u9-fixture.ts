@@ -30,11 +30,13 @@ export async function installIndicesFixture(page: Page, options: {scenario?:Scen
       else body = {status:"success",data:{source:"candle-store",freshness:"fresh",output2:[krRow(code,"153000",period === "M" ? "20260803" : "20260903"),krRow(code,"153000",period === "M" ? "20260701" : "20260902")]}};
     } else if (pathname === "/api/domestic-stock/quote/inquire-index-category-price") {
       body={status:"success",data:{source:"ls-t8424-catalog",detail_price_status:"unimplemented",output2:[]}};
+    } else if (pathname.startsWith("/api/overseas-stock/quote/index-quote/")) {
+      body = { data: { t3521OutBlock: { close: "5502", date: "20260903", sign: "2", change: "2", diff: "0.04" } } };
     } else if (pathname.startsWith("/api/overseas-stock/quote/index-series/")) {
       const intraday = u.searchParams.get("timeframe") === "15m";
       const start = intraday ? US_START : DAILY;
       const candle = (ts:number|string) => ({ts,open:5500,high:5503,low:5499,close:5502,volume:0});
-      body={source:"candle-store",stale:false,unavailable:false,candles:intraday ? [candle(String(start+900)),candle(start),candle(start)] : [candle(start),candle(start-86400)]};
+      body={source:"candle-store",stale:false,unavailable:false,candles:intraday ? [candle(start+900),candle(start),candle(start)] : [candle(start),candle(start-86400)]};
     } else return route.fallback();
     requests.push(`${pathname}${u.search}`);
     await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(body)});

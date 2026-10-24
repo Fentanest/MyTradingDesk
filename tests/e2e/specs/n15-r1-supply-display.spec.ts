@@ -15,6 +15,8 @@ const json = (body: unknown) => ({ status: 200, contentType: "application/json",
 // The common fallback prevents any unmocked API request from reaching the proxy target.
 async function isolate(page: Page) {
   await page.route("**/api/**", route => route.fulfill(json({ status: "success", data: {} })));
+  // Current desk resolves the actual exchange from the symbol catalog.
+  await page.route("**/api/symbols/overseas/search?*", route => route.fulfill(json({ items: [{ symbol: "AAPL", name: "Apple", exchange: "NAS" }] })));
   await page.route("**/api/markets/watchlists/overseas*", route => route.fulfill(json({
     status: "success", data: { market: "overseas", configured: true, count: 1,
       entries: [{ symbol: "AAPL", name: "Apple", exchange: "NAS", daytimeExchange: "BAQ",
@@ -97,7 +99,7 @@ function deskChart(period: string, limit: number) {
   } };
 }
 
-test("N15-R1 두 공급 공백과 정책 밖 미관측, 19:59 원문이 함께 보인다", async ({ page }, info) => {
+test("N15-R1 두 공급 공백과 정책 밖 미관측, 19:59 원문이 함께 보인다", async ({ page, isMobile }, info) => {
   await page.clock.install({ time: new Date(asOf * 1000) });
   await isolate(page);
   await page.route("**/api/markets/overseas/session-authority?*", route => route.fulfill(json(deskChart("1m", 3000).authority)));
@@ -117,6 +119,10 @@ test("N15-R1 두 공급 공백과 정책 밖 미관측, 19:59 원문이 함께 �
       ...(period === "1m" ? { desk_chart: chart } : {}) }));
   });
   await page.goto(`${gateway}/trading/markets/overseas-stock`, { waitUntil: "domcontentloaded" });
+  if (isMobile) {
+    await page.locator('button[data-desk-symbol="AAPL"]').click();
+    await expect(page.getByTestId("desk-mobile-symbol")).toBeVisible();
+  }
   const chart = page.locator('[data-desk-chart-code="AAPL"]');
   await expect(chart).toHaveAttribute("data-desk-chart-count", "1");
   await page.locator('[data-desk-timeframe-option="1m"]').click();
@@ -155,14 +161,20 @@ test("N15-R1 오래된 prefix와 새 tail 분봉을 행별로 구별한다", asy
   fixture.provider_missing_range = { start_ts: first.ts, end_ts_exclusive: first.ts_end };
   await page.route("**/api/markets/realtime/minute-candles/005930?*", route => route.fulfill(json(fixture)));
   await page.goto(`${gateway}/trading/markets`, { waitUntil: "domcontentloaded" });
-  const regular = page.getByRole("button", { name: "정규장", exact: true });
+  if (info.project.name === "mobile-chromium") {
+    await page.locator('button[data-desk-symbol="005930"]').click();
+    await expect(page.getByTestId("desk-mobile-symbol")).toBeVisible();
+  } else {
+    await expect(page.locator('[data-desk-selected-code="005930"]')).toBeVisible();
+  }
+  const regular = page.getByRole(info.project.name === "mobile-chromium" ? "tab" : "button", { name: "정규장", exact: true });
   // Webpack dev can expose server-rendered controls before React attaches events.
   await expect.poll(() => regular.evaluate(button =>
     Object.keys(button).some(key => key.startsWith("__reactFiber$")),
   )).toBe(true);
   await regular.click();
   // The intraday series lives in a separate desk tab from the main candle chart.
-  await page.getByRole("button", { name: "당일 3분봉", exact: true }).click();
+  await page.getByRole("button", { name: info.project.name === "mobile-chromium" ? "3분봉" : "당일 3분봉", exact: true }).click();
   // a632f05c dropped the stale line markers; stale bars stay marked on the volume rows below.
   const rows = page.getByTestId("today-volume");
   await expect(rows).toHaveCount(fixture.candles.length);

@@ -733,6 +733,7 @@ function DeskChartPanelImpl({
     if (!L || !candleRef.current || !volumeRef.current) return;
     const previous = priorData.current;
     const oldRange = chartRef.current?.timeScale().getVisibleLogicalRange();
+    const previousTotal = totalBarsRef.current;
     const oldFirst = previous.times[0];
     const added = previous.key === historyKey && oldFirst != null ? rows.findIndex(row => row.time === oldFirst) : -1;
     priorData.current = { key: historyKey, times: rows.map(row => row.time) };
@@ -799,7 +800,9 @@ function DeskChartPanelImpl({
     syncSegments("rsi", ind.rsi14, L.rsi, palette.rsi, 2);
     L.rs.setData(rs as never);
     // N봉 표시가 설정돼 있으면 갱신 후에도 재적용, 아니면 종전대로 전체 표시.
-    if (oldRange && added >= 0) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
+    // Prepending history keeps the viewed dates. At the tail, a new real bar or
+    // display-only today slot must keep N rather than consume the right margin.
+    if (oldRange && added >= 0 && (added > 0 || previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
     else applyVisibleBars(formingRender.total);
     // E2E reads the points held by the actual line series after setData. This
     // catches an accidental F append even when the badge/indicator props agree.

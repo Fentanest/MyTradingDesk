@@ -367,7 +367,7 @@ export function useDeskController(
     : polledMatched?.price ?? null;
   const listState = overlay.watchlistStatus;
   const listSlot: DeskSlotStatus = listState
-    ? { phase: listState.state === "error" ? "failed" : "live", reason: listState.reason }
+    ? { phase: listState.state === "error" || listState.state === "stale" ? "failed" : "live", reason: listState.reason }
     : slot("quote");
   const orderController: DeskOrderController = useDeskOrderController({
     market: presentation.id,

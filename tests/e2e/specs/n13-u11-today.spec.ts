@@ -63,6 +63,8 @@ test("N13 U11 stale response midnight and history isolation",async({page,isMobil
 // clock is fixed elsewhere. This exercises the actual runDomain timer/fence.
 test("N13 U11 stale response midnight and history isolation — server boundary",async({page,isMobile})=>{
  await page.clock.install({time:new Date("2001-01-01T00:00:00Z")});
+ // Keep the one-second server midnight deadline from expiring during navigation.
+ await page.clock.pauseAt(new Date("2001-01-01T00:00:01Z"));
  let nextDay=false;let calls=0;
  await page.route("**/api/markets/realtime/minute-candles/*",async(route)=>{
   const u=new URL(route.request().url());if(u.searchParams.get("window")!=="today"){await route.fallback();return;}

@@ -20,7 +20,7 @@ test.describe("정식 국장·미장 데스크", () => {
         page.getByRole("button", { name: session, exact: true }),
       ).toBeVisible();
     }
-    await expect(page.getByText(/실데이터 \d+\/\d+/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /최근 조회 · .* KST/ })).toBeVisible();
 
     await page.getByRole("button", { name: "설정", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "데스크 설정" });

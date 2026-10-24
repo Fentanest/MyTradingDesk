@@ -23,7 +23,7 @@ import {
 import { DeskFinancialsPanel } from "../DeskFinancialsPanel";
 import { DeskFlowPanel } from "../DeskFlowPanel";
 import { DeskPanelBoundary } from "../DeskPanelBoundary";
-import { DeskOrderBook, DeskTape, deskDirClass } from "../DeskPanels";
+import { DeskOrderBook, DeskOrderbookMetaStrip, DeskTape, deskDirClass } from "../DeskPanels";
 import type { DeskMobileTab, DeskMobileTabId } from "../types";
 import type { DeskController } from "../useDeskController";
 import { DeskMobileTabs } from "./DeskMobileTabs";
@@ -112,7 +112,8 @@ function DeskMobileTabContent({
   if (activeTab === "orderbook") {
     return (
       <DeskPanelBoundary label="호가" resetKey={`${controller.selected}|${controller.session}`}>
-        <DeskOrderBook presentation={P} asks={controller.askLevels} bids={controller.bidLevels} lastPrice={controller.livePrice} meta={controller.orderbookMeta} status={controller.slot("orderbook")} onSelectPrice={onOpenTicketAtPrice} />
+        <DeskOrderbookMetaStrip presentation={P} meta={controller.orderbookMeta} auction={controller.auctionMeta} status={controller.slot("orderbook")} />
+        <DeskOrderBook presentation={P} asks={controller.askLevels} bids={controller.bidLevels} lastPrice={controller.livePrice} meta={controller.orderbookMeta} auction={controller.auctionMeta} retainedBookAfterFailure={controller.retainedBookAfterFailure} status={controller.slot("orderbook")} onSelectPrice={onOpenTicketAtPrice} />
       </DeskPanelBoundary>
     );
   }

@@ -425,7 +425,7 @@ export default function DeskPage({
               차트 세션 미분리
             </span>
           ) : null}
-          {aftermarketNote && session === "J" && domesticMarketStatus?.label !== "장 마감" ? (
+          {aftermarketNote && domesticMarketStatus?.label !== "장 마감" ? (
             <span
               className="ds-badge ds-badge--muted"
               data-testid="aftermarket-support-note"
@@ -652,7 +652,7 @@ export default function DeskPage({
           </div>
           {/* 레일 박스도 전부 세로 조절 가능하다 — 호가를 길게 보고 싶은
               사람과 체결을 길게 보고 싶은 사람이 다르다. */}
-          <DeskResizable storageKey="rail-orderbook" storagePrefix={storagePrefix} initial={askLevels?.length ? 360 : 120} min={120}>
+          <DeskResizable storageKey="rail-orderbook" storagePrefix={storagePrefix} initial={askLevels?.length ? 360 : 120} min={120} contentMinimum>
             <DeskPanelBoundary label="호가" resetKey={`${selected}|${session}`}>
               <DeskOrderBook
                 presentation={P}
