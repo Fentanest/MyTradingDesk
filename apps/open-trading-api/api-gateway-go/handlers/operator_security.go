@@ -6,7 +6,9 @@ package handlers
 // files keep the gateway usable but make the whole /api/system/ops route group
 // fail closed. Request-supplied identity (including X-User-Id and body fields)
 // is deliberately ignored: successful bearer verification creates the sole
-// fixed principal. Challenges are memory-only, one-shot, and bind all four
+// fixed principal. Verified web sessions also supply this principal, with
+// cookie validity and CSRF rechecked at the operator boundary. Challenges are
+// memory-only, one-shot, and bind all four
 // mutation coordinates. Persisting browser/operator tokens, raw scopes, URLs,
 // request bodies, or upstream errors was rejected.
 
@@ -202,6 +204,7 @@ type OperatorControl struct {
 	ledgerMu    sync.Mutex
 	idempotency map[string]operatorIdempotencyRecord
 	ledgerErr   error
+	webSessions *WebSessions // startup-wired; Bearer remains for cookie-less internal callers
 }
 
 // NewOperatorControl performs the one and only credential read. Any missing,
@@ -240,6 +243,13 @@ func operatorPrincipalFrom(c *fiber.Ctx) string {
 func (o *OperatorControl) RequireOperator(c *fiber.Ctx) error {
 	if !o.Available() {
 		return writeErrorEnvelope(c, fiber.StatusServiceUnavailable, errOperatorUnavailable.Error(), nil)
+	}
+	if _, present, _ := webSessionID(c); present {
+		if session, err := o.webSessions.Validate(c, c.Method(), c.Get(fiber.HeaderUpgrade)); session == nil {
+			return err
+		}
+		c.Locals(operatorPrincipalKey, operatorPrincipal)
+		return c.Next()
 	}
 	header := strings.TrimSpace(c.Get(fiber.HeaderAuthorization))
 	const prefix = "Bearer "
