@@ -32,6 +32,29 @@ WTS default bridge 이름은 `mtd-wts-ls`다. 배포 전 실제 default 네트�
 
 현재 `--verify`는 전체 source 이미지·실행 컨테이너의 revision이 실행 디렉터리 HEAD와 같은지 확인한다. NXT 게이트·전체 readiness·운영 설정 무오염까지 증명하지 않는다. 부분 배포에는 그대로 적합하지 않을 수 있다. 승인된 부분 배포를 전량 배포로 조용히 넓히지 말고, 고정 지시서에 서비스별 이미지 식별·실행 revision·설정·readiness·NXT 검사로 된 대체 기준을 적는다. 전체 `--verify` 실패는 실패 그대로 기록한다.
 
+## AUTH 출고 — 첫 로그인 인수
+
+AUTH는 AUTH-01~06의 고정 통합 후보·유효한 정식 검수·Claude 감사·최종 필수 검사를 갖춘 뒤 지정 통합 담당이 출고한다. AUTH-03만으로는 로그인 자산·세션 소비자·열린 연결 수명이 완성되지 않는다. **운영 `.env`의 `WTS_PUBLIC_ORIGIN` 추가, 운영자 비밀 파일 준비/회전, web-gateway 바인드의 `127.0.0.1` 전환(Compose 재생성 뒤 같은 망 다른 기기의 `:8080` 직접 접속이 끊김 — 외부 프록시의 공개 HTTPS 주소로만 접속), 외부 프록시 연결과 재기동은 구체적인 변경안을 제시해 사용자 승인을 받은 뒤** 수행한다. 이 절 추가는 운영 실행 승인이 아니다.
+
+1. [시스템 현황 운영자 runbook](open-trading-api/system-status-operator-runbook.md#docker-첫-기동-전--운영자-비밀공개-주소프록시)에 따라 Docker·Compose 설치, 로컬 비밀·소유권·권한, 외부 프록시의 인증서 신뢰(모바일 포함)를 준비한다. `python3 scripts/setup-web-operator.py`는 기본 파일이 없을 때만 생성한다. 기존 파일은 유지하고 `0600`/부모 `0700`을 보정하거나, **회전 승인을 받은 때만** `--reset`한다. 다른 secret 초기화 도구는 이 권한 보정 전에 실행한다. `.env`·비밀 원문을 출력/복사하거나 이미지에 넣지 않는다.
+2. 운영자가 `WTS_PUBLIC_ORIGIN=https://wts.example` 같은 공개 HTTPS Origin 하나를 설정한다. 소문자·기본 포트 생략·경로/끝 `/` 없음이라는 브라우저 직렬화 형식을 지킨다. env 계약은 새 키를 이미 선언한 `.env.example`·Compose와 맞춘다. 운영 설정 원문을 덤프하지 말고 값 없는 일치 판정만 남긴다. 미설정/잘못된 형식은 「설정 필요」이며 데이터 접근을 열지 않는다.
+3. TLS는 NPM 등 외부 프록시에서 종료하고 WTS에는 HTTP로 전달한다. WTS nginx의 TLS 설정·인증서 mount·8443은 추가하지 않는다. 호스트 프록시는 `127.0.0.1:${WEB_GATEWAY_PORT:-8080}`, 같은 호스트 Docker의 NPM은 WTS Compose 네트워크에 연결해 `http://web-gateway:8080` 또는 host 네트워크를 쓴다. NPM 컨테이너 자신의 `127.0.0.1`을 호스트로 오인하지 않는다. WS 업그레이드를 허용하고 SSE buffering/timeout 및 Host·Origin·Cookie 전달을 확인한다. 공개 HTTPS 주소만 사용자에게 제공하며 loopback 바인드를 LAN으로 넓히지 않는다.
+4. 위 「정본 실행 경로」의 `--check` → `--build-only`(exit 0) → 기본 출고 → `--verify`를 수행한다. AUTH backend/nginx와 AUTH-04의 workspace-ui·watch-bot-live-ui 공유 소스를 같은 후보로 맞춘다. 실제 컨테이너 UID·read-only 디렉터리 mount와 파일 `0600`/부모 `0700`을 확인한다. 현재 기본 UID 0은 파일 소유자와 무관하게 읽을 수 있지만 rootless/user override는 실제 UID 매핑을 별도로 확인해야 한다. 비밀을 읽어 출력하지 않고 다음처럼 판정만 수집한다.
+
+   ```bash
+   stat -c '%a %u %g' data/secrets/api-gateway data/secrets/api-gateway/operator-token
+   docker compose exec -T api-gateway sh -c 'id -u; test -r /run/secrets/api-gateway/operator-token && test -x /run/secrets/api-gateway'
+   ```
+
+   `test -r` exit 0, 권한, 실행 이미지·revision·실제 mount의 read-only 판정을 함께 기록한다. `docker inspect` 전체 출력이나 쿠키/HTTP 헤더 원문은 증거로 남기지 않는다.
+5. `/health/live`는 고정 liveness일 뿐이다. 외부 HTTPS `/auth/status`의 `configured:true`, 데스크톱·모바일 첫 로그인과 새 탭/새로고침, 24시간 절대 세션 계약, 로그아웃·전체 로그아웃 및 열린 WS/SSE 종료를 승인된 인수 흐름에서 확인한다. Origin 불일치·무인증 데이터 차단·HTTP 비밀 제출 거부는 AUTH-03/06의 유효한 격리 증거와 대조한다. **운영 비밀을 직접 HTTP로 보내 검사하지 않는다.** 실주문/주문 API는 호출하지 않으며 계좌·비밀·쿠키가 담긴 응답/캡처를 증거에 넣지 않는다.
+
+분실 복구는 helper의 명시적 `--reset` → 승인된 `api-gateway` 재기동 → 기존 전 세션 무효·새 비밀 HTTPS 로그인 확인 순서다. 비밀만 교체했고 같은 이미지·Compose 설정을 유지하는 승인 창에서는 `docker compose restart api-gateway`를 쓴다. Origin/env도 바뀌면 restart로 반영되지 않으므로 승인된 출고 절차의 재생성을 따른다. helper는 서비스를 재시작하지 않고, 파일만 교체한 동안에는 옛 프로세스가 옛 비밀을 계속 사용한다. 로그아웃/전체 로그아웃은 파일을 바꾸지 않으며 비밀 유출 복구를 대신하지 않는다.
+
+실패/롤백 시 웹 입구를 닫은 상태로 보존한다. 인증 없는 구 버전을 노출하거나 Secure 쿠키·인증을 끄는 우회 복구를 하지 않는다. COREEXP 차단을 유지하는 보안 호환 후보로 복원한 뒤 재출고하고, 메모리 로그인 세션은 복구하지 않는다. 현재 `desk-realtime-measure.mjs`는 새 브라우저에 로그인 쿠키를 공급하지 않으므로 무인증 8080 결과를 인증 출고 합격으로 재사용하지 않는다(위 운영자 runbook의 사용 제한 참조).
+
+— Codx
+
 ## 운영 설정·이미지 확인
 
 실행 컨테이너의 이미지 ID/digest·revision·상태를 배포 대상과 비교한다. `docker inspect`는 필요한 필드만 조회하고 전체 환경변수나 인증값을 출력하지 않는다.

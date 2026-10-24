@@ -147,7 +147,7 @@ mytradingdesk/
 │   │   └── *.{xlsx,json}               # Kiwoom·LS·Toss 원본 대조 자료(코드 근거로 존치)
 │   ├── context-service-source-data-migration-manifest-20260901.md # 소스트리 잔재 17파일 SHA·처분 원장
 │   ├── open-trading-api/               # 현재 운영 구조, watch-bot, Lean 백테스터 문서
-│   │   ├── system-status-operator-runbook.md # operator token 회전·challenge·수동 검증 계약
+│   │   ├── system-status-operator-runbook.md # 웹 로그인 준비·분실 복구·challenge·수동 검증 계약
 │   │   ├── portfolio-read-model-and-snapshots.md # 4사 자동 fan-out·HMAC snapshot·TWR·rate/DST 계약
 │   │   ├── n0-candle-integrity-audit-20260904.md # 로컬 9.2만 파일 구조 검사·NXT raw 대조·격리 판정
 │   │   ├── p6-1-g1-dto-remeasurement-20260902.md # G1 결과·G2~G4 DTO 보정 판정
@@ -169,6 +169,7 @@ mytradingdesk/
 │   ├── verify-env-contracts.py          # env 141/45/4키·내부 배선/이미지 금지·미참조 허용목록 검증
 │   ├── init-dev-env.sh                  # .env 최초 복사 + Compose bind 실측 생성 + secret 정본 호출
 │   ├── provision-runtime-secrets.sh     # LS/SEC/operator/portfolio HMAC secret 최초 생성·권한 보정
+│   ├── setup-web-operator.py            # 웹 운영자 비밀 0600/부모 0700 생성·명시 reset (값 출력 없음)
 │   ├── materialize-owner-secret-files.py # .env allowlisted 값만 네 서비스 owner secret 디렉터리에 원자 이관
 │   ├── verify-nxt-archiver-mounts.sh    # network-none 격리 roster RW·equity/CSV RO 실증
 │   ├── validate-all.sh                  # baseline/full 전체 검증 오케스트레이터 + env/경고 기준선 판정
@@ -215,15 +216,37 @@ namespace/tag를 바꾸는 유일한 방법은 build/push/deploy 스크립트의
 label을 기대 해시에 exact 대조하며 외부 base image와 stale local tag는 허용목록 밖으로 분리합니다.
 
 Compose 서비스명·내부 주소·내부 health port와 Next same-origin/proxy 값은 운영자 선택지가 아니므로
-Compose에 상수로 둡니다. 루트 env 152키에는 `WEB_GATEWAY_PORT`·`REDIS_PORT`·`POSTGRES_PORT`, MCP,
+Compose에 상수로 둡니다. 루트 env 128키에는 `WTS_PUBLIC_ORIGIN`·`WEB_GATEWAY_PORT`·`REDIS_PORT`·`POSTGRES_PORT`, MCP,
 호스트 bind, 외부 공급자·시크릿·운영 토글만 남습니다. 외부 DB는 현 배포에서 지원하지 않으며
 context-service의 Postgres DSN도 Compose 내부 상수입니다.
 
 ### 3.0 단일 진입 게이트웨이 (`web-gateway`)
 
-사용자 접근 포트는 **`8080` 하나**입니다. 종전에는 화면마다 포트를 따로 열어
-(`2999`/`3000`~`3004`) 어느 포트가 무엇인지 외워야 했습니다. 지금은 nginx
-리버스 프록시가 한 포트 아래에서 경로로 가릅니다.
+WTS 내부 웹 입구는 **HTTP `8080` 하나**, 호스트 publish는
+**`127.0.0.1:${WEB_GATEWAY_PORT:-8080}`**입니다. 사용자에게는 외부 리버스 프록시(NPM 등)의
+HTTPS 주소를 제공합니다. TLS 종료·인증서는 그 프록시가 맡고 WTS nginx에는 TLS 리스너나
+인증서 mount가 없습니다. 같은 호스트 Docker의 NPM은 WTS Compose 네트워크에 붙여
+`http://web-gateway:8080`을 대상으로 삼거나 host 네트워크로 호스트 loopback에 연결합니다.
+NPM 컨테이너 자신의 `127.0.0.1`은 호스트가 아닙니다. WS 업그레이드를 허용하고 SSE를
+buffering하지 않도록 준비합니다. 내부 nginx는 한 포트 아래에서 경로를 가릅니다.
+
+웹 데이터·API·WS/SSE는 운영자 로그인 세션으로 보호합니다. 공개 경로는 method별 정확한
+`/login`, 로그인 전용 CSS/JS, `/health/live`, `/auth/status`, `/auth/login`으로 제한됩니다.
+`WTS_PUBLIC_ORIGIN`은 브라우저의 HTTPS Origin 형식(소문자·기본 포트 생략·경로/끝 `/` 없음)으로
+설정하고 `X-Forwarded-*`를 인증·Origin 판단에 신뢰하지 않습니다. 비밀 또는 Origin이
+없거나 형식이 틀리면 웹은 닫히고 「설정 필요」를 안내합니다. 로그인 세션은 발급부터 절대
+24시간·동시 최대 16개이며 재기동/비밀 회전 뒤 모두 무효입니다. 로그아웃/전체 로그아웃은
+비밀을 바꾸지 않습니다. 내부 Bearer/HMAC·challenge·실행 확인은 유지합니다.
+
+`scripts/setup-web-operator.py`는 Docker 첫 실행 전 CSPRNG 32바이트 hex 비밀을
+`data/secrets/api-gateway/operator-token`에 생성합니다. stdout/argv에 값을 넣지 않고
+파일 `0600`/부모 `0700`으로 만들며 기존 파일 교체는 명시적 `--reset`만 허용합니다.
+실제 컨테이너 UID의 읽기·부모 통과 권한을 맞추고 기존 디렉터리 `:ro` mount를 씁니다.
+현재 api-gateway 기본 UID는 0이며 별도 UID/rootless 사용 시 소유권 매핑을 확인합니다.
+분실 시 reset→승인된 api-gateway 재기동→전 세션 종료·새 로그인 확인 순서입니다.
+외부 TLS의 데스크톱·모바일 신뢰, 첫 실행·복구와 사용자 승인 조건은
+[운영자 runbook](docs/open-trading-api/system-status-operator-runbook.md)과
+[AUTH 출고 절차](docs/deployment-runbook.md#auth-출고--첫-로그인-인수)를 따릅니다.
 
 | 경로 | 대상 | 종전 포트 |
 | --- | --- | --- |
@@ -231,7 +254,7 @@ context-service의 Postgres DSN도 Compose 내부 상수입니다.
 | `/trading` | `workspace-ui`의 시세·주문 데스크 | `3002` |
 | `/trading/markets/candle-store` | `workspace-ui`의 전 자산군 적재 현황·등재 화면 | — |
 | `/trading/system/status` | `workspace-ui`의 서비스·수집·자격증명·E-CTL 운영 현황 | — |
-| `/trading/portfolio` | `workspace-ui`의 무토큰 전 계좌 자동 잔고 cache·실시간 평가·일별 TWR | — |
+| `/trading/portfolio` | `workspace-ui`의 로그인 세션 기반 전 계좌 자동 잔고 cache·실시간 평가·일별 TWR | — |
 | `/trading/builder` | `workspace-ui`의 전략 빌더 | `3000` |
 | `/backtest` | `backtester-ui` | `3001` |
 | `/trading/markets/agents` | `workspace-ui`의 TradingAgents 실행 보드 | `2999` Jinja 대체 |
@@ -269,7 +292,7 @@ TradingAgents 실행 보드는 `GET /api/trading-agents/runs`의 상태·메타�
   sibling이라 본문·주문 CTA와 겹치지 않습니다. 다른 basePath도 있으므로 일반 `<a>`로
   전체 로드하고, 실전 워치봇은 모의 화면과 분리된 danger 항목입니다.
 - 직결 host 포트(`2999`, `3000`~`3004`, `8010`, `8011`)는 **폐기**됐습니다.
-  웹 접근은 `8080` 하위 경로가 유일하며, `2997`/`2998`/`5432`/`6379`만 호스트
+  웹 접근은 외부 HTTPS 프록시를 거친 `8080` 하위 경로가 유일하며, `2997`/`2998`/`5432`/`6379`만 호스트
   상주 도구·긴급 진단용으로 `127.0.0.1` 바인딩으로 남습니다(LAN 비노출).
   이 계약은 `tests/architecture/compose_contracts.py`가 단언합니다.
 
@@ -277,7 +300,7 @@ TradingAgents 실행 보드는 `GET /api/trading-agents/runs`의 상태·메타�
 
 | 서비스 | 역할 | 접근 경로(호스트 기준) |
 | --- | --- | --- |
-| `web-gateway` | 단일 진입 nginx 리버스 프록시 + 입구 페이지 | `:8080` (유일한 웹 진입점) |
+| `web-gateway` | 세션 보호 nginx 입구 (외부 프록시가 TLS 종료) | `127.0.0.1:8080` / Compose `web-gateway:8080` |
 | `tradingagents-web` | TradingAgents 실행·보고서 API 런타임(Jinja UI 없음) | Gateway 내부 프록시 전용(`2999`) |
 | `tradingagents-cli` | `tradingagents` 명령 실행용 profile 서비스(web와 이미지·데이터 공유) | `--profile cli`에서만 생성 |
 | `context-service` | KR/US context bundle, stock info panel, source snapshot API, 공용 DB 캐시 API | `:8080/context/` (internal `8003`) |
@@ -366,12 +389,12 @@ systemd timer의 경로·발화 주기는 Compose와 같은 신규 경로 계약
 dump 132,864행을 candle store와 전수 대조한 뒤 PostgreSQL `market_candles`와 dump를 제거했다.
 승인 disposition·공식 근거·요약은 `data/operations/p4c-e4-*-20260902.*`에 보존한다.
 
-U2 포트폴리오는 무토큰 GET `snapshots/overview/performance`가 동일 exact-key 페이지 DTO를
+U2 포트폴리오는 웹 운영자 세션으로 보호하는 GET `snapshots/overview/performance`가 동일 exact-key 페이지 DTO를
 제공하고 `public-performance`의 날짜·상대수익률 전용 기존 DTO를 보존한다. 페이지 진입은 영속
 Overview cache를 먼저 표시한 뒤 키움을 포함한 4사 `fast_balance` singleflight에 자동 합류한다.
 페이지 v3는 통화별 native 금액·현금 basis를 제공하고 거래·cash flow·실계좌번호·원문 오류는
 노출하지 않는다. 구 page2의 새 항목은 unavailable이며 모든 GET은 `no-store`다.
-`POST snapshots/capture`만 startup-loaded operator bearer와 60초 one-shot challenge,
+`POST snapshots/capture`는 웹 운영자 세션(내부 호출은 startup-loaded operator bearer)과 60초 one-shot challenge,
 `portfolio_snapshot_capture` 원장을 쓴다. Gateway는 매일 America/New_York 16:10에
 `daily_full`을 실행해 별도 secret-free automation ledger와 세 scope snapshot을 남기며 재시작
 catch-up·휴장일 dedupe·DST를 처리한다. 저장 경로, KIS `portfolio_read` 3-tuple, broker rate와
@@ -583,7 +606,7 @@ startup-load하며 symlink·비정규 파일·권한 위반·필수 파일 누�
 credential 이름은 Compose process environment에 없고, `scripts/materialize-owner-secret-files.py`가
 기존 `.env`의 허용값만 0600 원자 파일로 이관합니다. Web과 CLI는 같은 loader/allowlist를
 쓰지만 owner 디렉터리는 공유하지 않습니다. TradingAgents run/cancel/requeue/watch-job은
-기존 operator bearer를 요구하고 토큰은 보드 컴포넌트 메모리에만 있습니다. Web·CLI는
+웹에서 운영자 세션으로 보호하고 내부 operator bearer 계약은 유지합니다(AUTH-04와 함께 출고). Web·CLI는
 `runtime_env.json`을 생성하지 않으며 일반 run DTO의 provider/OpenDART/KRX/BOK credential 입력은
 엄격한 422로 거부합니다.
 
@@ -597,7 +620,7 @@ credential 이름은 Compose process environment에 없고, `scripts/materialize
 동적으로 구성합니다. 실행 생성, queued/running 취소, failed/cancelled 재큐,
 구조화 보고서의 dry/live 감시봇 잡 생성, 통합/구간/에이전트 Word 다운로드가
 한 보드에 모여 있습니다. live 감시봇 잡은 비활성으로만 생성되고 기본 대상은
-dry입니다. 네 mutation은 operator bearer 보호이고 일반 run DTO는 credential 입력을 422로
+dry입니다. 네 mutation은 웹 운영자 세션/내부 operator 인증 보호이고 일반 run DTO는 credential 입력을 422로
 거부합니다. 구 `tradingagents/web/templates`·`web/static` Jinja 표현층은 없으며,
 FastAPI는 분석 런타임과 파일 API만 담당합니다.
 
@@ -706,6 +729,7 @@ N15 B1: core `us_session_authority.rs`가 달력 snapshot에 결속한 미장 �
 - 데스크 라이브 계층은 `strategy_builder/frontend/src/components/markets/shared/desk/live/` — `kr.ts`/`us.ts`가 동일 `DeskLiveAdapter` 계약을 구현합니다. `market-rules.ts`의 시장별 싱글턴과 `registry.ts`의 어댑터 선택을 `useDeskLiveData`·시세/계좌 소비자가 공유하고, `session-overlay.ts`가 세션 전환 시 시장별 삭제 규칙을 적용합니다. `domain-factories.ts`는 에이전트·context·스트림 코드 집합·체결통보 및 이력/기술지표·계좌/주문 읽기 결과의 공용 골격을 조립하며, 시장별 소스 조회·실패·날짜 축·문구는 각 어댑터에 남습니다. `live/index.ts`는 외부 소비 API만 재수출하고 내부 팩토리·overlay 헬퍼는 공개하지 않습니다. `useDeskLiveData`는 **`{overlay, status, live}` 세 갈래**를 반환합니다. `shared/desk/useDeskController.ts`가 이 세 갈래의 스트림/폴 신선도 우선순위, 세션 자동 선택과 화면 상태를 한 번 조합해 표현 셸에 전달합니다. 라이브 모드는 도착 전 스켈레톤·실패 사유를 표시하며 목업으로 강등하지 않습니다. 보유종목 코드는 워치리스트·선택 종목과 같은 quote SSE 한 연결의 exact 합집합에 들어가고, 자기 세션의 신선한 틱만 현재가·평가금액·평가손익·수익률과 계좌 평가 delta에 반영합니다. 수량·평균단가·주문가능수량은 30초 브로커 스냅샷이며 패널이 이 차이를 표시합니다. `useDeskLiveData`의 브라우저 visibility 구독은 숨김 탭의 전 도메인 폴·스파크 백필을 건너뛰고 시세·호가·수급 SSE와 체결통보 WS를 닫으며, 복귀 시 밀린 폴 1회와 스트림 재연결을 즉시 수행합니다. `live/notice.ts`의 계좌 단위 KIS 체결통보 WS도 비정상 close/error에 1초→30초 지수 백오프로 같은 TR·HTS ID를 재구독하며, effect cleanup은 socket과 예약 timer를 함께 취소합니다. `hooks/useViewportMode.ts`는 900px 경계를 `useSyncExternalStore` 한 곳에서 판정하며 현재 `DeskLayout`의 데스크톱 인라인 사이드바와 모바일 관심종목 시트가 동시에 mount되지 않도록 표현 트리만 가릅니다. 이 디렉터리의 `request-timeout.ts`는 REST 요청 1건마다 기본 20초 `AbortController` 타이머를 합성하고, 국장 exact 축 조회도 요청마다 독립 타이머를 적용합니다. 공유 차트·현재가 single-flight는 HTTP 타임아웃 소유권과 화면 소비자 취소를 분리해 한 도메인의 정리가 다른 도메인의 공유 요청을 끊지 않습니다. 분봉 초기 깊이는 화면 mount 뒤 첫 종목 문맥에서 한 번만 고정해 모바일 3,000봉, 데스크톱 20,000봉을 국장·미장 어댑터에 함께 전달하므로 회전·리사이즈가 재조회를 만들지 않습니다. 주문 폼·매수가능 조회·안전 확인·제출·정정·취소는 `shared/desk/DeskTradePanel.tsx`의 응집 controller 하나가 소유하고 주문 활동 패널과 공유합니다.
 - 데스크 일/주/월/년봉의 시장 상대강도(RS)는 같은 `candles` 도메인에 결합돼 별도 훅을 만들지 않습니다. `live/relative-strength.ts`가 거래일 교집합·첫 공통 봉 100 리베이스·달력 주/월/년 폴드를 순수 계산하고, `relative-strength-source.ts`가 `lib/boards/indices-data.ts`의 지수 워크벤치와 5분 promise 캐시를 공유합니다. `kr.ts`는 워치리스트의 `kospi/kosdaq`으로 0001/1001을, `us.ts`는 원 거래소 `NAS/NYS/AMS`로 COMP/SPX를 고릅니다. 지수 실패·시장 미상은 `overlay.rsSeries`만 비우고 캔들은 유지하며, 분봉은 RS를 조회하지 않습니다.
 - 구 데스크 삭제·모바일 성능 게이트는 `scripts/desk-realtime-measure.mjs`가 담당합니다. 정규장에 0.5초×120회 DOM 샘플을 수집하면서 같은 종목의 Redis `md:tick`/`md:obtick`과 브라우저 요청 타임라인을 함께 기록해 현재가 포착률, 최우선 잔량 변화, 현재 분봉, REST 상한, 스트림 손실 시 폴백 배지, 초당 관측 렌더 수를 판정합니다. `--mobile`은 Pixel 7 뷰포트·터치를, `--cpu-throttle`은 CDP CPU 감속을 적용하며 pageerror 0·최대 렌더 5Hz·종목 전환 뒤 해당 종목 차트 재표시 3초 이내를 함께 검사합니다. 장외에는 `not-measurable`로 종료하고 날짜 결과 파일을 쓰지 않으므로 정규장 합격 근거로 사용할 수 없습니다.
+- **AUTH 이후 사용 제한:** 현재 측정 스크립트는 새 브라우저에 로그인 쿠키를 공급하지 않습니다. 기본 무인증 8080 접속·`--url`만 HTTPS로 교체·일반 브라우저 사전 로그인으로는 측정할 수 없습니다. 측정 context와 별도 fallback page에 유효 세션을 제공하는 승인된 도구를 준비할 때까지 실측을 보류합니다. [운영자 runbook](docs/open-trading-api/system-status-operator-runbook.md#운영-보조-스크립트의-로그인-세션)을 따르며 인증을 끄거나 진단 포트로 우회하지 않습니다.
 - **삭제 게이트 완료(2026-08-12 09:36 KST):** UI 현재가 변화 47회/서버 표본 41회(114.6%), 최우선 잔량 119회, 현재 분봉과 일봉 추종, 호가 REST 0회·시세 REST 3회, 평균 3.27Hz·최대 5Hz, 스트림 손실 시 REST 폴백을 모두 통과했습니다. 결과 JSON은 런타임 데이터인 `data/diagnostics/desk/desk-realtime-measure-20260812.json`에 보관합니다. 이 측정에서 API Gateway의 30초 `WriteTimeout`이 SSE를 강제 종료하던 원인을 발견해 장기 스트림이 끝까지 열리도록 전역 write timeout을 해제했습니다.
 - 반환 세 갈래의 역할 분담이 실시간 체감을 결정합니다. **`overlay`(저빈도)** 는 도메인 폴링 산물이고, **`live`(고빈도)** 는 SSE 프레임을 200ms로 묶은 스냅샷(`byCode`/`selected`/`book`/`tape`/`ticks`)입니다. 가격이 걸린 화면 — 상단바 현재가·사이드바 행·호가 사다리·체결 테이프·차트 마지막 봉 — 은 전부 `live`를 먼저 읽고 `overlay`는 폴백입니다. 스트림이 죽으면 훅이 0.5초 간격으로 `quoteStreamAlive`/`bookStreamAlive`를 내려 폴 값이 다시 이기게 합니다(판정 근거는 "마지막으로 프레임을 **적용**한 시각"이고 `onopen`이 아닙니다). **호가 연결 배지(`WS 실시간 / REST 폴백 / 샘플`)만은 근거가 다릅니다** — 데이터 신선도가 아니라 **파이프 생존**(`bookPipeAlive`, 게이트웨이 `event: hb` 5초 하트비트 기준 12초)을 봅니다. 호가 도착 간격을 쓰면 마감 후 조용한 종목이 8~9초 침묵할 때마다 배지가 깜빡이기 때문입니다(2026-08-19 079550 실측, 그때 피드는 23/23 정상). 배지가 꺼져 있는 동안에만 `/api/markets/realtime/status`를 물어 "피드 결손"과 "이 브라우저 스트림만 끊김"을 사유로 갈라 적습니다. 사다리 선택·폴 게이트는 종전대로 데이터 신선도(2초)를 씁니다. 폴링은 안전망으로 남아 stale-gate로 강등됩니다. 시세 스트림이 신선하면 마지막 성공 폴로부터 15초까지 쉬고, 호가 스트림이 신선하면 REST 호가 조회를 완전히 건너뜁니다. 스트림이 각각 3초/2초 이상 굶으면 다음 도메인 tick에서 REST가 즉시 다시 동작합니다(호출량 규칙 7).
 - 차트 라이브 봉 판정은 `live/chart-bar.ts`의 순수 함수 `planLiveBar`(어느 봉이 진행 중인가)와 `liveSampleGate`(그 표본을 축 기준으로 어디까지 쓸 수 있는가)가 단독으로 소유합니다(캔버스 갱신과 헤더 시/고/저/종 readout이 같은 함수를 씁니다). 규칙은 "진행 중인 봉에만 덧칠"이며 근거 1순위는 서버 표식 `unsettled`/`finality=forming`입니다. 분봉 `finality=final`은 같은 버킷의 늦은 틱으로도 바꾸지 않고, 구버전 응답에 finality가 없을 때만 서버 마지막 봉의 위상 산술을 호환 사용합니다. 다음 버킷의 권위 행이 없으면 클라이언트가 첫 틱으로 새 봉을 만들지 않고 대기합니다.
