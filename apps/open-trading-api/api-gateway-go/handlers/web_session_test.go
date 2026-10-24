@@ -232,6 +232,14 @@ func TestWebSessionInvalidCookieRecovery(t *testing.T) {
 	for _, id := range []string{"malformed", strings.Repeat("f", 64)} {
 		app, s, now := webSessionFixture(t)
 		for _, path := range []string{"/auth/status", "/auth/login"} {
+			if path == "/auth/login" && len(id) == 64 {
+				cookie := webLogin(t, app, WebSessionCookie+"="+id)
+				if cookie == WebSessionCookie+"="+id || len(s.sessions) != 1 || len(s.attempts) != 1 {
+					t.Fatal("unregistered cookie must be replaced on the first login attempt")
+				}
+				webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+				continue
+			}
 			method, want := "GET", 401
 			if path == "/auth/login" {
 				method = "POST"
@@ -251,7 +259,30 @@ func TestWebSessionInvalidCookieRecovery(t *testing.T) {
 				t.Fatal("invalid cookie authenticated or cached")
 			}
 		}
-		webLogin(t, app, "") // browser applied the deletion; no automatic POST retry
+		if len(id) != 64 {
+			webLogin(t, app, "") // browser applied the deletion; no automatic POST retry
+		}
+	}
+}
+
+func TestWebSessionUnregisteredCookieWrongPassword(t *testing.T) {
+	app, s, now := webSessionFixture(t)
+	stale := WebSessionCookie + "=" + strings.Repeat("f", 64)
+	resp := webDo(t, app, webRequest("POST", "/auth/login", `{"password":"wrong"}`, stale), 401)
+	var envelope httpErrorEnvelope
+	if json.NewDecoder(resp.Body).Decode(&envelope) != nil || envelope.Code != "login_rejected" {
+		t.Fatal("unregistered cookie must reach password verification")
+	}
+	cookies := resp.Cookies()
+	if len(cookies) != 1 || cookies[0].Name != WebSessionCookie || cookies[0].Value != "" || cookies[0].Expires.IsZero() || !cookies[0].Expires.Before(*now) {
+		t.Fatal("failed login must clear the unregistered cookie")
+	}
+	if len(s.sessions) != 0 || len(s.attempts) != 1 {
+		t.Fatal("failed login must consume exactly one attempt without issuing a session")
+	}
+	webLogin(t, app, "") // user retries after applying the deletion cookie
+	if len(s.sessions) != 1 || len(s.attempts) != 2 {
+		t.Fatal("retry must consume only its own attempt")
 	}
 }
 
