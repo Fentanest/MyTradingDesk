@@ -10,22 +10,29 @@ const gateway=process.env.WEB_GATEWAY_URL??"http://127.0.0.1:18080";
 const envelope=(data:unknown)=>JSON.stringify({status:"success",tr_id:"N13-STAGE3-FIXTURE",warnings:[],data});
 test("N13 stage3 native weighted totals compact responsive themes and account selection",async({page,isMobile},info)=>{
  await page.clock.install({time:stage3At});const data=stage3Page();await stage3ReadRoutes(page,data);
- await page.route("**/api/portfolio/projection",r=>{expect(r.request().method()).toBe("POST");const request=r.request().postDataJSON();expect(request.accounts).toHaveLength(2);return r.fulfill({status:200,contentType:"application/json",body:envelope(stage3Projection(data,request.venue_axis))});});
+ await page.route("**/api/portfolio/projection",r=>{expect(r.request().method()).toBe("POST");const request=r.request().postDataJSON();expect(request.accounts).toHaveLength(2);const response=stage3Projection(data,request.venue_axis);response.projections[0].source="daily_close";response.projections[0].price_date="2026-09-02";return r.fulfill({status:200,contentType:"application/json",body:envelope(response)});});
  await page.goto(`${gateway}/trading/portfolio`,{waitUntil:"domcontentloaded"});await expect(page.getByTestId("portfolio-holding-row")).toHaveCount(1);await page.clock.fastForward(1100);
  const row=page.getByTestId("portfolio-holding-row");await expect(row).toContainText("99.99 USD");await expect(page.getByTestId("portfolio-native-USD")).toContainText("99.99 USD");
  await expect(page.getByTestId("portfolio-automatic-capture")).toContainText("수익률 기록 1/2계좌 · 일부 계좌 기록 미완료");await expect(page.getByTestId("portfolio-automatic-capture")).not.toContainText("조회 실패 0");
  await expect(page.getByRole("textbox",{name:/token/i})).toHaveCount(0);await expect(page.getByText(/data\/secrets|스냅샷 재확인|일별 스냅샷 저장/)).toHaveCount(0);
  const selector=page.getByRole("combobox",{name:"수익률 계좌"});await expect(selector).toHaveValue(emptyRef);await expect(page.getByTestId("portfolio-twr-chart")).toBeVisible();const other=data.valuations[0].account_ref;await selector.selectOption(other);await expect(page.getByTestId("portfolio-twr-empty")).toHaveText("기록 없음");await selector.selectOption(emptyRef);await expect(page.getByTestId("portfolio-twr-chart")).toBeVisible();await expect(selector).toHaveValue(emptyRef);
- await page.getByRole("checkbox",{name:"제세금 반영"}).check();await expect(row.locator("td").nth(9)).toContainText("-0.01%");await expect(row.locator("td").nth(9)).toHaveClass(/ds-down/);await expect(row.locator("td").nth(7)).toContainText("USD");await expect(row.locator("td").nth(6)).toHaveClass(/ds-up/);await expect(row.locator("td").nth(5)).not.toHaveClass(/ds-up|ds-down/);
+ // U12's representative fixture has nine fields and at most two text lines.
+ // A dated daily close is a normal price source; full timestamp/cost notes are
+ // exercised separately below, without imposing a maximum row height.
+ await expect(page.getByRole("checkbox",{name:"제세금 반영"})).not.toBeChecked();
+ await expect(row.locator("td").nth(4)).toContainText("종가 · 9/2");
+ await expect(row.locator("td").nth(6)).toHaveClass(/ds-up/);await expect(row.locator("td").nth(5)).not.toHaveClass(/ds-up|ds-down/);
  const measurements=[];for(const width of isMobile?[390]:[1440,900,600]){await page.setViewportSize({width,height:1000});for(const theme of ["light","dark"]){
   const current=await page.locator("html").getAttribute("data-theme");if(current!==theme){await page.getByRole("button",{name:/라이트|다크|테마/}).first().click();}await expect(page.locator("html")).toHaveAttribute("data-theme",theme);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
   await expect(page.locator("body")).not.toContainText("acct_");expect(await page.locator("[aria-label],[title]").evaluateAll(nodes=>nodes.some(n=>/acct_/.test(`${n.getAttribute("aria-label")} ${n.getAttribute("title")}`)))).toBe(false);
-  const measure=await row.evaluate(el=>{const rect=el.getBoundingClientRect();const clone=el.closest("table")!.cloneNode(true) as HTMLElement;clone.setAttribute("aria-hidden","true");clone.style.position="absolute";clone.style.left="-10000px";clone.style.width=`${el.closest("table")!.getBoundingClientRect().width}px`;document.body.append(clone);for(const c of clone.querySelectorAll<HTMLElement>("td")){c.style.paddingTop="9px";c.style.paddingBottom="9px";}const old=clone.querySelector("tbody tr")!.getBoundingClientRect().height;clone.remove();return {height:rect.height,baselinePaddingHeight:old,padding:[...el.querySelectorAll("td")].map(td=>[getComputedStyle(td).paddingTop,getComputedStyle(td).paddingBottom]),display:getComputedStyle(el).display,cells:el.querySelectorAll("td").length};});
-  if(width>900){expect(measure.padding.every(p=>p[0]==="4px"&&p[1]==="4px")).toBe(true);expect(measure.height).toBeLessThan(measure.baselinePaddingHeight);}else{expect(measure.display).toBe("grid");}expect(measure.cells).toBe(10);measurements.push({width,theme,...measure});
+  const measure=await row.evaluate(el=>{const rect=el.getBoundingClientRect();const clone=el.closest("table")!.cloneNode(true) as HTMLElement;clone.setAttribute("aria-hidden","true");clone.style.position="absolute";clone.style.left="-10000px";clone.style.width=`${el.closest("table")!.getBoundingClientRect().width}px`;document.body.append(clone);for(const c of clone.querySelectorAll<HTMLElement>("td")){c.style.paddingTop="9px";c.style.paddingBottom="9px";}const old=clone.querySelector("tbody tr")!.getBoundingClientRect().height;clone.remove();return {height:rect.height,baselinePaddingHeight:old,padding:[...el.querySelectorAll("td")].map(td=>[getComputedStyle(td).paddingTop,getComputedStyle(td).paddingBottom]),display:getComputedStyle(el).display,cells:el.querySelectorAll("td").length,textLines:[...el.querySelectorAll("td")].map(td=>{const tops=new Set<number>();const walker=document.createTreeWalker(td,NodeFilter.SHOW_TEXT);while(walker.nextNode()){const range=document.createRange();range.selectNodeContents(walker.currentNode);for(const r of range.getClientRects()){if(r.width&&r.height)tops.add(Math.round(r.top));}}return tops.size;})};});
+  measurements.push({width,theme,...measure,reduction:1-measure.height/measure.baselinePaddingHeight});
+  writeFileSync(path.join(process.env.N13_ARTIFACT_DIR!,`${info.project.name}-stage3-measurements.json`),JSON.stringify(measurements,null,2));
+  if(width>900){expect(measure.textLines.every(lines=>lines<=2)).toBe(true);expect(measure.textLines).toContain(2);expect(measure.padding.every(p=>p[0]==="4px"&&p[1]==="4px")).toBe(true);expect.soft(measure.height).toBeLessThanOrEqual(48);expect.soft(measure.height).toBeLessThanOrEqual(measure.baselinePaddingHeight*0.85);}else{expect(measure.display).toBe("grid");}expect(measure.cells).toBe(9);
   await page.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!,`${info.project.name}-stage3-${width}-${theme}.png`),fullPage:true});
   const scrollBefore=await row.evaluate(el=>{const positions=[];for(let p=el.parentElement;p;p=p.parentElement){positions.push({top:p.scrollTop,left:p.scrollLeft});}return positions;});
-  await row.scrollIntoViewIfNeeded();await expect(row).toBeVisible();await expect(row.locator("td")).toHaveCount(10);
+  await row.scrollIntoViewIfNeeded();await expect(row).toBeVisible();await expect(row.locator("td")).toHaveCount(9);
   const visibleRow=await row.evaluate(el=>{const r=el.getBoundingClientRect();const ancestors=[];let intersects=r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth;for(let p=el.parentElement;p;p=p.parentElement){const bounds=p.getBoundingClientRect(),style=getComputedStyle(p);ancestors.push({tag:p.tagName,className:p.className,scrollTop:p.scrollTop,scrollLeft:p.scrollLeft,clientHeight:p.clientHeight,scrollHeight:p.scrollHeight});if(/auto|scroll|hidden|clip/.test(style.overflowY)){intersects=intersects&&r.bottom>bounds.top&&r.top<bounds.bottom;}}return {connected:el.isConnected,cells:el.querySelectorAll("td").length,rect:{x:r.x,y:r.y,width:r.width,height:r.height},viewport:{width:innerWidth,height:innerHeight},intersects,ancestors};});
   expect(visibleRow.connected).toBe(true);expect(visibleRow.intersects).toBe(true);
   const holdingFile=`${info.project.name}-stage3-${width}-${theme}-holding.png`;
@@ -33,6 +40,29 @@ test("N13 stage3 native weighted totals compact responsive themes and account se
   Object.assign(measurements[measurements.length-1],{holdingCapture:{file:holdingFile,...visibleRow},scrollBefore});
   await row.evaluate((el,positions)=>{let i=0;for(let p=el.parentElement;p;p=p.parentElement){const old=positions[i++];p.scrollTop=old.top;p.scrollLeft=old.left;}},scrollBefore);
  }}writeFileSync(path.join(process.env.N13_ARTIFACT_DIR!,`${info.project.name}-stage3-measurements.json`),JSON.stringify(measurements,null,2));
+});
+// Full provenance/time and cost information may occupy three or more lines.
+// It must remain unclipped; U12's quantitative limit belongs to the fixture above.
+test("N13 stage3 multiline provenance time and costs remain unclipped",async({page,isMobile},info)=>{
+ await page.setViewportSize({width:isMobile?390:1440,height:1000});
+ await page.clock.install({time:stage3At});const data=stage3Page();await stage3ReadRoutes(page,data);
+ await page.route("**/api/portfolio/projection",r=>r.fulfill({status:200,contentType:"application/json",body:envelope(stage3Projection(data,r.request().postDataJSON().venue_axis))}));
+ await page.goto(`${gateway}/trading/portfolio`,{waitUntil:"domcontentloaded"});
+ const row=page.getByTestId("portfolio-holding-row");await expect(row).toHaveCount(1);
+ await page.getByRole("checkbox",{name:"제세금 반영"}).check();await page.clock.fastForward(1100);
+ await expect(row.locator("td").nth(9)).toContainText("-0.01%");await expect(row.locator("td").nth(9)).toHaveClass(/ds-down/);await expect(row.locator("td").nth(7)).toContainText("USD");await expect(row.locator("td").nth(6)).toHaveClass(/ds-up/);await expect(row.locator("td").nth(5)).not.toHaveClass(/ds-up|ds-down/);
+ await expect(row.locator("td").nth(4)).toContainText("마지막 체결");await expect(row.locator("td").nth(4)).toContainText("KST");
+ const measurements=[];
+ for(const theme of ["light","dark"]){
+  if(await page.locator("html").getAttribute("data-theme")!==theme)await page.getByRole("button",{name:/라이트|다크|테마/}).first().click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme",theme);
+  await row.scrollIntoViewIfNeeded();await expect(row.locator("td")).toHaveCount(10);
+  const measure=await row.evaluate(el=>({height:el.getBoundingClientRect().height,cells:[...el.querySelectorAll("td")].map(td=>{const bounds=td.getBoundingClientRect();const walker=document.createTreeWalker(td,NodeFilter.SHOW_TEXT);let textInside=true;while(walker.nextNode()){const range=document.createRange();range.selectNodeContents(walker.currentNode);for(const r of range.getClientRects()){if(r.width&&r.height)textInside&&=r.top>=bounds.top-1&&r.bottom<=bounds.bottom+1&&r.left>=bounds.left-1&&r.right<=bounds.right+1;}}return {textInside,clientHeight:td.clientHeight,scrollHeight:td.scrollHeight,clientWidth:td.clientWidth,scrollWidth:td.scrollWidth};})}));
+  measurements.push({theme,...measure});
+  writeFileSync(path.join(process.env.N13_ARTIFACT_DIR!,`${info.project.name}-stage3-multiline-measurements.json`),JSON.stringify(measurements,null,2));
+  expect(measure.cells.every(c=>c.textInside&&c.scrollHeight<=c.clientHeight+1&&c.scrollWidth<=c.clientWidth+1)).toBe(true);
+  await row.screenshot({path:path.join(process.env.N13_ARTIFACT_DIR!,`${info.project.name}-stage3-multiline-${theme}.png`)});
+ }
 });
 test("N13 stage3 partial metrics long text and late projection success error",async({page,isMobile},info)=>{
  await page.clock.install({time:stage3At});const data=stage3Page();data.holdings[0].name="긴 종목 이름과 데이터 확인 안내 ".repeat(8);await stage3ReadRoutes(page,data);
