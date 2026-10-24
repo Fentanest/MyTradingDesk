@@ -9,13 +9,14 @@
  * 메모리 캐시가 새 세션 화면에 섞이지 않는다. 보안 권위는 서버이며 이 관문은 표시용이다.
  */
 
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import {
   checkWebSession,
   getServerWebSessionView,
   getWebSessionView,
   loginPageHref,
+  settleWebSessionMutations,
   startWebSession,
   subscribeWebSession,
   type WebSessionView,
@@ -34,6 +35,13 @@ function noticeText(view: WebSessionView): string {
 
 function SessionNotice({ view }: { view: WebSessionView }) {
   const [theme] = useDsTheme();
+  const [leaving, setLeaving] = useState(false);
+  // 진행 중인 변경 요청의 결과 처리(주문 결과 미확정 기록 등)가 끝난 뒤에만 문서를 떠난다.
+  const goToLogin = async () => {
+    setLeaving(true);
+    await settleWebSessionMutations();
+    window.location.assign(loginPageHref());
+  };
   return (
     <div
       className="ds-root"
@@ -53,9 +61,10 @@ function SessionNotice({ view }: { view: WebSessionView }) {
             className="ds-btn ds-btn--primary"
             type="button"
             style={{ marginTop: "var(--ds-space-md)" }}
-            onClick={() => window.location.assign(loginPageHref())}
+            disabled={leaving}
+            onClick={() => void goToLogin()}
           >
-            {view.reason === "unconfigured" ? "로그인 화면" : "다시 로그인"}
+            {leaving ? "요청 결과 확인 중" : view.reason === "unconfigured" ? "로그인 화면" : "다시 로그인"}
           </button>
         ) : null}
       </section>

@@ -53,7 +53,7 @@ function panel(selectedAccount = "") {
     setBusy: (value: boolean) => { state.busy = value; },
     setError: (value: unknown) => { state.error = value; },
     setNotice: (value: typeof state.notice) => { state.notice = value; },
-    crypto: { randomUUID: () => "uuid" },
+    crypto: { randomUUID: () => "uuid" }, webSessionGeneration: () => 0, assertWebSessionGeneration: () => undefined,
     issueOperatorChallenge: async () => ({ challenge_id: "challenge" }),
     patchPricingRow: (account: string, _row: string, patch: Record<string, string>) => { const reply = deferred<unknown>(); patches.push({ account, patch, reply }); return reply.promise; },
     percentToRatio,

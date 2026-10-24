@@ -21,6 +21,7 @@
 import type { InvestorTimeTrendRow } from "@/lib/api/market";
 import { formatKstYmd } from "@/lib/markets/shared/desk-format";
 import type { DeskFlow } from "../types";
+import { registerWebSessionCache } from "@/lib/api/web-session";
 import { nowTimeLabel } from "./types";
 
 /** 라벨 상한 — 30초 2행 다운샘플 기준 하루치를 넉넉히 덮는다. */
@@ -86,6 +87,7 @@ type InvestorBucket = {
 
 /** 문맥(거래소:시장)별 버킷. 모듈 스코프. */
 const seriesStore = new Map<InvestorSeriesKey, InvestorBucket>();
+registerWebSessionCache(() => seriesStore.clear());
 
 /**
  * 현재 KST 거래일(YYYYMMDD). 브라우저 로컬 타임존과 무관하게 서울 기준으로 끊는다

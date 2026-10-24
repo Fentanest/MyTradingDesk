@@ -24,8 +24,10 @@ import {
 } from "@/types/execution";
 import {
   assertWebSessionGeneration,
+  registerWebSessionCache,
   reportWebSessionSuspect,
   trackWebSessionMutation,
+  webSessionEnded,
   webSessionGeneration,
   webSessionReadSignal,
 } from "./web-session";
@@ -188,14 +190,28 @@ function sendApiRequest(method: string, path: string, options?: ApiRequestOption
   const read = method === "GET";
   const headers = mergeHeaders(options) as Record<string, string>;
   if (!read) headers["X-WTS-Request"] = "1";
-  const request = fetch(`${inferApiBase(API_BASE)}${path}`, {
+  return fetch(`${inferApiBase(API_BASE)}${path}`, {
     method,
     headers,
     body,
     signal: read ? webSessionReadSignal(options?.signal) : options?.signal,
   });
-  if (!read) trackWebSessionMutation(request);
-  return request;
+}
+
+/**
+ * 변경 요청. 응답 본문 해석과 후처리까지 한 promise 로 로그아웃 대기에 등록한다.
+ * 끝난 세션에서는 아직 보내지 않은 변경을 보내지 않는다 — 다단계 작업의 남은 단계가
+ * 다른 탭에서 새로 로그인한 쿠키로 실행되는 것을 막는다(F1-R3). 보낸 뒤에는 끊지 않는다.
+ */
+function sendMutation<T>(method: string, path: string, options: ApiRequestOptions | undefined, body: string | undefined, after?: () => void): Promise<T> {
+  if (webSessionEnded()) {
+    return Promise.reject(new DOMException("세션이 종료되어 요청을 보내지 않았습니다", "AbortError"));
+  }
+  return trackWebSessionMutation((async () => {
+    const result = await handleResponse<T>(await sendApiRequest(method, path, options, body));
+    after?.();
+    return result;
+  })());
 }
 
 /** 읽기 응답은 시작할 때와 같은 세션 세대일 때만 호출자에게 넘긴다. */
@@ -278,18 +294,18 @@ export function apiGetSharedExecution<T>(
 export function clearSharedExecutionReads(): void {
   sharedExecutionReads.clear();
 }
+registerWebSessionCache(clearSharedExecutionReads);
 
 export async function apiPost<T>(
   path: string,
   body?: unknown,
   options?: ApiRequestOptions,
 ): Promise<T> {
-  const response = await sendApiRequest("POST", path, options, body ? JSON.stringify(body) : undefined);
-  const result = await handleResponse<T>(response);
-  if (path.includes("/order/") || path.endsWith("/account/clear-cache")) {
-    clearSharedExecutionReads();
-  }
-  return result;
+  return sendMutation<T>("POST", path, options, body ? JSON.stringify(body) : undefined, () => {
+    if (path.includes("/order/") || path.endsWith("/account/clear-cache")) {
+      clearSharedExecutionReads();
+    }
+  });
 }
 
 export async function apiPut<T>(
@@ -297,8 +313,7 @@ export async function apiPut<T>(
   body?: unknown,
   options?: ApiRequestOptions,
 ): Promise<T> {
-  const response = await sendApiRequest("PUT", path, options, body ? JSON.stringify(body) : undefined);
-  return handleResponse<T>(response);
+  return sendMutation<T>("PUT", path, options, body ? JSON.stringify(body) : undefined);
 }
 
 export async function apiPatch<T>(
@@ -306,8 +321,7 @@ export async function apiPatch<T>(
   body?: unknown,
   options?: ApiRequestOptions,
 ): Promise<T> {
-  const response = await sendApiRequest("PATCH", path, options, body ? JSON.stringify(body) : undefined);
-  return handleResponse<T>(response);
+  return sendMutation<T>("PATCH", path, options, body ? JSON.stringify(body) : undefined);
 }
 
 export async function apiDeleteWithBody<T>(
@@ -315,16 +329,14 @@ export async function apiDeleteWithBody<T>(
   body: unknown,
   options?: ApiRequestOptions,
 ): Promise<T> {
-  const response = await sendApiRequest("DELETE", path, options, JSON.stringify(body));
-  return handleResponse<T>(response);
+  return sendMutation<T>("DELETE", path, options, JSON.stringify(body));
 }
 
 export async function apiDelete<T>(
   path: string,
   options?: ApiRequestOptions,
 ): Promise<T> {
-  const response = await sendApiRequest("DELETE", path, options);
-  return handleResponse<T>(response);
+  return sendMutation<T>("DELETE", path, options, undefined);
 }
 
 /**

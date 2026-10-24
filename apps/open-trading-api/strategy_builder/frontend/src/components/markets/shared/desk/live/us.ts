@@ -1,4 +1,5 @@
 import { fetchLastDeskOrderbook } from "./orderbook";
+import { registerWebSessionCache } from "@/lib/api/web-session";
 import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
 import { receiveSessionAuthority } from "@/lib/api/session-authority";
 import type { IntradayDelivery } from "@/lib/api/intraday-http";
@@ -294,6 +295,7 @@ type ChartCacheEntry = {
   forming?: SessionForming | null;
 };
 const chartCache = new Map<string, ChartCacheEntry>();
+registerWebSessionCache(() => chartCache.clear());
 // 게이트웨이 캐시(분봉 30초 / 일봉 5분)보다 조금 길게 잡아 폴마다 최대 1홉.
 const CHART_MINUTE_TTL_MS = 45_000;
 const CHART_DAILY_TTL_MS = 300_000;

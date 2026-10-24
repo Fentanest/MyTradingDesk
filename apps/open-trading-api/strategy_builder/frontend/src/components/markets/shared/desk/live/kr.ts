@@ -1,4 +1,5 @@
 import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
+import { registerWebSessionCache } from "@/lib/api/web-session";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
 import type { IntradayDelivery } from "@/lib/api/intraday-http";
 /**
@@ -1068,6 +1069,15 @@ type FlowBase = {
   notes: string[];
 };
 let flowBaseCache: FlowBase | null = null;
+
+// AUTH-04-F1 N1: 로그인 세션이 끝나면 모듈 수준 시세·수급·종목 캐시를 지운다.
+registerWebSessionCache(() => {
+  watchlistCache = null;
+  investorMarketCache.clear();
+  lastInvestorSeriesKey = null;
+  priceCache.clear();
+  flowBaseCache = null;
+});
 
 /** 세션 무관 구간 1회 조회 — 결과를 그대로 캐시에 넣는다. */
 async function fetchFlowBase(code: string): Promise<FlowBase> {

@@ -27,6 +27,7 @@ import {
 } from "@/lib/api/pricing";
 import { ApiError } from "@/lib/api/client";
 import { issueOperatorChallenge } from "@/lib/api/system-status";
+import { assertWebSessionGeneration, webSessionGeneration } from "@/lib/api/web-session";
 import { publishPricingRevision } from "@/components/portfolio/pricing-revision-sync";
 import { stableAccountLabels } from "@/components/portfolio/native-display";
 import { ChevronDown } from "@/generated/frontend-shared/ui/icons";
@@ -250,7 +251,10 @@ export function PricingSettingsPanel() {
     if (!account) { setError({ account, text: "계좌를 선택하세요." }); return; }
     setBusy(true); setError(null); setNotice(null);
     try {
+      const generation = webSessionGeneration();
       const auth = await challengeFor(account, target);
+      // 챌린지를 받는 동안 세션이 바뀌었으면 실행 단계를 보내지 않는다.
+      assertWebSessionGeneration(generation);
       const result = await send(account, auth);
       publishPricingRevision(result.pricing_revision);
       savedAt.current[account] = ++clock.current;

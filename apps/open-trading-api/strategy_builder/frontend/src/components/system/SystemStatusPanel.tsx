@@ -36,6 +36,7 @@ import {
   type SystemCredential,
   type SystemStatus,
 } from "@/lib/api/system-status";
+import { assertWebSessionGeneration, webSessionGeneration } from "@/lib/api/web-session";
 
 import { RealtimeKeyPanel } from "./RealtimeKeyPanel";
 import { OfficialCalendarPanel } from "./OfficialCalendarPanel";
@@ -116,11 +117,14 @@ export function SystemStatusPanel() {
     setOperatorNotice("");
     const key = `credential-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     try {
+      const generation = webSessionGeneration();
       const issued = await issueOperatorChallenge({
         operation_class: "credential_validation",
         scope: { request_id: target },
         idempotency_key: key,
       });
+      // 챌린지를 받는 동안 세션이 바뀌었으면 실행 단계를 보내지 않는다.
+      assertWebSessionGeneration(generation);
       const result = await validateCredentialNow(target, key, issued.challenge_id);
       setOperatorNotice(`${item.id} 검증 ${result.result_class ? credentialResultLabel(result.result_class) : "완료"} · 요청 ${result.request_id}`);
       await refresh();

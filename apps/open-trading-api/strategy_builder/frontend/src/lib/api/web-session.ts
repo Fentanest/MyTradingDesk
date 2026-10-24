@@ -11,8 +11,11 @@
  * - 망 오류·503 은 로그아웃으로 보지 않는다. 첫 판정에서만 「확인 실패」로 둔다.
  * - 다중 탭은 BroadcastChannel 로 비밀 없는 이벤트 이름만 보내고, 받은 탭은
  *   status 로 다시 확인한다. focus·visibility·pageshow 도 같은 확인을 한다.
- * - 세션이 끝나면 세대를 올려 진행 중 읽기를 끊고, 늦게 온 읽기 응답은 버린다.
- *   변경 요청(POST 등)은 끊지 않는다 — 주문의 결과 미확정 처리를 보존한다.
+ * - 확인 도중 새 확인 사유(다른 탭 알림·bfcache 복귀·스트림 종료 등)가 생기면 그 전에
+ *   시작한 status 응답은 쓰지 않고, 사유 뒤에 시작한 확인 결과만 쓴다(F1-R1).
+ * - 세션이 끝나면 세대를 올려 진행 중 읽기를 끊고, 늦게 온 읽기 응답은 버리며,
+ *   모듈 수준 계좌·시세 캐시를 지운다(F1-N1). 변경 요청(POST 등)은 끊지 않는다 —
+ *   주문의 결과 미확정 처리를 보존한다. 끝난 세션에서 새 변경 요청은 보내지 않는다.
  */
 
 export type WebSessionEndReason = "expired" | "logout" | "unconfigured";
@@ -33,12 +36,16 @@ let view: WebSessionView = CHECKING;
 let generation = 0;
 let reads = new AbortController();
 let inflight: Promise<void> | null = null;
+let trailing: Promise<void> | null = null;
+let trailingLoggedOut = false;
+let requestSeq = 0;
 let started = 0;
 let expiryTimer: ReturnType<typeof setTimeout> | null = null;
 let channel: BroadcastChannel | null = null;
 let detach: (() => void) | null = null;
 const listeners = new Set<() => void>();
 const mutations = new Set<Promise<unknown>>();
+const sessionCaches = new Set<() => void>();
 
 function publish(next: WebSessionView): void {
   view = next;
@@ -82,25 +89,49 @@ export function webSessionReadSignal(signal?: AbortSignal): AbortSignal {
   return typeof AbortSignal.any === "function" ? AbortSignal.any([signal, reads.signal]) : signal;
 }
 
-/** 진행 중인 변경 요청. 로그아웃 뒤 이동 전에 결과를 기다리는 데만 쓴다. */
-export function trackWebSessionMutation(request: Promise<unknown>): void {
+/**
+ * 진행 중인 변경 요청(본문 해석까지 끝나는 API 함수의 promise). 로그아웃 뒤 문서
+ * 이동 전에 결과를 기다리는 데만 쓴다. 이미 보낸 요청은 끊거나 다시 보내지 않는다.
+ */
+export function trackWebSessionMutation<T>(request: Promise<T>): Promise<T> {
   mutations.add(request);
   const done = () => {
     mutations.delete(request);
   };
   request.then(done, done);
+  return request;
 }
 
-export async function settleWebSessionMutations(timeoutMs = 10_000): Promise<void> {
-  if (mutations.size === 0) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    Promise.allSettled([...mutations]),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, timeoutMs);
-    }),
-  ]);
-  if (timer !== undefined) clearTimeout(timer);
+/**
+ * 진행 중인 변경 요청이 모두 끝나고, 그 결과를 받은 호출자 처리(주문 결과 미확정
+ * 잠금 기록 등)까지 돈 뒤에 돌아온다. 시간 한도는 두지 않는다 — 한도로 먼저 이동하면
+ * 미확정 기록 전에 문서가 사라질 수 있다(F1-R2).
+ */
+export async function settleWebSessionMutations(): Promise<void> {
+  while (mutations.size > 0) {
+    await Promise.allSettled([...mutations]);
+    // 호출자의 catch/then(잠금 기록)은 마이크로태스크로 이어진다. 한 번 양보해 끝까지 돌게 한다.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+/** 세션이 끝나거나 화면을 다시 가릴 때 지울 모듈 수준 계좌·시세 캐시. */
+export function registerWebSessionCache(clear: () => void): void {
+  sessionCaches.add(clear);
+}
+
+/** 세대를 올려 진행 중 읽기·다단계 작업을 무효화하고 데이터 캐시를 지운다. */
+function invalidateWebSessionData(): void {
+  generation += 1;
+  reads.abort();
+  reads = new AbortController();
+  sessionCaches.forEach((clear) => {
+    try {
+      clear();
+    } catch {
+      // 한 캐시의 정리 실패가 세션 종료를 막지 않는다.
+    }
+  });
 }
 
 function clearExpiryTimer(): void {
@@ -110,9 +141,7 @@ function clearExpiryTimer(): void {
 
 export function endWebSession(reason: WebSessionEndReason): void {
   if (view.state === "ended") return;
-  generation += 1;
-  reads.abort();
-  reads = new AbortController();
+  invalidateWebSessionData();
   clearExpiryTimer();
   publish({ state: "ended", reason });
 }
@@ -145,11 +174,27 @@ async function readStatus(): Promise<WebSessionView | null> {
 }
 
 /**
- * 서버 상태를 한 번 확인한다. 이미 진행 중이면 그 결과를 같이 기다린다.
- * `loggedOutElsewhere`는 다른 탭의 로그아웃 알림으로 시작한 확인이라는 표시다.
+ * 서버 상태를 확인한다. `loggedOutElsewhere`는 다른 탭의 로그아웃 알림으로 시작한
+ * 확인이라는 표시다. 확인이 진행 중일 때 새로 요청하면, 진행 중 응답은 버리고
+ * 그 뒤에 한 번 더 확인한다(같은 동안의 요청들은 그 한 번을 같이 기다린다).
  */
 export function checkWebSession(loggedOutElsewhere = false): Promise<void> {
-  if (inflight) return inflight;
+  requestSeq += 1;
+  if (!inflight) return runCheck(loggedOutElsewhere);
+  trailingLoggedOut = trailingLoggedOut || loggedOutElsewhere;
+  if (!trailing) {
+    trailing = inflight.then(() => {
+      trailing = null;
+      const hint = trailingLoggedOut;
+      trailingLoggedOut = false;
+      return runCheck(hint);
+    });
+  }
+  return trailing;
+}
+
+function runCheck(loggedOutElsewhere: boolean): Promise<void> {
+  const seq = requestSeq;
   const startedGeneration = generation;
   const wasEnded = view.state === "ended";
   inflight = (async () => {
@@ -159,8 +204,12 @@ export function checkWebSession(loggedOutElsewhere = false): Promise<void> {
     } catch {
       next = null;
     }
-    // 확인 도중 이 탭에서 로그아웃 등으로 세션이 끝났으면 옛 응답을 쓰지 않는다.
-    if (startedGeneration !== generation) return;
+    // 확인 도중 이 탭에서 세션이 끝났거나 새 확인 사유가 생겼으면 옛 응답을 쓰지 않는다.
+    if (startedGeneration !== generation || seq !== requestSeq) {
+      // 버린 확인이 다른 탭 로그아웃 알림이었으면 그 표시는 뒤따르는 확인에 넘긴다.
+      trailingLoggedOut = trailingLoggedOut || loggedOutElsewhere;
+      return;
+    }
     if (next === null) {
       if (view.state === "checking") publish({ state: "unavailable" });
       return;
@@ -237,8 +286,12 @@ export function startWebSession(): () => void {
   };
   const onPageShow = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
-    // 뒤로 가기 캐시에서 돌아온 화면은 서버 확인 전까지 데이터를 가린다.
-    if (view.state !== "ended") publish(CHECKING);
+    // 뒤로 가기 캐시에서 돌아온 화면은 서버 확인 전까지 데이터를 가리고, 멈춰 있던
+    // 읽기·다단계 작업과 캐시를 무효화한다.
+    if (view.state !== "ended") {
+      invalidateWebSessionData();
+      publish(CHECKING);
+    }
     void checkWebSession();
   };
   window.addEventListener("focus", recheck);

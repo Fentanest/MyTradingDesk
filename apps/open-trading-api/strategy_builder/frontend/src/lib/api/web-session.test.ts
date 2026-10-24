@@ -6,12 +6,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { apiGet, apiPost } from "./client";
 import {
   checkWebSession,
+  endWebSession,
   getWebSessionView,
   logoutWebSession,
+  registerWebSessionCache,
   reportWebSessionSuspect,
   settleWebSessionMutations,
   startWebSession,
 } from "./web-session";
+import { collectOfficialCalendarNow } from "./system-status";
+import { lockOrderResult, readOrderResultLock } from "../../components/markets/shared/desk/order-result-lock";
 import { SessionProvider } from "../../components/session/SessionProvider";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -52,7 +56,16 @@ test("AUTH-04 세션 확인·거절 구분·늦은 응답·로그아웃 경쟁",
     if (url.endsWith("/api/broker")) return Response.json({ code: "unauthorized", message: "증권사 인증 실패", details: null }, { status: 401 });
     if (url.endsWith("/api/expired")) return Response.json({ code: "session_required", message: "인증 필요", details: null }, { status: 401 });
     if (url.endsWith("/api/late")) { await late.promise; return Response.json({ rows: ["old"] }); }
-    if (url.endsWith("/api/write")) { await write.promise; return Response.json({ accepted: true }); }
+    if (url.endsWith("/api/write")) {
+      // Headers arrive at once; the body (an indeterminate order result) only on release.
+      const stream = new ReadableStream<Uint8Array>({ start(controller) {
+        void write.promise.then(() => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ code: "result_indeterminate", message: "주문 결과 미확정", details: null })));
+          controller.close();
+        });
+      } });
+      return new Response(stream, { status: 504, headers: { "content-type": "application/json" } });
+    }
     throw new Error(`unexpected ${url}`);
   };
 
@@ -64,12 +77,13 @@ test("AUTH-04 세션 확인·거절 구분·늦은 응답·로그아웃 경쟁",
   // Broker 401 is not a WTS session rejection: no status check.
   await assert.rejects(apiGet("/api/broker"), (error: { statusCode?: number }) => error.statusCode === 401);
   assert.equal(statusCalls, 1);
-  // Stream closes from several sockets collapse into one status request.
+  // A burst of stream closes costs one check plus at most one trailing check (F1-R1).
   reportWebSessionSuspect();
   reportWebSessionSuspect();
-  await until(() => statusCalls === 2);
+  reportWebSessionSuspect();
+  await until(() => statusCalls === 3);
   await tick();
-  assert.equal(statusCalls, 2);
+  assert.equal(statusCalls, 3);
 
   // A read started in this session, then a WTS session_required -> status says ended.
   const lateRead = apiGet("/api/late");
@@ -90,20 +104,67 @@ test("AUTH-04 세션 확인·거절 구분·늦은 응답·로그아웃 경쟁",
   const gate = deferred();
   statusGate = gate.promise;
   const staleCheck = checkWebSession();
-  const pendingWrite = apiPost<{ accepted: boolean }>("/api/write", { order: "stub" });
+  // F1-R2: the caller records the uncertain result in its own catch (like the order panel).
+  let lockRecorded = false;
+  const pendingWrite = apiPost<{ accepted: boolean }>("/api/write", { order: "stub" })
+    .catch((error: { statusCode?: number }) => { lockRecorded = error.statusCode === 504; });
   assert.equal(await logoutWebSession(false), true);
   assert.equal(logoutHeaders[0]?.get("x-wts-request"), "1");
   gate.release();
   await staleCheck;
   assert.deepEqual(getWebSessionView(), { state: "ended", reason: "logout" });
-  // The write is not aborted or discarded: its result still reaches the caller.
+  // F1-R2: logout navigation waits for the body and the caller's handling, with no time limit;
+  // the sent write is neither aborted nor resent.
   let settled = false;
-  const settling = settleWebSessionMutations(5_000).then(() => { settled = true; });
-  await tick();
+  const settling = settleWebSessionMutations().then(() => { settled = true; });
+  await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(settled, false);
   write.release();
-  assert.deepEqual(await pendingWrite, { accepted: true });
   await settling;
+  assert.equal(lockRecorded, true);
+  await pendingWrite;
+});
+
+// The next two tests continue the same module session (ended above).
+test("AUTH-04-F1 R3 챌린지를 받는 동안 세션이 바뀌면 실행 단계를 보내지 않는다", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const challenge = deferred();
+  let collectSent = false;
+  let afterEndSent = false;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url === "/auth/status") return Response.json({ configured: true, authenticated: true, expires_at: "2099-01-01T00:00:00Z" });
+    if (url.endsWith("/api/system/ops/challenges")) { await challenge.promise; return Response.json({ challenge_id: "f1-challenge" }); }
+    if (url.endsWith("/api/system/ops/official-calendar/collect")) { collectSent = true; return Response.json({ result_class: "success" }); }
+    if (url.endsWith("/api/after-end")) { afterEndSent = true; return Response.json({}); }
+    throw new Error(`unexpected ${url}`);
+  };
+  await checkWebSession();
+  assert.equal(getWebSessionView().state, "authenticated");
+  const operation = collectOfficialCalendarNow("f1-calendar");
+  await tick();
+  // Session ends, then another tab logs in again: this tab is authenticated with a new cookie.
+  endWebSession("logout");
+  // Any not-yet-sent write is refused while this tab knows the session ended.
+  await assert.rejects(apiPost("/api/after-end", {}), { name: "AbortError" });
+  assert.equal(afterEndSent, false);
+  await checkWebSession();
+  assert.equal(getWebSessionView().state, "authenticated");
+  challenge.release();
+  await assert.rejects(operation, { name: "AbortError" });
+  assert.equal(collectSent, false);
+});
+
+test("AUTH-04-F1 N1 세션 종료는 등록 캐시를 지우고 주문 미확정 잠금은 남긴다", () => {
+  let cache: string[] | null = ["acct-row"];
+  registerWebSessionCache(() => { cache = null; });
+  const key = "desk-order-result:f1";
+  lockOrderResult(key);
+  assert.equal(getWebSessionView().state, "authenticated");
+  endWebSession("expired");
+  assert.equal(cache, null);
+  assert.ok(readOrderResultLock(key) > 0);
 });
 
 test("AUTH-04 초기 판정 전에는 데이터 화면을 그리지 않는다", () => {
