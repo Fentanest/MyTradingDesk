@@ -9,15 +9,19 @@ import net from "node:net";
 import path from "node:path";
 
 const root = path.resolve(__dirname, "../../..");
-const artifacts = path.join(root, ".sol-logs/AUTH-06/browser");
+let artifacts: string;
 const origin = "https://127.0.0.1:18443";
 const password = "a".repeat(64); // fixed synthetic fixture input, never an operator file
 let server: ChildProcess;
 // Auth bodies/cookies must not enter trace, video or failed screenshots.
 test.use({ ignoreHTTPSErrors: true, trace: "off", video: "off", screenshot: "off", serviceWorkers: "block" });
-test.beforeAll(async () => {
+test.beforeAll(async ({}, info) => {
   test.setTimeout(120_000);
-  mkdirSync(artifacts, { recursive: true });
+  artifacts = info.outputPath("fixture");
+  const tmp = path.join(artifacts, "tmp");
+  const cache = path.join(artifacts, "go-cache");
+  mkdirSync(tmp, { recursive: true });
+  mkdirSync(cache, { recursive: true });
   await new Promise<void>((resolve, reject) => {
     const probe = net.createServer();
     probe.once("error", reject);
@@ -26,7 +30,7 @@ test.beforeAll(async () => {
   const binary = path.join(artifacts, "browser-fixture");
   const build = spawnSync("go", ["build", "-o", binary, path.join(root, "tests/fixtures/web_session/browser.go")], {
     cwd: path.join(root, "apps/open-trading-api/api-gateway-go"),
-    env: { ...process.env, GOPROXY: "off", GOSUMDB: "off", CGO_ENABLED: "0", GOCACHE: path.join(root, ".sol-logs/AUTH-06/nginx/cache"), GOTMPDIR: path.join(root, ".sol-logs/AUTH-06/tmp") }, encoding: "utf8",
+    env: { ...process.env, GOPROXY: "off", GOSUMDB: "off", CGO_ENABLED: "0", GOCACHE: cache, GOTMPDIR: tmp }, encoding: "utf8",
   });
   writeFileSync(path.join(artifacts, "build.log"), build.stdout + build.stderr);
   expect(build.status, "offline browser fixture build").toBe(0);
@@ -43,7 +47,7 @@ test.afterAll(async () => {
   rmSync(path.join(artifacts, "operator-fixture"), { force: true });
 });
 
-async function isolate(context: BrowserContext, stats: { external: number; upstreamApi: number; blockedLocalData: number }) {
+async function isolate(context: BrowserContext, stats: { external: number; blockedLocalData: number }) {
   await context.routeWebSocket("**/*", socket => socket.close());
   await context.route("**/*", route => {
     const url = new URL(route.request().url());
@@ -58,7 +62,6 @@ async function isolate(context: BrowserContext, stats: { external: number; upstr
       // Browser data requests end here. No broker/order URL reaches an HTTP server.
       return route.fulfill({ status: 503, contentType: "application/json", body: '{"code":"fixture_unavailable"}' });
     }
-    if (url.pathname === "/api/fixture") stats.upstreamApi++;
     return route.continue();
   });
 }
@@ -80,7 +83,7 @@ async function logout(page: Page, all = false) {
 
 test("HTTPS 로그인·탭/새로고침·logout/all·만료·설정 안내", async ({ page, context, browser }, info) => {
   test.setTimeout(90_000);
-  const stats = { external: 0, upstreamApi: 0, blockedLocalData: 0 };
+  const stats = { external: 0, blockedLocalData: 0 };
   await isolate(context, stats);
   const posts: string[] = [];
   context.on("request", request => {
@@ -151,10 +154,11 @@ test("HTTPS 로그인·탭/새로고침·logout/all·만료·설정 안내", asy
     // No automatic login/write retries after failure, logout or expiry.
     expect(posts).toEqual(["/auth/login", "/auth/login", "/auth/logout", "/auth/login", "/auth/logout-all", "/auth/login"]);
     expect(stats.external).toBe(0);
-    expect(stats.upstreamApi).toBe(0);
     await page.screenshot({ path: path.join(artifacts, `${info.project.name}-setup.png`) });
   } finally {
     await other.close();
-    writeFileSync(path.join(artifacts, `${info.project.name}-network.json`), JSON.stringify({ ...stats, authPosts: posts, brokerCalls: 0, orderUrlCalls: 0 }, null, 2));
+    // Only observed browser events: broker/order sends are not measured here.
+    // The former upstreamApi counted an unused fixture URL, not upstream traffic.
+    writeFileSync(path.join(artifacts, `${info.project.name}-network.json`), JSON.stringify({ ...stats, authPosts: posts }, null, 2));
   }
 });
