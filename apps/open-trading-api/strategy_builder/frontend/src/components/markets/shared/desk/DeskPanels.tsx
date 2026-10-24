@@ -258,7 +258,7 @@ function DeskWatchlistSidebarImpl({
             : <DeskEmptyNote subject="구독 종목" status={status} align="left" style={{ padding: "var(--ds-space-md) 0" }} />}
         </div>
       )}
-      {items && status.phase === "failed" && <p className="ds-data-sm" role="status">시세를 불러오지 못했습니다. 잠시 후 다시 시도합니다.</p>}
+      {items && status.phase === "failed" && <p className="ds-data-sm" role="status">목록 조회 실패{items.length > 0 ? " · 이전 목록" : ""}</p>}
       {items && items.length === 0 && (
         <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           구독 중인 종목이 없습니다

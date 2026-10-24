@@ -109,8 +109,9 @@ test.describe("U2 보유종목·TWR", () => {
     await expect(page.getByText("삼성전자", { exact: false })).toBeVisible();
     await expect(page.getByText("Apple", { exact: false })).toBeVisible();
     await expect(page.getByTestId("portfolio-twr-chart")).toBeVisible();
-    await expect(page.getByTestId("portfolio-freshness")).toContainText("2026-09-02T20:10:30Z");
-    await expect(page.getByTestId("portfolio-automatic-capture")).toContainText("일별 자동 기록");
+    await expect(page.getByTestId("portfolio-freshness")).toContainText("2026-09-03 05:10 KST");
+    await expect(page.getByTestId("portfolio-automatic-capture")).toContainText("조회 완료 2계좌");
+    await expect(page.getByTestId("portfolio-automatic-capture")).toContainText("수익률 기록 · 기록 확인 필요");
     await expect(page.getByTestId("portfolio-public-return-chart")).toBeVisible();
     await expect(page.getByLabel("Operator token")).toHaveCount(0);
     await expect(page.getByText("실전", { exact: true }).first()).toBeVisible();

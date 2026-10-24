@@ -3,7 +3,8 @@ import { expect, test } from "../support/n13-offline";
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:13211";
 type Failure = "network" | "503" | "present_false";
 
-const bookResponse = () => ({ orderbooks: [{
+const bookResponse = () => ({ market: "kr", quote_axis: "unified", orderbooks: [{
+  quote_axis: "unified", price_date: "2026-09-25", quoted_at: "2026-09-25T00:00:00Z", source: "feed_snapshot", kind: "snapshot", display_only: true, query_failed: false,
   stock_code: "005930", present: true, market: "UN", recv_ts: Date.now(),
   ask_prices: [72500], ask_volumes: [5], bid_prices: [72400], bid_volumes: [4],
   total_ask_volume: 5, total_bid_volume: 4,
@@ -95,13 +96,14 @@ async function expectAuction(page: import("@playwright/test").Page) {
 
 for (const failure of ["network", "503", "present_false"] as const) {
   for (const state of ["fresh_sse", "retained", "absent"] as const) {
-    test(`OS-1 on ${failure} × ${state}`, async ({ page }) => {
+    test(`OS-1 on ${failure} × ${state}`, async ({ page, isMobile }) => {
       test.setTimeout(90_000);
       await installAuction(page, true);
       if (state === "fresh_sse") await installFreshSse(page);
       else await installQuietSse(page);
       const fail = await installBookFailure(page, failure, state === "retained");
-      await page.goto(`${gateway}/markets`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${gateway}/trading/markets`, { waitUntil: "domcontentloaded" });
+      if (isMobile) { await page.locator("button[data-desk-symbol]").first().click(); await page.getByRole("button", { name: "호가", exact: true }).click(); }
       if (state === "retained") {
         await expect(page.locator('[data-desk-orderbook-source="rest-fallback"]')).toBeVisible();
         fail();
@@ -118,11 +120,12 @@ for (const failure of ["network", "503", "present_false"] as const) {
       }
     });
   }
-  test(`OS-1 off ${failure} retains failure display`, async ({ page }) => {
+  test(`OS-1 off ${failure} retains failure display`, async ({ page, isMobile }) => {
     await installAuction(page, false);
     await installQuietSse(page);
     await installBookFailure(page, failure, false);
-    await page.goto(`${gateway}/markets`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${gateway}/trading/markets`, { waitUntil: "domcontentloaded" });
+      if (isMobile) { await page.locator("button[data-desk-symbol]").first().click(); await page.getByRole("button", { name: "호가", exact: true }).click(); }
     await expect(page.locator(".ds-card-head").filter({ hasText: /^호가/ }).locator(".ds-badge").first()).toHaveText("조회 실패");
     await expect(page.locator("[data-desk-orderbook-source]")).toHaveCount(0);
     await expect(page.locator("[data-auction-note]")).toHaveCount(0);

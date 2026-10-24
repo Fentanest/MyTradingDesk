@@ -197,12 +197,13 @@ async function installPortfolioFixtures(page: Page, projectionBodies: unknown[])
       expect(body.accounts.every(account=>account.prices.every((price) => Number.isFinite(Number(price.price)) && Number(price.price) > 0))).toBeTruthy();
       const accountHoldings = holdings;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "success", data: {
-        schema_version:2,holding_generation:dto.holding_generation,valuation_generation:"c".repeat(64),venue_axis:"UN",native_currency_totals:unavailableTotals(),account_valuations:dto.valuations.map(v=>({account_ref:v.account_ref,broker:v.broker,native_currency_totals:v.native_currency_totals})),
+        schema_version:2,holding_generation:dto.holding_generation,valuation_generation:"c".repeat(64),venue_axis:"UN",valuation_basis:"server_display_price_vector",next_revaluation_at:null,recalc_identity:"n13-fixture-revaluation",native_currency_totals:unavailableTotals(),account_valuations:dto.valuations.map(v=>({account_ref:v.account_ref,broker:v.broker,native_currency_totals:v.native_currency_totals})),
         calculated_at: "2026-09-07T01:00:01Z",
         projection_as_of: "2026-09-07T01:00:01Z",
         pricing_revision: "n13-pricing-fixture",
         projections: accountHoldings.map((holding) => ({
- account_ref:holding.account_ref,broker:holding.broker,native:holding.native,liquidation_cost:metric(null),applied_venue:"",missing_venue:"",assumption_kind:holding.symbol==="111111"?"conservative_max":"",missing_venue_reason:"",
+ account_ref:holding.account_ref,broker:holding.broker,native:holding.native,liquidation_cost:metric(afterCost[String(holding.symbol)]==null?null:String(Number(holding.native.gross_profit_loss.amount)-Number(holding.native.purchase_amount.amount)*Number(afterCost[String(holding.symbol)])/100)),
+ quoted_at:"2026-09-07T01:00:00Z",observed_at:"2026-09-07T01:00:01Z",price_date:holding.market==="kr"?"2026-09-07":"2026-09-06",source:"feed_snapshot",axis:holding.market==="kr"?"UN":"regular",day_change_direction:holding.unrealized_price_return_pct==null?"unknown":Number(holding.unrealized_price_return_pct)>0?"up":Number(holding.unrealized_price_return_pct)<0?"down":"flat",applied_venue:"",missing_venue:"",assumption_kind:holding.symbol==="111111"?"conservative_max":"",missing_venue_reason:"",
           market: holding.market,
           symbol: holding.symbol,
           projection_price: String(holding.current_price),
@@ -383,7 +384,7 @@ test("U2/U3 KRW·USD 네 열은 표시 의미와 정확한 제세금 라벨을 �
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(`${gateway}/trading/portfolio`, { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("portfolio-holdings-table").locator("thead th")).toHaveText([
-    "증권사", "시장·종목", "수량", "평균매입가", "현재가", "매입가액", "평가액", "평가손익", "미실현 수익률",
+    "증권사", "종목", "수량", "평균매입가", "현재가", "매입가액", "평가액", "평가손익", "수익률",
   ]);
   await expect(page.getByRole("checkbox", { name: "제세금 반영", exact: true })).toBeVisible();
   await expect(page.getByText("미실현 수익률에 제세금 반영", { exact: true })).toHaveCount(0);
@@ -396,32 +397,38 @@ test("U2/U3 KRW·USD 네 열은 표시 의미와 정확한 제세금 라벨을 �
   for (const symbol of ["444444", "AUN"]) {
     const cells = page.locator("tbody tr").filter({ hasText: symbol }).locator("td");
     for (const index of [4, 5, 6, 7, 8]) await expect(cells.nth(index)).not.toHaveClass(/\bds-(up|down|flat)\b/);
-    await expect(cells.nth(5)).toContainText(symbol==="444444"?"0 KRW":"—");
+    await expect(cells.nth(5)).toContainText(symbol==="444444"?"0원":"—");
   }
   const krwPurchaseRow = page.locator("tbody tr").filter({ hasText: "111111" });
-  await expect(krwPurchaseRow.locator("td").nth(5)).toContainText("200 KRW");
-  await expect(krwPurchaseRow.locator("td").nth(6)).toContainText("240 KRW");
+  await expect(krwPurchaseRow.locator("td").nth(5)).toContainText("200원");
+  await expect(krwPurchaseRow.locator("td").nth(6)).toContainText("240원");
   const usdPurchaseRow = page.locator("tbody tr").filter({ hasText: "AUP" });
-  await expect(usdPurchaseRow.locator("td").nth(5)).toContainText("200 USD");
-  await expect(usdPurchaseRow.locator("td").nth(6)).toContainText("240 USD");
-  await expect(page.getByText("1,000,000원", { exact: true })).toBeVisible();
+  await expect(usdPurchaseRow.locator("td").nth(5)).toContainText("200.00 USD");
+  await expect(usdPurchaseRow.locator("td").nth(6)).toContainText("240.00 USD");
+  await expect(page.getByTestId("portfolio-native-KRW")).toContainText("—");
+  await expect(page.getByTestId("portfolio-native-KRW")).not.toContainText("1,000,000");
   await expect(page.getByTestId("portfolio-twr-chart")).toBeVisible();
-  await expect.poll(() => projectionBodies.length).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => projectionBodies.length).toBeGreaterThanOrEqual(1);
 
+  const beforeAfterCost = projectionBodies.length;
   await page.getByRole("checkbox", { name: "제세금 반영", exact: true }).check();
+  await expect.poll(() => projectionBodies.length).toBeGreaterThan(beforeAfterCost);
   const reversal = page.locator("tbody tr").filter({ hasText: "111111" });
   const up = await resolvedTokenColor(reversal, "--ds-up");
   const down = await resolvedTokenColor(reversal, "--ds-down");
-  for (const index of [4, 6, 7]) await expect(reversal.locator("td").nth(index)).toHaveCSS("color", up);
-  await expect(reversal.locator("td").nth(5)).not.toHaveClass(/\bds-(up|down|flat)\b/);
+  for (const index of [4, 6]) await expect(reversal.locator("td").nth(index)).toHaveCSS("color", up);
+  await expect(reversal.locator("td").nth(7)).not.toHaveClass(/\bds-(up|down|flat)\b/);
   await expect(reversal.locator("td").nth(8)).toHaveCSS("color", down);
-  await expect(reversal.locator("td").nth(8)).toContainText("-2.50%");
+  await expect(reversal.locator("td").nth(8)).toContainText("-5원");
+  await expect(reversal.locator("td").nth(5)).not.toHaveClass(/\bds-(up|down|flat)\b/);
+  await expect(reversal.locator("td").nth(9)).toHaveCSS("color", down);
+  await expect(reversal.locator("td").nth(9)).toContainText("-2.50%");
   expect(dto.valuations.map((item) => item.nav_krw)).toEqual([1_000_000, 2_000_000]);
 
   await page.screenshot({ path: path.join(artifacts, `n13-u2-${testInfo.project.name}-dark-after-cost.png`), fullPage: false });
   await toggleWorkspaceTheme(page);
   await expectTheme(page, "light");
-  await expect(reversal.locator("td").nth(8)).toHaveCSS("color", await resolvedTokenColor(reversal, "--ds-down"));
+  await expect(reversal.locator("td").nth(9)).toHaveCSS("color", await resolvedTokenColor(reversal, "--ds-down"));
   saveArtifact(testInfo, "portfolio-projection-bodies", projectionBodies);
 });
 
@@ -446,7 +453,7 @@ test("U5 빌더의 hero·YAML·조건 패널과 열린 menu·toast가 저장 테
     await probe.getByRole("button", { name: /단순 이동평균/ }).first().click();
     await probe.getByRole("tab", { name: /진입 조건/ }).click();
     await probe.getByRole("button", { name: "빠른 추가 패널 토글" }).click();
-    await probe.getByRole("button", { name: /^YAML (펼치기|접기)$/ }).click();
+    await probe.getByRole("button", { name: isMobile ? "전략 파일(YAML) 보기" : /^YAML (펼치기|접기)$/ }).click();
 
     const hero = probe.getByTestId("builder-theme-hero");
     const yaml = probe.getByTestId("builder-yaml-surface");
@@ -630,11 +637,16 @@ test("U4 module cache·drag/reset·저장 차단과 긴 안내 증감은 선호/
     await page.goto(`${gateway}/trading/markets`, { waitUntil: "domcontentloaded" });
     return;
   }
+  // This case exercises pointer/storage behaviour; keep the actual separator
+  // inside the viewport. The preceding geometry matrix covers short viewports.
+  await page.setViewportSize({ width: 1440, height: 1600 });
   await seedLocalStorage(page, { "ds-rsz:ds:kr:rail-orderbook": "200", "ds-rsz:ds:us:rail-orderbook": "600" });
   await openDesk(page, "kr");
   const box = page.locator(".ds-rsz--content-minimum").first();
   const handle = box.locator(".ds-rsz-handle");
   const initial = await orderbookMeasurement(page);
+  await handle.scrollIntoViewIfNeeded();
+  await expect(handle).toBeInViewport({ ratio: 1 });
   const handleRect = await handle.boundingBox();
   expect(handleRect).not.toBeNull();
   if (handleRect) {
@@ -657,11 +669,12 @@ test("U4 module cache·drag/reset·저장 차단과 긴 안내 증감은 선호/
   await expect(box).toHaveAttribute("data-desk-preferred-height", String(draggedPreferred));
   const krReentry = await orderbookMeasurement(page);
   await handle.dblclick();
-  await expect(box).toHaveAttribute("data-desk-preferred-height", "420");
+  await expect(box).toHaveAttribute("data-desk-preferred-height", "360");
   const reset = await orderbookMeasurement(page);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("ds-rsz:ds:kr:rail-orderbook"))).toBeNull();
 
   const blocked = await context.newPage();
+  await blocked.setViewportSize({ width: 1440, height: 1600 });
   await blocked.addInitScript(() => {
     localStorage.setItem("ds-rsz:ds:kr:rail-orderbook", "200");
     const original = Storage.prototype.setItem;
@@ -673,6 +686,7 @@ test("U4 module cache·drag/reset·저장 차단과 긴 안내 증감은 선호/
   await openDesk(blocked, "kr");
   const blockedBox = blocked.locator(".ds-rsz--content-minimum").first();
   const blockedHandle = blockedBox.locator(".ds-rsz-handle");
+  await orderbookMeasurement(blocked);
   await blockedHandle.scrollIntoViewIfNeeded();
   const blockedHandleRect = await blockedHandle.boundingBox();
   expect(blockedHandleRect).not.toBeNull();

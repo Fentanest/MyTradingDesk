@@ -26,6 +26,7 @@ async function fixture(page: Page, provider = "ls", market = "kr"): Promise<Fixt
       const asOf = Math.floor(Date.parse("2026-09-04T14:00:00Z") / 1000);
       return route.fulfill(json({ schema_version: 1, market: "us", exchange: url.searchParams.get("exchange") ?? "NAS", state: "open", reason: "mock_regular", as_of: asOf, valid_until: asOf + 30, active_session: "regular", trading_date: "2026-09-04", session_start_ts: asOf - 60, calendar_state: "confirmed_open", basis: "confirmed", slot_generation: "a".repeat(64), calendar_generation: "b".repeat(64), authority_generation: "c".repeat(64) }));
     }
+    if (path.endsWith("/symbols/overseas/search")) return route.fulfill(json({ items: [{ symbol: "AAPL", name: "Apple", exchange: "NAS" }] }));
     if (path.endsWith("/watchlists/overseas")) return route.fulfill(json({ status: "success", data: { configured: true, market: "overseas", count: 1, entries: [{ symbol: "AAPL", name: "Apple", exchange: "NAS" }] } }));
     if (path.endsWith("/inquire-psamount")) return route.fulfill(json({ rt_cd: "0", output: { ovrs_ord_psbl_amt: "1000000", max_ord_psbl_qty: "100" } }));
     if (path.endsWith("/auth/status")) return route.fulfill(json({ authenticated: true, mode: "prod", hts_id: "mock", cooldown_remaining: 0 }));
@@ -56,14 +57,14 @@ async function openTicket(page: Page, mobile: boolean, market = "kr") {
 async function submit(page: Page) { await page.getByRole("button", { name: "주문 전송", exact: true }).click(); }
 function zeroSends(f: Fixture) { expect(f.real, "실주문=0 키움=0 LS/KIS 실전송=0").toBe(0); expect([...f.api].filter((url) => !f.mocked.has(url)), "all API requests mocked").toEqual([]); }
 
-test("확인 항목·동일 스냅샷·당일 생략·서버 경계 재확인", async ({ page, isMobile }) => {
+test("확인 항목·동일 스냅샷·당일 생략·서버 경계 재확인", async ({ page, isMobile }, info) => {
   const f = await fixture(page); try {
     await openTicket(page, isMobile); await submit(page);
     const dialog = page.getByRole("dialog", { name: "신규 주문 확인", exact: true }); await expect(dialog).toBeVisible();
     for (const label of ["매수/매도", "수량", "가격", "주문유형", "거래소", "예상 금액"]) await expect(dialog.getByText(label, { exact: true })).toBeVisible();
     await expect(page.getByTestId("order-calendar-basis")).toContainText("규정 기준");
     await expect(dialog.getByText("거래일·세션: 규정 기준",{exact:true})).toBeVisible();
-    await page.screenshot({path:`/tmp/n6-resume/order-confirm-${isMobile ? "mobile" : "desktop"}.png`});
+    await page.screenshot({path:info.outputPath("order-confirm.png")});
     expect(f.sends).toHaveLength(0); await dialog.getByLabel("오늘 다시 묻지 않음").check(); await dialog.getByRole("button", { name: "확인 후 전송" }).click();
     await expect.poll(() => f.sends.length).toBe(1); expect(f.sends[0].venue).toBe(f.previews[0].requested_venue); expect(f.sends[0].quantity).toBe(f.previews[0].quantity); expect(f.sends[0].capability_revision).toBeTruthy();
     await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeEnabled(); await submit(page); await expect.poll(() => f.sends.length).toBe(2); await expect(dialog).toBeHidden();
@@ -173,10 +174,10 @@ for (const snapshotSource of ["daily_close", "feed_snapshot"] as const) test(`${
       await expect(page.locator('[data-desk-selected-code="005930"]')).toBeVisible();
     }
     await expect(page.locator("[data-desk-current-price]")).toContainText("71,300");
-    await expect(page.locator("[data-desk-price-source]")).toContainText(snapshotSource === "daily_close" ? "공식 일봉" : "마지막 체결");
+    await expect(page.locator("[data-desk-price-source]")).toContainText(snapshotSource === "daily_close" ? "일봉 종가" : "마지막 체결");
     // The ordinary quote poll is 70,000, while the visible snapshot is 71,300.
     // Only the poll price may seed this order ticket.
-    await expect(page.getByLabel("가격", { exact: true })).toHaveValue("70000");
+    await expect(page.getByLabel("가격 (원)", { exact: true })).toHaveValue("70,000");
     const proofDir = path.join(artifactDir, "snapshot-order", snapshotSource);
     mkdirSync(proofDir, { recursive: true });
     await page.screenshot({ path: path.join(proofDir, "display-and-order-input.png") });

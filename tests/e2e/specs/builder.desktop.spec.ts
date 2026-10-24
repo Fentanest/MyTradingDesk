@@ -12,13 +12,13 @@ test.describe("정식 전략 빌더 보드", () => {
     await page.goto(builderUrl, { waitUntil: "networkidle" });
     await expect(page.locator(".ds-topbar-title")).toHaveText("전략 빌더");
     await expect(page.getByText("조건 구성 요소", { exact: true })).toBeVisible();
-    await expect(page.getByText(/지표 163종을 조건과 연산으로 조합/)).toBeVisible();
+    await expect(page.getByText(/지표 172종을 조건과 연산으로 조합/)).toBeVisible();
     await expect(page.getByRole("link", { name: /LEAN 백테스터/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "백테스트 실행" })).toHaveCount(0);
     for (const stage of [
       "지표",
       "진입 조건",
-      "트레이딩 스테이지",
+      "보유 중 조건",
       "청산 조건",
       "리스크 관리",
       "전략 정보",

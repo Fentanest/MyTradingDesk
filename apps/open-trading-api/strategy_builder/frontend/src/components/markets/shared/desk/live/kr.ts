@@ -996,6 +996,12 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const code = normalizeDomesticStockCode(ctx.code);
   const response = await getTodayHistoryCacheMinutes(code, ctx.session as "J" | "NX" | "UN", { signal: ctx.signal });
   if (response.error) throw new Error(response.error);
+  // A response without its server date/time cannot describe today's window.
+  // Reject it before the late-response fence, which deliberately retains newer data.
+  if (typeof response.trading_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(response.trading_date)
+    || typeof response.as_of !== "string" || !Number.isFinite(Date.parse(response.as_of))) {
+    throw new Error("당일 분봉 거래일·기준시각 확인 불가");
+  }
   const window = response.window;
   const hasWindow = window?.start_ts != null && window.end_ts != null
     && Number.isFinite(window.start_ts) && Number.isFinite(window.end_ts) && window.end_ts > window.start_ts;
@@ -1011,7 +1017,8 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const missing = previousTs != null && response.continuity?.some((slot) => slot.ts > previousTs && slot.ts <= bar.ts
       && slot.state !== "healthy" && slot.state !== "no_trade");
     return {t:formatKstMinuteEpochSeconds(bar.ts),value:bar.c,volume:bar.v,ts:bar.ts,plotTs,tsEnd,
-      gapBefore:index>0&&(bar.ts-previousTs>180||!!missing)};
+      gapBefore:index>0&&(bar.ts-previousTs>180||!!missing),
+      stale:bar.stale===true,sourceAcquiredAt:bar.source_acquired_at??null};
   });
   return {overlay:{aftermarketSupport:response.aftermarket_support,intradayEvidence:response.intradayEvidence??null,intraday:{points,vwap:volume>0?weighted/volume:null,prevClose:null,
     today:{startTs:hasWindow?window.start_ts:null,endTs:hasWindow?window.end_ts:null,asOf:response.as_of,tradingDate:response.trading_date,

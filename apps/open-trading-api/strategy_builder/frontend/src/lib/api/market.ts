@@ -941,7 +941,7 @@ export interface MinuteCandlesResponse extends SeriesEmptyFacts {
   source: string;
   venue: string;
   period: string;
-  candles: TsOhlcBar[];
+  candles: (TsOhlcBar & { stale?: boolean; source_acquired_at?: string | null })[];
 }
 
 // 딥 히스토리 기본 요청 봉 수. limit 미전달 시 게이트웨이가 최근 3000봉만 돌려줘

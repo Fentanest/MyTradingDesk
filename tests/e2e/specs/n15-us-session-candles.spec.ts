@@ -437,6 +437,14 @@ async function installFixtures(page: Page, periods: string[], state: MissingStat
     const limit = Number(url.searchParams.get("limit") ?? 3000);
     periods.push(period);
     const chart = deskChartForState(period, limit, state.mode);
+    if (url.searchParams.get("validation") === "periodic" && period.endsWith("m")) Object.assign(chart, { periodic_check: {
+      contract: "uc4_periodic_check_v1", state: "full_recompletion", reason: "fixture_recompletion",
+      prior_request_generation: null, prior_api_authority_before: null, request_generation: chart.as_of * 1000000,
+      api_authority_before: chart.as_of, boundary_advanced: true, pages: 1,
+      confirmed_from: chart.range.from_ts, confirmed_to: chart.range.to_ts,
+      corrected: { matched: 0, price_mismatch: 0, api_only: chart.rows.length, prior_only: 0 },
+      newly_authoritative_rows: chart.rows.length, journal_id: "fixture-after-recompletion",
+    } });
     const bars = candlesForState(period, state.mode);
     const formingDaily = state.mode === "forming-daily" && !period.endsWith("m");
     await route.fulfill(json({
@@ -469,6 +477,25 @@ async function installFixtures(page: Page, periods: string[], state: MissingStat
       current_bar_finality: "final",
       cache: { expires_at: 2_000_000_000, client_ttl_sec: 300 },
       candles: bars,
+      ...(formingDaily && url.searchParams.has("forming") ? { session_forming: {
+        contract: "uc2_session_forming_v1", gateway_contract: "uc2_session_forming_v1", schema_version: 1,
+        served_at: fixedNow.getTime() / 1000, served_at_ms: fixedNow.getTime(),
+        identity: { schema: 1, symbol: "AAPL", period: "D", trading_date: "2026-09-04",
+          session_code: "regular", session_start_ts: minuteTs, authority_generation: hash("e") },
+        identity_key: `2026-09-04:regular:${minuteTs}`, discard_previous: true,
+        as_of: fixedNow.getTime() / 1000, request_generation: fixedNow.getTime() / 1000,
+        active_session: "regular", session_state: "open", trading_date: "2026-09-04",
+        next_boundary_ts: minuteTs + 23400, attachment: "eligible", forming_bar: null,
+        state: "unavailable", reason: "provider_captured_at_unreported",
+        bar_kind: "provider_unsettled", price_basis: "official_regular",
+        window_start: minuteTs, window_end: fixedNow.getTime() / 1000,
+        observed_one_minute_count: null, verified_no_trade_count: null, required_prefix_count: null,
+        evidence_generation: null, data_as_of: null, data_as_of_reason: "provider_asof_unknown",
+        observed_at: fixedNow.getTime() / 1000, valid_until: fixedNow.getTime() / 1000 + 600,
+        retry_at: fixedNow.getTime() / 1000 + 600, calendar_generation: hash("d"), slot_generation: hash("c"),
+        diagnostics: null, supply: { source: "g3204", state: "unknown", reason: null,
+          window_id: null, window_start: null, window_end: null, policy_revision: null },
+      } } : {}),
       ...(period.endsWith("m") ? { desk_chart: chart } : {}),
     }));
   });
@@ -527,7 +554,7 @@ async function openDesk(page: Page, isMobile: boolean) {
 async function captureMissingState(page: Page, isMobile: boolean, state: string) {
   const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   const device = isMobile ? "mobile" : "desktop";
-  const screenshot = `/tmp/mtd-w-n15-e2e/${device}/${zone.replaceAll("/", "-")}-w-n15-d-${state}.png`;
+  const screenshot = `${process.env.N13_ARTIFACT_DIR}/n15/${device}/${zone.replaceAll("/", "-")}-w-n15-d-${state}.png`;
   await page.screenshot({ path: screenshot, fullPage: true });
   return screenshot;
 }
@@ -617,12 +644,12 @@ test("N15 A1 desktop/mobile에서 UTC 기간봉과 ET 분봉 라벨을 양방향
   await expect(chart).toHaveAttribute("data-desk-evidence-unavailable-count", "0");
   await expectChartTimeSurfaces(page, Boolean(isMobile), "2026-09-03 09:30", "09:30");
   await expect(page.locator("[data-desk-us-candle-basis-note]")).toHaveText(
-    "확정 봉은 정규장 기준 공식 봉, 오늘 칸은 현재 세션 기준, 분봉은 전 세션",
+    "지난 봉은 정규장 기준 · 오늘은 현재 세션 · 분봉은 모든 세션",
   );
 
-  // Generic 1m receipts never activate the native 60m path.
-  await page.locator('[data-desk-timeframe-option="60m"]').click();
-  await expect(chart).toHaveAttribute("data-desk-chart-timeframe", "60m");
+  // UC-5 permits exact-grid 60m. Generic 1m receipts still cannot activate native 120m.
+  await page.locator('[data-desk-timeframe-option="120m"]').click();
+  await expect(chart).toHaveAttribute("data-desk-chart-timeframe", "120m");
   await expect(chart).toHaveAttribute("data-desk-evidence-unavailable-count", "1");
   const oneMinuteRequestsBeforeWarmHit = requestedPeriods.filter((period) => period === "1m").length;
   await page.locator('[data-desk-timeframe-option="1m"]').click();
@@ -634,9 +661,7 @@ test("N15 A1 desktop/mobile에서 UTC 기간봉과 ET 분봉 라벨을 양방향
   if (!isMobile) {
     const root = page.locator("[data-testid='market-desk']");
     const themeBefore = await root.getAttribute("data-theme");
-    const themeToggle = page.locator(
-      ".ds-board-topbar button.ds-btn--utility, .ds-desk-topbar button.ds-btn--utility",
-    ).first();
+    const themeToggle = page.getByRole("button", { name: themeBefore === "light" ? "다크" : "라이트", exact: true });
     await expect(themeToggle).toBeVisible();
     await clearCanvasTexts(page);
     await themeToggle.click();
@@ -655,7 +680,7 @@ test("N15 A1 desktop/mobile에서 UTC 기간봉과 ET 분봉 라벨을 양방향
   expect(["UTC", "Asia/Seoul", "America/New_York", "Pacific/Kiritimati"]).toContain(zone);
   const device = isMobile ? "mobile" : "desktop";
   const run = (process.env.N15_SCREENSHOT_RUN ?? "run").replaceAll(/[^a-zA-Z0-9_.-]/g, "-");
-  const screenshot = `/tmp/mtd-w-n15-e2e/${device}/${zone.replaceAll("/", "-")}-${run}.png`;
+  const screenshot = `${process.env.N13_ARTIFACT_DIR}/n15/${device}/${zone.replaceAll("/", "-")}-${run}.png`;
   await page.screenshot({ path: screenshot, fullPage: true });
   await testInfo.attach("n15-final-screen", { path: screenshot, contentType: "image/png" });
 });
@@ -688,7 +713,7 @@ test("N15 B/C/F 세션 전환·closed/unknown·경계·공백 상태를 보존�
     const url = response.url();
     return url.includes("/api/markets/overseas/candles/AAPL") && url.includes("period=1m");
   });
-  await page.clock.fastForward(60_000);
+  await page.clock.fastForward(181_000);
   await nextMinutePoll;
   await expect(chart).toHaveAttribute("data-desk-active-session", "after");
   await expect(chart).toHaveAttribute("data-desk-authority-state", "open");
@@ -776,7 +801,7 @@ test("N15 B/C/F 세션 전환·closed/unknown·경계·공백 상태를 보존�
   await expect(chart).toHaveAttribute("data-desk-chart-timeframe", "D");
   await expect(chart).toHaveAttribute("data-desk-session-forming-state", "unavailable");
   await expect(chart).toHaveAttribute("data-desk-session-forming-kind", "provider_unsettled");
-  await expect(page.locator("[data-desk-session-forming]")).toContainText("오늘 · 조회 실패");
+  await expect(page.locator("[data-desk-session-forming]")).toContainText("오늘 칸 · 일봉 취득 시각 미확인 · 값 표시 안 함");
   await testInfo.attach("n15-forming-daily", {
     path: await captureMissingState(page, Boolean(isMobile), "forming-daily"),
     contentType: "image/png",

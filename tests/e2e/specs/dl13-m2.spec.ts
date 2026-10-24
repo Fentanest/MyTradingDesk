@@ -212,7 +212,7 @@ test("M2-STATE: live connections survive rerender, clean across navigation, reco
   }
 });
 
-test("M2-VISUAL: populated KR session changes and portfolio values are captured with their fixtures", async ({ page }) => {
+test("M2-VISUAL: populated KR session changes and portfolio values are captured with their fixtures", async ({ page, isMobile }) => {
   test.setTimeout(90_000);
   mkdirSync(artifacts, { recursive: true });
   records.length = 0;
@@ -239,7 +239,15 @@ test("M2-VISUAL: populated KR session changes and portfolio values are captured 
     const png = path.join(artifacts, `${label}.png`);
     await page.screenshot({ path: png, fullPage: true });
     if (/^kr-(J|NX|UN)-(empty|filled)$/.test(label)) {
+      if (isMobile) await page.getByRole("button", { name: "체결", exact: true }).click();
+      values.tape = await page.locator(".ds-card-head").filter({ hasText: "체결" }).first().locator("..").innerText();
       await page.locator(".ds-card-head").filter({ hasText: "체결" }).first().locator("..").screenshot({ path: path.join(artifacts, `${label}-tape.png`) });
+      if (isMobile) {
+        await page.getByRole("button", { name: "관심 종목으로 돌아가기", exact: true }).click();
+        values.spark = await page.locator("button[data-desk-symbol] svg[role=img]").evaluateAll(nodes => nodes.map(x => ({ label: x.getAttribute("aria-label"), paths: [...x.querySelectorAll("polyline")].map(line => line.getAttribute("points")) })));
+        await page.locator('button[data-desk-symbol="005930"]').click();
+        await page.getByRole("button", { name: "호가", exact: true }).click();
+      }
     }
     observations.push({ label, png, ...values, activeStreams: mock.active() });
     return values;
@@ -304,12 +312,16 @@ test("M2-VISUAL: populated KR session changes and portfolio values are captured 
 
     await page.goto(`${gateway}/trading/markets`, { waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("market-desk")).toBeVisible();
-    await expect(page.locator('[data-desk-selected-code="005930"]')).toBeVisible();
+    if (isMobile) {
+      await page.locator('button[data-desk-symbol="005930"]').click();
+      await expect(page.getByTestId("desk-mobile-symbol")).toBeVisible();
+      await page.getByRole("button", { name: "호가", exact: true }).click();
+    } else await expect(page.locator('[data-desk-selected-code="005930"]')).toBeVisible();
     await expect.poll(() => mock.stats().active).toBeGreaterThan(0);
     const stages: Array<[string, string, number]> = [["J", "정규장", 81001], ["NX", "NXT", 82002], ["UN", "통합", 83003]];
     for (const [market, button, price] of stages) {
       heldRest.add(market); mock.hold(market);
-      await page.getByRole("button", { name: button, exact: true }).click();
+      await page.getByRole(isMobile ? "tab" : "button", { name: button, exact: true }).click();
       await expect.poll(() => mock.active().some(x => x.market === market)).toBe(true);
       const empty = await capture(`kr-${market}-empty`);
       expect(empty.price).toBe("―");
@@ -319,7 +331,9 @@ test("M2-VISUAL: populated KR session changes and portfolio values are captured 
       release(market);
       await expect(page.locator("[data-desk-current-price]").first()).toContainText(price.toLocaleString("ko-KR"));
       await expect.poll(() => page.locator("[data-desk-best-ask-qty]").count()).toBeGreaterThan(0);
+      if (isMobile) await page.getByRole("button", { name: "체결", exact: true }).click();
       await expect.poll(() => page.evaluate(() => [...document.querySelectorAll(".ds-card")].find(el => el.querySelector(".ds-card-head")?.textContent?.trim() === "체결")?.querySelector("tbody")?.textContent ?? "")).toContain(price.toLocaleString("ko-KR"));
+      if (isMobile) await page.getByRole("button", { name: "호가", exact: true }).click();
       await capture(`kr-${market}-filled`);
     }
     const filledSparks = observations.filter(row => /^kr-(J|NX|UN)-filled$/.test(String(row.label)))
@@ -327,26 +341,31 @@ test("M2-VISUAL: populated KR session changes and portfolio values are captured 
     expect(filledSparks).toHaveLength(3);
     expect(filledSparks[0]).not.toBe("[]");
     expect(new Set(filledSparks).size).toBe(1);
+    if (isMobile) await page.getByRole("button", { name: "더보기", exact: true }).click();
     await page.getByRole("button", { name: "종목수급", exact: true }).click();
     const flowRow = page.getByRole("cell", { name: "+12,555" }).locator("..");
     await expect(flowRow).toContainText("-3,555");
     await expect(flowRow).toContainText("+999");
     await capture("kr-flow");
     await flowRow.screenshot({ path: path.join(artifacts, "kr-flow-values.png") });
+    if (isMobile) await page.getByRole("button", { name: "더보기", exact: true }).click();
     await page.getByRole("button", { name: "계좌", exact: true }).click();
     await expect(page.getByText("1,234,567").first()).toBeVisible();
     await capture("kr-account-orders");
+    if (isMobile) await page.getByRole("button", { name: "주문", exact: true }).click();
     await expect(page.getByText("2건", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("체결통보 연결됨")).toBeVisible();
     await page.locator(".ds-card-head").filter({ hasText: "미체결내역" }).locator("..").screenshot({ path: path.join(artifacts, "kr-orders-badge.png") });
+    if (isMobile) await page.getByRole("button", { name: "체결", exact: true }).click();
     await page.locator(".ds-card-head").filter({ hasText: "체결" }).first().locator("..").screenshot({ path: path.join(artifacts, "kr-tape.png") });
+    if (isMobile) await page.getByRole("button", { name: "관심 종목으로 돌아가기", exact: true }).click();
     await page.locator('button[data-desk-symbol="005930"]').screenshot({ path: path.join(artifacts, "kr-spark.png") });
 
     await page.goto(`${gateway}/trading/portfolio`, { waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("portfolio-holding-row")).toHaveCount(2);
     await expect.poll(() => mock.active().filter(x => x.kind === "quote").length).toBe(2);
-    await expect(page.getByTestId("portfolio-holding-row").first()).toContainText("83,003 KRW");
-    await expect(page.getByTestId("portfolio-holding-row").last()).toContainText("252 USD");
+    await expect(page.getByTestId("portfolio-holding-row").first()).toContainText("83,003원");
+    await expect(page.getByTestId("portfolio-holding-row").last()).toContainText("252.00 USD");
     await capture("portfolio-kr-us");
     await page.getByTestId("portfolio-holdings-table").screenshot({ path: path.join(artifacts, "portfolio-two-stream-values.png") });
     expect(projectionRequests.length).toBeGreaterThan(0);

@@ -10,7 +10,7 @@ const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 
 const boards = [
   ["/trading/markets/watchlist", "구독 설정", "market-watchlist"],
-  ["/trading/markets/investor-aggregates", "투자자 집계", "market-investors"],
+  ["/trading/markets/investor-aggregates", "투자자 매매동향", "market-investors"],
 ] as const;
 
 test.describe("정식 위성 보드", () => {

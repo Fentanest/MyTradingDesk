@@ -123,6 +123,7 @@ async function installFixtures(page: Page) {
       }),
     });
   });
+  await page.route("**/api/files/templates/bar-close", route => route.fulfill({ contentType: "application/json", body: JSON.stringify({ success: true, data: { id: "bar-close", name: "봉 마감 전략", yaml: "version: \"1.2\"\nmetadata:\n  name: 봉 마감 전략\nstrategy:\n  id: bar-close\n  indicators: []\n  entry:\n    logic: AND\n    conditions: []\n  exit:\n    logic: AND\n    conditions: []\n  risk: {}\n" } }) }));
   await page.route("**/api/execution/providers", async (route) => {
     await route.fulfill({
       contentType: "application/json",

@@ -285,7 +285,7 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
     await expect(price).toBeVisible();
     const priceBox = await price.locator("xpath=ancestor::tr").boundingBox();
     expect(priceBox?.height).toBeGreaterThanOrEqual(32);
-    const clickedPrice = (await price.innerText()).replaceAll(",", "").trim();
+    const clickedPrice = (await price.innerText()).replace(/[^\d]/g, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     await price.click();
     await expect(ticket).toBeVisible();
     await expect(ticket.getByLabel("가격")).toHaveValue(clickedPrice);
@@ -303,6 +303,7 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
   test("고정 미체결 1행은 정정·취소 확인 시트에서 돌아가며 쓰기를 만들지 않는다", async ({ page }) => {
     const writeCount = await stubDomesticOrders(page, [{
       order_no: "E2E-ORDER-1",
+      order_venue: "KRX",
       org_no: "E2E-ORG-1",
       stock_code: "005930",
       stock_name: "삼성전자",

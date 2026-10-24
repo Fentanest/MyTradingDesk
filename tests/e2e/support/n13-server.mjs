@@ -87,7 +87,7 @@ const RUNTIME_SOURCES = [
 
 if (process.env.N13_OFFLINE_E2E !== "1") throw new Error("N13_OFFLINE_E2E=1 이 필요합니다");
 if (!root || !existsSync(path.join(root, ".git"))) throw new Error("유효한 --root가 필요합니다");
-if (!artifacts.startsWith("/tmp/n13-step1-artifacts") && !artifacts.startsWith(path.join(root, ".sol-logs/UC-2/"))) throw new Error("artifact 경로는 /tmp/n13-step1-artifacts 아래여야 합니다");
+if (!artifacts.startsWith("/tmp/n13-step1-artifacts") && !artifacts.startsWith(path.join(root, ".sol-logs/UC-2/")) && !artifacts.startsWith(path.join(root, ".sol-logs/W-E2E-STALE/"))) throw new Error("artifact 경로는 /tmp/n13-step1-artifacts 아래여야 합니다");
 
 const sourceSelection = assertSourceSelection(root, sourcePhase, expectedHead, expectedTree);
 const runtimeSources = verifyRuntimeSources(root, expectedTree, RUNTIME_SOURCES);

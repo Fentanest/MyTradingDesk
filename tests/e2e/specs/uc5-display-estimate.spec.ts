@@ -190,7 +190,7 @@ test("UC-5 inferred 1m and mixed 5m display, N bars and zone independent timesta
     }
     const value = await readout.textContent();
     if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    if (value?.includes("무거래 분 표시 추정")) { foundEstimate = true; break; }
+    if (value?.includes("표시용 분봉 · 지표에서 제외")) { foundEstimate = true; break; }
   }
   expect(foundEstimate, "an inferred 1m candle must explain its estimate in the real crosshair").toBe(true);
   const beforeZoom = JSON.parse((await canvas.getAttribute("data-desk-visible-logical-range"))!) as { from: number; to: number };
@@ -274,7 +274,7 @@ test("UC-5 socket trade changes an estimate-only 5m candle and its real crosshai
   for (const fraction of [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) {
     const rawX = bounds!.x + bounds!.width * fraction;
     const x = isMobile ? Math.max(30, Math.min(viewport.width - 30, rawX)) : rawX;
-    if ((await hover(x))?.includes("무거래 분 표시 추정")) { estimateX = x; break; }
+    if ((await hover(x))?.includes("표시용 분봉 · 지표에서 제외")) { estimateX = x; break; }
   }
   expect(estimateX, "the estimate-only bucket must appear in the real crosshair").not.toBeNull();
   await page.evaluate(() => {
@@ -286,8 +286,8 @@ test("UC-5 socket trade changes an estimate-only 5m candle and its real crosshai
       recv_ts: Date.parse("2026-09-09T13:36:10Z"), present: true };
     (window as Window & { __uc5QuoteMock?: { emit: (frame: unknown) => void } }).__uc5QuoteMock?.emit(frame);
   });
-  await expect.poll(async () => hover(estimateX!)).toContain("추정 분 포함 1분 · OHLCV는 실거래만");
-  expect(await readout.textContent()).not.toContain("무거래 분 표시 추정");
+  await expect.poll(async () => hover(estimateX!)).toContain("표시용 분봉 포함 1분 · 실거래 기준");
+  expect(await readout.textContent()).not.toContain("표시용 분봉 · 지표에서 제외");
   if (cdp) await cdp.detach();
 });
 

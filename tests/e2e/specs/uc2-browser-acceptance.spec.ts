@@ -5,7 +5,7 @@ import type { Page, Route } from "@playwright/test";
 import { expect, test } from "../support/n13-offline";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
-const shots = path.resolve(__dirname, "../../../.sol-logs/UC-2/shots");
+const shots = path.join(process.env.N13_ARTIFACT_DIR!, "uc2-shots");
 const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 1000;
 const sec = (instant: string) => Date.parse(instant) / 1000;
 const hash = (c: string) => c.repeat(64);
@@ -83,10 +83,10 @@ function candles(s: Scene, period: string, formingRequested: boolean) {
     timezone: "America/New_York", session: "all", session_counts: { regular: bars.length },
     session_exact: true, bar_labeling: "interval_start", total_count: bars.length,
     truncated: false, stale: false, error: "", empty_reason: "", count: bars.length,
-    current_bar_state: bars.length ? "present" : "missing_retryable", current_bar_ts: bars.at(-1)?.ts ?? null,
+    current_bar_state: bars.length ? "present" : "not_expected", current_bar_ts: bars.at(-1)?.ts ?? null,
     expected_bucket: s.date, state_as_of: new Date(s.asOf * 1000).toISOString(),
     retry_at: new Date((s.asOf + 600) * 1000).toISOString(), current_bar_source: "n15-r36b-synthetic",
-    trading_date: s.date, expected_source_axis: "official_regular", live_leg_outcome: bars.length ? "bars" : "no_rows",
+    trading_date: s.date, expected_source_axis: "official_regular", live_leg_outcome: bars.length ? "bars" : "no_row",
     live_leg_rows: bars.length, current_bar_finality: daily && (s.cell === "provider" || s.cell === "seed") ? "forming" : "final",
     // Force a new authoritative D response on each transition in this mock.
     cache: { expires_at: s.asOf - 1, client_ttl_sec: 1 }, candles: bars,
@@ -440,8 +440,8 @@ test("R3-6b D own and retained prefix slots preserve N bars, zoom and official M
   await expect(input).toHaveValue(String(zoomBars));
   const prefix = await consumption();
   expect(visibleCount(prefix.range, 31)).toBe(zoomBars);
-  expect(Math.round(prefix.range.from)).toBe(31 - zoomBars);
-  expect(Math.round(prefix.range.to)).toBe(32);
+  expect(Math.round(prefix.range.from)).toBe(Math.round(zoomed.range.from));
+  expect(Math.round(prefix.range.to)).toBe(Math.round(zoomed.range.to));
   expect(prefix.ma5).toEqual(baseline.ma5);
   expect(prefix.rsi).toEqual(baseline.rsi);
   assertOfficialLines(prefix);
@@ -454,8 +454,10 @@ test("R3-6b D own and retained prefix slots preserve N bars, zoom and official M
   await expect(input).toHaveValue(String(zoomBars));
   await expect.poll(async () => visibleCount((await consumption()).range, 30)).toBe(zoomBars);
   const removed = await consumption();
-  expect(Math.round(removed.range.from)).toBe(30 - zoomBars);
-  expect(Math.round(removed.range.to)).toBe(31);
+  // A zoom away from the tail keeps its viewed dates. A tail view keeps N
+  // when removing the last display slot; its right margin follows that tail.
+  expect(Math.round(removed.range.from)).toBe(zoomed.range.to >= 30 ? 30 - zoomBars : Math.round(prefix.range.from));
+  expect(Math.round(removed.range.to)).toBe(zoomed.range.to >= 30 ? 31 : Math.round(prefix.range.to));
   expect(removed.ma5).toEqual(baseline.ma5);
   expect(removed.rsi).toEqual(baseline.rsi);
   assertOfficialLines(removed);

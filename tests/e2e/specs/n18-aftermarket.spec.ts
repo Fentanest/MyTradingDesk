@@ -55,7 +55,7 @@ test("N18 A1F J/NX/UN 안내와 desktop/mobile light/dark 판정 화면", async 
     await expect(page.getByTestId("domestic-session-label")).toHaveText("KRX + NXT 애프터마켓");
     await expect(page.getByTestId("domestic-session-label")).toHaveAttribute(
       "title",
-      "16:00~20:00 KRX와 NXT 애프터마켓 체결이 함께 진행 중입니다.",
+      "KRX + NXT 애프터마켓",
     );
 	await page.screenshot({
 	  path: path.join(artifactDir, `${testInfo.project.name}-n18-aftermarket-schedule.png`),
@@ -85,14 +85,14 @@ test("N18 A1F J/NX/UN 안내와 desktop/mobile light/dark 판정 화면", async 
         desktopTopbar.getByTestId("domestic-session-label"),
         desktopTopbar.getByTestId("desk-other-market"),
         desktopTopbar.getByRole("link", { name: "투자자 집계", exact: true }),
-        desktopTopbar.getByRole("link", { name: "국민연금", exact: true }),
-        desktopTopbar.getByRole("link", { name: "캔들 적재", exact: true }),
         desktopTopbar.getByRole("button", { name: "설정", exact: true }),
         desktopTopbar.getByRole("link", { name: "AI 분석 에이전트", exact: true }),
       ]) {
         await expect(control).toBeVisible();
         await expect(control).toBeInViewport({ ratio: 1 });
       }
+      await expect(desktopTopbar.getByRole("link", { name: "국민연금", exact: true })).toHaveCount(0);
+      await expect(desktopTopbar.getByRole("link", { name: "캔들 적재", exact: true })).toHaveCount(0);
       expect(await desktopTopbar.evaluate((header) => {
         const bounds = header.getBoundingClientRect();
         return bounds.top >= 0 && bounds.bottom <= window.innerHeight &&
@@ -127,6 +127,8 @@ test("N18 A1F 시행 전·missing·invalid 및 늦은 이전 축 응답은 선�
 
   fixture.supportMode = "missing";
   fixture.tradingDate = "20260914";
+  await page.clock.setSystemTime(new Date("2026-09-14T09:00:00Z"));
+  await page.clock.fastForward(30_001);
   await selectAxis(page, Boolean(isMobile), "정규장");
   await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
 
@@ -151,6 +153,7 @@ test("N18 A1F 시행 전·missing·invalid 및 늦은 이전 축 응답은 선�
 
 test("N18 A1F daily/minute/today의 rows·axis_empty·expired와 지원 안내를 분리", async ({ page, isMobile }) => {
   const fixture = await installN18AftermarketFixture(page);
+  await page.clock.install({ time: new Date("2026-09-14T09:00:00Z") });
   await openDesk(page, Boolean(isMobile));
   await expect(page.locator("[data-desk-chart-count]")).toHaveAttribute("data-desk-chart-count", "2");
   await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
@@ -158,7 +161,7 @@ test("N18 A1F daily/minute/today의 rows·axis_empty·expired와 지원 안내�
   fixture.seriesMode = "axis_empty";
   await selectAxis(page, Boolean(isMobile), "정규장");
   await expect(page.locator("[data-desk-chart-count]")).toHaveAttribute("data-desk-chart-count", "0");
-  await expect(page.locator("[data-desk-chart-empty]")).toContainText("선택 축에 저장된 봉이 없습니다");
+  await expect(page.locator("[data-desk-chart-empty]")).toContainText("선택한 구간의 봉이 없습니다");
   await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
 
   fixture.seriesMode = "rows";
@@ -227,9 +230,9 @@ test("N18 A1F A0 경계·4사 제출 차단과 기존 취소 조작 유지", asy
   expect(fixture.executeCalls).toBe(0);
 });
 
-test("N18 A1F 금리 TR 필수 DATA_GB·paper preflight와 유효 prod query", async ({ page }) => {
+test("N18 A1F 금리 TR 필수 DATA_GB·paper preflight와 유효 prod query", async ({ page, isMobile }) => {
   const fixture = await installN18AftermarketFixture(page);
-  await openDesk(page, false);
+  await openDesk(page, Boolean(isMobile));
   const outcomes = await page.evaluate(async () => {
     const invoke = async (query: string) => {
       const response = await fetch(`/api/domestic-stock/quote/comp-interest?FID_COND_MRKT_DIV_CODE=B&FID_COND_SCR_DIV_CODE=20403&FID_DIV_CLS_CODE=1&FID_DIV_CLS_CODE1=0${query}`);

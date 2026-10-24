@@ -1,7 +1,6 @@
 /** U9 actual candidate UI: numeric epochs, separate stored dates, rejection and
  * selection generations. Existing n13 offline transport/source proof owns builds.
- * Native US Y is unavailable; RS close-only fallback is covered by its real
- * consumer tests and the desk test below, never a synthetic native OHLCV year. */
+ * SW-P14 retains the last trading day's curve and consumes native US Y. */
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "../support/n13-offline";
@@ -17,9 +16,9 @@ for (const flavor of ["trading","watch-live"]) for (const theme of ["light","dar
   await page.goto(`${gateway}/${flavor}/markets/indices`,{waitUntil:"networkidle"});
   await expect(page.locator("html")).toHaveAttribute("data-theme",theme);
   const state=page.getByTestId("indices-data-state"),chart=page.locator(".ds-indices-chart");
-  // c85d1c7b: the stored-day view is gone; an empty intraday shows only the badge.
-  await expect(page.getByText("당일 데이터 없음",{exact:true})).toBeVisible();
-  await expect(chart.locator("[data-series-key]")).toHaveCount(0);
+  await expect(page.getByText("기준일 시세",{exact:true})).toBeVisible();
+  await expect(chart.locator("[data-series-key]")).toHaveCount(2);
+  await expect(chart.locator('[data-series-key="major:kospi"]')).toHaveAttribute("data-series-last-time",String(DAILY+15*3600+30*60-9*3600));
   await page.getByRole("button",{name:"월",exact:true}).click();
   const kospi=chart.locator('[data-series-key="major:kospi"]'),kosdaq=chart.locator('[data-series-key="major:kosdaq"]');
   await expect(kospi).toHaveAttribute("data-price-scale","right");await expect(kosdaq).toHaveAttribute("data-price-scale","left");
@@ -35,10 +34,11 @@ for (const flavor of ["trading","watch-live"]) for (const theme of ["light","dar
   await page.screenshot({path:path.join(capture,`${info.project.name}-${flavor}-${theme}-stored.png`),fullPage:true});
   await page.getByRole("button",{name:/^S&P 500 미국 대형주/}).click();
   await page.getByRole("button",{name:"년",exact:true}).click();
-  await expect(spx).toHaveCount(0);
+  await expect(spx).toHaveAttribute("data-series-last-time",String(DAILY));
+  expect(requests.some(r=>r.includes("index-series/SPX")&&r.includes("timeframe=1y"))).toBe(true);
   await page.getByRole("button",{name:"당일",exact:true}).click();
-  await expect(page.getByText("당일 데이터 없음",{exact:true})).toBeVisible();
-  await expect(chart.locator("[data-series-key]")).toHaveCount(0);
+  await expect(page.getByText("기준일 시세",{exact:true})).toBeVisible();
+  await expect(spx).toHaveAttribute("data-series-last-time",String(Date.parse("2026-09-03T13:45:00Z")/1000));
   expect(requests.filter(r=>r.includes("index-series/SPX")&&r.includes("timeframe=1mo")).length).toBe(1);
   expect(errors).toEqual([]);
  });
@@ -48,8 +48,9 @@ for(const scenario of ["one","empty","conflict","invalid"] as const) {
   const errors:string[]=[];page.on("pageerror",e=>errors.push(e.message));
   await installIndicesFixture(page,{scenario});
   await page.goto(`${gateway}/trading/markets/indices`,{waitUntil:"networkidle"});
-  // c85d1c7b removed the stored-day view; the series scenarios no longer reach the screen.
+  // Quote and chart validity are independent; corrupt series cannot erase the quote.
   await expect(page.getByRole("button",{name:/^KOSPI 코스피 종합/})).toContainText("3,333.00");
+  await expect(page.locator('.ds-indices-chart [data-series-key]')).toHaveCount(scenario==="one"?2:0);
   expect(errors).toEqual([]);
  });
 }
@@ -100,7 +101,7 @@ test("U9 visual absence one and error captures",async({page},info)=>{
   await installIndicesFixture(page,{scenario});
   await page.goto(`${gateway}/trading/markets/indices`,{waitUntil:"networkidle"});
   const state=page.getByTestId("indices-data-state");
-  await expect(page.getByText("당일 데이터 없음",{exact:true})).toBeVisible();
+  await expect(page.getByText(scenario==="normal"||scenario==="one"?"기준일 시세":"당일 데이터 없음",{exact:true})).toBeVisible();
   await state.scrollIntoViewIfNeeded();
   await page.screenshot({path:path.join(capture,`${info.project.name}-${theme}-${scenario}.png`),fullPage:true});
  }

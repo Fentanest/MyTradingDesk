@@ -146,7 +146,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
   }));
   expect(followupEmitted).toBe(true);
   await expect(page.locator("[data-desk-current-price]")).toContainText("72,100");
-  await expect(page.locator("[data-desk-price-source]")).toContainText("LS 실시간");
+  await expect(page.locator("[data-desk-price-source]")).toContainText("실시간");
   if (isMobile) {
     await page.getByRole("button", { name: "체결", exact: true }).click();
   }
@@ -187,7 +187,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
   }));
   expect(reemitted).toBe(true);
   await expect(page.locator("[data-desk-current-price]")).toContainText("72,000");
-  await expect(page.locator("[data-desk-price-source]")).toContainText("LS 실시간");
+  await expect(page.locator("[data-desk-price-source]")).toContainText("실시간");
 
   const screenshotDir = path.join(artifactDir, "screenshots", testInfo.project.name);
   mkdirSync(screenshotDir, { recursive: true });
