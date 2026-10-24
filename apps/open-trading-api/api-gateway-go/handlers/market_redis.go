@@ -96,11 +96,71 @@ func marketRedisCandles(d *Deps) fiber.Handler {
 // 안다. 비용은 접속당 초당 12바이트 수준이라 5초로 줄이는 쪽이 명백히 낫다.
 const sseHeartbeatInterval = 5 * time.Second
 
+const webStreamSessionKey = "wts.web-stream-session"
+
+// Only server-validated handles reach this local. Copy it before Fiber releases
+// the request; neither a stream nor its goroutines may retain the Fiber Ctx.
+// A nil handle is an internal connection with its existing authentication.
+type webStreamSession struct {
+	session   *WebSession
+	now       func() time.Time
+	afterFunc func(time.Duration, func()) func()
+}
+
+func (s *webStreamSession) valid() bool {
+	if s == nil {
+		return true
+	}
+	select {
+	case <-s.session.Done:
+		return false
+	default:
+		return s.session.ExpiresAt.After(s.now())
+	}
+}
+
+// start wakes even an idle stream at its absolute deadline or on revocation.
+// Closing the transport also releases blocked writes/handshakes. stop joins the
+// watcher before Fiber can recycle the connection wrapper or serve another request.
+func (s *webStreamSession) start(closeTransport func()) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if s == nil {
+		return ctx, cancel
+	}
+	afterFunc := s.afterFunc
+	if afterFunc == nil {
+		afterFunc = func(d time.Duration, f func()) func() {
+			timer := time.AfterFunc(d, f)
+			return func() { timer.Stop() }
+		}
+	}
+	stopTimer := afterFunc(s.session.ExpiresAt.Sub(s.now()), cancel)
+	finished, exited := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(exited)
+		select {
+		case <-finished:
+			return
+		case <-s.session.Done:
+		case <-ctx.Done():
+		}
+		cancel()
+		closeTransport()
+	}()
+	return ctx, func() {
+		close(finished)
+		stopTimer()
+		cancel()
+		<-exited
+	}
+}
+
 // sseStream is the per-connection writer state serveSSE hands to its run
 // callback: Emit/Ping serialize all frame writes on the body-stream goroutine
 // and report `false` once the client disconnected (a write or Flush failed).
 type sseStream struct {
-	w *bufio.Writer
+	w       *bufio.Writer
+	session *webStreamSession
 	// Heartbeat fires every sseHeartbeatInterval; run loops select on it and
 	// call Ping.
 	Heartbeat <-chan time.Time
@@ -111,9 +171,15 @@ type sseStream struct {
 // fail to marshal are skipped (returns true, keep looping). Returns false when
 // the client disconnected.
 func (s *sseStream) Emit(event string, payload any) bool {
+	if !s.session.valid() {
+		return false
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return true
+	}
+	if !s.session.valid() {
+		return false
 	}
 	if event == "" {
 		if _, err := fmt.Fprintf(s.w, "data: %s\n\n", data); err != nil {
@@ -147,6 +213,9 @@ func (s *sseStream) Emit(event string, payload any) bool {
 //
 // `t` 는 epoch 밀리초(절대 시각)다 — 달력값을 뽑지 않으므로 존과 무관하다.
 func (s *sseStream) Ping() bool {
+	if !s.session.valid() {
+		return false
+	}
 	if _, err := fmt.Fprintf(s.w, "event: hb\ndata: {\"t\":%d}\n\n", time.Now().UnixMilli()); err != nil {
 		return false
 	}
@@ -173,21 +242,26 @@ func serveSSEWithHeartbeat(c *fiber.Ctx, interval time.Duration, run func(ctx co
 	c.Set("Content-Type", "text/event-stream")
 	// no-transform: Next.js 프록시의 gzip 압축(=버퍼링)을 막는다 — X-Accel-Buffering은
 	// nginx 전용이라 Next compression에는 안 먹고, no-transform은 honor된다.
-	c.Set("Cache-Control", "no-cache, no-transform")
+	c.Set("Cache-Control", "no-store, no-transform")
 	c.Set("Connection", "keep-alive")
 	c.Set("X-Accel-Buffering", "no") // disable proxy buffering (nginx)
+	session, _ := c.Locals(webStreamSessionKey).(*webStreamSession)
+	conn := c.Context().Conn()
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		ctx, stop := session.start(func() { _ = conn.Close() })
+		defer stop()
 		heartbeat := time.NewTicker(interval)
 		defer heartbeat.Stop()
+		if !session.valid() {
+			return
+		}
 		if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
 			return
 		}
 		if w.Flush() != nil {
 			return
 		}
-		run(ctx, &sseStream{w: w, Heartbeat: heartbeat.C})
+		run(ctx, &sseStream{w: w, Heartbeat: heartbeat.C, session: session})
 	})
 	return nil
 }
@@ -210,7 +284,9 @@ func marketRedisStream(d *Deps) fiber.Handler {
 		// `?market=` 이 오면 그 축과 다를 때 **틱을 흘리지 않는다** — J 탭에 통합 틱을
 		// 밀어 넣던 것이 CLAUDE.md 12 위반이었다. 클라이언트가 사유를 알 수 있게
 		// 연결 직후 `axis` 이벤트로 버스 축과 요청 축을 알린다.
-		busVenue := lsBusVenue(c.Context(), d)
+		// FeedStatus creates a child timeout context; do not let its cancellation
+		// goroutine retain fasthttp's pooled RequestCtx after this handler returns.
+		busVenue := lsBusVenue(c.UserContext(), d)
 		requested := strings.TrimSpace(c.Query("market"))
 		axisOK := requested == "" || venueForMarket(requested) == busVenue
 		requestedVenue := busVenue
@@ -225,17 +301,23 @@ func marketRedisStream(d *Deps) fiber.Handler {
 			}
 			if !axisOK {
 				// 이 축은 이 스트림으로 줄 수 없다 — 하트비트만 유지하고 값은 안 준다.
-				for range s.Heartbeat {
-					if !s.Ping() {
+				for {
+					select {
+					case <-ctx.Done():
 						return
+					case <-s.Heartbeat:
+						if !s.Ping() {
+							return
+						}
 					}
 				}
-				return
 			}
 			quotes, cleanup := md.TickStream(ctx, codes)
 			defer cleanup()
 			for {
 				select {
+				case <-ctx.Done():
+					return
 				case q, ok := <-quotes:
 					if !ok {
 						return
@@ -276,7 +358,7 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 		// 호가는 축 분해가 되므로(UH1 krx_/nxt_/unt_) `?market=` 축으로 걸러 보낸다.
 		// 체결(tick)은 분해가 없어 버스 축과 같을 때만 흘린다 — 다른 축의 현재가가
 		// 호가창 헤더에 찍히면 CLAUDE.md 12 위반이다.
-		busVenue := lsBusVenue(c.Context(), d)
+		busVenue := lsBusVenue(c.UserContext(), d)
 		requested := strings.TrimSpace(c.Query("market"))
 		requestedVenue := busVenue
 		if requested != "" {
@@ -589,7 +671,8 @@ func parseRealtimeCodes(raw string) []string {
 			continue
 		}
 		seen[code] = true
-		out = append(out, code)
+		// SSE callbacks outlive Fiber's request/query buffer.
+		out = append(out, strings.Clone(code))
 	}
 	return out
 }
