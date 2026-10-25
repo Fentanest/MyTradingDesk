@@ -1,7 +1,6 @@
 import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { expect, test } from "../support/n13-offline";
-const shots = path.join(process.env.N13_ARTIFACT_DIR!, "shots");
 const screens = [
   ["builder", "/trading/builder", "전략 빌더"],
   ["kr-desk", "/trading/markets", "국내 주식 데스크"],
@@ -14,6 +13,8 @@ const screens = [
 ] as const;
 for (const [name, url, text] of screens) {
   test(`QA-W-FIX-T 문구 캡처 ${name}`, async ({ page }) => {
+    // Resolved inside the test so plain `playwright test --list` can load this file.
+    const shots = path.join(process.env.N13_ARTIFACT_DIR!, "shots");
     mkdirSync(shots, { recursive: true });
     // These seven read paths are absent from the shared offline fixture.
     // Own each explicitly as a failed read; unknown requests remain blocked.
