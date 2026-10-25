@@ -149,6 +149,10 @@ test("M2-STATE: live connections survive rerender, clean across navigation, reco
     await page.route("**/api/portfolio/**", route => route.fulfill(json(route.request().url().includes("public-performance")
       ? { schema_version: 2, as_of_date: "2026-09-24", status: "available", curve: [], period_returns_pct: portfolio.period_returns_pct }
       : { status: "success", tr_id: "DL13", data: portfolio, warnings: [] })));
+    // /trading/system/status is only the stream-free stop below. Its two reads are
+    // absent from the shared offline fixture, so own them as failed reads: whether
+    // they fire before the next navigation depends on hydration timing.
+    await page.route(/\/api\/(?:system\/status|markets\/realtime\/keys)(?:\?|$)/, route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "service_unavailable", message: "fixture", details: null }) }));
     await page.route("**/api/markets/overseas/session-authority?*", route => {
       const now = Math.floor(Date.now() / 1000);
       return route.fulfill(json({ schema_version: 1, market: "us", exchange: "NAS", state: "open", reason: "fixture", as_of: now, valid_until: now + 30,
