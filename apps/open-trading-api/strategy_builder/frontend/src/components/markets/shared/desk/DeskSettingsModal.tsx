@@ -11,7 +11,8 @@
  *   ② 계좌 프로필 — 구 모달과 동일하게 실전(prod) 고정 표시. 프런트가
  *      paper 를 prod 로 강제하므로(getStoredExecutionProfile) 토글은 없다.
  *   ③ 종목 마스터파일 — GET /api/symbols/status 상태와
- *      POST /api/symbols/collect 수집/갱신.
+ *      POST /api/symbols/collect(국내)·/api/symbols/us/collect(미국) 수집/갱신.
+ *      두 시장 결과를 따로 보이고, 한쪽이 실패해도 다른 쪽 결과는 남긴다.
  *   ④ 시세 인증 — AuthProvider를 통해 GET /api/auth/status와
  *      POST /api/auth/login(prod)을 사용한다. 토큰 만료 복구의 정식 표면이다.
  *
@@ -33,8 +34,8 @@ import {
 } from "@/generated/frontend-shared/ui/icons";
 import { useAuth, useExecutionBroker } from "@/hooks";
 import { getExecutionProviders } from "@/lib/api/execution";
-import { collectMasterFiles, getMasterStatus } from "@/lib/api/symbols";
-import type { MasterStatus } from "@/types/symbols";
+import { collectMasterFiles, collectUsMasterFile, getMasterStatus } from "@/lib/api/symbols";
+import type { CollectResult, MasterStatus, UsCollectResult } from "@/types/symbols";
 import {
   executionBrokerLabel,
   type ExecutionBrokerProvider,
@@ -52,6 +53,32 @@ function formatTimestamp(value: string): string {
   const normalized = value.includes("T") ? value : value.replace(" ", "T");
   const date = new Date(normalized);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+/** 국내·미국 마스터 갱신 결과를 시장별 문구로 — 성공은 안내, 실패는 오류 줄에 둔다. */
+export function masterCollectSummary(
+  domestic: PromiseSettledResult<CollectResult>,
+  us: PromiseSettledResult<UsCollectResult>,
+): { message: string | null; error: string | null } {
+  const done: string[] = [];
+  const failed: string[] = [];
+  if (domestic.status === "fulfilled" && domestic.value.success) {
+    done.push(`국내 KOSPI ${formatCount(domestic.value.kospi_count)} / KOSDAQ ${formatCount(domestic.value.kosdaq_count)}`);
+  } else {
+    const reason = domestic.status === "fulfilled"
+      ? domestic.value.errors.join(" · ")
+      : domestic.reason instanceof Error ? domestic.reason.message : "";
+    failed.push(`국내 갱신 실패 · ${screenText(reason, "기존 목록을 유지합니다.")}`);
+  }
+  if (us.status === "fulfilled" && us.value.success) {
+    done.push(`미국 ${formatCount(us.value.total_count)}종목`);
+  } else {
+    failed.push("미국 갱신 실패 · 기존 목록을 유지합니다.");
+  }
+  return {
+    message: done.length ? `갱신 완료 · ${done.join(" · ")}` : null,
+    error: failed.length ? failed.join(" / ") : null,
+  };
 }
 
 /** KOSPI/KOSDAQ 갱신 시각 중 더 최근 것 — 구 모달과 같은 규칙. */
@@ -148,21 +175,17 @@ export function DeskSettingsModal({
   }, [checkStatus, open, refreshMaster]);
 
   const handleCollectMaster = async () => {
+    if (isCollecting) return;
     setIsCollecting(true);
     setMasterError(null);
     setMasterMessage(null);
     try {
-      const result = await collectMasterFiles();
+      // 두 시장은 서로 독립이다. 한쪽 실패가 다른 쪽 결과를 지우지 않는다.
+      const [domestic, us] = await Promise.allSettled([collectMasterFiles(), collectUsMasterFile()]);
       await refreshMaster();
-      if (!result.success) {
-        setMasterError(result.errors?.join(" · ") || "마스터파일 수집 실패");
-        return;
-      }
-      setMasterMessage(
-        `수집 완료 · KOSPI ${formatCount(result.kospi_count)} / KOSDAQ ${formatCount(result.kosdaq_count)}`,
-      );
-    } catch (error: unknown) {
-      setMasterError(screenText(error instanceof Error ? error.message : "", "수집 실패"));
+      const summary = masterCollectSummary(domestic, us);
+      setMasterMessage(summary.message);
+      if (summary.error) setMasterError(summary.error);
     } finally {
       setIsCollecting(false);
     }
@@ -395,8 +418,8 @@ export function DeskSettingsModal({
             {isCollecting ? "수집 중…" : "마스터파일 수집/갱신"}
           </button>
           <p className="ds-caption">
-            종목 검색 결과가 비었거나 갱신 필요로 표시되면 공식 마스터를 다시
-            내려받아 서버 저장소를 갱신합니다.
+            종목 검색 결과가 비었거나 갱신 필요로 표시되면 국내·미국 공식 마스터를
+            다시 내려받아 서버 저장소를 갱신합니다. 실패한 시장은 기존 목록을 유지합니다.
           </p>
         </SettingsSection>
 

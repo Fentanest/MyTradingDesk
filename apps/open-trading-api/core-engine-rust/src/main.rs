@@ -200,6 +200,18 @@ async fn engine_main() -> i32 {
         });
     }
 
+    // 미장 종목 마스터가 없으면(새 설치) 기동 뒤 한 번만 받는다. 기동을 막지 않고 정기 주기는 없다.
+    {
+        let data_root = state.data_root.clone();
+        tokio::spawn(async move {
+            match us_master::collect_if_missing(&data_root).await {
+                Some(Ok(_)) => tracing::info!("US master bootstrap collected"),
+                Some(Err(error)) => tracing::warn!("US master bootstrap: {error:#}"),
+                None => {}
+            }
+        });
+    }
+
     let cors = CorsLayer::new()
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
         .allow_origin(Any)

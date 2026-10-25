@@ -163,8 +163,9 @@ pub const SOURCES: [MasterSourceSpec; 3] = [
 ];
 
 impl MasterSourceSpec {
-    pub fn url(&self) -> String {
-        format!("{MASTER_BASE_URL}{}", self.file)
+    /// `base` 는 운영에서 [`MASTER_BASE_URL`], 시험에서 로컬 합성 서버다.
+    pub fn url(&self, base: &str) -> String {
+        format!("{base}{}", self.file)
     }
 }
 
@@ -766,8 +767,9 @@ async fn fetch_source(
     client: &reqwest::Client,
     spec: MasterSourceSpec,
     if_modified_since: Option<String>,
+    base: &str,
 ) -> Result<Option<(UsMasterSourceMeta, Vec<u8>, Vec<UsMasterRecord>)>> {
-    let url = spec.url();
+    let url = spec.url(base);
     let outcome = fetch_zip(client, &url, if_modified_since.as_deref()).await?;
     let (zip, last_modified) = match outcome {
         FetchOutcome::NotModified => return Ok(None),
@@ -834,7 +836,47 @@ fn archive_zip(data_root: &str, spec: &MasterSourceSpec, zip: &[u8]) -> Option<S
 /// 전부 `304 Not Modified` 면 다운로드·파싱을 건너뛰고 **캐시된 카탈로그로 승격만**
 /// 다시 돌린다(로컬 연산이고 멱등이라, `merge_universe` 가 지운 확장 필드를 되살린다).
 pub async fn collect_and_promote(data_root: &str, force: bool) -> Result<Value> {
+    collect_and_promote_at(data_root, force, MASTER_BASE_URL).await
+}
+
+/// 기동 1회 수집과 화면 갱신이 겹쳐도 한 번만 받는다(국내 `KIS_MASTER_REFRESH` 와 같은 모양).
+static US_MASTER_COLLECT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 새 설치처럼 카탈로그가 없을 때만 한 번 받는다. 기동에서 spawn 으로 부르며 정기 주기는 없다.
+/// 카탈로그가 있으면 `None`(아무 요청도 하지 않는다).
+pub async fn collect_if_missing(data_root: &str) -> Option<Result<Value>> {
+    collect_if_missing_at(data_root, MASTER_BASE_URL).await
+}
+
+async fn collect_if_missing_at(data_root: &str, base: &str) -> Option<Result<Value>> {
+    if load_catalog(data_root).is_some() {
+        return None;
+    }
+    Some(collect_and_promote_at(data_root, false, base).await)
+}
+
+fn synced_today_kst(catalog: &UsMasterCatalog) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&catalog.synced_at)
+        .map(|at| {
+            at.with_timezone(&crate::util::kst_offset())
+                .format("%Y%m%d")
+                .to_string()
+        })
+        .is_ok_and(|day| day == crate::util::today_kst_yyyymmdd())
+}
+
+async fn collect_and_promote_at(data_root: &str, force: bool, base: &str) -> Result<Value> {
+    // 잠금 뒤에 직전 카탈로그를 읽는다 — 기다린 두 번째 요청은 방금 끝난 결과를 본다.
+    let _lock = US_MASTER_COLLECT.lock().await;
     let prev = load_catalog(data_root);
+    // 오늘(KST) 이미 받은 명단이면 다시 받지 않는다(국내 마스터의 같은 날 영수증과 같은 규칙).
+    if let Some(cached) = prev.as_ref().filter(|c| !force && synced_today_kst(c)) {
+        return Ok(json!({
+            "status": "fresh",
+            "synced_at": cached.synced_at,
+            "counts": cached.counts,
+        }));
+    }
     let since = |exchange: &str| -> Option<String> {
         if force {
             return None;
@@ -854,9 +896,9 @@ pub async fn collect_and_promote(data_root: &str, force: bool) -> Result<Value> 
 
     // 3파일 동시 요청. 하나라도 Err 면 전체 Err — 부분 반영 금지.
     let (nas, nys, ams) = tokio::try_join!(
-        fetch_source(&client, SOURCES[0], since(SOURCES[0].exchange)),
-        fetch_source(&client, SOURCES[1], since(SOURCES[1].exchange)),
-        fetch_source(&client, SOURCES[2], since(SOURCES[2].exchange)),
+        fetch_source(&client, SOURCES[0], since(SOURCES[0].exchange), base),
+        fetch_source(&client, SOURCES[1], since(SOURCES[1].exchange), base),
+        fetch_source(&client, SOURCES[2], since(SOURCES[2].exchange), base),
     )?;
     let fetched = [nas, nys, ams];
 
@@ -878,7 +920,7 @@ pub async fn collect_and_promote(data_root: &str, force: bool) -> Result<Value> 
     for (spec, got) in SOURCES.iter().zip(fetched) {
         let (mut meta, zip, records) = match got {
             Some(v) => v,
-            None => fetch_source(&client, *spec, None)
+            None => fetch_source(&client, *spec, None, base)
                 .await?
                 .with_context(|| format!("{} 재요청이 또 304 를 답했다", spec.exchange))?,
         };
@@ -1430,6 +1472,104 @@ mod tests {
     /// **임시 디렉터리로 복사한 뒤** 승격한다 — 운영 명단을 건드리지 않고 "지금 이걸
     /// 돌리면 내 매니페스트가 어떻게 되는가"(추가 수, exchcd 충돌)를 미리 볼 수 있다.
     /// 쓰기는 언제나 임시 디렉터리 안에서만 일어난다.
+    /// 엔트리 1개짜리 STORED zip(합성 픽스처, 네트워크 없음).
+    fn stored_zip(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(b"PK\x03\x04");
+        v.extend_from_slice(&20u16.to_le_bytes());
+        v.extend_from_slice(&[0u8; 8]); // flags, STORED, time, date
+        v.extend_from_slice(&0u32.to_le_bytes()); // crc32
+        v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        v.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        v.extend_from_slice(&0u16.to_le_bytes());
+        v.extend_from_slice(name.as_bytes());
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// QA-W-FIX-A-F1: 로컬 합성 서버. `serve_ams=false` 면 AMS 파일만 404 다.
+    async fn fake_master_server(
+        serve_ams: bool,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let app = axum::Router::new().route(
+            "/:file",
+            axum::routing::get(
+                move |axum::extract::Path(file): axum::extract::Path<String>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        let body = match file.as_str() {
+                            "nasmst.cod.zip" => nas_fixture(),
+                            "nysmst.cod.zip" => nys_fixture(),
+                            "amsmst.cod.zip" if serve_ams => {
+                                line(spec("AMS"), "SPY", b"", "SPDR S&P 500 ETF", "3", "001")
+                            }
+                            _ => return Err(axum::http::StatusCode::NOT_FOUND),
+                        };
+                        Ok(stored_zip("master.cod", &body))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, requests, server)
+    }
+
+    #[tokio::test]
+    async fn missing_master_is_collected_once_even_when_requests_overlap() {
+        use std::sync::atomic::Ordering;
+        let (base, requests, server) = fake_master_server(true).await;
+        let root = temp_root("bootstrap_once");
+        let root_str = root.display().to_string();
+        // 기동 1회 수집과 화면 갱신이 겹친 경우: 둘 다 성공, 다운로드는 3파일 한 번뿐.
+        let (boot, manual) = tokio::join!(
+            collect_if_missing_at(&root_str, &base),
+            collect_and_promote_at(&root_str, false, &base),
+        );
+        let statuses = [
+            boot.expect("missing → collect").expect("ok")["status"].clone(),
+            manual.expect("ok")["status"].clone(),
+        ];
+        assert!(
+            statuses.contains(&json!("success")) && statuses.contains(&json!("fresh")),
+            "{statuses:?}"
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        assert!(read_manifest(&root)
+            .iter()
+            .any(|row| row.get("symbol") == Some(&json!("SPY"))));
+        // 카탈로그가 생긴 뒤 기동 경로는 아무것도 하지 않는다.
+        assert!(collect_if_missing_at(&root_str, &base).await.is_none());
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn one_failed_exchange_writes_nothing() {
+        let (base, _requests, server) = fake_master_server(false).await;
+        let root = temp_root("partial_failure");
+        let root_str = root.display().to_string();
+        assert!(collect_if_missing_at(&root_str, &base)
+            .await
+            .expect("missing → collect")
+            .is_err());
+        assert!(load_catalog(&root_str).is_none());
+        assert!(!universe_path(&root_str).exists());
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     #[ignore = "실 네트워크 — KIS 정적 마스터 3파일을 실제로 받는다"]
     async fn live_collect_reports_distribution() {

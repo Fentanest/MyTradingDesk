@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -147,6 +148,9 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 			"errors":       []string{},
 		})
 	})
+
+	// KIS 미장 마스터(NAS/NYS/AMS) 갱신 — 국내 /collect 와 같은 보호(웹 세션·CSRF)로 core 에 위임한다.
+	g.Post("/us/collect", symbolsUSCollectHandler(d))
 
 	g.Get("/:code", func(c *fiber.Ctx) error {
 		code := c.Params("code")
@@ -1184,4 +1188,39 @@ func (s *symbolStore) load() ([]Symbol, error) {
 	s.listState, s.fetchedAt = "complete", info.ModTime()
 	s.cache = list
 	return list, nil
+}
+
+// symbolsUSCollectHandler: core 가 동시 요청을 한 번으로 묶고 실패하면 기존 명단을 그대로 둔다.
+// 원문 오류는 로그에만 남기고 화면에는 짧은 사유만 준다.
+func symbolsUSCollectHandler(d *Deps) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		failed := fiber.Map{"success": false, "total_count": 0, "errors": []string{"미국 종목 목록을 받지 못했습니다. 기존 목록을 유지합니다."}}
+		if d.RustEngine == "" {
+			return c.Status(fiber.StatusBadGateway).JSON(failed)
+		}
+		resp, err := http.Post(strings.TrimRight(d.RustEngine, "/")+"/api/us-symbols/collect", "application/json", nil)
+		if err != nil {
+			log.Printf("us master collect: %v", err)
+			return c.Status(fiber.StatusBadGateway).JSON(failed)
+		}
+		defer resp.Body.Close()
+		var doc struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+			Counts  struct {
+				Eligible int `json:"eligible"`
+			} `json:"counts"`
+		}
+		if resp.StatusCode >= fiber.StatusBadRequest || json.NewDecoder(resp.Body).Decode(&doc) != nil {
+			log.Printf("us master collect: upstream HTTP %d", resp.StatusCode)
+			return c.Status(fiber.StatusBadGateway).JSON(failed)
+		}
+		switch doc.Status {
+		case "success", "not_modified", "fresh":
+			return c.JSON(fiber.Map{"success": true, "total_count": doc.Counts.Eligible, "errors": []string{}})
+		default:
+			log.Printf("us master collect: %s %s", doc.Status, doc.Message)
+			return c.JSON(failed)
+		}
+	}
 }
