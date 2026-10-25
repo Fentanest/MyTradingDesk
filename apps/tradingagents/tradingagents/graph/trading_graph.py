@@ -6,9 +6,9 @@ the same confirmed bars as the original analysis and every other consumer.
 """
 
 import json
-import re
 import logging
 import os
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -23,8 +23,8 @@ from tradingagents.agents.utils.agent_utils import (
 )
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.context_service import fetch_context_bundle
-from tradingagents.dataflows.config import set_config
 from tradingagents.dataflows.candle_store import load_candle_store_ohlcv
+from tradingagents.dataflows.config import set_config
 from tradingagents.dataflows.market_profile import infer_market_profile
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG

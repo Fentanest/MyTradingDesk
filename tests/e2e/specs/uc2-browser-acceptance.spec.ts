@@ -5,7 +5,6 @@ import type { Page, Route } from "@playwright/test";
 import { expect, test } from "../support/n13-offline";
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
-const shots = path.join(process.env.N13_ARTIFACT_DIR!, "uc2-shots");
 const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 1000;
 const sec = (instant: string) => Date.parse(instant) / 1000;
 const hash = (c: string) => c.repeat(64);
@@ -136,7 +135,7 @@ async function pollD(page: Page) {
 }
 
 async function shot(page: Page, info: { project: { name: string } }, name: string) {
-  const filename = path.join(shots, info.project.name, `${name}.png`);
+  const filename = path.join(process.env.N13_ARTIFACT_DIR!, "uc2-shots", info.project.name, `${name}.png`);
   mkdirSync(path.dirname(filename), { recursive: true });
   await page.screenshot({ path: filename, fullPage: true });
 }
