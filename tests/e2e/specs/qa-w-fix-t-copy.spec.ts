@@ -1,0 +1,35 @@
+import path from "node:path";
+import { mkdirSync } from "node:fs";
+import { expect, test } from "../support/n13-offline";
+const shots = path.join(process.env.N13_ARTIFACT_DIR!, "shots");
+const screens = [
+  ["builder", "/trading/builder", "전략 빌더"],
+  ["kr-desk", "/trading/markets", "국내 주식 데스크"],
+  ["us-desk", "/trading/markets/overseas-stock", "미국 주식 데스크"],
+  ["portfolio", "/trading/portfolio", "포트폴리오"],
+  ["pricing", "/trading/settings", "설정"],
+  ["watchlist", "/trading/markets/watchlist", "국내 주식 구독"],
+  ["investor", "/trading/markets/investor-aggregates", "투자자"],
+  ["system", "/trading/system/status", "시스템"],
+] as const;
+for (const [name, url, text] of screens) {
+  test(`QA-W-FIX-T 문구 캡처 ${name}`, async ({ page }) => {
+    mkdirSync(shots, { recursive: true });
+    // These seven read paths are absent from the shared offline fixture.
+    // Own each explicitly as a failed read; unknown requests remain blocked.
+    const readPaths = new Set(["/api/portfolio/public-performance", "/api/portfolio/snapshots", "/api/portfolio/overview", "/api/portfolio/pricing/settings", "/api/markets/investor-daily-trend", "/api/markets/realtime/keys", "/api/system/status"]);
+    await page.route("**/api/**", route => {
+      if (route.request().method() !== "GET" || !readPaths.has(new URL(route.request().url()).pathname)) return route.fallback();
+      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "service_unavailable", message: "자료를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", details: null }) });
+    });
+    await page.goto(url, { waitUntil: "networkidle" });
+    await expect(page.getByText(text, { exact: false }).first()).toBeVisible();
+    if (name === "builder") {
+      await expect(page.getByRole("button", { name: "전략 설정 내용 보기" })).toBeVisible();
+      await page.getByRole("tab", { name: /리스크 관리/ }).click();
+      await expect(page.getByText(/끄면 워치봇 실행 수량 설정을 따릅니다/)).toBeVisible();
+      await page.getByText(/끄면 워치봇 실행 수량 설정을 따릅니다/).scrollIntoViewIfNeeded();
+    }
+    await page.screenshot({ path: path.join(shots, `${name}.png`), fullPage: true });
+  });
+}

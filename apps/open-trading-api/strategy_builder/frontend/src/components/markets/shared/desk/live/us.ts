@@ -1129,7 +1129,7 @@ async function fetchIntradayHistory(
   const symbol = normalizeSymbol(ctx.code);
   await loadWatchlistEntries();
   const session = activeUsSession(ctx.session);
-  if (!session) throw new Error("미장 저장 기록 세션을 확인할 수 없습니다");
+  if (!session) throw new Error("미국 주식 저장 기록 세션을 확인할 수 없습니다");
   const exchange = await actualExchangeOf(symbol);
   if (!exchange) throw new Error("거래소 확인 필요");
   const response = await getRecordedTrendHistory({
@@ -1140,7 +1140,7 @@ async function fetchIntradayHistory(
     ...(date ? { date } : {}),
   });
   if (response.status !== "success" || !response.data) {
-    throw new Error(screenText(response.message, "미장 저장 기록 조회 실패"));
+    throw new Error(screenText(response.message, "미국 주식 저장 기록 조회 실패"));
   }
   return mapRecordedTrendHistory(
     response.data,
@@ -1213,7 +1213,7 @@ async function fetchFinancials(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 /* ── TradingAgents ─────────────────────────────────────────────────────── */
 const fetchAgents = createAgentFetcher({
   normalizeCode: normalizeSymbol,
-  emptyNote: "이 심볼의 보고서가 아직 없습니다",
+  emptyNote: "이 종목의 보고서가 아직 없습니다.",
   lookup: lookupTradingAgentsReports,
   reportPath: tradingAgentsReportHtmlPath,
 });

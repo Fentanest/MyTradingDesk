@@ -39,7 +39,7 @@ export function WatchlistListPanel({
       <div className="ds-card-head" style={{ flexWrap: "wrap" }}>
         <div className="ds-row">
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>
-            {domestic ? "현재 구독 중인 국장 종목" : "현재 구독 중인 미장 종목"}
+            {domestic ? "현재 구독 중인 국내 주식 종목" : "현재 구독 중인 미국 주식 종목"}
           </span>
           <span className="ds-badge ds-badge--muted">총 {totalCount}개</span>
         </div>
@@ -105,7 +105,7 @@ export function WatchlistListPanel({
             <tbody>
               {rows.map((row) => (
                 /* 실응답 매핑: 국장 code→코드(A 접두 제거)/name→종목명/exchange_name→거래소,
-                   미장 symbol→코드/name→종목명/exchange→거래소/sector→섹터. */
+                   미국 주식 symbol→코드/name→종목명/exchange→거래소/sector→섹터. */
                 <tr key={row.key}>
                   <td className="ds-num" style={{ fontWeight: 600 }}>
                     {row.code}

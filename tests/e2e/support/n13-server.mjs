@@ -41,6 +41,7 @@ const SCRIPTS_ROOT = "apps/open-trading-api/scripts";
 const STRATEGY_ROOT = "apps/open-trading-api/strategy_builder/frontend";
 const MATERIALIZED_ROOTS = [SHARED_ROOT, SCRIPTS_ROOT, STRATEGY_ROOT];
 const RUNTIME_SOURCES = [
+  "tests/e2e/specs/qa-w-fix-t-copy.spec.ts",
   "tests/e2e/specs/uc2-browser-acceptance.spec.ts",
   "tests/e2e/playwright.n13.config.ts",
   "tests/e2e/specs/n13-theme.spec.ts",
@@ -87,7 +88,7 @@ const RUNTIME_SOURCES = [
 
 if (process.env.N13_OFFLINE_E2E !== "1") throw new Error("N13_OFFLINE_E2E=1 이 필요합니다");
 if (!root || !existsSync(path.join(root, ".git"))) throw new Error("유효한 --root가 필요합니다");
-if (!artifacts.startsWith("/tmp/n13-step1-artifacts") && !artifacts.startsWith(path.join(root, ".sol-logs/UC-2/")) && !artifacts.startsWith(path.join(root, ".sol-logs/W-E2E-STALE/"))) throw new Error("artifact 경로는 /tmp/n13-step1-artifacts 아래여야 합니다");
+if (!artifacts.startsWith("/tmp/n13-step1-artifacts") && !artifacts.startsWith(path.join(root, ".sol-logs/UC-2/")) && !artifacts.startsWith(path.join(root, ".sol-logs/W-E2E-STALE/")) && !artifacts.startsWith(path.join(root, ".sol-logs/QA-W-FIX-T/"))) throw new Error("artifact 경로는 /tmp/n13-step1-artifacts 아래여야 합니다");
 
 const sourceSelection = assertSourceSelection(root, sourcePhase, expectedHead, expectedTree);
 const runtimeSources = verifyRuntimeSources(root, expectedTree, RUNTIME_SOURCES);

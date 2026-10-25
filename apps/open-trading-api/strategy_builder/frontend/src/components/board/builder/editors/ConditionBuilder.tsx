@@ -125,10 +125,10 @@ const EVENT_FIELD_OPTIONS: Array<{
   label: string;
   description: string;
 }> = [
-  { value: "side", label: "매수·매도 방향", description: "event.side · BUY 또는 SELL" },
-  { value: "fill_qty", label: "이번 체결 수량", description: "event.fill_qty · 누적이 아닌 증분 수량" },
-  { value: "fill_price", label: "이번 체결 가격", description: "event.fill_price · 실제 체결 단가" },
-  { value: "order_id", label: "브로커 주문번호", description: "event.order_id · 이 작업 소유 주문 번호" },
+  { value: "side", label: "매수·매도 방향", description: "매수 또는 매도" },
+  { value: "fill_qty", label: "이번 체결 수량", description: "이번에 체결된 수량입니다. 누적 수량이 아닙니다." },
+  { value: "fill_price", label: "이번 체결 가격", description: "실제 체결 단가입니다." },
+  { value: "order_id", label: "증권사 주문번호", description: "이 워치봇 작업의 주문번호입니다." },
 ];
 
 // 급등주 탐색: 당일(세션) 집계 소스. 예) 현재가 ≥ 당일고가, 당일 거래대금 > 5억.
@@ -138,7 +138,7 @@ const SESSION_FIELD_OPTIONS: { value: string; label: string }[] = [
   { value: "open", label: "당일 시가" },
   { value: "close", label: "당일 종가(현재)" },
   { value: "change_pct", label: "당일 등락률(%)" },
-  { value: "value", label: "당일 거래대금(원)" },
+  { value: "value", label: "당일 거래대금(시장 통화)" },
   { value: "volume", label: "당일 거래량" },
 ];
 

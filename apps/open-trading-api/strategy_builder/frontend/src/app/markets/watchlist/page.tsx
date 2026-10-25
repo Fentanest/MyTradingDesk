@@ -25,8 +25,8 @@ import {
 } from "./watchlist-preview-model";
 
 const MARKET_TABS: ReadonlyArray<{ value: WatchlistMarketTab; label: string }> = [
-  { value: "domestic", label: "국장 구독" },
-  { value: "overseas", label: "미장 구독" },
+  { value: "domestic", label: "국내 주식 구독" },
+  { value: "overseas", label: "미국 주식 구독" },
 ];
 
 export default function MarketsWatchlistPage() {
@@ -90,7 +90,7 @@ export default function MarketsWatchlistPage() {
           내 구독 종목을 직접 구성합니다.
         </p>
         <p className="ds-caption" style={{ marginTop: "var(--ds-space-xxs)" }}>
-          국장과 미장 구독 목록을 분리해서 관리하고, 현재 목록에서 바로 제거할 수
+          국내 주식과 미국 주식 구독 목록을 분리해서 관리하고, 현재 목록에서 바로 제거할 수
           있습니다. 변경한 목록은 저장되며, 열려 있는 시세 화면에도 반영됩니다.
         </p>
 

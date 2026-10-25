@@ -3,7 +3,7 @@ import type { PricingChargeFields, PricingSettingsRow } from "../../lib/api/pric
 import { formatNumber, formatPercentRatio } from "../../lib/markets/shared/desk-format";
 
 const labels: Record<string, string> = {
-  kis: "한투", kiwoom: "키움", ls: "LS", toss: "토스",
+  kis: "한국투자증권", kiwoom: "키움증권", ls: "LS증권", toss: "토스증권",
   KR: "국내", US: "미국", stock: "주식", ETF: "ETF", ETN: "ETN",
   KRX: "KRX", NXT: "NXT", KOSPI: "코스피", KOSDAQ: "코스닥",
   K_OTC: "장외시장(K-OTC)", KONEX: "코넥스",

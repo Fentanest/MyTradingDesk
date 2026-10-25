@@ -9,11 +9,11 @@ const etf = defaults.broker_pricing.find((row: {row_id: string}) => row.row_id =
 
 test("UI-081/083/084 settings rows display names, percent and rounding without changing ratios", () => {
   const row = { ...etf, default: etf, current: etf } as PricingSettingsRow;
-  assert.equal(pricingRowLabel(row), "한투 국내 ETF KRX 매매 수수료");
+  assert.equal(pricingRowLabel(row), "한국투자증권 국내 ETF KRX 매매 수수료");
   assert.equal(pricingComponentLabel("kr_securities_transaction_tax"), "증권거래세");
   assert.equal(pricingValue(row.default), "0.0146527%");
-  assert.equal(pricingRowLabel({...row, listing_board: "K_OTC"}), "한투 국내 ETF KRX 장외시장(K-OTC) 매매 수수료");
-  assert.equal(pricingRowLabel({...row, listing_board: "KONEX"}), "한투 국내 ETF KRX 코넥스 매매 수수료");
+  assert.equal(pricingRowLabel({...row, listing_board: "K_OTC"}), "한국투자증권 국내 ETF KRX 장외시장(K-OTC) 매매 수수료");
+  assert.equal(pricingRowLabel({...row, listing_board: "KONEX"}), "한국투자증권 국내 ETF KRX 코넥스 매매 수수료");
   assert.equal(pricingRounding(row.default), "원 단위 절사");
   assert.equal(row.default.notional_rate, "0.000146527");
 });

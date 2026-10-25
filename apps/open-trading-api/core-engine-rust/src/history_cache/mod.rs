@@ -875,13 +875,13 @@ pub async fn api(
     request.validate().map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"invalid history-cache request"})),
+            Json(serde_json::json!({"error":"invalid history-cache request","message":"과거 시세 조회 조건을 확인해 주세요."})),
         )
     })?;
     fetch(&state, &request).await.map(Json).map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"error":"history_cache_unavailable"})),
+            Json(serde_json::json!({"error":"history_cache_unavailable","message":"과거 시세를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."})),
         )
     })
 }

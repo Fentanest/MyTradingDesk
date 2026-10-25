@@ -59,7 +59,7 @@ export async function fetchMarketNetBuy(scope: MarketNetBuyScope, mode?: string)
   }
   const latest = response.data.rows.at(-1);
   if (!latest?.date) {
-    throw new Error(response.data.unavailable_reason || "한투 0404 응답에 실제 기준 거래일이 없습니다");
+    throw new Error(response.data.unavailable_reason || "투자자 매매동향의 기준 거래일을 확인하지 못했습니다. 다시 조회해 주세요.");
   }
   const summary = latest.amount;
 
@@ -70,7 +70,7 @@ export async function fetchMarketNetBuy(scope: MarketNetBuyScope, mode?: string)
       label,
       amountEok: millions == null ? null : Math.round(millions / 100),
       ...(millions == null ? {
-        unavailableReason: response.data.unavailable_reason || "한투 0404 순매수 대금 미제공",
+        unavailableReason: response.data.unavailable_reason || "한국투자증권에서 순매수 대금을 제공하지 않았습니다.",
       } : {}),
       sub,
     });

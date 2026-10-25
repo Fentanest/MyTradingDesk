@@ -6,7 +6,7 @@ export function systemStateLabel(state?: string | null): string {
     ["ready", "준비 완료"], ["ok", "정상"], ["live", "정상"],
     ["streaming", "실시간 수신 중"],
     ["idle", "대기"], ["waiting", "대기"], ["initializing", "초기화 중"],
-    ["starting", "연결 준비 중"], ["connecting", "연결 중"],
+    ["starting", "연결 시작 중"], ["connecting", "연결 중"],
     ["reconnecting", "재연결 중"], ["waiting_coordinator", "증권사 연결 관리 서비스 대기"],
     ["stopped", "중지됨"],
     ["config_error", "설정 오류"], ["not_configured", "설정 누락 · 점검 필요"],

@@ -4,10 +4,10 @@ import { formatKstTimestamp, formatPrice } from "@/lib/markets/shared/desk-forma
 import { accountUnreadDetail, nativeCashDisplay, nativeMetricDisplay, portfolioStateLabel } from "./native-display";
 
 const brokers = [
-  { id: "kis", label: "한국투자" },
-  { id: "kiwoom", label: "키움" },
-  { id: "ls", label: "LS" },
-  { id: "toss", label: "토스" },
+  { id: "kis", label: "한국투자증권" },
+  { id: "kiwoom", label: "키움증권" },
+  { id: "ls", label: "LS증권" },
+  { id: "toss", label: "토스증권" },
 ];
 const metrics = [
   { label: "국내 매입가액", currency: "KRW", field: "purchase_amount" },

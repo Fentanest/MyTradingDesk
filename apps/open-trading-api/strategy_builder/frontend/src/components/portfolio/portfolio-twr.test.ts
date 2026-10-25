@@ -237,7 +237,7 @@ function renderPerformance(input: { data: PortfolioPageData | null; publicPerfor
   const section = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "section" && node.openingElement.attributes.getText(source).includes('aria-label="포트폴리오 수익률"'));
   return renderToStaticMarkup(execute<React.ReactElement>(`${functions}\n${declarations}\nreturn ${section.getText(source)};`, {
     data: input.data, publicPerformance: input.publicPerformance ?? null, pageBusy: input.pageBusy ?? false, publicBusy: input.publicBusy ?? false, publicFailed: input.publicFailed ?? false,
-    labelsRef: { current: new Map([["safe_fixture", "한투 · 계좌 1"]]) }, publicPerformanceLabel, periodPercentage, reload() {},
+    labelsRef: { current: new Map([["safe_fixture", "한국투자증권 · 계좌 1"]]) }, publicPerformanceLabel, periodPercentage, reload() {},
   }));
 }
 const performance = (status: string, curve: { date: string; cumulative_return_pct: number }[], periods: Partial<PortfolioPublicPerformance["period_returns_pct"]> = {}): PortfolioPublicPerformance =>
@@ -253,7 +253,7 @@ test("SW-P5 D30 relative performance shows two points as a curve, one point as i
   set(performance("available_unadjusted", [{ date: "2026-10-19", cumulative_return_pct: 0 }, { date: "2026-10-20", cumulative_return_pct: -1.2 }], { one_day: -1.2, all: -1.2 }));
   let html = renderPerformance({ data });
   assert.match(html, /portfolio-public-return-chart/);
-  assert.match(html, /포함 계좌 한투 · 계좌 1 \(1\/4\)/);
+  assert.match(html, /포함 계좌 한국투자증권 · 계좌 1 \(1\/4\)/);
   assert.match(html, /1일 <strong>-1.20%/);
   assert.match(html, /1개월 <strong>기간 미달/); // SW-INT2 N8: short history is not a blank
   assert.match(html, /전체 <strong>-1.20%/);
@@ -311,7 +311,7 @@ test("SW-P5 PF-18 header names the unread account and part, and failures only wh
   assert.doesNotMatch(html, /조회 실패 0|private_/);
   data.broker_errors = [{ broker: "kiwoom", error_class: "refresh_unavailable" }];
   html = renderHeader(data);
-  assert.match(html, /조회 실패 1곳\(키움\)/);
+  assert.match(html, /조회 실패 1곳\(키움증권\)/);
   assert.doesNotMatch(html, /refresh_unavailable/);
   data.performance_state = { ...data.performance_state!, status: "unavailable", reason: "read_failed", expected_accounts: 0, complete_accounts: 0 };
   html = renderHeader(data);
@@ -332,7 +332,7 @@ test("TWR-T1B latest record uses aggregate contributors while capture warnings t
     if (["market_closed", "both_markets_closed", "complete"].includes(reason)) {
       assert.match(html, /최근 수익률 기록 10\/16 · 2\/4계좌/);
       assert.doesNotMatch(html, /수익률 기록 0\/4/);
-      assert.equal(html.includes("10/18은 기록 없는 날"), reason !== "complete");
+      assert.equal(html.includes("10/18 기록 없음"), reason !== "complete");
     } else {
       assert.match(html, /수익률 기록 0\/4계좌/);
       assert.ok(html.includes(performanceRecordLabel(reason)));
@@ -380,7 +380,7 @@ test("SW-P5 PF-02 currency card keeps the confirmed-account partial total and na
   assert.match(html, /<dt>평가액<\/dt><dd[^>]*>100.00 USD<small> · LS증권 제외<\/small>/);
   assert.match(html, /<dt>현금<\/dt><dd[^>]*>25.00 USD<small> · LS증권 제외<\/small>/);
   assert.match(html, /일부 계좌 제외/);
-  assert.doesNotMatch(html, /토스 제외|전 계좌 반영|private_|합계 미확정/);
+  assert.doesNotMatch(html, /토스증권 제외|전 계좌 반영|private_|합계 미확정/);
   // Nothing confirmed: no number, and the excluded account is named.
   data.native_currency_totals = [missing];
   html = renderNativeCards(data);
@@ -480,7 +480,7 @@ regression("SW-P5-F2 B1 partial scope is shown per metric, not for the whole car
   const cashPartial = structuredClone(usd); cashPartial.cash_amount = { ...cashPartial.cash_amount, status: "partial" };
   data.native_currency_totals = [cashPartial];
   let html = renderNativeCards(data);
-  assert.match(html, /<dt>현금<\/dt><dd[^>]*>25.00 USD<small> · 토스 제외<\/small>/);
+  assert.match(html, /<dt>현금<\/dt><dd[^>]*>25.00 USD<small> · 토스증권 제외<\/small>/);
   assert.match(html, /<dt>평가액<\/dt><dd[^>]*>100.00 USD<\/dd>/);
   assert.doesNotMatch(html, /전 계좌 반영/);
   assert.match(html, /일부 계좌 제외/);
@@ -492,7 +492,7 @@ regression("SW-P5-F2 B1 partial scope is shown per metric, not for the whole car
   purchasePartial.gross_return_pct = { ...purchasePartial.gross_return_pct, value_pct: null, status: "partial" };
   data.native_currency_totals = [purchasePartial];
   html = renderNativeCards(data);
-  assert.match(html, /<dt>매입가액<\/dt><dd>99.99 USD<small> · 토스 제외<\/small>/);
+  assert.match(html, /<dt>매입가액<\/dt><dd>99.99 USD<small> · 토스증권 제외<\/small>/);
   assert.match(html, /<dt>평가액<\/dt><dd[^>]*>100.00 USD<\/dd>/);
   assert.doesNotMatch(html, /해외 잔고 제외/);
   // Normal control: every account confirmed.

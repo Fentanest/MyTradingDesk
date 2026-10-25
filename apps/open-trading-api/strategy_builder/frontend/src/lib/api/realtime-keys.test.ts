@@ -54,13 +54,13 @@ test("move cost, free slots and pending moves follow the gateway rule", () => {
       sessions: [session(37, 39, [{ id: "kr:035420", orderbook: false }, { id: "kr:051910", orderbook: true, live: true }])] },
   ];
   const [ls, kis] = keys;
-  assert.equal(realtimeMoveCost(keys, kis, "kr:005930"), 1); // 한투: 실전 봇 아니면 체결 1칸
+  assert.equal(realtimeMoveCost(keys, kis, "kr:005930"), 1); // 한국투자증권: 실전 봇 아니면 체결 1칸
   assert.equal(realtimeMoveCost(keys, ls, "kr:035420"), 1); // LS 호가 방식 B: 실전 봇 아니면 체결 1칸
   assert.equal(realtimeMoveCost(keys, ls, "kr:051910"), 2); // 실전 봇: 체결+호가
   assert.equal(realtimeMoveCost(keys, kis, "kr:035420"), 0); // 이미 그 키
   assert.equal(realtimeMoveCost(keys, kis, "us:AAPL"), 2); // 어디에도 없는 종목
   assert.equal(realtimeKeyFreeSlots(keys, ls, {}), 199 + 195 - 195); // 열리지 않은 세션은 LS 예산 195
-  assert.equal(realtimeKeyFreeSlots(keys, kis, { "kr:005930": "kis:1", "us:AAPL": "kis:1" }), 1); // 미장 구 pin은 차감 안 함
+  assert.equal(realtimeKeyFreeSlots(keys, kis, { "kr:005930": "kis:1", "us:AAPL": "kis:1" }), 1); // 미국 주식 구 pin은 차감 안 함
   assert.equal(realtimeKeyFreeSlots(keys, kis, { "us:AAPL": "kis:1" }), 2);
   assert.equal(realtimeKeyFreeSlots(keys, kis, { "kr:005930": "kis:1" }, "kr:005930"), 2);
   assert.deepEqual(realtimePendingMove(keys, { "kr:005930": "kis:1" }, "kr:005930"), { target: "kis:1", missing: false, unsupported: false });
@@ -80,7 +80,7 @@ test("order key uses feed-owned 38 symbol slots and shows notice state", () => {
   assert.equal(key.fill_notice?.last_rsp_cd, "00000");
   assert.equal(key.fill_notice?.last_ack_at, 1700000002000);
   assert.equal(realtimeKeyFreeSlots([key], key, {}), 38);
-  assert.match(realtimeFillNoticeLabel(key), /체결통보 한투 H0STCNI0 등록 · H0GSCNI0 등록 · 마지막 수신 시각/);
+  assert.match(realtimeFillNoticeLabel(key), /체결통보 한국투자증권 H0STCNI0 등록 · H0GSCNI0 등록 · 마지막 수신 시각/);
   assert.match(realtimeFillNoticeLabel({ ...key, fill_notice: undefined }), /H0STCNI0 상태 확인 중 · H0GSCNI0 상태 확인 중 · 마지막 수신 시각 수신 전/);
   const partial: RealtimeKeyReport = { ...key, id: "ls:0", provider: "ls", fill_notice: {
     tr_cds: ["SC1"], registered_at: 1700000000000, last_notice_at: 0, session_state: "registered_partial",

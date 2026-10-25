@@ -100,7 +100,7 @@ export const US_SESSION_TABS: DeskSession[] = buildUsSessionTabs();
 
 export const KR_PRESENTATION: MarketPresentation = {
   id: "kr",
-  deskLabel: "국장 데스크",
+  deskLabel: "국내 주식 데스크",
   exchange: "KRX",
   hasFlow: true,
   sessions: [
@@ -117,7 +117,7 @@ export const KR_PRESENTATION: MarketPresentation = {
 
 export const US_PRESENTATION: MarketPresentation = {
   id: "us",
-  deskLabel: "미장 데스크",
+  deskLabel: "미국 주식 데스크",
   exchange: US_EXCHANGE,
   hasFlow: false,
   sessions: US_SESSION_TABS,

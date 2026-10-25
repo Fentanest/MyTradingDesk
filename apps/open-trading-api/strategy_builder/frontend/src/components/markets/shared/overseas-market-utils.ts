@@ -319,7 +319,7 @@ export function describeUsOrderCapabilities(
     note = "미국 주간거래 시간에는 주간 주문을 우선 사용합니다.";
   } else if (general) {
     note =
-      "프리마켓·정규장·애프터 구간은 일반 해외주식 주문 경로를 사용합니다.";
+      "프리마켓·정규장·애프터마켓 구간은 일반 해외주식 주문 경로를 사용합니다.";
   } else if (reservation) {
     note = "미국 정규장 시작 전까지 예약주문 접수가 가능합니다.";
   } else {

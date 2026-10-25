@@ -480,7 +480,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     if (overseasEntries.some((item) => item.symbol === entry.symbol)) {
       setNotice({
         tone: "info",
-        text: `${entry.name}은 이미 미장 구독 목록에 있습니다.`,
+        text: `${entry.name}은 이미 미국 주식 구독 목록에 있습니다.`,
       });
       return;
     }
@@ -488,7 +488,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     void commit(
       "overseas",
       normalizeOverseasEntries([...overseasEntries, entry]),
-      `${entry.name}을 미장 구독 목록에 추가했습니다.`,
+      `${entry.name}을 미국 주식 구독 목록에 추가했습니다.`,
     );
   };
 
@@ -509,7 +509,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
       void commit(
         "overseas",
         overseasEntries,
-        `${row.name}을 미장 구독 목록에서 제거했습니다.`,
+        `${row.name}을 미국 주식 구독 목록에서 제거했습니다.`,
         hidden.filter((_, index) => `hidden:${index}` !== row.key),
       );
       return;
@@ -517,7 +517,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     void commit(
       "overseas",
       overseasEntries.filter((entry) => entry.symbol !== row.key),
-      `${row.name}을 미장 구독 목록에서 제거했습니다.`,
+      `${row.name}을 미국 주식 구독 목록에서 제거했습니다.`,
     );
   };
 

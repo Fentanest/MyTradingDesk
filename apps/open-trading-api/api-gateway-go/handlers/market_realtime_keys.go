@@ -359,10 +359,10 @@ func marketRealtimeAssign(d *Deps) fiber.Handler {
 		var reports []map[string]any
 		if key != "" {
 			if !realtimeKeyIDPattern.MatchString(key) {
-				return errJSON(c, fiber.StatusBadRequest, "key must be ls:<n>, kis:<n> or empty")
+				return errJSON(c, fiber.StatusBadRequest, "사용할 증권사 연결을 다시 선택해 주세요.")
 			}
 			if realtimeUnsupportedAssignment(symbol, key) {
-				return errJSON(c, fiber.StatusBadRequest, "미장은 LS 전용입니다. 한투 키에 배정할 수 없습니다")
+				return errJSON(c, fiber.StatusBadRequest, "미국 주식 실시간 시세는 LS증권만 지원합니다. LS증권 연결을 선택해 주세요.")
 			}
 			status, err := realtimeFeedStatus(c.Context(), d)
 			if err != nil {

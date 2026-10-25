@@ -244,7 +244,7 @@ export function DeskMobileSymbol({
                 : controller.authority?.state === "open"
                   ? `현재 ${controller.activeSession?.label ?? controller.authority.active_session}`
                   : controller.authority?.state === "closed"
-                    ? "미장 휴장"
+                    ? "미국 주식 휴장"
                     : "현재 세션 미확인"}
             </span>
           ) : null}

@@ -1079,14 +1079,14 @@ func overseasChartCandles(d *Deps) fiber.Handler {
 		minute := isOverseasChartMinutePeriod(period)
 		if view == "desk_all_sessions_v1" {
 			if !minute {
-				return errJSON(c, fiber.StatusBadRequest, "desk_all_sessions_v1 is minute-only")
+				return errJSON(c, fiber.StatusBadRequest, "전체 세션 차트는 분봉에서만 조회할 수 있습니다.")
 			}
 			actualExchange, ok := normalizeDeskChartExchange(c.Query("exchange"))
 			if !ok {
-				return errJSON(c, fiber.StatusBadRequest, "desk chart requires actual NAS/NYS/AMS exchange")
+				return errJSON(c, fiber.StatusBadRequest, "나스닥·뉴욕·아멕스 중 거래소를 선택해 주세요.")
 			}
 			if strings.ToLower(strings.TrimSpace(c.Query("session"))) != "all" {
-				return errJSON(c, fiber.StatusBadRequest, "desk chart requires session=all")
+				return errJSON(c, fiber.StatusBadRequest, "전체 세션을 선택해 차트를 다시 조회해 주세요.")
 			}
 			// Preserve AMS as the selected listing identity even though LS transport
 			// later maps NYS/AMS onto the shared 81 axis.

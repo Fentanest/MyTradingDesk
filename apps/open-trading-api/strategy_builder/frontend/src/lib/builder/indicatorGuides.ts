@@ -536,7 +536,7 @@ function specificGuide(indicator: IndicatorDefinition): IndicatorGuide | undefin
       ],
     },
     pivot: {
-      meaning: "피벗 포인트는 좌우 봉 비교를 통해 '여기가 최근 구조적 고점/저점인가'를 추출하는 기준점입니다.",
+      meaning: "피벗 포인트는 좌우 봉을 비교해 최근 주요 고점과 저점을 찾는 기준점입니다.",
       judgment: [
         "left/right를 크게 주면 더 큰 구조만 잡고, 작게 주면 작은 파동까지 많이 잡습니다.",
         "다이버전스, 삼각수렴, 지지/저항 구획을 만들 때 기본 부품처럼 쓰입니다.",

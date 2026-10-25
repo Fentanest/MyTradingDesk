@@ -212,7 +212,7 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
         ("/uapi/domestic-stock/v1/quotations/inquire-time-indexchartprice", "FHKUP03500200"),
     }
     stock_info = _read("apps/open-trading-api/api-gateway-go/handlers/wts_stock_info.go")
-    assert 'unsupported WTS stock-info TR' in stock_info
+    assert '지원하지 않는 종목 정보 조회입니다. 조회 항목을 다시 선택해 주세요.' in stock_info
     assert normalize_source('d.KIS.CallWithHeaders(marketDataKISContext(c.Context()), "default", "prod", http.MethodGet') in normalize_source(stock_info)
     investor_rest = _read("apps/open-trading-api/api-gateway-go/handlers/kis_investor_rest.go")
     assert normalize_source('d.KIS.Call(marketDataKISContext(ctx), "default", "prod", http.MethodGet, box.path, box.tr') in normalize_source(investor_rest)

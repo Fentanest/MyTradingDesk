@@ -15,9 +15,9 @@ export interface WatchBotSessionOption {
 
 export const WATCH_BOT_SESSION_OPTIONS: Record<"kr" | "us", readonly WatchBotSessionOption[]> = {
   kr: [
-    { value: "J", label: "정규장", description: "KRX 정규장(J) 축" },
-    { value: "NX", label: "NXT", description: "NXT 연장시장(NX) 축" },
-    { value: "UN", label: "통합", description: "KRX+NXT 통합(UN) 축" },
+    { value: "J", label: "정규장", description: "한국거래소 정규장" },
+    { value: "NX", label: "NXT", description: "넥스트레이드 연장시장" },
+    { value: "UN", label: "통합", description: "한국거래소·넥스트레이드 통합 시세" },
   ],
   us: [
     { value: "daytime", label: "주간거래", description: "미 동부시간 주간거래 축" },
@@ -93,7 +93,8 @@ export function watchBotEventSourceDescriptions(
 ): string[] {
   const descriptions: string[] = [];
   if (triggers.includes("quote_tick")) {
-    const axis = market === "kr" ? `국장 ${session || "세션 미선택"}` : market === "us" ? `미장 ${session || "세션 미선택"}` : "시장 미확정";
+    const sessionLabel = watchBotSessionOptions(market).find(option => option.value === session)?.label ?? "세션 미선택";
+    const axis = market === "kr" ? `국내 주식 ${sessionLabel}` : market === "us" ? `미국 주식 ${sessionLabel}` : "시장 미확정";
     descriptions.push(`실시간 시세 갱신 · LS증권 실시간 시세 · ${axis} 축의 실제 체결 틱 · 스트림 도착 즉시`);
   }
   if (triggers.includes("order_fill") || triggers.includes("position_closed")) {
@@ -161,7 +162,7 @@ export function watchBotRuntimeBlockReasons({
     reasons.push(LIVE_ONLY_SIMULATION_BLOCK_REASON);
   }
   if (market === "mixed") {
-    reasons.push("국장과 미장 종목은 한 잡에서 함께 실행할 수 없습니다. 시장별로 잡을 나누세요.");
+    reasons.push("국내 주식과 미국 주식 종목은 한 잡에서 함께 실행할 수 없습니다. 시장별로 잡을 나누세요.");
   }
   const sessionBlockReason = watchBotSessionBlockReason(market, marketSession);
   if (sessionBlockReason) reasons.push(sessionBlockReason);

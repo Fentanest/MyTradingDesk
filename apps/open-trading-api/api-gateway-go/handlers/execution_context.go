@@ -55,7 +55,7 @@ func normalizeTradeMode(value string) string {
 func RejectLegacyTradeMode(c *fiber.Ctx) error {
 	for _, candidate := range []string{c.Get("X-Trade-Mode"), c.Query("mode")} {
 		if strings.TrimSpace(candidate) != "" && !strings.EqualFold(strings.TrimSpace(candidate), "prod") {
-			return errJSON(c, fiber.StatusBadRequest, "broker paper mode is disabled; X-Trade-Mode/mode must be prod")
+			return errJSON(c, fiber.StatusBadRequest, "실전 계좌 연결만 지원합니다. 계좌 설정을 확인해 주세요.")
 		}
 	}
 	return c.Next()
@@ -97,14 +97,14 @@ func executionProvider(c *fiber.Ctx, d *Deps) string {
 func RequireExecutionProvider(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if executionProvider(c, d) == "" {
-			return errJSON(c, fiber.StatusBadRequest, "execution_provider must explicitly name kis, kiwoom, ls, or toss")
+			return errJSON(c, fiber.StatusBadRequest, "주문에 사용할 증권사를 계좌 설정에서 선택해 주세요.")
 		}
 		profile := c.Query("execution_profile")
 		if strings.TrimSpace(profile) == "" {
 			profile = c.Get("X-Execution-Profile")
 		}
 		if strings.TrimSpace(profile) != "" && !strings.EqualFold(strings.TrimSpace(profile), "prod") {
-			return errJSON(c, fiber.StatusBadRequest, "broker paper accounts are disabled; execution_profile must be prod")
+			return errJSON(c, fiber.StatusBadRequest, "실전 계좌 연결만 지원합니다. 계좌 설정을 확인해 주세요.")
 		}
 		return c.Next()
 	}

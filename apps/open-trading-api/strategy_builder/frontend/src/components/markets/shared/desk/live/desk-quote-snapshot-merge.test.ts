@@ -80,7 +80,7 @@ function krFrameRaw(): LsTickFrame {
 
 function krFrame(overrides: Partial<LsTickFrame> = {}): DeskLiveQuoteFrame {
   const normalized = toKrQuoteFrame({ ...krFrameRaw(), ...overrides });
-  assert.ok(normalized, "국장 실제 normalizer가 프레임을 만들어야 한다");
+  assert.ok(normalized, "국내 주식 실제 normalizer가 프레임을 만들어야 한다");
   return normalized;
 }
 
@@ -109,7 +109,7 @@ function usFrameRaw(): LsTickFrame {
 
 function usFrame(overrides: Partial<LsTickFrame> = {}): DeskLiveQuoteFrame {
   const normalized = toUsQuoteFrame({ ...usFrameRaw(), ...overrides });
-  assert.ok(normalized, "미장 실제 normalizer가 프레임을 만들어야 한다");
+  assert.ok(normalized, "미국 주식 실제 normalizer가 프레임을 만들어야 한다");
   return normalized;
 }
 

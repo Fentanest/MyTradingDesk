@@ -318,7 +318,7 @@ export function useDeskController(
           { label: "마지막 정규장 종가", value: live.selected?.source === "daily_close" ? `$${formatNumber(live.selected.price, 2, 2)}` : "―" },
           { label: "전일 대비", value: live.selected?.source === "daily_close" && live.selected.change != null ? `$${formatNumber(live.selected.change, 2, 2)}` : "―" },
           { label: "등락률", value: live.selected?.source === "daily_close" && live.selected.changeRate != null ? formatPercent(live.selected.changeRate) : "―" },
-          { label: "미장 휴장", value: live.selected?.source === "daily_close" ? live.selected.priceDate : "종가 미수신" },
+          { label: "미국 주식 휴장", value: live.selected?.source === "daily_close" ? live.selected.priceDate : "종가 미수신" },
         ] : overlay.tiles,
       hero: presentation.id === "us" && overlay.stockInfo?.facts.length
         ? { rows: overlay.stockInfo.facts.filter(fact => ["시가총액", "PER(TTM)", "EPS(TTM)", "52주 최고", "52주 최저"].includes(fact.label)) }

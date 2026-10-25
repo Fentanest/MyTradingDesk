@@ -28,7 +28,7 @@ test("P3E B3: missing quantity and reason survive the API, desk mapping and shar
   try {
     const patch = await krDeskLiveAdapter.fetchFlow!({ code: "005930", session: "J", timeframe: "D" });
     const flow = patch.overlay.flow!;
-    assert.match(patch.partialNote ?? "", /한투 일별 수급/);
+    assert.match(patch.partialNote ?? "", /한국투자증권 일별 수급/);
     assert.match(patch.partialNote ?? "", /반대편 미등재 수량은 미제공/);
     assert.equal(flow.unit, "주");
     assert.deepEqual(flow.rows?.[0].values, [null, null, 0]);

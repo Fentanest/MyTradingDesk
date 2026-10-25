@@ -238,7 +238,7 @@ func TestRealtimeAssignRejectsUSKISAndPreservesLegacyPin(t *testing.T) {
 	}
 	status, body := realtimeRequest(t, app, http.MethodPost, "/api/markets/realtime/assignments", `{"symbol":"us:AAPL","key":"kis:1"}`)
 	message, _ := body["message"].(string)
-	if status != http.StatusBadRequest || !strings.Contains(message, "미장은 LS 전용") || body["applies"] != nil {
+	if status != http.StatusBadRequest || !strings.Contains(message, "미국 주식 실시간 시세는 LS증권만 지원합니다.") || body["applies"] != nil {
 		t.Fatalf("unsupported move: status=%d body=%v", status, body)
 	}
 	after, err := os.ReadFile(path)

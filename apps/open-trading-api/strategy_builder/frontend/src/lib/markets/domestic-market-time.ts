@@ -87,7 +87,7 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   if (isWeekend) {
     return {
       label: "장 마감",
-      hint: "주말에는 본장과 NXT가 모두 닫혀 있습니다.",
+      hint: "주말에는 정규장과 NXT가 모두 닫혀 있습니다.",
       regularOpen: false,
       nxtOpen: false,
       singlePrice: false,
@@ -132,8 +132,8 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   }
   if (krxLeadOpen) {
     return {
-      label: "KRX 본장",
-      hint: "09:00~09:00:30 구간입니다. KRX 본장이 먼저 열리고 NXT 메인은 09:00:30에 시작합니다.",
+      label: "KRX 정규장",
+      hint: "09:00~09:00:30 구간입니다. KRX 정규장이 먼저 열리고 NXT 메인은 09:00:30에 시작합니다.",
       regularOpen: true,
       nxtOpen: false,
       singlePrice: false,
@@ -144,7 +144,7 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   }
   if (krxNxtRegular) {
     return {
-      label: "KRX 본장 + NXT 메인",
+      label: "KRX 정규장 + NXT 메인",
       hint: "09:00:30~15:20 KRX 정규장과 NXT 메인마켓이 함께 진행 중입니다.",
       regularOpen: true,
       nxtOpen: true,
@@ -168,8 +168,8 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   }
   if (closingPriceAfterOrder) {
     return {
-      label: "종가매매 · NXT 애프터 접수",
-      hint: "15:30~15:40 종가매매는 진행되고 NXT 애프터 연속 체결은 15:40에 시작합니다.",
+      label: "종가매매 · 넥스트레이드 장후 시간외 접수",
+      hint: "15:30~15:40 종가매매는 진행되고 넥스트레이드 장후 시간외 연속 체결은 15:40에 시작합니다.",
       regularOpen: false,
       nxtOpen: false,
       singlePrice: false,
@@ -180,8 +180,8 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   }
   if (closingPriceAfterExecution) {
     return {
-      label: "종가매매 + NXT 애프터",
-      hint: "15:40~16:00 종가매매와 NXT 애프터 체결이 함께 진행 중입니다.",
+      label: "종가매매 + 넥스트레이드 장후 시간외",
+      hint: "15:40~16:00 종가매매와 넥스트레이드 장후 시간외 체결이 함께 진행 중입니다.",
       regularOpen: false,
       nxtOpen: true,
       singlePrice: false,
@@ -192,10 +192,10 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   }
   if (nxtAfterOpen) {
     return {
-      label: aftermarketEffective ? "KRX + NXT 애프터마켓" : "NXT 애프터",
+      label: aftermarketEffective ? "KRX + 넥스트레이드 장후 시간외" : "넥스트레이드 장후 시간외",
       hint: aftermarketEffective
-        ? "16:00~20:00 KRX와 NXT 애프터마켓 체결이 함께 진행 중입니다."
-        : "16:00~20:00 NXT 애프터마켓 체결이 계속되는 시간입니다.",
+        ? "16:00~20:00 KRX와 넥스트레이드 장후 시간외 체결이 함께 진행 중입니다."
+        : "16:00~20:00 넥스트레이드 장후 시간외 체결이 계속되는 시간입니다.",
       regularOpen: false,
       nxtOpen: true,
       singlePrice: false,
@@ -207,7 +207,7 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
 
   return {
     label: "장 마감",
-    hint: "현재는 본장과 NXT 사이 휴장 구간입니다.",
+    hint: "현재는 정규장과 NXT 사이 휴장 구간입니다.",
     regularOpen: false,
     nxtOpen: false,
     singlePrice: false,

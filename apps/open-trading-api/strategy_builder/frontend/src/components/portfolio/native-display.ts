@@ -1,7 +1,7 @@
 import type { PortfolioPageData, PortfolioPageValuation } from "@/lib/api/portfolio";
 import type { DecimalMetric, NativeTotal } from "@/lib/api/portfolio-contract";
 
-const brokerNames: Record<string, string> = { kis: "한국투자", kiwoom: "키움", ls: "LS", toss: "토스" };
+const brokerNames: Record<string, string> = { kis: "한국투자증권", kiwoom: "키움증권", ls: "LS증권", toss: "토스증권" };
 
 /** Presentation only: decimal strings are rounded for display with integer
  * arithmetic. Totals, multiplication and weighted returns remain server-owned. */
@@ -58,7 +58,7 @@ export function decimalDirection(value: string | null | undefined) { if (value =
 export function stableAccountLabels(accounts: readonly { broker: string; broker_label: string; account_ref: string }[], previous: ReadonlyMap<string, string> = new Map()) {
  const labels = new Map(previous); const counts = new Map<string, number>();
  for (const label of labels.values()) { const match = /^(.*) · 계좌 (\d+)$/.exec(label); if (match) counts.set(match[1], Math.max(counts.get(match[1]) ?? 0, Number(match[2]))); }
- for (const a of [...accounts].sort((a,b) => `${a.broker}:${a.account_ref}`.localeCompare(`${b.broker}:${b.account_ref}`))) { if (labels.has(a.account_ref)) continue; const broker = a.broker_label || brokerName(a.broker); const count = (counts.get(broker) ?? 0) + 1; counts.set(broker, count); labels.set(a.account_ref, `${broker} · 계좌 ${count}`); }
+ for (const a of [...accounts].sort((a,b) => `${a.broker}:${a.account_ref}`.localeCompare(`${b.broker}:${b.account_ref}`))) { if (labels.has(a.account_ref)) continue; const broker = brokerNames[a.broker] || a.broker_label || brokerName(a.broker); const count = (counts.get(broker) ?? 0) + 1; counts.set(broker, count); labels.set(a.account_ref, `${broker} · 계좌 ${count}`); }
  return labels;
 }
 
@@ -100,7 +100,7 @@ export function performanceSummaryLabel(data?: PortfolioPageData | null): string
   const date = aggregate.performance.as_of_date;
   const logicalDate = state?.logical_date ?? "";
   const closedDate = /^\d{4}-\d{2}-\d{2}$/.test(logicalDate) ? `${Number(logicalDate.slice(5, 7))}/${Number(logicalDate.slice(8, 10))}` : "기준일";
-  return `최근 수익률 기록 ${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} · ${aggregate.included_accounts.length}/${aggregate.expected_accounts}계좌${closed ? ` (${closedDate}은 기록 없는 날)` : ""}`;
+  return `최근 수익률 기록 ${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} · ${aggregate.included_accounts.length}/${aggregate.expected_accounts}계좌${closed ? ` (${closedDate} 기록 없음)` : ""}`;
  }
  // Unknown counts are not 0/0 (원장 38).
  const counts = typeof state?.complete_accounts === "number" && typeof state?.expected_accounts === "number" && state.expected_accounts > 0
@@ -110,7 +110,7 @@ export function performanceSummaryLabel(data?: PortfolioPageData | null): string
 
 /** Korean broker name; an unknown code never reaches the screen as raw text. */
 export const brokerName = (broker: string) => brokerNames[broker] || "기타 증권사";
-const accountName = (account: Pick<PortfolioPageValuation, "broker" | "broker_label">) => account.broker_label || brokerName(account.broker);
+const accountName = (account: Pick<PortfolioPageValuation, "broker" | "broker_label">) => brokerNames[account.broker] || account.broker_label || brokerName(account.broker);
 const metricsComplete = (total: NativeTotal | undefined) => !total || [total.purchase_amount, total.evaluation_amount, total.cash_amount].every(metric => metric.status === "available");
 
 /** What part of one account is unread, from the same per-currency metrics the table shows. */

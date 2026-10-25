@@ -91,7 +91,7 @@ export const SERVICES: ServiceEntry[] = [
     id: "trading",
     path: "/trading",
     label: "시세 · 주문 데스크",
-    description: "국장/미장 실시간 시세, 호가, 주문",
+    description: "국내 주식/미국 주식 실시간 시세, 호가, 주문",
   },
   {
     id: "agents",
@@ -130,9 +130,9 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     path: "/trading/markets",
     appPath: "/markets",
     service: "trading",
-    label: "국장 데스크",
-    shortLabel: "국장",
-    description: "국장 시세·호가·주문 데스크",
+    label: "국내 주식 데스크",
+    shortLabel: "국내 주식",
+    description: "국내 주식 시세·호가·주문 데스크",
     icon: "desk",
   },
   {
@@ -140,9 +140,9 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     path: "/trading/markets/overseas-stock",
     appPath: "/markets/overseas-stock",
     service: "trading",
-    label: "미장 데스크",
-    shortLabel: "미장",
-    description: "미장 시세·호가·주문 데스크",
+    label: "미국 주식 데스크",
+    shortLabel: "미국 주식",
+    description: "미국 주식 시세·호가·주문 데스크",
     icon: "globe",
   },
   {
@@ -182,7 +182,7 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     service: "trading",
     label: "시스템 현황",
     shortLabel: "상태",
-    description: "서비스·수집·자격증명·백필 운영 현황",
+    description: "서비스·시세 연결·계좌 연결 상태",
     icon: "activity",
   },
   {

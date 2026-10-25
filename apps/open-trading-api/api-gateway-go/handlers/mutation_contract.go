@@ -149,7 +149,7 @@ func normalizeMutationPayloadBytes(body []byte, status int, traceID string) []by
 		diag = mutationDiagnostic{ErrorCode: "invalid_request", Hint: "주문 조건을 확인해 주세요."}
 		if strings.HasPrefix(message, "token ") || strings.HasPrefix(message, "appkey/appsecret") {
 			diag = mutationDiagnostic{ErrorCode: "auth_failed", Hint: "증권사 인증을 확인해 주세요."}
-		} else if message == "KIS environment not loaded" {
+		} else if message == "KIS environment not loaded" || message == "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요." {
 			diag = mutationDiagnostic{ErrorCode: "upstream_not_configured", Hint: "주문 연결을 사용할 수 없습니다."}
 		}
 	}

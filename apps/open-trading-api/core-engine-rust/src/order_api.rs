@@ -91,15 +91,15 @@ pub(crate) async fn order_execute(
         return Json(json!({
             "status": "error",
             "sent": false,
-            "message": "broker_stop_price_conflicts_with_explicit_price_intent"
+            "message": "스톱 조건가격과 주문 가격 조건을 함께 사용할 수 없습니다. 주문 조건을 확인해 주세요."
         }));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "sent": false, "message": "KIS environment not loaded"}));
+        return Json(json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}));
     };
     let side = match parse_order_side(&req) {
         Some(side) => side,
-        None => return Json(json!({"status":"error","sent":false,"message":"invalid order side","logs":[] })),
+        None => return Json(json!({"status":"error","sent":false,"message":"매수 또는 매도를 선택해 주세요.","logs":[] })),
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,
@@ -244,7 +244,7 @@ pub(crate) async fn order_cancel(
         return Json(n18::error_json(&e));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "sent": false, "message": "KIS environment not loaded"}));
+        return Json(json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}));
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,
@@ -352,7 +352,7 @@ pub(crate) async fn order_proxy(
         return Json(n18::error_json(&e));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "sent": false, "message": "KIS environment not loaded"}));
+        return Json(json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}));
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,

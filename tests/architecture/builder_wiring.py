@@ -55,7 +55,7 @@ def test_builder_new_board_keeps_real_state_and_removes_draft_surface():
         assert contract in risk
     # 계약 1.2: 적응형 청산 카드는 삭제(RISK_LEGACY_KEY_REMOVED), 수익 보호 안내 문구 고정.
     assert "adaptiveExit" not in risk
-    assert "보호선 아래 완성봉 종가가 나오면 남은 물량을 팝니다 — 체결가는 보장하지 않습니다" in risk
+    assert "보호선 아래 완성봉 종가가 나오면 남은 물량을 팝니다. 체결가는 보장하지 않습니다" in risk
 
     assert not (FE / "components" / "builder" / "ConditionBuilder.tsx").exists()
     assert not (FE / "app" / "builder" / "wiki" / "page.tsx").exists()
