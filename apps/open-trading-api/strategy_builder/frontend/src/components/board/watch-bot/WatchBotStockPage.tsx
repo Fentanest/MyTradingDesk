@@ -215,8 +215,8 @@ function StockDetail({
             <Link href={jobHref} className="ds-row ds-caption">
               <ArrowLeft className="ds-icon ds-icon--sm" /> 작업 상세
             </Link>
-            <div className="ds-row" style={{ marginTop: 6 }}>
-              <strong className="ds-data-lg">{stock?.name ?? stockCode}</strong>
+            <div className="ds-row" style={{ marginTop: 6, flexWrap: "wrap" }}>
+              <strong className="ds-data-lg" style={{ wordBreak: "keep-all" }}>{stock?.name ?? stockCode}</strong>
               <span className="ds-badge ds-badge--muted">{stockCode}</span>
               <VIBadge vi={stockVI} unverified={detail?.currency === "KRW" && viUnverifiedFor(activeVIs, detail?.market_session)} />
               {stock?.last_price != null ? (
@@ -243,7 +243,7 @@ function StockDetail({
       {error ? (
         <div
           className="ds-card"
-          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}
+          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}
         >
           {error}
           {stale ? " · 마지막 성공 데이터를 유지합니다." : ""}
@@ -253,7 +253,7 @@ function StockDetail({
         <div
           key={`${issue.kind}:${issue.stock_code}:${issue.status}`}
           className="ds-card"
-          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}
+          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}
         >
           <strong>소유권 {watchBotStatusLabel(issue.status)}</strong>
           <p className="ds-caption">{watchBotMessage(issue.message)}</p>

@@ -1248,7 +1248,7 @@ export function DeskTradePanel({
         {state.side === "BUY" && state.buyable?.estimated ? <div className="ds-ob-note">계산한 수량 · 주문 가능 여부는 증권사에서 확인</div> : null}
         {shownReason ? <div className="ds-ob-note" data-testid="desk-submit-reason">{shownReason}</div> : null}
         {state.buyableError ? <div className="ds-row"><span className="ds-ob-note">{state.buyableError}</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={state.buyableLoading} onClick={controller.retryBuyable}>다시 조회</button></div> : null}
-        {state.side === "SELL" && controller.quantityPending ? <div className="ds-ob-note">보유 수량 확인 중 — 마지막 확인 수량까지만 매도할 수 있습니다.</div> : null}
+        {state.side === "SELL" && controller.quantityPending ? <div className="ds-ob-note">보유 수량 확인 중입니다. 마지막으로 확인한 수량까지만 매도할 수 있습니다.</div> : null}
         {controller.resultUnlockPending ? <DeskResultUnlockConfirmation controller={controller} /> : null}
         {controller.resultLocked ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={controller.checkingOrders} onClick={() => void controller.checkOrders()}>{controller.checkingOrders ? "주문 내역 확인 중" : "주문 내역 확인"}</button> : null}
         {state.error && orderUserReason(state.error) !== shownReason ? <div className="ds-ob-note" style={{ color: "var(--ds-danger)", whiteSpace: "pre-line" }}>{orderUserReason(state.error)}</div> : null}
@@ -1298,7 +1298,7 @@ export function DeskOrderConfirmation({ controller }: { controller: DeskOrderCon
   const content = <div className="ds-stack" style={{ gap: 12 }}>
     <strong>{value.name} · {value.code}</strong>
     {value.resolution.capability.basis === "rule_projected" ? <small>거래일·세션: 규정 기준</small> : null}
-    <dl style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "10px 16px", margin: 0 }}><dt>매수/매도</dt><dd style={detailStyle}>{value.side === "BUY" ? "매수" : "매도"}</dd><dt>수량</dt><dd style={detailStyle}>{value.quantity.toLocaleString("ko-KR")}주</dd><dt>가격</dt><dd style={detailStyle}>{value.price ? money(value.price) : "시장가/종가"}</dd><dt>주문유형</dt><dd style={detailStyle}>{value.resolution.resolved_order_type_label} ({value.resolution.resolved_order_type_code})</dd><dt>거래소</dt><dd style={detailStyle}>{value.resolution.resolved_venue || "확인 불가"}</dd><dt>예상 금액</dt><dd style={detailStyle}>{money(value.amount)}</dd></dl>
+    <dl style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "10px 16px", margin: 0 }}><dt>매수/매도</dt><dd style={detailStyle}>{value.side === "BUY" ? "매수" : "매도"}</dd><dt>수량</dt><dd style={detailStyle}>{value.quantity.toLocaleString("ko-KR")}주</dd><dt>가격</dt><dd style={detailStyle}>{value.price ? money(value.price) : "시장가/종가"}</dd><dt>주문유형</dt><dd style={detailStyle}>{value.resolution.resolved_order_type_label || value.resolution.resolved_order_type_code}</dd><dt>거래소</dt><dd style={detailStyle}>{value.resolution.resolved_venue || "확인 불가"}</dd><dt>예상 금액</dt><dd style={detailStyle}>{money(value.amount)}</dd></dl>
     <label><input type="checkbox" checked={controller.state.skipConfirmation} disabled={!value.allowSkip} onChange={(event) => controller.setSkipConfirmation(event.target.checked)} /> 오늘 다시 묻지 않음</label>
     <small>이 브라우저의 해당 시장에만 적용됩니다. 다른 기기·브라우저에는 적용되지 않습니다.</small>
   </div>;

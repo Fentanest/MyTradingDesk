@@ -16,7 +16,7 @@ import { useDsTheme } from "@/components/board/use-ds-theme";
 import { DsConfirmSheet } from "@/components/ui";
 import { useSheetHistory } from "@/hooks/useSheetHistory";
 import { useViewportMode } from "@/hooks/useViewportMode";
-import { computeJobRiskMetrics } from "@/lib/watch-bot/risk";
+import { computeJobRiskMetrics, type RiskSeverity } from "@/lib/watch-bot/risk";
 import {
   formatCount,
   formatMoney,
@@ -34,6 +34,7 @@ import { WatchBotJobForm } from "./WatchBotJobForm";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
 
 const TABS = ["overview", "stocks", "analytics", "settings", "events"] as const;
+const RISK_SEVERITY_LABEL: Record<RiskSeverity, string> = { ok: "여유", warn: "주의", trip: "한도 도달" };
 type Tab = (typeof TABS)[number];
 const TAB_LABEL: Record<Tab, string> = {
   overview: "개요",
@@ -239,11 +240,11 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
       </div>
       <div className="ds-card">
         <div className="ds-card-head">
-          <strong>서킷·리스크 여유</strong>
-          <span className="ds-caption">트립 기준 100%</span>
+          <strong>위험 한도 사용률</strong>
+          <span className="ds-caption">100%면 한도 도달</span>
         </div>
         {risks.length === 0 ? (
-          <div className="ds-empty">설정된 서킷 한도가 없습니다.</div>
+          <div className="ds-empty">설정된 위험 한도가 없습니다.</div>
         ) : (
           <div className="ds-grid-4">
             {risks.map((risk) => (
@@ -251,7 +252,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
                 key={risk.key}
                 label={risk.label}
                 value={`${risk.value.toFixed(1)} / ${risk.limit}${risk.unit}`}
-                hint={`${Math.round(risk.ratio * 100)}% · ${risk.severity}`}
+                hint={`${Math.round(risk.ratio * 100)}% · ${RISK_SEVERITY_LABEL[risk.severity]}`}
               />
             ))}
           </div>
@@ -726,7 +727,7 @@ function JobDetail({ jobId }: { jobId: string }) {
       {job && sessionBlockReason ? (
         <div
           className="ds-card ds-data-sm"
-          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}
+          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}
         >
           수정 필요 · {sessionBlockReason}
         </div>
@@ -734,7 +735,7 @@ function JobDetail({ jobId }: { jobId: string }) {
       {controller.state.error ? (
         <div
           className="ds-card"
-          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}
+          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}
         >
           {controller.state.error}
         </div>

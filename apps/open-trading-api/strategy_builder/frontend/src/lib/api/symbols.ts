@@ -10,6 +10,7 @@ import type {
   SymbolSearchResponse,
   MasterStatus,
   CollectResult,
+  UsCollectResult,
 } from "@/types/symbols";
 
 interface SymbolDetailResponse {
@@ -202,5 +203,17 @@ export async function collectMasterFiles(): Promise<CollectResult> {
     errors: Array.isArray(response.errors)
       ? response.errors.filter((item): item is string => typeof item === "string")
       : [],
+  };
+}
+
+/**
+ * 미국 종목 마스터(NAS/NYS/AMS) 갱신. 서버가 동시 요청을 한 번으로 묶고,
+ * 실패하면 기존 목록을 그대로 둔다.
+ */
+export async function collectUsMasterFile(): Promise<UsCollectResult> {
+  const response = await apiPost<Record<string, unknown>>("/api/symbols/us/collect");
+  return {
+    success: response.success === true,
+    total_count: typeof response.total_count === "number" ? response.total_count : 0,
   };
 }

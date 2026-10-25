@@ -40,3 +40,8 @@ export interface CollectResult {
   total_count: number;
   errors: string[];
 }
+
+export interface UsCollectResult {
+  success: boolean;
+  total_count: number;
+}

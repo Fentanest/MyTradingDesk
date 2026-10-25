@@ -1,6 +1,6 @@
 # 시스템 현황 운영자 runbook
 
-이 문서는 WTS 웹 로그인 준비·분실 복구와 `/trading/system/status`·`/api/system/ops/*` 운영 계약을 설명한다. 웹 입구는 시스템 현황 읽기를 포함해 운영자 세션을 요구한다. 자격증명 수동 검증과 `캔들 백필 제어`(내부 E-CTL)의 challenge·실행 확인은 로그인 뒤에도 유지한다. cookie 없는 내부 Bearer/HMAC 호출은 기존 경계를 유지하며 웹 인증 우회 접속 용도가 아니다.
+이 문서는 WTS 웹 로그인 준비·분실 복구와 `/trading/system/status`·`/api/system/ops/*` 운영 계약을 설명한다. 웹 입구는 시스템 현황 읽기를 포함해 운영자 세션을 요구한다. 자격증명 수동 검증과 공식 장 달력 수동 수집의 challenge·실행 확인은 로그인 뒤에도 유지한다. 캔들 백필 제어(옛 E-CTL)는 캔들 저장소 분리 뒤 WTS 화면·Gateway에 없다(허용 operation class: `operator_security.go` `validOperatorOperationClass`). cookie 없는 내부 Bearer/HMAC 호출은 기존 경계를 유지하며 웹 인증 우회 접속 용도가 아니다.
 
 ## Docker 첫 기동 전 — 운영자 비밀·공개 주소·프록시
 
@@ -82,15 +82,14 @@ N14-R1b 캡처는 기본 OFF다. 승인된 거래일 관측 창에서만 `.env`�
 
 ## 보호 실행 순서
 
-화면에서는 `1. 실행 확인 요청` 뒤 `2. 백필 {시작/일시정지/재개/재시작} 실행`으로
-표시한다. 이는 아래 E-CTL challenge·mutation 계약의 목적을 풀어 쓴 카피이며 기능과
-operation class는 바꾸지 않는다.
+보호 실행(자격증명 수동 검증·공식 장 달력 수집 등)은 아래 challenge·mutation 계약을 따른다.
+화면 카피는 이 계약의 목적을 풀어 쓴 것이며 기능과 operation class는 바꾸지 않는다.
 
 1. 작업 종류, 정확히 하나의 scope(`all`, `asset`, `symbol`, `request_id`), 멱등키를 정한다.
 2. `POST /api/system/ops/challenges`로 challenge를 발급한다. challenge는 고정 principal `operator`와 operation class, scope, 멱등키에 결합되며 TTL은 60초이고 한 번만 쓸 수 있다.
 3. 같은 결합값과 challenge ID로 mutation을 호출한다.
 4. Gateway는 principal×operation class rate bucket을 검사하고, 실행 전에 intent를 `fsync`한다. intent 저장 실패 시 upstream을 호출하지 않고 `503`을 반환한다.
-5. Gateway는 E-CTL 내부 어댑터만 호출하고 결과도 `fsync`한다. 멱등 replay는 upstream을 다시 호출하지 않는다.
+5. Gateway는 해당 작업의 내부 어댑터만 호출하고 결과도 `fsync`한다. 멱등 replay는 upstream을 다시 호출하지 않는다.
 
 mutation 한도는 operation class별 분당 6회, 자격증명 수동 검증은 분당 10회다. 초과 응답은 HTTP `429`, `Retry-After` 헤더와 `retry_after` 본문 필드를 함께 준다.
 

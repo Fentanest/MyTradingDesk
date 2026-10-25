@@ -1007,8 +1007,9 @@ export function useDeskLiveData({
       const next = { ...prev };
       for (const domain of Object.keys(next) as DeskLiveDomain[]) {
         if (next[domain].origin !== "live" && !next[domain].error) {
+          // 이 화면은 웹 로그인 뒤에만 열린다. 여기의 미인증은 증권사 인증이다.
           next[domain] = { origin: "sample", error: domain === "account" && !authenticated
-            ? "로그인 후 계좌를 확인해 주세요."
+            ? "증권사 인증 전이라 계좌를 불러오지 못했습니다. 설정의 시세 인증을 눌러 주세요."
             : "응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요." };
         }
       }

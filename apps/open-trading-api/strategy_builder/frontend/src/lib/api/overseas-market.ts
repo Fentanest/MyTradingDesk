@@ -23,7 +23,6 @@ import { ApiError, apiGet, apiGetSharedExecution, getStoredExecutionBroker, scre
 import {
   getLsRealtimeOrderbook,
   getLsRealtimePrices,
-  type CommunityResponse,
   type LsRealtimeQuote as LsRealtimeBusQuote,
 } from "./market";
 import {
@@ -385,21 +384,6 @@ export interface OverseasOrderHistoryResult extends OverseasListState {
 export interface OverseasBreakingNewsResult {
   headlines: OverseasHeadlineItem[];
   message?: string;
-}
-
-export async function getOverseasCommunity(
-  symbol: string,
-  companyName?: string,
-  limit = 48,
-): Promise<CommunityResponse> {
-  const params = new URLSearchParams();
-  params.set("limit", `${limit}`);
-  if (companyName) {
-    params.set("name", companyName);
-  }
-  return apiGet<CommunityResponse>(
-    `/api/overseas-stock/quote/community/${encodeURIComponent(symbol)}?${params.toString()}`,
-  );
 }
 
 function toNumber(value: unknown) {

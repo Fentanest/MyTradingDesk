@@ -261,6 +261,12 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	if present && (!valid || s.sessions[oldKey] == nil) {
 		setWebSessionCookie(c, "", time.Time{})
 	}
+	// Cross-site requests are rejected before they reach the attempt budget: a
+	// foreign page must not be able to exhaust the global limit and lock the
+	// operator out. Same-origin guesses are still counted below.
+	if !s.csrf(c, c.Method(), "") {
+		return webSessionError(c, 403, "csrf_rejected")
+	}
 	kept := s.attempts[:0]
 	minuteCount := 0
 	for _, at := range s.attempts {
@@ -284,9 +290,6 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 		return webSessionError(c, 429, "login_rate_limited")
 	}
 	s.attempts = append(s.attempts, now)
-	if !s.csrf(c, c.Method(), "") {
-		return webSessionError(c, 403, "csrf_rejected")
-	}
 	if !valid {
 		return webSessionError(c, 401, "session_required")
 	}

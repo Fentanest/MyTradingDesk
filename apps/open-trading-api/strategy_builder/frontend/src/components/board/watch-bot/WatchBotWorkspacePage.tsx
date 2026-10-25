@@ -76,7 +76,7 @@ function tone(status: string): string {
 
 function MiniEquity({ points }: { points?: WatchBotEquityTailPoint[] }) {
   if (!points || points.length < 2)
-    return <div className="ds-empty">자산 기록 없음</div>;
+    return <div className="ds-empty">작업이 실행되면 자산 변동이 표시됩니다.</div>;
   const values = points.map((point) => point.equity);
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -502,11 +502,11 @@ export function WatchBotWorkspacePage({
         <span className="ds-caption" role="status">{status}</span>
         {!dashboard || actionError ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={() => { setActionError(null); void controller.refresh(false); }}>재조회</button> : null}
       </div>
-      {actionError ? <div className="ds-card" role="alert">{actionError}</div> : null}
+      {actionError ? <div className="ds-card" role="alert" style={{ overflowWrap: "anywhere" }}>{actionError}</div> : null}
       {controller.state.error ? (
         <div
           className="ds-card"
-          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}
+          style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}
         >
           {controller.state.error}
         </div>

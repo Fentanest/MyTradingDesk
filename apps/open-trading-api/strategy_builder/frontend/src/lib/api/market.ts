@@ -437,21 +437,6 @@ export interface CommunitySource {
   posts: CommunityPost[];
 }
 
-export interface CommunityData {
-  code: string;
-  company_name: string;
-  refreshed_at: string;
-  communities: CommunitySource[];
-  stale?: boolean;
-  stale_reason?: string;
-}
-
-export interface CommunityResponse {
-  status: "success" | "error";
-  data?: CommunityData;
-  message?: string;
-}
-
 export interface DailyChartKisItem {
   stck_bsop_date: string;
   stck_oprc: string;
@@ -1077,21 +1062,6 @@ export async function getInvestorAggregateDesk(
   }
   return apiGet<InvestorAggregateDeskResponse>(
     `/api/domestic-stock/quote/investor-aggregate-desk?${params.toString()}`,
-  );
-}
-
-export async function getCommunity(
-  stockCode: string,
-  companyName?: string,
-  limit = 24,
-): Promise<CommunityResponse> {
-  const params = new URLSearchParams();
-  params.set("limit", `${limit}`);
-  if (companyName) {
-    params.set("name", companyName);
-  }
-  return apiGet<CommunityResponse>(
-    `/api/domestic-stock/quote/community/${stockCode}?${params.toString()}`,
   );
 }
 

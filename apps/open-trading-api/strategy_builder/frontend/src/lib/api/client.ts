@@ -70,8 +70,25 @@ const RAW_ERROR_FORM = /(dial tcp|connection (?:refused|reset)|i\/o timeout|time
 const RAW_ERROR_TOKEN = /\bEOF\b/;
 const isRawError = (text: string) => RAW_ERROR_FORM.test(text) || RAW_ERROR_TOKEN.test(text);
 
+/**
+ * 응답 본문을 그대로 옮긴 문구인지 — JSON 객체·배열 원문이나 HTML 오류 페이지.
+ * 「[코드] 한글 사유」처럼 대괄호로 시작하는 사람용 문구는 원문으로 보지 않는다.
+ */
+function isRawResponseBody(text: string): boolean {
+  const trimmed = text.trim();
+  if (/^<[!a-z]/i.test(trimmed) && /<\/[a-z]+>|<!doctype/i.test(trimmed)) return true;
+  if (!/^[{[]/.test(trimmed)) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return typeof parsed === "object" && parsed !== null;
+  } catch {
+    return false;
+  }
+}
+
 /** Korean screen text, or null when only a fallback can be shown. */
 export function koreanOnlyText(message: string | null | undefined): string | null {
+  if (isRawResponseBody(message ?? "")) return null;
   const text = (message ?? "").replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim()
     // 밑줄이 든 계약 사유 코드 머리말(「CODE_X: path: 설명」)만 지운다. AAPL:·NXT: 는 남긴다.
     .replace(/^[A-Z][A-Z0-9]*_[A-Z0-9_]+:\s*(?:[A-Za-z_$][\w.$\[\]=-]*:\s*)?(?=.*[가-힣])/, "");
@@ -167,6 +184,20 @@ function mergeHeaders(options?: ApiRequestOptions): HeadersInit {
   });
 }
 
+/**
+ * 표준 봉투 밖 오류(`{"error":{"code","message"}}`, HTML 오류 페이지 등)는 공용 해석기가
+ * 본문 원문을 message 로 넘긴다. 화면에는 원문 대신 안쪽 사람용 문구만 넘긴다.
+ */
+function responseErrorMessage(message: string, payload?: ApiErrorPayload): string {
+  if (!isRawResponseBody(message)) return message;
+  const nested = payload?.error;
+  const inner = nested && typeof nested === "object" && !Array.isArray(nested)
+    ? (nested as Record<string, unknown>).message : undefined;
+  return typeof inner === "string" && inner.trim()
+    ? inner.trim()
+    : "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.";
+}
+
 async function handleResponse<T>(response: Response): Promise<T> {
   try {
     return await parseJsonResponse<T>(response, { useApiHttpError: true });
@@ -176,7 +207,7 @@ async function handleResponse<T>(response: Response): Promise<T> {
       if (error.statusCode === 401 && error.payload?.code === "session_required") {
         reportWebSessionSuspect();
       }
-      throw new ApiError(error.statusCode, error.message, error.payload);
+      throw new ApiError(error.statusCode, responseErrorMessage(error.message, error.payload), error.payload);
     }
     throw error;
   }
