@@ -40,10 +40,10 @@ func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	summary["cached_at"] = observedAt
@@ -57,7 +57,7 @@ func lsHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	holdings, _, err := lsBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("ls", "t0424", err)
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	return c.JSON(successEnvelope("t0424", holdings))
 }
@@ -100,10 +100,10 @@ func lsBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice 
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	source := firstObjectByKeys(raw, "CSPAQ12200OutBlock2", "output", "data")
 	if source == nil {
@@ -152,10 +152,10 @@ func lsPending(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	out := successEnvelope("t0425", fiber.Map{
 		"orders":      orders,
@@ -202,10 +202,10 @@ func lsOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	out := successEnvelope("t0425", fiber.Map{
 		"orders":      orders,
@@ -227,10 +227,10 @@ func lsOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	result := successEnvelope("t0424", fiber.Map{

@@ -118,10 +118,10 @@ test("PORTFOLIO-TABLE SSR retains separate same-broker accounts and missing valu
   const html = renderToStaticMarkup(createElement(PortfolioAccountTable, { valuations, accountLabels: stableAccountLabels(valuations) }));
   const rows = [...html.matchAll(/<tr>(.*?)<\/tr>/g)].map(row => row[1].replace(/<[^>]+>/g, ""));
   assert.equal(rows.length, 6); // header + two KIS accounts + three unqueried brokers
-  assert.match(rows[1], /^한국투자 · 계좌 11,000원/);
-  assert.match(rows[2], /^한국투자 · 계좌 2미조회/);
+  assert.match(rows[1], /^한국투자증권 · 계좌 11,000원/);
+  assert.match(rows[2], /^한국투자증권 · 계좌 2미조회/);
   assert.match(rows[2], /2종목 · 일부 미조회$/);
-  assert.match(rows[3], /^키움미조회.*미조회$/);
+  assert.match(rows[3], /^키움증권미조회.*미조회$/);
   assert.doesNotMatch(html, /fixture_|>—</);
 });
 

@@ -9,8 +9,8 @@ export type AftermarketSupport = {
 };
 
 const EFFECTIVE_FROM = "20260914";
-const MESSAGE_UNAVAILABLE = "KRX 애프터 자료 없음";
-const MESSAGE_UNKNOWN = "KRX 애프터 자료 상태 미확인";
+const MESSAGE_UNAVAILABLE = "KRX 장후 시간외 자료 없음";
+const MESSAGE_UNKNOWN = "KRX 장후 시간외 자료 상태 미확인";
 
 function validDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{8}$/.test(value)) return false;

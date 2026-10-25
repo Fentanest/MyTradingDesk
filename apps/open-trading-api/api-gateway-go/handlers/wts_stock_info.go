@@ -81,10 +81,10 @@ func RegisterWTSStockInfoInternal(app fiber.Router, d *Deps) {
 			path = "/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily"
 			keys = "FID_COND_MRKT_DIV_CODE FID_INPUT_ISCD FID_INPUT_DATE_1 FID_ORG_ADJ_PRC FID_ETC_CLS_CODE"
 		default:
-			return errJSON(c, fiber.StatusBadRequest, "unsupported WTS stock-info TR")
+			return errJSON(c, fiber.StatusBadRequest, "지원하지 않는 종목 정보 조회입니다. 조회 항목을 다시 선택해 주세요.")
 		}
 		if d == nil || d.KIS == nil {
-			return errJSON(c, fiber.StatusServiceUnavailable, "KIS client unavailable")
+			return errJSON(c, fiber.StatusServiceUnavailable, "한국투자증권에 연결할 수 없습니다. 계좌 연결 상태를 확인해 주세요.")
 		}
 		query := map[string]string{}
 		for _, key := range strings.Fields(keys) {

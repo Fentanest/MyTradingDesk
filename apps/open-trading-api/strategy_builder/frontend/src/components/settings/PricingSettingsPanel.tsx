@@ -292,7 +292,7 @@ export function PricingSettingsPanel() {
   }
 
   async function saveKISProfile(accountType: string) {
-    await write("__profile__", null, (account, auth) => patchPricingProfile(account, accountType, auth), "한투 계좌 요율 유형을 저장했습니다.");
+    await write("__profile__", null, (account, auth) => patchPricingProfile(account, accountType, auth), "한국투자증권 계좌 요율 유형을 저장했습니다.");
   }
 
   function rowCells(row: PricingSettingsRow) {
@@ -350,8 +350,8 @@ export function PricingSettingsPanel() {
                 <summary className="ds-btn ds-btn--utility" style={{ listStyle: "none" }}>관리자 설정 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary>
                 <div className="ds-field" style={{ marginTop: 8, gap: 8 }}>
                   <button className="ds-btn ds-btn--utility" disabled={locked || !selectedAccount || !accountConfirmed || settings?.writes_locked} onClick={() => void restoreAll()}>전체 기본값 복원</button>
-                  {selectedBroker === "kis" ? <label className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>한투 계좌 요율 유형
-                    <select className="ds-select" aria-label="한투 계좌 요율 유형" value={kisAccountType} disabled={locked} onChange={(event) => void saveKISProfile(event.target.value)}>
+                  {selectedBroker === "kis" ? <label className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>한국투자증권 계좌 요율 유형
+                    <select className="ds-select" aria-label="한국투자증권 계좌 요율 유형" value={kisAccountType} disabled={locked} onChange={(event) => void saveKISProfile(event.target.value)}>
                       <option value="bankis_direct">뱅키스 계좌(기본)</option>
                       <option value="branch_managed">영업점 관리 계좌</option>
                     </select>

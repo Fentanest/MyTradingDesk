@@ -262,13 +262,13 @@ pub(crate) async fn ls_overseas_quote_detail(
     {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid overseas symbol"})),
+            Json(json!({"error": "invalid overseas symbol", "message": "미국 주식 종목코드를 확인해 주세요."})),
         ));
     }
     let Some(exchcd) = ls_overseas_exchange_code(q.exchange.as_deref()) else {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": "exchange must map to LS 81 or 82"})),
+            Json(json!({"error": "exchange must map to LS 81 or 82", "message": "나스닥·뉴욕·아멕스 중 거래소를 선택해 주세요."})),
         ));
     };
     let payload = ls
@@ -279,7 +279,7 @@ pub(crate) async fn ls_overseas_quote_detail(
     if block.is_none() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "LS g3101 returned no quote detail"})),
+            Json(json!({"error": "LS g3101 returned no quote detail", "message": "미국 주식 시세 상세 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."})),
         ));
     }
     Ok(Json(json!({
@@ -402,7 +402,7 @@ pub(crate) async fn ls_investor_ranking(
         || !matches!(side, "net" | "sell");
     if unsupported {
         return Ok(Json(
-            json!({"source":"kis","tr":"FHPTJ04400000","rows":[],"unsupported":true,"unavailable_reason":"0440 is current provisional foreign/institution net ranking on KRX; historical dates, other subjects and venues are unsupported"}),
+            json!({"source":"kis","tr":"FHPTJ04400000","rows":[],"unsupported":true,"unavailable_reason":"0440 is current provisional foreign/institution net ranking on KRX; historical dates, other subjects and venues are unsupported","message":"외국인·기관 순위는 당일 한국거래소 잠정치만 제공합니다. 조회 날짜·투자자·시장을 확인해 주세요."}),
         ));
     }
     let code = match market {

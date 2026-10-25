@@ -23,7 +23,7 @@ func tossAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 	account, err := d.Toss.Account(c.Context(), profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-ACCOUNT-INFO", err)
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	return c.JSON(successEnvelope("TOSS-ACCOUNT-INFO", fiber.Map{
 		"account_no":              maskAccount(account.AccountNo),
@@ -49,10 +49,10 @@ func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	summary["cached_at"] = observedAt.Format(time.RFC3339Nano)
 	result := successEnvelope("TOSS-HOLDINGS", summary)
@@ -65,7 +65,7 @@ func tossHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	holdings, _, _, err := tossAccountRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	return c.JSON(successEnvelope("TOSS-HOLDINGS", holdings))
 }
@@ -91,10 +91,10 @@ func tossBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPric
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	result := asMap(raw["result"])
 	amount, valid := portfolioRequiredNumber(result, "cashBuyingPower")
@@ -115,10 +115,10 @@ func tossPending(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	_ = raw
 	out := successEnvelope("TOSS-ORDERS-OPEN", fiber.Map{
@@ -141,10 +141,10 @@ func tossOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	closedOrders, _, err := tossFetchOrders(c, d, profile, "CLOSED")
 	if err != nil {
@@ -152,10 +152,10 @@ func tossOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	byOrder := make(map[string]fiber.Map, len(openOrders)+len(closedOrders))
 	for _, order := range openOrders {
@@ -192,10 +192,10 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	result := successEnvelope("TOSS-HOLDINGS", fiber.Map{
 		"cached_at":        observedAt.Format(time.RFC3339Nano),

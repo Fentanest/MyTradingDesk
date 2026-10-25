@@ -26,7 +26,7 @@ import {
 import { systemStateLabel } from "./status-display";
 
 function keyTitle(key: RealtimeKeyReport) {
-  const provider = realtimeKeyProvider(key) === "kis" ? "한투" : "LS";
+  const provider = realtimeKeyProvider(key) === "kis" ? "한국투자증권" : "LS증권";
   // 9/24: 주문 키가 #1(주문·구독 겸용), 추가 구독 키는 #2부터. 이름은 피드가 번호를 붙여 보낸다.
   if (key.order) return `${provider} · ${key.name} (주문/구독 겸용)`;
   // 주문 비밀키 없이 구독 키에만 주문 키와 같은 값을 넣은 경우(한투)
@@ -77,7 +77,7 @@ export function PendingBadge({ keys, assignments, symbolId }: { keys: RealtimeKe
   const target = keys.find((key) => key.id === pending.target);
   return (
     <span className={`ds-badge ${pending.missing || pending.unsupported ? "ds-badge--down" : "ds-badge--muted"}`}>
-      {pending.unsupported ? `저장된 배정 ${pending.target} 무시: 미장은 LS 전용` : pending.missing ? `배정 키 없음(${pending.target})` : `이동 대기 → ${target ? keyTitle(target) : pending.target}`}
+      {pending.unsupported ? `저장된 배정 ${pending.target} 무시: 미국 주식은 LS증권 전용` : pending.missing ? `배정 키 없음(${pending.target})` : `이동 대기 → ${target ? keyTitle(target) : pending.target}`}
     </span>
   );
 }
@@ -129,7 +129,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
       setData(await getRealtimeKeys());
       setError(null);
     } catch (err) {
-      setError(screenText(err instanceof Error ? err.message : "", "조회 실패"));
+      setError(screenText(err instanceof Error ? err.message : "", "실시간 시세 연결 정보를 불러오지 못했습니다. 잠시 후 다시 확인해 주세요."));
     }
   }, []);
 
@@ -217,18 +217,18 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
         <h2 style={{ margin: 0 }}>실시간 키 현황</h2>
         {/* 시스템 현황을 아직 못 받았으면 "확인 중" — 받지 못한 것을 "unavailable" 로 단정하지 않는다. */}
         <span className={`ds-badge ${feedStatus === "healthy" ? "ds-badge--up" : feedStatus ? "ds-badge--down" : "ds-badge--muted"}`}>{feedStatus ? systemStateLabel(feedStatus) : "확인 중"}</span>
-        <span className="ds-data-sm">LS 키 {lsCount}개</span>
-        <span className="ds-data-sm">한투 키 {kisCount}개</span>
+        <span className="ds-data-sm">LS증권 키 {lsCount}개</span>
+        <span className="ds-data-sm">한국투자증권 키 {kisCount}개</span>
         <span className={`ds-data-sm ${(overflow ?? 0) > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow ?? "―"}</span>
-        {usManifestMissing && <span className="ds-data-sm ds-down">미장 종목 마스터 없음</span>}
+        {usManifestMissing && <span className="ds-data-sm ds-down">미국 주식 종목 마스터 없음</span>}
         {unknownUs !== null && (
-          <span className={`ds-data-sm ${unknownUs > 0 ? "ds-down" : ""}`}>미확인 미장 {unknownUs}종목</span>
+          <span className={`ds-data-sm ${unknownUs > 0 ? "ds-down" : ""}`}>미확인 미국 주식 {unknownUs}종목</span>
         )}
         <span className={`ds-data-sm ${(recentErrors ?? 0) > 0 ? "ds-down" : ""}`}>최근 오류 {recentErrors ?? 0}</span>
       </div>
       <p className="ds-caption" style={{ marginTop: 6 }}>
         {/* SY-02: 개발 실측 메모·내부 동작 설명 대신 사용자가 칸 수를 읽는 데 필요한 규칙만 둔다. */}
-        종목마다 체결 1칸을 쓰고, 실전 봇 종목은 호가 1칸을 더 씁니다. 일부 칸은 데스크 호가·체결통보·장운영 정보용으로 먼저 잡힙니다. 미장 시세·호가는 LS 키만 씁니다.
+        종목마다 체결 1칸을 쓰고, 실전 봇 종목은 호가 1칸을 더 씁니다. 일부 칸은 데스크 호가·체결통보·장운영 정보용으로 먼저 잡힙니다. 미국 주식 시세·호가는 LS증권 키만 씁니다.
         {(pendingMoves ?? 0) + (pendingRemovals ?? 0) > 0 ? ` 반영 대기: 이동 ${pendingMoves ?? "―"} · 해제 ${pendingRemovals ?? "―"}.` : ""}
       </p>
       <div className="ds-row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -305,7 +305,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
             <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
               <strong>용량 초과로 미구독</strong>
               <span className="ds-badge ds-badge--down">{data?.overflow?.length}종목</span>
-              <span className="ds-caption">칸이 남은 키로 옮기면 다음 재접속 때 구독됩니다. 미장은 LS 키만 사용할 수 있습니다.</span>
+              <span className="ds-caption">칸이 남은 키로 옮기면 다음 재접속 때 구독됩니다. 미국 주식은 LS증권 키만 사용할 수 있습니다.</span>
             </div>
             <div className="ds-table-scroll" style={{ marginTop: 8, maxHeight: 260, maxWidth: "100%", overflowX: "auto" }}>
               <table className="ds-table">

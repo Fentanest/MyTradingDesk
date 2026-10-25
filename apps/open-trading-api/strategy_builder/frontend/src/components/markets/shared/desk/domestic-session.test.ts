@@ -109,7 +109,8 @@ function assertDeskSecond(second: number, date = "2026-09-14") {
       executionOpen: got.executionOpen,
     },
     {
-      label: window.label,
+      // UI vocabulary changes independently of the unchanged timing/permission contract.
+      label: window.label.replaceAll("본장", "정규장").replaceAll("NXT 애프터마켓", "NXT 장후 시간외").replaceAll("NXT 애프터", "NXT 장후 시간외"),
       regularOpen: window.regular_open,
       nxtOpen: window.nxt_open,
       singlePrice: window.single_price,
@@ -191,11 +192,11 @@ test("9/11 종전 슬롯과 9/14 애프터마켓 경계가 시행일 selector를
   }
   assert.equal(
     describeMarketStatus(new Date("2026-09-11T18:00:00+09:00")).label,
-    "NXT 애프터",
+    "NXT 장후 시간외",
   );
   assert.equal(
     describeMarketStatus(new Date("2026-09-14T18:00:00+09:00")).label,
-    "KRX + NXT 애프터마켓",
+    "KRX + NXT 장후 시간외",
   );
 });
 

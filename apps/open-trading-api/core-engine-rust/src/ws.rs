@@ -416,7 +416,7 @@ async fn handle_socket(state: Arc<EngineState>, socket: WebSocket, q: WsQuery) {
     let notice = json!({
         "type": "error",
         "stock_code": code,
-        "message": "legacy KIS orderbook polling removed; use SSE /api/markets/realtime/orderbook-stream",
+        "message": "이전 호가 조회 방식은 지원하지 않습니다. 매매 화면에서 호가를 확인해 주세요.",
     })
     .to_string();
     let _ = sender.send(Message::Text(notice)).await;

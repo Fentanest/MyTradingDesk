@@ -112,3 +112,17 @@ func TestF7BrokerOutcomes(t *testing.T) {
 		})
 	}
 }
+
+// QA-W-FIX-T: translating the core message must not change order classification.
+func TestQAWFixTTranslatedPreflightKeepsCode(t *testing.T) {
+	for _, message := range []string{"KIS environment not loaded", "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."} {
+		body, _ := json.Marshal(map[string]any{"status": "error", "sent": false, "message": message})
+		var got map[string]any
+		if err := json.Unmarshal(normalizeMutationPayloadBytes(body, 200, "fixture"), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["error_code"] != "upstream_not_configured" || got["sent"] != false || got["retryable"] != false || got["message"] != message {
+			t.Fatalf("translation changed preflight outcome: %v", got)
+		}
+	}
+}

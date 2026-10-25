@@ -183,14 +183,14 @@ export function mergeJsonHeaders(
 
 export async function extractErrorMessage(
   response: Response,
-  fallbackPrefix = "API Error",
+  fallbackPrefix = "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
 ): Promise<string> {
   const raw = await response.text().catch(() => "");
-  if (!raw) return `${fallbackPrefix}: ${response.status}`;
+  if (!raw) return fallbackPrefix;
 
   try {
     const parsed = normalizeApiErrorPayload(JSON.parse(raw));
-    return apiErrorMessage(parsed, raw, `${fallbackPrefix}: ${response.status}`);
+    return apiErrorMessage(parsed, raw, fallbackPrefix);
   } catch {
     return raw;
   }
@@ -199,7 +199,7 @@ export async function extractErrorMessage(
 export async function parseJsonResponse<T>(
   response: Response,
   {
-    fallbackPrefix = "API Error",
+    fallbackPrefix = "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
     useApiHttpError = false,
   }: {
     fallbackPrefix?: string;
@@ -219,7 +219,7 @@ export async function parseJsonResponse<T>(
     const message = apiErrorMessage(
       parsed,
       raw,
-      `${fallbackPrefix}: ${response.status}`,
+      fallbackPrefix,
     );
     if (useApiHttpError) {
       throw new ApiHttpError(response.status, message, parsed);

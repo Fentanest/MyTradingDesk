@@ -185,7 +185,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
       expectedPrice: null, expectedVolume: null, spread: ladderSpread(asks, bids), origin: "live", connected: false,
       syncedAt: `${when} ${market === "us" ? "ET" : "KST"}`, ts: book.recv_ts, receivedAt: performance.now(),
       orderEntryOnly: false, displayOnly: true, priceDate: book.price_date, quotedAt: book.quoted_at, source: book.source,
-      sessionLabel: ({ krx: "KRX", nxt: "NXT", unified: "통합", regular: "정규장", premarket: "프리마켓", after: "애프터", daytime: "주간거래" } as Record<string, string>)[axis],
+      sessionLabel: ({ krx: "KRX", nxt: "NXT", unified: "통합", regular: "정규장", premarket: "프리마켓", after: "애프터마켓", daytime: "주간거래" } as Record<string, string>)[axis],
       ...(market === "kr" ? { axis: ctx.session as "J" | "NX" | "UN" } : {}),
       error: response.query_failed || book.query_failed ? "호가 조회 실패 · 마지막 호가" : null,
     } },

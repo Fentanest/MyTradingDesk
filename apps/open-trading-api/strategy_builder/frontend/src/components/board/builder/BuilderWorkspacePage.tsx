@@ -145,7 +145,7 @@ export function BuilderWorkspacePage() {
       validationErrors.forEach((msg) => toast.error(msg));
     } catch (error) {
       toast.error(
-        builderYamlErrorText(error, "YAML 형식 오류"),
+        builderYamlErrorText(error, "전략 파일 형식을 확인해 주세요."),
       );
     }
   }, [activateWorkspace, builder, toast]);
@@ -247,10 +247,10 @@ export function BuilderWorkspacePage() {
         builder.loadState(nextState);
         setBuilderTab(firstStageTabForState(nextState));
         warnings.forEach((warning) => toast.warning(warning));
-        toast.success("YAML을 전략 빌더 상태에 반영했습니다.");
+        toast.success("전략 파일을 불러왔습니다.");
         return null;
       } catch (error) {
-        return builderYamlErrorText(error, "YAML 적용 실패");
+        return builderYamlErrorText(error, "전략 파일을 적용하지 못했습니다. 내용을 확인해 주세요.");
       }
     },
     [builder, toast],
@@ -319,7 +319,7 @@ export function BuilderWorkspacePage() {
       case "local":
         return "내 전략";
       case "imported":
-        return "가져온 YAML";
+        return "불러온 전략 파일";
       default:
         return "새 전략";
     }
@@ -397,7 +397,7 @@ export function BuilderWorkspacePage() {
         <span className="ds-badge">
           <span className={`ds-dot ${isLoadingStrategies ? "ds-dot--idle" : presetLoadIssue ? "ds-dot--warn" : "ds-dot--live"}`} />
           {isLoadingStrategies
-            ? "전략 동기화 중"
+            ? "전략 불러오는 중"
             : presetLoadIssue && presetStrategies.length === 0
               ? "기본 전략 조회 실패"
               : `기본 전략 ${presetStrategies.length}개${presetLoadIssue ? " · 조회 실패 있음" : ""}`}
@@ -409,7 +409,7 @@ export function BuilderWorkspacePage() {
         <div className="ds-row" style={{ gap: 8, flexWrap: "wrap" }}>
           <span className="ds-badge">{activeWorkspaceLabel}</span>
           <span className="ds-caption">
-            조건을 조합하고 나만의 전략을 저장하세요.
+            조건을 조합해 전략을 저장할 수 있습니다.
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -426,11 +426,11 @@ export function BuilderWorkspacePage() {
                 ? "bg-primary text-white"
                 : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
             )}
-            aria-label="전략 파일(YAML) 보기"
+            aria-label="전략 설정 내용 보기"
             aria-pressed={showPreview}
           >
             <Info className="h-4 w-4" aria-hidden="true" />
-            {showPreview ? "YAML 숨기기" : "YAML 보기"}
+            {showPreview ? "설정 내용 숨기기" : "설정 내용 보기"}
           </button>
           <button
             onClick={handleCreateNew}
@@ -508,10 +508,10 @@ export function BuilderWorkspacePage() {
               {isLoadingStrategies && presetStrategies.length === 0 ? (
                 <div className="flex items-center justify-center py-8 text-slate-400">
                   <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
-                  <span className="text-sm">전략 로딩 중...</span>
+                  <span className="text-sm">전략 불러오는 중…</span>
                 </div>
               ) : presetStrategies.length === 0 ? (
-                presetLoadIssue ? null : <div className="py-8 text-center text-sm text-slate-400">전략이 없습니다</div>
+                presetLoadIssue ? null : <div className="py-8 text-center text-sm text-slate-400">기본 전략이 없습니다. 새 전략을 만들어 주세요.</div>
               ) : (
                 presetStrategies.map((preset) => {
                   const isSelected = activeWorkspace.source === "preset" && activeWorkspace.id === preset.id;
@@ -590,10 +590,10 @@ export function BuilderWorkspacePage() {
                     ? "bg-primary text-white"
                     : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800",
                 )}
-                aria-label="YAML 파일 가져오기"
+                aria-label="전략 파일 불러오기"
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                가져오기
+                불러오기
               </button>
             </div>
             {showImport ? (

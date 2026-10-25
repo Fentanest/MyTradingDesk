@@ -46,10 +46,10 @@ func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
@@ -67,7 +67,7 @@ func kiwoomHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	_, holdings, _, err := kiwoomBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "kt00018", err)
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	return c.JSON(successEnvelope("kt00018", holdings))
 }
@@ -103,7 +103,7 @@ func kiwoomBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPr
 	)
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "kt00010", err)
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	amount, valid := portfolioRequiredNumber(raw, "ord_alowa", "wthd_alowa")
 	return c.JSON(successEnvelope("kt00010", domesticCashBuyable(code, price, amount, valid)))
@@ -125,10 +125,10 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	out := successEnvelope("ka10075", fiber.Map{
 		"orders":      orders,
@@ -175,10 +175,10 @@ func kiwoomOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	out := successEnvelope(apiID, fiber.Map{
 		"orders":      orders,
@@ -200,10 +200,10 @@ func kiwoomOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)

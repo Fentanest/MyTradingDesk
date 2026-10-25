@@ -382,7 +382,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 	from, fromOK := compactUSDateFilter(c.Query("from"))
 	to, toOK := compactUSDateFilter(c.Query("to"))
 	if !fromOK || !toOK {
-		return errJSON(c, fiber.StatusBadRequest, "미장 분봉 from/to는 YYYYMMDD 또는 YYYY-MM-DD여야 합니다")
+		return errJSON(c, fiber.StatusBadRequest, "미국 주식 분봉 조회 날짜를 확인해 주세요. 예: 2026-10-25")
 	}
 
 	// 세션 미지정이면 전 세션을 그대로 준다(종전 동작과 같은 관용).

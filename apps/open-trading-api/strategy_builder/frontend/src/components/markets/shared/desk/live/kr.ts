@@ -153,7 +153,7 @@ const krPrice = krFmt.price;
  */
 function selectedSessionMarket(session: DeskLiveSession): SessionQuoteMarket[] {
   if (session !== "J" && session !== "NX" && session !== "UN") {
-    throw new Error(`국장 세션이 아닙니다: ${session}`);
+    throw new Error(`국내 주식 세션이 아닙니다: ${session}`);
   }
   return [session];
 }
@@ -440,9 +440,9 @@ async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   return {
     overlay: { hero: { rows } },
     partialNote: data.fundamentals_unavailable
-      ? `한투 종목요약 미제공 — 52주·시총·PER/PBR/EPS를 표시할 수 없습니다${data.fundamentals_unavailable_reason ? ` (${data.fundamentals_unavailable_reason})` : ""}`
+      ? `한국투자증권 종목요약 미제공 — 52주·시총·PER/PBR/EPS를 표시할 수 없습니다${data.fundamentals_unavailable_reason ? ` (${data.fundamentals_unavailable_reason})` : ""}`
       : data.fundamentals_partial
-        ? "한투 종목요약 일부 자료만 제공됨 — 없는 항목은 생략"
+        ? "한국투자증권 종목요약 일부 자료만 제공됨 — 없는 항목은 생략"
         : rows.length < 8
           ? "응답에 없는 항목은 생략"
           : undefined,
@@ -1041,7 +1041,7 @@ async function fetchIntradayHistory(
     ...(date ? { date } : {}),
   });
   if (response.status !== "success" || !response.data) {
-    throw new Error(screenText(response.message, "국장 저장 기록 조회 실패"));
+    throw new Error(screenText(response.message, "국내 주식 저장 기록 조회 실패"));
   }
   return mapRecordedTrendHistory(response.data, formatKstMinuteEpochMilliseconds);
 }
@@ -1104,7 +1104,7 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
   }
 
   const flow: Partial<DeskFlow> = {};
-  const notes: string[] = ["한투 일별 수급 · 회원사 매수·매도 상위 5개사는 독립 순위, 반대편 미등재 수량은 미제공", ...(data.note ? [data.note] : [])];
+  const notes: string[] = ["한국투자증권 일별 수급 · 회원사 매수·매도 상위 5개사는 독립 순위, 반대편 미등재 수량은 미제공", ...(data.note ? [data.note] : [])];
 
   // 일별 순매수 — history 의 flows 라벨을 컬럼으로 그대로 쓴다(수량 기준).
   // 스토어에 같은 날짜 행이 중복돼 올 수 있다(캔들과 동일 근거 — candles.ts 주석).

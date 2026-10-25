@@ -210,7 +210,7 @@ export function realtimeFillNoticeLabel(key: RealtimeKeyReport) {
   const at = notice?.last_notice_at && notice.last_notice_at > 0
     ? new Date(notice.last_notice_at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })
     : "수신 전";
-  return `체결통보 ${provider === "ls" ? "LS" : "한투"} ${trLabels.join(" · ")} · 마지막 수신 시각 ${at}`;
+  return `체결통보 ${provider === "ls" ? "LS증권" : "한국투자증권"} ${trLabels.join(" · ")} · 마지막 수신 시각 ${at}`;
 }
 
 /** 키 상태 배지 문구. */

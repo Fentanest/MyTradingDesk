@@ -26,7 +26,7 @@ func RegisterAuth(g fiber.Router, d *Deps) {
 			m = mode(c)
 		}
 		if normalizeAuthMode(m) == "" {
-			return errJSON(c, fiber.StatusBadRequest, "broker paper mode is disabled; mode must be prod")
+			return errJSON(c, fiber.StatusBadRequest, "실전 계좌 연결만 지원합니다. 계좌 설정을 확인해 주세요.")
 		}
 		u := user(c)
 		token, err := d.Auth.Token(manualKISContext(c), u, m)
@@ -91,7 +91,7 @@ func RegisterAuth(g fiber.Router, d *Deps) {
 		u := user(c)
 		targetMode := normalizeAuthMode(body.Mode)
 		if targetMode == "" {
-			return errJSON(c, fiber.StatusBadRequest, "broker paper mode is disabled; mode must be prod")
+			return errJSON(c, fiber.StatusBadRequest, "실전 계좌 연결만 지원합니다. 계좌 설정을 확인해 주세요.")
 		}
 		currentMode := d.Auth.ActiveMode(u, mode(c))
 		if currentMode == targetMode {

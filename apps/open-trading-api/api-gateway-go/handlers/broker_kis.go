@@ -108,11 +108,11 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
-			stale["stale_reason"] = "조회 실패"
+			stale["stale_reason"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
 			stale["status"] = "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	out, err := normalizedPending(trID, raw)
 	if err != nil {
@@ -120,11 +120,11 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload))
 			stale["stale"] = true
-			stale["stale_reason"] = "조회 실패"
+			stale["stale_reason"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
 			stale["status"] = "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	out = mergeOptimisticPending(user(c), scopeMode, out)
 	storeMarketCache(cacheKey, trID, out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
@@ -168,11 +168,11 @@ func (kisBroker) History(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = "조회 실패"
+			stale["stale_reason"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
 			stale["status"] = "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	out, err := normalizedOrderHistory(trID, raw)
 	if err != nil {
@@ -180,11 +180,11 @@ func (kisBroker) History(c *fiber.Ctx, d *Deps, profile string) error {
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"] = "조회 실패"
+			stale["stale_reason"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
 			stale["status"] = "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	storeMarketCache(cacheKey, trID, out, orderHistoryCacheTTL, orderHistoryCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))
@@ -222,11 +222,11 @@ func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"] = "조회 실패"
+			stale["stale_reason"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
 			stale["status"] = "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	holdings, summary, err := balanceParts(raw)
@@ -236,11 +236,11 @@ func (kisBroker) OrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"] = "조회 실패"
+			stale["stale_reason"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
 			stale["status"] = "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	result := successEnvelope(trID, fiber.Map{
 		"cached_at":      observedAt,
@@ -302,10 +302,10 @@ func (kisBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	_, summary, err := balanceParts(raw)
@@ -315,10 +315,10 @@ func (kisBroker) Balance(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	summary["cached_at"] = observedAt
 	result := successEnvelope(trID, summary)
@@ -350,12 +350,12 @@ func (kisBroker) Holdings(c *fiber.Ctx, d *Deps, profile string) error {
 	)
 	if err != nil {
 		logBrokerReadFailure("kis", trID, err)
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	holdings, _, err := balanceParts(raw)
 	if err != nil {
 		logBrokerReadFailure("kis", trID, err)
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	return c.JSON(successEnvelope(trID, holdings))
 }
@@ -400,10 +400,10 @@ func (kisBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPri
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	out, err := normalizedBuyable(trID, raw, code, requestPrice)
 	if err != nil {
@@ -411,10 +411,10 @@ func (kisBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPri
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
 			stale := cloneMarketPayload(entry.payload)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "조회 실패", "error"
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "조회 실패")
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
 	storeMarketCache(cacheKey, trID, out, buyableCacheTTL, buyableCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))

@@ -1396,7 +1396,7 @@ async fn ls_overseas_candles_inner(
     if desk_view && ncnt.is_none() {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "desk_all_sessions_v1 is minute-only" })),
+            Json(json!({ "error": "desk_all_sessions_v1 is minute-only", "message": "전체 세션 차트는 분봉에서만 조회할 수 있습니다." })),
         ));
     }
     let desk_exchange = q
@@ -1411,13 +1411,13 @@ async fn ls_overseas_candles_inner(
     {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "desk chart requires actual NAS/NYS/AMS exchange" })),
+            Json(json!({ "error": "desk chart requires actual NAS/NYS/AMS exchange", "message": "나스닥·뉴욕·아멕스 중 거래소를 선택해 주세요." })),
         ));
     }
     if desk_view && q.session.as_deref().map(str::trim) != Some("all") {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "desk chart requires session=all" })),
+            Json(json!({ "error": "desk chart requires session=all", "message": "전체 세션을 선택해 차트를 다시 조회해 주세요." })),
         ));
     }
     // 세션 토큰 해석은 계약본 판정기에 위임한다(데스크 탭 id `pre` 와 버스 코드

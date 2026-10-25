@@ -50,7 +50,7 @@ export function DeskAccountPanel({
         </span>
         <div className="ds-topbar-spacer" />
         <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
-          계좌 변경은 설정에서
+          계좌는 설정에서 변경할 수 있습니다.
         </span>
       </div>
 
@@ -103,7 +103,7 @@ export function DeskAccountPanel({
               </tr>
             </thead>
             <tbody>
-              {holdings.length === 0 && <tr><td colSpan={8}>{account.stale ? "보유종목 조회 지연" : "보유종목이 없습니다."}</td></tr>}
+              {holdings.length === 0 && <tr><td colSpan={8}>{account.stale ? "보유종목 조회가 지연되고 있습니다. 잠시 후 다시 확인해 주세요." : "보유종목이 없습니다."}</td></tr>}
               {holdings.map((h) => (
                 <tr key={h.code}>
                   <td>

@@ -189,11 +189,11 @@ export default function InvestorAggregatesPage() {
             {s0440 ? (
               <span className="ds-badge ds-badge--muted">단위 {s0440.unit_label}</span>
             ) : data ? (
-              <span className="ds-badge ds-badge--muted">{data.hts_0440?.unsupported ? "미지원" : "미수신"}</span>
+              <span className="ds-badge ds-badge--muted">{data.hts_0440?.unsupported ? "집계 자료 제공 안 됨" : "집계 자료 수신 안 됨"}</span>
             ) : null}
             {scopeSubstituted && (
-              <span className="ds-badge ds-badge--muted" title="범위 미지원 · 대체 범위 응답">
-                {scope} 미지원 — {data?.scope_label} 응답
+              <span className="ds-badge ds-badge--muted" title="선택한 범위 대신 표시된 범위의 자료입니다.">
+                {scope} 범위 미제공 · {data?.scope_label} 자료 표시
               </span>
             )}
             {data?.stale && (

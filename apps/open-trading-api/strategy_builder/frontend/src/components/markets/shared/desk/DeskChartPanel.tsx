@@ -1348,8 +1348,8 @@ function DeskChartPanelImpl({
           ) : null}
           {hasKrDailyView ? (
             <span data-desk-kr-daily-view="" style={{display:"flex",gap:6}}>
-              {(["regular","after"] as const).map((view) => <button key={view} type="button" className="ds-badge" aria-pressed={krDailyView===view} onClick={() => setKrDailyView(view)}>{view==="regular"?"정규장 보기":"애프터 보기"}</button>)}
-              {krDailyView==="after" && rows.some((row) => row.dailyDisplay?.reason) ? <span className="ds-badge ds-badge--warning" title={deskUserReason(Array.from(new Set(rows.map(row=>row.dailyDisplay?.reason).filter(Boolean))).join(" · "))}>애프터 분봉 미확보 · 애프터 가격 반영 안 됨</span> : null}
+              {(["regular","after"] as const).map((view) => <button key={view} type="button" className="ds-badge" aria-pressed={krDailyView===view} onClick={() => setKrDailyView(view)}>{view==="regular"?"정규장 보기":"장후 시간외 보기"}</button>)}
+              {krDailyView==="after" && rows.some((row) => row.dailyDisplay?.reason) ? <span className="ds-badge ds-badge--warning" title={deskUserReason(Array.from(new Set(rows.map(row=>row.dailyDisplay?.reason).filter(Boolean))).join(" · "))}>장후 시간외 분봉 없음 · 장후 가격 미반영</span> : null}
             </span>
           ) : null}
           {timeframe === "D" && sessionFormingBar ? (() => {

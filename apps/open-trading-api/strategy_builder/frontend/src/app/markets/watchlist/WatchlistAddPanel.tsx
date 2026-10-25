@@ -40,14 +40,14 @@ export function WatchlistAddPanel({
     <div className="ds-card">
       <div className="ds-row" style={{ justifyContent: "space-between" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>
-          {domestic ? "국장 종목 검색으로 추가" : "미장 종목 추가"}
+          {domestic ? "국내 주식 종목 검색으로 추가" : "미국 주식 종목 추가"}
         </span>
         {searching && <span className="ds-badge ds-badge--muted">검색 중</span>}
       </div>
       <p className="ds-caption" style={{ marginTop: "var(--ds-space-xxs)" }}>
         {domestic
-          ? "종목명이나 종목코드를 검색한 뒤 선택하면 바로 국장 구독 목록에 들어갑니다."
-          : "종목 코드나 이름으로 찾아 선택하면 바로 미장 구독 목록에 들어갑니다."}
+          ? "종목명이나 종목코드를 검색한 뒤 선택하면 바로 국내 주식 구독 목록에 들어갑니다."
+          : "종목 코드나 이름으로 찾아 선택하면 바로 미국 주식 구독 목록에 들어갑니다."}
       </p>
 
       <div style={{ position: "relative", marginTop: "var(--ds-space-sm)" }}>
@@ -72,7 +72,7 @@ export function WatchlistAddPanel({
           }}
           placeholder={domestic ? "예: 삼성전자, 005930" : "예: SpaceX, IBM, NVDA"}
           style={{ paddingLeft: 32, paddingRight: query ? 32 : 10 }}
-          aria-label={domestic ? "국장 종목 검색" : "미장 종목 검색"}
+          aria-label={domestic ? "국내 주식 종목 검색" : "미국 주식 종목 검색"}
         />
         {query && (
           <button
@@ -112,8 +112,8 @@ export function WatchlistAddPanel({
       {trimmed && !searching && candidates.length === 0 && !searchError && !searchNotice && (
         <p className="ds-caption" style={{ marginTop: "var(--ds-space-sm)" }}>
           {domestic
-            ? "검색 조건에 맞는 국장 종목이 없습니다."
-            : "검색 조건에 맞는 LS 미장 종목이 없습니다."}
+            ? "검색 조건에 맞는 국내 주식 종목이 없습니다."
+            : "검색 조건에 맞는 LS증권 미국 주식 종목이 없습니다."}
         </p>
       )}
 

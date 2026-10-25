@@ -38,7 +38,7 @@ fn message_from_details(details: &Value, status: StatusCode) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return message.to_string();
+        return screen_message(status, message);
     }
     if let Some(payload) = details.as_object() {
         for key in ["message", "detail", "error"] {
@@ -48,17 +48,28 @@ fn message_from_details(details: &Value, status: StatusCode) -> String {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
             {
-                return message.to_string();
+                return screen_message(status, message);
             }
         }
     }
-    if status == StatusCode::UNPROCESSABLE_ENTITY {
-        return "request validation failed".to_string();
+    screen_message(status, "")
+}
+
+// Keep transport details and machine codes intact; only the human message changes.
+fn screen_message(status: StatusCode, message: &str) -> String {
+    if message.chars().any(|ch| ('가'..='힣').contains(&ch)) {
+        return message.to_string();
     }
-    status
-        .canonical_reason()
-        .unwrap_or("HTTP error")
-        .to_string()
+    match status.as_u16() {
+        400 | 422 => "조회 조건이나 입력 내용을 확인해 주세요.",
+        401 => "인증이 필요합니다. 로그인과 계좌 연결 상태를 확인해 주세요.",
+        403 => "이 요청을 실행할 권한이 없습니다. 계정 설정을 확인해 주세요.",
+        404 => "요청한 자료를 찾을 수 없습니다. 요청 내용을 확인해 주세요.",
+        405 => "지원하지 않는 요청입니다. 화면을 새로고침해 주세요.",
+        409 => "현재 상태에서는 처리할 수 없습니다. 최신 상태를 확인해 주세요.",
+        429 => "요청이 많습니다. 잠시 후 다시 시도해 주세요.",
+        _ => "자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    }.to_string()
 }
 
 fn normalize_error_payload(status: StatusCode, body: &[u8]) -> Vec<u8> {
@@ -73,7 +84,9 @@ fn normalize_error_payload(status: StatusCode, body: &[u8]) -> Vec<u8> {
             && payload.get("message").and_then(Value::as_str).is_some()
             && payload.contains_key("details")
     }) {
-        return body.to_vec();
+        let mut payload = details.clone();
+        payload["message"] = json!(screen_message(status, details["message"].as_str().unwrap()));
+        return serde_json::to_vec(&payload).expect("HTTP error envelope is serializable");
     }
     serde_json::to_vec(&json!({
         "code": error_code(status),
@@ -111,19 +124,36 @@ mod tests {
 
     #[test]
     fn representative_error_fixtures_use_stable_codes_and_messages() {
-        for (status, code) in [
-            (StatusCode::BAD_REQUEST, "invalid_request"),
-            (StatusCode::NOT_FOUND, "not_found"),
-            (StatusCode::CONFLICT, "conflict"),
-            (StatusCode::UNPROCESSABLE_ENTITY, "validation_error"),
-            (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
+        for (status, code, message) in [
+            (StatusCode::BAD_REQUEST, "invalid_request", "조회 조건이나 입력 내용을 확인해 주세요."),
+            (StatusCode::NOT_FOUND, "not_found", "요청한 자료를 찾을 수 없습니다. 요청 내용을 확인해 주세요."),
+            (StatusCode::CONFLICT, "conflict", "현재 상태에서는 처리할 수 없습니다. 최신 상태를 확인해 주세요."),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation_error", "조회 조건이나 입력 내용을 확인해 주세요."),
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."),
         ] {
             let raw = br#"{"detail":"fixture message"}"#;
             let payload: Value =
                 serde_json::from_slice(&normalize_error_payload(status, raw)).unwrap();
             assert_eq!(payload["code"], code);
-            assert_eq!(payload["message"], "fixture message");
+            assert_eq!(payload["message"], message);
             assert_eq!(payload["details"]["detail"], "fixture message");
         }
     }
+
+    #[test]
+    fn human_message_keeps_original_machine_error() {
+        let original = json!({"error":"range_not_supported","message":"전체 세션 차트는 분봉에서만 조회할 수 있습니다."});
+        let body = normalize_error_payload(StatusCode::BAD_REQUEST, &serde_json::to_vec(&original).unwrap());
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["code"], "invalid_request");
+        assert_eq!(payload["message"], "전체 세션 차트는 분봉에서만 조회할 수 있습니다.");
+        assert_eq!(payload["details"], original);
+        let legacy = json!({"code":"history_cache_unavailable","message":"read_failed","details":{"reason":"read_failed"}});
+        let body = normalize_error_payload(StatusCode::SERVICE_UNAVAILABLE, &serde_json::to_vec(&legacy).unwrap());
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["message"], "자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        assert_eq!(payload["code"], legacy["code"]);
+        assert_eq!(payload["details"], legacy["details"]);
+    }
+
 }

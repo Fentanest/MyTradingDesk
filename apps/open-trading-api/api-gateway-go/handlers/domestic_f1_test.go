@@ -132,7 +132,7 @@ func TestSWP2F1FailedReadPreservesStaleAsError(t *testing.T) {
 			failed = true
 			status, body := sweepResponse(t, app, "/")
 			encoded, _ := json.Marshal(body)
-			if status != 502 || body["status"] != "error" || body["stale"] != true || body["stale_reason"] != "조회 실패" || body["data"] == nil || strings.Contains(string(encoded), "private") {
+			if status != 502 || body["status"] != "error" || body["stale"] != true || body["stale_reason"] != "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요." || body["data"] == nil || strings.Contains(string(encoded), "private") {
 				t.Fatalf("failed read presented as current: %d %s", status, encoded)
 			}
 		})

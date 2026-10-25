@@ -106,7 +106,7 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 
 		body, readErr := io.ReadAll(resp.Body)
 		if readErr != nil {
-			return errJSON(c, fiber.StatusBadGateway, "수집 결과 미확인")
+			return errJSON(c, fiber.StatusBadGateway, "종목 목록 갱신 결과를 확인하지 못했습니다. 목록을 새로고침해 주세요.")
 		}
 		if resp.StatusCode >= fiber.StatusBadRequest {
 			msg := fmt.Sprintf("symbols collect upstream returned %d", resp.StatusCode)
@@ -118,12 +118,12 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 		if len(body) > 0 {
 			doc, err := parseKISBody(body)
 			if err != nil {
-				return errJSON(c, fiber.StatusBadGateway, "수집 결과 미확인")
+				return errJSON(c, fiber.StatusBadGateway, "종목 목록 갱신 결과를 확인하지 못했습니다. 목록을 새로고침해 주세요.")
 			}
 			if asString(doc["status"]) == "error" {
 				msg := asString(doc["message"])
 				if msg == "" {
-					msg = "symbols collect failed"
+					msg = "종목 목록을 갱신하지 못했습니다. 잠시 후 다시 시도해 주세요."
 				}
 				return c.JSON(fiber.Map{
 					"success":      false,

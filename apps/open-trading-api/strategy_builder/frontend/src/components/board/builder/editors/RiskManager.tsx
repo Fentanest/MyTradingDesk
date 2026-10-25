@@ -34,7 +34,7 @@ const STOP_LOSS_BASIS_OPTIONS: {
   {
     value: "equity_pct",
     label: "전체 자본 대비",
-    hint: "평가손실이 계좌 전체의 설정한 %에 닿으면 청산합니다. 비중이 작으면 같은 하락률이어도 안 터집니다.",
+    hint: "평가손실이 계좌 전체 자산의 설정 비율에 도달하면 청산합니다. 보유 비중에 따라 같은 주가 하락률에도 손절 여부가 달라집니다.",
   },
 ];
 
@@ -49,14 +49,14 @@ const SIZING_BASIS_OPTIONS: {
   {
     value: "equity_pct",
     label: "평가금액 + 현금의 비중",
-    hint: "계좌 전체(현금 + 보유 평가금액) 기준입니다. 계좌가 불어나면 진입액도 같이 커집니다.",
+    hint: "계좌의 현금과 보유종목 평가금액을 합한 금액 기준입니다.",
     suffix: "%",
     max: 100,
   },
   {
     value: "cash_pct",
     label: "보유 중인 현금의 비중",
-    hint: "남은 현금 기준입니다. 이미 다른 종목에 물려 있으면 그만큼 적게 들어갑니다.",
+    hint: "남은 현금 기준입니다. 다른 종목 매수로 현금이 줄면 진입 금액도 줄어듭니다.",
     suffix: "%",
     max: 100,
   },
@@ -283,14 +283,14 @@ export function RiskManager({
         id="position-sizing"
         icon={<Wallet className="h-4 w-4" />}
         title="진입 크기"
-        description="한 번 진입할 때 얼마를 넣을지 정합니다. 끄면 살 수 있는 만큼 전부 삽니다."
+        description="한 번 진입할 때 매수할 금액이나 수량을 정합니다. 끄면 워치봇 실행 수량 설정을 따릅니다."
         enabled={sizing.enabled}
         onToggle={() => handleSizingChange({ enabled: !sizing.enabled })}
         color="sky"
       >
         <fieldset>
           <legend className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-            무엇을 기준으로 정하나요?
+            매수 크기 기준
           </legend>
           <div className="flex flex-wrap gap-2">
             {SIZING_BASIS_OPTIONS.map((option) => (
@@ -339,7 +339,7 @@ export function RiskManager({
 
         {hasFixedCash ? (
           <p className="mt-2 text-xs text-sky-600 dark:text-sky-300">
-            금액이 입력돼 있어 <strong>금액이 우선</strong>합니다. 비율로 돌리려면 금액을 0으로 비우세요.
+            금액이 입력돼 있어 <strong>금액이 우선</strong>합니다. 비율로 돌리려면 금액을 0으로 설정해 주세요.
           </p>
         ) : null}
 
@@ -352,15 +352,15 @@ export function RiskManager({
 
       {sizing.enabled && !hasFixedCash && sizing.basis === "risk_pct" && !risk.stopLoss.enabled ? (
         <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
-          위의 진입 크기가 <strong>손절폭 기준</strong>인데 손절이 꺼져 있습니다 — 손절을 켜야 진입이 실행됩니다.
+          진입 크기가 <strong>손절폭 기준</strong>입니다. 진입하려면 손절을 켜 주세요.
         </p>
       ) : null}
 
       <RiskItem
         id="stop-loss"
         icon={<TrendingDown className="w-4 h-4" />}
-        title="손절 (Stop Loss)"
-        description="손실이 설정값에 도달하면 자동 청산"
+        title="손절"
+        description="손실이 설정값에 도달하면 청산합니다."
         enabled={risk.stopLoss.enabled}
         percent={risk.stopLoss.percent}
         onToggle={handleStopLossToggle}
@@ -369,7 +369,7 @@ export function RiskManager({
         extra={
           <fieldset>
             <legend className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              무엇에 대비해 재나요?
+              손절 기준
             </legend>
             <div className="flex flex-wrap gap-2">
               {STOP_LOSS_BASIS_OPTIONS.map((option) => (
@@ -403,8 +403,8 @@ export function RiskManager({
       <RiskItem
         id="take-profit"
         icon={<TrendingUp className="w-4 h-4" />}
-        title="익절 (Take Profit)"
-        description="수익이 설정값에 도달하면 자동 청산"
+        title="익절"
+        description="수익이 설정값에 도달하면 청산합니다."
         enabled={risk.takeProfit.enabled}
         percent={risk.takeProfit.percent}
         onToggle={handleTakeProfitToggle}
@@ -440,7 +440,7 @@ export function RiskManager({
             />
             <OptionalNumericField
               label="작동 수익률 (선택)"
-              hint="고점이 평단 대비 이 수익률에 처음 닿은 뒤부터 추적합니다. 비우면 진입 직후부터."
+              hint="고점이 평단 대비 이 수익률에 처음 닿은 뒤부터 추적합니다. 비우면 진입 직후부터 추적합니다."
               value={risk.trailingStop.activationProfitPct}
               min={0}
               max={100}
@@ -482,15 +482,15 @@ export function RiskManager({
           />
         </div>
         <p className="mt-2 text-xs text-slate-500">
-          보호선 아래 완성봉 종가가 나오면 남은 물량을 팝니다 — 체결가는 보장하지 않습니다. 보호 수익률은 활성 수익률보다 작아야 합니다.
+          보호선 아래 완성봉 종가가 나오면 남은 물량을 팝니다. 체결가는 보장하지 않습니다. 보호 수익률은 활성 수익률보다 작아야 합니다.
         </p>
       </RuleCard>
 
       <RiskItem
         id="break-even"
         icon={<Shield className="w-4 h-4" />}
-        title="본전 이동 (Break Even)"
-        description="고점이 진입가 +N%에 닿은 뒤 진입가까지 되돌아오면 본전 청산 — 이긴 거래를 진 거래로 만들지 않습니다"
+        title="본전 청산"
+        description="고점이 진입가 대비 설정 비율만큼 오른 뒤 진입가로 내려오면 청산합니다. 수수료와 가격 변동으로 손실이 날 수 있습니다."
         enabled={risk.breakEven.enabled}
         percent={risk.breakEven.percent}
         onToggle={handleBreakEvenToggle}
@@ -502,7 +502,7 @@ export function RiskManager({
         id="entry-window"
         icon={<Clock3 className="w-4 h-4" />}
         title="진입 시간 창"
-        description="장중 신규 진입을 허용할 시간대를 지정합니다. intraday preset의 session gate와 함께 쓰기 좋습니다."
+        description="신규 진입을 허용할 시간대를 정합니다."
         enabled={risk.entryWindow.enabled}
         onToggle={handleEntryWindowToggle}
         color="amber"
@@ -532,7 +532,7 @@ export function RiskManager({
             onChange={(e) => handleEntryWindowChange({ allowOvernight: e.target.checked })}
             className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-400 dark:border-slate-600 dark:bg-slate-900"
           />
-          오버나잇 허용
+          다음 거래일 보유 허용
         </label>
       </RuleCard>
 

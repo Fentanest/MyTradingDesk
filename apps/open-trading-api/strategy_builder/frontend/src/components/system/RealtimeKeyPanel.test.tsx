@@ -53,7 +53,7 @@ test("legacy US KIS pin is explained without offering a KIS target", () => {
   assert.match(select, /value="" selected=""|selected="" value=""/);
   assert.match(select, /value="ls:0"/);
   assert.doesNotMatch(select, /value="kis:1"/);
-  assert.match(badge, /미장은 LS 전용/);
+  assert.match(badge, /미국 주식은 LS증권 전용/);
   assert.doesNotMatch(badge, /이동 대기/);
   const domestic = renderToStaticMarkup(createElement(MoveSelect, {
     symbolId: "kr:005930", label: "005930", keys, assignments: {}, busy: false, onMove: () => {},
