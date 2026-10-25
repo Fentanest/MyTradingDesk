@@ -842,17 +842,29 @@ pub async fn collect_and_promote(data_root: &str, force: bool) -> Result<Value> 
 /// 기동 1회 수집과 화면 갱신이 겹쳐도 한 번만 받는다(국내 `KIS_MASTER_REFRESH` 와 같은 모양).
 static US_MASTER_COLLECT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 새 설치처럼 카탈로그가 없을 때만 한 번 받는다. 기동에서 spawn 으로 부르며 정기 주기는 없다.
-/// 카탈로그가 있으면 `None`(아무 요청도 하지 않는다).
+/// 새 설치처럼 카탈로그가 없거나, 카탈로그는 있는데 소비 명단 승격이 끝나지 않았으면
+/// (예: 첫 수집에서 승격 실패) 한 번 수집·승격한다. 기동에서 spawn 으로 부르며 정기 주기는 없다.
+/// 카탈로그의 승격까지 끝나 있으면 `None`(아무 요청도 하지 않는다).
 pub async fn collect_if_missing(data_root: &str) -> Option<Result<Value>> {
     collect_if_missing_at(data_root, MASTER_BASE_URL).await
 }
 
 async fn collect_if_missing_at(data_root: &str, base: &str) -> Option<Result<Value>> {
-    if load_catalog(data_root).is_some() {
+    if load_catalog(data_root).is_some_and(|catalog| promoted(data_root, &catalog)) {
         return None;
     }
     Some(collect_and_promote_at(data_root, false, base).await)
+}
+
+/// 이 카탈로그의 소비 명단 승격이 끝났는가 — 명단을 읽을 수 있고, 이 카탈로그 시각이
+/// `last_seen_in_master` 로 찍힌 행이 있어야 한다. 카탈로그만 저장되고 승격이 실패하면 거짓.
+fn promoted(data_root: &str, catalog: &UsMasterCatalog) -> bool {
+    load_manifest_rows(&universe_path(data_root)).is_ok_and(|rows| {
+        rows.values().any(|row| {
+            row.get("last_seen_in_master").and_then(Value::as_str)
+                == Some(catalog.synced_at.as_str())
+        })
+    })
 }
 
 fn synced_today_kst(catalog: &UsMasterCatalog) -> bool {
@@ -870,7 +882,12 @@ async fn collect_and_promote_at(data_root: &str, force: bool, base: &str) -> Res
     let _lock = US_MASTER_COLLECT.lock().await;
     let prev = load_catalog(data_root);
     // 오늘(KST) 이미 받은 명단이면 다시 받지 않는다(국내 마스터의 같은 날 영수증과 같은 규칙).
+    // 다만 카탈로그만 저장되고 소비 명단 승격이 실패했을 수 있으므로, 승격이 끝나지 않았으면
+    // 받아 둔 카탈로그로 다시 승격하고 그 실패는 그대로 오류로 돌려준다(성공으로 덮지 않는다).
     if let Some(cached) = prev.as_ref().filter(|c| !force && synced_today_kst(c)) {
+        if !promoted(data_root, cached) {
+            promote_to_universe(data_root, cached)?;
+        }
         return Ok(json!({
             "status": "fresh",
             "synced_at": cached.synced_at,
@@ -1549,6 +1566,43 @@ mod tests {
             .iter()
             .any(|row| row.get("symbol") == Some(&json!("SPY"))));
         // 카탈로그가 생긴 뒤 기동 경로는 아무것도 하지 않는다.
+        assert!(collect_if_missing_at(&root_str, &base).await.is_none());
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// QA-W-FIX-A-F2(Astra R2 반례): 카탈로그 저장 뒤 명단 승격이 실패하면, 같은 날 재시도도
+    /// 오류여야 한다. 명단을 고친 뒤 기동 경로는 다운로드 없이 승격을 마친다.
+    #[tokio::test]
+    async fn failed_promotion_is_not_reported_as_fresh_and_startup_repairs_it() {
+        use std::sync::atomic::Ordering;
+        let (base, requests, server) = fake_master_server(true).await;
+        let root = temp_root("failed_promotion");
+        let root_str = root.display().to_string();
+        std::fs::write(test_manifest_path(&root), "not-json").expect("corrupt manifest");
+
+        assert!(collect_and_promote_at(&root_str, false, &base)
+            .await
+            .is_err());
+        assert!(
+            load_catalog(&root_str).is_some(),
+            "catalog is saved before promotion"
+        );
+        assert!(collect_and_promote_at(&root_str, false, &base)
+            .await
+            .is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+
+        std::fs::remove_file(test_manifest_path(&root)).expect("operator removes the bad file");
+        let repaired = collect_if_missing_at(&root_str, &base)
+            .await
+            .expect("unpromoted catalog → startup retries")
+            .expect("promotion succeeds");
+        assert_eq!(repaired["status"], json!("fresh"));
+        assert!(read_manifest(&root)
+            .iter()
+            .any(|row| row.get("symbol") == Some(&json!("SPY"))));
         assert!(collect_if_missing_at(&root_str, &base).await.is_none());
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         server.abort();
