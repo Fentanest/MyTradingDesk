@@ -18,12 +18,19 @@ func TestSystemStatusConcurrentSanitizedCachedAggregation(t *testing.T) {
 	// Each probe is held until the next probe arrives (the last of the ten is
 	// answered at once). A probe that is only started after earlier ones
 	// finished, as in sequential or batched probing, never arrives while its
-	// predecessor is held, so that predecessor runs into its own
-	// systemProbeTimeout and the health assertions below fail. Concurrency is
+	// predecessor is held, so that predecessor runs into its own probe
+	// timeout and the health assertions below fail. Concurrency is
 	// thus proven by arrivals rather than by timing the whole response (the
 	// old elapsed < 500ms bound flipped on a loaded host), and a held probe
 	// waits only for one arrival gap, not for all ten to arrive.
 	const systemStatusProbes = 10 // len(specs) in collectSystemStatus
+	// Holding probes on purpose must not run a slow host into the probes' own
+	// 1.5s bound, so it is lifted for this test only. A probe that waits for
+	// a never-arriving successor still times out, once per probe and well
+	// within the test deadline, and fails the assertions below.
+	realProbeTimeout := systemProbeTimeout
+	systemProbeTimeout = testWaitLimit(t) / (systemStatusProbes + 1)
+	t.Cleanup(func() { systemProbeTimeout = realProbeTimeout })
 	var arrived [systemStatusProbes]chan struct{}
 	for i := range arrived {
 		arrived[i] = make(chan struct{})

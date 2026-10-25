@@ -27,9 +27,12 @@ import (
 
 const (
 	systemStatusCacheTTL   = 5 * time.Second
-	systemProbeTimeout     = 1500 * time.Millisecond
 	systemMaxResponseBytes = 4 << 20
 )
+
+// systemProbeTimeout bounds each dependency probe. It is a variable only so a
+// test that holds probes to prove they run concurrently can lift the bound.
+var systemProbeTimeout = 1500 * time.Millisecond
 
 type systemProbeSpec struct {
 	Name    string
