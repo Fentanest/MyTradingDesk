@@ -584,6 +584,11 @@ def test_workspace_routes_stay_synchronized_across_registry_gateway_and_entry():
     ]:
         assert f'path: "{path}"' in registry
         assert path in entry
+    # W-INTEG-FIX: the first-screen cards repeat the shared menu wording.
+    cards = re.findall(r'label: "([^"]+)", desc: "([^"]+)"', entry)
+    assert len(cards) == 5
+    for label, desc in cards:
+        assert f'label: "{label}",\n    description: "{desc}"' in registry, (label, desc)
 
     assert "http://workspace-ui:3000" in nginx
     assert "http://watch-bot-live-ui:3000" in nginx

@@ -1,7 +1,6 @@
 import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { expect, test } from "../support/n13-offline";
-const shots = path.join(process.env.N13_ARTIFACT_DIR!, "shots");
 const screens = [
   ["builder", "/trading/builder", "전략 빌더"],
   ["kr-desk", "/trading/markets", "국내 주식 데스크"],
@@ -14,6 +13,8 @@ const screens = [
 ] as const;
 for (const [name, url, text] of screens) {
   test(`QA-W-FIX-T 문구 캡처 ${name}`, async ({ page }) => {
+    // Resolved inside the test so plain `playwright test --list` can load this file.
+    const shots = path.join(process.env.N13_ARTIFACT_DIR!, "shots");
     mkdirSync(shots, { recursive: true });
     // These seven read paths are absent from the shared offline fixture.
     // Own each explicitly as a failed read; unknown requests remain blocked.
@@ -23,7 +24,8 @@ for (const [name, url, text] of screens) {
       return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "service_unavailable", message: "자료를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", details: null }) });
     });
     await page.goto(url, { waitUntil: "networkidle" });
-    await expect(page.getByText(text, { exact: false }).first()).toBeVisible();
+    // The mobile rail shows a short label; the full desk name stays the link's accessible name.
+    await expect(page.getByText(text, { exact: false }).or(page.getByRole("link", { name: text })).filter({ visible: true }).first()).toBeVisible();
     if (name === "builder") {
       await expect(page.getByRole("button", { name: "전략 설정 내용 보기" })).toBeVisible();
       await page.getByRole("tab", { name: /리스크 관리/ }).click();

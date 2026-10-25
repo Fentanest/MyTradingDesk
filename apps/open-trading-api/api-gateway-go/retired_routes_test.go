@@ -184,7 +184,7 @@ func TestRetiredLSAliasesKeepCORSLegacyGateAndPreflight(t *testing.T) {
 					}
 					body, _ := io.ReadAll(res.Body)
 					_ = res.Body.Close()
-					if res.StatusCode != 400 || !strings.Contains(string(body), "요청 확인 필요") { // SW-INT2: English reason stays in the log
+					if res.StatusCode != 400 || !strings.Contains(string(body), "실전 계좌 연결만 지원합니다") || strings.Contains(string(body), "paper") { // SW-INT2 / QA-W-FIX-T: Korean guidance, no English reason
 						t.Fatalf("LS legacy: status=%d body=%s", res.StatusCode, body)
 					}
 					preflight := httptest.NewRequest("OPTIONS", path, nil)

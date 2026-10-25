@@ -149,6 +149,10 @@ test("M2-STATE: live connections survive rerender, clean across navigation, reco
     await page.route("**/api/portfolio/**", route => route.fulfill(json(route.request().url().includes("public-performance")
       ? { schema_version: 2, as_of_date: "2026-09-24", status: "available", curve: [], period_returns_pct: portfolio.period_returns_pct }
       : { status: "success", tr_id: "DL13", data: portfolio, warnings: [] })));
+    // /trading/system/status is only the stream-free stop below. Its two reads are
+    // absent from the shared offline fixture, so own them as failed reads: whether
+    // they fire before the next navigation depends on hydration timing.
+    await page.route(/\/api\/(?:system\/status|markets\/realtime\/keys)(?:\?|$)/, route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "service_unavailable", message: "fixture", details: null }) }));
     await page.route("**/api/markets/overseas/session-authority?*", route => {
       const now = Math.floor(Date.now() / 1000);
       return route.fulfill(json({ schema_version: 1, market: "us", exchange: "NAS", state: "open", reason: "fixture", as_of: now, valid_until: now + 30,
@@ -168,11 +172,11 @@ test("M2-STATE: live connections survive rerender, clean across navigation, reco
     expect(mock.stats().active).toBe(beforeRerender.active);
 
     for (let i = 1; i <= 3; i++) {
-      await page.getByRole("link", { name: "미장 데스크" }).click();
+      await page.getByRole("link", { name: "미국 주식 데스크" }).click();
       await expect(page.getByTestId("market-desk")).toHaveAttribute("data-market", "us");
       await expect.poll(() => mock.active().filter(x => x.kind === "quote" && x.code === "AAPL").length).toBe(1);
       sample(`trip-${i}-us`);
-      await page.getByRole("link", { name: "국장 데스크" }).click();
+      await page.getByRole("link", { name: "국내 주식 데스크" }).click();
       await expect(page.getByTestId("market-desk")).toHaveAttribute("data-market", "kr");
       await expect.poll(() => mock.active().filter(x => x.kind === "quote" && x.code === "005930").length).toBe(1);
       sample(`trip-${i}-kr`);

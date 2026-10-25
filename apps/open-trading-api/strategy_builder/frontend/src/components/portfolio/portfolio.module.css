@@ -6,8 +6,11 @@
 .table th,.table td { padding:4px; line-height:20px; vertical-align:top; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 /* Korean headers wrap between words only, never inside one (no 「대 / 비」). */
 .table th { word-break:keep-all; overflow-wrap:normal; }
-.table th:nth-child(1) { width:9%; }.table th:nth-child(2) { width:14%; }.table th:nth-child(3) { width:6%; }
+.table th:nth-child(1) { width:12%; }.table th:nth-child(2) { width:14%; }.table th:nth-child(3) { width:6%; }
 .table small { display:block; font-size:11px; line-height:16px; }
+/* 「증권사 · 계좌 N」 stays on one line and is never split inside a word; a name
+   longer than the column ends in an ellipsis and keeps its full text in title. */
+.accountName { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .table td { border-top:1px solid var(--ds-hairline); }
 .mobileLabel, .accountLabel { display:none; }
 .nativeCards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:14px; }

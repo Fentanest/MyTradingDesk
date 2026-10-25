@@ -52,10 +52,10 @@ test("N18 A1F J/NX/UN 안내와 desktop/mobile light/dark 판정 화면", async 
   await openDesk(page, Boolean(isMobile));
 
   if (!isMobile) {
-    await expect(page.getByTestId("domestic-session-label")).toHaveText("KRX + NXT 애프터마켓");
+    await expect(page.getByTestId("domestic-session-label")).toHaveText("KRX + NXT 장후 시간외");
     await expect(page.getByTestId("domestic-session-label")).toHaveAttribute(
       "title",
-      "KRX + NXT 애프터마켓",
+      "KRX + NXT 장후 시간외",
     );
 	await page.screenshot({
 	  path: path.join(artifactDir, `${testInfo.project.name}-n18-aftermarket-schedule.png`),
@@ -117,7 +117,7 @@ test("N18 A1F 시행 전·missing·invalid 및 늦은 이전 축 응답은 선�
   await page.clock.install({ time: new Date("2026-09-11T09:00:00Z") });
   await openDesk(page, Boolean(isMobile));
   if (!isMobile) {
-    await expect(page.getByTestId("domestic-session-label")).toHaveText("NXT 애프터");
+    await expect(page.getByTestId("domestic-session-label")).toHaveText("NXT 장후 시간외");
     await page.screenshot({
       path: path.join(artifactDir, `${testInfo.project.name}-n18-aftermarket-legacy.png`),
       fullPage: true,

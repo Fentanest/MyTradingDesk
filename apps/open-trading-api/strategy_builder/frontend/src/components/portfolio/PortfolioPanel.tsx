@@ -573,8 +573,9 @@ export function PortfolioPanel() {
                 const displayed=afterCostEnabled?row.projectedReturnPct:row.native.gross_return_pct.value_pct;
                 const profitLoss=afterCostEnabled?row.netProfitLoss:row.native.gross_profit_loss.amount;
                 const colors=portfolioHoldingColorClasses({quoteChange:row.quoteChange,serverDirection:row.dayChangeDirection,grossProfitLoss:row.native.gross_profit_loss.amount,displayedReturnPct:displayed});
+                const accountLabel=labelsRef.current.get(row.holding.account_ref)||row.holding.broker_label;
                 const fields=[
-                  {label:"증권사",value:labelsRef.current.get(row.holding.account_ref)||row.holding.broker_label},
+                  {label:"증권사",value:<span className={styles.accountName} title={accountLabel}>{accountLabel}</span>},
                   {label:"종목",value:<><strong>{row.holding.symbol}</strong><small>{row.holding.market === "us" ? "미국" : "국내"} · {row.holding.name||"이름 없음"}</small></>},
                   {label:"수량",value:decimalText(row.holding.quantity_decimal,6)},
                   {label:"평균매입가",value:decimalMoney(row.holding.average_price_decimal,row.holding.currency)},
