@@ -25,11 +25,13 @@ func TestSystemStatusConcurrentSanitizedCachedAggregation(t *testing.T) {
 	// waits only for one arrival gap, not for all ten to arrive.
 	const systemStatusProbes = 10 // len(specs) in collectSystemStatus
 	// Holding probes on purpose must not run a slow host into the probes' own
-	// 1.5s bound, so it is lifted for this test only. A probe that waits for
-	// a never-arriving successor still times out, once per probe and well
+	// 1.5s bound, so it is lifted for this test only. 10s is over four times
+	// the slowest whole test seen on a starved host (2.26s, NICE 19 runs of
+	// W-LOADFLAKY-2 F2/F3), yet a probe that waits for a never-arriving
+	// successor still times out, once per probe (at most nine, ~90s), well
 	// within the test deadline, and fails the assertions below.
 	realProbeTimeout := systemProbeTimeout
-	systemProbeTimeout = testWaitLimit(t) / (systemStatusProbes + 1)
+	systemProbeTimeout = min(10*time.Second, testWaitLimit(t)/(systemStatusProbes+1))
 	t.Cleanup(func() { systemProbeTimeout = realProbeTimeout })
 	var arrived [systemStatusProbes]chan struct{}
 	for i := range arrived {

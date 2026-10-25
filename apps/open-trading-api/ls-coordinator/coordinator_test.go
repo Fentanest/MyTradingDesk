@@ -56,26 +56,45 @@ func TestPerTRSpacingAndInteractivePriority(t *testing.T) {
 	}
 
 	// Background queues first, then interactive, both while the slot is held.
+	type acquired struct {
+		permit Permit
+		err    error
+	}
 	release := holdTR(c, "t8451")
-	background := make(chan Permit, 1)
+	background := make(chan acquired, 1)
 	go func() {
-		permit, _ := c.Acquire(ctx, AcquireRequest{Caller: "repair", TR: "t8451", Lane: "background"})
-		background <- permit
+		permit, err := c.Acquire(ctx, AcquireRequest{Caller: "repair", TR: "t8451", Lane: "background"})
+		background <- acquired{permit, err}
 	}()
 	waitQueued(t, c, 1, "background request did not queue")
-	interactive := make(chan Permit, 1)
+	interactive := make(chan acquired, 1)
 	go func() {
-		permit, _ := c.Acquire(ctx, AcquireRequest{Caller: "ui", TR: "t8451", Lane: "interactive"})
-		interactive <- permit
+		permit, err := c.Acquire(ctx, AcquireRequest{Caller: "ui", TR: "t8451", Lane: "interactive"})
+		interactive <- acquired{permit, err}
 	}()
 	waitQueued(t, c, 2, "interactive request did not queue")
 	release()
 
-	gotInteractive := <-interactive
+	// Reopening the slot admits exactly one request (the next slot is an hour
+	// out), so whichever comes back first is the scheduler's choice.
+	var gotInteractive, gotBackground acquired
+	select {
+	case gotInteractive = <-interactive:
+	case gotBackground = <-background:
+		t.Fatalf("background was granted before interactive: permit=%+v err=%v", gotBackground.permit, gotBackground.err)
+	}
+	if gotInteractive.err != nil || gotInteractive.permit.Lane != LaneInteractive.String() || gotInteractive.permit.GrantedAt == "" {
+		t.Fatalf("interactive grant: permit=%+v err=%v", gotInteractive.permit, gotInteractive.err)
+	}
 	release() // reopen the slot the interactive grant spaced an hour out
-	gotBackground := <-background
-	if gotInteractive.GrantedAt >= gotBackground.GrantedAt {
-		t.Fatalf("interactive was not granted first: interactive=%s background=%s", gotInteractive.GrantedAt, gotBackground.GrantedAt)
+	gotBackground = <-background
+	if gotBackground.err != nil || gotBackground.permit.Lane != LaneBackground.String() || gotBackground.permit.GrantedAt == "" {
+		t.Fatalf("background grant: permit=%+v err=%v", gotBackground.permit, gotBackground.err)
+	}
+	interactiveAt, err1 := time.Parse(time.RFC3339Nano, gotInteractive.permit.GrantedAt)
+	backgroundAt, err2 := time.Parse(time.RFC3339Nano, gotBackground.permit.GrantedAt)
+	if err1 != nil || err2 != nil || !interactiveAt.Before(backgroundAt) {
+		t.Fatalf("interactive was not granted first: interactive=%s background=%s", gotInteractive.permit.GrantedAt, gotBackground.permit.GrantedAt)
 	}
 }
 

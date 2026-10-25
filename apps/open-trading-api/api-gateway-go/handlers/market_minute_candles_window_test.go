@@ -105,6 +105,8 @@ func TestInvestorFlowSlotDoesNotHoldTheLockWhileSleeping(t *testing.T) {
 	select {
 	case <-sleeping:
 	case <-time.After(testWaitLimit(t)):
+		wakeAll()
+		wg.Wait() // 훅을 되돌리기 전에 대기자가 끝나게 한다
 		t.Fatal("대기자가 자기 슬롯 대기에 들어가지 않았다")
 	}
 	if !investorFlowRateLimiter.mu.TryLock() {
