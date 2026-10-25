@@ -380,16 +380,16 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 			}
 			emitter := auctionEmitter{}
 			emitAuctions := func() bool { return emitter.emit(s, readAuctions(ctx, d, codes, requestedVenue, time.Now())) }
-			var auctionTimer *time.Timer
+			var resetAuctionTimer func(time.Duration)
 			var auctionTick <-chan time.Time
 			if auctionEnabled() {
 				if !emitAuctions() {
 					return
 				}
 				initialSession, _ := md.Session(ctx)
-				auctionTimer = time.NewTimer(auctionWakeDelay(initialSession, requestedVenue, time.Now()))
-				auctionTick = auctionTimer.C
-				defer auctionTimer.Stop()
+				var stopAuctionTimer func()
+				auctionTick, resetAuctionTimer, stopAuctionTimer = newAuctionWakeTimer(auctionWakeDelay(initialSession, requestedVenue, time.Now()))
+				defer stopAuctionTimer()
 			}
 			noteDeskOrderbookDemand(d, codes)
 			books, cleanupBooks := md.OrderbookStream(ctx, codes)
@@ -412,7 +412,7 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 						return
 					}
 					session, _ := md.Session(ctx)
-					auctionTimer.Reset(auctionWakeDelay(session, requestedVenue, time.Now()))
+					resetAuctionTimer(auctionWakeDelay(session, requestedVenue, time.Now()))
 				case book, ok := <-books:
 					if !ok {
 						return

@@ -339,29 +339,50 @@ func TestOS3M12SSEBoundaryTimerConsumesRequery(t *testing.T) {
 func TestOS3M12SSEChangeAndTimerConsumeRequery(t *testing.T) {
 	rdb, bus := os3Redis(t)
 	t.Setenv("FEED_AUCTION_INDICATION", "on")
+	// The stream's re-query timer fires only when the test says so, so the
+	// change below can only arrive by pubsub and the quiet change only by the
+	// timer, however slowly a loaded host delivers either.
+	fire := make(chan time.Time)
+	armed := make(chan time.Duration, 4)
+	realTimer := newAuctionWakeTimer
+	newAuctionWakeTimer = func(d time.Duration) (<-chan time.Time, func(time.Duration), func()) {
+		armed <- d
+		return fire, func(d time.Duration) {
+			select {
+			case armed <- d:
+			default:
+			}
+		}, func() {}
+	}
+	t.Cleanup(func() { newAuctionWakeTimer = realTimer })
 	now := os3WallNow(t)
 	boundary := now.Truncate(time.Second).Add(-2 * time.Second)
 	sc := os3WindowStart(boundary, boundary.Add(-time.Second))
 	os3Load(t, rdb, sc)
 	events := os3Stream(t, os3Deps(t, bus, sc))
 	os3Next(t, events, testWaitLimit(t), "initial") // asserted by the initial test
+	select {
+	case <-armed:
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("stream did not arm its re-query timer")
+	}
 	ctx := context.Background()
 	hash := "md:auction-indication:krx:" + os3Code
-	// The steady timer was just re-armed for ~1s; a sub-600ms event is the pubsub path.
 	if err := rdb.HSet(ctx, hash, "expected_price", "71100").Err(); err != nil {
 		t.Fatal(err)
 	}
-	published := time.Now()
 	if err := rdb.Publish(ctx, "md:auctiontick:krx:"+os3Code, "{}").Err(); err != nil {
 		t.Fatal(err)
 	}
-	e := os3Next(t, events, 600*time.Millisecond, "pubsub change")
+	e := os3Next(t, events, testWaitLimit(t), "pubsub change")
 	os3Available(t, "SSE change", e.dto, "71100", "closing_auction")
-	if lag := e.at.Sub(published); lag >= 600*time.Millisecond {
-		t.Fatalf("change arrived via timer, not pubsub: %v", lag)
-	}
 	if err := rdb.HSet(ctx, hash, "expected_price", "71200").Err(); err != nil { // no publish
 		t.Fatal(err)
+	}
+	select {
+	case fire <- time.Now():
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("stream stopped waiting on its re-query timer")
 	}
 	os3Available(t, "SSE steady timer", os3Next(t, events, testWaitLimit(t), "steady timer").dto, "71200", "closing_auction")
 }

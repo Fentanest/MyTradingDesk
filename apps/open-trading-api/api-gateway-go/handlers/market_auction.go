@@ -268,6 +268,14 @@ func noteDeskAuctionDemand(d *Deps, codes []string, venue string, now time.Time)
 	}
 }
 
+// newAuctionWakeTimer arms the auction SSE re-query timer (a real time.Timer).
+// It is a variable only so tests can fire the timer themselves instead of
+// telling the pubsub and timer paths apart by wall-clock latency.
+var newAuctionWakeTimer = func(d time.Duration) (<-chan time.Time, func(time.Duration), func()) {
+	timer := time.NewTimer(d)
+	return timer.C, func(d time.Duration) { timer.Reset(d) }, func() { timer.Stop() }
+}
+
 // Snapshot immediately, then reevaluate on pubsub and independently of frames.
 // A boundary timer reads the SAME authority windows as the snapshot predicate.
 func auctionWakeDelay(session map[string]any, venue string, now time.Time) time.Duration {
