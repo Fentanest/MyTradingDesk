@@ -96,7 +96,7 @@ func TestP3K2USMinuteCacheKeepsSessionAndAbsoluteTimeWithoutStore(t *testing.T) 
 	deps := &Deps{DataRoot: root, RustEngine: server.URL}
 	app := fiber.New()
 	app.Get("/minute/:code", marketMinuteCandles(deps))
-	resp, err := app.Test(httptest.NewRequest("GET", "/minute/AAPL?market=us&exchange=AMS&period=3m&session=regular&from=20260807&to=20260807", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/minute/AAPL?market=us&exchange=AMS&period=3m&session=regular&from=20260807&to=20260807", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

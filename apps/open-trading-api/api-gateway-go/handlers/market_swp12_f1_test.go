@@ -119,7 +119,7 @@ func TestSWP12F1StoreFailureWithAndWithoutRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, path := range []string{"/prices?codes=009150", "/price/009150?unused=1"} {
-			resp, err := app.Test(httptest.NewRequest("GET", path+"&market=J&include_stale=true", nil))
+			resp, err := app.Test(httptest.NewRequest("GET", path+"&market=J&include_stale=true", nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -192,7 +192,7 @@ func TestSWP12F1TodayClockFailureAndPublicMessage(t *testing.T) {
 	app.Get("/minute/:code", marketMinuteCandles(deps))
 	for _, failed := range []bool{false, true} {
 		failure = failed
-		resp, err := app.Test(httptest.NewRequest("GET", "/minute/009150?market=J&period=3m&window=today", nil))
+		resp, err := app.Test(httptest.NewRequest("GET", "/minute/009150?market=J&period=3m&window=today", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

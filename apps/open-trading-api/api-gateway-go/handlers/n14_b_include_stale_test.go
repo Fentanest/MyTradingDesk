@@ -22,7 +22,7 @@ func n14BRequest(t *testing.T, deps *Deps, path string) map[string]any {
 	t.Helper()
 	app := fiber.New()
 	RegisterMarketRedis(app.Group("/api/markets/realtime"), deps)
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, path, nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, path, nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestN14BIncludeStaleIsExplicitExactAxisAndColdComplete(t *testing.T) {
 	}
 	app := fiber.New()
 	RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{LastKnownQuotes: marketdata.NewLastKnownReader(root)})
-	response, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930,000660&market=kr&venue=nxt&include_stale=true", nil))
+	response, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930,000660&market=kr&venue=nxt&include_stale=true", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestN14BIncludeStaleIsExplicitExactAxisAndColdComplete(t *testing.T) {
 	if response.StatusCode != 200 || !strings.Contains(text, `"kind":"snapshot"`) || !strings.Contains(text, `"price":81200`) || !strings.Contains(text, `"symbol":"000660"`) || !strings.Contains(text, `"price":null`) {
 		t.Fatalf("status=%d body=%s", response.StatusCode, text)
 	}
-	wrong, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=kr&venue=krx&include_stale=true", nil))
+	wrong, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=kr&venue=krx&include_stale=true", nil), testWaitLimitMS(t))
 	wrongBody, _ := io.ReadAll(wrong.Body)
 	wrong.Body.Close()
 	if strings.Contains(string(wrongBody), "81200") {
@@ -111,7 +111,7 @@ func TestN14BIncludeStaleIsExplicitExactAxisAndColdComplete(t *testing.T) {
 func TestN14BAbsentOptionPreservesLegacyUnavailableBranch(t *testing.T) {
 	app := fiber.New()
 	RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{})
-	response, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=NX", nil))
+	response, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=NX", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,13 +120,13 @@ func TestN14BAbsentOptionPreservesLegacyUnavailableBranch(t *testing.T) {
 	if response.StatusCode != 503 || !strings.Contains(string(body), "조회 실패") {
 		t.Fatalf("legacy status=%d body=%s", response.StatusCode, body)
 	}
-	falseResponse, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=NX&include_stale=false", nil))
+	falseResponse, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=NX&include_stale=false", nil), testWaitLimitMS(t))
 	falseBody, _ := io.ReadAll(falseResponse.Body)
 	falseResponse.Body.Close()
 	if falseResponse.StatusCode != response.StatusCode || string(falseBody) != string(body) {
 		t.Fatalf("include_stale=false changed legacy response: %d %s", falseResponse.StatusCode, falseBody)
 	}
-	invalid, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=NX&include_stale=maybe", nil))
+	invalid, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=NX&include_stale=maybe", nil), testWaitLimitMS(t))
 	invalid.Body.Close()
 	if invalid.StatusCode != 400 {
 		t.Fatalf("invalid include_stale status=%d", invalid.StatusCode)

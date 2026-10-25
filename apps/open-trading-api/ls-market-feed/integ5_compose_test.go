@@ -93,7 +93,7 @@ func TestInteg5AuctionOnWriterJoinKeepsFuturesBreaker(t *testing.T) {
 			go func() { served <- shard.serveConn(context.Background(), conn) }()
 			select {
 			case <-reached:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testWaitLimit(t)):
 				t.Fatal("writer never reached O01")
 			}
 			// On mode: serveConn waits for the held writer (joinAuctionWriter).
@@ -105,7 +105,7 @@ func TestInteg5AuctionOnWriterJoinKeepsFuturesBreaker(t *testing.T) {
 			close(release)
 			select {
 			case <-served:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testWaitLimit(t)):
 				t.Fatal("serveConn did not return after the writer finished")
 			}
 			if !lsAccountBreaker.isExcluded("O01") {
@@ -165,7 +165,7 @@ func TestInteg5BreakerUsesCloseInstantNotAuctionCleanupTime(t *testing.T) {
 			}
 			if msg.Body["tr_cd"] == "O01" {
 				// Close only after the feed recorded the completed O01 write.
-				for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				for deadline := time.Now().Add(testWaitLimit(t)); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 					if shardRef.Load().noticeStatus()["o01_sent_at"] == want {
 						sentObserved.Store(true)
 						break
@@ -197,7 +197,7 @@ func TestInteg5BreakerUsesCloseInstantNotAuctionCleanupTime(t *testing.T) {
 	go func() { served <- shard.serveConn(context.Background(), conn) }()
 	select {
 	case <-served:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("serveConn did not return on the LS close")
 	}
 	select {

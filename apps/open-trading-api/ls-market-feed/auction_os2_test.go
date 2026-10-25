@@ -87,7 +87,7 @@ func startGatedFrame(t *testing.T, s *Shard, store *gatedAuctionStore, sub Sub, 
 	go func() { result <- testAuctionFrame(s, sub, generation, hotime, now) }()
 	select {
 	case <-store.entered:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("frame write never reached the store")
 	}
 	return func(err error) bool {
@@ -95,7 +95,7 @@ func startGatedFrame(t *testing.T, s *Shard, store *gatedAuctionStore, sub Sub, 
 		select {
 		case got := <-result:
 			return got
-		case <-time.After(time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Fatal("frame did not finish")
 			return false
 		}

@@ -17,7 +17,7 @@ func TestN18AftermarketMinuteNeverOverlaysTheSelectedCacheAxis(t *testing.T) {
 	app := fiber.New()
 	app.Get("/minute/:code", marketMinuteCandles(&Deps{RustEngine: server.URL}))
 	for _, axis := range []string{"J", "NX", "UN"} {
-		response, err := app.Test(httptest.NewRequest("GET", "/minute/005930?market="+axis+"&period=1m", nil))
+		response, err := app.Test(httptest.NewRequest("GET", "/minute/005930?market="+axis+"&period=1m", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -345,7 +345,7 @@ func TestUnsupportedProductMarketCellDoesNotCallAdapter(t *testing.T) {
 	adapter := &countingProductMarketAdapter{}
 	app := fiber.New()
 	RegisterProductMarketData(app.Group("/api/market-data"), &Deps{ProductMarketData: adapter})
-	response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/elw/snapshot?broker=toss&symbol=005930", nil))
+	response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/elw/snapshot?broker=toss&symbol=005930", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestEveryUnavailableMatrixCellFailsBeforeAdapterCall(t *testing.T) {
 		}
 		t.Run(cell.Broker+"_"+cell.Product+"_"+cell.Operation, func(t *testing.T) {
 			target := fmt.Sprintf("/api/market-data/%s/%s?broker=%s&symbol=fixture", cell.Product, cell.Operation, cell.Broker)
-			response, err := app.Test(httptest.NewRequest("GET", target, nil))
+			response, err := app.Test(httptest.NewRequest("GET", target, nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -415,7 +415,7 @@ func TestSupportedCellCallsAdapter(t *testing.T) {
 	adapter := &countingProductMarketAdapter{}
 	app := fiber.New()
 	RegisterProductMarketData(app.Group("/api/market-data"), &Deps{ProductMarketData: adapter})
-	response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/etf/snapshot?broker=kis&symbol=069500", nil))
+	response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/etf/snapshot?broker=kis&symbol=069500", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestSupportedChartCallsAPIReaderAndNeverGeneralAdapter(t *testing.T) {
 	reader := &countingHistoricalProductMarketReader{}
 	app := fiber.New()
 	RegisterProductMarketData(app.Group("/api/market-data"), &Deps{ProductMarketData: adapter, HistoricalProductMarket: reader})
-	response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/domestic_index_future/chart_1d?broker=kis&symbol=101S06", nil))
+	response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/domestic_index_future/chart_1d?broker=kis&symbol=101S06", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

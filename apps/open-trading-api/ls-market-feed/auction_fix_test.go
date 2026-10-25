@@ -76,7 +76,7 @@ func TestN13R6FixIOLeavesRegistrationDecisionsFree(t *testing.T) {
 			defer func() { close(store.release); <-done }()
 			select {
 			case <-store.entered:
-			case <-time.After(time.Second):
+			case <-time.After(testWaitLimit(t)):
 				t.Fatal("I/O was not reached")
 			}
 			registrations := make(chan []Sub, 1)
@@ -86,7 +86,7 @@ func TestN13R6FixIOLeavesRegistrationDecisionsFree(t *testing.T) {
 				if len(got) < 2 || got[0].TrCd != "SC1" || got[1].TrCd != "AS1" {
 					t.Fatal(got)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(testWaitLimit(t)):
 				t.Fatal("Redis/socket delay blocked SC1/AS1 decisions")
 			}
 		})
@@ -150,7 +150,7 @@ func TestN13R6FixReaderExitJoinOnlyOn(t *testing.T) {
 			if !on {
 				select {
 				case <-returned:
-				case <-time.After(time.Second):
+				case <-time.After(testWaitLimit(t)):
 					t.Fatal("off waited for writer")
 				}
 				select {
@@ -161,7 +161,7 @@ func TestN13R6FixReaderExitJoinOnlyOn(t *testing.T) {
 			} else {
 				select {
 				case <-closed:
-				case <-time.After(time.Second):
+				case <-time.After(testWaitLimit(t)):
 					t.Fatal("on did not unblock writer")
 				}
 				select {
@@ -172,7 +172,7 @@ func TestN13R6FixReaderExitJoinOnlyOn(t *testing.T) {
 				writer <- nil
 				select {
 				case <-returned:
-				case <-time.After(time.Second):
+				case <-time.After(testWaitLimit(t)):
 					t.Fatal("on did not finish")
 				}
 			}

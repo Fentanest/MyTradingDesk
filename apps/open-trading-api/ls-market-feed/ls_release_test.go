@@ -52,7 +52,7 @@ func TestLSReleaseRetiresTheReceiptAndDropsLateFrames(t *testing.T) {
 	}
 	var released []string
 	for i := 0; i < 2; i++ {
-		_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_ = peer.SetReadDeadline(time.Now().Add(testWaitLimit(t)))
 		_, raw, err := peer.ReadMessage()
 		if err != nil {
 			t.Fatal(err)

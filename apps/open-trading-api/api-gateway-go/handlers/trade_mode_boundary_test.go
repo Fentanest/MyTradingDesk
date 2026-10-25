@@ -33,7 +33,7 @@ func TestRejectLegacyTradeModeReturns400(t *testing.T) {
 			if test.header != "" {
 				req.Header.Set("X-Trade-Mode", test.header)
 			}
-			resp, err := app.Test(req)
+			resp, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -51,7 +51,7 @@ func TestRequireExecutionProviderRejectsPaperProfile(t *testing.T) {
 	app.Get("/account", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
 
 	req := httptest.NewRequest(http.MethodGet, "/account?execution_provider=kis&execution_profile=paper", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

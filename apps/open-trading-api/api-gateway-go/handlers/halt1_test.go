@@ -19,7 +19,7 @@ func TestHALT1PrivateStatusBoundary(t *testing.T) {
 		{"/internal/candle-ingestion/domestic-halt/invalid", 400},
 		{"/api/candle-ingestion/domestic-halt/005930", 404},
 	} {
-		res, err := app.Test(httptest.NewRequest(http.MethodGet, tc.path, nil))
+		res, err := app.Test(httptest.NewRequest(http.MethodGet, tc.path, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

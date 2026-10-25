@@ -15,9 +15,39 @@ import (
 
 func TestSystemStatusConcurrentSanitizedCachedAggregation(t *testing.T) {
 	var calls atomic.Int32
+	// Each probe is held until the next probe arrives (the last of the ten is
+	// answered at once). A probe that is only started after earlier ones
+	// finished, as in sequential or batched probing, never arrives while its
+	// predecessor is held, so that predecessor runs into its own probe
+	// timeout and the health assertions below fail. Concurrency is
+	// thus proven by arrivals rather than by timing the whole response (the
+	// old elapsed < 500ms bound flipped on a loaded host), and a held probe
+	// waits only for one arrival gap, not for all ten to arrive.
+	const systemStatusProbes = 10 // len(specs) in collectSystemStatus
+	// Holding probes on purpose must not run a slow host into the probes' own
+	// 1.5s bound, so it is lifted for this test only. 10s is over four times
+	// the slowest whole test seen on a starved host (2.26s, NICE 19 runs of
+	// W-LOADFLAKY-2 F2/F3), yet a probe that waits for a never-arriving
+	// successor still times out, once per probe (at most nine, ~90s), well
+	// within the test deadline, and fails the assertions below.
+	realProbeTimeout := systemProbeTimeout
+	systemProbeTimeout = min(10*time.Second, testWaitLimit(t)/(systemStatusProbes+1))
+	t.Cleanup(func() { systemProbeTimeout = realProbeTimeout })
+	var arrived [systemStatusProbes]chan struct{}
+	for i := range arrived {
+		arrived[i] = make(chan struct{})
+	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		time.Sleep(80 * time.Millisecond)
+		if n := int(calls.Add(1)); n <= systemStatusProbes {
+			close(arrived[n-1])
+			if n < systemStatusProbes {
+				select {
+				case <-arrived[n]:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/alpha-vantage/quota":
@@ -39,19 +69,14 @@ func TestSystemStatusConcurrentSanitizedCachedAggregation(t *testing.T) {
 	}
 	app := fiber.New()
 	RegisterSystem(app.Group("/api/system"), deps, true)
-	started := time.Now()
 	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/system/status", nil), -1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	elapsed := time.Since(started)
 	body, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.StatusCode, body)
-	}
-	if elapsed >= 500*time.Millisecond {
-		t.Fatalf("probes did not execute concurrently: %s", elapsed)
 	}
 	text := string(body)
 	for _, forbidden := range []string{"SECRET", "Bearer", "http://internal", "https://internal", "raw_error", "raw_key", `"url"`} {

@@ -345,7 +345,13 @@ type fakeLSAccountBroker struct {
 	awaiting   string
 	violations []string
 	respond    func(trType, trCd string) (header map[string]any, ok bool)
-	ackDelay   time.Duration
+	// ackAfterQuote holds the account ACKs until the first market-data (tr_type
+	// 3) registration arrives; the held ACK is then written before the quote's
+	// own ACK. A market-data registration queued behind account ACKs would
+	// therefore never arrive and the session would never register.
+	ackAfterQuote bool
+	quoteSeen     bool
+	heldACK       any
 }
 
 func (b *fakeLSAccountBroker) write(frame any) {
@@ -383,8 +389,21 @@ func (b *fakeLSAccountBroker) run() {
 		if !answer {
 			continue
 		}
-		if trType == "1" && b.ackDelay > 0 {
-			time.Sleep(b.ackDelay)
+		if b.ackAfterQuote && !b.quoteSeen {
+			if trType == "1" {
+				b.heldACK = frame
+				continue
+			}
+			if trType == "3" {
+				b.quoteSeen = true
+				if b.heldACK != nil {
+					b.mu.Lock()
+					b.awaiting = ""
+					b.mu.Unlock()
+					b.write(b.heldACK)
+					b.heldACK = nil
+				}
+			}
 		}
 		b.mu.Lock()
 		if trType == "1" {
@@ -435,7 +454,7 @@ func startAccountSession(t *testing.T, shard *Shard, broker *fakeLSAccountBroker
 		go func() { wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Error("session loops did not stop")
 		}
 	})
@@ -444,7 +463,7 @@ func startAccountSession(t *testing.T, shard *Shard, broker *fakeLSAccountBroker
 
 func waitNoticeStatus(t *testing.T, shard *Shard, what string, ok func(map[string]string) bool) map[string]string {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for {
 		status := shard.noticeStatus()
 		if ok(status) {
@@ -470,9 +489,10 @@ func newAccountTestShard() *Shard {
 // own TR, and a market-data registration is not held behind account ACKs.
 func TestLSAccountACKProductionSequenceRegistersEveryTR(t *testing.T) {
 	shard := newAccountTestShard()
-	// 100 ms ACK delay >> pacer (12.5 ms) + regInterval: S3_ is always sent
-	// while SC1's ACK is outstanding, so the interleaving assertion is exact.
-	broker := &fakeLSAccountBroker{respond: productionResponder(nil, nil), ackDelay: 100 * time.Millisecond}
+	// SC1's ACK is held until S3_ arrives, so S3_ is sent while SC1's ACK is
+	// outstanding however the host schedules the pacer, and the interleaving
+	// assertion is exact (a fixed 100 ms ACK delay raced the pacer under load).
+	broker := &fakeLSAccountBroker{respond: productionResponder(nil, nil), ackAfterQuote: true}
 	startAccountSession(t, shard, broker)
 	status := waitNoticeStatus(t, shard, "every account TR registered", func(s map[string]string) bool { return s["session_state"] == "registered" })
 	for _, trCd := range lsAccountTROrder {
@@ -513,7 +533,7 @@ func TestLSAccountACKProductionSequenceRegistersEveryTR(t *testing.T) {
 	if quoteAt < 0 || quoteAt > secondAccountAt {
 		t.Fatalf("market-data registration waited behind account ACKs: %v", broker.sent())
 	}
-	for deadline := time.Now().Add(3 * time.Second); shard.subscribed.Load() != int64(len(lsAccountTROrder)+2); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(testWaitLimit(t)); shard.subscribed.Load() != int64(len(lsAccountTROrder)+2); time.Sleep(2 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("registration slot count=%d", shard.subscribed.Load())
 		}
@@ -914,7 +934,7 @@ func TestRegressionProductionNullTrCdAccountACKRegistersSC1(t *testing.T) {
 	defer cancel()
 	go func() { _ = shard.register(ctx, client, 0) }()
 	go func() { _ = shard.receive(ctx, client, 0) }()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for shard.noticeStatus()["sc1_state"] != "registered" || shard.noticeStatus()["as1_state"] != "registered" {
 		if time.Now().After(deadline) {
 			t.Fatalf("null tr_cd account ACK was dropped: sc1=%q as1=%q", shard.noticeStatus()["sc1_state"], shard.noticeStatus()["as1_state"])
@@ -1328,7 +1348,7 @@ func TestFuturesAccountTRBreakerThroughRunReconnect(t *testing.T) {
 	shard.regInterval = time.Millisecond
 	done := make(chan struct{})
 	go func() { defer close(done); shard.Run(ctx) }()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for {
 		mu.Lock()
 		n := len(connections)
@@ -1456,13 +1476,13 @@ func TestFuturesBreakerReaderCloseBeforeNoticeSentBarrier(t *testing.T) {
 	go func() { served <- shard.serveConn(context.Background(), conn) }()
 	select {
 	case <-reached:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("writer never wrote O01")
 	}
 	// serveConn returns on the reader path while the writer is still held.
 	select {
 	case <-served:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("serveConn did not return on the reader close")
 	}
 	excludedBeforeLateSent := lsAccountBreaker.isExcluded("O01")
@@ -1557,7 +1577,7 @@ func TestFuturesBreakerLongPacerWaitThenCloseBarrier(t *testing.T) {
 			if msg.Body["tr_cd"] == "O01" {
 				// Close only after the feed recorded the completed write
 				// (o01_sent_at = claim + 15 s): pins the post-write branch.
-				for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				for deadline := time.Now().Add(testWaitLimit(t)); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 					if sentAt.Load() != nil && shardRef.Load().noticeStatus()["o01_sent_at"] == *sentAt.Load() {
 						sentObserved.Store(true)
 						break
@@ -1594,10 +1614,10 @@ func TestFuturesBreakerLongPacerWaitThenCloseBarrier(t *testing.T) {
 	go func() { served <- shard.serveConn(context.Background(), conn) }()
 	select {
 	case <-served:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("serveConn did not return on the LS close")
 	}
-	for deadline := time.Now().Add(5 * time.Second); !lsAccountBreaker.isExcluded("O01") && time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(testWaitLimit(t)); !lsAccountBreaker.isExcluded("O01") && time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 	} // the breaker runs on the reader path; wait for it instead of a fixed sleep
 	if !sentObserved.Load() {
 		t.Fatal("the fake LS closed before the completed write was recorded; post-write branch not exercised")

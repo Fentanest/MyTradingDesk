@@ -44,7 +44,7 @@ func TestP3GMarketCalendarArtifactPreservesUnverifiedAndTypedStatus(t *testing.T
 		{"market=kr&venue=krx&date=20270104", calendarUnverified, "unverified", "evidence_absent"},
 	}
 	for _, v := range vectors {
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/market-calendar?"+v.query, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/market-calendar?"+v.query, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,7 +61,7 @@ func TestP3GMarketCalendarArtifactPreservesUnverifiedAndTypedStatus(t *testing.T
 	if err := os.WriteFile(path, []byte("broken"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/market-calendar?market=us&date=20261127", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/market-calendar?market=us&date=20261127", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestN14A2MarketCalendarProxyRejectsAnythingOutsideFixedQuery(t *testing.T) 
 		"market=us&venue=nxt&date=20260919", "market=us&date=20260230",
 		"market=us&date=20260919&path=/private", "market=us&date=20260919&date=20260920",
 	} {
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/market-calendar?"+query, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/market-calendar?"+query, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

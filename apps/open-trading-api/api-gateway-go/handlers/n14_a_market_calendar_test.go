@@ -433,6 +433,9 @@ func TestN14AKISSingleSendPreservesRedirectAndAuthWaitIsCancelable(t *testing.T)
 		_, _ = w.Write([]byte(`{"access_token":"fixture-token","access_token_token_expired":"` + expiresAt + `"}`))
 	}))
 	defer blocking.Close()
+	var releaseOnce sync.Once
+	releaseOwner := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseOwner() // before blocking.Close, also on a failed assertion
 	waitManager := auth.NewManager(&config.Config{MyApp: "app", MySec: "secret", ProdUrl: blocking.URL})
 	var owner sync.WaitGroup
 	owner.Add(1)
@@ -440,18 +443,33 @@ func TestN14AKISSingleSendPreservesRedirectAndAuthWaitIsCancelable(t *testing.T)
 		defer owner.Done()
 		_, _ = waitManager.Token(auth.WithKISOrigin(context.Background(), "calendar"), "owner", "prod")
 	}()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for tokenHits.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	ctx, cancel := context.WithTimeout(auth.WithKISOrigin(context.Background(), "calendar"), 20*time.Millisecond)
-	started := time.Now()
-	_, waitErr := waitManager.Token(ctx, "waiter", "prod")
-	cancel()
-	if !errors.Is(waitErr, context.DeadlineExceeded) || time.Since(started) > 250*time.Millisecond || tokenHits.Load() != 1 {
-		t.Fatalf("cancelable singleflight err=%v elapsed=%s token sends=%d", waitErr, time.Since(started), tokenHits.Load())
+	if tokenHits.Load() != 1 {
+		t.Fatalf("owner token send did not start: sends=%d", tokenHits.Load())
 	}
-	close(release)
+	// The owner's send stays blocked until release, so a waiter that did not
+	// honour its own deadline would never return (caught at the test
+	// deadline); no elapsed bound decides the verdict.
+	ctx, cancel := context.WithTimeout(auth.WithKISOrigin(context.Background(), "calendar"), 20*time.Millisecond)
+	waited := make(chan error, 1)
+	go func() {
+		_, err := waitManager.Token(ctx, "waiter", "prod")
+		waited <- err
+	}()
+	var waitErr error
+	select {
+	case waitErr = <-waited:
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("singleflight waiter ignored its deadline while the owner send was blocked")
+	}
+	cancel()
+	if !errors.Is(waitErr, context.DeadlineExceeded) || tokenHits.Load() != 1 {
+		t.Fatalf("cancelable singleflight err=%v token sends=%d", waitErr, tokenHits.Load())
+	}
+	releaseOwner()
 	owner.Wait()
 
 	var retryHits atomic.Int32
@@ -461,13 +479,15 @@ func TestN14AKISSingleSendPreservesRedirectAndAuthWaitIsCancelable(t *testing.T)
 	}))
 	defer retrying.Close()
 	retryManager := auth.NewManager(&config.Config{MyApp: "app", MySec: "secret", ProdUrl: retrying.URL})
-	retryContext, retryCancel := context.WithTimeout(auth.WithKISOrigin(context.Background(), "calendar"), 20*time.Millisecond)
-	retryStarted := time.Now()
+	// MK-4 returns the first tokenP failure immediately and reserves a minute.
+	// The caller allows far longer than any retry backoff, so one send and a
+	// returned error mean no retry; a 20ms caller deadline could instead
+	// expire before the first send on a loaded host.
+	retryContext, retryCancel := context.WithTimeout(auth.WithKISOrigin(context.Background(), "calendar"), testWaitLimit(t))
 	_, retryErr := retryManager.Token(retryContext, "retry", "prod")
 	retryCancel()
-	// MK-4 returns the first tokenP failure immediately and reserves a minute.
-	if retryErr == nil || time.Since(retryStarted) > 250*time.Millisecond || retryHits.Load() != 1 {
-		t.Fatalf("token failure did not stop promptly: err=%v elapsed=%s token sends=%d", retryErr, time.Since(retryStarted), retryHits.Load())
+	if retryErr == nil || errors.Is(retryErr, context.DeadlineExceeded) || retryHits.Load() != 1 {
+		t.Fatalf("token failure did not stop at the first send: err=%v token sends=%d", retryErr, retryHits.Load())
 	}
 
 	if _, err := retryManager.Token(auth.WithKISOrigin(context.Background(), "calendar"), "retry", "prod"); err == nil || retryHits.Load() != 1 {

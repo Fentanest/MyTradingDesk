@@ -15,7 +15,7 @@ func TestRequireExecutionProviderFailsClosed(t *testing.T) {
 	app.Get("/account", func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusNoContent) })
 
 	for _, target := range []string{"/account", "/account?execution_provider=unknown"} {
-		resp, err := app.Test(httptest.NewRequest(http.MethodGet, target, nil))
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, target, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -27,7 +27,7 @@ func TestRequireExecutionProviderFailsClosed(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/account", nil)
 	req.Header.Set("X-Execution-Broker", "kis")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -147,7 +147,7 @@ func TestN14EUnavailablePolicyNeverReadsOrFallsBack(t *testing.T) {
 	app.Post("/batch", marketRedisCandleBatch(&Deps{CandleBatchReader: reader}))
 	req := httptest.NewRequest("POST", "/batch", strings.NewReader(`{"codes":["AAPL"]}`))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil || resp.StatusCode != 503 || reader.calls != 0 || getCalls != 0 {
 		t.Fatalf("status=%v batchReads=%d legacyGets=%d err=%v", resp.StatusCode, reader.calls, getCalls, err)
 	}
@@ -165,7 +165,7 @@ func TestN14ETypedExactCodeBatchAndMetadata(t *testing.T) {
 	body := `{"codes":["AAPL","MSFT"],"market_session":"regular","venue":"us","trading_date":"2026-09-18","as_of":"2026-09-18T20:00:00Z","max_bars":10}`
 	req := httptest.NewRequest("POST", "/batch", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil || resp.StatusCode != 200 || reader.calls != 1 {
 		t.Fatalf("status=%v calls=%d err=%v", resp.StatusCode, reader.calls, err)
 	}

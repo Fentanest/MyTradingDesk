@@ -23,7 +23,7 @@ func TestSWP15PerformanceReadFailureAndRetry(t *testing.T) {
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 	read := func(path string, wantHTTP int, wantStatus string) {
 		t.Helper()
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/"+path, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/"+path, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +113,7 @@ func TestSWP15F1PerformanceFailurePreservesPage(t *testing.T) {
 	})
 	read := func(t *testing.T, route string) portfolioPageDTO {
 		t.Helper()
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/"+route, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/"+route, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +188,7 @@ func TestSWP15F1PerformanceFailurePreservesPage(t *testing.T) {
 					t.Fatalf("%s: account TWR failure not isolated: %+v", route, page)
 				}
 				if damaged.name == "history" {
-					response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/public-performance", nil))
+					response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/public-performance", nil), testWaitLimitMS(t))
 					if err != nil {
 						t.Fatal(err)
 					}

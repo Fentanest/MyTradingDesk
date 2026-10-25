@@ -120,7 +120,7 @@ func TestP3CTodayRejectsStaleCacheCoordinatesAndBars(t *testing.T) {
 		}))
 		app := fiber.New()
 		app.Get("/minute/:code", marketMinuteCandles(p3cPinnedDeps(server.URL)))
-		response, err := app.Test(httptest.NewRequest("GET", "/minute/005930?market=J&period=3m&window=today", nil))
+		response, err := app.Test(httptest.NewRequest("GET", "/minute/005930?market=J&period=3m&window=today", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +144,7 @@ func TestN13U11TodayQueryContract(t *testing.T) {
 			defer server.Close()
 			app := fiber.New()
 			app.Get("/minute/:code", marketMinuteCandles(&Deps{RustEngine: server.URL}))
-			response, e := app.Test(httptest.NewRequest("GET", "/minute/005930?market="+session+"&period=3m&window=today", nil))
+			response, e := app.Test(httptest.NewRequest("GET", "/minute/005930?market="+session+"&period=3m&window=today", nil), testWaitLimitMS(t))
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -158,7 +158,7 @@ func TestN13U11TodayQueryContract(t *testing.T) {
 	for _, q := range []string{"market=J&period=3m&window=", "market=US&period=3m&window=today", "market=J&period=1m&window=today", "market=J&period=3m&window=today&limit=", "market=J&period=3m&window=today&days=1", "market=J&period=3m&window=today&as_of=x", "market=J&period=3m&window=today&market=NX", "market=&period=3m&window=today", "period=3m&window=today", "market=J&period=3m&window=today&from="} {
 		app := fiber.New()
 		app.Get("/minute/:code", marketMinuteCandles(&Deps{}))
-		r, e := app.Test(httptest.NewRequest("GET", "/minute/005930?"+q, nil))
+		r, e := app.Test(httptest.NewRequest("GET", "/minute/005930?"+q, nil), testWaitLimitMS(t))
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -280,7 +280,7 @@ func TestN13U11TodaySchemaAndOldCoreFailure(t *testing.T) {
 	defer server.Close()
 	app := fiber.New()
 	app.Get("/minute/:code", marketMinuteCandles(&Deps{RustEngine: server.URL}))
-	response, e := app.Test(httptest.NewRequest("GET", "/minute/005930?market=J&period=3m&window=today", nil))
+	response, e := app.Test(httptest.NewRequest("GET", "/minute/005930?market=J&period=3m&window=today", nil), testWaitLimitMS(t))
 	if e != nil {
 		t.Fatal(e)
 	}

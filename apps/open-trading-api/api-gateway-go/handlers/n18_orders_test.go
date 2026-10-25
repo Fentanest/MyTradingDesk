@@ -27,7 +27,7 @@ func TestN18DomesticHTTPBeforeAuthAccountOriginalAndDryRun(t *testing.T) {
 					body, _ := json.Marshal(map[string]any{"execution_provider": provider, "execution_profile": "prod", "stock_code": "005930", "action": action, "quantity": 1, "price": 70000, "venue": venue, "dry_run": dry, "market": "us", "manual": true, "permit": true})
 					req := httptest.NewRequest("POST", "/orders/execute", bytes.NewReader(body))
 					req.Header.Set("Content-Type", "application/json")
-					resp, e := app.Test(req)
+					resp, e := app.Test(req, testWaitLimitMS(t))
 					if e != nil {
 						t.Fatal(e)
 					}
@@ -45,7 +45,7 @@ func TestN18DomesticHTTPBeforeAuthAccountOriginalAndDryRun(t *testing.T) {
 		body := []byte(`{"rvse_cncl_dvsn_cd":"` + selector + `","order_no":"fixture"}`)
 		req := httptest.NewRequest("POST", "/orders/cancel", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		resp, e := app.Test(req)
+		resp, e := app.Test(req, testWaitLimitMS(t))
 		if e != nil {
 			t.Fatal(e)
 		}

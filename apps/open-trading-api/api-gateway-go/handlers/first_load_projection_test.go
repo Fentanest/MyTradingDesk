@@ -59,7 +59,7 @@ func firstLoadPFStale(t *testing.T, deps *Deps, request projectionRequest, at ti
 	app := fiber.New()
 	app.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCostsAt(c, deps, at) })
 	raw, _ := json.Marshal(request)
-	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(raw)))
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(raw)), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestFirstLoadPFF1OverviewReturnsNewerDailyFull(t *testing.T) {
 	deps.PortfolioRefresh.SeedCachePinned(cache)
 	app := fiber.New()
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/overview", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/overview", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -195,7 +195,7 @@ func TestImportStrategyReturnsStructuredMetadata(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/files/import", body)
 	req.Header.Set(fiber.HeaderContentType, writer.FormDataContentType())
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("app.Test returned error: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestTemplatesEndpointsReturnMetadataAndHidePythonStubRoute(t *testing.T) {
 	RegisterFiles(app.Group("/api/files"), &Deps{DataRoot: tmp})
 
 	listReq := httptest.NewRequest(http.MethodGet, "/api/files/templates", nil)
-	listResp, err := app.Test(listReq)
+	listResp, err := app.Test(listReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("list templates: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestTemplatesEndpointsReturnMetadataAndHidePythonStubRoute(t *testing.T) {
 	}
 
 	pythonReq := httptest.NewRequest(http.MethodGet, "/api/files/templates/golden_cross/python", nil)
-	pythonResp, err := app.Test(pythonReq)
+	pythonResp, err := app.Test(pythonReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("template python: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestTemplatesEndpointsExposeIntradayRiskAndWatchBotMetadata(t *testing.T) {
 	RegisterFiles(app.Group("/api/files"), &Deps{DataRoot: tmp})
 
 	listReq := httptest.NewRequest(http.MethodGet, "/api/files/templates", nil)
-	listResp, err := app.Test(listReq)
+	listResp, err := app.Test(listReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("list templates: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestTemplatesEndpointsExposeIntradayRiskAndWatchBotMetadata(t *testing.T) {
 	}
 
 	detailReq := httptest.NewRequest(http.MethodGet, "/api/files/templates/intraday_test_strategy", nil)
-	detailResp, err := app.Test(detailReq)
+	detailResp, err := app.Test(detailReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("template detail: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestTemplatesEndpointsExposeAlgorithmGraphMetadata(t *testing.T) {
 	RegisterFiles(app.Group("/api/files"), &Deps{DataRoot: tmp})
 
 	listReq := httptest.NewRequest(http.MethodGet, "/api/files/templates", nil)
-	listResp, err := app.Test(listReq)
+	listResp, err := app.Test(listReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("list templates: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestTemplatesEndpointsExposeAlgorithmGraphMetadata(t *testing.T) {
 	}
 
 	detailReq := httptest.NewRequest(http.MethodGet, "/api/files/templates/algorithm_graph_test", nil)
-	detailResp, err := app.Test(detailReq)
+	detailResp, err := app.Test(detailReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("template detail: %v", err)
 	}
@@ -391,7 +391,7 @@ func TestTemplatesImageEmbeddedList(t *testing.T) {
 	isolatedTemplateWorkingDir(t)
 	app := fiber.New()
 	RegisterFiles(app.Group("/api/files"), &Deps{DataRoot: t.TempDir()})
-	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/files/templates", nil))
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/files/templates", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

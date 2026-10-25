@@ -219,7 +219,7 @@ func TestSWP13F5MK2RejectionBreaker(t *testing.T) {
 		_, err := s.sendRegistration(context.Background(), client, 1, nil, usIndexSubscriptions()[0])
 		done <- err
 	}()
-	peer.SetReadDeadline(time.Now().Add(time.Second))
+	peer.SetReadDeadline(time.Now().Add(testWaitLimit(t)))
 	if _, _, err := peer.ReadMessage(); err != nil {
 		t.Fatal(err)
 	}

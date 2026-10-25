@@ -99,7 +99,7 @@ func TestN15SessionAuthorityActualRoutePassFailureAndNoCache(t *testing.T) {
 	registerSessionAuthority(app.Group("/api/markets/overseas"), core.URL, core.Client(), func() time.Time { return now })
 	get := func(exchange string, want int) []byte {
 		t.Helper()
-		r, e := app.Test(httptest.NewRequest("GET", "/api/markets/overseas/session-authority?exchange="+exchange, nil))
+		r, e := app.Test(httptest.NewRequest("GET", "/api/markets/overseas/session-authority?exchange="+exchange, nil), testWaitLimitMS(t))
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -153,7 +153,7 @@ func TestN15SessionAuthorityTransitClockAndFailure(t *testing.T) {
 			}
 			return time.Unix(at, 0).Add(step)
 		})
-		r, err := app.Test(httptest.NewRequest("GET", "/api/markets/overseas/session-authority?exchange=NAS", nil))
+		r, err := app.Test(httptest.NewRequest("GET", "/api/markets/overseas/session-authority?exchange=NAS", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestN15SessionAuthorityTransitClockAndFailure(t *testing.T) {
 	closed.Close()
 	app := fiber.New()
 	registerSessionAuthority(app.Group("/api/markets/overseas"), closed.URL, closed.Client(), time.Now)
-	r, err := app.Test(httptest.NewRequest("GET", "/api/markets/overseas/session-authority?exchange=NAS", nil))
+	r, err := app.Test(httptest.NewRequest("GET", "/api/markets/overseas/session-authority?exchange=NAS", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,7 +72,7 @@ func TestKISInvestorSurfaceNormalizes0433And0416Fixtures(t *testing.T) {
 		estimate, callErr = fetchInvestorTrendEstimate(deps, c, "005930")
 		return callErr
 	})
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/fixture", nil), 5_000)
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/fixture", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,7 +38,7 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
 	for _, query := range []string{"timeframe=1y", "timeframe=1d&from=20250101&to=20250131"} {
-		response, err := app.Test(httptest.NewRequest("GET", "/index/SPX?"+query, nil))
+		response, err := app.Test(httptest.NewRequest("GET", "/index/SPX?"+query, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,7 +57,7 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 		}
 	}
 	healthy = false
-	response, err := app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1y", nil))
+	response, err := app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1y", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 	if response.StatusCode != 503 {
 		t.Fatal("unverified year must remain HTTP 503")
 	}
-	response, err = app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&from=bad&to=20250101", nil))
+	response, err = app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&from=bad&to=20250101", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

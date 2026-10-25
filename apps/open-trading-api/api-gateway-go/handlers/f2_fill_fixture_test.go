@@ -123,7 +123,7 @@ func TestF2FixtureGatewayRedisSSEReplayReconnect(t *testing.T) {
 	defer listener.Close()
 	go func() { _ = app.Listener(listener) }()
 	defer app.Shutdown()
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{Timeout: testWaitLimit(t)}
 	for _, provider := range []string{"ls", "kis"} {
 		t.Run(provider, func(t *testing.T) {
 			channel, recent, status := marketdata.FillKeyNames(provider)

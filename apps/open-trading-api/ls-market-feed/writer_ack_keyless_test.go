@@ -47,7 +47,7 @@ func TestWriterAuthorityKeylessAckActivatesOnFirstTradeFrame(t *testing.T) {
 			if err := peer.WriteJSON(frame); err != nil {
 				t.Fatal(err)
 			}
-			deadline := time.Now().Add(2 * time.Second)
+			deadline := time.Now().Add(testWaitLimit(t))
 			for time.Now().Before(deadline) {
 				if _, ok := writers.find(tc.tr, key, tc.sym.Shcode, true); ok {
 					break
@@ -58,7 +58,7 @@ func TestWriterAuthorityKeylessAckActivatesOnFirstTradeFrame(t *testing.T) {
 			var recvErr error
 			select {
 			case recvErr = <-done:
-			case <-time.After(2 * time.Second):
+			case <-time.After(testWaitLimit(t)):
 				t.Fatal("receive did not stop")
 			}
 			if recvErr != nil && strings.Contains(recvErr.Error(), "no active receipt") {

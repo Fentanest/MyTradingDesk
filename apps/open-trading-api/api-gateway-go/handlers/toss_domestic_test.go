@@ -57,7 +57,7 @@ func TestTossHoldingsOfficialKRWCashAndFailurePartial(t *testing.T) {
 			app.Get("/info", func(c *fiber.Ctx) error { return tossAccountInfo(c, &Deps{Toss: client}, "prod") })
 			req := httptest.NewRequest(http.MethodGet, "/account", nil)
 			req.Header.Set("X-User-Id", "toss-cash-"+strings.ReplaceAll(tc.name, " ", "-"))
-			resp, err := app.Test(req)
+			resp, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +82,7 @@ func TestTossHoldingsOfficialKRWCashAndFailurePartial(t *testing.T) {
 			} else if summary["deposit"] != nil || summary["total_eval"] != nil || summary["valuation_status"] != "partial" || summary["cash_state"] != "unavailable" || summary["cash_reason"] == "" || strings.Contains(asString(summary["cash_reason"]), "upstream unavailable") {
 				t.Fatalf("failed cash lookup summary = %#v", summary)
 			}
-			infoResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/info", nil))
+			infoResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/info", nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +143,7 @@ func TestTossOrderHistoryTransformsOpenAndClosedRawOrders(t *testing.T) {
 	query.Set("execution_profile", "prod")
 	req := httptest.NewRequest(http.MethodGet, "/api/domestic-stock/order/history?"+query.Encode(), nil)
 	req.Header.Set("X-User-Id", "toss-open-closed-raw-fixture")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("history request failed: %v", err)
 	}

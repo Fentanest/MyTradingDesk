@@ -22,7 +22,7 @@ func sweepResponse(t *testing.T, app *fiber.App, path string) (int, map[string]a
 	req := httptest.NewRequest("GET", path, nil)
 	req.Header.Set("X-User-Id", t.Name())
 	req.Header.Set("X-Trade-Mode", "prod")
-	res, err := app.Test(req, 10000)
+	res, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

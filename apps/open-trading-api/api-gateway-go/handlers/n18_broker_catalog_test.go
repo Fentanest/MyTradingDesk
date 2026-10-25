@@ -124,7 +124,7 @@ func TestN18A1FCompInterestPreflightAndGeneratedQuery(t *testing.T) {
 		{name: "paper", query: common + "&DATA_GB=2&mode=vps", want: "unavailable in paper mode"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/quote/comp-interest?"+testCase.query, nil))
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/quote/comp-interest?"+testCase.query, nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +143,7 @@ func TestN18A1FCompInterestPreflightAndGeneratedQuery(t *testing.T) {
 	}
 
 	response, err := app.Test(httptest.NewRequest(http.MethodGet,
-		"/quote/comp-interest?"+common+"&data_gb=2", nil))
+		"/quote/comp-interest?"+common+"&data_gb=2", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

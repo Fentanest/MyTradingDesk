@@ -75,7 +75,7 @@ func TestProjectionFixRequestCancellationStopsCoreAndRemainingHoldings(t *testin
 		select {
 		case <-r.Context().Done():
 			close(stopped)
-		case <-time.After(time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Error("core HTTP request did not cancel")
 		}
 	}))
@@ -90,7 +90,7 @@ func TestProjectionFixRequestCancellationStopsCoreAndRemainingHoldings(t *testin
 		return projectPortfolioCostsAt(c, deps, time.Date(2026, 9, 21, 1, 0, 0, 0, time.UTC))
 	})
 	body, _ := json.Marshal(n14IProjectionRequest(ref, "KRX", "kr", "J", "open"))
-	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(body)), 2000)
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(body)), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestProjectionFixRequestCancellationStopsCoreAndRemainingHoldings(t *testin
 	}
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("core cancellation missing")
 	}
 	if len(deps.projectionCloses.entries) != 0 {
@@ -158,6 +158,11 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 	deps.OrderAuthority = &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen"}}}
 	at := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
 	var calls atomic.Int32
+	// The shared request budget runs out while the second holding's lookup is
+	// in flight: the deadline is expired when that lookup arrives, after the
+	// first holding completed, instead of after a fixed 1s that a loaded host
+	// could spend before core is ever called.
+	ctx := newManualDeadline(context.Background())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var input struct {
@@ -169,9 +174,10 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 			return
 		}
 		if input.Key.Symbol != firstSymbol {
+			ctx.expire()
 			select {
 			case <-r.Context().Done():
-			case <-time.After(2 * time.Second):
+			case <-time.After(testWaitLimit(t)):
 				t.Error("deadline did not cancel core lookup")
 			}
 			return
@@ -193,9 +199,8 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 	}))
 	defer server.Close()
 	deps.RustEngine = server.URL
-	// A short parent deadline exercises the same shared request budget without a 30s test.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+	// An expiring parent deadline exercises the same shared request budget without a 30s test.
+	defer ctx.expire()
 	app := fiber.New()
 	app.Post("/projection", func(c *fiber.Ctx) error { c.SetUserContext(ctx); return projectPortfolioCostsAt(c, deps, at) })
 	request := n14IProjectionRequest(ref, "J", "kr", "J", "closed")
@@ -203,7 +208,7 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 	request.Accounts = []projectionAccountRequest{{AccountRef: ref}}
 	request.HoldingGeneration = portfolioOverviewGeneration(cache.Overview)
 	raw, _ := json.Marshal(request)
-	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(raw)), 3000)
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(raw)), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

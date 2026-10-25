@@ -415,7 +415,7 @@ func TestN13U10WriterSerialReleaseAndNoACKResend(t *testing.T) {
 			}
 		case err := <-serverErr:
 			t.Fatal(err)
-		case <-time.After(time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Fatal("writer timeout")
 		}
 	}
@@ -454,7 +454,7 @@ func TestN13U10WriterSerialReleaseAndNoACKResend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("writer did not stop")
 	}
 	s.auction.mu.Lock()

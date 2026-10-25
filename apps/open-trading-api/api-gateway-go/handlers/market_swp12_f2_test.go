@@ -89,7 +89,7 @@ func f2Bus(t *testing.T, rows map[string][]string) *marketdata.Client {
 
 func f2JSON(t *testing.T, app *fiber.App, path string) (int, map[string]any) {
 	t.Helper()
-	resp, err := app.Test(httptest.NewRequest("GET", path, nil), 5000)
+	resp, err := app.Test(httptest.NewRequest("GET", path, nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

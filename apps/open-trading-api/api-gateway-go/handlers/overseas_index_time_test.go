@@ -45,7 +45,7 @@ func TestMarketOverseasIndexSeriesUsesLS(t *testing.T) {
 
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/SPX?timeframe=15m&count=50", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/SPX?timeframe=15m&count=50", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestMarketOverseasIndexSeriesLSFailureRetainsDisplayOnly(t *testing.T) {
 
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/SPX?timeframe=15m&count=50", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/SPX?timeframe=15m&count=50", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestMarketOverseasIndexSeriesEmptyDiagnostic(t *testing.T) {
 	defer server.Close()
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/DJI?timeframe=1m&count=2", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/DJI?timeframe=1m&count=2", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestMarketOverseasIndexQuoteUsesLSForSupportedCodes(t *testing.T) {
 	app := fiber.New()
 	app.Get("/index-quote/:code", marketOverseasIndexQuote(&Deps{RustEngine: server.URL}))
 	for _, code := range []string{"SPX", "IXIC", "DJI", "SOXX"} {
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index-quote/"+code, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index-quote/"+code, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestSWP14OverseasNoDataRemains503(t *testing.T) {
 		}))
 		app := fiber.New()
 		app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-		resp, err := app.Test(httptest.NewRequest("GET", "/index/DJI?timeframe=3m&count=2", nil))
+		resp, err := app.Test(httptest.NewRequest("GET", "/index/DJI?timeframe=3m&count=2", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

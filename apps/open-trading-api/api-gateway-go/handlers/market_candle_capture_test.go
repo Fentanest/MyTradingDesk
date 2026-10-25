@@ -24,7 +24,7 @@ func TestN14R1bCandleCaptureOnOffAndRedaction(t *testing.T) {
 	t.Setenv(candleCaptureDirEnv, dir)
 	t.Setenv(candleCaptureEnabledEnv, "false")
 	request := httptest.NewRequest("GET", "/api/markets/realtime/candles?codes=005930&market=krx", nil)
-	response, err := captureTestApp(t).Test(request)
+	response, err := captureTestApp(t).Test(request, testWaitLimitMS(t))
 	if err != nil || response.StatusCode != fiber.StatusServiceUnavailable {
 		t.Fatalf("off response: %v, %v", response, err)
 	}
@@ -39,7 +39,7 @@ func TestN14R1bCandleCaptureOnOffAndRedaction(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-User-Id", "private-caller-key")
 	request.Header.Set("Authorization", "Bearer private-token")
-	response, err = app.Test(request)
+	response, err = app.Test(request, testWaitLimitMS(t))
 	if err != nil || response.StatusCode != fiber.StatusServiceUnavailable {
 		t.Fatalf("on response: %v, %v", response, err)
 	}
@@ -62,7 +62,7 @@ func TestN14R1bCandleCaptureOnOffAndRedaction(t *testing.T) {
 		row.RequesterKeyHash == "" || row.Status != 503 || row.ResponseBytes != len(body) || row.LatencyMillis < 0 {
 		t.Fatalf("incomplete capture: %+v", row)
 	}
-	response, err = app.Test(httptest.NewRequest("GET", "/api/markets/realtime/candles?codes=005930&market=krx", nil))
+	response, err = app.Test(httptest.NewRequest("GET", "/api/markets/realtime/candles?codes=005930&market=krx", nil), testWaitLimitMS(t))
 	if err != nil || response.StatusCode != fiber.StatusServiceUnavailable {
 		t.Fatalf("GET response: %v, %v", response, err)
 	}
@@ -82,7 +82,7 @@ func TestN14R1bCandleCaptureFailureDoesNotChangeResponse(t *testing.T) {
 	}
 	t.Setenv(candleCaptureEnabledEnv, "true")
 	t.Setenv(candleCaptureDirEnv, path)
-	response, err := captureTestApp(t).Test(httptest.NewRequest("GET", "/api/markets/realtime/candles?codes=005930", nil))
+	response, err := captureTestApp(t).Test(httptest.NewRequest("GET", "/api/markets/realtime/candles?codes=005930", nil), testWaitLimitMS(t))
 	if err != nil || response.StatusCode != fiber.StatusServiceUnavailable {
 		t.Fatalf("capture failure changed response: %v, %v", response, err)
 	}

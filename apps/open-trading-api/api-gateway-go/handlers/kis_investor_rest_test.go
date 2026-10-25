@@ -73,7 +73,7 @@ func TestP3H1TenRESTBoxesOfficialTuplesAndCache(t *testing.T) {
 			app := fiber.New()
 			RegisterMarket(app.Group("/api/domestic-stock/quote"), fixtureKISInvestorDeps(server.URL, t.TempDir()))
 			for i := 0; i < 2; i++ {
-				resp, err := app.Test(httptest.NewRequest("GET", "/api/domestic-stock/quote/investor-rest/"+tc.name+"?code=005930&exchange=J&market=kospi&member=00003&from=20261001&to=20261002", nil), 10000)
+				resp, err := app.Test(httptest.NewRequest("GET", "/api/domestic-stock/quote/investor-rest/"+tc.name+"?code=005930&exchange=J&market=kospi&member=00003&from=20261001&to=20261002", nil), testWaitLimitMS(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -169,7 +169,7 @@ func TestP3H1Legacy0403IsPreservedAndAxesAreExact(t *testing.T) {
 	app.Get("/trend", marketInvestorTimeTrend(d))
 	// U20: no LS t1602 fallback — axes outside KIS 0403 (KRX kospi/kosdaq today value) are rejected.
 	for _, query := range []string{"exchange=N", "exchange=U", "day=prev", "unit=volume", "market=kospi200"} {
-		resp, _ := app.Test(httptest.NewRequest("GET", "/trend?"+query, nil))
+		resp, _ := app.Test(httptest.NewRequest("GET", "/trend?"+query, nil), testWaitLimitMS(t))
 		resp.Body.Close()
 		if resp.StatusCode != fiber.StatusBadRequest {
 			t.Fatalf("%s status=%d, want 400", query, resp.StatusCode)

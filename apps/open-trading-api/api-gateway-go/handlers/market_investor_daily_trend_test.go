@@ -42,7 +42,7 @@ func TestMarketInvestorDailyTrendUsesKISAndPreservesBasisDate(t *testing.T) {
 
 	app := fiber.New()
 	app.Get("/trend", marketInvestorDailyTrend(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/trend?market=kospi&exchange=K", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/trend?market=kospi&exchange=K", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

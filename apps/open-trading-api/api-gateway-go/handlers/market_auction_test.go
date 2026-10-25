@@ -111,7 +111,7 @@ func TestN13U10PollOffCapabilityAndNoDemand(t *testing.T) {
 	d := &Deps{DataRoot: t.TempDir()}
 	app := fiber.New()
 	app.Get("/auction", marketAuctionIndication(d))
-	resp, err := app.Test(httptest.NewRequest("GET", "/auction?codes=005930,000660&market=J", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/auction?codes=005930,000660&market=J", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestN13U10PollDemandRefreshAndSelectedAxis(t *testing.T) {
 	// New poll works without any stream. The bus default unified cannot override J.
 	app := fiber.New()
 	app.Get("/auction", marketAuctionIndication(d))
-	resp, err := app.Test(httptest.NewRequest("GET", "/auction?codes=000660&market=J", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/auction?codes=000660&market=J", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestN13U10PreviewExecuteHTTPRevisionDryRunOffline(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Execution-Broker", "ls")
 		req.Header.Set("X-Execution-Profile", "prod")
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -94,7 +94,7 @@ func TestN9PeerColdStartWaitsForAdmission(t *testing.T) {
 	}
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("admitted feed never dialed")
 	}
 	cancel()

@@ -51,9 +51,13 @@ func waitInvestorFlowCallSlot() {
 	investorFlowRateLimiter.mu.Unlock()
 
 	if wait := time.Until(slot); wait > 0 {
-		time.Sleep(wait)
+		investorFlowSleep(wait)
 	}
 }
+
+// investorFlowSleep is time.Sleep. It is a variable only so a test can see the
+// slot wait begin and check the limiter lock is free during it.
+var investorFlowSleep = time.Sleep
 
 func marketCacheKey(parts ...string) string {
 	return strings.Join(parts, "|")

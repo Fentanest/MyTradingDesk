@@ -67,7 +67,7 @@ func TestP3EFixedKISTuplesAndNoLSREST(t *testing.T) {
 		if tr == "FHPTJ04160001" {
 			request.Header.Set("tr_cont", "N")
 		}
-		response, err := app.Test(request, 5000)
+		response, err := app.Test(request, testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestP3EFixedKISTuplesAndNoLSREST(t *testing.T) {
 			t.Fatalf("%s status=%d payload=%#v", tr, response.StatusCode, payload)
 		}
 	}
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/internal/wts-stock-info/TTTC0802U", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/internal/wts-stock-info/TTTC0802U", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestP3E2OfficialMemberMasterIsFixedAndCredentialFree(t *testing.T) {
 	})}
 	app := fiber.New()
 	RegisterWTSStockInfoInternal(app, nil)
-	response, err := app.Test(httptest.NewRequest("GET", "/internal/wts-stock-info/MEMCODE?url=ignored", nil))
+	response, err := app.Test(httptest.NewRequest("GET", "/internal/wts-stock-info/MEMCODE?url=ignored", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

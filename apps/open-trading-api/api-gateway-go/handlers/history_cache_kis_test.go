@@ -42,7 +42,7 @@ func TestHistoryCacheKISExactSourceAxesAndAdjustment(t *testing.T) {
 		{"0001", "J", "5m", "true", "FHKUP03500200", "U"},
 	} {
 		uri := fmt.Sprintf("/internal/candle-ingestion/history-cache/%s?axis=%s&period=%s&adjusted=%s&from=20261002&to=20261002", test.symbol, test.axis, test.period, test.adjusted)
-		r, err := app.Test(httptest.NewRequest("GET", uri, nil), 5000)
+		r, err := app.Test(httptest.NewRequest("GET", uri, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func TestHistoryCacheKISExactSourceAxesAndAdjustment(t *testing.T) {
 		}
 	}
 	before := calls
-	r, err := app.Test(httptest.NewRequest("GET", "/internal/candle-ingestion/history-cache/0001?axis=NX&period=D&adjusted=true&from=20261002&to=20261002", nil))
+	r, err := app.Test(httptest.NewRequest("GET", "/internal/candle-ingestion/history-cache/0001?axis=NX&period=D&adjusted=true&from=20261002&to=20261002", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

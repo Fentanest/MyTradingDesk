@@ -27,7 +27,7 @@ func TestN18A1FConfirmedCatalogCodesCannotBypassA0(t *testing.T) {
 			request := httptest.NewRequest("POST", "/orders/execute", bytes.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("X-Execution-Broker", provider)
-			response, err := app.Test(request)
+			response, err := app.Test(request, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

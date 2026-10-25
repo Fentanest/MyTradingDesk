@@ -26,7 +26,7 @@ func TestSWP22SettingsUnknownAccountsAndRetryToConfirmedEmpty(t *testing.T) {
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 	read := func(query string) (int, map[string]any) {
 		t.Helper()
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings"+query, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings"+query, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +111,7 @@ func TestSWP22F3SettingsSavedOverrideIndependentOfCurrent(t *testing.T) {
 			source.calls.Store(0)
 			app := fiber.New()
 			RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
-			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil))
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -167,7 +167,7 @@ func TestSWP22ProjectionRetainsCommissionAndPartialTotals(t *testing.T) {
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	request := `{"account_ref":"` + ref + `","venue_axis":"J","prices":[{"market":"kr","symbol":"069500","price":"100000","quoted_at":"` + now + `"}]}`
-	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(request)))
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(request)), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestSWP22F5UserRatePrecedesOpaqueTotal(t *testing.T) {
 			app := fiber.New()
 			app.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCostsAt(c, deps, now) })
 			body := `{"account_ref":"` + ref + `","venue_axis":"J","prices":[{"market":"kr","symbol":"005930","price":"100000","quoted_at":"` + now.Format(time.RFC3339Nano) + `"}]}`
-			response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", strings.NewReader(body)))
+			response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", strings.NewReader(body)), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -287,7 +287,7 @@ func TestSWP22F4UserRatePrecedesObservedRate(t *testing.T) {
 			source.calls.Store(0)
 			app := fiber.New()
 			RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
-			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil))
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -312,7 +312,7 @@ func TestSWP22F4UserRatePrecedesObservedRate(t *testing.T) {
 			}
 			now := time.Now().UTC().Format(time.RFC3339Nano)
 			body := `{"account_ref":"` + ref + `","venue_axis":"J","prices":[{"market":"kr","symbol":"005930","price":"100000","quoted_at":"` + now + `"}]}`
-			response, err = app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(body)))
+			response, err = app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(body)), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -373,7 +373,7 @@ func TestSWP22F6FundUserCommission(t *testing.T) {
 			app := fiber.New()
 			RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 			app.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCostsAt(c, deps, now) })
-			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil))
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+ref, nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -404,7 +404,7 @@ func TestSWP22F6FundUserCommission(t *testing.T) {
 				t.Fatal("fund settings row missing")
 			}
 			body := `{"account_ref":"` + ref + `","venue_axis":"J","prices":[{"market":"kr","symbol":"069500","price":"100000","quoted_at":"` + now.Format(time.RFC3339Nano) + `"}]}`
-			response, err = app.Test(httptest.NewRequest(http.MethodPost, "/projection", strings.NewReader(body)))
+			response, err = app.Test(httptest.NewRequest(http.MethodPost, "/projection", strings.NewReader(body)), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

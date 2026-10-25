@@ -76,7 +76,7 @@ func TestStrategyBuildHandlerSavesYamlAndNormalizesCustomID(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/strategies/build", bytes.NewBufferString(`{"name":"Demo","buy_condition":"close > ma(20)"}`))
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("app.Test returned error: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestStrategyExecuteDoesNotIssueOrInjectKISToken(t *testing.T) {
 		bytes.NewBufferString(`{"strategy_id":"sma_crossover"}`),
 	)
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("strategy execute request failed: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestStrategyCategoriesAndLegacyCustomLookup(t *testing.T) {
 	RegisterStrategies(app.Group("/api/strategies"), &Deps{DataRoot: tmp})
 
 	categoriesReq := httptest.NewRequest(http.MethodGet, "/api/strategies/categories", nil)
-	categoriesResp, err := app.Test(categoriesReq)
+	categoriesResp, err := app.Test(categoriesReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("categories request failed: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestStrategyCategoriesAndLegacyCustomLookup(t *testing.T) {
 	}
 
 	strategyReq := httptest.NewRequest(http.MethodGet, "/api/strategies/custom:mean_reversion/yaml", nil)
-	strategyResp, err := app.Test(strategyReq)
+	strategyResp, err := app.Test(strategyReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("yaml request failed: %v", err)
 	}

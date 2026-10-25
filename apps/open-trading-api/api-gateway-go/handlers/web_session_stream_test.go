@@ -135,7 +135,7 @@ func TestWebSessionWSLifetime(t *testing.T) {
 			if err := conn.WriteMessage(fhws.TextMessage, []byte("synthetic-frame")); err != nil {
 				t.Fatal(err)
 			}
-			conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			conn.SetReadDeadline(time.Now().Add(testWaitLimit(t)))
 			if _, data, err := conn.ReadMessage(); err != nil || string(data) != "synthetic-frame" {
 				t.Fatal("bidirectional forwarding failed")
 			}
@@ -147,7 +147,7 @@ func TestWebSessionWSLifetime(t *testing.T) {
 			}
 			select {
 			case <-upstreamClosed:
-			case <-time.After(2 * time.Second):
+			case <-time.After(testWaitLimit(t)):
 				t.Fatal("upstream socket remained open")
 			}
 			webDo(t, app, webRequest("GET", "/api/realtime", "", cookie), 401)
@@ -186,12 +186,12 @@ func TestWebSessionSSELifetime(t *testing.T) {
 	options, _ := redis.ParseURL(redisURL)
 	rdb := redis.NewClient(options)
 	defer rdb.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
 	defer cancel()
 	const channel = "md:tick:AUTH02TEST"
 	waitSubscribers := func(t *testing.T, want int64) {
 		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(testWaitLimit(t))
 		for {
 			counts, err := rdb.PubSubNumSub(ctx, channel).Result()
 			if err != nil {
@@ -213,7 +213,7 @@ func TestWebSessionSSELifetime(t *testing.T) {
 			base := webStreamServer(t, app)
 			req, _ := http.NewRequest("GET", base+"/stream?codes=AUTH02TEST", nil)
 			req.Header.Set("Cookie", cookie)
-			resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+			resp, err := (&http.Client{Timeout: testWaitLimit(t)}).Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -256,7 +256,7 @@ func TestWebSessionInternalFillSurvivesLogout(t *testing.T) {
 	ts := fmt.Sprint(clock.Now().Unix())
 	req.Header.Set(fillTimestampHeader, ts)
 	req.Header.Set(fillSignatureHeader, FillStreamSign(key, "GET", fillStreamPath, "provider=ls", ts))
-	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: testWaitLimit(t)}).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

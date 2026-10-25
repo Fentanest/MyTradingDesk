@@ -72,7 +72,7 @@ func TestN13U8ProjectionV2GoldenActualHTTP(t *testing.T) {
 	app.Post("/api/portfolio/projection", func(c *fiber.Ctx) error { return projectPortfolioCostsAt(c, deps, at) })
 	r := httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
-	response, e := app.Test(r)
+	response, e := app.Test(r, testWaitLimitMS(t))
 	if e != nil {
 		t.Fatal(e)
 	}

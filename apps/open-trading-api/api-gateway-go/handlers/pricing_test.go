@@ -48,7 +48,7 @@ func TestPricingSettingsAccountDTOHasExactThreeKeysAndNoAccountNumber(t *testing
 	deps, _, accountRef := pricingFixtureDeps(t)
 	app := fiber.New()
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+accountRef, nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/settings?account_ref="+accountRef, nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestProjectionIsCacheOnlyCardinalityExactAndMissingPriceIsNull(t *testing.T
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	body := `{"account_ref":"` + accountRef + `","venue_axis":"UN","prices":[{"market":"kr","symbol":"005930","price":"100000","quoted_at":"` + now + `"}],"pricing_revision_seen":"old"}`
-	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(body)))
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(body)), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestProjectionRejectsDuplicateOutsideHoldingAndClientCurrency(t *testing.T)
 		`[{"market":"kr","symbol":"005930","price":"1","currency":"KRW","quoted_at":"` + now + `"}]`,
 	}
 	for _, prices := range tests {
-		response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(fmt.Sprintf(base, prices))))
+		response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(fmt.Sprintf(base, prices))), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +167,7 @@ func TestProjectionRejectsETFAndETNOnNXWith422(t *testing.T) {
 			app := fiber.New()
 			RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 			body := `{"account_ref":"` + accountRef + `","venue_axis":"NX","prices":[]}`
-			response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(body)))
+			response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(body)), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,7 +199,7 @@ func TestPricingMutationUsesCanonicalChallengeScopeAndNeverRefreshesOverview(t *
 	request.Header.Set(fiber.HeaderAuthorization, "Bearer "+strings.Repeat("a", 64))
 	request.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 	request.Header.Set("X-User-Id", "spoofed-owner")
-	response, err := app.Test(request)
+	response, err := app.Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestPricingMutationUsesCanonicalChallengeScopeAndNeverRefreshesOverview(t *
 	wrongRequest := httptest.NewRequest(http.MethodPatch, "/api/portfolio/pricing/settings/"+accountRef+"/rows/kiwoom.kr.stock.nxt", bytes.NewReader(wrongPayload))
 	wrongRequest.Header.Set(fiber.HeaderAuthorization, "Bearer "+strings.Repeat("a", 64))
 	wrongRequest.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
-	wrongResponse, err := app.Test(wrongRequest)
+	wrongResponse, err := app.Test(wrongRequest, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

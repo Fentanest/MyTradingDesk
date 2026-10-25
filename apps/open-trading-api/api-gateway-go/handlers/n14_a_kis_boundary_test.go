@@ -223,10 +223,15 @@ func TestN14AKISOneSendRedirectTransportAndBeforeSendFailure(t *testing.T) {
 
 func TestN14AKISOAuthDeadlinePreventsBusinessSend(t *testing.T) {
 	var oauth, business, hooks atomic.Int32
+	// The caller deadline passes while the OAuth request is in flight: it is
+	// expired when the request arrives, not after a fixed 20ms that a loaded
+	// host can spend before the OAuth send even starts.
+	deadline := newManualDeadline(auth.WithKISOrigin(context.Background(), "calendar"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/tokenP" {
 			oauth.Add(1)
 			// MK-4 removes short token retries; cancel an actual in-flight OAuth request.
+			deadline.expire()
 			select {
 			case <-r.Context().Done():
 			case <-time.After(100 * time.Millisecond):
@@ -237,12 +242,9 @@ func TestN14AKISOAuthDeadlinePreventsBusinessSend(t *testing.T) {
 	}))
 	defer server.Close()
 	service, _ := n14CampaignForServer(t, server.URL)
-	ctx, cancel := context.WithTimeout(auth.WithKISOrigin(context.Background(), "calendar"), 20*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	_, _, err := service.deps.KIS.CallCalendarOnceBeforeSend(ctx, "market-calendar", "prod", http.MethodGet, krCalendarPath, krCalendarTR, nil, nil, func() error { hooks.Add(1); return nil })
+	_, _, err := service.deps.KIS.CallCalendarOnceBeforeSend(deadline, "market-calendar", "prod", http.MethodGet, krCalendarPath, krCalendarTR, nil, nil, func() error { hooks.Add(1); return nil })
 	var stage *kis.CalendarCallError
-	if !errors.As(err, &stage) || stage.Stage != kis.CalendarStageAuth || !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 250*time.Millisecond || oauth.Load() != 1 || business.Load() != 0 || hooks.Load() != 0 {
-		t.Fatalf("err=%v oauth=%d business=%d hooks=%d elapsed=%s", err, oauth.Load(), business.Load(), hooks.Load(), time.Since(started))
+	if !errors.As(err, &stage) || stage.Stage != kis.CalendarStageAuth || !errors.Is(err, context.DeadlineExceeded) || oauth.Load() != 1 || business.Load() != 0 || hooks.Load() != 0 {
+		t.Fatalf("err=%v oauth=%d business=%d hooks=%d", err, oauth.Load(), business.Load(), hooks.Load())
 	}
 }

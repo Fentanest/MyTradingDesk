@@ -70,11 +70,31 @@ func TestMinuteTradingDayTailUsesKSTNotServerLocal(t *testing.T) {
 // goroutine 이 종목 루프를 도는 동안 전경 요청이 전부 그 잠금 뒤에 줄섰다.
 // 되돌리면 아래 `TryLock` 이 실패한다.
 func TestInvestorFlowSlotDoesNotHoldTheLockWhileSleeping(t *testing.T) {
+	// 다음 슬롯을 한 시간 뒤로 잡아 두면 대기자는 반드시 자기 슬롯까지 잔다.
+	// 그 잠을 시험 훅이 붙잡아, 대기자가 잠든 동안 잠금이 비어 있는지 확인한다
+	// (고정 sleep 뒤 TryLock 으로 상태를 추측하지 않는다).
 	investorFlowRateLimiter.mu.Lock()
-	investorFlowRateLimiter.nextRun = time.Time{}
+	investorFlowRateLimiter.nextRun = time.Now().Add(time.Hour)
 	investorFlowRateLimiter.mu.Unlock()
-
-	waitInvestorFlowCallSlot() // 첫 콜: 즉시. 다음 슬롯이 pause 만큼 밀린다.
+	sleeping := make(chan struct{}, 1)
+	wake := make(chan struct{})
+	realSleep := investorFlowSleep
+	investorFlowSleep = func(time.Duration) {
+		select {
+		case sleeping <- struct{}{}:
+		default:
+		}
+		<-wake
+	}
+	var wakeOnce sync.Once
+	wakeAll := func() { wakeOnce.Do(func() { close(wake) }) }
+	t.Cleanup(func() {
+		wakeAll()
+		investorFlowSleep = realSleep
+		investorFlowRateLimiter.mu.Lock()
+		investorFlowRateLimiter.nextRun = time.Time{}
+		investorFlowRateLimiter.mu.Unlock()
+	})
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -82,13 +102,20 @@ func TestInvestorFlowSlotDoesNotHoldTheLockWhileSleeping(t *testing.T) {
 		defer wg.Done()
 		waitInvestorFlowCallSlot() // 자기 슬롯까지 잔다
 	}()
-	// 대기자가 예약을 마치고 sleep 에 들어갈 시간을 준다.
-	time.Sleep(investorFlowCallPause / 10)
+	select {
+	case <-sleeping:
+	case <-time.After(testWaitLimit(t)):
+		wakeAll()
+		wg.Wait() // 훅을 되돌리기 전에 대기자가 끝나게 한다
+		t.Fatal("대기자가 자기 슬롯 대기에 들어가지 않았다")
+	}
 	if !investorFlowRateLimiter.mu.TryLock() {
+		wakeAll()
 		wg.Wait()
 		t.Fatal("waitInvestorFlowCallSlot 이 sleep 내내 잠금을 잡고 있다")
 	}
 	investorFlowRateLimiter.mu.Unlock()
+	wakeAll()
 	wg.Wait()
 }
 
