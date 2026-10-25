@@ -12,10 +12,8 @@
   <link rel="stylesheet" href="/_gateway/design/tokens.css" />
   <link rel="stylesheet" href="/_gateway/design/primitives.css" />
   <style>
-    body { margin: 0; }
+    html, body { margin: 0; min-height: 100%; background: var(--ds-canvas); }
     .lp-wrap { max-width: 1080px; margin: 0 auto; padding: 72px var(--ds-space-lg) 96px; }
-    .lp-eyebrow { color: var(--ds-primary); font-weight: 700; letter-spacing: var(--ds-eyebrow-track);
-                  font-size: var(--ds-eyebrow-size); text-transform: uppercase; }
     .lp-title { font-size: 54px; font-weight: 700; line-height: 1.04; letter-spacing: -1.875px;
                 margin: 12px 0 8px; }
     .lp-sub { color: var(--ds-ink-muted); font-size: var(--ds-data-lg-size); margin: 0 0 40px; max-width: 62ch; }
@@ -30,18 +28,14 @@
     .lp-card-top { display: flex; align-items: center; gap: var(--ds-space-sm); }
     .lp-card-name { font-size: 22px; font-weight: 700; letter-spacing: -0.25px; }
     .lp-card-desc { color: var(--ds-ink-muted); font-size: var(--ds-data-md-size); line-height: 1.5; }
-    .lp-card-path { color: var(--ds-ink-faint); font-size: var(--ds-data-sm-size);
-                    font-variant-numeric: tabular-nums; margin-top: 6px; }
     .lp-card--danger:hover { border-color: var(--ds-down); }
-    .lp-foot { margin-top: 56px; padding-top: var(--ds-space-lg); border-top: 1px solid var(--ds-hairline);
-               color: var(--ds-ink-faint); font-size: var(--ds-data-sm-size); line-height: 1.7; }
     .lp-topbar { display: flex; align-items: center; gap: var(--ds-space-sm);
                  padding: 0 var(--ds-space-lg); height: var(--ds-topbar-h);
                  border-bottom: 1px solid var(--ds-hairline); background: var(--ds-surface); }
   </style>
 </head>
 <body>
-  <div class="ds-root" data-theme="light" data-market="kr">
+  <div class="ds-root" data-theme="light" data-market="kr" style="min-height: 100vh">
     <header class="lp-topbar">
       <svg class="ds-icon ds-icon--md" style="color: var(--ds-primary)" viewBox="0 0 24 24" fill="none"
            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -54,20 +48,12 @@
     </header>
 
     <main class="lp-wrap">
-      <div class="lp-eyebrow">Workspaces</div>
       <h1 class="lp-title">어디로 갈까요?</h1>
       <p class="lp-sub">
-        시세·전략·모의 자동매매는 한 워크스페이스로 묶고, 실주문 화면만
-        별도 컨테이너에 격리했습니다. 각 화면의 메뉴에서도 서로 오갈 수 있습니다.
+        가려는 화면을 고르세요. 각 화면의 메뉴에서도 서로 오갈 수 있습니다.
       </p>
 
       <div class="lp-grid" id="grid"></div>
-
-      <div class="lp-foot">
-        백엔드는 <code>/api</code>(API Gateway) ·
-        <code>/context</code>(Context Service)로 프록시됩니다.
-        실시간 시세 WebSocket도 같은 포트의 <code>/api/realtime</code>을 씁니다.
-      </div>
     </main>
   </div>
 
@@ -76,7 +62,7 @@
     var SERVICES = [
       { path: "/trading/builder", label: "전략 빌더", desc: "스테이지 기반 전략 작성과 지표 조합" },
       { path: "/trading", label: "시세 · 주문 데스크", desc: "국장/미장 실시간 시세, 호가, 주문" },
-      { path: "/trading/markets/agents", label: "TradingAgents", desc: "LLM 멀티 에이전트 분석 실행과 리포트" },
+      { path: "/trading/markets/agents", label: "AI 분석", desc: "여러 AI 분석가의 종목 분석과 보고서" },
       { path: "/trading/watch-bot", label: "워치봇 (모의)", desc: "자동매매 감시 워크스페이스 — 모의 주문" },
       { path: "/watch-live", label: "워치봇 (실전)", desc: "자동매매 감시 워크스페이스 — 실주문", danger: true }
     ];
@@ -91,25 +77,28 @@
         : "";
       a.innerHTML =
         '<div class="lp-card-top"><span class="lp-card-name">' + s.label + "</span>" + badge + "</div>" +
-        '<div class="lp-card-desc">' + s.desc + "</div>" +
-        '<div class="lp-card-path">' + s.path + "</div>";
+        '<div class="lp-card-desc">' + s.desc + "</div>";
       grid.appendChild(a);
     });
 
-    // 토큰이 다크를 갖고 있으니 입구도 같이 따른다.
+    // 각 화면(use-ds-theme.tsx)과 같은 저장 키 ds-theme 를 쓴다 — 입구에서 고른 테마가
+    // 화면으로 이어지고 화면에서 고른 테마가 입구로 돌아온다. 문서 전체(<html>)에도 걸어
+    // 내용이 짧아도 아래쪽이 밝은 바탕으로 남지 않게 한다.
     var root = document.querySelector(".ds-root");
     var btn = document.getElementById("themeToggle");
-    var saved = localStorage.getItem("mtd-theme");
-    if (saved) { root.setAttribute("data-theme", saved); }
-    function sync() {
-      btn.textContent = root.getAttribute("data-theme") === "light" ? "다크" : "라이트";
+    function apply(theme) {
+      root.setAttribute("data-theme", theme);
+      document.documentElement.setAttribute("data-theme", theme);
+      document.documentElement.style.colorScheme = theme;
+      btn.textContent = theme === "light" ? "다크" : "라이트";
     }
-    sync();
+    var saved = null;
+    try { saved = localStorage.getItem("ds-theme"); } catch (e) { /* 저장소 차단: 밝은 테마 */ }
+    apply(saved === "dark" ? "dark" : "light");
     btn.addEventListener("click", function () {
       var next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
-      root.setAttribute("data-theme", next);
-      localStorage.setItem("mtd-theme", next);
-      sync();
+      apply(next);
+      try { localStorage.setItem("ds-theme", next); } catch (e) { /* 이 문서에서만 유지 */ }
     });
   </script>
 </body>

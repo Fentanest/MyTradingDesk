@@ -286,6 +286,21 @@ func TestWebSessionUnregisteredCookieWrongPassword(t *testing.T) {
 	}
 }
 
+// QA-W-FIX-A: a foreign page's login POSTs fail CSRF before the shared budget,
+// so they cannot lock the operator out; same-origin guesses stay limited.
+func TestWebSessionCrossSiteLoginDoesNotConsumeAttempts(t *testing.T) {
+	app, s, _ := webSessionFixture(t)
+	for i := 0; i < 40; i++ {
+		r := webRequest("POST", "/auth/login", `{"password":"wrong"}`, "")
+		r.Header.Set("Origin", "https://attacker.example")
+		webDo(t, app, r, 403)
+	}
+	if len(s.attempts) != 0 {
+		t.Fatalf("cross-site rejections consumed %d attempts", len(s.attempts))
+	}
+	webLogin(t, app, "")
+}
+
 func TestWebSessionLoginLimits(t *testing.T) {
 	app, _, now := webSessionFixture(t)
 	var wg sync.WaitGroup

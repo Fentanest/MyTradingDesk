@@ -1338,14 +1338,14 @@ export function WatchBotJobForm({
               </Field>
               <Field label="기준값 / 허용 훼손(%)">
                 <div className="ds-row">
-                  <input className="ds-input" type="number" value={form.longTermFundamentalBaseline} onChange={(event) => form.setLongTermFundamentalBaseline(numberValue(event.target.value))} />
-                  <input className="ds-input" type="number" min={0} value={form.longTermMaxDeteriorationPct} onChange={(event) => form.setLongTermMaxDeteriorationPct(numberValue(event.target.value))} />
+                  <input className="ds-input" type="number" aria-label="재무지표 기준값" value={form.longTermFundamentalBaseline} onChange={(event) => form.setLongTermFundamentalBaseline(numberValue(event.target.value))} />
+                  <input className="ds-input" type="number" min={0} aria-label="허용 훼손(%)" value={form.longTermMaxDeteriorationPct} onChange={(event) => form.setLongTermMaxDeteriorationPct(numberValue(event.target.value))} />
                 </div>
               </Field>
               <Field label="예상 배당 / 세율(%)">
                 <div className="ds-row">
-                  <input className="ds-input" type="number" min={0} value={form.expectedDividendYieldPct} onChange={(event) => form.setExpectedDividendYieldPct(numberValue(event.target.value))} />
-                  <input className="ds-input" type="number" min={0} max={100} value={form.dividendTaxRatePct} onChange={(event) => form.setDividendTaxRatePct(numberValue(event.target.value))} />
+                  <input className="ds-input" type="number" min={0} aria-label="예상 배당(%)" value={form.expectedDividendYieldPct} onChange={(event) => form.setExpectedDividendYieldPct(numberValue(event.target.value))} />
+                  <input className="ds-input" type="number" min={0} max={100} aria-label="배당 세율(%)" value={form.dividendTaxRatePct} onChange={(event) => form.setDividendTaxRatePct(numberValue(event.target.value))} />
                 </div>
               </Field>
             </div>
@@ -1602,6 +1602,7 @@ export function WatchBotJobForm({
                 type="number"
                 min={2}
                 max={20}
+                aria-label="분할 횟수"
                 disabled={!form.slicingMode}
                 value={form.sliceCount}
                 onChange={(event) =>
@@ -1612,6 +1613,7 @@ export function WatchBotJobForm({
                 className="ds-input"
                 type="number"
                 min={30}
+                aria-label="분할 간격(초)"
                 disabled={!form.slicingMode}
                 value={form.sliceIntervalSeconds}
                 onChange={(event) =>
@@ -1663,8 +1665,8 @@ export function WatchBotJobForm({
           {form.venueRouting === "best_explicit" && !usesUsMarket ? (
             <Field label="KRX / NXT 수수료(0.01% 단위)">
               <div className="ds-row">
-                <input className="ds-input" type="number" min={0} step={0.001} value={form.krxFeeBps ?? ""} placeholder="기본 요율" onChange={(event) => form.setKrxFeeBps(optionalNumberValue(event.target.value))} />
-                <input className="ds-input" type="number" min={0} step={0.001} value={form.nxtFeeBps ?? ""} placeholder="기본 요율" onChange={(event) => form.setNxtFeeBps(optionalNumberValue(event.target.value))} />
+                <input className="ds-input" type="number" min={0} step={0.001} aria-label="KRX 수수료(0.01% 단위)" value={form.krxFeeBps ?? ""} placeholder="기본 요율" onChange={(event) => form.setKrxFeeBps(optionalNumberValue(event.target.value))} />
+                <input className="ds-input" type="number" min={0} step={0.001} aria-label="NXT 수수료(0.01% 단위)" value={form.nxtFeeBps ?? ""} placeholder="기본 요율" onChange={(event) => form.setNxtFeeBps(optionalNumberValue(event.target.value))} />
               </div>
             </Field>
           ) : null}

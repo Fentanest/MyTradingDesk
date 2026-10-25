@@ -173,6 +173,10 @@ export function buildDeskTechnical(
   const price = close[close.length - 1] ?? 0;
 
   const maRow = (label: string, series: (number | null)[], role: string) => {
+    // 일봉이 기간보다 짧으면 평균이 없다. 0원으로 보이고 「평균선 위」로 칠하지 않는다.
+    if (!series.some((value) => typeof value === "number" && Number.isFinite(value))) {
+      return { label, value: "—", tone: undefined, role: `${role} · 일봉 부족` };
+    }
     const v = latestDefinedNumber(series);
     return {
       label,
