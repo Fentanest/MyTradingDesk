@@ -27,7 +27,7 @@ func n14IProjectionAt(t *testing.T, deps *Deps, request projectionRequest, at ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(raw)))
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/projection", bytes.NewReader(raw)), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

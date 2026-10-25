@@ -243,9 +243,17 @@ func TestTossWebBondCrossCheckAndCookieDeletion(t *testing.T) {
 	wait := make(chan struct{})
 	w.next = time.Time{}
 	w.http.Transport = webTransport(func(r *http.Request) (*http.Response, error) { <-wait; return webFixture(r) })
-	start := time.Now()
-	w.snapshot(toss.Account{AccountNo: "fixture-account", AccountSeq: 1}, webTestNow)
-	if time.Since(start) > 100*time.Millisecond {
+	// The batch stays stalled until snapshot returns, so returning at all
+	// proves the display read did not wait for it.
+	returned := make(chan struct{})
+	go func() {
+		w.snapshot(toss.Account{AccountNo: "fixture-account", AccountSeq: 1}, webTestNow)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(testWaitLimit(t)):
+		close(wait)
 		t.Fatal("web delayed display read")
 	}
 	close(wait)
@@ -273,7 +281,7 @@ func TestTossWebPublicSummaryAndOperatorDetails(t *testing.T) {
 		if tc.token != "" {
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 		}
-		res, err := app.Test(req)
+		res, err := app.Test(req, testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -19,7 +19,7 @@ func TestRegisterOpsWriteAuditReturnsEmptyWhenFileMissing(t *testing.T) {
 	RegisterOps(app.Group("/api/ops"), &Deps{DataRoot: tmp})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/ops/write-audit", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("ops write-audit request failed: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestRegisterOpsDeployMetadataReturnsStackAndServiceRefs(t *testing.T) {
 	RegisterOps(app.Group("/api/ops"), &Deps{})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/ops/deploy-metadata", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("ops deploy-metadata request failed: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestRegisterOpsWriteAuditReturnsRecentFilteredTimeline(t *testing.T) {
 	RegisterOps(app.Group("/api/ops"), &Deps{DataRoot: tmp})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/ops/write-audit?limit=1&stock_code=005930&mode=prod&operation=cancel", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("ops write-audit request failed: %v", err)
 	}

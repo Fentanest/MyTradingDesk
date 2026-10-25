@@ -180,7 +180,7 @@ func TestTWRPortfolioScopeFailureOnlyExcludesThatAccount(t *testing.T) {
 			// account poison the surviving account, and no identity/NAV crosses the DTO.
 			app := fiber.New()
 			RegisterPortfolioPublic(app.Group("/api/portfolio"), &Deps{PortfolioSnapshots: store})
-			response, err := app.Test(httptest.NewRequest("GET", "/api/portfolio/public-performance", nil))
+			response, err := app.Test(httptest.NewRequest("GET", "/api/portfolio/public-performance", nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

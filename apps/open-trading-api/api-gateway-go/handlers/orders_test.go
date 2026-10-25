@@ -52,7 +52,7 @@ func TestRegisterOrdersExecuteReturnsStructuredAuthError(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Confirm-Live", "yes")
 	req.Header.Set("X-Execution-Broker", "kis")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("execute request failed: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestRegisterOrdersLiveMutationsStopAt403WithoutConfirmation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
-			resp, err := app.Test(req)
+			resp, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatalf("protected mutation request failed: %v", err)
 			}
@@ -109,7 +109,7 @@ func TestRegisterOrdersCancelReturnsStructuredAuthError(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Confirm-Live", "yes")
 	req.Header.Set("X-Execution-Broker", "kis")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("cancel request failed: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestRegisterOrdersExecuteWritesAuditEvent(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Confirm-Live", "yes")
 	req.Header.Set("X-Execution-Broker", "kis")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("execute request failed: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestRegisterOrdersExecuteDryRunReturnsSuccessWithoutLiveHeader(t *testing.T
 
 	req := httptest.NewRequest(http.MethodPost, "/api/domestic-stock/order/execute?mode=prod", strings.NewReader(`{"stock_code":"005930","action":"BUY","price":70000,"quantity":1,"dry_run":true}`))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("execute dry-run request failed: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestRegisterOrdersCancelDryRunKeepsCancelContract(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/domestic-stock/order/cancel?mode=prod", strings.NewReader(`{"order_no":"12345","rvse_cncl_dvsn_cd":"01","qty":2,"price":71000,"dry_run":true}`))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("cancel dry-run request failed: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestLSResultIndeterminateIsStructuredAndForbidsRetry(t *testing.T) {
 		})
 	})
 
-	resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/order", nil))
+	resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/order", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestProxyPostTRReturnsStructuredAuthErrorAndAudit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/overseas-stock/order/order", strings.NewReader(`{"ord_dv":"sell","OVRS_EXCG_CD":"NASD","PDNO":"AAPL","ORD_QTY":"2","OVRS_ORD_UNPR":"161.5"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Confirm-Live", "yes")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("proxy order request failed: %v", err)
 	}
@@ -339,7 +339,7 @@ func TestProxyPostTRStopsAt403WithoutConfirmation(t *testing.T) {
 		strings.NewReader(`{"ord_dv":"buy","OVRS_EXCG_CD":"NASD","PDNO":"AAPL","ORD_QTY":"1","OVRS_ORD_UNPR":"100"}`),
 	)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("protected overseas mutation request failed: %v", err)
 	}
@@ -370,7 +370,7 @@ func TestProxyPostTRDryRunReturnsSuccessWithoutLiveHeader(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/overseas-stock/order/order?mode=prod", strings.NewReader(`{"ord_dv":"sell","OVRS_EXCG_CD":"NASD","PDNO":"AAPL","ORD_QTY":"2","OVRS_ORD_UNPR":"161.5","dry_run":true}`))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("proxy dry-run request failed: %v", err)
 	}

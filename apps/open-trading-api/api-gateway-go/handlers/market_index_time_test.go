@@ -41,7 +41,7 @@ func TestSWP14IndexBoundaryAtCloseMidnightAndOpen(t *testing.T) {
 			}
 			return c.SendStatus(200)
 		})
-		resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
+		resp, err := app.Test(httptest.NewRequest("GET", "/", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +178,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 			app := fiber.New()
 			app.Get("/index", marketIndexTimeprice(deps))
 			for attempt := 0; attempt < 2; attempt++ {
-				response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index?FID_INPUT_HOUR_1=300&FID_INPUT_ISCD="+tc.symbol+"&FID_COND_MRKT_DIV_CODE=U", nil))
+				response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index?FID_INPUT_HOUR_1=300&FID_INPUT_ISCD="+tc.symbol+"&FID_COND_MRKT_DIV_CODE=U", nil), testWaitLimitMS(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -231,7 +231,7 @@ func TestIndexMinuteBoundaryUsesConfirmedTodayBeforeDailyFinality(t *testing.T) 
 		}
 		return c.SendStatus(200)
 	})
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/boundary", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/boundary", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestSWP14IndexStaleQuoteCacheDoesNotFeedBenchmark(t *testing.T) {
 	defer func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() }()
 	app := fiber.New()
 	app.Get("/index", marketIndexTimeprice(&Deps{RustEngine: server.URL}))
-	resp, err := app.Test(httptest.NewRequest("GET", "/index?FID_INPUT_HOUR_1=60&FID_INPUT_ISCD=0001&FID_COND_MRKT_DIV_CODE=U", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/index?FID_INPUT_HOUR_1=60&FID_INPUT_ISCD=0001&FID_COND_MRKT_DIV_CODE=U", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

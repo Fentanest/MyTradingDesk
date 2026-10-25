@@ -47,7 +47,7 @@ func TestF5OverseasBalanceErrorMessage(t *testing.T) {
 			req := httptest.NewRequest("GET", "/api/overseas-stock/account/inquire-balance", nil)
 			req.Header.Set("X-Execution-Broker", "ls")
 			req.Header.Set("X-Execution-Profile", "prod")
-			resp, err := app.Test(req)
+			resp, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -52,7 +52,7 @@ func TestOverseasResvListCountryTR(t *testing.T) {
 			if tc.country != "" {
 				query += "&nat_dv=" + tc.country
 			}
-			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/account/order-resv-list?"+query, nil))
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/account/order-resv-list?"+query, nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

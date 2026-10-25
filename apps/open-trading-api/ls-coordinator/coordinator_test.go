@@ -10,10 +10,37 @@ import (
 	"time"
 )
 
+// holdTR keeps tr's next permit slot closed until release runs, so requests
+// queue in a chosen order instead of racing the real rate interval against a
+// loaded host; release reopens the slot and the scheduler grants by priority.
+func holdTR(c *Coordinator, tr string) (release func()) {
+	c.stateOp(func(states map[string]*trState) { poolState(states, "", tr).nextAllowed = time.Now().Add(time.Hour) })
+	return func() {
+		c.stateOp(func(states map[string]*trState) { poolState(states, "", tr).nextAllowed = time.Time{} })
+	}
+}
+
+func waitQueued(t *testing.T, c *Coordinator, want int, what string) {
+	t.Helper()
+	deadline := time.Now().Add(testWaitLimit(t))
+	for {
+		c.mu.RLock()
+		queued := c.queued
+		c.mu.RUnlock()
+		if queued >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestPerTRSpacingAndInteractivePriority(t *testing.T) {
 	c := NewCoordinator("", map[string]time.Duration{"t8451": 40 * time.Millisecond})
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
 	defer cancel()
 	first, err := c.Acquire(ctx, AcquireRequest{Caller: "seed", TR: "t8451", Lane: "background"})
 	if err != nil {
@@ -23,17 +50,21 @@ func TestPerTRSpacingAndInteractivePriority(t *testing.T) {
 		t.Fatalf("first permit waited %dms", first.WaitMS)
 	}
 
+	// Background queues first, then interactive, both while the slot is held.
+	release := holdTR(c, "t8451")
 	background := make(chan Permit, 1)
 	go func() {
 		permit, _ := c.Acquire(ctx, AcquireRequest{Caller: "repair", TR: "t8451", Lane: "background"})
 		background <- permit
 	}()
-	time.Sleep(5 * time.Millisecond)
+	waitQueued(t, c, 1, "background request did not queue")
 	interactive := make(chan Permit, 1)
 	go func() {
 		permit, _ := c.Acquire(ctx, AcquireRequest{Caller: "ui", TR: "t8451", Lane: "interactive"})
 		interactive <- permit
 	}()
+	waitQueued(t, c, 2, "interactive request did not queue")
+	release()
 
 	gotInteractive := <-interactive
 	gotBackground := <-background
@@ -45,11 +76,14 @@ func TestPerTRSpacingAndInteractivePriority(t *testing.T) {
 func TestSustainedBackgroundYieldsToExecutionAndInteractiveThenResumes(t *testing.T) {
 	c := NewCoordinator(filepath.Join(t.TempDir(), "ledger.jsonl"), map[string]time.Duration{"t8451": 70 * time.Millisecond})
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
 	defer cancel()
 	if _, err := c.Acquire(ctx, AcquireRequest{Caller: "seed", TR: "t8451", Lane: "background"}); err != nil {
 		t.Fatal(err)
 	}
+	// All five requests queue while the slot is held, so none is granted
+	// before the higher lanes arrive, however slowly the host submits them.
+	release := holdTR(c, "t8451")
 	type result struct {
 		lane string
 		at   string
@@ -65,33 +99,11 @@ func TestSustainedBackgroundYieldsToExecutionAndInteractiveThenResumes(t *testin
 	for index := 0; index < 3; index++ {
 		submit(fmt.Sprintf("background-%d", index), "background")
 	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		c.mu.RLock()
-		queued := c.queued
-		c.mu.RUnlock()
-		if queued >= 3 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("background load did not queue")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitQueued(t, c, 3, "background load did not queue")
 	submit("interactive", "interactive")
 	submit("execution", "execution")
-	for {
-		c.mu.RLock()
-		queued := c.queued
-		c.mu.RUnlock()
-		if queued >= 5 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("higher-priority load did not queue")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitQueued(t, c, 5, "higher-priority load did not queue")
+	release()
 
 	order := make([]string, 0, 5)
 	for range 5 {
@@ -140,7 +152,7 @@ func TestLedgerCorrelatesGrantAndActualSendReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Report(Report{ID: permit.ID, Caller: "repair-w2", TR: "t8452", Lane: permit.Lane, Sent: true, Result: "success", Progress: true})
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for {
 		body, _ := os.ReadFile(ledger)
 		text := string(body)
@@ -288,21 +300,48 @@ func TestCompletedWorkUnitRemovesProgressEntry(t *testing.T) {
 
 func TestRestartRestoresRemainingTRSpacingFromLedger(t *testing.T) {
 	ledger := filepath.Join(t.TempDir(), "repair-ledger", "ls-request-ledger.jsonl")
-	interval := 80 * time.Millisecond
+	// The interval outlives any restart delay, so the restored remainder is
+	// never already spent by a slow host (an 80ms interval was, under load).
+	interval := time.Hour
 	first := NewCoordinator(ledger, map[string]time.Duration{"t8451": interval})
 	if _, err := first.Acquire(context.Background(), AcquireRequest{Caller: "first", TR: "t8451", Lane: "interactive"}); err != nil {
 		t.Fatal(err)
 	}
 	first.Close()
 
-	started := time.Now()
 	second := NewCoordinator(ledger, map[string]time.Duration{"t8451": interval})
 	defer second.Close()
-	if _, err := second.Acquire(context.Background(), AcquireRequest{Caller: "second", TR: "t8451", Lane: "interactive"}); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancel(context.Background())
+	acquired := make(chan error, 1)
+	go func() {
+		_, err := second.Acquire(ctx, AcquireRequest{Caller: "second", TR: "t8451", Lane: "interactive"})
+		acquired <- err
+	}()
+	for deadline := time.Now().Add(testWaitLimit(t)); ; time.Sleep(time.Millisecond) {
+		select {
+		case err := <-acquired:
+			t.Fatalf("restart discarded durable TR spacing: granted at once (err=%v)", err)
+		default:
+		}
+		second.mu.RLock()
+		queued := second.queued
+		second.mu.RUnlock()
+		if queued == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("second request did not reach the restarted scheduler")
+		}
 	}
-	if elapsed := time.Since(started); elapsed < 45*time.Millisecond {
-		t.Fatalf("restart discarded durable TR spacing: elapsed=%s", elapsed)
+	// A no-op state operation runs after the scheduler handled the request:
+	// still queued then means the restored spacing held it, not a slow grant.
+	second.stateOp(func(map[string]*trState) {})
+	second.mu.RLock()
+	queued := second.queued
+	second.mu.RUnlock()
+	cancel()
+	if err := <-acquired; queued != 1 || err == nil {
+		t.Fatalf("restart discarded durable TR spacing: queued=%d acquire err=%v", queued, err)
 	}
 	if metrics := second.Metrics(); !strings.Contains(metrics, `ls_coordinator_restart_restored_tr_total{tr="t8451"} 1`) {
 		t.Fatalf("restart restoration is not observable: %s", metrics)
@@ -346,7 +385,7 @@ func TestShutdownRejectsQueuedPermitsAndRecordsThem(t *testing.T) {
 		_, err := c.Acquire(context.Background(), AcquireRequest{Caller: "queued", TR: "t8451", Lane: "background", WorkUnit: "queued-work"})
 		errCh <- err
 	}()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for {
 		c.mu.RLock()
 		queued := c.queued

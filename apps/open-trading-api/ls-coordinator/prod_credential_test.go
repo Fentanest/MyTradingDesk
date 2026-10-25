@@ -414,7 +414,9 @@ func TestMK1CanceledAcquisitionDoesNotLeakHeldPermit(t *testing.T) {
 			e.coordinator.Release(p)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// A leaked held permit never expires, so a bound far beyond any busy-host
+	// delay still catches it (a 1s bound expired under load with no leak).
+	ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
 	defer cancel()
 	out, err := e.Execute(ctx, chartRequest("after-cancels"))
 	if err != nil || out.Result != "success" {

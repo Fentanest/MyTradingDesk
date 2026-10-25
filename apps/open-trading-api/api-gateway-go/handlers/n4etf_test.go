@@ -82,7 +82,7 @@ func TestN4ETFProjectionGatePriorityAndRawIndependence(t *testing.T) {
 						prices = append(prices, map[string]any{"market": "kr", "symbol": holding.Symbol, "price": "11000", "quoted_at": quotedAt.Format(time.RFC3339Nano)})
 					}
 					request, _ := json.Marshal(map[string]any{"account_ref": accountRef, "venue_axis": venue, "prices": prices, "pricing_revision_seen": "previous-policy"})
-					response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(string(request))))
+					response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", strings.NewReader(string(request))), testWaitLimitMS(t))
 					if err != nil {
 						t.Fatal(err)
 					}

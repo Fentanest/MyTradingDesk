@@ -43,7 +43,7 @@ func TestOptionalRevisionPreservesNonLSPendingFields(t *testing.T) {
 	// Representative non-LS path: KIS resolves market price to zero in the local core mock.
 	req := httptest.NewRequest(http.MethodPost, "/prepare", nil)
 	req.Header.Set("X-Execution-Broker", "kis")
-	res, err := app.Test(req)
+	res, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestKISProductAccountCapabilitiesMatchDispatch(t *testing.T) {
 			}))
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			req.Header.Set("X-Execution-Broker", "kis")
-			res, err := app.Test(req)
+			res, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +115,7 @@ func TestBrokerProductContract(t *testing.T) {
 					req := httptest.NewRequest(method, "/"+string(product), strings.NewReader(body))
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("X-Execution-Broker", provider)
-					res, err := app.Test(req)
+					res, err := app.Test(req, testWaitLimitMS(t))
 					if err != nil {
 						t.Fatal(err)
 					}

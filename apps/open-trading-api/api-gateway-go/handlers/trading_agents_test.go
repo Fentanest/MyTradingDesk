@@ -32,7 +32,7 @@ func TestRegisterTradingAgentsStructuredReportProxy(t *testing.T) {
 	RegisterTradingAgents(app.Group("/api/trading-agents"), &Deps{TradingAgents: upstream.URL})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/trading-agents/reports/run-structured/structured", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("structured proxy request failed: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestRegisterTradingAgentsExecutionAndArtifactProxies(t *testing.T) {
 			if tt.method == http.MethodPost {
 				req.Header.Set(fiber.HeaderAuthorization, "Bearer "+strings.Repeat("a", 64))
 			}
-			resp, err := app.Test(req)
+			resp, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatalf("proxy request failed: %v", err)
 			}
@@ -140,7 +140,7 @@ func TestTradingAgentsMutationsRequireOperatorWhileReadsStayPublic(t *testing.T)
 		"/api/trading-agents/runs/run-1/requeue",
 		"/api/trading-agents/runs/run-1/watch-job",
 	} {
-		response, err := app.Test(httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{}`)))
+		response, err := app.Test(httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{}`)), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +153,7 @@ func TestTradingAgentsMutationsRequireOperatorWhileReadsStayPublic(t *testing.T)
 		t.Fatalf("unauthorized mutations reached upstream %d times", got)
 	}
 
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/trading-agents/runs", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/trading-agents/runs", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ import (
 
 func waitLSOverseasRefresh(t *testing.T, store *lsOverseasSymbolStore, group string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for time.Now().Before(deadline) {
 		store.mu.RLock()
 		state, started := store.refresh["US:"+group]
@@ -81,7 +81,7 @@ func TestLSOverseasColdSearchDoesNotWaitAndLoadsOnce(t *testing.T) {
 				requests.Add(1)
 				go func() {
 					defer requests.Done()
-					response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q=\uC2A4\uD398\uC774\uC2A4&exchange=all", nil), 500)
+					response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q=\uC2A4\uD398\uC774\uC2A4&exchange=all", nil), testWaitLimitMS(t))
 					if err != nil {
 						t.Error("search waited for blocked master:", err)
 						return
@@ -105,7 +105,7 @@ func TestLSOverseasColdSearchDoesNotWaitAndLoadsOnce(t *testing.T) {
 			requests.Wait()
 			select {
 			case <-client.started:
-			case <-time.After(time.Second):
+			case <-time.After(testWaitLimit(t)):
 				t.Fatal("master did not start")
 			}
 			if got := client.calls.Load(); got != 1 {
@@ -126,7 +126,7 @@ func TestLSOverseasExpiredCacheRespondsWhileRefreshing(t *testing.T) {
 	t.Cleanup(func() { release.Do(func() { close(client.release) }); waitLSOverseasRefresh(t, store, "2") })
 	app := fiber.New()
 	app.Get("/search", lsOverseasSymbolSearchHandler(store))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q=기존마스터&exchange=nasdaq", nil), 500)
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q=기존마스터&exchange=nasdaq", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal("expired cache waited for master:", err)
 	}
@@ -147,7 +147,7 @@ func TestLSOverseasExpiredCacheRespondsWhileRefreshing(t *testing.T) {
 	}
 	select {
 	case <-client.started:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("expired cache did not start background refresh")
 	}
 	release.Do(func() { close(client.release) })
@@ -207,7 +207,9 @@ type lsOverseasSearchBody struct {
 
 func lsOverseasSearch(t *testing.T, app *fiber.App, query string) (int, lsOverseasSearchBody) {
 	t.Helper()
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?"+query, nil), 500)
+	// The handler itself bounds its probe wait (lsOverseasProbeWait); the
+	// caller limit only catches a hang, so host load cannot decide the verdict.
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?"+query, nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,10 +271,12 @@ func TestLSOverseasGroupSearchFiltersAllExchangesMaster(t *testing.T) {
 	}
 }
 
-// g3104 answers after delay; only 81VOO exists (VOO is absent from g3190).
+// g3104 answers once release is closed (nil: at once); only 81VOO exists (VOO
+// is absent from g3190). A held probe is slower than any search wait, however
+// loaded the host is.
 type slowLSOverseasProbeClient struct {
 	fakeLSOverseasSymbolClient
-	delay     time.Duration
+	release   chan struct{}
 	calls     atomic.Int32
 	failUntil atomic.Int32 // calls up to this count fail like a coordinator error
 }
@@ -281,7 +285,9 @@ func (f *slowLSOverseasProbeClient) Call(ctx context.Context, profile, resourceU
 	if f.calls.Add(1) <= f.failUntil.Load() {
 		return nil, nil, fmt.Errorf("fixture coordinator unavailable")
 	}
-	time.Sleep(f.delay)
+	if f.release != nil {
+		<-f.release
+	}
 	block, _ := body["g3104InBlock"].(map[string]any)
 	payload := map[string]any{"rsp_cd": "00000", "rsp_msg": "해당자료가 없습니다."}
 	if block["keysymbol"] == "81VOO" {
@@ -293,9 +299,9 @@ func (f *slowLSOverseasProbeClient) Call(ctx context.Context, profile, resourceU
 	return raw, payload, nil
 }
 
-func slowProbeSearchApp(t *testing.T, delay time.Duration) (*fiber.App, *lsOverseasSymbolStore, *slowLSOverseasProbeClient) {
+func slowProbeSearchApp(t *testing.T, release chan struct{}) (*fiber.App, *lsOverseasSymbolStore, *slowLSOverseasProbeClient) {
 	t.Helper()
-	client := &slowLSOverseasProbeClient{delay: delay}
+	client := &slowLSOverseasProbeClient{release: release}
 	store := &lsOverseasSymbolStore{root: t.TempDir(), client: client}
 	if err := store.storeDisk("US", "0", []lsOverseasSymbol{
 		{Symbol: "AAPL", KeySymbol: "82AAPL", EnglishName: "Apple Inc", Exchange: "NAS", ExchCD: "82"},
@@ -311,12 +317,13 @@ func slowProbeSearchApp(t *testing.T, delay time.Duration) (*fiber.App, *lsOvers
 // but a slow LS must not hold the master's answer; the answer says it is
 // incomplete (F4) instead of passing for a final one.
 func TestLSOverseasLoadedMasterAnswersWithoutWaitingForSlowProbe(t *testing.T) {
-	app, _, client := slowProbeSearchApp(t, 2*time.Second)
-	started := time.Now()
+	// The probe is held for the whole search, so any answer at all did not wait for it.
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	app, _, client := slowProbeSearchApp(t, release)
 	status, body := lsOverseasSearch(t, app, "q=apple&exchange=all")
-	elapsed := time.Since(started)
-	if status != 200 || !body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "AAPL" || elapsed > time.Second {
-		t.Fatalf("status=%d elapsed=%v body=%+v", status, elapsed, body)
+	if status != 200 || !body.Partial || len(body.Items) == 0 || body.Items[0].Symbol != "AAPL" {
+		t.Fatalf("status=%d body=%+v", status, body)
 	}
 	if client.calls.Load() != 2 {
 		t.Fatalf("probe calls=%d want 2", client.calls.Load())
@@ -326,19 +333,23 @@ func TestLSOverseasLoadedMasterAnswersWithoutWaitingForSlowProbe(t *testing.T) {
 // F2: a listing g3190 omits is still found: a probe slower than the wait is
 // kept and merged by the next search, without a second LS call.
 func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
-	app, store, client := slowProbeSearchApp(t, 600*time.Millisecond)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	app, store, client := slowProbeSearchApp(t, release)
 	// F4: the first answer lacks the late probe, so it is partial, not a
-	// final "no such symbol".
+	// final "no such symbol". The probe is held until that answer is in.
 	if _, body := lsOverseasSearch(t, app, "q=VOO&exchange=all"); len(body.Items) != 0 || !body.Partial {
 		t.Fatalf("first answer without the late probe: %+v", body)
 	}
+	releaseOnce.Do(func() { close(release) })
 	for _, key := range []string{"81VOO", "82VOO"} {
 		store.mu.RLock()
 		probe := store.probes[key]
 		store.mu.RUnlock()
 		select {
 		case <-probe.done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Fatal("probe did not finish:", key)
 		}
 	}
@@ -354,7 +365,7 @@ func TestLSOverseasLateProbeIsMergedByNextSearch(t *testing.T) {
 // the failure is not kept as a 10-minute result, and the next search finds it.
 // An empty g3104 reply is not proof of no such symbol (F7); it stays partial.
 func TestLSOverseasFailedProbeIsPartialAndRetried(t *testing.T) {
-	app, _, client := slowProbeSearchApp(t, 0)
+	app, _, client := slowProbeSearchApp(t, nil)
 	// F7: g3104 has no confirmed "no such symbol" reply; ZZZQ stays an
 	// unconfirmed lookup, partial and asked again by the next search.
 	for i := 1; i <= 2; i++ {

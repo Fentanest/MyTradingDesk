@@ -98,7 +98,7 @@ func n6Request(t *testing.T, app *fiber.App, path, provider string, body any) (i
 	req.Header.Set("X-Execution-Broker", provider)
 	req.Header.Set("X-Execution-Profile", "prod")
 	req.Header.Set("X-Confirm-Live", "yes")
-	response, err := app.Test(req)
+	response, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestN6RoutingCapabilityHTTPMatrix(t *testing.T) {
 	for provider, want := range map[string]BrokerRoutingMode{"ls": RoutingExplicit, "kis": RoutingSOR, "kiwoom": RoutingSOR, "toss": RoutingAccount} {
 		req := httptest.NewRequest("GET", "/api/domestic-stock/order/capability?market=kr&stock_code=005930&action=SELL", nil)
 		req.Header.Set("X-Execution-Broker", provider)
-		response, err := app.Test(req)
+		response, err := app.Test(req, testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

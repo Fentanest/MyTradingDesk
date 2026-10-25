@@ -14,10 +14,15 @@ import (
 // OAuth is in flight. Does that quarantine PROD and fail unrelated requests?
 func TestMK1Fix1CancelledTokenLeaderPoisonsProd(t *testing.T) {
 	var oauth, business atomic.Int64
+	// The leader's caller deadline passes while its OAuth is in flight: it is
+	// expired when that OAuth arrives, not after a fixed 80ms that a loaded
+	// host can spend before sending it.
+	ctx := newManualDeadline(context.Background())
 	e, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/token" {
 			n := oauth.Add(1)
 			if n == 1 {
+				ctx.expire()
 				time.Sleep(300 * time.Millisecond)
 			}
 			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
@@ -26,8 +31,6 @@ func TestMK1Fix1CancelledTokenLeaderPoisonsProd(t *testing.T) {
 		business.Add(1)
 		_, _ = w.Write([]byte(`{"rsp_cd":"00000","CSPAT00601OutBlock2":{"OrdNo":"12345"}}`))
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer cancel()
 	a := chartRequest("cancelled-leader")
 	_, errA := e.Execute(ctx, a)
 	if !errors.Is(errA, context.DeadlineExceeded) {
@@ -84,11 +87,12 @@ func TestMK1Fix1TransientOAuth5xxQuarantinesProd(t *testing.T) {
 	}
 }
 
-// R3: single-key env. Concurrency per (key,TR): with broker latency 300ms,
-// does a second concurrent same-TR request wait for the first to complete?
+// R3: single-key env. Concurrency per (key,TR): while the broker has not
+// answered, does a second concurrent same-TR request wait for the first to complete?
 func TestMK1Fix1HeldPermitSerializesSameTR(t *testing.T) {
 	var mu sync.Mutex
 	var starts []time.Time
+	allSent := make(chan struct{})
 	e, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/token" {
 			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
@@ -96,8 +100,18 @@ func TestMK1Fix1HeldPermitSerializesSameTR(t *testing.T) {
 		}
 		mu.Lock()
 		starts = append(starts, time.Now())
+		if len(starts) == 3 {
+			close(allSent)
+		}
 		mu.Unlock()
-		time.Sleep(300 * time.Millisecond)
+		// Answer only once all three same-TR sends are in flight: a send that
+		// waited for an earlier broker response would never arrive, and the
+		// held one would only be answered at the test deadline.
+		select {
+		case <-allSent:
+		case <-time.After(testWaitLimit(t)):
+			t.Error("same-TR sends waited for broker responses")
+		}
 		_, _ = w.Write([]byte(`{"rsp_cd":"00000","CSPAT00601OutBlock2":{"OrdNo":"12345"}}`))
 	})
 	if _, err := e.token(context.Background(), "prod"); err != nil {
@@ -120,14 +134,7 @@ func TestMK1Fix1HeldPermitSerializesSameTR(t *testing.T) {
 	if len(starts) != 3 {
 		t.Fatalf("business sends=%d", len(starts))
 	}
-	if len(starts) == 3 {
-		gap1 := starts[1].Sub(starts[0])
-		gap2 := starts[2].Sub(starts[1])
-		t.Logf("send gaps with 1ms rate interval and 300ms latency: %v %v", gap1, gap2)
-		if starts[2].Sub(starts[0]) >= 250*time.Millisecond {
-			t.Errorf("same-TR sends waited for broker responses: %v %v", gap1, gap2)
-		}
-	}
+	t.Logf("send gaps with 1ms rate interval: %v %v", starts[1].Sub(starts[0]), starts[2].Sub(starts[1]))
 }
 
 func TestMK1Fix1OAuthFailureClassification(t *testing.T) {

@@ -72,7 +72,7 @@ func TestP3CChartRoutesUseCacheAndRequestTimeValues(t *testing.T) {
 	app.Get("/minute/:code", marketMinuteCandles(d))
 	for _, path := range []string{"/daily/005930?market=NX", "/live/005930?market=NX", "/minute/005930?market=NX&period=1m", "/minute/005930?market=NX&period=3m&window=today"} {
 		for repeat := 0; repeat < 2; repeat++ {
-			resp, err := app.Test(httptest.NewRequest("GET", path, nil))
+			resp, err := app.Test(httptest.NewRequest("GET", path, nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

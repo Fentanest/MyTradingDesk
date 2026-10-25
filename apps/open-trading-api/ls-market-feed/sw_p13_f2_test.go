@@ -115,14 +115,14 @@ func TestSWP13F2FullKISWriterReleasesBeforeAdding(t *testing.T) {
 		client.Close()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Error("registration writer did not exit")
 		}
 	})
 	active := map[Sub]bool{}
 	read := func() string {
 		t.Helper()
-		peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+		peer.SetReadDeadline(time.Now().Add(testWaitLimit(t)))
 		_, raw, err := peer.ReadMessage()
 		if err != nil {
 			t.Fatal(err)

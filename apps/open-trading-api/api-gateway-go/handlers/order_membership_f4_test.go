@@ -47,7 +47,7 @@ func f4OriginalOrderCase(t *testing.T, cont, cts string, failSecond bool) {
 		}
 		return c.JSON(row)
 	})
-	resp, err := app.Test(httptest.NewRequest("GET", "/f4-original", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/f4-original", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

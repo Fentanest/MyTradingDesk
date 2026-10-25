@@ -22,7 +22,7 @@ func TestRegisterAuthLoginReturnsStructuredConfigMissingError(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"mode":"prod"}`))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("login request failed: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestRegisterAuthLoginReturnsStructuredMissingCredentialsError(t *testing.T)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"mode":"prod"}`))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("login request failed: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestRegisterAuthLoginWritesAuditEvent(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"mode":"prod"}`))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("login request failed: %v", err)
 	}

@@ -47,7 +47,7 @@ func TestObservationStatusBatchesSelectorsAndPreservesResponses(t *testing.T) {
 		"/api/markets/realtime/status?observations=1&market=kospi&codes="+strings.Join(codes, ","),
 		nil,
 	)
-	response, err := observationTestApp(feed.URL).Test(request)
+	response, err := observationTestApp(feed.URL).Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestObservationStatusRejectsInvalidSelectorWithoutUpstream(t *testing.T) {
 		"/api/markets/realtime/status?observations=1&market=index&codes=000001",
 		nil,
 	)
-	response, err := observationTestApp(feed.URL).Test(request)
+	response, err := observationTestApp(feed.URL).Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestObservationStatusRejectsUnknownQueryFieldWithoutUpstream(t *testing.T) 
 		"/api/markets/realtime/status?observations=1&market=kospi&codes=000001&extra=1",
 		nil,
 	)
-	response, err := observationTestApp(feed.URL).Test(request)
+	response, err := observationTestApp(feed.URL).Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestObservationStatusDoesNotFollowRedirect(t *testing.T) {
 		"/api/markets/realtime/status?observations=1&market=kosdaq&codes=000001",
 		nil,
 	)
-	response, err := observationTestApp(feed.URL).Test(request)
+	response, err := observationTestApp(feed.URL).Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +156,7 @@ func TestOrdinaryRealtimeStatusDoesNotContactObservationFeed(t *testing.T) {
 	defer feed.Close()
 	response, err := observationTestApp(feed.URL).Test(
 		httptest.NewRequest(http.MethodGet, "/api/markets/realtime/status", nil),
+		testWaitLimitMS(t),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +178,7 @@ func TestN16C1A_LegacyConsumerCannotSilentlyIgnoreIndexClassification(t *testing
 				fmt.Fprint(w, upstream)
 			}))
 			defer feed.Close()
-			response, err := observationTestApp(feed.URL).Test(httptest.NewRequest(http.MethodGet, "/api/markets/realtime/status?observations=1&market=index&codes=001", nil))
+			response, err := observationTestApp(feed.URL).Test(httptest.NewRequest(http.MethodGet, "/api/markets/realtime/status?observations=1&market=index&codes=001", nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,7 +200,7 @@ func TestN16C1A_IndexWirePreservesTicksAndGaps(t *testing.T) {
 		fmt.Fprint(w, `{"observation_schema":2,"observation_classification":"index","observation_status":"ok","observations":[{"classification":"index","upcode":"001"}],"observation_gaps":[{"classification":"index","upcode":"001","reason":"gap_history_truncated","lost_records":7}]}`)
 	}))
 	defer feed.Close()
-	response, err := observationTestApp(feed.URL).Test(httptest.NewRequest(http.MethodGet, "/api/markets/realtime/status?observations=1&market=index&codes=001", nil))
+	response, err := observationTestApp(feed.URL).Test(httptest.NewRequest(http.MethodGet, "/api/markets/realtime/status?observations=1&market=index&codes=001", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

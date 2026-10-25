@@ -24,7 +24,7 @@ func TestSendExportedStrategySupportsYAMLOnly(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/export?format=yaml", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("yaml export: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestSendExportedStrategyRejectsPythonAndZip(t *testing.T) {
 			})
 
 			req := httptest.NewRequest(http.MethodGet, "/export?format="+format, nil)
-			resp, err := app.Test(req)
+			resp, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatalf("%s export: %v", format, err)
 			}

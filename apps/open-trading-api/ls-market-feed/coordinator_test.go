@@ -163,7 +163,7 @@ func TestInitialShardRetryCancelsPromptly(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancel error=%v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("retry wait ignored context cancellation")
 	}
 }

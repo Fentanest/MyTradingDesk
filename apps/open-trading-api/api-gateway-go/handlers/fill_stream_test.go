@@ -123,7 +123,7 @@ func TestFillInternalAuth(t *testing.T) {
 			req := httptest.NewRequest("GET", fillStreamPath+"?"+query, nil)
 			req.Header.Set(fillTimestampHeader, tc.ts)
 			req.Header.Set(fillSignatureHeader, tc.sig)
-			resp, err := app.Test(req)
+			resp, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -137,7 +137,7 @@ func TestFillInternalAuth(t *testing.T) {
 		t.Fatalf("canonical=%q", got)
 	}
 	d.FillStream = NewFillStreamControl(t.TempDir() + "/absent")
-	resp, err := app.Test(httptest.NewRequest("GET", fillStreamPath+"?provider=ls", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", fillStreamPath+"?provider=ls", nil), testWaitLimitMS(t))
 	if err != nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("missing file: status=%v err=%v", resp, err)
 	}
@@ -204,14 +204,14 @@ func TestFillHeartbeatAndStatusChange(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		select {
 		case ticks <- time.Now():
-		case <-time.After(time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Fatal("stream did not start")
 		}
 	}
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("stream did not stop")
 	}
 	got := output.String()

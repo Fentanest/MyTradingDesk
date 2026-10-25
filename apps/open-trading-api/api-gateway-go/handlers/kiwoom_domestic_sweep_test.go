@@ -113,7 +113,7 @@ func TestSWP2LatePartialFailureKeepsNewCompleteCache(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		close(release)
 		t.Fatal("second page was not requested")
 	}

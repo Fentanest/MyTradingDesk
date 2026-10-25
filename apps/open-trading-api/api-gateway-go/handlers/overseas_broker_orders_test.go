@@ -398,7 +398,7 @@ func TestOverseasOrdersLSNoHistoryResponse(t *testing.T) {
 				req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/"+route+"?ORD_STRT_DT=20261018", nil)
 				req.Header.Set("X-Execution-Broker", "ls")
 				req.Header.Set("X-Execution-Profile", "prod")
-				resp, err := app.Test(req)
+				resp, err := app.Test(req, testWaitLimitMS(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -486,7 +486,7 @@ func TestOverseasOrdersKiwoomNoHistoryResponse(t *testing.T) {
 				req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/"+route+"?ORD_STRT_DT=20261018", nil)
 				req.Header.Set("X-Execution-Broker", "kiwoom")
 				req.Header.Set("X-Execution-Profile", "prod")
-				resp, err := app.Test(req)
+				resp, err := app.Test(req, testWaitLimitMS(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -620,7 +620,7 @@ func TestOverseasOrdersLateResponseKeepsRequestScope(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		close(release)
 		t.Fatal("first request never started")
 	}

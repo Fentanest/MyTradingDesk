@@ -37,7 +37,7 @@ func calendarOpsBinding(key string) OperatorBinding {
 
 func TestWTSCalendarOpsRejectsUnauthenticated(t *testing.T) {
 	app, _, calls := calendarOpsFixture(t)
-	response, err := app.Test(httptest.NewRequest(http.MethodPost, calendarCollectPath, nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, calendarCollectPath, nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

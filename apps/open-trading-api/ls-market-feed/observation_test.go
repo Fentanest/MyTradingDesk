@@ -178,7 +178,7 @@ func observationDeliver(t *testing.T, shard *Shard, gen uint64, frames ...any) {
 	_ = peer.Close()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("local receive did not stop")
 	}
 }
@@ -403,7 +403,7 @@ func TestObservationGenerationLifecycle(t *testing.T) {
 		defer cancel()
 		done := make(chan struct{})
 		go func() { shard.register(ctx, client, gen); close(done) }()
-		_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_ = peer.SetReadDeadline(time.Now().Add(testWaitLimit(t)))
 		if _, _, e := peer.ReadMessage(); e != nil {
 			t.Fatal(e)
 		}
@@ -418,7 +418,7 @@ func TestObservationGenerationLifecycle(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Fatal("writer did not stop")
 		}
 		if len(s.records) != 2 {
@@ -491,13 +491,13 @@ func TestObservationGenerationLifecycle(t *testing.T) {
 		go func() { done <- shard.serve(ctx) }()
 		select {
 		case <-registered:
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Fatal("no registration")
 		}
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(2 * time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Fatal("serve stuck")
 		}
 		s.mu.RLock()

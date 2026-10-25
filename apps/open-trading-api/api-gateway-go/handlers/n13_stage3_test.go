@@ -26,7 +26,7 @@ func n13Stage3Projection(t *testing.T, deps *Deps, request any) (projectionRespo
 	raw, _ := json.Marshal(request)
 	r := httptest.NewRequest(http.MethodPost, "/api/portfolio/projection", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
-	response, e := app.Test(r)
+	response, e := app.Test(r, testWaitLimitMS(t))
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -42,7 +42,7 @@ func TestOrderScheduleAppliesAccountOverlayAndLeavesUnpublishedProductsUnknown(t
 	app := fiber.New()
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 	get := func(query string) (int, orderScheduleDTO) {
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/order-schedule?"+query, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/order-schedule?"+query, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestOrderScheduleFallsBackAndNamesItsBasis(t *testing.T) {
 	basis := func(d *Deps, broker string) (int, string, string) {
 		app := fiber.New()
 		RegisterPortfolioPublic(app.Group("/api/portfolio"), d)
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/order-schedule?broker="+broker+"&market=kr&symbols=005930", nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/order-schedule?broker="+broker+"&market=kr&symbols=005930", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

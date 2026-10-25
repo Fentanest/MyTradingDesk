@@ -80,7 +80,7 @@ func TestSWP12DurableOrderbookExactAxisAndLateResponse(t *testing.T) {
 	}
 	app := fiber.New()
 	app.Get("/book/:code", marketQuoteOrderbookLSFirst(deps))
-	resp, err := app.Test(httptest.NewRequest("GET", "/book/009150?market=J&include_stale=true", nil))
+	resp, err := app.Test(httptest.NewRequest("GET", "/book/009150?market=J&include_stale=true", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestSWP12ReadFailureRetainsAvailableResource(t *testing.T) {
 	app.Get("/prices", marketRedisPrices(deps))
 	app.Get("/books", marketRedisOrderbook(deps))
 	for _, path := range []string{"/prices", "/books"} {
-		resp, err := app.Test(httptest.NewRequest("GET", path+"?codes=009150&market=J&include_stale=true", nil), 5000)
+		resp, err := app.Test(httptest.NewRequest("GET", path+"?codes=009150&market=J&include_stale=true", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func TestSWP12ReadFailureRetainsAvailableResource(t *testing.T) {
 		if err := os.WriteFile(file, step.data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		resp, err := app.Test(httptest.NewRequest("GET", "/books?codes=009150&market=J&include_stale=true", nil))
+		resp, err := app.Test(httptest.NewRequest("GET", "/books?codes=009150&market=J&include_stale=true", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -235,7 +235,7 @@ func TestSWP12ChartIdentityAndHTTPFailure(t *testing.T) {
 	app.Get("/daily/:code", marketDailyLiveCandles(deps))
 	for _, next := range []string{"wrong_symbol", "query_failed", "healthy"} {
 		mode = next
-		resp, err := app.Test(httptest.NewRequest("GET", "/daily/009150?market=NX&from=20261020&to=20261021", nil))
+		resp, err := app.Test(httptest.NewRequest("GET", "/daily/009150?market=NX&from=20261020&to=20261021", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

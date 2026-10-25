@@ -36,7 +36,7 @@ func TestLSMicrostructureRoutesProxyOnlyToCoreLSPaths(t *testing.T) {
 		"/overseas/nq",
 	}
 	for _, target := range requests {
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, target, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, target, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestLSMicrostructureRoutesProxyOnlyToCoreLSPaths(t *testing.T) {
 func TestLSOverseasFutureProxyRejectsUnknownProductBeforeUpstream(t *testing.T) {
 	app := fiber.New()
 	app.Get("/:product", marketOverseasFutureProxyLS(&Deps{RustEngine: "http://unreachable.invalid"}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/YM", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/YM", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestLSOverseasFutureProxyAddsRedactedAccountIdentityOnSuccessAndFailure(t *
 			}
 			app := fiber.New()
 			app.Get("/:product", marketOverseasFutureProxyLS(deps))
-			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/NQ", nil))
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/NQ", nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

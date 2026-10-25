@@ -78,7 +78,7 @@ func TestProductHistoryTossYieldDirectQueryAndZeroStoreCalls(t *testing.T) {
 	// The second request proves the same production reader's cache reuses the
 	// single provider response; no mock replaces client wiring/authentication.
 	for i := 0; i < 2; i++ {
-		response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/bond_yield_indicator/chart_1d?broker=toss&symbol=KR_BOND_10Y&from=20190101&to=20190103&limit=2", nil))
+		response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/bond_yield_indicator/chart_1d?broker=toss&symbol=KR_BOND_10Y&from=20190101&to=20190103&limit=2", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func TestProductHistoryOfficialQueriesAndZeroStoreCalls(t *testing.T) {
 			d.HistoricalProductMarket = reader
 			app := fiber.New()
 			RegisterProductMarketData(app.Group("/api/market-data"), d)
-			response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/"+product+"/chart_1d?broker=kis&symbol="+symbol+"&from=20200101&to=20261004", nil))
+			response, err := app.Test(httptest.NewRequest("GET", "/api/market-data/"+product+"/chart_1d?broker=kis&symbol="+symbol+"&from=20200101&to=20261004", nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

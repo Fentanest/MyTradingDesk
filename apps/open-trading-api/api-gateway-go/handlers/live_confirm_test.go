@@ -22,7 +22,7 @@ func TestRequireLiveOrderConfirmationBlocksProdWithoutHeader(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("POST", "/?mode=prod", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("app.Test returned error: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestRequireLiveOrderConfirmationAllowsProdWithHeader(t *testing.T) {
 
 	req := httptest.NewRequest("POST", "/?mode=prod", nil)
 	req.Header.Set("X-Confirm-Live", "yes")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("app.Test returned error: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestRequireLiveOrderConfirmationRejectsPaperModeQuery(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("POST", "/?mode=vps", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("app.Test returned error: %v", err)
 	}

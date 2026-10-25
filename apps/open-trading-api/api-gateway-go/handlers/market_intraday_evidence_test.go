@@ -159,7 +159,7 @@ func TestN160aProductionR05USColdWarmStale(t *testing.T) {
 func TestN160aProductionR06USLegacy(t *testing.T) {
 	app := fiber.New()
 	RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{DataRoot: t.TempDir()})
-	response, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/minute-candles/TEST?market=US&period=1m&session=regular", nil))
+	response, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/minute-candles/TEST?market=US&period=1m&session=regular", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

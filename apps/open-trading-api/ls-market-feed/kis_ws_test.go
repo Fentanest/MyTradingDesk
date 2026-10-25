@@ -485,7 +485,7 @@ func TestKISReceiveActivatesAtAckAndPublishesWithSource(t *testing.T) {
 	if err := peer.WriteMessage(websocket.TextMessage, []byte(ack)); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for time.Now().Before(deadline) {
 		if _, ok := writers.find(kisDomesticTradeTR, "005930", "005930", true); ok {
 			break
@@ -503,13 +503,13 @@ func TestKISReceiveActivatesAtAckAndPublishesWithSource(t *testing.T) {
 	if err := peer.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
 		t.Fatal(err)
 	}
-	for time.Now().Before(deadline.Add(2*time.Second)) && shard.ticks.Load() == 0 {
+	for time.Now().Before(deadline) && shard.ticks.Load() == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
 	_ = peer.Close()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("receive did not stop")
 	}
 	if shard.ticks.Load() != 1 || shard.subscribed.Load() != 1 {

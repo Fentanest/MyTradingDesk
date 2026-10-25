@@ -213,7 +213,7 @@ func TestOS3M12PollConsumesBoundaryRequery(t *testing.T) {
 	os3Load(t, rdb, sc)
 	app := fiber.New()
 	app.Get("/auction", marketAuctionIndication(os3Deps(t, bus, sc)))
-	resp, err := app.Test(httptest.NewRequest("GET", "/auction?codes="+os3Code+"&market=J", nil), 5000)
+	resp, err := app.Test(httptest.NewRequest("GET", "/auction?codes="+os3Code+"&market=J", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestOS3M12SSEInitialConsumesBoundaryRequery(t *testing.T) {
 	sc := os3WindowStart(boundary, boundary.Add(-time.Second))
 	os3Load(t, rdb, sc)
 	events := os3Stream(t, os3Deps(t, bus, sc))
-	os3Available(t, "SSE initial", os3Next(t, events, 3*time.Second, "initial").dto, "71000", "closing_auction")
+	os3Available(t, "SSE initial", os3Next(t, events, testWaitLimit(t), "initial").dto, "71000", "closing_auction")
 }
 
 // SSE boundary timer: connected before the boundary, the timer armed from
@@ -323,11 +323,11 @@ func TestOS3M12SSEBoundaryTimerConsumesRequery(t *testing.T) {
 	sc := os3WindowStart(boundary, now)
 	os3Load(t, rdb, sc)
 	events := os3Stream(t, os3Deps(t, bus, sc))
-	first := os3Next(t, events, 3*time.Second, "initial")
+	first := os3Next(t, events, testWaitLimit(t), "initial")
 	if !first.at.Before(boundary) || first.dto.State != "ended" || first.dto.Reason == nil || *first.dto.Reason != "outside_auction" {
 		t.Skipf("initial snapshot not observed before the boundary (slow start): %+v", first)
 	}
-	e := os3Next(t, events, 4*time.Second, "boundary timer")
+	e := os3Next(t, events, testWaitLimit(t), "boundary timer")
 	if e.at.Before(boundary) {
 		t.Fatalf("event before the boundary: %+v", e)
 	}
@@ -344,7 +344,7 @@ func TestOS3M12SSEChangeAndTimerConsumeRequery(t *testing.T) {
 	sc := os3WindowStart(boundary, boundary.Add(-time.Second))
 	os3Load(t, rdb, sc)
 	events := os3Stream(t, os3Deps(t, bus, sc))
-	os3Next(t, events, 3*time.Second, "initial") // asserted by the initial test
+	os3Next(t, events, testWaitLimit(t), "initial") // asserted by the initial test
 	ctx := context.Background()
 	hash := "md:auction-indication:krx:" + os3Code
 	// The steady timer was just re-armed for ~1s; a sub-600ms event is the pubsub path.
@@ -363,5 +363,5 @@ func TestOS3M12SSEChangeAndTimerConsumeRequery(t *testing.T) {
 	if err := rdb.HSet(ctx, hash, "expected_price", "71200").Err(); err != nil { // no publish
 		t.Fatal(err)
 	}
-	os3Available(t, "SSE steady timer", os3Next(t, events, 3*time.Second, "steady timer").dto, "71200", "closing_auction")
+	os3Available(t, "SSE steady timer", os3Next(t, events, testWaitLimit(t), "steady timer").dto, "71200", "closing_auction")
 }

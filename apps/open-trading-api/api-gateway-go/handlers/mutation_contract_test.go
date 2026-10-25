@@ -96,7 +96,7 @@ func TestF7BrokerOutcomes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app := fiber.New()
 			app.Post("/order", func(c *fiber.Ctx) error { return formatBrokerErr(c, tc.err) })
-			res, err := app.Test(httptest.NewRequest("POST", "/order", nil))
+			res, err := app.Test(httptest.NewRequest("POST", "/order", nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -33,7 +33,7 @@ func TestN18GTPBrokerStopConflictTypedBeforeBrokerAccess(t *testing.T) {
 	request := httptest.NewRequest("POST", "/orders/execute", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Execution-Broker", "kiwoom")
-	response, err := app.Test(request)
+	response, err := app.Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestN18KiwoomGTPAndBrokerStopRemainIndependent(t *testing.T) {
 		kind string
 		want int
 	}{{"gtp", 200}, {"stop", 200}, {"conflict", 400}} {
-		response, err := app.Test(httptest.NewRequest("POST", "/routed/"+tc.kind, nil))
+		response, err := app.Test(httptest.NewRequest("POST", "/routed/"+tc.kind, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -284,7 +284,7 @@ func TestN18AftermarketETPExecutePreAndRegularReachMockUpstreamWithoutRevision(t
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("X-Execution-Broker", "kis")
 				request.Header.Set("X-Confirm-Live", "yes")
-				response, err := app.Test(request)
+				response, err := app.Test(request, testWaitLimitMS(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -315,7 +315,7 @@ func TestN18AftermarketETPExecuteA0MakesNoOAuthAccountOrOrderCall(t *testing.T) 
 	request := httptest.NewRequest("POST", "/orders/execute", bytes.NewReader([]byte(`{"stock_code":"069500","action":"BUY","order_type":"limit","quantity":1,"price":35000}`)))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Execution-Broker", "kis")
-	response, err := app.Test(request)
+	response, err := app.Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestN18AftermarketETPExecuteBoundaryRejectsIndependentlyBeforeTransport(t *
 		request := httptest.NewRequest("POST", "/orders/execute", bytes.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Execution-Broker", "kis")
-		response, err := app.Test(request)
+		response, err := app.Test(request, testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

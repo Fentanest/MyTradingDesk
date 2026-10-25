@@ -47,7 +47,7 @@ func TestDomesticFundamentalsRetriesTransientCoreFailures(t *testing.T) {
 		}
 		return c.JSON(payload)
 	})
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/", nil), 5_000)
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

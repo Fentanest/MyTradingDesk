@@ -57,7 +57,7 @@ func TestOperatorRouteGroupFailsClosedWhenStartupTokenIsMissing(t *testing.T) {
 	app := fiber.New()
 	group := app.Group("/api/system/ops", control.RequireOperator)
 	group.Post("/mutation", func(c *fiber.Ctx) error { return c.SendStatus(http.StatusNoContent) })
-	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/system/ops/mutation", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/system/ops/mutation", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestOperatorPrincipalIgnoresXUserID(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/system/ops/principal", nil)
 		request.Header.Set(fiber.HeaderAuthorization, "Bearer "+strings.Repeat("a", 64))
 		request.Header.Set("X-User-Id", spoofed)
-		response, err := app.Test(request)
+		response, err := app.Test(request, testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

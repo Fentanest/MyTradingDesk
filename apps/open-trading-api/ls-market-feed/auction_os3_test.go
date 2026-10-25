@@ -56,7 +56,7 @@ func stallStart(t *testing.T, s *Shard, sub Sub, now time.Time) (*stalledStartSt
 	go func() { done <- s.beginAuction(context.Background(), sub, 1, now) }()
 	select {
 	case <-store.entered:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("start I/O not reached")
 	}
 	v := os2Active(s, sub)
@@ -70,7 +70,7 @@ func stallStart(t *testing.T, s *Shard, sub Sub, now time.Time) (*stalledStartSt
 			if err != nil {
 				t.Fatal(err)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(testWaitLimit(t)):
 			t.Fatal("start did not finish")
 		}
 	}

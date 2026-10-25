@@ -47,7 +47,7 @@ func TestP3K2IndexPeriodsUseKISCacheWithoutStoreOrSynthesis(t *testing.T) {
 	app := fiber.New()
 	app.Get("/index", marketIndexDailyChart(deps))
 	for _, period := range []string{"D", "W", "M", "Y", "Q"} {
-		response, err := app.Test(httptest.NewRequest("GET", "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20260101&FID_INPUT_DATE_2=20260827&FID_PERIOD_DIV_CODE="+period, nil))
+		response, err := app.Test(httptest.NewRequest("GET", "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20260101&FID_INPUT_DATE_2=20260827&FID_PERIOD_DIV_CODE="+period, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

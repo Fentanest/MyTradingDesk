@@ -83,7 +83,7 @@ func TestPortfolioPublicPerformanceIsNoTokenStoreOnlyProjection(t *testing.T) {
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 	RegisterPortfolio(app.Group("/api/portfolio", control.RequireOperator), deps)
 
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/public-performance", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/public-performance", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestPortfolioPublicPerformanceIsNoTokenStoreOnlyProjection(t *testing.T) {
 	}
 
 	for _, path := range []string{"snapshots", "overview", "performance"} {
-		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/"+path, nil))
+		response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/"+path, nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +179,7 @@ func TestPortfolioPublicPerformanceIsNoTokenStoreOnlyProjection(t *testing.T) {
 func TestPortfolioPublicPerformanceWithoutStoreFailsClosedInsideAllowlist(t *testing.T) {
 	app := fiber.New()
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), &Deps{})
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/public-performance", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/public-performance", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

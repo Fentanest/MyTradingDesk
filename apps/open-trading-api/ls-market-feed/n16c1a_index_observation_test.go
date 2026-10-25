@@ -582,7 +582,7 @@ func TestN16C1A_LossQueueSaturationFallsBackToDurableFixedCounter(t *testing.T) 
 	}
 
 	go j.runLossAccounting()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for time.Now().Before(deadline) {
 		if published := j.publishedLoss.Load(); published != nil && published.DroppedRecords == 3 && !published.Dirty {
 			break
@@ -663,7 +663,7 @@ func n16c1aQueueLossGap(t *testing.T, receivedAtMS int64, generation uint64) ind
 
 func n16c1aWaitForDurableLosses(t *testing.T, j *indexObservationJournal, want uint64) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for time.Now().Before(deadline) {
 		published := j.publishedLoss.Load()
 		if published != nil && published.DroppedRecords == want && published.DurableRecords == want && !published.Dirty {
@@ -822,7 +822,7 @@ func TestN16C1A_AsyncLossSummaryFailureRetriesAfterRecovery(t *testing.T) {
 	if j.enqueue("tick", n16c1aJournalTick(1000)) {
 		t.Fatal("primary journal queue was not full")
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for j.errorClass() != "loss_summary_write_failed" && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -835,7 +835,7 @@ func TestN16C1A_AsyncLossSummaryFailureRetriesAfterRecovery(t *testing.T) {
 	if err := j.append(&j.ticks, n16c1aJournalTick(2000)); err != nil {
 		t.Fatal(err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(testWaitLimit(t))
 	for time.Now().Before(deadline) {
 		_, durable, err := loadIndexObservationLossLedger(j.lossPath)
 		if err == nil && durable == 1 {
@@ -885,7 +885,7 @@ func TestN16C1A_StalledLossAccountingDoesNotStopSharedTrade(t *testing.T) {
 	}
 	select {
 	case <-persistenceEntered:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("persistence worker did not reach the blocking fixture")
 	}
 	healthDone := make(chan struct{})
@@ -895,7 +895,7 @@ func TestN16C1A_StalledLossAccountingDoesNotStopSharedTrade(t *testing.T) {
 	}()
 	select {
 	case <-healthDone:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("health query waited for persistence")
 	}
 
@@ -919,7 +919,12 @@ func TestN16C1A_StalledLossAccountingDoesNotStopSharedTrade(t *testing.T) {
 	if err := peer.WriteJSON(observationFixture(t, "US3").Response); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	// The loss writer stays stalled until persistenceRelease below, so a trade
+	// tick that arrives at all went through while it was stalled; a blocked
+	// path never ticks and is caught at the test deadline (no fixed sleep).
+	for deadline := time.Now().Add(testWaitLimit(t)); shard.ticks.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	tradeTicksWhileStalled := shard.ticks.Load()
 	close(persistenceRelease)
 	close(stalled.lossEvents)
@@ -927,7 +932,7 @@ func TestN16C1A_StalledLossAccountingDoesNotStopSharedTrade(t *testing.T) {
 	_ = peer.Close()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("shared receive loop did not finish after releasing the loss writer")
 	}
 	fact := observationRecordCopy(t, store, ref)

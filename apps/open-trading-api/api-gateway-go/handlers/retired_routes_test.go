@@ -163,7 +163,7 @@ func TestRetiredWriteErrorRecoveryAndInflight(t *testing.T) {
 			_ = res.Body.Close()
 		}
 	}()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(testWaitLimit(t))
 	for r.inflight.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}

@@ -91,7 +91,7 @@ func TestSWINT2OverseasOrderPriceNeverBecomesMarketByParseFailure(t *testing.T) 
 		}
 		return c.SendStatus(http.StatusNoContent)
 	})
-	resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/prepare", nil))
+	resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/prepare", nil), testWaitLimitMS(t))
 	if err != nil || resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("status=%v err=%v", resp, err)
 	}

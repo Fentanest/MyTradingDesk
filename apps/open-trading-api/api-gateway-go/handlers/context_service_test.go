@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestRegisterContextServiceBundleProxiesQuery(t *testing.T) {
 	RegisterContextService(app.Group("/api/context"), &Deps{ContextService: upstream.URL})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/context/kr/005930/bundle?analysis_date=2026-05-23", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("bundle proxy request failed: %v", err)
 	}
@@ -72,7 +73,7 @@ func TestRegisterContextServiceRefreshProxiesPost(t *testing.T) {
 	RegisterContextService(app.Group("/api/context"), &Deps{ContextService: upstream.URL})
 
 	req := httptest.NewRequest(http.MethodPost, "/api/context/us/NVDA/refresh?analysis_date=2026-05-23", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("refresh proxy request failed: %v", err)
 	}
@@ -121,7 +122,7 @@ func TestRegisterContextServicePrefetchProxiesPost(t *testing.T) {
 		bytes.NewBufferString(`{"scopes":["financials","reports"]}`),
 	)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("prefetch proxy request failed: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestRegisterContextServiceHealthProxy(t *testing.T) {
 	RegisterContextService(app.Group("/api/context"), &Deps{ContextService: upstream.URL})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/context/health", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("health proxy request failed: %v", err)
 	}
@@ -189,7 +190,7 @@ func TestRegisterContextServiceHealthSourcesProxy(t *testing.T) {
 	RegisterContextService(app.Group("/api/context"), &Deps{ContextService: upstream.URL})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/context/health/sources", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("health/sources proxy request failed: %v", err)
 	}
@@ -223,7 +224,7 @@ func TestRegisterContextServiceHealthBoardProxy(t *testing.T) {
 	RegisterContextService(app.Group("/api/context"), &Deps{ContextService: upstream.URL})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/context/health/board", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("health/board proxy request failed: %v", err)
 	}
@@ -257,7 +258,7 @@ func TestRegisterContextServiceHealthProfilesProxy(t *testing.T) {
 	RegisterContextService(app.Group("/api/context"), &Deps{ContextService: upstream.URL})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/context/health/profiles", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("health/profiles proxy request failed: %v", err)
 	}
@@ -294,7 +295,7 @@ func TestRegisterContextServiceSourceAliasProxy(t *testing.T) {
 	RegisterContextService(app.Group("/api/context"), &Deps{ContextService: upstream.URL})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/context/sources/kr/005930/reports?analysis_date=2026-05-23", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("source alias proxy request failed: %v", err)
 	}
@@ -333,15 +334,34 @@ func TestRegisterContextServiceRetriesTransportErrors(t *testing.T) {
 			_, _ = w.Write([]byte(`{"status":"ok","retried":true}`))
 		}),
 	}
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		ln, listenErr := net.Listen("tcp", addr)
-		if listenErr != nil {
-			return
+	// The upstream comes up right after the first attempt was refused, so the
+	// proxy must retry, however slowly the host runs (no sleep decides it).
+	var startUpstream sync.Once
+	baseClient := httpClientFactory
+	httpClientFactory = func(timeout time.Duration) *http.Client {
+		client := baseClient(timeout)
+		next := client.Transport
+		if next == nil {
+			next = http.DefaultTransport
 		}
-		_ = srv.Serve(ln)
-	}()
+		client.Transport = webTransport(func(r *http.Request) (*http.Response, error) {
+			response, err := next.RoundTrip(r)
+			if err != nil && r.URL.Host == addr {
+				startUpstream.Do(func() {
+					ln, listenErr := net.Listen("tcp", addr)
+					if listenErr != nil {
+						t.Errorf("listen upstream failed: %v", listenErr)
+						return
+					}
+					go func() { _ = srv.Serve(ln) }()
+				})
+			}
+			return response, err
+		})
+		return client
+	}
 	t.Cleanup(func() {
+		httpClientFactory = baseClient
 		_ = srv.Shutdown(context.Background())
 	})
 
@@ -350,7 +370,7 @@ func TestRegisterContextServiceRetriesTransportErrors(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/context/kr/005930/bundle?analysis_date=2026-05-23", nil)
 	start := time.Now()
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("bundle retry proxy request failed: %v", err)
 	}

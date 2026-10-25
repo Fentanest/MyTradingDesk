@@ -34,7 +34,7 @@ func TestPortfolioCaptureAloneUsesOperatorAuthChallengeAndDurableLedger(t *testi
 	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
 	RegisterPortfolio(app.Group("/api/portfolio", control.RequireOperator), deps)
 
-	unauthenticated, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/snapshots/capture", nil))
+	unauthenticated, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/portfolio/snapshots/capture", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestPortfolioCaptureAloneUsesOperatorAuthChallengeAndDurableLedger(t *testi
 	request.Header.Set(fiber.HeaderAuthorization, "Bearer "+strings.Repeat("a", 64))
 	request.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 	request.Header.Set("X-User-Id", "spoofed-token-cache-owner")
-	response, err := app.Test(request)
+	response, err := app.Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

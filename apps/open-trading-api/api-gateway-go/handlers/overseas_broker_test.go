@@ -87,7 +87,7 @@ func TestOverseasTossBalanceUsesMarketValuePurchaseAmount(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/inquire-balance?OVRS_EXCG_CD=NAS&TR_CRCY_CD=USD", nil)
 			req.Header.Set("X-Execution-Broker", "toss")
 			req.Header.Set("X-Execution-Profile", "prod")
-			resp, err := app.Test(req)
+			resp, err := app.Test(req, testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,7 +181,7 @@ func TestOverseasLSBalancePreservesKRWConvertedAndUSDFields(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/inquire-balance?OVRS_EXCG_CD=NAS&TR_CRCY_CD=USD", nil)
 	req.Header.Set("X-Execution-Broker", "ls")
 	req.Header.Set("X-Execution-Profile", "prod")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestPrepareOverseasCallsUseDocumentedBrokerFields(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/prepare", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestPrepareOverseasCallRejectsUndocumentedLSAmex(t *testing.T) {
 		}
 		return c.SendStatus(http.StatusNoContent)
 	})
-	resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/prepare", nil))
+	resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/prepare", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestOverseasOrderMiddlewareDryRunNeverCallsBroker(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/overseas-stock/order/order", strings.NewReader(`{"PDNO":"AAPL","OVRS_EXCG_CD":"NAS","ORD_QTY":"2","OVRS_ORD_UNPR":"201.25","ord_dv":"buy","session":"regular","dry_run":true}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Execution-Broker", "kiwoom")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestOverseasOrderMiddlewareBlocksLSDaytimeBeforeBroker(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/overseas-stock/order/daytime-order", strings.NewReader(`{"PDNO":"AAPL","OVRS_EXCG_CD":"NASD","ORD_QTY":"1","OVRS_ORD_UNPR":"200","order_dv":"buy","dry_run":true}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Execution-Broker", "ls")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +338,7 @@ func TestOverseasCapabilitiesUsesAccountBrokerCapability(t *testing.T) {
 	RegisterOverseasBrokerCapabilities(app.Group("/api/overseas-stock"), &Deps{})
 	req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/capabilities?session=pre", nil)
 	req.Header.Set("X-Execution-Broker", "toss")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestOverseasCapabilitiesExposeKISReservationSupport(t *testing.T) {
 	RegisterOverseasBrokerCapabilities(app.Group("/api/overseas-stock"), &Deps{})
 	req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/capabilities?session=regular", nil)
 	req.Header.Set("X-Execution-Broker", "kis")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

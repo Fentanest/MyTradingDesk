@@ -150,7 +150,7 @@ func TestWriterAuthorityDurabilityActivationAndAtomicCommit(t *testing.T) {
 	}
 	select {
 	case <-perSymbol.Channel():
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("missing per-symbol publish from the accepted atomic commit")
 	}
 
@@ -499,7 +499,7 @@ func TestWriterAuthorityEnsureReadyKeepsOtherShardTickAccepted(t *testing.T) {
 	go func() { ensureDone <- authority.EnsureReady(ctx) }()
 	select {
 	case <-barrier.entered:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("shard B readiness check did not reach the incarnation barrier")
 	}
 
@@ -523,7 +523,7 @@ func TestWriterAuthorityEnsureReadyKeepsOtherShardTickAccepted(t *testing.T) {
 		if result.outcome != WriterAccepted || result.err != nil {
 			t.Fatalf("shard A tick while shard B checks readiness: outcome=%s err=%v", result.outcome, result.err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("shard A tick was blocked by shard B readiness confirmation")
 	}
 
@@ -533,7 +533,7 @@ func TestWriterAuthorityEnsureReadyKeepsOtherShardTickAccepted(t *testing.T) {
 		if err != nil {
 			t.Fatalf("shard B readiness confirmation: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("shard B readiness confirmation did not finish after barrier release")
 	}
 }
@@ -665,7 +665,7 @@ func TestWriterAuthorityCloseWaitsForInFlightTransition(t *testing.T) {
 	go func() { activateDone <- first.Activate(ctx, receipt) }()
 	select {
 	case <-barrier.entered:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("activation did not reach transport barrier")
 	}
 
@@ -701,7 +701,7 @@ func TestWriterAuthorityCloseWaitsForInFlightTransition(t *testing.T) {
 	}
 	select {
 	case <-closeDone:
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("Close did not finish after activation completed")
 	}
 	second, err := OpenWriterAuthority(ctx, cfg, rdb)

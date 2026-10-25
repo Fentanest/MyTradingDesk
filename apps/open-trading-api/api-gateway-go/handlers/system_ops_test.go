@@ -217,7 +217,7 @@ func TestSystemOpsManualValidationIsProtectedAndExcludesKiwoom(t *testing.T) {
 	}}
 	app := systemOpsTestApp(control, deps)
 
-	unauthenticated, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/system/ops/credentials/kis/validate", nil))
+	unauthenticated, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/system/ops/credentials/kis/validate", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

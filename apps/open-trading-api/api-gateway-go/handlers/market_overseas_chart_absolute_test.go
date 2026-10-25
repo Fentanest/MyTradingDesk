@@ -284,7 +284,7 @@ func TestN17CacheHandlerLockWaitCannotRestartDeadline(t *testing.T) {
 	select {
 	case out := <-done:
 		n17Expired(t, out)
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("handler did not finish")
 	}
 	if _, ok := n17Entry(n17Key("5105")); ok {

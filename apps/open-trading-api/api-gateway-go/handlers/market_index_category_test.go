@@ -52,7 +52,7 @@ func TestMarketIndexCategoryCatalogNeverTurnsRootIntoPriceRow(t *testing.T) {
 	app.Get("/catalog", marketIndexCategoryPrice(&Deps{RustEngine: server.URL}))
 	request := httptest.NewRequest(http.MethodGet,
 		"/catalog?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_COND_SCR_DIV_CODE=20214&FID_MRKT_CLS_CODE=K&FID_BLNG_CLS_CODE=3", nil)
-	response, err := app.Test(request)
+	response, err := app.Test(request, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestMarketIndexCategoryQuoteFetchesOneSelectedNonRoot(t *testing.T) {
 
 	app := fiber.New()
 	app.Get("/quote/:upcode", marketIndexCategoryQuote(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/quote/0002", nil))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/quote/0002", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestMarketIndexCategoryQuoteFetchesOneSelectedNonRoot(t *testing.T) {
 		t.Fatalf("unexpected calls: %#v", paths)
 	}
 
-	rootResponse, err := app.Test(httptest.NewRequest(http.MethodGet, "/quote/001", nil))
+	rootResponse, err := app.Test(httptest.NewRequest(http.MethodGet, "/quote/001", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

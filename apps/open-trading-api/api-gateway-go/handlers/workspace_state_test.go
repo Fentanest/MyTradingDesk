@@ -21,7 +21,7 @@ func TestRegisterWorkspaceStateStoresBuilderStrategiesByUserAndMode(t *testing.T
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 	req.Header.Set("X-User-Id", "alice")
 	req.Header.Set("X-Trade-Mode", "paper") // 무시되고 prod 로 저장된다
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("post builder strategies: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestRegisterWorkspaceStateStoresBuilderStrategiesByUserAndMode(t *testing.T
 	getReq := httptest.NewRequest(http.MethodGet, "/api/workspace/strategy-builder/custom-strategies", nil)
 	getReq.Header.Set("X-User-Id", "alice")
 	getReq.Header.Set("X-Trade-Mode", "paper")
-	getResp, err := app.Test(getReq)
+	getResp, err := app.Test(getReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("get builder strategies: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestRegisterWorkspaceStatePersistsExecuteStocks(t *testing.T) {
 	executeReq.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 	executeReq.Header.Set("X-User-Id", "alice")
 	executeReq.Header.Set("X-Trade-Mode", "vps")
-	if _, err := app.Test(executeReq); err != nil {
+	if _, err := app.Test(executeReq, testWaitLimitMS(t)); err != nil {
 		t.Fatalf("post execute stocks: %v", err)
 	}
 
@@ -84,7 +84,7 @@ func TestRegisterWorkspaceStatePersistsExecuteStocks(t *testing.T) {
 	getReq := httptest.NewRequest(http.MethodGet, "/api/workspace/strategy-builder/execute-stocks", nil)
 	getReq.Header.Set("X-User-Id", "alice")
 	getReq.Header.Set("X-Trade-Mode", "vps")
-	getResp, err := app.Test(getReq)
+	getResp, err := app.Test(getReq, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatalf("get execute stocks: %v", err)
 	}

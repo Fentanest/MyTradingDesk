@@ -15,9 +15,21 @@ import (
 
 func TestSystemStatusConcurrentSanitizedCachedAggregation(t *testing.T) {
 	var calls atomic.Int32
+	// The first probe is held until a second one arrives, i.e. until two are
+	// in flight at once. Sequential probing would hold the first (core-engine)
+	// probe until its own systemProbeTimeout and fail the health assertions
+	// below, so concurrency is proven without timing the whole response
+	// (the old elapsed < 500ms bound flipped on a loaded host).
+	concurrent := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		time.Sleep(80 * time.Millisecond)
+		if calls.Add(1) == 2 {
+			close(concurrent)
+		}
+		select {
+		case <-concurrent:
+		case <-r.Context().Done():
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/alpha-vantage/quota":
@@ -39,19 +51,14 @@ func TestSystemStatusConcurrentSanitizedCachedAggregation(t *testing.T) {
 	}
 	app := fiber.New()
 	RegisterSystem(app.Group("/api/system"), deps, true)
-	started := time.Now()
 	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/system/status", nil), -1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	elapsed := time.Since(started)
 	body, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.StatusCode, body)
-	}
-	if elapsed >= 500*time.Millisecond {
-		t.Fatalf("probes did not execute concurrently: %s", elapsed)
 	}
 	text := string(body)
 	for _, forbidden := range []string{"SECRET", "Bearer", "http://internal", "https://internal", "raw_error", "raw_key", `"url"`} {

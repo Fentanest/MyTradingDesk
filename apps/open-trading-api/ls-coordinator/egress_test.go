@@ -775,7 +775,7 @@ func TestWatchdogAutomaticallyReportsUnhealthyCoordinator(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "ledger failed") {
 			t.Fatalf("unexpected watchdog result: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("watchdog did not terminate the unhealthy readiness loop")
 	}
 }

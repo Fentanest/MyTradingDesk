@@ -113,7 +113,7 @@ func TestN9RechecksAfterTokenWaitAndConcurrentCache(t *testing.T) {
 	go func() { result <- n9PeerRequest(e, "ls-market-feed", "172.30.0.10:1234", false) }()
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("OAuth not entered")
 	}
 	e.orderJournal.healthy.Store(false)
@@ -121,7 +121,7 @@ func TestN9RechecksAfterTokenWaitAndConcurrentCache(t *testing.T) {
 	select {
 	case r := <-result:
 		n9Expect(t, r, 422)
-	case <-time.After(2 * time.Second):
+	case <-time.After(testWaitLimit(t)):
 		t.Fatal("token wait not ended")
 	}
 	e.orderJournal.healthy.Store(true)

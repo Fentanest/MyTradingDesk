@@ -139,7 +139,7 @@ func TestF2FixtureFeedRedisReplayAnd0755Rebuild(t *testing.T) {
 					if notice.Provider != provider || notice.TrCd != tr || notice.Seq != uint64(seq) || notice.SessionID != newID || !reflect.DeepEqual(notice.Body, wantBody) {
 						t.Fatalf("published notice mismatch: provider=%s tr=%s seq=%d session_match=%v body_equal=%v", notice.Provider, notice.TrCd, notice.Seq, notice.SessionID == newID, reflect.DeepEqual(notice.Body, wantBody))
 					}
-				case <-time.After(2 * time.Second):
+				case <-time.After(testWaitLimit(t)):
 					t.Fatal("pub/sub notice not received")
 				}
 			}
