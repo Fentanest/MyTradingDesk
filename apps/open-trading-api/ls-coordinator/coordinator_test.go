@@ -38,15 +38,20 @@ func waitQueued(t *testing.T, c *Coordinator, want int, what string) {
 }
 
 func TestPerTRSpacingAndInteractivePriority(t *testing.T) {
-	c := NewCoordinator("", map[string]time.Duration{"t8451": 40 * time.Millisecond})
+	// With an hour-long interval a first permit that waited for spacing would
+	// not come back within the test at all, so "the first permit is granted
+	// without a spacing wait" no longer rests on a 20ms bound that includes
+	// the host's scheduling delay.
+	interval := time.Hour
+	c := NewCoordinator("", map[string]time.Duration{"t8451": interval})
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
 	defer cancel()
 	first, err := c.Acquire(ctx, AcquireRequest{Caller: "seed", TR: "t8451", Lane: "background"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("first permit was not granted without a spacing wait: %v", err)
 	}
-	if first.WaitMS > 20 {
+	if first.WaitMS >= interval.Milliseconds() {
 		t.Fatalf("first permit waited %dms", first.WaitMS)
 	}
 
@@ -67,6 +72,7 @@ func TestPerTRSpacingAndInteractivePriority(t *testing.T) {
 	release()
 
 	gotInteractive := <-interactive
+	release() // reopen the slot the interactive grant spaced an hour out
 	gotBackground := <-background
 	if gotInteractive.GrantedAt >= gotBackground.GrantedAt {
 		t.Fatalf("interactive was not granted first: interactive=%s background=%s", gotInteractive.GrantedAt, gotBackground.GrantedAt)

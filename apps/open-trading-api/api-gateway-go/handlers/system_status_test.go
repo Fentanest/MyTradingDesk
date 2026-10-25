@@ -15,20 +15,29 @@ import (
 
 func TestSystemStatusConcurrentSanitizedCachedAggregation(t *testing.T) {
 	var calls atomic.Int32
-	// The first probe is held until a second one arrives, i.e. until two are
-	// in flight at once. Sequential probing would hold the first (core-engine)
-	// probe until its own systemProbeTimeout and fail the health assertions
-	// below, so concurrency is proven without timing the whole response
-	// (the old elapsed < 500ms bound flipped on a loaded host).
-	concurrent := make(chan struct{})
+	// Each probe is held until the next probe arrives (the last of the ten is
+	// answered at once). A probe that is only started after earlier ones
+	// finished, as in sequential or batched probing, never arrives while its
+	// predecessor is held, so that predecessor runs into its own
+	// systemProbeTimeout and the health assertions below fail. Concurrency is
+	// thus proven by arrivals rather than by timing the whole response (the
+	// old elapsed < 500ms bound flipped on a loaded host), and a held probe
+	// waits only for one arrival gap, not for all ten to arrive.
+	const systemStatusProbes = 10 // len(specs) in collectSystemStatus
+	var arrived [systemStatusProbes]chan struct{}
+	for i := range arrived {
+		arrived[i] = make(chan struct{})
+	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 2 {
-			close(concurrent)
-		}
-		select {
-		case <-concurrent:
-		case <-r.Context().Done():
-			return
+		if n := int(calls.Add(1)); n <= systemStatusProbes {
+			close(arrived[n-1])
+			if n < systemStatusProbes {
+				select {
+				case <-arrived[n]:
+				case <-r.Context().Done():
+					return
+				}
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
