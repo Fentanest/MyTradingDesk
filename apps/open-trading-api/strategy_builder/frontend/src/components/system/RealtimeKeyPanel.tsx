@@ -77,7 +77,7 @@ export function PendingBadge({ keys, assignments, symbolId }: { keys: RealtimeKe
   const target = keys.find((key) => key.id === pending.target);
   return (
     <span className={`ds-badge ${pending.missing || pending.unsupported ? "ds-badge--down" : "ds-badge--muted"}`}>
-      {pending.unsupported ? `저장된 배정 ${pending.target} 무시: 미국 주식은 LS 전용` : pending.missing ? `배정 키 없음(${pending.target})` : `이동 대기 → ${target ? keyTitle(target) : pending.target}`}
+      {pending.unsupported ? `저장된 배정 ${pending.target} 무시: 미국 주식은 LS증권 전용` : pending.missing ? `배정 키 없음(${pending.target})` : `이동 대기 → ${target ? keyTitle(target) : pending.target}`}
     </span>
   );
 }

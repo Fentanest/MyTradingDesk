@@ -168,12 +168,12 @@ export function watchBotRuntimeBlockReasons({
   if (sessionBlockReason) reasons.push(sessionBlockReason);
   if (liveOnly.length > 0 && kind === "live-order") {
     if (credentialError) {
-      reasons.push(`브로커 자격증명 구성을 확인하지 못했습니다: ${credentialError}`);
+      reasons.push(`증권사 자격증명 구성을 확인하지 못했습니다: ${credentialError}`);
     } else if (configuredProviders == null) {
-      reasons.push("브로커 자격증명 구성을 확인하는 중입니다.");
+      reasons.push("증권사 자격증명 구성을 확인하는 중입니다.");
     } else {
       if (triggers.includes("quote_tick") && !configuredProviders.includes("ls")) {
-        reasons.push("LS 실시간 시세 키 미설정");
+        reasons.push("LS증권 실시간 시세 키 미설정");
       }
       if (
         (triggers.includes("order_fill") || triggers.includes("position_closed")) &&
