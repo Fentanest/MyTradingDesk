@@ -23,7 +23,8 @@ for (const [name, url, text] of screens) {
       return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "service_unavailable", message: "자료를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", details: null }) });
     });
     await page.goto(url, { waitUntil: "networkidle" });
-    await expect(page.getByText(text, { exact: false }).first()).toBeVisible();
+    // The mobile rail shows a short label; the full desk name stays the link's accessible name.
+    await expect(page.getByText(text, { exact: false }).or(page.getByRole("link", { name: text })).filter({ visible: true }).first()).toBeVisible();
     if (name === "builder") {
       await expect(page.getByRole("button", { name: "전략 설정 내용 보기" })).toBeVisible();
       await page.getByRole("tab", { name: /리스크 관리/ }).click();

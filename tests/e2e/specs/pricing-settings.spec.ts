@@ -83,7 +83,7 @@ test("비용 행 수정·행 복원·전체 복원은 sparse patch와 canonical 
   await page.getByText("관리자 설정").click();
   await expect(page.getByLabel("관리자 인증 토큰")).toHaveCount(0);
   const feeRow = page.getByTestId("pricing-row-kiwoom.kr.stock.krx");
-  const feeInput = feeRow.getByLabel("키움 국내 주식 KRX 매매 수수료 내 계좌 적용 요율");
+  const feeInput = feeRow.getByLabel("키움증권 국내 주식 KRX 매매 수수료 내 계좌 적용 요율");
   const openEditor = async () => { if (!(await feeInput.isVisible())) await feeRow.getByText("내 계좌 적용 요율").click(); };
   const feeCurrent = feeRow.getByTestId("pricing-current");
   await openEditor();

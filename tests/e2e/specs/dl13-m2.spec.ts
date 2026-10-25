@@ -168,11 +168,11 @@ test("M2-STATE: live connections survive rerender, clean across navigation, reco
     expect(mock.stats().active).toBe(beforeRerender.active);
 
     for (let i = 1; i <= 3; i++) {
-      await page.getByRole("link", { name: "미장 데스크" }).click();
+      await page.getByRole("link", { name: "미국 주식 데스크" }).click();
       await expect(page.getByTestId("market-desk")).toHaveAttribute("data-market", "us");
       await expect.poll(() => mock.active().filter(x => x.kind === "quote" && x.code === "AAPL").length).toBe(1);
       sample(`trip-${i}-us`);
-      await page.getByRole("link", { name: "국장 데스크" }).click();
+      await page.getByRole("link", { name: "국내 주식 데스크" }).click();
       await expect(page.getByTestId("market-desk")).toHaveAttribute("data-market", "kr");
       await expect.poll(() => mock.active().filter(x => x.kind === "quote" && x.code === "005930").length).toBe(1);
       sample(`trip-${i}-kr`);
