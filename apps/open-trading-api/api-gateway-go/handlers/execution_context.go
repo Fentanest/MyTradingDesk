@@ -97,7 +97,7 @@ func executionProvider(c *fiber.Ctx, d *Deps) string {
 func RequireExecutionProvider(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if executionProvider(c, d) == "" {
-			return errJSON(c, fiber.StatusBadRequest, "주문에 사용할 증권사를 계좌 설정에서 선택해 주세요.")
+			return errJSON(c, fiber.StatusBadRequest, "사용할 증권사를 계좌 설정에서 선택해 주세요.")
 		}
 		profile := c.Query("execution_profile")
 		if strings.TrimSpace(profile) == "" {

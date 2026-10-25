@@ -113,7 +113,7 @@ export function WatchlistAddPanel({
         <p className="ds-caption" style={{ marginTop: "var(--ds-space-sm)" }}>
           {domestic
             ? "검색 조건에 맞는 국내 주식 종목이 없습니다."
-            : "검색 조건에 맞는 LS 미국 주식 종목이 없습니다."}
+            : "검색 조건에 맞는 LS증권 미국 주식 종목이 없습니다."}
         </p>
       )}
 

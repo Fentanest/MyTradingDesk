@@ -650,15 +650,15 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 			return merged, err
 		}
 		if len(asMap(raw[outputKey])) == 0 {
-			return merged, fmt.Errorf("증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+			return merged, fmt.Errorf("조회 실패")
 		}
 		values, ok := raw[rowsKey].([]any)
 		if !ok {
-			return merged, fmt.Errorf("증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+			return merged, fmt.Errorf("조회 실패")
 		}
 		for _, value := range values {
 			if _, ok := value.(map[string]any); !ok {
-				return merged, fmt.Errorf("증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+				return merged, fmt.Errorf("조회 실패")
 			}
 		}
 		signature, _ := json.Marshal(values)

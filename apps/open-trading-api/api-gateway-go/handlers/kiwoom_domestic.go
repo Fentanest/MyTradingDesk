@@ -759,7 +759,7 @@ func kiwoomPendingPages(ctx context.Context, client *kiwoom.Client, profile stri
 // Desktop callers must not cache it as a complete account or pending list.
 func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, onPage ...func()) (map[string]any, error) {
 	if client == nil {
-		return nil, fmt.Errorf("증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+		return nil, fmt.Errorf("조회 실패")
 	}
 	var merged map[string]any
 	rows := []any{}
@@ -776,11 +776,11 @@ func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr
 			values, ok = []any{}, true
 		}
 		if !ok {
-			return merged, fmt.Errorf("증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+			return merged, fmt.Errorf("조회 실패")
 		}
 		for _, value := range values {
 			if _, ok := value.(map[string]any); !ok {
-				return merged, fmt.Errorf("증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+				return merged, fmt.Errorf("조회 실패")
 			}
 		}
 		signature, _ := json.Marshal(values)

@@ -13,8 +13,8 @@ test("N13 U12 gross directions remain red/blue while after-cost sign can reverse
 });
 test("N13 U12 account labels preserve numbering through reordering, additions and missing history",()=>{
  const accounts=[{broker:"kis",broker_label:"한국투자",account_ref:"acct_b"},{broker:"kis",broker_label:"한국투자",account_ref:"acct_c"}];
- const first=stableAccountLabels(accounts);assert.equal(first.get("acct_b"),"한국투자 · 계좌 1");
- const next=stableAccountLabels([{...accounts[0],account_ref:"acct_a"},...accounts.toReversed()],first);assert.equal(next.get("acct_b"),first.get("acct_b"));assert.equal(next.get("acct_a"),"한국투자 · 계좌 3");assert.ok([...next.values()].every(v=>!v.includes("acct_")));
+ const first=stableAccountLabels(accounts);assert.equal(first.get("acct_b"),"한국투자증권 · 계좌 1");
+ const next=stableAccountLabels([{...accounts[0],account_ref:"acct_a"},...accounts.toReversed()],first);assert.equal(next.get("acct_b"),first.get("acct_b"));assert.equal(next.get("acct_a"),"한국투자증권 · 계좌 3");assert.ok([...next.values()].every(v=>!v.includes("acct_")));
 });
 
 test("UI-072 record verification reason survives independently of completed account counts", () => {

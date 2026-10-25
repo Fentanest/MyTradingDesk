@@ -168,8 +168,8 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   }
   if (closingPriceAfterOrder) {
     return {
-      label: "종가매매 · 넥스트레이드 장후 시간외 접수",
-      hint: "15:30~15:40 종가매매는 진행되고 넥스트레이드 장후 시간외 연속 체결은 15:40에 시작합니다.",
+      label: "종가매매 · NXT 장후 시간외 접수",
+      hint: "15:30~15:40 종가매매는 진행되고 NXT 장후 시간외 연속 체결은 15:40에 시작합니다.",
       regularOpen: false,
       nxtOpen: false,
       singlePrice: false,
@@ -180,8 +180,8 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   }
   if (closingPriceAfterExecution) {
     return {
-      label: "종가매매 + 넥스트레이드 장후 시간외",
-      hint: "15:40~16:00 종가매매와 넥스트레이드 장후 시간외 체결이 함께 진행 중입니다.",
+      label: "종가매매 + NXT 장후 시간외",
+      hint: "15:40~16:00 종가매매와 NXT 장후 시간외 체결이 함께 진행 중입니다.",
       regularOpen: false,
       nxtOpen: true,
       singlePrice: false,
@@ -192,10 +192,10 @@ export function describeMarketStatus(date = new Date()): MarketStatus {
   }
   if (nxtAfterOpen) {
     return {
-      label: aftermarketEffective ? "KRX + 넥스트레이드 장후 시간외" : "넥스트레이드 장후 시간외",
+      label: aftermarketEffective ? "KRX + NXT 장후 시간외" : "NXT 장후 시간외",
       hint: aftermarketEffective
-        ? "16:00~20:00 KRX와 넥스트레이드 장후 시간외 체결이 함께 진행 중입니다."
-        : "16:00~20:00 넥스트레이드 장후 시간외 체결이 계속되는 시간입니다.",
+        ? "16:00~20:00 KRX와 NXT 장후 시간외 체결이 함께 진행 중입니다."
+        : "16:00~20:00 NXT 장후 시간외 체결이 계속되는 시간입니다.",
       regularOpen: false,
       nxtOpen: true,
       singlePrice: false,

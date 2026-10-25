@@ -16,7 +16,7 @@ test("QA-W-FIX-T: 진입 설정 해제 안내와 청산 설명은 전액 매수�
 });
 
 test("QA-W-FIX-T: 빈 오류 본문은 한국어 안내, 분류용 상태·원본 payload는 유지한다", async () => {
-  assert.equal(await extractErrorMessage(new Response(null, { status: 503 })), "서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+  assert.equal(await extractErrorMessage(new Response(null, { status: 503 })), "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.");
   const payload = { error_code: "outcome_unknown", sent: true, message: "주문 결과를 확인해 주세요." };
   await assert.rejects(parseJsonResponse(new Response(JSON.stringify(payload), { status: 502 }), { useApiHttpError: true }), (error: unknown) => {
     assert.ok(error instanceof ApiHttpError);

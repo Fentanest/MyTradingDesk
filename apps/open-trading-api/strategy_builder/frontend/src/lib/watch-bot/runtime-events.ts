@@ -15,15 +15,15 @@ export interface WatchBotSessionOption {
 
 export const WATCH_BOT_SESSION_OPTIONS: Record<"kr" | "us", readonly WatchBotSessionOption[]> = {
   kr: [
-    { value: "J", label: "정규장", description: "한국거래소 정규장" },
-    { value: "NX", label: "NXT", description: "넥스트레이드 연장시장" },
-    { value: "UN", label: "통합", description: "한국거래소·넥스트레이드 통합 시세" },
+    { value: "J", label: "정규장", description: "KRX 정규장" },
+    { value: "NX", label: "NXT", description: "NXT 연장시장" },
+    { value: "UN", label: "통합", description: "KRX·NXT 통합 시세" },
   ],
   us: [
-    { value: "daytime", label: "주간거래", description: "미 동부시간 주간거래 축" },
-    { value: "premarket", label: "프리마켓", description: "미 동부시간 프리마켓 축" },
-    { value: "regular", label: "정규장", description: "미 동부시간 정규장 축" },
-    { value: "after", label: "애프터마켓", description: "미 동부시간 애프터마켓 축" },
+    { value: "daytime", label: "주간거래", description: "미 동부시간 주간거래" },
+    { value: "premarket", label: "프리마켓", description: "미 동부시간 프리마켓" },
+    { value: "regular", label: "정규장", description: "미 동부시간 정규장" },
+    { value: "after", label: "애프터마켓", description: "미 동부시간 애프터마켓" },
   ],
 };
 
@@ -93,9 +93,9 @@ export function watchBotEventSourceDescriptions(
 ): string[] {
   const descriptions: string[] = [];
   if (triggers.includes("quote_tick")) {
-    const sessionLabel = watchBotSessionOptions(market).find(option => option.value === session)?.label ?? "세션 미선택";
+    const sessionLabel = watchBotSessionOptions(market).find(option => option.value === session)?.label ?? "세션 확인 필요";
     const axis = market === "kr" ? `국내 주식 ${sessionLabel}` : market === "us" ? `미국 주식 ${sessionLabel}` : "시장 미확정";
-    descriptions.push(`실시간 시세 갱신 · LS증권 실시간 시세 · ${axis} 축의 실제 체결 틱 · 스트림 도착 즉시`);
+    descriptions.push(`실시간 시세 갱신 · LS증권 실시간 시세 · ${axis} 실제 체결 · 스트림 도착 즉시`);
   }
   if (triggers.includes("order_fill") || triggers.includes("position_closed")) {
     const broker = executionBrokerLabel(provider);

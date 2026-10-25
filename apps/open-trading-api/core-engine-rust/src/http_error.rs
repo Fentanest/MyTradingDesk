@@ -64,7 +64,7 @@ fn screen_message(status: StatusCode, message: &str) -> String {
         400 | 422 => "조회 조건이나 입력 내용을 확인해 주세요.",
         401 => "인증이 필요합니다. 로그인과 계좌 연결 상태를 확인해 주세요.",
         403 => "이 요청을 실행할 권한이 없습니다. 계정 설정을 확인해 주세요.",
-        404 => "요청한 자료를 찾을 수 없습니다. 목록을 새로고침해 주세요.",
+        404 => "요청한 자료를 찾을 수 없습니다. 요청 내용을 확인해 주세요.",
         405 => "지원하지 않는 요청입니다. 화면을 새로고침해 주세요.",
         409 => "현재 상태에서는 처리할 수 없습니다. 최신 상태를 확인해 주세요.",
         429 => "요청이 많습니다. 잠시 후 다시 시도해 주세요.",
@@ -126,7 +126,7 @@ mod tests {
     fn representative_error_fixtures_use_stable_codes_and_messages() {
         for (status, code, message) in [
             (StatusCode::BAD_REQUEST, "invalid_request", "조회 조건이나 입력 내용을 확인해 주세요."),
-            (StatusCode::NOT_FOUND, "not_found", "요청한 자료를 찾을 수 없습니다. 목록을 새로고침해 주세요."),
+            (StatusCode::NOT_FOUND, "not_found", "요청한 자료를 찾을 수 없습니다. 요청 내용을 확인해 주세요."),
             (StatusCode::CONFLICT, "conflict", "현재 상태에서는 처리할 수 없습니다. 최신 상태를 확인해 주세요."),
             (StatusCode::UNPROCESSABLE_ENTITY, "validation_error", "조회 조건이나 입력 내용을 확인해 주세요."),
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."),

@@ -193,7 +193,7 @@ export default function InvestorAggregatesPage() {
             ) : null}
             {scopeSubstituted && (
               <span className="ds-badge ds-badge--muted" title="선택한 범위 대신 표시된 범위의 자료입니다.">
-                {scope} 자료 없음 · {data?.scope_label} 자료 표시
+                {scope} 범위 미제공 · {data?.scope_label} 자료 표시
               </span>
             )}
             {data?.stale && (

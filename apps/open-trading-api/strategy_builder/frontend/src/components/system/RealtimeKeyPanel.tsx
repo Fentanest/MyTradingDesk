@@ -217,7 +217,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
         <h2 style={{ margin: 0 }}>실시간 키 현황</h2>
         {/* 시스템 현황을 아직 못 받았으면 "확인 중" — 받지 못한 것을 "unavailable" 로 단정하지 않는다. */}
         <span className={`ds-badge ${feedStatus === "healthy" ? "ds-badge--up" : feedStatus ? "ds-badge--down" : "ds-badge--muted"}`}>{feedStatus ? systemStateLabel(feedStatus) : "확인 중"}</span>
-        <span className="ds-data-sm">LS 키 {lsCount}개</span>
+        <span className="ds-data-sm">LS증권 키 {lsCount}개</span>
         <span className="ds-data-sm">한국투자증권 키 {kisCount}개</span>
         <span className={`ds-data-sm ${(overflow ?? 0) > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow ?? "―"}</span>
         {usManifestMissing && <span className="ds-data-sm ds-down">미국 주식 종목 마스터 없음</span>}
@@ -228,7 +228,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
       </div>
       <p className="ds-caption" style={{ marginTop: 6 }}>
         {/* SY-02: 개발 실측 메모·내부 동작 설명 대신 사용자가 칸 수를 읽는 데 필요한 규칙만 둔다. */}
-        종목마다 체결 1칸을 쓰고, 실전 봇 종목은 호가 1칸을 더 씁니다. 일부 칸은 데스크 호가·체결통보·장운영 정보용으로 먼저 잡힙니다. 미국 주식 시세·호가는 LS 키만 씁니다.
+        종목마다 체결 1칸을 쓰고, 실전 봇 종목은 호가 1칸을 더 씁니다. 일부 칸은 데스크 호가·체결통보·장운영 정보용으로 먼저 잡힙니다. 미국 주식 시세·호가는 LS증권 키만 씁니다.
         {(pendingMoves ?? 0) + (pendingRemovals ?? 0) > 0 ? ` 반영 대기: 이동 ${pendingMoves ?? "―"} · 해제 ${pendingRemovals ?? "―"}.` : ""}
       </p>
       <div className="ds-row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -305,7 +305,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
             <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
               <strong>용량 초과로 미구독</strong>
               <span className="ds-badge ds-badge--down">{data?.overflow?.length}종목</span>
-              <span className="ds-caption">칸이 남은 키로 옮기면 다음 재접속 때 구독됩니다. 미국 주식은 LS 키만 사용할 수 있습니다.</span>
+              <span className="ds-caption">칸이 남은 키로 옮기면 다음 재접속 때 구독됩니다. 미국 주식은 LS증권 키만 사용할 수 있습니다.</span>
             </div>
             <div className="ds-table-scroll" style={{ marginTop: 8, maxHeight: 260, maxWidth: "100%", overflowX: "auto" }}>
               <table className="ds-table">

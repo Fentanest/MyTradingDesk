@@ -182,7 +182,7 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     service: "trading",
     label: "시스템 현황",
     shortLabel: "상태",
-    description: "서비스·시세 연결·계좌 연결 상태",
+    description: "서비스·시세·계좌 연결과 수집·자격증명 검증 상태",
     icon: "activity",
   },
   {
