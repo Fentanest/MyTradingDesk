@@ -71,7 +71,7 @@ func TestEmptySeriesReasonPassesThroughBothChartPaths(t *testing.T) {
 	} {
 		got := seriesGet(t, app, path)
 		assertEmptyContract(t, path, got)
-		if got["empty_reason"] != "조회 실패" || got["provider_error_message"] != "provider_not_provided" {
+		if got["empty_reason"] != "공급사 데이터 없음" || got["provider_error_message"] != "provider_not_provided" {
 			t.Fatalf("%s: 공개 상태 또는 원인 진단이 유실됨: %+v", path, got)
 		}
 		if got["empty_kind"] != "cache_unavailable" {

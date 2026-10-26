@@ -109,7 +109,7 @@ export function deskUserReason(reason?: string): string | undefined {
   if (/calendar|장 달력|거래일.*확인|거래 창 확인/i.test(reason)) return "장 달력 확인 전이라 데이터를 불러오지 못했습니다.";
   if (/권위 봉|missing_retryable/.test(reason)) return "차트 데이터를 다시 확인하고 있습니다.";
   if (/일봉.*부족/.test(reason)) return "지표 계산에 필요한 일봉이 부족합니다.";
-  if (/timeout|타임아웃|HTTP 요청/i.test(reason)) return "응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.";
+  if (/timeout|request budget exceeded|타임아웃|HTTP 요청/i.test(reason)) return "응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.";
   if (/현재 연동 미지원|공식 축 미확인|소스 미제공|LS 등가/.test(reason)) return "선택한 시장은 제공되지 않는 자료입니다.";
   if (/증거|근거|미상|추정|가정|보수적|운영자|세션 파일|\b[45]\d\d\b|폴백|스냅샷|권위|캐시|귀속|공급 정책|API 관측|공식 입력|[a-z_]{3,}|HTS|\b0\d{3}\b|캔들스토어|시세 캐시|원문|공식 시트|파싱/i.test(reason)) return "자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
   return reason;

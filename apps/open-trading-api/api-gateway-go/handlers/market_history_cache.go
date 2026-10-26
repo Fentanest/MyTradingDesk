@@ -228,16 +228,23 @@ func chartCacheDisplayNote(r chartCacheResponse) string {
 	return "조회 실패"
 }
 
-// Keep the latest contiguous verified range. UN needs both venue calendars;
+// Cut only explicitly unverified entries, not dates before calendar coverage.
+// UN needs both venue calendars;
 // period bars must not include an unverified prefix of their week/month/year.
 func chartVerifiedStart(reader LiveCalendarReader, venue, period string, start, end time.Time) time.Time {
+	// Admission readers deliberately hide unverified rows. The WTS snapshot
+	// retains the distinction between an absent date and an explicit rejection.
+	snapshot, ok := reader.(wtsCalendarSnapshot)
+	if !ok {
+		return start
+	}
 	venues := []string{venue}
 	if venue == "unified" {
 		venues = []string{"krx", "nxt"}
 	}
 	for day := end; !day.Before(start); day = day.AddDate(0, 0, -1) {
 		for _, v := range venues {
-			if _, err := reader.MarketLiveEntry("kr", v, day.Format("20060102")); err != nil {
+			if entry, exists := snapshot[[3]string{"kr", v, day.Format("20060102")}]; exists && entry.State == calendarUnverified {
 				start = day.AddDate(0, 0, 1)
 				// Advance to a whole period only when the calendar cut the window.
 				for !start.After(end) && ((period == "W" && start.Weekday() != time.Monday) ||

@@ -1,3 +1,4 @@
+import { deskDomainTimeoutMs, DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS } from "./live/request-timeout";
 import { lockOrderResult, clearOrderResultLock, readOrderResultLock, orderResultLockKey } from "./order-result-lock";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import assert from "node:assert/strict";
@@ -237,7 +238,7 @@ function liveHarness(market = "kr") {
     "@/hooks": { useAuth: () => ({ authenticated: true, mode: "prod", hts_id: "fixture" }), useExecutionBroker: () => broker },
     "./registry": { deskLiveAdapterFor: () => adapter },
     "./useQuoteOnlyStream": { useQuoteOnlyStream: () => ({ byCode: {}, lastFrameAt: 0, error: null }) },
-    "./request-timeout": { DESK_HTTP_TIMEOUT_MS: 12000, withDeskRequestTimeout: (signal: Value, read: Value) => read(signal) },
+    "./request-timeout": { DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout: (signal: Value, read: Value) => read(signal) },
     "@/lib/api/market": { MINUTE_CANDLES_DEEP_LIMIT: 20000, fetchRealtimeFeedStatus: () => { throw new Error("unexpected request"); } },
   }).useDeskLiveData;
   r.mount(() => hook(props));

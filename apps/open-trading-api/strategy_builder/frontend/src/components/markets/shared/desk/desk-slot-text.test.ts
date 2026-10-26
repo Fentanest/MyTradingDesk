@@ -37,3 +37,11 @@ test("F4 B1: internal diagnostic is translated; short factual flow status surviv
   assert.doesNotMatch(deskSlotText("수급", { phase: "failed", reason: "근거 unavailable · HTTP 502" }), /근거|unavailable|HTTP|502/);
   assert.match(deskSlotText("수급", { phase: "live", reason: "외국계 시간별 자료 없음" }), /외국계 시간별 자료 없음/);
 });
+
+
+test("LIVE2 F4 core chart budget 504 is a delay, not an ordinary failure reason", () => {
+  const text = deskSlotText("일봉 차트", { phase: "failed", reason: "코어엔진 HTTP 504: LS chart request budget exceeded" });
+  assert.match(text, /응답이 늦어지고 있습니다/);
+  assert.doesNotMatch(text, /504|LS|budget|자료를 불러오지 못했습니다/);
+  assert.doesNotMatch(deskSlotText("일봉 차트", { phase: "failed", reason: "코어엔진 HTTP 502: invalid response" }), /응답이 늦어지고/);
+});

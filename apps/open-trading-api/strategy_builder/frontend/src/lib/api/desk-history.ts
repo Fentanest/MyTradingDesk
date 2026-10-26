@@ -6,6 +6,8 @@ import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeCandleSeries } from "@/components/markets/shared/desk/live/candles";
 import { toDeskCandles } from "@/components/markets/shared/desk/live/us";
 
+export const DESK_HISTORY_CALENDAR_NOTICE = "장 달력 확인 전이라 이전 기간을 표시할 수 없습니다";
+
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us") {
   const minute = timeframe.endsWith("m");
   const date = minute ? new Intl.DateTimeFormat("en-CA", {
@@ -36,6 +38,9 @@ export async function getDeskHistory(args: {
   const params = new URLSearchParams({ market: args.session, period: args.timeframe, from: range.from, to: range.to, limit: "2000" });
   const response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
     `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
+  if (response.cache_reason === "calendar_unverified" || response.provider_error_message === "calendar_unverified") {
+    throw new Error(DESK_HISTORY_CALENDAR_NOTICE);
+  }
   if (response.error || (!response.candles?.length && ["fetch_failed", "cache_unavailable"].includes(response.empty_kind ?? ""))) throw new Error("과거 시세 조회 실패");
   const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");

@@ -25,7 +25,7 @@ async fn live2_kis_opening_cursor_repeat_ends_without_hiding_conflicts() {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut p = BrokerProvider {
-            http: provider::PAGE_HTTP.clone(),
+            http: provider::PAGE_HTTP.clone(), calendar: None,
             gateway: format!("http://{}", listener.local_addr().unwrap()),
             coordinator: None,
             deadline: None,
@@ -270,7 +270,7 @@ async fn analysis_kospi200_kis_zero_volume_index_fixture() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut p = BrokerProvider {
-        http: provider::PAGE_HTTP.clone(),
+        http: provider::PAGE_HTTP.clone(), calendar: None,
         gateway: base,
         coordinator: None,
         deadline: None,
@@ -318,7 +318,7 @@ async fn analysis_sox_ls_zero_volume_index_fixture() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut p = BrokerProvider {
-        http: provider::PAGE_HTTP.clone(),
+        http: provider::PAGE_HTTP.clone(), calendar: None,
         gateway: String::new(),
         coordinator: Some(crate::ls_coordinator::Client::test_fixture(base)),
         deadline: None,
@@ -822,7 +822,7 @@ async fn loopback_ls_and_kis_raw_sources_lane_and_one_attempt() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut p = BrokerProvider {
-        http: provider::PAGE_HTTP.clone(),
+        http: provider::PAGE_HTTP.clone(), calendar: None,
         gateway: base.clone(),
         coordinator: Some(crate::ls_coordinator::Client::test_fixture(base)),
         deadline: None,
@@ -935,7 +935,7 @@ async fn review_kis_daily_accepts_official_close_field() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut p = BrokerProvider {
-        http: provider::PAGE_HTTP.clone(),
+        http: provider::PAGE_HTTP.clone(), calendar: None,
         gateway: base,
         coordinator: None,
         deadline: None,
@@ -1274,7 +1274,7 @@ async fn split_p3b_f1_b4_progressive_large_minutes() {
         r.as_of = as_of;
         r.min_bars = 200;
         let mut p = BrokerProvider {
-            http: provider::PAGE_HTTP.clone(),
+            http: provider::PAGE_HTTP.clone(), calendar: None,
             gateway: base.clone(),
             coordinator: None,
             deadline: None,
@@ -1723,7 +1723,7 @@ async fn p8_r3c_native_index_five_minutes_covers_today_and_rejects_gap() {
         r.as_of = "2026-10-13T11:40:00Z".parse().unwrap();
         r.min_bars = 1;
         let mut p = BrokerProvider {
-            http: provider::PAGE_HTTP.clone(),
+            http: provider::PAGE_HTTP.clone(), calendar: None,
             gateway: base,
             coordinator: None,
             deadline: None,
@@ -1809,11 +1809,82 @@ async fn live2_f1_kis_repeated_midday_page_is_rejected() {
         }]}))
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator:None, deadline:None };
+    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), calendar: None, gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator:None, deadline:None };
     let server = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
     let mut r = request("1m"); r.from = "2026-10-26".parse().unwrap(); r.to = r.from;
     let mut calls=0;
     assert_eq!(p.fetch(&r,&mut calls).await.err().unwrap().reason,"provider_response_invalid");
     assert_eq!(calls,2);
+    server.abort();
+}
+
+
+#[tokio::test]
+async fn live2_f2_kis_calendar_opening_and_multiday_watch_window() {
+    use axum::{extract::Query, routing::get, Router};
+    use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides, BoundaryWindow, Contract};
+    use crate::candle_expectations::tests::{entry, ordinary};
+    use crate::wts_calendar::types::CalendarState;
+    let root = FixtureRoot::new();
+    let contract = Contract::load().unwrap();
+    let day: NaiveDate = "2026-01-02".parse().unwrap();
+    let mut krx = entry("kr", "krx", day, CalendarState::ConfirmedOpen);
+    let mut boundary = BoundaryOverrides {
+        timezone: "Asia/Seoul".into(), candle_slot_contract_sha256: contract.sha256.clone(),
+        boundary_proof_id: String::new(), suppressed_windows: vec![],
+        windows: vec![
+            BoundaryWindow { window_code: "opening_auction".into(), start: "09:30:00".into(), end: "10:00:00".into() },
+            BoundaryWindow { window_code: "regular".into(), start: "10:00:00".into(), end: "15:20:00".into() },
+            BoundaryWindow { window_code: "closing_auction".into(), start: "15:20:00".into(), end: "15:30:00".into() },
+        ],
+    };
+    boundary.boundary_proof_id = boundary_proof_id("kr", "krx", &krx.date, &boundary,
+        &krx.proof.source_refs.iter().cloned().zip(krx.proof.source_row_hashes.iter().cloned()).collect::<Vec<_>>());
+    krx.boundary_overrides = Some(boundary);
+    let fixtures: Vec<MarketCalendarEntry> = serde_json::from_str(include_str!(
+        "../../../contracts/fixtures/nxt-calendar/boundary-fixtures.json")).unwrap();
+    // Retain the notice's exact windows, but supply a self-contained synthetic
+    // WTS proof instead of the old fixture's external archive references.
+    let mut nxt = entry("kr", "nxt", "2025-11-13".parse().unwrap(), CalendarState::ConfirmedOpen);
+    let mut boundary = fixtures.into_iter().find(|e| e.date == "20251113").unwrap().boundary_overrides.unwrap();
+    assert_eq!(boundary.windows[0].start, "10:00:30");
+    boundary.candle_slot_contract_sha256 = contract.sha256.clone();
+    boundary.boundary_proof_id = boundary_proof_id("kr", "nxt", &nxt.date, &boundary,
+        &nxt.proof.source_refs.iter().cloned().zip(nxt.proof.source_row_hashes.iter().cloned()).collect::<Vec<_>>());
+    nxt.boundary_overrides = Some(boundary);
+    let next_day = ordinary("kr", "nxt", "2025-11-14".parse().unwrap());
+    let projected = entry("kr", "nxt", "2026-11-19".parse().unwrap(), CalendarState::RuleProjectedOpen);
+    crate::wts_calendar::write_fixture(&root.root, vec![krx, nxt, next_day, projected]);
+    let calendar = crate::wts_calendar::load(root.root()).unwrap();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(
+        |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+            let clock = match q["to"].as_str() { "20260102" => "100000", "20251113" => "100030", _ => "080000" };
+            Json(serde_json::json!({"rt_cd":"0", "output2":[{
+                "stck_bsop_date":q["to"], "stck_cntg_hour":clock,
+                "stck_oprc":"100", "stck_hgpr":"101", "stck_lwpr":"99", "stck_prpr":"100", "cntg_vol":"10"
+            }]}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), calendar: Some(calendar),
+        gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator: None,
+        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(10)) };
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // NX's two-day request exercises the same page walker used by watch bots.
+    // Each day has a different opening; reusing either one across days fails.
+    for (axis, from, to, count, first) in [
+        ("J", "2026-01-02", "2026-01-02", 1, "2026-01-02T10:00:00+09:00"),
+        ("NX", "2025-11-13", "2025-11-14", 2, "2025-11-13T10:00:30+09:00"),
+        ("NX", "2026-11-19", "2026-11-19", 1, "2026-11-19T08:00:00+09:00"),
+        ("NX", "2025-03-24", "2025-03-24", 1, "2025-03-24T08:00:00+09:00"),
+    ] {
+        let mut r = request("1m"); r.key.axis = axis.into(); r.key.session = axis.into();
+        r.from = from.parse().unwrap(); r.to = to.parse().unwrap();
+        let mut calls = 0;
+        let batch = p.fetch(&r, &mut calls).await.unwrap_or_else(|e| panic!("{axis} {from}: {}", e.reason));
+        assert_eq!(batch.bars.len(), count);
+        assert_eq!(calls, count * 2);
+        assert_eq!(*batch.bars.keys().next().unwrap(), DateTime::parse_from_rfc3339(first).unwrap().timestamp());
+        assert!(batch.pending_before.is_none());
+    }
     server.abort();
 }

@@ -372,3 +372,22 @@ func TestLive2F1DefaultWindowStopsAtAxisUnverifiedCalendar(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Calendar coverage starts in 2016 for KRX. Absence before that is not an
+// explicitly unverified trading date and must not discard provider history.
+func TestLive2F2DefaultWindowKeepsDatesAbsentFromCalendar(t *testing.T) {
+	start := time.Date(2006, 10, 31, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
+	reader := wtsCalendarSnapshot{}
+	for _, venue := range []string{"krx", "nxt"} {
+		reader[[3]string{"kr", venue, "20160101"}] = marketCalendarLedgerEntry{State: calendarConfirmedClosed}
+		reader[[3]string{"kr", venue, "20261026"}] = marketCalendarLedgerEntry{State: calendarConfirmedOpen}
+	}
+	for _, venue := range []string{"krx", "nxt", "unified"} {
+		for _, period := range []string{"D", "M", "Y"} {
+			if got := chartVerifiedStart(reader, venue, period, start, end); !got.Equal(start) {
+				t.Fatalf("%s/%s absent entry cut %s to %s", venue, period, start, got)
+			}
+		}
+	}
+}
