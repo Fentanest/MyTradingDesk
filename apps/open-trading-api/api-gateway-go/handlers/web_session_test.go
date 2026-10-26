@@ -96,7 +96,7 @@ func TestWebSessionLifecycle(t *testing.T) {
 	var body map[string]any
 	json.NewDecoder(resp.Body).Decode(&body)
 	if body["authenticated"] != true || body["expires_at"] != firstExpiry.Format(time.RFC3339) || len(body) != 3 {
-		t.Fatal("absolute expiry/status")
+		t.Fatal("idle status must not count as use")
 	}
 	webDo(t, app, webRequest("POST", "/fixture", "", first), 204)
 	replacement := webLogin(t, app, first)
@@ -109,7 +109,7 @@ func TestWebSessionLifecycle(t *testing.T) {
 	webDo(t, app, r, 204)
 	resp = webDo(t, app, webRequest("POST", "/auth/logout", "", replacement), 204)
 	c := resp.Cookies()[0]
-	// fasthttp serializes non-positive MaxAge as Expires, not Max-Age=0.
+	// Deletion carries an expired timestamp and Max-Age=0.
 	if c.Value != "" || c.MaxAge > 0 || c.Expires.IsZero() || !c.Expires.Before(*now) || !c.Secure || !c.HttpOnly || c.Domain != "" || c.Path != "/" || c.SameSite != http.SameSiteStrictMode {
 		t.Fatal("delete cookie attributes")
 	}
@@ -348,31 +348,156 @@ func (webFailRandom) Read([]byte) (int, error) { return 0, errors.New("synthetic
 
 func TestWebSessionCapacityAndRandomFailure(t *testing.T) {
 	app, s, now := webSessionFixture(t)
-	first := ""
-	for i := 0; i < 16; i++ {
-		if i%5 == 0 {
-			*now = now.Add(time.Minute)
-		}
-		cookie := webLogin(t, app, "")
-		if i == 0 {
-			first = cookie
-		}
+	var cookies []string
+	for i := 0; i < webSessionLimit; i++ {
+		*now = now.Add(time.Minute)
+		cookies = append(cookies, webLogin(t, app, ""))
 	}
+	// The earliest issued session was just used; the second is now the LRU.
+	webDo(t, app, webRequest("GET", "/fixture", "", cookies[0]), 204)
+	victim := s.sessions[sha256.Sum256([]byte(strings.TrimPrefix(cookies[1], WebSessionCookie+"=")))]
 	body := `{"password":"` + strings.Repeat("a", 64) + `"}`
-	webDo(t, app, webRequest("POST", "/auth/login", body, ""), 409)
 	s.random = webFailRandom{}
-	resp := webDo(t, app, webRequest("POST", "/auth/login", body, first), 503)
-	if len(s.sessions) != 16 || len(resp.Cookies()) != 0 {
+	resp := webDo(t, app, webRequest("POST", "/auth/login", body, ""), 503)
+	if len(s.sessions) != webSessionLimit || len(resp.Cookies()) != 0 {
 		t.Fatal("random failure changed sessions")
 	}
-	webDo(t, app, webRequest("GET", "/fixture", "", first), 204)
+	select {
+	case <-victim.Done:
+		t.Fatal("failed issuance evicted a session")
+	default:
+	}
 	s.random = rand.Reader
-	webLogin(t, app, first) // replacement at the cap does not evict another browser
-	webDo(t, app, webRequest("POST", "/auth/login", body, ""), 409)
-	webDo(t, app, webRequest("POST", "/auth/login", body, ""), 429) // successes count too
-	if len(s.sessions) != 16 {
+	fresh := webLogin(t, app, "")
+	select {
+	case <-victim.Done:
+	default:
+		t.Fatal("LRU session not closed")
+	}
+	webDo(t, app, webRequest("GET", "/fixture", "", cookies[1]), 401)
+	for i, cookie := range cookies {
+		if i != 1 {
+			webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+		}
+	}
+	webDo(t, app, webRequest("GET", "/fixture", "", fresh), 204)
+	webLogin(t, app, cookies[0]) // re-login replaces itself, not another browser
+	for _, cookie := range cookies[2:] {
+		webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+	}
+	webLogin(t, app, "")
+	webDo(t, app, webRequest("POST", "/auth/login", body, ""), 429)
+	if len(s.sessions) != webSessionLimit {
 		t.Fatal("capacity drift")
 	}
+}
+
+func TestWebSessionRenewalInterval(t *testing.T) {
+	app, s, now := webSessionFixture(t)
+	cookie := webLogin(t, app, "")
+	session := s.sessions[sha256.Sum256([]byte(strings.TrimPrefix(cookie, WebSessionCookie+"=")))]
+	initial := session.ExpiresAt
+	*now = now.Add(webSessionRenewInterval - time.Second)
+	resp := webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+	if len(resp.Cookies()) != 0 || !session.ExpiresAt.Equal(initial) || !session.lastUsed.Equal(*now) {
+		t.Fatal("under-interval use must only update exact LRU time")
+	}
+	*now = now.Add(time.Second)
+	r := webRequest("GET", "/internal/web-session/verify", "", cookie)
+	r.Header.Set("X-WTS-Method", "POST")
+	r.Header.Del("Origin")
+	webDo(t, app, r, 403)
+	if !session.ExpiresAt.Equal(initial) {
+		t.Fatal("CSRF failure extended session")
+	}
+	r.Header.Set("Origin", webTestOrigin)
+	resp = webDo(t, app, r, 204)
+	want := now.Add(webSessionTTL)
+	if !session.ExpiresAt.Equal(want) || len(resp.Cookies()) != 1 {
+		t.Fatal("verify did not renew")
+	}
+	c := resp.Cookies()[0]
+	if c.Value != strings.TrimPrefix(cookie, WebSessionCookie+"=") || !c.Expires.Equal(want) || c.MaxAge != 86400 || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+		t.Fatal("renewal cookie contract")
+	}
+	resp = webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+	if len(resp.Cookies()) != 0 {
+		t.Fatal("duplicate renewal")
+	}
+	*now = now.Add(webSessionTTL - time.Second)
+	resp = webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["expires_at"] != want.Format(time.RFC3339) || len(resp.Cookies()) != 0 {
+		t.Fatal("status alone extended idle session")
+	}
+	*now = now.Add(time.Second)
+	webDo(t, app, webRequest("GET", "/fixture", "", cookie), 401)
+}
+
+func TestWebSessionAbsoluteExpiry(t *testing.T) {
+	app, s, now := webSessionFixture(t)
+	cookie := webLogin(t, app, "")
+	session := s.sessions[sha256.Sum256([]byte(strings.TrimPrefix(cookie, WebSessionCookie+"=")))]
+	deadline := now.Add(30 * 24 * time.Hour)
+	// Keep using the same issued session, then renew within its final day.
+	for now.Before(deadline.Add(-12 * time.Hour)) {
+		*now = now.Add(23 * time.Hour)
+		resp := webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+		want := now.Add(24 * time.Hour)
+		if deadline.Before(want) {
+			want = deadline
+		}
+		if !session.ExpiresAt.Equal(want) || len(resp.Cookies()) != 1 ||
+			!resp.Cookies()[0].Expires.Equal(want) || resp.Cookies()[0].MaxAge != int(want.Sub(*now).Seconds()) {
+			t.Fatal("renewal must publish the earlier idle/30-day expiry and cookie age")
+		}
+	}
+	*now = deadline.Add(-time.Second)
+	webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+	resp := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["authenticated"] != true || body["expires_at"] != deadline.Format(time.RFC3339) || !session.ExpiresAt.Equal(deadline) {
+		t.Fatal("status or public expiry exceeded the issuance limit")
+	}
+	*now = deadline
+	webDo(t, app, webRequest("GET", "/fixture", "", cookie), 401)
+	select {
+	case <-session.Done:
+	default:
+		t.Fatal("absolute expiry did not revoke the session")
+	}
+	resp = webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+	body = nil
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["authenticated"] != false || body["expires_at"] != nil || len(resp.Cookies()) != 1 || resp.Cookies()[0].MaxAge != -1 {
+		t.Fatal("expired status retained authentication or cookie")
+	}
+}
+
+// An authenticated use inside the batching interval must not be lost when it
+// is the final use: status flushes its exact expiry without extending idle time.
+func TestWebSessionPendingRenewal(t *testing.T) {
+	app, _, now := webSessionFixture(t)
+	cookie := webLogin(t, app, "")
+	*now = now.Add(webSessionRenewInterval - time.Second)
+	webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+	lastUse := *now
+	*now = now.Add(time.Second)
+	resp := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+	if len(resp.Cookies()) != 1 || !resp.Cookies()[0].Expires.Equal(lastUse.Add(webSessionTTL)) || resp.Cookies()[0].MaxAge != int(webSessionTTL.Seconds())-1 {
+		t.Fatal("batched final use was lost or turned into status activity")
+	}
+	*now = lastUse.Add(webSessionTTL - time.Second)
+	resp = webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["authenticated"] != true || len(resp.Cookies()) != 0 {
+		t.Fatal("expired before 24 hours since last use")
+	}
+	*now = now.Add(time.Second)
+	webDo(t, app, webRequest("GET", "/fixture", "", cookie), 401)
 }
 
 type webBlockedRandom struct{ entered, release chan struct{} }
@@ -479,7 +604,7 @@ func TestWebSessionProxyCookieIsolation(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer upstream.Close()
-	app, _, _ := webSessionFixture(t)
+	app, _, now := webSessionFixture(t)
 	cookie := webLogin(t, app, "") + "; fixture=keep; second=keep"
 	app.Get("/fixture-proxy", func(c *fiber.Ctx) error {
 		err := forward(c, upstream.URL, "GET", "/", "")
@@ -490,13 +615,17 @@ func TestWebSessionProxyCookieIsolation(t *testing.T) {
 	})
 	app.Get("/fixture-http", func(c *fiber.Ctx) error { return forwardWithTimeout(c, upstream.URL, "GET", "/", "", time.Second) })
 	for _, path := range []string{"/fixture-proxy", "/fixture-http"} {
+		*now = now.Add(webSessionRenewInterval)
 		resp := webDo(t, app, webRequest("GET", path, "", cookie), 204)
 		if resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatal("protected proxy response cache")
 		}
 		cookies := resp.Cookies()
-		if len(resp.Header.Values("Set-Cookie")) != 2 || len(cookies) != 2 || cookies[0].Name != "fixture" || cookies[0].Value != "returned" || cookies[0].Expires.IsZero() || cookies[1].Name != "second" || cookies[1].Value != "returned" {
-			t.Fatal("upstream response must preserve only non-session cookies as separate headers")
+		if len(resp.Header.Values("Set-Cookie")) != 3 || len(cookies) != 3 || cookies[0].Name != "fixture" || cookies[0].Value != "returned" || cookies[0].Expires.IsZero() || cookies[1].Name != "second" || cookies[1].Value != "returned" {
+			t.Fatal("upstream response must preserve non-session cookies as separate headers")
+		}
+		if cookies[2].Name != WebSessionCookie || !cookies[2].Expires.Equal(now.Add(webSessionTTL)) || cookies[2].Value != strings.Split(strings.TrimPrefix(cookie, WebSessionCookie+"="), ";")[0] {
+			t.Fatal("forwarder lost or replaced the gateway renewal")
 		}
 	}
 }

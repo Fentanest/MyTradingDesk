@@ -1,6 +1,6 @@
 package handlers
 
-// AUTH-01: process-local, absolute-lifetime web sessions. The external TLS
+// AUTH-01: process-local web sessions with idle and absolute lifetimes. The external TLS
 // proxy is not an identity authority: only the configured HTTPS origin and
 // this store are trusted. Restart (including secret rotation) drops the store.
 import (
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io"
 	"mime"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -23,30 +24,42 @@ import (
 )
 
 const (
-	WebSessionCookie = "__Host-wts-session"
-	webSessionTTL    = 24 * time.Hour
-	webSessionLimit  = 16
+	WebSessionCookie        = "__Host-wts-session"
+	webSessionTTL           = 24 * time.Hour
+	webSessionAbsoluteTTL   = 30 * 24 * time.Hour
+	webSessionLimit         = 16
+	webSessionRenewInterval = 5 * time.Minute
 )
 
-// WebSession is immutable apart from closing Done under the store lock.
-// Stream consumers must copy this handle, never retain a Fiber Ctx. Absolute
-// expiry remains authoritative even if no HTTP request prunes the store.
+// WebSession state is protected by the store lock. Stream consumers retain a
+// store-backed handle, never a Fiber Ctx. Open streams count as continuous use.
 type WebSession struct {
-	ExpiresAt time.Time
-	Done      <-chan struct{}
-	done      chan struct{}
+	ExpiresAt       time.Time
+	lastUsed        time.Time
+	createdAt       time.Time
+	cookieRenewedAt time.Time
+	streams         int
+	Done            <-chan struct{}
+	done            chan struct{}
 }
 
 type WebSessions struct {
 	operator *OperatorControl
 	origin   string
 	now      func() time.Time
-	// Stream deadline scheduling uses the same clock as admission in tests.
-	streamAfterFunc func(time.Duration, func()) func()
-	random          io.Reader
-	mu              sync.Mutex
-	sessions        map[[32]byte]*WebSession
-	attempts        []time.Time // rolling hour, bounded by the 30-attempt limit
+	random   io.Reader
+	mu       sync.Mutex
+	sessions map[[32]byte]*WebSession
+	attempts []time.Time // rolling hour, bounded by the 30-attempt limit
+}
+
+// Call while holding the store lock. Activity never moves the issuance limit.
+func (s *WebSession) expiry() time.Time {
+	expires := s.lastUsed.Add(webSessionTTL)
+	if absolute := s.createdAt.Add(webSessionAbsoluteTTL); absolute.Before(expires) {
+		return absolute
+	}
+	return expires
 }
 
 func NewWebSessions(operator *OperatorControl, origin string) *WebSessions {
@@ -127,7 +140,10 @@ func (s *WebSessions) csrf(c *fiber.Ctx, method, upgrade string) bool {
 
 func (s *WebSessions) prune(now time.Time) {
 	for key, session := range s.sessions {
-		if !session.ExpiresAt.After(now) {
+		if session.streams > 0 {
+			s.touch(session, now)
+		}
+		if !session.expiry().After(now) {
 			s.remove(key)
 		}
 	}
@@ -138,6 +154,32 @@ func (s *WebSessions) remove(key [32]byte) {
 		close(session.done)
 		delete(s.sessions, key)
 	}
+}
+
+// Exact last use is needed for LRU and the idle boundary; only the published
+// expiry and cookie are renewed in batches. Call while holding s.mu.
+func (s *WebSessions) touch(session *WebSession, now time.Time) {
+	session.lastUsed = now
+}
+
+type webSessionRenewal struct {
+	id      string
+	expires time.Time
+	now     time.Time
+}
+
+// Status synchronizes the browser cookie after stream activity without itself
+// counting as use. Otherwise status polling would keep an idle session alive.
+func (s *WebSessions) renewCookie(c *fiber.Ctx, id string, session *WebSession) {
+	expires := session.expiry()
+	if !expires.After(session.ExpiresAt) || s.now().Sub(session.cookieRenewedAt) < webSessionRenewInterval {
+		return
+	}
+	session.ExpiresAt = expires
+	session.cookieRenewedAt = s.now()
+	renewal := webSessionRenewal{strings.Clone(id), expires, s.now()}
+	c.Locals("wts.cookie-renewal", renewal)
+	setWebSessionCookie(c, renewal.id, renewal.expires)
 }
 
 // Validate is also used at the operator mutation boundary, not merely during
@@ -151,7 +193,8 @@ func (s *WebSessions) Validate(c *fiber.Ctx, method, upgrade string) (*WebSessio
 	id, present, valid := webSessionID(c)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.prune(s.now())
+	now := s.now()
+	s.prune(now)
 	session := s.sessions[sha256.Sum256([]byte(id))]
 	if !present || !valid || session == nil {
 		return nil, webSessionError(c, 401, "session_required")
@@ -159,6 +202,8 @@ func (s *WebSessions) Validate(c *fiber.Ctx, method, upgrade string) (*WebSessio
 	if !s.csrf(c, method, upgrade) {
 		return nil, webSessionError(c, 403, "csrf_rejected")
 	}
+	s.touch(session, now)
+	s.renewCookie(c, id, session)
 	return session, nil
 }
 
@@ -201,8 +246,13 @@ func RegisterWebSessions(app *fiber.App, d *Deps) {
 		if session == nil {
 			return err
 		}
-		c.Locals(webStreamSessionKey, &webStreamSession{session: session, now: s.now, afterFunc: s.streamAfterFunc})
+		c.Locals(webStreamSessionKey, &webStreamSession{session: session, store: s})
 		err = c.Next()
+		// Forwarders replace response headers and strip downstream session cookies.
+		// Restore only this store's renewal after they finish.
+		if renewal, ok := c.Locals("wts.cookie-renewal").(webSessionRenewal); ok {
+			setWebSessionCookie(c, renewal.id, renewal.expires)
+		}
 		if c.GetRespHeader(fiber.HeaderCacheControl) != "no-store, no-transform" {
 			c.Set(fiber.HeaderCacheControl, "no-store")
 		}
@@ -212,12 +262,19 @@ func RegisterWebSessions(app *fiber.App, d *Deps) {
 
 func setWebSessionCookie(c *fiber.Ctx, id string, expires time.Time) {
 	maxAge := int(webSessionTTL.Seconds())
+	if renewal, ok := c.Locals("wts.cookie-renewal").(webSessionRenewal); ok && id != "" {
+		maxAge = int(renewal.expires.Sub(renewal.now).Seconds())
+	}
 	if id == "" {
 		maxAge = -1
 		expires = time.Unix(1, 0)
 	}
-	c.Cookie(&fiber.Cookie{Name: WebSessionCookie, Value: id, Path: "/", Secure: true,
-		HTTPOnly: true, SameSite: "Strict", Expires: expires, MaxAge: maxAge})
+	// Fiber/fasthttp serializes only Max-Age when it is positive. Preserve both
+	// expiry attributes in the raw header, with exactly one cookie of this name.
+	cookie := &http.Cookie{Name: WebSessionCookie, Value: id, Path: "/", Secure: true,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: maxAge}
+	c.Response().Header.DelCookie(WebSessionCookie)
+	c.Response().Header.Add(fiber.HeaderSetCookie, cookie.String())
 }
 
 func (s *WebSessions) status(c *fiber.Ctx) error {
@@ -233,8 +290,9 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 		defer s.mu.Unlock()
 		s.prune(s.now())
 		if session := s.sessions[sha256.Sum256([]byte(id))]; present && session != nil {
+			s.renewCookie(c, id, session)
 			result["authenticated"] = true
-			result["expires_at"] = session.ExpiresAt.UTC().Format(time.RFC3339)
+			result["expires_at"] = session.expiry().UTC().Format(time.RFC3339)
 			return c.JSON(result)
 		}
 	}
@@ -320,9 +378,6 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	if subtle.ConstantTimeCompare(provided[:], expected[:]) != 1 {
 		return webSessionError(c, 401, "login_rejected")
 	}
-	if len(s.sessions) >= webSessionLimit && s.sessions[oldKey] == nil {
-		return webSessionError(c, 409, "session_limit_reached")
-	}
 	var random [32]byte
 	if _, err := io.ReadFull(s.random, random[:]); err != nil {
 		return webSessionError(c, 503, "web_auth_unavailable")
@@ -333,8 +388,20 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 		return webSessionError(c, 503, "web_auth_unavailable")
 	}
 	s.remove(oldKey)
+	if len(s.sessions) >= webSessionLimit {
+		var oldestKey [32]byte
+		var oldest *WebSession
+		for key, session := range s.sessions {
+			if oldest == nil || session.lastUsed.Before(oldest.lastUsed) ||
+				(session.lastUsed.Equal(oldest.lastUsed) && (session.createdAt.Before(oldest.createdAt) ||
+					(session.createdAt.Equal(oldest.createdAt) && bytes.Compare(key[:], oldestKey[:]) < 0))) {
+				oldestKey, oldest = key, session
+			}
+		}
+		s.remove(oldestKey)
+	}
 	done := make(chan struct{})
-	session := &WebSession{ExpiresAt: now.Add(webSessionTTL), Done: done, done: done}
+	session := &WebSession{ExpiresAt: now.Add(webSessionTTL), lastUsed: now, createdAt: now, cookieRenewedAt: now, Done: done, done: done}
 	s.sessions[keyHash] = session
 	setWebSessionCookie(c, id, session.ExpiresAt)
 	return c.JSON(fiber.Map{"authenticated": true, "expires_at": session.ExpiresAt.UTC().Format(time.RFC3339)})

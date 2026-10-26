@@ -29,7 +29,7 @@ function noticeText(view: WebSessionView): string {
   if (view.state === "ended") {
     if (view.reason === "unconfigured") return "운영자 비밀 설정이 필요합니다";
     if (view.reason === "logout") return "로그아웃되었습니다";
-    return "세션이 만료되었습니다";
+    return "세션이 종료되었습니다. 다시 로그인해 주세요.";
   }
   return "";
 }
