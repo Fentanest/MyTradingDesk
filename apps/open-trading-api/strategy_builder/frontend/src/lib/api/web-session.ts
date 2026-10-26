@@ -172,12 +172,15 @@ export function endWebSession(reason: WebSessionEndReason): void {
   publish({ state: "ended", reason });
 }
 
-function scheduleExpiryCheck(expiresAt: number | null): void {
+function scheduleExpiryCheck(expiresAt: number | null, failed = false): void {
   clearExpiryTimer();
   if (expiresAt === null || started === 0) return;
   // Check before the browser drops its cookie: a WS/SSE may have extended the
   // server session without an HTTP response capable of setting a cookie.
-  const delay = Math.min(Math.max(1_000, (expiresAt - Date.now()) / 2), MAX_TIMER_MS);
+  const remaining = expiresAt - Date.now();
+  // A stale public deadline or status outage must not cause a one-second loop.
+  const minimum = failed || remaining <= 0 ? 30_000 : 1_000;
+  const delay = Math.min(Math.max(minimum, remaining / 2), MAX_TIMER_MS);
   expiryTimer = setTimeout(() => {
     expiryTimer = null;
     void checkWebSession();
@@ -240,7 +243,7 @@ function runCheck(loggedOutElsewhere: boolean): Promise<void> {
     }
     if (next === null) {
       if (view.state === "checking") publish({ state: "unavailable" });
-      if (view.state === "authenticated") scheduleExpiryCheck(view.expiresAt);
+      if (view.state === "authenticated") scheduleExpiryCheck(view.expiresAt, true);
       return;
     }
     if (next.state === "ended") {

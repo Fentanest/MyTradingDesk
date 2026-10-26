@@ -130,8 +130,6 @@
       showForm("입력값을 확인하세요");
     } else if (response.status === 403) {
       showForm("접속 주소가 설정과 다릅니다");
-    } else if (response.status === 409) {
-      showForm("로그인 세션 수가 한도에 도달했습니다 · 다른 기기에서 로그아웃하세요");
     } else if (response.status === 503) {
       readStatus().then(function (state) {
         if (state && state.configured === false) showSetup();
