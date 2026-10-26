@@ -82,7 +82,7 @@ type Buyable = { amount: number | null; quantity: number | null; estimated?: boo
 type OrderState = {
   orderCapabilityKey?: string;
   orderCapability: OrderCapability | null;
-  panelVenue: { fingerprint: string; venue: string } | null;
+  panelVenue: { fingerprint: string; venue: string | null } | null;
   venueManual: boolean;
   venueInvalid: boolean;
   confirmation: Confirmation | null;
@@ -842,7 +842,10 @@ export function useDeskOrderController({
       const snapshot: OrderResolutionRequest = { operation: "new", market, stock_code: code, action: state.side, quantity, price: Math.round(requestPrice), order_type: state.priceType, requested_venue: venue };
       void previewOrder(snapshot, { ...requestOptions, signal: abort.signal }).then((resolution) => {
         if (!abort.signal.aborted) dispatch({ type: "patch", patch: { panelVenue: { fingerprint, venue: resolution.resolved_venue } } });
-      }).catch(() => { /* Submission performs the authoritative retry. */ });
+      }).catch(() => {
+        // 실패를 대기 상태로 남기지 않는다. 입력 변경·제출 시 기존 권위 조회는 유지한다.
+        if (!abort.signal.aborted) dispatch({ type: "patch", patch: { panelVenue: { fingerprint, venue: null } } });
+      });
     }, 250);
     return () => { window.clearTimeout(timer); abort.abort(); };
   }, [code, requestPrice, fingerprint, hydrated, market, quantity, requestOptions, state.orderCapability?.routing_mode, state.priceType, state.side, venue]);
@@ -1142,7 +1145,11 @@ export function useDeskOrderController({
     confirmResultUnlock,
     checkOrders,
     keyboardShortcutsEnabled: keyboardShortcuts !== false,
-    transmissionVenue: market === "us" ? (exchange ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : "") : state.orderCapability?.routing_mode === "sor_supported" ? (state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue : "서버 확인 중") : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
+    transmissionVenue: market === "us" ? (exchange ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : "") : state.orderCapability?.routing_mode === "sor_supported"
+      ? quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)
+        ? "주문 정보 입력 필요"
+        : state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue || "거래소 확인 실패" : "서버 확인 중"
+      : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
     setSide: (side) => dispatch({ type: "patch", patch: { side } }),
     retryReference: () => dispatch({ type: "patch", patch: { referenceRetry: state.referenceRetry + 1 } }),
     retryBuyable: () => dispatch({ type: "patch", patch: { buyableRetry: state.buyableRetry + 1 } }),

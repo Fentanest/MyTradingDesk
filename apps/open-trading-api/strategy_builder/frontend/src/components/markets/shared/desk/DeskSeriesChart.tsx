@@ -83,7 +83,7 @@ export function DeskSeriesChart({
       <div className="ds-fin-chart">
         <div className="ds-fin-axis" style={{ height }}>
           {[...ticks].reverse().map((t, i) => (
-            <span key={i} className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
+            <span key={i} className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
               {formatNumber(t, Math.abs(t) < 10 ? 1 : 0)}
             </span>
           ))}
@@ -148,7 +148,7 @@ export function DeskSeriesChart({
         <div className="ds-flow-axis" style={{ height: 16 }}>
           {labelIdx.map((i) => (
             <span key={i} className="ds-data-sm"
-                  style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-faint)" }}>
+                  style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-muted)" }}>
               {periods[i]}
             </span>
           ))}

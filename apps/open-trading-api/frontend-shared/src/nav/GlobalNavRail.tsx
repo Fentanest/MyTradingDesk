@@ -133,6 +133,7 @@ export const GlobalNavRail = memo(function GlobalNavRail({
           );
         })}
       </div>
+      <span className="ds-global-rail-scroll-hint" role="img" aria-label="메뉴를 좌우로 밀어 보세요" title="메뉴를 좌우로 밀어 보세요">↔</span>
       {footer ? <div className="ds-global-rail-footer">{footer}</div> : null}
     </nav>
   );

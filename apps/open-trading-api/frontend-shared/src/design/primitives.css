@@ -369,6 +369,7 @@ button.ds-global-rail-link {
   padding: var(--ds-space-xxs);
   border-top: 1px solid var(--ds-hairline);
 }
+.ds-global-rail-scroll-hint { display: none; }
 
 @media (max-width: 900px) {
   .ds-global-frame {
@@ -415,6 +416,16 @@ button.ds-global-rail-link {
     padding: 3px var(--ds-space-xxs);
     border-top: 0;
     border-left: 1px solid var(--ds-hairline);
+  }
+  /* 끝 흐림이 다음 항목의 빈 여백에 걸려도 가로 이동을 발견할 수 있게 한다. */
+  .ds-global-rail-scroll-hint {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    color: var(--ds-ink-muted);
+    font-size: 16px;
   }
   .ds-global-rail-link.is-active::before {
     top: auto;

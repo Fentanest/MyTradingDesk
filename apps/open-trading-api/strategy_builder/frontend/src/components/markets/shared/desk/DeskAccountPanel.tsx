@@ -49,7 +49,7 @@ export function DeskAccountPanel({
           계좌번호 {account.accountNo.replace(/.(?=.{4})/g, "*")}
         </span>
         <div className="ds-topbar-spacer" />
-        <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
+        <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
           계좌는 설정에서 변경할 수 있습니다.
         </span>
       </div>
