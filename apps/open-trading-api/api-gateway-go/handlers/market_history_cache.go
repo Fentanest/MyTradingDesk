@@ -229,7 +229,7 @@ func chartCacheDisplayNote(r chartCacheResponse) string {
 }
 
 // Cut only explicitly unverified entries, not dates before calendar coverage.
-// UN needs both venue calendars;
+// Before NXT launched, UN uses KRX alone (same boundary as core expectations).
 // period bars must not include an unverified prefix of their week/month/year.
 func chartVerifiedStart(reader LiveCalendarReader, venue, period string, start, end time.Time) time.Time {
 	// Admission readers deliberately hide unverified rows. The WTS snapshot
@@ -244,6 +244,9 @@ func chartVerifiedStart(reader LiveCalendarReader, venue, period string, start, 
 	}
 	for day := end; !day.Before(start); day = day.AddDate(0, 0, -1) {
 		for _, v := range venues {
+			if venue == "unified" && v == "nxt" && day.Before(time.Date(2025, 3, 4, 0, 0, 0, 0, time.UTC)) {
+				continue
+			}
 			if entry, exists := snapshot[[3]string{"kr", v, day.Format("20060102")}]; exists && entry.State == calendarUnverified {
 				start = day.AddDate(0, 0, 1)
 				// Advance to a whole period only when the calendar cut the window.

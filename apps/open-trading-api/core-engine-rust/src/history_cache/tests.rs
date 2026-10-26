@@ -6,6 +6,71 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[tokio::test]
+async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {
+    use axum::{extract::Query, routing::get, Router};
+    use serde_json::json;
+    let root = FixtureRoot::new();
+    for (tf, dates, from, to, as_of, narrow) in [
+        ("M", vec!["20260529", "20260630", "20260731", "20260831"],
+            "2026-05-01", "2026-08-31", "2026-09-01T00:00:00Z", "2026-08-01"),
+        ("Y", vec!["20241231", "20251231", "20261026"],
+            "2024-01-01", "2026-10-26", "2026-10-26T12:00:00Z", "2025-01-01"),
+    ] {
+        let omitted = Arc::new(std::sync::Mutex::new(String::new()));
+        let omit = omitted.clone();
+        // KIS raw probes omit the first window bucket. A physical period-end
+        // anchor used directly as FROM therefore cannot verify that anchor.
+        let app = Router::new().route(
+            "/internal/candle-ingestion/history-cache/:symbol",
+            get(move |Query(q): Query<std::collections::HashMap<String, String>>| {
+                let omit = omit.lock().unwrap().clone();
+                let tf = crate::candle_expectations::Timeframe::parse(tf).unwrap();
+                let start = NaiveDate::parse_from_str(&q["from"], "%Y%m%d").unwrap();
+                let first_end = tf.bounds(start).unwrap().1.format("%Y%m%d").to_string();
+                let rows: Vec<_> = dates.iter().filter(|d|
+                    **d > first_end.as_str() && **d <= q["to"].as_str() && **d != omit
+                ).map(|d| json!({"stck_bsop_date":d, "stck_oprc":"100",
+                    "stck_hgpr":"101", "stck_lwpr":"99", "stck_clpr":"100",
+                    "acml_vol":"10", "flng_cls_code":"00"})).collect();
+                async move { Json(json!({"rt_cd":"0", "output2":rows})) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), calendar: None,
+            gateway: format!("http://{}", listener.local_addr().unwrap()),
+            coordinator: None, deadline: None };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut r = request(tf);
+        r.from = from.parse().unwrap(); r.to = to.parse().unwrap();
+        r.as_of = as_of.parse().unwrap(); r.min_bars = 1;
+        let cold = read(root.root(), &r, &mut p).await.unwrap();
+        assert_eq!(cold.health, Health::Healthy, "{tf}: {:?}", cold.reason);
+        assert_eq!(cold.bars.len(), if tf == "M" { 4 } else { 3 });
+        r.from = narrow.parse().unwrap();
+        for _ in 0..2 {
+            let warm = read(root.root(), &r, &mut p).await.unwrap();
+            assert_eq!(warm.health, Health::Healthy, "{tf}: {:?}", warm.reason);
+            assert_eq!(warm.provider_calls, 1);
+            assert!(!warm.discarded && warm.verified);
+            assert_eq!(warm.bars.len(), if tf == "M" { 1 } else { 2 });
+        }
+        if tf == "M" {
+            *omitted.lock().unwrap() = "20260731".into();
+            let absent = read(root.root(), &r, &mut p).await.unwrap();
+            assert_eq!(absent.reason.as_deref(), Some("overlap_verification_unavailable"));
+            assert!(!absent.verified);
+            // Wider transport does not suppress a genuinely missing inner month.
+            *omitted.lock().unwrap() = "20260630".into();
+            r.key.symbol = "000660".into(); r.from = from.parse().unwrap();
+            let gap = read(root.root(), &r, &mut p).await.unwrap();
+            assert_eq!(gap.health, Health::Gap);
+            assert!(gap.continuity.iter().any(|c| c.state == Health::Gap));
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn live2_kis_opening_cursor_repeat_ends_without_hiding_conflicts() {
     use axum::{extract::Query, routing::get, Router};
     use serde_json::json;

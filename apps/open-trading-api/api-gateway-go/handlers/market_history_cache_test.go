@@ -356,14 +356,19 @@ func TestLive2F1DefaultWindowStopsAtAxisUnverifiedCalendar(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ venue, period, want string }{
-		{"krx", "D", "2024-02-01"}, {"nxt", "D", "2025-03-04"}, {"unified", "D", "2025-03-04"},
-		{"krx", "M", "2024-02-01"}, {"nxt", "M", "2025-04-01"}, {"unified", "M", "2025-04-01"},
-		{"krx", "Y", "2025-01-01"}, {"nxt", "Y", "2026-01-01"}, {"unified", "Y", "2026-01-01"},
+		{"krx", "D", "2024-02-01"}, {"nxt", "D", "2025-03-04"}, {"unified", "D", "2024-02-01"},
+		{"krx", "M", "2024-02-01"}, {"nxt", "M", "2025-04-01"}, {"unified", "M", "2024-02-01"},
+		{"krx", "Y", "2025-01-01"}, {"nxt", "Y", "2026-01-01"}, {"unified", "Y", "2025-01-01"},
 	} {
 		got := chartVerifiedStart(reader, tc.venue, tc.period, first, end).Format("2006-01-02")
 		if got != tc.want {
 			t.Fatalf("%s/%s start=%s want=%s", tc.venue, tc.period, got, tc.want)
 		}
+	}
+	// Launch-day uncertainty still cuts UN; only the prelaunch NXT rows differ.
+	reader[[3]string{"kr", "nxt", "20250304"}] = marketCalendarLedgerEntry{State: calendarUnverified}
+	if got := chartVerifiedStart(reader, "unified", "M", first, end).Format("2006-01-02"); got != "2025-04-01" {
+		t.Fatalf("postlaunch UN must retain NXT guard: %s", got)
 	}
 	if got := chartCacheDisplayNote(chartCacheResponse{Health: "unverified", Reason: "calendar_unverified"}); got != "장 달력 확인 중" {
 		t.Fatal(got)

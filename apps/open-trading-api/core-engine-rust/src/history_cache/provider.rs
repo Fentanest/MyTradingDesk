@@ -254,6 +254,20 @@ impl BrokerProvider {
                     }),
                 )
             };
+            // KIS can omit the first M/Y bucket of a date window, including
+            // a saved last-trading-date overlap anchor. Request its preceding
+            // whole period; normalize/response filtering retain the original
+            // window and all overlap/continuity checks. Keep the page limit.
+            let supply_start = if !index && matches!(r.key.timeframe.as_str(), "M" | "Y") {
+                let tf = crate::candle_expectations::Timeframe::parse(&r.key.timeframe)
+                    .map_err(|_| Failure::invalid())?;
+                let first = tf.bounds(start).map_err(|_| Failure::invalid())?.0;
+                let previous = first.pred_opt().ok_or_else(Failure::invalid)?;
+                tf.bounds(previous).map_err(|_| Failure::invalid())?.0
+                    .max(end - chrono::Duration::days(7300))
+            } else {
+                start
+            };
             let mut at = "235959".to_string();
             loop {
                 if (minute && !index && *calls >= MAX_CALLS)
@@ -273,7 +287,7 @@ impl BrokerProvider {
                     return Ok(batch);
                 }
                 let payload = match self
-                    .within_budget(self.kis_page(r, start, end, &at, calls))
+                    .within_budget(self.kis_page(r, supply_start, end, &at, calls))
                     .await
                 {
                     Ok(result) => result?,
