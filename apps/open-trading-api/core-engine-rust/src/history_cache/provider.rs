@@ -211,6 +211,14 @@ impl BrokerProvider {
         let mut batch = Batch::default();
         let minute = r.key.timeframe.ends_with('m');
         let index = r.key.index();
+        // Restrict the observed clamp exception to before the contract's first
+        // candle. A repeated midday page remains an invalid cursor. Special
+        // delayed openings are conservative failures, not silently accepted.
+        let opening = if minute && !index {
+            let contract = crate::calendar_contract::Contract::load().map_err(|_| Failure::invalid())?;
+            let axis = if r.key.axis == "J" { "krx" } else { "nxt" };
+            contract.axes.get(axis).and_then(|windows| windows.iter().filter(|w| w.emission != "None").map(|w| w.start).min())
+        } else { None };
         let mut end = r.to;
         loop {
             let start = if minute {
@@ -330,7 +338,10 @@ impl BrokerProvider {
                 // wholly AFTER the requested cursor ends this day's walk. The
                 // insert checks above still reject changed OHLCV/schema, and
                 // calendar normalization still identifies missing session slots.
-                if d == end && t > at
+                let cursor_seconds = chrono::NaiveTime::parse_from_str(&at, "%H%M%S")
+                    .map(|t| chrono::Timelike::num_seconds_from_midnight(&t) as i64)
+                    .map_err(|_| Failure::invalid())?;
+                if d == end && t > at && opening.is_some_and(|open| cursor_seconds < open)
                     && batch.bars.len() + batch.absences.len() == rows_before
                 {
                     break;

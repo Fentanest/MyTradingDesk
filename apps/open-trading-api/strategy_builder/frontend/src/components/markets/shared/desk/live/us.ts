@@ -116,7 +116,7 @@ import {
   type RelativeStrengthPeriod,
 } from "./relative-strength";
 import { fetchRelativeStrengthIndex } from "./relative-strength-source";
-import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
+import { US_CHART_HTTP_TIMEOUT_MS, waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
 import {
   errorMessage,
   nowTimeLabel,
@@ -339,7 +339,7 @@ async function loadUsChart(
   // An expired F is purged from this layer too (monotonic, rewind-proof).
   if (cached && !sessionFormingCacheUsable(cached.forming)) chartCache.delete(key);
   // 공유 HTTP는 개별 도메인의 signal에 소유권을 주지 않는다. 요청 자체는 독립
-  // 20초 타이머가 끊고, 각 소비자는 아래 waitForDeskRequest로 자기 대기만 끝낸다.
+  // 40초 타이머가 끊고, 각 소비자는 아래 waitForDeskRequest로 자기 대기만 끝낸다.
   const restorePrior = () => {
     if (chartCache.get(key)?.promise !== promise) return;
     if (cached && sessionFormingCacheUsable(cached.forming)) chartCache.set(key, cached);
@@ -367,6 +367,7 @@ async function loadUsChart(
       },
       { signal },
     ),
+    US_CHART_HTTP_TIMEOUT_MS,
   )
     .then((series) => {
       const periodic = periodicOutcome(series.deskChart?.periodicCheck, validation,

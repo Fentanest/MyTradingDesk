@@ -53,3 +53,10 @@ test("SW-P14-F2 blocked averages are unchecked while volume and saved preference
  assert.equal(indexDataNotice("데이터 없음",true),"데이터 없음");
  assert.equal(indexDataNotice("network error",true),"조회 실패");
 });
+
+test("LIVE2-F1 supplier minute absence explains the daily alternative", () => {
+  const note = "공급사 분봉 미제공 · 일봉을 선택하세요";
+  assert.equal(indexDataNotice(undefined, true, true), "불러오는 중");
+  assert.equal(indexDataNotice(note, true), note);
+  assert.equal(indexDataNotice("network failure", true), "조회 실패");
+});

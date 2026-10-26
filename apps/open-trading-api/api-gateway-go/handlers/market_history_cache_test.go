@@ -43,7 +43,7 @@ func p3cPinnedDeps(url string) *Deps {
 	return &Deps{RustEngine: url, OrderAuthority: &OrderAuthority{Now: func() time.Time { return p3cPinnedNow }}}
 }
 
-func TestLive2DailyDeskRequestsYearsAndPreservesExplicitRange(t *testing.T) {
+func TestLive2DailyDeskRequestsMA240WindowAndPreservesExplicitRange(t *testing.T) {
 	var starts []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -64,7 +64,7 @@ func TestLive2DailyDeskRequestsYearsAndPreservesExplicitRange(t *testing.T) {
 			t.Fatal(failure)
 		}
 	}
-	if len(starts) != 2 || starts[0] != "2022-10-27" || starts[1] != "2026-10-01" {
+	if len(starts) != 2 || starts[0] != "2025-03-05" || starts[1] != "2026-10-01" {
 		t.Fatalf("daily windows = %v", starts)
 	}
 }
@@ -326,5 +326,49 @@ func TestReviewP3CDateLabelBeforeNine(t *testing.T) {
 	t.Logf("as_of=%s date_label=%s error=%q rows=%d", now.Format(time.RFC3339), time.Unix(ts, 0).UTC().Format(time.RFC3339), why, len(out.Bars))
 	if why != "" || len(out.Bars) != 1 {
 		t.Error("valid request-time NX daily date label must survive 08:30 KST")
+	}
+}
+
+func TestLive2F1DefaultWindowStopsAtAxisUnverifiedCalendar(t *testing.T) {
+	raw, err := os.ReadFile("testdata/live2-calendar-unverified.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		From, To   string
+		Unverified map[string][]string
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := time.Parse("2006-01-02", fixture.From)
+	end, _ := time.Parse("2006-01-02", fixture.To)
+	reader := wtsCalendarSnapshot{}
+	for day := first; !day.After(end); day = day.AddDate(0, 0, 1) {
+		for _, venue := range []string{"krx", "nxt"} {
+			state := calendarConfirmedClosed
+			bounds := fixture.Unverified[venue]
+			date := day.Format("2006-01-02")
+			if date >= bounds[0] && date <= bounds[1] {
+				state = calendarUnverified
+			}
+			reader[[3]string{"kr", venue, day.Format("20060102")}] = marketCalendarLedgerEntry{State: state}
+		}
+	}
+	for _, tc := range []struct{ venue, period, want string }{
+		{"krx", "D", "2024-02-01"}, {"nxt", "D", "2025-03-04"}, {"unified", "D", "2025-03-04"},
+		{"krx", "M", "2024-02-01"}, {"nxt", "M", "2025-04-01"}, {"unified", "M", "2025-04-01"},
+		{"krx", "Y", "2025-01-01"}, {"nxt", "Y", "2026-01-01"}, {"unified", "Y", "2026-01-01"},
+	} {
+		got := chartVerifiedStart(reader, tc.venue, tc.period, first, end).Format("2006-01-02")
+		if got != tc.want {
+			t.Fatalf("%s/%s start=%s want=%s", tc.venue, tc.period, got, tc.want)
+		}
+	}
+	if got := chartCacheDisplayNote(chartCacheResponse{Health: "unverified", Reason: "calendar_unverified"}); got != "장 달력 확인 중" {
+		t.Fatal(got)
+	}
+	if got := chartCacheDisplayNote(chartCacheResponse{Health: "provider_not_provided", Verified: true, Bars: []chartCacheBar{{}}}); got != "일부 데이터 없음" {
+		t.Fatal(got)
 	}
 }

@@ -73,7 +73,7 @@ import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
 import { useQuoteOnlyStream } from "./useQuoteOnlyStream";
-import { DESK_HTTP_TIMEOUT_MS, withDeskRequestTimeout } from "./request-timeout";
+import { DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import {
   candleAuthorityBlockKey,
@@ -892,7 +892,8 @@ export function useDeskLiveData({
           }).catch(() => { /* The adapter returns an empty indication on lookup failure. */ });
         }
         try {
-          const patch = await withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }));
+          const patch = await withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }),
+            deskDomainTimeoutMs(adapter.market, domain));
           const current = makeCtx();
           if (!scopeCurrent() || !responseStillCurrent(
             { code: context.code, session: responseSession(context), generation },
@@ -1003,10 +1004,11 @@ export function useDeskLiveData({
   // normally; a poll or authority refresh does not reset this display deadline.
   useEffect(() => {
     if (!enabled) return;
-    const timer = window.setTimeout(() => setStatus(prev => {
+    const limits = market === "us" ? [DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS] : [DESK_HTTP_TIMEOUT_MS];
+    const timers = limits.map(limit => window.setTimeout(() => setStatus(prev => {
       const next = { ...prev };
       for (const domain of Object.keys(next) as DeskLiveDomain[]) {
-        if (next[domain].origin !== "live" && !next[domain].error) {
+        if (deskDomainTimeoutMs(market, domain) === limit && next[domain].origin !== "live" && !next[domain].error) {
           // 이 화면은 웹 로그인 뒤에만 열린다. 여기의 미인증은 증권사 인증이다.
           next[domain] = { origin: "sample", error: domain === "account" && !authenticated
             ? "증권사 인증 전이라 계좌를 불러오지 못했습니다. 설정의 시세 인증을 눌러 주세요."
@@ -1014,8 +1016,8 @@ export function useDeskLiveData({
         }
       }
       return next;
-    }), DESK_HTTP_TIMEOUT_MS);
-    return () => window.clearTimeout(timer);
+    }), limit));
+    return () => timers.forEach(timer => window.clearTimeout(timer));
   }, [market, code, enabled, authenticated]);
 
   /**

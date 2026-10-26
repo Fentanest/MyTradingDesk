@@ -284,18 +284,19 @@ async function fetchStoreOverseasIndexSeries(
   timeframe: string,
   count: number,
 ): Promise<{ candles: StoreIndexCandle[]; stale: boolean; reason?: string }> {
+  const noData = timeframe.endsWith("m") ? "공급사 분봉 미제공 · 일봉을 선택하세요" : "데이터 없음";
   const params = new URLSearchParams({ timeframe, count: String(count) });
   const response = await apiGet<StoreIndexSeriesResponse>(
     `/api/overseas-stock/quote/index-series/${encodeURIComponent(code)}?${params.toString()}`,
   ).catch((error: unknown) => {
-    if (asRecord(asRecord(error)?.payload)?.series_status === "no_data") throw new Error("데이터 없음");
+    if (asRecord(asRecord(error)?.payload)?.series_status === "no_data") throw new Error(noData);
     throw error;
   });
   const display = response.stale === true && Array.isArray(response.display_bars) && response.display_bars.length > 0;
   const candles = display ? response.display_bars : response.candles;
   if ((response.unavailable && !display) || !Array.isArray(candles)) {
     throw new Error(
-      response.series_status === "no_data" ? "데이터 없음" : response.unavailable_reason || "지수 조회 실패",
+      response.series_status === "no_data" ? noData : response.unavailable_reason || "지수 조회 실패",
     );
   }
   const points = candles.map((raw) => {
@@ -476,8 +477,8 @@ export async function fetchOverseasTile(
     chartDataAsOf: chartDateLabel,
     chartFreshness: hasChart ? stored?.stale ? "stale" : "fresh" : "unavailable",
     chartStaleReason: stored?.reason,
-    chartError: hasChart ? undefined : seriesResult.status === "rejected" && seriesResult.reason?.message === "데이터 없음"
-      ? "데이터 없음" : "지수 시계열을 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    chartError: hasChart ? undefined : seriesResult.status === "rejected" && ["데이터 없음", "공급사 분봉 미제공 · 일봉을 선택하세요"].includes(seriesResult.reason?.message)
+      ? seriesResult.reason.message : "지수 시계열을 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
   };
 }
 

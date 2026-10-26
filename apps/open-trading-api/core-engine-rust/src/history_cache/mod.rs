@@ -221,6 +221,14 @@ struct Saved {
     bars: Vec<Candle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_before: Option<NaiveDate>,
+    // Completed KR stock D query prefix. Missing pre-listing dates are not
+    // gaps; old snapshots without this proof must perform one full read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    covered_from: Option<NaiveDate>,
+    // Keep previously observed availability even after adjustment invalidates
+    // prices, so a newly missing oldest row cannot become "pre-listing".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_supplied_ts: Option<i64>,
 }
 #[derive(Clone, Debug)]
 struct Expected {
@@ -608,7 +616,10 @@ async fn read_for_consumer<P: provider::Provider>(
                 })).collect();
         }
     }
+    let known_first = saved.as_ref().and_then(|s| s.first_supplied_ts.or_else(|| s.bars.first().map(|c| c.ts)));
     let pending_before = saved.as_ref().and_then(|s| s.pending_before);
+    let stock_daily = request.key.market == "kr" && !request.key.index() && request.key.timeframe == "D";
+    let prefix_covered = |s: &Saved| stock_daily && s.covered_from.is_some_and(|from| from <= request.from);
     let mut query = request.clone();
     if let Some(first) = anchors.last() {
         // On a warm covered range fetch only the tail plus its two overlap bars.
@@ -617,7 +628,7 @@ async fn read_for_consumer<P: provider::Provider>(
             || saved.as_ref().is_some_and(|s| {
                 // Calendar coverage alone cannot prove the older provider-only
                 // prefix of a newly enlarged warmup request. Re-read that range.
-                (request.from >= response.continuity_from.expect("calendar start")
+                (prefix_covered(s) || request.from >= response.continuity_from.expect("calendar start")
                     || (watch_bot
                         && request.key.timeframe.ends_with('m')
                         && s.bars.len() == MAX_BARS)
@@ -627,7 +638,8 @@ async fn read_for_consumer<P: provider::Provider>(
                     && calendar
                         .iter()
                         .filter(|e| e.state == PeriodState::Closed)
-                        .all(|e| s.bars.iter().any(|c| c.ts == e.ts))
+                        .all(|e| s.bars.iter().any(|c| c.ts == e.ts)
+                            || (prefix_covered(s) && known_first.is_some_and(|first| e.ts < first)))
             })
         {
             query.from = first_date.min(request.to);
@@ -726,6 +738,11 @@ async fn read_for_consumer<P: provider::Provider>(
     }
     response.provider_calls = calls;
     let pending_before = batch.pending_before;
+    let covered_from = if stock_daily && pending_before.is_none() {
+        Some(saved.as_ref().and_then(|s| s.covered_from).map_or(if response.discarded { request.from } else { query.from }, |old| old.min(query.from)))
+    } else {
+        None
+    };
     let mut merged: BTreeMap<i64, Candle> = saved
         .map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect())
         .unwrap_or_default();
@@ -769,9 +786,14 @@ async fn read_for_consumer<P: provider::Provider>(
         merged.remove(ts);
     }
     let first_supplied = merged.keys().next().copied();
+    let first_supplied_ts = match (known_first, first_supplied) {
+        (Some(old), Some(new)) => Some(old.min(new)),
+        (old, new) => old.or(new),
+    };
     for e in &calendar {
-        if watch_bot && !request.key.index() && pending_before.is_none()
-            && first_supplied.is_some_and(|first| e.ts < first)
+        if (watch_bot || (stock_daily && covered_from.is_some_and(|from| from <= request.from)))
+            && !request.key.index() && pending_before.is_none()
+            && first_supplied_ts.is_some_and(|first| e.ts < first)
         {
             continue; // stock pre-listing; an index's expired supply window is missing history
         }
@@ -863,6 +885,8 @@ async fn read_for_consumer<P: provider::Provider>(
             key: request.key.clone(),
             bars,
             pending_before,
+            covered_from,
+            first_supplied_ts,
         },
     )?;
     Ok(response)

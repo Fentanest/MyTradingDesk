@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
+import { deskDomainTimeoutMs, US_CHART_HTTP_TIMEOUT_MS, waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
 
 test("타임아웃 reject 뒤 runDomain 형태의 inFlight 잠금이 해제된다", async () => {
   let inFlight = false;
@@ -58,4 +58,20 @@ test("abort된 소비자는 공유 요청의 늦은 결과로 상태를 오염�
   await consumer;
   assert.equal(state, "initial");
   assert.equal(await shared, "stale");
+});
+
+test("LIVE2-F1 all US daily consumers wait past the gateway without early failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const domain of ["candles", "intraday", "technical"]) {
+    assert.equal(deskDomainTimeoutMs("us", domain), US_CHART_HTTP_TIMEOUT_MS);
+    assert.ok(deskDomainTimeoutMs("us", domain) > 35_000);
+  }
+  assert.equal(deskDomainTimeoutMs("kr", "candles"), 20_000);
+  assert.equal(deskDomainTimeoutMs("us", "quote"), 20_000);
+  let resolve!: (value: string) => void;
+  const request = withDeskRequestTimeout(undefined, () => new Promise<string>(r => { resolve = r; }), deskDomainTimeoutMs("us", "candles"));
+  t.mock.timers.tick(32_000);
+  resolve("first-entry success");
+  assert.equal(await request, "first-entry success");
+  t.mock.timers.reset();
 });

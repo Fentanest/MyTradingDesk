@@ -5,6 +5,7 @@ import {
   fetchCachedIndexSeries,
   fetchDomesticDailySeries,
   fetchDomesticTile,
+  fetchOverseasTile,
   MAJOR_INDICES,
 } from "./indices-data";
 
@@ -170,4 +171,16 @@ test("UI-059 only a server-verified complete domestic session enables today's ch
       assert.equal(tile.price, 6035.35);
     });
   }
+});
+
+test("LIVE2-F1 provider no_data keeps quote and offers daily bars", async () => {
+  const def = MAJOR_INDICES.find(item => item.code === "SPX")!;
+  await withFetch(url => url.includes("index-series")
+    ? { unavailable: true, series_status: "no_data" }
+    : { data: { t3521OutBlock: { close: "6000", date: "20261023", change: "1", diff: "0.1" } } }, async () => {
+      const tile = await fetchOverseasTile(def);
+      assert.equal(tile.price, 6000);
+      assert.equal(tile.points.length, 0);
+      assert.equal(tile.chartError, "공급사 분봉 미제공 · 일봉을 선택하세요");
+    });
 });

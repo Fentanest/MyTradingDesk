@@ -1,6 +1,7 @@
 /** 오류 원문은 거래 화면에 노출하지 않고 데이터 부재의 이유만 안내한다. */
-export function indexDataNotice(reason: string | undefined, intraday: boolean): string {
-  void intraday;
+export function indexDataNotice(reason: string | undefined, intraday: boolean, loading = false): string {
+  if (loading) return "불러오는 중";
+  if (intraday && reason === "공급사 분봉 미제공 · 일봉을 선택하세요") return reason;
   return reason && reason !== "데이터 없음" ? "조회 실패" : "데이터 없음";
 }
 import type { TileSnapshot } from "@/lib/boards/indices-data";

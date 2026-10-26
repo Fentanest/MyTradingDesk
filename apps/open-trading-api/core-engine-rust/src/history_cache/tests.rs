@@ -83,7 +83,7 @@ async fn sw_p14_expired_index_window_starts_fresh_and_keeps_missing_days_blocked
     });
     assert_eq!(old.bars.len(), 77);
     save(&root.root.join("history-cache"), &root.path(&r.key), &Saved {
-        key: r.key.clone(), bars: old.bars.into_values().collect(), pending_before: None,
+        key: r.key.clone(), bars: old.bars.into_values().collect(), pending_before: None, covered_from: None, first_supplied_ts: None,
     }).unwrap();
     let supply = || {
         let mut batch = sw_p14_index_minutes("20", 0);
@@ -1777,4 +1777,43 @@ async fn p8_r3c_native_index_five_minutes_covers_today_and_rejects_gap() {
             grid.len()
         );
     }
+}
+
+#[tokio::test]
+async fn live2_f1_new_listing_prefix_is_normal_and_warm_read_only_fetches_tail() {
+    let root = FixtureRoot::new();
+    let r = request("D");
+    let listing = "2026-09-30".parse::<NaiveDate>().unwrap().and_hms_opt(0,0,0).unwrap().and_utc().timestamp();
+    let supply = || { let mut b = full(root.root(), &r); b.bars.retain(|ts,_| *ts >= listing); b };
+    let mut p = Fixture::new(vec![Ok(supply()), Ok(supply()), Ok(supply())]);
+    let first = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(first.health, Health::Healthy);
+    assert_eq!(first.bars.len(), 3);
+    assert!(first.continuity.iter().all(|c| c.ts >= listing && c.state == Health::Healthy));
+    let second = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(second.health, Health::Healthy);
+    assert_eq!(second.provider_calls, 1);
+    assert_eq!(p.requests[1].from.to_string(), "2026-10-01");
+    let mut wider = r.clone(); wider.from = "2026-09-25".parse().unwrap();
+    read(root.root(), &wider, &mut p).await.unwrap();
+    assert_eq!(p.requests[2].from, wider.from, "unqueried prefix must be fetched");
+}
+
+#[tokio::test]
+async fn live2_f1_kis_repeated_midday_page_is_rejected() {
+    use axum::{routing::get, Router};
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol",get(|| async {
+        Json(serde_json::json!({"rt_cd":"0", "output2":[{
+            "stck_bsop_date":"20261026", "stck_cntg_hour":"120000",
+            "stck_oprc":"100", "stck_hgpr":"101", "stck_lwpr":"99", "stck_prpr":"100", "cntg_vol":"10"
+        }]}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator:None, deadline:None };
+    let server = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
+    let mut r = request("1m"); r.from = "2026-10-26".parse().unwrap(); r.to = r.from;
+    let mut calls=0;
+    assert_eq!(p.fetch(&r,&mut calls).await.err().unwrap().reason,"provider_response_invalid");
+    assert_eq!(calls,2);
+    server.abort();
 }
