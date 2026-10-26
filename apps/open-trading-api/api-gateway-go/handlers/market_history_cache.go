@@ -84,8 +84,9 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 	if err != nil {
 		return out, "조회 종료일 오류"
 	}
-	// Bounded display windows, within the P3-a 2048-bar thin-cache limit.
-	days := 60
+	// About 400 trading days: 239 MA240 warmup bars + about 160 visible bars.
+	// Bound this further by each axis's verified calendar below.
+	days := 600
 	if strings.HasSuffix(period, "m") {
 		days = 1
 	}
@@ -100,6 +101,14 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 	start, err := chartDate(from, end.AddDate(0, 0, -days))
 	if err != nil {
 		return out, "조회 시작일 오류"
+	}
+	if from == "" && !strings.HasSuffix(period, "m") {
+		if reader, readErr := NewWTSCalendar(d.DataRoot).sessionSnapshot(); readErr == nil {
+			start = chartVerifiedStart(reader, venue, period, start, end)
+			if start.After(end) {
+				return chartCacheResponse{Bars: []chartCacheBar{}, Health: "unverified", Reason: "calendar_unverified"}, ""
+			}
+		}
 	}
 
 	// A weekend/holiday must retain recent trading history. Use the existing
@@ -207,10 +216,50 @@ func chartCacheDisplayNote(r chartCacheResponse) string {
 	if r.Verified && r.Health == "healthy" {
 		return ""
 	}
-	if r.Health == "gap" {
+	if r.Health == "gap" || (r.Health == "provider_not_provided" && len(r.Bars) > 0) {
 		return "일부 데이터 없음"
 	}
+	if r.Health == "provider_not_provided" {
+		return "공급사 데이터 없음"
+	}
+	if strings.HasPrefix(r.Reason, "calendar_") {
+		return "장 달력 확인 중"
+	}
 	return "조회 실패"
+}
+
+// Cut only explicitly unverified entries, not dates before calendar coverage.
+// Before NXT launched, UN uses KRX alone (same boundary as core expectations).
+// period bars must not include an unverified prefix of their week/month/year.
+func chartVerifiedStart(reader LiveCalendarReader, venue, period string, start, end time.Time) time.Time {
+	// Admission readers deliberately hide unverified rows. The WTS snapshot
+	// retains the distinction between an absent date and an explicit rejection.
+	snapshot, ok := reader.(wtsCalendarSnapshot)
+	if !ok {
+		return start
+	}
+	venues := []string{venue}
+	if venue == "unified" {
+		venues = []string{"krx", "nxt"}
+	}
+	for day := end; !day.Before(start); day = day.AddDate(0, 0, -1) {
+		for _, v := range venues {
+			if venue == "unified" && v == "nxt" && day.Before(time.Date(2025, 3, 4, 0, 0, 0, 0, time.UTC)) {
+				continue
+			}
+			if entry, exists := snapshot[[3]string{"kr", v, day.Format("20060102")}]; exists && entry.State == calendarUnverified {
+				start = day.AddDate(0, 0, 1)
+				// Advance to a whole period only when the calendar cut the window.
+				for !start.After(end) && ((period == "W" && start.Weekday() != time.Monday) ||
+					(period == "M" && start.Day() != 1) ||
+					(period == "Y" && (start.Month() != time.January || start.Day() != 1))) {
+					start = start.AddDate(0, 0, 1)
+				}
+				return start
+			}
+		}
+	}
+	return start
 }
 func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 	f := engineSeriesFacts{CurrentBarState: "not_expected", StateAsOf: r.AsOf, CurrentBarSource: "history-cache:KIS", ProviderFinality: "unknown", ExpectedSourceAxis: expectedDomesticAxis(venueForMarket(r.Key.Axis))}

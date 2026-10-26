@@ -129,7 +129,7 @@ test("SW-P14-F2 HTTP business no-data is distinct from transport failure", async
   for(const status of ["no_data","query_failed"]) {
    globalThis.fetch=(async input=>new Response(JSON.stringify(String(input).includes("index-quote")?usQuote:{unavailable:true,series_status:status,candles:[]}),{status:String(input).includes("index-quote")?200:503,headers:{"content-type":"application/json"}})) as typeof fetch;
    const p=await fetchOverseasTile(MAJOR_INDICES[3]);assert.equal(p.points.length,0);
-   if(status==="no_data")assert.equal(p.chartError,"데이터 없음");else assert.match(p.chartError!,/지수 시계열/);
+   if(status==="no_data")assert.equal(p.chartError,"공급사 분봉 미제공 · 일봉을 선택하세요");else assert.match(p.chartError!,/지수 시계열/);
   }
  } finally {globalThis.fetch=prior;}
 });

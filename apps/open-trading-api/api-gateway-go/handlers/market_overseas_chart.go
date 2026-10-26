@@ -226,9 +226,10 @@ type overseasChartEngineResponse struct {
 }
 
 const (
-	// overseasChartEngineTimeout: 코어엔진 대기 상한. 코어엔진 자체 LS 예산이
-	// 분봉 12초라 그보다 넉넉해야 "예산 초과" 사유가 여기까지 올라온다.
-	overseasChartEngineTimeout = 20 * time.Second
+	// The daily history walk (18s) and the current-session display leg (12s)
+	// run sequentially. Leave response/transport margin for both; the former
+	// 20s limit could discard successful history while the display leg finished.
+	overseasChartEngineTimeout = 35 * time.Second
 	// 캐시 TTL 은 더 이상 분봉/일봉 두 갈래가 아니다 — "이 응답이 앞으로 변할 수
 	// 있는가"로 등급을 나눈다(market_overseas_chart_cache.go
 	// `overseasChartCachePlanFor`). 종전 30초/5분 고정은 LS 공급이 멈춘 주 58시간

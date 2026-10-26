@@ -42,6 +42,32 @@ var p3cPinnedNow = time.Date(2026, 10, 21, 11, 0, 0, 0, kstZone)
 func p3cPinnedDeps(url string) *Deps {
 	return &Deps{RustEngine: url, OrderAuthority: &OrderAuthority{Now: func() time.Time { return p3cPinnedNow }}}
 }
+
+func TestLive2DailyDeskRequestsMA240WindowAndPreservesExplicitRange(t *testing.T) {
+	var starts []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key  chartCacheKey `json:"key"`
+			From string        `json:"from"`
+			AsOf string        `json:"as_of"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Fatal(err)
+		}
+		starts = append(starts, in.From)
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Verified: true, Health: "healthy", Bars: []chartCacheBar{}})
+	}))
+	defer server.Close()
+	for _, from := range []string{"", "20261001"} {
+		_, failure := fetchChartCache(p3cPinnedDeps(server.URL), "005930", "krx", "D", from, "20261026", false, p3cPinnedNow)
+		if failure != "" {
+			t.Fatal(failure)
+		}
+	}
+	if len(starts) != 2 || starts[0] != "2025-03-05" || starts[1] != "2026-10-01" {
+		t.Fatalf("daily windows = %v", starts)
+	}
+}
 func p3cBar(ts int64, v float64, state string) chartCacheBar {
 	var b chartCacheBar
 	b.Candle.Ts = ts
@@ -300,5 +326,73 @@ func TestReviewP3CDateLabelBeforeNine(t *testing.T) {
 	t.Logf("as_of=%s date_label=%s error=%q rows=%d", now.Format(time.RFC3339), time.Unix(ts, 0).UTC().Format(time.RFC3339), why, len(out.Bars))
 	if why != "" || len(out.Bars) != 1 {
 		t.Error("valid request-time NX daily date label must survive 08:30 KST")
+	}
+}
+
+func TestLive2F1DefaultWindowStopsAtAxisUnverifiedCalendar(t *testing.T) {
+	raw, err := os.ReadFile("testdata/live2-calendar-unverified.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		From, To   string
+		Unverified map[string][]string
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := time.Parse("2006-01-02", fixture.From)
+	end, _ := time.Parse("2006-01-02", fixture.To)
+	reader := wtsCalendarSnapshot{}
+	for day := first; !day.After(end); day = day.AddDate(0, 0, 1) {
+		for _, venue := range []string{"krx", "nxt"} {
+			state := calendarConfirmedClosed
+			bounds := fixture.Unverified[venue]
+			date := day.Format("2006-01-02")
+			if date >= bounds[0] && date <= bounds[1] {
+				state = calendarUnverified
+			}
+			reader[[3]string{"kr", venue, day.Format("20060102")}] = marketCalendarLedgerEntry{State: state}
+		}
+	}
+	for _, tc := range []struct{ venue, period, want string }{
+		{"krx", "D", "2024-02-01"}, {"nxt", "D", "2025-03-04"}, {"unified", "D", "2024-02-01"},
+		{"krx", "M", "2024-02-01"}, {"nxt", "M", "2025-04-01"}, {"unified", "M", "2024-02-01"},
+		{"krx", "Y", "2025-01-01"}, {"nxt", "Y", "2026-01-01"}, {"unified", "Y", "2025-01-01"},
+	} {
+		got := chartVerifiedStart(reader, tc.venue, tc.period, first, end).Format("2006-01-02")
+		if got != tc.want {
+			t.Fatalf("%s/%s start=%s want=%s", tc.venue, tc.period, got, tc.want)
+		}
+	}
+	// Launch-day uncertainty still cuts UN; only the prelaunch NXT rows differ.
+	reader[[3]string{"kr", "nxt", "20250304"}] = marketCalendarLedgerEntry{State: calendarUnverified}
+	if got := chartVerifiedStart(reader, "unified", "M", first, end).Format("2006-01-02"); got != "2025-04-01" {
+		t.Fatalf("postlaunch UN must retain NXT guard: %s", got)
+	}
+	if got := chartCacheDisplayNote(chartCacheResponse{Health: "unverified", Reason: "calendar_unverified"}); got != "장 달력 확인 중" {
+		t.Fatal(got)
+	}
+	if got := chartCacheDisplayNote(chartCacheResponse{Health: "provider_not_provided", Verified: true, Bars: []chartCacheBar{{}}}); got != "일부 데이터 없음" {
+		t.Fatal(got)
+	}
+}
+
+// Calendar coverage starts in 2016 for KRX. Absence before that is not an
+// explicitly unverified trading date and must not discard provider history.
+func TestLive2F2DefaultWindowKeepsDatesAbsentFromCalendar(t *testing.T) {
+	start := time.Date(2006, 10, 31, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
+	reader := wtsCalendarSnapshot{}
+	for _, venue := range []string{"krx", "nxt"} {
+		reader[[3]string{"kr", venue, "20160101"}] = marketCalendarLedgerEntry{State: calendarConfirmedClosed}
+		reader[[3]string{"kr", venue, "20261026"}] = marketCalendarLedgerEntry{State: calendarConfirmedOpen}
+	}
+	for _, venue := range []string{"krx", "nxt", "unified"} {
+		for _, period := range []string{"D", "M", "Y"} {
+			if got := chartVerifiedStart(reader, venue, period, start, end); !got.Equal(start) {
+				t.Fatalf("%s/%s absent entry cut %s to %s", venue, period, start, got)
+			}
+		}
 	}
 }

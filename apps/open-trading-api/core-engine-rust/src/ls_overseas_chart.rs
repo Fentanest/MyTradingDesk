@@ -102,7 +102,14 @@ const DAILY_STALE: std::time::Duration = std::time::Duration::from_secs(12 * 360
 /// 요청 하나가 LS 예산을 먹을 수 있는 상한. 게이트웨이 타임아웃보다 짧아야
 /// 게이트웨이가 stale/사유를 붙여 응답할 여지가 남는다.
 const MINUTE_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
-const DAILY_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+// LIVE2: two g3204 pages exceeded 8s with zero coordinator queue wait;
+// observed broker-wait p50 reached 4.107s. Keep the bounded walk inside
+// the gateway's 35s transport limit along with the separate 12s forming leg.
+// End-to-end: two daily pages at measured p95 8s + forming up to 12s,
+// with 4s for gate/slot wait and rendering; gateway 35s, browser 40s.
+const REQUEST_BUDGET: std::time::Duration = std::time::Duration::from_secs(32);
+const DAILY_SEED_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+const DAILY_BUDGET: std::time::Duration = std::time::Duration::from_secs(18);
 /// 캐시 엔트리 수 상한(초과 시 오래된 것부터 버린다). 종목 수가 아니라 조회 구간
 /// 조합 수라 상한이 필요하다.
 const CACHE_MAX_ENTRIES: usize = 512;
@@ -295,11 +302,12 @@ fn fetch_gate(key: &str) -> Arc<tokio::sync::Mutex<()>> {
 ///
 /// # 왜 무제한이 아닌가 — 예산 타임아웃이 대기 시간을 먹는다
 /// 키별 잠금만 두고 동시성을 열어 두면, 모든 요청이 곧바로 `build_chart` 에 들어가
-/// **자기 예산 타임아웃**([`DAILY_BUDGET`] 8초 / [`MINUTE_BUDGET`] 12초)을 켠 채 계정
+/// **자기 예산 타임아웃**([`DAILY_BUDGET`] 18초 / [`MINUTE_BUDGET`] 12초)을 켠 채 계정
 /// 전역 페이스 게이트([`crate::ls_rest::LS_PACE_INTERVAL`], 1.1초/콜) 뒤에 줄을 선다.
 /// 즉 **대기 시간이 자기 예산에서 나간다** — 동시 요청이 늘면 뒤쪽은 "느리지만 성공"
 /// 에서 **"빠르게 실패"** 로 바뀐다. 전역 잠금이 (엉뚱한 방식으로나마) 막아 주던 것이
-/// 이것이라, 그것을 없앤 자리에 대기를 예산 시계 **밖**에 두는 지점을 하나 남긴다.
+/// 이것이라, 슬롯 대기는 개별 페이지 예산 밖에 둔다. 다만 single-flight·슬롯·
+/// 시드·형성 단계 모두 핸들러 전체 REQUEST_BUDGET(32초) 안에서 취소된다.
 ///
 /// # 값의 근거 — 최악 페이지 수로 역산한다
 /// 동시 `N` 개가 각각 `P` 페이지를 도는 최악에서 한 요청의 완료는 대략 `N × P × 1.1초`
@@ -309,16 +317,17 @@ fn fetch_gate(key: &str) -> Arc<tokio::sync::Mutex<()>> {
 /// | 축 | N × P × 1.1 | 예산 |
 /// |---|---|---|
 /// | 분봉 | 2 × 5 × 1.1 = 11.0초 | 12초 |
-/// | 일봉 | 2 × 3 × 1.1 = 6.6초 | 8초 |
+/// | 일봉 | 2 × 3 × 1.1 = 6.6초 | 18초 |
 ///
-/// 그래서 **2 가 두 예산을 모두 지키는 최대값**이다(3이면 분봉 16.5초 > 12초로
+/// 이는 호출 간격만의 하한이며 공급 응답 지연은 별도다(LIVE2 실측).
+/// **2 가 분봉 페이스 예산을 지키는 최대값**이다(3이면 분봉 16.5초 > 12초로
 /// 타임아웃이 새 회귀가 된다). 이 산술은 `inflight_limit_stays_inside_the_request_budget`
 /// 이 지킨다 — 페이지 상한이나 이 값이 바뀌면 테스트가 먼저 깨진다.
 ///
 /// 종전 대비 처리량은 2배이고, 사용자가 보고한 케이스는 정확히 키 2개
 /// (`SYM|D` + `SYM|3m`)라 **이 상한에 걸리지 않고 완전히 병렬**로 나간다.
-/// 3개 이상이 몰리면 초과분은 여기서 기다리지만, 그 대기는 예산 밖이라 느려질 뿐
-/// 실패하지 않는다(종전 전역 잠금과 같은 성질).
+/// 3개 이상이 몰리면 초과분은 여기서 기다린다. 전체 32초가 지나면
+/// 요청을 취소하며, 대기를 이유로 게이트웨이·브라우저 상한을 넘기지 않는다.
 const FETCH_MAX_INFLIGHT: usize = 2;
 
 /// 하한은 **컴파일 타임**에 막는다 — 1로 되돌리면 데스크 첫 로드가 던지는 키 2개
@@ -1348,8 +1357,11 @@ pub(crate) async fn ls_overseas_candles(
     let periodic = query.validation.as_deref().map(str::trim) == Some("periodic");
     let identity = crate::us_ticker_identity::annotation(&symbol.0.trim().to_ascii_uppercase());
     let answer = crate::us_chart_lane::VALIDATION
-        .scope(validation, ls_overseas_candles_inner(state, symbol, query))
-        .await;
+        .scope(validation, tokio::time::timeout(REQUEST_BUDGET, ls_overseas_candles_inner(state, symbol, query)))
+        .await
+        .unwrap_or_else(|_| Err((StatusCode::GATEWAY_TIMEOUT, Json(json!({
+            "error": "LS chart request budget exceeded", "provider_error_class": "timeout"
+        })))));
     match answer {
         Ok(Json(body)) => {
             let mut body = if periodic {
@@ -1603,8 +1615,8 @@ async fn ls_overseas_candles_inner(
         )));
     }
 
-    // 2-b) 동시 비행 수 제한. **이 대기는 예산 타임아웃 시계 밖**에 있어야 하므로
-    //      `build_chart` 바로 앞에서 잡는다([`FETCH_MAX_INFLIGHT`] 근거 참조).
+    // 2-b) 동시 비행 수 제한. 페이지 예산은 슬롯 확보 뒤 시작하지만,
+    //      슬롯·single-flight 대기도 핸들러 전체 REQUEST_BUDGET 안에 둔다.
     //      캐시 히트는 여기까지 오지 않으므로 슬롯을 쓰지 않는다.
     // The F leg may take its own permit later, so this base permit is released
     // before rendering (never nested: two waiters holding one each would
@@ -1876,6 +1888,12 @@ async fn build_chart(
             // "하한 없음"으로 해석해 날짜 범위를 무시하고 최신부터 통째로 준다
             // (국장 실측 근거는 series_fetch::bucket_start_yyyymmdd 주석).
             let sdate = us_session::shift_yyyymmdd(edate, -(days as i64 * 2 + 5));
+            // Stop once the actual display range has been crossed. The wide
+            // request sdate is not a reason to walk another week of old pages.
+            // Daytime starts on the preceding ET date, so retain that date too.
+            let stop_before = range.requested_trading_dates.first()
+                .map(|date| us_session::shift_yyyymmdd(date, -1))
+                .unwrap_or_else(|| sdate.clone());
             let max_pages = minute_max_pages(n, days);
             let mut prov = Provenance {
                 source: "ls_g3203".into(),
@@ -1893,7 +1911,7 @@ async fn build_chart(
                         &sdate,
                         edate,
                         max_pages,
-                        Some(&sdate),
+                        Some(&stop_before),
                         // 읽기 경로는 벽시계 상한을 walk 에 넘기지 않는다 — 바깥
                         // `budget` 타임아웃이 이미 사용자 대기 시간을 묶고, 이 경로는
                         // 부분 결과를 스토어에 커밋하지 않으므로 취소돼도 잃을 진전이
@@ -2020,7 +2038,7 @@ async fn build_chart(
             if quote_seed_capture_allowed(period, include_today, &now_session) {
                 if let Some(ls) = ls {
                     match tokio::time::timeout(
-                        budget,
+                        DAILY_SEED_BUDGET,
                         ls.fetch_overseas_quote_detail(exchcd, symbol),
                     )
                     .await
@@ -2049,7 +2067,7 @@ async fn build_chart(
                         Err(_) => {
                             seed_capture_failed = true;
                             tracing::debug!(
-                                "us chart {symbol}/D: g3101 quote seed 예산({budget:?}) 초과"
+                                "us chart {symbol}/D: g3101 quote seed 예산({DAILY_SEED_BUDGET:?}) 초과"
                             )
                         }
                     }
@@ -4073,6 +4091,29 @@ mod tests {
     /// 동시 비행 상한은 **최악 페이지 수 × 페이스 간격**이 요청 예산 안에 들도록
     /// 역산한 값이다. 이 상한이나 페이지 상한을 올리면 뒤쪽 요청이 "느리지만 성공"
     /// 에서 "예산 초과 실패"로 바뀌므로, 그 순간을 여기서 잡는다.
+    #[tokio::test(start_paused = true)]
+    async fn live2_f1_slot_wait_is_inside_the_complete_request_budget() {
+        let _serial = lock_chart_cache();
+        reset_cache_for_test();
+        let held = FETCH_SLOTS.acquire_many(FETCH_MAX_INFLIGHT as u32).await.unwrap();
+        let root = std::env::temp_dir().join("live2-f1-slot-budget");
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1"));
+        let mut q = uc4_query();
+        q.period = Some("D".into()); q.view = None; q.validation = None;
+        q.forming = None; q.to = Some("20261023".into());
+        let started = tokio::time::Instant::now();
+        let (status, Json(body)) = ls_overseas_candles(State(engine), Path("F1WAIT".into()), Query(q)).await.unwrap_err();
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(body["provider_error_class"], "timeout");
+        assert_eq!(started.elapsed(), REQUEST_BUDGET);
+        assert!(REQUEST_BUDGET < std::time::Duration::from_secs(35));
+        drop(held);
+        assert_eq!(FETCH_SLOTS.available_permits(), FETCH_MAX_INFLIGHT);
+        reset_cache_for_test();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn inflight_limit_stays_inside_the_request_budget() {
         let pace = crate::ls_rest::LS_PACE_INTERVAL.as_secs_f64();
@@ -4276,18 +4317,24 @@ mod tests {
                 async move {
                     seen.lock().unwrap().push(request.clone());
                     let minute = request["tr"] == "g3203";
+                    let daily_tail = request["body"]["g3204InBlock"]["cts_date"] == "20260903";
+                    if !minute {
+                        // LIVE2-F1 measured page p95: two 8s pages must finish on first entry.
+                        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    }
                     let payload = if minute {
-                        json!({"rsp_cd":"00000", "g3203OutBlock":{"cts_date":"", "cts_time":""},
+                        json!({"rsp_cd":"00000", "g3203OutBlock":{"cts_date":"20260831", "cts_time":"093100"},
                             "g3203OutBlock1":[
+                                {"date":"20260831", "loctime":"093100", "open":"100", "high":"102", "low":"99", "close":"101", "exevol":"4"},
                                 {"date":"20260902", "loctime":"210100", "open":"100", "high":"102", "low":"99", "close":"101", "exevol":"4"},
                                 {"date":"20260903", "loctime":"040100", "open":"101", "high":"103", "low":"100", "close":"102", "exevol":"5"},
                                 {"date":"20260903", "loctime":"093100", "open":"102", "high":"104", "low":"101", "close":"103", "exevol":"6"},
                                 {"date":"20260903", "loctime":"160100", "open":"103", "high":"105", "low":"102", "close":"104", "exevol":"7"}]})
                     } else {
-                        json!({"rsp_cd":"00000", "g3204OutBlock":{"cts_date":"", "cts_info":""},
-                            "g3204OutBlock1":[{"date":"20260903", "open":"100", "high":"105", "low":"99", "close":"104", "volume":"22"}]})
+                        json!({"rsp_cd":"00000", "g3204OutBlock":{"cts_date":if daily_tail { "" } else { "20260903" }, "cts_info":""},
+                            "g3204OutBlock1":[{"date":if daily_tail { "20260902" } else { "20260903" }, "open":"100", "high":"105", "low":"99", "close":"104", "volume":"22"}]})
                     };
-                    axum::Json(json!({"status":200, "headers":{"tr_cont":"N"}, "payload":payload,
+                    axum::Json(json!({"status":200, "headers":{"tr_cont":if daily_tail { "N" } else { "Y" }}, "payload":payload,
                         "sent_at":"2026-09-04T01:00:00Z", "attempts":1, "result":"success",
                         "outcome_unknown":false, "error":null}))
                 }
@@ -4323,6 +4370,9 @@ mod tests {
         for period in ["D", "1m"] {
             let mut query = uc4_query();
             query.period = Some(period.into());
+            if period == "D" {
+                query.days = None; // The reported desk default requests two daily pages.
+            }
             query.to = Some("20260903".into());
             query.include_today = Some("false".into());
             query.validation = None;
@@ -4355,9 +4405,11 @@ mod tests {
                 }
             } else {
                 assert_eq!(body["candles"][0]["close"], 104.0);
+                assert_eq!(body["count"], 2);
+                assert_eq!(body["truncated"], false);
             }
         }
-        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(calls.lock().unwrap().len(), 3);
         assert_eq!(
             n7s9_2f_h_tree_bytes(&data_root),
             before,

@@ -1,5 +1,12 @@
 /** 데스크 REST 한 건의 상한. 폴백 사슬 전체가 아니라 매 시도마다 새로 적용한다. */
 export const DESK_HTTP_TIMEOUT_MS = 20_000;
+/** 미장 차트: 코어 전체 32초 < 게이트웨이 35초 < 브라우저 40초. */
+export const US_CHART_HTTP_TIMEOUT_MS = 40_000;
+
+export function deskDomainTimeoutMs(market: string, domain: string): number {
+  return market === "us" && ["candles", "intraday", "technical"].includes(domain)
+    ? US_CHART_HTTP_TIMEOUT_MS : DESK_HTTP_TIMEOUT_MS;
+}
 
 function abortError(): Error {
   return Object.assign(new Error("요청이 취소되었습니다"), { name: "AbortError" });

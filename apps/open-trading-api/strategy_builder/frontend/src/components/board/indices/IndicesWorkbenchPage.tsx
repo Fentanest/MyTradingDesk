@@ -732,7 +732,7 @@ export function IndicesWorkbenchPage() {
                     vectorEffect="non-scaling-stroke"
                   />
                 </svg>
-              ) : <div className="indices-spark-empty ds-data-sm">{spark.length === 1 ? "차트 1개 지점" : `차트 ${indexDataNotice(tile.requestError ?? snap?.chartError, true)}`}</div>}
+              ) : <div className="indices-spark-empty ds-data-sm">{spark.length === 1 ? "차트 1개 지점" : `차트 ${indexDataNotice(tile.requestError ?? snap?.chartError, true, !snap && !tile.requestError)}`}</div>}
             </button>
           );
         })}
@@ -915,7 +915,10 @@ export function IndicesWorkbenchPage() {
             <div className="indices-plot">
             {overlaySeries.length === 0 ? (
               <div role="status" className="ds-empty indices-chart-empty">
-                {indexDataNotice(intradayEmptyReason ?? activeEntry?.reason, timeframe === "intraday")}
+                {indexDataNotice(intradayEmptyReason ?? activeEntry?.reason, timeframe === "intraday",
+                  timeframe === "intraday" && activeMajor
+                    ? !intradayTile?.snap && !intradayTile?.requestError
+                    : !activeEntry)}
               </div>
             ) : <IndicesWorkbenchChart
               series={overlaySeries}

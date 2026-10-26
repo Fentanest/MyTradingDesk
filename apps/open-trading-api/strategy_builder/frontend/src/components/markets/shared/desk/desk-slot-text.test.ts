@@ -43,3 +43,10 @@ test("LIVE2 W06: 공급자 조회 제한 시간 초과 원문은 사용자 지�
   assert.equal(text, "계산 지표 조회 실패 — 응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.");
   assert.doesNotMatch(text, /예산|LS|8s/);
 });
+
+test("LIVE2 F4 core chart budget 504 is a delay, not an ordinary failure reason", () => {
+  const text = deskSlotText("일봉 차트", { phase: "failed", reason: "코어엔진 HTTP 504: LS chart request budget exceeded" });
+  assert.match(text, /응답이 늦어지고 있습니다/);
+  assert.doesNotMatch(text, /504|LS|budget|자료를 불러오지 못했습니다/);
+  assert.doesNotMatch(deskSlotText("일봉 차트", { phase: "failed", reason: "코어엔진 HTTP 502: invalid response" }), /응답이 늦어지고/);
+});
