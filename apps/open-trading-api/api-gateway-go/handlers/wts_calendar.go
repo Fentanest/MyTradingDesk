@@ -93,6 +93,16 @@ type WTSCalendar struct {
 func NewWTSCalendar(dataRoot string) *WTSCalendar {
 	return &WTSCalendar{root: defaultDataRootValue(dataRoot)}
 }
+
+// Reuse the process reader, including its file/proof/contract invalidation.
+// A fresh reader per chart request replayed the entire calendar every time.
+func wtsCalendarForDeps(d *Deps) *WTSCalendar {
+	if d.WTSCalendar != nil {
+		return d.WTSCalendar
+	}
+	return NewWTSCalendar(d.DataRoot)
+}
+
 func (s *WTSCalendar) path() string { return filepath.Join(s.root, "shared/wts-calendar.json") }
 func (s *WTSCalendar) MarketLiveEntry(market, venue, date string) (marketCalendarLedgerEntry, error) {
 	reader, err := s.sessionSnapshot()

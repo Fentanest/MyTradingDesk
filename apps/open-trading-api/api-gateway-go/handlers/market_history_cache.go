@@ -118,7 +118,7 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 		return out, "조회 시작일 오류"
 	}
 	if from == "" && !strings.HasSuffix(period, "m") {
-		if reader, readErr := NewWTSCalendar(d.DataRoot).sessionSnapshot(); readErr == nil {
+		if reader, readErr := wtsCalendarForDeps(d).sessionSnapshot(); readErr == nil {
 			start = chartVerifiedStart(reader, venue, period, start, end)
 			if start.After(end) {
 				return chartCacheResponse{Bars: []chartCacheBar{}, Health: "unverified", Reason: "calendar_unverified"}, ""
@@ -129,7 +129,7 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 	// A weekend/holiday must retain recent trading history. Use the existing
 	// WTS artifact, never a weekday guess; its two open dates bound 1m to 2048.
 	if from == "" && strings.HasSuffix(period, "m") {
-		if reader, readErr := NewWTSCalendar(d.DataRoot).sessionSnapshot(); readErr == nil {
+		if reader, readErr := wtsCalendarForDeps(d).sessionSnapshot(); readErr == nil {
 			count := 0
 			v := venue
 			if v == "unified" {

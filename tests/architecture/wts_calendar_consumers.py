@@ -12,7 +12,17 @@ RUST = ROOT / "apps/open-trading-api/core-engine-rust/src"
 
 
 def test_p3g_wts_calendar_consumers_have_no_legacy_reader():
+    # The shared reader retains WTS validation; it must not fall back to the
+    # retired ledger or bypass the process-owned reader installed by main.
+    helper = (GO / "wts_calendar.go").read_text().split("func wtsCalendarForDeps", 1)[1].split("func (s *WTSCalendar) path", 1)[0]
+    assert "if d.WTSCalendar != nil" in helper
+    assert "return d.WTSCalendar" in helper
+    assert "return NewWTSCalendar(d.DataRoot)" in helper
+    main = (GO.parent / "main.go").read_text()
+    assert "wtsCalendar := handlers.NewWTSCalendar(deps.DataRoot)" in main
+    assert "deps.WTSCalendar = wtsCalendar" in main
     regions = {
+        "shared reader": helper,
         "index freshness": (GO / "market_index_freshness.go").read_text(),
         "public query": (GO / "market_calendar_query.go").read_text(),
         "live entry": (RUST / "calendar_rules.rs").read_text().split("pub fn market_live_entry", 1)[1].split("/// Same live admission", 1)[0],
@@ -21,4 +31,4 @@ def test_p3g_wts_calendar_consumers_have_no_legacy_reader():
     for name, source in regions.items():
         for forbidden in [".MarketCalendar", "krDays(", "data_integrity_ledger::live_snapshot", "load_market_calendar(", "shared/market-calendar", "market-ledger.json", "d.RustEngine", "httpClientFactory"]:
             assert forbidden not in source, (name, forbidden)
-        assert "wts_calendar::" in source or "NewWTSCalendar(" in source, name
+        assert "wts_calendar::" in source or "NewWTSCalendar(" in source or "wtsCalendarForDeps(d).sessionSnapshot()" in source, name

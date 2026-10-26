@@ -52,7 +52,7 @@ func usMinuteCacheWindow(d *Deps, selected, from, to, daysRaw string, now time.T
 			wanted = n
 		}
 	}
-	reader, err := NewWTSCalendar(d.DataRoot).sessionSnapshot()
+	reader, err := wtsCalendarForDeps(d).sessionSnapshot()
 	if err != nil {
 		return start, end, "", fmt.Errorf("WTS 거래일 달력 미확보")
 	}

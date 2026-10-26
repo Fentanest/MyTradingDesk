@@ -25,7 +25,7 @@ func marketCalendarQuery(d *Deps) fiber.Handler {
 		if d == nil {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": fiber.Map{"code": "calendar_reader_unavailable"}})
 		}
-		reader, err := NewWTSCalendar(d.DataRoot).sessionSnapshot()
+		reader, err := wtsCalendarForDeps(d).sessionSnapshot()
 		if err != nil {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": fiber.Map{"code": "calendar_reader_unavailable"}})
 		}

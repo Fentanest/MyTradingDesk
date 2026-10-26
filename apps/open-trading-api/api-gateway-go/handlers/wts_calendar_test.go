@@ -397,3 +397,31 @@ func TestP2BF1US2027Only(t *testing.T) {
 		t.Fatal("published KR 2027 missing", err)
 	}
 }
+
+func TestLive3SharedChartCalendarRetainsInvalidation(t *testing.T) {
+	reader := NewWTSCalendar(t.TempDir())
+	d := &Deps{DataRoot: reader.root, WTSCalendar: reader}
+	if wtsCalendarForDeps(d) != reader {
+		t.Fatal("chart bypassed the shared calendar reader")
+	}
+	document := p2bF1Document(t, wtsOfficialJSON, nil)
+	if err := writeCalendarAtomic(reader.path(), document); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wtsCalendarForDeps(d).sessionSnapshot(); err != nil {
+		t.Fatal(err)
+	}
+	// A warm reader must still reject a damaged replacement, then recover.
+	if err := os.WriteFile(reader.path(), []byte("{invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wtsCalendarForDeps(d).sessionSnapshot(); err == nil {
+		t.Fatal("stale calendar admitted")
+	}
+	if err := writeCalendarAtomic(reader.path(), document); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wtsCalendarForDeps(d).sessionSnapshot(); err != nil {
+		t.Fatal(err)
+	}
+}
