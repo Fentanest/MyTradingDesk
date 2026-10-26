@@ -5,6 +5,50 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+#[tokio::test]
+async fn live2_kis_opening_cursor_repeat_ends_without_hiding_conflicts() {
+    use axum::{extract::Query, routing::get, Router};
+    use serde_json::json;
+    // Raw fields from LIVE2's 2026-10-26 Samsung page. KIS returns the
+    // opening row again for 08:59:59 rather than returning an empty array.
+    for conflict in [false, true] {
+        let app = Router::new().route(
+            "/internal/candle-ingestion/history-cache/:symbol",
+            get(move |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                Json(json!({"rt_cd":"0", "output2":[{
+                    "stck_bsop_date":"20261026", "stck_cntg_hour":"090000",
+                    "stck_oprc":"213500", "stck_hgpr":"214000", "stck_lwpr":"212000",
+                    "stck_prpr": if conflict && q["time"] == "085959" { "213000" } else { "212500" },
+                    "cntg_vol":"524667", "acml_tr_pbmn":"111982715250"
+                }]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut p = BrokerProvider {
+            http: provider::PAGE_HTTP.clone(),
+            gateway: format!("http://{}", listener.local_addr().unwrap()),
+            coordinator: None,
+            deadline: None,
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut r = request("1m");
+        r.from = "2026-10-26".parse().unwrap();
+        r.to = r.from;
+        let mut calls = 0;
+        let result = p.fetch(&r, &mut calls).await;
+        assert_eq!(calls, 2);
+        if conflict {
+            assert_eq!(result.err().unwrap().reason, "provider_response_invalid");
+        } else {
+            let batch = result.unwrap();
+            assert_eq!(batch.bars.len(), 1);
+            assert_eq!(batch.bars.values().next().unwrap().close, 212500.0);
+            assert!(batch.absences.is_empty());
+        }
+        server.abort();
+    }
+}
+
 // Independent KIS-shaped timestamps: 79 rows on 10/20, latest 23 on 10/19.
 // Calendar normalization removes the two closing-auction interior slots/day.
 fn sw_p14_index_minutes(day: &str, first_slot: i64) -> Batch {

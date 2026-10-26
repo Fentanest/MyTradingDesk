@@ -6,6 +6,7 @@ package handlers
 import (
 	"github.com/gofiber/fiber/v2"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -57,10 +58,12 @@ func RegisterWTSStockInfoInternal(app fiber.Router, d *Deps) {
 			// Official example stocks_info/member_code.py; no caller URL or credentials.
 			response, err := wtsMemberMasterClient.Get("https://new.real.download.dws.co.kr/common/master/memcode.mst")
 			if err != nil {
+				log.Printf("KIS member master transport failed: %v", err)
 				return errJSON(c, fiber.StatusBadGateway, "KIS member master unavailable")
 			}
 			defer response.Body.Close()
 			if response.StatusCode != http.StatusOK {
+				log.Printf("KIS member master HTTP status=%d", response.StatusCode)
 				return errJSON(c, fiber.StatusBadGateway, "KIS member master HTTP failure")
 			}
 			raw, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024+1))

@@ -84,8 +84,9 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 	if err != nil {
 		return out, "조회 종료일 오류"
 	}
-	// Bounded display windows, within the P3-a 2048-bar thin-cache limit.
-	days := 60
+	// Four years of daily history for the desk, within the 2048-bar cache.
+	// The former 60-day window silently reduced daily charts to about 39 bars.
+	days := 4 * 365
 	if strings.HasSuffix(period, "m") {
 		days = 1
 	}

@@ -102,7 +102,10 @@ const DAILY_STALE: std::time::Duration = std::time::Duration::from_secs(12 * 360
 /// 요청 하나가 LS 예산을 먹을 수 있는 상한. 게이트웨이 타임아웃보다 짧아야
 /// 게이트웨이가 stale/사유를 붙여 응답할 여지가 남는다.
 const MINUTE_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
-const DAILY_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+// LIVE2: two g3204 pages exceeded 8s with zero coordinator queue wait;
+// observed broker-wait p50 reached 4.107s. Keep the bounded walk inside
+// the gateway's 35s transport limit along with the separate 12s forming leg.
+const DAILY_BUDGET: std::time::Duration = std::time::Duration::from_secs(18);
 /// 캐시 엔트리 수 상한(초과 시 오래된 것부터 버린다). 종목 수가 아니라 조회 구간
 /// 조합 수라 상한이 필요하다.
 const CACHE_MAX_ENTRIES: usize = 512;
@@ -309,9 +312,10 @@ fn fetch_gate(key: &str) -> Arc<tokio::sync::Mutex<()>> {
 /// | 축 | N × P × 1.1 | 예산 |
 /// |---|---|---|
 /// | 분봉 | 2 × 5 × 1.1 = 11.0초 | 12초 |
-/// | 일봉 | 2 × 3 × 1.1 = 6.6초 | 8초 |
+/// | 일봉 | 2 × 3 × 1.1 = 6.6초 | 18초 |
 ///
-/// 그래서 **2 가 두 예산을 모두 지키는 최대값**이다(3이면 분봉 16.5초 > 12초로
+/// 이는 호출 간격만의 하한이며 공급 응답 지연은 별도다(LIVE2 실측).
+/// **2 가 분봉 페이스 예산을 지키는 최대값**이다(3이면 분봉 16.5초 > 12초로
 /// 타임아웃이 새 회귀가 된다). 이 산술은 `inflight_limit_stays_inside_the_request_budget`
 /// 이 지킨다 — 페이지 상한이나 이 값이 바뀌면 테스트가 먼저 깨진다.
 ///
@@ -1876,6 +1880,12 @@ async fn build_chart(
             // "하한 없음"으로 해석해 날짜 범위를 무시하고 최신부터 통째로 준다
             // (국장 실측 근거는 series_fetch::bucket_start_yyyymmdd 주석).
             let sdate = us_session::shift_yyyymmdd(edate, -(days as i64 * 2 + 5));
+            // Stop once the actual display range has been crossed. The wide
+            // request sdate is not a reason to walk another week of old pages.
+            // Daytime starts on the preceding ET date, so retain that date too.
+            let stop_before = range.requested_trading_dates.first()
+                .map(|date| us_session::shift_yyyymmdd(date, -1))
+                .unwrap_or_else(|| sdate.clone());
             let max_pages = minute_max_pages(n, days);
             let mut prov = Provenance {
                 source: "ls_g3203".into(),
@@ -1893,7 +1903,7 @@ async fn build_chart(
                         &sdate,
                         edate,
                         max_pages,
-                        Some(&sdate),
+                        Some(&stop_before),
                         // 읽기 경로는 벽시계 상한을 walk 에 넘기지 않는다 — 바깥
                         // `budget` 타임아웃이 이미 사용자 대기 시간을 묶고, 이 경로는
                         // 부분 결과를 스토어에 커밋하지 않으므로 취소돼도 잃을 진전이
@@ -4276,18 +4286,24 @@ mod tests {
                 async move {
                     seen.lock().unwrap().push(request.clone());
                     let minute = request["tr"] == "g3203";
+                    let daily_tail = request["body"]["g3204InBlock"]["cts_date"] == "20260903";
+                    if !minute {
+                        // Two realistic provider pages exceed the former 8s whole-walk budget.
+                        tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+                    }
                     let payload = if minute {
-                        json!({"rsp_cd":"00000", "g3203OutBlock":{"cts_date":"", "cts_time":""},
+                        json!({"rsp_cd":"00000", "g3203OutBlock":{"cts_date":"20260831", "cts_time":"093100"},
                             "g3203OutBlock1":[
+                                {"date":"20260831", "loctime":"093100", "open":"100", "high":"102", "low":"99", "close":"101", "exevol":"4"},
                                 {"date":"20260902", "loctime":"210100", "open":"100", "high":"102", "low":"99", "close":"101", "exevol":"4"},
                                 {"date":"20260903", "loctime":"040100", "open":"101", "high":"103", "low":"100", "close":"102", "exevol":"5"},
                                 {"date":"20260903", "loctime":"093100", "open":"102", "high":"104", "low":"101", "close":"103", "exevol":"6"},
                                 {"date":"20260903", "loctime":"160100", "open":"103", "high":"105", "low":"102", "close":"104", "exevol":"7"}]})
                     } else {
-                        json!({"rsp_cd":"00000", "g3204OutBlock":{"cts_date":"", "cts_info":""},
-                            "g3204OutBlock1":[{"date":"20260903", "open":"100", "high":"105", "low":"99", "close":"104", "volume":"22"}]})
+                        json!({"rsp_cd":"00000", "g3204OutBlock":{"cts_date":if daily_tail { "" } else { "20260903" }, "cts_info":""},
+                            "g3204OutBlock1":[{"date":if daily_tail { "20260902" } else { "20260903" }, "open":"100", "high":"105", "low":"99", "close":"104", "volume":"22"}]})
                     };
-                    axum::Json(json!({"status":200, "headers":{"tr_cont":"N"}, "payload":payload,
+                    axum::Json(json!({"status":200, "headers":{"tr_cont":if daily_tail { "N" } else { "Y" }}, "payload":payload,
                         "sent_at":"2026-09-04T01:00:00Z", "attempts":1, "result":"success",
                         "outcome_unknown":false, "error":null}))
                 }
@@ -4323,6 +4339,9 @@ mod tests {
         for period in ["D", "1m"] {
             let mut query = uc4_query();
             query.period = Some(period.into());
+            if period == "D" {
+                query.days = None; // The reported desk default requests two daily pages.
+            }
             query.to = Some("20260903".into());
             query.include_today = Some("false".into());
             query.validation = None;
@@ -4355,9 +4374,11 @@ mod tests {
                 }
             } else {
                 assert_eq!(body["candles"][0]["close"], 104.0);
+                assert_eq!(body["count"], 2);
+                assert_eq!(body["truncated"], false);
             }
         }
-        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(calls.lock().unwrap().len(), 3);
         assert_eq!(
             n7s9_2f_h_tree_bytes(&data_root),
             before,

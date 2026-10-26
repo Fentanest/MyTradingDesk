@@ -42,6 +42,32 @@ var p3cPinnedNow = time.Date(2026, 10, 21, 11, 0, 0, 0, kstZone)
 func p3cPinnedDeps(url string) *Deps {
 	return &Deps{RustEngine: url, OrderAuthority: &OrderAuthority{Now: func() time.Time { return p3cPinnedNow }}}
 }
+
+func TestLive2DailyDeskRequestsYearsAndPreservesExplicitRange(t *testing.T) {
+	var starts []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key  chartCacheKey `json:"key"`
+			From string        `json:"from"`
+			AsOf string        `json:"as_of"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Fatal(err)
+		}
+		starts = append(starts, in.From)
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Verified: true, Health: "healthy", Bars: []chartCacheBar{}})
+	}))
+	defer server.Close()
+	for _, from := range []string{"", "20261001"} {
+		_, failure := fetchChartCache(p3cPinnedDeps(server.URL), "005930", "krx", "D", from, "20261026", false, p3cPinnedNow)
+		if failure != "" {
+			t.Fatal(failure)
+		}
+	}
+	if len(starts) != 2 || starts[0] != "2022-10-27" || starts[1] != "2026-10-01" {
+		t.Fatalf("daily windows = %v", starts)
+	}
+}
 func p3cBar(ts int64, v float64, state string) chartCacheBar {
 	var b chartCacheBar
 	b.Candle.Ts = ts

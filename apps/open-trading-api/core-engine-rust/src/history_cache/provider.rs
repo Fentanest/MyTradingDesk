@@ -260,6 +260,7 @@ impl BrokerProvider {
                     }
                 };
                 let rows = payload["output2"].as_array().ok_or_else(Failure::invalid)?;
+                let rows_before = batch.bars.len() + batch.absences.len();
                 let mut oldest: Option<(NaiveDate, String)> = None;
                 for row in rows {
                     let d = date(text(row, "stck_bsop_date"))?;
@@ -322,6 +323,16 @@ impl BrokerProvider {
                     break;
                 };
                 if d < end {
+                    break;
+                }
+                // KIS clamps a pre-opening cursor to the opening row (observed:
+                // 08:59:59 -> the same 09:00:00 row). Only an unchanged overlap
+                // wholly AFTER the requested cursor ends this day's walk. The
+                // insert checks above still reject changed OHLCV/schema, and
+                // calendar normalization still identifies missing session slots.
+                if d == end && t > at
+                    && batch.bars.len() + batch.absences.len() == rows_before
+                {
                     break;
                 }
                 let ts = local_ts(&d.format("%Y%m%d").to_string(), &t, chrono_tz::Asia::Seoul)? - 1;
