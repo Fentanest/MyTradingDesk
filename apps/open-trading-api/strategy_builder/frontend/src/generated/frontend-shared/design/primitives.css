@@ -339,7 +339,8 @@
   text-decoration: none;
 }
 .ds-global-rail-link:hover { color: var(--ds-ink); background: var(--ds-surface-sunken); }
-.ds-global-rail-link.is-active { color: var(--ds-primary); background: var(--ds-primary-soft); }
+/* 9px 라벨이라 같은 계열 색을 본문 글자(ink) 쪽으로 당겨 양 테마 4.5:1 이상을 맞춘다(LIVE2-FIX-W-UI-F3). */
+.ds-global-rail-link.is-active { color: color-mix(in srgb, var(--ds-primary) 70%, var(--ds-ink)); background: var(--ds-primary-soft); }
 .ds-global-rail-link.is-active::before {
   content: "";
   position: absolute;
@@ -350,7 +351,7 @@
   border-radius: var(--ds-radius-full);
   background: var(--ds-primary);
 }
-.ds-global-rail-link.is-danger { color: var(--ds-danger); }
+.ds-global-rail-link.is-danger { color: color-mix(in srgb, var(--ds-danger) 65%, var(--ds-ink)); }
 .ds-global-rail-link:focus-visible {
   outline: 2px solid var(--ds-primary);
   outline-offset: -2px;

@@ -82,7 +82,7 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
       {/* Name */}
       <div>
         <label htmlFor="strategy-name" className="block text-sm font-medium text-slate-700 mb-1">
-          전략 이름 <span className="text-red-500" aria-label="필수">*</span>
+          전략 이름 <span className="text-[color-mix(in_srgb,var(--ds-danger)_65%,var(--ds-ink))]" aria-label="필수">*</span>
         </label>
         <input
           id="strategy-name"
@@ -142,7 +142,7 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
             {metadata.tags.map((tag) => (
               <span
                 key={tag}
-                className="inline-flex items-center gap-1 px-2 py-0.5 bg-primary/10 text-primary rounded-full text-xs"
+                className="inline-flex items-center gap-1 px-2 py-0.5 bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] rounded-full text-xs"
               >
                 <Tag className="w-3 h-3" />
                 {tag}

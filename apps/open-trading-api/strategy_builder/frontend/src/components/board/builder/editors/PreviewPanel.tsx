@@ -196,10 +196,10 @@ export function PreviewPanel({
               {copied === "done" ? (
                 <>
                   <Check className="h-3.5 w-3.5 text-green-500" />
-                  <span className="text-green-600">복사됨</span>
+                  <span className="text-[color-mix(in_srgb,var(--ds-success)_55%,var(--ds-ink))]">복사됨</span>
                 </>
               ) : copied === "failed" ? (
-                <span className="text-red-600">복사하지 못했습니다</span>
+                <span className="text-[color-mix(in_srgb,var(--ds-danger)_65%,var(--ds-ink))]">복사하지 못했습니다</span>
               ) : (
                 <>
                   <Copy className="h-3.5 w-3.5" />

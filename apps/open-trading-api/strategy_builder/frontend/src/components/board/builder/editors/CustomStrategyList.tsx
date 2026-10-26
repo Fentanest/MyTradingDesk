@@ -137,7 +137,7 @@ export function CustomStrategyList({
                     </button>
                     <button
                       onClick={(e) => handleDelete(strategy.id, e)}
-                      className="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))]"
+                      className="w-full flex items-center gap-2 px-3 py-2 text-sm text-[color-mix(in_srgb,var(--ds-danger)_65%,var(--ds-ink))] hover:bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))]"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       삭제

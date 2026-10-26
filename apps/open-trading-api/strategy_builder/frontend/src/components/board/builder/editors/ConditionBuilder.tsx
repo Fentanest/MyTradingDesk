@@ -439,7 +439,7 @@ export function ConditionBuilder({
         <h4 className="text-subheading text-slate-800 flex items-center gap-2">
           {title}
           {conditionGroup.conditions.length > 0 && (
-            <span className="px-1.5 py-0.5 text-xs bg-primary/10 text-primary rounded">
+            <span className="px-1.5 py-0.5 text-xs bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] rounded">
               {conditionGroup.conditions.length}
             </span>
           )}
@@ -566,7 +566,7 @@ export function ConditionBuilder({
             className={cn(
               "flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-medium border rounded-lg transition-all focus-ring",
               showTemplates && !showCandlestickTemplates
-                ? "border-primary bg-primary-bg text-primary"
+                ? "border-primary bg-primary-bg text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))]"
                 : "border-slate-200 text-slate-500 hover:border-primary hover:text-primary"
             )}
             aria-expanded={showTemplates && !showCandlestickTemplates}
@@ -1493,7 +1493,7 @@ function CandlestickConditionCard({
           >
             <GripVertical className="w-4 h-4" />
           </div>
-          <span className="text-xs font-medium text-rose-500" aria-hidden="true">&#x1F56F;&#xFE0F;</span>
+          <span className="text-xs font-medium text-[color-mix(in_srgb,var(--ds-danger)_65%,var(--ds-ink))]" aria-hidden="true">&#x1F56F;&#xFE0F;</span>
           <span className="text-xs font-medium text-slate-400">캔들스틱 조건</span>
         </div>
         <div className="flex items-center gap-1">

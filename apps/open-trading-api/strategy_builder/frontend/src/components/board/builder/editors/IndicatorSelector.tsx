@@ -311,7 +311,7 @@ export function IndicatorSelector({
           <h4 className="text-sm font-semibold text-slate-800">
             사용 중인 지표
             {selectedIndicators.length > 0 && (
-              <span className="ml-2 px-1.5 py-0.5 text-xs bg-primary/10 text-primary rounded">
+              <span className="ml-2 px-1.5 py-0.5 text-xs bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] rounded">
                 {selectedIndicators.length}
               </span>
             )}
@@ -322,7 +322,7 @@ export function IndicatorSelector({
               "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors",
               showAddPanel
                 ? "bg-blue-500 text-white"
-                : "bg-primary/10 text-primary hover:bg-primary/15"
+                : "bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] hover:bg-primary/15"
             )}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -417,7 +417,7 @@ export function IndicatorSelector({
                   </div>
 
                   {/* Expanded Content */}
-                  {output.label && <p className="text-xs text-amber-700">{output.label}</p>}
+                  {output.label && <p className="text-xs text-[color-mix(in_srgb,var(--ds-warning)_65%,var(--ds-ink))]">{output.label}</p>}
                   {isExpanded && (
                     <div className="px-3 py-3 space-y-3 border-t border-slate-100 bg-slate-50/50">
                       {/* Display Name + internal alias badge */}
@@ -731,7 +731,7 @@ export function IndicatorSelector({
                     {isUnimplemented ? (
                       <span className="text-xs text-slate-400">사용 불가</span>
                     ) : def.leanUnsupported ? (
-                      <span className="flex items-center gap-1 text-xs text-amber-500" title="현재 백테스터 미지원 (p1 실행만 가능)">
+                      <span className="flex items-center gap-1 text-xs text-[color-mix(in_srgb,var(--ds-warning)_65%,var(--ds-ink))]" title="현재 백테스터 미지원 (p1 실행만 가능)">
                         <AlertTriangle className="w-3 h-3" />
                         백테스트 미지원
                       </span>
@@ -865,11 +865,11 @@ export function IndicatorSelector({
                                 {isUnimplemented ? (
                                   <span className="text-[10px] text-slate-400 ml-auto">사용 불가</span>
                                 ) : def.leanUnsupported ? (
-                                  <span className="flex items-center gap-0.5 text-[10px] text-amber-500 ml-auto" title="현재 백테스터 미지원">
+                                  <span className="flex items-center gap-0.5 text-[10px] text-[color-mix(in_srgb,var(--ds-warning)_65%,var(--ds-ink))] ml-auto" title="현재 백테스터 미지원">
                                     <AlertTriangle className="w-3 h-3" />
                                   </span>
                                 ) : isAdded && !isJustAdded ? (
-                                  <span className="px-1.5 py-0.5 text-[10px] bg-primary/10 text-primary rounded">
+                                  <span className="px-1.5 py-0.5 text-[10px] bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] rounded">
                                     {count}개
                                   </span>
                                 ) : null}
