@@ -1,6 +1,6 @@
 package handlers
 
-// AUTH-01: process-local, idle-lifetime web sessions. The external TLS
+// AUTH-01: process-local web sessions with idle and absolute lifetimes. The external TLS
 // proxy is not an identity authority: only the configured HTTPS origin and
 // this store are trusted. Restart (including secret rotation) drops the store.
 import (
@@ -26,6 +26,7 @@ import (
 const (
 	WebSessionCookie        = "__Host-wts-session"
 	webSessionTTL           = 24 * time.Hour
+	webSessionAbsoluteTTL   = 30 * 24 * time.Hour
 	webSessionLimit         = 16
 	webSessionRenewInterval = 5 * time.Minute
 )
@@ -50,6 +51,15 @@ type WebSessions struct {
 	mu       sync.Mutex
 	sessions map[[32]byte]*WebSession
 	attempts []time.Time // rolling hour, bounded by the 30-attempt limit
+}
+
+// Call while holding the store lock. Activity never moves the issuance limit.
+func (s *WebSession) expiry() time.Time {
+	expires := s.lastUsed.Add(webSessionTTL)
+	if absolute := s.createdAt.Add(webSessionAbsoluteTTL); absolute.Before(expires) {
+		return absolute
+	}
+	return expires
 }
 
 func NewWebSessions(operator *OperatorControl, origin string) *WebSessions {
@@ -133,7 +143,7 @@ func (s *WebSessions) prune(now time.Time) {
 		if session.streams > 0 {
 			s.touch(session, now)
 		}
-		if !session.lastUsed.Add(webSessionTTL).After(now) {
+		if !session.expiry().After(now) {
 			s.remove(key)
 		}
 	}
@@ -161,7 +171,7 @@ type webSessionRenewal struct {
 // Status synchronizes the browser cookie after stream activity without itself
 // counting as use. Otherwise status polling would keep an idle session alive.
 func (s *WebSessions) renewCookie(c *fiber.Ctx, id string, session *WebSession) {
-	expires := session.lastUsed.Add(webSessionTTL)
+	expires := session.expiry()
 	if !expires.After(session.ExpiresAt) || s.now().Sub(session.cookieRenewedAt) < webSessionRenewInterval {
 		return
 	}
@@ -282,7 +292,7 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 		if session := s.sessions[sha256.Sum256([]byte(id))]; present && session != nil {
 			s.renewCookie(c, id, session)
 			result["authenticated"] = true
-			result["expires_at"] = session.lastUsed.Add(webSessionTTL).UTC().Format(time.RFC3339)
+			result["expires_at"] = session.expiry().UTC().Format(time.RFC3339)
 			return c.JSON(result)
 		}
 	}

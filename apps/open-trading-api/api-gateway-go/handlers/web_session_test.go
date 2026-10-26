@@ -435,6 +435,47 @@ func TestWebSessionRenewalInterval(t *testing.T) {
 	webDo(t, app, webRequest("GET", "/fixture", "", cookie), 401)
 }
 
+func TestWebSessionAbsoluteExpiry(t *testing.T) {
+	app, s, now := webSessionFixture(t)
+	cookie := webLogin(t, app, "")
+	session := s.sessions[sha256.Sum256([]byte(strings.TrimPrefix(cookie, WebSessionCookie+"=")))]
+	deadline := now.Add(30 * 24 * time.Hour)
+	// Keep using the same issued session, then renew within its final day.
+	for now.Before(deadline.Add(-12 * time.Hour)) {
+		*now = now.Add(23 * time.Hour)
+		resp := webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+		want := now.Add(24 * time.Hour)
+		if deadline.Before(want) {
+			want = deadline
+		}
+		if !session.ExpiresAt.Equal(want) || len(resp.Cookies()) != 1 ||
+			!resp.Cookies()[0].Expires.Equal(want) || resp.Cookies()[0].MaxAge != int(want.Sub(*now).Seconds()) {
+			t.Fatal("renewal must publish the earlier idle/30-day expiry and cookie age")
+		}
+	}
+	*now = deadline.Add(-time.Second)
+	webDo(t, app, webRequest("GET", "/fixture", "", cookie), 204)
+	resp := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["authenticated"] != true || body["expires_at"] != deadline.Format(time.RFC3339) || !session.ExpiresAt.Equal(deadline) {
+		t.Fatal("status or public expiry exceeded the issuance limit")
+	}
+	*now = deadline
+	webDo(t, app, webRequest("GET", "/fixture", "", cookie), 401)
+	select {
+	case <-session.Done:
+	default:
+		t.Fatal("absolute expiry did not revoke the session")
+	}
+	resp = webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+	body = nil
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["authenticated"] != false || body["expires_at"] != nil || len(resp.Cookies()) != 1 || resp.Cookies()[0].MaxAge != -1 {
+		t.Fatal("expired status retained authentication or cookie")
+	}
+}
+
 // An authenticated use inside the batching interval must not be lost when it
 // is the final use: status flushes its exact expiry without extending idle time.
 func TestWebSessionPendingRenewal(t *testing.T) {

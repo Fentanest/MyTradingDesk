@@ -67,7 +67,9 @@ func webStreamServer(t *testing.T, app *fiber.App) string {
 
 func endWebStreamSession(t *testing.T, mode string, app *fiber.App, clock *webStreamClock, cookie string) {
 	t.Helper()
-	if mode == "eviction" {
+	if mode == "absolute-expiry" {
+		clock.Advance(time.Second) // no request/frame: the deadline timer must close Done
+	} else if mode == "eviction" {
 		// Keep every other session equally recent. With equal last use, the
 		// oldest issued session is evicted even if it still has a stream.
 		var others []string
@@ -85,9 +87,14 @@ func endWebStreamSession(t *testing.T, mode string, app *fiber.App, clock *webSt
 }
 
 func TestWebSessionWSLifetime(t *testing.T) {
-	for _, mode := range []string{"logout", "eviction"} {
+	for _, mode := range []string{"logout", "eviction", "absolute-expiry"} {
 		t.Run(mode, func(t *testing.T) {
 			app, sessions, clock, cookie := webStreamFixture(t)
+			if mode == "absolute-expiry" {
+				for _, session := range sessions.sessions {
+					session.createdAt = clock.Now().Add(-30*24*time.Hour + time.Second)
+				}
+			}
 			upstreamClosed := make(chan struct{})
 			upgrader := fhws.Upgrader{}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,16 +130,18 @@ func TestWebSessionWSLifetime(t *testing.T) {
 			if _, data, err := conn.ReadMessage(); err != nil || string(data) != "synthetic-frame" {
 				t.Fatal("bidirectional forwarding failed")
 			}
-			clock.Advance(webSessionTTL + time.Hour)
-			status := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
-			if len(status.Cookies()) != 1 || !status.Cookies()[0].Expires.After(clock.Now()) {
-				t.Fatal("open stream did not extend the session and browser cookie")
-			}
-			if err := conn.WriteMessage(fhws.TextMessage, []byte("after-old-expiry")); err != nil {
-				t.Fatal(err)
-			}
-			if _, data, err := conn.ReadMessage(); err != nil || string(data) != "after-old-expiry" {
-				t.Fatal("active websocket ended at the old absolute deadline")
+			if mode != "absolute-expiry" {
+				clock.Advance(webSessionTTL + time.Hour)
+				status := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+				if len(status.Cookies()) != 1 || !status.Cookies()[0].Expires.After(clock.Now()) {
+					t.Fatal("open stream did not extend the session and browser cookie")
+				}
+				if err := conn.WriteMessage(fhws.TextMessage, []byte("after-old-expiry")); err != nil {
+					t.Fatal(err)
+				}
+				if _, data, err := conn.ReadMessage(); err != nil || string(data) != "after-old-expiry" {
+					t.Fatal("active websocket ended at the old absolute deadline")
+				}
 			}
 			endWebStreamSession(t, mode, app, clock, cookie)
 			if _, _, err := conn.ReadMessage(); err == nil {
@@ -201,9 +210,14 @@ func TestWebSessionSSELifetime(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}
-	for _, mode := range []string{"logout", "eviction"} {
+	for _, mode := range []string{"logout", "eviction", "absolute-expiry"} {
 		t.Run(mode, func(t *testing.T) {
-			app, _, clock, cookie := webStreamFixture(t)
+			app, sessions, clock, cookie := webStreamFixture(t)
+			if mode == "absolute-expiry" {
+				for _, session := range sessions.sessions {
+					session.createdAt = clock.Now().Add(-30*24*time.Hour + time.Second)
+				}
+			}
 			app.Get("/stream", marketRedisStream(&Deps{MarketData: md}))
 			base := webStreamServer(t, app)
 			req, _ := http.NewRequest("GET", base+"/stream?codes=AUTH02TEST", nil)
@@ -226,10 +240,12 @@ func TestWebSessionSSELifetime(t *testing.T) {
 			if frame := readWebSSEFrame(t, reader); !strings.Contains(frame, `"code":"AUTH02TEST"`) {
 				t.Fatal("tick was not delivered")
 			}
-			clock.Advance(webSessionTTL + time.Hour)
-			status := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
-			if len(status.Cookies()) != 1 || !status.Cookies()[0].Expires.After(clock.Now()) {
-				t.Fatal("open stream did not extend the session and browser cookie")
+			if mode != "absolute-expiry" {
+				clock.Advance(webSessionTTL + time.Hour)
+				status := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
+				if len(status.Cookies()) != 1 || !status.Cookies()[0].Expires.After(clock.Now()) {
+					t.Fatal("open stream did not extend the session and browser cookie")
+				}
 			}
 			endWebStreamSession(t, mode, app, clock, cookie)
 			if _, err := reader.ReadByte(); err == nil {

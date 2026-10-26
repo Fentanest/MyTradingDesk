@@ -113,7 +113,9 @@ func (s *webStreamSession) validLocked() bool {
 	case <-s.session.Done:
 		return false
 	default:
-		return s.session.streams > 0 || s.session.lastUsed.Add(webSessionTTL).After(s.store.now())
+		now := s.store.now()
+		return s.session.createdAt.Add(webSessionAbsoluteTTL).After(now) &&
+			(s.session.streams > 0 || s.session.expiry().After(now))
 	}
 }
 
@@ -128,7 +130,7 @@ func (s *webStreamSession) valid() bool {
 
 // Open streams are continuous authenticated use. The store observes this at
 // pruning/status/admission, and records the final use when the stream closes.
-// Done still wakes blocked transports on logout or LRU eviction. stop joins the
+// Done wakes blocked transports on logout, LRU eviction or absolute expiry. stop joins the
 // watcher before Fiber can recycle the connection wrapper.
 func (s *webStreamSession) start(closeTransport func()) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -143,15 +145,22 @@ func (s *webStreamSession) start(closeTransport func()) (context.Context, func()
 	} else {
 		cancel()
 	}
+	remaining := s.session.createdAt.Add(webSessionAbsoluteTTL).Sub(s.store.now())
 	s.store.mu.Unlock()
 	finished, exited := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(exited)
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
 		select {
 		case <-finished:
 			return
 		case <-s.session.Done:
 		case <-ctx.Done():
+		case <-timer.C:
+			s.store.mu.Lock()
+			s.store.prune(s.store.now()) // closes Done, including silent WS/SSE
+			s.store.mu.Unlock()
 		}
 		cancel()
 		closeTransport()

@@ -85,7 +85,7 @@ chmod 600 .env
 
 웹 운영자 로그인 준비·첫 로그인·로그아웃·분실 복구는 [시스템 현황 운영자 runbook](docs/open-trading-api/system-status-operator-runbook.md#docker-첫-기동-전--운영자-비밀공개-주소프록시)을 따르세요. 아래 런타임 초기화 뒤 운영자 파일 권한을 마지막으로 맞추고, 외부 HTTPS 프록시와 공개 Origin을 준비한 뒤 접속합니다.
 
-WTS 웹 로그인은 마지막 인증 사용부터 24시간 유지됩니다. 인증 요청과 열린 WS/SSE가 사용으로 간주되며, 쿠키는 5분 이상 간격으로 갱신됩니다. 최대 16개 세션을 유지하고 새 로그인 때 가장 오래 쓰지 않은 세션을 종료합니다. [운영자 로그인 안내](docs/open-trading-api/system-status-operator-runbook.md)를 참고하세요.
+WTS 웹 로그인은 마지막 인증 사용부터 24시간 유지되지만, 발급(로그인) 후 30일이 되면 사용 중이어도 만료되어 다시 로그인해야 합니다. 인증 요청과 열린 WS/SSE가 사용으로 간주되며, 쿠키는 5분 이상 간격으로 갱신됩니다. 최대 16개 세션을 유지하고 새 로그인 때 가장 오래 쓰지 않은 세션을 종료합니다. [운영자 로그인 안내](docs/open-trading-api/system-status-operator-runbook.md)를 참고하세요.
 
 ### 3. 로컬 디렉터리·런타임 인증 초기화
 
