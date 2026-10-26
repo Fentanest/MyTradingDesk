@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const output=process.env.N13_ARTIFACT_DIR!;
 const before=process.env.LIVE3_BASELINE==='1';
-test.use({serviceWorkers:'block',trace:'off',video:'off',launchOptions:{executablePath:'/home/better0101/.cache/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell'}});
+test.use({serviceWorkers:'block',trace:'off',video:'off'});
 for(const theme of ['light','dark']) test(`LIVE3 daily request sharing ${theme}`,async({page,isMobile})=>{
  test.setTimeout(90000);
  await page.setViewportSize(isMobile?{width:390,height:844}:{width:1440,height:900});

@@ -71,7 +71,7 @@ func RegisterHealth(app *fiber.App, d *Deps, configLoaded bool) {
 			"status":                 overallStatus,
 			"service":                "api-gateway",
 			"config_loaded":          configLoaded,
-			"calendar_reader":        calendarReaderReadiness(),
+			"calendar_reader":        calendarReaderReadiness(d),
 			"temporary_order_policy": orderguard.DefaultPolicy().Readiness(),
 			"n18_supervised":         d.N18.Readiness(),
 			"checked_at":             time.Now().UTC().Format(time.RFC3339),

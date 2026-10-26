@@ -32,7 +32,7 @@ test("LIVE3 R1 actual HTTP error envelope keeps calendar admission distinct", as
   try {
     await assert.rejects(getDeskHistory(args), { message: DESK_HISTORY_CALENDAR_NOTICE });
     assert.equal(calls, 1, "calendar failure must not retry or change axes");
-    details = { error: "조회 실패", provider_error_message: "provider_timeout", empty_kind: "fetch_failed" };
+    details = { error: "조회 실패", provider_error_message: "", empty_kind: "query_failed", aftermarket_support: { reason: "calendar_unverified" } };
     await assert.rejects(getDeskHistory(args), error => error instanceof Error && error.message !== DESK_HISTORY_CALENDAR_NOTICE && (error as { statusCode?: number }).statusCode === 502);
     const abort = new DOMException("cancelled", "AbortError");
     globalThis.fetch = async () => { throw abort; };

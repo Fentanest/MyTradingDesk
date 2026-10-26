@@ -62,6 +62,7 @@ func fetchIndexChartCache(d *Deps, code, period, from, to string, now time.Time)
 	if json.NewDecoder(resp.Body).Decode(&out) != nil || out.Key != key || out.Source != source || out.AsOf != asOf || out.Bars == nil || out.Health == "" {
 		return indexDisplayCache{}, "invalid index cache response"
 	}
+	firstPeriod, lastPeriod := chartPeriodDate(start, period), chartPeriodDate(end, period)
 	for _, bars := range [][]chartCacheBar{out.Bars, out.DisplayBars} {
 		previous := int64(0)
 		for _, bar := range bars {
@@ -76,7 +77,8 @@ func fetchIndexChartCache(d *Deps, code, period, from, to string, now time.Time)
 			for _, n := range []float64{c.Open, c.High, c.Low, c.Close, c.Volume} {
 				finite = finite && !math.IsNaN(n) && !math.IsInf(n, 0)
 			}
-			if !finite || c.Ts <= previous || at.Format("20060102") < from || at.Format("20060102") > to || future ||
+			periodDate := chartPeriodDate(at, period)
+			if !finite || c.Ts <= previous || periodDate < firstPeriod || periodDate > lastPeriod || future ||
 				c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 ||
 				(bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
 				return indexDisplayCache{}, "invalid index cache bar"

@@ -59,7 +59,7 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 		if note != "" {
 			return indexCacheUnavailable(c, note, &boundary)
 		}
-		rows := indexCacheCandlesToKISOutput2(cached.Bars, from, boundary.Date)
+		rows := indexCacheCandlesToKISOutput2(cached.Bars, period, from, boundary.Date)
 		if len(rows) == 0 {
 			reason := chartCacheNote(cached)
 			if reason == "" {
@@ -74,7 +74,7 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			"cache_note": chartCacheNote(cached),
 		}
 		result = addIndexFreshness(result, rows, boundary)
-		// W/M/Y dates label the start of a period. Core settlement/coverage,
+		// W/M/Y dates label the last trading day of a period. Core settlement/coverage,
 		// not equality with the latest daily date, determines their freshness.
 		if cached.Verified && cached.Health == "healthy" {
 			result["freshness"] = "fresh"
@@ -86,12 +86,20 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 }
 
 // Provider D/W/M/Y are already period bars. Only closed rows are exposed here.
-func indexCacheCandlesToKISOutput2(bars []chartCacheBar, from, to string) []any {
+func indexCacheCandlesToKISOutput2(bars []chartCacheBar, period, from, to string) []any {
+	start, startErr := chartDate(from, time.Time{})
+	end, endErr := chartDate(to, time.Time{})
+	if startErr != nil || endErr != nil {
+		return nil
+	}
+	firstPeriod, lastPeriod := chartPeriodDate(start, period), chartPeriodDate(end, period)
 	output := make([]any, 0, len(bars))
 	for i := len(bars) - 1; i >= 0; i-- {
 		bar := bars[i]
-		date := time.Unix(bar.Candle.Ts, 0).UTC().Format("20060102")
-		if bar.State != "Closed" || date < from || date > to {
+		day := time.Unix(bar.Candle.Ts, 0).UTC()
+		date := day.Format("20060102")
+		periodDate := chartPeriodDate(day, period)
+		if bar.State != "Closed" || periodDate < firstPeriod || periodDate > lastPeriod {
 			continue
 		}
 		c := bar.Candle

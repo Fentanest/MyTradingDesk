@@ -60,3 +60,53 @@ func TestSWP14IndexDisplayDecoderValidatesIdentitySourceRangeAndOHLCV(t *testing
 		})
 	}
 }
+
+func TestLive3IndexPeriodRangeUsesCoreBuckets(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ period, from, to, label, adjacent string }{
+		{"W", "20250406", "20250406", "20250404", "20250411"},
+		{"M", "20250401", "20250429", "20250430", "20250530"},
+		{"Y", "20250101", "20251229", "20251231", "20260102"},
+	} {
+		t.Run(tc.period, func(t *testing.T) {
+			label, err := time.Parse("20060102", tc.label)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bar := p3cBar(label.Unix(), 100, "Closed")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var in struct {
+					Key  chartCacheKey `json:"key"`
+					AsOf string        `json:"as_of"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+					t.Error(err)
+				}
+				_ = json.NewEncoder(w).Encode(indexDisplayCache{
+					chartCacheResponse: chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: "healthy", Verified: true, Bars: []chartCacheBar{bar}},
+					DisplayBars:        []chartCacheBar{bar},
+				})
+			}))
+			defer server.Close()
+			d := &Deps{RustEngine: server.URL}
+			got, failure := fetchIndexChartCache(d, "NAS@IXIC", tc.period, tc.from, tc.to, now)
+			if failure != "" || len(got.Bars) != 1 || len(got.DisplayBars) != 1 {
+				t.Fatalf("period rejected: %s %+v", failure, got)
+			}
+			if rows := indexCacheCandlesToKISOutput2(got.Bars, tc.period, tc.from, tc.to); len(rows) != 1 {
+				t.Fatal("domestic index converter dropped the accepted period")
+			}
+			adjacent, err := time.Parse("20060102", tc.adjacent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bar.Candle.Ts = adjacent.Unix()
+			if _, failure := fetchIndexChartCache(d, "NAS@IXIC", tc.period, tc.from, tc.to, now); failure == "" {
+				t.Fatal("adjacent period admitted")
+			}
+			if rows := indexCacheCandlesToKISOutput2([]chartCacheBar{bar}, tc.period, tc.from, tc.to); len(rows) != 0 {
+				t.Fatal("domestic index converter admitted adjacent period")
+			}
+		})
+	}
+}

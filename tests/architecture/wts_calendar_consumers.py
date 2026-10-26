@@ -32,3 +32,16 @@ def test_p3g_wts_calendar_consumers_have_no_legacy_reader():
         for forbidden in [".MarketCalendar", "krDays(", "data_integrity_ledger::live_snapshot", "load_market_calendar(", "shared/market-calendar", "market-ledger.json", "d.RustEngine", "httpClientFactory"]:
             assert forbidden not in source, (name, forbidden)
         assert "wts_calendar::" in source or "NewWTSCalendar(" in source or "wtsCalendarForDeps(d).sessionSnapshot()" in source, name
+
+
+def test_request_consumers_reuse_process_calendar_reader():
+    for name in (
+        "market_history_cache.go", "market_cache_today_window.go",
+        "market_index_freshness.go", "market_index_time.go",
+        "market_calendar_query.go", "market_us_minute_cache.go",
+        "wts_official_projection.go", "calendar_contract.go",
+    ):
+        source = (GO / name).read_text()
+        assert "NewWTSCalendar(" not in source, name
+    assert "calendarReaderReadiness(d)" in (GO / "health.go").read_text()
+    assert "wtsCalendarForDeps(d)" in (GO / "calendar_contract.go").read_text()

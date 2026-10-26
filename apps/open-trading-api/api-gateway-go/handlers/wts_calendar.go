@@ -137,6 +137,19 @@ func sameWTSFile(a, b os.FileInfo) bool {
 func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.sessionSnapshotLocked()
+}
+
+// Readiness needs the import flag from the same validated generation as its
+// snapshot. Keep both reads under the reader lock, including cache refreshes.
+func (s *WTSCalendar) readinessSnapshot() (LiveCalendarReader, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snapshot, err := s.sessionSnapshotLocked()
+	return snapshot, s.hasImport, err
+}
+
+func (s *WTSCalendar) sessionSnapshotLocked() (LiveCalendarReader, error) {
 	info, err := os.Stat(s.path())
 	if err != nil {
 		return nil, err

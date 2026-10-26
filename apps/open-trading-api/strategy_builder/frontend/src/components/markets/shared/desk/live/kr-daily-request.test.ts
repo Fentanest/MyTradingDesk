@@ -60,3 +60,39 @@ test("symbol, exchange and period stay separate; session cache cleanup cancels p
   clearWebSessionCaches(); await Promise.all(rejected);
   assert.ok(calls.every(call => call.signal.aborted));
 });
+
+test("chart and technical adapter entry points share one daily HTTP request", async () => {
+  const { krDeskLiveAdapter } = await import("./kr");
+  const original = globalThis.fetch;
+  clearWebSessionCaches();
+  const calls: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (!url.includes("/daily-candles/")) return new Response("{}", { status: 503 });
+    calls.push(url);
+    await pending;
+    return new Response(JSON.stringify({ source: "history-cache:KIS", venue: "unified", period: "D", error: "",
+      candles: Array.from({ length: 40 }, (_, i) => ({ ts: Date.UTC(2025, 0, 1 + i) / 1000,
+        o: 100 + i, h: 102 + i, l: 99 + i, c: 101 + i, v: 1000 })) }),
+      { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const ctx = { code: "005930", session: "UN", timeframe: "D" };
+  const both = Promise.all([krDeskLiveAdapter.fetchCandles(ctx), krDeskLiveAdapter.fetchTechnical!(ctx)]);
+  try {
+    await tick();
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /market=UN.*period=D/);
+  } finally {
+    release();
+    try {
+      const [chart, technical] = await both;
+      assert.equal(chart.overlay?.candles?.length, 40);
+      assert.ok(technical);
+    } finally {
+      clearWebSessionCaches();
+      globalThis.fetch = original;
+    }
+  }
+});
