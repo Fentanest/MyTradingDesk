@@ -24,8 +24,8 @@ export const DESIGN_TOKENS = {
     inkMuted: "#615d59",
     inkFaint: "#a39e98",
     primary: "#245bee",
-    up: "#ef4444",
-    down: "#3b82f6",
+    up: "#b91c1c",
+    down: "#1d4ed8",
     flat: "#6b7280",
   },
   dark: {
@@ -84,19 +84,18 @@ export const TRADING_VIEW_THEMES = {
  * `tokens.css` 의 `[data-market="us"]` 스코프 오버라이드가 처리하지만,
  * 차트는 캔버스에 직접 그려 CSS 변수를 못 읽으므로 여기서 값을 준다.
  *
- * 값은 라이트/다크로 나눠 배경별 대비를 확보했다(미장 라이트 up 4.05:1 /
- * down 4.82:1, 다크 up 7.08:1 / down 5.36:1).
+ * CSS의 작은 글자·배지 대비를 확보한 방향색과 같은 값을 쓴다.
  */
 export type MarketId = "kr" | "us";
 
 export const MARKET_DIRECTION = {
   kr: {
-    light: { up: "#ef4444", down: "#3b82f6" },
+    light: { up: "#b91c1c", down: "#1d4ed8" },
     dark: { up: "#ff6b6b", down: "#63a4ff" },
   },
   us: {
-    light: { up: "#0f8f6f", down: "#d92b3a" },
-    dark: { up: "#26c281", down: "#ff5a65" },
+    light: { up: "#06634d", down: "#b91c35" },
+    dark: { up: "#26c281", down: "#ff6b75" },
   },
 } as const;
 

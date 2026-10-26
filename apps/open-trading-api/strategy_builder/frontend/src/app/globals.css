@@ -651,6 +651,9 @@ body {
     background: var(--ds-surface-sunken);
   }
   .ds-desk-mobile-sessions:has(> :nth-child(3):last-child) { --ds-mobile-session-count: 3; }
+  /* 미장은 세션 선택 대신 현재 상태 하나를 표시한다. 긴 상태도 한 칸에 가두지 않는다. */
+  .ds-desk-mobile-sessions:has(> :only-child) { --ds-mobile-session-count: 1; }
+  .ds-desk-mobile-sessions > .ds-badge { word-break: keep-all; }
   .ds-desk-mobile-sessions button {
     min-width: 0;
     min-height: 44px;
