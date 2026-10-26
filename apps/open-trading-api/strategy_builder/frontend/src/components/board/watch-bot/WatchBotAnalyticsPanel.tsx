@@ -353,7 +353,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
                     </td>
                     <td>
                       <span
-                        className={`ds-badge ${fill.side === "BUY" ? "ds-badge--up" : "ds-badge--down"}`}
+                        className={`ds-badge ds-direction-info ${fill.side === "BUY" ? "ds-badge--up" : "ds-badge--down"}`}
                       >
                         {fill.side === "BUY" ? "매수" : "매도"}
                       </span>

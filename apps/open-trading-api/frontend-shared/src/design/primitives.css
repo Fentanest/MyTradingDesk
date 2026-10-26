@@ -49,6 +49,12 @@
 .ds-up { color: var(--ds-up); }
 .ds-down { color: var(--ds-down); }
 .ds-flat { color: var(--ds-flat); }
+/* 크기가 명시된 작은 정보 글자와 선택한 배지만 진한 전경색을 쓴다.
+ * 방향 토큰 자체를 덮어쓰지 않아 자식 차트·배경·큰 값에 전파되지 않는다. */
+.ds-direction-info.ds-up,
+.ds-direction-info.ds-badge--up { color: var(--ds-up-text); }
+.ds-direction-info.ds-down,
+.ds-direction-info.ds-badge--down { color: var(--ds-down-text); }
 
 /* ── 표면 ──────────────────────────────────────────────────────────────── */
 .ds-card {

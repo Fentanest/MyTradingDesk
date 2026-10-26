@@ -535,7 +535,7 @@ export function DeskFlowPanel({
                         )}
                       </div>
                     </div>
-                    <span className={`ds-data-sm ds-t-right ${r.netAmtEok == null ? "" : deskDirClass(r.netAmtEok)}`} style={{ width: 92, fontWeight: 600 }}>
+                    <span className={`ds-data-sm ds-direction-info ds-t-right ${r.netAmtEok == null ? "" : deskDirClass(r.netAmtEok)}`} style={{ width: 92, fontWeight: 600 }}>
                       {r.netAmtEok == null ? "—" : `${r.netAmtEok > 0 ? "+" : ""}${r.netAmtEok.toLocaleString("ko-KR")}억`}
                     </span>
                   </div>
@@ -847,7 +847,7 @@ function ForeignIntradayChart({
       </div>
       <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-muted)", marginTop: 18 }}>
         <span>최대 ±{peak.toLocaleString("ko-KR")} 주</span>
-        <span className={up ? "ds-up" : "ds-down"} style={{ fontWeight: 600 }}>
+        <span className={`ds-direction-info ${up ? "ds-up" : "ds-down"}`} style={{ fontWeight: 600 }}>
           현재 {last.net > 0 ? "+" : ""}{presentation.qty(last.net)}주
         </span>
       </div>

@@ -387,7 +387,7 @@ export function DeskSettingsModal({
             </span>
             {master ? (
               <span
-                className={`ds-badge ${master.needs_update ? "ds-badge--down" : "ds-badge--up"}`}
+                className={`ds-badge ds-direction-info ${master.needs_update ? "ds-badge--down" : "ds-badge--up"}`}
               >
                 {master.needs_update ? "갱신 필요" : "최신"}
               </span>
@@ -399,7 +399,7 @@ export function DeskSettingsModal({
             </p>
           ) : null}
           {masterMessage ? (
-            <p className="ds-caption" style={{ color: "var(--ds-up)" }}>
+            <p className="ds-caption" style={{ color: "var(--ds-up-text)" }}>
               {masterMessage}
             </p>
           ) : null}
@@ -432,7 +432,7 @@ export function DeskSettingsModal({
               현재 상태
             </span>
             <span
-              className={`ds-badge ${
+              className={`ds-badge ds-direction-info ${
                 authLoading
                   ? "ds-badge--muted"
                   : auth.authenticated

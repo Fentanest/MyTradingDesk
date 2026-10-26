@@ -102,7 +102,7 @@ function signalBadge(signal?: string | null) {
     : /under|sell|bear|short|매도/.test(value)
       ? "ds-badge--down"
       : "ds-badge--muted";
-  return <span className={`ds-badge ${tone}`}>{signalLabel(signal)}</span>;
+  return <span className={`ds-badge ds-direction-info ${tone}`}>{signalLabel(signal)}</span>;
 }
 
 function fmtDuration(start?: string | null, end?: string | null): string | null {

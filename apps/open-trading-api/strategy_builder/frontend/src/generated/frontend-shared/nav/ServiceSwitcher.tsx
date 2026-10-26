@@ -91,7 +91,7 @@ export function ServiceSwitcher({
             >
               <span className="ds-svc-item-label">
                 {s.label}
-                {s.danger && <span className="ds-badge ds-badge--down">실주문</span>}
+                {s.danger && <span className="ds-badge ds-direction-info ds-badge--down">실주문</span>}
               </span>
               <span className="ds-svc-item-desc">{s.description}</span>
             </a>

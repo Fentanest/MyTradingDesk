@@ -42,7 +42,7 @@ export function DeskAccountPanel({
       {/* 연결된 계좌 — 선택은 설정에서 한다 */}
       <div className="ds-card ds-row" style={{ flexWrap: "wrap" }}>
         <span className="ds-prose-title">{account.broker}</span>
-        <span className={`ds-badge ${account.mode === "실전" ? "ds-badge--up" : "ds-badge--muted"}`}>
+        <span className={`ds-badge ds-direction-info ${account.mode === "실전" ? "ds-badge--up" : "ds-badge--muted"}`}>
           {account.mode}
         </span>
         <span className="ds-data-md" style={{ color: "var(--ds-ink-muted)" }}>
@@ -84,7 +84,7 @@ export function DeskAccountPanel({
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>보유종목</span>
           <span className="ds-badge ds-badge--muted">{account.stale ? "보유종목 확인 중" : `${holdings.length}종목`}</span>
-          <span className={`ds-badge ${account.valuationLive ? "ds-badge--up" : "ds-badge--muted"}`}>
+          <span className={`ds-badge ds-direction-info ${account.valuationLive ? "ds-badge--up" : "ds-badge--muted"}`}>
             {account.stale ? "마지막 조회 자료" : account.valuationLive ? "평가 실시간 · 수량 30초" : "30초마다 조회"}
           </span>
         </div>

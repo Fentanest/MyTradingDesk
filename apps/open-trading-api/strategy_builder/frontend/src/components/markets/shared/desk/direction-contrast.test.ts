@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DESIGN_TOKENS, MARKET_DIRECTION } from '../../../../generated/frontend-shared/design/tokens';
+import { DESIGN_TOKENS, MARKET_DIRECTION, candleSeriesOptions } from '../../../../generated/frontend-shared/design/tokens';
 
 const css = readFileSync('../../frontend-shared/src/design/tokens.css', 'utf8');
 const blocks = [
@@ -20,7 +20,7 @@ function contrast(a: number[], b: number[]) {
   return (values[1]+.05)/(values[0]+.05);
 }
 
-test('small direction text and badges meet 4.5:1 on shared surfaces; CSS and chart palettes agree', () => {
+test('small info foreground meets 4.5:1 while common CSS and chart palettes retain original colors', () => {
   let index = 0;
   for (const theme of ['light', 'dark'] as const) for (const market of ['kr', 'us'] as const) {
     const block = blocks[index++], tokens = DESIGN_TOKENS[theme];
@@ -28,7 +28,10 @@ test('small direction text and badges meet 4.5:1 on shared surfaces; CSS and cha
       const hex = block.match(new RegExp(`--ds-${direction}:\\s*(#[a-f0-9]+);`))![1];
       assert.equal(hex, MARKET_DIRECTION[market][theme][direction]);
       if (market === 'kr') assert.equal(hex, tokens[direction]);
-      const foreground = rgb(hex);
+      const expected = { kr: {light: {up:0xef4444,down:0x3b82f6},dark:{up:0xff6b6b,down:0x63a4ff}}, us:{light:{up:0x0f8f6f,down:0xd92b3a},dark:{up:0x26c281,down:0xff5a65}} };
+      assert.equal(hex, `#${expected[market][theme][direction].toString(16).padStart(6, '0')}`);
+      assert.equal(candleSeriesOptions(theme, market)[direction === 'up' ? 'upColor' : 'downColor'], hex);
+      const foreground = rgb(block.match(new RegExp(`--ds-${direction}-text:\\s*(#[a-f0-9]+);`))![1]);
       const tint = block.match(new RegExp(`--ds-${direction}-soft:\\s*rgba\\(([^)]+)\\)`))![1].split(',').map(Number);
       for (const surface of [tokens.surface, tokens.canvas, tokens.surfaceSunken]) {
         const background = rgb(surface);

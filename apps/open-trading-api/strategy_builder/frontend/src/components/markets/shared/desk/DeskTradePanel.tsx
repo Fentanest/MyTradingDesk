@@ -1193,7 +1193,7 @@ export function DeskTradePanel({
     <div className="ds-card ds-card--flush" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600, flexShrink: 0, whiteSpace: "nowrap" }}>주문</span>
-        <span className={`ds-badge ${controller.disabledReason ? "ds-badge--muted" : "ds-badge--up"}`}>
+        <span className={`ds-badge ds-direction-info ${controller.disabledReason ? "ds-badge--muted" : "ds-badge--up"}`}>
           {controller.providerLabel} · {controller.routeLabel}
         </span>
       </div>

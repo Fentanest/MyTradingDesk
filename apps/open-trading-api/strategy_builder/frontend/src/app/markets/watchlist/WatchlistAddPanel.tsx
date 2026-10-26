@@ -97,7 +97,7 @@ export function WatchlistAddPanel({
       {searchError && (
         <p
           className="ds-caption"
-          style={{ marginTop: "var(--ds-space-xs)", color: "var(--ds-down)" }}
+          style={{ marginTop: "var(--ds-space-xs)", color: "var(--ds-down-text)" }}
         >
           검색 실패 — {searchError}
         </p>

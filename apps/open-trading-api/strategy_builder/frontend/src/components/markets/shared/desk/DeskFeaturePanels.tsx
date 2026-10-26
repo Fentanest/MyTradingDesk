@@ -159,7 +159,7 @@ export function DeskIntradayPanel({
             </button>
           ))
         : (
-          <span className="ds-data-sm" style={{ color: historySlot.phase === "failed" ? "var(--ds-down)" : "var(--ds-ink-muted)" }}>
+          <span className="ds-data-sm" style={{ color: historySlot.phase === "failed" ? "var(--ds-down-text)" : "var(--ds-ink-muted)" }}>
             {historySlot.phase === "pending"
               ? "저장 날짜 불러오는 중…"
               : historySlot.phase === "live"
@@ -336,7 +336,7 @@ export function DeskTechnicalPanel({ data, storagePrefix, resizable = true }: {
               </div>
               <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-muted)" }}>
                 <span>{g.zoneLabels[0]} ≤{lo}</span>
-                <span className={tone} style={{ fontWeight: 600 }}>{zone}</span>
+                <span className={`ds-direction-info ${tone}`} style={{ fontWeight: 600 }}>{zone}</span>
                 <span>≥{hi} {g.zoneLabels[2]}</span>
               </div>
             </div>
@@ -472,7 +472,7 @@ function DeskOrderActivityPanelImpl({
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>미체결 / 주문</span>
-          <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
+          <span className={`ds-badge ds-direction-info ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
             {status.phase === "pending" ? "동기화 중" : status.phase === "failed" ? "조회 실패" : "미제공"}
           </span>
         </div>
@@ -547,7 +547,7 @@ function DeskOrderActivityPanelImpl({
           <div className="ds-row">
             <span className="ds-data-lg" style={{ fontWeight: 600 }}>미체결내역</span>
             <span className={`ds-badge ${open.length ? "ds-badge--solid" : "ds-badge--muted"}`}>{pendingUncertain ? (orderReadUnsupported(pendingState?.reason) ? "모의 계좌 미지원" : "확인 중") : `${open.length}건`}</span>
-            <span className={`ds-badge ${meta.noticeConnected ? "ds-badge--up" : "ds-badge--muted"}`}>
+            <span className={`ds-badge ds-direction-info ${meta.noticeConnected ? "ds-badge--up" : "ds-badge--muted"}`}>
               {meta.noticeConnected ? "체결통보 연결됨" : "체결통보 대기"}
             </span>
             {meta.syncing && <span className="ds-badge ds-badge--muted">동기화 중</span>}
@@ -579,7 +579,7 @@ function DeskOrderActivityPanelImpl({
                 return (
                 <tr key={orderKey}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.time}</td>
-                  <td><span className={`ds-badge ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : presentation.id === "us" ? "· 거래소 미확인" : ""}</span></td>
+                  <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : presentation.id === "us" ? "· 거래소 미확인" : ""}</span></td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
                   <td className="ds-t-right">{qtyText(o.qty)}</td>
                   <td className="ds-t-right" style={{ fontWeight: 700, color: "var(--ds-warning)" }}>
@@ -693,7 +693,7 @@ function DeskOrderActivityPanelImpl({
                     {o.time}
                     {o.fromNotice && <span className="ds-badge ds-badge--muted" style={{ marginLeft: 4 }}>실시간</span>}
                   </td>
-                  <td><span className={`ds-badge ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : presentation.id === "us" ? "· 거래소 미확인" : ""}</span></td>
+                  <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : presentation.id === "us" ? "· 거래소 미확인" : ""}</span></td>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.priceTypeLabel || o.priceType}</td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
                   <td className="ds-t-right">{qtyText(o.qty)}</td>
@@ -1264,7 +1264,7 @@ function DeskCommunityColumn({
       <div className="ds-row" style={{ flexWrap: "wrap" }}>
         <span className="ds-sticker" style={{ background: stickerColor }} />
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>{src.sourceLabel}</span>
-        {src.status === "unavailable" && <span className={`ds-badge ${badge.cls}`}>{badge.label}</span>}
+        {src.status === "unavailable" && <span className={`ds-badge ds-direction-info ${badge.cls}`}>{badge.label}</span>}
         <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>({src.posts.length}건)</span>
         {src.note && <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{src.note}</span>}
         <div className="ds-topbar-spacer" />
@@ -1384,7 +1384,7 @@ export function DeskCommunityPanel({ data }: { data: DeskCommunity }) {
         <div className="ds-topbar-spacer" />
         <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>갱신 {data.refreshedAt}</span>
         {data.stale && <span className="ds-badge ds-badge--muted">마지막 조회 · {data.refreshedAt}</span>}
-        {data.error && <span className="ds-badge ds-badge--down">{data.error}</span>}
+        {data.error && <span className="ds-badge ds-direction-info ds-badge--down">{data.error}</span>}
       </div>
 
       {sources.length === 0 ? (

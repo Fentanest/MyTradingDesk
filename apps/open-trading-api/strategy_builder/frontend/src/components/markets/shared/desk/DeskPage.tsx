@@ -380,7 +380,7 @@ export default function DeskPage({
           {P.id === "us" ? (
             <span
               data-desk-us-authority-state={authorityResult.state === "available" ? authority?.state : "unavailable"}
-              className={`ds-badge ${authority?.state === "open" ? "ds-badge--up" : "ds-badge--muted"}`}
+              className={`ds-badge ds-direction-info ${authority?.state === "open" ? "ds-badge--up" : "ds-badge--muted"}`}
               style={{ flex: "none", whiteSpace: "nowrap" }}
               title={authorityResult.state === "available"
                 ? `${authority?.trading_date ?? "거래일 미확인"} · ET`
@@ -442,7 +442,7 @@ export default function DeskPage({
           <div style={{ position: "relative", flex: "none" }}>
             <button
               type="button"
-              className={`ds-badge ds-desk-live-status ${liveDomains.length > 0 ? "ds-badge--up" : "ds-badge--muted"}`}
+              className={`ds-badge ds-direction-info ds-desk-live-status ${liveDomains.length > 0 ? "ds-badge--up" : "ds-badge--muted"}`}
               title="시세 연결 및 조회 상태"
               aria-expanded={dataStatusOpen}
               aria-controls="desk-live-data-status"
@@ -453,7 +453,7 @@ export default function DeskPage({
               {lastSync ? ` · ${lastSync}` : ""}
             </button>
             {slot("account").phase === "failed" && merged.account ? (
-              <span role="status" className="ds-caption ds-down" style={{ display: "block" }}>
+              <span role="status" className="ds-caption ds-direction-info ds-down" style={{ display: "block" }}>
                 잔고 갱신 실패 — 이전 잔고를 표시합니다.
                 {controller.status.account.syncedAt ? ` (마지막 성공 ${controller.status.account.syncedAt})` : ""}
               </span>
