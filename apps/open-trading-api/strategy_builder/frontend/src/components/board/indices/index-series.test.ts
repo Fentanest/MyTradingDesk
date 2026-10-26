@@ -143,3 +143,14 @@ test("SW-P14-F2 KIS category responses retain four-digit rows in the requested m
   });
  }
 });
+
+
+test("LIVE4 domestic weekly missing prefix retains verified chart with an explicit partial notice", async () => {
+ for (const verified of [true, false]) {
+  await mock(() => ({status:"success", data:{output2:[kr], freshness: verified ? "fresh" : "stale", cache_verified:verified, cache_health:"provider_not_provided",history_partial:verified}}), async () => {
+   await assert.rejects(fetchDomesticDailySeries("0001",undefined,"W"), e =>
+    e instanceof IndexSeriesUnavailable && e.displayPoints.length === (verified ? 1 : 0)
+      && e.latestFresh === verified && (!verified || e.message === "일부 과거 자료 없음"));
+  });
+ }
+});

@@ -434,7 +434,7 @@ export function IndicesWorkbenchPage() {
           if (result.reason instanceof IndexSeriesUnavailable && result.reason.displayPoints.length) {
             const definition = MAJOR_INDICES.find(item => item.id === key.slice(6));
             next[key] = { label: definition?.label ?? key, region: definition?.region ?? "overseas",
-              context: viewContext, points: result.reason.displayPoints, source: "stale", reason: screenText(result.reason.message, "조회 실패") };
+              context: viewContext, points: result.reason.displayPoints, source: result.reason.latestFresh ? "stored" : "stale", reason: screenText(result.reason.message, "조회 실패") };
           } else if (existing?.points.length && existing.context === viewContext) {
             next[key] = { ...existing, source: "stale", reason: screenText(result.reason?.message, "조회 실패") };
           } else {

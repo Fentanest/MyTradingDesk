@@ -85,3 +85,64 @@ func TestLSUpcodeMappingMatchesOfficialT1511Specification(t *testing.T) {
 		}
 	}
 }
+
+func TestLive4IndexWeekFreshnessUsesClosedPeriodAndRetainsSupplyDeficit(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		verified, missingLast bool
+		freshness             string
+	}{
+		{"older supply absent", true, false, "fresh"},
+		{"latest closed week absent", true, true, "stale"},
+		{"unverified response", false, false, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := func(day string) int64 { d, _ := time.Parse("20060102", day); return d.Unix() }
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var input struct {
+					Key  chartCacheKey `json:"key"`
+					AsOf string        `json:"as_of"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+					t.Error(err)
+					return
+				}
+				bars := []any{}
+				for _, day := range []string{"20261016", "20261023"} {
+					if tc.missingLast && day == "20261023" {
+						continue
+					}
+					bars = append(bars, map[string]any{"candle": map[string]any{"ts": ts(day), "open": 100, "high": 103, "low": 99, "close": 102, "volume": 20}, "state": "Closed"})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"key": input.Key, "as_of": input.AsOf, "source": "KIS", "bars": bars,
+					"health": "provider_not_provided", "verified": tc.verified,
+					"continuity": []any{map[string]any{"ts": ts("20261009"), "state": "provider_not_provided"}, map[string]any{"ts": ts("20261016"), "state": "healthy"}, map[string]any{"ts": ts("20261023"), "state": "healthy"}},
+				})
+			}))
+			defer server.Close()
+			deps, closeCalendar := indexCalendarTestDeps(t, server.URL, "20261026")
+			defer closeCalendar()
+			app := fiber.New()
+			app.Get("/index", marketIndexDailyChart(deps))
+			response, err := app.Test(httptest.NewRequest("GET", "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20261001&FID_INPUT_DATE_2=20261027&FID_PERIOD_DIV_CODE=W", nil), testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var body map[string]any
+			if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.verified {
+				if response.StatusCode != 503 || body["freshness"] != "unavailable" || len(asArray(body["output2"])) != 0 {
+					t.Fatalf("unverified rows escaped: %#v", body)
+				}
+				return
+			}
+			if body["expected_data_as_of"] != "20261023" || body["freshness"] != tc.freshness || body["cache_health"] != "provider_not_provided" || len(asArray(body["output2"])) == 0 {
+				t.Fatalf("%#v", body)
+			}
+		})
+	}
+}

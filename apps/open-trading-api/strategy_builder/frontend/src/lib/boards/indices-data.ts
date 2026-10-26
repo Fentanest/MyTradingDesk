@@ -501,18 +501,23 @@ export async function fetchDomesticDailySeries(
   if (hasEnvelopeError(response))
     throw new Error("기간별 지수 데이터를 가져오지 못했습니다.");
   const metadata = unwrapEnvelopeData(response);
-  if (metadata?.freshness === "stale" || metadata?.freshness === "unavailable") {
-    throw new Error(
-      typeof metadata.stale_reason === "string"
-        ? metadata.stale_reason
-        : "국내 지수 기간봉이 최신 확정 거래일을 충족하지 못했습니다.",
-    );
-  }
-  return normalizeTimeline(envelopeRows(response).map(row => {
+  const points = normalizeTimeline(envelopeRows(response).map(row => {
     const date = row.stck_bsop_date;
     const point = domesticPoint(row, dateEpoch(date), String(date));
     return { ...point, date: String(date) };
   }), point => point.timestamp);
+  if (metadata?.freshness === "stale" || metadata?.freshness === "unavailable") {
+    throw new IndexSeriesUnavailable(
+      typeof metadata.stale_reason === "string"
+        ? metadata.stale_reason
+        : "국내 지수 기간봉이 최신 확정 거래일을 충족하지 못했습니다.",
+      metadata.cache_verified === true ? points : [],
+    );
+  }
+  if (metadata?.cache_verified === true && metadata.cache_health === "provider_not_provided") {
+    throw new IndexSeriesUnavailable("일부 과거 자료 없음", points, metadata.freshness === "fresh" && metadata.history_partial === true);
+  }
+  return points;
 }
 
 /* ── 일봉: 해외 기간별 지수차트 — 실서비스 :808 파라미터 그대로 ────────── */
