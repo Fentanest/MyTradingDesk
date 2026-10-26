@@ -175,7 +175,9 @@ export function endWebSession(reason: WebSessionEndReason): void {
 function scheduleExpiryCheck(expiresAt: number | null): void {
   clearExpiryTimer();
   if (expiresAt === null || started === 0) return;
-  const delay = Math.min(Math.max(0, expiresAt - Date.now()) + 1_000, MAX_TIMER_MS);
+  // Check before the browser drops its cookie: a WS/SSE may have extended the
+  // server session without an HTTP response capable of setting a cookie.
+  const delay = Math.min(Math.max(1_000, (expiresAt - Date.now()) / 2), MAX_TIMER_MS);
   expiryTimer = setTimeout(() => {
     expiryTimer = null;
     void checkWebSession();
@@ -238,6 +240,7 @@ function runCheck(loggedOutElsewhere: boolean): Promise<void> {
     }
     if (next === null) {
       if (view.state === "checking") publish({ state: "unavailable" });
+      if (view.state === "authenticated") scheduleExpiryCheck(view.expiresAt);
       return;
     }
     if (next.state === "ended") {

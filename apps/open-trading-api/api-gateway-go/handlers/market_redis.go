@@ -102,39 +102,48 @@ const webStreamSessionKey = "wts.web-stream-session"
 // the request; neither a stream nor its goroutines may retain the Fiber Ctx.
 // A nil handle is an internal connection with its existing authentication.
 type webStreamSession struct {
-	session   *WebSession
-	now       func() time.Time
-	afterFunc func(time.Duration, func()) func()
+	session *WebSession
+	store   *WebSessions
+}
+
+// validLocked also guards attachment against an eviction between HTTP admission
+// and stream startup. Revoked handles can never renew or rejoin the store.
+func (s *webStreamSession) validLocked() bool {
+	select {
+	case <-s.session.Done:
+		return false
+	default:
+		return s.session.streams > 0 || s.session.lastUsed.Add(webSessionTTL).After(s.store.now())
+	}
 }
 
 func (s *webStreamSession) valid() bool {
 	if s == nil {
 		return true
 	}
-	select {
-	case <-s.session.Done:
-		return false
-	default:
-		return s.session.ExpiresAt.After(s.now())
-	}
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	return s.validLocked()
 }
 
-// start wakes even an idle stream at its absolute deadline or on revocation.
-// Closing the transport also releases blocked writes/handshakes. stop joins the
-// watcher before Fiber can recycle the connection wrapper or serve another request.
+// Open streams are continuous authenticated use. The store observes this at
+// pruning/status/admission, and records the final use when the stream closes.
+// Done still wakes blocked transports on logout or LRU eviction. stop joins the
+// watcher before Fiber can recycle the connection wrapper.
 func (s *webStreamSession) start(closeTransport func()) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	if s == nil {
 		return ctx, cancel
 	}
-	afterFunc := s.afterFunc
-	if afterFunc == nil {
-		afterFunc = func(d time.Duration, f func()) func() {
-			timer := time.AfterFunc(d, f)
-			return func() { timer.Stop() }
-		}
+	s.store.mu.Lock()
+	attached := s.validLocked()
+	if attached {
+		s.session.streams++
+		s.store.touch(s.session, s.store.now())
+	} else {
+		cancel()
 	}
-	stopTimer := afterFunc(s.session.ExpiresAt.Sub(s.now()), cancel)
+	s.store.mu.Unlock()
 	finished, exited := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(exited)
@@ -149,9 +158,16 @@ func (s *webStreamSession) start(closeTransport func()) (context.Context, func()
 	}()
 	return ctx, func() {
 		close(finished)
-		stopTimer()
 		cancel()
 		<-exited
+		if attached {
+			s.store.mu.Lock()
+			if s.validLocked() {
+				s.store.touch(s.session, s.store.now())
+			}
+			s.session.streams--
+			s.store.mu.Unlock()
+		}
 	}
 }
 

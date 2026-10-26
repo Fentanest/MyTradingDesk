@@ -24,6 +24,11 @@ def test_session_gate_has_only_exact_public_exceptions():
                   "proxy_next_upstream off;", "proxy_hide_header Set-Cookie;"):
         assert guard in source
     assert source.count("proxy_pass_header Set-Cookie;") == 4
+    assert "auth_request_set $web_session_cookie $upstream_http_set_cookie;" in source
+    assert "add_header Set-Cookie $web_session_cookie always;" in source
+    for endpoint in ("logout", "logout-all"):
+        block = source.split(f"location = /auth/{endpoint} {{", 1)[1].split("\n        }", 1)[0]
+        assert 'add_header Cache-Control "no-store" always;' in block  # suppress inherited renewal
     assert "proxy_cache " not in source
 
 

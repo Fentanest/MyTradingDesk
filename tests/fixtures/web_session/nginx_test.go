@@ -35,6 +35,7 @@ type fixture struct {
 	mu           sync.Mutex
 	calls        []seen
 	verifyStatus int
+	renewCookie  string
 }
 
 func (f *fixture) record(r *http.Request) {
@@ -58,6 +59,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != fakeCookie {
 			w.WriteHeader(401)
 			return
+		}
+		if f.renewCookie != "" {
+			w.Header().Set("Set-Cookie", f.renewCookie)
 		}
 		w.WriteHeader(204)
 		return
@@ -271,6 +275,37 @@ func TestFakeBoundaries(t *testing.T) {
 	}
 	t.Log("cookie/rewrite/forged method+upgrade headers, zero body, multiple Set-Cookie, fail-closed/no retry verified")
 }
+
+// Renewal comes exclusively from the trusted auth subrequest, including static
+// documents and WS/SSE, never from a business upstream's spoofed Set-Cookie.
+func TestVerifyCookieRenewal(t *testing.T) {
+	const renewal = "__Host-wts-session=renewed; Path=/; Max-Age=86400; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Secure; HttpOnly; SameSite=Strict"
+	f := &fixture{renewCookie: renewal}
+	for _, port := range []string{"2997", "8003", "3000", "3001"} {
+		serve(t, port, http.HandlerFunc(f.serve))
+	}
+	nginx(t)
+	for _, path := range []string{"/", "/api/fixture", "/trading/api/fixture", "/context/fixture", "/api/stream"} {
+		resp := request(t, "GET", path, fakeCookie, "", nil, 200)
+		values := resp.Header.Values("Set-Cookie")
+		if len(values) != 1 || values[0] != renewal {
+			t.Fatalf("trusted renewal lost or spoofed on %s", path)
+		}
+	}
+	resp := request(t, "GET", "/api/realtime", fakeCookie, "", map[string]string{"Upgrade": "websocket", "Connection": "Upgrade"}, 101)
+	if resp.Header.Get("Set-Cookie") != renewal {
+		t.Fatal("WS renewal lost")
+	}
+	for _, path := range []string{"/auth/logout", "/auth/logout-all"} {
+		resp := request(t, "POST", path, fakeCookie, "{}", nil, 200)
+		for _, value := range resp.Header.Values("Set-Cookie") {
+			if value == renewal {
+				t.Fatal("renewal overwrote logout response")
+			}
+		}
+	}
+}
+
 func TestBusinessUnavailable(t *testing.T) {
 	f := &fixture{}
 	serve(t, "2997", http.HandlerFunc(f.serve))
