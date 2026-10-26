@@ -145,7 +145,7 @@ export function PreviewPanel({
           {collapsible ? (
             <button
               onClick={() => setIsCollapsed((prev) => !prev)}
-              className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100"
               aria-label={isCollapsed ? "YAML 펼치기" : "YAML 접기"}
               aria-expanded={!isCollapsed}
             >
@@ -153,8 +153,8 @@ export function PreviewPanel({
             </button>
           ) : null}
 
-          <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800">
-            <div className="flex items-center gap-1 rounded bg-white px-2 py-1 text-xs font-medium text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white">
+          <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5">
+            <div className="flex items-center gap-1 rounded bg-white px-2 py-1 text-xs font-medium text-slate-900 shadow-sm">
               <FileText className="h-3 w-3" />
               YAML
             </div>
@@ -166,8 +166,8 @@ export function PreviewPanel({
               className={cn(
                 "flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
                 isEditMode
-                  ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-                  : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800",
+                  ? "bg-[color-mix(in_srgb,var(--ds-warning)_16%,var(--ds-surface))] text-[var(--ds-ink-secondary)]"
+                  : "text-slate-500 hover:bg-slate-100",
               )}
             >
               {isEditMode ? (
@@ -190,7 +190,7 @@ export function PreviewPanel({
             <button
               onClick={() => void handleCopy()}
               disabled={!displayContent}
-              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-500 transition-colors hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800"
+              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-500 transition-colors hover:bg-slate-100 disabled:opacity-40"
               aria-label={copied === "done" ? "복사 완료" : copied === "failed" ? "복사 실패" : "YAML 복사"}
             >
               {copied === "done" ? (
@@ -211,7 +211,7 @@ export function PreviewPanel({
               <button
                 onClick={onExport}
                 disabled={!yamlContent}
-                className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-500 transition-colors hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800"
+                className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-500 transition-colors hover:bg-slate-100 disabled:opacity-40"
                 aria-label="YAML 내보내기"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -224,7 +224,7 @@ export function PreviewPanel({
 
       {!isCollapsed ? (
         <>
-          <div className="flex-1 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
+          <div className="flex-1 overflow-hidden rounded-lg border border-slate-200">
             {displayContent ? (
               isEditMode ? (
                 <textarea
@@ -240,7 +240,7 @@ export function PreviewPanel({
                 </pre>
               )
             ) : (
-              <div className="flex h-full min-h-[240px] items-center justify-center bg-slate-50 dark:bg-slate-800/50">
+              <div className="flex h-full min-h-[240px] items-center justify-center bg-slate-50">
                 <div className="text-center text-slate-400">
                   <FileText className="mx-auto mb-2 h-10 w-10 opacity-50" />
                   <p className="text-sm">전략을 만들면 YAML이 여기에 표시됩니다</p>
@@ -250,7 +250,7 @@ export function PreviewPanel({
           </div>
 
           {isEditMode ? (
-            <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-400">
+            <div className="mt-2 rounded-lg border border-[color-mix(in_srgb,var(--ds-warning)_45%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-warning)_10%,var(--ds-surface))] px-3 py-2 text-xs text-[var(--ds-ink-secondary)]">
               {editError ? (
                 <>
                   <strong>YAML 반영 실패:</strong> {editError}
@@ -262,7 +262,7 @@ export function PreviewPanel({
               )}
             </div>
           ) : (
-            <div className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
+            <div className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
               단계별로 편집한 내용이 이 전략 파일로 저장되고 내보내집니다.
             </div>
           )}

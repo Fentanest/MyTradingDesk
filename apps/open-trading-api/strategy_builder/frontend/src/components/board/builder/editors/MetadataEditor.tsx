@@ -81,7 +81,7 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
     <div className="ds-builder-editor space-y-4">
       {/* Name */}
       <div>
-        <label htmlFor="strategy-name" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+        <label htmlFor="strategy-name" className="block text-sm font-medium text-slate-700 mb-1">
           전략 이름 <span className="text-red-500" aria-label="필수">*</span>
         </label>
         <input
@@ -90,7 +90,7 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
           value={metadata.name}
           onChange={handleNameChange}
           placeholder="예: SMA 골든크로스 + RSI 필터"
-          className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           required
           aria-required="true"
         />
@@ -98,7 +98,7 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
 
       {/* Description */}
       <div>
-        <label htmlFor="strategy-desc" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+        <label htmlFor="strategy-desc" className="block text-sm font-medium text-slate-700 mb-1">
           설명
         </label>
         <textarea
@@ -107,20 +107,20 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
           onChange={handleDescriptionChange}
           placeholder="전략에 대한 설명을 입력하세요"
           rows={2}
-          className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+          className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
         />
       </div>
 
       {/* Category */}
       <div>
-        <label htmlFor="strategy-category" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+        <label htmlFor="strategy-category" className="block text-sm font-medium text-slate-700 mb-1">
           카테고리
         </label>
         <select
           id="strategy-category"
           value={metadata.category}
           onChange={handleCategoryChange}
-          className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
         >
           {CATEGORY_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -132,7 +132,7 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
 
       {/* Tags */}
       <div>
-        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+        <label className="block text-sm font-medium text-slate-700 mb-1">
           태그
         </label>
 
@@ -164,7 +164,7 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
           onChange={(e) => setTagInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="태그 입력 후 Enter"
-          className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
 
         {/* Suggested Tags */}
@@ -177,7 +177,7 @@ export function MetadataEditor({ metadata, onChange }: MetadataEditorProps) {
                 <button
                   key={tag}
                   onClick={() => handleAddTag(tag)}
-                  className="px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 rounded hover:bg-blue-100 hover:text-blue-600 transition-colors"
+                  className="px-2 py-0.5 text-xs bg-slate-100 text-slate-600 rounded hover:bg-blue-100 hover:text-blue-600 transition-colors"
                 >
                   + {tag}
                 </button>
