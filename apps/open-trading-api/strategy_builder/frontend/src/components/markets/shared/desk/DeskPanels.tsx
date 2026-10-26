@@ -445,7 +445,7 @@ export function DeskOrderbookMetaStrip({
       {items.map((it) => (
         <span key={it.label} className="ds-row" style={{ gap: 4, whiteSpace: "nowrap" }}>
           <span className="ds-stat-label">{it.label}</span>
-          <span className={`ds-data-sm ${it.tone ?? ""}`} style={{ fontWeight: 700 }}>{it.value}</span>
+          <span className={`ds-data-sm ds-direction-info ${it.tone ?? ""}`} style={{ fontWeight: 700 }}>{it.value}</span>
         </span>
       ))}
     </div>

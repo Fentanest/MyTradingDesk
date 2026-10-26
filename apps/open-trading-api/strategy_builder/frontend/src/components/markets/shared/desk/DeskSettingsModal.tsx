@@ -480,7 +480,7 @@ export function DeskSettingsModal({
                 : "한국투자증권 실전 시세 인증"}
             </button>
           ) : (
-            <div className="ds-row" style={{ color: "var(--ds-up)" }}>
+            <div className="ds-row" style={{ color: "var(--ds-up-text)" }}>
               <CheckCircle2 className="ds-icon ds-icon--sm" />
               <span className="ds-caption">
                 인증 완료 · 시세와 호가는 실전 데이터 기준입니다.
