@@ -351,7 +351,7 @@ export function DeskQuoteTiles({
               ) : (
                 <>
                   <span className="ds-stat-label">{["시가", "고가", "저가", "거래량"][i]}</span>
-                  <span className="ds-data-lg" style={{ fontWeight: 700, color: "var(--ds-ink-faint)" }}>―</span>
+                  <span className="ds-data-lg" style={{ fontWeight: 700, color: "var(--ds-ink-muted)" }}>―</span>
                 </>
               )}
             </div>

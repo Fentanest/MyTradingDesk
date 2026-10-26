@@ -1199,6 +1199,7 @@ export function DeskTradePanel({
       </div>
       <div className="ds-stack" style={{ padding: "6px var(--ds-space-md)", gap: 6, minHeight: 0, overflow: "auto" }}>
         {controller.transmissionVenue ? <div className="ds-row" data-testid="order-venue"><span>전송 거래소</span><strong>{({ NAS: "나스닥", NASD: "나스닥", NYS: "뉴욕증권거래소", NYSE: "뉴욕증권거래소", AMS: "아멕스", AMEX: "아멕스" } as Record<string, string>)[controller.transmissionVenue] ?? controller.transmissionVenue}</strong></div> : <div className="ds-row" data-testid="order-exchange-unresolved">거래소 확인 필요</div>}
+        {controller.transmissionVenue === "거래소 확인 실패" ? <p className="ds-hint" style={{ margin: 0 }}>주문 시 다시 확인합니다.</p> : null}
         {state.orderCapability?.basis === "rule_projected" ? <small data-testid="order-calendar-basis">거래일·세션: 규정 기준</small> : null}
         <div className="ds-row" style={{ gap: 6 }}>
           {(["BUY", "SELL"] as const).map((side) => (

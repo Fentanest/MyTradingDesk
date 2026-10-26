@@ -215,7 +215,7 @@ export function changeTone(value: number) {
   if (value < 0) {
     return "text-sky-500";
   }
-  return "text-slate-400";
+  return "text-[var(--ds-ink-muted)]";
 }
 
 export function panelTone(value: number) {

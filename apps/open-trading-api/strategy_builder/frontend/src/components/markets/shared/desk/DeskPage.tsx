@@ -320,7 +320,7 @@ export default function DeskPage({
               <span
                 className="ds-data-lg"
                 data-desk-current-price=""
-                style={{ fontWeight: 700, color: "var(--ds-ink-faint)" }}
+                style={{ fontWeight: 700, color: "var(--ds-ink-muted)" }}
               >―</span>
               <span className="ds-badge ds-badge--muted" title={deskUserReason(quoteSlot.reason)}>
                 {quoteSlot.phase === "failed" ? "시세 조회 실패" : "시세 없음"}
