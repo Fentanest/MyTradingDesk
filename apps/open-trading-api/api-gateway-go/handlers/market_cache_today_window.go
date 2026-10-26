@@ -10,7 +10,7 @@ import (
 )
 
 func cacheTodayWindows(d *Deps, session string, now time.Time) ([]todayWindow, string) {
-	reader, err := NewWTSCalendar(d.DataRoot).sessionSnapshot()
+	reader, err := wtsCalendarForDeps(d).sessionSnapshot()
 	if err != nil {
 		return nil, "calendar_unavailable"
 	}

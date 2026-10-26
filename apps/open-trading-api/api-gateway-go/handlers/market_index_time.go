@@ -152,7 +152,7 @@ func isolateIndexDisplayBars(payload fiber.Map) {
 func indexMinuteBoundary(c *fiber.Ctx, d *Deps, now time.Time) (indexCalendarBoundary, error) {
 	if d != nil {
 		date := now.In(kstZone).Format("20060102")
-		entry, err := NewWTSCalendar(d.DataRoot).MarketLiveEntry("kr", "krx", date)
+		entry, err := wtsCalendarForDeps(d).MarketLiveEntry("kr", "krx", date)
 		if err == nil && entry.State == calendarConfirmedOpen {
 			declaration, ok := projectionDomesticDeclaration()
 			open, known := declaration.Boundaries[declaration.Projections.EvaluationSessions["J"].OpenBoundary]

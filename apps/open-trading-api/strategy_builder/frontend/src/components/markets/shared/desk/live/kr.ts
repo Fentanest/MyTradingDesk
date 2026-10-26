@@ -1,3 +1,4 @@
+import { sharedKrDailyRequest } from "./kr-daily-request";
 import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
 import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
@@ -47,7 +48,6 @@ import {
   getCurrentPrice,
   getAuctionIndication,
   type AuctionIndication,
-  getDailyLiveCandles,
   getInvestorFlow,
   getInvestorTimeTrend,
   getLsRealtimeOrderbook,
@@ -559,9 +559,7 @@ async function fetchDailyCandles(
     // 요청 market은 그대로 t8451 exchgubun K/N/U에 대응한다. 틱 overlay는 끈다 —
     // 단일 active feed의 틱을 다른 거래소의 공식 기간봉으로 재라벨하지 않는다.
     try {
-      const live = await withDeskRequestTimeout(signal, (requestSignal) =>
-        getDailyLiveCandles(code, market, period, undefined, { signal: requestSignal }),
-      );
+      const live = await sharedKrDailyRequest(code, market, period, signal);
       // 실패(코어엔진 타임아웃/오류)를 "이 축엔 봉이 없다"로 읽지 않는다 — 그렇게
       // 읽으면 다음 축으로 조용히 내려가 통합 차트가 정규장 차트가 된다(규칙 11).
       if (live.error) throw new Error(`${market} ${unitLabel} 조회 실패 — ${live.error}`);
@@ -795,9 +793,6 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 
   const period = (["D", "W", "M", "Y"].includes(ctx.timeframe) ? ctx.timeframe : "D") as
     RelativeStrengthPeriod;
-  const exchange = (await resolveInvestorMarket(code)).market;
-  const benchmark = domesticBenchmarkForExchange(exchange);
-
   const stockPromise = fetchDailyCandles(code, ctx.session, period, ctx.signal).then((result) => ({
     ...result,
     note: [result.emptyNote, result.staleNote, `${seriesAxisLabel(result.usedMarket)} 기준 공식 기간봉`]
@@ -805,8 +800,16 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       .join(" · ") || undefined,
   }));
 
-  if (!benchmark) {
-    const stock = await stockPromise;
+  // Market classification is needed only by RS. Start the stock request now,
+  // alongside technical's D read, instead of issuing it after classification.
+  const indexPromise = resolveInvestorMarket(code).then(({ market }) => {
+    const benchmark = domesticBenchmarkForExchange(market);
+    return benchmark ? fetchRelativeStrengthIndex(benchmark, period) : null;
+  });
+  const [stockResult, indexResult] = await Promise.allSettled([stockPromise, indexPromise]);
+  if (stockResult.status === "rejected") throw stockResult.reason;
+  const stock = stockResult.value;
+  if (indexResult.status === "fulfilled" && indexResult.value === null) {
     const empty = stock.candles.length === 0;
     return {
       overlay: {
@@ -828,12 +831,6 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     };
   }
 
-  const [stockResult, indexResult] = await Promise.allSettled([
-    stockPromise,
-    fetchRelativeStrengthIndex(benchmark, period),
-  ]);
-  if (stockResult.status === "rejected") throw stockResult.reason;
-  const stock = stockResult.value;
   // 빈 계열에서는 RS 를 계산하지 않는다. 계산하면 필연적으로 0점이 나오고
   // "… · RS 공통 거래일 없음" 이 고지 뒤에 붙어, 사용자가 RS 를 **별개의 두 번째
   // 문제**로 오인한다. 빈 계열의 유일한 사실은 고지 한 줄뿐이다.
@@ -854,7 +851,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       partialNote: stock.note || undefined,
     };
   }
-  if (indexResult.status === "rejected") {
+  if (indexResult.status === "rejected" || indexResult.value === null) {
     return {
       overlay: {
         candles: stock.candles,

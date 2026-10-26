@@ -34,7 +34,7 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 	if d == nil {
 		return indexCalendarBoundary{}, fmt.Errorf("WTS market calendar is unavailable")
 	}
-	reader, err := NewWTSCalendar(d.DataRoot).sessionSnapshot()
+	reader, err := wtsCalendarForDeps(d).sessionSnapshot()
 	if err != nil {
 		return indexCalendarBoundary{}, fmt.Errorf("WTS market calendar: %w", err)
 	}
