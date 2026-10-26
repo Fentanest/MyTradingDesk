@@ -136,12 +136,25 @@ function ReturnCurve({ points, testId, label }: { points: readonly { date: strin
     return `${command}${x.toFixed(1)},${y.toFixed(1)}`;
   }).join(" ");
   const latest = chart.at(-1)!;
+  // 눈금: 최고·최저와(구간 안이면) 0%. 값 없는 선만 두면 높낮이를 가늠할 수 없다(LIVE2 Gemini 10).
+  const yOf = (value: number) => height - pad - ((value - low) / span) * (height - pad * 2);
+  const ticks = [...new Set([high, ...(low < 0 && high > 0 ? [0] : []), low])];
   return (
     <div>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${label}, 최신 ${latest.cumulative_return_pct.toFixed(2)}퍼센트`} data-testid={testId} style={{ width: "100%", minHeight: 180 }}>
-        <line x1={pad} y1={height - pad} x2={width - pad} y2={height - pad} stroke="var(--ds-line)" />
-        <path d={path} fill="none" stroke="var(--ds-primary)" strokeWidth="3" vectorEffect="non-scaling-stroke" />
-      </svg>
+      <div style={{ position: "relative" }}>
+        {/* 눈금 글자를 HTML 로 얹으므로 SVG 는 상자에 맞춰 늘린다(글자 크기가 화면 폭에 끌려가지 않게). */}
+        <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`${label}, 최신 ${latest.cumulative_return_pct.toFixed(2)}퍼센트`} data-testid={testId} style={{ display: "block", width: "100%", minHeight: 180 }}>
+          {ticks.map((value) => (
+            <line key={value} x1={pad} y1={yOf(value)} x2={width - pad} y2={yOf(value)} stroke="var(--ds-hairline-strong)" strokeDasharray={value === 0 ? undefined : "4 4"} vectorEffect="non-scaling-stroke" />
+          ))}
+          <path d={path} fill="none" stroke="var(--ds-primary)" strokeWidth="3" vectorEffect="non-scaling-stroke" />
+        </svg>
+        {ticks.map((value) => (
+          <span key={value} className="ds-data-sm" aria-hidden="true" style={{ position: "absolute", left: 0, top: `${(yOf(value) / height) * 100}%`, transform: "translateY(-100%)", color: "var(--ds-ink-muted)", pointerEvents: "none" }}>
+            {value.toFixed(2)}%
+          </span>
+        ))}
+      </div>
       <div className="ds-row" style={{ justifyContent: "space-between", gap: 12 }}>
         <span className="ds-muted">{chart[0].date}</span>
         <strong>{latest.date} · {latest.cumulative_return_pct.toFixed(2)}%</strong>

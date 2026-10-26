@@ -76,7 +76,7 @@ export function CustomStrategyList({
       {/* Create New Button */}
       <button
         onClick={onCreateNew}
-        className="w-full flex items-center justify-center gap-2 py-3 border-2 border-dashed border-slate-300 dark:border-slate-600 rounded-lg text-slate-500 hover:border-blue-400 hover:text-blue-500 hover:bg-blue-50/50 transition-all"
+        className="w-full flex items-center justify-center gap-2 py-3 border-2 border-dashed border-slate-300 rounded-lg text-slate-500 hover:border-blue-400 hover:text-blue-500 hover:bg-blue-50/50 transition-all"
       >
         <Plus className="w-4 h-4" />
         <span className="text-sm font-medium">새 전략 만들기</span>
@@ -92,17 +92,17 @@ export function CustomStrategyList({
               className={cn(
                 "relative flex items-center justify-between px-3 py-3 rounded-lg cursor-pointer transition-all border",
                 selectedId === strategy.id
-                  ? "bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800"
-                  : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-blue-300 hover:shadow-sm"
+                  ? "bg-[color-mix(in_srgb,var(--ds-primary)_10%,var(--ds-surface))] border-[color-mix(in_srgb,var(--ds-primary)_40%,var(--ds-hairline))]"
+                  : "bg-white border-slate-200 hover:border-blue-300 hover:shadow-sm"
               )}
             >
               {/* Info */}
               <div className="flex items-center gap-3 flex-1 min-w-0">
-                <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-700">
+                <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-slate-100">
                   <FileCode2 className="w-4 h-4 text-slate-500" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="font-medium text-sm text-slate-900 dark:text-white truncate">
+                  <div className="font-medium text-sm text-slate-900 truncate">
                     {strategy.name}
                   </div>
                   <div className="flex items-center gap-1 text-xs text-slate-500">
@@ -115,7 +115,7 @@ export function CustomStrategyList({
               {/* Menu Button */}
               <button
                 onClick={(e) => handleMenuToggle(strategy.id, e)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
               >
                 <MoreVertical className="w-4 h-4" />
               </button>
@@ -127,17 +127,17 @@ export function CustomStrategyList({
                     className="fixed inset-0 z-10"
                     onClick={handleBackdropClick}
                   />
-                  <div className="absolute right-0 top-full mt-1 z-20 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg py-1 min-w-[120px]">
+                  <div className="absolute right-0 top-full mt-1 z-20 bg-white border border-slate-200 rounded-lg shadow-lg py-1 min-w-[120px]">
                     <button
                       onClick={(e) => handleDuplicate(strategy.id, e)}
-                      className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700"
+                      className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       복제
                     </button>
                     <button
                       onClick={(e) => handleDelete(strategy.id, e)}
-                      className="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
+                      className="w-full flex items-center gap-2 px-3 py-2 text-sm text-[color-mix(in_srgb,var(--ds-danger)_65%,var(--ds-ink))] hover:bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))]"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       삭제

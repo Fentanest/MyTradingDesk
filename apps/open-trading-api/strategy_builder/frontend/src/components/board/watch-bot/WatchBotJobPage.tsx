@@ -610,7 +610,7 @@ function JobDetail({ jobId }: { jobId: string }) {
       theme={theme}
       onToggleTheme={toggleTheme}
       status={
-        <span className="ds-row ds-data-sm">
+        <span className="ds-row ds-data-sm" role="status">
           <span
             className={`ds-dot ${controller.state.phase === "ready" && !controller.state.stale ? "ds-dot--live" : "ds-dot--warn"}`}
           />
@@ -618,7 +618,7 @@ function JobDetail({ jobId }: { jobId: string }) {
         </span>
       }
     >
-      <p className="ds-caption" role="status">{status}</p>
+      <p className="ds-caption ds-board-status-inline" role="status">{status}</p>
       <div className="ds-card">
         <div className="ds-card-head ds-watchbot-job-head">
           <div>

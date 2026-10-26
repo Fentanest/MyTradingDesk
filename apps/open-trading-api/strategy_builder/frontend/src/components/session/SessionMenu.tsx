@@ -52,7 +52,7 @@ export function SessionMenu() {
       {open ? (
         <dialog
           ref={dialogRef}
-          className="ds-card"
+          className="ds-card ds-session-dialog"
           aria-labelledby="session-menu-title"
           onCancel={(event) => {
             event.preventDefault();

@@ -93,7 +93,7 @@ export function FileDropZone({
         "relative border-2 border-dashed rounded-xl p-8 transition-all",
         isDragging
           ? "border-primary bg-primary/5"
-          : "border-slate-300 dark:border-slate-600 hover:border-slate-400",
+          : "border-slate-300 hover:border-slate-400",
         isLoading && "opacity-50 pointer-events-none",
         className
       )}
@@ -112,34 +112,34 @@ export function FileDropZone({
             <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mb-4 animate-pulse">
               <FileText className="w-6 h-6 text-primary" />
             </div>
-            <p className="text-slate-600 dark:text-slate-400">
+            <p className="text-slate-600">
               로드 중... <span className="font-mono">{selectedFile}</span>
             </p>
           </>
         ) : error ? (
           <>
-            <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center mb-4">
-              <AlertCircle className="w-6 h-6 text-red-600 dark:text-red-400" />
+            <div className="w-12 h-12 rounded-full bg-[color-mix(in_srgb,var(--ds-danger)_14%,var(--ds-surface))] flex items-center justify-center mb-4">
+              <AlertCircle className="w-6 h-6 text-[var(--ds-danger)]" />
             </div>
-            <p className="text-red-600 dark:text-red-400 mb-2">{error}</p>
+            <p className="text-[var(--ds-ink)] mb-2">{error}</p>
             <p className="text-sm text-slate-500">다시 시도하세요</p>
           </>
         ) : selectedFile ? (
           <>
-            <div className="w-12 h-12 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center mb-4">
-              <Check className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+            <div className="w-12 h-12 rounded-full bg-[color-mix(in_srgb,var(--ds-success)_14%,var(--ds-surface))] flex items-center justify-center mb-4">
+              <Check className="w-6 h-6 text-[var(--ds-success)]" />
             </div>
-            <p className="text-emerald-600 dark:text-emerald-400 font-medium mb-1">
+            <p className="text-[var(--ds-ink)] font-medium mb-1">
               파일 로드 완료
             </p>
             <p className="text-sm text-slate-500 font-mono">{selectedFile}</p>
           </>
         ) : (
           <>
-            <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center mb-4">
+            <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center mb-4">
               <Upload className="w-6 h-6 text-slate-500" />
             </div>
-            <p className="text-slate-700 dark:text-slate-300 font-medium mb-1">
+            <p className="text-slate-700 font-medium mb-1">
               .kis.yaml 파일을 드래그하거나 클릭하여 선택
             </p>
             <p className="text-sm text-slate-500">

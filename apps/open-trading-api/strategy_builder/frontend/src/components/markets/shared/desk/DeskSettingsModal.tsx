@@ -307,8 +307,7 @@ export function DeskSettingsModal({
           </div>
           <p className="ds-caption">
             현재 활성 브로커: <strong>{executionBrokerLabel(provider)}</strong>{" "}
-            — 선택은 브라우저에 저장되어 이후 모든 요청의 X-Execution-Broker
-            헤더로 전달됩니다.
+            — 선택은 이 브라우저에 저장되어 이후 주문·계좌 조회에 사용됩니다.
           </p>
           {/* 키움 실계좌 경고 — 항상 노출(필수 문구) */}
           <div

@@ -339,7 +339,8 @@
   text-decoration: none;
 }
 .ds-global-rail-link:hover { color: var(--ds-ink); background: var(--ds-surface-sunken); }
-.ds-global-rail-link.is-active { color: var(--ds-primary); background: var(--ds-primary-soft); }
+/* 9px 라벨이라 같은 계열 색을 본문 글자(ink) 쪽으로 당겨 양 테마 4.5:1 이상을 맞춘다(LIVE2-FIX-W-UI-F3). */
+.ds-global-rail-link.is-active { color: color-mix(in srgb, var(--ds-primary) 70%, var(--ds-ink)); background: var(--ds-primary-soft); }
 .ds-global-rail-link.is-active::before {
   content: "";
   position: absolute;
@@ -350,7 +351,7 @@
   border-radius: var(--ds-radius-full);
   background: var(--ds-primary);
 }
-.ds-global-rail-link.is-danger { color: var(--ds-danger); }
+.ds-global-rail-link.is-danger { color: color-mix(in srgb, var(--ds-danger) 65%, var(--ds-ink)); }
 .ds-global-rail-link:focus-visible {
   outline: 2px solid var(--ds-primary);
   outline-offset: -2px;
@@ -392,7 +393,8 @@ button.ds-global-rail-link {
     min-height: auto;
     flex-direction: row;
     align-items: stretch;
-    padding: 3px var(--ds-space-xxs);
+    /* 양끝 18px 은 흐림 구간이다. 첫·끝 항목이 그 구간에 걸려 흐려지지 않게 안쪽 여백을 같게 둔다. */
+    padding: 3px 18px;
     overflow-x: auto;
     overflow-y: hidden;
     overscroll-behavior-x: contain;
@@ -400,10 +402,14 @@ button.ds-global-rail-link {
     -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
     mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
     scroll-padding-inline: 18px;
+    /* 멈춘 위치를 항목 경계에 맞춰, 로그아웃 칸 바로 옆에 글자가 반쯤 잘린 항목이 또렷하게
+       남지 않게 한다(LIVE2 Gemini 04). */
+    scroll-snap-type: x mandatory;
   }
   .ds-global-rail-link {
     width: 56px;
     min-height: 48px;
+    scroll-snap-align: start;
   }
   .ds-global-rail-footer {
     padding: 3px var(--ds-space-xxs);

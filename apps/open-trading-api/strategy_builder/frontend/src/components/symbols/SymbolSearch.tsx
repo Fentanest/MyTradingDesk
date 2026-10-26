@@ -123,7 +123,7 @@ export function SymbolSearch({
           onKeyDown={handleKeyDown}
           onFocus={() => query && results.length > 0 && setIsOpen(true)}
           placeholder={placeholder}
-          className="w-full pl-10 pr-8 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="w-full pl-10 pr-8 py-2 rounded-lg border border-slate-200 bg-[var(--ds-surface)] text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
         {query && (
           <button
@@ -132,7 +132,7 @@ export function SymbolSearch({
               setResults([]);
               setIsOpen(false);
             }}
-            className="absolute right-3 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-700"
+            className="absolute right-3 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-100"
           >
             <X className="w-3 h-3 text-slate-400" />
           </button>
@@ -148,30 +148,30 @@ export function SymbolSearch({
       {isOpen && results.length > 0 && (
         <div
           ref={listRef}
-          className="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg z-50 max-h-64 overflow-y-auto"
+          className="absolute top-full left-0 right-0 mt-1 bg-[var(--ds-surface)] border border-slate-200 rounded-lg shadow-lg z-50 max-h-64 overflow-y-auto"
         >
           {results.map((symbol, index) => (
             <button
               key={symbol.code}
               onClick={() => handleSelect(symbol)}
-              className={`w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 ${
-                index === highlightIndex ? "bg-slate-100 dark:bg-slate-800" : ""
+              className={`w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-50 ${
+                index === highlightIndex ? "bg-slate-100" : ""
               }`}
             >
               <div>
-                <span className="font-mono text-sm font-medium text-slate-700 dark:text-slate-300">
+                <span className="font-mono text-sm font-medium text-slate-700">
                   {symbol.code}
                 </span>
-                <span className="ml-2 text-sm text-slate-600 dark:text-slate-400">
+                <span className="ml-2 text-sm text-slate-600">
                   {symbol.name}
                 </span>
               </div>
               <span className={`text-xs px-1.5 py-0.5 rounded ${
                 symbol.exchange === "kospi"
-                  ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
+                  ? "bg-[color-mix(in_srgb,var(--ds-primary)_14%,var(--ds-surface))] text-[var(--ds-ink-secondary)]"
                   : symbol.exchange === "kosdaq"
-                    ? "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400"
-                    : "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+                    ? "bg-[color-mix(in_srgb,var(--ds-sticker-purple)_20%,var(--ds-surface))] text-[var(--ds-ink-secondary)]"
+                    : "bg-slate-200 text-slate-600"
               }`}>
                 {symbol.exchange_name || "시장 미확인"}
               </span>

@@ -424,7 +424,7 @@ export function BuilderWorkspacePage() {
               "flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-ring",
               showPreview
                 ? "bg-primary text-white"
-                : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
+                : "bg-slate-100 text-slate-600",
             )}
             aria-label="전략 설정 내용 보기"
             aria-pressed={showPreview}
@@ -434,7 +434,7 @@ export function BuilderWorkspacePage() {
           </button>
           <button
             onClick={handleCreateNew}
-            className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-ring dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-ring"
           >
             <Sparkles className="h-4 w-4" aria-hidden="true" />
             새 전략
@@ -452,54 +452,54 @@ export function BuilderWorkspacePage() {
 
       <div className="grid min-w-0 gap-6 2xl:grid-cols-[360px_minmax(0,1fr)]">
         <aside className="min-w-0 space-y-4 2xl:sticky 2xl:top-6 2xl:self-start">
-          <div className="rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+          <div className="rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary">
+              <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))]">
                 {activeWorkspaceLabel}
               </span>
               {activeWorkspace.readonly ? (
-                <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-500">
                   읽기 전용 원본
                 </span>
               ) : null}
             </div>
-            <div className="mt-3 text-xl font-semibold text-slate-900 dark:text-white">{builder.state.metadata.name}</div>
-            <div className="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
+            <div className="mt-3 text-xl font-semibold text-slate-900">{builder.state.metadata.name}</div>
+            <div className="mt-2 text-sm leading-6 text-slate-500">
               {builder.state.metadata.description || "단계별로 조건과 위험 관리를 조합하는 전략 작업공간입니다."}
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-950">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">지표</div>
-                <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{builder.state.indicators.length}</div>
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
+                <div className="text-[11px] text-slate-500">지표</div>
+                <div className="mt-1 text-lg font-semibold text-slate-900">{builder.state.indicators.length}</div>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-950">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">진입</div>
-                <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{builder.state.entry.conditions.length}</div>
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
+                <div className="text-[11px] text-slate-500">진입</div>
+                <div className="mt-1 text-lg font-semibold text-slate-900">{builder.state.entry.conditions.length}</div>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-950">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">보유 중</div>
-                <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{tradingGroup.conditions.length}</div>
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
+                <div className="text-[11px] text-slate-500">보유 중</div>
+                <div className="mt-1 text-lg font-semibold text-slate-900">{tradingGroup.conditions.length}</div>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-950">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">청산</div>
-                <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{builder.state.exit.conditions.length}</div>
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
+                <div className="text-[11px] text-slate-500">청산</div>
+                <div className="mt-1 text-lg font-semibold text-slate-900">{builder.state.exit.conditions.length}</div>
               </div>
             </div>
           </div>
 
-          <div className="rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
-            <h2 className="mb-4 flex items-center gap-2 text-subheading text-slate-900 dark:text-white">
+          <div className="rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="mb-4 flex items-center gap-2 text-subheading text-slate-900">
               <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
               기본 전략
               <span className="text-caption font-normal text-slate-400">({presetStrategies.length})</span>
             </h2>
             <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1 scrollbar-thin">
               {presetLoadIssue && !isLoadingStrategies ? (
-                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--ds-warning)_45%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-warning)_10%,var(--ds-surface))] px-3 py-2 text-xs text-[var(--ds-ink-secondary)]">
                   <span>{presetLoadIssue}</span>
                   <button
                     onClick={() => void loadStrategies()}
-                    className="rounded-md border border-amber-300 px-2 py-1 font-semibold focus-ring dark:border-amber-800"
+                    className="rounded-md border border-[color-mix(in_srgb,var(--ds-warning)_60%,var(--ds-hairline))] px-2 py-1 font-semibold focus-ring"
                   >
                     다시 조회
                   </button>
@@ -522,7 +522,7 @@ export function BuilderWorkspacePage() {
                         "flex items-start gap-3 rounded-2xl border px-3 py-3 transition-all",
                         isSelected
                           ? "border-primary bg-primary/5 shadow-sm"
-                          : "border-slate-200 hover:border-primary hover:bg-primary/5 dark:border-slate-700",
+                          : "border-slate-200 hover:border-primary hover:bg-primary/5",
                       )}
                     >
                       <button
@@ -534,10 +534,11 @@ export function BuilderWorkspacePage() {
                           <BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-start gap-2">
-                            {/* BD-17: 좁은 화면에서는 이름을 줄바꿈해 다 보이고, 배지는 한 덩어리로 둔다. */}
-                            <div className="min-w-0 break-keep text-sm font-semibold text-slate-900 dark:text-white sm:truncate">{preset.name}</div>
-                            <span className="inline-flex flex-shrink-0 items-center whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                          <div className="flex flex-wrap items-start gap-x-2 gap-y-1 sm:flex-nowrap">
+                            {/* BD-17: 좁은 화면에서는 이름을 줄바꿈해 다 보이고, 배지는 한 덩어리로 둔다.
+                                배지는 이름 옆이 모자라면 아래 줄로 내려 이름 열이 몇 글자 폭으로 짜부라지지 않게 한다(LIVE2 모바일 꺾임). */}
+                            <div className="min-w-0 break-keep text-sm font-semibold text-slate-900 sm:truncate">{preset.name}</div>
+                            <span className="inline-flex flex-shrink-0 items-center whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">
                               읽기 전용
                             </span>
                           </div>
@@ -546,16 +547,16 @@ export function BuilderWorkspacePage() {
                             <div className="mt-1 text-[11px] text-slate-400 sm:line-clamp-2">{preset.description}</div>
                           ) : null}
                           <div className="mt-2 flex flex-wrap gap-1">
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
                               지표 {preset.state.indicators.length}
                             </span>
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
                               진입 {preset.state.entry.conditions.length}
                             </span>
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
                               보유 중 {preset.state.trading?.conditions.length || 0}
                             </span>
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
                               청산 {preset.state.exit.conditions.length}
                             </span>
                           </div>
@@ -563,7 +564,7 @@ export function BuilderWorkspacePage() {
                       </button>
                       <button
                         onClick={() => handleDuplicatePreset(preset)}
-                        className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-lg border border-primary/20 bg-primary/10 px-3 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/15 focus-ring"
+                        className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-lg border border-primary/20 bg-primary/10 px-3 py-2 text-xs font-semibold text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] transition-colors hover:bg-primary/15 focus-ring"
                         aria-label={`${preset.name} 전략 복제`}
                       >
                         <Copy className="h-3.5 w-3.5" aria-hidden="true" />
@@ -576,9 +577,9 @@ export function BuilderWorkspacePage() {
             </div>
           </div>
 
-          <div className="rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+          <div className="rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-subheading text-slate-900 dark:text-white">
+              <h2 className="flex items-center gap-2 text-subheading text-slate-900">
                 <Save className="h-4 w-4 text-primary" aria-hidden="true" />
                 내 전략
               </h2>
@@ -588,7 +589,7 @@ export function BuilderWorkspacePage() {
                   "flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors focus-ring",
                   showImport
                     ? "bg-primary text-white"
-                    : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800",
+                    : "text-slate-500 hover:bg-slate-100",
                 )}
                 aria-label="전략 파일 불러오기"
               >
@@ -623,16 +624,16 @@ export function BuilderWorkspacePage() {
             <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary">
+                  <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))]">
                     {activeWorkspaceLabel}
                   </span>
-                  <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-300">
+                  <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-500">
                     분류 {strategyCategoryLabel(builder.state.metadata.category || "custom")}
                   </span>
                   {builder.state.metadata.tags.slice(0, 3).map((tag) => (
                     <span
                       key={tag}
-                      className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-300"
+                      className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500"
                     >
                       #{tag}
                     </span>
@@ -640,38 +641,38 @@ export function BuilderWorkspacePage() {
                   {selectedTriggerDefinitions.map((definition) => (
                     <span
                       key={definition.value}
-                      className="inline-flex items-center rounded-full bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-700 dark:bg-sky-950/40 dark:text-sky-300"
+                      className="inline-flex items-center rounded-full bg-[color-mix(in_srgb,var(--ds-sticker-sky)_18%,var(--ds-surface))] px-2.5 py-1 text-[11px] font-semibold text-[var(--ds-ink-secondary)]"
                     >
                       {definition.label}
                     </span>
                   ))}
                 </div>
-                <div className="mt-3 text-2xl font-semibold text-slate-900 dark:text-white">{builder.state.metadata.name}</div>
-                <div className="mt-2 max-w-4xl text-sm leading-6 text-slate-500 dark:text-slate-400">
+                <div className="mt-3 text-2xl font-semibold text-slate-900">{builder.state.metadata.name}</div>
+                <div className="mt-2 max-w-4xl text-sm leading-6 text-slate-500">
                   {builder.state.metadata.description || "조건마다 대상 시장, 봉 종류, 현재봉/완성봉 기준을 명시해 실행 의미를 분명하게 유지합니다."}
                 </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2 xl:min-w-[300px]">
-                <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center dark:border-slate-700 dark:bg-slate-900">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">단계</div>
-                  <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{STEPS.length}</div>
+                <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center">
+                  <div className="text-[11px] text-slate-500">단계</div>
+                  <div className="mt-1 text-lg font-semibold text-slate-900">{STEPS.length}</div>
                 </div>
-                <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center dark:border-slate-700 dark:bg-slate-900">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">검증 경고</div>
-                  <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{builder.validationErrors.length}</div>
+                <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center">
+                  <div className="text-[11px] text-slate-500">검증 경고</div>
+                  <div className="mt-1 text-lg font-semibold text-slate-900">{builder.validationErrors.length}</div>
                 </div>
-                <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center dark:border-slate-700 dark:bg-slate-900">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">편집 방식</div>
-                  <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-white">단계별</div>
+                <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center">
+                  <div className="text-[11px] text-slate-500">편집 방식</div>
+                  <div className="mt-1 text-lg font-semibold text-slate-900">단계별</div>
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="rounded-[32px] border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+          <div className="rounded-[32px] border border-slate-200 bg-white p-5 shadow-sm">
             {builder.validationErrors.length > 0 && (
-              <div role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">
+              <div role="alert" className="mb-4 rounded-lg border border-[color-mix(in_srgb,var(--ds-danger)_45%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))] px-3 py-2 text-sm text-[var(--ds-ink)]">
                 {builder.validationErrors.map((message) => <p key={message}>{message}</p>)}
               </div>
             )}
@@ -701,17 +702,17 @@ export function BuilderWorkspacePage() {
                       className={cn(
                         "flex items-center gap-2 rounded-full px-3 py-2 text-sm font-medium transition-all whitespace-nowrap focus-ring",
                         isActive && "bg-primary text-white shadow-sm",
-                        !isActive && status === "complete" && "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-900/20",
-                        !isActive && status === "warning" && "text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-900/20",
-                        !isActive && status === "empty" && "text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800",
+                        !isActive && status === "complete" && "text-[var(--ds-ink-secondary)] hover:bg-[color-mix(in_srgb,var(--ds-success)_10%,var(--ds-surface))]",
+                        !isActive && status === "warning" && "text-[var(--ds-ink-secondary)] hover:bg-[color-mix(in_srgb,var(--ds-warning)_10%,var(--ds-surface))]",
+                        !isActive && status === "empty" && "text-slate-600 hover:bg-slate-50",
                       )}
                     >
                       {!isActive && status === "complete" ? (
-                        <Check className="h-3.5 w-3.5 flex-shrink-0" />
+                        <Check className="h-3.5 w-3.5 flex-shrink-0 text-[var(--ds-success)]" />
                       ) : !isActive && status === "warning" ? (
-                        <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
+                        <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0 text-[var(--ds-warning)]" />
                       ) : (
-                        <span className="inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-black/5 text-[11px] dark:bg-white/10">
+                        <span className="inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--ds-ink)_10%,transparent)] text-[11px]">
                           {step.stepNum}
                         </span>
                       )}
@@ -721,7 +722,7 @@ export function BuilderWorkspacePage() {
                       <div
                         className={cn(
                           "mx-1 h-px w-6 flex-shrink-0",
-                          isPast ? "bg-emerald-300 dark:bg-emerald-700" : "bg-slate-200 dark:bg-slate-700",
+                          isPast ? "bg-[color-mix(in_srgb,var(--ds-success)_55%,var(--ds-hairline))]" : "bg-slate-200",
                         )}
                         aria-hidden="true"
                       />
@@ -845,11 +846,11 @@ export function BuilderWorkspacePage() {
               </div>
             </div>
 
-            <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4 dark:border-slate-700">
+            <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4">
               <button
                 onClick={goToPrevStep}
                 disabled={currentStepIndex === 0}
-                className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 focus-ring disabled:cursor-not-allowed disabled:opacity-30 dark:text-slate-400 dark:hover:bg-slate-800"
+                className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 focus-ring disabled:cursor-not-allowed disabled:opacity-30"
                 aria-label="이전 단계"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />

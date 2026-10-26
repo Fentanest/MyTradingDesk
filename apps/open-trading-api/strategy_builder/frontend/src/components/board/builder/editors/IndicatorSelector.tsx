@@ -308,10 +308,10 @@ export function IndicatorSelector({
       {/* Selected Indicators - Show First */}
       <div>
         <div className="flex items-center justify-between mb-3">
-          <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+          <h4 className="text-sm font-semibold text-slate-800">
             사용 중인 지표
             {selectedIndicators.length > 0 && (
-              <span className="ml-2 px-1.5 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded">
+              <span className="ml-2 px-1.5 py-0.5 text-xs bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] rounded">
                 {selectedIndicators.length}
               </span>
             )}
@@ -322,7 +322,7 @@ export function IndicatorSelector({
               "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors",
               showAddPanel
                 ? "bg-blue-500 text-white"
-                : "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 hover:bg-blue-100"
+                : "bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] hover:bg-primary/15"
             )}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -339,16 +339,16 @@ export function IndicatorSelector({
               const def = getIndicatorById(shownType.value);
               if (!def || shownType.label) {
                 return (
-                  <div key={ind.id} className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm dark:border-amber-900/60 dark:bg-amber-950/30" data-testid="indicator-unresolved">
+                  <div key={ind.id} className="flex items-center justify-between gap-3 rounded-lg border border-[color-mix(in_srgb,var(--ds-warning)_45%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-warning)_10%,var(--ds-surface))] px-3 py-2.5 text-sm" data-testid="indicator-unresolved">
                     <div className="min-w-0">
-                      <div className="font-medium text-amber-800 dark:text-amber-200">
+                      <div className="font-medium text-[var(--ds-ink)]">
                         {shownType.label ?? (shownType.result.ref ? `참조: ${shownType.result.ref} = ${shownType.value}(해석 불가)` : `지표 종류 확인 불가: ${shownType.value}`)}
                       </div>
-                      <div className="font-mono text-xs text-amber-700 dark:text-amber-300">{ind.displayName || ind.alias}</div>
+                      <div className="font-mono text-xs text-[var(--ds-ink-secondary)]">{ind.displayName || ind.alias}</div>
                     </div>
                     <button
                       onClick={() => onRemoveIndicator(ind.id)}
-                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors focus-ring"
+                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))] rounded-lg transition-colors focus-ring"
                       aria-label={`${ind.displayName || ind.alias} 지표 삭제`}
                     >
                       <X className="w-4 h-4" />
@@ -369,15 +369,15 @@ export function IndicatorSelector({
               return (
                 <div
                   key={ind.id}
-                  className="border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden bg-white dark:bg-slate-800"
+                  className="border border-slate-200 rounded-lg overflow-hidden bg-white"
                 >
                   {/* Header */}
                   <div
-                    className="flex items-center justify-between px-3 py-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors"
+                    className="flex items-center justify-between px-3 py-2.5 cursor-pointer hover:bg-slate-50 transition-colors"
                     onClick={() => setExpandedIndicator(isExpanded ? null : ind.id)}
                   >
                     <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-700">
+                      <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100">
                         {isExpanded ? (
                           <ChevronDown className="w-4 h-4 text-slate-500" />
                         ) : (
@@ -385,10 +385,10 @@ export function IndicatorSelector({
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="font-medium text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <div className="font-medium text-sm text-slate-900 flex items-center gap-1.5">
                           {def.nameKo}
                           {def.leanUnsupported && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 rounded" title="현재 백테스터 미지원 (p1 실행만 가능)">
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium bg-[color-mix(in_srgb,var(--ds-warning)_16%,var(--ds-surface))] text-[var(--ds-ink-secondary)] rounded" title="현재 백테스터 미지원 (p1 실행만 가능)">
                               <AlertTriangle className="w-3 h-3" />
                               백테스트 미지원
                             </span>
@@ -409,7 +409,7 @@ export function IndicatorSelector({
                         e.stopPropagation();
                         onRemoveIndicator(ind.id);
                       }}
-                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors focus-ring"
+                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))] rounded-lg transition-colors focus-ring"
                       aria-label={`${def.nameKo} 지표 삭제`}
                     >
                       <X className="w-4 h-4" />
@@ -417,12 +417,12 @@ export function IndicatorSelector({
                   </div>
 
                   {/* Expanded Content */}
-                  {output.label && <p className="text-xs text-amber-700">{output.label}</p>}
+                  {output.label && <p className="text-xs text-[color-mix(in_srgb,var(--ds-warning)_65%,var(--ds-ink))]">{output.label}</p>}
                   {isExpanded && (
-                    <div className="px-3 py-3 space-y-3 border-t border-slate-100 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/50">
+                    <div className="px-3 py-3 space-y-3 border-t border-slate-100 bg-slate-50/50">
                       {/* Display Name + internal alias badge */}
                       <div>
-                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                        <label className="block text-xs font-medium text-slate-600 mb-1.5">
                           표시 이름
                         </label>
                         <input
@@ -431,23 +431,23 @@ export function IndicatorSelector({
                           placeholder={ind.alias}
                           onChange={(e) => handleDisplayNameChange(ind.id, e.target.value)}
                           onBlur={() => handleDisplayNameBlur(ind.id)}
-                          className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                         />
-                        <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
-                          지표 키: <span className="font-mono text-slate-500 dark:text-slate-400">{ind.alias}</span>
+                        <p className="mt-1 text-xs text-slate-400">
+                          지표 키: <span className="font-mono text-slate-500">{ind.alias}</span>
                         </p>
                       </div>
 
                       {/* 사용할 이평선(종류) — 이동평균 계열 지표만 노출(SMA/EMA/…) */}
                       {def.category === "moving_average" && (
                         <div>
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
                             사용할 이평선 (종류)
                           </label>
                           <select
                             value={def.id}
                             onChange={(e) => handleMaTypeChange(ind.id, e.target.value)}
-                            className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                           >
                             {movingAverageTypes.map((d) => (
                               <option key={d.id} value={d.id}>
@@ -455,7 +455,7 @@ export function IndicatorSelector({
                               </option>
                             ))}
                           </select>
-                          <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
+                          <p className="mt-1 text-xs text-slate-400">
                             기간(period)은 아래 파라미터에서 조정합니다.
                           </p>
                         </div>
@@ -464,7 +464,7 @@ export function IndicatorSelector({
                       {/* Parameters */}
                       {def.params.length > 0 && (
                         <div>
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
                             파라미터
                           </label>
                           <div className="grid grid-cols-2 gap-2">
@@ -481,7 +481,7 @@ export function IndicatorSelector({
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
-                                      className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                                     >
                                       <RefNoteOption location={`strategy.indicators[].params.${param.name}`} value={ind.params[param.name] ?? param.default} known={param.options.map((opt) => String(opt.value))} runtimeParams={runtimeParams} />
                                       {param.options.map((opt) => (
@@ -496,7 +496,7 @@ export function IndicatorSelector({
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
-                                      className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                                     >
                                       <RefNoteOption location={`strategy.indicators[].params.${param.name}`} value={ind.params[param.name] ?? param.default} known={["up", "down"]} runtimeParams={runtimeParams} />
                                       <option value="up">up (상승)</option>
@@ -508,7 +508,7 @@ export function IndicatorSelector({
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
-                                      className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                                     >
                                       <RefNoteOption location={`strategy.indicators[].params.${param.name}`} value={ind.params[param.name] ?? param.default} known={["high", "low"]} runtimeParams={runtimeParams} />
                                       <option value="high">high (최근 최고가 기준)</option>
@@ -520,7 +520,7 @@ export function IndicatorSelector({
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
-                                      className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                                     >
                                       <RefNoteOption location={`strategy.indicators[].params.${param.name}`} value={ind.params[param.name] ?? param.default} known={["ratio", "absolute"]} runtimeParams={runtimeParams} />
                                       <option value="ratio">ratio (기준값 비례)</option>
@@ -534,7 +534,7 @@ export function IndicatorSelector({
                                       onChange={(e) =>
                                         handleParamChange(ind.id, param.name, e.target.value)
                                       }
-                                      className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                                     />
                                   )
                                 ) : (
@@ -553,7 +553,7 @@ export function IndicatorSelector({
                                     max={param.name === "period" ? periodMax : param.max}
                                     aria-invalid={param.name === "period" && dailyLimited && periodMax !== undefined && Number(ind.params.period) > periodMax}
                                     step={param.step ?? 1}
-                                    className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                                   />
                                 )}
                                 {param.name === "period" && dailyLimited && (
@@ -567,7 +567,7 @@ export function IndicatorSelector({
 
                       {(["beta", "alpha"].includes(def.id)) && (
                         <div>
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
                             벤치마크
                           </label>
                           <select
@@ -578,7 +578,7 @@ export function IndicatorSelector({
                                 event.target.value as BuilderIndicator["benchmarkTarget"],
                               )
                             }
-                            className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                           >
                             {BENCHMARK_TARGET_OPTIONS.map((option) => (
                               <option key={option.value} value={option.value}>
@@ -586,12 +586,12 @@ export function IndicatorSelector({
                               </option>
                             ))}
                           </select>
-                          <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
+                          <p className="mt-1 text-xs text-slate-400">
                             자동은 KOSPI→KOSPI, KOSDAQ→KOSDAQ, 미국→S&amp;P 500으로 해석하며
                             실제 선택값은 실행 스냅샷에 저장합니다. 다른 시장군 조합은 활성화 전에 거절됩니다.
                           </p>
                           {def.id === "alpha" ? (
-                            <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
+                            <p className="mt-1 text-xs text-slate-400">
                               무위험수익률 0, 연율화하지 않은 봉당 %입니다.
                             </p>
                           ) : null}
@@ -601,14 +601,14 @@ export function IndicatorSelector({
                       {/* Output Selection (including retained unsupported outputs) */}
                       {(def.outputs.length > 1 || outputNote) && (
                         <div>
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          <label className="block text-xs font-medium text-slate-600 mb-1.5">
                             출력값
                           </label>
                           <select
                             value={ind.output}
                             aria-label="지표 출력값"
                             onChange={(e) => handleOutputChange(ind.id, e.target.value)}
-                            className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800"
+                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
                           >
                             {outputNote ? <option value={ind.output}>{outputNote}</option> : null}
                             {def.outputs.map((out) => (
@@ -626,8 +626,8 @@ export function IndicatorSelector({
             })}
           </div>
         ) : (
-          <div className="text-center py-8 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-            <Settings2 className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+          <div className="text-center py-8 border-2 border-dashed border-slate-200 rounded-lg">
+            <Settings2 className="w-8 h-8 text-slate-300 mx-auto mb-2" />
             <p className="text-sm text-slate-500">추가된 지표가 없습니다</p>
             <p className="text-xs text-slate-400 mt-1">위 버튼을 눌러 지표를 추가하세요</p>
           </div>
@@ -636,9 +636,9 @@ export function IndicatorSelector({
 
       {/* Add Indicator Panel */}
       {showAddPanel && (
-        <div className="border border-blue-200 dark:border-blue-800 rounded-lg bg-blue-50/50 dark:bg-blue-900/10 p-4">
+        <div className="border border-[color-mix(in_srgb,var(--ds-primary)_40%,var(--ds-hairline))] rounded-lg bg-[color-mix(in_srgb,var(--ds-primary)_6%,var(--ds-surface))] p-4">
           <div className="flex items-center justify-between mb-3">
-            <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            <h4 className="text-sm font-semibold text-slate-800">
               지표 선택
               <span className="ml-2 text-xs font-normal text-slate-500">여러 개 추가 가능</span>
             </h4>
@@ -673,7 +673,7 @@ export function IndicatorSelector({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="지표 검색..."
-              className="w-full pl-10 pr-4 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               autoFocus
               aria-label="지표 검색"
             />
@@ -703,12 +703,12 @@ export function IndicatorSelector({
                     className={cn(
                       "w-full flex items-center gap-3 px-3 py-2 text-left rounded-lg border transition-all",
                       isUnimplemented
-                        ? "bg-slate-50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-700 opacity-50 cursor-not-allowed"
+                        ? "bg-slate-50 border-slate-200 opacity-50 cursor-not-allowed"
                         : isJustAdded
-                        ? "bg-green-50 dark:bg-green-900/20 border-green-400"
+                        ? "bg-[color-mix(in_srgb,var(--ds-success)_12%,var(--ds-surface))] border-[var(--ds-success)]"
                         : isAdded
-                        ? "bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700"
-                        : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-900/20"
+                        ? "bg-slate-50 border-slate-200"
+                        : "bg-white border-slate-200 hover:border-blue-400 hover:bg-[color-mix(in_srgb,var(--ds-primary)_8%,var(--ds-surface))]"
                     )}
                   >
                     {isUnimplemented ? (
@@ -721,7 +721,7 @@ export function IndicatorSelector({
                     <div className="flex-1 min-w-0">
                       <div className={cn(
                         "font-medium text-sm",
-                        isUnimplemented ? "text-slate-400 dark:text-slate-500" : isJustAdded ? "text-green-700 dark:text-green-400" : "text-slate-900 dark:text-white"
+                        isUnimplemented ? "text-slate-400" : isJustAdded ? "text-[var(--ds-ink)]" : "text-slate-900"
                       )}>
                         {def.nameKo}
                         {isJustAdded && <span className="ml-2 text-xs">추가됨!</span>}
@@ -731,7 +731,7 @@ export function IndicatorSelector({
                     {isUnimplemented ? (
                       <span className="text-xs text-slate-400">사용 불가</span>
                     ) : def.leanUnsupported ? (
-                      <span className="flex items-center gap-1 text-xs text-amber-500" title="현재 백테스터 미지원 (p1 실행만 가능)">
+                      <span className="flex items-center gap-1 text-xs text-[color-mix(in_srgb,var(--ds-warning)_65%,var(--ds-ink))]" title="현재 백테스터 미지원 (p1 실행만 가능)">
                         <AlertTriangle className="w-3 h-3" />
                         백테스트 미지원
                       </span>
@@ -755,7 +755,7 @@ export function IndicatorSelector({
               <div className="mb-4">
                 <div className="flex items-center gap-2 mb-2">
                   <Sparkles className="w-4 h-4 text-amber-500" />
-                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">인기 지표</span>
+                  <span className="text-xs font-semibold text-slate-600">인기 지표</span>
                   <span className="text-xs text-slate-400">(클릭하면 추가)</span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -770,10 +770,10 @@ export function IndicatorSelector({
                         className={cn(
                           "flex flex-col items-center justify-center gap-1 p-3 rounded-lg border transition-all group relative",
                           isJustAdded
-                            ? "bg-green-50 dark:bg-green-900/20 border-green-400"
+                            ? "bg-[color-mix(in_srgb,var(--ds-success)_12%,var(--ds-surface))] border-[var(--ds-success)]"
                             : isAdded
-                            ? "bg-blue-50/50 dark:bg-blue-900/10 border-blue-200 dark:border-blue-800"
-                            : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-900/20"
+                            ? "bg-[color-mix(in_srgb,var(--ds-primary)_6%,var(--ds-surface))] border-[color-mix(in_srgb,var(--ds-primary)_40%,var(--ds-hairline))]"
+                            : "bg-white border-slate-200 hover:border-blue-400 hover:bg-[color-mix(in_srgb,var(--ds-primary)_8%,var(--ds-surface))]"
                         )}
                       >
                         {isJustAdded && (
@@ -788,7 +788,7 @@ export function IndicatorSelector({
                         )}
                         <span className={cn(
                           "text-sm font-medium group-hover:text-blue-600",
-                          isJustAdded ? "text-green-700 dark:text-green-400" : "text-slate-900 dark:text-white"
+                          isJustAdded ? "text-[var(--ds-ink)]" : "text-slate-900"
                         )}>
                           {def.nameKo}
                         </span>
@@ -806,17 +806,17 @@ export function IndicatorSelector({
                   const isExpanded = expandedCategories.has(cat);
 
                   return (
-                    <div key={cat} className="border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden">
+                    <div key={cat} className="border border-slate-200 rounded-lg overflow-hidden">
                       <button
                         onClick={() => toggleCategory(cat)}
-                        className="w-full flex items-center justify-between px-3 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors"
+                        className="w-full flex items-center justify-between px-3 py-2.5 bg-white hover:bg-slate-50 transition-colors"
                       >
                         <div className="flex items-center gap-2">
                           <span>{CATEGORY_ICONS[cat]}</span>
-                          <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                          <span className="text-sm font-medium text-slate-700">
                             {CATEGORY_LABELS[cat]}
                           </span>
-                          <span className="px-1.5 py-0.5 text-xs bg-slate-100 dark:bg-slate-700 text-slate-500 rounded">
+                          <span className="px-1.5 py-0.5 text-xs bg-slate-100 text-slate-500 rounded">
                             {categoryIndicators.length}
                           </span>
                         </div>
@@ -828,7 +828,7 @@ export function IndicatorSelector({
                       </button>
 
                       {isExpanded && (
-                        <div className="p-2 bg-slate-50 dark:bg-slate-900/50 space-y-1 max-h-40 overflow-y-auto">
+                        <div className="p-2 bg-slate-50 space-y-1 max-h-40 overflow-y-auto">
                           {categoryIndicators.map((def) => {
                             const isAdded = addedIndicatorIds.has(def.id);
                             const isJustAdded = recentlyAdded === def.id;
@@ -845,8 +845,8 @@ export function IndicatorSelector({
                                   isUnimplemented
                                     ? "opacity-50 cursor-not-allowed"
                                     : isJustAdded
-                                    ? "bg-green-100 dark:bg-green-900/30"
-                                    : "hover:bg-white dark:hover:bg-slate-800"
+                                    ? "bg-[color-mix(in_srgb,var(--ds-success)_14%,var(--ds-surface))]"
+                                    : "hover:bg-white"
                                 )}
                               >
                                 {isUnimplemented ? (
@@ -858,18 +858,18 @@ export function IndicatorSelector({
                                 )}
                                 <span className={cn(
                                   "text-sm",
-                                  isUnimplemented ? "text-slate-400 dark:text-slate-500" : isJustAdded ? "text-green-700 dark:text-green-400 font-medium" : "text-slate-700 dark:text-slate-300"
+                                  isUnimplemented ? "text-slate-400" : isJustAdded ? "text-[var(--ds-ink)] font-medium" : "text-slate-700"
                                 )}>
                                   {def.nameKo}
                                 </span>
                                 {isUnimplemented ? (
                                   <span className="text-[10px] text-slate-400 ml-auto">사용 불가</span>
                                 ) : def.leanUnsupported ? (
-                                  <span className="flex items-center gap-0.5 text-[10px] text-amber-500 ml-auto" title="현재 백테스터 미지원">
+                                  <span className="flex items-center gap-0.5 text-[10px] text-[color-mix(in_srgb,var(--ds-warning)_65%,var(--ds-ink))] ml-auto" title="현재 백테스터 미지원">
                                     <AlertTriangle className="w-3 h-3" />
                                   </span>
                                 ) : isAdded && !isJustAdded ? (
-                                  <span className="px-1.5 py-0.5 text-[10px] bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded">
+                                  <span className="px-1.5 py-0.5 text-[10px] bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] rounded">
                                     {count}개
                                   </span>
                                 ) : null}

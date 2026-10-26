@@ -37,3 +37,9 @@ test("F4 B1: internal diagnostic is translated; short factual flow status surviv
   assert.doesNotMatch(deskSlotText("수급", { phase: "failed", reason: "근거 unavailable · HTTP 502" }), /근거|unavailable|HTTP|502/);
   assert.match(deskSlotText("수급", { phase: "live", reason: "외국계 시간별 자료 없음" }), /외국계 시간별 자료 없음/);
 });
+
+test("LIVE2 W06: 공급자 조회 제한 시간 초과 원문은 사용자 지연 안내로 바뀐다", () => {
+  const text = deskSlotText("계산 지표", { phase: "failed", reason: "LS 예산(8s) 초과" });
+  assert.equal(text, "계산 지표 조회 실패 — 응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.");
+  assert.doesNotMatch(text, /예산|LS|8s/);
+});

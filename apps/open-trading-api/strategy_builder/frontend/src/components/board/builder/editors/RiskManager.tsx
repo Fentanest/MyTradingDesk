@@ -289,7 +289,7 @@ export function RiskManager({
         color="sky"
       >
         <fieldset>
-          <legend className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+          <legend className="mb-1 block text-xs font-medium text-slate-600">
             매수 크기 기준
           </legend>
           <div className="flex flex-wrap gap-2">
@@ -303,8 +303,8 @@ export function RiskManager({
                 className={cn(
                   "rounded border px-2.5 py-1 text-xs focus-ring disabled:opacity-40",
                   sizing.basis === option.value
-                    ? "border-sky-300 bg-sky-100 font-medium text-sky-700 dark:border-sky-700 dark:bg-sky-900/40 dark:text-sky-200"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    ? "border-[color-mix(in_srgb,var(--ds-sticker-sky)_55%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-sticker-sky)_18%,var(--ds-surface))] font-medium text-[var(--ds-ink)]"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 )}
               >
                 {option.label}
@@ -338,20 +338,20 @@ export function RiskManager({
         </div>
 
         {hasFixedCash ? (
-          <p className="mt-2 text-xs text-sky-600 dark:text-sky-300">
+          <p className="mt-2 text-xs text-[var(--ds-ink-secondary)]">
             금액이 입력돼 있어 <strong>금액이 우선</strong>합니다. 비율로 돌리려면 금액을 0으로 설정해 주세요.
           </p>
         ) : null}
 
         {needsStopLoss ? (
-          <p className="mt-2 text-xs text-amber-600 dark:text-amber-300">
+          <p className="mt-2 text-xs text-[var(--ds-ink-secondary)]">
             손절폭 기준은 <strong>손절이 켜져 있어야</strong> 동작합니다. 지금은 진입이 건너뛰어집니다.
           </p>
         ) : null}
       </RuleCard>
 
       {sizing.enabled && !hasFixedCash && sizing.basis === "risk_pct" && !risk.stopLoss.enabled ? (
-        <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
+        <p className="rounded border border-[color-mix(in_srgb,var(--ds-warning)_45%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-warning)_10%,var(--ds-surface))] px-3 py-2 text-xs text-[var(--ds-ink-secondary)]">
           진입 크기가 <strong>손절폭 기준</strong>입니다. 진입하려면 손절을 켜 주세요.
         </p>
       ) : null}
@@ -368,7 +368,7 @@ export function RiskManager({
         color="red"
         extra={
           <fieldset>
-            <legend className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+            <legend className="mb-1 block text-xs font-medium text-slate-600">
               손절 기준
             </legend>
             <div className="flex flex-wrap gap-2">
@@ -381,8 +381,8 @@ export function RiskManager({
                   className={cn(
                     "rounded border px-2.5 py-1 text-xs focus-ring",
                     risk.stopLoss.basis === option.value
-                      ? "border-red-300 bg-red-100 font-medium text-red-700 dark:border-red-700 dark:bg-red-900/40 dark:text-red-200"
-                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      ? "border-[color-mix(in_srgb,var(--ds-danger)_55%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-danger)_16%,var(--ds-surface))] font-medium text-[var(--ds-ink)]"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                   )}
                 >
                   {option.label}
@@ -513,7 +513,7 @@ export function RiskManager({
               type="time"
               value={risk.entryWindow.allowEntryAfterHhmm}
               onChange={(e) => handleEntryWindowChange({ allowEntryAfterHhmm: e.target.value })}
-              className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring"
             />
           </LabeledField>
           <LabeledField label="신규 진입 마감">
@@ -521,16 +521,16 @@ export function RiskManager({
               type="time"
               value={risk.entryWindow.allowEntryBeforeHhmm}
               onChange={(e) => handleEntryWindowChange({ allowEntryBeforeHhmm: e.target.value })}
-              className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring"
             />
           </LabeledField>
         </div>
-        <label className="mt-3 flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+        <label className="mt-3 flex items-center gap-2 text-sm text-slate-600">
           <input
             type="checkbox"
             checked={risk.entryWindow.allowOvernight}
             onChange={(e) => handleEntryWindowChange({ allowOvernight: e.target.checked })}
-            className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-400 dark:border-slate-600 dark:bg-slate-900"
+            className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-400"
           />
           다음 거래일 보유 허용
         </label>
@@ -550,7 +550,7 @@ export function RiskManager({
             type="time"
             value={risk.timeStop.forceExitAtHhmm}
             onChange={(e) => handleTimeStopChange(e.target.value)}
-            className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring"
           />
         </LabeledField>
       </RuleCard>
@@ -630,14 +630,14 @@ export function RiskManager({
       </RuleCard>
 
       {riskErrors.length > 0 ? (
-        <div role="alert" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
+        <div role="alert" className="rounded border border-[color-mix(in_srgb,var(--ds-warning)_45%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-warning)_10%,var(--ds-surface))] px-3 py-2 text-xs text-[var(--ds-ink-secondary)]">
           {riskErrors.map((message) => (
             <p key={message}>{message}</p>
           ))}
         </div>
       ) : null}
 
-      <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/50">
+      <div className="rounded-lg bg-slate-50 p-3">
         <div className="flex items-start gap-2">
           <Shield className="mt-0.5 h-4 w-4 text-slate-400" aria-hidden="true" />
           <div className="text-xs text-slate-500">
@@ -677,24 +677,26 @@ function RiskItem({
   color,
   extra,
 }: RiskItemProps) {
+  // 켜진 카드의 옅은 색 바탕은 ds 토큰을 섞어 만든다. Tailwind `dark:` 는 OS 설정을 따라
+  // 앱 어두운 테마에서 밝은 분홍 바탕 + 밝은 ds 글자(판독 불가)가 됐다(LIVE2 W07).
   const colorClasses = {
     red: {
-      bg: "bg-red-50 dark:bg-red-900/20",
-      border: "border-red-200 dark:border-red-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-danger)_40%,var(--ds-hairline))]",
       icon: "text-red-500",
       toggle: "toggle-red",
       range: "range-red",
     },
     green: {
-      bg: "bg-green-50 dark:bg-green-900/20",
-      border: "border-green-200 dark:border-green-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-success)_10%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-success)_40%,var(--ds-hairline))]",
       icon: "text-green-500",
       toggle: "toggle-green",
       range: "range-green",
     },
     blue: {
-      bg: "bg-blue-50 dark:bg-blue-900/20",
-      border: "border-blue-200 dark:border-blue-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-primary)_10%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-primary)_40%,var(--ds-hairline))]",
       icon: "text-blue-500",
       toggle: "toggle-blue",
       range: "range-blue",
@@ -709,8 +711,8 @@ function RiskItem({
     <div
       className={cn(
         "rounded-lg border p-3 transition-colors",
-        enabled ? colorClasses[color].bg : "bg-slate-50 dark:bg-slate-800/50",
-        enabled ? colorClasses[color].border : "border-slate-200 dark:border-slate-700"
+        enabled ? colorClasses[color].bg : "bg-slate-50",
+        enabled ? colorClasses[color].border : "border-slate-200"
       )}
     >
       <div className="mb-2 flex items-center justify-between">
@@ -720,7 +722,7 @@ function RiskItem({
           </span>
           <label
             htmlFor={toggleId}
-            className="cursor-pointer text-sm font-medium text-slate-900 dark:text-white"
+            className="cursor-pointer text-sm font-medium text-slate-900"
           >
             {title}
           </label>
@@ -766,7 +768,7 @@ function RiskItem({
               step={0.1}
               value={percent}
               onChange={(e) => onChange(parseFloat(e.target.value) || 0)}
-              className="w-16 rounded border border-slate-200 bg-white px-2 py-1 text-center text-sm focus-ring dark:border-slate-700 dark:bg-slate-800"
+              className="w-16 rounded border border-slate-200 bg-white px-2 py-1 text-center text-sm focus-ring"
               aria-label={`${title} 퍼센트 값`}
             />
             <span className="text-sm text-slate-500" aria-hidden="true">%</span>
@@ -800,25 +802,27 @@ function RuleCard({
   color,
   children,
 }: RuleCardProps) {
+  // RiskItem 과 같이 ds 토큰 혼합색으로 칠한다. 회색(slate) 팔레트는 이미 ds 토큰에 묶여 있어
+  // `dark:` 변형을 두면 OS 어두움 + 앱 밝음에서 거꾸로 칠해진다(LIVE2-FIX-W-UI-F1 B1).
   const colorClasses = {
     amber: {
-      bg: "bg-amber-50 dark:bg-amber-900/20",
-      border: "border-amber-200 dark:border-amber-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-warning)_10%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-warning)_40%,var(--ds-hairline))]",
       icon: "text-amber-500",
     },
     violet: {
-      bg: "bg-violet-50 dark:bg-violet-900/20",
-      border: "border-violet-200 dark:border-violet-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-sticker-purple)_12%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-sticker-purple)_40%,var(--ds-hairline))]",
       icon: "text-violet-500",
     },
     sky: {
-      bg: "bg-sky-50 dark:bg-sky-900/20",
-      border: "border-sky-200 dark:border-sky-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-sticker-sky)_12%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-sticker-sky)_45%,var(--ds-hairline))]",
       icon: "text-sky-500",
     },
     slate: {
-      bg: "bg-slate-100 dark:bg-slate-800/60",
-      border: "border-slate-300 dark:border-slate-700",
+      bg: "bg-slate-100",
+      border: "border-slate-300",
       icon: "text-slate-500",
     },
   };
@@ -827,8 +831,8 @@ function RuleCard({
     <div
       className={cn(
         "rounded-lg border p-3 transition-colors",
-        enabled ? colorClasses[color].bg : "bg-slate-50 dark:bg-slate-800/50",
-        enabled ? colorClasses[color].border : "border-slate-200 dark:border-slate-700"
+        enabled ? colorClasses[color].bg : "bg-slate-50",
+        enabled ? colorClasses[color].border : "border-slate-200"
       )}
     >
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -836,7 +840,7 @@ function RuleCard({
           <span className={cn(enabled ? colorClasses[color].icon : "text-slate-400")} aria-hidden="true">
             {icon}
           </span>
-          <label htmlFor={`toggle-${id}`} className="cursor-pointer text-sm font-medium text-slate-900 dark:text-white">
+          <label htmlFor={`toggle-${id}`} className="cursor-pointer text-sm font-medium text-slate-900">
             {title}
           </label>
         </div>
@@ -865,7 +869,7 @@ function LabeledField({
 }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">{label}</span>
+      <span className="mb-1 block text-xs font-medium text-slate-600">{label}</span>
       {children}
     </label>
   );
@@ -898,7 +902,7 @@ function NumericField({
           step={step}
           value={value}
           onChange={(e) => onChange(parseFloat(e.target.value) || 0)}
-          className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+          className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring"
         />
         {suffix ? <span className="text-sm text-slate-500">{suffix}</span> : null}
       </div>
@@ -940,7 +944,7 @@ function OptionalNumericField({
             const parsed = parseFloat(e.target.value);
             onChange(e.target.value.trim() === "" || Number.isNaN(parsed) ? null : parsed);
           }}
-          className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+          className="w-full rounded border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus-ring"
         />
         {suffix ? <span className="text-sm text-slate-500">{suffix}</span> : null}
       </div>

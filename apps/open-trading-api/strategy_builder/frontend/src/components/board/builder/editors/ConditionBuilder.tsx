@@ -436,10 +436,10 @@ export function ConditionBuilder({
     <div className="ds-builder-editor space-y-4">
       {/* Header */}
       <div className="flex items-center justify-between">
-        <h4 className="text-subheading text-slate-800 dark:text-slate-200 flex items-center gap-2">
+        <h4 className="text-subheading text-slate-800 flex items-center gap-2">
           {title}
           {conditionGroup.conditions.length > 0 && (
-            <span className="px-1.5 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded">
+            <span className="px-1.5 py-0.5 text-xs bg-primary/10 text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))] rounded">
               {conditionGroup.conditions.length}
             </span>
           )}
@@ -447,7 +447,7 @@ export function ConditionBuilder({
         <select
           value={conditionGroup.logic}
           onChange={(e) => onSetLogic(e.target.value as "AND" | "OR")}
-          className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 focus-ring"
+          className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white text-slate-700 focus-ring"
           aria-label="조건 논리 연산자"
         >
           <option value="AND">AND (모두 충족)</option>
@@ -457,7 +457,7 @@ export function ConditionBuilder({
 
       {/* No Indicators Warning */}
       {hasNoIndicators && (
-        <div className="flex items-center gap-2 px-3 py-2 text-xs text-slate-500 bg-slate-50 dark:bg-slate-800/50 rounded-lg" role="alert">
+        <div className="flex items-center gap-2 px-3 py-2 text-xs text-slate-500 bg-slate-50 rounded-lg" role="alert">
           <AlertCircle className="w-4 h-4 text-slate-400" />
           <span>가격과 숫자 조건은 지표 없이 바로 만들 수 있습니다. 이평선·RSI 같은 지표 비교가 필요하면 지표 단계에서 먼저 지표를 추가하세요.</span>
         </div>
@@ -468,8 +468,9 @@ export function ConditionBuilder({
           className={cn(
             "rounded-2xl border p-3 text-xs leading-5",
             hasMixedTradingActions
-              ? "border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200"
-              : "border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/20 dark:text-emerald-200",
+              // 바탕·글자를 ds 토큰으로 만든다 — `dark:` 는 OS 설정을 따라 앱 어두운 테마에서 대비가 무너졌다(LIVE2 다크 대비).
+              ? "border-[color-mix(in_srgb,var(--ds-primary)_35%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-primary)_8%,var(--ds-surface))] text-[var(--ds-ink-secondary)]"
+              : "border-[color-mix(in_srgb,var(--ds-success)_35%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-success)_8%,var(--ds-surface))] text-[var(--ds-ink-secondary)]",
           )}
           role="note"
         >
@@ -490,11 +491,11 @@ export function ConditionBuilder({
             {/* Logic connector between cards */}
             {index > 0 && (
               <div className="flex items-center gap-3 py-2" aria-hidden="true">
-                <div className="flex-1 border-t border-slate-200 dark:border-slate-700" />
-                <span className="px-3 py-1 text-xs font-semibold text-slate-400 bg-slate-100 dark:bg-slate-800 rounded-full">
+                <div className="flex-1 border-t border-slate-200" />
+                <span className="px-3 py-1 text-xs font-semibold text-slate-400 bg-slate-100 rounded-full">
                   {conditionGroup.logic}
                 </span>
-                <div className="flex-1 border-t border-slate-200 dark:border-slate-700" />
+                <div className="flex-1 border-t border-slate-200" />
               </div>
             )}
 
@@ -549,7 +550,7 @@ export function ConditionBuilder({
 
         {/* Empty State */}
         {conditionGroup.conditions.length === 0 && (
-          <div className="text-center py-8 text-slate-400 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
+          <div className="text-center py-8 text-slate-400 border-2 border-dashed border-slate-200 rounded-lg">
             <p className="text-sm">조건이 없습니다</p>
             <p className="text-xs mt-1">아래에서 템플릿을 선택하거나 직접 추가하세요</p>
           </div>
@@ -565,8 +566,8 @@ export function ConditionBuilder({
             className={cn(
               "flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-medium border rounded-lg transition-all focus-ring",
               showTemplates && !showCandlestickTemplates
-                ? "border-primary bg-primary-bg text-primary"
-                : "border-slate-200 dark:border-slate-700 text-slate-500 hover:border-primary hover:text-primary"
+                ? "border-primary bg-primary-bg text-[color-mix(in_srgb,var(--ds-primary)_70%,var(--ds-ink))]"
+                : "border-slate-200 text-slate-500 hover:border-primary hover:text-primary"
             )}
             aria-expanded={showTemplates && !showCandlestickTemplates}
             aria-label="빠른 추가 패널 토글"
@@ -578,7 +579,7 @@ export function ConditionBuilder({
             onClick={handleAddEmptyCondition}
             className={cn(
               "flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-medium border rounded-lg transition-all focus-ring",
-              "border-slate-200 dark:border-slate-700 text-slate-500 hover:border-blue-400 hover:text-blue-500"
+              "border-slate-200 text-slate-500 hover:border-blue-400 hover:text-blue-500"
             )}
             aria-label="빈 조건 직접 추가"
           >
@@ -601,7 +602,7 @@ export function ConditionBuilder({
                   "flex-1 px-3 py-2 text-xs font-medium transition-colors",
                   !showCandlestickTemplates
                     ? "border-b-2 border-primary bg-[var(--ds-surface)] text-primary"
-                    : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                    : "text-slate-500 hover:text-slate-700"
                 )}
               >
                 지표 조건
@@ -611,8 +612,8 @@ export function ConditionBuilder({
                 className={cn(
                   "flex-1 px-3 py-2 text-xs font-medium transition-colors",
                   showCandlestickTemplates
-                    ? "border-b-2 border-rose-500 bg-[var(--ds-surface)] text-rose-600 dark:text-rose-400"
-                    : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                    ? "border-b-2 border-rose-500 bg-[var(--ds-surface)] text-[var(--ds-ink)]"
+                    : "text-slate-500 hover:text-slate-700"
                 )}
               >
                 캔들스틱 패턴
@@ -636,12 +637,12 @@ export function ConditionBuilder({
                       <button
                         key={template.id}
                         onClick={() => handleApplyTemplate(template)}
-                        className="w-full flex items-center gap-2 px-3 py-2 text-left rounded-md hover:bg-primary-bg dark:hover:bg-blue-900/20 transition-colors focus-ring"
+                        className="w-full flex items-center gap-2 px-3 py-2 text-left rounded-md hover:bg-primary-bg transition-colors focus-ring"
                         aria-label={`${template.label} 템플릿 적용`}
                       >
                         <Plus className="w-3.5 h-3.5 text-primary flex-shrink-0" />
                         <div className="flex-1 min-w-0">
-                          <div className="font-medium text-xs text-slate-900 dark:text-white">{template.label}</div>
+                          <div className="font-medium text-xs text-slate-900">{template.label}</div>
                           <div className="text-[10px] text-slate-500 truncate">{template.description}</div>
                         </div>
                       </button>
@@ -663,18 +664,18 @@ export function ConditionBuilder({
                       <button
                         key={template.id}
                         onClick={() => handleApplyCandlestickTemplate(template)}
-                        className="w-full flex items-center gap-2 px-3 py-2 text-left rounded-md hover:bg-rose-50 dark:hover:bg-rose-900/20 transition-colors focus-ring"
+                        className="w-full flex items-center gap-2 px-3 py-2 text-left rounded-md hover:bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))] transition-colors focus-ring"
                         aria-label={`${template.label} 캔들스틱 패턴 적용`}
                       >
                         <Plus className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />
                         <div className="flex-1 min-w-0">
-                          <div className="font-medium text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <div className="font-medium text-xs text-slate-900 flex items-center gap-1.5">
                             {template.label}
                             <span className={cn(
                               "px-1 py-0.5 text-[10px] rounded",
-                              template.signal === "bullish" && "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
-                              template.signal === "bearish" && "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
-                              template.signal === "detected" && "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                              template.signal === "bullish" && "bg-[color-mix(in_srgb,var(--ds-success)_16%,var(--ds-surface))] text-[var(--ds-ink-secondary)]",
+                              template.signal === "bearish" && "bg-[color-mix(in_srgb,var(--ds-danger)_16%,var(--ds-surface))] text-[var(--ds-ink-secondary)]",
+                              template.signal === "detected" && "bg-gray-100 text-gray-700"
                             )}>
                               {CANDLESTICK_SIGNAL_LABELS[template.signal]}
                             </span>
@@ -810,7 +811,7 @@ function ConditionCard({
           <button
             type="button"
             onClick={onRemove}
-            className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors focus-ring"
+            className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))] rounded-lg transition-colors focus-ring"
             aria-label={`조건 ${index + 1} 삭제`}
           >
             <Trash2 className="w-4 h-4" />
@@ -823,8 +824,8 @@ function ConditionCard({
         condition.right.type === "indicator" &&
         condition.left.indicatorAlias &&
         condition.left.indicatorAlias === condition.right.indicatorAlias && (
-          <div className="flex items-center gap-1.5 px-3 py-1.5 mb-2 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
-            <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+          <div className="flex items-center gap-1.5 px-3 py-1.5 mb-2 text-xs text-[var(--ds-ink-secondary)] bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))] border border-[color-mix(in_srgb,var(--ds-danger)_45%,var(--ds-hairline))] rounded-lg">
+            <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-[var(--ds-danger)]" />
             <span>양쪽이 같은 지표입니다 — 조건이 절대 충족되지 않습니다. 오른쪽을 다른 지표로 변경하세요.</span>
           </div>
         )}
@@ -857,7 +858,7 @@ function ConditionCard({
               </option>
             ))}
           </select>
-          <p className="max-w-[200px] text-center text-xs leading-5 text-slate-500 dark:text-slate-400">
+          <p className="max-w-[200px] text-center text-xs leading-5 text-slate-500">
             {OPERATOR_HELP_TEXT[condition.operator]}
           </p>
         </div>
@@ -947,20 +948,20 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
   return (
     <details
       open={!isDefaultScope}
-      className="mt-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-900/60"
+      className="mt-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-3"
     >
       <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 [&::-webkit-details-marker]:hidden">
         <div>
-          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">캔들 기준</div>
-          <p className="mt-0.5 text-[11px] leading-5 text-slate-500 dark:text-slate-400">
+          <div className="text-xs font-semibold text-slate-700">캔들 기준</div>
+          <p className="mt-0.5 text-[11px] leading-5 text-slate-500">
             조건을 어느 시장/봉/시점으로 판단할지 명확히 고릅니다.
           </p>
         </div>
         <span
           className={`rounded-full px-2 py-1 text-[10px] font-medium ring-1 ${
             isDefaultScope
-              ? "bg-white text-slate-500 ring-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700"
-              : "bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-900/30 dark:text-sky-200 dark:ring-sky-800"
+              ? "bg-white text-slate-500 ring-slate-200"
+              : "bg-[color-mix(in_srgb,var(--ds-sticker-sky)_18%,var(--ds-surface))] text-[var(--ds-ink-secondary)] ring-[color-mix(in_srgb,var(--ds-sticker-sky)_45%,var(--ds-hairline))]"
           }`}
         >
           {target.label ?? refOptionLabel(current.seriesTarget, runtimeParams, SERIES_TARGET_OPTIONS.map(o => o.value), "strategy.entry.conditions[].series_target") ?? seriesTargetLabel(target.value)} · {timeframe.label ?? seriesTimeframeLabel(timeframe.value)} · {reference.label ?? (offset.label ?? candleReferenceLabel(reference.value, String(offset.value)))}
@@ -968,12 +969,12 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
       </summary>
 
       <div className="mt-2 grid gap-2 sm:grid-cols-3">
-        <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+        <label className="text-[11px] font-medium text-slate-500">
           대상
           <select
             value={target.value}
             onChange={(e) => update({ seriesTarget: e.target.value })}
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring"
             aria-label="조건 대상 시장 또는 종목"
           >
             {refOption(current.seriesTarget, SERIES_TARGET_OPTIONS, target.value, "series_target")}
@@ -985,12 +986,12 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
           </select>
         </label>
 
-        <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+        <label className="text-[11px] font-medium text-slate-500">
           봉 종류
           <select
             value={timeframe.value}
             onChange={(e) => update({ timeframe: e.target.value as BuilderCandleTimeframe })}
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring"
             aria-label="조건 봉 종류"
           >
             {refOption(current.timeframe, SERIES_TIMEFRAME_OPTIONS, timeframe.value, "series_timeframe")}
@@ -1002,12 +1003,12 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
           </select>
         </label>
 
-        <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+        <label className="text-[11px] font-medium text-slate-500">
           사용할 봉
           <select
             value={referenceValue}
             onChange={(e) => update({ reference: e.target.value as BuilderCandleReference })}
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring"
             aria-label="조건에서 사용할 캔들 시점"
           >
             {refOption(current.reference, CANDLE_REFERENCE_OPTIONS, referenceValue, "candle_reference")}
@@ -1022,7 +1023,7 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
 
       {reference.value === "forming" &&
       (target.value !== "self" || timeframe.value !== "context") ? (
-        <p className="mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-700 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
+        <p className="mt-2 rounded border border-[color-mix(in_srgb,var(--ds-warning)_45%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-warning)_10%,var(--ds-surface))] px-2 py-1.5 text-[11px] text-[var(--ds-ink-secondary)]">
           다른 종목/주기 계열에서 &lsquo;현재 그려지고 있는 봉&rsquo;은 <strong>실행 전용</strong>입니다 —
           저장된 봉은 마감본뿐이라 백테스트가 이 조건을 거부합니다. 백테스트로 검증하려면
           &lsquo;가장 최근 완성된 봉&rsquo;을 쓰세요.
@@ -1030,7 +1031,7 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
       ) : null}
 
       {reference.value === "closed_offset" ? (
-        <label className="mt-2 block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+        <label className="mt-2 block text-[11px] font-medium text-slate-500">
           최근 완성봉으로부터 몇 봉 전
           <input
             type="number"
@@ -1038,7 +1039,7 @@ function ConditionScopeEditor({ scope, onChange, runtimeParams = [] }: Condition
             value={offsetInput.value}
             placeholder={offsetInput.placeholder}
             onChange={(e) => update({ offsetBars: Math.max(1, Number(e.target.value) || 1) })}
-            className="mt-1 w-full max-w-[180px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="mt-1 w-full max-w-[180px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus-ring"
             aria-label="최근 완성봉 기준 이전 봉 수"
           />
         </label>
@@ -1062,21 +1063,21 @@ function TradingStageActionEditor({ action, onChange, runtimeParams = [] }: Trad
   const needsValue = current.type !== "none" && current.sizingBasis !== "strategy_default";
 
   return (
-    <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 dark:border-emerald-900/70 dark:bg-emerald-950/20">
+    <div className="mt-3 rounded-2xl border border-[color-mix(in_srgb,var(--ds-success)_35%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-success)_8%,var(--ds-surface))] p-3">
       <div className="mb-2">
-        <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-200">보유 중 조건 실행</div>
-        <p className="mt-0.5 text-[11px] leading-5 text-emerald-700/80 dark:text-emerald-300/80">
+        <div className="text-xs font-semibold text-[var(--ds-ink)]">보유 중 조건 실행</div>
+        <p className="mt-0.5 text-[11px] leading-5 text-[var(--ds-ink-secondary)]">
           진입 후 청산 전까지 이 조건이 충족될 때 추가매수 또는 분할매도를 실행합니다.
         </p>
       </div>
 
       <div className="grid gap-2 sm:grid-cols-3">
-        <label className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+        <label className="text-[11px] font-medium text-[var(--ds-ink-secondary)]">
           동작
           <select
             value={current.type}
             onChange={(e) => update({ type: e.target.value as BuilderStageActionType })}
-            className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring dark:border-emerald-900 dark:bg-slate-800 dark:text-slate-200"
+            className="mt-1 w-full rounded-lg border border-[color-mix(in_srgb,var(--ds-success)_35%,var(--ds-hairline))] bg-white px-2 py-2 text-xs text-slate-700 focus-ring"
             aria-label="트레이딩 스테이지 동작"
           >
             {Object.entries(STAGE_ACTION_LABELS).map(([value, label]) => (
@@ -1087,13 +1088,13 @@ function TradingStageActionEditor({ action, onChange, runtimeParams = [] }: Trad
           </select>
         </label>
 
-        <label className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+        <label className="text-[11px] font-medium text-[var(--ds-ink-secondary)]">
           수량 기준
           <select
             value={current.sizingBasis}
             disabled={current.type === "none"}
             onChange={(e) => update({ sizingBasis: e.target.value as BuilderStageSizingBasis })}
-            className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-2 text-xs text-slate-700 focus-ring disabled:opacity-50 dark:border-emerald-900 dark:bg-slate-800 dark:text-slate-200"
+            className="mt-1 w-full rounded-lg border border-[color-mix(in_srgb,var(--ds-success)_35%,var(--ds-hairline))] bg-white px-2 py-2 text-xs text-slate-700 focus-ring disabled:opacity-50"
             aria-label="트레이딩 스테이지 수량 기준"
           >
             {Object.entries(STAGE_SIZING_LABELS).map(([value, label]) => (
@@ -1104,7 +1105,7 @@ function TradingStageActionEditor({ action, onChange, runtimeParams = [] }: Trad
           </select>
         </label>
 
-        <label className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+        <label className="text-[11px] font-medium text-[var(--ds-ink-secondary)]">
           값
           <input
             type="number"
@@ -1114,7 +1115,7 @@ function TradingStageActionEditor({ action, onChange, runtimeParams = [] }: Trad
             value={needsValue ? sizing.value : ""}
             placeholder={sizing.placeholder ?? (current.sizingBasis === "strategy_default" ? "워치봇 설정" : "0")}
             onChange={(e) => update({ value: Number(e.target.value) || 0 })}
-            className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-700 focus-ring disabled:opacity-50 dark:border-emerald-900 dark:bg-slate-800 dark:text-slate-200"
+            className="mt-1 w-full rounded-lg border border-[color-mix(in_srgb,var(--ds-success)_35%,var(--ds-hairline))] bg-white px-3 py-2 text-xs text-slate-700 focus-ring disabled:opacity-50"
             aria-label="트레이딩 스테이지 수량 값"
           />
         </label>
@@ -1171,13 +1172,13 @@ function OperandEditor({
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
-        <span className="min-w-[36px] text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+        <span className="min-w-[36px] text-[11px] font-semibold text-slate-500">
           {label}
         </span>
         <select
           value={effectiveType}
           onChange={(event) => handleTypeChange(event.target.value as ConditionOperandType)}
-          className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-600 focus-ring dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+          className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-600 focus-ring"
           aria-label={`${label} 값 종류`}
         >
           {types.map((type) => (
@@ -1277,7 +1278,7 @@ function OperandSelect({ operand, indicators, onChange, label, location, runtime
           type: "price",
           priceField: e.target.value as "close" | "open" | "high" | "low",
         })}
-        className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
+        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus-ring"
         aria-label={`${label} 가격 필드`}
       >
         {[...PRICE_FIELDS, { id: "price", name: "현재가" }, { id: "volume", name: "거래량" }].map((p) => (
@@ -1345,7 +1346,7 @@ function OperandSelect({ operand, indicators, onChange, label, location, runtime
             <option key={field.value} value={field.value}>{field.label}</option>
           ))}
         </select>
-        <p className="mt-1 text-[10px] leading-4 text-cyan-700 dark:text-cyan-400">
+        <p className="mt-1 text-[10px] leading-4 text-[var(--ds-ink-secondary)]">
           {selected?.description}
         </p>
       </div>
@@ -1368,7 +1369,7 @@ function OperandSelect({ operand, indicators, onChange, label, location, runtime
             indicatorOutput: output || "value",
           });
         }}
-        className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
+        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus-ring"
         aria-label={`${label} 지표 및 출력값`}
       >
         {aliasNote || outputNote ? <option value={currentKey}>{aliasNote ?? outputNote}</option> : null}
@@ -1403,7 +1404,7 @@ function OperandSelect({ operand, indicators, onChange, label, location, runtime
           indicatorOutput: ind?.output || "value",
         });
       }}
-      className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-800 focus-ring"
+      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus-ring"
       aria-label={`${label} 지표`}
     >
       {aliasNote ? <option value={shownAlias}>{aliasNote}</option> : null}
@@ -1492,7 +1493,7 @@ function CandlestickConditionCard({
           >
             <GripVertical className="w-4 h-4" />
           </div>
-          <span className="text-xs font-medium text-rose-500" aria-hidden="true">&#x1F56F;&#xFE0F;</span>
+          <span className="text-xs font-medium text-[color-mix(in_srgb,var(--ds-danger)_65%,var(--ds-ink))]" aria-hidden="true">&#x1F56F;&#xFE0F;</span>
           <span className="text-xs font-medium text-slate-400">캔들스틱 조건</span>
         </div>
         <div className="flex items-center gap-1">
@@ -1507,7 +1508,7 @@ function CandlestickConditionCard({
           <button
             type="button"
             onClick={onRemove}
-            className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors focus-ring"
+            className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))] rounded-lg transition-colors focus-ring"
             aria-label={`캔들스틱 조건 ${index + 1} 삭제`}
           >
             <Trash2 className="w-4 h-4" />
@@ -1521,7 +1522,7 @@ function CandlestickConditionCard({
         <select
           value={condition.candlestickAlias || ""}
           onChange={(e) => onUpdateAlias(e.target.value)}
-          className="w-full px-3 py-2 text-sm border border-rose-200 dark:border-rose-800 rounded-lg bg-white dark:bg-slate-800 focus-ring"
+          className="w-full px-3 py-2 text-sm border border-rose-200 dark:border-rose-800 rounded-lg bg-white focus-ring"
           aria-label="캔들스틱 패턴"
         >
           {candlestickIndicators.length === 0 ? (
@@ -1549,7 +1550,7 @@ function CandlestickConditionCard({
             "w-full px-3 py-2 text-sm font-medium border rounded-lg cursor-pointer focus-ring",
             condition.candlestickSignal === "bullish" && "bg-green-50 text-green-700 border-green-200 dark:bg-green-900/20 dark:text-green-400 dark:border-green-800",
             condition.candlestickSignal === "bearish" && "bg-red-50 text-red-700 border-red-200 dark:bg-red-900/20 dark:text-red-400 dark:border-red-800",
-            (!condition.candlestickSignal || condition.candlestickSignal === "detected") && "bg-gray-50 text-gray-700 border-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700"
+            (!condition.candlestickSignal || condition.candlestickSignal === "detected") && "bg-gray-50 text-gray-700 border-gray-200"
           )}
           aria-label="캔들스틱 신호"
         >

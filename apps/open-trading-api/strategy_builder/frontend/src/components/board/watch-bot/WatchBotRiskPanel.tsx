@@ -131,7 +131,7 @@ export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
         <RiskStat
           label="보유 비중"
           value={currency === "MIXED" ? "통화별 분리" : exposure.exposurePct == null ? "— · 미확인" : `${formatNumber(exposure.exposurePct)}%`}
-          detail={watchBotAccountMoney(exposure.position, currency)}
+          detail={`보유 금액 ${watchBotAccountMoney(exposure.position, currency)}`}
           severity={exposureSeverity}
         />
         <RiskStat
