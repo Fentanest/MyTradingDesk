@@ -1106,7 +1106,7 @@ test("LIVE3 N1: 무체결은 HTTP 지연이 아니며 실제 연결 실패·새 
   assert.equal(current.status.tape.error, undefined);
 });
 
-test("LIVE3 UI2 N03: SOR preview failure and incomplete input leave pending; a new input can resolve safely", async () => {
+test("LIVE3 UI2 N03: SOR preview failure and incomplete input no longer stay pending; a new input can resolve safely", async () => {
   const h = orderHarness("kr", true);
   await h.r.settle();
   const sor = (call: Value) => h.capability(call, {
@@ -1122,6 +1122,7 @@ test("LIVE3 UI2 N03: SOR preview failure and incomplete input leave pending; a n
     writeFileSync(process.env.UI2_ORDER_CAPTURE, renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: h.r.render() })));
   }
   assert.equal(h.r.render().transmissionVenue, "거래소 확인 실패");
+  assert.match(renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: h.r.render() })), /주문 시 다시 확인합니다/);
   h.r.render().setQuantity("0"); await h.r.settle();
   assert.equal(h.r.render().transmissionVenue, "주문 정보 입력 필요");
   h.r.render().setQuantity("2"); await h.r.settle();

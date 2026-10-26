@@ -172,7 +172,7 @@
 .ds-input:focus, .ds-select:focus {
   outline: none; border-color: var(--ds-primary); box-shadow: var(--ds-elev-1);
 }
-.ds-input::placeholder { color: var(--ds-ink-faint); }
+.ds-input::placeholder { color: var(--ds-ink-muted); opacity: 1; }
 .ds-field { display: flex; flex-direction: column; gap: 6px; }
 .ds-label { font-size: var(--ds-data-lg-size); font-weight: 500; color: var(--ds-ink-secondary); }
 .ds-hint { font-size: var(--ds-data-md-size); color: var(--ds-ink-muted); }
@@ -222,7 +222,7 @@
 .ds-sidebar-group {
   font-size: var(--ds-eyebrow-size); font-weight: 600;
   letter-spacing: var(--ds-eyebrow-track);
-  color: var(--ds-ink-faint);
+  color: var(--ds-ink-muted);
   padding: var(--ds-space-sm) var(--ds-space-sm) var(--ds-space-xxs);
 }
 
@@ -424,9 +424,11 @@ button.ds-global-rail-link {
     align-items: center;
     justify-content: center;
     width: 16px;
+    visibility: hidden;
     color: var(--ds-ink-muted);
     font-size: 16px;
   }
+  .ds-global-rail[data-overflow="true"] .ds-global-rail-scroll-hint { visibility: visible; }
   .ds-global-rail-link.is-active::before {
     top: auto;
     right: 10px;
@@ -519,7 +521,7 @@ button.ds-global-rail-link {
 }
 .ds-flow-label { color: var(--ds-ink-muted); white-space: nowrap; }
 .ds-flow-chart { width: 100%; height: 40px; display: block; }
-.ds-flow-peak { color: var(--ds-ink-faint); text-align: right; white-space: nowrap; }
+.ds-flow-peak { color: var(--ds-ink-muted); text-align: right; white-space: nowrap; }
 @media (max-width: 600px) {
   .ds-flow-row { grid-template-columns: 64px minmax(0, 1fr) 60px; }
 }

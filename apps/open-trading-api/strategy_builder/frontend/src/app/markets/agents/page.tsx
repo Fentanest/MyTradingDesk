@@ -95,7 +95,7 @@ function statusBadge(status: string, agents = false) {
 }
 
 function signalBadge(signal?: string | null) {
-  if (!signal) return <span style={{ color: "var(--ds-ink-faint)" }}>—</span>;
+  if (!signal) return <span style={{ color: "var(--ds-ink-muted)" }}>—</span>;
   const value = signal.toLowerCase();
   const tone = /over|buy|bull|long|매수/.test(value)
     ? "ds-badge--up"
@@ -876,7 +876,7 @@ export default function AgentsBoardPage() {
                 {sourceStatuses.length ? sourceStatuses.map(([name, sourceStatus]) => {
                   const status = sourceStatusMeta(sourceStatus);
                   return <ToneBadge key={name} tone={status.tone}>{sourceLabels.get(name) ?? name} · {status.label}</ToneBadge>;
-                }) : <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{!detailLoaded ? (detailError ? "조회 실패" : "불러오는 중…") : selectedActive ? "수집을 기다리는 중입니다." : "수집 기록 없음"}</span>}
+                }) : <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{!detailLoaded ? (detailError ? "조회 실패" : "불러오는 중…") : selectedActive ? "수집을 기다리는 중입니다." : "수집 기록 없음"}</span>}
               </div>
               {recentMessages.length ? (
                 <details style={{ marginTop: "var(--ds-space-xs)" }}>

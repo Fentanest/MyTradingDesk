@@ -26,7 +26,7 @@
   /* Text */
   --color-text-primary: var(--ds-ink);
   --color-text-secondary: var(--ds-ink-muted);
-  --color-text-muted: var(--ds-ink-faint);
+  --color-text-muted: var(--ds-ink-muted);
 
   /* Spacing Scale */
   --space-1: 0.25rem;

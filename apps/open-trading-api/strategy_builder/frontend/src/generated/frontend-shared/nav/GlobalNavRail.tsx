@@ -68,6 +68,21 @@ export const GlobalNavRail = memo(function GlobalNavRail({
   /** 레일 끝 고정 영역. 셸이 모듈 상수로 넘긴다. */
   footer?: ReactNode;
 }) {
+  const observeOverflow = (items: HTMLDivElement | null) => {
+    if (!items) return;
+    const rail = items.parentElement;
+    const hint = rail?.querySelector(".ds-global-rail-scroll-hint");
+    const measure = () => {
+      const overflow = items.scrollWidth > items.clientWidth;
+      rail?.setAttribute("data-overflow", String(overflow));
+      hint?.setAttribute("aria-hidden", String(!overflow));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(items);
+    measure();
+    return () => observer.disconnect();
+  };
+
   const handleNavigation = (
     event: MouseEvent<HTMLAnchorElement>,
     href: string,
@@ -100,6 +115,7 @@ export const GlobalNavRail = memo(function GlobalNavRail({
       className="ds-global-rail"
       aria-label="전역 주요 화면"
       data-testid="global-nav-rail"
+      data-overflow="false"
     >
       <a
         href="/"
@@ -111,7 +127,7 @@ export const GlobalNavRail = memo(function GlobalNavRail({
         <LayoutGrid className="ds-icon ds-icon--lg" aria-hidden="true" />
         <span aria-hidden="true">MTD</span>
       </a>
-      <div className="ds-global-rail-items">
+      <div className="ds-global-rail-items" ref={observeOverflow}>
         {GLOBAL_NAVIGATION.map((item) => {
           const Icon = ICONS[item.icon];
           const active = item.id === current;
@@ -133,7 +149,7 @@ export const GlobalNavRail = memo(function GlobalNavRail({
           );
         })}
       </div>
-      <span className="ds-global-rail-scroll-hint" role="img" aria-label="메뉴를 좌우로 밀어 보세요" title="메뉴를 좌우로 밀어 보세요">↔</span>
+      <span className="ds-global-rail-scroll-hint" aria-hidden="true" role="img" aria-label="메뉴를 좌우로 밀어 보세요" title="메뉴를 좌우로 밀어 보세요">↔</span>
       {footer ? <div className="ds-global-rail-footer">{footer}</div> : null}
     </nav>
   );
