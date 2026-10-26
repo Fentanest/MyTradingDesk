@@ -43,6 +43,9 @@ def test_external_tls_origin_and_local_bind_are_wired_without_new_settings():
                        ("_gateway/login.css", "login.css")):
         assert f"location = /{name} {{" in source
         assert f"alias /usr/share/nginx/html/{path};" in source
+    login = source.split("location = /login {", 1)[1].split("\n        }", 1)[0]
+    assert "default_type text/html;" in login
+    assert "charset utf-8;" in login
 
 
 def test_nginx_isolated_fixture_covers_current_go_verify_contract():
