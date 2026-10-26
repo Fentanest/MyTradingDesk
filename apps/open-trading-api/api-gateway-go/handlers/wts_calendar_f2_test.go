@@ -68,7 +68,7 @@ func TestP8F2HistoryFailureKeepsOfficialScheduleAndReports(t *testing.T) {
 	if !strings.Contains(logs.String(), "historical input rejected") || !strings.Contains(logs.String(), "wts_history_sha256_mismatch") {
 		t.Fatal("history failure missing from gateway log", logs.String())
 	}
-	health := calendarReaderReadiness()["wts_history"].(map[string]any)
+	health := calendarReaderReadiness(&Deps{DataRoot: root, WTSCalendar: reader})["wts_history"].(map[string]any)
 	if health["status"] != "unavailable" || !strings.Contains(health["reason"].(string), "wts_history_sha256_mismatch") || health["observed_at"] != now.UTC().Format(time.RFC3339) {
 		t.Fatalf("history failure missing from health: %v", health)
 	}

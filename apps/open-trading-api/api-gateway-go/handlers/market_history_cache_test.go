@@ -400,13 +400,14 @@ func TestLive2F2DefaultWindowKeepsDatesAbsentFromCalendar(t *testing.T) {
 // Read-only core responses captured on 2026-10-26. Core selects whole W/M/Y
 // periods; physical_ts is the last trading date, even when to is mid-period.
 func TestLive3HistoryPeriodRangeUsesCoreBuckets(t *testing.T) {
-	for _, tc := range []struct{ axis, period, from, to string }{
-		{"NX", "Y", "2016-01-01", "2025-12-29"},
-		{"NX", "W", "2025-03-31", "2025-04-03"},
-		{"J", "M", "2025-04-01", "2025-04-29"},
-		{"UN", "Y", "2025-01-01", "2025-12-29"},
+	for _, tc := range []struct{ axis, period, from, to, adjacent string }{
+		{"NX", "Y", "2016-01-01", "2025-12-29", "2026-01-02"},
+		{"NX", "W", "2025-03-31", "2025-04-03", "2025-04-11"},
+		{"NX", "W", "2025-04-06", "2025-04-06", "2025-04-11"},
+		{"J", "M", "2025-04-01", "2025-04-29", "2025-05-30"},
+		{"UN", "Y", "2025-01-01", "2025-12-29", "2026-01-02"},
 	} {
-		t.Run(tc.axis+tc.period, func(t *testing.T) {
+		t.Run(tc.axis+tc.period+"/"+tc.from, func(t *testing.T) {
 			raw, err := os.ReadFile("testdata/live3-history/" + tc.axis + "-" + tc.period + ".json")
 			if err != nil {
 				t.Fatal(err)
@@ -437,7 +438,11 @@ func TestLive3HistoryPeriodRangeUsesCoreBuckets(t *testing.T) {
 				t.Fatalf("whole period rejected/changed: %s %+v", failure, got)
 			}
 			// An adjacent period is still out of range, even if prices are valid.
-			wire.Bars[0].Candle.Ts = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
+			adjacent, err := time.Parse("2006-01-02", tc.adjacent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire.Bars[0].Candle.Ts = adjacent.Unix()
 			if _, failure := fetchChartCache(&Deps{RustEngine: server.URL}, "005930", venueForMarket(tc.axis), tc.period, tc.from, tc.to, false, now); failure == "" {
 				t.Fatal("out-of-period candle admitted")
 			}

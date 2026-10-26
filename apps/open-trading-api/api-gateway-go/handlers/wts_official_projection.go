@@ -164,13 +164,12 @@ func wtsOrdinaryWindows(d officialObject, venue, date string) []boundaryWindow {
 	return want
 }
 
-func wtsOfficialReadiness(root string) officialObject {
-	reader := NewWTSCalendar(root)
-	snapshot, e := reader.sessionSnapshot()
+func wtsOfficialReadiness(reader *WTSCalendar) officialObject {
+	snapshot, hasImport, e := reader.readinessSnapshot()
 	if e != nil {
 		return officialObject{"status": "unavailable", "reason": e.Error()}
 	}
-	if reader.hasImport {
+	if hasImport {
 		rows, unverified := 0, 0
 		stale := false
 		for _, e := range snapshot.(wtsCalendarSnapshot) {
@@ -192,7 +191,7 @@ func wtsOfficialReadiness(root string) officialObject {
 	if json.Unmarshal(raw, &d) != nil || d.SchemaVersion != 2 {
 		return officialObject{"status": "legacy", "schema_version": d.SchemaVersion}
 	}
-	c, e := wtsReadOfficialGeneration(root, d.OfficialGeneration)
+	c, e := wtsReadOfficialGeneration(reader.root, d.OfficialGeneration)
 	if e != nil {
 		return officialObject{"status": "unavailable", "reason": e.Error()}
 	}

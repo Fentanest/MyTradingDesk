@@ -425,3 +425,45 @@ func TestLive3SharedChartCalendarRetainsInvalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLive3ReadinessReusesReaderAndRejectsReplacement(t *testing.T) {
+	root := t.TempDir()
+	doc := mcalReaderFixture(t, root, time.Now().UTC())
+	reader := NewWTSCalendar(root)
+	// The installed reader owns the root, just as it does for chart requests.
+	d := &Deps{DataRoot: t.TempDir(), WTSCalendar: reader}
+	readiness := func() officialObject {
+		return calendarReaderReadiness(d)["official_calendar"].(officialObject)
+	}
+	if got := readiness(); got["status"] != "ready" || got["import_rows"] != len(doc.Entries) {
+		t.Fatalf("import readiness: %v", got)
+	}
+	reader.mu.Lock()
+	info := reader.info
+	reader.mu.Unlock()
+	if info == nil {
+		t.Fatal("readiness bypassed the installed reader")
+	}
+	if got := readiness(); got["status"] != "ready" {
+		t.Fatal(got)
+	}
+	reader.mu.Lock()
+	reused := reader.info == info
+	reader.mu.Unlock()
+	if !reused {
+		t.Fatal("unchanged calendar reloaded")
+	}
+	if err := os.WriteFile(reader.path(), []byte("{invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readiness(); got["status"] != "unavailable" {
+		t.Fatalf("stale import snapshot admitted: %v", got)
+	}
+	// Switching to a valid non-import generation must also clear hasImport.
+	if err := writeCalendarAtomic(reader.path(), p2bF1Document(t, wtsOfficialJSON, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readiness(); got["status"] != "legacy" || got["import_rows"] != nil {
+		t.Fatalf("replacement retained import flag: %v", got)
+	}
+}

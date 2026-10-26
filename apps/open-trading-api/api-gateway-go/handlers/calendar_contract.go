@@ -470,20 +470,18 @@ func readNxtCutover(root string) (*nxtCutover, error) {
 	}
 	return &c, nil
 }
-func calendarReaderReadiness() map[string]any {
+func calendarReaderReadiness(d *Deps) map[string]any {
 	c, e := loadSlotContract()
 	if e != nil {
 		return map[string]any{"status": "unavailable", "reason": e.Error()}
 	}
-	root := os.Getenv("DATA_ROOT")
-	if root == "" {
-		root = "/app/data"
-	}
+	reader := wtsCalendarForDeps(d)
+	root := reader.root
 	nxt := map[string]any{"status": "unavailable", "reason": "nxt_calendar_unready"}
 	if cutover, err := readNxtCutover(filepath.Join(root, "shared/market-calendar")); err == nil {
 		nxt = map[string]any{"status": "ready", "watermark": cutover.Watermark}
 	}
-	return map[string]any{"status": "healthy", "reader_revision": os.Getenv("IMAGE_REVISION"), "market_ledger_read_versions": MARKET_LEDGER_READ_VERSIONS, "market_ledger_write_version": MARKET_LEDGER_WRITE_VERSION, "provider_cache_read_versions": PROVIDER_CACHE_READ_VERSIONS, "provider_cache_write_version": PROVIDER_CACHE_WRITE_VERSION, "candle_slot_contract_sha256": c.hash, "boundary_proof_write_sha256": c.BoundaryProofCompatibility.WriteSHA256, "boundary_proof_read_sha256": c.BoundaryProofCompatibility.ReadSHA256, "nxt_calendar": nxt, "wts_history": wtsHistoryReadiness(root), "official_calendar": wtsOfficialReadiness(root)}
+	return map[string]any{"status": "healthy", "reader_revision": os.Getenv("IMAGE_REVISION"), "market_ledger_read_versions": MARKET_LEDGER_READ_VERSIONS, "market_ledger_write_version": MARKET_LEDGER_WRITE_VERSION, "provider_cache_read_versions": PROVIDER_CACHE_READ_VERSIONS, "provider_cache_write_version": PROVIDER_CACHE_WRITE_VERSION, "candle_slot_contract_sha256": c.hash, "boundary_proof_write_sha256": c.BoundaryProofCompatibility.WriteSHA256, "boundary_proof_read_sha256": c.BoundaryProofCompatibility.ReadSHA256, "nxt_calendar": nxt, "wts_history": wtsHistoryReadiness(root), "official_calendar": wtsOfficialReadiness(reader)}
 }
 
 // Exact venue consumer seam for N2. Reason strings survive instead of silently

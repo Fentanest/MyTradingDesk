@@ -326,7 +326,7 @@ func TestWf2PinnedCutoverReader(t *testing.T) {
 			if err := writeCalendarAtomic(filepath.Join(root, "shared/market-calendar/nxt-cutover.json"), cutover); err != nil {
 				t.Fatal(err)
 			}
-			readiness := calendarReaderReadiness()
+			readiness := calendarReaderReadiness(&Deps{DataRoot: root})
 			if readiness["status"] != "healthy" || readiness["candle_slot_contract_sha256"] != contract.hash {
 				t.Fatalf("reader/contract mismatch: %#v", readiness)
 			}
