@@ -534,8 +534,9 @@ export function BuilderWorkspacePage() {
                           <BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-start gap-2">
-                            {/* BD-17: 좁은 화면에서는 이름을 줄바꿈해 다 보이고, 배지는 한 덩어리로 둔다. */}
+                          <div className="flex flex-wrap items-start gap-x-2 gap-y-1 sm:flex-nowrap">
+                            {/* BD-17: 좁은 화면에서는 이름을 줄바꿈해 다 보이고, 배지는 한 덩어리로 둔다.
+                                배지는 이름 옆이 모자라면 아래 줄로 내려 이름 열이 몇 글자 폭으로 짜부라지지 않게 한다(LIVE2 모바일 꺾임). */}
                             <div className="min-w-0 break-keep text-sm font-semibold text-slate-900 dark:text-white sm:truncate">{preset.name}</div>
                             <span className="inline-flex flex-shrink-0 items-center whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-300">
                               읽기 전용

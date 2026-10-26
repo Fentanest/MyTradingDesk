@@ -232,6 +232,13 @@ test("SW-P5 account chart separates read failure, no record and one record", () 
   for (const points of [[], [point(0)]]) assert.doesNotMatch(html(points), /2일치|스냅샷|TWR/);
 });
 
+test("LIVE2 Gemini 10: the curve carries value gridlines labelled with the high, low and 0%", () => {
+  const html = renderToStaticMarkup(React.createElement(Chart, { points: [point(-1.36, "2026-10-19"), point(2.4, "2026-10-20"), point(-5.21, "2026-10-23")] }));
+  for (const label of ["2.40%", "0.00%", "-5.21%"]) assert.ok(html.includes(`>${label}<`), label);
+  assert.equal((html.match(/<line /g) ?? []).length, 3);
+  assert.doesNotMatch(html, /--ds-line\b/);
+});
+
 function renderPerformance(input: { data: PortfolioPageData | null; publicPerformance?: PortfolioPublicPerformance | null; pageBusy?: boolean; publicBusy?: boolean; publicFailed?: boolean }) {
   const declarations = ["aggregate", "pageReadFailed", "pagePerformance", "displayedPerformance", "performanceBusy", "performanceFailed", "performanceStale"].map(declaration).join("\n");
   const section = find(node => ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === "section" && node.openingElement.attributes.getText(source).includes('aria-label="포트폴리오 수익률"'));

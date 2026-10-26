@@ -439,7 +439,7 @@ export function ConditionBuilder({
         <h4 className="text-subheading text-slate-800 dark:text-slate-200 flex items-center gap-2">
           {title}
           {conditionGroup.conditions.length > 0 && (
-            <span className="px-1.5 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded">
+            <span className="px-1.5 py-0.5 text-xs bg-primary/10 text-primary rounded">
               {conditionGroup.conditions.length}
             </span>
           )}
@@ -468,8 +468,9 @@ export function ConditionBuilder({
           className={cn(
             "rounded-2xl border p-3 text-xs leading-5",
             hasMixedTradingActions
-              ? "border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200"
-              : "border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/20 dark:text-emerald-200",
+              // 바탕·글자를 ds 토큰으로 만든다 — `dark:` 는 OS 설정을 따라 앱 어두운 테마에서 대비가 무너졌다(LIVE2 다크 대비).
+              ? "border-[color-mix(in_srgb,var(--ds-primary)_35%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-primary)_8%,var(--ds-surface))] text-[var(--ds-ink-secondary)]"
+              : "border-[color-mix(in_srgb,var(--ds-success)_35%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-success)_8%,var(--ds-surface))] text-[var(--ds-ink-secondary)]",
           )}
           role="note"
         >

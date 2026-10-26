@@ -311,7 +311,7 @@ export function IndicatorSelector({
           <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
             사용 중인 지표
             {selectedIndicators.length > 0 && (
-              <span className="ml-2 px-1.5 py-0.5 text-xs bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded">
+              <span className="ml-2 px-1.5 py-0.5 text-xs bg-primary/10 text-primary rounded">
                 {selectedIndicators.length}
               </span>
             )}
@@ -322,7 +322,7 @@ export function IndicatorSelector({
               "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors",
               showAddPanel
                 ? "bg-blue-500 text-white"
-                : "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 hover:bg-blue-100"
+                : "bg-primary/10 text-primary hover:bg-primary/15"
             )}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -869,7 +869,7 @@ export function IndicatorSelector({
                                     <AlertTriangle className="w-3 h-3" />
                                   </span>
                                 ) : isAdded && !isJustAdded ? (
-                                  <span className="px-1.5 py-0.5 text-[10px] bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded">
+                                  <span className="px-1.5 py-0.5 text-[10px] bg-primary/10 text-primary rounded">
                                     {count}개
                                   </span>
                                 ) : null}

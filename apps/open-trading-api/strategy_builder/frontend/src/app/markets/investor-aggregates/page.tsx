@@ -200,27 +200,35 @@ export default function InvestorAggregatesPage() {
               <span className="ds-badge ds-badge--muted">지연 데이터</span>
             )}
           </div>
+          {/* 범위·기준·방향 세 묶음은 줄을 넘길 때 묶음째 넘긴다 — 구분선이 줄 끝에 매달리거나
+              버튼 하나만 다음 줄로 떨어지지 않게 한다(LIVE2 Gemini 12). */}
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
-            {AGG_SCOPES.map((sc) => (
-              <button key={sc} onClick={() => setScope(sc)}
-                      className={`ds-btn ds-btn--sm ${scope === sc ? "ds-btn--primary" : "ds-btn--utility"}`}>
-                {sc}
-              </button>
-            ))}
-            <span style={{ width: 1, height: 18, background: "var(--ds-hairline)", margin: "0 4px" }} />
-            {AGG_BASIS.map((b) => (
-              <button key={b} onClick={() => setBasis(b)}
-                      className={`ds-btn ds-btn--sm ${basis === b ? "ds-btn--primary" : "ds-btn--utility"}`}>
-                {b}
-              </button>
-            ))}
-            <span style={{ width: 1, height: 18, background: "var(--ds-hairline)", margin: "0 4px" }} />
-            {(["순매수상위", "순매도상위"] as const).map((s2) => (
-              <button key={s2} onClick={() => setSide(s2)}
-                      className={`ds-btn ds-btn--sm ${side === s2 ? "ds-btn--primary" : "ds-btn--utility"}`}>
-                {s2}
-              </button>
-            ))}
+            <div className="ds-row" role="group" aria-label="조회 범위" style={{ flexWrap: "nowrap" }}>
+              {AGG_SCOPES.map((sc) => (
+                <button key={sc} onClick={() => setScope(sc)}
+                        className={`ds-btn ds-btn--sm ${scope === sc ? "ds-btn--primary" : "ds-btn--utility"}`}>
+                  {sc}
+                </button>
+              ))}
+            </div>
+            <span className="ds-investor-filter-sep" aria-hidden="true" />
+            <div className="ds-row" role="group" aria-label="집계 기준" style={{ flexWrap: "nowrap" }}>
+              {AGG_BASIS.map((b) => (
+                <button key={b} onClick={() => setBasis(b)}
+                        className={`ds-btn ds-btn--sm ${basis === b ? "ds-btn--primary" : "ds-btn--utility"}`}>
+                  {b}
+                </button>
+              ))}
+            </div>
+            <span className="ds-investor-filter-sep" aria-hidden="true" />
+            <div className="ds-row" role="group" aria-label="순매수·순매도" style={{ flexWrap: "nowrap" }}>
+              {(["순매수상위", "순매도상위"] as const).map((s2) => (
+                <button key={s2} onClick={() => setSide(s2)}
+                        className={`ds-btn ds-btn--sm ${side === s2 ? "ds-btn--primary" : "ds-btn--utility"}`}>
+                  {s2}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
         {/* 표가 짧으면 전체표 의미가 없다 — 기본을 크게 잡고 사용자가 직접 늘릴 수 있게 한다 */}

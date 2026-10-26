@@ -677,24 +677,26 @@ function RiskItem({
   color,
   extra,
 }: RiskItemProps) {
+  // 켜진 카드의 옅은 색 바탕은 ds 토큰을 섞어 만든다. Tailwind `dark:` 는 OS 설정을 따라
+  // 앱 어두운 테마에서 밝은 분홍 바탕 + 밝은 ds 글자(판독 불가)가 됐다(LIVE2 W07).
   const colorClasses = {
     red: {
-      bg: "bg-red-50 dark:bg-red-900/20",
-      border: "border-red-200 dark:border-red-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-danger)_40%,var(--ds-hairline))]",
       icon: "text-red-500",
       toggle: "toggle-red",
       range: "range-red",
     },
     green: {
-      bg: "bg-green-50 dark:bg-green-900/20",
-      border: "border-green-200 dark:border-green-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-success)_10%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-success)_40%,var(--ds-hairline))]",
       icon: "text-green-500",
       toggle: "toggle-green",
       range: "range-green",
     },
     blue: {
-      bg: "bg-blue-50 dark:bg-blue-900/20",
-      border: "border-blue-200 dark:border-blue-800",
+      bg: "bg-[color-mix(in_srgb,var(--ds-primary)_10%,var(--ds-surface))]",
+      border: "border-[color-mix(in_srgb,var(--ds-primary)_40%,var(--ds-hairline))]",
       icon: "text-blue-500",
       toggle: "toggle-blue",
       range: "range-blue",

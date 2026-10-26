@@ -155,6 +155,28 @@ body {
   color: var(--ds-ink-secondary) !important;
 }
 
+/* YAML 미리보기·편집기의 `bg-slate-900`(= --ds-ink)은 어두운 테마에서 거의 흰 바탕이 되어
+   어두운 바탕용 구문 색(청록 키 등)이 묻힌다. 어두운 테마에서는 코드 칸을 어둡게 유지한다(LIVE2 다크 대비). */
+[data-theme="dark"] .ds-builder-editor pre.bg-slate-900,
+[data-theme="dark"] .ds-builder-editor textarea.bg-slate-900 {
+  background: var(--ds-surface-sunken) !important;
+  color: var(--ds-ink) !important;
+}
+/* 코드 칸의 구분 기호(`:`·`-`)는 아래 본문 규칙(ink-muted)에서 빼고 칸 바탕에 맞춘다. */
+.ds-builder-editor pre.bg-slate-900 .text-slate-400 { color: var(--ds-ink-faint) !important; }
+[data-theme="dark"] .ds-builder-editor pre.bg-slate-900 .text-slate-400 { color: var(--ds-ink-muted) !important; }
+/* 구문 색 중 값 글자(`text-slate-200` = hairline)는 어두운 코드 칸에서 묻히므로 본문 글자색으로 둔다. */
+[data-theme="dark"] .ds-builder-editor pre.bg-slate-900 .text-slate-200 {
+  color: var(--ds-ink) !important;
+}
+
+/* 전략 설명·빈 목록 안내는 읽어야 하는 본문이다. 흐린 글자(ink-faint)는 어두운 테마에서
+   대비 3:1 남짓이라 읽기 어렵다 — 보조 글자색(ink-muted)으로 둔다(LIVE2 다크 대비). */
+.ds-builder-workspace .text-slate-400,
+.ds-builder-editor .text-slate-400 {
+  color: var(--ds-ink-muted) !important;
+}
+
 .ds-builder-editor input:not([type="checkbox"]):not([type="radio"]),
 .ds-builder-editor select,
 .ds-builder-editor textarea {
@@ -249,6 +271,15 @@ body {
 .ds-desk-rail { min-height: 0; overflow: auto; }
 .ds-desk-footer { grid-column: 1 / -1; }
 .ds-watchlist-filter { display: none; }
+/* 로그아웃 확인 창 — 기본 ::backdrop 은 거의 투명해 뒤 화면 글자가 창과 겹쳐 보인다.
+   AI 분석 확인 창(agents.module.css .authDialog)과 같은 어둡게 가림을 쓴다(LIVE2 Gemini 14). */
+.ds-session-dialog::backdrop { background: rgba(15, 15, 15, 0.45); }
+.ds-investor-filter-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--ds-hairline); }
+/* 좁은 화면에서는 묶음이 줄을 바꾸므로 구분선이 줄 끝에 매달리지 않게 감춘다. */
+@media (max-width: 600px) { .ds-investor-filter-sep { display: none; } }
+/* 워치봇 본문 조회 상태 줄은 상단 막대의 상태가 감춰지는 좁은 화면에서만 보인다(LIVE2 Gemini 13). */
+.ds-board-status-inline { display: none; }
+@media (max-width: 600px) { .ds-board-status-inline { display: revert; } }
 .ds-watchlist-filter.is-visible { display: block; }
 .ds-desk-chart-readout { top: 6px; left: 6px; }
 
@@ -603,6 +634,11 @@ body {
   .ds-desk-mobile-symbol-title-row > .ds-badge { min-height: 44px; border: 1px solid var(--ds-hairline); }
   .ds-desk-mobile-symbol-title-row .ds-data-sm { color: var(--ds-ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ds-desk-mobile-price { font-size: clamp(26px, 8vw, 34px); font-variant-numeric: tabular-nums; line-height: 1.15; }
+  /* 가격·등락·VI 는 한 덩어리로 줄을 넘기고(글자 단위로 꺾지 않는다), 긴 체결 시각 줄은
+     좁은 열로 짜부라지지 않게 맨 아래 한 줄을 통째로 쓴다(LIVE2 W05). */
+  .ds-desk-mobile-price-row { flex-wrap: wrap; row-gap: 2px; }
+  .ds-desk-mobile-price-row > * { flex: none; white-space: nowrap; }
+  .ds-desk-mobile-price-row > [data-desk-price-source] { order: 1; flex-basis: 100%; min-width: 0; white-space: normal; }
   .ds-mobile-position-chip { color: var(--ds-ink-muted); font-size: var(--ds-data-sm-size); white-space: nowrap; }
 
   .ds-desk-mobile-sessions {
@@ -1022,10 +1058,8 @@ body {
   box-shadow: 0 0 0 2px var(--color-primary-bg), 0 0 0 4px var(--color-primary);
 }
 
-@media (prefers-color-scheme: dark) {
-  .toggle-switch {
-    background: var(--ds-ink-muted);
-  }
+[data-theme="dark"] .toggle-switch {
+  background: var(--ds-ink-muted);
 }
 
 /* 포커스 링 */
@@ -1074,10 +1108,8 @@ body {
   border-radius: var(--radius-full);
 }
 
-@media (prefers-color-scheme: dark) {
-  .scrollbar-thin::-webkit-scrollbar-thumb {
-    background: var(--ds-ink-muted);
-  }
+[data-theme="dark"] .scrollbar-thin::-webkit-scrollbar-thumb {
+  background: var(--ds-ink-muted);
 }
 
 /* 숫자 고정폭 */
@@ -1129,14 +1161,12 @@ input[type="range"].range-blue::-webkit-slider-thumb {
   background: var(--color-primary);
 }
 
-@media (prefers-color-scheme: dark) {
-  input[type="range"] {
-    background: var(--ds-hairline-strong);
-  }
+[data-theme="dark"] input[type="range"] {
+  background: var(--ds-hairline-strong);
+}
 
-  input[type="range"]::-webkit-slider-thumb {
-    border-color: var(--ds-surface);
-  }
+[data-theme="dark"] input[type="range"]::-webkit-slider-thumb {
+  border-color: var(--ds-surface);
 }
 
 /* Reduced motion */

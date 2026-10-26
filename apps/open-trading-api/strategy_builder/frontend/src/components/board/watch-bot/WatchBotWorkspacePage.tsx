@@ -490,7 +490,7 @@ export function WatchBotWorkspacePage({
       theme={theme}
       onToggleTheme={toggleTheme}
       status={
-        <span className="ds-row ds-data-sm">
+        <span className="ds-row ds-data-sm" role="status">
           <span
             className={`ds-dot ${controller.state.phase === "ready" && !controller.state.stale ? "ds-dot--live" : "ds-dot--warn"}`}
           />
@@ -499,7 +499,7 @@ export function WatchBotWorkspacePage({
       }
     >
       <div className="ds-row" style={{ flexWrap: "wrap", justifyContent: "space-between" }}>
-        <span className="ds-caption" role="status">{status}</span>
+        <span className="ds-caption ds-board-status-inline" role="status">{status}</span>
         {!dashboard || actionError ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={() => { setActionError(null); void controller.refresh(false); }}>재조회</button> : null}
       </div>
       {actionError ? <div className="ds-card" role="alert" style={{ overflowWrap: "anywhere" }}>{actionError}</div> : null}
@@ -799,7 +799,7 @@ export function WatchBotWorkspacePage({
                 <strong className="ds-data-lg">계좌 보유 현황</strong>
                 <p className="ds-caption">계좌별 보유종목을 통화별로 표시합니다. 갱신이 늦은 자료는 별도로 안내합니다.</p>
               </div>
-              <span className="ds-caption">{dashboard.account_sources.length}계좌 · {dashboard.portfolio_positions.length}포지션</span>
+              <span className="ds-caption" style={{ flex: "none", whiteSpace: "nowrap" }}>{dashboard.account_sources.length}계좌 · {dashboard.portfolio_positions.length}포지션</span>
             </div>
             <div className="ds-table-scroll">
               <table className="ds-table">

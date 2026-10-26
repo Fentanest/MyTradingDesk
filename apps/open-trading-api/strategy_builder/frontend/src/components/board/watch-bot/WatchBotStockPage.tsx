@@ -200,7 +200,7 @@ function StockDetail({
       theme={theme}
       onToggleTheme={toggleTheme}
       status={
-        <span className="ds-row ds-data-sm">
+        <span className="ds-row ds-data-sm" role="status">
           <span
             className={`ds-dot ${phase === "ready" && !stale ? "ds-dot--live" : "ds-dot--warn"}`}
           />
@@ -208,7 +208,7 @@ function StockDetail({
         </span>
       }
     >
-      <p className="ds-caption" role="status">{status}</p>
+      <p className="ds-caption ds-board-status-inline" role="status">{status}</p>
       <div className="ds-card">
         <div className="ds-card-head">
           <div>
