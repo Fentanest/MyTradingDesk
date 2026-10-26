@@ -407,7 +407,6 @@ export function BuilderWorkspacePage() {
       <div className="ds-builder-workspace">
       <div className="ds-builder-toolbar">
         <div className="ds-row" style={{ gap: 8, flexWrap: "wrap" }}>
-          <span className="ds-badge">{activeWorkspaceLabel}</span>
           <span className="ds-caption">
             조건을 조합해 전략을 저장할 수 있습니다.
           </span>

@@ -1105,3 +1105,32 @@ test("LIVE3 N1: 무체결은 HTTP 지연이 아니며 실제 연결 실패·새 
   assert.equal(current.live.tape, null);
   assert.equal(current.status.tape.error, undefined);
 });
+
+test("LIVE3 UI2 N03: SOR preview failure and incomplete input leave pending; a new input can resolve safely", async () => {
+  const h = orderHarness("kr", true);
+  await h.r.settle();
+  const sor = (call: Value) => h.capability(call, {
+    routing_mode: "sor_supported", capability_revision: "sor-fixture",
+    broker_capabilities: { routing_mode: "sor_supported", requires_account_auth: true },
+  });
+  h.calls.capability.at(-1).resolve(sor(h.calls.capability.at(-1))); await h.r.settle();
+  assert.equal(h.r.render().transmissionVenue, "서버 확인 중");
+  for (const fn of [...h.r.timers.values()]) fn();
+  h.calls.preview.at(-1).reject(new Error("fixture preview failure")); await h.r.settle();
+  if (process.env.UI2_ORDER_CAPTURE) {
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(process.env.UI2_ORDER_CAPTURE, renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: h.r.render() })));
+  }
+  assert.equal(h.r.render().transmissionVenue, "거래소 확인 실패");
+  h.r.render().setQuantity("0"); await h.r.settle();
+  assert.equal(h.r.render().transmissionVenue, "주문 정보 입력 필요");
+  h.r.render().setQuantity("2"); await h.r.settle();
+  for (const fn of [...h.r.timers.values()]) fn();
+  const old = h.calls.preview.at(-1);
+  h.r.render().setQuantity("3"); await h.r.settle();
+  old.resolve({ resolved_venue: "NXT" }); await h.r.settle();
+  assert.equal(h.r.render().transmissionVenue, "서버 확인 중");
+  for (const fn of [...h.r.timers.values()]) fn();
+  h.calls.preview.at(-1).resolve({ resolved_venue: "KRX" }); await h.r.settle();
+  assert.equal(h.r.render().transmissionVenue, "KRX");
+});
