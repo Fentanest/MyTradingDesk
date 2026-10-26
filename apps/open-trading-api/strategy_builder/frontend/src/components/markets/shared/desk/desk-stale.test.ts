@@ -234,15 +234,16 @@ function liveHarness(market = "kr") {
     adapter[`fetch${name}`] = (ctx: Value) => { const response = deferred(); calls[name].push({ ctx, ...response }); return response.promise; };
   }
   const props = { market, code: market === "kr" ? "005930" : "AAPL", session: market === "kr" ? "J" : "regular", timeframe: "D", enabled: true, viewportMode: "desktop" };
+  const streamHandlers: Value = {};
   const hook = load("live/useDeskLiveData.ts", r, {
     "@/hooks": { useAuth: () => ({ authenticated: true, mode: "prod", hts_id: "fixture" }), useExecutionBroker: () => broker },
     "./registry": { deskLiveAdapterFor: () => adapter },
-    "./useQuoteOnlyStream": { useQuoteOnlyStream: () => ({ byCode: {}, lastFrameAt: 0, error: null }) },
+    "./useQuoteOnlyStream": { useQuoteOnlyStream: (options: Value) => { Object.assign(streamHandlers, options); return { byCode: {}, lastFrameAt: 0, error: null }; } },
     "./request-timeout": { DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout: (signal: Value, read: Value) => read(signal) },
     "@/lib/api/market": { MINUTE_CANDLES_DEEP_LIMIT: 20000, fetchRealtimeFeedStatus: () => { throw new Error("unexpected request"); } },
   }).useDeskLiveData;
   r.mount(() => hook(props));
-  return { r, calls, props, broker, adapter };
+  return { r, calls, props, broker, adapter, streamHandlers };
 }
 const bars = (close: number) => [{ time: 1, open: close, high: close, low: close, close, volume: 1 }];
 
@@ -1063,4 +1064,44 @@ test("SW-INT2-F6 N-F5-2: a fill notice on an unknown-quantity row never asserts 
   assert.equal(complete.status, "체결"); assert.equal(complete.openQty, 0);
   const noOrderQty = mergeOrderNotice([row], { ...notice, orderQty: 0 })[0];
   assert.equal(noOrderQty.status, "접수"); assert.equal(noOrderQty.qty, null);
+});
+
+
+test("LIVE3 N1: 무체결은 HTTP 지연이 아니며 실제 연결 실패·새 틱 복구는 유지된다", async () => {
+  const h = liveHarness();
+  h.adapter.openQuoteStream = () => () => {};
+  await h.r.settle();
+  // 장후 마지막 호가는 REST 조회 성공으로 판정한다. 틱은 한 건도 오지 않는다.
+  h.calls.Orderbook.at(-1).resolve({ overlay: { asks: [], bids: [] } });
+  await h.r.settle();
+  for (const tick of h.r.timers.values()) tick();
+  let current = await h.r.settle();
+  assert.equal(current.status.tape.error, undefined);
+  assert.equal(current.status.tape.origin, "sample");
+  assert.equal(current.status.tape.syncedAt, undefined);
+  assert.equal(current.status.orderbook.error, undefined);
+  assert.match(current.status.candles.error, /응답이 늦어지고/);
+
+  const Tape = load("DeskPanels.tsx", runtime(), {}).DeskTape;
+  const html = (status: Value) => renderToStaticMarkup(createElement(Tape, {
+    presentation: KR_PRESENTATION, status,
+  }));
+  assert.match(html({ phase: "pending" }), /새 체결 대기[\s\S]*장 마감 후에는 체결이 없을 수 있습니다/);
+  assert.doesNotMatch(html({ phase: "pending" }), /연결 실패|불러오는 중|ds-skeleton/);
+
+  h.streamHandlers.onDown("연결이 끊겼습니다");
+  current = await h.r.settle();
+  assert.match(current.status.tape.error, /연결이 끊겼습니다/);
+  assert.match(html({ phase: "failed", reason: current.status.tape.error }), /연결 실패/);
+  h.streamHandlers.onFrames([{ code: "005930", price: 100, tradeVolume: 1, tradeTime: "100001" }]);
+  current = await h.r.settle();
+  assert.equal(current.status.tape.origin, "live");
+  assert.equal(current.status.tape.error, undefined);
+  assert.equal(current.live.tape.length, 1);
+
+  // 종목 전환은 이전 체결과 오류를 버리고 다시 대기한다.
+  h.props.code = "000660";
+  current = await h.r.settle();
+  assert.equal(current.live.tape, null);
+  assert.equal(current.status.tape.error, undefined);
 });

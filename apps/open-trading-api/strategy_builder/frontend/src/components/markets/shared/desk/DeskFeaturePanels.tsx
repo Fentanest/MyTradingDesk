@@ -334,7 +334,7 @@ export function DeskTechnicalPanel({ data, storagePrefix, resizable = true }: {
                 <div style={{ position: "absolute", right: 0, width: `${((g.max - hi) / (g.max - g.min)) * 100}%`, height: "100%", background: "var(--ds-up-soft)", borderRadius: 3 }} />
                 <div style={{ position: "absolute", left: `calc(${Math.min(100, Math.max(0, pct))}% - 3px)`, width: 6, height: 6, borderRadius: 3, background: "var(--ds-primary)" }} />
               </div>
-              <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-faint)" }}>
+              <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-muted)" }}>
                 <span>{g.zoneLabels[0]} ≤{lo}</span>
                 <span className={tone} style={{ fontWeight: 600 }}>{zone}</span>
                 <span>≥{hi} {g.zoneLabels[2]}</span>
@@ -552,7 +552,7 @@ function DeskOrderActivityPanelImpl({
             </span>
             {meta.syncing && <span className="ds-badge ds-badge--muted">동기화 중</span>}
           </div>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{pendingUncertain || historyUncertain ? `이전 조회 자료 · ${meta.syncedAt?.replace(/ 동기화$/, "") ?? "시각 미확인"}` : meta.syncedAt}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{pendingUncertain || historyUncertain ? `이전 조회 자료 · ${meta.syncedAt?.replace(/ 동기화$/, "") ?? "시각 미확인"}` : meta.syncedAt}</span>
         </div>
         {pendingUncertain && <div className="ds-ob-note">{pendingNote}</div>}
         {open.length === 0 ? (
@@ -592,7 +592,7 @@ function DeskOrderActivityPanelImpl({
                   </td>
                   <td>
                     {!o.orderNo ? (
-                      <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>식별자 없음</span>
+                      <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>식별자 없음</span>
                     ) : editing ? (
                       <div className="ds-stack" style={{ gap: 4, minWidth: 150 }}>
                         <div className="ds-row" style={{ gap: 4 }}>
@@ -669,7 +669,7 @@ function DeskOrderActivityPanelImpl({
           {/* 체결 이력 소스가 없는 구성이면 그 사실을 카드 안에 남긴다 —
               미체결만 보이면서 "최근 체결 내역"이라고 적으면 거짓말이 된다. */}
           {historyUncertain && (
-            <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
+            <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
               {historyNote}
             </span>
           )}
@@ -984,7 +984,7 @@ export function DeskStockInfoPanel({
                       </p>
                     )}
                     {!n.href && (
-                      <p className="ds-data-sm" style={{ margin: "2px 0 0", color: "var(--ds-ink-faint)" }}>
+                      <p className="ds-data-sm" style={{ margin: "2px 0 0", color: "var(--ds-ink-muted)" }}>
                         기사 링크 없음
                       </p>
                     )}
@@ -1021,7 +1021,7 @@ export function DeskStockInfoPanel({
                       {/* 공시는 원문(DART/SEC)으로 바로 갈 수 있어야 한다 */}
                       {f.href ? <DeskSourceLink href={f.href}>{f.title}</DeskSourceLink> : f.title}
                     </td>
-                    <td className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{f.source}</td>
+                    <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{f.source}</td>
                     <td className="ds-t-right"><DeskOpenSource href={f.href} /></td>
                   </tr>
                 ))}
@@ -1265,11 +1265,11 @@ function DeskCommunityColumn({
         <span className="ds-sticker" style={{ background: stickerColor }} />
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>{src.sourceLabel}</span>
         {src.status === "unavailable" && <span className={`ds-badge ${badge.cls}`}>{badge.label}</span>}
-        <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>({src.posts.length}건)</span>
+        <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>({src.posts.length}건)</span>
         {src.note && <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{src.note}</span>}
         <div className="ds-topbar-spacer" />
         {refreshedAt && (
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>갱신 {refreshedAt}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>갱신 {refreshedAt}</span>
         )}
       </div>
 
@@ -1301,7 +1301,7 @@ function DeskCommunityColumn({
                 {p.topic && <span className="ds-badge ds-badge--muted">{p.topic}</span>}
                 {p.holdingStatus && <span className="ds-badge">{p.holdingStatus}</span>}
                 <div className="ds-topbar-spacer" />
-                <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>{p.writtenAt}</span>
+                <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{p.writtenAt}</span>
               </div>
               <span className="ds-prose-sm" style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{p.title}</span>
               <p
@@ -1318,7 +1318,7 @@ function DeskCommunityColumn({
                 </div>
               )}
               {p.imageUrls && p.imageUrls.length > 0 && (
-                <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
+                <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
                   이미지 {p.imageUrls.length}장
                 </span>
               )}
@@ -1382,7 +1382,7 @@ export function DeskCommunityPanel({ data }: { data: DeskCommunity }) {
             : "연동된 커뮤니티가 없습니다."}
         </span>
         <div className="ds-topbar-spacer" />
-        <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>갱신 {data.refreshedAt}</span>
+        <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>갱신 {data.refreshedAt}</span>
         {data.stale && <span className="ds-badge ds-badge--muted">마지막 조회 · {data.refreshedAt}</span>}
         {data.error && <span className="ds-badge ds-badge--down">{data.error}</span>}
       </div>

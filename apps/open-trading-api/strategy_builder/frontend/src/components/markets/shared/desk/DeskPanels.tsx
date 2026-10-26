@@ -222,13 +222,13 @@ function DeskWatchlistSidebarImpl({
         {icon}
         <span>{presentation.deskLabel}</span>
       </div>
-      <div className="ds-sidebar-group">관심 종목</div>
+      <div className="ds-sidebar-group" style={{ color: "var(--ds-ink-muted)" }}>관심 종목</div>
       {note && (
         <div
           className="ds-data-sm"
           style={{
             padding: "0 var(--ds-space-md) var(--ds-space-xs)",
-            color: "var(--ds-ink-faint)",
+            color: "var(--ds-ink-muted)",
             lineHeight: 1.35,
           }}
           title="시세 기록이 쌓이면 추이가 표시됩니다"
@@ -420,10 +420,10 @@ export function DeskOrderbookMetaStrip({
               ? <span className="ds-data-sm" style={{ fontWeight: 700 }}>{auctionValues[label]}</span>
               : status.phase === "pending"
               ? <DeskSkeleton width={40} height={11} />
-              : <span className="ds-data-sm" style={{ fontWeight: 700, color: "var(--ds-ink-faint)" }}>―</span>}
+              : <span className="ds-data-sm" style={{ fontWeight: 700, color: "var(--ds-ink-muted)" }}>―</span>}
           </span>
         ))}
-        <span className="ds-data-sm" style={{ color: status.phase === "failed" ? "var(--ds-down)" : "var(--ds-ink-faint)" }}>
+        <span className="ds-data-sm" style={{ color: status.phase === "failed" ? "var(--ds-down)" : "var(--ds-ink-muted)" }}>
           {status.phase === "pending" ? "호가 불러오는 중…" : deskUserReason(status.reason) || "호가 없음"}
         </span>
       </div>
@@ -532,7 +532,7 @@ function DeskOrderBookImpl({
                 flex: "1 1 auto",
                 minWidth: 0,
                 overflow: "hidden",
-                color: "var(--ds-ink-faint)",
+                color: "var(--ds-ink-muted)",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
               }}
@@ -540,7 +540,7 @@ function DeskOrderBookImpl({
               {deskUserReason(meta.axisNote)}
             </span>
           )}
-          <span className="ds-data-sm" style={{ flex: "0 0 auto", color: "var(--ds-ink-faint)", whiteSpace: "nowrap" }}>{meta?.syncedAt ?? "―"}</span>
+          <span className="ds-data-sm" style={{ flex: "0 0 auto", color: "var(--ds-ink-muted)", whiteSpace: "nowrap" }}>{meta?.syncedAt ?? "―"}</span>
         </div>
       </div>
 
@@ -634,7 +634,7 @@ function DeskTapeImpl({
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>체결</span>
         {!trades && (
           <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
-            {status.phase === "pending" ? "수신 대기" : status.phase === "failed" ? "연결 실패" : "미제공"}
+            {status.phase === "pending" ? "새 체결 대기" : status.phase === "failed" ? "연결 실패" : "미제공"}
           </span>
         )}
       </div>
@@ -657,8 +657,9 @@ function DeskTapeImpl({
       </table>
       {!trades && (
         <div style={{ padding: "0 var(--ds-space-md) var(--ds-space-sm)" }}>
-          {status.phase === "pending" && <DeskSkeletonRows rows={6} height={12} gap={5} />}
-          <DeskEmptyNote subject="체결" status={status} />
+          {status.phase === "pending"
+            ? <p className="ds-caption">새 체결을 기다리고 있습니다. 장 마감 후에는 체결이 없을 수 있습니다.</p>
+            : <DeskEmptyNote subject="체결" status={status} />}
         </div>
       )}
       {trades && trades.length === 0 && (

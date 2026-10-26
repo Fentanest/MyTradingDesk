@@ -234,7 +234,7 @@ export function DeskFlowPanel({
             {/* ±반값 눈금은 |값|을 반올림하고 부호를 따로 붙인다 —
                 Math.round(-93.5)=-93 이라 +94/-93 처럼 비대칭이 보이는 것 방지 */}
             {hasLeft && TICK_FRACS.map((f) => (
-              <span key={f} className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
+              <span key={f} className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
                 {f > 0 ? "+" : f < 0 ? "-" : ""}{Math.round(Math.abs(leftPeak * f)).toLocaleString("ko-KR")}
               </span>
             ))}
@@ -304,7 +304,7 @@ export function DeskFlowPanel({
                       {columns[ci]}
                       {/* 값은 원값 그대로 — 축 소속만 헷갈리지 않게 부기 */}
                       {isRightAxis(ci) && (
-                        <span style={{ fontSize: 10, color: "var(--ds-ink-faint)" }}>(우축)</span>
+                        <span style={{ fontSize: 10, color: "var(--ds-ink-muted)" }}>(우축)</span>
                       )}
                     </span>
                     <strong className={shownRows[tip.index].values[ci] == null ? "" : deskDirClass(shownRows[tip.index].values[ci]!)}
@@ -323,12 +323,12 @@ export function DeskFlowPanel({
           <div className="ds-flow-axis">
             {labelIdx.map((i) => (
               <span key={i} className="ds-data-sm"
-                    style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-faint)" }}>
+                    style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-muted)" }}>
                 {shownRows[i]?.date}
               </span>
             ))}
           </div>
-          <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-faint)", marginTop: 18 }}>
+          <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-muted)", marginTop: 18 }}>
             <span>
               {hasLeft && <>좌축 ±{Math.round(leftPeak).toLocaleString("ko-KR")}</>}
               {hasLeft && hasRight && " · "}
@@ -454,7 +454,7 @@ export function DeskFlowPanel({
                   {data.marketInvestorToday.note}
                 </span>
                 <div className="ds-topbar-spacer" />
-                <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
+                <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
                   조회 {data.marketInvestorToday.asOf}
                 </span>
               </>
@@ -472,7 +472,7 @@ export function DeskFlowPanel({
                 </span>
               )}
               <div className="ds-topbar-spacer" />
-              <span className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
+              <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
                 갱신 {data.marketInvestorIntradaySeries.asOf}
               </span>
             </div>
@@ -487,7 +487,7 @@ export function DeskFlowPanel({
             data.marketInvestorIntradaySeries.groups.map((group) => (
               <div key={group.title} className="ds-stack" style={{ gap: 4 }}>
                 <div className="ds-row" style={{ flexWrap: "wrap", gap: 6 }}>
-                  <span className="ds-eyebrow" style={{ color: "var(--ds-ink-faint)" }}>
+                  <span className="ds-eyebrow" style={{ color: "var(--ds-ink-muted)" }}>
                     {group.title} · 시간대별 누적 ({data.marketInvestorIntradaySeries!.unit})
                   </span>
                   {group.series.map((s, i) => (
@@ -518,7 +518,7 @@ export function DeskFlowPanel({
             const peakAmt = Math.max(1, ...rows.map((r) => Math.abs(r.netAmtEok ?? 0)));
             return (
               <div key={group} className="ds-stack" style={{ gap: 6 }}>
-                <span className="ds-eyebrow" style={{ color: "var(--ds-ink-faint)" }}>{group}</span>
+                <span className="ds-eyebrow" style={{ color: "var(--ds-ink-muted)" }}>{group}</span>
                 {rows.map((r) => (
                   <div key={r.label} className="ds-row" style={{ gap: 8 }}>
                     <span className="ds-data-sm" style={{ width: 64, color: "var(--ds-ink-secondary)" }}>{r.label}</span>
@@ -692,7 +692,7 @@ function InstitutionIntradayChart({
       <div className="ds-fin-chart">
         <div className="ds-fin-axis" style={{ height: 180 }}>
           {yTicks.map((t) => (
-            <span key={t} className="ds-data-sm" style={{ color: "var(--ds-ink-faint)" }}>
+            <span key={t} className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
               {t > 0 ? "+" : ""}{Math.round(t).toLocaleString("ko-KR")}
             </span>
           ))}
@@ -765,12 +765,12 @@ function InstitutionIntradayChart({
           <div className="ds-flow-axis">
             {slots.map((slot, i) => (
               <span key={slot.t} className="ds-data-sm"
-                    style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-faint)" }}>
+                    style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-muted)" }}>
                 {slot.t.replace("차 집계 ", "차 ").replace("차 집계", "차")}
               </span>
             ))}
           </div>
-          <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-faint)", marginTop: 18 }}>
+          <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-muted)", marginTop: 18 }}>
             <span>최대 ±{peak.toLocaleString("ko-KR")} 주</span>
             <span>
               최신 합산 {slots[slots.length - 1].combined > 0 ? "+" : ""}
@@ -840,12 +840,12 @@ function ForeignIntradayChart({
       <div className="ds-flow-axis">
         {[0, Math.floor(points.length / 2), points.length - 1].map((i) => (
           <span key={i} className="ds-data-sm"
-                style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-faint)" }}>
+                style={{ left: `${(x(i) / W) * 100}%`, color: "var(--ds-ink-muted)" }}>
             {points[i]?.t}
           </span>
         ))}
       </div>
-      <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-faint)", marginTop: 18 }}>
+      <div className="ds-row ds-data-sm" style={{ justifyContent: "space-between", color: "var(--ds-ink-muted)", marginTop: 18 }}>
         <span>최대 ±{peak.toLocaleString("ko-KR")} 주</span>
         <span className={up ? "ds-up" : "ds-down"} style={{ fontWeight: 600 }}>
           현재 {last.net > 0 ? "+" : ""}{presentation.qty(last.net)}주

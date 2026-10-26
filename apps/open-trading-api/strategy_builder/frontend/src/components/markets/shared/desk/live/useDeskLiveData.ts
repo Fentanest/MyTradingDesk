@@ -1008,6 +1008,9 @@ export function useDeskLiveData({
     const timers = limits.map(limit => window.setTimeout(() => setStatus(prev => {
       const next = { ...prev };
       for (const domain of Object.keys(next) as DeskLiveDomain[]) {
+        // 체결은 HTTP 조회가 아닌 이벤트 대기다. 장후·무거래의 침묵은 실패가
+        // 아니며, 실제 연결 장애는 handleQuoteDown이 별도로 반영한다.
+        if (domain === "tape") continue;
         if (deskDomainTimeoutMs(market, domain) === limit && next[domain].origin !== "live" && !next[domain].error) {
           // 이 화면은 웹 로그인 뒤에만 열린다. 여기의 미인증은 증권사 인증이다.
           next[domain] = { origin: "sample", error: domain === "account" && !authenticated
