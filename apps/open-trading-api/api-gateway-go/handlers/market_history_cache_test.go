@@ -396,3 +396,76 @@ func TestLive2F2DefaultWindowKeepsDatesAbsentFromCalendar(t *testing.T) {
 		}
 	}
 }
+
+// Read-only core responses captured on 2026-10-26. Core selects whole W/M/Y
+// periods; physical_ts is the last trading date, even when to is mid-period.
+func TestLive3HistoryPeriodRangeUsesCoreBuckets(t *testing.T) {
+	for _, tc := range []struct{ axis, period, from, to string }{
+		{"NX", "Y", "2016-01-01", "2025-12-29"},
+		{"NX", "W", "2025-03-31", "2025-04-03"},
+		{"J", "M", "2025-04-01", "2025-04-29"},
+		{"UN", "Y", "2025-01-01", "2025-12-29"},
+	} {
+		t.Run(tc.axis+tc.period, func(t *testing.T) {
+			raw, err := os.ReadFile("testdata/live3-history/" + tc.axis + "-" + tc.period + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire chartCacheResponse
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			now, err := time.Parse(time.RFC3339Nano, wire.AsOf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var in struct{ From, To string }
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+					t.Error(err)
+				}
+				if in.From != tc.from || in.To != tc.to {
+					t.Errorf("request silently widened: %+v", in)
+				}
+				json.NewEncoder(w).Encode(wire)
+			}))
+			defer server.Close()
+			// Match the real request's RFC3339 seconds precision; rows are unchanged.
+			wire.AsOf = now.UTC().Format(time.RFC3339)
+			got, failure := fetchChartCache(&Deps{RustEngine: server.URL}, "005930", venueForMarket(tc.axis), tc.period, tc.from, tc.to, false, now)
+			if failure != "" || len(got.Bars) != 1 || got.Bars[0] != wire.Bars[0] {
+				t.Fatalf("whole period rejected/changed: %s %+v", failure, got)
+			}
+			// An adjacent period is still out of range, even if prices are valid.
+			wire.Bars[0].Candle.Ts = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
+			if _, failure := fetchChartCache(&Deps{RustEngine: server.URL}, "005930", venueForMarket(tc.axis), tc.period, tc.from, tc.to, false, now); failure == "" {
+				t.Fatal("out-of-period candle admitted")
+			}
+		})
+	}
+}
+
+func TestLive3HistoryPeriodRangeKeepsIntegrityGuards(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+	base := p3cBar(time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC).Unix(), 100, "Closed")
+	for _, tc := range []struct {
+		name, period string
+		mutate       func(*chartCacheBar)
+	}{
+		{"daily-outside", "D", func(b *chartCacheBar) {}},
+		{"minute-outside", "1m", func(b *chartCacheBar) {}},
+		{"future-in-month", "M", func(b *chartCacheBar) { b.Candle.Ts = now.AddDate(0, 0, 1).Unix() }},
+		{"closed-unsettled", "M", func(b *chartCacheBar) { b.Settlement = now.Unix() + 60 }},
+		{"invalid-price", "M", func(b *chartCacheBar) { b.Candle.High = b.Candle.Low - 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := base
+			tc.mutate(&b)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p3cCacheWire(t, w, r, []chartCacheBar{b}, "healthy") }))
+			defer server.Close()
+			if _, failure := fetchChartCache(&Deps{RustEngine: server.URL}, "005930", "nxt", tc.period, "2026-10-01", "2026-10-22", false, now); failure == "" {
+				t.Fatal("invalid candle admitted")
+			}
+		})
+	}
+}

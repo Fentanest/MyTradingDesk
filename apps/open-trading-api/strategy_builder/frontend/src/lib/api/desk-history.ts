@@ -1,5 +1,5 @@
 /** Bounded, user-requested chart history. No writes or background backfill. */
-import { apiGet, type ApiRequestOptions } from "./client";
+import { apiGet, ApiError, type ApiRequestOptions } from "./client";
 import { getOverseasLsChart } from "./overseas-market";
 import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "./market";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
@@ -7,6 +7,10 @@ import { normalizeCandleSeries } from "@/components/markets/shared/desk/live/can
 import { toDeskCandles } from "@/components/markets/shared/desk/live/us";
 
 export const DESK_HISTORY_CALENDAR_NOTICE = "장 달력 확인 전이라 이전 기간을 표시할 수 없습니다";
+
+function calendarUnverified(response: DailyLiveCandlesResponse | MinuteCandlesResponse | ApiError["payload"]) {
+  return response?.cache_reason === "calendar_unverified" || response?.provider_error_message === "calendar_unverified";
+}
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us") {
   const minute = timeframe.endsWith("m");
@@ -36,9 +40,16 @@ export async function getDeskHistory(args: {
     return toDeskCandles(series.bars, null, series.deskChart, series.deskChartReason, minute).filter(row => row.time < args.before);
   }
   const params = new URLSearchParams({ market: args.session, period: args.timeframe, from: range.from, to: range.to, limit: "2000" });
-  const response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
-    `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
-  if (response.cache_reason === "calendar_unverified" || response.provider_error_message === "calendar_unverified") {
+  let response: DailyLiveCandlesResponse | MinuteCandlesResponse;
+  try {
+    response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
+      `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
+  } catch (error) {
+    // apiGet preserves normalized error-envelope details even on HTTP 502.
+    if (error instanceof ApiError && calendarUnverified(error.payload)) throw new Error(DESK_HISTORY_CALENDAR_NOTICE);
+    throw error;
+  }
+  if (calendarUnverified(response)) {
     throw new Error(DESK_HISTORY_CALENDAR_NOTICE);
   }
   if (response.error || (!response.candles?.length && ["fetch_failed", "cache_unavailable"].includes(response.empty_kind ?? ""))) throw new Error("과거 시세 조회 실패");

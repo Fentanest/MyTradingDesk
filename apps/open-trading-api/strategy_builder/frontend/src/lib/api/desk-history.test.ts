@@ -22,3 +22,20 @@ test("LIVE2 F6 explicit NX history distinguishes calendar admission from query f
     assert.match(panel, /history.state === "calendar" \? DESK_HISTORY_CALENDAR_NOTICE/);
   } finally { globalThis.fetch = original; }
 });
+
+test("LIVE3 R1 actual HTTP error envelope keeps calendar admission distinct", async () => {
+  const original = globalThis.fetch;
+  const args = { code: "005930", market: "kr" as const, session: "NX", timeframe: "M", before: Date.parse("2025-04-30T00:00:00Z") / 1000 };
+  let details: Record<string, unknown> = { candles: [], venue: "nxt", provider_error_message: "calendar_unverified", empty_kind: "query_failed", empty_reason: "장 달력 확인 중" };
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response(JSON.stringify({ code: "upstream_error", message: "조회 실패", details }), { status: 502 }); };
+  try {
+    await assert.rejects(getDeskHistory(args), { message: DESK_HISTORY_CALENDAR_NOTICE });
+    assert.equal(calls, 1, "calendar failure must not retry or change axes");
+    details = { error: "조회 실패", provider_error_message: "provider_timeout", empty_kind: "fetch_failed" };
+    await assert.rejects(getDeskHistory(args), error => error instanceof Error && error.message !== DESK_HISTORY_CALENDAR_NOTICE && (error as { statusCode?: number }).statusCode === 502);
+    const abort = new DOMException("cancelled", "AbortError");
+    globalThis.fetch = async () => { throw abort; };
+    await assert.rejects(getDeskHistory(args), error => error === abort);
+  } finally { globalThis.fetch = original; }
+});

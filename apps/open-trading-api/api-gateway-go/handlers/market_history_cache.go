@@ -65,6 +65,21 @@ func chartDate(raw string, fallback time.Time) (time.Time, error) {
 	}
 	return time.Parse("20060102", strings.ReplaceAll(raw, "-", ""))
 }
+
+// Core selects whole W/M/Y periods intersecting from/to and labels each bar
+// with its last trading date. Compare period membership, not that physical
+// label against a mid-period boundary. D/minute retain exact date bounds.
+func chartPeriodDate(day time.Time, period string) string {
+	switch period {
+	case "W":
+		day = day.AddDate(0, 0, -(int(day.Weekday())+6)%7)
+	case "M":
+		day = day.AddDate(0, 0, 1-day.Day())
+	case "Y":
+		day = time.Date(day.Year(), time.January, 1, 0, 0, 0, 0, day.Location())
+	}
+	return day.Format("2006-01-02")
+}
 func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (chartCacheResponse, string) {
 	return fetchChartCacheContext(context.Background(), d, code, venue, period, from, to, adjusted, now)
 }
@@ -165,6 +180,7 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 
 	previous := int64(0)
 	minute := strings.HasSuffix(period, "m")
+	firstPeriod, lastPeriod := chartPeriodDate(start, period), chartPeriodDate(end, period)
 	for _, bar := range out.Bars {
 		c := bar.Candle
 		if !finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) {
@@ -180,7 +196,8 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 		if minute {
 			future = c.Ts > now.Unix()
 		}
-		if c.Ts <= previous || date < input.From || date > input.To || future || c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 || (bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
+		periodDate := chartPeriodDate(day, period)
+		if c.Ts <= previous || periodDate < firstPeriod || periodDate > lastPeriod || future || c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 || (bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
 			return chartCacheResponse{}, "봉 확인 실패"
 		}
 
