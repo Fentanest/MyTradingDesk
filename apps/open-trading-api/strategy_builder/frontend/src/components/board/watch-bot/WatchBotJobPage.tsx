@@ -132,7 +132,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
             </span>
           </div>
           <p className="ds-caption" title={`상태 시작: ${formatDateTime(job.runtime.since)} · 마지막 신선한 시세: ${formatDateTime(job.runtime.last_fresh_quote_at)} · 시세 경과: ${job.runtime.quote_age == null ? "미확인" : `${job.runtime.quote_age}ms`} · ${watchBotStatusLabel(job.runtime.reason)}`}>
-            <span className={`ds-badge ${job.runtime.protection_status === "active" ? "ds-badge--muted" : "ds-badge--down"}`}>
+            <span className={`ds-badge ds-direction-info ${job.runtime.protection_status === "active" ? "ds-badge--muted" : "ds-badge--down"}`}>
               {job.runtime.reason === "protection_not_required" ? "보호 대상 없음" : job.runtime.protection_status === "active" ? "보호 시세 정상" : "보호 저하 · 신선한 시세 없음"}
             </span>
           </p>
@@ -323,7 +323,7 @@ function Stocks({ job, mobile, refresh }: { job: WatchBotPersistedJob; mobile: b
                   </td>
                   <td data-label="신호">
                     <span
-                      className={`ds-badge ${stock.last_signal_action === "BUY" ? "ds-badge--up" : stock.last_signal_action === "SELL" ? "ds-badge--down" : "ds-badge--muted"}`}
+                      className={`ds-badge ds-direction-info ${stock.last_signal_action === "BUY" ? "ds-badge--up" : stock.last_signal_action === "SELL" ? "ds-badge--down" : "ds-badge--muted"}`}
                     >
                       {watchBotStatusLabel(stock.last_signal_action ?? "HOLD")}
                     </span>

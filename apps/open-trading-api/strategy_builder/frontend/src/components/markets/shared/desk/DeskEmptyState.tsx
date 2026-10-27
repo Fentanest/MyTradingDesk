@@ -136,7 +136,7 @@ export function DeskEmptyNote({
     <div
       className="ds-data-md"
       style={{
-        color: fail ? "var(--ds-down)" : "var(--ds-ink-muted)",
+        color: fail ? "var(--ds-down-text)" : "var(--ds-ink-muted)",
         padding: "var(--ds-space-lg) var(--ds-space-md)",
         textAlign: align,
         ...style,

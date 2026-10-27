@@ -682,7 +682,7 @@ export function WatchBotWorkspacePage({
                   <strong className="ds-data-lg">기존 실전 작업 승인 방식</strong>
                   <p className="ds-caption">기존 실전 작업의 승인 방식을 확인하세요. 자동 승인 유지 또는 수동 승인을 선택하기 전까지 주문이 차단됩니다.</p>
                 </div>
-                <span className={`ds-badge ${policyAdmissions.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{policyAdmissions.length}건 필요</span>
+                <span className={`ds-badge ds-direction-info ${policyAdmissions.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{policyAdmissions.length}건 필요</span>
               </div>
               {policyAdmissions.length === 0 ? (
                 <div className="ds-empty">승인 방식 확인이 필요한 작업이 없습니다.</div>
@@ -713,7 +713,7 @@ export function WatchBotWorkspacePage({
                   <strong className="ds-data-lg">작업 소유권 입장</strong>
                   <p className="ds-caption">소유 수량·계좌 미확정 작업 · 매수·매도 차단</p>
                 </div>
-                <span className={`ds-badge ${ownershipAdmissions.length + ownershipIssues.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{ownershipAdmissions.length + ownershipIssues.length}건 필요</span>
+                <span className={`ds-badge ds-direction-info ${ownershipAdmissions.length + ownershipIssues.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{ownershipAdmissions.length + ownershipIssues.length}건 필요</span>
               </div>
               {ownershipAdmissions.length === 0 && ownershipIssues.length === 0 ? (
                 <div className="ds-empty">소유권 결정이나 범위 확인이 필요한 종목이 없습니다.</div>
@@ -1047,7 +1047,7 @@ export function WatchBotWorkspacePage({
                         </td>
                         <td data-label="신호">
                           <span
-                            className={`ds-badge ${stock.last_signal_action === "BUY" ? "ds-badge--up" : stock.last_signal_action === "SELL" ? "ds-badge--down" : "ds-badge--muted"}`}
+                            className={`ds-badge ds-direction-info ${stock.last_signal_action === "BUY" ? "ds-badge--up" : stock.last_signal_action === "SELL" ? "ds-badge--down" : "ds-badge--muted"}`}
                           >
                             {watchBotStatusLabel(stock.last_signal_action ?? "HOLD")}
                           </span>

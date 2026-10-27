@@ -1369,7 +1369,7 @@ function DeskChartPanelImpl({
                 data-desk-session-forming-prefix-end={sessionFormingBar.lastObservedPrefix ? String(sessionFormingBar.windowEnd ?? "") : ""}
                 data-desk-session-forming-price-basis={sessionFormingBar.priceBasis ?? ""}
                 data-desk-session-forming-session={sessionFormingBar.session ?? ""}
-                className={`ds-badge ${badge.tone === "current" ? "ds-badge--up" : "ds-badge--muted"}`}
+                className={`ds-badge ds-direction-info ${badge.tone === "current" ? "ds-badge--up" : "ds-badge--muted"}`}
                 title={sessionFormingTooltip(sessionFormingBar, formingRender.indicatorBasis)}
                 style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
               >

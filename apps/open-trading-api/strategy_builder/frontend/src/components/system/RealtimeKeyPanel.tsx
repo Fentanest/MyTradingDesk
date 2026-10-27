@@ -76,7 +76,7 @@ export function PendingBadge({ keys, assignments, symbolId }: { keys: RealtimeKe
   if (!pending) return null;
   const target = keys.find((key) => key.id === pending.target);
   return (
-    <span className={`ds-badge ${pending.missing || pending.unsupported ? "ds-badge--down" : "ds-badge--muted"}`}>
+    <span className={`ds-badge ds-direction-info ${pending.missing || pending.unsupported ? "ds-badge--down" : "ds-badge--muted"}`}>
       {pending.unsupported ? `저장된 배정 ${pending.target} 무시: 미국 주식은 LS증권 전용` : pending.missing ? `배정 키 없음(${pending.target})` : `이동 대기 → ${target ? keyTitle(target) : pending.target}`}
     </span>
   );
@@ -216,15 +216,15 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
       <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
         <h2 style={{ margin: 0 }}>실시간 키 현황</h2>
         {/* 시스템 현황을 아직 못 받았으면 "확인 중" — 받지 못한 것을 "unavailable" 로 단정하지 않는다. */}
-        <span className={`ds-badge ${feedStatus === "healthy" ? "ds-badge--up" : feedStatus ? "ds-badge--down" : "ds-badge--muted"}`}>{feedStatus ? systemStateLabel(feedStatus) : "확인 중"}</span>
+        <span className={`ds-badge ds-direction-info ${feedStatus === "healthy" ? "ds-badge--up" : feedStatus ? "ds-badge--down" : "ds-badge--muted"}`}>{feedStatus ? systemStateLabel(feedStatus) : "확인 중"}</span>
         <span className="ds-data-sm">LS증권 키 {lsCount}개</span>
         <span className="ds-data-sm">한국투자증권 키 {kisCount}개</span>
-        <span className={`ds-data-sm ${(overflow ?? 0) > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow ?? "―"}</span>
-        {usManifestMissing && <span className="ds-data-sm ds-down">미국 주식 종목 마스터 없음</span>}
+        <span className={`ds-data-sm ds-direction-info ${(overflow ?? 0) > 0 ? "ds-down" : ""}`}>용량 초과 미구독 {overflow ?? "―"}</span>
+        {usManifestMissing && <span className="ds-data-sm ds-direction-info ds-down">미국 주식 종목 마스터 없음</span>}
         {unknownUs !== null && (
-          <span className={`ds-data-sm ${unknownUs > 0 ? "ds-down" : ""}`}>미확인 미국 주식 {unknownUs}종목</span>
+          <span className={`ds-data-sm ds-direction-info ${unknownUs > 0 ? "ds-down" : ""}`}>미확인 미국 주식 {unknownUs}종목</span>
         )}
-        <span className={`ds-data-sm ${(recentErrors ?? 0) > 0 ? "ds-down" : ""}`}>최근 오류 {recentErrors ?? 0}</span>
+        <span className={`ds-data-sm ds-direction-info ${(recentErrors ?? 0) > 0 ? "ds-down" : ""}`}>최근 오류 {recentErrors ?? 0}</span>
       </div>
       <p className="ds-caption" style={{ marginTop: 6 }}>
         {/* SY-02: 개발 실측 메모·내부 동작 설명 대신 사용자가 칸 수를 읽는 데 필요한 규칙만 둔다. */}
@@ -252,7 +252,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
             <article key={key.id} className="ds-card ds-card--sunken" style={{ padding: 10, minWidth: 0 }} aria-label={`키 ${key.name}`}>
               <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
                 <strong>{keyTitle(key)}</strong>
-                <span className={`ds-badge ${key.active && !key.error ? "ds-badge--muted" : "ds-badge--down"}`}>
+                <span className={`ds-badge ds-direction-info ${key.active && !key.error ? "ds-badge--muted" : "ds-badge--down"}`}>
                   {realtimeKeyStateLabel(key)}
                 </span>
                 <span className="ds-data-sm">세션 {key.sessions_used}/{key.session_limit}</span>
@@ -304,7 +304,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
           <article className="ds-card ds-card--sunken" style={{ padding: 10, minWidth: 0 }} aria-label="용량 초과로 미구독">
             <div className="ds-row" style={{ flexWrap: "wrap", gap: 8 }}>
               <strong>용량 초과로 미구독</strong>
-              <span className="ds-badge ds-badge--down">{data?.overflow?.length}종목</span>
+              <span className="ds-badge ds-direction-info ds-badge--down">{data?.overflow?.length}종목</span>
               <span className="ds-caption">칸이 남은 키로 옮기면 다음 재접속 때 구독됩니다. 미국 주식은 LS증권 키만 사용할 수 있습니다.</span>
             </div>
             <div className="ds-table-scroll" style={{ marginTop: 8, maxHeight: 260, maxWidth: "100%", overflowX: "auto" }}>

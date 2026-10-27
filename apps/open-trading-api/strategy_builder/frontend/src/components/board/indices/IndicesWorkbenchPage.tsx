@@ -1238,11 +1238,11 @@ export function IndicesWorkbenchPage() {
                         className="ds-t-right ds-data-sm"
                         style={{ color: "var(--ds-ink-muted)" }}
                       >
-                        <span className="ds-up">{row.issuesUp ?? "—"}</span>
+                        <span className="ds-up ds-direction-info">{row.issuesUp ?? "—"}</span>
                         {" / "}
                         {row.issuesFlat ?? "—"}
                         {" / "}
-                        <span className="ds-down">{row.issuesDown ?? "—"}</span>
+                        <span className="ds-down ds-direction-info">{row.issuesDown ?? "—"}</span>
                       </td>
                     )}
                   </tr>

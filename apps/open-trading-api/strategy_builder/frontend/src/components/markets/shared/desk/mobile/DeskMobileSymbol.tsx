@@ -219,7 +219,7 @@ export function DeskMobileSymbol({
               <span className="ds-data-sm" data-desk-selected-code={controller.selected}>{controller.selected || "―"} · {P.id === "us" ? `${usExchangeLabel(active?.exchange) ?? "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
             </div>
             <div className="ds-topbar-spacer" />
-            <button type="button" className={`ds-badge ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>조회 {controller.liveDomains.length}/{controller.domains.length}</button>
+            <button type="button" className={`ds-badge ds-direction-info ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>조회 {controller.liveDomains.length}/{controller.domains.length}</button>
           </div>
           <div className="ds-desk-mobile-price-row">
             <strong className={`ds-desk-mobile-price ${deskDirClass(controller.liveRate ?? 0)}`} data-desk-current-price="">{controller.livePrice == null ? "―" : P.price(controller.livePrice)}</strong>
@@ -238,7 +238,7 @@ export function DeskMobileSymbol({
             <button key={session.id} type="button" role="tab" aria-selected={controller.session === session.id} className={controller.session === session.id ? "is-active" : ""} onClick={() => controller.setSession(session.id)}>{session.label}</button>
           ))}
           {P.id === "us" ? (
-            <span className={`ds-badge ${controller.authority?.state === "open" ? "ds-badge--up" : "ds-badge--muted"}`} data-desk-us-authority-state={controller.authorityResult.state === "available" ? controller.authority?.state : "unavailable"}>
+            <span className={`ds-badge ds-direction-info ${controller.authority?.state === "open" ? "ds-badge--up" : "ds-badge--muted"}`} data-desk-us-authority-state={controller.authorityResult.state === "available" ? controller.authority?.state : "unavailable"}>
               {controller.authorityResult.state !== "available"
                 ? "현재 세션 확인 불가"
                 : controller.authority?.state === "open"

@@ -423,7 +423,7 @@ export function DeskOrderbookMetaStrip({
               : <span className="ds-data-sm" style={{ fontWeight: 700, color: "var(--ds-ink-muted)" }}>―</span>}
           </span>
         ))}
-        <span className="ds-data-sm" style={{ color: status.phase === "failed" ? "var(--ds-down)" : "var(--ds-ink-muted)" }}>
+        <span className="ds-data-sm" style={{ color: status.phase === "failed" ? "var(--ds-down-text)" : "var(--ds-ink-muted)" }}>
           {status.phase === "pending" ? "호가 불러오는 중…" : deskUserReason(status.reason) || "호가 없음"}
         </span>
       </div>
@@ -445,7 +445,7 @@ export function DeskOrderbookMetaStrip({
       {items.map((it) => (
         <span key={it.label} className="ds-row" style={{ gap: 4, whiteSpace: "nowrap" }}>
           <span className="ds-stat-label">{it.label}</span>
-          <span className={`ds-data-sm ${it.tone ?? ""}`} style={{ fontWeight: 700 }}>{it.value}</span>
+          <span className={`ds-data-sm ds-direction-info ${it.tone ?? ""}`} style={{ fontWeight: 700 }}>{it.value}</span>
         </span>
       ))}
     </div>
@@ -492,16 +492,16 @@ function DeskOrderBookImpl({
               실측에서 그랬고, 그때 피드는 23/23 정상이었다. "호가가 안 움직인다"
               와 "연결이 끊겼다"는 다른 사건이다. */}
           {!meta ? (
-            <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
+            <span className={`ds-badge ds-direction-info ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
               {status.phase === "pending" ? "연결 대기" : status.phase === "failed" ? "조회 실패" : "미제공"}
             </span>
           ) : retainedBookAfterFailure ? (
-            <span className="ds-badge ds-badge--down" data-desk-orderbook-source="stale">조회 실패 · 이전 호가</span>
+            <span className="ds-badge ds-direction-info ds-badge--down" data-desk-orderbook-source="stale">조회 실패 · 이전 호가</span>
           ) : meta.origin === "sample" ? (
             <span className="ds-badge ds-badge--muted" title="예시 호가입니다">샘플</span>
           ) : (
             <span
-              className={`ds-badge ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}
+              className={`ds-badge ds-direction-info ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}
               style={{ flexShrink: 0, whiteSpace: "nowrap" }}
               data-desk-orderbook-source={meta.connected ? "stream" : "rest-fallback"}
               title={meta.error ? deskUserReason(meta.error) : `${meta.sessionLabel ?? ""} · ${meta.source === "feed_snapshot" ? "마지막 관측" : "호가 조회"} · ${meta.syncedAt}`}
@@ -611,8 +611,8 @@ function DeskOrderBookImpl({
       )}
       {/* 총잔량 — 실제 사다리도 상·하단 합계를 함께 준다 */}
       <div className="ds-ob-total">
-        <span className="ds-data-sm ds-down">매도 총잔량 {askSum == null ? "―" : `${presentation.qty(askSum)}주`}</span>
-        <span className="ds-data-sm ds-up">매수 총잔량 {bidSum == null ? "―" : `${presentation.qty(bidSum)}주`}</span>
+        <span className="ds-data-sm ds-direction-info ds-down">매도 총잔량 {askSum == null ? "―" : `${presentation.qty(askSum)}주`}</span>
+        <span className="ds-data-sm ds-direction-info ds-up">매수 총잔량 {bidSum == null ? "―" : `${presentation.qty(bidSum)}주`}</span>
       </div>
     </div>
   );
@@ -633,7 +633,7 @@ function DeskTapeImpl({
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>체결</span>
         {!trades && (
-          <span className={`ds-badge ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
+          <span className={`ds-badge ds-direction-info ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
             {status.phase === "pending" ? "새 체결 대기" : status.phase === "failed" ? "연결 실패" : "미제공"}
           </span>
         )}

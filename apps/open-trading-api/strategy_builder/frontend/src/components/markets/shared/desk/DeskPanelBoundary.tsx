@@ -47,7 +47,7 @@ export class DeskPanelBoundary extends Component<
     return (
       <div className="ds-card ds-stack" style={{ alignItems: "flex-start" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>{this.props.label}</span>
-        <span className="ds-data-sm" style={{ color: "var(--ds-down)" }}>
+        <span className="ds-data-sm" style={{ color: "var(--ds-down-text)" }}>
           패널 표시 오류
         </span>
         {/* 리셋 = 경계 상태만 비우고 재렌더 — 원인 데이터가 그대로면 다시 잡힌다. */}

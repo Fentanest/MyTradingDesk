@@ -137,7 +137,7 @@ export default function MarketsWatchlistPage() {
       )}
 
       {!live && board.error && (
-        <p className="ds-caption" style={{ color: "var(--ds-down)" }}>
+        <p className="ds-caption" style={{ color: "var(--ds-down-text)" }}>
           구독 목록 조회 실패 — {board.error} (20초 간격으로 자동 재시도)
         </p>
       )}

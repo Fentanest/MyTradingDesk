@@ -1193,7 +1193,7 @@ export function DeskTradePanel({
     <div className="ds-card ds-card--flush" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600, flexShrink: 0, whiteSpace: "nowrap" }}>주문</span>
-        <span className={`ds-badge ${controller.disabledReason ? "ds-badge--muted" : "ds-badge--up"}`}>
+        <span className={`ds-badge ds-direction-info ${controller.disabledReason ? "ds-badge--muted" : "ds-badge--up"}`}>
           {controller.providerLabel} · {controller.routeLabel}
         </span>
       </div>
@@ -1203,7 +1203,7 @@ export function DeskTradePanel({
         {state.orderCapability?.basis === "rule_projected" ? <small data-testid="order-calendar-basis">거래일·세션: 규정 기준</small> : null}
         <div className="ds-row" style={{ gap: 6 }}>
           {(["BUY", "SELL"] as const).map((side) => (
-            <button key={side} type="button" onClick={() => controller.setSide(side)} className="ds-btn ds-btn--sm" style={{ flex: 1, fontWeight: 700, ...(state.side === side ? { background: side === "BUY" ? "var(--ds-up-soft)" : "var(--ds-down-soft)", color: side === "BUY" ? "var(--ds-up)" : "var(--ds-down)", border: `1px solid ${side === "BUY" ? "var(--ds-up)" : "var(--ds-down)"}` } : {}) }}>
+            <button key={side} type="button" onClick={() => controller.setSide(side)} className="ds-btn ds-btn--sm" style={{ flex: 1, fontWeight: 700, ...(state.side === side ? { background: side === "BUY" ? "var(--ds-up-soft)" : "var(--ds-down-soft)", color: side === "BUY" ? "var(--ds-up-text)" : "var(--ds-down-text)", border: `1px solid ${side === "BUY" ? "var(--ds-up)" : "var(--ds-down)"}` } : {}) }}>
               {side === "BUY" ? "매수" : "매도"}
             </button>
           ))}
