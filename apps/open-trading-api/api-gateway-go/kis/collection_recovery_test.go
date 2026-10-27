@@ -133,7 +133,7 @@ func TestMK4bAllUnavailableAndLeasedWait(t *testing.T) {
 		t.Fatal("all-unavailable grade changed", err)
 	}
 	// A leased key may still finish successfully; preserve cancellable waiting.
-	p.busy = true
+	p.lease <- struct{}{}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if _, err := p.acquire(ctx); err != context.DeadlineExceeded {

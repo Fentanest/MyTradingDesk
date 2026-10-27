@@ -239,12 +239,18 @@ impl BrokerProvider {
         let mut batch = Batch::default();
         let minute = r.key.timeframe.ends_with('m');
         let index = r.key.index();
+        let stock_daily = !index && r.key.timeframe == "D";
         let mut end = r.to;
         loop {
             // Recompute for each day: watch-bot windows can cross a delayed open.
             let opening = if minute && !index { self.kis_opening(r, end)? } else { None };
             let start = if minute {
                 end
+            } else if stock_daily {
+                // KIS returns at most 100 stock D rows. Walk from the oldest
+                // supplied date below instead of underfilling 90-calendar-day
+                // pages. Keep the gateway's existing 7300-day page bound.
+                r.from.max(end - chrono::Duration::days(7300))
             } else {
                 r.from.max(
                     end - chrono::Duration::days(match r.key.timeframe.as_str() {
@@ -406,7 +412,19 @@ impl BrokerProvider {
             // The index endpoint caps W at 50 rows. Advancing by the requested
             // 365-day window skipped 2–3 supplied weeks on every page. Advance
             // from the oldest actually returned period, not the requested FROM.
-            if let (true, Some(oldest_period)) = (period, oldest_period) {
+            if stock_daily {
+                let Some(oldest) = oldest_period else {
+                    // This whole requested page was empty, not a missing
+                    // arbitrary 90-day slice. Continue only if page-bounded.
+                    if start == r.from { break; }
+                    end = start.pred_opt().ok_or_else(Failure::invalid)?;
+                    continue;
+                };
+                if oldest <= r.from { break; }
+                let next = oldest.pred_opt().ok_or_else(Failure::invalid)?;
+                if next >= end { return Err(Failure::invalid()); }
+                end = next;
+            } else if let (true, Some(oldest_period)) = (period, oldest_period) {
                 let tf = crate::candle_expectations::Timeframe::parse(&r.key.timeframe)
                     .map_err(|_| Failure::invalid())?;
                 let oldest = tf.bounds(oldest_period).map_err(|_| Failure::invalid())?.0;
@@ -661,10 +679,11 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
     let ex = expected(root, r)?;
     if !r.key.timeframe.ends_with('m') {
         let tf = crate::candle_expectations::Timeframe::parse(&r.key.timeframe)?;
+        let first = continuity_start(root, r)?;
         let map = |ts| -> Result<Option<i64>> {
             let d = bar_date(&r.key, ts)?;
             let bounds = tf.bounds(d)?;
-            if d < continuity_start(root, r)? {
+            if d < first {
                 return Ok(Some(ts));
             }
             Ok(ex

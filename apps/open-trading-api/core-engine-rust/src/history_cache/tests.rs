@@ -4,6 +4,7 @@ use chrono::Datelike;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
+mod daily_latency;
 
 #[tokio::test]
 async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {
@@ -695,6 +696,19 @@ async fn overlap_discard_refetch_and_rights_detection() {
     assert_eq!(p.requests[1].from, r.from);
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
     assert_eq!(saved.bars.len(), 4); // oldest saved row was discarded, never merged back
+    // The missing oldest row makes this next query a full replacement. Its
+    // fresh rights-adjusted rows already cover the request: no second fetch.
+    let mut rights = full(root.root(), &r);
+    rights.rights_changed = true;
+    let mut p = Fixture::new(vec![Ok(rights)]);
+    let response = read(root.root(), &r, &mut p).await.unwrap();
+    assert!(response.discarded && response.verified);
+    assert_eq!(p.requests.len(), 1);
+    assert_eq!(p.requests[0].from, r.from);
+    assert_eq!(response.bars.len(), 5);
+    assert!(response.bars.iter().all(|bar| bar.candle.close == 100.0));
+    // Once coverage is complete the next query is tail-only. Rights still
+    // require a full refetch; its failure must discard the saved snapshot.
     let anchors = full(root.root(), &r);
     let mut rights = anchors;
     rights.rights_changed = true;

@@ -8,19 +8,17 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 )
 
 type historyBudget struct {
-	mu       sync.Mutex
+	lease    chan struct{}
 	err      error
 	owner    *auth.Manager
 	interval time.Duration
 	next     time.Time
-	busy     bool
 }
 
 func collectionSetting(name string, fallback, upper float64) (float64, error) {
@@ -36,7 +34,7 @@ func collectionSetting(name string, fallback, upper float64) (float64, error) {
 }
 
 func newHistoryBudget(owner *auth.Manager) *historyBudget {
-	p := &historyBudget{}
+	p := &historyBudget{lease: make(chan struct{}, 1)}
 	rps, err := collectionSetting("KIS_COLLECTION_RPS", 10, 20)
 	if err != nil {
 		p.err = err
@@ -64,31 +62,29 @@ func (p *historyBudget) acquire(ctx context.Context) (*historyBudget, error) {
 	if p.err != nil {
 		return nil, p.err
 	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		p.mu.Lock()
-		if !p.busy {
-			if err := p.owner.CollectionTokenReady(); err != nil {
-				p.mu.Unlock()
-				return nil, err
-			}
-			p.busy = true
-			p.mu.Unlock()
-			return p, nil
-		}
-		p.mu.Unlock()
-		if err := waitCollection(ctx, 10*time.Millisecond); err != nil {
-			return nil, err
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	// Hand off to blocked readers instead of racing every 10ms. A paginated
+	// read must join the waiters again rather than repeatedly barging ahead.
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case p.lease <- struct{}{}:
+	}
+	if err := ctx.Err(); err != nil {
+		<-p.lease
+		return nil, err
+	}
+	if err := p.owner.CollectionTokenReady(); err != nil {
+		<-p.lease
+		return nil, err
+	}
+	return p, nil
 }
 func (p *historyBudget) release() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.next = time.Now().Add(p.interval)
-	p.busy = false
+	<-p.lease
 }
 
 func waitCollection(ctx context.Context, delay time.Duration) error {

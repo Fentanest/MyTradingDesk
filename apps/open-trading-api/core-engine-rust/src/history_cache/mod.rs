@@ -731,15 +731,22 @@ async fn read_owned<P: provider::Provider>(
             discard(&path)?;
             response.discarded = true;
             saved = None;
-            batch = match p.fetch(request, &mut calls).await {
-                Ok(b) => b,
-                Err(e) => {
-                    response.provider_calls = calls;
-                    return Ok(response.fail(e.health, e.reason));
+            // LIVE5-R1: a wider stock D query already read a complete fresh
+            // replacement, including changed overlap/rights. Discard the old
+            // snapshot but do not repeat that same full provider walk. A tail
+            // or interrupted read still requires the existing full refetch.
+            if !(stock_daily && query.from <= request.from && query.to >= request.to
+                && batch.pending_before.is_none()) {
+                batch = match p.fetch(request, &mut calls).await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        response.provider_calls = calls;
+                        return Ok(response.fail(e.health, e.reason));
+                    }
+                };
+                if provider::normalize(root, request, &mut batch).is_err() {
+                    return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
                 }
-            };
-            if provider::normalize(root, request, &mut batch).is_err() {
-                return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
             }
         } else if absent {
             if starts_new_segment && !batch.bars.is_empty() {
