@@ -406,10 +406,10 @@ impl BrokerProvider {
             // The index endpoint caps W at 50 rows. Advancing by the requested
             // 365-day window skipped 2–3 supplied weeks on every page. Advance
             // from the oldest actually returned period, not the requested FROM.
-            if period && oldest_period.is_some() {
+            if let (true, Some(oldest_period)) = (period, oldest_period) {
                 let tf = crate::candle_expectations::Timeframe::parse(&r.key.timeframe)
                     .map_err(|_| Failure::invalid())?;
-                let oldest = tf.bounds(oldest_period.unwrap()).map_err(|_| Failure::invalid())?.0;
+                let oldest = tf.bounds(oldest_period).map_err(|_| Failure::invalid())?.0;
                 if oldest <= tf.bounds(r.from).map_err(|_| Failure::invalid())?.0 { break; }
                 let next = oldest.pred_opt().ok_or_else(Failure::invalid)?;
                 if next >= end { return Err(Failure::invalid()); }
