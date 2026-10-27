@@ -69,7 +69,7 @@ WTS 최종 소스 작업의 원 full exit1·승인 재사용/대체 검사·N17 
 
 정상 전체 출고의 api-gateway/core-engine/ls-market-feed는 **동일 최종 revision**을 사용한다. B7부터 달력 호환성은 앱 revision 동등성이 아니라 기존 schema·계약 hash·catalog/manifest·raw hash·annual 재추출·entry/coverage 재생성·단일 generation 대조로 판정한다. `producer_revision`은 해시에 포함된 출처로 보존하며 reader의 IMAGE_REVISION이나 배포 label을 덮어쓰지 않는다. label·IMAGE_REVISION·내장 buildRevision·schema/catalog/source-manifest SHA 및 실제 packaged raw/generation 판독을 확인한다. F3의 고정 probe image/harness 통과를 최종 3이미지와 운영 entrypoint 통과로 승계하지 않는다. API/core 두 개만 전환하면 old feed의 schema1 소비와 새 schema2 publisher가 충돌하므로 허용하지 않는다.
 
-public root는 WTS `/app/data/shared/wts-official`, `calendar-raw`, `generations`다. producer는 해당 세 public dir만 0755, public raw/generation/pointer 파일은 0644로 발행하고 feed UID65532는 기존 shared readonly mount로 읽는다. shared 부모는 이미 traverse 가능한 mount 계약이어야 하며 private/secrets/shared 전체 chmod나 candle raw 교차 mount를 추가하지 않는다. 실제 main project root `/home/better0101/projects/mytradingdesk`, project `mytradingdesk`, 운영 env `/home/better0101/projects/mytradingdesk/.env`를 사용하고 시험 worktree의 상대 data/env로 대체하지 않는다. 이 단계에서 운영 env 내용은 열람하지 않는다.
+public root는 WTS `/app/data/shared/wts-official`, `calendar-raw`, `generations`다. producer는 해당 세 public dir만 0755, public raw/generation/pointer 파일은 0644로 발행하고 feed UID65532는 기존 shared readonly mount로 읽는다. shared 부모는 이미 traverse 가능한 mount 계약이어야 하며 private/secrets/shared 전체 chmod나 candle raw 교차 mount를 추가하지 않는다. 실제 main project root(주 저장소 checkout 루트), project `mytradingdesk`, 운영 env(주 checkout의 `.env`)를 사용하고 시험 worktree의 상대 data/env로 대체하지 않는다. 이 단계에서 운영 env 내용은 열람하지 않는다.
 
 다음 승인 창에서 기존 세 이미지 ID와 matching `wts-calendar.json`·기존 official generation/raw/pointer를 함께 보존한다. feed 정지 전 마지막 관측 시각/구독 및 fill 상태를 보존하고 3서비스 전환의 관찰 공백을 기록한다. 기동 뒤 서비스별 실제 revision·같은 generation/계약·readonly archive 판독, 첫/다음30분 last_attempt/last_success/as_of, US 동일 날짜/venue, 구독/heartbeat·fill/SSE 복구와 기존 보호 상태를 확인한다. J5/U21과 미확정 관측은 승격하지 않는다. 문제가 생기면 publisher를 멈춘 창에서 **이전 세 이미지+matching projection/generation/raw**를 함께 되돌린다. 신규 raw는 삭제하지 않고 보존한다. 정본 coordinator 준비 순서를 유지하며 부분 적용은 Root가 범위/순서·대체 게이트를 고정한 뒤에만 실행한다. 실제 명령·옛 이미지 식별·미실행 항목은 해당 artifact 출고 준비안에 둔다.
 
@@ -87,7 +87,7 @@ B7 구현 국소 시험은 이 구 reader 격리 원복 검사를 대신하지 �
 ### 2026-10-15 c4 운영 인수·보존
 
 - Root 최종 인수 제품 revision은 `c4dccdf83ed34c523305ccc3e706ba5e7ea06d30`(API/core/feed)이며 main merge `dd41ea9669359d865ea99dc1c4467bd8cb621fd8`는 문서 보존을 포함한 별도 통합 기록이다. 전량 HEAD-revision verify와 혼동하지 않는다.
-- **활성 image-only override**: `/home/better0101/projects/mytradingdesk/.worktrees/p8-u25-integ/.sol-logs/P8-WTS-NXT-RELEASE-C4/retry2/images/operating-three-image-override.json`. 실제 Compose가 참조하므로 해당 worktree/산출 디렉터리를 임의 삭제·정리하지 않는다.
+- **활성 image-only override**: `.worktrees/p8-u25-integ/.sol-logs/P8-WTS-NXT-RELEASE-C4/retry2/images/operating-three-image-override.json`. 실제 Compose가 참조하므로 해당 worktree/산출 디렉터리를 임의 삭제·정리하지 않는다.
 - **현재2dd matching 원복**: 같은 `retry2/backup-current2dd/`의 image tar·public tar·`matching-public-backup.json`·`rollback-images.json`, 실행안 `retry2/commands/rollback-exact-three.sh`를 함께 보존한다. 첫 실패 창/base backup도 증거로 남기며 옛 pre2dd backup을 현재 원복으로 대체하지 않는다. 신규 raw/gen/history를 삭제하지 않는다.
 - 정본 보고/보존 목록은 `.sol-logs/P8-WTS-NXT-RELEASE-C4/report.md`와 `preservation-paths.json`, Root 최종 인수는 `.git/agent-ops/recovery-20261015/wts-c4-final-operating-audit.json`이다. 원 full exit1·승인 교정/재사용과 실제 운영 인수를 분리한 기록을 유지하며 문서-only HEAD 상승을 서비스 재기동 사유로 삼지 않는다.
 
@@ -299,7 +299,7 @@ inspect/복구·재기동으로 경계를 재확인하기 전 임의로 해제�
 
 기존 호스트는 **장외 유지보수 창 한 번에 아래 순서를 연속 수행**한다. 이 절은 출고 담당을 위한 절차이며 실제 이행 완료 기록이 아니다. 검수·감사·출고 승인을 먼저 회수한다.
 
-설치된 refresh unit은 주 저장소 checkout의 `/home/better0101/projects/mytradingdesk/scripts/enforce-ls-egress-firewall.sh --apply`를 직접 실행한다. 따라서 **main checkout에 제거 커밋을 반영하는 순간 스크립트가 없어져 갱신이 실패**한다. 아래에서는 그 전에 갱신을 명시적으로 멈춘다. 구 coordinator는 마지막 검증 상태의 신선도 **180초가 지나면 OAuth·REST·WS token 발급을 닫는다**. 상태/identity 불일치가 있으면 더 일찍 닫힐 수 있다. 타이머 정지부터 새 coordinator 출고 및 실제 LS 조회 성공까지를 LS 중단 가능 창으로 잡고, main 반영·이미지 빌드 시간도 포함한다. 무중단 이행이나 180초의 가용성을 보장하지 않는다.
+설치된 refresh unit은 주 저장소 checkout의 `scripts/enforce-ls-egress-firewall.sh --apply`를 직접 실행한다. 따라서 **main checkout에 제거 커밋을 반영하는 순간 스크립트가 없어져 갱신이 실패**한다. 아래에서는 그 전에 갱신을 명시적으로 멈춘다. 구 coordinator는 마지막 검증 상태의 신선도 **180초가 지나면 OAuth·REST·WS token 발급을 닫는다**. 상태/identity 불일치가 있으면 더 일찍 닫힐 수 있다. 타이머 정지부터 새 coordinator 출고 및 실제 LS 조회 성공까지를 LS 중단 가능 창으로 잡고, main 반영·이미지 빌드 시간도 포함한다. 무중단 이행이나 180초의 가용성을 보장하지 않는다.
 
 1. **타이머·서비스 정지·비활성화.** WTS unit의 설치 위치·drop-in·활성 alert 인스턴스를 확인해 기록한 뒤 다음 명령을 실행한다. 다른 저장소의 unit은 건드리지 않는다.
 

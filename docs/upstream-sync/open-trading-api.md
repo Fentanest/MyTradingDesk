@@ -1,7 +1,7 @@
 # open-trading-api — Upstream Sync 원장
 
 - **Upstream**: https://github.com/koreainvestment/open-trading-api.git
-- **로컬 원본 클론**: `/home/better0101/projects/mytradingdesk-refer/open-trading-api`
+- **로컬 원본 클론**: `../mytradingdesk-refer/open-trading-api`
 - **우리 포크 위치**: `apps/open-trading-api`
 - **포크 성격**: KIS 원본 포팅 + Go API gateway + Rust core engine + LS/키움/토스 멀티브로커 + LEAN backtester
 

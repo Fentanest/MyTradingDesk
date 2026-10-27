@@ -1,3 +1,4 @@
+- 2026-10-27 Claude: **저장소 위치 정리.** mytradingdesk 계열을 `~/projects/mytradingdesk/` 아래로 모았다(이 저장소는 `mytradingdesk/mytradingdesk`). 문서·`.codex/config.toml`의 절대경로를 상대경로로 바꾸고, `ops/systemd` unit은 `@PROJECT_ROOT@` 자리표시자로 두어 `scripts/install-systemd-units.sh`가 설치 시점 checkout 경로로 채운다. worktree 연결은 상대경로(`worktree.useRelativePaths`)다. 제품 코드·이미지는 바꾸지 않았다.
 - 2026-10-26 Codx: **LIVE3-FIX-W-DATA.** NX 과거 조회의 HTTP 오류에서도 장 달력 미확인을 별도 안내한다. 국장 W/M/Y 코어 응답은 요청과 겹친 기간의 마지막 거래일 라벨을 허용해 정상 년봉의 502 거부를 고쳤다. 다른 기간·미래·가격·정산 검증과 미장 경로는 유지한다. 정식 검수·배포는 별도다.
 - 2026-10-26 Codx: **LIVE3-FIX-W-UI3（정식 검수 대기）.** 데스크 결측값·에이전트 상태·공용 보조 정보와 입력 안내 글자의 대비를 보정했다. 상단 메뉴의 좌우 단서는 실제 넘침이 있을 때 표시하며 SOR 거래소 확인 실패에는 주문 시 재확인 안내를 덧붙인다. 주문 판정·전송 값은 유지한다.
 - 2026-10-26 Codx: **LIVE3-FIX-W-UI2（정식 검수 대기）.** 모바일 전역 메뉴에 좌우 이동 단서를 추가하고 빌더 툴바의 중복 상태 배지를 제거했다. SOR 거래소 미리보기 실패·입력 미완료를 확인 중과 구분한다. 장 마감만으로 거래소를 추정하지 않는다.
