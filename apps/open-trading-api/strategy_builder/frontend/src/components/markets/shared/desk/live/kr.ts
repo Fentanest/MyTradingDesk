@@ -573,6 +573,7 @@ async function fetchDailyCandles(
           volume: bar.v,
           // 서버 권위 "진행 중 봉" 표식 — 차트가 이 봉에만 라이브 틱을 덧칠한다.
           unsettled: bar.unsettled,
+          provisional: bar.provisional,
           dailyDisplay: bar.daily_display,
         }))
         .filter((c) => c.close > 0);

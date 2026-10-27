@@ -30,6 +30,7 @@ type chartCacheBar struct {
 		Volume float64 `json:"volume"`
 	} `json:"candle"`
 	State      string  `json:"state"`
+	CurrentBar bool    `json:"current_bar"`
 	Settlement int64   `json:"settlement_at"`
 	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
@@ -84,7 +85,12 @@ func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted boo
 	return fetchChartCacheContext(context.Background(), d, code, venue, period, from, to, adjusted, now)
 }
 func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (out chartCacheResponse, failure string) {
+	started := time.Now()
+	var coreElapsed time.Duration
 	defer func() {
+		if time.Since(started) >= time.Second {
+			log.Printf("chart timing symbol=%s axis=%s period=%s as_of=%s total_ms=%d core_ms=%d provider_calls=%d health=%s", code, chartAxis(venue), period, now.UTC().Format(time.RFC3339Nano), time.Since(started).Milliseconds(), coreElapsed.Milliseconds(), out.ProviderCalls, out.Health)
+		}
 		if failure != "" {
 			log.Printf("chart lookup failed symbol=%s axis=%s period=%s reason=%q", code, chartAxis(venue), period, failure)
 			failure = "조회 실패"
@@ -164,7 +170,9 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 		return out, "시세 조회 실패"
 	}
 	req.Header.Set("Content-Type", "application/json")
+	coreStarted := time.Now()
 	resp, err := httpClientFactory(30 * time.Second).Do(req)
+	coreElapsed = time.Since(coreStarted)
 	if err != nil {
 		return out, "시세 조회 실패"
 	}
@@ -289,7 +297,7 @@ func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 		}
 	}
 	for _, b := range r.Bars {
-		if b.State == "Forming" {
+		if b.State == "Forming" && b.CurrentBar {
 			ts := b.Candle.Ts
 			f.CurrentBarTs = &ts
 			f.CurrentBarState = "present"

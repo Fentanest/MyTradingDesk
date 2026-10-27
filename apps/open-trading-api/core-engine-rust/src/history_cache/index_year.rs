@@ -129,6 +129,7 @@ fn consume(
                 candle,
                 state: PeriodState::Closed,
                 settlement_at: closed_at(year)?,
+                current_bar: false,
             })
         })
         .collect()

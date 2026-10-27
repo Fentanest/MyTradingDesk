@@ -219,7 +219,7 @@ func marketDailyChart(d *Deps) fiber.Handler {
 		for i := len(r.Bars) - 1; i >= 0; i-- {
 			b := r.Bars[i]
 			c := b.Candle
-			rows = append(rows, fiber.Map{"stck_bsop_date": time.Unix(c.Ts, 0).UTC().Format("20060102"), "stck_oprc": fmt.Sprint(c.Open), "stck_hgpr": fmt.Sprint(c.High), "stck_lwpr": fmt.Sprint(c.Low), "stck_clpr": fmt.Sprint(c.Close), "acml_vol": fmt.Sprint(c.Volume), "unsettled": b.State == "Forming"})
+			rows = append(rows, fiber.Map{"stck_bsop_date": time.Unix(c.Ts, 0).UTC().Format("20060102"), "stck_oprc": fmt.Sprint(c.Open), "stck_hgpr": fmt.Sprint(c.High), "stck_lwpr": fmt.Sprint(c.Low), "stck_clpr": fmt.Sprint(c.Close), "acml_vol": fmt.Sprint(c.Volume), "unsettled": b.State == "Forming" && b.CurrentBar, "provisional": b.State == "Forming"})
 			if limit > 0 && len(rows) >= limit {
 				break
 			}

@@ -34,6 +34,7 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 #[derive(Default)]
 pub(super) struct Batch {
+    pub received_at: Option<DateTime<Utc>>,
     pub bars: BTreeMap<i64, Candle>,
     pub absences: BTreeMap<i64, Health>,
     pub rights_changed: bool,
@@ -61,7 +62,7 @@ impl Failure {
         }
     }
 }
-pub(super) trait Provider {
+pub(super) trait Provider: Send {
     fn deadline(&self) -> Option<tokio::time::Instant> {
         None
     }
@@ -254,11 +255,12 @@ impl BrokerProvider {
                     }),
                 )
             };
-            // KIS can omit the first M/Y bucket of a date window, including
-            // a saved last-trading-date overlap anchor. Request its preceding
+            // KIS W/M/Y labels can precede a mid-period FROM (including index
+            // weeks labelled Monday). Request the preceding whole period,
             // whole period; normalize/response filtering retain the original
             // window and all overlap/continuity checks. Keep the page limit.
-            let supply_start = if !index && matches!(r.key.timeframe.as_str(), "M" | "Y") {
+            let period = matches!(r.key.timeframe.as_str(), "W" | "M" | "Y");
+            let supply_start = if period {
                 let tf = crate::candle_expectations::Timeframe::parse(&r.key.timeframe)
                     .map_err(|_| Failure::invalid())?;
                 let first = tf.bounds(start).map_err(|_| Failure::invalid())?.0;
@@ -268,6 +270,7 @@ impl BrokerProvider {
             } else {
                 start
             };
+            let mut oldest_period = None;
             let mut at = "235959".to_string();
             loop {
                 if (minute && !index && *calls >= MAX_CALLS)
@@ -302,11 +305,14 @@ impl BrokerProvider {
                         return Ok(batch);
                     }
                 };
+                let received = Utc::now();
+                batch.received_at = Some(batch.received_at.map_or(received, |old| old.min(received)));
                 let rows = payload["output2"].as_array().ok_or_else(Failure::invalid)?;
                 let rows_before = batch.bars.len() + batch.absences.len();
                 let mut oldest: Option<(NaiveDate, String)> = None;
                 for row in rows {
                     let d = date(text(row, "stck_bsop_date"))?;
+                    oldest_period = Some(oldest_period.map_or(d, |old: NaiveDate| old.min(d)));
                     let t = text(row, "stck_cntg_hour");
                     let ts = if minute {
                         local_ts(&d.format("%Y%m%d").to_string(), t, chrono_tz::Asia::Seoul)?
@@ -394,10 +400,24 @@ impl BrokerProvider {
                 }
                 at = next;
             }
-            if index && minute || start == r.from {
+            if index && minute {
                 break;
             }
-            end = start.pred_opt().ok_or_else(Failure::invalid)?;
+            // The index endpoint caps W at 50 rows. Advancing by the requested
+            // 365-day window skipped 2–3 supplied weeks on every page. Advance
+            // from the oldest actually returned period, not the requested FROM.
+            if period && oldest_period.is_some() {
+                let tf = crate::candle_expectations::Timeframe::parse(&r.key.timeframe)
+                    .map_err(|_| Failure::invalid())?;
+                let oldest = tf.bounds(oldest_period.unwrap()).map_err(|_| Failure::invalid())?.0;
+                if oldest <= tf.bounds(r.from).map_err(|_| Failure::invalid())?.0 { break; }
+                let next = oldest.pred_opt().ok_or_else(Failure::invalid)?;
+                if next >= end { return Err(Failure::invalid()); }
+                end = next;
+            } else {
+                if start == r.from { break; }
+                end = start.pred_opt().ok_or_else(Failure::invalid)?;
+            }
         }
         Ok(batch)
     }

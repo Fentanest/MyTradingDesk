@@ -192,6 +192,8 @@ export type DeskCandle = {
    * 덧칠한다. 표식이 없는 폴백 경로에서는 `undefined` 다.
    */
   unsettled?: boolean;
+  /** 확정 대기 표식; 현재 거래 기간/라이브 덧칠 권위와 별개. */
+  provisional?: boolean;
   /** N9 서버 권위 분봉의 형성/마감 상태. */
   finality?: "forming" | "final";
   /** 서버 수신이 버킷 시작부터 연속이었는지. finality와 독립이다. */

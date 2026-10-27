@@ -106,6 +106,12 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
     entry_health(&response).unwrap();
     let cached: Vec<_> = response.bars.iter().map(|b| b.candle).collect();
     assert_eq!(baseline, cached);
+    // LIVE4-KC: the Friday observation is still provisional on Saturday;
+    // preview's closed-only input must exclude it without changing raw OHLCV.
+    let closed_candles: Vec<_> = response.bars.iter().filter(|bar| bar.state == PeriodState::Closed).map(|bar| bar.candle).collect();
+    let closed_count = closed_candles.len();
+    assert_eq!(closed_count + 1, cached.len());
+    assert_eq!(response.bars.last().unwrap().state, PeriodState::Forming);
     // Consume health and each entry flag independently; never derive health
     // from row count (all these responses still contain the full fixture).
     response.block_new_buy = true;
@@ -207,7 +213,7 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
             assert_eq!(preview["fetched"], serde_json::json!(["005930"]));
             assert_eq!(preview["warnings"], serde_json::json!([]), "{preview}");
         } else {
-            assert_eq!(preview["results"][0]["reason"], format!("봉 부족(확보 {}봉)", cached.len()));
+            assert_eq!(preview["results"][0]["reason"], format!("봉 부족(확보 {}봉)", closed_count));
         }
     }
     let context = context(
@@ -332,7 +338,7 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
         healthy_candles(&state, "005930", "self", "1d", "J", now, minimum, None)
             .await
             .unwrap(),
-        cached
+        closed_candles
     );
     println!("SPLIT-P3B primary/aux/benchmark/held: cache only; failure blocks entry, live stop remains, next evaluation recovers");
     server.abort();

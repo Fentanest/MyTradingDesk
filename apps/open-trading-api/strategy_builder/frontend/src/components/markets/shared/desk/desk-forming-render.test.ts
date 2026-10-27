@@ -20,6 +20,7 @@ import type { DeskSessionFormingBar } from "./live/types";
 import {
   deskFormingCandleStyle,
   deskFormingRender,
+  deskLiveTickUpdate,
   deskVisibleBarCount,
   deskVisibleLogicalRange,
   type DeskFormingSlotKind,
@@ -382,4 +383,16 @@ test("N15-R3-5 the panel passes the render data itself to the chart (not a text-
   assert.match(panel, /const ind = useMemo\(\(\) => hasKrDailyView \|\| historyRows\.length[\s\S]*?buildDeskIndicatorsWithGaps\(rows, deskIntervalMinutes\(timeframe\)! \* 60\) : buildDeskIndicators\(rows\)\s*: indicators \?\? NO_INDICATORS,/);
   assert.equal(panel.match(/buildDeskIndicators\(/g)?.length, 1);
   assert.match(panel, /deskFormingRender\(\{\s*rows,\s*forming: sessionFormingBar,\s*timeframe,\s*theme,\s*market: presentation\.id,\s*indicators: ind,/);
+});
+
+test("LIVE4-F1 J next-morning tick cannot repaint a prior provisional daily bar", () => {
+  const rows: DeskCandle[] = [{time: Date.parse("2026-10-23T00:00:00Z") / 1000,
+    open:100, high:110, low:90, close:105, volume:1000, unsettled:false, provisional:true}];
+  const original = structuredClone(rows);
+  const render = deskFormingRender({rows, forming:null, timeframe:"D", theme:"light", market:"kr"});
+  assert.equal(render.indicatorBasis.includesUnsettled, true);
+  assert.deepEqual(deskLiveTickUpdate({rows, held:null, render, policy:"server_authority", candleAxis:"J",
+    deskChart:null, code:"005930", timeframe:"D", theme:"light", market:"kr",
+    sample:{price:120, high:125, low:115, accVolume:20, tsSec:Date.parse("2026-10-26T00:00:00Z")/1000, axis:"J"}}), {kind:"none"});
+  assert.deepEqual(rows, original);
 });

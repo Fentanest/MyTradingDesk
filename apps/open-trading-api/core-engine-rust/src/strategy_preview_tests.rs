@@ -301,7 +301,9 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     assert_eq!(insufficient["results"][0]["action"], "HOLD", "{insufficient}");
     assert_eq!(
         insufficient["results"][0]["reason"],
-        format!("봉 부족(확보 {}봉)", bars.len()),
+        // The fixture ends Friday; on Saturday its last J bar still awaits
+        // Monday's 20:10 response. Preview and watch-bot both use Closed only.
+        format!("봉 부족(확보 {}봉)", bars.len() - 1),
         "{insufficient}"
     );
     // Only the shortage phase receives 239 bars; parity/recovery keep the full

@@ -10,7 +10,7 @@ export type IndexChartPoint = {
 };
 /** Automatic series readers reject; the board alone may display these points. */
 export class IndexSeriesUnavailable extends Error {
-  constructor(message: string, public readonly displayPoints: IndexChartPoint[]) { super(message); }
+  constructor(message: string, public readonly displayPoints: IndexChartPoint[], public readonly latestFresh = false) { super(message); }
 }
 export class IndexDataError extends Error {}
 export function dataError(detail: string): IndexDataError {

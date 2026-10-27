@@ -59,6 +59,12 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 		if note != "" {
 			return indexCacheUnavailable(c, note, &boundary)
 		}
+		// Continuity contains only calendar-closed periods in this requested
+		// range. Monday's forming week must not replace Friday's expected label.
+		// Preserve cache_health: missing older supply is separate from freshness.
+		if period != "D" && len(cached.Continuity) > 0 {
+			boundary.Date = time.Unix(cached.Continuity[len(cached.Continuity)-1].Ts, 0).UTC().Format("20060102")
+		}
 		rows := indexCacheCandlesToKISOutput2(cached.Bars, period, from, boundary.Date)
 		if len(rows) == 0 {
 			reason := chartCacheNote(cached)
@@ -71,9 +77,15 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			"rt_cd": "0", "msg_cd": "CACHE000", "msg1": "KIS-index-history-cache",
 			"source": "history-cache:KIS", "output2": rows,
 			"cache_health": cached.Health, "cache_verified": cached.Verified,
-			"cache_note": chartCacheNote(cached),
+			"cache_note":      chartCacheNote(cached),
+			"history_partial": indexHistoryPrefixMissing(cached),
 		}
 		result = addIndexFreshness(result, rows, boundary)
+		if !cached.Verified || (cached.Health != "healthy" && cached.Health != "provider_not_provided") {
+			result["freshness"] = "stale"
+			result["stale"] = true
+			result["stale_reason"] = chartCacheNote(cached)
+		}
 		// W/M/Y dates label the last trading day of a period. Core settlement/coverage,
 		// not equality with the latest daily date, determines their freshness.
 		if cached.Verified && cached.Health == "healthy" {
@@ -83,6 +95,25 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 		}
 		return c.JSON(cloneMarketPayload(result))
 	}
+}
+
+// A missing oldest supply prefix does not make the latest week stale. An inner
+// gap or missing tail must never take this display-only partial-history path.
+func indexHistoryPrefixMissing(cached chartCacheResponse) bool {
+	if !cached.Verified || cached.Health != "provider_not_provided" || len(cached.Bars) == 0 || len(cached.Continuity) == 0 {
+		return false
+	}
+	missing := false
+	for _, slot := range cached.Continuity {
+		if slot.State == "healthy" {
+			continue
+		}
+		if slot.State != "provider_not_provided" || slot.Ts >= cached.Bars[0].Candle.Ts {
+			return false
+		}
+		missing = true
+	}
+	return missing
 }
 
 // Provider D/W/M/Y are already period bars. Only closed rows are exposed here.
