@@ -25,6 +25,7 @@ type dailyLiveCandle struct {
 	C            float64  `json:"c"`
 	V            float64  `json:"v"`
 	Unsettled    bool     `json:"unsettled"`
+	Provisional  bool     `json:"provisional"`
 	DailyDisplay *dailyU9 `json:"daily_display,omitempty"`
 }
 
@@ -179,7 +180,7 @@ func fetchDailyLiveCandles(d *Deps, code, venue, period string, limit int, from,
 	out := make([]dailyLiveCandle, 0, len(r.Bars))
 	for _, b := range r.Bars {
 		c := b.Candle
-		out = append(out, dailyLiveCandle{Ts: c.Ts, Date: time.Unix(c.Ts, 0).UTC().Format("20060102"), O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Unsettled: b.State == "Forming"})
+		out = append(out, dailyLiveCandle{Ts: c.Ts, Date: time.Unix(c.Ts, 0).UTC().Format("20060102"), O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Unsettled: b.State == "Forming" && b.CurrentBar, Provisional: b.State == "Forming"})
 	}
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]

@@ -2016,6 +2016,8 @@ async fn live4_krx_finality_requires_new_response_and_migrates_old_cache() {
     let mut p = Fixture::new(vec![Ok(early)]);
     let provisional = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(provisional.bars.last().unwrap().state, PeriodState::Forming);
+    assert!(!provisional.bars.last().unwrap().current_bar, "weekend is not a live Friday bar");
+    assert_eq!(provisional.bars.last().unwrap().settlement_at, 0);
     assert!(!load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == latest));
     r.as_of = "2026-10-26T11:10:00Z".parse().unwrap();
     let mut stale = full(root.root(), &r);
@@ -2035,16 +2037,16 @@ async fn live4_krx_finality_requires_new_response_and_migrates_old_cache() {
     assert!(failure.discarded);
     assert!(failure.bars.is_empty());
     assert!(!root.path(&r.key).exists(), "legacy snapshot is not response evidence");
-    // A provider-only historical prefix cannot certify an unknown next day.
-    r.from = "2024-12-27".parse().unwrap();
+    // Pre-launch history is archived even before admitted calendar coverage.
+    r.from = "2015-12-30".parse().unwrap();
     let mut older = full(root.root(), &r);
     let ts = r.from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
     older.bars.insert(ts, candle(ts, 90.));
     let mut p = Fixture::new(vec![Ok(older)]);
     let result = read(root.root(), &r, &mut p).await.unwrap();
-    assert_eq!(result.bars[0].state, PeriodState::Forming);
+    assert_eq!(result.bars[0].state, PeriodState::Closed);
     assert_eq!(result.bars[0].candle.ts, ts);
-    assert!(!load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == ts));
+    assert!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == ts));
 }
 
 
@@ -2082,4 +2084,21 @@ async fn live4_kis_weekly_fifty_row_pages_cover_boundaries() {
     assert_eq!(result.provider_calls,2);
     assert_eq!(result.bars.first().unwrap().candle.ts,ex[0].ts);
     assert_eq!(result.bars.last().unwrap().state,PeriodState::Forming);
+}
+
+#[tokio::test]
+async fn live4_f1_current_period_is_separate_from_confirmation() {
+    let root = FixtureRoot::new();
+    let mut r = request("D");
+    r.from = "2026-10-22".parse().unwrap();
+    r.to = "2026-10-26".parse().unwrap();
+    r.as_of = "2026-10-26T00:00:00Z".parse().unwrap();
+    let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
+    let out = read(root.root(), &r, &mut p).await.unwrap();
+    let friday = out.bars.iter().find(|b| provider::bar_date(&r.key, b.candle.ts).unwrap().to_string() == "2026-10-23").unwrap();
+    assert_eq!(friday.state, PeriodState::Forming);
+    assert!(!friday.current_bar);
+    let monday = out.bars.last().unwrap();
+    assert_eq!(monday.state, PeriodState::Forming);
+    assert!(monday.current_bar);
 }

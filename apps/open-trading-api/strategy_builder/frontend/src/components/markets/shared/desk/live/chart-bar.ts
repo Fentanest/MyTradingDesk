@@ -161,7 +161,8 @@ export function planLiveBar(
       expectedBucket: cur.time + n * bucketSec,
     };
   }
-  // 공식 일봉만 서버의 미확정 표식이 있을 때 갱신한다. W/M/Y는 기간 전체의
+  // 공식 일봉만 서버의 현재 기간 표식(unsettled)이 있을 때 갱신한다.
+  // provisional은 확정 대기 안내일 뿐, 지난 거래일 덧칠 허가가 아니다. W/M/Y는 기간 전체의
   // 공식 집계를 틱 한 건으로 바꿀 수 없으므로 서버 폴만이 갱신한다.
   if (timeframe === "D" && cur.unsettled === true) return { kind: "update" };
   return { kind: "skip" };

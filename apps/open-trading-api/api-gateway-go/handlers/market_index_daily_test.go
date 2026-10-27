@@ -88,13 +88,16 @@ func TestLSUpcodeMappingMatchesOfficialT1511Specification(t *testing.T) {
 
 func TestLive4IndexWeekFreshnessUsesClosedPeriodAndRetainsSupplyDeficit(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		verified, missingLast bool
-		freshness             string
+		name                          string
+		verified, missingLast         bool
+		freshness                     string
+		health, firstState, lastState string
+		partial                       bool
 	}{
-		{"older supply absent", true, false, "fresh"},
-		{"latest closed week absent", true, true, "stale"},
-		{"unverified response", false, false, "unavailable"},
+		{"older supply absent", true, false, "fresh", "provider_not_provided", "provider_not_provided", "healthy", true},
+		{"latest closed week absent", true, true, "stale", "provider_not_provided", "provider_not_provided", "provider_not_provided", false},
+		{"gap despite latest closed week present", true, false, "stale", "gap", "gap", "healthy", false},
+		{"unverified response", false, false, "unavailable", "provider_not_provided", "provider_not_provided", "healthy", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ts := func(day string) int64 { d, _ := time.Parse("20060102", day); return d.Unix() }
@@ -116,8 +119,8 @@ func TestLive4IndexWeekFreshnessUsesClosedPeriodAndRetainsSupplyDeficit(t *testi
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"key": input.Key, "as_of": input.AsOf, "source": "KIS", "bars": bars,
-					"health": "provider_not_provided", "verified": tc.verified,
-					"continuity": []any{map[string]any{"ts": ts("20261009"), "state": "provider_not_provided"}, map[string]any{"ts": ts("20261016"), "state": "healthy"}, map[string]any{"ts": ts("20261023"), "state": "healthy"}},
+					"health": tc.health, "verified": tc.verified,
+					"continuity": []any{map[string]any{"ts": ts("20261009"), "state": tc.firstState}, map[string]any{"ts": ts("20261016"), "state": "healthy"}, map[string]any{"ts": ts("20261023"), "state": tc.lastState}},
 				})
 			}))
 			defer server.Close()
@@ -140,7 +143,7 @@ func TestLive4IndexWeekFreshnessUsesClosedPeriodAndRetainsSupplyDeficit(t *testi
 				}
 				return
 			}
-			if body["expected_data_as_of"] != "20261023" || body["freshness"] != tc.freshness || body["cache_health"] != "provider_not_provided" || len(asArray(body["output2"])) == 0 {
+			if body["expected_data_as_of"] != "20261023" || body["freshness"] != tc.freshness || body["cache_health"] != tc.health || body["history_partial"] != tc.partial || len(asArray(body["output2"])) == 0 {
 				t.Fatalf("%#v", body)
 			}
 		})

@@ -253,7 +253,7 @@ async fn operator_rebase_preserves_protection_and_records_reason() {
         cursor_ts: Some(100), gap: Some(crate::graph_runtime::protection::ProtectGap { from_ts:200,to_ts:Some(300),reason:"range_unavailable".into(),since:400 }),
         peak:Some(120.0), trail_armed:true, protect_armed:true, exit_level:Some(114.0),latched:true,..Default::default()
     };
-    let bar = crate::history_cache::Bar { candle: crate::candle::Candle { ts:300,open:100.0,high:100.0,low:100.0,close:100.0,volume:1.0 },state:crate::candle_expectations::PeriodState::Closed,settlement_at:360 };
+    let bar = crate::history_cache::Bar { current_bar: false, candle: crate::candle::Candle { ts:300,open:100.0,high:100.0,low:100.0,close:100.0,volume:1.0 },state:crate::candle_expectations::PeriodState::Closed,settlement_at:360 };
     let original = job.clone();
     let now = chrono::DateTime::from_timestamp(400,0).unwrap();
     assert!(super::protect_rebase::apply(&mut job,"005930",std::slice::from_ref(&bar),&[(300,360)],"", "operator",now).is_err());

@@ -77,6 +77,7 @@ func p3cBar(ts int64, v float64, state string) chartCacheBar {
 	b.Candle.Close = 70500
 	b.Candle.Volume = v
 	b.State = state
+	b.CurrentBar = state == "Forming"
 	b.Settlement = ts + 60
 	return b
 }
@@ -472,5 +473,24 @@ func TestLive3HistoryPeriodRangeKeepsIntegrityGuards(t *testing.T) {
 				t.Fatal("invalid candle admitted")
 			}
 		})
+	}
+}
+
+// The core's current-period authority is independent of delayed KC finality.
+func TestLive4F1PastProvisionalDailyIsNeverCurrent(t *testing.T) {
+	for _, clock := range []string{"2026-10-25T00:00:00Z", "2026-10-26T00:00:00Z"} {
+		now, _ := time.Parse(time.RFC3339, clock)
+		day, _ := time.Parse("20060102", "20261023")
+		past := p3cBar(day.Unix(), 100, "Forming")
+		past.CurrentBar = false
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p3cCacheWire(t, w, r, []chartCacheBar{past}, "healthy")
+		}))
+		deps := &Deps{RustEngine: server.URL, OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}}
+		bars, _, failure, facts := fetchDailyLiveCandles(deps, "005930", "krx", "D", 400, "20261022", "20261026")
+		server.Close()
+		if failure != "" || len(bars) != 1 || bars[0].Unsettled || !bars[0].Provisional || facts.CurrentBarState != "not_expected" || facts.CurrentBarTs != nil {
+			t.Fatalf("%s bars=%+v facts=%+v error=%s", clock, bars, facts, failure)
+		}
 	}
 }

@@ -10,6 +10,13 @@ pub(super) fn applies(key: &Key) -> bool {
         && matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y")
 }
 
+/// Same period-end boundary as backtest candle_wal/krx_finality::archived.
+/// Calendar coverage and the physical last-trade label do not change it.
+pub(super) fn archived(timeframe: &str, date: NaiveDate) -> Result<bool> {
+    let (_, end) = crate::candle_expectations::Timeframe::parse(timeframe)?.bounds(date)?;
+    Ok(end < NaiveDate::from_ymd_opt(2026, 9, 14).unwrap())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -18,6 +25,20 @@ mod tests {
         CalendarState,
     };
     use chrono::Datelike;
+
+    #[test]
+    fn live4_f1_archived_uses_period_end_not_last_trade_or_calendar_start() {
+        for (tf, old, affected) in [
+            ("D", "2015-12-30", "2026-09-14"),
+            ("W", "2026-09-11", "2026-09-14"),
+            ("M", "2026-08-31", "2026-09-11"),
+            ("Y", "2015-12-30", "2026-09-11"),
+        ] {
+            assert!(archived(tf, old.parse().unwrap()).unwrap());
+            assert!(!archived(tf, affected.parse().unwrap()).unwrap());
+        }
+        assert!(archived("D", "2026-09-13".parse().unwrap()).unwrap());
+    }
 
     #[test]
     fn live4_next_trading_day_period_end_holiday_and_unknown() {
@@ -115,11 +136,21 @@ pub(super) fn apply<C: Calendar>(
     period: &mut PeriodKey,
     observed: DateTime<Utc>,
 ) {
+    if archived(match period.timeframe {
+        crate::candle_expectations::Timeframe::D => "D",
+        crate::candle_expectations::Timeframe::W => "W",
+        crate::candle_expectations::Timeframe::M => "M",
+        crate::candle_expectations::Timeframe::Y => "Y",
+    }, period.last_trading_date).unwrap_or(false) {
+        return;
+    }
     // A still-open bucket has no final last trading day yet.
     if period.state != PeriodState::Closed {
+        period.settlement_at = 0;
         return;
     }
     period.state = PeriodState::Forming;
+    period.settlement_at = 0; // No old same-day deadline while next day is unknown.
     let Some(mut next) = period.last_trading_date.succ_opt() else {
         return;
     };

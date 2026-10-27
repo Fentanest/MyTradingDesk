@@ -216,7 +216,9 @@ export function deskFormingRender(input: {
     indicatorBasis: {
       time: basisRow?.time ?? null,
       tradingDate: basisRow ? basisRow.tradingDate ?? isoDay(basisRow.time) : null,
-      includesUnsettled: basisRow?.unsettled === true,
+      includesUnsettled: market === "kr"
+        ? rows.slice(0, (basisIndex ?? -1) + 1).some(row => row.provisional === true)
+        : basisRow?.unsettled === true,
     },
   };
   if (timeframe !== "D" || !forming) return result;

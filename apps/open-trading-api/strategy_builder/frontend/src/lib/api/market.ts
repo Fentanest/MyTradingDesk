@@ -973,6 +973,8 @@ export interface DailyLiveBar extends TsOhlcBar {
   date: string;
   /** 진행 중(미확정) 봉 — 오늘 일봉이거나 아직 끝나지 않은 주/월/연 버킷. */
   unsettled: boolean;
+  /** 확정 대기 중인 공급자 봉. 지난 기간이면 라이브 틱 대상이 아니다. */
+  provisional?: boolean;
   daily_display?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string };
 }
 

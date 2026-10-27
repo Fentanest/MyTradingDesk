@@ -188,6 +188,8 @@ pub struct Bar {
     pub candle: Candle,
     pub state: PeriodState,
     pub settlement_at: i64,
+    /// Live overlay authority, separate from next-day confirmation.
+    pub current_bar: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Continuity {
@@ -240,6 +242,7 @@ struct Expected {
     settled_at: i64,
     state: PeriodState,
     date: NaiveDate,
+    current_bar: bool,
 }
 pub(crate) struct WtsCalendar(Arc<crate::wts_calendar::LiveSnapshot>);
 impl Calendar for WtsCalendar {
@@ -335,6 +338,7 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
                                 ts: s.ts,
                                 settled_at: s.settled_at,
                                 date,
+                                current_bar: s.settled_at > request.as_of.timestamp(),
                                 state: if s.settled_at <= request.as_of.timestamp() {
                                     PeriodState::Closed
                                 } else {
@@ -371,6 +375,13 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
         match outcome {
             PeriodOutcome::Available { periods, .. } => {
                 for mut p in periods {
+                    // Capture the ordinary period clock before KC adds a next-day
+                    // confirmation wait. A past bucket is never today's live bar.
+                    let today = request.as_of.with_timezone(&if request.key.market == "kr" {
+                        chrono_tz::Asia::Seoul
+                    } else { chrono_tz::America::New_York }).date_naive();
+                    let (start, end) = p.timeframe.bounds(p.last_trading_date)?;
+                    let current_bar = p.state == PeriodState::Forming && (start..=end).contains(&today);
                     if finality::applies(&request.key) {
                         finality::apply(&engine, &mut p, request.as_of);
                     }
@@ -379,6 +390,7 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
                         settled_at: p.settlement_at,
                         state: p.state,
                         date: p.last_trading_date,
+                        current_bar,
                     });
                 }
             }
@@ -586,6 +598,7 @@ async fn read_for_consumer<P: provider::Provider>(
     let mut timed = ownership::TimedProvider::new(p);
     let result = read_owned(root, request, &mut timed, watch_bot).await;
     let total = started.elapsed();
+    if total >= std::time::Duration::from_secs(1) {
     tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
         timeframe = %request.key.timeframe, as_of = %request.as_of,
         owner_wait_ms = owner_wait.as_millis() as u64,
@@ -594,6 +607,7 @@ async fn read_for_consumer<P: provider::Provider>(
         total_ms = total.as_millis() as u64,
         provider_calls = result.as_ref().map_or(0, |r| r.provider_calls),
         ok = result.is_ok(), "history_cache request timing");
+    }
     result
 }
 
@@ -647,7 +661,7 @@ async fn read_owned<P: provider::Provider>(
             response.display_bars = calendar.iter()
                 .filter(|e| e.state == PeriodState::Closed)
                 .filter_map(|e| s.bars.iter().find(|c| c.ts == e.ts).map(|c| Bar {
-                    candle: *c, state: e.state, settlement_at: e.settled_at,
+                    candle: *c, state: e.state, settlement_at: e.settled_at, current_bar: false,
                 })).collect();
         }
     }
@@ -775,7 +789,8 @@ async fn read_owned<P: provider::Provider>(
     response.provider_calls = calls;
     let pending_before = batch.pending_before;
     let covered_from = if stock_daily && pending_before.is_none()
-        && (!finality::applies(&request.key) || request.from >= response.continuity_from.expect("calendar start"))
+        && (!finality::applies(&request.key) || request.from >= response.continuity_from.expect("calendar start")
+            || finality::archived(&request.key.timeframe, response.continuity_from.expect("calendar start").pred_opt().context("date overflow")?)?)
     {
         Some(saved.as_ref().and_then(|s| s.covered_from).map_or(if response.discarded { request.from } else { query.from }, |old| old.min(query.from)))
     } else {
@@ -797,7 +812,8 @@ async fn read_owned<P: provider::Provider>(
     // stays provisional, including after a retry or partial backfill.
     if finality::applies(&request.key) {
         for e in &mut fetched_expected {
-            if batch.received_at.is_none_or(|at| at.timestamp() < e.settled_at) {
+            if !finality::archived(&request.key.timeframe, e.date)?
+                && batch.received_at.is_none_or(|at| at.timestamp() < e.settled_at) {
                 e.state = PeriodState::Forming;
             }
         }
@@ -815,11 +831,11 @@ async fn read_owned<P: provider::Provider>(
     for c in batch.bars.values() {
         let date = provider::bar_date(&request.key, c.ts)?;
         if date >= request.from && date < continuity_from {
-            if finality::applies(&request.key) {
-                // Older provider-only history has no admitted next-day calendar
+            if finality::applies(&request.key) && !finality::archived(&request.key.timeframe, date)? {
+                // Post-launch provider-only history has no admitted next-day calendar
                 // proof. Return the observation, but never persist it as Closed.
                 merged.remove(&c.ts);
-                response.bars.push(Bar { candle: *c, state: PeriodState::Forming, settlement_at: 0 });
+                response.bars.push(Bar { candle: *c, state: PeriodState::Forming, settlement_at: 0, current_bar: false });
             } else {
                 merged.insert(c.ts, *c);
             }
@@ -832,6 +848,7 @@ async fn read_owned<P: provider::Provider>(
                 candle: *c,
                 state: PeriodState::Closed,
                 settlement_at: c.ts,
+                current_bar: false,
             });
         }
     }
@@ -860,6 +877,7 @@ async fn read_owned<P: provider::Provider>(
                     candle: *c,
                     state: e.state,
                     settlement_at: e.settled_at,
+                    current_bar: e.current_bar,
                 });
             }
             continue;
@@ -871,6 +889,7 @@ async fn read_owned<P: provider::Provider>(
                 candle: *c,
                 state: e.state,
                 settlement_at: e.settled_at,
+                current_bar: false,
             });
             Health::Healthy
         } else if batch
