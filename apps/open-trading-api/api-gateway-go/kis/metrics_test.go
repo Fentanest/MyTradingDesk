@@ -1,10 +1,65 @@
 package kis
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/valyala/fasthttp"
 )
+
+func TestMetricsCollectorRetainsRequestLabelsAfterFiberReuse(t *testing.T) {
+	collector := newMetricsCollector()
+	// Keep the maps beyond the small-map representation before buffer reuse.
+	for i := 0; i < 9; i++ {
+		collector.observeCall("fixture", "prod", "GET", "/uapi/domestic-stock/", fmt.Sprintf("seed-%d", i), 200, "0", time.Millisecond)
+	}
+	client := &Client{metrics: collector}
+	app := fiber.New()
+	app.Get("/internal/wts-stock-info/:tr", func(c *fiber.Ctx) error {
+		// The stock-info bridge passes this borrowed parameter to kis.Client.
+		trID := c.Params("tr")
+		if trID == "UNOBSERVED00" {
+			return nil
+		}
+		collector.observeCall("market_data", "prod", "GET", "/uapi/domestic-stock/", trID, 200, "0", time.Millisecond)
+		collector.observeFailure("market_data", "prod", "GET", "/uapi/domestic-stock/", trID, "transport", time.Millisecond)
+		return nil
+	})
+	handler := app.Handler()
+	var ctx fasthttp.RequestCtx
+	// Reuse one real request buffer, sequentially: no race or synthetic nil is
+	// needed.
+	const requests = 2
+	for i := 0; i < requests; i++ {
+		ctx.Request.SetRequestURI(fmt.Sprintf("/internal/wts-stock-info/FHKST%07d", i))
+		handler(&ctx)
+		if ctx.Response.StatusCode() != fiber.StatusOK {
+			t.Fatalf("fixture request %d: HTTP %d", i, ctx.Response.StatusCode())
+		}
+	}
+	// The next request need not make a KIS call (for example /metrics).
+	// Parsing another URI reuses the path storage without recording its TR.
+	ctx.Request.SetRequestURI("/internal/wts-stock-info/UNOBSERVED00")
+	handler(&ctx)
+
+	rendered := client.Metrics()
+	for i := 0; i < requests; i++ {
+		labels := fmt.Sprintf(`origin="market_data",mode="prod",method="GET",category="domestic_stock",tr_id="FHKST%07d"`, i)
+		for _, expected := range []string{
+			`open_trading_api_kis_requests_total{` + labels + `,status_code="200",rt_cd="0"} 1`,
+			`open_trading_api_kis_failures_total{` + labels + `,status_code="transport",rt_cd="unknown",failure="transport"} 1`,
+			`open_trading_api_kis_request_duration_seconds_count{` + labels + `} 2`,
+			`open_trading_api_kis_request_duration_seconds_sum{` + labels + `} 0.002000`,
+		} {
+			if !strings.Contains(rendered, expected+"\n") {
+				t.Fatalf("request buffer reuse lost metric %q\n%s", expected, rendered)
+			}
+		}
+	}
+}
 
 func TestMetricsCollectorRendersPrometheusText(t *testing.T) {
 	t.Parallel()

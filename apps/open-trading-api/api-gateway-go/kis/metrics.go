@@ -257,7 +257,9 @@ func normalizeMetricLabel(value, fallback string) string {
 	if value == "" {
 		return fallback
 	}
-	return value
+	// Labels outlive the request. Fiber route parameters can alias a reused
+	// request buffer; retaining them would mutate map keys after insertion.
+	return strings.Clone(value)
 }
 
 func formatBucket(bucket float64) string {
