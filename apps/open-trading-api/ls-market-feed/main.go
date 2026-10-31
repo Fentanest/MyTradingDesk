@@ -544,6 +544,9 @@ func (f *Feed) stopShards(timeout time.Duration) bool {
 	f.cancel = nil
 	f.rootCtx = nil
 	f.mu.Unlock()
+	for _, shard := range f.getShards() {
+		shard.closing.Store(true)
+	}
 	if cancel != nil {
 		cancel()
 	}

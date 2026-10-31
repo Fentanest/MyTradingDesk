@@ -679,6 +679,9 @@ services:
       # A full 31-shard rebuild recovered at 146s after coordinator readiness.
       # Keep those expected retries in Docker's starting state, not unhealthy.
       start_period: 180s
+    # 종료 시 구독 해제·close 프레임(각 소켓 최대 2s, 전체 stopShards 5s) 뒤 HTTP
+    # 종료 3s 까지 최악 약 8s. 기본 10s 는 여유가 2s 뿐이라 20s 로 둔다.
+    stop_grace_period: 20s
     restart: unless-stopped
 
 #   ollama:

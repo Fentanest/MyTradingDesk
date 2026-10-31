@@ -134,6 +134,9 @@ func (d *reconnectStormDetector) Observe(shardID int, at time.Time) bool {
 // It reconnects with backoff so a dropped socket only affects its own symbols.
 type Shard struct {
 	id int
+	// closing is set by stopShards on process shutdown only; the socket then
+	// releases its registrations and sends a close frame before closing.
+	closing atomic.Bool
 	// keyID is the LS app key this session belongs to: "ls:0" order key,
 	// "ls:<n>" realtime subscription key (F1 A1).
 	keyID string
@@ -956,12 +959,25 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	// `dial i/o timeout` — LS 의 연결 rate 거절 신호 — 을 맞았다).
 	// gorilla 는 Close 를 다른 goroutine 에서 부르는 것을 허용한다.
 	served := make(chan struct{})
+	closerDone := make(chan struct{})
+	// Runs after close(served): on shutdown the final goodbye must finish
+	// before the deferred conn.Close above tears the socket down.
+	defer func() { <-closerDone }()
 	defer close(served)
+	writerExited := make(chan struct{})
 	go func() {
+		defer close(closerDone)
 		select {
 		case <-ctx.Done():
+			if s.closing.Load() {
+				s.closeGracefully(conn, writerExited)
+				return
+			}
 			_ = conn.Close()
 		case <-served:
+			if ctx.Err() != nil && s.closing.Load() {
+				s.closeGracefully(conn, writerExited)
+			}
 		}
 	}()
 
@@ -980,7 +996,10 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	}
 	writerDone := make(chan error, 1)
 	readerDone := make(chan error, 1)
-	go func() { writerDone <- s.registerWithAuthority(regCtx, conn, generation, writers) }()
+	go func() {
+		writerDone <- s.registerWithAuthority(regCtx, conn, generation, writers)
+		close(writerExited)
+	}()
 	go func() {
 		if s.isKIS() {
 			readerDone <- s.receiveKIS(ctx, conn, generation, writers)
