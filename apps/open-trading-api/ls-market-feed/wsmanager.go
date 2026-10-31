@@ -845,7 +845,7 @@ func jitteredBackoff(backoff time.Duration) time.Duration {
 }
 
 func (s *Shard) serve(ctx context.Context) error {
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, s.wsURL, nil)
+	conn, err := s.dialWS(ctx)
 	if err != nil {
 		return err
 	}
@@ -868,7 +868,7 @@ func (s *Shard) serveKIS(ctx context.Context) error {
 	s.kis.daytime = kisDaytimeFor(time.Now())
 	s.kis.dropConn = drop
 	s.kis.mu.Unlock()
-	conn, _, err := websocket.DefaultDialer.DialContext(connCtx, s.wsURL, nil)
+	conn, err := s.dialWS(connCtx)
 	if err != nil {
 		return err
 	}
