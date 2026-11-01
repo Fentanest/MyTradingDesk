@@ -366,7 +366,14 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		}
 		var resp *http.Response
 		if guard, ok := ctx.Value(historySendKey{}).(historySendControl); ok && history {
-			resp, err = guard.send(func() (*http.Response, error) { return httpClient.Do(req) })
+			resp, err = guard.send(func() (*http.Response, error) {
+				// Recheck the child page deadline inside the owner's dispatch
+				// gate, after any wait for that gate's close barrier.
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return httpClient.Do(req)
+			})
 		} else {
 			resp, err = httpClient.Do(req)
 		}

@@ -5,7 +5,9 @@ package handlers
 // and token-issuance flock. No caller-supplied TR, path, credential or retry.
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -15,6 +17,9 @@ import (
 
 const historyIndexDailyPath = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
 const historyIndexMinutePath = "/uapi/domestic-stock/v1/quotations/inquire-time-indexchartprice"
+const historyPageDeadlineHeader = "X-MTD-History-Page-Deadline-Ms"
+
+var historyPageExpired = errors.New("history_page_expired")
 
 func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
@@ -27,6 +32,28 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 			callContext = kis.WithHistorySendGate(entry.ctx, entry.wire.RequestID, entry.send)
 		} else {
 			callContext = c.Context()
+		}
+		// fasthttp's request context does not end on peer disconnect. Bound
+		// queue/token/transport work to the exact page lifetime supplied by Core.
+		pageDeadline := c.Request().Header.PeekAll(historyPageDeadlineHeader)
+		if len(pageDeadline) != 0 {
+			now := time.Now()
+			if len(pageDeadline) != 1 {
+				return errJSON(c, 400, "invalid history page deadline")
+			}
+			value := string(pageDeadline[0])
+			ms, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || ms <= 0 || strconv.FormatInt(ms, 10) != value || ms > now.Add(18*time.Second).UnixMilli() {
+				return errJSON(c, 400, "invalid history page deadline")
+			}
+			// A valid budget with <=250ms left is exhausted, not malformed.
+			var cancel context.CancelFunc
+			callContext, cancel = context.WithDeadlineCause(callContext, time.UnixMilli(ms).Add(-250*time.Millisecond), historyPageExpired)
+			defer cancel()
+			if errors.Is(context.Cause(callContext), historyPageExpired) {
+				c.Set(historyPageDeadlineHeader, value)
+				return errJSON(c, 408, historyPageExpired.Error())
+			}
 		}
 		symbol, axis, period := c.Params("symbol"), c.Query("axis"), c.Query("period")
 		from, to, at, adjusted := c.Query("from"), c.Query("to"), c.Query("time", "235959"), c.Query("adjusted")
@@ -80,8 +107,12 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 		if d == nil || d.KIS == nil {
 			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history client unavailable")
 		}
-		raw, _, err := d.KIS.CallWithHeadersLimitBeforeSend(auth.WithKISOrigin(callContext, "history_cache"), "default", "prod", http.MethodGet, path, tr, q, nil, nil, 1, nil)
+		raw, _, err := d.KIS.CallWithHeadersLimitBeforeSend(auth.WithKISOrigin(callContext, "history_cache"), "default", "prod", http.MethodGet, path, tr, q, nil, nil, 1, callContext.Err)
 		if err != nil {
+			if errors.Is(context.Cause(callContext), historyPageExpired) {
+				c.Set(historyPageDeadlineHeader, string(pageDeadline[0]))
+				return errJSON(c, 408, historyPageExpired.Error())
+			}
 			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history query failed")
 		}
 		payload, err := parseKISBody(raw)

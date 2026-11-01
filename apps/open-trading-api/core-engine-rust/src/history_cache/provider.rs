@@ -48,6 +48,17 @@ pub(super) struct Failure {
     pub health: Health,
     pub reason: &'static str,
 }
+
+// Only the gateway's bound expiry of this same consumer budget may preserve a
+// partial batch. A page cap, broker failure or unrelated HTTP 408 may not.
+enum PageFailure {
+    Failed(Failure),
+    ConsumerExpired,
+}
+impl From<Failure> for PageFailure {
+    fn from(failure: Failure) -> Self { Self::Failed(failure) }
+}
+const PAGE_DEADLINE_HEADER: &str = "X-MTD-History-Page-Deadline-Ms";
 impl Failure {
     fn invalid() -> Self {
         Self {
@@ -172,43 +183,74 @@ impl BrokerProvider {
         end: NaiveDate,
         at: &str,
         calls: &mut usize,
-    ) -> std::result::Result<Value, Failure> {
+    ) -> std::result::Result<Value, PageFailure> {
         reserve(calls)?;
-        let request = self
-            .http
-            .get(format!(
-                "{}/internal/candle-ingestion/history-cache/{}",
-                self.gateway.trim_end_matches('/'),
-                r.key.symbol
-            ))
-            .query(&[
-                ("axis", r.key.axis.as_str()),
-                (
-                    "period",
-                    if r.key.timeframe.ends_with('m') && !(r.key.index() && r.key.timeframe == "5m")
-                    {
-                        "1m"
-                    } else {
-                        &r.key.timeframe
-                    },
-                ),
-                ("from", &start.format("%Y%m%d").to_string()),
-                ("to", &end.format("%Y%m%d").to_string()),
-                ("time", at),
-                ("adjusted", if r.key.adjusted { "true" } else { "false" }),
-            ]);
-        let request=if let Ok(c)=super::control::CURRENT.try_with(Clone::clone) {request.query(&c)} else {request};
-        let response=request.send()
-            .await
-            .map_err(|_| Failure::query())?;
-        if !response.status().is_success() {
-            return Err(Failure::query());
+        // The UTC anchor is captured first so conversion cannot extend the
+        // monotonic budget. Request timeout covers sending and body collection.
+        let wall = Utc::now();
+        let now = tokio::time::Instant::now();
+        let cap = std::time::Duration::from_secs(if r.key.timeframe == "D" { 18 } else { 15 });
+        let consumer_limited = self.deadline.is_some_and(|end| end <= now + cap);
+        let page_end = self.deadline.map_or(now + cap, |end| end.min(now + cap));
+        let remaining = page_end.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return Err(PageFailure::ConsumerExpired);
         }
-        let value: Value = response.json().await.map_err(|_| Failure::invalid())?;
-        if value["rt_cd"] != "0" {
-            return Err(Failure::query());
+        let deadline_ms = wall.timestamp_millis() + remaining.as_millis() as i64;
+        let work = async {
+            let request = self
+                .http
+                .get(format!(
+                    "{}/internal/candle-ingestion/history-cache/{}",
+                    self.gateway.trim_end_matches('/'),
+                    r.key.symbol
+                ))
+                .query(&[
+                    ("axis", r.key.axis.as_str()),
+                    (
+                        "period",
+                        if r.key.timeframe.ends_with('m') && !(r.key.index() && r.key.timeframe == "5m")
+                        {
+                            "1m"
+                        } else {
+                            &r.key.timeframe
+                        },
+                    ),
+                    ("from", &start.format("%Y%m%d").to_string()),
+                    ("to", &end.format("%Y%m%d").to_string()),
+                    ("time", at),
+                    ("adjusted", if r.key.adjusted { "true" } else { "false" }),
+                ])
+                .header(PAGE_DEADLINE_HEADER, deadline_ms.to_string())
+                .timeout(remaining);
+            let request=if let Ok(c)=super::control::CURRENT.try_with(Clone::clone) {request.query(&c)} else {request};
+            let response=request.send().await.map_err(|_| Failure::query())?;
+            let bound_expiry = consumer_limited
+                && response.status() == reqwest::StatusCode::REQUEST_TIMEOUT
+                && response.headers().get(PAGE_DEADLINE_HEADER)
+                    .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()) == Some(deadline_ms);
+            if bound_expiry {
+                let value: Value = response.json().await.map_err(|_| Failure::invalid())?;
+                if value["message"] == "history_page_expired"
+                    && Utc::now().timestamp_millis() >= deadline_ms - 250 {
+                    return Err(PageFailure::ConsumerExpired);
+                }
+                return Err(Failure::query().into());
+            }
+            if !response.status().is_success() {
+                return Err(Failure::query().into());
+            }
+            let value: Value = response.json().await.map_err(|_| Failure::invalid())?;
+            if value["rt_cd"] != "0" {
+                return Err(Failure::query().into());
+            }
+            Ok(value)
+        };
+        match tokio::time::timeout_at(page_end, work).await {
+            Ok(result) => result,
+            Err(_) if consumer_limited => Err(PageFailure::ConsumerExpired),
+            Err(_) => Err(Failure::query().into()),
         }
-        Ok(value)
     }
     fn kis_opening(&self, r: &Request, day: NaiveDate) -> std::result::Result<Option<i64>, Failure> {
         let venues: &[&str] = match r.key.axis.as_str() {
@@ -300,8 +342,9 @@ impl BrokerProvider {
                     .within_budget(self.kis_page(r, supply_start, end, &at, calls))
                     .await
                 {
-                    Ok(result) => result?,
-                    Err(_) => {
+                    Ok(Ok(payload)) => payload,
+                    Ok(Err(PageFailure::Failed(failure))) => return Err(failure),
+                    Err(_) | Ok(Err(PageFailure::ConsumerExpired)) => {
                         batch
                             .bars
                             .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
