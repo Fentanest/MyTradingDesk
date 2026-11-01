@@ -5714,8 +5714,10 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let root_s = root.to_string_lossy().into_owned();
 
-        let now = chrono::Utc::now().timestamp();
-        let current = now.div_euclid(60) * 60;
+        // Keep synthetic rows inside the request window and away from ET DST
+        // transitions: LS wall-clock labels cannot distinguish the fall fold.
+        let fixture_date = us_session::shift_yyyymmdd(&us_session::today_local_yyyymmdd(), -1);
+        let current = us_session::local_yyyymmdd_hhmmss_to_epoch(&fixture_date, "120000");
         let boundary = current - 120;
         let mode = Arc::new(std::sync::Mutex::new("corrected"));
         let calls = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
