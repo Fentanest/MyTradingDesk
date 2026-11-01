@@ -732,11 +732,12 @@ async fn read_owned<P: provider::Provider>(
             discard(&path)?;
             response.discarded = true;
             saved = None;
-            // LIVE5-R1: a wider stock D query already read a complete fresh
+            // LIVE5-R1/W9: a wider KR stock/index D query read a complete fresh
             // replacement, including changed overlap/rights. Discard the old
             // snapshot but do not repeat that same full provider walk. A tail
             // or interrupted read still requires the existing full refetch.
-            if !(stock_daily && query.from <= request.from && query.to >= request.to
+            let kr_daily = request.key.market == "kr" && request.key.timeframe == "D";
+            if !(kr_daily && query.from <= request.from && query.to >= request.to
                 && batch.pending_before.is_none()) {
                 batch = match p.fetch(request, &mut calls).await {
                     Ok(b) => b,

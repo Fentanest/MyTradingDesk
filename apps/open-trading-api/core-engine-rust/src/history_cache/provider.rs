@@ -410,10 +410,10 @@ impl BrokerProvider {
             if index && minute {
                 break;
             }
-            // The index endpoint caps W at 50 rows. Advancing by the requested
-            // 365-day window skipped 2–3 supplied weeks on every page. Advance
-            // from the oldest actually returned period, not the requested FROM.
-            if stock_daily {
+            // Index D also caps output at 50 rows: a 90-calendar-day window
+            // can contain more. Advance from the oldest supplied date so the
+            // older rows of that window are not skipped. W/M/Y stay separate.
+            if stock_daily || (index && r.key.timeframe == "D") {
                 let Some(oldest) = oldest_period else {
                     // This whole requested page was empty, not a missing
                     // arbitrary 90-day slice. Continue only if page-bounded.
