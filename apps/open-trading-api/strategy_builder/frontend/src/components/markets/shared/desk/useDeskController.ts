@@ -488,6 +488,11 @@ export function useDeskController(
     livePrice,
     liveRate,
     livePriceLabel,
+    // Measurement only: describe the value actually adopted by the header.
+    priceEvidence: selectedQuote ? {
+      code: selectedQuote.code, axis: selectedQuote.axis, source: selectedQuote.source,
+      value: selectedQuote.price, observedAt: selectedQuote.observedAt, receivedAt: selectedQuote.ts,
+    } : { code: matched?.code ?? null, axis: null, source: "watchlist", value: livePrice },
     eventPrice,
     orderController,
     quoteSlot,

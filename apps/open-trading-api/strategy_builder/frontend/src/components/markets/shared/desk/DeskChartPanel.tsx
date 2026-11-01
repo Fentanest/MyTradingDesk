@@ -814,8 +814,15 @@ function DeskChartPanelImpl({
           .map((series) => series.data().map((point) => ({ time: point.time, value: "value" in point ? point.value : null })));
       canvas.dataset.deskMa5RenderedSegments = JSON.stringify(linePoints("ma5", L.ma5));
       canvas.dataset.deskRsiRenderedSegments = JSON.stringify(linePoints("rsi", L.rsi));
+      // Bind diagnostics to the series after setData, never to a label alone.
+      canvas.dataset.deskCandlesApplied = JSON.stringify({
+        code: instrument.code, session: selectedSession, timeframe, phase: status.phase,
+        generation: Number(canvas.dataset.deskCandlesGeneration ?? 0) + 1,
+        at: Date.now(), count: candleRef.current.data().length,
+      });
+      canvas.dataset.deskCandlesGeneration = String(Number(canvas.dataset.deskCandlesGeneration ?? 0) + 1);
     }
-  }, [historyKey, formingRender, ind, rs, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id]);
+  }, [historyKey, formingRender, ind, rs, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id, instrument.code, selectedSession, status.phase]);
 
   /* ── 라이브 틱 → 진행 중인 봉만 갱신 ──────────────────────────────────
    * 체결이 들어올 때마다 진행 중인 봉의 종가를 옮기고 고가/저가를 넓힌다.

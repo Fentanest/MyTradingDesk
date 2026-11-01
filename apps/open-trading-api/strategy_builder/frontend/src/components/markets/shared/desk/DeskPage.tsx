@@ -289,6 +289,7 @@ export default function DeskPage({
           <span
             className="ds-data-md ds-desk-symbol-meta"
             data-desk-selected-code={selected}
+            data-desk-selected-session={session}
             style={{ color: "var(--ds-ink-muted)" }}
           >
             {selected} · {P.id === "us"
@@ -302,6 +303,7 @@ export default function DeskPage({
               <span
                 className={`ds-data-lg ${deskDirClass(liveRate)}`}
                 data-desk-current-price=""
+                data-desk-price-evidence={JSON.stringify(controller.priceEvidence)}
                 style={{ fontWeight: 700 }}
               >
                 {P.price(livePrice)}
