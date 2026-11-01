@@ -46,7 +46,7 @@ test("P8-T4-F1: 잔고 성공 뒤 재조회 실패는 이전 잔고와 마지막
   const liveSource = source("live/useDeskLiveData.ts");
   const fail = find(liveSource, (n) => ts.isVariableDeclaration(n) && n.name.getText(liveSource) === "fail");
   const failAccount = execute(`const ${fail.getText(liveSource)}; return fail;`, {
-    useCallback: (fn: unknown) => fn, rules: { intradayTodayMode: false }, errorMessage,
+    useCallback: (fn: unknown) => fn, adapter: { market: "kr" }, rules: { intradayTodayMode: false }, errorMessage,
     setStatus: (update: (prev: typeof status) => typeof status) => { status = update(status); },
     setOverlay: (update: (prev: DeskLiveOverlay) => DeskLiveOverlay) => { overlay = update(overlay); },
   }) as (domain: string, error: unknown) => void;
@@ -79,8 +79,8 @@ test("P8-T4-F1: success available:false 오류는 유효한 회원사 입력에�
   const render = (data: InvestorRestData, query: string) => {
     const component = execute(`${card.getText(rest)}; return InvestorRestCard;`, {
       useState: () => [{ data }, () => {}], useEffect() {}, DeskEmptyCard,
-    }) as React.ComponentType<{ surface: string; title: string; query: string; theme: "light" }>;
-    return renderToStaticMarkup(React.createElement(component, { surface: "member-daily", title: "회원사 종목매매동향", query, theme: "light" }));
+    }) as React.ComponentType<{ surface: string; title: string; query: string; theme: "light"; enabled: boolean }>;
+    return renderToStaticMarkup(React.createElement(component, { surface: "member-daily", title: "회원사 종목매매동향", query, theme: "light", enabled: true }));
   };
   // This is the data stored after the success envelope; useEffect is suppressed.
   const data = { available: false, unavailable_reason: "KIS client is unavailable", columns: [], rows: [] };
