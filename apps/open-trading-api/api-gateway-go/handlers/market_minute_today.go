@@ -95,7 +95,14 @@ func todayQuery(raw string) (string, bool, error) {
 		return "", false, nil
 	}
 	for k, v := range q {
-		if (k != "market" && k != "period" && k != "window") || len(v) != 1 || v[0] == "" {
+		controlledField := false
+		for _, field := range minuteFields {
+			if k == field {
+				controlledField = true
+				break
+			}
+		}
+		if (k != "market" && k != "period" && k != "window" && !controlledField) || len(v) != 1 || v[0] == "" {
 			return "", true, fmt.Errorf("today query permits market/period/window once")
 		}
 	}
@@ -752,7 +759,7 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 	}
 	now := lastKnownNow(d)
 	date := now.In(kstZone).Format("20060102")
-	r, fetchError := fetchChartCache(d, code, venueForMarket(session), "3m", date, date, false, now)
+	r, fetchError := fetchChartCacheContext(minuteContext(c), d, code, venueForMarket(session), "3m", date, date, false, now)
 	payload := chartCachePayload(r, fetchError, venueForMarket(session), "3m", chartCacheMinutes(r))
 	payload["trading_date"] = now.In(kstZone).Format("2006-01-02")
 	for key, value := range cacheTodayDisplay(d, session, now, r, fetchError) {

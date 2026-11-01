@@ -18,7 +18,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -328,6 +330,13 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		if err != nil {
 			return nil, nil, err
 		}
+		if guard, ok := ctx.Value(historySendKey{}).(historySendControl); ok && history {
+			req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					log.Printf("minute-control request_id=%q event=business_write_completed at_ms=%d", guard.id, time.Now().UnixMilli())
+				}
+			}}))
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("authorization", "Bearer "+token)
 		req.Header.Set("appkey", appKey)
@@ -355,7 +364,12 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 				return nil, nil, err
 			}
 		}
-		resp, err := httpClient.Do(req)
+		var resp *http.Response
+		if guard, ok := ctx.Value(historySendKey{}).(historySendControl); ok && history {
+			resp, err = guard.send(func() (*http.Response, error) { return httpClient.Do(req) })
+		} else {
+			resp, err = httpClient.Do(req)
+		}
 		if err != nil {
 			c.metrics.observeFailure(origin, mode, method, path, trID, "transport", time.Since(startedAt))
 			c.observeCredential(owner.CredentialLabel(), "business", "transport_failure")
@@ -609,4 +623,16 @@ func extractMsgCD(body []byte) string {
 		return ""
 	}
 	return payload.MsgCD
+}
+
+// Only the controlled minute history owner installs this transport barrier.
+type historySendKey struct{}
+type historySendGuard func(func() (*http.Response, error)) (*http.Response, error)
+type historySendControl struct {
+	id   string
+	send historySendGuard
+}
+
+func WithHistorySendGate(ctx context.Context, id string, guard func(func() (*http.Response, error)) (*http.Response, error)) context.Context {
+	return context.WithValue(ctx, historySendKey{}, historySendControl{id, historySendGuard(guard)})
 }

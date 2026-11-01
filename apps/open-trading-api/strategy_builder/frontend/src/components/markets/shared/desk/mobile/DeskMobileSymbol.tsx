@@ -216,13 +216,13 @@ export function DeskMobileSymbol({
             <button type="button" className="ds-icon-btn" onClick={onBack} aria-label="관심 종목으로 돌아가기"><ArrowLeft className="ds-icon ds-icon--md" /></button>
             <div className="ds-stack" style={{ gap: 0, minWidth: 0 }}>
               <strong className="ds-prose-title">{active?.name ?? controller.selected ?? "종목 선택"}</strong>
-              <span className="ds-data-sm" data-desk-selected-code={controller.selected}>{controller.selected || "―"} · {P.id === "us" ? `${usExchangeLabel(active?.exchange) ?? "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
+              <span className="ds-data-sm" data-desk-selected-code={controller.selected} data-desk-selected-session={controller.session}>{controller.selected || "―"} · {P.id === "us" ? `${usExchangeLabel(active?.exchange) ?? "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
             </div>
             <div className="ds-topbar-spacer" />
             <button type="button" className={`ds-badge ds-direction-info ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>조회 {controller.liveDomains.length}/{controller.domains.length}</button>
           </div>
           <div className="ds-desk-mobile-price-row">
-            <strong className={`ds-desk-mobile-price ${deskDirClass(controller.liveRate ?? 0)}`} data-desk-current-price="">{controller.livePrice == null ? "―" : P.price(controller.livePrice)}</strong>
+            <strong className={`ds-desk-mobile-price ${deskDirClass(controller.liveRate ?? 0)}`} data-desk-current-price="" data-desk-price-evidence={JSON.stringify(controller.priceEvidence)}>{controller.livePrice == null ? "―" : P.price(controller.livePrice)}</strong>
             {controller.liveRate == null && controller.livePriceLabel ? <span className="ds-badge ds-badge--muted" data-desk-price-source="">{controller.livePriceLabel}</span> : <span className={`ds-badge ${controller.liveRate == null ? "ds-badge--muted" : controller.liveRate > 0 ? "ds-badge--up" : controller.liveRate < 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{controller.liveRate == null ? (controller.livePrice != null ? "등락률 없음" : controller.quoteSlot.phase === "pending" ? "시세 대기" : controller.quoteSlot.phase === "failed" ? "시세 조회 실패" : "시세 없음") : `${controller.liveRate > 0 ? "▲" : controller.liveRate < 0 ? "▼" : "―"} ${Math.abs(controller.liveRate).toFixed(2)}%`}</span>}
             {controller.liveRate != null && controller.livePriceLabel ? <span className="ds-data-sm" data-desk-price-source="">{controller.livePriceLabel}</span> : null}
             <VIBadge vi={activeVIs.get(controller.selected)} unverified={viUnverified} />

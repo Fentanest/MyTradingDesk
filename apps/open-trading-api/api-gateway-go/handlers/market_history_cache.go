@@ -163,7 +163,11 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 		To      string        `json:"to"`
 		AsOf    string        `json:"as_of"`
 		MinBars int           `json:"min_bars"`
-	}{key, start.Format("2006-01-02"), end.Format("2006-01-02"), now.UTC().Format(time.RFC3339), 1}
+		Control *minuteWire   `json:"control,omitempty"`
+	}{key, start.Format("2006-01-02"), end.Format("2006-01-02"), now.UTC().Format(time.RFC3339), 1, nil}
+	if entry, ok := ctx.Value(minuteContextKey{}).(*minuteEntry); ok {
+		input.Control = &entry.wire
+	}
 	body, _ := json.Marshal(input)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
 	if err != nil {

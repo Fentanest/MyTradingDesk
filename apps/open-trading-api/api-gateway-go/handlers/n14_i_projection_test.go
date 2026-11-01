@@ -584,7 +584,7 @@ func TestSplitP3M1F2LatestCloseCallVolume(t *testing.T) {
 	}))
 	defer server.Close()
 	dto, ok, reason := lastKnownDailyCloseDTO(&Deps{RustEngine: server.URL}, "kr", "krx", "005930", "", "", at)
-	if !ok || reason != "" || dto.Price == nil || *dto.Price != 34 || dto.PriceDate != "2026-09-18" || calls != 2 || pages != 1 || minuteCalls != 1 {
+	if !ok || reason != "" || dto.Price == nil || *dto.Price != 34 || dto.PriceDate != "2026-09-18" || calls != 1 || pages != 1 || minuteCalls != 0 {
 		t.Fatalf("latest close=%+v ok=%v reason=%s requests=%d KIS pages=%d", dto, ok, reason, calls, pages)
 	}
 	t.Logf("latest close: cache requests=%d, cold KIS 90-date pages=%d (baseline 82)", calls, pages)

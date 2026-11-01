@@ -58,9 +58,10 @@ export interface OverseasTrendWatchlistData {
   entries: OverseasWatchlistEntry[];
 }
 
-export async function getDomesticTrendWatchlist() {
+export async function getDomesticTrendWatchlist(options?: ApiRequestOptions) {
   return apiGet<ApiResponse<DomesticTrendWatchlistData>>(
     "/api/markets/watchlists/domestic",
+    options,
   );
 }
 

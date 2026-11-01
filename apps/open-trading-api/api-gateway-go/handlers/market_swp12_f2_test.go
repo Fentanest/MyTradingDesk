@@ -102,8 +102,12 @@ func f2JSON(t *testing.T, app *fiber.App, path string) (int, map[string]any) {
 	return resp.StatusCode, out
 }
 
+// W6: the official bootstrap close is independent of unavailable or different minute evidence.
 func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
 	day := time.Date(2026, 10, 20, 0, 0, 0, 0, kstZone)
+	minuteCalls := 0
+	quotedEvidence := false
+	actual := "2026-10-20T06:30:17Z"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Key  chartCacheKey
@@ -112,7 +116,16 @@ func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&in)
 		bars, health := []chartCacheBar{}, "unverified"
 		if in.Key.Timeframe == "D" {
-			bars = []chartCacheBar{f1Bar(time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), 1125000)}
+			current := f1Bar(time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), 1125000)
+			if quotedEvidence {
+				current.QuotedAt = &actual
+			}
+			bars = []chartCacheBar{f1Bar(time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC), 1100000), current}
+			health = "healthy"
+		} else if in.Key.Timeframe == "30m" {
+			// Even usable minute evidence with a different price is not a bootstrap prerequisite.
+			minuteCalls++
+			bars = []chartCacheBar{f1Bar(day.Add(15*time.Hour+30*time.Minute), 1155000)}
 			health = "healthy"
 		}
 		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Verified: health == "healthy", Health: health, Bars: bars})
@@ -123,6 +136,7 @@ func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
 	app.Get("/prices", marketRedisPrices(deps))
 	app.Get("/price/:code", marketQuotePriceLSFirst(deps))
 	for _, minutes := range []int{931, 1380, 1860} {
+		quotedEvidence = minutes == 1380
 		now := day.Add(time.Duration(minutes) * time.Minute)
 		deps.OrderAuthority.Now = func() time.Time { return now }
 		for _, path := range []string{"/prices?codes=009150", "/price/009150?x=1"} {
@@ -132,8 +146,18 @@ func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
 				row = out["quotes"].([]any)[0]
 			}
 			v := row.(map[string]any)
-			if status != 200 || v["price"] != float64(1125000) || v["source"] != "daily_close_full" || v["stale_reason"] != "regular_close_unavailable" || v["daily_close_reason"] != "regular_close_unavailable" || v["price_date"] != "2026-10-20" || v["quoted_at"] != nil || v["observed_at"] != nil || v["display_only"] != true {
+			if status != 200 || v["price"] != float64(1125000) || v["source"] != "daily_close" || v["stale_reason"] != "official_daily_close" || (v["daily_close_reason"] != nil && v["daily_close_reason"] != "") || v["price_date"] != "2026-10-20" || v["observed_at"] != nil || v["durable_at"] != nil || v["kind"] != "snapshot" || v["display_only"] != true {
 				t.Fatal(out)
+			}
+			if (quotedEvidence && v["quoted_at"] != actual) || (!quotedEvidence && v["quoted_at"] != nil) || v["change"] != float64(25000) || v["previous_close"] != float64(1100000) || v["query_failed"] != false || minuteCalls != 0 {
+				t.Fatal("official D DTO/minute request contract", out, minuteCalls)
+			}
+			rate := v["change_pct"]
+			if rate == nil {
+				rate = v["change_rate"]
+			}
+			if rate != float64(25000)/1100000*100 {
+				t.Fatal("previous close was not derived from the same D response", out)
 			}
 		}
 	}

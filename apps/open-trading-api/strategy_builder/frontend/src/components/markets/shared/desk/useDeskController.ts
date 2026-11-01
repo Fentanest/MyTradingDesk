@@ -11,7 +11,7 @@ import { mergeDeskOrderbook } from "./live/orderbook";
  * 병합 우선순위를 이곳에 모아 두 셸이 서로 다른 시장 문맥을 만들지 않게 한다.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ViewportMode } from "@/hooks/useViewportMode";
 import { usSessionDeskId } from "@/components/markets/shared/us-session";
 import {
@@ -51,6 +51,9 @@ const MISSING_DOMAIN_MARK = "이 시장은 지원하지 않습니다";
 
 function toSlotStatus(s: DeskLiveDomainStatus | undefined): DeskSlotStatus {
   if (!s) return { phase: "pending" };
+  if (s.empty) return { phase: "empty" };
+  if (s.idle) return { phase: "idle" };
+  if (s.loading) return { phase: "pending", reason: "조회 중" };
   if (s.origin === "live") return { phase: "live", reason: s.error };
   if (!s.error) return { phase: "pending" };
   return s.error.includes(MISSING_DOMAIN_MARK)
@@ -85,12 +88,18 @@ export function useDeskController(
 ) {
   const presentation = presentationForMarket(market);
   const rules = deskLiveAdapterFor(presentation.id).rules;
-  const [selected, setSelected] = useState(initialCode);
+  const minuteIntent = useRef(0);
+  const [selected, setSelectedState] = useState(initialCode);
+  const setSelected = useCallback((value:string)=>{minuteIntent.current=performance.now();setSelectedState(value);},[]);
   const [selectedExchange, setSelectedExchange] = useState<AuthorityExchange | null>(null);
   useEffect(() => { if (initialCode) setSelected(initialCode); }, [initialCode]);
   const [tab, setTab] = useState<DeskTabId>("chart");
-  const [timeframe, setTimeframe] = useState("D");
-  const [session, setSession] = useState(() => rules.initialSession(presentation.defaultSession));
+  const [entryVisible, setEntryVisible] = useState(viewportMode !== "mobile");
+  useEffect(() => { setEntryVisible(viewportMode !== "mobile"); }, [viewportMode]);
+  const [timeframe, setTimeframeState] = useState("D");
+  const setTimeframe = useCallback((value:string)=>{minuteIntent.current=performance.now();setTimeframeState(value);},[]);
+  const [session, setSessionState] = useState(() => rules.initialSession(presentation.defaultSession));
+  const setSession = useCallback((value:string)=>{minuteIntent.current=performance.now();setSessionState(value);},[]);
   const [feedEnabled, setFeedEnabled] = useState(true);
   const [filterVisible, setFilterVisible] = useState(false);
   const [filter, setFilter] = useState("");
@@ -198,6 +207,8 @@ export function useDeskController(
     status,
     live,
     selectIntradayHistoryDate,
+    entry,
+    reportEntryDisplay,
     reportCandleAuthorityBlocked,
     checkOrders,
   } = useDeskLiveData({
@@ -206,6 +217,9 @@ export function useDeskController(
     session,
     timeframe,
     enabled: feedEnabled,
+    tab,
+    entryVisible,
+    minuteIntentAt: minuteIntent.current,
     viewportMode,
     usAuthority: authority,
   });
@@ -431,10 +445,10 @@ export function useDeskController(
               ? "○"
               : domainSlot.phase === "failed"
                 ? "✕"
-                : domainSlot.phase === "unsupported"
+                : ["unsupported", "idle", "empty"].includes(domainSlot.phase)
                   ? "—"
                   : "…";
-          const what =
+          const what = domainSlot.phase === "idle" ? "미조회" : domainSlot.phase === "empty" ? "자료 없음" :
             domainSlot.phase === "live"
               ? "라이브"
               : domainSlot.phase === "failed"
@@ -488,6 +502,16 @@ export function useDeskController(
     livePrice,
     liveRate,
     livePriceLabel,
+    entry,
+    reportEntryDisplay,
+    setEntryVisible,
+    // Measurement only: describe the value actually adopted by the header.
+    priceEvidence: selectedQuote ? {
+      code: selectedQuote.code, axis: selectedQuote.axis, source: selectedQuote.source,
+      value: selectedQuote.price, observedAt: selectedQuote.observedAt, receivedAt: selectedQuote.ts,
+    } : { code: matched?.code ?? null,
+      axis: presentation.id === "kr" && entry.quote === "display" && livePrice === entry.quoteValue ? session : null,
+      source: presentation.id === "kr" && entry.quote === "display" && livePrice === entry.quoteValue ? "quote" : "watchlist", value: livePrice },
     eventPrice,
     orderController,
     quoteSlot,

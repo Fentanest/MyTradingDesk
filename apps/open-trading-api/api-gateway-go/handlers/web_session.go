@@ -34,6 +34,8 @@ const (
 // WebSession state is protected by the store lock. Stream consumers retain a
 // store-backed handle, never a Fiber Ctx. Open streams count as continuous use.
 type WebSession struct {
+	minuteOwner     string
+	minuteAnchors   map[string]time.Time
 	ExpiresAt       time.Time
 	lastUsed        time.Time
 	createdAt       time.Time
@@ -291,6 +293,24 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 		s.prune(s.now())
 		if session := s.sessions[sha256.Sum256([]byte(id))]; present && session != nil {
 			s.renewCookie(c, id, session)
+			if session.minuteOwner == "" {
+				session.minuteOwner = minuteID()
+			}
+			anchor := minuteID()
+			now := s.now()
+			if session.minuteOwner == "" || anchor == "" {
+				return webSessionError(c, 503, "web_auth_unavailable")
+			}
+			if session.minuteAnchors == nil {
+				session.minuteAnchors = map[string]time.Time{}
+			}
+			for id, stamp := range session.minuteAnchors {
+				if now.Sub(stamp) > 20*time.Second {
+					delete(session.minuteAnchors, id)
+				}
+			}
+			session.minuteAnchors[anchor] = now
+			result["time_anchor"] = fiber.Map{"anchor_id": anchor, "server_ms": now.UnixMilli()}
 			result["authenticated"] = true
 			result["expires_at"] = session.expiry().UTC().Format(time.RFC3339)
 			return c.JSON(result)

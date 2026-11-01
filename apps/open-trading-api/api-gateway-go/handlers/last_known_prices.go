@@ -186,7 +186,45 @@ func lastKnownDailyCloseDTO(d *Deps, market, axis, code, exchange, requireDate s
 }
 
 func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
-	return cachedLastKnownDailyCloseDTO(ctx, d, nil, market, axis, code, exchange, requireDate, now)
+	if market != "kr" || axis != "krx" {
+		return cachedLastKnownDailyCloseDTO(ctx, d, nil, market, axis, code, exchange, requireDate, now)
+	}
+	// Bootstrap only: the verified official J daily close is already the display price.
+	// Portfolio callers retain the cached assembly and its separate minute evidence below.
+	date, price, bars, reason := (*projectionCloseCache)(nil).confirmed(ctx, d,
+		portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, "J",
+		now.In(kstZone).Format("2006-01-02"), requireDate, false, now)
+	if reason != "" {
+		return lastKnownPriceDTO{}, false, reason
+	}
+	if requireDate != "" && date != requireDate {
+		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
+	}
+	result := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis,
+		Price: &price, Source: "daily_close", PriceDate: date, StaleReason: "official_daily_close", DisplayOnly: true}
+	day, _ := time.Parse("2006-01-02", date)
+	var previousTs int64
+	var previousClose float64
+	for _, bar := range bars {
+		if bar.State != "Closed" || bar.Settlement <= 0 || bar.Settlement > now.Unix() || bar.Candle.Ts%86400 != 0 {
+			continue
+		}
+		if bar.Candle.Ts == day.Unix() && bar.QuotedAt != nil {
+			trade, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt)
+			if err == nil && trade.In(kstZone).Format("2006-01-02") == date && !trade.After(now) {
+				result.QuotedAt = bar.QuotedAt
+			}
+		}
+		if bar.Candle.Ts < day.Unix() && bar.Candle.Ts > previousTs && bar.Candle.Close > 0 {
+			previousTs, previousClose = bar.Candle.Ts, bar.Candle.Close
+		}
+	}
+	if previousClose > 0 {
+		change := price - previousClose
+		rate := change / previousClose * 100
+		result.Change, result.ChangePct, result.PreviousClose = &change, &rate, &previousClose
+	}
+	return result, true, ""
 }
 
 func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectionCloseCache, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
@@ -539,18 +577,32 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
 	return c.JSON(fiber.Map{"market": market, "quote_axis": axis, "orderbooks": out, "query_failed": failed})
 }
 
+func bootstrapDailyCloseAfter(candidate, current lastKnownPriceDTO) bool {
+	if (candidate.Source == "daily_close") != (current.Source == "daily_close") {
+		if candidate.PriceDate != current.PriceDate {
+			return candidate.PriceDate > current.PriceDate
+		}
+		return candidate.Source == "daily_close"
+	}
+	return lastKnownDTOAfter(candidate, current)
+}
+
 func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code string, live marketdata.Quote, now time.Time) lastKnownPriceDTO {
 	dailyCloseEligible, requireDate, policyKnown := lastKnownDailyClosePolicy(d, market, axis, now)
 	if !policyKnown {
 		dailyCloseEligible = false
 	}
 	var selected *lastKnownPriceDTO
+	after := lastKnownDTOAfter
 	dailyCloseReason := ""
 	if dailyCloseEligible {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, axis, code, "", requireDate, now)
 		dailyCloseReason = reason
 		if ok {
 			selected = &value
+			if market == "kr" && axis == "krx" {
+				after = bootstrapDailyCloseAfter
+			}
 		}
 	}
 	if live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, axis) {
@@ -560,7 +612,7 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 			value.Source = "feed_snapshot"
 			value.StaleReason = "last_observation"
 		}
-		if selected == nil || lastKnownDTOAfter(value, *selected) {
+		if selected == nil || after(value, *selected) {
 			selected = &value
 		}
 	}
@@ -572,7 +624,7 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 		if found {
 			durable, valid := lastKnownRecordDTO(record)
 			if valid {
-				if selected == nil || lastKnownDTOAfter(durable, *selected) {
+				if selected == nil || after(durable, *selected) {
 					selected = &durable
 				}
 			}

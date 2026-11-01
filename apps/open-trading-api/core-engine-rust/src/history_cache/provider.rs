@@ -174,7 +174,7 @@ impl BrokerProvider {
         calls: &mut usize,
     ) -> std::result::Result<Value, Failure> {
         reserve(calls)?;
-        let response = self
+        let request = self
             .http
             .get(format!(
                 "{}/internal/candle-ingestion/history-cache/{}",
@@ -196,8 +196,9 @@ impl BrokerProvider {
                 ("to", &end.format("%Y%m%d").to_string()),
                 ("time", at),
                 ("adjusted", if r.key.adjusted { "true" } else { "false" }),
-            ])
-            .send()
+            ]);
+        let request=if let Ok(c)=super::control::CURRENT.try_with(Clone::clone) {request.query(&c)} else {request};
+        let response=request.send()
             .await
             .map_err(|_| Failure::query())?;
         if !response.status().is_success() {
