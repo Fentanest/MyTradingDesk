@@ -129,7 +129,7 @@ if ! (cd "${ROOT}/apps/open-trading-api/core-engine-rust" && \
 fi
 "${TEST_PYTHON}" "${ROOT}/scripts/check-validation-warning-baseline.py" \
   --manifest "${BASELINE_MANIFEST}" --tool cargo-clippy \
-  --input "${validation_tmp}/cargo-clippy.jsonl"
+  --input /dev/stdin < "${validation_tmp}/cargo-clippy.jsonl"
 
 run_step "N17 writer authority 실제 Redis 경계" \
   bash "${ROOT}/scripts/check-writer-authority.sh"
@@ -158,7 +158,7 @@ if [[ ${ruff_status} -gt 1 ]]; then
 fi
 "${TEST_PYTHON}" "${ROOT}/scripts/check-validation-warning-baseline.py" \
   --manifest "${BASELINE_MANIFEST}" --tool ruff \
-  --input "${validation_tmp}/ruff.json"
+  --input /dev/stdin < "${validation_tmp}/ruff.json"
 
 # STOP5 ⑤: Ruff UP/I 위반은 (파일·규칙·코드 문맥 해시) 단위로 동결하고 baseline 에
 # 없는 새 위반만 실패한다. 재생성은 같은 검사기의 --write-baseline. TradingAgents 의
@@ -185,7 +185,7 @@ for ruff_upi_package in "${ruff_upi_packages[@]}"; do
   "${TEST_PYTHON}" "${ROOT}/scripts/check-validation-warning-baseline.py" \
     --manifest "${BASELINE_MANIFEST}" --tool ruff-upi \
     --package "${ruff_upi_package}" --source-root "${ROOT}/${ruff_upi_package}" \
-    --input "${ruff_upi_output}" --check
+    --input /dev/stdin --check < "${ruff_upi_output}"
 done
 
 typescript_packages=(
