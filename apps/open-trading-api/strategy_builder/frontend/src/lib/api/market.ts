@@ -1,3 +1,4 @@
+import { controlledMinuteRead } from "./minute-control";
 import { apiGetIntraday, type IntradayCarrier } from "./intraday-http";
 /**
  * Market API
@@ -947,6 +948,7 @@ export async function getMinuteCandles(
   intervalMinutes: number,
   limit: number = MINUTE_CANDLES_DEEP_LIMIT,
   options?: ApiRequestOptions,
+  startedAt?: number,
 ): Promise<MinuteCandlesResponse> {
   const params = new URLSearchParams({
     market,
@@ -954,11 +956,10 @@ export async function getMinuteCandles(
     limit: `${Math.max(1, Math.floor(limit))}`,
   });
   type Wire = Omit<MinuteCandlesResponse, "persistenceCoverage" | "aftermarket_support"> & { persistence_coverage?: unknown; aftermarket_support?: unknown };
-  const response = await apiGetIntraday<Wire>(
-    `/api/markets/realtime/minute-candles/${stockCode}?${params.toString()}`,
-    {symbol:stockCode,market:"KR",source_period:params.get("period")!},
-    options,
-  );
+  const url=`/api/markets/realtime/minute-candles/${stockCode}?${params.toString()}`;
+  const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,
+    {symbol:stockCode,market:"KR",source_period:params.get("period")!},requestOptions);
+  const response=startedAt==null ? await read(url,options) : await controlledMinuteRead(url,options,startedAt,read);
   return {
     ...response,
     aftermarket_support: decodeAftermarketSupport(response.aftermarket_support),
@@ -1131,10 +1132,10 @@ export function getAuctionIndication(codes: string[], market: SessionQuoteMarket
 
 // Keep the server calendar window and cache continuity without claiming the
 // retired store/feed evidence envelope.
-export async function getTodayHistoryCacheMinutes(stockCode: string, market: SessionQuoteMarket, options?: ApiRequestOptions) {
-  return apiGetIntraday<MinuteCandlesResponse & { trading_date: string; as_of: string; continuity?: {ts: number; state: string}[] | null }
-    & Partial<Pick<TodayMinuteResponse, "window" | "execution_windows" | "window_status" | "coverage_status">>>(
-    `/api/markets/realtime/minute-candles/${stockCode}?${new URLSearchParams({market,period:"3m",window:"today"})}`,
-    {symbol:stockCode,market:"KR"}, options,
-  );
+export async function getTodayHistoryCacheMinutes(stockCode: string, market: SessionQuoteMarket, options?: ApiRequestOptions, startedAt?: number) {
+  type Wire=MinuteCandlesResponse & { trading_date: string; as_of: string; continuity?: {ts: number; state: string}[] | null }
+    & Partial<Pick<TodayMinuteResponse, "window" | "execution_windows" | "window_status" | "coverage_status">>;
+  const url=`/api/markets/realtime/minute-candles/${stockCode}?${new URLSearchParams({market,period:"3m",window:"today"})}`;
+  const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,{symbol:stockCode,market:"KR"},requestOptions);
+  return startedAt==null ? read(url,options) : controlledMinuteRead(url,options,startedAt,read);
 }

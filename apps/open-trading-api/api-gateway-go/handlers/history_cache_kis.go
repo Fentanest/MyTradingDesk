@@ -4,11 +4,13 @@ package handlers
 // chart tuples share the existing ingestion pacing/PROD collection allowance
 // and token-issuance flock. No caller-supplied TR, path, credential or retry.
 import (
+	"context"
 	"net/http"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 )
 
 const historyIndexDailyPath = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
@@ -16,6 +18,16 @@ const historyIndexMinutePath = "/uapi/domestic-stock/v1/quotations/inquire-time-
 
 func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
+		entry, controlErr := internalMinute(c)
+		if controlErr != nil {
+			return errJSON(c, 408, "minute request ended")
+		}
+		var callContext context.Context
+		if entry != nil {
+			callContext = kis.WithHistorySendGate(entry.ctx, entry.wire.RequestID, entry.send)
+		} else {
+			callContext = c.Context()
+		}
 		symbol, axis, period := c.Params("symbol"), c.Query("axis"), c.Query("period")
 		from, to, at, adjusted := c.Query("from"), c.Query("to"), c.Query("time", "235959"), c.Query("adjusted")
 		// KIS official inquire_index_price: 0001 KOSPI, 1001 KOSDAQ, 2001 KOSPI200.
@@ -68,7 +80,7 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 		if d == nil || d.KIS == nil {
 			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history client unavailable")
 		}
-		raw, _, err := d.KIS.CallWithHeadersLimitBeforeSend(auth.WithKISOrigin(c.Context(), "history_cache"), "default", "prod", http.MethodGet, path, tr, q, nil, nil, 1, nil)
+		raw, _, err := d.KIS.CallWithHeadersLimitBeforeSend(auth.WithKISOrigin(callContext, "history_cache"), "default", "prod", http.MethodGet, path, tr, q, nil, nil, 1, nil)
 		if err != nil {
 			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history query failed")
 		}

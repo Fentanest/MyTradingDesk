@@ -34,6 +34,17 @@ const CHECKING: WebSessionView = { state: "checking" };
 
 let view: WebSessionView = CHECKING;
 let generation = 0;
+export type MinuteAnchor = { anchor_id: string; server_ms: number; m0: number; m1: number; origin: number };
+let minuteAnchor: MinuteAnchor | null = null;
+export async function getMinuteAnchor(): Promise<MinuteAnchor> {
+  const valid = () => minuteAnchor && minuteAnchor.origin === performance.timeOrigin && performance.now() >= minuteAnchor.m1 && performance.now() - minuteAnchor.m0 < 20000;
+  if (!valid()) {
+    await (trailing ?? inflight ?? checkWebSession());
+    if (!valid() && trailing) await trailing;
+  }
+  if (!valid() || !minuteAnchor) throw new Error("clock_unverified");
+  return minuteAnchor;
+}
 let reads = new AbortController();
 let inflight: Promise<void> | null = null;
 let trailing: Promise<void> | null = null;
@@ -154,6 +165,7 @@ export function clearWebSessionCaches(): void {
 
 /** 세대를 올려 진행 중 읽기·다단계 작업을 무효화하고 데이터 캐시를 지운다. */
 function invalidateWebSessionData(): void {
+  minuteAnchor = null;
   generation += 1;
   reads.abort();
   reads = new AbortController();
@@ -193,15 +205,21 @@ function parseExpiry(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-async function readStatus(): Promise<WebSessionView | null> {
+async function readStatus(): Promise<{ view: WebSessionView; anchor?: MinuteAnchor } | null> {
+  const m0=performance.now();
   const response = await fetch(STATUS_PATH, { method: "GET", cache: "no-store", credentials: "same-origin" });
   // 형식이 틀린 쿠키는 서버가 지우고 401 로 답한다. 그 쿠키의 세션은 없다.
-  if (response.status === 401) return { state: "ended", reason: "expired" };
+  if (response.status === 401) return { view: { state: "ended", reason: "expired" } };
   if (!response.ok) return null;
-  const body = (await response.json()) as { configured?: unknown; authenticated?: unknown; expires_at?: unknown };
+  const body = (await response.json()) as { configured?: unknown; authenticated?: unknown; expires_at?: unknown; time_anchor?: {anchor_id?:unknown;server_ms?:unknown} };
   if (typeof body?.authenticated !== "boolean") return null;
-  if (body.authenticated) return { state: "authenticated", expiresAt: parseExpiry(body.expires_at) };
-  return { state: "ended", reason: body.configured === false ? "unconfigured" : "expired" };
+  if (body.authenticated) {
+    const a=body.time_anchor,m1=performance.now();
+    const anchor=typeof a?.anchor_id==="string" && /^[a-f0-9]{32}$/.test(a.anchor_id) && Number.isSafeInteger(a.server_ms)
+      ? {anchor_id:a.anchor_id,server_ms:a.server_ms as number,m0,m1,origin:performance.timeOrigin} : undefined;
+    return {view:{state:"authenticated",expiresAt:parseExpiry(body.expires_at)},anchor};
+  }
+  return { view: {state: "ended", reason: body.configured === false ? "unconfigured" : "expired"} };
 }
 
 /**
@@ -230,8 +248,9 @@ function runCheck(loggedOutElsewhere: boolean): Promise<void> {
   const wasEnded = view.state === "ended";
   inflight = (async () => {
     let next: WebSessionView | null = null;
+    let anchor: MinuteAnchor | undefined;
     try {
-      next = await readStatus();
+      const result=await readStatus();next=result?.view??null;anchor=result?.anchor;
     } catch {
       next = null;
     }
@@ -260,6 +279,7 @@ function runCheck(loggedOutElsewhere: boolean): Promise<void> {
         }
         return;
       }
+      minuteAnchor = anchor ?? null;
       publish(next);
       scheduleExpiryCheck(next.expiresAt);
     }

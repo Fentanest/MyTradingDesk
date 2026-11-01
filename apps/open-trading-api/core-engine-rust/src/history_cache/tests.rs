@@ -2116,3 +2116,46 @@ async fn live4_f1_current_period_is_separate_from_confirmation() {
     assert_eq!(monday.state, PeriodState::Forming);
     assert!(monday.current_bar);
 }
+
+#[tokio::test]
+async fn wts_minute_control_midday_cancel_fences_pages_storage_and_owner() {
+    use axum::{extract::Query, routing::get, Router};
+    use serde_json::json;
+    use std::{collections::HashMap, future::poll_fn, task::Poll};
+    use std::future::Future;
+    let root=FixtureRoot::new();let mut r=request("3m");r.from=r.to;
+    let calls=Arc::new(AtomicUsize::new(0));let entered=Arc::new(tokio::sync::Notify::new());let release=Arc::new(tokio::sync::Notify::new());
+    let (count,seen,unblock)=(calls.clone(),entered.clone(),release.clone());
+    let app=Router::new().route("/internal/candle-ingestion/history-cache/:symbol",get(move |Query(q):Query<HashMap<String,String>>|{
+        let (count,seen,unblock)=(count.clone(),seen.clone(),unblock.clone());async move {
+            assert_eq!(q["owner_id"],"minute-owner");assert!(q.contains_key("deadline_ms"));
+            if count.fetch_add(1,Ordering::SeqCst)>0 {seen.notify_one();unblock.notified().await;}
+            Json(json!({"rt_cd":"0","output2":[{"stck_bsop_date":q["from"],"stck_cntg_hour":"120000","stck_oprc":"100","stck_hgpr":"101","stck_lwpr":"99","stck_prpr":"100","cntg_vol":"10"}]}))
+        }
+    }));
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider=BrokerProvider{http:provider::PAGE_HTTP.clone(),calendar:None,gateway:format!("http://{}",listener.local_addr().unwrap()),coordinator:None,deadline:None};
+    let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
+    let wire=|id:&str|{let now=Utc::now().timestamp_millis();control::Control{request_id:id.into(),owner_id:"minute-owner".into(),started_at_ms:now,deadline_ms:now+20_000}};
+    let c=wire("midday");
+    let work=control::controlled(c.clone(),read(root.root(),&r,&mut provider));tokio::pin!(work);
+    tokio::select!{_=entered.notified()=>{},result=&mut work=>panic!("read ended before page boundary: {result:?}")};
+    let (result,ack)=tokio::join!(&mut work,control::cancel(Json(c)));
+    assert!(result.is_err());assert!(ack.unwrap().0["cancelled"].as_bool().unwrap());
+    release.notify_one();tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst),2,"no page after cancellation ACK");
+    assert!(!root.path(&r.key).exists(),"partial date cannot be saved or promoted to no-trade");
+    let mut source=r.clone();source.key.timeframe="1m".into();
+    let mut full_provider=Fixture::new(vec![Ok(full(root.root(),&source))]);
+    let next=control::controlled(wire("independent"),read(root.root(),&r,&mut full_provider)).await.unwrap();
+    assert!(next.verified && next.health==Health::Healthy,"cancelled owner was not released");
+    // Cancel a waiter without touching the independent owner currently holding this key.
+    let owner=ownership::owner(root.root(),&r.key).unwrap();let guard=owner.lock().await;
+    let mut unused=Fixture::new(vec![]);let c=wire("waiter");
+    let waiting=control::controlled(c.clone(),read(root.root(),&r,&mut unused));tokio::pin!(waiting);
+    poll_fn(|cx|{assert!(waiting.as_mut().poll(cx).is_pending());Poll::Ready(())}).await;
+    let (result,ack)=tokio::join!(&mut waiting,control::cancel(Json(c)));assert!(result.is_err());assert!(ack.is_ok());drop(guard);
+    let c=wire("cancel-first");assert!(control::cancel(Json(c.clone())).await.is_ok());
+    assert!(control::controlled(c,async{panic!("cancel-first must never execute")}).await.is_err());
+    server.abort();
+}

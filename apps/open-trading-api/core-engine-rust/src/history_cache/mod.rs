@@ -7,6 +7,7 @@ mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
 mod ownership;
+pub(crate) mod control;
 mod finality;
 #[cfg(test)]
 mod tests;
@@ -273,7 +274,7 @@ pub(crate) async fn fetch(
         calendar: crate::wts_calendar::load(&state.data_root).ok(),
         gateway: state.gateway_internal_url.clone(),
         coordinator: provider::coordinator(),
-        deadline: None,
+        deadline: control::deadline(),
     };
     read(&state.data_root, request, &mut provider).await
 }
@@ -978,15 +979,17 @@ async fn read_owned<P: provider::Provider>(
 
 pub async fn api(
     State(state): State<Arc<crate::state::EngineState>>,
-    Json(request): Json<Request>,
+    Json(input): Json<control::HttpRequest>,
 ) -> Result<Json<Response>, (StatusCode, Json<serde_json::Value>)> {
+    let request=input.request();
     request.validate().map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"invalid history-cache request","message":"과거 시세 조회 조건을 확인해 주세요."})),
         )
     })?;
-    fetch(&state, &request).await.map(Json).map_err(|_| {
+    let result=if let Some(c)=input.control {control::run(&state,&request,c).await} else {fetch(&state,&request).await};
+    result.map(Json).map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({"error":"history_cache_unavailable","message":"과거 시세를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."})),

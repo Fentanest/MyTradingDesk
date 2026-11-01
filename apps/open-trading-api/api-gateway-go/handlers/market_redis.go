@@ -24,7 +24,8 @@ func RegisterMarketRedis(g fiber.Router, d *Deps) {
 	g.Get("/candles", capture.wrap("get", marketRedisCandles(d)))
 	g.Post("/candles/batch", capture.wrap("batch", marketRedisCandleBatch(d)))
 	// 분봉 상세차트: 과거=DB 캔들스토어 + 오늘=LS 피드 병합(KIS 미사용).
-	g.Get("/minute-candles/:code", marketMinuteCandles(d))
+	g.Get("/minute-candles/:code", controlledMinute(d, marketMinuteCandles(d)))
+	g.Post("/minute-candles/cancel", cancelMinute(d))
 	// 일/주/월/년봉 상세차트: 과거=DB 캔들스토어 + 오늘=LS t8451 미확정 봉.
 	// 무캐시 — /quote/daily의 6시간 캐시에 오늘 봉을 실으면 값이 얼어붙는다.
 	g.Get("/daily-candles/:code", marketDailyLiveCandles(d))

@@ -580,6 +580,7 @@ export type DeskLiveSnapshot = {
 /* ── 어댑터 계약 ───────────────────────────────────────────────────────── */
 
 export type DeskLiveContext = {
+  minuteStartedAt?: number;
   /** 선택 종목 코드(국장 6자리 / 미장 심볼). */
   code: string;
   session: DeskLiveSession;

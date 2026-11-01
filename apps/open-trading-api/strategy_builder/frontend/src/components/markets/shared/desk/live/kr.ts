@@ -673,6 +673,7 @@ async function fetchMinuteCandleSeries(
   minutes: number,
   limit?: number,
   signal?: AbortSignal,
+  startedAt?: number,
 ): Promise<KrAxisSeries> {
   let lastError: unknown = null;
   let lastEmptyNote: string | undefined;
@@ -682,7 +683,7 @@ async function fetchMinuteCandleSeries(
   for (const market of markets) {
     try {
       const response = await withDeskRequestTimeout(signal, (requestSignal) =>
-        getMinuteCandles(code, market, minutes, limit, { signal: requestSignal }),
+        getMinuteCandles(code, market, minutes, limit, { signal: requestSignal }, startedAt),
       );
       // 분봉에는 `error` 채널 자체가 없었다 — 코어엔진 타임아웃·비2xx·파싱 실패가
       // 전부 사유 없는 0행으로 나가서, 장애와 빈 축이 화면에서 완전히 같아 보였다.
@@ -783,6 +784,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       Number(minuteMatch[1]),
       ctx.candleLimit,
       ctx.signal,
+      ctx.minuteStartedAt,
     );
     return {
       overlay: {
@@ -1006,7 +1008,7 @@ function minuteLabelFromTs(tsSec: number): string {
 
 async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const code = normalizeDomesticStockCode(ctx.code);
-  const response = await getTodayHistoryCacheMinutes(code, ctx.session as "J" | "NX" | "UN", { signal: ctx.signal });
+  const response = await getTodayHistoryCacheMinutes(code, ctx.session as "J" | "NX" | "UN", { signal: ctx.signal }, ctx.minuteStartedAt);
   if (response.error) throw new Error(response.error);
   // A response without its server date/time cannot describe today's window.
   // Reject it before the late-response fence, which deliberately retains newer data.

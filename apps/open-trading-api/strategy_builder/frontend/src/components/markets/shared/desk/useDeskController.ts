@@ -11,7 +11,7 @@ import { mergeDeskOrderbook } from "./live/orderbook";
  * 병합 우선순위를 이곳에 모아 두 셸이 서로 다른 시장 문맥을 만들지 않게 한다.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ViewportMode } from "@/hooks/useViewportMode";
 import { usSessionDeskId } from "@/components/markets/shared/us-session";
 import {
@@ -88,14 +88,18 @@ export function useDeskController(
 ) {
   const presentation = presentationForMarket(market);
   const rules = deskLiveAdapterFor(presentation.id).rules;
-  const [selected, setSelected] = useState(initialCode);
+  const minuteIntent = useRef(0);
+  const [selected, setSelectedState] = useState(initialCode);
+  const setSelected = useCallback((value:string)=>{minuteIntent.current=performance.now();setSelectedState(value);},[]);
   const [selectedExchange, setSelectedExchange] = useState<AuthorityExchange | null>(null);
   useEffect(() => { if (initialCode) setSelected(initialCode); }, [initialCode]);
   const [tab, setTab] = useState<DeskTabId>("chart");
   const [entryVisible, setEntryVisible] = useState(viewportMode !== "mobile");
   useEffect(() => { setEntryVisible(viewportMode !== "mobile"); }, [viewportMode]);
-  const [timeframe, setTimeframe] = useState("D");
-  const [session, setSession] = useState(() => rules.initialSession(presentation.defaultSession));
+  const [timeframe, setTimeframeState] = useState("D");
+  const setTimeframe = useCallback((value:string)=>{minuteIntent.current=performance.now();setTimeframeState(value);},[]);
+  const [session, setSessionState] = useState(() => rules.initialSession(presentation.defaultSession));
+  const setSession = useCallback((value:string)=>{minuteIntent.current=performance.now();setSessionState(value);},[]);
   const [feedEnabled, setFeedEnabled] = useState(true);
   const [filterVisible, setFilterVisible] = useState(false);
   const [filter, setFilter] = useState("");
@@ -215,6 +219,7 @@ export function useDeskController(
     enabled: feedEnabled,
     tab,
     entryVisible,
+    minuteIntentAt: minuteIntent.current,
     viewportMode,
     usAuthority: authority,
   });

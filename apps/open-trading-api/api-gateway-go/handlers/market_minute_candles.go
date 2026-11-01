@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"context"
 	"log"
 	"sort"
 	"strconv"
@@ -111,13 +112,16 @@ func parsePeriodMinutes(raw string) int {
 
 // KR minute charts use only the KIS cache; no receiver-prefix repair or feed overlay.
 func fetchStoreMinuteCandles(d *Deps, code, venue, period string, limit int, from, to string) ([]minuteOutCandle, string, engineSeriesFacts) {
+	return fetchStoreMinuteCandlesContext(context.Background(), d, code, venue, period, limit, from, to)
+}
+func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, period string, limit int, from, to string) ([]minuteOutCandle, string, engineSeriesFacts) {
 	sourcePeriod := period
 	switch period {
 	case "1m", "3m", "5m", "15m", "30m":
 	default:
 		sourcePeriod = "1m"
 	}
-	r, err := fetchChartCache(d, code, venue, sourcePeriod, from, to, false, lastKnownNow(d))
+	r, err := fetchChartCacheContext(ctx, d, code, venue, sourcePeriod, from, to, false, lastKnownNow(d))
 	out := chartCacheMinutes(r)
 	if sourcePeriod != period {
 		if r.Health != "healthy" || !r.Verified {
@@ -599,7 +603,7 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		from := strings.TrimSpace(c.Query("from"))
 		to := strings.TrimSpace(c.Query("to"))
 
-		out, fetchError, facts := fetchStoreMinuteCandles(d, code, venue, periodTok, limit, from, to)
+		out, fetchError, facts := fetchStoreMinuteCandlesContext(minuteContext(c), d, code, venue, periodTok, limit, from, to)
 		out = minuteTradingDayTail(out, c.Query("days"))
 		source := "history-cache:KIS"
 		feedVenue := ""

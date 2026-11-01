@@ -401,6 +401,7 @@ export function useDeskLiveData({
   enabled,
   tab = "chart",
   entryVisible = true,
+  minuteIntentAt,
   viewportMode,
   usAuthority,
 }: {
@@ -411,6 +412,7 @@ export function useDeskLiveData({
   enabled: boolean;
   tab?: string;
   entryVisible?: boolean;
+  minuteIntentAt?: number;
   viewportMode: ViewportMode;
   usAuthority?: Readonly<SessionAuthority>;
 }): {
@@ -498,8 +500,8 @@ export function useDeskLiveData({
   const listIdentity = `${market}:${enabled ? "live" : "off"}`;
   const executionIdentity = JSON.stringify([executionBroker, profile, selectionRevision, hydrated, authenticated, mode, realtimeUserId]);
   const chartIdentity = JSON.stringify([timeframe, rules.candleSession(session, timeframe)]);
-  const requestScope = useRef({ identity, executionIdentity, chartIdentity, session, flowActive });
-  requestScope.current = { identity, executionIdentity, chartIdentity, session, flowActive };
+  const requestScope = useRef({ identity, executionIdentity, chartIdentity, session, flowActive, minuteIntentAt });
+  requestScope.current = { identity, executionIdentity, chartIdentity, session, flowActive, minuteIntentAt };
   const [lastIdentity, setLastIdentity] = useState(identity);
   const [lastListIdentity, setLastListIdentity] = useState(listIdentity);
   const [lastExecutionIdentity, setLastExecutionIdentity] = useState(executionIdentity);
@@ -608,6 +610,7 @@ export function useDeskLiveData({
     timeframeRef.current = timeframe;
     usAuthorityRef.current = usAuthority;
   }, [session, timeframe, usAuthority]);
+  const consumedMinuteIntent=useRef<number | undefined>(undefined);
   const makeCtx = useCallback(
     (): DeskLiveContext => {
       if (code && candleLimitRef.current === null) {
@@ -917,6 +920,12 @@ export function useDeskLiveData({
         }
         const generation = ++requestGeneration;
         const requestedAt = performance.now();
+        if (adapter.market === "kr" && domain === "intraday") context.minuteStartedAt=requestedAt;
+        if (adapter.market === "kr" && domain === "candles" && /^\d+m$/.test(context.timeframe)) {
+          const intent=scope.minuteIntentAt;
+          context.minuteStartedAt=intent!=null && intent>0 && intent!==consumedMinuteIntent.current ? intent : requestedAt;
+          consumedMinuteIntent.current=intent;
+        }
         const requestedAuctionRevision = domain === "orderbook" ? auctionRevision.current : 0;
         if (domain === "orderbook" && adapter.fetchAuction) {
           void adapter.fetchAuction({ ...context, signal: controller.signal }).then((patch) => {
