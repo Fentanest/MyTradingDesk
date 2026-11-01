@@ -75,6 +75,10 @@ func cacheTodayWindows(d *Deps, session string, now time.Time) ([]todayWindow, s
 
 func cacheTodayDisplay(d *Deps, session string, now time.Time, r chartCacheResponse, fetchError string) map[string]any {
 	windows, status := cacheTodayWindows(d, session, now)
+	return cacheTodayDisplayWindows(windows, status, now, r, fetchError)
+}
+
+func cacheTodayDisplayWindows(windows []todayWindow, status string, now time.Time, r chartCacheResponse, fetchError string) map[string]any {
 	var start, end *int64
 	for _, w := range windows {
 		if start == nil || w.Start < *start {
