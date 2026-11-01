@@ -186,12 +186,16 @@ func lastKnownDailyCloseDTO(d *Deps, market, axis, code, exchange, requireDate s
 }
 
 func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
+	var cache *projectionCloseCache
+	if market == "kr" && d != nil {
+		cache = d.projectionCloses
+	}
 	if market != "kr" || axis != "krx" {
-		return cachedLastKnownDailyCloseDTO(ctx, d, nil, market, axis, code, exchange, requireDate, now)
+		return cachedLastKnownDailyCloseDTO(ctx, d, cache, market, axis, code, exchange, requireDate, now)
 	}
 	// Bootstrap only: the verified official J daily close is already the display price.
 	// Portfolio callers retain the cached assembly and its separate minute evidence below.
-	date, price, bars, reason := (*projectionCloseCache)(nil).confirmed(ctx, d,
+	date, price, bars, reason := cache.confirmed(ctx, d,
 		portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, "J",
 		now.In(kstZone).Format("2006-01-02"), requireDate, false, now)
 	if reason != "" {

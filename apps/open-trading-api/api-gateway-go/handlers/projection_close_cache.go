@@ -2,7 +2,7 @@ package handlers
 
 // Display-only, verified adjusted previous and closed-axis closes. No lock is held during core
 // I/O. A failed lookup is never cached; a successful close expires at the next
-// midnight in its market, independently of the gateway/container timezone.
+// midnight in its market (KR/J also expires at 20:10), independently of the gateway/container timezone.
 import (
 	"context"
 	"strings"
@@ -64,6 +64,12 @@ func (cache *projectionCloseCache) confirmed(ctx context.Context, deps *Deps, ho
 	date, close, bars, reason := projectionConfirmedClose(ctx, deps, holding, axis, priceDate, requireDate, before, at)
 	if reason == "" && ctx.Err() == nil {
 		expires := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, zone)
+		if market == "kr" && axis == "J" {
+			boundary := time.Date(local.Year(), local.Month(), local.Day(), 20, 10, 0, 0, kstZone)
+			if at.Before(boundary) {
+				expires = boundary
+			}
+		}
 		cache.mu.Lock()
 		if cache.entries == nil {
 			cache.entries = make(map[projectionCloseKey]projectionCloseEntry)
