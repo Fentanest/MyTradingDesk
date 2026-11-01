@@ -954,6 +954,8 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const window = response.window;
   const hasWindow = window?.start_ts != null && window.end_ts != null
     && Number.isFinite(window.start_ts) && Number.isFinite(window.end_ts) && window.end_ts > window.start_ts;
+  const closedDay = response.window_status === "closed_day" && response.candles.length === 0
+    && window?.start_ts === null && window.end_ts === null;
   let volume=0,weighted=0;
   const points=response.candles.map((bar,index)=>{
     volume+=bar.v;weighted+=bar.c*bar.v;
@@ -971,8 +973,8 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   });
   return {overlay:{aftermarketSupport:response.aftermarket_support,intradayEvidence:response.intradayEvidence??null,intraday:{points,vwap:volume>0?weighted/volume:null,prevClose:null,
     today:{startTs:hasWindow?window.start_ts:null,endTs:hasWindow?window.end_ts:null,asOf:response.as_of,tradingDate:response.trading_date,
-      coverage:hasWindow?response.coverage_status??"partial":"partial",status:hasWindow?response.window_status??"partial":"calendar_unavailable"}}},
-    partialNote:[response.empty_reason,!hasWindow?"거래일·거래 창 확인 불가":undefined].filter(Boolean).join(" · ")||undefined};
+      coverage:closedDay?"unavailable":hasWindow?response.coverage_status??"partial":"partial",status:closedDay?"closed_day":hasWindow?response.window_status??"partial":"calendar_unavailable"}}},
+    partialNote:[response.empty_reason,!hasWindow&&!closedDay?"거래일·거래 창 확인 불가":undefined].filter(Boolean).join(" · ")||undefined};
 }
 
 /**
