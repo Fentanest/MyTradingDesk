@@ -76,13 +76,19 @@ func TestW8KRXCloseSettlementBoundary(t *testing.T) {
 		}
 		at, _ := time.Parse(time.RFC3339, in.AsOf)
 		// Friday's bar stays Forming until Monday's next-trading-day settlement.
-		prior := f1Bar(time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC), 100)
+		prior := f1Bar(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC), 90)
+		prior.Settlement = time.Date(2026, 10, 29, 20, 10, 0, 0, kstZone).Unix()
+		thursday := f1Bar(time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC), 100)
+		thursday.Settlement = time.Date(2026, 10, 30, 20, 10, 0, 0, kstZone).Unix()
+		if at.Unix() < thursday.Settlement {
+			thursday.State = "Forming"
+		}
 		friday := f1Bar(time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC), 110)
 		friday.Settlement = time.Date(2026, 11, 2, 20, 10, 0, 0, kstZone).Unix()
 		if at.Unix() < friday.Settlement {
 			friday.State = "Forming"
 		}
-		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{prior, friday}})
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{prior, thursday, friday}})
 	}))
 	defer server.Close()
 	deps := &Deps{RustEngine: server.URL, projectionCloses: &projectionCloseCache{}}
@@ -95,9 +101,9 @@ func TestW8KRXCloseSettlementBoundary(t *testing.T) {
 		}
 	}
 	friday := time.Date(2026, 10, 30, 20, 9, 59, 0, kstZone)
-	lookup(friday, "J", "", "2026-10-29", 1)
-	lookup(friday.Add(500*time.Millisecond), "J", "", "2026-10-29", 1)
-	lookup(friday.Add(time.Second), "J", "", "2026-10-29", 2) // Still Forming: no clock promotion.
+	lookup(friday, "J", "", "2026-10-28", 1)
+	lookup(friday.Add(500*time.Millisecond), "J", "", "2026-10-28", 1)
+	lookup(friday.Add(time.Second), "J", "", "2026-10-29", 2) // Fresh response confirms Thursday, not Friday.
 	monday := time.Date(2026, 11, 2, 20, 9, 59, 0, kstZone)
 	lookup(monday, "J", "", "2026-10-29", 3)
 	lookup(monday.Add(500*time.Millisecond), "J", "", "2026-10-29", 3)
