@@ -6,13 +6,18 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
 
-const handshakeRejectMaxBytes = 200
+const (
+	handshakeRejectMaxBytes  = 200
+	handshakeCaptureMaxBytes = 4 * handshakeRejectMaxBytes
+)
 
 // handshakeCapture keeps the first bytes the server sent on the dialed socket.
 // The websocket library reports a non-HTTP reply (e.g. a JSON reject body) only
@@ -26,7 +31,7 @@ type handshakeCapture struct {
 func (c *handshakeCapture) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	c.mu.Lock()
-	if room := 4*handshakeRejectMaxBytes - len(c.buf); room > 0 && n > 0 {
+	if room := handshakeCaptureMaxBytes + 1 - len(c.buf); room > 0 && n > 0 {
 		c.buf = append(c.buf, p[:min(n, room)]...)
 	}
 	c.mu.Unlock()
@@ -45,8 +50,18 @@ func (c *handshakeCapture) captured() []byte {
 func (s *Shard) dialWS(ctx context.Context) (*websocket.Conn, error) {
 	var capture *handshakeCapture
 	dialer := *websocket.DefaultDialer
+	netDial := dialer.NetDialContext
+	if netDial == nil {
+		if dialer.NetDial != nil {
+			netDial = func(_ context.Context, network, addr string) (net.Conn, error) {
+				return dialer.NetDial(network, addr)
+			}
+		} else {
+			netDial = (&net.Dialer{}).DialContext
+		}
+	}
 	dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		conn, err := netDial(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -59,7 +74,7 @@ func (s *Shard) dialWS(ctx context.Context) (*websocket.Conn, error) {
 	}
 	var raw []byte
 	if resp != nil && resp.Body != nil {
-		raw, _ = io.ReadAll(io.LimitReader(resp.Body, handshakeRejectMaxBytes))
+		raw, _ = io.ReadAll(io.LimitReader(resp.Body, handshakeCaptureMaxBytes+1))
 	}
 	if len(raw) == 0 && capture != nil && !errors.Is(err, context.Canceled) {
 		raw = capture.captured()
@@ -84,14 +99,42 @@ type handshakeRejectError struct {
 func (e *handshakeRejectError) Error() string { return e.text }
 func (e *handshakeRejectError) Unwrap() error { return e.cause }
 
-// safeHandshakeBody masks secrets/long tokens and keeps at most 200 bytes.
+// safeHandshakeBody masks before limiting the output, including UTF-8 boundaries.
 func (s *Shard) safeHandshakeBody(raw []byte) string {
-	if len(raw) > handshakeRejectMaxBytes {
-		raw = raw[:handshakeRejectMaxBytes]
+	if len(raw) > handshakeCaptureMaxBytes {
+		// The capture may end inside a secret or token. Never print a partial
+		// capture: exact-secret masking cannot recognize an incomplete value.
+		return "[response exceeded capture limit]"
 	}
 	body := strings.ToValidUTF8(string(raw), "?")
-	return strings.TrimSpace(s.safeNoticeResponse(body))
+	// A socket read may end before the capture cap, in the middle of a value.
+	// Mask known-secret suffix prefixes before the ordinary exact masking.
+	secrets := []string{s.token}
+	if s.kis != nil {
+		secrets = append(secrets, s.kis.approval, s.kis.htsID)
+	}
+	for _, secret := range secrets {
+		for n := min(len(secret), len(body)); n > 0; n-- {
+			if strings.HasSuffix(body, secret[:n]) {
+				body = body[:len(body)-n] + "[redacted]"
+				break
+			}
+		}
+	}
+	// An unterminated generic token can be shorter than the normal token
+	// threshold too. Its final fragment is not useful rejection evidence.
+	body = handshakeTrailingToken.ReplaceAllString(body, "[redacted]")
+	body = strings.TrimSpace(s.safeNoticeResponse(body))
+	if len(body) > handshakeRejectMaxBytes {
+		body = body[:handshakeRejectMaxBytes]
+		for !utf8.ValidString(body) {
+			body = body[:len(body)-1]
+		}
+	}
+	return body
 }
+
+var handshakeTrailingToken = regexp.MustCompile(`[A-Za-z0-9_-]+$`)
 
 // classifyHandshakeReject labels the reason from the server's own words.
 func classifyHandshakeReject(raw []byte) string {

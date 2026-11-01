@@ -498,8 +498,12 @@ func (f *Feed) startShards(ctx context.Context) error {
 	if err := f.buildShards(ctx); err != nil {
 		return err
 	}
-	shardCtx, cancel := context.WithCancel(ctx)
 	f.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		f.mu.Unlock()
+		return err
+	}
+	shardCtx, cancel := context.WithCancel(ctx)
 	previousCancel := f.cancel
 	f.cancel = cancel
 	f.mu.Unlock()
@@ -713,7 +717,28 @@ func (f *Feed) reconnectScheduler(ctx context.Context) {
 	}
 }
 
-func (f *Feed) run(ctx context.Context) error {
+// processContext keeps the signal context from cancelling socket readers before
+// every current shard has been marked for a graceful process shutdown. Ordinary
+// generation cancellation (rebuild/reconnect) still uses its own cancel function.
+func (f *Feed) processContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	stop := context.AfterFunc(parent, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, shard := range f.getShards() {
+			shard.closing.Store(true)
+		}
+		cancel()
+	})
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (f *Feed) run(parent context.Context) error {
+	ctx, cancel := f.processContext(parent)
+	defer cancel()
 	f.mu.Lock()
 	f.rootCtx = ctx
 	f.mu.Unlock()
