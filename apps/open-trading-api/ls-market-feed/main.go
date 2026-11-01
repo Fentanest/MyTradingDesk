@@ -326,15 +326,15 @@ func lsKeyStatusesForMode(infos []WSKeyInfo, mode string) []feedKeyStatus {
 	return keys
 }
 
-func (f *Feed) buildShards(ctx context.Context) error {
+func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time, error) {
 	token, err := IssueToken(ctx)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	log.Printf("LS token issued (expires_in=%ds)", token.ExpiresIn)
 	symbols, err := FetchUniverse(ctx)
 	if err != nil {
-		return &universeCatalogError{err: err}
+		return nil, nil, &universeCatalogError{err: err}
 	}
 	// The KRX master stays a lookup table: market routing for market-wide VI
 	// frames and code -> market for watchlist codes. It is no longer the
@@ -484,9 +484,7 @@ func (f *Feed) buildShards(ctx context.Context) error {
 		symbolShard.reconnectStorm = storm
 	}
 	f.recordDemandPlan(lookup, inputs, plan, systemRegistrations, keys, specs)
-	f.shards.Store(&shards)
-	f.applyDeskOrderbookDemand(inputs.desk)
-	return nil
+	return shards, inputs.desk, nil
 }
 
 func (f *Feed) startShards(ctx context.Context) error {
@@ -495,17 +493,27 @@ func (f *Feed) startShards(ctx context.Context) error {
 	if f.stopping {
 		return context.Canceled
 	}
-	if err := f.buildShards(ctx); err != nil {
+	shards, desk, err := f.buildShards(ctx)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		f.mu.Unlock()
 		return err
 	}
 	shardCtx, cancel := context.WithCancel(ctx)
-	f.mu.Lock()
 	previousCancel := f.cancel
 	f.cancel = cancel
-	f.mu.Unlock()
+	// Publish and retire the previous generation under the same short lock used
+	// by processContext. Slow preparation above leaves the live list untouched,
+	// so a signal can mark it without waiting for token/catalog requests.
+	f.shards.Store(&shards)
 	if previousCancel != nil {
 		previousCancel()
 	}
+	f.mu.Unlock()
+	f.applyDeskOrderbookDemand(desk)
 	// 샤드를 **간격을 두고** 띄운다. 종전에는 전부 같은 순간에 SYN 을 냈는데,
 	// LS 는 공인 IP 단위로 신규 연결을 제한한다(wsmanager.go `jitteredBackoff`
 	// 주석의 실측). 샤드 14개까지는 통과했지만 미장 전종목처럼 샤드를 늘리면
@@ -513,7 +521,7 @@ func (f *Feed) startShards(ctx context.Context) error {
 	//
 	// 간격은 goroutine 안에서 잔다 — 여기서 자면 이 함수(재기동 경로)가 샤드
 	// 수에 비례해 늦어지고, 그동안 워치리스트 변경 감시가 멈춘다.
-	for index, shard := range f.getShards() {
+	for index, shard := range shards {
 		f.shardWG.Add(1)
 		go func(index int, shard *Shard) {
 			defer f.shardWG.Done()
@@ -544,6 +552,9 @@ func (f *Feed) stopShards(timeout time.Duration) bool {
 	f.cancel = nil
 	f.rootCtx = nil
 	f.mu.Unlock()
+	for _, shard := range f.getShards() {
+		shard.closing.Store(true)
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -710,7 +721,28 @@ func (f *Feed) reconnectScheduler(ctx context.Context) {
 	}
 }
 
-func (f *Feed) run(ctx context.Context) error {
+// processContext keeps the signal context from cancelling socket readers before
+// every current shard has been marked for a graceful process shutdown. Ordinary
+// generation cancellation (rebuild/reconnect) still uses its own cancel function.
+func (f *Feed) processContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	stop := context.AfterFunc(parent, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, shard := range f.getShards() {
+			shard.closing.Store(true)
+		}
+		cancel()
+	})
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (f *Feed) run(parent context.Context) error {
+	ctx, cancel := f.processContext(parent)
+	defer cancel()
 	f.mu.Lock()
 	f.rootCtx = ctx
 	f.mu.Unlock()
