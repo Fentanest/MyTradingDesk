@@ -334,7 +334,7 @@ def test_warning_checker_rejects_dead_code_outside_exact_allowlist(
 
 def test_warning_checker_rejects_stale_dead_code_allowlist(tmp_path: Path) -> None:
     manifest_path, diagnostics_path = _write_dead_code_fixture(
-        tmp_path, [], ["removed_symbol"]
+        tmp_path, [{"reason": "build-finished", "success": True}], ["removed_symbol"]
     )
 
     result = _run_warning_checker(manifest_path, diagnostics_path)
