@@ -102,30 +102,34 @@ export function InvestorRestResult({ surface, title, data, theme }: {
     </table></div>
   </div>;
 }
-function InvestorRestCard({ surface, title, query, theme }: { surface: string; title: string; query: string; theme: ThemeName }) {
+function InvestorRestCard({ surface, title, query, theme, enabled }: { surface: string; title: string; query: string; theme: ThemeName; enabled: boolean }) {
   const [state, setState] = useState<{ data?: InvestorRestData; reason?: string }>({});
   useEffect(() => {
+    if (!enabled) { setState({}); return; }
     const abort = new AbortController();
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     setState({});
+    const visible = (): boolean => document.visibilityState !== "hidden";
     const refresh = async () => {
+      if (!active || !visible()) return;
       try {
         const result = await withDeskRequestTimeout(abort.signal, (signal) => apiGet<{ status: string; data?: InvestorRestData; message?: string }>(
           `/api/domestic-stock/quote/investor-rest/${surface}?${query}`, { signal },
         ));
-        if (!active) return;
+        if (!active || !visible()) return;
         if (result.status !== "success" || !result.data) throw new Error("조회 결과가 없습니다");
         setState({ data: result.data });
       } catch {
-        if (active) setState({ reason: "자료를 불러오지 못했습니다. 잠시 후 다시 조회합니다." });
+        if (active && visible()) setState({ reason: "자료를 불러오지 못했습니다. 잠시 후 다시 조회합니다." });
       } finally {
-        if (active) timer = setTimeout(refresh, 60_000);
+        if (active && visible()) timer = setTimeout(refresh, 60_000);
       }
     };
     void refresh();
     return () => { active = false; abort.abort(); clearTimeout(timer); };
-  }, [surface, query]);
+  }, [surface, query, enabled]);
+  if (!enabled) return <DeskEmptyCard title={title} subject={title} rows={3} status={{phase:"idle"}} />;
   const { data, reason } = state;
   const hasSeries = surface === "program-investors" && (data?.series?.length ?? 0) > 1;
   const filters = new URLSearchParams(query);
@@ -151,7 +155,7 @@ function InvestorRestCard({ surface, title, query, theme }: { surface: string; t
   }
   return <InvestorRestResult surface={surface} title={title} data={data!} theme={theme} />;
 }
-export function DeskInvestorRest({ code, session, theme }: { code: string; session: string; theme: ThemeName }) {
+export function DeskInvestorRest({ code, session, theme, active = true }: { code: string; session: string; theme: ThemeName; active?: boolean }) {
   const [market, setMarket] = useState("kospi");
   const [member, setMember] = useState("");
   const [from, setFrom] = useState("");
@@ -169,6 +173,6 @@ export function DeskInvestorRest({ code, session, theme }: { code: string; sessi
       <button type="submit" className="ds-button">조건 적용</button>
       <p className="ds-caption">회원사별 조회는 회원사 코드와 시작일·종료일이 필요합니다. 일별 조회의 기준일은 시작일이며, 비워 두면 오늘부터 조회합니다.</p>
     </form>
-    {investorRestCardsFor(exchange).map(([surface, title]) => <InvestorRestCard key={`${surface}|${query}`} surface={surface} title={title} query={query} theme={theme} />)}
+    {investorRestCardsFor(exchange).map(([surface, title]) => <InvestorRestCard key={`${surface}|${query}`} surface={surface} title={title} query={query} theme={theme} enabled={active} />)}
   </div>;
 }
