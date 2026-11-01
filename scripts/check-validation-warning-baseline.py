@@ -320,9 +320,10 @@ def _run_ruff_upi(args: argparse.Namespace) -> int:
 def _cargo_warnings(path: Path) -> list[dict[str, Any]]:
     warnings: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
-    for line_number, raw_line in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), start=1
-    ):
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise ValueError("Cargo JSON output is empty")
+    for line_number, raw_line in enumerate(text.splitlines(), start=1):
         if not raw_line.strip():
             continue
         try:
