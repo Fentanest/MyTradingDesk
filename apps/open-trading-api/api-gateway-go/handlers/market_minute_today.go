@@ -759,15 +759,21 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 	}
 	now := lastKnownNow(d)
 	windows, status := cacheTodayWindows(d, session, now)
-	if status == "closed_day" {
+	display := cacheTodayDisplayWindows(windows, status, now, chartCacheResponse{}, "")
+	beforeOpen := status == "available" && len(windows) > 0 && display["window_status"] == "before_open"
+	if status == "closed_day" || beforeOpen {
+		reason := "확인된 휴장일"
+		if beforeOpen {
+			reason = "선택 거래 창 시작 전"
+		}
 		asOf := now.UTC().Format(time.RFC3339)
 		return c.JSON(fiber.Map{
 			"source": "wts-calendar", "venue": venueForMarket(session), "period": "3m",
 			"candles": []minuteOutCandle{}, "error": "",
 			"trading_date": now.In(kstZone).Format("2006-01-02"), "as_of": asOf, "state_as_of": asOf,
-			"window": fiber.Map{"start_ts": nil, "end_ts": nil}, "execution_windows": windows,
-			"window_status": "closed_day", "coverage_status": "unavailable",
-			"empty_kind": "window", "empty_reason": "확인된 휴장일",
+			"window": display["window"], "execution_windows": windows,
+			"window_status": display["window_status"], "coverage_status": "unavailable",
+			"empty_kind": "window", "empty_reason": reason,
 			"current_bar_state": "not_expected", "current_bar_ts": nil,
 		})
 	}

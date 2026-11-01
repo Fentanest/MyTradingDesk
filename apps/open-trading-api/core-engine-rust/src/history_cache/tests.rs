@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 mod daily_latency;
+mod page_deadline;
 
 #[tokio::test]
 async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {

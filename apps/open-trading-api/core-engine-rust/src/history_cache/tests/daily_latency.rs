@@ -83,3 +83,87 @@ async fn live5_daily_full_window_does_not_fetch_the_same_replacement_twice() {
     assert_eq!(warm.provider_calls, 1);
     assert!(replacement_ms < 4000 && cold_ms < 4000 && warm_ms < 1000);
 }
+
+#[tokio::test]
+async fn w9_index_daily_heals_capped_gaps_and_keeps_tail_mismatch_refetch() {
+    use crate::candle_expectations::CalendarState;
+    let root = FixtureRoot::new();
+    let mut r = request("D");
+    r.key.symbol = "0001".into();
+    r.from = "2025-11-02".parse().unwrap();
+    r.to = "2026-11-02".parse().unwrap();
+    r.as_of = "2026-11-01T16:00:00Z".parse().unwrap();
+    r.min_bars = 1;
+    // Fixed calendar fixture with explicit holidays. No runtime calendar
+    // or production cache is needed to reproduce the 243/205-row counterexample.
+    let holidays = ["20260924", "20260925", "20251225", "20251231", "20260101",
+        "20260216", "20260217", "20260218", "20260302", "20260501", "20260505",
+        "20260525", "20260603", "20260717", "20260817", "20261005", "20261009"];
+    let mut entries = Vec::new();
+    let mut day = r.from;
+    while day <= r.to {
+        let closed = day.weekday().num_days_from_monday() >= 5
+            || holidays.contains(&day.format("%Y%m%d").to_string().as_str());
+        entries.push(if closed {
+            crate::candle_expectations::tests::entry("kr", "krx", day, CalendarState::ConfirmedClosed)
+        } else {
+            crate::candle_expectations::tests::ordinary("kr", "krx", day)
+        });
+        day = day.succ_opt().unwrap();
+    }
+    crate::wts_calendar::write_fixture(&root.root, entries);
+    let dates: Vec<_> = expected(root.root(), &r).unwrap().into_iter()
+        .filter(|e| e.state == PeriodState::Closed).map(|e| e.date).collect();
+    assert_eq!(dates.len(), 243);
+    let mut old = full(root.root(), &r);
+    old.bars.clear();
+    let mut end = r.to;
+    loop {
+        let start = r.from.max(end - chrono::Duration::days(89));
+        for date in dates.iter().rev().filter(|date| **date >= start && **date <= end).take(50) {
+            let ts = date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+            old.bars.insert(ts, candle(ts, 100.0));
+        }
+        if start == r.from { break; }
+        end = start.pred_opt().unwrap();
+    }
+    assert_eq!(old.bars.len(), 205);
+    let seeded = read(root.root(), &r, &mut Fixture::new(vec![Ok(old)])).await.unwrap();
+    assert_eq!(seeded.continuity.iter().filter(|s| s.state == Health::Gap).count(), 38);
+
+    let price = Arc::new(AtomicUsize::new(200));
+    let source_price = price.clone();
+    let source_dates = dates.clone();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol",
+        get(move |Query(q): Query<std::collections::HashMap<String, String>>| {
+            let price = source_price.load(Ordering::SeqCst);
+            let from = NaiveDate::parse_from_str(&q["from"], "%Y%m%d").unwrap();
+            let to = NaiveDate::parse_from_str(&q["to"], "%Y%m%d").unwrap();
+            let rows: Vec<_> = source_dates.iter().rev()
+                .filter(|date| **date >= from && **date <= to).take(50)
+                .map(|date| json!({"stck_bsop_date":date.format("%Y%m%d").to_string(),
+                    "bstp_nmix_oprc":price, "bstp_nmix_hgpr":price+1,
+                    "bstp_nmix_lwpr":price-1, "bstp_nmix_prpr":price, "acml_vol":10})).collect();
+            async move { Json(json!({"rt_cd":"0", "output2":rows})) }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), calendar: None,
+        gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator: None, deadline: None };
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let healed = read(root.root(), &r, &mut p).await.unwrap();
+    assert!(healed.discarded && healed.verified);
+    assert_eq!(healed.health, Health::Healthy);
+    assert_eq!(healed.provider_calls, 6, "five capped pages plus the leading closed Sunday");
+    assert_eq!(healed.bars.len(), 243);
+    assert!(healed.bars.iter().all(|b| b.candle.close == 200.0));
+    let warm = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(warm.health, Health::Healthy);
+    assert_eq!(warm.provider_calls, 1);
+    price.store(300, Ordering::SeqCst);
+    let changed = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(changed.provider_calls, 7, "changed tail still needs a complete replacement");
+    assert!(changed.discarded && changed.verified);
+    assert_eq!(changed.bars.len(), 243);
+    assert!(changed.bars.iter().all(|b| b.candle.close == 300.0));
+    server.abort();
+}

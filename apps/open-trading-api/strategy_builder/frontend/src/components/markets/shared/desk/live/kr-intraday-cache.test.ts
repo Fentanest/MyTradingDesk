@@ -95,3 +95,23 @@ test("confirmed closed day keeps null window, unavailable coverage and holiday r
   assert.equal(unknown.overlay.intraday?.today?.status, "calendar_unavailable");
   assert.match(unknown.partialNote!, /달력 미확인.*거래일·거래 창 확인 불가/);
 });
+
+test("calendar before-open empty response keeps numeric bounds and still requires server date", async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const start = Date.parse("2026-11-02T09:00:00+09:00") / 1000;
+  const response = { source: "wts-calendar", venue: "krx", period: "3m", error: "", candles: [],
+    as_of: "2026-11-01T23:59:59Z", state_as_of: "2026-11-01T23:59:59Z", trading_date: "2026-11-02",
+    window: { start_ts: start, end_ts: start + 23400 },
+    execution_windows: [{ venue: "krx", window_ref: "regular", start_ts: start, end_ts: start + 22800, emission: "Continuous" }],
+    window_status: "before_open", coverage_status: "unavailable", empty_kind: "window", empty_reason: "선택 거래 창 시작 전",
+    current_bar_state: "not_expected", current_bar_ts: null };
+  globalThis.fetch = async () => new Response(JSON.stringify(response));
+  const result = await krDeskLiveAdapter.fetchIntraday!({ code: "005930", session: "J", timeframe: "D" });
+  assert.deepEqual(result.overlay.intraday?.points, []);
+  assert.deepEqual(result.overlay.intraday?.today, { startTs: start, endTs: start + 23400,
+    asOf: response.as_of, tradingDate: response.trading_date, coverage: "unavailable", status: "before_open" });
+  assert.equal(result.partialNote, "선택 거래 창 시작 전");
+  globalThis.fetch = async () => new Response(JSON.stringify({ ...response, trading_date: undefined }));
+  await assert.rejects(krDeskLiveAdapter.fetchIntraday!({ code: "005930", session: "J", timeframe: "D" }), /거래일·기준시각 확인 불가/);
+});
