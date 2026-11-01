@@ -822,7 +822,15 @@ function DeskChartPanelImpl({
       });
       canvas.dataset.deskCandlesGeneration = String(Number(canvas.dataset.deskCandlesGeneration ?? 0) + 1);
     }
-  }, [historyKey, formingRender, ind, rs, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id, instrument.code, selectedSession, status.phase]);
+  }, [historyKey, formingRender, ind, rs, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id]);
+
+  // A status-only transition must not replay setData or mint a new application.
+  useEffect(() => {
+    const canvas = containerRef.current;
+    if (!canvas?.dataset.deskCandlesApplied) return;
+    const applied = JSON.parse(canvas.dataset.deskCandlesApplied);
+    canvas.dataset.deskCandlesApplied = JSON.stringify({ ...applied, phase: status.phase });
+  }, [status.phase]);
 
   /* ── 라이브 틱 → 진행 중인 봉만 갱신 ──────────────────────────────────
    * 체결이 들어올 때마다 진행 중인 봉의 종가를 옮기고 고가/저가를 넓힌다.
