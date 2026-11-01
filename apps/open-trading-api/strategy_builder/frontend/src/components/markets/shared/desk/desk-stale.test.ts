@@ -233,7 +233,7 @@ function liveHarness(market = "kr") {
     calls[name] = [];
     adapter[`fetch${name}`] = (ctx: Value) => { const response = deferred(); calls[name].push({ ctx, ...response }); return response.promise; };
   }
-  const props = { market, code: market === "kr" ? "005930" : "AAPL", session: market === "kr" ? "J" : "regular", timeframe: "D", enabled: true, viewportMode: "desktop" };
+  const props = { market, code: market === "kr" ? "005930" : "AAPL", session: market === "kr" ? "J" : "regular", timeframe: "D", enabled: true, tab: "chart", entryVisible: true, viewportMode: "desktop" };
   const streamHandlers: Value = {};
   const hook = load("live/useDeskLiveData.ts", r, {
     "@/hooks": { useAuth: () => ({ authenticated: true, mode: "prod", hts_id: "fixture" }), useExecutionBroker: () => broker },
@@ -283,7 +283,7 @@ test("10: account, holdings and orders clear on broker/profile changes and resta
 });
 
 test("additional: KR axis clears candles/technical/flow/book; US all-session minute history survives a session change", async () => {
-  const h = liveHarness(); await h.r.settle();
+  const h = liveHarness(); h.props.tab = "flow"; await h.r.settle();
   h.calls.Candles.at(-1).resolve({ overlay: { candles: bars(100) } });
   h.calls.Technical.at(-1).resolve({ overlay: { technical: { marker: "J" } } });
   h.calls.Flow.at(-1).resolve({ overlay: { flow: { marker: "J" } } });
@@ -1069,8 +1069,11 @@ test("SW-INT2-F6 N-F5-2: a fill notice on an unknown-quantity row never asserts 
 
 test("LIVE3 N1: 무체결은 HTTP 지연이 아니며 실제 연결 실패·새 틱 복구는 유지된다", async () => {
   const h = liveHarness();
+  // This hook-only fixture has no chart DOM/adoption consumer: isolate the general HTTP-slot deadline.
+  h.props.entryVisible = false;
   h.adapter.openQuoteStream = () => () => {};
   await h.r.settle();
+  assert.equal(h.calls.Candles.length, 1, "the pending HTTP candle request remains active without a display-adoption consumer");
   // 장후 마지막 호가는 REST 조회 성공으로 판정한다. 틱은 한 건도 오지 않는다.
   h.calls.Orderbook.at(-1).resolve({ overlay: { asks: [], bids: [] } });
   await h.r.settle();

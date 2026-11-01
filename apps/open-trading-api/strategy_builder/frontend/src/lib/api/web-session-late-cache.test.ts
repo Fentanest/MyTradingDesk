@@ -34,6 +34,8 @@ test("N1 remaining: KR fallback must not refill caches after end, consumer abort
  await checkWebSession();
  const consumer = new AbortController();
  const work = krDeskLiveAdapter.fetchFlow!({ code: "005930", session: "J", timeframe: "D", signal: consumer.signal });
+ // Observe the cancellation rejection immediately, as the actual domain runner does.
+ const completion = assert.rejects(work, { name: "AbortError" });
  for (let i=0; i<100 && !waitingForQuote; i++) await tick();
  assert.ok(waitingForQuote);
  endWebSession("logout");
@@ -43,7 +45,7 @@ test("N1 remaining: KR fallback must not refill caches after end, consumer abort
  assert.equal(buildInvestorSeriesPatch("K:kospi", "synthetic"), null);
  for (let i=0; i<100 && !masterStarted; i++) await tick();
  releaseMaster();
- await work;
+ await completion;
  const retained = buildInvestorSeriesPatch("K:kospi", "synthetic");
  console.log(JSON.stringify({ view: getWebSessionView(), consumerAborted: consumer.signal.aborted, calls, retainedTimes: retained?.times, retainedFirstValue: retained?.groups[0]?.series[0]?.values[0] }));
  assert.equal(retained, null, "the ended session must not regain the investor data cache after the final clear");
