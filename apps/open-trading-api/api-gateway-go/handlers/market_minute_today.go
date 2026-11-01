@@ -758,11 +758,24 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 		return errJSON(c, 400, "today requires a six-digit KR symbol")
 	}
 	now := lastKnownNow(d)
+	windows, status := cacheTodayWindows(d, session, now)
+	if status == "closed_day" {
+		asOf := now.UTC().Format(time.RFC3339)
+		return c.JSON(fiber.Map{
+			"source": "wts-calendar", "venue": venueForMarket(session), "period": "3m",
+			"candles": []minuteOutCandle{}, "error": "",
+			"trading_date": now.In(kstZone).Format("2006-01-02"), "as_of": asOf, "state_as_of": asOf,
+			"window": fiber.Map{"start_ts": nil, "end_ts": nil}, "execution_windows": windows,
+			"window_status": "closed_day", "coverage_status": "unavailable",
+			"empty_kind": "window", "empty_reason": "확인된 휴장일",
+			"current_bar_state": "not_expected", "current_bar_ts": nil,
+		})
+	}
 	date := now.In(kstZone).Format("20060102")
 	r, fetchError := fetchChartCacheContext(minuteContext(c), d, code, venueForMarket(session), "3m", date, date, false, now)
 	payload := chartCachePayload(r, fetchError, venueForMarket(session), "3m", chartCacheMinutes(r))
 	payload["trading_date"] = now.In(kstZone).Format("2006-01-02")
-	for key, value := range cacheTodayDisplay(d, session, now, r, fetchError) {
+	for key, value := range cacheTodayDisplayWindows(windows, status, now, r, fetchError) {
 		payload[key] = value
 	}
 	if fetchError != "" || r.Health == "query_failed" || r.Health == "unverified" {

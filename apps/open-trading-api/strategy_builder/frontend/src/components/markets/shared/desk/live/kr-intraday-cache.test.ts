@@ -76,3 +76,22 @@ test("merged opening print preserves the first regular three-minute interval", a
   assert.equal(closing.tsEnd, closing.plotTs, "standalone closing print keeps zero duration");
   assert.equal(intradayVolumeBarWidth(closing, ts, ts + 23400).width, "2px");
 });
+
+test("confirmed closed day keeps null window, unavailable coverage and holiday reason; unknown stays unknown", async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const response = { source: "wts-calendar", venue: "krx", period: "3m", error: "", candles: [],
+    as_of: "2026-11-01T03:00:00Z", state_as_of: "2026-11-01T03:00:00Z", trading_date: "2026-11-01",
+    window: { start_ts: null, end_ts: null }, execution_windows: [],
+    window_status: "closed_day", coverage_status: "unavailable", empty_kind: "window", empty_reason: "확인된 휴장일",
+    current_bar_state: "not_expected", current_bar_ts: null };
+  globalThis.fetch = async () => new Response(JSON.stringify(response));
+  const closed = await krDeskLiveAdapter.fetchIntraday!({ code: "005930", session: "J", timeframe: "D" });
+  assert.deepEqual(closed.overlay.intraday?.points, []);
+  assert.deepEqual(closed.overlay.intraday?.today, { startTs: null, endTs: null, asOf: response.as_of, tradingDate: response.trading_date, coverage: "unavailable", status: "closed_day" });
+  assert.equal(closed.partialNote, "확인된 휴장일");
+  globalThis.fetch = async () => new Response(JSON.stringify({ ...response, window_status: "calendar_unavailable", empty_reason: "달력 미확인" }));
+  const unknown = await krDeskLiveAdapter.fetchIntraday!({ code: "005930", session: "J", timeframe: "D" });
+  assert.equal(unknown.overlay.intraday?.today?.status, "calendar_unavailable");
+  assert.match(unknown.partialNote!, /달력 미확인.*거래일·거래 창 확인 불가/);
+});

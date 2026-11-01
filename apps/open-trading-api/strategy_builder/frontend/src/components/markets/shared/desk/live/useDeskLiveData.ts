@@ -74,6 +74,7 @@ import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
 import { useQuoteOnlyStream } from "./useQuoteOnlyStream";
+import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
 import { DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import {
@@ -965,6 +966,25 @@ export function useDeskLiveData({
             }, todayFence.delay(performance.now()));
           }
           apply(domain, patch);
+          if (domain === "candles" && adapter.fetchRelativeStrength &&
+              patch.overlay.candles?.length && !/^\d+m$/.test(context.timeframe)) {
+            const rsCurrent = () => {
+              const current = makeCtx();
+              return scopeCurrent() && !controller.signal.aborted && responseStillCurrent(
+                { code: context.code, session: context.session, generation },
+                { code: current.code, session: current.session, generation: requestGeneration },
+                cancelled,
+              ) && context.timeframe === current.timeframe;
+            };
+            void loadDeskRelativeStrength(adapter.fetchRelativeStrength,
+              { ...context, signal: controller.signal }, patch.overlay.candles,
+              DESK_HTTP_TIMEOUT_MS - (performance.now() - requestedAt), rsCurrent,
+            ).then((rs) => {
+              if (!rs || !rsCurrent()) return;
+              // No apply(candles): retain candles/MA, authority, entry and chart diagnostics.
+              setOverlay(prev => rsCurrent() ? mergeDeskRelativeStrength(prev, rs) : prev);
+            }).catch(() => { /* Auxiliary rejection must never fail the candles domain. */ });
+          }
         } catch (error) {
           const current = makeCtx();
           if (scopeCurrent() && !controller.signal.aborted && responseStillCurrent(
