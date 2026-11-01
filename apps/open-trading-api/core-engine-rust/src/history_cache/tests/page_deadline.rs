@@ -71,6 +71,15 @@ async fn w9_daily_page_18_seconds_reaches_past_old_15_second_cap() {
 
 #[tokio::test]
 async fn w9_consumer_bound_daily_expiry_saves_progress_and_resumes() {
+    consumer_daily_expiry_saves_progress_and_resumes(false).await;
+}
+
+#[tokio::test]
+async fn w9_consumer_local_timeout_saves_progress_and_resumes() {
+    consumer_daily_expiry_saves_progress_and_resumes(true).await;
+}
+
+async fn consumer_daily_expiry_saves_progress_and_resumes(local_timeout: bool) {
     let root = FixtureRoot::new();
     let mut r = request("D");
     r.key.symbol = "0001".into();
@@ -100,6 +109,13 @@ async fn w9_consumer_bound_daily_expiry_saves_progress_and_resumes() {
                 if current == 3 { return (StatusCode::REQUEST_TIMEOUT, [(HEADER, deadline)], Json(json!({"message":"history_page_expired"}))).into_response(); }
                 if q["to"] == "20260930" && state.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
                     let ms = deadline.parse::<i64>().unwrap();
+                    if local_timeout {
+                        // RV-B1: no headers arrive; resume this current-thread
+                        // executor 50ms after both local timers become ready.
+                        std::thread::sleep(Duration::from_millis((ms - Utc::now().timestamp_millis()).max(0) as u64 + 50));
+                        std::future::pending::<()>().await;
+                        unreachable!();
+                    }
                     tokio::time::sleep(Duration::from_millis((ms - 250 - Utc::now().timestamp_millis()).max(0) as u64)).await;
                     return (StatusCode::REQUEST_TIMEOUT, [(HEADER, deadline)], Json(json!({"message":"history_page_expired"}))).into_response();
                 }

@@ -197,6 +197,15 @@ impl BrokerProvider {
             return Err(PageFailure::ConsumerExpired);
         }
         let deadline_ms = wall.timestamp_millis() + remaining.as_millis() as i64;
+        let local_failure = |error: reqwest::Error, failure: Failure| {
+            // reqwest's timer may resolve before the outer timeout in the same
+            // poll. Preserve the same consumer cutoff for send AND body reads.
+            if consumer_limited && error.is_timeout() && tokio::time::Instant::now() >= page_end {
+                PageFailure::ConsumerExpired
+            } else {
+                PageFailure::Failed(failure)
+            }
+        };
         let work = async {
             let request = self
                 .http
@@ -224,13 +233,13 @@ impl BrokerProvider {
                 .header(PAGE_DEADLINE_HEADER, deadline_ms.to_string())
                 .timeout(remaining);
             let request=if let Ok(c)=super::control::CURRENT.try_with(Clone::clone) {request.query(&c)} else {request};
-            let response=request.send().await.map_err(|_| Failure::query())?;
+            let response=request.send().await.map_err(|error| local_failure(error, Failure::query()))?;
             let bound_expiry = consumer_limited
                 && response.status() == reqwest::StatusCode::REQUEST_TIMEOUT
                 && response.headers().get(PAGE_DEADLINE_HEADER)
                     .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()) == Some(deadline_ms);
             if bound_expiry {
-                let value: Value = response.json().await.map_err(|_| Failure::invalid())?;
+                let value: Value = response.json().await.map_err(|error| local_failure(error, Failure::invalid()))?;
                 if value["message"] == "history_page_expired"
                     && Utc::now().timestamp_millis() >= deadline_ms - 250 {
                     return Err(PageFailure::ConsumerExpired);
@@ -240,7 +249,7 @@ impl BrokerProvider {
             if !response.status().is_success() {
                 return Err(Failure::query().into());
             }
-            let value: Value = response.json().await.map_err(|_| Failure::invalid())?;
+            let value: Value = response.json().await.map_err(|error| local_failure(error, Failure::invalid()))?;
             if value["rt_cd"] != "0" {
                 return Err(Failure::query().into());
             }
