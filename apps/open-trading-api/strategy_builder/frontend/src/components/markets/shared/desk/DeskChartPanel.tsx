@@ -799,7 +799,6 @@ function DeskChartPanelImpl({
     syncSegments("bbUpper", ind.bbUpper, L.bbUpper, palette.bb, 0);
     syncSegments("bbLower", ind.bbLower, L.bbLower, palette.bb, 0);
     syncSegments("rsi", ind.rsi14, L.rsi, palette.rsi, 2);
-    L.rs.setData(rs as never);
     // N봉 표시가 설정돼 있으면 갱신 후에도 재적용, 아니면 종전대로 전체 표시.
     // Prepending history keeps the viewed dates. At the tail, a new real bar or
     // display-only today slot must keep N rather than consume the right margin.
@@ -822,7 +821,12 @@ function DeskChartPanelImpl({
       });
       canvas.dataset.deskCandlesGeneration = String(Number(canvas.dataset.deskCandlesGeneration ?? 0) + 1);
     }
-  }, [historyKey, formingRender, ind, rs, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id]);
+  }, [historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id]);
+
+  // RS completion never replays candles/MA or mints a chart application.
+  useEffect(() => {
+    linesRef.current?.rs.setData(rs as never);
+  }, [rs, presentation]);
 
   // A status-only transition must not replay setData or mint a new application.
   useEffect(() => {

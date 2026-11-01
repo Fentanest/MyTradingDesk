@@ -808,105 +808,40 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     };
   }
 
-  const period = (["D", "W", "M", "Y"].includes(ctx.timeframe) ? ctx.timeframe : "D") as
-    RelativeStrengthPeriod;
-  const stockPromise = fetchDailyCandles(code, ctx.session, period, ctx.signal).then((result) => ({
-    ...result,
-    note: [result.emptyNote, result.staleNote, `${seriesAxisLabel(result.usedMarket)} 기준 공식 기간봉`]
-      .filter(Boolean)
-      .join(" · ") || undefined,
-  }));
-
-  // Market classification is needed only by RS. Start the stock request now,
-  // alongside technical's D read, instead of issuing it after classification.
-  const indexPromise = resolveInvestorMarket(code).then(({ market }) => {
-    const benchmark = domesticBenchmarkForExchange(market);
-    return benchmark ? fetchRelativeStrengthIndex(benchmark, period) : null;
-  });
-  const [stockResult, indexResult] = await Promise.allSettled([stockPromise, indexPromise]);
-  if (stockResult.status === "rejected") throw stockResult.reason;
-  const stock = stockResult.value;
-  if (indexResult.status === "fulfilled" && indexResult.value === null) {
-    const empty = stock.candles.length === 0;
-    return {
-      overlay: {
-        candles: stock.candles,
-        indicators: buildDeskIndicators(stock.candles),
-        rsSeries: [],
-        rsNote: empty ? undefined : "시장 미확인",
-        candleAxis: stock.usedMarket,
-        candleAuthority: stock.authority,
-        candleEvidence: stock.evidence ?? null,
-        persistenceCoverage: stock.persistenceCoverage ?? null,
-        liveBarPolicy: "off",
-        aftermarketSupport: stock.aftermarketSupport,
-      },
-      partialNote:
-        (empty
-          ? stock.note
-          : [stock.note, "시장 미확인"].filter(Boolean).join(" · ")) || undefined,
-    };
-  }
-
-  // 빈 계열에서는 RS 를 계산하지 않는다. 계산하면 필연적으로 0점이 나오고
-  // "… · RS 공통 거래일 없음" 이 고지 뒤에 붙어, 사용자가 RS 를 **별개의 두 번째
-  // 문제**로 오인한다. 빈 계열의 유일한 사실은 고지 한 줄뿐이다.
-  if (stock.candles.length === 0) {
-    return {
-      overlay: {
-        candles: stock.candles,
-        indicators: buildDeskIndicators(stock.candles),
-        rsSeries: [],
-        rsNote: undefined,
-        candleAxis: stock.usedMarket,
-        candleAuthority: stock.authority,
-        candleEvidence: stock.evidence ?? null,
-        persistenceCoverage: stock.persistenceCoverage ?? null,
-        liveBarPolicy: "off",
-        aftermarketSupport: stock.aftermarketSupport,
-      },
-      partialNote: stock.note || undefined,
-    };
-  }
-  if (indexResult.status === "rejected" || indexResult.value === null) {
-    return {
-      overlay: {
-        candles: stock.candles,
-        indicators: buildDeskIndicators(stock.candles),
-        rsSeries: [],
-        rsNote: "지수 조회 실패",
-        candleAxis: stock.usedMarket,
-        candleAuthority: stock.authority,
-        candleEvidence: stock.evidence ?? null,
-        persistenceCoverage: stock.persistenceCoverage ?? null,
-        liveBarPolicy: "off",
-        aftermarketSupport: stock.aftermarketSupport,
-      },
-      partialNote: [stock.note, "RS 지수 조회 실패"].filter(Boolean).join(" · "),
-    };
-  }
-  const rsSeries = buildRelativeStrength(stock.candles, indexResult.value.points);
-  const rsNote = rsSeries.length === 0 ? "공통 거래일 없음" : undefined;
+  const period = (["D", "W", "M", "Y"].includes(ctx.timeframe) ? ctx.timeframe : "D") as RelativeStrengthPeriod;
+  const stock = await fetchDailyCandles(code, ctx.session, period, ctx.signal);
   return {
     overlay: {
       candles: stock.candles,
       indicators: buildDeskIndicators(stock.candles),
-      rsSeries,
-      rsNote,
+      rsSeries: [],
+      rsNote: undefined,
       candleAxis: stock.usedMarket,
       candleAuthority: stock.authority,
-        candleEvidence: stock.evidence ?? null,
-        persistenceCoverage: stock.persistenceCoverage ?? null,
+      candleEvidence: stock.evidence ?? null,
+      persistenceCoverage: stock.persistenceCoverage ?? null,
       liveBarPolicy: "off",
       aftermarketSupport: stock.aftermarketSupport,
     },
-    partialNote: [
-      stock.note,
-      indexResult.value.note,
-      rsNote ? `RS ${rsNote}` : undefined,
-    ].filter(Boolean).join(" · ") || undefined,
+    partialNote: [stock.emptyNote, stock.staleNote, `${seriesAxisLabel(stock.usedMarket)} 기준 공식 기간봉`]
+      .filter(Boolean).join(" · ") || undefined,
   };
 }
+
+// RS is auxiliary: only the focused stock response supplies its candles.
+const fetchRelativeStrength: NonNullable<DeskLiveAdapter["fetchRelativeStrength"]> = async (ctx, candles) => {
+  if (!candles.length || /^\d+m$/.test(ctx.timeframe)) return { rsSeries: [], rsNote: undefined };
+  const period = (["D", "W", "M", "Y"].includes(ctx.timeframe) ? ctx.timeframe : "D") as RelativeStrengthPeriod;
+  const { market } = await resolveInvestorMarket(normalizeDomesticStockCode(ctx.code), ctx.signal);
+  const benchmark = domesticBenchmarkForExchange(market);
+  if (!benchmark) return { rsSeries: [], rsNote: "시장 미확인" };
+  checkFlowSignal(ctx.signal);
+  // The index promise is shared by other consumers. Only this wait can be cancelled.
+  const index = await waitForDeskRequest(fetchRelativeStrengthIndex(benchmark, period), ctx.signal);
+  const rsSeries = buildRelativeStrength(candles, index.points);
+  return { rsSeries, rsNote: [index.note, rsSeries.length ? undefined : "공통 거래일 없음"]
+    .filter(Boolean).join(" · ") || undefined };
+};
 
 /* ── 호가 (선택 세션 LS 10단계) ───────────────────────────────────────── */
 async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
@@ -1930,6 +1865,7 @@ export const krDeskLiveAdapter: DeskLiveAdapter = {
   fetchQuote,
   fetchHero,
   fetchCandles,
+  fetchRelativeStrength,
   fetchOrderbook,
   fetchAuction,
   // openTapeStream 은 **의도적으로 구현하지 않는다.** 체결 테이프는 아래

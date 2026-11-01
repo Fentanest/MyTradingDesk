@@ -662,6 +662,8 @@ export type DeskDomainPatch = {
   retainOverlay?: boolean;
 };
 
+export type DeskRelativeStrengthPatch = { rsSeries: DeskLinePoint[]; rsNote?: string };
+
 export type DeskDomainFetcher = (ctx: DeskLiveContext) => Promise<DeskDomainPatch>;
 
 /** 도메인 내부의 별도 lazy 소스 상태(기록 보기·주문 이력). */
@@ -708,6 +710,8 @@ export type DeskLiveAdapter = {
   fetchQuote: DeskDomainFetcher;
   fetchHero?: DeskDomainFetcher;
   fetchCandles: DeskDomainFetcher;
+  /** Auxiliary RS only; never re-applies candles or changes their domain status. */
+  fetchRelativeStrength?: (ctx: DeskLiveContext, candles: DeskCandle[]) => Promise<DeskRelativeStrengthPatch>;
   fetchOrderbook: DeskDomainFetcher;
   /** Independent indication patch; never changes orderbook success/failure. */
   fetchAuction?: DeskDomainFetcher;
