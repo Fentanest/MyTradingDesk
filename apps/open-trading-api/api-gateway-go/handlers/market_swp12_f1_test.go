@@ -51,6 +51,7 @@ func TestSWP12F1RegularCloseAndTradeTime(t *testing.T) {
 func TestSWP12F1DailyCloseAxesAndBoundaries(t *testing.T) {
 	day := time.Date(2026, 10, 20, 0, 0, 0, 0, kstZone)
 	missing := false
+	minuteCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Key  chartCacheKey
@@ -59,6 +60,7 @@ func TestSWP12F1DailyCloseAxesAndBoundaries(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&in)
 		bars := []chartCacheBar{f1Bar(time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), 1125000)}
 		if in.Key.Timeframe == "30m" {
+			minuteCalls++
 			if in.Key.Axis != "J" {
 				t.Error("wrong minute axis", in.Key)
 			}
@@ -84,20 +86,25 @@ func TestSWP12F1DailyCloseAxesAndBoundaries(t *testing.T) {
 			}
 			got, ok, reason := lastKnownDailyCloseDTO(deps, "kr", axis, "009150", "", required, now)
 			price := 1125000.0
-			if axis == "krx" {
-				price = 1155000
-			}
 			if !ok || reason != "" || got.Price == nil || *got.Price != price || got.ObservedAt != nil {
 				t.Fatalf("%s %d %+v %s", axis, minutes, got, reason)
 			}
-			if axis == "krx" && (got.QuotedAt == nil || *got.QuotedAt != "2026-10-20T06:30:00Z") {
+			if axis == "krx" && (got.QuotedAt != nil || got.Source != "daily_close" || got.StaleReason != "official_daily_close" || got.DailyCloseReason != "") {
 				t.Fatal(got)
 			}
 		}
 	}
+	if minuteCalls != 0 {
+		t.Fatal("bootstrap fetched minute evidence", minuteCalls)
+	}
+	// The excluded portfolio assembly still uses its existing different 15:30 price.
+	legacy, ok, reason := cachedLastKnownDailyCloseDTO(context.Background(), deps, nil, "kr", "krx", "009150", "", "", day.Add(23*time.Hour))
+	if !ok || reason != "" || legacy.Price == nil || *legacy.Price != 1155000 || legacy.QuotedAt == nil || *legacy.QuotedAt != "2026-10-20T06:30:00Z" || minuteCalls != 1 {
+		t.Fatal("shared assembly changed", legacy, reason, minuteCalls)
+	}
 	missing = true
-	if got, ok, reason := lastKnownDailyCloseDTO(deps, "kr", "krx", "009150", "", "", day.Add(23*time.Hour)); !ok || got.Price == nil || *got.Price != 1125000 || got.Source != "daily_close_full" || reason != "regular_close_unavailable" {
-		t.Fatal("full daily close must survive missing regular evidence", got, reason)
+	if got, ok, reason := lastKnownDailyCloseDTO(deps, "kr", "krx", "009150", "", "", day.Add(23*time.Hour)); !ok || got.Price == nil || *got.Price != 1125000 || got.Source != "daily_close" || reason != "" || got.DailyCloseReason != "" || minuteCalls != 1 {
+		t.Fatal("official bootstrap close must not depend on minute evidence", got, reason)
 	}
 }
 

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -189,7 +190,7 @@ func TestN14BClosedDomesticAxesPreferTheirConfirmedDailyClose(t *testing.T) {
 	}}
 	for _, tc := range []struct{ market, venue string }{{"J", "krx"}, {"NX", "nxt"}, {"UN", "unified"}} {
 		quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=005930&market=kr&venue="+tc.venue+"&include_stale=true"))
-		if quote["kind"] != "snapshot" || quote["source"] != "daily_close" || quote["quote_axis"] != tc.venue || quote["price_date"] != "2026-09-18" || (tc.venue == "krx" && quote["quoted_at"] != "2026-09-18T06:30:00Z") || (tc.venue != "krx" && quote["quoted_at"] != nil) || quote["price"] != prices[tc.venue] {
+		if quote["kind"] != "snapshot" || quote["source"] != "daily_close" || quote["quote_axis"] != tc.venue || quote["price_date"] != "2026-09-18" || quote["quoted_at"] != nil || quote["price"] != prices[tc.venue] {
 			t.Fatalf("%s daily close mismatch: %#v", tc.market, quote)
 		}
 	}
@@ -306,5 +307,55 @@ func TestN14BClosedUSRegularAxisUsesConfirmedDailyClose(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("daily close and change must share one history response: calls=%d", calls.Load())
+	}
+}
+
+func TestW6ClosedKRXBootstrapOrdering(t *testing.T) {
+	now := time.Date(2026, 10, 20, 23, 0, 0, 0, kstZone)
+	actual := "2026-10-20T01:00:00Z"
+	var officialTime *string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key  chartCacheKey
+			AsOf string `json:"as_of"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.Key.Timeframe != "D" {
+			t.Error("bootstrap requested minute evidence")
+		}
+		bar := f1Bar(time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), 100)
+		bar.QuotedAt = officialTime
+		_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{bar}})
+	}))
+	defer server.Close()
+	deps := &Deps{RustEngine: server.URL, OrderAuthority: &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"krx": "KnownClosed", "nxt": "KnownClosed"}}}}
+	live := marketdata.Quote{Code: "005930", Market: "kospi", FeedMode: "krx", Present: true, Price: 120, Date: "20261020", TZ: "Asia/Seoul", TradeTime: "150000", RecvTs: now.UnixMilli()}
+	record := n14BRecord("kr", "005930", "krx", "2026-10-20", "2026-10-20T06:30:00Z", 121)
+	record.ObservedAt, record.DurableAt = now.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339)
+	deps.LastKnownQuotes = n14BWriteRecords(t, record)
+	for _, at := range []*string{nil, &actual} {
+		officialTime = at
+		got := selectLastKnownPrice(context.Background(), deps, "kr", "krx", "005930", live, now)
+		if got.Price == nil || *got.Price != 100 || got.Source != "daily_close" || got.PriceDate != "2026-10-20" || got.Change != nil || got.ChangePct != nil || got.PreviousClose != nil {
+			t.Fatal("same-date official D did not win", got)
+		}
+	}
+	now = now.Add(24 * time.Hour)
+	live.Date = "20261021"
+	live.RecvTs = now.UnixMilli()
+	deps.LastKnownQuotes = n14BWriteRecords(t, n14BRecord("kr", "005930", "krx", "2026-10-21", "2026-10-21T06:30:00Z", 121))
+	got := selectLastKnownPrice(context.Background(), deps, "kr", "krx", "005930", live, now)
+	if got.Price == nil || *got.Price != 121 || got.Source != "feed_snapshot" || got.PriceDate != "2026-10-21" {
+		t.Fatal("older D replaced the newer trade date", got)
+	}
+	if _, ok, reason := lastKnownDailyCloseDTOContext(context.Background(), deps, "kr", "krx", "005930", "", "2026-10-21", now); ok || reason != "required_daily_close_unavailable" {
+		t.Fatal("required date was relaxed", ok, reason)
+	}
+	// The shared comparator retains its timed-first policy for excluded consumers.
+	late := lastKnownPriceDTO{Source: "feed_snapshot", PriceDate: "2026-10-20", QuotedAt: &actual}
+	early := "2026-10-20T00:00:00Z"
+	d := lastKnownPriceDTO{Source: "daily_close", PriceDate: "2026-10-20", QuotedAt: &early}
+	if !lastKnownDTOAfter(late, d) || bootstrapDailyCloseAfter(late, d) {
+		t.Fatal("bootstrap policy leaked to the common comparator")
 	}
 }
