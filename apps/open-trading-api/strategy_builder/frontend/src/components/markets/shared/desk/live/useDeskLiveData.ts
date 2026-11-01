@@ -49,6 +49,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
 import { domainEvidencePatch } from "./intraday-evidence";
 import { TodayResponseFence, resetTodayIntraday } from "./today-intraday";
 import { useAuth, useExecutionBroker } from "@/hooks";
@@ -398,6 +399,8 @@ export function useDeskLiveData({
   session,
   timeframe,
   enabled,
+  tab = "chart",
+  entryVisible = true,
   viewportMode,
   usAuthority,
 }: {
@@ -406,9 +409,13 @@ export function useDeskLiveData({
   session: DeskLiveSession;
   timeframe: string;
   enabled: boolean;
+  tab?: string;
+  entryVisible?: boolean;
   viewportMode: ViewportMode;
   usAuthority?: Readonly<SessionAuthority>;
 }): {
+  entry: DeskEntryState;
+  reportEntryDisplay: (key: string, kind: "chart" | "quote", data: DeskEntryDisplay) => void;
   overlay: DeskLiveOverlay;
   status: DeskLiveStatus;
   live: DeskLiveSnapshot;
@@ -468,12 +475,31 @@ export function useDeskLiveData({
   //   (2) codes 가 "선택 종목 1개"로 줄어 SSE 가 끊겼다 붙고, ~300ms 뒤 폴이
   //       목록을 복구하면 **두 번째** 재연결이 또 일어난다(그 사이 프레임 유실).
   // 시장 전환·목업 토글에서는 목록 자체가 다른 것이라 그대로 비운다.
+  const entryCode = adapter.normalizeCode ? adapter.normalizeCode(code) : code;
+  const entryContext = JSON.stringify([market, entryCode, session, timeframe, enabled]);
+  const [entry, setEntry] = useState(() => newDeskEntry(entryContext, 0, entryCode, session, timeframe));
+  if (entry.context !== entryContext) setEntry(newDeskEntry(entryContext, entry.generation + 1, entryCode, session, timeframe));
+  const entryRef = useRef(entry);
+  entryRef.current = entry;
+  const reportEntryDisplay = useCallback((key: string, kind: "chart" | "quote", data: DeskEntryDisplay) => {
+    setEntry(prev => acceptDeskEntryDisplay(prev, key, kind, data));
+  }, []);
+  const flowActive = market !== "kr" || (tab === "flow" && pageVisible);
+  const [lastFlowActive, setLastFlowActive] = useState(flowActive);
+  if (market === "kr" && lastFlowActive !== flowActive) {
+    setLastFlowActive(flowActive);
+    if (!flowActive) {
+      // Only the adapter's existing TTL cache may restore a reopened tab.
+      setOverlay(prev => ({ ...prev, flow: undefined, peers: undefined }));
+      setStatus(prev => ({ ...prev, flow: { origin: "sample" } }));
+    }
+  }
   const identity = `${market}:${code}:${enabled ? "live" : "off"}`;
   const listIdentity = `${market}:${enabled ? "live" : "off"}`;
   const executionIdentity = JSON.stringify([executionBroker, profile, selectionRevision, hydrated, authenticated, mode, realtimeUserId]);
   const chartIdentity = JSON.stringify([timeframe, rules.candleSession(session, timeframe)]);
-  const requestScope = useRef({ identity, executionIdentity, chartIdentity, session });
-  requestScope.current = { identity, executionIdentity, chartIdentity, session };
+  const requestScope = useRef({ identity, executionIdentity, chartIdentity, session, flowActive });
+  requestScope.current = { identity, executionIdentity, chartIdentity, session, flowActive };
   const [lastIdentity, setLastIdentity] = useState(identity);
   const [lastListIdentity, setLastListIdentity] = useState(listIdentity);
   const [lastExecutionIdentity, setLastExecutionIdentity] = useState(executionIdentity);
@@ -566,7 +592,7 @@ export function useDeskLiveData({
     }
     setOverlay((prev) => resetOverlayForSessionChange(prev, rules));
     if (market === "kr") {
-      setOverlay((prev) => ({ ...prev, technical: undefined, flow: undefined }));
+      setOverlay((prev) => ({ ...prev, technical: undefined, flow: undefined, peers: undefined }));
       setStatus((prev) => ({ ...prev, technical: { origin: "sample" }, flow: { origin: "sample" } }));
     }
   }
@@ -653,6 +679,8 @@ export function useDeskLiveData({
   }, [code]);
 
   const apply = useCallback((domain: DeskLiveDomain, patch: DeskDomainPatch) => {
+    if (adapter.market === "kr" && (domain === "candles" || domain === "quote"))
+      setEntry(prev => settleDeskEntry(prev, domain, patch));
     if (domain === "candles" && patch.retainOverlay) {
       setStatus((prev) => ({ ...prev, candles: {
         ...prev.candles, syncedAt: nowTimeLabel(), error: patch.partialNote,
@@ -721,17 +749,25 @@ export function useDeskLiveData({
           }
         : {}),
     }));
+    const flowEmpty = adapter.market === "kr" && domain === "flow" &&
+      !Object.values(overlayPatch.flow ?? {}).some(value => Array.isArray(value) ? value.length > 0 : value != null && typeof value === "object") && !overlayPatch.peers?.length;
+    const flowError = flowEmpty ? overlayPatch.flow?.marketInvestorUnavailableReason : undefined;
     setStatus((prev) => ({
       ...prev,
       [domain]: {
-        origin: patch.quoteError ? "sample" : "live",
+        ...(adapter.market === "kr" && domain === "flow" ? {
+          empty: flowEmpty && !flowError,
+        } : {}),
+        origin: patch.quoteError || flowError ? "sample" : "live",
         syncedAt: nowTimeLabel(),
-        error: patch.quoteError ?? authorityBlockedNote ?? patch.partialNote,
+        error: patch.quoteError ?? flowError ?? authorityBlockedNote ?? patch.partialNote,
       },
     }));
-  }, [code]);
+  }, [code, adapter.market]);
 
   const fail = useCallback((domain: DeskLiveDomain, error: unknown) => {
+    if (adapter.market === "kr" && (domain === "candles" || domain === "quote"))
+      setEntry(prev => settleDeskEntry(prev, domain));
     // WS 통보 한 건이 뒤따라도 전체 REST 조회의 실패를 동기화 성공으로 바꾸지 않는다.
     if (domain === "orders") setOverlay((prev) => ({
       ...prev,
@@ -762,7 +798,7 @@ export function useDeskLiveData({
         origin: "sample", error: errorMessage(error, "조회 실패"),
       },
     }));
-  }, [rules]);
+  }, [rules, adapter.market]);
 
   /** 체결통보 WS 연결 상태 반영 — 값이 그대로면 setState 를 만들지 않는다. */
   const applyNoticeStatus = useCallback((connected: boolean) => {
@@ -836,6 +872,7 @@ export function useDeskLiveData({
           ? ["quote", "hero", "orderbook", "intraday", "technical", "flow"]
           : ["quote", "hero", "orderbook"]).includes(domain);
         return scope.identity === current.identity &&
+          (domain !== "flow" || adapter.market !== "kr" || (scope.flowActive && current.flowActive)) &&
           (!sessionScoped || scope.session === current.session) &&
           (domain !== "candles" || scope.chartIdentity === current.chartIdentity) &&
           (!(domain === "account" || domain === "orders") || scope.executionIdentity === current.executionIdentity);
@@ -995,6 +1032,30 @@ export function useDeskLiveData({
   // 스트림 연결 여부의 단일 상수. false로 바뀌는 렌더에서 모든 SSE와 체결통보
   // WS effect cleanup이 즉시 실행되고, true 복귀 렌더에서 같은 문맥으로 재연결된다.
   const streamReady = ready && pageVisible;
+  const flowReady = ready && flowActive;
+  const intradayReady = ready && (market !== "kr" || (entryVisible && pageVisible && entry.context === entryContext && deskEntryReady(entry)));
+
+  // Bound the initial prerequisites, including a successful response not adopted by the display.
+  // Polls and display acknowledgements must not restart this selection's 20-second clock.
+  useEffect(() => {
+    if (market !== "kr" || !ready || !entryVisible) return;
+    const key = entry.key;
+    const timer = window.setTimeout(() => {
+      const current = entryRef.current;
+      if (current.key !== key || deskEntryReady(current)) return;
+      const chartPending = current.chart !== "done" && !current.chartApplied;
+      const quotePending = current.quote !== "done" && !current.quoteAdopted;
+      setEntry(prev => prev.key === key ? { ...prev,
+        ...(chartPending ? { chart: "done" as const } : {}),
+        ...(quotePending ? { quote: "done" as const } : {}),
+      } : prev);
+      setStatus(prev => ({ ...prev,
+        ...(chartPending ? { candles: { origin: "sample" as const, error: "차트 조회 실패" } } : {}),
+        ...(quotePending ? { quote: { origin: "sample" as const, error: "시세 조회 실패" } } : {}),
+      }));
+    }, DESK_HTTP_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [market, ready, entryVisible, entry.key]);
   // 계좌·주문은 사용자가 인증된 상태로 실제 데스크를 보고 있을 때만 폴링한다.
   // 숨은 페이지·로그아웃·비활성 feed에서 KIS 계좌 API를 무조건 깨우지 않는다.
   const executionReady = ready && pageVisible && authenticated;
@@ -1010,7 +1071,7 @@ export function useDeskLiveData({
       for (const domain of Object.keys(next) as DeskLiveDomain[]) {
         // 체결은 HTTP 조회가 아닌 이벤트 대기다. 장후·무거래의 침묵은 실패가
         // 아니며, 실제 연결 장애는 handleQuoteDown이 별도로 반영한다.
-        if (domain === "tape") continue;
+        if (domain === "tape" || (market === "kr" && (domain === "flow" || domain === "intraday"))) continue;
         if (deskDomainTimeoutMs(market, domain) === limit && next[domain].origin !== "live" && !next[domain].error) {
           // 이 화면은 웹 로그인 뒤에만 열린다. 여기의 미인증은 증권사 인증이다.
           next[domain] = { origin: "sample", error: domain === "account" && !authenticated
@@ -1552,9 +1613,9 @@ export function useDeskLiveData({
   }, [streamReady, adapter, makeCtx]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!intradayReady) return;
     return runDomain("intraday", adapter.fetchIntraday);
-  }, [ready, historySession, adapter, runDomain]);
+  }, [intradayReady, historySession, adapter, runDomain, market === "kr" ? entry.key : null]);
 
   // ── 저장 기록 lazy 조회 ──────────────────────────────────────────────
   // 최초에는 date 없이 1콜해 날짜 목록+최신 계열을 함께 받고, 이후 날짜는 사용자가
@@ -1685,31 +1746,32 @@ export function useDeskLiveData({
   // 재사용하므로 탭 연타가 원호출로 번지지 않는다. 시장 전체 summary/곡선은
   // 정규장 탭에서만 다시 나가고 게이트웨이 캐시(60초)가 받는다.
   useEffect(() => {
-    if (!ready) return;
+    if (!flowReady) return;
+    if (market === "kr") setStatus(prev => ({ ...prev, flow: { origin: "sample", loading: true } }));
     return runDomain("flow", adapter.fetchFlow);
-  }, [ready, session, adapter, runDomain]);
+  }, [flowReady, session, adapter, runDomain, market]);
 
-  // 수급 스트림 — 체결 테이프와 같은 형태의 SSE. 위 flow 폴링을 **대체하지 않고**
-  // 최신 분만 증분 갱신한다(둘은 live/investor.ts 의 같은 시계열 스토어를 공유).
-  // 세션이 바뀌면 구독 문맥(거래소)이 달라지므로 deps 에 session 을 넣어 재구독한다
-  // — makeCtx 는 [code] 에만 의존하기 때문에 session 없이는 재구독이 안 걸린다.
+  // Same gate and lifetime for REST, polling, visibility and the flow stream.
   useEffect(() => {
-    if (!streamReady || !adapter.openFlowStream) return;
-    return adapter.openFlowStream(
+    if (!streamReady || !flowReady || !adapter.openFlowStream) return;
+    let cancelled = false;
+    const scope = requestScope.current;
+    const current = () => !cancelled && scope.identity === requestScope.current.identity &&
+      scope.session === requestScope.current.session && requestScope.current.flowActive;
+    const close = adapter.openFlowStream(
       makeCtx(),
       (patch, syncedAt) => {
+        if (!current()) return;
         setOverlay((prev) => ({ ...prev, flow: { ...(prev.flow ?? {}), ...patch } }));
         setStatus((prev) => ({ ...prev, flow: { origin: "live", syncedAt } }));
       },
       (error) => {
-        setStatus((prev) =>
-          prev.flow.origin === "live"
-            ? { ...prev, flow: { ...prev.flow, error } }
-            : { ...prev, flow: { origin: "sample", error } },
-        );
+        if (!current()) return;
+        setStatus((prev) => ({ ...prev, flow: { ...prev.flow, error, loading: false } }));
       },
     );
-  }, [streamReady, session, adapter, makeCtx]);
+    return () => { cancelled = true; close(); };
+  }, [streamReady, flowReady, session, adapter, makeCtx]);
 
   useEffect(() => {
     if (!ready) return;
@@ -1852,9 +1914,15 @@ export function useDeskLiveData({
     ],
   );
 
+  const displayedOverlay = useMemo(() => market === "kr" && !flowReady
+    ? { ...overlay, flow: undefined, peers: undefined } : overlay, [market, flowReady, overlay]);
+  const displayedStatus = useMemo<DeskLiveStatus>(() => market === "kr" && !flowReady
+    ? { ...status, flow: { origin: "sample", idle: true } } : status, [market, flowReady, status]);
   return {
-    overlay,
-    status,
+    entry,
+    reportEntryDisplay,
+    overlay: displayedOverlay,
+    status: displayedStatus,
     live,
     selectIntradayHistoryDate,
     reportCandleAuthorityBlocked,

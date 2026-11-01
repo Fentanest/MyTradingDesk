@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
 import { GlobalNavFrame } from "@/generated/frontend-shared/nav/GlobalNavRail";
 import { SessionMenu } from "@/components/session/SessionMenu";
@@ -36,6 +36,11 @@ export function DeskMobileShell({
 }) {
   const symbolScreen = useSheetHistory("desk-symbol");
   const [activeTab, setActiveTab] = useState<DeskMobileTabId>("orderbook");
+  useEffect(() => {
+    controller.setEntryVisible(symbolScreen.open);
+    controller.setTab(symbolScreen.open && activeTab === "flow" ? "flow" : "chart");
+    return () => { controller.setEntryVisible(false); controller.setTab("chart"); };
+  }, [symbolScreen.open, activeTab, controller.setTab, controller.setEntryVisible]);
 
   const openSymbol = (code: string) => {
     controller.setSelected(code);

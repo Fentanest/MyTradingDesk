@@ -678,7 +678,7 @@ export function DeskPeerPanel({
   rows?: DeskPeerRow[];
   status?: DeskSlotStatus;
 }) {
-  if (!rows) {
+  if (!rows?.length) {
     return (
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
@@ -686,7 +686,7 @@ export function DeskPeerPanel({
         </div>
         <div style={{ padding: "var(--ds-space-md)" }}>
           {status.phase === "pending" && <DeskSkeletonRows rows={4} height={12} gap={6} />}
-          <DeskEmptyNote subject={presentation.peerLabel} status={status} />
+          <DeskEmptyNote subject={presentation.peerLabel} status={status.phase === "live" ? { phase: "empty" } : status} />
         </div>
       </div>
     );

@@ -49,7 +49,7 @@
  */
 
 import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Bot, Globe2, Moon, Search, Settings, Sun } from "@/generated/frontend-shared/ui/icons";
 import { useDsTheme } from "@/components/board/use-ds-theme";
@@ -94,6 +94,7 @@ import {
 import { MarketStatusBanner } from "@/components/markets/shared/MarketStatusBanner";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
 import { useDeskController } from "./useDeskController";
+import { deskEntryReady } from "./live/entry-load";
 import { DeskMobileShell } from "./mobile";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import { aftermarketSupportMessage } from "@/lib/api/aftermarket-support";
@@ -201,6 +202,37 @@ export default function DeskPage({
     liveDomains,
     lastSync,
   } = controller;
+  const displayRef = useRef<HTMLDivElement>(null);
+  const entryKey = controller.entry.key;
+  const entryComplete = deskEntryReady(controller.entry);
+  const reportEntryDisplay = controller.reportEntryDisplay;
+  useEffect(() => {
+    if (P.id !== "kr" || entryComplete) return;
+    const root = displayRef.current;
+    if (!root) return;
+    let frame: number | null = null;
+    const check = () => {
+      frame = null;
+      const meta = root.querySelector<HTMLElement>("[data-desk-selected-code]");
+      if (meta?.dataset.deskSelectedCode !== selected || meta.dataset.deskSelectedSession !== session) return;
+      for (const [attribute, kind] of [["data-desk-candles-applied", "chart"], ["data-desk-price-evidence", "quote"]] as const) {
+        const node = root.querySelector<HTMLElement>(`[${attribute}]`);
+        if (!node || !node.getBoundingClientRect().width) continue;
+        try {
+          const data = JSON.parse(node.getAttribute(attribute) ?? "null");
+          if (kind === "chart" && !node.querySelector("canvas")) continue;
+          if (kind === "quote" && Number(node.textContent?.replace(/[^\d.]/g, "")) !== data?.value) continue;
+          if (data) reportEntryDisplay(entryKey, kind, data);
+        } catch { /* Missing diagnostics never count as display evidence. */ }
+      }
+    };
+    const schedule = () => { if (frame == null) frame = requestAnimationFrame(check); };
+    const observer = new MutationObserver(schedule);
+    observer.observe(root, { attributes: true, childList: true, subtree: true,
+      attributeFilter: ["data-desk-candles-applied", "data-desk-price-evidence"] });
+    schedule();
+    return () => { observer.disconnect(); if (frame != null) cancelAnimationFrame(frame); };
+  }, [P.id, selected, session, entryKey, entryComplete, reportEntryDisplay]);
   const [dataStatusOpen, setDataStatusOpen] = useState(false);
   // 리사이즈 높이 저장 키의 시장 네임스페이스 — KR 에서 조절한 높이가 US 를
   // 덮지 않는다. 신 UI 전용 프리픽스라 구 UI 의 무프리픽스 키와도 섞이지 않는다.
@@ -235,7 +267,7 @@ export default function DeskPage({
   const marketAlerts = useMarketStatusAlerts(undefined, isKrDesk);
 
   return (
-    <div className="ds-root ds-desk-page-scope" data-theme={theme} data-market={P.id}>
+    <div ref={displayRef} className="ds-root ds-desk-page-scope" data-theme={theme} data-market={P.id}>
       <DeskOrderConfirmation controller={orderController} />
       {viewportMode === "mobile" ? (
         <DeskMobileShell

@@ -4,7 +4,7 @@
  * Stock Master File Management System
  */
 
-import { apiGet, apiPost } from "./client";
+import { apiGet, apiPost, type ApiRequestOptions } from "./client";
 import type {
   Symbol,
   SymbolSearchResponse,
@@ -125,9 +125,9 @@ export async function searchSymbols(
 /**
  * 종목코드로 종목 상세 정보 조회 (마스터파일 기반)
  */
-export async function getSymbolByCode(code: string): Promise<Symbol | null> {
+export async function getSymbolByCode(code: string, options?: ApiRequestOptions): Promise<Symbol | null> {
   try {
-    const response = await apiGet<SymbolDetailResponse | Record<string, unknown>>(`/api/symbols/${code}`);
+    const response = await apiGet<SymbolDetailResponse | Record<string, unknown>>(`/api/symbols/${code}`, options);
     if ("data" in response && response.data && typeof response.data === "object") {
       return normalizeSymbol(response.data as Record<string, unknown>);
     }

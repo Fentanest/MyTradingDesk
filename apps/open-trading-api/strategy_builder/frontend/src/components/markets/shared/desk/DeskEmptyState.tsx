@@ -29,6 +29,8 @@ import type { CSSProperties, ReactNode } from "react";
  * "왜 값이 없는가"로 해석돼야 한다.
  */
 export type DeskSlotPhase =
+  | "empty"
+  | "idle" // Domain deliberately not requested.
   | "pending" // 첫 응답 대기 — 스켈레톤
   | "live" // 실데이터 도착
   | "failed" // 조회 실패 — reason 에 사유
@@ -115,7 +117,9 @@ export function deskUserReason(reason?: string): string | undefined {
   return reason;
 }
 export function deskSlotText(subject: string, status: DeskSlotStatus): string {
-  if (status.phase === "pending") return `${subject} 불러오는 중…`;
+  if (status.phase === "empty") return `${subject} 자료 없음`;
+  if (status.phase === "idle") return `${subject} 미조회`;
+  if (status.phase === "pending") return status.reason === "조회 중" ? `${subject} 조회 중…` : `${subject} 불러오는 중…`;
   const reason = deskUserReason(status.reason);
   if (status.phase === "unsupported") return `${subject} · ${reason ?? "제공되지 않는 자료입니다."}`;
   if (status.phase === "failed") return `${subject} 조회 실패${reason ? ` — ${reason}` : ". 잠시 후 다시 시도해 주세요."}`;

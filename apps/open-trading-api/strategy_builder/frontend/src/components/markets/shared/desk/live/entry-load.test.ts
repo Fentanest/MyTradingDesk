@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { acceptDeskEntryDisplay, deskEntryReady, newDeskEntry, settleDeskEntry } from './entry-load';
+import { DeskPeerPanel } from '../DeskPanels';
+import { DeskFlowPanel } from '../DeskFlowPanel';
+import { KR_PRESENTATION } from '../presentation';
+import { krDeskLiveAdapter } from './kr';
+import { TodayResponseFence } from './today-intraday';
+import { responseStillCurrent } from './chart-check';
+import { deskDomainTimeoutMs, withDeskRequestTimeout } from './request-timeout';
+const source = readFileSync(new URL('./useDeskLiveData.ts', import.meta.url), 'utf8');
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('KR entry waits for same-generation display; empty/failure terminates independently', () => {
+  let entry = newDeskEntry('kr:005930:J:D', 1, '005930', 'J', 'D');
+  entry = settleDeskEntry(entry, 'candles', { overlay: { candles: [{ time: 1, open: 1, high: 1, low: 1, close: 1, volume: 1 }] } }, 100);
+  entry = settleDeskEntry(entry, 'quote', { overlay: { watchlist: [{ code: '005930', name: '', price: 10, rate: 0 }] } });
+  assert.equal(deskEntryReady(entry), false, 'HTTP completion is not display adoption');
+  assert.equal(acceptDeskEntryDisplay(entry, 'old generation', 'chart', { code: '005930', session: 'J', timeframe: 'D', at: 101, count: 1 }), entry);
+  assert.equal(acceptDeskEntryDisplay(entry, entry.key, 'quote', { code: '005930', axis: 'NX', value: 10 }), entry);
+  entry = acceptDeskEntryDisplay(entry, entry.key, 'chart', { code: '005930', session: 'J', timeframe: 'D', at: 101, count: 1 });
+  assert.equal(deskEntryReady(entry), false);
+  entry = acceptDeskEntryDisplay(entry, entry.key, 'quote', { code: '005930', axis: 'J', value: 10 });
+  assert.equal(deskEntryReady(entry), true);
+  const next = newDeskEntry('kr:000660:NX:3m', 2, '000660', 'NX', '3m');
+  assert.equal(deskEntryReady(next), false);
+  assert.equal(deskEntryReady(settleDeskEntry(settleDeskEntry(next, 'candles', { overlay: { candles: [] } }), 'quote')), true);
+  assert.match(source, /if \(!ready\) return;\s*return runDomain\("candles", adapter.fetchCandles\)/);
+  assert.match(source, /if \(!intradayReady\) return;\s*return runDomain\("intraday", adapter.fetchIntraday\)/);
+  // Execute the actual prerequisite timer: an unadopted success cannot wait forever.
+  const timerStart = source.indexOf('  useEffect(() => {', source.indexOf('// Bound the initial prerequisites'));
+  const timerEnd = source.indexOf('  // 계좌·주문은', timerStart);
+  const timerJs = ts.transpile(source.slice(timerStart, timerEnd), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+  let state = next; let expire!: () => void; let errorState: unknown;
+  const timer = new Function('useEffect', 'market', 'ready', 'entryVisible', 'entry', 'entryRef', 'deskEntryReady', 'window', 'setEntry', 'setStatus', 'DESK_HTTP_TIMEOUT_MS', timerJs);
+  timer((fn: () => void) => fn(), 'kr', true, true, state, { get current() { return state; } }, deskEntryReady,
+    { setTimeout: (fn: () => void, ms: number) => { assert.equal(ms, 20000); expire = fn; return 1; }, clearTimeout: () => {} },
+    (fn: (prev: typeof state) => typeof state) => { state = fn(state); }, (fn: (prev: object) => object) => { errorState = fn({}); }, 20000);
+  expire(); assert.equal(deskEntryReady(state), true); assert.match(JSON.stringify(errorState), /조회 실패/);
+  timer((fn: () => void) => fn(), 'kr', true, false, state, { current: state }, deskEntryReady,
+    { setTimeout: () => { throw new Error('inactive mobile home must not arm a display deadline'); } }, () => {}, () => {}, 20000);
+
+
+});
+
+test('actual flow runner aborts and fences stale REST/SSE after closing or changing context', async () => {
+  const start = source.indexOf('  const runDomain = useCallback(');
+  const js = ts.transpile(source.slice(start, source.indexOf('\n  // 정식 경로', start)), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+  let scope = { identity: '005930', session: 'J', chartIdentity: 'D', executionIdentity: '', flowActive: true };
+  let applied = 0; let signal: AbortSignal | undefined; let resolve!: (patch: unknown) => void;
+  const browser = { setInterval: () => 1, clearInterval: () => {}, addEventListener: () => {}, removeEventListener: () => {} };
+  const doc = { visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} };
+  const create = new Function('useCallback', 'adapter', 'apply', 'fail', 'makeCtx', 'TodayResponseFence', 'responseStillCurrent', 'performance', 'window', 'document', 'HIDDEN_VISIBILITY_STATE', 'requestScope', 'deskDomainTimeoutMs', 'withDeskRequestTimeout', js + ';return runDomain;');
+  const runner = create((f: unknown) => f, { market: 'kr', rules: {}, intervals: {} }, () => applied++, () => {}, () => ({ code: scope.identity, session: scope.session }), TodayResponseFence, responseStillCurrent, performance, browser, doc, 'hidden', { get current() { return scope; } }, deskDomainTimeoutMs, withDeskRequestTimeout);
+  const cleanup = runner('flow', (ctx: { signal: AbortSignal }) => { signal = ctx.signal; return new Promise(r => { resolve = r; }); });
+  scope = { ...scope, flowActive: false }; cleanup(); assert.equal(signal?.aborted, true);
+  resolve({ overlay: {} }); await flush(); assert.equal(applied, 0);
+  scope = { ...scope, flowActive: true }; const cleanup2 = runner('flow', () => new Promise(r => { resolve = r; }));
+  scope = { ...scope, identity: '000660', session: 'NX' }; resolve({ overlay: {} }); await flush(); assert.equal(applied, 0); cleanup2();
+  const flowStart = source.lastIndexOf('  useEffect(() => {', source.indexOf('    if (!flowReady) return;'));
+  const flowEnd = source.indexOf('\n  useEffect(() => {\n    if (!ready) return;\n    return runDomain("news"', flowStart);
+  const flowJs = ts.transpile(source.slice(flowStart, flowEnd), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+  const effects = new Function('useEffect', 'flowReady', 'market', 'setStatus', 'runDomain', 'adapter', 'streamReady', 'session', 'makeCtx', 'requestScope', 'setOverlay', flowJs);
+  let starts = 0; let streams = 0; let late!: (patch: unknown, at: string) => void; const closes: (() => void)[] = [];
+  const adapter = { fetchFlow: () => {}, openFlowStream: (_ctx: unknown, callback: typeof late) => { streams++; late = callback; return () => {}; } };
+  const invoke = (active: boolean) => effects((fn: () => (() => void) | void) => { const close = fn(); if (close) closes.push(close); }, active, 'kr', () => {}, () => { starts++; return () => {}; }, adapter, true, 'NX', () => ({}), { get current() { return scope; } }, () => applied++);
+  invoke(false); assert.equal(starts + streams, 0);
+  invoke(true); assert.equal(starts, 1); assert.equal(streams, 1);
+  closes.forEach(close => close()); late({}, 'later'); assert.equal(applied, 0);
+  const mobile = readFileSync(new URL('../mobile/DeskMobileShell.tsx', import.meta.url), 'utf8');
+  const mobileStart = mobile.indexOf('  useEffect(() => {');
+  const mobileJs = ts.transpile(mobile.slice(mobileStart, mobile.indexOf('\n\n  const openSymbol', mobileStart)), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+  const mobileEffect = new Function('useEffect', 'controller', 'symbolScreen', 'activeTab', mobileJs);
+  let visible = false; let tab = ''; let closeMobile!: () => void;
+  const mobileController = { setEntryVisible: (value: boolean) => { visible = value; }, setTab: (value: string) => { tab = value; } };
+  mobileEffect((fn: () => () => void) => { closeMobile = fn(); }, mobileController, { open: true }, 'flow');
+  assert.equal(visible, true); assert.equal(tab, 'flow'); closeMobile(); assert.equal(visible, false); assert.equal(tab, 'chart');
+
+});
+
+test('flow cancellation reaches HTTP and prevents follow-up requests', async () => {
+  const original = globalThis.fetch; const controller = new AbortController(); let requests = 0; let observed: AbortSignal | null | undefined;
+  globalThis.fetch = async (_input, init) => {
+    requests++; observed = init?.signal;
+    return await new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })), { once: true }));
+  };
+  try {
+    const request = krDeskLiveAdapter.fetchFlow!({ code: '009150', session: 'J', timeframe: 'D', signal: controller.signal });
+    await flush(); controller.abort(); await assert.rejects(request);
+    assert.equal(observed?.aborted, true); assert.equal(requests, 1);
+  } finally { globalThis.fetch = original; }
+});
+
+test('peer and flow consumers distinguish unrequested, loading, empty and failed', () => {
+  const peer = (phase: 'idle' | 'pending' | 'live' | 'failed') => renderToStaticMarkup(createElement(DeskPeerPanel, { presentation: KR_PRESENTATION, rows: [], status: { phase, reason: phase === 'pending' ? '조회 중' : undefined } }));
+  assert.match(peer('idle'), /미조회/); assert.doesNotMatch(peer('idle'), /조회 실패/);
+  assert.match(peer('pending'), /조회 중/); assert.match(peer('live'), /자료 없음/); assert.match(peer('failed'), /조회 실패/);
+  const flow = renderToStaticMarkup(createElement(DeskFlowPanel, { data: {}, presentation: KR_PRESENTATION, theme: 'light', status: { phase: 'empty' }, resizable: false }));
+  assert.match(flow, /자료 없음/);
+});

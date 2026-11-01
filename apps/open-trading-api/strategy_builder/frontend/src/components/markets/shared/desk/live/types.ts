@@ -179,6 +179,9 @@ export type DeskLiveDomain =
 export type DeskLiveOrigin = "live" | "sample";
 
 export type DeskLiveDomainStatus = {
+  idle?: boolean;
+  empty?: boolean;
+  loading?: boolean;
   origin: DeskLiveOrigin;
   /** origin:"live" 일 때 실제 동기화 시각(HH:MM:SS). */
   syncedAt?: string;

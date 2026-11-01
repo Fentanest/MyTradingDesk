@@ -175,12 +175,18 @@ type WatchlistEntryLite = { code: string; name: string; exchange: string };
 let watchlistCache: { at: number; entries: WatchlistEntryLite[] } | null = null;
 const WATCHLIST_TTL_MS = 5 * 60_000;
 
-async function loadWatchlistEntries(): Promise<WatchlistEntryLite[]> {
+function checkFlowSignal(signal?: AbortSignal): void {
+  if (signal?.aborted) throw Object.assign(new Error("조회 취소"), { name: "AbortError" });
+}
+
+async function loadWatchlistEntries(signal?: AbortSignal): Promise<WatchlistEntryLite[]> {
   if (watchlistCache && Date.now() - watchlistCache.at < WATCHLIST_TTL_MS) {
     return watchlistCache.entries;
   }
   const chain = webSessionChain();
-  const response = await getDomesticTrendWatchlist();
+  checkFlowSignal(signal);
+  const response = await getDomesticTrendWatchlist({ signal });
+  checkFlowSignal(signal);
   const entries = (response.data?.entries ?? [])
     .map((entry) => ({
       code: normalizeDomesticStockCode(entry.code),
@@ -237,7 +243,8 @@ function cacheInvestorMarket(
   return { market };
 }
 
-async function resolveInvestorMarket(code: string): Promise<{ market: InvestorMarket | null }> {
+async function resolveInvestorMarket(code: string, signal?: AbortSignal): Promise<{ market: InvestorMarket | null }> {
+  checkFlowSignal(signal);
   const cached = investorMarketCache.get(code);
   if (cached) {
     const ttl = cached.market ? INVESTOR_MARKET_TTL_MS : INVESTOR_MARKET_UNKNOWN_TTL_MS;
@@ -248,26 +255,33 @@ async function resolveInvestorMarket(code: string): Promise<{ market: InvestorMa
   const chain = webSessionChain();
   try {
     // 게이트웨이 Redis 읽기 1콜 — 증권사 호출량에는 영향이 없다(규칙 7).
-    const ls = await getLsRealtimePrices([code]);
+    const ls = await getLsRealtimePrices([code], undefined, { signal });
+    checkFlowSignal(signal);
     const fromQuote = toInvestorMarket(ls.quotes?.[0]?.market);
     if (fromQuote) return cacheInvestorMarket(chain, code, fromQuote, "ls");
   } catch {
     // LS 버스 미가동(장 마감 등) — 아래 마스터 조회가 이어받는다.
+    checkFlowSignal(signal);
     if (!chain.live()) return { market: null };
   }
   try {
-    const fromMaster = toInvestorMarket((await getSymbolByCode(code))?.exchange);
+    checkFlowSignal(signal);
+    const fromMaster = toInvestorMarket((await getSymbolByCode(code, { signal }))?.exchange);
+    checkFlowSignal(signal);
     if (fromMaster) return cacheInvestorMarket(chain, code, fromMaster, "master");
   } catch {
     // 마스터 조회 실패 — 워치리스트로 넘어간다.
+    checkFlowSignal(signal);
     if (!chain.live()) return { market: null };
   }
   try {
-    const entry = (await loadWatchlistEntries()).find((e) => e.code === code);
+    const entry = (await loadWatchlistEntries(signal)).find((e) => e.code === code);
+    checkFlowSignal(signal);
     const fromWatchlist = toInvestorMarket(entry?.exchange);
     if (fromWatchlist) return cacheInvestorMarket(chain, code, fromWatchlist, "watchlist");
   } catch {
     // 워치리스트 조회 실패 — 미확인.
+    checkFlowSignal(signal);
     if (!chain.live()) return { market: null };
   }
   // KP200 같은 지수/파생 코드나 마스터에 없는 코드가 여기로 온다.
@@ -1093,9 +1107,11 @@ registerWebSessionCache(() => {
 });
 
 /** 세션 무관 구간 1회 조회 — 결과를 그대로 캐시에 넣는다. */
-async function fetchFlowBase(code: string): Promise<FlowBase> {
+async function fetchFlowBase(code: string, signal?: AbortSignal): Promise<FlowBase> {
   const chain = webSessionChain();
-  const response = await getInvestorFlow(code);
+  checkFlowSignal(signal);
+  const response = await getInvestorFlow(code, undefined, undefined, { signal });
+  checkFlowSignal(signal);
   const data = response.data;
   if (response.status !== "success" || !data) {
     throw new Error(screenText(response.message, "수급 조회 실패"));
@@ -1221,13 +1237,15 @@ async function fetchFlowBase(code: string): Promise<FlowBase> {
 
 async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // 이 체인의 캐시 쓰기(수급 시장 축·시계열)와 후속 조회는 세션이 이어질 때만(F3).
+  checkFlowSignal(ctx.signal);
   const chain = webSessionChain();
   const code = normalizeDomesticStockCode(ctx.code);
   const cached =
     flowBaseCache && flowBaseCache.code === code && Date.now() - flowBaseCache.at < FLOW_BASE_TTL_MS
       ? flowBaseCache
       : null;
-  const base = cached ?? (await fetchFlowBase(code));
+  const base = cached ?? (await fetchFlowBase(code, ctx.signal));
+  checkFlowSignal(ctx.signal);
   // 캐시 객체를 그대로 넘기면 아래에서 곡선을 얹을 때 캐시가 오염된다 — 얕은 복사.
   const flow: Partial<DeskFlow> = { ...base.sections, marketInvestorUnavailableReason: "" };
   const notes = [...base.notes];
@@ -1239,7 +1257,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // 「시장 미확인」 — 코스피로 짐작하지 않는다.
   if (ctx.session === "J") {
     try {
-      const pick = await resolveInvestorMarket(code);
+      const pick = await resolveInvestorMarket(code, ctx.signal);
       if (!pick.market) {
         flow.marketInvestorUnavailableReason = "시장 미확인";
         notes.push("시장 미확인");
@@ -1252,10 +1270,11 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       let filled = false;
       // KIS 0403 영속 이력(KRX): Gateway recorder를 조회한다. 화면에는 시장·축·시각만 표시한다.
       try {
-        const trend = await getInvestorTimeTrend(pick.market);
+        const trend = await getInvestorTimeTrend(pick.market, { signal: ctx.signal });
         if (trend.status !== "success" || !trend.data || trend.data.available === false) {
           throw new Error(trend.data?.unavailable_reason || trend.message || "빈 응답");
         }
+        checkFlowSignal(ctx.signal);
         // summary와 rows는 같은 시장·거래소·소스 축의 당일 누적이다. 백만원을 화면
         // 계약 억원으로 한 번만 변환한다.
         const summarySpec = [
@@ -1293,6 +1312,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         filled = true;
       } catch (error) {
         // 세션이 끝났으면 아래 시계열 단계로 가지 않고 바깥 catch 에서 멈춘다.
+        checkFlowSignal(ctx.signal);
         if (!chain.live()) throw error;
         const reason = screenText(error instanceof Error ? error.message : "", "조회 실패");
         flow.marketInvestorUnavailableReason = `투자자 수급 조회 실패: ${reason}`;
@@ -1306,10 +1326,12 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       if (!patch) throw new Error("시계열이 비어 있음");
       flow.marketInvestorIntradaySeries = patch;
     } catch {
+      checkFlowSignal(ctx.signal);
       notes.push("시간대별 투자자 추이 없음");
     }
   }
 
+  checkFlowSignal(ctx.signal);
   const overlay: DeskDomainPatch["overlay"] = {};
   if (Object.keys(flow).length > 0) overlay.flow = flow;
   if (base.peers.length > 0) overlay.peers = base.peers;

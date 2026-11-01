@@ -362,9 +362,11 @@ export interface InvestorTimeTrendResponse {
  */
 export async function getInvestorTimeTrend(
   market: "kospi" | "kosdaq" = "kospi",
+  options?: ApiRequestOptions,
 ): Promise<InvestorTimeTrendResponse> {
   return apiGet<InvestorTimeTrendResponse>(
     `/api/markets/investor-time-trend?market=${market}`,
+    options,
   );
 }
 
@@ -1034,6 +1036,7 @@ export async function getInvestorFlow(
   stockCode: string,
   mode?: string,
   scope?: string,
+  options?: ApiRequestOptions,
 ): Promise<InvestorFlowResponse> {
   const params = new URLSearchParams();
   if (mode) {
@@ -1045,6 +1048,7 @@ export async function getInvestorFlow(
   const query = params.toString();
   return apiGet<InvestorFlowResponse>(
     `/api/domestic-stock/quote/investor-flow/${stockCode}${query ? `?${query}` : ""}`,
+    options,
   );
 }
 
