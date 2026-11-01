@@ -226,11 +226,14 @@ test("R35-01 the panel hands the pure tick result itself to series.update / volu
 
 test("W4a-F1 panel status-only changes preserve series effect dependencies and application identity", () => {
   const panel = readFileSync(new URL("./DeskChartPanel.tsx", import.meta.url), "utf8");
-  const dataEffect = panel.slice(panel.lastIndexOf("  useEffect(() => {", panel.indexOf("const L = linesRef.current;", panel.indexOf("// 기간 전환은 **데이터만**"))), panel.indexOf("// A status-only transition"));
+  const dataEffect = panel.slice(panel.lastIndexOf("  useEffect(() => {", panel.indexOf("candleRef.current.setData(")))
+    .match(/^[\s\S]*?\n  \}, \[[^\]]+\]\);/)?.[0] ?? "";
   assert.match(dataEffect, /candleRef\.current\.setData\(/);
-  // These are the complete dependencies before diagnostics (60da30c1).
+  // W8-2 (PLAN-W8 §3) separates RS updates from the candle/MA data effect.
   assert.equal(dataEffect.match(/\}, \[([^\]]+)\]\);\s*$/)?.[1],
-    "historyKey, formingRender, ind, rs, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id");
+    "historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id");
+  const rsEffect = panel.slice(panel.lastIndexOf("  useEffect(() => {", panel.indexOf("linesRef.current?.rs.setData(")), panel.indexOf("// A status-only transition")).trim();
+  assert.match(rsEffect, /^useEffect\(\(\) => \{\s*linesRef\.current\?\.rs\.setData\(rs as never\);\s*\}, \[rs, presentation\]\);$/);
   const phaseEffect = panel.slice(panel.indexOf("// A status-only transition"), panel.indexOf("/* ── 라이브 틱"));
   assert.match(phaseEffect, /\}, \[status\.phase\]\);/);
   // Run the real lightweight callback with only its DOM/status inputs. Any
