@@ -49,8 +49,8 @@
     {
       "path": "PROJECT_RULES.md",
       "operation": "replace",
-      "bytes": 27727,
-      "sha256": "97293f7b6c42ffba8fe4601b1de0ed6d6049a8e630cf5ea25835457b476aa0c6"
+      "bytes": 28171,
+      "sha256": "5b15018d1c4f46906fad7bc2c9ce392e4cdb659fc330fa078ea39889be710d88"
     },
     {
       "path": "docs/AGENT_OPS_MIGRATION.md",
