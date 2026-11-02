@@ -45,3 +45,13 @@ def test_request_consumers_reuse_process_calendar_reader():
         assert "NewWTSCalendar(" not in source, name
     assert "calendarReaderReadiness(d)" in (GO / "health.go").read_text()
     assert "wtsCalendarForDeps(d)" in (GO / "calendar_contract.go").read_text()
+def test_calimp_p3_start_and_manual_only_import():
+    source = (GO / "wts_calendar.go").read_text()
+    active = source.split("func (s *WTSCalendar) Start", 1)[1].split("func (s *WTSCalendar) legacyCollectOnce", 1)[0]
+    for forbidden in ["NewMarketCalendarService", "collectFinnhubHoliday", "wtsOfficialRefresh", "legacyCollectOnce", "legacyPublish"]:
+        assert forbidden not in active, forbidden
+    assert "s.scheduledReceive(time.Now(), &retries)" in active
+    assert "s.collectOnce(now)" in active
+    assert "m.run(ctx, now)" in active
+    assert "s.publish(now)" in active
+    assert "d.WTSCalendar.collectOnce(time.Now())" in (GO / "system_ops.go").read_text()

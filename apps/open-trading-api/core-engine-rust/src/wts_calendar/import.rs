@@ -1,7 +1,7 @@
 //! CALIMP-P2 independent replay of the Go mcal-convert-v1 rules. No network or writer.
 use super::*;
 use crate::calendar_contract::{hash, BoundaryOverrides, BoundaryWindow};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::{value::RawValue, Value};
 
 pub const KIND: &str = "market-calendar-import-v1";
@@ -26,6 +26,34 @@ pub fn ordinary(e: &MarketCalendarEntry) -> bool {
     e.proof.import.as_ref().is_some_and(|p| p.admitted)
         && e.state == CalendarState::ConfirmedOpen
         && e.boundary_overrides.is_none()
+}
+fn market_zone(market: &str) -> chrono_tz::Tz {
+    if market == "us" {
+        chrono_tz::America::New_York
+    } else {
+        chrono_tz::Asia::Seoul
+    }
+}
+pub(super) fn past(market: &str, date: &str, now: DateTime<Utc>) -> bool {
+    date < now
+        .with_timezone(&market_zone(market))
+        .format("%Y%m%d")
+        .to_string()
+        .as_str()
+}
+pub(super) fn past_verified(
+    market: &str,
+    date: &str,
+    checked: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    let last_date = checked.with_timezone(&market_zone(market)).date_naive();
+    past(market, date, now)
+        && date
+            <= (last_date + Duration::days(7))
+                .format("%Y%m%d")
+                .to_string()
+                .as_str()
 }
 fn at(s: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(s)?.with_timezone(&Utc))
@@ -125,6 +153,17 @@ impl Reader {
         published: &str,
         now: DateTime<Utc>,
     ) {
+        // Re-evaluate today's age failure at market midnight without file changes.
+        let zone = market_zone(&row.entry.market);
+        let tomorrow = now.with_timezone(&zone).date_naive().succ_opt().unwrap();
+        let midnight = zone
+            .from_local_datetime(&tomorrow.and_hms_opt(0, 0, 0).unwrap())
+            .single()
+            .unwrap()
+            .with_timezone(&Utc);
+        if self.expires.is_none_or(|edge| midnight < edge) {
+            self.expires = Some(midnight);
+        }
         let key = row
             .entry
             .proof
@@ -145,7 +184,10 @@ impl Reader {
                 for duration in [Duration::hours(48), Duration::days(7)] {
                     // Expiry is strictly greater than the threshold, including exact instants.
                     let edge = checked + duration + Duration::nanoseconds(1);
-                    if edge >= now && self.expires.is_none_or(|e| edge < e) {
+                    if !past_verified(&row.entry.market, &row.entry.date, checked, now)
+                        && edge > now
+                        && self.expires.is_none_or(|e| edge < e)
+                    {
                         self.expires = Some(edge)
                     }
                 }
@@ -182,20 +224,35 @@ fn unpublished(s: &Value) -> bool {
 fn checked(
     b: &Bundle,
     venue: &str,
-    year: &str,
+    date: &str,
     published: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>> {
+    let year = &date[..4];
+    let market = if venue == "nyse" || venue == "nasdaq" {
+        "us"
+    } else {
+        "kr"
+    };
+    let is_past = past(market, date, now);
     let s = scope(b, venue, year)?;
     let clock = &b.latest["scopes"][format!("{venue}/{year}")];
-    if s["included"] != true || s["validity"] != "valid" || clock["validity"] != "valid" {
+    if s["included"] != true
+        || s["validity"] != "valid"
+        || (clock["validity"] != "valid" && !(is_past && clock.is_null()))
+    {
         bail!("mcal scope unavailable")
     }
     let original = at(text(s, "last_checked_at"))?;
-    let checked = original.min(at(text(clock, "last_valid_checked_at"))?);
+    let checked = if is_past && clock.is_null() {
+        original
+    } else {
+        original.min(at(text(clock, "last_valid_checked_at"))?)
+    };
     if original > published
-        || published - original > Duration::days(7)
-        || now - checked > Duration::days(7)
+        || (!past_verified(market, date, original, published)
+            && published - original > Duration::days(7))
+        || (!past_verified(market, date, checked, now) && now - checked > Duration::days(7))
     {
         bail!("mcal scope expired")
     }
@@ -336,7 +393,10 @@ fn verify(
         for venue in ["nyse", "nasdaq"] {
             let s = scope(b, venue, year)?;
             if unpublished(s) {
-                if b.latest["scopes"][format!("{venue}/{year}")]["unpublished"] != true {
+                let latest = &b.latest["scopes"][format!("{venue}/{year}")];
+                if latest["unpublished"] != true
+                    && !(past(&e.market, &e.date, now) && latest.is_null())
+                {
                     bail!("mcal unpublished revoked")
                 }
             } else {
@@ -354,7 +414,7 @@ fn verify(
     let mut windows = Vec::new();
     let mut status = "closed";
     for venue in venues {
-        oldest = oldest.min(checked(b, venue, year, published, now)?);
+        oldest = oldest.min(checked(b, venue, &e.date, published, now)?);
         let (r, sha, file_sha) = b
             .rows
             .get(&(venue.into(), e.date.clone()))
@@ -472,6 +532,131 @@ mod tests {
         bundle.manifest["scopes"][0]["year"] = serde_json::json!("2026");
         assert!(scope(&bundle, "krx", "2026").is_err());
     }
+    #[test]
+    fn past_dates_age_revocation_and_market_boundary() {
+        let mut b = Bundle {
+            manifest: serde_json::json!({"scopes":[
+                {"venue":"krx","year":2026,"included":true,"validity":"valid","last_checked_at":"2026-12-30T00:00:00Z"},
+                {"venue":"krx","year":2027,"included":true,"validity":"valid","last_checked_at":"2026-12-30T00:00:00Z"},
+                {"venue":"nyse","year":2026,"included":true,"validity":"valid","last_checked_at":"2026-12-23T05:00:00Z"}
+            ]}),
+            received: Value::Null,
+            rows: BTreeMap::new(),
+            latest: serde_json::json!({"scopes":{
+                "krx/2026":{"validity":"valid","last_valid_checked_at":"2026-12-30T00:00:00Z"},
+                "krx/2027":{"validity":"valid","last_valid_checked_at":"2026-12-30T00:00:00Z"},
+                "nyse/2026":{"validity":"valid","last_valid_checked_at":"2026-12-23T05:00:00Z"}
+            }}),
+        };
+        let now = at("2027-01-08T12:00:00Z").unwrap();
+        assert!(checked(&b, "krx", "20261230", now, now).is_ok());
+        for date in ["20270108", "20270110"] {
+            assert!(
+                checked(&b, "krx", date, now, now).is_err(),
+                "today/future {date}"
+            );
+        }
+        for validity in ["held", "stale"] {
+            b.latest["scopes"]["krx/2026"]["validity"] = validity.into();
+            assert!(checked(&b, "krx", "20261230", now, now).is_err());
+        }
+        b.latest["scopes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("krx/2026");
+        assert!(
+            checked(&b, "krx", "20261230", now, now).is_ok(),
+            "missing past scope"
+        );
+        let before = at("2026-12-31T04:59:59Z").unwrap();
+        let after = before + Duration::seconds(1);
+        assert!(
+            checked(&b, "nyse", "20261230", before, before).is_err(),
+            "ET today"
+        );
+        assert!(
+            checked(&b, "nyse", "20261230", after, after).is_ok(),
+            "ET past"
+        );
+        assert!(
+            checked(&b, "krx", "20261230", before, before).is_ok(),
+            "KST already past"
+        );
+    }
+
+    #[test]
+    fn f3_past_check_horizon() {
+        let checked_at = "2026-10-18T12:00:00Z";
+        let now = at("2027-01-19T12:00:00Z").unwrap();
+        for venue in ["krx", "nyse"] {
+            let b = Bundle {
+                manifest: serde_json::json!({"scopes":[{"venue":venue,"year":2026,"included":true,"validity":"valid","last_checked_at":checked_at}]}),
+                latest: serde_json::json!({"scopes":{format!("{venue}/2026"):{"validity":"valid","last_valid_checked_at":checked_at}}}),
+                received: Value::Null,
+                rows: BTreeMap::new(),
+            };
+            // Both a fresh original publication and a later replay/republication.
+            for published in [at(checked_at).unwrap(), now] {
+                assert!(
+                    checked(&b, venue, "20261025", published, now).is_ok(),
+                    "inclusive +7 {venue}"
+                );
+                assert!(
+                    checked(&b, venue, "20261026", published, now).is_err(),
+                    "beyond +7 {venue}"
+                );
+            }
+        }
+        let check = at("2026-10-18T23:30:00Z").unwrap();
+        assert!(past_verified("kr", "20261026", check, now));
+        assert!(!past_verified("us", "20261026", check, now));
+    }
+
+    #[test]
+    fn f3_unknown_and_isolated_producer_rows() {
+        let Ok(root) = std::env::var("CALIMP_F3_EXPORT") else {
+            return;
+        };
+        let now = at("2027-01-19T12:00:00Z").unwrap();
+        let unknown_root = Path::new(&root).join("unknown");
+        let loaded = super::super::load_at(unknown_root.to_str().unwrap(), now).unwrap();
+        assert_eq!(
+            loaded.entry("kr", "krx", "20261018").unwrap().state,
+            CalendarState::Unverified
+        );
+        assert_eq!(
+            loaded.entry("kr", "krx", "20261017").unwrap().state,
+            CalendarState::ConfirmedClosed
+        );
+        let isolated_root = Path::new(&root).join("isolated");
+        let loaded = super::super::load_at(isolated_root.to_str().unwrap(), now).unwrap();
+        assert_eq!(
+            loaded.entry("kr", "krx", "20261005").unwrap().state,
+            CalendarState::Unverified
+        );
+        assert!(ordinary(&loaded.entry("kr", "nxt", "20261005").unwrap()));
+        assert_eq!(
+            loaded.entry("kr", "krx", "20261019").unwrap().state,
+            CalendarState::ConfirmedClosed
+        );
+    }
+
+    #[test]
+    fn past_producer_retained_archive() {
+        let Ok(root) = std::env::var("CALIMP_F2_EXPORT") else {
+            return;
+        };
+        let loaded = super::super::load_at(&root, at("2027-01-08T12:00:00Z").unwrap()).unwrap();
+        for (market, venue) in [("kr", "krx"), ("us", "regular")] {
+            let entry = loaded.entry(market, venue, "20261005").unwrap();
+            assert!(ordinary(&entry), "retained proof: {entry:?}");
+        }
+        assert!(
+            loaded.entry("us", "regular", "20261127").is_err(),
+            "omitted future was retained"
+        );
+    }
+
     fn replay_unpublished_scope(nasdaq: Value) -> Day {
         let root = calendar_contract::contract_dir().join("fixtures/market-calendar-import");
         let doc: Document =
@@ -546,6 +731,42 @@ mod tests {
             }
         }
     }
+    // Exact P3 producer export, selected explicitly by the isolated migration run.
+    #[test]
+    fn p3_producer_generation() {
+        let Ok(root) = std::env::var("CALIMP_P3_EXPORT") else {
+            return;
+        };
+        let raw = fs::read(Path::new(&root).join("shared/wts-calendar.json")).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let now = at(doc["generated_at"].as_str().unwrap()).unwrap();
+        let loaded = super::super::load_at(&root, now).unwrap();
+        let row = loaded.entry("kr", "krx", "20261005").unwrap();
+        assert!(ordinary(&row));
+        let expected = doc["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["entry"]["venue"] == "krx" && r["entry"]["date"] == "20261005")
+            .unwrap();
+        let proof = row.proof.import.as_ref().unwrap();
+        assert_eq!(
+            proof.generation_id,
+            expected["entry"]["proof"]["import"]["generation_id"]
+                .as_str()
+                .unwrap()
+        );
+        println!(
+            "P3 generation={} manifest={}",
+            proof.generation_id, proof.manifest_sha256
+        );
+        let expired = super::super::load_at(&root, now + Duration::days(8)).unwrap();
+        assert_eq!(
+            expired.entry("kr", "krx", "20261005").unwrap().state,
+            CalendarState::ConfirmedOpen
+        );
+    }
+
     #[test]
     fn import_replay_slots_isolation_and_clock_expiry() {
         let root = std::env::temp_dir().join(format!("calimp-p2-rust-{}", std::process::id()));
@@ -595,26 +816,52 @@ mod tests {
         // Clock crosses warning then hard expiry without changing any file.
         let stale =
             super::super::load_at(root.to_str().unwrap(), now + Duration::hours(49)).unwrap();
-        assert!(ordinary(&stale.entry("kr", "krx", "20261005").unwrap()));
+        assert_eq!(
+            stale.entry("us", "regular", "20261127").unwrap().state,
+            CalendarState::ConfirmedOpen
+        );
         let exact =
             super::super::load_at(root.to_str().unwrap(), now + Duration::hours(167)).unwrap();
-        assert!(ordinary(&exact.entry("kr", "krx", "20261005").unwrap()));
+        assert_eq!(
+            exact.entry("us", "regular", "20261127").unwrap().state,
+            CalendarState::ConfirmedOpen
+        );
         let just_expired = super::super::load_at(
             root.to_str().unwrap(),
             now + Duration::hours(167) + Duration::nanoseconds(1),
         )
         .unwrap();
         assert_eq!(
-            just_expired.entry("kr", "krx", "20261005").unwrap().state,
+            just_expired
+                .entry("us", "regular", "20261127")
+                .unwrap()
+                .state,
             CalendarState::Unverified
         );
         let expired =
             super::super::load_at(root.to_str().unwrap(), now + Duration::days(8)).unwrap();
         assert_eq!(
-            expired.entry("kr", "krx", "20261005").unwrap().state,
+            expired.entry("us", "regular", "20261127").unwrap().state,
             CalendarState::Unverified
         );
         assert_ne!(loaded.generation(), expired.generation());
+        // A date beyond the last valid check + 7 days stays unknown across midnight.
+        let before_midnight = at("2026-11-28T04:59:59Z").unwrap();
+        let today = super::super::load_at(root.to_str().unwrap(), before_midnight).unwrap();
+        assert_eq!(
+            today.entry("us", "regular", "20261127").unwrap().state,
+            CalendarState::Unverified
+        );
+        let past = super::super::load_at(
+            root.to_str().unwrap(),
+            before_midnight + Duration::seconds(1),
+        )
+        .unwrap();
+        assert_eq!(
+            past.entry("us", "regular", "20261127").unwrap().state,
+            CalendarState::Unverified
+        );
+
         // A fresh parser must quarantine only the forged internal row.
         let path = root.join("shared/wts-calendar.json");
         let mut doc: Document = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

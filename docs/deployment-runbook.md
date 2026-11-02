@@ -133,6 +133,62 @@ P3 출고 전 준비·실행 순서:
 추정하지 않는다. `.sol-logs/CALIMP-P2-WTS/report.md`는 구현·격리 소스 시험 근거이며
 운영 출고·재기동·이미지 UID 검증 완료를 뜻하지 않는다. — Codx
 
+### CALIMP P3 producer 구현·출고 전 이행 조건 (2026-10-19)
+
+P3의 `WTSCalendar.Start`와 기존 수동 갱신 API는 외부 import만 수행한다.
+기동 시 및 매일 **06:30·07:30·12:00·18:00 KST**에 공개 manifest/연도 묶음을 받고,
+매 성공 받기마다 `wts-calendar.json`을 원자 발행한다. manifest만 바뀐 경우도 포함한다.
+기동 후 첫 받기·발행 성공 전에는 **5분 간격, 최대 12회** 재시도한다(더 이른 정시 우선).
+수동 받기·발행 성공도 재시도를 종료한다. 상한 뒤에는 기존 정시 받기를 유지한다.
+**출고 직후 받기 성공과 새 발행·calendar_reader ready를 확인한다. 실패 시 「외부 달력 지금 받기」
+수동 버튼으로 재시도하고 성공 확인 전에는 전환 완료로 판정하지 않는다.**
+Finnhub·공식 국장 수집 코드는 P4까지 남지만 자동·수동 경로에서 기동하지 않는다.
+수동 버튼은 「외부 달력 지금 받기」이며 기존 운영자 인증·중복 실행 방지를 유지한다.
+
+실패·sha 불일치는 이전 projection과 검증 묶음을 유지한다. 새 manifest의 held/stale는
+연도 파일을 기다리기 전에 freshness에 반영하므로 기존 행이 있어도 즉시 철회된다.
+공개 import 디렉터리 0755·파일 0644만 적용하며 shared 전체나 private 입력은 바꾸지 않는다.
+검증된 받기·발행 시도 후 현재 `wts-calendar.json` 행과 그 문서의
+`previous_import_bundles`(직전 발행의 모든 참조 SHA)의 **모든 참조 묶음**, `current.json` 묶음, 받은 시각 기준
+**최근 3개 묶음**의 합집합만 보존한다. 현재 행과 직전 참조 목록은 같은 문서로 원자 교체한다.
+참조 파일이 손상되면 정리를 중단한다.
+같은 SHA 묶음 재사용은 원 `received.json` 시각을 유지하며 참조 중 묶음을 덮거나 삭제하지 않는다.
+직전보다 오래된 출고 원복 세트는 자동 보존 대상이 아니다. **원복 기간 동안 필요한 projection과
+그 안의 모든 참조 묶음·received.json·freshness·역사 파일을 자동 정리 경로 밖에 별도 보관**한다.
+기존 P1 묶음 재사용 시에도 해당 공개 경로의 권한을 맞춘다. shared 상위 traverse 권한은 출고 전 확인한다.
+
+동결 역사 정본은 저장소 `apps/open-trading-api/contracts/wts-calendar-history-frozen-20261019.json`
+(SHA256 `1114e5a1e590fc97493699e1fa995c6dbf44b44d6da4e520678fbe4bc16f3419`)이다.
+운영 산출 11,219행 중 **20251231 이하 9,029행 전부**를 상태·창·proof 원문 그대로 이관했다.
+원 산출 SHA·공식 세대 ID·이관 시각은 파일의 `migration`에 기록되어 있다.
+G/R/F 이미지의 `/app/contracts/`에 같은 파일을 포함하며, 새 발행 envelope의
+`frozen_history_sha256`과 파일 SHA·현재 slot contract·행 전체 값을 Go/Rust에서 대조한다.
+과거는 공식 수집 코드·generation/raw·기존 역사 파일 없이 판독된다. 2026 이후는 import다.
+동결 파일 누락·해시 또는 계약 불일치 시 발행을 중단해 이전 발행본을 보존한다.
+계약을 바꿀 때는 이관 판정 영향과 동결 파일 재승인 여부를 확인한다. 해시만 임의 교체하지 않는다.
+이번 reader와 동결 파일을 갖춘 matching G/R/F가 필요하며, P2 구 reader가 새 동결 envelope를
+판독한다고 가정하지 않는다. P3 reader는 기존 산출의 2026 역사 proof를 거부하므로
+**기동 직후 새 받기·발행 성공**을 출고 필수 확인으로 둔다.
+
+원복에는 런타임 스위치를 새로 두지 않는다. 이전 producer를 다시 쓰려면 승인 창에서
+publisher를 정지하고, 전환 직전 보존한 **이전 gateway/core/feed 이미지 ID와 matching 자료**
+(`wts-calendar.json`, 참조 official generation/raw, 동결 역사 파일·보고, 필요한 import archive/freshness)
+를 함께 복원한다. 이전 이미지의 `Start→collectOnce→publish`가 기존 수집 producer다.
+같은 P3 소스에서 수동으로 legacy 함수를 호출하거나 새 projection에 구 이미지만 씌우지 않는다.
+새 import 원본은 별도 보존하며 삭제하지 않는다. 복원 후 세 서비스의 실제 판독·readiness·KR
+일반/특수일·US 세션·주문 unknown 차단을 읽기 전용으로 대조한다. 실주문/주문 API는 사용하지 않는다.
+
+이번 구현의 격리 소스 검사는 `.sol-logs/CALIMP-P3-WTS/report.md`, F1 이관 전수 비교·수리는
+`.sol-logs/CALIMP-P3-WTS/report-f1.md`에 기록한다.
+**실제 최종 이미지의 이행·원복, feed UID 65532 판독, history_cache 전체,
+최종 validate-all --full 및 P2 출고**는 총괄의 출고 전 필수 게이트다. 운영 같은 generation의
+실제 G/R/F 판독도 출고 단계에서 확인한다. 구현 검사로 운영 인수를 대체하지 않는다.
+
+외부 연결은 gateway의 현재 네트워크에서 `raw.githubusercontent.com:443` 공개 manifest GET을
+읽기 전용으로 확인했다. compose는 `mtd-wts-ls` 기본 bridge, 저장소 LS nft 정책은 8080/9443만
+제한한다. 호스트 nft 전체 규칙 열람은 권한 부족으로 미확인이다. 방화벽·compose 변경은 없으며
+현재 확인 결과 별도 허용 규칙 추가는 필요하지 않다. — Codx
+
 ## NXT 달력 게이트
 
 현재 실행 중인 reader의 새 응답을 파일로 수집한다. 아래 주소는 기존 호스트 기록이므로 현재 포트 매핑도 대조한다.

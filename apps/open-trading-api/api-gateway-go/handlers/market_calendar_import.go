@@ -1,10 +1,9 @@
 package handlers
 
-// CALIMP-P1 그림자 importer: 외부 달력(market-calendar) 공개 원문을 받아 지정한
-// 그림자 폴더에 보관만 한다. 운영 수집 스케줄·reader·publish·주문 권한·세션 투영에는
-// 연결하지 않는다(P2·P3 범위). 실행은 cmd/calendar-shadow 로만 한다. manifest 의 파일 sha256 이 전부 맞을 때만 한 묶음으로
-// 교체하고, 실패하면 이전 묶음을 그대로 둔다.
+// CALIMP: public bundle importer shared by the shadow tool and WTS producer.
+// A failed receive retains the verified bundle and immediately records revocations.
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -191,7 +190,7 @@ func (m *mcalImporter) readFreshness() mcalFreshness {
 	return f
 }
 
-// run: 기동 시·30분 주기마다 호출된다. manifest 가 현재 묶음과 같으면 연도 파일은
+// run: 기동 시·06:30/07:30/12:00/18:00 KST 및 수동 받기에서 호출된다. manifest 가 현재 묶음과 같으면 연도 파일은
 // 다시 받지 않는다(성공 다운로드 시각만 갱신, scope 시계는 연장되지 않음).
 func (m *mcalImporter) run(ctx context.Context, now time.Time) (err error) {
 	fresh := m.readFreshness()
@@ -208,7 +207,7 @@ func (m *mcalImporter) run(ctx context.Context, now time.Time) (err error) {
 		} else {
 			fresh.LastSuccessDownloadAt = fresh.LastAttemptAt
 		}
-		if werr := writeCalendarAtomic(filepath.Join(m.dir, "freshness.json"), fresh); werr != nil && err == nil {
+		if werr := writeMcalPublicJSON(filepath.Join(m.dir, "freshness.json"), fresh); werr != nil && err == nil {
 			err = werr
 		}
 	}()
@@ -222,8 +221,16 @@ func (m *mcalImporter) run(ctx context.Context, now time.Time) (err error) {
 	parsed = true
 	manifestSHA := calendarHash(rawManifest)
 	if current, cerr := loadMcalBundle(m.dir); cerr == nil && current.Pointer.ManifestSHA256 == manifestSHA {
+		if err := m.makeBundleReadable(current); err != nil {
+			return err
+		}
 		verified = true
 		return nil
+	}
+	// Revoke as soon as the manifest arrives, before potentially slow year files.
+	// No unverified clock advance or unpublished exception is granted here.
+	if err := writeMcalPublicJSON(filepath.Join(m.dir, "freshness.json"), mcalAdvanceFreshness(fresh, manifest, false, now)); err != nil {
+		return err
 	}
 	files := map[string][]byte{"manifest.json": rawManifest}
 	for _, f := range manifest.Files {
@@ -248,10 +255,10 @@ func (m *mcalImporter) run(ctx context.Context, now time.Time) (err error) {
 }
 
 // 묶음 폴더를 임시 이름으로 완성한 뒤 rename 하고, 마지막에 current.json 을
-// 원자적으로 바꾼다. 현재·직전 묶음 외에는 정리한다.
+// 원자적으로 바꾼다. 정리는 검증된 받기/발행 시도 후 현재/직전 참조를 보호한다.
 func (m *mcalImporter) storeBundle(pointer mcalPointer, files map[string][]byte) error {
 	bundles := filepath.Join(m.dir, "bundles")
-	if err := os.MkdirAll(bundles, 0o750); err != nil {
+	if err := os.MkdirAll(bundles, 0o755); err != nil {
 		return err
 	}
 	final := filepath.Join(bundles, pointer.ManifestSHA256)
@@ -260,29 +267,51 @@ func (m *mcalImporter) storeBundle(pointer mcalPointer, files map[string][]byte)
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	received, _ := json.MarshalIndent(pointer, "", "  ")
-	files["received.json"] = append(received, '\n')
-	for name, raw := range files {
-		if err := os.WriteFile(filepath.Join(tmp, name), raw, 0o640); err != nil {
+	// Public evidence only; feed UID 65532 has no publisher group membership.
+	for _, dir := range []string{m.dir, bundles, tmp} {
+		if err := os.Chmod(dir, 0o755); err != nil {
 			return err
 		}
 	}
-	// 같은 이름의 손상된 묶음이 남아 있으면 새로 검증한 사본으로 바꾼다.
-	if err := os.RemoveAll(final); err != nil {
+	received, _ := json.MarshalIndent(pointer, "", "  ")
+	files["received.json"] = append(received, '\n')
+	for name, raw := range files {
+		if err := os.WriteFile(filepath.Join(tmp, name), raw, 0o644); err != nil {
+			return err
+		}
+	}
+	// A previously archived hash may still be referenced by a publication.
+	// Reuse its original received clock; never delete or overwrite its bytes.
+	if _, err := os.Lstat(final); err == nil {
+		for name, raw := range files {
+			if name == "received.json" {
+				continue
+			}
+			existing, err := os.ReadFile(filepath.Join(final, name))
+			if err != nil || !bytes.Equal(existing, raw) {
+				return fmt.Errorf("mcal_existing_bundle_mismatch")
+			}
+		}
+		raw, err := os.ReadFile(filepath.Join(final, "received.json"))
+		if err != nil {
+			return err
+		}
+		var previous mcalPointer
+		if json.Unmarshal(raw, &previous) != nil || previous.ManifestSHA256 != pointer.ManifestSHA256 || previous.GenerationID != pointer.GenerationID {
+			return fmt.Errorf("mcal_existing_bundle_pointer")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, previous.ReceivedAt); err != nil {
+			return err
+		}
+		return writeCalendarAtomic(filepath.Join(m.dir, "current.json"), previous)
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		return err
 	}
-	previous, _ := mcalReadPointer(m.dir)
 	if err := writeCalendarAtomic(filepath.Join(m.dir, "current.json"), pointer); err != nil {
 		return err
-	}
-	entries, _ := os.ReadDir(bundles)
-	for _, e := range entries {
-		if e.Name() != pointer.ManifestSHA256 && e.Name() != previous.ManifestSHA256 && e.Name()[0] != '.' {
-			_ = os.RemoveAll(filepath.Join(bundles, e.Name()))
-		}
 	}
 	return nil
 }
@@ -351,4 +380,36 @@ func loadMcalBundle(dir string) (mcalBundle, error) {
 		}
 	}
 	return b, nil
+}
+
+func writeMcalPublicJSON(path string, value any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeCalendarBytesAtomicMode(path, append(raw, '\n'), 0o644)
+}
+
+// Upgrade an already verified P1 archive in place; touch public import paths only.
+func (m *mcalImporter) makeBundleReadable(b mcalBundle) error {
+	bundles := filepath.Join(m.dir, "bundles")
+	root := filepath.Join(bundles, b.Pointer.ManifestSHA256)
+	for _, dir := range []string{m.dir, bundles, root} {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	names := []string{"manifest.json", "received.json"}
+	for _, file := range b.Manifest.Files {
+		names = append(names, file.Path)
+	}
+	for _, name := range names {
+		if err := os.Chmod(filepath.Join(root, name), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }

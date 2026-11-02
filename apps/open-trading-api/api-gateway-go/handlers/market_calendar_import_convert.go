@@ -156,10 +156,34 @@ type mcalVenueYear struct {
 	reason      string
 }
 
-// 범위별 사용 허가: 묶음에 포함 + 최신 manifest 유효성이 valid(held/stale 하향은 이전
-// 묶음이 남아 있어도 즉시 미확인) + 마지막 valid 확인이 7일 이내. 「이전 묶음 유지」는
-// 보관일 뿐 사용 허가가 아니다.
-func mcalScopeState(b mcalBundle, f mcalFreshness, venue string, year int, now time.Time) mcalVenueYear {
+var mcalNY = func() *time.Location {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		panic(err)
+	}
+	return zone
+}()
+
+// Date boundaries use the market's zone. Today still expires.
+func mcalMarketZone(market string) *time.Location {
+	if market == "us" {
+		return mcalNY
+	}
+	return kstZone
+}
+
+func mcalPast(market, date string, now time.Time) bool {
+	return date < now.In(mcalMarketZone(market)).Format("20060102")
+}
+
+// Only dates covered by the last valid check's seven calendar days settle.
+func mcalPastVerified(market, date string, checked, now time.Time) bool {
+	return mcalPast(market, date, now) && date <= checked.In(mcalMarketZone(market)).AddDate(0, 0, 7).Format("20060102")
+}
+
+// Archived inclusion and valid evidence remain mandatory; explicit revocations
+// apply even to the past. Only age and omission of the latest scope are exempt.
+func mcalScopeState(b mcalBundle, f mcalFreshness, venue string, year int, date string, now time.Time) mcalVenueYear {
 	key := fmt.Sprintf("%s/%d", venue, year)
 	clock := f.Scopes[key]
 	included := false
@@ -168,16 +192,21 @@ func mcalScopeState(b mcalBundle, f mcalFreshness, venue string, year int, now t
 			included = s.Included
 		}
 	}
-	state := mcalVenueYear{unpublished: clock.Unpublished}
+	market := "kr"
+	if venue == "nyse" || venue == "nasdaq" {
+		market = "us"
+	}
+	past := mcalPast(market, date, now)
+	state := mcalVenueYear{unpublished: clock.Unpublished && (past || clock.Validity != "missing")}
 	at, err := time.Parse(time.RFC3339Nano, clock.LastValidCheckedAt)
 	switch {
 	case !included:
 		state.reason = "scope_not_included"
-	case clock.Validity != "valid":
+	case clock.Validity != "valid" && !(past && clock.Validity == "missing"):
 		state.reason = "scope_" + clock.Validity
 	case err != nil:
 		state.reason = "scope_never_valid"
-	case now.Sub(at) > mcalScopeExpiry:
+	case !mcalPastVerified(market, date, at, now) && now.Sub(at) > mcalScopeExpiry:
 		state.reason = "scope_expired"
 	default:
 		state.usable = true
@@ -192,14 +221,14 @@ func mcalConvert(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshnes
 		for _, r := range rows {
 			index[[2]string{r.Venue, r.Date}] = r
 		}
-		scope := map[string]mcalVenueYear{}
-		for _, venue := range []string{"krx", "nxt", "nyse", "nasdaq"} {
-			scope[venue] = mcalScopeState(b, f, venue, year, now)
-		}
 		for day := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC); day.Year() == year; day = day.AddDate(0, 0, 1) {
 			date := day.Format("20060102")
 			if date < mcalCutover {
 				continue
+			}
+			scope := map[string]mcalVenueYear{}
+			for _, venue := range []string{"krx", "nxt", "nyse", "nasdaq"} {
+				scope[venue] = mcalScopeState(b, f, venue, year, date, now)
 			}
 			for _, venue := range []string{"krx", "nxt"} {
 				r, ok := index[[2]string{venue, date}]

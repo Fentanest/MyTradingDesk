@@ -71,7 +71,7 @@ func TestP8T2PublicCalendarKeepsPrivateInputsRestricted(t *testing.T) {
 	if err := writeCalendarAtomic(private, map[string]string{"synthetic": "input"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := calendar.publish(collector, time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)); err != nil {
+	if err := calendar.legacyPublish(collector, time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	for path, mode := range map[string]os.FileMode{calendar.path(): 0644, private: 0640} {
@@ -81,7 +81,7 @@ func TestP8T2PublicCalendarKeepsPrivateInputsRestricted(t *testing.T) {
 		}
 	}
 	// A subsequent atomic replacement must retain the public-only mode.
-	if err := calendar.publish(collector, time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)); err != nil {
+	if err := calendar.legacyPublish(collector, time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	info, _ := os.Stat(calendar.path())
