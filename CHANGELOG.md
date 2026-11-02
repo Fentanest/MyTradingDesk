@@ -1,4 +1,6 @@
 - 2026-10-27 Claude: **저장소 위치 정리.** mytradingdesk 계열을 `~/projects/mytradingdesk/` 아래로 모았다(이 저장소는 `mytradingdesk/mytradingdesk`). 문서·`.codex/config.toml`의 절대경로를 상대경로로 바꾸고, `ops/systemd` unit은 `@PROJECT_ROOT@` 자리표시자로 두어 `scripts/install-systemd-units.sh`가 설치 시점 checkout 경로로 채운다. worktree 연결은 상대경로(`worktree.useRelativePaths`)다. 제품 코드·이미지는 바꾸지 않았다.
+
+- 2026-11-02 Codx: OPS-REMOVE-JEV — 운영 규칙·보조 도구에서 Jev 호출·배정 기록 의존을 제거했다. Claude 구현 배정·Astra 정식 검수·국소 검사 증거를 유지하고 Gemini 모델 검사를 `gemini-4-argon-high`로 정합했다. 보존 커밋 단계이며 통합·배포는 별도다.
 - 2026-10-27 Codx: **LIVE4-FIX-W-UI-F2（Opus 재검수 대기）.** 호가 강도·지수 종목 수·공용 실패/인증 안내와 주문 매수/매도 전환 글자의 작은 정보 전용 방향색 누락을 보완했다. 주문 버튼 테두리·배경과 가격·금액·등락률의 기본 방향색은 유지한다.
 - 2026-10-27 Codx: **LIVE4-FIX-W-UI-F1（정식 검수 대기）.** 사용자 1안에 따라 차트·큰 값·등락률의 공용 방향색을 이전 팔레트로 복원했다. 12px 안팎 정보 글자·상태 배지만 전용 전경색을 쓰며 모바일 미장 세션 배치(F3)는 유지한다.
 - 2026-10-27 Codx: **LIVE4-FIX-W-UI（정식 검수 대기）.** 작은 상승·하락·과열·과매도 글자와 배지의 방향색 대비를 보정하고 CSS·차트 팔레트 및 생성 사본을 동기화했다. 모바일 미장 현재 세션은 전체 폭을 사용해 애프터마켓의 한 글자 줄바꿈을 없앴다.
