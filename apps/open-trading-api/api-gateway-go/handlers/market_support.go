@@ -19,21 +19,21 @@ func previousBusinessDateKST(now time.Time) time.Time {
 	}
 }
 
-// previousKRXTradingDayKST picks the latest KRX trading day before `now` from the
-// WTS market calendar (holidays and substitute holidays included). When the
-// calendar is unavailable it falls back to the weekday-only previous date.
+// previousKRXTradingDayKST picks the latest verified KRX trading day before
+// `now` from the WTS market calendar. When the calendar is unavailable or has no
+// verified earlier open day it returns "" (unavailable); closed or unknown dates are
+// never guessed to be trading days.
 func previousKRXTradingDayKST(d *Deps, now time.Time) string {
-	fallback := previousBusinessDateKST(now).Format("20060102")
 	if d == nil {
-		return fallback
+		return ""
 	}
 	reader, err := wtsCalendarForDeps(d).sessionSnapshot()
 	if err != nil {
-		return fallback
+		return ""
 	}
 	days, ok := reader.(wtsCalendarSnapshot)
 	if !ok {
-		return fallback
+		return ""
 	}
 	today := now.In(kstZone).Format("20060102")
 	best := ""
@@ -44,9 +44,6 @@ func previousKRXTradingDayKST(d *Deps, now time.Time) string {
 		if day.State == calendarConfirmedOpen || (day.State == calendarRuleOpen && officialAdmitted(day)) {
 			best = day.Date
 		}
-	}
-	if best == "" {
-		return fallback
 	}
 	return best
 }

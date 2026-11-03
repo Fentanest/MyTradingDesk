@@ -211,9 +211,11 @@ func fetchMemberSnapshotViewLS(
 	basisDate := date
 	// 장 마감 뒤에는 한투 당일 스냅샷이 비므로 마지막 거래일 합산으로 대신한다.
 	if len(asArray(payload["members"])) == 0 && date == time.Now().In(kstZone).Format("20060102") {
-		prev := previousKRXTradingDayKST(d, time.Now())
-		if fallback, ferr := fetchCoreMembersCached(d, c, code, market, prev); ferr == nil && len(asArray(fallback["members"])) > 0 {
-			payload, basisDate = fallback, prev
+		// 검증된 이전 개장일이 없으면 날짜를 추정하지 않고 「자료 없음」으로 둔다.
+		if prev := previousKRXTradingDayKST(d, time.Now()); prev != "" {
+			if fallback, ferr := fetchCoreMembersCached(d, c, code, market, prev); ferr == nil && len(asArray(fallback["members"])) > 0 {
+				payload, basisDate = fallback, prev
+			}
 		}
 	}
 	members := make([]map[string]any, 0)
