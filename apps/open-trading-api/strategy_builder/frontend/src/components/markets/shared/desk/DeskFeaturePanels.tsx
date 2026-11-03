@@ -45,6 +45,7 @@ import {
   type DeskSlotStatus,
 } from "./DeskEmptyState";
 import { todayPlot } from "./live/today-intraday";
+import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
 import { emptySeriesNote } from "./live/series-empty";
 
 /* ── 당일 3분봉 ────────────────────────────────────────────────────────── */
@@ -88,6 +89,7 @@ export function DeskIntradayPanel({
   const recordedDates = data?.recordedDates;
   const historySlot: DeskSlotStatus = historyStatus ?? status;
   const points = tab === "live" ? data?.points : data?.recorded?.[pickedDate];
+  const { tip, containerWidth, onPointerDown, onPointerMove, onLeave } = useChartTooltip(points?.length ?? 0);
   const clock = (ts: number) => new Intl.DateTimeFormat("ko-KR", {
     timeZone: presentation.id === "us" ? "America/New_York" : "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).format(new Date(ts * 1000)) + (presentation.id === "us" ? " ET" : " KST");
@@ -235,7 +237,8 @@ export function DeskIntradayPanel({
       {historyChips}
 
       <div style={{ flex: 1, minHeight: 0, padding: "var(--ds-space-md)", display: "flex", flexDirection: "column", gap: 8 }}>
-        <div style={{ flex: 1, minHeight: 120, position: "relative", marginLeft: 70 }}>
+        <div style={{ flex: 1, minHeight: 120, position: "relative", marginLeft: 70, touchAction: "pan-y" }}
+             onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerLeave={onLeave} data-testid="today-chart-hover">
           <div data-testid="today-price-axis" style={{ position: "absolute", right: "calc(100% + 8px)", top: 0, bottom: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", whiteSpace: "nowrap" }}>
             {[max, (min + max) / 2, min].map((value, i) => <span key={i} className="ds-data-sm">{presentation.price(value)}</span>)}
           </div>
@@ -259,6 +262,24 @@ export function DeskIntradayPanel({
             {plot.areas.map((area,i)=><path key={`area-${i}`} data-testid="today-area" d={area} fill="url(#ds-intraday-fill)" />)}
             {plot.paths.map((path,i)=><path key={`line-${i}`} data-testid="today-line" d={path} fill="none" stroke={stroke} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />)}
           </svg>
+          {tip && (() => {
+            const pct = containerWidth > 0 ? (tip.x / containerWidth) * 100 : 0;
+            let idx = 0;
+            points.forEach((_, i) => { if (Math.abs(x(i) - pct) < Math.abs(x(idx) - pct)) idx = i; });
+            const pt = points[idx];
+            const chg = prevClose != null && prevClose > 0 ? ((pt.value - prevClose) / prevClose) * 100 : null;
+            return (
+              <>
+                <div className="ds-chart-cursor" style={{ left: `${x(idx)}%` }} />
+                <ChartTooltip tip={{ ...tip, x: (x(idx) / 100) * containerWidth }} width={containerWidth}>
+                  <div className="ds-tip-head">{pt.t}</div>
+                  <div className="ds-tip-row"><span>종가</span><strong>{presentation.price(pt.value)}</strong></div>
+                  {chg != null && <div className="ds-tip-row"><span>전일종가 대비</span><strong>{chg > 0 ? "+" : ""}{chg.toFixed(2)}%</strong></div>}
+                  {pt.volume != null && <div className="ds-tip-row"><span>거래량</span><strong>{presentation.qty(pt.volume)}주</strong></div>}
+                </ChartTooltip>
+              </>
+            );
+          })()}
           {epochWindow && points.map((point, i) => point.attribution === "unconfirmed" || plot.singles.includes(i) ? (
             <span key={i} data-testid={point.attribution === "unconfirmed" ? "today-unconfirmed" : "today-single"}
               title={`${point.t} · ${presentation.price(point.value)}${point.attribution === "unconfirmed" ? " · 거래 시간 미확인" : ""}`}

@@ -219,7 +219,7 @@ export function DeskMobileSymbol({
               <span className="ds-data-sm" data-desk-selected-code={controller.selected} data-desk-selected-session={controller.session}>{controller.selected || "―"} · {P.id === "us" ? `${usExchangeLabel(active?.exchange) ?? "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
             </div>
             <div className="ds-topbar-spacer" />
-            <button type="button" className={`ds-badge ds-direction-info ${controller.liveDomains.length ? "ds-badge--up" : "ds-badge--muted"}`} onClick={dataStatus.openSheet}>조회 {controller.liveDomains.length}/{controller.domains.length}</button>
+            <button type="button" className={`ds-badge ds-direction-info ${"ds-badge--muted"}`} onClick={dataStatus.openSheet} title="시세 연결·조회 상태">자료 {controller.liveDomains.length}/{controller.domains.length} 연결</button>
           </div>
           <div className="ds-desk-mobile-price-row">
             <strong className={`ds-desk-mobile-price ${deskDirClass(controller.liveRate ?? 0)}`} data-desk-current-price="" data-desk-price-evidence={JSON.stringify(controller.priceEvidence)}>{controller.livePrice == null ? "―" : P.price(controller.livePrice)}</strong>

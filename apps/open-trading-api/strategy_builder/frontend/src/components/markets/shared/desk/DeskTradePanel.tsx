@@ -82,7 +82,7 @@ type Buyable = { amount: number | null; quantity: number | null; estimated?: boo
 type OrderState = {
   orderCapabilityKey?: string;
   orderCapability: OrderCapability | null;
-  panelVenue: { fingerprint: string; venue: string | null } | null;
+  panelVenue: { fingerprint: string; venue: string | null; reason?: string } | null;
   venueManual: boolean;
   venueInvalid: boolean;
   confirmation: Confirmation | null;
@@ -835,20 +835,30 @@ export function useDeskOrderController({
 
   const requestPrice = state.priceType === "market" ? 0 : effectivePrice;
   const fingerprint = JSON.stringify([market, code, provider, profile, selectionRevision, hydrated, venue, state.side, state.priceType, quantity, requestPrice, state.dryRun, state.confirmLive, state.orderCapability?.capability_revision, usRoute.route, capabilitySession, state.usCapability?.key, state.usCapability?.value?.policy]);
+  const closedRevision = useRef<string | null>(null);
   useEffect(() => {
     if (!hydrated || market !== "kr" || state.orderCapability?.routing_mode !== "sor_supported" || !code || quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)) return;
+    const revision = state.orderCapability.capability_revision;
+    if (closedRevision.current && closedRevision.current.split("|")[0] === revision) {
+      // 장 마감 등 서버가 거절한 상태에서는 종목·주기를 바꿔도 같은 400 을 반복하지 않는다.
+      dispatch({ type: "patch", patch: { panelVenue: { fingerprint, venue: null, reason: closedRevision.current.split("|")[1] } } });
+      return;
+    }
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
       const snapshot: OrderResolutionRequest = { operation: "new", market, stock_code: code, action: state.side, quantity, price: Math.round(requestPrice), order_type: state.priceType, requested_venue: venue };
       void previewOrder(snapshot, { ...requestOptions, signal: abort.signal }).then((resolution) => {
         if (!abort.signal.aborted) dispatch({ type: "patch", patch: { panelVenue: { fingerprint, venue: resolution.resolved_venue } } });
-      }).catch(() => {
+      }).catch((e: unknown) => {
         // 실패를 대기 상태로 남기지 않는다. 입력 변경·제출 시 기존 권위 조회는 유지한다.
-        if (!abort.signal.aborted) dispatch({ type: "patch", patch: { panelVenue: { fingerprint, venue: null } } });
+        if (abort.signal.aborted) return;
+        const rejected = (e as { statusCode?: number })?.statusCode === 400 && e instanceof Error ? e.message : undefined;
+        if (rejected) closedRevision.current = `${revision}|${rejected}`;
+        dispatch({ type: "patch", patch: { panelVenue: { fingerprint, venue: null, reason: rejected } } });
       });
     }, 250);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [code, requestPrice, fingerprint, hydrated, market, quantity, requestOptions, state.orderCapability?.routing_mode, state.priceType, state.side, venue]);
+  }, [code, requestPrice, fingerprint, hydrated, market, quantity, requestOptions, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue]);
   const latestFingerprint = useRef(fingerprint);
   latestFingerprint.current = fingerprint;
   const skipRef = useRef(false);
@@ -1148,7 +1158,7 @@ export function useDeskOrderController({
     transmissionVenue: market === "us" ? (exchange ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : "") : state.orderCapability?.routing_mode === "sor_supported"
       ? quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)
         ? "주문 정보 입력 필요"
-        : state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue || "거래소 확인 실패" : "서버 확인 중"
+        : state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue || state.panelVenue.reason || "거래소 확인 실패" : "서버 확인 중"
       : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
     setSide: (side) => dispatch({ type: "patch", patch: { side } }),
     retryReference: () => dispatch({ type: "patch", patch: { referenceRetry: state.referenceRetry + 1 } }),
