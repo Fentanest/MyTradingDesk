@@ -8,7 +8,9 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -84,7 +86,62 @@ func chartPeriodDate(day time.Time, period string) string {
 func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (chartCacheResponse, string) {
 	return fetchChartCacheContext(context.Background(), d, code, venue, period, from, to, adjusted, now)
 }
-func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (out chartCacheResponse, failure string) {
+
+// A unified 3m day with a provider gap never becomes "healthy" in core, so every
+// poll re-pages the provider (7 calls, ~1.7s; 6 parallel reads queued to 9s and
+// the 20s control window returned 502). Reuse a verified read for a few seconds.
+var chartMinuteCacheTTL = 20 * time.Second
+
+type chartMinuteCacheEntry struct {
+	at  time.Time
+	out chartCacheResponse
+}
+
+var chartMinuteCache = struct {
+	sync.Mutex
+	entries map[string]chartMinuteCacheEntry
+	flights map[string]*sync.Mutex
+}{entries: map[string]chartMinuteCacheEntry{}, flights: map[string]*sync.Mutex{}}
+
+func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (chartCacheResponse, string) {
+	if !strings.HasSuffix(period, "m") || chartMinuteCacheTTL <= 0 || d == nil {
+		return fetchChartCacheUncached(ctx, d, code, venue, period, from, to, adjusted, now)
+	}
+	key := strings.Join([]string{d.RustEngine, code, venue, period, from, to, strconv.FormatBool(adjusted)}, "|")
+	chartMinuteCache.Lock()
+	if e, ok := chartMinuteCache.entries[key]; ok && time.Since(e.at) < chartMinuteCacheTTL {
+		chartMinuteCache.Unlock()
+		return e.out, ""
+	}
+	flight := chartMinuteCache.flights[key]
+	if flight == nil {
+		flight = &sync.Mutex{}
+		chartMinuteCache.flights[key] = flight
+	}
+	chartMinuteCache.Unlock()
+	// Identical simultaneous reads wait for the first one instead of each
+	// paging the provider.
+	flight.Lock()
+	defer flight.Unlock()
+	chartMinuteCache.Lock()
+	if e, ok := chartMinuteCache.entries[key]; ok && time.Since(e.at) < chartMinuteCacheTTL {
+		chartMinuteCache.Unlock()
+		return e.out, ""
+	}
+	chartMinuteCache.Unlock()
+	out, failure := fetchChartCacheUncached(ctx, d, code, venue, period, from, to, adjusted, now)
+	if failure == "" && out.Health != "query_failed" && out.Health != "unverified" {
+		chartMinuteCache.Lock()
+		if len(chartMinuteCache.entries) > 256 {
+			chartMinuteCache.entries = map[string]chartMinuteCacheEntry{}
+			chartMinuteCache.flights = map[string]*sync.Mutex{}
+		}
+		chartMinuteCache.entries[key] = chartMinuteCacheEntry{time.Now(), out}
+		chartMinuteCache.Unlock()
+	}
+	return out, failure
+}
+func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (out chartCacheResponse, failure string) {
 	started := time.Now()
 	var coreElapsed time.Duration
 	defer func() {
