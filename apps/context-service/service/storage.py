@@ -159,7 +159,7 @@ def load_cached_bundle(
     analysis_date: str,
     scope: str = "bundle",
 ) -> dict[str, Any] | None:
-    from_db = db.load_bundle(market, ticker, analysis_date, scope)
+    from_db = db.load_bundle(market, ticker, analysis_date, scope, ttl_seconds=ttl_seconds)
     if from_db is not None:
         return from_db
     return _load_json_if_fresh(_bundle_path(market, ticker, analysis_date, scope), ttl_seconds)
@@ -167,7 +167,7 @@ def load_cached_bundle(
 
 def load_latest_bundle(market: str, ticker: str, ttl_seconds: int, scope: str = "bundle") -> dict[str, Any] | None:
     # Prefer the durable DB copy (survives container/volume churn); fall back to file.
-    from_db = db.load_latest_bundle(market, ticker, scope)
+    from_db = db.load_latest_bundle(market, ticker, scope, ttl_seconds=ttl_seconds)
     if from_db is not None:
         return from_db
     latest_path = _latest_dir("bundles", market, ticker) / f"latest{_scope_suffix(scope)}.json"

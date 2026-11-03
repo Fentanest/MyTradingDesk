@@ -883,6 +883,8 @@ def _build_panel_response(bundle: dict[str, Any], panel_key: str) -> dict[str, A
             ]
     if panel.get("sources"):
         panel["sources"] = _normalize_source_labels(list(panel.get("sources") or []))
+    panel["market"] = bundle.get("market")
+    panel["ticker"] = bundle.get("ticker")
     panel["warnings"] = bundle.get("warnings", [])
     panel["source_timings_ms"] = bundle.get("source_timings_ms", {})
     panel["bundle_status"] = bundle.get("status", panel.get("status", "empty"))

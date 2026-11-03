@@ -19,7 +19,7 @@
  * 높이를 DeskResizable이 관찰한다. 행 삭제/축소나 overflow 절단은 기각했다.
  */
 
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { searchSymbols } from "@/lib/api/symbols";
 import { outsideNames } from "./outside-names";
 import type { LsRealtimeVI } from "@/lib/api/market";
@@ -236,8 +236,18 @@ function DeskWatchlistSidebarImpl({
             w.code.toLowerCase().includes(keyword),
         )
       : items;
+  const sidebarRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const sidebar = sidebarRef.current;
+    const row = Array.from(sidebar?.querySelectorAll<HTMLElement>("[data-desk-symbol], [data-desk-search-result]") ?? [])
+      .find(node => node.dataset.deskSymbol === selected || node.dataset.deskSearchResult === selected);
+    if (!sidebar || !row) return;
+    const box = sidebar.getBoundingClientRect(), item = row.getBoundingClientRect();
+    if (item.top < box.top) sidebar.scrollTop -= box.top - item.top;
+    else if (item.bottom > box.bottom) sidebar.scrollTop += item.bottom - box.bottom;
+  }, [selected, items?.length, outsideItems.length]);
   return (
-    <aside className="ds-sidebar" style={{ overflow: "auto" }}>
+    <aside ref={sidebarRef} className="ds-sidebar" style={{ overflow: "auto" }}>
       <div className="ds-sidebar-brand">
         {icon}
         <span>{presentation.deskLabel}</span>
@@ -506,6 +516,8 @@ function DeskOrderBookImpl({
   const askSum = asks ? asks.reduce((a, l) => a + l.qty, 0) : null;
   const bidSum = bids ? bids.reduce((a, l) => a + l.qty, 0) : null;
   const ladderMissing = !asks || !bids;
+  const usBestOnly = presentation.id === "us" && asks && bids && asks.length > 0 && bids.length > 0 && asks.length + bids.length > 2 &&
+    asks.slice(0, -1).every(level => level.qty === 0) && bids.slice(1).every(level => level.qty === 0);
   return (
     <div className="ds-card ds-card--flush">
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
@@ -601,6 +613,10 @@ function DeskOrderBookImpl({
           별도 열에서 잔량 셀 배경으로 옮겼지만 2열로 줄이면 안 된다 — 매도행은
           [잔량][가격], 매수행은 [가격][잔량]이 되어 **가격이 세로로 어긋난다.**
           비는 쪽 칸(`ds-ob-void`)이 한국 HTS 의 좌우 분리 그대로다. */}
+      {usBestOnly && <div className="ds-caption" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
+        최우선 잔량 · 매도 {presentation.qty(asks!.at(-1)!.qty)}주 · 매수 {presentation.qty(bids![0].qty)}주<br />
+        나머지 호가 잔량은 0주로 제공됩니다.
+      </div>}
       {asks && bids && (
       <table className="ds-table ds-ob-table">
         <tbody>

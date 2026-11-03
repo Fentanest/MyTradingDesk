@@ -43,6 +43,7 @@ import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import { krSnapshotDisplayRate } from "./live/kr-quotes";
 import { quoteSourceLabel } from "./live/useQuoteOnlyStream";
+import { formatShareCount, formatPrice } from "@/lib/markets/shared/desk-format";
 import { outsideNames } from "./outside-names";
 import { deskLiveAdapterFor } from "./live/registry";
 import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
@@ -335,7 +336,16 @@ export function useDeskController(
           { label: "전일 대비", value: live.selected?.source === "daily_close" && live.selected.change != null ? `$${formatNumber(live.selected.change, 2, 2)}` : "―" },
           { label: "등락률", value: live.selected?.source === "daily_close" && live.selected.changeRate != null ? formatPercent(live.selected.changeRate) : "―" },
           { label: "미국 주식 휴장", value: live.selected?.source === "daily_close" ? live.selected.priceDate : "종가 미수신" },
-        ] : overlay.tiles,
+        ] : presentation.id === "kr" && timeframe === "D" && !overlay.tiles?.length && overlay.candles?.length
+          ? (() => {
+              const bar = overlay.candles.at(-1)!;
+              return [
+                { label: "시가 · 일봉", value: formatPrice(bar.open) },
+                { label: "고가 · 일봉", value: formatPrice(bar.high), tone: "ds-up" },
+                { label: "저가 · 일봉", value: formatPrice(bar.low), tone: "ds-down" },
+                { label: "거래량 · 일봉", value: formatShareCount(bar.volume) },
+              ];
+            })() : overlay.tiles,
       hero: presentation.id === "us" && overlay.stockInfo?.facts.length
         ? { rows: overlay.stockInfo.facts.filter(fact => ["시가총액", "PER(TTM)", "EPS(TTM)", "52주 최고", "52주 최저"].includes(fact.label)) }
         : overlay.hero,
@@ -355,7 +365,7 @@ export function useDeskController(
       orderMeta: overlay.orderMeta,
       stockInfo: overlay.stockInfo,
     }),
-    [overlay, livePortfolio, presentation.id, authority?.state, live.selected],
+    [overlay, livePortfolio, presentation.id, authority?.state, live.selected, timeframe],
   );
 
   const matched = watchlist?.find((item) => item.code === selected);

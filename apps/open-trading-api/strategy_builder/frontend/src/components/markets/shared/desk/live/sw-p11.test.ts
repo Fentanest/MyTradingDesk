@@ -112,3 +112,26 @@ test("last full-day close is labelled with its date, failed refresh and older re
   assert.equal(store.getSnapshot().byCode["009150"].price,1125000);
   assert.equal(store.applySnapshots([{...s,code:"000660"}],"J","closed","obsolete"),0);
 });
+
+test("Q6 explicit last-known absence is distinct from a failed lookup", async () => {
+  const absent = { market: "kr", quote_axis: "krx", query_failed: false, orderbooks: [
+    { stock_code: ctx.code, quote_axis: "krx", present: false, stale_reason: "last_known_absent" },
+  ] };
+  await fixture(() => absent, async () => {
+    const result = await fetchLastDeskOrderbook(ctx, "kr");
+    assert.equal(result.overlay.orderbookMeta, undefined);
+    assert.match(result.partialNote!, /아직 관측된 호가/);
+    absent.query_failed = true;
+    await assert.rejects(fetchLastDeskOrderbook(ctx, "kr"));
+  });
+});
+
+test("Q11 no US depth suppresses strength even if aggregate totals are present", async () => {
+  await fixture(() => ({ market: "us", quote_axis: "regular", orderbooks: [{
+    stock_code: "AAPL", quote_axis: "regular", present: true, price_date: "2026-11-03", source: "feed_snapshot",
+    ask_prices: [101], bid_prices: [100], ask_volumes: [0], bid_volumes: [0], total_bid_volume: 200, total_ask_volume: 100,
+  }] }), async () => {
+    const result = await fetchLastDeskOrderbook({ ...ctx, code: "AAPL", session: "regular" }, "us");
+    assert.equal(result.overlay.orderbookMeta?.orderbookStrength, null);
+  });
+});

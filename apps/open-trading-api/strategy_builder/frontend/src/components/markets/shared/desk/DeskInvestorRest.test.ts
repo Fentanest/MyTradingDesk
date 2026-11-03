@@ -49,10 +49,12 @@ test("P8 D1: 표 수치·시각과 머리 서식, 내부 코드는 숨기고 미
     columns: [{ key: "invr_cls_code", label: "투자자코드" }, { key: "invr_cls_name", label: "투자자 구분" }, { key: "all_ntby_amt", label: "전체순매수대금" }],
     rows: [{ invr_cls_code: "7100", invr_cls_name: "기 타", all_ntby_amt: "-8115" }], note: "원문 값 · 단위 미확인", raw_output: { token: "should-not-render" },
   } }));
-  assert.match(html, /11:32 기준/);
+  assert.match(html, /조회 11:32 KST/);
   assert.match(html, /<thead>/);
   assert.match(html, /-8,115/);
-  assert.equal((html.match(/단위 확인 중/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /단위 확인 중/);
+  assert.match(html, /수량·금액은 제공 원문 단위/);
+  assert.match(html, /조회 /);
   assert.doesNotMatch(html, /7100|투자자코드|원문 값|should-not-render/);
 });
 

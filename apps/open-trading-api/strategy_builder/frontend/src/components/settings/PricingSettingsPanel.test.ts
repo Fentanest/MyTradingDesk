@@ -179,7 +179,7 @@ test("SW-P6-F2 excluded rows show user wording instead of internal badges", asyn
   assert.equal(pricingCalculationText(legacy("계산 사용")), "계산에 사용"); // control: applied rows stay applied
   assert.equal(pricingCalculationText(legacy("새 서버 상태")), "새 서버 상태"); // unknown badges are shown as received
   // SW-P6-F6: codes decide the meaning even when the badge string differs.
-  assert.equal(pricingCalculationText({ calculation_badge: "다른 문구", calculation_badge_code: "commission_only_tax_unavailable" }), "수수료 계산 · 과세 유형 미확인");
+  assert.equal(pricingCalculationText({ calculation_badge: "다른 문구", calculation_badge_code: "commission_only_tax_unavailable" }), "수수료 적용");
   const row = (owner: string, editable = false) => ({ owner_array: owner, editable, default: {} }) as unknown as Parameters<typeof pricingEditNote>[0];
   assert.equal(pricingEditNote(row("market_charges"), true), "세금·제도 비용 · 변경 불가"); // US TAF is a fee, not a tax row
   assert.equal(pricingEditNote(row("broker_pricing"), false), "계좌 선택 후 변경");

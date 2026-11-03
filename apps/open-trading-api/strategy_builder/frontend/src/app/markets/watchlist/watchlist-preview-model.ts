@@ -331,7 +331,10 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           await searchOverseasWithPartialRetry(
             () => searchOverseasWatchlistEntries(keyword),
             (overseas) => {
-              setCandidates(overseas.entries.map((entry) => ({
+              setCandidates([...overseas.entries].sort((a, b) =>
+                Number(b.symbol.toUpperCase() === keyword.toUpperCase()) - Number(a.symbol.toUpperCase() === keyword.toUpperCase()) ||
+                Number(/(?:ETF|ETN|LEVERAGE|DAILY|INVERSE|[23]X)/i.test(a.name)) - Number(/(?:ETF|ETN|LEVERAGE|DAILY|INVERSE|[23]X)/i.test(b.name))
+              ).map((entry) => ({
                 market: "overseas",
                 entry,
                 key: entry.symbol,

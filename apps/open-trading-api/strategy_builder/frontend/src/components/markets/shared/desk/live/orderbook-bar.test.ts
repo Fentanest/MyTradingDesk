@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  deriveOrderbookStrength,
   formatOrderbookSpread,
   ladderBarWidth,
   ladderPeakQty,
@@ -67,4 +68,10 @@ test("스프레드는 미수신/locked/crossed/정상 네 상태를 보존해 �
     assert.equal(spread, fixture.spread, fixture.name);
     assert.equal(formatOrderbookSpread(spread, price), fixture.rendered, fixture.name);
   }
+});
+
+test("strength does not replace an absent sell denominator with one share", () => {
+  assert.equal(deriveOrderbookStrength(200, 0), null);
+  assert.equal(deriveOrderbookStrength(0, 100), 0);
+  assert.equal(deriveOrderbookStrength(200, 100), 200);
 });

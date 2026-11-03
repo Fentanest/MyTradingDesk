@@ -721,9 +721,10 @@ export function IndicesWorkbenchPage() {
               <div className="indices-tile-dates">
               {snap?.dataAsOf ? (
                 <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
-                  시세 기준일 {fmtDate(snap.dataAsOf)}
+                  시세 기준일 {fmtDate(snap.dataAsOf)}{snap.quoteSource === "observed" ? " · 마지막 제공값" : ""}
                 </div>
               ) : null}
+              {snap?.sparkDailyAsOf && <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>최근 일봉 · {fmtDate(snap.sparkDailyAsOf)}까지</div>}
               {snap?.chartDataAsOf && snap.chartDataAsOf !== snap.dataAsOf && <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>차트 기준일 {fmtDate(snap.chartDataAsOf)}</div>}
               </div>
               <div className="ds-stat">

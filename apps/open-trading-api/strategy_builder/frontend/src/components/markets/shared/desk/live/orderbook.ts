@@ -116,9 +116,9 @@ export function deriveOrderbookStrength(
   totalBidVolume: number,
   totalAskVolume: number,
 ) {
-  if (totalBidVolume <= 0 && totalAskVolume <= 0) return null;
+  if (!Number.isFinite(totalBidVolume) || !Number.isFinite(totalAskVolume) || totalBidVolume < 0 || totalAskVolume <= 0) return null;
   return Number(
-    ((totalBidVolume / Math.max(totalAskVolume, 1)) * 100).toFixed(1),
+    ((totalBidVolume / totalAskVolume) * 100).toFixed(1),
   );
 }
 
@@ -158,7 +158,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
   const params = new URLSearchParams({ codes: ctx.code, market, include_stale: "true", [market === "kr" ? "venue" : "session"]: axis });
   type Book = LsRealtimeOrderbook & {
     quote_axis: string; price_date: string; quoted_at: string | null; source: string;
-    kind: string; display_only: boolean; query_failed: boolean;
+    kind: string; display_only: boolean; query_failed: boolean; stale_reason?: string;
   };
   type Response = { market: string; quote_axis: string; orderbooks: Book[]; query_failed?: boolean };
   let response: Response;
@@ -172,7 +172,14 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
   }
   const book = response.market === market && response.quote_axis === axis
     ? response.orderbooks?.find(row => row.stock_code === ctx.code && row.quote_axis === axis && row.present) : undefined;
-  if (!book || !book.price_date || !book.source) throw new Error("호가 자료 없음");
+  if (!book) {
+    const absent = response.market === market && response.quote_axis === axis && !response.query_failed &&
+      response.orderbooks?.some(row => row.stock_code === ctx.code && row.quote_axis === axis &&
+        !row.present && !row.query_failed && row.stale_reason === "last_known_absent");
+    if (absent) return { overlay: {}, partialNote: "아직 관측된 호가가 없습니다. 수신하면 표시됩니다." };
+    throw new Error("호가 자료 없음");
+  }
+  if (!book.price_date || !book.source) throw new Error("호가 자료 확인 필요");
   const { asks, bids } = buildLsLadder(book);
   if (!asks.length && !bids.length) throw new Error("호가 자료 없음");
   const zone = market === "us" ? "America/New_York" : "Asia/Seoul";
@@ -181,7 +188,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
     : `${book.price_date} · 시각 없음`;
   return {
     overlay: { asks, bids, orderbookMeta: {
-      tradeStrength: null, tradeStrengthStatus: "idle", orderbookStrength: deriveOrderbookStrength(book.total_bid_volume, book.total_ask_volume),
+      tradeStrength: null, tradeStrengthStatus: "idle", orderbookStrength: market === "us" && [...asks, ...bids].every(level => level.qty === 0) ? null : deriveOrderbookStrength(book.total_bid_volume, book.total_ask_volume),
       expectedPrice: null, expectedVolume: null, spread: ladderSpread(asks, bids), origin: "live", connected: false,
       syncedAt: `${when} ${market === "us" ? "ET" : "KST"}`, ts: book.recv_ts, receivedAt: performance.now(),
       orderEntryOnly: false, displayOnly: true, priceDate: book.price_date, quotedAt: book.quoted_at, source: book.source,
