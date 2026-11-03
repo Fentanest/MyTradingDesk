@@ -232,3 +232,29 @@ test("엔티티는 문자로 되돌리되 마크업 실행 경로를 만들지 �
   // (이 테스트는 innerHTML 로 푸는 구현으로 되돌아가는 걸 막는 표식이다.)
   assert.equal(decodeEntities("&lt;script&gt;x&lt;/script&gt;"), "<script>x</script>");
 });
+
+test("cancelled shared-panel consumer rejects while the other consumer succeeds", async () => {
+  const { loadContextPanel } = await freshModule();
+  const fx = installFetch();
+  const a = new AbortController(), b = new AbortController();
+  const first = loadContextPanel("us", "AAPL", "company-overview", a.signal);
+  const rejected = assert.rejects(first, { name: "AbortError" });
+  const second = loadContextPanel("us", "AAPL", "company-overview", b.signal);
+  await tick();
+  a.abort();
+  await rejected;
+  assert.equal(fx.inflight, 1);
+  fx.pending.forEach(job => job.resolve());
+  assert.equal((await second).status, "ok");
+});
+
+test("panel response with another symbol is rejected before mapping", async () => {
+  const { loadContextPanel } = await freshModule();
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    market: "us", ticker: "AAPL", status: "ok", markdown: "Apple Inc.",
+  }), { headers: { "content-type": "application/json" } })) as typeof fetch;
+  try {
+    await assert.rejects(loadContextPanel("us", "SPCX", "community"), /다른 자료/);
+  } finally { globalThis.fetch = original; }
+});

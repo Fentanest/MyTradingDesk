@@ -7,7 +7,7 @@ export const US_CHART_HTTP_TIMEOUT_MS = 40_000;
 export const STOCK_INFO_HTTP_TIMEOUT_MS = 60_000;
 
 export function deskDomainTimeoutMs(market: string, domain: string): number {
-  if (domain === "stockInfo") return STOCK_INFO_HTTP_TIMEOUT_MS;
+  if (["stockInfo", "financials", "news", "community"].includes(domain)) return STOCK_INFO_HTTP_TIMEOUT_MS;
   // 국장 분봉도 UN→NX→J 순으로 축을 바꿔 가며 부르므로(축마다 3~9초) 20초로는
   // 60분봉이 「응답이 늦어지고 있습니다」로 끝났다(2026-11-03 실측).
   void market;

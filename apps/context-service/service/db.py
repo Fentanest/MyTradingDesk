@@ -417,7 +417,7 @@ def store_bundle(bundle: dict[str, Any]) -> bool | None:
             return None
 
 
-def load_bundle(market: str, ticker: str, analysis_date: str, scope: str = "bundle") -> dict[str, Any] | None:
+def load_bundle(market: str, ticker: str, analysis_date: str, scope: str = "bundle", *, ttl_seconds: int | None = None) -> dict[str, Any] | None:
     if not is_enabled():
         return None
     with _lock:
@@ -428,8 +428,9 @@ def load_bundle(market: str, ticker: str, analysis_date: str, scope: str = "bund
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT payload FROM context_bundles "
-                    "WHERE market=%s AND ticker=%s AND analysis_date=%s AND scope=%s",
-                    (market, ticker, analysis_date, scope),
+                    "WHERE market=%s AND ticker=%s AND analysis_date=%s AND scope=%s"
+                    + (" AND stored_at >= now() - (%s * interval '1 second')" if ttl_seconds is not None else ""),
+                    (market, ticker, analysis_date, scope) + ((ttl_seconds,) if ttl_seconds is not None else ()),
                 )
                 row = cur.fetchone()
                 payload = row[0] if row else None
@@ -442,7 +443,7 @@ def load_bundle(market: str, ticker: str, analysis_date: str, scope: str = "bund
             return None
 
 
-def load_latest_bundle(market: str, ticker: str, scope: str = "bundle") -> dict[str, Any] | None:
+def load_latest_bundle(market: str, ticker: str, scope: str = "bundle", *, ttl_seconds: int | None = None) -> dict[str, Any] | None:
     if not is_enabled():
         return None
     with _lock:
@@ -454,8 +455,9 @@ def load_latest_bundle(market: str, ticker: str, scope: str = "bundle") -> dict[
                 cur.execute(
                     "SELECT payload FROM context_bundles "
                     "WHERE market=%s AND ticker=%s AND scope=%s "
-                    "ORDER BY stored_at DESC LIMIT 1",
-                    (market, ticker, scope),
+                    + ("AND stored_at >= now() - (%s * interval '1 second') " if ttl_seconds is not None else "")
+                    + "ORDER BY stored_at DESC LIMIT 1",
+                    (market, ticker, scope) + ((ttl_seconds,) if ttl_seconds is not None else ()),
                 )
                 row = cur.fetchone()
                 payload = row[0] if row else None

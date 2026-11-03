@@ -33,7 +33,7 @@ import {
   type ContextPanelMeta,
   type ContextPanelResponse,
 } from "@/lib/api/context";
-import { STOCK_INFO_HTTP_TIMEOUT_MS, withDeskRequestTimeout } from "./request-timeout";
+import { STOCK_INFO_HTTP_TIMEOUT_MS, withDeskRequestTimeout, waitForDeskRequest } from "./request-timeout";
 import { registerWebSessionCache } from "@/lib/api/web-session";
 
 export type ContextMarket = "kr" | "us";
@@ -164,10 +164,20 @@ async function requestPanel(params: {
   try {
     // 큐에서 기다리는 동안 종목이 바뀌었을 수 있다 — 그때는 커넥션을 잡지 않는다.
     if (params.signal?.aborted) throw abortError();
-    return await withDeskRequestTimeout(params.signal, (requestSignal) =>
+    const panel = await withDeskRequestTimeout(params.signal, (requestSignal) =>
       getContextPanel({ ...params, signal: requestSignal }),
       STOCK_INFO_HTTP_TIMEOUT_MS,
     );
+    if (params.signal?.aborted) throw abortError();
+    const normalize = (value: string) => params.market === "kr"
+      ? value.toUpperCase().replace(/^A(?=\d{6}$)/, "").replace(/\.(KS|KQ)$/, "")
+      : value.toUpperCase();
+    const ticker = panel.ticker || panel.meta?.company_profile?.ticker || panel.company_profile?.ticker;
+    if ((panel.market && panel.market !== params.market) ||
+        (ticker && normalize(ticker) !== normalize(params.ticker))) {
+      throw new Error("선택 종목과 다른 자료가 도착했습니다. 다시 조회해 주세요.");
+    }
+    return panel;
   } finally {
     releasePanelSlot();
   }
@@ -212,7 +222,9 @@ function attachWaiter(
   entry: CacheEntry,
   signal?: AbortSignal,
 ): Promise<ContextPanelResponse> {
-  if (!signal || signal.aborted || entry.settled) return entry.promise;
+  if (signal?.aborted) return Promise.reject(abortError());
+  if (!signal) return entry.promise;
+  if (entry.settled) return waitForDeskRequest(entry.promise, signal);
   entry.waiters += 1;
   const onAbort = () => {
     entry.waiters -= 1;
@@ -225,7 +237,7 @@ function attachWaiter(
   signal.addEventListener("abort", onAbort, { once: true });
   const detach = () => signal.removeEventListener("abort", onAbort);
   entry.promise.then(detach, detach);
-  return entry.promise;
+  return waitForDeskRequest(entry.promise, signal);
 }
 
 /**

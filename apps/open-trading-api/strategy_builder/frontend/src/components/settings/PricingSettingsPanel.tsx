@@ -63,7 +63,7 @@ const calculationCodeText: Record<string, string> = {
   unverified: "수수료 미확인",
   not_applicable: "부과 없음",
   fund_tax_type_unavailable: "ETF·ETN 과세 미확인",
-  commission_only_tax_unavailable: "수수료 계산 · 과세 유형 미확인",
+  commission_only_tax_unavailable: "수수료 적용",
   estimated: "예상 비용 · 증권사 청구 미확인",
   // Older gateways only: an unspecified KIS rate type was excluded there (now the 뱅키스 default rate applies).
   kis_account_type_required: "계좌 유형 미지정",
@@ -360,6 +360,8 @@ export function PricingSettingsPanel() {
               </details>
             </div>
           </div>
+          {rows.some(row => ["commission_only_tax_unavailable", "fund_tax_type_unavailable"].includes(pricingCalculationCode(row))) &&
+            <p className="ds-caption" data-testid="pricing-fund-tax-note">ETF·ETN 세금은 종목별 과세 유형을 확인한 뒤 계산합니다. 수수료 적용 여부는 각 행에 표시합니다.</p>}
           <p className="ds-caption" data-testid="pricing-return-impact">설정을 저장하면 보유종목의 비용 평가에 반영됩니다.</p>
           {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{scopedMessage(notice)}</p> : null}
           {loadError ? <p role="alert" className="ds-negative">{loadError}</p> : null}

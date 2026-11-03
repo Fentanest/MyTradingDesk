@@ -184,3 +184,19 @@ test("LIVE2-F1 provider no_data keeps quote and offers daily bars", async () => 
       assert.equal(tile.chartError, "공급사 분봉 미제공 · 일봉을 선택하세요");
     });
 });
+
+test("Q16 absent minute series uses a labelled daily spark without changing the quote date", async () => {
+  await withFetch(url => url.includes("index-quote")
+    ? { data: { t3521OutBlock: { close: "100", date: "20261102", sign: "2", change: "1", diff: "1" } } }
+    : url.includes("timeframe=15m") ? { unavailable: true, reason: "no_data" }
+    : (() => { assert.match(url, /timeframe=1d&count=30/); return { candles: [
+      { ts: dateEpoch("20261102"), open: 99, high: 101, low: 98, close: 100, volume: 0 },
+      { ts: dateEpoch("20261030"), open: 98, high: 100, low: 97, close: 99, volume: 0 },
+    ] }; })(), async () => {
+    const tile = await fetchOverseasTile(MAJOR_INDICES[3]);
+    assert.equal(tile.dataAsOf, "20261102");
+    assert.equal(tile.sparkDailyAsOf, "20261102");
+    assert.deepEqual(tile.spark, [99, 100]);
+    assert.deepEqual(tile.points, []);
+  });
+});

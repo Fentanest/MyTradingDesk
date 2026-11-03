@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { krDeskLiveAdapter } from "./kr";
+import { fetchContextCommunity } from "./community";
 import { fetchContextHeadlines } from "./headlines";
 import { fetchContextStockInfo } from "./stock-info";
 
@@ -45,5 +46,19 @@ test("P8 종목 정보: 빈 뉴스는 빈 목록이며 응답에 있는 반도�
     assert.deepEqual((await fetchContextHeadlines("kr", "TEST-P8-NEWS")).overlay.news, []);
     const info = (await fetchContextStockInfo("kr", "TEST-P8-INFO")).overlay.stockInfo;
     assert.deepEqual(info?.facts?.find((f) => f.label === "업종"), { label: "업종", value: "반도체(2612)" });
+  } finally { restore(); }
+});
+
+
+test("Q6 empty entries retain the source's unavailable state", async () => {
+  const restore = mockFetch(() => ({ status: "ok", markdown: "## Toss Securities community\nStatus: unavailable",
+    sources: [{ source: "Toss 커뮤니티", status: "ok" }], meta: { community_entries: [] },
+  }));
+  try {
+    const patch = await fetchContextCommunity("kr", "086520");
+    const toss = patch.overlay.community?.sources?.find(row => row.source === "toss");
+    assert.equal(toss?.status, "unavailable");
+    assert.equal(toss?.posts.length, 0);
+    assert.equal(patch.overlay.community?.sources?.length, 3);
   } finally { restore(); }
 });

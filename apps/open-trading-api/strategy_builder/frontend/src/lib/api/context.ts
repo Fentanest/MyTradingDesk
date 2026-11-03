@@ -174,6 +174,8 @@ export interface ContextPanel {
 }
 
 export interface ContextPanelResponse extends ContextPanel {
+  market?: string;
+  ticker?: string;
   warnings?: string[];
   source_timings_ms?: Record<string, number>;
   bundle_status?: ContextAvailabilityStatus | string;

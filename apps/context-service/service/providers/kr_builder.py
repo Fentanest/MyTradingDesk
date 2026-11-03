@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Callable
+import re
 
 from .adapters.kr_microstructure import (
     DERIVATIVES_HEADINGS,
@@ -11,6 +12,16 @@ from .adapters.kr_microstructure import (
 from .adapters.statement_history import build_growth_change_markdown
 from .common import NON_BLOCKING_AUX_TASKS, SourceBlockResult, TaskValue
 from .kr_task_registry import build_kr_named_tasks
+
+
+def _thinkpool_headlines(markdown: str) -> str:
+    """Use the collected news section, excluding summary and analysis modules."""
+    marker = "### Recent ThinkPool headlines"
+    if marker not in markdown:
+        return ""
+    news = markdown.split(marker, 1)[1].split("### ThinkPool analysis modules", 1)[0]
+    # Preserve the provider's date text; do not infer a year for MM/DD.
+    return re.sub(r"(?m)^(### .+)$", r"\1\n- Source: ThinkPool", news).strip()
 
 
 def build_kr_bundle(
@@ -383,7 +394,10 @@ def build_kr_bundle(
         "헤드라인",
         # 패널은 데스크 표시용이라 국내 매체와 와이어를 함께 보여준다. 애널리스트
         # 블록 쪽은 논조 대비를 살리려고 분리한 채 두는 것과 목적이 다르다.
-        merge_markdown_blocks_fn(domestic_media_block, global_wire_news_block),
+        merge_markdown_blocks_fn(
+            domestic_media_block, global_wire_news_block,
+            _thinkpool_headlines(thinkpool_signal_block),
+        ),
         kind="headlines",
         status=source_status["news"],
         sources=panel_sources["headlines"],

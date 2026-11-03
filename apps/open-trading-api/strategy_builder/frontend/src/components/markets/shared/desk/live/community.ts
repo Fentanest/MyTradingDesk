@@ -182,7 +182,7 @@ function postFromItem(item: MarkdownItem): SortedPost | null {
  */
 function blockState(body: string): { status?: string; note?: string } {
   const head = body.split(/^###\s/m)[0] ?? "";
-  const kv = keyValueLines(head);
+  const kv = keyValueLines(head.replace(/^(Status|Note|Details):/gm, "- $1:"));
   const status = kv.get("Status")?.trim();
   const note = kv.get("Note")?.trim();
   if (!status && !note) return {};
@@ -262,7 +262,8 @@ function buildKrSources(
           excerpt: decodeEntities((e.excerpt ?? "").trim()) || undefined,
         }))
         .filter((p) => p.title.length > 0);
-      parsed.set(spec.slug, { posts, note: posts.length > 0 ? "일부 내용" : undefined });
+      const declared = parsed.get(spec.slug);
+      parsed.set(spec.slug, { ...declared, posts, note: posts.length > 0 ? "일부 내용" : declared?.note });
     }
   }
 
@@ -396,8 +397,8 @@ export async function fetchContextCommunity(
       : buildUsSources(panel.markdown ?? "", entries, ticker, descriptorOf);
 
   const total = sources.reduce((a, s) => a + s.posts.length, 0);
-  if (total === 0) {
-    throw new Error(panel.stale_reason || "커뮤니티 수집 결과가 비어 있습니다");
+  if (total === 0 && !["ok", "empty", "partial"].includes(panel.status ?? "")) {
+    throw new Error("커뮤니티를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.");
   }
 
   const empty = sources.filter((s) => s.posts.length === 0).map((s) => s.sourceLabel);

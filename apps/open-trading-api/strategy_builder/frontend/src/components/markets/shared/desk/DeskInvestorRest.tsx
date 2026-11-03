@@ -89,8 +89,9 @@ export function InvestorRestResult({ surface, title, data, theme }: {
   return <div className="ds-card ds-stack">
     <div className="ds-row" style={{ flexWrap: "wrap" }}>
       <span className="ds-prose-title">{title}</span>
-      {data.observed_at && <span className="ds-caption">{formatKstTimestamp(data.observed_at)} 기준</span>}
-      <small className="ds-caption">단위 확인 중</small>
+      {data.observed_at && <span className="ds-caption">조회 {formatKstTimestamp(data.observed_at)} KST</span>}
+      {data.rows[0]?.bsop_hour != null && <span className="ds-caption">자료 시각 {formatInvestorRestCell("bsop_hour", data.rows[0].bsop_hour)} KST</span>}
+      <small className="ds-caption">수량·금액은 제공 원문 단위</small>
     </div>
     {hasSeries && <>
       <p className="ds-caption">투자자별 누적 순매수 · 오늘 확보된 기록부터 표시</p>

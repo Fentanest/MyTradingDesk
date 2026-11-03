@@ -944,7 +944,7 @@ export function useDeskLiveData({
           const patch = await withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }),
             deskDomainTimeoutMs(adapter.market, domain));
           const current = makeCtx();
-          if (!scopeCurrent() || !responseStillCurrent(
+          if (controller.signal.aborted || !scopeCurrent() || !responseStillCurrent(
             { code: context.code, session: responseSession(context), generation },
             { code: current.code, session: responseSession(current), generation: requestGeneration },
             cancelled,
