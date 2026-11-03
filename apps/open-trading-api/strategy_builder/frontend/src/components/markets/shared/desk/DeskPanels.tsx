@@ -19,7 +19,9 @@
  * 높이를 DeskResizable이 관찰한다. 행 삭제/축소나 overflow 절단은 기각했다.
  */
 
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { searchSymbols } from "@/lib/api/symbols";
+import { outsideNames } from "./outside-names";
 import type { LsRealtimeVI } from "@/lib/api/market";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
 import {
@@ -60,6 +62,13 @@ import {
  * 공백 임계가 이 값에서 파생되므로, 소스를 바꾸면 여기도 함께 바꿔야 한다.
  */
 const SPARK_SOURCE_CADENCE_SEC = 30;
+
+function isOldBookDate(syncedAt?: string): boolean {
+  const m = syncedAt?.match(/^(\d{4})\. (\d{2})\. (\d{2})\./);
+  if (!m) return false;
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: syncedAt?.endsWith("ET") ? "America/New_York" : "Asia/Seoul" });
+  return `${m[1]}-${m[2]}-${m[3]}` < today;
+}
 
 export const deskDirClass = (n: number | null) =>
   n != null && n > 0 ? "ds-up" : n != null && n < 0 ? "ds-down" : "ds-flat";
@@ -207,6 +216,17 @@ function DeskWatchlistSidebarImpl({
   );
 
   const keyword = filter.trim().toLowerCase();
+  // 관심 종목 밖 종목: 국장은 종목 마스터 검색으로 찾아 바로 데스크에 띄운다.
+  const [outside, setOutside] = useState<{ code: string; name: string }[]>([]);
+  useEffect(() => {
+    if (presentation.id !== "kr" || !keyword) { setOutside([]); return; }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      searchSymbols(keyword, 8).then((r) => { if (live) setOutside(r.items.map((i) => ({ code: i.code, name: i.name }))); }).catch(() => { if (live) setOutside([]); });
+    }, 250);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [keyword, presentation.id]);
+  const outsideItems = outside.filter((o) => !items?.some((w) => w.code === o.code));
   const visibleItems = !items
     ? []
     : keyword
@@ -245,7 +265,7 @@ function DeskWatchlistSidebarImpl({
             style={{ width: "100%" }}
             placeholder="이름·코드 필터"
             value={filter}
-            autoFocus={filterVisible}
+            ref={(el) => { if (el && filterVisible) el.focus(); }}
             onChange={(e) => onFilterChange?.(e.target.value)}
           />
       </div>
@@ -269,6 +289,16 @@ function DeskWatchlistSidebarImpl({
           일치하는 종목이 없습니다
         </div>
       )}
+      {outsideItems.length > 0 && (
+        <div className="ds-caption" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", color: "var(--ds-ink-muted)" }}>관심 종목 밖 검색 결과</div>
+      )}
+      {outsideItems.map((o) => (
+        <button key={`out-${o.code}`} data-desk-search-result={o.code} onClick={() => { outsideNames.set(o.code, o.name); onSelect(o.code); }}
+          className={`ds-nav-row ${o.code === selected ? "ds-nav-row--active" : ""}`}>
+          <span className="ds-data-md" style={{ fontWeight: 600 }}>{o.name}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.code}</span>
+        </button>
+      ))}
       {visibleItems.map((w) => (
         <button
           key={w.code}
@@ -317,7 +347,7 @@ function DeskWatchlistSidebarImpl({
               {w.rate == null ? "―" : `${w.rate > 0 ? "+" : ""}${w.rate.toFixed(2)}%`}
             </span>
           </span>
-          {w.quoteLabel && <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>{w.quoteLabel}</span>}
+          {w.quoteLabel && !/^(일봉|정규장) 종가/.test(w.quoteLabel) && <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>{w.quoteLabel}</span>}
         </button>
       ))}
     </aside>
@@ -507,6 +537,11 @@ function DeskOrderBookImpl({
               title={meta.error ? deskUserReason(meta.error) : `${meta.sessionLabel ?? ""} · ${meta.source === "feed_snapshot" ? "마지막 관측" : "호가 조회"} · ${meta.syncedAt}`}
             >
               {meta.connected && !meta.displayOnly ? "실시간" : "마지막 호가"}
+            </span>
+          )}
+          {meta && !(meta.connected && !meta.displayOnly) && isOldBookDate(meta.syncedAt) && (
+            <span className="ds-badge ds-badge--warning" data-desk-orderbook-old="" title={`마지막으로 받은 호가는 ${meta.syncedAt} 기준입니다`}>
+              오래된 호가 · {meta.syncedAt.slice(0, 14)}
             </span>
           )}
         </div>

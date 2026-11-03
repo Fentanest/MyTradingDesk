@@ -476,7 +476,7 @@ export default function DeskPage({
           <div style={{ position: "relative", flex: "none" }}>
             <button
               type="button"
-              className={`ds-badge ds-direction-info ds-desk-live-status ${liveDomains.length > 0 ? "ds-badge--up" : "ds-badge--muted"}`}
+              className={`ds-badge ds-direction-info ds-desk-live-status ${quoteStreamFresh ? "ds-badge--up" : "ds-badge--muted"}`}
               title="시세 연결 및 조회 상태"
               aria-expanded={dataStatusOpen}
               aria-controls="desk-live-data-status"

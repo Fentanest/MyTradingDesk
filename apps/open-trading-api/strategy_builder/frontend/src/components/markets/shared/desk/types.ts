@@ -242,6 +242,9 @@ export type DeskIntradayPoint = {
   t: string;
   value: number;
   volume?: number | null;
+  open?: number;
+  high?: number;
+  low?: number;
   ts?: number;
   plotTs?: number;
   tsEnd?: number;

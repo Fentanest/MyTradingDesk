@@ -857,6 +857,9 @@ body {
 }
 
 @media (max-width: 600px) {
+  /* 터치 대상 최소 32px — 설정 화면의 보조 버튼·원문 링크 */
+  .ds-btn--utility { min-height: 32px; }
+  .ds-board-content a.ds-link { display: inline-flex; align-items: center; min-height: 32px; }
   .ds-board-topbar .ds-board-status { display: none; }
   .ds-board-theme-label { display: none; }
   .ds-board-topbar .ds-topbar-title {

@@ -1156,7 +1156,7 @@ function DeskChartPanelImpl({
       borderRadius: "var(--ds-radius-lg)", overflow: "hidden",
     }}>
       <div style={{
-        display: "flex", alignItems: "center", gap: 8, flexWrap: "nowrap", overflowX: "auto", whiteSpace: "nowrap", flexShrink: 0,
+        display: "flex", alignItems: "center", gap: 8, rowGap: 4, flexWrap: "wrap", flexShrink: 0,
         padding: "8px 12px", background: TV.panel, borderBottom: `1px solid ${TV.border}`,
       }}>
         <span style={{ color: TV.text, fontWeight: 700, fontSize: 13 }}>{instrument.code}</span>
@@ -1190,7 +1190,7 @@ function DeskChartPanelImpl({
             border: "none", borderRadius: 4, padding: "3px 9px", fontSize: 12, cursor: "pointer",
           }}>{tf.label}</button>
         ))}
-        <div style={{ flex: 1 }} />
+        <div style={{ flex: 1, minWidth: 0 }} />
         {/* 최근 N봉만 표시 — Enter/blur 로 확정, 빈 값이면 전체 표시.
             차트를 직접 줌하면 이 입력도 현재 보이는 봉 수로 따라온다. */}
         <span style={{ fontSize: 11, color: TV.muted }}>봉수</span>
@@ -1315,7 +1315,7 @@ function DeskChartPanelImpl({
               과거 시세 · {persistenceCoverage.coverage_complete ? "조회 완료" : {
                 verified: "일부만 확인",
                 partial: "일부만 확인",
-                unavailable: "조회 상태 미확인",
+                unavailable: "저장 자료 확인 불가",
                 conflict: "자료 불일치",
                 empty: "보존 자료 없음",
               }[persistenceCoverage.status]}
