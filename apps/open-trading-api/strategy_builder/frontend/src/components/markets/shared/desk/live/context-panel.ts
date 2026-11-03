@@ -33,7 +33,7 @@ import {
   type ContextPanelMeta,
   type ContextPanelResponse,
 } from "@/lib/api/context";
-import { withDeskRequestTimeout } from "./request-timeout";
+import { STOCK_INFO_HTTP_TIMEOUT_MS, withDeskRequestTimeout } from "./request-timeout";
 import { registerWebSessionCache } from "@/lib/api/web-session";
 
 export type ContextMarket = "kr" | "us";
@@ -166,6 +166,7 @@ async function requestPanel(params: {
     if (params.signal?.aborted) throw abortError();
     return await withDeskRequestTimeout(params.signal, (requestSignal) =>
       getContextPanel({ ...params, signal: requestSignal }),
+      STOCK_INFO_HTTP_TIMEOUT_MS,
     );
   } finally {
     releasePanelSlot();

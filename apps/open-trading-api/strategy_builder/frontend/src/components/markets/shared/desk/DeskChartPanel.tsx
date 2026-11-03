@@ -1126,7 +1126,7 @@ function DeskChartPanelImpl({
   const prev = rows[rows.length - 2] ?? serverLast;
   const chg = last && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
-  const num = (v: number | undefined) => (v == null ? "―" : v.toLocaleString("ko-KR"));
+  const num = (v: number | undefined) => (v == null ? "―" : presentation.price(v));
   // R35-02: empty = nothing rendered. A today-cell slot without any official
   // row is drawn; the missing official history is its own notice.
   const { chartEmpty: staticChartEmpty, officialHistoryEmpty } = deskChartEmptyState(formingRender);

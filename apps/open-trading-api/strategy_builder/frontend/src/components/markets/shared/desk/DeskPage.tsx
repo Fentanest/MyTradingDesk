@@ -652,6 +652,7 @@ export default function DeskPage({
               financialsStatus={slot("financials")}
               newsStatus={slot("news")}
               agentsStatus={slot("agents")}
+              onRetryInfo={controller.retryStockInfo}
             />
             {merged.financials
               ? <DeskFinancialsPanel data={merged.financials} theme={theme} storagePrefix={storagePrefix} />

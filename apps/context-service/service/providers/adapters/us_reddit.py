@@ -44,6 +44,7 @@ import http.client
 import json
 import logging
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -177,24 +178,68 @@ def _fetch_subreddit_rss(
         logger.warning("Reddit RSS fetch failed for r/%s · %s: %s", sub, ticker, exc)
         return []
 
-    posts: list[dict] = []
-    for entry in root.findall("atom:entry", _ATOM_NS)[:limit]:
-        title_el = entry.find("atom:title", _ATOM_NS)
-        published_el = entry.find("atom:published", _ATOM_NS)
-        content_el = entry.find("atom:content", _ATOM_NS)
-        posts.append(
-            {
-                "title": (title_el.text if title_el is not None else "") or "",
-                "score": None,
-                "num_comments": None,
-                "created_utc": _iso_to_timestamp(
-                    published_el.text if published_el is not None else None
-                ),
-                "selftext": _strip_html(content_el.text if content_el is not None else ""),
-                "source": "rss",
-            }
+    return [_entry_to_post(entry) for entry in root.findall("atom:entry", _ATOM_NS)[:limit]]
+
+
+def _entry_to_post(entry: ET.Element) -> dict:
+    title_el = entry.find("atom:title", _ATOM_NS)
+    published_el = entry.find("atom:published", _ATOM_NS)
+    content_el = entry.find("atom:content", _ATOM_NS)
+    return {
+        "title": (title_el.text if title_el is not None else "") or "",
+        "score": None,
+        "num_comments": None,
+        "created_utc": _iso_to_timestamp(published_el.text if published_el is not None else None),
+        "selftext": _strip_html(content_el.text if content_el is not None else ""),
+        "source": "rss",
+    }
+
+
+_COMBINED_RSS = "https://www.reddit.com/search.rss?{qs}"
+_CACHE_TTL_SECONDS = 1200.0
+_EMPTY_CACHE_TTL_SECONDS = 120.0  # 응답은 왔지만 글이 없을 때는 짧게
+_combined_cache: dict[tuple, tuple[float, dict[str, list[dict]]]] = {}
+_combined_lock = threading.Lock()
+
+
+def _fetch_combined_rss(
+    ticker: str, subs: tuple[str, ...], limit_per_sub: int, timeout: float
+) -> dict[str, list[dict]]:
+    """한 번의 검색으로 세 서브레딧을 함께 가져온다.
+
+    Reddit 공개 RSS 는 IP 당 요청 예산이 작아 서브레딧마다 따로 부르면(종목당 3건)
+    두 번째부터 429 가 났다(2026-11-03 실측, 운영 수집 로그 연속 429 → 화면 0건).
+    ``q=T (subreddit:a OR subreddit:b …)`` 한 건이면 200 이고, 항목의 category 로
+    서브레딧을 나눈다. 성공 결과는 20분 캐시하고 호출은 직렬화한다.
+    """
+    key = (ticker, subs, limit_per_sub)
+    with _combined_lock:
+        hit = _combined_cache.get(key)
+        if hit and time.monotonic() - hit[0] < (
+            _CACHE_TTL_SECONDS if any(hit[1].values()) else _EMPTY_CACHE_TTL_SECONDS
+        ):
+            return hit[1]
+        query = f"{ticker} ({' OR '.join(f'subreddit:{sub}' for sub in subs)})"
+        qs = urlencode(
+            {"q": query, "sort": "new", "t": "week", "limit": min(100, limit_per_sub * len(subs) * 3)}
         )
-    return posts
+        try:
+            with urlopen(Request(_COMBINED_RSS.format(qs=qs), headers={"User-Agent": _UA}), timeout=timeout) as resp:
+                root = ET.fromstring(resp.read())
+        except (OSError, http.client.HTTPException, ET.ParseError) as exc:
+            logger.warning("Reddit combined RSS fetch failed for %s: %s", ticker, exc)
+            return {}
+        wanted = {sub.lower(): sub for sub in subs}
+        grouped: dict[str, list[dict]] = {sub: [] for sub in subs}
+        for entry in root.findall("atom:entry", _ATOM_NS):
+            category = entry.find("atom:category", _ATOM_NS)
+            sub = wanted.get(((category.get("term") if category is not None else "") or "").strip().lower())
+            if sub and len(grouped[sub]) < limit_per_sub:
+                grouped[sub].append(_entry_to_post(entry))
+        _combined_cache[key] = (time.monotonic(), grouped)
+        while len(_combined_cache) > 256:
+            _combined_cache.pop(next(iter(_combined_cache)))
+        return grouped
 
 
 def _fetch_subreddit_json(
@@ -246,13 +291,13 @@ def _fetch_subreddit(
     limit: int,
     timeout: float,
 ) -> list[dict]:
-    """Fetch one subreddit, RSS-first.
+    """Fetch one subreddit through the combined RSS search.
 
-    The JSON search endpoints are reliably WAF-blocked (403) for public clients,
-    so we go straight to the RSS feed — which serves our identified User-Agent
-    reliably — halving our request volume against Reddit's per-IP rate limit.
+    기본 세 서브레딧은 한 번의 검색(``_fetch_combined_rss``)과 20분 캐시를 함께 쓴다 —
+    서브레딧마다 따로 부르면 IP 예산 때문에 429 가 났다.
     """
-    return _fetch_subreddit_rss(ticker, sub, limit, timeout)
+    subs = DEFAULT_SUBREDDITS if sub in DEFAULT_SUBREDDITS else (sub,)
+    return _fetch_combined_rss(ticker, tuple(subs), limit, timeout).get(sub, [])
 
 
 def fetch_reddit_posts(
@@ -275,9 +320,7 @@ def fetch_reddit_posts(
     blocks: list[str] = []
     total_posts = 0
 
-    for index, sub in enumerate(subreddits):
-        if index > 0:
-            time.sleep(inter_request_delay)
+    for sub in subreddits:
         posts = _fetch_subreddit(symbol, sub, limit_per_sub, timeout)
         total_posts += len(posts)
         if not posts:

@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import html
 import json
+import uuid
 from typing import Any, Callable, Mapping
 import re
 from urllib.parse import urljoin
+
+
+def _anonymous_toss_cookie() -> str:
+    return f"deviceId={uuid.uuid4()}; XSRF-TOKEN={uuid.uuid4()}; _browserId={uuid.uuid4().hex}"
 
 
 def fetch_toss_stock_community(
@@ -34,6 +39,9 @@ def fetch_toss_stock_community(
             {
                 "Origin": "https://www.tossinvest.com",
                 "Referer": f"https://www.tossinvest.com/stocks/A{stock_code}/community",
+                # 토스 공개 API 는 쿠키가 없으면 400(invalid-request)을 돌려준다
+                # (2026-11-03 실측). 브라우저가 스스로 만드는 익명 쿠키 3종이면 충분하다.
+                "Cookie": _anonymous_toss_cookie(),
             }
         )
 

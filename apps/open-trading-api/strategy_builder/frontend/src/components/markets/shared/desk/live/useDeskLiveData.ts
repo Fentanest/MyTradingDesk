@@ -75,7 +75,7 @@ import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
 import { useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
-import { DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
+import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import {
   candleAuthorityBlockKey,
@@ -423,6 +423,8 @@ export function useDeskLiveData({
   status: DeskLiveStatus;
   live: DeskLiveSnapshot;
   checkOrders: () => Promise<DeskOrderCheckResult>;
+  /** 종목 정보(개요·공시·리포트) 조회를 처음부터 다시 한다. */
+  retryStockInfo: () => void;
   selectIntradayHistoryDate: (date: string) => void;
   reportCandleAuthorityBlocked: (expectedBucket: number) => void;
 } {
@@ -1094,7 +1096,7 @@ export function useDeskLiveData({
   // normally; a poll or authority refresh does not reset this display deadline.
   useEffect(() => {
     if (!enabled) return;
-    const limits = market === "us" ? [DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS] : [DESK_HTTP_TIMEOUT_MS];
+    const limits = [DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS];
     const timers = limits.map(limit => window.setTimeout(() => setStatus(prev => {
       const next = { ...prev };
       for (const domain of Object.keys(next) as DeskLiveDomain[]) {
@@ -1815,10 +1817,16 @@ export function useDeskLiveData({
   // 기업정보(개요·공시·리포트·재무 요약)는 **재무와 별도 도메인**이다. 패널
   // 콜드 빌드가 6~17초라 같은 effect 에 묶으면 재무 카드까지 그만큼 늦고, 실패도
   // 같이 번진다. 도메인이 갈려 있으니 폴 주기(15분)도 따로 잡힌다.
+  const [stockInfoRetry, setStockInfoRetry] = useState(0);
+  const retryStockInfo = useCallback(() => {
+    setStatus(prev => ({ ...prev, stockInfo: { origin: "sample", loading: true } }));
+    setStockInfoRetry(n => n + 1);
+  }, []);
   useEffect(() => {
     if (!ready) return;
     return runDomain("stockInfo", adapter.fetchStockInfo);
-  }, [ready, adapter, runDomain]);
+    // stockInfoRetry: 「다시 시도」 버튼이 같은 도메인을 새로 시작한다.
+  }, [ready, adapter, runDomain, stockInfoRetry]);
 
   useEffect(() => {
     if (!ready) return;
@@ -1956,5 +1964,6 @@ export function useDeskLiveData({
     selectIntradayHistoryDate,
     reportCandleAuthorityBlocked,
     checkOrders,
+    retryStockInfo,
   };
 }

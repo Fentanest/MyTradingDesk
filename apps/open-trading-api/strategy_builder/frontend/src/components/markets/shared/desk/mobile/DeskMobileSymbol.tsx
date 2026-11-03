@@ -137,7 +137,7 @@ function DeskMobileTabContent({
   if (activeTab === "info") {
     return (
       <div className="ds-stack ds-desk-mobile-info">
-        <DeskStockInfoPanel data={controller.merged.stockInfo} financials={controller.merged.financials5y} news={controller.merged.news} agentReports={controller.merged.agentReports} theme={theme} infoStatus={controller.slot("stockInfo")} financialsStatus={controller.slot("financials")} newsStatus={controller.slot("news")} agentsStatus={controller.slot("agents")} />
+        <DeskStockInfoPanel data={controller.merged.stockInfo} financials={controller.merged.financials5y} news={controller.merged.news} agentReports={controller.merged.agentReports} theme={theme} infoStatus={controller.slot("stockInfo")} financialsStatus={controller.slot("financials")} newsStatus={controller.slot("news")} agentsStatus={controller.slot("agents")} onRetryInfo={controller.retryStockInfo} />
         {controller.merged.financials
           ? <DeskFinancialsPanel data={controller.merged.financials} theme={theme} storagePrefix={storagePrefix} resizable={false} />
           : <DeskEmptyCard title="재무제표" subject="재무제표" status={controller.slot("financials")} rows={6} />}

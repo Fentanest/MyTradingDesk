@@ -66,7 +66,8 @@ test("LIVE2-F1 all US daily consumers wait past the gateway without early failur
     assert.equal(deskDomainTimeoutMs("us", domain), US_CHART_HTTP_TIMEOUT_MS);
     assert.ok(deskDomainTimeoutMs("us", domain) > 35_000);
   }
-  assert.equal(deskDomainTimeoutMs("kr", "candles"), 20_000);
+  assert.equal(deskDomainTimeoutMs("kr", "candles"), US_CHART_HTTP_TIMEOUT_MS);
+  assert.equal(deskDomainTimeoutMs("kr", "stockInfo"), 60_000);
   assert.equal(deskDomainTimeoutMs("us", "quote"), 20_000);
   let resolve!: (value: string) => void;
   const request = withDeskRequestTimeout(undefined, () => new Promise<string>(r => { resolve = r; }), deskDomainTimeoutMs("us", "candles"));

@@ -777,15 +777,16 @@ function DeskOpenSource({ href, hub = false }: { href?: string; hub?: boolean })
  * 섹션 하나의 빈 자리 — (a) 로딩 스켈레톤 (b) 실패 사유 (c) 소스 미제공.
  * 섹션마다 소스가 달라 **한 섹션이 늦어도 나머지는 그대로 보인다.**
  */
-function DeskInfoSectionEmpty({ subject, status, rows = 4 }: {
+function DeskInfoSectionEmpty({ subject, status, rows = 4, onRetry }: {
   subject: string;
   status: DeskSlotStatus;
   rows?: number;
+  onRetry?: () => void;
 }) {
   return (
     <div style={{ padding: "0 var(--ds-space-md)" }}>
       {status.phase === "pending" && <DeskSkeletonRows rows={rows} height={13} />}
-      <DeskEmptyNote subject={subject} status={status} />
+      <DeskEmptyNote subject={subject} status={status} onRetry={onRetry} />
     </div>
   );
 }
@@ -852,6 +853,7 @@ export function DeskStockInfoPanel({
   financialsStatus = DESK_SLOT_PENDING,
   newsStatus = DESK_SLOT_PENDING,
   agentsStatus = DESK_SLOT_PENDING,
+  onRetryInfo,
 }: {
   /**
    * 종목 개요·재무 요약·공시·증권사 리포트. **Partial** 이다 — 섹션마다 소스가
@@ -871,6 +873,8 @@ export function DeskStockInfoPanel({
   financialsStatus?: DeskSlotStatus;
   newsStatus?: DeskSlotStatus;
   agentsStatus?: DeskSlotStatus;
+  /** 개요·공시·리포트 조회 실패 때 「다시 시도」. */
+  onRetryInfo?: () => void;
 }) {
   const facts = data?.facts;
   const filings = data?.filings;
@@ -934,7 +938,7 @@ export function DeskStockInfoPanel({
                 ))}
               </div>
             )}
-            <DeskEmptyNote subject="종목 개요" status={infoStatus} align="left" />
+            <DeskEmptyNote subject="종목 개요" status={infoStatus} align="left" onRetry={onRetryInfo} />
           </>
         )}
       </div>
@@ -1029,7 +1033,7 @@ export function DeskStockInfoPanel({
             </table>
           </div>
           {/* 링크가 살아 있는 가짜 공시는 최악의 목업이다 — 없으면 아예 안 그린다. */}
-          {!filings && <DeskInfoSectionEmpty subject="공시" status={infoStatus} />}
+          {!filings && <DeskInfoSectionEmpty subject="공시" status={infoStatus} onRetry={onRetryInfo} />}
           {filings && filings.length === 0 && (
             <div className="ds-ob-note">아직 표시할 공시 항목이 없습니다.</div>
           )}
@@ -1083,7 +1087,7 @@ export function DeskStockInfoPanel({
             </table>
           </div>
           {/* 실존 증권사 명의의 투자의견은 절대 지어내지 않는다 — 소스가 없으면 빈다. */}
-          {!reports && <DeskInfoSectionEmpty subject="증권사 리포트" status={infoStatus} />}
+          {!reports && <DeskInfoSectionEmpty subject="증권사 리포트" status={infoStatus} onRetry={onRetryInfo} />}
           {reports && reports.length === 0 && (
             <div className="ds-ob-note">아직 표시할 리포트 항목이 없습니다.</div>
           )}
@@ -1252,7 +1256,7 @@ function DeskCommunityColumn({
   const badge =
     src.status === "ok" ? { cls: "ds-badge--up", label: "수집됨" }
     : src.status === "empty" ? { cls: "ds-badge--muted", label: "게시글 없음" }
-    : { cls: "ds-badge--down", label: "연동 불가" };
+    : { cls: "ds-badge--down", label: "수집 대기" };
   const hay = deskCommunityHay(src);
   const stickerColor =
     Object.entries(DESK_COMMUNITY_STICKER).find(([k]) => hay.includes(k))?.[1] ?? "var(--ds-ink-faint)";
@@ -1276,7 +1280,7 @@ function DeskCommunityColumn({
       {src.posts.length === 0 ? (
         <div className="ds-ob-note">
           {src.status === "unavailable"
-            ? "게시글을 불러오지 못했습니다."
+            ? "이번 갱신에서 가져온 글이 없습니다. 다음 갱신 때 다시 가져옵니다."
             : "표시할 게시글이 아직 없습니다."}
         </div>
       ) : (

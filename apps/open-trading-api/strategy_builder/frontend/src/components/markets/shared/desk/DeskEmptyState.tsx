@@ -128,12 +128,14 @@ export function deskSlotText(subject: string, status: DeskSlotStatus): string {
 
 /** 카드 **안쪽** 한 줄 빈 상태 문구. 골격(헤더·표 헤더)은 호출부가 남긴다. */
 export function DeskEmptyNote({
-  subject, status, align = "center", style,
+  subject, status, align = "center", style, onRetry,
 }: {
   subject: string;
   status: DeskSlotStatus;
   align?: "center" | "left";
   style?: CSSProperties;
+  /** 실패했을 때만 「다시 시도」 버튼을 붙인다. */
+  onRetry?: () => void;
 }) {
   const fail = status.phase === "failed";
   return (
@@ -147,6 +149,11 @@ export function DeskEmptyNote({
       }}
     >
       {deskSlotText(subject, status)}
+      {fail && onRetry ? (
+        <div style={{ marginTop: "var(--ds-space-sm)" }}>
+          <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={onRetry}>다시 시도</button>
+        </div>
+      ) : null}
     </div>
   );
 }
