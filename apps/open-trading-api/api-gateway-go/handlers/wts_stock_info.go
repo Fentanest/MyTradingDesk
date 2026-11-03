@@ -4,11 +4,13 @@ package handlers
 // The gateway owns KIS authentication; this private bridge accepts neither a URL
 // nor an origin, method, account or order supplied by the caller.
 import (
+	"fmt"
 	"github.com/gofiber/fiber/v2"
 	"io"
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -56,19 +58,10 @@ func RegisterWTSStockInfoInternal(app fiber.Router, d *Deps) {
 			keys = "FID_COND_MRKT_DIV_CODE FID_INPUT_ISCD"
 		case "MEMCODE":
 			// Official example stocks_info/member_code.py; no caller URL or credentials.
-			response, err := wtsMemberMasterClient.Get("https://new.real.download.dws.co.kr/common/master/memcode.mst")
+			raw, err := wtsMemberMasterBytes()
 			if err != nil {
-				log.Printf("KIS member master transport failed: %v", err)
+				log.Printf("KIS member master unavailable: %v", err)
 				return errJSON(c, fiber.StatusBadGateway, "KIS member master unavailable")
-			}
-			defer response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				log.Printf("KIS member master HTTP status=%d", response.StatusCode)
-				return errJSON(c, fiber.StatusBadGateway, "KIS member master HTTP failure")
-			}
-			raw, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024+1))
-			if err != nil || len(raw) > 1024*1024 {
-				return errJSON(c, fiber.StatusBadGateway, "KIS member master read failed")
 			}
 			return c.JSON(fiber.Map{"rt_cd": "0", "master_bytes": raw})
 		case "FHPST04540000":
@@ -109,4 +102,45 @@ func RegisterWTSStockInfoInternal(app fiber.Router, d *Deps) {
 		c.Type("json")
 		return c.Send(raw)
 	})
+}
+
+// The member master changes rarely and the CDN lookup is sometimes flaky, so keep
+// the last good copy for a day and fall back to it when a refresh fails.
+var (
+	wtsMemberMasterMu    sync.Mutex
+	wtsMemberMasterRaw   []byte
+	wtsMemberMasterStamp time.Time
+)
+
+func wtsMemberMasterBytes() ([]byte, error) {
+	wtsMemberMasterMu.Lock()
+	defer wtsMemberMasterMu.Unlock()
+	if wtsMemberMasterRaw != nil && time.Since(wtsMemberMasterStamp) < 24*time.Hour {
+		return wtsMemberMasterRaw, nil
+	}
+	raw, err := fetchWTSMemberMaster()
+	if err != nil {
+		if wtsMemberMasterRaw != nil {
+			return wtsMemberMasterRaw, nil
+		}
+		return nil, err
+	}
+	wtsMemberMasterRaw, wtsMemberMasterStamp = raw, time.Now()
+	return raw, nil
+}
+
+func fetchWTSMemberMaster() ([]byte, error) {
+	response, err := wtsMemberMasterClient.Get("https://new.real.download.dws.co.kr/common/master/memcode.mst")
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP status=%d", response.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 1024*1024+1))
+	if err != nil || len(raw) > 1024*1024 {
+		return nil, fmt.Errorf("read failed")
+	}
+	return raw, nil
 }
