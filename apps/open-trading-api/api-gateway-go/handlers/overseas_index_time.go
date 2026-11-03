@@ -162,6 +162,12 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 				// readers still see unavailable + an empty candles input.
 				return c.JSON(result)
 			}
+			// A provider "no data" answer (e.g. no intraday bars for SPX/DJI) is an
+			// expected empty series, not a service outage: 200 keeps the browser
+			// console clean while unavailable + empty candles still tell readers.
+			if status == "no_data" {
+				return c.JSON(result)
+			}
 			return c.Status(fiber.StatusServiceUnavailable).JSON(result)
 		}
 		result := fiber.Map{
