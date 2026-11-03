@@ -183,11 +183,14 @@ export function signalLabel(signal: string): string {
 /* ── 시각 ───────────────────────────────────────────────────────────── */
 
 /** 존이 있는 시각만 KST 로 보인다. 존 없는 값·빈 값은 추정하지 않고 「—」. */
-export function formatRunTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
+export function formatRunTime(iso: string | null | undefined, missing = "—"): string {
+  if (!iso) return missing;
   const text = formatKstTimestamp(iso, { date: true });
-  return text === "―" ? "—" : text;
+  return text === "―" ? missing : text;
 }
+
+/** 저장된 옛 실행 기록은 시각이 남아 있지 않다(서버가 파일 수정 시각으로 지어내지 않는다) — 빈 「—」 대신 사유를 쓴다. */
+export const RUN_TIME_MISSING = "기록 없음";
 
 /* ── 오류·실행 기록 ─────────────────────────────────────────────────── */
 

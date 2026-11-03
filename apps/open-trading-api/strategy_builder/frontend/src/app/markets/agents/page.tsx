@@ -58,6 +58,7 @@ import {
   defaultProvider,
   formatAgentTicker,
   formatRunTime,
+  RUN_TIME_MISSING,
   messageContentText,
   messageTypeLabel,
   modelOptionLabel,
@@ -786,8 +787,8 @@ export default function AgentsBoardPage() {
                     { label: "분석일", value: run.analysis_date ?? "—" },
                   ]}
                   details={[
-                    { label: "요청 시각", value: formatRunTime(run.created_at) },
-                    { label: "완료 시각", value: run.status === "queued" && run.queue_position != null ? `대기 ${run.queue_position}번` : formatRunTime(run.completed_at) },
+                    { label: "요청 시각", value: formatRunTime(run.created_at, RUN_TIME_MISSING) },
+                    { label: "완료 시각", value: run.status === "queued" && run.queue_position != null ? `대기 ${run.queue_position}번` : formatRunTime(run.completed_at, RUN_TIME_MISSING) },
                   ]}
                   onOpen={() => {
                     setSelectedId(run.run_id);
@@ -811,11 +812,11 @@ export default function AgentsBoardPage() {
                     title="누르면 아래에 상세가 열립니다"
                     style={{ cursor: "pointer", background: selected?.run_id === run.run_id ? "var(--ds-surface-sunken)" : undefined }}
                   >
-                    <td>{statusBadge(run.status)}</td>
+                    <td>{statusBadge(run.status)}{run.status === "failed" ? <span className="ds-muted" style={{ marginLeft: 6, fontSize: 12 }}>이유는 눌러서 확인</span> : null}</td>
                     <td><strong>{tickerText(run.ticker)}</strong></td>
                     <td>{run.analysis_date ?? "—"}</td>
-                    <td className="ds-data-sm">{formatRunTime(run.created_at)}</td>
-                    <td className="ds-data-sm">{run.status === "queued" && run.queue_position != null ? `대기 ${run.queue_position}번` : formatRunTime(run.completed_at)}</td>
+                    <td className="ds-data-sm">{formatRunTime(run.created_at, RUN_TIME_MISSING)}</td>
+                    <td className="ds-data-sm">{run.status === "queued" && run.queue_position != null ? `대기 ${run.queue_position}번` : formatRunTime(run.completed_at, RUN_TIME_MISSING)}</td>
                   </tr>
                 ))}
               </tbody>

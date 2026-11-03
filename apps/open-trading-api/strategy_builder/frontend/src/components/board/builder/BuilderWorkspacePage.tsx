@@ -23,6 +23,7 @@ import {
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { useToast } from "@/components/ui";
+import { BuilderDialog } from "./BuilderDialog";
 import { cn } from "@/lib/utils";
 import { FileDropZone } from "@/components/file";
 import {
@@ -168,24 +169,31 @@ export function BuilderWorkspacePage() {
     [activateWorkspace, builder],
   );
 
+  // B1: 복제는 이름을 확인한 뒤에만 저장한다(눌렀을 때 곧바로 서버에 저장하지 않는다).
+  const [cloneDraft, setCloneDraft] = useState<{ state: BuilderState; name: string } | null>(null);
+
   const handleDuplicatePreset = useCallback(
     async (preset: BackendPresetStrategy) => {
-      const duplicatedState: BuilderState = {
-        ...preset.state,
-        metadata: {
-          ...preset.state.metadata,
-          id: "",
-          name: `${preset.name} (복제본)`,
-        },
-      };
-      const saved = await localStrategies.save(duplicatedState);
-      builder.loadState(saved.state);
-      setBuilderTab(firstStageTabForState(saved.state));
-      activateWorkspace("local", saved.id, false);
-      toast.success(`"${preset.name}" 기본 전략을 복제했습니다.`);
+      setCloneDraft({ state: preset.state, name: `${preset.name} (복제본)` });
     },
-    [activateWorkspace, builder, localStrategies, toast],
+    [],
   );
+
+  const confirmClone = useCallback(async () => {
+    if (!cloneDraft) return;
+    const name = cloneDraft.name.trim();
+    if (!name) return;
+    const duplicatedState: BuilderState = {
+      ...cloneDraft.state,
+      metadata: { ...cloneDraft.state.metadata, id: "", name },
+    };
+    setCloneDraft(null);
+    const saved = await localStrategies.save(duplicatedState);
+    builder.loadState(saved.state);
+    setBuilderTab(firstStageTabForState(saved.state));
+    activateWorkspace("local", saved.id, false);
+    toast.success(`"${name}" 전략으로 저장했습니다.`);
+  }, [activateWorkspace, builder, cloneDraft, localStrategies, toast]);
 
   const handleSaveCustomStrategy = useCallback(() => {
     if (!builder.isValid) {
@@ -257,16 +265,13 @@ export function BuilderWorkspacePage() {
   );
 
   const handleDuplicateCustomStrategy = useCallback(async (id: string) => {
-    const duplicated = await localStrategies.duplicate(id);
-    if (!duplicated) {
+    const source = localStrategies.strategies.find((item) => item.id === id);
+    if (!source) {
       toast.error("전략 복제에 실패했습니다.");
       return;
     }
-    builder.loadState(duplicated.state);
-    setBuilderTab(firstStageTabForState(duplicated.state));
-    activateWorkspace("local", duplicated.id, false);
-    toast.success(`"${duplicated.name}" 복제본을 불러왔습니다.`);
-  }, [activateWorkspace, builder, localStrategies, toast]);
+    setCloneDraft({ state: source.state, name: `${source.name} (복제본)` });
+  }, [localStrategies.strategies, toast]);
 
   const handleDeleteCustomStrategy = useCallback(async (id: string) => {
     const deleted = await localStrategies.remove(id);
@@ -670,7 +675,13 @@ export function BuilderWorkspacePage() {
           </div>
 
           <div className="rounded-[32px] border border-slate-200 bg-white p-5 shadow-sm">
-            {builder.validationErrors.length > 0 && (
+            {builder.validationErrors.length > 0 && builder.validationErrors.every((message) => message.includes("추가하세요")) && (
+              <div role="status" className="mb-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-[var(--ds-ink-secondary)]">
+                <p className="font-semibold text-[var(--ds-ink)]">저장하려면 아래를 채워 주세요</p>
+                {builder.validationErrors.map((message) => <p key={message}>{message}</p>)}
+              </div>
+            )}
+            {builder.validationErrors.length > 0 && !builder.validationErrors.every((message) => message.includes("추가하세요")) && (
               <div role="alert" className="mb-4 rounded-lg border border-[color-mix(in_srgb,var(--ds-danger)_45%,var(--ds-hairline))] bg-[color-mix(in_srgb,var(--ds-danger)_10%,var(--ds-surface))] px-3 py-2 text-sm text-[var(--ds-ink)]">
                 {builder.validationErrors.map((message) => <p key={message}>{message}</p>)}
               </div>
@@ -881,6 +892,24 @@ export function BuilderWorkspacePage() {
         </section>
       </div>
       </div>
+      <BuilderDialog
+        open={cloneDraft !== null}
+        title="전략 복제"
+        description="복제본을 저장할 이름을 확인해 주세요. 저장하면 내 전략에 추가됩니다."
+        confirmLabel="저장"
+        confirmDisabled={!cloneDraft?.name.trim()}
+        onConfirm={() => { void confirmClone(); }}
+        onClose={() => setCloneDraft(null)}
+      >
+        <label className="ds-caption" htmlFor="builder-clone-name">전략 이름</label>
+        <input
+          id="builder-clone-name"
+          className="ds-input"
+          value={cloneDraft?.name ?? ""}
+          maxLength={80}
+          onChange={(event) => setCloneDraft((current) => (current ? { ...current, name: event.target.value } : current))}
+        />
+      </BuilderDialog>
     </BoardShell>
   );
 }

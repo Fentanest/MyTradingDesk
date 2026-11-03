@@ -60,3 +60,14 @@ test("header stays healthy when every credential and socket is fine", async () =
   assert.equal(systemHeaderState("healthy", "healthy", ok), "healthy");
   assert.equal(systemHeaderState("healthy", "degraded", ok), "degraded");
 });
+
+// ST3: 마지막 관측이 7일을 넘은 실패는 상시 경고가 아니라 「7일 넘은 실패」로 낮춘다(최근 실패는 그대로 경고).
+test("failure older than seven days no longer holds the header warning", async () => {
+  const { credentialSummary, systemHeaderState } = await import("./status-display");
+  const now = Date.parse("2026-11-03T14:00:00Z");
+  const stale = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "2026-09-24T03:16:01+09:00" }, { configured: true, last_result_class: "success", last_observed_at: "2026-11-03T13:00:00Z" }];
+  assert.deepEqual(credentialSummary(stale, now), { text: "정상 · 7일 넘은 실패 1건", tone: "muted" });
+  assert.equal(systemHeaderState("healthy", "healthy", stale, now), "healthy");
+  const recent = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "2026-11-03T12:00:00Z" }];
+  assert.deepEqual(credentialSummary(recent, now), { text: "최근 실패 1건", tone: "negative" });
+});

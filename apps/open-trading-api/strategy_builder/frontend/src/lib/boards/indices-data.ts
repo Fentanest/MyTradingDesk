@@ -283,9 +283,11 @@ async function fetchStoreOverseasIndexSeries(
   code: string,
   timeframe: string,
   count: number,
+  window?: { from: string; to: string },
 ): Promise<{ candles: StoreIndexCandle[]; stale: boolean; reason?: string }> {
   const noData = timeframe.endsWith("m") ? "공급사 분봉 미제공 · 일봉을 선택하세요" : "데이터 없음";
   const params = new URLSearchParams({ timeframe, count: String(count) });
+  if (window) { params.set("from", window.from); params.set("to", window.to); }
   const response = await apiGet<StoreIndexSeriesResponse>(
     `/api/overseas-stock/quote/index-series/${encodeURIComponent(code)}?${params.toString()}`,
   ).catch((error: unknown) => {
@@ -490,6 +492,16 @@ export async function fetchDomesticDailySeries(
   period: Exclude<IndexTimeframe, "intraday"> = "D",
 ): Promise<DailyPoint[]> {
   const [start, end] = domesticDateRange(Date.now(), periodLookbackYears(period));
+  return fetchDomesticDailyWindow(code, mode, period, start, end);
+}
+
+async function fetchDomesticDailyWindow(
+  code: string,
+  mode: string | undefined,
+  period: Exclude<IndexTimeframe, "intraday">,
+  start: string,
+  end: string,
+): Promise<DailyPoint[]> {
   const response = await domesticStockQuote.getInquireDailyIndexchartprice({
     FID_COND_MRKT_DIV_CODE: "U",
     FID_INPUT_ISCD: code,
@@ -531,6 +543,27 @@ export async function fetchOverseasDailySeries(
   const stored = await fetchStoreOverseasIndexSeries(code, timeframe, 500);
   if (stored.stale) throw new IndexSeriesUnavailable(stored.reason || "해외 지수 기간봉 조회 실패", stored.candles.map(storeDailyIndexPoint));
   return stored.candles.map(storeDailyIndexPoint);
+}
+
+/**
+ * 지수 기간봉을 왼쪽(과거)으로 이어서 받는다 — 이미 가진 가장 이른 봉(beforeTs, 초) 하루 전까지,
+ * 처음 조회와 같은 길이만큼. 더 받을 자료가 없으면 빈 배열(끝)이다. 업종·연봉·당일 분봉은 대상이 아니다.
+ */
+export async function fetchOlderIndexSeries(
+  def: IndexDef,
+  period: Exclude<IndexTimeframe, "intraday">,
+  beforeTs: number,
+  mode?: string,
+): Promise<IndexChartPoint[]> {
+  if (period === "Y") return [];
+  const [start, end] = domesticDateRange((beforeTs - 86_400) * 1000, periodLookbackYears(period));
+  if (def.region === "domestic") {
+    try { return (await fetchDomesticDailyWindow(def.code, mode, period, start, end)).filter(point => point.timestamp < beforeTs); }
+    catch (error) { if (error instanceof IndexSeriesUnavailable) return error.displayPoints.filter(point => point.timestamp < beforeTs); throw error; }
+  }
+  const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : "1mo";
+  const stored = await fetchStoreOverseasIndexSeries(def.code, timeframe, 500, { from: start, to: end });
+  return stored.candles.map(storeDailyIndexPoint).filter(point => point.timestamp < beforeTs);
 }
 
 export async function fetchIndexSeries(
