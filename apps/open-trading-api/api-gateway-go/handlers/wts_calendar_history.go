@@ -12,7 +12,7 @@ import (
 	"syscall"
 )
 
-const wtsHistoryCutoff = "20261013"
+const wtsHistoryCutoff = "20251231"
 const wtsHistorySHA256 = "84cb06c81b492f4afbcfa1c3943fe6e31627451e4026d17e8cee832e792f43b6"
 const wtsHistoryFile = "wts-calendar-history-20261013.json"
 const wtsHistoryProof = "wts-historical-snapshot-v1"

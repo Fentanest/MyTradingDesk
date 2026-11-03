@@ -109,12 +109,12 @@ func TestMcalReaderAcceptanceAndIsolation(t *testing.T) {
 	}
 	// Clock-only expiration and warning; no file changes are required.
 	c, _ := loadSlotContract()
-	p := doc.Entries[1].Entry.Proof.Import
+	p := doc.Entries[5].Entry.Proof.Import
 	replay, err := mcalLoadReplay(root, c, p, now, now.Add(49*time.Hour), map[string]os.FileInfo{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale := mcalReplayRow(doc.Entries[1], replay).Entry
+	stale := mcalReplayRow(doc.Entries[5], replay).Entry
 	if !mcalAdmitted(stale) || mcalHealth(stale, now.Add(49*time.Hour))["stale"] != true {
 		t.Fatal("48h warning", stale)
 	}
@@ -122,7 +122,7 @@ func TestMcalReaderAcceptanceAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mcalReplayRow(doc.Entries[1], replay).Entry.State != calendarUnverified {
+	if mcalReplayRow(doc.Entries[5], replay).Entry.State != calendarUnverified {
 		t.Fatal("expired scope admitted")
 	}
 	// Latest held downgrade invalidates an already cached normal row.

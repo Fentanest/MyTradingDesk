@@ -33,10 +33,10 @@ test("calendar button binds authenticated collection and shows busy/source resul
   assert.deepEqual(captured[1].body, { idempotency_key: "calendar-test-001", challenge_id: "calendar-challenge" });
   assert.deepEqual(result.value?.official_calendar, status);
   const render = (overrides = {}) => renderToStaticMarkup(createElement(OfficialCalendarPanel, { ...props, ...overrides }));
-  assert.match(render(), /공식 달력 지금 수집/);
+  assert.match(render(), /외부 달력 지금 받기/);
   assert.match(render({ authorized: false }), /disabled=""/);
-  assert.match(render({ busy: true }), /disabled=""[^>]*>공식 달력 수집 진행 중/);
-  assert.match(render({ status: { running: true } }), /공식 달력 수집 진행 중/);
+  assert.match(render({ busy: true }), /disabled=""[^>]*>외부 달력 받는 중/);
+  assert.match(render({ status: { running: true } }), /외부 달력 받는 중/);
   const completed = render({ status, notice: "수집에 실패한 항목이 있습니다." });
   for (const text of ["한국거래소 2026년 휴장일", "성공", "넥스트레이드 공지", "실패 (일시 오류", "2026-10-17 09:00:00 KST", 'role="status"']) {
     assert.ok(completed.includes(text), text);
@@ -53,4 +53,21 @@ test("calendar source names cover the operational identifiers without leaking th
   assert.deepEqual(labels.slice(0, 3), ["천문연구원 2025년 공휴일", "한국거래소 규정 1", "한국거래소 규정 2"]);
   assert.equal(labels.at(-1), "기타 출처");
   for (const label of labels) assert.doesNotMatch(label, /[a-z_]{3,}|\.pdf|-\d/, label);
+});
+
+
+test("external calendar scopes keep readable labels and held/stale states", () => {
+  const rendered = renderToStaticMarkup(createElement(OfficialCalendarPanel, {
+    authorized: true, busy: false, notice: "", onCollect: () => {},
+    status: { running: false, sources: {
+      "krx/2026": { state: "stale" },
+      "nxt/2027": { state: "verified" },
+      "nyse/2026": { state: "verified" },
+      "nasdaq/2027": { state: "held" },
+    } },
+  }));
+  for (const text of ["한국거래소 2026년", "넥스트레이드 2027년", "뉴욕증권거래소 2026년", "나스닥 2027년", "오래됨", "미확인", "마지막 유효 확인"]) {
+    assert.ok(rendered.includes(text), text);
+  }
+  assert.doesNotMatch(rendered, /krx\/2026|nxt\/2027|nyse\/2026|nasdaq\/2027|stale|held|valid/);
 });

@@ -46,7 +46,7 @@ func TestMcalImportKeepsPreviousBundleOnMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := mcalScopeState(first, m.readFreshness(), "krx", 2026, time.Now()); !s.usable {
+	if s := mcalScopeState(first, m.readFreshness(), "krx", 2026, "20261231", time.Now()); !s.usable {
 		t.Fatalf("valid scope unusable: %+v", s)
 	}
 	// 새 manifest 가 held 로 하향 + 파일 해시 불일치: 묶음은 이전 것을 유지하되 사용은 불허.
@@ -62,7 +62,7 @@ func TestMcalImportKeepsPreviousBundleOnMismatch(t *testing.T) {
 	if f.LastError == "" || f.LastSuccessDownloadAt == f.LastAttemptAt {
 		t.Fatalf("failed attempt extended success clock: %+v", f)
 	}
-	if s := mcalScopeState(kept, f, "krx", 2026, time.Now()); s.usable || s.reason != "scope_held" {
+	if s := mcalScopeState(kept, f, "krx", 2026, "20261231", time.Now()); s.usable || s.reason != "scope_held" {
 		t.Fatalf("held downgrade not applied: %+v", s)
 	}
 	if o := mcalTestConvert(t, kept, f)[[3]string{"kr", "krx", "20260105"}]; o.Row.Entry.State != calendarUnverified {
@@ -99,7 +99,7 @@ func TestMcalFreshnessClockOnlyAdvancesOnValid(t *testing.T) {
 	}
 	// 7일 넘으면 그 범위는 미확인.
 	b, _ := mcalTestBundle(2026, nil, validScope("krx", 2026, want))
-	if s := mcalScopeState(b, f, "krx", 2026, now.Add(8*24*time.Hour)); s.usable || s.reason != "scope_expired" {
+	if s := mcalScopeState(b, f, "krx", 2026, "20261231", now.Add(8*24*time.Hour)); s.usable || s.reason != "scope_expired" {
 		t.Fatalf("expired scope usable: %+v", s)
 	}
 }

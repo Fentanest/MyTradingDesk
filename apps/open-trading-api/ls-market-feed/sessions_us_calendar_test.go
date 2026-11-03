@@ -172,3 +172,76 @@ func TestW1GatewayGenerationFeed(t *testing.T) {
 		t.Fatal("reader revision overwritten")
 	}
 }
+
+// Isolated P3 migration: consume the exact public producer export directly.
+func TestMcalP3ProducerFeed(t *testing.T) {
+	root := os.Getenv("CALIMP_P3_EXPORT")
+	if root == "" {
+		t.Skip("requires isolated P3 producer export")
+	}
+	original := usCalendar
+	t.Cleanup(func() { usCalendar = original })
+	usCalendar = handlers.NewWTSCalendar(root)
+	raw, err := os.ReadFile(filepath.Join(root, "shared/market-calendar-import/current.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pointer struct {
+		GenerationID string `json:"generation_id"`
+	}
+	if err := json.Unmarshal(raw, &pointer); err != nil {
+		t.Fatal(err)
+	}
+	e, err := usCalendar.MarketLiveEntry("us", "regular", "20261005")
+	if err != nil || e.Proof.Import == nil || e.Proof.Import.GenerationID != pointer.GenerationID {
+		t.Fatalf("generation: %+v %v", e, err)
+	}
+	if got := usSessionFromFrame(map[string]any{"ovsdate": "20261005", "trdtm": "100000"}); got.Code != "regular" {
+		t.Fatalf("US session: %+v", got)
+	}
+	at, _ := time.Parse(time.RFC3339, "2027-11-18T10:00:00+09:00")
+	if p := handlers.ProjectMarketSession(usCalendar, "kr", at); p.Venues["krx"].State != "Unknown" {
+		t.Fatalf("unknown: %+v", p)
+	}
+	t.Logf("P3 feed generation=%s", pointer.GenerationID)
+}
+
+// F2 consumes the producer's retained proof through the same Go reader as gateway.
+func TestCalendarPastRetainedImport(t *testing.T) {
+	root := os.Getenv("CALIMP_F2_EXPORT")
+	if root == "" {
+		t.Skip("requires F2 producer export")
+	}
+	original := usCalendar
+	t.Cleanup(func() { usCalendar = original })
+	usCalendar = handlers.NewWTSCalendar(root)
+	if got := usSessionFromFrame(map[string]any{"ovsdate": "20261005", "trdtm": "100000"}); got.Code != "regular" {
+		t.Fatalf("retained past: %+v", got)
+	}
+	if got := usSessionFromFrame(map[string]any{"ovsdate": "20261127", "trdtm": "140000"}); got.Code != "unknown" {
+		t.Fatalf("omitted future: %+v", got)
+	}
+}
+
+func TestCalendarF3PublishedUnknownAndIsolation(t *testing.T) {
+	root := os.Getenv("CALIMP_F3_EXPORT")
+	if root == "" {
+		t.Skip("requires F3 producer export")
+	}
+	for _, tc := range []struct {
+		dir, venue, date string
+		known            bool
+	}{
+		{"unknown", "krx", "20261018", false},
+		{"unknown", "krx", "20261017", true},
+		{"isolated", "krx", "20261005", false},
+		{"isolated", "nxt", "20261005", true},
+		{"isolated", "krx", "20261019", true},
+	} {
+		reader := handlers.NewWTSCalendar(filepath.Join(root, tc.dir))
+		_, err := reader.MarketLiveEntry("kr", tc.venue, tc.date)
+		if (err == nil) != tc.known {
+			t.Fatalf("%s/%s/%s known=%v: %v", tc.dir, tc.venue, tc.date, tc.known, err)
+		}
+	}
+}

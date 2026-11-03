@@ -1,10 +1,9 @@
 package handlers
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,16 +17,16 @@ func calendarOpsFixture(t *testing.T) (*fiber.App, *WTSCalendar, *atomic.Int32) 
 	t.Helper()
 	control, _ := newTestOperatorControl(t)
 	calendar := NewWTSCalendar(t.TempDir())
-	// No credentials, broker clients, real transport or background Start loop.
-	calendar.collector = &MarketCalendarService{
-		root: filepath.Join(calendar.root, "shared/wts-calendar-inputs"), credentialsDir: t.TempDir(),
-	}
-	fetch, _ := w1FixtureFetch(t)
+	// Public import fixture only: no credentials or old collector initialization.
+	served := mcalProducerFiles(t, time.Now())
 	calls := &atomic.Int32{}
-	calendar.officialFetch = func(ctx context.Context, url string, form map[string]string) ([]byte, error) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		return fetch(ctx, url, form)
-	}
+		_, _ = w.Write(served[r.URL.Path[1:]])
+	}))
+	t.Cleanup(srv.Close)
+	calendar.importer = newMcalImporter(calendar.root + "/shared/market-calendar-import")
+	calendar.importer.base = srv.URL + "/"
 	return systemOpsTestApp(control, &Deps{WTSCalendar: calendar}), calendar, calls
 }
 
@@ -59,8 +58,8 @@ func TestWTSCalendarOpsCollectsOnceWithFakeFetch(t *testing.T) {
 		if response.StatusCode != http.StatusOK || result["result_class"] != "success" || status["running"] != false || status["last_success"] != status["last_attempt"] {
 			t.Fatalf("status=%d result_class=%v last_success=%v", response.StatusCode, result["result_class"], status["last_success"])
 		}
-		source := oo(oo(status["sources"])["krx-annual-2026"])
-		if source["state"] != "verified" || source["last_success"] != status["last_attempt"] || status["last_attempt"] == nil {
+		source := oo(oo(status["sources"])["krx/2026"])
+		if source["state"] != "verified" || source["last_success"] == "" || status["last_attempt"] == nil {
 			t.Fatalf("missing per-source result: %v", source)
 		}
 		if attempt == 0 {
@@ -79,18 +78,20 @@ func TestWTSCalendarOpsCollectsOnceWithFakeFetch(t *testing.T) {
 
 func TestWTSCalendarOpsDoesNotDuplicateScheduledCollection(t *testing.T) {
 	app, calendar, calls := calendarOpsFixture(t)
-	fetch := calendar.officialFetch
+	served := mcalProducerFiles(t, time.Now())
 	entered, release := make(chan struct{}), make(chan struct{})
-	// Only the first fetch parks. A duplicate collection must not queue behind
-	// it (sync.Once would), so a broken guard fails on the fetch count below.
+	// Only the first HTTP fetch parks; a duplicate must complete and be counted.
 	var first atomic.Bool
-	calendar.officialFetch = func(ctx context.Context, url string, form map[string]string) ([]byte, error) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if first.CompareAndSwap(false, true) {
 			close(entered)
 			<-release
 		}
-		return fetch(ctx, url, form)
-	}
+		calls.Add(1)
+		_, _ = w.Write(served[r.URL.Path[1:]])
+	}))
+	defer srv.Close()
+	calendar.importer.base = srv.URL + "/"
 	done := make(chan error, 1)
 	go func() { _, err := calendar.collectOnce(time.Now()); done <- err }()
 	defer func() {
@@ -99,10 +100,8 @@ func TestWTSCalendarOpsDoesNotDuplicateScheduledCollection(t *testing.T) {
 			t.Errorf("scheduled collection: %v", err)
 		}
 	}()
-	// collectOnce replays the packaged official archive before its first fetch
-	// (seconds of CPU, much longer under load or -race). Wait for the real entry
-	// signal; a run that ends without fetching fails at once, and a hang fails
-	// shortly before the test binary's own deadline instead of a fixed wall clock.
+	// Wait for the real HTTP entry signal. A run that ends without fetching
+	// fails at once; a hang fails before the test binary deadline.
 	var expired <-chan time.Time
 	if deadline, ok := t.Deadline(); ok {
 		expired = time.After(time.Until(deadline) - 5*time.Second)
@@ -111,7 +110,7 @@ func TestWTSCalendarOpsDoesNotDuplicateScheduledCollection(t *testing.T) {
 	case <-entered:
 	case err := <-done:
 		done <- err // keep the result for the deferred check
-		t.Fatalf("scheduled collection returned before its first official fetch: %v", err)
+		t.Fatalf("scheduled collection returned before its first import fetch: %v", err)
 	case <-expired:
 		t.Fatal("fake collection did not start before the test deadline")
 	}

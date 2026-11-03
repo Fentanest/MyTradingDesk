@@ -898,7 +898,7 @@ pub struct OfficialEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<Box<MarketCalendarEntry>>,
     #[serde(skip)]
-    verified: bool,
+    pub(crate) verified: bool,
     #[serde(skip)]
     health_failures: Value,
 }
