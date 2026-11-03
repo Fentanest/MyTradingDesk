@@ -56,8 +56,8 @@ export function Dialog({
         zIndex: 120,
         background: "rgba(2,6,23,.64)",
         display: "grid",
-        placeItems: "center",
-        padding: 20,
+        placeItems: "start center",
+        padding: "6vh 20px 20px",
       }}
     >
       <div
@@ -68,11 +68,11 @@ export function Dialog({
         className="ds-card"
         style={{
           width: "min(1100px, 96vw)",
-          maxHeight: "92vh",
+          maxHeight: "88vh",
           overflow: "auto",
         }}
       >
-        <div className="ds-card-head">
+        <div className="ds-card-head" style={{ paddingInline: 0 }}>
           <strong className="ds-data-lg">{title}</strong>
           <button
             type="button"

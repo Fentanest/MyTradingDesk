@@ -85,6 +85,35 @@ function optionalNumberValue(raw: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+/** 업종 입력(한 줄에 「종목코드 업종」) ↔ 저장용 JSON 변환. 기존 출처·요인 값은 보존한다. */
+function classificationsToLines(json: string): string {
+  try {
+    const parsed = JSON.parse(json?.trim() || "{}") as Record<string, { sector?: string | null }>;
+    return Object.entries(parsed)
+      .map(([code, value]) => `${code} ${value?.sector ?? ""}`.trim())
+      .join("\n");
+  } catch {
+    return json;
+  }
+}
+
+function linesToClassifications(text: string, previousJson: string): string {
+  let previous: Record<string, Record<string, unknown>> = {};
+  try {
+    previous = JSON.parse(previousJson?.trim() || "{}");
+  } catch {
+    previous = {};
+  }
+  const next: Record<string, Record<string, unknown>> = {};
+  for (const line of text.split("\n")) {
+    const match = line.trim().match(/^(\S+)\s+(.+)$/);
+    if (!match) continue;
+    const [, code, sector] = match;
+    next[code] = { sector_source: "manual", ...(previous[code] ?? {}), sector: sector.trim() };
+  }
+  return JSON.stringify(next);
+}
+
 function Field({
   label,
   hint,
@@ -95,7 +124,7 @@ function Field({
   children: ReactNode;
 }) {
   return (
-    <label style={{ display: "grid", gap: 5 }}>
+    <label style={{ display: "grid", gap: 5, alignContent: "start" }}>
       <span className="ds-data-sm" style={{ fontWeight: 600 }}>
         {label}
       </span>
@@ -426,7 +455,7 @@ function EffectiveNote({
   if (!policy) {
     return (
       <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>
-        현재 적용값은 저장 후 서버가 해석해 표시합니다.
+        저장하면 실제 적용값이 여기에 표시됩니다.
       </span>
     );
   }
@@ -470,6 +499,9 @@ export function WatchBotJobForm({
   const [signals, setSignals] = useState<SignalResult[]>([]);
   const [previewing, setPreviewing] = useState(false);
   const [localError, setLocalError] = useState("");
+  useEffect(() => {
+    setLocalError("");
+  }, [step]);
   const [runAfterSave, setRunAfterSave] = useState(false);
   const [configuredProviders, setConfiguredProviders] = useState<string[] | null>(null);
   const [providerFillKinds, setProviderFillKinds] = useState<
@@ -638,6 +670,10 @@ export function WatchBotJobForm({
     rejectionWindowOrders: form.rejectionWindowOrders,
     rejectionMinSamples: form.rejectionMinSamples,
   });
+  const validationMessages = Object.values(validation);
+  const shownBlockReasons = runtimeBlockReasons.filter(
+    (reason) => !validationMessages.includes(reason),
+  );
   const warnings = collectWatchBotJobSafetyWarnings(form, {
     dryRun: kind === "dry-run",
   });
@@ -714,6 +750,15 @@ export function WatchBotJobForm({
 
   return (
     <div style={{ display: "grid", gap: "var(--ds-space-md)" }}>
+      {kind === "live-order" ? (
+        <div
+          className="ds-card"
+          role="note"
+          style={{ borderColor: "var(--ds-danger)", color: "var(--ds-danger)", fontWeight: 700, fontSize: "1.05rem" }}
+        >
+          실전 — 실계좌 작업을 만드는 중입니다. 저장·시작하면 실제 계좌로 주문이 나갈 수 있습니다.
+        </div>
+      ) : null}
       <div className="ds-row" style={{ flexWrap: "wrap", gap: 6 }}>
         {STEPS.map((label, index) => (
           <button
@@ -974,7 +1019,7 @@ export function WatchBotJobForm({
           <Field
             label={
               form.buySizingFollowsStrategy
-                ? "전략 기본값을 따르니 적을 값 없음"
+                ? "매수 크기 (전략 기본값 사용 중)"
                 : form.buySizingBasis === "fixed_quantity"
                   ? "몇 주씩 살까"
                   : form.buySizingBasis === "available_cash_pct"
@@ -1044,7 +1089,7 @@ export function WatchBotJobForm({
           <Field
             label={
               form.sellSizingBasis === "full"
-                ? "전부 파니까 적을 값 없음"
+                ? "매도 크기 (가진 것 전부)"
                 : form.sellSizingBasis === "fixed_quantity"
                   ? "몇 주씩 팔까"
                   : "가진 것의 몇 %"
@@ -1153,6 +1198,9 @@ export function WatchBotJobForm({
               }
             />
           </Field>
+          <details style={{ gridColumn: "1 / -1" }}>
+            <summary className="ds-data-sm" style={{ cursor: "pointer", fontWeight: 600 }}>고급 리스크 설정 (변동성·비중·상관·거부율·업종 분류)</summary>
+            <div className="ds-grid-3" style={{ marginTop: 8 }}>
           <Field label="연율 변동성 목표(%)" hint="0이면 비활성 · 종가 수익률 기준">
             <input
               className="ds-input"
@@ -1305,20 +1353,25 @@ export function WatchBotJobForm({
           </Field>
           <div style={{ gridColumn: "1 / -1" }}>
             <Field
-              label="종목별 업종·요인 분류"
-              hint={'예: {"005930":{"sector":"반도체","sector_source":"master:v1","factors":["수출"]}}'}
+              label="종목별 업종"
+              hint="한 줄에 하나씩 「종목코드 업종」 (예: 005930 반도체). 업종별 비중 한도를 쓸 때만 필요합니다."
             >
               <textarea
                 className="ds-input"
-                rows={5}
+                rows={4}
                 spellCheck={false}
-                value={form.riskClassificationsJson}
+                placeholder={"예: 005930 반도체"}
+                value={classificationsToLines(form.riskClassificationsJson)}
                 onChange={(event) =>
-                  form.setRiskClassificationsJson(event.target.value)
+                  form.setRiskClassificationsJson(
+                    linesToClassifications(event.target.value, form.riskClassificationsJson),
+                  )
                 }
               />
             </Field>
           </div>
+            </div>
+          </details>
           <div className="ds-card" style={{ gridColumn: "1 / -1" }}>
             <div className="ds-card-head">
               <div><strong>장기 보유 관리</strong><p className="ds-caption">투자 근거·목표·보유 기간·배당을 설정합니다.</p></div>
@@ -1504,20 +1557,8 @@ export function WatchBotJobForm({
               }
             >
               <option value="market">시장가</option>
-              <option value="limit">마케터블 지정가</option>
+              <option value="limit">체결 우선 지정가</option>
             </select>
-          </Field>
-          <Field label="지정가 슬리피지 캡(%)">
-            <input
-              className="ds-input"
-              type="number"
-              min={0}
-              disabled={form.orderPriceType !== "limit"}
-              value={form.limitSlippageCapPct}
-              onChange={(event) =>
-                form.setLimitSlippageCapPct(numberValue(event.target.value))
-              }
-            />
           </Field>
           <Field label="실주문 승인">
             <select
@@ -1532,6 +1573,21 @@ export function WatchBotJobForm({
               <option value="manual">후보마다 수동 승인</option>
               <option value="automatic">조건 충족 시 자동 승인</option>
             </select>
+          </Field>
+          <details style={{ gridColumn: "1 / -1" }}>
+            <summary className="ds-data-sm" style={{ cursor: "pointer", fontWeight: 600 }}>고급 주문 설정 (기본값으로 충분합니다)</summary>
+            <div className="ds-grid-3" style={{ marginTop: 8 }}>
+          <Field label="지정가 슬리피지 캡(%)">
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              disabled={form.orderPriceType !== "limit"}
+              value={form.limitSlippageCapPct}
+              onChange={(event) =>
+                form.setLimitSlippageCapPct(numberValue(event.target.value))
+              }
+            />
           </Field>
           <Field
             label="지정가 미체결 대기 시간(초)"
@@ -1657,8 +1713,8 @@ export function WatchBotJobForm({
               }
             >
               <option value="selected_session">선택 세션 고정</option>
-              <option value="fixed">고정 거래소 (LS 통합)</option>
-                <option value="best_explicit">KRX/NXT 명시 최선집행</option>
+              <option value="fixed">거래소 한 곳에 고정</option>
+                <option value="best_explicit">KRX·NXT 중 유리한 쪽 선택</option>
             </select>
           </Field>
           {!usesUsMarket && (form.venueRouting === "fixed" || form.venueRouting === "best_explicit") ? <label className="ds-stack"><span>{form.venueRouting === "fixed" ? "고정 거래소" : "호가 비교 불가 시 거래소"}</span><select className="ds-select" value={form.venueRouting === "fixed" ? form.fixedVenue : form.fallbackVenue} onChange={(event) => { const value = event.target.value as "" | "KRX" | "NXT"; if (form.venueRouting === "fixed") form.setFixedVenue(value); else form.setFallbackVenue(value); }}><option value="">선택 필요</option><option value="KRX">KRX</option><option value="NXT">NXT</option></select></label> : null}
@@ -1676,6 +1732,8 @@ export function WatchBotJobForm({
               브래킷/OCO는 {usesUsMarket ? "미장 미지원" : provider === "kis" || provider === "kiwoom" ? `${providerLabel} 보호스톱 지원` : `${providerLabel} 미지원`} · 예약 주문 미지원
             </p>
           </div>
+            </div>
+          </details>
           <Field label="쿨다운(초)">
             <input
               className="ds-input"
@@ -1738,7 +1796,7 @@ export function WatchBotJobForm({
             <div className="ds-card-head">
               <strong>평가 시점</strong>
               <span className="ds-caption">
-                {providerLabel} · {profileLabel} · {form.marketSession || "세션 미선택"}
+                {kind === "live-order" ? `${providerLabel} · ${profileLabel}` : "모의 작업(실제 주문 없음)"} · {form.marketSession || "대상 세션 미선택 (2단계에서 선택)"}
               </span>
             </div>
             {sourceDescriptions.length === 0 ? (
@@ -1749,7 +1807,7 @@ export function WatchBotJobForm({
               ))
             )}
           </div>
-          {runtimeBlockReasons.length > 0 ? (
+          {shownBlockReasons.length > 0 ? (
             <div
               className="ds-card"
               style={{ borderColor: "var(--ds-danger)", color: "var(--ds-danger)" }}
@@ -1758,7 +1816,7 @@ export function WatchBotJobForm({
               {kind === "dry-run" && hasLiveOnlyTrigger ? (
                 <p className="ds-data-sm">저장은 가능하며 시작·활성화만 차단됩니다.</p>
               ) : null}
-              {runtimeBlockReasons.map((reason) => (
+              {shownBlockReasons.map((reason) => (
                 <p key={reason} className="ds-data-sm">• {watchBotFormMessage(reason)}</p>
               ))}
             </div>
@@ -1809,9 +1867,11 @@ export function WatchBotJobForm({
         </div>
       ) : null}
 
-      <p className="ds-caption">{availableDailyBars === undefined
-        ? watchBotDailyBarHint()
-        : Object.values(availableDailyBars).filter((count) => count !== undefined).map((count) => watchBotDailyBarHint(count)).join(" · ") || watchBotDailyBarHint()}</p>
+      {step === 0 ? (
+        <p className="ds-caption">{availableDailyBars === undefined
+          ? watchBotDailyBarHint()
+          : Object.values(availableDailyBars).filter((count) => count !== undefined).map((count) => watchBotDailyBarHint(count)).join(" · ") || watchBotDailyBarHint()}</p>
+      ) : null}
       {periodErrors.length > 0 && (
         <div role="alert" className="ds-card ds-data-sm" style={{ color: "var(--ds-danger)" }}>
           {periodErrors.map((message) => <p key={message}>{message}</p>)}
@@ -1847,9 +1907,18 @@ export function WatchBotJobForm({
             <button
               type="button"
               className="ds-btn ds-btn--primary"
-              onClick={() =>
-                setStep((current) => Math.min(STEPS.length - 1, current + 1))
-              }
+              onClick={() => {
+                if (step === 0 && (!form.jobName.trim() || !strategy)) {
+                  setLocalError(
+                    !form.jobName.trim()
+                      ? "작업 이름을 입력해 주세요."
+                      : "전략을 선택해 주세요.",
+                  );
+                  return;
+                }
+                setLocalError("");
+                setStep((current) => Math.min(STEPS.length - 1, current + 1));
+              }}
             >
               다음
             </button>
