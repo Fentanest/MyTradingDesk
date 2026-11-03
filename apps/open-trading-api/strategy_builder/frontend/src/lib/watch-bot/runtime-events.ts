@@ -54,13 +54,13 @@ export function watchBotSessionOptions(market: WatchBotMarket) {
 }
 
 export const WATCH_BOT_SESSION_REQUIRED_MESSAGE =
-  "대상 세션이 없어 실행할 수 없습니다. 설정에서 대상 세션을 선택해 주세요.";
+  "대상 세션이 없어 실행할 수 없습니다. 2단계 「감시 종목」의 대상 세션에서 선택해 주세요.";
 
 export const WATCH_BOT_SESSION_MISMATCH_MESSAGE =
-  "선택한 대상 세션이 감시 종목 시장과 맞지 않습니다. 설정에서 대상 세션을 다시 선택해 주세요.";
+  "선택한 대상 세션이 감시 종목 시장과 맞지 않습니다. 2단계 「감시 종목」의 대상 세션에서 다시 선택해 주세요.";
 
 export const WATCH_BOT_LEGACY_SESSION_MESSAGE =
-  "저장된 대상 세션이 비어 있거나 지원하지 않는 값입니다. 설정에서 대상 세션을 다시 선택해 주세요.";
+  "저장된 대상 세션이 비어 있거나 지원하지 않는 값입니다. 2단계 「감시 종목」의 대상 세션에서 다시 선택해 주세요.";
 
 export function watchBotSessionBlockReason(
   market: WatchBotMarket,

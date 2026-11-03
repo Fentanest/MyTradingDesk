@@ -844,7 +844,7 @@ export function WatchBotWorkspacePage({
                   {dashboard.jobs.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="ds-empty">
-                        등록된 작업이 없습니다.
+                        아직 만든 작업이 없습니다. 위의 「새 작업」으로 전략·감시 종목·매수 크기를 정하면 여기에 나타납니다.
                       </td>
                     </tr>
                   ) : null}
@@ -1075,7 +1075,7 @@ export function WatchBotWorkspacePage({
       )}
 
       {createOpen ? (
-        <Dialog title="새 워치봇 작업 · 6단계 설정" onClose={closeCreate}>
+        <Dialog title={kind === "live-order" ? "새 워치봇 작업 · 실전 — 실계좌 · 6단계 설정" : "새 워치봇 작업 · 모의 · 6단계 설정"} onClose={closeCreate}>
           <WatchBotJobForm
             key={`create:${kind}`}
             kind={kind}
