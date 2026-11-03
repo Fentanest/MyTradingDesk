@@ -11,10 +11,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +55,10 @@ type WebSessions struct {
 	mu       sync.Mutex
 	sessions map[[32]byte]*WebSession
 	attempts []time.Time // rolling hour, bounded by the 30-attempt limit
+	// WTS_AUTH_DISABLED=true (development only): every web request is treated as
+	// the single administrator. Login, cookie, Origin and CSRF checks are skipped.
+	disabled bool
+	dev      *WebSession
 }
 
 // Call while holding the store lock. Activity never moves the issuance limit.
@@ -89,10 +95,24 @@ func NewWebSessions(operator *OperatorControl, origin string) *WebSessions {
 			s.origin = origin
 		}
 	}
+	if os.Getenv("WTS_AUTH_DISABLED") == "true" {
+		s.disabled = true
+		log.Printf("WARNING: WTS_AUTH_DISABLED=true — web login, Origin and CSRF checks are OFF")
+	}
 	if operator != nil {
 		operator.webSessions = s
 	}
 	return s
+}
+
+// devSessionLocked is the one shared administrator session used while web auth
+// is disabled. Call while holding the store lock.
+func (s *WebSessions) devSessionLocked() *WebSession {
+	if s.dev == nil {
+		now := s.now()
+		s.dev = &WebSession{createdAt: now, lastUsed: now, ExpiresAt: now.Add(webSessionAbsoluteTTL), minuteOwner: minuteID(), minuteAnchors: map[string]time.Time{}}
+	}
+	return s.dev
 }
 
 func (s *WebSessions) Configured() bool {
@@ -189,6 +209,11 @@ func (s *WebSessions) renewCookie(c *fiber.Ctx, id string, session *WebSession) 
 // A nil session means the rejection response was already written; callers
 // must return the error even when it is nil (successful response serialization).
 func (s *WebSessions) Validate(c *fiber.Ctx, method, upgrade string) (*WebSession, error) {
+	if s != nil && s.disabled {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.devSessionLocked(), nil
+	}
 	if !s.Configured() {
 		return nil, webSessionError(c, 503, "web_auth_unavailable")
 	}
@@ -240,7 +265,7 @@ func RegisterWebSessions(app *fiber.App, d *Deps) {
 	})
 	app.Use(func(c *fiber.Ctx) error {
 		_, present, _ := webSessionID(c)
-		if !present {
+		if !present || s.disabled {
 			return c.Next()
 		}
 		c.Set(fiber.HeaderCacheControl, "no-store")
@@ -282,6 +307,21 @@ func setWebSessionCookie(c *fiber.Ctx, id string, expires time.Time) {
 func (s *WebSessions) status(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	result := fiber.Map{"configured": s.Configured(), "authenticated": false}
+	if s.disabled {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		session, now, anchor := s.devSessionLocked(), s.now(), minuteID()
+		for id, stamp := range session.minuteAnchors {
+			if now.Sub(stamp) > 20*time.Second {
+				delete(session.minuteAnchors, id)
+			}
+		}
+		session.minuteAnchors[anchor] = now
+		result["configured"], result["authenticated"] = true, true
+		result["time_anchor"] = fiber.Map{"anchor_id": anchor, "server_ms": now.UnixMilli()}
+		result["expires_at"] = now.Add(webSessionTTL).UTC().Format(time.RFC3339)
+		return c.JSON(result)
+	}
 	id, present, valid := webSessionID(c)
 	if !valid {
 		setWebSessionCookie(c, "", time.Time{})
