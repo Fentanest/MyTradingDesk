@@ -212,6 +212,7 @@ export function useDeskController(
     reportEntryDisplay,
     reportCandleAuthorityBlocked,
     checkOrders,
+    retryStockInfo,
   } = useDeskLiveData({
     market: presentation.id,
     code: selected,
@@ -493,6 +494,7 @@ export function useDeskController(
     selectIntradayHistoryDate,
     reportCandleAuthorityBlocked,
     slot,
+    retryStockInfo,
     watchlist,
     merged,
     candles: overlay.candles,

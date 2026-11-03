@@ -23,15 +23,16 @@ def test_default_fetch_uses_rss_and_never_touches_the_json_endpoint(monkeypatch)
     assert all(post["source"] == "rss" for post in posts)
 
 
-def test_one_request_per_subreddit(monkeypatch):
+def test_one_combined_request_for_all_subreddits(monkeypatch):
+    us_reddit._combined_cache.clear()
     urls = patch_urlopen(monkeypatch, atom_response())
 
     us_reddit.fetch_reddit_posts(
         "NVDA", subreddits=("stocks", "investing"), inter_request_delay=0
     )
 
-    assert len(urls) == 2
-    assert [url.split("/r/")[1].split("/")[0] for url in urls] == ["stocks", "investing"]
+    assert len(urls) == 1
+    assert "/r/wallstreetbets+stocks+investing/search.rss" in urls[0]
 
 
 def test_identified_user_agent_replaces_the_browser_spoof(monkeypatch):

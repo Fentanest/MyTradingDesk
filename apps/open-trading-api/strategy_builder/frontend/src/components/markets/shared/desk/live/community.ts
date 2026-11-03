@@ -188,7 +188,7 @@ function blockState(body: string): { status?: string; note?: string } {
   if (!status && !note) return {};
   const label =
     status && /unavailable/i.test(status)
-      ? "이번 수집에서 연동되지 않았습니다"
+      ? "다음 갱신 때 다시 수집"
       : status
         ? `상태: ${status}`
         : undefined;

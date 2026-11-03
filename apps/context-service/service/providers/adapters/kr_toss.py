@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import time
+import uuid
 from typing import Any
 from urllib.parse import urljoin
 
@@ -20,9 +21,13 @@ from .kr_web_common import (
     stock_code_from_ticker,
 )
 
-TOSS_PUBLIC_API_TOTAL_BUDGET_SECONDS = 2.0
-TOSS_PUBLIC_API_STEP_TIMEOUT_SECONDS = 1.0
+TOSS_PUBLIC_API_TOTAL_BUDGET_SECONDS = 6.0
+TOSS_PUBLIC_API_STEP_TIMEOUT_SECONDS = 3.0
 TOSS_PUBLIC_HTML_FALLBACK_TIMEOUT_SECONDS = 0.5
+
+
+def _anonymous_toss_cookie() -> str:
+    return f"deviceId={uuid.uuid4()}; XSRF-TOKEN={uuid.uuid4()}; _browserId={uuid.uuid4().hex}"
 
 
 def _toss_html_matches_ticker(html_text: str, ticker: str) -> bool:
@@ -234,6 +239,9 @@ def fetch_toss_stock_community(
             {
                 "Origin": "https://www.tossinvest.com",
                 "Referer": f"https://www.tossinvest.com/stocks/A{stock_code}/community",
+                # 토스 공개 API 는 쿠키가 없으면 400(invalid-request)을 돌려준다
+                # (2026-11-03 실측). 브라우저가 스스로 만드는 익명 쿠키 3종이면 충분하다.
+                "Cookie": _anonymous_toss_cookie(),
             }
         )
 

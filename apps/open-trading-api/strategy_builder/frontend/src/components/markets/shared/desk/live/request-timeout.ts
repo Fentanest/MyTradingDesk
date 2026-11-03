@@ -3,8 +3,15 @@ export const DESK_HTTP_TIMEOUT_MS = 20_000;
 /** 미장 차트: 코어 전체 32초 < 게이트웨이 35초 < 브라우저 40초. */
 export const US_CHART_HTTP_TIMEOUT_MS = 40_000;
 
+/** 기업정보 패널은 서버가 처음 만들 때 3~11초씩 걸려 20초 안에 세 건이 못 끝나는 일이 있다. */
+export const STOCK_INFO_HTTP_TIMEOUT_MS = 60_000;
+
 export function deskDomainTimeoutMs(market: string, domain: string): number {
-  return market === "us" && ["candles", "intraday", "technical"].includes(domain)
+  if (domain === "stockInfo") return STOCK_INFO_HTTP_TIMEOUT_MS;
+  // 국장 분봉도 UN→NX→J 순으로 축을 바꿔 가며 부르므로(축마다 3~9초) 20초로는
+  // 60분봉이 「응답이 늦어지고 있습니다」로 끝났다(2026-11-03 실측).
+  void market;
+  return ["candles", "intraday", "technical"].includes(domain)
     ? US_CHART_HTTP_TIMEOUT_MS : DESK_HTTP_TIMEOUT_MS;
 }
 

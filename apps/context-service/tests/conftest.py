@@ -198,3 +198,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "allow_network: 이 테스트만 바깥 망 연결을 허용한다(실소스 대조용).",
     )
+
+
+@pytest.fixture(autouse=True)
+def _clear_reddit_combined_cache():
+    from service.providers.adapters import us_reddit
+
+    us_reddit._combined_cache.clear()
+    yield
