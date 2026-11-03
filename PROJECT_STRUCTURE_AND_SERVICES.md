@@ -216,7 +216,7 @@ namespace/tag를 바꾸는 유일한 방법은 build/push/deploy 스크립트의
 label을 기대 해시에 exact 대조하며 외부 base image와 stale local tag는 허용목록 밖으로 분리합니다.
 
 Compose 서비스명·내부 주소·내부 health port와 Next same-origin/proxy 값은 운영자 선택지가 아니므로
-Compose에 상수로 둡니다. 루트 env 128키에는 `WTS_PUBLIC_ORIGIN`·`WEB_GATEWAY_PORT`·`REDIS_PORT`·`POSTGRES_PORT`, MCP,
+Compose에 상수로 둡니다. 루트 env 129키에는 `WTS_PUBLIC_ORIGIN`·`WEB_GATEWAY_PORT`·`REDIS_PORT`·`POSTGRES_PORT`, MCP,
 호스트 bind, 외부 공급자·시크릿·운영 토글만 남습니다. 외부 DB는 현 배포에서 지원하지 않으며
 context-service의 Postgres DSN도 Compose 내부 상수입니다.
 
