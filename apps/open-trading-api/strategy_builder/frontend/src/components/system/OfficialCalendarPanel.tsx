@@ -54,7 +54,7 @@ export function OfficialCalendarPanel({ status, busy, authorized, notice, onColl
   return (
     <section className="ds-card" style={{ padding: 16, marginTop: 14, overflowX: "auto" }} aria-label="공식 달력 수집">
       <h2 style={{ marginTop: 0 }}>공식 달력</h2>
-      <p className="ds-muted">최근 시도 {timestamp(status?.last_attempt)} · 전체 수집 마지막 성공 {timestamp(status?.last_success)}</p>
+      <p className="ds-muted">최근 시도 {timestamp(status?.last_attempt)} · 이번 수집 성공 {entries.filter(([, source]) => source.state === "verified").length}/{entries.length}곳 · 모든 출처가 한꺼번에 성공한 마지막 시각 {timestamp(status?.last_success)}</p>
       <button className="ds-btn" disabled={!authorized || busy || status?.running} onClick={onCollect}>
         {busy || status?.running ? "공식 달력 수집 진행 중" : "공식 달력 지금 수집"}
       </button>

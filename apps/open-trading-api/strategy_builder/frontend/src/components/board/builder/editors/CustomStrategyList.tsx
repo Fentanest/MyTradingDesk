@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import { Plus, Trash2, Copy, Clock, MoreVertical, FileCode2 } from "@/generated/frontend-shared/ui/icons";
 import { cn } from "@/lib/utils";
+import { BuilderDialog } from "../BuilderDialog";
 import type { StoredStrategy } from "@/types/builder";
 
 interface CustomStrategyListProps {
@@ -23,6 +24,7 @@ export function CustomStrategyList({
   onCreateNew,
 }: CustomStrategyListProps) {
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
 
   const formatDate = useCallback((dateStr: string) => {
     const date = new Date(dateStr);
@@ -49,12 +51,10 @@ export function CustomStrategyList({
   const handleDelete = useCallback(
     (id: string, e: React.MouseEvent) => {
       e.stopPropagation();
-      if (confirm("이 전략을 삭제하시겠습니까?")) {
-        onDelete(id);
-      }
+      setDeleteId(id);
       setMenuOpen(null);
     },
-    [onDelete]
+    []
   );
 
   const handleDuplicate = useCallback(
@@ -162,6 +162,15 @@ export function CustomStrategyList({
           {strategies.length}개 저장됨
         </div>
       )}
+      <BuilderDialog
+        open={deleteId !== null}
+        danger
+        title="전략 삭제"
+        description="이 전략을 삭제합니다. 삭제하면 되돌릴 수 없습니다."
+        confirmLabel="삭제"
+        onConfirm={() => { if (deleteId) onDelete(deleteId); setDeleteId(null); }}
+        onClose={() => setDeleteId(null)}
+      />
     </div>
   );
 }

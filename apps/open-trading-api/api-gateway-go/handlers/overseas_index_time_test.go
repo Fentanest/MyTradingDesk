@@ -156,7 +156,7 @@ func TestMarketOverseasIndexQuoteUsesLSForSupportedCodes(t *testing.T) {
 	}
 }
 
-func TestSWP14OverseasNoDataRemains503(t *testing.T) {
+func TestSWP14OverseasNoDataIs200QueryFailedRemains503(t *testing.T) {
 	for _, diagnostic := range []string{"ls t3518 no_data: rsp_cd=00000, rsp_msg=자료가 존재하지 않습니다.", "ls t3518 response missing expected block"} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(503)
@@ -172,11 +172,11 @@ func TestSWP14OverseasNoDataRemains503(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&body)
 		resp.Body.Close()
 		server.Close()
-		want := "query_failed"
+		want, wantStatus := "query_failed", 503
 		if strings.Contains(diagnostic, "no_data:") {
-			want = "no_data"
+			want, wantStatus = "no_data", 200
 		}
-		if resp.StatusCode != 503 || body["series_status"] != want || len(asArray(body["candles"])) != 0 {
+		if resp.StatusCode != wantStatus || body["series_status"] != want || len(asArray(body["candles"])) != 0 {
 			t.Fatalf("%#v status=%d", body, resp.StatusCode)
 		}
 	}

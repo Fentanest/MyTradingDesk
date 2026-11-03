@@ -49,6 +49,7 @@ import {
   TILE_REFRESH_MS,
   fetchCachedIndexSeries,
   fetchDomesticTile,
+  fetchOlderIndexSeries,
   fetchOverseasTile,
   fetchSectorRows,
   fetchSectorSeries,
@@ -206,6 +207,9 @@ export function IndicesWorkbenchPage() {
   const seriesCacheRef = useRef(
     new Map<string, { at: number; promise: Promise<IndexChartPoint[]> }>(),
   );
+  // X2: 차트를 왼쪽으로 끌면 이어서 받은 과거 봉. 5분 캐시 갱신으로 다시 받아도 잃지 않게 따로 보관한다.
+  const olderPointsRef = useRef(new Map<string, IndexChartPoint[]>());
+  const olderStateRef = useRef(new Map<string, "loading" | "done">());
 
   useEffect(() => {
     liveTileIdsRef.current.clear();
@@ -400,8 +404,12 @@ export function IndicesWorkbenchPage() {
             seriesCacheRef.current.set(cacheKey, { at: Date.now(), promise });
           }
           if (!promise) throw new Error("차트 요청을 준비하지 못했습니다.");
-          const points = await promise;
-          if (points.length === 0) throw new Error("차트 응답이 비어 있습니다.");
+          const fetched = await promise;
+          if (fetched.length === 0) throw new Error("차트 응답이 비어 있습니다.");
+          const retained = olderPointsRef.current.get(cacheKey);
+          const points = retained?.length
+            ? [...retained.filter((point) => point.timestamp < fetched[0].timestamp), ...fetched]
+            : fetched;
           const definition = key.startsWith("major:")
             ? MAJOR_INDICES.find((item) => item.id === key.slice(6))
             : null;
@@ -471,6 +479,31 @@ export function IndicesWorkbenchPage() {
       window.clearInterval(timer);
     };
   }, [mode, modeKey, viewContext, timeframe, visibleSignature, currentSectors.rows, visibleKeys]);
+
+  const handleNeedOlder = useCallback(() => {
+    if (timeframe === "intraday" || timeframe === "Y" || !activeMajor) return;
+    const cacheKey = `${modeKey}:${timeframe}:${activeKey}`;
+    const entry = seriesView[activeKey];
+    if (!entry || entry.context !== viewContext || entry.points.length === 0) return;
+    if (olderStateRef.current.has(cacheKey)) return;
+    olderStateRef.current.set(cacheKey, "loading");
+    const firstTs = entry.points[0].timestamp;
+    fetchOlderIndexSeries(activeMajor, timeframe, firstTs, mode)
+      .then((older) => {
+        if (older.length === 0) {
+          olderStateRef.current.set(cacheKey, "done");
+          return;
+        }
+        olderPointsRef.current.set(cacheKey, [...older, ...(olderPointsRef.current.get(cacheKey) ?? [])]);
+        setSeriesView((previous) => {
+          const current = previous[activeKey];
+          if (!current || current.context !== viewContext || current.points[0]?.timestamp !== firstTs) return previous;
+          return { ...previous, [activeKey]: { ...current, points: [...older.filter((point) => point.timestamp < firstTs), ...current.points] } };
+        });
+        olderStateRef.current.delete(cacheKey);
+      })
+      .catch(() => { olderStateRef.current.set(cacheKey, "done"); });
+  }, [activeKey, activeMajor, mode, modeKey, seriesView, timeframe, viewContext]);
 
   const overlaySeries: OverlaySeries[] = useMemo(() => {
     return visibleKeys.flatMap((key, index) => {
@@ -907,6 +940,8 @@ export function IndicesWorkbenchPage() {
                 {intradayEmpty ? overlaySeries.length ? `${activeMajor?.label} · ${indexDataNotice(intradayEmptyReason, true)}` : "" :
                   intradayCurrent ? `${fmtDate(intradayTile?.snap?.chartDataAsOf)} · 당일 · 한투` :
                   activeEntry?.points.length ? `${fmtDate(marketDate(activeEntry.points.at(-1)!.timestamp, timeframe === "intraday" ? (activeMarket === "us" ? "America/New_York" : "Asia/Seoul") : "UTC"))} · 마지막 조회 · ${activeMarket === "us" ? "LS" : "한투"}` : ""}
+                {(timeframe === "W" || timeframe === "M" || timeframe === "Y") && activeEntry?.points.length
+                  ? " · 진행 중인 기간은 마감 뒤 반영됩니다" : ""}
                 {intradayEmpty
                   ? `${intradayTile?.snap?.chartDataAsOf ? ` · 기준일 ${fmtDate(intradayTile.snap.chartDataAsOf)}` : ""}`
                   : activeEntry?.reason ? ` · ${indexDataNotice(activeEntry.reason, false)}` : ""}
@@ -935,6 +970,7 @@ export function IndicesWorkbenchPage() {
               renderHeight={isExpanded ? 650 : 520}
               onToolChange={setTool}
               onDrawingsChange={setDrawingCount}
+              onNeedOlder={handleNeedOlder}
             />}
             </div>
             <div className="indices-range-bar">

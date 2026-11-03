@@ -72,6 +72,8 @@ interface IndicesWorkbenchChartProps {
   renderHeight?: number;
   onToolChange?: (tool: IndicesChartTool) => void;
   onDrawingsChange?: (count: number) => void;
+  /** 왼쪽 끝 근처까지 끌면 과거 봉을 이어서 불러오도록 요청한다(데스크 차트와 같은 방식). */
+  onNeedOlder?: () => void;
 }
 
 type PrimarySeries = ISeriesApi<"Candlestick"> | ISeriesApi<"Line">;
@@ -148,7 +150,13 @@ export function IndicesWorkbenchChart({
   renderHeight,
   onToolChange,
   onDrawingsChange,
+  onNeedOlder,
 }: IndicesWorkbenchChartProps) {
+  const onNeedOlderRef = useRef(onNeedOlder);
+  useEffect(() => { onNeedOlderRef.current = onNeedOlder; }, [onNeedOlder]);
+  // 과거 봉 요청 시점의 보이는 범위 — 앞쪽에 봉이 붙으면 같은 시각 구간을 계속 보여 주기 위해 쓴다.
+  const olderRequestRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const priorDataRef = useRef<{ key: string; first: number; last: number; length: number } | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const legendRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -379,7 +387,22 @@ export function IndicesWorkbenchChart({
       legend.style.display = rows.length ? "block" : "none";
     });
 
+    // 처음 화면 맞춤(fitContent)만으로는 과거 봉을 요청하지 않는다 — 사용자가 끌거나 휠을 돌린 뒤에만.
+    let userMoved = false;
+    const armOlder = () => { userMoved = true; };
+    el.addEventListener("pointerdown", armOlder);
+    el.addEventListener("wheel", armOlder, { passive: true });
+    const handleVisibleRange = (range: { from: number; to: number } | null) => {
+      if (!userMoved || !range || range.from > 10 || !onNeedOlderRef.current) return;
+      olderRequestRangeRef.current = { from: range.from, to: range.to };
+      onNeedOlderRef.current();
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handleVisibleRange);
+
     return () => {
+      el.removeEventListener("pointerdown", armOlder);
+      el.removeEventListener("wheel", armOlder);
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleVisibleRange);
       resizeObserver.disconnect();
       chart.unsubscribeClick(handleClick);
       chart.remove();
@@ -704,7 +727,18 @@ export function IndicesWorkbenchChart({
       primaryData.at(0)?.time ?? "",
       primaryData.length,
     ].join(":");
-    if (primaryData.length > 0 && fitKey !== lastFitKeyRef.current) {
+    // 같은 지수의 앞쪽(과거)에 봉이 붙은 경우: 처음으로 되돌리지 않고 보던 구간을 그대로 유지한다.
+    const prior = priorDataRef.current;
+    const nowFirst = Number(primaryData.at(0)?.time ?? 0);
+    const nowLast = Number(primaryData.at(-1)?.time ?? 0);
+    priorDataRef.current = primaryData.length ? { key: primary?.key ?? "", first: nowFirst, last: nowLast, length: primaryData.length } : null;
+    const requested = olderRequestRangeRef.current;
+    if (prior && requested && primaryData.length > prior.length && prior.key === (primary?.key ?? "") && nowLast === prior.last && nowFirst < prior.first) {
+      const added = primaryData.length - prior.length;
+      olderRequestRangeRef.current = null;
+      lastFitKeyRef.current = fitKey;
+      chart.timeScale().setVisibleLogicalRange({ from: requested.from + added, to: requested.to + added });
+    } else if (primaryData.length > 0 && fitKey !== lastFitKeyRef.current) {
       lastFitKeyRef.current = fitKey;
       if (rangePreset === "ALL") {
         chart.timeScale().fitContent();

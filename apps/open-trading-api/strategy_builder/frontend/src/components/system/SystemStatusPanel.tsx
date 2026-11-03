@@ -194,7 +194,29 @@ export function SystemStatusPanel() {
 
         <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 진단</summary>
         {readError ? <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{readError}</pre> : null}
-        <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify({ services: status?.services, readiness: status?.readiness, market_feed: feed }, null, 2)}</pre>
+        <section aria-label="서비스·시세 연결 진단" style={{ overflowX: "auto" }}>
+          {[{ title: "서비스 응답", rows: status?.services ?? [] }, { title: "준비 상태 확인(연결된 서비스)", rows: status?.readiness?.dependencies ?? [] }].map((group) => group.rows.length ? (
+            <div key={group.title}>
+              <h3 style={{ marginBottom: 4 }}>{group.title}</h3>
+              <table className="ds-table" style={{ width: "100%", minWidth: 520 }}>
+                <thead><tr><th>서비스</th><th>상태</th><th>응답 코드</th><th>확인 시각</th></tr></thead>
+                <tbody>{group.rows.map((probe, index) => (
+                  <tr key={`${probe.name}:${index}`}><td>{systemServiceLabel(probe.name)}</td><td>{systemStateLabel(probe.status)}</td><td>{probe.http_status ?? "—"}</td><td>{kstOrDash(probe.checked_at)}</td></tr>
+                ))}</tbody>
+              </table>
+            </div>
+          ) : null)}
+          {feed ? (<>
+            <h3 style={{ marginBottom: 4 }}>실시간 시세 연결</h3>
+            <p className="ds-muted" style={{ margin: "0 0 6px" }}>연결 {feed.connected_sockets ?? "—"}/{feed.total_sockets ?? "—"} · 구독 {feed.subscribed ?? "—"}종목 · 최근 오류 {feed.recent_errors ?? 0}건</p>
+            <table className="ds-table" style={{ width: "100%", minWidth: 620 }}>
+              <thead><tr><th>연결</th><th>시장</th><th>상태</th><th>구독</th><th>마지막 시세</th><th>재연결</th><th>전달 오류</th></tr></thead>
+              <tbody>{feed.sockets.map((socket) => (
+                <tr key={socket.id}><td>{socket.id}</td><td>{socket.market === "kr" ? "국장" : socket.market === "us" ? "미장" : "국장·미장"}</td><td>{socket.connected ? systemStateLabel(socket.status) : "끊김"}</td><td>{socket.subscribed}/{socket.total}</td><td>{kstOrDash(socket.last_tick_at)}</td><td>{socket.reconnects}회</td><td>{socket.publish_errors}건</td></tr>
+              ))}</tbody>
+            </table>
+          </>) : null}
+        </section>
         <div className="ds-muted" style={{ fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           워치봇 활성 {cycles?.active_jobs ?? "—"}개 · 사이클 중앙값/상위 5% {cycleSeconds(cycles?.logical_cycle_total.p50_us)}/{cycleSeconds(cycles?.logical_cycle_total.p95_us)} · 평가 중앙값/상위 5% {cycleSeconds(cycles?.evaluation_attempt_total.p50_us)}/{cycleSeconds(cycles?.evaluation_attempt_total.p95_us)}
         </div>

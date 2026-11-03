@@ -51,9 +51,27 @@ export function credentialOperationLabel(operation?: string | null): string {
   return ({ business: "업무 호출", token: "토큰 발급", credential_validation: "수동 검증" } as Record<string, string>)[operation] ?? "기타 호출";
 }
 
-/** 요약 카드용 — 설정된 자격증명 중 최근 결과가 실패인 수. 상세 표와 같은 기준이다. */
-export function credentialFailureCount(credentials: readonly { configured: boolean; last_result_class: string }[] | null | undefined): number {
-  return (credentials ?? []).filter((item) => item.configured && !!item.last_result_class && item.last_result_class !== "success").length;
+type CredentialLike = { configured: boolean; last_result_class: string; last_observed_at?: string };
+
+/** 마지막 관측이 이 기간보다 오래된 실패는 「최근 실패」가 아니라 「오래된 실패」로 센다(그 뒤 쓰이지 않은 자격증명이 경고를 영구히 붙잡지 않게). */
+export const CREDENTIAL_STALE_FAILURE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isFailure(item: CredentialLike): boolean {
+  return item.configured && !!item.last_result_class && item.last_result_class !== "success";
+}
+
+function isStaleFailure(item: CredentialLike, now: number): boolean {
+  const observed = item.last_observed_at ? Date.parse(item.last_observed_at) : NaN;
+  return isFailure(item) && Number.isFinite(observed) && now - observed > CREDENTIAL_STALE_FAILURE_MS;
+}
+
+/** 요약 카드용 — 설정된 자격증명 중 최근 결과가 실패인 수(7일 넘은 실패 제외). 상세 표와 같은 기준이다. */
+export function credentialFailureCount(credentials: readonly CredentialLike[] | null | undefined, now: number = Date.now()): number {
+  return (credentials ?? []).filter((item) => isFailure(item) && !isStaleFailure(item, now)).length;
+}
+
+export function credentialStaleFailureCount(credentials: readonly CredentialLike[] | null | undefined, now: number = Date.now()): number {
+  return (credentials ?? []).filter((item) => isStaleFailure(item, now)).length;
 }
 
 /**
@@ -82,11 +100,13 @@ export function credentialUnobservedCount(credentials: readonly { configured: bo
 }
 
 /** 자격증명 요약 카드 — 실패 > 미확인 > 정상 순으로 사실만. */
-export function credentialSummary(credentials: readonly { configured: boolean; last_result_class: string }[] | null | undefined): { text: string; tone: "negative" | "muted" | "positive" } {
-  const failures = credentialFailureCount(credentials);
+export function credentialSummary(credentials: readonly CredentialLike[] | null | undefined, now: number = Date.now()): { text: string; tone: "negative" | "muted" | "positive" } {
+  const failures = credentialFailureCount(credentials, now);
   if (failures > 0) return { text: `최근 실패 ${failures}건`, tone: "negative" };
   const unobserved = credentialUnobservedCount(credentials);
   if (unobserved > 0) return { text: `미확인 ${unobserved}건`, tone: "muted" };
+  const stale = credentialStaleFailureCount(credentials, now);
+  if (stale > 0) return { text: `정상 · 7일 넘은 실패 ${stale}건`, tone: "muted" };
   return { text: "정상", tone: "positive" };
 }
 
@@ -97,10 +117,11 @@ export function credentialSummary(credentials: readonly { configured: boolean; l
 export function systemHeaderState(
   status: string | undefined,
   feedState: string | undefined,
-  credentials: readonly { configured: boolean; last_result_class: string }[] | null | undefined,
+  credentials: readonly CredentialLike[] | null | undefined,
+  now: number = Date.now(),
 ): string | undefined {
   if (status !== "healthy") return status;
-  if (credentialFailureCount(credentials) > 0) return "unhealthy";
+  if (credentialFailureCount(credentials, now) > 0) return "unhealthy";
   if (feedState === "degraded") return "degraded";
   return status;
 }
