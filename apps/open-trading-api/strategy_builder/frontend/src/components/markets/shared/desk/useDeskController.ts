@@ -43,6 +43,7 @@ import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import { krSnapshotDisplayRate } from "./live/kr-quotes";
 import { quoteSourceLabel } from "./live/useQuoteOnlyStream";
+import { outsideNames } from "./outside-names";
 import { deskLiveAdapterFor } from "./live/registry";
 import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
 
@@ -364,7 +365,7 @@ export function useDeskController(
   const polledMatched = polledWatchlist?.find((item) => item.code === selected);
   const [selectionMeta, setSelectionMeta] = useState<typeof matched>(undefined);
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
-  const active = matched ?? (selectionMeta?.code === selected ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: selected, price: null, rate: null } : undefined);
+  const active = matched ?? (selectionMeta?.code === selected ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? selected, price: null, rate: null } : undefined);
   const selectedQuote = live.selected &&
     (!rules.requiresSessionAuthority || live.selected.ts === 0 || usQuoteSampleCurrent(live.selected, session, authority))
     ? live.selected

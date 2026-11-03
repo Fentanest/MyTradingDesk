@@ -181,7 +181,7 @@ export function DeskIntradayPanel({
         {historyChips}
         <div style={{ flex: 1, minHeight: 0, padding: "var(--ds-space-md)" }}>
           {tab === "live" && data?.today?.startTs != null && data.today.endTs != null && <div data-testid="today-empty-window" className="ds-row" style={{justifyContent:"space-between"}}>{[data.today.startTs,data.today.endTs].map((ts,i)=><span key={i}>{clock(ts)}</span>)}</div>}
-          {points == null ? (
+          {points == null || (tab === "live" && status.phase === "failed") ? (
             <>
               {slot.phase === "pending" && <DeskSkeletonRows rows={5} height={18} />}
               <DeskEmptyNote subject={tab === "history" ? "저장된 추세" : "당일 3분봉"} status={slot} />
@@ -267,14 +267,18 @@ export function DeskIntradayPanel({
             let idx = 0;
             points.forEach((_, i) => { if (Math.abs(x(i) - pct) < Math.abs(x(idx) - pct)) idx = i; });
             const pt = points[idx];
-            const chg = prevClose != null && prevClose > 0 ? ((pt.value - prevClose) / prevClose) * 100 : null;
+            const base = prevClose != null && prevClose > 0 ? prevClose : idx > 0 ? points[idx - 1].value : null;
+            const chg = base != null && base > 0 ? ((pt.value - base) / base) * 100 : null;
             return (
               <>
                 <div className="ds-chart-cursor" style={{ left: `${x(idx)}%` }} />
                 <ChartTooltip tip={{ ...tip, x: (x(idx) / 100) * containerWidth }} width={containerWidth}>
                   <div className="ds-tip-head">{pt.t}</div>
+                  {pt.open != null && <div className="ds-tip-row"><span>시가</span><strong>{presentation.price(pt.open)}</strong></div>}
+                  {pt.high != null && <div className="ds-tip-row"><span>고가</span><strong>{presentation.price(pt.high)}</strong></div>}
+                  {pt.low != null && <div className="ds-tip-row"><span>저가</span><strong>{presentation.price(pt.low)}</strong></div>}
                   <div className="ds-tip-row"><span>종가</span><strong>{presentation.price(pt.value)}</strong></div>
-                  {chg != null && <div className="ds-tip-row"><span>전일종가 대비</span><strong>{chg > 0 ? "+" : ""}{chg.toFixed(2)}%</strong></div>}
+                  {chg != null && <div className="ds-tip-row"><span>{prevClose != null ? "전일종가 대비" : "직전 봉 대비"}</span><strong className={chg > 0 ? "ds-up" : chg < 0 ? "ds-down" : undefined}>{chg > 0 ? "+" : ""}{chg.toFixed(2)}%</strong></div>}
                   {pt.volume != null && <div className="ds-tip-row"><span>거래량</span><strong>{presentation.qty(pt.volume)}주</strong></div>}
                 </ChartTooltip>
               </>

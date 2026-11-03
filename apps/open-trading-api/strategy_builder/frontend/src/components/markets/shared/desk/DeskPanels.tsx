@@ -19,7 +19,9 @@
  * 높이를 DeskResizable이 관찰한다. 행 삭제/축소나 overflow 절단은 기각했다.
  */
 
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { searchSymbols } from "@/lib/api/symbols";
+import { outsideNames } from "./outside-names";
 import type { LsRealtimeVI } from "@/lib/api/market";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
 import {
@@ -214,6 +216,17 @@ function DeskWatchlistSidebarImpl({
   );
 
   const keyword = filter.trim().toLowerCase();
+  // 관심 종목 밖 종목: 국장은 종목 마스터 검색으로 찾아 바로 데스크에 띄운다.
+  const [outside, setOutside] = useState<{ code: string; name: string }[]>([]);
+  useEffect(() => {
+    if (presentation.id !== "kr" || !keyword) { setOutside([]); return; }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      searchSymbols(keyword, 8).then((r) => { if (live) setOutside(r.items.map((i) => ({ code: i.code, name: i.name }))); }).catch(() => { if (live) setOutside([]); });
+    }, 250);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [keyword, presentation.id]);
+  const outsideItems = outside.filter((o) => !items?.some((w) => w.code === o.code));
   const visibleItems = !items
     ? []
     : keyword
@@ -276,6 +289,16 @@ function DeskWatchlistSidebarImpl({
           일치하는 종목이 없습니다
         </div>
       )}
+      {outsideItems.length > 0 && (
+        <div className="ds-caption" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", color: "var(--ds-ink-muted)" }}>관심 종목 밖 검색 결과</div>
+      )}
+      {outsideItems.map((o) => (
+        <button key={`out-${o.code}`} data-desk-search-result={o.code} onClick={() => { outsideNames.set(o.code, o.name); onSelect(o.code); }}
+          className={`ds-nav-row ${o.code === selected ? "ds-nav-row--active" : ""}`}>
+          <span className="ds-data-md" style={{ fontWeight: 600 }}>{o.name}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.code}</span>
+        </button>
+      ))}
       {visibleItems.map((w) => (
         <button
           key={w.code}

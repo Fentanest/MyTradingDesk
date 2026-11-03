@@ -16,7 +16,7 @@ export function todayIntradayPatch(response: TodayMinuteResponse): DeskDomainPat
     const previous=i>0?response.expected_slots.find((s)=>s.ts===response.candles[i-1].ts):undefined;
     const plotTs=todayActualStart(slot,response.execution_windows);
     volume+=c.v;weighted+=c.c*c.v;
-    return {t:new Date(c.ts*1000+9*3600000).toISOString().slice(11,16),value:c.c,volume:c.v,
+    return {t:new Date(c.ts*1000+9*3600000).toISOString().slice(11,16),value:c.c,volume:c.v,open:c.o,high:c.h,low:c.l,
       ts:c.ts,plotTs,tsEnd:slot.ts_end,gapBefore:!!previous&&previous.ts_end<plotTs,
       stale:c.stale===true,sourceAcquiredAt:c.source_acquired_at??null};
   });

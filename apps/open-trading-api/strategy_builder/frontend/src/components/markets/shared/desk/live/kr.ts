@@ -967,7 +967,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const previousTs = response.candles[index-1]?.ts;
     const missing = previousTs != null && response.continuity?.some((slot) => slot.ts > previousTs && slot.ts <= bar.ts
       && slot.state !== "healthy" && slot.state !== "no_trade");
-    return {t:formatKstMinuteEpochSeconds(bar.ts),value:bar.c,volume:bar.v,ts:bar.ts,plotTs,tsEnd,
+    return {t:formatKstMinuteEpochSeconds(bar.ts),value:bar.c,volume:bar.v,open:bar.o,high:bar.h,low:bar.l,ts:bar.ts,plotTs,tsEnd,
       gapBefore:index>0&&(bar.ts-previousTs>180||!!missing),
       stale:bar.stale===true,sourceAcquiredAt:bar.source_acquired_at??null};
   });
