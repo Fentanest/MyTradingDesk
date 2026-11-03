@@ -242,9 +242,17 @@ function DeskWatchlistSidebarImpl({
     const row = Array.from(sidebar?.querySelectorAll<HTMLElement>("[data-desk-symbol], [data-desk-search-result]") ?? [])
       .find(node => node.dataset.deskSymbol === selected || node.dataset.deskSearchResult === selected);
     if (!sidebar || !row) return;
-    const box = sidebar.getBoundingClientRect(), item = row.getBoundingClientRect();
-    if (item.top < box.top) sidebar.scrollTop -= box.top - item.top;
-    else if (item.bottom > box.bottom) sidebar.scrollTop += item.bottom - box.bottom;
+    const reveal = () => {
+      const box = sidebar.getBoundingClientRect(), item = row.getBoundingClientRect();
+      if (item.top < box.top) sidebar.scrollTop -= Math.ceil(box.top - item.top);
+      else if (item.bottom > box.bottom) sidebar.scrollTop += Math.ceil(item.bottom - box.bottom);
+    };
+    reveal();
+    // Quote/date labels can expand earlier rows after the initial selection.
+    const observer = new ResizeObserver(reveal);
+    observer.observe(sidebar);
+    sidebar.querySelectorAll("[data-desk-symbol], [data-desk-search-result]").forEach(node => observer.observe(node));
+    return () => observer.disconnect();
   }, [selected, items?.length, outsideItems.length]);
   return (
     <aside ref={sidebarRef} className="ds-sidebar" style={{ overflow: "auto" }}>
