@@ -31,3 +31,9 @@ func TestWebAuthEnabledByDefaultRequiresLogin(t *testing.T) {
 		t.Fatalf("status authenticated=%v err=%v", body.Authenticated, err)
 	}
 }
+
+func TestWebAuthDisabledOperatorRouteNeedsNoCookieOrBearer(t *testing.T) {
+	t.Setenv("WTS_AUTH_DISABLED", "true")
+	app, _, _ := webSessionFixture(t)
+	webDo(t, app, httptest.NewRequest("GET", "/fixture", nil), 204)
+}

@@ -241,6 +241,11 @@ func operatorPrincipalFrom(c *fiber.Ctx) string {
 // RequireOperator is designed to be installed once on the whole ops route
 // group. Individual handlers must never duplicate or weaken this check.
 func (o *OperatorControl) RequireOperator(c *fiber.Ctx) error {
+	if o.webSessions != nil && o.webSessions.disabled {
+		// WTS_AUTH_DISABLED (development): the single administrator needs no cookie or Bearer.
+		c.Locals(operatorPrincipalKey, operatorPrincipal)
+		return c.Next()
+	}
 	if !o.Available() {
 		return writeErrorEnvelope(c, fiber.StatusServiceUnavailable, errOperatorUnavailable.Error(), nil)
 	}
