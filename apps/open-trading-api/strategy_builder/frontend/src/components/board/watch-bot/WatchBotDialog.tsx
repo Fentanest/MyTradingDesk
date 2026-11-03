@@ -12,6 +12,9 @@ export function Dialog({
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  // 부모가 다시 그려져 onClose 가 바뀌어도 포커스를 첫 칸으로 되돌리지 않는다(입력 중 끊김).
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -19,7 +22,7 @@ export function Dialog({
       ?.querySelector<HTMLElement>("input,select,button")
       ?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") onCloseRef.current();
       if (event.key !== "Tab" || !panelRef.current) return;
       const focusable = [
         ...panelRef.current.querySelectorAll<HTMLElement>(
@@ -42,7 +45,7 @@ export function Dialog({
       document.body.style.overflow = previous;
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose]);
+  }, []);
   return (
     <div
       role="presentation"

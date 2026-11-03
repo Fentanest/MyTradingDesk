@@ -514,6 +514,10 @@ export function WatchBotJobForm({
     [config],
   );
   const form = useWatchBotJobFormState({ initialValues: seededValues });
+  // 입력 중 원문(미완성 줄 포함)은 화면에만 두고, 저장용 JSON 은 완성된 줄만 변환한다.
+  const [sectorText, setSectorText] = useState(() =>
+    classificationsToLines(form.riskClassificationsJson),
+  );
   const market = watchBotMarketForStocks(form.stocks);
   const usesUsMarket = market === "us";
   const currencyLabel = usesUsMarket ? "USD" : "KRW";
@@ -1361,12 +1365,13 @@ export function WatchBotJobForm({
                 rows={4}
                 spellCheck={false}
                 placeholder={"예: 005930 반도체"}
-                value={classificationsToLines(form.riskClassificationsJson)}
-                onChange={(event) =>
+                value={sectorText}
+                onChange={(event) => {
+                  setSectorText(event.target.value);
                   form.setRiskClassificationsJson(
                     linesToClassifications(event.target.value, form.riskClassificationsJson),
-                  )
-                }
+                  );
+                }}
               />
             </Field>
           </div>

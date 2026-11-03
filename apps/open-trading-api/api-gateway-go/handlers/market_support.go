@@ -19,6 +19,38 @@ func previousBusinessDateKST(now time.Time) time.Time {
 	}
 }
 
+// previousKRXTradingDayKST picks the latest KRX trading day before `now` from the
+// WTS market calendar (holidays and substitute holidays included). When the
+// calendar is unavailable it falls back to the weekday-only previous date.
+func previousKRXTradingDayKST(d *Deps, now time.Time) string {
+	fallback := previousBusinessDateKST(now).Format("20060102")
+	if d == nil {
+		return fallback
+	}
+	reader, err := wtsCalendarForDeps(d).sessionSnapshot()
+	if err != nil {
+		return fallback
+	}
+	days, ok := reader.(wtsCalendarSnapshot)
+	if !ok {
+		return fallback
+	}
+	today := now.In(kstZone).Format("20060102")
+	best := ""
+	for _, day := range days {
+		if day.Market != "kr" || day.Venue != "krx" || day.Date >= today || day.Date <= best {
+			continue
+		}
+		if day.State == calendarConfirmedOpen || (day.State == calendarRuleOpen && officialAdmitted(day)) {
+			best = day.Date
+		}
+	}
+	if best == "" {
+		return fallback
+	}
+	return best
+}
+
 func investorHistoryQueryDateKST(now time.Time) time.Time {
 	current := now.In(kstZone)
 	year, month, day := current.Date()

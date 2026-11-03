@@ -100,12 +100,15 @@ type chartMinuteCacheEntry struct {
 var chartMinuteCache = struct {
 	sync.Mutex
 	entries map[string]chartMinuteCacheEntry
-	flights map[string]*sync.Mutex
-}{entries: map[string]chartMinuteCacheEntry{}, flights: map[string]*sync.Mutex{}}
+	flights map[string]chan struct{}
+}{entries: map[string]chartMinuteCacheEntry{}, flights: map[string]chan struct{}{}}
 
 func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (chartCacheResponse, string) {
 	if !strings.HasSuffix(period, "m") || chartMinuteCacheTTL <= 0 || d == nil {
 		return fetchChartCacheUncached(ctx, d, code, venue, period, from, to, adjusted, now)
+	}
+	if ctx.Err() != nil {
+		return chartCacheResponse{}, "조회 취소"
 	}
 	key := strings.Join([]string{d.RustEngine, code, venue, period, from, to, strconv.FormatBool(adjusted)}, "|")
 	chartMinuteCache.Lock()
@@ -115,14 +118,18 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 	}
 	flight := chartMinuteCache.flights[key]
 	if flight == nil {
-		flight = &sync.Mutex{}
+		flight = make(chan struct{}, 1)
 		chartMinuteCache.flights[key] = flight
 	}
 	chartMinuteCache.Unlock()
 	// Identical simultaneous reads wait for the first one instead of each
-	// paging the provider.
-	flight.Lock()
-	defer flight.Unlock()
+	// paging the provider; each waiter leaves on its own cancel/deadline.
+	select {
+	case flight <- struct{}{}:
+		defer func() { <-flight }()
+	case <-ctx.Done():
+		return chartCacheResponse{}, "조회 취소"
+	}
 	chartMinuteCache.Lock()
 	if e, ok := chartMinuteCache.entries[key]; ok && time.Since(e.at) < chartMinuteCacheTTL {
 		chartMinuteCache.Unlock()
@@ -130,11 +137,11 @@ func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, f
 	}
 	chartMinuteCache.Unlock()
 	out, failure := fetchChartCacheUncached(ctx, d, code, venue, period, from, to, adjusted, now)
-	if failure == "" && out.Health != "query_failed" && out.Health != "unverified" {
+	if failure == "" && out.Verified && out.Health != "query_failed" && out.Health != "unverified" {
 		chartMinuteCache.Lock()
 		if len(chartMinuteCache.entries) > 256 {
 			chartMinuteCache.entries = map[string]chartMinuteCacheEntry{}
-			chartMinuteCache.flights = map[string]*sync.Mutex{}
+			chartMinuteCache.flights = map[string]chan struct{}{}
 		}
 		chartMinuteCache.entries[key] = chartMinuteCacheEntry{time.Now(), out}
 		chartMinuteCache.Unlock()
