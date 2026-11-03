@@ -116,7 +116,7 @@ mod ws_generated;
 use ls_api::{
     ls_domestic_fundamentals, ls_domestic_future_summary, ls_index_category, ls_index_quote,
     ls_index_trend, ls_investor_flow, ls_investor_ranking,
-    ls_investor_trend, ls_members, ls_overseas_future_proxy, ls_overseas_quote_detail,
+    ls_investor_trend, ls_member_master, ls_members, ls_overseas_future_proxy, ls_overseas_quote_detail,
     ls_short_loan,
 };
 use ls_overseas_chart::ls_overseas_candles;
@@ -315,6 +315,7 @@ async fn engine_main() -> i32 {
         )
         .route("/api/ls/index-trend", get(ls_index_trend))
         .route("/api/ls/members/:code", get(ls_members))
+        .route("/api/ls/member-master", get(ls_member_master))
         .route("/api/ls/index-category", get(ls_index_category))
         .route("/api/ls/index-quote/:upcode", get(ls_index_quote))
         .route(

@@ -16,9 +16,9 @@ test("P3H1: REST cards keep selected exchange; KRX-only surfaces are hidden on N
     assert.equal(html.includes(title), !krxOnly, title);
   }
   assert.match(html, /통합/);
-  assert.match(html, /회원사 코드와 시작일·종료일/);
+  assert.match(html, /회원사 목록 불러오는 중/);
   assert.doesNotMatch(html, /0454|0466|공식 축|원문/);
-  assert.match(html, /조회 종료일/);
+  assert.match(html, /종료일/);
   const unavailable = renderToStaticMarkup(createElement(DeskFlowPanel, {
     data: { marketInvestorUnavailableReason: "현재 연동 미지원·공식 축 미확인" },
     theme: "light", presentation: KR_PRESENTATION, resizable: false,
