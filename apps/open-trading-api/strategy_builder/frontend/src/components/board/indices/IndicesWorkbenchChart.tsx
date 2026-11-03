@@ -363,7 +363,7 @@ export function IndicesWorkbenchChart({
           ) {
             const up = primaryData.close >= primaryData.open;
             rows.push(
-              `<div style="color:${up ? directionRef.current.up : directionRef.current.down};white-space:nowrap">시 ${formatSeriesValue(primaryData.open, normalizeRef.current)} 고 ${formatSeriesValue(primaryData.high, normalizeRef.current)} 저 ${formatSeriesValue(primaryData.low, normalizeRef.current)} 종 ${formatSeriesValue(primaryData.close, normalizeRef.current)}</div>`,
+              `<div style="display:grid;grid-template-columns:auto 1fr;gap:0 12px;color:${up ? directionRef.current.up : directionRef.current.down}">${[["시가", primaryData.open], ["고가", primaryData.high], ["저가", primaryData.low], ["종가", primaryData.close]].map(([label, value]) => `<span>${label}</span><b style="text-align:right">${formatSeriesValue(Number(value), normalizeRef.current)}</b>`).join("")}</div>`,
             );
           } else if (primaryData.value != null) {
             rows.push(
@@ -805,8 +805,8 @@ export function IndicesWorkbenchChart({
       <div ref={containerRef} className="h-full w-full" />
       <div
         ref={legendRef}
-        className="pointer-events-none absolute left-3 top-3 z-20 min-w-56 rounded-sm border px-3 py-2 text-[11px] leading-5 shadow-xl"
-        style={{ display: "none", borderColor: TV_COLORS.border, background: TV_COLORS.bg, color: TV_COLORS.text }}
+        className="pointer-events-none absolute left-3 top-12 z-20 rounded-sm border px-3 py-2 text-[11px] leading-5 shadow-xl"
+        style={{ display: "none", width: 260, maxWidth: "calc(100% - 24px)", borderColor: TV_COLORS.border, background: TV_COLORS.bg, color: TV_COLORS.text }}
       />
       {latestRows.length > 0 ? (
         <div className="pointer-events-none absolute top-3 z-10 flex max-w-[calc(100%-152px)] flex-wrap gap-x-4 gap-y-1 text-[11px] font-medium" style={{ color: TV_COLORS.text, left: !normalize && [...priceScales.values()].includes("left") ? 76 : 12 }}>

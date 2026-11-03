@@ -46,6 +46,7 @@ export type GlobalNavigationId =
   | "portfolio"
   | "settings"
   | "builder"
+  | "backtest"
   | "agents"
   | "watch-dry"
   | "watch-live";
@@ -214,6 +215,16 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     shortLabel: "빌더",
     description: "전략 작성과 지표 조합",
     icon: "sparkles",
+  },
+  {
+    id: "backtest",
+    path: "http://10.20.10.229:8081/backtest/",
+    appPath: "/backtest",
+    service: "trading",
+    label: "백테스트",
+    shortLabel: "백테스트",
+    description: "과거 시세로 전략 성과 검증",
+    icon: "chart",
   },
   {
     id: "agents",

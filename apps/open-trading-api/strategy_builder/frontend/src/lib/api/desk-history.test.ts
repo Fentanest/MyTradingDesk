@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getDeskHistory, DESK_HISTORY_CALENDAR_NOTICE } from "./desk-history";
+import { getDeskHistory, deskHistoryRange, DESK_HISTORY_CALENDAR_NOTICE } from "./desk-history";
 import { readFileSync } from "node:fs";
 
 test("LIVE2 F6 explicit NX history distinguishes calendar admission from query failure", async () => {
@@ -38,4 +38,30 @@ test("LIVE3 R1 actual HTTP error envelope keeps calendar admission distinct", as
     globalThis.fetch = async () => { throw abort; };
     await assert.rejects(getDeskHistory(args), error => error === abort);
   } finally { globalThis.fetch = original; }
+});
+
+test("WTS-FIX2 minute history retains the boundary date and uses server open dates", async () => {
+  const original = globalThis.fetch;
+  const before = Date.parse("2026-11-02T03:00:00Z") / 1000;
+  let requested = "";
+  globalThis.fetch = async input => {
+    requested = String(input);
+    return new Response(JSON.stringify({ venue: "unified", candles: [
+      { ts: before - 300, o: 10, h: 12, l: 9, c: 11, v: 1 },
+      { ts: before, o: 10, h: 12, l: 9, c: 11, v: 1 },
+    ] }), { headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    const rows = await getDeskHistory({ code: "035420", market: "kr", session: "UN", timeframe: "5m", before });
+    const params = new URL(requested, "http://local").searchParams;
+    assert.equal(params.get("to"), "2026-11-02");
+    assert.equal(params.has("from"), false, "gateway calendar selects open dates, including over a holiday");
+    assert.deepEqual(rows.map(row => row.time), [before - 300], "same-day older bars survive, overlap does not");
+  } finally { globalThis.fetch = original; }
+});
+
+test("WTS-FIX2 US history follows the row trading date across the evening and DST boundary", () => {
+  const first = Date.parse("2026-11-01T20:00:00-05:00") / 1000;
+  assert.equal(deskHistoryRange(first, "5m", "us", "2026-11-02").to, "2026-11-02");
+  assert.equal(deskHistoryRange(first, "D", "us").to, "2026-11-01", "daily labels remain UTC dates");
 });

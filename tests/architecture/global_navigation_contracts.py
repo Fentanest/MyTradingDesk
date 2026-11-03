@@ -52,10 +52,12 @@ def test_global_navigation_registry_lists_every_top_level_page_once():
     for page_id, public_path in EXPECTED_PAGES.items():
         assert navigation.count(f'id: "{page_id}"') == 1
         assert navigation.count(f'path: "{public_path}"') == 1
-    for removed in ("market-nps", "market-candle-store", "backtest"):
+    for removed in ("market-nps", "market-candle-store"):
         assert f'id: "{removed}"' not in source
     for removed in ("/markets/nps", "/markets/candle-store"):
         assert f'"{removed}"' not in _read(WORKSPACE / "lib" / "app-flavor.ts")
+    assert navigation.count('id: "backtest"') == 1
+    assert 'path: "http://10.20.10.229:8081/backtest/"' in navigation
     gateway = ROOT / "apps" / "web-gateway"
     assert "location /backtest" not in _read(gateway / "nginx.conf")
     assert "backtester-ui" not in _read(gateway / "nginx.conf")
