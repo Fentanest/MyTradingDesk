@@ -499,6 +499,9 @@ export function WatchBotJobForm({
   const [signals, setSignals] = useState<SignalResult[]>([]);
   const [previewing, setPreviewing] = useState(false);
   const [localError, setLocalError] = useState("");
+  useEffect(() => {
+    setLocalError("");
+  }, [step]);
   const [runAfterSave, setRunAfterSave] = useState(false);
   const [configuredProviders, setConfiguredProviders] = useState<string[] | null>(null);
   const [providerFillKinds, setProviderFillKinds] = useState<
@@ -1357,7 +1360,7 @@ export function WatchBotJobForm({
                 className="ds-input"
                 rows={4}
                 spellCheck={false}
-                placeholder={"005930 반도체"}
+                placeholder={"예: 005930 반도체"}
                 value={classificationsToLines(form.riskClassificationsJson)}
                 onChange={(event) =>
                   form.setRiskClassificationsJson(

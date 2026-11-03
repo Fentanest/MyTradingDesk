@@ -11,4 +11,19 @@
 - W9: 빈 목록 문구를 시작 안내로 교체. 「미확인」 위험 칸은 그대로.
 검사: tsc --noEmit exit 0; npm test(전체 프런트 단위) 1262 통과·0 실패.
 못한 것: 실제 브라우저 전/후 사진 미촬영, 화면 직접 확인 안 함(W7 제목 들여쓰기·흔들림 포함). 커밋은 보존용.
-판정: 완료
+
+## 2차 (실제 브라우저 직접 조작 — 총괄 지적 반영)
+방법: 로컬 개발 서버 4개(모의·실전 × 수정 전 72061559·수정 후)를 모의 응답 서버(127.0.0.1:3290)에 연결, Chrome 에서 새 작업 창을 1~6단계 직접 눌러 확인. 운영 로그인·운영 API 호출·저장 버튼 클릭 없음. 사진: `.sol-logs/WTS-FIX-WATCHBOT/shots/` (before-*, after-*).
+- W1: 전 before-step2-after-empty-next-W1(빈 채 「다음」→2단계 이동) / 후 after-empty-next-blocked-W1(1단계에 머물며 「작업 이름을 입력해 주세요」).
+- W2: 전 before-step1(떠도는 문구가 모든 단계) / 후 1단계에만 표시(after-step3·4·5·6 에 없음).
+- W3: 전 before-step3-W3 / 후 after-step3-W3(「매수 크기 (전략 기본값 사용 중)」, 「저장하면 실제 적용값이 여기에 표시됩니다」).
+- W4: 전 before-step4-W4(전문 항목 20여 개·업종 JSON) / 후 after-step4-collapsed-W4(핵심 4개만, 나머지 「고급 리스크 설정」 접기) + after-step4-sector-input-W4(「005930 반도체」 한 줄 입력).
+- W5: 전 before-step5-W5 / 후 after-step5-collapsed-W5(핵심만, 「고급 주문 설정」 접기).
+- W6: 전 before-step6-W6(같은 문구 2번, 모의에 「실전투자계좌」) / 후 after-step6-W6-dedup(문구 1번, 「모의 작업(실제 주문 없음) · 대상 세션 미선택 (2단계에서 선택)」). 직접 눌러 보다 발견한 2차 결함: 1단계에서 막힌 안내가 다른 단계에도 남음 → 단계가 바뀌면 지우도록 수정, after-live-step6-W6-clean 에서 확인.
+- W7: 전 before-step1(작업 이름 칸만 큼, 제목이 탭보다 들여쓰기, 단계마다 창 위치 이동 — before-step2/3/4 에서 창이 위아래로 움직임) / 후 after-step1: 입력칸 높이 같음, 제목이 탭과 같은 줄, 창을 위쪽 고정(WatchBotDialog.tsx: 세로 가운데 → 위 고정, 머리말 좌우 여백 0)해 단계 전환 시 위치 고정.
+- W8: 전 before-live-new-W8(실전 창이 모의와 같음) / 후 after-live-new-W8(창 제목 「실전 — 실계좌」 + 빨간 경고 칸).
+- W9: 후 after-dashboard-empty-W9(「아직 만든 작업이 없습니다. 위의 「새 작업」으로 …」). 전 사진은 BUGS 정본 watchbot.png. 「미확인」 표시 칸은 실제 데이터 상태 표기라 그대로 둠.
+- W4 「manual」 출처: 서버 코드(core-engine-rust watch_bot/api.rs:668·portfolio_risk.rs:499) 는 업종 출처를 공백만 아니면 어떤 문자열도 받음 → 「manual」 수용됨, 수정 불필요.
+- 남은 한계: 모의 응답으로 본 화면이라 실제 운영 데이터·실제 종목 추가(2단계 검색)·저장 흐름은 확인하지 않음(저장 금지).
+검사: tsc --noEmit exit 0, npm test 1262 통과·0 실패.
+판정: 2차 완료
