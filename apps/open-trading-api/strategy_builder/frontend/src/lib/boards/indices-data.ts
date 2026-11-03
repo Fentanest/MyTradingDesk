@@ -464,7 +464,7 @@ export async function fetchOverseasTile(
   const hasChart = points.length > 0;
   // A daily spark is a labelled history preview, never an intraday replacement.
   const daily = !hasChart
-    ? await fetchStoreOverseasIndexSeries(def.code, "D", 30).catch(() => null)
+    ? await fetchStoreOverseasIndexSeries(def.code, "1d", 30).catch(() => null)
     : null;
   const dailyBars = daily && !daily.stale ? daily.candles : [];
   const dailyDate = dailyBars.length ? new Date(dailyBars.at(-1)!.ts * 1000).toISOString().slice(0, 10).replaceAll("-", "") : undefined;

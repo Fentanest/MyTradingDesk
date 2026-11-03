@@ -262,7 +262,8 @@ function buildKrSources(
           excerpt: decodeEntities((e.excerpt ?? "").trim()) || undefined,
         }))
         .filter((p) => p.title.length > 0);
-      parsed.set(spec.slug, { posts, note: posts.length > 0 ? "일부 내용" : undefined });
+      const declared = parsed.get(spec.slug);
+      parsed.set(spec.slug, { ...declared, posts, note: posts.length > 0 ? "일부 내용" : declared?.note });
     }
   }
 
