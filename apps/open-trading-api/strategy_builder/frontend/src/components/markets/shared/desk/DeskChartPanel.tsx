@@ -199,6 +199,7 @@ function tvChartOptions(theme: ThemeName, market: MarketId, timeframe: string) {
     timeScale: {
       borderColor: T.border,
       ...time.timeScale,
+      fixLeftEdge: true, fixRightEdge: true,
     },
     localization: time.localization,
     crosshair: {
@@ -360,7 +361,7 @@ function DeskChartPanelImpl({
       historyRequest.current = abort;
       setHistory(prev => ({ ...prev, state: "loading" }));
       void getDeskHistory({ code: instrument.code, market: presentation.id, session: selectedSession,
-        exchange: instrument.exchange, timeframe, before: combined[0].time }, { signal: abort.signal })
+        exchange: instrument.exchange, timeframe, before: combined[0].time, beforeTradingDate: combined[0].tradingDate }, { signal: abort.signal })
         .then(older => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
           rows: normalizeCandleSeries([...older, ...prev.rows]), state: older.length ? "" : "end" })); })
         .catch(error => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
@@ -1380,8 +1381,8 @@ function DeskChartPanelImpl({
             </span>
           ) : null}
           {unavailableRows.length > 0 ? (
-            <span className="ds-badge ds-badge--muted" data-desk-chart-evidence-unavailable="" title="일부 봉의 집계 상태를 확인하지 못했습니다.">
-              {unavailableRows.length}봉 자료 없음 · 지표에서 제외
+            <span className="ds-badge ds-badge--muted" data-desk-chart-evidence-unavailable="" title="자료가 없거나 가격 집계 결과를 확인할 수 없는 봉입니다. 이동평균·볼린저밴드·RSI를 계산할 때 사용하지 않습니다.">
+              가격 집계 근거 미확인 {unavailableRows.length}봉 · 이동평균·볼린저밴드·RSI 계산에서 제외
             </span>
           ) : null}
           {hasKrDailyView ? (
@@ -1467,7 +1468,25 @@ function DeskChartPanelImpl({
         style={{ flex: 1, position: "relative" }}
       >
         <div
-          ref={containerRef} onWheel={() => { historyArmed.current = true; }} onPointerDown={() => { historyArmed.current = true; }}
+          ref={containerRef}
+          onPointerDownCapture={() => { historyArmed.current = true; }}
+          onPointerUpCapture={() => {
+            const range = chartRef.current?.timeScale().getVisibleLogicalRange();
+            if (historyArmed.current && range && range.from < 5) {
+              historyArmed.current = false;
+              requestOlderRef.current();
+            }
+          }}
+          onWheelCapture={() => {
+            historyArmed.current = true;
+            // An already fitted chart may not emit a range change at its fixed
+            // left edge. Still honor the user's attempt to see older bars.
+            const range = chartRef.current?.timeScale().getVisibleLogicalRange();
+            if (range && range.from < 5) {
+              historyArmed.current = false;
+              requestOlderRef.current();
+            }
+          }}
           data-desk-chart-canvas=""
           style={{ position: "absolute", inset: 0 }}
         />

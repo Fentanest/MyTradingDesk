@@ -141,7 +141,7 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
 
     const globalRail = page.getByRole("navigation", { name: "전역 주요 화면" });
     await expect(globalRail).toBeVisible();
-    await expect(globalRail.locator("[data-nav-id]")).toHaveCount(12);
+    await expect(globalRail.locator("[data-nav-id]")).toHaveCount(13);
     await expect(page.locator(".ds-mobile-nav")).toHaveCount(0);
 
     const originalUrl = page.url();
@@ -497,4 +497,33 @@ test("U10 모바일 실제 단일가 문구·20행·32px·scroll delta", async (
     await expectNoPageOverflow(page);
     await testInfo.attach(`auction-${phase}`, { body: JSON.stringify(measurement), contentType: "application/json" });
   }
+});
+
+
+test("WTS-FIX2 미장 모바일 도구줄과 백테스트 메뉴를 조작한다", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "모바일 상세 화면 검증");
+  await page.setViewportSize({ width: 390, height: 1100 });
+  await page.goto(`${gateway}/trading/markets/overseas-stock`, { waitUntil: "domcontentloaded" });
+  await openFirstSymbol(page);
+  for (const period of ["D", "W", "M", "Y"]) {
+    const button = page.locator(`[data-desk-timeframe-option="${period}"]`);
+    await expect(button).toBeVisible();
+    const box = await button.boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+    await button.click();
+  }
+  const bars = page.getByRole("spinbutton", { name: "최근 N봉만 표시" });
+  await expect(bars).toBeVisible();
+  await bars.fill("30");
+  await bars.press("Enter");
+  await expectNoPageOverflow(page);
+  const link = page.getByRole("link", { name: "백테스트", exact: true });
+  await expect(link).toHaveAttribute("href", "http://10.20.10.229:8081/backtest/");
+  await page.screenshot({ path: process.env.WTS_CHART_MOBILE_SHOT ?? "test-results/wts-fix2-chart-mobile.png" });
+  await page.route("http://10.20.10.229:8081/backtest/", route => route.fulfill({
+    contentType: "text/html", body: "<html lang='ko'><body>백테스트 연결 확인</body></html>",
+  }));
+  await link.click();
+  await expect(page).toHaveURL("http://10.20.10.229:8081/backtest/");
 });

@@ -116,7 +116,7 @@ test.describe("정식 보드 모바일 재설계", () => {
       waitUntil: "domcontentloaded",
     });
     const nav = page.getByRole("navigation", { name: "전역 주요 화면" });
-    await expect(nav.locator("[data-nav-id]")).toHaveCount(12);
+    await expect(nav.locator("[data-nav-id]")).toHaveCount(13);
     await nav.getByRole("link", { name: "국내 주식 데스크", exact: true }).click();
     await expect(page).toHaveURL(`${gateway}/trading/markets`);
     await page.goBack();

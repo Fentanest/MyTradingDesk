@@ -91,7 +91,7 @@ export function DeskIntradayPanel({
   const points = tab === "live" ? data?.points : data?.recorded?.[pickedDate];
   const { tip, containerWidth, onPointerDown, onPointerMove, onLeave } = useChartTooltip(points?.length ?? 0);
   const clock = (ts: number) => new Intl.DateTimeFormat("ko-KR", {
-    timeZone: presentation.id === "us" ? "America/New_York" : "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    timeZone: presentation.id === "us" ? "America/New_York" : "Asia/Seoul", ...(presentation.id === "us" ? { month: "2-digit" as const, day: "2-digit" as const } : {}), hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).format(new Date(ts * 1000)) + (presentation.id === "us" ? " ET" : " KST");
   const prevClose = data?.prevClose;
   const vwap = data?.vwap;
@@ -110,7 +110,7 @@ export function DeskIntradayPanel({
       </div>
       {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm">{data.today.tradingDate} · {presentation.id === "us"
         ? points?.length
-          ? unconfirmedCount > 0 ? "일부 봉의 거래 시간 미확인" : "전 세션 · 수신된 구간 표시"
+          ? unconfirmedCount > 0 ? "전 세션 · 세션 구분 확인 전인 봉 포함" : "전 세션 · 수신된 구간 표시"
           : "아직 수신된 3분봉이 없습니다."
         : data.today.coverage === "complete" ? "현재까지 확인" : data.today.coverage === "partial" ? "부분 기준" : "확인 불가"}{status.reason && (presentation.id !== "us" || status.phase === "failed") ? ` · ${deskUserReason(status.reason)}` : ""}</span>}
       <div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -127,8 +127,8 @@ export function DeskIntradayPanel({
           <button onClick={() => setTab("live")} className="ds-btn ds-btn--sm ds-btn--ghost">기록 종료</button>
         )}
         {unconfirmedCount > 0 ? (
-          <span className="ds-badge ds-badge--warning" data-desk-intraday-unconfirmed="" title="가중평균 미포함">
-            거래 시간 미확인 {unconfirmedCount}점
+          <span className="ds-badge ds-badge--warning" data-desk-intraday-unconfirmed="" title="시각과 가격은 수신했으나 거래 세션 구분이 확인되지 않은 봉입니다. 거래량 가중평균 계산에서 제외합니다.">
+            세션 구분 확인 전 {unconfirmedCount}봉
           </span>
         ) : null}
         {/* 등락 배지는 전일종가와 마지막 값이 **둘 다** 있을 때만 — 하나라도
@@ -286,7 +286,7 @@ export function DeskIntradayPanel({
           })()}
           {epochWindow && points.map((point, i) => point.attribution === "unconfirmed" || plot.singles.includes(i) ? (
             <span key={i} data-testid={point.attribution === "unconfirmed" ? "today-unconfirmed" : "today-single"}
-              title={`${point.t} · ${presentation.price(point.value)}${point.attribution === "unconfirmed" ? " · 거래 시간 미확인" : ""}`}
+              title={`${point.t} · ${presentation.price(point.value)}${point.attribution === "unconfirmed" ? " · 세션 구분 확인 전 · 거래량 가중평균 계산에서 제외" : ""}`}
               style={{ position: "absolute", left: `${x(i)}%`, top: `${y(point.value)}%`, width: 4, height: 4, borderRadius: "50%", transform: "translate(-50%, -50%)", background: point.attribution === "unconfirmed" ? "var(--ds-warning)" : stroke }} />
           ) : null)}
         </div>
@@ -300,7 +300,7 @@ export function DeskIntradayPanel({
           /* 오늘 3분봉에는 거래량이 있으므로 실제 값만 막대로 그린다. */
           <div style={{ display: epochWindow ? "block" : "flex", position: "relative", alignItems: "flex-end", gap: 1, height: 40 }}>
             {points.map((p, i) => (
-              p.volume == null ? null : <div key={i} className={epochWindow ? p.stale ? "ds-today-volume--stale" : "ds-today-volume--fresh" : undefined} data-testid="today-volume" data-today-bar-stale={epochWindow ? p.stale ? "true" : "false" : undefined} data-ts={p.ts} title={`${p.t} · ${presentation.qty(p.volume)}주${p.attribution === "unconfirmed" ? " · 거래 시간 미확인" : ""}${p.stale ? ` · 오래된 분봉${p.sourceAcquiredAt ? ` · 취득 ${p.sourceAcquiredAt}` : ""}` : ""}`}
+              p.volume == null ? null : <div key={i} className={epochWindow ? p.stale ? "ds-today-volume--stale" : "ds-today-volume--fresh" : undefined} data-testid="today-volume" data-today-bar-stale={epochWindow ? p.stale ? "true" : "false" : undefined} data-ts={p.ts} title={`${p.t} · ${presentation.qty(p.volume)}주${p.attribution === "unconfirmed" ? " · 세션 구분 확인 전 · 거래량 가중평균 계산에서 제외" : ""}${p.stale ? ` · 오래된 분봉${p.sourceAcquiredAt ? ` · 취득 ${p.sourceAcquiredAt}` : ""}` : ""}`}
                    style={{
                      ...(epochWindow ? { position: "absolute", left: `${x(i)}%`, bottom: 0, ...intradayVolumeBarWidth(p, epochWindow.startTs!, epochWindow.endTs!) } : { flex: 1 }),
                      height: `${epochWindow ? (p.volume / maxVol) * 100 : Math.max(4, (p.volume / maxVol) * 100)}%`,

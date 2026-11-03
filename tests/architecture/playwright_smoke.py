@@ -129,7 +129,7 @@ def test_mobile_specs_cover_navigation_layout_and_overflow_contracts():
     assert "toBeDisabled()" in desks
     assert 'name: "전역 주요 화면"' in desks
     # Phase-3가 추가한 system-status와 portfolio를 포함한 전역 registry 12면이 정본이다.
-    assert 'toHaveCount(12)' in desks
+    assert 'toHaveCount(13)' in desks
     assert 'page.locator(".ds-mobile-nav")' in desks
     assert 'getByTestId("desk-mobile-cta")' in desks
     # 모바일도 미장 세션 상태를 표시하고, 세션 영역과 페이지의 가로 넘침을 막는다.
