@@ -195,7 +195,6 @@ def _entry_to_post(entry: ET.Element) -> dict:
     }
 
 
-_COMBINED_RSS = "https://www.reddit.com/search.rss?{qs}"
 _CACHE_TTL_SECONDS = 1200.0
 _EMPTY_CACHE_TTL_SECONDS = 120.0  # 응답은 왔지만 글이 없을 때는 짧게
 _combined_cache: dict[tuple, tuple[float, dict[str, list[dict]]]] = {}
@@ -205,11 +204,11 @@ _combined_lock = threading.Lock()
 def _fetch_combined_rss(
     ticker: str, subs: tuple[str, ...], limit_per_sub: int, timeout: float
 ) -> dict[str, list[dict]]:
-    """한 번의 검색으로 세 서브레딧을 함께 가져온다.
+    """한 번의 요청(``r/a+b+c/search.rss``)으로 세 서브레딧을 함께 가져온다(TradingAgents 트윈과 같은 형태).
 
     Reddit 공개 RSS 는 IP 당 요청 예산이 작아 서브레딧마다 따로 부르면(종목당 3건)
     두 번째부터 429 가 났다(2026-11-03 실측, 운영 수집 로그 연속 429 → 화면 0건).
-    ``q=T (subreddit:a OR subreddit:b …)`` 한 건이면 200 이고, 항목의 category 로
+    한 건이면 200 이고, 항목의 category 로
     서브레딧을 나눈다. 성공 결과는 20분 캐시하고 호출은 직렬화한다.
     """
     key = (ticker, subs, limit_per_sub)
@@ -219,12 +218,10 @@ def _fetch_combined_rss(
             _CACHE_TTL_SECONDS if any(hit[1].values()) else _EMPTY_CACHE_TTL_SECONDS
         ):
             return hit[1]
-        query = f"{ticker} ({' OR '.join(f'subreddit:{sub}' for sub in subs)})"
-        qs = urlencode(
-            {"q": query, "sort": "new", "t": "week", "limit": min(100, limit_per_sub * len(subs) * 3)}
-        )
+        qs = _search_qs(ticker, min(100, limit_per_sub * len(subs) * 3))
+        url = _RSS.format(sub="+".join(subs), qs=qs)
         try:
-            with urlopen(Request(_COMBINED_RSS.format(qs=qs), headers={"User-Agent": _UA}), timeout=timeout) as resp:
+            with urlopen(Request(url, headers={"User-Agent": _UA}), timeout=timeout) as resp:
                 root = ET.fromstring(resp.read())
         except (OSError, http.client.HTTPException, ET.ParseError) as exc:
             logger.warning("Reddit combined RSS fetch failed for %s: %s", ticker, exc)

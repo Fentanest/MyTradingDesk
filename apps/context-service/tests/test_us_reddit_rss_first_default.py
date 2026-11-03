@@ -32,7 +32,7 @@ def test_one_combined_request_for_all_subreddits(monkeypatch):
     )
 
     assert len(urls) == 1
-    assert "subreddit%3Astocks" in urls[0] and "subreddit%3Ainvesting" in urls[0]
+    assert "/r/wallstreetbets+stocks+investing/search.rss" in urls[0]
 
 
 def test_identified_user_agent_replaces_the_browser_spoof(monkeypatch):

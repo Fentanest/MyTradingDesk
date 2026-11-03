@@ -1127,6 +1127,14 @@ function DeskChartPanelImpl({
   const chg = last && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
   const num = (v: number | undefined) => (v == null ? "―" : presentation.price(v));
+  // U2: 주기를 바꿔도 같은 시점의 현재가는 하나여야 한다. 일·주·월·년봉의 진행 중(미확정)
+  // 봉은 서버 집계가 폴 시점에 멈춰 있어 1분봉·목록 현재가와 어긋났다 — 헤더 readout
+  // 에서만 종가를 실시간 현재가로 맞추고 고/저는 현재가까지 넓힌다(캔들 자체는 그대로).
+  const periodLive = !liveOk && liveOkPrice && livePrice != null && last != null &&
+    last.unsettled === true && ["D", "W", "M", "Y"].includes(timeframe);
+  const readoutBar = last && periodLive && livePrice != null
+    ? { ...last, close: livePrice, high: Math.max(last.high, livePrice), low: Math.min(last.low, livePrice) }
+    : last;
   // R35-02: empty = nothing rendered. A today-cell slot without any official
   // row is drawn; the missing official history is its own notice.
   const { chartEmpty: staticChartEmpty, officialHistoryEmpty } = deskChartEmptyState(formingRender);
@@ -1274,7 +1282,7 @@ function DeskChartPanelImpl({
             {axisText}
           </span>
           <span ref={liveHeaderRef} data-desk-chart-close="" style={{ fontSize: 12, color: readoutColor, fontVariantNumeric: "tabular-nums" }}>
-            시 {num(last?.open)} · 고 {num(last?.high)} · 저 {num(last?.low)} · 종 {num(last?.close)}
+            시 {num(readoutBar?.open)} · 고 {num(readoutBar?.high)} · 저 {num(readoutBar?.low)} · 종 {num(readoutBar?.close)}
           </span>
           {/* 적재 범위 — 실 데스크는 DB 캔들스토어에서 과거 전체를 받아 온다.
               몇 봉이 실려 있는지 보이지 않으면 "과거가 있는지" 확인이 안 된다. */}
