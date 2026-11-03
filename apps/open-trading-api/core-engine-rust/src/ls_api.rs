@@ -656,6 +656,28 @@ pub(crate) async fn ls_members(
     ))
 }
 
+/// KIS 회원사 마스터(memcode.mst)를 이름 선택 목록으로 내린다.
+pub(crate) async fn ls_member_master(
+    State(state): State<Arc<EngineState>>,
+) -> Result<Json<Value>, LsApiError> {
+    use base64::Engine;
+    let master = wts_kis(&state, "MEMCODE", &[]).await?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value_text(&master, "master_bytes"))
+        .map_err(|_| wts_bad_upstream("invalid KIS member master"))?;
+    let (text, _, invalid) = encoding_rs::EUC_KR.decode(&bytes);
+    if invalid {
+        return Err(wts_bad_upstream("invalid CP949 KIS member master"));
+    }
+    let members: Vec<Value> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| l.len() >= 7 && l.as_bytes()[..5].iter().all(u8::is_ascii_digit))
+        .map(|l| json!({"code": &l[..5], "name": l[5..l.len() - 1].trim(), "foreign": l.ends_with('1')}))
+        .collect();
+    Ok(Json(json!({"members": members})))
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub(crate) struct KisCategoryQuery {
     root: Option<String>,

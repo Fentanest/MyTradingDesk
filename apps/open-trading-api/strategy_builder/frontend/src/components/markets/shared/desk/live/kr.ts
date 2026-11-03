@@ -1103,6 +1103,10 @@ async function fetchFlowBase(code: string, signal?: AbortSignal): Promise<FlowBa
       { label: "외국계 총매수", value: member.foreign_total_buy_qty },
       { label: "외국계 총매도", value: member.foreign_total_sell_qty },
     ];
+    if (member.basis_date && /^\d{8}$/.test(member.basis_date)) {
+      const d = member.basis_date;
+      notes.push(`회원사 ${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)} 거래일 기준`);
+    }
   } else {
     notes.push("회원사 수급 자료 없음");
   }

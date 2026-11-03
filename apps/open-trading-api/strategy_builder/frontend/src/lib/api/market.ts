@@ -163,6 +163,7 @@ export interface MemberSnapshotViewData {
   foreign_total_sell_qty: number | null;
   foreign_buy_ratio?: number | null;
   foreign_sell_ratio?: number | null;
+  basis_date?: string;
   buyers: MemberSnapshotPartyView[];
   sellers: MemberSnapshotPartyView[];
 }

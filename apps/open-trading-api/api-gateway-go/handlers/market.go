@@ -34,6 +34,7 @@ func RegisterMarket(g fiber.Router, d *Deps) {
 
 	g.Get("/investor-flow/:code", marketInvestorFlow(d))
 	g.Get("/investor-rest/:surface", marketKISRestBox(d))
+	g.Get("/member-master", marketMemberMaster(d))
 	g.Get("/short-loan/:code", marketShortLoanLS(d))
 	g.Get("/investor-aggregate-desk", marketInvestorAggregateDesk(d))
 	g.Get("/community-media", marketCommunityMedia())

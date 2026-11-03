@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -203,14 +204,18 @@ func fetchMemberSnapshotViewLS(
 	market string,
 ) (fiber.Map, error) {
 	date := investorHistoryQueryDateKST(time.Now()).Format("20060102")
-	path := "/api/ls/members/" + url.PathEscape(code) +
-		"?from=" + date + "&to=" + date +
-		"&exchange=" + lsExchangeForKISMarket(market)
-	payload, err := fetchCoreLSPayload(d, c, path)
+	payload, err := fetchCoreMembers(d, c, code, market, date)
 	if err != nil {
 		return nil, err
 	}
-
+	basisDate := date
+	// 장 마감 뒤에는 한투 당일 스냅샷이 비므로 마지막 거래일 합산으로 대신한다.
+	if len(asArray(payload["members"])) == 0 && date == time.Now().In(kstZone).Format("20060102") {
+		prev := previousBusinessDateKST(time.Now()).Format("20060102")
+		if fallback, ferr := fetchCoreMembersCached(d, c, code, market, prev); ferr == nil && len(asArray(fallback["members"])) > 0 {
+			payload, basisDate = fallback, prev
+		}
+	}
 	members := make([]map[string]any, 0)
 	for _, item := range asArray(payload["members"]) {
 		if row := asMap(item); row != nil {
@@ -218,7 +223,7 @@ func fetchMemberSnapshotViewLS(
 		}
 	}
 	if len(members) == 0 {
-		return fiber.Map{"source": "kis", "unsupported": parseBoolLoose(payload["unsupported"]), "unavailable": true, "unavailable_reason": payload["unavailable_reason"], "buyers": []fiber.Map{}, "sellers": []fiber.Map{}}, nil
+		return fiber.Map{"basis_date": basisDate, "source": "kis", "unsupported": parseBoolLoose(payload["unsupported"]), "unavailable": true, "unavailable_reason": payload["unavailable_reason"], "buyers": []fiber.Map{}, "sellers": []fiber.Map{}}, nil
 	}
 
 	buildSide := func(qtyKey string) []fiber.Map {
@@ -230,10 +235,14 @@ func fetchMemberSnapshotViewLS(
 			return parseFloat64Loose(left[qtyKey]) > parseFloat64Loose(right[qtyKey])
 		})
 		parties := make([]fiber.Map, 0, 5)
+		seen := map[string]bool{}
 		for _, row := range sorted {
 			qty := lsInt64(row[qtyKey])
-			if qty <= 0 {
+			// 99999 는 외국계 합계 줄이라 개별 회원사 순위에서 뺀다.
+			if code := asString(row["member_code"]); qty <= 0 || code == "99999" || seen[code] {
 				continue
+			} else {
+				seen[code] = true
 			}
 			parties = append(parties, fiber.Map{
 				"code":    asString(row["member_code"]),
@@ -256,7 +265,7 @@ func fetchMemberSnapshotViewLS(
 		foreignNet = int64(math.Round(buyTotal)) - int64(math.Round(sellTotal))
 	}
 	return fiber.Map{
-		"source": "kis", "tr": "FHKST01010600", "snapshot_scope": "current", "unavailable_reason": payload["unavailable_reason"],
+		"source": "kis", "tr": "FHKST01010600", "snapshot_scope": "current", "basis_date": basisDate, "unavailable_reason": payload["unavailable_reason"],
 		"foreign_net_qty":       foreignNet,
 		"foreign_total_buy_qty": payload["foreign_buy_total"], "foreign_total_sell_qty": payload["foreign_sell_total"],
 		"foreign_buy_ratio": payload["foreign_buy_ratio"], "foreign_sell_ratio": payload["foreign_sell_ratio"],
@@ -273,4 +282,36 @@ func parseBoolLoose(value any) bool {
 	default:
 		return false
 	}
+}
+
+func fetchCoreMembers(d *Deps, c *fiber.Ctx, code, market, date string) (map[string]any, error) {
+	return fetchCoreLSPayload(d, c, "/api/ls/members/"+url.PathEscape(code)+
+		"?from="+date+"&to="+date+"&exchange="+lsExchangeForKISMarket(market))
+}
+
+// 과거 거래일 합산은 회원사 수십 곳을 한투에 하나씩 묻느라 20초 넘게 걸린다.
+// 확정된 과거 값이라 하루 동안 종목·날짜별로 재사용한다.
+var (
+	memberDayCacheMu sync.Mutex
+	memberDayCache   = map[string]struct {
+		at      time.Time
+		payload map[string]any
+	}{}
+)
+
+func fetchCoreMembersCached(d *Deps, c *fiber.Ctx, code, market, date string) (map[string]any, error) {
+	key := code + "|" + market + "|" + date
+	memberDayCacheMu.Lock()
+	defer memberDayCacheMu.Unlock()
+	if hit, ok := memberDayCache[key]; ok && time.Since(hit.at) < 24*time.Hour {
+		return hit.payload, nil
+	}
+	payload, err := fetchCoreMembers(d, c, code, market, date)
+	if err == nil && len(asArray(payload["members"])) > 0 {
+		memberDayCache[key] = struct {
+			at      time.Time
+			payload map[string]any
+		}{time.Now(), payload}
+	}
+	return payload, err
 }

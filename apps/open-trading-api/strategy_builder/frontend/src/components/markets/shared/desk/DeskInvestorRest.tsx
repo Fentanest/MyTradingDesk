@@ -148,31 +148,49 @@ function InvestorRestCard({ surface, title, query, theme, enabled }: { surface: 
     const inputRequired = memberInputMissing && data;
     return <DeskEmptyCard title={title} subject={title} rows={3} badge={inputRequired ? "입력 필요" : undefined} status={{
       phase: inputRequired ? "unsupported" : queryFailed ? "failed" : !data ? "pending" : noResults ? "live" : "unsupported",
-      reason: inputRequired ? "회원사 코드와 조회 기간을 입력해 주세요."
+      reason: inputRequired ? "회원사와 조회 기간을 선택해 주세요."
         : queryFailed ? "잠시 후 다시 시도해 주세요."
         : noResults ? "조회된 자료가 없습니다." : "선택한 시장은 제공되지 않는 자료입니다.",
     }} />;
   }
   return <InvestorRestResult surface={surface} title={title} data={data!} theme={theme} />;
 }
+interface MemberOption { code: string; name: string; foreign: boolean }
+// KST 기준 yyyy-mm-dd (달력 초기값·최대값).
+function kstDay(offsetDays = 0): string {
+  const t = new Date(Date.now() + 9 * 3600_000 + offsetDays * 86_400_000);
+  return t.toISOString().slice(0, 10);
+}
 export function DeskInvestorRest({ code, session, theme, active = true }: { code: string; session: string; theme: ThemeName; active?: boolean }) {
   const [market, setMarket] = useState("kospi");
+  const [members, setMembers] = useState<MemberOption[]>([]);
   const [member, setMember] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [filters, setFilters] = useState({ member: "", from: "", to: "" });
+  const [from, setFrom] = useState(() => kstDay(-7));
+  const [to, setTo] = useState(() => kstDay());
   const exchange = session === "NX" ? "NX" : session === "UN" ? "UN" : "J";
-  const query = new URLSearchParams({ code, exchange, market, ...filters }).toString();
+  const range = from && to && from <= to;
+  const query = new URLSearchParams({ code, exchange, market, member, from: range ? from.replaceAll("-", "") : "", to: range ? to.replaceAll("-", "") : "" }).toString();
+  useEffect(() => {
+    if (!active || members.length > 0) return;
+    const abort = new AbortController();
+    apiGet<{ data?: { members?: MemberOption[] } }>("/api/domestic-stock/quote/member-master", { signal: abort.signal })
+      .then((r) => setMembers(r.data?.members ?? []))
+      .catch(() => undefined);
+    return () => abort.abort();
+  }, [active, members.length]);
   return <div className="ds-stack">
-    <form className="ds-card ds-row" style={{ flexWrap: "wrap" }} onSubmit={(e) => { e.preventDefault(); setFilters({ member, from: from.replaceAll("-", ""), to: to.replaceAll("-", "") }); }}>
+    <div className="ds-card ds-row" style={{ flexWrap: "wrap" }}>
       <label>시장 <select value={market} onChange={(e) => setMarket(e.target.value)}><option value="kospi">코스피</option><option value="kosdaq">코스닥</option></select></label>
       <span className="ds-caption">{code} · {exchange === "J" ? "KRX" : exchange === "NX" ? "NXT" : "통합"}</span>
-      <label>회원사 <input inputMode="numeric" pattern="[0-9]{5}" maxLength={5} value={member} onChange={(e) => setMember(e.target.value)} placeholder="회원사 코드 5자리" /></label>
-      <label>조회 시작일 <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-      <label>조회 종료일 <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-      <button type="submit" className="ds-button">조건 적용</button>
-      <p className="ds-caption">회원사별 조회는 회원사 코드와 시작일·종료일이 필요합니다. 일별 조회의 기준일은 시작일이며, 비워 두면 오늘부터 조회합니다.</p>
-    </form>
+      <label>회원사 <select value={member} onChange={(e) => setMember(e.target.value)}>
+        <option value="">{members.length ? "회원사 선택" : "회원사 목록 불러오는 중"}</option>
+        {members.map((m) => <option key={m.code} value={m.code}>{m.name}{m.foreign ? " (외국계)" : ""}</option>)}
+      </select></label>
+      <label>시작일 <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} /></label>
+      <label>종료일 <input type="date" value={to} min={from || undefined} max={kstDay()} onChange={(e) => setTo(e.target.value)} /></label>
+      <details><summary className="ds-caption">조회 안내</summary>
+        <p className="ds-caption">회원사와 기간을 고르면 바로 조회합니다. 일별 조회의 기준일은 시작일입니다.</p></details>
+    </div>
     {investorRestCardsFor(exchange).map(([surface, title]) => <InvestorRestCard key={`${surface}|${query}`} surface={surface} title={title} query={query} theme={theme} enabled={active} />)}
   </div>;
 }
