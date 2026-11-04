@@ -21,6 +21,15 @@ const historyPageDeadlineHeader = "X-MTD-History-Page-Deadline-Ms"
 
 var historyPageExpired = errors.New("history_page_expired")
 
+// Core consumes the code, not the display message rewritten by the public
+// error middleware. Keep the exact page binding even when no broker send ran.
+func historyPageExpiry(c *fiber.Ctx, deadline string) error {
+	c.Set(historyPageDeadlineHeader, deadline)
+	return c.Status(fiber.StatusRequestTimeout).JSON(httpErrorEnvelope{
+		Code: historyPageExpired.Error(), Message: "조회 시간 종료", Details: nil,
+	})
+}
+
 func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		entry, controlErr := internalMinute(c)
@@ -51,8 +60,7 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 			callContext, cancel = context.WithDeadlineCause(callContext, time.UnixMilli(ms).Add(-250*time.Millisecond), historyPageExpired)
 			defer cancel()
 			if errors.Is(context.Cause(callContext), historyPageExpired) {
-				c.Set(historyPageDeadlineHeader, value)
-				return errJSON(c, 408, historyPageExpired.Error())
+				return historyPageExpiry(c, value)
 			}
 		}
 		symbol, axis, period := c.Params("symbol"), c.Query("axis"), c.Query("period")
@@ -110,8 +118,7 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 		raw, _, err := d.KIS.CallWithHeadersLimitBeforeSend(auth.WithKISOrigin(callContext, "history_cache"), "default", "prod", http.MethodGet, path, tr, q, nil, nil, 1, callContext.Err)
 		if err != nil {
 			if errors.Is(context.Cause(callContext), historyPageExpired) {
-				c.Set(historyPageDeadlineHeader, string(pageDeadline[0]))
-				return errJSON(c, 408, historyPageExpired.Error())
+				return historyPageExpiry(c, string(pageDeadline[0]))
 			}
 			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history query failed")
 		}

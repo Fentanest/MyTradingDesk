@@ -240,7 +240,9 @@ impl BrokerProvider {
                     .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()) == Some(deadline_ms);
             if bound_expiry {
                 let value: Value = response.json().await.map_err(|error| local_failure(error, Failure::invalid()))?;
-                if value["message"] == "history_page_expired"
+                // Public error middleware translates messages. The machine code
+                // survives it; accept the old message during a rolling upgrade.
+                if (value["code"] == "history_page_expired" || value["message"] == "history_page_expired")
                     && Utc::now().timestamp_millis() >= deadline_ms - 250 {
                     return Err(PageFailure::ConsumerExpired);
                 }

@@ -49,6 +49,7 @@ func TestW9HistoryPageDeadlineCancelsLeaseWaitAndTransport(t *testing.T) {
 	}))
 	defer server.Close()
 	app := fiber.New()
+	app.Use(StandardizeHTTPErrors)
 	owner := auth.NewManagerWithTokenCache(&config.Config{MyApp: "w9-page-fixture", MySec: "fixture", ProdUrl: server.URL}, t.TempDir()+"/tokens")
 	RegisterWTSHistory(app.Group("/internal/candle-ingestion"), &Deps{KIS: kis.NewClient(owner)})
 	request := func(symbol string) *http.Request {
@@ -70,10 +71,10 @@ func TestW9HistoryPageDeadlineCancelsLeaseWaitAndTransport(t *testing.T) {
 		if res.StatusCode != status {
 			t.Errorf("status=%d want=%d body=%v", res.StatusCode, status, payload)
 		}
-		if expired && (payload["message"] != "history_page_expired" || res.Header.Get(historyPageDeadlineHeader) != req.Header.Get(historyPageDeadlineHeader)) {
+		if expired && (payload["code"] != "history_page_expired" || payload["message"] != "조회 시간 종료" || res.Header.Get(historyPageDeadlineHeader) != req.Header.Get(historyPageDeadlineHeader)) {
 			t.Errorf("unbound expiry: %v %v", res.Header, payload)
 		}
-		if !expired && payload["message"] == "history_page_expired" {
+		if !expired && payload["code"] == "history_page_expired" {
 			t.Errorf("misclassified parent/broker failure: %v", payload)
 		}
 	}

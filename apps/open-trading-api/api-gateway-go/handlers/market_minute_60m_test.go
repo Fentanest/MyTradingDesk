@@ -57,3 +57,40 @@ func TestMinute60UsesCorePeriodCacheAndKeepsHealthGate(t *testing.T) {
 		})
 	}
 }
+
+func TestMinute60PartialDisplayRequiresClosedBucketProof(t *testing.T) {
+	for _, health := range []string{"gap", "unverified", "query_failed"} {
+		t.Run(health, func(t *testing.T) {
+			ts := time.Date(2026, 10, 21, 8, 0, 0, 0, kstZone).Unix()
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var in struct {
+					Key  chartCacheKey `json:"key"`
+					AsOf string        `json:"as_of"`
+				}
+				if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+					t.Error(err)
+					return
+				}
+				forming := p3cBar(ts+3*3600, 40, "Forming")
+				forming.CurrentBar = true
+				_ = json.NewEncoder(w).Encode(chartCacheResponse{
+					Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: health, Verified: health == "gap",
+					Bars:       []chartCacheBar{p3cBar(ts, 10, "Closed"), p3cBar(ts+3600, 20, "Closed"), p3cBar(ts+2*3600, 30, "Closed"), forming},
+					Continuity: []chartCacheContinuity{{Ts: ts, State: "healthy"}, {Ts: ts + 3600, State: "gap"}},
+				})
+			}))
+			defer core.Close()
+			bars, failure, facts := fetchStoreMinuteCandles(p3cPinnedDeps(core.URL), "035420", "unified", "60m", 400, "20261021", "20261021")
+			if failure != "" {
+				t.Fatal(failure)
+			}
+			if health == "gap" {
+				if len(bars) != 1 || bars[0].Ts != ts || bars[0].V != 10 || bars[0].Finality != "final" || facts.EmptyReason != "일부 데이터 없음" || facts.ProviderErrorClass != "gap" || facts.CurrentBarTs != nil {
+					t.Fatalf("partial display lost proof/state: bars=%+v facts=%+v", bars, facts)
+				}
+			} else if len(bars) != 0 {
+				t.Fatalf("unverified/failed series leaked bars: %+v", bars)
+			}
+		})
+	}
+}

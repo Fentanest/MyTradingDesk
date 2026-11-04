@@ -117,7 +117,9 @@ async fn consumer_daily_expiry_saves_progress_and_resumes(local_timeout: bool) {
                         unreachable!();
                     }
                     tokio::time::sleep(Duration::from_millis((ms - 250 - Utc::now().timestamp_millis()).max(0) as u64)).await;
-                    return (StatusCode::REQUEST_TIMEOUT, [(HEADER, deadline)], Json(json!({"message":"history_page_expired"}))).into_response();
+                    // Wire body after the real gateway error middleware. Core
+                    // must retain progress without relying on display wording.
+                    return (StatusCode::REQUEST_TIMEOUT, [(HEADER, deadline)], Json(json!({"code":"history_page_expired", "message":"조회 시간 종료", "details":null}))).into_response();
                 }
                 Json(json!({"rt_cd":"0", "output2":rows})).into_response()
             }

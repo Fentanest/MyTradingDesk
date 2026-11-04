@@ -1344,6 +1344,11 @@ function DeskChartPanelImpl({
               }[persistenceCoverage.status]}
             </span>
           ) : null}
+          {intraday && candleAuthority?.providerErrorClass === "gap" && rows.length > 0 ? (
+            <span data-desk-chart-partial="" className="ds-badge ds-badge--warning">
+              일부 구간 자료 없음
+            </span>
+          ) : null}
           {candleAuthority?.state === "missing_retryable" ? (
             <span data-desk-chart-degraded="" className="ds-badge ds-badge--warning">
               차트 데이터 다시 확인 중
