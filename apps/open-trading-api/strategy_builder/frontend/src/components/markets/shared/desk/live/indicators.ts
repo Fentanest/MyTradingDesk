@@ -112,25 +112,24 @@ export function buildDeskIndicatorsWithGaps(
       }
     }
   };
+  const excluded = (row: DeskCandle | undefined) => row != null && (
+    row.estimate != null || row.attribution === "unconfirmed" ||
+    (row.evidenceState != null && row.evidenceState !== "final" && row.evidenceState !== "forming")
+  );
   for (let index = 0; index <= candles.length; index++) {
     const current = candles[index];
     const previous = candles[index - 1];
     const breakHere =
       index === candles.length ||
-      current?.attribution === "unconfirmed" ||
-      (current?.evidenceState != null && current.evidenceState !== "final" && current.evidenceState !== "forming") ||
+      excluded(current) ||
       (previous != null && (
-        previous.attribution === "unconfirmed" ||
-        (previous.evidenceState != null && previous.evidenceState !== "final" && previous.evidenceState !== "forming") ||
+        excluded(previous) ||
         !(expectedSpanSeconds > 0) ||
         current.time - previous.time !== expectedSpanSeconds
       ));
     if (!breakHere) continue;
     flush(index);
-    start = current?.attribution === "unconfirmed" ||
-      (current?.evidenceState != null && current.evidenceState !== "final" && current.evidenceState !== "forming")
-      ? index + 1
-      : index;
+    start = excluded(current) ? index + 1 : index;
   }
   return out;
 }

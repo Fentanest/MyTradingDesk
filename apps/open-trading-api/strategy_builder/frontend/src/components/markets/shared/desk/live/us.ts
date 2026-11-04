@@ -89,15 +89,13 @@ import {
   type UsSessionCode,
 } from "@/components/markets/shared/us-session";
 import type { DeskCandle, DeskOrder } from "../types";
-import { normalizeCandleSeries } from "./candles";
+import { normalizeCandleAuthority, normalizeChartCandles, projectMinuteDisplay } from "./chart-projection";
 import { fetchContextCommunity } from "./community";
 import { fetchContextFinancials } from "./financials";
 import { fetchContextHeadlines } from "./headlines";
 import { fetchContextStockInfo } from "./stock-info";
-import {
-  buildDeskIndicators,
-  buildDeskIndicatorsWithGaps,
-} from "./indicators";
+import { buildDeskIndicators } from "./indicators";
+import { minuteDisplayGridExact } from "./minute-display-candles";
 // 국장과 **같은 문형**을 쓴다 — 같은 사실을 시장마다 다른 문장으로 말하지 않는다.
 import { emptySeriesNote, seriesAxisLabel } from "./series-empty";
 import {
@@ -129,7 +127,6 @@ import {
   type DeskIntradayHistoryResult,
 } from "./types";
 import { sessionFormingFromServer } from "./session-forming";
-import { minuteDisplayArrays, minuteDisplayGridExact } from "./minute-display-candles";
 import {
   SESSION_FORMING_CONTRACT,
   sessionFormingCacheUsable,
@@ -638,30 +635,19 @@ export function toDeskCandles(
       };
     })
     .filter((candle): candle is DeskCandle => candle !== null && candle.close > 0);
-  return normalizeCandleSeries(
+  return normalizeChartCandles(
     [...base, ...receiptOnly],
   );
 }
 
 function candleAuthority(series: OverseasLsChartSeries) {
   return {
-    state: series.currentBarState,
-    currentBarTs: series.currentBarTs,
-    expectedBucket: series.expectedBucket ?? "",
-    stateAsOf: series.stateAsOf ?? "",
-    retryAt: series.retryAt ?? "",
-    source: series.currentBarSource ?? "",
-    tradingDate: series.tradingDate ?? "",
-    expectedSourceAxis: series.expectedSourceAxis ?? "",
-    liveLegOutcome: series.liveLegOutcome,
-    liveLegRows: series.liveLegRows,
-    skippedReason: series.skippedReason ?? "",
-    providerErrorClass: series.providerErrorClass ?? "",
-    providerErrorMessage: series.providerErrorMessage ?? "",
-    finality: series.currentBarFinality ?? "",
+    ...normalizeCandleAuthority({ ...series, state: series.currentBarState,
+      currentBarTs: series.currentBarTs, source: series.currentBarSource,
+      finality: series.currentBarFinality }),
     providerFinality: series.providerFinality ?? "unknown",
     providerCapturedAt: series.providerCapturedAt ?? "",
-  } as const;
+  };
 }
 
 /**
@@ -932,13 +918,9 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       series.deskChartReason,
       true,
     );
-    const { official, display, indicators } = minuteDisplayGridExact(minutes)
-      ? minuteDisplayArrays(realMinutes, series.deskChart?.apiObservation, minutes)
-      : {
-          official: realMinutes,
-          display: realMinutes,
-          indicators: buildDeskIndicatorsWithGaps(realMinutes, minutes * 60),
-        };
+    const { official, display, indicators } = projectMinuteDisplay({
+      rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
+    });
     const inferred = display.filter(row => row.estimate === "no_trade_display").length;
     const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
     if (inferred || mixed) notes.push(`표시용 ${inferred}봉 · 표시용 분봉 포함 ${mixed}봉 · 계산값`);

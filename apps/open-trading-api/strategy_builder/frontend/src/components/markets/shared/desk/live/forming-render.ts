@@ -1,3 +1,4 @@
+import { selectIndicatorBars } from "./chart-projection";
 import { socketTail } from "./api-socket-tail";
 /**
  * N15-R3-5 (F-6) — per-candle render data of the D "today" cell.
@@ -165,12 +166,17 @@ function officialVolume(row: DeskCandle, muted: string): DeskRenderVolume {
 
 /** Last official index with any computed indicator value (null = none). */
 function indicatorBasisIndex(rows: DeskCandle[], indicators?: DeskIndicators | null): number | null {
-  if (!indicators) return rows.length > 0 ? rows.length - 1 : null;
+  const eligible = new Set(selectIndicatorBars(rows));
+  if (!indicators) {
+    const last = rows.findLastIndex(row => eligible.has(row));
+    return last >= 0 ? last : null;
+  }
   const series = [
     indicators.ma5, indicators.ma20, indicators.ma60, indicators.ma120,
     indicators.wma30, indicators.bbUpper, indicators.bbLower, indicators.rsi14,
   ];
   for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (rows[index].estimate === "no_trade_display") continue;
     if (series.some((values) => values[index] != null)) return index;
   }
   return null;

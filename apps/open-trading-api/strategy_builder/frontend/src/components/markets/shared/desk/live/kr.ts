@@ -79,8 +79,7 @@ import {
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
 } from "@/lib/markets/shared/desk-format";
-import { normalizeCandleSeries } from "./candles";
-import { minuteDisplayArrays } from "./minute-display-candles";
+import { normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay } from "./chart-projection";
 import {
   emptySeriesNote,
   seriesAxisLabel,
@@ -506,23 +505,23 @@ function krCandleAuthority(facts: {
   provider_error_message?: string | null;
   current_bar_finality?: "forming" | "provisional" | "final" | null;
 }) {
-  return {
-    ...(facts.displayComplete == null ? {} : { displayComplete: facts.displayComplete }),
-    state: facts.current_bar_state ?? "missing_retryable",
-    currentBarTs: facts.current_bar_ts ?? null,
-    expectedBucket: facts.expected_bucket ?? "",
-    stateAsOf: facts.state_as_of ?? "",
-    retryAt: facts.retry_at ?? "",
-    source: facts.current_bar_source ?? "",
-    tradingDate: facts.trading_date ?? "",
-    expectedSourceAxis: facts.expected_source_axis ?? "",
-    liveLegOutcome: facts.live_leg_outcome ?? "error",
-    liveLegRows: facts.live_leg_rows ?? 0,
-    skippedReason: facts.skipped_reason ?? "",
-    providerErrorClass: facts.provider_error_class ?? "",
-    providerErrorMessage: facts.provider_error_message ?? "",
-    finality: facts.current_bar_finality ?? "",
-  } as const;
+  return normalizeCandleAuthority({
+    displayComplete: facts.displayComplete,
+    state: facts.current_bar_state,
+    currentBarTs: facts.current_bar_ts,
+    expectedBucket: facts.expected_bucket,
+    stateAsOf: facts.state_as_of,
+    retryAt: facts.retry_at,
+    source: facts.current_bar_source,
+    tradingDate: facts.trading_date,
+    expectedSourceAxis: facts.expected_source_axis,
+    liveLegOutcome: facts.live_leg_outcome,
+    liveLegRows: facts.live_leg_rows,
+    skippedReason: facts.skipped_reason,
+    providerErrorClass: facts.provider_error_class,
+    providerErrorMessage: facts.provider_error_message,
+    finality: facts.current_bar_finality,
+  });
 }
 
 /** 다른 탭에서 같은 종목을 볼 수 있다는 안내 — 빈 축 고지의 마지막 절. */
@@ -595,9 +594,8 @@ async function fetchDailyCandles(
           unsettled: bar.unsettled,
           provisional: bar.provisional,
           dailyDisplay: bar.daily_display,
-        }))
-        .filter((c) => c.close > 0);
-      const normalized = normalizeCandleSeries(candles);
+        }));
+      const normalized = normalizeChartCandles(candles);
       if (normalized.length > 0) {
         return {
           candles: normalized,
@@ -709,26 +707,26 @@ async function fetchMinuteCandleSeries(
           volume: bar.v,
           ...(bar.finality === "forming" ? { unsettled: true } : {}),
           finality: bar.finality,
+          evidenceState: bar.finality,
           captureCoverage: bar.capture_coverage,
           origin: bar.source,
-        }))
-        .filter((c) => c.close > 0);
-      const official = normalizeCandleSeries(candles);
+        }));
+      const official = normalizeChartCandles(candles);
       const input = response.minute_display;
-      const arrays = input ? minuteDisplayArrays(input.minutes.map(({ candle, session, trading_date, finality }) => ({
+      const arrays = projectMinuteDisplay({ rows: input ? input.minutes.map(({ candle, session, trading_date, finality }) => ({
         time: candle.ts, open: candle.open, high: candle.high, low: candle.low, close: candle.close, volume: candle.volume,
         displaySession: session, tradingDate: trading_date, attribution: "confirmed", evidenceState: finality,
         finality, ...(finality === "forming" ? { unsettled: true } : {}),
-      })), input, minutes, official, limit) : undefined;
-      const normalized = arrays?.display ?? official;
-      if (normalized.length > 0 || arrays) {
+      })) : official, observation: input, minutes, officialRows: official, limit });
+      const normalized = arrays.display;
+      if (normalized.length > 0 || input) {
         return {
           candles: normalized,
-          officialCandles: arrays?.official,
-          indicators: arrays?.indicators,
+          officialCandles: arrays.official,
+          indicators: arrays.indicators,
           usedMarket: market,
-          staleNote: arrays && !arrays.hasGaps ? undefined : response.empty_reason || axisStaleNote(market, response),
-          authority: krCandleAuthority({ ...response, displayComplete: arrays ? !arrays.hasGaps : undefined }),
+          staleNote: !arrays.hasGaps ? undefined : response.empty_reason || axisStaleNote(market, response),
+          authority: krCandleAuthority({ ...response, displayComplete: input ? !arrays.hasGaps : undefined }),
           evidence: response.intradayEvidence,
           aftermarketSupport: response.aftermarket_support,
           persistenceCoverage: response.persistenceCoverage,
@@ -807,7 +805,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       overlay: {
         candles,
         officialCandles,
-        indicators: indicators ?? buildDeskIndicators(candles),
+        indicators: indicators ?? projectChartIndicators(candles, candles, Number(minuteMatch[1])),
         rsSeries: [],
         rsNote: "분봉 RS 미지원",
         candleAxis: usedMarket,

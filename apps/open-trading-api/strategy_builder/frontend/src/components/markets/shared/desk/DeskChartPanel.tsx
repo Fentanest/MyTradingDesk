@@ -1,7 +1,7 @@
 "use client";
 
 import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
-import { getDeskHistory, DESK_HISTORY_CALENDAR_NOTICE } from "@/lib/api/desk-history";
+import { getDeskHistorySeries, DESK_HISTORY_CALENDAR_NOTICE } from "@/lib/api/desk-history";
 import { normalizeCandleSeries } from "./live/candles";
 
 /**
@@ -47,7 +47,7 @@ import { normalizeCandleSeries } from "./live/candles";
  */
 
 import { krDailyDisplay } from "./live/kr-daily-display";
-import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./live/indicators";
+import { projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
@@ -108,7 +108,7 @@ import {
 } from "./live/chart-bar";
 import { supplyWindowReasonLabel, type OverseasDeskChart } from "@/lib/api/overseas-market";
 import { deskIndicatorSegments } from "./live/indicators";
-import { minuteDisplayIndicators, minuteEstimateTooltip } from "./live/minute-display-candles";
+import { minuteEstimateTooltip } from "./live/minute-display-candles";
 import {
   DESK_SLOT_PENDING,
   DeskSkeleton,
@@ -346,37 +346,40 @@ function DeskChartPanelImpl({
   onRetry?: () => void;
 }) {
   const historyKey = `${presentation.id}:${instrument.code}:${selectedSession}:${timeframe}`;
-  const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; state: string }>({ key: historyKey, rows: [], state: "" });
+  const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; officialRows: DeskCandle[]; state: string }>({ key: historyKey, rows: [], officialRows: [], state: "" });
   const historyRequest = useRef<AbortController | null>(null);
   const requestOlderRef = useRef<() => void>(() => {});
   const historyArmed = useRef(false);
   const priorData = useRef<{ key: string; times: number[] }>({ key: "", times: [] });
-  if (history.key !== historyKey) setHistory({ key: historyKey, rows: [], state: "" });
+  if (history.key !== historyKey) setHistory({ key: historyKey, rows: [], officialRows: [], state: "" });
   useEffect(() => {
     historyArmed.current = false;
     return () => { historyRequest.current?.abort(); historyRequest.current = null; };
   }, [historyKey]);
   const historyRows = useMemo(() => history.key === historyKey ? history.rows : [], [history, historyKey]);
+  const historyOfficialRows = useMemo(() => history.key === historyKey ? history.officialRows : [], [history, historyKey]);
   const combined = useMemo(() => normalizeCandleSeries([...historyRows, ...(candles ?? NO_CANDLES)]), [historyRows, candles]);
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
-  const ind = useMemo(() => rows.some(row => row.estimate) && historyRows.length
-    ? minuteDisplayIndicators(rows.filter(row => !row.estimate), rows, (deskIntervalMinutes(timeframe) ?? 1) * 60)
-    : hasKrDailyView || historyRows.length
-    ? presentation.id === "us" && deskIntervalMinutes(timeframe) != null
-      ? buildDeskIndicatorsWithGaps(rows, deskIntervalMinutes(timeframe)! * 60) : buildDeskIndicators(rows)
-    : indicators ?? NO_INDICATORS, [hasKrDailyView, historyRows.length, rows, indicators, presentation.id, timeframe]);
+  const indicatorInput = useMemo(() => normalizeCandleSeries([
+    ...selectIndicatorBars(historyOfficialRows),
+    ...selectIndicatorBars(officialCandles ?? rows),
+  ]), [historyOfficialRows, officialCandles, rows]);
+  const ind = useMemo(() => hasKrDailyView || historyRows.length
+    ? projectChartIndicators(indicatorInput, rows, deskIntervalMinutes(timeframe))
+    : indicators ?? NO_INDICATORS, [hasKrDailyView, historyRows.length, indicatorInput, rows, indicators, timeframe]);
   useEffect(() => {
     requestOlderRef.current = () => {
       if (historyRequest.current || history.state === "end" || !combined.length) return;
       const abort = new AbortController();
       historyRequest.current = abort;
       setHistory(prev => ({ ...prev, state: "loading" }));
-      void getDeskHistory({ code: instrument.code, market: presentation.id, session: selectedSession,
+      void getDeskHistorySeries({ code: instrument.code, market: presentation.id, session: selectedSession,
         exchange: instrument.exchange, timeframe, before: combined[0].time, beforeTradingDate: combined[0].tradingDate }, { signal: abort.signal })
         .then(older => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
-          rows: normalizeCandleSeries([...older, ...prev.rows]), state: older.length ? "" : "end" })); })
+          rows: normalizeCandleSeries([...older.candles, ...prev.rows]),
+          officialRows: normalizeCandleSeries([...older.officialCandles, ...prev.officialRows]), state: older.candles.length ? "" : "end" })); })
         .catch(error => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
           state: error instanceof Error && error.message === DESK_HISTORY_CALENDAR_NOTICE ? "calendar" : "failed" })); })
         .finally(() => { if (historyRequest.current === abort) historyRequest.current = null; });

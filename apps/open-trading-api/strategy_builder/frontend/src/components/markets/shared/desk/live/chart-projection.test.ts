@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { DeskCandle } from "../types";
+import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
+import { normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
+import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./indicators";
+import { krDeskLiveAdapter } from "./kr";
+
+const row = (time: number, close = 100): DeskCandle => ({ time, open: close, high: close, low: close, close, volume: 2 });
+const sessionRows = (session: string) => [0, 3, 10].map(i => ({ ...row(6000 + i * 60, 100 + i),
+  displaySession: session, tradingDate: "2026-11-04", attribution: "confirmed" as const, evidenceState: "final" as const }));
+const observation = (session: string, complete = true, first: number | null = 6000): MinuteDisplayObservation => ({
+  api_authority_before: 6660, sessions: [{ session, trading_date: "2026-11-04", window_start: 5880,
+    window_end: 6660, first_trade_ts: first, api_authority_before: 6660,
+    complete, pagination_complete: complete, session_start_reached: complete, supply_policy_clear: true, parsing_ok: true }],
+});
+
+test("KR/US session inputs use one projection for sparse, mixed, incomplete and all-empty intervals", () => {
+  for (const minutes of [1, 5]) {
+    for (const complete of [true, false]) {
+      const results = ["UN:regular", "regular"].map(session => projectMinuteDisplay({
+        rows: sessionRows(session), observation: observation(session, complete), minutes,
+      }));
+      const values = (rows: DeskCandle[]) => rows.map(({displaySession, ...bar}) => { void displaySession; return bar; });
+      assert.deepEqual(values(results[0].display), values(results[1].display));
+      assert.deepEqual(results[0].indicators, results[1].indicators);
+      assert.equal(results[0].display.some(r => r.time < 6000 || r.time >= 6660), false);
+      assert.ok(results[0].official.every(r => !r.estimate));
+      if (complete && minutes === 5) {
+        assert.equal(results[0].display[0].estimate, "contains_estimated_minutes");
+        assert.equal(results[0].display[1].estimate, "no_trade_display");
+        assert.equal(results[0].display[0].volume, 4);
+      }
+    }
+  }
+  assert.deepEqual(projectMinuteDisplay({ rows: [], observation: observation("regular", true, null), minutes: 1 }).display, []);
+});
+
+test("history extension keeps official mixed-bucket values and never uses estimates", () => {
+  const official = Array.from({ length: 5 }, (_, i) => row(6000 + i * 300, 100 + i));
+  const display = official.map((bar, i) => i === 4 ? { ...bar, close: 999, estimate: "contains_estimated_minutes" as const } : bar);
+  display.push({ ...row(7500, 999), estimate: "no_trade_display" });
+  const result = projectChartIndicators(official, display, 5);
+  assert.equal(result.ma5[4], 102);
+  assert.equal(result.ma5[5], null);
+  assert.equal(selectIndicatorBars(display).length, 4);
+  assert.equal(buildDeskIndicatorsWithGaps(display, 300).ma5[4], null);
+});
+
+test("gap resets minute windows; contiguous session/date transitions and daily windows keep existing meaning", () => {
+  const rows = Array.from({length: 10}, (_, i) => row(6000 + i * 60, 100 + i));
+  assert.equal(projectChartIndicators(rows, rows, 1).ma5[4], 102);
+  const gap = rows.map((bar, i) => ({ ...bar, time: bar.time + (i >= 5 ? 60 : 0) }));
+  assert.equal(projectChartIndicators(gap, gap, 1).ma5[5], null);
+  assert.equal(projectChartIndicators(gap, gap, 1).ma5[9], 107);
+  const sessions = rows.map((bar, i) => ({...bar, displaySession: i < 5 ? "regular" : "after", tradingDate: i < 5 ? "2026-11-04" : "2026-11-05"}));
+  assert.deepEqual(projectChartIndicators(sessions, sessions, 1), buildDeskIndicators(rows));
+  assert.deepEqual(projectChartIndicators(gap, gap), buildDeskIndicators(gap));
+});
+
+test("shared normalization preserves metadata, last duplicate and authority defaults", () => {
+  const last = {...row(6000), origin: "provider", finality: "forming" as const};
+  assert.deepEqual(normalizeChartCandles([row(6060), row(6000, 1), row(6120, 0), row(NaN), last]), [last, row(6060)]);
+  const authority = normalizeCandleAuthority({ state: "not_expected", finality: "forming", source: "provider", displayComplete: false });
+  assert.equal(authority.displayComplete, false);
+  assert.equal(authority.source, "provider");
+  assert.equal(authority.currentBarTs, null);
+});
+
+test("KR fallback without completion evidence breaks a real gap and preserves its notice", async () => {
+  const previous = globalThis.fetch;
+  const candles = [0,1,2,3,4,6].map(i => ({ ts: 6000 + i*60, o:100, h:101, l:99, c:100, v:2, finality:"final" }));
+  globalThis.fetch = (async () => new Response(JSON.stringify({ source:"history-cache:KIS", period:"1m", candles,
+    provider_error_class:"gap", empty_reason:"일부 데이터 없음", current_bar_state:"not_expected" }), { headers: {"content-type":"application/json"} })) as typeof fetch;
+  try {
+    const patch = await krDeskLiveAdapter.fetchCandles({ code:"005930", session:"UN", timeframe:"1m" });
+    assert.equal(patch.overlay.indicators?.ma5[4], 100);
+    assert.equal(patch.overlay.indicators?.ma5[5], null);
+    assert.equal(patch.overlay.candles?.length, 6);
+    assert.match(patch.partialNote ?? "", /일부 데이터 없음/);
+  } finally { globalThis.fetch = previous; }
+});
