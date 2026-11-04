@@ -85,7 +85,6 @@ pub(super) trait Provider: Send {
 }
 pub(super) struct BrokerProvider {
     pub http: reqwest::Client,
-    pub calendar: Option<Arc<crate::wts_calendar::LiveSnapshot>>,
     pub gateway: String,
     pub coordinator: Option<Client>,
     pub deadline: Option<tokio::time::Instant>,
@@ -263,32 +262,6 @@ impl BrokerProvider {
             Err(_) => Err(Failure::query().into()),
         }
     }
-    fn kis_opening(&self, r: &Request, day: NaiveDate) -> std::result::Result<Option<i64>, Failure> {
-        let venues: &[&str] = match r.key.axis.as_str() {
-            "J" => &["krx"], "UN" => &["krx", "nxt"], _ => &["nxt"],
-        };
-        // Watch-bot ranges may precede the calendar artifact. Keep their existing
-        // contract fallback; absence must not become a new provider failure.
-        let calendar = self.calendar.as_ref().filter(|calendar| venues.iter().all(|venue|
-            calendar.entry("kr", venue, day).is_ok()));
-        if let Some(calendar) = calendar {
-            // The shared slot engine resolves delayed windows and auction print
-            // boundaries; an order-entry start is not the first provider candle.
-            let engine = ExpectationEngine::with_calendar(WtsCalendar(calendar.clone()),
-                &crate::calendar_contract::contract_dir(), 0).map_err(|_| Failure::invalid())?;
-            let live = engine.expected_live_slots(&r.key.axis, day, "1m").map_err(|_| Failure::invalid())?;
-            if live.reason.is_some() { return Err(Failure::invalid()); }
-            return Ok(live.start_ts.map(|ts| {
-                let local = DateTime::from_timestamp(ts, 0).unwrap().with_timezone(&chrono_tz::Asia::Seoul);
-                chrono::Timelike::num_seconds_from_midnight(&local) as i64
-            }));
-        }
-        let contract = crate::calendar_contract::Contract::load().map_err(|_| Failure::invalid())?;
-        let axis = if r.key.axis == "J" { "krx" } else { "nxt" };
-        Ok(contract.axes.get(axis).and_then(|windows| windows.iter()
-            .filter(|w| w.emission != "None").map(|w| w.start).min()))
-    }
-
     async fn kis(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
         let mut batch = Batch::default();
         let minute = r.key.timeframe.ends_with('m');
@@ -296,8 +269,6 @@ impl BrokerProvider {
         let stock_daily = !index && r.key.timeframe == "D";
         let mut end = r.to;
         loop {
-            // Recompute for each day: watch-bot windows can cross a delayed open.
-            let opening = if minute && !index { self.kis_opening(r, end)? } else { None };
             let start = if minute {
                 end
             } else if stock_daily {
@@ -435,17 +406,15 @@ impl BrokerProvider {
                 if d < end {
                     break;
                 }
-                // KIS clamps a pre-opening cursor to the opening row (observed:
-                // 08:59:59 -> the same 09:00:00 row). Only an unchanged overlap
-                // wholly AFTER the requested cursor ends this day's walk. The
+                // KIS includes the row at cursor+1s on every page (observed
+                // 2026-11-05: 14:36:59 -> 14:37:00 first row). Once the day's
+                // earliest row is reached, the next page is only that unchanged
+                // overlap row, at ANY time of day: Samsung 08:59:59 -> 09:00:00,
+                // Coway 08:17:59 -> its first trade 08:18:00. A page wholly
+                // AFTER the cursor that adds nothing ends this day's walk. The
                 // insert checks above still reject changed OHLCV/schema, and
-                // calendar normalization still identifies missing session slots.
-                let cursor_seconds = chrono::NaiveTime::parse_from_str(&at, "%H%M%S")
-                    .map(|t| chrono::Timelike::num_seconds_from_midnight(&t) as i64)
-                    .map_err(|_| Failure::invalid())?;
-                if d == end && t > at && opening.is_some_and(|open| cursor_seconds < open)
-                    && batch.bars.len() + batch.absences.len() == rows_before
-                {
+                // calendar normalization still marks unsupplied slots as gaps.
+                if d == end && t > at && batch.bars.len() + batch.absences.len() == rows_before {
                     break;
                 }
                 let ts = local_ts(&d.format("%Y%m%d").to_string(), &t, chrono_tz::Asia::Seoul)? - 1;

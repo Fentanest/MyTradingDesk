@@ -29,7 +29,6 @@ async fn w9_daily_page_18_seconds_reaches_past_old_15_second_cap() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut p = BrokerProvider {
         http: provider::PAGE_HTTP.clone(),
-        calendar: None,
         gateway: format!("http://{}", listener.local_addr().unwrap()),
         coordinator: None,
         deadline: None,
@@ -150,8 +149,7 @@ async fn consumer_daily_expiry_saves_progress_and_resumes(local_timeout: bool) {
     let mut p = Arm {
         provider: BrokerProvider {
             http: provider::PAGE_HTTP.clone(),
-            calendar: None,
-            gateway: server_addr,
+                gateway: server_addr,
             coordinator: None,
             deadline: None,
         },

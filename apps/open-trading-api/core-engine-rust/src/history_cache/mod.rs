@@ -271,7 +271,6 @@ pub(crate) async fn fetch(
 ) -> Result<Response> {
     let mut provider = provider::BrokerProvider {
         http: provider::PAGE_HTTP.clone(),
-        calendar: crate::wts_calendar::load(&state.data_root).ok(),
         gateway: state.gateway_internal_url.clone(),
         coordinator: provider::coordinator(),
         deadline: control::deadline(),
@@ -287,7 +286,6 @@ pub(crate) async fn fetch_for_watch_bot(
 ) -> Result<Response> {
     let mut provider = provider::BrokerProvider {
         http: provider::PAGE_HTTP.clone(),
-        calendar: crate::wts_calendar::load(&state.data_root).ok(),
         gateway: state.gateway_internal_url.clone(),
         coordinator: provider::coordinator(),
         deadline,

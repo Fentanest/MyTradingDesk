@@ -37,7 +37,7 @@ async fn live5_daily_full_window_does_not_fetch_the_same_replacement_twice() {
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), calendar: None,
+    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(),
         gateway: format!("http://{}", listener.local_addr().unwrap()),
         coordinator: None, deadline: None };
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -147,7 +147,7 @@ async fn w9_index_daily_heals_capped_gaps_and_keeps_tail_mismatch_refetch() {
             async move { Json(json!({"rt_cd":"0", "output2":rows})) }
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), calendar: None,
+    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(),
         gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator: None, deadline: None };
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let healed = read(root.root(), &r, &mut p).await.unwrap();
