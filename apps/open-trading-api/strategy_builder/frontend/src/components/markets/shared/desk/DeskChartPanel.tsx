@@ -48,7 +48,7 @@ import { normalizeCandleSeries } from "./live/candles";
 
 import { krDailyDisplay } from "./live/kr-daily-display";
 import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./live/indicators";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 import {
@@ -711,6 +711,15 @@ function DeskChartPanelImpl({
     };
   }, [presentation, applyVisibility]);
 
+  // DOM으로 쓴 이전 봉 판독은 React가 지우지 않는다. 새 문맥을 그리기 전에 비운다.
+  useLayoutEffect(() => {
+    chartRef.current?.clearCrosshairPosition();
+    if (readoutRef.current) {
+      readoutRef.current.style.display = "none";
+      readoutRef.current.textContent = "";
+    }
+  }, [historyKey]);
+
   // 기간 전환(분봉↔일봉)은 차트를 다시 만들지 않으므로 시간축 표시/포맷만 갱신.
   useEffect(() => {
     const time = tvTimeOptions(presentation.id, timeframe);
@@ -1281,8 +1290,9 @@ function DeskChartPanelImpl({
             {instrument.name} · {DESK_TIMEFRAMES.find((t) => t.id === timeframe)?.label ?? timeframe} ·{" "}
             {axisText}
           </span>
-          <span ref={liveHeaderRef} data-desk-chart-close="" style={{ fontSize: 12, color: readoutColor, fontVariantNumeric: "tabular-nums" }}>
-            시 {num(readoutBar?.open)} · 고 {num(readoutBar?.high)} · 저 {num(readoutBar?.low)} · 종 {num(readoutBar?.close)}
+          {/* 한 문자열로 렌더해야 라이브 textContent 갱신 뒤에도 React가 새 OHLC를 쓸 수 있다. */}
+          <span key={historyKey} ref={liveHeaderRef} data-desk-chart-close="" style={{ fontSize: 12, color: readoutColor, fontVariantNumeric: "tabular-nums" }}>
+            {`시 ${num(readoutBar?.open)} · 고 ${num(readoutBar?.high)} · 저 ${num(readoutBar?.low)} · 종 ${num(readoutBar?.close)}`}
           </span>
           {periodPrice != null ? (
             <span data-desk-chart-current-price="" style={{ fontSize: 12, color: TV.text, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
