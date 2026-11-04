@@ -105,6 +105,7 @@ type OrderState = {
   buyableRetry: number;
   referenceRetry: number;
   quantityTouched: boolean;
+  orderInputTouched: boolean;
   clockMs: number;
   usReference: {
     key: string;
@@ -138,6 +139,7 @@ const INITIAL_STATE: OrderState = {
   buyableRetry: 0,
   referenceRetry: 0,
   quantityTouched: false,
+  orderInputTouched: false,
   clockMs: 0,
   usReference: null,
   usCapability: null,
@@ -450,7 +452,7 @@ export function useDeskOrderController({
     priceEditedRef.current = true;
     dispatch({
       type: "patch",
-      patch: { priceType: "limit", price: initialPrice(market, prefilledPrice.price) },
+      patch: { priceType: "limit", price: initialPrice(market, prefilledPrice.price), orderInputTouched: true },
     });
   }, [market, prefilledPrice]);
 
@@ -682,7 +684,7 @@ export function useDeskOrderController({
     (ratio: number) => {
       if (latestRatioContext.current !== ratioContext || maxQuantity <= 0) return;
       const next = ratio >= 1 ? maxQuantity : Math.max(1, Math.floor(maxQuantity * ratio));
-      dispatch({ type: "patch", patch: { quantity: String(next) } });
+      dispatch({ type: "patch", patch: { quantity: String(next), orderInputTouched: true } });
     },
     [maxQuantity, ratioContext],
   );
@@ -708,10 +710,10 @@ export function useDeskOrderController({
         case "3": applyRatio(1); break;
         case "+":
         case "=":
-          dispatch({ type: "patch", patch: { quantity: String(quantity + 1) } });
+          dispatch({ type: "patch", patch: { quantity: String(quantity + 1), orderInputTouched: true } });
           break;
         case "-":
-          dispatch({ type: "patch", patch: { quantity: String(Math.max(1, quantity - 1)) } });
+          dispatch({ type: "patch", patch: { quantity: String(Math.max(1, quantity - 1)), orderInputTouched: true } });
           break;
       }
     };
@@ -837,6 +839,8 @@ export function useDeskOrderController({
   const fingerprint = JSON.stringify([market, code, provider, profile, selectionRevision, hydrated, venue, state.side, state.priceType, quantity, requestPrice, state.dryRun, state.confirmLive, state.orderCapability?.capability_revision, usRoute.route, capabilitySession, state.usCapability?.key, state.usCapability?.value?.policy]);
   const closedRevision = useRef<string | null>(null);
   useEffect(() => {
+    // 기본 수량·실시간 현재가 시드는 주문 입력이 아니다(모바일 티켓이 닫혀 있어도 실행됨).
+    if (!state.orderInputTouched) return;
     if (!hydrated || market !== "kr" || state.orderCapability?.routing_mode !== "sor_supported" || !code || quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)) return;
     const revision = state.orderCapability.capability_revision;
     if (closedRevision.current && closedRevision.current.split("|")[0] === revision) {
@@ -858,7 +862,7 @@ export function useDeskOrderController({
       });
     }, 250);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [code, requestPrice, fingerprint, hydrated, market, quantity, requestOptions, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue]);
+  }, [code, requestPrice, fingerprint, hydrated, market, quantity, requestOptions, state.orderInputTouched, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue]);
   const latestFingerprint = useRef(fingerprint);
   latestFingerprint.current = fingerprint;
   const skipRef = useRef(false);
@@ -1156,7 +1160,7 @@ export function useDeskOrderController({
     checkOrders,
     keyboardShortcutsEnabled: keyboardShortcuts !== false,
     transmissionVenue: market === "us" ? (exchange ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : "") : state.orderCapability?.routing_mode === "sor_supported"
-      ? quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)
+      ? !state.orderInputTouched || quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)
         ? "주문 정보 입력 필요"
         : state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue || state.panelVenue.reason || "거래소 확인 실패" : "서버 확인 중"
       : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
@@ -1166,13 +1170,13 @@ export function useDeskOrderController({
     setPriceType: (priceType) => dispatch({ type: "patch", patch: { priceType } }),
     setQuantity: (value) => {
       const quantity = normalizeOrderInput(value, false);
-      if (quantity !== null) dispatch({ type: "patch", patch: { quantity, quantityTouched: true } });
+      if (quantity !== null) dispatch({ type: "patch", patch: { quantity, quantityTouched: true, orderInputTouched: true } });
     },
     setPrice: (value) => {
       const price = normalizeOrderInput(value, market === "us");
       if (price === null) return;
       priceEditedRef.current = true;
-      dispatch({ type: "patch", patch: { price } });
+      dispatch({ type: "patch", patch: { price, orderInputTouched: true } });
     },
     setDryRun: (dryRun) => dispatch({ type: "patch", patch: { dryRun } }),
     setConfirmLive: (confirmLive) => dispatch({ type: "patch", patch: { confirmLive } }),

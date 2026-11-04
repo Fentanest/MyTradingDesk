@@ -1117,6 +1117,7 @@ test("LIVE3 UI2 N03: SOR preview failure and incomplete input no longer stay pen
     broker_capabilities: { routing_mode: "sor_supported", requires_account_auth: true },
   });
   h.calls.capability.at(-1).resolve(sor(h.calls.capability.at(-1))); await h.r.settle();
+  h.r.render().setQuantity("2"); await h.r.settle();
   assert.equal(h.r.render().transmissionVenue, "서버 확인 중");
   for (const fn of [...h.r.timers.values()]) fn();
   h.calls.preview.at(-1).reject(new Error("fixture preview failure")); await h.r.settle();
@@ -1137,4 +1138,38 @@ test("LIVE3 UI2 N03: SOR preview failure and incomplete input no longer stay pen
   for (const fn of [...h.r.timers.values()]) fn();
   h.calls.preview.at(-1).resolve({ resolved_venue: "KRX" }); await h.r.settle();
   assert.equal(h.r.render().transmissionVenue, "KRX");
+});
+
+
+test("WTS-PREVIEW-ENTRY: entry and live price seeds do not preview until quantity or price input", async () => {
+  const h = orderHarness("kr", true);
+  const ready = async () => {
+    await h.r.settle();
+    const call = h.calls.capability.at(-1);
+    call.resolve(h.capability(call, {
+      routing_mode: "sor_supported", capability_revision: "entry-fixture",
+      broker_capabilities: { routing_mode: "sor_supported", requires_account_auth: true },
+    }));
+    await h.r.settle();
+  };
+  const tick = async () => {
+    for (const fn of [...h.r.timers.values()]) fn();
+    await h.r.settle();
+  };
+  await ready(); await tick();
+  h.props.lastPrice = 101; await h.r.settle(); await tick();
+  assert.equal(h.calls.preview.length, 0, "default quantity and live prices are not user input");
+  assert.equal(h.r.render().transmissionVenue, "주문 정보 입력 필요");
+  h.r.render().setQuantity("2"); await h.r.settle(); await tick();
+  assert.equal(h.calls.preview.length, 1);
+  assert.equal(h.calls.preview[0].args[0].quantity, 2);
+  const old = h.calls.preview[0];
+  h.props.code = "000660"; await ready(); await tick();
+  old.resolve({ resolved_venue: "NXT" }); await h.r.settle();
+  assert.equal(h.calls.preview.length, 1, "a new symbol needs fresh user input");
+  assert.equal(h.r.render().transmissionVenue, "주문 정보 입력 필요");
+  h.r.render().setPrice("102"); await h.r.settle(); await tick();
+  assert.equal(h.calls.preview.length, 2);
+  assert.equal(h.calls.preview[1].args[0].stock_code, "000660");
+  assert.equal(h.calls.preview[1].args[0].price, 102);
 });
