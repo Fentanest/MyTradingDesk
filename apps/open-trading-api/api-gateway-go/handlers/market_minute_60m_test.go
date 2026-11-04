@@ -112,12 +112,15 @@ func TestMinute60FirstWindowAndExplicitHistory(t *testing.T) {
 	if err := writeCalendarAtomic(NewWTSCalendar(root).path(), doc); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, clock, period, to, wantFrom string }{
-		{"first", "2026-10-21T18:00:00+09:00", "60m", "", "2026-10-21"},
-		{"holiday", "2026-10-04T12:00:00+09:00", "60m", "", "2026-10-02"},
-		{"before_first_hour", "2026-10-21T08:30:00+09:00", "60m", "", "2026-10-20"},
-		{"drag", "2026-10-21T18:00:00+09:00", "60m", "20261020", "2026-10-19"},
-		{"other_period", "2026-10-21T18:00:00+09:00", "3m", "", "2026-10-20"},
+	for _, tc := range []struct{ name, clock, period, to, wantFrom, wantTo string }{
+		{"first", "2026-10-21T18:00:00+09:00", "60m", "", "2026-10-21", "2026-10-21"},
+		{"holiday", "2026-10-04T12:00:00+09:00", "60m", "", "2026-10-02", "2026-10-02"},
+		{"before_open", "2026-10-21T00:10:00+09:00", "60m", "", "2026-10-20", "2026-10-20"},
+		{"monday_before_open", "2026-10-26T00:10:00+09:00", "60m", "", "2026-10-23", "2026-10-23"},
+		{"before_first_hour", "2026-10-21T08:30:00+09:00", "60m", "", "2026-10-20", "2026-10-20"},
+		{"first_hour_complete", "2026-10-21T09:00:00+09:00", "60m", "", "2026-10-21", "2026-10-21"},
+		{"drag", "2026-10-21T18:00:00+09:00", "60m", "20261020", "2026-10-19", "2026-10-20"},
+		{"other_period", "2026-10-21T18:00:00+09:00", "3m", "", "2026-10-20", "2026-10-21"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now, _ := time.Parse(time.RFC3339, tc.clock)
@@ -126,13 +129,14 @@ func TestMinute60FirstWindowAndExplicitHistory(t *testing.T) {
 					Key  chartCacheKey `json:"key"`
 					AsOf string        `json:"as_of"`
 					From string        `json:"from"`
+					To   string        `json:"to"`
 				}
 				if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 					t.Error(err)
 					return
 				}
-				if in.From != tc.wantFrom {
-					t.Errorf("from=%s want=%s", in.From, tc.wantFrom)
+				if in.From != tc.wantFrom || in.To != tc.wantTo {
+					t.Errorf("range=%s..%s want=%s..%s", in.From, in.To, tc.wantFrom, tc.wantTo)
 				}
 				json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{}})
 			}))

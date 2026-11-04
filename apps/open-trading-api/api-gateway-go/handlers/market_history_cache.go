@@ -205,7 +205,9 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 			openDates := 2
 			// First 60m paint needs only the latest open date (at most 12
 			// unified bars). Explicit-to drag pages retain the two-date window.
-			// Before today's first complete hour, retain the previous date too.
+			// Before today's first complete hour, show only the previous open
+			// date. Asking KIS for the empty current date repeats yesterday's
+			// last page; earlier dates remain available through explicit-to drag.
 			if period == "60m" && to == "" {
 				openDates = 1
 				windows, status := cacheTodayWindows(d, chartAxis(venue), now)
@@ -220,7 +222,7 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 						}
 					}
 					if now.Unix() < first+3600 {
-						openDates = 2
+						end = end.AddDate(0, 0, -1)
 					}
 				}
 			}
@@ -237,6 +239,9 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 					start = day
 					count++
 					if count == openDates {
+						if openDates == 1 {
+							end = day
+						}
 						break
 					}
 				}
