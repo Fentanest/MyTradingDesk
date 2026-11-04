@@ -161,6 +161,45 @@ async function readyOrder(market = "kr") {
   return h;
 }
 
+test("FLICKER: KR/US price refresh keeps display only; account switch and late replies cannot reuse it", async () => {
+  for (const market of ["kr", "us"]) {
+    const h = await readyOrder(market);
+    h.props.lastPrice = 101;
+    let c = await h.r.settle();
+    assert.equal(c.displayBuyable?.quantity, 10);
+    assert.equal(c.maxQuantity, 0); // Previous price is never an order/ratio bound.
+    assert.equal(c.state.buyableLoading, true);
+    c.applyRatio(1);
+    assert.equal(h.r.render().state.quantity, "1");
+    const html = renderToStaticMarkup(createElement(h.Panel, {presentation: KR_PRESENTATION, controller: c}));
+    assert.match(html, /주문 가능<\/span><span[^>]*>10주/);
+    assert.doesNotMatch(html, /계산 중|매수 가능 수량 확인 중/);
+    h.calls.buyable.at(-1).reject(new Error("fixture failure"));
+    c = await h.r.settle();
+    assert.equal(c.displayBuyable?.quantity, 10);
+    assert.equal(c.maxQuantity, 0);
+    assert.ok(c.state.buyableError);
+    c.retryBuyable(); await h.r.settle();
+    const old = h.calls.buyable.at(-1);
+    h.props.account = {...h.props.account, accountNo: "fixture-account-b"};
+    assert.equal(h.r.render().displayBuyable, null);
+    await h.r.settle();
+    old.resolve(market === "kr" ? {status:"success",data:{amount:9000,quantity:99}} : {orderableAmount:9000,maxOrderQty:99});
+    c = await h.r.settle();
+    assert.equal(c.displayBuyable, null);
+    h.calls.buyable.at(-1).resolve(market === "kr" ? {status:"success",data:{amount:200,quantity:2,quantity_state:"estimated"}} : {orderableAmount:200,maxOrderQty:2});
+    c = await h.r.settle();
+    assert.equal(c.displayBuyable.quantity, 2);
+    assert.equal(c.maxQuantity, 2);
+    if (market === "kr") {
+      h.props.lastPrice = 102;
+      c = await h.r.settle();
+      assert.equal(c.maxQuantity, 0);
+      assert.match(renderToStaticMarkup(createElement(h.Panel, {presentation: KR_PRESENTATION, controller: c})), /계산한 수량 · 주문 가능 여부는 증권사에서 확인/);
+    }
+  }
+});
+
 test("5: policy is withdrawn on side/broker/profile changes; late old response cannot drive venue/validation", async () => {
   const h = await readyOrder();
   assert.ok(h.r.render().state.orderCapability);
