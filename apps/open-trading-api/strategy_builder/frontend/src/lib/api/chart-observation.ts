@@ -29,3 +29,12 @@ export function decodeChartObservation(raw: unknown): ChartObservation | null {
       (!s.complete || (s.pagination_complete && s.session_start_reached && s.supply_policy_clear && s.parsing_ok)))) return null;
   return v;
 }
+
+/** Minimal, market-common UC-5 input; adapters own session IDs and wire formats. */
+export type MinuteDisplayObservation = {
+  api_authority_before: number;
+  sessions: (Pick<ChartSessionCompletion, "trading_date" | "window_start" | "window_end" | "first_trade_ts" | "api_authority_before" | "complete" | "pagination_complete" | "session_start_reached" | "supply_policy_clear" | "parsing_ok"> & { session: string })[];
+};
+export type ProviderMinuteDisplayInput = MinuteDisplayObservation & {
+  minutes: { candle: { ts: number; open: number; high: number; low: number; close: number; volume: number }; session: string; trading_date: string; finality: "final" | "forming" }[];
+};

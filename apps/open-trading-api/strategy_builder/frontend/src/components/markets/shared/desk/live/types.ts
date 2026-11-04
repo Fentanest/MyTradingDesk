@@ -115,6 +115,7 @@ export type DeskCurrentBarState =
  * 수 있는 다음 시장 경계다. `source=quote_seed`는 D 공식 정규장 시드만 허용한다.
  */
 export type DeskCandleAuthority = {
+  displayComplete?: boolean;
   state: DeskCurrentBarState;
   currentBarTs: number | null;
   expectedBucket: string;

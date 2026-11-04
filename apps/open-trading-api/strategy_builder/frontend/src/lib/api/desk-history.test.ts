@@ -74,3 +74,18 @@ test("R4 pending 60m history is retryable, never the end of history", async () =
     await assert.rejects(getDeskHistory({code:"005930", market:"kr", session:"UN", timeframe:"60m", before:Date.parse("2026-11-04T00:00:00Z")/1000}), /과거 봉 채우는 중/);
   } finally { globalThis.fetch = original; }
 });
+
+test("UC-5 sparse history with no official N buckets still uses the shared display projection", async () => {
+  const original=globalThis.fetch;
+  const ts=Date.parse('2026-11-04T00:00:00Z')/1000;
+  globalThis.fetch=async()=>Response.json({venue:'unified',candles:[],empty_kind:'cache_unavailable',minute_display:{api_authority_before:ts+540,
+    minutes:[{candle:{ts:ts+60,open:100,high:102,low:99,close:101,volume:5},session:'UN',trading_date:'2026-11-04',finality:'final'}],
+    sessions:[{session:'UN',trading_date:'2026-11-04',window_start:ts,window_end:ts+540,first_trade_ts:ts+60,api_authority_before:ts+540,complete:true,pagination_complete:true,session_start_reached:true,supply_policy_clear:true,parsing_ok:true}]}});
+  try {
+    const rows=await getDeskHistory({code:'010130',market:'kr',session:'UN',timeframe:'3m',before:ts+540});
+    assert.equal(rows.length,3);
+    assert.equal(rows.filter(row=>row.estimate==='no_trade_display').length,2);
+    assert.equal(rows[0].volume,5);
+    assert.equal(rows[1].volume,0);
+  } finally {globalThis.fetch=original;}
+});

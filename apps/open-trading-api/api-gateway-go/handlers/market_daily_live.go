@@ -51,6 +51,7 @@ type dailyLiveStoreResponse struct {
 // 여기서 문장을 지어내면 그게 곧 데이터 날조다. 미장 경로가 이미 같은 구조다
 // (market_overseas_chart.go: 엔진 사유는 통과, 홉 실패만 자기 문장).
 type engineSeriesFacts struct {
+	MinuteDisplay       json.RawMessage    `json:"-"`
 	BackfillBars        *int               `json:"backfill_bars,omitempty"`
 	Intraday            intraday.Transport `json:"-"`
 	PersistenceCoverage json.RawMessage    `json:"persistence_coverage"`

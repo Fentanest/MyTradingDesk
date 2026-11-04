@@ -129,7 +129,7 @@ import {
   type DeskIntradayHistoryResult,
 } from "./types";
 import { sessionFormingFromServer } from "./session-forming";
-import { usMinuteArrays, usMinuteGridExact } from "./us-display-candles";
+import { minuteDisplayArrays, minuteDisplayGridExact } from "./minute-display-candles";
 import {
   SESSION_FORMING_CONTRACT,
   sessionFormingCacheUsable,
@@ -319,7 +319,7 @@ async function loadUsChart(
   const minute = /m$/.test(requestedPeriod);
   // Completion metadata is attached to 1m. Keep the native N path when its
   // ET grid can differ from the server's UTC minute aggregation grid.
-  const exactGrid = minute && usMinuteGridExact(Number.parseInt(requestedPeriod, 10));
+  const exactGrid = minute && minuteDisplayGridExact(Number.parseInt(requestedPeriod, 10));
   const period = exactGrid ? "1m" : requestedPeriod;
   const actualExchange = await actualExchangeOf(symbol);
   if (!actualExchange) {
@@ -932,8 +932,8 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       series.deskChartReason,
       true,
     );
-    const { official, display, indicators } = usMinuteGridExact(minutes)
-      ? usMinuteArrays(realMinutes, series.deskChart?.apiObservation, minutes)
+    const { official, display, indicators } = minuteDisplayGridExact(minutes)
+      ? minuteDisplayArrays(realMinutes, series.deskChart?.apiObservation, minutes)
       : {
           official: realMinutes,
           display: realMinutes,

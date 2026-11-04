@@ -37,6 +37,7 @@ type chartCacheBar struct {
 	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
+	MinuteDisplay json.RawMessage        `json:"minute_display"`
 	BackfillBars  *int                   `json:"-"` // Rows in this response, before the unverified display gate.
 	ProviderCalls int                    `json:"provider_calls"`
 	Key           chartCacheKey          `json:"key"`

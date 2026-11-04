@@ -35,6 +35,8 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 #[derive(Default)]
 pub(super) struct Batch {
     pub received_at: Option<DateTime<Utc>>,
+    pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
+    pub minute_display: Option<MinuteDisplayInput>,
     pub bars: BTreeMap<i64, Candle>,
     pub absences: BTreeMap<i64, Health>,
     pub rights_changed: bool,
@@ -430,6 +432,9 @@ impl BrokerProvider {
                 }
                 at = next;
             }
+            if minute && !index {
+                batch.completed_minute_days.insert(end);
+            }
             if index && minute {
                 break;
             }
@@ -701,6 +706,7 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
     }
     let r = &bounded;
     let ex = expected(root, r)?;
+    batch.minute_display = minute_display::input(root, r, batch)?;
     if !r.key.timeframe.ends_with('m') {
         let tf = crate::candle_expectations::Timeframe::parse(&r.key.timeframe)?;
         let first = continuity_start(root, r)?;

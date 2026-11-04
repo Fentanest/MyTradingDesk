@@ -153,6 +153,12 @@ func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, p
 		out = out[len(out)-limit:]
 	}
 	facts := chartCacheFacts(r)
+	// Provider input only. Both markets project through minuteDisplayArrays in
+	// the shared UI; official rows, storage and cache health stay untouched.
+	if err == "" && r.Verified && sourcePeriod == period && len(r.MinuteDisplay) > 0 && string(r.MinuteDisplay) != "null" {
+		facts.MinuteDisplay = r.MinuteDisplay
+	}
+
 	if err != "" {
 		facts.EmptyReason = err
 		facts.EmptyKind = "fetch_failed"
@@ -641,6 +647,9 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 			// (market_daily_live.go 의 계약 주석 참조).
 			"error":   fetchError,
 			"candles": out,
+		}
+		if facts.MinuteDisplay != nil {
+			payload["minute_display"] = facts.MinuteDisplay
 		}
 		seriesFactsJSON(facts, payload)
 		if len(out) == 0 && payload["empty_reason"] == "" && fetchError != "" {

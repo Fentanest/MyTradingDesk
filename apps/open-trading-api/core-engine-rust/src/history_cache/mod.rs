@@ -6,6 +6,8 @@ pub(crate) mod query_window;
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
+mod minute_display;
+use minute_display::MinuteDisplayInput;
 mod ownership;
 pub(crate) mod control;
 mod finality;
@@ -206,6 +208,8 @@ pub struct Response {
     /// Last provider observations for charts only. Never strategy input and
     /// never evidence that an overlap or missing interval has been verified.
     pub display_bars: Vec<Bar>,
+    /// KR chart projection only; never saved or consumed by strategy readers.
+    pub minute_display: Option<MinuteDisplayInput>,
     pub continuity: Vec<Continuity>,
     /// Older provider bars are returned unchanged, outside calendar continuity.
     pub continuity_from: Option<NaiveDate>,
@@ -487,6 +491,7 @@ impl Response {
             as_of: r.as_of,
             bars: vec![],
             display_bars: vec![],
+            minute_display: None,
             continuity: vec![],
             continuity_from: None,
             health: Health::Unverified,
@@ -952,6 +957,9 @@ async fn read_owned<P: provider::Provider>(
         return Ok(response.fail(Health::Unverified, "calendar_changed_during_fetch"));
     }
     response.verified = pending_before.is_none();
+    if !watch_bot && response.verified {
+        response.minute_display = batch.minute_display;
+    }
     if request.key.index() {
         response.display_bars = response.bars.clone();
     }

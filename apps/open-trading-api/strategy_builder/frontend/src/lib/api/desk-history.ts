@@ -3,6 +3,7 @@ import { apiGet, ApiError, type ApiRequestOptions } from "./client";
 import { getOverseasLsChart } from "./overseas-market";
 import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "./market";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
+import { minuteDisplayArrays } from "@/components/markets/shared/desk/live/minute-display-candles";
 import { normalizeCandleSeries } from "@/components/markets/shared/desk/live/candles";
 import { toDeskCandles } from "@/components/markets/shared/desk/live/us";
 
@@ -57,10 +58,16 @@ export async function getDeskHistory(args: {
     throw new Error(DESK_HISTORY_CALENDAR_NOTICE);
   }
   if (response.empty_kind === "history_backfill") throw new Error("과거 봉 채우는 중 — 다시 조회해 주세요");
-  if (response.error || (!response.candles?.length && ["fetch_failed", "cache_unavailable"].includes(response.empty_kind ?? ""))) throw new Error("과거 시세 조회 실패");
+  const input = minute && "minute_display" in response ? response.minute_display : undefined;
+  if (response.error || (!response.candles?.length && !input?.minutes.length && ["fetch_failed", "cache_unavailable"].includes(response.empty_kind ?? ""))) throw new Error("과거 시세 조회 실패");
   const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
-  return normalizeCandleSeries(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
+  const official = normalizeCandleSeries(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
     ...("daily_display" in bar ? { dailyDisplay: bar.daily_display } : {}),
-  }))).filter(row => row.time < args.before);
+  })));
+  const rows = input ? minuteDisplayArrays(input.minutes.map(({candle, session, trading_date, finality}) => ({
+    time:candle.ts, open:candle.open, high:candle.high, low:candle.low, close:candle.close, volume:candle.volume,
+    displaySession:session, tradingDate:trading_date, attribution:"confirmed", evidenceState:finality, finality,
+  })), input, Number(args.timeframe.slice(0,-1)), official).display : official;
+  return rows.filter(row => row.time < args.before);
 }
