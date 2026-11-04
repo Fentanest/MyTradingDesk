@@ -587,8 +587,8 @@ export function IndicatorSelector({
                             ))}
                           </select>
                           <p className="mt-1 text-xs text-slate-400">
-                            자동은 KOSPI→KOSPI, KOSDAQ→KOSDAQ, 미국→S&amp;P 500으로 해석하며
-                            실제 선택값은 실행 스냅샷에 저장합니다. 다른 시장군 조합은 활성화 전에 거절됩니다.
+                            자동 선택은 코스피·코스닥 종목을 해당 지수, 미국 종목을 S&amp;P 500과 비교합니다.
+                            같은 시장의 지수만 선택할 수 있습니다.
                           </p>
                           {def.id === "alpha" ? (
                             <p className="mt-1 text-xs text-slate-400">

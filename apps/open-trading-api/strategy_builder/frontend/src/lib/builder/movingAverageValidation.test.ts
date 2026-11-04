@@ -89,7 +89,7 @@ test("D38: unverified count differs from zero; retry uses only the new snapshot"
   const state = parseYamlToBuilderState(source(241)).state;
   const node = state.algorithm.graph.nodes.find((node) => node.kind === "indicator")!;
   assert.deepEqual(movingAverageValidationErrors(state), []);
-  assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", {})[0], /확보 봉 수 미확인/);
+  assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", {})[0], /봉 수를 불러오지 못했습니다/);
   assert.match(movingAverageValidationErrors(state, "1d", {}, "builder_state", { [node.id]: 0 })[0], /봉 부족\(확보 0봉\)/);
   assert.deepEqual(movingAverageValidationErrors(state, "1d", {}, "builder_state", { [node.id]: 241 }), []);
   assert.equal(dailyMovingAveragePeriodError(0), "기간은 1 이상의 정수여야 합니다");

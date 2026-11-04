@@ -208,7 +208,7 @@ export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
     key: entry.code,
     code: displayDomesticStockCode(entry.code),
     name: entry.name,
-    exchange: exchangeDisplayName(entry.exchange_name) || "시장 미확인",
+    exchange: exchangeDisplayName(entry.exchange_name) || "—",
     sector: null,
   };
 }
@@ -218,7 +218,7 @@ export function hiddenOverseasRow(raw: unknown, index: number): WatchRow {
   const row = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const symbol = typeof row.symbol === "string" && row.symbol.trim() ? row.symbol.trim().toUpperCase() : "?";
   const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : symbol;
-  return { key: `hidden:${index}`, code: symbol, name, exchange: "거래소 미확인", sector: null };
+  return { key: `hidden:${index}`, code: symbol, name, exchange: "거래소를 선택해 주세요", sector: null };
 }
 
 export function overseasRow(entry: OverseasWatchlistEntry): WatchRow {
@@ -362,7 +362,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
                   key,
                   code: displayDomesticStockCode(symbol.code),
                   name: symbol.name,
-                  exchange: exchangeDisplayName(symbol.exchange_name) || "시장 미확인",
+                  exchange: exchangeDisplayName(symbol.exchange_name) || "—",
                   sector: null,
                   already: subscribed.has(key),
                 };

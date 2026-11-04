@@ -33,7 +33,7 @@ export function DeskMobileHome({
         ? `현재 ${liveSession?.label ?? authority.active_session}`
         : authority.state === "closed"
           ? "미장 휴장"
-          : "현재 세션 미확인"
+          : "거래 시간 조회 실패"
     : controller.activeSession?.label ?? "세션 확인 중";
   const official = merged.account;
   const isToss = ["토스증권", "토스", "toss"].includes(official?.broker ?? "");

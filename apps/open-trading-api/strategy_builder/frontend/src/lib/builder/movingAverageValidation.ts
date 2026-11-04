@@ -16,7 +16,7 @@ export type DailyMovingAverageBarCounts = Readonly<Record<string, number | undef
 export function dailyMovingAveragePeriodError(period: number, availableBars?: number): string | undefined {
   if (!Number.isSafeInteger(period) || period < 1) return "기간은 1 이상의 정수여야 합니다";
   if (availableBars === undefined) return undefined; // Save-time validation; execution is final.
-  if (!Number.isSafeInteger(availableBars) || availableBars < 0) return "확보 봉 수 미확인";
+  if (!Number.isSafeInteger(availableBars) || availableBars < 0) return "봉 수를 불러오지 못했습니다";
   return period > availableBars ? `봉 부족(확보 ${availableBars}봉)` : undefined;
 }
 
@@ -101,7 +101,7 @@ export function movingAverageValidationErrors(state: BuilderState, baseTimeframe
       // P17 계약: 해석 불가·거부된 기간은 사전 거부한다(NaN 은 정수 아님 오류). 화면 표시는 resolveParamRef 가 맡는다.
       const period = resolved.status === "resolved" ? Number(resolved.value) : Number.NaN;
       const count = availableBars?.[indicator.alias];
-      const error = availableBars && count === undefined ? "확보 봉 수 미확인"
+      const error = availableBars && count === undefined ? "봉 수를 불러오지 못했습니다"
         : dailyMovingAveragePeriodError(period, count);
       if (error) errors.push(`${indicator.displayName || indicator.alias}: ${error}`);
     }
@@ -119,7 +119,7 @@ export function movingAverageValidationErrors(state: BuilderState, baseTimeframe
       // P17 계약: 해석 불가·거부된 기간은 사전 거부한다(NaN 은 정수 아님 오류). 화면 표시는 resolveParamRef 가 맡는다.
       const period = resolved.status === "resolved" ? Number(resolved.value) : Number.NaN;
       const count = availableBars?.[node.id];
-      const error = availableBars && count === undefined ? "확보 봉 수 미확인"
+      const error = availableBars && count === undefined ? "봉 수를 불러오지 못했습니다"
         : dailyMovingAveragePeriodError(period, count);
       if (error) errors.push(`${node.title || node.id}: ${error}`);
     }

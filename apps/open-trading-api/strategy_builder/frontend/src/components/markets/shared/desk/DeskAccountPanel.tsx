@@ -55,7 +55,7 @@ export function DeskAccountPanel({
       </div>
 
       {/* 잔고 요약 */}
-      {account.stale && <div className="ds-ob-note">계좌 조회 지연 · 이전 조회 자료{account.cachedAt ? ` (${webTimestamp(account.cachedAt)})` : " · 조회 시각 미확인"}</div>}
+      {account.stale && <div className="ds-ob-note">계좌 조회 지연 · 이전 조회 자료{account.cachedAt ? ` (${webTimestamp(account.cachedAt)})` : ""}</div>}
       <div className="ds-card">
         <div className="ds-hero-stats">
           {[
@@ -65,7 +65,7 @@ export function DeskAccountPanel({
             { label: account.totalEvalStatus === "partial" ? "총 평가 · 일부 미조회" : "총 평가", value: account.totalEvalStatus === "partial" ? "— · 일부 미조회" : money(account.totalEval) },
             { label: "평가손익", value: account.unrealized === null ? "—" : `${account.unrealized > 0 ? "+" : ""}${money(account.unrealized)}`, tone: account.unrealized === null ? undefined : deskDirClass(account.unrealized) },
             { label: "평가손익률", value: account.unrealizedRate === null ? "미조회" : `${account.unrealizedRate > 0 ? "+" : ""}${account.unrealizedRate.toFixed(2)}%`, tone: account.unrealizedRate === null ? undefined : deskDirClass(account.unrealizedRate) },
-            { label: isToss || presentation.id === "us" ? account.realizedLabel ?? "실현손익" : "실현손익", value: account.realized === null ? "—" : `${account.realized > 0 ? "+" : ""}${money(account.realized, account.realizedCurrency)}`, tone: account.realized === null ? undefined : deskDirClass(account.realized), title: account.realizedStatus ? `${webStateLabel(account.realizedStatus)} · ${account.realizedSource ?? ""} · ${webTimestamp(account.realizedAsOf ?? "")}` : undefined },
+            { label: isToss || presentation.id === "us" ? account.realizedLabel ?? "실현손익" : "실현손익", value: account.realized === null ? "—" : `${account.realized > 0 ? "+" : ""}${money(account.realized, account.realizedCurrency)}`, tone: account.realized === null ? undefined : deskDirClass(account.realized), title: account.realizedStatus ? `${webStateLabel(account.realizedStatus)} · ${webTimestamp(account.realizedAsOf ?? "")}` : undefined },
           ].map((r) => (
             <div key={r.label} className="ds-stat" style={{ gap: 2 }} title={r.title}>
               <span className="ds-stat-label">{r.label}</span>

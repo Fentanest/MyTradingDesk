@@ -229,7 +229,7 @@ test("표시 예산: 공백이 많아도 최대 3곳까지만 끊고 나머지�
   // 가장 넓은 3개가 선택된다.
   const widest = [...geometry.gaps].sort((a, b) => b.sec - a.sec).slice(0, 3);
   for (const gap of widest) assert.equal(gap.drawn, true);
-  assert.match(describeSparkGeometry(geometry), /3건은 폭이 좁아 표시 생략/);
+  assert.doesNotMatch(describeSparkGeometry(geometry), /공백|생략/);
 });
 
 /* ── 가독 하한 ────────────────────────────────────────────────────────── */
@@ -244,7 +244,7 @@ test("폭 1px 미만 공백은 끊지 않고 기록만 남긴다", () => {
   assert.equal(geometry.gaps.length, 1, "감지는 한다");
   assert.equal(geometry.gaps[0].drawn, false, "1px 미만이라 끊지 않는다");
   assert.equal(geometry.segments.length, 1);
-  assert.match(describeSparkGeometry(geometry), /1건은 폭이 좁아 표시 생략/);
+  assert.doesNotMatch(describeSparkGeometry(geometry), /공백|생략/);
 });
 
 test("마감 후 720분 도메인의 12분 공백은 1px 을 넘어 계속 끊는다", () => {
@@ -336,7 +336,7 @@ test("비유한/0 이하 값은 그 점만 버린다 — 곡선 전체를 버리
   assert.equal(geometry.count, 8);
   assert.equal(geometry.dropped, 2);
   assert.equal(geometry.segments.length, 1, "2칸 결측은 임계 미만이라 잇는다");
-  assert.match(describeSparkGeometry(geometry), /값 없는 점 2개 제외/);
+  assert.doesNotMatch(describeSparkGeometry(geometry), /제외|값 없는/);
   // 종전 구현은 여기서 곡선 전체를 버렸다.
   assert.equal(legacySparklinePoints(series.map((p) => Number(p.v))), null);
 });
@@ -355,18 +355,18 @@ test("양옆이 모두 공백인 단독 관측은 점으로 남는다(버리지 
 
 test("라벨은 구간 길이와 공백 건수를 말한다", () => {
   const geometry = must(sparkGeometry(unifiedSeries()));
-  assert.equal(describeSparkGeometry(geometry), "128점 · 6시간 30분 구간 · 기록 공백 1건(최대 12분)");
+  assert.equal(describeSparkGeometry(geometry), "가격 추이 · 6시간 30분");
 });
 
 test("공백이 없으면 라벨이 그렇게 말한다", () => {
   const geometry = must(sparkGeometry(bars(111, (i) => 200_000 + i)));
-  assert.equal(describeSparkGeometry(geometry), "111점 · 5시간 30분 구간 · 기록 공백 없음");
+  assert.equal(describeSparkGeometry(geometry), "가격 추이 · 5시간 30분");
 });
 
 test("시각 없는 계열의 라벨은 분/시간을 말하지 않는다(만들어낸 시각이라서)", () => {
   const values = [1, 2, 3, Number.NaN, Number.NaN, Number.NaN, 7, 8, 9];
   const label = describeSparkGeometry(must(sparkGeometry(values)));
-  assert.equal(label, "6점 · 기록 공백 1곳 · 값 없는 점 3개 제외");
+  assert.equal(label, "가격 추이");
   assert.doesNotMatch(label, /분|시간|초/);
 });
 

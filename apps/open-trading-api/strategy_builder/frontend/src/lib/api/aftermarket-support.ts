@@ -9,8 +9,6 @@ export type AftermarketSupport = {
 };
 
 const EFFECTIVE_FROM = "20260914";
-const MESSAGE_UNAVAILABLE = "KRX 장후 시간외 자료 없음";
-const MESSAGE_UNKNOWN = "KRX 장후 시간외 자료 상태 미확인";
 
 function validDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{8}$/.test(value)) return false;
@@ -55,5 +53,5 @@ export function aftermarketSupportMessage(
 ): string | null {
   if (market === "NX" || (market !== "J" && market !== "UN")) return null;
   if (support?.state === "not_effective" || support?.state === "available") return null;
-  return support?.reason === "data_unavailable" ? MESSAGE_UNAVAILABLE : MESSAGE_UNKNOWN;
+  return support?.reason === "data_unavailable" ? "장후 시간외 시세 조회 실패" : null;
 }

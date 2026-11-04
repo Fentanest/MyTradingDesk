@@ -595,7 +595,7 @@ export function WatchBotJobForm({
       void getStrategyTemplate(strategy.id).then((response) => {
         if (active) setPeriodValidationYaml({ id: strategy.id, yaml: response.data.yaml });
       }).catch(() => {
-        if (active) setPeriodValidationLoadError("전략 기간 검증용 YAML을 불러오지 못했습니다");
+        if (active) setPeriodValidationLoadError("전략을 불러오지 못했습니다");
       });
     }
     return () => { active = false; };
@@ -614,7 +614,7 @@ export function WatchBotJobForm({
     try {
       return movingAverageValidationErrors(parseYamlToBuilderState(periodValidationYaml.yaml, params).state, form.signalTimeframe, params, "server_yaml", availableDailyBars);
     } catch {
-      return ["전략 YAML의 기간을 검증할 수 없습니다"];
+      return ["전략의 기간 설정을 확인해 주세요"];
     }
   }, [strategy, form.signalTimeframe, params, periodValidationYaml, periodValidationLoadError, availableDailyBars]);
   const periodParamLimits = useMemo(() => {
@@ -1704,7 +1704,7 @@ export function WatchBotJobForm({
                 ? "미장에는 적용하지 않습니다."
                 : provider === "toss"
                   ? "토스증권은 주문별 거래소 선택을 지원하지 않습니다."
-                  : "KRX/NXT 두 축이 모두 신선할 때만 수수료 보정 최선가를 선택합니다."
+                  : "양쪽 거래소의 최신 호가에 수수료를 반영해 유리한 가격을 선택합니다."
             }
           >
             <select

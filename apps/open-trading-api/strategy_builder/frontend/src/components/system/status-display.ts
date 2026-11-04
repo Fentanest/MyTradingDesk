@@ -104,9 +104,9 @@ export function credentialSummary(credentials: readonly CredentialLike[] | null 
   const failures = credentialFailureCount(credentials, now);
   if (failures > 0) return { text: `최근 실패 ${failures}건`, tone: "negative" };
   const unobserved = credentialUnobservedCount(credentials);
-  if (unobserved > 0) return { text: `미확인 ${unobserved}건`, tone: "muted" };
+  if (unobserved > 0) return { text: "—", tone: "muted" };
   const stale = credentialStaleFailureCount(credentials, now);
-  if (stale > 0) return { text: `정상 · 7일 넘은 실패 ${stale}건`, tone: "muted" };
+  if (stale > 0) return { text: "—", tone: "muted" };
   return { text: "정상", tone: "positive" };
 }
 

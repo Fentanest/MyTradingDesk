@@ -218,5 +218,5 @@ test("observed_at과 durable_at은 가격 선후를 바꾸지 않고 출처 라�
   const newer = snapshot({ quotedAt: fridayQuoted, observedAt: fridayQuoted - 999_000, durableAt: fridayQuoted - 999_000 });
   assert.equal(quoteSnapshotAfter(older, newer, "open"), false);
   assert.equal(quoteSourceLabel(snapshot({ source: "daily_close", quotedAt: null }), "kr"), "정규장 종가 · 2026-09-18");
-  assert.match(quoteSourceLabel(newer, "kr") ?? "", /^마지막 체결 · 2026.*09.*18.* KST · 피드$/);
+  assert.match(quoteSourceLabel(newer, "kr") ?? "", /^마지막 체결 · 2026.*09.*18.* KST$/);
 });

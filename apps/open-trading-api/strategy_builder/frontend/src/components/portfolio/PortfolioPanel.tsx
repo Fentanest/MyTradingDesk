@@ -576,7 +576,7 @@ export function PortfolioPanel() {
             <div><dt>{afterCostEnabled?"제세금 반영 손익":"평가손익"}</dt><dd className={decimalDirection(afterCostEnabled?net:total.gross_profit_loss.amount)}>{decimalMoney(afterCostEnabled?net:total.gross_profit_loss.amount,total.currency)}{afterCostEnabled?(net!=null?note(scope("projected_liquidation_cost")):null):note(scope("gross_profit_loss"))}</dd></div>
             <div><dt>현금</dt><NativeCashValue cash={total.cash_amount} currency={total.currency} note={scope("cash_amount")} /></div>
             <div><dt>{afterCostEnabled?"제세금 반영 수익률":"수익률(세전)"}</dt><dd className={decimalDirection(afterCostEnabled?afterCostReturn:total.gross_return_pct.value_pct)}>{decimalPercent(afterCostEnabled?afterCostReturn:total.gross_return_pct.value_pct)}{afterCostEnabled?(afterCostReturn!=null?note(scope("projected_liquidation_cost")):null):(total.gross_return_pct.value_pct!=null?note(scope("gross_profit_loss")):null)}</dd></div>
-          </dl><p className="ds-caption">{nativeTotalCoverageLabel(total, nativeValuations)} · {total.evaluation_amount.as_of ? formatKstTimestamp(total.evaluation_amount.as_of, { date: true }) : "기준시각 미확인"}</p>
+          </dl><p className="ds-caption">{nativeTotalCoverageLabel(total, nativeValuations)} · {total.evaluation_amount.as_of ? formatKstTimestamp(total.evaluation_amount.as_of, { date: true }) : "—"}</p>
         </article>;})}</section>
 
           <div className={styles.tableWrap}>

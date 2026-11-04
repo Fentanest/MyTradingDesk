@@ -69,7 +69,7 @@ test("P8-T4-F1: 잔고 성공 뒤 재조회 실패는 이전 잔고와 마지막
   assert.match(rendered, /잔고 갱신 실패/);
   assert.match(rendered, /마지막 성공 11:32:12/);
   assert.match(rendered, /1,234원/);
-  assert.match(rendered, /계좌 조회 지연 · 이전 조회 자료 · 조회 시각 미확인/);
+  assert.match(rendered, /계좌 조회 지연 · 이전 조회 자료/);
   assert.doesNotMatch(rendered, /HTTP 503 fixture/);
 });
 

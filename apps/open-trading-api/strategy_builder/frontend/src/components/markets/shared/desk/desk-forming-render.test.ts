@@ -291,8 +291,8 @@ test("N15-R3-5 session transitions swap source, colour, notice, tooltip and auth
     assert.equal(out.slot.style?.borderColor, deskFormingCandleStyle(f.kind!, "light", "us", f.bar!.close >= f.bar!.open).borderColor);
     const own = f.kind === "own_feed_aggregate";
     assert.equal(out.slot.status, own ? "appended" : "styled_existing", session);
-    assert.match(badge.text, own ? /세션 일부 반영/ : /정규장 잠정값/);
-    assert.match(tooltip, own ? /세션 일부 반영/ : /정규장 잠정값/);
+    assert.match(badge.text, own ? /오늘/ : /정규장 잠정값/);
+    assert.match(tooltip, own ? /오늘/ : /정규장 잠정값/);
     assert.doesNotMatch(tooltip, own ? /공급자 미확정/ : /우리 피드/);
     assert.match(tooltip, new RegExp(`${{ premarket: "프리마켓", regular: "정규장", after: "애프터마켓", daytime: "주간거래" }[session]}`));
     assert.doesNotMatch(tooltip, /권위 identity-/, "내부 권위 키는 사용자 문구에서 숨긴다");
@@ -356,7 +356,7 @@ test("N15-R3-5 provider no-row/error and quote-seed capture time are shown as au
   const seed = { ...providerF(rows, "quote_seed"), observedAt: Date.UTC(2026, 8, 9, 15, 33) / 1000 };
   const tooltip = sessionFormingTooltip(seed, render(rows, seed).indicatorBasis);
   assert.match(tooltip, /정규장 잠정값/);
-  assert.match(tooltip, /관측 2026-09-09T15:33:00Z/);
+  assert.match(tooltip, /수신 2026-09-09T15:33:00Z/);
   assert.match(tooltip, /지표 기준 2026-09-09/);
 });
 

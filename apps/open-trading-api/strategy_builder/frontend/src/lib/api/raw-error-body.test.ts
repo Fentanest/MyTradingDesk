@@ -23,5 +23,5 @@ test("비정형 오류 본문은 원문 JSON 대신 안쪽 한국어 문구만 �
   // 다른 경로로 들어온 원문 JSON·HTML 도 화면 문구로 통과하지 않는다.
   assert.equal(screenText('{"error":{"message":"합성 응답 미제공"}}', "대체"), "대체");
   assert.equal(screenText("<html><body>502 Bad Gateway</body></html>", "대체"), "대체");
-  assert.equal(screenText("[EGW00201] 초당 거래건수를 초과하였습니다.", "대체"), "[EGW00201] 초당 거래건수를 초과하였습니다.");
+  assert.equal(screenText("[EGW00201] 초당 거래건수를 초과하였습니다.", "대체"), "초당 거래건수를 초과하였습니다.");
 });

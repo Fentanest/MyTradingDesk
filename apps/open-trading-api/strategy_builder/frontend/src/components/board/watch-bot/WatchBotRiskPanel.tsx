@@ -130,13 +130,13 @@ export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
       <div className="ds-grid-2" style={{ marginTop: 12 }}>
         <RiskStat
           label="보유 비중"
-          value={currency === "MIXED" ? "통화별 분리" : exposure.exposurePct == null ? "— · 미확인" : `${formatNumber(exposure.exposurePct)}%`}
+          value={currency === "MIXED" ? "통화별 분리" : exposure.exposurePct == null ? "—" : `${formatNumber(exposure.exposurePct)}%`}
           detail={`보유 금액 ${watchBotAccountMoney(exposure.position, currency)}`}
           severity={exposureSeverity}
         />
         <RiskStat
           label="최대 집중도"
-          value={currency === "MIXED" ? "통화별 분리" : exposure.concentrationPct == null ? "— · 미확인" : `${formatNumber(exposure.concentrationPct)}%`}
+          value={currency === "MIXED" ? "통화별 분리" : exposure.concentrationPct == null ? "—" : `${formatNumber(exposure.concentrationPct)}%`}
           detail={`보유 ${exposure.holdings}종목`}
           severity={concentrationSeverity}
         />

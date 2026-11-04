@@ -112,7 +112,7 @@ export function SystemStatusPanel() {
 
   async function validateCredential(item: SystemCredential) {
     const target = manualCredentialTarget(item.id);
-    if (!target || !window.confirm(`${item.id}의 고정 읽기 전용 검증을 지금 실행할까요?`)) return;
+    if (!target || !window.confirm(`${credentialLabel(item)} 연결을 지금 확인할까요?`)) return;
     setValidating(item.id);
     setOperatorNotice("");
     const key = `credential-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -126,7 +126,7 @@ export function SystemStatusPanel() {
       // 챌린지를 받는 동안 세션이 바뀌었으면 실행 단계를 보내지 않는다.
       assertWebSessionGeneration(generation);
       const result = await validateCredentialNow(target, key, issued.challenge_id);
-      setOperatorNotice(`${item.id} 검증 ${result.result_class ? credentialResultLabel(result.result_class) : "완료"} · 요청 ${result.request_id}`);
+      setOperatorNotice(`${credentialLabel(item)} · ${result.result_class ? credentialResultLabel(result.result_class) : "완료"}`);
       await refresh();
     } catch (cause) {
       setOperatorNotice(messageOf(cause));
@@ -143,7 +143,7 @@ export function SystemStatusPanel() {
       const key = `calendar-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const result = await collectOfficialCalendarNow(key);
       setStatus((previous) => previous ? { ...previous, official_calendar: result.official_calendar } : previous);
-      setCalendarNotice(result.result_class === "in_progress" ? "이미 외부 달력을 받고 있습니다." : result.result_class === "success" ? "외부 달력을 받았습니다." : "받기 실패 또는 미확인 범위가 있습니다. 범위별 결과를 확인해 주세요.");
+      setCalendarNotice(result.result_class === "in_progress" ? "이미 외부 달력을 받고 있습니다." : result.result_class === "success" ? "외부 달력을 받았습니다." : "일부 달력을 받지 못했습니다. 상세 결과를 확인해 주세요.");
     } catch (cause) {
       setCalendarNotice(messageOf(cause));
     } finally {

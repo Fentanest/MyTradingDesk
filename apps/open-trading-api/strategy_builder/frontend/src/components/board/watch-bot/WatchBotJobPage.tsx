@@ -131,9 +131,9 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
               {watchBotStatusLabel(job.runtime.status)}
             </span>
           </div>
-          <p className="ds-caption" title={`상태 시작: ${formatDateTime(job.runtime.since)} · 마지막 신선한 시세: ${formatDateTime(job.runtime.last_fresh_quote_at)} · 시세 경과: ${job.runtime.quote_age == null ? "미확인" : `${job.runtime.quote_age}ms`} · ${watchBotStatusLabel(job.runtime.reason)}`}>
+          <p className="ds-caption" title={`상태 시작: ${formatDateTime(job.runtime.since)} · 마지막 시세: ${formatDateTime(job.runtime.last_fresh_quote_at)}`}>
             <span className={`ds-badge ds-direction-info ${job.runtime.protection_status === "active" ? "ds-badge--muted" : "ds-badge--down"}`}>
-              {job.runtime.reason === "protection_not_required" ? "보호 대상 없음" : job.runtime.protection_status === "active" ? "보호 시세 정상" : "보호 저하 · 신선한 시세 없음"}
+              {job.runtime.reason === "protection_not_required" ? "보호 대상 없음" : job.runtime.protection_status === "active" ? "보호 시세 정상" : "보호 주문용 시세 수신 중단"}
             </span>
           </p>
           <div className="ds-grid-2">
@@ -163,7 +163,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
           <div className="ds-card-head">
             <strong>계좌 현황</strong>
             <span className="ds-caption">
-              {job.config.dry_run ? "모의 계좌" : "실계좌"} · 마지막 계좌 관측 {formatDateTime(job.account.updated_at)}
+              {job.config.dry_run ? "모의 계좌" : "실계좌"} · 마지막 계좌 조회 {formatDateTime(job.account.updated_at)}
             </span>
           </div>
           <div className="ds-grid-2">
@@ -351,7 +351,7 @@ function Stocks({ job, mobile, refresh }: { job: WatchBotPersistedJob; mobile: b
                     {watchBotStatusLabel(stock.last_order_status)}
                     <div className="ds-caption">
                       {watchBotStatusLabel(stock.current_regime)}
-                      {stock.protect?.gap && <div>보호 상태 미확인</div>}
+                      {stock.protect?.gap && <div>보호 주문 상태를 확인하지 못했습니다</div>}
                       {job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed" && <div>계좌 불일치: 자동 주문 보류</div>}
                       {job.runtime.buy_halt && <div>매수 보류</div>}
                       {stock.last_order_message && <div>{watchBotMessage(stock.last_order_message)}</div>}

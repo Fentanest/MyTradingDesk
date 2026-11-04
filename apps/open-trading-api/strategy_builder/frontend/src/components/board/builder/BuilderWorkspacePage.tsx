@@ -663,7 +663,7 @@ export function BuilderWorkspacePage() {
                   <div className="mt-1 text-lg font-semibold text-slate-900">{STEPS.length}</div>
                 </div>
                 <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center">
-                  <div className="text-[11px] text-slate-500">검증 경고</div>
+                  <div className="text-[11px] text-slate-500">입력 확인</div>
                   <div className="mt-1 text-lg font-semibold text-slate-900">{builder.validationErrors.length}</div>
                 </div>
                 <div className="rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center">

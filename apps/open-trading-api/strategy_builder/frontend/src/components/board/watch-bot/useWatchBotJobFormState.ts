@@ -1204,18 +1204,17 @@ export function describeWatchBotEffectivePolicy(
   policy: WatchBotEffectivePolicy,
 ): WatchBotEffectivePolicyText | null {
   if (policy.error) return null;
-  const src = (key: string) => watchBotEffectiveSourceLabel(policy.sources[key]);
   const after = policy.entry_allowed_after_hhmm;
   const before = policy.entry_allowed_before_hhmm;
   return {
-    sizing: `${formatEffectiveSizing(policy.buy_sizing_basis, policy.buy_sizing_value)} · 출처 ${src("buy_sizing")}`,
-    overnight: `${policy.allow_overnight ? "허용" : "허용 안 함"} · 출처 ${src("allow_overnight")}`,
+    sizing: formatEffectiveSizing(policy.buy_sizing_basis, policy.buy_sizing_value),
+    overnight: policy.allow_overnight ? "허용" : "허용 안 함",
     entryWindow:
       after || before
-        ? `${after || "--:--"} (출처 ${src("entry_allowed_after_hhmm")}) ~ ${before || "--:--"} (출처 ${src("entry_allowed_before_hhmm")})`
-        : "제한 없음 · 출처 없음",
+        ? `${after || "--:--"} ~ ${before || "--:--"}`
+        : "제한 없음",
     forceExit: policy.force_exit_at_hhmm
-      ? `${policy.force_exit_at_hhmm} · 출처 ${src("force_exit_at_hhmm")}`
+      ? policy.force_exit_at_hhmm
       : "없음",
   };
 }

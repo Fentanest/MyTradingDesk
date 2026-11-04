@@ -62,8 +62,8 @@ function elapsedText(ms: number): string {
 
 /** 미확인 요청의 사실 — 종목, 처음 보낸 뒤 경과 시간, 접수 여부 미확인, 추가 과금 가능성. 보장 문장은 쓰지 않는다. */
 export function resendConfirmText(pending: PendingSubmit, now: number): string {
-  const sent = typeof pending.firstSentAt === "number" ? `처음 보낸 지 ${elapsedText(Math.max(0, now - pending.firstSentAt))}` : "보낸 시각 미확인";
-  return `${pending.display} · ${sent} · 접수 여부 미확인. 새로 보내면 새 분석으로 실행되어 AI 사용량(요금)이 발생할 수 있습니다.`;
+  const sent = typeof pending.firstSentAt === "number" ? `처음 보낸 지 ${elapsedText(Math.max(0, now - pending.firstSentAt))}` : "보낸 시각 없음";
+  return `${pending.display} · ${sent} · 접수 결과를 확인하지 못했습니다. 새로 보내면 새 분석으로 실행되어 AI 사용량(요금)이 발생할 수 있습니다.`;
 }
 
 export function createPendingStore(

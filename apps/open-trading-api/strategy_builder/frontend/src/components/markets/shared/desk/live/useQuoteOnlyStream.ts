@@ -183,8 +183,7 @@ export function quoteSourceLabel(
       hourCycle: "h23",
     }).format(new Date(quote.quotedAt));
   }
-  const source = quote.source === "ls_sse" ? "실시간" : "피드";
-  return `마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"} · ${source}`;
+  return `마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"}`;
 }
 
 export function createQuoteOnlyStore(): QuoteOnlyStore {

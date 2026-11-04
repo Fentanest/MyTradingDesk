@@ -563,7 +563,7 @@ export default function AgentsBoardPage() {
           message: null,
           error: isUncertainFailure(error)
             ? `${pending.display} 분석 요청의 접수 여부 확인 중 — 실행 내역에서 확인하세요.`
-            : `${requestErrorText(error)} 이 요청은 접수 여부 미확인으로 남습니다.`,
+            : `${requestErrorText(error)} 접수 결과를 확인하지 못했습니다.`,
         }));
         await refreshBoard();
       }

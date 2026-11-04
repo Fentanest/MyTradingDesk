@@ -257,9 +257,8 @@ function StockDetail({
         >
           <strong>소유권 {watchBotStatusLabel(issue.status)}</strong>
           <p className="ds-caption">{watchBotMessage(issue.message)}</p>
-          <p className="ds-caption">근거: {watchBotStatusLabel(issue.provenance_source)} · 저장 범위: {watchBotStatusLabel(issue.provider)} / {watchBotStatusLabel(issue.profile)}</p>
           <p className="ds-caption">
-            작업 {issue.job_owned_quantity}주 · 같은 계좌 작업 합계 {issue.account_owned_total ?? "미확인"}주 · 브로커 {issue.broker_quantity ?? "미확인"}주
+            작업 {issue.job_owned_quantity}주 · 같은 계좌 작업 합계 {issue.account_owned_total ?? "—"}주 · 브로커 {issue.broker_quantity ?? "—"}주
             {issue.allocation_ambiguous ? " · 잡별 부족분 배분 불명확" : ""}
           </p>
           <p className="ds-caption">보유 귀속 확인 필요. 워치봇 작업 목록에서 귀속을 정하거나 직접 청산하세요.</p>

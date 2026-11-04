@@ -58,13 +58,11 @@ test("P8 D1: 표 수치·시각과 머리 서식, 내부 코드는 숨기고 미
   assert.doesNotMatch(html, /7100|투자자코드|원문 값|should-not-render/);
 });
 
-test("AU-W-TEXT F1: 흐름이 준 사유(시장 미확인)는 고정 문장으로 덮지 않는다", () => {
+test("AU-W-TEXT F1: 내부 시장 상태는 숨기고 자료 부재를 사용자 말로 안내한다", () => {
   const html = renderToStaticMarkup(createElement(DeskFlowPanel, {
     data: { marketInvestorUnavailableReason: "시장 미확인" },
     theme: "light", presentation: KR_PRESENTATION, resizable: false,
   }));
-  assert.match(html, /시장 미확인/);
-  assert.doesNotMatch(html, /제공되지 않는 자료/);
-  assert.match(html, />미확인</);
-  assert.doesNotMatch(html, />미제공</);
+  assert.doesNotMatch(html, /시장 미확인|>미확인</);
+  assert.match(html, /자료를 불러오지 못했습니다/);
 });

@@ -95,11 +95,12 @@ test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국
   // record_blocked_attempt 사유 코드(evaluation.rs 호출 전수 + n18_order_guard.rs 거부 코드)는 모두 라벨이 있어야 한다.
   for (const code of ["protective_price_unavailable", "account_unconfirmed", "cash_blocked", "buy_halted", "venue_capability", "venue_quality", "orderbook_quality", "stale_quote", "us_exact_route_missing", "us_session_closed", "kis_session_blocked", "overseas_equity_unconfirmed", "limit_blocked", "n18_invalid_order_command", "n18_policy_unavailable", "n18_domestic_evening_blocked"]) values.add(code);
   assert.deepEqual(["account_unconfirmed", "overseas_equity_unconfirmed", "n18_policy_unavailable", "n18_domestic_evening_blocked", "n18_invalid_order_command"].map(watchBotStatusLabel),
-    ["계좌 미확인", "해외 계좌 자산 미확인", "주문 정책 미확인 · 전송 차단", "국내 저녁 주문 차단", "잘못된 주문 명령 · 전송 차단"]);
+    ["계좌 조회 실패", "해외 잔고 조회 실패", "주문 가능 여부를 확인하지 못해 전송을 중단했습니다", "국내 저녁 주문 차단", "잘못된 주문 명령 · 전송 차단"]);
   assert.ok(values.has("simulated_fill") && values.has("blocked") && values.has("broker_event"));
   for (const value of values) {
     const label = watchBotStatusLabel(value);
-    assert.match(label, /[가-힣]/, value);
+    if (value === "unknown") assert.equal(label, "—");
+    else assert.match(label, /[가-힣]/, value);
     if (value !== "unknown") assert.notEqual(label, "미확인", value);
   }
   for (const id of ["kis-h0stcni0", "toss-order-history", "broker-fill-kis-reconcile", "CANCELED", "CANCEL_REJECTED"]) assert.ok(values.has(id), id);
@@ -122,7 +123,7 @@ test("B2: 한국어 서버·검증 사유는 유지하고 망·HTTP·영문 오�
   assert.equal(watchBotErrorMessage("신규 진입 허용 시작 시각은 마감 시각보다 늦을 수 없습니다", "작업 저장 실패"), "신규 진입 허용 시작 시각은 마감 시각보다 늦을 수 없습니다");
   // SW-INT2-F3: 한글 없는 원문·알려진 영문 오류 꼴만 가린다. 「한글: 영문 오류」는 한글 앞부분만.
   assert.equal(watchBotErrorMessage(new Error("코어엔진 조회 실패: connection refused"), "작업 처리 실패"), "코어엔진 조회 실패");
-  assert.equal(watchBotMessage("dial tcp 127.0.0.1:8080: connect: connection refused"), "세부 내용 생략");
+  assert.equal(watchBotMessage("dial tcp 127.0.0.1:8080: connect: connection refused"), "");
   assert.equal(watchBotMessage("BREAK_EVEN"), "본전 청산");
   assert.equal(watchBotErrorMessage("risk.max_position_size: 최대 포지션 비중은 0에서 1 사이여야 합니다", "작업 저장 실패"), "risk.max_position_size: 최대 포지션 비중은 0에서 1 사이여야 합니다");
   assert.equal(watchBotErrorMessage("STATE_SEMANTICS_UNRESOLVED: builder_state.stateScope: 상태 범위는 종목별만 지원합니다", "작업 저장 실패"), "상태 범위는 종목별만 지원합니다");
@@ -133,7 +134,7 @@ test("B2: 한국어 서버·검증 사유는 유지하고 망·HTTP·영문 오�
 });
 
 test("P4: 계좌 미확인과 확인된 0을 구분한다", () => {
-  assert.equal(watchBotAccountMoney(null, "KRW"), "— · 미확인");
+  assert.equal(watchBotAccountMoney(null, "KRW"), "—");
   assert.equal(watchBotAccountMoney(0, "KRW"), "0원");
   assert.equal(watchBotAccountMoney(123, "KRW"), "123원");
 });

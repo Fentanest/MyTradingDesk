@@ -303,7 +303,7 @@ test("PORTFOLIO-T1 snapshot closure date and single overview title survive SSR",
   assert.match(html, /<h1[^>]*>전체 계좌 잔고·수익률<\/h1>/);
   assert.equal((html.match(/<h1/g) ?? []).length, 1);
   assert.equal(performanceRecordLabel("both_markets_closed", "2026-10-18"), "수익률 기준일 10/18(휴장) 기록");
-  assert.equal(performanceRecordLabel("market_closed"), "수익률 기준일 미확인(휴장) 기록");
+  assert.equal(performanceRecordLabel("market_closed"), "수익률 기준일 —(휴장) 기록");
 });
 
 // PF-18: the header counts the same unread state the table shows; no "조회 실패 0개" beside an unread account.
@@ -447,10 +447,10 @@ test("SW-P5 D61 holding row keeps fee components and computes after-cost profit 
   assert.equal(complete.priceLabel, "종가 · 10/20");
   const partial = rows(projection("partial", metric(null, "partial"), [{ component_id: "broker_commission", amount: "1500", currency: "KRW", status: "available", source: "default" }, { component_id: "kr_fund_tax", amount: null, currency: "KRW", status: "unavailable", source: null }], "fund_tax_type_unavailable"));
   assert.equal(partial.netProfitLoss, null);
-  assert.deepEqual(partial.cost, { amount: null, state: "partial", parts: ["매매 수수료 1,500원", "과세 미확인"] });
-  assert.equal(partial.reason, "과세 미확인");
+  assert.deepEqual(partial.cost, { amount: null, state: "partial", parts: ["매매 수수료 1,500원", "세금 계산 불가"] });
+  assert.equal(partial.reason, "세금 계산 불가");
   const account = rows(projection("unavailable", metric(null, "unavailable"), [], "kis_account_type_required"));
-  assert.equal(account.reason, "수수료 미확인");
+  assert.equal(account.reason, "수수료 계산 불가");
 });
 
 // §6: no developer notes, excuses, internal terms or raw English on the portfolio screen.

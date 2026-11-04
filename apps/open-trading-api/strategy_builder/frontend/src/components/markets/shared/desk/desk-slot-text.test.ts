@@ -16,7 +16,7 @@ test("사용자 사유는 pending을 제외한 모든 phase에서 유지된다",
 test("live 사유는 거짓 로딩이 아니며 내부 달력 진단은 사용자 문구로 바뀐다", () => {
   const text = deskSlotText("일봉 차트", { phase: "live", reason: "시세 캐시 미확보: unverified (calendar_unverified)" });
   assert.ok(!text.includes("불러오는 중"));
-  assert.match(text, /장 달력 확인 전/);
+  assert.match(text, /시세를 불러오지 못했습니다/);
   assert.doesNotMatch(text, /unverified|calendar_/);
 });
 

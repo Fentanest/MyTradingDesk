@@ -89,10 +89,15 @@ function isRawResponseBody(text: string): boolean {
 /** Korean screen text, or null when only a fallback can be shown. */
 export function koreanOnlyText(message: string | null | undefined): string | null {
   if (isRawResponseBody(message ?? "")) return null;
-  const text = (message ?? "").replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim()
+  const text = (message ?? "")
+    .replace(/\[[A-Z][A-Z0-9_-]*\]\s*/g, "")
+    .replace(/수수료 미확인/g, "수수료 계산 불가")
+    .replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim()
     // 밑줄이 든 계약 사유 코드 머리말(「CODE_X: path: 설명」)만 지운다. AAPL:·NXT: 는 남긴다.
     .replace(/^[A-Z][A-Z0-9]*_[A-Z0-9_]+:\s*(?:[A-Za-z_$][\w.$\[\]=-]*:\s*)?(?=.*[가-힣])/, "");
   if (!/[가-힣]/.test(text)) return null;
+  // 표시 전용: 원문 응답과 주문·데이터 가드는 그대로 보존한다.
+  if (/미검증|검증 상태|완전성|출처 확인|근거 미확인|상태 미확인|\b(?:proof|provider|unverified|backfill|cache|gap)\b|\b(?:[a-z]+_)*(?:provider|proof|unverified|backfill|cache|gap)(?:_[a-z]+)*\b/i.test(text)) return null;
   // 「한글: 원문」 — 첫 「:」 뒤 꼬리에 한글이 없고 원문 오류 꼴·주소·key=value 면 앞부분만.
   const colon = text.search(/[:：]/);
   if (colon >= 0) {

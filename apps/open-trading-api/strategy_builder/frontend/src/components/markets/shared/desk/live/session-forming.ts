@@ -179,7 +179,7 @@ export function sessionFormingBadge(forming: DeskSessionFormingBar): {
   text: string;
   tone: "current" | "muted";
 } {
-  if (forming.connection === "lost") return { text: "오늘 칸 · 연결 단절 · 상태 미확인", tone: "muted" };
+  if (forming.connection === "lost") return { text: "시세 연결 끊김", tone: "muted" };
   switch (forming.state) {
     case "available":
       return {
@@ -187,23 +187,23 @@ export function sessionFormingBadge(forming: DeskSessionFormingBar): {
           forming.kind === "quote_seed"
             ? "오늘 · 정규장 잠정값"
             : forming.kind === "own_feed_aggregate"
-              ? "오늘 · 세션 일부 반영"
+              ? "오늘"
               : "오늘 · 정규장 잠정값",
         tone: "current",
       };
     case "no_trade":
-      return { text: "오늘 칸 · 거래 없음 또는 미제공 · 표시 전용", tone: "muted" };
+      return { text: "오늘 자료 없음", tone: "muted" };
     case "supply_paused": {
       const why = "";
       return {
         text: forming.reason === "last_observed_prefix"
-          ? `오늘 칸 · 공급 중단${why} · 마지막 관측 구간까지만(현재값 아님)`
-          : `오늘 칸 · 공급 중단${why} · 관측 구간 없음`,
+          ? `시세 수신 중단${why} · 마지막 수신값`
+          : `시세 수신 중단${why}`,
         tone: "muted",
       };
     }
     case "stale":
-      return { text: "오늘 · 갱신 중", tone: "muted" };
+      return { text: "오늘", tone: "muted" };
     default: {
       // N15-R3-5: the provider-D and quote-seed outcomes are authority states.
       const provider = PROVIDER_AUTHORITY_TEXT[forming.reason];
@@ -215,11 +215,11 @@ export function sessionFormingBadge(forming: DeskSessionFormingBar): {
 /** N15-R3-5 server authority reasons of the regular/after provider D. */
 const PROVIDER_AUTHORITY_TEXT: Record<string, string> = {
   no_trades_or_not_provided: "거래 없음 또는 미제공",
-  chart_validation_budget_exhausted: "이번 조회 생략",
+  chart_validation_budget_exhausted: "오늘 자료 없음",
   provider_error: "일봉 조회 오류 · 값 없음",
   provider_no_row: "일봉 값 없음",
   quote_seed_error: "일봉 값 없음 · 현재가 조회 오류",
-  provider_captured_at_unreported: "일봉 취득 시각 미확인 · 값 표시 안 함",
+  provider_captured_at_unreported: "일봉 조회 실패",
 };
 
 const SESSION_TEXT: Record<string, string> = {
@@ -243,9 +243,9 @@ export function sessionFormingTooltip(
   indicatorBasis: { tradingDate: string | null; includesUnsettled: boolean },
 ): string {
   const parts = [sessionFormingBadge(forming).text];
-  if (forming.session) parts.push(SESSION_TEXT[forming.session] ?? "세션 미확인");
+  if (forming.session) parts.push(SESSION_TEXT[forming.session] ?? "");
   if (forming.dataAsOf != null) parts.push(`자료 기준 ${utc(forming.dataAsOf)}`);
-  else if (forming.observedAt != null) parts.push(`관측 ${utc(forming.observedAt)}`);
+  else if (forming.observedAt != null) parts.push(`수신 ${utc(forming.observedAt)}`);
   if (forming.kind === "own_feed_aggregate") parts.push("지표 제외");
   if (indicatorBasis.tradingDate) parts.push(`지표 기준 ${indicatorBasis.tradingDate}`);
   return parts.join(" · ");

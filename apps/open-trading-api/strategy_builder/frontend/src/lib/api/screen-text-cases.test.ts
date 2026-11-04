@@ -13,7 +13,7 @@ const CASES: Array<[string, string]> = [
   ["AAPL 주문 거부: 주문가능금액 부족", "AAPL 주문 거부: 주문가능금액 부족"],
   ["NXT 주문 불가 시간", "NXT 주문 불가 시간"],
   ["RSI 기간은 1 이상", "RSI 기간은 1 이상"],
-  ["SPY ETF 수수료 미확인", "SPY ETF 수수료 미확인"],
+  ["SPY ETF 수수료 미확인", "SPY ETF 수수료 계산 불가"],
   ["KRX/NXT 통합 호가 없음", "KRX/NXT 통합 호가 없음"],
   ["TSLA 손절 -5%", "TSLA 손절 -5%"],
   ["EMA(20) 위 · 종가 기준", "EMA(20) 위 · 종가 기준"],
@@ -79,6 +79,16 @@ test("SW-INT2-F3: 반례 33건과 F3-N1 원문 꼬리 — 한국어 사실 안�
   for (const [input, expected] of CASES) {
     assert.equal(screenText(input, "대체"), expected, input);
     const shown = watchBotMessage(input);
-    assert.equal(shown, expected === "대체" ? "세부 내용 생략" : expected, input);
+    assert.equal(shown, expected === "대체" ? "" : expected, input);
   }
+});
+
+// WTS-ENDUSER-TEXT: internal diagnostics are hidden, useful failures and names survive.
+test("internal evidence codes never become user messages", () => {
+  for (const diagnostic of ["VI 실시간 미검증", "시세 provider_error · proof 누락", "조회 상태 미확인 · cache_unverified"]) {
+    assert.equal(screenText(diagnostic, "조회 실패"), "조회 실패");
+    assert.equal(watchBotMessage(diagnostic), "");
+  }
+  assert.equal(screenText("[EGW00201] 요청이 많습니다", "조회 실패"), "요청이 많습니다");
+  assert.equal(screenText("시세 연결 끊김", "조회 실패"), "시세 연결 끊김");
 });
