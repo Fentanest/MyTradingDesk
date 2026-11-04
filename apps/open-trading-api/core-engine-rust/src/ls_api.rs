@@ -1896,7 +1896,7 @@ mod p3e_tests {
         let app=axum::Router::new().route("/internal/wts-stock-info/:tr",axum::routing::get(move |Path(tr):Path<String>,Query(params):Query<std::collections::HashMap<String,String>>| {
             let seen=seen.clone();let date=date.clone();async move {
                 seen.lock().unwrap().push((tr.clone(),params.clone()));
-                let output=json!({"w52_hgpr":"80000","per":"-3.5","hts_avls":"2","frgn_hldn_qty":"25","lstn_stcn":"100","bstp_nmix_prpr":"3200","bstp_nmix_prdy_vrss":"2","prdy_vrss_sign":"5","seln_mbcr_no1":"001","seln_mbcr_name1":"member","total_seln_qty1":"10","seln_mbcr_rlim1":"5.1"});
+                let output=json!({"w52_hgpr":"80000","per":"-3.5","hts_avls":"2","frgn_hldn_qty":"25","lstn_stcn":"100","bstp_nmix_prpr":"3200","bstp_nmix_prdy_vrss":"2","prdy_vrss_sign":"5","seln_mbcr_no1":"001","seln_mbcr_name1":"member","total_seln_qty1":"10","seln_mbcr_rlim1":"5.1","shnu_mbcr_no1":"002","shnu_mbcr_name1":"buyer","total_shnu_qty1":"12","glob_total_shnu_qty":"12","glob_total_seln_qty":"4"});
                 let row=json!({"stck_bsop_date":date,"stck_clpr":"70000","frgn_ntby_tr_pbmn":"-1.25","frgn_ntby_qty":"-2","bstp_cls_code":"0002","hts_kor_isnm":"대형주"});
                 Json(json!({"rt_cd":"0","output":if tr=="FHPIF05030200" {json!([{"futs_shrn_iscd":"101S09","hts_rmnn_dynu":"20"}])} else if tr=="FHPTJ04040000" {if params.get("FID_INPUT_DATE_1").is_some_and(|d| d<&date) {json!([])} else {json!([row.clone()])}} else if tr=="HHPST074500C0" || tr=="FHPTJ04400000" {json!([row.clone()])}else{output},"output1":{"futs_prpr":"300","futs_prdy_vrss":"2","prdy_vrss_sign":"5","hts_otst_stpl_qty":"123"},"output2":[row]}))
             }
@@ -1994,9 +1994,16 @@ mod p3e_tests {
         )
         .await
         .unwrap();
-        assert_eq!(current_members.0["count"], 1);
-        assert_eq!(current_members.0["members"][0]["buy_volume"], 12.0);
+        // Each ranked side keeps the unreported opposite-side quantity unknown.
+        assert_eq!(current_members.0["count"], 2);
+        assert_eq!(current_members.0["members"][0]["side"], "sell");
+        assert_eq!(current_members.0["members"][0]["sell_volume"], 10.0);
+        assert!(current_members.0["members"][0]["buy_volume"].is_null());
+        assert_eq!(current_members.0["members"][1]["side"], "buy");
+        assert_eq!(current_members.0["members"][1]["buy_volume"], 12.0);
+        assert!(current_members.0["members"][1]["sell_volume"].is_null());
         assert_eq!(current_members.0["foreign_buy_total"], 12.0);
+        assert_eq!(current_members.0["foreign_sell_total"], 4.0);
         let categories =
             ls_index_category(State(state.clone()), Query(KisCategoryQuery::default()))
                 .await

@@ -74,7 +74,7 @@ function controller(market: "kr" | "us" = "kr"): DeskOrderController {
       confirmation: null, skipConfirmation: false, side: "BUY", priceType: "limit",
       quantity: "1000", price: "1461000", dryRun: false, confirmLive: false, lsVenue: "",
       submitting: false, actionBusy: null, message: null, error: null, buyable: null,
-      buyableLoading: false, buyableError: null, buyableRetry: 0, referenceRetry: 0, quantityTouched: false, clockMs: 0, usReference: null, usCapability: null,
+      buyableLoading: false, buyableError: null, buyableRetry: 0, referenceRetry: 0, quantityTouched: false, orderInputTouched: false, clockMs: 0, usReference: null, usCapability: null,
     },
     resultLocked: false, checkingOrders: false, resultUnlockPending: false, confirmResultUnlock: noop, checkOrders: async () => {},
     retryBuyable: noop, retryReference: noop, setSide: noop, setPriceType: noop, setQuantity: noop, setPrice: noop, setDryRun: noop,
