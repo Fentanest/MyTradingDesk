@@ -303,6 +303,8 @@ impl BrokerProvider {
             };
             let mut oldest_period = None;
             let mut at = "235959".to_string();
+            // Raw oldest row of the previous page: KIS repeats exactly this row.
+            let mut boundary: Option<serde_json::Value> = None;
             loop {
                 if (minute && !index && *calls >= MAX_CALLS)
                     || self
@@ -342,7 +344,8 @@ impl BrokerProvider {
                 let rows = payload["output2"].as_array().ok_or_else(Failure::invalid)?;
                 let rows_before = batch.bars.len() + batch.absences.len();
                 let mut oldest: Option<(NaiveDate, String)> = None;
-                for row in rows {
+                let mut oldest_row = None;
+                for (i, row) in rows.iter().enumerate() {
                     let d = date(text(row, "stck_bsop_date"))?;
                     oldest_period = Some(oldest_period.map_or(d, |old: NaiveDate| old.min(d)));
                     let t = text(row, "stck_cntg_hour");
@@ -392,6 +395,7 @@ impl BrokerProvider {
                     let candidate = (d, t.to_string());
                     if oldest.as_ref().is_none_or(|old| candidate < *old) {
                         oldest = Some(candidate);
+                        oldest_row = Some(i);
                     }
                 }
                 // The official index minute endpoint has no date/time cursor.
@@ -408,13 +412,19 @@ impl BrokerProvider {
                 }
                 // KIS includes the row at cursor+1s on every page (observed
                 // 2026-11-05: 14:36:59 -> 14:37:00 first row). Once the day's
-                // earliest row is reached, the next page is only that unchanged
-                // overlap row, at ANY time of day: Samsung 08:59:59 -> 09:00:00,
-                // Coway 08:17:59 -> its first trade 08:18:00. A page wholly
-                // AFTER the cursor that adds nothing ends this day's walk. The
-                // insert checks above still reject changed OHLCV/schema, and
-                // calendar normalization still marks unsupplied slots as gaps.
-                if d == end && t > at && batch.bars.len() + batch.absences.len() == rows_before {
+                // earliest row is reached, the next page is only that overlap
+                // row: Samsung 08:59:59 -> 09:00:00, Coway 08:17:59 -> its
+                // first trade 08:18:00. End the day only on exactly that shape:
+                // one row, at cursor+1s, field-identical to the previous page's
+                // oldest row. Repeated full pages or other repeated rows keep
+                // failing below as a non-advancing cursor.
+                let seconds = |hms: &str| chrono::NaiveTime::parse_from_str(hms, "%H%M%S")
+                    .map(|t| chrono::Timelike::num_seconds_from_midnight(&t));
+                if d == end && rows.len() == 1
+                    && batch.bars.len() + batch.absences.len() == rows_before
+                    && boundary.as_ref() == Some(&rows[0])
+                    && matches!((seconds(&t), seconds(&at)), (Ok(row), Ok(cursor)) if row == cursor + 1)
+                {
                     break;
                 }
                 let ts = local_ts(&d.format("%Y%m%d").to_string(), &t, chrono_tz::Asia::Seoul)? - 1;
@@ -428,6 +438,7 @@ impl BrokerProvider {
                 if next >= at {
                     return Err(Failure::invalid());
                 }
+                boundary = oldest_row.map(|i| rows[i].clone());
                 at = next;
             }
             if index && minute {

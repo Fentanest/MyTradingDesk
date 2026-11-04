@@ -1925,6 +1925,38 @@ async fn wts_minute_kis_late_first_trade_ends_walk() {
 }
 
 
+// RV-WTS-MINUTE-OPUS B1: only the single cursor+1s boundary overlap ends a
+// day. A repeated full page or a repeated non-adjacent row is still invalid.
+#[tokio::test]
+async fn wts_minute_kis_repeated_pages_stay_invalid() {
+    use axum::{extract::Query, routing::get, Router};
+    let row = |t: &str| serde_json::json!({
+        "stck_bsop_date":"20261104", "stck_cntg_hour":t, "stck_oprc":"102800",
+        "stck_hgpr":"102800", "stck_lwpr":"102800", "stck_prpr":"102800", "cntg_vol":"3"
+    });
+    let page = vec![row("195700"), row("150000"), row("143700")];
+    // Full page: every cursor gets the first page again (cursor 14:36:59).
+    // Non-adjacent: cursor 14:36:59 gets only the already-seen 19:57 row.
+    for full in [true, false] {
+        let (page, single) = (page.clone(), page[0].clone());
+        let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(
+            move |Query(q): Query<std::collections::HashMap<String, String>>| {
+                let rows = if full || q["time"] == "235959" { page.clone() } else { vec![single.clone()] };
+                async move { Json(serde_json::json!({"rt_cd":"0", "output2":rows})) }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(), gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator:None, deadline:None };
+        let server = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
+        let mut r = request("1m"); r.key.axis = "UN".into(); r.key.session = "UN".into();
+        r.from = "2026-11-04".parse().unwrap(); r.to = r.from;
+        let mut calls=0;
+        assert_eq!(p.fetch(&r,&mut calls).await.err().map(|e| e.reason),
+            Some("provider_response_invalid"), "full={full}");
+        assert_eq!(calls, 2);
+        server.abort();
+    }
+}
+
 #[tokio::test]
 async fn live2_f2_kis_calendar_opening_and_multiday_watch_window() {
     use axum::{extract::Query, routing::get, Router};
