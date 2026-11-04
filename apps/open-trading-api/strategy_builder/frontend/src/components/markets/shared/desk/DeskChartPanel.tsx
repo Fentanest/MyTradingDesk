@@ -278,7 +278,7 @@ function DeskChartPanelImpl({
   timeframe = "D", onTimeframeChange, livePrice = null, liveTs = null, liveAxis = null,
   ticks, candleAxis, candleAuthority, persistenceCoverage, deskChart, sessionFormingBar, liveBarPolicy = "server_authority",
   onAuthorityBlocked, selectedSession = "",
-  status = DESK_SLOT_PENDING,
+  status = DESK_SLOT_PENDING, onRetry,
 }: {
   selectedSession?: string;
   presentation: MarketPresentation;
@@ -343,6 +343,7 @@ function DeskChartPanelImpl({
   /** 새 분봉 버킷을 틱으로 열지 못했음을 훅/status 소유자에게 알린다. */
   onAuthorityBlocked?: (expectedBucket: number) => void;
   status?: DeskSlotStatus;
+  onRetry?: () => void;
 }) {
   const historyKey = `${presentation.id}:${instrument.code}:${selectedSession}:${timeframe}`;
   const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; state: string }>({ key: historyKey, rows: [], state: "" });
@@ -1569,6 +1570,7 @@ function DeskChartPanelImpl({
                 status,
               )}
             </span>
+            {status.phase === "failed" && onRetry && <button className="ds-btn ds-btn--sm ds-btn--utility" onClick={onRetry}>다시 시도</button>}
           </div>
         )}
       </div>

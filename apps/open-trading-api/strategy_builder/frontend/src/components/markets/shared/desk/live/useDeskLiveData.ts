@@ -426,6 +426,7 @@ export function useDeskLiveData({
   checkOrders: () => Promise<DeskOrderCheckResult>;
   /** 종목 정보(개요·공시·리포트) 조회를 처음부터 다시 한다. */
   retryStockInfo: () => void;
+  retryCandles: () => void;
   selectIntradayHistoryDate: (date: string) => void;
   reportCandleAuthorityBlocked: (expectedBucket: number) => void;
 } {
@@ -448,6 +449,10 @@ export function useDeskLiveData({
   const previousChartContext = useRef<{ code: string; identity: string } | null>(null);
   const lastApiResponse = useRef<{ code: string; generation: number } | null>(null);
   const [status, setStatus] = useState<DeskLiveStatus>(buildEmptyDeskLiveStatus);
+  const retryCandles = useCallback(() => {
+    setStatus(prev => ({ ...prev, candles: { origin: "sample", loading: true } }));
+    setCandleRefreshTick(n => n + 1);
+  }, []);
   const [liveState, setLiveState] = useState<LiveState>(EMPTY_LIVE_STATE);
   const [streamAlive, setStreamAlive] = useState<StreamAlive>(DEAD_STREAMS);
   // 파이프가 죽었을 때 그 사유(피드 결손 vs 내 스트림만 끊김). 살아 있으면 null.
@@ -627,11 +632,14 @@ export function useDeskLiveData({
         code,
         session: sessionRef.current,
         timeframe: timeframeRef.current,
-        candleLimit: candleLimitRef.current ?? MINUTE_CANDLES_DEEP_LIMIT,
+        // The gateway bounds this first 60m read to one open date. Older
+        // dates remain on DeskChartPanel's existing explicit-to history path.
+        candleLimit: market === "kr" && timeframeRef.current === "60m"
+          ? 12 : candleLimitRef.current ?? MINUTE_CANDLES_DEEP_LIMIT,
         ...(usAuthorityRef.current ? { usAuthority: usAuthorityRef.current } : {}),
       };
     },
-    [code],
+    [code, market],
   );
 
   // 스트림 신선도 스탬프 — 실제 데이터 프레임의 수신/적용 시각만 찍는다(onopen 아님).
@@ -861,6 +869,13 @@ export function useDeskLiveData({
       const todayFence = new TodayResponseFence();
       let midnightTimer: number | null = null;
       let backfillTimer: number | null = null;
+      let backfillDeadlineTimer: number | null = null;
+      let backfillStopped = false;
+      const clearBackfill = () => {
+        if (backfillTimer != null) window.clearTimeout(backfillTimer);
+        if (backfillDeadlineTimer != null) window.clearTimeout(backfillDeadlineTimer);
+        backfillTimer = backfillDeadlineTimer = null;
+      };
       let midnightRetryIssued = false;
       let requestGeneration = 0;
       // 이 도메인이 살아 있는 동안의 요청 수명. 정리 시점에 abort 해서 **버릴
@@ -893,7 +908,7 @@ export function useDeskLiveData({
           (domain === "candles" && context.timeframe !== "D"))
         ? "all" : context.session;
       const run = async (force = false, trigger: "initial" | "interval" | "visibility" | "renew" = "initial") => {
-        if (cancelled) return;
+        if (cancelled || backfillStopped) return;
         if (document.visibilityState === HIDDEN_VISIBILITY_STATE) {
           skippedHidden = true;
           return;
@@ -970,6 +985,7 @@ export function useDeskLiveData({
               void run(true, "visibility");
             }, todayFence.delay(performance.now()));
           }
+          clearBackfill();
           apply(domain, patch);
           if (domain === "candles" && adapter.fetchRelativeStrength &&
               patch.overlay.candles?.length && !/^\d+m$/.test(context.timeframe)) {
@@ -1002,13 +1018,22 @@ export function useDeskLiveData({
               setStatus(prev => ({ ...prev, candles: {
                 origin: "sample", loading: true, loadingNote: error.message,
               } }));
+              if (backfillDeadlineTimer == null) {
+                backfillDeadlineTimer = window.setTimeout(() => {
+                  if (cancelled || !scopeCurrent()) return;
+                  backfillStopped = true;
+                  clearBackfill();
+                  controller.abort();
+                  fail(domain, new Error("과거 봉 조회가 60초 안에 끝나지 않았습니다. 다시 시도해 주세요."));
+                }, Math.max(0, 60_000 - (performance.now() - requestedAt)));
+              }
               backfillTimer = window.setTimeout(() => { void run(true); }, 1_000);
             } else if (domain === "candles" && (context.chartValidation === "periodic" || context.formingRenew)) {
               setStatus((prev) => ({ ...prev, candles: {
                 ...prev.candles,
                 error: "주기 점검 실패 · 표시 유지",
               } }));
-            } else fail(domain, error);
+            } else { clearBackfill(); fail(domain, error); }
           }
         } finally {
           inFlight = false;
@@ -1047,7 +1072,7 @@ export function useDeskLiveData({
       window.addEventListener("online", onOnline);
       document.addEventListener("visibilitychange", onVisibility);
       return () => {
-        if (backfillTimer != null) window.clearTimeout(backfillTimer);
+        clearBackfill();
         cancelled = true;
         if (domain === "orderbook" && orderbookPollRef.current === pollOrderbook) {
           orderbookPollRef.current = null;
@@ -1977,5 +2002,6 @@ export function useDeskLiveData({
     reportCandleAuthorityBlocked,
     checkOrders,
     retryStockInfo,
+    retryCandles,
   };
 }

@@ -198,10 +198,32 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 	}
 
 	// A weekend/holiday must retain recent trading history. Use the existing
-	// WTS artifact, never a weekday guess; its two open dates bound 1m to 2048.
+	// WTS artifact, never a weekday guess; its open dates bound the source minute grid.
 	if from == "" && strings.HasSuffix(period, "m") {
 		if reader, readErr := wtsCalendarForDeps(d).sessionSnapshot(); readErr == nil {
 			count := 0
+			openDates := 2
+			// First 60m paint needs only the latest open date (at most 12
+			// unified bars). Explicit-to drag pages retain the two-date window.
+			// Before today's first complete hour, retain the previous date too.
+			if period == "60m" && to == "" {
+				openDates = 1
+				windows, status := cacheTodayWindows(d, chartAxis(venue), now)
+				if status != "available" && status != "closed_day" {
+					openDates = 2
+				}
+				if status == "available" {
+					first := now.Unix()
+					for _, window := range windows {
+						if window.Start < first {
+							first = window.Start
+						}
+					}
+					if now.Unix() < first+3600 {
+						openDates = 2
+					}
+				}
+			}
 			v := venue
 			if v == "unified" {
 				v = "nxt"
@@ -214,7 +236,7 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 				if entry.State == calendarConfirmedOpen || entry.State == calendarRuleOpen {
 					start = day
 					count++
-					if count == 2 {
+					if count == openDates {
 						break
 					}
 				}

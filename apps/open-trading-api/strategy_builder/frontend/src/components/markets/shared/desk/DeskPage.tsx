@@ -615,6 +615,7 @@ export default function DeskPage({
                넘긴다: 스트림이 죽었으면 그 가격은 폴 값이라 축이 없다(직전
                프레임의 축을 붙이면 없는 사실을 라벨로 만드는 것이다). */
             liveAxis={feedEnabled && quoteStreamFresh ? live.selected?.axis ?? null : null}
+            onRetry={controller.retryCandles}
             status={slot("candles")}
             timeframe={timeframe}
             onTimeframeChange={setTimeframe}

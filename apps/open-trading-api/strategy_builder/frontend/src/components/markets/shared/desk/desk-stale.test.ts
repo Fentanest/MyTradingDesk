@@ -34,6 +34,7 @@ function runtime() {
   const slots: Value[] = [];
   const effects = new Map<number, { fn: () => Value; deps: Value[] }>();
   const timers = new Map<number, () => void>();
+  const timerDelays = new Map<number, number>();
   const events = new Map<string, Set<(event: Value) => void>>();
   let cursor = 0, dirty = false, timerId = 0, defer = false;
   let component: () => Value;
@@ -74,7 +75,7 @@ function runtime() {
   const surface = {
     visibilityState: "visible",
     setInterval: (fn: () => void) => { timers.set(++timerId, fn); return timerId; },
-    setTimeout: (fn: () => void) => { timers.set(++timerId, fn); return timerId; },
+    setTimeout: (fn: () => void, delay: number) => { timers.set(++timerId, fn); timerDelays.set(timerId, delay); return timerId; },
     clearInterval: (id: number) => timers.delete(id),
     clearTimeout: (id: number) => timers.delete(id),
     addEventListener: (name: string, fn: (event: Value) => void) => {
@@ -96,7 +97,7 @@ function runtime() {
     for (const [i, effect] of pending) slots[i] = { deps: effect.deps, cleanup: effect.fn() };
   };
   return {
-    react, surface, render, flush, timers,
+    react, surface, render, flush, timers, timerDelays,
     seedOrderError: (error: string) => { const order = slots.find(value => value?.side && value?.priceType); assert.ok(order); order.error = error; },
     mount: (fn: () => Value) => { component = fn; return render(); },
     defer: (value: boolean) => { defer = value; },
@@ -1184,8 +1185,8 @@ test("R3: pending history retries, survives entry deadline, then displays; selec
   assert.match(current.status.candles.loadingNote, /과거 봉 채우는 중.*12봉/);
   assert.equal(current.status.candles.error, undefined);
   assert.equal(current.overlay.candles, undefined);
-  // Fire the original entry watchdog and short retry without real wall-clock waiting.
-  for (const timer of [...h.r.timers.values()]) timer();
+  // Fire entry watchdog/retry, but not the new 60s total deadline.
+  for (const [id, timer] of [...h.r.timers]) if ((h.r.timerDelays.get(id) ?? 0) < 30_000) timer();
   current = await h.r.settle();
   assert.equal(current.status.candles.error, undefined);
   assert.equal(h.calls.Candles.length, 2);
@@ -1200,4 +1201,31 @@ test("R3: pending history retries, survives entry deadline, then displays; selec
   for (const timer of [...h.r.timers.values()]) timer();
   await h.r.settle();
   assert.equal(h.calls.Candles.length, count, "old selection retry must be cleared");
+});
+
+
+test("R4: initial 60m is small; backfill stops at 60s, ignores late response, and manual retry recovers", async () => {
+  const h = liveHarness(); await h.r.settle();
+  h.props.timeframe = "60m"; await h.r.settle();
+  assert.equal(h.calls.Candles.at(-1).ctx.candleLimit, 12);
+  h.calls.Candles.at(-1).reject(new HistoryBackfillPending(6)); await h.r.settle();
+  const retry = [...h.r.timers].find(([id]) => h.r.timerDelays.get(id) === 1000)!;
+  retry[1](); await h.r.settle();
+  const late = h.calls.Candles.at(-1);
+  const deadline = [...h.r.timers].find(([id]) => (h.r.timerDelays.get(id) ?? 0) > 50_000)!;
+  deadline[1](); let current = await h.r.settle();
+  assert.match(current.status.candles.error, /60秒|60초/);
+  assert.equal(current.status.candles.loading, undefined);
+  const count = h.calls.Candles.length;
+  retry[1](); late.resolve({overlay:{candles:bars(999)}});
+  current = await h.r.settle();
+  assert.equal(h.calls.Candles.length, count);
+  assert.equal(current.overlay.candles, undefined);
+  current.retryCandles(); await h.r.settle();
+  assert.equal(h.calls.Candles.length, count + 1);
+  h.calls.Candles.at(-1).resolve({overlay:{candles:bars(123),candleAxis:"J"}});
+  current = await h.r.settle();
+  assert.equal(current.overlay.candles[0].close, 123);
+  h.props.timeframe = "3m"; await h.r.settle();
+  assert.equal(h.calls.Candles.at(-1).ctx.candleLimit, 20000);
 });

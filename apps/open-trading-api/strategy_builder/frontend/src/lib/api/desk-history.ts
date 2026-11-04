@@ -56,6 +56,7 @@ export async function getDeskHistory(args: {
   if (calendarUnverified(response)) {
     throw new Error(DESK_HISTORY_CALENDAR_NOTICE);
   }
+  if (response.empty_kind === "history_backfill") throw new Error("과거 봉 채우는 중 — 다시 조회해 주세요");
   if (response.error || (!response.candles?.length && ["fetch_failed", "cache_unavailable"].includes(response.empty_kind ?? ""))) throw new Error("과거 시세 조회 실패");
   const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");

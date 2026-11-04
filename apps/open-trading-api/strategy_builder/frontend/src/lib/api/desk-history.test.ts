@@ -65,3 +65,12 @@ test("WTS-FIX2 US history follows the row trading date across the evening and DS
   assert.equal(deskHistoryRange(first, "5m", "us", "2026-11-02").to, "2026-11-02");
   assert.equal(deskHistoryRange(first, "D", "us").to, "2026-11-01", "daily labels remain UTC dates");
 });
+
+
+test("R4 pending 60m history is retryable, never the end of history", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ venue: "unified", candles: [], empty_kind: "history_backfill" }), { status: 202, headers: {"Content-Type":"application/json"} });
+  try {
+    await assert.rejects(getDeskHistory({code:"005930", market:"kr", session:"UN", timeframe:"60m", before:Date.parse("2026-11-04T00:00:00Z")/1000}), /과거 봉 채우는 중/);
+  } finally { globalThis.fetch = original; }
+});
