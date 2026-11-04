@@ -1105,6 +1105,7 @@ async function fetchFlowBase(code: string, signal?: AbortSignal): Promise<FlowBa
     ];
     if (member.basis_date && /^\d{8}$/.test(member.basis_date)) {
       const d = member.basis_date;
+      flow.memberBasisDate = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
       notes.push(`회원사 ${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)} 거래일 기준`);
     }
   } else {

@@ -41,11 +41,11 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 	days := reader.(wtsCalendarSnapshot)
 	officialMode := false
 	for _, day := range days {
-		officialMode = officialMode || officialTagged(day)
+		officialMode = officialMode || (day.Market == "kr" && day.Venue == "krx" && (officialTagged(day) || mcalTagged(day)))
 	}
 	if officialMode {
 		today, ok := days[[3]string{"kr", "krx", now.In(kstZone).Format("20060102")}]
-		if !ok || !officialAdmitted(today) {
+		if !ok || !(officialAdmitted(today) || mcalAdmitted(today)) {
 			return indexCalendarBoundary{}, fmt.Errorf("official current date unverified")
 		}
 	}
@@ -58,7 +58,7 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Date > ordered[j].Date })
 	for _, day := range ordered {
-		if officialTagged(day) && !officialAdmitted(day) {
+		if (officialTagged(day) && !officialAdmitted(day)) || (mcalTagged(day) && !mcalAdmitted(day)) {
 			return indexCalendarBoundary{}, fmt.Errorf("official date unverified: %s", day.Date)
 		}
 		// Preserve the old reader's confirmed-only index finality condition.
@@ -93,6 +93,25 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 					return indexCalendarBoundary{}, fmt.Errorf("official_schedule_unverified: %s", day.Date)
 				}
 				continue
+			}
+		}
+		// Imported special sessions carry normalized regular + closing-auction
+		// windows. The index settles after the auction, not regular's 15:20 end.
+		if mcalAdmitted(day) && day.BoundaryOverrides != nil {
+			found := false
+			for _, window := range day.BoundaryOverrides.Windows {
+				if window.WindowCode == "closing_auction" {
+					seconds, err := boundaryClock(window.End)
+					if err != nil {
+						return indexCalendarBoundary{}, err
+					}
+					closeAt = date.Add(time.Duration(seconds) * time.Second)
+					found = true
+					break
+				}
+			}
+			if !found {
+				return indexCalendarBoundary{}, fmt.Errorf("import schedule unverified: %s", day.Date)
 			}
 		}
 		if now.Before(closeAt.Add(indexCalendarFinalityWait)) {

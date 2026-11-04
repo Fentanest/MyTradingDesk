@@ -111,13 +111,13 @@ func marketOverseasOrderbookLS(d *Deps) fiber.Handler {
 
 func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		code := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(c.Params("code")), "."))
+		code := strings.Clone(strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(c.Params("code")), ".")))
 		switch code {
 		case "SPX", "COMP", "IXIC", "DJI", "SOXX":
 		default:
 			return errJSON(c, fiber.StatusBadRequest, "unsupported LS index code")
 		}
-		timeframe := strings.ToLower(strings.TrimSpace(c.Query("timeframe", "1m")))
+		timeframe := strings.Clone(strings.ToLower(strings.TrimSpace(c.Query("timeframe", "1m"))))
 		switch timeframe {
 		case "1m", "3m", "5m", "10m", "15m", "30m", "60m", "1d", "1w", "1mo", "1y":
 		default:
@@ -225,7 +225,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 
 func marketOverseasIndexQuote(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		code := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(c.Params("code")), "."))
+		code := strings.Clone(strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(c.Params("code")), ".")))
 		switch code {
 		case "SPX", "COMP", "IXIC", "DJI", "SOXX":
 		default:

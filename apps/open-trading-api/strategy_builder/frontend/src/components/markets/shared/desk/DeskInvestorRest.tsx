@@ -166,6 +166,8 @@ export function DeskInvestorRest({ code, session, theme, active = true }: { code
   const [market, setMarket] = useState("kospi");
   const [members, setMembers] = useState<MemberOption[]>([]);
   const [member, setMember] = useState("");
+  const [memberFailed, setMemberFailed] = useState(false);
+  const [memberRetry, setMemberRetry] = useState(0);
   const [from, setFrom] = useState(() => kstDay(-7));
   const [to, setTo] = useState(() => kstDay());
   const exchange = session === "NX" ? "NX" : session === "UN" ? "UN" : "J";
@@ -174,19 +176,24 @@ export function DeskInvestorRest({ code, session, theme, active = true }: { code
   useEffect(() => {
     if (!active || members.length > 0) return;
     const abort = new AbortController();
+    setMemberFailed(false);
     apiGet<{ data?: { members?: MemberOption[] } }>("/api/domestic-stock/quote/member-master", { signal: abort.signal })
-      .then((r) => setMembers(r.data?.members ?? []))
-      .catch(() => undefined);
+      .then((r) => { if (!abort.signal.aborted) {
+        const list = r.data?.members ?? [];
+        setMembers(list); setMemberFailed(list.length === 0);
+      } })
+      .catch(() => { if (!abort.signal.aborted) setMemberFailed(true); });
     return () => abort.abort();
-  }, [active, members.length]);
+  }, [active, members.length, memberRetry]);
   return <div className="ds-stack">
     <div className="ds-card ds-row" style={{ flexWrap: "wrap" }}>
       <label>시장 <select value={market} onChange={(e) => setMarket(e.target.value)}><option value="kospi">코스피</option><option value="kosdaq">코스닥</option></select></label>
       <span className="ds-caption">{code} · {exchange === "J" ? "KRX" : exchange === "NX" ? "NXT" : "통합"}</span>
       <label>회원사 <select value={member} onChange={(e) => setMember(e.target.value)}>
-        <option value="">{members.length ? "회원사 선택" : "회원사 목록 불러오는 중"}</option>
+        <option value="">{members.length ? "회원사 선택" : memberFailed ? "회원사 목록 조회 실패" : "회원사 목록 불러오는 중"}</option>
         {members.map((m) => <option key={m.code} value={m.code}>{m.name}{m.foreign ? " (외국계)" : ""}</option>)}
       </select></label>
+      {memberFailed && <button type="button" onClick={() => setMemberRetry((n) => n + 1)}>다시 시도</button>}
       <label>시작일 <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} /></label>
       <label>종료일 <input type="date" value={to} min={from || undefined} max={kstDay()} onChange={(e) => setTo(e.target.value)} /></label>
       <details><summary className="ds-caption">조회 안내</summary>

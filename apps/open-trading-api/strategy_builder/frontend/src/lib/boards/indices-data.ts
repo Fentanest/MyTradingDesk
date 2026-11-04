@@ -548,7 +548,9 @@ export async function fetchOverseasDailySeries(
   period: Exclude<IndexTimeframe, "intraday"> = "D",
 ): Promise<DailyPoint[]> {
   const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : period === "Y" ? "1y" : "1mo";
-  const stored = await fetchStoreOverseasIndexSeries(code, timeframe, 500);
+  // A cold 500-bar t3518 walk exceeds the core UI budget (F3-3).
+  // Start with one smaller page; the existing older-window path extends it.
+  const stored = await fetchStoreOverseasIndexSeries(code, timeframe, 100);
   if (stored.stale) throw new IndexSeriesUnavailable(stored.reason || "해외 지수 기간봉 조회 실패", stored.candles.map(storeDailyIndexPoint));
   return stored.candles.map(storeDailyIndexPoint);
 }

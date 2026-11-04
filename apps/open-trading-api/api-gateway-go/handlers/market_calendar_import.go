@@ -303,14 +303,14 @@ func (m *mcalImporter) storeBundle(pointer mcalPointer, files map[string][]byte)
 		if _, err := time.Parse(time.RFC3339Nano, previous.ReceivedAt); err != nil {
 			return err
 		}
-		return writeCalendarAtomic(filepath.Join(m.dir, "current.json"), previous)
+		return writeMcalPublicJSON(filepath.Join(m.dir, "current.json"), previous)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		return err
 	}
-	if err := writeCalendarAtomic(filepath.Join(m.dir, "current.json"), pointer); err != nil {
+	if err := writeMcalPublicJSON(filepath.Join(m.dir, "current.json"), pointer); err != nil {
 		return err
 	}
 	return nil

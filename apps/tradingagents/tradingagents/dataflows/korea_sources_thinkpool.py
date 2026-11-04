@@ -268,8 +268,11 @@ def _fetch_thinkpool_discussion_detail(
             regdate_raw = json.loads(f'"{regdate_raw}"')
         except Exception:
             pass
+    content = content_match.group(1) if content_match else ""
+    # Discard non-post markup before the shared tag stripper exposes its text.
+    content = re.sub(r"<(style|script)\b[^>]*>.*?</\1\s*>", " ", content, flags=re.I | re.S)
     return {
-        "content": truncate_text(content_match.group(1) if content_match else "", 1200),
+        "content": truncate_text(content, 1200),
         "regdate": safe_date(regdate_raw),
     }
 

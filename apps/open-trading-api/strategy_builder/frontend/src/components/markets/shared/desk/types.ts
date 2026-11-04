@@ -379,6 +379,7 @@ export type DeskFlowRow = {
 };
 
 export type DeskFlow = {
+  memberBasisDate?: string;
   columns: string[];
   rows: DeskFlowRow[];
   unit: string;

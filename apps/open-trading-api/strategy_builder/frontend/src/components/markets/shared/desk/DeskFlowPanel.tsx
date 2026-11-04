@@ -553,7 +553,7 @@ export function DeskFlowPanel({
       <div className="ds-card">
         <div className="ds-row" style={{ marginBottom: "var(--ds-space-sm)" }}>
           <span className="ds-prose-title">회원사 합산 현재치</span>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>현재가 회원사 기준</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{data.memberBasisDate ? `${data.memberBasisDate} 거래일 기준` : "기준일 미확인"}</span>
         </div>
         <div className="ds-hero-stats">
           {data.memberTotals.map((m) => (

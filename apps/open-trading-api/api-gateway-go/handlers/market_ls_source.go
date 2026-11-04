@@ -203,7 +203,8 @@ func fetchMemberSnapshotViewLS(
 	code string,
 	market string,
 ) (fiber.Map, error) {
-	date := investorHistoryQueryDateKST(time.Now()).Format("20060102")
+	// Current member snapshot is intraday; the investor-history cutoff is unrelated.
+	date := time.Now().In(kstZone).Format("20060102")
 	payload, err := fetchCoreMembers(d, c, code, market, date)
 	if err != nil {
 		return nil, err

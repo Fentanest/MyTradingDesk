@@ -637,7 +637,9 @@ pub(crate) async fn ls_members(
         ],
     )
     .await?;
-    let block = payload.get("output").unwrap_or(&Value::Null);
+    // KIS may return its single snapshot as a one-row output array.
+    let rows = value_rows(payload.get("output"));
+    let block = rows.first().unwrap_or(&Value::Null);
     let mut members = Vec::new();
     for (side, prefix, qty) in [
         ("sell", "seln", "total_seln_qty"),
@@ -1683,7 +1685,7 @@ mod p3e_tests {
                     "FHMIF10000000"=>json!({"output1":{"hts_otst_stpl_qty":"123"}}),
                     "MEMCODE"=>json!({"master_bytes":base64::Engine::encode(&base64::engine::general_purpose::STANDARD,b"00001Local0\n00002Foreign1\n00003OtherForeign1\n")}),
                     "FHPST04540000"=>{let buy=match q["FID_INPUT_ISCD_2"].as_str() {"00001"=>"100","00002"=>"50",_=>"40"};json!({"output":[{"stck_bsop_date":"20261002","total_shnu_qty":buy,"total_seln_qty":"20"},{"stck_bsop_date":"20261001","total_shnu_qty":buy,"total_seln_qty":"20"}]})},
-                    "FHKST01010600"=>json!({"output":{"shnu_mbcr_no1":"001","total_shnu_qty1":"12"}}),
+                    "FHKST01010600"=>json!({"output":[{"shnu_mbcr_no1":"001","total_shnu_qty1":"12","glob_total_shnu_qty":"12","glob_total_seln_qty":"4"}]}),
                     "FHPST04830000"=>json!({"output2":[{"ssts_tr_pbmn":"999","avrg_prc":"123"}]}),
                     "HHPST074500C0"=>json!({"output1":[{"rmnd_stcn":"456","rmnd_amt":"999"}]}),
                     _=>panic!("unexpected TR {tr}")
@@ -1980,7 +1982,7 @@ mod p3e_tests {
         )
         .await
         .unwrap();
-        ls_members(
+        let current_members = ls_members(
             State(state.clone()),
             Path("005930".into()),
             Query(LsMembersQuery {
@@ -1992,6 +1994,9 @@ mod p3e_tests {
         )
         .await
         .unwrap();
+        assert_eq!(current_members.0["count"], 1);
+        assert_eq!(current_members.0["members"][0]["buy_volume"], 12.0);
+        assert_eq!(current_members.0["foreign_buy_total"], 12.0);
         let categories =
             ls_index_category(State(state.clone()), Query(KisCategoryQuery::default()))
                 .await

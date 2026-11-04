@@ -502,7 +502,7 @@ export function IndicesWorkbenchPage() {
         });
         olderStateRef.current.delete(cacheKey);
       })
-      .catch(() => { olderStateRef.current.set(cacheKey, "done"); });
+      .catch(() => { olderStateRef.current.delete(cacheKey); });
   }, [activeKey, activeMajor, mode, modeKey, seriesView, timeframe, viewContext]);
 
   const overlaySeries: OverlaySeries[] = useMemo(() => {
