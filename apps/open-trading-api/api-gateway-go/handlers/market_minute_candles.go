@@ -117,18 +117,19 @@ func fetchStoreMinuteCandles(d *Deps, code, venue, period string, limit int, fro
 func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, period string, limit int, from, to string) ([]minuteOutCandle, string, engineSeriesFacts) {
 	sourcePeriod := period
 	switch period {
-	case "1m", "3m", "5m", "15m", "30m":
+	case "1m", "3m", "5m", "15m", "30m", "60m":
 	default:
 		sourcePeriod = "1m"
 	}
 	r, err := fetchChartCacheContext(ctx, d, code, venue, sourcePeriod, from, to, false, lastKnownNow(d))
 	out := chartCacheMinutes(r)
-	if sourcePeriod != period {
-		if r.Health != "healthy" || !r.Verified {
-			out = []minuteOutCandle{}
-		} else {
-			out = aggregateMinuteOutBars(out, parsePeriodMinutes(period))
-		}
+	// Core already assembles 60m from the calendar-checked 1m grid. Use its
+	// own cache coordinate instead of re-paging the shared 1m history. Retain
+	// the large-minute health gate; neither gaps nor unverified data may pass.
+	if (sourcePeriod != period || period == "60m") && (r.Health != "healthy" || !r.Verified) {
+		out = []minuteOutCandle{}
+	} else if sourcePeriod != period {
+		out = aggregateMinuteOutBars(out, parsePeriodMinutes(period))
 	}
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
