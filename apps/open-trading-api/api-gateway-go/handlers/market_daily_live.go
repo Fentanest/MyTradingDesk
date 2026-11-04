@@ -51,6 +51,7 @@ type dailyLiveStoreResponse struct {
 // 여기서 문장을 지어내면 그게 곧 데이터 날조다. 미장 경로가 이미 같은 구조다
 // (market_overseas_chart.go: 엔진 사유는 통과, 홉 실패만 자기 문장).
 type engineSeriesFacts struct {
+	BackfillBars        *int               `json:"backfill_bars,omitempty"`
 	Intraday            intraday.Transport `json:"-"`
 	PersistenceCoverage json.RawMessage    `json:"persistence_coverage"`
 	// 왜 0행인가. 행이 있으면 엔진이 null 을 준다.
@@ -100,6 +101,9 @@ func normalizeProviderFinality(value string) string {
 // seriesFactsJSON: 응답에 실을 모양. `axis_stale_days` 는 "모름"과 "0일"이
 // 달라야 하므로 포인터 그대로 내보낸다(모름 = null).
 func seriesFactsJSON(f engineSeriesFacts, out fiber.Map) {
+	if f.BackfillBars != nil {
+		out["backfill_bars"] = *f.BackfillBars
+	}
 	intraday.Attach(out, f.Intraday)
 	out["aftermarket_support"] = domesticAftermarketSupport(f.TradingDate, !krCacheExpired(f.Intraday))
 	out["persistence_coverage"] = normalizePersistenceCoverage(f.PersistenceCoverage)

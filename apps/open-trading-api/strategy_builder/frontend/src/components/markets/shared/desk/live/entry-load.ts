@@ -3,7 +3,7 @@ import type { DeskDomainPatch } from './types';
 /** One KR selection generation. HTTP completion alone never proves a displayed value. */
 export type DeskEntryState = {
   context: string; key: string; generation: number; code: string; session: string; timeframe: string;
-  chart: 'pending' | 'display' | 'done'; quote: 'pending' | 'display' | 'done';
+  chart: 'pending' | 'backfill' | 'display' | 'done'; quote: 'pending' | 'display' | 'done';
   chartAt: number; quoteValue: number | null; chartApplied: boolean; quoteAdopted: boolean;
 };
 export function newDeskEntry(context: string, generation: number, code: string, session: string, timeframe: string): DeskEntryState {
@@ -14,7 +14,7 @@ export function deskEntryReady(entry: DeskEntryState): boolean {
   return (entry.chart === 'done' || entry.chartApplied) && (entry.quote === 'done' || entry.quoteAdopted);
 }
 export function settleDeskEntry(entry: DeskEntryState, domain: string, patch?: DeskDomainPatch, at = Date.now()): DeskEntryState {
-  if (domain === 'candles' && entry.chart === 'pending' && !patch?.retainOverlay) {
+  if (domain === 'candles' && (entry.chart === 'pending' || entry.chart === 'backfill') && !patch?.retainOverlay) {
     const display = !!patch?.overlay.candles?.length && !patch.quoteError;
     return { ...entry, chart: display ? 'display' : 'done', chartAt: at };
   }

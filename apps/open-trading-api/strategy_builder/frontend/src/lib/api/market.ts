@@ -895,7 +895,9 @@ export interface SeriesEmptyFacts extends IntradayCarrier {
    *  - `fetch_failed` : 장애다 → 더 넓은 세션 문맥으로 폴백(규칙 13).
    * 구버전 서버는 이 필드를 안 주므로 `undefined` = 종전 폴백 동작.
    */
-  empty_kind?: "axis_empty" | "not_ingested" | "window" | "fetch_failed" | null;
+  empty_kind?: "axis_empty" | "not_ingested" | "window" | "fetch_failed" | "history_backfill" | null;
+  /** Whole-day rows received this cycle; not verified chart/strategy input. */
+  backfill_bars?: number;
   /** 이 축이 아는 가장 최근 봉(YYYYMMDD). */
   latest_bar_date?: string | null;
   /** 그 봉으로부터 오늘까지의 **캘린더** 일수(거래일이 아니다). */

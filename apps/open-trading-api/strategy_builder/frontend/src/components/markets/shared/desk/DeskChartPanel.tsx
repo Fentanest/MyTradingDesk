@@ -263,6 +263,16 @@ const NO_INDICATORS: DeskIndicators = {
   ma5: [], ma20: [], ma60: [], ma120: [], wma30: [], bbUpper: [], bbLower: [], rsi14: [],
 };
 
+function DeskChartWait({ reason }: { reason?: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <span role="status">{reason && reason !== "조회 중" ? reason : "차트 불러오는 중"} · {seconds}초 경과</span>;
+}
+
 function DeskChartPanelImpl({
   presentation, instrument, theme, candles, officialCandles, indicators, rsSeries, rsNote,
   timeframe = "D", onTimeframeChange, livePrice = null, liveTs = null, liveAxis = null,
@@ -1554,7 +1564,7 @@ function DeskChartPanelImpl({
                 wordBreak: "keep-all",
               }}
             >
-              {deskSlotText(
+              {status.phase === "pending" ? <DeskChartWait key={historyKey} reason={status.reason} /> : deskSlotText(
                 `${DESK_TIMEFRAMES.find((t) => t.id === timeframe)?.label ?? timeframe} 차트`,
                 status,
               )}

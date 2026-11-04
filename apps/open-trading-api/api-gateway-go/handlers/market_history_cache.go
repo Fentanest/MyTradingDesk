@@ -37,6 +37,7 @@ type chartCacheBar struct {
 	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
+	BackfillBars  *int                   `json:"-"` // Rows in this response, before the unverified display gate.
 	ProviderCalls int                    `json:"provider_calls"`
 	Key           chartCacheKey          `json:"key"`
 	Source        string                 `json:"source"`
@@ -287,6 +288,10 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 		previous = c.Ts
 	}
 	if !out.Verified || out.Health == "query_failed" || out.Health == "unverified" {
+		if minute && out.Health == "unverified" && out.Reason == "history_backfill_in_progress" {
+			count := len(out.Bars)
+			out.BackfillBars = &count
+		}
 		out.Bars = []chartCacheBar{}
 	}
 	return out, ""
@@ -306,6 +311,9 @@ func chartCacheNote(r chartCacheResponse) string {
 // The shared diagnostic remains intact for its other consumers. KR display
 // endpoints expose a short status and retain the original in diagnostic fields.
 func chartCacheDisplayNote(r chartCacheResponse) string {
+	if r.BackfillBars != nil {
+		return "과거 봉 채우는 중"
+	}
 	if r.Verified && r.Health == "healthy" {
 		return ""
 	}
@@ -362,6 +370,10 @@ func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 		f.ProviderErrorClass, f.ProviderErrorMessage = r.Health, r.Reason
 		if r.Health == "query_failed" || r.Health == "unverified" {
 			f.EmptyKind = "query_failed"
+		}
+		if r.BackfillBars != nil {
+			f.EmptyKind = "history_backfill"
+			f.BackfillBars = r.BackfillBars
 		}
 	}
 	for _, b := range r.Bars {

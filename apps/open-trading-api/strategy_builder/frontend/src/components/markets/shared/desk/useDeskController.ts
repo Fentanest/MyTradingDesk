@@ -55,7 +55,7 @@ function toSlotStatus(s: DeskLiveDomainStatus | undefined): DeskSlotStatus {
   if (!s) return { phase: "pending" };
   if (s.empty) return { phase: "empty" };
   if (s.idle) return { phase: "idle" };
-  if (s.loading) return { phase: "pending", reason: "조회 중" };
+  if (s.loading) return { phase: "pending", reason: s.loadingNote ?? "조회 중" };
   if (s.origin === "live") return { phase: "live", reason: s.error };
   if (!s.error) return { phase: "pending" };
   return s.error.includes(MISSING_DOMAIN_MARK)

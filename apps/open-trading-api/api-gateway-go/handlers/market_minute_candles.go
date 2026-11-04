@@ -649,6 +649,8 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		}
 		if fetchError != "" || facts.EmptyKind == "query_failed" {
 			c.Status(fiber.StatusBadGateway)
+		} else if facts.EmptyKind == "history_backfill" {
+			c.Status(fiber.StatusAccepted)
 		}
 		return intradayJSON(c, payload)
 	}

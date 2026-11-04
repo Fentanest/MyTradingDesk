@@ -1,3 +1,4 @@
+import { HistoryBackfillPending } from "./live/history-backfill";
 import { deskDomainTimeoutMs, DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS } from "./live/request-timeout";
 import { lockOrderResult, clearOrderResultLock, readOrderResultLock, orderResultLockKey } from "./order-result-lock";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
@@ -1172,4 +1173,31 @@ test("WTS-PREVIEW-ENTRY: entry and live price seeds do not preview until quantit
   assert.equal(h.calls.preview.length, 2);
   assert.equal(h.calls.preview[1].args[0].stock_code, "000660");
   assert.equal(h.calls.preview[1].args[0].price, 102);
+});
+
+
+test("R3: pending history retries, survives entry deadline, then displays; selection cancels retry", async () => {
+  const h = liveHarness(); await h.r.settle();
+  h.calls.Candles.at(-1).reject(new HistoryBackfillPending(12));
+  let current = await h.r.settle();
+  assert.equal(current.status.candles.loading, true);
+  assert.match(current.status.candles.loadingNote, /과거 봉 채우는 중.*12봉/);
+  assert.equal(current.status.candles.error, undefined);
+  assert.equal(current.overlay.candles, undefined);
+  // Fire the original entry watchdog and short retry without real wall-clock waiting.
+  for (const timer of [...h.r.timers.values()]) timer();
+  current = await h.r.settle();
+  assert.equal(current.status.candles.error, undefined);
+  assert.equal(h.calls.Candles.length, 2);
+  h.calls.Candles.at(-1).resolve({overlay:{candles:bars(123),candleAxis:"J"}});
+  current = await h.r.settle();
+  assert.equal(current.status.candles.loading, undefined);
+  assert.equal(current.overlay.candles[0].close, 123);
+  h.props.timeframe = "60m"; await h.r.settle();
+  h.calls.Candles.at(-1).reject(new HistoryBackfillPending()); await h.r.settle();
+  h.props.code = "035420"; await h.r.settle();
+  const count = h.calls.Candles.length;
+  for (const timer of [...h.r.timers.values()]) timer();
+  await h.r.settle();
+  assert.equal(h.calls.Candles.length, count, "old selection retry must be cleared");
 });

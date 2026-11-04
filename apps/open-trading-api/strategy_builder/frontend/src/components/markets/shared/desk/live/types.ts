@@ -182,6 +182,7 @@ export type DeskLiveDomainStatus = {
   idle?: boolean;
   empty?: boolean;
   loading?: boolean;
+  loadingNote?: string;
   origin: DeskLiveOrigin;
   /** origin:"live" 일 때 실제 동기화 시각(HH:MM:SS). */
   syncedAt?: string;

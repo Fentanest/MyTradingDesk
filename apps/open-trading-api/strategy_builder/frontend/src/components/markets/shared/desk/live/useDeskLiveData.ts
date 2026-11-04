@@ -1,6 +1,7 @@
 "use client";
 
 import type { DeskOrderCheckResult } from "./types";
+import { HistoryBackfillPending } from "./history-backfill";
 
 /**
  * 데스크 라이브 데이터 훅 — 스트림 우선, 폴링은 안전망.
@@ -859,6 +860,7 @@ export function useDeskLiveData({
       const todayMode = domain === "intraday" && adapter.rules.intradayTodayMode;
       const todayFence = new TodayResponseFence();
       let midnightTimer: number | null = null;
+      let backfillTimer: number | null = null;
       let midnightRetryIssued = false;
       let requestGeneration = 0;
       // 이 도메인이 살아 있는 동안의 요청 수명. 정리 시점에 abort 해서 **버릴
@@ -899,6 +901,7 @@ export function useDeskLiveData({
         // 복귀 이벤트가 진행 중인 요청과 겹치면 표시를 유지한다. 그 요청의
         // finally가 아래에서 보충 회차를 이어 받아 유실하지 않는다.
         if (inFlight) { if (force && todayMode) skippedHidden = true; return; }
+        if (backfillTimer != null) { window.clearTimeout(backfillTimer); backfillTimer = null; }
         if (!force && primed && shouldSkip?.()) return;
         skippedHidden = false;
         primed = true;
@@ -994,7 +997,13 @@ export function useDeskLiveData({
             { code: current.code, session: responseSession(current), generation: requestGeneration },
             cancelled,
           )) {
-            if (domain === "candles" && (context.chartValidation === "periodic" || context.formingRenew)) {
+            if (domain === "candles" && error instanceof HistoryBackfillPending) {
+              setEntry(prev => ({ ...prev, chart: "backfill" }));
+              setStatus(prev => ({ ...prev, candles: {
+                origin: "sample", loading: true, loadingNote: error.message,
+              } }));
+              backfillTimer = window.setTimeout(() => { void run(true); }, 1_000);
+            } else if (domain === "candles" && (context.chartValidation === "periodic" || context.formingRenew)) {
               setStatus((prev) => ({ ...prev, candles: {
                 ...prev.candles,
                 error: "주기 점검 실패 · 표시 유지",
@@ -1038,6 +1047,7 @@ export function useDeskLiveData({
       window.addEventListener("online", onOnline);
       document.addEventListener("visibilitychange", onVisibility);
       return () => {
+        if (backfillTimer != null) window.clearTimeout(backfillTimer);
         cancelled = true;
         if (domain === "orderbook" && orderbookPollRef.current === pollOrderbook) {
           orderbookPollRef.current = null;
@@ -1074,7 +1084,7 @@ export function useDeskLiveData({
     const timer = window.setTimeout(() => {
       const current = entryRef.current;
       if (current.key !== key || deskEntryReady(current)) return;
-      const chartPending = current.chart !== "done" && !current.chartApplied;
+      const chartPending = current.chart !== "done" && current.chart !== "backfill" && !current.chartApplied;
       const quotePending = current.quote !== "done" && !current.quoteAdopted;
       setEntry(prev => prev.key === key ? { ...prev,
         ...(chartPending ? { chart: "done" as const } : {}),
@@ -1100,6 +1110,8 @@ export function useDeskLiveData({
     const timers = limits.map(limit => window.setTimeout(() => setStatus(prev => {
       const next = { ...prev };
       for (const domain of Object.keys(next) as DeskLiveDomain[]) {
+        // The server confirmed an active backfill; its next read owns a fresh timeout.
+        if (domain === "candles" && next[domain].loading) continue;
         // 체결은 HTTP 조회가 아닌 이벤트 대기다. 장후·무거래의 침묵은 실패가
         // 아니며, 실제 연결 장애는 handleQuoteDown이 별도로 반영한다.
         if (domain === "tape" || (market === "kr" && (domain === "flow" || domain === "intraday"))) continue;

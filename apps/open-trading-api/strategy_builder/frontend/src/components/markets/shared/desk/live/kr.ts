@@ -1,4 +1,5 @@
 import { sharedKrDailyRequest } from "./kr-daily-request";
+import { HistoryBackfillPending } from "./history-backfill";
 import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
 import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
@@ -685,6 +686,7 @@ async function fetchMinuteCandleSeries(
       const response = await withDeskRequestTimeout(signal, (requestSignal) =>
         getMinuteCandles(code, market, minutes, limit, { signal: requestSignal }, startedAt),
       );
+      if (response.empty_kind === "history_backfill") throw new HistoryBackfillPending(response.backfill_bars);
       // 분봉에는 `error` 채널 자체가 없었다 — 코어엔진 타임아웃·비2xx·파싱 실패가
       // 전부 사유 없는 0행으로 나가서, 장애와 빈 축이 화면에서 완전히 같아 보였다.
       // 이제 일봉과 같은 계약이므로 같은 규칙으로 읽는다.
@@ -742,6 +744,7 @@ async function fetchMinuteCandleSeries(
         });
       }
     } catch (error) {
+      if (error instanceof HistoryBackfillPending) throw error;
       if (signal?.aborted) throw error;
       lastError = error;
     }
