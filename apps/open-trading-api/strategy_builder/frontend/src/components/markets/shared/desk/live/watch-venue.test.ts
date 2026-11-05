@@ -37,7 +37,7 @@ test("desk retains explicit venues and resolves a legacy entry without a venue",
 test("community hides absent chip values and keeps a real topic and holding label", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ market: "kr", ticker: "005930", status: "ok", markdown:
-    `## Toss Securities community\n### Empty chips\n- Topic: None\n- Holding status: None\n- Link: https://www.tossinvest.com/community/empty\n### Real chips\n- Topic: 코웨이\n- Holding status: holding\n- Link: https://www.tossinvest.com/community/real` });
+    `## Toss Securities community\n### Empty chips\n- Topic: None\n- Holding status: None\n- Link: https://community.example.invalid/community/empty\n### Real chips\n- Topic: 코웨이\n- Holding status: holding\n- Link: https://community.example.invalid/community/real` });
   try {
     const patch = await fetchContextCommunity("kr", "005930");
     const posts = patch.overlay.community?.sources.find(source => source.source === "toss")?.posts;

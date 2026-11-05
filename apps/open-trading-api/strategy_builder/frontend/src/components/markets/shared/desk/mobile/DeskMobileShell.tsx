@@ -38,7 +38,7 @@ export function DeskMobileShell({
   const [activeTab, setActiveTab] = useState<DeskMobileTabId>("orderbook");
   useEffect(() => {
     controller.setEntryVisible(symbolScreen.open);
-    controller.setTab(symbolScreen.open && activeTab === "flow" ? "flow" : "chart");
+    controller.setTab(symbolScreen.open && (activeTab === "flow" || activeTab === "intraday") ? activeTab : "chart");
     return () => { controller.setEntryVisible(false); controller.setTab("chart"); };
   }, [symbolScreen.open, activeTab, controller.setTab, controller.setEntryVisible]);
 
