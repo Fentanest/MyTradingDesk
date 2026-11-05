@@ -47,6 +47,7 @@ type Client struct {
 	cfg          *config.Config
 	http         *http.Client
 	mu           sync.Mutex
+	tokenMu      sync.Mutex // One token issue per cold cache; a new issue revokes its predecessor.
 	tokens       map[string]cachedToken
 	account      cachedAccount
 
@@ -152,6 +153,8 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 		return "", fmt.Errorf("config not loaded")
 	}
 
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
 	c.mu.Lock()
 	if token, ok := c.tokens[profile]; ok && time.Now().Add(5*time.Minute).Before(token.ExpiresAt) {
 		c.mu.Unlock()
@@ -344,6 +347,7 @@ func (c *Client) Call(
 		}
 		accountHeader = strconv.FormatInt(account.AccountSeq, 10)
 	}
+	tokenRetried := false
 	rateGroup := tossRateGroup(method, path)
 	for attempt := 1; attempt <= 3; attempt++ {
 		if err := c.waitRateGroup(ctx, rateGroup); err != nil {
@@ -388,6 +392,28 @@ func (c *Client) Call(
 			return nil, nil, fmt.Errorf("toss response read failed: %w", readErr)
 		}
 		c.observeRateLimit(rateGroup, resp.Header)
+		// A revoked read token is safe to replace once. Never replay mutations,
+		// other auth failures, or a permanently revoked replacement.
+		if method == http.MethodGet && resp.StatusCode == http.StatusUnauthorized && !tokenRetried && attempt < 3 {
+			var failure struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(payload, &failure) == nil && failure.Error.Code == "token-revoked" {
+				tokenRetried = true
+				c.mu.Lock()
+				if cached := c.tokens[normalizeProfile(profile)]; cached.Token == tokenValue {
+					delete(c.tokens, normalizeProfile(profile))
+				}
+				c.mu.Unlock()
+				tokenValue, err = c.token(ctx, profile)
+				if err != nil {
+					return nil, nil, err
+				}
+				continue
+			}
+		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			c.blockRateGroup(rateGroup, retryAfter(resp.Header, time.Now()))
 			if strings.EqualFold(method, http.MethodGet) && attempt < 3 {
@@ -439,6 +465,8 @@ func tossRateGroup(method, path string) string {
 	}
 	cleanPath := strings.SplitN(path, "?", 2)[0]
 	switch {
+	case cleanPath == "/api/v1/orders", strings.HasPrefix(cleanPath, "/api/v1/orders/"):
+		return "ORDER_HISTORY"
 	case cleanPath == "/api/v1/accounts":
 		return "ACCOUNT"
 	case cleanPath == "/api/v1/holdings":
@@ -456,7 +484,7 @@ func tossRateInterval(group string, now time.Time) time.Duration {
 	switch group {
 	case "ACCOUNT":
 		return time.Second
-	case "ASSET":
+	case "ASSET", "ORDER_HISTORY":
 		return 200 * time.Millisecond
 	case "MARKET_INFO":
 		return time.Second / 3

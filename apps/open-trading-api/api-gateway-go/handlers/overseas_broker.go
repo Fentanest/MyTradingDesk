@@ -16,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -396,8 +395,8 @@ func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker AccountBroker, op
 		return errJSON(c, fiber.StatusNotImplemented, "selected broker does not implement this KIS-only overseas account route")
 	}
 	if err != nil {
+		logBrokerReadFailure(broker.Name(), operation, err)
 		if operation == "inquire-balance" {
-			log.Printf("overseas balance failed broker=%s reason=%q", broker.Name(), err.Error())
 			return errJSON(c, fiber.StatusBadGateway, "해외 잔고 조회 지연")
 		}
 		if operation == "inquire-ccnl" || operation == "inquire-nccs" {
@@ -418,7 +417,7 @@ func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker AccountBroker, op
 			}
 			return errJSON(c, status, message)
 		}
-		return errJSON(c, fiber.StatusBadGateway, err.Error())
+		return errJSON(c, fiber.StatusBadGateway, "주문 가능 금액 조회 실패")
 	}
 	payload["broker"] = broker.Name()
 	payload["session_policy"] = overseasPolicy(broker.Name(), c.Query("session"))
@@ -472,6 +471,11 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 				return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 미완료")
 			}
 			_, raw, err = d.LS.CallWithContinuation(ctx, profile, "/overseas-stock/accno", "COSOQ00201", body, cursor)
+			// Reuse the same exact no-data contract as the portfolio reader.
+			// A failed later page cannot prove an empty balance.
+			if err != nil && cursor == "" && lsReadNoData(raw, "COSOQ00201") {
+				err = nil
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}

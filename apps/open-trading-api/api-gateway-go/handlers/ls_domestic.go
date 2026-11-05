@@ -643,6 +643,14 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 	seen, seenRows := map[string]bool{}, map[string]bool{}
 	for page := 0; page < 20; page++ {
 		_, raw, err := client.CallWithContinuation(ctx, profile, "/stock/accno", tr, request, key)
+		// t0425 omits both blocks when the first, final current-book page
+		// has no rows. Accept only the exact observed success envelope;
+		// a partial block or a later-page omission is still a read failure.
+		if page == 0 && strings.TrimSpace(mapString(input, cursorField)) == "" && lsEmptyOrderBook(raw, tr) {
+			raw[outputKey] = map[string]any{cursorField: ""}
+			raw[rowsKey] = []any{}
+			err = nil
+		}
 		if err != nil && lsReadNoData(raw, tr) {
 			err = nil
 		}
@@ -692,6 +700,20 @@ func lsDomesticPages(ctx context.Context, client *ls.Client, profile, tr string,
 		input[cursorField] = cursor
 	}
 	return merged, fmt.Errorf("조회 미완료")
+}
+
+// lsEmptyOrderBook recognizes LS's observed blockless t0425 no-row reply.
+// It is used only by the read-list pagination above, never by the order
+// membership/original-order checks (which continue requiring broker blocks).
+func lsEmptyOrderBook(raw map[string]any, tr string) bool {
+	if tr != "t0425" || len(raw) != 3 ||
+		asString(raw["rsp_cd"]) != "00000" || asString(raw["rsp_msg"]) != "조회가 완료되었습니다." {
+		return false
+	}
+	transport := asMap(raw["_ls_transport"])
+	cont := asString(transport["tr_cont"])
+	return asInt(transport["http_status"]) == 200 && (cont == "" || cont == "N") &&
+		asString(transport["tr_cont_key"]) == ""
 }
 
 // A documented no-history business response is not a generic success code.
