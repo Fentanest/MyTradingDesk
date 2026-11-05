@@ -42,15 +42,13 @@ import {
 } from "./IndicesWorkbenchChart";
 import {
   DAILY_CACHE_MS,
+  INDEX_TILE_INPUTS,
   MAJOR_INDICES,
-  OVERSEAS_TILE_REFRESH_MS,
   SECTOR_GROUPS,
   SECTOR_REFRESH_MS,
   TILE_REFRESH_MS,
   fetchCachedIndexSeries,
-  fetchDomesticTile,
   fetchOlderIndexSeries,
-  fetchOverseasTile,
   fetchSectorRows,
   fetchSectorSeries,
   type IndexChartPoint,
@@ -59,6 +57,8 @@ import {
   type SectorRow,
   type TileSnapshot,
 } from "@/lib/boards/indices-data";
+
+import { loadIndexTiles } from "./index-tile-loader";
 
 import { IndexSeriesUnavailable } from "@/lib/boards/index-series";
 
@@ -164,11 +164,8 @@ export function IndicesWorkbenchPage() {
   const [tiles, setTiles] = useState<Record<string, TileView>>(unavailableTiles);
   const currentTiles = useMemo(() => Object.fromEntries(Object.entries(tiles).filter(([, tile]) => tile.context === modeKey)), [tiles, modeKey]);
   const currentSeries = useMemo(() => Object.fromEntries(Object.entries(seriesView).filter(([, entry]) => entry.context === viewContext)), [seriesView, viewContext]);
-  const [sync, setSync] = useState<{ at: number | null; live: number }>({
-    at: null,
-    live: 0,
-  });
-  const liveTileIdsRef = useRef(new Set<string>());
+  const [syncAt, setSyncAt] = useState<number | null>(null);
+  const receivedTiles = Object.values(currentTiles).filter(tile => tile.source === "live" || tile.source === "observed").length;
   const [sectorTab, setSectorTab] = useState<string>(SECTOR_GROUPS[0].id);
   const [sectors, setSectors] = useState<{
     context?: string;
@@ -212,8 +209,7 @@ export function IndicesWorkbenchPage() {
   const olderStateRef = useRef(new Map<string, "loading" | "done">());
 
   useEffect(() => {
-    liveTileIdsRef.current.clear();
-    setSync({ at: null, live: 0 });
+    setSyncAt(null);
   }, [mode]);
 
   const applyTileResults = useCallback(
@@ -221,18 +217,6 @@ export function IndicesWorkbenchPage() {
       definitions: IndexDef[],
       results: PromiseSettledResult<TileSnapshot>[],
     ) => {
-      results.forEach((result, index) => {
-        if (
-          result.status === "fulfilled" &&
-          result.value.quoteSource === "live" &&
-          result.value.freshness !== "stale" &&
-          result.value.freshness !== "unavailable"
-        ) {
-          liveTileIdsRef.current.add(definitions[index].id);
-        } else {
-          liveTileIdsRef.current.delete(definitions[index].id);
-        }
-      });
       setTiles((prevTiles) => {
         const next = { ...prevTiles };
         results.forEach((result, index) => {
@@ -256,65 +240,17 @@ export function IndicesWorkbenchPage() {
         });
         return next;
       });
-      setSync({ at: Date.now(), live: liveTileIdsRef.current.size });
+      setSyncAt(Date.now());
     },
     [modeKey],
   );
 
-  /* 1. 국내 대표 지수 — 한투 현재가와 날짜가 있는 차트를 15초마다 조회한다. */
+  /* 대표 지수: 정의·공급자·갱신주기만 입력으로 두고 같은 요청 수명을 쓴다. */
   useEffect(() => {
-    const definitions = MAJOR_INDICES.filter(
-      (definition) => definition.region === "domestic",
-    );
-    let cancelled = false;
-    let request = 0;
-    let pending = false;
-    const load = async () => {
-      if (pending) return;
-      pending = true;
-      const generation = ++request;
-      const results = await Promise.allSettled(
-        definitions.map((definition) => fetchDomesticTile(definition, mode)),
-      );
-      pending = false;
-      if (!cancelled && generation === request) applyTileResults(definitions, results);
-    };
-    void load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") void load();
-    }, TILE_REFRESH_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [mode, applyTileResults]);
-
-  /* 2. 해외 대표 지수 — 60초 조회. 실패 시 같은 지수의 마지막 관측만 유지한다. */
-  useEffect(() => {
-    const definitions = MAJOR_INDICES.filter(
-      (definition) => definition.region === "overseas",
-    );
-    let cancelled = false;
-    let request = 0;
-    let pending = false;
-    const load = async () => {
-      if (pending) return;
-      pending = true;
-      const generation = ++request;
-      const results = await Promise.allSettled(
-        definitions.map((def) => fetchOverseasTile(def, mode)),
-      );
-      pending = false;
-      if (!cancelled && generation === request) applyTileResults(definitions, results);
-    };
-    void load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") void load();
-    }, OVERSEAS_TILE_REFRESH_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
+    const cancel = INDEX_TILE_INPUTS.map(input => loadIndexTiles(
+      input.definitions, input.refreshMs, input.fetchTile, mode, applyTileResults,
+    ));
+    return () => cancel.forEach(stop => stop());
   }, [mode, applyTileResults]);
 
   /* 3. 업종 시세 — 활성 탭 1건만 60초 폴. */
@@ -626,19 +562,19 @@ export function IndicesWorkbenchPage() {
   /* ── 상단바 상태 칩 — 실패를 정적 숫자로 채우지 않고 unavailable로 고지 ── */
 
   const status =
-    sync.at === null || sync.live === 0 ? (
+    syncAt === null || receivedTiles === 0 ? (
       <span className="ds-badge ds-badge--muted">
         <span className="ds-dot ds-dot--idle" />
-        데이터 미수신
+        {syncAt === null ? "불러오는 중" : "조회 실패"}
       </span>
     ) : (
       <span className="ds-badge ds-badge--muted">
         <span
-          className={`ds-dot ${sync.live === MAJOR_INDICES.filter(d => d.region === "domestic").length ? "ds-dot--live" : "ds-dot--warn"}`}
+          className={`ds-dot ${receivedTiles === MAJOR_INDICES.length ? "ds-dot--live" : "ds-dot--warn"}`}
         />
-        {sync.live === MAJOR_INDICES.filter(d => d.region === "domestic").length
-          ? `최근 조회 · ${fmtTime(sync.at)}`
-          : `시세 ${sync.live}/3 · ${fmtTime(sync.at)}`}
+        {receivedTiles === MAJOR_INDICES.length
+          ? `최근 조회 · ${fmtTime(syncAt)}`
+          : `시세 ${receivedTiles}/${MAJOR_INDICES.length} · ${fmtTime(syncAt)}`}
       </span>
     );
 
