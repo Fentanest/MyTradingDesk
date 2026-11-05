@@ -308,55 +308,40 @@ func (r *MarketTrendRecorder) SyncOverseas(userID, tradeMode string, entries []O
 	return r.saveConfigLocked(cfg)
 }
 
+// trendSeriesEntry is the normalized file identity; source watchlist formats stay separate.
+type trendSeriesEntry struct {
+	symbol, name, exchange string
+}
+
 func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session string, symbolFilter map[string]struct{}) (marketTrendSnapshot, error) {
 	cfg := r.configFor(userID, tradeMode)
-	if market == "overseas" {
-		date := overseasTrendDate(time.Now(), session)
-		series := make([]marketTrendSeriesFile, 0, len(cfg.Overseas))
-		for _, entry := range cfg.Overseas {
-			if len(symbolFilter) > 0 {
-				if _, ok := symbolFilter[normalizeTrendSymbol("overseas", entry.Symbol)]; !ok {
-					continue
-				}
-			}
-			file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.Exchange, normalizeTrendSymbol("overseas", entry.Symbol), date)
-			if ok {
-				series = append(series, file)
-			}
-		}
-		sort.Slice(series, func(i, j int) bool {
-			return series[i].Symbol < series[j].Symbol
-		})
-		return marketTrendSnapshot{
-			Market:  market,
-			Session: session,
-			Date:    date,
-			Series:  series,
-		}, nil
-	}
-
 	date := currentSeoulTrendDate()
-	series := make([]marketTrendSeriesFile, 0, len(cfg.Domestic))
-	for _, entry := range cfg.Domestic {
+	entries := make([]trendSeriesEntry, 0, len(cfg.Domestic))
+	if market == "overseas" {
+		date = overseasTrendDate(time.Now(), session)
+		entries = make([]trendSeriesEntry, 0, len(cfg.Overseas))
+		for _, entry := range cfg.Overseas {
+			entries = append(entries, trendSeriesEntry{symbol: normalizeTrendSymbol("overseas", entry.Symbol), exchange: entry.Exchange})
+		}
+	} else {
+		for _, entry := range cfg.Domestic {
+			// Domestic readers historically resolve without an exchange path component.
+			entries = append(entries, trendSeriesEntry{symbol: normalizeTrendSymbol("domestic", entry.Code)})
+		}
+	}
+	series := make([]marketTrendSeriesFile, 0, len(entries))
+	for _, entry := range entries {
 		if len(symbolFilter) > 0 {
-			if _, ok := symbolFilter[normalizeTrendSymbol("domestic", entry.Code)]; !ok {
+			if _, ok := symbolFilter[entry.symbol]; !ok {
 				continue
 			}
 		}
-		file, ok := r.loadSeriesFile(userID, tradeMode, market, session, "", normalizeTrendSymbol("domestic", entry.Code), date)
-		if ok {
+		if file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.exchange, entry.symbol, date); ok {
 			series = append(series, file)
 		}
 	}
-	sort.Slice(series, func(i, j int) bool {
-		return series[i].Symbol < series[j].Symbol
-	})
-	return marketTrendSnapshot{
-		Market:  market,
-		Session: session,
-		Date:    date,
-		Series:  series,
-	}, nil
+	sort.Slice(series, func(i, j int) bool { return series[i].Symbol < series[j].Symbol })
+	return marketTrendSnapshot{Market: market, Session: session, Date: date, Series: series}, nil
 }
 
 func (r *MarketTrendRecorder) History(userID, tradeMode, market, session, symbol, exchange, selectedDate string) (marketTrendHistory, error) {
@@ -459,16 +444,60 @@ func (r *MarketTrendRecorder) recordDomesticBatch(userID, tradeMode, session, ma
 		return nil
 	}
 
-	date := currentSeoulTrendDate()
-	recordedAt := time.Now()
+	targets := []trendRecordTarget{{session: session, date: currentSeoulTrendDate()}}
+	identities := make(map[string]trendSeriesEntry, len(names))
+	for code, entry := range names {
+		identities[strings.TrimPrefix(code, "A")] = trendSeriesEntry{symbol: code, name: entry.Name, exchange: entry.Exchange}
+	}
+	return r.recordTrendBatch(userID, tradeMode, "domestic", "domestic|"+market+"|"+strings.Join(codes, ","),
+		codes, identities, targets, venueForMarket(market), nil, batchCache)
+}
 
-	// md:last는 피드가 구독한 축 하나만 담는다. 다른 축 요청에는 아무 점도 적지
-	// 않아 통합 스냅샷이 regular/nxt 파일에 복제되는 일을 막는다.
-	cacheKey := "domestic|" + market + "|" + strings.Join(codes, ",")
+// recordOverseasQuotes 는 워치리스트 종목마다 스파크라인 점 하나를 적는다.
+//
+// 계열을 **둘** 쓰되 LS Redis batch snapshot은 설정 묶음당 한 번만 읽는다:
+//
+//  1. session=""  … 종전 계열. 세션 구분 없이 하루가 이어 붙는다. 세션 파라미터
+//     없이 부르는 구 데스크(OverseasStocksPage)가 이걸 그대로 읽으므로 경로도
+//     날짜(ET 달력일)도 바꾸지 않는다.
+//  2. session=<code> … 신규. 세션별로 갈라 적고 날짜는 **거래일**을 쓴다.
+//     야간 주간거래는 ET 자정을 넘기므로 달력일로 적으면 한 세션이 두 파일로
+//     쪼개진다(월요일 21:00~24:00 과 화요일 00:00~04:00 이 다른 날짜가 된다).
+func (r *MarketTrendRecorder) recordOverseasQuotes(userID, tradeMode string, entries []OverseasTrendWatchlistEntry, sess ussession.State, batchCache map[string]trendBatchResult) error {
+	codes := make([]string, 0, len(entries))
+	identities := make(map[string]trendSeriesEntry, len(entries))
+	for _, entry := range entries {
+		symbol := normalizeTrendSymbol("overseas", entry.Symbol)
+		if symbol == "" || entry.Exchange == "" {
+			continue
+		}
+		codes = append(codes, symbol)
+		identities[symbol] = trendSeriesEntry{symbol: symbol, name: entry.Name, exchange: entry.Exchange}
+	}
+	quoteSession := string(sess.Code)
+	targets := []trendRecordTarget{{date: currentNewYorkTrendDate()}}
+	if sess.Open && sess.TradingDate != "" {
+		targets = append(targets, trendRecordTarget{session: string(sess.Code), date: sess.TradingDate})
+	}
+	return r.recordTrendBatch(userID, tradeMode, "overseas", "overseas|"+strings.Join(codes, ","),
+		codes, identities, targets, "", &quoteSession, batchCache)
+}
+
+type trendRecordTarget struct{ session, date string }
+
+// One cache read, common eligibility guards, and the same append pipeline for every target.
+// venue and quoteSession are source gates, never fallback permissions.
+func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, cacheKey string,
+	codes []string, entries map[string]trendSeriesEntry, targets []trendRecordTarget,
+	venue string, quoteSession *string, batchCache map[string]trendBatchResult) error {
+	if len(codes) == 0 {
+		return nil
+	}
+	recordedAt := time.Now()
 	batch, cached := batchCache[cacheKey]
 	if !cached {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if !lsBusServesVenue(ctx, r.deps, venueForMarket(market)) {
+		if venue != "" && !lsBusServesVenue(ctx, r.deps, venue) {
 			cancel()
 			batchCache[cacheKey] = trendBatchResult{}
 			return nil
@@ -485,76 +514,15 @@ func (r *MarketTrendRecorder) recordDomesticBatch(userID, tradeMode, session, ma
 		if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(recordedAt) {
 			continue
 		}
-		fullCode := "A" + code
-		entry, ok := names[fullCode]
+		if quoteSession != nil && quote.SessionCode != "" && quote.SessionCode != *quoteSession {
+			continue
+		}
+		entry, ok := entries[code]
 		if !ok {
 			continue
 		}
-		if err := r.appendSeriesPoint(userID, tradeMode, "domestic", session, fullCode, entry.Name, entry.Exchange, date, recordedAt, quote.Price); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// recordOverseasQuotes 는 워치리스트 종목마다 스파크라인 점 하나를 적는다.
-//
-// 계열을 **둘** 쓰되 LS Redis batch snapshot은 설정 묶음당 한 번만 읽는다:
-//
-//  1. session=""  … 종전 계열. 세션 구분 없이 하루가 이어 붙는다. 세션 파라미터
-//     없이 부르는 구 데스크(OverseasStocksPage)가 이걸 그대로 읽으므로 경로도
-//     날짜(ET 달력일)도 바꾸지 않는다.
-//  2. session=<code> … 신규. 세션별로 갈라 적고 날짜는 **거래일**을 쓴다.
-//     야간 주간거래는 ET 자정을 넘기므로 달력일로 적으면 한 세션이 두 파일로
-//     쪼개진다(월요일 21:00~24:00 과 화요일 00:00~04:00 이 다른 날짜가 된다).
-func (r *MarketTrendRecorder) recordOverseasQuotes(userID, tradeMode string, entries []OverseasTrendWatchlistEntry, sess ussession.State, batchCache map[string]trendBatchResult) error {
-	legacyDate := currentNewYorkTrendDate()
-	sessionDate := sess.TradingDate
-	recordedAt := time.Now()
-	codes := make([]string, 0, len(entries))
-	bySymbol := make(map[string]OverseasTrendWatchlistEntry, len(entries))
-	for _, entry := range entries {
-		symbol := normalizeTrendSymbol("overseas", entry.Symbol)
-		if symbol == "" || entry.Exchange == "" {
-			continue
-		}
-		codes = append(codes, symbol)
-		bySymbol[symbol] = entry
-	}
-	if len(codes) == 0 {
-		return nil
-	}
-	cacheKey := "overseas|" + strings.Join(codes, ",")
-	batch, cached := batchCache[cacheKey]
-	if !cached {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		batch.quotes, batch.err = r.deps.MarketData.BatchLast(ctx, codes)
-		cancel()
-		batchCache[cacheKey] = batch
-	}
-	if batch.err != nil {
-		return batch.err
-	}
-	for _, symbol := range codes {
-		entry := bySymbol[symbol]
-		quote := batch.quotes[symbol]
-		if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(recordedAt) {
-			continue
-		}
-		// 최신 스냅샷이 세션을 자기서술하면 현재 recorder 세션과 반드시 같아야 한다.
-		// 구버전 피드처럼 session_code가 없으면 거래일 가드까지만 적용한다.
-		if quote.SessionCode != "" && quote.SessionCode != string(sess.Code) {
-			continue
-		}
-
-		// 1) 레거시(세션 없음) — 구 데스크가 읽는 경로·날짜 그대로.
-		if err := r.appendSeriesPoint(userID, tradeMode, "overseas", "", symbol, entry.Name, entry.Exchange, legacyDate, recordedAt, quote.Price); err != nil {
-			return err
-		}
-		// 2) 세션별 — 규칙 12(세션별 분리 표시). 닫힌 세션에는 애초에 오지 않는다.
-		if sess.Open && sessionDate != "" {
-			if err := r.appendSeriesPoint(userID, tradeMode, "overseas", string(sess.Code), symbol, entry.Name, entry.Exchange, sessionDate, recordedAt, quote.Price); err != nil {
+		for _, target := range targets {
+			if err := r.appendSeriesPoint(userID, tradeMode, market, target.session, entry.symbol, entry.name, entry.exchange, target.date, recordedAt, quote.Price); err != nil {
 				return err
 			}
 		}

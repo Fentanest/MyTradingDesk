@@ -2,6 +2,8 @@ import type { MarketId } from "../types";
 import type { DeskAccount, DeskCandle, DeskHolding, DeskOrder } from "../types";
 import type { RecordedTrendHistoryData } from "@/lib/api/trend-recorder";
 import { buildDeskTechnical } from "./indicators";
+import { screenText } from "@/lib/api/client";
+import type { ApiResponse } from "@/lib/api/client";
 import { getAccountInfo } from "@/lib/api/account";
 import type {
   DeskDomainPatch,
@@ -24,7 +26,7 @@ export async function fetchDeskAccount<T>(
   load: () => Promise<T>,
   decode: (response: T, info: Awaited<ReturnType<typeof getAccountInfo>> | null) => {
     account: (totalEval: number | null) => Omit<DeskAccount, "mode" | "accountNo" | "productCode">;
-    rows: Omit<DeskHolding, "weight">[];
+    rows: (Omit<DeskHolding, "weight"> & { orderableQty?: number })[];
     selected: string;
     orderableQty?: number;
     partialNote: string;
@@ -109,7 +111,7 @@ export function mapAccountHoldings<T>(
 
 export function buildAccountPatch(config: {
   account: DeskAccount;
-  holdings: DeskHolding[];
+  holdings: (DeskHolding & { orderableQty?: number })[];
   selected: string;
   orderableQty?: number;
   partialNote: string;
@@ -118,12 +120,17 @@ export function buildAccountPatch(config: {
   return {
     overlay: {
       account: config.account,
-      holdings: config.holdings,
+      // orderableQty is normalized position metadata, not a holding wire field.
+      holdings: config.holdings.map(holding => {
+        const row = { ...holding };
+        delete row.orderableQty;
+        return row;
+      }),
       myPosition: mine
         ? {
             ...(config.account.stale ? { stale: true } : {}),
             qty: mine.qty,
-            orderableQty: config.orderableQty ?? mine.qty,
+            orderableQty: config.orderableQty ?? mine.orderableQty ?? mine.qty,
             avgPrice: mine.avgPrice,
             lastPrice: mine.lastPrice,
             pnl: mine.pnl,
@@ -186,7 +193,20 @@ export function buildOrdersPatch(config: {
   };
 }
 
-/** The market adapters own the request and failure policy; only the response shape is shared. */
+/** Same response/empty/failure policy; identity, session and clock are source inputs. */
+export async function fetchRecordedTrendHistory(
+  load: () => Promise<ApiResponse<RecordedTrendHistoryData>>,
+  minuteLabel: (timestamp: number) => string,
+  failureLabel: string,
+): Promise<DeskIntradayHistoryResult> {
+  const response = await load();
+  if (response.status !== "success" || !response.data) {
+    throw new Error(screenText(response.message, failureLabel));
+  }
+  return mapRecordedTrendHistory(response.data, minuteLabel);
+}
+
+/** Map the common recorded-history DTO without borrowing live points or volume. */
 export function mapRecordedTrendHistory(
   data: RecordedTrendHistoryData,
   minuteLabel: (timestamp: number) => string,

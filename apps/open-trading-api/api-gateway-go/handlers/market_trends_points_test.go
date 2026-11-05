@@ -1,6 +1,9 @@
 package handlers
 
 import (
+	"errors"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 	"os"
 	"testing"
 	"time"
@@ -158,5 +161,94 @@ func TestMarketTrendIncrementalWriteAvoidsWholeFileBurst(t *testing.T) {
 	last := loaded.Points[len(loaded.Points)-1]
 	if last.Timestamp != nextTimestamp || last.Price != 222.25 {
 		t.Fatalf("latest journal point mismatch: %+v", last)
+	}
+}
+
+func TestTrendTodaySnapshotSharedFilterAndOrdering(t *testing.T) {
+	r := &MarketTrendRecorder{root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
+	r.config[trendConfigKey("u", "prod")] = marketTrendWatchlistConfig{
+		Domestic: []DomesticTrendWatchlistEntry{{Code: "005930"}, {Code: "000660"}, {Code: "999999"}},
+		Overseas: []OverseasTrendWatchlistEntry{{Symbol: "msft", Exchange: "NAS"}, {Symbol: "aapl", Exchange: "NAS"}, {Symbol: "MISSING", Exchange: "NYS"}},
+	}
+	for _, tc := range []struct {
+		market, session, date, exchange string
+		symbols                         []string
+	}{
+		{"domestic", "nxt", currentSeoulTrendDate(), "", []string{"A005930", "A000660"}},
+		{"overseas", "daytime", overseasTrendDate(time.Now(), "daytime"), "NAS", []string{"MSFT", "AAPL"}},
+	} {
+		t.Run(tc.market, func(t *testing.T) {
+			for _, symbol := range tc.symbols {
+				if err := r.storeSeriesFile("u", "prod", marketTrendSeriesFile{Market: tc.market, Session: tc.session, Date: tc.date, Symbol: symbol, Exchange: tc.exchange, Points: []MarketTrendPoint{{Timestamp: 1, Price: 123}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			all, err := r.TodaySnapshot("u", "prod", tc.market, tc.session, nil)
+			if err != nil || all.Date != tc.date || all.Session != tc.session || len(all.Series) != 2 || all.Series[0].Symbol >= all.Series[1].Symbol {
+				t.Fatalf("snapshot: %+v %v", all, err)
+			}
+			selected, err := r.TodaySnapshot("u", "prod", tc.market, tc.session, map[string]struct{}{tc.symbols[0]: {}})
+			if err != nil || len(selected.Series) != 1 || selected.Series[0].Symbol != tc.symbols[0] {
+				t.Fatalf("filter: %+v %v", selected, err)
+			}
+			empty, _ := r.TodaySnapshot("u", "prod", tc.market, "other-session", nil)
+			if empty.Series == nil || len(empty.Series) != 0 {
+				t.Fatalf("must not borrow another session: %+v", empty)
+			}
+		})
+	}
+}
+
+// Cache fixtures exercise the actual market wrappers and shared recorder without a broker.
+func TestTrendRecorderSharedBatchKeepsGuardsAndLegacyTargets(t *testing.T) {
+	r := &MarketTrendRecorder{root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
+	fresh := marketdata.Quote{Present: true, Price: 123.456, RecvTs: time.Now().UnixMilli()}
+	stale := fresh
+	stale.RecvTs = time.Now().Add(-48 * time.Hour).UnixMilli()
+	absent := fresh
+	absent.Present = false
+	zero := fresh
+	zero.Price = 0
+	for _, tc := range []struct{ market, key, session, date, symbol, exchange string }{
+		{"domestic", "domestic|NX|005930,000660,000001,000002,000003", "nxt", currentSeoulTrendDate(), "A005930", "KOSPI"},
+		{"overseas", "overseas|AAPL,MSFT,STALE,ZERO,ABSENT", "daytime", "2026-11-06", "AAPL", "NAS"},
+	} {
+		t.Run(tc.market, func(t *testing.T) {
+			good := fresh
+			wrong := fresh
+			wrong.SessionCode = "after"
+			quotes := map[string]marketdata.Quote{"005930": good, "000660": stale, "000001": absent, "000002": zero, "AAPL": good, "MSFT": wrong, "STALE": stale, "ZERO": zero, "ABSENT": absent}
+			cache := map[string]trendBatchResult{tc.key: {quotes: quotes}}
+			record := func() error {
+				if tc.market == "domestic" {
+					return r.recordDomesticBatch("u", "prod", "nxt", "NX", []DomesticTrendWatchlistEntry{{Code: "005930", Exchange: "KOSPI"}, {Code: "000660"}, {Code: "000001"}, {Code: "000002"}, {Code: "000003"}}, cache)
+				}
+				return r.recordOverseasQuotes("u", "prod", []OverseasTrendWatchlistEntry{{Symbol: "AAPL", Exchange: "NAS"}, {Symbol: "MSFT", Exchange: "NAS"}, {Symbol: "STALE", Exchange: "NAS"}, {Symbol: "ZERO", Exchange: "NAS"}, {Symbol: "ABSENT", Exchange: "NAS"}}, ussession.State{Code: ussession.Daytime, Open: true, TradingDate: tc.date}, cache)
+			}
+			if err := record(); err != nil {
+				t.Fatal(err)
+			}
+			r.cache = map[string]marketTrendSeriesFile{} // read the persisted journal, not just memory
+			file, ok := r.loadSeriesFile("u", "prod", tc.market, tc.session, tc.exchange, tc.symbol, tc.date)
+			if !ok || len(file.Points) != 1 || file.Points[0].Price != normalizeTrendPrice(tc.market, fresh.Price) {
+				t.Fatalf("recorded: %+v %v", file, ok)
+			}
+			if tc.market == "overseas" {
+				legacy, ok := r.loadSeriesFile("u", "prod", "overseas", "", "NAS", "AAPL", currentNewYorkTrendDate())
+				if !ok || len(legacy.Points) != 1 {
+					t.Fatalf("legacy lost: %+v", legacy)
+				}
+				if _, ok := r.loadSeriesFile("u", "prod", "overseas", "daytime", "NAS", "MSFT", tc.date); ok {
+					t.Fatal("wrong-session quote recorded")
+				}
+			} else if _, ok := r.loadSeriesFile("u", "prod", "domestic", "nxt", "", "A000660", tc.date); ok {
+				t.Fatal("stale quote recorded")
+			}
+			failure := errors.New("batch failed")
+			cache[tc.key] = trendBatchResult{err: failure}
+			if err := record(); !errors.Is(err, failure) {
+				t.Fatalf("batch failure lost: %v", err)
+			}
+		})
 	}
 }
