@@ -42,6 +42,24 @@ pub(crate) struct Check {
 }
 
 impl Check {
+    // Wire adapters supply observation identity; state/reason assembly is shared.
+    pub(crate) fn full_recompletion(
+        budget_exhausted: bool,
+        request_generation: Option<u64>,
+        api_authority_before: Option<i64>,
+        pages: u32,
+    ) -> Self {
+        let mut check = Self::not_applied(
+            if budget_exhausted { "skipped" } else { "full_recompletion" },
+            if budget_exhausted { "chart_validation_budget_exhausted" } else { "no_reusable_prior_observation" },
+            None,
+            pages,
+        );
+        check.request_generation = request_generation;
+        check.api_authority_before = api_authority_before;
+        check
+    }
+
     pub(crate) fn not_applied(
         state: &'static str,
         reason: &str,
@@ -297,14 +315,12 @@ pub(super) async fn acquire<P: super::provider::Provider>(
         (super::provider::Batch { observation: Some(fetch), ..Default::default() }, Some(check))
     } else {
         let batch = Box::pin(provider.fetch(request, calls)).await?;
-        let check = periodic.then(|| {
-            let mut check = Check::not_applied("full_recompletion", "no_reusable_prior_observation", None, *calls as u32);
-            if let Some(fetch) = &batch.observation {
-                check.request_generation = Some(fetch.request_generation);
-                check.api_authority_before = boundary_of(fetch);
-            }
-            check
-        });
+        let check = periodic.then(|| Check::full_recompletion(
+            false,
+            batch.observation.as_ref().map(|fetch| fetch.request_generation),
+            batch.observation.as_ref().and_then(boundary_of),
+            *calls as u32,
+        ));
         (batch, check)
     };
     if batch.pending_before.is_none() && check.as_ref().is_none_or(|c| matches!(c.state, "applied" | "full_recompletion")) {
@@ -376,6 +392,21 @@ mod tests {
             candles: rows,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn full_recompletion_preserves_unknown_boundary_and_budget_skip() {
+        let unknown = Check::full_recompletion(false, None, None, 2);
+        assert_eq!(unknown.state, "full_recompletion");
+        assert_eq!(unknown.reason, "no_reusable_prior_observation");
+        assert_eq!(unknown.api_authority_before, None);
+        let skipped = Check::full_recompletion(true, Some(7), Some(120), 0);
+        assert_eq!(skipped.state, "skipped");
+        assert_eq!(skipped.reason, "chart_validation_budget_exhausted");
+        assert_eq!(skipped.request_generation, Some(7));
+        assert_eq!(skipped.api_authority_before, Some(120));
+        assert!(!skipped.boundary_advanced);
+        assert_eq!(skipped.confirmed_from, None);
     }
 
     #[test]

@@ -77,7 +77,7 @@ import {
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
 } from "@/lib/markets/shared/desk-format";
-import { normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartIndicators, projectMinuteDisplay } from "./chart-projection";
+import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartIndicators, projectMinuteDisplay } from "./chart-projection";
 import {
   emptySeriesNote,
   seriesAxisLabel,
@@ -100,7 +100,6 @@ import { fetchContextHeadlines } from "./headlines";
 import { fetchContextStockInfo } from "./stock-info";
 import { retryUnavailableFundamentals } from "./fundamentals-retry";
 import {
-  buildDeskIndicators,
 } from "./indicators";
 import {
   buildInvestorSeriesPatch,
@@ -799,47 +798,26 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       ctx.signal,
       ctx.minuteStartedAt,
     );
-    return {
-      overlay: {
-        candles,
-        officialCandles,
-        indicators: indicators ?? projectChartIndicators(candles, candles, Number(minuteMatch[1])),
-        rsSeries: [],
-        rsNote: "분봉 RS 미지원",
-        candleAxis: usedMarket,
-        candleAuthority: authority,
-        candleEvidence: evidence ?? null,
-        persistenceCoverage: persistenceCoverage ?? null,
-        // N17 retains row OHLCV/finality but expired authority cannot accept new ticks.
-        liveBarPolicy: evidence?.verdict.status === "unavailable" && evidence.verdict.reason === "cache_authority_expired" && evidence.producerReason === "cache_authority_expired" ? "off" : "server_authority",
-        aftermarketSupport,
-      },
-      // 고지가 먼저다 — 폴백 문맥 표기보다 "왜 비었는지"가 사용자 질문이다.
-      partialNote:
-        [emptyNote, staleNote, fallbackNote(ctx.session, usedMarket)]
-          .filter(Boolean)
-          .join(" · ") || undefined,
-    };
+    return buildChartSeriesPatch({ candles, authority, evidence, persistenceCoverage }, {
+      axis: usedMarket,
+      indicators: indicators ?? projectChartIndicators(candles, candles, Number(minuteMatch[1])),
+      overlay: { officialCandles, rsSeries: [], rsNote: "분봉 RS 미지원", aftermarketSupport },
+      // Expired authority retains OHLCV/finality but cannot accept new ticks.
+      liveBarPolicy: evidence?.verdict.status === "unavailable" && evidence.verdict.reason === "cache_authority_expired" && evidence.producerReason === "cache_authority_expired" ? "off" : "server_authority",
+      partialNote: [emptyNote, staleNote, fallbackNote(ctx.session, usedMarket)]
+        .filter(Boolean).join(" · ") || undefined,
+    });
   }
 
   const period = (["D", "W", "M", "Y"].includes(ctx.timeframe) ? ctx.timeframe : "D") as RelativeStrengthPeriod;
   const stock = await fetchDailyCandles(code, ctx.session, period, ctx.signal);
-  return {
-    overlay: {
-      candles: stock.candles,
-      indicators: buildDeskIndicators(stock.candles),
-      rsSeries: [],
-      rsNote: undefined,
-      candleAxis: stock.usedMarket,
-      candleAuthority: stock.authority,
-      candleEvidence: stock.evidence ?? null,
-      persistenceCoverage: stock.persistenceCoverage ?? null,
-      liveBarPolicy: "off",
-      aftermarketSupport: stock.aftermarketSupport,
-    },
+  return buildChartSeriesPatch(stock, {
+    axis: stock.usedMarket,
+    overlay: { rsSeries: [], rsNote: undefined, aftermarketSupport: stock.aftermarketSupport },
+    liveBarPolicy: "off",
     partialNote: [stock.emptyNote, stock.staleNote, `${seriesAxisLabel(stock.usedMarket)} 기준 공식 기간봉`]
       .filter(Boolean).join(" · ") || undefined,
-  };
+  });
 }
 
 // RS is auxiliary: only the focused stock response supplies its candles.

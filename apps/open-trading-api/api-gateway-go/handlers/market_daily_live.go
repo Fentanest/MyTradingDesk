@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
 	"math"
 	"strconv"
 	"strings"
@@ -53,11 +52,7 @@ func seriesFactsJSON(f engineSeriesFacts, out fiber.Map) {
 	if f.BackfillBars != nil {
 		out["backfill_bars"] = *f.BackfillBars
 	}
-	intraday.Attach(out, f.Intraday)
 	out["aftermarket_support"] = domesticAftermarketSupport(f.TradingDate, !krCacheExpired(f.Intraday))
-	out["persistence_coverage"] = normalizePersistenceCoverage(f.PersistenceCoverage)
-	out["empty_reason"] = f.EmptyReason
-	out["empty_kind"] = f.EmptyKind
 	out["latest_bar_date"] = f.LatestBarDate
 	out["axis_stale_days"] = f.AxisStaleDays
 	out["provider_failure_reason"] = f.ProviderFailureReason

@@ -139,3 +139,29 @@ func TestInvestorFlowSlotStillPacesCalls(t *testing.T) {
 		t.Fatalf("3콜은 최소 2×pause(%v) 가 걸려야 한다: %v", 2*investorFlowCallPause, elapsed)
 	}
 }
+
+// Selection follows provider date input, while explicit ranges retain every
+// selected date even if days=1. A provisional history tail is never current.
+func TestChartMinuteSelectionPreservesRangeAndCurrentEvidence(t *testing.T) {
+	for _, market := range []string{"kr", "us"} {
+		t.Run(market, func(t *testing.T) {
+			dateOf := chartSeriesPolicies[market].minuteDate
+			old := minuteOutCandle{Ts: time.Date(2026, 11, 2, 15, 0, 0, 0, time.UTC).Unix(), Finality: "forming", CaptureCoverage: "partial"}
+			last := minuteOutCandle{Ts: time.Date(2026, 11, 3, 15, 0, 0, 0, time.UTC).Unix(), Finality: "provisional"}
+			rows := []minuteOutCandle{last, old}
+			got := selectChartMinuteRows(rows, 10, "20261102", "20261103", "1", dateOf)
+			if len(got) != 2 || got[0].Ts != old.Ts || currentMinuteBar(got).Ts != old.Ts {
+				t.Fatal("explicit range or row evidence changed", got)
+			}
+			got = selectChartMinuteRows(rows, 10, "", "", "1", dateOf)
+			if len(got) != 1 || got[0].Ts != last.Ts || currentMinuteBar(got) != nil {
+				t.Fatal("historical provisional tail became current", got)
+			}
+			facts := engineSeriesFacts{CurrentBarState: "not_expected"}
+			applyCurrentMinuteFacts(&facts, got)
+			if facts.CurrentBarState != "not_expected" || facts.CurrentBarTs != nil {
+				t.Fatal("missing forming evidence promoted", facts)
+			}
+		})
+	}
+}

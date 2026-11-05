@@ -62,6 +62,10 @@ func normalizeProviderFinality(value string) string {
 
 // Used by both domestic period/cache responses and overseas period/minute responses.
 func chartSeriesFactsJSON(f ChartSeriesFacts, out fiber.Map) {
+	intraday.Attach(out, f.Intraday)
+	out["persistence_coverage"] = normalizePersistenceCoverage(f.PersistenceCoverage)
+	out["empty_reason"] = f.EmptyReason
+	out["empty_kind"] = f.EmptyKind
 	out["current_bar_state"] = f.CurrentBarState
 	out["current_bar_ts"] = f.CurrentBarTs
 	out["expected_bucket"] = f.ExpectedBucket

@@ -11,7 +11,7 @@ import (
 func TestChartSeriesFactsPeriodWireParity(t *testing.T) {
 	// A historical provisional row is not a current row. Both wire adapters
 	// must preserve this distinction, provider evidence and nullable fields.
-	raw := []byte(`{"current_bar_state":"not_expected","current_bar_ts":null,"current_bar_finality":"provisional","provider_finality":"provisional","current_bar_source":"provider","trading_date":"2026-11-05","period_seed":{"kind":"display_only"}}`)
+	raw := []byte(`{"empty_reason":"partial page","empty_kind":"not_ingested","current_bar_state":"not_expected","current_bar_ts":null,"current_bar_finality":"provisional","provider_finality":"provisional","current_bar_source":"provider","trading_date":"2026-11-05","period_seed":{"kind":"display_only"}}`)
 	var kr engineSeriesFacts
 	var us overseasChartEngineResponse
 	if json.Unmarshal(raw, &kr) != nil || json.Unmarshal(raw, &us) != nil {
@@ -33,7 +33,7 @@ func TestChartSeriesFactsPeriodWireParity(t *testing.T) {
 		return out
 	}
 	a, b := wire(domestic), wire(overseas)
-	for _, key := range []string{"current_bar_state", "current_bar_ts", "current_bar_finality", "provider_finality", "provider_captured_at", "period_seed", "current_bar_source", "trading_date"} {
+	for _, key := range []string{"empty_reason", "empty_kind", "persistence_coverage", "intraday_evidence", "current_bar_state", "current_bar_ts", "current_bar_finality", "provider_finality", "provider_captured_at", "period_seed", "current_bar_source", "trading_date"} {
 		if !reflect.DeepEqual(a[key], b[key]) {
 			t.Fatalf("%s: KR=%v US=%v", key, a[key], b[key])
 		}
