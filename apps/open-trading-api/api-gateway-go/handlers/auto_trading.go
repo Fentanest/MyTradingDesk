@@ -19,6 +19,7 @@ func RegisterAutoTrading(g fiber.Router, d *Deps) {
 }
 
 func registerAutoTradingRoutes(g fiber.Router, d *Deps, workspaceKind string) {
+	g.Get("/execution-capabilities", autoTradingQueryProxy(d, "/api/auto-trading/execution-capabilities", workspaceKind))
 	g.Get("/dashboard", autoTradingQueryProxy(d, "/api/auto-trading/dashboard", workspaceKind))
 	g.Get("/jobs", autoTradingQueryProxy(d, "/api/auto-trading/jobs", workspaceKind))
 	g.Post("/jobs", autoTradingJSONProxy(d, "/api/auto-trading/jobs", workspaceKind, nil))

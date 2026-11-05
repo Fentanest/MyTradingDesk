@@ -129,6 +129,7 @@ use state::EngineState;
 use strategy_build::{build_custom_strategy_artifact, strategy_candidates};
 use us_master::us_master_collect;
 use watch_bot_api::{
+    auto_trading_execution_capabilities,
     auto_trading_admit_approval_policy, auto_trading_admit_ownership, auto_trading_rebase_protection, auto_trading_dashboard,
     auto_trading_decide_approval, auto_trading_delete_job, auto_trading_job_detail,
     auto_trading_jobs, auto_trading_kill_switch, auto_trading_research_outcomes,
@@ -241,6 +242,7 @@ async fn engine_main() -> i32 {
         .route("/api/orders/cancel", post(order_cancel))
         .route("/api/orders/proxy", post(order_proxy))
         .route("/api/auto-trading/dashboard", get(auto_trading_dashboard))
+        .route("/api/auto-trading/execution-capabilities", get(auto_trading_execution_capabilities))
         .route(
             "/api/auto-trading/research-outcomes/:run_id",
             get(auto_trading_research_outcomes),

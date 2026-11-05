@@ -6,6 +6,7 @@ import {
   deleteWatchBotJob,
   getPromotableDryJobs,
   getWatchBotDashboard,
+  getWatchBotExecutionCapabilities,
   getWatchBotJob,
   getWatchBotStockDetail,
   promoteDryJobToLive,
@@ -40,6 +41,23 @@ function success(data: unknown): Response {
     headers: { "content-type": "application/json" },
   });
 }
+
+test("execution capability reads carry the selected provider/market and reject missing axes", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let lastUrl: URL | undefined;
+  globalThis.fetch = async input => {
+    lastUrl = new URL(String(input));
+    return success({ slicing: true, cancel: false, venue_candidates: [] });
+  };
+  assert.deepEqual(await getWatchBotExecutionCapabilities("live-order", "ls", "us"),
+    { slicing: true, cancel: false, venue_candidates: [] });
+  assert.equal(lastUrl?.pathname, "/api/auto-trading/live-order/execution-capabilities");
+  assert.equal(lastUrl?.searchParams.get("execution_provider"), "ls");
+  assert.equal(lastUrl?.searchParams.get("market"), "us");
+  globalThis.fetch = async () => success({ slicing: true, venue_candidates: [] });
+  await assert.rejects(getWatchBotExecutionCapabilities("dry-run", "kis", "kr"), /주문 설정 조회 실패/);
+});
 
 test("D34: 승격 후보 실패·불완전 응답은 0건이 아니며 정상 빈 목록으로 재시도된다", async (t) => {
   const originalFetch = globalThis.fetch;

@@ -12,6 +12,8 @@ import { movingAverageValidationErrors } from "../../../lib/builder/movingAverag
 import { movingAverageRuntimeParamLimits } from "../../../lib/builder/yamlImporter";
 import { watchBotDailyBarContext, watchBotDailyBarHint, type WatchBotDailyBarObservation } from "./daily-bar-context";
 import { getExecutionProviders } from "@/lib/api/execution";
+import { getWatchBotExecutionCapabilities } from "@/lib/api/watch-bot";
+import { normalizeWatchBotExecutionForm, type WatchBotExecutionCapabilities } from "@/lib/watch-bot/execution-capabilities";
 import type { ExecutionFillKind } from "@/lib/api/execution";
 import { LIVE_ONLY_SIMULATION_BLOCK_REASON } from "@/lib/builder/runtimeSupport";
 import { buildWatchBotJobRequest } from "@/lib/watch-bot/job-payload";
@@ -490,10 +492,31 @@ export function WatchBotJobForm({
   const marketTimeZoneLabel = usesUsMarket ? "ET(미 동부)" : "KST";
   useEffect(() => {
     if (usesUsMarket && form.useBrokerStop) form.setUseBrokerStop(false);
-    // A market switch cannot leave a hidden unsupported policy in the request.
-    if (usesUsMarket && form.limitTimeoutSeconds > 0) form.setLimitTimeoutSeconds(0);
-    if (usesUsMarket && form.venueRouting !== "selected_session") form.setVenueRouting("selected_session");
   }, [form, usesUsMarket]);
+  const executionKey = `${kind}:${provider}:${market}`;
+  const [executionInput, setExecutionInput] = useState<{
+    key: string; capabilities: WatchBotExecutionCapabilities | null; error: string | null;
+  } | null>(null);
+  const executionCapabilities = executionInput?.key === executionKey ? executionInput.capabilities : null;
+  const executionError = executionInput?.key === executionKey ? executionInput.error : null;
+  useEffect(() => {
+    if (market !== "kr" && market !== "us") return;
+    let active = true;
+    void getWatchBotExecutionCapabilities(kind, provider, market).then(capabilities => {
+      if (active) setExecutionInput({ key: executionKey, capabilities, error: null });
+    }).catch(() => {
+      if (active) setExecutionInput({ key: executionKey, capabilities: null, error: "주문 설정 조회 실패" });
+    });
+    return () => { active = false; };
+  }, [executionKey, kind, market, provider]);
+  useEffect(() => {
+    if (!executionCapabilities) return;
+    const next = normalizeWatchBotExecutionForm(form, executionCapabilities);
+    if (Object.entries(next).some(([key, value]) => form[key as keyof typeof next] !== value)) {
+      form.patchFormState(next);
+    }
+  }, [executionCapabilities, form]);
+  const executionVenues = executionCapabilities?.venue_candidates ?? [];
   useEffect(() => {
     let active = true;
     void getExecutionProviders()
@@ -693,6 +716,10 @@ export function WatchBotJobForm({
       setLocalError(messages[0] ?? "전략을 선택하세요");
       return;
     }
+    if (!executionCapabilities) {
+      setLocalError(executionError ?? "주문 설정을 확인 중입니다. 잠시 후 다시 저장해 주세요");
+      return;
+    }
     if (
       kind === "live-order" &&
       (runAfterSave || config?.enabled) &&
@@ -707,7 +734,7 @@ export function WatchBotJobForm({
     }
     const request = buildWatchBotJobRequest({
       kind,
-      values: form,
+      values: { ...form, ...normalizeWatchBotExecutionForm(form, executionCapabilities) },
       strategy,
       params,
       id: config?.id,
@@ -1563,7 +1590,8 @@ export function WatchBotJobForm({
               }
             />
           </Field>
-          {!usesUsMarket ? <>
+          {executionError ? <p role="alert">{executionError}</p> : null}
+          {executionCapabilities?.cancel ? <>
           <Field
             label="지정가 미체결 대기 시간(초)"
             hint="0이면 미사용. 취소 후 실행 조건을 다시 확인합니다."
@@ -1612,6 +1640,7 @@ export function WatchBotJobForm({
             />
           </Field>
           </> : null}
+          {executionCapabilities?.slicing ? <>
           <Field label="분할 실행">
             <select
               className="ds-select"
@@ -1668,21 +1697,15 @@ export function WatchBotJobForm({
               }
             />
           </Field>
-          {!usesUsMarket ? (
+          </> : null}
+          {executionVenues.length > 0 ? (
           <Field
             label="주문 거래소"
-            hint={
-              usesUsMarket
-                ? "미장에는 적용하지 않습니다."
-                : provider === "toss"
-                  ? "토스증권은 주문별 거래소 선택을 지원하지 않습니다."
-                  : "양쪽 거래소의 최신 호가에 수수료를 반영해 유리한 가격을 선택합니다."
-            }
+            hint={executionVenues.length >= 2 ? "양쪽 거래소의 최신 호가에 수수료를 반영해 유리한 가격을 선택합니다." : undefined}
           >
             <select
               className="ds-select"
               value={form.venueRouting}
-              disabled={usesUsMarket || provider === "toss"}
               onChange={(event) =>
                 form.setVenueRouting(
                   event.target.value as typeof form.venueRouting,
@@ -1691,12 +1714,12 @@ export function WatchBotJobForm({
             >
               <option value="selected_session">선택 세션 고정</option>
               <option value="fixed">거래소 한 곳에 고정</option>
-                <option value="best_explicit">KRX·NXT 중 유리한 쪽 선택</option>
+              {executionVenues.length >= 2 ? <option value="best_explicit">{executionVenues.join("·")} 중 유리한 쪽 선택</option> : null}
             </select>
           </Field>
           ) : null}
-          {!usesUsMarket && (form.venueRouting === "fixed" || form.venueRouting === "best_explicit") ? <label className="ds-stack"><span>{form.venueRouting === "fixed" ? "고정 거래소" : "호가 비교 불가 시 거래소"}</span><select className="ds-select" value={form.venueRouting === "fixed" ? form.fixedVenue : form.fallbackVenue} onChange={(event) => { const value = event.target.value as "" | "KRX" | "NXT"; if (form.venueRouting === "fixed") form.setFixedVenue(value); else form.setFallbackVenue(value); }}><option value="">선택 필요</option><option value="KRX">KRX</option><option value="NXT">NXT</option></select></label> : null}
-          {form.venueRouting === "best_explicit" && !usesUsMarket ? (
+          {executionVenues.length > 0 && (form.venueRouting === "fixed" || form.venueRouting === "best_explicit") ? <label className="ds-stack"><span>{form.venueRouting === "fixed" ? "고정 거래소" : "호가 비교 불가 시 거래소"}</span><select className="ds-select" value={form.venueRouting === "fixed" ? form.fixedVenue : form.fallbackVenue} onChange={(event) => { const value = event.target.value as "" | "KRX" | "NXT"; if (form.venueRouting === "fixed") form.setFixedVenue(value); else form.setFallbackVenue(value); }}><option value="">선택 필요</option>{executionVenues.map(venue => <option key={venue} value={venue}>{venue}</option>)}</select></label> : null}
+          {form.venueRouting === "best_explicit" && executionVenues.length >= 2 ? (
             <Field label="KRX / NXT 수수료(0.01% 단위)">
               <div className="ds-row">
                 <input className="ds-input" type="number" min={0} step={0.001} aria-label="KRX 수수료(0.01% 단위)" value={form.krxFeeBps ?? ""} placeholder="기본 요율" onChange={(event) => form.setKrxFeeBps(optionalNumberValue(event.target.value))} />

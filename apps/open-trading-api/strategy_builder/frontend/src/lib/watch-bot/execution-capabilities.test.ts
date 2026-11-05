@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { normalizeWatchBotExecutionForm } from "./execution-capabilities";
+import { buildInitialFormState } from "@/components/board/watch-bot/useWatchBotJobFormState";
+import { buildWatchBotJobRequest } from "./job-payload";
+import type { StrategyInfo } from "@/types/signal";
+
+const strategy = { id: "fixture", name: "전략", params: [], source: "local" } as unknown as StrategyInfo;
+const configured = {
+  ...buildInitialFormState(), orderPriceType: "limit" as const,
+  slicingMode: "twap" as const, limitTimeoutSeconds: 30,
+  partialFillPolicy: "replace_remaining" as const, maxCancelReplace: 2,
+  venueRouting: "best_explicit" as const, fixedVenue: "NXT" as const, fallbackVenue: "KRX" as const,
+  krxFeeBps: 0.1, nxtFeeBps: 0.2,
+};
+
+test("same support inputs preserve the same execution values and payload for both markets", () => {
+  const capabilities = { slicing: true, cancel: true, venue_candidates: ["KRX", "NXT"] as Array<"KRX" | "NXT"> };
+  const results = [
+    { code: "005930", exchange: "kospi" }, { code: "AAPL", exchange: "NAS" },
+  ].map(stock => {
+    const values = { ...configured, stocks: [{ ...stock, name: stock.code }] };
+    const normalized = normalizeWatchBotExecutionForm(values, capabilities);
+    const payload = buildWatchBotJobRequest({ kind: "dry-run", values: { ...values, ...normalized }, strategy,
+      params: {}, enabled: false, liveConfirmed: false });
+    return { normalized, policy: payload.execution_policy };
+  });
+  assert.deepEqual(results[0], results[1]);
+  assert.equal(results[0].policy?.limit_timeout_seconds, 30);
+  assert.equal(results[0].policy?.venue_routing, "best_explicit");
+});
+
+test("slicing support does not enable cancellation or explicit venues; unsupported slicing clears", () => {
+  const capabilities = { slicing: true, cancel: false, venue_candidates: [] };
+  const normalized = normalizeWatchBotExecutionForm(configured, capabilities);
+  assert.equal(normalized.slicingMode, "twap");
+  assert.equal(normalized.limitTimeoutSeconds, 0);
+  assert.equal(normalized.maxCancelReplace, 0);
+  assert.equal(normalized.partialFillPolicy, "cancel_remaining");
+  assert.equal(normalized.venueRouting, "selected_session");
+  assert.equal(normalized.fixedVenue, "");
+  assert.equal(normalized.fallbackVenue, "");
+  assert.equal(normalized.krxFeeBps, null);
+  assert.equal(normalized.nxtFeeBps, null);
+  assert.equal("stocks" in normalized, false);
+  const request = buildWatchBotJobRequest({ kind: "dry-run", values: { ...configured, ...normalized }, strategy,
+    params: {}, enabled: false, liveConfirmed: false });
+  assert.equal(request.execution_policy?.slicing_mode, "twap");
+  assert.equal(request.execution_policy?.limit_timeout_seconds, null);
+  assert.equal(request.execution_policy?.venue_routing, "selected_session");
+  assert.equal(normalizeWatchBotExecutionForm(configured, { ...capabilities, slicing: false }).slicingMode, "");
+});

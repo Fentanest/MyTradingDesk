@@ -1,6 +1,7 @@
 import { screenText } from "@/lib/api/client";
 import { apiDelete, apiGet, apiPost, getStoredExecutionBroker } from "./client";
 import { type WatchBotWorkspaceKind } from "@/lib/watch-bot-profile";
+import type { WatchBotExecutionCapabilities } from "@/lib/watch-bot/execution-capabilities";
 import type {
   UpsertWatchBotJobRequest,
   WatchBotDashboardData,
@@ -272,6 +273,24 @@ function watchBotQuery(kind: WatchBotWorkspaceKind): string {
     execution_profile: workspace.executionProfile,
   });
   return `?${params.toString()}`;
+}
+
+export async function getWatchBotExecutionCapabilities(
+  kind: WatchBotWorkspaceKind,
+  provider: string,
+  market: "kr" | "us",
+): Promise<WatchBotExecutionCapabilities> {
+  const params = new URLSearchParams({ execution_provider: provider, market });
+  const response = await apiGet<WatchBotEnvelope<WatchBotExecutionCapabilities>>(
+    `${watchBotWorkspaceEndpoint(kind).prefix}/execution-capabilities?${params}`,
+  );
+  const data = unwrapEnvelope(response, "주문 설정 조회 실패");
+  if (typeof data.slicing !== "boolean" || typeof data.cancel !== "boolean" ||
+    !Array.isArray(data.venue_candidates) ||
+    !data.venue_candidates.every(venue => venue === "KRX" || venue === "NXT")) {
+    throw new Error("주문 설정 조회 실패");
+  }
+  return data;
 }
 
 export async function getWatchBotDashboard(
