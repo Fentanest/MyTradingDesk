@@ -6,6 +6,21 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "../support/n13-offline";
 
 const gateway=process.env.WEB_GATEWAY_URL??"http://127.0.0.1:18080";
+// Controlled minute reads need a server clock anchor, and aborted reads need a
+// fixture-owned cancellation ACK. Keep both local to these offline scenarios.
+test.beforeEach(async ({ page }) => {
+  await page.route("**/auth/status", route => {
+    if (new URL(route.request().url()).pathname !== "/auth/status") return route.fallback();
+    return route.fulfill({ json: {
+      configured: true, authenticated: true,
+      time_anchor: { anchor_id: "a".repeat(32), server_ms: Date.now() },
+    } });
+  });
+  await page.route("**/api/markets/realtime/minute-candles/cancel", route => route.fulfill({
+    json: { state: "cancelled", gate_closed: true, core_ack: true },
+  }));
+});
+
 function fixture(market:string, symbol="005930") {
   const file=path.resolve(__dirname, `../../../apps/open-trading-api/api-gateway-go/handlers/testdata/n13-u11-today-${market}.json`);
   const dto=JSON.parse(readFileSync(file,"utf8"));
@@ -73,7 +88,11 @@ test("N13 U11 stale response midnight and history isolation — server boundary"
   if(nextDay){dto.as_of="2026-09-04T15:00:00Z";dto.trading_date="2026-09-05";dto.calendar_state="Unknown";dto.calendar_basis=null;dto.calendar_proof=null;dto.candle_slot_contract_sha256=null;dto.calendar_axes=dto.calendar_axes.map((a:Record<string,unknown>)=>({...a,state:"Unknown",basis:null,proof_id:null,boundary_proof_id:null}));dto.window={start_ts:null,end_ts:null};dto.expected_slots=[];dto.source_slots=[];dto.execution_windows=[];dto.candles=[];dto.coverage={required_count:0,observed_count:0,missing_slots:[],rejected_rows:[]};dto.coverage_status="unavailable";dto.window_status="calendar_unavailable";dto.data_as_of=null;}
   await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(dto)});
  });
- await open(page,Boolean(isMobile));await expect(page.getByTestId("today-coverage-info")).toContainText("2026-09-04");
+ await open(page,Boolean(isMobile));
+ // Let navigation/selection timers and animation frames run without crossing
+ // the response's one-second server midnight boundary.
+ await page.clock.runFor(50);
+ await expect(page.getByTestId("today-coverage-info")).toContainText("2026-09-04");
  nextDay=true;await page.clock.fastForward(2000);
  await expect(page.getByTestId("today-coverage-info")).toContainText("2026-09-05");await expect(page.getByTestId("today-line")).toHaveCount(0);expect(calls).toBeGreaterThanOrEqual(2);
 });
@@ -103,14 +122,7 @@ test("N13 U11 stale response midnight and history isolation — late axis succes
 });
 
 // N01: render the real empty-today panel from a server calendar-unavailable response.
-test("WTS KRUS2 empty today cause", async ({ page }, testInfo) => {
-  await page.route("**/auth/status", route => route.fulfill({ json: {
-    configured: true, authenticated: true,
-    time_anchor: { anchor_id: "a".repeat(32), server_ms: Date.now() },
-  } }));
-  await page.route("**/api/markets/realtime/minute-candles/cancel", route => route.fulfill({
-    json: { state: "cancelled", gate_closed: true, core_ack: true },
-  }));
+test("WTS KRUS2 empty today cause", async ({ page, isMobile }, testInfo) => {
   await page.route("**/api/markets/realtime/minute-candles/*", async route => {
     const url = new URL(route.request().url());
     if (url.searchParams.get("window") !== "today") { await route.fallback(); return; }
@@ -122,7 +134,7 @@ test("WTS KRUS2 empty today cause", async ({ page }, testInfo) => {
       empty_reason: "거래일·거래 창 확인 불가", current_bar_state: "not_expected",
     }) });
   });
-  await open(page, false);
+  await open(page, Boolean(isMobile));
   const expected = process.env.WTS_EMPTY_BASELINE === "1"
     ? "당일 3분봉 데이터가 없습니다."
     : "이 계열에 3분봉이 없습니다 — 시세를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
