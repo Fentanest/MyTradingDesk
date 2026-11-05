@@ -31,6 +31,81 @@ pub struct LiveSlots {
     pub execution_windows: Vec<ExecutionWindow>,
     pub reason: Option<String>,
 }
+
+/// Apply calendar overrides once for official slots and both live market readers.
+pub(super) fn effective_windows(
+    contract: &Contract,
+    entry: &MarketCalendarEntry,
+) -> Result<Vec<Window>> {
+    if crate::wts_official_native::tagged(entry) {
+        return crate::wts_official_native::windows(entry, contract);
+    }
+    let axis = if entry.market == "us" {
+        "us"
+    } else {
+        &entry.venue
+    };
+    let defaults = contract.axes.get(axis).context("unknown window axis")?;
+    let Some(overrides) = &entry.boundary_overrides else {
+        return Ok(defaults.clone());
+    };
+    overrides
+        .windows
+        .iter()
+        .map(|w| {
+            let declared = defaults
+                .iter()
+                .find(|d| d.code == w.window_code)
+                .context("unknown override code")?;
+            let offset = declared.start.div_euclid(86400) * 86400;
+            let start = clock_seconds(&w.start)? + offset;
+            let end = clock_seconds(&w.end)? + offset;
+            // N1 replacement windows are half-open intervals. An auction's
+            // end is its print boundary, just as source_window_ref declares.
+            // A one-second interval explicitly represents the point itself.
+            let (start, end) = if declared.emission == "SinglePrintAtBoundary" {
+                let point = if end - start == 1 { start } else { end };
+                (point, point + 1)
+            } else {
+                (start, end)
+            };
+            Ok(Window {
+                code: w.window_code.clone(),
+                start,
+                end,
+                emission: declared.emission.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Market adapters supply calendar evidence and an explicit timezone; no clock fallback.
+pub(crate) fn effective_execution_windows(
+    contract: &Contract,
+    entry: &MarketCalendarEntry,
+    date: NaiveDate,
+    zone: Tz,
+) -> Result<Vec<ExecutionWindow>> {
+    effective_windows(contract, entry)?
+        .into_iter()
+        .filter(|w| w.emission != "None")
+        .map(|w| {
+            let start = local_epoch(date, w.start, zone)?;
+            Ok(ExecutionWindow {
+                venue: entry.venue.clone(),
+                window_ref: w.code,
+                start_ts: start,
+                end_ts: if w.emission == "SinglePrintAtBoundary" {
+                    start
+                } else {
+                    local_epoch(date, w.end, zone)?
+                },
+                emission: w.emission,
+            })
+        })
+        .collect()
+}
+
 impl<C: Calendar> ExpectationEngine<C> {
     pub fn expected_live_slots(
         &self,
@@ -44,7 +119,7 @@ impl<C: Calendar> ExpectationEngine<C> {
             MarketSession::J => &["krx"],
             MarketSession::Nx => &["nxt"],
             MarketSession::Un => &["krx", "nxt"],
-            _ => bail!("live display requires KR axis"),
+            _ => &["regular"],
         };
         let mut entries = Vec::new();
         let mut axes = Vec::new();
@@ -52,9 +127,9 @@ impl<C: Calendar> ExpectationEngine<C> {
         for venue in venues {
             let entry = self
                 .calendar
-                .entry("kr", venue, trading_date)
+                .entry(session.market(), venue, trading_date)
                 .and_then(|e| {
-                    if e.market != "kr"
+                    if e.market != session.market()
                         || e.venue != *venue
                         || e.date != trading_date.format("%Y%m%d").to_string()
                     {
@@ -118,26 +193,22 @@ impl<C: Calendar> ExpectationEngine<C> {
             .into(),
         );
         for entry in entries.iter().filter(|e| e.state.is_open()) {
-            for window in self
-                .effective_windows(entry)?
-                .into_iter()
-                .filter(|w| w.emission != "None")
+            for window in
+                effective_execution_windows(&self.contract, entry, trading_date, session.zone())?
+                    .into_iter()
+                    .filter(|w| session.window_matches(&w.window_ref))
             {
-                let start = local_epoch(trading_date, window.start, Seoul)?;
-                let end = if window.emission == "SinglePrintAtBoundary" {
-                    start
-                } else {
-                    local_epoch(trading_date, window.end, Seoul)?
-                };
-                result.start_ts = Some(result.start_ts.map_or(start, |v| v.min(start)));
-                result.end_ts = Some(result.end_ts.map_or(end, |v| v.max(end)));
-                result.execution_windows.push(ExecutionWindow {
-                    venue: entry.venue.clone(),
-                    window_ref: window.code,
-                    start_ts: start,
-                    end_ts: end,
-                    emission: window.emission,
-                });
+                result.start_ts = Some(
+                    result
+                        .start_ts
+                        .map_or(window.start_ts, |v| v.min(window.start_ts)),
+                );
+                result.end_ts = Some(
+                    result
+                        .end_ts
+                        .map_or(window.end_ts, |v| v.max(window.end_ts)),
+                );
+                result.execution_windows.push(window);
             }
         }
         result.slots = self.assemble_slots(session, trading_date, step, &entries)?;

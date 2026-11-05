@@ -2,9 +2,9 @@
 //! Default-clock fallback after invalid evidence and mixing a fresh revision
 //! into an old decision were rejected. This API has no broker or candle writer.
 use crate::{
-    calendar_contract::{clock_seconds, Contract},
-    wts_calendar::types::{CalendarState, MarketCalendarEntry},
+    calendar_contract::Contract,
     intraday_generation,
+    wts_calendar::types::{CalendarState, MarketCalendarEntry},
     wts_calendar::{self as live_snapshot, validate_live_entry},
 };
 use anyhow::{bail, Context, Result};
@@ -158,28 +158,17 @@ fn windows(
     entry: &MarketCalendarEntry,
     date: NaiveDate,
 ) -> Result<Vec<Window>> {
-    let defaults = contract.axes.get("us").context("missing_us_axis")?;
     let mut result = Vec::new();
-    for d in defaults {
-        let (start, end) = if let Some(o) = &entry.boundary_overrides {
-            let Some(w) = o.windows.iter().find(|w| w.window_code == d.code) else {
-                continue;
-            };
-            let offset = d.start.div_euclid(86400) * 86400;
-            (
-                clock_seconds(&w.start)? + offset,
-                clock_seconds(&w.end)? + offset,
-            )
-        } else {
-            (d.start, d.end)
-        };
-        if d.emission != "Continuous" {
+    for window in
+        crate::candle_expectations::effective_execution_windows(contract, entry, date, New_York)?
+    {
+        if window.emission != "Continuous" {
             bail!("unsupported_us_emission");
         }
         result.push(Window {
-            code: session(&d.code)?.into(),
-            start: local_epoch(date, start)?,
-            end: local_epoch(date, end)?,
+            code: session(&window.window_ref)?.into(),
+            start: window.start_ts,
+            end: window.end_ts,
         });
     }
     result.sort_by_key(|w| w.start);

@@ -6,17 +6,13 @@ import { receiveSessionAuthority } from "@/lib/api/session-authority";
 import type { IntradayDelivery } from "@/lib/api/intraday-http";
 import { US_RULES } from "./market-rules";
 import {
-  buildAccountPatch,
-  buildOrdersPatch,
-  mapAccountHoldings,
-  mergeOrderRows,
   createAgentFetcher,
   createContextFetchers,
   createNoticeStream,
   mapRecordedTrendHistory,
   fetchTechnicalPatch,
-  fetchAccountSources,
-  requireDeskOrderRows,
+  fetchDeskAccount,
+  fetchDeskOrders,
   orderTimeLabel,
 } from "./domain-factories";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
@@ -1125,60 +1121,58 @@ const fetchAgents = createAgentFetcher({
 async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const orderExchange = await orderExchangeOf(ctx.code, ctx.exchange);
   if (!orderExchange) throw new Error("거래소 확인 필요");
-  const [summary, infoRes] = await fetchAccountSources(() =>
-    getOverseasBalanceSummary(orderExchange, "USD", undefined, ctx.session));
-  if (!summary) throw new Error("해외 잔고 조회 실패");
-  const { totalEval, holdings } = mapAccountHoldings(summary.holdings, (h) => h.evalAmount, (h) => ({
-    code: normalizeSymbol(h.symbol),
-    name: h.symbol,
-    qty: h.quantity,
-    avgPrice: h.avgPrice,
-    lastPrice: h.currentPrice,
-    evalAmount: h.evalAmount,
-    pnl: h.profitLoss,
-    pnlRate: h.profitRate,
-  }));
-  const isToss = (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss";
-  const selected = normalizeSymbol(ctx.code);
-  const rawMine = summary.holdings.find((h) => normalizeSymbol(h.symbol) === selected);
-  return buildAccountPatch({
-    account: {
-      id: `${getStoredExecutionBroker()}-us`,
-      cachedAt: summary.cachedAt,
-      stale: summary.stale,
-      staleReason: summary.staleReason,
-      // "한국투자증권" 하드코딩 금지 — 키움/LS/토스 선택 시 실계좌가 남의
-      // 명의로 표시된다. 정상 표시명을 보존하고 미지정만 provider/저장값으로 보완.
-      broker: infoRes?.data?.provider_display?.trim() && infoRes.data.provider_display.trim() !== "미지정"
-        ? infoRes.data.provider_display
-        : infoRes?.data?.provider
-          ? executionBrokerLabel(normalizeExecutionBrokerProvider(infoRes.data.provider))
-          : executionBrokerLabel(getStoredExecutionBroker()),
-      label: `${executionBrokerLabel(getStoredExecutionBroker())} 해외`,
-      mode: "실전",
-      accountNo: infoRes?.data?.account_no_full ?? infoRes?.data?.account_no ?? "—",
-      productCode: infoRes?.data?.prod_code,
-      cash: summary.cashAmount ?? null,
-      cashState: summary.cashAmount == null ? "unavailable" : "actual",
-      totalEvalStatus: summary.totalEvaluationStatus ?? "partial",
-      ...(isToss ? { cashLabel: "주문가능 현금", cashState: summary.cashAmount == null ? "unavailable" as const : "actual" as const,
-        cashReason: summary.cashAmount == null ? "USD 주문가능 현금 조회 실패" : undefined,
-        totalEvalStatus: summary.totalEvaluationStatus ?? "partial" as const } : {}),
-      // 토스의 미조회 null을 합계 매입금액·손익률 표시까지 보존한다.
-      buyAmount: summary.totalBuyAmount,
-      evalAmount: totalEval,
-      totalEval: summary.totalEvaluation ?? null,
-      unrealized: summary.totalProfitLoss,
-      unrealizedRate: summary.totalProfitRate,
-      realized: (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss" ? null : summary.realizedProfitLoss,
-      ...((infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
-      ...(summary.realizedProfitLossCurrency ? { realizedCurrency: summary.realizedProfitLossCurrency } : {}),
-      ...(summary.realizedProfitLossLabel ? { realizedLabel: summary.realizedProfitLossLabel } : {}),
-    },
-    holdings,
-    selected,
-    orderableQty: rawMine?.orderableQty,
-    partialNote: [summary.stale ? "계좌 조회 지연 · 이전 조회 자료" : "", summary.cashAmount == null ? "현금 미조회 · 일부 평가" : ""].filter(Boolean).join(" · "),
+  return fetchDeskAccount(() =>
+    getOverseasBalanceSummary(orderExchange, "USD", undefined, ctx.session), (summary, infoRes) => {
+    if (!summary) throw new Error("해외 잔고 조회 실패");
+    const rows = summary.holdings.map((h) => ({
+      code: normalizeSymbol(h.symbol),
+      name: h.symbol,
+      qty: h.quantity,
+      avgPrice: h.avgPrice,
+      lastPrice: h.currentPrice,
+      evalAmount: h.evalAmount,
+      pnl: h.profitLoss,
+      pnlRate: h.profitRate,
+    }));
+    const isToss = (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss";
+    const selected = normalizeSymbol(ctx.code);
+    const rawMine = summary.holdings.find((h) => normalizeSymbol(h.symbol) === selected);
+    return {
+      account: (totalEval) => ({
+        id: `${getStoredExecutionBroker()}-us`,
+        cachedAt: summary.cachedAt,
+        stale: summary.stale,
+        staleReason: summary.staleReason,
+        // "한국투자증권" 하드코딩 금지 — 키움/LS/토스 선택 시 실계좌가 남의
+        // 명의로 표시된다. 정상 표시명을 보존하고 미지정만 provider/저장값으로 보완.
+        broker: infoRes?.data?.provider_display?.trim() && infoRes.data.provider_display.trim() !== "미지정"
+          ? infoRes.data.provider_display
+          : infoRes?.data?.provider
+            ? executionBrokerLabel(normalizeExecutionBrokerProvider(infoRes.data.provider))
+            : executionBrokerLabel(getStoredExecutionBroker()),
+        label: `${executionBrokerLabel(getStoredExecutionBroker())} 해외`,
+        cash: summary.cashAmount ?? null,
+        cashState: summary.cashAmount == null ? "unavailable" : "actual",
+        totalEvalStatus: summary.totalEvaluationStatus ?? "partial",
+        ...(isToss ? { cashLabel: "주문가능 현금", cashState: summary.cashAmount == null ? "unavailable" as const : "actual" as const,
+          cashReason: summary.cashAmount == null ? "USD 주문가능 현금 조회 실패" : undefined,
+          totalEvalStatus: summary.totalEvaluationStatus ?? "partial" as const } : {}),
+        // 토스의 미조회 null을 합계 매입금액·손익률 표시까지 보존한다.
+        buyAmount: summary.totalBuyAmount,
+        evalAmount: totalEval,
+        totalEval: summary.totalEvaluation ?? null,
+        unrealized: summary.totalProfitLoss,
+        unrealizedRate: summary.totalProfitRate,
+        realized: (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss" ? null : summary.realizedProfitLoss,
+        ...((infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
+        ...(summary.realizedProfitLossCurrency ? { realizedCurrency: summary.realizedProfitLossCurrency } : {}),
+        ...(summary.realizedProfitLossLabel ? { realizedLabel: summary.realizedProfitLossLabel } : {}),
+      }),
+      rows,
+      selected,
+      orderableQty: rawMine?.orderableQty,
+      partialNote: [summary.stale ? "계좌 조회 지연 · 이전 조회 자료" : "", summary.cashAmount == null ? "현금 미조회 · 일부 평가" : ""].filter(Boolean).join(" · "),
+    };
   });
 }
 
@@ -1213,39 +1207,19 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     next.setUTCDate(next.getUTCDate() + 1);
     range.end = next.toISOString().slice(0, 10).replaceAll("-", "");
   }
-  const [pendingRes, historyRes] = await Promise.allSettled([
-    getOverseasPendingOrders(exchange, undefined, ctx.session),
-    // KIS inquire-ccnl 은 PDNO 필터를 받는다 — 이 이력은 계좌 전체가 아니라
-    // **선택 종목** 기준이다(공백=전종목 조회는 실계좌 검증 전이라 쓰지 않는다).
-    // 그 범위 차이는 아래 partialNote 로 화면에 남긴다.
-    getOverseasOrderHistory(symbol, exchange, range.start, range.end, undefined, ctx.session),
-  ]);
-
-  const pendingOutcome =
-    pendingRes.status === "rejected"
-      ? { rows: null, error: pendingRes.reason as unknown }
-      : pendingRes.value.supported
-        ? { rows: pendingRes.value.orders, error: pendingRes.value.queryFailed || pendingRes.value.partial ? new Error("미체결 조회 지연") : null }
-        : {
-            rows: null,
-            error: new Error(screenText(pendingRes.value.message, "해외 미체결 조회 미지원")),
-          };
-  const historyOutcome =
-    historyRes.status === "rejected"
-      ? { rows: null, error: historyRes.reason as unknown }
-      : historyRes.value.supported
-        ? { rows: historyRes.value.orders, error: historyRes.value.queryFailed || historyRes.value.partial ? new Error("주문 이력 조회 지연") : null }
-        : {
-            rows: null,
-            error: new Error(screenText(historyRes.value.message, "해외 이력 조회 미지원")),
-          };
-  // 양쪽 다 실패 — 도메인 실패로 올려 화면에 실패 사유를 표시한다.
-  requireDeskOrderRows(pendingOutcome, historyOutcome);
-
-  const orders = mergeOrderRows(
-    historyOutcome.rows,
-    pendingOutcome.rows,
-    (row) => ({
+  const decode = <T,>(value: { supported: boolean; orders: T[]; queryFailed?: boolean; partial?: boolean; message?: string; cachedAt?: string }, fallback: string, delayed: string) => ({
+    rows: value.supported ? value.orders : null,
+    error: value.supported
+      ? value.queryFailed || value.partial ? new Error(delayed) : null
+      : new Error(screenText(value.message, fallback)),
+    unsupported: !value.supported,
+    cachedAt: value.cachedAt,
+  });
+  return fetchDeskOrders({
+    pending: async () => decode(await getOverseasPendingOrders(exchange, undefined, ctx.session), "해외 미체결 조회 미지원", "미체결 조회 지연"),
+    // History is selected-symbol only; pending is account-wide. Preserve that scope.
+    history: async () => decode(await getOverseasOrderHistory(symbol, exchange, range.start, range.end, undefined, ctx.session), "해외 이력 조회 미지원", "주문 이력 조회 지연"),
+    mapHistory: (row) => ({
       time: orderTimeLabel(row.orderTime),
       side: row.sideLabel.includes("매도") || row.sideCode === "01" ? "매도" : "매수",
       priceType: row.orderedPrice > 0 ? "지정가" : "시장가",
@@ -1259,7 +1233,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       orgNo: row.orderBranchNo || undefined,
       code: normalizeSymbol(row.symbol),
     }),
-    (order) => ({
+    mapPending: (order) => ({
       time: orderTimeLabel(order.orderTime),
       side: order.sideLabel.includes("매도") || order.sideCode === "01" ? "매도" : "매수",
       priceType: order.orderPrice > 0 ? "지정가" : "시장가",
@@ -1279,20 +1253,11 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       orderVenue: order.exchange || undefined,
       code: normalizeSymbol(order.symbol),
     }),
-  );
-
-  return buildOrdersPatch({
-    orders,
-    pendingError: pendingOutcome.error,
-    historyError: historyOutcome.error,
-    historyUnsupported: historyRes.status === "fulfilled" && !historyRes.value.supported,
-    timeLabel: (pendingRes.status === "fulfilled" && pendingRes.value.cachedAt) || (historyRes.status === "fulfilled" && historyRes.value.cachedAt) || (pendingOutcome.error || historyOutcome.error ? "시각 미확인" : nowTimeLabel()),
-    // 부분 실패는 성공분만 싣고 그 사실을 남긴다. 전부 성공이어도 이력의 종목
-    // 필터 범위는 고지한다 — 반쪽을 전체인 척하지 않는다.
-    partialNote: pendingOutcome.error
-      ? `미체결 조회 실패 — 선택 종목 당일 이력만 표시 (${errorMessage(pendingOutcome.error, "조회 실패")})`
-      : historyOutcome.error
-        ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyOutcome.error, "조회 실패")})`
+    timeLabel: (pending, history) => pending.cachedAt || history.cachedAt || (pending.error || history.error ? "시각 미확인" : nowTimeLabel()),
+    partialNote: (pendingError, historyError) => pendingError
+      ? `미체결 조회 실패 — 선택 종목 당일 이력만 표시 (${errorMessage(pendingError, "조회 실패")})`
+      : historyError
+        ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyError, "조회 실패")})`
         : "이력은 선택 종목 · 미체결은 계좌 전체",
   });
 }
