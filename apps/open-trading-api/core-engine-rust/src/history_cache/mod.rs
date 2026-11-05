@@ -6,6 +6,7 @@ pub(crate) mod query_window;
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
+pub(crate) mod revalidation;
 mod minute_display;
 use minute_display::MinuteDisplayInput;
 mod ownership;
@@ -88,7 +89,8 @@ impl Key {
                 | "W"
                 | "M"
                 | "Y"
-        ) {
+        ) && !(self.all_sessions() && self.timeframe.strip_suffix('m')
+            .and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=240).contains(&n))) {
             bail!("unsupported timeframe");
         }
         match self.market.as_str() {
@@ -215,6 +217,8 @@ pub struct Response {
     pub minute_display: Option<MinuteDisplayInput>,
     #[serde(skip)]
     pub(crate) observation: Option<crate::ls_rest::OverseasChartFetch>,
+    #[serde(skip)]
+    pub(crate) observation_check: Option<revalidation::Check>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desk_chart_response: Option<serde_json::Value>,
     pub continuity: Vec<Continuity>,
@@ -280,16 +284,46 @@ pub(crate) async fn fetch(
     state: &crate::state::EngineState,
     request: &Request,
 ) -> Result<Response> {
+    fetch_chart(state, request, false).await
+}
+
+async fn fetch_chart(state: &crate::state::EngineState, request: &Request, periodic: bool) -> Result<Response> {
     let mut provider = provider::BrokerProvider {
         http: provider::PAGE_HTTP.clone(),
         gateway: state.gateway_internal_url.clone(),
-        coordinator: provider::coordinator(),
+        coordinator: provider::coordinator().or_else(|| state.ls_auth.as_ref().and_then(|ls| ls.history_coordinator())),
         deadline: if request.key.all_sessions() {
             Some(control::deadline().map(|end| end - std::time::Duration::from_millis(500))
                 .unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_secs(15)))
         } else { control::deadline() },
     };
-    read(&state.data_root, request, &mut provider).await
+    Box::pin(read_with_intent(&state.data_root, request, &mut provider, false, periodic)).await
+}
+
+/// Provider period observations use the same coordinate owner, single-send
+/// decoder, call budget and deadline as official history. They bypass storage:
+/// API termination is not a settlement or persistence-completeness certificate.
+pub(crate) async fn fetch_period_observation(
+    state: &crate::state::EngineState, request: &Request,
+    max_pages: u32, budget: std::time::Duration,
+) -> Result<crate::ls_rest::OverseasChartFetch> {
+    request.key.validate()?;
+    if request.key.market != "us" || request.key.index()
+        || request.key.timeframe.ends_with('m') || request.from > request.to
+        || max_pages == 0 || max_pages as usize > provider::MAX_CALLS
+    { bail!("invalid period observation"); }
+    let deadline = control::deadline().map_or(tokio::time::Instant::now() + budget,
+        |end| end.min(tokio::time::Instant::now() + budget));
+    let owner = ownership::owner(&state.data_root, &request.key)?;
+    let _owner = tokio::time::timeout_at(deadline, owner.lock()).await?;
+    let provider = provider::BrokerProvider {
+        http: provider::PAGE_HTTP.clone(), gateway: state.gateway_internal_url.clone(),
+        coordinator: provider::coordinator().or_else(|| state.ls_auth.as_ref().and_then(|ls| ls.history_coordinator())),
+        deadline: Some(deadline),
+    };
+    let batch = provider.ls(request, &mut 0, None, max_pages as usize).await
+        .map_err(|e| anyhow::anyhow!(e.reason))?;
+    batch.observation.context("provider observation missing")
 }
 
 /// Watch-bot depth is a strategy warmup concern, not an entry-health failure.
@@ -301,7 +335,7 @@ pub(crate) async fn fetch_for_watch_bot(
     let mut provider = provider::BrokerProvider {
         http: provider::PAGE_HTTP.clone(),
         gateway: state.gateway_internal_url.clone(),
-        coordinator: provider::coordinator(),
+        coordinator: provider::coordinator().or_else(|| state.ls_auth.as_ref().and_then(|ls| ls.history_coordinator())),
         deadline,
     };
     read_for_consumer(&state.data_root, request, &mut provider, true).await
@@ -503,6 +537,7 @@ impl Response {
             display_bars: vec![],
             minute_display: None,
             observation: None,
+            observation_check: None,
             desk_chart_response: None,
             continuity: vec![],
             continuity_from: None,
@@ -600,6 +635,12 @@ async fn read_for_consumer<P: provider::Provider>(
     p: &mut P,
     watch_bot: bool,
 ) -> Result<Response> {
+    read_with_intent(root, request, p, watch_bot, false).await
+}
+
+async fn read_with_intent<P: provider::Provider>(
+    root: &str, request: &Request, p: &mut P, watch_bot: bool, periodic: bool,
+) -> Result<Response> {
     request.validate()?;
     let started = std::time::Instant::now();
     let owner = ownership::owner(root, &request.key)?;
@@ -612,7 +653,7 @@ async fn read_for_consumer<P: provider::Provider>(
     };
     let owner_wait = started.elapsed();
     let mut timed = ownership::TimedProvider::new(p);
-    let result = read_owned(root, request, &mut timed, watch_bot).await;
+    let result = Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic)).await;
     let total = started.elapsed();
     if total >= std::time::Duration::from_secs(1) {
     tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
@@ -628,7 +669,7 @@ async fn read_for_consumer<P: provider::Provider>(
 }
 
 async fn read_owned<P: provider::Provider>(
-    root: &str, request: &Request, p: &mut P, watch_bot: bool,
+    root: &str, request: &Request, p: &mut P, watch_bot: bool, periodic: bool,
 ) -> Result<Response> {
     // U35 is consumption only: never load/save a synthetic Y snapshot.
     if request.key.all_sessions() {
@@ -636,13 +677,14 @@ async fn read_owned<P: provider::Provider>(
         // the existing receipt/calendar projection. Never save or mint official bars.
         let mut response = Response::new(request);
         let mut calls = 0;
-        let batch = p.fetch(request, &mut calls).await;
+        let batch = Box::pin(revalidation::acquire(root, request, p, &mut calls, periodic)).await;
         response.provider_calls = calls;
         return Ok(match batch {
             Err(e) => response.fail(e.health, e.reason),
-            Ok(batch) if batch.pending_before.is_some() => response.fail(Health::Unverified, "history_backfill_in_progress"),
-            Ok(batch) => {
+            Ok((batch, _)) if batch.pending_before.is_some() => response.fail(Health::Unverified, "history_backfill_in_progress"),
+            Ok((batch, check)) => {
                 response.observation = batch.observation;
+                response.observation_check = check;
                 response.health = Health::Healthy;
                 response.verified = true;
                 response
@@ -1040,9 +1082,11 @@ pub async fn api(
     })?;
     let work = async {
         if input.control.is_some() && !request.key.timeframe.ends_with('m') { bail!("control requires minute"); }
-        let mut response = fetch(&state, &request).await?;
+        let periodic = input.desk.as_ref().is_some_and(|d| d.validation.as_deref() == Some("periodic"));
+        let validation = input.desk.as_ref().is_some_and(|d| matches!(d.validation.as_deref(), Some("periodic" | "reconnect" | "session_transition")));
+        let mut response = crate::us_chart_lane::VALIDATION.scope(validation, Box::pin(fetch_chart(&state, &request, periodic))).await?;
         if let (Some(desk), Some(acquisition)) = (input.desk, response.observation.take()) {
-            response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&state, &request, desk, acquisition).await);
+            response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&state, &request, desk, acquisition, response.observation_check.take()).await);
         }
         Ok(response)
     };

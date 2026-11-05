@@ -102,7 +102,6 @@ mod session_display_candle;
 mod us_chart_lane;
 mod chart_observation;
 mod us_chart_observation;
-mod us_chart_periodic;
 mod us_forming_provider;
 mod us_forming_response;
 #[allow(dead_code)]

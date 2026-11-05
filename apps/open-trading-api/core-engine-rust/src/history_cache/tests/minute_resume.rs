@@ -130,12 +130,12 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     // Exercise the actual common HTTP decoder and the US-format projection.
     let state = Arc::new(crate::state::EngineState { data_root:root.root().into(), ..Default::default() });
     let now = Utc::now().timestamp_millis();
-    let input: control::HttpRequest = serde_json::from_value(json!({
+    let mut input: control::HttpRequest = serde_json::from_value(json!({
         "key":r.key,"from":r.from,"to":r.to,"as_of":r.as_of,"min_bars":1,
         "control":{"request_id":"us-desk-http","owner_id":"us-backfill", "started_at_ms":now,"deadline_ms":now+20_000},
-        "desk":{"days":1,"to":"20261002","limit":3000,"include_today":false}
+        "desk":{"days":1,"to":"20261002","limit":3000,"include_today":false,"validation":"periodic"}
     })).unwrap();
-    let Json(out) = provider::TEST_COORDINATOR.scope(make().coordinator.unwrap(), api(State(state), Json(input))).await.unwrap();
+    let Json(out) = provider::TEST_COORDINATOR.scope(make().coordinator.unwrap(), api(State(state.clone()), Json(input.clone()))).await.unwrap();
     assert_eq!(out.health, Health::Healthy);
     assert!(out.verified && out.block_new_buy && out.bars.is_empty());
     let body = out.desk_chart_response.unwrap();
@@ -143,8 +143,25 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     assert_eq!(body["session"], "all");
     assert_eq!(body["candles"].as_array().unwrap().len(), 3);
     assert_eq!(body["desk_chart"]["request"]["period"], "1m");
+    assert_eq!(body["desk_chart"]["periodic_check"]["state"], "full_recompletion");
+    let before = requests.lock().unwrap().len();
+    input.control.as_mut().unwrap().request_id = "us-desk-recheck".into();
+    let Json(rechecked) = provider::TEST_COORDINATOR.scope(make().coordinator.unwrap(),
+        api(State(state.clone()), Json(input.clone()))).await.unwrap();
+    let check = rechecked.desk_chart_response.unwrap();
+    assert_eq!(check["desk_chart"]["periodic_check"]["state"], "applied", "{check:#}");
+    assert_eq!(requests.lock().unwrap().len() - before, 1, "connected tail uses the shared provider once");
+    assert!(rechecked.bars.is_empty() && rechecked.block_new_buy);
     assert!(!root.path(&r.key).exists());
     changed.store(2,Ordering::SeqCst);
+    input.control.as_mut().unwrap().request_id = "us-desk-retain".into();
+    let Json(retained) = provider::TEST_COORDINATOR.scope(make().coordinator.unwrap(),
+        api(State(state), Json(input))).await.unwrap();
+    let check = retained.desk_chart_response.unwrap();
+    assert_eq!(check["desk_chart"]["periodic_check"]["state"], "error", "{check:#}");
+    assert_eq!(check["candles"].as_array().unwrap().len(), 3, "failed tail keeps prior observations");
+    assert!(retained.bars.is_empty() && retained.block_new_buy);
+    assert!(!root.path(&r.key).exists());
     let failure = read(root.root(), &r, &mut make()).await.unwrap();
     assert_eq!(failure.health, Health::QueryFailed);
     assert_eq!(failure.reason.as_deref(), Some("provider_query_failed"));

@@ -1097,167 +1097,6 @@ async fn with_session_forming(
     body
 }
 
-/// UC-4 periodic tail render inputs (the handler's already-parsed request).
-struct PeriodicRender<'a> {
-    desk: &'a DeskChartRequest,
-    q: &'a OverseasChartQuery,
-    period: &'static str,
-    session_filter: Option<&'static str>,
-    limit: usize,
-    base_include_today: bool,
-    exchange_basis: &'static str,
-    ttl: std::time::Duration,
-    stale_ttl: std::time::Duration,
-    budget: std::time::Duration,
-}
-
-fn with_periodic_check(mut body: Value, check: &crate::us_chart_periodic::Check) -> Value {
-    if let Some(desk) = body.get_mut("desk_chart").and_then(Value::as_object_mut) {
-        desk.insert("periodic_check".into(), json!(check));
-    }
-    body
-}
-
-/// UC-4: the focused 1m desk chart's periodic check. `None` = there is no
-/// reusable prior API observation for this key (evicted, UC-3 corrected the
-/// store, first check): the caller falls through to the ordinary
-/// validation path, i.e. a full re-completion inside the UC budget.
-///
-/// Connected tail → rebuilt response from the joined observation (boundary
-/// advances, differences journaled). Anything else (budget, error, tail cap
-/// before the prior boundary) → the prior observation is served unchanged
-/// with the reason, so neither the display nor the boundary moves.
-async fn periodic_tail_response(
-    state: &Arc<EngineState>,
-    symbol: &str,
-    exchcd: &'static str,
-    edate: &str,
-    cache_key: &str,
-    r: PeriodicRender<'_>,
-) -> Option<Result<Json<Value>, ChartError>> {
-    use crate::us_chart_periodic::{splice, Check, Tail, TAIL_MAX_PAGES};
-    let ls = state.ls_auth.as_ref()?;
-    let gate = fetch_gate(cache_key);
-    let _flight = gate.lock().await;
-    let prior_data = load_cache(cache_key, true)?;
-    let prior = prior_data
-        .prov
-        .api_observation
-        .clone()
-        .filter(|o| o.tr == "g3203" && !o.requested_start_date.is_empty())?;
-    let since = crate::us_chart_periodic::boundary_of(&prior)?;
-    let slot = FETCH_SLOTS.acquire().await.ok();
-    let read_epoch = symbol_cache_epoch(symbol);
-    let walked = tokio::time::timeout(
-        r.budget,
-        ls.fetch_overseas_minute_tail(
-            exchcd,
-            symbol,
-            &prior.requested_start_date,
-            edate,
-            since,
-            TAIL_MAX_PAGES,
-        ),
-    )
-    .await;
-    let outcome = match walked {
-        Err(_) => Tail::NotApplied(Check::not_applied("error", "tail_timeout", Some(&prior), 0)),
-        Ok(Err(error))
-            if error
-                .to_string()
-                .contains("chart_validation_budget_exhausted") =>
-        {
-            Tail::NotApplied(Check::not_applied(
-                "skipped",
-                "chart_validation_budget_exhausted",
-                Some(&prior),
-                0,
-            ))
-        }
-        Ok(Err(error)) => {
-            tracing::debug!("uc4 periodic tail {symbol}: {error:#}");
-            Tail::NotApplied(Check::not_applied(
-                "error",
-                "tail_fetch_failed",
-                Some(&prior),
-                0,
-            ))
-        }
-        Ok(Ok(tail)) => splice(&prior, tail),
-    };
-    let render_desk = |data: &ChartResult, check: &Check| {
-        let body = render(
-            symbol,
-            exchcd,
-            r.period,
-            Some(1),
-            r.session_filter,
-            r.limit,
-            data,
-            false,
-            None,
-        );
-        let observation = data.prov.api_observation.clone();
-        let check = check.clone();
-        async move {
-            let body = with_desk_chart(
-                body,
-                state,
-                symbol,
-                Some(r.desk),
-                false,
-                observation.as_ref(),
-            )
-            .await;
-            Json(with_exchange_basis(
-                with_periodic_check(body, &check),
-                r.exchange_basis,
-            ))
-        }
-    };
-    let (joined, check) = match outcome {
-        Tail::NotApplied(check) => {
-            drop(slot);
-            return Some(Ok(render_desk(&prior_data, &check).await));
-        }
-        Tail::Connected { fetch, check, .. } => (fetch, check),
-    };
-    let built = build_chart(
-        state,
-        Some(ls),
-        symbol,
-        exchcd,
-        r.period,
-        Some(1),
-        edate,
-        r.q.days,
-        r.base_include_today,
-        r.budget,
-        Some(*joined),
-    )
-    .await;
-    drop(slot);
-    match built {
-        Ok(data) => {
-            let data = Arc::new(data);
-            store_cache_at_epoch(
-                symbol,
-                read_epoch,
-                cache_key,
-                data.clone(),
-                r.ttl,
-                r.stale_ttl,
-            );
-            Some(Ok(render_desk(&data, &check).await))
-        }
-        Err(reason) => {
-            tracing::debug!("uc4 periodic rebuild {symbol}: {reason}");
-            let check = Check::not_applied("error", "rebuild_failed", Some(&prior), check.pages);
-            Some(Ok(render_desk(&prior_data, &check).await))
-        }
-    }
-}
-
 /// UC-4: a periodic request that did not take the tail path is a full
 /// re-completion (validation lane). A budget refusal there is a skip.
 fn annotate_periodic_full(mut body: Value) -> Value {
@@ -1275,7 +1114,7 @@ fn annotate_periodic_full(mut body: Value) -> Value {
         .iter()
         .filter_map(|k| body.get(*k).and_then(Value::as_str))
         .any(|text| text.contains("chart_validation_budget_exhausted"));
-    let mut check = crate::us_chart_periodic::Check::not_applied(
+    let mut check = crate::history_cache::revalidation::Check::not_applied(
         if budget {
             "skipped"
         } else {
@@ -1332,7 +1171,7 @@ pub(crate) fn prepare_history_request(state: &EngineState, request: &mut crate::
 }
 
 pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request: &crate::history_cache::Request,
-    desk: DeskHistoryRequest, acquisition: OverseasChartFetch) -> Value {
+    desk: DeskHistoryRequest, acquisition: OverseasChartFetch, check: Option<crate::history_cache::revalidation::Check>) -> Value {
     let symbol = &request.key.symbol;
     let exchange = normalize_exchcd(Some(&request.key.axis));
     let (n, period) = normalize_period(Some(&request.key.timeframe));
@@ -1340,15 +1179,21 @@ pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request
     let edate = desk.to.clone().unwrap_or_else(|| request.as_of.with_timezone(&chrono_tz::America::New_York).format("%Y%m%d").to_string());
     // Projection reuses the existing range and authority guards, with a supplied
     // acquisition: this call has no second provider leg or market-specific timer.
-    let data = build_chart(state, None, symbol, exchange, period, n, &edate,
-        desk.days, desk.include_today, MINUTE_BUDGET, Some(acquisition)).await;
+    let data = Box::pin(build_chart(state, None, symbol, exchange, period, n, &edate,
+        desk.days, desk.include_today, MINUTE_BUDGET, Some(acquisition))).await;
     let Ok(data) = data else { return json!({"error":"chart projection failed"}); };
     let view = DeskChartRequest { exchange: request.key.axis.clone(), period: request.key.timeframe.clone(),
         days: desk.days, to: desk.to, limit: desk.limit, include_today: desk.include_today };
     let body = with_exchange_basis(with_desk_chart(render(symbol, exchange, period, n, None, desk.limit,
         &data, false, None), state, symbol, Some(&view), false, data.prov.api_observation.as_ref()).await,
         exchange_basis::QUERY);
-    if desk.validation.as_deref() == Some("periodic") { annotate_periodic_full(body) } else { body }
+    if let Some(check) = check {
+        let mut body = body;
+        if let Some(desk) = body.get_mut("desk_chart").and_then(Value::as_object_mut) {
+            desk.insert("periodic_check".into(), json!(check));
+        }
+        body
+    } else { body }
 }
 
 /// N15's dispatch vocabulary is deliberately closed.  The own set consumes a
@@ -1577,36 +1422,6 @@ async fn ls_overseas_candles_inner(
     // UC-4: a periodic D/W/M/Y check re-completes only the D forming leg under
     // the UC budget; the official base keeps its cache (no extra g3204 walk).
     let bypass_cache = crate::us_chart_lane::validation() && !(periodic && ncnt.is_none());
-
-    // UC-4: the focused 1m desk chart's periodic check fetches only the tail
-    // after the prior observation's API authority boundary.
-    if periodic && ncnt == Some(1) {
-        if let Some(desk) = desk_request.as_ref() {
-            if let Some(answer) = periodic_tail_response(
-                &state,
-                &symbol,
-                exchcd,
-                &edate,
-                &cache_key,
-                PeriodicRender {
-                    desk,
-                    q: &q,
-                    period,
-                    session_filter,
-                    limit,
-                    base_include_today,
-                    exchange_basis,
-                    ttl,
-                    stale_ttl,
-                    budget,
-                },
-            )
-            .await
-            {
-                return answer;
-            }
-        }
-    }
 
     // 1) 신선한 캐시. 세션 필터/limit 은 캐시 뒤에 적용하므로 세션 탭 전환은 LS 콜 0.
     //    스토어 읽기(디스크 파싱)도 이 캐시가 흡수한다.
@@ -1942,19 +1757,6 @@ async fn build_chart(
             let days = normalize_minute_days(days_arg, n);
             let known_closed = known_us_closed_dates(&state.data_root);
             let range = minute_range_plan(edate, days, include_today, now, &known_closed)?;
-            // 하한은 넉넉하게 잡는다 — 주말·연휴 때문에 캘린더 일수와 거래일 수가
-            // 어긋나므로 LS에는 넓게 요청한다. 이 값은 provider walk 경계일 뿐
-            // **필수 스토어 범위가 아니다** — 그 범위는 `range.history_read_from`이다.
-            // 그리고 `sdate == edate` 는 절대 만들지 않는다: LS 는 그 축약형을
-            // "하한 없음"으로 해석해 날짜 범위를 무시하고 최신부터 통째로 준다
-            // (국장 실측 근거는 series_fetch::bucket_start_yyyymmdd 주석).
-            let sdate = us_session::shift_yyyymmdd(edate, -(days as i64 * 2 + 5));
-            // Stop once the actual display range has been crossed. The wide
-            // request sdate is not a reason to walk another week of old pages.
-            // Daytime starts on the preceding ET date, so retain that date too.
-            let stop_before = range.requested_trading_dates.first()
-                .map(|date| us_session::shift_yyyymmdd(date, -1))
-                .unwrap_or_else(|| sdate.clone());
             let max_pages = minute_max_pages(n, days);
             let mut prov = Provenance {
                 source: "ls_g3203".into(),
@@ -1963,26 +1765,25 @@ async fn build_chart(
             };
             let live = match (live_override, ls) {
                 (Some(joined), _) => Ok(joined),
-                (None, Some(ls)) => tokio::time::timeout(
-                    budget,
-                    ls.fetch_overseas_minute_chart(
-                        exchcd,
-                        symbol,
-                        n,
-                        &sdate,
-                        edate,
-                        max_pages,
-                        Some(&stop_before),
-                        // 읽기 경로는 벽시계 상한을 walk 에 넘기지 않는다 — 바깥
-                        // `budget` 타임아웃이 이미 사용자 대기 시간을 묶고, 이 경로는
-                        // 부분 결과를 스토어에 커밋하지 않으므로 취소돼도 잃을 진전이
-                        // 없다(백필 레그와 다른 점이다).
-                        None,
-                    ),
-                )
-                .await
-                .map_err(|_| format!("LS 예산({budget:?}) 초과"))
-                .and_then(|r| r.map_err(|e| e.to_string())),
+                (None, Some(_)) => {
+                    // Legacy wire adapters use the same owner, cursor, deadline
+                    // and observation-only branch as the desk/history endpoint.
+                    let first = range.requested_trading_dates.first().ok_or("empty chart range")?;
+                    let last = range.requested_trading_dates.last().ok_or("empty chart range")?;
+                    let request = crate::history_cache::Request {
+                        key: crate::history_cache::Key { market: "us".into(),
+                            axis: exchange_label(exchcd).into(), symbol: symbol.into(),
+                            timeframe: format!("{n}m"), adjusted: false, session: "all".into() },
+                        from: chrono::NaiveDate::parse_from_str(first, "%Y%m%d").map_err(|e| e.to_string())?,
+                        to: chrono::NaiveDate::parse_from_str(last, "%Y%m%d").map_err(|e| e.to_string())?,
+                        as_of: chrono::DateTime::from_timestamp(now, 0).ok_or("invalid chart clock")?,
+                        min_bars: 1,
+                    };
+                    tokio::time::timeout(budget, Box::pin(crate::history_cache::fetch(state, &request))).await
+                        .map_err(|_| format!("LS 예산({budget:?}) 초과"))
+                        .and_then(|r| r.map_err(|e| e.to_string()))
+                        .and_then(|r| r.observation.ok_or_else(|| r.reason.unwrap_or_else(|| "provider_query_failed".into())))
+                }
                 (None, None) => Err(
                     "LS central egress is not configured; 분봉 provider leg를 실행할 수 없다"
                         .to_string(),
@@ -2048,21 +1849,15 @@ async fn build_chart(
             let win = daily_windows(period, edate, days_arg);
             let max_pages = daily_max_pages(period, days_arg);
             let ls = ls.ok_or_else(|| "LS central egress is not configured".to_string())?;
-            let mut fetch = tokio::time::timeout(
-                budget,
-                ls.fetch_overseas_daily_chart(
-                    exchcd,
-                    symbol,
-                    period,
-                    &win.fetch_sdate,
-                    edate,
-                    max_pages,
-                    None,
-                ),
-            )
-            .await
-            .map_err(|_| format!("LS 예산({budget:?}) 초과"))?
-            .map_err(|e| e.to_string())?;
+            let request = crate::history_cache::Request {
+                key: crate::history_cache::Key { market: "us".into(), axis: exchange_label(exchcd).into(),
+                    symbol: symbol.into(), timeframe: period.into(), adjusted: true, session: "regular".into() },
+                from: chrono::NaiveDate::parse_from_str(&win.fetch_sdate, "%Y%m%d").map_err(|e| e.to_string())?,
+                to: chrono::NaiveDate::parse_from_str(edate, "%Y%m%d").map_err(|e| e.to_string())?,
+                as_of: chrono::DateTime::from_timestamp(now, 0).ok_or("invalid chart clock")?, min_bars: 1,
+            };
+            let mut fetch = crate::history_cache::fetch_period_observation(state, &request, max_pages, budget)
+                .await.map_err(|e| e.to_string())?;
             let mut live_bars = std::mem::take(&mut fetch.candles);
             // LS history is fetched even for include_today=false. The existing
             // pure settlement rule still excludes unfinished D/W/M/Y bars.
@@ -5712,49 +5507,6 @@ mod tests {
 
     // --- UC-4 periodic tail through the actual route -------------------------
 
-    fn uc4_minute(start: i64, close: f64) -> OverseasCandle {
-        let (local_date, local_time) = us_session::local_yyyymmdd_hhmmss_from_epoch(start);
-        let state = us_session::at(start);
-        OverseasCandle {
-            ts: start,
-            local_date,
-            local_time,
-            trading_date: state.trading_date,
-            session: Some(state.code),
-            open: close,
-            high: close + 1.0,
-            low: close - 1.0,
-            close,
-            volume: 4.0,
-            amount: 0.0,
-        }
-    }
-
-    /// Inject the prior 1m desk observation for `symbol` under the route's key.
-    fn uc4_inject_prior(symbol: &str, boundary: i64, closes: &dyn Fn(i64) -> f64) -> String {
-        let edate = us_session::today_local_yyyymmdd();
-        let key = format!(
-            "82{symbol}|g3203|1|1|{edate}|t1|desk_all_sessions_v1:NAS|{BAR_LABEL_CACHE_TOKEN}"
-        );
-        let rows: Vec<_> = (-10..=0)
-            .map(|m| uc4_minute(boundary + m * 60, closes(boundary + m * 60)))
-            .collect();
-        let observation = OverseasChartFetch {
-            tr: "g3203".into(),
-            request_generation: 7,
-            first_page_requested_at: Some(boundary + 5),
-            completed_at: Some(boundary + 7),
-            requested_start_date: us_session::shift_yyyymmdd(&edate, -7),
-            end_signal: Some(crate::ls_rest::EndSignal::TrContN),
-            candles: rows.clone(),
-            ..Default::default()
-        };
-        let mut prior = fetch_with(rows);
-        prior.prov.api_observation = Some(observation);
-        store_cache(&key, Arc::new(prior), MINUTE_TTL, MINUTE_STALE);
-        key
-    }
-
     fn uc4_query() -> OverseasChartQuery {
         OverseasChartQuery {
             view: Some("desk_all_sessions_v1".into()),
@@ -5770,225 +5522,6 @@ mod tests {
             validation: Some("periodic".into()),
         }
     }
-
-    /// Route-level UC-4: connected tail → applied (boundary advanced, value
-    /// corrected, journaled); identical tail → unchanged (no journal);
-    /// budget refusal → skipped with the prior boundary; continuation left
-    /// beyond the page cap → not connected, prior boundary kept.
-    #[tokio::test]
-    // The std guard only serializes tests sharing CHART_CACHE.
-    #[allow(clippy::await_holding_lock)]
-    async fn uc4_periodic_route_tail_outcomes() {
-        let _serial = lock_chart_cache();
-        let root = std::env::temp_dir().join(format!(
-            "uc4-periodic-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let root_s = root.to_string_lossy().into_owned();
-
-        // Keep synthetic rows inside the request window and away from ET DST
-        // transitions: LS wall-clock labels cannot distinguish the fall fold.
-        let fixture_date = us_session::shift_yyyymmdd(&us_session::today_local_yyyymmdd(), -1);
-        let current = us_session::local_yyyymmdd_hhmmss_to_epoch(&fixture_date, "120000");
-        let boundary = current - 120;
-        let mode = Arc::new(std::sync::Mutex::new("corrected"));
-        let calls = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-        let (m, c) = (mode.clone(), calls.clone());
-        let app = axum::Router::new().route(
-            "/v2/execute",
-            axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
-                let (m, c) = (m.clone(), c.clone());
-                async move {
-                    let n = {
-                        let mut seen = c.lock().unwrap();
-                        seen.push(v.clone());
-                        seen.len()
-                    };
-                    let mode = *m.lock().unwrap();
-                    // Rows are interval starts; LS labels the END of the minute.
-                    let starts: Vec<i64> = if mode == "ahead" {
-                        (1..=3).map(|k| current + k * 60).collect()
-                    } else {
-                        (-5..=1).map(|k| boundary + k * 60).collect()
-                    };
-                    let rows: Vec<Value> = starts
-                        .iter()
-                        .map(|start| {
-                            let close = if mode == "corrected" && *start == boundary - 180 {
-                                555.0
-                            } else {
-                                100.0
-                            };
-                            let (d, t) = us_session::local_yyyymmdd_hhmmss_from_epoch(start + 60);
-                            json!({"date": d, "loctime": t, "open": close.to_string(),
-                                "high": (close + 1.0).to_string(), "low": (close - 1.0).to_string(),
-                                "close": if mode == "malformed" && *start == boundary - 180 { "bad".to_string() } else { close.to_string() }, "exevol": "4"})
-                        })
-                        .collect();
-                    axum::Json(json!({
-                        "status": 200, "headers": {"tr_cont": "Y"},
-                        "payload": {"rsp_cd": "00000",
-                            "g3203OutBlock": {"cts_date": format!("C{n}"), "cts_time": "000000"},
-                            "g3203OutBlock1": rows},
-                        "sent_at": "2026-09-27T00:00:00Z", "attempts": 1, "result": "success",
-                        "outcome_unknown": false, "error": null
-                    }))
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let engine = Arc::new(EngineState {
-            candles: crate::candle::CandleStore::new(),
-
-            fundamentals: crate::fundamentals::FundamentalsStore::new(),
-            http: reqwest::Client::new(),
-            auth: None,
-            ls_auth: Some(crate::ls_rest::LsAuth::test_fixture_at(&format!(
-                "http://{address}"
-            ))),
-
-            data_root: root_s.clone(),
-            gateway_internal_url: "http://127.0.0.1:1".into(),
-            context_service_url: "http://127.0.0.1:1".into(),
-            realtime_hub: crate::ws::RealtimeHub::new(),
-            watch_bot: crate::watch_bot::WatchBotManager::default(),
-        });
-        let call = |lane: Arc<crate::us_chart_lane::Lane>| {
-            let engine = engine.clone();
-            crate::us_chart_lane::TEST_LANE.scope(lane, async move {
-                let Json(body) =
-                    ls_overseas_candles(State(engine), Path("UCFOUR".into()), Query(uc4_query()))
-                        .await
-                        .expect("periodic route answers");
-                body
-            })
-        };
-        // (a) connected + corrected.
-        reset_cache_for_test();
-        uc4_inject_prior("UCFOUR", boundary, &|_| 100.0);
-        let body = call(crate::us_chart_lane::default_test_lane()).await;
-        let check = &body["desk_chart"]["periodic_check"];
-        assert_eq!(check["contract"], "uc4_periodic_check_v1", "{body:#}");
-        assert_eq!(check["state"], "applied", "{check:#}");
-        assert_eq!(check["reason"], "corrected");
-        assert_eq!(check["prior_api_authority_before"], boundary);
-        assert!(check["api_authority_before"].as_i64().unwrap() >= current);
-        assert_eq!(check["boundary_advanced"], true);
-        assert_eq!(check["corrected"]["price_mismatch"], 1);
-        assert_eq!(check["pages"], 1, "stopped at the prior boundary");
-        assert_eq!(check["confirmed_from"], boundary - 300);
-        assert_eq!(
-            body["chart_observation"]["api_authority_before"], check["api_authority_before"],
-            "the served observation carries the advanced boundary"
-        );
-        {
-            let seen = calls.lock().unwrap();
-            assert_eq!(seen.len(), 1);
-            assert_eq!(seen[0]["lane"], "interactive-market-data");
-            assert_eq!(seen[0]["max_physical_attempts"], 1);
-            assert_eq!(
-                seen[0]["body"]["g3203InBlock"]["sdate"],
-                us_session::shift_yyyymmdd(&us_session::today_local_yyyymmdd(), -7)
-            );
-        }
-        assert!(check["journal_id"].is_null());
-        assert!(!std::path::Path::new(&root_s)
-            .join("candle-store/_us_reconcile_journal.jsonl")
-            .exists());
-
-        // (b) unchanged: prior already equals the tail → no journal line.
-        reset_cache_for_test();
-        *mode.lock().unwrap() = "same";
-        uc4_inject_prior("UCFOUR", boundary, &|_| 100.0);
-        let body = call(crate::us_chart_lane::default_test_lane()).await;
-        let check = &body["desk_chart"]["periodic_check"];
-        assert_eq!(check["state"], "applied");
-        assert_eq!(check["reason"], "unchanged");
-        assert_eq!(check["corrected"]["price_mismatch"], 0);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(!std::path::Path::new(&root_s)
-            .join("candle-store/_us_reconcile_journal.jsonl")
-            .exists());
-
-        // (b2) A malformed older row plus valid rows crossing the boundary
-        // cannot turn the missing row into a confirmed API deletion.
-        reset_cache_for_test();
-        *mode.lock().unwrap() = "malformed";
-        uc4_inject_prior("UCFOUR", boundary, &|_| 100.0);
-        let body = call(crate::us_chart_lane::default_test_lane()).await;
-        let check = &body["desk_chart"]["periodic_check"];
-        assert_eq!(check["state"], "error", "{check:#}");
-        assert_eq!(check["reason"], "tail_parse_failed");
-        assert_eq!(check["api_authority_before"], boundary);
-        assert_eq!(check["boundary_advanced"], false);
-        assert_eq!(body["chart_observation"]["request_generation"], 7);
-        assert!(body["candles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|bar| bar["ts"] == boundary - 180));
-        assert!(check["journal_id"].is_null());
-        assert!(!std::path::Path::new(&root_s)
-            .join("candle-store/_us_reconcile_journal.jsonl")
-            .exists());
-
-        // (c) budget: no token → skipped, no provider call, boundary kept.
-        reset_cache_for_test();
-        uc4_inject_prior("UCFOUR", boundary, &|_| 100.0);
-        let before = calls.lock().unwrap().len();
-        let body = call(crate::us_chart_lane::test_lane(
-            0.2,
-            0,
-            std::time::Duration::ZERO,
-        ))
-        .await;
-        let check = &body["desk_chart"]["periodic_check"];
-        assert_eq!(check["state"], "skipped");
-        assert_eq!(check["reason"], "chart_validation_budget_exhausted");
-        assert_eq!(check["api_authority_before"], boundary);
-        assert_eq!(check["request_generation"], 7);
-        assert_eq!(body["chart_observation"]["api_authority_before"], boundary);
-        assert_eq!(calls.lock().unwrap().len(), before);
-
-        // (d) continuation remains beyond the tail page cap → not connected.
-        reset_cache_for_test();
-        *mode.lock().unwrap() = "ahead";
-        uc4_inject_prior("UCFOUR", boundary, &|_| 100.0);
-        let before = calls.lock().unwrap().len();
-        let body = call(crate::us_chart_lane::default_test_lane()).await;
-        let check = &body["desk_chart"]["periodic_check"];
-        assert_eq!(check["state"], "prefix_not_connected", "{check:#}");
-        assert_eq!(check["reason"], "tail_continuation_remaining");
-        assert_eq!(check["pages"], crate::us_chart_periodic::TAIL_MAX_PAGES);
-        assert_eq!(check["api_authority_before"], boundary);
-        assert_eq!(check["boundary_advanced"], false);
-        assert_eq!(body["chart_observation"]["request_generation"], 7);
-        assert_eq!(
-            calls.lock().unwrap().len() - before,
-            crate::us_chart_periodic::TAIL_MAX_PAGES as usize
-        );
-
-        // (e) no reusable prior → ordinary validation path, annotated.
-        reset_cache_for_test();
-        *mode.lock().unwrap() = "same";
-        let body = call(crate::us_chart_lane::default_test_lane()).await;
-        assert_eq!(
-            body["desk_chart"]["periodic_check"]["state"], "full_recompletion",
-            "{:#}",
-            body["desk_chart"]["periodic_check"]
-        );
-
-        server.abort();
-        reset_cache_for_test();
-        drop(engine);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
 
     /// 캐시는 (거래소·종목·TR·주기·구간)만으로 키를 만든다 — 세션/limit 이 키에
     /// 들어가면 탭을 옮길 때마다 LS 를 다시 때린다(CLAUDE.md 7).

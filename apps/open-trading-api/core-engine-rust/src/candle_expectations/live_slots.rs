@@ -106,6 +106,28 @@ pub(crate) fn effective_execution_windows(
         .collect()
 }
 
+/// One live admission boundary for slot expectations and session authority.
+/// Calendar identity, proof, overrides and timezone remain explicit inputs.
+pub(crate) fn live_entry_windows(
+    contract: &Contract,
+    entry: &MarketCalendarEntry,
+    market: &str,
+    venue: &str,
+    date: NaiveDate,
+    zone: Tz,
+) -> Result<Vec<ExecutionWindow>> {
+    if entry.market != market || entry.venue != venue
+        || entry.date != date.format("%Y%m%d").to_string()
+    {
+        bail!("calendar_coordinate_mismatch");
+    }
+    crate::wts_calendar::validate_live_entry(contract, entry)?;
+    if !entry.state.is_open() {
+        return Ok(vec![]);
+    }
+    effective_execution_windows(contract, entry, date, zone)
+}
+
 impl<C: Calendar> ExpectationEngine<C> {
     pub fn expected_live_slots(
         &self,
@@ -129,13 +151,8 @@ impl<C: Calendar> ExpectationEngine<C> {
                 .calendar
                 .entry(session.market(), venue, trading_date)
                 .and_then(|e| {
-                    if e.market != session.market()
-                        || e.venue != *venue
-                        || e.date != trading_date.format("%Y%m%d").to_string()
-                    {
-                        bail!("calendar_coordinate_mismatch");
-                    }
-                    crate::wts_calendar::validate_live_entry(&self.contract, &e)?;
+                    live_entry_windows(&self.contract, &e, session.market(), venue,
+                        trading_date, session.zone())?;
                     Ok(e)
                 });
             match entry {
@@ -194,7 +211,7 @@ impl<C: Calendar> ExpectationEngine<C> {
         );
         for entry in entries.iter().filter(|e| e.state.is_open()) {
             for window in
-                effective_execution_windows(&self.contract, entry, trading_date, session.zone())?
+                live_entry_windows(&self.contract, entry, session.market(), &entry.venue, trading_date, session.zone())?
                     .into_iter()
                     .filter(|w| session.window_matches(&w.window_ref))
             {

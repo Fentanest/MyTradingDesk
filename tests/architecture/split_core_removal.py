@@ -79,7 +79,7 @@ def test_p4b_deleted_entrypoints_cannot_return():
 def test_p4b_moved_wts_helpers_do_not_depend_on_removed_owners():
     for name in [
         "wts_calendar/types.rs", "history_cache/query_window.rs",
-        "history_cache/provider.rs", "us_chart_periodic.rs", "candle_time.rs",
+        "history_cache/provider.rs", "history_cache/revalidation.rs", "candle_time.rs",
     ]:
         assert not _dependencies((RUST / name).read_text()), name
     main = (RUST / "main.rs").read_text()

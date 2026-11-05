@@ -9,7 +9,5 @@ func krCacheExpired(t intraday.Transport) bool {
 	return t.Wire == nil && t.Failure != nil && t.Failure.Error == "cache_authority_expired"
 }
 func krExpiredCurrent(out map[string]any) {
-	applyChartExpiry(out)
-	out["current_bar_source"] = ""
-	out["client_ttl_sec"] = int64(0)
+	expireChartAuthority(out, map[string]any{"current_bar_source": "", "client_ttl_sec": int64(0)})
 }

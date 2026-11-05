@@ -126,7 +126,7 @@ fn deadline_for(c: &Control) -> tokio::time::Instant {
     mono + remaining.to_std().unwrap_or_default()
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HttpRequest {
     pub key: Key,

@@ -1,44 +1,16 @@
-//! UC-4 — 포커스된 미장 분봉 차트의 주기 점검(꼬리 g3203)과 확인 범위 교정.
-//!
-//! 승인: `uc-us-chart-overhaul-plan-20260927.md` v3 UC-4 행, D4(UC 검증 예산), D6·G3
-//! (시간 의미·경계). 프런트가 T(기본 3분)마다 `validation=periodic` 으로 부르면, 코어는
-//! 직전 조회가 남긴 API 관측(`Provenance::api_observation`, 차트 캐시)의 권위 경계
-//! `B_old`(= 그 조회 첫 페이지 요청 분 내림)까지 **꼬리만** 다시 받는다.
-//!
-//! ## 판정
-//! - **연결(connected)**: 최신부터 거슬러 간 페이지에 구간 시작이 `B_old` 보다 이른 행이
-//!   나타났다(`reached_floor`) — `[꼬리 최소 시각, B_new)` 가 전부 관측됐다. 또는 공급자가
-//!   종료 신호로 목록 끝을 알렸다(꼬리 자체가 전체 조회와 같다).
-//! - **미연결**: 연속조회가 남았는데 페이지 상한에 걸렸다(500행 ≠ 500분). 이때는
-//!   표시·경계를 **바꾸지 않는다**. 꼬리 범위가 전부 `B_old` 이후라 그 분들은 G3 상
-//!   소켓 단독 권위이고, 경계를 전진시키지 않은 채 API 값을 넣으면 같은 분에 두 권위가
-//!   생긴다.
-//! - 예산 초과(`chart_validation_budget_exhausted`)·오류는 건너뜀으로 표시하고 직전
-//!   관측·경계를 그대로 둔다.
-//!
-//! ## 교정 범위(D6 「확인한 범위만」)
-//! 연결이면 직전 관측의 `[꼬리 최소 시각, …)` 행만 꼬리 값으로 바꾸고 그 앞은 손대지
-//! 않는다. 새 경계 `B_new` 는 꼬리 첫 페이지 요청 분 내림이다(G3). 합친 관측은 직전
-//! 조회의 요청 하한·종료 신호를 그대로 물려받아 D1 완주 판정이 전체 조회와 같은 입력을
-//! 보게 한다(직전 prefix + 이어진 꼬리 = 세션 개시부터 `B_new` 까지).
-//!
-//! ## journal
-//! 직전 API 값과 꼬리 API 값의 차이(`price_mismatch`/`api_only`/`prior_only`)는 UC-3
-//! journal 에 `event:"periodic_correction"` 으로 남긴다(차이 없으면 기록하지 않음).
-//! 저장본과의 대조는 합친 관측이 차트 라우트의 기존 UC-3 대조 입력으로 그대로 들어간다.
-//!
-//! ## 기각
-//! - 매 점검마다 하루 전체(3페이지) 재조회: F4/D4 — 초당 한도를 불필요하게 태운다.
-//! - 행 수(500)로 덮은 분 수를 추정: 무체결 분에는 행이 없다.
-//! - 미연결 꼬리를 경계 이후에 부분 반영: G3 단일 권위 위반.
-
-
+//! Shared history-cache revalidation. Provider observations are never storage proof.
 use crate::ls_rest::{OverseasCandle, OverseasChartFetch};
 use serde::Serialize;
 
 pub(crate) const CONTRACT: &str = "uc4_periodic_check_v1";
 /// 꼬리 한 번의 페이지 상한(= 코어 UC 예산 burst). 넘으면 미연결로 남는다.
 pub(crate) const TAIL_MAX_PAGES: u32 = 4;
+
+// Shared exact comparison for stored KIS/LS anchors. A tail's tolerant
+// difference counts below describe observations only and cannot admit storage.
+pub(super) fn same_anchor(a: &crate::candle::Candle, b: &crate::candle::Candle) -> bool {
+    a == b
+}
 
 pub(crate) fn boundary_of(fetch: &OverseasChartFetch) -> Option<i64> {
     fetch
@@ -284,6 +256,75 @@ pub(crate) fn splice(prior: &OverseasChartFetch, tail: OverseasChartFetch) -> Ta
 
 
 
+
+// Disposable observations share the history owner's coordinate lock. A
+// bounded in-memory prior is never serialized or returned as official bars.
+struct Prior {
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+    fetch: OverseasChartFetch,
+    stored: std::time::Instant,
+}
+static PRIORS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<String, Prior>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+
+pub(super) async fn acquire<P: super::provider::Provider>(
+    root: &str, request: &super::Request, provider: &mut P, calls: &mut usize,
+    periodic: bool,
+) -> Result<(super::provider::Batch, Option<Check>), super::provider::Failure> {
+    let id = format!("{root}:{}", request.key.file_id().expect("validated history key"));
+    let prior = if periodic && request.key.timeframe == "1m" {
+        let mut priors = PRIORS.lock().unwrap_or_else(|e| e.into_inner());
+        priors.retain(|_, p| p.stored.elapsed() < std::time::Duration::from_secs(15 * 60));
+        priors.get(&id).filter(|p| p.from == request.from && p.to == request.to)
+            .map(|p| p.fetch.clone())
+    } else { None };
+    let (batch, check) = if let Some(prior) = prior.filter(|p| boundary_of(p).is_some()) {
+        let tail = Box::pin(provider.fetch_tail(request, calls, boundary_of(&prior).unwrap())).await;
+        let outcome = match tail {
+            Ok(batch) => match batch.observation {
+                Some(tail) => splice(&prior, tail),
+                None => Tail::NotApplied(Check::not_applied("error", "tail_fetch_failed", Some(&prior), *calls as u32)),
+            },
+            Err(failure) => Tail::NotApplied(Check::not_applied(
+                if failure.reason == "chart_validation_budget_exhausted" { "skipped" } else { "error" },
+                failure.reason, Some(&prior), *calls as u32)),
+        };
+        let (fetch, check) = match outcome {
+            Tail::Connected { fetch, check } => (*fetch, check),
+            Tail::NotApplied(check) => (prior, check),
+        };
+        (super::provider::Batch { observation: Some(fetch), ..Default::default() }, Some(check))
+    } else {
+        let batch = Box::pin(provider.fetch(request, calls)).await?;
+        let check = periodic.then(|| {
+            let mut check = Check::not_applied("full_recompletion", "no_reusable_prior_observation", None, *calls as u32);
+            if let Some(fetch) = &batch.observation {
+                check.request_generation = Some(fetch.request_generation);
+                check.api_authority_before = boundary_of(fetch);
+            }
+            check
+        });
+        (batch, check)
+    };
+    if batch.pending_before.is_none() && check.as_ref().is_none_or(|c| matches!(c.state, "applied" | "full_recompletion")) {
+        if let Some(fetch) = &batch.observation {
+            if fetch.parse_errors == 0 && fetch.first_page_requested_at.is_some()
+                && fetch.candles.len() <= super::MAX_BARS * 30
+            {
+                let mut priors = PRIORS.lock().unwrap_or_else(|e| e.into_inner());
+                if priors.len() >= super::MAX_FILES && !priors.contains_key(&id) {
+                    if let Some(oldest) = priors.iter().min_by_key(|(_, p)| p.stored).map(|(k, _)| k.clone()) {
+                        priors.remove(&oldest);
+                    }
+                }
+                priors.insert(id, Prior { from: request.from, to: request.to,
+                    fetch: fetch.clone(), stored: std::time::Instant::now() });
+            }
+        }
+    }
+    Ok((batch, check))
+}
 
 #[cfg(test)]
 mod tests {

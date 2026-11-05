@@ -973,45 +973,10 @@ func overseasChartWithCacheMeta(payload fiber.Map, hit bool, now, expiresAt time
 		out["session_forming"] = overseasSessionFormingAtServe(block, now)
 	}
 	if !now.Before(expiresAt) {
-		applyChartExpiry(out)
+		expireChartAuthority(out, nil)
 		meta["reason"] = overseasChartAppendReason(meta["reason"], "cache_authority_expired")
-		intraday.Attach(out, intraday.Unavailable("cache_authority_expired"))
-		if desk, ok := out["desk_chart"]; ok {
-			out["desk_chart"] = overseasDeskChartExpired(desk)
-		}
 	}
 	return out
-}
-
-// Expiry withdraws only current-use authority. Historical observation bytes
-// and their generations remain available for audit and display.
-func overseasDeskChartExpired(raw any) any {
-	var encoded []byte
-	switch value := raw.(type) {
-	case json.RawMessage:
-		encoded = value
-	case []byte:
-		encoded = value
-	default:
-		var err error
-		encoded, err = json.Marshal(value)
-		if err != nil {
-			return raw
-		}
-	}
-	var envelope map[string]any
-	if json.Unmarshal(encoded, &envelope) != nil {
-		return raw
-	}
-	envelope["state"] = "stale"
-	envelope["reason"] = "authority_expired"
-	envelope["forming"] = nil
-	envelope["api_observation"] = nil
-	next, err := json.Marshal(envelope)
-	if err != nil {
-		return raw
-	}
-	return json.RawMessage(next)
 }
 
 func overseasChartAppendReason(existing any, reason string) string {
@@ -1242,13 +1207,13 @@ func serveDeskHistory(c *fiber.Ctx, d *Deps, symbol, exchange, period string) er
 	in.Desk = desk
 	out, failure := serveChartSeries(minuteContext(c), d, in, now)
 	if failure != "" {
-		return c.Status(502).JSON(fiber.Map{"candles": []any{}, "error": failure, "empty_kind": "query_failed"})
+		return c.Status(chartSeriesHTTPStatus(failure, "query_failed")).JSON(fiber.Map{"candles": []any{}, "error": failure, "empty_kind": "query_failed"})
 	}
 	if out.BackfillBars != nil {
-		return c.Status(202).JSON(fiber.Map{"candles": []any{}, "error": "", "empty_kind": "history_backfill", "empty_reason": chartCacheDisplayNote(out), "backfill_bars": *out.BackfillBars})
+		return c.Status(chartSeriesHTTPStatus("", "history_backfill")).JSON(fiber.Map{"candles": []any{}, "error": "", "empty_kind": "history_backfill", "empty_reason": chartCacheDisplayNote(out), "backfill_bars": *out.BackfillBars})
 	}
 	if !out.Verified || out.Health == "query_failed" || out.Health == "unverified" {
-		return c.Status(502).JSON(fiber.Map{"candles": []any{}, "error": "차트 조회 실패", "empty_kind": "query_failed"})
+		return c.Status(chartSeriesHTTPStatus("", "query_failed")).JSON(fiber.Map{"candles": []any{}, "error": "차트 조회 실패", "empty_kind": "query_failed"})
 	}
 	res, decodeError := decodeOverseasChart(out.DeskChartResponse, symbol, period, "all")
 	if decodeError != "" || res.Symbol != symbol || res.Period != period || res.Session != "all" || res.DeskChart == nil {

@@ -160,7 +160,7 @@ fn windows(
 ) -> Result<Vec<Window>> {
     let mut result = Vec::new();
     for window in
-        crate::candle_expectations::effective_execution_windows(contract, entry, date, New_York)?
+        crate::candle_expectations::live_entry_windows(contract, entry, "us", "regular", date, New_York)?
     {
         if window.emission != "Continuous" {
             bail!("unsupported_us_emission");

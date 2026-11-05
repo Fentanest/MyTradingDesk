@@ -307,13 +307,8 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 		}
 		// 홉이 실패한 회차에는 엔진 사유가 없다 — 계약 불변식(0행이면 사유 하나는
 		// 있다)을 지키려고 홉 실패 문장을 여기에도 싣는다(미장과 같은 모양).
-		if len(candles) == 0 && out["empty_reason"] == "" && fetchError != "" {
-			out["empty_reason"] = fetchError
-			out["empty_kind"] = "fetch_failed"
-		}
-		if fetchError != "" || facts.EmptyKind == "query_failed" {
-			c.Status(fiber.StatusBadGateway)
-		}
+		chartSeriesEmptyFailure(out, len(candles), fetchError)
+		c.Status(chartSeriesHTTPStatus(fetchError, facts.EmptyKind))
 		return intradayJSON(c, out)
 	}
 }

@@ -139,6 +139,11 @@ impl Failure {
     }
 }
 pub(super) trait Provider: Send {
+    fn fetch_tail(
+        &mut self, r: &Request, calls: &mut usize, _since: i64,
+    ) -> impl Future<Output = std::result::Result<Batch, Failure>> + Send {
+        self.fetch(r, calls)
+    }
     fn deadline(&self) -> Option<tokio::time::Instant> {
         None
     }
@@ -155,6 +160,9 @@ pub(super) struct BrokerProvider {
     pub deadline: Option<tokio::time::Instant>,
 }
 impl Provider for BrokerProvider {
+    async fn fetch_tail(&mut self, r: &Request, calls: &mut usize, since: i64) -> std::result::Result<Batch, Failure> {
+        self.ls(r, calls, Some(since), super::revalidation::TAIL_MAX_PAGES as usize).await
+    }
     fn deadline(&self) -> Option<tokio::time::Instant> {
         self.deadline
     }
@@ -166,7 +174,7 @@ impl Provider for BrokerProvider {
         if r.key.market == "kr" {
             self.kis(r, calls).await
         } else {
-            self.ls(r, calls).await
+            self.ls(r, calls, None, MAX_CALLS).await
         }
     }
 }
@@ -219,7 +227,7 @@ fn insert(batch: &mut Batch, c: Candle, index: bool) -> std::result::Result<(), 
     if !valid_bar(&c) {
         return Err(Failure::invalid());
     }
-    if batch.bars.insert(c.ts, c).is_some_and(|old| old != c) {
+    if batch.bars.insert(c.ts, c).is_some_and(|old| !super::revalidation::same_anchor(&old, &c)) {
         return Err(Failure::invalid());
     }
     if c.volume == 0.0 && !index {
@@ -576,7 +584,7 @@ impl BrokerProvider {
         }
         Ok(batch)
     }
-    async fn ls(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
+    pub(super) async fn ls(&self, r: &Request, calls: &mut usize, tail_since: Option<i64>, page_limit: usize) -> std::result::Result<Batch, Failure> {
         let coordinator = self.coordinator.as_ref().ok_or_else(Failure::query)?;
         let minute = r.key.timeframe.ends_with('m');
         let source_start = if minute && matches!(r.key.session.as_str(), "daytime" | "all") {
@@ -593,9 +601,9 @@ impl BrokerProvider {
         };
         let exchange = crate::ls_overseas_chart::normalize_exchcd(Some(&r.key.axis));
         let mut batch = Batch::default();
-        if r.key.all_sessions() {
+        if !r.key.index() {
             batch.observation = Some(crate::ls_rest::OverseasChartFetch {
-                tr: "g3203".into(), request_generation: crate::us_chart_observation::next_generation(),
+                tr: tr.into(), request_generation: crate::us_chart_observation::next_generation(),
                 first_page_requested_at: Some(Utc::now().timestamp()),
                 requested_start_date: source_start.format("%Y%m%d").to_string(), ..Default::default()
             });
@@ -605,7 +613,7 @@ impl BrokerProvider {
         let (mut wire_from, mut wire_to) = (source_start, r.to);
         let mut recheck = None;
         let mut recheck_anchors = Vec::new();
-        if minute && !r.key.index() {
+        if minute && !r.key.index() && tail_since.is_none() {
             if let Some(progress) = self.take_progress(r, None) {
                 if let MinuteCursor::Ls { from, to, .. } = &progress.cursor {
                     wire_from = *from;
@@ -616,6 +624,7 @@ impl BrokerProvider {
                 recheck = Some(progress.cursor);
             }
         }
+        let initial_calls = *calls;
         let mut index_months = Vec::new();
         let mut index_month_keys = std::collections::BTreeSet::new();
         // US index weeks left the weekend window (2026-10-22); admission returns
@@ -665,7 +674,14 @@ impl BrokerProvider {
                 "history-cache:{}",
                 r.key.file_id().map_err(|_| Failure::invalid())?
             );
-            let send = coordinator.execute(ExecuteInput {
+            let send = async {
+                crate::us_chart_lane::physical_attempt(tr).await.map_err(|e| Failure {
+                    health: Health::QueryFailed,
+                    reason: if e.to_string().contains("chart_validation_budget_exhausted") {
+                        "chart_validation_budget_exhausted"
+                    } else { "provider_query_failed" },
+                })?;
+                coordinator.execute(ExecuteInput {
                 tr,
                 lane: LS_LANE,
                 cursor: &cts_date,
@@ -674,7 +690,8 @@ impl BrokerProvider {
                 continuation: Continuation::new(&continuation_key, !cts_date.is_empty()),
                 execution_window: window,
                 max_physical_attempts: Some(1),
-            });
+                }).await.map_err(|_| Failure::query())
+            };
             let wire = self
                 .within_budget(async {
                     if tr == "g3204" {
@@ -682,11 +699,11 @@ impl BrokerProvider {
                     } else {
                         send.await
                     }
-                    .map_err(|_| Failure::query())
                 })
                 .await;
             let wire = match wire {
                 Ok(result) => result?,
+                Err(_) if tail_since.is_some() => return Err(Failure { health: Health::QueryFailed, reason: "tail_timeout" }),
                 Err(_) => {
                     let before = batch
                         .bars
@@ -716,8 +733,8 @@ impl BrokerProvider {
                 serde_json::from_str(&wire.raw_payload).map_err(|_| Failure::invalid())?;
             // LS's documented no-data result is an empty completed query,
             // not a transport failure. It never establishes verified no-trade.
-            if r.key.all_sessions() && payload["rsp_cd"] == "IGW40011" {
-                if payload["g3203OutBlock1"].as_array().is_some_and(|rows| !rows.is_empty()) {
+            if !r.key.index() && payload["rsp_cd"] == "IGW40011" {
+                if payload[format!("{tr}OutBlock1")].as_array().is_some_and(|rows| !rows.is_empty()) {
                     return Err(Failure::invalid());
                 }
                 if let Some(observation) = batch.observation.as_mut() {
@@ -728,7 +745,7 @@ impl BrokerProvider {
             if payload
                 .get("rsp_cd")
                 .and_then(Value::as_str)
-                .is_some_and(|s| !matches!(s, "00000" | "0000" | "00136" | "00200"))
+                .is_some_and(|s| !matches!(s, "00000" | "0000" | "00001" | "00136" | "00200"))
             {
                 return Err(Failure::query());
             }
@@ -790,7 +807,7 @@ impl BrokerProvider {
                     // Rechecked head rows validate saved anchors; their new values
                     // must not extend the older acquisition's authority boundary.
                     if recheck.is_none() {
-                        observation.absorb_header(&payload, "g3203OutBlock");
+                        observation.absorb_header(&payload, &format!("{tr}OutBlock"));
                         observation.pages += 1;
                         observation.candles.extend(parsed.iter().cloned());
                     }
@@ -852,6 +869,16 @@ impl BrokerProvider {
             if next_date == cts_date && next_tail == cts_tail {
                 return Err(Failure::invalid());
             }
+            if let Some(observation) = batch.observation.as_mut() {
+                if tail_since.is_some_and(|since| observation.candles.iter().any(|c| c.ts <= since)) {
+                    observation.reached_floor = true;
+                    break;
+                }
+                if *calls - initial_calls >= page_limit {
+                    observation.truncated = true;
+                    break;
+                }
+            }
             cts_date = next_date.into();
             cts_tail = next_tail.into();
             continuation_key = wire.headers.get("tr_cont_key").cloned().unwrap_or_default();
@@ -903,7 +930,7 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
         for mut c in batch.bars.values().copied() {
             if let Some(ts) = map(c.ts)? {
                 c.ts = ts;
-                if bars.insert(ts, c).is_some_and(|old| old != c) {
+                if bars.insert(ts, c).is_some_and(|old| !super::revalidation::same_anchor(&old, &c)) {
                     bail!("conflicting period rows");
                 }
             }

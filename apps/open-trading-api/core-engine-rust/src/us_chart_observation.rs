@@ -79,21 +79,7 @@ pub(crate) fn completion(
         parsing_ok,
     };
     window.refresh_completion(end > w.session_start_ts);
-    let reason = if !parsing_ok {
-        "parsing_failed"
-    } else if !supply_policy_clear {
-        "supply_paused"
-    } else if !pagination_complete {
-        "pagination_incomplete"
-    } else if !session_start_reached {
-        "session_start_not_reached"
-    } else if end == w.session_start_ts {
-        "session_not_started"
-    } else if rows.is_empty() {
-        "no_trades_or_not_provided"
-    } else {
-        "api_observed"
-    };
+    let reason = window.reason(!rows.is_empty());
     Completion {
         window,
         reached_start,

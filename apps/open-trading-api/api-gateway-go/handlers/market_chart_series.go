@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
@@ -166,4 +168,66 @@ func applyChartExpiry(out map[string]any) {
 	out["expected_bucket"] = ""
 	out["stale"] = true
 	out["stale_reason"] = overseasChartAppendReason(out["stale_reason"], "cache_authority_expired")
+}
+
+// All expiry adapters withdraw the same current-use layers. Provider-specific
+// clearing fields are input; acquired rows and historical facts stay intact.
+func expireChartAuthority(out map[string]any, clear map[string]any) {
+	applyChartExpiry(out)
+	for key, value := range clear {
+		out[key] = value
+	}
+	intraday.Attach(out, intraday.Unavailable("cache_authority_expired"))
+	if desk, ok := out["desk_chart"]; ok {
+		out["desk_chart"] = overseasDeskChartExpired(desk)
+	}
+}
+
+// Shared empty/failure/pending transition after decoding provider wire facts.
+func chartSeriesHTTPStatus(failure, emptyKind string) int {
+	if failure != "" || emptyKind == "query_failed" {
+		return fiber.StatusBadGateway
+	}
+	if emptyKind == "history_backfill" {
+		return fiber.StatusAccepted
+	}
+	return fiber.StatusOK
+}
+
+func chartSeriesEmptyFailure(out map[string]any, count int, failure string) {
+	if count == 0 && out["empty_reason"] == "" && failure != "" {
+		out["empty_reason"] = failure
+		out["empty_kind"] = "fetch_failed"
+	}
+}
+
+// Expiry withdraws only current-use authority. Historical observation bytes
+// and their generations remain available for audit and display.
+func overseasDeskChartExpired(raw any) any {
+	var encoded []byte
+	switch value := raw.(type) {
+	case json.RawMessage:
+		encoded = value
+	case []byte:
+		encoded = value
+	default:
+		var err error
+		encoded, err = json.Marshal(value)
+		if err != nil {
+			return raw
+		}
+	}
+	var envelope map[string]any
+	if json.Unmarshal(encoded, &envelope) != nil {
+		return raw
+	}
+	envelope["state"] = "stale"
+	envelope["reason"] = "authority_expired"
+	envelope["forming"] = nil
+	envelope["api_observation"] = nil
+	next, err := json.Marshal(envelope)
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(next)
 }
