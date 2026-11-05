@@ -554,6 +554,19 @@ def _with_bundle_defaults(bundle: dict[str, Any], *, cache_ttl_seconds: int, sco
     return normalized_bundle
 
 
+def _community_fetch_failed(bundle: dict[str, Any], scope: str) -> bool:
+    if scope != "community":
+        return False
+    panel = (bundle.get("panels") or {}).get("community") or {}
+    # A successful neighbour must not turn a failed Toss/Reddit source into a
+    # 15-minute success cache. Real empty feeds keep the normal TTL.
+    return bool(
+        bundle.get("status") == "stale"
+        or any(source.get("status") in {"unavailable", "error"} for source in panel.get("sources", []))
+        or re.search(r"(?im)^-?\s*Status:\s*(?:unavailable|error)|<Reddit unavailable\b", panel.get("markdown", ""))
+    )
+
+
 def _build_slowest_sources(source_timings_ms: Any, *, limit: int = 3) -> list[dict[str, Any]]:
     if not isinstance(source_timings_ms, dict):
         return []
@@ -636,6 +649,8 @@ def _load_or_build_bundle(
             refresher.register(market, cache_ticker, analysis_date, scope)
     if not force_refresh and effective_ttl > 0:
         cached = bundle_cache.get(cache_key, effective_ttl)
+        if cached is not None and _community_fetch_failed(cached, scope):
+            cached = bundle_cache.get(cache_key, min(effective_ttl, 60))
         if cached is not None:
             normalized_cached = _with_bundle_defaults(
                 cached,
@@ -650,6 +665,10 @@ def _load_or_build_bundle(
             analysis_date,
             scope=scope,
         )
+        if stored is not None and _community_fetch_failed(stored, scope):
+            stored = load_cached_bundle(
+                market, cache_ticker, min(effective_ttl, 60), analysis_date, scope=scope,
+            )
         if stored is not None:
             normalized_stored = _with_bundle_defaults(
                 stored,

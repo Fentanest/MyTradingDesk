@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import uuid
 from typing import Any, Callable, Mapping
-import re
 from urllib.parse import urljoin
 
 

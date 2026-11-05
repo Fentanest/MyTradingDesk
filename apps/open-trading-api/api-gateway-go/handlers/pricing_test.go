@@ -279,6 +279,15 @@ func sortStrings(values []string) {
 }
 
 // Check every settings row, including unverified sibling funds and standard KIS rates.
+func TestPricingUnverifiedCalculationBadge(t *testing.T) {
+	fields := pricingmodel.ChargeFields{}
+	fields.Resolution = "unverified"
+	label, code := pricingCalculationBadge(fields, "US", "STOCK", false, false)
+	if label != "수수료를 입력해 주세요" || code != "unverified" {
+		t.Fatalf("badge=%q code=%q", label, code)
+	}
+}
+
 func TestCostFixSettingsCalculationBadges(t *testing.T) {
 	deps, _, _ := pricingFixtureDeps(t)
 	rows := pricingSettingsRows(deps.PricingContract, deps.PricingContract, nil, nil)
@@ -297,7 +306,7 @@ func TestCostFixSettingsCalculationBadges(t *testing.T) {
 		case row.ComponentID == "us_finra_taf":
 			want = "시장 일정 · 지원 증권사 고객 비용 미적용"
 		case !row.Default.ResolverEligible:
-			want = "미검증 · 계산 미사용"
+			want = "수수료를 입력해 주세요"
 		}
 		if row.CalculationBadge != want {
 			t.Fatalf("%s badge=%s want=%s", row.RowID, row.CalculationBadge, want)

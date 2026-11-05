@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import os
-from pathlib import Path
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
@@ -24,6 +25,7 @@ from .kr_web_common import (
 TOSS_PUBLIC_API_TOTAL_BUDGET_SECONDS = 6.0
 TOSS_PUBLIC_API_STEP_TIMEOUT_SECONDS = 3.0
 TOSS_PUBLIC_HTML_FALLBACK_TIMEOUT_SECONDS = 0.5
+logger = logging.getLogger(__name__)
 
 
 def _anonymous_toss_cookie() -> str:
@@ -260,7 +262,8 @@ def fetch_toss_stock_community(
             result = stock_info.json().get("result", {})
             subject_id = str(result.get("guid", "")).strip()
             board_topic = normalize_text(str(result.get("name", "")).strip())
-        except Exception:
+        except Exception as exc:
+            logger.warning("Toss metadata failed for %s: %s", stock_code, type(exc).__name__)
             return ""
 
         if not subject_id:
@@ -308,7 +311,8 @@ def fetch_toss_stock_community(
                 if isinstance(candidate_results, list) and candidate_results:
                     results = candidate_results
                     break
-            except Exception:
+            except Exception as exc:
+                logger.warning("Toss comments failed for %s: %s", stock_code, type(exc).__name__)
                 continue
 
         if not results:
