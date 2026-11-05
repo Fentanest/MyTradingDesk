@@ -365,7 +365,9 @@ function DeskWatchlistSidebarImpl({
               {w.rate == null ? "―" : `${w.rate > 0 ? "+" : ""}${w.rate.toFixed(2)}%`}
             </span>
           </span>
-          {w.quoteLabel && !/^(일봉|정규장) 종가/.test(w.quoteLabel) && <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>{w.quoteLabel}</span>}
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", minHeight: "2.8em" }}>
+            {w.quoteLabel && !/^(일봉|정규장) 종가/.test(w.quoteLabel) ? w.quoteLabel : null}
+          </span>
         </button>
       ))}
     </aside>
