@@ -3,31 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from .common import build_source_descriptor, derive_aggregate_status, derive_group_status, merge_markdown_blocks
+from .common import merge_markdown_blocks
 
 
-_US_SCOPE_GROUPS: dict[str, set[str]] = {
-    "bundle": {
-        "overview",
-        "news",
-        "community",
-        "official",
-        "financials",
-        "reports",
-        "market",
-    },
-    "company_overview": {"overview"},
-    "headlines": {"news"},
-    "community": {"community"},
-    "official": {"official"},
-    "financials": {"financials"},
-    "reports": {"reports"},
-    "market": {"market"},
-    "sentiment": {"news", "community", "official"},
-    "news": {"news", "official", "reports"},
-    "fundamentals": {"overview", "financials", "official", "reports"},
-    "info": {"overview", "financials", "official", "reports"},
-}
+from .bundle_builder import build_bundle_status, build_panel_sources, resolve_scope_groups
 
 
 def _enrich_us_report_entries(panel: dict[str, Any], *, normalized_ticker: str) -> dict[str, Any]:
@@ -101,7 +80,7 @@ def _seven_days_back(analysis_date: str) -> str:
 
 
 def _resolve_scope_groups(scope: str) -> set[str]:
-    return _US_SCOPE_GROUPS.get(scope, _US_SCOPE_GROUPS["bundle"])
+    return resolve_scope_groups(scope)
 
 
 def _normalize_us_context_ticker(ticker: str) -> str:
@@ -169,40 +148,27 @@ def _build_us_status_bundle(
     community_markdown: str,
     market_microstructure_block: str,
 ) -> tuple[str, dict[str, str]]:
-    overview_status = derive_group_status(
-        [company_overview_block],
-        had_error="company_overview" in task_errors,
+    return build_bundle_status(
+        included_groups=included_groups, task_errors=task_errors,
+        group_blocks={
+            'overview': [company_overview_block],
+            'news': [company_news_block, global_news_block, broker_reports_block],
+            'community': [community_markdown],
+            'official': [filings_markdown],
+            'financials': [official_financial_statement_block],
+            'reports': [reports_markdown],
+            'market': [market_microstructure_block],
+        },
+        group_tasks={
+            'overview': {'company_overview'},
+            'news': {'global_news', 'broker_reports', 'company_news'},
+            'community': {'stocktwits', 'reddit'},
+            'official': {'official_note_sections', 'official_filing_body'},
+            'financials': {'financial_statements'},
+            'reports': {'broker_reports'},
+            'market': {'market_microstructure'},
+        },
     )
-    source_status = {
-        "overview": overview_status,
-        "news": derive_group_status(
-            [company_news_block, global_news_block, broker_reports_block],
-            had_error=bool({"company_news", "global_news", "broker_reports"} & task_errors.keys()),
-        ),
-        "community": derive_group_status(
-            [community_markdown],
-            had_error=bool({"stocktwits", "reddit"} & task_errors.keys()),
-        ),
-        "official": derive_group_status(
-            [filings_markdown],
-            had_error=bool({"official_filing_body", "official_note_sections"} & task_errors.keys()),
-        ),
-        "financials": derive_group_status(
-            [official_financial_statement_block],
-            had_error="financial_statements" in task_errors,
-        ),
-        "reports": derive_group_status(
-            [reports_markdown],
-            had_error="broker_reports" in task_errors,
-        ),
-        "market": derive_group_status(
-            [market_microstructure_block],
-            had_error="market_microstructure" in task_errors,
-        ),
-    }
-    included_statuses = [source_status[group_name] for group_name in included_groups if group_name in source_status]
-    bundle_status = derive_aggregate_status(included_statuses or [overview_status])
-    return bundle_status, source_status
 
 
 def _build_us_panel_sources(
@@ -219,107 +185,30 @@ def _build_us_panel_sources(
     stocktwits_block: str,
     reddit_block: str,
 ) -> dict[str, list[dict[str, Any]]]:
-    return {
-        "company_overview": [
-            build_source_descriptor(
-                "Finnhub company profile2 + metric",
-                company_overview_block,
-                reliability_tier="Medium",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "financials": [
-            build_source_descriptor(
-                "SEC XBRL / fallback financials",
-                official_financial_statement_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "broker_reports": [
-            build_source_descriptor(
-                "Finnhub recommendation and earnings surprises",
-                broker_reports_block,
-                reliability_tier="Medium",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "official_filings": [
-            build_source_descriptor(
-                "SEC filing body",
-                official_filing_body_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "SEC note sections",
-                official_note_sections_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "headlines": [
-            build_source_descriptor(
-            "Finnhub company news",
-                company_news_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-            "Finnhub global news",
-                global_news_block,
-                reliability_tier="Medium",
-                noise_level="Medium",
-                market_relevance="Medium",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "Broker reports",
-                broker_reports_block,
-                reliability_tier="Medium",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "community": [
-            build_source_descriptor(
-                "StockTwits",
-                stocktwits_block,
-                reliability_tier="Medium",
-                noise_level="High",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "Reddit",
-                reddit_block,
-                reliability_tier="Low",
-                noise_level="High",
-                market_relevance="Medium",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-    }
+    return build_panel_sources(
+        generated_at=generated_at, cache_ttl_seconds=cache_ttl_seconds,
+        sources={
+            'company_overview': [
+                ('Finnhub company profile2 + metric', company_overview_block, 'Medium', 'Low', 'High'),
+            ],
+            'financials': [
+                ('SEC XBRL / fallback financials', official_financial_statement_block, 'High', 'Low', 'High'),
+            ],
+            'broker_reports': [
+                ('Finnhub recommendation and earnings surprises', broker_reports_block, 'Medium', 'Low', 'High'),
+            ],
+            'official_filings': [
+                ('SEC filing body', official_filing_body_block, 'High', 'Low', 'High'),
+                ('SEC note sections', official_note_sections_block, 'High', 'Low', 'High'),
+            ],
+            'headlines': [
+                ('Finnhub company news', company_news_block, 'High', 'Low', 'High'),
+                ('Finnhub global news', global_news_block, 'Medium', 'Medium', 'Medium'),
+                ('Broker reports', broker_reports_block, 'Medium', 'Low', 'High'),
+            ],
+            'community': [
+                ('StockTwits', stocktwits_block, 'Medium', 'High', 'High'),
+                ('Reddit', reddit_block, 'Low', 'High', 'Medium'),
+            ],
+        },
+    )

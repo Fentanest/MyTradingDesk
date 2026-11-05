@@ -4,34 +4,13 @@ from datetime import datetime, timedelta
 import re
 from typing import Any, Callable
 
-from .common import build_source_descriptor, derive_aggregate_status, derive_group_status, merge_markdown_blocks
+from .common import merge_markdown_blocks
 
 
 _KR_NUMERIC_CODE_RE = re.compile(r"^\d{6}$")
 _KR_KIS_PREFIXED_CODE_RE = re.compile(r"^A(\d{6})$")
 
-_KR_SCOPE_GROUPS: dict[str, set[str]] = {
-    "bundle": {
-        "overview",
-        "news",
-        "community",
-        "official",
-        "financials",
-        "reports",
-        "market",
-    },
-    "company_overview": {"overview"},
-    "headlines": {"news"},
-    "community": {"community"},
-    "official": {"official"},
-    "financials": {"financials"},
-    "reports": {"reports"},
-    "market": {"market"},
-    "sentiment": {"news", "community", "official"},
-    "news": {"news", "official", "reports"},
-    "fundamentals": {"overview", "financials", "official", "reports"},
-    "info": {"overview", "financials", "official", "reports"},
-}
+from .bundle_builder import build_bundle_status, build_panel_sources, resolve_scope_groups
 
 
 def _enrich_kr_report_entries(
@@ -199,7 +178,7 @@ def _normalize_kr_context_ticker(
 
 
 def _resolve_scope_groups(scope: str) -> set[str]:
-    return _KR_SCOPE_GROUPS.get(scope, _KR_SCOPE_GROUPS["bundle"])
+    return resolve_scope_groups(scope)
 
 
 def _build_kr_markdown_blocks(
@@ -263,52 +242,27 @@ def _build_kr_status_bundle(
     market_microstructure_block: str,
     index_context_block: str,
 ) -> tuple[str, dict[str, str]]:
-    overview_status = derive_group_status(
-        [company_overview_block, listing_info_block],
-        had_error=bool({"company_overview", "listing_info"} & task_errors.keys()),
+    return build_bundle_status(
+        included_groups=included_groups, task_errors=task_errors,
+        group_blocks={
+            'overview': [company_overview_block, listing_info_block],
+            'news': [domestic_media_block, global_wire_news_block, policy_feed_block, insider_activity_block, thinkpool_signal_block],
+            'community': [naver_discussion_block, thinkpool_discussion_block, toss_community_block],
+            'official': [filings_markdown],
+            'financials': [financials_markdown],
+            'reports': [reports_markdown],
+            'market': [market_snapshot_block, short_loan_block, market_microstructure_block, index_context_block],
+        },
+        group_tasks={
+            'overview': {'company_overview', 'listing_info'},
+            'news': {'policy_feed', 'thinkpool_signal', 'domestic_media', 'insider_activity', 'global_wire_news'},
+            'community': {'toss_community', 'naver_discussion', 'thinkpool_discussion'},
+            'official': {'official_disclosures', 'official_note_sections', 'official_report_body'},
+            'financials': {'financial_statements'},
+            'reports': {'thinkpool_signal', 'broker_reports', 'earnings_call'},
+            'market': {'market_snapshot', 'market_microstructure', 'index_context', 'short_loan_summary'},
+        },
     )
-    source_status = {
-        "overview": overview_status,
-        "news": derive_group_status(
-            [
-                domestic_media_block,
-                global_wire_news_block,
-                policy_feed_block,
-                insider_activity_block,
-                thinkpool_signal_block,
-            ],
-            had_error=bool(
-                {"domestic_media", "global_wire_news", "policy_feed", "insider_activity", "thinkpool_signal"}
-                & task_errors.keys()
-            ),
-        ),
-        "community": derive_group_status(
-            [naver_discussion_block, thinkpool_discussion_block, toss_community_block],
-            had_error=bool({"naver_discussion", "thinkpool_discussion", "toss_community"} & task_errors.keys()),
-        ),
-        "official": derive_group_status(
-            [filings_markdown],
-            had_error=bool({"official_disclosures", "official_report_body", "official_note_sections"} & task_errors.keys()),
-        ),
-        "financials": derive_group_status(
-            [financials_markdown],
-            had_error="financial_statements" in task_errors,
-        ),
-        "reports": derive_group_status(
-            [reports_markdown],
-            had_error=bool({"thinkpool_signal", "broker_reports", "earnings_call"} & task_errors.keys()),
-        ),
-        "market": derive_group_status(
-            [market_snapshot_block, short_loan_block, market_microstructure_block, index_context_block],
-            had_error=bool(
-                {"market_snapshot", "market_microstructure", "short_loan_summary", "index_context"}
-                & task_errors.keys()
-            ),
-        ),
-    }
-    included_statuses = [source_status[group_name] for group_name in included_groups if group_name in source_status]
-    bundle_status = derive_aggregate_status(included_statuses or [overview_status])
-    return bundle_status, source_status
 
 
 def _build_kr_panel_sources(
@@ -332,170 +286,37 @@ def _build_kr_panel_sources(
     thinkpool_discussion_block: str,
     toss_community_block: str,
 ) -> dict[str, list[dict[str, Any]]]:
-    return {
-        "company_overview": [
-            build_source_descriptor(
-                "OpenDART 회사개요",
-                company_overview_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "KRX 상장정보",
-                listing_info_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "financials": [
-            build_source_descriptor(
-                "OpenDART 재무제표",
-                official_financial_statement_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "broker_reports": [
-            build_source_descriptor(
-                "ThinkPool 구조화 시그널",
-                thinkpool_signal_block,
-                reliability_tier="Medium",
-                noise_level="Medium",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "Naver 증권사 리포트",
-                broker_reports_block,
-                reliability_tier="Medium",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "OpenDART 경영진 코멘터리 대체",
-                earnings_call_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "official_filings": [
-            build_source_descriptor(
-                "OpenDART 공시",
-                official_disclosures_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "OpenDART 본문",
-                official_report_body_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "OpenDART 주석",
-                official_note_sections_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "headlines": [
-            build_source_descriptor(
-                "Naver 금융 뉴스",
-                domestic_media_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "해외 와이어 (Yahoo Finance)",
-                global_wire_news_block,
-                reliability_tier="High",
-                noise_level="Medium",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "정책 피드",
-                policy_feed_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="Medium",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "OpenDART 내부자/공시 보강",
-                insider_activity_block,
-                reliability_tier="High",
-                noise_level="Low",
-                market_relevance="Medium",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "ThinkPool 구조화 시그널",
-                thinkpool_signal_block,
-                reliability_tier="Medium",
-                noise_level="Medium",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-        "community": [
-            build_source_descriptor(
-                "Naver 종토방",
-                naver_discussion_block,
-                reliability_tier="Medium",
-                noise_level="High",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "ThinkPool 토론",
-                thinkpool_discussion_block,
-                reliability_tier="Medium",
-                noise_level="Medium",
-                market_relevance="High",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-            build_source_descriptor(
-                "Toss 커뮤니티",
-                toss_community_block,
-                reliability_tier="Low",
-                noise_level="High",
-                market_relevance="Medium",
-                last_refresh_at=generated_at,
-                cache_ttl_seconds=cache_ttl_seconds,
-            ),
-        ],
-    }
+    return build_panel_sources(
+        generated_at=generated_at, cache_ttl_seconds=cache_ttl_seconds,
+        sources={
+            'company_overview': [
+                ('OpenDART 회사개요', company_overview_block, 'High', 'Low', 'High'),
+                ('KRX 상장정보', listing_info_block, 'High', 'Low', 'High'),
+            ],
+            'financials': [
+                ('OpenDART 재무제표', official_financial_statement_block, 'High', 'Low', 'High'),
+            ],
+            'broker_reports': [
+                ('ThinkPool 구조화 시그널', thinkpool_signal_block, 'Medium', 'Medium', 'High'),
+                ('Naver 증권사 리포트', broker_reports_block, 'Medium', 'Low', 'High'),
+                ('OpenDART 경영진 코멘터리 대체', earnings_call_block, 'High', 'Low', 'High'),
+            ],
+            'official_filings': [
+                ('OpenDART 공시', official_disclosures_block, 'High', 'Low', 'High'),
+                ('OpenDART 본문', official_report_body_block, 'High', 'Low', 'High'),
+                ('OpenDART 주석', official_note_sections_block, 'High', 'Low', 'High'),
+            ],
+            'headlines': [
+                ('Naver 금융 뉴스', domestic_media_block, 'High', 'Low', 'High'),
+                ('해외 와이어 (Yahoo Finance)', global_wire_news_block, 'High', 'Medium', 'High'),
+                ('정책 피드', policy_feed_block, 'High', 'Low', 'Medium'),
+                ('OpenDART 내부자/공시 보강', insider_activity_block, 'High', 'Low', 'Medium'),
+                ('ThinkPool 구조화 시그널', thinkpool_signal_block, 'Medium', 'Medium', 'High'),
+            ],
+            'community': [
+                ('Naver 종토방', naver_discussion_block, 'Medium', 'High', 'High'),
+                ('ThinkPool 토론', thinkpool_discussion_block, 'Medium', 'Medium', 'High'),
+                ('Toss 커뮤니티', toss_community_block, 'Low', 'High', 'Medium'),
+            ],
+        },
+    )
