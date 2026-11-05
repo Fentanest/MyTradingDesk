@@ -21,7 +21,7 @@ export function DeskMobileHome({
   otherMarketHref: string;
   activeVIs: Map<string, LsRealtimeVI>;
   onOpenSettings: () => void;
-  onOpenSymbol: (code: string) => void;
+  onOpenSymbol: (code: string, exchange?: string) => void;
   onOpenAccount: () => void;
 }) {
   const { presentation: P, merged, liveSessionId, authorityResult, authority } = controller;
@@ -89,6 +89,7 @@ export function DeskMobileHome({
           presentation={P}
           items={controller.watchlist}
           selected={controller.selected}
+          selectedExchange={controller.selectedExchange}
           onSelect={onOpenSymbol}
           status={controller.listSlot}
           note={controller.live.sparkNote}

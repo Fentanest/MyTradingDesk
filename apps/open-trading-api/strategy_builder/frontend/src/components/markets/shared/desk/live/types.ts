@@ -585,6 +585,8 @@ export type DeskLiveContext = {
   minuteStartedAt?: number;
   /** 선택 종목 코드(국장 6자리 / 미장 심볼). */
   code: string;
+  /** Selected venue; absent legacy entries still resolve through the symbol master. */
+  exchange?: string;
   session: DeskLiveSession;
   /** 차트 기간 id — `1m`…`240m` / `D` / `W` / `M` / `Y`. */
   timeframe: string;

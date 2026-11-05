@@ -45,7 +45,7 @@ import {
   normalizeDomesticStockCodeWithPrefix,
 } from "@/lib/domestic-stock-code";
 import type { WatchlistEntrySeed } from "@/lib/subscribed-stocks";
-import type { OverseasWatchlistEntry } from "@/lib/overseas-stocks";
+import { overseasWatchlistKey, type OverseasWatchlistEntry } from "@/lib/overseas-stocks";
 // 정규화(중복제거 규칙)는 공통 모듈을 쓴다.
 import {
   normalizeOverseasWatchlistEntries as normalizeOverseasEntries,
@@ -64,7 +64,7 @@ export interface WatchlistNotice {
 
 /** 국장/미장 공통 표시 행 — 표와 필터가 한 경로만 타게 정규화한다. */
 export interface WatchRow {
-  /** 삭제 키 — 국장은 `A`+6자리 종목코드, 미장은 티커. */
+  /** 삭제 키 — 국장은 `A`+6자리 종목코드, 미장은 거래소+티커. */
   key: string;
   /** 표시용 코드 — 국장은 6자리(접두 제거), 미장은 티커. */
   code: string;
@@ -223,7 +223,7 @@ export function hiddenOverseasRow(raw: unknown, index: number): WatchRow {
 
 export function overseasRow(entry: OverseasWatchlistEntry): WatchRow {
   return {
-    key: entry.symbol,
+    key: overseasWatchlistKey(entry),
     code: entry.symbol,
     name: entry.name,
     exchange: exchangeDisplayName(entry.exchange),
@@ -305,7 +305,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
       : board.data?.overseasConfigured === true;
 
   const domesticKeys = domesticEntries.map((entry) => entry.code);
-  const overseasKeys = overseasEntries.map((entry) => entry.symbol);
+  const overseasKeys = overseasEntries.map(overseasWatchlistKey);
   // 중복 판정 키를 문자열로 접어 effect 의존성으로 쓴다(배열은 매 렌더 새 참조).
   const subscribedSignature = (
     tab === "domestic" ? domesticKeys : overseasKeys
@@ -337,12 +337,12 @@ export function useWatchlistPreview(): WatchlistPreviewState {
               ).map((entry) => ({
                 market: "overseas",
                 entry,
-                key: entry.symbol,
+                key: overseasWatchlistKey(entry),
                 code: entry.symbol,
                 name: entry.name,
                 exchange: exchangeDisplayName(entry.exchange),
                 sector: watchlistSectorText(entry.sector),
-                already: subscribed.has(entry.symbol),
+                already: subscribed.has(overseasWatchlistKey(entry)),
               })));
               setSearchNotice(overseasSearchNotice(overseas));
               setSearchError(null);
@@ -480,7 +480,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     }
 
     const entry = candidate.entry;
-    if (overseasEntries.some((item) => item.symbol === entry.symbol)) {
+    if (overseasEntries.some((item) => overseasWatchlistKey(item) === overseasWatchlistKey(entry))) {
       setNotice({
         tone: "info",
         text: `${entry.name}은 이미 미국 주식 구독 목록에 있습니다.`,
@@ -519,7 +519,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     }
     void commit(
       "overseas",
-      overseasEntries.filter((entry) => entry.symbol !== row.key),
+      overseasEntries.filter((entry) => overseasWatchlistKey(entry) !== row.key),
       `${row.name}을 미국 주식 구독 목록에서 제거했습니다.`,
     );
   };

@@ -12,6 +12,11 @@ export interface OverseasWatchlistEntry {
 
 type OverseasWatchlistExchange = OverseasWatchlistEntry["exchange"];
 
+/** UI identity only; the saved symbol/exchange fields keep their existing format. */
+export function overseasWatchlistKey(entry: Pick<OverseasWatchlistEntry, "symbol" | "exchange">): string {
+  return `${entry.exchange}|${entry.symbol}`;
+}
+
 function normalizeTickerSymbol(value: string) {
   return value.trim().toUpperCase();
 }
