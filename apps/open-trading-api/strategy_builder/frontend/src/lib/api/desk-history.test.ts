@@ -74,3 +74,59 @@ test("R4 pending 60m history is retryable, never the end of history", async () =
     await assert.rejects(getDeskHistory({code:"005930", market:"kr", session:"UN", timeframe:"60m", before:Date.parse("2026-11-04T00:00:00Z")/1000}), /과거 봉 채우는 중/);
   } finally { globalThis.fetch = original; }
 });
+
+test("UC-5 sparse history with no official N buckets still uses the shared display projection", async () => {
+  const original=globalThis.fetch;
+  const ts=Date.parse('2026-11-04T00:00:00Z')/1000;
+  globalThis.fetch=async()=>Response.json({venue:'unified',candles:[],empty_kind:'cache_unavailable',minute_display:{api_authority_before:ts+540,
+    minutes:[{candle:{ts:ts+60,open:100,high:102,low:99,close:101,volume:5},session:'UN',trading_date:'2026-11-04',finality:'final'}],
+    sessions:[{session:'UN',trading_date:'2026-11-04',window_start:ts,window_end:ts+540,first_trade_ts:ts+60,api_authority_before:ts+540,complete:true,pagination_complete:true,session_start_reached:true,supply_policy_clear:true,parsing_ok:true}]}});
+  try {
+    const rows=await getDeskHistory({code:'010130',market:'kr',session:'UN',timeframe:'3m',before:ts+540});
+    assert.equal(rows.length,3);
+    assert.equal(rows.filter(row=>row.estimate==='no_trade_display').length,2);
+    assert.equal(rows[0].volume,5);
+    assert.equal(rows[1].volume,0);
+  } finally {globalThis.fetch=original;}
+});
+
+test("history keeps mixed display buckets separate from official indicator inputs", async () => {
+  const previous = globalThis.fetch;
+  const ts = Date.parse("2026-11-04T00:00:00Z") / 1000;
+  globalThis.fetch = async () => Response.json({ venue: "unified", candles: [
+    {ts, o:100, h:102, l:99, c:101, v:5, finality:"final"},
+  ], minute_display: { api_authority_before: ts+600,
+    minutes: [{candle:{ts,open:100,high:102,low:99,close:101,volume:5},session:"UN",trading_date:"2026-11-04",finality:"final"}],
+    sessions:[{session:"UN",trading_date:"2026-11-04",window_start:ts,window_end:ts+600,first_trade_ts:ts,api_authority_before:ts+600,complete:true,pagination_complete:true,session_start_reached:true,supply_policy_clear:true,parsing_ok:true}] } });
+  try {
+    const {getDeskHistorySeries} = await import("./desk-history");
+    const series = await getDeskHistorySeries({code:"005930",market:"kr",session:"UN",timeframe:"5m",before:ts+600});
+    assert.equal(series.candles.length, 2);
+    assert.equal(series.candles[0].estimate, "contains_estimated_minutes");
+    assert.equal(series.candles[1].estimate, "no_trade_display");
+    assert.equal(series.officialCandles.length, 1);
+    assert.equal(series.officialCandles[0].estimate, undefined);
+    assert.equal(series.officialCandles[0].close, 101);
+  } finally { globalThis.fetch = previous; }
+});
+
+test("native US N-minute history keeps its request period and authoritative OHLCV", async () => {
+  const previous = globalThis.fetch;
+  const ts = Date.parse("2026-09-09T13:30:00Z") / 1000;
+  let requested = "";
+  globalThis.fetch = async input => {
+    requested = String(input);
+    return Response.json({source:"synthetic-native",symbol:"AAPL",exchange:"NAS",period:"5m",timezone:"America/New_York",bar_labeling:"interval_start",live_leg_outcome:"bars",candles:[
+      {ts,ts_end:ts+300,local_date:"20260909",local_time:"093000",trading_date:"2026-09-09",o:100,h:102,l:99,c:101,v:5,finality:"final"},
+    ]});
+  };
+  try {
+    const {getDeskHistorySeries} = await import("./desk-history");
+    const series = await getDeskHistorySeries({code:"AAPL",exchange:"NAS",market:"us",session:"regular",timeframe:"5m",before:ts+600});
+    assert.equal(new URL(requested, "http://local").searchParams.get("period"), "5m");
+    assert.equal(series.candles.length, 1);
+    assert.deepEqual(series.candles, series.officialCandles);
+    assert.equal(series.candles[0].close, 101);
+    assert.equal(series.candles[0].volume, 5);
+  } finally {globalThis.fetch = previous;}
+});

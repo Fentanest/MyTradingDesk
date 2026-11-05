@@ -363,3 +363,22 @@ test("P3-c cache gap remains visible beside verified rows and switches tick over
   assert.equal(patch.overlay.liveBarPolicy,"off");
   assert.equal(calls.filter(c=>c.url.includes("/quote/daily/")).length,0);
 });
+
+test("UC-5 KR provider format uses the shared projection without minting official buckets", async () => {
+  const ts=Date.parse('2026-11-04T00:00:00Z')/1000;
+  const previous=globalThis.fetch;
+  try {
+    for (const complete of [true,false]) {
+      installFetch(() => ({venue:'unified',period:'3m',error:'',candles:[],empty_reason:'일부 데이터 없음',provider_error_class:'gap',minute_display:{api_authority_before:ts+600,
+        minutes:[{candle:{ts:ts+60,open:100,high:102,low:99,close:101,volume:5},session:'UN:regular',trading_date:'2026-11-04',finality:'final'}],
+        sessions:[{session:'UN:regular',trading_date:'2026-11-04',window_start:ts,window_end:ts+600,first_trade_ts:ts+60,api_authority_before:ts+600,complete,pagination_complete:complete,session_start_reached:complete,supply_policy_clear:true,parsing_ok:true}]}}));
+      const patch=await krDeskLiveAdapter.fetchCandles(ctx('UN','3m'));
+      assert.equal(patch.overlay.officialCandles?.length,0);
+      assert.equal(patch.overlay.candles?.filter(c=>c.estimate==='no_trade_display').length,complete?3:0);
+      assert.ok(patch.overlay.indicators?.ma5.every(v=>v==null));
+      assert.equal(patch.overlay.candleAuthority?.displayComplete,complete);
+      if(complete)assert.doesNotMatch(patch.partialNote??'',/일부 데이터 없음/);
+      else assert.match(patch.partialNote??'',/일부 데이터 없음/);
+    }
+  } finally {globalThis.fetch=previous;}
+});

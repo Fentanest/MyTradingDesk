@@ -3,7 +3,7 @@ import test from "node:test";
 import type { ChartObservation } from "@/lib/api/chart-observation";
 import type { DeskCandle } from "../types";
 import { deskFormingRender, deskVisibleBarCount, deskVisibleLogicalRange } from "./forming-render";
-import { usEstimateTooltip, usMinuteArrays, usMinuteGridExact } from "./us-display-candles";
+import { minuteEstimateTooltip, minuteDisplayArrays, minuteDisplayGridExact } from "./minute-display-candles";
 
 const date = "2026-09-25";
 function row(time: number, close: number, volume = 4): DeskCandle {
@@ -25,7 +25,7 @@ function observation(first: number | null, end = 6660, complete = true): ChartOb
 
 test("complete interval fills only after the first actual trade; official input stays untouched", () => {
   const real = [row(6000, 100), row(6180, 103), row(6600, 105)];
-  const result = usMinuteArrays(real, observation(6000), 1);
+  const result = minuteDisplayArrays(real, observation(6000), 1);
   assert.deepEqual(result.official.map(r => r.time), [6000, 6180, 6600]);
   assert.deepEqual(result.display.filter(r => r.estimate).map(r => r.time),
     [6060, 6120, 6240, 6300, 6360, 6420, 6480, 6540]);
@@ -41,16 +41,16 @@ test("complete interval fills only after the first actual trade; official input 
 test("incomplete, no-trade, missing previous close and out-of-range minutes never mint prices", () => {
   const real = [row(6000, 100)];
   for (const meta of [null, observation(null), observation(6000, 6660, false), observation(6060)]) {
-    assert.deepEqual(usMinuteArrays(real, meta, 1).display.map(r => r.time), [6000]);
+    assert.deepEqual(minuteDisplayArrays(real, meta, 1).display.map(r => r.time), [6000]);
   }
-  assert.deepEqual(usMinuteArrays([{ ...real[0], attribution: "unconfirmed" }], observation(6000), 1).display.map(r => r.time), [6000]);
-  const limited = usMinuteArrays(real, observation(6000, 6120), 1);
+  assert.deepEqual(minuteDisplayArrays([{ ...real[0], attribution: "unconfirmed" }], observation(6000), 1).display.map(r => r.time), [6000]);
+  const limited = minuteDisplayArrays(real, observation(6000, 6120), 1);
   assert.deepEqual(limited.display.map(r => r.time), [6000, 6060]);
 });
 
 test("5m mixed buckets use real OHLCV; an all-estimated bucket is display only", () => {
   const real = [row(6000, 100, 7), row(6180, 103, 11), row(6600, 105, 13)];
-  const { official, display, indicators } = usMinuteArrays(real, observation(6000), 5);
+  const { official, display, indicators } = minuteDisplayArrays(real, observation(6000), 5);
   assert.deepEqual(official.map(r => r.time), [6000, 6600]);
   const mixed = display.find(r => r.time === 6000)!;
   assert.equal(mixed.estimate, "contains_estimated_minutes");
@@ -60,13 +60,13 @@ test("5m mixed buckets use real OHLCV; an all-estimated bucket is display only",
   assert.equal(onlyEstimate.estimate, "no_trade_display");
   assert.deepEqual([onlyEstimate.open, onlyEstimate.high, onlyEstimate.low, onlyEstimate.close, onlyEstimate.volume], [103, 103, 103, 103, 0]);
   assert.equal(indicators.ma5[display.indexOf(onlyEstimate)], null);
-  assert.match(usEstimateTooltip(mixed)!, /표시용 분봉 포함 3분/);
-  assert.match(usEstimateTooltip(onlyEstimate)!, /표시용 분봉 · 지표에서 제외/);
+  assert.match(minuteEstimateTooltip(mixed)!, /표시용 분봉 포함 3분/);
+  assert.match(minuteEstimateTooltip(onlyEstimate)!, /표시용 분봉 · 지표에서 제외/);
 });
 
 test("display count drives N bars and zoom while inferred slots remain outside indicator input", () => {
   const real = [row(6000, 100), row(6180, 103), row(6600, 105)];
-  const { official, display, indicators } = usMinuteArrays(real, observation(6000), 1);
+  const { official, display, indicators } = minuteDisplayArrays(real, observation(6000), 1);
   const render = deskFormingRender({ rows: display, indicators, forming: null,
     timeframe: "1m", theme: "light", market: "us" });
   assert.equal(render.total, display.length);
@@ -81,7 +81,7 @@ test("a conflicting or unconfirmed minute weakens the whole N bar and breaks ind
   const rows = Array.from({ length: 25 }, (_, index) => row(6000 + index * 60, 100));
   rows[23] = { ...rows[23], high: 1000, close: 1000, attribution: "unconfirmed",
     attributionReason: "unknown_binding", evidenceState: "conflict", evidenceReason: "conflicting_source" };
-  const { official, display, indicators } = usMinuteArrays(rows, null, 5);
+  const { official, display, indicators } = minuteDisplayArrays(rows, null, 5);
   assert.equal(official.at(-1)?.high, 1000);
   assert.equal(official.at(-1)?.attribution, "unconfirmed");
   assert.equal(official.at(-1)?.evidenceState, "conflict");
@@ -93,7 +93,7 @@ test("a conflicting or unconfirmed minute weakens the whole N bar and breaks ind
 test("mixed sessions and a forming constituent never become a confirmed final bucket", () => {
   const rows = [row(6000, 100), row(6060, 101), row(6120, 102), row(6180, 103), row(6240, 104)];
   rows[2] = { ...rows[2], marketSession: "after", finality: "forming", evidenceState: "forming" };
-  const { official } = usMinuteArrays(rows, null, 5);
+  const { official } = minuteDisplayArrays(rows, null, 5);
   assert.equal(official[0].marketSession, null);
   assert.equal(official[0].attribution, "unconfirmed");
   assert.equal(official[0].evidenceState, "forming");
@@ -101,9 +101,9 @@ test("mixed sessions and a forming constituent never become a confirmed final bu
 });
 
 test("only periods with the server's exact minute grid enter 1m projection", () => {
-  for (const minutes of [1, 3, 5, 10, 15, 30, 60]) assert.equal(usMinuteGridExact(minutes), true);
+  for (const minutes of [1, 3, 5, 10, 15, 30, 60]) assert.equal(minuteDisplayGridExact(minutes), true);
   for (const minutes of [120, 240]) {
-    assert.equal(usMinuteGridExact(minutes), false);
-    assert.throws(() => usMinuteArrays([row(Date.parse("2026-12-01T15:00:00Z") / 1000, 100)], null, minutes));
+    assert.equal(minuteDisplayGridExact(minutes), false);
+    assert.throws(() => minuteDisplayArrays([row(Date.parse("2026-12-01T15:00:00Z") / 1000, 100)], null, minutes));
   }
 });

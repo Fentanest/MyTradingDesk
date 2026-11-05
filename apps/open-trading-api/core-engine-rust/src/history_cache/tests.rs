@@ -1919,6 +1919,7 @@ async fn wts_minute_kis_late_first_trade_ends_walk() {
     let mut calls=0;
     let batch = p.fetch(&r,&mut calls).await.unwrap_or_else(|e| panic!("{}", e.reason));
     assert_eq!(batch.bars.len(), times.len());
+    assert!(batch.completed_minute_days.contains(&r.from));
     // 083100+082500, 082500+082300, 082300+081900, 081900+081800, 081800 alone.
     assert_eq!(calls, 5);
     server.abort();
@@ -2175,4 +2176,34 @@ async fn wts_minute_control_midday_cancel_fences_pages_storage_and_owner() {
     let c=wire("cancel-first");assert!(control::cancel(Json(c.clone())).await.is_ok());
     assert!(control::controlled(c,async{panic!("cancel-first must never execute")}).await.is_err());
     server.abort();
+}
+
+#[tokio::test]
+async fn wts_notrade_provider_input_never_repairs_official_gaps_or_storage() {
+    let root = FixtureRoot::new();
+    let mut r = request("3m"); r.from = r.to;
+    r.as_of = "2026-10-02T00:10:00Z".parse().unwrap(); r.min_bars = 1;
+    let mut base = r.clone(); base.key.timeframe = "1m".into();
+    let first = expected(root.root(), &base).unwrap()[0].ts;
+    let make = || Batch { bars: [candle(first + 120, 100.0), candle(first + 360, 110.0)].into_iter().map(|c| (c.ts,c)).collect(), completed_minute_days: [r.from].into_iter().collect(), ..Batch::default() };
+    let mut incomplete = make(); incomplete.completed_minute_days.clear();
+    assert!(minute_display::input(root.root(), &r, &incomplete).unwrap().is_none());
+    incomplete = make(); incomplete.pending_before = Some(r.from);
+    assert!(minute_display::input(root.root(), &r, &incomplete).unwrap().is_none());
+    let mut p = Fixture::new(vec![Ok(make())]);
+    let response = read(root.root(), &r, &mut p).await.unwrap();
+    assert!(response.verified && response.block_new_buy);
+    assert_ne!(response.health, Health::Healthy);
+    assert!(response.bars.is_empty(), "missing 1m rows never become official 3m bars");
+    let input = response.minute_display.unwrap();
+    assert_eq!(input.minutes.len(), 2, "provider input contains real trades only");
+    assert_eq!(input.sessions[0].first_trade_ts, Some(first + 120));
+    assert_eq!(input.sessions[0].window_start, first);
+    assert!(input.sessions[0].pagination_complete);
+    let saved = load(&Path::new(root.root()).join("history-cache").join(format!("{}.json",r.key.file_id().unwrap())), &r.key).unwrap().unwrap();
+    assert!(saved.bars.is_empty(), "chart input is never persisted");
+    let mut empty = make(); empty.bars.clear();
+    let input = minute_display::input(root.root(), &r, &empty).unwrap().unwrap();
+    assert!(input.minutes.is_empty());
+    assert!(input.sessions.iter().all(|s| s.first_trade_ts.is_none()));
 }

@@ -380,8 +380,11 @@ test("N15-R3-5 the panel passes the render data itself to the chart (not a text-
   assert.match(panel, /const hasKrDailyView = presentation\.id === "kr" && timeframe === "D" && candleAxis === "J";/);
   assert.match(panel, /const combined = useMemo\(\(\) => normalizeCandleSeries\(\[\.\.\.historyRows, \.\.\.\(candles \?\? NO_CANDLES\)\]\)/);
   assert.match(panel, /const rows = useMemo\(\(\) => hasKrDailyView \? krDailyDisplay\(combined, krDailyView\) : combined,/);
-  assert.match(panel, /const ind = useMemo\(\(\) => hasKrDailyView \|\| historyRows\.length[\s\S]*?buildDeskIndicatorsWithGaps\(rows, deskIntervalMinutes\(timeframe\)! \* 60\) : buildDeskIndicators\(rows\)\s*: indicators \?\? NO_INDICATORS,/);
-  assert.equal(panel.match(/buildDeskIndicators\(/g)?.length, 1);
+  // Both markets now use official rows and the same gap policy after paging.
+  assert.match(panel, /selectIndicatorBars\(historyOfficialRows\)/);
+  assert.match(panel, /selectIndicatorBars\(officialCandles \?\? rows\)/);
+  assert.match(panel, /const ind = useMemo\(\(\) => hasKrDailyView \|\| historyRows\.length[\s\S]*?projectChartIndicators\(indicatorInput, rows, deskIntervalMinutes\(timeframe\)\)[\s\S]*?: indicators \?\? NO_INDICATORS,/);
+  assert.equal(panel.match(/projectChartIndicators\(/g)?.length, 1);
   assert.match(panel, /deskFormingRender\(\{\s*rows,\s*forming: sessionFormingBar,\s*timeframe,\s*theme,\s*market: presentation\.id,\s*indicators: ind,/);
 });
 

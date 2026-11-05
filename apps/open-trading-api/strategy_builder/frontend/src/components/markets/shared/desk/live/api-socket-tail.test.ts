@@ -4,7 +4,7 @@ import type { OverseasDeskChart } from "@/lib/api/overseas-market";
 import { decodeChartObservation, type ChartObservation } from "@/lib/api/chart-observation";
 import { socketTail } from "./api-socket-tail";
 import { deskFormingRender, deskLiveTickUpdate, type DeskLiveSample } from "./forming-render";
-import { usEstimateTooltip, usMinuteArrays } from "./us-display-candles";
+import { minuteEstimateTooltip, minuteDisplayArrays } from "./minute-display-candles";
 import { toDeskCandles } from "./us";
 import type { DeskCandle } from "../types";
 
@@ -37,7 +37,7 @@ test("UC4 corrected API OHLCV wins over stale final and no-trade receipts in cha
    assert.equal(actual.length,1);
    assert.deepEqual([actual[0].open,actual[0].high,actual[0].low,actual[0].close,actual[0].volume],
      [101,131,100,130,11]);
-   assert.equal(usMinuteArrays(actual,deskChart.apiObservation,1).official[0].close,130);
+   assert.equal(minuteDisplayArrays(actual,deskChart.apiObservation,1).official[0].close,130);
  }
 });
 test("UC2 correction generations, session boundary and no backward socket minute",()=>{
@@ -63,7 +63,7 @@ test("UC5 3m/5m socket tail updates current and next buckets without recounting 
    tradingDate:"2026-09-09",marketSession:"premarket",attribution:"confirmed",evidenceState:"final",finality:"final"});
  const update = (minutes:number, boundary:number, rows:DeskCandle[], held:DeskCandle|null, tradeTs:number, tradeVolume:number) => {
    const selected = `${minutes}m`;
-   const arrays = usMinuteArrays(rows,null,minutes);
+   const arrays = minuteDisplayArrays(rows,null,minutes);
    const observation = {...chart.apiObservation!,api_authority_before:boundary};
    const deskChart = {...chart,apiObservation:observation};
    return deskLiveTickUpdate({rows:arrays.official,held,
@@ -106,7 +106,7 @@ test("UC5 estimate-only 5m bucket becomes mixed on its first and later socket tr
  const deskChart = {...chart,apiObservation:observation,
    windows:[{session:"regular" as const,tradingDate:"2026-09-09",sessionStartTs:first-240,endTs:boundary+3600,
      calendarGeneration:"calendar",slotGeneration:"slot"}]};
- const arrays = usMinuteArrays(real,observation,5);
+ const arrays = minuteDisplayArrays(real,observation,5);
  const render = deskFormingRender({rows:arrays.display,indicators:arrays.indicators,forming:null,
    timeframe:"5m",theme:"light",market:"us"});
  const inferred = render.candles.at(-1)!;
@@ -127,7 +127,7 @@ test("UC5 estimate-only 5m bucket becomes mixed on its first and later socket tr
  assert.notEqual(firstTrade.candle.color,"transparent");
  const crosshairRows = new Map(render.candles.map(row => [row.time,row]));
  crosshairRows.set(firstTrade.candle.time,firstTrade.candle);
- assert.equal(usEstimateTooltip(crosshairRows.get(firstTrade.candle.time)),
+ assert.equal(minuteEstimateTooltip(crosshairRows.get(firstTrade.candle.time)),
    "표시용 분봉 포함 1분 · 실거래 기준");
  const later = update(firstTrade.bar,boundary+20,107,3);
  assert.equal(later.kind,"update");
@@ -137,7 +137,7 @@ test("UC5 estimate-only 5m bucket becomes mixed on its first and later socket tr
  assert.equal(later.candle.estimate,"contains_estimated_minutes");
  assert.equal(later.candle.estimatedMinuteCount,1);
  crosshairRows.set(later.candle.time,later.candle);
- assert.equal(usEstimateTooltip(crosshairRows.get(later.candle.time)),
+ assert.equal(minuteEstimateTooltip(crosshairRows.get(later.candle.time)),
    "표시용 분봉 포함 1분 · 실거래 기준");
 });
 
@@ -153,7 +153,7 @@ test("UC5 first real trade replaces a 1m inferred bar with an ordinary bar", () 
    provider_as_of_reason:"provider_asof_unknown" as const,completed_at:boundary,observed_one_minute_count:1,
    verified_no_trade_count:0 as const};
  const observation: ChartObservation = {...chart.apiObservation!,api_authority_before:boundary,sessions:[session]};
- const arrays = usMinuteArrays(real,observation,1);
+ const arrays = minuteDisplayArrays(real,observation,1);
  // The API boundary can move into an already displayed estimate minute.
  const inferred = {...real[0],time:boundary,open:100,high:100,low:100,close:100,volume:0,
    estimate:"no_trade_display" as const,estimatedMinuteCount:1};
@@ -170,7 +170,7 @@ test("UC5 first real trade replaces a 1m inferred bar with an ordinary bar", () 
  assert.equal(result.candle.estimate,undefined);
  assert.equal(result.candle.estimatedMinuteCount,undefined);
  assert.equal(result.candle.color,undefined);
- assert.equal(usEstimateTooltip(result.candle),null);
+ assert.equal(minuteEstimateTooltip(result.candle),null);
 });
 
 test("UC5 boundary receipt never seeds 1m or 5m socket OHLCV, including after correction", () => {
@@ -190,7 +190,7 @@ test("UC5 boundary receipt never seeds 1m or 5m socket OHLCV, including after co
    const real = toDeskCandles([apiBar],null,deskChart,"",true);
    assert.deepEqual(real.map(row => [row.time,row.volume]),[[boundary-60,7]],
      "the current receipt is not an API-authority minute");
-   const arrays = usMinuteArrays(real,deskChart.apiObservation,minutes);
+   const arrays = minuteDisplayArrays(real,deskChart.apiObservation,minutes);
    const timeframe = `${minutes}m`;
    return deskLiveTickUpdate({rows:arrays.official,held,
      render:deskFormingRender({rows:arrays.display,indicators:arrays.indicators,forming:null,

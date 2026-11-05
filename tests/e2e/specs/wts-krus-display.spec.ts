@@ -1,0 +1,105 @@
+import { test, expect } from "../support/n13-offline";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+const gateway = process.env.WEB_GATEWAY_URL!;
+const output = process.env.N13_ARTIFACT_DIR!;
+test.use({ viewport: { width: 1440, height: 1100 }, colorScheme: "light", video: "off", trace: "off", launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
+const hash = (letter: string) => letter.repeat(64);
+const first = Date.parse("2026-09-09T13:30:00Z") / 1000;
+const end = first + 6 * 60;
+const date = "2026-09-09";
+const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+
+function completion(session: "daytime" | "premarket" | "regular" | "after") {
+  const complete = session === "regular";
+  return { session, trading_date: date, window_start: first, window_end: end,
+    first_trade_ts: complete ? first : null, reached_start: complete ? first : null,
+    reached_end: complete ? first + 4 * 60 : null,
+    pagination_complete: complete, session_start_reached: complete,
+    supply_policy_clear: true, parsing_ok: true, complete,
+    reason: complete ? "api_observed" : "session_not_started", api_authority_before: end,
+    request_generation: end, provider_as_of: null, provider_as_of_reason: "provider_asof_unknown",
+    completed_at: end, observed_one_minute_count: complete ? 2 : 0, verified_no_trade_count: 0 };
+}
+
+function chartResponse(limit: number) {
+  const bars = [first, first + 3 * 60].map((ts, index) => ({
+    ts, ts_end: ts + 60, local_date: "20260909", local_time: index ? "093300" : "093000",
+    local_time_end: index ? "093400" : "093100", trading_date: date, session: "regular",
+    o: index ? 102 : 99, h: index ? 105 : 102, l: index ? 101 : 98,
+    c: index ? 103 : 100, v: index ? 11 : 7, amount: 1000, origin: "ls", finality: "final",
+  }));
+  const authority = { schema_version: 1, market: "us", exchange: "NAS", state: "open",
+    reason: "verified_open", as_of: end, valid_until: end + 30, active_session: "regular",
+    trading_date: date, session_start_ts: first, calendar_state: "confirmed_open", basis: "confirmed",
+    slot_generation: hash("c"), calendar_generation: hash("d"), authority_generation: hash("e") };
+  const observation = { contract: "uc2_api_observation_v1", request_generation: end,
+    api_authority_before: end, provider_as_of: null, provider_as_of_reason: "provider_asof_unknown",
+    completed_at: end, sessions: (["daytime", "premarket", "regular", "after"] as const).map(completion) };
+  return {
+    source: "uc5-synthetic", symbol: "AAPL", exchange: "NAS", exchcd: "82", period: "1m",
+    timezone: "America/New_York", session: "all", session_counts: { regular: 2 },
+    session_exact: true, bar_labeling: "interval_start", total_count: 2,
+    truncated: false, stale: false, error: "", empty_reason: "", count: 2,
+    current_bar_state: "present", current_bar_ts: bars.at(-1)?.ts,
+    expected_bucket: date, state_as_of: new Date(end * 1000).toISOString(),
+    retry_at: new Date((end + 600) * 1000).toISOString(), current_bar_source: "ls",
+    trading_date: date, expected_source_axis: "regular", live_leg_outcome: "bars",
+    live_leg_rows: 2, current_bar_finality: "final", cache: { expires_at: end + 600, client_ttl_sec: 30 },
+    candles: bars, chart_observation: observation,
+    desk_chart: {
+      schema_version: 1, view: "desk_all_sessions_v1", state: "available", reason: "verified_aggregate",
+      request: { symbol: "AAPL", exchange: "NAS", period: "1m", days: 1, to: null, limit,
+        include_today: true, session: "all", view: "desk_all_sessions_v1" },
+      request_generation: hash("a"), content_generation: null, as_of: end,
+      valid_until: end + 30, retry_at: end + 30, authority, dispatch: "own",
+      generations: { calendar: hash("d"), slot: hash("c"), source: "source-uc5", evidence: "evidence-uc5", policy: null },
+      rows: [], range: null, windows: null,
+      observed_rows: bars.map((bar, base_index) => ({ base_index, row_content_generation: hash("f"),
+        ts: bar.ts, ts_end: bar.ts_end, market_session: "regular", attribution: "confirmed",
+        reason: "raw_source_observation", native_verified: false, price_basis: "raw" })),
+      supply_windows: [], confirmed_session_counts: { regular: 2 }, unconfirmed_count: 0,
+      forming: null, api_observation: observation,
+    },
+  };
+}
+
+
+for (const market of ["kr", "us"] as const) test(`${market} shared minute display at 1440 light`, async ({ page }) => {
+  mkdirSync(output, { recursive: true });
+  await page.addInitScript(() => localStorage.setItem("ds-theme", "light"));
+  await page.clock.setFixedTime(new Date(end * 1000));
+  await page.route("**/auth/status", r => r.fulfill(json({ configured:true, authenticated:true, time_anchor:{anchor_id:"a".repeat(32),server_ms:end*1000} })));
+  if (market === "us") {
+    await page.route("**/api/markets/overseas/session-authority?*", r => r.fulfill(json(chartResponse(3000).desk_chart.authority)));
+    await page.route("**/api/markets/overseas/candles/*", r => {
+      const url = new URL(r.request().url()); const f = chartResponse(Number(url.searchParams.get("limit") ?? 3000));
+      return r.fulfill(json(url.searchParams.get("period") === "1m" ? f : { ...f, period: "D", candles: [], count: 0, desk_chart: null, chart_observation: null }));
+    });
+  } else {
+    await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill(json({ state: "cancelled", gate_closed: true, core_ack: true })));
+    await page.route("**/api/markets/realtime/minute-candles/*", r => {
+      if (new URL(r.request().url()).searchParams.get("window") === "today") return r.fallback();
+      const f = chartResponse(3000); const session = "UN:regular";
+      return r.fulfill(json({ source: "synthetic", venue: "unified", period: "1m", current_bar_state: "not_expected",
+        candles: f.candles.map(b => ({ ...b, finality: "final" })),
+        minute_display: { api_authority_before: end, minutes: f.candles.map(b => ({ candle: {ts:b.ts,open:b.o,high:b.h,low:b.l,close:b.c,volume:b.v}, session, trading_date: date, finality: "final" })),
+          sessions: [{ ...completion("regular"), session }] } }));
+    });
+  }
+  await page.goto(`${gateway}/trading/markets${market === "us" ? "/overseas-stock" : ""}`);
+  await page.locator('[data-desk-timeframe-option="1m"]').click();
+  const chart = page.locator(`[data-desk-chart-code="${market === "us" ? "AAPL" : "005930"}"]`);
+  await expect(chart).toHaveAttribute("data-desk-chart-count", "6");
+  await expect(chart).toHaveAttribute("data-desk-estimated-count", "4");
+  await expect(chart).toHaveAttribute("data-desk-official-count", "2");
+  await expect(page.locator('[data-desk-chart-close]')).toContainText("시 - · 고 - · 저 - · 종 -");
+  const canvas = page.locator('[data-desk-chart-canvas]'); const box = (await canvas.boundingBox())!;
+  for (const fraction of [.2,.3,.4,.5,.6,.7,.8]) {
+    await page.mouse.move(box.x+box.width*fraction, box.y+80);
+    if ((await page.locator('[data-desk-chart-crosshair]').textContent())?.includes("무거래")) break;
+  }
+  await expect(page.locator('[data-desk-chart-crosshair]')).toContainText("무거래");
+  await expect(page.locator('[data-desk-chart-crosshair]')).toContainText("시 -");
+  await page.screenshot({ path: path.join(output, `${market}-1440-light.png`) });
+});

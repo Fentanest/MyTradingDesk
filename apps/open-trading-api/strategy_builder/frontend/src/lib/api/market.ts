@@ -929,6 +929,7 @@ export interface SeriesEmptyFacts extends IntradayCarrier {
 }
 
 export interface MinuteCandlesResponse extends SeriesEmptyFacts {
+  minute_display?: import("./chart-observation").ProviderMinuteDisplayInput;
   source: string;
   venue: string;
   period: string;

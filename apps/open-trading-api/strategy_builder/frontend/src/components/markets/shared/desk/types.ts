@@ -208,6 +208,8 @@ export type DeskCandle = {
   attributionReason?: string;
   evidenceState?: "final" | "forming" | "no_trade" | "unavailable" | "conflict";
   evidenceReason?: string;
+  /** Adapter-owned session identity for the common minute display projection. */
+  displaySession?: string;
   /** UC-5 display-only inference; never a storage, ledger, or indicator proof. */
   estimate?: "no_trade_display" | "contains_estimated_minutes";
   estimatedMinuteCount?: number;

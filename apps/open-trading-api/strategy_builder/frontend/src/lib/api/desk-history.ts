@@ -3,7 +3,7 @@ import { apiGet, ApiError, type ApiRequestOptions } from "./client";
 import { getOverseasLsChart } from "./overseas-market";
 import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "./market";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
-import { normalizeCandleSeries } from "@/components/markets/shared/desk/live/candles";
+import { normalizeChartCandles, projectMinuteDisplay } from "@/components/markets/shared/desk/live/chart-projection";
 import { toDeskCandles } from "@/components/markets/shared/desk/live/us";
 
 export const DESK_HISTORY_CALENDAR_NOTICE = "장 달력 확인 전이라 이전 기간을 표시할 수 없습니다";
@@ -27,11 +27,22 @@ export function deskHistoryRange(before: number, timeframe: string, market: "kr"
   return { from: start.toISOString().slice(0, 10), to: end.toISOString().slice(0, 10), days };
 }
 
-export async function getDeskHistory(args: {
+export type DeskHistoryRequest = {
   code: string; market: "kr" | "us"; session: string; exchange?: string; timeframe: string; before: number; beforeTradingDate?: string;
-}, options?: ApiRequestOptions): Promise<DeskCandle[]> {
+};
+
+export type DeskHistorySeries = { candles: DeskCandle[]; officialCandles: DeskCandle[] };
+
+/** Compatibility array view; the chart consumes both arrays below. */
+export async function getDeskHistory(args: DeskHistoryRequest, options?: ApiRequestOptions): Promise<DeskCandle[]> {
+  return (await getDeskHistorySeries(args, options)).candles;
+}
+
+export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: ApiRequestOptions): Promise<DeskHistorySeries> {
   const minute = args.timeframe.endsWith("m");
   const range = deskHistoryRange(args.before, args.timeframe, args.market, args.beforeTradingDate);
+  const minutes = minute ? Number.parseInt(args.timeframe, 10) : null;
+  const before = (rows: DeskCandle[]) => rows.filter(row => row.time < args.before);
   if (args.market === "us") {
     if (!args.exchange) throw new Error("거래소 미확인");
     const series = await getOverseasLsChart({ symbol: args.code, exchange: args.exchange, period: args.timeframe,
@@ -39,7 +50,11 @@ export async function getDeskHistory(args: {
       includeToday: false, ...(minute ? { view: "desk_all_sessions_v1" as const } : {}),
     }, options);
     if (series.error || series.liveError || series.truncated) throw new Error("과거 시세 조회 실패");
-    return toDeskCandles(series.bars, null, series.deskChart, series.deskChartReason, minute).filter(row => row.time < args.before);
+    const rows = toDeskCandles(series.bars, null, series.deskChart, series.deskChartReason, minute);
+    const projected = minutes == null ? { display: rows, official: rows } : projectMinuteDisplay({
+      rows, observation: minutes === 1 ? series.deskChart?.apiObservation : null, minutes, officialRows: rows,
+    });
+    return { candles: before(projected.display), officialCandles: before(projected.official) };
   }
   const params = new URLSearchParams({ market: args.session, period: args.timeframe, ...(!minute ? { from: range.from } : {}), to: range.to, limit: "2000" });
   // With no from, the gateway selects its two preceding open dates from the
@@ -57,10 +72,17 @@ export async function getDeskHistory(args: {
     throw new Error(DESK_HISTORY_CALENDAR_NOTICE);
   }
   if (response.empty_kind === "history_backfill") throw new Error("과거 봉 채우는 중 — 다시 조회해 주세요");
-  if (response.error || (!response.candles?.length && ["fetch_failed", "cache_unavailable"].includes(response.empty_kind ?? ""))) throw new Error("과거 시세 조회 실패");
+  const input = minute && "minute_display" in response ? response.minute_display : undefined;
+  if (response.error || (!response.candles?.length && !input?.minutes.length && ["fetch_failed", "cache_unavailable"].includes(response.empty_kind ?? ""))) throw new Error("과거 시세 조회 실패");
   const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
-  return normalizeCandleSeries(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
+  const official = normalizeChartCandles(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
     ...("daily_display" in bar ? { dailyDisplay: bar.daily_display } : {}),
-  }))).filter(row => row.time < args.before);
+    ...("finality" in bar ? { finality: bar.finality, evidenceState: bar.finality } : {}),
+  })));
+  const projected = minutes == null ? { display: official, official } : projectMinuteDisplay({ rows: input ? input.minutes.map(({candle, session, trading_date, finality}) => ({
+    time:candle.ts, open:candle.open, high:candle.high, low:candle.low, close:candle.close, volume:candle.volume,
+    displaySession:session, tradingDate:trading_date, attribution:"confirmed", evidenceState:finality, finality,
+  })) : official, observation: input, minutes, officialRows: official });
+  return { candles: before(projected.display), officialCandles: before(projected.official) };
 }

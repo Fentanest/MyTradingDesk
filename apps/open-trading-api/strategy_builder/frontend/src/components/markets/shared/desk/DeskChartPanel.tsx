@@ -1,7 +1,7 @@
 "use client";
 
 import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
-import { getDeskHistory, DESK_HISTORY_CALENDAR_NOTICE } from "@/lib/api/desk-history";
+import { getDeskHistorySeries, DESK_HISTORY_CALENDAR_NOTICE } from "@/lib/api/desk-history";
 import { normalizeCandleSeries } from "./live/candles";
 
 /**
@@ -47,7 +47,7 @@ import { normalizeCandleSeries } from "./live/candles";
  */
 
 import { krDailyDisplay } from "./live/kr-daily-display";
-import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./live/indicators";
+import { projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
@@ -108,7 +108,7 @@ import {
 } from "./live/chart-bar";
 import { supplyWindowReasonLabel, type OverseasDeskChart } from "@/lib/api/overseas-market";
 import { deskIndicatorSegments } from "./live/indicators";
-import { usEstimateTooltip } from "./live/us-display-candles";
+import { minuteEstimateTooltip } from "./live/minute-display-candles";
 import {
   DESK_SLOT_PENDING,
   DeskSkeleton,
@@ -346,35 +346,40 @@ function DeskChartPanelImpl({
   onRetry?: () => void;
 }) {
   const historyKey = `${presentation.id}:${instrument.code}:${selectedSession}:${timeframe}`;
-  const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; state: string }>({ key: historyKey, rows: [], state: "" });
+  const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; officialRows: DeskCandle[]; state: string }>({ key: historyKey, rows: [], officialRows: [], state: "" });
   const historyRequest = useRef<AbortController | null>(null);
   const requestOlderRef = useRef<() => void>(() => {});
   const historyArmed = useRef(false);
   const priorData = useRef<{ key: string; times: number[] }>({ key: "", times: [] });
-  if (history.key !== historyKey) setHistory({ key: historyKey, rows: [], state: "" });
+  if (history.key !== historyKey) setHistory({ key: historyKey, rows: [], officialRows: [], state: "" });
   useEffect(() => {
     historyArmed.current = false;
     return () => { historyRequest.current?.abort(); historyRequest.current = null; };
   }, [historyKey]);
   const historyRows = useMemo(() => history.key === historyKey ? history.rows : [], [history, historyKey]);
+  const historyOfficialRows = useMemo(() => history.key === historyKey ? history.officialRows : [], [history, historyKey]);
   const combined = useMemo(() => normalizeCandleSeries([...historyRows, ...(candles ?? NO_CANDLES)]), [historyRows, candles]);
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
+  const indicatorInput = useMemo(() => normalizeCandleSeries([
+    ...selectIndicatorBars(historyOfficialRows),
+    ...selectIndicatorBars(officialCandles ?? rows),
+  ]), [historyOfficialRows, officialCandles, rows]);
   const ind = useMemo(() => hasKrDailyView || historyRows.length
-    ? presentation.id === "us" && deskIntervalMinutes(timeframe) != null
-      ? buildDeskIndicatorsWithGaps(rows, deskIntervalMinutes(timeframe)! * 60) : buildDeskIndicators(rows)
-    : indicators ?? NO_INDICATORS, [hasKrDailyView, historyRows.length, rows, indicators, presentation.id, timeframe]);
+    ? projectChartIndicators(indicatorInput, rows, deskIntervalMinutes(timeframe))
+    : indicators ?? NO_INDICATORS, [hasKrDailyView, historyRows.length, indicatorInput, rows, indicators, timeframe]);
   useEffect(() => {
     requestOlderRef.current = () => {
       if (historyRequest.current || history.state === "end" || !combined.length) return;
       const abort = new AbortController();
       historyRequest.current = abort;
       setHistory(prev => ({ ...prev, state: "loading" }));
-      void getDeskHistory({ code: instrument.code, market: presentation.id, session: selectedSession,
+      void getDeskHistorySeries({ code: instrument.code, market: presentation.id, session: selectedSession,
         exchange: instrument.exchange, timeframe, before: combined[0].time, beforeTradingDate: combined[0].tradingDate }, { signal: abort.signal })
         .then(older => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
-          rows: normalizeCandleSeries([...older, ...prev.rows]), state: older.length ? "" : "end" })); })
+          rows: normalizeCandleSeries([...older.candles, ...prev.rows]),
+          officialRows: normalizeCandleSeries([...older.officialCandles, ...prev.officialRows]), state: older.candles.length ? "" : "end" })); })
         .catch(error => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
           state: error instanceof Error && error.message === DESK_HISTORY_CALENDAR_NOTICE ? "calendar" : "failed" })); })
         .finally(() => { if (historyRequest.current === abort) historyRequest.current = null; });
@@ -651,15 +656,16 @@ function DeskChartPanelImpl({
       };
       const seg = (text: string, color?: string) =>
         `<span style="white-space:nowrap;${color ? `color:${color}` : ""}">${text}</span>`;
+      const attributed = attributionByTimeRef.current.get(t);
+      const candlePrice = (value: number) => attributed?.estimate === "no_trade_display" ? "-" : price(value);
       const parts: string[] = [
         seg(chartTimeFormatterRef.current.formatLabel(t)),
-        seg(`시 ${price(bar.open)}`),
-        seg(`고 ${price(bar.high)}`, dir.up),
-        seg(`저 ${price(bar.low)}`, dir.down),
-        seg(`종 ${price(bar.close)}`, bar.close >= bar.open ? dir.up : dir.down),
+        seg(`시 ${candlePrice(bar.open)}`),
+        seg(`고 ${candlePrice(bar.high)}`, dir.up),
+        seg(`저 ${candlePrice(bar.low)}`, dir.down),
+        seg(`종 ${candlePrice(bar.close)}`, bar.close >= bar.open ? dir.up : dir.down),
       ];
-      const attributed = attributionByTimeRef.current.get(t);
-      const estimateText = usEstimateTooltip(attributed);
+      const estimateText = minuteEstimateTooltip(attributed);
       if (estimateText) parts.push(seg(estimateText, TV_THEMES[th].muted));
       if (attributed?.formingSlot === "own_feed_aggregate" || attributed?.formingSlot === "paused_prefix") {
         // N15-R3-5: the display slot has no indicator values by construction.
@@ -1147,7 +1153,8 @@ function DeskChartPanelImpl({
   const prev = rows[rows.length - 2] ?? serverLast;
   const chg = last && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
-  const num = (v: number | undefined) => (v == null ? "―" : presentation.price(v));
+  const readoutSource = rows.find(row => row.time === last?.time);
+  const num = (v: number | undefined) => readoutSource?.estimate === "no_trade_display" ? "-" : (v == null ? "―" : presentation.price(v));
   // U2: 일·주·월·년봉의 시/고/저/종은 공식 기간봉 그대로 두고(틱으로 덧칠하지 않는다),
   // 주기와 무관한 「현재가」를 별도 항목으로 함께 보여 준다 — 어느 주기에서도 같은 값.
   const periodPrice =
@@ -1355,7 +1362,7 @@ function DeskChartPanelImpl({
               }[persistenceCoverage.status]}
             </span>
           ) : null}
-          {intraday && candleAuthority?.providerErrorClass === "gap" && rows.length > 0 ? (
+          {intraday && candleAuthority?.providerErrorClass === "gap" && !candleAuthority.displayComplete && rows.length > 0 ? (
             <span data-desk-chart-partial="" className="ds-badge ds-badge--warning">
               일부 구간 자료 없음
             </span>
