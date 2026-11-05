@@ -703,6 +703,16 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 						apiID = "ust21050"
 						body = map[string]any{"ord_dt": date, "slby_tp": "0", "stex_tp": "", "stk_cd": symbol}
 					}
+					if symbol != "" {
+						// The broker requires the exchange together with a symbol,
+						// despite both fields being optional in the workbook. Keep
+						// both blank for the account-wide reads used by the watch bot.
+						stex, exchangeErr := kiwoomOverseasExchange(c.Query("OVRS_EXCG_CD"))
+						if exchangeErr != nil {
+							return nil, fiber.NewError(fiber.StatusBadRequest, "조회 거래소 확인")
+						}
+						body["stex_tp"] = stex
+					}
 					_, response, continuation, callErr := d.Kiwoom.CallWithContinuation(ctx, profile, "/api/us/acnt", apiID, body, cursor)
 					// These two read TRs are outside the client's read-retry
 					// allowlist. Reuse its registered cooldown, same date/cursor,

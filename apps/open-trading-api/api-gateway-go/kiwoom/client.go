@@ -141,15 +141,31 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 		"appkey":     appKey,
 		"secretkey":  appSecret,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/oauth2/token", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
-	resp, err := c.http.Do(req)
-	if err != nil {
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/oauth2/token", bytes.NewReader(body))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+		resp, err = c.http.Do(req)
+		if err == nil {
+			break
+		}
 		c.observeCredential(profile, "token", "transport_failure")
-		return "", err
+		if attempt == 1 || ctx.Err() != nil {
+			return "", err
+		}
+		// No business request has been sent. Recover one transient token
+		// transport failure under tokenMu, shared by both markets, without
+		// replaying an order or retrying a broker rejection.
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
 	}
 	defer resp.Body.Close()
 	payload, readErr := io.ReadAll(resp.Body)

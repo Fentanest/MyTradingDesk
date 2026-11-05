@@ -350,6 +350,51 @@ func TestOverseasOrdersKiwoomImplicitDate(t *testing.T) {
 	}
 }
 
+func TestKiwoomOrderReadsPairSymbolAndExchange(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprint(pending), func(t *testing.T) {
+			calls := 0
+			app := overseasDailyFixture(t, "kiwoom", func(body map[string]any, _ string) (map[string]any, bool) {
+				calls++
+				if body["stk_cd"] == "AAPL" && body["stex_tp"] != "ND" || body["stk_cd"] == "" && body["stex_tp"] != "" {
+					return map[string]any{"return_code": 2, "return_msg": "fixture invalid stex_tp"}, false
+				}
+				return map[string]any{"return_code": 20, "return_msg": "[2000](571758:fixture no history)"}, false
+			})
+			request := func(query string) int {
+				route := "inquire-ccnl"
+				if pending {
+					route = "inquire-nccs"
+				}
+				req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/"+route+"?"+query, nil)
+				req.Header.Set("X-Execution-Broker", "kiwoom")
+				req.Header.Set("X-Execution-Profile", "prod")
+				resp, err := app.Test(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				var body map[string]any
+				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if resp.StatusCode == 200 && (body["rt_cd"] != "0" || len(asArray(body["output"])) != 0) {
+					t.Fatalf("no history was not an empty success: %v", body)
+				}
+				return resp.StatusCode
+			}
+			for _, query := range []string{"PDNO=AAPL&OVRS_EXCG_CD=NASD", "OVRS_EXCG_CD=NASD"} {
+				if status := request(query); status != 200 {
+					t.Fatalf("read returned HTTP %d", status)
+				}
+			}
+			if status := request("PDNO=AAPL&OVRS_EXCG_CD=unknown"); status != 400 || calls != 2 {
+				t.Fatalf("invalid exchange reached broker: HTTP %d calls=%d", status, calls)
+			}
+		})
+	}
+}
+
 func TestOverseasOrdersEmptyVersusUnverifiedDay(t *testing.T) {
 	for _, provider := range []string{"ls", "kiwoom"} {
 		t.Run(provider, func(t *testing.T) {
