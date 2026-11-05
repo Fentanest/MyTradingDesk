@@ -256,7 +256,8 @@ body {
 .ds-desk-chart-column > .ds-row { flex-shrink: 0; }
 .ds-desk-symbol-title,
 .ds-desk-symbol-meta { flex: none; white-space: nowrap; }
-.ds-desk-topbar {
+/* Outrank the shared .ds-topbar height so wrapped controls stay inside the header. */
+.ds-topbar.ds-desk-topbar {
   height: auto;
   min-height: var(--ds-topbar-h);
   flex-wrap: wrap;

@@ -305,14 +305,19 @@ def test_domestic_integrated_session_invariants_keep_selected_context_and_split_
     rules_path = live_dir / "market-rules.ts"
     rules = rules_path.read_text(encoding="utf-8")
 
-    assert normalize_source('const key =', language="ts") in normalize_source(live, language="ts")
+    assert normalize_source('const key = `${code}|${session}`;', language="ts") in normalize_source(live, language="ts")
     assert "priceCache.get(key)" in live
-    assert normalize_source('const streamContextKey =', language="ts") in normalize_source(hook, language="ts")
+    assert normalize_source('const streamContextKey = `${exchange ?? ""}:${selectedCode}:${session}`;', language="ts") in normalize_source(hook, language="ts")
     assert normalize_source('streamContextRef.current = streamContextKey', language="ts") in normalize_source(hook, language="ts")
     assert "세션 탭 전환" in hook
     assert "setLiveState(EMPTY_LIVE_STATE)" in hook
     assert normalize_source('sparkStore.clear()', language="ts") in normalize_source(hook, language="ts")
-    assert normalize_source('setOverlay((prev) => resetOverlayForSessionChange(prev, rules))', language="ts") in normalize_source(hook, language="ts")
+    assert normalize_source('setOverlay(prev => resetDomainsForSessionChange(prev, status, rules).overlay)', language="ts") in normalize_source(hook, language="ts")
+    assert normalize_source('setStatus(prev => resetDomainsForSessionChange(overlay, prev, rules).status)', language="ts") in normalize_source(hook, language="ts")
+    assert normalize_source('const nextOverlay = resetOverlayForSessionChange(overlay, rules)', language="ts") in normalize_source(session_overlay, language="ts")
+    assert normalize_source('if (!rules.sessionDomains.includes(domain)) continue;', language="ts") in normalize_source(session_overlay, language="ts")
+    assert normalize_source('for (const field of SESSION_DOMAIN_FIELDS[domain]) delete nextOverlay[field];', language="ts") in normalize_source(session_overlay, language="ts")
+    assert normalize_source('nextStatus[domain] = { origin: "sample" };', language="ts") in normalize_source(session_overlay, language="ts")
     assert normalize_source('return rules.resetOverlayOnSessionChange(prev)', language="ts") in normalize_source(session_overlay, language="ts")
     assert normalize_source('resetOverlayOnSessionChange: resetKrOverlay', language="ts") in normalize_source(rules, language="ts")
     assert_market_rules_reset_contract(rules_path)
