@@ -2,6 +2,7 @@ import type { MarketId } from "../types";
 import type { DeskAccount, DeskCandle, DeskHolding, DeskOrder } from "../types";
 import type { RecordedTrendHistoryData } from "@/lib/api/trend-recorder";
 import { buildDeskTechnical } from "./indicators";
+import { getAccountInfo } from "@/lib/api/account";
 import type {
   DeskDomainPatch,
   DeskIntradayHistoryResult,
@@ -12,6 +13,19 @@ import type {
   DeskOrderNotice,
 } from "./types";
 import { errorMessage } from "./types";
+
+/** The primary read remains authoritative; optional account metadata can fail independently. */
+export function fetchAccountSources<T>(load: () => Promise<T>) {
+  return Promise.all([load(), getAccountInfo().catch(() => null)] as const);
+}
+
+/** Decoders retain partial rows or reject stale envelopes before reaching this common guard. */
+export function requireDeskOrderRows(
+  pending: { rows: unknown[] | null; error: unknown },
+  history: { rows: unknown[] | null; error: unknown },
+): void {
+  if (pending.error && history.error && !pending.rows && !history.rows) throw pending.error;
+}
 
 /** Read-only account mapping. Source requests and broker fields stay in the adapters. */
 export function mapAccountHoldings<T>(
@@ -123,7 +137,16 @@ export function mapRecordedTrendHistory(
   return { dates: data.dates ?? [], selectedDate, points };
 }
 
-/** Daily source selection, minimum length and partial notes stay with each adapter. */
+/** Source decoding stays in the adapter; both markets use the entire eligible daily window. */
+export async function fetchTechnicalPatch(
+  load: () => Promise<{ candles: DeskCandle[]; error?: string; partialNote?: string }>,
+  fmt: DeskMarketRules["fmt"],
+): Promise<DeskDomainPatch> {
+  const { candles, error, partialNote } = await load();
+  if (candles.length < 30) throw new Error(error || "지표 계산에 필요한 일봉이 부족합니다");
+  return { ...mapTechnicalPatch(candles, fmt), ...(partialNote !== undefined ? { partialNote } : {}) };
+}
+
 export function mapTechnicalPatch(
   daily: DeskCandle[],
   fmt: DeskMarketRules["fmt"],

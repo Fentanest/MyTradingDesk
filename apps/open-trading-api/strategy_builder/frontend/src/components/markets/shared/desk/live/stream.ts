@@ -33,6 +33,8 @@ import {
 import { reportWebSessionSuspect, webSessionEnded } from "@/lib/api/web-session";
 import type { DeskTrade } from "../types";
 import { marketRulesFor } from "./market-rules";
+import { quoteStreamCodes } from "./domain-factories";
+import type { DeskLiveAdapter, DeskLiveStreamContext } from "./types";
 import {
   nowTimeLabel,
   type DeskLiveAxis,
@@ -135,16 +137,17 @@ export function openDeskSse(url: string, handlers: DeskSseHandlers): () => void 
     };
     if (handlers.onMessage) {
       const onMessage = handlers.onMessage;
-      source.onmessage = (event) => onMessage(event.data as string);
+      source.onmessage = (event) => { if (!closed) onMessage(event.data as string); };
     }
     if (handlers.events) {
       for (const [name, handler] of Object.entries(handlers.events)) {
         source.addEventListener(name, (event) =>
-          handler((event as MessageEvent).data as string),
+          { if (!closed) handler((event as MessageEvent).data as string); },
         );
       }
     }
     source.onerror = () => {
+      if (closed) return;
       handlers.onDisconnect?.();
       // 로그인 세션이 끝나면 서버가 스트림을 종료 이벤트 없이 닫거나 401 로 거절한다.
       // 본문을 읽을 수 없으므로 status 확인을 요청하고, 끝났으면 다시 붙지 않는다.
@@ -320,6 +323,19 @@ export type LsQuoteFrameOptions = {
   /** Optional source-described trading date. Absence is preserved as null. */
   tradingDateOf?: (frame: LsTickFrame) => string | null;
 };
+
+/** One subscription lifecycle; only wire identity/clock and request axis are market inputs. */
+export function createDeskQuoteStream(
+  config: LsQuoteFrameOptions & { marketOf?: (ctx: DeskLiveStreamContext) => SessionQuoteMarket },
+): NonNullable<DeskLiveAdapter["openQuoteStream"]> {
+  return (ctx, onFrames, onDown) => openLsQuoteStream({
+    ...config,
+    codes: quoteStreamCodes(ctx, config.normalizeCode),
+    market: config.marketOf?.(ctx),
+    onFrames,
+    onDown,
+  });
+}
 
 export function toLsQuoteFrame(
   raw: LsTickFrame,

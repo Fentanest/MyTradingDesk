@@ -2,18 +2,38 @@
 
 import type { DeskCandle } from "../types";
 import type { DeskLiveAdapter, DeskLiveContext, DeskLiveOverlay, DeskRelativeStrengthPatch } from "./types";
-import { withDeskRequestTimeout } from "./request-timeout";
+import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
 import {
   MAJOR_INDICES,
   fetchCachedIndexSeries,
 } from "@/lib/boards/indices-data";
 import {
   foldIndexCloses,
+  buildRelativeStrength,
   indexChartPointsToCloses,
   type IndexClosePoint,
   type RelativeStrengthBenchmarkId,
   type RelativeStrengthPeriod,
 } from "./relative-strength";
+
+/** Auxiliary only: consume the primary response's candles and cancel this wait, not shared index work. */
+export async function fetchDeskRelativeStrength(
+  ctx: DeskLiveContext,
+  candles: DeskCandle[],
+  resolveBenchmark: () => Promise<RelativeStrengthBenchmarkId | null>,
+  unknownNote: string,
+): Promise<DeskRelativeStrengthPatch> {
+  ctx.signal?.throwIfAborted();
+  if (!candles.length || /^\d+m$/.test(ctx.timeframe)) return { rsSeries: [], rsNote: undefined };
+  const period = (["D", "W", "M", "Y"].includes(ctx.timeframe) ? ctx.timeframe : "D") as RelativeStrengthPeriod;
+  const benchmark = await waitForDeskRequest(resolveBenchmark(), ctx.signal);
+  if (!benchmark) return { rsSeries: [], rsNote: unknownNote };
+  ctx.signal?.throwIfAborted();
+  const index = await waitForDeskRequest(fetchRelativeStrengthIndex(benchmark, period), ctx.signal);
+  const rsSeries = buildRelativeStrength(candles, index.points);
+  return { rsSeries, rsNote: [index.note, rsSeries.length ? undefined : "공통 거래일 없음"]
+    .filter(Boolean).join(" · ") || undefined };
+}
 
 export type RelativeStrengthIndexResult = {
   points: IndexClosePoint[];

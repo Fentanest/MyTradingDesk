@@ -46,3 +46,34 @@ func TestDomesticTrendExchangeFromMasterNeverGuessesKospi(t *testing.T) {
 		t.Fatal("unknown symbol market must stay empty")
 	}
 }
+
+func TestTrendEntriesShareDedupOrderAndPreserveWire(t *testing.T) {
+	kr := normalizeDomesticTrendEntries([]DomesticTrendWatchlistEntry{
+		{Code: " 247540 ", Name: " first ", Exchange: "kospi"},
+		{Code: "A247540", Name: "duplicate"}, {Code: "005930"}, {Code: ""},
+	}, func(code string) string {
+		if code == "A247540" {
+			return "kosdaq"
+		}
+		return ""
+	})
+	us := normalizeOverseasTrendEntries([]OverseasTrendWatchlistEntry{
+		{Symbol: " ibm ", Name: " first ", Exchange: " nys ", Sector: " tech "},
+		{Symbol: "IBM", Exchange: "NYS", Name: "duplicate"},
+		{Symbol: "IBM", Exchange: "NAS"}, {Symbol: "", Exchange: "NAS"}, {Symbol: "AAPL"},
+	})
+	if len(kr) != 2 || kr[0].Code != "A005930" || kr[1].Name != "first" || kr[1].Exchange != "kosdaq" {
+		t.Fatalf("KR: %+v", kr)
+	}
+	if len(us) != 2 || us[0].Exchange != "NAS" || us[1].Name != "first" || us[1].Sector != "tech" {
+		t.Fatalf("US: %+v", us)
+	}
+	krWire, _ := json.Marshal(kr[1])
+	usWire, _ := json.Marshal(us[1])
+	if string(krWire) != `{"code":"A247540","name":"first","exchange":"kosdaq","exchange_name":"KOSDAQ"}` {
+		t.Fatal(string(krWire))
+	}
+	if string(usWire) != `{"symbol":"IBM","name":"first","exchange":"NYS","sector":"tech"}` {
+		t.Fatal(string(usWire))
+	}
+}

@@ -243,9 +243,37 @@ export function trendSessionOf(session: string): RecordedTrendSession {
  * 응답 심볼 키는 서버가 정규화한 표기다(국장은 `A005930` 처럼 A 접두). 어댑터가
  * 넘긴 `normalizeCode` 로 데스크 표기에 맞춰 되돌린다.
  */
+/** One seed decoder and missing-data path; the adapter supplies the exact recorder scope. */
+export async function fetchSparkSeeds(args: {
+  codes: string[];
+  normalizeCode: (raw: string) => string;
+  load: (points: number) => Promise<{ date: string; series: { symbol: string; points: { timestamp: number; price: number }[] }[] }>;
+  expectedDate?: string;
+  budget?: number;
+  axisNote?: string;
+  missingNote: (missing: number, available: number) => string | undefined;
+}): Promise<SparkSeedResult> {
+  if (args.codes.length === 0) return { seeds: {} };
+  const budget = args.budget ?? SPARK_SEED_MAX_POINTS;
+  const response = await args.load(budget * 4);
+  const date = response.date.trim();
+  const dateMatches = args.expectedDate === undefined ||
+    date.replace(/\D/g, "") === args.expectedDate.replace(/\D/g, "");
+  const seeds: Record<string, SparkSeed> = {};
+  for (const series of dateMatches ? response.series : []) {
+    const code = args.normalizeCode(series.symbol ?? "");
+    if (!code) continue;
+    const seed = sparkSeedFromPoints(series.points ?? [], date, budget);
+    if (seed) seeds[code] = seed;
+  }
+  const missing = args.codes.filter(code => !seeds[code]).length;
+  const note = missing ? args.missingNote(missing, Object.keys(seeds).length) : undefined;
+  return { seeds, note: [args.axisNote, note].filter(Boolean).join(" · ") || undefined };
+}
+
 export async function fetchRecordedSparkSeeds(args: {
   market: RecordedTrendMarket;
-  /** 국장만. 미장은 서버가 세션을 빈 문자열로 죽이므로 넘기지 않는다. */
+  /** The adapter passes the recorder's selected session, never a fallback session. */
   session?: RecordedTrendSession;
   codes: string[];
   normalizeCode: (raw: string) => string;
@@ -256,30 +284,14 @@ export async function fetchRecordedSparkSeeds(args: {
    */
   axisNote?: string;
 }): Promise<SparkSeedResult> {
-  const { market, session, codes, normalizeCode } = args;
-  if (codes.length === 0) return { seeds: {} };
-  // 종목당 최근 N점만 받는다. 다운샘플이 어차피 예산으로 줄이므로 전량을 받을
-  // 이유가 없다 — 여유분(×4)만 요청해 굴곡 정보를 남기고 페이로드를 줄인다.
-  // 실측: 미장 14종목 전량 1.21MB → 이 상한에서 수십 KB 수준.
-  const budget = args.budget ?? SPARK_SEED_MAX_POINTS;
-  const response = await getRecordedTrendToday(market, session, codes, budget * 4);
-  // 거래일은 **서버가 정한 값**을 그대로 쓴다. 클라이언트 시계로 자정을 판정하면
-  // 브라우저 타임존이 KST 가 아닐 때 하루가 어긋난다.
-  const date = (response.data?.date ?? "").trim();
-  const seeds: Record<string, SparkSeed> = {};
-  for (const series of response.data?.series ?? []) {
-    const code = normalizeCode(series.symbol ?? "");
-    if (!code) continue;
-    const seed = sparkSeedFromPoints(series.points ?? [], date, budget);
-    if (seed) seeds[code] = seed;
-  }
-  const missing = codes.filter((code) => !seeds[code]);
-  if (missing.length === 0) return { seeds, note: args.axisNote };
-  // 지어내지 않고 빈 곡선으로 두되, 왜 비었는지는 남긴다. 레코더는 장이 열린
-  // 뒤부터 30초 간격으로 쓰므로 (a) 개장 전이거나 (b) 방금 구독에 넣은 종목이다.
-  const missing_note =
-    Object.keys(seeds).length === 0
+  return fetchSparkSeeds({
+    ...args,
+    load: async points => {
+      const response = await getRecordedTrendToday(args.market, args.session, args.codes, points);
+      return { date: response.data?.date ?? "", series: response.data?.series ?? [] };
+    },
+    missingNote: (missing, available) => available === 0
       ? "추세선 없음 — 장 시작 후부터 기록"
-      : `추세선 없음 ${missing.length}종목 — 30초 간격 기록(구독 직후 최대 1분)`;
-  return { seeds, note: args.axisNote ? `${args.axisNote} · ${missing_note}` : missing_note };
+      : `추세선 없음 ${missing}종목 — 30초 간격 기록(구독 직후 최대 1분)`,
+  });
 }

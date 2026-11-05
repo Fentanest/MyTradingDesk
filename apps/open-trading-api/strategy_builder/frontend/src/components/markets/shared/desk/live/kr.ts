@@ -35,11 +35,11 @@ import {
   createContextFetchers,
   createNoticeStream,
   mapRecordedTrendHistory,
-  mapTechnicalPatch,
+  fetchTechnicalPatch,
+  fetchAccountSources,
+  requireDeskOrderRows,
   orderTimeLabel,
-  quoteStreamCodes,
 } from "./domain-factories";
-import { getAccountInfo } from "@/lib/api/account";
 import { getSymbolByCode } from "@/lib/api/symbols";
 import { ApiError, getStoredExecutionBroker, screenText } from "@/lib/api/client";
 import type { AftermarketSupport } from "@/lib/api/aftermarket-support";
@@ -72,6 +72,7 @@ import {
 import {
   getDomesticTrendWatchlist,
   getRecordedTrendHistory,
+  normalizeTrendEntries,
 } from "@/lib/api/trend-recorder";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
@@ -118,18 +119,17 @@ import {
 import {
   createFlushBuffer,
   openDeskSse,
-  openLsQuoteStream,
+  createDeskQuoteStream,
   toLsQuoteFrame,
   type LsTickFrame,
 } from "./stream";
 import { fetchRecordedSparkSeeds, trendSessionOf } from "./spark";
 import { openKisNoticeStream } from "./notice";
 import {
-  buildRelativeStrength,
   domesticBenchmarkForExchange,
   type RelativeStrengthPeriod,
 } from "./relative-strength";
-import { fetchRelativeStrengthIndex } from "./relative-strength-source";
+import { fetchDeskRelativeStrength } from "./relative-strength-source";
 import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
 import {
   errorMessage,
@@ -188,13 +188,14 @@ async function loadWatchlistEntries(signal?: AbortSignal): Promise<WatchlistEntr
   checkFlowSignal(signal);
   const response = await getDomesticTrendWatchlist({ signal });
   checkFlowSignal(signal);
-  const entries = (response.data?.entries ?? [])
-    .map((entry) => ({
-      code: normalizeDomesticStockCode(entry.code),
-      name: entry.name,
-      exchange: entry.exchange ?? "",
-    }))
-    .filter((entry) => entry.code.length === 6);
+  const entries = normalizeTrendEntries(response.data?.entries ?? [], {
+    decode: entry => {
+      const code = normalizeDomesticStockCode(entry.code);
+      return code.length === 6 ? { code, name: entry.name, exchange: entry.exchange ?? "" } : null;
+    },
+    key: entry => entry.code,
+    compare: (a, b) => a.code.localeCompare(b.code),
+  });
   if (chain.live()) watchlistCache = { at: Date.now(), entries };
   return entries;
 }
@@ -845,19 +846,11 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 }
 
 // RS is auxiliary: only the focused stock response supplies its candles.
-const fetchRelativeStrength: NonNullable<DeskLiveAdapter["fetchRelativeStrength"]> = async (ctx, candles) => {
-  if (!candles.length || /^\d+m$/.test(ctx.timeframe)) return { rsSeries: [], rsNote: undefined };
-  const period = (["D", "W", "M", "Y"].includes(ctx.timeframe) ? ctx.timeframe : "D") as RelativeStrengthPeriod;
-  const { market } = await resolveInvestorMarket(normalizeDomesticStockCode(ctx.code), ctx.signal);
-  const benchmark = domesticBenchmarkForExchange(market);
-  if (!benchmark) return { rsSeries: [], rsNote: "시장 미확인" };
-  checkFlowSignal(ctx.signal);
-  // The index promise is shared by other consumers. Only this wait can be cancelled.
-  const index = await waitForDeskRequest(fetchRelativeStrengthIndex(benchmark, period), ctx.signal);
-  const rsSeries = buildRelativeStrength(candles, index.points);
-  return { rsSeries, rsNote: [index.note, rsSeries.length ? undefined : "공통 거래일 없음"]
-    .filter(Boolean).join(" · ") || undefined };
-};
+const fetchRelativeStrength: NonNullable<DeskLiveAdapter["fetchRelativeStrength"]> = (ctx, candles) =>
+  fetchDeskRelativeStrength(ctx, candles, async () => {
+    const { market } = await resolveInvestorMarket(normalizeDomesticStockCode(ctx.code), ctx.signal);
+    return domesticBenchmarkForExchange(market);
+  }, "시장 미확인");
 
 /* ── 호가 (선택 세션 LS 10단계) ───────────────────────────────────────── */
 async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
@@ -1014,20 +1007,13 @@ async function fetchIntradayHistory(
 }
 
 /* ── 계산 지표 — 일봉에서 산출 가능한 것만 (지어내지 않는다) ───────────── */
-async function fetchTechnical(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const code = normalizeDomesticStockCode(ctx.code);
-  const { candles, usedMarket } = await fetchDailyCandles(
-    code,
-    ctx.session,
-    "D",
-    ctx.signal,
-  );
-  const daily = candles.slice(-300);
-  if (daily.length < 30) throw new Error("지표 계산에 필요한 일봉이 부족합니다");
-  return {
-    ...mapTechnicalPatch(daily, krFmt),
-    partialNote: fallbackNote(ctx.session, usedMarket),
-  };
+function fetchTechnical(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
+  return fetchTechnicalPatch(async () => {
+    const { candles, usedMarket } = await fetchDailyCandles(
+      normalizeDomesticStockCode(ctx.code), ctx.session, "D", ctx.signal,
+    );
+    return { candles, partialNote: fallbackNote(ctx.session, usedMarket) };
+  }, krFmt);
 }
 
 /* ── 수급 — 실제 있는 섹션만 라이브, 없는 섹션은 부재 사유 표시 ─────────── */
@@ -1355,10 +1341,7 @@ const fetchAgents = createAgentFetcher({
 
 /* ── 계좌 / 보유 / 내 포지션 ───────────────────────────────────────────── */
 async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const [accountRes, infoRes] = await Promise.all([
-    getOrdersAccount(),
-    getAccountInfo().catch(() => null),
-  ]);
+  const [accountRes, infoRes] = await fetchAccountSources(() => getOrdersAccount());
   const balance = accountRes.deposit;
   const tossCashUnavailable = accountRes.provider === "toss" &&
     (balance.cash_state !== "actual" || balance.deposit == null);
@@ -1512,7 +1495,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
     };
   }
   // 양쪽 다 실패 — 도메인 실패로 올려 화면에 실패 사유를 표시한다.
-  if (pendingError && historyError) throw pendingError;
+  requireDeskOrderRows({ rows: pendingRows, error: pendingError }, { rows: historyRows, error: historyError });
 
   const orders = mergeOrderRows(
     historyRows,
@@ -1674,13 +1657,14 @@ export function krFrameTradingDate(frame: LsTickFrame): string | null {
 }
 
 /** 실제 국장 SSE가 쓰는 normalizer. 회귀 테스트도 이 경로를 그대로 호출한다. */
+const krQuoteInput = {
+  normalizeCode: normalizeDomesticStockCode,
+  axisOf: krFrameAxis,
+  tradeTsOf: krFrameTradeTs,
+  tradingDateOf: krFrameTradingDate,
+};
 export function toKrQuoteFrame(frame: LsTickFrame): DeskLiveQuoteFrame | null {
-  return toLsQuoteFrame(frame, {
-    normalizeCode: normalizeDomesticStockCode,
-    axisOf: krFrameAxis,
-    tradeTsOf: krFrameTradeTs,
-    tradingDateOf: krFrameTradingDate,
-  });
+  return toLsQuoteFrame(frame, krQuoteInput);
 }
 
 /**
@@ -1688,24 +1672,11 @@ export function toKrQuoteFrame(frame: LsTickFrame): DeskLiveQuoteFrame | null {
  * 공용 배선이고(미장도 같은 경로를 탄다) 국장이 채우는 건 두 가지뿐이다:
  * 코드 정규화(A 접두 제거)와 **세션 축 전달**.
  */
-function openKrQuoteStream(
-  ctx: DeskLiveStreamContext,
-  onFrames: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void,
-  onDown: (error: string) => void,
-): () => void {
-  const codes = quoteStreamCodes(ctx, normalizeDomesticStockCode);
-  return openLsQuoteStream({
-    codes,
-    // 축을 넘겨야 게이트웨이가 버스 축과 다를 때 틱을 흘리지 않는다(규칙 12).
-    market: ctx.session as SessionQuoteMarket,
-    normalizeCode: normalizeDomesticStockCode,
-    axisOf: krFrameAxis,
-    tradeTsOf: krFrameTradeTs,
-    tradingDateOf: krFrameTradingDate,
-    onFrames,
-    onDown,
-  });
-}
+const openKrQuoteStream = createDeskQuoteStream({
+  ...krQuoteInput,
+  marketOf: ctx => ctx.session as SessionQuoteMarket,
+});
+
 
 /**
  * 스파크라인 백필 — 세션별 레코더 계열(`regular`/`nxt`/`integrated`)을

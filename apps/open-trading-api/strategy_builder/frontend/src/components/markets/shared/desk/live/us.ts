@@ -13,9 +13,10 @@ import {
   createContextFetchers,
   createNoticeStream,
   mapRecordedTrendHistory,
-  mapTechnicalPatch,
+  fetchTechnicalPatch,
+  fetchAccountSources,
+  requireDeskOrderRows,
   orderTimeLabel,
-  quoteStreamCodes,
 } from "./domain-factories";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 /**
@@ -51,7 +52,6 @@ import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 // mandatory for current quote consumers. N15-B activation/tab removal is separate.
 import { apiGet, apiGetSharedExecution, getStoredExecutionBroker, screenText } from "@/lib/api/client";
 import { findOverseasWatchlistEntry } from "@/lib/overseas-stocks";
-import { getAccountInfo } from "@/lib/api/account";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import {
   getOverseasBalanceSummary,
@@ -99,21 +99,18 @@ import { minuteDisplayGridExact } from "./minute-display-candles";
 // 국장과 **같은 문형**을 쓴다 — 같은 사실을 시장마다 다른 문장으로 말하지 않는다.
 import { emptySeriesNote, seriesAxisLabel } from "./series-empty";
 import {
-  sparkSeedFromPoints,
-  SPARK_SEED_MAX_POINTS,
-  type SparkSeed,
+  fetchSparkSeeds,
   type SparkSeedResult,
 } from "./spark";
-import { openLsQuoteStream, toLsQuoteFrame, type LsTickFrame } from "./stream";
+import { createDeskQuoteStream, toLsQuoteFrame, type LsTickFrame } from "./stream";
 import { openKisNoticeStream } from "./notice";
 import { periodicOutcome, usChartCheckIntervalMs } from "./chart-check";
 import type { PeriodicCheck } from "@/lib/api/periodic-check";
 import {
-  buildRelativeStrength,
   usBenchmarkForExchange,
   type RelativeStrengthPeriod,
 } from "./relative-strength";
-import { fetchRelativeStrengthIndex } from "./relative-strength-source";
+import { fetchDeskRelativeStrength } from "./relative-strength-source";
 import { US_CHART_HTTP_TIMEOUT_MS, waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
 import {
   errorMessage,
@@ -133,7 +130,7 @@ import {
   type SessionForming,
 } from "@/lib/api/session-forming";
 
-import { createUsListLoader, usCurrentQuoteAxis } from "./us-watchlist";
+import { createUsListLoader, normalizeUsTrendEntries, usCurrentQuoteAxis } from "./us-watchlist";
 
 const usFmt = US_RULES.fmt;
 const usdPrice = usFmt.price;
@@ -159,11 +156,8 @@ function normalizeSymbol(value: string) {
 const listLoader = createUsListLoader(async (signal) => {
   const response = await getOverseasTrendWatchlist({ signal });
   if (response.status !== "success" || !Array.isArray(response.data?.entries)) throw new Error("구독 목록 응답을 확인할 수 없습니다");
-  return response.data.entries.map((entry) => ({
-    symbol: normalizeSymbol(entry.symbol),
-    name: usDisplayName(entry.symbol, findOverseasWatchlistEntry(entry.symbol)?.name ?? entry.name),
-    exchange: ["NAS", "NYS", "AMS"].includes(entry.exchange) ? entry.exchange : "",
-  }));
+  return normalizeUsTrendEntries(response.data.entries, (symbol, name) =>
+    usDisplayName(symbol, findOverseasWatchlistEntry(symbol)?.name ?? name));
 });
 
 // All panels consume the same membership. Concurrent first reads must not
@@ -769,70 +763,16 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     : null) as RelativeStrengthPeriod | null;
 
   if (period) {
-    const stockPromise = loadUsPeriodCandles(symbol, ctx.timeframe, period, ctx.signal, ctx.chartValidation, ctx.formingRenew);
-    // RS는 주문용 NASD/NYSE/AMEX 변환값이 아니라 워치리스트 원 거래소
-    // NAS/NYS/AMS를 쓴다. 기존 exchangeOf의 NAS 기본 폴백은 시장을 지어내므로
-    // 이 경로에서는 쓰지 않는다.
-    const benchmark = usBenchmarkForExchange(
-      await actualExchangeOf(symbol) ?? undefined,
-    );
-    if (!benchmark) {
-      const stock = await stockPromise;
-      const forming = period === "D" ? sessionFormingFromServer(stock.forming, symbol) : null;
-      const periodic = periodicOutcome(stock.periodicCheck, ctx.chartValidation, stock.forming?.reason);
-      return {
-        retainOverlay: periodic.retain,
-        overlay: {
-          candles: stock.candles,
-          indicators: buildDeskIndicators(stock.candles),
-          rsSeries: [],
-          rsNote: "거래소 확인 필요",
-          candleAxis: null,
-          candleAuthority: stock.authority,
-          candleEvidence: stock.evidence ?? null,
-          persistenceCoverage: stock.persistenceCoverage,
-          sessionFormingBar: forming,
-          liveBarPolicy: period === "D" ? "official_regular_daily" : "off",
-        },
-        partialNote: [periodic.note, stock.note, "RS 거래소 확인 필요"].filter(Boolean).join(" · "),
-      };
-    }
-
-    const [stockResult, indexResult] = await Promise.allSettled([
-      stockPromise,
-      fetchRelativeStrengthIndex(benchmark, period),
-    ]);
-    if (stockResult.status === "rejected") throw stockResult.reason;
-    const stock = stockResult.value;
+    const stock = await loadUsPeriodCandles(symbol, ctx.timeframe, period, ctx.signal, ctx.chartValidation, ctx.formingRenew);
     const forming = period === "D" ? sessionFormingFromServer(stock.forming, symbol) : null;
     const periodic = periodicOutcome(stock.periodicCheck, ctx.chartValidation, stock.forming?.reason);
-    if (indexResult.status === "rejected") {
-      return {
-        retainOverlay: periodic.retain,
-        overlay: {
-          candles: stock.candles,
-          indicators: buildDeskIndicators(stock.candles),
-          rsSeries: [],
-          rsNote: "지수 조회 실패",
-          candleAxis: null,
-          candleAuthority: stock.authority,
-          candleEvidence: stock.evidence ?? null,
-          persistenceCoverage: stock.persistenceCoverage,
-          sessionFormingBar: forming,
-          liveBarPolicy: period === "D" ? "official_regular_daily" : "off",
-        },
-        partialNote: [periodic.note, stock.note, "RS 지수 조회 실패"].filter(Boolean).join(" · "),
-      };
-    }
-    const rsSeries = buildRelativeStrength(stock.candles, indexResult.value.points);
-    const rsNote = rsSeries.length === 0 ? "공통 거래일 없음" : undefined;
     return {
       retainOverlay: periodic.retain,
       overlay: {
         candles: stock.candles,
         indicators: buildDeskIndicators(stock.candles),
-        rsSeries,
-        rsNote,
+        rsSeries: [],
+        rsNote: undefined,
         candleAxis: null,
         candleAuthority: stock.authority,
         candleEvidence: stock.evidence ?? null,
@@ -840,12 +780,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         sessionFormingBar: forming,
         liveBarPolicy: period === "D" ? "official_regular_daily" : "off",
       },
-      partialNote: [
-        periodic.note,
-        stock.note,
-        indexResult.value.note,
-        rsNote ? `RS ${rsNote}` : undefined,
-      ].filter(Boolean).join(" · ") || undefined,
+      partialNote: [periodic.note, stock.note].filter(Boolean).join(" · ") || undefined,
     };
   }
 
@@ -948,6 +883,11 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     candleAuthority(series),
   );
 }
+
+// Same auxiliary follow-up as KR. Exchange identity is resolved without guessing NAS.
+const fetchRelativeStrength: NonNullable<DeskLiveAdapter["fetchRelativeStrength"]> = (ctx, candles) =>
+  fetchDeskRelativeStrength(ctx, candles, async () =>
+    usBenchmarkForExchange(await actualExchangeOf(normalizeSymbol(ctx.code))), "거래소 확인 필요");
 
 /* ── 호가 (LS 10호가 → 장외에는 NBBO 1호가 스냅샷) ───────────────────────
  * **세션을 요청 파라미터로 넘기지 않는다.** LS 미장 호가에는 국장 UH1 의
@@ -1134,15 +1074,13 @@ async function fetchIntradayHistory(
 /* ── 계산 지표 ─────────────────────────────────────────────────────────
  * **일봉에서만** 산출한다(kr.ts·구 데스크와 같은 규약) — 그래서 세션 탭과 무관
  * 하다. 당일 3분봉/차트와 같은 일봉 캐시를 공유하므로 추가 홉이 없다.       */
-async function fetchTechnical(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const symbol = normalizeSymbol(ctx.code);
-  await loadWatchlistEntries().catch(() => null);
-  const series = await loadUsChart(symbol, "D", ctx.signal);
-  const daily = toDeskCandles(series.bars);
-  if (daily.length < 30) {
-    throw new Error(series.error || "지표 계산에 필요한 일봉이 부족합니다");
-  }
-  return mapTechnicalPatch(daily, usFmt);
+function fetchTechnical(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
+  return fetchTechnicalPatch(async () => {
+    const symbol = normalizeSymbol(ctx.code);
+    await loadWatchlistEntries().catch(() => null);
+    const series = await loadUsChart(symbol, "D", ctx.signal);
+    return { candles: toDeskCandles(series.bars), error: series.error };
+  }, usFmt);
 }
 
 /* ── 뉴스 — context-service headlines ───────────────────────────────────
@@ -1205,12 +1143,8 @@ const fetchAgents = createAgentFetcher({
 async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const orderExchange = await orderExchangeOf(ctx.code);
   if (!orderExchange) throw new Error("거래소 확인 필요");
-  const [summary, infoRes] = await Promise.all([
-    getOverseasBalanceSummary(orderExchange, "USD", undefined, ctx.session),
-    // 브로커 표시명 근거 — account/info 는 4사 brokerFor 디스패치라
-    // 미지정 표시명은 서버 provider 식별자로 보완한다.
-    getAccountInfo().catch(() => null),
-  ]);
+  const [summary, infoRes] = await fetchAccountSources(() =>
+    getOverseasBalanceSummary(orderExchange, "USD", undefined, ctx.session));
   if (!summary) throw new Error("해외 잔고 조회 실패");
   const { totalEval, holdings } = mapAccountHoldings(summary.holdings, (h) => h.evalAmount, (h) => ({
     code: normalizeSymbol(h.symbol),
@@ -1324,7 +1258,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
             error: new Error(screenText(historyRes.value.message, "해외 이력 조회 미지원")),
           };
   // 양쪽 다 실패 — 도메인 실패로 올려 화면에 실패 사유를 표시한다.
-  if (pendingOutcome.error && historyOutcome.error && !pendingOutcome.rows && !historyOutcome.rows) throw pendingOutcome.error;
+  requireDeskOrderRows(pendingOutcome, historyOutcome);
 
   const orders = mergeOrderRows(
     historyOutcome.rows,
@@ -1483,108 +1417,38 @@ export function usFrameTradeTs(frame: LsTickFrame): number | null {
 }
 
 /** 실제 미장 SSE가 쓰는 normalizer. 회귀 테스트도 이 경로를 그대로 호출한다. */
+const usQuoteInput = {
+  normalizeCode: normalizeSymbol,
+  axisOf: usFrameAxis,
+  tradeTsOf: usFrameTradeTs,
+  tradingDateOf: usFrameTradingDate,
+};
 export function toUsQuoteFrame(frame: LsTickFrame): DeskLiveQuoteFrame | null {
-  return toLsQuoteFrame(frame, {
-    normalizeCode: normalizeSymbol,
-    axisOf: usFrameAxis,
-    tradeTsOf: usFrameTradeTs,
-    tradingDateOf: usFrameTradingDate,
-  });
+  return toLsQuoteFrame(frame, usQuoteInput);
 }
 
-function openUsQuoteStream(
-  ctx: DeskLiveStreamContext,
-  onFrames: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void,
-  onDown: (error: string) => void,
-): () => void {
-  const codes = quoteStreamCodes(ctx, normalizeSymbol);
-  return openLsQuoteStream({
-    codes,
-    normalizeCode: normalizeSymbol,
-    axisOf: usFrameAxis,
-    tradeTsOf: usFrameTradeTs,
-    tradingDateOf: usFrameTradingDate,
-    onFrames,
-    onDown,
-  });
-}
+const openUsQuoteStream = createDeskQuoteStream({
+  ...usQuoteInput,
+});
 
-/* ── 스파크라인 백필 ────────────────────────────────────────────────────
- * 국장과 **같은 소스**(트렌드 레코더 당일 계열)를 쓴다 — 시장별로 다른 건
- * `market` 파라미터뿐이다("데이터만 다른 같은 페이지"). 규칙 7: 구독 목록 전
- * 종목 1콜, 브로커 호출 0(레코더가 이미 30초마다 써 둔 파일을 읽는 것뿐이다).
- *
- * ── 세션을 넘기는 근거 (종전에는 넘기지 않았다) ─────────────────────────
- * 게이트웨이 `normalizeTrendSession` 이 예전에는 미장이면 무조건 빈 문자열을
- * 돌려줘 세션을 죽였다. 지금은 `ussession.Parse` 로 미장 토큰을 흡수하고,
- * 레코더도 세션이 열린 구간에만 `.../{symbol}/sessions/{session}/{date}.json`
- * 을 따로 쓴다(`market_trends.go` recordOverseasQuotes / seriesPath). 즉
- * **세션마다 실제로 다른 기록 창**이 존재한다 — 국장 regular/nxt/integrated 와
- * 같은 구조다.
- *
- * ── 레거시 계열 폴백 (적용 범위를 좁혀 명시) ────────────────────────────
- * 세션별 파일은 이 배선이 배포된 뒤 **장이 한 번 열려야** 생긴다. 그때까지
- * 세션 계열은 전부 비고, 곡선을 통째로 죽이면 사이드바가 얼어붙는다(규칙 14/15).
- * 그래서 세션 계열이 0건일 때만 세션 미분리 레거시 계열(ET 달력일 = 네 세션이
- * 섞인 하루)로 내려가고, **그 사실을 note 로 화면까지 내보낸다**(규칙 11).
- * 섞인 계열에 세션 라벨을 붙여 내보내지 않는다 — 사유가 함께 간다.
- * 이 폴백은 세션 파일이 생기는 순간 저절로 꺼진다.                          */
+
+/** Recorder scope comes from the current server authority; no legacy/session fallback. */
 async function fetchSparkSeed(ctx: DeskLiveStreamContext): Promise<SparkSeedResult> {
-  const codes = Array.from(
-    new Set([...ctx.codes, ctx.code].map(normalizeSymbol).filter((s) => s.length > 0)),
-  );
+  const codes = Array.from(new Set([...ctx.codes, ctx.code].map(normalizeSymbol).filter(Boolean)));
   const session = activeUsSession(ctx.session);
   const authority = currentUsAuthority(ctx);
   if (!session || !authority || session !== authority.active_session || codes.length === 0) {
     return { seeds: {}, note: "현재 거래 시간 확인 필요" };
   }
-
-  const scoped = await fetchUsSessionSparkSeeds(codes, session, authority.trading_date as string);
-  if (Object.keys(scoped).length > 0) {
-    return { seeds: scoped, note: sparkMissingNote(codes, scoped, usSessionLabel(session)) };
-  }
-  return {
-    seeds: {},
-    note: "현재 세션의 가격 흐름을 기다리고 있습니다.",
-  };
-}
-
-/** 미장 세션 계열 1콜 → 코드별 시드. 기록이 없는 코드는 **키를 만들지 않는다**. */
-async function fetchUsSessionSparkSeeds(
-  codes: string[],
-  session: UsSessionCode,
-  tradingDate: string,
-): Promise<Record<string, SparkSeed>> {
-  // `UsSessionCode` 의 `closed` 는 위에서 이미 걸러졌다(activeUsSession).
-  const token = session as OverseasTrendSession;
-  const response = await getOverseasTrendToday({
-    session: token,
-    symbols: codes,
-    // 곡선 예산의 여유분(×4)만. 미장 전량은 종목당 2000점 = 워치리스트 1.2MB 다.
-    points: SPARK_SEED_MAX_POINTS * 4,
+  return fetchSparkSeeds({
+    codes,
+    normalizeCode: normalizeSymbol,
+    expectedDate: authority.trading_date as string,
+    load: points => getOverseasTrendToday({ session: session as OverseasTrendSession, symbols: codes, points }),
+    missingNote: (missing, available) => available
+      ? `${usSessionLabel(session)} 가격 흐름 대기 ${missing}종목`
+      : "현재 세션의 가격 흐름을 기다리고 있습니다.",
   });
-  if (`${response.date}`.replace(/\D/g, "") !== tradingDate.replace(/\D/g, "")) {
-    return {};
-  }
-  const seeds: Record<string, SparkSeed> = {};
-  for (const series of response.series) {
-    const code = normalizeSymbol(series.symbol);
-    if (!code) continue;
-    const seed = sparkSeedFromPoints(series.points, response.date, SPARK_SEED_MAX_POINTS);
-    if (seed) seeds[code] = seed;
-  }
-  return seeds;
-}
-
-/** 일부 종목만 비었을 때의 사유. 지어내지 않고 왜 비었는지만 남긴다. */
-function sparkMissingNote(
-  codes: string[],
-  seeds: Record<string, SparkSeed>,
-  sessionLabel: string,
-): string | undefined {
-  const missing = codes.filter((code) => !seeds[code]);
-  if (missing.length === 0) return undefined;
-  return `${sessionLabel} 가격 흐름 대기 ${missing.length}종목`;
 }
 
 /**
@@ -1625,6 +1489,7 @@ export const usDeskLiveAdapter: DeskLiveAdapter = {
   fetchQuote,
   fetchHero,
   fetchCandles,
+  fetchRelativeStrength,
   periodicChartCheck: true,
   fetchOrderbook,
   // openTapeStream 은 **의도적으로 없다.** 체결 테이프는 아래 openQuoteStream 의
