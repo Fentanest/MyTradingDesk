@@ -83,7 +83,7 @@ export const US_SESSION_WINDOWS: readonly UsSessionWindow[] = [
 
 /** 세션 구분이 시각 기준이라는 화면 고지(CLAUDE.md 12). */
 export const US_SESSION_WINDOW_NOTICE =
-  "세션은 ET 시각 창으로만 구분한다(거래소 귀속 아님)";
+  "거래 시간은 미국 동부 시각(ET) 기준입니다";
 
 export type UsSession = {
   code: UsSessionCode;

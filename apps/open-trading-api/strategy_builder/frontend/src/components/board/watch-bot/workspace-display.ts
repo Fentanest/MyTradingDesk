@@ -56,9 +56,9 @@ export function watchBotStatusLabel(value?: string | null): string {
     "simulated_fill": "모의 체결",
     "approval_pending": "승인 대기",
     "approval_policy_admission_required": "승인 방식 확인 필요",
-    "submission_unknown": "주문 접수 여부 미확인",
+    "submission_unknown": "주문 접수 결과를 확인하지 못했습니다",
     "retry_ready": "재시도 가능",
-    "broker_stop_cancel_unconfirmed": "보호 주문 취소 미확인",
+    "broker_stop_cancel_unconfirmed": "보호 주문 취소 결과를 확인하지 못했습니다",
     "intent": "주문 준비",
     "intent_persisted": "주문 준비 기록 완료",
     "broker_submit": "증권사 주문 접수",
@@ -82,15 +82,15 @@ export function watchBotStatusLabel(value?: string | null): string {
     "cash_blocked": "가용 현금 부족",
     "kis_session_blocked": "한국투자증권 거래 시간 제한",
     "limit_blocked": "한도 초과",
-    "account_unconfirmed": "계좌 미확인",
-    "cost_unconfirmed": "비용 미확인 · 매수 보류",
-    "overseas_equity_unconfirmed": "해외 계좌 자산 미확인",
-    "n18_policy_unavailable": "주문 정책 미확인 · 전송 차단",
+    "account_unconfirmed": "계좌 조회 실패",
+    "cost_unconfirmed": "비용을 계산할 수 없어 매수를 보류했습니다",
+    "overseas_equity_unconfirmed": "해외 잔고 조회 실패",
+    "n18_policy_unavailable": "주문 가능 여부를 확인하지 못해 전송을 중단했습니다",
     "n18_domestic_evening_blocked": "국내 저녁 주문 차단",
     "n18_invalid_order_command": "잘못된 주문 명령 · 전송 차단",
     "orderbook_quality": "호가 확인 필요",
     "stale_quote": "시세 지연",
-    "us_exact_route_missing": "미국 주문 경로 미확인",
+    "us_exact_route_missing": "미국 주문 거래소를 확인해 주세요",
     "us_session_closed": "미국 거래 시간 아님",
     "venue_capability": "거래소 주문 지원 확인 필요",
     "venue_quality": "거래소 시세 확인 필요",
@@ -101,7 +101,7 @@ export function watchBotStatusLabel(value?: string | null): string {
     "operator_confirmed": "사용자 확인",
     "config_inferred": "설정값 기준",
     "authoritative": "확인 완료",
-    "scope_unknown": "계좌 범위 미확인",
+    "scope_unknown": "계좌를 확인해 주세요",
     "scope_unavailable": "계좌 범위 조회 불가",
     "scope_mismatch": "계좌 범위 불일치",
     "clear": "불일치 없음",
@@ -110,7 +110,7 @@ export function watchBotStatusLabel(value?: string | null): string {
     "ownership_scope_recovered": "보유 계좌 범위 복구",
     "ownership_mismatch": "보유 수량 불일치",
     "ownership_mismatch_recovered": "보유 수량 불일치 해소",
-    "ownership_scope_unknown": "보유 계좌 범위 미확인",
+    "ownership_scope_unknown": "보유 계좌를 확인해 주세요",
     "ownership_scope_unavailable": "보유 계좌 범위 조회 불가",
     "execution_scope_mismatch": "실행 계좌 범위 불일치",
     "ownership_quantity_mismatch": "작업 보유 수량 불일치",
@@ -167,7 +167,7 @@ export function watchBotStatusLabel(value?: string | null): string {
     info: "안내", warning: "주의", critical: "위험", system: "시스템",
     signal: "매매 신호", order: "주문", execution: "실행", risk: "위험 관리",
     owned: "작업 보유", not_owned: "작업 보유 아님",
-    confirmed: "확인 완료", unknown: "미확인", bullish: "상승", bearish: "하락",
+    confirmed: "확인 완료", unknown: "—", bullish: "상승", bearish: "하락",
     active: "활성", inactive: "비활성", healthy: "정상", stale: "이전 자료",
     unavailable: "확인 불가",
   };
@@ -180,7 +180,7 @@ export function watchBotStrategyName(name: string): string {
 }
 
 /** Shown when a stored message has no Korean text or is a raw transport error. */
-export const WATCH_BOT_MESSAGE_OMITTED = "세부 내용 생략";
+export const WATCH_BOT_MESSAGE_OMITTED = "";
 
 export function watchBotMessage(message?: string | null): string {
   if (!message) return "—";
@@ -217,5 +217,5 @@ export function watchBotFormMessage(message: string): string {
 
 // 계좌 금액은 null=미확인, 0=확인된 0. 관측 시각은 금액과 별도로 표시한다.
 export function watchBotAccountMoney(value: number | null | undefined, currency: string): string {
-  return value == null ? "— · 미확인" : formatMoney(value, currency);
+  return value == null ? "—" : formatMoney(value, currency);
 }

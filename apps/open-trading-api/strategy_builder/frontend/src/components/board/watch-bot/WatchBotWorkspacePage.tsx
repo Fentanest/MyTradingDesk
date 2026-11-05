@@ -621,14 +621,14 @@ export function WatchBotWorkspacePage({
               <Metric
                 label="가용 현금"
                 value={watchBotAccountMoney(dashboard.account.available_cash, dashboard.currency)}
-                hint={`마지막 계좌 관측 ${formatDateTime(dashboard.account.updated_at)}`}
+                hint={`마지막 계좌 조회 ${formatDateTime(dashboard.account.updated_at)}`}
               />
               <Metric
                 label="노출 / 집중"
                 value={
                   dashboard.currency === "MIXED"
                     ? "통화별 분리"
-                    : `${risk?.exposure.exposurePct == null ? "— · 미확인" : `${risk.exposure.exposurePct.toFixed(1)}%`} / ${risk?.exposure.concentrationPct == null ? "— · 미확인" : `${risk.exposure.concentrationPct.toFixed(1)}%`}`
+                    : `${risk?.exposure.exposurePct == null ? "—" : `${risk.exposure.exposurePct.toFixed(1)}%`} / ${risk?.exposure.concentrationPct == null ? "—" : `${risk.exposure.concentrationPct.toFixed(1)}%`}`
                 }
               />
             </div>
@@ -726,7 +726,7 @@ export function WatchBotWorkspacePage({
                       return (
                         <tr key={rowKey}>
                           <td>{job.name}<div className="ds-caption">{job.id}</div></td>
-                          <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{watchBotMessage(issue.message)}</div><div className="ds-caption">보유 확인: {watchBotStatusLabel(issue.status)} · 출처: {watchBotStatusLabel(issue.provenance_source)} · 저장 범위: {watchBotStatusLabel(issue.provider)} / {watchBotStatusLabel(issue.profile)}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
+                          <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{watchBotMessage(issue.message)}</div><div className="ds-caption">보유 확인: {watchBotStatusLabel(issue.status)}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
                           <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
                             {issue.kind === "execution_scope_mismatch" ? <span className="ds-caption">증권사 보유 수량 확인 필요</span> : issue.kind.startsWith("ownership_scope_") ? <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipScopeConfirmation(job, issue)}>현재 실행 범위로 확인</button> : null}
                             {issue.job_owned_quantity > 1 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipQuantityAdjustment(job, issue)}>작업 소유 수량 조정</button> : null}

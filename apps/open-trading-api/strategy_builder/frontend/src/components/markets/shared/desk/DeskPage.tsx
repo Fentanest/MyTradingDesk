@@ -174,7 +174,6 @@ export default function DeskPage({
     authority,
     liveSessionId,
     activeSession,
-    sessionSplitPending,
     overlay,
     live,
     selectIntradayHistoryDate,
@@ -417,7 +416,7 @@ export default function DeskPage({
               className={`ds-badge ds-direction-info ${authority?.state === "open" ? "ds-badge--up" : "ds-badge--muted"}`}
               style={{ flex: "none", whiteSpace: "nowrap" }}
               title={authorityResult.state === "available"
-                ? `${authority?.trading_date ?? "거래일 미확인"} · ET`
+                ? `${authority?.trading_date ?? "—"} · ET`
                 : "거래 시간 조회 실패"}
             >
               {authorityResult.state !== "available"
@@ -426,7 +425,7 @@ export default function DeskPage({
                   ? `현재 ${activeSession?.label ?? authority.active_session}`
                   : authority?.state === "closed"
                     ? "미장 휴장"
-                    : "현재 세션 미확인"}
+                    : "거래 시간 조회 실패"}
             </span>
           ) : null}
           {domesticMarketStatus ? (
@@ -441,23 +440,6 @@ export default function DeskPage({
               </span>
 
             </>
-          ) : null}
-          {/* **지금 보고 있는 차트 계열**이 세션으로 갈리지 않았다는 고지.
-              관측값(`candleAxis`) 판정이라 세션 축이 실리는 순간 저절로 사라진다 —
-              미장에서는 분봉으로 바꾸면 꺼지고 일봉으로 돌아오면 다시 켜진다.
-              문구를 차트에 한정한 이유는 위 `sessionSplitPending` 주석에 있다. */}
-          {sessionSplitPending ? (
-            <span
-              className="ds-badge ds-badge--muted"
-              style={{ flex: "none", whiteSpace: "nowrap" }}
-              title={
-                P.id === "us"
-                  ? "일봉 이상은 거래일별로, 분봉은 거래 시간순으로 표시합니다."
-                  : "이 차트 계열의 거래소 구분이 확인되지 않았습니다."
-              }
-            >
-              차트 세션 미분리
-            </span>
           ) : null}
           {aftermarketNote && domesticMarketStatus?.label !== "장 마감" ? (
             <span

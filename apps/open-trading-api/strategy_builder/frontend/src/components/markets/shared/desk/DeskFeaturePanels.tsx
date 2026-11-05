@@ -95,9 +95,6 @@ export function DeskIntradayPanel({
   }).format(new Date(ts * 1000)) + (presentation.id === "us" ? " ET" : " KST");
   const prevClose = data?.prevClose;
   const vwap = data?.vwap;
-  const unconfirmedCount = tab === "live"
-    ? points?.filter((point) => point.attribution === "unconfirmed").length ?? 0
-    : 0;
 
   const head = (
     <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
@@ -108,11 +105,7 @@ export function DeskIntradayPanel({
           {prevClose != null ? presentation.price(prevClose) : "―"}
         </span>
       </div>
-      {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm">{data.today.tradingDate} · {presentation.id === "us"
-        ? points?.length
-          ? unconfirmedCount > 0 ? "전 세션 · 세션 구분 확인 전인 봉 포함" : "전 세션 · 수신된 구간 표시"
-          : "아직 수신된 3분봉이 없습니다."
-        : data.today.coverage === "complete" ? "현재까지 확인" : data.today.coverage === "partial" ? "부분 기준" : "확인 불가"}{status.reason && (presentation.id !== "us" || status.phase === "failed") ? ` · ${deskUserReason(status.reason)}` : ""}</span>}
+      {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm">{data.today.tradingDate}{presentation.id === "us" ? " · 전 세션" : ""}{status.phase === "failed" ? " · 조회 실패" : ""}</span>}
       <div className="ds-row" style={{ flexWrap: "wrap" }}>
         {/* 오늘 추세 / 기록 보기 */}
         <button onClick={() => setTab("live")}
@@ -126,11 +119,6 @@ export function DeskIntradayPanel({
         {tab === "history" && (
           <button onClick={() => setTab("live")} className="ds-btn ds-btn--sm ds-btn--ghost">기록 종료</button>
         )}
-        {unconfirmedCount > 0 ? (
-          <span className="ds-badge ds-badge--warning" data-desk-intraday-unconfirmed="" title="시각과 가격은 수신했으나 거래 세션 구분이 확인되지 않은 봉입니다. 거래량 가중평균 계산에서 제외합니다.">
-            세션 구분 확인 전 {unconfirmedCount}봉
-          </span>
-        ) : null}
         {/* 등락 배지는 전일종가와 마지막 값이 **둘 다** 있을 때만 — 하나라도
             없으면 `▼ NaN` 이 나온다. */}
         {points && points.length > 0 && prevClose != null ? (() => {
@@ -166,7 +154,7 @@ export function DeskIntradayPanel({
               ? "저장 날짜 불러오는 중…"
               : historySlot.phase === "live"
                 ? "저장된 기록이 없습니다"
-                : `저장 기록 조회 불가${historySlot.reason ? ` — ${historySlot.reason}` : ""}`}
+                : `저장 기록 조회 불가${historySlot.reason ? ` — ${deskUserReason(historySlot.reason)}` : ""}`}
           </span>
         )}
     </div>
@@ -286,7 +274,7 @@ export function DeskIntradayPanel({
           })()}
           {epochWindow && points.map((point, i) => point.attribution === "unconfirmed" || plot.singles.includes(i) ? (
             <span key={i} data-testid={point.attribution === "unconfirmed" ? "today-unconfirmed" : "today-single"}
-              title={`${point.t} · ${presentation.price(point.value)}${point.attribution === "unconfirmed" ? " · 세션 구분 확인 전 · 거래량 가중평균 계산에서 제외" : ""}`}
+              title={`${point.t} · ${presentation.price(point.value)}`}
               style={{ position: "absolute", left: `${x(i)}%`, top: `${y(point.value)}%`, width: 4, height: 4, borderRadius: "50%", transform: "translate(-50%, -50%)", background: point.attribution === "unconfirmed" ? "var(--ds-warning)" : stroke }} />
           ) : null)}
         </div>
@@ -300,7 +288,7 @@ export function DeskIntradayPanel({
           /* 오늘 3분봉에는 거래량이 있으므로 실제 값만 막대로 그린다. */
           <div style={{ display: epochWindow ? "block" : "flex", position: "relative", alignItems: "flex-end", gap: 1, height: 40 }}>
             {points.map((p, i) => (
-              p.volume == null ? null : <div key={i} className={epochWindow ? p.stale ? "ds-today-volume--stale" : "ds-today-volume--fresh" : undefined} data-testid="today-volume" data-today-bar-stale={epochWindow ? p.stale ? "true" : "false" : undefined} data-ts={p.ts} title={`${p.t} · ${presentation.qty(p.volume)}주${p.attribution === "unconfirmed" ? " · 세션 구분 확인 전 · 거래량 가중평균 계산에서 제외" : ""}${p.stale ? ` · 오래된 분봉${p.sourceAcquiredAt ? ` · 취득 ${p.sourceAcquiredAt}` : ""}` : ""}`}
+              p.volume == null ? null : <div key={i} className={epochWindow ? p.stale ? "ds-today-volume--stale" : "ds-today-volume--fresh" : undefined} data-testid="today-volume" data-today-bar-stale={epochWindow ? p.stale ? "true" : "false" : undefined} data-ts={p.ts} title={`${p.t} · ${presentation.qty(p.volume)}주${p.stale ? ` · 오래된 분봉${p.sourceAcquiredAt ? ` · 취득 ${p.sourceAcquiredAt}` : ""}` : ""}`}
                    style={{
                      ...(epochWindow ? { position: "absolute", left: `${x(i)}%`, bottom: 0, ...intradayVolumeBarWidth(p, epochWindow.startTs!, epochWindow.endTs!) } : { flex: 1 }),
                      height: `${epochWindow ? (p.volume / maxVol) * 100 : Math.max(4, (p.volume / maxVol) * 100)}%`,
@@ -534,7 +522,7 @@ function DeskOrderActivityPanelImpl({
 
   const confirmCancel = async (order: DeskOrder) => {
     if (!onCancel || !order.orderNo) return;
-    const description = `${order.code ?? "선택 종목"} 주문 ${order.orderNo}의 미체결 ${order.openQty == null ? "수량 미확인 주문" : `${presentation.qty(order.openQty)}주`}를 취소할까요? 원주문 거래소: ${order.orderVenue ?? "확인 불가"}`;
+    const description = `${order.code ?? "선택 종목"} 주문 ${order.orderNo}의 미체결 ${order.openQty == null ? "수량을 확인하지 못한 주문" : `${presentation.qty(order.openQty)}주`}를 취소할까요? 원주문 거래소: ${order.orderVenue ?? "확인 불가"}`;
     const accepted = requestConfirmation
       ? await requestConfirmation({ title: "주문 취소 확인", description, confirmLabel: "취소 실행", tone: "danger" })
       : window.confirm(description);
@@ -577,7 +565,7 @@ function DeskOrderActivityPanelImpl({
             </span>
             {meta.syncing && <span className="ds-badge ds-badge--muted">동기화 중</span>}
           </div>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{pendingUncertain || historyUncertain ? `이전 조회 자료 · ${meta.syncedAt?.replace(/ 동기화$/, "") ?? "시각 미확인"}` : meta.syncedAt}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{pendingUncertain || historyUncertain ? `이전 조회 자료 · ${meta.syncedAt?.replace(/ 동기화$/, "") ?? "—"}` : meta.syncedAt}</span>
         </div>
         {pendingUncertain && <div className="ds-ob-note">{pendingNote}</div>}
         {open.length === 0 ? (
@@ -604,7 +592,7 @@ function DeskOrderActivityPanelImpl({
                 return (
                 <tr key={orderKey}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.time}</td>
-                  <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : presentation.id === "us" ? "· 거래소 미확인" : ""}</span></td>
+                  <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
                   <td className="ds-t-right">{qtyText(o.qty)}</td>
                   <td className="ds-t-right" style={{ fontWeight: 700, color: "var(--ds-warning)" }}>
@@ -661,7 +649,7 @@ function DeskOrderActivityPanelImpl({
                           type="button"
                           className="ds-btn ds-btn--sm ds-btn--utility"
                           disabled={!onModify || actionsDisabled || o.openQty == null}
-                          title={o.openQty == null ? "미체결 수량 미확인" : undefined}
+                          title={o.openQty == null ? "미체결 수량을 불러오지 못했습니다" : undefined}
                           onClick={() => startModify(o)}
                         >
                           정정
@@ -718,7 +706,7 @@ function DeskOrderActivityPanelImpl({
                     {o.time}
                     {o.fromNotice && <span className="ds-badge ds-badge--muted" style={{ marginLeft: 4 }}>실시간</span>}
                   </td>
-                  <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : presentation.id === "us" ? "· 거래소 미확인" : ""}</span></td>
+                  <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.priceTypeLabel || o.priceType}</td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
                   <td className="ds-t-right">{qtyText(o.qty)}</td>

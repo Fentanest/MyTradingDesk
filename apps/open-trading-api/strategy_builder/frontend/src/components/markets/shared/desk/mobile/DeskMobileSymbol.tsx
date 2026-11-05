@@ -177,7 +177,6 @@ export function DeskMobileSymbol({
 }) {
   const ticket = useSheetHistory("desk-ticket");
   const more = useSheetHistory("desk-more-tabs");
-  const dataStatus = useSheetHistory("desk-data-status");
   const fullscreen = useSheetHistory("desk-chart-fullscreen");
   const P = controller.presentation;
   const active = controller.active;
@@ -219,7 +218,6 @@ export function DeskMobileSymbol({
               <span className="ds-data-sm" data-desk-selected-code={controller.selected} data-desk-selected-session={controller.session}>{controller.selected || "―"} · {P.id === "us" ? `${usExchangeLabel(active?.exchange) ?? "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
             </div>
             <div className="ds-topbar-spacer" />
-            <button type="button" className={`ds-badge ds-direction-info ${"ds-badge--muted"}`} onClick={dataStatus.openSheet} title="시세 연결·조회 상태">자료 {controller.liveDomains.length}/{controller.domains.length} 연결</button>
           </div>
           <div className="ds-desk-mobile-price-row">
             <strong className={`ds-desk-mobile-price ${deskDirClass(controller.liveRate ?? 0)}`} data-desk-current-price="" data-desk-price-evidence={JSON.stringify(controller.priceEvidence)}>{controller.livePrice == null ? "―" : P.price(controller.livePrice)}</strong>
@@ -245,11 +243,10 @@ export function DeskMobileSymbol({
                   ? `현재 ${controller.activeSession?.label ?? controller.authority.active_session}`
                   : controller.authority?.state === "closed"
                     ? "미국 주식 휴장"
-                    : "현재 세션 미확인"}
+                    : "거래 시간 조회 실패"}
             </span>
           ) : null}
         </div>
-        {controller.sessionSplitPending ? <div className="ds-ob-note">이 차트 계열의 거래소 구분이 확인되지 않았습니다.</div> : null}
         {aftermarketNote ? <div className="ds-ob-note" data-testid="aftermarket-support-note">{aftermarketNote}</div> : null}
 
         <div className={`ds-desk-mobile-chart ${fullscreen.open ? "is-fullscreen" : ""}`}>
@@ -274,9 +271,6 @@ export function DeskMobileSymbol({
       </div>
 
       <DeskMobileTicketSheet controller={controller} open={ticket.open} onClose={ticket.closeSheet} />
-      <DsConfirmSheet open={dataStatus.open} title="조회 상태" variant="info" cancelLabel="닫기" onClose={dataStatus.closeSheet}>
-        <pre className="ds-mobile-data-status">{controller.statusTitle}</pre>
-      </DsConfirmSheet>
     </main>
   );
 }

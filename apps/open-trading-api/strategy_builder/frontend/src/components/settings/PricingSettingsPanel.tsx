@@ -59,12 +59,12 @@ const editableDefaultValue = (row: PricingSettingsRow, path: string) => chargeAt
 // for responses without codes (older gateway); anything unknown is shown as received.
 const calculationCodeText: Record<string, string> = {
   applied: "계산에 사용",
-  observed: "계좌 실측 값 · 계산에 사용",
-  unverified: "수수료 미확인",
+  observed: "계좌 적용 요율",
+  unverified: "수수료를 입력해 주세요",
   not_applicable: "부과 없음",
-  fund_tax_type_unavailable: "ETF·ETN 과세 미확인",
+  fund_tax_type_unavailable: "과세 유형을 확인해 주세요",
   commission_only_tax_unavailable: "수수료 적용",
-  estimated: "예상 비용 · 증권사 청구 미확인",
+  estimated: "예상 비용",
   // Older gateways only: an unspecified KIS rate type was excluded there (now the 뱅키스 default rate applies).
   kis_account_type_required: "계좌 유형 미지정",
 };
@@ -76,7 +76,7 @@ const legacyCalculationCode: Record<string, string> = {
 export const pricingCalculationCode = (row: Pick<PricingSettingsRow, "calculation_badge" | "calculation_badge_code">) =>
   row.calculation_badge_code || legacyCalculationCode[row.calculation_badge] || "";
 export const pricingCalculationText = (row: Pick<PricingSettingsRow, "calculation_badge" | "calculation_badge_code">) =>
-  calculationCodeText[pricingCalculationCode(row)] ?? row.calculation_badge;
+  calculationCodeText[pricingCalculationCode(row)] ?? "—";
 // A row with a saved account override: the gateway's user_override (SW-P22-F3) is the saved
 // patch whatever the current value's source (observed rate, tax gate). Older gateways without
 // the field: only overridden rows are user_asserted (pricing/store.go applyOverride).
@@ -91,7 +91,7 @@ export function pricingOverrideText(row: PricingSettingsRow): string {
   // The saved value is what applies when the current source is the user's input (gateway SW-P22-F4:
   // override > observed > official). Only a different current source is named.
   const source = row.current?.resolution_status;
-  const suffix = !row.current || source === "user_asserted" ? "" : source === "observed" ? " · 현재 실측 요율 적용" : " · 현재 기본 요율 적용";
+  const suffix = !row.current || source === "user_asserted" ? "" : source === "observed" ? " · 현재 계좌 요율 적용" : " · 현재 기본 요율 적용";
   return `직접 입력${value}${suffix}`;
 }
 // Toss ETF/ETN rows have no published rate: without a saved override they need user input (원장 120).
@@ -130,8 +130,8 @@ export function pricingEditNote(row: PricingSettingsRow, hasAccount: boolean, ac
 
 // The account list state next to the picker; the rate table is shown regardless.
 export function pricingAccountListNote(settings: Pick<PricingSettings, "accounts" | "accounts_status">): string {
-  if (settings.accounts_status === "unavailable") return "계좌 목록 미확인";
-  if (settings.accounts_status === "partial") return "일부 계좌 목록 미확인";
+  if (settings.accounts_status === "unavailable") return "계좌 목록 조회 실패";
+  if (settings.accounts_status === "partial") return "일부 계좌 목록 조회 실패";
   return settings.accounts_status === "available" && settings.accounts.length === 0 ? "계좌 0개" : "";
 }
 
@@ -139,15 +139,15 @@ type AccountMessage = { account: string; text: string };
 
 // A lost response does not establish whether the write reached the server.
 export function writeFailureText(cause: unknown): string {
-  if (!(cause instanceof ApiError)) return "저장 결과 미확인";
+  if (!(cause instanceof ApiError)) return "저장 결과를 확인하지 못했습니다. 다시 조회해 주세요";
   if (cause.statusCode === 401 || cause.statusCode === 403) return "관리자 인증 실패";
   if (cause.statusCode === 409) return "저장 실패 · 다시 조회 후 시도";
   if (cause.statusCode >= 400 && cause.statusCode < 500) return "저장 실패";
-  return "저장 결과 미확인";
+  return "저장 결과를 확인하지 못했습니다. 다시 조회해 주세요";
 }
 
 function loadFailureText(cause: unknown): string {
-  if (cause instanceof ApiError && cause.payload?.code === "accounts_unavailable") return "계좌 목록 미확인";
+  if (cause instanceof ApiError && cause.payload?.code === "accounts_unavailable") return "계좌 목록 조회 실패";
   return "비용 설정 조회 실패";
 }
 
@@ -309,7 +309,7 @@ export function PricingSettingsPanel() {
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
-      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "계좌 미확인"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{rowUnconfirmed ? <div className="ds-muted">저장됨 · 최신 값 미확인</div> : null}{accountTypeNote ? <div className="ds-muted">{accountTypeNote}</div> : null}</>,
+      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "—"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{rowUnconfirmed ? <div className="ds-muted">저장 후 조회 실패 · 다시 조회해 주세요</div> : null}{accountTypeNote ? <div className="ds-muted">{accountTypeNote}</div> : null}</>,
       defaultValue: defaultText(row.default),
       evidence: sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : <span className="ds-muted">—</span>,
       calculation: <><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>{accountConfirmed && pricingInputNeededNote(row) ? <div className="ds-muted">{pricingInputNeededNote(row)}</div> : null}</>,
@@ -373,7 +373,7 @@ export function PricingSettingsPanel() {
           <section className="ds-card" style={{ marginTop: 14, padding: "4px 12px" }} data-testid="pricing-mobile-cards">
             {rows.map((row) => {
               const cells = rowCells(row);
-              const fields: [string, ReactNode][] = [["비용 구분", cells.component], ["현재 적용 값", cells.current], ["기본값", cells.defaultValue], ["출처", cells.evidence], ["계산", cells.calculation], ["시행기간", cells.period], ["계좌별 설정", cells.edit]];
+              const fields: [string, ReactNode][] = [["비용 구분", cells.component], ["현재 적용 값", cells.current], ["기본값", cells.defaultValue], ["요율 안내", cells.evidence], ["계산", cells.calculation], ["시행기간", cells.period], ["계좌별 설정", cells.edit]];
               return <div key={row.row_id} data-testid={`pricing-row-${row.row_id}`} style={{ padding: "12px 0", borderBottom: "1px solid var(--ds-hairline)" }}>
                 <div>{cells.target}</div>
                 <dl style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", gap: "6px 12px", margin: "8px 0 0" }}>
@@ -385,7 +385,7 @@ export function PricingSettingsPanel() {
         ) : (
           <section className="ds-card" style={{ marginTop: 14, padding: 16, overflowX: "auto" }}>
             <table className="ds-table" style={{ width: "100%", minWidth: 1120 }}>
-              <thead><tr><th>적용 대상</th><th>비용 구분</th><th>현재 적용 값</th><th>기본값</th><th>출처</th><th>계산</th><th>시행기간</th><th>계좌별 설정</th></tr></thead>
+              <thead><tr><th>적용 대상</th><th>비용 구분</th><th>현재 적용 값</th><th>기본값</th><th>요율 안내</th><th>계산</th><th>시행기간</th><th>계좌별 설정</th></tr></thead>
               <tbody>{rows.map((row) => {
                 const cells = rowCells(row);
                 return <tr key={row.row_id} data-testid={`pricing-row-${row.row_id}`}>

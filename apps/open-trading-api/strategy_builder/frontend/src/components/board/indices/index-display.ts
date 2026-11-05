@@ -2,7 +2,7 @@
 export function indexDataNotice(reason: string | undefined, intraday: boolean, loading = false): string {
   if (loading) return "불러오는 중";
   if (reason === "일부 과거 자료 없음") return reason;
-  if (intraday && reason === "공급사 분봉 미제공 · 일봉을 선택하세요") return reason;
+  if (intraday && reason === "공급사 분봉 미제공 · 일봉을 선택하세요") return "분봉 자료가 없습니다. 일봉을 선택해 주세요";
   return reason && reason !== "데이터 없음" ? "조회 실패" : "데이터 없음";
 }
 import type { TileSnapshot } from "@/lib/boards/indices-data";

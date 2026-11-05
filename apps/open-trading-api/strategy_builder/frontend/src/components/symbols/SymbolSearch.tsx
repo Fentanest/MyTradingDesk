@@ -173,7 +173,7 @@ export function SymbolSearch({
                     ? "bg-[color-mix(in_srgb,var(--ds-sticker-purple)_20%,var(--ds-surface))] text-[var(--ds-ink-secondary)]"
                     : "bg-slate-200 text-slate-600"
               }`}>
-                {symbol.exchange_name || "시장 미확인"}
+                {symbol.exchange_name || "—"}
               </span>
             </button>
           ))}

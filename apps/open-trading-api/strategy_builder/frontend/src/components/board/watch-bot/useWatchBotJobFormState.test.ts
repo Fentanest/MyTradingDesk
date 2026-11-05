@@ -540,7 +540,7 @@ test("SPL-S8-UI: 사용자가 정한 0/false 는 확정값으로 함께 보낸�
   assert.equal(hydrated.allowOvernight, false);
 });
 
-test("SPL-S8-UI: 서버 유효 정책의 값·출처를 그대로 표시한다", () => {
+test("SPL-S8-UI: 서버 유효 정책의 값만 표시하고 내부 출처는 숨긴다", () => {
   const text = describeWatchBotEffectivePolicy({
     allow_overnight: false,
     entry_allowed_after_hhmm: "09:05",
@@ -557,12 +557,12 @@ test("SPL-S8-UI: 서버 유효 정책의 값·출처를 그대로 표시한다",
     },
   });
   assert.ok(text);
-  assert.equal(text.overnight, "허용 안 함 · 출처 전략 YAML watch_bot");
-  assert.equal(text.sizing, "총자산 5% · 출처 전략 YAML position_sizing");
-  assert.equal(text.forceExit, "15:15 · 출처 전략 YAML watch_bot");
+  assert.equal(text.overnight, "허용 안 함");
+  assert.equal(text.sizing, "총자산 5%");
+  assert.equal(text.forceExit, "15:15");
   assert.equal(
     text.entryWindow,
-    "09:05 (출처 작업) ~ 15:00 (출처 전략 YAML watch_bot)",
+    "09:05 ~ 15:00",
   );
   assert.equal(
     describeWatchBotEffectivePolicy({ allow_overnight: true, sources: {}, error: "RISK_POLICY_UNRESOLVED: x" }),

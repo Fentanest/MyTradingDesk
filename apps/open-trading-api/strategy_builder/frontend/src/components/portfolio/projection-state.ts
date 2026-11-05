@@ -39,28 +39,28 @@ export function projectionCostReason(reason?: string): string {
   switch (reason) {
     case "etf_tax_evidence_unavailable": // Older responses during rollout.
     case "fund_tax_type_unavailable":
-    case "commission_only_tax_unavailable": return "과세 미확인";
-    case "fund_tax_type_and_commission_unavailable": return "과세 미확인 · 수수료 미확인";
-    case "kis_account_type_required": return "수수료 미확인";
-    case "component_unavailable": return "비용 일부 미확인";
+    case "commission_only_tax_unavailable": return "세금 계산 불가";
+    case "fund_tax_type_and_commission_unavailable": return "세금·수수료 계산 불가";
+    case "kis_account_type_required": return "수수료 계산 불가";
+    case "component_unavailable": return "일부 비용 계산 불가";
     case "estimated_component": return "예상 비용 포함";
-    case "incomplete_venue_pair": return "거래소별 수수료 미확인";
-    case "fx_unavailable": return "환전 비용 미확인";
+    case "incomplete_venue_pair": return "거래소별 수수료 계산 불가";
+    case "fx_unavailable": return "환전 비용 계산 불가";
     case "instrument_master_missing": return "종목 정보 없음";
     case "instrument_master_unavailable": return "종목 정보 조회 실패";
     case "instrument_master_ambiguous": return "종목 분류 불명확";
     case "instrument_unclassified":
-    case "classification_unavailable": return "종목 분류 미확인";
+    case "classification_unavailable": return "종목 정보 조회 실패";
     case "time_budget_exhausted": return "계산 시간 초과";
     case "projection_pending": return "계산 중";
     case "price_missing": return "현재가 없음";
-    case "price_time_unknown": return "가격 시각 미확인";
+    case "price_time_unknown": return "시세 시각 조회 실패";
     case "quote_future": return "가격 시각 오류";
     case "quote_stale": return "시세 오래됨";
-    case "purchase_unavailable": return "매입가액 미확인";
+    case "purchase_unavailable": return "매입가액 조회 실패";
     case "calculation_unavailable": return "계산 불가";
     case "axis_state_missing":
-    case "axis_state_unknown": return "거래 상태 미확인";
+    case "axis_state_unknown": return "거래 상태 조회 실패";
     default: return "계산 불가";
   }
 }
@@ -72,7 +72,7 @@ export function projectionCostDisplay(projection: Projection | undefined): { amo
   if (!projection) return { amount: null, state: "pending", parts: [] };
   const parts = projection.components.map(component => component.amount != null
     ? `${componentLabel(component.component_id)} ${decimalMoney(component.amount, component.currency)}`
-    : component.component_id === "kr_fund_tax" ? "과세 미확인" : `${componentLabel(component.component_id)} 미확인`);
+    : component.component_id === "kr_fund_tax" ? "세금 계산 불가" : `${componentLabel(component.component_id)} 계산 불가`);
   const cost = projection.liquidation_cost;
   if (cost?.status === "available" && cost.amount !== null) return { amount: decimalMoney(cost.amount, projection.currency), state: "available", parts };
   const partial = projection.status === "partial" || cost?.status === "partial";
@@ -115,7 +115,7 @@ export function portfolioHoldingColorClasses(input: {
 /** Price kind and its time in KST. No feed/cache/internal source names. */
 export function projectionPriceLabel(projection: Projection | undefined): string {
   if (!projection || projection.source === "unavailable" || !projection.source) return "";
-  const day = (date?: string) => date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "날짜 미확인";
+  const day = (date?: string) => date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : "—";
   const at = (value?: string | null) => value ? formatKstTimestamp(value, { date: true }).replace(/^\d{4}-(\d{2})-(\d{2})/, (_, m: string, d: string) => `${Number(m)}/${Number(d)}`) : "";
   if (projection.source === "daily_close") return `종가 · ${day(projection.price_date)}`;
   if (projection.source === "daily_close_full") return `일봉 종가 · ${day(projection.price_date)}`;

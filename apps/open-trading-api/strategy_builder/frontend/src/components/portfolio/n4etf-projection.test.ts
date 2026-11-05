@@ -16,7 +16,7 @@ const response = (revision: string, projections: PortfolioProjection["projection
 });
 
 test("N4 ETF display shows Korean reason and keeps unavailable return null", () => {
-  assert.deepEqual(portfolioProjectionDisplay(block), { projectedReturnPct: null, reason: "과세 미확인" });
+  assert.deepEqual(portfolioProjectionDisplay(block), { projectedReturnPct: null, reason: "세금 계산 불가" });
   assert.equal(portfolioProjectionDisplay(undefined).projectedReturnPct, null);
   assert.equal(portfolioProjectionDisplay({ ...block, reason: "quote_stale" }).reason, "시세 오래됨");
   assert.equal(portfolioProjectionDisplay({ ...block, projected_after_cost_return_pct: "0" }).projectedReturnPct, 0);
@@ -35,12 +35,12 @@ test("N4 policy revision replacement discards previous available rows and keeps 
   assert.equal(state.projections[projectionKey(a, "kr", "old-row")], undefined);
   assert.equal(state.projections[projectionKey(b, "kr", "069500")], undefined);
   assert.equal(portfolioProjectionDisplay(state.projections[key]).projectedReturnPct, null);
-  assert.equal(portfolioProjectionDisplay(state.projections[key]).reason, "과세 미확인");
+  assert.equal(portfolioProjectionDisplay(state.projections[key]).reason, "세금 계산 불가");
 });
 
 test("COST-FIX fund and unpublished commission reasons are explicit", () => {
-  assert.equal(projectionCostReason("fund_tax_type_unavailable"), "과세 미확인");
-  assert.equal(projectionCostReason("fund_tax_type_and_commission_unavailable"), "과세 미확인 · 수수료 미확인");
+  assert.equal(projectionCostReason("fund_tax_type_unavailable"), "세금 계산 불가");
+  assert.equal(projectionCostReason("fund_tax_type_and_commission_unavailable"), "세금·수수료 계산 불가");
 });
 
 // All currently emitted holding-level reasons must stay useful without raw codes.
@@ -50,27 +50,27 @@ test("projection reasons are Korean, including KIS profile guidance and unknown 
     instrument_master_unavailable: "종목 정보 조회 실패",
     instrument_master_ambiguous: "종목 분류 불명확",
     price_missing: "현재가 없음",
-    price_time_unknown: "가격 시각 미확인",
+    price_time_unknown: "시세 시각 조회 실패",
     quote_future: "가격 시각 오류",
     quote_stale: "시세 오래됨",
-    purchase_unavailable: "매입가액 미확인",
+    purchase_unavailable: "매입가액 조회 실패",
     calculation_unavailable: "계산 불가",
-    axis_state_missing: "거래 상태 미확인",
-    axis_state_unknown: "거래 상태 미확인",
-    kis_account_type_required: "수수료 미확인",
-    commission_only_tax_unavailable: "과세 미확인",
+    axis_state_missing: "거래 상태 조회 실패",
+    axis_state_unknown: "거래 상태 조회 실패",
+    kis_account_type_required: "수수료 계산 불가",
+    commission_only_tax_unavailable: "세금 계산 불가",
     new_server_reason: "계산 불가",
   };
   for (const [code, text] of Object.entries(reasons)) assert.equal(projectionCostReason(code), text);
 });
 
 // SW-P22 server rows: KIS/Kiwoom ETF keeps the commission while the fund tax is unknown.
-test("SW-P5 cost cell shows the commission amount, 과세 미확인 and never a complete total for a partial row", () => {
+test("SW-P5 cost cell shows the commission amount, 세금 계산 불가 and never a complete total for a partial row", () => {
   const metric = (amount: string | null, status: "available" | "partial" | "unavailable") => ({ amount, status, as_of: "2026-10-20T06:30:00Z", basis: "liquidation_cost" });
   const etf = { ...block, broker: "kis", status: "partial", reason: "fund_tax_type_unavailable", liquidation_cost: metric(null, "partial"),
     components: [{ component_id: "broker_commission", amount: "1500", currency: "KRW", status: "available", source: "default" as const }, { component_id: "kr_fund_tax", amount: null, currency: "KRW", status: "unavailable", source: null }] };
-  assert.deepEqual(projectionCostDisplay(etf), { amount: null, state: "partial", parts: ["매매 수수료 1,500원", "과세 미확인"] });
-  assert.equal(projectionCostReason(etf.reason), "과세 미확인");
+  assert.deepEqual(projectionCostDisplay(etf), { amount: null, state: "partial", parts: ["매매 수수료 1,500원", "세금 계산 불가"] });
+  assert.equal(projectionCostReason(etf.reason), "세금 계산 불가");
   const stock = { ...block, status: "available", reason: undefined, projected_after_cost_return_pct: "-41.93", liquidation_cost: metric("21450", "available"),
     components: [{ component_id: "broker_commission", amount: "450", currency: "KRW", status: "available", source: "default" as const }, { component_id: "kr_securities_transaction_tax", amount: "21000", currency: "KRW", status: "available", source: "default" as const }] };
   assert.deepEqual(projectionCostDisplay(stock), { amount: "21,450원", state: "available", parts: ["매매 수수료 450원", "증권거래세 21,000원"] });

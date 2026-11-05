@@ -50,7 +50,7 @@ test("header and credential card report the preserved 00:41 failures instead of 
   assert.deepEqual(credentialSummary(at0041), { text: "최근 실패 2건", tone: "negative" });
   assert.equal(systemStateLabel(systemHeaderState("healthy", "healthy", at0041)), "점검 필요");
   // 설정됐지만 관측이 없는 자격증명은 정상이 아니라 미확인이다.
-  assert.deepEqual(credentialSummary([{ configured: true, last_result_class: "" }, { configured: true, last_result_class: "success" }]), { text: "미확인 1건", tone: "muted" });
+  assert.deepEqual(credentialSummary([{ configured: true, last_result_class: "" }, { configured: true, last_result_class: "success" }]), { text: "—", tone: "muted" });
 });
 
 test("header stays healthy when every credential and socket is fine", async () => {
@@ -66,7 +66,7 @@ test("failure older than seven days no longer holds the header warning", async (
   const { credentialSummary, systemHeaderState } = await import("./status-display");
   const now = Date.parse("2026-11-03T14:00:00Z");
   const stale = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "2026-09-24T03:16:01+09:00" }, { configured: true, last_result_class: "success", last_observed_at: "2026-11-03T13:00:00Z" }];
-  assert.deepEqual(credentialSummary(stale, now), { text: "정상 · 7일 넘은 실패 1건", tone: "muted" });
+  assert.deepEqual(credentialSummary(stale, now), { text: "—", tone: "muted" });
   assert.equal(systemHeaderState("healthy", "healthy", stale, now), "healthy");
   const recent = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "2026-11-03T12:00:00Z" }];
   assert.deepEqual(credentialSummary(recent, now), { text: "최근 실패 1건", tone: "negative" });

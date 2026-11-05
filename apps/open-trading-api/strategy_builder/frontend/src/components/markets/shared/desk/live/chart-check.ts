@@ -104,35 +104,31 @@ export function periodicOutcome(
   // D has no desk_chart envelope. Its F response carries the provider walk
   // outcome; a failed walk must not erase the last observed display value.
   if (!check) {
-    if (requiresCheck) return { retain: true, note: "주기 점검 결과 미확인 · 표시 유지" };
+    if (requiresCheck) return { retain: true, note: "차트 갱신 실패 · 이전 시세" };
     if (formingReason && [
       "chart_validation_budget_exhausted", "api_error", "pagination_incomplete",
       "parsing_failed", "session_start_not_reached",
-    ].includes(formingReason)) return { retain: true, note: "주기 점검 생략 · 표시 유지" };
+    ].includes(formingReason)) return { retain: true, note: formingReason === "chart_validation_budget_exhausted" ? "" : "차트 갱신 실패 · 이전 시세" };
     return { retain: false, note: "" };
   }
   switch (check.state) {
     case "applied": {
-      const c = check.corrected;
-      const changed = c.priceMismatch + c.apiOnly + c.priorOnly;
       return {
         retain: false,
-        note: changed
-          ? `주기 점검 교정 · 값 ${c.priceMismatch}분 · 추가 ${c.apiOnly}분 · 제거 ${c.priorOnly}분`
-          : "주기 점검 · 변화 없음",
+        note: "",
       };
     }
     case "full_recompletion":
-      return { retain: false, note: "주기 점검 · 직전 관측 없음 → 전체 재완주" };
+      return { retain: false, note: "" };
     case "skipped":
-      return { retain: true, note: "주기 점검 생략 · 표시 유지" };
+      return { retain: true, note: "" };
     case "prefix_not_connected":
       return {
         retain: true,
-        note: "주기 점검 미연결 · 표시 유지",
+        note: "차트 갱신 지연 · 이전 시세",
       };
     default:
-      return { retain: true, note: "주기 점검 실패 · 표시 유지" };
+      return { retain: true, note: "차트 갱신 실패 · 이전 시세" };
   }
 }
 

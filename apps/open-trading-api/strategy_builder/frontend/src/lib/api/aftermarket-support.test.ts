@@ -47,16 +47,16 @@ test("n18-a1f treats absent or invalid sidecars as unsupported", () => {
   assert.equal(decodeAftermarketSupport({ ...base, trading_date: "20260914", state: "available", reason: "contracts_pending" }), null);
 });
 
-test("n18-a1f exposes the exact warning only on KRX-bearing axes", () => {
+test("n18-a1f hides unavailable verification on KRX-bearing axes", () => {
   const unsupported = decodeAftermarketSupport({
     ...base,
     trading_date: "20260914",
     state: "unavailable",
     reason: "contracts_pending",
   });
-  assert.equal(aftermarketSupportMessage("J", unsupported), "KRX 장후 시간외 자료 상태 미확인");
-  assert.equal(aftermarketSupportMessage("J", decodeAftermarketSupport({ ...base, trading_date: "20260914", state: "unavailable", reason: "calendar_unverified" })), "KRX 장후 시간외 자료 상태 미확인");
-  assert.equal(aftermarketSupportMessage("UN", null), "KRX 장후 시간외 자료 상태 미확인");
+  assert.equal(aftermarketSupportMessage("J", unsupported), null);
+  assert.equal(aftermarketSupportMessage("J", decodeAftermarketSupport({ ...base, trading_date: "20260914", state: "unavailable", reason: "calendar_unverified" })), null);
+  assert.equal(aftermarketSupportMessage("UN", null), null);
   assert.equal(aftermarketSupportMessage("NX", unsupported), null);
   assert.equal(aftermarketSupportMessage("J", decodeAftermarketSupport({
     ...base,
@@ -72,7 +72,7 @@ test("gateway available/applied turns the notice off and data_unavailable keeps 
   assert.equal(aftermarketSupportMessage("J", applied), null);
   const missing = decodeAftermarketSupport({ ...base, trading_date: "20260915", state: "unavailable", reason: "data_unavailable" });
   assert.notEqual(missing, null);
-  assert.equal(aftermarketSupportMessage("UN", missing), "KRX 장후 시간외 자료 없음");
+  assert.equal(aftermarketSupportMessage("UN", missing), "장후 시간외 시세 조회 실패");
   assert.equal(decodeAftermarketSupport({ ...base, trading_date: "20260913", state: "available", reason: "applied" }), null);
   assert.equal(decodeAftermarketSupport({ ...base, trading_date: null, state: "available", reason: "applied" }), null);
 });

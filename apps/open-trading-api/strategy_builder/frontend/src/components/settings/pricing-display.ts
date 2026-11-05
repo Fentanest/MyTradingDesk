@@ -27,10 +27,10 @@ export function pricingRowAxis(row: PricingSettingsRow): string {
 }
 function amount(value: string, currency: string): string {
   const number = Number(value);
-  return value.trim() && Number.isFinite(number) ? `${formatNumber(number, 6)}${currency === "KRW" ? "원" : ` ${currency}`}` : "미확인";
+  return value.trim() && Number.isFinite(number) ? `${formatNumber(number, 6)}${currency === "KRW" ? "원" : ` ${currency}`}` : "—";
 }
 export function pricingRate(value: string): string {
-  return value.trim() && Number.isFinite(Number(value)) ? formatPercentRatio(Number(value), 7) : "미확인";
+  return value.trim() && Number.isFinite(Number(value)) ? formatPercentRatio(Number(value), 7) : "—";
 }
 export function pricingValue(fields: PricingChargeFields | null): string {
   if (!fields) return "미적용";
@@ -40,13 +40,13 @@ export function pricingValue(fields: PricingChargeFields | null): string {
   if (fields.fixed != null) return amount(fields.fixed, fields.currency);
   if (fields.rules?.length) return fields.rules.map(rule => {
     const charge = rule.charge.notional_rate != null ? pricingRate(rule.charge.notional_rate)
-      : rule.charge.fixed != null ? amount(rule.charge.fixed, fields.currency) : "미확인";
+      : rule.charge.fixed != null ? amount(rule.charge.fixed, fields.currency) : "—";
     return `${rule.otherwise ? "그 외" : `${amount(rule.when?.notional_lte ?? "", fields.currency)} 이하`} ${charge}`;
   }).join(" / ");
   return "공시 요율 없음";
 }
 export function pricingRounding(fields: PricingChargeFields): string {
-  const mode = ({ half_up: "반올림", down: "절사", up: "올림" } as Record<string, string>)[fields.rounding_mode] ?? "처리 기준 미확인";
+  const mode = ({ half_up: "반올림", down: "절사", up: "올림" } as Record<string, string>)[fields.rounding_mode] ?? "—";
   return `${fields.currency === "KRW" && fields.rounding_increment === "1" ? "원" : amount(fields.rounding_increment, fields.currency)} 단위 ${mode}`;
 }
 

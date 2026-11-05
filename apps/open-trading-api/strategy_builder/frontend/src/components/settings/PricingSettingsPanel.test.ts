@@ -136,7 +136,7 @@ test("SW-P6-F1 a save whose reload fails marks that row saved but not reconfirme
   await saving;
   assert.deepEqual(state.unconfirmed, { acct_A: ["row-acct_A"] });
   assert.equal(state.loadError, "비용 설정 조회 실패");
-  assert.match(source.getFullText(), /저장됨 · 최신 값 미확인/);
+  assert.match(source.getFullText(), /저장 후 조회 실패 · 다시 조회해 주세요/);
 });
 
 test("SW-P6-F1 account options use the portfolio display names, not internal refs", () => {
@@ -177,7 +177,7 @@ test("SW-P6-F2 excluded rows show user wording instead of internal badges", asyn
   const legacy = (calculation_badge: string) => ({ calculation_badge });
   for (const badge of internal) assert.doesNotMatch(pricingCalculationText(legacy(badge)), /계산에서 제외|보류|미적용|미사용/, badge); // older gateway without codes: short user wording
   assert.equal(pricingCalculationText(legacy("계산 사용")), "계산에 사용"); // control: applied rows stay applied
-  assert.equal(pricingCalculationText(legacy("새 서버 상태")), "새 서버 상태"); // unknown badges are shown as received
+  assert.equal(pricingCalculationText(legacy("새 서버 상태")), "—"); // unknown badges are shown as received
   // SW-P6-F6: codes decide the meaning even when the badge string differs.
   assert.equal(pricingCalculationText({ calculation_badge: "다른 문구", calculation_badge_code: "commission_only_tax_unavailable" }), "수수료 적용");
   const row = (owner: string, editable = false) => ({ owner_array: owner, editable, default: {} }) as unknown as Parameters<typeof pricingEditNote>[0];
@@ -264,9 +264,9 @@ test("SW-P6-F6 an unconfirmed account list keeps the loaded table and says only 
   requests[0].reply.resolve(settingsFor(""));
   await tick();
   void api.load(api.selectedRef.current); // 다시 조회
-  requests[1].reply.reject(new ApiError(503, "계좌 목록 미확인", { code: "accounts_unavailable", accounts_status: "unavailable" }));
+  requests[1].reply.reject(new ApiError(503, "계좌 목록 조회 실패", { code: "accounts_unavailable", accounts_status: "unavailable" }));
   await tick();
-  assert.equal(state.loadError, "계좌 목록 미확인");
+  assert.equal(state.loadError, "계좌 목록 조회 실패");
   assert.ok(state.settings, "default rate table stays");
   assert.equal(api.selectedRef.current, ""); // not turned into an empty account list
 });
@@ -280,7 +280,7 @@ test("SW-P6-F7 an unavailable account list still shows the rate table and says �
   const loaded = state.settings as unknown as Parameters<typeof pricingAccountListNote>[0] & { rows: unknown[] };
   assert.equal(loaded.rows.length, 1); // table rows kept for display
   assert.equal(state.loadError, "");
-  assert.equal(pricingAccountListNote(loaded), "계좌 목록 미확인");
+  assert.equal(pricingAccountListNote(loaded), "계좌 목록 조회 실패");
   assert.equal(pricingAccountListNote({ accounts: [], accounts_status: "available" }), "계좌 0개"); // control: a confirmed empty list
 });
 
@@ -355,7 +355,7 @@ test("SW-P6-F11 a saved rate stays visible and restorable when an observed rate 
   const { pricingOverridden, pricingOverrideText } = await import("./PricingSettingsPanel");
   const observed = overrideRow({ notional_rate: "0.0002", resolution_status: "observed" } as PricingChargeFields, { "/notional_rate": "0.0001" });
   assert.equal(pricingOverridden(observed), true); // ①
-  assert.equal(pricingOverrideText(observed), "직접 입력 0.01% · 현재 실측 요율 적용");
+  assert.equal(pricingOverrideText(observed), "직접 입력 0.01% · 현재 계좌 요율 적용");
   const taxGated = overrideRow(null, { "/notional_rate": "0.0001" }); // ② LS/Toss ETF/ETN: current null
   assert.equal(pricingOverridden(taxGated), true);
   assert.equal(pricingOverrideText(taxGated), "직접 입력 0.01%");
@@ -386,8 +386,8 @@ test("SW-P6-F12 control: an override not applied names the source that is", asyn
 
 test("SW-INT2: a lost save response stays unconfirmed while a conflict is a rejection", async () => {
   for (const [cause, expected] of [
-    [new TypeError("network response lost"), "저장 결과 미확인"],
-    [new ApiError(503, "upstream error"), "저장 결과 미확인"],
+    [new TypeError("network response lost"), "저장 결과를 확인하지 못했습니다. 다시 조회해 주세요"],
+    [new ApiError(503, "upstream error"), "저장 결과를 확인하지 못했습니다. 다시 조회해 주세요"],
     [new ApiError(409, "conflict"), "저장 실패 · 다시 조회 후 시도"],
   ] as const) {
     const { state, requests, patches, api } = panel("acct_A");

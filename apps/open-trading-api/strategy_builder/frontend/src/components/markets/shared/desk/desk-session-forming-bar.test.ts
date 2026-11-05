@@ -337,7 +337,7 @@ test("N15-R3-2 hook wiring: replace, connection-lost, expiry refresh; D-only ren
   assert.match(panel, /const badge = sessionFormingBadge\(sessionFormingBar\);/);
   assert.match(panel, /badge\.tone === "current" \? "ds-badge--up" : "ds-badge--muted"/);
   const helper = readFileSync(new URL("./live/session-forming.ts", import.meta.url), "utf8");
-  assert.match(helper, /연결 단절 · 상태 미확인/);
+  assert.match(helper, /시세 연결 끊김/);
 });
 
 // Keep a structural witness that the object is display-only data.
@@ -405,10 +405,10 @@ test("N15-R3-3 supply_paused keeps the last verified prefix out of the current v
   // or market-closure claim.
   const badge = sessionFormingBadge(f);
   assert.equal(badge.tone, "muted");
-  assert.match(badge.text, /공급 중단/);
+  assert.match(badge.text, /시세 수신 중단/);
   assert.equal(f.supply?.reason, "g3203_preserved_sample_daytime_supply_gap");
   assert.doesNotMatch(badge.text, /g3203_preserved_sample_daytime_supply_gap/);
-  assert.match(badge.text, /현재값 아님/);
+  assert.match(badge.text, /마지막 수신값/);
   assert.doesNotMatch(badge.text, /체결 없음|무체결|휴장|마감/);
 });
 
@@ -429,7 +429,7 @@ test("N15-R3-3 a pause without a verified prefix has no value at all", () => {
   assert.equal(f.dataAsOfReason, "no_observed_prefix");
   const badge = sessionFormingBadge(f);
   assert.equal(badge.tone, "muted");
-  assert.match(badge.text, /관측 구간 없음/);
+  assert.match(badge.text, /시세 수신 중단/);
   assert.doesNotMatch(badge.text, /체결 없음|무체결|휴장/);
   // A value sent with a non-prefix reason is still not shown as a prefix.
   const odd = display(pausedBlock({ reason: "other" }));

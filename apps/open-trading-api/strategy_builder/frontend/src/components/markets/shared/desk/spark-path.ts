@@ -355,31 +355,9 @@ function durationText(sec: number): string {
   return rest === 0 ? `${hours}시간` : `${hours}시간 ${rest}분`;
 }
 
-/**
- * 곡선을 말로 옮긴다 — `title` 툴팁과 `aria-label` 에 쓴다.
- *
- * 64px 폭에서 1px 남짓한 공백은 봤어도 몇 분인지 읽을 수 없고, 폭 부족으로
- * 아예 안 그린 공백도 있다. 그 사실을 그림에만 맡기지 않고 글로도 내보낸다
- * (사이드바가 `sparkNote` 로 사유를 화면에 내보내는 규약과 같은 계열).
- *
- * 시각 없는 입력(`timed=false`)에는 분/시간을 말하지 않는다. 그 간격은 이
- * 모듈이 인덱스로 만들어낸 값이라 시간처럼 말하면 지어낸 진술이 된다.
- */
+/** 가격 추이의 기간만 안내한다. 공백·제외 건수는 geometry에 보존한다. */
 export function describeSparkGeometry(geometry: SparkGeometry): string {
-  const parts: string[] = [`${geometry.count}점`];
-  if (geometry.timed && geometry.spanSec > 0) parts.push(`${durationText(geometry.spanSec)} 구간`);
-
-  if (geometry.gaps.length === 0) {
-    parts.push("기록 공백 없음");
-  } else {
-    const widest = geometry.gaps.reduce((a, b) => (b.sec > a.sec ? b : a));
-    const hidden = geometry.gaps.filter((g) => !g.drawn).length;
-    const head = geometry.timed
-      ? `기록 공백 ${geometry.gaps.length}건(최대 ${durationText(widest.sec)})`
-      : `기록 공백 ${geometry.gaps.length}곳`;
-    parts.push(hidden > 0 ? `${head} · ${hidden}건은 폭이 좁아 표시 생략` : head);
-  }
-
-  if (geometry.dropped > 0) parts.push(`값 없는 점 ${geometry.dropped}개 제외`);
-  return parts.join(" · ");
+  return geometry.timed && geometry.spanSec > 0
+    ? `가격 추이 · ${durationText(geometry.spanSec)}`
+    : "가격 추이";
 }
