@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
@@ -147,4 +148,73 @@ func minuteCurrentFields(current *minuteOutCandle) fiber.Map {
 		out["current_bar_capture_coverage"] = current.CaptureCoverage
 	}
 	return out
+}
+
+// Decoder legs are ordered by authority (cache, correction, live). This same
+// merge/state plan also handles a sole authoritative provider leg. Completeness
+// and finality are row facts; source availability never grants either proof.
+type minuteSeriesLeg struct {
+	Rows                               []minuteOutCandle
+	Available, Required, RepairPartial bool
+	Source, Failure                    string
+}
+type minuteSeriesWindow struct {
+	Limit          int
+	From, To, Days string
+	DateOf         func(time.Time) string
+	RangeDate      func(time.Time) string
+}
+type minuteSeriesProjection struct {
+	Rows            []minuteOutCandle
+	Current         *minuteOutCandle
+	Source          string
+	Failed, Partial bool
+}
+
+func projectMinuteSeries(legs []minuteSeriesLeg, window minuteSeriesWindow) minuteSeriesProjection {
+	merged := make(map[int64]minuteOutCandle)
+	sources := []string{}
+	required, available := 0, 0
+	view := minuteSeriesProjection{}
+	for _, leg := range legs {
+		if leg.Required {
+			required++
+			if leg.Available {
+				available++
+			} else {
+				view.Partial = true
+			}
+		}
+		if leg.Failure != "" {
+			view.Partial = true
+		}
+		if leg.Available && leg.Source != "" {
+			sources = append(sources, leg.Source)
+		}
+		for _, row := range leg.Rows {
+			if leg.RepairPartial {
+				prior, found := merged[row.Ts]
+				row = feedMinuteBarWithProviderCorrection(prior, row, found)
+			}
+			merged[row.Ts] = row
+		}
+	}
+	view.Failed = required > 0 && available == 0
+	view.Source = strings.Join(sources, "+")
+	if view.Source == "" {
+		view.Source = "none"
+	}
+	view.Rows = make([]minuteOutCandle, 0, len(merged))
+	for _, row := range merged {
+		if window.RangeDate != nil {
+			date := window.RangeDate(time.Unix(row.Ts, 0))
+			if window.From != "" && date < window.From || window.To != "" && date > window.To {
+				continue
+			}
+		}
+		view.Rows = append(view.Rows, row)
+	}
+	view.Rows = selectChartMinuteRows(view.Rows, window.Limit, window.From, window.To, window.Days, window.DateOf)
+	view.Current = currentMinuteBar(view.Rows)
+	return view
 }

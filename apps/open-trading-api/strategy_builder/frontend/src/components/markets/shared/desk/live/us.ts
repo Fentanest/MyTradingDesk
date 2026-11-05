@@ -86,7 +86,7 @@ import {
   type UsSessionCode,
 } from "@/components/markets/shared/us-session";
 import type { DeskCandle, DeskOrder, DeskIntradayPoint } from "../types";
-import { chartViewState, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartView } from "./chart-projection";
+import { chartSeriesState, projectChartSeries, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartView } from "./chart-projection";
 import { fetchContextCommunity } from "./community";
 import { fetchContextFinancials } from "./financials";
 import { fetchContextHeadlines } from "./headlines";
@@ -356,6 +356,8 @@ async function loadUsChart(
     .then((series) => {
       const periodic = periodicOutcome(series.deskChart?.periodicCheck, validation,
         series.sessionForming?.reason, minute);
+      chartSeriesState({count: series.bars.length, error: series.error, liveError: series.liveError,
+        liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, retain: periodic.retain});
       if (series.currentBarState === "missing_retryable" || periodic.retain) {
         restorePrior();
       } else {
@@ -690,7 +692,6 @@ async function loadUsPeriodCandles(
 }> {
   const series = await loadUsChart(symbol, timeframe, signal, undefined, validation, formingRenew, undefined, exchange);
   const sourceNote = chartSourceNote(series);
-  chartViewState({count: series.bars.length, failure: series.error || series.liveError || series.liveLegOutcome === "error" ? "차트 조회 실패" : undefined});
 
   const dailyNote = "확정 D/W/M/Y는 정규장 기준 공식 봉";
   // 미장 D는 서버가 지목한 현재 권위 봉만 regular 틱 overlay 대상으로 삼는다.
@@ -700,14 +701,16 @@ async function loadUsPeriodCandles(
     (series.currentBarState === "present" || series.currentBarState === "seeded")
       ? series.currentBarTs
       : null;
-  const normalizedSeries = toDeskSeries(toDeskCandles(series.bars, unsettledBarTs), candleAuthority(series));
-  const candles = normalizedSeries.candles;
-  const state = chartViewState({count: candles.length, notes: [sourceNote],
+  const periodic = periodicOutcome(series.deskChart?.periodicCheck, validation, series.sessionForming?.reason);
+  const normalizedSeries = projectChartSeries({rows: toDeskCandles(series.bars, unsettledBarTs), facts: candleAuthority(series),
+    error: series.error, liveError: series.liveError, liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind,
+    retain: periodic.retain, notes: [sourceNote],
     emptyNotes: [emptySeriesNote({unitLabel: ({D:"일봉", W:"주봉", M:"월봉", Y:"연봉"})[period], detail: series.emptyReason}),
       series.currentBarState === "not_expected" ? undefined : "차트 다시 조회 중"],
   });
+  const candles = normalizedSeries.candles;
   return {
-    candles, note: [state.partialNote, dailyNote].filter(Boolean).join(" · "),
+    candles, note: [normalizedSeries.partialNote, dailyNote].filter(Boolean).join(" · "),
     authority: normalizedSeries.authority, evidence: series.intradayEvidence,
     persistenceCoverage: series.persistenceCoverage, forming: series.sessionForming,
     periodicCheck: series.deskChart?.periodicCheck ?? null,
@@ -746,29 +749,14 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   );
   const sourceNote = chartSourceNote(series);
   const periodic = periodicOutcome(series.deskChart?.periodicCheck, ctx.chartValidation, null, true);
-  if (periodic.retain) return buildChartSeriesPatch({candles: []}, {axis: null, liveBarPolicy: "off", retainOverlay: true, partialNote: periodic.note});
 
   // 조회 자체가 실패했으면 도메인 실패로 올려 직전 표시를 유지한다(사유는 status 칩).
   // 성공했는데 봉이 0 이면 그건 **실제 상태**라 빈 계열 + 사유로 남긴다(아래).
-  chartViewState({count: series.bars.length, failure: series.error || series.liveError || series.liveLegOutcome === "error" ? "차트 조회 실패" : undefined});
   // 부분 분봉을 그리면 직후 실시간 틱이 지표를 다시 계산하면서 과거 공백 양쪽을
   // 같은 MA/볼린저 창으로 잇는다. 서버가 미완을 증명한 계열은 아예 적용하지 않아
   // 직전 완전 계열을 유지한다. 추가 provider 호출이나 다른 축 폴백은 만들지 않는다.
   if (series.minute) {
     const axis: DeskLiveAxis | null = null;
-    if (series.bars.length === 0) {
-      return emptyCandlePatch(
-        emptySeriesNote({
-          axisLabel: seriesAxisLabel(axis),
-          unitLabel: `${ctx.timeframe}봉`,
-          detail: series.emptyReason,
-        }),
-        axis,
-        candleAuthority(series),
-        series.intradayEvidence,
-        series.persistenceCoverage,
-      );
-    }
     const minutes = Number.parseInt(ctx.timeframe, 10);
     const notes: string[] = [];
     if (sourceNote) notes.push(sourceNote);
@@ -795,19 +783,24 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       series.deskChartReason,
       true,
     );
-    const { official, display, indicators } = projectChartView({
+    const view = projectChartSeries({
       rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
+      facts: candleAuthority(series), error: series.error, liveError: series.liveError,
+      liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, retain: periodic.retain,
+      notes: periodic.retain ? [periodic.note] : notes, emptyNotes: [emptySeriesNote({axisLabel: seriesAxisLabel(axis), unitLabel: `${ctx.timeframe}봉`, detail: series.emptyReason})],
     });
+    const { official, display, indicators } = view;
     const inferred = display.filter(row => row.estimate === "no_trade_display").length;
     const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
     if (inferred || mixed) notes.push(`표시용 ${inferred}봉 · 표시용 분봉 포함 ${mixed}봉 · 계산값`);
-    return buildChartSeriesPatch({ candles: display, authority: candleAuthority(series),
+    return buildChartSeriesPatch({ candles: display, authority: view.authority,
       evidence: series.intradayEvidence, persistenceCoverage: series.persistenceCoverage }, {
       axis,
+      retainOverlay: view.retainOverlay,
       indicators,
       overlay: { officialCandles: official, deskChart: series.deskChart, sessionFormingBar: null },
       liveBarPolicy: "desk_all_sessions",
-      partialNote: notes.join(" · ") || undefined,
+      partialNote: !display.length ? view.partialNote : notes.join(" · ") || undefined,
     });
   }
 
