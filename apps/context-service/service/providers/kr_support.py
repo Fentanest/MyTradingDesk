@@ -5,6 +5,7 @@ import re
 from typing import Any, Callable
 
 from .common import merge_markdown_blocks
+from .report_entry_enrichment import KR_REPORT_ENTRY_SPEC, enrich_report_entries
 
 
 _KR_NUMERIC_CODE_RE = re.compile(r"^\d{6}$")
@@ -19,56 +20,10 @@ def _enrich_kr_report_entries(
     normalized_ticker: str,
     default_company_name: str = "",
 ) -> dict[str, Any]:
-    meta = panel.get("meta")
-    if not isinstance(meta, dict):
-        return panel
-    entries = meta.get("report_entries")
-    if not isinstance(entries, list):
-        return panel
-
-    enriched: list[dict[str, Any]] = []
-    trailing_report_context: dict[str, str] = {}
-    for raw_entry in entries:
-        if not isinstance(raw_entry, dict):
-            enriched.append(raw_entry)
-            continue
-        entry = dict(raw_entry)
-        title = str(entry.get("title") or "").strip()
-        link = str(entry.get("link") or "").strip()
-        company = str(entry.get("company") or "").strip()
-        source = str(entry.get("source") or "").strip()
-        broker = str(entry.get("broker") or "").strip()
-        published_at = str(entry.get("published_at") or "").strip()
-
-        if not company or company.upper() == normalized_ticker.upper():
-            entry["company"] = default_company_name or normalized_ticker
-        if not source:
-            if "stock.pstatic.net/stock-research/company/" in link or broker:
-                entry["source"] = "Naver 증권사 리포트"
-            elif "thinkpool" in link.lower() or "thinkpool" in title.lower():
-                entry["source"] = "ThinkPool 구조화 시그널"
-            elif title in {"Headings discovered", "Body excerpts"} and trailing_report_context.get("source"):
-                entry["source"] = trailing_report_context["source"]
-        if not published_at and title in {"Headings discovered", "Body excerpts"} and trailing_report_context.get("published_at"):
-            entry["published_at"] = trailing_report_context["published_at"]
-
-        resolved_source = str(entry.get("source") or "").strip()
-        resolved_published_at = str(entry.get("published_at") or "").strip()
-        lowered_title = title.lower()
-        if (
-            resolved_source == "OpenDART 본문"
-            or "periodic-report body" in lowered_title
-            or "report body snapshot" in lowered_title
-        ):
-            trailing_report_context = {
-                "source": resolved_source or "OpenDART 본문",
-                "published_at": resolved_published_at,
-            }
-        enriched.append(entry)
-
-    meta["report_entries"] = enriched
-    panel["meta"] = meta
-    return panel
+    return enrich_report_entries(
+        panel, normalized_ticker=normalized_ticker, spec=KR_REPORT_ENTRY_SPEC,
+        default_company_name=default_company_name,
+    )
 
 
 def _derive_kr_company_name(

@@ -703,7 +703,7 @@ context-service 테스트는 임포트 전에 임시 `CONTEXT_SERVICE_DATA_ROOT`
 - 수집·계산은 context-service가 합니다: `service/providers/adapters/us_macro_fred.py`(FRED 시계열 페처, `tradingagents/dataflows/fred.py`의 쌍둥이 — 한쪽이 바뀌면 양쪽 갱신) + `service/providers/adapters/kr_macro_linkage.py`(정렬·통계·마크다운 렌더).
 - 소스: 미국 매크로(UST10Y/DXY/VIX/2s10s/정책금리/CPI·core PCE) = FRED, KOSPI/KOSDAQ = yfinance `^KS11`/`^KQ11`, USDKRW·국고채10년 = BOK ECOS `StatisticSearch`. KRX `kospi_dd_trd`는 `basDd`로 하루씩만 조회돼 1년치에 250요청이라 쓰지 않습니다.
 - 정렬은 국장 거래일 축이고 미국 변수에는 1거래일 시차를 줍니다(국장 t일 세션은 t일 미국 세션 결과를 알 수 없음). 상관·베타는 일별 시리즈만 쓰고 월별은 수준 참고로만 둡니다. 표본 `n<20`이면 통계를 내지 않습니다.
-- 배선: KR 태스크 `us_macro_linkage`(news 그룹) → 번들 키 `analyst_blocks.news.us_macro_linkage_block` → `news_analyst` KR 분기 전용 섹션 + Analysis rules 7~11(과거 통계 기반 파급 추론, 환각 방지, 채널 노출 판정). `macro_catalysts`에는 합치지 않습니다(합치면 같은 표가 프롬프트에 두 번 실림).
+- 배선: KR 태스크 `us_macro_linkage`(news 그룹) → 번들 키 `analyst_blocks.news.us_macro_linkage_block` → `news_context.NEWS_CONTEXT_SPECS` KR 수집 소스 입력 → 공통 `render_news_context` 섹션 + Analysis rules 7~11(과거 통계 기반 파급 추론, 환각 방지, 채널 노출 판정). `macro_catalysts`에는 합치지 않습니다(합치면 같은 표가 프롬프트에 두 번 실림).
 - 종목 무관(market-wide) 블록이라 (기준일·창) 키 TTL 메모로 재사용합니다. 없으면 종목마다 외부 10요청이 반복돼 유니버스 스캔에서 레이트리밋에 걸립니다.
 **국장 지수 컨텍스트(2026-07-29).** 종목 하나만 보면 시스템적 하락과 종목 고유 악재를 가를 수 없어 시장 분석가가 매번 신뢰도를 깎았습니다. 벤치마크·업종 지수·글로벌 반도체 사이클을 시장 분석가에게 직접 넘깁니다.
 
@@ -841,3 +841,5 @@ N15 B1: core `us_session_authority.rs`가 달력 snapshot에 결속한 미장 �
 - `scripts/measure-watch-bot-cycles.py`: 동일 mock fixture로 50/100/200 사이클·delta 수/바이트·CPU/할당량을 비교한다. 단위는 µs, 링은 재시작 시 비워진다. 잡 상세는 최신 완료 표본, 디스크는 다음 기존 최종 저장에 직전 완료 스칼라만 기록한다.
 
 N17 캐시 절대기한: core `series_fetch/today_authority.rs`가 최초 취득 시각의 만료와 더 이른 재시도 시각을 보존하고, `store_routes`의 일봉·분봉 최종 응답에서 현재 권위를 재확인한다. Go 국장 전달과 프런트 today decoder는 명시적 만료 상태를 소비한다. `tools/n17-cache/run-rust-cache.py`는 실제 Rust→Go→프런트 golden 및 국소 R1 선택을 검사한다.
+
+- WTS-KRUS5-R4(Codx): context-service `providers/report_entry_enrichment.py`가 정규 report_entries의 회사·출처·날짜·본문 하위 항목 보강을 공통 순회한다. KR/US support는 source/company/trailing 입력 spec만 전달한다. TradingAgents `analysts/news_context.py`는 실제 번들 수집 키·제목·지역 지침 표와 공통 뉴스 renderer를 제공하며, 뉴스 노드는 이를 소비한다. 수집 계획·SEC 차단/대체 정책·프론트엔드 경로는 변경하지 않는다.

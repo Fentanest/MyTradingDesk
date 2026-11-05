@@ -305,6 +305,10 @@ free-text 폴백이 타는 조건 (`invoke_structured_or_freetext`):
 
 파일:
 - `tradingagents/agents/analysts/news_analyst.py`
+- `tradingagents/agents/analysts/news_context.py`
+
+국장·미장 모두 `analysts/news_context.py`의 수집 소스 입력 표와 `render_news_context` 하나로 순서·별칭·중복을 처리한다. 국장은 `domestic_media_block`을 우선하고 없으면 공통 `news_block`을 사용한다. 미장도 공통 `news_block`과 `official_disclosures_block`을 독립 섹션으로 읽으며, 기존 `global_news_block`과 FRED를 함께 소비한다. 수집 계획 밖의 소스는 출력하지 않고 계획 안에서 미확보된 소스는 안내를 유지한다. 같은 본문과 촉매 요약 별칭은 한 번만 싣고 국내 매체·해외 와이어의 서로 다른 본문은 각각 유지한다. 지역별 거시 지침도 입력 표에 두며 추가 수집·외부 조회는 하지 않는다. — Codx, WTS-KRUS5-R4
+
 
 프롬프트 유형:
 - `ChatPromptTemplate`
@@ -339,7 +343,7 @@ KR 추가 지시:
 배경:
 - 국장도 미국 매크로에서 자유롭지 않지만, LLM에게 "미장 보고 국장 눈대중해라"를 시키면 환각이 난다
 - 그래서 **코드가** 미국 매크로(FRED)와 국장 지표(KOSPI/KOSDAQ, USDKRW, 국고채)를 같은 날짜축으로 정렬하고 상관·베타·민감도까지 계산해 넣은 블록을 프롬프트에 박아 주고, LLM은 **그 수치로부터만** 추론한다
-- 블록 생산은 context-service (`us_macro_linkage` 태스크 → `analyst_blocks.news.us_macro_linkage_block`), 소비는 뉴스 분석가 KR 분기 단독이다
+- 블록 생산은 context-service (`us_macro_linkage` 태스크 → `analyst_blocks.news.us_macro_linkage_block`), 소비는 공통 뉴스 renderer에 전달하는 KR 수집 소스 표다
 - 룩어헤드 방지는 생산 측(analysis_date 이후 관측치 제외)에서 처리한다
 
 프롬프트 주입 지점:
