@@ -7,6 +7,7 @@ import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
   buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel,
+  requireDeskOrderRows,
 } from "./domain-factories";
 import { errorMessage, type DeskDomainPatch, type DeskLiveContext } from "./types";
 
@@ -31,7 +32,7 @@ function harness(market: Market) {
     return Promise.resolve(responses[name]);
   };
   const deps = {
-    buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows,
+    buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, requireDeskOrderRows,
     orderTimeLabel, errorMessage, ApiError, screenText, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
     getStoredExecutionBroker: () => market === "kr" ? "ls" : "fixture",
     executionBrokerLabel: market === "kr" ? executionBrokerLabel : () => "합성 브로커",
@@ -48,7 +49,10 @@ function harness(market: Market) {
       "getOverseasBalanceSummary", "getOverseasPendingOrders", "getOverseasOrderHistory",
     ].map((name) => [name, request(name)])),
   };
-  const js = ts.transpileModule(functions.map((node) => node.getText(source)).join("\n"), {
+  const sharedSource = ts.createSourceFile("domain-factories.ts", readFileSync("src/components/markets/shared/desk/live/domain-factories.ts", "utf8"), ts.ScriptTarget.Latest, true);
+  const accountSources = sharedSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "fetchAccountSources");
+  assert.ok(accountSources);
+  const js = ts.transpileModule([accountSources.getText(sharedSource).replace(/^export\s+/, ""), ...functions.map((node) => node.getText(source))].join("\n"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const readers = new Function(...Object.keys(deps), `${js}\nreturn { fetchAccount, fetchOrders };`)(

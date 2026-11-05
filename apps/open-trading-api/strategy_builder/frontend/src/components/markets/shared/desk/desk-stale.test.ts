@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "@/lib/api/client";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
-import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel } from "./live/domain-factories";
+import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel, requireDeskOrderRows } from "./live/domain-factories";
 import { errorMessage } from "./live/types";
 import { KR_RULES, US_RULES } from "./live/market-rules";
 import { buildEmptyDeskLiveStatus } from "./live/types";
@@ -456,13 +456,16 @@ function staleReads() {
   const functions = source.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ""));
   assert.equal(functions.length, 4);
   const deps = {
-    buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel, errorMessage,
+    buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel, errorMessage, requireDeskOrderRows,
     ApiError, normalizeDomesticStockCode, executionBrokerLabel, normalizeExecutionBrokerProvider,
     getOrdersAccount: api.getOrdersAccount, getPendingOrders: api.getPendingOrders, getOrderHistory: api.getOrderHistory,
     getAccountInfo: async () => ({ data: { account_no_full: "fixture", provider: "ls" } }),
     getStoredExecutionBroker: () => "ls", currentSeoulDateDigits: () => "20261020", nowTimeLabel: () => "10:00:00",
   };
-  const js = ts.transpileModule(functions.map(n => n.getText(source)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const sharedSource = ts.createSourceFile("domain-factories.ts", readFileSync(path.join(path.dirname(file), "domain-factories.ts"), "utf8"), ts.ScriptTarget.Latest, true);
+  const accountSources = sharedSource.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "fetchAccountSources");
+  assert.ok(accountSources);
+  const js = ts.transpileModule([accountSources.getText(sharedSource).replace(/^export\s+/, ""), ...functions.map(n => n.getText(source))].join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const reads = new Function(...Object.keys(deps), `${js}; return { fetchAccount, fetchOrders };`)(...Object.values(deps));
   return { responses, api, account: () => reads.fetchAccount({ code: "005930" }), orders: () => reads.fetchOrders({}) };
 }

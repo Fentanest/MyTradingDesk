@@ -12,29 +12,19 @@ export type IndexClosePoint = { time: number; close: number };
 export type RelativeStrengthPeriod = "D" | "W" | "M" | "Y";
 export type RelativeStrengthBenchmarkId = "kospi" | "kosdaq" | "nasdaq" | "spx";
 
-export function domesticBenchmarkForExchange(
-  exchange: string | null | undefined,
-): RelativeStrengthBenchmarkId | null {
-  const normalized = exchange?.trim().toLowerCase();
-  if (normalized === "kospi") return "kospi";
-  if (normalized === "kosdaq") return "kosdaq";
-  return null;
+const BENCHMARK_INPUTS: Record<string, RelativeStrengthBenchmarkId> = {
+  KOSPI: "kospi", KOSDAQ: "kosdaq",
+  NAS: "nasdaq", NASD: "nasdaq", NYS: "spx", NYSE: "spx", AMS: "spx", AMEX: "spx",
+};
+function benchmarkForExchange(exchange: string | null | undefined, allowed: readonly RelativeStrengthBenchmarkId[]) {
+  const benchmark = BENCHMARK_INPUTS[exchange?.trim().toUpperCase() ?? ""];
+  return benchmark && allowed.includes(benchmark) ? benchmark : null;
 }
-
-export function usBenchmarkForExchange(
-  exchange: string | null | undefined,
-): RelativeStrengthBenchmarkId | null {
-  const normalized = exchange?.trim().toUpperCase();
-  if (normalized === "NAS" || normalized === "NASD") return "nasdaq";
-  if (
-    normalized === "NYS" ||
-    normalized === "NYSE" ||
-    normalized === "AMS" ||
-    normalized === "AMEX"
-  ) {
-    return "spx";
-  }
-  return null;
+export function domesticBenchmarkForExchange(exchange: string | null | undefined): RelativeStrengthBenchmarkId | null {
+  return benchmarkForExchange(exchange, ["kospi", "kosdaq"]);
+}
+export function usBenchmarkForExchange(exchange: string | null | undefined): RelativeStrengthBenchmarkId | null {
+  return benchmarkForExchange(exchange, ["nasdaq", "spx"]);
 }
 
 function validClose(value: number): boolean {

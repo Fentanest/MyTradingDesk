@@ -3,6 +3,22 @@ import type { WatchlistEntrySeed } from "@/lib/subscribed-stocks";
 import type { OverseasWatchlistEntry } from "@/lib/overseas-stocks";
 
 export type RecordedTrendMarket = "domestic" | "overseas";
+
+/** Shared membership normalization; wire projection and identity remain explicit inputs. */
+export function normalizeTrendEntries<T, R>(entries: readonly T[], input: {
+  decode: (entry: T) => R | null;
+  key: (entry: R) => string;
+  compare: (a: R, b: R) => number;
+}): R[] {
+  const byKey = new Map<string, R>();
+  for (const raw of entries) {
+    const entry = input.decode(raw);
+    if (entry === null) continue;
+    const key = input.key(entry);
+    if (key && !byKey.has(key)) byKey.set(key, entry);
+  }
+  return [...byKey.values()].sort(input.compare);
+}
 export type RecordedTrendSession = "integrated" | "regular" | "nxt";
 /** `/trends/history`는 미장 세션별 파일도 읽는다. 국장 전용 타입과 섞지 않는다. */
 export type RecordedTrendHistorySession =

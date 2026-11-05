@@ -8,7 +8,24 @@ import { parseUsSessionCode, usSessionAt, usSessionFromLocal } from "../../us-se
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import type { DeskLiveAxis } from "./types";
 import type { LsTickFrame } from "./stream";
+import { normalizeTrendEntries } from "@/lib/api/trend-recorder";
+import type { OverseasWatchlistEntry } from "@/lib/overseas-stocks";
 export type UsListEntry = { symbol: string; name: string; exchange: string };
+export function normalizeUsTrendEntries(
+  entries: readonly OverseasWatchlistEntry[],
+  displayName: (symbol: string, name: string) => string,
+): UsListEntry[] {
+  return normalizeTrendEntries(entries, {
+    decode: entry => {
+      const symbol = entry.symbol.trim().toUpperCase();
+      if (!symbol) return null;
+      return { symbol, name: displayName(symbol, entry.name),
+        exchange: ["NAS", "NYS", "AMS"].includes(entry.exchange) ? entry.exchange : "" };
+    },
+    key: entry => `${entry.exchange}|${entry.symbol}`,
+    compare: (a, b) => a.exchange.localeCompare(b.exchange) || a.symbol.localeCompare(b.symbol),
+  });
+}
 export type DeskListState = { state: "ready" | "empty" | "stale" | "error"; reason?: string };
 export function createUsListLoader(fetcher: (signal?: AbortSignal) => Promise<UsListEntry[]>) {
   let cached: { at: number; entries: UsListEntry[] } | null = null;

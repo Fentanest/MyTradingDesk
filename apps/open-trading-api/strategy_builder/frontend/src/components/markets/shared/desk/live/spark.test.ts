@@ -11,6 +11,7 @@ import {
   downsampleSpark,
   emptySparkEntry,
   fetchRecordedSparkSeeds,
+  fetchSparkSeeds,
   sparkSeedFromPoints,
   sparkSeedSignature,
   sparkSeries,
@@ -298,4 +299,13 @@ test("sparkTimes: 값 배열과 길이가 같다", () => {
   const entry = applySparkSeed(emptySparkEntry(), seed);
   assert.equal(sparkTimes(entry).length, sparkSeries(entry).length);
   assert.equal(sparkSeries(entry).length, SPARK_SEED_MAX_POINTS);
+});
+
+test("shared seed scope rejects another trading day without retaining previous seeds", async () => {
+  const response = { date: "2026-08-04", series: [{symbol: "AAPL", points: [{timestamp: 1, price: 1}, {timestamp: 2, price: 2}]}] };
+  const args = {codes: ["AAPL"], normalizeCode: (code: string) => code, expectedDate: "20260804",
+    load: async (points: number) => { assert.equal(points, SPARK_SEED_MAX_POINTS * 4); return response; }, missingNote: () => "waiting"};
+  assert.equal(Object.keys((await fetchSparkSeeds(args)).seeds).length, 1);
+  response.date = "2026-08-03";
+  assert.deepEqual(await fetchSparkSeeds(args), {seeds: {}, note: "waiting"});
 });

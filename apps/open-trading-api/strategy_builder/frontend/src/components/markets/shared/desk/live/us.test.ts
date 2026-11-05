@@ -1241,3 +1241,19 @@ test("F3 N4: unlisted WMT uses master for chart and order; unknown exchange stay
     assert.equal(calls.filter(url => url.includes("/candles/")).length, before);
   } finally { globalThis.fetch = original; clearSharedExecutionReads(); }
 });
+
+test("period candles return without index reads; RS failure stays in the common follow-up", async () => {
+  const calls = installFetch(chartRoute({daily: chartPayload(AAPL_DAILY_BARS, {period: "D"})}));
+  const context = ctx("AAPL", "regular", "D");
+  const primary = await usDeskLiveAdapter.fetchCandles(context);
+  assert.equal(primary.overlay.candles?.length, 3);
+  assert.deepEqual(primary.overlay.rsSeries, []);
+  assert.equal(calls.some(c => c.url.includes("index-series")), false);
+  const { loadDeskRelativeStrength, mergeDeskRelativeStrength } = await import("./relative-strength-source");
+  const patch = await loadDeskRelativeStrength(usDeskLiveAdapter.fetchRelativeStrength!, context,
+    primary.overlay.candles!, 1000, () => true);
+  assert.equal(patch?.rsNote, "지수 조회 실패");
+  assert.equal(mergeDeskRelativeStrength(primary.overlay, patch).candles, primary.overlay.candles);
+  assert.equal(mergeDeskRelativeStrength(primary.overlay, patch).candleEvidence, primary.overlay.candleEvidence);
+  assert.ok(calls.some(c => c.url.includes("index-series")));
+});

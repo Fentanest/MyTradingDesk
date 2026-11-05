@@ -711,66 +711,64 @@ func (r *MarketTrendRecorder) normalizeDomestic(entries []DomesticTrendWatchlist
 	return normalizeDomesticTrendEntries(entries, marketOf)
 }
 
-func normalizeDomesticTrendEntries(entries []DomesticTrendWatchlistEntry, marketOf func(code string) string) []DomesticTrendWatchlistEntry {
+// normalizeTrendEntries owns validation, first-entry deduplication and ordering.
+// Wire fields, identity keys and authoritative exchange resolution are input adapters.
+func normalizeTrendEntries[T any](entries []T, keyOf func(T) string, decode func(T) T, less func(T, T) bool) []T {
 	seen := map[string]struct{}{}
-	normalized := make([]DomesticTrendWatchlistEntry, 0, len(entries))
+	normalized := make([]T, 0, len(entries))
 	for _, entry := range entries {
-		code := normalizeTrendSymbol("domestic", entry.Code)
-		if code == "" {
+		key := keyOf(entry)
+		if key == "" {
 			continue
 		}
-		if _, ok := seen[code]; ok {
-			continue
-		}
-		seen[code] = struct{}{}
-		exchange := normalizeDomesticTrendExchange(entry.Exchange)
-		// 마스터가 아는 시장이 저장값(옛 짐작 포함)보다 우선한다.
-		if marketOf != nil {
-			if m := marketOf(code); m != "" {
-				exchange = m
-			}
-		}
-		normalized = append(normalized, DomesticTrendWatchlistEntry{
-			Code:         code,
-			Name:         strings.TrimSpace(entry.Name),
-			Exchange:     exchange,
-			ExchangeName: exchangeName(exchange),
-		})
-	}
-	sort.Slice(normalized, func(i, j int) bool {
-		return normalized[i].Code < normalized[j].Code
-	})
-	return normalized
-}
-
-func normalizeOverseasTrendEntries(entries []OverseasTrendWatchlistEntry) []OverseasTrendWatchlistEntry {
-	seen := map[string]struct{}{}
-	normalized := make([]OverseasTrendWatchlistEntry, 0, len(entries))
-	for _, entry := range entries {
-		symbol := normalizeTrendSymbol("overseas", entry.Symbol)
-		exchange := strings.ToUpper(strings.TrimSpace(entry.Exchange))
-		if symbol == "" || exchange == "" {
-			continue
-		}
-		key := exchange + "|" + symbol
 		if _, ok := seen[key]; ok {
 			continue
 		}
 		seen[key] = struct{}{}
-		normalized = append(normalized, OverseasTrendWatchlistEntry{
-			Symbol:   symbol,
-			Name:     strings.TrimSpace(entry.Name),
-			Exchange: exchange,
-			Sector:   strings.TrimSpace(entry.Sector),
-		})
+		normalized = append(normalized, decode(entry))
 	}
-	sort.Slice(normalized, func(i, j int) bool {
-		if normalized[i].Exchange == normalized[j].Exchange {
-			return normalized[i].Symbol < normalized[j].Symbol
-		}
-		return normalized[i].Exchange < normalized[j].Exchange
-	})
+	sort.Slice(normalized, func(i, j int) bool { return less(normalized[i], normalized[j]) })
 	return normalized
+}
+
+func normalizeDomesticTrendEntries(entries []DomesticTrendWatchlistEntry, marketOf func(code string) string) []DomesticTrendWatchlistEntry {
+	return normalizeTrendEntries(entries,
+		func(entry DomesticTrendWatchlistEntry) string { return normalizeTrendSymbol("domestic", entry.Code) },
+		func(entry DomesticTrendWatchlistEntry) DomesticTrendWatchlistEntry {
+			code := normalizeTrendSymbol("domestic", entry.Code)
+			exchange := normalizeDomesticTrendExchange(entry.Exchange)
+			// Master identity overrides the saved value; unknown stays unknown.
+			if marketOf != nil {
+				if m := marketOf(code); m != "" {
+					exchange = m
+				}
+			}
+			return DomesticTrendWatchlistEntry{Code: code, Name: strings.TrimSpace(entry.Name), Exchange: exchange, ExchangeName: exchangeName(exchange)}
+		},
+		func(a, b DomesticTrendWatchlistEntry) bool { return a.Code < b.Code },
+	)
+}
+
+func normalizeOverseasTrendEntries(entries []OverseasTrendWatchlistEntry) []OverseasTrendWatchlistEntry {
+	return normalizeTrendEntries(entries,
+		func(entry OverseasTrendWatchlistEntry) string {
+			symbol := normalizeTrendSymbol("overseas", entry.Symbol)
+			exchange := strings.ToUpper(strings.TrimSpace(entry.Exchange))
+			if symbol == "" || exchange == "" {
+				return ""
+			}
+			return exchange + "|" + symbol
+		},
+		func(entry OverseasTrendWatchlistEntry) OverseasTrendWatchlistEntry {
+			return OverseasTrendWatchlistEntry{Symbol: normalizeTrendSymbol("overseas", entry.Symbol), Name: strings.TrimSpace(entry.Name), Exchange: strings.ToUpper(strings.TrimSpace(entry.Exchange)), Sector: strings.TrimSpace(entry.Sector)}
+		},
+		func(a, b OverseasTrendWatchlistEntry) bool {
+			if a.Exchange == b.Exchange {
+				return a.Symbol < b.Symbol
+			}
+			return a.Exchange < b.Exchange
+		},
+	)
 }
 
 // normalizeDomesticTrendExchange returns kospi/kosdaq, or "" when unknown.
