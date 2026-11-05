@@ -21,8 +21,7 @@ use super::{
 };
 
 pub(super) const WATCH_BOT_PRICE_MAX_AGE_MILLIS: i64 = 10_000;
-const KOSPI_INDEX_CODE: &str = "0001";
-const KOSDAQ_INDEX_CODE: &str = "1001";
+
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct GatewayEntryHaltSnapshot {
@@ -793,11 +792,12 @@ pub(super) async fn submit_gateway_overseas_order(
     stock: &WatchBotStock,
     side: &str,
     quantity: u64,
-    limit_price: f64,
+    submission: super::execution_policy::OrderSubmission,
 ) -> Result<Value, String> {
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
     let session = overseas_session_now(true)?;
     let exchange = overseas_order_exchange(stock)?;
+    let payload = overseas_submission_payload(stock, side, quantity, submission, session, exchange)?;
     let route = if session == "daytime" {
         "daytime-order"
     } else {
@@ -816,20 +816,7 @@ pub(super) async fn submit_gateway_overseas_order(
         .header("X-User-Id", sanitize_user_id(user_id))
         .header("X-Trade-Mode", normalize_mode_str(execution_profile))
         .header("X-Confirm-Live", "yes")
-        .json(&serde_json::json!({
-            "OVRS_EXCG_CD": exchange,
-            "PDNO": stock.code.trim().to_ascii_uppercase(),
-            "ORD_QTY": quantity.to_string(),
-            "OVRS_ORD_UNPR": format!("{limit_price:.4}"),
-            "ORD_DVSN": "00",
-            "ORD_SVR_DVSN_CD": "0",
-            "CTAC_TLNO": "",
-            "MGCO_APTM_ODNO": "",
-            "SLL_TYPE": if side.eq_ignore_ascii_case("SELL") { "00" } else { "" },
-            "ord_dv": if side.eq_ignore_ascii_case("SELL") { "sell" } else { "buy" },
-            "order_dv": if side.eq_ignore_ascii_case("SELL") { "sell" } else { "buy" },
-            "session": session,
-        }))
+        .json(&payload)
         .send()
         .await
         .map_err(|err| err.to_string())?;
@@ -851,6 +838,32 @@ pub(super) async fn submit_gateway_overseas_order(
         return Err(format!("gateway overseas order rejected: {payload}"));
     }
     Ok(parsed)
+}
+
+fn overseas_submission_payload(
+    stock: &WatchBotStock, side: &str, quantity: u64,
+    submission: super::execution_policy::OrderSubmission, session: &str, exchange: &str,
+) -> Result<Value, String> {
+    // The capability plan has already resolved market requests to the verified
+    // marketable-limit format. Never send a native market or price-zero limit.
+    if !submission.is_limit() || !submission.price.is_finite() || submission.price <= 0.0 {
+        return Err("선택한 주문 방식을 지원하지 않습니다".into());
+    }
+    let limit_price = submission.price;
+    Ok(serde_json::json!({
+            "OVRS_EXCG_CD": exchange,
+            "PDNO": stock.code.trim().to_ascii_uppercase(),
+            "ORD_QTY": quantity.to_string(),
+            "OVRS_ORD_UNPR": format!("{limit_price:.4}"),
+            "ORD_DVSN": "00",
+            "ORD_SVR_DVSN_CD": "0",
+            "CTAC_TLNO": "",
+            "MGCO_APTM_ODNO": "",
+            "SLL_TYPE": if side.eq_ignore_ascii_case("SELL") { "00" } else { "" },
+            "ord_dv": if side.eq_ignore_ascii_case("SELL") { "sell" } else { "buy" },
+            "order_dv": if side.eq_ignore_ascii_case("SELL") { "sell" } else { "buy" },
+            "session": session,
+        }))
 }
 
 /// The live order router defaults to KRX while KRX continuous/auction trading is
@@ -1021,12 +1034,9 @@ pub(super) async fn select_gateway_ls_venue(
                         && (0..=WATCH_BOT_PRICE_MAX_AGE_MILLIS).contains(&(now - b.recv_ts))
                 };
                 if fresh(&krx, "krx") && fresh(&nxt, "nxt") {
-                    super::execution_policy::choose_domestic_venue(
-                        &krx,
-                        &nxt,
+                    super::execution_policy::choose_venue(
+                        &[("KRX", &krx, krx_fee_bps), ("NXT", &nxt, nxt_fee_bps)],
                         action == "BUY",
-                        krx_fee_bps,
-                        nxt_fee_bps,
                     )
                 } else {
                     Err("orderbook not fresh".into())
@@ -1324,25 +1334,44 @@ fn extract_gateway_index_price(doc: &Value) -> Option<f64> {
         })
 }
 
+/// Same quote identities as the indices desk (and history's spx/comp/dji).
+struct PerformanceBenchmark {
+    label: &'static str,
+    code: &'static str,
+    exchanges: &'static [&'static str],
+    overseas: bool,
+}
+
+const US_BENCHMARK_EXCHANGES: &[&str] = &["NAS", "NASD", "NASDAQ", "NYS", "NYSE", "AMS", "AMEX"];
+const PERFORMANCE_BENCHMARKS: &[PerformanceBenchmark] = &[
+    PerformanceBenchmark { label: "KOSPI", code: "0001", exchanges: &["KOSPI"], overseas: false },
+    PerformanceBenchmark { label: "KOSDAQ", code: "1001", exchanges: &["KOSDAQ"], overseas: false },
+    PerformanceBenchmark { label: "S&P 500", code: "SPX", exchanges: US_BENCHMARK_EXCHANGES, overseas: true },
+    PerformanceBenchmark { label: "NASDAQ", code: "COMP", exchanges: US_BENCHMARK_EXCHANGES, overseas: true },
+    PerformanceBenchmark { label: "Dow Jones", code: ".DJI", exchanges: US_BENCHMARK_EXCHANGES, overseas: true },
+];
+
 async fn fetch_gateway_index_price(
     client: &reqwest::Client,
     gateway_base: &str,
     user_id: &str,
     mode: &str,
-    index_code: &str,
+    benchmark: &PerformanceBenchmark,
 ) -> Result<f64, String> {
-    let url = format!(
-        "{}/api/domestic-stock/quote/inquire-index-timeprice?mode={}&FID_COND_MRKT_DIV_CODE=U&FID_INPUT_HOUR_1=60&FID_INPUT_ISCD={}",
-        gateway_base.trim_end_matches('/'),
-        normalize_mode_str(mode),
-        index_code,
-    );
+    let base = gateway_base.trim_end_matches('/');
+    let url = if benchmark.overseas {
+        format!("{base}/api/overseas-stock/quote/index-quote/{}", benchmark.code)
+    } else {
+        format!("{base}/api/domestic-stock/quote/inquire-index-timeprice?mode={}&FID_COND_MRKT_DIV_CODE=U&FID_INPUT_HOUR_1=60&FID_INPUT_ISCD={}", normalize_mode_str(mode), benchmark.code)
+    };
     let parsed: Value = gateway_get_json(client, url, user_id, mode, "지수 현재가").await?;
-    extract_gateway_index_price(&parsed).ok_or_else(|| {
-        format!(
-            "gateway index price missing current value for {}",
-            index_code
-        )
+    let price = if benchmark.overseas {
+        parsed.pointer("/data/t3521OutBlock/close").and_then(parse_loose_positive_f64)
+    } else {
+        extract_gateway_index_price(&parsed)
+    };
+    price.filter(|value| value.is_finite()).ok_or_else(|| {
+        format!("gateway index price missing current value for {}", benchmark.code)
     })
 }
 
@@ -1355,30 +1384,18 @@ pub(super) async fn fetch_gateway_benchmark_prices(
     config_stocks: &[WatchBotStock],
 ) -> HashMap<String, f64> {
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::QuotesPrefilter);
-    let mut needs_kospi = false;
-    let mut needs_kosdaq = false;
-    for row in rows {
-        let exchange_name = infer_stock_exchange_name(row, config_stocks);
-        if exchange_name.eq_ignore_ascii_case("KOSPI") {
-            needs_kospi = true;
-        } else if exchange_name.eq_ignore_ascii_case("KOSDAQ") {
-            needs_kosdaq = true;
-        }
-    }
-
+    let exchanges: Vec<String> = rows.iter().flat_map(|row| {
+        let config = config_stocks.iter().find(|stock| stock.code.eq_ignore_ascii_case(&row.code));
+        [infer_stock_exchange_name(row, config_stocks),
+         if row.exchange.trim().is_empty() { config.map(|stock| stock.exchange.clone()).unwrap_or_default() } else { row.exchange.clone() }]
+    }).collect();
     let mut out = HashMap::new();
-    if needs_kospi {
-        if let Ok(price) =
-            fetch_gateway_index_price(client, gateway_base, user_id, mode, KOSPI_INDEX_CODE).await
-        {
-            out.insert("KOSPI".to_string(), price);
+    for benchmark in PERFORMANCE_BENCHMARKS {
+        if !exchanges.iter().any(|exchange| benchmark.exchanges.iter().any(|candidate| exchange.trim().eq_ignore_ascii_case(candidate))) {
+            continue;
         }
-    }
-    if needs_kosdaq {
-        if let Ok(price) =
-            fetch_gateway_index_price(client, gateway_base, user_id, mode, KOSDAQ_INDEX_CODE).await
-        {
-            out.insert("KOSDAQ".to_string(), price);
+        if let Ok(price) = fetch_gateway_index_price(client, gateway_base, user_id, mode, benchmark).await {
+            out.insert(benchmark.label.to_string(), price);
         }
     }
     out
@@ -1887,6 +1904,184 @@ mod p3j_tests {
                 .await
                 .is_err()
         );
+        server.abort();
+    }
+}
+
+#[cfg(test)]
+mod performance_benchmark_tests {
+    use super::*;
+    use axum::{extract::OriginalUri, routing::get, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn market_inputs_collect_each_benchmark_once_and_keep_missing_values_absent() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let captured = calls.clone();
+        let app = Router::new().fallback(get(move |uri: OriginalUri| {
+            let captured = captured.clone();
+            async move {
+                let path = uri.0.to_string();
+                captured.lock().unwrap().push(path.clone());
+                let value = if path.contains("inquire-index-timeprice") {
+                    serde_json::json!({"output": {"bstp_nmix_prpr": "2,500.5"}})
+                } else if path.ends_with("/SPX") {
+                    serde_json::json!({"data": {"t3521OutBlock": {"close": "5,900.25"}}})
+                } else if path.ends_with("/COMP") {
+                    serde_json::json!({"data": {"t3521OutBlock": {"close": 19000.75}}})
+                } else {
+                    serde_json::json!({"data": {"t3521OutBlock": {"close": 0}}})
+                };
+                Json(value)
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let stocks: Vec<WatchBotStock> = serde_json::from_value(serde_json::json!([
+            {"code":"005930", "exchange_name":"KOSPI"},
+            {"code":"035720", "exchange_name":"KOSDAQ"},
+            {"code":"AAPL", "exchange":"NAS"},
+            {"code":"IBM", "exchange":"NYS"}
+        ])).unwrap();
+        let rows: Vec<WatchBotStockRuntime> = stocks.iter().map(|stock| WatchBotStockRuntime {
+            code: stock.code.clone(), ..Default::default()
+        }).collect();
+        let prices = fetch_gateway_benchmark_prices(&reqwest::Client::new(), &base, "b1", "paper", &rows, &stocks).await;
+        assert_eq!(prices.len(), 4);
+        assert_eq!(prices.get("KOSPI"), Some(&2500.5));
+        assert_eq!(prices.get("KOSDAQ"), Some(&2500.5));
+        assert_eq!(prices.get("S&P 500"), Some(&5900.25));
+        assert_eq!(prices.get("NASDAQ"), Some(&19000.75));
+        assert!(!prices.contains_key("Dow Jones"));
+        let paths = calls.lock().unwrap();
+        assert_eq!(paths.len(), 5, "one quote per required identity, irrespective of stock count");
+        assert!(paths.iter().any(|path| path.ends_with("/.DJI")));
+        assert!(paths.iter().any(|path| path.contains("FID_INPUT_ISCD=0001")));
+        assert!(paths.iter().any(|path| path.contains("FID_INPUT_ISCD=1001")));
+        let mut curves = std::collections::BTreeMap::new();
+        super::super::analytics::push_benchmark_curve_points(&mut curves, &prices);
+        assert_eq!(curves.len(), 4);
+        assert_eq!(curves["S&P 500"].values().next(), Some(&5900.25));
+        server.abort();
+    }
+}
+
+#[cfg(test)]
+mod b4_tests {
+    use super::*;
+    use super::super::execution_policy::{execution_capabilities, OrderSubmission};
+
+    #[tokio::test]
+    async fn normalized_plan_matches_mock_submit_and_failed_cancel_keeps_pending() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::{Arc, Mutex};
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = sent.clone();
+        let app = Router::new()
+            .route("/api/domestic-stock/order/execute-prepared", post(move |Json(body): Json<Value>| {
+                let sink = sink.clone();
+                async move { sink.lock().unwrap().push(body); Json(serde_json::json!({"order_id":"mock"})) }
+            }))
+            .route("/api/domestic-stock/order/cancel", post(|| async {
+                Json(serde_json::json!({"success":false}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        for requested in [None, Some("market"), Some("default"), Some("limit")] {
+            let plan = OrderSubmission::build(execution_capabilities("kiwoom", WatchBotMoney::KRW), requested, 50000.0, true, 0.5).unwrap();
+            submit_gateway_live_order(&client, &base, "fixture", "prod", "005930", "fixture", "BUY", 2,
+                "kiwoom", plan.order_type(), plan.price as u64, None, 0, None, None).await.unwrap();
+            let sent = sent.lock().unwrap();
+            let wire = sent.last().unwrap();
+            assert_eq!(wire["order_type"], plan.order_type());
+            assert_eq!(wire["price"], plan.price as u64);
+        }
+        let us = execution_capabilities("ls", WatchBotMoney::USD);
+        let plan = OrderSubmission::build(us, Some("limit"), 12.3456, true, 0.5).unwrap();
+        let stock = WatchBotStock { code: "AAPL".into(), ..Default::default() };
+        let wire = overseas_submission_payload(&stock, "BUY", 2, plan, "regular", "NASD").unwrap();
+        assert_eq!(wire["ORD_DVSN"], "00");
+        assert_eq!(wire["OVRS_ORD_UNPR"], format!("{:.4}", plan.price));
+        let market = OrderSubmission::build(execution_capabilities("kis", WatchBotMoney::KRW), None, 100.0, true, 0.5).unwrap();
+        assert!(overseas_submission_payload(&stock, "BUY", 2, market, "regular", "NASD").is_err());
+        assert!(cancel_gateway_broker_stop(&client, &base, "fixture", "prod", "kiwoom", "mock", "005930", 2, "").await.is_err());
+        assert_eq!(sent.lock().unwrap().len(), 4);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stored_market_requests_and_protective_exit_keep_legacy_overseas_payload() {
+        use axum::{routing::post, Json, Router};
+        use super::super::execution_types::OrderDecision;
+        use crate::kis_rest::Side;
+        use std::sync::{Arc, Mutex};
+
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = sent.clone();
+        let app = Router::new().route("/order", post(move |Json(body): Json<Value>| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(body);
+                Json(serde_json::json!({"order_id":"mock"}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/order", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        for requested in [Some("market"), None, Some("default")] {
+            // Deserialize saved jobs too: evaluation does not normalize them
+            // through the upsert API. None exercises serde's missing default.
+            let mut stored = serde_json::json!({
+                "id":"fixture", "name":"fixture", "strategy_name":"fixture",
+                "execution_provider":"ls", "protective_stop_price":13.0,
+                "stocks":[{"code":"AAPL","exchange":"NAS"}],
+            });
+            if let Some(requested) = requested {
+                stored["order_price_type"] = requested.into();
+            }
+            let config: WatchBotJobConfig = serde_json::from_value(stored).unwrap();
+            let capabilities = execution_capabilities(&config.execution_provider, WatchBotMoney::USD);
+            capabilities.validate_policy(&config.execution_policy).unwrap();
+            let reason = super::super::execution_quality::protective_exit_reason(
+                2, 12.3456, config.protective_stop_price, None,
+            );
+            assert!(reason.is_some());
+            let exit = super::super::evaluation::protection_order_decision(
+                &WatchBotStockRuntime::default(), &[], OrderDecision::None, "",
+                &Default::default(), None, 2, true, false, reason, None,
+            );
+            let OrderDecision::Ready { side: Side::Sell, quantity, signal_label: "PROTECTIVE_SELL", .. } = exit else {
+                panic!("protective exit must remain ready");
+            };
+            for (side, quantity, expected_price) in [("BUY", 2, "12.4074"), ("SELL", quantity, "12.2838")] {
+                let plan = OrderSubmission::build(capabilities, config.order_price_type.as_deref(),
+                    12.3456, side == "BUY", config.limit_slippage_cap_pct.unwrap_or(0.5)).unwrap();
+                assert_eq!(plan.order_type(), "limit");
+                let payload = overseas_submission_payload(&config.stocks[0], side, quantity, plan, "regular", "NASD").unwrap();
+                // Frozen payload from the pre-233f5f9a marketable-limit behavior.
+                let expected = serde_json::json!({
+                    "OVRS_EXCG_CD":"NASD", "PDNO":"AAPL", "ORD_QTY":"2",
+                    "OVRS_ORD_UNPR":expected_price, "ORD_DVSN":"00",
+                    "ORD_SVR_DVSN_CD":"0", "CTAC_TLNO":"", "MGCO_APTM_ODNO":"",
+                    "SLL_TYPE":if side == "SELL" {"00"} else {""},
+                    "ord_dv":if side == "SELL" {"sell"} else {"buy"},
+                    "order_dv":if side == "SELL" {"sell"} else {"buy"}, "session":"regular",
+                });
+                assert_eq!(payload, expected);
+                // Exercise the production payload's JSON wire boundary against
+                // loopback only, independent of today's live session clock.
+                client.post(&url).json(&payload).send().await.unwrap().error_for_status().unwrap();
+                assert_eq!(sent.lock().unwrap().last(), Some(&expected));
+            }
+        }
+        assert_eq!(sent.lock().unwrap().len(), 6);
+        assert!(OrderSubmission::build(execution_capabilities("ls", WatchBotMoney::USD),
+            Some("limit"), f64::NAN, false, 0.5).is_err());
+        assert_eq!(sent.lock().unwrap().len(), 6, "missing limit price cannot submit a market fallback");
         server.abort();
     }
 }

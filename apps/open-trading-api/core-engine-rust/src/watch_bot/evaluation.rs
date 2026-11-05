@@ -404,6 +404,7 @@ impl WatchBotManager {
 
         let execution_provider = snapshot.config.execution_provider.clone();
         let execution_profile = snapshot.config.execution_profile.clone();
+        let execution_capabilities = super::execution_policy::execution_capabilities(&execution_provider, money);
         // 모의 프로필은 제거됐다 — 어떤 프로필이 와도 실전 모드다.
         let execution_mode_enum = Mode::Prod;
         let execution_account =
@@ -775,11 +776,11 @@ impl WatchBotManager {
                 Utc::now().timestamp(),
             );
             if !timeout_cancellations.is_empty() {
-                if money.is_us() {
+                if execution_capabilities.cancel == super::execution_policy::OrderAdapter::Unsupported {
                     set_runtime_checkpoint(
                         &mut updated.runtime,
                         "limit_timeout_capability_blocked",
-                        "해외 주문 취소 미지원 · 시간 초과 처리 중단",
+                        "시간 초과 주문 취소를 지원하지 않습니다",
                     );
                     self.persist_job_update(
                         &state.data_root,
@@ -792,12 +793,12 @@ impl WatchBotManager {
                     )
                     .await?;
                     return Err(
-                        "해외 정정 주문 미지원 · 시간 초과 주문 처리 불가"
+                        "시간 초과 주문 취소를 지원하지 않습니다"
                             .to_string(),
                     );
                 }
                 for cancellation in timeout_cancellations {
-                    if execution_provider == "kis" {
+                    let confirmed = if execution_capabilities.cancel == super::execution_policy::OrderAdapter::KisDomestic {
                         n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds).await?;
                         let creds = kis_creds.as_ref().ok_or_else(|| {
                             "한국투자증권 인증 정보가 없어 시간 초과 주문을 취소하지 못했습니다".to_string()
@@ -820,7 +821,7 @@ impl WatchBotManager {
                             &cancellation.order_id,
                             &cancellation.broker_org_no,
                         )
-                        .await?;
+                        .await
                     } else {
                         cancel_gateway_broker_stop(
                             &state.http,
@@ -833,12 +834,13 @@ impl WatchBotManager {
                             cancellation.remaining_quantity,
                             &cancellation.broker_org_no,
                         )
-                        .await?;
-                    }
-                    super::execution_policy::commit_timeout_cancellation(
+                        .await
+                    };
+                    super::execution_policy::complete_timeout_cancellation(
                         &mut updated.fills,
                         &mut updated.execution_plans,
                         &cancellation,
+                        confirmed,
                     )?;
                     push_event(
                         &mut updated.events,
@@ -2950,7 +2952,7 @@ impl WatchBotManager {
 
                 if matches!(candidate.side, Side::Buy) {
                     let now_ts = chrono::Utc::now().timestamp();
-                    if !money.is_us()
+                    if execution_capabilities.venue_candidates.len() >= 2
                         && execution_provider != "ls"
                         && updated.config.execution_policy.venue_routing.as_deref()
                             == Some("best_explicit")
@@ -3030,12 +3032,10 @@ impl WatchBotManager {
                             remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
                             continue;
                         };
-                        let choice = super::execution_policy::choose_domestic_venue(
-                            &krx,
-                            &nxt,
+                        let choice = super::execution_policy::choose_venue(
+                            &[(execution_capabilities.venue_candidates[0], &krx, krx_fee_bps),
+                              (execution_capabilities.venue_candidates[1], &nxt, nxt_fee_bps)],
                             true,
-                            krx_fee_bps,
-                            nxt_fee_bps,
                         )?;
                         let selected = if choice.0 == "KRX" { &krx } else { &nxt };
                         execution_visible_depth = selected
@@ -3130,6 +3130,19 @@ impl WatchBotManager {
                 } else {
                     "SELL"
                 };
+                let submission = execution_capabilities.validate_policy(&updated.config.execution_policy)
+                    .and_then(|()| super::execution_policy::OrderSubmission::build(
+                        execution_capabilities, updated.config.order_price_type.as_deref(),
+                        candidate.market_price, matches!(candidate.side, Side::Buy),
+                        updated.config.limit_slippage_cap_pct.unwrap_or(0.5),
+                    ));
+                let submission = match submission {
+                    Ok(plan) => plan,
+                    Err(reason) => {
+                        record_blocked_attempt(row, candidate.signal_label, "order_capability_blocked", &reason);
+                        continue;
+                    }
+                };
                 match super::execution_policy::prepare_slice(
                     &mut updated.execution_plans,
                     &updated.config.execution_policy,
@@ -3155,26 +3168,8 @@ impl WatchBotManager {
                         plan.venue_evidence = Some(evidence.clone());
                     }
                 }
-                // B1: market (default) vs slippage-capped marketable limit. A limit is
-                // priced through the market by at most the configured cap so it fills
-                // promptly but never worse than the cap; a 0 limit falls back to market.
-                let use_limit = updated.config.order_price_type.as_deref() == Some("limit");
-                let limit_price = if money.is_us() {
-                    super::execution_quality::overseas_marketable_limit_price(
-                        candidate.market_price,
-                        matches!(candidate.side, Side::Buy),
-                        updated.config.limit_slippage_cap_pct.unwrap_or(0.5),
-                    )
-                } else if use_limit {
-                    super::execution_quality::marketable_limit_price(
-                        candidate.market_price.round().max(1.0) as u64,
-                        matches!(candidate.side, Side::Buy),
-                        updated.config.limit_slippage_cap_pct.unwrap_or(0.5),
-                    ) as f64
-                } else {
-                    0.0
-                };
-                let order_is_limit = (use_limit || money.is_us()) && limit_price > 0.0;
+                let limit_price = submission.price;
+                let order_is_limit = submission.is_limit();
                 // B6: refuse a live limit order priced off a stale fallback quote.
                 if let Some(reason) = super::execution_quality::stale_quote_block_reason(
                     updated.config.dry_run,
@@ -3424,7 +3419,7 @@ impl WatchBotManager {
                     &execution_profile,
                     &execution_account,
                     &candidate.signal_key,
-                    if order_is_limit { "limit" } else { "market" },
+                    submission.order_type(),
                     explicit_domestic_venue
                         .as_ref()
                         .map(|choice| choice.0.as_str()),
@@ -3471,7 +3466,7 @@ impl WatchBotManager {
                 super::protect_ledger::copy_runtime_projection(&mut updated, row);
                 ownership::compact_fill_history(&mut updated);
                 let _transport_stage = enter(Stage::OrderTransport);
-                let live_order = if money.is_us() {
+                let live_order = if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
                     submit_gateway_overseas_order(
                         &state.http,
                         &state.gateway_internal_url,
@@ -3483,10 +3478,10 @@ impl WatchBotManager {
                             .ok_or_else(|| "미장 주문 사전검증 결과가 없습니다".to_string())?,
                         action,
                         quantity,
-                        limit_price,
+                        submission,
                     )
                     .await
-                } else if execution_provider != "kis" {
+                } else if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayDomestic {
                     submit_gateway_live_order(
                         &state.http,
                         &state.gateway_internal_url,
@@ -3497,7 +3492,7 @@ impl WatchBotManager {
                         action,
                         quantity,
                         &execution_provider,
-                        if order_is_limit { "limit" } else { "market" },
+                        submission.order_type(),
                         if order_is_limit {
                             limit_price.round().max(1.0) as u64
                         } else {

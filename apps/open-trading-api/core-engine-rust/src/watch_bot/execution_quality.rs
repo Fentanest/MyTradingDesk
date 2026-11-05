@@ -29,61 +29,45 @@ pub(super) fn krx_tick_size(price: u64) -> u64 {
     }
 }
 
-/// Round `price` onto a valid KRX tick. `up = true` ceils, otherwise floors.
-pub(super) fn round_to_krx_tick(price: u64, up: bool) -> u64 {
-    if price == 0 {
-        return 0;
-    }
-    let tick = krx_tick_size(price);
-    if tick <= 1 {
-        return price;
-    }
-    if up {
-        // ceil to the next tick multiple
-        ((price + tick - 1) / tick) * tick
-    } else {
-        (price / tick) * tick
-    }
+/// Price formats are adapter inputs, not separate pricing algorithms.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum PriceTick {
+    Krx,
+    Fixed(u64),
 }
 
-/// Slippage-capped marketable-limit price.
-///
-/// BUY is priced up to `cap_pct` above the market and rounded *up* to a tick, so
-/// it crosses the spread to fill but never above `market * (1 + cap)`. SELL is
-/// priced `cap_pct` below and rounded *down*. `cap_pct <= 0` prices at the market
-/// (still rounded toward the fill side). Returns 0 only when `market_price` is 0.
-pub(super) fn marketable_limit_price(market_price: u64, is_buy: bool, cap_pct: f64) -> u64 {
-    if market_price == 0 {
-        return 0;
-    }
-    let cap = if cap_pct.is_finite() {
-        cap_pct.clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-    let factor = if is_buy {
-        1.0 + cap / 100.0
-    } else {
-        (1.0 - cap / 100.0).max(0.0)
-    };
-    let raw = (market_price as f64 * factor).round();
-    let raw = if raw.is_finite() && raw >= 1.0 {
-        raw as u64
-    } else {
-        market_price
-    };
-    // Round toward the side that still fills: BUY up (pay a touch more, capped),
-    // SELL down (accept a touch less, capped).
-    round_to_krx_tick(raw, is_buy).max(1)
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PriceRules {
+    pub scale: u64,
+    pub tick: PriceTick,
+    pub round_reference: bool,
+    pub max_price: f64,
 }
 
-/// US marketable-limit price without applying KRX tick bands. Four decimals is
-/// the watch-bot ledger boundary and avoids whole-dollar rounding for low-priced
-/// US equities. The broker remains the authority on the symbol's valid tick.
-pub(super) fn overseas_marketable_limit_price(
+impl PriceRules {
+    pub const KRW: Self = Self {
+        scale: 1,
+        tick: PriceTick::Krx,
+        round_reference: true,
+        max_price: u64::MAX as f64,
+    };
+    // Preserve the existing gateway's four-decimal boundary. The broker still
+    // validates a symbol's tick; this is not a claim about every US equity tick.
+    pub const USD: Self = Self {
+        scale: 10_000,
+        tick: PriceTick::Fixed(1),
+        round_reference: false,
+        max_price: 999_999_999.0,
+    };
+}
+
+/// Shared cap/factor/rounding flow. Directional tick rounding preserves the
+/// existing pricing convention (a tick can extend beyond the percentage cap).
+pub(super) fn execution_limit_price(
     market_price: f64,
     is_buy: bool,
     cap_pct: f64,
+    rules: PriceRules,
 ) -> f64 {
     if !market_price.is_finite() || market_price <= 0.0 {
         return 0.0;
@@ -98,13 +82,38 @@ pub(super) fn overseas_marketable_limit_price(
     } else {
         (1.0 - cap / 100.0).max(0.0)
     };
-    let scaled = market_price * factor * 10_000.0;
-    let rounded = if is_buy {
-        scaled.ceil()
+    let reference = if rules.round_reference {
+        market_price.round().max(1.0)
     } else {
-        scaled.floor()
+        market_price
     };
-    (rounded.max(1.0) / 10_000.0).min(999_999_999.0)
+    let scaled = reference * factor * rules.scale as f64;
+    let raw = if rules.round_reference {
+        if scaled.is_finite() && scaled.round() >= 1.0 {
+            scaled.round()
+        } else {
+            reference
+        }
+    } else {
+        scaled
+    };
+    let tick = match rules.tick {
+        PriceTick::Krx => krx_tick_size(raw as u64),
+        PriceTick::Fixed(tick) => tick,
+    } as f64;
+    let units = raw / tick;
+    let rounded = if is_buy { units.ceil() } else { units.floor() };
+    ((rounded * tick).max(1.0) / rules.scale as f64).min(rules.max_price)
+}
+
+#[cfg(test)]
+fn marketable_limit_price(price: u64, buy: bool, cap: f64) -> u64 {
+    execution_limit_price(price as f64, buy, cap, PriceRules::KRW) as u64
+}
+
+#[cfg(test)]
+fn overseas_marketable_limit_price(price: f64, buy: bool, cap: f64) -> f64 {
+    execution_limit_price(price, buy, cap, PriceRules::USD)
 }
 
 /// B6 — data-freshness gate. A LIVE *limit* order must price against a real
@@ -281,7 +290,8 @@ pub(super) fn protective_exit_reason(
         protective_stop_price: stop_price,
         protective_take_profit_price: take_profit_price,
         ..Default::default()
-    }.priority_exit(holding_qty.min(i64::MAX as u64) as i64, market_price, None)
+    }
+    .priority_exit(holding_qty.min(i64::MAX as u64) as i64, market_price, None)
 }
 
 #[cfg(test)]
@@ -407,13 +417,13 @@ mod tests {
     #[test]
     fn round_to_tick_ceils_and_floors() {
         // 50,123 → tick 100: up 50,200 / down 50,100.
-        assert_eq!(round_to_krx_tick(50_123, true), 50_200);
-        assert_eq!(round_to_krx_tick(50_123, false), 50_100);
+        assert_eq!(marketable_limit_price(50_123, true, 0.0), 50_200);
+        assert_eq!(marketable_limit_price(50_123, false, 0.0), 50_100);
         // On-tick value is unchanged either way.
-        assert_eq!(round_to_krx_tick(50_000, true), 50_000);
-        assert_eq!(round_to_krx_tick(50_000, false), 50_000);
+        assert_eq!(marketable_limit_price(50_000, true, 0.0), 50_000);
+        assert_eq!(marketable_limit_price(50_000, false, 0.0), 50_000);
         // Sub-2,000 has a 1원 tick → unchanged.
-        assert_eq!(round_to_krx_tick(1_234, true), 1_234);
+        assert_eq!(marketable_limit_price(1_234, true, 0.0), 1_234);
     }
 
     #[test]

@@ -1,5 +1,171 @@
 use super::{GatewayOrderbook, WatchBotExecutionPlan, WatchBotExecutionPolicy};
 
+use super::execution_quality::{execution_limit_price, PriceRules};
+use super::market::{WatchBotMarket, WatchBotMoney};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OrderAdapter {
+    KisDomestic,
+    GatewayDomestic,
+    GatewayOverseas,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarketOrderExecution {
+    Native,
+    MarketableLimit,
+    Unsupported,
+}
+
+/// Verified watch-bot integration capability, not the broker's full catalogue.
+/// Evidence: gateway.rs submit/cancel adapters; kis_rest.rs submit/cancel;
+/// api-gateway-go/handlers/overseas_broker.go prepareOverseasCall.
+/// The overseas watch-bot sender currently encodes ORD_DVSN=00 only. Its
+/// market requests retain the existing marketable-limit implementation. Its
+/// domestic cancel adapter cannot cancel overseas orders. Do not enable those
+/// axes merely because a broker catalogue contains a related TR.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ExecutionCapabilities {
+    pub submit: OrderAdapter,
+    pub cancel: OrderAdapter,
+    pub market_order: MarketOrderExecution,
+    pub limit_order: bool,
+    pub slicing: bool,
+    pub venue_candidates: &'static [&'static str],
+    pub prices: PriceRules,
+}
+
+pub(super) fn execution_capabilities(
+    provider: &str,
+    money: WatchBotMoney,
+) -> ExecutionCapabilities {
+    use OrderAdapter::*;
+    // Market/provider differences are inputs to the common plan/lifetime flow.
+    let (submit, cancel, market_order, limit_order, slicing, venues, prices) =
+        match (money.market, provider) {
+            (WatchBotMarket::Domestic, "kis") => (
+                KisDomestic,
+                KisDomestic,
+                MarketOrderExecution::Native,
+                true,
+                true,
+                &["KRX", "NXT"][..],
+                PriceRules::KRW,
+            ),
+            (WatchBotMarket::Domestic, "ls" | "kiwoom" | "toss") => (
+                GatewayDomestic,
+                GatewayDomestic,
+                MarketOrderExecution::Native,
+                true,
+                true,
+                &["KRX", "NXT"][..],
+                PriceRules::KRW,
+            ),
+            (WatchBotMarket::UnitedStates, "kis" | "ls" | "kiwoom" | "toss") => (
+                GatewayOverseas,
+                Unsupported,
+                MarketOrderExecution::MarketableLimit,
+                true,
+                false,
+                &[][..],
+                PriceRules::USD,
+            ),
+            _ => (
+                Unsupported,
+                Unsupported,
+                MarketOrderExecution::Unsupported,
+                false,
+                false,
+                &[][..],
+                PriceRules::KRW,
+            ),
+        };
+    ExecutionCapabilities {
+        submit,
+        cancel,
+        market_order,
+        limit_order,
+        slicing,
+        venue_candidates: venues,
+        prices,
+    }
+}
+
+impl ExecutionCapabilities {
+    pub fn validate_policy(self, policy: &WatchBotExecutionPolicy) -> Result<(), String> {
+        if policy.slicing_mode.is_some() && !self.slicing {
+            return Err("선택한 증권사는 분할 주문을 지원하지 않습니다".into());
+        }
+        if policy.limit_timeout_seconds.is_some() && self.cancel == OrderAdapter::Unsupported {
+            return Err("선택한 증권사는 시간 초과 주문 취소를 지원하지 않습니다".into());
+        }
+        if policy.venue_routing.as_deref() == Some("best_explicit")
+            && self.venue_candidates.len() < 2
+        {
+            return Err("선택한 증권사는 거래소 비교 주문을 지원하지 않습니다".into());
+        }
+        Ok(())
+    }
+
+    pub fn validate_order_type(self, requested: Option<&str>) -> Result<(), String> {
+        let supported = if requested == Some("limit") {
+            self.limit_order
+        } else {
+            self.market_order != MarketOrderExecution::Unsupported
+        };
+        if !supported {
+            return Err(
+                "선택한 주문 방식을 지원하지 않습니다. 주문 방식을 다시 선택해 주세요".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// One submission plan supplies both the durable intent and wire adapter.
+/// Market requests use the provider's verified execution format. A marketable
+/// limit still requires a valid price; it never falls back to a native market.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OrderSubmission {
+    limit: bool,
+    pub price: f64,
+}
+
+impl OrderSubmission {
+    pub fn build(
+        capabilities: ExecutionCapabilities,
+        requested: Option<&str>,
+        market_price: f64,
+        buy: bool,
+        cap: f64,
+    ) -> Result<Self, String> {
+        capabilities.validate_order_type(requested)?;
+        let limit = requested == Some("limit")
+            || capabilities.market_order == MarketOrderExecution::MarketableLimit;
+        let price = if limit {
+            execution_limit_price(market_price, buy, cap, capabilities.prices)
+        } else {
+            0.0
+        };
+        if limit && (!price.is_finite() || price <= 0.0) {
+            return Err("지정가를 확인할 수 없어 주문하지 않았습니다".into());
+        }
+        Ok(Self { limit, price })
+    }
+
+    pub fn is_limit(self) -> bool {
+        self.limit
+    }
+    pub fn order_type(self) -> &'static str {
+        if self.limit {
+            "limit"
+        } else {
+            "market"
+        }
+    }
+}
+
 pub(super) enum SliceGate {
     Wait,
     Ready(u64),
@@ -68,6 +234,16 @@ pub(super) fn timed_out_limit_orders(
             })
         })
         .collect()
+}
+
+pub(super) fn complete_timeout_cancellation(
+    fills: &mut [super::WatchBotFill],
+    plans: &mut Vec<WatchBotExecutionPlan>,
+    cancellation: &TimeoutCancellation,
+    confirmed: Result<(), String>,
+) -> Result<(), String> {
+    confirmed?;
+    commit_timeout_cancellation(fills, plans, cancellation)
 }
 
 pub(super) fn commit_timeout_cancellation(
@@ -217,38 +393,147 @@ fn best_price(book: &GatewayOrderbook, buy: bool) -> Option<f64> {
         .find(|price| price.is_finite() && *price > 0.0)
 }
 
-pub(super) fn choose_domestic_venue(
-    krx: &GatewayOrderbook,
-    nxt: &GatewayOrderbook,
+pub(super) fn choose_venue(
+    candidates: &[(&str, &GatewayOrderbook, f64)],
     buy: bool,
-    krx_fee_bps: f64,
-    nxt_fee_bps: f64,
 ) -> Result<(String, String), String> {
-    let krx_price = best_price(krx, buy).ok_or_else(|| "KRX 호가를 확인하지 못했습니다".to_string())?;
-    let nxt_price = best_price(nxt, buy).ok_or_else(|| "NXT 호가를 확인하지 못했습니다".to_string())?;
-    let adjusted = |price: f64, fee_bps: f64| {
-        if buy {
-            price * (1.0 + fee_bps / 10_000.0)
-        } else {
-            price * (1.0 - fee_bps / 10_000.0)
+    if candidates.len() < 2 {
+        return Err("거래소별 호가를 확인하지 못했습니다".into());
+    }
+    let mut best: Option<(&str, f64)> = None;
+    let mut evidence = Vec::new();
+    for &(venue, book, fee_bps) in candidates {
+        let price =
+            best_price(book, buy).ok_or_else(|| format!("{venue} 호가를 확인하지 못했습니다"))?;
+        let adjusted = price
+            * (1.0
+                + if buy {
+                    fee_bps.max(0.0)
+                } else {
+                    -fee_bps.max(0.0)
+                } / 10_000.0);
+        if best.is_none_or(|(_, value)| {
+            if buy {
+                adjusted < value
+            } else {
+                adjusted > value
+            }
+        }) {
+            best = Some((venue, adjusted));
         }
-    };
-    let krx_cost = adjusted(krx_price, krx_fee_bps.max(0.0));
-    let nxt_cost = adjusted(nxt_price, nxt_fee_bps.max(0.0));
-    let venue = if (buy && krx_cost <= nxt_cost) || (!buy && krx_cost >= nxt_cost) {
-        "KRX"
-    } else {
-        "NXT"
-    };
+        evidence.push(format!("{venue} 가격 {price:.4} 수수료 {fee_bps:.3}bp"));
+    }
     Ok((
-        venue.to_string(),
-        format!("KRX 가격 {krx_price:.4} 수수료 {krx_fee_bps:.3}bp · NXT 가격 {nxt_price:.4} 수수료 {nxt_fee_bps:.3}bp · {}", if buy { "매수" } else { "매도" }),
+        best.unwrap().0.to_string(),
+        format!(
+            "{} · {}",
+            evidence.join(" · "),
+            if buy { "매수" } else { "매도" }
+        ),
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_inputs_preserve_unverified_axes_and_explicit_order_choice() {
+        let kr = execution_capabilities("kis", WatchBotMoney::KRW);
+        let us = execution_capabilities("ls", WatchBotMoney::USD);
+        let advanced = [
+            WatchBotExecutionPolicy {
+                slicing_mode: Some("twap".into()),
+                ..Default::default()
+            },
+            WatchBotExecutionPolicy {
+                limit_timeout_seconds: Some(30),
+                ..Default::default()
+            },
+            WatchBotExecutionPolicy {
+                venue_routing: Some("best_explicit".into()),
+                ..Default::default()
+            },
+        ];
+        for policy in advanced {
+            assert!(kr.validate_policy(&policy).is_ok());
+            assert!(us.validate_policy(&policy).is_err());
+        }
+        let market = OrderSubmission::build(kr, None, 100.0, true, 0.5).unwrap();
+        assert_eq!(market.order_type(), "market");
+        assert_eq!(market.price, 0.0);
+        let marketable = OrderSubmission::build(us, None, 12.3456, true, 0.5).unwrap();
+        assert_eq!(marketable.order_type(), "limit");
+        assert!((marketable.price - 12.4074).abs() < 1e-9);
+        let limit = OrderSubmission::build(us, Some("limit"), 12.3456, true, 0.5).unwrap();
+        assert_eq!(limit.order_type(), "limit");
+        assert!((limit.price - 12.4074).abs() < 1e-9);
+        assert!(OrderSubmission::build(us, Some("limit"), f64::NAN, true, 0.5).is_err());
+        assert!(OrderSubmission::build(us, None, 0.0, false, 0.5).is_err());
+        assert!(execution_capabilities("unknown", WatchBotMoney::USD)
+            .validate_order_type(Some("limit"))
+            .is_err());
+    }
+
+    #[test]
+    fn same_slice_and_timeout_state_machine_accepts_both_symbol_formats() {
+        let policy = WatchBotExecutionPolicy {
+            slicing_mode: Some("twap".into()),
+            slice_count: Some(2),
+            limit_timeout_seconds: Some(30),
+            ..Default::default()
+        };
+        for (money, symbol) in [(WatchBotMoney::KRW, "005930"), (WatchBotMoney::USD, "AAPL")] {
+            // A mock integration supplies supported axes. This does NOT enable
+            // the unverified overseas production capability row.
+            let mock = ExecutionCapabilities {
+                slicing: true,
+                cancel: OrderAdapter::GatewayDomestic,
+                ..execution_capabilities("ls", money)
+            };
+            mock.validate_policy(&policy).unwrap();
+            let mut plans = Vec::new();
+            assert!(matches!(
+                prepare_slice(&mut plans, &policy, "s", symbol, "BUY", 10, 20, 0).unwrap(),
+                SliceGate::Ready(5)
+            ));
+            commit_slice(&mut plans, "s", 5, "1970-01-01T00:00:00+00:00");
+            assert!(matches!(
+                prepare_slice(&mut plans, &policy, "s", symbol, "BUY", 10, 20, 10).unwrap(),
+                SliceGate::Wait
+            ));
+            let fill = super::super::WatchBotFill {
+                id: "f".into(),
+                stock_code: symbol.into(),
+                signal_key: Some("s".into()),
+                timestamp: "1970-01-01T00:00:00+00:00".into(),
+                order_id: Some("o".into()),
+                order_type: Some("limit".into()),
+                remaining_quantity: Some(5),
+                reconciliation_status: Some("submitted".into()),
+                ..Default::default()
+            };
+            assert!(timed_out_limit_orders(&[fill.clone()], &policy, 29).is_empty());
+            let cancellation = timed_out_limit_orders(&[fill.clone()], &policy, 30).remove(0);
+            let mut fills = vec![fill];
+            let before = serde_json::to_value((&fills, &plans)).unwrap();
+            assert!(complete_timeout_cancellation(
+                &mut fills,
+                &mut plans,
+                &cancellation,
+                Err("mock cancel unknown".into())
+            )
+            .is_err());
+            assert_eq!(
+                serde_json::to_value((&fills, &plans)).unwrap(),
+                before,
+                "pending lock and slice state survive failure"
+            );
+            complete_timeout_cancellation(&mut fills, &mut plans, &cancellation, Ok(())).unwrap();
+            assert_eq!(fills[0].remaining_quantity, Some(0));
+            assert_eq!(fills[0].reconciliation_status.as_deref(), Some("cancelled"));
+        }
+    }
 
     #[test]
     fn slices_are_deterministic_persistent_and_participation_bounded() {
@@ -286,10 +571,18 @@ mod tests {
             bid_prices: vec![99.2],
             ..GatewayOrderbook::default()
         };
-        let (venue, evidence) = choose_domestic_venue(&krx, &nxt, true, 0.0, 0.0).unwrap();
+        let (venue, evidence) =
+            choose_venue(&[("KRX", &krx, 0.0), ("NXT", &nxt, 0.0)], true).unwrap();
         assert_eq!(venue, "NXT");
         assert!(evidence.contains("KRX 가격 100.0000"));
-        assert!(choose_domestic_venue(&krx, &GatewayOrderbook::default(), true, 0.0, 0.0).is_err());
+        assert!(choose_venue(
+            &[
+                ("KRX", &krx, 0.0),
+                ("NXT", &GatewayOrderbook::default(), 0.0)
+            ],
+            true
+        )
+        .is_err());
     }
 
     #[test]

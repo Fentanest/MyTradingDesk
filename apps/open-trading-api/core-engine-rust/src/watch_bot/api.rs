@@ -843,13 +843,10 @@ pub(super) fn normalize_upsert_request(
     for fee in [&mut policy.krx_fee_bps, &mut policy.nxt_fee_bps] {
         *fee = (*fee).filter(|value| value.is_finite() && *value >= 0.0);
     }
-    if money.is_us()
-        && (policy.slicing_mode.is_some()
-            || policy.limit_timeout_seconds.is_some()
-            || policy.venue_routing.as_deref() == Some("best_explicit"))
-    {
-        return Err("미장 고급 주문 방식 미지원".to_string());
-    }
+    request.execution_provider = normalize_execution_provider(&request.execution_provider);
+    let capabilities = super::execution_policy::execution_capabilities(&request.execution_provider, money);
+    capabilities.validate_policy(policy)?;
+    capabilities.validate_order_type(request.order_price_type.as_deref())?;
     request.paper_starting_cash = request.paper_starting_cash.max(1);
     // AU-W-COST: only user-entered rates are stored; None = official schedule.
     for rate in [&mut request.commission_rate_pct, &mut request.tax_rate_pct, &mut request.slippage_rate_pct] {
@@ -1220,5 +1217,30 @@ mod swp4f1_tests {
         rows[0].venue.clear();
         assert_eq!(pick(&[], &rows).unwrap_err(), "원주문 거래소 확인 실패");
         assert_eq!(pick(&[Some("KRX".into())], &rows).unwrap().as_deref(), Some("KRX"));
+    }
+}
+
+#[cfg(test)]
+mod b4_tests {
+    use super::*;
+
+    #[test]
+    fn request_admission_uses_capability_without_changing_order_choice() {
+        for (symbol, exchange, session, provider) in [("005930", "kospi", "J", "kis"), ("AAPL", "NAS", "regular", "ls")] {
+            for requested in [Some("market"), None, Some("default"), Some("limit")] {
+                let mut value = serde_json::json!({
+                    "name":"fixture", "strategy_name":"fixture", "strategy_id":"fixture",
+                    "stocks":[{"code":symbol,"exchange":exchange}], "market_session":session,
+                    "execution_provider":provider,
+                });
+                if let Some(requested) = requested {
+                    value["order_price_type"] = requested.into();
+                }
+                let mut request: UpsertWatchBotJobRequest = serde_json::from_value(value).unwrap();
+                let result = normalize_upsert_request(&mut request, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+                assert!(result.is_ok(), "{symbol} {requested:?}: {result:?}");
+                assert_eq!(request.order_price_type.as_deref(), if requested == Some("limit") { Some("limit") } else { None });
+            }
+        }
     }
 }
