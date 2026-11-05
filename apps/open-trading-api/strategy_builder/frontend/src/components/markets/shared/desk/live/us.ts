@@ -9,7 +9,7 @@ import {
   createAgentFetcher,
   createContextFetchers,
   createNoticeStream,
-  mapRecordedTrendHistory,
+  fetchRecordedTrendHistory,
   fetchTechnicalPatch,
   fetchDeskAccount,
   fetchDeskOrders,
@@ -968,14 +968,6 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   if (!minuteSeries.deskChart || minuteSeries.deskChart.state !== "available") {
     notes.push("분봉 확인 필요");
   }
-  if (minuteSeries.bars.length === 0) {
-    // **실패가 아니라 사실이다** — "이 세션엔 체결이 없었다". 예외로 올리면
-    // 훅이 status 만 바꾸고 `overlay.intraday` 는 그대로 두므로, 직전 세션 곡선이
-    // 새 탭 라벨 아래 그대로 남는다(규칙 12 세션 혼입). 빈 계열을 실어 화면이
-    // 실제로 비게 하고 사유만 남긴다 — `fetchCandles` 의 emptyCandlePatch 와 같은 규약.
-    return buildTodaySeriesPatch({points: [], evidence: minuteSeries.intradayEvidence,
-      partialNote: [`전 세션 3분봉 0봉 (${sessionCountsNote(minuteSeries.bars)})`, ...notes].join(" · ")});
-  }
 
   // Server-fixed trading-date response is already bounded by days=1. Keep the
   // complete all-session chronology; a browser row cap would silently remove
@@ -1006,17 +998,20 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     };
   });
   const tradingDate = minuteSeries.deskChart?.authority.trading_date ?? recent[recent.length - 1]?.tradingDate ?? "";
-  const prevClose = dailySeries ? prevTradingClose(dailySeries.bars, tradingDate) : null;
-  if (!(typeof prevClose === "number" && prevClose > 0)) {
+  const prevClose = recent.length > 0 && dailySeries ? prevTradingClose(dailySeries.bars, tradingDate) : null;
+  if (recent.length > 0 && !(typeof prevClose === "number" && prevClose > 0)) {
     notes.push("전일종가 미수신 — 기준선 표시 안 함");
   }
   return buildTodaySeriesPatch({points, evidence: minuteSeries.intradayEvidence, prevClose, vwapDigits: 2,
-    today: minuteSeries.deskChart?.range
+    today: recent.length > 0 && minuteSeries.deskChart?.range
       ? {startTs: minuteSeries.deskChart.range.fromTs, endTs: minuteSeries.deskChart.range.toTs,
           asOf: new Date(minuteSeries.deskChart.asOf * 1_000).toISOString(), tradingDate,
           coverage: "unavailable", status: minuteSeries.deskChart.reason}
       : null,
-    partialNote: notes.join(" · ")});
+    // Empty success uses the same reset/VWAP pipeline as a populated response.
+    partialNote: (recent.length === 0
+      ? [`전 세션 3분봉 0봉 (${sessionCountsNote(recent)})`, ...notes]
+      : notes).join(" · ")});
 }
 
 /**
@@ -1033,20 +1028,13 @@ async function fetchIntradayHistory(
   if (!session) throw new Error("미국 주식 저장 기록 세션을 확인할 수 없습니다");
   const exchange = await actualExchangeOf(symbol, ctx.exchange);
   if (!exchange) throw new Error("거래소 확인 필요");
-  const response = await getRecordedTrendHistory({
+  return fetchRecordedTrendHistory(() => getRecordedTrendHistory({
     market: "overseas",
     symbol,
     session,
     exchange,
     ...(date ? { date } : {}),
-  });
-  if (response.status !== "success" || !response.data) {
-    throw new Error(screenText(response.message, "미국 주식 저장 기록 조회 실패"));
-  }
-  return mapRecordedTrendHistory(
-    response.data,
-    (timestamp) => usSessionAt(new Date(timestamp)).etTime.slice(0, 5),
-  );
+  }), (timestamp) => usSessionAt(new Date(timestamp)).etTime.slice(0, 5), "미국 주식 저장 기록 조회 실패");
 }
 
 /* ── 계산 지표 ─────────────────────────────────────────────────────────
@@ -1133,10 +1121,10 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       evalAmount: h.evalAmount,
       pnl: h.profitLoss,
       pnlRate: h.profitRate,
+      orderableQty: h.orderableQty,
     }));
     const isToss = (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss";
     const selected = normalizeSymbol(ctx.code);
-    const rawMine = summary.holdings.find((h) => normalizeSymbol(h.symbol) === selected);
     return {
       account: (totalEval) => ({
         id: `${getStoredExecutionBroker()}-us`,
@@ -1170,7 +1158,6 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       }),
       rows,
       selected,
-      orderableQty: rawMine?.orderableQty,
       partialNote: [summary.stale ? "계좌 조회 지연 · 이전 조회 자료" : "", summary.cashAmount == null ? "현금 미조회 · 일부 평가" : ""].filter(Boolean).join(" · "),
     };
   });

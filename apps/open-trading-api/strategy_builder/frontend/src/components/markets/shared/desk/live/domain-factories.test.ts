@@ -90,3 +90,20 @@ test("통보 선언은 모드별 TR·정규화와 원래 콜백·정리 함수�
   stream({ mode: "demo" } as DeskNoticeContext, onNotice, onStatus);
   assert.equal((calls[2] as { trId: string }).trId, "H0STCNI9");
 });
+
+test("recorded history shares empty, row-filter and failure handling with source clock labels", async () => {
+  const { fetchRecordedTrendHistory } = await import("./domain-factories");
+  const empty = { market: "domestic" as const, symbol: "005930", dates: ["2026-11-04"], series: null };
+  assert.deepEqual(await fetchRecordedTrendHistory(async () => ({ status: "success", data: empty }), String, "조회 실패"), {
+    dates: ["2026-11-04"], selectedDate: null, points: null,
+  });
+  const data = { ...empty, selected_date: "2026-11-04", series: {
+    market: "domestic" as const, symbol: "005930", date: "2026-11-04",
+    points: [{ timestamp: 1, price: 123 }, { timestamp: NaN, price: 456 }, { timestamp: 2, price: 0 }],
+  } };
+  const result = await fetchRecordedTrendHistory(async () => ({ status: "success", data }), ts => `source-clock:${ts}`, "조회 실패");
+  assert.deepEqual(result, { dates: ["2026-11-04"], selectedDate: "2026-11-04", points: [{ t: "source-clock:1", value: 123 }] });
+  await assert.rejects(fetchRecordedTrendHistory(async () => ({ status: "error" }), String, "저장 기록 조회 실패"), /저장 기록 조회 실패/);
+  const failure = new Error("transport failed");
+  await assert.rejects(fetchRecordedTrendHistory(async () => { throw failure; }, String, "조회 실패"), error => error === failure);
+});

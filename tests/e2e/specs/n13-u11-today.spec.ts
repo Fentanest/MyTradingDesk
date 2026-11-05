@@ -101,3 +101,31 @@ test("N13 U11 stale response midnight and history isolation — late axis succes
   await expect(page.getByTestId("today-volume")).toHaveCount(230);
  }
 });
+
+// N01: render the real empty-today panel from a server calendar-unavailable response.
+test("WTS KRUS2 empty today cause", async ({ page }, testInfo) => {
+  await page.route("**/auth/status", route => route.fulfill({ json: {
+    configured: true, authenticated: true,
+    time_anchor: { anchor_id: "a".repeat(32), server_ms: Date.now() },
+  } }));
+  await page.route("**/api/markets/realtime/minute-candles/cancel", route => route.fulfill({
+    json: { state: "cancelled", gate_closed: true, core_ack: true },
+  }));
+  await page.route("**/api/markets/realtime/minute-candles/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("window") !== "today") { await route.fallback(); return; }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      source: "wts-calendar", venue: "krx", period: "3m", candles: [],
+      as_of: "2026-11-05T01:00:00Z", trading_date: "2026-11-05",
+      window: { start_ts: null, end_ts: null }, execution_windows: [],
+      window_status: "calendar_unavailable", coverage_status: "unavailable",
+      empty_reason: "거래일·거래 창 확인 불가", current_bar_state: "not_expected",
+    }) });
+  });
+  await open(page, false);
+  const expected = process.env.WTS_EMPTY_BASELINE === "1"
+    ? "당일 3분봉 데이터가 없습니다."
+    : "이 계열에 3분봉이 없습니다 — 시세를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
+  await expect(page.getByText(expected, { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("empty-today.png"), fullPage: true });
+});

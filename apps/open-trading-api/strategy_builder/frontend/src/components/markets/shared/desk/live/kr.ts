@@ -31,7 +31,7 @@ import {
   createAgentFetcher,
   createContextFetchers,
   createNoticeStream,
-  mapRecordedTrendHistory,
+  fetchRecordedTrendHistory,
   fetchTechnicalPatch,
   fetchDeskAccount,
   fetchDeskOrders,
@@ -989,16 +989,12 @@ async function fetchIntradayHistory(
   ctx: DeskLiveContext,
   date?: string,
 ): Promise<DeskIntradayHistoryResult> {
-  const response = await getRecordedTrendHistory({
+  return fetchRecordedTrendHistory(() => getRecordedTrendHistory({
     market: "domestic",
     symbol: normalizeDomesticStockCode(ctx.code),
     session: trendSessionOf(ctx.session),
     ...(date ? { date } : {}),
-  });
-  if (response.status !== "success" || !response.data) {
-    throw new Error(screenText(response.message, "국내 주식 저장 기록 조회 실패"));
-  }
-  return mapRecordedTrendHistory(response.data, formatKstMinuteEpochMilliseconds);
+  }), formatKstMinuteEpochMilliseconds, "국내 주식 저장 기록 조회 실패");
 }
 
 /* ── 계산 지표 — 일봉에서 산출 가능한 것만 (지어내지 않는다) ───────────── */

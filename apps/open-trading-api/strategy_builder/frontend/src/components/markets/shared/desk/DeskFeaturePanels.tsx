@@ -188,7 +188,7 @@ export function DeskIntradayPanel({
                    lineHeight: 1.5,
                    wordBreak: "keep-all",
                  }}>
-              {presentation.id === "kr" ? "당일 3분봉 데이터가 없습니다." : emptySeriesNote({ unitLabel: "3분봉", detail: deskUserReason(slot.reason) })}
+              {emptySeriesNote({ unitLabel: "3분봉", detail: deskUserReason(slot.reason) })}
             </div>
           )}
         </div>
