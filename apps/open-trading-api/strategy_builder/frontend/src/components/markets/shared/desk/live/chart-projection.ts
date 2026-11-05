@@ -51,3 +51,11 @@ export function normalizeCandleAuthority(facts: { [K in keyof DeskCandleAuthorit
     finality: facts.finality ?? "",
   };
 }
+
+/** Normalized period-series DTO. Finality and the current-row flag are separate:
+ * a provisional historical row is never promoted just because it is last. */
+export type ChartSeriesFacts = { [K in keyof DeskCandleAuthority]?: DeskCandleAuthority[K] | null };
+
+export function toDeskSeries<T extends ChartSeriesFacts>(rows: DeskCandle[], facts: T) {
+  return { candles: normalizeChartCandles(rows), authority: { ...facts, ...normalizeCandleAuthority(facts) } };
+}

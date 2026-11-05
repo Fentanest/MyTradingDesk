@@ -877,36 +877,29 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 		// **과거는 스토어에서 나왔는데 오늘 봉만 실패**했을 때의 사유.
 		// 이걸 삼키면 화면이 "어제까지만 그려진 차트"를 정상으로 읽는다 —
 		// 전체 실패(`error`)와 부분 실패는 다른 사실이고 다르게 보여야 한다.
-		"live_error":             res.LiveError,
-		"current_bar_state":      res.CurrentBarState,
-		"current_bar_ts":         res.CurrentBarTs,
-		"expected_bucket":        res.ExpectedBucket,
-		"state_as_of":            res.StateAsOf,
-		"retry_at":               res.RetryAt,
-		"current_bar_source":     res.CurrentBarSource,
-		"trading_date":           res.TradingDate,
-		"expected_source_axis":   res.ExpectedSourceAxis,
-		"live_leg_outcome":       res.LiveLegOutcome,
-		"live_leg_rows":          res.LiveLegRows,
-		"skipped_reason":         res.SkippedReason,
-		"provider_error_class":   res.ProviderErrorClass,
-		"provider_error_message": res.ProviderErrorMessage,
-		"current_bar_finality":   res.CurrentBarFinality,
-		"provider_finality":      normalizeProviderFinality(res.ProviderFinality),
-		"provider_captured_at": func() any {
-			if strings.TrimSpace(res.ProviderCapturedAt) == "" {
-				return nil
-			}
-			return res.ProviderCapturedAt
-		}(),
-		"current_bar_capture_coverage": res.CurrentBarCoverage,
-		"candles":                      candles,
+		"live_error": res.LiveError,
+		"candles":    candles,
 	}
-	if len(bytes.TrimSpace(res.PeriodSeed)) > 0 && string(bytes.TrimSpace(res.PeriodSeed)) != "null" {
-		payload["period_seed"] = res.PeriodSeed
-	} else {
-		payload["period_seed"] = nil
-	}
+	chartSeriesFactsJSON(ChartSeriesFacts{
+		CurrentBarState:      res.CurrentBarState,
+		CurrentBarTs:         res.CurrentBarTs,
+		ExpectedBucket:       res.ExpectedBucket,
+		StateAsOf:            res.StateAsOf,
+		RetryAt:              res.RetryAt,
+		CurrentBarSource:     res.CurrentBarSource,
+		TradingDate:          res.TradingDate,
+		ExpectedSourceAxis:   res.ExpectedSourceAxis,
+		LiveLegOutcome:       res.LiveLegOutcome,
+		LiveLegRows:          res.LiveLegRows,
+		SkippedReason:        res.SkippedReason,
+		ProviderErrorClass:   res.ProviderErrorClass,
+		ProviderErrorMessage: res.ProviderErrorMessage,
+		CurrentBarFinality:   res.CurrentBarFinality,
+		ProviderFinality:     res.ProviderFinality,
+		ProviderCapturedAt:   res.ProviderCapturedAt,
+		PeriodSeed:           res.PeriodSeed,
+		CurrentBarCoverage:   res.CurrentBarCoverage,
+	}, payload)
 	if reported {
 		store, live := 0, 0
 		if res.StoreRows != nil {

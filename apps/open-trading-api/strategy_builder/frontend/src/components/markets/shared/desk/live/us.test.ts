@@ -156,7 +156,7 @@ function installFetch(route: (url: string) => unknown): FetchCall[] {
 const WATCHLIST_SYMBOLS = [
   "AAPL", "AXIS1", "AXIS2", "AXIS3", "BOOK1", "CACHE1", "CACHEABS2",
   "CACHEMISS2", "CACHEPER1", "CROSS1", "DAY1", "DAYAUTH1", "DAYSRC1", "EMPTY1",
-  "FAIL1", "HOURS1", "INTRA1", "INTRA2", "LBL1", "LBL2", "LBL3",
+  "FAIL1", "HOURS1", "INTRA1", "INTRA2", "INTRAEMPTY", "LBL1", "LBL2", "LBL3",
   "LBL4", "LBL5", "LBL6", "LEGACY1", "LEGACY2", "LIMIT1", "NOSESS1",
   "PARAM1", "SAME4", "TECH1", "TRUNCATED1",
   "NOFALLBACKW", "NOFALLBACKM", "NOFALLBACKY",
@@ -814,6 +814,12 @@ test("fetchIntraday: 다른 세션 선택값도 관측된 원문을 숨기지 �
   assert.equal(patch.overlay.intraday?.points?.length, preOnly.length);
   assert.ok(patch.partialNote?.includes("전 세션"), patch.partialNote);
   assert.equal(patch.overlay.intraday?.vwap, null);
+});
+
+test("fetchIntraday: empty success clears VWAP, baseline and today window", async () => {
+  installFetch(chartRoute({minute: chartPayload([]), daily: chartPayload(AAPL_DAILY_BARS, {period:"D"})}));
+  const patch = await usDeskLiveAdapter.fetchIntraday!(ctx("INTRAEMPTY", "regular"));
+  assert.deepEqual(patch.overlay.intraday, {points:[], vwap:null, prevClose:null, today:null});
 });
 
 /* ── 호가: 라벨은 "고른 탭"이 아니라 "이 책의 시각" ─────────────────────── */

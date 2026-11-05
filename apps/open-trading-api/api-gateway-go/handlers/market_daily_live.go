@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
 	"math"
 	"strconv"
@@ -45,59 +44,8 @@ type dailyLiveStoreResponse struct {
 	engineSeriesFacts
 }
 
-// engineSeriesFacts: 코어엔진 `/api/candles` 가 실어 주는 **계열 자기서술**.
-// 게이트웨이는 이 값을 만들지 않고 **통과만** 시킨다 — 사유를 아는 정보(스토어
-// 파일 상태, 창 필터 전 행수, 오늘 봉 LS 프로브 결과)가 전부 코어엔진에만 있어서
-// 여기서 문장을 지어내면 그게 곧 데이터 날조다. 미장 경로가 이미 같은 구조다
-// (market_overseas_chart.go: 엔진 사유는 통과, 홉 실패만 자기 문장).
-type engineSeriesFacts struct {
-	MinuteDisplay       json.RawMessage    `json:"-"`
-	BackfillBars        *int               `json:"backfill_bars,omitempty"`
-	Intraday            intraday.Transport `json:"-"`
-	PersistenceCoverage json.RawMessage    `json:"persistence_coverage"`
-	// 왜 0행인가. 행이 있으면 엔진이 null 을 준다.
-	EmptyReason string `json:"empty_reason"`
-	// 사유의 **기계 분기 어휘** — fetch_failed|window|not_ingested|axis_empty.
-	// 미장 경로(`market_overseas_chart.go`)와 같은 표다.
-	EmptyKind string `json:"empty_kind"`
-	// 이 축이 아는 가장 최근 봉(YYYYMMDD)과 오늘까지의 캘린더 일수.
-	// count>0 인데 계열이 얼어 있는 경우는 empty_reason 이 잡지 못한다.
-	LatestBarDate            string          `json:"latest_bar_date"`
-	AxisStaleDays            *int64          `json:"axis_stale_days"`
-	CurrentBarState          string          `json:"current_bar_state"`
-	CurrentBarTs             *int64          `json:"current_bar_ts"`
-	ExpectedBucket           string          `json:"expected_bucket"`
-	StateAsOf                string          `json:"state_as_of"`
-	RetryAt                  string          `json:"retry_at"`
-	ProviderFailureReason    *string         `json:"provider_failure_reason"`
-	ProviderRetryAfter       *string         `json:"provider_retry_after"`
-	ProviderPrefixRetryAfter *string         `json:"provider_prefix_retry_after"`
-	ProviderMissingRange     json.RawMessage `json:"provider_missing_range"`
-	CurrentBarSource         string          `json:"current_bar_source"`
-	// N0 exact 관측성. Rust가 만든 enum/축/거래일을 Gateway가 재해석하지 않고
-	// 통과시키며, md:last 시드가 성공해도 provider 레그 결과는 그대로 보존한다.
-	TradingDate          string          `json:"trading_date"`
-	ExpectedSourceAxis   string          `json:"expected_source_axis"`
-	LiveLegOutcome       string          `json:"live_leg_outcome"`
-	LiveLegRows          int             `json:"live_leg_rows"`
-	SkippedReason        string          `json:"skipped_reason"`
-	ProviderErrorClass   string          `json:"provider_error_class"`
-	ProviderErrorMessage string          `json:"provider_error_message"`
-	CurrentBarFinality   string          `json:"current_bar_finality"`
-	ProviderFinality     string          `json:"provider_finality"`
-	ProviderCapturedAt   string          `json:"provider_captured_at"`
-	PeriodSeed           json.RawMessage `json:"period_seed"`
-	CurrentBarCoverage   string          `json:"current_bar_capture_coverage"`
-}
-
-func normalizeProviderFinality(value string) string {
-	switch strings.TrimSpace(value) {
-	case "forming", "provisional", "final", "unknown":
-		return strings.TrimSpace(value)
-	default:
-		return "unknown"
-	}
-}
+// Kept as an alias for existing core/cache decoders.
+type engineSeriesFacts = ChartSeriesFacts
 
 // seriesFactsJSON: 응답에 실을 모양. `axis_stale_days` 는 "모름"과 "0일"이
 // 달라야 하므로 포인터 그대로 내보낸다(모름 = null).
@@ -112,37 +60,11 @@ func seriesFactsJSON(f engineSeriesFacts, out fiber.Map) {
 	out["empty_kind"] = f.EmptyKind
 	out["latest_bar_date"] = f.LatestBarDate
 	out["axis_stale_days"] = f.AxisStaleDays
-	out["current_bar_state"] = f.CurrentBarState
-	out["current_bar_ts"] = f.CurrentBarTs
-	out["expected_bucket"] = f.ExpectedBucket
-	out["state_as_of"] = f.StateAsOf
-	out["retry_at"] = f.RetryAt
 	out["provider_failure_reason"] = f.ProviderFailureReason
 	out["provider_retry_after"] = f.ProviderRetryAfter
 	out["provider_prefix_retry_after"] = f.ProviderPrefixRetryAfter
 	out["provider_missing_range"] = f.ProviderMissingRange
-	out["current_bar_source"] = f.CurrentBarSource
-	out["trading_date"] = f.TradingDate
-	out["expected_source_axis"] = f.ExpectedSourceAxis
-	out["live_leg_outcome"] = f.LiveLegOutcome
-	out["live_leg_rows"] = f.LiveLegRows
-	out["skipped_reason"] = f.SkippedReason
-	out["provider_error_class"] = f.ProviderErrorClass
-	out["provider_error_message"] = f.ProviderErrorMessage
-	out["current_bar_finality"] = f.CurrentBarFinality
-	out["provider_finality"] = normalizeProviderFinality(f.ProviderFinality)
-	out["provider_captured_at"] = func() any {
-		if strings.TrimSpace(f.ProviderCapturedAt) == "" {
-			return nil
-		}
-		return f.ProviderCapturedAt
-	}()
-	if len(f.PeriodSeed) > 0 && string(f.PeriodSeed) != "null" {
-		out["period_seed"] = f.PeriodSeed
-	} else {
-		out["period_seed"] = nil
-	}
-	out["current_bar_capture_coverage"] = f.CurrentBarCoverage
+	chartSeriesFactsJSON(f, out)
 	if krCacheExpired(f.Intraday) {
 		krExpiredCurrent(out)
 	}
