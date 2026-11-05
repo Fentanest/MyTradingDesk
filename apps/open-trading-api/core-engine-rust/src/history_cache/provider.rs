@@ -37,6 +37,7 @@ pub(super) struct Batch {
     pub received_at: Option<DateTime<Utc>>,
     pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
     pub minute_display: Option<MinuteDisplayInput>,
+    pub observation: Option<crate::ls_rest::OverseasChartFetch>,
     pub bars: BTreeMap<i64, Candle>,
     pub absences: BTreeMap<i64, Health>,
     pub rights_changed: bool,
@@ -77,7 +78,7 @@ impl BrokerProvider {
         let p = store.get(&id)?;
         if p.day < r.from || p.day > r.to || day.is_some_and(|d| d != p.day)
             || matches!(&p.cursor, MinuteCursor::Ls { from, .. }
-                if Some(*from) != if r.key.session == "daytime" { r.from.pred_opt() } else { Some(r.from) })
+                if Some(*from) != if matches!(r.key.session.as_str(), "daytime" | "all") { r.from.pred_opt() } else { Some(r.from) })
         {
             return None;
         }
@@ -573,7 +574,7 @@ impl BrokerProvider {
     async fn ls(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
         let coordinator = self.coordinator.as_ref().ok_or_else(Failure::query)?;
         let minute = r.key.timeframe.ends_with('m');
-        let source_start = if minute && r.key.session == "daytime" {
+        let source_start = if minute && matches!(r.key.session.as_str(), "daytime" | "all") {
             r.from.pred_opt().ok_or_else(Failure::invalid)?
         } else {
             r.from
@@ -587,6 +588,13 @@ impl BrokerProvider {
         };
         let exchange = crate::ls_overseas_chart::normalize_exchcd(Some(&r.key.axis));
         let mut batch = Batch::default();
+        if r.key.all_sessions() {
+            batch.observation = Some(crate::ls_rest::OverseasChartFetch {
+                tr: "g3203".into(), request_generation: crate::us_chart_observation::next_generation(),
+                first_page_requested_at: Some(Utc::now().timestamp()),
+                requested_start_date: source_start.format("%Y%m%d").to_string(), ..Default::default()
+            });
+        }
         let (mut cts_date, mut cts_tail, mut continuation_key) =
             (String::new(), String::new(), String::new());
         let (mut wire_from, mut wire_to) = (source_start, r.to);
@@ -629,7 +637,7 @@ impl BrokerProvider {
                 "edate":wire_to.format("%Y%m%d").to_string(), "cts_date":cts_date});
             // Higher minutes use the same complete 1m grid as KIS. Never
             // accept a provider aggregate that conceals missing source minutes.
-            let n = if minute { 1 } else { 0 };
+            let n = if r.key.all_sessions() { crate::candle_time::minute_ncnt(&r.key.timeframe).ok_or_else(Failure::invalid)? } else if minute { 1 } else { 0 };
             if minute {
                 block["ncnt"] = json!(n);
                 block["cts_time"] = json!(cts_tail);
@@ -701,6 +709,17 @@ impl BrokerProvider {
             }
             let payload: Value =
                 serde_json::from_str(&wire.raw_payload).map_err(|_| Failure::invalid())?;
+            // LS's documented no-data result is an empty completed query,
+            // not a transport failure. It never establishes verified no-trade.
+            if r.key.all_sessions() && payload["rsp_cd"] == "IGW40011" {
+                if payload["g3203OutBlock1"].as_array().is_some_and(|rows| !rows.is_empty()) {
+                    return Err(Failure::invalid());
+                }
+                if let Some(observation) = batch.observation.as_mut() {
+                    observation.end_signal = Some(crate::ls_rest::EndSignal::NoData);
+                }
+                break;
+            }
             if payload
                 .get("rsp_cd")
                 .and_then(Value::as_str)
@@ -762,6 +781,15 @@ impl BrokerProvider {
                 if minute {
                     crate::ls_overseas_chart::relabel_minute_bars_to_interval_start(&mut parsed, n);
                 }
+                if let Some(observation) = batch.observation.as_mut() {
+                    // Rechecked head rows validate saved anchors; their new values
+                    // must not extend the older acquisition's authority boundary.
+                    if recheck.is_none() {
+                        observation.absorb_header(&payload, "g3203OutBlock");
+                        observation.pages += 1;
+                        observation.candles.extend(parsed.iter().cloned());
+                    }
+                }
                 for c in parsed {
                     let ts = if minute {
                         c.ts
@@ -809,6 +837,11 @@ impl BrokerProvider {
                 .unwrap_or("");
             if end_signal == "N" || rows.is_empty() || crate::ls_rest::cursor_is_sentinel(next_date)
             {
+                if let Some(observation) = batch.observation.as_mut() {
+                    observation.end_signal = Some(if end_signal == "N" { crate::ls_rest::EndSignal::TrContN }
+                        else if rows.is_empty() { crate::ls_rest::EndSignal::NoData }
+                        else { crate::ls_rest::EndSignal::CursorSentinel });
+                }
                 break;
             }
             if next_date == cts_date && next_tail == cts_tail {
@@ -819,8 +852,16 @@ impl BrokerProvider {
             continuation_key = wire.headers.get("tr_cont_key").cloned().unwrap_or_default();
             // Range coverage is a valid stopping boundary; no walk of irrelevant history.
             if date(&cts_date)? < source_start {
+                if let Some(observation) = batch.observation.as_mut() { observation.reached_floor = true; }
                 break;
             }
+        }
+        if let Some(observation) = batch.observation.as_mut() {
+            observation.completed_at = Some(Utc::now().timestamp());
+            observation.genuine_empty = observation.candles.is_empty();
+            // Provider rows were relabelled once above, before anchor checking.
+            observation.candles.sort_by_key(|bar| bar.ts);
+            observation.candles.dedup_by_key(|bar| bar.ts);
         }
         if tr == "t3518" && r.key.timeframe == "M" {
             batch.confirmed_index_months = Some((r.key.clone(), index_months));

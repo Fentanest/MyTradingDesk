@@ -1,4 +1,5 @@
-/** Narrow controlled KR-minute read. mq is fixed by the desk before any anchor/slot wait. */
+/** Market-common controlled minute read. mq is fixed by the desk before any anchor/slot wait. */
+import { HistoryBackfillPending } from '@/components/markets/shared/desk/live/history-backfill';
 import { apiPost, type ApiRequestOptions } from './client';
 import { getMinuteAnchor, type MinuteAnchor } from './web-session';
 import { withDeskRequestTimeout } from '@/components/markets/shared/desk/live/request-timeout';
@@ -36,4 +37,14 @@ export async function controlledMinuteRead<T>(url: string, options: ApiRequestOp
     } catch(error) {cancel();throw error;
     } finally {signal.removeEventListener('abort',cancel);}
   },left);
+}
+
+/** One pending classification for every market, before any adapter/cache sees rows. */
+export async function readMinuteHistory<T extends { empty_kind?: string | null; backfill_bars?: number }>(
+  url: string, options: ApiRequestOptions | undefined, mq: number | undefined,
+  read: (url: string, options: ApiRequestOptions | undefined) => Promise<T>,
+): Promise<T> {
+  const response = mq == null ? await read(url, options) : await controlledMinuteRead(url, options, mq, read);
+  if (response.empty_kind === "history_backfill") throw new HistoryBackfillPending(response.backfill_bars);
+  return response;
 }

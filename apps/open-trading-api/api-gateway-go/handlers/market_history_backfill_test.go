@@ -73,3 +73,61 @@ func TestMinuteHistoryBackfillIsPendingThenCompletesWithoutCachingUnverifiedBars
 		t.Fatalf("pending must be refetched, calls=%d", calls)
 	}
 }
+
+func TestDeskAllSessionHistoryUsesCommonPendingAndFailureClassification(t *testing.T) {
+	for _, period := range []string{"1m", "3m", "60m"} {
+		t.Run(period, func(t *testing.T) {
+			calls := 0
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/history-cache" || r.Method != "POST" {
+					t.Fatalf("wrong query path: %s %s", r.Method, r.URL)
+				}
+				var in chartSeriesRequest
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+					t.Error(err)
+					return
+				}
+				if in.Key.Session != "all" || in.Key.Timeframe != period || in.Desk == nil {
+					t.Errorf("input lost: %+v", in)
+				}
+				calls++
+				out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Bars: []chartCacheBar{}, Health: "unverified", Reason: "history_backfill_in_progress"}
+				if calls == 2 {
+					out.Verified = true
+					out.Health = "healthy"
+					out.Reason = ""
+					out.DeskChartResponse = json.RawMessage(`{"symbol":"FRESH","period":"` + period + `","session":"all","candles":[],"desk_chart":{"state":"unavailable","reason":"evidence_unavailable"}}`)
+				}
+				if calls == 3 {
+					out.Health = "query_failed"
+					out.Reason = "provider_query_failed"
+				}
+				json.NewEncoder(w).Encode(out)
+			}))
+			defer core.Close()
+			app := fiber.New()
+			RegisterOverseasChart(app.Group("/us"), &Deps{RustEngine: core.URL})
+			for i, want := range []int{202, 200, 502} {
+				res, err := app.Test(httptest.NewRequest("GET", "/us/candles/FRESH?view=desk_all_sessions_v1&exchange=NAS&period="+period+"&session=all&days=1", nil), -1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var body map[string]any
+				json.NewDecoder(res.Body).Decode(&body)
+				res.Body.Close()
+				if res.StatusCode != want {
+					t.Fatalf("cycle %d status=%d: %+v", i, res.StatusCode, body)
+				}
+				if i == 0 && (body["empty_kind"] != "history_backfill" || len(body["candles"].([]any)) != 0) {
+					t.Fatalf("pending lost: %+v", body)
+				}
+				if i == 2 && body["empty_kind"] != "query_failed" {
+					t.Fatalf("failure became pending: %+v", body)
+				}
+			}
+			if calls != 3 {
+				t.Fatalf("pending cached: %d", calls)
+			}
+		})
+	}
+}

@@ -443,22 +443,15 @@ func TestOverseasChartForwardsNormalizedParamsToTheEngine(t *testing.T) {
 func TestN15DeskChartRequiresActualExchangeAndForwardsOptIn(t *testing.T) {
 	// DTO 전달은 캐시 권위가 유효한 공급 중 시각에서 검사한다.
 	pinOverseasChartClock(t, etTime(t, "2026-08-07", 9, 35))
-	server, seen := engineStub(t, http.StatusOK, strings.Replace(
-		overseasChartOKBody,
-		`"candles":`,
-		`"desk_chart":{"schema_version":1,"view":"desk_all_sessions_v1","state":"unavailable","reason":"evidence_unavailable","request_generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","content_generation":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","rows":[],"observed_rows":[],"forming":null},"candles":`,
-		1,
-	))
-	out := callOverseasChart(t, &Deps{RustEngine: server.URL},
-		"/api/markets/overseas/candles/AAPL?view=desk_all_sessions_v1&exchange=NAS&period=3m&session=all&days=1&limit=7777&include_today=true")
-	uri := seen.Load().(string)
-	for _, want := range []string{
-		"exchange=NAS", "period=3m", "session=all", "view=desk_all_sessions_v1", "include_today=true",
-	} {
-		if !strings.Contains(uri, want) {
-			t.Fatalf("engine URI %q 에 %q 가 없다", uri, want)
-		}
+	server, seen := deskHistoryStub(t, strings.Replace(overseasChartOKBody, `"candles":`,
+		`"desk_chart":{"schema_version":1,"reason":"evidence_unavailable"},"candles":`, 1))
+	out := callOverseasChart(t, &Deps{RustEngine: server.URL}, "/api/markets/overseas/candles/AAPL?view=desk_all_sessions_v1&exchange=NAS&period=3m&session=all&days=1&limit=7777&include_today=true")
+	in := seen.Load().(chartSeriesRequest)
+	if in.Key != (chartCacheKey{Market: "us", Axis: "NAS", Symbol: "AAPL", Timeframe: "3m", Adjusted: false, Session: "all"}) ||
+		in.Desk == nil || in.Desk.Limit != 7777 || in.Desk.Days == nil || *in.Desk.Days != 1 || !in.Desk.IncludeToday {
+		t.Fatalf("shared request lost input: %+v", in)
 	}
+
 	desk, ok := out["desk_chart"].(map[string]any)
 	if !ok || desk["schema_version"] != float64(1) || desk["reason"] != "evidence_unavailable" {
 		t.Fatalf("desk_chart additive envelope lost: %#v", out["desk_chart"])
@@ -485,7 +478,7 @@ func TestN15DeskChartRequiresActualExchangeAndForwardsOptIn(t *testing.T) {
 func TestN15SupplyWindowDTOForwardsPolicyAndObservedBoundary(t *testing.T) {
 	const revision = "n15-e-supply-v1-nflx-20260806-07"
 	const desk = `"desk_chart":{"schema_version":1,"generations":{"policy":"` + revision + `"},"supply_windows":[{"id":"nflx-20260806-after","state":"supply_unavailable","reason":"g3203_preserved_sample_after_supply_gap","start_ts":1786053600,"end_ts_exclusive":1786060740,"expected_slots":119,"policy_revision":"` + revision + `"}],"observed_rows":[{"ts":1786060740,"attribution":"unconfirmed"}]},"candles":`
-	server, _ := engineStub(t, http.StatusOK, strings.Replace(overseasChartOKBody, `"candles":`, desk, 1))
+	server, _ := deskHistoryStub(t, strings.Replace(overseasChartOKBody, `"candles":`, desk, 1))
 	out := callOverseasChart(t, &Deps{RustEngine: server.URL},
 		"/api/markets/overseas/candles/NFLX?view=desk_all_sessions_v1&exchange=NAS&period=1m&session=all&days=1&include_today=false")
 	chart, ok := out["desk_chart"].(map[string]any)
@@ -1258,4 +1251,30 @@ func TestOverseasChartRejectsBadSymbols(t *testing.T) {
 	if resp.StatusCode != fiber.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", resp.StatusCode)
 	}
+}
+
+func deskHistoryStub(t *testing.T, body string) (*httptest.Server, *atomic.Value) {
+	t.Helper()
+	seen := &atomic.Value{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/history-cache" {
+			t.Errorf("dedicated path survived: %s %s", r.Method, r.URL)
+		}
+		var in chartSeriesRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+			return
+		}
+		seen.Store(in)
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+			t.Error(err)
+			return
+		}
+		decoded["symbol"], decoded["period"], decoded["session"] = in.Key.Symbol, in.Key.Timeframe, "all"
+		raw, _ := json.Marshal(decoded)
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Bars: []chartCacheBar{}, Health: "healthy", Verified: true, DeskChartResponse: raw})
+	}))
+	t.Cleanup(server.Close)
+	return server, seen
 }

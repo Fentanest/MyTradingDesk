@@ -294,7 +294,6 @@ registerWebSessionCache(() => {
   pendingList = undefined;
 });
 // 게이트웨이 캐시(분봉 30초 / 일봉 5분)보다 조금 길게 잡아 폴마다 최대 1홉.
-const CHART_MINUTE_TTL_MS = 45_000;
 const CHART_DAILY_TTL_MS = 300_000;
 // 캐시 상한 — 종목·주기 조합이 늘어도 맵이 무한히 자라지 않게 한다.
 const CHART_CACHE_MAX = 24;
@@ -306,6 +305,7 @@ async function loadUsChart(
   candleLimit?: number,
   validation?: DeskLiveContext["chartValidation"],
   formingRenew = false,
+  startedAt?: number,
 ): Promise<OverseasLsChartSeries> {
   const requestedPeriod = overseasLsChartPeriod(timeframe);
   const minute = /m$/.test(requestedPeriod);
@@ -317,12 +317,16 @@ async function loadUsChart(
   if (!actualExchange) {
     throw new Error("거래소 확인 필요");
   }
-  const view = minute ? "desk_all_sessions_v1" : "legacy";
+  if (minute) {
+    return getOverseasLsChart({symbol, exchange:actualExchange, period, days:1,
+      limit:candleLimit, includeToday:true, view:"desk_all_sessions_v1", validation, startedAt}, {signal:consumerSignal});
+  }
+  const view = "legacy";
   // N15-R3-2: only D opts into the server forming envelope; the contract
   // version is part of the key so a rollback never reuses another version's F.
   const forming = usChartRequestsForming(period);
-  const key = `${symbol}|${actualExchange}|${period}|${view}|${minute ? candleLimit ?? "default" : "daily"}|${forming ? SESSION_FORMING_CONTRACT : ""}`;
-  const ttl = minute ? CHART_MINUTE_TTL_MS : CHART_DAILY_TTL_MS;
+  const key = `${symbol}|${actualExchange}|${period}|${view}|daily|${forming ? SESSION_FORMING_CONTRACT : ""}`;
+  const ttl = CHART_DAILY_TTL_MS;
   const now = Date.now();
   const cached = chartCache.get(key);
   if (!validation && !formingRenew && cached && (cached.at === 0 || now < cached.at) && sessionFormingCacheUsable(cached.forming)) {
@@ -343,16 +347,6 @@ async function loadUsChart(
         symbol,
         exchange: actualExchange,
         period,
-        // 분봉은 최근 1 거래일의 원천 1m를 받는다. UC-2의 세션별 완주
-        // 메타데이터가 1m에만 있으므로 선택한 N분은 표시 계층에서 집계한다.
-        ...(minute
-          ? {
-              days: 1,
-              limit: candleLimit,
-              includeToday: true,
-              view: "desk_all_sessions_v1" as const,
-            }
-          : {}),
         ...(forming ? { forming: true } : {}),
         formingRenew,
         validation,
@@ -792,6 +786,8 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     ctx.signal,
     ctx.candleLimit,
     ctx.chartValidation,
+    false,
+    ctx.minuteStartedAt,
   );
   const sourceNote = chartSourceNote(series);
   const periodic = periodicOutcome(series.deskChart?.periodicCheck, ctx.chartValidation, null, true);

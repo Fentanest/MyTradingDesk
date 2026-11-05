@@ -28,12 +28,13 @@ var chartSeriesPolicies = map[string]chartSeriesPolicy{
 }
 
 type chartSeriesRequest struct {
-	Key     chartCacheKey `json:"key"`
-	From    string        `json:"from"`
-	To      string        `json:"to"`
-	AsOf    string        `json:"as_of"`
-	MinBars int           `json:"min_bars"`
-	Control *minuteWire   `json:"control,omitempty"`
+	Key     chartCacheKey       `json:"key"`
+	From    string              `json:"from"`
+	To      string              `json:"to"`
+	AsOf    string              `json:"as_of"`
+	MinBars int                 `json:"min_bars"`
+	Control *minuteWire         `json:"control,omitempty"`
+	Desk    *deskHistoryRequest `json:"desk,omitempty"`
 }
 
 type chartWindowPlan struct {
@@ -115,7 +116,7 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 			date, future = policy.minuteDate(at), c.Ts > now.Unix()
 		}
 		if c.Ts <= previous || future || date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe) ||
-			(policy.session != nil && minute && policy.session(at) != in.Key.Session) ||
+			(policy.session != nil && minute && in.Key.Session != "all" && policy.session(at) != in.Key.Session) ||
 			!finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) ||
 			c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 ||
 			(bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {

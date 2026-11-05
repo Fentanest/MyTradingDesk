@@ -682,6 +682,10 @@ func fetchOverseasChartContext(ctx context.Context, d *Deps, symbol, exchcd, per
 		}
 		return nil, "코어엔진 HTTP " + strconv.Itoa(status)
 	}
+	return decodeOverseasChart(body, symbol, period, session)
+}
+
+func decodeOverseasChart(body []byte, symbol, period, session string) (*overseasChartEngineResponse, string) {
 	body, transport, extractErr := intraday.Extract(body)
 	if extractErr != nil {
 		return nil, "코어엔진 응답 파싱 실패"
@@ -1044,7 +1048,7 @@ func overseasChartCacheBlock(plan overseasChartCachePlan, now time.Time) fiber.M
 // RegisterOverseasChart wires GET /api/markets/overseas/candles/:symbol.
 // 추가 전용 경로다 — 기존 KIS 해외 차트 라우트는 그대로 살아 있다.
 func RegisterOverseasChart(g fiber.Router, d *Deps) {
-	g.Get("/candles/:symbol", overseasChartCandles(d))
+	g.Get("/candles/:symbol", controlledMinute(d, overseasChartCandles(d)))
 }
 
 // overseasChartCandles: LS 해외주식 차트(분/일주월년). 오름차순
@@ -1078,6 +1082,9 @@ func overseasChartCandles(d *Deps) fiber.Handler {
 			// later maps NYS/AMS onto the shared 81 axis.
 			exchcd = actualExchange
 			session = "all"
+		}
+		if view == "desk_all_sessions_v1" {
+			return serveDeskHistory(c, d, symbol, exchcd, period)
 		}
 		days := parseOverseasChartDays(c.Query("days"), minute, period)
 		limit := parseOverseasChartLimit(c.Query("limit"), minute)
@@ -1206,4 +1213,46 @@ func overseasChartCandles(d *Deps) fiber.Handler {
 		}
 		return intradayJSON(c, overseasChartWithCacheMeta(payload, false, overseasChartNow(), expiresAt))
 	}
+}
+
+// Only provider-format/session input differs. The shared reader owns the query,
+// deadline, progress and failure classification, before the existing US decoder.
+type deskHistoryRequest struct {
+	Days         *int    `json:"days"`
+	To           *string `json:"to"`
+	Limit        int     `json:"limit"`
+	IncludeToday bool    `json:"include_today"`
+	Validation   string  `json:"validation,omitempty"`
+}
+
+func serveDeskHistory(c *fiber.Ctx, d *Deps, symbol, exchange, period string) error {
+	now := overseasChartNow()
+	day, _ := time.Parse("2006-01-02", now.UTC().Format("2006-01-02"))
+	in := planChartRequest(minuteContext(c), chartCacheKey{Market: "us", Axis: exchange, Symbol: symbol, Timeframe: period, Adjusted: false, Session: "all"}, day, day, now)
+	desk := &deskHistoryRequest{Validation: c.Query("validation"), Limit: parseOverseasChartLimit(c.Query("limit"), true), IncludeToday: normalizeOverseasIncludeToday(c.Query("include_today")) == "true"}
+	if days := parseOverseasChartDays(c.Query("days"), true, period); days > 0 {
+		desk.Days = &days
+	}
+	if to := strings.TrimSpace(c.Query("to")); to != "" {
+		desk.To = &to
+	}
+	if desk.Validation != "" && desk.Validation != "periodic" && desk.Validation != "reconnect" && desk.Validation != "session_transition" {
+		return errJSON(c, 400, "invalid_validation_intent")
+	}
+	in.Desk = desk
+	out, failure := serveChartSeries(minuteContext(c), d, in, now)
+	if failure != "" {
+		return c.Status(502).JSON(fiber.Map{"candles": []any{}, "error": failure, "empty_kind": "query_failed"})
+	}
+	if out.BackfillBars != nil {
+		return c.Status(202).JSON(fiber.Map{"candles": []any{}, "error": "", "empty_kind": "history_backfill", "empty_reason": chartCacheDisplayNote(out), "backfill_bars": *out.BackfillBars})
+	}
+	if !out.Verified || out.Health == "query_failed" || out.Health == "unverified" {
+		return c.Status(502).JSON(fiber.Map{"candles": []any{}, "error": "차트 조회 실패", "empty_kind": "query_failed"})
+	}
+	res, decodeError := decodeOverseasChart(out.DeskChartResponse, symbol, period, "all")
+	if decodeError != "" || res.Symbol != symbol || res.Period != period || res.Session != "all" || res.DeskChart == nil {
+		return c.Status(502).JSON(fiber.Map{"candles": []any{}, "error": "시세 응답 확인 실패", "empty_kind": "query_failed"})
+	}
+	return intradayJSON(c, renderOverseasChartPayload(res))
 }

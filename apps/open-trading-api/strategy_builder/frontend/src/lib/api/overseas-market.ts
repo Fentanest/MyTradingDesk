@@ -1,3 +1,4 @@
+import { readMinuteHistory } from "./minute-control";
 import { decodeChartObservation, type ChartObservation } from "./chart-observation";
 import { decodePeriodicCheck, type PeriodicCheck } from "./periodic-check";
 import { apiGetIntraday, type IntradayCarrier } from "./intraday-http";
@@ -1519,6 +1520,7 @@ export async function getOverseasLsChart(args: {
   to?: string;
   includeToday?: boolean;
   view?: "desk_all_sessions_v1";
+  startedAt?: number;
   /** N15-R3-2: opt a D request into the server forming envelope. */
   forming?: boolean;
   /**
@@ -1529,6 +1531,9 @@ export async function getOverseasLsChart(args: {
   validation?: "reconnect" | "session_transition" | "periodic";
 }, options?: ApiRequestOptions): Promise<OverseasLsChartSeries> {
   const period = overseasLsChartPeriod(args.period);
+  // Minute history uses the same controlled, uncached read as KR. Pending
+  // responses must reach the common desk retry owner, never either US cache.
+  if (overseasLsChartPeriodSeconds(period) > 0 && args.view) return fetchOverseasLsChart(args, options);
   // 캐시 키에 days/limit 를 넣는다 — 같은 (종목·주기)라도 조회 폭이 다르면 다른
   // 응답이다. 두 소비자가 같은 폭을 쓰면 자동으로 같은 엔트리를 공유한다.
   const key = [
@@ -1611,6 +1616,7 @@ async function fetchOverseasLsChart(args: {
   to?: string;
   includeToday?: boolean;
   view?: "desk_all_sessions_v1";
+  startedAt?: number;
   forming?: boolean;
   formingRenew?: boolean;
   validation?: "reconnect" | "session_transition" | "periodic";
@@ -1649,11 +1655,12 @@ async function fetchOverseasLsChart(args: {
   }
   // Monotonic request start: the whole duration is subtracted from the F lifetime.
   const requestStartMono = sessionFormingNow();
-  const response = await apiGetIntraday<OverseasLsChartRawResponse>(
-    `/api/markets/overseas/candles/${encodeURIComponent(symbol)}?${params.toString()}`,
-    {symbol,market:"US",source_period:period},
-    options,
-  );
+  const url = `/api/markets/overseas/candles/${encodeURIComponent(symbol)}?${params.toString()}`;
+  const read = (target: string, requestOptions?: ApiRequestOptions) => apiGetIntraday<OverseasLsChartRawResponse & { empty_kind?: string; backfill_bars?: number }>(
+    target, {symbol,market:"US",source_period:period}, requestOptions);
+  const response = periodSeconds > 0 && args.view
+    ? await readMinuteHistory(url, options, args.startedAt, read)
+    : await read(url, options);
   // 봉 라벨 규약은 **서버가 선언한 값**으로만 정한다. 여기서 "LS 는 끝 라벨이니
   // 한 주기 빼자"고 다시 계산하면, 이미 코어엔진이 되돌려 놓은 값을 한 번 더 빼서
   // 전 분봉이 한 주기 앞으로 밀린다(개장 물량이 프리마켓 탭으로, 애프터 첫 봉이
