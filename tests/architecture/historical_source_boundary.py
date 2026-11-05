@@ -204,6 +204,10 @@ TRANSPORT_ALLOWLIST = {
 # SPLIT-P3K2 consumers use only the core cache API. These are not direct broker
 # transport exemptions; keep each new consumer's owner/reason and store ban exact.
 WTS_CHART_CACHE_CONSUMERS = {
+    "apps/open-trading-api/api-gateway-go/handlers/market_chart_series.go": Allowance(
+        "WTS-KRUS-FETCH shared chart cache executor (Codx)",
+        "KIS/LS chart transport and validation only; no candle repository access",
+    ),
     "apps/open-trading-api/api-gateway-go/handlers/market_index_daily.go": Allowance(
         "SPLIT-P3K2 KIS index chart owner (Codx)",
         "§6/§9/U16 KIS index D/W/M/Y; official period bars only, no store synthesis",
@@ -665,13 +669,15 @@ def test_split_p3m1_order_account_paths_do_not_use_candle_storage() -> None:
 
 
 def test_p3k2_chart_consumers_have_zero_candle_repository_calls():
+    shared = (ROOT / "apps/open-trading-api/api-gateway-go/handlers/market_chart_series.go").read_text()
+    assert '"/api/history-cache"' in shared
     for path, allowance in WTS_CHART_CACHE_CONSUMERS.items():
         assert allowance.owner and allowance.reason
         source = (ROOT / path).read_text()
-        assert "fetchChartCache(" in source or '"/api/history-cache"' in source
+        assert "fetchChartCache(" in source or '"/api/history-cache"' in source or "serveChartSeries(ctx, d, input, now)" in source
         for forbidden in ("fetchCoreCandlePayload(", "/api/candles/", "os.Open(", "bufio.NewScanner("):
             assert forbidden not in source, (path, forbidden)
     minute = (ROOT / "apps/open-trading-api/api-gateway-go/handlers/market_minute_candles.go").read_text()
-    assert "readUSCacheMinuteCandles(" in minute
+    assert "readUSCacheMinuteCandlesContext(" in minute
     assert "readUSStoreMinuteCandles" not in minute
     assert '"candle-store"' not in minute

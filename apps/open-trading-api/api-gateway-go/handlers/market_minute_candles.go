@@ -77,13 +77,17 @@ func parseMinuteLimit(raw string) int {
 // 상한은 `limit` 이다 — `days` 가 요구하는 날 수가 `limit` 봉에 안 들어가면 들어온
 // 만큼만 남는다(종전 `limit` 계약과 동일하며, 조용히 늘리지 않는다).
 func minuteTradingDayTail(bars []minuteOutCandle, daysRaw string) []minuteOutCandle {
+	return chartTradingDayTail(bars, daysRaw, chartSeriesPolicies["kr"].minuteDate)
+}
+
+func chartTradingDayTail(bars []minuteOutCandle, daysRaw string, dateOf func(time.Time) string) []minuteOutCandle {
 	n, err := strconv.Atoi(strings.TrimSpace(daysRaw))
 	if err != nil || n <= 0 || len(bars) == 0 {
 		return bars
 	}
 	days, cur := 0, ""
 	for i := len(bars) - 1; i >= 0; i-- {
-		day := time.Unix(bars[i].Ts, 0).In(kstZone).Format("20060102")
+		day := dateOf(time.Unix(bars[i].Ts, 0))
 		if day == cur {
 			continue
 		}
@@ -279,11 +283,11 @@ func hasPartialCapture(bars []minuteOutCandle) bool {
 }
 
 func fetchUSProviderMinuteCorrection(
-	d *Deps,
+	ctx context.Context, d *Deps,
 	symbol, exchange, period, session string,
 	limit int,
 ) ([]minuteOutCandle, string) {
-	res, fetchErr := fetchOverseasChart(d, symbol, exchange, period, session, 1, limit, "")
+	res, fetchErr := fetchOverseasChartContext(ctx, d, symbol, exchange, period, session, 1, limit, "")
 	if fetchErr != "" {
 		return nil, fetchErr
 	}
@@ -378,23 +382,7 @@ func compactUSDateFilter(raw string) (string, bool) {
 // usMinuteTradingDayTail: 미장은 KST 날짜가 아니라 ET 계약의 거래일로 days를 센다.
 // 주간거래 ET 20:00~24:00이 다음 거래일로 이어지는 것도 ussession이 결정한다.
 func usMinuteTradingDayTail(bars []minuteOutCandle, daysRaw string) []minuteOutCandle {
-	n, err := strconv.Atoi(strings.TrimSpace(daysRaw))
-	if err != nil || n <= 0 || len(bars) == 0 {
-		return bars
-	}
-	days, current := 0, ""
-	for i := len(bars) - 1; i >= 0; i-- {
-		day := ussession.TradingDateAt(time.Unix(bars[i].Ts, 0))
-		if day == current {
-			continue
-		}
-		days++
-		if days > n {
-			return bars[i+1:]
-		}
-		current = day
-	}
-	return bars
+	return chartTradingDayTail(bars, daysRaw, chartSeriesPolicies["us"].minuteDate)
 }
 
 // usMinuteCandles merges session-filtered LS cache history with today's feed.
@@ -420,8 +408,8 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		session = string(code)
 	}
 
-	store1m, storeNote, storeAvailable := readUSCacheMinuteCandles(
-		d, symbol, c.Query("exchange"), session, from, to, c.Query("days"), lastKnownNow(d),
+	store1m, storeNote, storeAvailable := readUSCacheMinuteCandlesContext(
+		minuteContext(c), d, symbol, c.Query("exchange"), session, from, to, c.Query("days"), lastKnownNow(d),
 	)
 	storeBars := aggregateMinuteOutBars(store1m, periodMin)
 
@@ -457,7 +445,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 	correctionError := ""
 	if hasPartialCapture(feedBars) {
 		providerCorrection, correctionError = fetchUSProviderMinuteCorrection(
-			d, symbol, normalizeOverseasChartExchange(c.Query("exchange", "")),
+			minuteContext(c), d, symbol, normalizeOverseasChartExchange(c.Query("exchange", "")),
 			periodTok, session, limit,
 		)
 	}
@@ -612,8 +600,8 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 			return marketTodayMinuteCandles(d, c, session)
 		}
 
-		// 미장은 스토어/거래소 축이 없어 경로 자체가 다르다 — 코드 정규화부터
-		// 갈라야 한다(normalizeStockCode 가 미장 티커를 망가뜨린다).
+		// Normalize provider coordinates before the shared history-cache executor.
+		// US feed/correction inputs retain their own authority and session labels.
 		if usMinuteCandlesRequested(c.Query("market", "")) {
 			return usMinuteCandles(d, c)
 		}
@@ -629,7 +617,9 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		to := strings.TrimSpace(c.Query("to"))
 
 		out, fetchError, facts := fetchStoreMinuteCandlesContext(minuteContext(c), d, code, venue, periodTok, limit, from, to)
-		out = minuteTradingDayTail(out, c.Query("days"))
+		if from == "" && to == "" {
+			out = minuteTradingDayTail(out, c.Query("days"))
+		}
 		source := "history-cache:KIS"
 		feedVenue := ""
 		feedOverlay := false

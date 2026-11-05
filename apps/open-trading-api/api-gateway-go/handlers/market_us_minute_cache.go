@@ -3,10 +3,8 @@ package handlers
 // SPLIT-P3K2: gateway chart consumer of the core-owned §6 LS cache.
 // Cache keys require an actual listing axis; an unknown exchange stays empty.
 import (
-	"bytes"
-	"encoding/json"
+	"context"
 	"fmt"
-	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,16 +54,17 @@ func usMinuteCacheWindow(d *Deps, selected, from, to, daysRaw string, now time.T
 	if err != nil {
 		return start, end, "", fmt.Errorf("WTS 거래일 달력 미확보")
 	}
-	count, slots := 0, 0
-	truncated := false
-	var oldest, newest time.Time
-	for day := end; from == "" || !day.Before(start); day = day.AddDate(0, 0, -1) {
+	var lower *time.Time
+	if from != "" {
+		lower = &start
+	}
+	window, err := planChartWindow(lower, end, wanted, 2048, func(day time.Time) (int, error) {
 		entry, e := reader.MarketLiveEntry("us", "regular", day.Format("20060102"))
 		if e != nil {
-			return start, end, "", fmt.Errorf("WTS 거래일 달력 미확보: %s", day.Format("2006-01-02"))
+			return 0, fmt.Errorf("WTS 거래일 달력 미확보: %s", day.Format("2006-01-02"))
 		}
 		if entry.State != calendarConfirmedOpen && entry.State != calendarRuleOpen {
-			continue
+			return 0, nil
 		}
 		daySlots := 0
 		var opening time.Time
@@ -106,34 +105,29 @@ func usMinuteCacheWindow(d *Deps, selected, from, to, daysRaw string, now time.T
 				addWindow(w.StartMin*60, w.EndMin*60, offset)
 			}
 		}
-		if daySlots == 0 || opening.After(now) {
-			continue
+		if opening.After(now) {
+			return 0, nil
 		}
-		if slots+daySlots > 2048 {
-			truncated = true
-			break
-		}
-		if count == 0 {
-			newest = day
-		}
-		oldest = day
-		count++
-		slots += daySlots
-		if wanted > 0 && count == wanted {
-			break
-		}
+		return daySlots, nil
+	})
+	if err != nil {
+		return start, end, "", err
 	}
-	if count == 0 {
+	if window.count == 0 {
 		return start, end, "", fmt.Errorf("조회 범위에 시작된 미장 거래일 없음")
 	}
 	note := ""
-	if truncated {
-		note = fmt.Sprintf("%s: 최근 %d거래일만 조회", selected, count)
+	if window.truncated {
+		note = fmt.Sprintf("%s: 최근 %d거래일만 조회", selected, window.count)
 	}
-	return oldest, newest, note, nil
+	return window.oldest, window.newest, note, nil
 }
 
 func readUSCacheMinuteCandles(d *Deps, symbol, exchange, session, from, to, daysRaw string, now time.Time) ([]minuteOutCandle, string, bool) {
+	return readUSCacheMinuteCandlesContext(context.Background(), d, symbol, exchange, session, from, to, daysRaw, now)
+}
+
+func readUSCacheMinuteCandlesContext(ctx context.Context, d *Deps, symbol, exchange, session, from, to, daysRaw string, now time.Time) ([]minuteOutCandle, string, bool) {
 	if d == nil || d.RustEngine == "" {
 		return nil, "미장 분봉 미설정", false
 	}
@@ -158,34 +152,10 @@ func readUSCacheMinuteCandles(d *Deps, symbol, exchange, session, from, to, days
 			notes = append(notes, windowNote)
 		}
 		key := chartCacheKey{"us", axis, symbol, "1m", false, selected}
-		input := struct {
-			Key     chartCacheKey `json:"key"`
-			From    string        `json:"from"`
-			To      string        `json:"to"`
-			AsOf    string        `json:"as_of"`
-			MinBars int           `json:"min_bars"`
-		}{key, start.Format("2006-01-02"), end.Format("2006-01-02"), now.UTC().Format(time.RFC3339), 1}
-		body, _ := json.Marshal(input)
-		req, err := http.NewRequest(http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
-		if err != nil {
-			notes = append(notes, selected+": 요청 생성 실패")
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := httpClientFactory(30 * time.Second).Do(req)
-		if err != nil {
-			notes = append(notes, selected+": 조회 실패")
-			continue
-		}
-		var result chartCacheResponse
-		decodeErr := json.NewDecoder(resp.Body).Decode(&result)
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			notes = append(notes, selected+": 조회 실패")
-			continue
-		}
-		if decodeErr != nil || result.Key != key || result.Source != "LS" || result.AsOf != input.AsOf || result.Bars == nil || result.Health == "" {
-			notes = append(notes, selected+": 응답 확인 실패")
+		input := planChartRequest(ctx, key, start, end, now)
+		result, failure := serveChartSeries(ctx, d, input, now)
+		if failure != "" {
+			notes = append(notes, selected+": "+failure)
 			continue
 		}
 		if !result.Verified || result.Health == "query_failed" || result.Health == "unverified" {
@@ -193,17 +163,9 @@ func readUSCacheMinuteCandles(d *Deps, symbol, exchange, session, from, to, days
 			continue
 		}
 		bars := []minuteOutCandle{}
-		previous := int64(0)
-		valid := true
 		for _, bar := range result.Bars {
 			c := bar.Candle
-			instant := time.Unix(c.Ts, 0)
-			state := ussession.At(instant)
-			if c.Ts <= previous || c.Ts > now.Unix() || state.TradingDate < input.From || state.TradingDate > input.To || string(state.Code) != selected || c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 || (bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
-				valid = false
-				break
-			}
-			previous = c.Ts
+			state := ussession.At(time.Unix(c.Ts, 0))
 			date := strings.ReplaceAll(state.ETDate, "-", "")
 			if from != "" && date < strings.ReplaceAll(from, "-", "") || to != "" && date > strings.ReplaceAll(to, "-", "") {
 				continue
@@ -213,10 +175,6 @@ func readUSCacheMinuteCandles(d *Deps, symbol, exchange, session, from, to, days
 				finality = "forming"
 			}
 			bars = append(bars, minuteOutCandle{Ts: c.Ts, O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Finality: finality, Source: "history-cache:LS"})
-		}
-		if !valid {
-			notes = append(notes, selected+": 봉 확인 실패")
-			continue
 		}
 		available = true
 		if len(result.Bars) >= 2048 && windowNote == "" {
