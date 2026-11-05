@@ -137,17 +137,36 @@ func chartCurrentRow[T any](rows []T, current func(T) bool) *T {
 	return nil
 }
 
-func minuteCurrentFields(current *minuteOutCandle) fiber.Map {
-	out := fiber.Map{"current_bar_state": "missing_retryable", "current_bar_ts": nil,
-		"current_bar_source": nil, "current_bar_finality": nil, "current_bar_capture_coverage": nil}
-	if current != nil {
-		out["current_bar_state"] = "present"
-		out["current_bar_ts"] = current.Ts
-		out["current_bar_source"] = current.Source
-		out["current_bar_finality"] = current.Finality
-		out["current_bar_capture_coverage"] = current.CaptureCoverage
+// The composite decoder has no provider correction-end proof. Its legacy
+// current fields are nullable, unlike the provider/cache response's strings.
+func compositeMinuteFactsJSON(f ChartSeriesFacts, out fiber.Map) {
+	out["current_bar_state"] = f.CurrentBarState
+	out["current_bar_ts"] = f.CurrentBarTs
+	for key, value := range map[string]string{
+		"current_bar_source": f.CurrentBarSource, "current_bar_finality": f.CurrentBarFinality,
+		"current_bar_capture_coverage": f.CurrentBarCoverage,
+	} {
+		out[key] = nil
+		if f.CurrentBarTs != nil {
+			out[key] = value
+		}
 	}
-	return out
+	out["provider_finality"] = normalizeProviderFinality(f.ProviderFinality)
+	out["provider_captured_at"] = nil
+	if f.ProviderCapturedAt != "" {
+		out["provider_captured_at"] = f.ProviderCapturedAt
+	}
+}
+
+func applyCurrentMinuteFacts(facts *ChartSeriesFacts, current *minuteOutCandle) {
+	if current == nil || krCacheExpired(facts.Intraday) {
+		return
+	}
+	facts.CurrentBarState = "present"
+	facts.CurrentBarTs = &current.Ts
+	facts.CurrentBarSource = current.Source
+	facts.CurrentBarFinality = current.Finality
+	facts.CurrentBarCoverage = current.CaptureCoverage
 }
 
 // Decoder legs are ordered by authority (cache, correction, live). This same
@@ -217,4 +236,57 @@ func projectMinuteSeries(legs []minuteSeriesLeg, window minuteSeriesWindow) minu
 	view.Rows = selectChartMinuteRows(view.Rows, window.Limit, window.From, window.To, window.Days, window.DateOf)
 	view.Current = currentMinuteBar(view.Rows)
 	return view
+}
+
+// Only legacy wire shape/provenance differs here. Availability, current-row
+// authority and HTTP failure are assembled once from the projection plus the
+// decoder's provider/calendar fallback facts; handlers do not recalculate them.
+type minuteSeriesResponseFormat struct {
+	FactsJSON                                     func(ChartSeriesFacts, fiber.Map)
+	SourceFallback                                string
+	ErrorKey, QueryFailedKey, PartialKey, NoteKey string
+}
+
+var minuteSeriesResponseFormats = map[string]minuteSeriesResponseFormat{
+	"kr": {FactsJSON: seriesFactsJSON, SourceFallback: "history-cache:KIS", ErrorKey: "error"},
+	"us": {FactsJSON: compositeMinuteFactsJSON, QueryFailedKey: "query_failed", PartialKey: "partial", NoteKey: "note"},
+}
+
+type minuteSeriesResponseFacts struct {
+	Chart      ChartSeriesFacts
+	Failure    string
+	EmptyNotes []string
+}
+
+func renderMinuteSeries(view minuteSeriesProjection, fields fiber.Map, input minuteSeriesResponseFacts, format minuteSeriesResponseFormat) (fiber.Map, int) {
+	source := view.Source
+	if source == "none" && format.SourceFallback != "" {
+		// A single-provider route historically labels its provenance even when
+		// unavailable; this does not grant rows, completeness or current proof.
+		source = format.SourceFallback
+	}
+	fields["source"] = source
+	applyCurrentMinuteFacts(&input.Chart, view.Current)
+	payload := renderChartSeries(view.Rows, fields, chartSeriesView{Facts: &input.Chart, FactsJSON: format.FactsJSON})
+	if format.ErrorKey != "" {
+		payload[format.ErrorKey] = input.Failure
+		chartSeriesEmptyFailure(payload, len(view.Rows), input.Failure)
+	}
+	if format.QueryFailedKey != "" {
+		payload[format.QueryFailedKey] = view.Failed
+	}
+	if format.PartialKey != "" {
+		payload[format.PartialKey] = view.Partial
+	}
+	if format.NoteKey != "" {
+		payload[format.NoteKey] = ""
+		if len(view.Rows) == 0 {
+			payload[format.NoteKey] = strings.Trim(strings.Join(input.EmptyNotes, " / "), " / ")
+		}
+	}
+	status := chartSeriesHTTPStatus(input.Failure, input.Chart.EmptyKind)
+	if view.Failed {
+		status = fiber.StatusBadGateway
+	}
+	return payload, status
 }

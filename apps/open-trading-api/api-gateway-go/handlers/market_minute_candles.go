@@ -332,19 +332,6 @@ func fetchUSProviderMinuteCorrection(
 	return out, ""
 }
 
-func applyCurrentMinuteFacts(facts *engineSeriesFacts, bars []minuteOutCandle) {
-	if krCacheExpired(facts.Intraday) {
-		return
-	}
-	if bar := currentMinuteBar(bars); bar != nil {
-		facts.CurrentBarState = "present"
-		facts.CurrentBarTs = &bar.Ts
-		facts.CurrentBarSource = bar.Source
-		facts.CurrentBarFinality = bar.Finality
-		facts.CurrentBarCoverage = bar.CaptureCoverage
-	}
-}
-
 // usMinuteCandlesRequested: `?market=` 이 미장을 가리키는가.
 //
 // 국장 세션 축(J/NX/UN)과 겹치지 않는 토큰만 받는다. 미장 세션은 `?session=` 으로
@@ -471,8 +458,6 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		DateOf:    chartSeriesPolicies["us"].minuteDate,
 		RangeDate: func(at time.Time) string { return strings.ReplaceAll(ussession.At(at).ETDate, "-", "") },
 	})
-	out, source, current := view.Rows, view.Source, view.Current
-	failed, partial := view.Failed, view.Partial
 	if storeNote != "" || feedNote != "" || correctionError != "" {
 		log.Printf("minute lookup symbol=%s store=%q feed=%q correction=%q", symbol, storeNote, feedNote, correctionError)
 	}
@@ -491,23 +476,13 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 	if correctionError != "" {
 		correctionError = "조회 실패"
 	}
-	if failed {
-		c.Status(fiber.StatusBadGateway)
-	}
-	note := ""
-	if len(out) == 0 {
-		note = strings.Trim(strings.Join([]string{storeNote, feedNote}, " / "), " / ")
-	}
-	payload := renderChartSeries(out, fiber.Map{
-		"source":  source,
+	payload, status := renderMinuteSeries(view, fiber.Map{
 		"market":  "us",
 		"venue":   "us",
 		"period":  periodTok,
 		"session": session,
 		// Legacy store_* response fields now describe the cache leg. 행 수와 실패 사유를 따로 내보내
 		// 한 레그의 장애를 다른 레그의 "빈 데이터"로 접지 않는다.
-		"query_failed":              failed,
-		"partial":                   partial,
 		"store_query_failed":        !storeAvailable,
 		"feed_query_failed":         feedFailed,
 		"store_available":           storeAvailable,
@@ -520,15 +495,11 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		"feed_unlabeled_bars":       unlabeled,
 		"provider_correction_rows":  len(providerCorrection),
 		"provider_correction_error": correctionError,
-		// Provider correction-end proof is not available on this composite
-		// feed/store response. Display finality above must not be reused as proof.
-		"provider_finality":    "unknown",
-		"provider_captured_at": nil,
-		"note":                 note,
-	}, chartSeriesView{})
-	for key, value := range minuteCurrentFields(current) {
-		payload[key] = value
-	}
+	}, minuteSeriesResponseFacts{
+		Chart:      ChartSeriesFacts{CurrentBarState: "missing_retryable", ProviderFinality: "unknown"},
+		EmptyNotes: []string{storeNote, feedNote},
+	}, minuteSeriesResponseFormats["us"])
+	c.Status(status)
 	return intradayUnavailableJSON(c, payload)
 }
 
@@ -563,27 +534,21 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 			Source: "history-cache:KIS", Failure: fetchError}}, minuteSeriesWindow{
 			Limit: limit, From: from, To: to, Days: c.Query("days"), DateOf: chartSeriesPolicies["kr"].minuteDate,
 		})
-		out = view.Rows
-		source := "history-cache:KIS"
-		feedVenue := ""
-		feedOverlay := false
-		applyCurrentMinuteFacts(&facts, out)
-		payload := renderChartSeries(out, fiber.Map{
+		payload, status := renderMinuteSeries(view, fiber.Map{
 			"stock_code": code,
-			"source":     source,
 			"venue":      venue,
 			"period":     periodTok,
 			// 축 자기서술 — 프론트가 "지금 어느 축을 보는지" 표시하고, 오버레이가
 			// 꺼진 이유(버스가 다른 축)를 사용자에게 그대로 옮길 수 있게 한다.
-			"feed_venue":   feedVenue,
-			"feed_overlay": feedOverlay,
+			"feed_venue":   "",
+			"feed_overlay": false,
 			// 일봉과 **같은 모양**이라야 프론트가 한 가지 규칙으로 읽는다
 			// (market_daily_live.go 의 계약 주석 참조).
-		}, chartSeriesView{Facts: &facts, FactsJSON: seriesFactsJSON, Failure: &fetchError})
+		}, minuteSeriesResponseFacts{Chart: facts, Failure: fetchError}, minuteSeriesResponseFormats["kr"])
 		if facts.MinuteDisplay != nil {
 			payload["minute_display"] = facts.MinuteDisplay
 		}
-		c.Status(chartSeriesHTTPStatus(fetchError, facts.EmptyKind))
+		c.Status(status)
 		return intradayJSON(c, payload)
 	}
 }
