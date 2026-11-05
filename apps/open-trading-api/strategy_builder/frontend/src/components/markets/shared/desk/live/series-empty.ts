@@ -59,6 +59,15 @@ export function emptySeriesNote(a: {
     .join(" · ");
 }
 
+/** Today's empty success is a display fact, not evidence of no trades.
+ * Server diagnostics remain in state; they must not bypass user-facing copy. */
+export function emptyTodaySeriesNote(status?: string | null, detail?: string): string {
+  return status === "calendar_unavailable" || status === "fetch_failed"
+    || /calendar_(?:unavailable|unverified)|거래일.*확인.*불가|거래 창 확인.*불가/i.test(detail ?? "")
+    ? "거래 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
+    : "아직 표시할 거래가 없습니다.";
+}
+
 /**
  * 축 지연 고지 임계(캘린더 일).
  *

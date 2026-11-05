@@ -138,7 +138,7 @@ test("WTS KRUS2 empty today cause", async ({ page, isMobile }, testInfo) => {
   await open(page, Boolean(isMobile));
   const expected = process.env.WTS_EMPTY_BASELINE === "1"
     ? "당일 3분봉 데이터가 없습니다."
-    : "이 계열에 3분봉이 없습니다 — 시세를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
+    : "거래 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.";
   await expect(page.getByText(expected, { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("empty-today.png"), fullPage: true });
 });

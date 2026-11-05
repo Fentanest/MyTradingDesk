@@ -46,7 +46,7 @@ import {
 } from "./DeskEmptyState";
 import { todayPlot } from "./live/today-intraday";
 import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
-import { emptySeriesNote } from "./live/series-empty";
+import { emptySeriesNote, emptyTodaySeriesNote } from "./live/series-empty";
 
 /* ── 당일 3분봉 ────────────────────────────────────────────────────────── */
 export function intradayVolumeBarWidth(point: DeskIntradayPoint, startTs: number, endTs: number) {
@@ -188,7 +188,8 @@ export function DeskIntradayPanel({
                    lineHeight: 1.5,
                    wordBreak: "keep-all",
                  }}>
-              {emptySeriesNote({ unitLabel: "3분봉", detail: deskUserReason(slot.reason) })}
+              {tab === "live" ? emptyTodaySeriesNote(data?.today?.status, slot.reason)
+                : emptySeriesNote({ unitLabel: "3분봉", detail: deskUserReason(slot.reason) })}
             </div>
           )}
         </div>
