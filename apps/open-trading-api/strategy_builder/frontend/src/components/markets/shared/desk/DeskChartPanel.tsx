@@ -107,6 +107,7 @@ import {
   type LiveBarPlan,
 } from "./live/chart-bar";
 import { supplyWindowReasonLabel, type OverseasDeskChart } from "@/lib/api/overseas-market";
+import { planFirstChartWindow } from "./live/chart-request";
 import { deskIndicatorSegments } from "./live/indicators";
 import { minuteEstimateTooltip } from "./live/minute-display-candles";
 import {
@@ -760,6 +761,10 @@ function DeskChartPanelImpl({
     const L = linesRef.current;
     if (!L || !candleRef.current || !volumeRef.current) return;
     const previous = priorData.current;
+    const firstMinuteWindow = timeframe.endsWith("m") && rows.length > 0 &&
+      (previous.key !== historyKey || previous.times.length === 0)
+      ? planFirstChartWindow({ timeframe, width: containerRef.current?.clientWidth }).visibleBars
+      : null;
     const oldRange = chartRef.current?.timeScale().getVisibleLogicalRange();
     const previousTotal = totalBarsRef.current;
     const oldFirst = previous.times[0];
@@ -829,7 +834,10 @@ function DeskChartPanelImpl({
     // N봉 표시가 설정돼 있으면 갱신 후에도 재적용, 아니면 종전대로 전체 표시.
     // Prepending history keeps the viewed dates. At the tail, a new real bar or
     // display-only today slot must keep N rather than consume the right margin.
-    if (oldRange && added >= 0 && (added > 0 || previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
+    if (firstMinuteWindow != null) {
+      visibleBarsRef.current = firstMinuteWindow;
+      applyVisibleBars(formingRender.total);
+    } else if (oldRange && added >= 0 && (added > 0 || previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
     else applyVisibleBars(formingRender.total);
     // E2E reads the points held by the actual line series after setData. This
     // catches an accidental F append even when the badge/indicator props agree.

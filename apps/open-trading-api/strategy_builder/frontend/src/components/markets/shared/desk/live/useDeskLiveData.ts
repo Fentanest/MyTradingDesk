@@ -64,7 +64,7 @@ import {
 } from "@/lib/api/market";
 import type { DeskOrder, DeskTrade, MarketId } from "../types";
 import { deskLiveAdapterFor } from "./registry";
-import { resetOverlayForSessionChange } from "./session-overlay";
+import { resetDomainsForSessionChange } from "./session-overlay";
 import { acceptsApiGeneration, chartRunDecision, formingRenewEligible, responseStillCurrent, usChartCheckIntervalMs } from "./chart-check";
 import {
   connectionLostSessionForming,
@@ -592,11 +592,9 @@ export function useDeskLiveData({
       sparkStore.clear();
       setSparkNote(null);
     }
-    setOverlay((prev) => resetOverlayForSessionChange(prev, rules));
-    if (market === "kr") {
-      setOverlay((prev) => ({ ...prev, technical: undefined, flow: undefined, peers: undefined }));
-      setStatus((prev) => ({ ...prev, technical: { origin: "sample" }, flow: { origin: "sample" } }));
-    }
+    // Preserve resets already queued by chart/selection changes in this render.
+    setOverlay(prev => resetDomainsForSessionChange(prev, status, rules).overlay);
+    setStatus(prev => resetDomainsForSessionChange(overlay, prev, rules).status);
   }
 
   // 인터벌 콜백이 항상 최신 세션/기간을 읽도록 ref 경유 — ref 갱신은 렌더가
@@ -618,10 +616,11 @@ export function useDeskLiveData({
         exchange,
         session: sessionRef.current,
         timeframe: timeframeRef.current,
-        // The gateway bounds this first 60m read to one open date. Older
-        // dates remain on DeskChartPanel's existing explicit-to history path.
+        // First paint includes a canonical visible window and exact indicator warmup.
+        // Earlier bars remain on the existing explicit-to history path.
         candleLimit: planChartRequest({ market, timeframe: timeframeRef.current,
-          limit: MINUTE_CANDLES_DEEP_LIMIT }).limit,
+          limit: MINUTE_CANDLES_DEEP_LIMIT,
+          width: typeof window === "undefined" ? undefined : window.innerWidth }).limit,
         ...(usAuthorityRef.current ? { usAuthority: usAuthorityRef.current } : {}),
       };
     },

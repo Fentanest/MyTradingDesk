@@ -1248,10 +1248,10 @@ test("R3: pending history retries, survives entry deadline, then displays; selec
 });
 
 
-test("R4: initial 60m is small; backfill stops at 60s, ignores late response, and manual retry recovers", async () => {
+test("R4: initial minutes use the shared window; backfill stops at 60s, ignores late response, and manual retry recovers", async () => {
   const h = liveHarness(); await h.r.settle();
   h.props.timeframe = "60m"; await h.r.settle();
-  assert.equal(h.calls.Candles.at(-1).ctx.candleLimit, 12);
+  assert.equal(h.calls.Candles.at(-1).ctx.candleLimit, 359);
   h.calls.Candles.at(-1).reject(new HistoryBackfillPending(6)); await h.r.settle();
   const retry = [...h.r.timers].find(([id]) => h.r.timerDelays.get(id) === 1000)!;
   retry[1](); await h.r.settle();
@@ -1271,7 +1271,7 @@ test("R4: initial 60m is small; backfill stops at 60s, ignores late response, an
   current = await h.r.settle();
   assert.equal(current.overlay.candles[0].close, 123);
   h.props.timeframe = "3m"; await h.r.settle();
-  assert.equal(h.calls.Candles.at(-1).ctx.candleLimit, 20000);
+  assert.equal(h.calls.Candles.at(-1).ctx.candleLimit, 720);
 });
 
 
