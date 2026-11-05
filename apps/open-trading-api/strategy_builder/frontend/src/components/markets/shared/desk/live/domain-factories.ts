@@ -21,11 +21,16 @@ export function fetchAccountSources<T>(load: () => Promise<T>) {
   return Promise.all([load(), getAccountInfo().catch(() => null)] as const);
 }
 
-/** Read-only account pipeline. Adapters supply source fields, currency and labels. */
+/** Source totals override holding sums, including an explicitly unknown (null) total. */
+type DeskAccountInput = Omit<DeskAccount, "mode" | "accountNo" | "productCode" | "evalAmount"> & {
+  evalAmount?: number | null;
+};
+
+/** Read-only account pipeline. Adapters supply normalized fields, currency and query state. */
 export async function fetchDeskAccount<T>(
   load: () => Promise<T>,
   decode: (response: T, info: Awaited<ReturnType<typeof getAccountInfo>> | null) => {
-    account: (totalEval: number | null) => Omit<DeskAccount, "mode" | "accountNo" | "productCode">;
+    account: DeskAccountInput;
     rows: (Omit<DeskHolding, "weight"> & { orderableQty?: number })[];
     selected: string;
     orderableQty?: number;
@@ -37,7 +42,8 @@ export async function fetchDeskAccount<T>(
   const { totalEval, holdings } = mapAccountHoldings(input.rows, row => row.evalAmount, row => row);
   return buildAccountPatch({
     account: {
-      ...input.account(totalEval),
+      ...input.account,
+      evalAmount: input.account.evalAmount === undefined ? totalEval : input.account.evalAmount,
       mode: "실전",
       accountNo: info?.data?.account_no_full ?? info?.data?.account_no ?? "—",
       productCode: info?.data?.prod_code,
@@ -56,12 +62,35 @@ export type DeskOrderRead<T> = {
   cachedAt?: string;
 };
 
+/** Broker field names, status evidence and venue metadata are decoded by the adapter. */
+export type DeskOrderInput = Omit<DeskOrder, "priceType" | "price"> & { orderPrice: number };
+
+export function mapDeskOrder(input: DeskOrderInput): DeskOrder {
+  const { time, orderPrice, ...fields } = input;
+  return {
+    ...fields,
+    time: orderTimeLabel(time),
+    priceType: orderPrice > 0 ? "지정가" : "시장가",
+    price: orderPrice > 0 ? orderPrice : null,
+  };
+}
+
+/** Unknown quantities never establish a fill; rejection evidence takes precedence. */
+export function pendingDeskOrderStatus(input: {
+  qty: number | null; filledQty: number | null; openQty: number | null; rejected?: boolean;
+}): DeskOrder["status"] {
+  if (input.rejected) return "거부";
+  if (input.filledQty != null && input.openQty != null && input.filledQty > 0 && input.openQty > 0) return "부분체결";
+  if (input.openQty === 0 && input.qty != null && input.qty > 0) return "체결";
+  return "접수";
+}
+
 /** One parallel read/normalize/merge pipeline; source envelopes stay adapter inputs. */
 export async function fetchDeskOrders<P, H>(config: {
   pending: () => Promise<DeskOrderRead<P>>;
   history: () => Promise<DeskOrderRead<H>>;
-  mapPending: (row: P) => DeskOrder;
-  mapHistory: (row: H) => DeskOrder;
+  decodePending: (row: P) => DeskOrderInput;
+  decodeHistory: (row: H) => DeskOrderInput;
   authPatch?: (pendingError: unknown, historyError: unknown) => DeskDomainPatch | undefined;
   timeLabel: (pending: DeskOrderRead<P>, history: DeskOrderRead<H>) => string;
   partialNote: (pendingError: unknown, historyError: unknown) => string | undefined;
@@ -75,7 +104,8 @@ export async function fetchDeskOrders<P, H>(config: {
   if (auth) return auth;
   requireDeskOrderRows(pending, history);
   return buildOrdersPatch({
-    orders: mergeOrderRows(history.rows, pending.rows, config.mapHistory, config.mapPending),
+    orders: mergeOrderRows(history.rows, pending.rows,
+      row => mapDeskOrder(config.decodeHistory(row)), row => mapDeskOrder(config.decodePending(row))),
     pendingError: pending.error,
     historyError: history.error,
     historyUnsupported: history.unsupported,
