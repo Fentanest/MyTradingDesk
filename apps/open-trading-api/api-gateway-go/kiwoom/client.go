@@ -33,6 +33,7 @@ type Client struct {
 	cfg        *config.Config
 	http       *http.Client
 	mu         sync.Mutex
+	tokenMu    sync.Mutex // Serialize cache miss → issue → publish; issuing again revokes the old token.
 	cache      map[string]cachedToken
 	observerMu sync.RWMutex
 	observer   func(logicalCredential, operationClass, resultClass string)
@@ -121,6 +122,8 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 		return "", fmt.Errorf("config not loaded")
 	}
 
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
 	c.mu.Lock()
 	if token, ok := c.cache[profile]; ok && time.Now().Add(5*time.Minute).Before(token.ExpiresAt) {
 		c.mu.Unlock()
@@ -467,6 +470,11 @@ func parseKiwoomReturnCode(parsed map[string]any) (int, error) {
 }
 
 func n18OrderCandidate(path, tr string) bool {
+	// ust31490 is the documented buying-power read on the order resource.
+	// Exempt only this exact read tuple; unknown TRs on order paths stay gated.
+	if path == "/api/us/ordr" && tr == "ust31490" {
+		return false
+	}
 	return strings.Contains(path, "ordr") || strings.HasPrefix(tr, "kt100") || strings.HasPrefix(tr, "ust200")
 }
 func (c *Client) n18Gate(path, tr string, body map[string]any) error {

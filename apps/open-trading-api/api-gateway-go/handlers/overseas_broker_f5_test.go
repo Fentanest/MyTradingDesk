@@ -57,21 +57,21 @@ func TestF5OverseasBalanceErrorMessage(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "success" {
-				if resp.StatusCode != 200 || calls != 1 || body["rt_cd"] != "0" || body["output1"] == nil || strings.Contains(logs.String(), "overseas balance failed") {
+				if resp.StatusCode != 200 || calls != 1 || body["rt_cd"] != "0" || body["output1"] == nil || strings.Contains(logs.String(), "broker_read_failed") {
 					t.Fatal("normal balance response changed")
 				}
 				return
 			}
-			wantCalls, reason := 0, "context deadline exceeded"
+			wantCalls, reason := 0, "timeout"
 			if mode == "call-budget" {
-				wantCalls, reason = 10, "조회 미완료"
+				wantCalls, reason = 10, "pagination_incomplete"
 			}
 			if resp.StatusCode != 502 || calls != wantCalls || body["message"] != "해외 잔고 조회 지연" || body["output1"] != nil || body["rt_cd"] == "0" {
 				t.Fatalf("balance error response: status=%d calls=%d message=%v", resp.StatusCode, calls, body["message"])
 			}
 			lines := 0
 			for _, line := range strings.Split(logs.String(), "\n") {
-				if strings.Contains(line, "overseas balance failed broker=ls") && strings.Contains(line, reason) {
+				if strings.Contains(line, "broker_read_failed broker=ls tr=inquire-balance code=unknown reason="+reason) {
 					lines++
 				}
 			}
