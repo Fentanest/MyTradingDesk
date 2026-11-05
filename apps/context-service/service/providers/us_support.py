@@ -4,75 +4,16 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from .common import merge_markdown_blocks
+from .report_entry_enrichment import US_REPORT_ENTRY_SPEC, enrich_report_entries
 
 
 from .bundle_builder import build_bundle_status, build_panel_sources, resolve_scope_groups
 
 
 def _enrich_us_report_entries(panel: dict[str, Any], *, normalized_ticker: str) -> dict[str, Any]:
-    meta = panel.get("meta")
-    if not isinstance(meta, dict):
-        return panel
-    entries = meta.get("report_entries")
-    if not isinstance(entries, list):
-        return panel
-
-    enriched: list[dict[str, Any]] = []
-    trailing_report_context: dict[str, str] = {}
-    for raw_entry in entries:
-        if not isinstance(raw_entry, dict):
-            enriched.append(raw_entry)
-            continue
-        entry = dict(raw_entry)
-        title = str(entry.get("title") or "").strip()
-        lowered_title = title.lower()
-        broker = str(entry.get("broker") or "").strip()
-        source = str(entry.get("source") or "").strip()
-        company = str(entry.get("company") or "").strip()
-        published_at = str(entry.get("published_at") or "").strip()
-
-        if broker.lower() in {"none", "null", "nan"}:
-            broker = ""
-            entry["broker"] = ""
-
-        if not company:
-            entry["company"] = normalized_ticker
-        if not source and (
-            "broker" in lowered_title
-            or "recommendation" in lowered_title
-            or "rating" in lowered_title
-            or broker
-        ):
-            entry["source"] = "브로커 코멘터리 다이제스트"
-        elif (
-            not source
-            and title in {"Headings discovered", "Prioritized body paragraphs", "Body excerpts"}
-            and trailing_report_context.get("source")
-        ):
-            entry["source"] = trailing_report_context["source"]
-        if (
-            not published_at
-            and title in {"Headings discovered", "Prioritized body paragraphs", "Body excerpts"}
-            and trailing_report_context.get("published_at")
-        ):
-            entry["published_at"] = trailing_report_context["published_at"]
-
-        resolved_source = str(entry.get("source") or "").strip()
-        resolved_published_at = str(entry.get("published_at") or "").strip()
-        if (
-            resolved_source == "SEC 공시 본문"
-            or "official sec filing body" in lowered_title
-            or "sec filing body" in lowered_title
-        ):
-            trailing_report_context = {
-                "source": resolved_source or "SEC 공시 본문",
-                "published_at": resolved_published_at,
-            }
-        enriched.append(entry)
-
-    meta["report_entries"] = enriched
-    panel["meta"] = meta
-    return panel
+    return enrich_report_entries(
+        panel, normalized_ticker=normalized_ticker, spec=US_REPORT_ENTRY_SPEC,
+    )
 
 
 def _seven_days_back(analysis_date: str) -> str:

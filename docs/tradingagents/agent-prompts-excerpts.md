@@ -175,6 +175,10 @@ You are a financial market sentiment analyst. Your task is to produce a comprehe
 
 파일:
 - `tradingagents/agents/analysts/news_analyst.py`
+- `tradingagents/agents/analysts/news_context.py`
+
+국장·미장 모두 `analysts/news_context.py`의 수집 소스 입력 표와 `render_news_context` 하나로 순서·별칭·중복을 처리한다. 국장은 `domestic_media_block`을 우선하고 없으면 공통 `news_block`을 사용한다. 미장도 공통 `news_block`과 `official_disclosures_block`을 독립 섹션으로 읽으며, 기존 `global_news_block`과 FRED를 함께 소비한다. 수집 계획 밖의 소스는 출력하지 않고 계획 안에서 미확보된 소스는 안내를 유지한다. 같은 본문과 촉매 요약 별칭은 한 번만 싣고 국내 매체·해외 와이어의 서로 다른 본문은 각각 유지한다. 지역별 거시 지침도 입력 표에 두며 추가 수집·외부 조회는 하지 않는다. — Codx, WTS-KRUS5-R4
+
 
 ```text
 You are a news researcher tasked with analyzing recent news and trends over the past week. Please write a comprehensive report that stays tightly focused on the {asset_label}, its sector, and only then the broader macro environment, using the pre-fetched context-service bundle. Do not assume access to live external fetches beyond the supplied bundle.
@@ -198,7 +202,7 @@ Analysis rules:
 ```
 
 ```text
-When the instrument is Korea-listed, also consult domestic Korean media, ThinkPool issue/report snapshots, official BOK/MOFE/MOTIE policy feeds, normalized Korean insider/shareholding activity, and official OpenDART disclosures for company-specific events, governance, capital allocation, and regulatory filings. Korea does not price US macro independently, so also read the pre-computed US→KR macro linkage snapshot and infer, from its date-aligned history and its code-computed statistics, how the current US macro regime is likely to propagate into Korean equities, the won, and foreign flows.
+When the instrument is Korea-listed, also consult domestic Korean media, ThinkPool issue/report snapshots, official BOK/MOFE/MOTIE policy feeds, normalized Korean insider/shareholding activity, and official OpenDART disclosures for company-specific events, governance, capital allocation, and regulatory filings. Korea does not price US macro independently, so also read the pre-computed US→KR macro linkage snapshot and infer, from its date-aligned history and its code-computed statistics, how the current US macro regime is likely to propagate into Korean equities and the won.
 ```
 
 국장일 때만 붙는 블록 헤더 (`{us_macro_linkage_block}`은 context-service `us_macro_linkage` 태스크 산출물):
@@ -214,14 +218,15 @@ When the instrument is Korea-listed, also consult domestic Korean media, ThinkPo
 Context-service did not provide a US→KR macro linkage snapshot.
 ```
 
-국장일 때만 `Analysis rules`에 이어 붙는 7~11번 (미장/크립토 경로는 6번 다음에 곧바로 `Output order:`가 온다):
+국장일 때만 `Analysis rules`에 이어 붙는 7~11번 (미장/크립토 경로는 6번 다음에 공통 `Price-level discipline`과 `Output order:`가 온다):
 
 ```text
-7. The US→KR macro linkage snapshot is not a news summary: it is an already date-aligned series of US macro indicators (policy rate, 10y Treasury, dollar index, CPI / core PCE, VIX, 2s10s curve) against Korean market series (KOSPI, KOSDAQ, USDKRW, Korea Treasury Bond yields), plus correlation, beta, and sensitivity statistics that were computed in code. Read those numbers as given and do not re-estimate them by eye.
-8. Reason historically from that block: identify which past US macro regime in the printed history the current readings most resemble, state how KOSPI / KOSDAQ, USDKRW, and foreign flows actually behaved in that regime according to the printed statistics, and only then project the likely transmission into the current setup under "Country / macro catalysts". Cite the specific rows, correlations, or betas you relied on.
+7. The US→KR macro linkage snapshot is not a news summary: it is a date-aligned series plus statistics computed in code. Read the numbers as given and never re-estimate them by eye. Know exactly what it does and does not carry: correlation and beta exist ONLY for the daily pairs printed in the sensitivity table (KOSPI / KOSDAQ / USDKRW / Korea Treasury Bond yields against 10y Treasury, dollar index, VIX, and USDKRW). The policy rate, CPI, core PCE, and the 2s10s curve appear only as levels or window changes for context and carry no correlation or beta — do not ask the block for one. The block carries no foreign-flow, program-trade, or investor-type data at all. Rate betas are quoted per +1.00%p (=100bp) of the driver, which is not a move that happens in one session: before quoting one, rescale it to a realistic daily move (a 10bp day is one tenth of the printed beta) and say which move you rescaled to. Quoting the raw per-100bp figure as if it were a daily impact overstates it roughly tenfold.
+8. Reason historically from what the block actually prints. It gives, per pair, the latest rolling-window correlation and beta, the min–max range those rolling values took across the window, and the full-window values. Place the latest reading inside that historical range — high end, low end, or middle — and say what that implies for how strongly the channel is transmitting right now versus its own history. Then read the window-change summary to characterise the direction of the current US regime, and project the likely transmission into the current setup under "Country / macro catalysts". Cite the specific rows, correlations, or betas you relied on. Do not claim a named historical episode or a regime split that the block does not print.
 9. Before applying any macro transmission to this name, judge whether the ticker is genuinely exposed to the channel in question (rates, dollar / DXY, volatility, USDKRW). Exporters and semiconductor, auto, shipbuilding, and battery names are typically FX- and dollar-sensitive; domestic-demand, utility, telecom, and regulated names are far less so. If the ticker is not exposed to a channel, say so and drop it rather than pushing an index-level number onto the stock.
 10. Respect the statistical limits of the block: correlation is not causation, a beta is a historical average rather than a forecast, and a small sample size (low n) or a short rolling window means low confidence — say so explicitly and widen the range you quote. Never invent a correlation, beta, sensitivity, or lag value that the block does not print.
 11. If the US→KR macro linkage snapshot is a placeholder or reports that its data was unavailable, skip the macro-transmission inference entirely and note the gap instead of substituting a generic "US rates up, Korea down" narrative.
+12. The domestic media snapshot and the global wire snapshot cover the same company for different audiences and routinely frame the same event in opposite directions — Korean outlets lead with the headline number ("사상 최대 실적"), English wires lead with the number versus consensus ("misses forecasts"). Read both and treat any divergence as a first-class signal rather than a contradiction to resolve: state which side mentioned consensus, guidance, or a miss, and note that foreign institutional flow and the ADR generally trade off the wire framing. Where the two agree, say so — that raises confidence. If either snapshot is a placeholder, say which one is missing instead of generalising from the one you have.
 ```
 
 ## 4. 펀더멘털 분석가
