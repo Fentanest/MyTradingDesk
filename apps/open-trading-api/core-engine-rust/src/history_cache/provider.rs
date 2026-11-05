@@ -88,8 +88,13 @@ impl BrokerProvider {
         if batch.bars.is_empty() && batch.absences.is_empty() { return; }
         let mut batch = batch.clone();
         if matches!(cursor, MinuteCursor::Kis { .. }) {
-            batch.bars.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d == day));
-            batch.absences.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d == day));
+            // KIS labels the active source minute by its start. Its OHLCV can
+            // legitimately change before the next head recheck. Retain only
+            // rows already closed at this request's as-of; re-read the forming
+            // tail instead of treating its evolution as a closed-anchor conflict.
+            let closed_before = r.as_of.timestamp().div_euclid(60) * 60;
+            batch.bars.retain(|ts, _| *ts < closed_before && bar_date(&r.key, *ts).is_ok_and(|d| d == day));
+            batch.absences.retain(|ts, _| *ts < closed_before && bar_date(&r.key, *ts).is_ok_and(|d| d == day));
         }
         if batch.bars.is_empty() && batch.absences.is_empty() { return; }
         let mut store = MINUTE_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());

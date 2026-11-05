@@ -131,3 +131,52 @@ func TestDeskAllSessionHistoryUsesCommonPendingAndFailureClassification(t *testi
 		})
 	}
 }
+
+func TestTodayHistoryBackfillUsesPendingWithoutHidingProviderFailure(t *testing.T) {
+	calls := 0
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var in chartSeriesRequest
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			t.Error(err)
+			return
+		}
+		calls++
+		out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Bars: []chartCacheBar{}, Health: "unverified", Reason: "history_backfill_in_progress"}
+		if calls == 2 {
+			out.Health = "healthy"
+			out.Reason = ""
+			out.Verified = true
+		}
+		if calls == 3 {
+			out.Health = "query_failed"
+			out.Reason = "provider_query_failed"
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer core.Close()
+	app := fiber.New()
+	app.Get("/minute/:code", marketMinuteCandles(p3cPinnedDeps(core.URL)))
+	for i, status := range []int{202, 200, 502} {
+		res, err := app.Test(httptest.NewRequest("GET", "/minute/086280?market=UN&period=3m&window=today", nil), -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != status {
+			t.Fatalf("cycle %d: HTTP %d want %d: %+v", i, res.StatusCode, status, body)
+		}
+		if i == 0 && (body["empty_kind"] != "history_backfill" || body["backfill_bars"] != float64(0) || len(body["candles"].([]any)) != 0) {
+			t.Fatalf("pending disclosed rows or lost classification: %+v", body)
+		}
+		if i == 2 && body["empty_kind"] != "query_failed" {
+			t.Fatalf("provider failure hidden: %+v", body)
+		}
+		chartMinuteCache.Lock()
+		chartMinuteCache.entries = map[string]chartMinuteCacheEntry{}
+		chartMinuteCache.Unlock()
+	}
+}

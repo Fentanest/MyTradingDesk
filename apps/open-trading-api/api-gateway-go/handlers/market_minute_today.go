@@ -784,7 +784,9 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 	for key, value := range cacheTodayDisplayWindows(windows, status, now, r, fetchError) {
 		payload[key] = value
 	}
-	if fetchError != "" || r.Health == "query_failed" || r.Health == "unverified" {
+	if fetchError == "" && r.BackfillBars != nil {
+		c.Status(fiber.StatusAccepted)
+	} else if fetchError != "" || r.Health == "query_failed" || r.Health == "unverified" {
 		c.Status(fiber.StatusBadGateway)
 	}
 	return c.JSON(payload)

@@ -115,3 +115,13 @@ test("calendar before-open empty response keeps numeric bounds and still require
   globalThis.fetch = async () => new Response(JSON.stringify({ ...response, trading_date: undefined }));
   await assert.rejects(krDeskLiveAdapter.fetchIntraday!({ code: "005930", session: "J", timeframe: "D" }), /거래일·기준시각 확인 불가/);
 });
+
+test("today backfill stays pending before date/row parsing; provider failures stay failures", async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { HistoryBackfillPending } = await import("./history-backfill");
+  globalThis.fetch = async () => Response.json({ empty_kind: "history_backfill", backfill_bars: 0, candles: [] }, { status: 202 });
+  await assert.rejects(krDeskLiveAdapter.fetchIntraday!({ code: "086280", session: "UN", timeframe: "3m" }), HistoryBackfillPending);
+  globalThis.fetch = async () => Response.json({ message: "조회 실패", empty_kind: "query_failed", candles: [] }, { status: 502 });
+  await assert.rejects(krDeskLiveAdapter.fetchIntraday!({ code: "086280", session: "UN", timeframe: "3m" }), error => !(error instanceof HistoryBackfillPending));
+});

@@ -1,4 +1,4 @@
-import { controlledMinuteRead, readMinuteHistory } from "./minute-control";
+import { readMinuteHistory } from "./minute-control";
 import { apiGetIntraday, type IntradayCarrier } from "./intraday-http";
 /**
  * Market API
@@ -1141,5 +1141,5 @@ export async function getTodayHistoryCacheMinutes(stockCode: string, market: Ses
     & Partial<Pick<TodayMinuteResponse, "window" | "execution_windows" | "window_status" | "coverage_status">>;
   const url=`/api/markets/realtime/minute-candles/${stockCode}?${new URLSearchParams({market,period:"3m",window:"today"})}`;
   const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,{symbol:stockCode,market:"KR"},requestOptions);
-  return startedAt==null ? read(url,options) : controlledMinuteRead(url,options,startedAt,read);
+  return readMinuteHistory(url,options,startedAt,read);
 }

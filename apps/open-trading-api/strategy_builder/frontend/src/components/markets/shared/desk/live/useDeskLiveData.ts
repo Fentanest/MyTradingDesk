@@ -1014,9 +1014,9 @@ export function useDeskLiveData({
             { code: current.code, session: responseSession(current), generation: requestGeneration },
             cancelled,
           )) {
-            if (domain === "candles" && error instanceof HistoryBackfillPending) {
-              setEntry(prev => ({ ...prev, chart: "backfill" }));
-              setStatus(prev => ({ ...prev, candles: {
+            if ((domain === "candles" || domain === "intraday") && error instanceof HistoryBackfillPending) {
+              if (domain === "candles") setEntry(prev => ({ ...prev, chart: "backfill" }));
+              setStatus(prev => ({ ...prev, [domain]: {
                 origin: "sample", loading: true, loadingNote: error.message,
               } }));
               if (backfillDeadlineTimer == null) {
