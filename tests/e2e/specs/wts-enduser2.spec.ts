@@ -11,7 +11,7 @@ const start = Date.parse("2026-11-05T00:00:00Z") / 1000;
 test.use({ serviceWorkers: "block", colorScheme: "light" });
 
 for (const market of ["kr", "us"] as const) for (const failure of [false, true]) {
-  test(`${market} today ${failure ? "failure" : "empty success"}`, async ({ page }) => {
+  test(`${market} today ${failure ? "failure" : "empty success"}`, async ({ page, isMobile }, testInfo) => {
     test.setTimeout(90_000);
     const errors: string[] = [], mutations: string[] = [];
     let todayReads = 0;
@@ -58,12 +58,19 @@ for (const market of ["kr", "us"] as const) for (const failure of [false, true])
       return route.fallback();
     });
     await page.goto(`${base}/trading/markets${market === "us" ? "/overseas-stock" : ""}`, { waitUntil: "domcontentloaded" });
-    await expect(page.locator(`[data-desk-selected-code="${market === "kr" ? "005930" : "AAPL"}"]`)).toBeVisible();
-    await page.getByRole("button", { name: "당일 3분봉", exact: true }).click();
+    if (isMobile) {
+      await page.locator("button[data-desk-symbol]").first().click();
+      await expect(page.getByTestId("desk-mobile-symbol")).toBeVisible();
+    } else {
+      await expect(page.locator(`[data-desk-selected-code="${market === "kr" ? "005930" : "AAPL"}"]`)).toBeVisible();
+    }
+    await page.getByRole("button", { name: isMobile ? "3분봉" : "당일 3분봉", exact: true }).click();
     if (failure) await expect(page.getByText(/당일 3분봉 조회 실패/)).toBeVisible();
     else await expect(page.getByText("아직 표시할 거래가 없습니다.", { exact: true })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("today.png"), fullPage: true });
     const ticket = page.locator("[data-desk-order-ticket]");
     if (!failure && market === "kr") {
+      if (isMobile) await page.getByTestId("desk-mobile-cta").getByRole("button", { name: "매수", exact: true }).click();
       await expect(page.getByTestId("desk-submit-reason")).toContainText("현재 거래 시간에는 주문할 수 없습니다.");
       await expect(ticket.getByRole("button", { name: /주문 (전송|점검)/, exact: true })).toBeDisabled();
     }
@@ -71,8 +78,8 @@ for (const market of ["kr", "us"] as const) for (const failure of [false, true])
     const exposed = await ticket.evaluateAll(nodes => nodes.flatMap(node => [node.textContent ?? "", ...Array.from(node.querySelectorAll("[title],[aria-label],[aria-description]")).flatMap(el => [el.getAttribute("title"), el.getAttribute("aria-label"), el.getAttribute("aria-description")].filter(Boolean))]).filter(value => /n18_|COREEXP|unknown_internal|upstream/i.test(value!)));
     expect(exposed).toEqual([]); expect(errors).toEqual([]); expect(todayReads).toBeGreaterThan(0);
     mkdirSync(artifacts, { recursive: true });
-    writeFileSync(path.join(artifacts, `${market}-${failure ? "failure" : "empty"}.json`), JSON.stringify({ todayReads, errors, mutations, exposed, text }, null, 2));
-    await page.screenshot({ path: path.join(artifacts, `${market}-${failure ? "failure" : "empty"}-1440-light.png`), fullPage: true });
+    writeFileSync(path.join(artifacts, `${market}-${failure ? "failure" : "empty"}-${testInfo.project.name}.json`), JSON.stringify({ todayReads, errors, mutations, exposed, text }, null, 2));
+    await page.screenshot({ path: path.join(artifacts, `${market}-${failure ? "failure" : "empty"}-${testInfo.project.name}-light.png`), fullPage: true });
     expect(mutations.filter(value => /order|preview|execute/i.test(value))).toEqual([]);
   });
 }
