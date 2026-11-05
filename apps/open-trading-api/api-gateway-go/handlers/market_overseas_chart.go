@@ -686,12 +686,12 @@ func fetchOverseasChartContext(ctx context.Context, d *Deps, symbol, exchcd, per
 }
 
 func decodeOverseasChart(body []byte, symbol, period, session string) (*overseasChartEngineResponse, string) {
-	body, transport, extractErr := intraday.Extract(body)
+	decode, transport, extractErr := intraday.ReadOnly(body)
 	if extractErr != nil {
 		return nil, "코어엔진 응답 파싱 실패"
 	}
 	var decoded overseasChartEngineResponse
-	if err := json.Unmarshal(body, &decoded); err != nil {
+	if err := decode(&decoded); err != nil {
 		return nil, "코어엔진 응답 파싱 실패: " + err.Error()
 	}
 	want := intraday.Object{"symbol": symbol, "market": "US", "source_period": period}
@@ -1204,7 +1204,7 @@ func serveDeskHistory(c *fiber.Ctx, d *Deps, symbol, exchange, period string) er
 		return errJSON(c, 400, "invalid_validation_intent")
 	}
 	in.Desk = desk
-	out, failure := serveChartSeries(minuteContext(c), d, in, now)
+	out, failure := serveChartSeriesCached(minuteContext(c), d, in, now)
 	if failure != "" {
 		return c.Status(chartSeriesHTTPStatus(failure, "query_failed")).JSON(fiber.Map{"candles": []any{}, "error": failure, "empty_kind": "query_failed"})
 	}
