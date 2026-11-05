@@ -686,6 +686,8 @@ async fn read_owned<P: provider::Provider>(
                 response.observation = batch.observation;
                 response.observation_check = check;
                 response.health = Health::Healthy;
+                // API query completion only: there are no admitted/saved bars
+                // on this observation path, and buy protections remain set.
                 response.verified = true;
                 response
             }
@@ -1009,17 +1011,13 @@ async fn read_owned<P: provider::Provider>(
         .iter()
         .find(|s| s.state != Health::Healthy)
         .map_or(Health::Healthy, |s| s.state);
-    let closed_count = response
-        .bars
-        .iter()
-        .filter(|b| b.state == PeriodState::Closed)
-        .count();
+    let closed_view = crate::chart_view::project(&response.bars,
+        |b| b.state == PeriodState::Closed,
+        |b| b.state == PeriodState::Closed && Some(b.candle.ts) == response.last_required_closed_ts,
+        usize::MAX);
     if response.health == Health::Healthy
-        && ((!watch_bot || request.key.timeframe.ends_with('m')) && closed_count < request.min_bars
-            || !response.bars.iter().any(|b| {
-                b.state == PeriodState::Closed
-                    && Some(b.candle.ts) == response.last_required_closed_ts
-            }))
+        && ((!watch_bot || request.key.timeframe.ends_with('m')) && closed_view.matched < request.min_bars
+            || closed_view.current.is_none())
     {
         response.health = Health::Gap;
         response.reason = Some("insufficient_closed_history".into());

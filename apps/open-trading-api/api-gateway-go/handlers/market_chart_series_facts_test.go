@@ -50,3 +50,40 @@ func TestChartSeriesFactsPeriodWireParity(t *testing.T) {
 		t.Fatal("invented authority", empty)
 	}
 }
+
+func TestChartViewEmptyPartialAndWireShape(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		rows    []minuteOutCandle
+		failure string
+	}{
+		{name: "empty-success"},
+		{name: "empty-failed", failure: "조회 실패"},
+		{name: "partial", rows: []minuteOutCandle{{Ts: 100, Finality: "provisional"}}, failure: "조회 실패"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			facts := ChartSeriesFacts{CurrentBarState: "not_expected", CurrentBarFinality: "provisional"}
+			kr := renderChartSeries(test.rows, fiber.Map{"venue": "unified"}, chartSeriesView{Facts: &facts, FactsJSON: seriesFactsJSON, Failure: &test.failure})
+			us := renderChartSeries(test.rows, fiber.Map{"venue": "us"}, chartSeriesView{Facts: &facts, FactsJSON: chartSeriesFactsJSON, Count: true})
+			if kr["candles"] == nil || us["count"] != len(test.rows) {
+				t.Fatal("row shape", kr, us)
+			}
+			if _, exists := kr["count"]; exists {
+				t.Fatal("new key in legacy response")
+			}
+			if currentMinuteBar(test.rows) != nil || kr["current_bar_state"] != "not_expected" || us["current_bar_ts"] != (*int64)(nil) {
+				t.Fatal("historical provisional became current", kr, us)
+			}
+			if test.failure != "" && len(test.rows) == 0 {
+				if kr["empty_kind"] != "fetch_failed" || kr["empty_reason"] != test.failure {
+					t.Fatal("failure lost", kr)
+				}
+			} else if kr["empty_kind"] != "" {
+				t.Fatal("partial rows became empty failure", kr)
+			}
+			if us["empty_kind"] != "" {
+				t.Fatal("overseas original facts changed", us)
+			}
+		})
+	}
+}

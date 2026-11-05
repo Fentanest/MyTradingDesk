@@ -101,6 +101,7 @@ mod wts_official_native;
 mod session_display_candle;
 mod us_chart_lane;
 mod chart_observation;
+mod chart_view;
 mod us_chart_observation;
 mod us_forming_provider;
 mod us_forming_response;

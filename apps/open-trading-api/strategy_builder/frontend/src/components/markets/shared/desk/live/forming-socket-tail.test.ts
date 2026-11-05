@@ -5,7 +5,7 @@ import { chartTicksForBatch } from "./chart-tick-batch";
 import { expireSessionForming, reconcileSessionForming } from "./session-forming";
 import type { DeskSessionFormingBar } from "./types";
 import type { DeskLiveQuoteFrame } from "./types";
-import type { DeskLiveSample } from "./forming-render";
+import { deskFormingRender, type DeskLiveSample } from "./forming-render";
 
 const forming = {
   state: "available", kind: "own_feed_aggregate", connection: "ok", priceBasis: "raw",
@@ -143,4 +143,18 @@ test("UC-4 real D batch path rejects pre-boundary and replay trades before OHLCV
   assert.equal(held?.high, 120);
   assert.equal(held?.low, 90);
   assert.equal(held?.close, 101);
+});
+
+
+test("same eligible today input paints both market presentations without entering official rows or indicators", () => {
+  const tail = formingSocketTail(forming, null, sample(601), "AAPL")!;
+  const rows = [{time:-86400, open:90, high:92, low:89, close:91, volume:5}];
+  for (const market of ["kr", "us"] as const) {
+    const rendered = deskFormingRender({rows, forming:{...forming, bar:tail}, timeframe:"D", theme:"light", market});
+    assert.equal(rendered.slot.status, "appended");
+    assert.equal(rendered.candles.at(-1)?.close, 103);
+    assert.equal(rendered.volumes.at(-1)?.value, 12);
+    assert.equal(rows.length, 1);
+    assert.equal(deskFormingRender({rows, forming:{...forming, bar:tail}, timeframe:"W", theme:"light", market}).slot.status, "none");
+  }
 });

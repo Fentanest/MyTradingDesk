@@ -907,7 +907,7 @@ function DeskChartPanelImpl({
       const series = candleRef.current;
       const vol = volumeRef.current;
       if (!series || !vol) return;
-      if (timeframeRef.current === "D" && presentation.id === "us") {
+      if (timeframeRef.current === "D" && formingForTailRef.current?.kind === "own_feed_aggregate") {
         const forming = formingForTailRef.current;
         const tail = formingSocketTail(forming, formingTailHeldRef.current, sample, instrument.code);
         if (tail && forming) {
