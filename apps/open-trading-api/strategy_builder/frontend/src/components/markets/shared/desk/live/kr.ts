@@ -35,7 +35,7 @@ import {
   fetchTechnicalPatch,
   fetchDeskAccount,
   fetchDeskOrders,
-  orderTimeLabel,
+  pendingDeskOrderStatus,
 } from "./domain-factories";
 import { getSymbolByCode } from "@/lib/api/symbols";
 import { ApiError, getStoredExecutionBroker, screenText } from "@/lib/api/client";
@@ -1349,7 +1349,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     }));
     const selected = normalizeDomesticStockCode(ctx.code);
     return {
-      account: () => ({
+      account: {
         id: "kis-real",
         ...(accountRes.cached_at ? { cachedAt: accountRes.cached_at } : {}),
         ...(accountRes.stale ? { stale: true, staleReason: accountRes.stale_reason } : {}),
@@ -1382,7 +1382,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         // 국내 계좌 API는 실현손익을 제공하지 않는다.
         realized: null,
         ...(accountRes.provider === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
-      }),
+      },
       rows,
       selected,
       partialNote: [
@@ -1462,11 +1462,10 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
         };
       }
     },
-    mapHistory: (row) => ({
-      time: orderTimeLabel(row.order_time),
+    decodeHistory: (row) => ({
+      time: row.order_time,
       side: orderSide(row),
-      priceType: row.order_price > 0 ? "지정가" : "시장가",
-      price: row.order_price > 0 ? row.order_price : null,
+      orderPrice: row.order_price,
       qty: row.order_qty,
       openQty: row.unfilled_qty,
       status: historyDeskStatus(row),
@@ -1480,19 +1479,13 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       orgNo: row.org_no || undefined,
       code: normalizeDomesticStockCode(row.stock_code),
     }),
-    mapPending: (order) => ({
-      time: orderTimeLabel(order.order_time),
+    decodePending: (order) => ({
+      time: order.order_time,
       side: orderSide(order),
-      priceType: order.order_price > 0 ? "지정가" : "시장가",
-      price: order.order_price > 0 ? order.order_price : null,
+      orderPrice: order.order_price,
       qty: order.order_qty,
       openQty: order.unfilled_qty,
-      status:
-        order.filled_qty > 0 && order.unfilled_qty > 0
-          ? "부분체결"
-          : order.unfilled_qty === 0 && order.order_qty > 0
-            ? "체결"
-            : "접수",
+      status: pendingDeskOrderStatus({ qty: order.order_qty, filledQty: order.filled_qty, openQty: order.unfilled_qty }),
       orderNo: order.order_no,
       // Domestic pending and history endpoints both query this KST date.
       orderDate: today,

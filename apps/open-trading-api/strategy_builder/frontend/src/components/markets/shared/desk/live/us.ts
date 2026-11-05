@@ -13,7 +13,7 @@ import {
   fetchTechnicalPatch,
   fetchDeskAccount,
   fetchDeskOrders,
-  orderTimeLabel,
+  pendingDeskOrderStatus,
 } from "./domain-factories";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 /**
@@ -1126,7 +1126,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const isToss = (infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss";
     const selected = normalizeSymbol(ctx.code);
     return {
-      account: (totalEval) => ({
+      account: {
         id: `${getStoredExecutionBroker()}-us`,
         cachedAt: summary.cachedAt,
         stale: summary.stale,
@@ -1147,7 +1147,6 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
           totalEvalStatus: summary.totalEvaluationStatus ?? "partial" as const } : {}),
         // 토스의 미조회 null을 합계 매입금액·손익률 표시까지 보존한다.
         buyAmount: summary.totalBuyAmount,
-        evalAmount: totalEval,
         totalEval: summary.totalEvaluation ?? null,
         unrealized: summary.totalProfitLoss,
         unrealizedRate: summary.totalProfitRate,
@@ -1155,7 +1154,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         ...((infoRes?.data?.provider ?? getStoredExecutionBroker()) === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
         ...(summary.realizedProfitLossCurrency ? { realizedCurrency: summary.realizedProfitLossCurrency } : {}),
         ...(summary.realizedProfitLossLabel ? { realizedLabel: summary.realizedProfitLossLabel } : {}),
-      }),
+      },
       rows,
       selected,
       partialNote: [summary.stale ? "계좌 조회 지연 · 이전 조회 자료" : "", summary.cashAmount == null ? "현금 미조회 · 일부 평가" : ""].filter(Boolean).join(" · "),
@@ -1206,11 +1205,10 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     pending: async () => decode(await getOverseasPendingOrders(exchange, undefined, ctx.session), "해외 미체결 조회 미지원", "미체결 조회 지연"),
     // History is selected-symbol only; pending is account-wide. Preserve that scope.
     history: async () => decode(await getOverseasOrderHistory(symbol, exchange, range.start, range.end, undefined, ctx.session), "해외 이력 조회 미지원", "주문 이력 조회 지연"),
-    mapHistory: (row) => ({
-      time: orderTimeLabel(row.orderTime),
+    decodeHistory: (row) => ({
+      time: row.orderTime,
       side: row.sideLabel.includes("매도") || row.sideCode === "01" ? "매도" : "매수",
-      priceType: row.orderedPrice > 0 ? "지정가" : "시장가",
-      price: row.orderedPrice > 0 ? row.orderedPrice : null,
+      orderPrice: row.orderedPrice,
       qty: row.orderedQty,
       openQty: row.remainingQty,
       status: usHistoryDeskStatus(row),
@@ -1220,21 +1218,14 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       orgNo: row.orderBranchNo || undefined,
       code: normalizeSymbol(row.symbol),
     }),
-    mapPending: (order) => ({
-      time: orderTimeLabel(order.orderTime),
+    decodePending: (order) => ({
+      time: order.orderTime,
       side: order.sideLabel.includes("매도") || order.sideCode === "01" ? "매도" : "매수",
-      priceType: order.orderPrice > 0 ? "지정가" : "시장가",
-      price: order.orderPrice > 0 ? order.orderPrice : null,
+      orderPrice: order.orderPrice,
       qty: order.orderedQty,
       openQty: order.remainingQty,
       fromPending: true,
-      status: order.rejectReason
-        ? "거부"
-        : order.filledQty != null && order.remainingQty != null && order.filledQty > 0 && order.remainingQty > 0
-          ? "부분체결"
-          : order.remainingQty === 0 && order.orderedQty != null && order.orderedQty > 0
-            ? "체결"
-            : "접수",
+      status: pendingDeskOrderStatus({ qty: order.orderedQty, filledQty: order.filledQty, openQty: order.remainingQty, rejected: Boolean(order.rejectReason) }),
       orderNo: order.orderNo,
       orderDate: order.orderDate,
       orderVenue: order.exchange || undefined,

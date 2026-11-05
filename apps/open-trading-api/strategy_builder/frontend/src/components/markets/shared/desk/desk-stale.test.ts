@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "@/lib/api/client";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
-import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel, requireDeskOrderRows } from "./live/domain-factories";
+import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, requireDeskOrderRows } from "./live/domain-factories";
 import { errorMessage } from "./live/types";
 import { KR_RULES, US_RULES } from "./live/market-rules";
 import { buildEmptyDeskLiveStatus } from "./live/types";
@@ -456,7 +456,7 @@ function staleReads() {
   const functions = source.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text ?? ""));
   assert.equal(functions.length, 4);
   const deps = {
-    buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel, errorMessage, requireDeskOrderRows,
+    buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, errorMessage, requireDeskOrderRows,
     ApiError, normalizeDomesticStockCode, executionBrokerLabel, normalizeExecutionBrokerProvider,
     getOrdersAccount: api.getOrdersAccount, getPendingOrders: api.getPendingOrders, getOrderHistory: api.getOrderHistory,
     getAccountInfo: async () => ({ data: { account_no_full: "fixture", provider: "ls" } }),

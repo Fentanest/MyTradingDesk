@@ -6,7 +6,7 @@ import { ApiError, screenText } from "@/lib/api/client";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
-  buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, orderTimeLabel,
+  buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel,
   requireDeskOrderRows,
 } from "./domain-factories";
 import { errorMessage, type DeskDomainPatch, type DeskLiveContext } from "./types";
@@ -33,7 +33,7 @@ function harness(market: Market) {
   };
   const deps = {
     buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, requireDeskOrderRows,
-    orderTimeLabel, errorMessage, ApiError, screenText, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
+    mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, errorMessage, ApiError, screenText, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
     getStoredExecutionBroker: () => market === "kr" ? "ls" : "fixture",
     executionBrokerLabel: market === "kr" ? executionBrokerLabel : () => "합성 브로커",
     nowTimeLabel: () => "10:11:12",
@@ -71,11 +71,11 @@ function harness(market: Market) {
 
 function accountFixture(market: Market, orderableQty?: number) {
   return market === "kr" ? {
-    deposit: { deposit: 100, purchase_amount: 300, eval_amount: 450, total_eval: 550, profit_loss: 150 },
-    holdings: [100, 200].map((value, i) => ({ stock_code: i ? "000660" : "A005930", stock_name: `합성${i}`, quantity: 2, avg_price: 40, current_price: 50, eval_amount: value, profit_loss: 20, profit_rate: 25 })),
+    deposit: { deposit: 100, purchase_amount: 300, eval_amount: 450 as number | null, total_eval: 550, profit_loss: 150 },
+    holdings: [100, 200].map((value, i) => ({ stock_code: i ? "000660" : "A005930", stock_name: `합성${i}`, quantity: 2, avg_price: 40, current_price: 50, eval_amount: value as number | null, profit_loss: 20, profit_rate: 25 })),
   } : {
     totalBuyAmount: 300, totalProfitLoss: 150, totalProfitRate: 50, realizedProfitLoss: 12,
-    holdings: [100, 200].map((value, i) => ({ symbol: i ? "MSFT" : "aapl", quantity: 2, orderableQty, avgPrice: 40, currentPrice: 50, evalAmount: value, profitLoss: 20, profitRate: 25 })),
+    holdings: [100, 200].map((value, i) => ({ symbol: i ? "MSFT" : "aapl", quantity: 2, orderableQty, avgPrice: 40, currentPrice: 50, evalAmount: value as number | null, profitLoss: 20, profitRate: 25 })),
   };
 }
 function orderFixture(market: Market, id: string, time: string, pending = false) {
@@ -297,4 +297,40 @@ test("read pipeline keeps stale KR rejection and US partial rows with cached tim
   assert.equal(overseas.retainOrders, true);
   assert.equal(overseas.overlay.orderMeta?.syncedAt, "09:01:00 일부 조회 확인 중");
   assert.equal(overseas.overlay.orderHistory?.phase, "unsupported");
+});
+
+
+test("normalized account inputs preserve missing valuation and explicit null totals", async () => {
+  for (const market of ["kr", "us"] as const) {
+    const h = harness(market);
+    const fixture = accountFixture(market);
+    if ("deposit" in fixture) {
+      fixture.deposit!.eval_amount = null;
+      (fixture.holdings[0] as { eval_amount: number | null }).eval_amount = null;
+    } else {
+      fixture.holdings[0].evalAmount = null;
+    }
+    h.responses[h.account] = fixture;
+    const patch = await h.fetchAccount(h.ctx);
+    assert.equal(patch.overlay.account?.evalAmount, null);
+    assert.deepEqual(patch.overlay.holdings?.map(row => row.weight), [null, null]);
+    assert.equal(patch.overlay.myPosition?.orderableQty, 2);
+  }
+});
+
+test("normalized US orders keep unknown quantities and rejection ahead of fills", async () => {
+  const h = harness("us");
+  h.responses[h.pending] = h.envelope([
+    { ...orderFixture("us", "unknown", "100000", true), orderedQty: null, remainingQty: null, filledQty: null, orderPrice: 0 },
+    { ...orderFixture("us", "rejected", "110000", true), remainingQty: 0, filledQty: 3, rejectReason: "fixture rejection" },
+  ]);
+  const orders = (await h.fetchOrders(h.ctx)).overlay.orders!;
+  assert.equal(orders[0].status, "거부");
+  assert.equal(orders[1].status, "접수");
+  assert.equal(orders[1].qty, null);
+  assert.equal(orders[1].openQty, null);
+  assert.equal(orders[1].price, null);
+  assert.equal(orders[1].priceType, "시장가");
+  assert.equal(orders[1].fromPending, true);
+  assert.equal("orderPrice" in orders[1], false);
 });
