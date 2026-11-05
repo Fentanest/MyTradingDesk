@@ -2200,6 +2200,9 @@ async fn wts_notrade_provider_input_never_repairs_official_gaps_or_storage() {
     assert_eq!(input.sessions[0].first_trade_ts, Some(first + 120));
     assert_eq!(input.sessions[0].window_start, first);
     assert!(input.sessions[0].pagination_complete);
+    let wire = serde_json::to_value(&input).unwrap();
+    let shared: crate::chart_observation::ObservationWindow = serde_json::from_value(wire["sessions"][0].clone()).unwrap();
+    assert_eq!(shared, input.sessions[0]);
     let saved = load(&Path::new(root.root()).join("history-cache").join(format!("{}.json",r.key.file_id().unwrap())), &r.key).unwrap().unwrap();
     assert!(saved.bars.is_empty(), "chart input is never persisted");
     let mut empty = make(); empty.bars.clear();

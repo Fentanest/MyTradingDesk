@@ -9,13 +9,37 @@ import type { DeskDomainPatch } from "./types";
 export function resetTodayIntraday(previous?: Partial<DeskIntraday>): Partial<DeskIntraday> {
   return {...previous, points: [], vwap: null, prevClose: null, today: null};
 }
+/** Common today result after wire/calendar decoding. Empty success resets all
+ * live values; recorded history is merged separately by the existing consumer. */
+export function buildTodaySeriesPatch(input: {
+  points: DeskIntradayPoint[];
+  today?: DeskIntraday["today"];
+  prevClose?: number | null;
+  vwapDigits?: number;
+  evidence?: DeskDomainPatch["overlay"]["intradayEvidence"];
+  aftermarketSupport?: DeskDomainPatch["overlay"]["aftermarketSupport"];
+  partialNote?: string;
+}): DeskDomainPatch {
+  let volume = 0, weighted = 0;
+  for (const point of input.points) {
+    if (point.attribution === "unconfirmed" || point.volume == null) continue;
+    volume += point.volume;
+    weighted += point.value * point.volume;
+  }
+  const vwap = volume > 0 ? weighted / volume : null;
+  const scale = input.vwapDigits == null ? null : 10 ** input.vwapDigits;
+  return { overlay: {
+    ...(input.aftermarketSupport === undefined ? {} : { aftermarketSupport: input.aftermarketSupport }),
+    intradayEvidence: input.evidence ?? null,
+    intraday: { points: input.points, vwap: vwap == null || scale == null ? vwap : Math.round(vwap * scale) / scale,
+      prevClose: input.prevClose ?? null, today: input.today ?? null },
+  }, partialNote: input.partialNote };
+}
 export function todayIntradayPatch(response: TodayMinuteResponse): DeskDomainPatch {
-  let volume=0, weighted=0;
   const points: DeskIntradayPoint[]=response.candles.map((c,i)=>{
     const slot=response.expected_slots.find((s)=>s.ts===c.ts)!;
     const previous=i>0?response.expected_slots.find((s)=>s.ts===response.candles[i-1].ts):undefined;
     const plotTs=todayActualStart(slot,response.execution_windows);
-    volume+=c.v;weighted+=c.c*c.v;
     return {t:new Date(c.ts*1000+9*3600000).toISOString().slice(11,16),value:c.c,volume:c.v,open:c.o,high:c.h,low:c.l,
       ts:c.ts,plotTs,tsEnd:slot.ts_end,gapBefore:!!previous&&previous.ts_end<plotTs,
       stale:c.stale===true,sourceAcquiredAt:c.source_acquired_at??null};
@@ -27,9 +51,10 @@ export function todayIntradayPatch(response: TodayMinuteResponse): DeskDomainPat
   if(response.feed_overlay_reason)notes.push("실시간 봉 수신 세대 확인 불가");
   const stalePoints=points.filter((point)=>point.stale);
   if(stalePoints.length) notes.push(`오래된 분봉 ${stalePoints.length}개 · 새 분봉과 구분 표시`);
-  return {overlay:{intradayEvidence:response.intradayEvidence??null,intraday:{points,vwap:volume>0?weighted/volume:null,prevClose:null,
+  return buildTodaySeriesPatch({points, evidence: response.intradayEvidence,
     today:{startTs:response.window.start_ts,endTs:response.window.end_ts,asOf:response.as_of,
-      tradingDate:response.trading_date,coverage:response.coverage_status,status:response.window_status}}},partialNote:notes.join(" · ")};
+      tradingDate:response.trading_date,coverage:response.coverage_status,status:response.window_status},
+    partialNote:notes.join(" · ")});
 }
 export class TodayResponseFence {
   private acceptedAsOf=-Infinity;

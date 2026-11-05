@@ -19,20 +19,11 @@ pub(crate) fn next_generation() -> u64 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Completion {
-    pub session: String,
-    pub trading_date: String,
-    pub window_start: i64,
-    pub window_end: i64,
-    pub first_trade_ts: Option<i64>,
+    #[serde(flatten)]
+    pub window: crate::chart_observation::ObservationWindow,
     pub reached_start: Option<i64>,
     pub reached_end: Option<i64>,
-    pub pagination_complete: bool,
-    pub session_start_reached: bool,
-    pub supply_policy_clear: bool,
-    pub parsing_ok: bool,
-    pub complete: bool,
     pub reason: String,
-    pub api_authority_before: i64,
     pub request_generation: u64,
     pub provider_as_of: Option<i64>,
     pub provider_as_of_reason: String,
@@ -74,11 +65,20 @@ pub(crate) fn completion(
             .iter()
             .any(|p| p.start_ts < end && p.end_ts_exclusive > w.session_start_ts);
     let parsing_ok = f.parse_errors == 0;
-    let complete = pagination_complete
-        && session_start_reached
-        && supply_policy_clear
-        && parsing_ok
-        && end > w.session_start_ts;
+    let mut window = crate::chart_observation::ObservationWindow {
+        session: w.session.clone(),
+        trading_date: w.trading_date.clone(),
+        window_start: w.session_start_ts,
+        window_end: end,
+        first_trade_ts: rows.iter().map(|r| r.ts).min(),
+        api_authority_before: boundary,
+        complete: false,
+        pagination_complete,
+        session_start_reached,
+        supply_policy_clear,
+        parsing_ok,
+    };
+    window.refresh_completion(end > w.session_start_ts);
     let reason = if !parsing_ok {
         "parsing_failed"
     } else if !supply_policy_clear {
@@ -95,20 +95,10 @@ pub(crate) fn completion(
         "api_observed"
     };
     Completion {
-        session: w.session.clone(),
-        trading_date: w.trading_date.clone(),
-        window_start: w.session_start_ts,
-        window_end: end,
-        first_trade_ts: rows.iter().map(|r| r.ts).min(),
+        window,
         reached_start,
         reached_end,
-        pagination_complete,
-        session_start_reached,
-        supply_policy_clear,
-        parsing_ok,
-        complete,
         reason: reason.into(),
-        api_authority_before: boundary,
         request_generation: f.request_generation,
         provider_as_of: None,
         provider_as_of_reason: "provider_asof_unknown".into(),
@@ -170,27 +160,35 @@ mod tests {
     fn uc2_four_conditions_and_first_page_boundary() {
         let (w, f) = fixture();
         let c = completion("AAPL", &w, &f);
-        assert!(c.complete);
-        assert_eq!(c.api_authority_before, w.session_start_ts + 120);
+        assert!(c.window.complete);
+        let wire = serde_json::to_value(&c).unwrap();
+        assert!(
+            wire.get("window").is_none(),
+            "keep the existing flat wire DTO"
+        );
+        let shared: crate::chart_observation::ObservationWindow =
+            serde_json::from_value(wire).unwrap();
+        assert_eq!(shared, c.window);
+        assert_eq!(c.window.api_authority_before, w.session_start_ts + 120);
         assert_eq!(c.provider_as_of, None);
         assert_eq!(c.verified_no_trade_count, 0);
         let mut bad = f.clone();
         bad.end_signal = None;
         bad.reached_floor = true;
-        assert!(!completion("AAPL", &w, &bad).complete);
+        assert!(!completion("AAPL", &w, &bad).window.complete);
         bad = f.clone();
         bad.truncated = true;
-        assert!(!completion("AAPL", &w, &bad).complete);
+        assert!(!completion("AAPL", &w, &bad).window.complete);
         bad = f.clone();
         bad.parse_errors = 1;
         assert_eq!(completion("AAPL", &w, &bad).reason, "parsing_failed");
         bad = f.clone();
         bad.requested_start_date = "20260808".into();
-        assert!(!completion("AAPL", &w, &bad).complete);
+        assert!(!completion("AAPL", &w, &bad).window.complete);
         bad = f.clone();
         bad.first_page_requested_at = Some(w.session_start_ts + 9000);
-        assert!(!completion("NFLX", &w, &bad).complete);
-        assert!(completion("AAPL", &w, &bad).complete);
+        assert!(!completion("NFLX", &w, &bad).window.complete);
+        assert!(completion("AAPL", &w, &bad).window.complete);
     }
     #[test]
     fn uc2_generation_survives_restart_epoch_and_is_monotonic() {

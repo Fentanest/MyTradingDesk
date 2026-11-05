@@ -299,11 +299,11 @@ async fn attach_context(
     // A failed walk is a recent attempt, never the source of a lifetime
     // renewal. Keep the last completed observation until this identity ends
     // or a newer successful re-completion replaces it.
-    remember_complete_source(&mut cached, &f, c.complete);
+    remember_complete_source(&mut cached, &f, c.window.complete);
     block["completion"] = json!(c);
-    block["api_authority_before"] = json!(c.api_authority_before);
-    block["window_start"] = json!(c.window_start);
-    block["window_end"] = json!(c.window_end);
+    block["api_authority_before"] = json!(c.window.api_authority_before);
+    block["window_start"] = json!(c.window.window_start);
+    block["window_end"] = json!(c.window.window_end);
     block["bar_kind"] = json!("own_feed_aggregate");
     block["price_basis"] = json!("raw");
     block["data_as_of_reason"] = json!("provider_asof_unknown");
@@ -312,16 +312,16 @@ async fn attach_context(
     block["evidence_generation"] = json!(format!("api:{}", f.request_generation));
     block["observed_one_minute_count"] = json!(c.observed_one_minute_count);
     block["verified_no_trade_count"] = json!(0);
-    block["required_prefix_count"] = json!((c.window_end - c.window_start) / 60);
+    block["required_prefix_count"] = json!((c.window.window_end - c.window.window_start) / 60);
     block["reason"] = json!(c.reason);
     block["supply"] = supply_block("g3203", None);
     block["valid_until"] = json!(session.valid_until.min(as_of + 30));
     block["retry_at"] = block["valid_until"].clone();
-    if c.complete {
+    if c.window.complete {
         let rows: Vec<_> = f
             .candles
             .iter()
-            .filter(|r| r.ts >= c.window_start && r.ts < c.window_end)
+            .filter(|r| r.ts >= c.window.window_start && r.ts < c.window.window_end)
             .collect();
         if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
             block["forming_bar"] = json!(DisplayOhlcv {
@@ -338,7 +338,7 @@ async fn attach_context(
             block["state"] = json!("forming");
         }
     }
-    let preserved = if c.complete {
+    let preserved = if c.window.complete {
         Some(block.clone())
     } else {
         None
@@ -920,7 +920,7 @@ mod tests {
             let window = c.windows.first().unwrap();
             let verdict = crate::us_chart_observation::completion(&r.symbol, window, &failed);
             assert_eq!(verdict.reason, reason);
-            remember_complete_source(&mut cached, &failed, verdict.complete);
+            remember_complete_source(&mut cached, &failed, verdict.window.complete);
             assert_eq!(cached.as_ref().unwrap().parse_errors, 0);
             assert!(cached.as_ref().unwrap().end_signal.is_some());
         }
@@ -942,8 +942,8 @@ mod tests {
         recovered.first_page_requested_at = Some(at + 1);
         recovered.candles[0].volume = 20.0;
         let verdict = crate::us_chart_observation::completion(&r.symbol, c.windows.first().unwrap(), &recovered);
-        assert!(verdict.complete);
-        remember_complete_source(&mut cached, &recovered, verdict.complete);
+        assert!(verdict.window.complete);
+        remember_complete_source(&mut cached, &recovered, verdict.window.complete);
         drop(cached);
         let after = at + 20;
         let replaced = attach_context(&json!({}), Ok(context(start, after, "premarket")), None, &slots, &renew, false, after, 502).await;

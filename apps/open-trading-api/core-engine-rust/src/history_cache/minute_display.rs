@@ -14,20 +14,7 @@ pub struct DisplaySourceMinute {
     pub trading_date: NaiveDate,
     pub finality: &'static str,
 }
-#[derive(Debug, Serialize)]
-pub struct DisplaySession {
-    pub session: String,
-    pub trading_date: NaiveDate,
-    pub window_start: i64,
-    pub window_end: i64,
-    pub first_trade_ts: Option<i64>,
-    pub api_authority_before: i64,
-    pub complete: bool,
-    pub pagination_complete: bool,
-    pub session_start_reached: bool,
-    pub supply_policy_clear: bool,
-    pub parsing_ok: bool,
-}
+type DisplaySession = crate::chart_observation::ObservationWindow;
 
 pub(super) fn input(root: &str, r: &Request, batch: &provider::Batch) -> Result<Option<MinuteDisplayInput>> {
     if r.key.market != "kr" || r.key.index() || batch.pending_before.is_some()
@@ -46,7 +33,7 @@ pub(super) fn input(root: &str, r: &Request, batch: &provider::Batch) -> Result<
                 let windows = slot.provenance.iter().map(|p| (p.venue.clone(), p.window_ref.clone())).collect::<std::collections::BTreeSet<_>>();
                 if previous_end != Some(slot.ts) || previous_windows.is_disjoint(&windows) {
                     output.sessions.push(DisplaySession {
-                        session: format!("{}:{}:{}", r.key.axis, date, slot.ts), trading_date: date,
+                        session: format!("{}:{}:{}", r.key.axis, date, slot.ts), trading_date: date.to_string(),
                         window_start: slot.ts, window_end: slot.ts_end, first_trade_ts: None,
                         api_authority_before: output.api_authority_before,
                         complete: true, pagination_complete: true, session_start_reached: true,
@@ -58,8 +45,9 @@ pub(super) fn input(root: &str, r: &Request, batch: &provider::Batch) -> Result<
                 let session = output.sessions.last_mut().context("display session")?;
                 session.window_end = slot.ts_end;
                 if batch.absences.get(&slot.ts).is_some_and(|h| *h != Health::NoTrade) {
-                    session.supply_policy_clear = false; session.complete = false;
+                    session.supply_policy_clear = false;
                 }
+                session.refresh_completion(true);
                 if let Some(candle) = batch.bars.get(&slot.ts).filter(|c| c.volume > 0.0) {
                     session.first_trade_ts.get_or_insert(slot.ts);
                     output.minutes.push(DisplaySourceMinute { candle: *candle,

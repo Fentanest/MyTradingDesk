@@ -1,12 +1,16 @@
 /** UC-2: API observation only, never verified-no-trade or a storage proof. */
-export type ChartSessionCompletion = {
-  session: "daytime" | "premarket" | "regular" | "after";
-  trading_date: string;
+/** Same window DTO as Rust chart_observation::ObservationWindow (KR and US). */
+export type ChartObservationWindow = {
+  session: string; trading_date: string;
   window_start: number; window_end: number; first_trade_ts: number | null;
-  reached_start: number | null; reached_end: number | null;
+  api_authority_before: number;
   pagination_complete: boolean; session_start_reached: boolean;
   supply_policy_clear: boolean; parsing_ok: boolean; complete: boolean;
-  reason: string; api_authority_before: number; request_generation: number;
+};
+export type ChartSessionCompletion = ChartObservationWindow & {
+  session: "daytime" | "premarket" | "regular" | "after";
+  reached_start: number | null; reached_end: number | null;
+  reason: string; request_generation: number;
   provider_as_of: null; provider_as_of_reason: "provider_asof_unknown";
   completed_at: number | null; observed_one_minute_count: number; verified_no_trade_count: 0;
 };
@@ -33,7 +37,7 @@ export function decodeChartObservation(raw: unknown): ChartObservation | null {
 /** Minimal, market-common UC-5 input; adapters own session IDs and wire formats. */
 export type MinuteDisplayObservation = {
   api_authority_before: number;
-  sessions: (Pick<ChartSessionCompletion, "trading_date" | "window_start" | "window_end" | "first_trade_ts" | "api_authority_before" | "complete" | "pagination_complete" | "session_start_reached" | "supply_policy_clear" | "parsing_ok"> & { session: string })[];
+  sessions: ChartObservationWindow[];
 };
 export type ProviderMinuteDisplayInput = MinuteDisplayObservation & {
   minutes: { candle: { ts: number; open: number; high: number; low: number; close: number; volume: number }; session: string; trading_date: string; finality: "final" | "forming" }[];

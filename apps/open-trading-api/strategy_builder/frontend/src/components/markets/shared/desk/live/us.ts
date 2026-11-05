@@ -1,3 +1,4 @@
+import { buildTodaySeriesPatch } from "./today-intraday";
 import { fetchLastDeskOrderbook } from "./orderbook";
 import { registerWebSessionCache } from "@/lib/api/web-session";
 import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
@@ -88,8 +89,8 @@ import {
   usSessionFromLocal,
   type UsSessionCode,
 } from "@/components/markets/shared/us-session";
-import type { DeskCandle, DeskOrder } from "../types";
-import { normalizeCandleAuthority, normalizeChartCandles, projectMinuteDisplay } from "./chart-projection";
+import type { DeskCandle, DeskOrder, DeskIntradayPoint } from "../types";
+import { normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectMinuteDisplay } from "./chart-projection";
 import { fetchContextCommunity } from "./community";
 import { fetchContextFinancials } from "./financials";
 import { fetchContextHeadlines } from "./headlines";
@@ -729,12 +730,13 @@ async function loadUsPeriodCandles(
     (series.currentBarState === "present" || series.currentBarState === "seeded")
       ? series.currentBarTs
       : null;
-  const candles = toDeskCandles(series.bars, unsettledBarTs);
+  const normalizedSeries = toDeskSeries(toDeskCandles(series.bars, unsettledBarTs), candleAuthority(series));
+  const candles = normalizedSeries.candles;
   if (candles.length > 0) {
     return {
       candles,
       note: [sourceNote, dailyNote].filter(Boolean).join(" · "),
-      authority: candleAuthority(series),
+      authority: normalizedSeries.authority,
       evidence: series.intradayEvidence,
       persistenceCoverage: series.persistenceCoverage,
       forming: series.sessionForming,
@@ -753,7 +755,7 @@ async function loadUsPeriodCandles(
       series.currentBarState === "not_expected" ? undefined : "차트 다시 조회 중",
       dailyNote,
     ].filter(Boolean).join(" · "),
-    authority: candleAuthority(series),
+    authority: normalizedSeries.authority,
     evidence: series.intradayEvidence,
     persistenceCoverage: series.persistenceCoverage,
     forming: series.sessionForming,
@@ -1030,13 +1032,8 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     // 훅이 status 만 바꾸고 `overlay.intraday` 는 그대로 두므로, 직전 세션 곡선이
     // 새 탭 라벨 아래 그대로 남는다(규칙 12 세션 혼입). 빈 계열을 실어 화면이
     // 실제로 비게 하고 사유만 남긴다 — `fetchCandles` 의 emptyCandlePatch 와 같은 규약.
-    return {
-      overlay: { intradayEvidence: minuteSeries.intradayEvidence ?? null, intraday: { points: [] } },
-      partialNote: [
-        `전 세션 3분봉 0봉 (${sessionCountsNote(minuteSeries.bars)})`,
-        ...notes,
-      ].join(" · "),
-    };
+    return buildTodaySeriesPatch({points: [], evidence: minuteSeries.intradayEvidence,
+      partialNote: [`전 세션 3분봉 0봉 (${sessionCountsNote(minuteSeries.bars)})`, ...notes].join(" · ")});
   }
 
   // Server-fixed trading-date response is already bounded by days=1. Keep the
@@ -1046,15 +1043,9 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const bindings = new Map(
     minuteSeries.deskChart?.observedRows.map((row) => [row.baseIndex, row]) ?? [],
   );
-  let volSum = 0;
-  let pvSum = 0;
-  const points = recent.map((bar, index) => {
+  const points: DeskIntradayPoint[] = recent.map((bar, index) => {
     const binding = bindings.get(index);
     const confirmed = binding?.attribution === "confirmed";
-    if (confirmed) {
-      volSum += bar.volume;
-      pvSum += bar.close * bar.volume;
-    }
     const previous = index > 0 ? recent[index - 1] : undefined;
     const previousBinding = index > 0 ? bindings.get(index - 1) : undefined;
     // 눈금은 **구간 시작**의 ET 벽시계다 — 차트 x축(`startTs`)과 같은 값이라야
@@ -1078,27 +1069,13 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   if (!(typeof prevClose === "number" && prevClose > 0)) {
     notes.push("전일종가 미수신 — 기준선 표시 안 함");
   }
-  return {
-    overlay: {
-      intradayEvidence: minuteSeries.intradayEvidence ?? null,
-      intraday: {
-        points,
-        vwap: volSum > 0 ? Math.round((pvSum / volSum) * 100) / 100 : null,
-        ...(typeof prevClose === "number" && prevClose > 0 ? { prevClose } : {}),
-        today: minuteSeries.deskChart?.range
-          ? {
-              startTs: minuteSeries.deskChart.range.fromTs,
-              endTs: minuteSeries.deskChart.range.toTs,
-              asOf: new Date(minuteSeries.deskChart.asOf * 1_000).toISOString(),
-              tradingDate,
-              coverage: "unavailable",
-              status: minuteSeries.deskChart.reason,
-            }
-          : null,
-      },
-    },
-    partialNote: notes.join(" · "),
-  };
+  return buildTodaySeriesPatch({points, evidence: minuteSeries.intradayEvidence, prevClose, vwapDigits: 2,
+    today: minuteSeries.deskChart?.range
+      ? {startTs: minuteSeries.deskChart.range.fromTs, endTs: minuteSeries.deskChart.range.toTs,
+          asOf: new Date(minuteSeries.deskChart.asOf * 1_000).toISOString(), tradingDate,
+          coverage: "unavailable", status: minuteSeries.deskChart.reason}
+      : null,
+    partialNote: notes.join(" · ")});
 }
 
 /**

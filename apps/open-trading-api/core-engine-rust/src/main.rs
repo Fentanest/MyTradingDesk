@@ -100,6 +100,7 @@ mod wts_official_native;
 // N15-R3-4 freezes the shared F contract before R3-1/2/3/5 wire its consumers.
 mod session_display_candle;
 mod us_chart_lane;
+mod chart_observation;
 mod us_chart_observation;
 mod us_chart_periodic;
 mod us_forming_provider;

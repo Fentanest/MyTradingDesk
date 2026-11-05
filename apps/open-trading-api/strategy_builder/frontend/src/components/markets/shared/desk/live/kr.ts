@@ -1,3 +1,4 @@
+import { buildTodaySeriesPatch } from "./today-intraday";
 import { sharedKrDailyRequest } from "./kr-daily-request";
 import { HistoryBackfillPending } from "./history-backfill";
 import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
@@ -79,7 +80,7 @@ import {
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
 } from "@/lib/markets/shared/desk-format";
-import { normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay } from "./chart-projection";
+import { normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartIndicators, projectMinuteDisplay } from "./chart-projection";
 import {
   emptySeriesNote,
   seriesAxisLabel,
@@ -595,13 +596,14 @@ async function fetchDailyCandles(
           provisional: bar.provisional,
           dailyDisplay: bar.daily_display,
         }));
-      const normalized = normalizeChartCandles(candles);
+      const normalizedSeries = toDeskSeries(candles, krCandleAuthority(live));
+      const normalized = normalizedSeries.candles;
       if (normalized.length > 0) {
         return {
           candles: normalized,
           usedMarket: market,
           staleNote: live.empty_reason || axisStaleNote(market, live),
-          authority: krCandleAuthority(live),
+          authority: normalizedSeries.authority,
           evidence: live.intradayEvidence,
           aftermarketSupport: live.aftermarket_support,
           persistenceCoverage: live.persistenceCoverage,
@@ -619,7 +621,7 @@ async function fetchDailyCandles(
             detail: live.empty_reason,
             hint: otherAxisHint(market),
           }),
-          authority: krCandleAuthority(live),
+          authority: normalizedSeries.authority,
           evidence: live.intradayEvidence,
           aftermarketSupport: live.aftermarket_support,
           persistenceCoverage: live.persistenceCoverage,
@@ -972,9 +974,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     && Number.isFinite(window.start_ts) && Number.isFinite(window.end_ts) && window.end_ts > window.start_ts;
   const closedDay = response.window_status === "closed_day" && response.candles.length === 0
     && window?.start_ts === null && window.end_ts === null;
-  let volume=0,weighted=0;
   const points=response.candles.map((bar,index)=>{
-    volume+=bar.v;weighted+=bar.c*bar.v;
     // Opening prints merge into the first regular slot; only standalone prints have zero duration.
     const execution = response.execution_windows?.find((w) => w.emission === "Continuous" && bar.ts < w.end_ts && bar.ts + 180 > w.start_ts)
       ?? response.execution_windows?.find((w) => w.emission === "SinglePrintAtBoundary" && w.start_ts === bar.ts);
@@ -987,10 +987,10 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       gapBefore:index>0&&(bar.ts-previousTs>180||!!missing),
       stale:bar.stale===true,sourceAcquiredAt:bar.source_acquired_at??null};
   });
-  return {overlay:{aftermarketSupport:response.aftermarket_support,intradayEvidence:response.intradayEvidence??null,intraday:{points,vwap:volume>0?weighted/volume:null,prevClose:null,
+  return buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support, evidence: response.intradayEvidence,
     today:{startTs:hasWindow?window.start_ts:null,endTs:hasWindow?window.end_ts:null,asOf:response.as_of,tradingDate:response.trading_date,
-      coverage:closedDay?"unavailable":hasWindow?response.coverage_status??"partial":"partial",status:closedDay?"closed_day":hasWindow?response.window_status??"partial":"calendar_unavailable"}}},
-    partialNote:[response.empty_reason,!hasWindow&&!closedDay?"거래일·거래 창 확인 불가":undefined].filter(Boolean).join(" · ")||undefined};
+      coverage:closedDay?"unavailable":hasWindow?response.coverage_status??"partial":"partial",status:closedDay?"closed_day":hasWindow?response.window_status??"partial":"calendar_unavailable"},
+    partialNote:[response.empty_reason,!hasWindow&&!closedDay?"거래일·거래 창 확인 불가":undefined].filter(Boolean).join(" · ")||undefined});
 }
 
 /**
