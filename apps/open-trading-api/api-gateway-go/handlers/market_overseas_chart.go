@@ -813,7 +813,6 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 	// 스토어가 덮은 구간. 코어엔진은 스토어를 안 썼을 때 JSON `null` 을 보낸다.
 	storeCoverage := overseasChartObjectOrEmpty(res.StoreCoverage)
 	payload := fiber.Map{
-		"persistence_coverage": normalizePersistenceCoverage(res.PersistenceCoverage),
 		// 원문 출처 문자열. 코어엔진이 스토어 레그를 붙이면 여기가
 		// "store"/"store+ls_g3203" 등으로 바뀌고, 게이트웨이는 그걸 **그대로**
 		// 흘린다(정규화된 분류는 아래 provenance.kind).
@@ -869,8 +868,6 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 		"count":            len(candles),
 		"total_count":      res.TotalCount,
 		"error":            res.Error,
-		"empty_reason":     res.EmptyReason,
-		"empty_kind":       res.EmptyKind,
 		// 출처 고지 — "이 구간이 어디서 왔는지" 사용자가 알 수 있어야 한다.
 		// `provenance.reported=false` 면 코어엔진에 아직 스토어 레그가 없다는 뜻이고,
 		// 그때는 store_rows/live_rows 키 자체가 응답에 없다.
@@ -885,6 +882,10 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 		"candles":    candles,
 	}
 	chartSeriesFactsJSON(ChartSeriesFacts{
+		Intraday:             res.Intraday,
+		PersistenceCoverage:  res.PersistenceCoverage,
+		EmptyReason:          res.EmptyReason,
+		EmptyKind:            res.EmptyKind,
 		CurrentBarState:      res.CurrentBarState,
 		CurrentBarTs:         res.CurrentBarTs,
 		ExpectedBucket:       res.ExpectedBucket,
@@ -924,7 +925,6 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 	if res.LimitTruncated != nil {
 		payload["limit_truncated"] = *res.LimitTruncated
 	}
-	intraday.Attach(payload, res.Intraday)
 	if len(bytes.TrimSpace(res.DeskChart)) > 0 && string(bytes.TrimSpace(res.DeskChart)) != "null" {
 		payload["desk_chart"] = res.DeskChart
 		if len(res.ChartObservation) > 0 {

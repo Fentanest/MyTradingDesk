@@ -1114,24 +1114,12 @@ fn annotate_periodic_full(mut body: Value) -> Value {
         .iter()
         .filter_map(|k| body.get(*k).and_then(Value::as_str))
         .any(|text| text.contains("chart_validation_budget_exhausted"));
-    let mut check = crate::history_cache::revalidation::Check::not_applied(
-        if budget {
-            "skipped"
-        } else {
-            "full_recompletion"
-        },
-        if budget {
-            "chart_validation_budget_exhausted"
-        } else {
-            "no_reusable_prior_observation"
-        },
-        None,
+    let check = crate::history_cache::revalidation::Check::full_recompletion(
+        budget,
+        observation.as_ref().and_then(|o| o["request_generation"].as_u64()),
+        observation.as_ref().and_then(|o| o["api_authority_before"].as_i64()),
         0,
     );
-    if let Some(o) = observation {
-        check.request_generation = o["request_generation"].as_u64();
-        check.api_authority_before = o["api_authority_before"].as_i64();
-    }
     body["desk_chart"]["periodic_check"] = json!(check);
     body
 }

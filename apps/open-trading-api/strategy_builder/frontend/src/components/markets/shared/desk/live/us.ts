@@ -86,12 +86,11 @@ import {
   type UsSessionCode,
 } from "@/components/markets/shared/us-session";
 import type { DeskCandle, DeskOrder, DeskIntradayPoint } from "../types";
-import { normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectMinuteDisplay } from "./chart-projection";
+import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectMinuteDisplay } from "./chart-projection";
 import { fetchContextCommunity } from "./community";
 import { fetchContextFinancials } from "./financials";
 import { fetchContextHeadlines } from "./headlines";
 import { fetchContextStockInfo } from "./stock-info";
-import { buildDeskIndicators } from "./indicators";
 import { minuteDisplayGridExact } from "./minute-display-candles";
 // 국장과 **같은 문형**을 쓴다 — 같은 사실을 시장마다 다른 문장으로 말하지 않는다.
 import { emptySeriesNote, seriesAxisLabel } from "./series-empty";
@@ -676,21 +675,12 @@ function emptyCandlePatch(
   persistenceCoverage?: PersistenceCoverage,
 ): DeskDomainPatch {
   const candles: DeskCandle[] = [];
-  return {
-    overlay: {
-      candles,
-      indicators: buildDeskIndicators(candles),
-      rsSeries: [],
-      rsNote: "분봉 RS 미지원",
-      candleAxis: axis,
-      candleAuthority: authority,
-      candleEvidence: evidence ?? null,
-      persistenceCoverage: persistenceCoverage ?? null,
-      liveBarPolicy: axis == null ? "off" : "server_authority",
-      sessionFormingBar: null,
-    },
+  return buildChartSeriesPatch({ candles, authority, evidence, persistenceCoverage }, {
+    axis,
+    overlay: { rsSeries: [], rsNote: "분봉 RS 미지원", sessionFormingBar: null },
+    liveBarPolicy: axis == null ? "off" : "server_authority",
     partialNote: reason,
-  };
+  });
 }
 
 async function loadUsPeriodCandles(
@@ -766,22 +756,13 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const stock = await loadUsPeriodCandles(symbol, ctx.timeframe, period, ctx.signal, ctx.chartValidation, ctx.formingRenew, ctx.exchange);
     const forming = period === "D" ? sessionFormingFromServer(stock.forming, symbol) : null;
     const periodic = periodicOutcome(stock.periodicCheck, ctx.chartValidation, stock.forming?.reason);
-    return {
+    return buildChartSeriesPatch(stock, {
       retainOverlay: periodic.retain,
-      overlay: {
-        candles: stock.candles,
-        indicators: buildDeskIndicators(stock.candles),
-        rsSeries: [],
-        rsNote: undefined,
-        candleAxis: null,
-        candleAuthority: stock.authority,
-        candleEvidence: stock.evidence ?? null,
-        persistenceCoverage: stock.persistenceCoverage,
-        sessionFormingBar: forming,
-        liveBarPolicy: period === "D" ? "official_regular_daily" : "off",
-      },
+      axis: null,
+      overlay: { rsSeries: [], rsNote: undefined, sessionFormingBar: forming },
+      liveBarPolicy: period === "D" ? "official_regular_daily" : "off",
       partialNote: [periodic.note, stock.note].filter(Boolean).join(" · ") || undefined,
-    };
+    });
   }
 
   const series = await loadUsChart(
@@ -862,21 +843,14 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const inferred = display.filter(row => row.estimate === "no_trade_display").length;
     const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
     if (inferred || mixed) notes.push(`표시용 ${inferred}봉 · 표시용 분봉 포함 ${mixed}봉 · 계산값`);
-    return {
-      overlay: {
-        candles: display,
-        officialCandles: official,
-        indicators,
-        candleAxis: axis,
-        candleAuthority: candleAuthority(series),
-        candleEvidence: series.intradayEvidence ?? null,
-        persistenceCoverage: series.persistenceCoverage,
-        deskChart: series.deskChart,
-        sessionFormingBar: null,
-        liveBarPolicy: "desk_all_sessions",
-      },
+    return buildChartSeriesPatch({ candles: display, authority: candleAuthority(series),
+      evidence: series.intradayEvidence, persistenceCoverage: series.persistenceCoverage }, {
+      axis,
+      indicators,
+      overlay: { officialCandles: official, deskChart: series.deskChart, sessionFormingBar: null },
+      liveBarPolicy: "desk_all_sessions",
       partialNote: notes.join(" · ") || undefined,
-    };
+    });
   }
 
   // 기간봉은 위의 period 분기에서 처리한다. 여기까지 왔다면 알 수 없는 프레임이다.

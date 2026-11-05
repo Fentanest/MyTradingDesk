@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeskCandle } from "../types";
 import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
-import { normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
+import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
 import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./indicators";
 import { krDeskLiveAdapter } from "./kr";
 
@@ -79,4 +79,31 @@ test("KR fallback without completion evidence breaks a real gap and preserves it
     assert.equal(patch.overlay.candles?.length, 6);
     assert.match(patch.partialNote ?? "", /일부 데이터 없음/);
   } finally { globalThis.fetch = previous; }
+});
+
+
+test("normalized patches keep scope, incomplete authority and explicit clearing separate from retained fields", () => {
+  const candles = [row(6000)];
+  const authority = normalizeCandleAuthority({ state: "missing_retryable", displayComplete: false });
+  const indicators = projectChartIndicators(candles, candles, 1);
+  for (const axis of ["UN", null] as const) {
+    const patch = buildChartSeriesPatch({ candles, authority }, {
+      axis, liveBarPolicy: "off", indicators,
+      overlay: { officialCandles: candles, sessionFormingBar: null },
+      partialNote: "일부 데이터 없음", retainOverlay: false,
+    });
+    assert.equal(patch.overlay.candleAxis, axis);
+    assert.equal(patch.overlay.candleAuthority, authority);
+    assert.equal(patch.overlay.candleAuthority?.displayComplete, false);
+    assert.equal(patch.overlay.candleEvidence, null);
+    assert.equal(patch.overlay.persistenceCoverage, null);
+    assert.equal(patch.overlay.sessionFormingBar, null);
+    assert.equal(patch.overlay.indicators, indicators);
+    assert.equal(Object.hasOwn(patch.overlay, "rsSeries"), false);
+    assert.equal(patch.retainOverlay, false);
+  }
+  const empty = buildChartSeriesPatch({ candles: [] }, { axis: null, liveBarPolicy: "off" });
+  assert.deepEqual(empty.overlay.candles, []);
+  assert.equal(Object.hasOwn(empty.overlay, "sessionFormingBar"), false);
+  assert.equal(Object.hasOwn(empty, "retainOverlay"), false);
 });

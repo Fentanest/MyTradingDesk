@@ -1,6 +1,6 @@
 import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
 import type { DeskCandle } from "../types";
-import type { DeskCandleAuthority } from "./types";
+import type { DeskCandleAuthority, DeskDomainPatch, DeskLiveOverlay } from "./types";
 import { normalizeCandleSeries } from "./candles";
 import { buildDeskIndicators } from "./indicators";
 import { minuteDisplayArrays, minuteDisplayGridExact, minuteDisplayIndicators } from "./minute-display-candles";
@@ -58,4 +58,38 @@ export type ChartSeriesFacts = { [K in keyof DeskCandleAuthority]?: DeskCandleAu
 
 export function toDeskSeries<T extends ChartSeriesFacts>(rows: DeskCandle[], facts: T) {
   return { candles: normalizeChartCandles(rows), authority: { ...facts, ...normalizeCandleAuthority(facts) } };
+}
+
+/** Build state only after wire/authority validation. Optional overlay fields are
+ * explicit inputs so a refresh keeps the existing clear-versus-retain contract. */
+export function buildChartSeriesPatch(
+  series: {
+    candles: DeskCandle[];
+    authority?: DeskCandleAuthority;
+    evidence?: DeskLiveOverlay["candleEvidence"];
+    persistenceCoverage?: DeskLiveOverlay["persistenceCoverage"];
+  },
+  input: {
+    axis: DeskLiveOverlay["candleAxis"];
+    liveBarPolicy: DeskLiveOverlay["liveBarPolicy"];
+    indicators?: DeskLiveOverlay["indicators"];
+    overlay?: DeskLiveOverlay;
+    partialNote?: string;
+    retainOverlay?: boolean;
+  },
+): DeskDomainPatch {
+  return {
+    ...(input.retainOverlay == null ? {} : { retainOverlay: input.retainOverlay }),
+    overlay: {
+      ...input.overlay,
+      candles: series.candles,
+      indicators: input.indicators ?? buildDeskIndicators(series.candles),
+      candleAxis: input.axis,
+      candleAuthority: series.authority,
+      candleEvidence: series.evidence ?? null,
+      persistenceCoverage: series.persistenceCoverage ?? null,
+      liveBarPolicy: input.liveBarPolicy,
+    },
+    partialNote: input.partialNote,
+  };
 }

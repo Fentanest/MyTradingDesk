@@ -100,6 +100,30 @@ func chartTradingDayTail(bars []minuteOutCandle, daysRaw string, dateOf func(tim
 	return bars
 }
 
+// The adapters supply validated rows and a trading-date interpretation. Range
+// filtering is already done upstream; explicit bounds disable the day-tail.
+func selectChartMinuteRows(bars []minuteOutCandle, limit int, from, to, days string, dateOf func(time.Time) string) []minuteOutCandle {
+	sort.Slice(bars, func(i, j int) bool { return bars[i].Ts < bars[j].Ts })
+	if limit > 0 && len(bars) > limit {
+		bars = bars[len(bars)-limit:]
+	}
+	if from == "" && to == "" {
+		bars = chartTradingDayTail(bars, days, dateOf)
+	}
+	return bars
+}
+
+// Current state follows explicit row finality, never row position alone.
+func currentMinuteBar(bars []minuteOutCandle) *minuteOutCandle {
+	for index := len(bars) - 1; index >= 0; index-- {
+		if bars[index].Finality == "forming" {
+			bar := bars[index]
+			return &bar
+		}
+	}
+	return nil
+}
+
 // parsePeriodMinutes: "15m"/"1m"/"15"/"3" → 분. 기본 1분.
 func parsePeriodMinutes(raw string) int {
 	s := strings.ToLower(strings.TrimSpace(raw))
@@ -318,17 +342,12 @@ func applyCurrentMinuteFacts(facts *engineSeriesFacts, bars []minuteOutCandle) {
 	if krCacheExpired(facts.Intraday) {
 		return
 	}
-	for index := len(bars) - 1; index >= 0; index-- {
-		bar := bars[index]
-		if bar.Finality != "forming" {
-			continue
-		}
+	if bar := currentMinuteBar(bars); bar != nil {
 		facts.CurrentBarState = "present"
 		facts.CurrentBarTs = &bar.Ts
 		facts.CurrentBarSource = bar.Source
 		facts.CurrentBarFinality = bar.Finality
 		facts.CurrentBarCoverage = bar.CaptureCoverage
-		return
 	}
 }
 
@@ -474,13 +493,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		}
 		out = append(out, bar)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Ts < out[j].Ts })
-	if len(out) > limit {
-		out = out[len(out)-limit:]
-	}
-	if from == "" && to == "" {
-		out = usMinuteTradingDayTail(out, c.Query("days"))
-	}
+	out = selectChartMinuteRows(out, limit, from, to, c.Query("days"), chartSeriesPolicies["us"].minuteDate)
 
 	source := "none"
 	if storeAvailable {
@@ -493,14 +506,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 			source = "feed"
 		}
 	}
-	var current *minuteOutCandle
-	for index := len(out) - 1; index >= 0; index-- {
-		if out[index].Finality == "forming" {
-			copy := out[index]
-			current = &copy
-			break
-		}
-	}
+	current := currentMinuteBar(out)
 
 	failed := !storeAvailable && feedFailed
 	partial := !storeAvailable || feedFailed || correctionError != ""
@@ -617,9 +623,7 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		to := strings.TrimSpace(c.Query("to"))
 
 		out, fetchError, facts := fetchStoreMinuteCandlesContext(minuteContext(c), d, code, venue, periodTok, limit, from, to)
-		if from == "" && to == "" {
-			out = minuteTradingDayTail(out, c.Query("days"))
-		}
+		out = selectChartMinuteRows(out, limit, from, to, c.Query("days"), chartSeriesPolicies["kr"].minuteDate)
 		source := "history-cache:KIS"
 		feedVenue := ""
 		feedOverlay := false
