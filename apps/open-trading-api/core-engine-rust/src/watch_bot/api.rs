@@ -1227,15 +1227,19 @@ mod b4_tests {
     #[test]
     fn request_admission_uses_capability_without_changing_order_choice() {
         for (symbol, exchange, session, provider) in [("005930", "kospi", "J", "kis"), ("AAPL", "NAS", "regular", "ls")] {
-            for requested in ["market", "limit"] {
-                let mut request: UpsertWatchBotJobRequest = serde_json::from_value(serde_json::json!({
+            for requested in [Some("market"), None, Some("default"), Some("limit")] {
+                let mut value = serde_json::json!({
                     "name":"fixture", "strategy_name":"fixture", "strategy_id":"fixture",
                     "stocks":[{"code":symbol,"exchange":exchange}], "market_session":session,
-                    "execution_provider":provider, "order_price_type":requested,
-                })).unwrap();
+                    "execution_provider":provider,
+                });
+                if let Some(requested) = requested {
+                    value["order_price_type"] = requested.into();
+                }
+                let mut request: UpsertWatchBotJobRequest = serde_json::from_value(value).unwrap();
                 let result = normalize_upsert_request(&mut request, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
-                assert_eq!(result.is_ok(), symbol == "005930" || requested == "limit", "{symbol} {requested}: {result:?}");
-                assert_eq!(request.order_price_type.as_deref(), if requested == "limit" { Some("limit") } else { None });
+                assert!(result.is_ok(), "{symbol} {requested:?}: {result:?}");
+                assert_eq!(request.order_price_type.as_deref(), if requested == Some("limit") { Some("limit") } else { None });
             }
         }
     }

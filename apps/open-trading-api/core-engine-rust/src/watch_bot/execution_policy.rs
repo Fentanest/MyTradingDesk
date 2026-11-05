@@ -11,17 +11,25 @@ pub(super) enum OrderAdapter {
     Unsupported,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarketOrderExecution {
+    Native,
+    MarketableLimit,
+    Unsupported,
+}
+
 /// Verified watch-bot integration capability, not the broker's full catalogue.
 /// Evidence: gateway.rs submit/cancel adapters; kis_rest.rs submit/cancel;
 /// api-gateway-go/handlers/overseas_broker.go prepareOverseasCall.
 /// The overseas watch-bot sender currently encodes ORD_DVSN=00 only. Its
+/// market requests retain the existing marketable-limit implementation. Its
 /// domestic cancel adapter cannot cancel overseas orders. Do not enable those
 /// axes merely because a broker catalogue contains a related TR.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ExecutionCapabilities {
     pub submit: OrderAdapter,
     pub cancel: OrderAdapter,
-    pub market_order: bool,
+    pub market_order: MarketOrderExecution,
     pub limit_order: bool,
     pub slicing: bool,
     pub venue_candidates: &'static [&'static str],
@@ -39,7 +47,7 @@ pub(super) fn execution_capabilities(
             (WatchBotMarket::Domestic, "kis") => (
                 KisDomestic,
                 KisDomestic,
-                true,
+                MarketOrderExecution::Native,
                 true,
                 true,
                 &["KRX", "NXT"][..],
@@ -48,7 +56,7 @@ pub(super) fn execution_capabilities(
             (WatchBotMarket::Domestic, "ls" | "kiwoom" | "toss") => (
                 GatewayDomestic,
                 GatewayDomestic,
-                true,
+                MarketOrderExecution::Native,
                 true,
                 true,
                 &["KRX", "NXT"][..],
@@ -57,7 +65,7 @@ pub(super) fn execution_capabilities(
             (WatchBotMarket::UnitedStates, "kis" | "ls" | "kiwoom" | "toss") => (
                 GatewayOverseas,
                 Unsupported,
-                false,
+                MarketOrderExecution::MarketableLimit,
                 true,
                 false,
                 &[][..],
@@ -66,7 +74,7 @@ pub(super) fn execution_capabilities(
             _ => (
                 Unsupported,
                 Unsupported,
-                false,
+                MarketOrderExecution::Unsupported,
                 false,
                 false,
                 &[][..],
@@ -104,7 +112,7 @@ impl ExecutionCapabilities {
         let supported = if requested == Some("limit") {
             self.limit_order
         } else {
-            self.market_order
+            self.market_order != MarketOrderExecution::Unsupported
         };
         if !supported {
             return Err(
@@ -116,7 +124,8 @@ impl ExecutionCapabilities {
 }
 
 /// One submission plan supplies both the durable intent and wire adapter.
-/// Unsupported market orders are refused, never silently converted to limit.
+/// Market requests use the provider's verified execution format. A marketable
+/// limit still requires a valid price; it never falls back to a native market.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct OrderSubmission {
     limit: bool,
@@ -132,7 +141,8 @@ impl OrderSubmission {
         cap: f64,
     ) -> Result<Self, String> {
         capabilities.validate_order_type(requested)?;
-        let limit = requested == Some("limit");
+        let limit = requested == Some("limit")
+            || capabilities.market_order == MarketOrderExecution::MarketableLimit;
         let price = if limit {
             execution_limit_price(market_price, buy, cap, capabilities.prices)
         } else {
@@ -452,11 +462,14 @@ mod tests {
         let market = OrderSubmission::build(kr, None, 100.0, true, 0.5).unwrap();
         assert_eq!(market.order_type(), "market");
         assert_eq!(market.price, 0.0);
-        assert!(OrderSubmission::build(us, None, 100.0, true, 0.5).is_err());
+        let marketable = OrderSubmission::build(us, None, 12.3456, true, 0.5).unwrap();
+        assert_eq!(marketable.order_type(), "limit");
+        assert!((marketable.price - 12.4074).abs() < 1e-9);
         let limit = OrderSubmission::build(us, Some("limit"), 12.3456, true, 0.5).unwrap();
         assert_eq!(limit.order_type(), "limit");
         assert!((limit.price - 12.4074).abs() < 1e-9);
         assert!(OrderSubmission::build(us, Some("limit"), f64::NAN, true, 0.5).is_err());
+        assert!(OrderSubmission::build(us, None, 0.0, false, 0.5).is_err());
         assert!(execution_capabilities("unknown", WatchBotMoney::USD)
             .validate_order_type(Some("limit"))
             .is_err());

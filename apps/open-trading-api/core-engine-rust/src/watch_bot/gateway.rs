@@ -844,7 +844,8 @@ fn overseas_submission_payload(
     stock: &WatchBotStock, side: &str, quantity: u64,
     submission: super::execution_policy::OrderSubmission, session: &str, exchange: &str,
 ) -> Result<Value, String> {
-    // Never encode a market intent as ORD_DVSN=00 or price-zero limit.
+    // The capability plan has already resolved market requests to the verified
+    // marketable-limit format. Never send a native market or price-zero limit.
     if !submission.is_limit() || !submission.price.is_finite() || submission.price <= 0.0 {
         return Err("선택한 주문 방식을 지원하지 않습니다".into());
     }
@@ -1989,7 +1990,7 @@ mod b4_tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = reqwest::Client::new();
-        for requested in [None, Some("limit")] {
+        for requested in [None, Some("market"), Some("default"), Some("limit")] {
             let plan = OrderSubmission::build(execution_capabilities("kiwoom", WatchBotMoney::KRW), requested, 50000.0, true, 0.5).unwrap();
             submit_gateway_live_order(&client, &base, "fixture", "prod", "005930", "fixture", "BUY", 2,
                 "kiwoom", plan.order_type(), plan.price as u64, None, 0, None, None).await.unwrap();
@@ -2007,7 +2008,80 @@ mod b4_tests {
         let market = OrderSubmission::build(execution_capabilities("kis", WatchBotMoney::KRW), None, 100.0, true, 0.5).unwrap();
         assert!(overseas_submission_payload(&stock, "BUY", 2, market, "regular", "NASD").is_err());
         assert!(cancel_gateway_broker_stop(&client, &base, "fixture", "prod", "kiwoom", "mock", "005930", 2, "").await.is_err());
-        assert_eq!(sent.lock().unwrap().len(), 2);
+        assert_eq!(sent.lock().unwrap().len(), 4);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stored_market_requests_and_protective_exit_keep_legacy_overseas_payload() {
+        use axum::{routing::post, Json, Router};
+        use super::super::execution_types::OrderDecision;
+        use crate::kis_rest::Side;
+        use std::sync::{Arc, Mutex};
+
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = sent.clone();
+        let app = Router::new().route("/order", post(move |Json(body): Json<Value>| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(body);
+                Json(serde_json::json!({"order_id":"mock"}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/order", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        for requested in [Some("market"), None, Some("default")] {
+            // Deserialize saved jobs too: evaluation does not normalize them
+            // through the upsert API. None exercises serde's missing default.
+            let mut stored = serde_json::json!({
+                "id":"fixture", "name":"fixture", "strategy_name":"fixture",
+                "execution_provider":"ls", "protective_stop_price":13.0,
+                "stocks":[{"code":"AAPL","exchange":"NAS"}],
+            });
+            if let Some(requested) = requested {
+                stored["order_price_type"] = requested.into();
+            }
+            let config: WatchBotJobConfig = serde_json::from_value(stored).unwrap();
+            let capabilities = execution_capabilities(&config.execution_provider, WatchBotMoney::USD);
+            capabilities.validate_policy(&config.execution_policy).unwrap();
+            let reason = super::super::execution_quality::protective_exit_reason(
+                2, 12.3456, config.protective_stop_price, None,
+            );
+            assert!(reason.is_some());
+            let exit = super::super::evaluation::protection_order_decision(
+                &WatchBotStockRuntime::default(), &[], OrderDecision::None, "",
+                &Default::default(), None, 2, true, false, reason, None,
+            );
+            let OrderDecision::Ready { side: Side::Sell, quantity, signal_label: "PROTECTIVE_SELL", .. } = exit else {
+                panic!("protective exit must remain ready");
+            };
+            for (side, quantity, expected_price) in [("BUY", 2, "12.4074"), ("SELL", quantity, "12.2838")] {
+                let plan = OrderSubmission::build(capabilities, config.order_price_type.as_deref(),
+                    12.3456, side == "BUY", config.limit_slippage_cap_pct.unwrap_or(0.5)).unwrap();
+                assert_eq!(plan.order_type(), "limit");
+                let payload = overseas_submission_payload(&config.stocks[0], side, quantity, plan, "regular", "NASD").unwrap();
+                // Frozen payload from the pre-233f5f9a marketable-limit behavior.
+                let expected = serde_json::json!({
+                    "OVRS_EXCG_CD":"NASD", "PDNO":"AAPL", "ORD_QTY":"2",
+                    "OVRS_ORD_UNPR":expected_price, "ORD_DVSN":"00",
+                    "ORD_SVR_DVSN_CD":"0", "CTAC_TLNO":"", "MGCO_APTM_ODNO":"",
+                    "SLL_TYPE":if side == "SELL" {"00"} else {""},
+                    "ord_dv":if side == "SELL" {"sell"} else {"buy"},
+                    "order_dv":if side == "SELL" {"sell"} else {"buy"}, "session":"regular",
+                });
+                assert_eq!(payload, expected);
+                // Exercise the production payload's JSON wire boundary against
+                // loopback only, independent of today's live session clock.
+                client.post(&url).json(&payload).send().await.unwrap().error_for_status().unwrap();
+                assert_eq!(sent.lock().unwrap().last(), Some(&expected));
+            }
+        }
+        assert_eq!(sent.lock().unwrap().len(), 6);
+        assert!(OrderSubmission::build(execution_capabilities("ls", WatchBotMoney::USD),
+            Some("limit"), f64::NAN, false, 0.5).is_err());
+        assert_eq!(sent.lock().unwrap().len(), 6, "missing limit price cannot submit a market fallback");
         server.abort();
     }
 }
