@@ -618,10 +618,11 @@ export function useDeskLiveData({
         exchange,
         session: sessionRef.current,
         timeframe: timeframeRef.current,
-        // The gateway bounds this first 60m read to one open date. Older
-        // dates remain on DeskChartPanel's existing explicit-to history path.
+        // First paint includes a canonical visible window and exact indicator warmup.
+        // Earlier bars remain on the existing explicit-to history path.
         candleLimit: planChartRequest({ market, timeframe: timeframeRef.current,
-          limit: MINUTE_CANDLES_DEEP_LIMIT }).limit,
+          limit: MINUTE_CANDLES_DEEP_LIMIT,
+          width: typeof window === "undefined" ? undefined : window.innerWidth }).limit,
         ...(usAuthorityRef.current ? { usAuthority: usAuthorityRef.current } : {}),
       };
     },
