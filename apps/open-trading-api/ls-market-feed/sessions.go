@@ -41,20 +41,35 @@ func hms(h, m, s int) int { return h*3600 + m*60 + s }
 func within(seconds, start, end int) bool { return start <= seconds && seconds < end }
 
 type domesticSessionProjection struct {
-	Version           int            `json:"version"`
-	Boundaries        map[string]int `json:"boundaries"`
+	Version     int            `json:"version"`
+	Timezone    string         `json:"timezone"`
+	Boundaries  map[string]int `json:"boundaries"`
+	Projections struct {
+		VenuePhaseWindows struct {
+			Krx []sessionBoundaryWindow `json:"krx"`
+			Nxt []sessionBoundaryWindow `json:"nxt"`
+		} `json:"venue_phase_windows"`
+	} `json:"projections"`
 	EffectiveSelector struct {
 		Rules []struct {
 			EffectiveFrom string `json:"effective_from"`
 		} `json:"rules"`
 		LegacyOverrides struct {
-			Boundaries map[string]int `json:"boundaries"`
+			Boundaries map[string]int        `json:"boundaries"`
+			KrxPhase   sessionBoundaryWindow `json:"krx_phase"`
 		} `json:"legacy_overrides"`
 	} `json:"effective_selector"`
 }
 
+type sessionBoundaryWindow struct {
+	Phase         string `json:"phase"`
+	StartBoundary string `json:"start_boundary"`
+	EndBoundary   string `json:"end_boundary"`
+}
+
 var domesticProjectionOnce sync.Once
 var domesticProjection domesticSessionProjection
+var krxWindows, nxtWindows sessionWindowTable
 
 //go:embed generated/domestic-session-contract.json
 var domesticSessionContractJSON []byte
@@ -64,6 +79,38 @@ func sharedDomesticProjection() domesticSessionProjection {
 		if json.Unmarshal(domesticSessionContractJSON, &domesticProjection) != nil || domesticProjection.Version != 3 || len(domesticProjection.EffectiveSelector.Rules) != 1 {
 			panic("domestic session contract projection unavailable")
 		}
+		zone, err := time.LoadLocation(domesticProjection.Timezone)
+		if err != nil {
+			panic("domestic session timezone unavailable")
+		}
+		boundary := func(name string) int {
+			value, ok := domesticProjection.Boundaries[name]
+			if !ok {
+				value, ok = domesticProjection.EffectiveSelector.LegacyOverrides.Boundaries[name]
+			}
+			if !ok {
+				panic("missing domestic boundary: " + name)
+			}
+			return value
+		}
+		convert := func(rows []sessionBoundaryWindow) sessionWindowTable {
+			table := sessionWindowTable{Zone: zone}
+			for _, row := range rows {
+				table.Windows = append(table.Windows, sessionWindow{Start: boundary(row.StartBoundary), End: boundary(row.EndBoundary), Phase: row.Phase})
+			}
+			return table
+		}
+		krxWindows = convert(domesticProjection.Projections.VenuePhaseWindows.Krx)
+		nxtWindows = convert(domesticProjection.Projections.VenuePhaseWindows.Nxt)
+		effective := domesticProjection.EffectiveSelector.Rules[0].EffectiveFrom
+		for i := range krxWindows.Windows {
+			if krxWindows.Windows[i].Phase == KrxAftermarket {
+				krxWindows.Windows[i].EffectiveFrom = effective
+			}
+		}
+		legacy := convert([]sessionBoundaryWindow{domesticProjection.EffectiveSelector.LegacyOverrides.KrxPhase}).Windows[0]
+		legacy.EffectiveUntil = effective
+		krxWindows.Windows = append(krxWindows.Windows, legacy)
 	})
 	return domesticProjection
 }
@@ -96,40 +143,6 @@ type SessionState struct {
 	OrderEntryOnly      bool                       `json:"order_entry_only"`
 	ExecutionOpen       bool                       `json:"execution_open"`
 	Label               string                     `json:"label"`
-}
-
-func krxPhase(seconds int, aftermarketEffective bool) string {
-	switch {
-	case within(seconds, domesticBoundary("krx_regular_open"), domesticBoundary("nxt_close_restriction_open")):
-		return KrxRegular
-	case within(seconds, domesticBoundary("nxt_close_restriction_open"), domesticBoundary("nxt_after_order_open")):
-		return KrxClosingAuction
-	case within(seconds, domesticBoundary("krx_opening_auction_open"), domesticBoundary("krx_regular_open")):
-		return KrxOpeningAuction
-	case aftermarketEffective && within(seconds, domesticBoundary("krx_after_open"), domesticBoundary("krx_after_close")):
-		return KrxAftermarket
-	case !aftermarketEffective && within(seconds, domesticBoundary("closing_price_end"), sharedDomesticProjection().EffectiveSelector.LegacyOverrides.Boundaries["krx_offhours_end"]):
-		return KrxPostOffhoursSingle
-	case within(seconds, domesticBoundary("nxt_after_execution_open"), domesticBoundary("closing_price_end")):
-		return KrxPostOffhoursClose
-	default:
-		return KrxClosed
-	}
-}
-
-func nxtPhase(seconds int) string {
-	switch {
-	case within(seconds, domesticBoundary("nxt_main_open"), domesticBoundary("nxt_close_restriction_open")):
-		return NxtMain
-	case within(seconds, domesticBoundary("nxt_close_restriction_open"), domesticBoundary("nxt_after_order_open")):
-		return NxtRestrictedOrderEntry
-	case within(seconds, domesticBoundary("nxt_after_order_open"), domesticBoundary("nxt_after_close")):
-		return NxtAfter
-	case within(seconds, domesticBoundary("nxt_pre_open"), domesticBoundary("nxt_pre_close")):
-		return NxtPre
-	default:
-		return NxtClosed
-	}
 }
 
 func sessionLabel(krx, nxt string, seconds int) string {
@@ -173,7 +186,14 @@ func DetectSession(now time.Time, kst *time.Location, holidays map[string]bool) 
 	if !isTradingDay {
 		krx, nxt, label = KrxClosed, NxtClosed, "휴장"
 	} else {
-		krx, nxt = krxPhase(seconds, dateStr >= sharedDomesticProjection().EffectiveSelector.Rules[0].EffectiveFrom), nxtPhase(seconds)
+		sharedDomesticProjection()
+		krx, nxt = KrxClosed, NxtClosed
+		if window, ok := krxWindows.lookupAt(n); ok {
+			krx = window.Phase
+		}
+		if window, ok := nxtWindows.lookupAt(n); ok {
+			nxt = window.Phase
+		}
 		label = sessionLabel(krx, nxt, seconds)
 	}
 

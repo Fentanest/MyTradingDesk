@@ -106,19 +106,19 @@ func usSessionLabel(code string) string {
 // 이라 09:30:00 은 정규장이고 09:29:59 는 프리마켓이다.
 //
 // 주간거래가 자정을 넘는 구간(20:00→익일 04:00)이라 앞뒤 두 갈래로 갈린다.
+var usWindows = sessionWindowTable{Zone: nyLoc, Windows: []sessionWindow{
+	{Start: 0, End: usPremarketOpenET, Phase: UsSessionDaytime},
+	{Start: usPremarketOpenET, End: usRegularOpenET, Phase: UsSessionPremarket},
+	{Start: usRegularOpenET, End: usRegularCloseET, Phase: UsSessionRegular},
+	{Start: usRegularCloseET, End: usAfterCloseET, Phase: UsSessionAfter},
+	{Start: usAfterCloseET, End: hms(24, 0, 0), Phase: UsSessionDaytime, TradingDateOffset: 1},
+}}
+
 func usSessionCode(secOfDayET int) string {
-	switch {
-	case secOfDayET < usPremarketOpenET:
-		return UsSessionDaytime // 00:00–04:00 ET (전날 20:00 에 시작한 주간거래의 뒷부분)
-	case secOfDayET < usRegularOpenET:
-		return UsSessionPremarket
-	case secOfDayET < usRegularCloseET:
-		return UsSessionRegular
-	case secOfDayET < usAfterCloseET:
-		return UsSessionAfter
-	default:
-		return UsSessionDaytime // 20:00–24:00 ET
+	if window, ok := usWindows.lookupLocal("", secOfDayET); ok {
+		return window.Phase
 	}
+	return UsSessionClosed
 }
 
 // usTradingDate 는 현지 달력일 + 자정 기준 초에서 **거래일**을 구한다.
@@ -128,8 +128,8 @@ func usSessionCode(secOfDayET int) string {
 // 달력 연산뿐이라 UTC 로 계산해도 안전하다(오프셋·DST 무관).
 func usTradingDate(y, mo, d, secOfDayET int) time.Time {
 	base := time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.UTC)
-	if secOfDayET >= usAfterCloseET {
-		return base.AddDate(0, 0, 1)
+	if window, ok := usWindows.lookupLocal(base.Format("2006-01-02"), secOfDayET); ok {
+		return base.AddDate(0, 0, window.TradingDateOffset)
 	}
 	return base
 }

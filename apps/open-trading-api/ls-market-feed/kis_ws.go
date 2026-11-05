@@ -196,8 +196,8 @@ func kisDaytimeFor(t time.Time) bool {
 	if nyLoc == nil {
 		return false
 	}
-	et := t.In(nyLoc)
-	return usSessionCode(et.Hour()*3600+et.Minute()*60+et.Second()) == UsSessionDaytime
+	window, ok := usWindows.lookupAt(t)
+	return ok && window.Phase == UsSessionDaytime
 }
 
 // kisSubscriptionsFor returns the KIS registrations of one symbol: trade, plus
