@@ -39,7 +39,7 @@ test("P8 계좌·포지션 숫자 단위와 3분봉 빈 상태는 실제 컴포�
   assert.match(footer, /2,045,000원/);
   assert.match(footer, /-1,170,000원/);
   const empty = renderToStaticMarkup(createElement(DeskIntradayPanel, { presentation: KR_PRESENTATION, data: { points: [] }, status: { phase: "live", reason: "calendar_unverified" } }));
-  assert.match(empty, /이 계열에 3분봉이 없습니다 — 시세를 불러오지 못했습니다/);
+  assert.match(empty, /거래 내역을 불러오지 못했습니다/);
   const usEmpty = renderToStaticMarkup(createElement(DeskIntradayPanel, { presentation: US_PRESENTATION, data: { points: [] }, status: { phase: "live", reason: "calendar_unverified" } }));
   assert.equal(empty, usEmpty, "same cause uses the same empty component output");
   assert.doesNotMatch(empty, /calendar_unverified|ds-badge ds-badge--muted">―/);
@@ -51,9 +51,9 @@ test("empty today success stays separate from failed and pending reads in both m
     const render = (phase: "live" | "pending" | "failed") => renderToStaticMarkup(createElement(DeskIntradayPanel, {
       presentation, data: phase === "pending" ? undefined : { points: [] }, status: { phase, reason: "응답 지연" },
     }));
-    assert.match(render("live"), /이 계열에 3분봉이 없습니다 — 응답 지연/);
+    assert.match(render("live"), /아직 표시할 거래가 없습니다/);
     assert.match(render("failed"), /당일 3분봉 조회 실패/);
     assert.match(render("pending"), /당일 3분봉 불러오는 중/);
-    assert.doesNotMatch(render("failed") + render("pending"), /이 계열에 3분봉이 없습니다/);
+    assert.doesNotMatch(render("failed") + render("pending"), /아직 표시할 거래가 없습니다/);
   }
 });

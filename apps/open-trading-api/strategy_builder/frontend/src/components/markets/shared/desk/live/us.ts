@@ -983,9 +983,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
           coverage: "unavailable", status: minuteSeries.deskChart.reason}
       : null,
     // Empty success uses the same reset/VWAP pipeline as a populated response.
-    partialNote: (recent.length === 0
-      ? [`전 세션 3분봉 0봉 (${sessionCountsNote(recent)})`, ...notes]
-      : notes).join(" · ")});
+    partialNote: recent.length === 0 ? undefined : notes.join(" · ")});
 }
 
 /**

@@ -1272,3 +1272,56 @@ test("R4: initial 60m is small; backfill stops at 60s, ignores late response, an
   h.props.timeframe = "3m"; await h.r.settle();
   assert.equal(h.calls.Candles.at(-1).ctx.candleLimit, 20000);
 });
+
+
+test("ENDUSER2: both order panels hide mixed and unknown codes without changing block state", async () => {
+  for (const market of ["kr", "us"]) {
+    const h = await readyOrder(market);
+    for (const reason of ["주문 차단: n18_domestic_evening_blocked", "unknown_internal_reason", "주문 차단: future_block_code"]) {
+      h.r.seedOrderError(reason);
+      const c = h.r.render();
+      const controller = { ...c, submitDisabledReason: reason,
+        transmissionVenue: c.transmissionVenue,
+        state: { ...c.state, buyableError: reason } };
+      const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller }));
+      assert.doesNotMatch(html, /n18_|unknown_internal_reason|future_block_code/);
+      assert.match(html, reason.includes("n18_") ? /현재 거래 시간에는 주문할 수 없습니다/ : /주문 조건을 확인해 주세요/);
+      assert.match(html, /disabled=""/);
+      assert.equal(controller.submitDisabledReason, reason, "display translation never changes the blocking input");
+    }
+  }
+});
+
+test("ENDUSER2: today's read starts while independent chart acknowledgement is pending", async () => {
+  for (const market of ["kr", "us"]) {
+    const h = liveHarness(market);
+    const pending = deferred(); let reads = 0;
+    h.adapter.fetchIntraday = () => { reads++; return pending.promise; };
+    h.props.tab = "intraday";
+    await h.r.settle();
+    assert.equal(reads, 1);
+    assert.equal(h.calls.Candles.length, 1, "the independent chart read stays pending");
+    pending.resolve({ overlay: { intraday: { points: [], vwap: null, prevClose: null, today: null } } });
+    const current = await h.r.settle();
+    assert.deepEqual(current.overlay.intraday.points, []);
+    assert.notEqual(current.status.intraday.loading, true);
+    assert.equal(current.status.intraday.origin, "live");
+    assert.equal(current.status.intraday.error, undefined);
+  }
+});
+
+
+test("ENDUSER2: capability block remains authoritative before any preview or send", async () => {
+  const h = orderHarness();
+  await h.r.settle();
+  const reason = "n18_domestic_evening_blocked";
+  const request = h.calls.capability.at(-1);
+  request.resolve(h.capability(request, { block_reason: reason }));
+  await h.r.settle();
+  assert.equal(h.r.render().submitDisabledReason, reason);
+  await h.r.render().submit(); // mocked preview/order functions throw if reached
+  const c = await h.r.settle();
+  assert.equal(c.submitDisabledReason, reason);
+  assert.equal(h.calls.preview.length, 0);
+  assert.match(renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c })), /현재 거래 시간에는 주문할 수 없습니다/);
+});

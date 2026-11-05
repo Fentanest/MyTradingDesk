@@ -1103,7 +1103,10 @@ export function useDeskLiveData({
   // WS effect cleanup이 즉시 실행되고, true 복귀 렌더에서 같은 문맥으로 재연결된다.
   const streamReady = ready && pageVisible;
   const flowReady = ready && flowActive;
-  const intradayReady = ready && (market !== "kr" || (entryVisible && pageVisible && entry.context === entryContext && deskEntryReady(entry)));
+  // The selected today panel owns an independent read. A hidden chart cannot
+  // acknowledge display while this tab is open; waiting for it strands loading.
+  const intradayReady = ready && (market !== "kr" || (entryVisible && pageVisible &&
+    (tab === "intraday" || (entry.context === entryContext && deskEntryReady(entry)))));
 
   // Bound the initial prerequisites, including a successful response not adopted by the display.
   // Polls and display acknowledgements must not restart this selection's 20-second clock.

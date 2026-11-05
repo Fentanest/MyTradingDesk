@@ -193,12 +193,20 @@ function orderMutationError(value: unknown): string {
 
 export function orderUserReason(reason: string, beforeSubmission = false): string {
   if (orderResultIndeterminate(reason) || reason === ORDER_RESULT_LOCK_MESSAGE) return ORDER_RESULT_LOCK_MESSAGE;
-  const code = reason.match(/오류 코드:\s*(\S+)/)?.[1] ?? reason.trim();
+  const code = reason.match(/오류 코드:\s*(\S+)/)?.[1]
+    ?? reason.match(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/i)?.[0] ?? reason.trim();
   const blocked: Record<string, string> = {
     venue_unavailable_for_symbol: "이 종목은 선택한 거래소에서 주문할 수 없습니다.",
     session_unavailable: "현재 거래 시간에는 주문할 수 없습니다.",
+    n18_domestic_evening_blocked: "현재 거래 시간에는 주문할 수 없습니다.",
+    n18_policy_unavailable: "지금은 주문할 수 없습니다. 잠시 후 다시 시도해 주세요.",
     upstream_rejected: "주문이 거절되었습니다 · 주문 조건과 계좌 상태를 확인해 주세요.",
   };
+  const fallback = beforeSubmission ? "주문 조건을 확인해 주세요."
+    : "주문을 처리하지 못했습니다 · 주문 조건과 계좌 상태를 확인해 주세요.";
+  if (blocked[code] && reason.split("\n")[0].includes(code)) return blocked[code];
+  // A Korean prefix does not make an internal reason code user-facing.
+  if (/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|\bCOREEXP\b/i.test(reason.split("\n")[0])) return fallback;
   // The first line is the envelope's user message; hints/diagnostics are not reasons.
   const cleanReason = (line: string) => line.replace(/^(?:안내|order):\s*/i, "").replace(/\s*\([A-Z0-9][A-Z0-9_=-]*(?:,\s*[A-Za-z_]+=[A-Za-z0-9_-]+)*\)\s*$/i, "").replace(/\s*\(세션:\s*([^)]*)\)\s*$/, " · $1").trim();
   const userMessage = cleanReason(reason.split("\n")[0].trim());
@@ -208,9 +216,9 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
   if (!beforeSubmission && /재시도 가능: 예/.test(reason)) return "주문 연결에 실패했습니다 · 잠시 후 다시 시도해 주세요.";
   const line = reason.split("\n").map(line => line.trim()).find(line =>
     /[가-힣]/.test(line) && !/^(오류 코드|추적 ID|재시도 가능|Upstream HTTP)\s*:/i.test(line) &&
-    !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP|\b[45]\d\d\b/i.test(line));
+    !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP|\b[45]\d\d\b|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|\bCOREEXP\b/i.test(line));
   return (line ? cleanReason(line).replace(/\bLS\b(?!증권)/g, "LS증권").replace(/\bKIS\b/g, "한국투자증권") : undefined) ??
-    (beforeSubmission ? "주문 조건을 확인해 주세요." : "주문을 처리하지 못했습니다 · 주문 조건과 계좌 상태를 확인해 주세요.");
+    fallback;
 }
 
 function roundKrPrice(value: number) {
@@ -1174,7 +1182,7 @@ export function useDeskOrderController({
     transmissionVenue: market === "us" ? (exchange ? overseasOrderExchangeForRoute(exchange, usRoute.route ?? "order") : "") : state.orderCapability?.routing_mode === "sor_supported"
       ? !state.orderInputTouched || quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)
         ? "주문 정보 입력 필요"
-        : state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue || state.panelVenue.reason || "거래소 확인 실패" : "서버 확인 중"
+        : state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue || (state.panelVenue.reason ? orderUserReason(state.panelVenue.reason, true) : "거래소 확인 실패") : "서버 확인 중"
       : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
     setSide: (side) => dispatch({ type: "patch", patch: { side } }),
     retryReference: () => dispatch({ type: "patch", patch: { referenceRetry: state.referenceRetry + 1 } }),
@@ -1287,7 +1295,7 @@ export function DeskTradePanel({
         {controller.market === "us" && state.usReference?.holiday === null ? <div className="ds-row"><span className="ds-ob-note">장 달력 확인 실패</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={controller.retryReference}>장 달력 다시 조회</button></div> : null}
         {state.side === "BUY" && displayBuyable?.estimated ? <div className="ds-ob-note">계산한 수량 · 주문 가능 여부는 증권사에서 확인</div> : null}
         <div className="ds-ob-note" data-testid="desk-submit-reason" style={{ minHeight: "2.8em" }}>{shownReason}</div>
-        {state.buyableError ? <div className="ds-row"><span className="ds-ob-note">{state.buyableError}</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={state.buyableLoading} onClick={controller.retryBuyable}>다시 조회</button></div> : null}
+        {state.buyableError ? <div className="ds-row"><span className="ds-ob-note">{orderUserReason(state.buyableError, true)}</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={state.buyableLoading} onClick={controller.retryBuyable}>다시 조회</button></div> : null}
         {state.side === "SELL" && controller.quantityPending ? <div className="ds-ob-note">보유 수량 확인 중입니다. 마지막으로 확인한 수량까지만 매도할 수 있습니다.</div> : null}
         {controller.resultUnlockPending ? <DeskResultUnlockConfirmation controller={controller} /> : null}
         {controller.resultLocked ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={controller.checkingOrders} onClick={() => void controller.checkOrders()}>{controller.checkingOrders ? "주문 내역 확인 중" : "주문 내역 확인"}</button> : null}
@@ -1338,7 +1346,7 @@ export function DeskOrderConfirmation({ controller }: { controller: DeskOrderCon
   const content = <div className="ds-stack" style={{ gap: 12 }}>
     <strong>{value.name} · {value.code}</strong>
     {value.resolution.capability.basis === "rule_projected" ? <small>거래일·세션: 규정 기준</small> : null}
-    <dl style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "10px 16px", margin: 0 }}><dt>매수/매도</dt><dd style={detailStyle}>{value.side === "BUY" ? "매수" : "매도"}</dd><dt>수량</dt><dd style={detailStyle}>{value.quantity.toLocaleString("ko-KR")}주</dd><dt>가격</dt><dd style={detailStyle}>{value.price ? money(value.price) : "시장가/종가"}</dd><dt>주문유형</dt><dd style={detailStyle}>{value.resolution.resolved_order_type_label || value.resolution.resolved_order_type_code}</dd><dt>거래소</dt><dd style={detailStyle}>{value.resolution.resolved_venue || "확인 불가"}</dd><dt>예상 금액</dt><dd style={detailStyle}>{money(value.amount)}</dd></dl>
+    <dl style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "10px 16px", margin: 0 }}><dt>매수/매도</dt><dd style={detailStyle}>{value.side === "BUY" ? "매수" : "매도"}</dd><dt>수량</dt><dd style={detailStyle}>{value.quantity.toLocaleString("ko-KR")}주</dd><dt>가격</dt><dd style={detailStyle}>{value.price ? money(value.price) : "시장가/종가"}</dd><dt>주문유형</dt><dd style={detailStyle}>{value.resolution.resolved_order_type_label || "주문유형 확인 필요"}</dd><dt>거래소</dt><dd style={detailStyle}>{value.resolution.resolved_venue || "확인 불가"}</dd><dt>예상 금액</dt><dd style={detailStyle}>{money(value.amount)}</dd></dl>
     <label><input type="checkbox" checked={controller.state.skipConfirmation} disabled={!value.allowSkip} onChange={(event) => controller.setSkipConfirmation(event.target.checked)} /> 오늘 다시 묻지 않음</label>
     <small>이 브라우저의 해당 시장에만 적용됩니다. 다른 기기·브라우저에는 적용되지 않습니다.</small>
   </div>;
