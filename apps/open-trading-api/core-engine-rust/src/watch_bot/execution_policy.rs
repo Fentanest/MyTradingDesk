@@ -57,13 +57,24 @@ pub(super) fn execution_capabilities(
                 &["KRX", "NXT"][..],
                 PriceRules::KRW,
             ),
-            (WatchBotMarket::Domestic, "ls" | "kiwoom" | "toss") => (
+            (WatchBotMarket::Domestic, "ls" | "kiwoom") => (
                 GatewayDomestic,
                 GatewayDomestic,
                 MarketOrderExecution::Native,
                 true,
                 true,
                 &["KRX", "NXT"][..],
+                PriceRules::KRW,
+            ),
+            // The existing form forbids explicit venue selection for Toss;
+            // keep that integration restriction in the shared input table.
+            (WatchBotMarket::Domestic, "toss") => (
+                GatewayDomestic,
+                GatewayDomestic,
+                MarketOrderExecution::Native,
+                true,
+                true,
+                &[][..],
                 PriceRules::KRW,
             ),
             (WatchBotMarket::UnitedStates, "kis" | "ls" | "kiwoom" | "toss") => (
@@ -125,6 +136,22 @@ impl ExecutionCapabilities {
         }
         Ok(())
     }
+}
+
+/// Read-only form inputs derived from the same verified integration table that
+/// admits jobs and guards evaluation. Unknown markets never inherit KR defaults.
+pub(crate) fn execution_capability_input(provider: &str, market: &str) -> Result<serde_json::Value, String> {
+    let money = match market {
+        "kr" => WatchBotMoney::KRW,
+        "us" => WatchBotMoney::USD,
+        _ => return Err("감시 종목의 시장을 확인해 주세요".into()),
+    };
+    let capabilities = execution_capabilities(provider, money);
+    Ok(serde_json::json!({
+        "slicing": capabilities.slicing,
+        "cancel": capabilities.cancel != OrderAdapter::Unsupported,
+        "venue_candidates": capabilities.venue_candidates,
+    }))
 }
 
 /// One submission plan supplies both the durable intent and wire adapter.

@@ -16,6 +16,47 @@ use serde_json::{json, Value};
 use crate::state::EngineState;
 use crate::watch_bot;
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct WatchBotExecutionQuery {
+    execution_provider: String,
+    market: String,
+}
+
+pub(crate) async fn auto_trading_execution_capabilities(
+    Query(query): Query<WatchBotExecutionQuery>,
+) -> Json<Value> {
+    match watch_bot::execution_capability_input(&query.execution_provider, &query.market) {
+        Ok(data) => Json(json!({"status": "success", "data": data})),
+        Err(message) => Json(json!({"status": "error", "message": message})),
+    }
+}
+
+#[cfg(test)]
+mod execution_capability_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn form_response_uses_verified_execution_capabilities() {
+        for (market, provider, expected) in [
+            ("kr", "kis", json!({"slicing": true, "cancel": true, "venue_candidates": ["KRX", "NXT"]})),
+            ("us", "ls", json!({"slicing": true, "cancel": false, "venue_candidates": []})),
+            ("us", "unknown", json!({"slicing": false, "cancel": false, "venue_candidates": []})),
+            ("kr", "toss", json!({"slicing": true, "cancel": true, "venue_candidates": []})),
+        ] {
+            let Json(response) = auto_trading_execution_capabilities(Query(WatchBotExecutionQuery {
+                execution_provider: provider.into(), market: market.into(),
+            })).await;
+            assert_eq!(response["status"], "success");
+            assert_eq!(response["data"], expected);
+        }
+        let Json(response) = auto_trading_execution_capabilities(Query(WatchBotExecutionQuery {
+            execution_provider: "kis".into(), market: "unknown".into(),
+        })).await;
+        assert_eq!(response["status"], "error");
+        assert!(response.get("data").is_none());
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct WatchBotQuery {
     #[serde(default)]

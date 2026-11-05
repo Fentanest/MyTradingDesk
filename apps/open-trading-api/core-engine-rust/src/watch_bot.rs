@@ -23,6 +23,7 @@ mod decision;
 mod evaluation;
 mod event_runtime;
 mod execution_policy;
+pub(crate) use execution_policy::execution_capability_input;
 mod execution_quality;
 mod execution_types;
 mod fill_runtime;
