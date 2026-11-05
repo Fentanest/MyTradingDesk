@@ -158,7 +158,7 @@ func TestChartMinuteSelectionPreservesRangeAndCurrentEvidence(t *testing.T) {
 				t.Fatal("historical provisional tail became current", got)
 			}
 			facts := engineSeriesFacts{CurrentBarState: "not_expected"}
-			applyCurrentMinuteFacts(&facts, got)
+			applyCurrentMinuteFacts(&facts, currentMinuteBar(got))
 			if facts.CurrentBarState != "not_expected" || facts.CurrentBarTs != nil {
 				t.Fatal("missing forming evidence promoted", facts)
 			}

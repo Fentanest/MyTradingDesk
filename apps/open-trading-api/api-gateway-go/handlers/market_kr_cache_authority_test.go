@@ -43,7 +43,7 @@ func TestN17RustCacheTodayExpiredRowsSurvive(t *testing.T) {
 }
 func TestN17RustCacheLegacyCannotRestorePresent(t *testing.T) {
 	f := engineSeriesFacts{Intraday: intraday.Unavailable("cache_authority_expired"), CurrentBarState: "missing_retryable", LiveLegOutcome: "bars", LiveLegRows: 1}
-	applyCurrentMinuteFacts(&f, []minuteOutCandle{{Ts: 1, Finality: "forming", CaptureCoverage: "complete"}})
+	applyCurrentMinuteFacts(&f, &minuteOutCandle{Ts: 1, Finality: "forming", CaptureCoverage: "complete"})
 	out := fiber.Map{}
 	seriesFactsJSON(f, out)
 	if out["current_bar_state"] != "missing_retryable" || out["current_bar_ts"] != nil || out["current_bar_finality"] != nil || out["current_bar_capture_coverage"] != nil {
