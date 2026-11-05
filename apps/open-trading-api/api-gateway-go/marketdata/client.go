@@ -22,6 +22,7 @@ type Quote struct {
 	Market      string  `json:"market"`
 	FeedMode    string  `json:"feed_mode,omitempty"`
 	Price       float64 `json:"price"`
+	PriceBasis  string  `json:"price_basis,omitempty"`
 	Change      float64 `json:"change"`
 	ChangePct   float64 `json:"change_pct"`
 	TradeVolume float64 `json:"trade_volume"`
@@ -140,6 +141,12 @@ func ParseSnapshot(code string, h map[string]string) Quote {
 		q.FeedMode = v
 	}
 	q.Price = atof(h["price"])
+	// md:last and md:tick carry native execution prices from the common feed
+	// normalizer, without historical price adjustment. Both REST and SSE must
+	// describe that basis so chart tails can keep their strict raw-price gate.
+	if q.Price > 0 {
+		q.PriceBasis = "raw"
+	}
 	q.Change = atof(h["change"])
 	q.ChangePct = atof(h["change_pct"])
 	q.TradeVolume = atof(h["trade_volume"])
