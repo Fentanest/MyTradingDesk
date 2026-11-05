@@ -1,5 +1,88 @@
 //! Projection of normalized chart rows. Calendar/source/settlement predicates
 //! are adapter inputs; this module cannot grant persistence completeness.
+use crate::session_display_candle::DisplayOhlcv;
+use serde_json::{json, Value};
+
+pub(crate) enum Observation<T> {
+    Complete(T),
+    Failed,
+    Paused,
+}
+
+/// Display/acquisition response plan, independent of provider and session names.
+/// Retained means keep the prior internally, not publish it as a fresh result.
+pub(crate) enum ObservationPlan<T> {
+    Ready(T),
+    Retained,
+    Paused(Option<T>),
+    Empty,
+    Superseded,
+}
+
+pub(crate) fn observation_plan<T>(
+    observation: Observation<T>, current_generation: bool, retained: Option<T>,
+) -> ObservationPlan<T> {
+    if !current_generation { return ObservationPlan::Superseded; }
+    match observation {
+        Observation::Complete(value) => ObservationPlan::Ready(value),
+        Observation::Paused => ObservationPlan::Paused(retained),
+        Observation::Failed if retained.is_some() => ObservationPlan::Retained,
+        Observation::Failed => ObservationPlan::Empty,
+    }
+}
+
+/// Assemble only a display prefix. Adapter metadata supplies source evidence,
+/// window, lifetime and reason; normalized rows alone contribute to OHLCV.
+pub(crate) fn observed_prefix(
+    mut body: Value, fields: Value, complete: bool, time: i64,
+    rows: impl IntoIterator<Item = (i64, [f64; 5])>, window: std::ops::Range<i64>,
+) -> Value {
+    if let Some(fields) = fields.as_object() {
+        body.as_object_mut().expect("observation object").extend(fields.clone());
+    }
+    if complete {
+        let mut bar: Option<DisplayOhlcv> = None;
+        for (_, [open, high, low, close, volume]) in rows.into_iter().filter(|(ts, _)| window.contains(ts)) {
+            if let Some(bar) = &mut bar {
+                bar.high = bar.high.max(high);
+                bar.low = bar.low.min(low);
+                bar.close = close;
+                bar.volume += volume;
+            } else {
+                bar = Some(DisplayOhlcv { time, open, high, low, close, volume });
+            }
+        }
+        if let Some(bar) = bar {
+            body["forming_bar"] = json!(bar);
+            body["state"] = json!("forming");
+        }
+    }
+    body
+}
+
+/// Preserve only observation fields, never identity, lifetime or completeness.
+/// A failed refresh leaves its unavailable body intact; a supply pause may show
+/// the retained prefix with its original observation window/evidence.
+pub(crate) fn observation_response(mut body: Value, plan: ObservationPlan<Value>) -> Result<Value, ()> {
+    match plan {
+        ObservationPlan::Ready(value) => return Ok(value),
+        ObservationPlan::Paused(old) => {
+            if let Some(old) = old {
+                for field in ["forming_bar", "window_start", "window_end", "data_as_of",
+                    "observed_one_minute_count", "evidence_generation", "api_authority_before", "observed_at"] {
+                    body[field] = old[field].clone();
+                }
+                body["reason"] = json!("last_observed_prefix");
+            } else {
+                body["reason"] = json!("no_observed_prefix");
+            }
+            body["state"] = json!("supply_paused");
+        }
+        ObservationPlan::Retained | ObservationPlan::Empty => {}
+        ObservationPlan::Superseded => return Err(()),
+    }
+    Ok(body)
+}
 
 pub(crate) struct ChartView<'a, T> {
     pub rows: Vec<&'a T>,
@@ -92,6 +175,9 @@ pub(crate) struct RetainedView<T> {
     value: Option<T>,
 }
 impl<T> RetainedView<T> {
+    pub fn is_current(&self, identity: &str, generation: u64) -> bool {
+        self.identity == identity && self.issued == generation
+    }
     pub fn issue(&mut self, identity: &str, generation: u64) {
         if generation > self.issued {
             if self.identity != identity {
@@ -128,6 +214,45 @@ impl<T> RetainedView<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observation_plan_materializes_prefix_pause_and_failure_without_promoting_evidence() {
+        let base = json!({"identity":"selected", "state":"unavailable", "forming_bar":null,
+            "valid_until":400, "retry_at":400, "completion":null});
+        let fields = json!({"window_start":100, "window_end":200, "observed_at":210,
+            "data_as_of":null, "evidence_generation":"api:7", "api_authority_before":200,
+            "observed_one_minute_count":2, "reason":"api_observed"});
+        let rows = [(99, [9.0; 5]), (100, [10.0, 14.0, 9.0, 12.0, 3.0]),
+            (160, [12.0, 13.0, 8.0, 11.0, 5.0]), (200, [99.0; 5])];
+        let complete = observed_prefix(base.clone(), fields.clone(), true, 50, rows, 100..200);
+        let shown = observation_response(base.clone(), observation_plan(
+            Observation::Complete(complete.clone()), true, None)).unwrap();
+        assert_eq!(shown["forming_bar"], json!({"time":50,"open":10.0,"high":14.0,"low":8.0,"close":11.0,"volume":8.0}));
+        assert_eq!(shown["state"], "forming");
+        assert!(shown["completion"].is_null());
+        let failed = observed_prefix(base.clone(), fields, false, 50, rows, 100..200);
+        let plan = observation_plan(Observation::Failed, true, Some(complete.clone()));
+        assert!(matches!(plan, ObservationPlan::Retained));
+        assert_eq!(observation_response(failed.clone(), plan).unwrap(), failed);
+        assert!(failed["forming_bar"].is_null());
+        let empty = observed_prefix(base.clone(), json!({}), true, 50, [], 100..200);
+        assert_eq!(empty, base, "a completed empty observation cannot invent a bar");
+        let mut next = base.clone();
+        next["valid_until"] = json!(500);
+        let paused = observation_response(next, observation_plan(Observation::Paused, true, Some(complete.clone()))).unwrap();
+        assert_eq!(paused["forming_bar"], complete["forming_bar"]);
+        assert_eq!(paused["window_end"], 200);
+        assert_eq!(paused["observed_at"], 210);
+        assert_eq!(paused["valid_until"], 500);
+        assert_eq!(paused["state"], "supply_paused");
+        assert_eq!(paused["reason"], "last_observed_prefix");
+        assert!(paused["completion"].is_null());
+        assert!(matches!(observation_plan::<Value>(Observation::Failed, true, None), ObservationPlan::Empty));
+        let paused = observation_response(base.clone(), observation_plan(Observation::Paused, true, None)).unwrap();
+        assert_eq!(paused["reason"], "no_observed_prefix");
+        assert!(paused["forming_bar"].is_null());
+        assert!(observation_response(base, observation_plan(Observation::Complete(complete), false, None)).is_err());
+    }
 
     #[test]
     fn normalized_views_keep_scope_current_and_limits_independent() {

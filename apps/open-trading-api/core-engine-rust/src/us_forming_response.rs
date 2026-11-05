@@ -2,8 +2,9 @@
 //! Values never enter canonical candles or persistence. In-memory preservation
 //! is fenced by identity and request generation, not response completion order.
 use crate::{
+    chart_view::{Observation, ObservationPlan},
     provider_minute_cache::SupplyWindow,
-    session_display_candle::{DisplayBarKind, DisplayOhlcv},
+    session_display_candle::DisplayBarKind,
     us_forming_session::{
         AttachmentDecision, AttachmentRequest, DailyKey, DailyPeriod, FormingSession, SessionCode,
     },
@@ -60,19 +61,25 @@ fn issue(key: &str, identity: &str, generation: u64) {
     }
     map.entry(key.into()).or_default().issue(identity, generation);
 }
-fn retain(key: &str, identity: &str, generation: u64, value: Option<Value>) -> bool {
+fn response_plan(
+    key: &str, identity: &str, generation: u64, observation: Observation<Value>,
+    before: Option<i64>,
+) -> ObservationPlan<Value> {
     let mut map = PRESERVED.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(p) = map.get_mut(key) else {
-        return false;
-    };
-    let complete = value.is_some();
-    p.refresh(identity, generation, value, complete, true) != crate::chart_view::Refresh::Superseded
+    let Some(p) = map.get_mut(key) else { return ObservationPlan::Superseded; };
+    let old = p.current(identity, generation)
+        .filter(|v| before.is_none_or(|before| v["window_end"].as_i64().is_some_and(|t| t <= before)))
+        .cloned();
+    let plan = crate::chart_view::observation_plan(observation, p.is_current(identity, generation), old);
+    if let ObservationPlan::Ready(value) = &plan {
+        p.retain(identity, generation, Some(value.clone()));
+    }
+    plan
 }
-fn paused(key: &str, identity: &str, generation: u64, before: i64) -> Option<Value> {
-    let map = PRESERVED.lock().unwrap_or_else(|e| e.into_inner());
-    let p = map.get(key)?;
-    p.current(identity, generation).cloned()
-        .filter(|v| v["window_end"].as_i64().is_some_and(|t| t <= before))
+
+fn render_plan(body: Value, plan: ObservationPlan<Value>, as_of: i64) -> Value {
+    crate::chart_view::observation_response(body, plan)
+        .unwrap_or_else(|_| failure(as_of, "superseded_response"))
 }
 fn supply_block(source: &str, pause: Option<&SupplyWindow>) -> Value {
     json!({"source":source,"state":if pause.is_some(){"supply_unavailable"}else{"unknown"},"reason":pause.map(|p|&p.reason),"window_id":pause.map(|p|&p.id),"window_start":pause.map(|p|p.start_ts),"window_end":pause.map(|p|p.end_ts_exclusive),"policy_revision":pause.map(|_|crate::provider_minute_cache::supply_revision()),"evidence_sha256":pause.map(|_|crate::provider_minute_cache::supply_evidence_sha256())})
@@ -187,32 +194,13 @@ async fn attach_context(
     .into_iter()
     .find(|p| p.start_ts < as_of && p.end_ts_exclusive > window.session_start_ts);
     if let Some(policy) = policy {
-        let old = paused(&key, &identity, generation, policy.start_ts);
-        if crate::chart_view::refresh(false, true, true, old.is_some()) == crate::chart_view::Refresh::Retain {
-            let old = old.expect("retained observation");
-            for field in [
-                "forming_bar",
-                "window_start",
-                "window_end",
-                "data_as_of",
-                "observed_one_minute_count",
-                "evidence_generation",
-                "api_authority_before",
-                "observed_at",
-            ] {
-                block[field] = old[field].clone();
-            }
-            block["reason"] = json!("last_observed_prefix");
-        } else {
-            block["reason"] = json!("no_observed_prefix");
-        }
-        block["state"] = json!("supply_paused");
         block["bar_kind"] = json!("own_feed_aggregate");
         block["price_basis"] = json!("raw");
         block["supply"] = supply_block("g3203", Some(policy));
         block["data_as_of_reason"] = json!("provider_asof_unknown");
         block["verified_no_trade_count"] = json!(0);
-        return block;
+        let plan = response_plan(&key, &identity, generation, Observation::Paused, Some(policy.start_ts));
+        return render_plan(block, plan, as_of);
     }
     let slot = {
         let mut map = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
@@ -259,9 +247,6 @@ async fn attach_context(
     let f = match fetched {
         Ok(f) => f,
         Err(e) => {
-            if !retain(&key, &identity, generation, None) {
-                return failure(as_of, "superseded_response");
-            }
             let text = e.to_string();
             block["reason"] = json!(if text.contains("chart_validation_budget_exhausted") {
                 "chart_validation_budget_exhausted"
@@ -270,7 +255,8 @@ async fn attach_context(
             } else {
                 "api_error"
             });
-            return block;
+            let plan = response_plan(&key, &identity, generation, Observation::Failed, None);
+            return render_plan(block, plan, as_of);
         }
     };
     let c = crate::us_chart_observation::completion(&r.symbol, window, &f);
@@ -278,52 +264,33 @@ async fn attach_context(
     // renewal. Keep the last completed observation until this identity ends
     // or a newer successful re-completion replaces it.
     remember_complete_source(&mut cached, &f, c.window.complete);
-    block["completion"] = json!(c);
-    block["api_authority_before"] = json!(c.window.api_authority_before);
-    block["window_start"] = json!(c.window.window_start);
-    block["window_end"] = json!(c.window.window_end);
-    block["bar_kind"] = json!("own_feed_aggregate");
-    block["price_basis"] = json!("raw");
-    block["data_as_of_reason"] = json!("provider_asof_unknown");
-    block["data_as_of"] = Value::Null;
-    block["observed_at"] = json!(f.completed_at);
-    block["evidence_generation"] = json!(format!("api:{}", f.request_generation));
-    block["observed_one_minute_count"] = json!(c.observed_one_minute_count);
-    block["verified_no_trade_count"] = json!(0);
-    block["required_prefix_count"] = json!((c.window.window_end - c.window.window_start) / 60);
-    block["reason"] = json!(c.reason);
-    block["supply"] = supply_block("g3203", None);
-    block["valid_until"] = json!(session.valid_until.min(as_of + 30));
-    block["retry_at"] = block["valid_until"].clone();
-    if crate::chart_view::refresh(c.window.complete, true, true, false) == crate::chart_view::Refresh::Apply {
-        let view = crate::chart_view::project(&f.candles,
-            |r| r.ts >= c.window.window_start && r.ts < c.window.window_end,
-            |_| false, usize::MAX);
-        let rows = view.rows;
-        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
-            block["forming_bar"] = json!(DisplayOhlcv {
-                time: session.display_time.unwrap_or(0),
-                open: first.open,
-                high: rows
-                    .iter()
-                    .map(|r| r.high)
-                    .fold(f64::NEG_INFINITY, f64::max),
-                low: rows.iter().map(|r| r.low).fold(f64::INFINITY, f64::min),
-                close: last.close,
-                volume: rows.iter().map(|r| r.volume).sum()
-            });
-            block["state"] = json!("forming");
-        }
-    }
-    let preserved = if c.window.complete {
-        Some(block.clone())
-    } else {
-        None
-    };
-    if !retain(&key, &identity, generation, preserved) {
-        return failure(as_of, "superseded_response");
-    }
-    block
+    let valid_until = session.valid_until.min(as_of + 30);
+    let fields = json!({
+        "completion": c,
+        "api_authority_before": c.window.api_authority_before,
+        "window_start": c.window.window_start,
+        "window_end": c.window.window_end,
+        "bar_kind": "own_feed_aggregate",
+        "price_basis": "raw",
+        "data_as_of_reason": "provider_asof_unknown",
+        "data_as_of": null,
+        "observed_at": f.completed_at,
+        "evidence_generation": format!("api:{}", f.request_generation),
+        "observed_one_minute_count": c.observed_one_minute_count,
+        "verified_no_trade_count": 0,
+        "required_prefix_count": (c.window.window_end - c.window.window_start) / 60,
+        "reason": c.reason,
+        "supply": supply_block("g3203", None),
+        "valid_until": valid_until,
+        "retry_at": valid_until,
+    });
+    let block = crate::chart_view::observed_prefix(block, fields, c.window.complete,
+        session.display_time.unwrap_or(0),
+        f.candles.iter().map(|r| (r.ts, [r.open, r.high, r.low, r.close, r.volume])),
+        c.window.window_start..c.window.window_end);
+    let observation = if c.window.complete { Observation::Complete(block.clone()) } else { Observation::Failed };
+    let plan = response_plan(&key, &identity, generation, observation, None);
+    render_plan(block, plan, as_of)
 }
 pub(crate) fn failure(as_of: i64, reason: &str) -> Value {
     json!({
@@ -934,24 +901,23 @@ mod tests {
         let key = "uc2-generation-test";
         issue(key, "pre", 1);
         issue(key, "pre", 2);
-        assert!(retain(
-            key,
-            "pre",
-            2,
-            Some(json!({"window_end":120,"forming_bar":{"close":11}}))
-        ));
-        assert!(!retain(
-            key,
-            "pre",
-            1,
-            Some(json!({"window_end":120,"forming_bar":{"close":9}}))
-        ));
-        assert_eq!(
-            paused(key, "pre", 2, 180).unwrap()["forming_bar"]["close"],
-            11
-        );
+        let prefix = json!({"window_end":120,"forming_bar":{"close":11}});
+        assert_eq!(render_plan(json!({}), response_plan(key, "pre", 2,
+            Observation::Complete(prefix.clone()), None), 180), prefix);
+        let late = render_plan(json!({}), response_plan(key, "pre", 1,
+            Observation::Complete(json!({"window_end":120,"forming_bar":{"close":9}})), None), 180);
+        assert_eq!(late["reason"], "superseded_response");
+        let too_new = render_plan(json!({}), response_plan(key, "pre", 2, Observation::Paused, Some(119)), 180);
+        assert_eq!(too_new["reason"], "no_observed_prefix");
+        let late_pause = render_plan(json!({}), response_plan(key, "pre", 1, Observation::Paused, Some(180)), 180);
+        assert_eq!(late_pause["reason"], "superseded_response");
+        let paused = render_plan(json!({}), response_plan(key, "pre", 2, Observation::Paused, Some(180)), 180);
+        assert_eq!(paused["forming_bar"]["close"], 11);
         issue(key, "regular", 3);
-        assert!(paused(key, "regular", 3, 180).is_none());
-        assert!(!retain(key, "pre", 2, None));
+        let next = render_plan(json!({}), response_plan(key, "regular", 3, Observation::Paused, Some(180)), 180);
+        assert!(next["forming_bar"].is_null());
+        assert_eq!(next["reason"], "no_observed_prefix");
+        let late = render_plan(json!({}), response_plan(key, "pre", 2, Observation::Failed, None), 180);
+        assert_eq!(late["reason"], "superseded_response");
     }
 }
