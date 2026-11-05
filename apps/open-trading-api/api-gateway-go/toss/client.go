@@ -465,6 +465,8 @@ func tossRateGroup(method, path string) string {
 	}
 	cleanPath := strings.SplitN(path, "?", 2)[0]
 	switch {
+	case cleanPath == "/api/v1/orders", strings.HasPrefix(cleanPath, "/api/v1/orders/"):
+		return "ORDER_HISTORY"
 	case cleanPath == "/api/v1/accounts":
 		return "ACCOUNT"
 	case cleanPath == "/api/v1/holdings":
@@ -482,7 +484,7 @@ func tossRateInterval(group string, now time.Time) time.Duration {
 	switch group {
 	case "ACCOUNT":
 		return time.Second
-	case "ASSET":
+	case "ASSET", "ORDER_HISTORY":
 		return 200 * time.Millisecond
 	case "MARKET_INFO":
 		return time.Second / 3
