@@ -904,7 +904,7 @@ export function DeskStockInfoPanel({
   const finRows = ownFin ?? derivedFin ?? data?.financials;
   const finStatus = ownFin ? infoStatus : financialsStatus;
   const finCaption =
-    !ownFin && financials
+    !ownFin && financials?.years.length
       ? `${financials.years[financials.years.length - 1]} 기준 · 전년 대비`
       : undefined;
 
@@ -1168,7 +1168,7 @@ export function DeskStockInfoPanel({
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>AI 분석 보고서</span>
-          <span className="ds-badge ds-badge--muted">2999</span>
+          {agentReports && <span className="ds-badge ds-badge--muted">{agentReports.length}건</span>}
         </div>
         <div className="ds-table-scroll">
           <table className="ds-table">

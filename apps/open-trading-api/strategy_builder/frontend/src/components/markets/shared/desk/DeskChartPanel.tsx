@@ -682,12 +682,12 @@ function DeskChartPanelImpl({
         ));
       }
       if (attributed?.attribution === "unconfirmed") {
-        parts.push(seg("미확인 봉", P.bb));
+        parts.push(seg("참고용 봉", P.bb));
       } else if (attributed?.marketSession) {
         parts.push(seg(`세션 ${AXIS_LABEL[attributed.marketSession]}`, P.rs));
       }
       if (attributed?.evidenceState && attributed.evidenceState !== "final" && attributed.evidenceState !== "forming") {
-        parts.push(seg("일부 미확인", P.bb));
+        parts.push(seg("지표 계산 제외", P.bb));
       }
       const vol = volumeRef.current
         ? (param.seriesData.get(volumeRef.current) as { value?: number } | undefined)
@@ -1320,7 +1320,7 @@ function DeskChartPanelImpl({
           {/* 적재 범위 — 실 데스크는 DB 캔들스토어에서 과거 전체를 받아 온다.
               몇 봉이 실려 있는지 보이지 않으면 "과거가 있는지" 확인이 안 된다. */}
           <span style={{ fontSize: 11, color: TV.muted, fontVariantNumeric: "tabular-nums" }}>
-            {officialHistoryEmpty ? "자료 없음" : `${displayed.count.toLocaleString("ko-KR")}봉`}
+            {officialHistoryEmpty ? status.phase === "pending" ? "조회 중" : "자료 없음" : `${displayed.count.toLocaleString("ko-KR")}봉`}
             {displayed.from != null && displayed.to != null
               ? ` · ${isoDay(displayed.from)} ~ ${isoDay(displayed.to)}`
               : ""} · 과거 시세
@@ -1351,17 +1351,6 @@ function DeskChartPanelImpl({
               잠정 봉 포함{formingRender.indicatorBasis.includesUnsettled ? " · 지표 잠정" : ""}
             </span>
           ) : null}
-          {persistenceCoverage ? (
-            <span data-desk-persistence-coverage="" style={{ fontSize: 11, color: TV.muted }}>
-              과거 시세 · {persistenceCoverage.coverage_complete ? "조회 완료" : {
-                verified: "일부만 확인",
-                partial: "일부만 확인",
-                unavailable: "저장 자료 확인 불가",
-                conflict: "자료 불일치",
-                empty: "보존 자료 없음",
-              }[persistenceCoverage.status]}
-            </span>
-          ) : null}
           {intraday && candleAuthority?.providerErrorClass === "gap" && !candleAuthority.displayComplete && rows.length > 0 ? (
             <span data-desk-chart-partial="" className="ds-badge ds-badge--warning">
               일부 구간 자료 없음
@@ -1385,10 +1374,10 @@ function DeskChartPanelImpl({
             <span
               data-desk-chart-unconfirmed=""
               className="ds-badge ds-badge--warning"
-              title={unconfirmedRows.slice(0, 8).map((row) => `${chartTimeFormatter.formatLabel(row.time)} · 미확인`).join("\n")}
+              title={unconfirmedRows.slice(0, 8).map((row) => `${chartTimeFormatter.formatLabel(row.time)} · 참고용 봉`).join("\n")}
               style={{ background: withAlpha(TV.muted, 0.18) }}
             >
-              미확인 {unconfirmedRows.length}봉
+              참고용 {unconfirmedRows.length}봉
             </span>
           ) : null}
           {supplyWindows.map((window) => {
@@ -1398,7 +1387,7 @@ function DeskChartPanelImpl({
                 key={window.id}
                 data-desk-supply-window={window.id}
                 className="ds-badge ds-badge--warning"
-                title={`${window.tradingDate} · ${chartTimeFormatter.formatLabel(window.startTs)}~${chartTimeFormatter.formatLabel(window.endTsExclusive)} · ${window.expectedSlots}개 구간 · 자료 미확인`}
+                title={`${window.tradingDate} · ${chartTimeFormatter.formatLabel(window.startTs)}~${chartTimeFormatter.formatLabel(window.endTsExclusive)} · ${window.expectedSlots}개 구간 · 자료 없음`}
               >
                 공급 없음 · {label}
               </span>
@@ -1410,12 +1399,12 @@ function DeskChartPanelImpl({
               className="ds-badge ds-badge--muted"
               title="일부 구간의 거래 자료를 확인하지 못했습니다."
             >
-              빈 구간 · 미확인
+              일부 구간 자료 없음
             </span>
           ) : null}
           {unavailableRows.length > 0 ? (
-            <span className="ds-badge ds-badge--muted" data-desk-chart-evidence-unavailable="" title="자료가 없거나 가격 집계 결과를 확인할 수 없는 봉입니다. 이동평균·볼린저밴드·RSI를 계산할 때 사용하지 않습니다.">
-              가격 집계 근거 미확인 {unavailableRows.length}봉 · 이동평균·볼린저밴드·RSI 계산에서 제외
+            <span className="ds-badge ds-badge--muted" data-desk-chart-evidence-unavailable="" title="이동평균·볼린저밴드·RSI 계산에 필요한 자료가 부족한 봉입니다.">
+              지표 계산 제외 {unavailableRows.length}봉
             </span>
           ) : null}
           {hasKrDailyView ? (

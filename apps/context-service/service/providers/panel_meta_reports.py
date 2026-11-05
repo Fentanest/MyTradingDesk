@@ -99,18 +99,20 @@ def _parse_broker_action_line(
         if lowered.startswith("action="):
             action = sanitize(part.split("=", 1)[1])
             continue
+        if "->" in part:
+            before, after = part.split("->", 1)
+            from_grade = sanitize(re.sub(r"^from=", "", before.strip(), flags=re.IGNORECASE))
+            to_grade = sanitize(re.sub(r"^to=", "", after.strip(), flags=re.IGNORECASE))
+            continue
         if lowered.startswith("from="):
             from_grade = sanitize(part.split("=", 1)[1])
             continue
         if lowered.startswith("to="):
             to_grade = sanitize(part.split("=", 1)[1])
             continue
-        if "->" in part:
-            before, after = part.split("->", 1)
-            from_grade = from_grade or sanitize(before)
-            to_grade = to_grade or sanitize(after)
-
-    if not broker and not action and not from_grade and not to_grade:
+    # Finnhub 추천 인원·실적 행도 "period=... | ..." 형식이다.
+    # 구분자나 첫 열만으로 증권사 투자의견 변경을 만들어 내지 않는다.
+    if not broker or not (action or from_grade or to_grade):
         return None
     return {
         "published_at": published_at,

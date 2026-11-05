@@ -7,16 +7,18 @@ import { DeskChartPanel } from "./DeskChartPanel";
 import { DeskFlowPanel } from "./DeskFlowPanel";
 import { KR_PRESENTATION, US_PRESENTATION } from "./presentation";
 
-test("P8 R3 NEW-01·02: 국장·미장 차트 머리말은 한국어 보존 상태만 표시", () => {
+test("WTS-QA4: 국장·미장 차트는 내부 보존 상태를 화면에 표시하지 않는다", () => {
   for (const presentation of [KR_PRESENTATION, US_PRESENTATION]) {
     const html = renderToStaticMarkup(createElement(DeskChartPanel, {
       presentation, instrument: { code: "TEST", name: "시험 종목" }, theme: "light",
       persistenceCoverage: unavailablePersistenceCoverage("old_server_or_not_supported"),
     }));
-    const header = html.match(/<span data-desk-persistence-coverage=""[^>]*>([\s\S]*?)<\/span>/)?.[1];
-    assert.ok(header, presentation.id);
-    assert.match(header, /과거 시세 · 저장 자료 확인 불가/);
-    assert.doesNotMatch(header, /unavailable|old_server_or_not_supported/);
+    assert.match(html, /data-desk-persistence-status="unavailable"/);
+    assert.match(html, /data-desk-persistence-reason="old_server_or_not_supported"/);
+    assert.doesNotMatch(html, /<span data-desk-persistence-coverage/);
+    assert.doesNotMatch(html, /저장 자료 확인 불가/);
+    assert.match(html, /조회 중/);
+    assert.doesNotMatch(html, /자료 없음 · 과거 시세/);
     assert.doesNotMatch(html, /<details data-desk-persistence-coverage/);
   }
 });

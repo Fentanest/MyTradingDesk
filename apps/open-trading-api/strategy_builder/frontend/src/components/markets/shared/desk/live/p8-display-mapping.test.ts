@@ -62,3 +62,26 @@ test("Q6 empty entries retain the source's unavailable state", async () => {
     assert.equal(patch.overlay.community?.sources?.length, 3);
   } finally { restore(); }
 });
+
+test("WTS-QA4: cached count rows are not ratings, and official source URLs open the filing", async () => {
+  const restore = mockFetch((url) => {
+    if (url.includes("/reports?")) return { status: "ok", meta: { report_entries: [{
+      title: "추천 추이", action_entries: [
+        { broker: "period=2026-11-01", action: "", from_grade: "", to_grade: "" },
+        { broker: "Example Research", action: "up", from_grade: "Hold", to_grade: "Buy", published_at: "2026-11-04" },
+      ],
+    }] } };
+    if (url.includes("/official?")) return { status: "ok", meta: { filing_entries: [{
+      title: "Official filing", form: "10-K", link: "", source: "https://www.sec.gov/Archives/example.htm",
+    }] } };
+    return { status: "empty", markdown: "", meta: {} };
+  });
+  try {
+    const info = (await fetchContextStockInfo("us", "TEST-QA4-INFO")).overlay.stockInfo!;
+    assert.equal(info.reports.length, 1);
+    assert.equal(info.reports[0].broker, "Example Research");
+    assert.equal(info.reports[0].title, "상향 · Hold → Buy");
+    assert.equal(info.filings[0].source, "SEC");
+    assert.equal(info.filings[0].href, "https://www.sec.gov/Archives/example.htm");
+  } finally { restore(); }
+});
