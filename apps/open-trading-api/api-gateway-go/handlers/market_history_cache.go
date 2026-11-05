@@ -35,17 +35,18 @@ type chartCacheBar struct {
 	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
-	MinuteDisplay json.RawMessage        `json:"minute_display"`
-	BackfillBars  *int                   `json:"-"` // Rows in this response, before the unverified display gate.
-	ProviderCalls int                    `json:"provider_calls"`
-	Key           chartCacheKey          `json:"key"`
-	Source        string                 `json:"source"`
-	AsOf          string                 `json:"as_of"`
-	Bars          []chartCacheBar        `json:"bars"`
-	Health        string                 `json:"health"`
-	Verified      bool                   `json:"verified"`
-	Reason        string                 `json:"reason"`
-	Continuity    []chartCacheContinuity `json:"continuity"`
+	DeskChartResponse json.RawMessage        `json:"desk_chart_response"`
+	MinuteDisplay     json.RawMessage        `json:"minute_display"`
+	BackfillBars      *int                   `json:"-"` // Rows in this response, before the unverified display gate.
+	ProviderCalls     int                    `json:"provider_calls"`
+	Key               chartCacheKey          `json:"key"`
+	Source            string                 `json:"source"`
+	AsOf              string                 `json:"as_of"`
+	Bars              []chartCacheBar        `json:"bars"`
+	Health            string                 `json:"health"`
+	Verified          bool                   `json:"verified"`
+	Reason            string                 `json:"reason"`
+	Continuity        []chartCacheContinuity `json:"continuity"`
 }
 type chartCacheContinuity struct {
 	Ts    int64  `json:"ts"`

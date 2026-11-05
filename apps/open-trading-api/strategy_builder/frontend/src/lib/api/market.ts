@@ -1,4 +1,4 @@
-import { controlledMinuteRead } from "./minute-control";
+import { controlledMinuteRead, readMinuteHistory } from "./minute-control";
 import { apiGetIntraday, type IntradayCarrier } from "./intraday-http";
 /**
  * Market API
@@ -963,7 +963,7 @@ export async function getMinuteCandles(
   const url=`/api/markets/realtime/minute-candles/${stockCode}?${params.toString()}`;
   const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,
     {symbol:stockCode,market:"KR",source_period:params.get("period")!},requestOptions);
-  const response=startedAt==null ? await read(url,options) : await controlledMinuteRead(url,options,startedAt,read);
+  const response=await readMinuteHistory(url,options,startedAt,read);
   return {
     ...response,
     aftermarket_support: decodeAftermarketSupport(response.aftermarket_support),

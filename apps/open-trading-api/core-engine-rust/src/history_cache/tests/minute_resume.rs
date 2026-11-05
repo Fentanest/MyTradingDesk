@@ -80,8 +80,11 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     let app = Router::new().route("/v2/execute", post(move |Json(v): Json<Value>| {
         let cursor = v["body"]["g3203InBlock"]["cts_time"].as_str().unwrap().to_string();
         seen.lock().unwrap().push((cursor.clone(), v["continuation_key"].as_str().unwrap_or("").to_string()));
-        let changed = prices.load(Ordering::SeqCst) != 0;
+        let mode = prices.load(Ordering::SeqCst);
+        let changed = mode == 1;
         async move {
+            if mode == 3 { return Json(json!({"status":200,"headers":{},"payload":{"rsp_cd":"IGW40011"},"attempts":1,"result":"success","outcome_unknown":false,"error":null})); }
+            if mode == 2 { return Json(json!({"status":502,"headers":{},"payload":{"error":"provider down"},"attempts":1,"result":"failed","outcome_unknown":false,"error":null})); }
             if cursor == "100000" { tokio::time::sleep(Duration::from_millis(500)).await; }
             let last = cursor == "100000";
             let rows = if last { vec!["100100", "093100"] } else { vec!["160000", "100100"] };
@@ -97,13 +100,24 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let make = || BrokerProvider {http:provider::PAGE_HTTP.clone(), gateway:base.clone(),
         coordinator:Some(crate::ls_coordinator::Client::test_fixture(base.clone())), deadline:None};
+    let root = FixtureRoot::new();
     let mut r = request("1m"); r.from = r.to;
-    r.key.market="us".into(); r.key.axis="NAS".into(); r.key.symbol="AAPL".into(); r.key.session="regular".into();
+    r.key.market="us".into(); r.key.axis="NAS".into(); r.key.symbol="AAPL".into(); r.key.session="all".into();
     let mut p = make(); p.deadline=Some(tokio::time::Instant::now()+Duration::from_millis(300));
     let partial = p.fetch(&r,&mut 0).await.unwrap();
     assert!(partial.bars.is_empty() && partial.pending_before == Some(r.to));
+    let pending = read(root.root(), &r, &mut Fixture::new(vec![Ok(partial)])).await.unwrap();
+    assert_eq!(pending.reason.as_deref(), Some("history_backfill_in_progress"));
+    assert!(!pending.verified && pending.block_new_buy && pending.bars.is_empty() && pending.observation.is_none());
+    assert!(!root.path(&r.key).exists(), "display observation never saves official history");
     let complete = make().fetch(&r,&mut 0).await.unwrap();
     assert_eq!(complete.bars.len(),3);
+    let observation = complete.observation.as_ref().unwrap();
+    assert_eq!(observation.candles.len(),3);
+    assert_eq!(observation.pages,2, "overlap recheck is not a second observation");
+    assert!(observation.first_page_requested_at <= observation.completed_at);
+    assert!(observation.end_signal.is_some() && !observation.truncated);
+    assert_eq!(observation.candles[0].local_time, "093000", "LS labels converted exactly once");
     assert!(complete.pending_before.is_none());
     assert_eq!(*requests.lock().unwrap(), [("".into(), "".into()), ("100000".into(), "source-key".into()),
         ("".into(), "".into()), ("100000".into(), "source-key".into())]);
@@ -113,5 +127,32 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     assert_eq!(make().fetch(&r,&mut 0).await.err().unwrap().reason,"provider_response_invalid");
     let fresh=make().fetch(&r,&mut 0).await.unwrap();
     assert!(fresh.bars.values().all(|c| c.close==101.0));
+    // Exercise the actual common HTTP decoder and the US-format projection.
+    let state = Arc::new(crate::state::EngineState { data_root:root.root().into(), ..Default::default() });
+    let now = Utc::now().timestamp_millis();
+    let input: control::HttpRequest = serde_json::from_value(json!({
+        "key":r.key,"from":r.from,"to":r.to,"as_of":r.as_of,"min_bars":1,
+        "control":{"request_id":"us-desk-http","owner_id":"us-backfill", "started_at_ms":now,"deadline_ms":now+20_000},
+        "desk":{"days":1,"to":"20261002","limit":3000,"include_today":false}
+    })).unwrap();
+    let Json(out) = provider::TEST_COORDINATOR.scope(make().coordinator.unwrap(), api(State(state), Json(input))).await.unwrap();
+    assert_eq!(out.health, Health::Healthy);
+    assert!(out.verified && out.block_new_buy && out.bars.is_empty());
+    let body = out.desk_chart_response.unwrap();
+    assert_eq!(body["symbol"], "AAPL");
+    assert_eq!(body["session"], "all");
+    assert_eq!(body["candles"].as_array().unwrap().len(), 3);
+    assert_eq!(body["desk_chart"]["request"]["period"], "1m");
+    assert!(!root.path(&r.key).exists());
+    changed.store(2,Ordering::SeqCst);
+    let failure = read(root.root(), &r, &mut make()).await.unwrap();
+    assert_eq!(failure.health, Health::QueryFailed);
+    assert_eq!(failure.reason.as_deref(), Some("provider_query_failed"));
+    assert!(failure.observation.is_none() && !failure.verified && failure.bars.is_empty());
+    changed.store(3,Ordering::SeqCst);
+    let empty = read(root.root(), &r, &mut make()).await.unwrap();
+    assert_eq!(empty.health, Health::Healthy);
+    assert!(empty.verified && empty.block_new_buy && empty.bars.is_empty());
+    assert!(empty.observation.unwrap().genuine_empty);
     server.abort();
 }

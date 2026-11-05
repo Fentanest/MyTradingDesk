@@ -1761,7 +1761,7 @@ impl OverseasChartFetch {
 
     /// OutBlock 헤더(장 운영 구간·시차)를 처음 본 값으로 채운다. 연속 페이지가
     /// 같은 값을 반복해도 덮어쓰지 않는다.
-    fn absorb_header(&mut self, payload: &Value, block: &str) {
+    pub(crate) fn absorb_header(&mut self, payload: &Value, block: &str) {
         let ob = payload.get(block);
         if self.market_open_local.is_empty() {
             self.market_open_local = block_text(ob, "s_time");

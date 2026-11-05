@@ -943,7 +943,7 @@ export function useDeskLiveData({
         const generation = ++requestGeneration;
         const requestedAt = performance.now();
         if (adapter.market === "kr" && domain === "intraday") context.minuteStartedAt=requestedAt;
-        if (adapter.market === "kr" && domain === "candles" && /^\d+m$/.test(context.timeframe)) {
+        if (domain === "candles" && /^\d+m$/.test(context.timeframe)) {
           const intent=scope.minuteIntentAt;
           context.minuteStartedAt=intent!=null && intent>0 && intent!==consumedMinuteIntent.current ? intent : requestedAt;
           consumedMinuteIntent.current=intent;

@@ -76,16 +76,6 @@ impl Drop for Running {
         finish(&self.0)
     }
 }
-pub(super) async fn run(
-    state: &crate::state::EngineState,
-    request: &Request,
-    c: Control,
-) -> Result<Response> {
-    if request.key.market != "kr" || !request.key.timeframe.ends_with('m') {
-        bail!("control requires KR minute")
-    }
-    controlled(c, fetch(state, request)).await
-}
 pub(super) async fn controlled(
     c: Control,
     work: impl std::future::Future<Output = Result<Response>>,
@@ -146,6 +136,8 @@ pub(crate) struct HttpRequest {
     pub min_bars: usize,
     #[serde(default, deserialize_with = "some_control")]
     pub control: Option<Control>,
+    #[serde(default)]
+    pub desk: Option<crate::ls_overseas_chart::DeskHistoryRequest>,
 }
 fn some_control<'de, D: serde::Deserializer<'de>>(
     d: D,

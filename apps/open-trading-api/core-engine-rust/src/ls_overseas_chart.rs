@@ -1307,6 +1307,48 @@ struct DeskChartRequest {
     include_today: bool,
 }
 
+/// Market-format input to the shared history reader; no independent query/cache.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeskHistoryRequest {
+    pub days: Option<u32>,
+    pub to: Option<String>,
+    pub limit: usize,
+    pub include_today: bool,
+    pub validation: Option<String>,
+}
+
+pub(crate) fn prepare_history_request(state: &EngineState, request: &mut crate::history_cache::Request, desk: &DeskHistoryRequest) -> anyhow::Result<()> {
+    anyhow::ensure!(request.key.all_sessions() && (1..=200_000).contains(&desk.limit), "invalid desk request");
+    let edate = desk.to.clone().unwrap_or_else(|| request.as_of.with_timezone(&chrono_tz::America::New_York).format("%Y%m%d").to_string());
+    let n = crate::candle_time::minute_ncnt(&request.key.timeframe).ok_or_else(|| anyhow::anyhow!("invalid minute"))?;
+    let range = minute_range_plan(&edate, normalize_minute_days(desk.days, n), desk.include_today,
+        request.as_of.timestamp(), &known_us_closed_dates(&state.data_root)).map_err(anyhow::Error::msg)?;
+    let first = range.requested_trading_dates.first().ok_or_else(|| anyhow::anyhow!("empty chart range"))?;
+    request.from = chrono::NaiveDate::parse_from_str(first, "%Y%m%d")?;
+    request.to = chrono::NaiveDate::parse_from_str(&edate, "%Y%m%d")?;
+    Ok(())
+}
+
+pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request: &crate::history_cache::Request,
+    desk: DeskHistoryRequest, acquisition: OverseasChartFetch) -> Value {
+    let symbol = &request.key.symbol;
+    let exchange = normalize_exchcd(Some(&request.key.axis));
+    let (n, period) = normalize_period(Some(&request.key.timeframe));
+    let edate = request.to.format("%Y%m%d").to_string();
+    // Projection reuses the existing range and authority guards, with a supplied
+    // acquisition: this call has no second provider leg or market-specific timer.
+    let data = build_chart(state, None, symbol, exchange, period, n, &edate,
+        desk.days, desk.include_today, MINUTE_BUDGET, Some(acquisition)).await;
+    let Ok(data) = data else { return json!({"error":"chart projection failed"}); };
+    let view = DeskChartRequest { exchange: request.key.axis.clone(), period: request.key.timeframe.clone(),
+        days: desk.days, to: desk.to, limit: desk.limit, include_today: desk.include_today };
+    let body = with_exchange_basis(with_desk_chart(render(symbol, exchange, period, n, None, desk.limit,
+        &data, false, None), state, symbol, Some(&view), false, data.prov.api_observation.as_ref()).await,
+        exchange_basis::QUERY);
+    if desk.validation.as_deref() == Some("periodic") { annotate_periodic_full(body) } else { body }
+}
+
 /// N15's dispatch vocabulary is deliberately closed.  The own set consumes a
 /// verified one-minute grid; every other minute width requires a direct native
 /// receipt and must remain unavailable when that receipt is absent.
@@ -1384,6 +1426,23 @@ async fn ls_overseas_candles_inner(
     Path(symbol): Path<String>,
     Query(q): Query<OverseasChartQuery>,
 ) -> Result<Json<Value>, ChartError> {
+    if q.view.as_deref() == Some("desk_all_sessions_v1") {
+        let (native_minutes, period) = normalize_period(q.period.as_deref());
+        if q.session.as_deref() != Some("all") || !period.ends_with('m') {
+            return Err((StatusCode::BAD_REQUEST, Json(json!({"error":"invalid desk view"}))));
+        }
+        let now = chrono::Utc::now();
+        let input = crate::history_cache::control::HttpRequest {
+            key: crate::history_cache::Key { market:"us".into(), axis:q.exchange.clone().unwrap_or_default(),
+                symbol:symbol.trim().to_ascii_uppercase(), timeframe:native_minutes.map(|n|format!("{n}m")).unwrap_or_else(||period.into()), adjusted:false, session:"all".into() },
+            from:now.date_naive(), to:now.date_naive(), as_of:now, min_bars:1, control:None,
+            desk:Some(DeskHistoryRequest { days:q.days, to:q.to, limit:q.limit.unwrap_or_else(|| default_limit(Some(1))),
+                include_today:parse_include_today(q.include_today.as_deref()), validation:q.validation }),
+        };
+        let Json(out) = crate::history_cache::api(State(state), Json(input)).await?;
+        return Ok(Json(out.desk_chart_response.unwrap_or_else(|| json!({"candles":[], "error":"", "empty_kind":
+            if out.reason.as_deref() == Some("history_backfill_in_progress") { "history_backfill" } else { "query_failed" }}))));
+    }
     let symbol = symbol.trim().to_ascii_uppercase();
     if symbol.is_empty() || symbol.len() > 16 {
         return Err((

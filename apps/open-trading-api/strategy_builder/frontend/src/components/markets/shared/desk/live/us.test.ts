@@ -441,18 +441,18 @@ test("US chart trade time requires agreeing original KST and ET pairs", () => {
 
 /* ── 규칙 13: 탭 전환에 재조회가 없다 ──────────────────────────────────── */
 
-test("fetchCandles: 세션 탭을 바꿔도 차트 요청이 늘지 않는다", async () => {
+test("fetchCandles: 공용 분봉 읽기는 캐시 없이 같은 전 세션 입력을 전달한다", async () => {
   const calls = installFetch(chartRoute({ minute: chartPayload(AAPL_3M_BARS) }));
   await usDeskLiveAdapter.fetchCandles(ctx("CACHE1", "regular"));
   await usDeskLiveAdapter.fetchCandles(ctx("CACHE1", "pre"));
   await usDeskLiveAdapter.fetchCandles(ctx("CACHE1", "after"));
   await usDeskLiveAdapter.fetchCandles(ctx("CACHE1", "daytime"));
-  // 네 탭이 캐시된 한 응답을 나눠 쓴다 — 응답을 기다리는 동안 이미 그려진
-  // 구간이 사라지지 않는다(규칙 13).
-  assert.equal(chartCalls(calls).length, 1);
+  // The hook preserves history on session-only changes; direct reads use the common uncached path.
+  assert.equal(chartCalls(calls).length, 4);
+  assert.ok(chartCalls(calls).every(call => call.url.includes("session=all")));
 });
 
-test("UC-4 failed periodic response keeps both frontend cache layers and displayed rows", async () => {
+test("UC-4 failed periodic response retains displayed rows; next common read is fresh", async () => {
   const initial = chartPayload(AAPL_3M_BARS);
   const failed = chartPayload(AAPL_3M_BARS.map((bar, index) =>
     index === 0 ? { ...bar, c: 999 } : bar));
@@ -468,7 +468,7 @@ test("UC-4 failed periodic response keeps both frontend cache layers and display
   assert.equal(skipped.retainOverlay, true);
   const restored = await usDeskLiveAdapter.fetchCandles(context);
   assert.deepEqual(restored.overlay.candles, first.overlay.candles);
-  assert.equal(chartCalls(calls).length, 2, "the later ordinary read reuses the prior cache");
+  assert.equal(chartCalls(calls).length, 3, "the later ordinary read is fresh, as in KR");
 });
 
 test("fetchCandles: desk view는 원천 1m와 session=all만 서버에 보낸다", async () => {

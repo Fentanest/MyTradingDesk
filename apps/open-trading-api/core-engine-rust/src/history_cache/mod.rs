@@ -70,6 +70,9 @@ impl Key {
             "0001" | "1001" | "2001" | "SPI@SPX" | "NAS@IXIC" | "DJI@DJI" | "USI@SOXX"
         )
     }
+    pub(crate) fn all_sessions(&self) -> bool {
+        self.market == "us" && self.session == "all" && self.timeframe.ends_with('m') && !self.index()
+    }
     fn validate(&self) -> Result<()> {
         if !matches!(
             self.timeframe.as_str(),
@@ -107,7 +110,7 @@ impl Key {
                 if !matches!(
                     self.session.as_str(),
                     "daytime" | "premarket" | "regular" | "after"
-                ) {
+                ) && !self.all_sessions() {
                     bail!("invalid US session");
                 }
                 if self.index() {
@@ -210,6 +213,10 @@ pub struct Response {
     pub display_bars: Vec<Bar>,
     /// KR chart projection only; never saved or consumed by strategy readers.
     pub minute_display: Option<MinuteDisplayInput>,
+    #[serde(skip)]
+    pub(crate) observation: Option<crate::ls_rest::OverseasChartFetch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk_chart_response: Option<serde_json::Value>,
     pub continuity: Vec<Continuity>,
     /// Older provider bars are returned unchanged, outside calendar continuity.
     pub continuity_from: Option<NaiveDate>,
@@ -277,7 +284,10 @@ pub(crate) async fn fetch(
         http: provider::PAGE_HTTP.clone(),
         gateway: state.gateway_internal_url.clone(),
         coordinator: provider::coordinator(),
-        deadline: control::deadline(),
+        deadline: if request.key.all_sessions() {
+            Some(control::deadline().map(|end| end - std::time::Duration::from_millis(500))
+                .unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_secs(15)))
+        } else { control::deadline() },
     };
     read(&state.data_root, request, &mut provider).await
 }
@@ -492,6 +502,8 @@ impl Response {
             bars: vec![],
             display_bars: vec![],
             minute_display: None,
+            observation: None,
+            desk_chart_response: None,
             continuity: vec![],
             continuity_from: None,
             health: Health::Unverified,
@@ -619,6 +631,24 @@ async fn read_owned<P: provider::Provider>(
     root: &str, request: &Request, p: &mut P, watch_bot: bool,
 ) -> Result<Response> {
     // U35 is consumption only: never load/save a synthetic Y snapshot.
+    if request.key.all_sessions() {
+        // Display-only acquisition: common owner/provider/progress, followed by
+        // the existing receipt/calendar projection. Never save or mint official bars.
+        let mut response = Response::new(request);
+        let mut calls = 0;
+        let batch = p.fetch(request, &mut calls).await;
+        response.provider_calls = calls;
+        return Ok(match batch {
+            Err(e) => response.fail(e.health, e.reason),
+            Ok(batch) if batch.pending_before.is_some() => response.fail(Health::Unverified, "history_backfill_in_progress"),
+            Ok(batch) => {
+                response.observation = batch.observation;
+                response.health = Health::Healthy;
+                response.verified = true;
+                response
+            }
+        });
+    }
     if request.key.consumed_index_year() {
         return index_year::read(request, p).await;
     }
@@ -995,14 +1025,28 @@ pub async fn api(
     State(state): State<Arc<crate::state::EngineState>>,
     Json(input): Json<control::HttpRequest>,
 ) -> Result<Json<Response>, (StatusCode, Json<serde_json::Value>)> {
-    let request=input.request();
+    let mut request=input.request();
+    if request.key.all_sessions() != input.desk.is_some() {
+        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"desk request required for all sessions"}))));
+    }
+    if let Some(desk) = input.desk.as_ref() {
+        crate::ls_overseas_chart::prepare_history_request(&state, &mut request, desk).map_err(|_| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid desk range"}))))?;
+    }
     request.validate().map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"invalid history-cache request","message":"과거 시세 조회 조건을 확인해 주세요."})),
         )
     })?;
-    let result=if let Some(c)=input.control {control::run(&state,&request,c).await} else {fetch(&state,&request).await};
+    let work = async {
+        if input.control.is_some() && !request.key.timeframe.ends_with('m') { bail!("control requires minute"); }
+        let mut response = fetch(&state, &request).await?;
+        if let (Some(desk), Some(acquisition)) = (input.desk, response.observation.take()) {
+            response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&state, &request, desk, acquisition).await);
+        }
+        Ok(response)
+    };
+    let result = if let Some(c) = input.control.clone() { control::controlled(c, work).await } else { work.await };
     result.map(Json).map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
