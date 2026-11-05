@@ -68,7 +68,9 @@ for (const market of ["kr", "us"] as const) for (const failure of [false, true])
     if (failure) await expect(page.getByText(/당일 3분봉 조회 실패/)).toBeVisible();
     else await expect(page.getByText("아직 표시할 거래가 없습니다.", { exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("today.png"), fullPage: true });
-    const ticket = page.locator("[data-desk-order-ticket]");
+    // Desktop renders the shared trade panel in the rail ticket; mobile renders
+    // the same panel inside the order-ticket sheet opened from the CTA.
+    const ticket = page.locator(isMobile ? '[data-testid="desk-mobile-ticket"]' : "[data-desk-order-ticket]");
     if (!failure && market === "kr") {
       if (isMobile) await page.getByTestId("desk-mobile-cta").getByRole("button", { name: "매수", exact: true }).click();
       await expect(page.getByTestId("desk-submit-reason")).toContainText("현재 거래 시간에는 주문할 수 없습니다.");
