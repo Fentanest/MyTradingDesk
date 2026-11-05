@@ -32,7 +32,7 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .build()
         .expect("history single-send HTTP client")
 });
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Batch {
     pub received_at: Option<DateTime<Utc>>,
     pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
@@ -44,6 +44,62 @@ pub(super) struct Batch {
     // Fresh t3518 M rows, including duplicate keys, bound to one request.
     // Set only after validated pagination completes; never serialized.
     pub confirmed_index_months: Option<(Key, Vec<Candle>)>,
+}
+
+// Disposable, unverified source rows only. Both transports use this same
+// bounded memory store; nothing here is serialized or passed to normalize.
+enum MinuteCursor {
+    Kis { at: String, boundary: Option<Value> },
+    Ls { date: String, tail: String, key: String, from: NaiveDate, to: NaiveDate },
+}
+struct MinuteProgress {
+    day: NaiveDate,
+    batch: Batch,
+    cursor: MinuteCursor,
+    updated: std::time::Instant,
+}
+static MINUTE_PROGRESS: LazyLock<std::sync::Mutex<BTreeMap<String, MinuteProgress>>> =
+    LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
+
+fn progress_anchors(batch: &Batch) -> Vec<i64> {
+    batch.bars.keys().chain(batch.absences.keys()).copied()
+        .collect::<std::collections::BTreeSet<_>>().into_iter().rev().take(2).collect()
+}
+
+impl BrokerProvider {
+    fn progress_id(&self, r: &Request) -> String {
+        format!("{}:{}", self.gateway, r.key.file_id().expect("validated history key"))
+    }
+    fn take_progress(&self, r: &Request, day: Option<NaiveDate>) -> Option<MinuteProgress> {
+        let mut store = MINUTE_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        store.retain(|_, p| p.updated.elapsed() < std::time::Duration::from_secs(60));
+        let id = self.progress_id(r);
+        let p = store.get(&id)?;
+        if p.day < r.from || p.day > r.to || day.is_some_and(|d| d != p.day)
+            || matches!(&p.cursor, MinuteCursor::Ls { from, .. }
+                if Some(*from) != if r.key.session == "daytime" { r.from.pred_opt() } else { Some(r.from) })
+        {
+            return None;
+        }
+        store.remove(&id)
+    }
+    fn keep_progress(&self, r: &Request, day: NaiveDate, batch: &Batch, cursor: MinuteCursor) {
+        if batch.bars.is_empty() && batch.absences.is_empty() { return; }
+        let mut batch = batch.clone();
+        if matches!(cursor, MinuteCursor::Kis { .. }) {
+            batch.bars.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d == day));
+            batch.absences.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d == day));
+        }
+        if batch.bars.is_empty() && batch.absences.is_empty() { return; }
+        let mut store = MINUTE_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        let id = self.progress_id(r);
+        if store.len() >= MAX_FILES && !store.contains_key(&id) {
+            if let Some(oldest) = store.iter().min_by_key(|(_, p)| p.updated).map(|(id, _)| id.clone()) {
+                store.remove(&oldest);
+            }
+        }
+        store.insert(id, MinuteProgress { day, batch, cursor, updated: std::time::Instant::now() });
+    }
 }
 #[derive(Debug)]
 pub(super) struct Failure {
@@ -307,14 +363,33 @@ impl BrokerProvider {
             let mut at = "235959".to_string();
             // Raw oldest row of the previous page: KIS repeats exactly this row.
             let mut boundary: Option<serde_json::Value> = None;
+            let mut recheck = None;
+            let mut recheck_anchors = Vec::new();
+            if minute && !index {
+                if let Some(progress) = self.take_progress(r, Some(end)) {
+                    recheck_anchors = progress_anchors(&progress.batch);
+                    batch.bars.extend(progress.batch.bars);
+                    batch.absences.extend(progress.batch.absences);
+                    batch.received_at = batch.received_at.into_iter().chain(progress.batch.received_at).min();
+                    batch.rights_changed |= progress.batch.rights_changed;
+                    // Re-read the newest page before continuing the cursor.
+                    // insert() rejects changed overlapping OHLCV and the taken
+                    // progress is then gone, so the next request starts fresh.
+                    recheck = Some(progress.cursor);
+                }
+            }
             loop {
                 if (minute && !index && *calls >= MAX_CALLS)
                     || self
                         .deadline
                         .is_some_and(|end| tokio::time::Instant::now() >= end)
                 {
-                    // Persist only completely visited days. Restart the interrupted
-                    // day next cycle; incomplete source minutes never form a bar.
+                    if minute && !index {
+                        self.keep_progress(r, end, &batch, recheck.take().unwrap_or_else(||
+                            MinuteCursor::Kis { at: at.clone(), boundary: boundary.clone() }));
+                    }
+                    // Persist only completely visited days. The in-memory
+                    // source prefix is never a bar/completeness certificate.
                     batch
                         .bars
                         .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
@@ -331,6 +406,10 @@ impl BrokerProvider {
                     Ok(Ok(payload)) => payload,
                     Ok(Err(PageFailure::Failed(failure))) => return Err(failure),
                     Err(_) | Ok(Err(PageFailure::ConsumerExpired)) => {
+                        if minute && !index {
+                            self.keep_progress(r, end, &batch, recheck.take().unwrap_or_else(||
+                                MinuteCursor::Kis { at: at.clone(), boundary: boundary.clone() }));
+                        }
                         batch
                             .bars
                             .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
@@ -347,6 +426,7 @@ impl BrokerProvider {
                 let rows_before = batch.bars.len() + batch.absences.len();
                 let mut oldest: Option<(NaiveDate, String)> = None;
                 let mut oldest_row = None;
+                let mut supplied = std::collections::BTreeSet::new();
                 for (i, row) in rows.iter().enumerate() {
                     let d = date(text(row, "stck_bsop_date"))?;
                     oldest_period = Some(oldest_period.map_or(d, |old: NaiveDate| old.min(d)));
@@ -373,6 +453,7 @@ impl BrokerProvider {
                             if minute { "cntg_vol" } else { "acml_vol" },
                         )
                     };
+                    supplied.insert(ts);
                     let volume = number(row, v)?;
                     // Only stocks use explicit zero volume as no-trade evidence.
                     // Indices require valid prices and expected source rows.
@@ -399,6 +480,14 @@ impl BrokerProvider {
                         oldest = Some(candidate);
                         oldest_row = Some(i);
                     }
+                }
+                if let Some(MinuteCursor::Kis { at: cursor, boundary: previous }) = recheck.take() {
+                    if recheck_anchors.iter().any(|ts| !supplied.contains(ts)) {
+                        return Err(Failure::invalid());
+                    }
+                    at = cursor;
+                    boundary = previous;
+                    continue;
                 }
                 // The official index minute endpoint has no date/time cursor.
                 // Its returned dates are retained as supplied; older unsupported
@@ -498,6 +587,20 @@ impl BrokerProvider {
         let mut batch = Batch::default();
         let (mut cts_date, mut cts_tail, mut continuation_key) =
             (String::new(), String::new(), String::new());
+        let (mut wire_from, mut wire_to) = (source_start, r.to);
+        let mut recheck = None;
+        let mut recheck_anchors = Vec::new();
+        if minute && !r.key.index() {
+            if let Some(progress) = self.take_progress(r, None) {
+                if let MinuteCursor::Ls { from, to, .. } = &progress.cursor {
+                    wire_from = *from;
+                    wire_to = *to;
+                }
+                batch = progress.batch;
+                recheck_anchors = progress_anchors(&batch);
+                recheck = Some(progress.cursor);
+            }
+        }
         let mut index_months = Vec::new();
         let mut index_month_keys = std::collections::BTreeSet::new();
         // US index weeks left the weekend window (2026-10-22); admission returns
@@ -520,8 +623,8 @@ impl BrokerProvider {
         loop {
             reserve(calls)?;
             let mut block = json!({"delaygb":"R", "keysymbol":format!("{exchange}{}",r.key.symbol), "exchcd":exchange,
-                "symbol":r.key.symbol, "qrycnt":500, "comp_yn":"N", "sdate":source_start.format("%Y%m%d").to_string(),
-                "edate":r.to.format("%Y%m%d").to_string(), "cts_date":cts_date});
+                "symbol":r.key.symbol, "qrycnt":500, "comp_yn":"N", "sdate":wire_from.format("%Y%m%d").to_string(),
+                "edate":wire_to.format("%Y%m%d").to_string(), "cts_date":cts_date});
             // Higher minutes use the same complete 1m grid as KIS. Never
             // accept a provider aggregate that conceals missing source minutes.
             let n = if minute { 1 } else { 0 };
@@ -576,6 +679,11 @@ impl BrokerProvider {
                         .next()
                         .and_then(|ts| bar_date(&r.key, *ts).ok())
                         .unwrap_or(r.to);
+                    if minute && !r.key.index() {
+                        self.keep_progress(r, before, &batch, recheck.take().unwrap_or_else(||
+                            MinuteCursor::Ls { date: cts_date.clone(), tail: cts_tail.clone(),
+                                key: continuation_key.clone(), from: wire_from, to: wire_to }));
+                    }
                     batch
                         .bars
                         .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > before));
@@ -601,6 +709,7 @@ impl BrokerProvider {
             let rows = payload[format!("{tr}OutBlock1")]
                 .as_array()
                 .ok_or_else(Failure::invalid)?;
+            let mut supplied = std::collections::BTreeSet::new();
             if tr == "t3518" {
                 for row in rows {
                     // The shared parser deduplicates timestamps. Reject repeated
@@ -661,12 +770,22 @@ impl BrokerProvider {
                             .and_utc()
                             .timestamp()
                     };
+                    supplied.insert(ts);
                     insert(
                         &mut batch,
                         Candle::new(ts, c.open, c.high, c.low, c.close, c.volume),
                         r.key.index(),
                     )?;
                 }
+            }
+            if let Some(MinuteCursor::Ls { date, tail, key, .. }) = recheck.take() {
+                if recheck_anchors.iter().any(|ts| !supplied.contains(ts)) {
+                    return Err(Failure::invalid());
+                }
+                cts_date = date;
+                cts_tail = tail;
+                continuation_key = key;
+                continue;
             }
             let meta = &payload[format!("{tr}OutBlock")];
             if !meta.is_object() && wire.headers.get("tr_cont").map(String::as_str) != Some("N") {
