@@ -178,17 +178,19 @@ async function loadWatchlistEntries() {
   return result.entries;
 }
 
-async function actualExchangeOf(symbol: string): Promise<"NAS" | "NYS" | "AMS" | null> {
+async function actualExchangeOf(symbol: string, selectedExchange?: string): Promise<"NAS" | "NYS" | "AMS" | null> {
+  if (selectedExchange === "NAS" || selectedExchange === "NYS" || selectedExchange === "AMS") return selectedExchange;
   const exchange = await orderExchangeOf(symbol).catch(() => null);
   return exchange === "NASD" ? "NAS" : exchange === "NYSE" ? "NYS" : exchange === "AMEX" ? "AMS" : null;
 }
 
-export async function orderExchangeOf(symbol: string): Promise<string | null> {
+export async function orderExchangeOf(symbol: string, selectedExchange?: string): Promise<string | null> {
   const normalized = normalizeSymbol(symbol);
   const result = await apiGetSharedExecution<{ items?: { symbol?: string; code?: string; exchange?: string }[] }>(
     `/api/symbols/overseas/search?q=${encodeURIComponent(normalized)}&limit=30&exchange=all`, 30_000,
   );
-  const ex = result.items?.find(item => normalizeSymbol(item.symbol ?? item.code ?? "") === normalized)?.exchange;
+  const ex = result.items?.find(item => normalizeSymbol(item.symbol ?? item.code ?? "") === normalized &&
+    (!selectedExchange || item.exchange === selectedExchange))?.exchange;
   if (ex === "NYS") return "NYSE";
   if (ex === "AMS") return "AMEX";
   return ex === "NAS" ? "NASD" : null;
@@ -306,6 +308,7 @@ async function loadUsChart(
   validation?: DeskLiveContext["chartValidation"],
   formingRenew = false,
   startedAt?: number,
+  exchange?: string,
 ): Promise<OverseasLsChartSeries> {
   const requestedPeriod = overseasLsChartPeriod(timeframe);
   const minute = /m$/.test(requestedPeriod);
@@ -313,7 +316,7 @@ async function loadUsChart(
   // ET grid can differ from the server's UTC minute aggregation grid.
   const exactGrid = minute && minuteDisplayGridExact(Number.parseInt(requestedPeriod, 10));
   const period = exactGrid ? "1m" : requestedPeriod;
-  const actualExchange = await actualExchangeOf(symbol);
+  const actualExchange = await actualExchangeOf(symbol, exchange);
   if (!actualExchange) {
     throw new Error("거래소 확인 필요");
   }
@@ -423,11 +426,14 @@ function daytimeWindowNoteFor(
 async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const list = await loadUsWatchlist(ctx.signal);
   const selected = normalizeSymbol(ctx.code);
-  const masterExchange = await orderExchangeOf(selected).catch(() => null);
-  const selectedExchange = masterExchange === "NASD" ? "NAS" : masterExchange === "NYSE" ? "NYS" : masterExchange === "AMEX" ? "AMS" : "";
-  const entries = (list.entries ?? []).map(entry => entry.symbol === selected ? { ...entry, exchange: selectedExchange } : entry);
+  const masterExchange = await orderExchangeOf(selected, ctx.exchange).catch(() => null);
+  const verifiedExchange = masterExchange === "NASD" ? "NAS" : masterExchange === "NYSE" ? "NYS" : masterExchange === "AMEX" ? "AMS" : "";
+  const selectedExchange = ctx.exchange === "NAS" || ctx.exchange === "NYS" || ctx.exchange === "AMS"
+    ? ctx.exchange : verifiedExchange;
+  // Keep explicit saved venues. Only a legacy row without a venue needs resolution.
+  const entries = (list.entries ?? []).map(entry => entry.symbol === selected && !entry.exchange ? { ...entry, exchange: selectedExchange } : entry);
   // A query-string symbol may be outside the saved list. Display it without saving membership.
-  if (selected && !entries.some(entry => entry.symbol === selected)) {
+  if (selected && !entries.some(entry => entry.symbol === selected && entry.exchange === selectedExchange)) {
     entries.push({ symbol: selected, name: usDisplayName(selected, selected), exchange: selectedExchange });
   }
   ctx.signal?.throwIfAborted();
@@ -441,7 +447,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
           code: entry.symbol,
           name: entry.name,
           exchange: entry.exchange,
-          orderExchange: entry.symbol === selected ? selectedExchange : undefined,
+          orderExchange: entry.symbol === selected && entry.exchange === selectedExchange ? verifiedExchange : undefined,
           price: null,
           rate: null,
         })),
@@ -492,7 +498,8 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const overlay: DeskDomainPatch["overlay"] = { watchlistStatus: list.status, tiles: [] };
   overlay.watchlist = entries.map(entry => {
     const q = rows.get(entry.symbol);
-    return { code: entry.symbol, name: entry.name, exchange: entry.exchange, orderExchange: entry.symbol === selected ? selectedExchange : undefined, price: q?.price ?? null,
+    return { code: entry.symbol, name: entry.name, exchange: entry.exchange,
+      orderExchange: entry.symbol === selected && entry.exchange === selectedExchange ? verifiedExchange : undefined, price: q?.price ?? null,
       quoteFrame: q?.quoteFrame, quoteValidatedAt: q ? Date.now() : undefined,
       rate: q && Number.isFinite(q.quoteFrame?.change_pct) ? Math.round(q.changePct*100)/100 : null };
   });
@@ -510,7 +517,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
   const authority = currentUsAuthority(ctx);
-  const exchange = await actualExchangeOf(symbol);
+  const exchange = await actualExchangeOf(symbol, ctx.exchange);
   if (!exchange) throw new Error("거래소 확인 필요");
   const [quotes, detail] = await withDeskRequestTimeout(ctx.signal, (signal) =>
     Promise.all([
@@ -697,6 +704,7 @@ async function loadUsPeriodCandles(
   signal?: AbortSignal,
   validation?: DeskLiveContext["chartValidation"],
   formingRenew = false,
+  exchange?: string,
 ): Promise<{
   candles: DeskCandle[];
   note: string;
@@ -706,7 +714,7 @@ async function loadUsPeriodCandles(
   forming: SessionForming | null;
   periodicCheck: PeriodicCheck | null;
 }> {
-  const series = await loadUsChart(symbol, timeframe, signal, undefined, validation, formingRenew);
+  const series = await loadUsChart(symbol, timeframe, signal, undefined, validation, formingRenew, undefined, exchange);
   const sourceNote = chartSourceNote(series);
   if (series.bars.length === 0 && (series.error || series.liveError || series.liveLegOutcome === "error")) throw new Error("차트 조회 실패");
 
@@ -759,7 +767,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     : null) as RelativeStrengthPeriod | null;
 
   if (period) {
-    const stock = await loadUsPeriodCandles(symbol, ctx.timeframe, period, ctx.signal, ctx.chartValidation, ctx.formingRenew);
+    const stock = await loadUsPeriodCandles(symbol, ctx.timeframe, period, ctx.signal, ctx.chartValidation, ctx.formingRenew, ctx.exchange);
     const forming = period === "D" ? sessionFormingFromServer(stock.forming, symbol) : null;
     const periodic = periodicOutcome(stock.periodicCheck, ctx.chartValidation, stock.forming?.reason);
     return {
@@ -788,6 +796,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     ctx.chartValidation,
     false,
     ctx.minuteStartedAt,
+    ctx.exchange,
   );
   const sourceNote = chartSourceNote(series);
   const periodic = periodicOutcome(series.deskChart?.periodicCheck, ctx.chartValidation, null, true);
@@ -885,7 +894,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 // Same auxiliary follow-up as KR. Exchange identity is resolved without guessing NAS.
 const fetchRelativeStrength: NonNullable<DeskLiveAdapter["fetchRelativeStrength"]> = (ctx, candles) =>
   fetchDeskRelativeStrength(ctx, candles, async () =>
-    usBenchmarkForExchange(await actualExchangeOf(normalizeSymbol(ctx.code))), "거래소 확인 필요");
+    usBenchmarkForExchange(await actualExchangeOf(normalizeSymbol(ctx.code), ctx.exchange)), "거래소 확인 필요");
 
 /* ── 호가 (LS 10호가 → 장외에는 NBBO 1호가 스냅샷) ───────────────────────
  * **세션을 요청 파라미터로 넘기지 않는다.** LS 미장 호가에는 국장 UH1 의
@@ -905,7 +914,7 @@ async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
   // Existing snapshot read also registers the selected desk's book demand.
   // The display response, not a receipt-derived local clock, proves date/session.
-  const exchange = await actualExchangeOf(symbol);
+  const exchange = await actualExchangeOf(symbol, ctx.exchange);
   if (!exchange) throw new Error("거래소 확인 필요");
   await getOverseasOrderbookSnapshot(symbol, undefined, exchange, { signal: ctx.signal });
   return fetchLastDeskOrderbook({ ...ctx, code: symbol }, "us");
@@ -952,10 +961,10 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
   await loadWatchlistEntries().catch(() => null);
   const [minuteSeries, dailySeries] = await Promise.all([
-    loadUsChart(symbol, "3m", ctx.signal, ctx.candleLimit),
+    loadUsChart(symbol, "3m", ctx.signal, ctx.candleLimit, undefined, false, undefined, ctx.exchange),
     // 전일종가 전용 — KIS `price-detail.base` 를 대체한다. 계산 지표와 캐시를
     // 공유하므로 추가 홉이 실질적으로 0 이다.
-    loadUsChart(symbol, "D", ctx.signal).catch(() => null),
+    loadUsChart(symbol, "D", ctx.signal, undefined, undefined, false, undefined, ctx.exchange).catch(() => null),
   ]);
   if (minuteSeries.bars.length === 0 && (minuteSeries.error || minuteSeries.liveError || minuteSeries.liveLegOutcome === "error")) throw new Error("분봉 조회 실패");
   const notes: string[] = [];
@@ -1026,7 +1035,7 @@ async function fetchIntradayHistory(
   await loadWatchlistEntries();
   const session = activeUsSession(ctx.session);
   if (!session) throw new Error("미국 주식 저장 기록 세션을 확인할 수 없습니다");
-  const exchange = await actualExchangeOf(symbol);
+  const exchange = await actualExchangeOf(symbol, ctx.exchange);
   if (!exchange) throw new Error("거래소 확인 필요");
   const response = await getRecordedTrendHistory({
     market: "overseas",
@@ -1051,7 +1060,7 @@ function fetchTechnical(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   return fetchTechnicalPatch(async () => {
     const symbol = normalizeSymbol(ctx.code);
     await loadWatchlistEntries().catch(() => null);
-    const series = await loadUsChart(symbol, "D", ctx.signal);
+    const series = await loadUsChart(symbol, "D", ctx.signal, undefined, undefined, false, undefined, ctx.exchange);
     return { candles: toDeskCandles(series.bars), error: series.error };
   }, usFmt);
 }
@@ -1114,7 +1123,7 @@ const fetchAgents = createAgentFetcher({
 
 /* ── 계좌 / 보유 ───────────────────────────────────────────────────────── */
 async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const orderExchange = await orderExchangeOf(ctx.code);
+  const orderExchange = await orderExchangeOf(ctx.code, ctx.exchange);
   if (!orderExchange) throw new Error("거래소 확인 필요");
   const [summary, infoRes] = await fetchAccountSources(() =>
     getOverseasBalanceSummary(orderExchange, "USD", undefined, ctx.session));
@@ -1193,7 +1202,7 @@ function usHistoryDeskStatus(row: OverseasOrderHistoryRow): DeskOrder["status"] 
 async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // 미체결 + 당일 이력을 **같은 폴 주기에** 병렬 조회한다 — 추가 폴 금지(규칙 7,
   // 주기는 어댑터 intervals.orders 하나뿐이다).
-  const exchange = await orderExchangeOf(ctx.code);
+  const exchange = await orderExchangeOf(ctx.code, ctx.exchange);
   if (!exchange) throw new Error("거래소 확인 필요");
   const symbol = normalizeSymbol(ctx.code);
   // "오늘"은 ET 거래일 기준 — KST 고정 오프셋 계산 금지(규칙 12).

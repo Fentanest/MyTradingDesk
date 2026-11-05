@@ -399,6 +399,7 @@ export function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): De
 export function useDeskLiveData({
   market,
   code,
+  exchange,
   session,
   timeframe,
   enabled,
@@ -410,6 +411,7 @@ export function useDeskLiveData({
 }: {
   market: MarketId;
   code: string;
+  exchange?: string;
   session: DeskLiveSession;
   timeframe: string;
   enabled: boolean;
@@ -488,7 +490,7 @@ export function useDeskLiveData({
   //       목록을 복구하면 **두 번째** 재연결이 또 일어난다(그 사이 프레임 유실).
   // 시장 전환·목업 토글에서는 목록 자체가 다른 것이라 그대로 비운다.
   const entryCode = adapter.normalizeCode ? adapter.normalizeCode(code) : code;
-  const entryContext = JSON.stringify([market, entryCode, session, timeframe, enabled]);
+  const entryContext = JSON.stringify([market, exchange, entryCode, session, timeframe, enabled]);
   const [entry, setEntry] = useState(() => newDeskEntry(entryContext, 0, entryCode, session, timeframe));
   if (entry.context !== entryContext) setEntry(newDeskEntry(entryContext, entry.generation + 1, entryCode, session, timeframe));
   const entryRef = useRef(entry);
@@ -506,7 +508,7 @@ export function useDeskLiveData({
       setStatus(prev => ({ ...prev, flow: { origin: "sample" } }));
     }
   }
-  const identity = `${market}:${code}:${enabled ? "live" : "off"}`;
+  const identity = `${market}:${exchange ?? ""}:${code}:${enabled ? "live" : "off"}`;
   const listIdentity = `${market}:${enabled ? "live" : "off"}`;
   const executionIdentity = JSON.stringify([executionBroker, profile, selectionRevision, hydrated, authenticated, mode, realtimeUserId]);
   const chartIdentity = JSON.stringify([timeframe, rules.candleSession(session, timeframe)]);
@@ -631,6 +633,7 @@ export function useDeskLiveData({
       }
       return {
         code,
+        exchange,
         session: sessionRef.current,
         timeframe: timeframeRef.current,
         // The gateway bounds this first 60m read to one open date. Older
@@ -640,7 +643,7 @@ export function useDeskLiveData({
         ...(usAuthorityRef.current ? { usAuthority: usAuthorityRef.current } : {}),
       };
     },
-    [code, market],
+    [code, exchange, market],
   );
 
   // 스트림 신선도 스탬프 — 실제 데이터 프레임의 수신/적용 시각만 찍는다(onopen 아님).
@@ -1332,7 +1335,7 @@ export function useDeskLiveData({
   // 선택 종목·세션은 **ref 로** 읽는다. 콜백 identity 를 종목에 묶으면 종목을
   // 바꿀 때마다 SSE 가 끊겼다 붙어(위 주석의 "재연결 없음"이 무너진다) 그 사이
   // 프레임이 통째로 유실된다.
-  const streamContextKey = `${selectedCode}:${session}`;
+  const streamContextKey = `${exchange ?? ""}:${selectedCode}:${session}`;
   const selectedCodeRef = useRef(selectedCode);
   const streamContextRef = useRef(streamContextKey);
   useEffect(() => {
@@ -1690,7 +1693,7 @@ export function useDeskLiveData({
   // 최초에는 date 없이 1콜해 날짜 목록+최신 계열을 함께 받고, 이후 날짜는 사용자가
   // 칩을 눌렀을 때만 조회한다. 새 훅으로 쪼개지 않고 데스크 controller 안에서
   // 종목·세션 문맥과 요청 수명·캐시를 함께 관리한다(규칙 14).
-  const intradayHistoryContext = `${market}:${
+  const intradayHistoryContext = `${market}:${exchange ?? ""}:${
     adapter.normalizeCode ? adapter.normalizeCode(code) : code
   }:${session}`;
 

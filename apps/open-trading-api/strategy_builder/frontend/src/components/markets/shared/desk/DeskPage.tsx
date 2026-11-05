@@ -290,6 +290,7 @@ export default function DeskPage({
           status={listSlot}
           note={live.sparkNote}
           selected={selected}
+          selectedExchange={controller.selectedExchange}
           onSelect={setSelected}
           icon={<Globe2 className="ds-icon ds-icon--md" style={{ color: "var(--ds-primary)" }} />}
           filterVisible={filterVisible}

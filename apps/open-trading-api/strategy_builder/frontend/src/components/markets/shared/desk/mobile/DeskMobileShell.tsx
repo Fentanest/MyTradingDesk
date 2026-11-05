@@ -42,8 +42,8 @@ export function DeskMobileShell({
     return () => { controller.setEntryVisible(false); controller.setTab("chart"); };
   }, [symbolScreen.open, activeTab, controller.setTab, controller.setEntryVisible]);
 
-  const openSymbol = (code: string) => {
-    controller.setSelected(code);
+  const openSymbol = (code: string, exchange?: string) => {
+    controller.setSelected(code, exchange);
     setActiveTab("orderbook");
     symbolScreen.openSheet();
   };

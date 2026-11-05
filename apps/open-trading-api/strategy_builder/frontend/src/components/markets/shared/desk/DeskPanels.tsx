@@ -22,6 +22,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { searchSymbols } from "@/lib/api/symbols";
 import { outsideNames } from "./outside-names";
+import { usExchangeLabel } from "./presentation";
 import type { LsRealtimeVI } from "@/lib/api/market";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
 import {
@@ -170,7 +171,7 @@ export function DeskSparkline({
  * 훅을 쪼개는 대신 **리렌더를 격리**한다).
  */
 function DeskWatchlistSidebarImpl({
-  presentation, items, selected, onSelect, icon,
+  presentation, items, selected, selectedExchange, onSelect, icon,
   filterVisible = false, filter = "", onFilterChange,
   status = DESK_SLOT_PENDING, note = null, viByCode,
 }: {
@@ -178,7 +179,8 @@ function DeskWatchlistSidebarImpl({
   /** 구독 목록이 아직 없으면 `undefined` — **목업 목록으로 채우지 않는다.** */
   items?: DeskInstrument[];
   selected: string;
-  onSelect: (code: string) => void;
+  selectedExchange?: string | null;
+  onSelect: (code: string, exchange?: string) => void;
   icon?: React.ReactNode;
   /** 상단바 Search 토글과 연동되는 종목 필터 입력 표시 여부. */
   filterVisible?: boolean;
@@ -319,10 +321,11 @@ function DeskWatchlistSidebarImpl({
       ))}
       {visibleItems.map((w) => (
         <button
-          key={w.code}
+          key={`${w.exchange ?? ""}|${w.code}`}
           data-desk-symbol={w.code}
-          onClick={() => onSelect(w.code)}
-          className={`ds-nav-row ${w.code === selected ? "ds-nav-row--active" : ""}`}
+          data-desk-exchange={w.exchange}
+          onClick={() => onSelect(w.code, w.exchange)}
+          className={`ds-nav-row ${w.code === selected && (!selectedExchange || w.exchange === selectedExchange) ? "ds-nav-row--active" : ""}`}
           /* 종목명에 **한 줄을 통째로** 내어준다.
              종전에는 [이름+코드·가격 | 추세선 | 등락률]을 한 줄에 나란히 눕혔는데,
              사이드바 폭에서 추세선(고정폭)과 등락률(52px)을 빼고 남는 자리가 좁아
@@ -355,7 +358,8 @@ function DeskWatchlistSidebarImpl({
                 whiteSpace: "normal", overflowWrap: "anywhere",
               }}
             >
-              {w.code} · {w.price == null ? "시세 없음" : presentation.price(w.price)}
+              {w.code}{w.exchange && items?.some(item => item.code === w.code && item.exchange !== w.exchange)
+                ? ` · ${usExchangeLabel(w.exchange) ?? w.exchange}` : ""} · {w.price == null ? "시세 없음" : presentation.price(w.price)}
             </span>
             <DeskSparkline rate={w.rate} points={w.spark} domain={sparkDomain} />
             <span

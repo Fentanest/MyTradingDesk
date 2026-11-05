@@ -108,9 +108,15 @@ function writtenLabel(raw: string | undefined): string {
   return ms == null ? text : formatShortClock(ms);
 }
 
+/** Optional provider fields sometimes encode an absent value as Python/JSON text. */
+function optionalCommunityText(raw: string | undefined): string | undefined {
+  const text = (raw ?? "").trim();
+  return !text || /^(none|null|undefined)$/i.test(text) ? undefined : text;
+}
+
 /** 토스 보유상태 코드 → 화면 문구. 모르는 값은 원문 그대로 둔다. */
 function holdingLabel(raw: string | undefined): string | undefined {
-  const text = (raw ?? "").trim();
+  const text = optionalCommunityText(raw);
   if (!text) return undefined;
   if (/^holding$/i.test(text)) return "보유중";
   if (/^sold$/i.test(text)) return "매도함";
@@ -147,7 +153,7 @@ function postFromItem(item: MarkdownItem): SortedPost | null {
     sortAt: parsePanelTime(f.get("Written at")) ?? -1,
     title,
     author: (f.get("Writer") ?? f.get("Author") ?? "").trim() || undefined,
-    topic: (f.get("Topic") ?? "").trim() || undefined,
+    topic: optionalCommunityText(f.get("Topic")),
     writtenAt: writtenLabel(f.get("Written at")),
     url: (f.get("Link") ?? "").trim(),
     excerpt: decodeEntities((f.get("Content excerpt") ?? "").trim()) || undefined,

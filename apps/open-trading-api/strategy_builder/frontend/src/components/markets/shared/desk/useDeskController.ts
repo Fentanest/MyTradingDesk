@@ -94,7 +94,12 @@ export function useDeskController(
   const [selected, setSelectedState] = useState(initialCode);
   const setSelected = useCallback((value:string)=>{minuteIntent.current=performance.now();setSelectedState(value);},[]);
   const [selectedExchange, setSelectedExchange] = useState<AuthorityExchange | null>(null);
-  useEffect(() => { if (initialCode) setSelected(initialCode); }, [initialCode]);
+  useEffect(() => {
+    if (initialCode) {
+      setSelected(initialCode);
+      setSelectedExchange(null);
+    }
+  }, [initialCode]);
   const [tab, setTab] = useState<DeskTabId>("chart");
   const [entryVisible, setEntryVisible] = useState(viewportMode !== "mobile");
   useEffect(() => { setEntryVisible(viewportMode !== "mobile"); }, [viewportMode]);
@@ -105,7 +110,7 @@ export function useDeskController(
   const [feedEnabled, setFeedEnabled] = useState(true);
   const [filterVisible, setFilterVisible] = useState(false);
   const [filter, setFilter] = useState("");
-  const prefillKey = `${market}:${selected}:${session}`;
+  const prefillKey = `${market}:${selectedExchange ?? ""}:${selected}:${session}`;
   const [prefill, setPrefill] = useState<{ key: string; request: DeskPrefillRequest } | null>(null);
   const prefilledPrice = prefill?.key === prefillKey ? prefill.request : null;
   if (prefill && prefill.key !== prefillKey) setPrefill(null);
@@ -218,6 +223,7 @@ export function useDeskController(
   } = useDeskLiveData({
     market: presentation.id,
     code: selected,
+    exchange: selectedExchange ?? undefined,
     session,
     timeframe,
     enabled: feedEnabled,
@@ -294,9 +300,9 @@ export function useDeskController(
     setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
   }
 
-  const selectCode = useCallback((code: string) => {
+  const selectCode = useCallback((code: string, selectedVenue?: string) => {
     setSelected(code);
-    const exchange = watchlist?.find((item) => item.code === code)?.exchange;
+    const exchange = selectedVenue ?? watchlist?.find((item) => item.code === code)?.exchange;
     setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
   }, [watchlist]);
 
@@ -369,15 +375,15 @@ export function useDeskController(
     [overlay, livePortfolio, presentation.id, authority?.state, live.selected, timeframe],
   );
 
-  const matched = watchlist?.find((item) => item.code === selected);
+  const matched = watchlist?.find((item) => item.code === selected && (!selectedExchange || item.exchange === selectedExchange));
   useEffect(() => {
     const exchange = matched?.exchange;
     if (exchange === "NAS" || exchange === "NYS" || exchange === "AMS") setSelectedExchange(exchange);
   }, [matched?.exchange]);
-  const polledMatched = polledWatchlist?.find((item) => item.code === selected);
+  const polledMatched = polledWatchlist?.find((item) => item.code === selected && (!selectedExchange || item.exchange === selectedExchange));
   const [selectionMeta, setSelectionMeta] = useState<typeof matched>(undefined);
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
-  const active = matched ?? (selectionMeta?.code === selected ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? selected, price: null, rate: null } : undefined);
+  const active = matched ?? (selectionMeta?.code === selected && (!selectedExchange || selectionMeta.exchange === selectedExchange) ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? selected, exchange: selectedExchange ?? undefined, price: null, rate: null } : undefined);
   const selectedQuote = live.selected &&
     (!rules.requiresSessionAuthority || live.selected.ts === 0 || usQuoteSampleCurrent(live.selected, session, authority))
     ? live.selected
@@ -479,6 +485,7 @@ export function useDeskController(
     presentation,
     selected,
     setSelected: selectCode,
+    selectedExchange,
     tab,
     setTab,
     timeframe,

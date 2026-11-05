@@ -7,6 +7,7 @@ import { normalizeDomesticStockCodeWithPrefix } from "@/lib/domestic-stock-code"
 import type { WatchlistEntrySeed } from "@/lib/subscribed-stocks";
 import {
   coerceOverseasWatchlistEntry,
+  overseasWatchlistKey,
   type OverseasWatchlistEntry,
 } from "@/lib/overseas-stocks";
 
@@ -47,10 +48,10 @@ export function normalizeOverseasWatchlistEntries(values: unknown[]) {
   const seen = new Set<string>();
   return values.reduce<OverseasWatchlistEntry[]>((accumulator, value) => {
     const entry = coerceOverseasWatchlistEntry(value);
-    if (!entry || seen.has(entry.symbol)) {
+    if (!entry || seen.has(overseasWatchlistKey(entry))) {
       return accumulator;
     }
-    seen.add(entry.symbol);
+    seen.add(overseasWatchlistKey(entry));
     accumulator.push(entry);
     return accumulator;
   }, []);
