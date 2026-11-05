@@ -43,10 +43,9 @@ import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import { krSnapshotDisplayRate } from "./live/kr-quotes";
 import { quoteSourceLabel } from "./live/useQuoteOnlyStream";
-import { formatShareCount, formatPrice } from "@/lib/markets/shared/desk-format";
+import { deskSummary } from "./desk-summary";
 import { outsideNames } from "./outside-names";
 import { deskLiveAdapterFor } from "./live/registry";
-import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
 
 /** `useDeskLiveData`의 미구현 도메인 사유 식별 조각. */
 const MISSING_DOMAIN_MARK = "이 시장은 지원하지 않습니다";
@@ -230,7 +229,6 @@ export function useDeskController(
     tab,
     entryVisible,
     minuteIntentAt: minuteIntent.current,
-    viewportMode,
     usAuthority: authority,
   });
 
@@ -336,26 +334,8 @@ export function useDeskController(
 
   const merged = useMemo(
     () => ({
-      // D4 display only: no close snapshot is passed as a chart/order event.
-      tiles: presentation.id === "us" && authority?.state === "closed"
-        ? [
-          { label: "마지막 정규장 종가", value: live.selected?.source === "daily_close" ? `$${formatNumber(live.selected.price, 2, 2)}` : "―" },
-          { label: "전일 대비", value: live.selected?.source === "daily_close" && live.selected.change != null ? `$${formatNumber(live.selected.change, 2, 2)}` : "―" },
-          { label: "등락률", value: live.selected?.source === "daily_close" && live.selected.changeRate != null ? formatPercent(live.selected.changeRate) : "―" },
-          { label: "미국 주식 휴장", value: live.selected?.source === "daily_close" ? live.selected.priceDate : "종가 미수신" },
-        ] : presentation.id === "kr" && timeframe === "D" && !overlay.tiles?.length && overlay.candles?.length
-          ? (() => {
-              const bar = overlay.candles.at(-1)!;
-              return [
-                { label: "시가 · 일봉", value: formatPrice(bar.open) },
-                { label: "고가 · 일봉", value: formatPrice(bar.high), tone: "ds-up" },
-                { label: "저가 · 일봉", value: formatPrice(bar.low), tone: "ds-down" },
-                { label: "거래량 · 일봉", value: formatShareCount(bar.volume) },
-              ];
-            })() : overlay.tiles,
-      hero: presentation.id === "us" && overlay.stockInfo?.facts.length
-        ? { rows: overlay.stockInfo.facts.filter(fact => ["시가총액", "PER(TTM)", "EPS(TTM)", "52주 최고", "52주 최저"].includes(fact.label)) }
-        : overlay.hero,
+      ...deskSummary(overlay, timeframe, presentation.price, rules.fmt.qty,
+        live.selected, authority?.state === "closed"),
       intraday: overlay.intraday,
       technical: overlay.technical,
       flow: overlay.flow,
@@ -514,6 +494,8 @@ export function useDeskController(
     slot,
     retryStockInfo,
     retryCandles,
+    retryAvailable: (["candles", "intraday", "technical", "stockInfo", "news", "community", "account"] as const)
+      .some(domain => slot(domain).phase === "failed"),
     watchlist,
     merged,
     candles: overlay.candles,
@@ -532,8 +514,8 @@ export function useDeskController(
       code: selectedQuote.code, axis: selectedQuote.axis, source: selectedQuote.source,
       value: selectedQuote.price, observedAt: selectedQuote.observedAt, receivedAt: selectedQuote.ts,
     } : { code: matched?.code ?? null,
-      axis: presentation.id === "kr" && entry.quote === "display" && livePrice === entry.quoteValue ? session : null,
-      source: presentation.id === "kr" && entry.quote === "display" && livePrice === entry.quoteValue ? "quote" : "watchlist", value: livePrice },
+      axis: entry.quote === "display" && livePrice === entry.quoteValue ? session : null,
+      source: entry.quote === "display" && livePrice === entry.quoteValue ? "quote" : "watchlist", value: livePrice },
     eventPrice,
     orderController,
     quoteSlot,

@@ -991,8 +991,9 @@ def test_domestic_code_normalization_stays_canonical_across_watchlist_and_orderb
     assert normalize_source('digits.length > 6', language="ts") in normalize_source(helper, language="ts")
     assert "digits.slice(-6)" not in helper
     assert normalize_source('normalizeDomesticStockCode(ctx.code)', language="ts") in normalize_source(orderbook_adapter, language="ts")
-    assert normalize_source('normalizeDomesticStockCodeWithPrefix(symbol.code)', language="ts") in normalize_source(watchlist_preview_model, language="ts")
-    assert normalize_source('normalizeDomesticStockCodeWithPrefix(candidate.symbol.code)', language="ts") in normalize_source(watchlist_preview_model, language="ts")
+    assert normalize_source('normalizeDomesticStockCodeWithPrefix(item.code)', language="ts") in normalize_source(watchlist_preview_model, language="ts")
+    assert normalize_source('code: candidate.key', language="ts") in normalize_source(watchlist_preview_model, language="ts")
+    assert 'if (!candidate.key)' in watchlist_preview_model
 
 
 def test_watchlists_and_symbol_search_stay_volume_backed_and_bootstrap_catalog():
@@ -1010,7 +1011,7 @@ def test_watchlists_and_symbol_search_stay_volume_backed_and_bootstrap_catalog()
 
     assert "ensureSymbolCatalogReady" in symbols_api
     assert normalize_source('collectMasterFiles()', language="ts") in normalize_source(symbols_api, language="ts")
-    assert normalize_source('return fetchSymbolSearch(query, limit, exchange);', language="ts") in normalize_source(symbols_api, language="ts")
+    assert normalize_source('return fetchSymbolSearch(query, limit, exchange).catch(() => firstPass);', language="ts") in normalize_source(symbols_api, language="ts")
 
 
 def test_browser_only_audit_items_now_use_workspace_volume_endpoints():
@@ -1379,10 +1380,11 @@ def test_m4_workspace_pwa_candle_budget_and_measurement_contracts():
     ).read_text(encoding="utf-8")
     market_api = (frontend / "lib" / "api" / "market.ts").read_text(encoding="utf-8")
     assert "viewportMode," in desk_page
-    assert normalize_source('MOBILE_MINUTE_CANDLE_LIMIT = 3_000', language="ts") in normalize_source(live_hook, language="ts")
+    # B2: viewport changes layout only; both devices use the canonical request.
+    assert 'MOBILE_MINUTE_CANDLE_LIMIT' not in live_hook
     assert "MINUTE_CANDLES_DEEP_LIMIT" in live_hook
-    assert "candleLimitRef" in live_hook
-    assert "viewportModeRef" in live_hook
+    assert normalize_source("limit: MINUTE_CANDLES_DEEP_LIMIT", language="ts") in normalize_source(live_hook, language="ts")
+    assert "viewportMode" not in live_hook
     assert "ctx.candleLimit" in kr_adapter
     assert "ctx.candleLimit" in us_adapter
     assert normalize_source('url.includes("limit=3000")', language="ts") in normalize_source(us_adapter_test, language="ts")

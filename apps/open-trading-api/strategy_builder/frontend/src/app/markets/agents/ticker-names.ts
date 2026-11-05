@@ -72,3 +72,10 @@ export function createNameLookups(lookup: (ticker: string) => Promise<AgentTicke
     }
   };
 }
+
+/** Registration requires a resolved symbol for every market. */
+export function agentTickerRegistrationError(result: AgentTickerLookup | null | undefined): string | null {
+  if (result?.status === "found") return null;
+  return result?.status === "not_found" ? "종목을 찾지 못했습니다. 코드나 기호를 확인하세요."
+    : "종목을 확인하지 못했습니다. 잠시 후 다시 시도하세요.";
+}

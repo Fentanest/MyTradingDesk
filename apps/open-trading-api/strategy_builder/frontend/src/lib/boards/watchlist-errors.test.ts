@@ -53,46 +53,4 @@ test("watchlist display hides internal sector markers, exchange codes and Englis
   assert.equal(overseasSearchNotice({ partial: false, stale: false }), null);
 });
 
-// P8 재검수 화면 몫: 늦은 확인을 뺀 첫 응답(partial)이 「결과 없음」으로 굳지 않는다.
-test("partial overseas search is shown, retried once with the same keyword and replaced", async () => {
-  const { searchOverseasWithPartialRetry } = await import("../../app/markets/watchlist/watchlist-preview-model");
-  const responses = [
-    { entries: [], partial: true },
-    { entries: [{ symbol: "IBM", name: "IBM", exchange: "NYS", sector: "" }], partial: false },
-  ];
-  let calls = 0;
-  let pending: (() => void) | undefined;
-  const shown: number[] = [];
-  await searchOverseasWithPartialRetry(
-    async () => responses[calls++] as never,
-    (result) => shown.push(result.entries.length),
-    () => false,
-    (run) => { pending = run; },
-  );
-  assert.deepEqual(shown, [0], "partial result is shown first");
-  pending!();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(calls, 2);
-  assert.deepEqual(shown, [0, 1], "retry result must replace the partial one");
-
-  // 다시 받은 것도 partial 이면 거기서 멈춘다(무한 반복 금지). 검색어가 바뀐 뒤 도착한 응답은 버린다.
-  let partialCalls = 0;
-  const scheduled: (() => void)[] = [];
-  await searchOverseasWithPartialRetry(async () => { partialCalls += 1; return { entries: [], partial: true } as never; }, () => {}, () => false, (run) => scheduled.push(run));
-  scheduled.shift()!();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(partialCalls, 2);
-  assert.equal(scheduled.length, 0, "a second partial must not schedule another retry");
-  let cancelled = false;
-  const late: number[] = [];
-  await searchOverseasWithPartialRetry(async () => ({ entries: [], partial: true }) as never, (r) => late.push(r.entries.length), () => cancelled, (run) => { cancelled = true; run(); });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(late, [0]);
-});
-
-test("complete overseas search is not retried", async () => {
-  const { searchOverseasWithPartialRetry } = await import("../../app/markets/watchlist/watchlist-preview-model");
-  let calls = 0;
-  await searchOverseasWithPartialRetry(async () => { calls += 1; return { entries: [], partial: false } as never; }, () => {}, () => false, () => assert.fail("complete result must not schedule a retry"));
-  assert.equal(calls, 1);
-});
+// The shared retry is covered with both market adapters in api/desk-symbols.test.ts.

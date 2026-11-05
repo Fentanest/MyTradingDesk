@@ -349,6 +349,7 @@ function controllerHarness() {
   const r = runtime(), requests: Value[] = [];
   const data = {
     overlay: { watchlist: [{ code: "AAPL", exchange: "NAS" }, { code: "IBM", exchange: "NYS" }, { code: "SPY", exchange: "AMS" }] },
+    entry: { quote: "pending" },
     status: buildEmptyDeskLiveStatus(), live: { byCode: {}, sparkByCode: {}, sparkTimesByCode: {} },
   };
   const hook = load("useDeskController.ts", r, {

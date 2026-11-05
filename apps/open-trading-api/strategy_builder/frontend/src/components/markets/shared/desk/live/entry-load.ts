@@ -1,6 +1,6 @@
 import type { DeskDomainPatch } from './types';
 
-/** One KR selection generation. HTTP completion alone never proves a displayed value. */
+/** One selection generation. HTTP completion alone never proves a displayed value. */
 export type DeskEntryState = {
   context: string; key: string; generation: number; code: string; session: string; timeframe: string;
   chart: 'pending' | 'backfill' | 'display' | 'done'; quote: 'pending' | 'display' | 'done';

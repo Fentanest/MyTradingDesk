@@ -4,6 +4,7 @@
  * Stock Master File Management System
  */
 
+import { searchWithPartialRetry, type SearchLifecycle } from "./search-results";
 import { apiGet, apiPost, type ApiRequestOptions } from "./client";
 import type {
   Symbol,
@@ -107,19 +108,16 @@ async function ensureSymbolCatalogReady() {
 export async function searchSymbols(
   query: string,
   limit: number = 20,
-  exchange?: "kospi" | "kosdaq"
+  exchange?: "kospi" | "kosdaq",
+  lifecycle: SearchLifecycle<SymbolSearchResponse> = {},
 ): Promise<SymbolSearchResponse> {
-  const firstPass = await fetchSymbolSearch(query, limit, exchange);
-  if (firstPass.items.length > 0 || !query.trim()) {
-    return firstPass;
-  }
-
-  const bootstrapped = await ensureSymbolCatalogReady();
-  if (!bootstrapped) {
-    return firstPass;
-  }
-
-  return fetchSymbolSearch(query, limit, exchange);
+  return searchWithPartialRetry(async () => {
+    const firstPass = await fetchSymbolSearch(query, limit, exchange);
+    if (firstPass.items.length > 0 || !query.trim() || firstPass.partial) return firstPass;
+    const bootstrapped = await ensureSymbolCatalogReady();
+    if (!bootstrapped) return firstPass;
+    return fetchSymbolSearch(query, limit, exchange).catch(() => firstPass);
+  }, lifecycle);
 }
 
 /**

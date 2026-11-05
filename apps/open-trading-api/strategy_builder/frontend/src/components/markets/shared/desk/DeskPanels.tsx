@@ -20,7 +20,7 @@
  */
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { searchSymbols } from "@/lib/api/symbols";
+import { searchDeskSymbols, type DeskSymbol } from "@/lib/api/desk-symbols";
 import { outsideNames } from "./outside-names";
 import { usExchangeLabel } from "./presentation";
 import type { LsRealtimeVI } from "@/lib/api/market";
@@ -218,17 +218,21 @@ function DeskWatchlistSidebarImpl({
   );
 
   const keyword = filter.trim().toLowerCase();
-  // 관심 종목 밖 종목: 국장은 종목 마스터 검색으로 찾아 바로 데스크에 띄운다.
-  const [outside, setOutside] = useState<{ code: string; name: string }[]>([]);
+  // 관심 종목 밖 검색도 같은 결과·취소·선택 경로를 쓴다.
+  const [outside, setOutside] = useState<DeskSymbol[]>([]);
   useEffect(() => {
-    if (presentation.id !== "kr" || !keyword) { setOutside([]); return; }
+    if (!keyword) { setOutside([]); return; }
     let live = true;
+    setOutside([]);
     const timer = window.setTimeout(() => {
-      searchSymbols(keyword, 8).then((r) => { if (live) setOutside(r.items.map((i) => ({ code: i.code, name: i.name }))); }).catch(() => { if (live) setOutside([]); });
+      void searchDeskSymbols(presentation.id, keyword, 8, {
+        onResult: result => { if (live) setOutside(result.items); },
+        isCancelled: () => !live,
+      }).catch(() => { if (live) setOutside([]); });
     }, 250);
     return () => { live = false; window.clearTimeout(timer); };
   }, [keyword, presentation.id]);
-  const outsideItems = outside.filter((o) => !items?.some((w) => w.code === o.code));
+  const outsideItems = outside.filter((o) => !items?.some((w) => w.code === o.code && (!o.exchange || w.exchange === o.exchange)));
   const visibleItems = !items
     ? []
     : keyword
@@ -313,7 +317,7 @@ function DeskWatchlistSidebarImpl({
         <div className="ds-caption" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", color: "var(--ds-ink-muted)" }}>관심 종목 밖 검색 결과</div>
       )}
       {outsideItems.map((o) => (
-        <button key={`out-${o.code}`} data-desk-search-result={o.code} onClick={() => { outsideNames.set(o.code, o.name); onSelect(o.code); }}
+        <button key={`out-${o.exchange}-${o.code}`} data-desk-search-result={o.code} onClick={() => { outsideNames.set(o.code, o.name); onSelect(o.code, o.exchange ?? undefined); }}
           className={`ds-nav-row ${o.code === selected ? "ds-nav-row--active" : ""}`}>
           <span className="ds-data-md" style={{ fontWeight: 600 }}>{o.name}</span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.code}</span>
@@ -773,4 +777,9 @@ export function DeskPeerPanel({
       </table>
     </div>
   );
+}
+
+/** The same recovery control in both desk layouts. */
+export function DeskRetryButton({ available, onRetry }: { available: boolean; onRetry: () => void }) {
+  return available ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={onRetry}>다시 불러오기</button> : null;
 }

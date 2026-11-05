@@ -864,6 +864,7 @@ export type DeskMarketRules = {
   historySession: (session: DeskLiveSession) => DeskLiveSession;
   candleSession: (session: DeskLiveSession, timeframe: string) => DeskLiveSession;
   resetOverlayOnSessionChange: (next: DeskLiveOverlay) => DeskLiveOverlay;
+  sessionDomains: readonly DeskLiveDomain[];
   intradayTodayMode: boolean;
   tickGenerationSource: "deskChart" | "none";
   requiresSessionAuthority: boolean;

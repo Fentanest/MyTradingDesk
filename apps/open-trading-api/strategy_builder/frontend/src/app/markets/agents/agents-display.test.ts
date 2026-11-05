@@ -17,7 +17,7 @@ import {
   requestErrorText,
   toneBadge,
 } from "./agents-display";
-import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
+import { createNameLookups, lookupAgentTicker, agentTickerRegistrationError, type AgentTickerLookup } from "./ticker-names";
 import { createPendingStore, isUncertainFailure, resendConfirmText, settlesOnError } from "./pending-submit";
 import type { TradingAgentsCreateRunRequest } from "@/lib/api/trading-agents";
 
@@ -283,4 +283,14 @@ test("F6-3 재전송 확인 문구 — 경과 시간·접수 미확인·과금 �
   assert.match(resendConfirmText({ ...record, firstSentAt: undefined }, clock), /보낸 시각 없음/);
   for (const status of [502, 504, undefined]) assert.equal(isUncertainFailure(Object.assign(new Error("x"), { statusCode: status })), true);
   assert.equal(isUncertainFailure(Object.assign(new Error("x"), { statusCode: 500 })), false);
+});
+
+test("AI registration requires a found symbol regardless of market or explicit suffix", async () => {
+  for (const input of ["005930.KS", "IBM"]) {
+    const missing = await lookupAgentTicker(input, async <T>() => ({ data: null, items: [] }) as T);
+    assert.match(agentTickerRegistrationError(missing)!, /종목을 찾지 못/);
+    const failed = await lookupAgentTicker(input, async () => { throw new TypeError("offline"); });
+    assert.match(agentTickerRegistrationError(failed)!, /종목을 확인하지 못/);
+  }
+  assert.equal(agentTickerRegistrationError({ status: "found", ticker: "IBM", name: "IBM", market: null }), null);
 });

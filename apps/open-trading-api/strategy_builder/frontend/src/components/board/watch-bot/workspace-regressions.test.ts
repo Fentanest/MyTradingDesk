@@ -1,9 +1,11 @@
+import { mergeSearchResults } from "@/lib/api/desk-symbols";
+import { searchWithPartialRetry } from "@/lib/api/search-results";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import { watchBotDailyBarContext } from "./daily-bar-context";
-import { watchBotErrorMessage, watchBotSearchNotice } from "./workspace-display";
+import { watchBotErrorMessage } from "./workspace-display";
 
 // Execute real request closures with deferred reads; no DOM, network or order calls.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -96,8 +98,14 @@ function searchHarness(responses: Value[]) {
     query: "AAPL", searchVersion: version,
     window: { setTimeout: (fn: () => void) => { fn(); return 1; }, clearTimeout() {} },
     setResults: (value: Value[]) => { results = value; }, setSearchNotice: (value: string | null) => { notice = value; }, setLoading() {},
-    searchSymbols: async () => ({ items: [] }),
-    searchOverseasWatchlistEntries: (query: string) => { calls.push(query); return Promise.resolve(responses.shift()); }, watchBotSearchNotice,
+    mergeSearchResults,
+    searchDeskSymbols: (market: string, query: string, _limit: number, lifecycle: Value) =>
+      searchWithPartialRetry(async () => {
+        if (market === "kr") return { items: [] };
+        calls.push(query);
+        const response = await responses.shift();
+        return { ...response, items: response.entries.map((entry: Value) => ({ market: 'us', code: entry.symbol, name: entry.name, exchange: entry.exchange })) };
+      }, lifecycle, async () => {}),
   });
   return { run, calls, results: () => results, notice: () => notice };
 }
