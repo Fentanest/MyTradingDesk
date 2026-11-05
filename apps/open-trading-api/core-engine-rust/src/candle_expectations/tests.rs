@@ -1063,3 +1063,91 @@ fn slots_authoritative_omitted_session_is_closed_and_override_does_not_inherit_m
     );
     assert_eq!(early.last().unwrap().provenance.len(), 1);
 }
+
+#[test]
+fn live_slots_share_official_grid_for_both_markets_and_us_dst() {
+    for day in ["20260914", "20261105"] {
+        let d = date(day);
+        let mut calendar = MemoryCalendar::default();
+        calendar.put(ordinary("kr", "krx", d));
+        calendar.put(ordinary("kr", "nxt", d));
+        calendar.put(ordinary("us", "regular", d));
+        let e = engine(calendar);
+        for session in ["J", "NX", "UN", "daytime", "premarket", "regular", "after"] {
+            let live = e.expected_live_slots(session, d, "3m").unwrap();
+            let SlotOutcome::Available { slots, .. } = e.expected_slots(session, d, "3m").unwrap()
+            else {
+                panic!("expected open {session}");
+            };
+            assert_eq!(live.calendar_state, "KnownOpen");
+            assert_eq!(live.slots, slots);
+            assert!(live.reason.is_none());
+            assert!(live
+                .execution_windows
+                .iter()
+                .all(|w| MarketSession::parse(session)
+                    .unwrap()
+                    .window_matches(&w.window_ref)));
+            if session == "regular" {
+                let offset = if day == "20260914" {
+                    "-04:00"
+                } else {
+                    "-05:00"
+                };
+                let iso = d.format("%Y-%m-%d");
+                assert_eq!(
+                    live.start_ts,
+                    Some(epoch(&format!("{iso}T09:30:00{offset}")))
+                );
+                assert_eq!(live.end_ts, Some(epoch(&format!("{iso}T16:00:00{offset}"))));
+            }
+        }
+    }
+}
+
+#[test]
+fn live_slots_keep_unknown_closed_projected_and_replacement_boundaries() {
+    let d = date("20261127");
+    let e = engine(MemoryCalendar::default());
+    for session in ["UN", "regular"] {
+        let live = e.expected_live_slots(session, d, "1m").unwrap();
+        assert_eq!(live.calendar_state, "Unknown");
+        assert!(live.slots.is_empty() && live.execution_windows.is_empty());
+        assert!(live.start_ts.is_none() && live.end_ts.is_none());
+    }
+    for (market, venue, session) in [("kr", "nxt", "NX"), ("us", "regular", "regular")] {
+        let mut calendar = MemoryCalendar::default();
+        let mut closed = entry(market, venue, d, CalendarState::RuleProjectedClosed);
+        closed.basis = "rule_projected".into();
+        calendar.put(closed);
+        let live = engine(calendar)
+            .expected_live_slots(session, d, "1m")
+            .unwrap();
+        assert_eq!(live.calendar_state, "KnownClosed");
+        assert_eq!(live.calendar_basis.as_deref(), Some("rule_projected"));
+        assert!(live.slots.is_empty() && live.execution_windows.is_empty());
+    }
+    let mut calendar = MemoryCalendar::default();
+    let early = override_windows(
+        entry("us", "regular", d, CalendarState::RuleProjectedOpen),
+        vec![BoundaryWindow {
+            window_code: "regular".into(),
+            start: "09:30:00".into(),
+            end: "13:00:00".into(),
+        }],
+    );
+    let mut early = early;
+    early.basis = "rule_projected".into();
+    calendar.put(early);
+    let e = engine(calendar);
+    let live = e.expected_live_slots("regular", d, "1m").unwrap();
+    assert_eq!(live.calendar_basis.as_deref(), Some("rule_projected"));
+    assert_eq!(live.slots.len(), 210);
+    assert_eq!(live.end_ts, Some(epoch("2026-11-27T13:00:00-05:00")));
+    assert_eq!(
+        e.expected_live_slots("after", d, "1m")
+            .unwrap()
+            .calendar_state,
+        "KnownClosed"
+    );
+}

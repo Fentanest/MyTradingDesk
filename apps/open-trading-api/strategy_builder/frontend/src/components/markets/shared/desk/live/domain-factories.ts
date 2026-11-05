@@ -19,6 +19,69 @@ export function fetchAccountSources<T>(load: () => Promise<T>) {
   return Promise.all([load(), getAccountInfo().catch(() => null)] as const);
 }
 
+/** Read-only account pipeline. Adapters supply source fields, currency and labels. */
+export async function fetchDeskAccount<T>(
+  load: () => Promise<T>,
+  decode: (response: T, info: Awaited<ReturnType<typeof getAccountInfo>> | null) => {
+    account: (totalEval: number | null) => Omit<DeskAccount, "mode" | "accountNo" | "productCode">;
+    rows: Omit<DeskHolding, "weight">[];
+    selected: string;
+    orderableQty?: number;
+    partialNote: string;
+  },
+): Promise<DeskDomainPatch> {
+  const [response, info] = await fetchAccountSources(load);
+  const input = decode(response, info);
+  const { totalEval, holdings } = mapAccountHoldings(input.rows, row => row.evalAmount, row => row);
+  return buildAccountPatch({
+    account: {
+      ...input.account(totalEval),
+      mode: "실전",
+      accountNo: info?.data?.account_no_full ?? info?.data?.account_no ?? "—",
+      productCode: info?.data?.prod_code,
+    },
+    holdings,
+    selected: input.selected,
+    orderableQty: input.orderableQty,
+    partialNote: input.partialNote,
+  });
+}
+
+export type DeskOrderRead<T> = {
+  rows: T[] | null;
+  error: unknown;
+  unsupported?: boolean;
+  cachedAt?: string;
+};
+
+/** One parallel read/normalize/merge pipeline; source envelopes stay adapter inputs. */
+export async function fetchDeskOrders<P, H>(config: {
+  pending: () => Promise<DeskOrderRead<P>>;
+  history: () => Promise<DeskOrderRead<H>>;
+  mapPending: (row: P) => DeskOrder;
+  mapHistory: (row: H) => DeskOrder;
+  authPatch?: (pendingError: unknown, historyError: unknown) => DeskDomainPatch | undefined;
+  timeLabel: (pending: DeskOrderRead<P>, history: DeskOrderRead<H>) => string;
+  partialNote: (pendingError: unknown, historyError: unknown) => string | undefined;
+}): Promise<DeskDomainPatch> {
+  const read = async <T,>(load: () => Promise<DeskOrderRead<T>>): Promise<DeskOrderRead<T>> => {
+    try { return await load(); }
+    catch (error) { return { rows: null, error }; }
+  };
+  const [pending, history] = await Promise.all([read(config.pending), read(config.history)]);
+  const auth = config.authPatch?.(pending.error, history.error);
+  if (auth) return auth;
+  requireDeskOrderRows(pending, history);
+  return buildOrdersPatch({
+    orders: mergeOrderRows(history.rows, pending.rows, config.mapHistory, config.mapPending),
+    pendingError: pending.error,
+    historyError: history.error,
+    historyUnsupported: history.unsupported,
+    timeLabel: config.timeLabel(pending, history),
+    partialNote: config.partialNote(pending.error, history.error),
+  });
+}
+
 /** Decoders retain partial rows or reject stale envelopes before reaching this common guard. */
 export function requireDeskOrderRows(
   pending: { rows: unknown[] | null; error: unknown },

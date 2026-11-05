@@ -50,9 +50,9 @@ function harness(market: Market) {
     ].map((name) => [name, request(name)])),
   };
   const sharedSource = ts.createSourceFile("domain-factories.ts", readFileSync("src/components/markets/shared/desk/live/domain-factories.ts", "utf8"), ts.ScriptTarget.Latest, true);
-  const accountSources = sharedSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "fetchAccountSources");
-  assert.ok(accountSources);
-  const js = ts.transpileModule([accountSources.getText(sharedSource).replace(/^export\s+/, ""), ...functions.map((node) => node.getText(source))].join("\n"), {
+  const sharedReaders = sharedSource.statements.filter(node => ts.isFunctionDeclaration(node) && ["fetchAccountSources", "fetchDeskAccount", "fetchDeskOrders"].includes(node.name?.text ?? ""));
+  assert.equal(sharedReaders.length, 3);
+  const js = ts.transpileModule([...sharedReaders.map(node => node.getText(sharedSource).replace(/^export\s+/, "")), ...functions.map((node) => node.getText(source))].join("\n"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
   const readers = new Function(...Object.keys(deps), `${js}\nreturn { fetchAccount, fetchOrders };`)(
@@ -279,4 +279,22 @@ test("F3 B1: domestic pending with no date replaces same-day history and keeps o
   us.responses[us.history] = us.envelope([{ ...orderFixture("us", "7", "090000"), orderDate: "20260923" }]);
   us.responses[us.pending] = us.envelope([orderFixture("us", "7", "090000", true)]);
   assert.equal((await us.fetchOrders(us.ctx)).overlay.orders!.length, 2);
+});
+
+test("read pipeline keeps stale KR rejection and US partial rows with cached time", async () => {
+  const kr = harness("kr");
+  kr.responses[kr.pending] = { ...kr.envelope([orderFixture("kr", "stale", "090000", true)]), stale: true, stale_reason: "이전 자료" };
+  const domestic = await kr.fetchOrders(kr.ctx);
+  assert.deepEqual(domestic.overlay.orders, []);
+  assert.equal(domestic.retainOrders, true);
+  assert.match(domestic.partialNote!, /미체결 조회 지연/);
+
+  const us = harness("us");
+  us.responses[us.pending] = { ...us.envelope([orderFixture("us", "partial", "090000", true)]), partial: true, cachedAt: "09:01:00" };
+  us.responses[us.history] = { supported: false, message: "합성 미지원" };
+  const overseas = await us.fetchOrders(us.ctx);
+  assert.equal(overseas.overlay.orders?.[0].orderNo, "partial");
+  assert.equal(overseas.retainOrders, true);
+  assert.equal(overseas.overlay.orderMeta?.syncedAt, "09:01:00 일부 조회 확인 중");
+  assert.equal(overseas.overlay.orderHistory?.phase, "unsupported");
 });

@@ -14,6 +14,8 @@ mod calendar;
 mod live_calendar;
 mod live_slots;
 pub use live_calendar::project_live_calendar;
+pub(crate) use live_slots::effective_execution_windows;
+use live_slots::effective_windows;
 pub use live_slots::{ExecutionWindow, LiveAxis, LiveSlots};
 mod periods;
 pub use calendar::{
@@ -412,50 +414,7 @@ impl<C: Calendar> ExpectationEngine<C> {
     }
 
     fn effective_windows(&self, entry: &MarketCalendarEntry) -> Result<Vec<Window>> {
-        if crate::wts_official_native::tagged(entry) {
-            return crate::wts_official_native::windows(entry, &self.contract);
-        }
-        let axis = if entry.market == "us" {
-            "us"
-        } else {
-            &entry.venue
-        };
-        let defaults = self
-            .contract
-            .axes
-            .get(axis)
-            .context("unknown window axis")?;
-        let Some(overrides) = &entry.boundary_overrides else {
-            return Ok(defaults.clone());
-        };
-        overrides
-            .windows
-            .iter()
-            .map(|w| {
-                let declared = defaults
-                    .iter()
-                    .find(|d| d.code == w.window_code)
-                    .context("unknown override code")?;
-                let offset = declared.start.div_euclid(86400) * 86400;
-                let start = clock_seconds(&w.start)? + offset;
-                let end = clock_seconds(&w.end)? + offset;
-                // N1 replacement windows are half-open intervals. An auction's
-                // end is its print boundary, just as source_window_ref declares.
-                // A one-second interval explicitly represents the point itself.
-                let (start, end) = if declared.emission == "SinglePrintAtBoundary" {
-                    let point = if end - start == 1 { start } else { end };
-                    (point, point + 1)
-                } else {
-                    (start, end)
-                };
-                Ok(Window {
-                    code: w.window_code.clone(),
-                    start,
-                    end,
-                    emission: declared.emission.clone(),
-                })
-            })
-            .collect()
+        effective_windows(&self.contract, entry)
     }
 }
 

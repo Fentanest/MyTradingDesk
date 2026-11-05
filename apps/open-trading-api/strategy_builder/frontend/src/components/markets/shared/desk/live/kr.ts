@@ -28,17 +28,13 @@ import type { IntradayDelivery } from "@/lib/api/intraday-http";
 
 import { KR_RULES } from "./market-rules";
 import {
-  buildAccountPatch,
-  buildOrdersPatch,
-  mapAccountHoldings,
-  mergeOrderRows,
   createAgentFetcher,
   createContextFetchers,
   createNoticeStream,
   mapRecordedTrendHistory,
   fetchTechnicalPatch,
-  fetchAccountSources,
-  requireDeskOrderRows,
+  fetchDeskAccount,
+  fetchDeskOrders,
   orderTimeLabel,
 } from "./domain-factories";
 import { getSymbolByCode } from "@/lib/api/symbols";
@@ -1340,71 +1336,69 @@ const fetchAgents = createAgentFetcher({
 
 /* ── 계좌 / 보유 / 내 포지션 ───────────────────────────────────────────── */
 async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const [accountRes, infoRes] = await fetchAccountSources(() => getOrdersAccount());
-  const balance = accountRes.deposit;
-  const tossCashUnavailable = accountRes.provider === "toss" &&
-    (balance.cash_state !== "actual" || balance.deposit == null);
-  const rawHoldings = accountRes.holdings;
-  const { holdings } = mapAccountHoldings(rawHoldings, (h) => h.eval_amount ?? null, (h) => ({
-    code: normalizeDomesticStockCode(h.stock_code),
-    name: h.stock_name,
-    qty: h.quantity,
-    avgPrice: h.avg_price ?? null,
-    lastPrice: h.current_price ?? null,
-    evalAmount: h.eval_amount ?? null,
-    pnl: h.profit_loss ?? null,
-    pnlRate: h.profit_rate ?? null,
-  }));
-  const selected = normalizeDomesticStockCode(ctx.code);
-  return buildAccountPatch({
-    account: {
-      id: "kis-real",
-      ...(accountRes.cached_at ? { cachedAt: accountRes.cached_at } : {}),
-      ...(accountRes.stale ? { stale: true, staleReason: accountRes.stale_reason } : {}),
-      // 계좌 API 는 4사 brokerFor 디스패치라 "한국투자증권" 하드코딩은 키움/LS/
-      // 토스 선택 시 실계좌를 남의 명의로 표시한다 — 응답 provider_display 를
-      // 쓰고, 부재 시 브로커 셀렉터 저장값 라벨로 폴백한다.
-      broker:
-        executionBrokerLabel(normalizeExecutionBrokerProvider(infoRes?.data?.provider ?? accountRes.provider ?? getStoredExecutionBroker())),
-      label: executionBrokerLabel(normalizeExecutionBrokerProvider(infoRes?.data?.provider ?? accountRes.provider ?? getStoredExecutionBroker())),
-      mode: "실전",
-      accountNo: infoRes?.data?.account_no_full ?? infoRes?.data?.account_no ?? "—",
-      productCode: infoRes?.data?.prod_code,
-      cash: tossCashUnavailable ? null : balance.deposit ?? null,
-      ...(accountRes.provider === "toss" ? {
-        cashLabel: "주문가능 현금",
-        cashState: tossCashUnavailable ? "unavailable" : "actual",
-        cashReason: balance.cash_reason ?? (tossCashUnavailable ? "주문가능 현금 조회 실패" : undefined),
-        totalEvalStatus: tossCashUnavailable ? "partial" : balance.valuation_status ?? "complete",
-      } : {}),
-      // 키움 등: 예수금만 실패한 200 응답은 현금 미조회·총평가 일부로 표시한다(0원 아님).
-      ...(accountRes.provider !== "toss" && (balance.cash_state === "unavailable" || balance.valuation_status === "partial") ? {
-        cashState: balance.cash_state === "unavailable" ? "unavailable" as const : "actual" as const,
-        totalEvalStatus: "partial" as const,
-      } : {}),
-      buyAmount: balance.purchase_amount ?? null,
-      evalAmount: balance.eval_amount ?? null,
-      totalEval: balance.total_eval,
-      unrealized: balance.profit_loss ?? null,
-      unrealizedRate:
-        balance.purchase_amount == null || balance.profit_loss == null ? null : balance.purchase_amount > 0
-          ? Math.round((balance.profit_loss / balance.purchase_amount) * 10000) / 100
-          : 0,
-      // 국내 계좌 API는 실현손익을 제공하지 않는다.
-      realized: null,
-      ...(accountRes.provider === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
-    },
-    holdings,
-    selected,
-    partialNote: [
-      accountRes.stale ? `계좌 조회 지연 · 확인 중 — ${accountRes.stale_reason ?? "이전 조회 자료"}` : undefined,
-      accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익 자료 없음",
-      accountRes.provider === "toss"
-        ? tossCashUnavailable
-          ? "주문가능 현금 확인 불가"
-          : "주문가능 현금 기준"
-        : undefined,
-    ].filter(Boolean).join(" · "),
+  return fetchDeskAccount(() => getOrdersAccount(), (accountRes, infoRes) => {
+    const balance = accountRes.deposit;
+    const tossCashUnavailable = accountRes.provider === "toss" &&
+      (balance.cash_state !== "actual" || balance.deposit == null);
+    const rawHoldings = accountRes.holdings;
+    const rows = rawHoldings.map((h) => ({
+      code: normalizeDomesticStockCode(h.stock_code),
+      name: h.stock_name,
+      qty: h.quantity,
+      avgPrice: h.avg_price ?? null,
+      lastPrice: h.current_price ?? null,
+      evalAmount: h.eval_amount ?? null,
+      pnl: h.profit_loss ?? null,
+      pnlRate: h.profit_rate ?? null,
+    }));
+    const selected = normalizeDomesticStockCode(ctx.code);
+    return {
+      account: () => ({
+        id: "kis-real",
+        ...(accountRes.cached_at ? { cachedAt: accountRes.cached_at } : {}),
+        ...(accountRes.stale ? { stale: true, staleReason: accountRes.stale_reason } : {}),
+        // 계좌 API 는 4사 brokerFor 디스패치라 "한국투자증권" 하드코딩은 키움/LS/
+        // 토스 선택 시 실계좌를 남의 명의로 표시한다 — 응답 provider_display 를
+        // 쓰고, 부재 시 브로커 셀렉터 저장값 라벨로 폴백한다.
+        broker:
+          executionBrokerLabel(normalizeExecutionBrokerProvider(infoRes?.data?.provider ?? accountRes.provider ?? getStoredExecutionBroker())),
+        label: executionBrokerLabel(normalizeExecutionBrokerProvider(infoRes?.data?.provider ?? accountRes.provider ?? getStoredExecutionBroker())),
+        cash: tossCashUnavailable ? null : balance.deposit ?? null,
+        ...(accountRes.provider === "toss" ? {
+          cashLabel: "주문가능 현금",
+          cashState: tossCashUnavailable ? "unavailable" : "actual",
+          cashReason: balance.cash_reason ?? (tossCashUnavailable ? "주문가능 현금 조회 실패" : undefined),
+          totalEvalStatus: tossCashUnavailable ? "partial" : balance.valuation_status ?? "complete",
+        } : {}),
+        // 키움 등: 예수금만 실패한 200 응답은 현금 미조회·총평가 일부로 표시한다(0원 아님).
+        ...(accountRes.provider !== "toss" && (balance.cash_state === "unavailable" || balance.valuation_status === "partial") ? {
+          cashState: balance.cash_state === "unavailable" ? "unavailable" as const : "actual" as const,
+          totalEvalStatus: "partial" as const,
+        } : {}),
+        buyAmount: balance.purchase_amount ?? null,
+        evalAmount: balance.eval_amount ?? null,
+        totalEval: balance.total_eval,
+        unrealized: balance.profit_loss ?? null,
+        unrealizedRate:
+          balance.purchase_amount == null || balance.profit_loss == null ? null : balance.purchase_amount > 0
+            ? Math.round((balance.profit_loss / balance.purchase_amount) * 10000) / 100
+            : 0,
+        // 국내 계좌 API는 실현손익을 제공하지 않는다.
+        realized: null,
+        ...(accountRes.provider === "toss" ? { realizedStatus: "web_session_missing", realizedSource: "토스 웹", realizedAsOf: "" } : {}),
+      }),
+      rows,
+      selected,
+      partialNote: [
+        accountRes.stale ? `계좌 조회 지연 · 확인 중 — ${accountRes.stale_reason ?? "이전 조회 자료"}` : undefined,
+        accountRes.provider === "toss" ? "실현손익은 토스 웹에서 별도 조회" : "실현손익 자료 없음",
+        accountRes.provider === "toss"
+          ? tossCashUnavailable
+            ? "주문가능 현금 확인 불가"
+            : "주문가능 현금 기준"
+          : undefined,
+      ].filter(Boolean).join(" · "),
+    };
   });
 }
 
@@ -1444,62 +1438,35 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
   // (규칙 7). 반복분은 게이트웨이 캐시(8s/stale 90s, orders.go /history)가
   // 흡수한다. 날짜는 명시로 넘긴다 — 키움 경로는 미전달 시 빈 값으로 내려간다.
   const today = currentSeoulDateDigits();
-  const [pendingRes, historyRes] = await Promise.allSettled([
-    getPendingOrders(),
-    getOrderHistory({ dateFrom: today, dateTo: today }),
-  ]);
-
-  // data 봉투 자체가 없으면 실패, 있는데 orders 만 비면 정상(0건)이다.
-  const pendingRows =
-    pendingRes.status === "fulfilled" && !pendingRes.value.stale && pendingRes.value.data
-      ? pendingRes.value.data.orders ?? []
-      : null;
-  const historyRows =
-    historyRes.status === "fulfilled" && !historyRes.value.stale && historyRes.value.data
-      ? historyRes.value.data.orders ?? []
-      : null;
-  const pendingError: unknown =
-    pendingRes.status === "rejected"
-      ? pendingRes.reason
-      : pendingRes.value.stale
-        ? new Error(`미체결 조회 지연 · 확인 중 — ${pendingRes.value.stale_reason ?? "이전 조회 자료"}`)
-        : pendingRows === null
-          ? new Error("미체결 조회 응답이 비어 있습니다")
-          : null;
-  const historyError: unknown =
-    historyRes.status === "rejected"
-      ? historyRes.reason
-      : historyRes.value.stale
-        ? new Error(`이력 조회 지연 · 확인 중 — ${historyRes.value.stale_reason ?? "이전 조회 자료"}`)
-        : historyRows === null
-          ? new Error("이력 조회 응답이 비어 있습니다")
-          : null;
-
-  // 인증 만료면 기존 주문 목록을 덮어쓰지 않고 인증 필요 배지를 띄운다.
-  const isAuthError = (e: unknown) =>
-    e instanceof ApiError && (e.statusCode === 401 || e.statusCode === 403);
-  if (isAuthError(pendingError) || isAuthError(historyError)) {
-    return {
-      overlay: {
-        orderMeta: {
-          authRequired: true,
-          syncing: false,
-          // noticeConnected 는 폴 경로가 찍지 않는다 — WS 실제 상태를 아는
-          // 훅(useDeskLiveData)이 적용 시점에 채운다(openNoticeStream 배선).
-          syncedAt: `${nowTimeLabel()} 인증 필요`,
-        },
-        orderHistory: { phase: "failed", reason: "인증 필요" },
-      },
-      partialNote: "인증 오류 — 주문 목록 표시 불가",
-    };
-  }
-  // 양쪽 다 실패 — 도메인 실패로 올려 화면에 실패 사유를 표시한다.
-  requireDeskOrderRows({ rows: pendingRows, error: pendingError }, { rows: historyRows, error: historyError });
-
-  const orders = mergeOrderRows(
-    historyRows,
-    pendingRows,
-    (row) => ({
+  const decode = <T,>(value: { stale?: boolean; stale_reason?: string; data?: { orders?: T[] } }, label: string) => {
+    const rows = !value.stale && value.data ? value.data.orders ?? [] : null;
+    return { rows, error: value.stale
+      ? new Error(`${label} 조회 지연 · 확인 중 — ${value.stale_reason ?? "이전 조회 자료"}`)
+      : rows === null ? new Error(`${label} 조회 응답이 비어 있습니다`) : null };
+  };
+  return fetchDeskOrders({
+    pending: async () => decode(await getPendingOrders(), "미체결"),
+    history: async () => decode(await getOrderHistory({ dateFrom: today, dateTo: today }), "이력"),
+    authPatch: (pendingError, historyError) => {
+      const isAuthError = (e: unknown) =>
+        e instanceof ApiError && (e.statusCode === 401 || e.statusCode === 403);
+      if (isAuthError(pendingError) || isAuthError(historyError)) {
+        return {
+          overlay: {
+            orderMeta: {
+              authRequired: true,
+              syncing: false,
+              // noticeConnected 는 폴 경로가 찍지 않는다 — WS 실제 상태를 아는
+              // 훅(useDeskLiveData)이 적용 시점에 채운다(openNoticeStream 배선).
+              syncedAt: `${nowTimeLabel()} 인증 필요`,
+            },
+            orderHistory: { phase: "failed", reason: "인증 필요" },
+          },
+          partialNote: "인증 오류 — 주문 목록 표시 불가",
+        };
+      }
+    },
+    mapHistory: (row) => ({
       time: orderTimeLabel(row.order_time),
       side: orderSide(row),
       priceType: row.order_price > 0 ? "지정가" : "시장가",
@@ -1517,7 +1484,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       orgNo: row.org_no || undefined,
       code: normalizeDomesticStockCode(row.stock_code),
     }),
-    (order) => ({
+    mapPending: (order) => ({
       time: orderTimeLabel(order.order_time),
       side: orderSide(order),
       priceType: order.order_price > 0 ? "지정가" : "시장가",
@@ -1541,15 +1508,8 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       orgNo: order.org_no || undefined,
       code: normalizeDomesticStockCode(order.stock_code),
     }),
-  );
-
-  return buildOrdersPatch({
-    orders,
-    pendingError,
-    historyError,
-    timeLabel: nowTimeLabel(),
-    // 부분 실패는 성공분만 싣고 그 사실을 남긴다 — 조용히 반쪽을 전체인 척하지 않는다.
-    partialNote: pendingError
+    timeLabel: () => nowTimeLabel(),
+    partialNote: (pendingError, historyError) => pendingError
       ? `미체결 조회 실패 — 당일 이력만 표시 (${errorMessage(pendingError, "조회 실패")})`
       : historyError
         ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyError, "조회 실패")})`
