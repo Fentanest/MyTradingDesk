@@ -33,6 +33,7 @@ import type {
   DeskTechnical,
   MarketPresentation,
 } from "./types";
+import { COMMUNITY_SOURCE_ORDER, deskCommunityHay, sortCommunitySources } from "./community-order";
 import { deskDirClass } from "./DeskPanels";
 import { DeskResizable } from "./DeskResizable";
 import { DeskOrderNumberInput } from "./DeskOrderNumberInput";
@@ -1197,14 +1198,6 @@ export function DeskStockInfoPanel({
 
 /* ── 커뮤니티 ──────────────────────────────────────────────────────────── */
 
-/**
- * 국장 열 순서 — **토스 / 네이버 / 씽크풀**. 씽크풀은 게이트웨이 스크래핑이
- * 아니라 context-service(`kr_thinkpool`)가 이미 수집하는 소스라, 커뮤니티
- * 패널을 context 쪽으로 돌리면 세 번째 열로 자연히 들어온다.
- * 목록에 없는 소스는 뒤에 원래 순서대로 붙는다.
- */
-const DESK_COMMUNITY_ORDER = ["toss", "naver", "thinkpool"];
-
 /** 출처 스티커 팔레트 — 장식 전용이라 방향색(`ds-up`/`ds-down`)과 섞이지 않는다. */
 const DESK_COMMUNITY_STICKER: Record<string, string> = {
   naver: "var(--ds-sticker-teal)",
@@ -1213,14 +1206,6 @@ const DESK_COMMUNITY_STICKER: Record<string, string> = {
   reddit: "var(--ds-sticker-orange)",
   stocktwits: "var(--ds-sticker-pink)",
 };
-
-/**
- * 소스 식별 문자열 — 어댑터가 키(`toss`)로 줄 수도, 라벨(`Toss 커뮤니티`)로 줄
- * 수도 있어 둘을 합쳐 부분 일치로 본다.
- */
-function deskCommunityHay(src: DeskCommunitySource): string {
-  return `${src.source} ${src.sourceLabel}`.toLowerCase();
-}
 
 /** 소스 열 수 → 디자인 시스템 그리드. 접힘(900px→2열, 600px→1열)은 CSS 담당. */
 function deskGridClass(cols: number): string {
@@ -1365,16 +1350,7 @@ function DeskCommunityColumn({
  *    600px — 소스 열이 1열로(전 시장 1열, `ds-grid-*`).
  */
 export function DeskCommunityPanel({ data }: { data: DeskCommunity }) {
-  // 국장은 토스/네이버/씽크풀 순서를 고정한다. 미장은 응답 순서를 그대로 둔다.
-  const sources = data.market === "domestic"
-    ? [...data.sources].sort((a, b) => {
-        const rank = (s: DeskCommunitySource) => {
-          const i = DESK_COMMUNITY_ORDER.findIndex((k) => deskCommunityHay(s).includes(k));
-          return i < 0 ? DESK_COMMUNITY_ORDER.length : i;
-        };
-        return rank(a) - rank(b);
-      })
-    : data.sources;
+  const sources = sortCommunitySources(data.sources, COMMUNITY_SOURCE_ORDER[data.market]);
 
   const sourceCols = Math.min(4, Math.max(1, sources.length));
   // 화면 전체 글 열 수를 4 안팎으로 유지한다 — 소스 1개면 3열, 2개면 각 2열,

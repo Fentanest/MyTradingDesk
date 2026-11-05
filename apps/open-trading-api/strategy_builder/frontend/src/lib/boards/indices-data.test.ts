@@ -6,8 +6,39 @@ import {
   fetchDomesticDailySeries,
   fetchDomesticTile,
   fetchOverseasTile,
+  fetchOlderIndexSeries,
   MAJOR_INDICES,
 } from "./indices-data";
+
+test("B5 older windows recover only supplied display points in both markets", async () => {
+  const before = dateEpoch("20260907");
+  for (const def of [MAJOR_INDICES[0], MAJOR_INDICES[3]]) {
+    for (const stale of [false, true]) {
+      await withFetch(() => def.region === "domestic"
+        ? { status: "success", data: { freshness: stale ? "stale" : "fresh", cache_verified: true,
+            output2: [row("20260903", "103"), row("20260907", "107")] } }
+        : { stale, unavailable: stale, candles: [], display_bars: stale ? [
+            { ts: dateEpoch("20260903"), open: 103, high: 103, low: 103, close: 103, volume: 10 },
+            { ts: before, open: 107, high: 107, low: 107, close: 107, volume: 10 },
+          ] : undefined, ...(stale ? {} : { candles: [
+            { ts: dateEpoch("20260903"), open: 103, high: 103, low: 103, close: 103, volume: 10 },
+            { ts: before, open: 107, high: 107, low: 107, close: 107, volume: 10 },
+          ] }) }, async () => {
+        const points = await fetchOlderIndexSeries(def, "D", before);
+        assert.deepEqual(points.map(point => point.close), [103]);
+      });
+    }
+  }
+});
+
+test("B5 older window recovery does not swallow corrupt input", async () => {
+  for (const def of [MAJOR_INDICES[0], MAJOR_INDICES[3]]) {
+    await withFetch(() => def.region === "domestic"
+      ? { status: "success", data: { freshness: "stale", cache_verified: true, output2: [row("20260230", "103")] } }
+      : { stale: true, display_bars: [{ ts: 123, open: 1, high: 1, low: 1, close: 1, volume: 0 }] },
+    () => assert.rejects(fetchOlderIndexSeries(def, "D", dateEpoch("20260907"))));
+  }
+});
 
 const row = (date: string, close: string) => ({
   stck_bsop_date: date,

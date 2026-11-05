@@ -114,6 +114,11 @@ export const MAJOR_INDICES: IndexDef[] = [
   },
 ];
 
+export const INDEX_TILE_INPUTS = [
+  { definitions: MAJOR_INDICES.filter(def => def.region === "domestic"), refreshMs: TILE_REFRESH_MS, fetchTile: fetchDomesticTile },
+  { definitions: MAJOR_INDICES.filter(def => def.region === "overseas"), refreshMs: OVERSEAS_TILE_REFRESH_MS, fetchTile: fetchOverseasTile },
+];
+
 /* ── 업종 그룹 — 실서비스 DOMESTIC_CATEGORY_GROUPS(:184) 동일 ──────────── */
 
 export type SectorGroupDef = {
@@ -547,10 +552,19 @@ export async function fetchOverseasDailySeries(
   _mode?: string,
   period: Exclude<IndexTimeframe, "intraday"> = "D",
 ): Promise<DailyPoint[]> {
-  const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : period === "Y" ? "1y" : "1mo";
   // A cold 500-bar t3518 walk exceeds the core UI budget (F3-3).
   // Start with one smaller page; the existing older-window path extends it.
-  const stored = await fetchStoreOverseasIndexSeries(code, timeframe, 100);
+  return fetchOverseasDailyWindow(code, period, 100);
+}
+
+async function fetchOverseasDailyWindow(
+  code: string,
+  period: Exclude<IndexTimeframe, "intraday">,
+  count: number,
+  window?: { from: string; to: string },
+): Promise<DailyPoint[]> {
+  const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : period === "Y" ? "1y" : "1mo";
+  const stored = await fetchStoreOverseasIndexSeries(code, timeframe, count, window);
   if (stored.stale) throw new IndexSeriesUnavailable(stored.reason || "해외 지수 기간봉 조회 실패", stored.candles.map(storeDailyIndexPoint));
   return stored.candles.map(storeDailyIndexPoint);
 }
@@ -567,13 +581,16 @@ export async function fetchOlderIndexSeries(
 ): Promise<IndexChartPoint[]> {
   if (period === "Y") return [];
   const [start, end] = domesticDateRange((beforeTs - 86_400) * 1000, periodLookbackYears(period));
-  if (def.region === "domestic") {
-    try { return (await fetchDomesticDailyWindow(def.code, mode, period, start, end)).filter(point => point.timestamp < beforeTs); }
-    catch (error) { if (error instanceof IndexSeriesUnavailable) return error.displayPoints.filter(point => point.timestamp < beforeTs); throw error; }
+  const loaders = {
+    domestic: () => fetchDomesticDailyWindow(def.code, mode, period, start, end),
+    overseas: () => fetchOverseasDailyWindow(def.code, period, 500, { from: start, to: end }),
+  };
+  try {
+    return (await loaders[def.region]()).filter(point => point.timestamp < beforeTs);
+  } catch (error) {
+    if (error instanceof IndexSeriesUnavailable) return error.displayPoints.filter(point => point.timestamp < beforeTs);
+    throw error;
   }
-  const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : "1mo";
-  const stored = await fetchStoreOverseasIndexSeries(def.code, timeframe, 500, { from: start, to: end });
-  return stored.candles.map(storeDailyIndexPoint).filter(point => point.timestamp < beforeTs);
 }
 
 export async function fetchIndexSeries(
