@@ -133,11 +133,11 @@ test("N15-R1 두 공급 공백과 정책 밖 미관측, 19:59 원문이 함께 �
   const unknown = page.locator('[data-desk-unobserved-unknown]');
   await expect(after).toContainText("애프터 공급 종료 뒤 미관측");
   await expect(daytime).toContainText("주간거래 종료 뒤 미관측");
-  await expect(unknown).toContainText("빈 구간 · 미확인");
+  await expect(unknown).toContainText("일부 구간 자료 없음");
   expect(await after.textContent()).not.toBe(await unknown.textContent());
   await page.screenshot({ path: info.outputPath("n15-r1-policy-and-unknown.png"), fullPage: true });
   const unconfirmed = page.locator('[data-desk-chart-unconfirmed]');
-  await expect(unconfirmed).toContainText("미확인 1봉");
+  await expect(unconfirmed).toContainText("참고용 1봉");
   await expect(unconfirmed).toHaveAttribute("title", /19:59/);
   await expect(after).toBeVisible();
   await expect(daytime).toBeVisible();

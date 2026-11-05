@@ -306,7 +306,9 @@ function buildFilings(panel: ContextPanelResponse): DeskStockInfo["filings"] {
       const label = (entry.form ?? "").trim() || title || rawTitle;
       if (!label) return null;
 
-      const link = (entry.link ?? "").trim();
+      // SEC 본문 응답은 원문 주소를 link 대신 source에 싣기도 한다.
+      const source = (entry.source ?? "").trim();
+      const link = (entry.link ?? "").trim() || (/^https?:\/\//i.test(source) ? source : "");
       const filedAt = (entry.filed_at ?? "").trim();
       const receiptDate = (entry.receipt_date ?? "").trim();
       const stamp = filedAt || (receiptDate && formatDate8(receiptDate)) || (suffix ? formatDate8(suffix[2]) : "");
@@ -447,7 +449,8 @@ function buildUsReports(panel: ContextPanelResponse, ticker: string): DeskStockI
   for (const entry of entries) {
     for (const action of entry.action_entries ?? []) {
       const broker = (action.broker ?? "").trim();
-      if (!broker) continue;
+      // 이전 context 캐시의 추천 인원·실적 행에는 증권사 대신 period=가 있다.
+      if (!broker || ![action.action, action.from_grade, action.to_grade].some(value => value?.trim())) continue;
       const { ms, label } = reportDate(action.published_at ?? "");
       const from = (action.from_grade ?? "").trim();
       const to = (action.to_grade ?? "").trim();
