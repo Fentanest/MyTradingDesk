@@ -70,8 +70,25 @@ func TestSWP2F7KISSettlementCash(t *testing.T) {
 				now: func() time.Time { return time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC) }}
 			got, err := source.fetchKIS(context.Background(), "fixture")
 			if tc.balanceFailed {
-				if err == nil {
-					t.Fatal("shared holdings/cash query failure became a successful account")
+				// The shared KR holdings/cash failure must not discard the
+				// independently confirmed empty US leg or become complete NAV.
+				a := got.Account
+				if err != nil || got.Identity == "" || a.ValuationStatus != "partial" || len(a.Holdings) != 0 || len(a.Cash) != 1 || a.Cash[0].Currency != "USD" || a.Cash[0].Amount != 0 {
+					t.Fatalf("failed KR leg lost confirmed US zero: account=%+v err=%v", a, err)
+				}
+				for _, c := range a.NativeCoverage {
+					want := "complete"
+					if c.Currency == "KRW" {
+						want = "unavailable"
+					}
+					if c.HoldingsStatus != want || c.CashStatus != want {
+						t.Fatalf("market coverage=%+v, want %s", c, want)
+					}
+				}
+				snapshots, failures := portfoliomodel.BuildSnapshots(portfoliomodel.Overview{Accounts: []portfoliomodel.Account{a}},
+					portfoliomodel.EvaluationPlan{LogicalDate: "2026-10-19", Eligible: true, Status: "final"}, portfoliomodel.ExchangeRate{MidRate: 1400})
+				if len(snapshots) != 0 || len(failures) != 1 || failures[0].ErrorClass != "partial_valuation" {
+					t.Fatalf("failed KR leg passed snapshot gate: snapshots=%+v failures=%+v", snapshots, failures)
 				}
 				return
 			}
