@@ -1,20 +1,20 @@
 //! Provider-format adapter only. UC-5 projection lives in the market-common UI.
 use super::*;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct MinuteDisplayInput {
     pub minutes: Vec<DisplaySourceMinute>,
     pub sessions: Vec<DisplaySession>,
     pub api_authority_before: i64,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct DisplaySourceMinute {
     pub candle: Candle,
     pub session: String,
     pub trading_date: NaiveDate,
     pub finality: &'static str,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct DisplaySession {
     pub session: String,
     pub trading_date: NaiveDate,
