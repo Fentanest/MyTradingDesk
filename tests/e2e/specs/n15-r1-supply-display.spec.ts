@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "../support/authenticated";
 
+test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
+
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:13141";
 const hash = (c: string) => c.repeat(64);
 const revision = "n15-r1-browser-revision";
@@ -13,7 +15,14 @@ const asOf = et("2026-08-07", "04:05:00");
 const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 
 // The common fallback prevents any unmocked API request from reaching the proxy target.
-async function isolate(page: Page) {
+async function isolate(page: Page, serverMs: number) {
+  // Controlled minute reads require the server time anchor from /auth/status.
+  // Keep it on this scenario's synthetic clock; the generic login stub has none.
+  await page.route("**/auth/status", route => {
+    if (new URL(route.request().url()).pathname !== "/auth/status") return route.fallback();
+    return route.fulfill(json({ configured: true, authenticated: true,
+      time_anchor: { anchor_id: "a".repeat(32), server_ms: serverMs } }));
+  });
   await page.route("**/api/**", route => route.fulfill(json({ status: "success", data: {} })));
   // Current desk resolves the actual exchange from the symbol catalog.
   await page.route("**/api/symbols/overseas/search?*", route => route.fulfill(json({ items: [{ symbol: "AAPL", name: "Apple", exchange: "NAS" }] })));
@@ -101,7 +110,7 @@ function deskChart(period: string, limit: number) {
 
 test("N15-R1 두 공급 공백과 정책 밖 미관측, 19:59 원문이 함께 보인다", async ({ page, isMobile }, info) => {
   await page.clock.install({ time: new Date(asOf * 1000) });
-  await isolate(page);
+  await isolate(page, asOf * 1000);
   await page.route("**/api/markets/overseas/session-authority?*", route => route.fulfill(json(deskChart("1m", 3000).authority)));
   await page.route("**/api/markets/overseas/candles/*", route => {
     const url = new URL(route.request().url());
@@ -146,7 +155,7 @@ test("N15-R1 두 공급 공백과 정책 밖 미관측, 19:59 원문이 함께 �
 
 test("N15-R1 오래된 prefix와 새 tail 분봉을 행별로 구별한다", async ({ page }, info) => {
   await page.clock.install({ time: new Date("2026-09-04T11:00:00Z") });
-  await isolate(page);
+  await isolate(page, Date.parse("2026-09-04T11:00:00Z"));
   const fixture = JSON.parse(readFileSync(path.resolve(__dirname, "../../../apps/open-trading-api/strategy_builder/frontend/src/lib/api/fixtures/n13-u11-today.json"), "utf8"));
   const first = fixture.expected_slots[0];
   const last = fixture.candles.length - 1;

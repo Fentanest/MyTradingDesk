@@ -463,9 +463,10 @@ function staleReads() {
     getStoredExecutionBroker: () => "ls", currentSeoulDateDigits: () => "20261020", nowTimeLabel: () => "10:00:00",
   };
   const sharedSource = ts.createSourceFile("domain-factories.ts", readFileSync(path.join(path.dirname(file), "domain-factories.ts"), "utf8"), ts.ScriptTarget.Latest, true);
-  const accountSources = sharedSource.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "fetchAccountSources");
-  assert.ok(accountSources);
-  const js = ts.transpileModule([accountSources.getText(sharedSource).replace(/^export\s+/, ""), ...functions.map(n => n.getText(source))].join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const sharedNames = ["fetchAccountSources", "fetchDeskAccount", "fetchDeskOrders"];
+  const sharedFunctions = sharedSource.statements.filter(n => ts.isFunctionDeclaration(n) && sharedNames.includes(n.name?.text ?? ""));
+  assert.equal(sharedFunctions.length, sharedNames.length);
+  const js = ts.transpileModule([...sharedFunctions.map(n => n.getText(sharedSource).replace(/^export\s+/, "")), ...functions.map(n => n.getText(source))].join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const reads = new Function(...Object.keys(deps), `${js}; return { fetchAccount, fetchOrders };`)(...Object.values(deps));
   return { responses, api, account: () => reads.fetchAccount({ code: "005930" }), orders: () => reads.fetchOrders({}) };
 }
