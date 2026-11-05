@@ -6,9 +6,9 @@ import { test, expect, type Page } from "../support/authenticated";
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const artifactDir = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
-type Fixture = { capBrokers: string[]; types: Record<string,string[]>; tradingDate: string; scope: string; revision: number; allowed: string[]; calendar: string; membership: string; quoteMode: "live" | "daily_close" | "feed_snapshot"; sends: Record<string, unknown>[]; previews: Record<string, unknown>[]; real: number; api: Set<string>; mocked: Set<string> };
+type Fixture = { orderTypes: string[]; capBrokers: string[]; types: Record<string,string[]>; tradingDate: string; scope: string; revision: number; allowed: string[]; calendar: string; membership: string; quoteMode: "live" | "daily_close" | "feed_snapshot"; sends: Record<string, unknown>[]; previews: Record<string, unknown>[]; real: number; api: Set<string>; mocked: Set<string> };
 async function fixture(page: Page, provider = "ls", market = "kr"): Promise<Fixture> {
-  const f: Fixture = { capBrokers: [], types: { KRX: ["limit","market"], NXT: ["limit","market"] }, tradingDate: "20260904", scope: `${market}:scope-a`, revision: 1, allowed: ["KRX", "NXT"], calendar: "KnownOpen", membership: "Listed", quoteMode: "live", sends: [], previews: [], real: 0, api: new Set(), mocked: new Set() };
+  const f: Fixture = { orderTypes: market === "kr" || provider === "kiwoom" ? ["limit", "market"] : ["limit"], capBrokers: [], types: { KRX: ["limit","market"], NXT: ["limit","market"] }, tradingDate: "20260904", scope: `${market}:scope-a`, revision: 1, allowed: ["KRX", "NXT"], calendar: "KnownOpen", membership: "Listed", quoteMode: "live", sends: [], previews: [], real: 0, api: new Set(), mocked: new Set() };
   await page.clock.setFixedTime(new Date("2026-09-04T14:00:00Z"));
   await page.addInitScript((provider) => { localStorage.setItem("execution-broker-provider", provider); localStorage.setItem("execution-account-profile", "prod"); }, provider);
   await page.routeWebSocket("**/*", (socket) => socket.close());
@@ -17,7 +17,7 @@ async function fixture(page: Page, provider = "ls", market = "kr"): Promise<Fixt
   await page.route("**/api/**", async (route) => {
     const request = route.request(); const url = new URL(request.url()); const path = url.pathname; f.mocked.add(request.url());
     const broker = request.headers()["x-execution-broker"] ?? provider;
-    const cap = { broker, broker_capabilities: brokerCapabilities(broker), profile: "prod", stock_code: market === "us" ? "AAPL" : "005930", action: url.searchParams.get("action") || "BUY", routing_mode: broker === "ls" ? "explicit_exchange" : broker === "toss" ? "account_level" : "sor_supported", allowed_venues: f.allowed, venue_order_types: f.types, default_venue: f.membership === "Unknown" ? "" : f.allowed[0] || "", nxt_membership: f.membership, market_trading_date: f.tradingDate, confirmation_scope_id: f.scope, calendar_state: f.calendar, basis: "rule_projected", capability_revision: `${broker}:${f.revision}` };
+    const cap = { supported_order_types: f.orderTypes, broker, broker_capabilities: brokerCapabilities(broker), profile: "prod", stock_code: market === "us" ? "AAPL" : "005930", action: url.searchParams.get("action") || "BUY", routing_mode: broker === "ls" ? "explicit_exchange" : broker === "toss" ? "account_level" : "sor_supported", allowed_venues: f.allowed, venue_order_types: f.types, default_venue: f.membership === "Unknown" ? "" : f.allowed[0] || "", nxt_membership: f.membership, market_trading_date: f.tradingDate, confirmation_scope_id: f.scope, calendar_state: f.calendar, basis: "rule_projected", capability_revision: `${broker}:${f.revision}` };
     if (path.endsWith("/capability")) { f.capBrokers.push(broker); return route.fulfill(json(cap)); }
     if (path.endsWith("/preview")) { const body = request.postDataJSON(); f.previews.push(body); return route.fulfill(json({ capability: cap, capability_revision: `${cap.capability_revision}:${f.scope}:${JSON.stringify(body)}`, resolved_venue: body.requested_venue || "NXT", resolved_order_type_code: body.order_type === "market" ? "03" : "00", resolved_order_type_label: body.order_type === "market" ? "시장가" : "지정가", normalized_price: body.price, blocked: false })); }
     if (path.endsWith("/execute") || path.endsWith("/cancel") || (path.includes("/overseas-stock/order/") && request.method() === "POST")) { const body = request.postDataJSON(); f.sends.push(body); return route.fulfill(json({ status: "success", success: true, dry_run: !!body.dry_run, data: { order_id: "mock-order" }, message: "mock-only", logs: [] })); }
@@ -193,5 +193,41 @@ for (const snapshotSource of ["daily_close", "feed_snapshot"] as const) test(`${
     expect(f.previews.every((body) => body.price !== 71300)).toBe(true);
     expect(f.sends.every((body) => body.price !== 71300)).toBe(true);
     writeFileSync(path.join(proofDir, "mock-arguments.json"), JSON.stringify({ snapshot_source: snapshotSource, displayed_snapshot_price: 71300, input_price: 70000, preview_prices: f.previews.map(body => body.price), execute_prices: f.sends.map(body => body.price), non_mock_requests: f.real }, null, 2));
+  } finally { zeroSends(f); }
+});
+
+for (const market of ["kr", "us"]) test(`R3 주문유형 화면 ${market}`, async ({ page, isMobile }, info) => {
+  test.skip(isMobile, "1440 화면 기록은 데스크톱에서 수행");
+  const f = await fixture(page, "kiwoom", market);
+  try {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.addInitScript(() => localStorage.setItem("theme", "light"));
+    await page.goto(`${gateway}/trading/markets${market === "us" ? "/overseas-stock" : ""}`, { waitUntil: "domcontentloaded" });
+    await expect(page.locator(`[data-desk-selected-code="${market === "us" ? "AAPL" : "005930"}"]`)).toBeVisible();
+    await expect(page.getByRole("button", { name: "지정가", exact: true })).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`r3-${market}-light-1440.png`) });
+    expect(f.sends).toHaveLength(0);
+  } finally { zeroSends(f); }
+});
+
+test("R3 미국 지원 시장가와 변경된 주문유형을 같은 제출 경로로 검증", async ({ page, isMobile }) => {
+  const f = await fixture(page, "kiwoom", "us");
+  try {
+    await openTicket(page, isMobile, "us");
+    await page.getByRole("button", { name: "시장가", exact: true }).click();
+    await expect(page.getByLabel("가격 (USD)", { exact: true })).toBeDisabled();
+    await submit(page);
+    const dialog = page.getByRole("dialog", { name: "신규 주문 확인", exact: true });
+    await expect(dialog.getByLabel("오늘 다시 묻지 않음")).toBeDisabled();
+    expect(f.previews.at(-1)?.order_type).toBe("market");
+    expect(f.previews.at(-1)?.price).toBe(0);
+    await dialog.getByRole("button", { name: "확인 후 전송" }).click();
+    await expect.poll(() => f.sends.length).toBe(1);
+    expect(f.sends[0].ORD_DVSN).toBe("03");
+    expect(f.sends[0].OVRS_ORD_UNPR).toBe("0.00");
+    f.orderTypes = ["limit"]; f.revision++;
+    await expect(page.getByRole("button", { name: "시장가", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeDisabled();
+    expect(f.sends).toHaveLength(1);
   } finally { zeroSends(f); }
 });

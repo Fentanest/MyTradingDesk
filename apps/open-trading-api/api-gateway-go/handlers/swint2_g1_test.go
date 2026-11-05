@@ -72,7 +72,7 @@ func TestSWINT2OverseasOrderPriceNeverBecomesMarketByParseFailure(t *testing.T) 
 	app.Post("/prepare", func(c *fiber.Ctx) error {
 		for _, provider := range []string{"kiwoom", "ls", "toss"} {
 			base := map[string]any{"PDNO": "AAPL", "OVRS_EXCG_CD": "NAS", "ORD_QTY": "2", "ord_dv": "buy"}
-			for price, wantErr := range map[string]bool{"1,2a": true, "-1": true, "201.25": false, "": false} {
+			for price, wantErr := range map[string]bool{"1,2a": true, "-1": true, "201.25": false, "": true} {
 				base["OVRS_ORD_UNPR"] = price
 				if _, err := prepareOverseasCall(c, provider, "order", base); (err != nil) != wantErr {
 					t.Errorf("%s price=%q err=%v", provider, price, err)

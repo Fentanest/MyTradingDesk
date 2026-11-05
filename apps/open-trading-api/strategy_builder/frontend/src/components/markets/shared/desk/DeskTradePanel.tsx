@@ -305,6 +305,7 @@ export type DeskOrderController = {
   provider: ExecutionBrokerProvider;
   providerLabel: string;
   brokerCapabilities: OrderCapability["broker_capabilities"];
+  supportedOrderTypes: ("limit" | "market")[];
   route: OrderRoute | null;
   routeLabel: string;
   sessionPolicy: OverseasBrokerSessionPolicy | null;
@@ -749,6 +750,8 @@ export function useDeskOrderController({
     state.usCapability?.key === capabilityKey ? state.usCapability : null;
   const sessionPolicy = currentCapability?.value?.policy ?? null;
   const venue = domesticVenueFor(brokerCapabilities?.routing_mode, session, state.lsVenue);
+  const supportedOrderTypes = state.orderCapability?.supported_order_types ?? ["limit"];
+  const orderTypeInvalid = !supportedOrderTypes.includes(state.priceType);
   const venueTypeInvalid = !!(venue && state.orderCapability?.venue_order_types?.[venue] && !state.orderCapability.venue_order_types[venue].includes(state.priceType));
   useEffect(() => { if (venueTypeInvalid && !state.dryRun) resetOrderConfirmation(market); }, [market, state.dryRun, venueTypeInvalid]);
   const accountDigits = account?.accountNo?.replace(/\D/g, "") ?? "";
@@ -823,6 +826,7 @@ export function useDeskOrderController({
   const validate = useCallback((): string | null => {
     if (readOrderResultLock(lockKey)) return ORDER_RESULT_LOCK_MESSAGE;
     if (!hydrated) return "실행 계좌 설정 복원 중";
+    if (orderTypeInvalid) return "현재 주문유형을 사용할 수 없습니다. 다시 선택해 주세요";
     if (venueTypeInvalid) return "선택 거래소에서 현재 주문유형을 사용할 수 없습니다";
     if (disabledReason) return disabledReason;
     if (market === "kr" && state.orderCapability?.block_reason) return state.orderCapability.block_reason;
@@ -845,7 +849,7 @@ export function useDeskOrderController({
       return "실전 주문 동의 또는 주문 점검을 선택해 주세요";
     }
     return null;
-  }, [lockKey, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
@@ -964,8 +968,8 @@ export function useDeskOrderController({
           OVRS_EXCG_CD: orderExchange,
           PDNO: code,
           ORD_QTY: String(quantity),
-          OVRS_ORD_UNPR: effectivePrice.toFixed(2),
-          ORD_DVSN: "00",
+          OVRS_ORD_UNPR: resolution.normalized_price.toFixed(2),
+          ORD_DVSN: resolution.resolved_order_type_code,
           ORD_SVR_DVSN_CD: "0",
           ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
           ...(state.dryRun ? { dry_run: true } : {}),
@@ -985,8 +989,8 @@ export function useDeskOrderController({
               PDNO: code,
               OVRS_EXCG_CD: orderExchange,
               FT_ORD_QTY: String(quantity),
-              FT_ORD_UNPR3: effectivePrice.toFixed(2),
-              ORD_DVSN: "00",
+              FT_ORD_UNPR3: resolution.normalized_price.toFixed(2),
+              ORD_DVSN: resolution.resolved_order_type_code,
               ORD_SVR_DVSN_CD: "0",
               ord_dv: state.side === "BUY" ? "usBuy" : "usSell",
               ...(state.dryRun ? { dry_run: true } : {}),
@@ -1156,6 +1160,7 @@ export function useDeskOrderController({
     provider,
     providerLabel,
     brokerCapabilities,
+    supportedOrderTypes,
     route: usRoute.route,
     routeLabel: market === "us" ? usRoute.label : venue ? `${venue} 주문` : "자동 최선집행",
     sessionPolicy,
@@ -1249,7 +1254,7 @@ export function DeskTradePanel({
           ))}
         </div>
         <div className="ds-row" style={{ gap: 6 }}>
-          {(["limit", ...(controller.market === "kr" ? ["market" as const] : [])] as const).map((type) => (
+          {controller.supportedOrderTypes.map((type) => (
             <button key={type} type="button" onClick={() => controller.setPriceType(type)} className={`ds-btn ds-btn--sm ${state.priceType === type ? "ds-btn--primary" : "ds-btn--utility"}`} style={{ flex: 1 }}>
               {type === "limit" ? "지정가" : "시장가"}
             </button>

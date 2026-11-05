@@ -490,6 +490,9 @@ export function WatchBotJobForm({
   const marketTimeZoneLabel = usesUsMarket ? "ET(미 동부)" : "KST";
   useEffect(() => {
     if (usesUsMarket && form.useBrokerStop) form.setUseBrokerStop(false);
+    // A market switch cannot leave a hidden unsupported policy in the request.
+    if (usesUsMarket && form.limitTimeoutSeconds > 0) form.setLimitTimeoutSeconds(0);
+    if (usesUsMarket && form.venueRouting !== "selected_session") form.setVenueRouting("selected_session");
   }, [form, usesUsMarket]);
   useEffect(() => {
     let active = true;
@@ -1560,6 +1563,7 @@ export function WatchBotJobForm({
               }
             />
           </Field>
+          {!usesUsMarket ? <>
           <Field
             label="지정가 미체결 대기 시간(초)"
             hint="0이면 미사용. 취소 후 실행 조건을 다시 확인합니다."
@@ -1607,6 +1611,7 @@ export function WatchBotJobForm({
               }
             />
           </Field>
+          </> : null}
           <Field label="분할 실행">
             <select
               className="ds-select"
@@ -1663,8 +1668,9 @@ export function WatchBotJobForm({
               }
             />
           </Field>
+          {!usesUsMarket ? (
           <Field
-            label="국장 거래소"
+            label="주문 거래소"
             hint={
               usesUsMarket
                 ? "미장에는 적용하지 않습니다."
@@ -1688,6 +1694,7 @@ export function WatchBotJobForm({
                 <option value="best_explicit">KRX·NXT 중 유리한 쪽 선택</option>
             </select>
           </Field>
+          ) : null}
           {!usesUsMarket && (form.venueRouting === "fixed" || form.venueRouting === "best_explicit") ? <label className="ds-stack"><span>{form.venueRouting === "fixed" ? "고정 거래소" : "호가 비교 불가 시 거래소"}</span><select className="ds-select" value={form.venueRouting === "fixed" ? form.fixedVenue : form.fallbackVenue} onChange={(event) => { const value = event.target.value as "" | "KRX" | "NXT"; if (form.venueRouting === "fixed") form.setFixedVenue(value); else form.setFallbackVenue(value); }}><option value="">선택 필요</option><option value="KRX">KRX</option><option value="NXT">NXT</option></select></label> : null}
           {form.venueRouting === "best_explicit" && !usesUsMarket ? (
             <Field label="KRX / NXT 수수료(0.01% 단위)">
