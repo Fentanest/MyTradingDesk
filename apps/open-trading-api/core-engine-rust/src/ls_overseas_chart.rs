@@ -1326,7 +1326,8 @@ pub(crate) fn prepare_history_request(state: &EngineState, request: &mut crate::
         request.as_of.timestamp(), &known_us_closed_dates(&state.data_root)).map_err(anyhow::Error::msg)?;
     let first = range.requested_trading_dates.first().ok_or_else(|| anyhow::anyhow!("empty chart range"))?;
     request.from = chrono::NaiveDate::parse_from_str(first, "%Y%m%d")?;
-    request.to = chrono::NaiveDate::parse_from_str(&edate, "%Y%m%d")?;
+    // Owner/provider bounds use trading dates; ET evening belongs to tomorrow.
+    request.to = chrono::NaiveDate::parse_from_str(range.requested_trading_dates.last().unwrap(), "%Y%m%d")?;
     Ok(())
 }
 
@@ -1335,7 +1336,8 @@ pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request
     let symbol = &request.key.symbol;
     let exchange = normalize_exchcd(Some(&request.key.axis));
     let (n, period) = normalize_period(Some(&request.key.timeframe));
-    let edate = request.to.format("%Y%m%d").to_string();
+    // The display planner takes an ET local date, independently of owner bounds.
+    let edate = desk.to.clone().unwrap_or_else(|| request.as_of.with_timezone(&chrono_tz::America::New_York).format("%Y%m%d").to_string());
     // Projection reuses the existing range and authority guards, with a supplied
     // acquisition: this call has no second provider leg or market-specific timer.
     let data = build_chart(state, None, symbol, exchange, period, n, &edate,
@@ -4077,6 +4079,20 @@ fn market_hours_note(market_open_local: &str, market_close_local: &str) -> Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desk_history_evening_bounds_use_trading_date() {
+        let state = crate::state::EngineState::default();
+        let mut request = crate::history_cache::Request {
+            key: crate::history_cache::Key { market: "us".into(), axis: "NAS".into(), symbol: "AAPL".into(), timeframe: "1m".into(), adjusted: false, session: "all".into() },
+            from: chrono::NaiveDate::from_ymd_opt(2026, 11, 4).unwrap(),
+            to: chrono::NaiveDate::from_ymd_opt(2026, 11, 4).unwrap(),
+            as_of: chrono::DateTime::parse_from_rfc3339("2026-11-05T02:30:00Z").unwrap().with_timezone(&chrono::Utc), min_bars: 1,
+        };
+        let desk = super::DeskHistoryRequest { days: Some(1), to: None, limit: 3000, include_today: true, validation: None };
+        super::prepare_history_request(&state, &mut request, &desk).unwrap();
+        assert_eq!(request.from.to_string(), "2026-11-05");
+        assert_eq!(request.to, request.from);
+    }
     use super::*;
 
     fn n7s9_2f_h_tree_bytes(
