@@ -148,6 +148,11 @@ pub(crate) fn execution_capability_input(provider: &str, market: &str) -> Result
     };
     let capabilities = execution_capabilities(provider, money);
     Ok(serde_json::json!({
+        // evaluation.rs broker_stop_eligible and cancel_broker_stop_any support
+        // only these integrations. Scheduled orders have no watch-bot adapter.
+        "broker_stop": !money.is_us() && matches!(provider, "kis" | "kiwoom"),
+        "bracket_oco": !money.is_us() && matches!(provider, "kis" | "kiwoom"),
+        "scheduled_order": false,
         "slicing": capabilities.slicing,
         "cancel": capabilities.cancel != OrderAdapter::Unsupported,
         "venue_candidates": capabilities.venue_candidates,

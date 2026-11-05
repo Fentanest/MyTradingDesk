@@ -490,9 +490,6 @@ export function WatchBotJobForm({
   const usesUsMarket = market === "us";
   const currencyLabel = usesUsMarket ? "USD" : "KRW";
   const marketTimeZoneLabel = usesUsMarket ? "ET(미 동부)" : "KST";
-  useEffect(() => {
-    if (usesUsMarket && form.useBrokerStop) form.setUseBrokerStop(false);
-  }, [form, usesUsMarket]);
   const executionKey = `${kind}:${provider}:${market}`;
   const [executionInput, setExecutionInput] = useState<{
     key: string; capabilities: WatchBotExecutionCapabilities | null; error: string | null;
@@ -1121,8 +1118,8 @@ export function WatchBotJobForm({
             </select>
           </Field>
           <Field
-            label="이 잡에 넣을 총 금액 상한"
-            hint={`종목별이 아니라 잡 전체 합계 기준 · ${currencyLabel}`}
+            label="이 작업에 넣을 총 금액 상한"
+            hint={`종목별이 아니라 작업 전체 합계 기준 · ${currencyLabel}`}
           >
             <input
               className="ds-input"
@@ -1135,8 +1132,8 @@ export function WatchBotJobForm({
             />
           </Field>
           <Field
-            label="이 잡에 넣을 총 비중 상한 (%)"
-            hint="총자산 대비. 역시 이 잡 전체 합계 기준입니다"
+            label="이 작업에 넣을 총 비중 상한 (%)"
+            hint="총자산 대비. 역시 이 작업 전체 합계 기준입니다"
           >
             <input
               className="ds-input"
@@ -1482,16 +1479,13 @@ export function WatchBotJobForm({
             </select>
             <EffectiveNote policy={effectivePolicy} pick={(t) => t.overnight} />
           </Field>
-          <Check
-            checked={form.useBrokerStop}
-            onChange={form.setUseBrokerStop}
-            disabled={usesUsMarket}
-            label={
-              usesUsMarket
-                ? "브로커 잔류 보호스톱 (미장 미지원)"
-                : "브로커 잔류 보호스톱 사용"
-            }
-          />
+          {executionCapabilities?.broker_stop === true ? (
+            <Check
+              checked={form.useBrokerStop}
+              onChange={form.setUseBrokerStop}
+              label="증권사 보호 주문 사용"
+            />
+          ) : null}
         </div>
       ) : null}
 
@@ -1727,12 +1721,6 @@ export function WatchBotJobForm({
               </div>
             </Field>
           ) : null}
-          <div className="ds-card" style={{ gridColumn: "1 / -1" }}>
-            <strong>주문 유형 지원</strong>
-            <p className="ds-caption">
-              브래킷/OCO는 {usesUsMarket ? "미장 미지원" : provider === "kis" || provider === "kiwoom" ? `${providerLabel} 보호스톱 지원` : `${providerLabel} 미지원`} · 예약 주문 미지원
-            </p>
-          </div>
             </div>
           </details>
           <Field label="쿨다운(초)">

@@ -1256,3 +1256,15 @@ input[type="range"].range-blue::-webkit-slider-thumb {
   --color-amber-600: var(--ds-warning);
   --color-yellow-500: var(--ds-warning);
 }
+
+/* News uses the same rows on both devices; compact cards keep title and source in view. */
+@media (max-width: 900px) {
+  .ds-desk-mobile-info .ds-news-list > .ds-table { min-width: 0; width: 100%; }
+  .ds-news-list .ds-table, .ds-news-list tbody { display: block; }
+  .ds-news-list thead { display: none; }
+  .ds-news-list tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 12px; border-bottom: 1px solid var(--ds-hairline); }
+  .ds-news-list .ds-table td { display: block; min-width: 0 !important; padding: 2px 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .ds-news-list td:nth-child(2) { text-align: right; }
+  .ds-news-list td:nth-child(3) { grid-column: 1 / -1; padding-top: 8px; }
+  .ds-news-list td:nth-child(4) { grid-column: 1 / -1; padding-top: 6px; }
+}

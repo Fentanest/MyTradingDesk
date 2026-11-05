@@ -261,3 +261,17 @@ export function createFlightGate() {
 export function statusCountText(counts: Record<string, number> | null, status: string): string {
   return counts ? String(counts[status] ?? 0) : "—";
 }
+
+/** Readable excerpt shared by every market and report section. */
+export function reportSummary(markdown: string): string {
+  const text = markdown
+    .replace(/```[^\n]*\n([\s\S]*?)```/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/gm, "")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/([*_~`])([^\n]*?)\1/g, "$2")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > 240 ? `${text.slice(0, 240)}…` : text;
+}

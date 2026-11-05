@@ -184,7 +184,7 @@ export function SystemStatusPanel() {
           ))}
           {status?.credentials?.length ? (
             <article className="ds-card" style={{ padding: 14 }}>
-              <div className="ds-stat-label">자격증명</div>
+              <div className="ds-stat-label">연결 정보</div>
               <strong style={{ color: credentialCard.tone === "negative" ? "var(--ds-negative)" : credentialCard.tone === "positive" ? "var(--ds-positive)" : "var(--ds-ink-muted)" }}>
                 {credentialCard.text}
               </strong>
@@ -258,10 +258,10 @@ export function SystemStatusPanel() {
 
         <section className="ds-card" style={{ padding: 16, marginTop: 14, overflowX: "auto" }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "end", flexWrap: "wrap" }}>
-            <div><h2 style={{ margin: 0 }}>자격증명 현황</h2><p className="ds-muted">값은 표시하지 않습니다. 자동 주기 검증은 없으며 키움은 실계좌 안전 경계로 수동 검증에서 제외됩니다.</p></div>
+            <div><h2 style={{ margin: 0 }}>연결 정보 현황</h2><p className="ds-muted">값은 표시하지 않습니다. 자동 주기 검증은 없으며 키움은 실계좌 안전 경계로 수동 검증에서 제외됩니다.</p></div>
           </div>
           <table className="ds-table" style={{ width: "100%", minWidth: 900 }}>
-            <thead><tr><th>자격증명</th><th>소유자</th><th>설정</th><th>최근 관측</th><th>최근 결과</th><th>수동 검증</th></tr></thead>
+            <thead><tr><th>연결 정보</th><th>소유자</th><th>설정</th><th>최근 관측</th><th>최근 결과</th><th>수동 검증</th></tr></thead>
             <tbody>{(status?.credentials ?? []).map((item) => {
               const target = manualCredentialTarget(item.id);
               const excluded = item.id.startsWith("kiwoom");

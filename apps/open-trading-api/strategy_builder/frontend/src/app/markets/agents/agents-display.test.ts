@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  reportSummary,
   RUN_STATUS_META,
   alphaQuotaNotice,
   createFlightGate,
@@ -293,4 +294,10 @@ test("AI registration requires a found symbol regardless of market or explicit s
     assert.match(agentTickerRegistrationError(failed)!, /종목을 확인하지 못/);
   }
   assert.equal(agentTickerRegistrationError({ status: "found", ticker: "IBM", name: "IBM", market: null }), null);
+});
+
+test("report summaries remove Markdown before applying the excerpt limit", () => {
+  assert.equal(reportSummary("### 결론\n**Action**: `매수`\n- [근거](https://example.invalid)"), "결론 Action: 매수 근거");
+  assert.equal(reportSummary("## US\n**Reasoning**: _Hold_"), "US Reasoning: Hold");
+  assert.equal(reportSummary("**" + "가".repeat(241) + "**"), "가".repeat(240) + "…");
 });

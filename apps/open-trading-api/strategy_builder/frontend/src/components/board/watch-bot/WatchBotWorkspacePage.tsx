@@ -677,7 +677,7 @@ export function WatchBotWorkspacePage({
             />
           ) : null}
 
-          {isLive ? (
+          {isLive && (policyAdmissions.length > 0) ? (
             <div className="ds-card ds-card--flush">
               <div className="ds-card-head">
                 <div>
@@ -708,11 +708,11 @@ export function WatchBotWorkspacePage({
             </div>
           ) : null}
 
-          {isLive ? (
+          {isLive && (ownershipAdmissions.length + ownershipIssues.length > 0) ? (
             <div className="ds-card ds-card--flush">
               <div className="ds-card-head">
                 <div>
-                  <strong className="ds-data-lg">작업 소유권 입장</strong>
+                  <strong className="ds-data-lg">작업 보유 수량 확인</strong>
                   <p className="ds-caption">소유 수량·계좌 미확정 작업 · 매수·매도 차단</p>
                 </div>
                 <span className={`ds-badge ds-direction-info ${ownershipAdmissions.length + ownershipIssues.length > 0 ? "ds-badge--down" : "ds-badge--muted"}`}>{ownershipAdmissions.length + ownershipIssues.length}건 필요</span>
@@ -722,7 +722,7 @@ export function WatchBotWorkspacePage({
               ) : (
                 <div className="ds-table-scroll">
                   <table className="ds-table">
-                    <thead><tr><th>잡</th><th>종목 / 진단</th><th>소유권 결정</th></tr></thead>
+                    <thead><tr><th>작업</th><th>종목 / 진단</th><th>소유권 결정</th></tr></thead>
                     <tbody>{ownershipIssues.map(({ job, issue }) => {
                       const rowKey = `${job.id}:${issue.stock_code}:${issue.kind}:${issue.status}`;
                       return (
@@ -761,11 +761,11 @@ export function WatchBotWorkspacePage({
             </div>
           ) : null}
 
-          {isLive ? (
+          {isLive && (pendingApprovals.length > 0) ? (
             <div className="ds-card ds-card--flush">
               <div className="ds-card-head">
                 <div>
-                  <strong className="ds-data-lg">실주문 승인 큐</strong>
+                  <strong className="ds-data-lg">실주문 승인 대기</strong>
                   <p className="ds-caption">실행 조건을 충족한 승인 대기 주문입니다.</p>
                 </div>
                 <span className="ds-badge ds-badge--muted">{pendingApprovals.length}건 대기</span>
@@ -1021,7 +1021,7 @@ export function WatchBotWorkspacePage({
               <table className={viewportMode === "mobile" ? "ds-watchbot-card-table ds-watchbot-stock-card-table" : "ds-table"}>
                 <thead>
                   <tr>
-                    <th>잡</th>
+                    <th>작업</th>
                     <th>종목</th>
                     <th>신호</th>
                     <th className="ds-t-right">현재가</th>
@@ -1039,7 +1039,7 @@ export function WatchBotWorkspacePage({
                     )
                     .map((stock) => (
                       <tr key={`${stock.job_id}:${stock.code}`} data-market={watchBotMarket(stock.currency)}>
-                        <td data-label="잡">{stock.job_name}</td>
+                        <td data-label="작업">{stock.job_name}</td>
                         <td data-label="종목">
                           <Link
                             href={`/watch-bot/jobs/${encodeURIComponent(stock.job_id)}/stocks/${encodeURIComponent(stock.code)}`}

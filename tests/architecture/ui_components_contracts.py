@@ -781,8 +781,8 @@ def test_retired_routes_are_gone_and_desk_settings_keeps_required_operations():
 
     assert "collectMasterFiles" in settings
     assert 'login("prod")' in settings
-    assert "마스터파일 수집/갱신" in settings
-    assert "한국투자증권 실전 시세 인증" in settings
+    assert "종목 목록 갱신" in settings
+    assert "시세 연결을 관리합니다" in settings
 
 
 def test_order_surfaces_keep_dry_run_controls():

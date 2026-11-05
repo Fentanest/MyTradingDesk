@@ -970,7 +970,7 @@ export function DeskStockInfoPanel({
               : undefined
           }
         />
-        <div className="ds-table-tall">
+        <div className="ds-table-tall ds-news-list">
           <table className="ds-table">
             <thead>
               <tr>

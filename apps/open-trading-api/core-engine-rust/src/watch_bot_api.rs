@@ -38,10 +38,10 @@ mod execution_capability_tests {
     #[tokio::test]
     async fn form_response_uses_verified_execution_capabilities() {
         for (market, provider, expected) in [
-            ("kr", "kis", json!({"slicing": true, "cancel": true, "venue_candidates": ["KRX", "NXT"]})),
-            ("us", "ls", json!({"slicing": true, "cancel": false, "venue_candidates": []})),
-            ("us", "unknown", json!({"slicing": false, "cancel": false, "venue_candidates": []})),
-            ("kr", "toss", json!({"slicing": true, "cancel": true, "venue_candidates": []})),
+            ("kr", "kis", json!({"broker_stop": true, "bracket_oco": true, "scheduled_order": false, "slicing": true, "cancel": true, "venue_candidates": ["KRX", "NXT"]})),
+            ("us", "ls", json!({"broker_stop": false, "bracket_oco": false, "scheduled_order": false, "slicing": true, "cancel": false, "venue_candidates": []})),
+            ("us", "unknown", json!({"broker_stop": false, "bracket_oco": false, "scheduled_order": false, "slicing": false, "cancel": false, "venue_candidates": []})),
+            ("kr", "toss", json!({"broker_stop": false, "bracket_oco": false, "scheduled_order": false, "slicing": true, "cancel": true, "venue_candidates": []})),
         ] {
             let Json(response) = auto_trading_execution_capabilities(Query(WatchBotExecutionQuery {
                 execution_provider: provider.into(), market: market.into(),

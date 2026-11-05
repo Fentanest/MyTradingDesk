@@ -48,6 +48,7 @@ import {
 import { useLiveBoard } from "@/lib/boards/live-boards";
 import { AGENT_TEAMS } from "./mocks";
 import {
+  reportSummary,
   AGENT_STATUS_META,
   RUN_STATUS_META,
   agentTickerCode,
@@ -909,8 +910,8 @@ export default function AgentsBoardPage() {
         <div className="ds-card">
           <span className="ds-prose-title">부분별 보고서(Word)</span>
           <div className="ds-grid-2" style={{ marginTop: "var(--ds-space-sm)" }}>
-            <div><p className="ds-label">종합</p><div className="ds-stack">{groupedReports.map(([key, report]) => <div className="ds-card ds-card--sunken" key={key}><div className="ds-row"><strong>{report.title}</strong><div className="ds-topbar-spacer" />{source === "live" && report.docx_file ? <a className="ds-link ds-data-sm" href={tradingAgentsSectionReportDocxPath(selected.run_id, key)} target="_blank" rel="noreferrer">Word</a> : null}</div><p className="ds-prose-sm" style={{ whiteSpace: "pre-wrap" }}>{report.markdown.slice(0, 240)}{report.markdown.length > 240 ? "…" : ""}</p></div>)}</div></div>
-            <div><p className="ds-label">담당별</p><div className="ds-stack">{individualReports.map(([key, report]) => <div className="ds-card ds-card--sunken" key={key}><div className="ds-row"><strong>{report.title}</strong><div className="ds-topbar-spacer" />{source === "live" && report.docx_file ? <a className="ds-link ds-data-sm" href={tradingAgentsAgentReportDocxPath(selected.run_id, key)} target="_blank" rel="noreferrer">Word</a> : null}</div><p className="ds-prose-sm" style={{ whiteSpace: "pre-wrap" }}>{report.markdown.slice(0, 240)}{report.markdown.length > 240 ? "…" : ""}</p></div>)}</div></div>
+            <div><p className="ds-label">종합</p><div className="ds-stack">{groupedReports.map(([key, report]) => <div className="ds-card ds-card--sunken" key={key}><div className="ds-row"><strong>{report.title}</strong><div className="ds-topbar-spacer" />{source === "live" && report.docx_file ? <a className="ds-link ds-data-sm" href={tradingAgentsSectionReportDocxPath(selected.run_id, key)} target="_blank" rel="noreferrer">Word</a> : null}</div><p className="ds-prose-sm" style={{ whiteSpace: "pre-wrap" }}>{reportSummary(report.markdown)}</p></div>)}</div></div>
+            <div><p className="ds-label">담당별</p><div className="ds-stack">{individualReports.map(([key, report]) => <div className="ds-card ds-card--sunken" key={key}><div className="ds-row"><strong>{report.title}</strong><div className="ds-topbar-spacer" />{source === "live" && report.docx_file ? <a className="ds-link ds-data-sm" href={tradingAgentsAgentReportDocxPath(selected.run_id, key)} target="_blank" rel="noreferrer">Word</a> : null}</div><p className="ds-prose-sm" style={{ whiteSpace: "pre-wrap" }}>{reportSummary(report.markdown)}</p></div>)}</div></div>
           </div>
         </div>
       ) : null}

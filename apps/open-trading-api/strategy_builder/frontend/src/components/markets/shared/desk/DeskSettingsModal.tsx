@@ -263,7 +263,7 @@ export function DeskSettingsModal({
           </button>
         </div>
         <p className="ds-caption" style={{ marginTop: "-6px" }}>
-          주문 계좌, 종목 마스터, 한국투자증권 실전 시세 인증을 관리합니다.
+          주문 계좌, 종목 목록, 시세 연결을 관리합니다.
         </p>
 
         {/* ① 연결 계좌 — 주문/계좌 브로커 */}
@@ -274,8 +274,7 @@ export function DeskSettingsModal({
         >
           <p className="ds-caption">
             실제 주문, 보유 주식, 평가금액, 미체결 조회만 선택한 브로커 계좌를
-            사용합니다. 차트와 시세 수집은 계속 한국투자증권 실전 시세를
-            사용합니다.
+            사용합니다. 주문 계좌를 바꿔도 차트와 시세는 그대로입니다.
           </p>
           <div className="ds-grid-2">
             {BROKERS.map((candidate) => {
@@ -334,26 +333,20 @@ export function DeskSettingsModal({
         {/* ② 실행 프로파일 — 구 모달과 동일하게 실전 고정 */}
         <SettingsSection
           icon={<Wallet className="ds-icon ds-icon--sm" />}
-          title="실행 프로파일"
+          title="계좌 유형"
         >
           <div className="ds-row">
             <span className="ds-badge ds-badge--solid">{profileLabel}</span>
-            <span
-              className="ds-badge ds-badge--muted"
-              title="실전 계좌만 지원합니다"
-            >
-              모의투자계좌 — 차단됨
-            </span>
           </div>
           <p className="ds-caption">
-            계좌는 실전으로 고정됩니다. 모의 계좌는 지원하지 않습니다.
+            실전 계좌를 사용합니다.
           </p>
         </SettingsSection>
 
         {/* ③ 종목 마스터파일 — 상태 조회와 수집/갱신 */}
         <SettingsSection
           icon={<Database className="ds-icon ds-icon--sm" />}
-          title="종목 마스터파일"
+          title="종목 목록"
         >
           <div className="ds-grid-2">
             <div
@@ -414,11 +407,11 @@ export function DeskSettingsModal({
             ) : (
               <Database className="ds-icon ds-icon--sm" />
             )}
-            {isCollecting ? "수집 중…" : "마스터파일 수집/갱신"}
+            {isCollecting ? "수집 중…" : "종목 목록 갱신"}
           </button>
           <p className="ds-caption">
-            종목 검색 결과가 비었거나 갱신 필요로 표시되면 국내·미국 공식 마스터를
-            다시 내려받아 서버 저장소를 갱신합니다. 실패한 시장은 기존 목록을 유지합니다.
+            검색할 종목이 없거나 갱신이 필요하면 종목 목록을 새로 받아 주세요.
+            갱신에 실패하면 기존 목록을 유지합니다.
           </p>
         </SettingsSection>
 

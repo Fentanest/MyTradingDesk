@@ -27,7 +27,7 @@ test("UI-077/087 probe errors and stopped feed cannot appear to be a normal wait
   assert.equal(systemStateLabel("future_unknown_state"), "상태 점검 필요");
   assert.equal(systemStateLabel("stopped"), "중지됨");
   assert.equal(systemStateLabel("initializing"), "초기화 중");
-  assert.equal(systemStateLabel("waiting_coordinator"), "증권사 연결 관리 서비스 대기");
+  assert.equal(systemStateLabel("waiting_coordinator"), "증권사 연결 대기");
   assert.equal(systemStateLabel("healthy"), "정상");
 });
 

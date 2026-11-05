@@ -2,13 +2,17 @@ import type { WatchBotJobFormStateValues } from "@/components/board/watch-bot/us
 
 /** Verified watch-bot integration support, supplied by the execution server. */
 export interface WatchBotExecutionCapabilities {
+  /** Missing fields from an older server never enable a protection option. */
+  broker_stop?: boolean;
+  bracket_oco?: boolean;
+  scheduled_order?: boolean;
   slicing: boolean;
   cancel: boolean;
   venue_candidates: Array<"KRX" | "NXT">;
 }
 
 export type WatchBotExecutionFormValues = Pick<WatchBotJobFormStateValues,
-  "slicingMode" | "limitTimeoutSeconds" | "partialFillPolicy" | "maxCancelReplace" |
+  "useBrokerStop" | "slicingMode" | "limitTimeoutSeconds" | "partialFillPolicy" | "maxCancelReplace" |
   "venueRouting" | "fixedVenue" | "fallbackVenue" | "krxFeeBps" | "nxtFeeBps"
 >;
 
@@ -18,6 +22,7 @@ export function normalizeWatchBotExecutionForm(
   capabilities: WatchBotExecutionCapabilities,
 ): WatchBotExecutionFormValues {
   const next: WatchBotExecutionFormValues = {
+    useBrokerStop: capabilities.broker_stop === true && values.useBrokerStop,
     slicingMode: values.slicingMode,
     limitTimeoutSeconds: values.limitTimeoutSeconds,
     partialFillPolicy: values.partialFillPolicy,

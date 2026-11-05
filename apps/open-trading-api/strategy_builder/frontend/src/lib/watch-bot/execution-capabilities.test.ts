@@ -50,3 +50,15 @@ test("slicing support does not enable cancellation or explicit venues; unsupport
   assert.equal(request.execution_policy?.venue_routing, "selected_session");
   assert.equal(normalizeWatchBotExecutionForm(configured, { ...capabilities, slicing: false }).slicingMode, "");
 });
+
+test("broker protection follows server support and is cleared in the saved payload", () => {
+  const values = { ...configured, useBrokerStop: true };
+  const support = { slicing: true, cancel: true, venue_candidates: [] };
+  for (const broker_stop of [undefined, false, true]) {
+    const normalized = normalizeWatchBotExecutionForm(values, { ...support, broker_stop });
+    assert.equal(normalized.useBrokerStop, broker_stop === true);
+    const request = buildWatchBotJobRequest({ kind: "dry-run", values: { ...values, ...normalized }, strategy,
+      params: {}, enabled: false, liveConfirmed: false });
+    assert.equal(request.use_broker_stop, broker_stop === true);
+  }
+});
