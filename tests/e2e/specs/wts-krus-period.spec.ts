@@ -6,7 +6,7 @@ const phase = process.env.WTS_PERIOD_PHASE ?? "after";
 const day = Date.parse("2026-11-04T00:00:00Z") / 1000;
 test.use({ video:"off", trace:"off", launchOptions:{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} });
 for (const market of ["kr", "us"] as const) {
-  test(`period DTO ${market}: provisional history and empty today`, async ({page}) => {
+  test(`period DTO ${market}: provisional history and empty today`, async ({page, isMobile}) => {
     await page.addInitScript(() => localStorage.setItem("ds-theme", "light"));
     const bars = [day - 86400, day].map((ts, i) => ({ts, o:100+i, h:104+i, l:99+i, c:102+i, v:1000,
       unsettled:false, provisional:true, finality:"provisional", local_date:i ? "20261104":"20261103",
@@ -23,6 +23,7 @@ for (const market of ["kr", "us"] as const) {
         total_count:candles.length, count:candles.length, truncated:false, stale:false, candles}});
     });
     await page.goto(base + (market === "kr" ? "/trading/markets" : "/trading/markets/overseas-stock"));
+    if (isMobile) await page.locator(`[data-desk-symbol="${market === "kr" ? "005930":"AAPL"}"]`).click();
     const chart = page.locator(`[data-desk-chart-code="${market === "kr" ? "005930":"AAPL"}"]`);
     await expect(chart).toHaveAttribute("data-desk-chart-count", "2");
     await expect(chart).toHaveAttribute("data-desk-chart-timeframe", "D");
