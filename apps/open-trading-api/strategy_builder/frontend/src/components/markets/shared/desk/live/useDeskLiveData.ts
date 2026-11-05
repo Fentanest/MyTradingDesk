@@ -2,6 +2,7 @@
 
 import type { DeskOrderCheckResult } from "./types";
 import { HistoryBackfillPending } from "./history-backfill";
+import { planChartRequest } from "./chart-request";
 
 /**
  * 데스크 라이브 데이터 훅 — 스트림 우선, 폴링은 안전망.
@@ -634,8 +635,8 @@ export function useDeskLiveData({
         timeframe: timeframeRef.current,
         // The gateway bounds this first 60m read to one open date. Older
         // dates remain on DeskChartPanel's existing explicit-to history path.
-        candleLimit: market === "kr" && timeframeRef.current === "60m"
-          ? 12 : candleLimitRef.current ?? MINUTE_CANDLES_DEEP_LIMIT,
+        candleLimit: planChartRequest({ market, timeframe: timeframeRef.current,
+          limit: candleLimitRef.current ?? MINUTE_CANDLES_DEEP_LIMIT }).limit,
         ...(usAuthorityRef.current ? { usAuthority: usAuthorityRef.current } : {}),
       };
     },

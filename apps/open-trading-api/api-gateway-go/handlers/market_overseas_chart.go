@@ -4,9 +4,9 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -655,33 +655,32 @@ func overseasSessionFormingAtServe(block any, now time.Time) any {
 // **실패 사유**다 — 비어 있지 않으면 봉이 없더라도 "데이터 없음"이 아니라 "가져오다
 // 실패"라는 뜻이며, 호출부가 그대로 응답에 실어야 한다.
 func fetchOverseasChart(d *Deps, symbol, exchcd, period, session string, days, limit int, to string, optional ...overseasChartRequestOptions) (*overseasChartEngineResponse, string) {
-	if d.RustEngine == "" {
+	return fetchOverseasChartContext(context.Background(), d, symbol, exchcd, period, session, days, limit, to, optional...)
+}
+
+func fetchOverseasChartContext(ctx context.Context, d *Deps, symbol, exchcd, period, session string, days, limit int, to string, optional ...overseasChartRequestOptions) (*overseasChartEngineResponse, string) {
+	if d == nil || d.RustEngine == "" {
 		return nil, "core-engine 미설정(RUST_ENGINE_URL)"
 	}
 	reqURL := buildOverseasChartEngineURL(d.RustEngine, symbol, exchcd, period, session, days, limit, to, optional...)
-	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, "요청 생성 실패: " + err.Error()
 	}
-	resp, err := httpClientFactory(overseasChartEngineTimeout).Do(req)
+	body, status, err := readChartResponse(req, overseasChartEngineTimeout)
 	if err != nil {
 		return nil, "코어엔진 응답 실패: " + err.Error()
 	}
-	defer resp.Body.Close()
-	body, readErr := io.ReadAll(resp.Body)
-	if readErr != nil {
-		return nil, "코어엔진 본문 읽기 실패: " + readErr.Error()
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		// 코어엔진은 LS 실패를 502 + {"error": "..."} 로 준다. 그 사유를 삼키지 않고
 		// 그대로 올린다 — "LS 예산 초과"와 "종목 없음"은 화면이 달리 말해야 한다.
 		var errBody struct {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(body, &errBody) == nil && strings.TrimSpace(errBody.Error) != "" {
-			return nil, "코어엔진 HTTP " + strconv.Itoa(resp.StatusCode) + ": " + errBody.Error
+			return nil, "코어엔진 HTTP " + strconv.Itoa(status) + ": " + errBody.Error
 		}
-		return nil, "코어엔진 HTTP " + strconv.Itoa(resp.StatusCode)
+		return nil, "코어엔진 HTTP " + strconv.Itoa(status)
 	}
 	body, transport, extractErr := intraday.Extract(body)
 	if extractErr != nil {
@@ -977,14 +976,7 @@ func overseasChartWithCacheMeta(payload fiber.Map, hit bool, now, expiresAt time
 		out["session_forming"] = overseasSessionFormingAtServe(block, now)
 	}
 	if !now.Before(expiresAt) {
-		out["stale"] = true
-		out["current_bar_state"] = "missing_retryable"
-		out["current_bar_finality"] = nil
-		out["provider_finality"] = "unknown"
-		out["current_bar_capture_coverage"] = nil
-		out["current_bar_ts"] = nil
-		out["expected_bucket"] = ""
-		out["stale_reason"] = overseasChartAppendReason(out["stale_reason"], "cache_authority_expired")
+		applyChartExpiry(out)
 		meta["reason"] = overseasChartAppendReason(meta["reason"], "cache_authority_expired")
 		intraday.Attach(out, intraday.Unavailable("cache_authority_expired"))
 		if desk, ok := out["desk_chart"]; ok {
@@ -1154,7 +1146,7 @@ func overseasChartCandles(d *Deps) fiber.Handler {
 				options.ListingExchange = listing
 			}
 		}
-		res, fetchErr := fetchOverseasChart(d, symbol, exchcd, period, session, days, limit, to, options)
+		res, fetchErr := fetchOverseasChartContext(c.UserContext(), d, symbol, exchcd, period, session, days, limit, to, options)
 		if fetchErr != "" {
 			// stale 폴백 — 사유를 덧붙여 내준다. 조용히 신선한 척하지 않는다.
 			// 등급제 덕에 `settled` 는 7일, `closed` 는 48시간까지 유예가 있어

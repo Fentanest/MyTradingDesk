@@ -1,0 +1,168 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
+)
+
+// Provider identity and calendar interpretation are inputs; transport, row
+// validation and pending-result handling are identical for both markets.
+type chartSeriesPolicy struct {
+	provider   string
+	minuteDate func(time.Time) string
+	session    func(time.Time) string
+}
+
+var chartSeriesPolicies = map[string]chartSeriesPolicy{
+	"kr": {provider: "KIS", minuteDate: func(at time.Time) string { return at.In(kstZone).Format("2006-01-02") }},
+	"us": {provider: "LS", minuteDate: func(at time.Time) string { return ussession.At(at).TradingDate },
+		session: func(at time.Time) string { return string(ussession.At(at).Code) }},
+}
+
+type chartSeriesRequest struct {
+	Key     chartCacheKey `json:"key"`
+	From    string        `json:"from"`
+	To      string        `json:"to"`
+	AsOf    string        `json:"as_of"`
+	MinBars int           `json:"min_bars"`
+	Control *minuteWire   `json:"control,omitempty"`
+}
+
+type chartWindowPlan struct {
+	oldest, newest time.Time
+	count          int
+	truncated      bool
+}
+
+// Calendar/session readers supply the number of started slots for each date.
+// Zero means no eligible input; neither market invents weekday/open-day rules.
+func planChartWindow(start *time.Time, end time.Time, wanted, capacity int, slotsFor func(time.Time) (int, error)) (plan chartWindowPlan, err error) {
+	slots := 0
+	for day := end; start == nil || !day.Before(*start); day = day.AddDate(0, 0, -1) {
+		n, readErr := slotsFor(day)
+		if readErr != nil {
+			return plan, readErr
+		}
+		if n == 0 {
+			continue
+		}
+		if capacity > 0 && slots+n > capacity {
+			plan.truncated = true
+			break
+		}
+		if plan.count == 0 {
+			plan.newest = day
+		}
+		plan.oldest = day
+		plan.count++
+		slots += n
+		if wanted > 0 && plan.count == wanted {
+			break
+		}
+	}
+	return plan, nil
+}
+
+func planChartRequest(ctx context.Context, key chartCacheKey, start, end, now time.Time) chartSeriesRequest {
+	in := chartSeriesRequest{Key: key, From: start.Format("2006-01-02"), To: end.Format("2006-01-02"), AsOf: now.UTC().Format(time.RFC3339), MinBars: 1}
+	if entry, ok := ctx.Value(minuteContextKey{}).(*minuteEntry); ok {
+		in.Control = &entry.wire
+	}
+	return in
+}
+
+func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
+	var out chartCacheResponse
+	policy, ok := chartSeriesPolicies[in.Key.Market]
+	if !ok || d == nil || d.RustEngine == "" {
+		return out, "core-engine 미설정"
+	}
+	body, _ := json.Marshal(in)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
+	if err != nil {
+		return out, "요청 생성 실패"
+	}
+	req.Header.Set("Content-Type", "application/json")
+	body, status, err := readChartResponse(req, 30*time.Second)
+	if err != nil {
+		return out, "시세 조회 실패"
+	}
+	if status != http.StatusOK {
+		log.Printf("history cache %v: HTTP %d", in.Key, status)
+		return out, "시세 조회 실패"
+	}
+	if json.Unmarshal(body, &out) != nil || out.Key != in.Key || out.Source != policy.provider || out.AsOf != in.AsOf || out.Bars == nil || out.Health == "" {
+		return chartCacheResponse{}, "시세 응답 확인 실패"
+	}
+	previous := int64(0)
+	minute := strings.HasSuffix(in.Key.Timeframe, "m")
+	first, _ := time.Parse("2006-01-02", in.From)
+	last, _ := time.Parse("2006-01-02", in.To)
+	for _, bar := range out.Bars {
+		c := bar.Candle
+		at := time.Unix(c.Ts, 0)
+		date := chartPeriodDate(at.UTC(), in.Key.Timeframe)
+		future := at.UTC().Format("2006-01-02") > policy.minuteDate(now)
+		if minute {
+			date, future = policy.minuteDate(at), c.Ts > now.Unix()
+		}
+		if c.Ts <= previous || future || date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe) ||
+			(policy.session != nil && minute && policy.session(at) != in.Key.Session) ||
+			!finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) ||
+			c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 ||
+			(bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
+			return chartCacheResponse{}, "봉 확인 실패"
+		}
+		if minute && bar.QuotedAt != nil {
+			quoted, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt)
+			width, parseErr := time.ParseDuration(in.Key.Timeframe)
+			if err != nil || parseErr != nil || quoted.Before(at) || !quoted.Before(at.Add(width)) || quoted.After(now) {
+				return chartCacheResponse{}, "체결 시각 확인 실패"
+			}
+		}
+		previous = c.Ts
+	}
+	if !out.Verified || out.Health == "query_failed" || out.Health == "unverified" {
+		if minute && out.Health == "unverified" && out.Reason == "history_backfill_in_progress" {
+			count := len(out.Bars)
+			out.BackfillBars = &count
+		}
+		out.Bars = []chartCacheBar{}
+	}
+	return out, ""
+}
+
+// Both provider adapters own their decoder and status semantics, while one
+// transport owns cancellation, timeout, body reads and connection cleanup.
+func readChartResponse(req *http.Request, timeout time.Duration) ([]byte, int, error) {
+	resp, err := httpClientFactory(timeout).Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if req.Context().Err() != nil {
+		return nil, resp.StatusCode, req.Context().Err()
+	}
+	return body, resp.StatusCode, err
+}
+
+// Expiry withdraws current-use authority, never historical observations.
+func applyChartExpiry(out map[string]any) {
+	out["current_bar_state"] = "missing_retryable"
+	out["current_bar_ts"] = nil
+	out["current_bar_finality"] = nil
+	out["provider_finality"] = "unknown"
+	out["current_bar_capture_coverage"] = nil
+	out["expected_bucket"] = ""
+	out["stale"] = true
+	out["stale_reason"] = overseasChartAppendReason(out["stale_reason"], "cache_authority_expired")
+}

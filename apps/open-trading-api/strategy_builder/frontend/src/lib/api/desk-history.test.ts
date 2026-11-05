@@ -15,6 +15,8 @@ test("LIVE2 F6 explicit NX history distinguishes calendar admission from query f
     assert.equal(urls.length, 1, "no retry or wider-axis fallback");
     response = { candles: [], venue: "nxt", error: "조회 실패", empty_kind: "fetch_failed" };
     await assert.rejects(getDeskHistory(args), { message: "과거 시세 조회 실패" });
+    response = { candles: [], venue: "nxt", empty_kind: "query_failed" };
+    await assert.rejects(getDeskHistory(args), { message: "과거 시세 조회 실패" });
     response = { candles: [], venue: "nxt", empty_kind: "window" };
     assert.deepEqual(await getDeskHistory(args), []);
     const panel = readFileSync(new URL("../../components/markets/shared/desk/DeskChartPanel.tsx", import.meta.url), "utf8");
