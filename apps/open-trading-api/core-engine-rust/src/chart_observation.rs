@@ -26,4 +26,13 @@ impl ObservationWindow {
             && self.supply_policy_clear
             && self.parsing_ok;
     }
+    pub fn reason(&self, has_rows: bool) -> &'static str {
+        if !self.parsing_ok { "parsing_failed" }
+        else if !self.supply_policy_clear { "supply_paused" }
+        else if !self.pagination_complete { "pagination_incomplete" }
+        else if !self.session_start_reached { "session_start_not_reached" }
+        else if self.window_end == self.window_start { "session_not_started" }
+        else if !has_rows { "no_trades_or_not_provided" }
+        else { "api_observed" }
+    }
 }

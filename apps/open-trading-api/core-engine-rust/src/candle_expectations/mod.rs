@@ -14,7 +14,7 @@ mod calendar;
 mod live_calendar;
 mod live_slots;
 pub use live_calendar::project_live_calendar;
-pub(crate) use live_slots::effective_execution_windows;
+pub(crate) use live_slots::live_entry_windows;
 use live_slots::effective_windows;
 pub use live_slots::{ExecutionWindow, LiveAxis, LiveSlots};
 mod periods;

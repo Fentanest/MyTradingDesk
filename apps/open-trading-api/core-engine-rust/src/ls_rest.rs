@@ -271,6 +271,12 @@ impl LsAuth {
         })
     }
 
+    /// The common history executor uses the same narrow ingestion principal.
+    /// Missing ingestion credentials never fall back to the broad principal.
+    pub(crate) fn history_coordinator(&self) -> Option<crate::ls_coordinator::Client> {
+        self.ingestion.clone()
+    }
+
     /// LS 체결통보 WebSocket용 단기 토큰도 중앙 OAuth 소유권을 벗어나지 않는다.
     pub async fn websocket_token(&self) -> Result<String> {
         self.coordinator.ws_token().await

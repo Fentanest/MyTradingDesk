@@ -143,9 +143,9 @@ TRANSPORT_ALLOWLIST = {
         "SPLIT-P3D/P3E2 index and KIS stock-info owner (Codx)",
         "U16 bounded LS index display; P3E2/U20 KIS-only 0416 disk history and bounded 0404/0454 display queries; no retired route or LS saved-history fallback",
     ),
-    "apps/open-trading-api/core-engine-rust/src/us_chart_periodic.rs": Allowance(
+    "apps/open-trading-api/core-engine-rust/src/history_cache/revalidation.rs": Allowance(
         "UC-4 periodic chart check owner (Codx)",
-        "pure g3203 tail comparison and journal formatting; transport stays in the bounded chart route",
+        "pure observation comparison; transport stays in the common bounded history-cache provider",
     ),
     "apps/open-trading-api/core-engine-rust/src/us_chart_lane.rs": Allowance(
         "UC-2 validation budget owner (Codx)",

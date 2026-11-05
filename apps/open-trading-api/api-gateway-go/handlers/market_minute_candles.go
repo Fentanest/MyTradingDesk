@@ -642,15 +642,8 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 			payload["minute_display"] = facts.MinuteDisplay
 		}
 		seriesFactsJSON(facts, payload)
-		if len(out) == 0 && payload["empty_reason"] == "" && fetchError != "" {
-			payload["empty_reason"] = fetchError
-			payload["empty_kind"] = "fetch_failed"
-		}
-		if fetchError != "" || facts.EmptyKind == "query_failed" {
-			c.Status(fiber.StatusBadGateway)
-		} else if facts.EmptyKind == "history_backfill" {
-			c.Status(fiber.StatusAccepted)
-		}
+		chartSeriesEmptyFailure(payload, len(out), fetchError)
+		c.Status(chartSeriesHTTPStatus(fetchError, facts.EmptyKind))
 		return intradayJSON(c, payload)
 	}
 }

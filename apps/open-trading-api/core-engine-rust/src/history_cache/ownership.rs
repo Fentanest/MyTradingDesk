@@ -35,6 +35,12 @@ impl<'a, P> TimedProvider<'a, P> {
     }
 }
 impl<P: provider::Provider + Send> provider::Provider for TimedProvider<'_, P> {
+    async fn fetch_tail(&mut self, r: &Request, calls: &mut usize, since: i64) -> std::result::Result<provider::Batch, provider::Failure> {
+        let start = Instant::now();
+        let result = self.inner.fetch_tail(r, calls, since).await;
+        self.elapsed += start.elapsed();
+        result
+    }
     fn deadline(&self) -> Option<tokio::time::Instant> {
         self.inner.deadline()
     }
