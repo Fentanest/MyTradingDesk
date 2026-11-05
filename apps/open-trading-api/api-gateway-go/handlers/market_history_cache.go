@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"github.com/gofiber/fiber/v2"
 	"log"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -88,66 +86,8 @@ func fetchChartCache(d *Deps, code, venue, period, from, to string, adjusted boo
 	return fetchChartCacheContext(context.Background(), d, code, venue, period, from, to, adjusted, now)
 }
 
-// A unified 3m day with a provider gap never becomes "healthy" in core, so every
-// poll re-pages the provider (7 calls, ~1.7s; 6 parallel reads queued to 9s and
-// the 20s control window returned 502). Reuse a verified read for a few seconds.
-var chartMinuteCacheTTL = 20 * time.Second
-
-type chartMinuteCacheEntry struct {
-	at  time.Time
-	out chartCacheResponse
-}
-
-var chartMinuteCache = struct {
-	sync.Mutex
-	entries map[string]chartMinuteCacheEntry
-	flights map[string]chan struct{}
-}{entries: map[string]chartMinuteCacheEntry{}, flights: map[string]chan struct{}{}}
-
 func fetchChartCacheContext(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (chartCacheResponse, string) {
-	if !strings.HasSuffix(period, "m") || chartMinuteCacheTTL <= 0 || d == nil {
-		return fetchChartCacheUncached(ctx, d, code, venue, period, from, to, adjusted, now)
-	}
-	if ctx.Err() != nil {
-		return chartCacheResponse{}, "조회 취소"
-	}
-	key := strings.Join([]string{d.RustEngine, code, venue, period, from, to, strconv.FormatBool(adjusted)}, "|")
-	chartMinuteCache.Lock()
-	if e, ok := chartMinuteCache.entries[key]; ok && time.Since(e.at) < chartMinuteCacheTTL {
-		chartMinuteCache.Unlock()
-		return e.out, ""
-	}
-	flight := chartMinuteCache.flights[key]
-	if flight == nil {
-		flight = make(chan struct{}, 1)
-		chartMinuteCache.flights[key] = flight
-	}
-	chartMinuteCache.Unlock()
-	// Identical simultaneous reads wait for the first one instead of each
-	// paging the provider; each waiter leaves on its own cancel/deadline.
-	select {
-	case flight <- struct{}{}:
-		defer func() { <-flight }()
-	case <-ctx.Done():
-		return chartCacheResponse{}, "조회 취소"
-	}
-	chartMinuteCache.Lock()
-	if e, ok := chartMinuteCache.entries[key]; ok && time.Since(e.at) < chartMinuteCacheTTL {
-		chartMinuteCache.Unlock()
-		return e.out, ""
-	}
-	chartMinuteCache.Unlock()
-	out, failure := fetchChartCacheUncached(ctx, d, code, venue, period, from, to, adjusted, now)
-	if failure == "" && out.Verified && out.Health != "query_failed" && out.Health != "unverified" {
-		chartMinuteCache.Lock()
-		if len(chartMinuteCache.entries) > 256 {
-			chartMinuteCache.entries = map[string]chartMinuteCacheEntry{}
-			chartMinuteCache.flights = map[string]chan struct{}{}
-		}
-		chartMinuteCache.entries[key] = chartMinuteCacheEntry{time.Now(), out}
-		chartMinuteCache.Unlock()
-	}
-	return out, failure
+	return fetchChartCacheUncached(ctx, d, code, venue, period, from, to, adjusted, now)
 }
 func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (out chartCacheResponse, failure string) {
 	started := time.Now()
@@ -251,7 +191,7 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 	key := chartCacheKey{"kr", chartAxis(venue), code, period, adjusted, chartAxis(venue)}
 	input := planChartRequest(ctx, key, start, end, now)
 	coreStarted := time.Now()
-	out, failure = serveChartSeries(ctx, d, input, now)
+	out, failure = serveChartSeriesCached(ctx, d, input, now)
 	coreElapsed = time.Since(coreStarted)
 	return out, failure
 }

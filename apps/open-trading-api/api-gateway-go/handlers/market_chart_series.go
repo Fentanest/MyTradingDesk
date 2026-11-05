@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -80,6 +81,122 @@ func planChartRequest(ctx context.Context, key chartCacheKey, start, end, now ti
 		in.Control = &entry.wire
 	}
 	return in
+}
+
+// Reuse only validated minute responses, with the same short window for both
+// provider adapters. Explicit revalidation always reaches the source. As-of and
+// control IDs are request metadata, never cache identity or renewed authority.
+var chartMinuteCacheTTL = 20 * time.Second
+
+type chartMinuteCacheEntry struct {
+	at  time.Time
+	out chartCacheResponse
+}
+type chartMinuteFlight struct {
+	gate  chan struct{}
+	users int
+}
+
+var chartMinuteCache = struct {
+	sync.Mutex
+	entries map[string]chartMinuteCacheEntry
+	flights map[string]*chartMinuteFlight
+}{entries: map[string]chartMinuteCacheEntry{}, flights: map[string]*chartMinuteFlight{}}
+
+func chartSeriesCacheKey(d *Deps, in chartSeriesRequest, now time.Time) string {
+	in.AsOf, in.Control = "", nil
+	body, _ := json.Marshal(in)
+	// A prior minute/session's current-bar facts cannot serve the next one.
+	return d.RustEngine + "|" + now.UTC().Truncate(time.Minute).Format(time.RFC3339) + "|" + string(body)
+}
+
+func chartSeriesReusable(entry chartMinuteCacheEntry, now time.Time) bool {
+	acquired, err := time.Parse(time.RFC3339, entry.out.AsOf)
+	if time.Since(entry.at) >= chartMinuteCacheTTL || err != nil || acquired.After(now) ||
+		!acquired.Truncate(time.Minute).Equal(now.Truncate(time.Minute)) {
+		return false
+	}
+	if len(entry.out.DeskChartResponse) > 0 {
+		var body struct {
+			Desk struct {
+				ValidUntil *int64 `json:"valid_until"`
+			} `json:"desk_chart"`
+		}
+		if json.Unmarshal(entry.out.DeskChartResponse, &body) != nil ||
+			(body.Desk.ValidUntil != nil && now.Unix() >= *body.Desk.ValidUntil) {
+			return false
+		}
+	}
+	return true
+}
+
+func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
+	if ctx.Err() != nil {
+		return chartCacheResponse{}, "조회 취소"
+	}
+	if d == nil || !strings.HasSuffix(in.Key.Timeframe, "m") || chartMinuteCacheTTL <= 0 || (in.Desk != nil && in.Desk.Validation != "") {
+		return serveChartSeries(ctx, d, in, now)
+	}
+	started := time.Now()
+	serveNow := func() time.Time { return now.Add(time.Since(started)) }
+	key := chartSeriesCacheKey(d, in, now)
+	chartMinuteCache.Lock()
+	if entry, ok := chartMinuteCache.entries[key]; ok && chartSeriesReusable(entry, serveNow()) {
+		chartMinuteCache.Unlock()
+		return entry.out, ""
+	}
+	flight := chartMinuteCache.flights[key]
+	if flight == nil {
+		flight = &chartMinuteFlight{gate: make(chan struct{}, 1)}
+		chartMinuteCache.flights[key] = flight
+	}
+	flight.users++
+	chartMinuteCache.Unlock()
+	defer func() {
+		chartMinuteCache.Lock()
+		flight.users--
+		if flight.users == 0 {
+			delete(chartMinuteCache.flights, key)
+		}
+		chartMinuteCache.Unlock()
+	}()
+	select {
+	case flight.gate <- struct{}{}:
+		defer func() { <-flight.gate }()
+	case <-ctx.Done():
+		return chartCacheResponse{}, "조회 취소"
+	}
+	if ctx.Err() != nil {
+		return chartCacheResponse{}, "조회 취소"
+	}
+	chartMinuteCache.Lock()
+	if entry, ok := chartMinuteCache.entries[key]; ok && chartSeriesReusable(entry, serveNow()) {
+		chartMinuteCache.Unlock()
+		return entry.out, ""
+	}
+	chartMinuteCache.Unlock()
+	out, failure := serveChartSeries(ctx, d, in, now)
+	cacheable := failure == "" && out.Verified && out.Health != "query_failed" && out.Health != "unverified" && ctx.Err() == nil
+	if cacheable && in.Desk != nil {
+		decoded, decodeError := decodeOverseasChart(out.DeskChartResponse, in.Key.Symbol, in.Key.Timeframe, in.Key.Session)
+		cacheable = decodeError == "" && decoded.Symbol == in.Key.Symbol && decoded.Period == in.Key.Timeframe && decoded.Session == in.Key.Session && decoded.DeskChart != nil
+	}
+	if cacheable {
+		chartMinuteCache.Lock()
+		if len(chartMinuteCache.entries) >= 256 {
+			oldestKey := ""
+			var oldest time.Time
+			for k, entry := range chartMinuteCache.entries {
+				if oldestKey == "" || entry.at.Before(oldest) {
+					oldestKey, oldest = k, entry.at
+				}
+			}
+			delete(chartMinuteCache.entries, oldestKey)
+		}
+		chartMinuteCache.entries[key] = chartMinuteCacheEntry{time.Now(), out}
+		chartMinuteCache.Unlock()
+	}
+	return out, failure
 }
 
 func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
