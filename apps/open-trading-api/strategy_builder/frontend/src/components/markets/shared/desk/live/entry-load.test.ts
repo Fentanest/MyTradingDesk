@@ -1,3 +1,4 @@
+import { domainScopeSession, KR_RULES, US_RULES } from "./market-rules";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -15,7 +16,7 @@ import { deskDomainTimeoutMs, withDeskRequestTimeout } from './request-timeout';
 const source = readFileSync(new URL('./useDeskLiveData.ts', import.meta.url), 'utf8');
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
-test('KR entry waits for same-generation display; empty/failure terminates independently', () => {
+for (const market of ['kr', 'us']) test(`${market} entry waits for same-generation display; empty/failure terminates independently`, () => {
   let entry = newDeskEntry('kr:005930:J:D', 1, '005930', 'J', 'D');
   entry = settleDeskEntry(entry, 'candles', { overlay: { candles: [{ time: 1, open: 1, high: 1, low: 1, close: 1, volume: 1 }] } }, 100);
   entry = settleDeskEntry(entry, 'quote', { overlay: { watchlist: [{ code: '005930', name: '', price: 10, rate: 0 }] } });
@@ -37,11 +38,11 @@ test('KR entry waits for same-generation display; empty/failure terminates indep
   const timerJs = ts.transpile(source.slice(timerStart, timerEnd), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   let state = next; let expire!: () => void; let errorState: unknown;
   const timer = new Function('useEffect', 'market', 'ready', 'entryVisible', 'entry', 'entryRef', 'deskEntryReady', 'window', 'setEntry', 'setStatus', 'DESK_HTTP_TIMEOUT_MS', timerJs);
-  timer((fn: () => void) => fn(), 'kr', true, true, state, { get current() { return state; } }, deskEntryReady,
+  timer((fn: () => void) => fn(), market, true, true, state, { get current() { return state; } }, deskEntryReady,
     { setTimeout: (fn: () => void, ms: number) => { assert.equal(ms, 20000); expire = fn; return 1; }, clearTimeout: () => {} },
     (fn: (prev: typeof state) => typeof state) => { state = fn(state); }, (fn: (prev: object) => object) => { errorState = fn({}); }, 20000);
   expire(); assert.equal(deskEntryReady(state), true); assert.match(JSON.stringify(errorState), /조회 실패/);
-  timer((fn: () => void) => fn(), 'kr', true, false, state, { current: state }, deskEntryReady,
+  timer((fn: () => void) => fn(), market, true, false, state, { current: state }, deskEntryReady,
     { setTimeout: () => { throw new Error('inactive mobile home must not arm a display deadline'); } }, () => {}, () => {}, 20000);
 
 
@@ -54,8 +55,8 @@ test('actual flow runner aborts and fences stale REST/SSE after closing or chang
   let applied = 0; let signal: AbortSignal | undefined; let resolve!: (patch: unknown) => void;
   const browser = { setInterval: () => 1, clearInterval: () => {}, addEventListener: () => {}, removeEventListener: () => {} };
   const doc = { visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} };
-  const create = new Function('useCallback', 'adapter', 'apply', 'fail', 'makeCtx', 'TodayResponseFence', 'responseStillCurrent', 'performance', 'window', 'document', 'HIDDEN_VISIBILITY_STATE', 'requestScope', 'deskDomainTimeoutMs', 'withDeskRequestTimeout', js + ';return runDomain;');
-  const runner = create((f: unknown) => f, { market: 'kr', rules: {}, intervals: {} }, () => applied++, () => {}, () => ({ code: scope.identity, session: scope.session }), TodayResponseFence, responseStillCurrent, performance, browser, doc, 'hidden', { get current() { return scope; } }, deskDomainTimeoutMs, withDeskRequestTimeout);
+  const create = new Function('domainScopeSession', 'useCallback', 'adapter', 'apply', 'fail', 'makeCtx', 'TodayResponseFence', 'responseStillCurrent', 'performance', 'window', 'document', 'HIDDEN_VISIBILITY_STATE', 'requestScope', 'deskDomainTimeoutMs', 'withDeskRequestTimeout', js + ';return runDomain;');
+  const runner = create(domainScopeSession, (f: unknown) => f, { market: 'kr', rules: KR_RULES, intervals: {} }, () => applied++, () => {}, () => ({ code: scope.identity, session: scope.session }), TodayResponseFence, responseStillCurrent, performance, browser, doc, 'hidden', { get current() { return scope; } }, deskDomainTimeoutMs, withDeskRequestTimeout);
   const cleanup = runner('flow', (ctx: { signal: AbortSignal }) => { signal = ctx.signal; return new Promise(r => { resolve = r; }); });
   scope = { ...scope, flowActive: false }; cleanup(); assert.equal(signal?.aborted, true);
   resolve({ overlay: {} }); await flush(); assert.equal(applied, 0);

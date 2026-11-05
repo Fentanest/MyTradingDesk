@@ -1740,7 +1740,7 @@ async fn build_chart(
 ) -> Result<ChartResult, String> {
     let now = chrono::Utc::now().timestamp();
     let intraday = crate::intraday_adapter::begin_us(&state.data_root, edate, days_arg, ncnt, now);
-    match ncnt {
+    let mut result = match ncnt {
         Some(n) => {
             let days = normalize_minute_days(days_arg, n);
             let known_closed = known_us_closed_dates(&state.data_root);
@@ -1828,10 +1828,7 @@ async fn build_chart(
             if fetch.truncated && prov.truncated_reason.is_empty() {
                 prov.truncated_reason = minute_read_cap_reason(max_pages, days);
             }
-            prov.live_rows = fetch.candles.len();
-            finalize_current_bar_authority(&mut prov, &fetch.candles, period, ncnt, now);
-            prov.intraday = Some(intraday.finish());
-            Ok(ChartResult { fetch, prov })
+            ChartResult { fetch, prov }
         }
         None => {
             let win = daily_windows(period, edate, days_arg);
@@ -1952,12 +1949,13 @@ async fn build_chart(
                 live_bars.push(seed.candle);
             }
             fetch.candles = merge_daily_by_bucket(live_bars, Vec::new(), period);
-            prov.live_rows = fetch.candles.len();
-            finalize_current_bar_authority(&mut prov, &fetch.candles, period, ncnt, now);
-            prov.intraday = Some(intraday.finish());
-            Ok(ChartResult { fetch, prov })
+            ChartResult { fetch, prov }
         }
-    }
+    };
+    result.prov.live_rows = result.fetch.candles.len();
+    finalize_current_bar_authority(&mut result.prov, &result.fetch.candles, period, ncnt, now);
+    result.prov.intraday = Some(intraday.finish());
+    Ok(result)
 }
 
 fn json_f64(block: &Value, key: &str) -> f64 {
@@ -2593,24 +2591,13 @@ fn render(
     }
     let unlabeled = data.candles.iter().filter(|c| c.session.is_none()).count();
 
-    let mut rows: Vec<&OverseasCandle> = data
-        .candles
-        .iter()
-        .filter(|c| match session_filter {
-            // 세션 필터는 **정확히 일치**할 때만 통과시킨다. 라벨이 없는 봉
-            // (일봉, 또는 시각이 깨진 행)을 슬쩍 끼워 넣으면 그게 곧 세션 혼입이다.
-            Some(want) => c.session == Some(want),
-            None => true,
-        })
-        .collect();
-    // `limit` 이 가진 것보다 크면 **가진 만큼 전부** 나간다(아래 drain 은 초과분
-    // 에서만 돈다). 이 사실을 응답이 스스로 말하게 `limit_truncated` 를 싣는다 —
-    // 잘렸는지를 화면이 `count < total_count` 로 추론하면 세션 필터가 줄인 것과
-    // 구분되지 않는다.
-    let matched = rows.len();
-    if rows.len() > limit {
-        rows.drain(0..rows.len() - limit);
-    }
+    // Filter/limit selection is common to normalized cache and forming views.
+    // Authority is supplied independently and is never selected by row position.
+    let view = crate::chart_view::project(&data.candles,
+        |c| session_filter.is_none_or(|want| c.session == Some(want)),
+        |c| Some(c.ts) == prov.current_bar_ts, limit);
+    let matched = view.matched;
+    let rows = view.rows;
     let span_secs = ncnt.map(|n| n as i64 * 60);
     let candles: Vec<Value> = rows
         .iter()
@@ -2783,7 +2770,7 @@ fn render(
         "error": error.map(Value::from).unwrap_or(Value::Null),
         "local_date_basis": if suspect_kst_date { "suspect_kst" } else { "local" },
         "count": candles.len(),
-        "total_count": data.candles.len(),
+        "total_count": view.total,
         // 적용된 봉 수 상한과, 그것 때문에 실제로 잘렸는지. 요청 `limit` 이 가진
         // 것보다 크면 `limit_truncated` 는 거짓이고 `count == matched` 다.
         "limit": limit,

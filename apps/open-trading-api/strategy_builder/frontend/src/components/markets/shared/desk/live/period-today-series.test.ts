@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { toDeskSeries } from "./chart-projection";
-import { buildTodaySeriesPatch } from "./today-intraday";
+import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import type { DeskCandle, DeskIntradayPoint } from "../types";
 
 test("period DTO keeps provisional history separate from current authority and preserves metadata", () => {
@@ -30,4 +30,19 @@ test("today common patch excludes unconfirmed volume and resets every live field
   const empty = buildTodaySeriesPatch({points:[]});
   assert.deepEqual(empty.overlay.intraday, {points:[], vwap:null, prevClose:null, today:null});
   assert.equal(buildTodaySeriesPatch({points:[{...point, volume:0}]}).overlay.intraday?.vwap, null);
+});
+
+
+test("today point assembly keeps missing and unconfirmed intervals disconnected for either decoder", () => {
+  const input = [100, 280, 640].map(time => ({
+    bar:{time, open:10, high:12, low:9, close:11, volume:3},
+    label:String(time), plotTs:time, tsEnd:time + 180, continuityEnd:time + 180,
+  }));
+  const points = projectTodayPoints(input);
+  assert.deepEqual(points.map(p => p.gapBefore), [false, false, true]);
+  const uncertain = projectTodayPoints(input.map((row, i) => ({...row,
+    metadata:{attribution:i === 1 ? "unconfirmed" as const : "confirmed" as const}})));
+  assert.deepEqual(uncertain.map(p => p.gapBefore), [false, true, true]);
+  assert.equal(buildTodaySeriesPatch({points:uncertain}).overlay.intraday?.vwap, 11);
+  assert.deepEqual(projectTodayPoints([]), []);
 });

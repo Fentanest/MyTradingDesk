@@ -115,13 +115,7 @@ func selectChartMinuteRows(bars []minuteOutCandle, limit int, from, to, days str
 
 // Current state follows explicit row finality, never row position alone.
 func currentMinuteBar(bars []minuteOutCandle) *minuteOutCandle {
-	for index := len(bars) - 1; index >= 0; index-- {
-		if bars[index].Finality == "forming" {
-			bar := bars[index]
-			return &bar
-		}
-	}
-	return nil
+	return chartCurrentRow(bars, func(bar minuteOutCandle) bool { return bar.Finality == "forming" })
 }
 
 // parsePeriodMinutes: "15m"/"1m"/"15"/"3" → 분. 기본 1분.
@@ -535,7 +529,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 	if len(out) == 0 {
 		note = strings.Trim(strings.Join([]string{storeNote, feedNote}, " / "), " / ")
 	}
-	return intradayUnavailableJSON(c, fiber.Map{
+	payload := renderChartSeries(out, fiber.Map{
 		"source":  source,
 		"market":  "us",
 		"venue":   "us",
@@ -557,43 +551,16 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		"feed_unlabeled_bars":       unlabeled,
 		"provider_correction_rows":  len(providerCorrection),
 		"provider_correction_error": correctionError,
-		"current_bar_state": func() string {
-			if current != nil {
-				return "present"
-			}
-			return "missing_retryable"
-		}(),
-		"current_bar_ts": func() any {
-			if current != nil {
-				return current.Ts
-			}
-			return nil
-		}(),
-		"current_bar_source": func() any {
-			if current != nil {
-				return current.Source
-			}
-			return nil
-		}(),
-		"current_bar_finality": func() any {
-			if current != nil {
-				return current.Finality
-			}
-			return nil
-		}(),
-		"current_bar_capture_coverage": func() any {
-			if current != nil {
-				return current.CaptureCoverage
-			}
-			return nil
-		}(),
 		// Provider correction-end proof is not available on this composite
 		// feed/store response. Display finality above must not be reused as proof.
 		"provider_finality":    "unknown",
 		"provider_captured_at": nil,
 		"note":                 note,
-		"candles":              out,
-	})
+	}, chartSeriesView{})
+	for key, value := range minuteCurrentFields(current) {
+		payload[key] = value
+	}
+	return intradayUnavailableJSON(c, payload)
 }
 
 func marketMinuteCandles(d *Deps) fiber.Handler {
@@ -628,7 +595,7 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		feedVenue := ""
 		feedOverlay := false
 		applyCurrentMinuteFacts(&facts, out)
-		payload := fiber.Map{
+		payload := renderChartSeries(out, fiber.Map{
 			"stock_code": code,
 			"source":     source,
 			"venue":      venue,
@@ -639,14 +606,10 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 			"feed_overlay": feedOverlay,
 			// 일봉과 **같은 모양**이라야 프론트가 한 가지 규칙으로 읽는다
 			// (market_daily_live.go 의 계약 주석 참조).
-			"error":   fetchError,
-			"candles": out,
-		}
+		}, chartSeriesView{Facts: &facts, FactsJSON: seriesFactsJSON, Failure: &fetchError})
 		if facts.MinuteDisplay != nil {
 			payload["minute_display"] = facts.MinuteDisplay
 		}
-		seriesFactsJSON(facts, payload)
-		chartSeriesEmptyFailure(payload, len(out), fetchError)
 		c.Status(chartSeriesHTTPStatus(fetchError, facts.EmptyKind))
 		return intradayJSON(c, payload)
 	}

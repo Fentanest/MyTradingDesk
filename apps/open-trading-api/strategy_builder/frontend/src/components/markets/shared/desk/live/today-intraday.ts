@@ -3,8 +3,26 @@
  * a substitute for a newly failed/empty today response. A later response must
  * not postpone the earliest server midnight learned across request intervals. */
 import { todayActualStart, type TodayMinuteResponse } from "../../../../../lib/api/today-minute";
-import type { DeskIntraday, DeskIntradayPoint } from "../types";
+import type { DeskCandle, DeskIntraday, DeskIntradayPoint } from "../types";
 import type { DeskDomainPatch } from "./types";
+
+/** Wire/calendar adapters supply labels and intervals; both markets use the
+ * same point/gap assembly. Unconfirmed observations never bridge a line. */
+export function projectTodayPoints(rows: {
+  bar: DeskCandle; label: string; plotTs: number; tsEnd?: number;
+  continuityEnd?: number; gapBefore?: boolean;
+  metadata?: Pick<DeskIntradayPoint, "stale" | "sourceAcquiredAt" | "marketSession" | "attribution" | "attributionReason">;
+}[]): DeskIntradayPoint[] {
+  return rows.map((row, index) => {
+    const previous = rows[index - 1];
+    return {...row.metadata, t: row.label, value: row.bar.close, volume: row.bar.volume,
+      open: row.bar.open, high: row.bar.high, low: row.bar.low,
+      ts: row.bar.time, plotTs: row.plotTs, tsEnd: row.tsEnd,
+      gapBefore: !!row.gapBefore || row.metadata?.attribution === "unconfirmed" || previous?.metadata?.attribution === "unconfirmed"
+        || (previous?.continuityEnd != null && previous.continuityEnd < row.bar.time),
+    };
+  });
+}
 
 export function resetTodayIntraday(previous?: Partial<DeskIntraday>): Partial<DeskIntraday> {
   return {...previous, points: [], vwap: null, prevClose: null, today: null};

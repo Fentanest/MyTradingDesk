@@ -812,7 +812,7 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 	provenance, reported := overseasChartProvenance(res)
 	// 스토어가 덮은 구간. 코어엔진은 스토어를 안 썼을 때 JSON `null` 을 보낸다.
 	storeCoverage := overseasChartObjectOrEmpty(res.StoreCoverage)
-	payload := fiber.Map{
+	fields := fiber.Map{
 		// 원문 출처 문자열. 코어엔진이 스토어 레그를 붙이면 여기가
 		// "store"/"store+ls_g3203" 등으로 바뀌고, 게이트웨이는 그걸 **그대로**
 		// 흘린다(정규화된 분류는 아래 provenance.kind).
@@ -865,7 +865,6 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 		"truncated_reason": res.TruncatedReason,
 		"stale":            res.Stale,
 		"local_date_basis": res.LocalDateBasis,
-		"count":            len(candles),
 		"total_count":      res.TotalCount,
 		"error":            res.Error,
 		// 출처 고지 — "이 구간이 어디서 왔는지" 사용자가 알 수 있어야 한다.
@@ -879,9 +878,8 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 		// 이걸 삼키면 화면이 "어제까지만 그려진 차트"를 정상으로 읽는다 —
 		// 전체 실패(`error`)와 부분 실패는 다른 사실이고 다르게 보여야 한다.
 		"live_error": res.LiveError,
-		"candles":    candles,
 	}
-	chartSeriesFactsJSON(ChartSeriesFacts{
+	facts := ChartSeriesFacts{
 		Intraday:             res.Intraday,
 		PersistenceCoverage:  res.PersistenceCoverage,
 		EmptyReason:          res.EmptyReason,
@@ -904,7 +902,8 @@ func renderOverseasChartPayload(res *overseasChartEngineResponse) fiber.Map {
 		ProviderCapturedAt:   res.ProviderCapturedAt,
 		PeriodSeed:           res.PeriodSeed,
 		CurrentBarCoverage:   res.CurrentBarCoverage,
-	}, payload)
+	}
+	payload := renderChartSeries(candles, fields, chartSeriesView{Facts: &facts, FactsJSON: chartSeriesFactsJSON, Count: true})
 	if reported {
 		store, live := 0, 0
 		if res.StoreRows != nil {

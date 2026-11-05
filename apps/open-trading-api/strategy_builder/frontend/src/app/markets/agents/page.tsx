@@ -73,7 +73,7 @@ import {
   toneBadge,
   type StatusTone,
 } from "./agents-display";
-import { createNameLookups, lookupAgentTicker, type AgentTickerLookup } from "./ticker-names";
+import { createNameLookups, lookupAgentTicker, agentTickerRegistrationError, type AgentTickerLookup } from "./ticker-names";
 import { isUncertainFailure, newRequestId, pendingSubmits, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
 import { PendingChoiceDialog, type PendingChoice } from "./PendingChoiceDialog";
 import styles from "./agents.module.css";
@@ -494,7 +494,7 @@ export default function AgentsBoardPage() {
       failForm("모델과 출력 언어를 입력하세요.");
       return;
     }
-    // 국장 종목은 마스터의 시장으로 접미사(.KS/.KQ)를 붙인다. 확인하지 못한 코드는 보내지 않는다.
+    // 두 시장 모두 종목 확인에 성공한 값만 등록한다.
     let ticker = parsed.kind === "kr" ? (parsed.suffix ? `${parsed.code}.${parsed.suffix}` : parsed.code) : parsed.symbol;
     let display = parsed.kind === "kr" ? parsed.code : parsed.symbol;
     const check = await checkTicker(form.ticker);
@@ -503,8 +503,8 @@ export default function AgentsBoardPage() {
     if (check?.status === "found") {
       ticker = check.ticker;
       display = `${check.name} (${display})`;
-    } else if (parsed.kind === "kr" && !(check?.status === "failed" && parsed.suffix)) {
-      failForm(check?.status === "not_found" ? "국내 종목코드를 찾지 못했습니다. 코드를 확인하세요." : "종목을 확인하지 못했습니다. 잠시 후 다시 시도하세요.");
+    } else {
+      failForm(agentTickerRegistrationError(check)!);
       return;
     }
     const payload: TradingAgentsCreateRunRequest = {
@@ -697,9 +697,7 @@ export default function AgentsBoardPage() {
       return { text: [result.name, agentTickerCode(form.ticker), result.market].filter(Boolean).join(" · "), danger: false };
     }
     if (result.status === "failed") return { text: "종목 확인 실패 — 분석 시작 때 다시 확인합니다.", danger: true };
-    return parseAgentTicker(form.ticker)?.kind === "kr"
-      ? { text: "국내 종목코드를 찾지 못했습니다.", danger: true }
-      : { text: "종목 이름을 찾지 못했습니다. 입력한 기호 그대로 분석합니다.", danger: false };
+    return { text: agentTickerRegistrationError(result)!, danger: true };
   })();
 
   return (

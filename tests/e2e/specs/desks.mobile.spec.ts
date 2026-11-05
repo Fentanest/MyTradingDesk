@@ -3,6 +3,8 @@ import { brokerCapabilities } from "../support/broker-capabilities.generated";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/n13-offline";
 
+test.use({ serviceWorkers: "block", video: "off", launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
+
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 
 async function expectNoPageOverflow(page: Page) {
@@ -206,7 +208,10 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
     await expectNoPageOverflow(page);
   });
 
-  test("모바일 분봉 첫 요청은 3,000봉 상한을 고정한다", async ({ page }) => {
+  test("모바일 분봉 첫 요청은 데스크톱과 같은 20,000봉 깊이를 유지한다", async ({ page }) => {
+    await page.route("**/auth/status", route => new URL(route.request().url()).pathname === "/auth/status"
+      ? route.fulfill({ json: { configured: true, authenticated: true, time_anchor: { anchor_id: "a".repeat(32), server_ms: Date.now() } } }) : route.fallback());
+    await page.route("**/api/markets/realtime/minute-candles/cancel", route => route.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
     const minuteRequests: string[] = [];
     page.on("request", (request) => {
       if (
@@ -224,7 +229,7 @@ test.describe("정식 데스크 모바일 전용 셸", () => {
     );
     await page.locator('[data-desk-timeframe-option="1m"]').click();
     const request = await requestPromise;
-    expect(new URL(request.url()).searchParams.get("limit")).toBe("3000");
+    expect(new URL(request.url()).searchParams.get("limit")).toBe("20000");
     await page.waitForTimeout(300);
     const beforeResize = minuteRequests.length;
     await page.setViewportSize({ width: 901, height: 412 });

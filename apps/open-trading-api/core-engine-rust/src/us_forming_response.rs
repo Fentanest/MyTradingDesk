@@ -37,13 +37,7 @@ pub(crate) struct FormingRequest {
     /// UC-4 renewal (`RENEW_TOKEN`): reuse only, never fetch.
     pub renew: bool,
 }
-#[derive(Default)]
-struct Preserved {
-    identity: String,
-    issued: u64,
-    value: Option<Value>,
-}
-static PRESERVED: LazyLock<Mutex<HashMap<String, Preserved>>> =
+static PRESERVED: LazyLock<Mutex<HashMap<String, crate::chart_view::RetainedView<Value>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 type SourceSlot = Arc<tokio::sync::Mutex<Option<crate::ls_rest::OverseasChartFetch>>>;
 static SOURCES: LazyLock<Mutex<HashMap<String, SourceSlot>>> =
@@ -64,40 +58,19 @@ fn issue(key: &str, identity: &str, generation: u64) {
     if map.len() > 1024 {
         map.clear();
     }
-    let p = map.entry(key.into()).or_default();
-    if generation > p.issued {
-        if p.identity != identity {
-            p.value = None;
-        }
-        p.identity = identity.into();
-        p.issued = generation;
-    }
+    map.entry(key.into()).or_default().issue(identity, generation);
 }
 fn retain(key: &str, identity: &str, generation: u64, value: Option<Value>) -> bool {
     let mut map = PRESERVED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(p) = map.get_mut(key) else {
         return false;
     };
-    if p.identity != identity || p.issued != generation {
-        return false;
-    }
-    // UC-4 N-2: an API error, a budget refusal or an incomplete walk is not a
-    // new observation. It never erases the last observed prefix (F-4 value);
-    // only a newer complete prefix replaces it, and `issue` drops it when the
-    // identity (session instance) changes.
-    if value.is_some() {
-        p.value = value;
-    }
-    true
+    p.retain(identity, generation, value)
 }
 fn paused(key: &str, identity: &str, generation: u64, before: i64) -> Option<Value> {
     let map = PRESERVED.lock().unwrap_or_else(|e| e.into_inner());
     let p = map.get(key)?;
-    if p.identity != identity || p.issued != generation {
-        return None;
-    }
-    p.value
-        .clone()
+    p.current(identity, generation).cloned()
         .filter(|v| v["window_end"].as_i64().is_some_and(|t| t <= before))
 }
 fn supply_block(source: &str, pause: Option<&SupplyWindow>) -> Value {
@@ -318,11 +291,10 @@ async fn attach_context(
     block["valid_until"] = json!(session.valid_until.min(as_of + 30));
     block["retry_at"] = block["valid_until"].clone();
     if c.window.complete {
-        let rows: Vec<_> = f
-            .candles
-            .iter()
-            .filter(|r| r.ts >= c.window.window_start && r.ts < c.window.window_end)
-            .collect();
+        let view = crate::chart_view::project(&f.candles,
+            |r| r.ts >= c.window.window_start && r.ts < c.window.window_end,
+            |_| false, usize::MAX);
+        let rows = view.rows;
         if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
             block["forming_bar"] = json!(DisplayOhlcv {
                 time: session.display_time.unwrap_or(0),

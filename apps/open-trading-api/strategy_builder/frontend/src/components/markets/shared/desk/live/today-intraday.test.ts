@@ -1,3 +1,4 @@
+import { domainScopeSession, KR_RULES, US_RULES } from "./market-rules";
 /** U11 actual Go wire, producer-required fields and independent epoch geometry.
  * No broker or browser-clock authority. Retained history and US remain separate. */
 import assert from "node:assert/strict";
@@ -130,8 +131,8 @@ test("N13 U11 actual hook runner drops midnight and stale context replies",async
  const timers=new Map<number,()=>void>();let timer=0;
  const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
  const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
- const create=new Function("useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout",js+";return runDomain;");
- const runner=create((f:unknown)=>f,{market:"kr",rules:{intradayTodayMode:true},intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
+ const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout",js+";return runDomain;");
+ const runner=create(domainScopeSession, (f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
   {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout);
  const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
  const packet=(asOf:string,tradingDate:string)=>({overlay:{intraday:{today:{asOf,tradingDate}}}});

@@ -1,18 +1,17 @@
 "use client";
 
-import { watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage } from "./workspace-display";
+import { watchBotErrorMessage, watchBotStrategyName, watchBotFormMessage } from "./workspace-display";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Loader2, Play, Search, Trash2 } from "@/generated/frontend-shared/ui/icons";
 import { useExecutionBroker } from "@/hooks";
 import { useStrategyExecutor } from "@/hooks/useStrategyExecutor";
-import { executeStrategy, getStrategyTemplate, searchSymbols } from "@/lib/api";
+import { executeStrategy, getStrategyTemplate } from "@/lib/api";
 import { parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
 import { movingAverageValidationErrors } from "../../../lib/builder/movingAverageValidation";
 import { movingAverageRuntimeParamLimits } from "../../../lib/builder/yamlImporter";
 import { watchBotDailyBarContext, watchBotDailyBarHint, type WatchBotDailyBarObservation } from "./daily-bar-context";
 import { getExecutionProviders } from "@/lib/api/execution";
-import { searchOverseasWatchlistEntries } from "@/lib/api/overseas-market";
 import type { ExecutionFillKind } from "@/lib/api/execution";
 import { LIVE_ONLY_SIMULATION_BLOCK_REASON } from "@/lib/builder/runtimeSupport";
 import { buildWatchBotJobRequest } from "@/lib/watch-bot/job-payload";
@@ -34,7 +33,7 @@ import type {
   StrategyInfo,
   StrategyTimeframe,
 } from "@/types/signal";
-import type { Symbol } from "@/types/symbols";
+import { searchDeskSymbols, mergeSearchResults, type DeskSymbolSearch } from "@/lib/api/desk-symbols";
 import type {
   UpsertWatchBotJobRequest,
   WatchBotEffectivePolicy,
@@ -205,56 +204,23 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
         return;
       }
       setLoading(true);
-      void Promise.all([
-        searchSymbols(trimmed, 8).then((response) => ({ items: response.items, warning: ((notice) => notice ? `국장 ${notice}` : null)(watchBotSearchNotice(response)) }))
-          .catch(() => ({ items: [] as Symbol[], warning: "국장 조회 실패 · 일부 결과만 표시" as string | null })),
-        searchOverseasWatchlistEntries(trimmed),
-      ])
-        .then(async ([domestic, overseas]) => {
-          if (searchVersion.current !== version) return;
-          const combined = new Map<string, WatchBotSearchResult>();
-          domestic.items.forEach((item) => combined.set(item.code.toUpperCase(), item));
-          overseas.entries.slice(0, 8).forEach((item) => {
-            const code = item.symbol.toUpperCase();
-            if (!combined.has(code)) {
-              combined.set(code, {
-                code,
-                name: item.name || code,
-                exchange: item.exchange,
-                exchange_name: item.exchange,
-              });
-            }
-          });
-          setResults([...combined.values()].slice(0, 12));
-          setSearchNotice([domestic.warning, watchBotSearchNotice(overseas)].filter(Boolean).join(" · ") || null);
-          if (overseas.partial) {
-            try {
-              const retried = await searchOverseasWatchlistEntries(trimmed);
-              if (searchVersion.current !== version) return;
-              const refreshed = new Map<string, WatchBotSearchResult>();
-              domestic.items.forEach((item) => refreshed.set(item.code.toUpperCase(), item));
-              retried.entries.slice(0, 8).forEach((item) => {
-                const code = item.symbol.toUpperCase();
-                if (!refreshed.has(code)) refreshed.set(code, {
-                  code, name: item.name || code, exchange: item.exchange, exchange_name: item.exchange,
-                });
-              });
-              setResults([...refreshed.values()].slice(0, 12));
-              setSearchNotice([domestic.warning, watchBotSearchNotice(retried)].filter(Boolean).join(" · ") || null);
-            } catch {
-              if (searchVersion.current === version) setSearchNotice("종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
-            }
-          }
-        })
-        .catch(() => {
-          if (searchVersion.current === version) {
-            setResults([]);
-            setSearchNotice("종목 목록을 불러오지 못했습니다 — 일부 결과만 표시");
-          }
-        })
-        .finally(() => {
-          if (searchVersion.current === version) setLoading(false);
-        });
+      const responses: DeskSymbolSearch[] = [{ items: [] }, { items: [] }];
+      const received = new Set<number>();
+      const publish = () => {
+        if (searchVersion.current !== version) return;
+        setResults(mergeSearchResults(responses));
+        if (received.size === 2) setLoading(false);
+        setSearchNotice(responses.some(result => result.partial || result.warning)
+          ? "일부 결과만 표시" : responses.some(result => result.stale) ? "이전 목록" : null);
+      };
+      void Promise.all((["kr", "us"] as const).map((market, index) =>
+        searchDeskSymbols(market, trimmed, 8, {
+          isCancelled: () => searchVersion.current !== version,
+          onResult: result => { received.add(index); responses[index] = result; publish(); },
+        }).catch(() => { received.add(index); responses[index] = { items: [], partial: true }; publish(); }),
+      )).finally(() => {
+        if (searchVersion.current === version) setLoading(false);
+      });
     }, trimmed ? 180 : 0);
     return () => {
       window.clearTimeout(timer);

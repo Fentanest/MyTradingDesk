@@ -139,7 +139,7 @@ def test_mobile_specs_cover_navigation_layout_and_overflow_contracts():
     assert '"주간거래", "프리마켓", "정규장", "애프터마켓"' not in desks
     assert normalize_source('locator("[data-desk-chart-viewport]")', language="ts") in normalize_source(desks, language="ts")
     assert "toBeGreaterThanOrEqual(300)" in desks
-    assert 'toBe("3000")' in desks
+    assert 'toBe("20000")' in desks
     assert "setViewportSize" in desks
     assert "beforeResize" in desks
     assert "expectNoPageOverflow" in desks

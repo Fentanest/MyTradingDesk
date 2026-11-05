@@ -5,6 +5,8 @@ import type { MarketId } from "../types";
 import { clearSessionEvidence } from "./intraday-evidence";
 import type {
   DeskLiveAxis,
+  DeskLiveDomain,
+  DeskLiveContext,
   DeskLiveOverlay,
   DeskLiveSession,
   DeskMarketRules,
@@ -101,6 +103,7 @@ export const KR_RULES: DeskMarketRules = {
   historySession: sameSession,
   candleSession: krCandleSession,
   resetOverlayOnSessionChange: resetKrOverlay,
+  sessionDomains: ["quote", "hero", "orderbook", "intraday", "technical", "flow"],
   intradayTodayMode: true,
   tickGenerationSource: "none",
   requiresSessionAuthority: false,
@@ -123,6 +126,7 @@ export const US_RULES: DeskMarketRules = {
   historySession: usHistorySession,
   candleSession: usCandleSession,
   resetOverlayOnSessionChange: resetUsOverlay,
+  sessionDomains: ["quote", "hero", "orderbook"],
   intradayTodayMode: false,
   tickGenerationSource: "deskChart",
   requiresSessionAuthority: true,
@@ -132,4 +136,10 @@ export const US_RULES: DeskMarketRules = {
 
 export function marketRulesFor(market: MarketId): DeskMarketRules {
   return market === "kr" ? KR_RULES : US_RULES;
+}
+
+/** The domain's actual data scope, independent of its provider or viewport. */
+export function domainScopeSession(rules: DeskMarketRules, domain: DeskLiveDomain, context: DeskLiveContext): string {
+  if (domain === "candles") return rules.candleSession(context.session, context.timeframe);
+  return rules.sessionDomains.includes(domain) ? context.session : "all";
 }

@@ -68,6 +68,7 @@ import {
   DeskQuoteTiles,
   DeskTape,
   DeskWatchlistSidebar,
+  DeskRetryButton,
   deskDirClass,
 } from "./DeskPanels";
 import { DeskChartPanel } from "./DeskChartPanel";
@@ -206,7 +207,7 @@ export default function DeskPage({
   const entryComplete = deskEntryReady(controller.entry);
   const reportEntryDisplay = controller.reportEntryDisplay;
   useEffect(() => {
-    if (P.id !== "kr" || entryComplete) return;
+    if (entryComplete) return;
     const root = displayRef.current;
     if (!root) return;
     let frame: number | null = null;
@@ -545,12 +546,7 @@ export default function DeskPage({
               {t.label}
             </button>
           ))}
-          {P.id === "us" && (["candles", "intraday", "technical", "stockInfo", "news", "community", "account"] as const)
-            .some(domain => slot(domain).phase === "failed") ? (
-            <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={handleBrokerChange}>
-              다시 불러오기
-            </button>
-          ) : null}
+          <DeskRetryButton available={controller.retryAvailable} onRetry={handleBrokerChange} />
           {/* 호가 메타는 탭 줄의 남는 가로 공간에 — 우측 레일 호가 카드에서
               빼서 사다리(10호가)가 세로로 더 길게 보이게 한다. 좁은 화면에서는
               spacer 가 0 으로 줄며 스트립이 다음 줄로 wrap 된다. */}

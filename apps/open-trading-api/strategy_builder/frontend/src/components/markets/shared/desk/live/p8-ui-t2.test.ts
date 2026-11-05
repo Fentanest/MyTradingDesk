@@ -1,3 +1,4 @@
+import { domainScopeSession, KR_RULES, US_RULES } from "./market-rules";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -7,17 +8,17 @@ import { withDeskRequestTimeout, deskDomainTimeoutMs } from "./request-timeout";
 import { toLastKnownQuoteSnapshot } from "./stream";
 import type { LastKnownPriceQuote } from "@/lib/api/market";
 
-function runnerHarness() {
+function runnerHarness(market: "kr" | "us" = "us") {
  const source = readFileSync(new URL("./useDeskLiveData.ts", import.meta.url), "utf8");
  const start = source.indexOf("  const runDomain = useCallback(");
  const end = source.indexOf("\n  // 정식 경로", start);
  const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
- const create = new Function("useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "deskDomainTimeoutMs", "withDeskRequestTimeout", "requestScope", js + ";return runDomain;");
+ const create = new Function("domainScopeSession", "useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "deskDomainTimeoutMs", "withDeskRequestTimeout", "requestScope", js + ";return runDomain;");
  let context = { code: "AAPL", session: "", timeframe: "D" };
  const applied: string[] = [], failed: string[] = [];
  const browser = { setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {} };
  const doc = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
- const run = create((f: unknown) => f, { market: "us", rules: { intradayTodayMode: false }, intervals: {} },
+ const run = create(domainScopeSession, (f: unknown) => f, { market, rules: market === "kr" ? KR_RULES : US_RULES, intervals: {} },
   (domain: string) => applied.push(domain), (domain: string) => failed.push(domain), () => ({ ...context }), class {}, responseStillCurrent, performance, browser, doc, "hidden",
   deskDomainTimeoutMs, (signal: AbortSignal, request: (signal: AbortSignal) => Promise<unknown>) => withDeskRequestTimeout(signal, request, 15),
   { get current() { return { identity: context.code, session: context.session, chartIdentity: context.timeframe, executionIdentity: "fixture" }; } });
@@ -25,8 +26,8 @@ function runnerHarness() {
 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
-test("P8 T2 actual runner accepts US independent replies across initial authority arrival, still rejects wrong-session quotes", async () => {
- const h = runnerHarness();
+for (const market of ["kr", "us"] as const) test(`${market} actual runner accepts independent replies and rejects old session domains`, async () => {
+ const h = runnerHarness(market);
  for (const domain of ["stockInfo", "news", "community", "account", "intraday", "technical", "quote"]) {
   h.setContext({ code: "AAPL", session: "", timeframe: "D" });
   let resolve!: (value: unknown) => void;
@@ -34,7 +35,7 @@ test("P8 T2 actual runner accepts US independent replies across initial authorit
   h.setContext({ code: "AAPL", session: "daytime", timeframe: "D" });
   resolve({ overlay: {} }); await flush(); cleanup();
  }
- assert.deepEqual(h.applied, ["stockInfo", "news", "community", "account", "intraday", "technical"]);
+ assert.deepEqual(h.applied, market === "us" ? ["stockInfo", "news", "community", "account", "intraday", "technical"] : ["stockInfo", "news", "community", "account"]);
  assert.deepEqual(h.failed, []);
 });
 

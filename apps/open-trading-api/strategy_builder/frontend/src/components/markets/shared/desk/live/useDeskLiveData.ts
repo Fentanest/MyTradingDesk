@@ -56,7 +56,7 @@ import { domainEvidencePatch } from "./intraday-evidence";
 import { TodayResponseFence, resetTodayIntraday } from "./today-intraday";
 import { useAuth, useExecutionBroker } from "@/hooks";
 import { chartTicksForBatch } from "./chart-tick-batch";
-import type { ViewportMode } from "@/hooks/useViewportMode";
+import { domainScopeSession } from "./market-rules";
 import {
   MINUTE_CANDLES_DEEP_LIMIT,
   fetchRealtimeFeedStatus,
@@ -113,7 +113,6 @@ import {
 } from "./types";
 
 const MISSING_DOMAIN_NOTE = "이 시장은 지원하지 않습니다";
-const MOBILE_MINUTE_CANDLE_LIMIT = 3_000;
 
 /**
  * 스트림 "살아 있음" 판정 창(ms). 이보다 최근에 프레임을 받았으면 폴을 쉰다.
@@ -406,7 +405,6 @@ export function useDeskLiveData({
   tab = "chart",
   entryVisible = true,
   minuteIntentAt,
-  viewportMode,
   usAuthority,
 }: {
   market: MarketId;
@@ -418,7 +416,6 @@ export function useDeskLiveData({
   tab?: string;
   entryVisible?: boolean;
   minuteIntentAt?: number;
-  viewportMode: ViewportMode;
   usAuthority?: Readonly<SessionAuthority>;
 }): {
   entry: DeskEntryState;
@@ -469,15 +466,6 @@ export function useDeskLiveData({
   );
   const intradayHistoryRequestRef = useRef(0);
   const intradayHistoryContextRef = useRef("");
-  // 서버 스냅샷은 desktop이라 hydration 직후 값으로 고정하면 모바일도 2만 봉이
-  // 된다. 뷰포트 ref를 먼저 갱신하고, 빈 초기 code가 실제 종목으로 확정된 첫
-  // 네트워크 문맥에서 한 번만 상한을 잠근다. 이후 회전·리사이즈는 재조회하지 않는다.
-  const viewportModeRef = useRef(viewportMode);
-  const candleLimitRef = useRef<number | null>(null);
-  useEffect(() => {
-    viewportModeRef.current = viewportMode;
-  }, [viewportMode]);
-
   // 시장/종목 전환·토글 오프 시 렌더 중 상태 리셋(파생 상태 리셋 패턴 —
   // 직전 identity 를 state 로 비교). 이전 종목의 라이브 조각이 새 화면에
   // 섞여 보이는 프레임을 없앤다.
@@ -625,12 +613,6 @@ export function useDeskLiveData({
   const consumedMinuteIntent=useRef<number | undefined>(undefined);
   const makeCtx = useCallback(
     (): DeskLiveContext => {
-      if (code && candleLimitRef.current === null) {
-        candleLimitRef.current =
-          viewportModeRef.current === "mobile"
-            ? MOBILE_MINUTE_CANDLE_LIMIT
-            : MINUTE_CANDLES_DEEP_LIMIT;
-      }
       return {
         code,
         exchange,
@@ -639,7 +621,7 @@ export function useDeskLiveData({
         // The gateway bounds this first 60m read to one open date. Older
         // dates remain on DeskChartPanel's existing explicit-to history path.
         candleLimit: planChartRequest({ market, timeframe: timeframeRef.current,
-          limit: candleLimitRef.current ?? MINUTE_CANDLES_DEEP_LIMIT }).limit,
+          limit: MINUTE_CANDLES_DEEP_LIMIT }).limit,
         ...(usAuthorityRef.current ? { usAuthority: usAuthorityRef.current } : {}),
       };
     },
@@ -698,7 +680,7 @@ export function useDeskLiveData({
   }, [code]);
 
   const apply = useCallback((domain: DeskLiveDomain, patch: DeskDomainPatch) => {
-    if (adapter.market === "kr" && (domain === "candles" || domain === "quote"))
+    if (domain === "candles" || domain === "quote")
       setEntry(prev => settleDeskEntry(prev, domain, patch));
     if (domain === "candles" && patch.retainOverlay) {
       setStatus((prev) => ({ ...prev, candles: {
@@ -785,7 +767,7 @@ export function useDeskLiveData({
   }, [code, adapter.market]);
 
   const fail = useCallback((domain: DeskLiveDomain, error: unknown) => {
-    if (adapter.market === "kr" && (domain === "candles" || domain === "quote"))
+    if (domain === "candles" || domain === "quote")
       setEntry(prev => settleDeskEntry(prev, domain));
     // WS 통보 한 건이 뒤따라도 전체 REST 조회의 실패를 동기화 성공으로 바꾸지 않는다.
     if (domain === "orders") setOverlay((prev) => ({
@@ -895,22 +877,14 @@ export function useDeskLiveData({
       const scope = requestScope.current;
       const scopeCurrent = () => {
         const current = requestScope.current;
-        const sessionScoped = (adapter.market === "kr"
-          ? ["quote", "hero", "orderbook", "intraday", "technical", "flow"]
-          : ["quote", "hero", "orderbook"]).includes(domain);
+        const sessionScoped = adapter.rules.sessionDomains.includes(domain);
         return scope.identity === current.identity &&
           (domain !== "flow" || adapter.market !== "kr" || (scope.flowActive && current.flowActive)) &&
           (!sessionScoped || scope.session === current.session) &&
           (domain !== "candles" || scope.chartIdentity === current.chartIdentity) &&
           (!(domain === "account" || domain === "orders") || scope.executionIdentity === current.executionIdentity);
       };
-      // US authority arrives after the first requests. Only session-sensitive
-      // domains restart on that change; discarding company/account/all-session
-      // history responses here left their initial slots pending indefinitely.
-      const responseSession = (context: DeskLiveContext) => adapter.market === "us" &&
-        (!(["quote", "hero", "orderbook", "candles"] as string[]).includes(domain) ||
-          (domain === "candles" && context.timeframe !== "D"))
-        ? "all" : context.session;
+      const responseSession = (context: DeskLiveContext) => domainScopeSession(adapter.rules, domain, context);
       const run = async (force = false, trigger: "initial" | "interval" | "visibility" | "renew" = "initial") => {
         if (cancelled || backfillStopped) return;
         if (document.visibilityState === HIDDEN_VISIBILITY_STATE) {
@@ -1105,13 +1079,13 @@ export function useDeskLiveData({
   const flowReady = ready && flowActive;
   // The selected today panel owns an independent read. A hidden chart cannot
   // acknowledge display while this tab is open; waiting for it strands loading.
-  const intradayReady = ready && (market !== "kr" || (entryVisible && pageVisible &&
-    (tab === "intraday" || (entry.context === entryContext && deskEntryReady(entry)))));
+  const intradayReady = ready && entryVisible && pageVisible &&
+    (tab === "intraday" || (entry.context === entryContext && deskEntryReady(entry)));
 
   // Bound the initial prerequisites, including a successful response not adopted by the display.
   // Polls and display acknowledgements must not restart this selection's 20-second clock.
   useEffect(() => {
-    if (market !== "kr" || !ready || !entryVisible) return;
+    if (!ready || !entryVisible) return;
     const key = entry.key;
     const timer = window.setTimeout(() => {
       const current = entryRef.current;
@@ -1146,7 +1120,7 @@ export function useDeskLiveData({
         if (domain === "candles" && next[domain].loading) continue;
         // 체결은 HTTP 조회가 아닌 이벤트 대기다. 장후·무거래의 침묵은 실패가
         // 아니며, 실제 연결 장애는 handleQuoteDown이 별도로 반영한다.
-        if (domain === "tape" || (market === "kr" && (domain === "flow" || domain === "intraday"))) continue;
+        if (domain === "tape" || domain === "flow" || domain === "intraday") continue;
         if (deskDomainTimeoutMs(market, domain) === limit && next[domain].origin !== "live" && !next[domain].error) {
           // 이 화면은 웹 로그인 뒤에만 열린다. 여기의 미인증은 증권사 인증이다.
           next[domain] = { origin: "sample", error: domain === "account" && !authenticated
@@ -1690,7 +1664,7 @@ export function useDeskLiveData({
   useEffect(() => {
     if (!intradayReady) return;
     return runDomain("intraday", adapter.fetchIntraday);
-  }, [intradayReady, historySession, adapter, runDomain, market === "kr" ? entry.key : null]);
+  }, [intradayReady, historySession, adapter, runDomain, entry.key]);
 
   // ── 저장 기록 lazy 조회 ──────────────────────────────────────────────
   // 최초에는 date 없이 1콜해 날짜 목록+최신 계열을 함께 받고, 이후 날짜는 사용자가

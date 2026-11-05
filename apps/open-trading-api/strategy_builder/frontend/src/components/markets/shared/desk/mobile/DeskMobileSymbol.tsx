@@ -23,7 +23,7 @@ import {
 import { DeskFinancialsPanel } from "../DeskFinancialsPanel";
 import { DeskFlowPanel } from "../DeskFlowPanel";
 import { DeskPanelBoundary } from "../DeskPanelBoundary";
-import { DeskOrderBook, DeskOrderbookMetaStrip, DeskTape, deskDirClass } from "../DeskPanels";
+import { DeskRetryButton, DeskOrderBook, DeskOrderbookMetaStrip, DeskTape, deskDirClass } from "../DeskPanels";
 import type { DeskMobileTab, DeskMobileTabId } from "../types";
 import type { DeskController } from "../useDeskController";
 import { DeskMobileTabs } from "./DeskMobileTabs";
@@ -227,6 +227,7 @@ export function DeskMobileSymbol({
           </div>
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
             {positionPending ? <span className="ds-mobile-position-chip">보유 확인 중</span> : position ? <span className="ds-mobile-position-chip">보유 {P.qty(position.qty)}주 · <strong className={deskDirClass(position.pnl)}>{position.pnlRate === null ? "—" : `${position.pnlRate > 0 ? "+" : ""}${position.pnlRate.toFixed(2)}%`}</strong></span> : <span className="ds-mobile-position-chip">미보유</span>}
+            <DeskRetryButton available={controller.retryAvailable} onRetry={controller.handleBrokerChange} />
             {P.id === "kr" ? <MarketStatusBanner alerts={marketAlerts} /> : null}
           </div>
         </header>

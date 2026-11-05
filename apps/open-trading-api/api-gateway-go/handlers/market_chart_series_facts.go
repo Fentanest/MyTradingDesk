@@ -94,3 +94,57 @@ func chartSeriesFactsJSON(f ChartSeriesFacts, out fiber.Map) {
 	}
 	out["current_bar_capture_coverage"] = f.CurrentBarCoverage
 }
+
+// chartSeriesView is wire-shape input, not acquisition policy. In particular,
+// current-row authority and persistence coverage arrive as independent facts.
+type chartSeriesView struct {
+	Facts     *ChartSeriesFacts
+	FactsJSON func(ChartSeriesFacts, fiber.Map)
+	Failure   *string
+	Count     bool
+}
+
+// All chart routes assemble the decoded rows through this projection. Legacy
+// key presence/nullability is explicit; no authority is inferred from count.
+func renderChartSeries[T any](rows []T, fields fiber.Map, view chartSeriesView) fiber.Map {
+	if rows == nil {
+		rows = []T{}
+	}
+	fields["candles"] = rows
+	if view.Count {
+		fields["count"] = len(rows)
+	}
+	if view.Facts != nil {
+		view.FactsJSON(*view.Facts, fields)
+	}
+	if view.Failure != nil {
+		fields["error"] = *view.Failure
+		chartSeriesEmptyFailure(fields, len(rows), *view.Failure)
+	}
+	return fields
+}
+
+// The decoder supplies the current-row predicate. A provisional historical
+// row is never current merely because it is the last row in the response.
+func chartCurrentRow[T any](rows []T, current func(T) bool) *T {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if current(rows[i]) {
+			row := rows[i]
+			return &row
+		}
+	}
+	return nil
+}
+
+func minuteCurrentFields(current *minuteOutCandle) fiber.Map {
+	out := fiber.Map{"current_bar_state": "missing_retryable", "current_bar_ts": nil,
+		"current_bar_source": nil, "current_bar_finality": nil, "current_bar_capture_coverage": nil}
+	if current != nil {
+		out["current_bar_state"] = "present"
+		out["current_bar_ts"] = current.Ts
+		out["current_bar_source"] = current.Source
+		out["current_bar_finality"] = current.Finality
+		out["current_bar_capture_coverage"] = current.CaptureCoverage
+	}
+	return out
+}

@@ -1,6 +1,6 @@
-import { buildTodaySeriesPatch } from "./today-intraday";
+import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { sharedKrDailyRequest } from "./kr-daily-request";
-import { HistoryBackfillPending } from "./history-backfill";
+import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "@/lib/api/market";
 import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
 import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
@@ -77,7 +77,7 @@ import {
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
 } from "@/lib/markets/shared/desk-format";
-import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartIndicators, projectMinuteDisplay } from "./chart-projection";
+import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartIndicators, projectChartView, chartViewState } from "./chart-projection";
 import {
   emptySeriesNote,
   seriesAxisLabel,
@@ -463,22 +463,13 @@ async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 
 /* ── 캔들 (분봉=캔들스토어+LS 병합, 일봉=DB 캔들스토어) ────────────────── */
 
-/**
- * 축 루프 한 바퀴의 결과. 백엔드 3상태(`LiveBarProbe` / `empty_kind`)를 그대로
- * 프론트에 이식한 것이다.
- *  - 봉이 있다        → 그 축을 쓴다.
- *  - `axis_empty`     → **그 축엔 자료가 없다는 확정 답** → 폴백을 멈추고 고지한다.
- *  - 그 밖(조회 실패 / `not_ingested` / `window`) → 더 넓은 문맥으로 폴백(규칙 13).
- */
+/** Decoded exact-axis chart result; no fallback to a different session. */
 type KrAxisSeries = {
   officialCandles?: DeskCandle[];
   indicators?: import("../types").DeskIndicators;
   candles: DeskCandle[];
   usedMarket: SessionQuoteMarket;
-  /** 폴백을 멈춘 근거 문장(빈 계열일 때만). */
-  emptyNote?: string;
-  /** 계열이 얼어 있을 때의 고지(봉이 있어도 붙는다). */
-  staleNote?: string;
+  note?: string;
   authority: ReturnType<typeof krCandleAuthority>;
   evidence?: IntradayDelivery;
   aftermarketSupport: AftermarketSupport | null;
@@ -557,232 +548,65 @@ function axisStaleNote(
   });
 }
 
-async function fetchDailyCandles(
-  code: string,
-  session: DeskLiveSession,
-  period: "D" | "W" | "M" | "Y",
-  signal?: AbortSignal,
-): Promise<KrAxisSeries> {
-  // 국장 기간봉은 선택 거래소의 공식 축 하나만 조회한다. `axis_empty`, 적재 결손,
-  // provider 오류 어느 것도 다른 거래소 봉을 대신 보여 줄 근거가 아니다.
-  const markets = selectedSessionMarket(session);
-  let lastError: unknown = null;
-  let lastEmptyNote: string | undefined;
-  const unitLabel = period === "D" ? "일봉" : period === "W" ? "주봉" : period === "M" ? "월봉" : "연봉";
-  for (const market of markets) {
-    // 1차: 과거=DB 캔들스토어 + **오늘=LS 미확정 봉** 병합(무캐시). 이게 없으면
-    // 스토어가 마감 후에만 적재되므로 장중 내내 마지막 봉이 전 거래일에 멈춘다.
-    // 요청 market은 그대로 t8451 exchgubun K/N/U에 대응한다. 틱 overlay는 끈다 —
-    // 단일 active feed의 틱을 다른 거래소의 공식 기간봉으로 재라벨하지 않는다.
-    try {
-      const live = await sharedKrDailyRequest(code, market, period, signal);
-      // 실패(코어엔진 타임아웃/오류)를 "이 축엔 봉이 없다"로 읽지 않는다 — 그렇게
-      // 읽으면 다음 축으로 조용히 내려가 통합 차트가 정규장 차트가 된다(규칙 11).
-      if (live.error) throw new Error(`${market} ${unitLabel} 조회 실패 — ${live.error}`);
-      const candles = (live.candles ?? [])
-        .map((bar) => ({
-          time: bar.ts,
-          open: bar.o,
-          high: bar.h,
-          low: bar.l,
-          close: bar.c,
-          volume: bar.v,
-          // 서버 권위 "진행 중 봉" 표식 — 차트가 이 봉에만 라이브 틱을 덧칠한다.
-          unsettled: bar.unsettled,
-          provisional: bar.provisional,
-          dailyDisplay: bar.daily_display,
-        }));
-      const normalizedSeries = toDeskSeries(candles, krCandleAuthority(live));
-      const normalized = normalizedSeries.candles;
-      if (normalized.length > 0) {
-        return {
-          candles: normalized,
-          usedMarket: market,
-          staleNote: live.empty_reason || axisStaleNote(market, live),
-          authority: normalizedSeries.authority,
-          evidence: live.intradayEvidence,
-          aftermarketSupport: live.aftermarket_support,
-          persistenceCoverage: live.persistenceCoverage,
-        };
-      }
-      // 0행인데 홉은 성공했다. **여기가 축 혼입이 되살아나던 자리다** — 종전에는
-      // 표식 없이 다음 축으로 흘러가 NXT 탭에 통합/KRX 곡선이 그려졌다.
-      if (axisConfirmedEmpty(live.empty_kind)) {
-        return {
-          candles: [],
-          usedMarket: market,
-          emptyNote: emptySeriesNote({
-            axisLabel: seriesAxisLabel(market),
-            unitLabel,
-            detail: live.empty_reason,
-            hint: otherAxisHint(market),
-          }),
-          authority: normalizedSeries.authority,
-          evidence: live.intradayEvidence,
-          aftermarketSupport: live.aftermarket_support,
-          persistenceCoverage: live.persistenceCoverage,
-        };
-      }
-      if (live.empty_reason) {
-        // exact-axis 계약: 적재 결손도 다른 거래소로 내리지 않고 그대로 고지한다.
-        lastEmptyNote = emptySeriesNote({
-          axisLabel: seriesAxisLabel(market),
-          unitLabel,
-          detail: live.empty_reason,
-        });
-      }
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      lastError = error;
-      // 코어엔진/LS 미가용 시 같은 축의 확정 스토어 경로만 한 번 확인한다.
-    }
-
-
-  }
-  // 어떤 축도 답을 못 줬다. **장애가 하나라도 있었으면 실패로 올린다** — 빈 계열로
-  // 접으면 장애가 "자료 없음"이라는 참말처럼 보이는 고지로 둔갑한다.
-  if (lastError) throw lastError;
+/** The adapter supplies source facts; normalized view and empty/error state
+ * are shared with overseas and older-history consumers. */
+function krChartSeries(
+  market: SessionQuoteMarket,
+  unitLabel: string,
+  rows: DeskCandle[],
+  response: DailyLiveCandlesResponse | MinuteCandlesResponse,
+  minutes?: number,
+  limit?: number,
+): KrAxisSeries {
+  const input = "minute_display" in response ? response.minute_display : undefined;
+  const official = normalizeChartCandles(rows);
+  const projected = projectChartView({ rows: input ? input.minutes.map(({ candle, session, trading_date, finality }) => ({
+    time: candle.ts, open: candle.open, high: candle.high, low: candle.low, close: candle.close, volume: candle.volume,
+    displaySession: session, tradingDate: trading_date, attribution: "confirmed", evidenceState: finality,
+    finality, ...(finality === "forming" ? { unsettled: true } : {}),
+  })) : official, minutes, observation: input, officialRows: official, limit });
+  const series = toDeskSeries(projected.display,
+    krCandleAuthority({...response, displayComplete: input ? !projected.hasGaps : undefined}),
+    {confirmed: !!input || axisConfirmedEmpty(response.empty_kind), fallback: {
+      state: "missing_retryable", expectedBucket: minutes == null ? currentSeoulDateDigits() : "",
+      tradingDate: minutes == null ? currentSeoulDateDigits() : "", expectedSourceAxis: market === "J" ? "K" : market === "NX" ? "N" : "U",
+    }});
+  const answered = series.accepted;
+  const emptyNote = emptySeriesNote({axisLabel: seriesAxisLabel(market), unitLabel,
+    detail: response.empty_reason, hint: axisConfirmedEmpty(response.empty_kind) ? otherAxisHint(market) : undefined});
+  const state = chartViewState({ count: projected.display.length,
+    rejectPartial: true,
+    failure: response.error ? `${market} ${unitLabel} 조회 실패 — ${response.error}` : undefined,
+    notes: projected.display.length || input ? [minutes != null && !projected.hasGaps ? undefined : response.empty_reason || axisStaleNote(market, response)] : [],
+    emptyNotes: input ? [] : [emptyNote],
+  });
   return {
-    candles: [],
-    // 축은 **요청한 축**으로 못박는다(us.ts emptyCandlePatch 와 같은 규약).
-    usedMarket: markets[0],
-    emptyNote:
-      lastEmptyNote ??
-      emptySeriesNote({ axisLabel: seriesAxisLabel(markets[0]), unitLabel }),
-    authority: {
-      state: "missing_retryable",
-      currentBarTs: null,
-      expectedBucket: currentSeoulDateDigits(),
-      stateAsOf: "",
-      retryAt: "",
-      source: "",
-      tradingDate: currentSeoulDateDigits(),
-      expectedSourceAxis: markets[0] === "J" ? "K" : markets[0] === "NX" ? "N" : "U",
-      liveLegOutcome: "error",
-      liveLegRows: 0,
-      skippedReason: "",
-      providerErrorClass: "",
-      providerErrorMessage: "",
-      finality: "",
-    },
-    aftermarketSupport: null,
+    candles: projected.display,
+    ...(minutes == null ? {} : {officialCandles: projected.official, indicators: projected.indicators}),
+    usedMarket: market, note: state.partialNote,
+    authority: series.authority,
+    evidence: answered ? response.intradayEvidence : undefined,
+    aftermarketSupport: answered ? response.aftermarket_support : null,
+    persistenceCoverage: answered ? response.persistenceCoverage : undefined,
   };
 }
 
-async function fetchMinuteCandleSeries(
-  code: string,
-  session: DeskLiveSession,
-  minutes: number,
-  limit?: number,
-  signal?: AbortSignal,
-  startedAt?: number,
-): Promise<KrAxisSeries> {
-  let lastError: unknown = null;
-  let lastEmptyNote: string | undefined;
-  const markets = selectedSessionMarket(session);
-  const unitLabel = `${minutes}분봉`;
-  // 규칙 13: 요청 세션 문맥을 먼저, 비어 있으면 더 넓은 문맥(UN→NX→J) 순.
-  for (const market of markets) {
-    try {
-      const response = await withDeskRequestTimeout(signal, (requestSignal) =>
-        getMinuteCandles(code, market, minutes, limit, { signal: requestSignal }, startedAt),
-      );
-      // 분봉에는 `error` 채널 자체가 없었다 — 코어엔진 타임아웃·비2xx·파싱 실패가
-      // 전부 사유 없는 0행으로 나가서, 장애와 빈 축이 화면에서 완전히 같아 보였다.
-      // 이제 일봉과 같은 계약이므로 같은 규칙으로 읽는다.
-      if (response.error) throw new Error(`${market} ${unitLabel} 조회 실패 — ${response.error}`);
-      // N9부터 MinuteRoller가 형성 중 봉을 서버 권위로 싣는다. 브라우저가 마지막
-      // 시각으로 새 봉을 만들지 않고 `finality=forming`인 기존 행에만 틱을 얹는다.
-      // `capture_coverage`는 별도 축이라 partial을 complete로 바꾸지 않는다.
-      const candles = (response.candles ?? [])
-        .map((bar) => ({
-          time: bar.ts,
-          open: bar.o,
-          high: bar.h,
-          low: bar.l,
-          close: bar.c,
-          volume: bar.v,
-          ...(bar.finality === "forming" ? { unsettled: true } : {}),
-          finality: bar.finality,
-          evidenceState: bar.finality,
-          captureCoverage: bar.capture_coverage,
-          origin: bar.source,
-        }));
-      const official = normalizeChartCandles(candles);
-      const input = response.minute_display;
-      const arrays = projectMinuteDisplay({ rows: input ? input.minutes.map(({ candle, session, trading_date, finality }) => ({
-        time: candle.ts, open: candle.open, high: candle.high, low: candle.low, close: candle.close, volume: candle.volume,
-        displaySession: session, tradingDate: trading_date, attribution: "confirmed", evidenceState: finality,
-        finality, ...(finality === "forming" ? { unsettled: true } : {}),
-      })) : official, observation: input, minutes, officialRows: official, limit });
-      const normalized = arrays.display;
-      if (normalized.length > 0 || input) {
-        return {
-          candles: normalized,
-          officialCandles: arrays.official,
-          indicators: arrays.indicators,
-          usedMarket: market,
-          staleNote: !arrays.hasGaps ? undefined : response.empty_reason || axisStaleNote(market, response),
-          authority: krCandleAuthority({ ...response, displayComplete: input ? !arrays.hasGaps : undefined }),
-          evidence: response.intradayEvidence,
-          aftermarketSupport: response.aftermarket_support,
-          persistenceCoverage: response.persistenceCoverage,
-        };
-      }
-      if (axisConfirmedEmpty(response.empty_kind)) {
-        return {
-          candles: [],
-          usedMarket: market,
-          emptyNote: emptySeriesNote({
-            axisLabel: seriesAxisLabel(market),
-            unitLabel,
-            detail: response.empty_reason,
-            hint: otherAxisHint(market),
-          }),
-          authority: krCandleAuthority(response),
-          evidence: response.intradayEvidence,
-          aftermarketSupport: response.aftermarket_support,
-          persistenceCoverage: response.persistenceCoverage,
-        };
-      }
-      if (response.empty_reason) {
-        lastEmptyNote = emptySeriesNote({
-          axisLabel: seriesAxisLabel(market),
-          unitLabel,
-          detail: response.empty_reason,
-        });
-      }
-    } catch (error) {
-      if (error instanceof HistoryBackfillPending) throw error;
-      if (signal?.aborted) throw error;
-      lastError = error;
-    }
-  }
-  if (lastError) throw lastError;
-  return {
-    candles: [],
-    usedMarket: markets[0],
-    emptyNote:
-      lastEmptyNote ??
-      emptySeriesNote({ axisLabel: seriesAxisLabel(markets[0]), unitLabel }),
-    authority: {
-      state: "missing_retryable",
-      currentBarTs: null,
-      expectedBucket: "",
-      stateAsOf: "",
-      retryAt: "",
-      source: "",
-      tradingDate: "",
-      expectedSourceAxis: markets[0] === "J" ? "K" : markets[0] === "NX" ? "N" : "U",
-      liveLegOutcome: "error",
-      liveLegRows: 0,
-      skippedReason: "",
-      providerErrorClass: "",
-      providerErrorMessage: "",
-      finality: "",
-    },
-    aftermarketSupport: null,
-  };
+async function fetchDailyCandles(code: string, session: DeskLiveSession, period: "D" | "W" | "M" | "Y", signal?: AbortSignal): Promise<KrAxisSeries> {
+  const market = selectedSessionMarket(session)[0];
+  const live = await sharedKrDailyRequest(code, market, period, signal);
+  const rows = (live.candles ?? []).map(bar => ({time: bar.ts, open: bar.o, high: bar.h, low: bar.l,
+    close: bar.c, volume: bar.v, unsettled: bar.unsettled, provisional: bar.provisional, dailyDisplay: bar.daily_display}));
+  return krChartSeries(market, ({D:"일봉", W:"주봉", M:"월봉", Y:"연봉"})[period], rows, live);
+}
+
+async function fetchMinuteCandleSeries(code: string, session: DeskLiveSession, minutes: number, limit?: number,
+  signal?: AbortSignal, startedAt?: number): Promise<KrAxisSeries> {
+  const market = selectedSessionMarket(session)[0];
+  const response = await withDeskRequestTimeout(signal, requestSignal => getMinuteCandles(code, market, minutes, limit, {signal: requestSignal}, startedAt));
+  const rows = (response.candles ?? []).map(bar => ({time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
+    ...(bar.finality === "forming" ? {unsettled:true} : {}), finality: bar.finality, evidenceState: bar.finality,
+    captureCoverage: bar.capture_coverage, origin: bar.source}));
+  return krChartSeries(market, `${minutes}분봉`, rows, response, minutes, limit);
 }
 
 async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
@@ -790,7 +614,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const minuteMatch = /^(\d+)m$/.exec(ctx.timeframe);
 
   if (minuteMatch) {
-    const { candles, officialCandles, indicators, usedMarket, emptyNote, staleNote, authority, evidence, aftermarketSupport, persistenceCoverage } = await fetchMinuteCandleSeries(
+    const { candles, officialCandles, indicators, usedMarket, note, authority, evidence, aftermarketSupport, persistenceCoverage } = await fetchMinuteCandleSeries(
       code,
       ctx.session,
       Number(minuteMatch[1]),
@@ -804,7 +628,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       overlay: { officialCandles, rsSeries: [], rsNote: "분봉 RS 미지원", aftermarketSupport },
       // Expired authority retains OHLCV/finality but cannot accept new ticks.
       liveBarPolicy: evidence?.verdict.status === "unavailable" && evidence.verdict.reason === "cache_authority_expired" && evidence.producerReason === "cache_authority_expired" ? "off" : "server_authority",
-      partialNote: [emptyNote, staleNote, fallbackNote(ctx.session, usedMarket)]
+      partialNote: [note, fallbackNote(ctx.session, usedMarket)]
         .filter(Boolean).join(" · ") || undefined,
     });
   }
@@ -815,7 +639,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     axis: stock.usedMarket,
     overlay: { rsSeries: [], rsNote: undefined, aftermarketSupport: stock.aftermarketSupport },
     liveBarPolicy: "off",
-    partialNote: [stock.emptyNote, stock.staleNote, `${seriesAxisLabel(stock.usedMarket)} 기준 공식 기간봉`]
+    partialNote: [stock.note, `${seriesAxisLabel(stock.usedMarket)} 기준 공식 기간봉`]
       .filter(Boolean).join(" · ") || undefined,
   });
 }
@@ -940,19 +764,19 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     && Number.isFinite(window.start_ts) && Number.isFinite(window.end_ts) && window.end_ts > window.start_ts;
   const closedDay = response.window_status === "closed_day" && response.candles.length === 0
     && window?.start_ts === null && window.end_ts === null;
-  const points=response.candles.map((bar,index)=>{
-    // Opening prints merge into the first regular slot; only standalone prints have zero duration.
-    const execution = response.execution_windows?.find((w) => w.emission === "Continuous" && bar.ts < w.end_ts && bar.ts + 180 > w.start_ts)
-      ?? response.execution_windows?.find((w) => w.emission === "SinglePrintAtBoundary" && w.start_ts === bar.ts);
-    const plotTs = execution ? Math.max(bar.ts, execution.start_ts) : bar.ts;
-    const tsEnd = execution ? Math.min(bar.ts + 180, execution.end_ts) : bar.ts + 180;
-    const previousTs = response.candles[index-1]?.ts;
-    const missing = previousTs != null && response.continuity?.some((slot) => slot.ts > previousTs && slot.ts <= bar.ts
-      && slot.state !== "healthy" && slot.state !== "no_trade");
-    return {t:formatKstMinuteEpochSeconds(bar.ts),value:bar.c,volume:bar.v,open:bar.o,high:bar.h,low:bar.l,ts:bar.ts,plotTs,tsEnd,
-      gapBefore:index>0&&(bar.ts-previousTs>180||!!missing),
-      stale:bar.stale===true,sourceAcquiredAt:bar.source_acquired_at??null};
-  });
+  const points = projectTodayPoints(response.candles.map((bar, index) => {
+    // The provider/calendar adapter clips execution intervals, not chart state.
+    const execution = response.execution_windows?.find(w => w.emission === "Continuous" && bar.ts < w.end_ts && bar.ts + 180 > w.start_ts)
+      ?? response.execution_windows?.find(w => w.emission === "SinglePrintAtBoundary" && w.start_ts === bar.ts);
+    const previousTs = response.candles[index - 1]?.ts;
+    return {bar: {time:bar.ts, open:bar.o, high:bar.h, low:bar.l, close:bar.c, volume:bar.v},
+      label: minuteLabelFromTs(bar.ts), plotTs: execution ? Math.max(bar.ts, execution.start_ts) : bar.ts,
+      tsEnd: execution ? Math.min(bar.ts + 180, execution.end_ts) : bar.ts + 180,
+      continuityEnd: bar.ts + 180,
+      gapBefore: previousTs != null && response.continuity?.some(slot => slot.ts > previousTs && slot.ts <= bar.ts && slot.state !== "healthy" && slot.state !== "no_trade"),
+      metadata: {stale:bar.stale === true, sourceAcquiredAt:bar.source_acquired_at ?? null},
+    };
+  }));
   return buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support, evidence: response.intradayEvidence,
     today:{startTs:hasWindow?window.start_ts:null,endTs:hasWindow?window.end_ts:null,asOf:response.as_of,tradingDate:response.trading_date,
       coverage:closedDay?"unavailable":hasWindow?response.coverage_status??"partial":"partial",status:closedDay?"closed_day":hasWindow?response.window_status??"partial":"calendar_unavailable"},

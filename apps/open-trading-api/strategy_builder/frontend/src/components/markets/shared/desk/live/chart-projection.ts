@@ -56,8 +56,16 @@ export function normalizeCandleAuthority(facts: { [K in keyof DeskCandleAuthorit
  * a provisional historical row is never promoted just because it is last. */
 export type ChartSeriesFacts = { [K in keyof DeskCandleAuthority]?: DeskCandleAuthority[K] | null };
 
-export function toDeskSeries<T extends ChartSeriesFacts>(rows: DeskCandle[], facts: T) {
-  return { candles: normalizeChartCandles(rows), authority: { ...facts, ...normalizeCandleAuthority(facts) } };
+export function toDeskSeries<T extends ChartSeriesFacts>(
+  rows: DeskCandle[], facts: T,
+  empty?: { confirmed: boolean; fallback: ChartSeriesFacts },
+) {
+  const candles = normalizeChartCandles(rows);
+  // Empty confirmation belongs to the source adapter. The selection itself
+  // is the same for every market and never promotes the last historical row.
+  const accepted = candles.length > 0 || empty == null || empty.confirmed;
+  const authority = accepted ? facts : empty!.fallback;
+  return { candles, accepted, authority: { ...facts, ...normalizeCandleAuthority(authority) } };
 }
 
 /** Build state only after wire/authority validation. Optional overlay fields are
@@ -78,6 +86,8 @@ export function buildChartSeriesPatch(
     retainOverlay?: boolean;
   },
 ): DeskDomainPatch {
+  const state = chartViewState({ count: series.candles.length, retain: input.retainOverlay, notes: [input.partialNote] });
+  if (state.retainOverlay) return { overlay: {}, ...state };
   return {
     ...(input.retainOverlay == null ? {} : { retainOverlay: input.retainOverlay }),
     overlay: {
@@ -92,4 +102,35 @@ export function buildChartSeriesPatch(
     },
     partialNote: input.partialNote,
   };
+}
+
+/** One transition for decoded chart views. Scope/authority/expiry remain input;
+ * a failed empty fetch cannot masquerade as an empty successful series. */
+export function chartViewState(input: {
+  count: number;
+  failure?: string | null;
+  rejectPartial?: boolean;
+  retain?: boolean;
+  notes?: readonly (string | null | undefined)[];
+  emptyNotes?: readonly (string | null | undefined)[];
+}) {
+  if (input.retain) return { retainOverlay: true, partialNote: input.notes?.filter(Boolean).join(" · ") || undefined };
+  if (input.failure && (!input.count || input.rejectPartial)) throw new Error(input.failure);
+  return { retainOverlay: false, partialNote: [
+    ...(input.notes ?? []), ...(!input.count ? input.emptyNotes ?? [] : []),
+  ].filter(Boolean).join(" · ") || undefined };
+}
+
+/** Normalized rows have one official/display split, for initial and older pages.
+ * No market switch belongs after decoding; estimates stay out of indicators. */
+export function projectChartView(input: {
+  rows: DeskCandle[];
+  minutes?: number | null;
+  observation?: MinuteDisplayObservation | null;
+  officialRows?: DeskCandle[];
+  limit?: number;
+}) {
+  if (input.minutes != null) return projectMinuteDisplay({ ...input, minutes: input.minutes });
+  const rows = normalizeChartCandles(input.rows);
+  return { official: rows, display: rows, indicators: projectChartIndicators(rows, rows), hasGaps: false };
 }

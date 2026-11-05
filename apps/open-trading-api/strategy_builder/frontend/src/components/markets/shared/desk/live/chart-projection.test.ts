@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeskCandle } from "../types";
 import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
-import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
+import { chartViewState, projectChartView, toDeskSeries, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
 import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./indicators";
 import { krDeskLiveAdapter } from "./kr";
 
@@ -65,6 +65,12 @@ test("shared normalization preserves metadata, last duplicate and authority defa
   assert.equal(authority.displayComplete, false);
   assert.equal(authority.source, "provider");
   assert.equal(authority.currentBarTs, null);
+  const facts = {state:"not_expected" as const, finality:"provisional" as const};
+  const emptyAuthority = {confirmed:false, fallback:{state:"missing_retryable" as const}};
+  assert.equal(toDeskSeries([], facts, emptyAuthority).authority.state, "missing_retryable");
+  assert.equal(toDeskSeries([], facts, {...emptyAuthority, confirmed:true}).authority.state, "not_expected");
+  assert.equal(toDeskSeries([last], facts, emptyAuthority).authority.currentBarTs, null);
+
 });
 
 test("KR fallback without completion evidence breaks a real gap and preserves its notice", async () => {
@@ -106,4 +112,17 @@ test("normalized patches keep scope, incomplete authority and explicit clearing 
   assert.deepEqual(empty.overlay.candles, []);
   assert.equal(Object.hasOwn(empty.overlay, "sessionFormingBar"), false);
   assert.equal(Object.hasOwn(empty, "retainOverlay"), false);
+});
+
+test("normalized chart transitions distinguish empty success, empty failure, partial rows and retained refresh", () => {
+  assert.deepEqual(chartViewState({count:0, emptyNotes:["체결 없음"]}), {retainOverlay:false, partialNote:"체결 없음"});
+  assert.throws(() => chartViewState({count:0, failure:"조회 실패"}), /조회 실패/);
+  assert.equal(chartViewState({count:1, failure:"조회 실패", notes:["일부 데이터 없음"], emptyNotes:["체결 없음"]}).partialNote, "일부 데이터 없음");
+  const retained = buildChartSeriesPatch({candles:[]}, {axis:"UN", liveBarPolicy:"off", retainOverlay:true, partialNote:"갱신 지연"});
+  assert.deepEqual(retained, {overlay:{}, retainOverlay:true, partialNote:"갱신 지연"});
+  // The same decoded rows and observation have the same projection on initial
+  // and older-page loads. Before-first-trade intervals still cannot fill.
+  const input = {rows:sessionRows("UN"), observation:observation("UN"), minutes:1};
+  assert.deepEqual(projectChartView(input), projectMinuteDisplay(input));
+  assert.deepEqual(projectChartView({rows:[], observation:observation("regular", true, null), minutes:1}).display, []);
 });

@@ -37,9 +37,8 @@ import {
   syncDomesticTrendWatchlist,
   syncOverseasTrendWatchlist,
 } from "@/lib/api/trend-recorder";
-import { searchSymbols } from "@/lib/api/symbols";
+import { searchDeskSymbols } from "@/lib/api/desk-symbols";
 import { ApiError } from "@/lib/api/client";
-import { searchOverseasWatchlistEntries, type OverseasWatchlistSearchResult } from "@/lib/api/overseas-market";
 import {
   displayDomesticStockCode,
   normalizeDomesticStockCodeWithPrefix,
@@ -171,38 +170,6 @@ export function overseasSearchNotice(result: { partial?: boolean; stale?: boolea
   ].filter(Boolean).join(" · ") || null;
 }
 
-/** partial 응답 뒤 같은 검색어를 다시 조회하기까지의 지연 — 게이트웨이가 늦은 확인 결과를 다음 조회에 싣는다. */
-const PARTIAL_RETRY_MS = 1_500;
-
-/**
- * 미장 검색 — 응답이 partial(시간 초과로 일부만)이면 받은 결과를 먼저 보이고, 짧은 지연 뒤
- * 같은 검색어로 **한 번만** 다시 조회해 교체한다. 다시 받은 것도 partial 이면 그대로 둔다(무한 반복 금지).
- * 검색어가 바뀌어 취소된 뒤 도착한 응답은 버린다. 재조회 실패는 먼저 받은 결과를 유지한다.
- */
-export async function searchOverseasWithPartialRetry(
-  search: () => Promise<OverseasWatchlistSearchResult>,
-  onResult: (result: OverseasWatchlistSearchResult) => void,
-  isCancelled: () => boolean,
-  /** 재조회 예약 — 호출자가 handle 을 보관해 검색어가 바뀌면 지운다. */
-  schedule: (run: () => void, ms: number) => void,
-): Promise<void> {
-  const first = await search();
-  if (isCancelled()) return;
-  onResult(first);
-  if (!first.partial) return;
-  schedule(() => {
-    void (async () => {
-      if (isCancelled()) return;
-      try {
-        const second = await search();
-        if (!isCancelled()) onResult(second);
-      } catch {
-        // 재조회 실패 — 먼저 받은 결과와 「일부 결과만 표시」를 그대로 둔다.
-      }
-    })();
-  }, PARTIAL_RETRY_MS);
-}
-
 export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
   return {
     key: entry.code,
@@ -322,57 +289,31 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     }
 
     let cancelled = false;
-    let retryHandle: number | undefined;
     setSearching(true);
     const subscribed = new Set(subscribedSignature.split(","));
     const handle = window.setTimeout(async () => {
       try {
-        if (tab === "overseas") {
-          await searchOverseasWithPartialRetry(
-            () => searchOverseasWatchlistEntries(keyword),
-            (overseas) => {
-              setCandidates([...overseas.entries].sort((a, b) =>
-                Number(b.symbol.toUpperCase() === keyword.toUpperCase()) - Number(a.symbol.toUpperCase() === keyword.toUpperCase()) ||
-                Number(/(?:ETF|ETN|LEVERAGE|DAILY|INVERSE|[23]X)/i.test(a.name)) - Number(/(?:ETF|ETN|LEVERAGE|DAILY|INVERSE|[23]X)/i.test(b.name))
-              ).map((entry) => ({
-                market: "overseas",
-                entry,
-                key: overseasWatchlistKey(entry),
-                code: entry.symbol,
-                name: entry.name,
-                exchange: exchangeDisplayName(entry.exchange),
-                sector: watchlistSectorText(entry.sector),
-                already: subscribed.has(overseasWatchlistKey(entry)),
-              })));
-              setSearchNotice(overseasSearchNotice(overseas));
-              setSearchError(null);
-              setSearching(false);
-            },
-            () => cancelled,
-            (run, ms) => { retryHandle = window.setTimeout(run, ms); },
-          );
-          return;
-        }
-        const domestic = await searchSymbols(keyword, DOMESTIC_SEARCH_LIMIT);
-        const next: WatchCandidate[] = domestic.items.map((symbol) => {
-                const key = normalizeDomesticStockCodeWithPrefix(symbol.code);
-                return {
-                  market: "domestic",
-                  symbol,
-                  key,
-                  code: displayDomesticStockCode(symbol.code),
-                  name: symbol.name,
-                  exchange: exchangeDisplayName(symbol.exchange_name) || "—",
-                  sector: null,
-                  already: subscribed.has(key),
-                };
-              });
-        if (cancelled) {
-          return;
-        }
-        setCandidates(next);
-        setSearchNotice(overseasSearchNotice(domestic));
-        setSearchError(null);
+        await searchDeskSymbols(tab === "domestic" ? "kr" : "us", keyword, DOMESTIC_SEARCH_LIMIT, {
+          isCancelled: () => cancelled,
+          onResult: result => {
+            if (cancelled) return;
+            setCandidates(result.items.map(item => {
+              const key = item.market === "kr" ? normalizeDomesticStockCodeWithPrefix(item.code) : overseasWatchlistKey(item.entry);
+              const view = {
+                key, code: displayDomesticStockCode(item.code), name: item.name,
+                exchange: exchangeDisplayName(item.exchange_name) || "—",
+                sector: item.market === "us" ? watchlistSectorText(item.entry.sector) : null,
+                already: subscribed.has(key),
+              };
+              return item.market === "kr"
+                ? { ...view, market: "domestic" as const, symbol: item.symbol }
+                : { ...view, code: item.code, market: "overseas" as const, entry: item.entry };
+            }));
+            setSearchNotice(overseasSearchNotice(result));
+            setSearchError(null);
+            setSearching(false);
+          },
+        });
       } catch (error) {
         if (cancelled) {
           return;
@@ -389,7 +330,6 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     return () => {
       cancelled = true;
       window.clearTimeout(handle);
-      if (retryHandle !== undefined) window.clearTimeout(retryHandle);
     };
   }, [query, tab, subscribedSignature]);
 
@@ -446,82 +386,39 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     if (saving || blockedWhenOffline()) {
       return;
     }
-    if (candidate.market === "domestic") {
-      const code = normalizeDomesticStockCodeWithPrefix(candidate.symbol.code);
-      if (!code) {
-        setNotice({
-          tone: "error",
-          text: `${candidate.symbol.name} 종목코드를 확인할 수 없습니다.`,
-        });
-        return;
-      }
-      if (domesticEntries.some((entry) => entry.code === code)) {
-        setNotice({
-          tone: "info",
-          text: `${candidate.symbol.name}은 이미 구독 목록에 있습니다.`,
-        });
-        return;
-      }
-      setQuery("");
-      void commit(
-        "domestic",
-        normalizeDomesticEntries([
-          ...domesticEntries,
-          {
-            code,
-            name: candidate.symbol.name,
-            exchange: candidate.symbol.exchange,
-            exchange_name: candidate.symbol.exchange_name,
-          },
-        ]),
-        `${candidate.symbol.name}을 구독 목록에 추가했습니다.`,
-      );
+    if (candidate.market !== tab) return;
+    if (!candidate.key) {
+      setNotice({ tone: "error", text: `${candidate.name} 종목코드를 확인할 수 없습니다.` });
       return;
     }
-
-    const entry = candidate.entry;
-    if (overseasEntries.some((item) => overseasWatchlistKey(item) === overseasWatchlistKey(entry))) {
-      setNotice({
-        tone: "info",
-        text: `${entry.name}은 이미 미국 주식 구독 목록에 있습니다.`,
-      });
+    if (rows.some(row => row.key === candidate.key)) {
+      setNotice({ tone: "info", text: `${candidate.name}은 이미 구독 목록에 있습니다.` });
       return;
     }
+    const next = candidate.market === "domestic"
+      ? normalizeDomesticEntries([...domesticEntries, {
+          code: candidate.key, name: candidate.name,
+          exchange: candidate.symbol.exchange, exchange_name: candidate.symbol.exchange_name,
+        }])
+      : normalizeOverseasEntries([...overseasEntries, candidate.entry]);
     setQuery("");
-    void commit(
-      "overseas",
-      normalizeOverseasEntries([...overseasEntries, entry]),
-      `${entry.name}을 미국 주식 구독 목록에 추가했습니다.`,
-    );
+    void commit(candidate.market, next, `${candidate.name}을 구독 목록에 추가했습니다.`);
   };
 
   const removeRow = (row: WatchRow) => {
     if (saving || blockedWhenOffline()) {
       return;
     }
-    if (tab === "domestic") {
-      void commit(
-        "domestic",
-        domesticEntries.filter((entry) => entry.code !== row.key),
-        `${row.name}을 구독 목록에서 제거했습니다.`,
-      );
-      return;
-    }
     if (row.key.startsWith("hidden:")) {
       const hidden = board.data?.overseasHidden ?? [];
-      void commit(
-        "overseas",
-        overseasEntries,
-        `${row.name}을 미국 주식 구독 목록에서 제거했습니다.`,
-        hidden.filter((_, index) => `hidden:${index}` !== row.key),
-      );
+      void commit("overseas", overseasEntries, `${row.name}을 구독 목록에서 제거했습니다.`,
+        hidden.filter((_, index) => `hidden:${index}` !== row.key));
       return;
     }
-    void commit(
-      "overseas",
-      overseasEntries.filter((entry) => overseasWatchlistKey(entry) !== row.key),
-      `${row.name}을 미국 주식 구독 목록에서 제거했습니다.`,
-    );
+    const next = tab === "domestic"
+      ? domesticEntries.filter(entry => entry.code !== row.key)
+      : overseasEntries.filter(entry => overseasWatchlistKey(entry) !== row.key);
+    void commit(tab, next, `${row.name}을 구독 목록에서 제거했습니다.`);
   };
 
   const changeTab = (next: WatchlistMarketTab) => {

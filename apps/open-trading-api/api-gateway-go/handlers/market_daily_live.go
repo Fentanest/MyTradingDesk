@@ -274,7 +274,7 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 				unsettled += 1
 			}
 		}
-		out := fiber.Map{
+		out := renderChartSeries(candles, fiber.Map{
 			"source":           "history-cache:KIS",
 			"venue":            venue,
 			"period":           period,
@@ -292,17 +292,13 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 			//  없고 `empty_reason` 만 있으면 폴백을 멈추고 그 문장을 고지한다.
 			//  ("정확히 하나"로 못박으면 미장 경로가 깨진다: 홉 실패 시 두 필드에
 			//   같은 사유를 싣는 계약이 이미 배포돼 있다 — market_overseas_chart.go)
-			"error":   fetchError,
-			"candles": candles,
-		}
-		seriesFactsJSON(facts, out)
+		}, chartSeriesView{Facts: &facts, FactsJSON: seriesFactsJSON, Failure: &fetchError})
 		out["stock_code"] = code
 		if venue == "krx" && period == "D" {
 			out["aftermarket_support"] = domesticAftermarketDisplaySupport(candles)
 		}
 		// 홉이 실패한 회차에는 엔진 사유가 없다 — 계약 불변식(0행이면 사유 하나는
 		// 있다)을 지키려고 홉 실패 문장을 여기에도 싣는다(미장과 같은 모양).
-		chartSeriesEmptyFailure(out, len(candles), fetchError)
 		c.Status(chartSeriesHTTPStatus(fetchError, facts.EmptyKind))
 		return intradayJSON(c, out)
 	}

@@ -1,4 +1,4 @@
-import { buildTodaySeriesPatch } from "./today-intraday";
+import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { fetchLastDeskOrderbook } from "./orderbook";
 import { registerWebSessionCache } from "@/lib/api/web-session";
 import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
@@ -86,7 +86,7 @@ import {
   type UsSessionCode,
 } from "@/components/markets/shared/us-session";
 import type { DeskCandle, DeskOrder, DeskIntradayPoint } from "../types";
-import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectMinuteDisplay } from "./chart-projection";
+import { chartViewState, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartView } from "./chart-projection";
 import { fetchContextCommunity } from "./community";
 import { fetchContextFinancials } from "./financials";
 import { fetchContextHeadlines } from "./headlines";
@@ -649,18 +649,6 @@ export function usChartRequestsForming(period: string): boolean {
   return period === "D";
 }
 
-/** 세션별 봉 수 요약("주간거래 141 · 프리마켓 109 · …"). 화면 사유 문구용. */
-function sessionCountsNote(bars: OverseasLsChartBar[]): string {
-  const counts = new Map<UsSessionCode, number>();
-  bars.forEach((bar) => {
-    const code = usSessionOfBar(bar.startTs);
-    counts.set(code, (counts.get(code) ?? 0) + 1);
-  });
-  return Array.from(counts.entries())
-    .map(([code, n]) => `${usSessionLabel(code)} ${n}`)
-    .join(" · ");
-}
-
 /**
  * 봉이 하나도 없을 때의 오버레이 — 목업으로 메우지 않고 빈 계열 + 사유.
  *
@@ -702,7 +690,7 @@ async function loadUsPeriodCandles(
 }> {
   const series = await loadUsChart(symbol, timeframe, signal, undefined, validation, formingRenew, undefined, exchange);
   const sourceNote = chartSourceNote(series);
-  if (series.bars.length === 0 && (series.error || series.liveError || series.liveLegOutcome === "error")) throw new Error("차트 조회 실패");
+  chartViewState({count: series.bars.length, failure: series.error || series.liveError || series.liveLegOutcome === "error" ? "차트 조회 실패" : undefined});
 
   const dailyNote = "확정 D/W/M/Y는 정규장 기준 공식 봉";
   // 미장 D는 서버가 지목한 현재 권위 봉만 regular 틱 overlay 대상으로 삼는다.
@@ -714,33 +702,14 @@ async function loadUsPeriodCandles(
       : null;
   const normalizedSeries = toDeskSeries(toDeskCandles(series.bars, unsettledBarTs), candleAuthority(series));
   const candles = normalizedSeries.candles;
-  if (candles.length > 0) {
-    return {
-      candles,
-      note: [sourceNote, dailyNote].filter(Boolean).join(" · "),
-      authority: normalizedSeries.authority,
-      evidence: series.intradayEvidence,
-      persistenceCoverage: series.persistenceCoverage,
-      forming: series.sessionForming,
-      periodicCheck: series.deskChart?.periodicCheck ?? null,
-    };
-  }
-
+  const state = chartViewState({count: candles.length, notes: [sourceNote],
+    emptyNotes: [emptySeriesNote({unitLabel: ({D:"일봉", W:"주봉", M:"월봉", Y:"연봉"})[period], detail: series.emptyReason}),
+      series.currentBarState === "not_expected" ? undefined : "차트 다시 조회 중"],
+  });
   return {
-    candles: [],
-    note: [
-      sourceNote,
-      emptySeriesNote({
-        unitLabel: period === "D" ? "일봉" : period === "W" ? "주봉" : period === "M" ? "월봉" : "연봉",
-        detail: series.emptyReason,
-      }),
-      series.currentBarState === "not_expected" ? undefined : "차트 다시 조회 중",
-      dailyNote,
-    ].filter(Boolean).join(" · "),
-    authority: normalizedSeries.authority,
-    evidence: series.intradayEvidence,
-    persistenceCoverage: series.persistenceCoverage,
-    forming: series.sessionForming,
+    candles, note: [state.partialNote, dailyNote].filter(Boolean).join(" · "),
+    authority: normalizedSeries.authority, evidence: series.intradayEvidence,
+    persistenceCoverage: series.persistenceCoverage, forming: series.sessionForming,
     periodicCheck: series.deskChart?.periodicCheck ?? null,
   };
 }
@@ -777,11 +746,11 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   );
   const sourceNote = chartSourceNote(series);
   const periodic = periodicOutcome(series.deskChart?.periodicCheck, ctx.chartValidation, null, true);
-  if (periodic.retain) return { overlay: {}, retainOverlay: true, partialNote: periodic.note };
+  if (periodic.retain) return buildChartSeriesPatch({candles: []}, {axis: null, liveBarPolicy: "off", retainOverlay: true, partialNote: periodic.note});
 
   // 조회 자체가 실패했으면 도메인 실패로 올려 직전 표시를 유지한다(사유는 status 칩).
   // 성공했는데 봉이 0 이면 그건 **실제 상태**라 빈 계열 + 사유로 남긴다(아래).
-  if (series.bars.length === 0 && (series.error || series.liveError || series.liveLegOutcome === "error")) throw new Error("차트 조회 실패");
+  chartViewState({count: series.bars.length, failure: series.error || series.liveError || series.liveLegOutcome === "error" ? "차트 조회 실패" : undefined});
   // 부분 분봉을 그리면 직후 실시간 틱이 지표를 다시 계산하면서 과거 공백 양쪽을
   // 같은 MA/볼린저 창으로 잇는다. 서버가 미완을 증명한 계열은 아예 적용하지 않아
   // 직전 완전 계열을 유지한다. 추가 provider 호출이나 다른 축 폴백은 만들지 않는다.
@@ -819,17 +788,6 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     if (crossings.length > 0) {
       notes.push(`세션 경계 걸침 ${crossings.join("·")} ET`);
     }
-    if (series.bars.length === 0) {
-      return emptyCandlePatch(
-        [`전 세션 봉 0 (${sessionCountsNote(series.bars)})`, ...notes]
-          .filter(Boolean)
-          .join(" · "),
-        axis,
-        candleAuthority(series),
-        series.intradayEvidence,
-        series.persistenceCoverage,
-      );
-    }
     const realMinutes = toDeskCandles(
       series.bars,
       null,
@@ -837,7 +795,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       series.deskChartReason,
       true,
     );
-    const { official, display, indicators } = projectMinuteDisplay({
+    const { official, display, indicators } = projectChartView({
       rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
     });
     const inferred = display.filter(row => row.estimate === "no_trade_display").length;
@@ -950,27 +908,15 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const bindings = new Map(
     minuteSeries.deskChart?.observedRows.map((row) => [row.baseIndex, row]) ?? [],
   );
-  const points: DeskIntradayPoint[] = recent.map((bar, index) => {
+  const points = projectTodayPoints(recent.map((bar, index) => {
     const binding = bindings.get(index);
-    const confirmed = binding?.attribution === "confirmed";
-    const previous = index > 0 ? recent[index - 1] : undefined;
-    const previousBinding = index > 0 ? bindings.get(index - 1) : undefined;
-    // 눈금은 **구간 시작**의 ET 벽시계다 — 차트 x축(`startTs`)과 같은 값이라야
-    // 같은 화면의 두 카드가 다른 시각을 가리키지 않는다.
-    return {
-      t: etClockLabel(bar.startTs),
-      value: bar.close,
-      volume: bar.volume,
-      ts: bar.startTs,
-      plotTs: bar.startTs,
-      tsEnd: bar.endTs ?? undefined,
-      gapBefore: !confirmed || previousBinding?.attribution === "unconfirmed" ||
-        (previous?.endTs != null && previous.endTs < bar.startTs),
-      marketSession: binding?.marketSession ?? null,
-      attribution: binding?.attribution ?? "unconfirmed",
-      attributionReason: binding?.reason ?? minuteSeries.deskChartReason,
+    return {bar: {time:bar.startTs, open:bar.open, high:bar.high, low:bar.low, close:bar.close, volume:bar.volume},
+      label: etClockLabel(bar.startTs), plotTs: bar.startTs, tsEnd: bar.endTs ?? undefined,
+      continuityEnd: bar.endTs ?? undefined,
+      metadata: {marketSession: binding?.marketSession ?? null, attribution: binding?.attribution ?? "unconfirmed",
+        attributionReason: binding?.reason ?? minuteSeries.deskChartReason},
     };
-  });
+  }));
   const tradingDate = minuteSeries.deskChart?.authority.trading_date ?? recent[recent.length - 1]?.tradingDate ?? "";
   const prevClose = recent.length > 0 && dailySeries ? prevTradingClose(dailySeries.bars, tradingDate) : null;
   if (recent.length > 0 && !(typeof prevClose === "number" && prevClose > 0)) {
