@@ -1419,10 +1419,15 @@ def test_watch_bot_runtime_routes_and_docs_are_wired_end_to_end():
     assert '["D", "일봉"]' in watch_bot_stock_chart
     assert '["W", "주봉"]' in watch_bot_stock_chart
     assert '["M", "월봉"]' in watch_bot_stock_chart
-    assert normalize_source('const VENUES:', language="ts") in normalize_source(watch_bot_stock_chart, language="ts")
-    assert '["J", "KRX"]' in watch_bot_stock_chart
-    assert '["NX", "NXT"]' in watch_bot_stock_chart
-    assert '["UN", "통합"]' in watch_bot_stock_chart
+    chart_inputs = (ROOT / "apps/open-trading-api/strategy_builder/frontend/src/lib/watch-bot/stock-chart.ts").read_text(encoding="utf-8")
+    assert '["J", "KRX"]' in chart_inputs
+    assert '["NX", "NXT"]' in chart_inputs
+    assert '["UN", "통합"]' in chart_inputs
+    assert 'us: { zone: "America/New_York", precision: 4, sessions: [] }' in chart_inputs
+    assert "input.sessions.map" in watch_bot_stock_chart
+    assert "getDeskHistorySeries({" in watch_bot_stock_chart
+    assert "getDailyChart" not in watch_bot_stock_chart
+    assert "exchange={stock.exchange" in watch_bot_stock_detail
     assert "createSeriesMarkers" in watch_bot_stock_chart
     assert "buildWatchBotAnalyticsReport" in watch_bot_analytics
     assert "MAX_SYMBOL_OVERLAYS" in watch_bot_analytics

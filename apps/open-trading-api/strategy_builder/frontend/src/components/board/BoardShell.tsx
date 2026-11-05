@@ -10,7 +10,7 @@
  * 좁은 화면에서 숨긴 테마 글자에 접근 가능한 이름을 의존하지 않는다.
  * CSS selector로 이름 없는 버튼을 우회하는 테스트 수리는 기각했다.
  *
- * data-market="kr" 고정: 사이드바/상단바 자체는 시장 중립이지만 방향색 토큰
+ * 시장 미지정 기본값: 사이드바/상단바 자체는 시장 중립이지만 방향색 토큰
  * 기본값이 필요해 국장 관행(상승 빨강)을 기본으로 둔다 — 미장 콘텐츠 영역은
  * 페이지가 자체 스코프로 반전한다(미장 방향색 결정은 감사 문서 Q9 확정).
  */
@@ -35,6 +35,7 @@ export function BoardShell({
   status,
   children,
   backHref = "/markets",
+  market = "kr",
 }: {
   title: string;
   subtitle: string;
@@ -46,15 +47,15 @@ export function BoardShell({
   children: ReactNode;
   /** 뒤로가기 목적지. */
   backHref?: string;
+  market?: "kr" | "us";
 }) {
   const globalNavigation = currentGlobalNavigationId(active) ?? "market-kr";
 
   return (
-    <GlobalNavFrame current={globalNavigation} theme={theme} market="kr" footer={SESSION_MENU}>
-      {/* 이 두 보드는 국장 데이터라 방향색도 한국 관행을 따른다. */}
+    <GlobalNavFrame current={globalNavigation} theme={theme} market={market} footer={SESSION_MENU}>
       <div
         data-theme={theme}
-        data-market="kr"
+        data-market={market}
         className="ds-root ds-board-root"
         style={{ height: "100%", overflow: "hidden" }}
       >

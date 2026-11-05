@@ -6,9 +6,6 @@ import {
   HistogramSeries,
   createChart,
   createSeriesMarkers,
-  type BusinessDay,
-  type CandlestickData,
-  type HistogramData,
   type IChartApi,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
@@ -22,7 +19,9 @@ import {
   chartThemeOptions,
   directionColors,
 } from "@/generated/frontend-shared/design/tokens";
-import { getDailyChart, type SessionQuoteMarket } from "@/lib/api/market";
+import { getDeskHistorySeries } from "@/lib/api/desk-history";
+import type { DeskCandle } from "@/components/markets/shared/desk/types";
+import { WATCH_BOT_CHART_INPUTS, watchBotFillMarkers } from "@/lib/watch-bot/stock-chart";
 import type { WatchBotFill } from "@/types/watch-bot";
 
 type Period = "D" | "W" | "M";
@@ -31,39 +30,19 @@ const PERIODS: Array<[Period, string]> = [
   ["W", "주봉"],
   ["M", "월봉"],
 ];
-const VENUES: Array<[SessionQuoteMarket, string]> = [
-  ["J", "KRX"],
-  ["NX", "NXT"],
-  ["UN", "통합"],
-];
-
-function businessDay(value: string): BusinessDay | null {
-  const normalized = value.replaceAll("-", "").slice(0, 8);
-  if (normalized.length !== 8) return null;
-  const year = Number(normalized.slice(0, 4));
-  const month = Number(normalized.slice(4, 6));
-  const day = Number(normalized.slice(6, 8));
-  return year && month && day ? { year, month, day } : null;
-}
-
-function fillDay(value: string): BusinessDay | null {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? null
-    : {
-        year: date.getFullYear(),
-        month: date.getMonth() + 1,
-        day: date.getDate(),
-      };
-}
-
 export function WatchBotStockChart({
   code,
-  mode,
+  market,
+  exchange,
+  session,
+  theme,
   fills,
 }: {
   code: string;
-  mode?: string;
+  market: "kr" | "us";
+  exchange?: string;
+  session: string;
+  theme: "light" | "dark";
   fills: WatchBotFill[];
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -72,44 +51,26 @@ export function WatchBotStockChart({
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const fillsRef = useRef(fills);
+  const candlesRef = useRef<DeskCandle[]>([]);
+  const input = WATCH_BOT_CHART_INPUTS[market];
   const [period, setPeriod] = useState<Period>("D");
-  const [venue, setVenue] = useState<SessionQuoteMarket>("J");
+  const [venue, setVenue] = useState(session);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const applyMarkers = useCallback(() => {
     const target = markersRef.current;
     if (!target) return;
-    const liveMarkers: SeriesMarker<Time>[] = fillsRef.current
-      .flatMap((fill) => {
-        const day = fillDay(fill.timestamp);
-        if (!day) return [];
-        const buy = fill.side.toUpperCase() === "BUY";
-        return [
-          {
-            time: day as Time,
-            position: buy ? ("belowBar" as const) : ("aboveBar" as const),
-            color: buy
-              ? directionColors("light", "kr").up
-              : directionColors("light", "kr").down,
-            shape: buy ? ("arrowUp" as const) : ("arrowDown" as const),
-            text: `${buy ? "매수" : "매도"} ${Math.round(fill.price).toLocaleString("ko-KR")}`,
-          },
-        ];
-      });
-    const markers = liveMarkers
-      .sort((left, right) => {
-        const a = left.time as BusinessDay;
-        const b = right.time as BusinessDay;
-        return (
-          a.year * 10_000 +
-          a.month * 100 +
-          a.day -
-          (b.year * 10_000 + b.month * 100 + b.day)
-        );
-      });
+    const colors = directionColors(theme, market);
+    const markers: SeriesMarker<Time>[] = watchBotFillMarkers(fillsRef.current, candlesRef.current, market, period).map(marker => ({
+      time: marker.time as Time,
+      position: marker.buy ? "belowBar" : "aboveBar",
+      color: marker.buy ? colors.up : colors.down,
+      shape: marker.buy ? "arrowUp" : "arrowDown",
+      text: marker.text,
+    }));
     target.setMarkers(markers);
-  }, []);
+  }, [market, period, theme]);
 
   useEffect(() => {
     fillsRef.current = fills;
@@ -121,7 +82,7 @@ export function WatchBotStockChart({
     if (!element) return;
     const chart = createChart(element, {
       autoSize: true,
-      ...chartThemeOptions("light"),
+      ...chartThemeOptions(theme),
       trackingMode: { exitMode: 1 },
       handleScroll: { horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { pinch: true },
@@ -129,12 +90,12 @@ export function WatchBotStockChart({
     chartRef.current = chart;
     candleRef.current = chart.addSeries(
       CandlestickSeries,
-      candleSeriesOptions("light", "kr"),
+      { ...candleSeriesOptions(theme, market), priceFormat: { type: "price", precision: input.precision, minMove: 10 ** -input.precision } },
     );
     volumeRef.current = chart.addSeries(
       HistogramSeries,
       {
-        color: DESIGN_TOKENS.light.inkFaint,
+        color: DESIGN_TOKENS[theme].inkFaint,
         priceFormat: { type: "volume" },
         priceScaleId: "vol",
       },
@@ -151,8 +112,7 @@ export function WatchBotStockChart({
       volumeRef.current = null;
       markersRef.current = null;
     };
-  }, []);
-
+  }, [market, input.precision, theme]);
 
   useEffect(() => {
     let active = true;
@@ -160,46 +120,27 @@ export function WatchBotStockChart({
       setLoading(true);
       setError(null);
       try {
-        const response = await getDailyChart(
-          code,
-          mode,
-          undefined,
-          undefined,
-          period,
-          venue,
-        );
+        const { candles } = await getDeskHistorySeries({
+          code, market, exchange, session: venue, timeframe: period,
+          before: Math.floor(Date.now() / 86_400_000 + 1) * 86_400,
+        });
         if (!active) return;
-        const candleByDay = new Map<string, CandlestickData<Time>>();
-        const volumeByDay = new Map<string, HistogramData<Time>>();
-        for (const row of Array.isArray(response.output2)
-          ? response.output2
-          : []) {
-          const day = businessDay(row.stck_bsop_date ?? "");
-          if (!day) continue;
-          const open = Number(row.stck_oprc);
-          const high = Number(row.stck_hgpr);
-          const low = Number(row.stck_lwpr);
-          const close = Number(row.stck_clpr);
-          if (![open, high, low, close].every(Number.isFinite) || close <= 0)
-            continue;
-          const key = row.stck_bsop_date as string;
-          candleByDay.set(key, { time: day as Time, open, high, low, close });
-          volumeByDay.set(key, {
-            time: day as Time,
-            value: Number(row.acml_vol) || 0,
-            color:
-              close >= open ? "rgba(239,68,68,.35)" : "rgba(59,130,246,.35)",
-          });
-        }
-        const keys = [...candleByDay.keys()].sort();
-        candleRef.current?.setData(keys.map((key) => candleByDay.get(key)!));
-        volumeRef.current?.setData(keys.map((key) => volumeByDay.get(key)!));
+        candlesRef.current = candles;
+        const colors = directionColors(theme, market);
+        candleRef.current?.setData(candles.map(row => ({
+          time: new Date(row.time * 1000).toISOString().slice(0, 10) as Time,
+          open: row.open, high: row.high, low: row.low, close: row.close,
+        })));
+        volumeRef.current?.setData(candles.map(row => ({
+          time: new Date(row.time * 1000).toISOString().slice(0, 10) as Time,
+          value: row.volume, color: `${row.close >= row.open ? colors.up : colors.down}59`,
+        })));
         applyMarkers();
-        if (keys.length) chartRef.current?.timeScale().fitContent();
+        if (candles.length) chartRef.current?.timeScale().fitContent();
         else setError("선택한 기간·세션의 차트 데이터가 없습니다.");
-      } catch (reason) {
+      } catch {
         if (active)
-          setError("차트 조회 실패");
+          setError("차트를 불러오지 못했습니다.");
       } finally {
         if (active) setLoading(false);
       }
@@ -208,7 +149,7 @@ export function WatchBotStockChart({
     return () => {
       active = false;
     };
-  }, [applyMarkers, code, mode, period, venue]);
+  }, [applyMarkers, code, market, exchange, period, venue, theme]);
 
   return (
     <div>
@@ -223,11 +164,11 @@ export function WatchBotStockChart({
             {label}
           </button>
         ))}
-        <span
+        {input.sessions.length > 0 ? <span
           aria-hidden
           style={{ width: 1, height: 24, background: "var(--ds-border)" }}
-        />
-        {VENUES.map(([key, label]) => (
+        /> : null}
+        {input.sessions.map(([key, label]) => (
           <button
             key={key}
             type="button"
@@ -258,9 +199,6 @@ export function WatchBotStockChart({
           </div>
         ) : null}
       </div>
-      <p className="ds-caption">
-        겹치는 KRX/NXT 시간대는 거래소 구분 없이 선택한 세션 창으로 자릅니다.
-      </p>
     </div>
   );
 }

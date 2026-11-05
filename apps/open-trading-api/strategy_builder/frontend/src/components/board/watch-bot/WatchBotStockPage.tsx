@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, RefreshCw } from "@/generated/frontend-shared/ui/icons";
+import { watchBotMarket } from "@/lib/watch-bot/stock-chart";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
@@ -197,6 +198,7 @@ function StockDetail({
       title={stock?.name ?? stockCode}
       subtitle={`${WATCH_BOT_WORKSPACE_KIND === "live-order" ? "실전" : "모의"} · 종목 상세`}
       active="/watch-bot"
+      market={watchBotMarket(detail?.currency)}
       theme={theme}
       onToggleTheme={toggleTheme}
       status={
@@ -284,8 +286,12 @@ function StockDetail({
               </div>
             </div>
             <WatchBotStockChart
+              key={`${stockCode}:${detail.currency}:${detail.market_session}`}
               code={stockCode}
-              mode={detail.mode}
+              market={watchBotMarket(detail.currency)}
+              exchange={stock.exchange ?? undefined}
+              session={detail.market_session ?? (detail.currency === "USD" ? "regular" : "J")}
+              theme={theme}
               fills={detail.fills}
             />
           </div>

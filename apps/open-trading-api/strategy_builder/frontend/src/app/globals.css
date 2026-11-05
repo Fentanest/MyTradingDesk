@@ -256,7 +256,7 @@ body {
 .ds-desk-chart-column > .ds-row { flex-shrink: 0; }
 .ds-desk-symbol-title,
 .ds-desk-symbol-meta { flex: none; white-space: nowrap; }
-[data-market="kr"] .ds-desk-topbar {
+.ds-desk-topbar {
   height: auto;
   min-height: var(--ds-topbar-h);
   flex-wrap: wrap;

@@ -11,6 +11,7 @@ import { rebaseWatchBotProtection } from "@/lib/api/watch-bot";
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Pause, Play, RefreshCw, Trash2, Zap } from "@/generated/frontend-shared/ui/icons";
+import { watchBotMarket } from "@/lib/watch-bot/stock-chart";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { DsConfirmSheet } from "@/components/ui";
@@ -607,6 +608,7 @@ function JobDetail({ jobId }: { jobId: string }) {
       title={job?.config.name ?? "워치봇 작업 상세"}
       subtitle={`${isLive ? "실전" : "모의"} · ${jobId}`}
       active="/watch-bot"
+      market={watchBotMarket(job?.currency)}
       theme={theme}
       onToggleTheme={toggleTheme}
       status={

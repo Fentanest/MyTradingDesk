@@ -21,8 +21,7 @@ use super::{
 };
 
 pub(super) const WATCH_BOT_PRICE_MAX_AGE_MILLIS: i64 = 10_000;
-const KOSPI_INDEX_CODE: &str = "0001";
-const KOSDAQ_INDEX_CODE: &str = "1001";
+
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct GatewayEntryHaltSnapshot {
@@ -1324,25 +1323,44 @@ fn extract_gateway_index_price(doc: &Value) -> Option<f64> {
         })
 }
 
+/// Same quote identities as the indices desk (and history's spx/comp/dji).
+struct PerformanceBenchmark {
+    label: &'static str,
+    code: &'static str,
+    exchanges: &'static [&'static str],
+    overseas: bool,
+}
+
+const US_BENCHMARK_EXCHANGES: &[&str] = &["NAS", "NASD", "NASDAQ", "NYS", "NYSE", "AMS", "AMEX"];
+const PERFORMANCE_BENCHMARKS: &[PerformanceBenchmark] = &[
+    PerformanceBenchmark { label: "KOSPI", code: "0001", exchanges: &["KOSPI"], overseas: false },
+    PerformanceBenchmark { label: "KOSDAQ", code: "1001", exchanges: &["KOSDAQ"], overseas: false },
+    PerformanceBenchmark { label: "S&P 500", code: "SPX", exchanges: US_BENCHMARK_EXCHANGES, overseas: true },
+    PerformanceBenchmark { label: "NASDAQ", code: "COMP", exchanges: US_BENCHMARK_EXCHANGES, overseas: true },
+    PerformanceBenchmark { label: "Dow Jones", code: ".DJI", exchanges: US_BENCHMARK_EXCHANGES, overseas: true },
+];
+
 async fn fetch_gateway_index_price(
     client: &reqwest::Client,
     gateway_base: &str,
     user_id: &str,
     mode: &str,
-    index_code: &str,
+    benchmark: &PerformanceBenchmark,
 ) -> Result<f64, String> {
-    let url = format!(
-        "{}/api/domestic-stock/quote/inquire-index-timeprice?mode={}&FID_COND_MRKT_DIV_CODE=U&FID_INPUT_HOUR_1=60&FID_INPUT_ISCD={}",
-        gateway_base.trim_end_matches('/'),
-        normalize_mode_str(mode),
-        index_code,
-    );
+    let base = gateway_base.trim_end_matches('/');
+    let url = if benchmark.overseas {
+        format!("{base}/api/overseas-stock/quote/index-quote/{}", benchmark.code)
+    } else {
+        format!("{base}/api/domestic-stock/quote/inquire-index-timeprice?mode={}&FID_COND_MRKT_DIV_CODE=U&FID_INPUT_HOUR_1=60&FID_INPUT_ISCD={}", normalize_mode_str(mode), benchmark.code)
+    };
     let parsed: Value = gateway_get_json(client, url, user_id, mode, "지수 현재가").await?;
-    extract_gateway_index_price(&parsed).ok_or_else(|| {
-        format!(
-            "gateway index price missing current value for {}",
-            index_code
-        )
+    let price = if benchmark.overseas {
+        parsed.pointer("/data/t3521OutBlock/close").and_then(parse_loose_positive_f64)
+    } else {
+        extract_gateway_index_price(&parsed)
+    };
+    price.filter(|value| value.is_finite()).ok_or_else(|| {
+        format!("gateway index price missing current value for {}", benchmark.code)
     })
 }
 
@@ -1355,30 +1373,18 @@ pub(super) async fn fetch_gateway_benchmark_prices(
     config_stocks: &[WatchBotStock],
 ) -> HashMap<String, f64> {
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::QuotesPrefilter);
-    let mut needs_kospi = false;
-    let mut needs_kosdaq = false;
-    for row in rows {
-        let exchange_name = infer_stock_exchange_name(row, config_stocks);
-        if exchange_name.eq_ignore_ascii_case("KOSPI") {
-            needs_kospi = true;
-        } else if exchange_name.eq_ignore_ascii_case("KOSDAQ") {
-            needs_kosdaq = true;
-        }
-    }
-
+    let exchanges: Vec<String> = rows.iter().flat_map(|row| {
+        let config = config_stocks.iter().find(|stock| stock.code.eq_ignore_ascii_case(&row.code));
+        [infer_stock_exchange_name(row, config_stocks),
+         if row.exchange.trim().is_empty() { config.map(|stock| stock.exchange.clone()).unwrap_or_default() } else { row.exchange.clone() }]
+    }).collect();
     let mut out = HashMap::new();
-    if needs_kospi {
-        if let Ok(price) =
-            fetch_gateway_index_price(client, gateway_base, user_id, mode, KOSPI_INDEX_CODE).await
-        {
-            out.insert("KOSPI".to_string(), price);
+    for benchmark in PERFORMANCE_BENCHMARKS {
+        if !exchanges.iter().any(|exchange| benchmark.exchanges.iter().any(|candidate| exchange.trim().eq_ignore_ascii_case(candidate))) {
+            continue;
         }
-    }
-    if needs_kosdaq {
-        if let Ok(price) =
-            fetch_gateway_index_price(client, gateway_base, user_id, mode, KOSDAQ_INDEX_CODE).await
-        {
-            out.insert("KOSDAQ".to_string(), price);
+        if let Ok(price) = fetch_gateway_index_price(client, gateway_base, user_id, mode, benchmark).await {
+            out.insert(benchmark.label.to_string(), price);
         }
     }
     out
@@ -1887,6 +1893,65 @@ mod p3j_tests {
                 .await
                 .is_err()
         );
+        server.abort();
+    }
+}
+
+#[cfg(test)]
+mod performance_benchmark_tests {
+    use super::*;
+    use axum::{extract::OriginalUri, routing::get, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn market_inputs_collect_each_benchmark_once_and_keep_missing_values_absent() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let captured = calls.clone();
+        let app = Router::new().fallback(get(move |uri: OriginalUri| {
+            let captured = captured.clone();
+            async move {
+                let path = uri.0.to_string();
+                captured.lock().unwrap().push(path.clone());
+                let value = if path.contains("inquire-index-timeprice") {
+                    serde_json::json!({"output": {"bstp_nmix_prpr": "2,500.5"}})
+                } else if path.ends_with("/SPX") {
+                    serde_json::json!({"data": {"t3521OutBlock": {"close": "5,900.25"}}})
+                } else if path.ends_with("/COMP") {
+                    serde_json::json!({"data": {"t3521OutBlock": {"close": 19000.75}}})
+                } else {
+                    serde_json::json!({"data": {"t3521OutBlock": {"close": 0}}})
+                };
+                Json(value)
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let stocks: Vec<WatchBotStock> = serde_json::from_value(serde_json::json!([
+            {"code":"005930", "exchange_name":"KOSPI"},
+            {"code":"035720", "exchange_name":"KOSDAQ"},
+            {"code":"AAPL", "exchange":"NAS"},
+            {"code":"IBM", "exchange":"NYS"}
+        ])).unwrap();
+        let rows: Vec<WatchBotStockRuntime> = stocks.iter().map(|stock| WatchBotStockRuntime {
+            code: stock.code.clone(), ..Default::default()
+        }).collect();
+        let prices = fetch_gateway_benchmark_prices(&reqwest::Client::new(), &base, "b1", "paper", &rows, &stocks).await;
+        assert_eq!(prices.len(), 4);
+        assert_eq!(prices.get("KOSPI"), Some(&2500.5));
+        assert_eq!(prices.get("KOSDAQ"), Some(&2500.5));
+        assert_eq!(prices.get("S&P 500"), Some(&5900.25));
+        assert_eq!(prices.get("NASDAQ"), Some(&19000.75));
+        assert!(!prices.contains_key("Dow Jones"));
+        let paths = calls.lock().unwrap();
+        assert_eq!(paths.len(), 5, "one quote per required identity, irrespective of stock count");
+        assert!(paths.iter().any(|path| path.ends_with("/.DJI")));
+        assert!(paths.iter().any(|path| path.contains("FID_INPUT_ISCD=0001")));
+        assert!(paths.iter().any(|path| path.contains("FID_INPUT_ISCD=1001")));
+        let mut curves = std::collections::BTreeMap::new();
+        super::super::analytics::push_benchmark_curve_points(&mut curves, &prices);
+        assert_eq!(curves.len(), 4);
+        assert_eq!(curves["S&P 500"].values().next(), Some(&5900.25));
         server.abort();
     }
 }

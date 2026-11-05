@@ -15,6 +15,7 @@ import {
   Trash2,
   Zap,
 } from "@/generated/frontend-shared/ui/icons";
+import { watchBotMarket } from "@/lib/watch-bot/stock-chart";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { DsConfirmSheet } from "@/components/ui";
@@ -487,6 +488,7 @@ export function WatchBotWorkspacePage({
         isLive ? "실계좌 자동매매" : "모의 자동매매"
       }
       active="/watch-bot"
+      market={watchBotMarket(dashboard?.currency)}
       theme={theme}
       onToggleTheme={toggleTheme}
       status={
@@ -691,7 +693,7 @@ export function WatchBotWorkspacePage({
                   <table className="ds-table">
                     <thead><tr><th>작업</th><th>현재 승인 방식</th><th>승인 방식 선택</th></tr></thead>
                     <tbody>{policyAdmissions.map((job) => (
-                      <tr key={job.id}>
+                      <tr key={job.id} data-market={watchBotMarket(job.currency)}>
                         <td>{job.name}<div className="ds-caption">{job.id}</div></td>
                         <td>{job.approval_mode ? watchBotStatusLabel(job.approval_mode) : "기존 자동 승인"}<div className="ds-caption">승인 설정 버전 {job.approval_policy_version ?? 0}</div></td>
                         <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
@@ -808,7 +810,7 @@ export function WatchBotWorkspacePage({
                   {dashboard.portfolio_positions.length === 0 ? (
                     <tr><td colSpan={5} className="ds-empty">조회된 보유 종목이 없습니다.</td></tr>
                   ) : dashboard.portfolio_positions.map((position) => (
-                    <tr key={position.key}>
+                    <tr key={position.key} data-market={watchBotMarket(position.currency)}>
                       <td>{watchBotStatusLabel(position.provider)} / {watchBotStatusLabel(position.profile)} / 계좌 {position.account}<div className="ds-caption">{position.currency}</div></td>
                       <td>{position.stock_name || position.stock_code}<div className="ds-caption">{position.stock_code}</div></td>
                       <td className="ds-t-right">{formatCount(position.quantity)}</td>
@@ -857,7 +859,7 @@ export function WatchBotWorkspacePage({
                     const rowConfirmed =
                       controller.liveConfirmed && confirmedJobId === job.id;
                     return (
-                      <tr key={job.id}>
+                      <tr key={job.id} data-market={watchBotMarket(job.currency)}>
                         <td data-label="상태">
                           <span className="ds-row">
                             <span className={`ds-dot ${tone(job.status)}`} />
@@ -1036,7 +1038,7 @@ export function WatchBotWorkspacePage({
                         Number((a.strategy_qty ?? a.holding_qty ?? 0) > 0),
                     )
                     .map((stock) => (
-                      <tr key={`${stock.job_id}:${stock.code}`}>
+                      <tr key={`${stock.job_id}:${stock.code}`} data-market={watchBotMarket(stock.currency)}>
                         <td data-label="잡">{stock.job_name}</td>
                         <td data-label="종목">
                           <Link
