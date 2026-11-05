@@ -44,13 +44,15 @@ def test_attribution_rule_is_present():
     assert "do not call a move idiosyncratic without checking" in joined
 
 
-def test_missing_index_context_is_called_out():
+def test_missing_index_context_has_no_inapplicable_section():
     joined = _market_prompt({"official_snapshot_block": "snapshot"})
 
-    assert "No index context (benchmark / sector) was supplied." in joined
+    assert "Pre-fetched index context" not in joined
+    assert "No index context (benchmark / sector) was supplied." not in joined
 
 
-def test_us_path_does_not_print_the_kr_only_index_section():
+def test_us_path_consumes_the_same_supplied_index_context():
     joined = _market_prompt({"index_context_block": INDEX_BLOCK}, market_profile="us")
 
-    assert "Pre-fetched index context" not in joined
+    assert "Pre-fetched index context" in joined
+    assert joined.count(INDEX_BLOCK) == 1

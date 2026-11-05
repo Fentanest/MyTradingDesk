@@ -794,77 +794,87 @@ def build_growth_change_markdown(groups: list[dict[str, Any]] | None) -> dict[st
     return {"qoq": qoq, "yoy": yoy}
 
 
+def _load_sec_history(ticker, curr_date):
+    annual, quarterly = get_us_sec_dataframes(ticker, curr_date)
+    diagnostics = {"canonical_source": "SEC companyfacts"}
+    for name, datasets in (("annual", annual), ("quarterly", quarterly)):
+        sample = next(iter(datasets.values()), pd.DataFrame())
+        diagnostics[name] = {
+            "identity_failures": sample.attrs.get("identity_failures", {}),
+            "finnhub_as_reported": sample.attrs.get("finnhub_as_reported", {}),
+        }
+    return annual, quarterly, {}, diagnostics
+
+
+def _load_dart_history(ticker, curr_date):
+    annual, quarterly, failed = get_kr_dart_dataframes(ticker, curr_date)
+    return annual, quarterly, failed, {}
+
+
+def _load_yahoo_history(ticker, missing):
+    ticker_obj = yf.Ticker(ticker.upper())
+    attributes = {
+        "annual": {"income": "income_stmt", "balance": "balance_sheet", "cashflow": "cashflow"},
+        "quarterly": {
+            "income": "quarterly_income_stmt", "balance": "quarterly_balance_sheet",
+            "cashflow": "quarterly_cashflow",
+        },
+    }
+    datasets = {
+        name: {
+            kind: yf_retry(lambda attr=attr: getattr(ticker_obj, attr))
+            for kind, attr in fields.items()
+        } for name, fields in attributes.items() if name in missing
+    }
+    return datasets.get("annual", {}), datasets.get("quarterly", {})
+
+
+# Retain the existing DART fallback permission; SEC never falls back to a vendor.
+_HISTORY_SOURCE_SPECS = {
+    "kr": {"load": _load_dart_history, "fallback": _load_yahoo_history, "unit_label": "백만원"},
+    "us": {"load": _load_sec_history, "fallback": None, "unit_label": "백만USD"},
+}
+
+
 def build_statement_history_groups(
     ticker: str,
     *,
     curr_date: str | None = None,
     market: str = "kr",
 ) -> list[dict[str, Any]]:
-    unit_label = "백만원" if market == "kr" else "백만USD"
-    annual_sets = {}
-    quarterly_sets = {}
-    source_diagnostics: dict[str, Any] = {}
-    # 국장 DART 조회 실패 기간 {"annual"|"quarterly": {제표: {"YYYY-MM-DD"}}}.
-    kr_failed: dict[str, dict[str, set[str]]] = {}
-    # 원천 조회 자체가 실패했는가. 결과가 비었을 때 '자료 없음'과 '조회 실패'를 가른다.
+    spec = _HISTORY_SOURCE_SPECS[market]
+    unit_label = spec["unit_label"]
+    annual_sets, quarterly_sets, kr_failed, source_diagnostics = {}, {}, {}, {}
     fetch_failed = False
+    try:
+        annual_sets, quarterly_sets, kr_failed, source_diagnostics = spec["load"](ticker, curr_date)
+    except Exception:
+        fetch_failed = True
+    if any(periods for by_kind in kr_failed.values() for periods in by_kind.values()):
+        fetch_failed = True
 
-    if market == "us":
+    # Source permission is input. Empty/error handling never branches on market,
+    # and one missing granularity must not erase another's official observations.
+    missing = {
+        name for name, datasets in (("annual", annual_sets), ("quarterly", quarterly_sets))
+        if not datasets or all(frame.empty for frame in datasets.values())
+    }
+    fallback = spec["fallback"]
+    if missing and fallback is not None:
         try:
-            annual_sets, quarterly_sets = get_us_sec_dataframes(ticker, curr_date)
-            annual_sample = next(iter(annual_sets.values()), pd.DataFrame())
-            quarterly_sample = next(iter(quarterly_sets.values()), pd.DataFrame())
-            source_diagnostics = {
-                "canonical_source": "SEC companyfacts",
-                "annual": {
-                    "identity_failures": annual_sample.attrs.get("identity_failures", {}),
-                    "finnhub_as_reported": annual_sample.attrs.get("finnhub_as_reported", {}),
-                },
-                "quarterly": {
-                    "identity_failures": quarterly_sample.attrs.get("identity_failures", {}),
-                    "finnhub_as_reported": quarterly_sample.attrs.get("finnhub_as_reported", {}),
-                },
+            fallback_annual, fallback_quarterly = fallback(ticker, missing)
+            if "annual" in missing:
+                annual_sets = fallback_annual
+            if "quarterly" in missing:
+                quarterly_sets = fallback_quarterly
+            # Failure labels belong to the original source, not replacement cells.
+            replaced = {
+                name for name, datasets in (("annual", fallback_annual), ("quarterly", fallback_quarterly))
+                if name in missing and any(not frame.empty for frame in datasets.values())
             }
+            kr_failed = {key: value for key, value in kr_failed.items() if key not in replaced}
         except Exception:
             fetch_failed = True
-    elif market == "kr":
-        try:
-            annual_sets, quarterly_sets, kr_failed = get_kr_dart_dataframes(ticker, curr_date)
-        except Exception:
-            fetch_failed = True
-        if any(periods for by_kind in kr_failed.values() for periods in by_kind.values()):
-            fetch_failed = True
-
-    # 국장은 DART 실패 시 기존 Yahoo 폴백을 유지한다. 미장은 SEC가 비면 다른
-    # 벤더 값을 추측해 채우지 않는다(표준계정 매핑 실패와 소스 장애를 숨기지 않음).
-    def _is_empty_or_all_empty(s: dict[str, pd.DataFrame]) -> bool:
-        if not s:
-            return True
-        return all(df.empty for df in s.values())
-
-    if market == "us" and (
-        _is_empty_or_all_empty(annual_sets) or _is_empty_or_all_empty(quarterly_sets)
-    ):
-        return _fetch_failed_groups() if fetch_failed else []
-
-    if market == "kr" and (
-        _is_empty_or_all_empty(annual_sets) or _is_empty_or_all_empty(quarterly_sets)
-    ):
-        kr_failed = {}  # 폴백 원천의 칸에는 DART 실패 표시를 붙이지 않는다.
-        try:
-            ticker_obj = yf.Ticker(ticker.upper())
-            annual_sets = {
-                "income": yf_retry(lambda: ticker_obj.income_stmt),
-                "balance": yf_retry(lambda: ticker_obj.balance_sheet),
-                "cashflow": yf_retry(lambda: ticker_obj.cashflow),
-            }
-            quarterly_sets = {
-                "income": yf_retry(lambda: ticker_obj.quarterly_income_stmt),
-                "balance": yf_retry(lambda: ticker_obj.quarterly_balance_sheet),
-                "cashflow": yf_retry(lambda: ticker_obj.quarterly_cashflow),
-            }
-        except Exception:
-            return _fetch_failed_groups()
 
     annual_sets = {
         "income": _prepare_dataset(
@@ -988,6 +998,11 @@ def build_statement_history_groups(
                 }
             rendered_groups.append(rendered)
 
-    if not rendered_groups and fetch_failed:
-        return _fetch_failed_groups()
+    unrepresented_failure = any(
+        any(periods for periods in by_kind.values())
+        and not any(group.get("granularity") == granularity for group in rendered_groups)
+        for granularity, by_kind in kr_failed.items()
+    )
+    if fetch_failed and (not rendered_groups or unrepresented_failure):
+        return rendered_groups + _fetch_failed_groups()
     return rendered_groups

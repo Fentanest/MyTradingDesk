@@ -6,6 +6,11 @@ from tradingagents.agents.utils.agent_utils import (
     get_market_focus_instruction,
 )
 
+_SNAPSHOT_HEADINGS = {
+    "kr": "Pre-fetched official KRX snapshot",
+    "us": "Pre-fetched official exchange snapshot",
+}
+
 
 def create_market_analyst(llm):
 
@@ -19,10 +24,7 @@ def create_market_analyst(llm):
             state["company_of_interest"], asset_type, market_profile=market_profile
         )
         market_focus = get_market_focus_instruction(market_profile)
-        official_snapshot_block = str(
-            market_bundle.get("official_snapshot_block")
-            or "Context-service did not provide an official exchange snapshot."
-        )
+        official_snapshot_block = str(market_bundle.get("official_snapshot_block") or "")
         microstructure_block = str(
             market_bundle.get("microstructure_block")
             or "Context-service did not provide a market microstructure snapshot."
@@ -49,10 +51,7 @@ def create_market_analyst(llm):
         )
         # 벤치마크/업종 지수가 없으면 종목 급락이 시장 전체 때문인지 종목 고유
         # 악재인지 가를 수 없다. 실측 보고서가 매번 이걸 신뢰도 하락 사유로 적었다.
-        index_context_block = str(
-            market_bundle.get("index_context_block")
-            or "No index context (benchmark / sector) was supplied."
-        )
+        index_context_block = str(market_bundle.get("index_context_block") or "")
 
         # 번들은 같은 종목의 '가격'을 여러 블록에 서로 다른 시점으로 싣는다
         # (거래소 스냅샷의 현재가, 일봉 기술지표의 종가, 수급 히스토리의 종가).
@@ -106,16 +105,9 @@ Also analyze options-chain structure, institutional / broker flow, and short-int
             # 번들 별칭(official_snapshot_block == institutional_flow_summary 등)이
             # 같은 본문을 여러 번 싣지 않도록 렌더 단계에서 한 번만 인쇄한다.
             + render_context_sections(
-                ([
-                    ("Pre-fetched official KRX snapshot", official_snapshot_block),
-                    (
-                        "Pre-fetched index context (benchmark, sector index, SOX)",
-                        index_context_block,
-                    ),
-                 ]
-                 if market_profile == "kr" and asset_type == "stock"
-                 else [])
-                + [
+                [
+                    (_SNAPSHOT_HEADINGS.get(market_profile, _SNAPSHOT_HEADINGS["us"]), official_snapshot_block),
+                    ("Pre-fetched index context (benchmark, sector index, SOX)", index_context_block),
                     ("Pre-fetched market microstructure snapshot", microstructure_block),
                     ("Pre-fetched order-book summary", orderbook_summary),
                     ("Pre-fetched institutional-flow summary", institutional_flow_summary),

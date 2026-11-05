@@ -81,7 +81,7 @@ def test_context_source_maintenance_tracks_all_builds_and_sec_sent_vs_skipped() 
     context_app = _read("apps/context-service/service/app.py")
     scheduler = _read("apps/context-service/service/scheduler.py")
     sec = _read("apps/context-service/service/providers/adapters/us_sec.py")
-    us_builder = _read("apps/context-service/service/providers/us_builder.py")
+    shared_builder = _read("apps/context-service/service/providers/bundle_builder.py")
 
     assert "self._active[build_id]" in maintenance
     assert "ContextVar[BuildContext | None]" in maintenance
@@ -108,7 +108,12 @@ def test_context_source_maintenance_tracks_all_builds_and_sec_sent_vs_skipped() 
     assert 'outcome="skipped"' in sec
     assert '"last_sent_at_utc"' in sec
     assert "_schedule_full_bundle_warm" not in context_app
-    assert normalize_source('if "financials" in included_groups', language="python") in normalize_source(us_builder, language="python")
+    assert normalize_source('if "financials" in included_groups', language="python") in normalize_source(shared_builder, language="python")
+    for market in ("kr", "us"):
+        adapter = _read(f"apps/context-service/service/providers/{market}_builder.py")
+        assert any(isinstance(node, ast.Return) and isinstance(node.value, ast.Call)
+                   and isinstance(node.value.func, ast.Name) and node.value.func.id == "build_context_bundle"
+                   for node in ast.walk(ast.parse(adapter)))
 
 
 def test_automatic_market_data_consumers_do_not_fall_back_to_kis() -> None:

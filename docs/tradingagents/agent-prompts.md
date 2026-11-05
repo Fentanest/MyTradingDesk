@@ -192,7 +192,8 @@
 - 전체적으로 매우 상세하고 nuanced한 시장 보고서 + actionable insight를 요구한다
 
 주입되는 번들 블록 (`context_bundle.analyst_blocks.market`):
-- KR이고 `asset_type=stock`이면 `Pre-fetched official KRX snapshot`
+- `official_snapshot_block`이 있으면 거래소 snapshot (KR 제목은 `Pre-fetched official KRX snapshot`)
+- `index_context_block`이 있으면 시장과 관계없이 `Pre-fetched index context (benchmark, sector index, SOX)`; 빈 값은 섹션을 만들지 않는다
 - `Pre-fetched market microstructure snapshot`
   - KR에서는 LS `t1927/t1941` 공매도·대차, LS 국내선물 현재가·호가·미결제, KRX stock futures/options 일별 snapshot이 이 블록 안으로 합쳐질 수 있음
   - US에서는 사내 LS GSC/GSH Redis의 QQQ/SPY 등락률과 CFTC TFF Futures Only 주간 포지션이 이 블록 안으로 합쳐질 수 있음. QQQ/SPY가 없으면 빈 가격 블록+사유로 표시하며 KIS 선물이나 다른 2차 가격 소스로 폴백하지 않음
@@ -204,6 +205,8 @@
 블록이 비어 있으면 `Context-service did not provide ...` 또는 `No ... was supplied.` 문장이 대신 들어간다.
 
 ## 3.2 심리 분석가
+
+국장·미장 모두 `analysts/sentiment_context.py`의 `render_sentiment_context` 하나로 조립한다. 시장별 spec은 수집 소스의 순서·제목·설명·지역 해석 지침만 공급한다. 수집 계획 밖의 소스는 인쇄하지 않고, 계획 안에서 미확보된 소스는 실패 안내를 유지한다. 같은 본문은 한 번만 싣고, KR의 국내 뉴스 별칭은 해외 와이어가 있으면 와이어를 우선하며 없으면 중복 계상을 막는 안내를 유지한다. LLM 구조화/자유 텍스트 경로와 거래 판단 권한 제한은 동일하다. — Codx, WTS-KRUS4-B6
 
 파일:
 - `tradingagents/agents/analysts/sentiment_analyst.py`
