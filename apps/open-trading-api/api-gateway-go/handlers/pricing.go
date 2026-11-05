@@ -399,7 +399,7 @@ func pricingCalculationBadge(fields pricingmodel.ChargeFields, market, instrumen
 		return "계좌 실측 · 계산 사용", "observed"
 	}
 	if fields.Resolution == "unverified" || !fields.ResolverEligible {
-		return "미검증 · 계산 미사용", "unverified"
+		return "수수료를 입력해 주세요", "unverified"
 	}
 	return "계산 사용", "applied"
 }

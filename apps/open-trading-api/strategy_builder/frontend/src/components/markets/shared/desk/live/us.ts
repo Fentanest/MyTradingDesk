@@ -1457,7 +1457,7 @@ export const usDeskLiveAdapter: DeskLiveAdapter = {
     technical: 300_000,
     // context-service 패널 도메인 — 국장과 같은 주기(서버 캐시 TTL 900초 기준).
     news: 900_000,
-    community: 900_000,
+    community: 60_000, // Retry failed sources after their short server cache expires.
     stockInfo: 900_000,
     agents: 300_000,
     account: 30_000,

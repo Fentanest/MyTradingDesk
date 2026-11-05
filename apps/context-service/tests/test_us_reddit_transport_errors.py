@@ -52,18 +52,15 @@ def test_total_failure_yields_the_placeholder_block_not_an_exception(monkeypatch
 
     payload = us_reddit.fetch_reddit_posts("NVDA", inter_request_delay=0)
 
-    assert payload == (
-        "<no Reddit posts found mentioning NVDA across "
-        "r/wallstreetbets, r/stocks, r/investing in the past 7 days>"
-    )
+    assert payload == "<Reddit unavailable for NVDA: feed request failed>"
 
 
 def test_partial_failure_keeps_the_per_subreddit_placeholder_line(monkeypatch):
     record_sleeps(monkeypatch)
     monkeypatch.setattr(
         us_reddit,
-        "_fetch_subreddit",
-        lambda ticker, sub, limit, timeout: [] if sub == "stocks" else [
+        "_fetch_combined_rss",
+        lambda *args: {"stocks": [], "investing": [
             {
                 "title": "NVDA pops",
                 "score": None,
@@ -72,7 +69,7 @@ def test_partial_failure_keeps_the_per_subreddit_placeholder_line(monkeypatch):
                 "selftext": "",
                 "source": "rss",
             }
-        ],
+        ]},
     )
 
     payload = us_reddit.fetch_reddit_posts(

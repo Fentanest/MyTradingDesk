@@ -1,5 +1,5 @@
-from service.providers.kr_builder import _thinkpool_headlines
 from service.providers.common import build_panel
+from service.providers.kr_builder import _thinkpool_headlines
 
 
 def test_collected_thinkpool_headlines_reach_panel_without_analysis_modules():
@@ -25,8 +25,8 @@ def test_panel_identity_is_preserved_from_bundle():
 
 
 def test_kr_bundle_wires_existing_news_into_headlines(monkeypatch):
-    from service.providers import kr as provider
     from kr_macro_linkage_scope_support import patch_kr_macro_linkage_scope_dependencies
+    from service.providers import kr as provider
     patch_kr_macro_linkage_scope_dependencies(monkeypatch, skip={'fetch_thinkpool_issue_news_report_snapshot'})
     monkeypatch.setattr(provider, 'fetch_thinkpool_issue_news_report_snapshot',
                         lambda *args, **kwargs: '### Recent ThinkPool headlines\n### NAVER AI\n- Link: https://example.test/article')

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Callable
 import re
+from typing import Any, Callable
 
 from .adapters.kr_microstructure import (
     DERIVATIVES_HEADINGS,

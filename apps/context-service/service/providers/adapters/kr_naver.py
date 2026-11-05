@@ -7,7 +7,6 @@ from typing import Any
 
 from .kr_web_common import (
     extract_naver_editor_text,
-    extract_naver_mobile_link,
     fetch_text,
     normalize_text,
     request_text,
@@ -21,20 +20,7 @@ NAVER_BOARD_URL = "https://finance.naver.com/item/board.naver"
 NAVER_BOARD_READ_URL = "https://finance.naver.com/item/board_read.naver"
 NAVER_BOARD_DETAIL_URL = "https://m.stock.naver.com/pc/domestic/stock/{code}/discussion/{nid}"
 NAVER_DISCUSSION_DETAIL_URL = "https://stock.naver.com/domestic/stock/{code}/discussion/{nid}"
-NAVER_FINANCE_NEWS_IFRAME_URL = "https://finance.naver.com/item/news_news.naver"
-NAVER_NEWS_BODY_TOTAL_BUDGET_SECONDS = 5.0
-
-
-def _extract_naver_news_body(url: str, *, timeout: float = 4) -> str:
-    try:
-        text = fetch_text(url, timeout=timeout)
-    except Exception as exc:
-        return f"<domestic article body unavailable: {type(exc).__name__}>"
-    match = re.search(r'<article id="dic_area"[^>]*>(.*?)</article>', text, flags=re.S)
-    if not match:
-        return "<domestic article body unavailable: article block missing>"
-    body = normalize_text(match.group(1))
-    return body[:900] if body else "<domestic article body unavailable: empty article>"
+NAVER_FINANCE_NEWS_API_URL = "https://stock.naver.com/api/domestic/detail/news"
 
 
 def fetch_naver_finance_company_news(
@@ -50,51 +36,47 @@ def fetch_naver_finance_company_news(
     if not stock_code:
         return f"<domestic media unavailable: unsupported ticker format {ticker}>"
 
+    # The former finance.naver.com iframe now returns 410. This is the
+    # anonymous read endpoint used by the current Npay stock news page.
     try:
-        text = fetch_text(
-            NAVER_FINANCE_NEWS_IFRAME_URL,
-            params={"code": stock_code, "page": "", "clusterId": ""},
-            headers={"Referer": f"https://finance.naver.com/item/news.naver?code={stock_code}"},
+        payload = json.loads(fetch_text(
+            NAVER_FINANCE_NEWS_API_URL,
+            params={"itemCode": stock_code, "page": 1, "pageSize": max(1, min(limit, 100))},
+            headers={"Referer": f"https://stock.naver.com/domestic/stock/{stock_code}/news"},
             timeout=list_timeout_seconds,
-        )
+        ))
     except Exception as exc:
         return f"<domestic media unavailable: {type(exc).__name__}>"
-
-    matches = re.findall(
-        r'<td class="title">.*?<a href="([^"]*(?:news_read|newsRead)\.naver\?[^"]+)"[^>]*>(.*?)</a>.*?</td>\s*'
-        r'<td class="info">(.*?)</td>\s*<td class="date">(.*?)</td>',
-        text,
-        flags=re.S,
-    )
-    if not matches:
-        return f"<no domestic media items found for {ticker}>"
 
     lines = [f"## Korean domestic media coverage for {ticker}", ""]
     count = 0
     body_limit = 4 if body_fetch_limit is None else max(0, body_fetch_limit)
-    started_at = time.monotonic()
-    for href, raw_title, raw_office, raw_date in matches:
-        title = normalize_text(raw_title)
-        office = normalize_text(raw_office)
-        date_text = normalize_text(raw_date)
-        mobile_link = extract_naver_mobile_link(href)
-        remaining_budget = NAVER_NEWS_BODY_TOTAL_BUDGET_SECONDS - (time.monotonic() - started_at)
-        body = (
-            _extract_naver_news_body(mobile_link, timeout=min(4.0, max(0.5, remaining_budget)))
-            if count < min(limit, body_limit) and remaining_budget > 0
-            else ""
-        )
-        lines.append(f"### {title}")
-        lines.append(f"- Source: {office}")
-        lines.append(f"- Published: {date_text}")
-        lines.append(f"- Link: {mobile_link}")
-        if body:
-            lines.append(f"- Body excerpt: {body}")
+    for cluster in payload.get("clusters", []):
+        # The public page groups reports of the same event. Keep its leading
+        # article, rather than spending the entire limit on one news cluster.
+        items = cluster.get("items") or []
+        if not items:
+            continue
+        item = items[0]
+        title = normalize_text(str(item.get("title") or ""))
+        office_id = str(item.get("officeId") or "")
+        article_id = str(item.get("articleId") or "")
+        if not title or not office_id.isdigit() or not article_id.isdigit():
+            continue
+        link = f"https://n.news.naver.com/mnews/article/{office_id}/{article_id}"
+        published = str(item.get("datetime") or "")
+        if re.fullmatch(r"\d{12}", published):
+            published = f"{published[:4]}-{published[4:6]}-{published[6:8]} {published[8:10]}:{published[10:12]}"
+        lines.extend([f"### {title}", f"- Source: {normalize_text(str(item.get('officeName') or 'Naver 금융'))}",
+                      f"- Published: {published}", f"- Link: {link}"])
+        body = normalize_text(str(item.get("body") or ""))
+        if count < body_limit and body:
+            lines.append(f"- Body excerpt: {body[:900]}")
         lines.append("")
         count += 1
         if count >= limit:
             break
-    return "\n".join(lines).strip()
+    return "\n".join(lines).strip() if count else f"<no domestic media items found for {ticker}>"
 
 
 def _find_naver_discussion_payload(obj: Any) -> dict[str, Any] | None:

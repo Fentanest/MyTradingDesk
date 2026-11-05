@@ -1849,7 +1849,7 @@ export const krDeskLiveAdapter: DeskLiveAdapter = {
     // 시세·호가 폴과 같은 오리진(HTTP/1.1, 커넥션 6)을 두고 경쟁한다. 그쪽은
     // `live/context-panel.ts` 의 동시 2건 상한이 막는다.
     news: 900_000,
-    community: 900_000,
+    community: 60_000, // Retry failed sources after their short server cache expires.
     stockInfo: 900_000,
     // financials 는 폴링 없음(공시 데이터) — 종목 변경 시 1회 fetch.
     agents: 300_000,

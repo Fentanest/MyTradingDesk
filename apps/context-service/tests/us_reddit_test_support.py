@@ -96,6 +96,7 @@ def patch_urlopen(monkeypatch, *results) -> list[str]:
     exhausted the last entry is reused, so "everything fails" scenarios need a
     single entry. Returns the list every requested URL is appended to.
     """
+    us_reddit._combined_cache.clear()
     urls: list[str] = []
     pending = list(results)
 
@@ -146,7 +147,7 @@ def json_post(**overrides) -> dict:
 
 def render_posts(monkeypatch, posts: list[dict], ticker: str = "NVDA") -> str:
     """Run the formatter over ``posts`` without any fetching."""
-    monkeypatch.setattr(us_reddit, "_fetch_subreddit", lambda *args, **kwargs: posts)
+    monkeypatch.setattr(us_reddit, "_fetch_combined_rss", lambda *args, **kwargs: {"stocks": posts})
     return us_reddit.fetch_reddit_posts(
         ticker, subreddits=("stocks",), inter_request_delay=0
     )

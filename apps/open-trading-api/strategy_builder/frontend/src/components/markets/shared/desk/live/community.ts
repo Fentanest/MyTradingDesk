@@ -361,7 +361,7 @@ function buildUsSources(
     {
       source: "reddit",
       sourceLabel: "Reddit",
-      status: sourceStatus(reddit, undefined, rdDesc.status),
+      status: sourceStatus(reddit, /<Reddit unavailable\b/i.test(panelMarkdown) ? "unavailable" : undefined, rdDesc.status),
       note: reddit.length > 0 ? "커뮤니티 게시판으로 이동합니다" : rdDesc.note,
       refreshedAt: rdDesc.refreshedAt,
       posts: reddit,

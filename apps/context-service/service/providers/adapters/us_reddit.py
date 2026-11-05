@@ -225,6 +225,11 @@ def _fetch_combined_rss(
                 root = ET.fromstring(resp.read())
         except (OSError, http.client.HTTPException, ET.ParseError) as exc:
             logger.warning("Reddit combined RSS fetch failed for %s: %s", ticker, exc)
+            # The per-subreddit formatter shares this request even on failure.
+            # Otherwise each of its three iterations sends the same 429 again.
+            _combined_cache[key] = (time.monotonic(), {})
+            while len(_combined_cache) > 256:
+                _combined_cache.pop(next(iter(_combined_cache)))
             return {}
         wanted = {sub.lower(): sub for sub in subs}
         grouped: dict[str, list[dict]] = {sub: [] for sub in subs}
@@ -307,18 +312,21 @@ def fetch_reddit_posts(
     """Fetch recent Reddit posts mentioning ``ticker`` across finance subreddits
     and return them as a formatted plaintext block.
 
-    ``inter_request_delay`` paces the (now RSS-only) per-subreddit requests to
-    stay under Reddit's public per-IP rate limit; combined with the RSS-first
-    path it makes 429s rare even when several bundles build back-to-back.
+    One combined RSS request covers the requested subreddits. The legacy
+    ``inter_request_delay`` argument is retained for caller compatibility.
     """
     # Crypto reaches us as a Yahoo pair (BTC-USD); search Reddit for the base
     # ("BTC") so the query actually matches discussion instead of near-nothing.
     symbol = (crypto_base(ticker) or ticker).upper().strip()
     blocks: list[str] = []
     total_posts = 0
+    subreddits = tuple(subreddits)
+    grouped = _fetch_combined_rss(symbol, subreddits, limit_per_sub, timeout) if subreddits else {}
+    if subreddits and not grouped:
+        return f"<Reddit unavailable for {symbol}: feed request failed>"
 
     for sub in subreddits:
-        posts = _fetch_subreddit(symbol, sub, limit_per_sub, timeout)
+        posts = grouped.get(sub, [])
         total_posts += len(posts)
         if not posts:
             blocks.append(f"r/{sub}: <no posts found mentioning {symbol} in the past 7 days>")
