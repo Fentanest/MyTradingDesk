@@ -4,8 +4,8 @@ package handlers
 //
 // Each configured production account is a separate Source and the service fans
 // them out concurrently. Existing broker clients and normalizers are reused;
-// no second credential/token transport is introduced. An overseas holding or
-// cash leg failure marks valuation partial so it cannot be snapshotted. N4
+// no second credential/token transport is introduced. Each market is read even
+// when the other fails; incomplete coverage cannot be snapshotted. N4
 // establishes the corrected NAV basis: Kiwoom cash is kt00001(qry_tp=3)
 // d2_entra rather than estimated total assets; LS NAV uses the charge=0 gross
 // t0424 response and sunamt1 while charge=1 is projection-only. Toss KRW/USD
@@ -105,6 +105,37 @@ func basePortfolioAccount(provider string, at time.Time) portfoliomodel.Account 
 	}
 }
 
+// Market adapters append only observed holdings/cash. The shared policy always
+// visits both legs and keeps their coverage independent. If neither leg receives
+// a response, return an account error so the existing failed-account cache path
+// remains authoritative rather than publishing an empty successful account.
+type portfolioMarketLeg struct {
+	currency string
+	read     func() error
+}
+
+func readPortfolioMarketLegs(account *portfoliomodel.Account, legs []portfolioMarketLeg) error {
+	var failures []error
+	for _, leg := range legs {
+		if err := leg.read(); err != nil {
+			failures = append(failures, err)
+			account.ValuationStatus = "partial"
+			account.Warnings = append(account.Warnings, leg.currency+" balance unavailable")
+			var diagnostic interface {
+				PortfolioDiagnostic() portfoliomodel.SourceDiagnostic
+			}
+			if errors.As(err, &diagnostic) {
+				account.Diagnostics = append(account.Diagnostics, diagnostic.PortfolioDiagnostic())
+			}
+		}
+	}
+	finalizePortfolioNativeCoverage(account)
+	if account.AsOf.IsZero() && len(failures) > 0 {
+		return errors.Join(failures...)
+	}
+	return nil
+}
+
 // observePortfolio records a successful response, never a request or failure.
 // A currency's AsOf is its last received leg; coverage status still determines
 // whether the combined holdings/cash result is complete.
@@ -149,93 +180,102 @@ func (source gatewayPortfolioSource) fetchKIS(ctx context.Context, userID string
 		userID = "default"
 	}
 	account := basePortfolioAccount("kis", time.Time{})
-	domesticPages, domesticEnd, err := source.kisPortfolioPages(ctx, userID, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R",
-		kisBalanceParams(accountNo, productCode), "CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100", source.observePortfolio(&account, "KRW"))
-	if err != nil {
-		return portfoliomodel.SourceAccount{}, fmt.Errorf("KIS domestic balance: %w", err)
-	}
-	domesticRowsValid := true
-	for _, page := range domesticPages {
-		holdings, _, err := balanceParts(page.raw)
-		if err != nil {
-			return portfoliomodel.SourceAccount{}, err
-		}
-		account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
-		domesticRowsValid = domesticRowsValid && portfolioHoldingRowsValid(page.doc, "output1", "hldg_qty", "evlu_amt", "prpr", "pchs_avg_pric")
-	}
-	if domesticEnd != "final" {
-		account.Warnings = append(account.Warnings, "KRW holdings continuation "+domesticEnd)
-	}
-	setPortfolioHoldingsCoverage(&account, "KRW", domesticEnd == "final" && domesticRowsValid)
-	domesticDoc := domesticPages[0].doc
-	if amount, state := portfolioKISKRWCash(domesticDoc); state == portfolioCashActual {
-		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
-	} else {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "KRW cash "+string(state))
-	}
-	if liability := kisPortfolioLiability(domesticDoc); liability != "" {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, liability)
-	}
-
-	overseasPages, overseasEnd, overseasErr := source.kisPortfolioPages(ctx, userID, "/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R",
-		map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""},
-		"CTX_AREA_FK200", "CTX_AREA_NK200", "ctx_area_fk200", "ctx_area_nk200", source.observePortfolio(&account, "USD"))
-	if overseasErr != nil {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "US holdings unavailable")
-	} else {
-		rowsValid, rowCount := true, 0
-		for _, page := range overseasPages {
-			rows := firstArrayObjectsByKeys(page.doc, "output1")
-			rowCount += len(rows)
-			account.Holdings = append(account.Holdings, portfolioOverseasHoldings(rows)...)
-			rowsValid = rowsValid && portfolioHoldingRowsValid(page.doc, "output1", "ovrs_cblc_qty", "ovrs_stck_evlu_amt", "now_pric2", "pchs_avg_pric")
-		}
-		if overseasEnd != "final" {
-			account.Warnings = append(account.Warnings, "US holdings continuation "+overseasEnd)
-		}
-		// An empty listing is zero holdings only with an explicit zero summary.
-		emptyProven := rowCount > 0 || kisOverseasEmptyHoldingsExplicit(overseasPages[len(overseasPages)-1].doc)
-		setPortfolioHoldingsCoverage(&account, "USD", overseasEnd == "final" && rowsValid && emptyProven)
-	}
-	presentRaw, presentHeaders, presentErr := deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
-		"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R",
-		map[string]string{
-			"CANO": accountNo, "ACNT_PRDT_CD": productCode, "WCRC_FRCR_DVSN_CD": "02",
-			"NATN_CD": "000", "TR_MKET_CD": "00", "INQR_DVSN_CD": "00",
-		}, nil, nil)
-	if presentErr == nil {
-		source.observePortfolio(&account, "USD")()
-	}
 	usdGate := ""
-	if presentErr != nil {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "USD cash unavailable")
-		usdGate = "present_" + kisCallGate(presentRaw, presentHeaders, presentErr)
-	} else {
-		var present map[string]any
-		if err := json.Unmarshal(presentRaw, &present); err != nil {
-			account.ValuationStatus = "partial"
-			account.Warnings = append(account.Warnings, "USD cash decode failure")
-			usdGate = "present_decode_error"
-		} else if amount, gate := portfolioKISUSDCashGate(present); gate == "" {
-			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
-		} else if gate != kisPresentUSDRowAbsent {
-			account.ValuationStatus = "partial"
-			account.Warnings = append(account.Warnings, "USD cash field unavailable")
-			usdGate = gate
-		} else if amount, gate := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode, source.observePortfolio(&account, "USD")); gate == "" {
-			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
-			setPortfolioCashBasis(&account, "USD", "kis_frcr_dncl_amt1")
-		} else {
-			account.ValuationStatus = "partial"
-			account.Warnings = append(account.Warnings, "USD cash field unavailable")
-			usdGate = gate
-		}
+	if err := readPortfolioMarketLegs(&account, []portfolioMarketLeg{
+		{currency: "KRW", read: func() error {
+			domesticPages, domesticEnd, err := source.kisPortfolioPages(ctx, userID, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R",
+				kisBalanceParams(accountNo, productCode), "CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100", source.observePortfolio(&account, "KRW"))
+			if err != nil {
+				return fmt.Errorf("KIS domestic balance: %w", err)
+			}
+			domesticRowsValid := true
+			for _, page := range domesticPages {
+				holdings, _, err := balanceParts(page.raw)
+				if err != nil {
+					return err
+				}
+				account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
+				domesticRowsValid = domesticRowsValid && portfolioHoldingRowsValid(page.doc, "output1", "hldg_qty", "evlu_amt", "prpr", "pchs_avg_pric")
+			}
+			if domesticEnd != "final" {
+				account.Warnings = append(account.Warnings, "KRW holdings continuation "+domesticEnd)
+			}
+			setPortfolioHoldingsCoverage(&account, "KRW", domesticEnd == "final" && domesticRowsValid)
+			domesticDoc := domesticPages[0].doc
+			if amount, state := portfolioKISKRWCash(domesticDoc); state == portfolioCashActual {
+				account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
+			} else {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "KRW cash "+string(state))
+			}
+			if liability := kisPortfolioLiability(domesticDoc); liability != "" {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, liability)
+			}
+
+			return nil
+		}},
+		{currency: "USD", read: func() error {
+			overseasPages, overseasEnd, overseasErr := source.kisPortfolioPages(ctx, userID, "/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R",
+				map[string]string{"CANO": accountNo, "ACNT_PRDT_CD": productCode, "OVRS_EXCG_CD": "NASD", "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": ""},
+				"CTX_AREA_FK200", "CTX_AREA_NK200", "ctx_area_fk200", "ctx_area_nk200", source.observePortfolio(&account, "USD"))
+			if overseasErr != nil {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "US holdings unavailable")
+			} else {
+				rowsValid, rowCount := true, 0
+				for _, page := range overseasPages {
+					rows := firstArrayObjectsByKeys(page.doc, "output1")
+					rowCount += len(rows)
+					account.Holdings = append(account.Holdings, portfolioOverseasHoldings(rows)...)
+					rowsValid = rowsValid && portfolioHoldingRowsValid(page.doc, "output1", "ovrs_cblc_qty", "ovrs_stck_evlu_amt", "now_pric2", "pchs_avg_pric")
+				}
+				if overseasEnd != "final" {
+					account.Warnings = append(account.Warnings, "US holdings continuation "+overseasEnd)
+				}
+				// An empty listing is zero holdings only with an explicit zero summary.
+				emptyProven := rowCount > 0 || kisOverseasEmptyHoldingsExplicit(overseasPages[len(overseasPages)-1].doc)
+				setPortfolioHoldingsCoverage(&account, "USD", overseasEnd == "final" && rowsValid && emptyProven)
+			}
+			presentRaw, presentHeaders, presentErr := deps.KIS.CallWithHeaders(portfolioReadKISContext(ctx), userID, "prod", http.MethodGet,
+				"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R",
+				map[string]string{
+					"CANO": accountNo, "ACNT_PRDT_CD": productCode, "WCRC_FRCR_DVSN_CD": "02",
+					"NATN_CD": "000", "TR_MKET_CD": "00", "INQR_DVSN_CD": "00",
+				}, nil, nil)
+			if presentErr == nil {
+				source.observePortfolio(&account, "USD")()
+			}
+			if presentErr != nil {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "USD cash unavailable")
+				usdGate = "present_" + kisCallGate(presentRaw, presentHeaders, presentErr)
+			} else {
+				var present map[string]any
+				if err := json.Unmarshal(presentRaw, &present); err != nil {
+					account.ValuationStatus = "partial"
+					account.Warnings = append(account.Warnings, "USD cash decode failure")
+					usdGate = "present_decode_error"
+				} else if amount, gate := portfolioKISUSDCashGate(present); gate == "" {
+					account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
+				} else if gate != kisPresentUSDRowAbsent {
+					account.ValuationStatus = "partial"
+					account.Warnings = append(account.Warnings, "USD cash field unavailable")
+					usdGate = gate
+				} else if amount, gate := source.kisForeignMarginUSDCash(ctx, userID, accountNo, productCode, source.observePortfolio(&account, "USD")); gate == "" {
+					account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
+					setPortfolioCashBasis(&account, "USD", "kis_frcr_dncl_amt1")
+				} else {
+					account.ValuationStatus = "partial"
+					account.Warnings = append(account.Warnings, "USD cash field unavailable")
+					usdGate = gate
+				}
+			}
+			return errors.Join(overseasErr, presentErr)
+		}},
+	}); err != nil {
+		return portfoliomodel.SourceAccount{}, err
 	}
-	finalizePortfolioNativeCoverage(&account)
 	if usdGate != "" {
 		// TWR-T2-LIVE: one line per live fetch naming the gate that left USD cash
 		// unconfirmed, with this refresh's USD coverage (as_of, status, basis).
@@ -263,55 +303,65 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 	}
 	account := basePortfolioAccount("kiwoom", time.Time{})
 	account.FlowCoverage = &portfoliomodel.FlowCoverage{Status: "not_requested"}
-	domestic, err := kiwoomDomesticPages(ctx, deps.Kiwoom, "prod", "kt00018", map[string]any{"qry_tp": "2", "dmst_stex_tp": "KRX"}, "acnt_evlt_remn_indv_tot", source.observePortfolio(&account, "KRW"))
-	if err != nil && domestic == nil {
-		return portfoliomodel.SourceAccount{}, fmt.Errorf("kiwoom domestic balance: %w", err)
-	}
-	holdings, _, normalizeErr := kiwoomNormalizeBalance(domestic)
-	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && normalizeErr == nil && portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty", "evlt_amt", "cur_prc", "pur_pric"))
-	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
-	_, deposit, depositErr := deps.Kiwoom.Call(ctx, "prod", "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
-	if depositErr == nil {
-		source.observePortfolio(&account, "KRW")()
-	}
-	if depositErr != nil {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "KRW cash unavailable")
-	} else if amount, state := kiwoomPortfolioKRWCash(deposit); state == portfolioCashActual {
-		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
-	} else {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "KRW cash "+string(state))
-	}
-	if liabilities := kiwoomPortfolioLiabilities(domestic, deposit); len(liabilities) > 0 {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "liability_present:"+strings.Join(liabilities, ","))
-	}
-	_, overseas, overseasErr := deps.Kiwoom.Call(ctx, "prod", "/api/us/acnt", "ust21070", map[string]any{"stex_tp": "", "stk_cd": ""})
-	if overseasErr == nil {
-		source.observePortfolio(&account, "USD")()
-	}
-	if overseasErr != nil {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "US holdings unavailable")
-	} else {
-		account.Holdings = append(account.Holdings, portfolioKiwoomOverseasHoldings(overseas)...)
-		setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(overseas, "result_list", "poss_qty", "evlt_amt", "now_pric", "frgn_stk_book_uv"))
-	}
-	_, overseasCash, cashErr := deps.Kiwoom.Call(ctx, "prod", "/api/us/acnt", "ust21160", map[string]any{})
-	if cashErr == nil {
-		source.observePortfolio(&account, "USD")()
-	}
-	if cashErr != nil {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "USD cash unavailable")
-	} else if amount, ok := portfolioRequiredNumber(overseasCash, "d0_usd_fx_entr"); ok {
-		account.Cash = append(account.Cash, portfoliomodel.CashBalance{
-			Currency: "USD", Amount: amount,
-		})
-	} else {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "USD cash field unavailable")
+	if err := readPortfolioMarketLegs(&account, []portfolioMarketLeg{
+		{currency: "KRW", read: func() error {
+			domestic, err := kiwoomDomesticPages(ctx, deps.Kiwoom, "prod", "kt00018", map[string]any{"qry_tp": "2", "dmst_stex_tp": "KRX"}, "acnt_evlt_remn_indv_tot", source.observePortfolio(&account, "KRW"))
+			if err != nil && domestic == nil {
+				return fmt.Errorf("kiwoom domestic balance: %w", err)
+			}
+			holdings, _, normalizeErr := kiwoomNormalizeBalance(domestic)
+			setPortfolioHoldingsCoverage(&account, "KRW", err == nil && normalizeErr == nil && portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty", "evlt_amt", "cur_prc", "pur_pric"))
+			account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
+			_, deposit, depositErr := deps.Kiwoom.Call(ctx, "prod", "/api/dostk/acnt", "kt00001", map[string]any{"qry_tp": "3"})
+			if depositErr == nil {
+				source.observePortfolio(&account, "KRW")()
+			}
+			if depositErr != nil {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "KRW cash unavailable")
+			} else if amount, state := kiwoomPortfolioKRWCash(deposit); state == portfolioCashActual {
+				account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
+			} else {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "KRW cash "+string(state))
+			}
+			if liabilities := kiwoomPortfolioLiabilities(domestic, deposit); len(liabilities) > 0 {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "liability_present:"+strings.Join(liabilities, ","))
+			}
+			return nil
+		}},
+		{currency: "USD", read: func() error {
+			_, overseas, overseasErr := deps.Kiwoom.Call(ctx, "prod", "/api/us/acnt", "ust21070", map[string]any{"stex_tp": "", "stk_cd": ""})
+			if overseasErr == nil {
+				source.observePortfolio(&account, "USD")()
+			}
+			if overseasErr != nil {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "US holdings unavailable")
+			} else {
+				account.Holdings = append(account.Holdings, portfolioKiwoomOverseasHoldings(overseas)...)
+				setPortfolioHoldingsCoverage(&account, "USD", portfolioHoldingRowsValid(overseas, "result_list", "poss_qty", "evlt_amt", "now_pric", "frgn_stk_book_uv"))
+			}
+			_, overseasCash, cashErr := deps.Kiwoom.Call(ctx, "prod", "/api/us/acnt", "ust21160", map[string]any{})
+			if cashErr == nil {
+				source.observePortfolio(&account, "USD")()
+			}
+			if cashErr != nil {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "USD cash unavailable")
+			} else if amount, ok := portfolioRequiredNumber(overseasCash, "d0_usd_fx_entr"); ok {
+				account.Cash = append(account.Cash, portfoliomodel.CashBalance{
+					Currency: "USD", Amount: amount,
+				})
+			} else {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "USD cash field unavailable")
+			}
+			return errors.Join(overseasErr, cashErr)
+		}},
+	}); err != nil {
+		return portfoliomodel.SourceAccount{}, err
 	}
 	if includeLedger {
 		transactions, flows, txErr := source.fetchKiwoomTransactions(ctx, startDate, endDate)
@@ -326,7 +376,6 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 			account.ReturnAdjustment = "adjusted"
 		}
 	}
-	finalizePortfolioNativeCoverage(&account)
 	enrichPortfolioHoldings(deps.DataRoot, account.Holdings)
 	return portfoliomodel.SourceAccount{Identity: accountNo + "-" + productCode, Account: account}, nil
 }
@@ -360,51 +409,60 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	}
 	requestDate := source.observedNow().In(mustPortfolioET()).Format("20060102")
 	account := basePortfolioAccount("ls", time.Time{})
-	domestic, err := lsDomesticPages(ctx, deps.LS, "prod", "t0424", lsPortfolioBalanceRequest(accountNo, password, "0"), source.observePortfolio(&account, "KRW"))
-	if err != nil && domestic == nil {
-		return portfoliomodel.SourceAccount{}, portfolioLSError{portfolioLSDiagnostic("t0424", domestic, err)}
+	if err := readPortfolioMarketLegs(&account, []portfolioMarketLeg{
+		{currency: "KRW", read: func() error {
+			domestic, err := lsDomesticPages(ctx, deps.LS, "prod", "t0424", lsPortfolioBalanceRequest(accountNo, password, "0"), source.observePortfolio(&account, "KRW"))
+			if err != nil && domestic == nil {
+				return portfolioLSError{portfolioLSDiagnostic("t0424", domestic, err)}
+			}
+			projected, projectionErr := lsDomesticPages(ctx, deps.LS, "prod", "t0424", lsPortfolioBalanceRequest(accountNo, password, "1"), source.observePortfolio(&account, "KRW"))
+			if projectionErr != nil {
+				projected = nil
+			}
+			holdings, _, normalizeErr := lsNormalizePortfolioBalance(domestic, projected)
+			setPortfolioHoldingsCoverage(&account, "KRW", err == nil && normalizeErr == nil && portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty", "appamt", "price", "pamt"))
+			account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
+			if amount, state := portfolioCashValue(asMap(domestic["t0424OutBlock"]), "sunamt1"); state == portfolioCashActual {
+				account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
+			} else {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "KRW cash "+string(state))
+			}
+			if projectionErr != nil {
+				account.Warnings = append(account.Warnings, "domestic cost projection unavailable")
+				account.Diagnostics = append(account.Diagnostics, portfolioLSDiagnostic("t0424", projected, projectionErr))
+			}
+			if liabilities := lsPortfolioLiabilities(domestic); len(liabilities) > 0 {
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "liability_present:"+strings.Join(liabilities, ","))
+			}
+			return nil
+		}},
+		{currency: "USD", read: func() error {
+			overseas, overseasErr := source.lsPortfolioOverseasPages(ctx, requestDate, source.observePortfolio(&account, "USD"))
+			if overseas != nil {
+				account.Holdings = append(account.Holdings, portfolioLSOverseasHoldings(overseas)...)
+				setPortfolioHoldingsCoverage(&account, "USD", overseasErr == nil && portfolioHoldingRowsValid(overseas, "COSOQ00201OutBlock4", "AstkBalQty", "FcurrEvalAmt", "OvrsScrtsCurpri", "FcstckUprc"))
+			}
+			if overseasErr != nil {
+				logBrokerReadFailure("ls", "COSOQ00201", overseasErr)
+				account.ValuationStatus = "partial"
+				account.Warnings = append(account.Warnings, "US holdings unavailable")
+				account.Diagnostics = append(account.Diagnostics, portfolioLSDiagnostic("COSOQ00201", overseas, overseasErr))
+			} else {
+				if amount, ok := portfolioLSUSDCash(overseas); ok {
+					account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
+				} else {
+					account.ValuationStatus = "partial"
+					account.Warnings = append(account.Warnings, "USD cash field unavailable")
+					account.Diagnostics = append(account.Diagnostics, portfolioLSDiagnostic("COSOQ00201", overseas, nil))
+				}
+			}
+			return overseasErr
+		}},
+	}); err != nil {
+		return portfoliomodel.SourceAccount{}, err
 	}
-	projected, projectionErr := lsDomesticPages(ctx, deps.LS, "prod", "t0424", lsPortfolioBalanceRequest(accountNo, password, "1"), source.observePortfolio(&account, "KRW"))
-	if projectionErr != nil {
-		projected = nil
-	}
-	holdings, _, normalizeErr := lsNormalizePortfolioBalance(domestic, projected)
-	setPortfolioHoldingsCoverage(&account, "KRW", err == nil && normalizeErr == nil && portfolioHoldingRowsValid(domestic, "t0424OutBlock1", "janqty", "appamt", "price", "pamt"))
-	account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
-	if amount, state := portfolioCashValue(asMap(domestic["t0424OutBlock"]), "sunamt1"); state == portfolioCashActual {
-		account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "KRW", Amount: amount})
-	} else {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "KRW cash "+string(state))
-	}
-	if projectionErr != nil {
-		account.Warnings = append(account.Warnings, "domestic cost projection unavailable")
-		account.Diagnostics = append(account.Diagnostics, portfolioLSDiagnostic("t0424", projected, projectionErr))
-	}
-	if liabilities := lsPortfolioLiabilities(domestic); len(liabilities) > 0 {
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "liability_present:"+strings.Join(liabilities, ","))
-	}
-	overseas, overseasErr := source.lsPortfolioOverseasPages(ctx, requestDate, source.observePortfolio(&account, "USD"))
-	if overseas != nil {
-		account.Holdings = append(account.Holdings, portfolioLSOverseasHoldings(overseas)...)
-		setPortfolioHoldingsCoverage(&account, "USD", overseasErr == nil && portfolioHoldingRowsValid(overseas, "COSOQ00201OutBlock4", "AstkBalQty", "FcurrEvalAmt", "OvrsScrtsCurpri", "FcstckUprc"))
-	}
-	if overseasErr != nil {
-		logBrokerReadFailure("ls", "COSOQ00201", overseasErr)
-		account.ValuationStatus = "partial"
-		account.Warnings = append(account.Warnings, "US holdings unavailable")
-		account.Diagnostics = append(account.Diagnostics, portfolioLSDiagnostic("COSOQ00201", overseas, overseasErr))
-	} else {
-		if amount, ok := portfolioLSUSDCash(overseas); ok {
-			account.Cash = append(account.Cash, portfoliomodel.CashBalance{Currency: "USD", Amount: amount})
-		} else {
-			account.ValuationStatus = "partial"
-			account.Warnings = append(account.Warnings, "USD cash field unavailable")
-			account.Diagnostics = append(account.Diagnostics, portfolioLSDiagnostic("COSOQ00201", overseas, nil))
-		}
-	}
-	finalizePortfolioNativeCoverage(&account)
 	enrichPortfolioHoldings(deps.DataRoot, account.Holdings)
 	return portfoliomodel.SourceAccount{Identity: accountNo, Account: account}, nil
 }
