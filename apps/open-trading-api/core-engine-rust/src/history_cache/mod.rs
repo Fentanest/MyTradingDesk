@@ -681,7 +681,8 @@ async fn read_owned<P: provider::Provider>(
         response.provider_calls = calls;
         return Ok(match batch {
             Err(e) => response.fail(e.health, e.reason),
-            Ok((batch, _)) if batch.pending_before.is_some() => response.fail(Health::Unverified, "history_backfill_in_progress"),
+            Ok((batch, _)) if crate::chart_view::refresh(batch.pending_before.is_none(), true, true, false)
+                != crate::chart_view::Refresh::Apply => response.fail(Health::Unverified, "history_backfill_in_progress"),
             Ok((batch, check)) => {
                 response.observation = batch.observation;
                 response.observation_check = check;

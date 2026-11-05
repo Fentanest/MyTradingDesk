@@ -9,7 +9,6 @@
  * a hidden page runs nothing (the domain runner already skips hidden runs and
  * catches up once on return).
  */
-import type { PeriodicCheck } from "@/lib/api/periodic-check";
 import type { DeskLiveContext, DeskSessionFormingBar } from "./types";
 
 export const US_CHART_CHECK_DEFAULT_MS = 180_000;
@@ -86,51 +85,7 @@ export function responseStillCurrent(
     requested.session === current.session;
 }
 
-export type PeriodicOutcome = { retain: boolean; note: string };
-
-/**
- * What a periodic response means for the display. Nothing confirmed (budget,
- * provider error, continuation left before the prior boundary) keeps the
- * displayed series and its boundary untouched; `applied` and a full
- * re-completion carry a new observation.
- */
-export function periodicOutcome(
-  check: PeriodicCheck | null | undefined,
-  validation: DeskLiveContext["chartValidation"],
-  formingReason?: string | null,
-  requiresCheck = false,
-): PeriodicOutcome {
-  if (validation !== "periodic") return { retain: false, note: "" };
-  // D has no desk_chart envelope. Its F response carries the provider walk
-  // outcome; a failed walk must not erase the last observed display value.
-  if (!check) {
-    if (requiresCheck) return { retain: true, note: "차트 갱신 실패 · 이전 시세" };
-    if (formingReason && [
-      "chart_validation_budget_exhausted", "api_error", "pagination_incomplete",
-      "parsing_failed", "session_start_not_reached",
-    ].includes(formingReason)) return { retain: true, note: formingReason === "chart_validation_budget_exhausted" ? "" : "차트 갱신 실패 · 이전 시세" };
-    return { retain: false, note: "" };
-  }
-  switch (check.state) {
-    case "applied": {
-      return {
-        retain: false,
-        note: "",
-      };
-    }
-    case "full_recompletion":
-      return { retain: false, note: "" };
-    case "skipped":
-      return { retain: true, note: "" };
-    case "prefix_not_connected":
-      return {
-        retain: true,
-        note: "차트 갱신 지연 · 이전 시세",
-      };
-    default:
-      return { retain: true, note: "차트 갱신 실패 · 이전 시세" };
-  }
-}
+export { periodicOutcome, type PeriodicOutcome } from "@/lib/api/chart-series-state";
 
 /** The D own-feed today cell whose expiry asks the server to renew it. */
 export function formingRenewEligible(

@@ -1,3 +1,5 @@
+import { chartSeriesState, chartViewState, type ChartAcquisitionFacts } from "@/lib/api/chart-series-state";
+export { chartSeriesState, chartViewState } from "@/lib/api/chart-series-state";
 import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
 import type { DeskCandle } from "../types";
 import type { DeskCandleAuthority, DeskDomainPatch, DeskLiveOverlay } from "./types";
@@ -104,23 +106,6 @@ export function buildChartSeriesPatch(
   };
 }
 
-/** One transition for decoded chart views. Scope/authority/expiry remain input;
- * a failed empty fetch cannot masquerade as an empty successful series. */
-export function chartViewState(input: {
-  count: number;
-  failure?: string | null;
-  rejectPartial?: boolean;
-  retain?: boolean;
-  notes?: readonly (string | null | undefined)[];
-  emptyNotes?: readonly (string | null | undefined)[];
-}) {
-  if (input.retain) return { retainOverlay: true, partialNote: input.notes?.filter(Boolean).join(" · ") || undefined };
-  if (input.failure && (!input.count || input.rejectPartial)) throw new Error(input.failure);
-  return { retainOverlay: false, partialNote: [
-    ...(input.notes ?? []), ...(!input.count ? input.emptyNotes ?? [] : []),
-  ].filter(Boolean).join(" · ") || undefined };
-}
-
 /** Normalized rows have one official/display split, for initial and older pages.
  * No market switch belongs after decoding; estimates stay out of indicators. */
 export function projectChartView(input: {
@@ -133,4 +118,18 @@ export function projectChartView(input: {
   if (input.minutes != null) return projectMinuteDisplay({ ...input, minutes: input.minutes });
   const rows = normalizeChartCandles(input.rows);
   return { official: rows, display: rows, indicators: projectChartIndicators(rows, rows), hasGaps: false };
+}
+
+export function projectChartSeries<T extends ChartSeriesFacts = ChartSeriesFacts>(input: Parameters<typeof projectChartView>[0] & ChartAcquisitionFacts & {
+  facts?: T;
+  empty?: { confirmed: boolean; fallback: ChartSeriesFacts };
+}) {
+  const count = normalizeChartCandles(input.rows).length;
+  const state = chartSeriesState({...input, count});
+  const view = projectChartView(state.retainOverlay ? { rows: [], minutes: input.minutes } : input);
+  const series = toDeskSeries(view.display, input.facts ?? {} as T, input.empty ?? {
+    confirmed: input.observation != null || input.emptyKind === "axis_empty",
+    fallback: {state: "missing_retryable"},
+  });
+  return { ...view, ...series, ...state };
 }

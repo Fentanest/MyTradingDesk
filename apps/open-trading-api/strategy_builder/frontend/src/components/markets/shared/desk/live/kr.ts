@@ -77,7 +77,7 @@ import {
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
 } from "@/lib/markets/shared/desk-format";
-import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartIndicators, projectChartView, chartViewState } from "./chart-projection";
+import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartSeries, projectChartIndicators, projectChartView } from "./chart-projection";
 import {
   emptySeriesNote,
   seriesAxisLabel,
@@ -560,31 +560,29 @@ function krChartSeries(
 ): KrAxisSeries {
   const input = "minute_display" in response ? response.minute_display : undefined;
   const official = normalizeChartCandles(rows);
-  const projected = projectChartView({ rows: input ? input.minutes.map(({ candle, session, trading_date, finality }) => ({
+  const projected = projectChartSeries({ rows: input ? input.minutes.map(({ candle, session, trading_date, finality }) => ({
     time: candle.ts, open: candle.open, high: candle.high, low: candle.low, close: candle.close, volume: candle.volume,
     displaySession: session, tradingDate: trading_date, attribution: "confirmed", evidenceState: finality,
     finality, ...(finality === "forming" ? { unsettled: true } : {}),
-  })) : official, minutes, observation: input, officialRows: official, limit });
-  const series = toDeskSeries(projected.display,
-    krCandleAuthority({...response, displayComplete: input ? !projected.hasGaps : undefined}),
-    {confirmed: !!input || axisConfirmedEmpty(response.empty_kind), fallback: {
+  })) : official, minutes, observation: input, officialRows: official, limit,
+    facts: krCandleAuthority(response), error: response.error, liveLegOutcome: response.live_leg_outcome,
+    emptyKind: response.empty_kind,
+    empty: {confirmed: !!input || axisConfirmedEmpty(response.empty_kind), fallback: {
       state: "missing_retryable", expectedBucket: minutes == null ? currentSeoulDateDigits() : "",
       tradingDate: minutes == null ? currentSeoulDateDigits() : "", expectedSourceAxis: market === "J" ? "K" : market === "NX" ? "N" : "U",
-    }});
-  const answered = series.accepted;
+    }},
+  });
+  const answered = projected.accepted;
   const emptyNote = emptySeriesNote({axisLabel: seriesAxisLabel(market), unitLabel,
     detail: response.empty_reason, hint: axisConfirmedEmpty(response.empty_kind) ? otherAxisHint(market) : undefined});
-  const state = chartViewState({ count: projected.display.length,
-    rejectPartial: true,
-    failure: response.error ? `${market} ${unitLabel} 조회 실패 — ${response.error}` : undefined,
-    notes: projected.display.length || input ? [minutes != null && !projected.hasGaps ? undefined : response.empty_reason || axisStaleNote(market, response)] : [],
-    emptyNotes: input ? [] : [emptyNote],
-  });
+  const note = [projected.display.length || input
+    ? minutes != null && !projected.hasGaps ? undefined : response.empty_reason || axisStaleNote(market, response)
+    : emptyNote].filter(Boolean).join(" · ") || undefined;
   return {
     candles: projected.display,
     ...(minutes == null ? {} : {officialCandles: projected.official, indicators: projected.indicators}),
-    usedMarket: market, note: state.partialNote,
-    authority: series.authority,
+    usedMarket: market, note,
+    authority: {...projected.authority, ...(input ? {displayComplete: !projected.hasGaps} : {})},
     evidence: answered ? response.intradayEvidence : undefined,
     aftermarketSupport: answered ? response.aftermarket_support : null,
     persistenceCoverage: answered ? response.persistenceCoverage : undefined,

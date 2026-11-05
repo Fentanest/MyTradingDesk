@@ -2215,7 +2215,7 @@ fn finalize_current_bar_authority(
     } else {
         None
     };
-    let current = candles.iter().rev().find(|bar| {
+    let current_view = crate::chart_view::current_authority(candles, |bar| {
         expected_ts
             .map(|expected| bar.ts == expected)
             .unwrap_or_else(|| {
@@ -2224,7 +2224,11 @@ fn finalize_current_bar_authority(
                     &crate::series_fetch::normalize_signal_timeframe(period),
                 ) == expected_daily_bucket
             })
-    });
+    }, |bar| Some(bar.ts) == prov.quote_seed_ts,
+        session.open && !(ncnt.is_none() && period == "D"
+            && !matches!(session.code, us_session::REGULAR | us_session::AFTER)));
+    let current = current_view.row;
+    prov.current_bar_state = current_view.state.to_string();
     prov.current_bar_ts = current.map(|bar| bar.ts);
     prov.expected_bucket = expected_ts
         .map(|ts| ts.to_string())
@@ -2239,14 +2243,12 @@ fn finalize_current_bar_authority(
         prov.provider_captured_at = prov.state_as_of.clone();
     }
     prov.authority_boundary_retry = false;
-    if current.is_some_and(|bar| Some(bar.ts) == prov.quote_seed_ts) {
-        prov.current_bar_state = "seeded".to_string();
+    if current_view.state == "seeded" {
         prov.current_bar_source = "quote_seed".to_string();
         let (retry, boundary) = daily_authority_retry(now, DAILY_TTL);
         prov.retry_at = rfc3339_epoch(retry);
         prov.authority_boundary_retry = boundary;
     } else if current.is_some() {
-        prov.current_bar_state = "present".to_string();
         prov.current_bar_source = if prov.source.is_empty() {
             format!("ls_{}", if ncnt.is_some() { "g3203" } else { "g3204" })
         } else {
@@ -2268,13 +2270,10 @@ fn finalize_current_bar_authority(
         && period == "D"
         && !matches!(session.code, us_session::REGULAR | us_session::AFTER)
     {
-        prov.current_bar_state = "not_expected".to_string();
         prov.retry_at = rfc3339_epoch(next_regular_open_after(now));
     } else if !session.open {
-        prov.current_bar_state = "not_expected".to_string();
         prov.retry_at = rfc3339_epoch(next_us_open_after(now));
     } else {
-        prov.current_bar_state = "missing_retryable".to_string();
         prov.retry_at = rfc3339_epoch(now);
     }
 }
@@ -2639,7 +2638,10 @@ fn render(
     //   window        = 요청 구간/세션에만 없다 → 전체에는 봉이 있다.
     //   not_ingested  = 우리가 아직 적재하지 않았다 → 우리 결손이지 시장 사실이 아니다.
     //   axis_empty    = 그 축을 조회했고 자료가 없다 → **폴백을 멈추고 고지한다**.
-    let (empty_reason, empty_kind): (Value, Value) = if !rows.is_empty() {
+    let empty = crate::chart_view::empty_state(rows.len(), data.candles.len(),
+        error.is_some() || prov.live_error.is_some(), session_filter.is_some(),
+        data.genuine_empty || prov.store_rows == 0 && prov.live_rows == 0);
+    let (empty_reason, empty_kind): (Value, Value) = if empty == crate::chart_view::EmptyState::Rows {
         (Value::Null, Value::Null)
     } else if let Some(err) = error {
         (json!(err), json!("fetch_failed"))
@@ -2652,7 +2654,7 @@ fn render(
             "오늘 봉 LS 조회 실패"
         };
         (json!(format!("{label}: {err}")), json!("fetch_failed"))
-    } else if session_filter.is_some() && !data.candles.is_empty() {
+    } else if empty == crate::chart_view::EmptyState::Window && session_filter.is_some() && !data.candles.is_empty() {
         (
             json!(format!(
                 "요청 세션({})에 해당하는 봉이 없다 (전체 {}봉은 있음)",
@@ -2666,7 +2668,7 @@ fn render(
             json!("LS가 이 종목/구간에 자료 없음(IGW40011 또는 0행)으로 응답"),
             json!("axis_empty"),
         )
-    } else if prov.store_rows == 0 && prov.live_rows == 0 {
+    } else if empty == crate::chart_view::EmptyState::AxisEmpty {
         (json!("LS 응답에 봉이 없다"), json!("axis_empty"))
     } else {
         (json!("요청 구간에 남은 봉이 없다"), json!("window"))

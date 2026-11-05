@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeskCandle } from "../types";
 import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
-import { chartViewState, projectChartView, toDeskSeries, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
+import { chartViewState, projectChartView, projectChartSeries, toDeskSeries, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
 import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./indicators";
 import { krDeskLiveAdapter } from "./kr";
+import { usDeskLiveAdapter } from "./us";
+import { getDeskHistorySeries } from "@/lib/api/desk-history";
 
 const row = (time: number, close = 100): DeskCandle => ({ time, open: close, high: close, low: close, close, volume: 2 });
 const sessionRows = (session: string) => [0, 3, 10].map(i => ({ ...row(6000 + i * 60, 100 + i),
@@ -117,7 +119,7 @@ test("normalized patches keep scope, incomplete authority and explicit clearing 
 test("normalized chart transitions distinguish empty success, empty failure, partial rows and retained refresh", () => {
   assert.deepEqual(chartViewState({count:0, emptyNotes:["체결 없음"]}), {retainOverlay:false, partialNote:"체결 없음"});
   assert.throws(() => chartViewState({count:0, failure:"조회 실패"}), /조회 실패/);
-  assert.equal(chartViewState({count:1, failure:"조회 실패", notes:["일부 데이터 없음"], emptyNotes:["체결 없음"]}).partialNote, "일부 데이터 없음");
+  assert.throws(() => chartViewState({count:1, failure:"조회 실패"}), /조회 실패/);
   const retained = buildChartSeriesPatch({candles:[]}, {axis:"UN", liveBarPolicy:"off", retainOverlay:true, partialNote:"갱신 지연"});
   assert.deepEqual(retained, {overlay:{}, retainOverlay:true, partialNote:"갱신 지연"});
   // The same decoded rows and observation have the same projection on initial
@@ -125,4 +127,48 @@ test("normalized chart transitions distinguish empty success, empty failure, par
   const input = {rows:sessionRows("UN"), observation:observation("UN"), minutes:1};
   assert.deepEqual(projectChartView(input), projectMinuteDisplay(input));
   assert.deepEqual(projectChartView({rows:[], observation:observation("regular", true, null), minutes:1}).display, []);
+});
+
+
+test("KR/US adapters and older history reject the same nonempty failure and accept empty success", async () => {
+  const previous = globalThis.fetch;
+  try {
+    for (const market of ["kr", "us"] as const) {
+      for (const scenario of ["rows", "empty", "failure"] as const) {
+        const code = market === "kr" ? ({rows:"010130",empty:"010140",failure:"010150"})[scenario] : `R1${scenario.toUpperCase()}`;
+        const candles = scenario === "empty" ? [] : [{ts: 1786060800, o:100, h:102, l:99, c:101, v:2, finality:"provisional", provisional:true}];
+        globalThis.fetch = async input => {
+          const url = String(input);
+          if (!url.includes("candles")) return Response.json({status:"success", data:{entries:[]}});
+          return Response.json({symbol:code, exchange:"NAS", period:"D", venue:"unified", candles,
+            current_bar_state:"not_expected", current_bar_ts:null, live_leg_outcome:"no_row",
+            error:scenario === "failure" ? "provider failure" : "", empty_kind:scenario === "empty" ? "axis_empty" : null});
+        };
+        const ctx = {code, exchange:"NAS", session:"UN", timeframe:"D"};
+        const adapter = market === "kr" ? krDeskLiveAdapter : usDeskLiveAdapter;
+        if (scenario === "failure") {
+          await assert.rejects(adapter.fetchCandles(ctx), /차트 조회 실패/);
+          await assert.rejects(getDeskHistorySeries({...ctx, market, before:1786147200}), /과거 시세 조회 실패/);
+          globalThis.fetch = async () => Response.json({symbol:code, exchange:"NAS", period:"D", venue:"unified", candles,
+            current_bar_state:"not_expected", current_bar_ts:null, live_leg_outcome:"no_row"});
+          const recovered = await adapter.fetchCandles(ctx);
+          assert.equal(recovered.overlay.candles?.length, 1, "a failed response cannot poison the next read");
+        } else {
+          const patch = await adapter.fetchCandles(ctx);
+          assert.equal(patch.overlay.candles?.length, candles.length, market);
+          assert.equal(patch.overlay.candleAuthority?.currentBarTs, null, "historical provisional never becomes current");
+          if (market === "kr" && scenario === "rows") assert.equal(patch.overlay.candles?.[0].provisional, true);
+        }
+      }
+    }
+  } finally {globalThis.fetch = previous;}
+});
+
+test("failed periodic checks retain only the existing overlay; unconfirmed empty cannot claim current authority", () => {
+  const input = {rows:[row(6000)], error:"failed", retain:true, notes:["갱신 지연"], facts:{state:"present" as const, currentBarTs:6000}};
+  const view = projectChartSeries(input);
+  assert.equal(view.retainOverlay, true);
+  assert.deepEqual(buildChartSeriesPatch({candles:view.display}, {axis:null, liveBarPolicy:"off", retainOverlay:view.retainOverlay, partialNote:view.partialNote}),
+    {overlay:{}, retainOverlay:true, partialNote:"갱신 지연"});
+  assert.equal(projectChartSeries({rows:[], facts:input.facts}).authority.state, "missing_retryable");
 });

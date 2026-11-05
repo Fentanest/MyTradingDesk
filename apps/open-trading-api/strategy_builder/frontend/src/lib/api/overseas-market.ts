@@ -1,3 +1,4 @@
+import { chartSeriesFailed, periodicOutcome } from "./chart-series-state";
 import { readMinuteHistory } from "./minute-control";
 import { decodeChartObservation, type ChartObservation } from "./chart-observation";
 import { decodePeriodicCheck, type PeriodicCheck } from "./periodic-check";
@@ -648,6 +649,7 @@ interface OverseasLsChartRawResponse extends IntradayCarrier {
   stale?: boolean;
   error?: string;
   empty_reason?: string;
+  empty_kind?: string;
   /**
    * **과거는 스토어에서 나왔는데 오늘 봉 LS 조회만 실패**했을 때의 사유.
    *
@@ -838,6 +840,9 @@ export interface OverseasLsChartSeries extends IntradayCarrier {
   liveError: string;
   /** 봉이 0인 사유. */
   emptyReason: string;
+  emptyKind?: string;
+  /** Explicit wire failure, separate from a missing authority field. */
+  liveLegFailed?: boolean;
   /** 스토어가 덮은 현지(ET) 날짜 구간. 스토어를 안 썼으면 null. */
   storeCoverage: { from: string; to: string; note: string } | null;
   /** 출처 분류(게이트웨이 `provenance.kind`). store|store+ls|ls|empty|unknown. */
@@ -1574,14 +1579,11 @@ export async function getOverseasLsChart(args: {
       // 있으면 오늘 봉이 빠진 반쪽 차트가 그 시간만큼 굳는다(게이트웨이도 같은
       // 이유로 이 경우 TTL 을 5분으로 줄인다). 실패한 프라미스를 즉시 버리는 것과
       // 같은 규율이다.
-      const check = series.deskChart?.periodicCheck;
-      const periodicFailed = args.validation === "periodic" && (
-        overseasLsChartPeriodSeconds(period) > 0
-          ? !check || ["skipped", "prefix_not_connected", "error"].includes(check.state)
-          : ["chart_validation_budget_exhausted", "api_error", "pagination_incomplete",
-              "parsing_failed", "session_start_not_reached"].includes(series.sessionForming?.reason ?? "")
-      );
-      if (series.liveError || series.currentBarState === "missing_retryable" || periodicFailed) {
+      const periodic = periodicOutcome(series.deskChart?.periodicCheck, args.validation,
+        series.sessionForming?.reason, overseasLsChartPeriodSeconds(period) > 0);
+      if (chartSeriesFailed({count: series.bars.length, error: series.error, liveError: series.liveError,
+        liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind}) ||
+          series.currentBarState === "missing_retryable" || periodic.retain) {
         restorePrior();
       } else {
         const entry = overseasLsChartCache.get(key);
@@ -1751,6 +1753,8 @@ async function fetchOverseasLsChart(args: {
     error: String(response?.error ?? ""),
     liveError: String(response?.live_error ?? ""),
     emptyReason: String(response?.empty_reason ?? ""),
+    emptyKind: String(response?.empty_kind ?? ""),
+    liveLegFailed: response?.live_leg_outcome === "error",
     // 게이트웨이는 스토어를 안 썼을 때 **빈 객체**를 보낸다(null 이 아니다).
     // `from` 이 비어 있으면 커버리지가 없다는 뜻이므로 null 로 접는다.
     storeCoverage: response?.store_coverage?.from

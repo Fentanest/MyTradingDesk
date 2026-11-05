@@ -463,47 +463,16 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		)
 	}
 
-	// ts upsert: 확정 과거를 먼저 넣고 오늘 피드가 같은 bucket을 덮어 forming 값을
-	// 반영한다. 세션 필터는 두 레그 모두 집계 전에 적용돼 경계 봉이 섞이지 않는다.
-	merged := make(map[int64]minuteOutCandle, len(storeBars)+len(providerCorrection)+len(feedBars))
-	for _, bar := range storeBars {
-		merged[bar.Ts] = bar
-	}
-	for _, bar := range providerCorrection {
-		merged[bar.Ts] = bar
-	}
-	for _, bar := range feedBars {
-		provider, found := merged[bar.Ts]
-		merged[bar.Ts] = feedMinuteBarWithProviderCorrection(provider, bar, found)
-	}
-	out := make([]minuteOutCandle, 0, len(merged))
-	for _, bar := range merged {
-		localDate := strings.ReplaceAll(ussession.At(time.Unix(bar.Ts, 0)).ETDate, "-", "")
-		if from != "" && localDate < from {
-			continue
-		}
-		if to != "" && localDate > to {
-			continue
-		}
-		out = append(out, bar)
-	}
-	out = selectChartMinuteRows(out, limit, from, to, c.Query("days"), chartSeriesPolicies["us"].minuteDate)
-
-	source := "none"
-	if storeAvailable {
-		source = "history-cache:LS"
-	}
-	if feedServed {
-		if storeAvailable {
-			source = "history-cache:LS+feed"
-		} else {
-			source = "feed"
-		}
-	}
-	current := currentMinuteBar(out)
-
-	failed := !storeAvailable && feedFailed
-	partial := !storeAvailable || feedFailed || correctionError != ""
+	view := projectMinuteSeries([]minuteSeriesLeg{
+		{Rows: storeBars, Available: storeAvailable, Required: true, Source: "history-cache:LS"},
+		{Rows: providerCorrection, Available: correctionError == "", Failure: correctionError},
+		{Rows: feedBars, Available: feedServed, Required: true, Source: "feed", RepairPartial: true},
+	}, minuteSeriesWindow{Limit: limit, From: from, To: to, Days: c.Query("days"),
+		DateOf:    chartSeriesPolicies["us"].minuteDate,
+		RangeDate: func(at time.Time) string { return strings.ReplaceAll(ussession.At(at).ETDate, "-", "") },
+	})
+	out, source, current := view.Rows, view.Source, view.Current
+	failed, partial := view.Failed, view.Partial
 	if storeNote != "" || feedNote != "" || correctionError != "" {
 		log.Printf("minute lookup symbol=%s store=%q feed=%q correction=%q", symbol, storeNote, feedNote, correctionError)
 	}
@@ -590,7 +559,11 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		to := strings.TrimSpace(c.Query("to"))
 
 		out, fetchError, facts := fetchStoreMinuteCandlesContext(minuteContext(c), d, code, venue, periodTok, limit, from, to)
-		out = selectChartMinuteRows(out, limit, from, to, c.Query("days"), chartSeriesPolicies["kr"].minuteDate)
+		view := projectMinuteSeries([]minuteSeriesLeg{{Rows: out, Available: fetchError == "", Required: true,
+			Source: "history-cache:KIS", Failure: fetchError}}, minuteSeriesWindow{
+			Limit: limit, From: from, To: to, Days: c.Query("days"), DateOf: chartSeriesPolicies["kr"].minuteDate,
+		})
+		out = view.Rows
 		source := "history-cache:KIS"
 		feedVenue := ""
 		feedOverlay := false

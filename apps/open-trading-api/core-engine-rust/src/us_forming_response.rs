@@ -48,7 +48,7 @@ fn remember_complete_source(
     fetched: &crate::ls_rest::OverseasChartFetch,
     complete: bool,
 ) {
-    if complete {
+    if crate::chart_view::refresh(complete, true, true, cached.is_some()) == crate::chart_view::Refresh::Apply {
         *cached = Some(fetched.clone());
     }
 }
@@ -65,7 +65,8 @@ fn retain(key: &str, identity: &str, generation: u64, value: Option<Value>) -> b
     let Some(p) = map.get_mut(key) else {
         return false;
     };
-    p.retain(identity, generation, value)
+    let complete = value.is_some();
+    p.refresh(identity, generation, value, complete, true) != crate::chart_view::Refresh::Superseded
 }
 fn paused(key: &str, identity: &str, generation: u64, before: i64) -> Option<Value> {
     let map = PRESERVED.lock().unwrap_or_else(|e| e.into_inner());
@@ -155,7 +156,7 @@ async fn attach_context(
         return block;
     }
     block["attachment"] = json!("eligible");
-    if stale {
+    if crate::chart_view::refresh(true, !stale, true, false) != crate::chart_view::Refresh::Apply {
         block["reason"] = json!("base_response_stale");
         return block;
     }
@@ -186,7 +187,9 @@ async fn attach_context(
     .into_iter()
     .find(|p| p.start_ts < as_of && p.end_ts_exclusive > window.session_start_ts);
     if let Some(policy) = policy {
-        if let Some(old) = paused(&key, &identity, generation, policy.start_ts) {
+        let old = paused(&key, &identity, generation, policy.start_ts);
+        if crate::chart_view::refresh(false, true, true, old.is_some()) == crate::chart_view::Refresh::Retain {
+            let old = old.expect("retained observation");
             for field in [
                 "forming_bar",
                 "window_start",
@@ -256,7 +259,9 @@ async fn attach_context(
     let f = match fetched {
         Ok(f) => f,
         Err(e) => {
-            retain(&key, &identity, generation, None);
+            if !retain(&key, &identity, generation, None) {
+                return failure(as_of, "superseded_response");
+            }
             let text = e.to_string();
             block["reason"] = json!(if text.contains("chart_validation_budget_exhausted") {
                 "chart_validation_budget_exhausted"
@@ -290,7 +295,7 @@ async fn attach_context(
     block["supply"] = supply_block("g3203", None);
     block["valid_until"] = json!(session.valid_until.min(as_of + 30));
     block["retry_at"] = block["valid_until"].clone();
-    if c.window.complete {
+    if crate::chart_view::refresh(c.window.complete, true, true, false) == crate::chart_view::Refresh::Apply {
         let view = crate::chart_view::project(&f.candles,
             |r| r.ts >= c.window.window_start && r.ts < c.window.window_end,
             |_| false, usize::MAX);
