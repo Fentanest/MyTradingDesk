@@ -25,6 +25,10 @@ pub(super) enum MarketOrderExecution {
 /// market requests retain the existing marketable-limit implementation. Its
 /// domestic cancel adapter cannot cancel overseas orders. Do not enable those
 /// axes merely because a broker catalogue contains a related TR.
+/// Slicing only schedules new child orders: prepare/commit_slice never cancel.
+/// evaluation's owned pending quantity and unresolved-intent gates hold the next
+/// child until the preceding order is reconciled; timeout cancellation is a
+/// separate capability and remains unsupported for overseas orders.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ExecutionCapabilities {
     pub submit: OrderAdapter,
@@ -67,7 +71,7 @@ pub(super) fn execution_capabilities(
                 Unsupported,
                 MarketOrderExecution::MarketableLimit,
                 true,
-                false,
+                true,
                 &[][..],
                 PriceRules::USD,
             ),
@@ -455,10 +459,12 @@ mod tests {
                 ..Default::default()
             },
         ];
-        for policy in advanced {
+        for (index, policy) in advanced.into_iter().enumerate() {
             assert!(kr.validate_policy(&policy).is_ok());
-            assert!(us.validate_policy(&policy).is_err());
+            assert_eq!(us.validate_policy(&policy).is_ok(), index == 0);
         }
+        assert_eq!(us.cancel, OrderAdapter::Unsupported);
+        assert!(us.venue_candidates.is_empty());
         let market = OrderSubmission::build(kr, None, 100.0, true, 0.5).unwrap();
         assert_eq!(market.order_type(), "market");
         assert_eq!(market.price, 0.0);
@@ -484,8 +490,8 @@ mod tests {
             ..Default::default()
         };
         for (money, symbol) in [(WatchBotMoney::KRW, "005930"), (WatchBotMoney::USD, "AAPL")] {
-            // A mock integration supplies supported axes. This does NOT enable
-            // the unverified overseas production capability row.
+            // Cancellation is mock-only; production overseas slicing works
+            // without enabling its unsupported timeout/cancel axis.
             let mock = ExecutionCapabilities {
                 slicing: true,
                 cancel: OrderAdapter::GatewayDomestic,

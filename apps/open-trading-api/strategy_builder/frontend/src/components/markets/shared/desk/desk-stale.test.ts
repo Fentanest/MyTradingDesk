@@ -145,7 +145,7 @@ function orderHarness(market = "kr", preview = false, mutation?: () => Promise<V
   const hook = loaded.useDeskOrderController;
   const capability = (call: Value, extra = {}) => ({
     broker: call.args[3].headers["X-Execution-Broker"], profile: call.args[3].headers["X-Execution-Profile"],
-    stock_code: call.args[1], action: call.args[2], routing_mode: "explicit_exchange", allowed_venues: ["KRX", "NXT"], default_venue: "KRX",
+    supported_order_types: ["limit", "market"], stock_code: call.args[1], action: call.args[2], routing_mode: "explicit_exchange", allowed_venues: ["KRX", "NXT"], default_venue: "KRX",
     broker_capabilities: { routing_mode: "explicit_exchange", requires_account_auth: true, overseas_reference: true }, ...extra,
   });
   r.mount(() => hook(props));

@@ -40,6 +40,7 @@ func (a *OrderAuthority) Session(market string, now time.Time) OrderSessionProje
 }
 
 type OrderCapability struct {
+	SupportedOrderTypes       []string            `json:"supported_order_types"`
 	BrokerCapabilities        BrokerCapabilities  `json:"broker_capabilities"`
 	VenueOrderTypes           map[string][]string `json:"venue_order_types"`
 	Broker                    string              `json:"broker"`
@@ -112,6 +113,13 @@ func (a *OrderAuthority) Capability(provider, profile, market, code, action, int
 	}
 	if provider == "ls" && market == "kr" && len(r.AllowedVenues) == 0 {
 		r.BlockReason = "venue_unavailable_for_symbol"
+	}
+	r.SupportedOrderTypes = []string{"limit", "market"}
+	if market == "us" {
+		r.SupportedOrderTypes = []string{"limit"}
+		if p.Venues["regular"].State == "KnownOpen" {
+			r.SupportedOrderTypes = overseasOrderTypes(provider, r.SessionPhase, action)
+		}
 	}
 	r.VenueOrderTypes = map[string][]string{}
 	if provider == "ls" && market == "kr" {
@@ -320,10 +328,11 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 				r.NormalizedPrice = 0
 			}
 		} else if req.Market == "us" {
-			// Existing US ticket only exposes limit; actual adapters serialize
-			// these same documented 00/03 codes (KIS ORD_DVSN stays 00).
+			if req.OrderType == "market" && (req.Operation != "new" || !containsVenue(r.Capability.SupportedOrderTypes, "market")) {
+				return r, fiber.NewError(400, "현재 주문유형을 사용할 수 없습니다")
+			}
 			r.ResolvedOrderTypeCode = "00"
-			if req.OrderType == "market" && provider != "kis" {
+			if req.OrderType == "market" {
 				r.ResolvedOrderTypeCode = "03"
 			}
 		}

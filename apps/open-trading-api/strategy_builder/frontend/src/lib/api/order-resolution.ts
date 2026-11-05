@@ -12,6 +12,7 @@ export type BrokerCapabilities = {
   products: Record<string, { order: boolean; revise_cancel: boolean; balance: boolean; history: boolean; pending: boolean; deposit_orderable: boolean }>;
 };
 export type OrderCapability = {
+  supported_order_types?: ("limit" | "market")[];
   broker_capabilities?: BrokerCapabilities;
   broker: string;
   profile: string;

@@ -60,6 +60,17 @@ func normalizeOverseasSession(value string) string {
 	}
 }
 
+// Native order types proven by the local broker field guides:
+// Kiwoom ust20000/1 00/03; LS COSAT00301 03 is SELL-only.
+// Extended-session market orders, KIS and Toss native codes are unverified.
+func overseasOrderTypes(provider, session, action string) []string {
+	types := []string{"limit"}
+	if session == "regular" && (provider == "kiwoom" || provider == "ls" && action == "SELL") {
+		types = append(types, "market")
+	}
+	return types
+}
+
 func overseasPolicy(provider, session string) overseasSessionPolicy {
 	session = normalizeOverseasSession(session)
 	switch provider {
@@ -132,6 +143,18 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 			"status": "error", "blocked": true, "message": policy.Note,
 			"broker": broker.Name(), "session_policy": policy,
 		})
+	}
+	if operation == "order" || operation == "daytime-order" {
+		if mapString(raw, "ORD_DVSN") == "03" || overseasLooseFloat(mapString(raw, "OVRS_ORD_UNPR")) == 0 {
+			action := "BUY"
+			if side := strings.ToLower(mapString(raw, "ord_dv", "order_dv", "side")); side == "sell" || side == "ussell" {
+				action = "SELL"
+			}
+			cap := d.OrderAuthority.Capability(broker.Name(), executionProfile(c, d), "us", mapString(raw, "PDNO"), action, "")
+			if !containsVenue(cap.SupportedOrderTypes, "market") || session != "regular" {
+				return errJSON(c, 400, "현재 주문유형을 사용할 수 없습니다")
+			}
+		}
 	}
 	prepared, err := prepareOverseasCall(c, broker.Name(), operation, raw)
 	if err != nil {
@@ -212,6 +235,13 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 	side := strings.ToLower(mapString(raw, "ord_dv", "order_dv", "side"))
 	isSell := side == "sell" || side == "ussell"
 	original := mapString(raw, "ORGN_ODNO", "orig_ord_no", "order_no")
+	if !isModify && !isCancel {
+		kind := mapString(raw, "ORD_DVSN")
+		market := kind == "03" || overseasLooseFloat(price) == 0
+		if market && (kind != "03" || overseasLooseFloat(price) != 0 || !containsVenue(overseasOrderTypes(provider, normalizeOverseasSession(mapString(raw, "session")), map[bool]string{true: "SELL", false: "BUY"}[isSell]), "market")) {
+			return overseasPreparedCall{}, fmt.Errorf("현재 주문유형을 사용할 수 없습니다")
+		}
+	}
 
 	switch provider {
 	case "kiwoom":
@@ -234,6 +264,9 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 			}
 			body["ord_qty"] = qty
 			body["ord_uv"] = price
+			if mapString(raw, "ORD_DVSN") == "03" {
+				body["ord_uv"] = ""
+			}
 			body["trde_tp"] = map[bool]string{true: "03", false: "00"}[overseasLooseFloat(price) <= 0]
 		}
 		if (isModify || isCancel) && original == "" {

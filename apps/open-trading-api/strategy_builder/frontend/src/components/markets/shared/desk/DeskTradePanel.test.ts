@@ -71,3 +71,20 @@ test("unknown or empty exchange is never turned into NASD", () => {
     assert.equal(overseasOrderExchangeForRoute(value, "order"), "");
   }
 });
+
+import { DeskTradePanel } from "./DeskTradePanel";
+import { US_PRESENTATION } from "./presentation";
+
+test("같은 주문 버튼은 시장 이름 대신 지원 주문유형 목록을 소비한다", () => {
+  for (const presentation of [KR_PRESENTATION, US_PRESENTATION]) {
+    for (const supportedOrderTypes of [["limit"], ["limit", "market"]]) {
+      const controller = {
+        state: { side: "BUY", priceType: "limit", quantity: "1", price: "100", dryRun: true },
+        market: presentation.id, provider: "kiwoom", providerLabel: "키움", supportedOrderTypes,
+        estimatedAmount: 100, effectivePrice: 100, displayBuyable: null, maxQuantity: 1,
+      } as unknown as Parameters<typeof DeskTradePanel>[0]["controller"];
+      const html = renderToStaticMarkup(createElement(DeskTradePanel, { presentation, controller }));
+      assert.equal(html.includes(">시장가</button>"), supportedOrderTypes.includes("market"));
+    }
+  }
+});
