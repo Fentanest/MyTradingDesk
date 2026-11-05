@@ -94,12 +94,18 @@ test("P8-T4-F1: success available:false 오류는 유효한 회원사 입력에�
 
 test("P8-T4-F1: 실제 주문 가능 수량과 보유 포지션은 2주 단일 접미사", () => {
   const trade = source("DeskTradePanel.tsx");
+  const panel = find(trade, (n) => ts.isFunctionDeclaration(n) && n.name?.text === "DeskTradePanel");
+  const displayBuyable = find(panel, (n) => ts.isVariableDeclaration(n) && n.name.getText(trade) === "displayBuyable");
   const quantity = find(trade, (n) => ts.isJsxElement(n) && n.getText(trade).includes("state.buyableLoading ?") &&
     n.getText(trade).includes("controller.maxQuantity") && n.getText(trade).startsWith('<span className="ds-data-sm">'));
-  const html = execute(`return ${quantity.getText(trade)};`, {
-    state: { buyableLoading: false }, presentation: KR_PRESENTATION, controller: { maxQuantity: 2 },
-  }) as React.ReactElement;
-  assert.match(renderToStaticMarkup(html), />2주<\/span>/);
+  // Keep the actual component-local declaration in the extracted JSX scope.
+  // A retained display quantity may remain visible while the order bound is 0.
+  for (const controller of [{ maxQuantity: 2 }, { maxQuantity: 0, displayBuyable: { quantity: 2 } }]) {
+    const html = execute(`const ${displayBuyable.getText(trade)}; return ${quantity.getText(trade)};`, {
+      state: { buyableLoading: controller.maxQuantity === 0 }, presentation: KR_PRESENTATION, controller,
+    }) as React.ReactElement;
+    assert.match(renderToStaticMarkup(html), />2주<\/span>/);
+  }
   const footer = renderToStaticMarkup(React.createElement(DeskHeroStatsBar, {
     presentation: KR_PRESENTATION, collapsed: false, onToggle() {},
     position: { qty: 2, orderableQty: 2, avgPrice: 1000, lastPrice: 1000, pnl: 0, pnlRate: 0 },
