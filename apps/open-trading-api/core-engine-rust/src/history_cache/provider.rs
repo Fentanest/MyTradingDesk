@@ -107,8 +107,9 @@ pub(super) struct Failure {
     pub reason: &'static str,
 }
 
-// Only the gateway's bound expiry of this same consumer budget may preserve a
-// partial batch. A page cap, broker failure or unrelated HTTP 408 may not.
+// Only the gateway's bound budget expiry may preserve a partial batch. For
+// screen minutes this includes its page cap before the consumer deadline.
+// An unbound 408 or a local page timeout still remains a query failure.
 enum PageFailure {
     Failed(Failure),
     ConsumerExpired,
@@ -291,7 +292,8 @@ impl BrokerProvider {
                 .timeout(remaining);
             let request=if let Ok(c)=super::control::CURRENT.try_with(Clone::clone) {request.query(&c)} else {request};
             let response=request.send().await.map_err(|error| local_failure(error, Failure::query()))?;
-            let bound_expiry = consumer_limited
+            let bound_expiry = (consumer_limited
+                || (r.key.timeframe.ends_with('m') && self.deadline.is_some()))
                 && response.status() == reqwest::StatusCode::REQUEST_TIMEOUT
                 && response.headers().get(PAGE_DEADLINE_HEADER)
                     .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()) == Some(deadline_ms);

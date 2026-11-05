@@ -754,6 +754,13 @@ async fn read_owned<P: provider::Provider>(
                 }
             }
         } else if absent {
+            // A bounded minute walk can stop before reaching its overlap.
+            // Keep the saved copy untouched and unverified until the next
+            // complete read; do not turn ordinary backfill into a hard error.
+            if request.key.timeframe.ends_with('m') && !request.key.index()
+                && batch.pending_before.is_some() {
+                return Ok(response.fail(Health::Unverified, "history_backfill_in_progress"));
+            }
             if starts_new_segment && !batch.bars.is_empty() {
                 // No old row is verified or merged. Atomically replace only
                 // after calendar/finality checks below; missing dates retain
