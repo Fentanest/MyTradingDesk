@@ -679,19 +679,25 @@ async fn read_owned<P: provider::Provider>(
         let mut calls = 0;
         let batch = Box::pin(revalidation::acquire(root, request, p, &mut calls, periodic)).await;
         response.provider_calls = calls;
-        return Ok(match batch {
-            Err(e) => response.fail(e.health, e.reason),
-            Ok((batch, _)) if crate::chart_view::refresh(batch.pending_before.is_none(), true, true, false)
-                != crate::chart_view::Refresh::Apply => response.fail(Health::Unverified, "history_backfill_in_progress"),
-            Ok((batch, check)) => {
-                response.observation = batch.observation;
+        let observation = match batch {
+            Err(e) => return Ok(response.fail(e.health, e.reason)),
+            Ok((batch, check)) if batch.pending_before.is_none() =>
+                crate::chart_view::Observation::Complete((batch.observation, check)),
+            Ok(_) => crate::chart_view::Observation::Failed,
+        };
+        // The plan carries only disposable observation/check data to the HTTP
+        // renderer. It cannot enter the official bar/save path below.
+        return Ok(match crate::chart_view::observation_plan(observation, true, None) {
+            crate::chart_view::ObservationPlan::Ready((observation, check)) => {
+                response.observation = observation;
                 response.observation_check = check;
                 response.health = Health::Healthy;
                 // API query completion only: there are no admitted/saved bars
                 // on this observation path, and buy protections remain set.
                 response.verified = true;
                 response
-            }
+            },
+            _ => response.fail(Health::Unverified, "history_backfill_in_progress"),
         });
     }
     if request.key.consumed_index_year() {
