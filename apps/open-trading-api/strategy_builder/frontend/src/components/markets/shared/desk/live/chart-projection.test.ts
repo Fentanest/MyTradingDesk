@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeskCandle } from "../types";
 import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
-import { chartViewState, projectChartView, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
+import { chartViewState, projectChartView, toDeskSeries, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
 import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./indicators";
 import { krDeskLiveAdapter } from "./kr";
 
@@ -65,6 +65,12 @@ test("shared normalization preserves metadata, last duplicate and authority defa
   assert.equal(authority.displayComplete, false);
   assert.equal(authority.source, "provider");
   assert.equal(authority.currentBarTs, null);
+  const facts = {state:"not_expected" as const, finality:"provisional" as const};
+  const emptyAuthority = {confirmed:false, fallback:{state:"missing_retryable" as const}};
+  assert.equal(toDeskSeries([], facts, emptyAuthority).authority.state, "missing_retryable");
+  assert.equal(toDeskSeries([], facts, {...emptyAuthority, confirmed:true}).authority.state, "not_expected");
+  assert.equal(toDeskSeries([last], facts, emptyAuthority).authority.currentBarTs, null);
+
 });
 
 test("KR fallback without completion evidence breaks a real gap and preserves its notice", async () => {

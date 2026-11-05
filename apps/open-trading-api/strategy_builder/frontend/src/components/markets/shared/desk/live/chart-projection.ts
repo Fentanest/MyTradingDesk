@@ -56,8 +56,16 @@ export function normalizeCandleAuthority(facts: { [K in keyof DeskCandleAuthorit
  * a provisional historical row is never promoted just because it is last. */
 export type ChartSeriesFacts = { [K in keyof DeskCandleAuthority]?: DeskCandleAuthority[K] | null };
 
-export function toDeskSeries<T extends ChartSeriesFacts>(rows: DeskCandle[], facts: T) {
-  return { candles: normalizeChartCandles(rows), authority: { ...facts, ...normalizeCandleAuthority(facts) } };
+export function toDeskSeries<T extends ChartSeriesFacts>(
+  rows: DeskCandle[], facts: T,
+  empty?: { confirmed: boolean; fallback: ChartSeriesFacts },
+) {
+  const candles = normalizeChartCandles(rows);
+  // Empty confirmation belongs to the source adapter. The selection itself
+  // is the same for every market and never promotes the last historical row.
+  const accepted = candles.length > 0 || empty == null || empty.confirmed;
+  const authority = accepted ? facts : empty!.fallback;
+  return { candles, accepted, authority: { ...facts, ...normalizeCandleAuthority(authority) } };
 }
 
 /** Build state only after wire/authority validation. Optional overlay fields are

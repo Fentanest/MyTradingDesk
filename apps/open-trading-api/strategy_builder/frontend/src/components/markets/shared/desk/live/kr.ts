@@ -77,7 +77,7 @@ import {
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
 } from "@/lib/markets/shared/desk-format";
-import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectChartView, chartViewState } from "./chart-projection";
+import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, toDeskSeries, projectChartIndicators, projectChartView, chartViewState } from "./chart-projection";
 import {
   emptySeriesNote,
   seriesAxisLabel,
@@ -565,7 +565,13 @@ function krChartSeries(
     displaySession: session, tradingDate: trading_date, attribution: "confirmed", evidenceState: finality,
     finality, ...(finality === "forming" ? { unsettled: true } : {}),
   })) : official, minutes, observation: input, officialRows: official, limit });
-  const answered = projected.display.length > 0 || !!input || axisConfirmedEmpty(response.empty_kind);
+  const series = toDeskSeries(projected.display,
+    krCandleAuthority({...response, displayComplete: input ? !projected.hasGaps : undefined}),
+    {confirmed: !!input || axisConfirmedEmpty(response.empty_kind), fallback: {
+      state: "missing_retryable", expectedBucket: minutes == null ? currentSeoulDateDigits() : "",
+      tradingDate: minutes == null ? currentSeoulDateDigits() : "", expectedSourceAxis: market === "J" ? "K" : market === "NX" ? "N" : "U",
+    }});
+  const answered = series.accepted;
   const emptyNote = emptySeriesNote({axisLabel: seriesAxisLabel(market), unitLabel,
     detail: response.empty_reason, hint: axisConfirmedEmpty(response.empty_kind) ? otherAxisHint(market) : undefined});
   const state = chartViewState({ count: projected.display.length,
@@ -578,10 +584,7 @@ function krChartSeries(
     candles: projected.display,
     ...(minutes == null ? {} : {officialCandles: projected.official, indicators: projected.indicators}),
     usedMarket: market, note: state.partialNote,
-    authority: answered ? krCandleAuthority({...response, displayComplete: input ? !projected.hasGaps : undefined}) : normalizeCandleAuthority({
-      state: "missing_retryable", expectedBucket: minutes == null ? currentSeoulDateDigits() : "",
-      tradingDate: minutes == null ? currentSeoulDateDigits() : "", expectedSourceAxis: market === "J" ? "K" : market === "NX" ? "N" : "U",
-    }),
+    authority: series.authority,
     evidence: answered ? response.intradayEvidence : undefined,
     aftermarketSupport: answered ? response.aftermarket_support : null,
     persistenceCoverage: answered ? response.persistenceCoverage : undefined,
