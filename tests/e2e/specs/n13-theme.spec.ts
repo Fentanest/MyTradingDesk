@@ -20,6 +20,8 @@ import type { BrowserContext, Locator, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "../support/n13-offline";
 import { assertMatchingSourceTrees, assertSourceSelection } from "../support/n13-source-proof.mjs";
 
+test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
+
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
 const artifacts = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -446,7 +448,7 @@ test("U5 가져오기 화면의 입력·목록은 저장 테마와 OS 행렬을 
     await probe.addInitScript(storedTheme => localStorage.setItem("ds-theme", storedTheme), theme);
     await probe.goto(`${gateway}/trading/builder`, { waitUntil: "networkidle" });
     await expectTheme(probe, theme);
-    const tokens = await resolvedThemeTokens(probe.getByLabel("YAML 붙여넣기"));
+    const tokens = await resolvedThemeTokens(probe.getByRole("region", { name: "가져온 전략 목록" }));
     const surfaces: Record<string, unknown> = {};
     for (const [name, surface] of [
       ["input", probe.getByLabel("YAML 붙여넣기")],
