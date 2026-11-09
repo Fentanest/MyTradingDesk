@@ -20,7 +20,7 @@ mytradingdesk/
 ├── .agents/skills/                  # 프로젝트 스킬 7종(검증·디버깅·브라우저·React·UI·디자인·거래 계약)
 ├── .claude/skills/                  # 검증 범위·디자인 스킬의 동일 사본
 ├── docs/agent-dispatch-runbook.md    # 호출·잡 감시·실패 복구
-├── docs/deployment-runbook.md        # 거래 스택 배포·NXT 게이트·운영 확인
+├── docs/public-deploy.md             # 공개 저장소 설치·배포 안내
 ├── docs/verification-guide.md        # 변경 영역→기존 검사 진입점·증거 기록
 ├── docs/skill-installation.md        # 스킬 출처·배치·갱신·인식 상태
 ├── docs/review-notes.md              # 중요한 판정·기각·실측·운영 교훈
@@ -246,7 +246,7 @@ buffering하지 않도록 준비합니다. 내부 nginx는 한 포트 아래에�
 분실 시 reset→승인된 api-gateway 재기동→전 세션 종료·새 로그인 확인 순서입니다.
 외부 TLS의 데스크톱·모바일 신뢰, 첫 실행·복구와 사용자 승인 조건은
 [운영자 runbook](docs/open-trading-api/system-status-operator-runbook.md)과
-[AUTH 출고 절차](docs/deployment-runbook.md#auth-출고--첫-로그인-인수)를 따릅니다.
+[공개 배포 안내](docs/public-deploy.md#웹-입구와-첫-로그인)를 따릅니다.
 
 | 경로 | 대상 | 종전 포트 |
 | --- | --- | --- |

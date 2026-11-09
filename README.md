@@ -7,6 +7,8 @@
 - Context Service: KR/US 뉴스·커뮤니티·공시·재무 데이터 수집
 - Workspace: 국내/해외 시세 보드, 전략 빌더, dry-run 워치봇과 별도 실주문 워치봇
 
+> **누구를 위한 저장소인가**: 자기 증권사 API 키로 직접 실행하는 1인 관리자용 오픈소스 스택입니다. 서버 운영팀·다중 사용자를 전제하지 않으며, 시세·재무 등 외부 자료는 설치한 사람이 자기 키로 직접 내려받습니다. 실행 전 아래 [증권사 API 이용 주의](#증권사-api-이용-주의)를 반드시 읽으세요.
+
 ## 한눈에 보는 구성
 
 서비스·이미지·볼륨의 정본은 [docker-compose.yml](docker-compose.yml), 소스 빌드 대상은 [scripts/source-build-images.tsv](scripts/source-build-images.tsv)입니다. 아래 내부 포트는 호스트 공개 포트가 아닙니다.
@@ -30,7 +32,7 @@
 
 ## 빠른 시작
 
-모든 명령은 **클론한 저장소 루트**에서 실행합니다. 일반 사용자는 초기화 후 `deploy-compose.sh` 하나로 로컬 이미지 빌드와 기동을 수행합니다.
+먼저 공개 Git 저장소를 클론합니다(`git clone <공개 저장소 주소> mytradingdesk && cd mytradingdesk`). 압축 파일로 풀면 안 됩니다 — 배포 스크립트가 Git HEAD 와 이미지 revision 을 대조합니다. 모든 명령은 **클론한 저장소 루트**에서 실행합니다. 일반 사용자는 초기화 후 `deploy-compose.sh` 하나로 로컬 이미지 빌드와 기동을 수행합니다.
 
 ### 1. 사전 요구사항
 
@@ -43,7 +45,7 @@
 
 호스트의 Node.js·Go·Rust는 Docker로 스택만 실행할 때 필요하지 않습니다. 로컬 검사에는 아래 검사 환경 절의 도구가 필요하며, KIS Python 샘플을 직접 실행할 때만 `uv`가 추가로 필요합니다.
 
-증권사 직접 호출은 [허용 서비스](docs/project-contracts.md#증권사-api-직접-호출-허용-목록)에만 둡니다. 키 파일 소유 범위와 저장소 계약 시험이 이 경계를 검사하며, coordinator 준비 상태는 호스트 방화벽 상태 파일을 요구하지 않습니다. 기존 호스트의 방화벽 해제 순서는 [배포 런북](docs/deployment-runbook.md)을 따르세요.
+증권사 직접 호출은 [허용 서비스](docs/project-contracts.md#증권사-api-직접-호출-허용-목록)에만 둡니다. 키 파일 소유 범위와 저장소 계약 시험이 이 경계를 검사하며, coordinator 준비 상태는 호스트 방화벽 상태 파일을 요구하지 않습니다. 예전 버전이 호스트 방화벽을 설치했던 호스트의 정리 순서는 [공개 배포 안내](docs/public-deploy.md)에 있습니다.
 
 ### 2. 환경 변수와 키 준비
 
@@ -99,7 +101,7 @@ Compose에 선언된 로컬 bind 디렉터리와 런타임 인증 파일을 준�
 
 ### 4. 피드 최초 초기화 (일반 기동 전 1회)
 
-3단계로 디렉터리·인증 파일을 만든 뒤, [배포 런북의 UID 65532 준비 절차](docs/deployment-runbook.md)를 다음 순서로 수행합니다. 먼저 현재 소스의 이미지만 빌드합니다. 이 단계는 컨테이너를 기동하지 않습니다.
+3단계로 디렉터리·인증 파일을 만든 뒤, [공개 배포 안내의 UID 65532 준비 절차](docs/public-deploy.md)를 다음 순서로 수행합니다. 먼저 현재 소스의 이미지만 빌드합니다. 이 단계는 컨테이너를 기동하지 않습니다.
 
 ```bash
 ./scripts/deploy-compose.sh --build-only
@@ -116,6 +118,8 @@ docker compose run --rm --no-deps ls-market-feed authority-init
 sudo chgrp 65532 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-market-feed.key"
 sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls-coordinator-market-feed.key"
 ```
+
+**왜 `sudo`가 필요한가**: 시세 피드 컨테이너는 보안상 일반 계정이 아닌 UID 65532로 돌고, 위 디렉터리·키 파일을 그 UID가 읽고 써야 합니다. 호스트의 일반 사용자는 다른 UID 소유로 바꿀 수 없어 이 1회 단계만 관리자 권한을 씁니다. 명령은 위에 적힌 경로만 건드리며, 값(키 내용)은 읽거나 출력하지 않습니다. (`sudo` 없이 끝내는 방식으로의 개선은 후속 제안이며 이번 문서에서는 절차를 바꾸지 않습니다.)
 
 `authority-init`은 새 피드 이미지로 1회 수행합니다. 일반 피드 기동은 authority가 없거나 소유권이 맞지 않으면 실패합니다. 인증 파일은 배포 실행자 소유를 유지하고 **그룹만** 65532로 바꿉니다(기본 실행자 UID 1000이면 `1000:65532`, 모드 0640). 파일 값은 출력하지 않습니다. 이 준비를 마친 뒤 5단계로 진행합니다.
 
@@ -137,7 +141,7 @@ sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls
 
 [scripts/build-images.sh](scripts/build-images.sh)는 빌드 직후 [scripts/push-images.sh](scripts/push-images.sh)를 호출하는 **원격 이미지 저장소 push 권한이 있는 관리자용**입니다. 일반 설치 순서에 포함하지 않습니다. `--dev`도 개발 태그로 push하므로 로컬 빌드 전용 옵션이 아닙니다. 버전 태그·`latest`·다중 아키텍처 게시 절차는 [배포 런북](docs/deployment-runbook.md)의 「이미지 게시 절차」를 따르고, 설치하는 쪽은 `.env` 의 `IMAGE_TAG` 로 버전을 고정할 수 있습니다(기본 `latest`).
 
-키 변경 시에는 `.env`를 편집하고 `deploy-compose.sh`를 다시 실행합니다. 변경된 owner 파일의 값 없는 지문으로 해당 서비스를 재생성합니다. 빈 `.env` 값은 기존 키 파일을 보존하므로 키 삭제가 아닙니다. `$`가 들어 있는 키는 작은따옴표로 감싸세요. 직접 `docker compose up`하면 키 이관이 생략됩니다. 서비스 재생성이 수반되므로 실제 사용 중에는 [배포 런북](docs/deployment-runbook.md)의 절차를 따르세요.
+키 변경 시에는 `.env`를 편집하고 `deploy-compose.sh`를 다시 실행합니다. 변경된 owner 파일의 값 없는 지문으로 해당 서비스를 재생성합니다. 빈 `.env` 값은 기존 키 파일을 보존하므로 키 삭제가 아닙니다. `$`가 들어 있는 키는 작은따옴표로 감싸세요. 직접 `docker compose up`하면 키 이관이 생략됩니다. 서비스 재생성이 수반되므로 실제 사용 중에는 [공개 배포 안내](docs/public-deploy.md)의 절차를 따르세요.
 
 ### 6. 브라우저와 CLI
 
@@ -154,6 +158,8 @@ sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls
 | 실주문 워치봇 | http://localhost:8080/watch-live/watch-bot |
 | API 준비 상태 | http://localhost:8080/health/ready |
 
+**로컬에서 처음 접속할 때**: 웹 입구는 `WTS_PUBLIC_ORIGIN`(`.env`)에 적은 **HTTPS Origin과 정확히 같은 주소**로 접속해야 로그인이 열립니다(비어 있으면 웹 접근이 닫힙니다). `http://localhost:8080/`로 직접 열면 로그인이 닫혀 있으므로 TLS를 끝내는 프록시(Caddy·nginx 등)를 `127.0.0.1:8080` 앞에 두고 그 HTTPS 주소를 `WTS_PUBLIC_ORIGIN`에 소문자·끝 `/` 없이 적습니다(예: `https://wts.example:9443`). 형식 규칙·첫 로그인·비밀번호 분실 복구는 위 시스템 현황 운영자 안내를 따릅니다. 아래 표의 `http://localhost:8080/...`는 게이트웨이 포트 기준 경로 표기이며, 실제 접속은 프록시의 HTTPS 주소로 같은 경로를 엽니다. (개발·시험 전용으로 `.env`의 `WTS_AUTH_DISABLED=true`가 로그인 검사를 끄지만 공개망에서는 쓰지 마세요.) 값을 바꾸면 `deploy-compose.sh`로 재생성해야 반영됩니다.
+
 분석 보드에서 종목·날짜·공급자·모델을 선택하고 분석을 실행합니다. 시장 보드에서는 시세·호가·커뮤니티와 보고서를 함께 확인합니다. 빌더에서 전략을 설계하고 dry-run 워치봇으로 실행 흐름을 확인할 수 있습니다.
 
 초기화·배포 완료 후 대화형 CLI를 사용할 수도 있습니다. **제약**: 현재 Compose의 CLI 서비스는 `.env`의 UID/GID override를 전달하지 않습니다. 아래 기존 Compose `run -e` 옵션으로 초기화·배포 실행자의 UID/GID를 명시하세요(같은 계정에서 실행).
@@ -161,6 +167,62 @@ sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls
 ```bash
 docker compose -p mytradingdesk --profile cli run --rm -e TRADINGAGENTS_UID="$(id -u)" -e TRADINGAGENTS_GID="$(id -g)" tradingagents-cli
 ```
+
+## 업데이트
+
+이 저장소는 소스에서 이미지를 빌드합니다(`redis`·`postgres`만 공개 이미지를 내려받음).
+
+1. **먼저 백업**합니다(아래 [백업·복원](#백업복원)).
+2. 새 소스를 받습니다: 클론한 공개 저장소에서 `git pull`. `.env`·`data/`는 추적 대상이 아니므로 그대로 남습니다. 파일을 덮어쓰지 말고 반드시 `git pull`로 HEAD 를 갱신하세요(배포 스크립트가 HEAD 와 이미지 revision 을 대조합니다).
+3. `.env.example`에 새로 생긴 항목이 있는지 비교해 `.env`에 반영합니다.
+4. `./scripts/deploy-compose.sh`를 다시 실행하면 새 소스로 이미지를 빌드하고 서비스를 재생성합니다. `redis`·`postgres` 기본 이미지만 새로 받으려면 `docker compose pull redis postgres`를 먼저 실행하세요.
+5. 접속해 `/health/ready`가 정상인지 확인합니다.
+
+**데이터 호환 주의**: 원장·보관 데이터(`data/core-engine`, `data/shared` 등)는 버전을 넘어 형식이 바뀔 수 있습니다. 내려갈 일(롤백)이 있다면 업데이트 전 백업으로만 되돌릴 수 있고, 새 버전이 이미 데이터를 바꾼 뒤에 옛 소스로 되돌리는 것은 지원하지 않습니다. core-engine은 기동 때 원장 복구에 수 분(데이터가 많으면 약 10분)이 걸릴 수 있으니 `healthy`가 될 때까지 기다리세요. 새 소스가 `.env` 항목이나 키 파일 구성을 바꿨다면 변경 기록을 먼저 확인하세요.
+
+## 백업·복원
+
+모든 영속 데이터는 저장소 루트의 `data/` 아래 bind 디렉터리입니다(경로는 `.env`로 바꿀 수 있고 정본은 [docker-compose.yml](docker-compose.yml)). **스택을 멈춘 상태**(`docker compose stop`)에서 복사하는 것이 가장 안전합니다.
+
+| 항목 | 기본 경로 | 내용 |
+| --- | --- | --- |
+| 비밀 파일 | `data/secrets/` | 서비스별 키 파일(0600). **외부 반출·공유 금지**. 백업은 암호화 저장소에 |
+| 원장·주문 | `data/core-engine`, `data/shared`, `data/operations` | 시세 보관·주문 기록. 가장 중요 |
+| 게이트웨이·전략 | `data/api-gateway`, `data/strategy-builder` | 운영자 세션·전략 정의 |
+| 분석 | `data/tradingagents`, `data/context-service`, `data/postgres` | 보고서·수집 자료·DB |
+| 피드 authority | `data/ls-feed-authority` | 시세 피드 단일 기록자 상태 |
+| 설정 | `.env` | 저장소에 포함되지 않음. 반드시 따로 보관 |
+
+`data/` 안에는 UID 65532 소유 0700 디렉터리(`data/ls-feed-authority` 등)가 있어 일반 계정의 `tar`는 읽기 오류로 실패하거나 백업이 불완전해집니다. 관리자 권한으로 만드세요.
+
+```bash
+docker compose stop
+sudo tar --numeric-owner -czpf "mtd-backup-$(date +%Y%m%d).tar.gz" data .env   # 비밀이 들어 있으니 접근 권한을 제한
+echo "tar exit=$?"                                   # 0 이어야 합니다
+sudo tar -tzf "mtd-backup-$(date +%Y%m%d).tar.gz" | grep -c 'ls-feed-authority/'   # 1 이상이어야 합니다
+docker compose up -d --wait   # 또는 ./scripts/deploy-compose.sh
+```
+
+`sudo`를 쓰고 싶지 않다면 Docker 로도 같은 결과를 얻습니다(저장소 루트에서, `docker compose stop` 이후).
+
+```bash
+docker run --rm -v "$PWD":/src:ro -v "$PWD":/out alpine \
+  tar --numeric-owner -czpf "/out/mtd-backup-$(date +%Y%m%d).tar.gz" -C /src data .env
+```
+
+**성공 확인**: 명령의 종료 코드가 0 이고, 목록 검증(`tar -tzf ... | grep -c 'ls-feed-authority/'`)이 1 이상이며 `data/secrets/`와 `.env`가 목록에 보이는지 확인합니다. 읽기 거부 메시지(`Permission denied`)가 한 줄이라도 나오면 백업은 불완전합니다.
+
+**`.env`로 데이터 경로를 바꾼 경우**: 위 `data`는 기본 경로입니다. `SHARED_DATA_DIR`·`LS_FEED_AUTHORITY_DATA_DIR`·`LS_COORDINATOR_SECRETS_DIR` 등 데이터 경로 변수를 바꿨다면 바뀐 디렉터리도 `tar` 대상에 함께 넣으세요(경로 정본은 [docker-compose.yml](docker-compose.yml)과 `.env`).
+
+복원은 스택을 멈추고 `data/`·`.env`를 비운 뒤 같은 경로에 압축을 풀고(`tar -xzpf`, 소유자 정보 유지를 위해 필요하면 `sudo`), 4단계의 `sudo` 권한 준비가 유지되는지 확인한 뒤 `./scripts/deploy-compose.sh`로 기동합니다. `postgres`는 정지 상태 복사가 일관성을 보장합니다. 값을 로그에 출력하지 마세요.
+
+## 증권사 API 이용 주의
+
+- **약관·이용 조건**: 한국투자증권·LS증권·키움증권·토스증권 Open API는 각 증권사의 약관·이용 조건을 따릅니다. 자동화·재배포·시세 재사용 허용 범위는 증권사마다 다르며 사용자가 직접 확인하고 지켜야 합니다.
+- **호출 한도·계정 제재**: 증권사는 초당·계정당 호출 한도를 두며 초과·비정상 접속 시 호출 제한이나 계정(키) 이용 정지를 할 수 있습니다. 이 스택은 한도를 지키도록 만들었지만 모든 상황을 보장하지 않습니다. 여러 키를 쓰거나 수집 대상을 늘리면 한도 사용량이 늘어납니다.
+- **키 보관**: 앱키·시크릿·계좌번호는 `.env`와 `data/secrets/`에만 두고 저장소·메신저·이슈·로그에 올리지 마세요. 유출이 의심되면 증권사 포털에서 즉시 폐기·재발급합니다.
+- **실주문 책임**: 실계좌 키를 넣으면 이 스택의 주문 기능이 **실제 돈으로 체결**될 수 있습니다. 전략·워치봇·주문 설정과 결과의 책임은 전적으로 사용자에게 있습니다. 모의계좌는 지원하지 않습니다. 처음에는 dry-run 워치봇으로만 흐름을 확인하세요.
+- **면책**: 투자 자문이 아니며 데이터 지연·오류·장애로 인한 손실에 대해 어떤 보증도 하지 않습니다.
 
 ## 검사 환경 준비 (개발자)
 
@@ -199,6 +261,7 @@ TradingAgents 파생 코드와 통합 작업은 Apache License 2.0 조건을 따
 - [Apache-2.0 원문](LICENSES/Apache-2.0.txt)
 - [TradingAgents 라이선스](apps/tradingagents/LICENSE)
 - [루트 고지](NOTICE), [TradingAgents 고지](apps/tradingagents/NOTICE)
+- 제3자 구성요소(npm·Go·Rust·Python 의존성, 증권사 공개 예제 파생 코드)의 고지 현황은 [NOTICE](NOTICE)의 「제3자 구성요소」를 참고하세요. 이 저장소 전체를 단일 작업물로 재배포하기 전에는 거기에 적힌 확인 항목을 마치세요.
 
 ## 면책
 
@@ -231,8 +294,8 @@ python3 -m venv .venv-toss-web
    브라우저 프로필·QR은 `.toss-web-login/`의 격리 실행 폴더에만 만들고 종료 시 정리합니다.
    쿠키·storage-state를 복사하거나 로그에 출력하지 마세요.
 4. 세션은 **startup-only**입니다. 저장만으로 실행 중인 게이트웨이에 반영되지 않습니다.
-   기존 [배포 절차](docs/deployment-runbook.md)의 owner-secret fingerprint와 Compose 재생성
-   절차로 api-gateway를 재생성해야 합니다. 다른 사용자/호스트는 자신의 파일과 로그인을 사용합니다.
+   `./scripts/deploy-compose.sh`로 owner-secret 지문 비교와 Compose 재생성을 거쳐
+   api-gateway를 재생성해야 합니다([공개 배포 안내](docs/public-deploy.md)). 다른 사용자/호스트는 자신의 파일과 로그인을 사용합니다.
 5. 인증된 상세 화면의 세션 만료 시각을 확인합니다. 24시간 미만이면 경고합니다. 연장은 사용자가
    브라우저에서 승인하거나 위 스크립트로 다시 로그인·반입하고 게이트웨이를 재생성합니다.
    게이트웨이는 로그인·연장·웹 주문을 수행하지 않습니다.

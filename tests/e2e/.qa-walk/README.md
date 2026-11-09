@@ -10,7 +10,7 @@ WTS_OUT=/absolute/evidence/before/single WTS_PRODUCT_SHA=<deployed-source-sha> W
 WTS_OUT=/absolute/evidence/before/five WTS_PRODUCT_SHA=<deployed-source-sha> WTS_IMAGE_REVISION=<image-revision> node .qa-walk/walk.mjs
 ```
 
-The default origin is `https://10.20.10.229:8443`; `WTS_BASE` must be an origin.
+The default origin is `https://localhost:8443`; `WTS_BASE` must be an origin.
 `WTS_TOKEN_FILE` may select the existing local operator-token file; its content
 is used only in the login form. Never enable HAR, storageState serialization,
 Playwright tracing or login screenshots. `WTS_HEADED=1` selects headed Chromium

@@ -192,7 +192,7 @@ export async function run(n, prefix) {
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
     result.playwright = require('playwright/package.json').version;
-    const base = new URL(process.env.WTS_BASE ?? 'https://10.20.10.229:8443');
+    const base = new URL(process.env.WTS_BASE ?? 'https://localhost:8443');
     if (base.username || base.password || base.search || base.hash || base.pathname !== '/') throw new Error('invalid_origin');
     result.origin = base.origin;
     browser = await chromium.launch({ headless: process.env.WTS_HEADED !== '1' });
@@ -202,7 +202,7 @@ export async function run(n, prefix) {
       const login = await context.newPage();
       await login.goto(`${base.origin}/login`);
       // Secret only enters the local login form. No storageState/HAR/trace serialization.
-      const secret = process.env.WTS_TOKEN_FILE ?? '/home/better0101/projects/mytradingdesk/mytradingdesk/data/secrets/api-gateway/operator-token';
+      const secret = process.env.WTS_TOKEN_FILE ?? new URL('../../../data/secrets/api-gateway/operator-token', import.meta.url).pathname;
       await login.fill('#password', readFileSync(secret, 'utf8').trim());
       await login.click('#submit');
       await login.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 20000 });

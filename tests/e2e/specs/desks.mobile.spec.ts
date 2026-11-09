@@ -3,6 +3,9 @@ import { brokerCapabilities } from "../support/broker-capabilities.generated";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/n13-offline";
 
+// 제품은 현재 접속 호스트명 + :8081/backtest/ 로 링크를 만든다(frontend-shared nav/services.ts). 기본 시험 게이트웨이가 127.0.0.1 이므로 기본 기대값도 127.0.0.1.
+const BACKTEST_URL = process.env.WTS_E2E_BACKTEST_URL ?? "http://127.0.0.1:8081/backtest/";
+
 test.use({ serviceWorkers: "block", video: "off", launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
 
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
@@ -524,11 +527,11 @@ test("WTS-FIX2 미장 모바일 도구줄과 백테스트 메뉴를 조작한다
   await bars.press("Enter");
   await expectNoPageOverflow(page);
   const link = page.getByRole("link", { name: "백테스트", exact: true });
-  await expect(link).toHaveAttribute("href", "http://10.20.10.229:8081/backtest/");
+  await expect(link).toHaveAttribute("href", BACKTEST_URL);
   await page.screenshot({ path: process.env.WTS_CHART_MOBILE_SHOT ?? "test-results/wts-fix2-chart-mobile.png" });
-  await page.route("http://10.20.10.229:8081/backtest/", route => route.fulfill({
+  await page.route(BACKTEST_URL, route => route.fulfill({
     contentType: "text/html", body: "<html lang='ko'><body>백테스트 연결 확인</body></html>",
   }));
   await link.click();
-  await expect(page).toHaveURL("http://10.20.10.229:8081/backtest/");
+  await expect(page).toHaveURL(BACKTEST_URL);
 });
