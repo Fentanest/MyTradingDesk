@@ -707,12 +707,13 @@ async fn overlap_discard_refetch_and_rights_detection() {
     let response = read(root.root(), &r, &mut p).await.unwrap();
     assert!(response.discarded && !response.block_new_buy && !response.block_additional_entry);
     assert_eq!(response.health, Health::Healthy);
-    assert_eq!(response.bars.len(), 4);
+    assert_eq!(response.bars.len(), 5);
     assert_eq!(response.bars.last().unwrap().candle.close, 200.0);
     assert_eq!(p.requests.len(), 2);
     assert_eq!(p.requests[1].from, r.from);
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
-    assert_eq!(saved.bars.len(), 4); // oldest saved row was discarded, never merged back
+    assert_eq!(saved.bars.len(), 5); // oldest row was also received in the fresh first walk
+    assert_eq!(saved.bars[0], full(root.root(), &r).bars[&oldest]);
     // The completed sparse range can use a warm tail. A rights change still
     // replaces the snapshot using a full provider read.
     let mut rights = full(root.root(), &r);
@@ -1400,9 +1401,14 @@ async fn split_p3b_f1_b4_progressive_large_minutes() {
             }
             assert_eq!(
                 response.reason.as_deref(),
-                Some("history_backfill_in_progress")
+                Some("history_call_budget_exhausted")
             );
             assert!(response.block_new_buy && !saved.bars.is_empty());
+            if saved.pending_before.is_none() {
+                assert_eq!(saved.bars.len(), MAX_BARS);
+                assert!(!response.verified);
+                continue; // next read checks the tail without pretending this capped walk finished
+            }
             let cursor = saved.pending_before.unwrap();
             if let Some(previous) = previous_cursor {
                 assert!(cursor < previous);
@@ -2170,7 +2176,8 @@ async fn wts_minute_control_midday_cancel_fences_pages_storage_and_owner() {
     assert_eq!((partial.bars[0].close, partial.bars[0].volume), (100.0, 10.0));
     assert!(partial.pending_before.is_some(), "cancelled acquisition cannot certify completion");
     let mut source=r.clone();source.key.timeframe="1m".into();
-    let mut full_provider=Fixture::new(vec![Ok(full(root.root(),&source))]);
+    let received = full(root.root(), &source);
+    let mut full_provider=Fixture::new(vec![Ok(received.clone()), Ok(received)]);
     let next=control::controlled(wire("independent"),read(root.root(),&r,&mut full_provider)).await.unwrap();
     assert!(next.verified && next.health==Health::Healthy,"cancelled owner was not released");
     // Cancel a waiter without touching the independent owner currently holding this key.

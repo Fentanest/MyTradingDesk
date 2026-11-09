@@ -48,6 +48,7 @@ async fn first502_r2_forming_prefix_resumes_through_candidate_http() {
     for (symbol, tf, window) in [("032830", "3m", "history"), ("086280", "60m", "history"), ("086280", "3m", "today")] {
         let mut r = request(tf); r.key.symbol = symbol.into(); r.key.axis = "UN".into(); r.key.session = "UN".into();
         r.from = "2026-11-05".parse().unwrap(); r.to=r.from; r.as_of="2026-11-05T04:05:15Z".parse().unwrap();
+        heads.store(0, Ordering::SeqCst); // each symbol/timeframe starts with the same source head
         for cycle in 0..2 {
             let now=Utc::now().timestamp_millis();
             // The wire lifetime stays 20s; the first request arrives with only

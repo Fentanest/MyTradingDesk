@@ -427,7 +427,7 @@ impl BrokerProvider {
                             MinuteCursor::Kis { at: at.clone(), boundary: boundary.clone() }));
                     }
                     batch.pending_before = Some(end);
-                    batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_consumer_expired" });
+                    batch.failure = Some(Failure { health: Health::QueryFailed, reason: if *calls >= MAX_CALLS { "history_call_budget_exhausted" } else { "history_consumer_expired" } });
                     return Ok(());
                 }
                 checkpoint(r, &batch, *calls).await?;
