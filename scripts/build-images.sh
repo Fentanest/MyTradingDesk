@@ -7,6 +7,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 declare -a DEPLOY_ARGS=(--build-only)
 declare -a PUSH_ARGS=()
 MULTI_ARCH=0
+WITH_LATEST=0
 
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
@@ -27,8 +28,7 @@ while [[ "$#" -gt 0 ]]; do
       shift
       ;;
     --with-latest)
-      DEPLOY_ARGS+=(--with-latest)
-      PUSH_ARGS+=(--with-latest)
+      WITH_LATEST=1
       shift
       ;;
     --no-cache)
@@ -41,6 +41,11 @@ while [[ "$#" -gt 0 ]]; do
       ;;
   esac
 done
+
+# --with-latest: 다중 아키텍처는 bake 가, 단일 빌드는 push-images.sh 가 latest 를 게시한다.
+if [[ "${WITH_LATEST}" == "1" ]]; then
+  if [[ "${MULTI_ARCH}" == "1" ]]; then DEPLOY_ARGS+=(--with-latest); else PUSH_ARGS+=(--with-latest); fi
+fi
 
 "${ROOT_DIR}/scripts/deploy-compose.sh" "${DEPLOY_ARGS[@]}"
 # --multi-arch 는 buildx bake 가 레지스트리로 바로 올리므로 별도 push 가 없다.

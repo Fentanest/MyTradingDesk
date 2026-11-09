@@ -36,7 +36,7 @@ WTS default bridge 이름은 `mtd-wts-ls`다. 배포 전 실제 default 네트�
 
 - 공개 이미지 네임스페이스는 `fentanest/`(사용자 결정 2026-11-10), 이름은 `docker-compose.yml` 의 `x-source-images`(9개)가 정본이다. 태그는 `${IMAGE_TAG:-latest}`: 설치하는 쪽은 `.env` 의 `IMAGE_TAG`(주석 예시)로 버전을 고정하고 `docker compose pull` 한다. 비우면 `latest`.
 - 게시 전 `git tag vX.Y.Z` 로 릴리스 커밋을 정한다(스크립트는 HEAD 의 revision 라벨과 이미지를 대조한다). 단일 아키텍처(현재 호스트)·push: `scripts/build-images.sh --tag vX.Y.Z --with-latest` — 빌드→revision 라벨 대조→`vX.Y.Z` 와 `latest` 둘 다 push. `--with-latest` 는 버전 태그(latest·dev 제외)에서만 허용.
-- 다중 아키텍처: `scripts/build-images.sh --multi-arch --tag vX.Y.Z --with-latest` — `docker buildx bake --push --platform linux/amd64,linux/arm64` 로 레지스트리에 바로 올린다(buildx 다중 플랫폼은 로컬 적재 불가라 로컬 revision 라벨 대조·`push-images.sh` 는 건너뛴다). 기본은 단일 빌드이고 `--multi-arch` 는 명시할 때만. 사전에 `docker login`·buildx 빌더(QEMU 또는 arm64 노드)가 필요하다.
+- 다중 아키텍처: `scripts/build-images.sh --multi-arch --tag vX.Y.Z --with-latest` — `docker buildx bake` 2단계로 게시한다 — ① 게시 없이 빌드(빌더 캐시에만) → ② 빌드 입력 검사 통과 후 같은 인자로 `--push`(검사 전에는 공개 태그를 게시하지 않음). 플랫폼은 `linux/amd64,linux/arm64`(buildx 다중 플랫폼은 로컬 적재 불가라 로컬 revision 라벨 대조·`push-images.sh` 는 건너뛴다). 기본은 단일 빌드이고 `--multi-arch` 는 명시할 때만. 사전에 `docker login`·buildx 빌더(QEMU 또는 arm64 노드)가 필요하다.
 - 게시 뒤 확인: `docker buildx imagetools inspect fentanest/mytradingdesk-<이름>:vX.Y.Z` 에서 두 플랫폼과 같은 digest 를 `latest` 와 대조한다.
 - 이 절은 절차만 정한다. 실제 push·게시는 별도 승인 창에서 수행한다.
 

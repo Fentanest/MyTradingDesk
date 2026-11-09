@@ -444,14 +444,17 @@ case "${MODE}" in
       # 그래서 로컬 revision 라벨 대조·push-images.sh 는 거치지 않는다(라벨은 Dockerfile 의 VCS_REF).
       bake_args=(buildx bake)
       for bake_file in "${COMPOSE_FILES[@]}"; do [[ "${bake_file}" == "-f" ]] || bake_args+=(-f "${bake_file}"); done
-      bake_args+=(--push --set "*.platform=linux/amd64" --set "*.platform=linux/arm64")
+      bake_args+=(--set "*.platform=linux/amd64" --set "*.platform=linux/arm64")
       [[ "${NO_CACHE_REQUESTED}" == "0" ]] || bake_args+=(--no-cache)
-      if [[ "${WITH_LATEST}" == "1" ]]; then
-        for service in "${BUILD_SERVICES[@]}"; do
-          bake_args+=(--set "${service}.tags=${RESOLVED_IMAGES[${service}]}" --set "${service}.tags=${RESOLVED_IMAGES[${service}]%:*}:latest")
-        done
-      fi
+      # bake 는 임시 Compose override 의 이미지 이름을 받지 않으므로 최종 태그를 항상 직접 지정한다.
+      for service in "${BUILD_SERVICES[@]}"; do
+        bake_args+=(--set "${service}.tags=${RESOLVED_IMAGES[${service}]}")
+        [[ "${WITH_LATEST}" == "0" ]] || bake_args+=(--set "${service}.tags=${RESOLVED_IMAGES[${service}]%:*}:latest")
+      done
+      # 1단계: 게시 없이 빌드(빌더 캐시에만) → 입력 검사 → 2단계: 같은 인자로 --push(캐시 적중).
       docker "${bake_args[@]}" "${BUILD_SERVICES[@]}"
+      require_clean_build_inputs "빌드 뒤(게시 전)"
+      docker "${bake_args[@]}" --push "${BUILD_SERVICES[@]}"
       require_clean_build_inputs "빌드 뒤"
       echo "다중 아키텍처(amd64,arm64) 빌드·게시 완료: revision=${EXPECTED_REVISION} images=9"
     else
