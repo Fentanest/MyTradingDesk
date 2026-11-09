@@ -1,4 +1,5 @@
 "use client";
+import { createMinuteAcquisition } from "@/lib/api/minute-control";
 
 import type { DeskOrderCheckResult } from "./types";
 import { HistoryBackfillPending } from "./history-backfill";
@@ -725,6 +726,9 @@ export function useDeskLiveData({
     setOverlay((prev) => ({
       ...prev,
       ...overlayPatch,
+      ...(domain === "candles" && overlayPatch.candleAuthority?.acquisition?.state === "finished" &&
+          prev.candleAuthority?.acquisition?.acquisition_id === overlayPatch.candleAuthority.acquisition.acquisition_id
+        ? {candleAuthority:{...overlayPatch.candleAuthority, timeSlots:prev.candleAuthority.timeSlots}} : {}),
       ...(domain === "orders" && patch.retainOrders ? {
         orders: mergeRetainedOrders(prev.orders ?? [], overlayPatch.orders ?? []),
         orderMeta: overlayPatch.orderMeta ? { ...overlayPatch.orderMeta, syncedAt: prev.orderMeta?.syncedAt ?? overlayPatch.orderMeta.syncedAt } : prev.orderMeta,
@@ -848,6 +852,7 @@ export function useDeskLiveData({
       if (!fetcher) return () => {};
       let cancelled = false;
       let inFlight = false;
+      let acquisitionStopped = false;
       let primed = false;
       let skippedHidden = false;
       const todayMode = domain === "intraday" && adapter.rules.intradayTodayMode;
@@ -885,7 +890,7 @@ export function useDeskLiveData({
       };
       const responseSession = (context: DeskLiveContext) => domainScopeSession(adapter.rules, domain, context);
       const run = async (force = false, trigger: "initial" | "interval" | "visibility" | "renew" = "initial") => {
-        if (cancelled || backfillStopped) return;
+        if (cancelled || backfillStopped || acquisitionStopped) return;
         if (document.visibilityState === HIDDEN_VISIBILITY_STATE) {
           skippedHidden = true;
           return;
@@ -899,6 +904,7 @@ export function useDeskLiveData({
         primed = true;
         inFlight = true;
         const context = makeCtx();
+        let partialApplied = false;
         if (domain === "candles" && adapter.periodicChartCheck) {
           const identity = context.usAuthority?.authority_generation ?? context.usAuthority?.state ?? "unknown";
           const previous = previousChartContext.current;
@@ -936,8 +942,27 @@ export function useDeskLiveData({
           }).catch(() => { /* The adapter returns an empty indication on lookup failure. */ });
         }
         try {
-          const patch = await withDeskRequestTimeout(controller.signal, signal => fetcher({ ...context, signal }),
-            deskDomainTimeoutMs(adapter.market, domain));
+          const patch = await withDeskRequestTimeout(controller.signal, async signal => {
+            if (domain === "candles" && context.minuteStartedAt != null && !context.chartValidation) {
+              context.minuteAcquisition = createMinuteAcquisition(signal, context.minuteStartedAt, generation);
+            }
+            const initial = await fetcher({...context, signal});
+            if (initial.overlay.candleAuthority?.acquisition?.state !== "partial") return initial;
+            const current = makeCtx();
+            if (!scopeCurrent() || signal.aborted || !responseStillCurrent(
+              {code:context.code,session:responseSession(context),generation},
+              {code:current.code,session:responseSession(current),generation:requestGeneration}, cancelled)) {
+              context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true};
+            }
+            apply(domain, initial);
+            partialApplied = true;
+            // Let the received rows paint before starting the remaining pages (also for empty/N-minute partials).
+            await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+            if (!scopeCurrent() || signal.aborted) { context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true}; }
+            return fetcher({...context, signal});
+          }, domain === "candles" && context.minuteStartedAt != null && !context.chartValidation
+            ? Math.max(0, DESK_HTTP_TIMEOUT_MS - (performance.now() - context.minuteStartedAt))
+            : deskDomainTimeoutMs(adapter.market, domain));
           const current = makeCtx();
           if (controller.signal.aborted || !scopeCurrent() || !responseStillCurrent(
             { code: context.code, session: responseSession(context), generation },
@@ -1010,9 +1035,16 @@ export function useDeskLiveData({
                 ...prev.candles,
                 error: "주기 점검 실패 · 표시 유지",
               } }));
-            } else { clearBackfill(); fail(domain, error); }
+            } else {
+              clearBackfill(); fail(domain, error);
+              if (domain === "candles" && partialApplied) acquisitionStopped = true;
+              if (domain === "candles") setOverlay(prev => prev.candleAuthority?.acquisition?.state !== "partial" ? prev : ({...prev,
+                candleAuthority:{...prev.candleAuthority, acquisition:{...prev.candleAuthority.acquisition, state:"failed"}},
+              }));
+            }
           }
         } finally {
+          context.minuteAcquisition?.cancel();
           inFlight = false;
           if (
             !cancelled &&

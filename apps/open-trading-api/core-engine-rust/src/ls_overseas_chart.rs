@@ -1270,7 +1270,7 @@ async fn ls_overseas_candles_inner(
         let input = crate::history_cache::control::HttpRequest {
             key: crate::history_cache::Key { market:"us".into(), axis:q.exchange.clone().unwrap_or_default(),
                 symbol:symbol.trim().to_ascii_uppercase(), timeframe:native_minutes.map(|n|format!("{n}m")).unwrap_or_else(||period.into()), adjusted:false, session:"all".into() },
-            from:now.date_naive(), to:now.date_naive(), as_of:now, min_bars:1, control:None,
+            from:now.date_naive(), to:now.date_naive(), as_of:now, min_bars:1, control:None, display_acquisition:None,
             desk:Some(DeskHistoryRequest { days:q.days, to:q.to, limit:q.limit.unwrap_or_else(|| default_limit(Some(1))),
                 include_today:parse_include_today(q.include_today.as_deref()), validation:q.validation }),
         };

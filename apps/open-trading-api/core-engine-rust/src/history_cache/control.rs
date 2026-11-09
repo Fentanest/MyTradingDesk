@@ -19,7 +19,7 @@ struct Entry {
 }
 static REQUESTS: LazyLock<Mutex<BTreeMap<(String, String), Entry>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
-fn register(c: &Control, cancel: bool) -> Result<(watch::Receiver<bool>, Arc<Notify>, bool)> {
+pub(super) fn validate(c: &Control) -> Result<()> {
     let now = Utc::now().timestamp_millis();
     if c.owner_id.is_empty()
         || c.request_id.is_empty()
@@ -32,6 +32,11 @@ fn register(c: &Control, cancel: bool) -> Result<(watch::Receiver<bool>, Arc<Not
     {
         bail!("invalid minute lifetime")
     }
+    Ok(())
+}
+pub(super) fn register(c: &Control, cancel: bool) -> Result<(watch::Receiver<bool>, Arc<Notify>, bool)> {
+    validate(c)?;
+    let now = Utc::now().timestamp_millis();
     let mut entries = REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
     entries.retain(|_, e| e.wire.deadline_ms > now || e.active);
     let key = (c.owner_id.clone(), c.request_id.clone());
@@ -55,7 +60,7 @@ fn register(c: &Control, cancel: bool) -> Result<(watch::Receiver<bool>, Arc<Not
     );
     Ok((rx, done, !cancel))
 }
-fn finish(c: &Control) {
+pub(super) fn finish(c: &Control) {
     if let Some(e) = REQUESTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -100,6 +105,9 @@ pub(super) async fn controlled(
     result
 }
 pub(crate) async fn cancel(Json(c): Json<Control>) -> Result<Json<serde_json::Value>, StatusCode> {
+    if super::display_acquisition::detach(&c).await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        return Ok(Json(serde_json::json!({"cancelled":true})));
+    }
     let (_, done, active) = register(&c, true).map_err(|_| StatusCode::BAD_REQUEST)?;
     if active {
         // Register the notification before checking active, avoiding a lost completion wakeup.
@@ -119,7 +127,7 @@ pub(crate) async fn cancel(Json(c): Json<Control>) -> Result<Json<serde_json::Va
     }
     Ok(Json(serde_json::json!({"cancelled":true})))
 }
-fn deadline_for(c: &Control) -> tokio::time::Instant {
+pub(super) fn deadline_for(c: &Control) -> tokio::time::Instant {
     // Capture monotonic before UTC; conversion/processing can only shorten the remaining budget.
     let mono = tokio::time::Instant::now();
     let remaining = DateTime::from_timestamp_millis(c.deadline_ms).unwrap() - Utc::now();
@@ -138,6 +146,8 @@ pub(crate) struct HttpRequest {
     pub control: Option<Control>,
     #[serde(default)]
     pub desk: Option<crate::ls_overseas_chart::DeskHistoryRequest>,
+    #[serde(default)]
+    pub display_acquisition: Option<super::display_acquisition::Input>,
 }
 fn some_control<'de, D: serde::Deserializer<'de>>(
     d: D,

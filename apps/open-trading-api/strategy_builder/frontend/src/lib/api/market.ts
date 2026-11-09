@@ -929,6 +929,7 @@ export interface SeriesEmptyFacts extends IntradayCarrier {
 }
 
 export interface MinuteCandlesResponse extends SeriesEmptyFacts {
+  chart_acquisition?: import("./chart-observation").MinuteAcquisition;
   minute_display?: import("./chart-observation").ProviderMinuteDisplayInput;
   source: string;
   venue: string;
@@ -953,6 +954,7 @@ export async function getMinuteCandles(
   limit: number = MINUTE_CANDLES_DEEP_LIMIT,
   options?: ApiRequestOptions,
   startedAt?: number,
+  acquisition?: import("./minute-control").MinuteRead,
 ): Promise<MinuteCandlesResponse> {
   const params = new URLSearchParams({
     market,
@@ -963,7 +965,7 @@ export async function getMinuteCandles(
   const url=`/api/markets/realtime/minute-candles/${stockCode}?${params.toString()}`;
   const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,
     {symbol:stockCode,market:"KR",source_period:params.get("period")!},requestOptions);
-  const response=await readMinuteHistory(url,options,startedAt,read);
+  const response=await readMinuteHistory(url,options,startedAt,read,acquisition);
   return {
     ...response,
     aftermarket_support: decodeAftermarketSupport(response.aftermarket_support),

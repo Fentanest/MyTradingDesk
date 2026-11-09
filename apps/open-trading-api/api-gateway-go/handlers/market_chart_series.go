@@ -31,13 +31,14 @@ var chartSeriesPolicies = map[string]chartSeriesPolicy{
 }
 
 type chartSeriesRequest struct {
-	Key     chartCacheKey       `json:"key"`
-	From    string              `json:"from"`
-	To      string              `json:"to"`
-	AsOf    string              `json:"as_of"`
-	MinBars int                 `json:"min_bars"`
-	Control *minuteWire         `json:"control,omitempty"`
-	Desk    *deskHistoryRequest `json:"desk,omitempty"`
+	Key                chartCacheKey             `json:"key"`
+	From               string                    `json:"from"`
+	To                 string                    `json:"to"`
+	AsOf               string                    `json:"as_of"`
+	MinBars            int                       `json:"min_bars"`
+	Control            *minuteWire               `json:"control,omitempty"`
+	Desk               *deskHistoryRequest       `json:"desk,omitempty"`
+	DisplayAcquisition *minuteAcquisitionRequest `json:"display_acquisition,omitempty"`
 }
 
 type chartWindowPlan struct {
@@ -104,7 +105,7 @@ var chartMinuteCache = struct {
 }{entries: map[string]chartMinuteCacheEntry{}, flights: map[string]*chartMinuteFlight{}}
 
 func chartSeriesCacheKey(d *Deps, in chartSeriesRequest, now time.Time) string {
-	in.AsOf, in.Control = "", nil
+	in.AsOf, in.Control, in.DisplayAcquisition = "", nil, nil
 	body, _ := json.Marshal(in)
 	// A prior minute/session's current-bar facts cannot serve the next one.
 	return d.RustEngine + "|" + now.UTC().Truncate(time.Minute).Format(time.RFC3339) + "|" + string(body)
@@ -133,6 +134,9 @@ func chartSeriesReusable(entry chartMinuteCacheEntry, now time.Time) bool {
 func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
 	if ctx.Err() != nil {
 		return chartCacheResponse{}, "조회 취소"
+	}
+	if option, ok := ctx.Value(minuteAcquisitionContextKey{}).(*minuteAcquisitionRequest); ok && d != nil {
+		return serveMinuteAcquisition(ctx, d, in, now, option)
 	}
 	if d == nil || !strings.HasSuffix(in.Key.Timeframe, "m") || chartMinuteCacheTTL <= 0 || (in.Desk != nil && in.Desk.Validation != "") {
 		return serveChartSeries(ctx, d, in, now)
@@ -176,7 +180,13 @@ func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest,
 	}
 	chartMinuteCache.Unlock()
 	out, failure := serveChartSeries(ctx, d, in, now)
-	cacheable := failure == "" && out.Verified && out.Health != "query_failed" && out.Health != "unverified" && ctx.Err() == nil
+	storeChartSeriesResult(ctx, d, in, now, out, failure)
+	return out, failure
+}
+
+func storeChartSeriesResult(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time, out chartCacheResponse, failure string) {
+	key := chartSeriesCacheKey(d, in, now)
+	cacheable := (out.Acquisition == nil || out.Acquisition.State == "finished") && failure == "" && out.Verified && out.Health != "query_failed" && out.Health != "unverified" && ctx.Err() == nil
 	if cacheable && in.Desk != nil {
 		decoded, decodeError := decodeOverseasChart(out.DeskChartResponse, in.Key.Symbol, in.Key.Timeframe, in.Key.Session)
 		cacheable = decodeError == "" && decoded.Symbol == in.Key.Symbol && decoded.Period == in.Key.Timeframe && decoded.Session == in.Key.Session && decoded.DeskChart != nil
@@ -196,7 +206,6 @@ func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest,
 		chartMinuteCache.entries[key] = chartMinuteCacheEntry{time.Now(), out}
 		chartMinuteCache.Unlock()
 	}
-	return out, failure
 }
 
 func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
@@ -216,11 +225,25 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		return out, "시세 조회 실패"
 	}
 	if status != http.StatusOK {
+		if in.DisplayAcquisition != nil {
+			out.HTTPStatus = status
+			return out, "시세 조회 실패"
+		}
 		log.Printf("history cache %v: HTTP %d", in.Key, status)
 		return out, "시세 조회 실패"
 	}
 	if json.Unmarshal(body, &out) != nil || out.Key != in.Key || out.Source != policy.provider || out.AsOf != in.AsOf || out.Bars == nil || out.Health == "" {
 		return chartCacheResponse{}, "시세 응답 확인 실패"
+	}
+	if in.DisplayAcquisition != nil {
+		a := out.Acquisition
+		if a == nil || a.Contract != "minute_first_page_v1" || !oneOf(a.State, "partial", "finished", "failed", "expired") ||
+			a.Generation != in.DisplayAcquisition.RequestGeneration || a.Deadline != in.DisplayAcquisition.AcquisitionControl.Deadline ||
+			a.Revision < 1 || a.Revision > 2 || a.ID == "" || a.Calls != out.ProviderCalls ||
+			(a.State == "partial" && (a.Continuation == nil || out.Verified || len(out.Bars) != 0 ||
+				a.Complete || a.PaginationComplete || (len(out.MinuteDisplay) > 0 && string(out.MinuteDisplay) != "null"))) {
+			return chartCacheResponse{}, "시세 응답 확인 실패"
+		}
 	}
 	previous := int64(0)
 	minute := strings.HasSuffix(in.Key.Timeframe, "m")

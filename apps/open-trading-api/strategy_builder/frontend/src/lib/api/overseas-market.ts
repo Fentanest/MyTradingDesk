@@ -624,6 +624,7 @@ interface OverseasLsChartRawDaytimeSource {
 }
 
 interface OverseasLsChartRawResponse extends IntradayCarrier {
+  chart_acquisition?: import("./chart-observation").MinuteAcquisition;
   persistence_coverage?: unknown;
   symbol?: string;
   exchange?: string;
@@ -781,6 +782,7 @@ export interface OverseasLsChartBar {
 }
 
 export interface OverseasLsChartSeries extends IntradayCarrier {
+  chart_acquisition?: import("./chart-observation").MinuteAcquisition;
   persistenceCoverage: PersistenceCoverage;
   symbol: string;
   exchange: string;
@@ -1526,6 +1528,7 @@ export async function getOverseasLsChart(args: {
   includeToday?: boolean;
   view?: "desk_all_sessions_v1";
   startedAt?: number;
+  acquisition?: import("./minute-control").MinuteRead;
   /** N15-R3-2: opt a D request into the server forming envelope. */
   forming?: boolean;
   /**
@@ -1619,6 +1622,7 @@ async function fetchOverseasLsChart(args: {
   includeToday?: boolean;
   view?: "desk_all_sessions_v1";
   startedAt?: number;
+  acquisition?: import("./minute-control").MinuteRead;
   forming?: boolean;
   formingRenew?: boolean;
   validation?: "reconnect" | "session_transition" | "periodic";
@@ -1661,7 +1665,7 @@ async function fetchOverseasLsChart(args: {
   const read = (target: string, requestOptions?: ApiRequestOptions) => apiGetIntraday<OverseasLsChartRawResponse & { empty_kind?: string; backfill_bars?: number }>(
     target, {symbol,market:"US",source_period:period}, requestOptions);
   const response = periodSeconds > 0 && args.view
-    ? await readMinuteHistory(url, options, args.startedAt, read)
+    ? await readMinuteHistory(url, options, args.startedAt, read, args.acquisition)
     : await read(url, options);
   // 봉 라벨 규약은 **서버가 선언한 값**으로만 정한다. 여기서 "LS 는 끝 라벨이니
   // 한 주기 빼자"고 다시 계산하면, 이미 코어엔진이 되돌려 놓은 값을 한 번 더 빼서
@@ -1725,6 +1729,7 @@ async function fetchOverseasLsChart(args: {
     includeToday: args.includeToday,
   });
   return {
+    chart_acquisition: response.chart_acquisition,
     symbol: String(response?.symbol ?? symbol),
     exchange: String(response?.exchange ?? args.exchange ?? ""),
     exchcd: String(response?.exchcd ?? ""),

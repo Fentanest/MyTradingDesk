@@ -86,6 +86,7 @@ import {
   type UsSessionCode,
 } from "@/components/markets/shared/us-session";
 import type { DeskCandle, DeskOrder, DeskIntradayPoint } from "../types";
+import { partialMinutePatch } from "./chart-projection";
 import { chartSeriesState, projectChartSeries, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartView } from "./chart-projection";
 import { fetchContextCommunity } from "./community";
 import { fetchContextFinancials } from "./financials";
@@ -304,6 +305,7 @@ async function loadUsChart(
   formingRenew = false,
   startedAt?: number,
   exchange?: string,
+  acquisition?: DeskLiveContext["minuteAcquisition"],
 ): Promise<OverseasLsChartSeries> {
   const requestedPeriod = overseasLsChartPeriod(timeframe);
   const minute = /m$/.test(requestedPeriod);
@@ -317,7 +319,7 @@ async function loadUsChart(
   }
   if (minute) {
     return getOverseasLsChart({symbol, exchange:actualExchange, period, days:1,
-      limit:candleLimit, includeToday:true, view:"desk_all_sessions_v1", validation, startedAt}, {signal:consumerSignal});
+      limit:candleLimit, includeToday:true, view:"desk_all_sessions_v1", validation, startedAt, acquisition}, {signal:consumerSignal});
   }
   const view = "legacy";
   // N15-R3-2: only D opts into the server forming envelope; the contract
@@ -746,7 +748,12 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     false,
     ctx.minuteStartedAt,
     ctx.exchange,
+    ctx.minuteAcquisition,
   );
+  if (series.chart_acquisition?.state === "partial") return partialMinutePatch(series.chart_acquisition, Number.parseInt(ctx.timeframe,10), null, time => {
+    const s = usSessionAt(new Date(time*1000));
+    return s.code === "closed" ? null : `${s.tradingDate}:${s.code}`;
+  });
   const sourceNote = chartSourceNote(series);
   const periodic = periodicOutcome(series.deskChart?.periodicCheck, ctx.chartValidation, null, true);
 
@@ -793,7 +800,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const inferred = display.filter(row => row.estimate === "no_trade_display").length;
     const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
     if (inferred || mixed) notes.push(`표시용 ${inferred}봉 · 표시용 분봉 포함 ${mixed}봉 · 계산값`);
-    return buildChartSeriesPatch({ candles: display, authority: view.authority,
+    return buildChartSeriesPatch({ candles: display, authority: {...view.authority, acquisition:series.chart_acquisition},
       evidence: series.intradayEvidence, persistenceCoverage: series.persistenceCoverage }, {
       axis,
       retainOverlay: view.retainOverlay,

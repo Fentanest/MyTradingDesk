@@ -305,10 +305,9 @@ impl Client {
                 }
             };
             let status = response.status();
-            let text = response
-                .text()
-                .await
-                .context("LS coordinator execute response body")?;
+            let text = if crate::history_cache::display_acquisition::active() {
+                crate::history_cache::display_acquisition::body(response).await?
+            } else { response.text().await.context("LS coordinator execute response body")? };
             if status.is_server_error() && attempt < transport_attempts {
                 tokio::time::sleep(coordinator_retry_delay(u32::from(attempt))).await;
                 continue;

@@ -131,6 +131,7 @@ func main() {
 	registerObservedUnusedTRRoutes(app, deps)
 	app.Use(gatewayCORS())
 	app.Use(handlers.RejectLegacyTradeMode)
+	app.Use(handlers.RejectDisplayAcquisition)
 	handlers.ConfigureN18(deps)
 	handlers.RegisterN18Internal(app, deps)
 	handlers.RegisterWTSStockInfoInternal(app, deps)

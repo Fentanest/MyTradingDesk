@@ -12,6 +12,7 @@ use minute_display::MinuteDisplayInput;
 mod ownership;
 pub(crate) mod control;
 mod finality;
+pub(crate) mod display_acquisition;
 #[cfg(test)]
 mod tests;
 
@@ -204,8 +205,10 @@ pub struct Continuity {
     pub ts: i64,
     pub state: Health,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart_acquisition: Option<crate::chart_observation::ChartAcquisition>,
     pub key: Key,
     pub source: String,
     pub as_of: DateTime<Utc>,
@@ -530,6 +533,7 @@ fn watch_bot_minute_window(root: &str, request: &mut Request) -> Result<Vec<Expe
 impl Response {
     fn new(r: &Request) -> Self {
         Self {
+            chart_acquisition: None,
             key: r.key.clone(),
             source: if r.key.market == "kr" { "KIS" } else { "LS" }.into(),
             as_of: r.as_of,
@@ -1085,6 +1089,9 @@ pub async fn api(
             Json(serde_json::json!({"error":"invalid history-cache request","message":"과거 시세 조회 조건을 확인해 주세요."})),
         )
     })?;
+    if input.display_acquisition.is_some() {
+        return display_acquisition::api(state, request, input).await;
+    }
     let work = async {
         if input.control.is_some() && !request.key.timeframe.ends_with('m') { bail!("control requires minute"); }
         let periodic = input.desk.as_ref().is_some_and(|d| d.validation.as_deref() == Some("periodic"));

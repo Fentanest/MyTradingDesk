@@ -36,3 +36,20 @@ impl ObservationWindow {
         else { "api_observed" }
     }
 }
+
+/// Opt-in transport state. Partial rows have no official/indicator authority.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ChartAcquisition {
+    pub contract: &'static str,
+    pub state: &'static str,
+    pub acquisition_id: String,
+    pub revision: u8,
+    pub continuation: Option<String>,
+    pub api_authority_before: i64,
+    pub request_generation: u64,
+    pub deadline_ms: i64,
+    pub provider_calls_total: usize,
+    pub display_rows: Vec<crate::candle::Candle>,
+    pub complete: bool,
+    pub pagination_complete: bool,
+}

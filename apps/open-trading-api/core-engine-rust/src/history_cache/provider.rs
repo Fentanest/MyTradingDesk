@@ -125,13 +125,13 @@ impl From<Failure> for PageFailure {
 }
 const PAGE_DEADLINE_HEADER: &str = "X-MTD-History-Page-Deadline-Ms";
 impl Failure {
-    fn invalid() -> Self {
+    pub(super) fn invalid() -> Self {
         Self {
             health: Health::Unverified,
             reason: "provider_response_invalid",
         }
     }
-    fn query() -> Self {
+    pub(super) fn query() -> Self {
         Self {
             health: Health::QueryFailed,
             reason: "provider_query_failed",
@@ -186,6 +186,7 @@ fn reserve(calls: &mut usize) -> std::result::Result<(), Failure> {
         });
     }
     *calls += 1;
+    super::display_acquisition::record_call(*calls);
     Ok(())
 }
 fn text<'a>(r: &'a Value, key: &str) -> &'a str {
@@ -312,7 +313,7 @@ impl BrokerProvider {
                 && response.headers().get(PAGE_DEADLINE_HEADER)
                     .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()) == Some(deadline_ms);
             if bound_expiry {
-                let value: Value = response.json().await.map_err(|error| local_failure(error, Failure::invalid()))?;
+                let value: Value = if super::display_acquisition::active() { super::display_acquisition::json(response).await? } else { response.json().await.map_err(|error| local_failure(error, Failure::invalid()))? };
                 // Public error middleware translates messages. The machine code
                 // survives it; accept the old message during a rolling upgrade.
                 if (value["code"] == "history_page_expired" || value["message"] == "history_page_expired")
@@ -324,7 +325,7 @@ impl BrokerProvider {
             if !response.status().is_success() {
                 return Err(Failure::query().into());
             }
-            let value: Value = response.json().await.map_err(|error| local_failure(error, Failure::invalid()))?;
+            let value: Value = if super::display_acquisition::active() { super::display_acquisition::json(response).await? } else { response.json().await.map_err(|error| local_failure(error, Failure::invalid()))? };
             if value["rt_cd"] != "0" {
                 return Err(Failure::query().into());
             }
@@ -415,6 +416,7 @@ impl BrokerProvider {
                     batch.pending_before = Some(end);
                     return Ok(batch);
                 }
+                super::display_acquisition::checkpoint(&batch, *calls).await?;
                 let payload = match self
                     .within_budget(self.kis_page(r, supply_start, end, &at, calls))
                     .await
@@ -439,6 +441,9 @@ impl BrokerProvider {
                 let received = Utc::now();
                 batch.received_at = Some(batch.received_at.map_or(received, |old| old.min(received)));
                 let rows = payload["output2"].as_array().ok_or_else(Failure::invalid)?;
+                if super::display_acquisition::active() {
+                    super::display_acquisition::check_page(serde_json::to_vec(&payload).map_err(|_| Failure::invalid())?.len(), rows.len(), *calls)?;
+                }
                 let rows_before = batch.bars.len() + batch.absences.len();
                 let mut oldest: Option<(NaiveDate, String)> = None;
                 let mut oldest_row = None;
@@ -645,6 +650,7 @@ impl BrokerProvider {
             None
         };
         loop {
+            super::display_acquisition::checkpoint(&batch, *calls).await?;
             reserve(calls)?;
             let mut block = json!({"delaygb":"R", "keysymbol":format!("{exchange}{}",r.key.symbol), "exchcd":exchange,
                 "symbol":r.key.symbol, "qrycnt":500, "comp_yn":"N", "sdate":wire_from.format("%Y%m%d").to_string(),
@@ -690,7 +696,7 @@ impl BrokerProvider {
                 continuation: Continuation::new(&continuation_key, !cts_date.is_empty()),
                 execution_window: window,
                 max_physical_attempts: Some(1),
-                }).await.map_err(|_| Failure::query())
+                }).await.map_err(|e| if e.to_string().contains("display_acquisition_capacity") { super::display_acquisition::capacity() } else { Failure::query() })
             };
             let wire = self
                 .within_budget(async {
@@ -729,6 +735,7 @@ impl BrokerProvider {
             if !(200..300).contains(&wire.status) || wire.outcome_unknown {
                 return Err(Failure::query());
             }
+            super::display_acquisition::check_page(wire.raw_payload.len(), 0, *calls)?;
             let payload: Value =
                 serde_json::from_str(&wire.raw_payload).map_err(|_| Failure::invalid())?;
             // LS's documented no-data result is an empty completed query,
@@ -752,6 +759,7 @@ impl BrokerProvider {
             let rows = payload[format!("{tr}OutBlock1")]
                 .as_array()
                 .ok_or_else(Failure::invalid)?;
+            super::display_acquisition::check_page(wire.raw_payload.len(), rows.len(), *calls)?;
             let mut supplied = std::collections::BTreeSet::new();
             if tr == "t3518" {
                 for row in rows {

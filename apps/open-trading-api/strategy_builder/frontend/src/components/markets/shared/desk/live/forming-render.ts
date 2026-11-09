@@ -74,7 +74,7 @@ export type DeskFormingCandleStyle = {
 };
 
 /** One candlestick render datum (lightweight-charts per-bar colour fields). */
-export type DeskRenderCandle = DeskCandle & {
+type DeskPriceRenderCandle = DeskCandle & {
   color?: string;
   borderColor?: string;
   wickColor?: string;
@@ -82,6 +82,9 @@ export type DeskRenderCandle = DeskCandle & {
   formingSlot?: DeskFormingSlotKind;
 };
 
+export type DeskRenderCandle = DeskPriceRenderCandle | ({time:number} & {
+  [K in Exclude<keyof DeskPriceRenderCandle, "time">]?: never;
+});
 export type DeskRenderVolume = { time: number; value?: number; color?: string };
 
 export type DeskFormingRender = {
@@ -206,17 +209,25 @@ export function deskFormingRender(input: {
   theme: ThemeName;
   market: MarketId;
   indicators?: DeskIndicators | null;
+  timeSlots?: {time:number}[];
 }): DeskFormingRender {
   const { rows, forming, timeframe, theme, market } = input;
   const muted = TRADING_VIEW_THEMES[theme].muted;
   const candles: DeskRenderCandle[] = rows.map((row) => officialRowRender(row, muted));
   const volumes: DeskRenderVolume[] = rows.map((row) => officialVolume(row, muted));
+  if (timeframe.endsWith("m") && input.timeSlots?.length) {
+    const realTimes = new Set(rows.map(row => row.time));
+    for (const {time} of input.timeSlots) if (time > (rows[0]?.time ?? Infinity) && time < (rows.at(-1)?.time ?? -Infinity) && !realTimes.has(time)) {
+      candles.push({time}); volumes.push({time});
+    }
+    candles.sort((a,b) => a.time-b.time); volumes.sort((a,b) => a.time-b.time);
+  }
   const basisIndex = indicatorBasisIndex(rows, input.indicators);
   const basisRow = basisIndex == null ? null : rows[basisIndex];
   const result: DeskFormingRender = {
     candles,
     volumes,
-    total: rows.length,
+    total: candles.length,
     indicatorRows: rows,
     slot: { status: "none", kind: null, time: null, style: null },
     indicatorBasis: {
@@ -242,6 +253,7 @@ export function deskFormingRender(input: {
       return result;
     }
     const row = candles[index];
+    if (row.open == null) return result;
     candles[index] = { ...row, color: style.color, borderColor: style.borderColor, wickColor: style.wickColor, formingSlot: kind };
     volumes[index] = { ...volumes[index], color: style.volumeColor };
     result.slot.status = "styled_existing";
