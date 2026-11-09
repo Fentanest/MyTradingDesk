@@ -935,7 +935,10 @@ pub async fn api(
         )
     })?;
     if input.display_acquisition.is_some() {
-        return display_acquisition::api(state, request, input).await;
+        let desk = input.desk.clone();
+        let mut response = display_acquisition::api(state, request, input).await?;
+        if let Some(desk) = desk { crate::ls_overseas_chart::apply_desk_days(&mut response.0, &desk); }
+        return Ok(response);
     }
     let work = async {
         if input.control.is_some() && !request.key.timeframe.ends_with('m') { bail!("control requires minute"); }
@@ -952,7 +955,10 @@ pub async fn api(
         Err(e) if e.to_string().contains("minute expired") => display_acquisition::received_after_expiry(&state.data_root, &request),
         other => other,
     };
-    result.map(Json).map_err(|_| {
+    result.map(|mut response| {
+        if let Some(desk) = input.desk.as_ref() { crate::ls_overseas_chart::apply_desk_days(&mut response, desk); }
+        Json(response)
+    }).map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({"error":"history_cache_unavailable","message":"과거 시세를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."})),

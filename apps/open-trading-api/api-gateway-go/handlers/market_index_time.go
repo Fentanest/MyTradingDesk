@@ -153,22 +153,11 @@ func isolateIndexDisplayBars(payload fiber.Map) {
 // Actual observations own their market date. Before any rows arrive, use the
 // regular opening clock and weekdays; calendar entries are diagnostic only.
 func indexMinuteBoundary(c *fiber.Ctx, d *Deps, now time.Time, received ...chartCacheBar) (indexCalendarBoundary, error) {
-	local := now.In(kstZone)
-	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kstZone)
-	if len(received) > 0 {
-		latest := received[0].Candle.Ts
-		for _, bar := range received[1:] {
-			if bar.Candle.Ts > latest {
-				latest = bar.Candle.Ts
-			}
-		}
-		day = time.Unix(latest, 0).In(kstZone)
-	} else if local.Hour() < 9 {
-		day = day.AddDate(0, 0, -1)
-		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
-			day = day.AddDate(0, 0, -1)
-		}
+	timestamps := make([]int64, 0, len(received))
+	for _, bar := range received {
+		timestamps = append(timestamps, bar.Candle.Ts)
 	}
+	day := chartObservedDate(now, kstZone, 9*60, timestamps...)
 	boundary := indexCalendarBoundary{Date: day.Format("20060102"), CheckedAt: now}
 	if d != nil {
 		if entry, err := wtsCalendarForDeps(d).MarketLiveEntry("kr", "krx", boundary.Date); err == nil {

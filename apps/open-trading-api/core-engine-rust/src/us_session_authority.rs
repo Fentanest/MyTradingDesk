@@ -331,9 +331,18 @@ pub(crate) fn desk_context(
     let contract = Contract::load()?;
     let snapshot = live_snapshot::load(root).ok();
     let mut authority = evaluate(root, exchange, at, || {});
-    let clock = crate::us_session::at(at);
     let mut requested = trading_dates.to_vec();
-    requested.push(clock.trading_date.clone());
+    if requested.is_empty() {
+        use chrono::Timelike;
+        let local=DateTime::from_timestamp(at,0).context("invalid_clock")?.with_timezone(&New_York);
+        let opening=crate::us_session::WINDOWS.iter().find(|w|w.code==crate::us_session::REGULAR).context("regular_window")?.start_min;
+        let mut date=local.date_naive();
+        if (local.hour()*60+local.minute()) < opening as u32 {
+            date=date.pred_opt().context("date_overflow")?;
+            while matches!(chrono::Datelike::weekday(&date),chrono::Weekday::Sat|chrono::Weekday::Sun) {date=date.pred_opt().context("date_overflow")?;}
+        }
+        requested.push(date.to_string());
+    }
     requested.sort();
     requested.dedup();
     let mut applied: Vec<DeskSessionWindow> = Vec::new();
@@ -375,11 +384,12 @@ pub(crate) fn desk_context(
             calendar_generation: generation.clone(), slot_generation: contract.sha256.clone(),
         }));
     }
-    let active = applied.iter().find(|w| w.trading_date == clock.trading_date
+    let selected_date = applied.iter().map(|w|w.trading_date.clone()).max().context("missing_requested_date")?;
+    let active = applied.iter().find(|w| w.trading_date == selected_date
         && w.session_start_ts <= at && at < w.end_ts);
     authority.state = if active.is_some() { "open" } else { "closed" }.into();
     authority.reason = if active.is_some() { "active_session" } else { "outside_session_window" }.into();
-    authority.trading_date = Some(clock.trading_date);
+    authority.trading_date = Some(selected_date);
     authority.active_session = active.map(|w| w.session.clone());
     authority.session_start_ts = active.map(|w| w.session_start_ts);
     authority.valid_until = active.map_or(at.saturating_add(30), |w| w.end_ts.min(at.saturating_add(30)));

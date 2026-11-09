@@ -289,6 +289,27 @@ func expireChartAuthority(out map[string]any, clear map[string]any) {
 }
 
 // Shared empty/failure/pending transition after decoding provider wire facts.
+// The market supplies its clock/zone; received timestamps always win.
+func chartObservedDate(now time.Time, zone *time.Location, openingMinute int, received ...int64) time.Time {
+	day := now.In(zone)
+	if len(received) > 0 {
+		latest := received[0]
+		for _, ts := range received[1:] {
+			if ts > latest {
+				latest = ts
+			}
+		}
+		return time.Unix(latest, 0).In(zone)
+	}
+	if day.Hour()*60+day.Minute() < openingMinute {
+		day = day.AddDate(0, 0, -1)
+		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+			day = day.AddDate(0, 0, -1)
+		}
+	}
+	return day
+}
+
 func chartSeriesHTTPStatus(failure, emptyKind string) int {
 	if failure != "" || emptyKind == "query_failed" {
 		return fiber.StatusBadGateway

@@ -46,7 +46,17 @@ func usMinuteCacheWindow(d *Deps, selected, from, to, daysRaw string, now time.T
 		if wanted, err := strconv.Atoi(strings.TrimSpace(daysRaw)); err == nil && wanted > lookback {
 			lookback = wanted
 		}
-		start = end.AddDate(0, 0, 1-lookback)
+		opening := 0
+		for _, w := range ussession.Windows {
+			if w.Code == ussession.Regular {
+				opening = w.StartMin
+			}
+		}
+		anchor := chartObservedDate(now, ussession.Location(), opening)
+		if to != "" {
+			anchor = end
+		}
+		start = anchor.AddDate(0, 0, 1-lookback)
 	}
 	return start, end, "", nil
 }

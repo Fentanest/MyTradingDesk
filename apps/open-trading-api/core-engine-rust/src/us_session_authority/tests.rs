@@ -471,3 +471,17 @@ fn p2b_gateway_early_close_does_not_restore_other_sessions() {
     assert_eq!(t.at("2027-01-01T12:00:00-05:00").state, "closed");
     assert_eq!(t.at("2027-01-04T12:00:00-05:00").state, "open");
 }
+
+#[test]
+fn desk_dates_use_received_labels_then_previous_weekday_without_calendar() {
+    let root=Temp::new();
+    let at=epoch("2026-09-21T08:00:00-04:00");
+    let received=desk_context(root.0.to_str().unwrap(),"NAS",at,&["2026-09-18".into(),"2026-09-17".into()]).unwrap();
+    assert_eq!(received.authority.trading_date.as_deref(),Some("2026-09-18"));
+    assert!(received.windows.iter().all(|w|w.trading_date=="2026-09-18" || w.trading_date=="2026-09-17"));
+    assert_eq!(received.authority.calendar_state,None);
+    let empty=desk_context(root.0.to_str().unwrap(),"NAS",at,&[]).unwrap();
+    assert_eq!(empty.authority.trading_date.as_deref(),Some("2026-09-18"));
+    let today=desk_context(root.0.to_str().unwrap(),"NAS",at,&["2026-09-21".into()]).unwrap();
+    assert_eq!(today.authority.trading_date.as_deref(),Some("2026-09-21"));
+}

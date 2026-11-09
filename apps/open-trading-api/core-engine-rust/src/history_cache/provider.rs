@@ -927,8 +927,8 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
     };
     if r.key.timeframe.ends_with('m') {
         batch.bars.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
-            && (r.key.market != "us" || (crate::us_session::at(*ts).code != "closed"
-                && (r.key.all_sessions() || crate::us_session::at(*ts).code == r.key.session))));
+            && (r.key.market != "us" || r.key.all_sessions() || (crate::us_session::at(*ts).code != "closed"
+                && crate::us_session::at(*ts).code == r.key.session)));
         if r.key.timeframe != "1m" && !r.key.all_sessions()
             && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
         {

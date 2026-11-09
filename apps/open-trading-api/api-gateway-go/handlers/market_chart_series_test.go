@@ -190,3 +190,23 @@ func TestMinuteAcquisitionResponseKeepsPartialAndFailedRows(t *testing.T) {
 		}
 	}
 }
+
+func TestChartObservedDateUsesActualRowsThenLocalOpening(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		zone    *time.Location
+		opening int
+	}{{kstZone, 9 * 60}, {ny, 9*60 + 30}} {
+		now := time.Date(2026, 9, 21, 8, 0, 0, 0, tc.zone)
+		if got := chartObservedDate(now, tc.zone, tc.opening).Format("20060102"); got != "20260918" {
+			t.Fatal(got)
+		}
+		row := time.Date(2026, 9, 17, 15, 0, 0, 0, tc.zone).Unix()
+		if got := chartObservedDate(now, tc.zone, tc.opening, row, row-86400).Format("20060102"); got != "20260917" {
+			t.Fatal(got)
+		}
+	}
+}

@@ -169,8 +169,8 @@ impl Acquisition {
             batch.bars.into_values().filter(|c| valid_bar(c) && c.ts < before
                 && (self.request.key.market != "us" || {
                     let session = crate::us_session::at(c.ts);
-                    session.code != "closed" && session.trading_date.parse::<NaiveDate>().is_ok_and(|d| d >= self.request.from && d <= self.request.to)
-                        && (self.request.key.all_sessions() || session.code == self.request.key.session)
+                    session.trading_date.parse::<NaiveDate>().is_ok_and(|d| d >= self.request.from && d <= self.request.to)
+                        && (self.request.key.all_sessions() || (session.code != "closed" && session.code == self.request.key.session))
                 })).collect()
         } else { vec![] };
         response.chart_acquisition = Some(crate::chart_observation::ChartAcquisition {

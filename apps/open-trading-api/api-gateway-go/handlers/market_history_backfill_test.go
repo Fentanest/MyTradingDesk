@@ -183,3 +183,38 @@ func TestTodayHistoryBackfillUsesPendingWithoutHidingProviderFailure(t *testing.
 		chartMinuteCache.Unlock()
 	}
 }
+
+func TestDeskHistoryKeepsReceivedRowsAndSharedGapNotice(t *testing.T) {
+	health := "gap"
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in chartSeriesRequest
+		json.NewDecoder(r.Body).Decode(&in)
+		now, _ := time.Parse(time.RFC3339, in.AsOf)
+		b := p3cBar(now.Add(-time.Minute).Unix(), 3, "Closed")
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: health, Reason: "sample gap", Bars: []chartCacheBar{b}})
+	}))
+	defer core.Close()
+	app := fiber.New()
+	RegisterOverseasChart(app.Group("/us"), &Deps{RustEngine: core.URL})
+	for _, state := range []string{"gap", "query_failed"} {
+		health = state
+		resp, err := app.Test(httptest.NewRequest("GET", "/us/candles/FRESH?view=desk_all_sessions_v1&exchange=NAS&period=1m&session=all&days=1", nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		want := 200
+		if state == "query_failed" {
+			want = 502
+		}
+		rows := asArray(out["candles"])
+		if resp.StatusCode != want || len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["c"]) != 70500 || parseFloat64Loose(asMap(rows[0])["v"]) != 3 || out["empty_reason"] != "" || out["cache_verified"] != false {
+			t.Fatal(state, resp.StatusCode, out)
+		}
+		if state == "gap" && out["provider_failure_reason"] != "일부 구간을 받지 못했습니다" {
+			t.Fatal(out)
+		}
+	}
+}

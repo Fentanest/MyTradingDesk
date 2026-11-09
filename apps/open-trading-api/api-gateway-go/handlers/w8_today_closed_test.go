@@ -26,6 +26,7 @@ func TestW8TodayReadsActualRowsDespiteCalendarAndClock(t *testing.T) {
 	for _, tc := range []struct{ name, date, clock, session, mode string }{
 		{"closed", "2026-11-01", "07:00:00", "J", ""},
 		{"before open", "2026-11-02", "08:59:59", "J", ""},
+		{"NX before open", "2026-11-02", "07:59:59", "NX", ""},
 		{"special before open", "2026-01-02", "09:59:59", "J", ""},
 		{"broken calendar", "2026-11-01", "07:00:00", "J", "broken"},
 		{"unknown unified axis", "2026-11-01", "07:00:00", "UN", "missing_nxt"},
@@ -70,10 +71,26 @@ func TestW8TodayReadsActualRowsDespiteCalendarAndClock(t *testing.T) {
 				t.Fatal("received rows or metadata changed", out)
 			}
 			window := out["window"].(map[string]any)
-			if window["start_ts"] == nil || window["end_ts"] == nil {
-				t.Fatal("declared coordinates lost", out)
+			opening := "09:00:00"
+			if tc.session != "J" {
+				opening = "08:00:00"
+			}
+			if tc.date == "2026-01-02" {
+				opening = "10:00:00"
+			}
+			start, _ := time.ParseInLocation("2006-01-02 15:04:05", tc.date+" "+opening, kstZone)
+			if window["start_ts"] != float64(start.Unix()) || window["end_ts"] == nil {
+				t.Fatal("declared start changed", out)
 			}
 
 		})
+	}
+}
+
+func TestTodayDisplayBeforeOpenIsDiagnosticWithoutRows(t *testing.T) {
+	now := time.Date(2026, 11, 2, 8, 59, 59, 0, kstZone)
+	out := cacheTodayDisplay(&Deps{DataRoot: t.TempDir()}, "J", now, chartCacheResponse{}, "")
+	if out["window_status"] != "before_open" || *out["window"].(map[string]any)["start_ts"].(*int64) != now.Add(time.Second).Unix() {
+		t.Fatal(out)
 	}
 }

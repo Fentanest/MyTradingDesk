@@ -195,10 +195,7 @@ func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 			f.BackfillBars = r.BackfillBars
 		}
 	}
-	if r.Health == "gap" {
-		note := "일부 구간을 받지 못했습니다"
-		f.ProviderFailureReason = &note
-	}
+	f.ProviderFailureReason = chartGapReason(r.Health)
 	for _, b := range r.Bars {
 		if b.State == "Forming" && b.CurrentBar {
 			ts := b.Candle.Ts
@@ -227,9 +224,7 @@ func chartCachePayload(r chartCacheResponse, fetchError, venue, period string, b
 		out["empty_reason"] = fetchError
 		out["empty_kind"] = "fetch_failed"
 	}
-	if len(bars) > 0 {
-		out["empty_reason"] = ""
-	}
+	chartSeriesNotice(out, len(bars))
 	return out
 }
 func chartCacheMinutes(r chartCacheResponse) []minuteOutCandle {

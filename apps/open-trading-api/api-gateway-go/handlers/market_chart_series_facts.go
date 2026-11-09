@@ -52,6 +52,24 @@ type ChartSeriesFacts struct {
 	CurrentBarCoverage   string          `json:"current_bar_capture_coverage"`
 }
 
+func chartGapReason(class string) *string {
+	if class != "gap" && class != "range_incomplete" {
+		return nil
+	}
+	note := "일부 구간을 받지 못했습니다"
+	return &note
+}
+func chartSeriesNotice(out fiber.Map, count int) {
+	if count > 0 {
+		if _, ok := out["empty_reason"].(string); ok {
+			out["empty_reason"] = ""
+		}
+	}
+	if note := chartGapReason(asString(out["provider_error_class"])); note != nil {
+		out["provider_failure_reason"] = *note
+	}
+}
+
 func normalizeProviderFinality(value string) string {
 	switch strings.TrimSpace(value) {
 	case "forming", "provisional", "final", "unknown":
@@ -122,9 +140,7 @@ func renderChartSeries[T any](rows []T, fields fiber.Map, view chartSeriesView) 
 		fields["error"] = *view.Failure
 		chartSeriesEmptyFailure(fields, len(rows), *view.Failure)
 	}
-	if reason, ok := fields["empty_reason"].(string); len(rows) > 0 && ok && reason != "" {
-		fields["empty_reason"] = ""
-	}
+	chartSeriesNotice(fields, len(rows))
 	return fields
 }
 
