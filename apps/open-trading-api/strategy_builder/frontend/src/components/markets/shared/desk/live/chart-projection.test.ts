@@ -183,7 +183,7 @@ test('KIS/LS two-page adapters paint partial rows without inputs, then restore t
     const start=Date.parse(market==='kr'?'2026-11-06T01:00:00Z':'2026-11-06T15:00:00Z')/1000;
     const real=Array.from({length:40},(_,i)=>({...row(start+i*60,100+i%7),displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed' as const,evidenceState:'final' as const}));
     // A gap followed by a long contiguous seed: RSI must recover identically.
-    real.splice(3,1);
+    real.splice(5,1);
     const candles=real.map(r=>({ts:r.time,o:r.open,h:r.high,l:r.low,c:r.close,v:r.volume,finality:'final',trading_date:r.tradingDate}));
     const before=start+40*60;
     const obs={...observation('regular',market==='kr'),api_authority_before:before,sessions:[{...observation('regular',market==='kr').sessions[0],window_start:start,window_end:before,first_trade_ts:start,api_authority_before:before}]};
@@ -207,7 +207,7 @@ test('KIS/LS two-page adapters paint partial rows without inputs, then restore t
       calls++;
       const a={contract:'minute_first_page_v1',acquisition_id:market,revision:calls,state:calls===1?'partial':'finished',continuation:calls===1?'d'.repeat(64):null,
         request_generation:7,api_authority_before:before,deadline_ms:Number(url.searchParams.get('deadline_ms')),provider_calls_total:calls,
-        display_rows:calls===1?real.slice(0,5).map(({time,...r})=>({ts:time,...r})):[],complete:false,pagination_complete:false};
+        display_rows:calls===1?real.slice(0,6).map(({time,...r})=>({ts:time,...r})):[],complete:false,pagination_complete:false};
       if(calls===1){first=url;firstSignal=init?.signal as AbortSignal;return Response.json({candles:[],chart_acquisition:a});}
       assert.equal(firstSignal?.aborted,false);assert.equal(init?.signal?.aborted,false);for(const [k,v]of first!.searchParams)assert.equal(url.searchParams.get(k),v);
       assert.equal(url.searchParams.get('continuation'),'d'.repeat(64));await deferred;
@@ -218,10 +218,11 @@ test('KIS/LS two-page adapters paint partial rows without inputs, then restore t
     const ctx={code:market==='kr'?'005930':'W3TEST',exchange:'NAS',session:'UN',timeframe:'1m',candleLimit:40,minuteStartedAt:performance.now(),signal:parent.signal};
     const acquisition=createMinuteAcquisition(parent.signal,ctx.minuteStartedAt,7);
     const partial=await adapter.fetchCandles({...ctx,minuteAcquisition:acquisition});
-    assert.equal(calls,1);assert.equal(partial.overlay.candles?.length,5);assert.deepEqual(partial.overlay.officialCandles,[]);
+    assert.equal(calls,1);assert.equal(partial.overlay.candles?.length,6);assert.deepEqual(partial.overlay.officialCandles,[]);
+    assert.equal(projectChartIndicators(real.slice(0,6),real.slice(0,6),1).ma5[4],102,'fixture must produce MA5 without partial protection');
     assert.ok(Object.values(partial.overlay.indicators!).flat().every(v=>v===null));assert.equal(partial.overlay.liveBarPolicy,'off');
     const render=deskFormingRender({rows:partial.overlay.candles!,timeSlots:partial.overlay.candleAuthority?.timeSlots,forming:null,timeframe:'1m',theme:'light',market});
-    assert.deepEqual(render.candles.find(r=>r.time===start+180),{time:start+180});assert.deepEqual(render.volumes.find(r=>r.time===start+180),{time:start+180});
+    assert.deepEqual(render.candles.find(r=>r.time===start+300),{time:start+300});assert.deepEqual(render.volumes.find(r=>r.time===start+300),{time:start+300});
     const next=adapter.fetchCandles({...ctx,minuteAcquisition:acquisition});await new Promise<void>(r=>setImmediate(r));assert.equal(calls,2);release();
     const finished=await next;acquisition.cancel();
     const legacy=await adapter.fetchCandles(ctx);
@@ -251,12 +252,12 @@ test('partial projection suppresses 3m synthesis and panel history cannot re-ena
   const block=panel.slice(panel.indexOf('  const indicatorsReady ='),panel.indexOf('  useEffect(() => {\n    requestOlderRef'));
   const js=ts.transpile(block,{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
   const rows=Array.from({length:25},(_,i)=>row(6000+i*60,100+i));
-  const history=rows.slice(0,20), current=rows.slice(20);
+  const history=rows, current=rows.slice(20);
   const calculate=new Function('candleAuthority','useMemo','normalizeCandleSeries','selectIndicatorBars','historyOfficialRows','officialCandles','rows','hasKrDailyView','historyRows','projectChartIndicators','deskIntervalMinutes','timeframe','indicators','NO_INDICATORS',js+';return ind;');
   const {normalizeCandleSeries}=await import('./candles');
   for(const state of ['partial','failed','finished']) {
     const actual=calculate({acquisition:{state}},(f:()=>unknown)=>f(),normalizeCandleSeries,selectIndicatorBars,history,[],current,false,history,projectChartIndicators,()=>1,'1m',undefined,{});
-    if(state==='finished')assert.equal(actual.ma5.at(-1),null,'empty official input is explicit even with historical rows');
+    if(state==='finished')assert.equal(actual.ma5.at(-1),122,'overlapping official history must produce MA5 once finished');
     else assert.ok(Object.values(actual).flat().every(v=>v===null),'history must not bypass partial/failed guard');
   }
   assert.match(panel,/estimate === "no_trade_display" \? "-"/);

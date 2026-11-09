@@ -904,6 +904,7 @@ export function useDeskLiveData({
         primed = true;
         inFlight = true;
         const context = makeCtx();
+        let partialApplied = false;
         if (domain === "candles" && adapter.periodicChartCheck) {
           const identity = context.usAuthority?.authority_generation ?? context.usAuthority?.state ?? "unknown";
           const previous = previousChartContext.current;
@@ -954,6 +955,7 @@ export function useDeskLiveData({
               context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true};
             }
             apply(domain, initial);
+            partialApplied = true;
             // Let the received rows paint before starting the remaining pages (also for empty/N-minute partials).
             await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
             if (!scopeCurrent() || signal.aborted) { context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true}; }
@@ -1035,7 +1037,7 @@ export function useDeskLiveData({
               } }));
             } else {
               clearBackfill(); fail(domain, error);
-              if (domain === "candles" && context.minuteAcquisition) acquisitionStopped = true;
+              if (domain === "candles" && partialApplied) acquisitionStopped = true;
               if (domain === "candles") setOverlay(prev => prev.candleAuthority?.acquisition?.state !== "partial" ? prev : ({...prev,
                 candleAuthority:{...prev.candleAuthority, acquisition:{...prev.candleAuthority.acquisition, state:"failed"}},
               }));

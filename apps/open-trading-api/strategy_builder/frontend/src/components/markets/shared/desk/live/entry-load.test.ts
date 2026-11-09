@@ -13,6 +13,7 @@ import { krDeskLiveAdapter } from './kr';
 import { TodayResponseFence } from './today-intraday';
 import { responseStillCurrent } from './chart-check';
 import { DESK_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from './request-timeout';
+import { errorMessage, type DeskLiveOverlay } from './types';
 const source = readFileSync(new URL('./useDeskLiveData.ts', import.meta.url), 'utf8');
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
@@ -116,14 +117,20 @@ test('common candle runner applies before one continuation, including empty/3m p
     const browser={setInterval:(f:()=>void)=>{interval=f;return 1;},clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{},
       requestAnimationFrame:(f:()=>void)=>{assert.equal(patches.length,1,'partial already applied before paint');return scenario==='paint-timeout'?1:setImmediate(f);}};
     const doc={visibilityState:'visible',addEventListener:()=>{},removeEventListener:()=>{}};
+    let overlay: DeskLiveOverlay = {};
+    const setOverlay = (update: (prev: DeskLiveOverlay) => DeskLiveOverlay) => { overlay = update(overlay); };
+    const failStart=source.indexOf('  const fail = useCallback(');
+    const failJs=ts.transpile(source.slice(failStart,source.indexOf('  /** 체결통보 WS 연결 상태',failStart)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
+    const actualFail=new Function('useCallback','setEntry','settleDeskEntry','setOverlay','setStatus','errorMessage','rules','adapter',failJs+';return fail;')(
+      (f:unknown)=>f,()=>{},settleDeskEntry,setOverlay,()=>{},errorMessage,KR_RULES,{market:'kr'});
     const deps={domainScopeSession,useCallback:(f:unknown)=>f,adapter:{market:'kr',rules:KR_RULES,intervals:{candles:60000}},
-      apply:(_d:unknown,p:unknown)=>patches.push(p),fail:()=>{failed++;},makeCtx:()=>({code:scope.identity,session:scope.session,timeframe:scenario==='3m'?'3m':'1m'}),
+      apply:(_d:unknown,p:{overlay:DeskLiveOverlay})=>{patches.push(p);overlay={...overlay,...p.overlay};},fail:(domain:unknown,error:unknown)=>{failed++;actualFail(domain,error);},makeCtx:()=>({code:scope.identity,session:scope.session,timeframe:scenario==='3m'?'3m':'1m'}),
       TodayResponseFence,responseStillCurrent,performance,window:browser,document:doc,HIDDEN_VISIBILITY_STATE:'hidden',requestScope:{get current(){return scope;}},
       DESK_HTTP_TIMEOUT_MS,deskDomainTimeoutMs,withDeskRequestTimeout: (signal:AbortSignal, request:(s:AbortSignal)=>Promise<unknown>, timeout:number) => {
         assert.ok(timeout<=DESK_HTTP_TIMEOUT_MS,'paint and continuation share the original budget');
         return withDeskRequestTimeout(signal, request, scenario==='paint-timeout'?10:timeout);
       },consumedMinuteIntent:{current:undefined},createMinuteAcquisition:()=>({cancel:()=>{cancelled++;}}),
-      HistoryBackfillPending,setOverlay:()=>{}};
+      HistoryBackfillPending,setOverlay};
     const runner=new Function(...Object.keys(deps),js+';return runDomain;')(...Object.values(deps));
     const partial={overlay:{candles:scenario==='late'||scenario==='failed'?[{time:6000,open:1,high:1,low:1,close:1,volume:1}]:[],officialCandles:[],candleAuthority:{acquisition:{state:'partial'}}}};
     const cleanup=runner('candles',async(ctx:typeof first)=>{
@@ -144,7 +151,28 @@ test('common candle runner applies before one continuation, including empty/3m p
     else resolve({overlay:{candles:[]}});
     for(let i=0;i<3;i++)await flush();
     assert.equal(patches.length,scenario==='late'||scenario==='failed'?1:2);
-    if(scenario==='failed'){assert.equal(failed,1);interval();await flush();assert.equal(calls,2,'no automatic full restart');}
+    if(scenario==='failed'){
+      assert.equal(failed,1);assert.deepEqual(overlay.candles,partial.overlay.candles);assert.equal(overlay.candleAuthority?.acquisition?.state,'failed','actual fail preserves partial rows and failed display');
+      interval();await flush();assert.equal(calls,2,'no automatic full restart');
+    }
     if(scenario!=='late')cleanup();assert.ok(cancelled>=1);
   }
+});
+
+test('minute failure before any partial allows the next interval run to retry', async () => {
+  const {HistoryBackfillPending}=await import('./history-backfill');
+  const start=source.indexOf('  const runDomain = useCallback(');
+  const js=ts.transpile(source.slice(start,source.indexOf('\n  // 정식 경로',start)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
+  let interval!:()=>void;let calls=0,failed=0,applied=0;
+  const deps={domainScopeSession,useCallback:(f:unknown)=>f,adapter:{market:'kr',rules:KR_RULES,intervals:{candles:60000}},
+    apply:()=>{applied++;},fail:()=>{failed++;},makeCtx:()=>({code:'005930',session:'UN',timeframe:'1m'}),
+    TodayResponseFence,responseStillCurrent,performance,window:{setInterval:(f:()=>void)=>{interval=f;return 1;},clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}},
+    document:{visibilityState:'visible',addEventListener:()=>{},removeEventListener:()=>{}},HIDDEN_VISIBILITY_STATE:'hidden',
+    requestScope:{current:{identity:'005930',session:'UN',chartIdentity:'1m',executionIdentity:''}},
+    DESK_HTTP_TIMEOUT_MS,deskDomainTimeoutMs,withDeskRequestTimeout,consumedMinuteIntent:{current:undefined},
+    createMinuteAcquisition:()=>({cancel:()=>{}}),HistoryBackfillPending,setOverlay:()=>{}};
+  const runner=new Function(...Object.keys(deps),js+';return runDomain;')(...Object.values(deps));
+  const cleanup=runner('candles',async()=>{calls++;if(calls===1)throw Error('first page unavailable');return {overlay:{candles:[]}};});
+  await flush();assert.equal(failed,1);assert.equal(applied,0);
+  interval();await flush();assert.equal(calls,2);assert.equal(applied,1);cleanup();
 });
