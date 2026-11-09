@@ -516,7 +516,15 @@ func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest,
 		e.mu.Unlock()
 	}
 	if e.ctx.Err() != nil {
-		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
+		if len(out.Bars) == 0 {
+			return chartCacheResponse{HTTPStatus: 410}, "조회 시간이 지났습니다"
+		}
+		out.Verified, out.Health, out.Reason = false, "query_failed", "history_consumer_expired"
+		if out.Acquisition != nil {
+			expired := *out.Acquisition
+			expired.State, expired.Continuation = "expired", nil
+			out.Acquisition = &expired
+		}
 	}
 	if out.Acquisition != nil && out.Acquisition.State == "finished" {
 		a.cached.Do(func() { storeChartSeriesResult(a.server.ctx, d, in, mustChartAsOf(in.AsOf), out, failure) })
@@ -545,7 +553,7 @@ func minuteAcquisitionResponse(c *fiber.Ctx, out chartCacheResponse) error {
 		if status != 200 {
 			failure = reason
 		}
-		return c.Status(status).JSON(fiber.Map{"candles": []any{}, "cache_verified": false, "chart_acquisition": a, "empty_kind": kind, "empty_reason": reason, "error": failure})
+		return c.Status(status).JSON(fiber.Map{"candles": chartCacheMinutes(out), "cache_verified": false, "chart_acquisition": a, "empty_kind": kind, "empty_reason": reason, "error": failure})
 	}
 	var body map[string]json.RawMessage
 	if json.Unmarshal(c.Response().Body(), &body) != nil {

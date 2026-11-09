@@ -37,7 +37,7 @@ type chartCacheResponse struct {
 	HTTPStatus        int                    `json:"-"`
 	DeskChartResponse json.RawMessage        `json:"desk_chart_response"`
 	MinuteDisplay     json.RawMessage        `json:"minute_display"`
-	BackfillBars      *int                   `json:"-"` // Rows in this response, before the unverified display gate.
+	BackfillBars      *int                   `json:"-"` // Rows received before an interrupted history query ended.
 	ProviderCalls     int                    `json:"provider_calls"`
 	Key               chartCacheKey          `json:"key"`
 	Source            string                 `json:"source"`
@@ -215,22 +215,28 @@ func chartCacheNote(r chartCacheResponse) string {
 // The shared diagnostic remains intact for its other consumers. KR display
 // endpoints expose a short status and retain the original in diagnostic fields.
 func chartCacheDisplayNote(r chartCacheResponse) string {
-	if r.BackfillBars != nil {
+	if r.Acquisition != nil && r.Acquisition.State == "partial" {
+		return "불러오는 중"
+	}
+	if r.Reason == "history_consumer_expired" {
+		return "조회 시간이 지나 일부 자료만 받았습니다"
+	}
+	if r.Reason == "history_call_budget_exhausted" {
+		return "일부 자료를 받았습니다. 다시 조회해 주세요"
+	}
+	if r.Reason == "history_backfill_in_progress" {
 		return "과거 봉 채우는 중"
 	}
-	if r.Verified && r.Health == "healthy" {
-		return ""
+	if r.Health == "query_failed" {
+		return "조회 실패"
 	}
-	if r.Health == "gap" || (r.Health == "provider_not_provided" && len(r.Bars) > 0) {
-		return "일부 데이터 없음"
+	if len(r.Bars) > 0 || (r.Verified && r.Health == "healthy") {
+		return ""
 	}
 	if r.Health == "provider_not_provided" {
 		return "공급사 데이터 없음"
 	}
-	if strings.HasPrefix(r.Reason, "calendar_") {
-		return "장 달력 확인 중"
-	}
-	return "조회 실패"
+	return "데이터 없음"
 }
 
 // Cut only explicitly unverified entries, not dates before calendar coverage.
@@ -275,7 +281,7 @@ func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 		if r.Health == "query_failed" || r.Health == "unverified" {
 			f.EmptyKind = "query_failed"
 		}
-		if r.BackfillBars != nil {
+		if r.BackfillBars != nil && r.Reason == "history_backfill_in_progress" {
 			f.EmptyKind = "history_backfill"
 			f.BackfillBars = r.BackfillBars
 		}
@@ -318,7 +324,7 @@ func chartCacheMinutes(r chartCacheResponse) []minuteOutCandle {
 			finality = "forming"
 		}
 		c := b.Candle
-		out = append(out, minuteOutCandle{Ts: c.Ts, O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Finality: finality, CaptureCoverage: "complete", Source: "KIS"})
+		out = append(out, minuteOutCandle{Ts: c.Ts, O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Finality: finality, CaptureCoverage: "complete", Source: r.Source})
 	}
 	return out
 }

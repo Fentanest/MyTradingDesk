@@ -1275,8 +1275,19 @@ async fn ls_overseas_candles_inner(
                 include_today:parse_include_today(q.include_today.as_deref()), validation:q.validation }),
         };
         let Json(out) = crate::history_cache::api(State(state), Json(input)).await?;
-        return Ok(Json(out.desk_chart_response.unwrap_or_else(|| json!({"candles":[], "error":"", "empty_kind":
-            if out.reason.as_deref() == Some("history_backfill_in_progress") { "history_backfill" } else { "query_failed" }}))));
+        return Ok(Json(out.desk_chart_response.unwrap_or_else(|| {
+            let reason = out.reason.as_deref();
+            json!({"candles":out.bars.iter().map(|b| json!({"ts":b.candle.ts,"open":b.candle.open,
+                "high":b.candle.high,"low":b.candle.low,"close":b.candle.close,"volume":b.candle.volume})).collect::<Vec<_>>(),
+                "error":"", "empty_kind":if reason == Some("history_backfill_in_progress") {"history_backfill"} else {"query_failed"},
+                "empty_reason":match reason {
+                    Some("history_consumer_expired") => "조회 시간이 지나 일부 자료만 받았습니다",
+                    Some("history_call_budget_exhausted") => "일부 자료를 받았습니다. 다시 조회해 주세요",
+                    Some("history_backfill_in_progress") => "과거 봉 채우는 중",
+                    _ => "조회 실패",
+                }})
+        })));
+
     }
     let symbol = symbol.trim().to_ascii_uppercase();
     if symbol.is_empty() || symbol.len() > 16 {

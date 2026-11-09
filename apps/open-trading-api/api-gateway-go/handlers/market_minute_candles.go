@@ -144,33 +144,11 @@ func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, p
 		sourcePeriod = "1m"
 	}
 	r, err := fetchChartCacheContext(ctx, d, code, venue, sourcePeriod, from, to, false, lastKnownNow(d))
-	// Core already assembles 60m from the calendar-checked 1m grid. Use its
-	// own cache coordinate instead of re-paging the shared 1m history.
-	// A verified gap response may still contain individually complete CLOSED
-	// buckets. Display only those with positive continuity proof; do not expose
-	// a missing bucket or a forming bar, or promote the whole series to healthy.
-	partial60 := period == "60m" && r.Verified && r.Health == "gap"
-	if partial60 {
-		states := make(map[int64]string, len(r.Continuity))
-		for _, slot := range r.Continuity {
-			states[slot.Ts] = slot.State
-		}
-		closed := make([]chartCacheBar, 0, len(r.Bars))
-		for _, bar := range r.Bars {
-			if bar.State == "Closed" && states[bar.Candle.Ts] == "healthy" {
-				closed = append(closed, bar)
-			}
-		}
-		r.Bars = closed
-	}
 	out := chartCacheMinutes(r)
-	if (sourcePeriod != period || period == "60m") && (r.Health != "healthy" || !r.Verified) {
-		if !partial60 {
-			out = []minuteOutCandle{}
-		}
-	} else if sourcePeriod != period {
+	if sourcePeriod != period {
 		out = aggregateMinuteOutBars(out, parsePeriodMinutes(period))
 	}
+
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
 	}

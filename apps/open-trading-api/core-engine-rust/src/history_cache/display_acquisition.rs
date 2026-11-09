@@ -46,7 +46,7 @@ pub(super) async fn checkpoint(batch: &provider::Batch, calls: usize) -> std::re
         return Err(capacity());
     }
     if calls > 0 {
-        if !gate.request.key.all_sessions() && !batch.bars.is_empty() {
+        if !batch.bars.is_empty() {
             persist_partial(&gate.root, &gate.request, batch).map_err(|error| {
                 tracing::warn!(%error, "partial history save failed");
                 provider::Failure::query()
@@ -62,8 +62,11 @@ pub(super) async fn checkpoint(batch: &provider::Batch, calls: usize) -> std::re
 }
 // The provider future already owns this coordinate's existing owner permit.
 pub(super) fn persist_partial(root: &str, request: &Request, batch: &provider::Batch) -> Result<()> {
+    persist_received(root, request, batch, Some(request.to)).map(|_| ())
+}
+pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::Batch, pending: Option<NaiveDate>) -> Result<Vec<Candle>> {
     let mut normalized = batch.clone();
-    normalized.pending_before = Some(request.to);
+    normalized.pending_before = pending;
     provider::normalize(root, request, &mut normalized)?;
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
@@ -75,8 +78,11 @@ pub(super) fn persist_partial(root: &str, request: &Request, batch: &provider::B
     let first_supplied_ts = first_supplied_ts.into_iter().chain(bars.keys().next().copied()).min();
     let mut bars = bars.into_values().collect::<Vec<_>>();
     if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
-    save(&dir, &path, &Saved { key: request.key.clone(), bars,
-        pending_before: Some(request.to), covered_from: None, first_supplied_ts, krx_finality_version: 0 })
+    if !bars.is_empty() {
+        save(&dir, &path, &Saved { key: request.key.clone(), bars: bars.clone(),
+            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0 })?;
+    }
+    Ok(bars)
 }
 // Both adapters cap the response stream before JSON expansion. The LS RPC
 // envelope allowance is separate from the 2 MiB provider payload allowance.
@@ -127,11 +133,9 @@ fn opaque() -> String {
     hex::encode(bytes)
 }
 fn binding(root: &str, gateway: &str, r: &Request, desk: &Option<crate::ls_overseas_chart::DeskHistoryRequest>) -> Result<String> {
-    // Calendar generation changes revoke continuation; B0 remains the original
-    // acquisition's value. Same minute compatible starts can share that value.
-    let calendar = std::fs::read(Path::new(root).join("shared/wts-calendar.json")).unwrap_or_default();
+    // Request identity and the original boundary survive calendar updates.
     Ok(crate::calendar_contract::hash(&serde_json::to_vec(&(root, gateway, &r.key, r.from, r.to,
-        r.min_bars, r.as_of.timestamp().div_euclid(60), desk, crate::calendar_contract::hash(&calendar)))?))
+        r.min_bars, r.as_of.timestamp().div_euclid(60), desk))?))
 }
 impl Acquisition {
     fn envelope(&self, response: &mut Response, consumer: &Consumer, revision: usize) {
@@ -151,29 +155,21 @@ impl Acquisition {
         response.provider_calls = self.gate.calls.load(Ordering::SeqCst);
         let before = batch.observation.as_ref().and_then(revalidation::boundary_of)
             .unwrap_or(self.request.as_of.timestamp().div_euclid(60) * 60);
-        if !self.request.key.all_sessions() && !batch.bars.is_empty() {
+        if !batch.bars.is_empty() {
             let mut base = self.request.clone(); base.key.timeframe = "1m".into();
             provider::normalize(&self.root, &base, &mut batch)?;
         }
-        if !self.request.key.all_sessions() {
+        {
             let mut official = batch.clone();
             provider::normalize(&self.root, &self.request, &mut official)?;
             response.bars = official.bars.into_values()
                 .map(|c| observed_bar(&self.request, c)).collect::<Result<_>>()?;
         }
-        let us_windows = if self.request.key.market == "us" {
-            let dates = batch.bars.keys().map(|ts| crate::us_session::at(*ts).trading_date)
-                .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-            crate::us_session_authority::desk_context(&self.root, &self.request.key.axis,
-                self.request.as_of.timestamp(), &dates).ok().map(|c| c.windows)
-        } else { None };
         let rows = if self.request.key.timeframe == "1m" {
             batch.bars.into_values().filter(|c| valid_bar(c) && c.ts < before
                 && (self.request.key.market != "us" || {
                     let session = crate::us_session::at(c.ts);
-                    us_windows.as_ref().is_some_and(|windows| windows.iter().any(|w|
-                        c.ts >= w.session_start_ts && c.ts < w.end_ts && w.session == session.code))
-                        && session.code != "closed" && session.trading_date.parse::<NaiveDate>().is_ok_and(|d| d >= self.request.from && d <= self.request.to)
+                    session.code != "closed" && session.trading_date.parse::<NaiveDate>().is_ok_and(|d| d >= self.request.from && d <= self.request.to)
                         && (self.request.key.all_sessions() || session.code == self.request.key.session)
                 })).collect()
         } else { vec![] };
@@ -217,7 +213,7 @@ impl Acquisition {
                 if !r.verified {
                     let mut bars = run.responses.iter().flat_map(|r| &r.bars)
                         .map(|b| (b.candle.ts, b.clone())).collect::<BTreeMap<_, _>>();
-                    if !self.request.key.all_sessions() {
+                    {
                         let path = Path::new(&self.root).join("history-cache")
                             .join(format!("{}.json", self.request.key.file_id().expect("validated key")));
                         match load(&path, &self.request.key) {
@@ -291,7 +287,12 @@ async fn detach_inner(c: &control::Control, from_timer: bool) -> Result<bool> {
 
 pub(super) async fn api(state: Arc<crate::state::EngineState>, r: Request, input: control::HttpRequest)
     -> Result<Json<Response>, (StatusCode, Json<serde_json::Value>)> {
-    execute(state, r, input).await.map(Json).map_err(|e| {
+    let result = execute(state.clone(), r.clone(), input).await;
+    let result = match result {
+        Err(e) if e.to_string().contains("expired") => received_after_expiry(&state.data_root, &r),
+        other => other,
+    };
+    result.map(Json).map_err(|e| {
         let code = if e.to_string().contains("expired") { StatusCode::GONE }
             else if e.to_string().contains("capacity") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::BAD_REQUEST };
         (code, Json(serde_json::json!({"error": if code == StatusCode::GONE {"acquisition_expired"} else {"acquisition_rejected"}})))
@@ -322,7 +323,7 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
             found = Some(a); break;
         }
     }
-    if option.continuation.is_some() && found.is_none() { bail!("acquisition expired"); }
+    if option.continuation.is_some() && found.is_none() { bail!("acquisition unavailable"); }
     let a = if let Some(a) = found { a } else {
         let (tx, rx) = oneshot::channel();
         let gate = Arc::new(Gate { root: state.data_root.clone(), request: r.clone(), first: Mutex::new(Some(tx)), resume: Notify::new(), calls: AtomicUsize::new(0) });
@@ -364,13 +365,14 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
         a
     };
     drop(admission);
-    anyhow::ensure!(a.end > tokio::time::Instant::now() && !*a.stop.borrow(), "acquisition expired");
+    anyhow::ensure!(a.end > tokio::time::Instant::now(), "acquisition expired");
+    anyhow::ensure!(!*a.stop.borrow(), "acquisition cancelled");
     let mut run = a.run.lock().await;
-    anyhow::ensure!(!*a.stop.borrow(), "acquisition expired");
+    anyhow::ensure!(!*a.stop.borrow(), "acquisition cancelled");
     if let Some(c) = run.consumers.get(&consumer_key(consumer)) {
         anyhow::ensure!(c.control == *consumer && c.generation == option.request_generation, "consumer mismatch");
     } else {
-        anyhow::ensure!(option.continuation.is_none(), "acquisition expired");
+        anyhow::ensure!(option.continuation.is_none(), "consumer detached");
         anyhow::ensure!(run.consumers.len() < 1024, "display consumer capacity");
         control::register(consumer, false)?;
         let c = consumer.clone();
@@ -380,8 +382,8 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
     }
     let target = if option.continuation.is_some() { 2 } else { 1 };
     loop {
-        anyhow::ensure!(a.end > tokio::time::Instant::now() && !*a.stop.borrow()
-            && run.consumers.contains_key(&consumer_key(consumer)), "acquisition expired");
+        anyhow::ensure!(a.end > tokio::time::Instant::now(), "acquisition expired");
+        anyhow::ensure!(!*a.stop.borrow() && run.consumers.contains_key(&consumer_key(consumer)), "consumer detached");
         let finished = run.responses.last().is_some_and(|r| r.chart_acquisition.as_ref().is_none_or(|e| e.state != "partial"));
         if run.responses.len() >= target || finished {
             let revision = if finished { run.responses.len() } else { target };
@@ -402,4 +404,16 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
         }
         run = a.run.lock().await;
     }
+}
+
+// A stopped HTTP consumer may still read rows checkpointed by its owned query.
+pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Response> {
+    let mut response = Response::new(request).fail(Health::QueryFailed, "history_consumer_expired");
+    let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
+    if let Some(saved) = load(&path, &request.key)? {
+        response.bars = saved.bars.into_iter().filter(|c|
+            c.ts <= request.as_of.timestamp() && provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
+            .map(|c| observed_bar(request, c)).collect::<Result<_>>()?;
+    }
+    Ok(response)
 }

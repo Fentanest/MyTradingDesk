@@ -299,20 +299,30 @@ pub(super) async fn acquire<P: super::provider::Provider>(
     } else { None };
     let (batch, check) = if let Some(prior) = prior.filter(|p| boundary_of(p).is_some()) {
         let tail = Box::pin(provider.fetch_tail(request, calls, boundary_of(&prior).unwrap())).await;
+        let mut received = super::provider::Batch::default();
         let outcome = match tail {
-            Ok(batch) => match batch.observation {
+            Ok(mut batch) => {
+                let observation = batch.observation.take();
+                received = batch;
+                if let Some(failure) = received.failure.as_ref() {
+                    Tail::NotApplied(Check::not_applied("error", failure.reason, Some(&prior), *calls as u32))
+                } else { match observation {
                 Some(tail) => splice(&prior, tail),
                 None => Tail::NotApplied(Check::not_applied("error", "tail_fetch_failed", Some(&prior), *calls as u32)),
+                }}
             },
-            Err(failure) => Tail::NotApplied(Check::not_applied(
-                if failure.reason == "chart_validation_budget_exhausted" { "skipped" } else { "error" },
-                failure.reason, Some(&prior), *calls as u32)),
+            Err(failure) => {
+                let check = Check::not_applied("error", failure.reason, Some(&prior), *calls as u32);
+                received.pending_before = Some(request.to);
+                received.failure = Some(failure);
+                Tail::NotApplied(check)
+            },
         };
         let (fetch, check) = match outcome {
             Tail::Connected { fetch, check } => (*fetch, check),
             Tail::NotApplied(check) => (prior, check),
         };
-        (super::provider::Batch { observation: Some(fetch), ..Default::default() }, Some(check))
+        (super::provider::Batch { observation: Some(fetch), ..received }, Some(check))
     } else {
         let batch = Box::pin(provider.fetch(request, calls)).await?;
         let check = periodic.then(|| Check::full_recompletion(
@@ -323,7 +333,7 @@ pub(super) async fn acquire<P: super::provider::Provider>(
         ));
         (batch, check)
     };
-    if batch.pending_before.is_none() && check.as_ref().is_none_or(|c| matches!(c.state, "applied" | "full_recompletion")) {
+    if batch.failure.is_none() && batch.pending_before.is_none() && check.as_ref().is_none_or(|c| matches!(c.state, "applied" | "full_recompletion")) {
         if let Some(fetch) = &batch.observation {
             if fetch.parse_errors == 0 && fetch.first_page_requested_at.is_some()
                 && fetch.candles.len() <= super::MAX_BARS * 30

@@ -235,12 +235,12 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	if json.Unmarshal(body, &out) != nil || out.Key != in.Key || out.Source != policy.provider || out.AsOf != in.AsOf || out.Bars == nil || out.Health == "" {
 		return chartCacheResponse{}, "시세 응답 확인 실패"
 	}
-	if in.DisplayAcquisition != nil {
+	if in.DisplayAcquisition != nil && !(out.Acquisition == nil && !out.Verified && out.Reason == "history_consumer_expired") {
 		a := out.Acquisition
 		if a == nil || a.Contract != "minute_first_page_v1" || !oneOf(a.State, "partial", "finished", "failed", "expired") ||
 			a.Generation != in.DisplayAcquisition.RequestGeneration || a.Deadline != in.DisplayAcquisition.AcquisitionControl.Deadline ||
 			a.Revision < 1 || a.Revision > 2 || a.ID == "" || a.Calls != out.ProviderCalls ||
-			(a.State == "partial" && (a.Continuation == nil || out.Verified || len(out.Bars) != 0 ||
+			(a.State == "partial" && (a.Continuation == nil || out.Verified ||
 				a.Complete || a.PaginationComplete || (len(out.MinuteDisplay) > 0 && string(out.MinuteDisplay) != "null"))) {
 			return chartCacheResponse{}, "시세 응답 확인 실패"
 		}
@@ -257,10 +257,12 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		if minute {
 			date, future = policy.minuteDate(at), c.Ts > now.Unix()
 		}
-		if c.Ts <= previous || future || date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe) ||
+		// Desk days/to are resolved by core; the transport from/to are placeholders.
+		if c.Ts <= previous || future || (in.Desk == nil && (date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe))) ||
 			(policy.session != nil && minute && in.Key.Session != "all" && policy.session(at) != in.Key.Session) ||
 			!finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) ||
-			c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 ||
+			c.Open <= 0 || c.High <= 0 || c.Low <= 0 || c.Close <= 0 || c.Volume < 0 ||
+			(c.Volume > 0 && (c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close)) ||
 			(bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
 			return chartCacheResponse{}, "봉 확인 실패"
 		}
@@ -273,13 +275,11 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		}
 		previous = c.Ts
 	}
-	if !out.Verified || out.Health == "query_failed" || out.Health == "unverified" {
-		if minute && out.Health == "unverified" && out.Reason == "history_backfill_in_progress" {
-			count := len(out.Bars)
-			out.BackfillBars = &count
-		}
-		out.Bars = []chartCacheBar{}
+	if minute && (out.Reason == "history_backfill_in_progress" || out.Reason == "history_consumer_expired" || out.Reason == "history_call_budget_exhausted") {
+		count := len(out.Bars)
+		out.BackfillBars = &count
 	}
+
 	return out, ""
 }
 

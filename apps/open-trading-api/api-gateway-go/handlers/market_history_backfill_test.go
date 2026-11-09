@@ -54,7 +54,7 @@ func TestMinuteHistoryBackfillIsPendingThenCompletesWithoutCachingUnverifiedBars
 		}
 		rows := body["candles"].([]any)
 		if i == 0 {
-			if len(rows) != 0 || body["empty_kind"] != "history_backfill" || body["backfill_bars"] != float64(1) || body["empty_reason"] != "과거 봉 채우는 중" || body["provider_error_message"] != "history_backfill_in_progress" {
+			if len(rows) != 1 || body["empty_kind"] != "history_backfill" || body["backfill_bars"] != float64(1) || body["empty_reason"] != "과거 봉 채우는 중" || body["provider_error_message"] != "history_backfill_in_progress" {
 				t.Fatalf("pending state/bars lost: %+v", body)
 			}
 		} else if i == 1 {
@@ -65,7 +65,7 @@ func TestMinuteHistoryBackfillIsPendingThenCompletesWithoutCachingUnverifiedBars
 			chartMinuteCache.Lock()
 			chartMinuteCache.entries = map[string]chartMinuteCacheEntry{}
 			chartMinuteCache.Unlock()
-		} else if len(rows) != 0 || body["empty_kind"] != "query_failed" {
+		} else if len(rows) != 1 || body["empty_kind"] != "query_failed" {
 			t.Fatalf("real failure hidden: %+v", body)
 		}
 	}

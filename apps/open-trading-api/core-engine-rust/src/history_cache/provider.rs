@@ -211,7 +211,10 @@ fn local_ts(d: &str, t: &str, zone: chrono_tz::Tz) -> std::result::Result<i64, F
 }
 pub(super) fn bar_date(key: &Key, ts: i64) -> Result<NaiveDate> {
     let instant = DateTime::from_timestamp(ts, 0).context("invalid bar timestamp")?;
-    Ok(if key.timeframe.ends_with('m') {
+    Ok(if key.all_sessions() {
+        // Desk range bounds are trading dates; evening belongs to the next date.
+        NaiveDate::parse_from_str(&crate::us_session::at(ts).trading_date, "%Y-%m-%d")?
+    } else if key.timeframe.ends_with('m') {
         instant
             .with_timezone(&if key.market == "kr" {
                 chrono_tz::Asia::Seoul
@@ -244,7 +247,7 @@ fn insert(batch: &mut Batch, c: Candle, key: &Key) -> std::result::Result<(), Fa
 
 // Share the existing partial writer; no new lock, file format or admission proof.
 async fn checkpoint(r: &Request, batch: &Batch, calls: usize) -> std::result::Result<(), Failure> {
-    if !super::display_acquisition::active() && !r.key.all_sessions() && !batch.bars.is_empty() {
+    if !super::display_acquisition::active() && !batch.bars.is_empty() {
         if let Ok(result) = super::ownership::CACHE_ROOT.try_with(|(root, owned_key)|
             if *owned_key == r.key { super::display_acquisition::persist_partial(root, r, batch) }
             else { Ok(()) }) {
@@ -875,7 +878,7 @@ impl BrokerProvider {
                 }
                 if *calls - initial_calls >= page_limit {
                     observation.truncated = true;
-                    if !r.key.all_sessions() && tail_since.is_none() {
+                    {
                         batch.pending_before = Some(end_of_received(r, &batch));
                         batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_call_budget_exhausted" });
                     }
@@ -904,8 +907,6 @@ impl BrokerProvider {
         Ok(())
         }.await;
         if let Err(failure) = result {
-            // Observation/tail consumers retain their existing error contract (W2).
-            if r.key.all_sessions() || tail_since.is_some() { return Err(failure); }
             batch.pending_before = Some(end_of_received(r, &batch));
             batch.failure = Some(failure);
         }
@@ -926,8 +927,9 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
     };
     if r.key.timeframe.ends_with('m') {
         batch.bars.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
-            && (r.key.market != "us" || crate::us_session::at(*ts).code == r.key.session));
-        if r.key.timeframe != "1m"
+            && (r.key.market != "us" || (crate::us_session::at(*ts).code != "closed"
+                && (r.key.all_sessions() || crate::us_session::at(*ts).code == r.key.session))));
+        if r.key.timeframe != "1m" && !r.key.all_sessions()
             && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
         {
             let interval = crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;

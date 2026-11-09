@@ -20,10 +20,14 @@ func TestChartSeriesBothMarketsPreserveRequestAndResultState(t *testing.T) {
 			key := chartCacheKey{Market: market, Axis: "NX", Symbol: "005930", Timeframe: "1m", Session: "NX"}
 			ts := time.Date(2026, 11, 4, 2, 0, 0, 0, time.UTC).Unix()
 			if market == "us" {
-				key.Axis, key.Symbol, key.Session, ts = "AMS", "AAPL", "regular", now.Add(-time.Minute).Unix()
+				key.Axis, key.Symbol, key.Session, ts = "AMS", "AAPL", "all", now.Add(-24*time.Hour-5*time.Minute).Unix()
 			}
 			day, _ := time.Parse("2006-01-02", "2026-11-04")
 			want := planChartRequest(context.Background(), key, day, day, now)
+			if market == "us" {
+				to := "20261103"
+				want.Desk = &deskHistoryRequest{To: &to, Limit: 3000}
+			}
 			var result chartCacheResponse
 			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var in chartSeriesRequest
@@ -33,16 +37,27 @@ func TestChartSeriesBothMarketsPreserveRequestAndResultState(t *testing.T) {
 				json.NewEncoder(w).Encode(result)
 			}))
 			defer core.Close()
-			for _, state := range []string{"empty", "bars", "pending", "failed", "wrong-axis"} {
-				result = chartCacheResponse{Key: key, AsOf: want.AsOf, Source: chartSeriesPolicies[market].provider, Verified: true, Health: "healthy", Bars: []chartCacheBar{}}
-				if state == "bars" || state == "pending" {
-					result.Bars = []chartCacheBar{p3cBar(ts, 1, "Closed")}
+			for _, state := range []string{"partial", "failed", "unverified", "wrong-axis"} {
+				result = chartCacheResponse{Key: key, AsOf: want.AsOf, Source: chartSeriesPolicies[market].provider,
+					Verified: false, Health: "unverified", Bars: []chartCacheBar{}}
+				for i := 0; i < 5; i++ {
+					bar := p3cBar(ts+int64(i)*60, float64(i+1), "Closed")
+					bar.Candle.Close = float64((i + 1) * 10)
+					bar.Candle.Open, bar.Candle.High, bar.Candle.Low = bar.Candle.Close, bar.Candle.Close, bar.Candle.Close
+					if i == 0 {
+						bar.Candle.Volume, bar.Candle.High, bar.Candle.Low = 0, 9, 11
+					}
+					result.Bars = append(result.Bars, bar)
 				}
-				if state == "pending" {
-					result.Verified, result.Health, result.Reason = false, "unverified", "history_backfill_in_progress"
+				if state == "partial" {
+					token := "next"
+					want.DisplayAcquisition = &minuteAcquisitionRequest{RequestGeneration: 42, AcquisitionControl: minuteWire{Deadline: now.UnixMilli()}}
+					result.Acquisition = &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "fixture", Revision: 1, Continuation: &token, Generation: 42, Deadline: now.UnixMilli()}
+				} else {
+					want.DisplayAcquisition = nil
 				}
 				if state == "failed" {
-					result.Verified, result.Health = false, "query_failed"
+					result.Health, result.Reason = "query_failed", "history_consumer_expired"
 				}
 				if state == "wrong-axis" {
 					result.Key.Axis = "other"
@@ -54,23 +69,11 @@ func TestChartSeriesBothMarketsPreserveRequestAndResultState(t *testing.T) {
 					}
 					continue
 				}
-				if failure != "" {
-					t.Fatalf("%s: %s", state, failure)
+				if failure != "" || !reflect.DeepEqual(out.Bars, result.Bars) || out.Verified || out.Health != result.Health || out.Reason != result.Reason {
+					t.Fatalf("%s rows/metadata changed: %+v %s", state, out, failure)
 				}
-				if (out.BackfillBars != nil) != (state == "pending") {
-					t.Fatalf("pending folded into empty/error: %+v", out)
-				}
-				if state == "pending" && (*out.BackfillBars != 1 || len(out.Bars) != 0) {
-					t.Fatal("pending rows became authoritative")
-				}
-				if state == "bars" && len(out.Bars) != 1 {
-					t.Fatal("valid bars lost")
-				}
-				if state == "empty" && (!out.Verified || out.Health != "healthy" || len(out.Bars) != 0) {
-					t.Fatal("zero-row success changed")
-				}
-				if state == "failed" && out.Health != "query_failed" {
-					t.Fatal("error became empty success")
+				if state == "failed" && chartCacheDisplayNote(out) != "조회 시간이 지나 일부 자료만 받았습니다" {
+					t.Fatal("expiry reason not translated")
 				}
 			}
 		})
@@ -150,5 +153,40 @@ func TestMinuteExplicitRangeTakesPriorityOverDays(t *testing.T) {
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != 200 || len(out.Candles) != 2 {
 		t.Fatalf("explicit range trimmed: status=%d rows=%d err=%v", resp.StatusCode, len(out.Candles), err)
+	}
+}
+
+func TestMinuteAcquisitionResponseKeepsPartialAndFailedRows(t *testing.T) {
+	for _, state := range []string{"partial", "failed", "expired"} {
+		app := fiber.New()
+		app.Get("/", func(c *fiber.Ctx) error {
+			out := chartCacheResponse{Key: chartCacheKey{Market: "us"}, Source: "LS", Health: "query_failed",
+				Acquisition: &chartAcquisition{State: state}, Bars: []chartCacheBar{}}
+			for i := 0; i < 5; i++ {
+				out.Bars = append(out.Bars, p3cBar(int64(60+i*60), float64(i+1), "Closed"))
+			}
+			return minuteAcquisitionResponse(c, out)
+		})
+		res, err := app.Test(httptest.NewRequest("GET", "/", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Candles     []minuteOutCandle `json:"candles"`
+			Verified    bool              `json:"cache_verified"`
+			Acquisition chartAcquisition  `json:"chart_acquisition"`
+		}
+		err = json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		wantStatus := 200
+		if state == "failed" {
+			wantStatus = 502
+		}
+		if state == "expired" {
+			wantStatus = 410
+		}
+		if err != nil || res.StatusCode != wantStatus || len(body.Candles) != 5 || body.Candles[4].V != 5 || body.Candles[0].Source != "LS" || body.Verified || body.Acquisition.State != state {
+			t.Fatalf("%s response lost rows/failure: %+v %v", state, body, err)
+		}
 	}
 }

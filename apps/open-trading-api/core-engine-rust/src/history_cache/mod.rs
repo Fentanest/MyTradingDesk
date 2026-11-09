@@ -671,33 +671,30 @@ async fn read_owned<P: provider::Provider>(
 ) -> Result<Response> {
     // U35 is consumption only: never load/save a synthetic Y snapshot.
     if request.key.all_sessions() {
-        // Display-only acquisition: common owner/provider/progress, followed by
-        // the existing receipt/calendar projection. Never save or mint official bars.
         let mut response = Response::new(request);
         let mut calls = 0;
-        let batch = Box::pin(revalidation::acquire(root, request, p, &mut calls, periodic)).await;
-        response.provider_calls = calls;
-        let observation = match batch {
+        let (batch, check) = match Box::pin(revalidation::acquire(root, request, p, &mut calls, periodic)).await {
+            Ok(value) => value,
             Err(e) => return Ok(response.fail(e.health, e.reason)),
-            Ok((batch, check)) if batch.pending_before.is_none() =>
-                crate::chart_view::Observation::Complete((batch.observation, check)),
-            Ok(_) => crate::chart_view::Observation::Failed,
         };
-        // The plan carries only disposable observation/check data to the HTTP
-        // renderer. It cannot enter the official bar/save path below.
-        return Ok(match crate::chart_view::observation_plan(observation, true, None) {
-            crate::chart_view::ObservationPlan::Ready((observation, check)) => {
-                response.observation = observation;
-                response.observation_check = check;
-                response.health = Health::Healthy;
-                // API query completion only: there are no admitted/saved bars
-                // on this observation path, and buy protections remain set.
-                response.verified = true;
-                response
-            },
-            _ => response.fail(Health::Unverified, "history_backfill_in_progress"),
+        response.provider_calls = calls;
+        let bars = display_acquisition::persist_received(root, request, &batch, batch.pending_before)?;
+        response.bars = bars.into_iter().filter(|c|
+            provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
+            .map(|c| observed_bar(request, c)).collect::<Result<_>>()?;
+        response.observation = batch.observation;
+        response.observation_check = check;
+        return Ok(if let Some(failure) = batch.failure {
+            response.fail(failure.health, failure.reason)
+        } else if batch.pending_before.is_some() {
+            response.fail(Health::Unverified, "history_backfill_in_progress")
+        } else {
+            response.health = Health::Healthy;
+            response.verified = true;
+            response
         });
     }
+
     if request.key.consumed_index_year() {
         return index_year::read(request, p).await;
     }
@@ -945,12 +942,16 @@ pub async fn api(
         let periodic = input.desk.as_ref().is_some_and(|d| d.validation.as_deref() == Some("periodic"));
         let validation = input.desk.as_ref().is_some_and(|d| matches!(d.validation.as_deref(), Some("periodic" | "reconnect" | "session_transition")));
         let mut response = crate::us_chart_lane::VALIDATION.scope(validation, Box::pin(fetch_chart(&state, &request, periodic))).await?;
-        if let (Some(desk), Some(acquisition)) = (input.desk, response.observation.take()) {
+        if let (Some(desk), Some(acquisition)) = (input.desk.clone(), response.observation.take()) {
             response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&state, &request, desk, acquisition, response.observation_check.take()).await);
         }
         Ok(response)
     };
     let result = if let Some(c) = input.control.clone() { control::controlled(c, work).await } else { work.await };
+    let result = match result {
+        Err(e) if e.to_string().contains("minute expired") => display_acquisition::received_after_expiry(&state.data_root, &request),
+        other => other,
+    };
     result.map(Json).map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
