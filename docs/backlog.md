@@ -1810,3 +1810,4 @@ LS g3203 공급 창은 **ET 20:00 개시 → 익일 18:00 종료**이며 그 두
 - [ ] **NXT 개설 전 62일(2025-01-01~03-03) 확정 휴장 표기** — 현재 `unverified`/`not_launched`(official-calendar-v1.md L96-97 의도적 정의). 2026-11-01 사용자 결정: 별도 수리 안 하고 새 달력 저장소 소비 계획에 요구로 포함(개설 전 사유의 확정 휴장). 조사 초안 `docs/jobs/todo/nxt-prelaunch-cal-20261101/PLAN-draft.md`. — Claude
 - [ ] **출고 확인 스크립트 보정(P8-WTS-REL-B7-ISO)** — `check-running.py` 가 core health 에 `calendar_reader.reader_revision` 이 있다고 가정(없음), `snapshot-public.py` 가 출고 직후 새 발행과 경합. 다음 출고 전 보정.
 - (SW-INT2 F5 N-F5-3) 미장 LS·한투 취소에서 미체결 수량 미확인 행의 전송 수량(주문 수량, 없으면 0) — 공식 명세에 취소 수량 0·잔량 초과의 의미 없음. 공식 근거 확보 또는 출고 뒤 관측(실주문은 사용자 승인 필요). 현재 취소 허용(최악 증권사 거절).
+- [ ] **국장 일봉 애프터 보강(U9) 범위 전체 30m 일괄 조회 비용** — `applyDailyU9` 가 반환 기간 전체를 J/30m 로 재조회하고 core 는 1m TR 페이지 루프로 획득해 cold 상태에서 항상 실패(수정 340e2e14 로 1초 예산·미확보 표식만 적용). 근본: 날짜 창 분할 또는 저장된 30m/1m 만 사용. RV-WTS-DAILY-RANGE-30M 후속 제안(2026-11-11). — Claude
