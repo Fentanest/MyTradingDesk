@@ -42,3 +42,25 @@ export type MinuteDisplayObservation = {
 export type ProviderMinuteDisplayInput = MinuteDisplayObservation & {
   minutes: { candle: { ts: number; open: number; high: number; low: number; close: number; volume: number }; session: string; trading_date: string; finality: "final" | "forming" }[];
 };
+
+/** Display transport state, independent of UC-2 session completion. */
+export type MinuteAcquisition = {
+  contract: "minute_first_page_v1"; state: "partial" | "finished" | "failed" | "expired";
+  acquisition_id: string; revision: number; continuation: string | null;
+  request_generation: number; api_authority_before: number; deadline_ms: number;
+  provider_calls_total: number; complete: boolean; pagination_complete: boolean;
+  display_rows: { ts: number; open: number; high: number; low: number; close: number; volume: number }[];
+};
+export function decodeMinuteAcquisition(raw: unknown): MinuteAcquisition | null {
+  if (raw == null) return null;
+  const v = raw as MinuteAcquisition;
+  if (v.contract !== "minute_first_page_v1" || !["partial","finished","failed","expired"].includes(v.state) ||
+      typeof v.acquisition_id !== "string" || !v.acquisition_id ||
+      ![v.revision,v.request_generation,v.api_authority_before,v.deadline_ms,v.provider_calls_total].every(Number.isSafeInteger) ||
+      v.revision < 1 || !Array.isArray(v.display_rows) ||
+      (v.state === "partial" ? typeof v.continuation !== "string" || !v.continuation || v.complete !== false || v.pagination_complete !== false : v.continuation !== null) ||
+      !v.display_rows.every(r => r && Number.isSafeInteger(r.ts) && r.ts % 60 === 0 && r.ts < v.api_authority_before &&
+        [r.open,r.high,r.low,r.close,r.volume].every(Number.isFinite) && Math.min(r.open,r.high,r.low,r.close,r.volume) > 0 &&
+        r.high >= Math.max(r.open,r.close) && r.low <= Math.min(r.open,r.close))) throw Error("분봉 응답 확인 실패");
+  return v;
+}

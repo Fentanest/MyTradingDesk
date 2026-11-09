@@ -115,6 +115,8 @@ export type DeskCurrentBarState =
  * 수 있는 다음 시장 경계다. `source=quote_seed`는 D 공식 정규장 시드만 허용한다.
  */
 export type DeskCandleAuthority = {
+  acquisition?: import("@/lib/api/chart-observation").MinuteAcquisition;
+  timeSlots?: { time: number }[];
   displayComplete?: boolean;
   state: DeskCurrentBarState;
   currentBarTs: number | null;
@@ -582,6 +584,7 @@ export type DeskLiveSnapshot = {
 /* ── 어댑터 계약 ───────────────────────────────────────────────────────── */
 
 export type DeskLiveContext = {
+  minuteAcquisition?: import("@/lib/api/minute-control").MinuteRead;
   minuteStartedAt?: number;
   /** 선택 종목 코드(국장 6자리 / 미장 심볼). */
   code: string;

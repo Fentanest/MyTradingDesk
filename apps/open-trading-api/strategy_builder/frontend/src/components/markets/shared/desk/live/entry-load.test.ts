@@ -12,7 +12,7 @@ import { KR_PRESENTATION } from '../presentation';
 import { krDeskLiveAdapter } from './kr';
 import { TodayResponseFence } from './today-intraday';
 import { responseStillCurrent } from './chart-check';
-import { deskDomainTimeoutMs, withDeskRequestTimeout } from './request-timeout';
+import { DESK_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from './request-timeout';
 const source = readFileSync(new URL('./useDeskLiveData.ts', import.meta.url), 'utf8');
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
@@ -102,4 +102,49 @@ test('peer and flow consumers distinguish unrequested, loading, empty and failed
   assert.match(peer('pending'), /조회 중/); assert.match(peer('live'), /자료 없음/); assert.match(peer('failed'), /조회 실패/);
   const flow = renderToStaticMarkup(createElement(DeskFlowPanel, { data: {}, presentation: KR_PRESENTATION, theme: 'light', status: { phase: 'empty' }, resizable: false }));
   assert.match(flow, /자료 없음/);
+});
+
+test('common candle runner applies before one continuation, including empty/3m partials; late finished drops and failure keeps partial', async () => {
+  const {HistoryBackfillPending}=await import('./history-backfill');
+  const start=source.indexOf('  const runDomain = useCallback(');
+  const js=ts.transpile(source.slice(start,source.indexOf('\n  // 정식 경로',start)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
+  for(const scenario of ['late','empty','3m','failed','paint-timeout']) {
+    let scope={identity:'005930',session:'UN',chartIdentity:'1m',executionIdentity:'',flowActive:true};
+    const patches: unknown[]=[];let calls=0,failed=0,cancelled=0,resolve!:(p:unknown)=>void,reject!:(e:Error)=>void;
+    let first: {signal?:AbortSignal;minuteAcquisition?:unknown;minuteStartedAt?:number}|undefined;
+    let interval!:()=>void;
+    const browser={setInterval:(f:()=>void)=>{interval=f;return 1;},clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{},
+      requestAnimationFrame:(f:()=>void)=>{assert.equal(patches.length,1,'partial already applied before paint');return scenario==='paint-timeout'?1:setImmediate(f);}};
+    const doc={visibilityState:'visible',addEventListener:()=>{},removeEventListener:()=>{}};
+    const deps={domainScopeSession,useCallback:(f:unknown)=>f,adapter:{market:'kr',rules:KR_RULES,intervals:{candles:60000}},
+      apply:(_d:unknown,p:unknown)=>patches.push(p),fail:()=>{failed++;},makeCtx:()=>({code:scope.identity,session:scope.session,timeframe:scenario==='3m'?'3m':'1m'}),
+      TodayResponseFence,responseStillCurrent,performance,window:browser,document:doc,HIDDEN_VISIBILITY_STATE:'hidden',requestScope:{get current(){return scope;}},
+      DESK_HTTP_TIMEOUT_MS,deskDomainTimeoutMs,withDeskRequestTimeout: (signal:AbortSignal, request:(s:AbortSignal)=>Promise<unknown>, timeout:number) => {
+        assert.ok(timeout<=DESK_HTTP_TIMEOUT_MS,'paint and continuation share the original budget');
+        return withDeskRequestTimeout(signal, request, scenario==='paint-timeout'?10:timeout);
+      },consumedMinuteIntent:{current:undefined},createMinuteAcquisition:()=>({cancel:()=>{cancelled++;}}),
+      HistoryBackfillPending,setOverlay:()=>{}};
+    const runner=new Function(...Object.keys(deps),js+';return runDomain;')(...Object.values(deps));
+    const partial={overlay:{candles:scenario==='late'||scenario==='failed'?[{time:6000,open:1,high:1,low:1,close:1,volume:1}]:[],officialCandles:[],candleAuthority:{acquisition:{state:'partial'}}}};
+    const cleanup=runner('candles',async(ctx:typeof first)=>{
+      calls++;
+      if(calls===1){first=ctx;return partial;}
+      assert.equal(ctx?.minuteAcquisition,first?.minuteAcquisition);assert.equal(ctx?.signal,first?.signal);assert.equal(ctx?.minuteStartedAt,first?.minuteStartedAt);
+      return new Promise((r,j)=>{resolve=r;reject=j;});
+    });
+    for(let i=0;i<4;i++)await flush();
+    if(scenario==='paint-timeout') {
+      await new Promise(r=>setTimeout(r,25));
+      assert.equal(failed,1);assert.equal(calls,1);assert.equal(patches.length,1);
+      interval();await flush();assert.equal(calls,1);cleanup();assert.ok(cancelled>=1);continue;
+    }
+    assert.equal(calls,2);assert.equal(patches.length,1);interval();await flush();assert.equal(calls,2,'in-flight poll cannot overlap continuation');
+    if(scenario==='late'){scope={...scope,identity:'000660'};cleanup();resolve({overlay:{candles:[]}});}
+    else if(scenario==='failed')reject(Error('조회 실패'));
+    else resolve({overlay:{candles:[]}});
+    for(let i=0;i<3;i++)await flush();
+    assert.equal(patches.length,scenario==='late'||scenario==='failed'?1:2);
+    if(scenario==='failed'){assert.equal(failed,1);interval();await flush();assert.equal(calls,2,'no automatic full restart');}
+    if(scenario!=='late')cleanup();assert.ok(cancelled>=1);
+  }
 });

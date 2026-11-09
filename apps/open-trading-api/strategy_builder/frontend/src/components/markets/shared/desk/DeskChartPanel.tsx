@@ -363,16 +363,17 @@ function DeskChartPanelImpl({
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
+  const indicatorsReady = !candleAuthority?.acquisition || candleAuthority.acquisition.state === "finished";
   const indicatorInput = useMemo(() => normalizeCandleSeries([
     ...selectIndicatorBars(historyOfficialRows),
     ...selectIndicatorBars(officialCandles ?? rows),
   ]), [historyOfficialRows, officialCandles, rows]);
-  const ind = useMemo(() => hasKrDailyView || historyRows.length
-    ? projectChartIndicators(indicatorInput, rows, deskIntervalMinutes(timeframe))
-    : indicators ?? NO_INDICATORS, [hasKrDailyView, historyRows.length, indicatorInput, rows, indicators, timeframe]);
+  const ind = useMemo(() => !indicatorsReady || hasKrDailyView || historyRows.length
+    ? projectChartIndicators(indicatorInput, rows, deskIntervalMinutes(timeframe), indicatorsReady)
+    : indicators ?? NO_INDICATORS, [indicatorsReady, hasKrDailyView, historyRows.length, indicatorInput, rows, indicators, timeframe]);
   useEffect(() => {
     requestOlderRef.current = () => {
-      if (historyRequest.current || history.state === "end" || !combined.length) return;
+      if (!indicatorsReady || historyRequest.current || history.state === "end" || !combined.length) return;
       const abort = new AbortController();
       historyRequest.current = abort;
       setHistory(prev => ({ ...prev, state: "loading" }));
@@ -385,7 +386,7 @@ function DeskChartPanelImpl({
           state: error instanceof Error && error.message === DESK_HISTORY_CALENDAR_NOTICE ? "calendar" : "failed" })); })
         .finally(() => { if (historyRequest.current === abort) historyRequest.current = null; });
     };
-  }, [combined, history.state, historyKey, instrument.code, instrument.exchange, presentation.id, selectedSession, timeframe]);
+  }, [indicatorsReady, combined, history.state, historyKey, instrument.code, instrument.exchange, presentation.id, selectedSession, timeframe]);
   const rs = rsSeries ?? NO_RS;
   // N15-R3-5: per-candle render data of the D today cell (design tokens). The
   // official rows stay the indicator and live-tick input; an own-feed/paused
@@ -398,8 +399,9 @@ function DeskChartPanelImpl({
       theme,
       market: presentation.id,
       indicators: ind,
+      timeSlots: candleAuthority?.timeSlots,
     }),
-    [rows, sessionFormingBar, timeframe, theme, presentation.id, ind],
+    [rows, sessionFormingBar, timeframe, theme, presentation.id, ind, candleAuthority?.timeSlots],
   );
   const renderTotal = formingRender.total;
   // Only the first socket-only candle changes React state; ordinary ticks
@@ -630,6 +632,12 @@ function DeskChartPanelImpl({
       const bar = candleSeries && typeof param.time === "number" && param.point
         ? (param.seriesData.get(candleSeries) as { open: number; high: number; low: number; close: number } | undefined)
         : undefined;
+      const slot = typeof param.time === "number" ? attributionByTimeRef.current.get(param.time) : undefined;
+      if (slot && slot.open == null) {
+        out.textContent = `${chartTimeFormatterRef.current.formatLabel(slot.time)} · 시 - 고 - 저 - 종 - 거래량 - · 자료 미확인`;
+        out.style.display = "flex";
+        return;
+      }
       if (!bar) {
         if (out.style.display !== "none") out.style.display = "none";
         return;
@@ -768,8 +776,8 @@ function DeskChartPanelImpl({
     const oldRange = chartRef.current?.timeScale().getVisibleLogicalRange();
     const previousTotal = totalBarsRef.current;
     const oldFirst = previous.times[0];
-    const added = previous.key === historyKey && oldFirst != null ? rows.findIndex(row => row.time === oldFirst) : -1;
-    priorData.current = { key: historyKey, times: rows.map(row => row.time) };
+    const added = previous.key === historyKey && oldFirst != null ? formingRender.candles.findIndex(row => row.time === oldFirst) : -1;
+    priorData.current = { key: historyKey, times: formingRender.candles.map(row => row.time) };
     // setData 중 발생하는 range 콜백이 새 데이터 기준으로 클램프하도록 먼저 갱신.
     totalBarsRef.current = formingRender.total;
     attributionByTimeRef.current = new Map(formingRender.candles.map((row) => [row.time, row]));
@@ -837,7 +845,7 @@ function DeskChartPanelImpl({
     if (firstMinuteWindow != null) {
       visibleBarsRef.current = firstMinuteWindow;
       applyVisibleBars(formingRender.total);
-    } else if (oldRange && added >= 0 && (added > 0 || previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
+    } else if (oldRange && added >= 0 && (candleAuthority?.acquisition || added > 0 || previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
     else applyVisibleBars(formingRender.total);
     // E2E reads the points held by the actual line series after setData. This
     // catches an accidental F append even when the badge/indicator props agree.
@@ -852,11 +860,11 @@ function DeskChartPanelImpl({
       canvas.dataset.deskCandlesApplied = JSON.stringify({
         code: instrument.code, session: selectedSession, timeframe, phase: status.phase,
         generation: Number(canvas.dataset.deskCandlesGeneration ?? 0) + 1,
-        at: Date.now(), count: candleRef.current.data().length,
+        at: Date.now(), count: candleRef.current.data().filter(point => "close" in point).length,
       });
       canvas.dataset.deskCandlesGeneration = String(Number(canvas.dataset.deskCandlesGeneration ?? 0) + 1);
     }
-  }, [historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id]);
+  }, [historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id, candleAuthority?.acquisition]);
 
   // RS completion never replays candles/MA or mints a chart application.
   useEffect(() => {
@@ -1159,7 +1167,7 @@ function DeskChartPanelImpl({
     }
   });
   const prev = rows[rows.length - 2] ?? serverLast;
-  const chg = last && prev ? last.close - prev.close : null;
+  const chg = last?.close != null && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
   const readoutSource = rows.find(row => row.time === last?.time);
   const num = (v: number | undefined) => readoutSource?.estimate === "no_trade_display" ? "-" : (v == null ? "―" : presentation.price(v));
@@ -1325,6 +1333,11 @@ function DeskChartPanelImpl({
               현재가 {presentation.price(periodPrice)}
             </span>
           ) : null}
+          {candleAuthority?.acquisition && candleAuthority.acquisition.state !== "finished" && (
+            <span role="status" className="ds-caption">
+              {candleAuthority.acquisition.state === "partial" ? "불러오는 중 · 지표 계산 중" : "일부 구간 자료 없음 · 지표 확인 필요"}
+            </span>
+          )}
           {/* 적재 범위 — 실 데스크는 DB 캔들스토어에서 과거 전체를 받아 온다.
               몇 봉이 실려 있는지 보이지 않으면 "과거가 있는지" 확인이 안 된다. */}
           <span style={{ fontSize: 11, color: TV.muted, fontVariantNumeric: "tabular-nums" }}>

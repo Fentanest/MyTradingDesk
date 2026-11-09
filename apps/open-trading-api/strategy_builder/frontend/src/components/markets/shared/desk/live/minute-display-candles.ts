@@ -9,7 +9,7 @@ export type MinuteDisplayArrays = {
   hasGaps: boolean;
 };
 
-export function minuteEstimateTooltip(row: DeskCandle | undefined): string | null {
+export function minuteEstimateTooltip(row: Pick<DeskCandle, "estimate" | "estimatedMinuteCount"> | undefined): string | null {
   if (row?.estimate === "no_trade_display") return "무거래 · 표시용 분봉 · 지표에서 제외";
   if (row?.estimate === "contains_estimated_minutes") {
     return `표시용 분봉 포함 ${row.estimatedMinuteCount ?? 0}분 · 실거래 기준`;

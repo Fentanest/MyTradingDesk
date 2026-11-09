@@ -1,3 +1,4 @@
+import { partialMinutePatch } from "./chart-projection";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { sharedKrDailyRequest } from "./kr-daily-request";
 import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "@/lib/api/market";
@@ -73,7 +74,7 @@ import {
 } from "@/lib/api/trend-recorder";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
-  formatPrice, formatShareCount, formatPercent,
+  formatPrice, formatShareCount, formatPercent, formatKstYmd,
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
 } from "@/lib/markets/shared/desk-format";
@@ -474,6 +475,7 @@ type KrAxisSeries = {
   evidence?: IntradayDelivery;
   aftermarketSupport: AftermarketSupport | null;
   persistenceCoverage?: PersistenceCoverage;
+  acquisition?: import("@/lib/api/chart-observation").MinuteAcquisition;
 };
 
 function krCandleAuthority(facts: {
@@ -558,6 +560,10 @@ function krChartSeries(
   minutes?: number,
   limit?: number,
 ): KrAxisSeries {
+  if ("chart_acquisition" in response && response.chart_acquisition?.state === "partial") {
+    return {candles:[], acquisition:response.chart_acquisition, usedMarket:market,
+      authority:krCandleAuthority({}), aftermarketSupport:null};
+  }
   const input = "minute_display" in response ? response.minute_display : undefined;
   const official = normalizeChartCandles(rows);
   const projected = projectChartSeries({ rows: input ? input.minutes.map(({ candle, session, trading_date, finality }) => ({
@@ -579,10 +585,11 @@ function krChartSeries(
     ? minutes != null && !projected.hasGaps ? undefined : response.empty_reason || axisStaleNote(market, response)
     : emptyNote].filter(Boolean).join(" · ") || undefined;
   return {
+    acquisition: "chart_acquisition" in response ? response.chart_acquisition : undefined,
     candles: projected.display,
     ...(minutes == null ? {} : {officialCandles: projected.official, indicators: projected.indicators}),
     usedMarket: market, note,
-    authority: {...projected.authority, ...(input ? {displayComplete: !projected.hasGaps} : {})},
+    authority: {...projected.authority, acquisition: "chart_acquisition" in response ? response.chart_acquisition : undefined, ...(input ? {displayComplete: !projected.hasGaps} : {})},
     evidence: answered ? response.intradayEvidence : undefined,
     aftermarketSupport: answered ? response.aftermarket_support : null,
     persistenceCoverage: answered ? response.persistenceCoverage : undefined,
@@ -598,9 +605,9 @@ async function fetchDailyCandles(code: string, session: DeskLiveSession, period:
 }
 
 async function fetchMinuteCandleSeries(code: string, session: DeskLiveSession, minutes: number, limit?: number,
-  signal?: AbortSignal, startedAt?: number): Promise<KrAxisSeries> {
+  signal?: AbortSignal, startedAt?: number, acquisition?: DeskLiveContext["minuteAcquisition"]): Promise<KrAxisSeries> {
   const market = selectedSessionMarket(session)[0];
-  const response = await withDeskRequestTimeout(signal, requestSignal => getMinuteCandles(code, market, minutes, limit, {signal: requestSignal}, startedAt));
+  const response = await withDeskRequestTimeout(signal, requestSignal => getMinuteCandles(code, market, minutes, limit, {signal: requestSignal}, startedAt, acquisition));
   const rows = (response.candles ?? []).map(bar => ({time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
     ...(bar.finality === "forming" ? {unsettled:true} : {}), finality: bar.finality, evidenceState: bar.finality,
     captureCoverage: bar.capture_coverage, origin: bar.source}));
@@ -612,14 +619,20 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const minuteMatch = /^(\d+)m$/.exec(ctx.timeframe);
 
   if (minuteMatch) {
-    const { candles, officialCandles, indicators, usedMarket, note, authority, evidence, aftermarketSupport, persistenceCoverage } = await fetchMinuteCandleSeries(
+    const { candles, officialCandles, indicators, usedMarket, note, authority, evidence, aftermarketSupport, persistenceCoverage, acquisition } = await fetchMinuteCandleSeries(
       code,
       ctx.session,
       Number(minuteMatch[1]),
       ctx.candleLimit,
       ctx.signal,
       ctx.minuteStartedAt,
+      ctx.minuteAcquisition,
     );
+    if (acquisition?.state === "partial") return partialMinutePatch(acquisition, Number(minuteMatch[1]), usedMarket, time => {
+      const date = new Date(time*1000), state = describeMarketStatus(date);
+      if (!(usedMarket === "J" ? state.regularOpen : usedMarket === "NX" ? state.nxtOpen : state.executionOpen)) return null;
+      return `${formatKstYmd(date)}:${state.label}`;
+    });
     return buildChartSeriesPatch({ candles, authority, evidence, persistenceCoverage }, {
       axis: usedMarket,
       indicators: indicators ?? projectChartIndicators(candles, candles, Number(minuteMatch[1])),

@@ -18,7 +18,8 @@ export function selectIndicatorBars(rows: readonly DeskCandle[]): DeskCandle[] {
 }
 
 /** Shared by initial loads, history extension and the forming renderer. */
-export function projectChartIndicators(official: DeskCandle[], display: DeskCandle[], minutes?: number | null) {
+export function projectChartIndicators(official: DeskCandle[], display: DeskCandle[], minutes?: number | null, ready = true) {
+  if (!ready) return minuteDisplayIndicators([], display, (minutes ?? 1) * 60);
   const input = selectIndicatorBars(official);
   if (minutes != null) return minuteDisplayIndicators(input, display, minutes * 60);
   return buildDeskIndicators(input);
@@ -95,7 +96,8 @@ export function buildChartSeriesPatch(
     overlay: {
       ...input.overlay,
       candles: series.candles,
-      indicators: input.indicators ?? buildDeskIndicators(series.candles),
+      indicators: series.authority?.acquisition && series.authority.acquisition.state !== "finished"
+        ? projectChartIndicators([], series.candles, 1, false) : input.indicators ?? buildDeskIndicators(series.candles),
       candleAxis: input.axis,
       candleAuthority: series.authority,
       candleEvidence: series.evidence ?? null,
@@ -132,4 +134,25 @@ export function projectChartSeries<T extends ChartSeriesFacts = ChartSeriesFacts
     fallback: {state: "missing_retryable"},
   });
   return { ...view, ...series, ...state };
+}
+
+/** Partial rows never enter UC-5, official indicators or live accumulation. */
+export function partialMinutePatch(acquisition: import("@/lib/api/chart-observation").MinuteAcquisition,
+  minutes: number, axis: DeskLiveOverlay["candleAxis"], sessionKey: (time: number) => string | null): DeskDomainPatch {
+  const rows = minutes === 1 ? normalizeChartCandles(acquisition.display_rows.map(({ts,...row}) => ({time:ts,...row}))) : [];
+  const timeSlots: {time:number}[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    const first = rows[i-1].time, last = rows[i].time, key = sessionKey(first);
+    if (!key || sessionKey(last) !== key || last-first > 86400) continue;
+    const gap: {time:number}[] = [];
+    for (let time = first+60; time < last; time += 60) {
+      if (sessionKey(time) !== key) { gap.length = 0; break; }
+      gap.push({time});
+    }
+    timeSlots.push(...gap);
+  }
+  return buildChartSeriesPatch({candles:rows, authority:{...normalizeCandleAuthority({}), acquisition, timeSlots}}, {
+    axis, liveBarPolicy:"off", indicators:projectChartIndicators([],rows,minutes),
+    overlay:{officialCandles:[], deskChart:null, sessionFormingBar:null}, partialNote:"불러오는 중 · 지표 계산 중",
+  });
 }
