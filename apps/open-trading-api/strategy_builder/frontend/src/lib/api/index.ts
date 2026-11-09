@@ -50,7 +50,7 @@ export {
 
 export {
   listBuilderCustomStrategies,
-  syncBuilderCustomStrategies,
+  mutateBuilderCustomStrategy,
   listExecuteWorkspaceStocks,
   syncExecuteWorkspaceStocks,
   type WorkspaceStockEntry,

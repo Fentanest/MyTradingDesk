@@ -85,8 +85,8 @@ export const SERVICES: ServiceEntry[] = [
   {
     id: "builder",
     path: "/trading/builder",
-    label: "전략 빌더",
-    description: "스테이지 기반 전략 작성과 지표 조합",
+    label: "전략 가져오기",
+    description: "백테스트에서 만든 전략 YAML 가져오기",
   },
   {
     id: "trading",
@@ -211,14 +211,14 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     path: "/trading/builder",
     appPath: "/builder",
     service: "builder",
-    label: "전략 빌더",
-    shortLabel: "빌더",
-    description: "전략 작성과 지표 조합",
+    label: "전략 가져오기",
+    shortLabel: "가져오기",
+    description: "전략 YAML 가져오기와 실행",
     icon: "sparkles",
   },
   {
     id: "backtest",
-    path: "http://10.20.10.229:8081/backtest/",
+    get path() { return backtestUrl() || "/backtest/"; },
     appPath: "/backtest",
     service: "trading",
     label: "백테스트",
@@ -323,4 +323,9 @@ export function currentGlobalNavigationId(
     .filter((item) => pathMatches(pathname, item.appPath))
     .sort((left, right) => right.appPath.length - left.appPath.length);
   return candidates[0]?.id ?? null;
+}
+
+/** Configured backtest editor URL; no host or port is assumed. */
+export function backtestUrl(): string | undefined {
+  return process.env.NEXT_PUBLIC_BACKTEST_URL;
 }

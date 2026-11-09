@@ -7,6 +7,7 @@ import {
   listStrategyTemplates,
   executeStrategy,
 } from "@/lib/api";
+import { storedStrategyForExecution } from "@/lib/builder/execution";
 import { loadAllStrategies } from "@/lib/builder/storage";
 import type {
   CanonicalStrategyTimeframe,
@@ -134,19 +135,7 @@ export function useStrategyExecutor(): UseStrategyExecutorResult {
       const localStrategies: StoredStrategy[] = await loadAllStrategies().catch(
         () => [],
       );
-      const convertedLocalStrategies: StrategyInfo[] = localStrategies.map(
-        (s) => ({
-          id: `local_${s.id}`,
-          name: `📁 ${s.state.metadata.name}`,
-          description: s.state.metadata.description || "내 전략",
-          category: s.state.metadata.category || "custom",
-          tags: s.state.metadata.tags || [],
-          params: [], // 로컬 전략은 params를 builder_state에서 처리
-          builder_state: s.state,
-          isLocal: true,
-          source: "local",
-        }),
-      );
+      const convertedLocalStrategies = localStrategies.map(storedStrategyForExecution);
 
       // 백엔드 전략 + 로컬 전략 합침
       setStrategies([

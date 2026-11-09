@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -102,5 +105,96 @@ func TestRegisterWorkspaceStatePersistsExecuteStocks(t *testing.T) {
 	}
 	if len(payload.Data.Entries) != 2 || payload.Data.Entries[0].Code != "005930" {
 		t.Fatalf("unexpected execute stocks payload: %+v", payload)
+	}
+}
+
+// The volume itself is the oracle: rejected writes must leave every byte intact.
+func TestWorkspaceImportCapacityAndConflictsPreserveVolume(t *testing.T) {
+	root := t.TempDir()
+	deps := &Deps{DataRoot: root}
+	app := fiber.New()
+	RegisterWorkspaceState(app.Group("/api/workspace"), deps)
+	path := builderCustomStrategiesPath(deps, "alice", "prod")
+	file := workspaceStrategyFile{Strategies: []workspaceStoredStrategy{}}
+	for i := 0; i < 50; i++ {
+		file.Strategies = append(file.Strategies, workspaceStoredStrategy{ID: fmt.Sprintf("old_%d", i), Name: "original", State: json.RawMessage(`{"metadata":{"name":"original"}}`)})
+	}
+	if err := saveWorkspaceStrategyFile(path, file); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	send := func(route, payload string, status int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/workspace/strategy-builder/custom-strategies"+route, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User-Id", "alice")
+		resp, err := app.Test(req, testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != status {
+			raw, _ := io.ReadAll(resp.Body)
+			t.Fatalf("status %d want %d: %s", resp.StatusCode, status, raw)
+		}
+	}
+	send("/import", `{"strategy":{"id":"new","state":{"metadata":{"name":"new"}}}}`, 409)
+	// Old full-list writer cannot erase any record after a partial/fallback read.
+	send("", `{"strategies":[]}`, 409)
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(before, after) {
+		t.Fatal("rejected import/list sync changed volume")
+	}
+	// Explicit replacement succeeds at capacity and only changes the selected ID.
+	payload, _ := json.Marshal(map[string]any{"strategy": workspaceStoredStrategy{ID: "old_0", Name: "updated", State: json.RawMessage(`{"metadata":{"name":"updated"}}`)}, "expected": file.Strategies[0]})
+	send("/import", string(payload), 200)
+	updated, err := loadWorkspaceStrategyFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Strategies) != 50 || updated.Strategies[0].Name != "updated" {
+		t.Fatal("replacement failed")
+	}
+	for i := 1; i < 50; i++ {
+		if !sameWorkspaceStrategy(updated.Strategies[i], file.Strategies[i]) {
+			t.Fatal("unrelated record changed")
+		}
+	}
+	// A stale replacement cannot overwrite a more recent confirmed document.
+	send("/import", string(payload), 409)
+}
+
+func TestWorkspaceImportReadFailurePreservesCorruptVolume(t *testing.T) {
+	root := t.TempDir()
+	deps := &Deps{DataRoot: root}
+	path := builderCustomStrategiesPath(deps, "alice", "prod")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	before := []byte(`{"strategies":`)
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	RegisterWorkspaceState(app.Group("/api/workspace"), deps)
+	for _, method := range []string{"GET", "POST"} {
+		route := "/api/workspace/strategy-builder/custom-strategies"
+		if method == "POST" {
+			route += "/import"
+		}
+		req := httptest.NewRequest(method, route, strings.NewReader(`{"strategy":{"id":"new","state":{"metadata":{"name":"new"}}}}`))
+		req.Header.Set("X-User-Id", "alice")
+		resp, err := app.Test(req, testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 500 {
+			t.Fatalf("%s status %d", method, resp.StatusCode)
+		}
+	}
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(before, after) {
+		t.Fatal("read failure changed volume")
 	}
 }

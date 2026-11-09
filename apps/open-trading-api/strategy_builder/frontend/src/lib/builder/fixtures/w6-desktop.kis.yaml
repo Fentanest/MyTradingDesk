@@ -1,0 +1,266 @@
+version: "1.2"
+metadata:
+  name: 새 전략
+  description: 직접 만든 전략입니다
+  author: user
+  tags: []
+strategy:
+  id: ui_strategy
+  category: custom
+  builder_mode: algorithm_graph
+  params:
+    threshold:
+      default: 25
+      type: number
+    enabled:
+      default: true
+      type: boolean
+    source:
+      default: close
+      type: select
+      options:
+        - value: close
+          label: 종가
+  state:
+    variables:
+      - id: highest_since_entry
+        name: highest_since_entry
+        value_type: number
+        initial_value: null
+        scope: per_symbol
+      - id: last_exit_price
+        name: last_exit_price
+        value_type: number
+        initial_value: null
+        scope: per_symbol
+      - id: position_state
+        name: position_state
+        value_type: string
+        initial_value: flat
+        scope: per_symbol
+  graph:
+    entry_trigger: bar_close
+    entrypoints:
+      - id: trigger_bar_close
+        trigger: bar_close
+    nodes:
+      - id: trigger_bar_close
+        kind: trigger
+        title: 봉 마감
+        subtitle: 전략 평가 시작점
+        position:
+          x: 60
+          "y": 250
+        data:
+          mode: trigger
+          trigger: bar_close
+      - id: condition_entry_group
+        kind: condition
+        title: 진입 조건 결합
+        subtitle: AND · 1 conditions
+        position:
+          x: 840
+          "y": 120
+        data:
+          mode: logic_group
+          logic: AND
+          condition_count: 1
+      - id: entry_condition_cond_1794191455836
+        kind: condition
+        title: close > 0
+        subtitle: operand condition
+        position:
+          x: 560
+          "y": 40
+        data:
+          mode: condition
+          left_type: price
+          left_price_field: close
+          operator: greater_than
+          right_type: value
+          right_value: 0
+      - id: condition_exit_group
+        kind: condition
+        title: 청산 조건 결합
+        subtitle: AND · 1 conditions
+        position:
+          x: 840
+          "y": 470
+        data:
+          mode: logic_group
+          logic: AND
+          condition_count: 1
+      - id: exit_condition_cond_1794191456057
+        kind: condition
+        title: close > 0
+        subtitle: operand condition
+        position:
+          x: 560
+          "y": 400
+        data:
+          mode: condition
+          left_type: price
+          left_price_field: close
+          operator: greater_than
+          right_type: value
+          right_value: 0
+      - id: action_buy
+        kind: action
+        title: 매수
+        subtitle: 진입 주문 실행
+        position:
+          x: 1120
+          "y": 120
+        data:
+          mode: action
+          action: buy
+      - id: action_manage
+        kind: action
+        title: 보유 중 행동
+        subtitle: 보유 중 조건과 재진입 루프 관리
+        position:
+          x: 1120
+          "y": 280
+        data:
+          mode: action
+          action: set_state
+      - id: state_position
+        kind: state
+        title: 보유 상태
+        subtitle: 보유 중 상태와 매매 구간 추적
+        position:
+          x: 1360
+          "y": 220
+        data:
+          state: in_position
+          variable: position_state
+      - id: action_sell
+        kind: action
+        title: 매도
+        subtitle: 청산 주문 실행
+        position:
+          x: 1120
+          "y": 470
+        data:
+          mode: action
+          action: sell
+      - id: risk_rules
+        kind: risk
+        title: 위험 규칙
+        subtitle: 손절 6%
+        position:
+          x: 1360
+          "y": 390
+        data: {}
+      - id: node_1794191456874
+        kind: condition
+        title: 조건·비교·연산
+        position:
+          x: 60
+          "y": 90
+        data:
+          mode: expression
+          expression: close > $threshold and close / open > 1.01
+    edges:
+      - id: edge_entry_condition_cond_1794191455836_condition_entry_group
+        source: entry_condition_cond_1794191455836
+        target: condition_entry_group
+        label: entry rule
+        branch: default
+      - id: edge_condition_entry_group_action_buy
+        source: condition_entry_group
+        target: action_buy
+        label: "true"
+        branch: "true"
+      - id: edge_exit_condition_cond_1794191456057_condition_exit_group
+        source: exit_condition_cond_1794191456057
+        target: condition_exit_group
+        label: exit rule
+        branch: default
+      - id: edge_condition_exit_group_action_sell
+        source: condition_exit_group
+        target: action_sell
+        label: "true"
+        branch: "true"
+      - id: edge_buy_state
+        source: action_buy
+        target: state_position
+        label: entered
+        branch: default
+      - id: edge_state_exit
+        source: state_position
+        target: condition_exit_group
+        label: monitor
+        branch: loop
+      - id: edge_sell_risk
+        source: action_sell
+        target: risk_rules
+        label: post-trade
+        branch: default
+      - id: edge_1794191457006
+        source: trigger_bar_close
+        target: node_1794191456874
+        branch: default
+      - id: edge_1794191457123
+        source: node_1794191456874
+        target: action_buy
+        branch: "true"
+  indicators: []
+  entry:
+    logic: AND
+    conditions:
+      - indicator: close
+        operator: greater_than
+        compare_to: 0
+        series_target: self
+        series_timeframe: 15m
+        candle_reference: last_closed
+  exit:
+    logic: AND
+    conditions:
+      - indicator: close
+        operator: greater_than
+        compare_to: 0
+risk:
+  stop_loss:
+    enabled: true
+    percent: 6
+ui:
+  canvas:
+    x: 0
+    "y": 0
+    zoom: 0.92
+    positions:
+      trigger_bar_close:
+        x: 60
+        "y": 250
+      condition_entry_group:
+        x: 840
+        "y": 120
+      entry_condition_cond_1794191455836:
+        x: 560
+        "y": 40
+      condition_exit_group:
+        x: 840
+        "y": 470
+      exit_condition_cond_1794191456057:
+        x: 560
+        "y": 400
+      action_buy:
+        x: 1120
+        "y": 120
+      action_manage:
+        x: 1120
+        "y": 280
+      state_position:
+        x: 1360
+        "y": 220
+      action_sell:
+        x: 1120
+        "y": 470
+      risk_rules:
+        x: 1360
+        "y": 390
+      node_1794191456874:
+        x: 60
+        "y": 90

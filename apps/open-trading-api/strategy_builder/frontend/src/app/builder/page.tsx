@@ -1,5 +1,2 @@
-import { BuilderWorkspacePage } from "@/components/board/builder/BuilderWorkspacePage";
-
-export default function BuilderPage() {
-  return <BuilderWorkspacePage />;
-}
+import { StrategyImportPage } from "@/components/board/builder/StrategyImportPage";
+export default function BuilderPage() { return <StrategyImportPage />; }

@@ -8,7 +8,6 @@ import {
   loadAllStrategies,
   saveStrategy,
   deleteStrategy,
-  duplicateStrategy,
   isStorageAvailable,
   getStorageInfo,
 } from "@/lib/builder/storage";
@@ -66,17 +65,6 @@ export function useLocalStrategies() {
     [refresh]
   );
 
-  const duplicate = useCallback(
-    async (id: string): Promise<StoredStrategy | null> => {
-      const duplicated = await duplicateStrategy(id);
-      if (duplicated) {
-        await refresh();
-      }
-      return duplicated;
-    },
-    [refresh]
-  );
-
   const storageInfo = useCallback(() => {
     return getStorageInfo();
   }, []);
@@ -87,7 +75,6 @@ export function useLocalStrategies() {
     storageAvailable,
     save,
     remove,
-    duplicate,
     refresh,
     storageInfo,
   };

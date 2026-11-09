@@ -35,12 +35,11 @@ export async function listBuilderCustomStrategies(): Promise<BuilderCustomStrate
   return response.data;
 }
 
-export async function syncBuilderCustomStrategies(
-  strategies: StoredStrategy[],
+export async function mutateBuilderCustomStrategy(
+  mutation: { strategy?: StoredStrategy; delete_id?: string; expected?: StoredStrategy },
 ): Promise<BuilderCustomStrategiesPayload> {
   const response = await apiPost<WorkspaceEnvelope<BuilderCustomStrategiesPayload>>(
-    "/api/workspace/strategy-builder/custom-strategies",
-    { strategies }
+    "/api/workspace/strategy-builder/custom-strategies/import", mutation,
   );
   return response.data;
 }
