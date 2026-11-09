@@ -77,7 +77,8 @@ def test_package_script_builds_mirror_with_git_head_and_exclusions():
         assert res.returncode == 0, res.stderr
         head = subprocess.run(["git", "-C", str(out), "rev-parse", "--verify", "HEAD"], capture_output=True, text=True)
         assert head.returncode == 0 and len(head.stdout.strip()) == 40
-        tracked = set(subprocess.run(["git", "-C", str(out), "ls-files"], capture_output=True, text=True).stdout.split("\n")) - {""}
+        listed = subprocess.run(["git", "-C", str(out), "ls-files", "-z"], capture_output=True).stdout
+        tracked = {p.decode() for p in listed.split(b"\0") if p}
         assert tracked == _public_files()
         assert not (out / "CLAUDE.md").exists() and not (out / "docs/deployment-runbook.md").exists()
         assert (out / "scripts/deploy-compose.sh").exists()
