@@ -33,6 +33,8 @@ type chartCacheBar struct {
 	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
+	Acquisition       *chartAcquisition      `json:"chart_acquisition,omitempty"`
+	HTTPStatus        int                    `json:"-"`
 	DeskChartResponse json.RawMessage        `json:"desk_chart_response"`
 	MinuteDisplay     json.RawMessage        `json:"minute_display"`
 	BackfillBars      *int                   `json:"-"` // Rows in this response, before the unverified display gate.
@@ -196,6 +198,9 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 	return out, failure
 }
 func chartCacheNote(r chartCacheResponse) string {
+	if r.Acquisition != nil && r.Acquisition.State == "partial" {
+		return ""
+	}
 	if r.Verified && r.Health == "healthy" {
 		return ""
 	}

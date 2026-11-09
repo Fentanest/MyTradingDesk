@@ -102,7 +102,7 @@ func todayQuery(raw string) (string, bool, error) {
 				break
 			}
 		}
-		if (k != "market" && k != "period" && k != "window" && !controlledField) || len(v) != 1 || v[0] == "" {
+		if (k != "market" && k != "period" && k != "window" && k != "acquisition" && k != "continuation" && k != "request_generation" && !controlledField) || len(v) != 1 || v[0] == "" {
 			return "", true, fmt.Errorf("today query permits market/period/window once")
 		}
 	}
