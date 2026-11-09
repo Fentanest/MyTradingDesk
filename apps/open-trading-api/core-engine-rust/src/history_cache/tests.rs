@@ -7,6 +7,7 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 mod daily_latency;
 mod page_deadline;
 mod minute_resume;
+mod first_minute;
 mod first502;
 mod first502_r2;
 
