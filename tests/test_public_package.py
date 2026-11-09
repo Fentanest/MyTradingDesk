@@ -32,7 +32,7 @@ def _public_files() -> set[str]:
     if _ARCHIVE is None:
         data = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=ROOT, check=True, capture_output=True).stdout
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            _ARCHIVE = {m.name for m in tar.getmembers() if m.isfile()}
+            _ARCHIVE = {m.name for m in tar.getmembers() if m.isfile() or m.issym()}
     return _ARCHIVE
 
 
