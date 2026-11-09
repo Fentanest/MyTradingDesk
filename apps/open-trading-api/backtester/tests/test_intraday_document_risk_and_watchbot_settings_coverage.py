@@ -7,7 +7,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 OPEN_TRADING_API_ROOT = REPO_ROOT / "apps" / "open-trading-api"
 
 PARSER_PATH = OPEN_TRADING_API_ROOT / "core-engine-rust" / "src" / "parser.rs"
-BUILDER_TYPES_PATH = OPEN_TRADING_API_ROOT / "strategy_builder" / "frontend" / "src" / "types" / "builder.ts"
+BUILDER_TYPES_PATH = OPEN_TRADING_API_ROOT / "frontend-shared" / "src" / "strategy" / "builder-types.ts"
 WATCHBOT_MODEL_PATH = OPEN_TRADING_API_ROOT / "core-engine-rust" / "src" / "watch_bot" / "model.rs"
 WATCHBOT_EVALUATION_PATH = OPEN_TRADING_API_ROOT / "core-engine-rust" / "src" / "watch_bot" / "evaluation.rs"
 WATCHBOT_FORM_PATH = OPEN_TRADING_API_ROOT / "strategy_builder" / "frontend" / "src" / "components" / "board" / "watch-bot" / "WatchBotJobForm.tsx"

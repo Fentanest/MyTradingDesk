@@ -7,7 +7,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 OPEN_TRADING_API_ROOT = REPO_ROOT / "apps" / "open-trading-api"
 
 CATALOG_PATHS = [
-    OPEN_TRADING_API_ROOT / "strategy_builder" / "frontend" / "src" / "lib" / "builder" / "constants.ts",
+    OPEN_TRADING_API_ROOT / "frontend-shared" / "src" / "strategy" / "constants.ts",
 ]
 RUNTIME_AND_CODEGEN_PATHS = [
     OPEN_TRADING_API_ROOT / "core-engine-rust" / "src" / "strategy.rs",
