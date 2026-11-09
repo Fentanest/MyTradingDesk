@@ -198,3 +198,48 @@ func TestWorkspaceImportReadFailurePreservesCorruptVolume(t *testing.T) {
 		t.Fatal("read failure changed volume")
 	}
 }
+
+func TestWorkspaceConcurrentImportsKeepCurrentVolume(t *testing.T) {
+	root := t.TempDir()
+	deps := &Deps{DataRoot: root}
+	path := builderCustomStrategiesPath(deps, "alice", "prod")
+	file := workspaceStrategyFile{Strategies: []workspaceStoredStrategy{}}
+	for i := 0; i < 49; i++ {
+		file.Strategies = append(file.Strategies, workspaceStoredStrategy{ID: fmt.Sprintf("old_%d", i), State: json.RawMessage(`{"keep":true}`)})
+	}
+	if err := saveWorkspaceStrategyFile(path, file); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	RegisterWorkspaceState(app.Group("/api/workspace"), deps)
+	statuses := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		go func(i int) {
+			req := httptest.NewRequest("POST", "/api/workspace/strategy-builder/custom-strategies/import", strings.NewReader(fmt.Sprintf(`{"strategy":{"id":"new_%d","state":{"keep":true}}}`, i)))
+			req.Header.Set("X-User-Id", "alice")
+			resp, err := app.Test(req, 5000)
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			resp.Body.Close()
+			statuses <- resp.StatusCode
+		}(i)
+	}
+	a, b := <-statuses, <-statuses
+	if !((a == 200 && b == 409) || (a == 409 && b == 200)) {
+		t.Fatalf("unexpected results %d %d", a, b)
+	}
+	after, err := loadWorkspaceStrategyFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Strategies) != 50 {
+		t.Fatalf("count %d", len(after.Strategies))
+	}
+	for i := 0; i < 49; i++ {
+		if !sameWorkspaceStrategy(file.Strategies[i], after.Strategies[i]) {
+			t.Fatal("existing record changed")
+		}
+	}
+}

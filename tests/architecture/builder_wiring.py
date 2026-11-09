@@ -14,55 +14,27 @@ def read(relative: str) -> str:
     return (FE / relative).read_text(encoding="utf-8")
 
 
-def test_builder_new_board_keeps_real_state_and_removes_draft_surface():
+def test_wts_keeps_import_and_execution_but_no_authoring_surface():
     formal_route = read("app/builder/page.tsx")
-    workspace = read("components/board/builder/BuilderWorkspacePage.tsx")
-    indicator = read("components/board/builder/editors/IndicatorSelector.tsx")
-    condition = read("components/board/builder/editors/ConditionBuilder.tsx")
-    risk = read("components/board/builder/editors/RiskManager.tsx")
-
-    assert "BuilderWorkspacePage" in formal_route
-    assert "useStrategyBuilder" in workspace
-    assert "useLocalStrategies" in workspace
-    assert "parseYamlToBuilderState" in workspace
-    assert "PreviewPanel" in workspace
-    assert 'href="/backtest"' not in workspace
-    assert "백테스트 실행" not in workspace
-    assert "BuilderState" in workspace
-    assert "ALL_INDICATORS.length" in indicator
-    # D2 changes the label; the real primitive inventory remains visible.
-    assert "조건 구성 요소" in indicator
-    assert normalize_source('primitiveAnalysis.inventory.operators.map', language="ts") in normalize_source(indicator, language="ts")
-    assert normalize_source('primitiveAnalysis.inventory.operandTypes.map', language="ts") in normalize_source(indicator, language="ts")
-    assert "현재 구성에 보완하면 좋은 지표군" in indicator
-    assert "handleAddIndicator(indicator)" in indicator
-    assert 'aria-label="조건 논리 연산자"' in condition
-    assert "onReorderConditions" in condition
-    assert "draggable" in condition
-    assert "stageAction" in condition
-    for contract in (
-        "positionSizing",
-        "stopLoss",
-        "takeProfit",
-        "trailingStop",
-        "breakEven",
-        "entryWindow",
-        "timeStop",
-        "profitProtect",
-        "regimeGuard",
-        "maxDailyBuysPerSymbol",
+    workspace = read("components/board/builder/StrategyImportPage.tsx")
+    assert "StrategyImportPage" in formal_route
+    for consumer in ("parseYamlToBuilderState", "loadConfirmedStrategies", "saveStrategy"):
+        assert consumer in workspace
+    assert 'href="/watch-bot"' in workspace
+    assert "backtestUrl" in workspace
+    for removed in (
+        "components/board/builder/BuilderWorkspacePage.tsx",
+        "components/board/builder/BuilderDialog.tsx",
+        "components/board/builder/editors/ConditionBuilder.tsx",
+        "hooks/useStrategyBuilder.ts", "lib/builder/presets.ts",
     ):
-        assert contract in risk
-    # 계약 1.2: 적응형 청산 카드는 삭제(RISK_LEGACY_KEY_REMOVED), 수익 보호 안내 문구 고정.
-    assert "adaptiveExit" not in risk
-    assert "보호선 아래 완성봉 종가가 나오면 남은 물량을 팝니다. 체결가는 보장하지 않습니다" in risk
-
-    assert not (FE / "components" / "builder" / "ConditionBuilder.tsx").exists()
-    assert not (FE / "app" / "builder" / "wiki" / "page.tsx").exists()
-    assert not (FE / "app" / "design-preview").exists()
+        assert not (FE / removed).exists()
+    assert not list((FE / "components/board/builder/editors").glob("*.tsx"))
+    assert not (FE / "app/builder/wiki/page.tsx").exists()
+    assert not (FE / "app/design-preview").exists()
 
 
-def test_graph_trigger_contract_is_identical_in_rust_and_visible_builder_ui():
+def test_graph_trigger_contract_is_identical_in_rust_and_import_execution_module():
     expected = [
         ("bar_close", "봉 마감"),
         ("quote_tick", "실시간 시세 갱신"),
@@ -80,10 +52,7 @@ def test_graph_trigger_contract_is_identical_in_rust_and_visible_builder_ui():
         / "graph_runtime"
         / "model.rs"
     ).read_text(encoding="utf-8")
-    frontend = read("lib/builder/runtimeSupport.ts")
-    selector = read(
-        "components/board/builder/editors/EvaluationTriggerSelector.tsx"
-    )
+    frontend = read("generated/frontend-shared/strategy/runtimeSupport.ts")
 
     rust_block = re.search(
         r"WATCH_BOT_GRAPH_TRIGGERS:\s*\[&str;\s*6\]\s*=\s*\[(.*?)\];",
@@ -99,13 +68,11 @@ def test_graph_trigger_contract_is_identical_in_rust_and_visible_builder_ui():
     assert rust_values == [value for value, _ in expected]
     assert frontend_values == [value for value, _ in expected]
     assert frontend_contract == expected
-    assert "GRAPH_TRIGGER_DEFINITIONS.map" in selector
-    assert "라이브 전용" in selector
+    assert "GRAPH_TRIGGER_DEFINITIONS" in read("lib/watch-bot-strategy.ts")
 
 
-def test_fill_event_condition_sources_are_visible_and_execute_in_stage_builder():
-    condition = read("components/board/builder/editors/ConditionBuilder.tsx")
-    serializer = read("lib/builder/yamlSerializer.ts")
+def test_imported_fill_event_condition_sources_serialize_and_execute():
+    serializer = read("generated/frontend-shared/strategy/yamlSerializer.ts")
     rust_model = (
         ROOT
         / "apps"
@@ -125,9 +92,6 @@ def test_fill_event_condition_sources_are_visible_and_execute_in_stage_builder()
         / "interpreter.rs"
     ).read_text(encoding="utf-8")
 
-    for field in ("side", "fill_qty", "fill_price", "order_id"):
-        assert f'value: "{field}"' in condition
-    assert normalize_source('eventFieldsEnabled={eventFieldsEnabled}', language="ts") in normalize_source(read('components/board/builder/BuilderWorkspacePage.tsx'), language="ts")
     assert any(template["head"] == 'event.' and len(template["spans"]) == 1
                and normalize_source(template["spans"][0]["expression"], language="ts") == normalize_source('left.eventField || "side"', language="ts")
                and template["spans"][0]["literal"] == ''

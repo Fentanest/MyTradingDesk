@@ -33,7 +33,7 @@ def test_graph_node_kind_tables_match_canonical_schema():
     expected = schema["$defs"]["node_data"]["x-kind-keys"]
     assert set().union(*(set(keys.split()) for keys in expected.values())) == set(schema["$defs"]["node_data"]["properties"])
     base = ROOT / "apps/open-trading-api"
-    ts = (base / "strategy_builder/frontend/src/lib/builder/yamlNormalization.ts").read_text()
+    ts = (base / "frontend-shared/src/strategy/yamlNormalization.ts").read_text()
     assert json.loads(re.search(r'NODE_DATA_KEYS_BY_KIND: Record<string, string> = (\{.*?\});', ts, re.S)[1]) == expected
     rust = (base / "core-engine-rust/src/parser_normalization.rs").read_text().split("pub(crate) fn node_data_keys", 1)[1].split("fn default_normalization", 1)[0]
     assert dict(re.findall(r'"(\w+)" => Ok\("([^"]+)"\)', rust)) == expected

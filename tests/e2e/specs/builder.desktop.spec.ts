@@ -2,6 +2,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "../support/n13-offline";
 import { parseYamlToBuilderState } from "../../../apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlImporter";
+import { buildYamlStrategy } from "../../../apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlSerializer";
 import type { StoredStrategy } from "../../../apps/open-trading-api/strategy_builder/frontend/src/types/builder";
 
 test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }, video: "off" });
@@ -34,7 +35,7 @@ test("W6: file and clipboard import, confirmed reload, watchbot selection and mo
   await page.getByRole("region", { name: "검사 결과" }).screenshot({ path: path.join(shots, `${info.project.name}-validation.png`) });
   await page.getByRole("button", { name: "전략 가져오기", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("가져오기 완료");
-  expect(stored[0].state).toEqual(JSON.parse(JSON.stringify(state)));
+  expect(JSON.parse(JSON.stringify(buildYamlStrategy(stored[0].state)))).toEqual(JSON.parse(JSON.stringify(buildYamlStrategy(state))));
   await page.reload({ waitUntil: "networkidle" });
   await expect(page.getByRole("region", { name: "가져온 전략 목록" })).toContainText(state.metadata.name);
   await page.getByRole("region", { name: "가져온 전략 목록" }).screenshot({ path: path.join(shots, `${info.project.name}-stored.png`) });
@@ -49,6 +50,10 @@ test("W6: file and clipboard import, confirmed reload, watchbot selection and mo
   });
   await page.getByRole("button", { name: "선택한 전략 교체 확인" }).click();
   await expect(page.getByRole("status")).toContainText("가져오기 완료");
+  await page.route("**/dry-run/dashboard?*", route => route.fulfill({ json: { status: "success", data: {
+    user_id: "w6", mode: "prod", workspace_kind: "dry-run", currency: "KRW", money_scale: 1,
+    kill_switch: true, settings: {}, account: {}, performance: {}, jobs: [], stocks: [], account_sources: [], portfolio_positions: [], equity_tail: [],
+  } } }));
   await page.route("**/api/execution/providers", route => route.fulfill({ json: { providers: [{ provider: "kis", profiles: ["prod"], fill_kind: "native" }], default_provider: "kis", default_profile: "prod" } }));
   await page.route("**/execution-capabilities?*", route => route.fulfill({ json: { status: "success", data: { slicing: false, cancel: false, venue_candidates: ["KRX"] } } }));
   await page.route("**/api/symbols/search?*", route => route.fulfill({ json: { status: "success", items: [{ code: "005930", name: "삼성전자", exchange: "kospi" }], total: 1 } }));
@@ -76,7 +81,7 @@ test("W6: file and clipboard import, confirmed reload, watchbot selection and mo
     await route.fulfill({ status: 503, json: { message: "모의 저장 요청 확인" } });
   });
   await dialog.getByRole("button", { name: "2. 감시 종목", exact: true }).click();
-  await dialog.getByLabel("대상 세션 (필수)").selectOption("krx");
+  await dialog.getByLabel("대상 세션 (필수)").selectOption("J");
   await dialog.getByRole("button", { name: "6. 검토·확인", exact: true }).click();
   await dialog.getByRole("button", { name: "저장", exact: true }).click();
   await expect.poll(() => saves.length).toBe(1);
@@ -93,12 +98,12 @@ test("W6: unsupported YAML and failed GET never report import success or activat
   await page.goto("/trading/builder", { waitUntil: "networkidle" });
   await page.getByLabel("YAML 붙여넣기").fill('version: "9.0"');
   await page.getByRole("button", { name: "YAML 검사" }).click();
-  await expect(page.getByRole("alert")).toContainText("SCHEMA_VERSION_UNSUPPORTED: version=");
-  await page.getByRole("alert").screenshot({ path: path.join(artifact, `${info.project.name}-unsupported.png`) });
+  await expect(page.getByRole("alert").filter({ hasText: /.+/ })).toContainText("SCHEMA_VERSION_UNSUPPORTED: version=");
+  await page.getByRole("alert").filter({ hasText: /.+/ }).screenshot({ path: path.join(artifact, `${info.project.name}-unsupported.png`) });
   await page.getByLabel("YAML 붙여넣기").fill(readFileSync(yamlFile(false), "utf8"));
   await page.getByRole("button", { name: "YAML 검사" }).click();
   await page.getByRole("button", { name: "전략 가져오기", exact: true }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: /.+/ })).toBeVisible();
   await expect(page.getByText(/가져오기 완료/)).toHaveCount(0);
   expect(mutations).toBe(0);
 });

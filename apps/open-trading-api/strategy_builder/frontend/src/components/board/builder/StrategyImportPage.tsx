@@ -6,6 +6,7 @@ import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { backtestUrl } from "@/generated/frontend-shared/nav/services";
 import { parseYamlToBuilderState, builderYamlErrorText } from "@/lib/builder/yamlImporter";
+import { screenText } from "@/lib/api/client";
 import { loadConfirmedStrategies, saveStrategy } from "@/lib/builder/storage";
 import type { BuilderState, StoredStrategy } from "@/types/builder";
 
@@ -19,7 +20,7 @@ export function StrategyImportPage() {
   const [busy, setBusy] = useState(false);
   const [replacement, setReplacement] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const editorUrl = backtestUrl();
+  const editorUrl = process.env.NEXT_PUBLIC_BACKTEST_URL ? backtestUrl(false) : undefined;
   useEffect(() => {
     let cancelled = false;
     loadConfirmedStrategies().then(value => {
@@ -53,7 +54,7 @@ export function StrategyImportPage() {
       setNotice("가져오기 완료 · 보관된 전략을 확인했습니다.");
       setChecked(null); setReplacement("");
     } catch (err) {
-      setError(builderYamlErrorText(err, "전략을 가져오지 못했습니다. 보관 상태를 새로고침 후 확인해주세요."));
+      setError(screenText(err instanceof Error ? err.message : "", "전략을 가져오지 못했습니다. 보관 상태를 새로고침 후 확인해주세요."));
     } finally { setBusy(false); }
   }
   return <BoardShell title="전략 가져오기" subtitle="백테스트에서 만든 YAML 가져오기" active="/builder" theme={theme} onToggleTheme={toggleTheme}>
