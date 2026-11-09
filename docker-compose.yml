@@ -252,6 +252,7 @@ services:
         NEXT_PUBLIC_BASE_PATH: /trading
         # 2997 이 호스트에 안 열리므로 WS 도 같은 origin 으로 붙는다.
         NEXT_PUBLIC_SAME_ORIGIN_WS: "1"
+        NEXT_PUBLIC_BACKTEST_URL: ${NEXT_PUBLIC_BACKTEST_URL:-}
     environment:
       <<: *next-runtime-environment
       NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND: dry-run
@@ -286,6 +287,7 @@ services:
         NEXT_PUBLIC_BASE_PATH: /watch-live
         # 2997 이 호스트에 안 열리므로 WS 도 같은 origin 으로 붙는다.
         NEXT_PUBLIC_SAME_ORIGIN_WS: "1"
+        NEXT_PUBLIC_BACKTEST_URL: ${NEXT_PUBLIC_BACKTEST_URL:-}
     environment:
       <<: *next-runtime-environment
       NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND: live-order
